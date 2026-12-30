@@ -1,6 +1,6 @@
 #include "engine/app/run_app.h"
 #include "engine/math/vector2i.h"
-#include "game/states/club_hall_state.h"
+#include "game/states/title_state.h"
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -27,7 +27,7 @@ namespace
 			[smoke_test](labrador::Application& app)
 			{
 				std::unique_ptr<labrador::State> state =
-					std::make_unique<manaclub::game::ClubHallState>(&app, !smoke_test);
+					std::make_unique<manaclub::game::TitleState>(&app, !smoke_test);
 				if (smoke_test)
 				{
 					return labrador::wrap_smoke_test_state(app, std::move(state), 10);

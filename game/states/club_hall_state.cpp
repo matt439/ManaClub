@@ -1,17 +1,28 @@
 #include "game/states/club_hall_state.h"
 
-#include "engine/app/content_root.h"
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
-#include "game/pack_loader.h"
-#include "game/save_io.h"
+#include "game/states/booster_open_state.h"
 #include "game/states/card_gallery_state.h"
+#include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
+#include "game/states/settings_state.h"
+#include "game/states/shop_state.h"
+#include "game/states/title_state.h"
+#include "game/states/victory_state.h"
+#include "world/campaign.h"
+#include "world/club.h"
+#include "world/pack.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
 
 namespace manaclub::game
 {
@@ -19,65 +30,124 @@ namespace manaclub::game
 	{
 		constexpr std::size_t npcs_per_page = 4;
 
-		std::string join_path(const std::string& base, const std::string& leaf)
-		{
-			if (base.empty() || base.back() == '/' || base.back() == '\\')
-			{
-				return base + leaf;
-			}
-			return base + "/" + leaf;
-		}
+		const labrador::RectangleF header_rect(8.0f, 4.0f, 272.0f, 64.0f);
 
-		const labrador::RectangleF deck_prev_btn(18.0f, 76.0f, 26.0f, 26.0f);
-		const labrador::RectangleF deck_next_btn(244.0f, 76.0f, 26.0f, 26.0f);
+		const labrador::RectangleF deck_strip_full_rect(8.0f, 70.0f, 272.0f, 38.0f);
+		const labrador::RectangleF deck_strip_short_rect(8.0f, 70.0f, 178.0f, 38.0f);
+		const labrador::RectangleF free_pack_btn(192.0f, 70.0f, 88.0f, 38.0f);
 
-		const labrador::RectangleF club_prev_btn(18.0f, 114.0f, 26.0f, 24.0f);
-		const labrador::RectangleF club_next_btn(244.0f, 114.0f, 26.0f, 24.0f);
+		const labrador::RectangleF club_panel_rect(8.0f, 112.0f, 272.0f, 38.0f);
+		const labrador::RectangleF club_prev_btn(12.0f, 116.0f, 26.0f, 30.0f);
+		const labrador::RectangleF club_next_btn(250.0f, 116.0f, 26.0f, 30.0f);
 
-		const labrador::RectangleF gallery_btn(12.0f, 456.0f, 176.0f, 40.0f);
-		const labrador::RectangleF quit_btn(196.0f, 456.0f, 80.0f, 40.0f);
+		const labrador::RectangleF page_prev_btn(80.0f, 423.0f, 32.0f, 26.0f);
+		const labrador::RectangleF page_label_rect(116.0f, 423.0f, 56.0f, 26.0f);
+		const labrador::RectangleF page_next_btn(176.0f, 423.0f, 32.0f, 26.0f);
+		const labrador::RectangleF club_lock_hint_rect(8.0f, 423.0f, 272.0f, 26.0f);
 
-		const labrador::RectangleF modal_duel_btn(34.0f, 318.0f, 108.0f, 38.0f);
-		const labrador::RectangleF modal_back_btn(148.0f, 318.0f, 106.0f, 38.0f);
+		const labrador::RectangleF nav_hall_btn(8.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_decks_btn(63.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_shop_btn(118.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_cards_btn(173.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_menu_btn(228.0f, 458.0f, 52.0f, 48.0f);
+
+		const labrador::RectangleF modal_panel_rect(18.0f, 92.0f, 252.0f, 326.0f);
+		const labrador::RectangleF modal_portrait_rect(30.0f, 106.0f, 72.0f, 72.0f);
+		const labrador::RectangleF modal_duel_btn(30.0f, 358.0f, 110.0f, 42.0f);
+		const labrador::RectangleF modal_back_btn(148.0f, 358.0f, 110.0f, 42.0f);
 
 		labrador::RectangleF npc_card_rect(std::size_t slot) noexcept
 		{
-			return labrador::RectangleF(12.0f, 152.0f + static_cast<float>(slot) * 68.0f, 264.0f, 60.0f);
+			return labrador::RectangleF(
+				8.0f,
+				156.0f + static_cast<float>(slot) * 67.0f,
+				272.0f,
+				62.0f);
+		}
+
+		const char* role_label(world::NpcRole role) noexcept
+		{
+			switch (role)
+			{
+			case world::NpcRole::member: return "MEMBER";
+			case world::NpcRole::leader: return "LEADER";
+			case world::NpcRole::champion: return "CHAMPION";
+			}
+			return "MEMBER";
+		}
+
+		void draw_role_pill(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const labrador::RectangleF& rect,
+			world::NpcRole role,
+			const PaletteColours& palette,
+			bool dimmed)
+		{
+			labrador::Colour border = palette.border;
+			labrador::Colour fill = palette.panel_alt;
+			labrador::Colour ink = palette.text_muted;
+
+			if (!dimmed)
+			{
+				if (role == world::NpcRole::champion)
+				{
+					border = palette.text;
+					fill = palette.accent;
+					ink = contrasting_ink(fill);
+				}
+				else if (role == world::NpcRole::leader)
+				{
+					border = palette.accent;
+					fill = palette.danger;
+					ink = contrasting_ink(fill);
+				}
+			}
+
+			draw_panel(list, rect, border, fill, 1.0f);
+			draw_centered_text(list, resources, small_font, rect, role_label(role), ink);
+		}
+
+		std::string badge_unlock_toast(int required_badges)
+		{
+			return "Earn " + std::to_string(required_badges) +
+				(required_badges == 1 ? " badge" : " badges") + " to unlock";
 		}
 	}
 
-	ClubHallState::ClubHallState(labrador::Application* app, bool enable_saves)
-		: app_(app)
-		, enable_saves_(enable_saves)
+	ClubHallState::ClubHallState(std::shared_ptr<GameSession> session)
+		: session_(std::move(session))
 	{
 	}
 
 	void ClubHallState::init()
 	{
-		labrador::RenderResources* resources = this->app_->render_resources();
-		this->title_font_ = resources->resolve_sprite_font("ui_title");
-		this->mono_font_ = resources->resolve_sprite_font("ui_mono");
-		this->small_font_ = resources->resolve_sprite_font("ui_small");
-
-		const std::string content_root = labrador::executable_directory();
-		const std::string active_pack_id = read_active_pack_id(content_root);
-		const std::string pack_dir = join_path(join_path(content_root, "packs"), active_pack_id);
-		this->pack_ = load_pack_from_directory(pack_dir);
-		this->palette_ = build_palette(this->pack_.palette);
-		this->save_ = this->enable_saves_
-			? load_campaign_save(this->pack_)
-			: world::make_default_save(this->pack_);
-
 		this->club_index_ = 0;
 		this->npc_page_ = 0;
 		this->modal_npc_index_.reset();
+		this->toast_text_.clear();
+		this->toast_timer_ = 0.0f;
+		this->pending_victory_screen_ = false;
+		this->pending_return_to_title_ = false;
 		this->refresh_view();
+		this->session_->audio.request_bgm(BgmTrack::club);
+	}
+
+	void ClubHallState::on_resume()
+	{
+		this->refresh_view();
+		if (this->handle_pending_transitions())
+		{
+			return;
+		}
+		this->session_->audio.request_bgm(BgmTrack::club);
 	}
 
 	void ClubHallState::refresh_view()
 	{
 		const labrador::Vector2F resolution =
-			this->app_->resolution_manager()->resolution_vec();
+			this->session_->app->resolution_manager()->resolution_vec();
 		this->viewport_ = labrador::Viewport(
 			labrador::RectangleF(labrador::Vector2F::zero, resolution));
 		this->camera_ = labrador::Camera::frame(
@@ -85,118 +155,232 @@ namespace manaclub::game
 			this->viewport_);
 	}
 
-	void ClubHallState::persist_save()
+	bool ClubHallState::handle_pending_transitions()
 	{
-		if (this->enable_saves_)
+		if (this->pending_return_to_title_)
 		{
-			save_campaign_save(this->save_);
+			this->pending_return_to_title_ = false;
+			this->modal_npc_index_.reset();
+			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
+			return true;
 		}
-	}
-
-	void ClubHallState::cycle_deck(int delta)
-	{
-		if (this->pack_.starter_deck_ids.empty())
+		if (this->pending_victory_screen_)
 		{
-			return;
-		}
-		const auto& starters = this->pack_.starter_deck_ids;
-		std::size_t current = 0;
-		for (std::size_t i = 0; i < starters.size(); ++i)
-		{
-			if (starters[i] == this->save_.selected_deck_id)
+			this->pending_victory_screen_ = false;
+			if (!this->session_->victory_shown_this_session)
 			{
-				current = i;
-				break;
+				this->session_->victory_shown_this_session = true;
+				this->modal_npc_index_.reset();
+				this->context()->push(std::make_unique<VictoryState>(this->session_));
+				return true;
 			}
 		}
-		const int count = static_cast<int>(starters.size());
-		int next = (static_cast<int>(current) + delta) % count;
-		if (next < 0) next += count;
-		this->save_.selected_deck_id = starters[static_cast<std::size_t>(next)];
-		this->persist_save();
+		return false;
+	}
+
+	ClubHallState::ActiveDeckStatus ClubHallState::active_deck_status() const
+	{
+		ActiveDeckStatus status;
+		const auto& save = this->session_->save;
+		if (save.active_deck_slot < 0 ||
+			static_cast<std::size_t>(save.active_deck_slot) >= save.custom_decks.size())
+		{
+			status.name = "No Active Deck";
+			status.error = "No active deck selected.";
+			return status;
+		}
+		const world::CustomDeck& deck =
+			save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)];
+		status.name = deck.name.empty()
+			? ("Deck " + std::to_string(save.active_deck_slot + 1))
+			: deck.name;
+		const world::DeckValidationResult result =
+			world::validate_custom_deck(deck, save, this->session_->pack);
+		status.card_count = result.total_cards;
+		status.valid = result.valid;
+		status.error = result.error;
+		return status;
+	}
+
+	std::size_t ClubHallState::total_npc_pages() const noexcept
+	{
+		if (this->club_index_ >= this->session_->pack.clubs.size())
+		{
+			return 1;
+		}
+		const std::size_t npc_count = this->session_->pack.clubs[this->club_index_].npcs.size();
+		if (npc_count == 0)
+		{
+			return 1;
+		}
+		return (npc_count + npcs_per_page - 1) / npcs_per_page;
+	}
+
+	void ClubHallState::show_toast(const std::string& text, float duration)
+	{
+		this->toast_text_ = text;
+		this->toast_timer_ = duration;
 	}
 
 	void ClubHallState::cycle_club(int delta)
 	{
-		if (this->pack_.clubs.empty())
+		const auto& clubs = this->session_->pack.clubs;
+		if (clubs.size() <= 1)
 		{
 			return;
 		}
-		const int count = static_cast<int>(this->pack_.clubs.size());
+		const int count = static_cast<int>(clubs.size());
 		int next = (static_cast<int>(this->club_index_) + delta) % count;
 		if (next < 0) next += count;
 		this->club_index_ = static_cast<std::size_t>(next);
 		this->npc_page_ = 0;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ClubHallState::change_npc_page(int delta)
+	{
+		const std::size_t pages = this->total_npc_pages();
+		if (pages <= 1)
+		{
+			return;
+		}
+		const int count = static_cast<int>(pages);
+		int next = (static_cast<int>(this->npc_page_) + delta) % count;
+		if (next < 0) next += count;
+		this->npc_page_ = static_cast<std::size_t>(next);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
 	void ClubHallState::open_npc_modal(std::size_t npc_index)
 	{
-		if (this->club_index_ >= this->pack_.clubs.size())
+		if (this->club_index_ >= this->session_->pack.clubs.size())
 		{
 			return;
 		}
-		const auto& club = this->pack_.clubs[this->club_index_];
+		const auto& club = this->session_->pack.clubs[this->club_index_];
 		if (npc_index >= club.npcs.size())
 		{
 			return;
 		}
-		const labrador::RenderResources* resources = this->app_->render_resources();
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->modal_npc_index_ = npc_index;
 		this->modal_wrapped_greeting_ = resources->wrap_text(
-			this->mono_font_, club.npcs[npc_index].greeting, 214.0f);
+			this->session_->mono_font, club.npcs[npc_index].greeting, 212.0f);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
 	void ClubHallState::launch_selected_duel()
 	{
 		if (!this->modal_npc_index_.has_value() ||
-			this->club_index_ >= this->pack_.clubs.size())
+			this->club_index_ >= this->session_->pack.clubs.size())
 		{
 			return;
 		}
-		const auto& club = this->pack_.clubs[this->club_index_];
+		const ActiveDeckStatus deck_status = this->active_deck_status();
+		if (!deck_status.valid)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Fix active deck first!");
+			return;
+		}
+
+		const auto& club = this->session_->pack.clubs[this->club_index_];
 		const auto& npc = club.npcs[*this->modal_npc_index_];
 		const std::string club_id = club.id;
 		const std::string npc_id = npc.id;
 		this->modal_npc_index_.reset();
 
-		const std::uint64_t seed = this->next_seed_;
-		this->next_seed_ += 17;
+		const std::uint64_t seed = this->session_->next_rng_seed();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
 
 		this->context()->push(std::make_unique<DuelState>(
-			this->app_,
-			&this->pack_,
-			this->palette_,
-			this->save_.selected_deck_id,
+			this->session_,
 			club_id,
 			npc,
 			seed,
 			[this, club_id, npc_id](int outcome) -> world::DuelRewardSummary
 			{
-				const world::DuelRewardSummary reward =
-					world::apply_duel_result(this->save_, this->pack_, club_id, npc_id, outcome);
-				this->persist_save();
+				const world::DuelRewardSummary reward = world::apply_duel_result(
+					this->session_->save,
+					this->session_->pack,
+					club_id,
+					npc_id,
+					outcome);
+				this->session_->persist_save();
+				if (reward.champion_defeated_now &&
+					!this->session_->victory_shown_this_session)
+				{
+					this->pending_victory_screen_ = true;
+				}
 				return reward;
 			}));
 	}
 
+	void ClubHallState::open_bonus_booster()
+	{
+		auto& pending = this->session_->save.pending_bonus_boosters;
+		if (pending.empty())
+		{
+			return;
+		}
+		const std::string booster_id = pending.front();
+		std::optional<world::BoosterOpenResult> result = world::open_booster(
+			this->session_->save,
+			this->session_->pack,
+			booster_id,
+			this->session_->next_rng_seed(),
+			false);
+		if (!result.has_value())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ShopState>(this->session_));
+			return;
+		}
+		pending.erase(pending.begin());
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::booster_tear);
+		this->context()->push(
+			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
+	}
+
 	void ClubHallState::update(float dt)
 	{
-		const labrador::Keyboard& keyboard = *this->app_->keyboard();
+		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
+
+		if (this->handle_pending_transitions())
+		{
+			return;
+		}
+
+		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
-			dt, *this->app_->mouse(), *this->app_->touch(),
-			this->camera_, this->viewport_);
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
 
 		if (keyboard.pressed(labrador::Key::escape))
 		{
 			if (this->modal_npc_index_.has_value())
 			{
 				this->modal_npc_index_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back);
 			}
 			else
 			{
-				this->app_->quit();
-				return;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->push(std::make_unique<SettingsState>(
+					this->session_,
+					true,
+					[this]() { this->pending_return_to_title_ = true; }));
 			}
+			return;
 		}
 
 		if (!ptr.tap_released)
@@ -210,23 +394,29 @@ namespace manaclub::game
 			{
 				this->launch_selected_duel();
 			}
-			else if (contains(modal_back_btn, ptr.pos))
+			else if (contains(modal_back_btn, ptr.pos) || !contains(modal_panel_rect, ptr.pos))
 			{
 				this->modal_npc_index_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back);
 			}
 			return;
 		}
 
-		if (contains(deck_prev_btn, ptr.pos))
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const labrador::RectangleF deck_rect =
+			has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
+		if (contains(deck_rect, ptr.pos))
 		{
-			this->cycle_deck(-1);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
 			return;
 		}
-		if (contains(deck_next_btn, ptr.pos))
+		if (has_free_pack && contains(free_pack_btn, ptr.pos))
 		{
-			this->cycle_deck(1);
+			this->open_bonus_booster();
 			return;
 		}
+
 		if (contains(club_prev_btn, ptr.pos))
 		{
 			this->cycle_club(-1);
@@ -237,31 +427,82 @@ namespace manaclub::game
 			this->cycle_club(1);
 			return;
 		}
-		if (contains(gallery_btn, ptr.pos))
+
+		if (this->total_npc_pages() > 1)
 		{
-			this->context()->push(std::make_unique<CardGalleryState>(
-				this->app_, &this->pack_, this->palette_));
+			if (contains(page_prev_btn, ptr.pos))
+			{
+				this->change_npc_page(-1);
+				return;
+			}
+			if (contains(page_next_btn, ptr.pos))
+			{
+				this->change_npc_page(1);
+				return;
+			}
+		}
+
+		if (contains(nav_hall_btn, ptr.pos))
+		{
 			return;
 		}
-		if (contains(quit_btn, ptr.pos))
+		if (contains(nav_decks_btn, ptr.pos))
 		{
-			this->app_->quit();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
+			return;
+		}
+		if (contains(nav_shop_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ShopState>(this->session_));
+			return;
+		}
+		if (contains(nav_cards_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<CardGalleryState>(this->session_));
+			return;
+		}
+		if (contains(nav_menu_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<SettingsState>(
+				this->session_,
+				true,
+				[this]() { this->pending_return_to_title_ = true; }));
 			return;
 		}
 
-		if (this->club_index_ < this->pack_.clubs.size())
+		if (this->club_index_ < this->session_->pack.clubs.size())
 		{
-			const auto& club = this->pack_.clubs[this->club_index_];
+			const auto& club = this->session_->pack.clubs[this->club_index_];
+			const bool club_unlocked =
+				world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
 			const std::size_t start = this->npc_page_ * npcs_per_page;
 			for (std::size_t slot = 0; slot < npcs_per_page; ++slot)
 			{
 				const std::size_t idx = start + slot;
 				if (idx >= club.npcs.size()) break;
-				if (contains(npc_card_rect(slot), ptr.pos))
+				if (!contains(npc_card_rect(slot), ptr.pos)) continue;
+
+				const auto& npc = club.npcs[idx];
+				if (!club_unlocked)
 				{
-					this->open_npc_modal(idx);
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->show_toast(badge_unlock_toast(club.required_badges));
 					return;
 				}
+				const bool npc_unlocked = world::is_npc_unlocked(
+					this->session_->save, this->session_->pack, club.id, npc.id);
+				if (!npc_unlocked)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->show_toast("Beat club members first");
+					return;
+				}
+				this->open_npc_modal(idx);
+				return;
 			}
 		}
 	}
@@ -279,7 +520,14 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const labrador::RenderResources& resources = *this->app_->render_resources();
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours& palette = this->session_->palette;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle title_font = this->session_->title_font;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
@@ -287,117 +535,388 @@ namespace manaclub::game
 
 		list.draw_rect(
 			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->palette_.bg);
+			palette.bg);
 
-		// Header banner
-		draw_panel(list, labrador::RectangleF(12.0f, 10.0f, 264.0f, 54.0f),
-			this->palette_.border, this->palette_.panel);
-		list.draw_text(this->title_font_, "MANACLUB",
-			labrador::Vector2F(20.0f, 14.0f), this->palette_.accent);
-		list.draw_text(this->small_font_, this->pack_.display_name,
-			labrador::Vector2F(20.0f, 36.0f), this->palette_.text);
-		const std::string stats =
-			std::to_string(this->save_.currency) + " " + this->pack_.currency_name +
-			" | " + std::to_string(this->save_.earned_badge_club_ids.size()) + "/" +
-			std::to_string(this->pack_.clubs.size()) + " Badges";
-		list.draw_text(this->small_font_, stats,
-			labrador::Vector2F(20.0f, 49.0f), this->palette_.success);
+		// Top Header (y=4..68)
+		const labrador::Colour header_border =
+			save.champion_defeated ? palette.accent : palette.border;
+		draw_panel(list, header_rect, header_border, palette.panel, 2.0f);
+		list.draw_text(title_font, "MANACLUB",
+			labrador::Vector2F(16.0f, 7.0f), palette.accent);
+
 		const std::string record =
-			std::to_string(this->save_.wins) + "W-" +
-			std::to_string(this->save_.losses) + "L";
-		list.draw_text(this->small_font_, record,
-			labrador::Vector2F(224.0f, 18.0f), this->palette_.text_muted);
+			std::to_string(save.wins) + "W-" + std::to_string(save.losses) + "L";
+		const labrador::Vector2F record_size = resources.measure_text(small_font, record);
+		list.draw_text(small_font, record,
+			labrador::Vector2F(std::floor(272.0f - record_size.x), 10.0f),
+			palette.text_muted);
 
-		// Starter deck selector
-		draw_panel(list, labrador::RectangleF(12.0f, 70.0f, 264.0f, 36.0f),
-			this->palette_.border, this->palette_.panel);
-		const world::DeckDef* deck = world::find_deck(this->pack_, this->save_.selected_deck_id);
-		const std::string deck_label = "Deck: " + (deck != nullptr ? deck->name : this->save_.selected_deck_id);
-		draw_button(list, resources, this->mono_font_, deck_prev_btn, "<", this->palette_);
-		draw_centered_text(list, resources, this->mono_font_,
-			labrador::RectangleF(46.0f, 74.0f, 196.0f, 28.0f),
-			truncate_text(resources, this->mono_font_, deck_label, 190.0f),
-			this->palette_.text);
-		draw_button(list, resources, this->mono_font_, deck_next_btn, ">", this->palette_);
+		list.draw_text(small_font,
+			truncate_text(resources, small_font, pack.display_name, 136.0f),
+			labrador::Vector2F(16.0f, 29.0f), palette.text);
 
-		// Club selector
-		draw_panel(list, labrador::RectangleF(12.0f, 110.0f, 264.0f, 32.0f),
-			this->palette_.border, this->palette_.panel_alt);
-		if (this->club_index_ < this->pack_.clubs.size())
+		const std::string currency_text =
+			std::to_string(save.currency) + " " + pack.currency_name;
+		list.draw_text(small_font,
+			truncate_text(resources, small_font, currency_text, 136.0f),
+			labrador::Vector2F(16.0f, 45.0f), palette.success);
+
+		const std::string badge_summary = save.champion_defeated
+			? "CROWNED"
+			: (std::to_string(save.earned_badge_club_ids.size()) + "/" +
+				std::to_string(pack.clubs.size()) + " BADGES");
+		const labrador::Vector2F badge_label_size =
+			resources.measure_text(small_font, badge_summary);
+		list.draw_text(small_font, badge_summary,
+			labrador::Vector2F(std::floor(272.0f - badge_label_size.x), 27.0f),
+			save.champion_defeated ? palette.accent : palette.text_muted);
+
+		if (!pack.clubs.empty())
 		{
-			const auto& club = this->pack_.clubs[this->club_index_];
-			const bool has_badge = world::has_club_badge(this->save_, club.id);
-			const std::string club_label = club.name + (has_badge ? " [BADGE]" : "");
-			draw_button(list, resources, this->mono_font_, club_prev_btn, "<",
-				this->palette_, this->pack_.clubs.size() > 1);
-			draw_centered_text(list, resources, this->small_font_,
-				labrador::RectangleF(46.0f, 112.0f, 196.0f, 28.0f),
-				club_label, has_badge ? this->palette_.success : this->palette_.accent);
-			draw_button(list, resources, this->mono_font_, club_next_btn, ">",
-				this->palette_, this->pack_.clubs.size() > 1);
+			const std::size_t max_visible = 10;
+			const std::size_t count = std::min(pack.clubs.size(), max_visible);
+			const float max_strip_w = 116.0f;
+			const float gap = (count > 6) ? 2.0f : 3.0f;
+			const float raw_size =
+				(max_strip_w - gap * static_cast<float>(count - 1)) /
+				static_cast<float>(count);
+			const float box_size = std::clamp(std::floor(raw_size), 10.0f, 19.0f);
+			const float total_w =
+				box_size * static_cast<float>(count) + gap * static_cast<float>(count - 1);
+			const float start_x = 272.0f - total_w;
+			const float box_y = 41.0f + std::floor((20.0f - box_size) * 0.5f);
 
-			// NPC challenge list
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const auto& c = pack.clubs[i];
+				const bool earned = world::has_club_badge(save, c.id);
+				const bool unlocked = world::is_club_unlocked(save, pack, c.id);
+				const labrador::RectangleF rect(
+					start_x + static_cast<float>(i) * (box_size + gap),
+					box_y,
+					box_size,
+					box_size);
+				draw_badge_box(list, resources, small_font, &this->session_->assets,
+					c.badge_art, rect, palette, earned, !unlocked);
+			}
+		}
+
+		// Active Deck & Bonus Booster strip (y=70..108)
+		const bool has_free_pack = !save.pending_bonus_boosters.empty();
+		const labrador::RectangleF deck_rect =
+			has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
+		const ActiveDeckStatus deck_status = this->active_deck_status();
+		draw_panel(list, deck_rect,
+			deck_status.valid ? palette.border : palette.danger,
+			palette.panel, 1.5f);
+
+		const std::string deck_line = "Deck: " + deck_status.name;
+		list.draw_text(mono_font,
+			truncate_text(resources, mono_font, deck_line, deck_rect.width - 26.0f),
+			labrador::Vector2F(deck_rect.x + 8.0f, deck_rect.y + 5.0f),
+			palette.text);
+
+		const labrador::Colour dot_colour =
+			deck_status.valid ? palette.success : palette.danger;
+		list.draw_rect(
+			labrador::RectangleF(deck_rect.x + 8.0f, deck_rect.y + 24.0f, 6.0f, 6.0f),
+			dot_colour);
+		const std::string status_line = deck_status.valid
+			? ("READY (" + std::to_string(deck_status.card_count) + " cards)")
+			: ("ILLEGAL (" + std::to_string(deck_status.card_count) + ") - TAP TO FIX");
+		list.draw_text(small_font,
+			truncate_text(resources, small_font, status_line, deck_rect.width - 36.0f),
+			labrador::Vector2F(deck_rect.x + 18.0f, deck_rect.y + 21.0f),
+			dot_colour);
+		draw_centered_text(list, resources, mono_font,
+			labrador::RectangleF(deck_rect.x + deck_rect.width - 16.0f, deck_rect.y, 14.0f, deck_rect.height),
+			">", deck_status.valid ? palette.text_muted : palette.danger);
+
+		if (has_free_pack)
+		{
+			const float pulse = 0.5f + 0.5f * std::sin(this->anim_time_ * 5.0f);
+			const labrador::RectangleF glow_rect(
+				free_pack_btn.x - 2.0f,
+				free_pack_btn.y - 2.0f,
+				free_pack_btn.width + 4.0f,
+				free_pack_btn.height + 4.0f);
+			list.draw_rect(glow_rect, palette.accent.premultiplied(0.30f + 0.45f * pulse));
+			const std::string pack_label = (save.pending_bonus_boosters.size() > 1)
+				? ("FREE x" + std::to_string(save.pending_bonus_boosters.size()) + "!")
+				: "FREE PACK!";
+			draw_button(list, resources, small_font, free_pack_btn,
+				pack_label, palette, true, false, true);
+		}
+
+		// Club Selector (y=112..150)
+		if (this->club_index_ < pack.clubs.size())
+		{
+			const auto& club = pack.clubs[this->club_index_];
+			const bool unlocked = world::is_club_unlocked(save, pack, club.id);
+			const bool has_badge = world::has_club_badge(save, club.id);
+
+			labrador::Colour club_border = palette.border;
+			labrador::Colour club_fill = palette.panel_alt;
+			if (!unlocked)
+			{
+				club_border = palette.panel_alt;
+				club_fill = palette.bg;
+			}
+			else if (club.is_champion)
+			{
+				club_border = palette.accent;
+				club_fill = palette.panel;
+			}
+			else if (has_badge)
+			{
+				club_border = palette.success;
+			}
+
+			draw_panel(list, club_panel_rect, club_border, club_fill, 1.5f);
+			draw_button(list, resources, mono_font, club_prev_btn, "<",
+				palette, pack.clubs.size() > 1);
+			draw_button(list, resources, mono_font, club_next_btn, ">",
+				palette, pack.clubs.size() > 1);
+
+			draw_badge_box(list, resources, small_font, &this->session_->assets,
+				club.badge_art, labrador::RectangleF(43.0f, 119.0f, 24.0f, 24.0f),
+				palette, has_badge, !unlocked);
+
+			const labrador::Colour name_colour = !unlocked
+				? palette.text_muted
+				: (club.is_champion
+					? palette.accent
+					: (has_badge ? palette.success : palette.text));
+			list.draw_text(mono_font,
+				truncate_text(resources, mono_font, club.name, 172.0f),
+				labrador::Vector2F(72.0f, 116.0f), name_colour);
+
+			if (!unlocked)
+			{
+				const std::string lock_label =
+					"LOCKED (Need " + std::to_string(club.required_badges) +
+					(club.required_badges == 1 ? " Badge)" : " Badges)");
+				list.draw_text(small_font,
+					truncate_text(resources, small_font, lock_label, 172.0f),
+					labrador::Vector2F(72.0f, 132.0f), palette.accent);
+			}
+			else if (has_badge)
+			{
+				const labrador::RectangleF pill(72.0f, 132.0f, 44.0f, 13.0f);
+				list.draw_rect(pill, palette.success);
+				draw_centered_text(list, resources, small_font, pill, "BADGE",
+					contrasting_ink(palette.success));
+				list.draw_text(small_font,
+					truncate_text(resources, small_font, club.badge_name, 122.0f),
+					labrador::Vector2F(120.0f, 132.0f), palette.success);
+			}
+			else if (club.is_champion)
+			{
+				list.draw_text(small_font, "CHAMPION CLUB",
+					labrador::Vector2F(72.0f, 132.0f), palette.accent);
+			}
+			else
+			{
+				list.draw_text(small_font,
+					truncate_text(resources, small_font, "Badge: " + club.badge_name, 172.0f),
+					labrador::Vector2F(72.0f, 132.0f), palette.text_muted);
+			}
+
+			// NPC List (y=154..450)
 			const std::size_t start = this->npc_page_ * npcs_per_page;
 			for (std::size_t slot = 0; slot < npcs_per_page; ++slot)
 			{
 				const std::size_t idx = start + slot;
 				if (idx >= club.npcs.size()) break;
 				const auto& npc = club.npcs[idx];
-				const bool beaten = world::is_npc_defeated(this->save_, npc.id);
+				const bool beaten = world::is_npc_defeated(save, npc.id);
+				const bool npc_unlocked =
+					unlocked && world::is_npc_unlocked(save, pack, club.id, npc.id);
+
 				const labrador::RectangleF card = npc_card_rect(slot);
-				draw_panel(list, card,
-					beaten ? this->palette_.success : this->palette_.border,
-					this->palette_.panel, 1.5f);
-				list.draw_text(this->mono_font_, npc.name,
-					labrador::Vector2F(card.x + 10.0f, card.y + 8.0f), this->palette_.accent);
-				list.draw_text(this->small_font_, npc.title,
-					labrador::Vector2F(card.x + 10.0f, card.y + 26.0f), this->palette_.text_muted);
-				list.draw_text(this->small_font_,
-					"Reward: " + std::to_string(npc.reward_currency) + " " + this->pack_.currency_name,
-					labrador::Vector2F(card.x + 10.0f, card.y + 42.0f), this->palette_.text);
-				draw_centered_text(list, resources, this->small_font_,
-					labrador::RectangleF(card.x + card.width - 78.0f, card.y + 18.0f, 70.0f, 22.0f),
-					beaten ? "BEATEN" : "CHALLENGE",
-					beaten ? this->palette_.success : this->palette_.accent);
+				labrador::Colour card_border = palette.border;
+				labrador::Colour card_fill = palette.panel;
+				if (!npc_unlocked)
+				{
+					card_border = palette.panel_alt;
+					card_fill = palette.panel_alt;
+				}
+				else if (beaten)
+				{
+					card_border = palette.success;
+				}
+				else if (npc.role == world::NpcRole::champion || npc.role == world::NpcRole::leader)
+				{
+					card_border = palette.accent;
+				}
+				draw_panel(list, card, card_border, card_fill, 1.5f);
+
+				const labrador::RectangleF portrait_rect(card.x + 6.0f, card.y + 7.0f, 48.0f, 48.0f);
+				draw_portrait_box(list, resources, small_font, &this->session_->assets,
+					npc.portrait, npc.name, portrait_rect, palette, card_border);
+				if (!npc_unlocked)
+				{
+					list.draw_rect(
+						labrador::RectangleF(
+							portrait_rect.x + 2.0f,
+							portrait_rect.y + 2.0f,
+							portrait_rect.width - 4.0f,
+							portrait_rect.height - 4.0f),
+						labrador::Colour::black.premultiplied(0.45f));
+				}
+
+				list.draw_text(mono_font,
+					truncate_text(resources, mono_font, npc.name, 134.0f),
+					labrador::Vector2F(card.x + 60.0f, card.y + 7.0f),
+					npc_unlocked ? (beaten ? palette.success : palette.accent) : palette.text_muted);
+
+				list.draw_text(small_font,
+					truncate_text(resources, small_font, npc.title, 134.0f),
+					labrador::Vector2F(card.x + 60.0f, card.y + 25.0f),
+					palette.text_muted);
+
+				const bool show_pack_tag = !npc.reward_booster_id.empty() && !beaten;
+				const std::string reward_text =
+					std::to_string(npc.reward_currency) + " " + pack.currency_name;
+				list.draw_text(small_font,
+					truncate_text(resources, small_font, reward_text, show_pack_tag ? 94.0f : 134.0f),
+					labrador::Vector2F(card.x + 60.0f, card.y + 42.0f),
+					npc_unlocked ? palette.text : palette.text_muted);
+
+				if (show_pack_tag)
+				{
+					const labrador::RectangleF pack_pill(card.x + 158.0f, card.y + 41.0f, 36.0f, 13.0f);
+					draw_panel(list, pack_pill,
+						npc_unlocked ? palette.accent : palette.border,
+						npc_unlocked ? palette.panel_alt : palette.bg, 1.0f);
+					draw_centered_text(list, resources, small_font, pack_pill, "PACK",
+						npc_unlocked ? palette.accent : palette.text_muted);
+				}
+
+				draw_role_pill(list, resources, small_font,
+					labrador::RectangleF(card.x + 200.0f, card.y + 8.0f, 66.0f, 15.0f),
+					npc.role, palette, !npc_unlocked);
+
+				const char* status_text = beaten
+					? "BEATEN"
+					: (npc_unlocked ? "CHALLENGE" : "LOCKED");
+				const labrador::Colour status_colour = beaten
+					? palette.success
+					: (npc_unlocked ? palette.accent : palette.text_muted);
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(card.x + 200.0f, card.y + 30.0f, 66.0f, 22.0f),
+					status_text, status_colour);
+			}
+
+			const std::size_t pages = this->total_npc_pages();
+			if (pages > 1)
+			{
+				draw_button(list, resources, mono_font, page_prev_btn, "<", palette);
+				draw_centered_text(list, resources, small_font, page_label_rect,
+					std::to_string(this->npc_page_ + 1) + " / " + std::to_string(pages),
+					palette.text);
+				draw_button(list, resources, mono_font, page_next_btn, ">", palette);
+			}
+			else if (!unlocked)
+			{
+				draw_panel(list, club_lock_hint_rect, palette.accent, palette.panel_alt, 1.0f);
+				draw_centered_text(list, resources, small_font, club_lock_hint_rect,
+					badge_unlock_toast(club.required_badges), palette.accent);
 			}
 		}
 
-		// Footer buttons
-		draw_button(list, resources, this->mono_font_, gallery_btn, "CARD GALLERY", this->palette_);
-		draw_button(list, resources, this->mono_font_, quit_btn, "QUIT", this->palette_);
+		// Bottom 5-button Nav Bar (y=458..506, height 48px)
+		draw_button(list, resources, small_font, nav_hall_btn, "HALL", palette, true, true, false);
+		draw_button(list, resources, small_font, nav_decks_btn, "DECKS", palette);
+		draw_button(list, resources, small_font, nav_shop_btn, "SHOP", palette);
+		draw_button(list, resources, small_font, nav_cards_btn, "CARDS", palette);
+		draw_button(list, resources, small_font, nav_menu_btn, "MENU", palette);
 
-		// NPC challenge modal
-		if (this->modal_npc_index_.has_value() && this->club_index_ < this->pack_.clubs.size())
+		// Challenge Modal
+		if (this->modal_npc_index_.has_value() && this->club_index_ < pack.clubs.size())
 		{
-			const auto& club = this->pack_.clubs[this->club_index_];
+			const auto& club = pack.clubs[this->club_index_];
 			const auto& npc = club.npcs[*this->modal_npc_index_];
-			const world::DeckDef* npc_deck = world::find_deck(this->pack_, npc.deck_id);
+			const world::DeckDef* npc_deck = world::find_deck(pack, npc.deck_id);
+			const bool beaten = world::is_npc_defeated(save, npc.id);
 
 			list.draw_rect(
 				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
 				labrador::Colour::black.premultiplied(0.75f));
-			draw_panel(list, labrador::RectangleF(20.0f, 130.0f, 248.0f, 244.0f),
-				this->palette_.accent, this->palette_.panel, 2.5f);
-			draw_centered_text(list, resources, this->title_font_,
-				labrador::RectangleF(20.0f, 144.0f, 248.0f, 26.0f),
-				npc.name, this->palette_.accent);
-			draw_centered_text(list, resources, this->small_font_,
-				labrador::RectangleF(20.0f, 170.0f, 248.0f, 16.0f),
-				npc.title + " - " + (npc_deck != nullptr ? npc_deck->name : npc.deck_id),
-				this->palette_.text_muted);
+			draw_panel(list, modal_panel_rect, palette.accent, palette.panel, 2.5f);
 
-			draw_panel(list, labrador::RectangleF(32.0f, 194.0f, 224.0f, 84.0f),
-				this->palette_.border, this->palette_.panel_alt, 1.0f);
-			list.draw_text(this->mono_font_, this->modal_wrapped_greeting_,
-				labrador::Vector2F(40.0f, 202.0f), this->palette_.text);
+			draw_portrait_box(list, resources, small_font, &this->session_->assets,
+				npc.portrait, npc.name, modal_portrait_rect, palette, palette.accent);
 
-			draw_centered_text(list, resources, this->small_font_,
-				labrador::RectangleF(20.0f, 288.0f, 248.0f, 20.0f),
-				"Reward: " + std::to_string(npc.reward_currency) + " " + this->pack_.currency_name,
-				this->palette_.success);
+			draw_role_pill(list, resources, small_font,
+				labrador::RectangleF(110.0f, 108.0f, 70.0f, 16.0f),
+				npc.role, palette, false);
 
-			draw_button(list, resources, this->mono_font_, modal_duel_btn, "DUEL!", this->palette_, true, false, true);
-			draw_button(list, resources, this->mono_font_, modal_back_btn, "BACK", this->palette_);
+			list.draw_text(mono_font,
+				truncate_text(resources, mono_font, npc.name, 148.0f),
+				labrador::Vector2F(110.0f, 128.0f), palette.accent);
+			list.draw_text(small_font,
+				truncate_text(resources, small_font, npc.title, 148.0f),
+				labrador::Vector2F(110.0f, 147.0f), palette.text_muted);
+			list.draw_text(small_font,
+				truncate_text(resources, small_font,
+					"Deck: " + (npc_deck != nullptr ? npc_deck->name : npc.deck_id), 148.0f),
+				labrador::Vector2F(110.0f, 162.0f), palette.text);
+
+			draw_panel(list, labrador::RectangleF(30.0f, 188.0f, 228.0f, 96.0f),
+				palette.border, palette.panel_alt, 1.0f);
+			list.draw_text(mono_font, this->modal_wrapped_greeting_,
+				labrador::Vector2F(38.0f, 196.0f), palette.text);
+
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(24.0f, 292.0f, 240.0f, 18.0f),
+				"Reward: " + std::to_string(npc.reward_currency) + " " + pack.currency_name,
+				palette.success);
+
+			if (!npc.reward_booster_id.empty())
+			{
+				if (!beaten)
+				{
+					const world::BoosterDef* booster =
+						world::find_booster(pack, npc.reward_booster_id);
+					const std::string booster_name =
+						booster != nullptr ? booster->name : npc.reward_booster_id;
+					draw_centered_text(list, resources, small_font,
+						labrador::RectangleF(24.0f, 311.0f, 240.0f, 18.0f),
+						truncate_text(resources, small_font,
+							"+ 1st Win: " + booster_name, 232.0f),
+						palette.accent);
+				}
+				else
+				{
+					draw_centered_text(list, resources, small_font,
+						labrador::RectangleF(24.0f, 311.0f, 240.0f, 18.0f),
+						"1st-win pack already claimed",
+						palette.text_muted);
+				}
+			}
+
+			if (!deck_status.valid)
+			{
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(24.0f, 333.0f, 240.0f, 18.0f),
+					"Active deck invalid - fix in DECKS",
+					palette.danger);
+			}
+
+			draw_button(list, resources, mono_font, modal_duel_btn, "DUEL!",
+				palette, true, false, true);
+			draw_button(list, resources, mono_font, modal_back_btn, "BACK", palette);
+		}
+
+		// Toast overlay (always on top, including over modal)
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		{
+			const labrador::RectangleF toast_rect(16.0f, 418.0f, 256.0f, 30.0f);
+			draw_panel(list, toast_rect, palette.accent, palette.bg, 2.0f);
+			draw_centered_text(list, resources, small_font, toast_rect,
+				truncate_text(resources, small_font, this->toast_text_, 244.0f),
+				palette.accent);
 		}
 	}
 }

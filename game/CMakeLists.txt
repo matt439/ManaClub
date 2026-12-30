@@ -21,9 +21,16 @@ labrador_add_game(ManaClub
         game_session.cpp
         ui_theme.cpp
         card_renderer.cpp
+        states/title_state.cpp
+        states/starter_picker_state.cpp
+        states/club_hall_state.cpp
+        states/shop_state.cpp
+        states/booster_open_state.cpp
+        states/deck_builder_state.cpp
+        states/settings_state.cpp
+        states/victory_state.cpp
         states/card_gallery_state.cpp
         states/duel_state.cpp
-        states/club_hall_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html
     DPI_MANIFEST dpi_aware.manifest

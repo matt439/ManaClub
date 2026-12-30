@@ -294,6 +294,10 @@ namespace
 			{
 				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
 			}
+			else if (rules::needs_trigger_target(match))
+			{
+				actor = match.pending_triggers.front().controller;
+			}
 			else if (rules::needs_attacker_declaration(match))
 			{
 				actor = match.active_player;

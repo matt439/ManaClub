@@ -14,6 +14,8 @@ namespace manaclub::game
 		std::string_view source_name = "campaign_save");
 
 	std::string campaign_save_path(std::string_view pack_id);
+	bool campaign_save_exists(std::string_view pack_id);
+	void delete_campaign_save(std::string_view pack_id);
 	world::CampaignSave load_campaign_save(const world::PackData& pack);
 	void save_campaign_save(const world::CampaignSave& save);
 }

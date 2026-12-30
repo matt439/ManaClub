@@ -3,6 +3,7 @@
 #include "engine/input/mouse.h"
 #include "engine/input/touch.h"
 #include "engine/math/rectanglef.h"
+#include "engine/math/rectanglei.h"
 #include "engine/math/vector2f.h"
 #include "engine/render/camera.h"
 #include "engine/render/colour.h"
@@ -19,6 +20,8 @@
 
 namespace manaclub::game
 {
+	class PackAssets;
+
 	inline constexpr float logical_width = 288.0f;
 	inline constexpr float logical_height = 512.0f;
 
@@ -49,9 +52,18 @@ namespace manaclub::game
 		const rules::CardDef& card,
 		const PaletteColours& palette) noexcept;
 
+	labrador::Colour rarity_colour(
+		rules::CardRarity rarity,
+		const PaletteColours& palette) noexcept;
+
 	labrador::Colour contrasting_ink(const labrador::Colour& bg) noexcept;
 
 	bool contains(const labrador::RectangleF& rect, const labrador::Vector2F& pt) noexcept;
+
+	labrador::RectangleI world_rect_to_clip(
+		const labrador::RectangleF& world_rect,
+		const labrador::Camera& camera,
+		const labrador::Viewport& viewport) noexcept;
 
 	std::string truncate_text(
 		const labrador::RenderResources& resources,
@@ -152,4 +164,26 @@ namespace manaclub::game
 		const labrador::Vector2F& to,
 		const labrador::Colour& colour,
 		float shaft_width = 2.5f);
+
+	void draw_portrait_box(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		std::string_view portrait_key,
+		std::string_view fallback_name,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		const labrador::Colour& border_colour);
+
+	void draw_badge_box(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		std::string_view badge_key,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		bool earned,
+		bool locked = false);
 }

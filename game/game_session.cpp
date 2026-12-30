@@ -1,0 +1,212 @@
+#include "game/game_session.h"
+
+#include "engine/app/content_root.h"
+#include "engine/input/keyboard.h"
+#include "engine/input/mouse.h"
+#include "engine/input/touch.h"
+#include "engine/render/render_resources.h"
+#include "game/pack_loader.h"
+#include "game/save_io.h"
+
+#include <array>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		std::string join_path(const std::string& base, const std::string& leaf)
+		{
+			if (base.empty() || base.back() == '/' || base.back() == '\\')
+			{
+				return base + leaf;
+			}
+			return base + "/" + leaf;
+		}
+
+		struct AudioPrefs
+		{
+			float sfx_volume = 0.8f;
+			float music_volume = 0.6f;
+			bool muted = false;
+		};
+
+		AudioPrefs capture_audio_prefs(const world::CampaignSave& save) noexcept
+		{
+			return AudioPrefs{ save.sfx_volume, save.music_volume, save.muted };
+		}
+
+		void restore_audio_prefs(world::CampaignSave& save, const AudioPrefs& prefs) noexcept
+		{
+			save.sfx_volume = prefs.sfx_volume;
+			save.music_volume = prefs.music_volume;
+			save.muted = prefs.muted;
+		}
+
+		bool detect_user_gesture(const labrador::Application& app) noexcept
+		{
+			if (const labrador::Keyboard* keyboard = app.keyboard(); keyboard != nullptr)
+			{
+				for (int i = static_cast<int>(labrador::Key::a);
+					i < static_cast<int>(labrador::Key::count); ++i)
+				{
+					const auto key = static_cast<labrador::Key>(i);
+					if (key == labrador::Key::escape)
+					{
+						continue;
+					}
+					if (keyboard->pressed(key))
+					{
+						return true;
+					}
+				}
+			}
+
+			if (const labrador::Mouse* mouse = app.mouse(); mouse != nullptr)
+			{
+				constexpr std::array<labrador::MouseButton, 5> buttons = {
+					labrador::MouseButton::left,
+					labrador::MouseButton::right,
+					labrador::MouseButton::middle,
+					labrador::MouseButton::x1,
+					labrador::MouseButton::x2,
+				};
+				for (const labrador::MouseButton btn : buttons)
+				{
+					if (mouse->pressed(btn))
+					{
+						return true;
+					}
+				}
+			}
+
+			if (const labrador::Touch* touch = app.touch(); touch != nullptr)
+			{
+				for (const labrador::TouchPoint& pt : touch->points())
+				{
+					if (touch->pressed(pt.id))
+					{
+						return true;
+					}
+				}
+			}
+
+			return false;
+		}
+	}
+
+	void GameSession::init(labrador::Application* app_ptr, bool saves_enabled)
+	{
+		if (this->initialized)
+		{
+			return;
+		}
+		if (app_ptr == nullptr)
+		{
+			throw std::invalid_argument("GameSession::init requires a non-null Application.");
+		}
+
+		this->app = app_ptr;
+		this->enable_saves = saves_enabled;
+
+		labrador::RenderResources* resources = this->app->render_resources();
+		this->title_font = resources->resolve_sprite_font("ui_title");
+		this->mono_font = resources->resolve_sprite_font("ui_mono");
+		this->small_font = resources->resolve_sprite_font("ui_small");
+
+		this->content_root = labrador::executable_directory();
+		this->active_pack_id = read_active_pack_id(this->content_root);
+		this->pack_dir = join_path(join_path(this->content_root, "packs"), this->active_pack_id);
+		this->pack = load_pack_from_directory(this->pack_dir);
+		this->palette = build_palette(this->pack.palette);
+
+		if (this->enable_saves)
+		{
+			std::error_code ec;
+			this->has_existing_save =
+				std::filesystem::exists(campaign_save_path(this->pack.id), ec) && !ec;
+			this->save = this->has_existing_save
+				? load_campaign_save(this->pack)
+				: world::make_default_save(this->pack);
+		}
+		else
+		{
+			this->has_existing_save = false;
+			this->save = world::make_default_save(this->pack);
+		}
+
+		this->assets.load(*this->app, this->pack_dir, this->pack);
+		this->audio.init(this->app->audio_device(), this->app->audio_resources());
+		this->audio.bind_music(this->assets.club_bgm(), this->assets.duel_bgm());
+		this->apply_audio_settings();
+
+		this->victory_shown_this_session = false;
+		this->initialized = true;
+	}
+
+	void GameSession::persist_save()
+	{
+		if (this->enable_saves)
+		{
+			save_campaign_save(this->save);
+			this->has_existing_save = true;
+		}
+	}
+
+	void GameSession::start_new_game_with_starter(const std::string& starter_deck_id)
+	{
+		const AudioPrefs prefs = capture_audio_prefs(this->save);
+		this->save = world::make_new_game_save(this->pack, starter_deck_id);
+		restore_audio_prefs(this->save, prefs);
+		this->victory_shown_this_session = false;
+		this->apply_audio_settings();
+		this->persist_save();
+	}
+
+	void GameSession::reset_save()
+	{
+		const AudioPrefs prefs = capture_audio_prefs(this->save);
+		if (this->enable_saves)
+		{
+			const std::string path = campaign_save_path(this->pack.id);
+			std::error_code ec;
+			if (std::filesystem::exists(path, ec) && !ec)
+			{
+				std::filesystem::remove(path, ec);
+			}
+			labrador::sync_user_save_directory();
+		}
+		this->save = world::make_default_save(this->pack);
+		restore_audio_prefs(this->save, prefs);
+		this->has_existing_save = false;
+		this->victory_shown_this_session = false;
+		this->apply_audio_settings();
+	}
+
+	void GameSession::apply_audio_settings()
+	{
+		this->audio.apply_settings(
+			this->save.sfx_volume,
+			this->save.music_volume,
+			this->save.muted);
+	}
+
+	void GameSession::poll_audio(float dt)
+	{
+		if (this->app != nullptr && !this->audio.unlocked() && detect_user_gesture(*this->app))
+		{
+			this->audio.notify_user_gesture();
+		}
+		this->audio.update(dt);
+	}
+
+	std::uint64_t GameSession::next_rng_seed() noexcept
+	{
+		std::uint64_t z = (this->next_seed += 0x9E3779B97F4A7C15ULL);
+		z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+		z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+		return z ^ (z >> 31U);
+	}
+}

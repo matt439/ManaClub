@@ -7,15 +7,259 @@
 #include "rules/catalog.h"
 #include "rules/match.h"
 
+#include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace manaclub;
 
 namespace
 {
+	class TempPackDir
+	{
+	public:
+		TempPackDir(std::string_view label)
+		{
+			static std::atomic<int> counter{ 0 };
+			const int id = counter.fetch_add(1);
+			path_ = std::filesystem::temp_directory_path() /
+				("manaclub_pack_loader_test_" + std::string(label) + "_" + std::to_string(id));
+			std::filesystem::remove_all(path_);
+			std::filesystem::create_directories(path_);
+		}
+
+		~TempPackDir()
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(path_, ec);
+		}
+
+		TempPackDir(const TempPackDir&) = delete;
+		TempPackDir& operator=(const TempPackDir&) = delete;
+
+		const std::filesystem::path& path() const noexcept
+		{
+			return path_;
+		}
+
+		void write_file(std::string_view filename, std::string_view content) const
+		{
+			std::ofstream out(path_ / filename, std::ios::binary | std::ios::trunc);
+			REQUIRE(out.is_open());
+			out << content;
+			REQUIRE(out.good());
+		}
+
+	private:
+		std::filesystem::path path_;
+	};
+
+	void write_base_v1_pack(const TempPackDir& dir)
+	{
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"]
+})");
+		dir.write_file("palette.json", R"({
+  "name": "Test Palette",
+  "max_colors": 16,
+  "bg_hex": "101018",
+  "panel_hex": "202030",
+  "border_hex": "404060",
+  "accent_hex": "d0a040",
+  "text_hex": "f0f0f8"
+})");
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2 }
+  ]
+})");
+		dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_one",
+      "name": "Starter One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "unit_w", "count": 2 }
+      ]
+    }
+  ]
+})");
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_one",
+      "name": "Hall One",
+      "badge_name": "First Crest",
+      "npcs": [
+        {
+          "id": "npc_one",
+          "name": "Rowan",
+          "title": "Host",
+          "deck_id": "starter_one",
+          "greeting": "Ready to duel?",
+          "reward_currency": 25
+        }
+      ]
+    }
+  ]
+})");
+	}
+
+	void write_base_v2_pack(const TempPackDir& dir)
+	{
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "audio": { "club_bgm": "club_bgm", "duel_bgm": "duel_bgm" },
+  "art_sheets": { "card_art": "card_art", "portraits": "portraits", "badges": "badges" },
+  "duplicate_refund": { "common": 12, "uncommon": 30, "rare": 60 }
+})");
+		dir.write_file("palette.json", R"({
+  "name": "Test Palette V2",
+  "max_colors": 32,
+  "bg_hex": "101018",
+  "panel_hex": "202030",
+  "border_hex": "404060",
+  "accent_hex": "d0a040",
+  "text_hex": "f0f0f8"
+})");
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Plain Field", "cost": "0", "type": "land", "rarity": "common", "produces": "W", "art": "land_w" },
+    { "id": "land_r", "name": "Red Ridge", "cost": "0", "type": "land", "rarity": "common", "produces": "R", "art": "land_r" },
+    {
+      "id": "unit_common",
+      "name": "Vanguard Squire",
+      "cost": "W",
+      "type": "creature",
+      "rarity": "common",
+      "power": 1,
+      "toughness": 2,
+      "triggers": [
+        { "event": "when_enters", "effect": { "kind": "add_plus_counters", "amount": 1, "target": "self" } }
+      ],
+      "art": "unit_common"
+    },
+    {
+      "id": "unit_uncommon",
+      "name": "Cinder Scout",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "power": 2,
+      "toughness": 1,
+      "keywords": ["haste"],
+      "triggers": [
+        { "event": "when_dies", "effect": { "kind": "deal_damage", "amount": 1, "target": "any" } }
+      ],
+      "art": "unit_uncommon"
+    },
+    {
+      "id": "spell_rare",
+      "name": "Banner Surge",
+      "cost": "2W",
+      "type": "sorcery",
+      "rarity": "rare",
+      "effect": { "kind": "add_plus_counters", "amount": 2, "target": "friendly_creature" },
+      "art": "spell_rare"
+    }
+  ]
+})");
+		dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_v2",
+      "name": "Starter V2",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "unit_common", "count": 2 }
+      ]
+    }
+  ]
+})");
+		dir.write_file("boosters.json", R"({
+  "boosters": [
+    {
+      "id": "starter_pack",
+      "name": "Starter Pack",
+      "price": 90,
+      "required_badges": 0,
+      "slots": [
+        { "rarity": "common", "count": 2, "colors": ["W"] },
+        { "rarity": "uncommon", "count": 1, "colors": ["R"] },
+        { "rarity": "rare", "count": 1 }
+      ]
+    }
+  ]
+})");
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_v2",
+      "name": "Hall V2",
+      "badge_name": "Sun Crest",
+      "required_badges": 0,
+      "is_champion": false,
+      "badge_art": "badge_sun",
+      "npcs": [
+        {
+          "id": "npc_member",
+          "name": "Alden",
+          "title": "Apprentice",
+          "role": "member",
+          "portrait": "npc_alden",
+          "deck_id": "starter_v2",
+          "greeting": "Shall we begin?",
+          "victory_line": "Well played.",
+          "defeat_line": "I will train harder.",
+          "reward_currency": 40,
+          "reward_booster_id": "starter_pack"
+        }
+      ]
+    },
+    {
+      "id": "citadel_v2",
+      "name": "Citadel V2",
+      "badge_name": "Crown Crest",
+      "required_badges": 1,
+      "is_champion": true,
+      "badge_art": "badge_crown",
+      "npcs": [
+        {
+          "id": "npc_champ",
+          "name": "Sera",
+          "title": "Champion",
+          "role": "champion",
+          "portrait": "npc_sera",
+          "deck_id": "starter_v2",
+          "greeting": "Face the crown.",
+          "victory_line": "A worthy duel.",
+          "defeat_line": "You take the crown.",
+          "reward_currency": 200
+        }
+      ]
+    }
+  ]
+})");
+	}
+
 	void check_pack_and_starters(const std::filesystem::path& pack_dir)
 	{
 		const world::PackData pack = game::load_pack_from_directory(pack_dir.string());
@@ -97,6 +341,7 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 		case rules::EffectKind::buff_until_eot: has_buff = true; break;
 		case rules::EffectKind::draw_cards: has_draw = true; break;
 		case rules::EffectKind::gain_life: has_gain_life = true; break;
+		case rules::EffectKind::add_plus_counters: break;
 		case rules::EffectKind::none: break;
 		}
 	}
@@ -113,33 +358,387 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 	CHECK(has_gain_life);
 }
 
-TEST_CASE("campaign save JSON round-trips and rejects unknown keys")
+TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core booster")
+{
+	TempPackDir dir("v1");
+	write_base_v1_pack(dir);
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.id == "synth_v1");
+	CHECK(pack.audio.club_bgm.empty());
+	CHECK(pack.audio.duel_bgm.empty());
+	CHECK(pack.art_sheets.card_art.empty());
+	CHECK(pack.duplicate_refund.common == 10);
+	CHECK(pack.duplicate_refund.uncommon == 25);
+	CHECK(pack.duplicate_refund.rare == 50);
+	REQUIRE(pack.boosters.size() == 1);
+	CHECK(pack.boosters[0].id == "core_booster");
+	CHECK(pack.clubs[0].required_badges == 0);
+	CHECK_FALSE(pack.clubs[0].is_champion);
+	CHECK(pack.clubs[0].npcs[0].role == world::NpcRole::member);
+}
+
+TEST_CASE("synthetic v2 pack loads all additive fields and boosters.json")
+{
+	TempPackDir dir("v2");
+	write_base_v2_pack(dir);
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.id == "synth_v2");
+	CHECK(pack.audio.club_bgm == "club_bgm");
+	CHECK(pack.audio.duel_bgm == "duel_bgm");
+	CHECK(pack.art_sheets.card_art == "card_art");
+	CHECK(pack.art_sheets.portraits == "portraits");
+	CHECK(pack.art_sheets.badges == "badges");
+	CHECK(pack.duplicate_refund.common == 12);
+	CHECK(pack.duplicate_refund.uncommon == 30);
+	CHECK(pack.duplicate_refund.rare == 60);
+
+	const rules::CardDef* common_card = world::find_card(pack, "unit_common");
+	REQUIRE(common_card != nullptr);
+	CHECK(common_card->rarity == rules::CardRarity::common);
+	CHECK(common_card->art == "unit_common");
+	REQUIRE(common_card->triggers.size() == 1);
+	CHECK(common_card->triggers[0].event == rules::TriggerEvent::when_enters);
+	CHECK(common_card->triggers[0].effect.kind == rules::EffectKind::add_plus_counters);
+	CHECK(common_card->triggers[0].effect.amount == 1);
+	CHECK(common_card->triggers[0].effect.target == rules::EffectTarget::self);
+
+	const rules::CardDef* uncommon_card = world::find_card(pack, "unit_uncommon");
+	REQUIRE(uncommon_card != nullptr);
+	CHECK(uncommon_card->rarity == rules::CardRarity::uncommon);
+	REQUIRE(uncommon_card->triggers.size() == 1);
+	CHECK(uncommon_card->triggers[0].event == rules::TriggerEvent::when_dies);
+	CHECK(uncommon_card->triggers[0].effect.target == rules::EffectTarget::any);
+
+	const rules::CardDef* rare_card = world::find_card(pack, "spell_rare");
+	REQUIRE(rare_card != nullptr);
+	CHECK(rare_card->rarity == rules::CardRarity::rare);
+	CHECK(rare_card->effect.target == rules::EffectTarget::friendly_creature);
+
+	REQUIRE(pack.boosters.size() == 1);
+	CHECK(pack.boosters[0].id == "starter_pack");
+	CHECK(pack.boosters[0].price == 90);
+	REQUIRE(pack.boosters[0].slots.size() == 3);
+	CHECK(pack.boosters[0].slots[0].colors.size() == 1);
+	CHECK(pack.boosters[0].slots[0].colors[0] == rules::ManaColor::white);
+	CHECK(pack.boosters[0].slots[1].colors.size() == 1);
+	CHECK(pack.boosters[0].slots[1].colors[0] == rules::ManaColor::red);
+	CHECK(pack.boosters[0].slots[2].colors.empty());
+
+	REQUIRE(pack.clubs.size() == 2);
+	CHECK(pack.clubs[0].badge_art == "badge_sun");
+	CHECK(pack.clubs[0].npcs[0].role == world::NpcRole::member);
+	CHECK(pack.clubs[0].npcs[0].portrait == "npc_alden");
+	CHECK(pack.clubs[0].npcs[0].reward_booster_id == "starter_pack");
+	CHECK(pack.clubs[0].npcs[0].victory_line == "Well played.");
+	CHECK(pack.clubs[0].npcs[0].defeat_line == "I will train harder.");
+	CHECK(pack.clubs[1].required_badges == 1);
+	CHECK(pack.clubs[1].is_champion);
+	CHECK(pack.clubs[1].npcs[0].role == world::NpcRole::champion);
+}
+
+TEST_CASE("pack loader rejects unknown keys in all v2 nested objects")
+{
+	SUBCASE("audio")
+	{
+		TempPackDir dir("bad_audio");
+		write_base_v2_pack(dir);
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "audio": { "club_bgm": "club_bgm", "extra_track": "x" }
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("art_sheets")
+	{
+		TempPackDir dir("bad_art_sheets");
+		write_base_v2_pack(dir);
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "art_sheets": { "card_art": "card_art", "unknown_sheet": "x" }
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("duplicate_refund")
+	{
+		TempPackDir dir("bad_refund");
+		write_base_v2_pack(dir);
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "duplicate_refund": { "common": 10, "mythic": 100 }
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("trigger")
+	{
+		TempPackDir dir("bad_trigger");
+		write_base_v2_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Plain", "cost": "0", "type": "land", "produces": "W" },
+    {
+      "id": "unit_common",
+      "name": "Bad Trigger Unit",
+      "cost": "W",
+      "type": "creature",
+      "power": 1,
+      "toughness": 1,
+      "triggers": [
+        { "event": "when_enters", "effect": { "kind": "gain_life", "amount": 1 }, "extra": true }
+      ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("effect")
+	{
+		TempPackDir dir("bad_effect");
+		write_base_v2_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Plain", "cost": "0", "type": "land", "produces": "W" },
+    {
+      "id": "unit_common",
+      "name": "Bad Effect Spell",
+      "cost": "W",
+      "type": "sorcery",
+      "effect": { "kind": "gain_life", "amount": 1, "extra_field": 2 }
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("booster")
+	{
+		TempPackDir dir("bad_booster");
+		write_base_v2_pack(dir);
+		dir.write_file("boosters.json", R"({
+  "boosters": [
+    {
+      "id": "starter_pack",
+      "name": "Starter Pack",
+      "price": 90,
+      "extra": true,
+      "slots": [ { "rarity": "common", "count": 1 } ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("booster slot")
+	{
+		TempPackDir dir("bad_slot");
+		write_base_v2_pack(dir);
+		dir.write_file("boosters.json", R"({
+  "boosters": [
+    {
+      "id": "starter_pack",
+      "name": "Starter Pack",
+      "price": 90,
+      "slots": [ { "rarity": "common", "count": 1, "foil": true } ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("club v2 fields")
+	{
+		TempPackDir dir("bad_club");
+		write_base_v2_pack(dir);
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_v2",
+      "name": "Hall V2",
+      "badge_name": "Sun Crest",
+      "unknown_club_field": 1,
+      "npcs": [
+        {
+          "id": "npc_member",
+          "name": "Alden",
+          "title": "Apprentice",
+          "deck_id": "starter_v2",
+          "greeting": "Hi",
+          "reward_currency": 10
+        }
+      ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("npc v2 fields")
+	{
+		TempPackDir dir("bad_npc");
+		write_base_v2_pack(dir);
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_v2",
+      "name": "Hall V2",
+      "badge_name": "Sun Crest",
+      "npcs": [
+        {
+          "id": "npc_member",
+          "name": "Alden",
+          "title": "Apprentice",
+          "deck_id": "starter_v2",
+          "greeting": "Hi",
+          "reward_currency": 10,
+          "unknown_npc_field": "oops"
+        }
+      ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+}
+
+TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 {
 	world::CampaignSave save;
-	save.schema_version = 1;
+	save.schema_version = world::current_save_schema_version;
 	save.pack_id = "demo";
 	save.selected_deck_id = "ember_vanguard";
 	save.currency = 110;
 	save.wins = 3;
 	save.losses = 1;
-	save.draws = 0;
+	save.draws = 2;
 	save.defeated_npc_ids = { "club_host_rowan", "club_scout_bren" };
 	save.earned_badge_club_ids = { "founders_hall" };
+	save.collection = { { "demo_ward_guard", 3 }, { "demo_spark_runner", 4 } };
+	save.custom_decks = {
+		{ "Alpha", { { "demo_plains", 20 }, { "demo_ward_guard", 3 } } },
+		{ "Deck 2", {} },
+		{ "Deck 3", {} },
+		{ "Deck 4", {} },
+	};
+	save.active_deck_slot = 0;
+	save.pending_bonus_boosters = { "ember_pack" };
+	save.champion_defeated = true;
+	save.sfx_volume = 0.75f;
+	save.music_volume = 0.5f;
+	save.muted = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	const world::CampaignSave loaded = game::parse_campaign_save(json, "test_save.json");
+	const world::CampaignSave loaded = game::parse_campaign_save(json, "test_save_v2.json");
+	CHECK(loaded.schema_version == 2);
 	CHECK(loaded.pack_id == "demo");
 	CHECK(loaded.selected_deck_id == "ember_vanguard");
 	CHECK(loaded.currency == 110);
 	CHECK(loaded.wins == 3);
 	CHECK(loaded.losses == 1);
-	CHECK(loaded.draws == 0);
+	CHECK(loaded.draws == 2);
 	CHECK(loaded.defeated_npc_ids == save.defeated_npc_ids);
 	CHECK(loaded.earned_badge_club_ids == save.earned_badge_club_ids);
+	CHECK(loaded.collection == save.collection);
+	REQUIRE(loaded.custom_decks.size() == 4);
+	CHECK(loaded.custom_decks[0].name == "Alpha");
+	REQUIRE(loaded.custom_decks[0].entries.size() == 2);
+	CHECK(loaded.custom_decks[0].entries[0].card_id == "demo_plains");
+	CHECK(loaded.custom_decks[0].entries[0].count == 20);
+	CHECK(loaded.active_deck_slot == 0);
+	CHECK(loaded.pending_bonus_boosters == save.pending_bonus_boosters);
+	CHECK(loaded.champion_defeated);
+	CHECK(loaded.sfx_volume == doctest::Approx(0.75f));
+	CHECK(loaded.music_volume == doctest::Approx(0.5f));
+	CHECK(loaded.muted);
 
+	// Unknown key in v1 save rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"extra":true})", "bad.json"),
+		game::parse_campaign_save(R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"extra":true})", "bad_v1.json"),
 		std::runtime_error);
+
+	// Unknown key in v2 save rejected.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":2,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"extra":1})", "bad_v2.json"),
+		std::runtime_error);
+
+	// Unsupported schema version rejected.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":3,"pack_id":"demo"})", "bad_v3.json"),
+		std::runtime_error);
+}
+
+TEST_CASE("campaign save v1 parses and migrates cleanly to v2 via sanitize_save")
+{
+	const std::string v1_json = R"({
+  "schema_version": 1,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 75,
+  "wins": 2,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": ["npc_one"],
+  "earned_badge_club_ids": ["hall_one"]
+})";
+
+	world::CampaignSave save = game::parse_campaign_save(v1_json, "legacy_v1.json");
+	CHECK(save.schema_version == 1);
+	CHECK(save.currency == 75);
+	CHECK(save.wins == 2);
+
+	TempPackDir dir("v1_migrate");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	world::sanitize_save(save, pack);
+	CHECK(save.schema_version == 2);
+	CHECK(save.currency == 75);
+	CHECK(save.wins == 2);
+	CHECK(save.losses == 1);
+	CHECK(save.defeated_npc_ids == std::vector<std::string>{ "npc_one" });
+	CHECK(save.earned_badge_club_ids == std::vector<std::string>{ "hall_one" });
+	CHECK(save.collection.at("unit_w") == 2);
+	CHECK(save.custom_decks.size() == world::max_custom_deck_slots);
+	CHECK(save.active_deck_slot == 0);
+}
+
+TEST_CASE("campaign_save_exists and delete_campaign_save manage save file lifecycle")
+{
+	const std::string temp_pack_id = "manaclub_unit_test_save_io_temp";
+	game::delete_campaign_save(temp_pack_id);
+	CHECK_FALSE(game::campaign_save_exists(temp_pack_id));
+
+	world::CampaignSave save;
+	save.pack_id = temp_pack_id;
+	save.selected_deck_id = "ember_vanguard";
+	save.currency = 42;
+	game::save_campaign_save(save);
+	CHECK(game::campaign_save_exists(temp_pack_id));
+
+	game::delete_campaign_save(temp_pack_id);
+	CHECK_FALSE(game::campaign_save_exists(temp_pack_id));
 }
 
 TEST_CASE("configured external packs load and validate when present")

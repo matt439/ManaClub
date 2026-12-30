@@ -31,7 +31,8 @@ namespace manaclub::game
 		const rules::CardDef& def,
 		const PaletteColours& palette,
 		TileHighlight highlight,
-		float flash_alpha = 0.0f);
+		float flash_alpha = 0.0f,
+		const PackAssets* assets = nullptr);
 
 	void draw_hand_card_tile(
 		labrador::DrawList& list,
@@ -41,7 +42,8 @@ namespace manaclub::game
 		const rules::CardDef& def,
 		const PaletteColours& palette,
 		bool playable,
-		bool selected);
+		bool selected,
+		const PackAssets* assets = nullptr);
 
 	void draw_card_inspector_overlay(
 		labrador::DrawList& list,
@@ -55,5 +57,6 @@ namespace manaclub::game
 		const std::string& wrapped_flavor,
 		const PaletteColours& palette,
 		bool draw_backdrop = true,
-		const std::string& footer_hint = "Tap anywhere / Esc to close");
+		const std::string& footer_hint = "Tap anywhere / Esc to close",
+		const PackAssets* assets = nullptr);
 }

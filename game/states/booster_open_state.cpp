@@ -1,0 +1,1327 @@
+#include "game/states/booster_open_state.h"
+
+#include "engine/core/state_context.h"
+#include "engine/input/gamepads.h"
+#include "engine/input/keyboard.h"
+#include "engine/math/rectanglef.h"
+#include "engine/render/render_resources.h"
+#include "game/card_renderer.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		constexpr float pi = 3.14159265f;
+		constexpr float reveal_anim_duration_sec = 0.28f;
+		constexpr std::size_t summary_cards_per_page = 6;
+		constexpr std::size_t max_mini_slots = 6;
+
+		const labrador::RectangleF header_rect(12.0f, 12.0f, 264.0f, 46.0f);
+
+		// Stage 1: sealed foil pack (120x176 virtual px, centered).
+		const labrador::RectangleF sealed_pack_rect(84.0f, 134.0f, 120.0f, 176.0f);
+		const labrador::RectangleF tear_btn(44.0f, 424.0f, 200.0f, 42.0f);
+
+		// Stage 2: revealing spotlight card + controls.
+		const labrador::RectangleF spotlight_rect(60.0f, 76.0f, 168.0f, 228.0f);
+		const labrador::RectangleF reveal_pill_rect(72.0f, 312.0f, 144.0f, 20.0f);
+		const labrador::RectangleF reveal_next_btn(12.0f, 424.0f, 128.0f, 40.0f);
+		const labrador::RectangleF reveal_all_btn(148.0f, 424.0f, 128.0f, 40.0f);
+		const labrador::RectangleF view_summary_btn(12.0f, 424.0f, 264.0f, 40.0f);
+
+		// Stage 3: summary grid + pagination + done button.
+		const labrador::RectangleF refund_banner_rect(12.0f, 336.0f, 264.0f, 24.0f);
+		const labrador::RectangleF summary_prev_btn(12.0f, 396.0f, 56.0f, 38.0f);
+		const labrador::RectangleF summary_page_rect(76.0f, 396.0f, 136.0f, 38.0f);
+		const labrador::RectangleF summary_next_btn(220.0f, 396.0f, 56.0f, 38.0f);
+		const labrador::RectangleF done_btn(12.0f, 454.0f, 264.0f, 42.0f);
+
+		float ease_out_back(float t) noexcept
+		{
+			const float c1 = 1.70158f;
+			const float c3 = c1 + 1.0f;
+			const float u = std::clamp(t, 0.0f, 1.0f) - 1.0f;
+			return 1.0f + c3 * u * u * u + c1 * u * u;
+		}
+
+		std::string_view card_art_key(const rules::CardDef& def) noexcept
+		{
+			return !def.art.empty() ? std::string_view(def.art) : std::string_view(def.id);
+		}
+
+		const char* rarity_label(rules::CardRarity rarity) noexcept
+		{
+			switch (rarity)
+			{
+			case rules::CardRarity::common: return "COMMON";
+			case rules::CardRarity::uncommon: return "UNCOMMON";
+			case rules::CardRarity::rare: return "RARE";
+			}
+			return "COMMON";
+		}
+
+		const char* rarity_short_label(rules::CardRarity rarity) noexcept
+		{
+			switch (rarity)
+			{
+			case rules::CardRarity::common: return "C";
+			case rules::CardRarity::uncommon: return "U";
+			case rules::CardRarity::rare: return "R";
+			}
+			return "C";
+		}
+
+		const char* trigger_badge_label(const rules::CardDef& def) noexcept
+		{
+			if (def.triggers.empty())
+			{
+				return nullptr;
+			}
+			bool has_enters = false;
+			bool has_dies = false;
+			for (const rules::TriggerDef& trg : def.triggers)
+			{
+				if (trg.event == rules::TriggerEvent::when_enters)
+				{
+					has_enters = true;
+				}
+				else if (trg.event == rules::TriggerEvent::when_dies)
+				{
+					has_dies = true;
+				}
+			}
+			if (has_enters && !has_dies) return "ETB";
+			if (has_dies && !has_enters) return "DIES";
+			return "TRG";
+		}
+
+		std::string format_spotlight_meta(const rules::CardDef& def)
+		{
+			std::string line(rules::to_string(def.type));
+			if (def.type == rules::CardType::land && def.produces.has_value())
+			{
+				line += " [+" + std::string(1, rules::to_char(*def.produces)) + "]";
+			}
+			return line;
+		}
+
+		void draw_diamond_gem(
+			labrador::DrawList& list,
+			const labrador::Vector2F& center,
+			float radius,
+			const labrador::Colour& fill)
+		{
+			const float outer_r = radius + 1.0f;
+			const std::array<labrador::Vector2F, 4> backing = {{
+				labrador::Vector2F(center.x, center.y - outer_r),
+				labrador::Vector2F(center.x + outer_r, center.y),
+				labrador::Vector2F(center.x, center.y + outer_r),
+				labrador::Vector2F(center.x - outer_r, center.y),
+			}};
+			list.draw_polygon(backing, labrador::Colour(10, 12, 18));
+
+			const std::array<labrador::Vector2F, 4> gem = {{
+				labrador::Vector2F(center.x, center.y - radius),
+				labrador::Vector2F(center.x + radius, center.y),
+				labrador::Vector2F(center.x, center.y + radius),
+				labrador::Vector2F(center.x - radius, center.y),
+			}};
+			list.draw_polygon(gem, fill);
+		}
+
+		labrador::RectangleF mini_slot_rect(std::size_t vis_index, std::size_t vis_count) noexcept
+		{
+			const float slot_w = 38.0f;
+			const float slot_h = 46.0f;
+			const float gap = 5.0f;
+			const float total_w = static_cast<float>(vis_count) * slot_w +
+				static_cast<float>(vis_count > 0 ? vis_count - 1 : 0) * gap;
+			const float start_x = std::floor((logical_width - total_w) * 0.5f);
+			return labrador::RectangleF(
+				start_x + static_cast<float>(vis_index) * (slot_w + gap),
+				362.0f,
+				slot_w,
+				slot_h);
+		}
+
+		labrador::RectangleF summary_card_rect(std::size_t slot, std::size_t page_item_count) noexcept
+		{
+			const float card_w = 80.0f;
+			const float card_h = 96.0f;
+			const float gap_x = 10.0f;
+			const std::size_t row = slot / 3;
+			const std::size_t col = slot % 3;
+			const std::size_t row_count = (row == 0)
+				? std::min<std::size_t>(3, page_item_count)
+				: (page_item_count > 3 ? page_item_count - 3 : 0);
+			const float row_w = static_cast<float>(row_count) * card_w +
+				static_cast<float>(row_count > 0 ? row_count - 1 : 0) * gap_x;
+			const float row_x = std::floor((logical_width - row_w) * 0.5f);
+			const float y = (row == 0) ? 70.0f : 198.0f;
+			return labrador::RectangleF(
+				row_x + static_cast<float>(col) * (card_w + gap_x),
+				y,
+				card_w,
+				card_h);
+		}
+	}
+
+	BoosterOpenState::BoosterOpenState(
+		std::shared_ptr<GameSession> session,
+		world::BoosterOpenResult result)
+		: session_(std::move(session))
+		, result_(std::move(result))
+	{
+		if (this->session_ == nullptr || this->session_->app == nullptr)
+		{
+			throw std::invalid_argument("BoosterOpenState requires an initialized GameSession.");
+		}
+	}
+
+	void BoosterOpenState::init()
+	{
+		this->elapsed_time_ = 0.0f;
+		this->revealed_count_ = 0;
+		this->summary_page_ = 0;
+		this->reveal_anim_ = 1.0f;
+		this->flash_alpha_ = 0.0f;
+		this->particles_.clear();
+		this->inspected_index_.reset();
+		this->cached_reveal_rules_.clear();
+		this->inspected_rules_.clear();
+		this->inspected_flavor_.clear();
+
+		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::sealed;
+		this->refresh_view();
+	}
+
+	void BoosterOpenState::refresh_view()
+	{
+		const labrador::Vector2F resolution =
+			this->session_->app->resolution_manager()->resolution_vec();
+		this->viewport_ = labrador::Viewport(
+			labrador::RectangleF(labrador::Vector2F::zero, resolution));
+		this->camera_ = labrador::Camera::frame(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			this->viewport_);
+	}
+
+	const rules::CardDef* BoosterOpenState::find_pull_card(std::size_t index) const noexcept
+	{
+		if (index >= this->result_.pulls.size())
+		{
+			return nullptr;
+		}
+		return world::find_card(this->session_->pack, this->result_.pulls[index].card_id);
+	}
+
+	labrador::Colour BoosterOpenState::pack_theme_colour() const noexcept
+	{
+		const PaletteColours& palette = this->session_->palette;
+		if (const world::BoosterDef* booster =
+			world::find_booster(this->session_->pack, this->result_.booster_id))
+		{
+			for (const world::BoosterSlot& slot : booster->slots)
+			{
+				if (!slot.colors.empty())
+				{
+					return palette.mana_colors[rules::color_index(slot.colors.front())];
+				}
+			}
+		}
+		if (const rules::CardDef* first = this->find_pull_card(0))
+		{
+			return card_accent_colour(*first, palette);
+		}
+		return palette.accent;
+	}
+
+	float BoosterOpenState::next_unit_float() noexcept
+	{
+		std::uint32_t x = this->fx_rng_;
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		this->fx_rng_ = x;
+		return static_cast<float>(x & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+	}
+
+	void BoosterOpenState::spawn_burst(
+		float cx,
+		float cy,
+		int count,
+		float min_speed,
+		float max_speed,
+		const labrador::Colour& primary,
+		const labrador::Colour& secondary)
+	{
+		for (int i = 0; i < count; ++i)
+		{
+			const float angle = this->next_unit_float() * 2.0f * pi;
+			const float speed = min_speed + (max_speed - min_speed) * this->next_unit_float();
+			const float life = 0.35f + 0.40f * this->next_unit_float();
+			SparkParticle p;
+			p.x = cx + (this->next_unit_float() - 0.5f) * 20.0f;
+			p.y = cy + (this->next_unit_float() - 0.5f) * 20.0f;
+			p.vx = std::cos(angle) * speed;
+			p.vy = std::sin(angle) * speed - 20.0f;
+			p.size = (this->next_unit_float() > 0.6f) ? 4.0f : 2.5f;
+			p.life = life;
+			p.max_life = life;
+			p.colour = (i % 3 == 0) ? secondary : primary;
+			this->particles_.push_back(p);
+		}
+	}
+
+	void BoosterOpenState::trigger_flash(const labrador::Colour& colour, float alpha) noexcept
+	{
+		this->flash_colour_ = colour;
+		this->flash_alpha_ = std::max(this->flash_alpha_, alpha);
+	}
+
+	void BoosterOpenState::update_effects(float dt)
+	{
+		if (this->reveal_anim_ < 1.0f)
+		{
+			this->reveal_anim_ = std::min(1.0f, this->reveal_anim_ + dt / reveal_anim_duration_sec);
+		}
+		if (this->flash_alpha_ > 0.0f)
+		{
+			this->flash_alpha_ = std::max(0.0f, this->flash_alpha_ - dt * 2.4f);
+		}
+		for (std::size_t i = this->particles_.size(); i > 0; --i)
+		{
+			SparkParticle& p = this->particles_[i - 1];
+			p.life -= dt;
+			if (p.life <= 0.0f)
+			{
+				this->particles_[i - 1] = this->particles_.back();
+				this->particles_.pop_back();
+				continue;
+			}
+			p.x += p.vx * dt;
+			p.y += p.vy * dt;
+			p.vy += 120.0f * dt;
+		}
+	}
+
+	void BoosterOpenState::tear_pack()
+	{
+		const PaletteColours& palette = this->session_->palette;
+		this->session_->audio.play_sfx(SfxId::booster_tear);
+		this->trigger_flash(labrador::Colour::white, 0.85f);
+		this->spawn_burst(
+			sealed_pack_rect.x + sealed_pack_rect.width * 0.5f,
+			sealed_pack_rect.y + sealed_pack_rect.height * 0.45f,
+			30,
+			55.0f,
+			190.0f,
+			this->pack_theme_colour(),
+			palette.accent);
+		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::revealing;
+		this->revealed_count_ = 0;
+		this->reveal_anim_ = 1.0f;
+	}
+
+	void BoosterOpenState::cache_reveal_rules_text()
+	{
+		this->cached_reveal_rules_.clear();
+		if (this->revealed_count_ == 0)
+		{
+			return;
+		}
+		const rules::CardDef* def = this->find_pull_card(this->revealed_count_ - 1);
+		if (def == nullptr || def->rules_text.empty())
+		{
+			return;
+		}
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->cached_reveal_rules_ = resources->wrap_text(
+			this->session_->small_font, def->rules_text, spotlight_rect.width - 28.0f);
+	}
+
+	void BoosterOpenState::reveal_next()
+	{
+		if (this->revealed_count_ >= this->result_.pulls.size())
+		{
+			this->stage_ = Stage::summary;
+			return;
+		}
+
+		const PaletteColours& palette = this->session_->palette;
+		const world::BoosterPull& pull = this->result_.pulls[this->revealed_count_];
+		this->revealed_count_ += 1;
+		this->reveal_anim_ = 0.0f;
+		this->cache_reveal_rules_text();
+
+		const float cx = spotlight_rect.x + spotlight_rect.width * 0.5f;
+		const float cy = spotlight_rect.y + spotlight_rect.height * 0.45f;
+		if (pull.rarity == rules::CardRarity::rare)
+		{
+			this->session_->audio.play_sfx(SfxId::rare_reveal);
+			this->trigger_flash(palette.accent, 0.52f);
+			this->spawn_burst(cx, cy, 34, 48.0f, 170.0f, palette.accent, labrador::Colour::white);
+		}
+		else if (pull.rarity == rules::CardRarity::uncommon)
+		{
+			this->session_->audio.play_sfx(SfxId::card_flip);
+			this->trigger_flash(rarity_colour(pull.rarity, palette), 0.22f);
+			this->spawn_burst(cx, cy, 14, 34.0f, 100.0f, rarity_colour(pull.rarity, palette), labrador::Colour::white);
+		}
+		else
+		{
+			this->session_->audio.play_sfx(SfxId::card_flip);
+			this->spawn_burst(cx, cy, 8, 28.0f, 75.0f, palette.border, palette.text);
+		}
+	}
+
+	void BoosterOpenState::reveal_all()
+	{
+		const PaletteColours& palette = this->session_->palette;
+		bool found_rare = false;
+		for (std::size_t i = this->revealed_count_; i < this->result_.pulls.size(); ++i)
+		{
+			if (this->result_.pulls[i].rarity == rules::CardRarity::rare)
+			{
+				found_rare = true;
+				break;
+			}
+		}
+
+		this->revealed_count_ = this->result_.pulls.size();
+		this->stage_ = Stage::summary;
+		this->summary_page_ = 0;
+
+		if (found_rare)
+		{
+			this->session_->audio.play_sfx(SfxId::rare_reveal);
+			this->trigger_flash(palette.accent, 0.45f);
+			this->spawn_burst(
+				logical_width * 0.5f,
+				195.0f,
+				32,
+				50.0f,
+				180.0f,
+				palette.accent,
+				labrador::Colour::white);
+		}
+		else
+		{
+			this->session_->audio.play_sfx(SfxId::card_flip);
+		}
+	}
+
+	void BoosterOpenState::open_inspector(std::size_t index)
+	{
+		const rules::CardDef* def = this->find_pull_card(index);
+		if (def == nullptr)
+		{
+			return;
+		}
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->inspected_index_ = index;
+		this->inspected_rules_ = resources->wrap_text(
+			this->session_->mono_font, def->rules_text, 218.0f);
+		this->inspected_flavor_ = resources->wrap_text(
+			this->session_->small_font, def->flavor_text, 218.0f);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void BoosterOpenState::close_inspector()
+	{
+		this->inspected_index_.reset();
+		this->inspected_rules_.clear();
+		this->inspected_flavor_.clear();
+		this->session_->audio.play_sfx(SfxId::ui_back);
+	}
+
+	std::size_t BoosterOpenState::summary_page_count() const noexcept
+	{
+		const std::size_t total = this->result_.pulls.size();
+		if (total == 0)
+		{
+			return 1;
+		}
+		return (total + summary_cards_per_page - 1) / summary_cards_per_page;
+	}
+
+	void BoosterOpenState::step_summary_page(int delta)
+	{
+		const std::size_t pages = this->summary_page_count();
+		if (pages <= 1 || delta == 0)
+		{
+			return;
+		}
+		const int count = static_cast<int>(pages);
+		int next = (static_cast<int>(this->summary_page_) + delta) % count;
+		if (next < 0)
+		{
+			next += count;
+		}
+		this->summary_page_ = static_cast<std::size_t>(next);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	std::size_t BoosterOpenState::mini_strip_start() const noexcept
+	{
+		const std::size_t total = this->result_.pulls.size();
+		if (total <= max_mini_slots)
+		{
+			return 0;
+		}
+		const std::size_t focus = this->revealed_count_ > 0 ? this->revealed_count_ - 1 : 0;
+		const std::size_t half = max_mini_slots / 2;
+		if (focus <= half)
+		{
+			return 0;
+		}
+		return std::min(focus - half, total - max_mini_slots);
+	}
+
+	std::size_t BoosterOpenState::mini_strip_count() const noexcept
+	{
+		return std::min(this->result_.pulls.size(), max_mini_slots);
+	}
+
+	void BoosterOpenState::update(float dt)
+	{
+		this->session_->poll_audio(dt);
+		this->elapsed_time_ += dt;
+		this->update_effects(dt);
+
+		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
+		const labrador::Gamepads& pads = *this->session_->app->gamepads();
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
+
+		bool back_pressed = keyboard.pressed(labrador::Key::escape);
+		bool confirm_pressed =
+			keyboard.pressed(labrador::Key::space) ||
+			keyboard.pressed(labrador::Key::enter);
+		int page_delta = 0;
+		if (keyboard.pressed(labrador::Key::left) || keyboard.pressed(labrador::Key::a))
+		{
+			page_delta -= 1;
+		}
+		if (keyboard.pressed(labrador::Key::right) || keyboard.pressed(labrador::Key::d))
+		{
+			page_delta += 1;
+		}
+
+		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		{
+			if (pads.pressed(slot, labrador::GamepadButton::b))
+			{
+				back_pressed = true;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::a))
+			{
+				confirm_pressed = true;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
+			{
+				page_delta -= 1;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::dpad_right))
+			{
+				page_delta += 1;
+			}
+		}
+
+		if (this->inspected_index_.has_value())
+		{
+			if (back_pressed || confirm_pressed || ptr.tap_released)
+			{
+				this->close_inspector();
+			}
+			return;
+		}
+
+		switch (this->stage_)
+		{
+		case Stage::sealed:
+			if (back_pressed)
+			{
+				this->reveal_all();
+				return;
+			}
+			if (confirm_pressed ||
+				(ptr.tap_released &&
+					(contains(tear_btn, ptr.pos) ||
+						contains(sealed_pack_rect, ptr.pos) ||
+						ptr.pos.y >= 64.0f)))
+			{
+				this->tear_pack();
+			}
+			return;
+
+		case Stage::revealing:
+			if (back_pressed)
+			{
+				this->reveal_all();
+				return;
+			}
+			if (confirm_pressed)
+			{
+				this->reveal_next();
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
+				if (all_revealed && contains(view_summary_btn, ptr.pos))
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->stage_ = Stage::summary;
+					this->summary_page_ = 0;
+					return;
+				}
+				if (!all_revealed && contains(reveal_all_btn, ptr.pos))
+				{
+					this->reveal_all();
+					return;
+				}
+				if (!all_revealed && contains(reveal_next_btn, ptr.pos))
+				{
+					this->reveal_next();
+					return;
+				}
+
+				// Check revealed mini strip taps for quick card inspection.
+				const std::size_t strip_start = this->mini_strip_start();
+				const std::size_t strip_count = this->mini_strip_count();
+				for (std::size_t i = 0; i < strip_count; ++i)
+				{
+					const std::size_t pull_idx = strip_start + i;
+					if (pull_idx < this->revealed_count_ &&
+						contains(mini_slot_rect(i, strip_count), ptr.pos))
+					{
+						this->open_inspector(pull_idx);
+						return;
+					}
+				}
+
+				// Tapping the revealed spotlight card inspects it; otherwise advances reveal.
+				if (this->revealed_count_ > 0 && contains(spotlight_rect, ptr.pos))
+				{
+					this->open_inspector(this->revealed_count_ - 1);
+					return;
+				}
+				this->reveal_next();
+			}
+			return;
+
+		case Stage::summary:
+			if (back_pressed || (ptr.tap_released && contains(done_btn, ptr.pos)))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+				return;
+			}
+			if (confirm_pressed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->pop();
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				const std::size_t pages = this->summary_page_count();
+				if (pages > 1 && contains(summary_prev_btn, ptr.pos))
+				{
+					page_delta -= 1;
+				}
+				else if (pages > 1 && contains(summary_next_btn, ptr.pos))
+				{
+					page_delta += 1;
+				}
+				else
+				{
+					const std::size_t start_idx = this->summary_page_ * summary_cards_per_page;
+					const std::size_t page_items = std::min(
+						summary_cards_per_page,
+						this->result_.pulls.size() - start_idx);
+					for (std::size_t slot = 0; slot < page_items; ++slot)
+					{
+						if (contains(summary_card_rect(slot, page_items), ptr.pos))
+						{
+							this->open_inspector(start_idx + slot);
+							return;
+						}
+					}
+				}
+			}
+			if (page_delta != 0)
+			{
+				this->step_summary_page(page_delta);
+			}
+			return;
+		}
+	}
+
+	void BoosterOpenState::on_window_size_changed(int, int)
+	{
+		this->refresh_view();
+	}
+
+	void BoosterOpenState::draw_sealed(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::Colour theme = this->pack_theme_colour();
+		const float bob = std::round(std::sin(this->elapsed_time_ * 2.8f) * 4.0f);
+		const labrador::RectangleF pack(
+			sealed_pack_rect.x,
+			sealed_pack_rect.y + bob,
+			sealed_pack_rect.width,
+			sealed_pack_rect.height);
+
+		// Soft pedestal shadow under the floating foil pack.
+		list.draw_rect(
+			labrador::RectangleF(pack.x + 12.0f, sealed_pack_rect.y + sealed_pack_rect.height + 10.0f,
+				pack.width - 24.0f, 8.0f),
+			labrador::Colour::black.premultiplied(0.45f));
+
+		// Outer accent halo pulse.
+		const float glow_a = 0.16f + 0.08f * std::sin(this->elapsed_time_ * 4.2f);
+		list.draw_rect(
+			labrador::RectangleF(pack.x - 4.0f, pack.y - 4.0f, pack.width + 8.0f, pack.height + 8.0f),
+			palette.accent.premultiplied(glow_a));
+
+		// Foil pack shell.
+		draw_panel(list, pack, palette.text, theme, 2.5f);
+
+		// Top and bottom serrated crimp edges.
+		list.draw_rect(
+			labrador::RectangleF(pack.x + 2.0f, pack.y + 2.0f, pack.width - 4.0f, 14.0f),
+			palette.accent);
+		list.draw_rect(
+			labrador::RectangleF(pack.x + 2.0f, pack.y + pack.height - 16.0f, pack.width - 4.0f, 14.0f),
+			palette.accent);
+		for (float tx = pack.x + 6.0f; tx < pack.x + pack.width - 6.0f; tx += 9.0f)
+		{
+			list.draw_rect(labrador::RectangleF(tx, pack.y + 2.0f, 3.0f, 9.0f), palette.bg);
+			list.draw_rect(
+				labrador::RectangleF(tx, pack.y + pack.height - 11.0f, 3.0f, 9.0f),
+				palette.bg);
+		}
+
+		// Inner crest panel.
+		const labrador::RectangleF inner(pack.x + 10.0f, pack.y + 28.0f, pack.width - 20.0f, pack.height - 56.0f);
+		draw_panel(list, inner, palette.accent, palette.bg, 1.5f);
+
+		const float cx = inner.x + inner.width * 0.5f;
+		const float cy = inner.y + inner.height * 0.44f;
+		const std::array<labrador::Vector2F, 4> emblem = {{
+			labrador::Vector2F(cx, cy - 30.0f),
+			labrador::Vector2F(cx + 28.0f, cy),
+			labrador::Vector2F(cx, cy + 30.0f),
+			labrador::Vector2F(cx - 28.0f, cy),
+		}};
+		list.draw_polygon(emblem, theme);
+		const std::array<labrador::Vector2F, 4> core = {{
+			labrador::Vector2F(cx, cy - 16.0f),
+			labrador::Vector2F(cx + 15.0f, cy),
+			labrador::Vector2F(cx, cy + 16.0f),
+			labrador::Vector2F(cx - 15.0f, cy),
+		}};
+		list.draw_polygon(core, palette.accent);
+
+		const std::string card_count_label =
+			std::to_string(this->result_.pulls.size()) + " CARDS";
+		draw_centered_text(
+			list, resources, this->session_->mono_font,
+			labrador::RectangleF(inner.x, inner.y + inner.height - 28.0f, inner.width, 20.0f),
+			card_count_label,
+			palette.text);
+
+		// Diagonal animated foil shimmer clipped to the pack rectangle.
+		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+		list.set_clip_rect(world_rect_to_clip(pack, list.camera(), list.viewport()));
+		const float cycle = std::fmod(this->elapsed_time_ * 0.65f, 1.6f);
+		const float shimmer_x = pack.x - 44.0f + cycle * (pack.width + 110.0f);
+		const std::array<labrador::Vector2F, 4> shimmer = {{
+			labrador::Vector2F(shimmer_x, pack.y),
+			labrador::Vector2F(shimmer_x + 22.0f, pack.y),
+			labrador::Vector2F(shimmer_x - 24.0f, pack.y + pack.height),
+			labrador::Vector2F(shimmer_x - 46.0f, pack.y + pack.height),
+		}};
+		list.draw_polygon(shimmer, labrador::Colour::white.premultiplied(0.22f));
+		if (prev_clip.has_value())
+		{
+			list.set_clip_rect(*prev_clip);
+		}
+		else
+		{
+			list.clear_clip_rect();
+		}
+
+		// Prompt text + big button.
+		const float text_pulse = 0.72f + 0.28f * std::sin(this->elapsed_time_ * 5.0f);
+		draw_centered_text(
+			list, resources, this->session_->mono_font,
+			labrador::RectangleF(12.0f, 356.0f, 264.0f, 24.0f),
+			"TAP TO TEAR OPEN!",
+			palette.accent.premultiplied(text_pulse));
+
+		draw_button(
+			list, resources, this->session_->mono_font,
+			tear_btn, "TEAR OPEN", palette,
+			true, false, true);
+	}
+
+	void BoosterOpenState::draw_spotlight_card(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		const world::BoosterPull& pull,
+		const rules::CardDef* def) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::Colour rar_colour = rarity_colour(pull.rarity, palette);
+		const labrador::Colour accent = (def != nullptr)
+			? card_accent_colour(*def, palette)
+			: rar_colour;
+
+		const float t = std::clamp(this->reveal_anim_, 0.0f, 1.0f);
+		const float scale = (t < 1.0f) ? (0.76f + 0.24f * ease_out_back(t)) : 1.0f;
+		const float cx = spotlight_rect.x + spotlight_rect.width * 0.5f;
+		const float cy = spotlight_rect.y + spotlight_rect.height * 0.5f;
+		const float w = spotlight_rect.width * scale;
+		const float h = spotlight_rect.height * scale;
+		const labrador::RectangleF card(cx - w * 0.5f, cy - h * 0.5f, w, h);
+
+		// Rarity aura halo.
+		if (pull.rarity == rules::CardRarity::rare || pull.rarity == rules::CardRarity::uncommon)
+		{
+			const float halo_pad = (pull.rarity == rules::CardRarity::rare) ? 6.0f : 4.0f;
+			const float halo_alpha = (pull.rarity == rules::CardRarity::rare)
+				? (0.34f + 0.14f * std::sin(this->elapsed_time_ * 6.0f))
+				: 0.22f;
+			list.draw_rect(
+				labrador::RectangleF(
+					card.x - halo_pad, card.y - halo_pad,
+					card.width + halo_pad * 2.0f, card.height + halo_pad * 2.0f),
+				rar_colour.premultiplied(halo_alpha));
+		}
+
+		// During the earliest frames of pop-in, render clean expanding card shell.
+		if (t < 0.35f)
+		{
+			draw_panel(list, card, rar_colour, accent, 3.0f);
+			const float flash = 1.0f - (t / 0.35f);
+			list.draw_rect(card, labrador::Colour::white.premultiplied(flash * 0.65f));
+			return;
+		}
+
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		draw_panel(list, spotlight_rect, rar_colour, palette.panel, 2.5f);
+
+		if (def == nullptr)
+		{
+			draw_centered_text(
+				list, resources, mono_font, spotlight_rect, pull.card_id, palette.text);
+			return;
+		}
+
+		// Header strip with card name & inline mana cost.
+		const labrador::RectangleF header(
+			spotlight_rect.x + 4.0f, spotlight_rect.y + 4.0f, spotlight_rect.width - 8.0f, 22.0f);
+		list.draw_rect(header, accent);
+		const std::string title = truncate_text(resources, small_font, def->name, 106.0f);
+		list.draw_text(
+			small_font,
+			title,
+			labrador::Vector2F(std::floor(header.x + 5.0f), std::floor(header.y + 6.0f)),
+			contrasting_ink(accent));
+
+		if (def->type != rules::CardType::land)
+		{
+			draw_mana_cost(
+				list, resources, small_font,
+				header.x + header.width - 4.0f, header.y + header.height * 0.5f,
+				def->cost, palette, 4.2f);
+		}
+		else if (def->produces.has_value())
+		{
+			draw_mana_pip(
+				list, resources, small_font,
+				labrador::Vector2F(header.x + header.width - 9.0f, header.y + header.height * 0.5f),
+				palette.panel,
+				std::string(1, rules::to_char(*def->produces)),
+				4.5f);
+		}
+
+		// Art frame (pack PNG art or tinted fallback).
+		const labrador::RectangleF art(
+			spotlight_rect.x + 10.0f, spotlight_rect.y + 30.0f, spotlight_rect.width - 20.0f, 84.0f);
+		draw_panel(list, art, palette.border, palette.bg, 1.5f);
+		const labrador::RectangleF art_inner(art.x + 2.0f, art.y + 2.0f, art.width - 4.0f, art.height - 4.0f);
+		if (!this->session_->assets.draw_card_art(list, resources, card_art_key(*def), art_inner))
+		{
+			list.draw_rect(
+				labrador::RectangleF(art.x + 14.0f, art.y + 14.0f, art.width - 28.0f, art.height - 28.0f),
+				accent.premultiplied(0.38f));
+			draw_centered_text(
+				list, resources, mono_font, art, rules::to_string(def->type), accent);
+		}
+
+		// Type line + rarity diamond gem.
+		list.draw_text(
+			small_font,
+			truncate_text(resources, small_font, format_spotlight_meta(*def), 112.0f),
+			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(spotlight_rect.y + 121.0f)),
+			palette.accent);
+		draw_diamond_gem(
+			list,
+			labrador::Vector2F(spotlight_rect.x + spotlight_rect.width - 22.0f, spotlight_rect.y + 126.0f),
+			4.0f,
+			rar_colour);
+		list.draw_text(
+			small_font,
+			rarity_short_label(def->rarity),
+			labrador::Vector2F(std::floor(spotlight_rect.x + spotlight_rect.width - 15.0f), std::floor(spotlight_rect.y + 121.0f)),
+			rar_colour);
+
+		// Keywords & trigger indicator row.
+		float rules_y = spotlight_rect.y + 136.0f;
+		const char* trg_label = trigger_badge_label(*def);
+		if (!def->keywords.empty() || trg_label != nullptr)
+		{
+			draw_keyword_badges(
+				list, resources, small_font, spotlight_rect.x + 10.0f, rules_y, def->keywords, palette);
+			if (trg_label != nullptr)
+			{
+				const float tag_w = (trg_label[3] != '\0') ? 24.0f : 20.0f;
+				const labrador::RectangleF trg_box(
+					spotlight_rect.x + spotlight_rect.width - 10.0f - tag_w, rules_y, tag_w, 9.0f);
+				list.draw_rect(trg_box, palette.accent);
+				draw_centered_text(
+					list, resources, small_font, trg_box, trg_label, contrasting_ink(palette.accent));
+			}
+			rules_y += 13.0f;
+		}
+
+		// Rules box (cached wrap, clipped cleanly).
+		const float rules_h = (spotlight_rect.y + 198.0f) - rules_y;
+		const labrador::RectangleF rules_box(
+			spotlight_rect.x + 10.0f, rules_y, spotlight_rect.width - 20.0f, rules_h);
+		draw_panel(list, rules_box, palette.border, palette.panel_alt, 1.0f);
+		if (!this->cached_reveal_rules_.empty())
+		{
+			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+			list.set_clip_rect(world_rect_to_clip(
+				labrador::RectangleF(rules_box.x + 2.0f, rules_box.y + 2.0f,
+					rules_box.width - 4.0f, rules_box.height - 4.0f),
+				list.camera(), list.viewport()));
+			list.draw_text(
+				small_font,
+				this->cached_reveal_rules_,
+				labrador::Vector2F(std::floor(rules_box.x + 4.0f), std::floor(rules_box.y + 4.0f)),
+				palette.text);
+			if (prev_clip.has_value())
+			{
+				list.set_clip_rect(*prev_clip);
+			}
+			else
+			{
+				list.clear_clip_rect();
+			}
+		}
+
+		// Footer: rarity label left, P/T right.
+		list.draw_text(
+			small_font,
+			rarity_label(def->rarity),
+			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(spotlight_rect.y + 206.0f)),
+			rar_colour);
+
+		if (def->type == rules::CardType::creature)
+		{
+			const labrador::RectangleF pt_box(
+				spotlight_rect.x + spotlight_rect.width - 54.0f, spotlight_rect.y + 202.0f, 44.0f, 18.0f);
+			draw_panel(list, pt_box, accent, palette.bg, 1.5f);
+			draw_centered_text(
+				list, resources, mono_font, pt_box,
+				std::to_string(def->power) + "/" + std::to_string(def->toughness),
+				palette.accent);
+		}
+
+		// Brief white pop flash settling over the card.
+		if (t < 0.72f)
+		{
+			const float card_flash = (1.0f - (t - 0.35f) / 0.37f) * 0.35f;
+			list.draw_rect(spotlight_rect, labrador::Colour::white.premultiplied(card_flash));
+		}
+	}
+
+	void BoosterOpenState::draw_revealing(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		if (this->revealed_count_ == 0)
+		{
+			// Ornate face-down card back before first flip.
+			const float bob = std::round(std::sin(this->elapsed_time_ * 3.0f) * 3.0f);
+			const labrador::RectangleF back(
+				spotlight_rect.x, spotlight_rect.y + bob,
+				spotlight_rect.width, spotlight_rect.height);
+			draw_panel(list, back, palette.accent, palette.panel, 2.5f);
+			draw_panel(
+				list,
+				labrador::RectangleF(back.x + 10.0f, back.y + 10.0f, back.width - 20.0f, back.height - 20.0f),
+				palette.border, palette.bg, 1.5f);
+			const float cx = back.x + back.width * 0.5f;
+			const float cy = back.y + back.height * 0.5f;
+			const std::array<labrador::Vector2F, 4> diamond = {{
+				labrador::Vector2F(cx, cy - 36.0f),
+				labrador::Vector2F(cx + 30.0f, cy),
+				labrador::Vector2F(cx, cy + 36.0f),
+				labrador::Vector2F(cx - 30.0f, cy),
+			}};
+			list.draw_polygon(diamond, this->pack_theme_colour());
+			draw_centered_text(list, resources, mono_font, back, "?", palette.accent);
+
+			draw_centered_text(
+				list, resources, mono_font, reveal_pill_rect,
+				"TAP TO REVEAL!", palette.accent);
+		}
+		else
+		{
+			const std::size_t idx = this->revealed_count_ - 1;
+			const world::BoosterPull& pull = this->result_.pulls[idx];
+			const rules::CardDef* def = this->find_pull_card(idx);
+			this->draw_spotlight_card(list, resources, pull, def);
+
+			// NEW! gold pill / duplicate refund pill / owned indicator.
+			if (pull.is_new)
+			{
+				draw_panel(list, reveal_pill_rect, palette.text, palette.accent, 1.5f);
+				draw_centered_text(
+					list, resources, mono_font, reveal_pill_rect,
+					"NEW!", contrasting_ink(palette.accent));
+			}
+			else if (pull.converted_to_currency)
+			{
+				const std::string refund_text = "+" + std::to_string(pull.refund_currency) +
+					" " + this->session_->pack.currency_name;
+				draw_panel(list, reveal_pill_rect, palette.text, palette.success, 1.5f);
+				draw_centered_text(
+					list, resources, small_font, reveal_pill_rect,
+					truncate_text(resources, small_font, refund_text, reveal_pill_rect.width - 10.0f),
+					contrasting_ink(palette.success));
+			}
+			else
+			{
+				draw_panel(list, reveal_pill_rect, palette.border, palette.panel_alt, 1.0f);
+				draw_centered_text(
+					list, resources, small_font, reveal_pill_rect,
+					"+1 TO COLLECTION", palette.text_muted);
+			}
+
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(12.0f, 338.0f, 264.0f, 16.0f),
+				"Tap card to inspect", palette.text_muted);
+		}
+
+		// Mini card progress strip.
+		const std::size_t strip_start = this->mini_strip_start();
+		const std::size_t strip_count = this->mini_strip_count();
+		for (std::size_t i = 0; i < strip_count; ++i)
+		{
+			const std::size_t pull_idx = strip_start + i;
+			const labrador::RectangleF slot_rect = mini_slot_rect(i, strip_count);
+			if (pull_idx >= this->revealed_count_)
+			{
+				draw_panel(list, slot_rect, palette.panel_alt, palette.bg, 1.5f);
+				draw_centered_text(list, resources, small_font, slot_rect, "?", palette.text_muted);
+			}
+			else
+			{
+				const world::BoosterPull& pull = this->result_.pulls[pull_idx];
+				const rules::CardDef* def = this->find_pull_card(pull_idx);
+				const bool current = (pull_idx + 1 == this->revealed_count_);
+				const labrador::Colour rar = rarity_colour(pull.rarity, palette);
+				const labrador::Colour strip_accent = (def != nullptr)
+					? card_accent_colour(*def, palette)
+					: rar;
+
+				draw_panel(
+					list, slot_rect,
+					current ? palette.accent : rar,
+					palette.panel,
+					current ? 2.0f : 1.5f);
+				list.draw_rect(
+					labrador::RectangleF(slot_rect.x + 2.0f, slot_rect.y + 2.0f, slot_rect.width - 4.0f, 7.0f),
+					strip_accent);
+				draw_diamond_gem(
+					list,
+					labrador::Vector2F(slot_rect.x + slot_rect.width * 0.5f, slot_rect.y + 22.0f),
+					4.0f,
+					rar);
+				const char* tag = pull.is_new ? "NEW" : (pull.converted_to_currency ? "+$" : "");
+				if (tag[0] != '\0')
+				{
+					draw_centered_text(
+						list, resources, small_font,
+						labrador::RectangleF(slot_rect.x, slot_rect.y + 30.0f, slot_rect.width, 13.0f),
+						tag,
+						pull.is_new ? palette.accent : palette.success);
+				}
+			}
+		}
+
+		// Bottom action buttons.
+		const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
+		if (all_revealed)
+		{
+			draw_button(
+				list, resources, mono_font,
+				view_summary_btn, "VIEW SUMMARY", palette,
+				true, false, true);
+		}
+		else
+		{
+			draw_button(
+				list, resources, mono_font,
+				reveal_next_btn, "NEXT", palette,
+				true, false, true);
+			draw_button(
+				list, resources, mono_font,
+				reveal_all_btn, "REVEAL ALL", palette,
+				true, false, false);
+		}
+	}
+
+	void BoosterOpenState::draw_summary(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		if (this->result_.pulls.empty())
+		{
+			const labrador::RectangleF empty_rect(24.0f, 156.0f, 240.0f, 80.0f);
+			draw_panel(list, empty_rect, palette.border, palette.panel, 1.5f);
+			draw_centered_text(
+				list, resources, mono_font, empty_rect, "No cards in pack.", palette.text_muted);
+		}
+		else
+		{
+			const std::size_t pages = this->summary_page_count();
+			const std::size_t safe_page = std::min(this->summary_page_, pages - 1);
+			const std::size_t start_idx = safe_page * summary_cards_per_page;
+			const std::size_t page_items = std::min(
+				summary_cards_per_page,
+				this->result_.pulls.size() - start_idx);
+
+			for (std::size_t slot = 0; slot < page_items; ++slot)
+			{
+				const std::size_t pull_idx = start_idx + slot;
+				const world::BoosterPull& pull = this->result_.pulls[pull_idx];
+				const rules::CardDef* def = this->find_pull_card(pull_idx);
+				const labrador::RectangleF card = summary_card_rect(slot, page_items);
+
+				if (def != nullptr)
+				{
+					draw_hand_card_tile(
+						list, resources, small_font, card, *def, palette,
+						pull.rarity == rules::CardRarity::uncommon,
+						pull.rarity == rules::CardRarity::rare,
+						&this->session_->assets);
+				}
+				else
+				{
+					draw_panel(list, card, rarity_colour(pull.rarity, palette), palette.panel, 1.5f);
+					draw_centered_text(list, resources, small_font, card, pull.card_id, palette.text);
+				}
+
+				// NEW! / refund pill under each summary tile.
+				const labrador::RectangleF pill(card.x, card.y + card.height + 3.0f, card.width, 15.0f);
+				if (pull.is_new)
+				{
+					list.draw_rect(pill, palette.accent);
+					draw_centered_text(
+						list, resources, small_font, pill, "NEW!", contrasting_ink(palette.accent));
+				}
+				else if (pull.converted_to_currency)
+				{
+					const std::string refund_text = "+" + std::to_string(pull.refund_currency) +
+						" " + this->session_->pack.currency_name;
+					list.draw_rect(pill, palette.success);
+					draw_centered_text(
+						list, resources, small_font, pill,
+						truncate_text(resources, small_font, refund_text, pill.width - 4.0f),
+						contrasting_ink(palette.success));
+				}
+				else
+				{
+					list.draw_rect(pill, palette.panel_alt);
+					draw_centered_text(
+						list, resources, small_font, pill, "OWNED", palette.text_muted);
+				}
+			}
+
+			if (pages > 1)
+			{
+				draw_button(list, resources, mono_font, summary_prev_btn, "<", palette, true);
+				draw_centered_text(
+					list, resources, mono_font, summary_page_rect,
+					std::to_string(safe_page + 1) + " / " + std::to_string(pages),
+					palette.text);
+				draw_button(list, resources, mono_font, summary_next_btn, ">", palette, true);
+			}
+		}
+
+		if (this->result_.total_refund > 0)
+		{
+			draw_panel(list, refund_banner_rect, palette.success, palette.panel_alt, 1.5f);
+			const std::string refund_line =
+				"Duplicates refunded: +" + std::to_string(this->result_.total_refund) +
+				" " + this->session_->pack.currency_name;
+			draw_centered_text(
+				list, resources, small_font, refund_banner_rect,
+				truncate_text(resources, small_font, refund_line, refund_banner_rect.width - 12.0f),
+				palette.success);
+		}
+
+		if (!this->result_.pulls.empty())
+		{
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(12.0f, 368.0f, 264.0f, 16.0f),
+				"Tap any card to inspect", palette.text_muted);
+		}
+
+		draw_button(
+			list, resources, mono_font,
+			done_btn, "DONE", palette,
+			true, false, true);
+	}
+
+	void BoosterOpenState::draw_particles(labrador::DrawList& list) const
+	{
+		for (const SparkParticle& p : this->particles_)
+		{
+			const float alpha = std::clamp(p.life / p.max_life, 0.0f, 1.0f);
+			const float half = p.size * 0.5f;
+			list.draw_rect(
+				labrador::RectangleF(p.x - half, p.y - half, p.size, p.size),
+				p.colour.premultiplied(alpha));
+		}
+	}
+
+	void BoosterOpenState::draw(labrador::Renderer& renderer) const
+	{
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		if (!list.valid())
+		{
+			return;
+		}
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::FontHandle title_font = this->session_->title_font;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		list.set_viewport(this->viewport_);
+		list.set_camera(this->camera_);
+		list.set_filter(labrador::TextureFilter::point);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			palette.bg);
+
+		// Header panel.
+		draw_panel(list, header_rect, palette.border, palette.panel, 2.0f);
+		draw_centered_text(
+			list, resources, mono_font,
+			labrador::RectangleF(header_rect.x + 6.0f, header_rect.y + 4.0f, header_rect.width - 12.0f, 20.0f),
+			truncate_text(resources, mono_font, this->result_.booster_name, header_rect.width - 16.0f),
+			palette.accent);
+
+		std::string subline;
+		if (this->stage_ == Stage::sealed)
+		{
+			subline = "SEALED BOOSTER PACK";
+		}
+		else if (this->stage_ == Stage::revealing)
+		{
+			subline = std::to_string(this->revealed_count_) + " / " +
+				std::to_string(this->result_.pulls.size());
+		}
+		else
+		{
+			subline = "PACK SUMMARY (" + std::to_string(this->result_.pulls.size()) + " CARDS)";
+		}
+		draw_centered_text(
+			list, resources, small_font,
+			labrador::RectangleF(header_rect.x + 6.0f, header_rect.y + 26.0f, header_rect.width - 12.0f, 16.0f),
+			subline,
+			this->stage_ == Stage::revealing ? palette.text : palette.text_muted);
+
+		switch (this->stage_)
+		{
+		case Stage::sealed:
+			this->draw_sealed(list, resources);
+			break;
+		case Stage::revealing:
+			this->draw_revealing(list, resources);
+			break;
+		case Stage::summary:
+			this->draw_summary(list, resources);
+			break;
+		}
+
+		this->draw_particles(list);
+
+		if (this->flash_alpha_ > 0.01f)
+		{
+			list.draw_rect(
+				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				this->flash_colour_.premultiplied(this->flash_alpha_));
+		}
+
+		if (this->inspected_index_.has_value())
+		{
+			if (const rules::CardDef* def = this->find_pull_card(*this->inspected_index_))
+			{
+				draw_card_inspector_overlay(
+					list,
+					resources,
+					title_font,
+					mono_font,
+					small_font,
+					*def,
+					nullptr,
+					this->inspected_rules_,
+					this->inspected_flavor_,
+					palette,
+					true,
+					"Tap anywhere / Esc to close",
+					&this->session_->assets);
+			}
+		}
+	}
+}

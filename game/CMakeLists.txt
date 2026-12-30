@@ -1,0 +1,43 @@
+add_library(ManaClubPackLoader STATIC
+    pack_loader.cpp
+)
+target_include_directories(ManaClubPackLoader PUBLIC
+    "${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(ManaClubPackLoader
+    PUBLIC
+        ManaClubWorld
+        LabradorEngine
+        labrador_settings
+    PRIVATE
+        labrador_strict_warnings
+)
+
+labrador_add_game(ManaClub
+    SOURCES
+        states/title_state.cpp
+    NATIVE_MAIN main.cpp
+    WEB_SHELL web/shell.html
+    DPI_MANIFEST dpi_aware.manifest
+    WEB_PRELOAD_DIR "${MANACLUB_STAGED_CONTENT_DIR}"
+    LIBRARIES
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        labrador_strict_warnings
+    INCLUDE_DIRS "${CMAKE_SOURCE_DIR}"
+    WEB_IDBFS_SAVES
+    SMOKE_TEST
+    INSTALL_RELEASE
+)
+
+if(TARGET ManaClub_content)
+    add_dependencies(ManaClub_content manaclub_stage_content)
+else()
+    add_dependencies(ManaClub manaclub_stage_content)
+endif()
+
+labrador_bundle_web(ManaClub
+    OUTPUT_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub"
+    HAS_PRELOAD_DATA
+)

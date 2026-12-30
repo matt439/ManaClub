@@ -1,0 +1,9 @@
+{
+  "name": "Retro Dusk 256",
+  "max_colors": 256,
+  "bg_hex": "141824",
+  "panel_hex": "22293b",
+  "border_hex": "687a9c",
+  "accent_hex": "f2c14e",
+  "text_hex": "f4f1ea"
+}

@@ -1,0 +1,30 @@
+{
+  "decks": [
+    {
+      "id": "ember_vanguard",
+      "name": "Ember Vanguard",
+      "cards": [
+        { "card_id": "demo_mountain", "count": 10 },
+        { "card_id": "demo_plains", "count": 10 },
+        { "card_id": "demo_spark_runner", "count": 4 },
+        { "card_id": "demo_ember_knight", "count": 4 },
+        { "card_id": "demo_ward_guard", "count": 4 },
+        { "card_id": "demo_cinder_bolt", "count": 4 },
+        { "card_id": "demo_rally_guard", "count": 4 }
+      ]
+    },
+    {
+      "id": "tide_scholars",
+      "name": "Tide Scholars",
+      "cards": [
+        { "card_id": "demo_island", "count": 10 },
+        { "card_id": "demo_plains", "count": 10 },
+        { "card_id": "demo_wind_owl", "count": 4 },
+        { "card_id": "demo_ward_guard", "count": 4 },
+        { "card_id": "demo_ember_knight", "count": 4 },
+        { "card_id": "demo_deep_study", "count": 4 },
+        { "card_id": "demo_rally_guard", "count": 4 }
+      ]
+    }
+  ]
+}

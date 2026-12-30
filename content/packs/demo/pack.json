@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "demo",
+  "display_name": "ManaClub Demo",
+  "currency_name": "Coins",
+  "min_deck_size": 40,
+  "max_copies_per_card": 4,
+  "starter_decks": [
+    "ember_vanguard",
+    "tide_scholars"
+  ]
+}

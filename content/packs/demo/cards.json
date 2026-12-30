@@ -1,0 +1,139 @@
+{
+  "cards": [
+    {
+      "id": "demo_plains",
+      "name": "Sunfield",
+      "cost": "",
+      "type": "land",
+      "subtypes": ["Basic", "Plains"],
+      "produces": "W",
+      "rules_text": "Tap: Add W.",
+      "flavor_text": "Warm grass beneath a quiet sky."
+    },
+    {
+      "id": "demo_island",
+      "name": "Skypool",
+      "cost": "",
+      "type": "land",
+      "subtypes": ["Basic", "Island"],
+      "produces": "U",
+      "rules_text": "Tap: Add U.",
+      "flavor_text": "Mirrors the drifting clouds."
+    },
+    {
+      "id": "demo_swamp",
+      "name": "Duskfen",
+      "cost": "",
+      "type": "land",
+      "subtypes": ["Basic", "Swamp"],
+      "produces": "B",
+      "rules_text": "Tap: Add B.",
+      "flavor_text": "Lanterns stay dim past midnight."
+    },
+    {
+      "id": "demo_mountain",
+      "name": "Cinderpeak",
+      "cost": "",
+      "type": "land",
+      "subtypes": ["Basic", "Mountain"],
+      "produces": "R",
+      "rules_text": "Tap: Add R.",
+      "flavor_text": "Sparks rise from every ridge."
+    },
+    {
+      "id": "demo_forest",
+      "name": "Mossgrove",
+      "cost": "",
+      "type": "land",
+      "subtypes": ["Basic", "Forest"],
+      "produces": "G",
+      "rules_text": "Tap: Add G.",
+      "flavor_text": "Ancient roots hold the path."
+    },
+    {
+      "id": "demo_spark_runner",
+      "name": "Spark Runner",
+      "cost": "R",
+      "type": "creature",
+      "subtypes": ["Scout"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["haste"],
+      "rules_text": "Haste",
+      "flavor_text": "First through the gate."
+    },
+    {
+      "id": "demo_ember_knight",
+      "name": "Ember Knight",
+      "cost": "1R",
+      "type": "creature",
+      "subtypes": ["Knight"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["first_strike"],
+      "rules_text": "First Strike",
+      "flavor_text": "Steel warmed by resolve."
+    },
+    {
+      "id": "demo_wind_owl",
+      "name": "Wind Owl",
+      "cost": "1U",
+      "type": "creature",
+      "subtypes": ["Bird"],
+      "power": 1,
+      "toughness": 2,
+      "keywords": ["flying"],
+      "rules_text": "Flying",
+      "flavor_text": "Silent wings above the tower."
+    },
+    {
+      "id": "demo_ward_guard",
+      "name": "Ward Guard",
+      "cost": "1W",
+      "type": "creature",
+      "subtypes": ["Soldier"],
+      "power": 2,
+      "toughness": 3,
+      "keywords": ["vigilance"],
+      "rules_text": "Vigilance",
+      "flavor_text": "Always ready for the counterattack."
+    },
+    {
+      "id": "demo_cinder_bolt",
+      "name": "Cinder Bolt",
+      "cost": "R",
+      "type": "instant",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "deal_damage",
+        "amount": 2
+      },
+      "rules_text": "Deal 2 damage to any target."
+    },
+    {
+      "id": "demo_deep_study",
+      "name": "Deep Study",
+      "cost": "1U",
+      "type": "sorcery",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "draw_cards",
+        "amount": 2
+      },
+      "rules_text": "Draw 2 cards."
+    },
+    {
+      "id": "demo_rally_guard",
+      "name": "Rally Guard",
+      "cost": "W",
+      "type": "instant",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "buff_until_eot",
+        "power_delta": 1,
+        "toughness_delta": 2
+      },
+      "rules_text": "Target creature gets +1/+2 until end of turn."
+    }
+  ]
+}

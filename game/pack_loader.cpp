@@ -1,0 +1,327 @@
+#include "game/pack_loader.h"
+
+#include "engine/assets/json.h"
+#include "rules/card.h"
+#include "rules/mana.h"
+
+#include <array>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		std::string join_path(const std::string& dir, std::string_view file)
+		{
+			if (dir.empty() || dir.back() == '/' || dir.back() == '\\')
+			{
+				return dir + std::string(file);
+			}
+			return dir + "/" + std::string(file);
+		}
+
+		world::PaletteInfo load_palette(const std::string& path)
+		{
+			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 7> allowed = {
+				"name",
+				"max_colors",
+				"bg_hex",
+				"panel_hex",
+				"border_hex",
+				"accent_hex",
+				"text_hex",
+			};
+			root.reject_unknown_keys(allowed);
+
+			world::PaletteInfo palette;
+			palette.name = root.string("name");
+			palette.max_colors = root.integer("max_colors");
+			palette.bg_hex = root.string("bg_hex");
+			palette.panel_hex = root.string("panel_hex");
+			palette.border_hex = root.string("border_hex");
+			palette.accent_hex = root.string("accent_hex");
+			palette.text_hex = root.string("text_hex");
+			return palette;
+		}
+
+		rules::SpellEffect load_effect(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 4> allowed = {
+				"kind",
+				"amount",
+				"power_delta",
+				"toughness_delta",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::SpellEffect effect;
+			const std::string kind_text = node.string("kind");
+			try
+			{
+				effect.kind = rules::parse_effect_kind(kind_text);
+			}
+			catch (const std::invalid_argument& err)
+			{
+				throw std::runtime_error(node.where() + ": " + err.what());
+			}
+			effect.amount = node.integer_or("amount", 0);
+			effect.power_delta = node.integer_or("power_delta", 0);
+			effect.toughness_delta = node.integer_or("toughness_delta", 0);
+			return effect;
+		}
+
+		std::vector<rules::CardDef> load_cards(const std::string& path)
+		{
+			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 1> root_allowed = { "cards" };
+			root.reject_unknown_keys(root_allowed);
+
+			const labrador::JsonValue cards_node = root.array("cards");
+			constexpr std::array<std::string_view, 12> card_allowed = {
+				"id",
+				"name",
+				"cost",
+				"type",
+				"subtypes",
+				"produces",
+				"power",
+				"toughness",
+				"keywords",
+				"effect",
+				"rules_text",
+				"flavor_text",
+			};
+
+			std::vector<rules::CardDef> cards;
+			cards.reserve(cards_node.size());
+			for (std::size_t i = 0; i < cards_node.size(); ++i)
+			{
+				const labrador::JsonValue node = cards_node.at(i);
+				node.reject_unknown_keys(card_allowed);
+
+				rules::CardDef card;
+				card.id = node.identifier("id");
+				card.name = node.string("name");
+				try
+				{
+					card.cost = rules::parse_mana_cost(node.string("cost"));
+					card.type = rules::parse_card_type(node.string("type"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(node.where() + ": " + err.what());
+				}
+
+				if (node.has("subtypes"))
+				{
+					const labrador::JsonValue subtypes = node.array("subtypes");
+					for (std::size_t j = 0; j < subtypes.size(); ++j)
+					{
+						card.subtypes.push_back(subtypes.at(j).as_string());
+					}
+				}
+
+				if (node.has("produces"))
+				{
+					try
+					{
+						card.produces = rules::parse_mana_color(node.string("produces"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(node.where() + ": " + err.what());
+					}
+				}
+
+				card.power = node.integer_or("power", 0);
+				card.toughness = node.integer_or("toughness", 0);
+
+				if (node.has("keywords"))
+				{
+					const labrador::JsonValue keywords = node.array("keywords");
+					for (std::size_t j = 0; j < keywords.size(); ++j)
+					{
+						try
+						{
+							card.keywords.add(rules::parse_keyword(keywords.at(j).as_string()));
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(keywords.at(j).where() + ": " + err.what());
+						}
+					}
+				}
+
+				if (node.has("effect"))
+				{
+					card.effect = load_effect(node.object("effect"));
+				}
+
+				card.rules_text = node.string_or("rules_text", "");
+				card.flavor_text = node.string_or("flavor_text", "");
+				cards.push_back(std::move(card));
+			}
+
+			return cards;
+		}
+
+		std::vector<world::DeckDef> load_decks(const std::string& path)
+		{
+			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 1> root_allowed = { "decks" };
+			root.reject_unknown_keys(root_allowed);
+
+			const labrador::JsonValue decks_node = root.array("decks");
+			constexpr std::array<std::string_view, 3> deck_allowed = {
+				"id",
+				"name",
+				"cards",
+			};
+			constexpr std::array<std::string_view, 2> entry_allowed = {
+				"card_id",
+				"count",
+			};
+
+			std::vector<world::DeckDef> decks;
+			decks.reserve(decks_node.size());
+			for (std::size_t i = 0; i < decks_node.size(); ++i)
+			{
+				const labrador::JsonValue node = decks_node.at(i);
+				node.reject_unknown_keys(deck_allowed);
+
+				world::DeckDef deck;
+				deck.id = node.identifier("id");
+				deck.name = node.string("name");
+				const labrador::JsonValue entries = node.array("cards");
+				deck.entries.reserve(entries.size());
+				for (std::size_t j = 0; j < entries.size(); ++j)
+				{
+					const labrador::JsonValue entry_node = entries.at(j);
+					entry_node.reject_unknown_keys(entry_allowed);
+					world::DeckEntry entry;
+					entry.card_id = entry_node.identifier("card_id");
+					entry.count = entry_node.integer("count");
+					deck.entries.push_back(std::move(entry));
+				}
+				decks.push_back(std::move(deck));
+			}
+			return decks;
+		}
+
+		std::vector<world::ClubDef> load_clubs(const std::string& path)
+		{
+			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 1> root_allowed = { "clubs" };
+			root.reject_unknown_keys(root_allowed);
+
+			const labrador::JsonValue clubs_node = root.array("clubs");
+			constexpr std::array<std::string_view, 4> club_allowed = {
+				"id",
+				"name",
+				"badge_name",
+				"npcs",
+			};
+			constexpr std::array<std::string_view, 6> npc_allowed = {
+				"id",
+				"name",
+				"title",
+				"deck_id",
+				"greeting",
+				"reward_currency",
+			};
+
+			std::vector<world::ClubDef> clubs;
+			clubs.reserve(clubs_node.size());
+			for (std::size_t i = 0; i < clubs_node.size(); ++i)
+			{
+				const labrador::JsonValue node = clubs_node.at(i);
+				node.reject_unknown_keys(club_allowed);
+
+				world::ClubDef club;
+				club.id = node.identifier("id");
+				club.name = node.string("name");
+				club.badge_name = node.string("badge_name");
+				const labrador::JsonValue npcs_node = node.array("npcs");
+				club.npcs.reserve(npcs_node.size());
+				for (std::size_t j = 0; j < npcs_node.size(); ++j)
+				{
+					const labrador::JsonValue npc_node = npcs_node.at(j);
+					npc_node.reject_unknown_keys(npc_allowed);
+					world::NpcDef npc;
+					npc.id = npc_node.identifier("id");
+					npc.name = npc_node.string("name");
+					npc.title = npc_node.string("title");
+					npc.deck_id = npc_node.identifier("deck_id");
+					npc.greeting = npc_node.string("greeting");
+					npc.reward_currency = npc_node.integer("reward_currency");
+					club.npcs.push_back(std::move(npc));
+				}
+				clubs.push_back(std::move(club));
+			}
+			return clubs;
+		}
+	}
+
+	std::string read_active_pack_id(const std::string& content_root)
+	{
+		const std::string path = join_path(content_root, "active_pack.json");
+		const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+		const labrador::JsonValue root = doc.root();
+		constexpr std::array<std::string_view, 1> allowed = { "active_pack" };
+		root.reject_unknown_keys(allowed);
+
+		const std::string active_pack = root.identifier("active_pack");
+		if (active_pack.empty())
+		{
+			throw std::runtime_error(root.where() + " 'active_pack' must not be empty.");
+		}
+		return active_pack;
+	}
+
+	world::PackData load_pack_from_directory(const std::string& pack_dir)
+	{
+		const std::string pack_path = join_path(pack_dir, "pack.json");
+		const labrador::JsonDocument doc = labrador::read_json_file(pack_path.c_str());
+		const labrador::JsonValue root = doc.root();
+		constexpr std::array<std::string_view, 7> allowed = {
+			"schema_version",
+			"id",
+			"display_name",
+			"currency_name",
+			"min_deck_size",
+			"max_copies_per_card",
+			"starter_decks",
+		};
+		root.reject_unknown_keys(allowed);
+
+		world::PackData pack;
+		pack.schema_version = root.integer("schema_version");
+		pack.id = root.identifier("id");
+		pack.display_name = root.string("display_name");
+		pack.currency_name = root.string("currency_name");
+		pack.min_deck_size = root.integer("min_deck_size");
+		pack.max_copies_per_card = root.integer("max_copies_per_card");
+
+		const labrador::JsonValue starters = root.array("starter_decks");
+		pack.starter_deck_ids.reserve(starters.size());
+		for (std::size_t i = 0; i < starters.size(); ++i)
+		{
+			pack.starter_deck_ids.push_back(starters.at(i).as_identifier());
+		}
+
+		pack.palette = load_palette(join_path(pack_dir, "palette.json"));
+		pack.cards = load_cards(join_path(pack_dir, "cards.json"));
+		pack.decks = load_decks(join_path(pack_dir, "decks.json"));
+		pack.clubs = load_clubs(join_path(pack_dir, "clubs.json"));
+
+		world::validate_pack(pack);
+		return pack;
+	}
+}

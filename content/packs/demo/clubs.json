@@ -1,0 +1,19 @@
+{
+  "clubs": [
+    {
+      "id": "founders_hall",
+      "name": "Founders Hall",
+      "badge_name": "Starter Crest",
+      "npcs": [
+        {
+          "id": "club_host_rowan",
+          "name": "Rowan",
+          "title": "Hall Host",
+          "deck_id": "tide_scholars",
+          "greeting": "Welcome to ManaClub! Ready for a practice duel?",
+          "reward_currency": 50
+        }
+      ]
+    }
+  ]
+}

@@ -7,11 +7,40 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 using namespace manaclub;
 
 namespace
 {
+	world::NpcDef make_npc(
+		std::string id,
+		std::string name,
+		std::string title,
+		std::string deck_id,
+		std::string greeting,
+		int reward_currency,
+		world::NpcRole role = world::NpcRole::member,
+		std::string portrait = {},
+		std::string reward_booster_id = {},
+		std::string victory_line = {},
+		std::string defeat_line = {})
+	{
+		world::NpcDef npc;
+		npc.id = std::move(id);
+		npc.name = std::move(name);
+		npc.title = std::move(title);
+		npc.deck_id = std::move(deck_id);
+		npc.greeting = std::move(greeting);
+		npc.reward_currency = reward_currency;
+		npc.role = role;
+		npc.portrait = std::move(portrait);
+		npc.reward_booster_id = std::move(reward_booster_id);
+		npc.victory_line = std::move(victory_line);
+		npc.defeat_line = std::move(defeat_line);
+		return npc;
+	}
+
 	world::PackData make_valid_pack()
 	{
 		world::PackData pack;
@@ -55,8 +84,8 @@ namespace
 		club.id = "hall";
 		club.name = "Test Hall";
 		club.badge_name = "Badge";
-		club.npcs.push_back({ "npc_1", "Alex", "Host", "starter", "Hello!", 25 });
-		club.npcs.push_back({ "npc_2", "Jamie", "Champ", "starter", "Ready!", 40 });
+		club.npcs.push_back(make_npc("npc_1", "Alex", "Host", "starter", "Hello!", 25));
+		club.npcs.push_back(make_npc("npc_2", "Jamie", "Champ", "starter", "Ready!", 40));
 		pack.clubs.push_back(club);
 		return pack;
 	}
@@ -169,9 +198,9 @@ namespace
 		club1.name = "First Club";
 		club1.badge_name = "First Crest";
 		club1.required_badges = 0;
-		club1.npcs.push_back({ "c1_m1", "Rowan", "Member", "starter_w", "Hi!", 50, world::NpcRole::member, "", "ember_pack", "GG!", "Try again!" });
-		club1.npcs.push_back({ "c1_m2", "Bren", "Member", "starter_w", "Go!", 60, world::NpcRole::member });
-		club1.npcs.push_back({ "c1_l1", "Mira", "Leader", "starter_w", "Leader!", 100, world::NpcRole::leader, "", "tide_pack" });
+		club1.npcs.push_back(make_npc("c1_m1", "Rowan", "Member", "starter_w", "Hi!", 50, world::NpcRole::member, "", "ember_pack", "GG!", "Try again!"));
+		club1.npcs.push_back(make_npc("c1_m2", "Bren", "Member", "starter_w", "Go!", 60, world::NpcRole::member));
+		club1.npcs.push_back(make_npc("c1_l1", "Mira", "Leader", "starter_w", "Leader!", 100, world::NpcRole::leader, "", "tide_pack"));
 		pack.clubs.push_back(club1);
 
 		world::ClubDef champ;
@@ -180,8 +209,8 @@ namespace
 		champ.badge_name = "Crown";
 		champ.required_badges = 1;
 		champ.is_champion = true;
-		champ.npcs.push_back({ "ch_guard", "Guard", "Sentry", "starter_w", "Halt!", 120, world::NpcRole::member });
-		champ.npcs.push_back({ "ch_boss", "Aurelius", "Champion", "starter_w", "Face me!", 300, world::NpcRole::champion, "", "tide_pack" });
+		champ.npcs.push_back(make_npc("ch_guard", "Guard", "Sentry", "starter_w", "Halt!", 120, world::NpcRole::member));
+		champ.npcs.push_back(make_npc("ch_boss", "Aurelius", "Champion", "starter_w", "Face me!", 300, world::NpcRole::champion, "", "tide_pack"));
 		pack.clubs.push_back(champ);
 
 		return pack;

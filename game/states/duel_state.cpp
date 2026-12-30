@@ -1569,6 +1569,13 @@ namespace manaclub::game
 
 	void DuelState::handle_mulligan_tap(const labrador::Vector2F& pos)
 	{
+		if (contains(menu_btn_rect, pos))
+		{
+			this->show_menu_overlay_ = true;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+
 		auto& p0 = this->match_.players[human_player];
 		if (!p0.mulligan_kept)
 		{
@@ -2369,23 +2376,93 @@ namespace manaclub::game
 				pal.text);
 		}
 		const auto& pool = this->match_.players[human_player].mana_pool;
-		if (pool.total() > 0)
+		const bool has_undo = !this->match_.players[human_player].manual_tapped_lands.empty();
+		const int total_mana = pool.total();
+		if (total_mana > 0)
 		{
-			float px = 196.0f;
-			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			if (total_mana <= 3)
 			{
-				for (int n = 0; n < pool.colored[c]; ++n)
+				float px = 196.0f;
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 				{
-					draw_mana_pip(list, resources, small_font,
-						labrador::Vector2F(px, 263.0f),
+					for (int n = 0; n < pool.colored[c]; ++n)
+					{
+						draw_mana_pip(list, resources, small_font,
+							labrador::Vector2F(px, 263.0f),
+							pal.mana_colors[c],
+							std::string(1, rules::to_char(static_cast<rules::ManaColor>(c))),
+							5.0f);
+						px += 11.0f;
+					}
+				}
+			}
+			else
+			{
+				struct ManaPill
+				{
+					labrador::Colour color;
+					int count = 0;
+					std::string label;
+				};
+				std::vector<ManaPill> pills;
+				pills.reserve(rules::mana_color_count);
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					const int count = pool.colored[c];
+					if (count <= 0) continue;
+					pills.push_back(ManaPill{
 						pal.mana_colors[c],
-						std::string(1, rules::to_char(static_cast<rules::ManaColor>(c))),
-						5.0f);
-					px += 11.0f;
+						count,
+						std::to_string(count) + rules::to_char(static_cast<rules::ManaColor>(c)),
+					});
+				}
+
+				const float area_left = 190.0f;
+				const float area_right = has_undo ? (undo_tap_rect.x - 3.0f) : (logical_width - 6.0f);
+				const float pill_w = 19.0f;
+				const float pill_h = 12.0f;
+				const float gap_x = 2.0f;
+				const float gap_y = 2.0f;
+				const int max_cols = std::max(
+					1, static_cast<int>((area_right - area_left + gap_x) / (pill_w + gap_x)));
+				const std::size_t max_slots = static_cast<std::size_t>(max_cols * 2);
+
+				if (pills.size() > max_slots)
+				{
+					int overflow_mana = 0;
+					for (std::size_t i = max_slots - 1; i < pills.size(); ++i)
+					{
+						overflow_mana += pills[i].count;
+					}
+					pills.resize(max_slots - 1);
+					pills.push_back(ManaPill{
+						pal.accent,
+						overflow_mana,
+						"+" + std::to_string(overflow_mana),
+					});
+				}
+
+				const int rows = static_cast<int>((pills.size() + static_cast<std::size_t>(max_cols) - 1) /
+					static_cast<std::size_t>(max_cols));
+				const float total_h = static_cast<float>(rows) * pill_h +
+					static_cast<float>(rows - 1) * gap_y;
+				const float start_y = std::floor(263.0f - total_h * 0.5f);
+
+				for (std::size_t i = 0; i < pills.size(); ++i)
+				{
+					const int row = static_cast<int>(i) / max_cols;
+					const int col = static_cast<int>(i) % max_cols;
+					const labrador::RectangleF pill_rect(
+						area_left + static_cast<float>(col) * (pill_w + gap_x),
+						start_y + static_cast<float>(row) * (pill_h + gap_y),
+						pill_w, pill_h);
+					list.draw_rect(pill_rect, pills[i].color);
+					draw_centered_text(list, resources, small_font, pill_rect,
+						pills[i].label, contrasting_ink(pills[i].color));
 				}
 			}
 		}
-		if (!this->match_.players[human_player].manual_tapped_lands.empty())
+		if (has_undo)
 		{
 			draw_button(list, resources, small_font, undo_tap_rect, "UNDO", pal);
 		}
@@ -2501,6 +2578,9 @@ namespace manaclub::game
 				draw_button(list, resources, mono_font, mull_redraw_btn,
 					"MULL (" + std::to_string(p0.mulligans_taken) + ")", pal);
 			}
+
+			draw_button(list, resources, small_font, menu_btn_rect, "MENU",
+				pal, true, this->show_menu_overlay_);
 		}
 
 		if (this->show_stack_popup_ && !this->match_.stack.empty())

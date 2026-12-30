@@ -126,7 +126,7 @@ namespace manaclub::game
 	void TitleState::enter_starter_picker()
 	{
 		this->confirm_overwrite_ = false;
-		this->context()->push(std::make_unique<StarterPickerState>(this->session_, true));
+		this->context()->transition_to(std::make_unique<StarterPickerState>(this->session_, true));
 	}
 
 	void TitleState::enter_club_hall()

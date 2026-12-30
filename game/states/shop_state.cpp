@@ -305,23 +305,22 @@ namespace manaclub::game
 		}
 
 		const std::string booster_id = pending.front();
-		pending.erase(pending.begin());
-
 		std::optional<world::BoosterOpenResult> result = world::open_booster(
 			this->session_->save,
 			this->session_->pack,
 			booster_id,
 			this->session_->next_rng_seed(),
 			false);
-		this->session_->persist_save();
-		this->clamp_page();
-
 		if (!result.has_value())
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast("Bonus booster unavailable.");
 			return;
 		}
+
+		pending.erase(pending.begin());
+		this->session_->persist_save();
+		this->clamp_page();
 
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(

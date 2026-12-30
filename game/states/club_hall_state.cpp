@@ -338,7 +338,7 @@ namespace manaclub::game
 		}
 		pending.erase(pending.begin());
 		this->session_->persist_save();
-		this->session_->audio.play_sfx(SfxId::booster_tear);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
 	}

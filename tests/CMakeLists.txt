@@ -35,10 +35,6 @@ target_link_libraries(ManaClubPackLoaderTests PRIVATE
     labrador_settings
     labrador_strict_warnings
 )
-target_compile_definitions(ManaClubPackLoaderTests PRIVATE
-    MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
-    MANACLUB_EXTRA_PACKS_DIR="${MANACLUB_EXTRA_PACKS_DIR}"
-)
 add_test(NAME ManaClubPackLoaderTests COMMAND ManaClubPackLoaderTests)
 
 if(EMSCRIPTEN)
@@ -51,5 +47,10 @@ if(EMSCRIPTEN)
     target_compile_definitions(ManaClubPackLoaderTests PRIVATE
         MANACLUB_DEMO_PACK_DIR="/packs/demo"
         MANACLUB_EXTRA_PACKS_DIR=""
+    )
+else()
+    target_compile_definitions(ManaClubPackLoaderTests PRIVATE
+        MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
+        MANACLUB_EXTRA_PACKS_DIR="${MANACLUB_EXTRA_PACKS_DIR}"
     )
 endif()

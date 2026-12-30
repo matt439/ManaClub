@@ -28,8 +28,8 @@ namespace manaclub::game
 		const labrador::RectangleF back_btn(20.0f, 448.0f, 248.0f, 42.0f);
 
 		const labrador::RectangleF modal_panel(20.0f, 158.0f, 248.0f, 192.0f);
-		const labrador::RectangleF modal_confirm_btn(30.0f, 294.0f, 114.0f, 40.0f);
-		const labrador::RectangleF modal_cancel_btn(150.0f, 294.0f, 108.0f, 40.0f);
+		const labrador::RectangleF modal_confirm_btn(30.0f, 294.0f, 116.0f, 40.0f);
+		const labrador::RectangleF modal_cancel_btn(152.0f, 294.0f, 106.0f, 40.0f);
 
 		float step_volume(float current, int step_delta) noexcept
 		{
@@ -378,7 +378,7 @@ namespace manaclub::game
 			draw_panel(list, modal_confirm_btn, palette.text, palette.danger, 1.5f);
 			draw_centered_text(
 				list, resources, session.mono_font, modal_confirm_btn,
-				"CONFIRM RESET", contrasting_ink(palette.danger));
+				"RESET NOW", contrasting_ink(palette.danger));
 			draw_button(
 				list, resources, session.mono_font, modal_cancel_btn,
 				"CANCEL", palette);

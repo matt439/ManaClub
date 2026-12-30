@@ -1,0 +1,283 @@
+#include "game/states/victory_state.h"
+
+#include "engine/core/state_context.h"
+#include "engine/input/keyboard.h"
+#include "engine/math/rectanglef.h"
+#include "engine/render/render_resources.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		const labrador::RectangleF continue_btn(20.0f, 444.0f, 248.0f, 44.0f);
+
+		const world::ClubDef* find_champion_club(const world::PackData& pack) noexcept
+		{
+			for (const world::ClubDef& club : pack.clubs)
+			{
+				if (club.is_champion)
+				{
+					return &club;
+				}
+			}
+			return pack.clubs.empty() ? nullptr : &pack.clubs.front();
+		}
+
+		void draw_stat_row(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle mono_font,
+			float y,
+			std::string_view label,
+			std::string_view value,
+			const PaletteColours& palette,
+			const labrador::Colour& value_colour)
+		{
+			list.draw_text(
+				mono_font, label,
+				labrador::Vector2F(30.0f, y), palette.text_muted);
+			const float val_w = resources.measure_text(mono_font, value).x;
+			list.draw_text(
+				mono_font, value,
+				labrador::Vector2F(std::floor(258.0f - val_w), y), value_colour);
+		}
+	}
+
+	VictoryState::VictoryState(std::shared_ptr<GameSession> session)
+		: session_(std::move(session))
+	{
+		if (this->session_ == nullptr)
+		{
+			throw std::invalid_argument("VictoryState requires a non-null GameSession.");
+		}
+	}
+
+	void VictoryState::init()
+	{
+		this->session_->victory_shown_this_session = true;
+		this->session_->audio.play_sfx(SfxId::victory_fanfare);
+		this->refresh_view();
+	}
+
+	void VictoryState::refresh_view()
+	{
+		if (this->session_->app == nullptr)
+		{
+			return;
+		}
+		const labrador::Vector2F resolution =
+			this->session_->app->resolution_manager()->resolution_vec();
+		this->viewport_ = labrador::Viewport(
+			labrador::RectangleF(labrador::Vector2F::zero, resolution));
+		this->camera_ = labrador::Camera::frame(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			this->viewport_);
+	}
+
+	void VictoryState::update(float dt)
+	{
+		this->session_->poll_audio(dt);
+
+		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
+			this->camera_, this->viewport_);
+
+		if (keyboard.pressed(labrador::Key::escape))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+
+		if (ptr.tap_released && contains(continue_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->pop();
+		}
+	}
+
+	void VictoryState::on_window_size_changed(int, int)
+	{
+		this->refresh_view();
+	}
+
+	void VictoryState::draw(labrador::Renderer& renderer) const
+	{
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		if (!list.valid())
+		{
+			return;
+		}
+
+		const GameSession& session = *this->session_;
+		const PaletteColours& palette = session.palette;
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+
+		list.set_viewport(this->viewport_);
+		list.set_camera(this->camera_);
+		list.set_filter(labrador::TextureFilter::point);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			palette.bg);
+		draw_panel(
+			list,
+			labrador::RectangleF(6.0f, 6.0f, logical_width - 12.0f, logical_height - 12.0f),
+			palette.accent,
+			palette.bg,
+			2.0f);
+
+		// Hall of Fame header
+		const labrador::RectangleF header(16.0f, 18.0f, 256.0f, 58.0f);
+		draw_panel(list, header, palette.accent, palette.panel, 2.5f);
+		draw_centered_text(
+			list, resources, session.title_font,
+			labrador::RectangleF(header.x, header.y + 8.0f, header.width, 26.0f),
+			"HALL OF FAME", palette.accent);
+		draw_centered_text(
+			list, resources, session.mono_font,
+			labrador::RectangleF(header.x, header.y + 34.0f, header.width, 18.0f),
+			"CHAMPION!", palette.success);
+
+		// Champion badge showcase
+		const labrador::RectangleF badge_panel(16.0f, 86.0f, 256.0f, 134.0f);
+		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
+
+		// Decorative pixel confetti around the champion badge
+		struct ConfettiDot
+		{
+			float x;
+			float y;
+			float size;
+			std::size_t color_slot;
+		};
+		constexpr std::array<ConfettiDot, 12> dots = {{
+			{ 36.0f, 108.0f, 4.0f, 0 }, { 58.0f, 132.0f, 3.0f, 1 },
+			{ 42.0f, 160.0f, 4.0f, 3 }, { 78.0f, 104.0f, 3.0f, 4 },
+			{ 82.0f, 152.0f, 3.0f, 0 }, { 64.0f, 174.0f, 3.0f, 2 },
+			{ 204.0f, 104.0f, 3.0f, 1 }, { 226.0f, 124.0f, 4.0f, 0 },
+			{ 246.0f, 108.0f, 3.0f, 3 }, { 202.0f, 152.0f, 3.0f, 4 },
+			{ 238.0f, 162.0f, 4.0f, 2 }, { 220.0f, 174.0f, 3.0f, 0 },
+		}};
+		for (const ConfettiDot& dot : dots)
+		{
+			list.draw_rect(
+				labrador::RectangleF(dot.x, dot.y, dot.size, dot.size),
+				palette.mana_colors[dot.color_slot]);
+		}
+
+		const world::ClubDef* champion_club = find_champion_club(session.pack);
+		const std::string_view badge_key = champion_club != nullptr
+			? (!champion_club->badge_art.empty()
+				? std::string_view(champion_club->badge_art)
+				: std::string_view(champion_club->id))
+			: std::string_view("");
+		draw_badge_box(
+			list,
+			resources,
+			session.small_font,
+			&session.assets,
+			badge_key,
+			labrador::RectangleF(108.0f, 100.0f, 72.0f, 72.0f),
+			palette,
+			true,
+			false);
+
+		const std::string badge_title = champion_club != nullptr
+			? (!champion_club->badge_name.empty() ? champion_club->badge_name : champion_club->name)
+			: "Grand Crown";
+		draw_centered_text(
+			list, resources, session.mono_font,
+			labrador::RectangleF(badge_panel.x + 12.0f, 178.0f, badge_panel.width - 24.0f, 18.0f),
+			truncate_text(resources, session.mono_font, badge_title, badge_panel.width - 28.0f),
+			palette.accent);
+		draw_centered_text(
+			list, resources, session.small_font,
+			labrador::RectangleF(badge_panel.x + 12.0f, 198.0f, badge_panel.width - 24.0f, 14.0f),
+			session.pack.display_name, palette.text_muted);
+
+		// Stats summary panel
+		const labrador::RectangleF stats_panel(16.0f, 232.0f, 256.0f, 174.0f);
+		draw_panel(list, stats_panel, palette.border, palette.panel, 1.5f);
+
+		draw_centered_text(
+			list, resources, session.small_font,
+			labrador::RectangleF(stats_panel.x, stats_panel.y + 8.0f, stats_panel.width, 14.0f),
+			"CAMPAIGN SUMMARY", palette.text_muted);
+		list.draw_rect(
+			labrador::RectangleF(28.0f, 258.0f, 232.0f, 1.0f),
+			palette.border.premultiplied(0.6f));
+
+		const std::string record_text =
+			std::to_string(session.save.wins) + "W-" +
+			std::to_string(session.save.losses) + "L-" +
+			std::to_string(session.save.draws) + "D";
+		draw_stat_row(
+			list, resources, session.mono_font, 268.0f,
+			"RECORD", record_text, palette, palette.text);
+
+		const std::string badges_text =
+			std::to_string(session.save.earned_badge_club_ids.size()) + "/" +
+			std::to_string(session.pack.clubs.size());
+		draw_stat_row(
+			list, resources, session.mono_font, 294.0f,
+			"BADGES", badges_text, palette, palette.accent);
+
+		draw_stat_row(
+			list, resources, session.mono_font, 320.0f,
+			truncate_text(resources, session.mono_font, session.pack.currency_name, 120.0f),
+			std::to_string(session.save.currency), palette, palette.success);
+
+		const int owned_unique = world::collection_unique_owned(session.save, session.pack);
+		const int total_unique = world::collection_total_unique(session.pack);
+		const int pct = total_unique > 0
+			? std::clamp(
+				static_cast<int>(std::lround(
+					(static_cast<double>(owned_unique) * 100.0) /
+					static_cast<double>(total_unique))),
+				0, 100)
+			: 0;
+		const std::string collection_text =
+			std::to_string(owned_unique) + "/" + std::to_string(total_unique) +
+			" (" + std::to_string(pct) + "%)";
+		draw_stat_row(
+			list, resources, session.mono_font, 346.0f,
+			"COLLECTION", collection_text, palette, palette.text);
+
+		// Collection progress bar
+		const labrador::RectangleF bar(28.0f, 376.0f, 232.0f, 16.0f);
+		draw_panel(list, bar, palette.border, palette.bg, 1.5f);
+		if (total_unique > 0 && owned_unique > 0)
+		{
+			const float frac = std::clamp(
+				static_cast<float>(owned_unique) / static_cast<float>(total_unique),
+				0.0f, 1.0f);
+			const float fill_w = std::floor((bar.width - 4.0f) * frac);
+			if (fill_w > 0.0f)
+			{
+				list.draw_rect(
+					labrador::RectangleF(bar.x + 2.0f, bar.y + 2.0f, fill_w, bar.height - 4.0f),
+					pct >= 100 ? palette.accent : palette.success);
+			}
+		}
+
+		// Footer hint + button
+		draw_centered_text(
+			list, resources, session.small_font,
+			labrador::RectangleF(16.0f, 418.0f, 256.0f, 16.0f),
+			"Rematches, boosters & decks remain open!", palette.text_muted);
+
+		draw_button(
+			list, resources, session.mono_font, continue_btn,
+			"CONTINUE POST-GAME", palette, true, false, true);
+	}
+}

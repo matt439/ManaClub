@@ -5,6 +5,7 @@
 #include "rules/mana.h"
 
 #include <array>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,6 +21,52 @@ namespace manaclub::game
 				return dir + std::string(file);
 			}
 			return dir + "/" + std::string(file);
+		}
+
+		world::PackAudioConfig load_audio_config(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 2> allowed = {
+				"club_bgm",
+				"duel_bgm",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::PackAudioConfig audio;
+			audio.club_bgm = node.string_or("club_bgm", "");
+			audio.duel_bgm = node.string_or("duel_bgm", "");
+			return audio;
+		}
+
+		world::PackArtSheets load_art_sheets(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 3> allowed = {
+				"card_art",
+				"portraits",
+				"badges",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::PackArtSheets sheets;
+			sheets.card_art = node.string_or("card_art", "");
+			sheets.portraits = node.string_or("portraits", "");
+			sheets.badges = node.string_or("badges", "");
+			return sheets;
+		}
+
+		world::DuplicateRefundConfig load_duplicate_refund(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 3> allowed = {
+				"common",
+				"uncommon",
+				"rare",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::DuplicateRefundConfig refund;
+			refund.common = node.integer_or("common", refund.common);
+			refund.uncommon = node.integer_or("uncommon", refund.uncommon);
+			refund.rare = node.integer_or("rare", refund.rare);
+			return refund;
 		}
 
 		world::PaletteInfo load_palette(const std::string& path)
@@ -50,11 +97,12 @@ namespace manaclub::game
 
 		rules::SpellEffect load_effect(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 4> allowed = {
+			constexpr std::array<std::string_view, 5> allowed = {
 				"kind",
 				"amount",
 				"power_delta",
 				"toughness_delta",
+				"target",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -71,7 +119,39 @@ namespace manaclub::game
 			effect.amount = node.integer_or("amount", 0);
 			effect.power_delta = node.integer_or("power_delta", 0);
 			effect.toughness_delta = node.integer_or("toughness_delta", 0);
+			if (node.has("target"))
+			{
+				try
+				{
+					effect.target = rules::parse_effect_target(node.string("target"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(node.where() + ": " + err.what());
+				}
+			}
 			return effect;
+		}
+
+		rules::TriggerDef load_trigger(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 2> allowed = {
+				"event",
+				"effect",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::TriggerDef trigger;
+			try
+			{
+				trigger.event = rules::parse_trigger_event(node.string("event"));
+			}
+			catch (const std::invalid_argument& err)
+			{
+				throw std::runtime_error(node.where() + ": " + err.what());
+			}
+			trigger.effect = load_effect(node.object("effect"));
+			return trigger;
 		}
 
 		std::vector<rules::CardDef> load_cards(const std::string& path)
@@ -82,19 +162,22 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 12> card_allowed = {
+			constexpr std::array<std::string_view, 15> card_allowed = {
 				"id",
 				"name",
 				"cost",
 				"type",
+				"rarity",
 				"subtypes",
 				"produces",
 				"power",
 				"toughness",
 				"keywords",
 				"effect",
+				"triggers",
 				"rules_text",
 				"flavor_text",
+				"art",
 			};
 
 			std::vector<rules::CardDef> cards;
@@ -115,6 +198,18 @@ namespace manaclub::game
 				catch (const std::invalid_argument& err)
 				{
 					throw std::runtime_error(node.where() + ": " + err.what());
+				}
+
+				if (node.has("rarity"))
+				{
+					try
+					{
+						card.rarity = rules::parse_card_rarity(node.string("rarity"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(node.where() + ": " + err.what());
+					}
 				}
 
 				if (node.has("subtypes"))
@@ -162,8 +257,19 @@ namespace manaclub::game
 					card.effect = load_effect(node.object("effect"));
 				}
 
+				if (node.has("triggers"))
+				{
+					const labrador::JsonValue triggers = node.array("triggers");
+					card.triggers.reserve(triggers.size());
+					for (std::size_t j = 0; j < triggers.size(); ++j)
+					{
+						card.triggers.push_back(load_trigger(triggers.at(j)));
+					}
+				}
+
 				card.rules_text = node.string_or("rules_text", "");
 				card.flavor_text = node.string_or("flavor_text", "");
+				card.art = node.string_or("art", "");
 				cards.push_back(std::move(card));
 			}
 
@@ -214,6 +320,82 @@ namespace manaclub::game
 			return decks;
 		}
 
+		std::vector<world::BoosterDef> load_boosters(const std::string& path)
+		{
+			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 1> root_allowed = { "boosters" };
+			root.reject_unknown_keys(root_allowed);
+
+			const labrador::JsonValue boosters_node = root.array("boosters");
+			constexpr std::array<std::string_view, 5> booster_allowed = {
+				"id",
+				"name",
+				"price",
+				"required_badges",
+				"slots",
+			};
+			constexpr std::array<std::string_view, 3> slot_allowed = {
+				"rarity",
+				"count",
+				"colors",
+			};
+
+			std::vector<world::BoosterDef> boosters;
+			boosters.reserve(boosters_node.size());
+			for (std::size_t i = 0; i < boosters_node.size(); ++i)
+			{
+				const labrador::JsonValue node = boosters_node.at(i);
+				node.reject_unknown_keys(booster_allowed);
+
+				world::BoosterDef booster;
+				booster.id = node.identifier("id");
+				booster.name = node.string("name");
+				booster.price = node.integer("price");
+				booster.required_badges = node.integer_or("required_badges", 0);
+
+				const labrador::JsonValue slots_node = node.array("slots");
+				booster.slots.reserve(slots_node.size());
+				for (std::size_t j = 0; j < slots_node.size(); ++j)
+				{
+					const labrador::JsonValue slot_node = slots_node.at(j);
+					slot_node.reject_unknown_keys(slot_allowed);
+
+					world::BoosterSlot slot;
+					try
+					{
+						slot.rarity = rules::parse_card_rarity(slot_node.string("rarity"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(slot_node.where() + ": " + err.what());
+					}
+					slot.count = slot_node.integer("count");
+					if (slot_node.has("colors"))
+					{
+						const labrador::JsonValue colors_node = slot_node.array("colors");
+						slot.colors.reserve(colors_node.size());
+						for (std::size_t k = 0; k < colors_node.size(); ++k)
+						{
+							try
+							{
+								slot.colors.push_back(
+									rules::parse_mana_color(colors_node.at(k).as_string()));
+							}
+							catch (const std::invalid_argument& err)
+							{
+								throw std::runtime_error(
+									colors_node.at(k).where() + ": " + err.what());
+							}
+						}
+					}
+					booster.slots.push_back(std::move(slot));
+				}
+				boosters.push_back(std::move(booster));
+			}
+			return boosters;
+		}
+
 		std::vector<world::ClubDef> load_clubs(const std::string& path)
 		{
 			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
@@ -222,19 +404,27 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue clubs_node = root.array("clubs");
-			constexpr std::array<std::string_view, 4> club_allowed = {
+			constexpr std::array<std::string_view, 7> club_allowed = {
 				"id",
 				"name",
 				"badge_name",
+				"required_badges",
+				"is_champion",
+				"badge_art",
 				"npcs",
 			};
-			constexpr std::array<std::string_view, 6> npc_allowed = {
+			constexpr std::array<std::string_view, 11> npc_allowed = {
 				"id",
 				"name",
 				"title",
+				"role",
+				"portrait",
 				"deck_id",
 				"greeting",
+				"victory_line",
+				"defeat_line",
 				"reward_currency",
+				"reward_booster_id",
 			};
 
 			std::vector<world::ClubDef> clubs;
@@ -248,6 +438,10 @@ namespace manaclub::game
 				club.id = node.identifier("id");
 				club.name = node.string("name");
 				club.badge_name = node.string("badge_name");
+				club.required_badges = node.integer_or("required_badges", 0);
+				club.is_champion = node.boolean_or("is_champion", false);
+				club.badge_art = node.string_or("badge_art", "");
+
 				const labrador::JsonValue npcs_node = node.array("npcs");
 				club.npcs.reserve(npcs_node.size());
 				for (std::size_t j = 0; j < npcs_node.size(); ++j)
@@ -258,9 +452,24 @@ namespace manaclub::game
 					npc.id = npc_node.identifier("id");
 					npc.name = npc_node.string("name");
 					npc.title = npc_node.string("title");
+					if (npc_node.has("role"))
+					{
+						try
+						{
+							npc.role = world::parse_npc_role(npc_node.string("role"));
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(npc_node.where() + ": " + err.what());
+						}
+					}
+					npc.portrait = npc_node.string_or("portrait", "");
 					npc.deck_id = npc_node.identifier("deck_id");
 					npc.greeting = npc_node.string("greeting");
+					npc.victory_line = npc_node.string_or("victory_line", "");
+					npc.defeat_line = npc_node.string_or("defeat_line", "");
 					npc.reward_currency = npc_node.integer("reward_currency");
+					npc.reward_booster_id = npc_node.string_or("reward_booster_id", "");
 					club.npcs.push_back(std::move(npc));
 				}
 				clubs.push_back(std::move(club));
@@ -290,7 +499,7 @@ namespace manaclub::game
 		const std::string pack_path = join_path(pack_dir, "pack.json");
 		const labrador::JsonDocument doc = labrador::read_json_file(pack_path.c_str());
 		const labrador::JsonValue root = doc.root();
-		constexpr std::array<std::string_view, 7> allowed = {
+		constexpr std::array<std::string_view, 10> allowed = {
 			"schema_version",
 			"id",
 			"display_name",
@@ -298,6 +507,9 @@ namespace manaclub::game
 			"min_deck_size",
 			"max_copies_per_card",
 			"starter_decks",
+			"audio",
+			"art_sheets",
+			"duplicate_refund",
 		};
 		root.reject_unknown_keys(allowed);
 
@@ -316,10 +528,33 @@ namespace manaclub::game
 			pack.starter_deck_ids.push_back(starters.at(i).as_identifier());
 		}
 
+		if (root.has("audio"))
+		{
+			pack.audio = load_audio_config(root.object("audio"));
+		}
+		if (root.has("art_sheets"))
+		{
+			pack.art_sheets = load_art_sheets(root.object("art_sheets"));
+		}
+		if (root.has("duplicate_refund"))
+		{
+			pack.duplicate_refund = load_duplicate_refund(root.object("duplicate_refund"));
+		}
+
 		pack.palette = load_palette(join_path(pack_dir, "palette.json"));
 		pack.cards = load_cards(join_path(pack_dir, "cards.json"));
 		pack.decks = load_decks(join_path(pack_dir, "decks.json"));
 		pack.clubs = load_clubs(join_path(pack_dir, "clubs.json"));
+
+		const std::string boosters_path = join_path(pack_dir, "boosters.json");
+		if (std::filesystem::exists(boosters_path))
+		{
+			pack.boosters = load_boosters(boosters_path);
+		}
+		else
+		{
+			world::synthesize_default_boosters(pack);
+		}
 
 		world::validate_pack(pack);
 		return pack;

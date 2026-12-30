@@ -42,29 +42,109 @@ namespace manaclub::game
 			return result;
 		}
 
+		std::map<std::string, int> read_collection(const labrador::JsonValue& node)
+		{
+			std::map<std::string, int> collection;
+			const std::vector<std::string> keys = node.keys();
+			for (const std::string& key : keys)
+			{
+				if (key.empty() || key.find('\0') != std::string::npos)
+				{
+					throw std::runtime_error(
+						node.where() + ": collection card id must be non-empty without NUL bytes.");
+				}
+				collection[key] = node.integer(key.c_str());
+			}
+			return collection;
+		}
+
+		std::vector<world::CustomDeck> read_custom_decks(const labrador::JsonValue& arr)
+		{
+			constexpr std::array<std::string_view, 2> deck_allowed = {
+				"name",
+				"cards",
+			};
+			constexpr std::array<std::string_view, 2> entry_allowed = {
+				"card_id",
+				"count",
+			};
+
+			std::vector<world::CustomDeck> decks;
+			decks.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue deck_node = arr.at(i);
+				deck_node.reject_unknown_keys(deck_allowed);
+
+				world::CustomDeck deck;
+				deck.name = deck_node.string("name");
+				const labrador::JsonValue entries_node = deck_node.array("cards");
+				deck.entries.reserve(entries_node.size());
+				for (std::size_t j = 0; j < entries_node.size(); ++j)
+				{
+					const labrador::JsonValue entry_node = entries_node.at(j);
+					entry_node.reject_unknown_keys(entry_allowed);
+
+					world::DeckEntry entry;
+					entry.card_id = entry_node.identifier("card_id");
+					entry.count = entry_node.integer("count");
+					deck.entries.push_back(std::move(entry));
+				}
+				decks.push_back(std::move(deck));
+			}
+			return decks;
+		}
+
 		world::CampaignSave parse_save_root(const labrador::JsonValue& root)
 		{
-			constexpr std::array<std::string_view, 9> allowed = {
-				"schema_version",
-				"pack_id",
-				"selected_deck_id",
-				"currency",
-				"wins",
-				"losses",
-				"draws",
-				"defeated_npc_ids",
-				"earned_badge_club_ids",
-			};
-			root.reject_unknown_keys(allowed);
-
 			world::CampaignSave save;
 			save.schema_version = root.integer("schema_version");
-			if (save.schema_version != 1)
+
+			if (save.schema_version == 1)
+			{
+				constexpr std::array<std::string_view, 9> allowed_v1 = {
+					"schema_version",
+					"pack_id",
+					"selected_deck_id",
+					"currency",
+					"wins",
+					"losses",
+					"draws",
+					"defeated_npc_ids",
+					"earned_badge_club_ids",
+				};
+				root.reject_unknown_keys(allowed_v1);
+			}
+			else if (save.schema_version == world::current_save_schema_version)
+			{
+				constexpr std::array<std::string_view, 17> allowed_v2 = {
+					"schema_version",
+					"pack_id",
+					"selected_deck_id",
+					"currency",
+					"wins",
+					"losses",
+					"draws",
+					"defeated_npc_ids",
+					"earned_badge_club_ids",
+					"collection",
+					"custom_decks",
+					"active_deck_slot",
+					"pending_bonus_boosters",
+					"champion_defeated",
+					"sfx_volume",
+					"music_volume",
+					"muted",
+				};
+				root.reject_unknown_keys(allowed_v2);
+			}
+			else
 			{
 				throw std::runtime_error(
 					root.where() + ": unsupported save schema_version " +
-					std::to_string(save.schema_version) + " (expected 1).");
+					std::to_string(save.schema_version) + " (expected 1 or 2).");
 			}
+
 			save.pack_id = root.string("pack_id");
 			save.selected_deck_id = root.string("selected_deck_id");
 			save.currency = root.integer("currency");
@@ -73,6 +153,19 @@ namespace manaclub::game
 			save.draws = root.integer("draws");
 			save.defeated_npc_ids = read_string_array(root, "defeated_npc_ids");
 			save.earned_badge_club_ids = read_string_array(root, "earned_badge_club_ids");
+
+			if (save.schema_version == world::current_save_schema_version)
+			{
+				save.collection = read_collection(root.object("collection"));
+				save.custom_decks = read_custom_decks(root.array("custom_decks"));
+				save.active_deck_slot = root.integer("active_deck_slot");
+				save.pending_bonus_boosters = read_string_array(root, "pending_bonus_boosters");
+				save.champion_defeated = root.boolean("champion_defeated");
+				save.sfx_volume = root.number("sfx_volume");
+				save.music_volume = root.number("music_volume");
+				save.muted = root.boolean("muted");
+			}
+
 			return save;
 		}
 	}
@@ -82,7 +175,7 @@ namespace manaclub::game
 		labrador::JsonWriter writer(true);
 		writer.begin_object();
 		writer.key("schema_version");
-		writer.integer(static_cast<std::int64_t>(save.schema_version));
+		writer.integer(static_cast<std::int64_t>(world::current_save_schema_version));
 		writer.key("pack_id");
 		writer.string(save.pack_id);
 		writer.key("selected_deck_id");
@@ -97,6 +190,50 @@ namespace manaclub::game
 		writer.integer(static_cast<std::int64_t>(save.draws));
 		write_string_array(writer, "defeated_npc_ids", save.defeated_npc_ids);
 		write_string_array(writer, "earned_badge_club_ids", save.earned_badge_club_ids);
+
+		writer.key("collection");
+		writer.begin_object();
+		for (const auto& [card_id, count] : save.collection)
+		{
+			writer.key(card_id);
+			writer.integer(static_cast<std::int64_t>(count));
+		}
+		writer.end_object();
+
+		writer.key("custom_decks");
+		writer.begin_array();
+		for (const world::CustomDeck& deck : save.custom_decks)
+		{
+			writer.begin_object();
+			writer.key("name");
+			writer.string(deck.name);
+			writer.key("cards");
+			writer.begin_array();
+			for (const world::DeckEntry& entry : deck.entries)
+			{
+				writer.begin_object();
+				writer.key("card_id");
+				writer.string(entry.card_id);
+				writer.key("count");
+				writer.integer(static_cast<std::int64_t>(entry.count));
+				writer.end_object();
+			}
+			writer.end_array();
+			writer.end_object();
+		}
+		writer.end_array();
+
+		writer.key("active_deck_slot");
+		writer.integer(static_cast<std::int64_t>(save.active_deck_slot));
+		write_string_array(writer, "pending_bonus_boosters", save.pending_bonus_boosters);
+		writer.key("champion_defeated");
+		writer.boolean(save.champion_defeated);
+		writer.key("sfx_volume");
+		writer.number(static_cast<double>(save.sfx_volume));
+		writer.key("music_volume");
+		writer.number(static_cast<double>(save.music_volume));
+		writer.key("muted");
+		writer.boolean(save.muted);
 		writer.end_object();
 		return writer.finish();
 	}
@@ -114,6 +251,25 @@ namespace manaclub::game
 	{
 		const std::string dir = labrador::user_save_directory("ManaClub");
 		return dir + "save_" + std::string(pack_id) + ".json";
+	}
+
+	bool campaign_save_exists(std::string_view pack_id)
+	{
+		const std::string path = campaign_save_path(pack_id);
+		return std::filesystem::exists(path);
+	}
+
+	void delete_campaign_save(std::string_view pack_id)
+	{
+		const std::string path = campaign_save_path(pack_id);
+		std::error_code ec;
+		std::filesystem::remove(path, ec);
+		if (ec)
+		{
+			throw std::runtime_error(
+				"Failed to delete save file '" + path + "': " + ec.message());
+		}
+		labrador::sync_user_save_directory();
 	}
 
 	world::CampaignSave load_campaign_save(const world::PackData& pack)

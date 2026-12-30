@@ -5,217 +5,747 @@
       "name": "Sunfield",
       "cost": "",
       "type": "land",
+      "rarity": "common",
       "subtypes": ["Basic", "Plains"],
       "produces": "W",
       "rules_text": "Tap: Add W.",
-      "flavor_text": "Warm grass beneath a quiet sky."
+      "flavor_text": "Warm grass beneath a quiet sky.",
+      "art": "demo_plains"
     },
     {
       "id": "demo_island",
       "name": "Skypool",
       "cost": "",
       "type": "land",
+      "rarity": "common",
       "subtypes": ["Basic", "Island"],
       "produces": "U",
       "rules_text": "Tap: Add U.",
-      "flavor_text": "Mirrors the drifting clouds."
+      "flavor_text": "Mirrors the drifting clouds.",
+      "art": "demo_island"
     },
     {
       "id": "demo_swamp",
       "name": "Duskfen",
       "cost": "",
       "type": "land",
+      "rarity": "common",
       "subtypes": ["Basic", "Swamp"],
       "produces": "B",
       "rules_text": "Tap: Add B.",
-      "flavor_text": "Lanterns stay dim past midnight."
+      "flavor_text": "Lanterns stay dim past midnight.",
+      "art": "demo_swamp"
     },
     {
       "id": "demo_mountain",
       "name": "Cinderpeak",
       "cost": "",
       "type": "land",
+      "rarity": "common",
       "subtypes": ["Basic", "Mountain"],
       "produces": "R",
       "rules_text": "Tap: Add R.",
-      "flavor_text": "Sparks rise from every ridge."
+      "flavor_text": "Sparks rise from every ridge.",
+      "art": "demo_mountain"
     },
     {
       "id": "demo_forest",
       "name": "Mossgrove",
       "cost": "",
       "type": "land",
+      "rarity": "common",
       "subtypes": ["Basic", "Forest"],
       "produces": "G",
       "rules_text": "Tap: Add G.",
-      "flavor_text": "Ancient roots hold the path."
-    },
-    {
-      "id": "demo_spark_runner",
-      "name": "Spark Runner",
-      "cost": "R",
-      "type": "creature",
-      "subtypes": ["Scout"],
-      "power": 1,
-      "toughness": 1,
-      "keywords": ["haste"],
-      "rules_text": "Haste",
-      "flavor_text": "First through the gate."
-    },
-    {
-      "id": "demo_ember_knight",
-      "name": "Ember Knight",
-      "cost": "1R",
-      "type": "creature",
-      "subtypes": ["Knight"],
-      "power": 2,
-      "toughness": 2,
-      "keywords": ["first_strike"],
-      "rules_text": "First Strike",
-      "flavor_text": "Steel warmed by resolve."
-    },
-    {
-      "id": "demo_wind_owl",
-      "name": "Wind Owl",
-      "cost": "1U",
-      "type": "creature",
-      "subtypes": ["Bird"],
-      "power": 1,
-      "toughness": 2,
-      "keywords": ["flying"],
-      "rules_text": "Flying",
-      "flavor_text": "Silent wings above the tower."
+      "flavor_text": "Ancient roots hold the path.",
+      "art": "demo_forest"
     },
     {
       "id": "demo_ward_guard",
       "name": "Ward Guard",
       "cost": "1W",
       "type": "creature",
+      "rarity": "common",
       "subtypes": ["Soldier"],
       "power": 2,
       "toughness": 3,
       "keywords": ["vigilance"],
       "rules_text": "Vigilance",
-      "flavor_text": "Always ready for the counterattack."
-    },
-    {
-      "id": "demo_cinder_bolt",
-      "name": "Cinder Bolt",
-      "cost": "R",
-      "type": "instant",
-      "subtypes": ["Spell"],
-      "effect": {
-        "kind": "deal_damage",
-        "amount": 2
-      },
-      "rules_text": "Deal 2 damage to any target."
-    },
-    {
-      "id": "demo_deep_study",
-      "name": "Deep Study",
-      "cost": "1U",
-      "type": "sorcery",
-      "subtypes": ["Spell"],
-      "effect": {
-        "kind": "draw_cards",
-        "amount": 2
-      },
-      "rules_text": "Draw 2 cards."
+      "flavor_text": "Always ready for the counterattack.",
+      "art": "demo_ward_guard"
     },
     {
       "id": "demo_rally_guard",
       "name": "Rally Guard",
       "cost": "W",
       "type": "instant",
+      "rarity": "common",
       "subtypes": ["Spell"],
       "effect": {
         "kind": "buff_until_eot",
         "power_delta": 1,
-        "toughness_delta": 2
+        "toughness_delta": 2,
+        "target": "creature"
       },
-      "rules_text": "Target creature gets +1/+2 until end of turn."
-    },
-    {
-      "id": "demo_thorn_viper",
-      "name": "Thorn Viper",
-      "cost": "1G",
-      "type": "creature",
-      "subtypes": ["Serpent"],
-      "power": 1,
-      "toughness": 1,
-      "keywords": ["deathtouch"],
-      "rules_text": "Deathtouch",
-      "flavor_text": "A single scratch ends the skirmish."
-    },
-    {
-      "id": "demo_dusk_reaper",
-      "name": "Dusk Reaper",
-      "cost": "2B",
-      "type": "creature",
-      "subtypes": ["Shade"],
-      "power": 2,
-      "toughness": 2,
-      "keywords": ["deathtouch"],
-      "rules_text": "Deathtouch",
-      "flavor_text": "Where its cloak drifts, shadows linger."
-    },
-    {
-      "id": "demo_grove_stag",
-      "name": "Grove Stag",
-      "cost": "2G",
-      "type": "creature",
-      "subtypes": ["Beast"],
-      "power": 3,
-      "toughness": 3,
-      "rules_text": "Steady steps across deep roots.",
-      "flavor_text": "Antlers crowned with quiet moss."
-    },
-    {
-      "id": "demo_shadow_sever",
-      "name": "Shadow Sever",
-      "cost": "2B",
-      "type": "sorcery",
-      "subtypes": ["Spell"],
-      "effect": {
-        "kind": "destroy_creature"
-      },
-      "rules_text": "Destroy target creature."
-    },
-    {
-      "id": "demo_frost_bind",
-      "name": "Frost Bind",
-      "cost": "U",
-      "type": "instant",
-      "subtypes": ["Spell"],
-      "effect": {
-        "kind": "tap_creature"
-      },
-      "rules_text": "Tap target creature."
+      "rules_text": "Target creature gets +1/+2 until end of turn.",
+      "flavor_text": "One clear call lifts every shield.",
+      "art": "demo_rally_guard"
     },
     {
       "id": "demo_sun_mending",
       "name": "Sun Mending",
       "cost": "1W",
       "type": "instant",
+      "rarity": "common",
       "subtypes": ["Spell"],
       "effect": {
         "kind": "gain_life",
         "amount": 4
       },
-      "rules_text": "You gain 4 life."
+      "rules_text": "You gain 4 life.",
+      "flavor_text": "Morning light closes the deepest fray.",
+      "art": "demo_sun_mending"
+    },
+    {
+      "id": "demo_dawn_medic",
+      "name": "Dawn Medic",
+      "cost": "1W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Cleric"],
+      "power": 1,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "When Dawn Medic enters, gain 2 life.",
+      "flavor_text": "Warm bandages and steady hands.",
+      "art": "demo_dawn_medic"
+    },
+    {
+      "id": "demo_lantern_squires",
+      "name": "Lantern Squires",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Soldier"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["vigilance"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Vigilance. When Lantern Squires enters, put a +1/+1 counter on it.",
+      "flavor_text": "Their brass beacons turn dusk into day.",
+      "art": "demo_lantern_squires"
+    },
+    {
+      "id": "demo_aegis_vow",
+      "name": "Aegis Vow",
+      "cost": "1W",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "add_plus_counters",
+        "amount": 1,
+        "target": "friendly_creature"
+      },
+      "rules_text": "Put a +1/+1 counter on target creature you control.",
+      "flavor_text": "An oath forged in gold endures every blow.",
+      "art": "demo_aegis_vow"
+    },
+    {
+      "id": "demo_solstice_captain",
+      "name": "Solstice Captain",
+      "cost": "3W",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Knight"],
+      "power": 3,
+      "toughness": 3,
+      "keywords": ["first_strike", "vigilance"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "friendly_creature"
+          }
+        }
+      ],
+      "rules_text": "First Strike, Vigilance. When it enters, put a +1/+1 counter on a creature you control.",
+      "flavor_text": "Beneath the high sun, the line never breaks.",
+      "art": "demo_solstice_captain"
+    },
+    {
+      "id": "demo_wind_owl",
+      "name": "Wind Owl",
+      "cost": "1U",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Bird"],
+      "power": 1,
+      "toughness": 2,
+      "keywords": ["flying"],
+      "rules_text": "Flying",
+      "flavor_text": "Silent wings above the tower.",
+      "art": "demo_wind_owl"
+    },
+    {
+      "id": "demo_frost_bind",
+      "name": "Frost Bind",
+      "cost": "U",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "tap_creature",
+        "target": "creature"
+      },
+      "rules_text": "Tap target creature.",
+      "flavor_text": "Winter whispers slow the boldest stride.",
+      "art": "demo_frost_bind"
+    },
+    {
+      "id": "demo_deep_study",
+      "name": "Deep Study",
+      "cost": "1U",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "draw_cards",
+        "amount": 2
+      },
+      "rules_text": "Draw 2 cards.",
+      "flavor_text": "Every answer hides between two charts.",
+      "art": "demo_deep_study"
+    },
+    {
+      "id": "demo_tide_courier",
+      "name": "Tide Courier",
+      "cost": "1U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Bird"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["flying"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Flying. When Tide Courier enters, draw a card.",
+      "flavor_text": "Sealed scrolls arrive before the tide turns.",
+      "art": "demo_tide_courier"
+    },
+    {
+      "id": "demo_glacier_mage",
+      "name": "Glacier Mage",
+      "cost": "2U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Wizard"],
+      "power": 2,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "tap_creature",
+            "target": "creature"
+          }
+        }
+      ],
+      "rules_text": "When Glacier Mage enters, tap target creature.",
+      "flavor_text": "A single snap freezes steel to stone.",
+      "art": "demo_glacier_mage"
+    },
+    {
+      "id": "demo_mist_drake",
+      "name": "Mist Drake",
+      "cost": "3U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Drake"],
+      "power": 2,
+      "toughness": 3,
+      "keywords": ["flying"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Flying. When Mist Drake enters, put a +1/+1 counter on it.",
+      "flavor_text": "Vapor thickens into shining scales.",
+      "art": "demo_mist_drake"
+    },
+    {
+      "id": "demo_aether_archivist",
+      "name": "Aether Archivist",
+      "cost": "3UU",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Wizard"],
+      "power": 3,
+      "toughness": 4,
+      "keywords": ["flying"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Flying. When Aether Archivist enters, draw 2 cards.",
+      "flavor_text": "The spire keeps every page aloft.",
+      "art": "demo_aether_archivist"
+    },
+    {
+      "id": "demo_dusk_reaper",
+      "name": "Dusk Reaper",
+      "cost": "2B",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Shade"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["deathtouch"],
+      "rules_text": "Deathtouch",
+      "flavor_text": "Where its cloak drifts, shadows linger.",
+      "art": "demo_dusk_reaper"
+    },
+    {
+      "id": "demo_shadow_sever",
+      "name": "Shadow Sever",
+      "cost": "2B",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "destroy_creature",
+        "target": "creature"
+      },
+      "rules_text": "Destroy target creature.",
+      "flavor_text": "One ink stroke erases the mark.",
+      "art": "demo_shadow_sever"
+    },
+    {
+      "id": "demo_ash_imp",
+      "name": "Ash Imp",
+      "cost": "B",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Imp"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["flying"],
+      "triggers": [
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 1,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Flying. When Ash Imp dies, deal 1 damage to any target.",
+      "flavor_text": "Even its cinders bite.",
+      "art": "demo_ash_imp"
+    },
+    {
+      "id": "demo_crypt_acolyte",
+      "name": "Crypt Acolyte",
+      "cost": "1B",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Cleric"],
+      "power": 2,
+      "toughness": 1,
+      "triggers": [
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "When Crypt Acolyte dies, draw a card.",
+      "flavor_text": "Every candle stub hides a secret.",
+      "art": "demo_crypt_acolyte"
+    },
+    {
+      "id": "demo_night_harvester",
+      "name": "Night Harvester",
+      "cost": "2B",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Shade"],
+      "power": 2,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 2
+          }
+        },
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "When Night Harvester enters or dies, gain 2 life.",
+      "flavor_text": "Quiet toll at dusk and dawn.",
+      "art": "demo_night_harvester"
+    },
+    {
+      "id": "demo_grave_mentor",
+      "name": "Grave Mentor",
+      "cost": "3B",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Wizard"],
+      "power": 3,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "friendly_creature"
+          }
+        }
+      ],
+      "rules_text": "When Grave Mentor dies, put a +1/+1 counter on a creature you control.",
+      "flavor_text": "Its final lesson strengthens the living.",
+      "art": "demo_grave_mentor"
+    },
+    {
+      "id": "demo_eclipse_sovereign",
+      "name": "Eclipse Sovereign",
+      "cost": "3BB",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Avatar"],
+      "power": 4,
+      "toughness": 3,
+      "keywords": ["flying", "deathtouch"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 2,
+            "target": "any"
+          }
+        },
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Flying, Deathtouch. Enters: deal 2 damage to any target. Dies: draw a card.",
+      "flavor_text": "When crown meets shadow, stars bow low.",
+      "art": "demo_eclipse_sovereign"
+    },
+    {
+      "id": "demo_spark_runner",
+      "name": "Spark Runner",
+      "cost": "R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Scout"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["haste"],
+      "rules_text": "Haste",
+      "flavor_text": "First through the gate.",
+      "art": "demo_spark_runner"
+    },
+    {
+      "id": "demo_ember_knight",
+      "name": "Ember Knight",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Knight"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["first_strike"],
+      "rules_text": "First Strike",
+      "flavor_text": "Steel warmed by resolve.",
+      "art": "demo_ember_knight"
+    },
+    {
+      "id": "demo_cinder_bolt",
+      "name": "Cinder Bolt",
+      "cost": "R",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "deal_damage",
+        "amount": 2,
+        "target": "any"
+      },
+      "rules_text": "Deal 2 damage to any target.",
+      "flavor_text": "Fast as a flint strike.",
+      "art": "demo_cinder_bolt"
+    },
+    {
+      "id": "demo_forge_hound",
+      "name": "Forge Hound",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Hound"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["haste"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Haste. When Forge Hound enters, put a +1/+1 counter on it.",
+      "flavor_text": "Bred beside the bellows, hungry for the race.",
+      "art": "demo_forge_hound"
+    },
+    {
+      "id": "demo_pyre_acolyte",
+      "name": "Pyre Acolyte",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Shaman"],
+      "power": 2,
+      "toughness": 1,
+      "triggers": [
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 2,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "When Pyre Acolyte dies, deal 2 damage to any target.",
+      "flavor_text": "The brazier answers when the flame falls.",
+      "art": "demo_pyre_acolyte"
+    },
+    {
+      "id": "demo_flame_lance",
+      "name": "Flame Lance",
+      "cost": "2R",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "deal_damage",
+        "amount": 4,
+        "target": "any"
+      },
+      "rules_text": "Deal 4 damage to any target.",
+      "flavor_text": "A white-hot streak across the courtyard.",
+      "art": "demo_flame_lance"
+    },
+    {
+      "id": "demo_cinder_phoenix",
+      "name": "Cinder Phoenix",
+      "cost": "3R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Phoenix"],
+      "power": 3,
+      "toughness": 2,
+      "keywords": ["flying", "haste"],
+      "triggers": [
+        {
+          "event": "when_dies",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 2,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Flying, Haste. When Cinder Phoenix dies, deal 2 damage to any target.",
+      "flavor_text": "Its farewell lights the entire ridge.",
+      "art": "demo_cinder_phoenix"
+    },
+    {
+      "id": "demo_thorn_viper",
+      "name": "Thorn Viper",
+      "cost": "1G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Serpent"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["deathtouch"],
+      "rules_text": "Deathtouch",
+      "flavor_text": "A single scratch ends the skirmish.",
+      "art": "demo_thorn_viper"
+    },
+    {
+      "id": "demo_grove_stag",
+      "name": "Grove Stag",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Beast"],
+      "power": 3,
+      "toughness": 3,
+      "rules_text": "",
+      "flavor_text": "Antlers crowned with quiet moss.",
+      "art": "demo_grove_stag"
     },
     {
       "id": "demo_briar_surge",
       "name": "Briar Surge",
       "cost": "1G",
       "type": "instant",
+      "rarity": "common",
       "subtypes": ["Spell"],
       "effect": {
         "kind": "buff_until_eot",
         "power_delta": 2,
-        "toughness_delta": 2
+        "toughness_delta": 2,
+        "target": "creature"
       },
-      "rules_text": "Target creature gets +2/+2 until end of turn."
+      "rules_text": "Target creature gets +2/+2 until end of turn.",
+      "flavor_text": "Thorns curl upward into living armor.",
+      "art": "demo_briar_surge"
+    },
+    {
+      "id": "demo_sapling_tender",
+      "name": "Sapling Tender",
+      "cost": "1G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Druid"],
+      "power": 1,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "friendly_creature"
+          }
+        }
+      ],
+      "rules_text": "When Sapling Tender enters, put a +1/+1 counter on a creature you control.",
+      "flavor_text": "She coaxes oak strength from new shoots.",
+      "art": "demo_sapling_tender"
+    },
+    {
+      "id": "demo_canopy_guide",
+      "name": "Canopy Guide",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Scout"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["vigilance"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 3
+          }
+        }
+      ],
+      "rules_text": "Vigilance. When Canopy Guide enters, gain 3 life.",
+      "flavor_text": "High branches keep travelers rested and safe.",
+      "art": "demo_canopy_guide"
+    },
+    {
+      "id": "demo_wild_blessing",
+      "name": "Wild Blessing",
+      "cost": "1G",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "add_plus_counters",
+        "amount": 2,
+        "target": "friendly_creature"
+      },
+      "rules_text": "Put two +1/+1 counters on target creature you control.",
+      "flavor_text": "Spring rushes all at once.",
+      "art": "demo_wild_blessing"
+    },
+    {
+      "id": "demo_elder_behemoth",
+      "name": "Elder Behemoth",
+      "cost": "4G",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Beast"],
+      "power": 4,
+      "toughness": 4,
+      "keywords": ["vigilance"],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 2,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Vigilance. When Elder Behemoth enters, put two +1/+1 counters on it.",
+      "flavor_text": "Footsteps echo like roots splitting stone.",
+      "art": "demo_elder_behemoth"
     }
   ]
 }

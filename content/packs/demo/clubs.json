@@ -4,22 +4,47 @@
       "id": "founders_hall",
       "name": "Founders Hall",
       "badge_name": "Starter Crest",
+      "required_badges": 0,
+      "is_champion": false,
+      "badge_art": "badge_founders",
       "npcs": [
         {
           "id": "club_host_rowan",
           "name": "Rowan",
           "title": "Hall Host",
+          "role": "member",
+          "portrait": "npc_rowan",
           "deck_id": "tide_scholars",
           "greeting": "Welcome to ManaClub! Ready for a practice duel?",
-          "reward_currency": 50
+          "victory_line": "Clean lines! Keep watching the skies and you'll go far.",
+          "defeat_line": "Good hustle. Remember to spend your mana before ending the turn!",
+          "reward_currency": 50,
+          "reward_booster_id": "ember_pack"
         },
         {
           "id": "club_scout_bren",
           "name": "Bren",
           "title": "Ember Duelist",
+          "role": "member",
+          "portrait": "npc_bren",
           "deck_id": "ember_vanguard",
           "greeting": "Let's test your defenses against blazing speed!",
+          "victory_line": "Whoa, you weathered the whole rush! Respect.",
+          "defeat_line": "Too fast! Try holding back a sturdy blocker next round.",
           "reward_currency": 60
+        },
+        {
+          "id": "club_leader_mira",
+          "name": "Mira",
+          "title": "Founders Captain",
+          "role": "leader",
+          "portrait": "npc_mira",
+          "deck_id": "founders_leader_deck",
+          "greeting": "You bested the hall regulars. Show me your resolve for the Starter Crest!",
+          "victory_line": "Well earned, duelist. Wear the Starter Crest with pride!",
+          "defeat_line": "A solid attempt. Tune your curve and challenge me again.",
+          "reward_currency": 110,
+          "reward_booster_id": "ember_pack"
         }
       ]
     },
@@ -27,14 +52,116 @@
       "id": "verdant_court",
       "name": "Verdant Court",
       "badge_name": "Briar Crest",
+      "required_badges": 1,
+      "is_champion": false,
+      "badge_art": "badge_verdant",
       "npcs": [
         {
           "id": "club_warden_sable",
           "name": "Sable",
           "title": "Grove Warden",
+          "role": "member",
+          "portrait": "npc_sable",
           "deck_id": "dusk_grove",
           "greeting": "Shadow and thorn wait for the careless. Shall we duel?",
+          "victory_line": "Your resolve cut straight through the briars.",
+          "defeat_line": "Tread lightly—every scratch counts in duskwood.",
+          "reward_currency": 80
+        },
+        {
+          "id": "club_ranger_kestrel",
+          "name": "Kestrel",
+          "title": "Canopy Tracker",
+          "role": "member",
+          "portrait": "npc_kestrel",
+          "deck_id": "verdant_growth_deck",
+          "greeting": "Watch how quickly a sapling outgrows the yard!",
+          "victory_line": "Sharp timing! You trimmed my growth right at the roots.",
+          "defeat_line": "Once the canopy towers, it's hard to turn back.",
+          "reward_currency": 85
+        },
+        {
+          "id": "club_leader_orrin",
+          "name": "Orrin",
+          "title": "Verdant Elder",
+          "role": "leader",
+          "portrait": "npc_orrin",
+          "deck_id": "verdant_leader_deck",
+          "greeting": "Old roots run deep. Prove your strength to claim the Briar Crest.",
+          "victory_line": "You honor the grove. Take the Briar Crest and step higher.",
+          "defeat_line": "Patience wins the long season. Return when ready.",
+          "reward_currency": 140,
+          "reward_booster_id": "tide_pack"
+        }
+      ]
+    },
+    {
+      "id": "aether_spire",
+      "name": "Aether Spire",
+      "badge_name": "Spire Crest",
+      "required_badges": 2,
+      "is_champion": false,
+      "badge_art": "badge_spire",
+      "npcs": [
+        {
+          "id": "club_scholar_lyra",
+          "name": "Lyra",
+          "title": "Wind Archivist",
+          "role": "member",
+          "portrait": "npc_lyra",
+          "deck_id": "spire_fliers_deck",
+          "greeting": "The winds read every hand. Care to test your tempo?",
+          "victory_line": "Remarkable! I never saw that line through the clouds.",
+          "defeat_line": "Control the sky and the board follows.",
           "reward_currency": 100
+        },
+        {
+          "id": "club_smith_toren",
+          "name": "Toren",
+          "title": "Pyre Artisan",
+          "role": "member",
+          "portrait": "npc_toren",
+          "deck_id": "spire_burn_deck",
+          "greeting": "Step back from the anvil—these sparks bite hard!",
+          "victory_line": "Ha! Tempered steel beats reckless flame today.",
+          "defeat_line": "Cinders leave no room for slow starts!",
+          "reward_currency": 105
+        },
+        {
+          "id": "club_leader_vesper",
+          "name": "Vesper",
+          "title": "Spire Magister",
+          "role": "leader",
+          "portrait": "npc_vesper",
+          "deck_id": "spire_leader_deck",
+          "greeting": "Only sharp minds climb this high. Let us see if you deserve the Spire Crest.",
+          "victory_line": "Brilliantly played. The Spire Crest—and the Citadel gate—are yours.",
+          "defeat_line": "Close, yet a single misstep unravels the storm.",
+          "reward_currency": 170,
+          "reward_booster_id": "dusk_pack"
+        }
+      ]
+    },
+    {
+      "id": "grand_citadel",
+      "name": "Grand Citadel",
+      "badge_name": "Citadel Crown",
+      "required_badges": 3,
+      "is_champion": true,
+      "badge_art": "badge_citadel",
+      "npcs": [
+        {
+          "id": "club_champion_aurelius",
+          "name": "Aurelius",
+          "title": "Grand Champion",
+          "role": "champion",
+          "portrait": "npc_aurelius",
+          "deck_id": "champion_crown_deck",
+          "greeting": "Three crests shine upon your coat. Let our final match echo across the Citadel!",
+          "victory_line": "Magnificent! A new champion claims the Citadel Crown!",
+          "defeat_line": "You fought with heart. Refine your craft and meet me at the summit again.",
+          "reward_currency": 300,
+          "reward_booster_id": "dusk_pack"
         }
       ]
     }

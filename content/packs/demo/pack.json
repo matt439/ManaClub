@@ -9,5 +9,19 @@
     "ember_vanguard",
     "tide_scholars",
     "dusk_grove"
-  ]
+  ],
+  "audio": {
+    "club_bgm": "club_bgm",
+    "duel_bgm": "duel_bgm"
+  },
+  "art_sheets": {
+    "card_art": "card_art",
+    "portraits": "portraits",
+    "badges": "badges"
+  },
+  "duplicate_refund": {
+    "common": 10,
+    "uncommon": 25,
+    "rare": 50
+  }
 }

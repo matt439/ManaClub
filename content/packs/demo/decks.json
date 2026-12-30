@@ -4,26 +4,32 @@
       "id": "ember_vanguard",
       "name": "Ember Vanguard",
       "cards": [
-        { "card_id": "demo_mountain", "count": 10 },
-        { "card_id": "demo_plains", "count": 10 },
+        { "card_id": "demo_mountain", "count": 9 },
+        { "card_id": "demo_plains", "count": 9 },
         { "card_id": "demo_spark_runner", "count": 4 },
-        { "card_id": "demo_ember_knight", "count": 4 },
-        { "card_id": "demo_ward_guard", "count": 4 },
-        { "card_id": "demo_cinder_bolt", "count": 4 },
+        { "card_id": "demo_ember_knight", "count": 3 },
+        { "card_id": "demo_ward_guard", "count": 3 },
+        { "card_id": "demo_forge_hound", "count": 2 },
+        { "card_id": "demo_lantern_squires", "count": 2 },
+        { "card_id": "demo_cinder_bolt", "count": 3 },
         { "card_id": "demo_rally_guard", "count": 2 },
-        { "card_id": "demo_sun_mending", "count": 2 }
+        { "card_id": "demo_aegis_vow", "count": 2 },
+        { "card_id": "demo_sun_mending", "count": 1 }
       ]
     },
     {
       "id": "tide_scholars",
       "name": "Tide Scholars",
       "cards": [
-        { "card_id": "demo_island", "count": 10 },
-        { "card_id": "demo_plains", "count": 10 },
+        { "card_id": "demo_island", "count": 9 },
+        { "card_id": "demo_plains", "count": 9 },
         { "card_id": "demo_wind_owl", "count": 4 },
-        { "card_id": "demo_ward_guard", "count": 4 },
-        { "card_id": "demo_frost_bind", "count": 4 },
-        { "card_id": "demo_deep_study", "count": 4 },
+        { "card_id": "demo_ward_guard", "count": 3 },
+        { "card_id": "demo_tide_courier", "count": 2 },
+        { "card_id": "demo_dawn_medic", "count": 2 },
+        { "card_id": "demo_glacier_mage", "count": 2 },
+        { "card_id": "demo_frost_bind", "count": 3 },
+        { "card_id": "demo_deep_study", "count": 2 },
         { "card_id": "demo_rally_guard", "count": 2 },
         { "card_id": "demo_sun_mending", "count": 2 }
       ]
@@ -32,13 +38,140 @@
       "id": "dusk_grove",
       "name": "Dusk Grove",
       "cards": [
-        { "card_id": "demo_swamp", "count": 10 },
+        { "card_id": "demo_swamp", "count": 9 },
+        { "card_id": "demo_forest", "count": 9 },
+        { "card_id": "demo_thorn_viper", "count": 3 },
+        { "card_id": "demo_dusk_reaper", "count": 3 },
+        { "card_id": "demo_grove_stag", "count": 3 },
+        { "card_id": "demo_ash_imp", "count": 2 },
+        { "card_id": "demo_sapling_tender", "count": 2 },
+        { "card_id": "demo_crypt_acolyte", "count": 2 },
+        { "card_id": "demo_shadow_sever", "count": 3 },
+        { "card_id": "demo_briar_surge", "count": 2 },
+        { "card_id": "demo_wild_blessing", "count": 2 }
+      ]
+    },
+    {
+      "id": "founders_leader_deck",
+      "name": "Founders Banner",
+      "cards": [
+        { "card_id": "demo_plains", "count": 9 },
+        { "card_id": "demo_mountain", "count": 9 },
+        { "card_id": "demo_ward_guard", "count": 3 },
+        { "card_id": "demo_dawn_medic", "count": 3 },
+        { "card_id": "demo_lantern_squires", "count": 3 },
+        { "card_id": "demo_solstice_captain", "count": 2 },
+        { "card_id": "demo_ember_knight", "count": 3 },
+        { "card_id": "demo_forge_hound", "count": 2 },
+        { "card_id": "demo_cinder_bolt", "count": 2 },
+        { "card_id": "demo_aegis_vow", "count": 2 },
+        { "card_id": "demo_rally_guard", "count": 2 }
+      ]
+    },
+    {
+      "id": "verdant_growth_deck",
+      "name": "Canopy Surge",
+      "cards": [
+        { "card_id": "demo_forest", "count": 11 },
+        { "card_id": "demo_plains", "count": 7 },
+        { "card_id": "demo_sapling_tender", "count": 3 },
+        { "card_id": "demo_thorn_viper", "count": 3 },
+        { "card_id": "demo_grove_stag", "count": 3 },
+        { "card_id": "demo_canopy_guide", "count": 3 },
+        { "card_id": "demo_elder_behemoth", "count": 2 },
+        { "card_id": "demo_ward_guard", "count": 2 },
+        { "card_id": "demo_wild_blessing", "count": 2 },
+        { "card_id": "demo_briar_surge", "count": 2 },
+        { "card_id": "demo_aegis_vow", "count": 2 }
+      ]
+    },
+    {
+      "id": "verdant_leader_deck",
+      "name": "Briar Covenant",
+      "cards": [
         { "card_id": "demo_forest", "count": 10 },
-        { "card_id": "demo_thorn_viper", "count": 4 },
-        { "card_id": "demo_dusk_reaper", "count": 4 },
-        { "card_id": "demo_grove_stag", "count": 4 },
-        { "card_id": "demo_shadow_sever", "count": 4 },
-        { "card_id": "demo_briar_surge", "count": 4 }
+        { "card_id": "demo_swamp", "count": 9 },
+        { "card_id": "demo_sapling_tender", "count": 3 },
+        { "card_id": "demo_crypt_acolyte", "count": 3 },
+        { "card_id": "demo_night_harvester", "count": 3 },
+        { "card_id": "demo_grave_mentor", "count": 2 },
+        { "card_id": "demo_dusk_reaper", "count": 2 },
+        { "card_id": "demo_elder_behemoth", "count": 2 },
+        { "card_id": "demo_eclipse_sovereign", "count": 1 },
+        { "card_id": "demo_shadow_sever", "count": 3 },
+        { "card_id": "demo_wild_blessing", "count": 2 }
+      ]
+    },
+    {
+      "id": "spire_fliers_deck",
+      "name": "Sky Archive",
+      "cards": [
+        { "card_id": "demo_island", "count": 11 },
+        { "card_id": "demo_plains", "count": 7 },
+        { "card_id": "demo_wind_owl", "count": 4 },
+        { "card_id": "demo_tide_courier", "count": 3 },
+        { "card_id": "demo_mist_drake", "count": 3 },
+        { "card_id": "demo_aether_archivist", "count": 2 },
+        { "card_id": "demo_glacier_mage", "count": 2 },
+        { "card_id": "demo_dawn_medic", "count": 2 },
+        { "card_id": "demo_frost_bind", "count": 2 },
+        { "card_id": "demo_deep_study", "count": 2 },
+        { "card_id": "demo_aegis_vow", "count": 2 }
+      ]
+    },
+    {
+      "id": "spire_burn_deck",
+      "name": "Pyre Foundry",
+      "cards": [
+        { "card_id": "demo_mountain", "count": 11 },
+        { "card_id": "demo_swamp", "count": 7 },
+        { "card_id": "demo_spark_runner", "count": 3 },
+        { "card_id": "demo_forge_hound", "count": 3 },
+        { "card_id": "demo_pyre_acolyte", "count": 3 },
+        { "card_id": "demo_cinder_phoenix", "count": 2 },
+        { "card_id": "demo_ash_imp", "count": 3 },
+        { "card_id": "demo_cinder_bolt", "count": 2 },
+        { "card_id": "demo_flame_lance", "count": 3 },
+        { "card_id": "demo_shadow_sever", "count": 2 },
+        { "card_id": "demo_ember_knight", "count": 1 }
+      ]
+    },
+    {
+      "id": "spire_leader_deck",
+      "name": "Aether Tempest",
+      "cards": [
+        { "card_id": "demo_island", "count": 10 },
+        { "card_id": "demo_mountain", "count": 9 },
+        { "card_id": "demo_wind_owl", "count": 3 },
+        { "card_id": "demo_tide_courier", "count": 3 },
+        { "card_id": "demo_glacier_mage", "count": 2 },
+        { "card_id": "demo_mist_drake", "count": 2 },
+        { "card_id": "demo_aether_archivist", "count": 2 },
+        { "card_id": "demo_cinder_phoenix", "count": 2 },
+        { "card_id": "demo_cinder_bolt", "count": 3 },
+        { "card_id": "demo_flame_lance", "count": 2 },
+        { "card_id": "demo_deep_study", "count": 2 }
+      ]
+    },
+    {
+      "id": "champion_crown_deck",
+      "name": "Citadel Crown",
+      "cards": [
+        { "card_id": "demo_plains", "count": 7 },
+        { "card_id": "demo_island", "count": 6 },
+        { "card_id": "demo_swamp", "count": 6 },
+        { "card_id": "demo_ward_guard", "count": 3 },
+        { "card_id": "demo_lantern_squires", "count": 2 },
+        { "card_id": "demo_solstice_captain", "count": 2 },
+        { "card_id": "demo_tide_courier", "count": 2 },
+        { "card_id": "demo_mist_drake", "count": 2 },
+        { "card_id": "demo_aether_archivist", "count": 1 },
+        { "card_id": "demo_night_harvester", "count": 2 },
+        { "card_id": "demo_grave_mentor", "count": 1 },
+        { "card_id": "demo_eclipse_sovereign", "count": 1 },
+        { "card_id": "demo_shadow_sever", "count": 2 },
+        { "card_id": "demo_aegis_vow", "count": 2 },
+        { "card_id": "demo_frost_bind", "count": 1 }
       ]
     }
   ]

@@ -1,0 +1,73 @@
+{
+  "boosters": [
+    {
+      "id": "ember_pack",
+      "name": "Ember & Sun Pack",
+      "price": 100,
+      "required_badges": 0,
+      "slots": [
+        {
+          "rarity": "common",
+          "count": 3,
+          "colors": ["W", "R"]
+        },
+        {
+          "rarity": "uncommon",
+          "count": 1,
+          "colors": ["W", "R"]
+        },
+        {
+          "rarity": "rare",
+          "count": 1,
+          "colors": ["W", "R"]
+        }
+      ]
+    },
+    {
+      "id": "tide_pack",
+      "name": "Tide & Spire Pack",
+      "price": 120,
+      "required_badges": 1,
+      "slots": [
+        {
+          "rarity": "common",
+          "count": 3,
+          "colors": ["U", "W"]
+        },
+        {
+          "rarity": "uncommon",
+          "count": 1,
+          "colors": ["U", "W"]
+        },
+        {
+          "rarity": "rare",
+          "count": 1,
+          "colors": ["U", "W"]
+        }
+      ]
+    },
+    {
+      "id": "dusk_pack",
+      "name": "Dusk & Grove Pack",
+      "price": 140,
+      "required_badges": 2,
+      "slots": [
+        {
+          "rarity": "common",
+          "count": 3,
+          "colors": ["B", "G"]
+        },
+        {
+          "rarity": "uncommon",
+          "count": 1,
+          "colors": ["B", "G"]
+        },
+        {
+          "rarity": "rare",
+          "count": 1,
+          "colors": ["B", "G"]
+        }
+      ]
+    }
+  ]
+}

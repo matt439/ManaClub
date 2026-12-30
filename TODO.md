@@ -30,19 +30,25 @@
 - [x] Attack/block pixel arrows across the center phase bar
 - [x] Menu-driven Club Hall challenge loop, Card Gallery, and per-pack JSON save persistence
 
-## Milestone 3 — Club Overworld & Progression
+## Milestone 3 — MVP: Playable Club RPG Loop, v1.1 Rules, Art/Audio & Mobile Web
 
-- [ ] `2x` zoomed pixel Club rooms on top half, dialogue / D-pad controls on bottom half
-- [ ] Tap-to-walk pathing + virtual D-pad / keyboard / gamepad support
-- [ ] NPC dialogue trees, booster pack opening screen with rarity reveals
-- [ ] Deckbuilder with scissor-clipped scrolling + copyable retro letter picker
-- [x] Persistent saves via `JsonWriter` + `user_save_directory()` + `WEB_IDBFS_SAVES`
+Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 
-## Milestone 4 — MTG Expansion Ladder & Mobile Web Polish
+- [x] Persistent saves via `JsonWriter` + `user_save_directory()` + `WEB_IDBFS_SAVES` (v1 baseline)
+- [ ] M3.1: MTG v1.1 rules & AI (`when_enters` / `when_dies` triggers, `+1/+1` counters, APNAP stack ordering, soak tests)
+- [ ] M3.2: Booster economy, collection & 4-slot deckbuilder model, badge/Leader/Champion gating, additive pack schema, and v1 → v2 save migration
+- [ ] M3.3: Dynamic `AssetManifest` pack loader (PNG art + optional Ogg BGM, device-loss safe) and procedural retro SFX memory bank with Web Audio first-tap unlock
+- [ ] M3.4: Core RPG screens (`Title`, `StarterPicker`, upgraded `ClubHall`, `Shop`, `BoosterOpen`, `DeckBuilder` with retro letter picker, `Settings`, `Victory`, upgraded `CardGallery`)
+- [ ] M3.5: Duel v1.1 support & UX polish (counter badges, card art, portraits, trigger stack/targeting, Graveyard viewer, Action/Trigger log, `?` rules sheet, lightweight animations, audio)
+- [ ] M3.6: Expanded `demo` pack (~40 cards C/U/R, 3 starters, 3 boosters, 3 clubs + Champion Club, 10 NPCs) + reproducible 256-color PNG & chiptune Ogg asset pipeline
+- [ ] M3.7: Mobile web polish (`shell.html`, `stage_content.cmake`, `wasm-release` bundle, full preset test matrix) and real-phone LAN Wi-Fi QA (iOS Safari + Android Chrome)
 
-- [ ] v1.1: Triggered abilities (ETB / Dies) + `+1/+1` counters
-- [ ] v1.2: Artifacts & Equipment
+## Milestone 4 — Post-MVP: Walkable Pixel Overworld & MTG Expansion Ladder
+
+- [ ] Walkable `2x` pixel Club rooms on top half, dialogue / virtual D-pad controls on bottom half, tap-to-walk pathing
+- [ ] Scripted tutorial duel rail & optional singles/crafting card shop
+- [ ] v1.2: Artifacts & Equipment (with collapsible non-creature backline)
 - [ ] v1.3: Enchantments / Auras, Exile, Counterspells
 - [ ] v1.4: Multi-color & non-basic lands, franchise-agnostic keyword/counter hooks
-- [ ] 256-color sprite sheet art pipeline + optional HLSL LCD/foil post shader
-- [ ] Real-phone browser testing (iOS Safari + Android Chrome over local Wi-Fi)
+- [ ] Optional HLSL LCD / foil post-processing shader
+- [ ] Live public web hosting / deployment setup

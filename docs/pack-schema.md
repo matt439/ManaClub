@@ -1,32 +1,69 @@
-# ManaClub — Content Pack Schema (v1)
+# ManaClub — Content Pack Schema (v1, backward-compatible additive)
 
-Every pack is a directory containing five JSON files. `ManaClubPackLoader`
-enforces `reject_unknown_keys(...)` on every object and runs
-`world::validate_pack(...)` after loading. Any unknown key, wrong type, broken
-reference, or rule violation throws loudly naming the file and offending ID.
+Every pack is a directory containing five required JSON files plus optional
+`boosters.json`, `art/`, and `audio/` assets. The schema is **backward-compatible
+additive v1** (`"schema_version": 1`): existing packs that contain only the five
+core JSON files continue loading unchanged with safe defaults.
 
-## Required files
+`ManaClubPackLoader` enforces `reject_unknown_keys(...)` on every JSON object
+and runs `world::validate_pack(...)` after loading. Any unknown key, wrong type,
+broken reference, or rule violation throws loudly naming the file, field, and
+offending ID.
+
+## Directory layout
 
 ```text
 <pack_id>/
-├── pack.json
-├── palette.json
-├── cards.json
-├── decks.json
-└── clubs.json
+├── pack.json          # required
+├── palette.json       # required
+├── cards.json         # required
+├── decks.json         # required
+├── clubs.json         # required
+├── boosters.json      # optional (synthesizes core_booster when omitted)
+├── art/               # optional (PNG + Labrador SpriteSheet JSON)
+└── audio/             # optional (Ogg Vorbis .ogg music streams)
 ```
 
 ## `pack.json`
 
-| Key | Type | Contract |
-|---|---|---|
-| `schema_version` | integer | Must be `1` |
-| `id` | string | Non-empty unique pack ID (match directory name) |
-| `display_name` | string | Non-empty title shown on the portrait header |
-| `currency_name` | string | Non-empty reward currency label |
-| `min_deck_size` | integer | Positive integer (default standard: `40`) |
-| `max_copies_per_card` | integer | Positive integer (default standard: `4`; exempt for lands) |
-| `starter_decks` | string[] | Non-empty list of valid deck IDs from `decks.json` |
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `schema_version` | integer | yes | Must be `1` |
+| `id` | identifier string | yes | Non-empty unique pack ID (match directory name) |
+| `display_name` | string | yes | Non-empty title shown on the portrait header |
+| `currency_name` | string | yes | Non-empty reward currency label |
+| `min_deck_size` | integer | yes | Must be `>= 1` (standard: `40`) |
+| `max_copies_per_card` | integer | yes | Must be `>= 1` (standard: `4`; exempt for lands) |
+| `starter_decks` | string[] | yes | Non-empty list of valid deck IDs from `decks.json` |
+| `audio` | object | no | Optional BGM asset stems (see below) |
+| `art_sheets` | object | no | Optional sprite sheet asset stems (see below) |
+| `duplicate_refund` | object | no | Optional duplicate-copy refund amounts (see below) |
+
+### `audio` object (optional)
+
+| Key | Type | Default | Contract |
+|---|---|---|---|
+| `club_bgm` | string | `""` | Music stem loaded from `audio/<stem>.ogg` for club/menu screens |
+| `duel_bgm` | string | `""` | Music stem loaded from `audio/<stem>.ogg` for duels |
+
+### `art_sheets` object (optional)
+
+| Key | Type | Default | Contract |
+|---|---|---|---|
+| `card_art` | string | `""` | Sprite sheet stem (`art/<stem>.png` + `.json`) for card art |
+| `portraits` | string | `""` | Sprite sheet stem (`art/<stem>.png` + `.json`) for NPC portraits |
+| `badges` | string | `""` | Sprite sheet stem (`art/<stem>.png` + `.json`) for club badges |
+
+### `duplicate_refund` object (optional)
+
+Currency refunded when a booster pull exceeds the player's maximum usable copies
+(`max_copies_per_card`) of a non-land card. All values must be `>= 0`.
+
+| Key | Type | Default | Contract |
+|---|---|---|---|
+| `common` | integer | `10` | Must be `>= 0` |
+| `uncommon` | integer | `25` | Must be `>= 0` |
+| `rare` | integer | `50` | Must be `>= 0` |
 
 ## `palette.json`
 
@@ -49,36 +86,55 @@ Root object: `{ "cards": [ ... ] }`.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `id` | string | yes | Unique card ID within pack |
+| `id` | identifier string | yes | Unique card ID within pack |
 | `name` | string | yes | Non-empty display name |
 | `cost` | string | yes | Mana cost like `""`, `"R"`, `"1U"`, `"2BB"`, `"10G"` (uppercase `W`/`U`/`B`/`R`/`G` + optional generic digits) |
 | `type` | string | yes | `"land"`, `"creature"`, `"sorcery"`, or `"instant"` |
+| `rarity` | string | no | `"common"`, `"uncommon"`, or `"rare"` (default `"common"`) |
 | `subtypes` | string[] | no | Generic tribal/group tags (default `[]`) |
 | `produces` | string | land only | Single mana color letter: `"W"`, `"U"`, `"B"`, `"R"`, or `"G"` |
-| `power` | integer | creature | Must be `>= 0` |
-| `toughness` | integer | creature | Must be `>= 1` |
+| `power` | integer | creature | Must be `>= 0` (default `0`) |
+| `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
 | `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"` |
 | `effect` | object | no | Composable spell effect (see below) |
-| `rules_text` | string | no | Short player-facing card text |
-| `flavor_text` | string | no | Optional flavor line |
+| `triggers` | object[] | no | Triggered abilities (see below; default `[]`) |
+| `rules_text` | string | no | Short player-facing card text (default `""`) |
+| `flavor_text` | string | no | Optional flavor line (default `""`) |
+| `art` | string | no | Sprite frame name in the `card_art` sheet (default `""`; falls back to `id`) |
 
 ### `effect` object
 
-| Key | Type | Contract |
-|---|---|---|
-| `kind` | string | `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, or `"gain_life"` |
-| `amount` | integer | Numeric amount (used by `deal_damage`, `draw_cards`, `gain_life`) |
-| `power_delta` | integer | Power modifier (used by `buff_until_eot`) |
-| `toughness_delta` | integer | Toughness modifier (used by `buff_until_eot`) |
+Used for both spell `effect` and trigger `effect`.
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, or `"add_plus_counters"` |
+| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `draw_cards`, `gain_life`, `add_plus_counters`) |
+| `power_delta` | integer | no | Power modifier (default `0`; used by `buff_until_eot`) |
+| `toughness_delta` | integer | no | Toughness modifier (default `0`; used by `buff_until_eot`) |
+| `target` | string | no | `"default_target"`, `"self"`, `"creature"`, `"friendly_creature"`, or `"any"` (default `"default_target"`) |
+
+Effect validation rules (`world::validate_pack`):
+- `add_plus_counters` requires `amount >= 1` and forbids `target: "any"`.
+- `target: "self"` is only allowed on `"when_enters"` triggers (forbidden on
+  non-trigger spells and on `"when_dies"` triggers).
+- `deal_damage`, `draw_cards`, and `gain_life` require `amount >= 1`.
+
+### `triggers` entry object
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `event` | string | yes | `"when_enters"` or `"when_dies"` |
+| `effect` | object | yes | Composable `effect` object (validated with trigger rules above) |
 
 ## `decks.json`
 
 Root object: `{ "decks": [ ... ] }`.
 
 Each deck object:
-- `id` (string, unique)
+- `id` (identifier string, unique)
 - `name` (string, non-empty)
-- `cards` (array of `{ "card_id": string, "count": integer > 0 }`)
+- `cards` (array of `{ "card_id": identifier string, "count": integer >= 1 }`)
 
 Validation rules:
 - Every `card_id` must exist in `cards.json`.
@@ -90,13 +146,105 @@ Validation rules:
 Root object: `{ "clubs": [ ... ] }`.
 
 Each club object:
-- `id` (string, unique)
-- `name` (string, non-empty)
-- `badge_name` (string, non-empty)
-- `npcs` (array of NPC objects):
-  - `id` (string, unique across the pack)
-  - `name` (string, non-empty)
-  - `title` (string, non-empty)
-  - `deck_id` (string, must exist in `decks.json`)
-  - `greeting` (string, non-empty)
-  - `reward_currency` (integer, `>= 0`)
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `id` | identifier string | yes | Unique club ID |
+| `name` | string | yes | Non-empty club name |
+| `badge_name` | string | yes | Non-empty badge label |
+| `required_badges` | integer | no | Badges needed to unlock club (default `0`, must be `>= 0`) |
+| `is_champion` | boolean | no | Marks the final Champion club (default `false`) |
+| `badge_art` | string | no | Sprite frame name in `badges` sheet (default `""`; falls back to club `id`) |
+| `npcs` | object[] | yes | Array of NPC objects (see below) |
+
+Each NPC object:
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `id` | identifier string | yes | Unique NPC ID across the entire pack |
+| `name` | string | yes | Non-empty display name |
+| `title` | string | yes | Non-empty role/title subtitle |
+| `role` | string | no | `"member"`, `"leader"`, or `"champion"` (default `"member"`) |
+| `portrait` | string | no | Sprite frame name in `portraits` sheet (default `""`; falls back to NPC `id`) |
+| `deck_id` | identifier string | yes | Must exist in `decks.json` |
+| `greeting` | string | yes | Non-empty pre-duel line |
+| `victory_line` | string | no | Post-duel line shown when the player wins (default `""`) |
+| `defeat_line` | string | no | Post-duel line shown when the player loses (default `""`) |
+| `reward_currency` | integer | yes | Must be `>= 0` |
+| `reward_booster_id` | string | no | Optional booster ID awarded on victory (default `""`; if non-empty, must match a loaded or synthesized booster ID) |
+
+## `boosters.json` (optional)
+
+Root object: `{ "boosters": [ ... ] }`.
+
+Each booster object:
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `id` | identifier string | yes | Unique booster ID |
+| `name` | string | yes | Non-empty display name |
+| `price` | integer | yes | Shop price in pack currency (must be `>= 0`) |
+| `required_badges` | integer | no | Badges needed to unlock in shop (default `0`, must be `>= 0`) |
+| `slots` | object[] | yes | Non-empty array of slot objects (see below) |
+
+Each slot object:
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `rarity` | string | yes | `"common"`, `"uncommon"`, or `"rare"` |
+| `count` | integer | yes | Number of cards drawn from this slot (must be `>= 1`) |
+| `colors` | string[] | no | Optional mana color filter (`"W"`, `"U"`, `"B"`, `"R"`, `"G"`; default `[]` = any color) |
+
+Slot validation:
+- Each slot must match at least one **non-land** card of the specified `rarity`
+  (and if `colors` is non-empty, containing at least one of those colors in its
+  mana cost).
+
+### Default booster synthesis when omitted
+
+If `boosters.json` does not exist in the pack directory and the pack contains at
+least one non-land card, `world::synthesize_default_boosters(...)` automatically
+creates a safe fallback booster:
+- `id`: `"core_booster"`, `name`: `"Core Booster"`, `price`: `100`,
+  `required_badges`: `0`.
+- `common` slot: `count` `3` if the pack has any non-land uncommon or rare cards,
+  or `5` if it only has commons (omitted if no non-land commons exist).
+- `uncommon` slot: `count` `1` (if any non-land uncommon exists).
+- `rare` slot: `count` `1` (if any non-land rare exists).
+- Synthesized slots leave `colors` empty (any color).
+
+## Optional `art/` and `audio/` assets
+
+### `art/` (PNG + Labrador `SpriteSheet` JSON)
+
+- Sprite sheets referenced in `pack.json` (`art_sheets.card_art`,
+  `art_sheets.portraits`, `art_sheets.badges`) are loaded dynamically via
+  Labrador's `AssetManifest` when both `art/<stem>.png` and `art/<stem>.json`
+  exist. Missing sheets are skipped cleanly without failing pack load.
+- PNG textures must stay **<= 256 colors** (pixel-art palette discipline) and
+  are rendered with `TextureFilter::point`. **Do not use `.dds`/S3TC** — mobile
+  GPUs and WebGL2 browsers often lack desktop block compression.
+- Each `<stem>.json` uses Labrador's `SpriteSheet` format:
+
+```json
+{
+  "sprite_frames": [
+    {
+      "name": "frame_id",
+      "position": { "x": 0, "y": 0 },
+      "size": { "w": 48, "h": 32 }
+    }
+  ]
+}
+```
+
+- Frame lookup keys default to each card's `id`, NPC's `id`, or club's `id` when
+  `art`, `portrait`, or `badge_art` is omitted. Missing individual frames fall
+  back gracefully to procedural drawing.
+
+### `audio/` (Ogg Vorbis `.ogg` streams)
+
+- Optional looping background music streams referenced by stem in `pack.json`
+  (`audio.club_bgm`, `audio.duel_bgm`) are queued as streaming `"music"` entries
+  from `audio/<stem>.ogg`.
+- In browser builds, audio playback unlocks on the first user tap/click.

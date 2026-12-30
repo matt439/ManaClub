@@ -35,13 +35,14 @@
 Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 
 - [x] Persistent saves via `JsonWriter` + `user_save_directory()` + `WEB_IDBFS_SAVES` (v1 baseline)
-- [ ] M3.1: MTG v1.1 rules & AI (`when_enters` / `when_dies` triggers, `+1/+1` counters, APNAP stack ordering, soak tests)
-- [ ] M3.2: Booster economy, collection & 4-slot deckbuilder model, badge/Leader/Champion gating, additive pack schema, and v1 → v2 save migration
-- [ ] M3.3: Dynamic `AssetManifest` pack loader (PNG art + optional Ogg BGM, device-loss safe) and procedural retro SFX memory bank with Web Audio first-tap unlock
-- [ ] M3.4: Core RPG screens (`Title`, `StarterPicker`, upgraded `ClubHall`, `Shop`, `BoosterOpen`, `DeckBuilder` with retro letter picker, `Settings`, `Victory`, upgraded `CardGallery`)
-- [ ] M3.5: Duel v1.1 support & UX polish (counter badges, card art, portraits, trigger stack/targeting, Graveyard viewer, Action/Trigger log, `?` rules sheet, lightweight animations, audio)
-- [ ] M3.6: Expanded `demo` pack (~40 cards C/U/R, 3 starters, 3 boosters, 3 clubs + Champion Club, 10 NPCs) + reproducible 256-color PNG & chiptune Ogg asset pipeline
+- [x] M3.1: MTG v1.1 rules & AI (`when_enters` / `when_dies` triggers, `+1/+1` counters, APNAP stack ordering, soak tests)
+- [x] M3.2: Booster economy, collection & 4-slot deckbuilder model, badge/Leader/Champion gating, additive pack schema, and v1 → v2 save migration
+- [x] M3.3: Dynamic `AssetManifest` pack loader (PNG art + optional Ogg BGM, device-loss safe) and procedural retro SFX memory bank with Web Audio first-tap unlock
+- [x] M3.4: Core RPG screens (`Title`, `StarterPicker`, upgraded `ClubHall`, `Shop`, `BoosterOpen`, `DeckBuilder` with retro letter picker, `Settings`, `Victory`, upgraded `CardGallery`)
+- [x] M3.5: Duel v1.1 support & UX polish (counter badges, card art, portraits, trigger stack/targeting, Graveyard viewer, Action/Trigger log, `?` rules sheet, lightweight animations, audio)
+- [x] M3.6: Expanded `demo` pack (~40 cards C/U/R, 3 starters, 3 boosters, 3 clubs + Champion Club, 10 NPCs) + reproducible 256-color PNG & chiptune Ogg asset pipeline
 - [ ] M3.7: Mobile web polish (`shell.html`, `stage_content.cmake`, `wasm-release` bundle, full preset test matrix) and real-phone LAN Wi-Fi QA (iOS Safari + Android Chrome)
+  - Code & `wasm-release` bundle ready; pending real-phone LAN Wi-Fi QA on iOS Safari + Android Chrome
 
 ## Milestone 4 — Post-MVP: Walkable Pixel Overworld & MTG Expansion Ladder
 

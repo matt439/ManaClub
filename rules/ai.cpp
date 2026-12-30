@@ -601,6 +601,10 @@ namespace manaclub::rules
 			if (def.type == CardType::creature)
 			{
 				out_score = 40 + def.cost.total() * 5 + (def.keywords.has(Keyword::haste) ? 15 : 0);
+				for (const TriggerDef& trig : def.triggers)
+				{
+					out_score += (trig.event == TriggerEvent::when_enters) ? 8 : 5;
+				}
 				return true;
 			}
 
@@ -625,9 +629,11 @@ namespace manaclub::rules
 				return false;
 			case EffectKind::deal_damage:
 			{
-				if (opp_life <= def.effect.amount)
+				const Target opp_face{ TargetKind::player, opp };
+				if (opp_life <= def.effect.amount &&
+					is_valid_effect_target(state, catalog, ai_player, def.effect, opp_face))
 				{
-					out_target = Target{ TargetKind::player, opp };
+					out_target = opp_face;
 					out_score = 1000;
 					return true;
 				}
@@ -636,6 +642,11 @@ namespace manaclub::rules
 				for (const Permanent& perm : state.battlefield)
 				{
 					if (perm.controller != opp)
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
 					{
 						continue;
 					}
@@ -666,9 +677,10 @@ namespace manaclub::rules
 					return true;
 				}
 				// Cast burn to face on opponent's end step if nothing better to remove.
-				if (is_opp_end || (state.active_player == ai_player && state.phase == Phase::main_2 && opp_life <= 8))
+				if ((is_opp_end || (state.active_player == ai_player && state.phase == Phase::main_2 && opp_life <= 8)) &&
+					is_valid_effect_target(state, catalog, ai_player, def.effect, opp_face))
 				{
-					out_target = Target{ TargetKind::player, opp };
+					out_target = opp_face;
 					out_score = 22;
 					return true;
 				}
@@ -681,6 +693,11 @@ namespace manaclub::rules
 				for (const Permanent& perm : state.battlefield)
 				{
 					if (perm.controller != opp)
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
 					{
 						continue;
 					}
@@ -725,6 +742,11 @@ namespace manaclub::rules
 					{
 						continue;
 					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
+					{
+						continue;
+					}
 					const CardDef* pdef = catalog.find(perm.card_id);
 					if (pdef == nullptr || pdef->type != CardType::creature)
 					{
@@ -763,6 +785,11 @@ namespace manaclub::rules
 					{
 						continue;
 					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
+					{
+						continue;
+					}
 					const CardDef* pdef = catalog.find(perm.card_id);
 					if (pdef == nullptr || pdef->type != CardType::creature)
 					{
@@ -792,8 +819,289 @@ namespace manaclub::rules
 				}
 				return false;
 			}
+			case EffectKind::add_plus_counters:
+			{
+				int best_id = -1;
+				int best_score = -1;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != ai_player)
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					int s = 50 + creature_value(perm, *pdef) + def.effect.amount * 8;
+					if (pdef->keywords.has(Keyword::flying)) s += 8;
+					if (is_combat_window && is_in_combat_as_attacker_or_blocker(state, perm.instance_id))
+					{
+						s += 16;
+						if (contains_id(state.combat.attackers, perm.instance_id) &&
+							!contains_id(state.combat.blocked_attackers, perm.instance_id) &&
+							effective_power(perm, *pdef) + def.effect.amount >= opp_life)
+						{
+							s = 900;
+						}
+					}
+					if (s > best_score)
+					{
+						best_score = s;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					out_score = best_score;
+					return true;
+				}
+				return false;
+			}
 			}
 			return false;
+		}
+
+		Target choose_best_trigger_target(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			const PendingTrigger& trigger)
+		{
+			const std::vector<Target> legal =
+				legal_targets_for_pending_trigger(state, catalog, trigger);
+			if (legal.empty())
+			{
+				return {};
+			}
+
+			const int opp = 1 - ai_player;
+			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
+			const SpellEffect& effect = trigger.effect;
+
+			auto perm_score_for_buff = [&state, &catalog](const Permanent& perm, const CardDef& def) noexcept
+			{
+				int score = creature_value(perm, def);
+				if (def.keywords.has(Keyword::flying)) score += 8;
+				if (def.keywords.has(Keyword::first_strike)) score += 3;
+				if (def.keywords.has(Keyword::vigilance)) score += 2;
+				if (is_in_combat_as_attacker_or_blocker(state, perm.instance_id)) score += 6;
+				return score;
+			};
+
+			switch (effect.kind)
+			{
+			case EffectKind::add_plus_counters:
+			case EffectKind::buff_until_eot:
+			{
+				int best_idx = -1;
+				int best_score = -1000000;
+				// Prefer buffing own highest-value/evasive creature.
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr || perm->controller != ai_player) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = perm_score_for_buff(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+
+				// Forced to buff an opponent's creature: pick the lowest-value one.
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = -creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+				break;
+			}
+			case EffectKind::deal_damage:
+			{
+				// Lethal face first.
+				for (const Target& t : legal)
+				{
+					if (t.kind == TargetKind::player && t.id == opp && opp_life <= effect.amount)
+					{
+						return t;
+					}
+				}
+				// Kill opponent's highest-value threat.
+				int best_kill_idx = -1;
+				int best_kill_score = -1;
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr || perm->controller != opp) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int remaining_t = effective_toughness(*perm, *def) - perm->damage;
+					if (remaining_t <= effect.amount)
+					{
+						int s = creature_value(*perm, *def) * 5;
+						if (is_in_combat_as_attacker_or_blocker(state, perm->instance_id)) s += 20;
+						if (s > best_kill_score)
+						{
+							best_kill_score = s;
+							best_kill_idx = static_cast<int>(i);
+						}
+					}
+				}
+				if (best_kill_idx >= 0) return legal[static_cast<std::size_t>(best_kill_idx)];
+
+				// Otherwise hit opponent's face if legal.
+				for (const Target& t : legal)
+				{
+					if (t.kind == TargetKind::player && t.id == opp)
+					{
+						return t;
+					}
+				}
+				// Otherwise hit opponent's highest-value creature.
+				int best_idx = -1;
+				int best_score = -1000000;
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr || perm->controller != opp) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+
+				// Forced to damage own side: prefer own lowest-value creature that survives or lowest value overall.
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int remaining_t = effective_toughness(*perm, *def) - perm->damage;
+					const int s = (remaining_t > effect.amount ? 100 : 0) - creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+				break;
+			}
+			case EffectKind::destroy_creature:
+			{
+				int best_idx = -1;
+				int best_score = -1000000;
+				// Prefer opponent's highest-value creature.
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr || perm->controller != opp) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+
+				// Forced to destroy own creature: pick lowest-value own creature.
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = -creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+				break;
+			}
+			case EffectKind::tap_creature:
+			{
+				int best_idx = -1;
+				int best_score = -1000000;
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr || perm->controller != opp) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = (perm->tapped ? 0 : 100) + creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+
+				// Forced to tap own creature: prefer already tapped, then lowest value.
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr) continue;
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def == nullptr) continue;
+					const int s = (perm->tapped ? 100 : 0) - creature_value(*perm, *def);
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+				break;
+			}
+			case EffectKind::none:
+			case EffectKind::draw_cards:
+			case EffectKind::gain_life:
+				break;
+			}
+
+			return legal.front();
 		}
 	}
 
@@ -837,6 +1145,20 @@ namespace manaclub::rules
 				decision.kind = AiActionKind::bottom_card;
 				decision.hand_index = choose_discard_or_bottom_index(state, catalog, ai_player, 3);
 				decision.summary = "AI bottoms a card";
+				return decision;
+			}
+			decision.summary = "AI waits";
+			return decision;
+		}
+
+		if (needs_trigger_target(state))
+		{
+			const PendingTrigger& trig = state.pending_triggers.front();
+			if (trig.controller == ai_player)
+			{
+				decision.kind = AiActionKind::choose_trigger_target;
+				decision.target = choose_best_trigger_target(state, catalog, ai_player, trig);
+				decision.summary = "AI picks trigger target";
 				return decision;
 			}
 			decision.summary = "AI waits";
@@ -962,6 +1284,8 @@ namespace manaclub::rules
 			return declare_blockers(state, catalog, ai_player, decision.blocks);
 		case AiActionKind::discard_card:
 			return discard_card(state, catalog, ai_player, decision.hand_index);
+		case AiActionKind::choose_trigger_target:
+			return choose_trigger_target(state, catalog, ai_player, decision.target);
 		}
 		return false;
 	}

@@ -17,8 +17,14 @@
     color: #e6e2d8;
     font: 14px/1.4 system-ui, sans-serif;
     overflow: hidden;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
   }
   main {
+    position: relative;
     box-sizing: border-box;
     width: 100%;
     height: 100%;
@@ -28,65 +34,115 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    overflow: hidden;
   }
   canvas {
     display: block;
+    width: auto;
     height: min(100dvh, calc(100vw * 16 / 9));
-    max-height: calc(100% - 28px);
+    max-width: 100%;
+    max-height: 100%;
     aspect-ratio: 9 / 16;
     background: #000;
     outline: none;
     touch-action: none;
     image-rendering: pixelated;
+    image-rendering: crisp-edges;
   }
   canvas:focus-visible {
     outline: 2px solid #f2c14e;
+    outline-offset: -2px;
   }
   #status {
-    margin: 0;
-    min-height: 1.4em;
+    position: absolute;
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    margin: 0 auto;
+    padding: 8px 12px;
+    max-width: 420px;
+    border-radius: 6px;
+    background: rgba(13, 16, 24, 0.92);
+    border: 1px solid rgba(104, 122, 156, 0.45);
     font-size: 12px;
-    color: #aab2c8;
+    line-height: 1.4;
+    text-align: center;
+    color: #c8d0e4;
+    word-wrap: break-word;
+  }
+  #status[hidden] {
+    display: none;
   }
   #status.error {
-    color: #ff7a7a;
+    color: #ff9494;
+    border-color: rgba(255, 122, 122, 0.6);
+    user-select: text;
+    -webkit-user-select: text;
   }
 </style>
 </head>
 <body>
 <main>
   <canvas id="canvas" tabindex="0" aria-label="ManaClub"></canvas>
-  <p id="status" role="status">Loading ManaClub...</p>
+  <p id="status" role="status" aria-live="polite">Loading ManaClub...</p>
 </main>
 <script>
   var canvas = document.getElementById("canvas");
   var statusLine = document.getElementById("status");
   canvas.addEventListener("contextmenu", function (event) { event.preventDefault(); });
 
+  function focusCanvas() {
+    if (document.activeElement === canvas) { return; }
+    try {
+      canvas.focus({ preventScroll: true });
+    } catch (_err) {
+      canvas.focus();
+    }
+  }
+  canvas.addEventListener("pointerdown", focusCanvas, { passive: true, once: true });
+  canvas.addEventListener("touchstart", focusCanvas, { passive: true, once: true });
+
   var loading = true;
+  function showStatus(text, isError) {
+    statusLine.className = isError ? "error" : "";
+    statusLine.setAttribute("role", isError ? "alert" : "status");
+    statusLine.setAttribute("aria-live", isError ? "assertive" : "polite");
+    statusLine.textContent = text;
+    statusLine.hidden = false;
+  }
+
   function loadFailed() {
     if (!loading) { return; }
     loading = false;
-    statusLine.className = "error";
-    statusLine.textContent = "Failed to load ManaClub. Check your connection and reload.";
+    showStatus("Failed to load ManaClub. Check your connection and reload.", true);
   }
 
   var Module = {
     canvas: canvas,
     onRuntimeInitialized: function () {
       loading = false;
-      statusLine.textContent = "Tap or press Left/Right to browse cards.";
-      canvas.focus();
+      statusLine.textContent = "";
+      statusLine.className = "";
+      statusLine.hidden = true;
+      focusCanvas();
     },
     onQuit: function () {
-      statusLine.textContent = "Closed. Reload the page to play again.";
+      loading = false;
+      showStatus("Closed. Reload the page to play again.", false);
     },
     onError: function (message) {
-      statusLine.className = "error";
-      statusLine.textContent = message;
+      loading = false;
+      showStatus(message ? String(message) : "An unexpected error occurred. Reload to try again.", true);
     },
-    onAbort: loadFailed
+    onAbort: function (message) {
+      loading = false;
+      showStatus(
+        message
+          ? "ManaClub stopped unexpectedly: " + String(message)
+          : "Failed to load ManaClub. Check your connection and reload.",
+        true
+      );
+    }
   };
 
   window.addEventListener("unhandledrejection", loadFailed);

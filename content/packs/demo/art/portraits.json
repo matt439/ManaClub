@@ -1,0 +1,115 @@
+{
+  "sprite_frames": [
+    {
+      "name": "npc_rowan",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_bren",
+      "position": {
+        "x": 32,
+        "y": 0
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_mira",
+      "position": {
+        "x": 64,
+        "y": 0
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_kestrel",
+      "position": {
+        "x": 96,
+        "y": 0
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_orrin",
+      "position": {
+        "x": 128,
+        "y": 0
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_sable",
+      "position": {
+        "x": 0,
+        "y": 32
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_lyra",
+      "position": {
+        "x": 32,
+        "y": 32
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_toren",
+      "position": {
+        "x": 64,
+        "y": 32
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_vesper",
+      "position": {
+        "x": 96,
+        "y": 32
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_aurelius",
+      "position": {
+        "x": 128,
+        "y": 32
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    }
+  ],
+  "animation_strips": []
+}

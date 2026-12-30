@@ -6,6 +6,7 @@
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
 #include "game/states/club_hall_state.h"
+#include "game/states/title_state.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -235,7 +236,7 @@ namespace manaclub::game
 			else if (this->allow_back_)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->context()->pop();
+				this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 			}
 			return;
 		}
@@ -307,7 +308,7 @@ namespace manaclub::game
 		if (this->allow_back_ && contains(back_btn, ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->context()->pop();
+			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 		}
 	}
 

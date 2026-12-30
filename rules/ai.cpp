@@ -886,7 +886,7 @@ namespace manaclub::rules
 			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
 			const SpellEffect& effect = trigger.effect;
 
-			auto perm_score_for_buff = [&state, &catalog](const Permanent& perm, const CardDef& def) noexcept
+			auto perm_score_for_buff = [&state](const Permanent& perm, const CardDef& def) noexcept
 			{
 				int score = creature_value(perm, def);
 				if (def.keywords.has(Keyword::flying)) score += 8;

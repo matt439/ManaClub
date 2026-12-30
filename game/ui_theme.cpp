@@ -1,6 +1,10 @@
 #include "game/ui_theme.h"
 
+#include "game/pack_assets.h"
+
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -70,6 +74,22 @@ namespace manaclub::game
 		return palette.border;
 	}
 
+	labrador::Colour rarity_colour(
+		rules::CardRarity rarity,
+		const PaletteColours& palette) noexcept
+	{
+		switch (rarity)
+		{
+		case rules::CardRarity::common:
+			return mix_colour(palette.text_muted, palette.text, 0.35f);
+		case rules::CardRarity::uncommon:
+			return labrador::Colour(88, 192, 242);
+		case rules::CardRarity::rare:
+			return labrador::Colour(248, 198, 72);
+		}
+		return palette.text_muted;
+	}
+
 	labrador::Colour contrasting_ink(const labrador::Colour& bg) noexcept
 	{
 		const float luminance = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
@@ -82,6 +102,38 @@ namespace manaclub::game
 	{
 		return pt.x >= rect.x && pt.x <= rect.x + rect.width &&
 			pt.y >= rect.y && pt.y <= rect.y + rect.height;
+	}
+
+	labrador::RectangleI world_rect_to_clip(
+		const labrador::RectangleF& world_rect,
+		const labrador::Camera& camera,
+		const labrador::Viewport& viewport) noexcept
+	{
+		if (!(camera.scale > 0.0f) || !std::isfinite(camera.scale))
+		{
+			return labrador::RectangleI(0, 0, 0, 0);
+		}
+		const labrador::RectangleI vp = viewport.pixel_rect();
+		const float x0_f = (world_rect.x - camera.translation.x) * camera.scale +
+			static_cast<float>(vp.x);
+		const float y0_f = (world_rect.y - camera.translation.y) * camera.scale +
+			static_cast<float>(vp.y);
+		const float x1_f = (world_rect.x + world_rect.width - camera.translation.x) * camera.scale +
+			static_cast<float>(vp.x);
+		const float y1_f = (world_rect.y + world_rect.height - camera.translation.y) * camera.scale +
+			static_cast<float>(vp.y);
+		if (!std::isfinite(x0_f) || !std::isfinite(y0_f) ||
+			!std::isfinite(x1_f) || !std::isfinite(y1_f))
+		{
+			return labrador::RectangleI(0, 0, 0, 0);
+		}
+
+		const int x0 = std::max(vp.x, static_cast<int>(std::floor(x0_f)));
+		const int y0 = std::max(vp.y, static_cast<int>(std::floor(y0_f)));
+		const int x1 = std::min(vp.x + vp.width, static_cast<int>(std::ceil(x1_f)));
+		const int y1 = std::min(vp.y + vp.height, static_cast<int>(std::ceil(y1_f)));
+		return labrador::RectangleI(
+			x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
 	}
 
 	std::string truncate_text(
@@ -465,5 +517,139 @@ namespace manaclub::game
 			labrador::Vector2F(shaft_end.x - nx * head_half, shaft_end.y - ny * head_half),
 		}};
 		list.draw_polygon(head, colour);
+	}
+
+	void draw_portrait_box(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		std::string_view portrait_key,
+		std::string_view fallback_name,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		const labrador::Colour& border_colour)
+	{
+		draw_panel(list, rect, border_colour, palette.bg, 1.5f);
+		const labrador::RectangleF inner(
+			rect.x + 2.0f,
+			rect.y + 2.0f,
+			std::max(0.0f, rect.width - 4.0f),
+			std::max(0.0f, rect.height - 4.0f));
+		if (inner.width <= 0.0f || inner.height <= 0.0f)
+		{
+			return;
+		}
+		if (assets != nullptr &&
+			assets->draw_portrait(list, resources, portrait_key, inner))
+		{
+			return;
+		}
+
+		// Procedural silhouette + initials fallback.
+		const float inset = std::max(2.0f, std::min(inner.width, inner.height) * 0.14f);
+		if (inner.width > inset * 2.0f && inner.height > inset * 2.0f)
+		{
+			list.draw_rect(
+				labrador::RectangleF(
+					inner.x + inset,
+					inner.y + inset,
+					inner.width - inset * 2.0f,
+					inner.height - inset * 2.0f),
+				border_colour.premultiplied(0.28f));
+		}
+
+		std::string initials;
+		bool want_char = true;
+		for (const char ch : fallback_name)
+		{
+			const unsigned char uch = static_cast<unsigned char>(ch);
+			if (std::isspace(uch) != 0)
+			{
+				want_char = true;
+				continue;
+			}
+			if (want_char)
+			{
+				initials.push_back(static_cast<char>(std::toupper(uch)));
+				want_char = false;
+				if (initials.size() >= 2)
+				{
+					break;
+				}
+			}
+		}
+		if (initials.empty())
+		{
+			initials = "?";
+		}
+		draw_centered_text(list, resources, small_font, inner, initials, palette.text);
+	}
+
+	void draw_badge_box(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		std::string_view badge_key,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		bool earned,
+		bool locked)
+	{
+		const labrador::Colour border = locked
+			? palette.panel_alt
+			: (earned ? palette.accent : palette.border);
+		const labrador::Colour fill = earned && !locked ? palette.panel_alt : palette.bg;
+		draw_panel(list, rect, border, fill, 1.5f);
+
+		const labrador::RectangleF inner(
+			rect.x + 2.0f,
+			rect.y + 2.0f,
+			std::max(0.0f, rect.width - 4.0f),
+			std::max(0.0f, rect.height - 4.0f));
+		if (inner.width <= 0.0f || inner.height <= 0.0f)
+		{
+			return;
+		}
+
+		if (assets != nullptr &&
+			assets->draw_badge(list, resources, badge_key, inner))
+		{
+			if (locked)
+			{
+				list.draw_rect(inner, labrador::Colour::black.premultiplied(0.72f));
+			}
+			else if (!earned)
+			{
+				list.draw_rect(inner, labrador::Colour::black.premultiplied(0.52f));
+			}
+			return;
+		}
+
+		if (locked)
+		{
+			draw_centered_text(list, resources, small_font, inner, "?", palette.text_muted);
+		}
+		else if (earned)
+		{
+			const float cx = inner.x + inner.width * 0.5f;
+			const float cy = inner.y + inner.height * 0.5f;
+			const float rx = inner.width * 0.36f;
+			const float ry = inner.height * 0.36f;
+			const std::array<labrador::Vector2F, 4> diamond = {{
+				labrador::Vector2F(cx, cy - ry),
+				labrador::Vector2F(cx + rx, cy),
+				labrador::Vector2F(cx, cy + ry),
+				labrador::Vector2F(cx - rx, cy),
+			}};
+			list.draw_polygon(diamond, palette.accent);
+			draw_centered_text(list, resources, small_font, inner, "*",
+				contrasting_ink(palette.accent));
+		}
+		else
+		{
+			draw_centered_text(list, resources, small_font, inner, "-", palette.text_muted);
+		}
 	}
 }

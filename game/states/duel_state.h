@@ -1,19 +1,20 @@
 #pragma once
 
-#include "engine/app/application.h"
 #include "engine/core/state.h"
 #include "engine/render/camera.h"
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
+#include "game/game_session.h"
 #include "game/ui_theme.h"
 #include "rules/catalog.h"
 #include "rules/match.h"
 #include "world/campaign.h"
-#include "world/pack.h"
+#include "world/club.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,25 +28,30 @@ namespace manaclub::game
 			std::function<world::DuelRewardSummary(int outcome)>;
 
 		DuelState(
-			labrador::Application* app,
-			const world::PackData* pack,
-			PaletteColours palette,
-			std::string player_deck_id,
+			std::shared_ptr<GameSession> session,
 			std::string club_id,
 			world::NpcDef npc,
 			std::uint64_t initial_seed,
 			MatchCompleteCallback on_complete);
 
 		void init() override;
+		void on_resume() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
 
 	private:
-		struct PermFlash
+		struct PermAnim
 		{
 			int instance_id = 0;
 			float timer = 0.0f;
+			float duration = 0.25f;
+		};
+
+		struct PermDamageSnapshot
+		{
+			int instance_id = 0;
+			int damage = 0;
 		};
 
 		struct CardLayoutItem
@@ -71,19 +77,39 @@ namespace manaclub::game
 
 		void refresh_view();
 		void start_match(std::uint64_t seed);
+		void leave_to_club_hall();
 		void show_toast(const std::string& text, float duration = 1.6f);
 		void check_match_finished();
+		void sync_feedback_snapshots();
+		void observe_match_feedback();
 		void open_inspector(const std::string& card_id, int perm_id = -1);
 		void close_inspector();
+		void open_graveyard_modal(int owner);
+		void open_log_modal();
+		void close_top_modal();
 		void trigger_primary_action();
 		void try_play_or_begin_targeting(std::size_t hand_index);
 		void handle_target_tap(const labrador::Vector2F& pos);
+		void handle_trigger_target_tap(const labrador::Vector2F& pos);
 		void handle_board_tap(const labrador::Vector2F& pos);
 		void handle_hand_tap(const labrador::Vector2F& pos);
 		void handle_long_press(const labrador::Vector2F& pos);
 		void handle_mulligan_tap(const labrador::Vector2F& pos);
+		void handle_stack_popup_tap(const labrador::Vector2F& pos);
+		void handle_graveyard_tap(const labrador::Vector2F& pos);
+		void handle_log_tap(const labrador::Vector2F& pos);
+		void handle_help_tap(const labrador::Vector2F& pos);
 		void handle_menu_tap(const labrador::Vector2F& pos);
 		void handle_result_tap(const labrador::Vector2F& pos);
+
+		static void decay_anim_list(std::vector<PermAnim>& list, float dt);
+		static void upsert_anim(std::vector<PermAnim>& list, int instance_id, float duration);
+		static float anim_ratio(const std::vector<PermAnim>& list, int instance_id) noexcept;
+
+		bool human_needs_trigger_target() const noexcept;
+		bool ai_needs_trigger_target() const noexcept;
+		std::vector<rules::Target> current_legal_targets() const;
+		std::string format_stack_target_line(const rules::StackItem& item) const;
 
 		std::vector<CardLayoutItem> compute_hand_layout() const;
 		std::vector<PermLayoutItem> compute_creature_layout(int controller, float y) const;
@@ -92,19 +118,13 @@ namespace manaclub::game
 		std::string primary_button_label() const;
 		bool primary_button_enabled() const;
 
-		labrador::Application* app_ = nullptr;
-		const world::PackData* pack_ = nullptr;
-		PaletteColours palette_;
-		std::string player_deck_id_;
+		std::shared_ptr<GameSession> session_;
 		std::string player_deck_name_;
 		std::string club_id_;
 		world::NpcDef npc_;
 		std::uint64_t seed_ = 1;
 		MatchCompleteCallback on_complete_;
 
-		labrador::FontHandle title_font_;
-		labrador::FontHandle mono_font_;
-		labrador::FontHandle small_font_;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		PointerTracker pointer_;
@@ -120,7 +140,15 @@ namespace manaclub::game
 		int selected_blocker_id_ = -1;
 
 		bool show_stack_popup_ = false;
+		int stack_page_ = 0;
+		bool show_graveyard_modal_ = false;
+		int graveyard_owner_ = 0;
+		int graveyard_page_ = 0;
+		bool show_log_modal_ = false;
+		int log_page_ = 0;
+		bool show_rules_help_ = false;
 		bool show_menu_overlay_ = false;
+
 		std::optional<std::string> inspected_card_id_;
 		int inspected_perm_id_ = -1;
 		std::string inspected_wrapped_rules_;
@@ -137,11 +165,23 @@ namespace manaclub::game
 
 		int last_player_life_ = 20;
 		int last_opp_life_ = 20;
+		std::size_t last_player_hand_size_ = 0;
+		bool was_mulligan_phase_ = true;
+		int last_seen_trigger_stack_id_ = 0;
+		std::size_t last_pending_trigger_count_ = 0;
+		std::vector<int> last_seen_perm_ids_;
+		std::vector<int> last_seen_creature_ids_;
+		std::vector<PermDamageSnapshot> last_perm_damages_;
+
 		float player_life_flash_ = 0.0f;
 		float opp_life_flash_ = 0.0f;
-		std::vector<PermFlash> perm_flashes_;
+		std::vector<PermAnim> perm_flashes_;
+		std::vector<PermAnim> perm_pop_ins_;
+		std::vector<PermAnim> trigger_pulses_;
 
 		bool result_recorded_ = false;
 		world::DuelRewardSummary last_reward_;
+		std::string result_wrapped_quote_;
+		std::string result_bonus_pack_name_;
 	};
 }

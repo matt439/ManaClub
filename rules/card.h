@@ -54,6 +54,28 @@ namespace manaclub::rules
 		bool operator==(const KeywordFlags& other) const = default;
 	};
 
+	enum class CardRarity : std::uint8_t
+	{
+		common,
+		uncommon,
+		rare,
+	};
+
+	enum class TriggerEvent : std::uint8_t
+	{
+		when_enters,
+		when_dies,
+	};
+
+	enum class EffectTarget : std::uint8_t
+	{
+		default_target,
+		self,
+		creature,
+		friendly_creature,
+		any,
+	};
+
 	enum class EffectKind : std::uint8_t
 	{
 		none,
@@ -63,6 +85,7 @@ namespace manaclub::rules
 		buff_until_eot,
 		draw_cards,
 		gain_life,
+		add_plus_counters,
 	};
 
 	struct SpellEffect
@@ -71,6 +94,13 @@ namespace manaclub::rules
 		int amount = 0;
 		int power_delta = 0;
 		int toughness_delta = 0;
+		EffectTarget target = EffectTarget::default_target;
+	};
+
+	struct TriggerDef
+	{
+		TriggerEvent event = TriggerEvent::when_enters;
+		SpellEffect effect;
 	};
 
 	struct CardDef
@@ -79,21 +109,30 @@ namespace manaclub::rules
 		std::string name;
 		ManaCost cost;
 		CardType type = CardType::creature;
+		CardRarity rarity = CardRarity::common;
 		std::vector<std::string> subtypes;
 		std::optional<ManaColor> produces;
 		int power = 0;
 		int toughness = 0;
 		KeywordFlags keywords;
 		SpellEffect effect;
+		std::vector<TriggerDef> triggers;
 		std::string rules_text;
 		std::string flavor_text;
+		std::string art;
 	};
 
 	std::string_view to_string(CardType type) noexcept;
+	std::string_view to_string(CardRarity rarity) noexcept;
 	std::string_view to_string(Keyword keyword) noexcept;
 	std::string_view to_string(EffectKind kind) noexcept;
+	std::string_view to_string(TriggerEvent event) noexcept;
+	std::string_view to_string(EffectTarget target) noexcept;
 
 	CardType parse_card_type(std::string_view text);
+	CardRarity parse_card_rarity(std::string_view text);
 	Keyword parse_keyword(std::string_view text);
 	EffectKind parse_effect_kind(std::string_view text);
+	TriggerEvent parse_trigger_event(std::string_view text);
+	EffectTarget parse_effect_target(std::string_view text);
 }

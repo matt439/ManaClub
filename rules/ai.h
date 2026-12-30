@@ -20,6 +20,7 @@ namespace manaclub::rules
 		declare_attackers,
 		declare_blockers,
 		discard_card,
+		choose_trigger_target,
 	};
 
 	struct AiDecision

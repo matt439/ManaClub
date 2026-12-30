@@ -47,13 +47,34 @@ namespace manaclub::rules
 		bool operator==(const Target& other) const = default;
 	};
 
+	enum class StackItemKind : std::uint8_t
+	{
+		spell,
+		triggered_ability,
+	};
+
 	struct StackItem
 	{
 		int stack_id = 0;
 		std::string card_id;
 		int controller = 0;
 		Target target;
+		StackItemKind kind = StackItemKind::spell;
+		TriggerEvent trigger_event = TriggerEvent::when_enters;
+		SpellEffect trigger_effect;
+		int source_permanent_id = 0;
 	};
+
+	struct PendingTrigger
+	{
+		int controller = 0;
+		std::string source_card_id;
+		int source_permanent_id = 0;
+		TriggerEvent event = TriggerEvent::when_enters;
+		SpellEffect effect;
+	};
+
+	inline constexpr int max_triggers_per_turn = 64;
 
 	struct BlockAssignment
 	{
@@ -81,6 +102,7 @@ namespace manaclub::rules
 		bool tapped = false;
 		bool summoning_sick = true;
 		int damage = 0;
+		int plus_one_counters = 0;
 		int temp_power = 0;
 		int temp_toughness = 0;
 		bool dealt_deathtouch_damage = false;
@@ -106,6 +128,7 @@ namespace manaclub::rules
 		std::array<PlayerState, 2> players;
 		std::vector<Permanent> battlefield;
 		std::vector<StackItem> stack;
+		std::vector<PendingTrigger> pending_triggers;
 		CombatState combat;
 		int active_player = 0;
 		int priority_player = 0;
@@ -118,6 +141,8 @@ namespace manaclub::rules
 		std::uint64_t rng_state = 0;
 		int next_instance_id = 1;
 		int next_stack_id = 1;
+		int triggers_queued_this_turn = 0;
+		std::vector<std::string> action_log;
 	};
 
 	// Starts a deterministic match: shuffles both decks with `seed`, deals
@@ -146,6 +171,7 @@ namespace manaclub::rules
 	bool needs_attacker_declaration(const MatchState& state) noexcept;
 	bool needs_blocker_declaration(const MatchState& state) noexcept;
 	bool needs_cleanup_discard(const MatchState& state) noexcept;
+	bool needs_trigger_target(const MatchState& state) noexcept;
 
 	bool can_attack(
 		const MatchState& state,
@@ -158,15 +184,47 @@ namespace manaclub::rules
 		const CardCatalog& catalog) noexcept;
 
 	bool effect_requires_target(EffectKind kind) noexcept;
+	bool effect_requires_target(const SpellEffect& effect) noexcept;
+	bool is_valid_effect_target(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const SpellEffect& effect,
+		const Target& target) noexcept;
+	std::vector<Target> legal_targets_for_effect(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const SpellEffect& effect);
 	bool is_valid_target(
 		const MatchState& state,
 		const CardCatalog& catalog,
+		const CardDef& card,
+		const Target& target) noexcept;
+	bool is_valid_target(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
 		const CardDef& card,
 		const Target& target) noexcept;
 	std::vector<Target> legal_targets_for_card(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		const CardDef& card);
+	std::vector<Target> legal_targets_for_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card);
+	std::vector<Target> legal_targets_for_pending_trigger(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		const PendingTrigger& trigger);
+	bool choose_trigger_target(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		Target target);
 
 	// London Mulligan
 	bool mulligan_hand(MatchState& state, int player);

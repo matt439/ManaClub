@@ -1,0 +1,49 @@
+{
+  "sprite_frames": [
+    {
+      "name": "badge_founders",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "size": {
+        "w": 24,
+        "h": 24
+      }
+    },
+    {
+      "name": "badge_verdant",
+      "position": {
+        "x": 24,
+        "y": 0
+      },
+      "size": {
+        "w": 24,
+        "h": 24
+      }
+    },
+    {
+      "name": "badge_spire",
+      "position": {
+        "x": 48,
+        "y": 0
+      },
+      "size": {
+        "w": 24,
+        "h": 24
+      }
+    },
+    {
+      "name": "badge_citadel",
+      "position": {
+        "x": 72,
+        "y": 0
+      },
+      "size": {
+        "w": 24,
+        "h": 24
+      }
+    }
+  ],
+  "animation_strips": []
+}

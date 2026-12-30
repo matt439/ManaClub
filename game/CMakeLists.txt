@@ -16,6 +16,7 @@ target_link_libraries(ManaClubPackLoader
 
 labrador_add_game(ManaClub
     SOURCES
+        audio_manager.cpp
         ui_theme.cpp
         card_renderer.cpp
         states/card_gallery_state.cpp

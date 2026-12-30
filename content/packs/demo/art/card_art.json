@@ -1,0 +1,445 @@
+{
+  "sprite_frames": [
+    {
+      "name": "demo_plains",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_island",
+      "position": {
+        "x": 48,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_swamp",
+      "position": {
+        "x": 96,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_mountain",
+      "position": {
+        "x": 144,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_forest",
+      "position": {
+        "x": 192,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_ward_guard",
+      "position": {
+        "x": 240,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_rally_guard",
+      "position": {
+        "x": 288,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sun_mending",
+      "position": {
+        "x": 336,
+        "y": 0
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dawn_medic",
+      "position": {
+        "x": 0,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_lantern_squires",
+      "position": {
+        "x": 48,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_aegis_vow",
+      "position": {
+        "x": 96,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_solstice_captain",
+      "position": {
+        "x": 144,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_wind_owl",
+      "position": {
+        "x": 192,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_frost_bind",
+      "position": {
+        "x": 240,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_deep_study",
+      "position": {
+        "x": 288,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_tide_courier",
+      "position": {
+        "x": 336,
+        "y": 32
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_glacier_mage",
+      "position": {
+        "x": 0,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_mist_drake",
+      "position": {
+        "x": 48,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_aether_archivist",
+      "position": {
+        "x": 96,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dusk_reaper",
+      "position": {
+        "x": 144,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_shadow_sever",
+      "position": {
+        "x": 192,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_ash_imp",
+      "position": {
+        "x": 240,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_crypt_acolyte",
+      "position": {
+        "x": 288,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_night_harvester",
+      "position": {
+        "x": 336,
+        "y": 64
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_grave_mentor",
+      "position": {
+        "x": 0,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_eclipse_sovereign",
+      "position": {
+        "x": 48,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_spark_runner",
+      "position": {
+        "x": 96,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_ember_knight",
+      "position": {
+        "x": 144,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_cinder_bolt",
+      "position": {
+        "x": 192,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_forge_hound",
+      "position": {
+        "x": 240,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_pyre_acolyte",
+      "position": {
+        "x": 288,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_flame_lance",
+      "position": {
+        "x": 336,
+        "y": 96
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_cinder_phoenix",
+      "position": {
+        "x": 0,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_thorn_viper",
+      "position": {
+        "x": 48,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_grove_stag",
+      "position": {
+        "x": 96,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_briar_surge",
+      "position": {
+        "x": 144,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sapling_tender",
+      "position": {
+        "x": 192,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_canopy_guide",
+      "position": {
+        "x": 240,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_wild_blessing",
+      "position": {
+        "x": 288,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_elder_behemoth",
+      "position": {
+        "x": 336,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    }
+  ],
+  "animation_strips": []
+}

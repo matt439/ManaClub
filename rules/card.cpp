@@ -17,6 +17,17 @@ namespace manaclub::rules
 		return "unknown";
 	}
 
+	std::string_view to_string(CardRarity rarity) noexcept
+	{
+		switch (rarity)
+		{
+		case CardRarity::common: return "common";
+		case CardRarity::uncommon: return "uncommon";
+		case CardRarity::rare: return "rare";
+		}
+		return "unknown";
+	}
+
 	std::string_view to_string(Keyword keyword) noexcept
 	{
 		switch (keyword)
@@ -41,6 +52,30 @@ namespace manaclub::rules
 		case EffectKind::buff_until_eot: return "buff_until_eot";
 		case EffectKind::draw_cards: return "draw_cards";
 		case EffectKind::gain_life: return "gain_life";
+		case EffectKind::add_plus_counters: return "add_plus_counters";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(TriggerEvent event) noexcept
+	{
+		switch (event)
+		{
+		case TriggerEvent::when_enters: return "when_enters";
+		case TriggerEvent::when_dies: return "when_dies";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(EffectTarget target) noexcept
+	{
+		switch (target)
+		{
+		case EffectTarget::default_target: return "default_target";
+		case EffectTarget::self: return "self";
+		case EffectTarget::creature: return "creature";
+		case EffectTarget::friendly_creature: return "friendly_creature";
+		case EffectTarget::any: return "any";
 		}
 		return "unknown";
 	}
@@ -53,6 +88,15 @@ namespace manaclub::rules
 		if (text == "instant") return CardType::instant;
 		throw std::invalid_argument(
 			"Unknown card type '" + std::string(text) + "'.");
+	}
+
+	CardRarity parse_card_rarity(std::string_view text)
+	{
+		if (text == "common") return CardRarity::common;
+		if (text == "uncommon") return CardRarity::uncommon;
+		if (text == "rare") return CardRarity::rare;
+		throw std::invalid_argument(
+			"Unknown card rarity '" + std::string(text) + "'.");
 	}
 
 	Keyword parse_keyword(std::string_view text)
@@ -75,7 +119,27 @@ namespace manaclub::rules
 		if (text == "buff_until_eot") return EffectKind::buff_until_eot;
 		if (text == "draw_cards") return EffectKind::draw_cards;
 		if (text == "gain_life") return EffectKind::gain_life;
+		if (text == "add_plus_counters") return EffectKind::add_plus_counters;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
+	}
+
+	TriggerEvent parse_trigger_event(std::string_view text)
+	{
+		if (text == "when_enters") return TriggerEvent::when_enters;
+		if (text == "when_dies") return TriggerEvent::when_dies;
+		throw std::invalid_argument(
+			"Unknown trigger event '" + std::string(text) + "'.");
+	}
+
+	EffectTarget parse_effect_target(std::string_view text)
+	{
+		if (text == "default_target") return EffectTarget::default_target;
+		if (text == "self") return EffectTarget::self;
+		if (text == "creature") return EffectTarget::creature;
+		if (text == "friendly_creature") return EffectTarget::friendly_creature;
+		if (text == "any") return EffectTarget::any;
+		throw std::invalid_argument(
+			"Unknown effect target '" + std::string(text) + "'.");
 	}
 }

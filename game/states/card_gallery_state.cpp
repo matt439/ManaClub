@@ -5,42 +5,62 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "game/audio_manager.h"
 #include "game/card_renderer.h"
+#include "world/campaign.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <utility>
 
 namespace manaclub::game
 {
 	namespace
 	{
-		const labrador::RectangleF prev_btn(16.0f, 446.0f, 76.0f, 34.0f);
-		const labrador::RectangleF back_btn(106.0f, 446.0f, 76.0f, 34.0f);
-		const labrador::RectangleF next_btn(196.0f, 446.0f, 76.0f, 34.0f);
+		const labrador::RectangleF header_panel(12.0f, 6.0f, 264.0f, 42.0f);
+		const labrador::RectangleF header_title_rect(12.0f, 9.0f, 264.0f, 18.0f);
+		const labrador::RectangleF header_sub_rect(18.0f, 29.0f, 252.0f, 13.0f);
+
+		const labrador::RectangleF filter_all_btn(16.0f, 52.0f, 82.0f, 20.0f);
+		const labrador::RectangleF filter_owned_btn(103.0f, 52.0f, 82.0f, 20.0f);
+		const labrador::RectangleF filter_missing_btn(190.0f, 52.0f, 82.0f, 20.0f);
+
+		const labrador::RectangleF card_frame_rect(16.0f, 76.0f, 256.0f, 326.0f);
+		const labrador::RectangleF owned_badge_rect(24.0f, 408.0f, 240.0f, 22.0f);
+		const labrador::RectangleF counter_rect(12.0f, 434.0f, 264.0f, 18.0f);
+
+		const labrador::RectangleF prev_btn(16.0f, 458.0f, 78.0f, 38.0f);
+		const labrador::RectangleF back_btn(105.0f, 458.0f, 78.0f, 38.0f);
+		const labrador::RectangleF next_btn(194.0f, 458.0f, 78.0f, 38.0f);
 	}
 
-	CardGalleryState::CardGalleryState(
-		labrador::Application* app,
-		const world::PackData* pack,
-		PaletteColours palette)
-		: app_(app)
-		, pack_(pack)
-		, palette_(std::move(palette))
+	CardGalleryState::CardGalleryState(std::shared_ptr<GameSession> session)
+		: session_(std::move(session))
 	{
 	}
 
 	void CardGalleryState::init()
 	{
-		labrador::RenderResources* resources = this->app_->render_resources();
-		this->title_font_ = resources->resolve_sprite_font("ui_title");
-		this->mono_font_ = resources->resolve_sprite_font("ui_mono");
-		this->small_font_ = resources->resolve_sprite_font("ui_small");
-		this->card_index_ = 0;
-		this->update_cached_card_text();
+		if (this->session_ == nullptr || this->session_->app == nullptr)
+		{
+			return;
+		}
+		this->filter_ = GalleryFilter::all;
+		this->filtered_pos_ = 0;
+		this->refresh_collection_summary();
+		this->rebuild_filtered_list();
 		this->refresh_view();
 	}
 
 	void CardGalleryState::refresh_view()
 	{
+		if (this->session_ == nullptr || this->session_->app == nullptr)
+		{
+			return;
+		}
 		const labrador::Vector2F resolution =
-			this->app_->resolution_manager()->resolution_vec();
+			this->session_->app->resolution_manager()->resolution_vec();
 		this->viewport_ = labrador::Viewport(
 			labrador::RectangleF(labrador::Vector2F::zero, resolution));
 		this->camera_ = labrador::Camera::frame(
@@ -48,46 +68,171 @@ namespace manaclub::game
 			this->viewport_);
 	}
 
-	void CardGalleryState::step_card(int delta)
+	void CardGalleryState::refresh_collection_summary()
 	{
-		if (this->pack_ == nullptr || this->pack_->cards.empty())
+		if (this->session_ == nullptr || this->session_->app == nullptr)
 		{
 			return;
 		}
-		const int count = static_cast<int>(this->pack_->cards.size());
-		int next = (static_cast<int>(this->card_index_) + delta) % count;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const int unique_owned = world::collection_unique_owned(save, pack);
+		const int total_unique = world::collection_total_unique(pack);
+		const int pct = (total_unique > 0)
+			? (unique_owned * 100) / total_unique
+			: 0;
+
+		this->collection_complete_ = (total_unique > 0 && unique_owned >= total_unique);
+		this->collection_line_ =
+			"Owned: " + std::to_string(unique_owned) +
+			"/" + std::to_string(total_unique) +
+			" (" + std::to_string(pct) + "%)";
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const float stats_w = resources.measure_text(
+			this->session_->small_font, this->collection_line_).x;
+		const float max_name_w = std::max(40.0f, header_sub_rect.width - stats_w - 8.0f);
+		this->pack_name_line_ = truncate_text(
+			resources, this->session_->small_font, pack.display_name, max_name_w);
+	}
+
+	void CardGalleryState::set_filter(GalleryFilter filter)
+	{
+		if (this->filter_ == filter)
+		{
+			return;
+		}
+		this->filter_ = filter;
+		if (this->session_ != nullptr)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		this->refresh_collection_summary();
+		this->rebuild_filtered_list();
+	}
+
+	void CardGalleryState::rebuild_filtered_list()
+	{
+		this->filtered_indices_.clear();
+		this->filtered_pos_ = 0;
+
+		if (this->session_ == nullptr)
+		{
+			this->update_cached_card_text();
+			return;
+		}
+
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		this->filtered_indices_.reserve(pack.cards.size());
+
+		for (std::size_t i = 0; i < pack.cards.size(); ++i)
+		{
+			const rules::CardDef& card = pack.cards[i];
+			if (this->filter_ == GalleryFilter::all)
+			{
+				this->filtered_indices_.push_back(i);
+				continue;
+			}
+			if (world::is_unlimited_land(card))
+			{
+				continue;
+			}
+			const int owned = world::owned_card_count(save, pack, card.id);
+			if (this->filter_ == GalleryFilter::owned && owned > 0)
+			{
+				this->filtered_indices_.push_back(i);
+			}
+			else if (this->filter_ == GalleryFilter::missing && owned == 0)
+			{
+				this->filtered_indices_.push_back(i);
+			}
+		}
+
+		this->update_cached_card_text();
+	}
+
+	void CardGalleryState::step_card(int delta)
+	{
+		if (this->filtered_indices_.size() <= 1 || delta == 0)
+		{
+			return;
+		}
+		const int count = static_cast<int>(this->filtered_indices_.size());
+		int next = (static_cast<int>(this->filtered_pos_) + delta) % count;
 		if (next < 0)
 		{
 			next += count;
 		}
-		this->card_index_ = static_cast<std::size_t>(next);
+		this->filtered_pos_ = static_cast<std::size_t>(next);
+		if (this->session_ != nullptr)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
 		this->update_cached_card_text();
 	}
 
 	void CardGalleryState::update_cached_card_text()
 	{
-		if (this->pack_ == nullptr || this->pack_->cards.empty())
+		if (this->session_ == nullptr ||
+			this->session_->app == nullptr ||
+			this->filtered_indices_.empty())
 		{
 			this->counter_line_ = "0 / 0";
+			this->owned_badge_text_.clear();
+			this->current_is_land_ = false;
+			this->current_owned_count_ = 0;
 			this->wrapped_rules_.clear();
 			this->wrapped_flavor_.clear();
 			return;
 		}
-		const labrador::RenderResources* resources = this->app_->render_resources();
-		const rules::CardDef& card = this->pack_->cards[this->card_index_];
-		this->wrapped_rules_ = resources->wrap_text(this->mono_font_, card.rules_text, 218.0f);
-		this->wrapped_flavor_ = resources->wrap_text(this->small_font_, card.flavor_text, 218.0f);
+
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+		const rules::CardDef& card = pack.cards[card_idx];
+
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->wrapped_rules_ = resources->wrap_text(
+			this->session_->mono_font, card.rules_text, 218.0f);
+		this->wrapped_flavor_ = resources->wrap_text(
+			this->session_->small_font, card.flavor_text, 218.0f);
+
 		this->counter_line_ =
-			"Card " + std::to_string(this->card_index_ + 1) +
-			" / " + std::to_string(this->pack_->cards.size());
+			"Card " + std::to_string(this->filtered_pos_ + 1) +
+			" / " + std::to_string(this->filtered_indices_.size());
+
+		this->current_is_land_ = world::is_unlimited_land(card);
+		if (this->current_is_land_)
+		{
+			this->current_owned_count_ = 0;
+			this->owned_badge_text_ = "Basic Land (Unlimited)";
+		}
+		else
+		{
+			this->current_owned_count_ = world::owned_card_count(save, pack, card.id);
+			if (this->current_owned_count_ > 0)
+			{
+				const int max_copies = std::max(1, pack.max_copies_per_card);
+				this->owned_badge_text_ =
+					"Owned: " + std::to_string(this->current_owned_count_) +
+					" / " + std::to_string(max_copies);
+			}
+			else
+			{
+				this->owned_badge_text_ = "Unowned";
+			}
+		}
 	}
 
 	void CardGalleryState::update(float dt)
 	{
-		const labrador::Keyboard& keyboard = *this->app_->keyboard();
-		const labrador::Gamepads& pads = *this->app_->gamepads();
+		this->session_->poll_audio(dt);
+
+		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
+		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
-			dt, *this->app_->mouse(), *this->app_->touch(),
+			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
 
 		bool back_requested = keyboard.pressed(labrador::Key::escape);
@@ -123,6 +268,18 @@ namespace manaclub::game
 			{
 				back_requested = true;
 			}
+			else if (contains(filter_all_btn, ptr.pos))
+			{
+				this->set_filter(GalleryFilter::all);
+			}
+			else if (contains(filter_owned_btn, ptr.pos))
+			{
+				this->set_filter(GalleryFilter::owned);
+			}
+			else if (contains(filter_missing_btn, ptr.pos))
+			{
+				this->set_filter(GalleryFilter::missing);
+			}
 			else if (contains(prev_btn, ptr.pos))
 			{
 				delta -= 1;
@@ -131,7 +288,7 @@ namespace manaclub::game
 			{
 				delta += 1;
 			}
-			else if (ptr.pos.y >= 76.0f && ptr.pos.y <= 402.0f)
+			else if (!this->filtered_indices_.empty() && contains(card_frame_rect, ptr.pos))
 			{
 				delta += (ptr.pos.x < logical_width * 0.5f) ? -1 : 1;
 			}
@@ -139,6 +296,7 @@ namespace manaclub::game
 
 		if (back_requested)
 		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
 		}
@@ -155,13 +313,22 @@ namespace manaclub::game
 
 	void CardGalleryState::draw(labrador::Renderer& renderer) const
 	{
+		if (this->session_ == nullptr || this->session_->app == nullptr)
+		{
+			return;
+		}
 		renderer.set_view_count(1);
 		labrador::DrawList list = renderer.view(0);
 		if (!list.valid())
 		{
 			return;
 		}
-		const labrador::RenderResources& resources = *this->app_->render_resources();
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::FontHandle title_font = this->session_->title_font;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
@@ -169,40 +336,117 @@ namespace manaclub::game
 
 		list.draw_rect(
 			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->palette_.bg);
+			palette.bg);
 
-		draw_panel(list, labrador::RectangleF(12.0f, 14.0f, 264.0f, 48.0f),
-			this->palette_.border, this->palette_.panel);
-		draw_centered_text(list, resources, this->title_font_,
-			labrador::RectangleF(12.0f, 18.0f, 264.0f, 24.0f),
-			"CARD GALLERY", this->palette_.accent);
-		draw_centered_text(list, resources, this->small_font_,
-			labrador::RectangleF(12.0f, 42.0f, 264.0f, 14.0f),
-			this->pack_->display_name, this->palette_.text_muted);
+		// Header: title, active pack name, and collection completion.
+		draw_panel(list, header_panel, palette.border, palette.panel);
+		draw_centered_text(list, resources, title_font, header_title_rect,
+			"CARD GALLERY", palette.accent);
 
-		if (!this->pack_->cards.empty())
+		list.draw_text(
+			small_font,
+			this->pack_name_line_,
+			labrador::Vector2F(std::floor(header_sub_rect.x), std::floor(header_sub_rect.y + 2.0f)),
+			palette.text_muted);
+
+		const float stats_w = resources.measure_text(small_font, this->collection_line_).x;
+		list.draw_text(
+			small_font,
+			this->collection_line_,
+			labrador::Vector2F(
+				std::floor(header_sub_rect.x + header_sub_rect.width - stats_w),
+				std::floor(header_sub_rect.y + 2.0f)),
+			this->collection_complete_ ? palette.success : palette.accent);
+
+		// Filter pill row.
+		draw_button(list, resources, mono_font, filter_all_btn, "ALL", palette,
+			true, this->filter_ == GalleryFilter::all);
+		draw_button(list, resources, mono_font, filter_owned_btn, "OWNED", palette,
+			true, this->filter_ == GalleryFilter::owned);
+		draw_button(list, resources, mono_font, filter_missing_btn, "MISSING", palette,
+			true, this->filter_ == GalleryFilter::missing);
+
+		// Active card or friendly empty state.
+		if (!this->filtered_indices_.empty())
 		{
+			const rules::CardDef& card =
+				this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
 			draw_card_inspector_overlay(
 				list,
 				resources,
-				this->title_font_,
-				this->mono_font_,
-				this->small_font_,
-				this->pack_->cards[this->card_index_],
+				title_font,
+				mono_font,
+				small_font,
+				card,
 				nullptr,
 				this->wrapped_rules_,
 				this->wrapped_flavor_,
-				this->palette_,
+				palette,
 				false,
-				"Tap card sides to browse");
+				"Tap card sides to browse",
+				&this->session_->assets);
+
+			// Prominent owned status badge pill.
+			if (this->current_is_land_)
+			{
+				draw_panel(list, owned_badge_rect, palette.accent, palette.panel_alt, 1.5f);
+				draw_centered_text(list, resources, mono_font, owned_badge_rect,
+					this->owned_badge_text_, palette.accent);
+			}
+			else if (this->current_owned_count_ > 0)
+			{
+				draw_panel(list, owned_badge_rect, palette.success, palette.success, 1.5f);
+				draw_centered_text(list, resources, mono_font, owned_badge_rect,
+					this->owned_badge_text_, contrasting_ink(palette.success));
+			}
+			else
+			{
+				draw_panel(list, owned_badge_rect, palette.panel_alt, palette.bg, 1.5f);
+				draw_centered_text(list, resources, mono_font, owned_badge_rect,
+					this->owned_badge_text_, palette.text_muted);
+			}
+		}
+		else
+		{
+			draw_panel(list, card_frame_rect, palette.border, palette.panel, 2.0f);
+
+			const char* empty_title = "No cards found.";
+			const char* empty_sub = "Try switching filters above.";
+			if (this->session_->pack.cards.empty())
+			{
+				empty_title = "No cards in pack.";
+				empty_sub = "Add cards to this pack.";
+			}
+			else if (this->filter_ == GalleryFilter::owned)
+			{
+				empty_title = "No owned cards yet!";
+				empty_sub = "Open boosters or win duels.";
+			}
+			else if (this->filter_ == GalleryFilter::missing)
+			{
+				empty_title = "No missing cards!";
+				empty_sub = "Every card is collected!";
+			}
+
+			draw_centered_text(list, resources, mono_font,
+				labrador::RectangleF(card_frame_rect.x + 12.0f, card_frame_rect.y + 132.0f,
+					card_frame_rect.width - 24.0f, 24.0f),
+				empty_title,
+				this->filter_ == GalleryFilter::missing ? palette.success : palette.accent);
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(card_frame_rect.x + 12.0f, card_frame_rect.y + 162.0f,
+					card_frame_rect.width - 24.0f, 18.0f),
+				empty_sub, palette.text_muted);
 		}
 
-		draw_centered_text(list, resources, this->mono_font_,
-			labrador::RectangleF(12.0f, 412.0f, 264.0f, 22.0f),
-			this->counter_line_, this->palette_.accent);
+		// Filtered counter line.
+		draw_centered_text(list, resources, mono_font, counter_rect,
+			this->counter_line_, palette.accent);
 
-		draw_button(list, resources, this->mono_font_, prev_btn, "PREV", this->palette_);
-		draw_button(list, resources, this->mono_font_, back_btn, "BACK", this->palette_, true, true);
-		draw_button(list, resources, this->mono_font_, next_btn, "NEXT", this->palette_);
+		// Generous bottom navigation buttons (>= 36px tall).
+		const bool can_step = this->filtered_indices_.size() > 1;
+		draw_button(list, resources, mono_font, prev_btn, "PREV", palette, can_step);
+		draw_button(list, resources, mono_font, back_btn, "BACK", palette, true, true);
+		draw_button(list, resources, mono_font, next_btn, "NEXT", palette, can_step);
 	}
 }

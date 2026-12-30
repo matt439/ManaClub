@@ -2,6 +2,9 @@
 
 #include "world/pack.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -9,9 +12,42 @@
 
 namespace manaclub::world
 {
+	inline constexpr int current_save_schema_version = 2;
+	inline constexpr std::size_t max_custom_deck_slots = 4;
+
+	struct CustomDeck
+	{
+		std::string name;
+		std::vector<DeckEntry> entries;
+	};
+
+	struct BoosterPull
+	{
+		std::string card_id;
+		rules::CardRarity rarity = rules::CardRarity::common;
+		bool is_new = false;
+		bool converted_to_currency = false;
+		int refund_currency = 0;
+	};
+
+	struct BoosterOpenResult
+	{
+		std::string booster_id;
+		std::string booster_name;
+		std::vector<BoosterPull> pulls;
+		int total_refund = 0;
+	};
+
+	struct DeckValidationResult
+	{
+		bool valid = false;
+		int total_cards = 0;
+		std::string error;
+	};
+
 	struct CampaignSave
 	{
-		int schema_version = 1;
+		int schema_version = current_save_schema_version;
 		std::string pack_id;
 		std::string selected_deck_id;
 		int currency = 0;
@@ -20,6 +56,14 @@ namespace manaclub::world
 		int draws = 0;
 		std::vector<std::string> defeated_npc_ids;
 		std::vector<std::string> earned_badge_club_ids;
+		std::map<std::string, int> collection;
+		std::vector<CustomDeck> custom_decks;
+		int active_deck_slot = 0;
+		std::vector<std::string> pending_bonus_boosters;
+		bool champion_defeated = false;
+		float sfx_volume = 0.8f;
+		float music_volume = 0.6f;
+		bool muted = false;
 	};
 
 	struct DuelRewardSummary
@@ -27,20 +71,56 @@ namespace manaclub::world
 		int currency_earned = 0;
 		bool first_npc_win = false;
 		std::optional<std::string> new_badge_name;
+		std::optional<std::string> bonus_booster_id;
+		bool champion_defeated_now = false;
 	};
 
+	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Ensures pack_id, deck selection, non-negative counters, and defeated/badge
-	// IDs remain valid against the loaded pack data.
+	// Transparently migrates v1 saves to v2, normalizes schema/slot counts/volumes,
+	// and strips unknown card, NPC, club, and booster IDs while preserving v1 stats.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
+
+	bool is_unlimited_land(const rules::CardDef& card) noexcept;
+	int owned_card_count(const CampaignSave& save, const PackData& pack, std::string_view card_id) noexcept;
+	int collection_unique_owned(const CampaignSave& save, const PackData& pack) noexcept;
+	int collection_total_unique(const PackData& pack) noexcept;
+
+	DeckValidationResult validate_custom_deck(
+		const CustomDeck& deck,
+		const CampaignSave& save,
+		const PackData& pack);
+	std::vector<std::string> resolve_active_player_deck(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string* out_name = nullptr);
 
 	bool is_npc_defeated(const CampaignSave& save, std::string_view npc_id) noexcept;
 	bool has_club_badge(const CampaignSave& save, std::string_view club_id) noexcept;
+	int earned_regular_badge_count(const CampaignSave& save, const PackData& pack) noexcept;
+	bool is_club_unlocked(const CampaignSave& save, const PackData& pack, std::string_view club_id) noexcept;
+	bool is_npc_unlocked(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id) noexcept;
+	bool is_champion_unlocked(const CampaignSave& save, const PackData& pack) noexcept;
+	bool is_booster_unlocked(
+		const CampaignSave& save,
+		const PackData& pack,
+		const BoosterDef& booster) noexcept;
+
+	std::optional<BoosterOpenResult> open_booster(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view booster_id,
+		std::uint64_t seed,
+		bool spend_currency);
 
 	// Records duel outcome: 1 = player win, -1 = player loss, 0 = draw.
-	// On win, awards NPC reward currency, records first-time defeat, and grants
-	// the club's badge once every NPC in that club has been defeated.
+	// On win, awards NPC reward currency, records first-time defeat and bonus
+	// booster grants, updates champion victory state, and grants club badges.
 	DuelRewardSummary apply_duel_result(
 		CampaignSave& save,
 		const PackData& pack,

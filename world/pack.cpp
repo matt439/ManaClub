@@ -1,6 +1,7 @@
 #include "world/pack.h"
 
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -26,6 +27,62 @@ namespace manaclub::world
 				}
 			}
 			return true;
+		}
+
+		void validate_effect(
+			const std::string& pack_id,
+			const std::string& card_id,
+			const rules::SpellEffect& effect,
+			bool is_trigger,
+			std::optional<rules::TriggerEvent> trigger_event)
+		{
+			const std::string context = is_trigger
+				? "Pack '" + pack_id + "' card '" + card_id + "' trigger '" +
+					std::string(rules::to_string(*trigger_event)) + "'"
+				: "Pack '" + pack_id + "' card '" + card_id + "'";
+
+			if (!is_trigger && effect.target == rules::EffectTarget::self)
+			{
+				throw std::runtime_error(
+					context + " non-trigger spell cannot use target 'self'.");
+			}
+			if (is_trigger && trigger_event == rules::TriggerEvent::when_dies &&
+				effect.target == rules::EffectTarget::self)
+			{
+				throw std::runtime_error(
+					context + " cannot use target 'self'.");
+			}
+
+			switch (effect.kind)
+			{
+			case rules::EffectKind::add_plus_counters:
+				if (effect.amount < 1)
+				{
+					throw std::runtime_error(
+						context + " 'add_plus_counters' requires amount >= 1.");
+				}
+				if (effect.target == rules::EffectTarget::any)
+				{
+					throw std::runtime_error(
+						context + " 'add_plus_counters' cannot use target 'any'.");
+				}
+				break;
+			case rules::EffectKind::deal_damage:
+			case rules::EffectKind::draw_cards:
+			case rules::EffectKind::gain_life:
+				if (effect.amount < 1)
+				{
+					throw std::runtime_error(
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+						"' requires amount >= 1.");
+				}
+				break;
+			case rules::EffectKind::none:
+			case rules::EffectKind::destroy_creature:
+			case rules::EffectKind::tap_creature:
+			case rules::EffectKind::buff_until_eot:
+				break;
+			}
 		}
 	}
 
@@ -53,6 +110,54 @@ namespace manaclub::world
 		return nullptr;
 	}
 
+	const ClubDef* find_club(const PackData& pack, std::string_view club_id) noexcept
+	{
+		for (const ClubDef& club : pack.clubs)
+		{
+			if (club.id == club_id)
+			{
+				return &club;
+			}
+		}
+		return nullptr;
+	}
+
+	const BoosterDef* find_booster(const PackData& pack, std::string_view booster_id) noexcept
+	{
+		for (const BoosterDef& booster : pack.boosters)
+		{
+			if (booster.id == booster_id)
+			{
+				return &booster;
+			}
+		}
+		return nullptr;
+	}
+
+	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept
+	{
+		if (card.type == rules::CardType::land)
+		{
+			return false;
+		}
+		if (card.rarity != slot.rarity)
+		{
+			return false;
+		}
+		if (slot.colors.empty())
+		{
+			return true;
+		}
+		for (const rules::ManaColor color : slot.colors)
+		{
+			if (card.cost.colored[rules::color_index(color)] > 0)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	std::vector<std::string> expand_deck(const DeckDef& deck)
 	{
 		std::vector<std::string> expanded;
@@ -64,6 +169,56 @@ namespace manaclub::world
 			}
 		}
 		return expanded;
+	}
+
+	void synthesize_default_boosters(PackData& pack)
+	{
+		if (!pack.boosters.empty())
+		{
+			return;
+		}
+
+		bool has_common = false;
+		bool has_uncommon = false;
+		bool has_rare = false;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.type == rules::CardType::land)
+			{
+				continue;
+			}
+			switch (card.rarity)
+			{
+			case rules::CardRarity::common: has_common = true; break;
+			case rules::CardRarity::uncommon: has_uncommon = true; break;
+			case rules::CardRarity::rare: has_rare = true; break;
+			}
+		}
+
+		if (!has_common && !has_uncommon && !has_rare)
+		{
+			return;
+		}
+
+		BoosterDef booster;
+		booster.id = "core_booster";
+		booster.name = "Core Booster";
+		booster.price = 100;
+		booster.required_badges = 0;
+		if (has_common)
+		{
+			const int common_count = (has_uncommon || has_rare) ? 3 : 5;
+			booster.slots.push_back({ rules::CardRarity::common, common_count, {} });
+		}
+		if (has_uncommon)
+		{
+			booster.slots.push_back({ rules::CardRarity::uncommon, 1, {} });
+		}
+		if (has_rare)
+		{
+			booster.slots.push_back({ rules::CardRarity::rare, 1, {} });
+		}
+		pack.boosters.push_back(std::move(booster));
 	}
 
 	void validate_pack(const PackData& pack)
@@ -93,6 +248,13 @@ namespace manaclub::world
 		if (pack.max_copies_per_card < 1)
 		{
 			throw std::runtime_error("Pack '" + pack.id + "' 'max_copies_per_card' must be >= 1.");
+		}
+		if (pack.duplicate_refund.common < 0 ||
+			pack.duplicate_refund.uncommon < 0 ||
+			pack.duplicate_refund.rare < 0)
+		{
+			throw std::runtime_error(
+				"Pack '" + pack.id + "' 'duplicate_refund' values must be >= 0.");
 		}
 
 		if (pack.palette.name.empty())
@@ -152,6 +314,12 @@ namespace manaclub::world
 						"Pack '" + pack.id + "' creature card '" + card.id +
 						"' must have power >= 0 and toughness >= 1.");
 				}
+			}
+
+			validate_effect(pack.id, card.id, card.effect, false, std::nullopt);
+			for (const rules::TriggerDef& trigger : card.triggers)
+			{
+				validate_effect(pack.id, card.id, trigger.effect, true, trigger.event);
 			}
 		}
 
@@ -225,6 +393,69 @@ namespace manaclub::world
 			}
 		}
 
+		std::set<std::string> booster_ids;
+		for (const BoosterDef& booster : pack.boosters)
+		{
+			if (booster.id.empty())
+			{
+				throw std::runtime_error("Pack '" + pack.id + "' contains a booster with empty id.");
+			}
+			if (booster.name.empty())
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' booster '" + booster.id + "' has empty name.");
+			}
+			if (booster.price < 0)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' booster '" + booster.id + "' price must be >= 0.");
+			}
+			if (booster.required_badges < 0)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' booster '" + booster.id +
+					"' required_badges must be >= 0.");
+			}
+			if (booster.slots.empty())
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' booster '" + booster.id +
+					"' must define at least one slot.");
+			}
+			if (!booster_ids.insert(booster.id).second)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' has duplicate booster id '" + booster.id + "'.");
+			}
+
+			for (std::size_t i = 0; i < booster.slots.size(); ++i)
+			{
+				const BoosterSlot& slot = booster.slots[i];
+				if (slot.count < 1)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' booster '" + booster.id + "' slot " +
+						std::to_string(i) + " count must be >= 1.");
+				}
+				int match_count = 0;
+				for (const rules::CardDef& card : pack.cards)
+				{
+					if (card_matches_booster_slot(card, slot))
+					{
+						++match_count;
+					}
+				}
+				if (match_count < 1)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' booster '" + booster.id + "' slot " +
+						std::to_string(i) + " rarity '" +
+						std::string(rules::to_string(slot.rarity)) +
+						"' matches no non-land cards.");
+				}
+			}
+		}
+
 		std::set<std::string> club_ids;
 		std::set<std::string> npc_ids;
 		for (const ClubDef& club : pack.clubs)
@@ -242,6 +473,12 @@ namespace manaclub::world
 			{
 				throw std::runtime_error(
 					"Pack '" + pack.id + "' club '" + club.id + "' has empty badge_name.");
+			}
+			if (club.required_badges < 0)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' club '" + club.id +
+					"' required_badges must be >= 0.");
 			}
 			if (!club_ids.insert(club.id).second)
 			{
@@ -287,6 +524,13 @@ namespace manaclub::world
 					throw std::runtime_error(
 						"Pack '" + pack.id + "' NPC '" + npc.id +
 						"' references unknown deck '" + npc.deck_id + "'.");
+				}
+				if (!npc.reward_booster_id.empty() && !booster_ids.contains(npc.reward_booster_id))
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' NPC '" + npc.id +
+						"' references unknown reward_booster_id '" +
+						npc.reward_booster_id + "'.");
 				}
 			}
 		}

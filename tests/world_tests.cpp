@@ -4,6 +4,8 @@
 #include "world/campaign.h"
 #include "world/pack.h"
 
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 
 using namespace manaclub;
@@ -58,6 +60,132 @@ namespace
 		pack.clubs.push_back(club);
 		return pack;
 	}
+
+	world::PackData make_progression_pack()
+	{
+		world::PackData pack;
+		pack.schema_version = 1;
+		pack.id = "prog_pack";
+		pack.display_name = "Progression Pack";
+		pack.currency_name = "Coins";
+		pack.min_deck_size = 4;
+		pack.max_copies_per_card = 2;
+		pack.palette = {
+			"Prog 256", 256, "111111", "222222", "333333", "444444", "ffffff"
+		};
+		pack.duplicate_refund = { 10, 25, 50 };
+
+		rules::CardDef land;
+		land.id = "plains";
+		land.name = "Plains";
+		land.type = rules::CardType::land;
+		land.rarity = rules::CardRarity::common;
+		land.produces = rules::ManaColor::white;
+		pack.cards.push_back(land);
+
+		rules::CardDef w_common;
+		w_common.id = "w_c";
+		w_common.name = "Squire";
+		w_common.cost = rules::parse_mana_cost("W");
+		w_common.type = rules::CardType::creature;
+		w_common.rarity = rules::CardRarity::common;
+		w_common.power = 1;
+		w_common.toughness = 2;
+		pack.cards.push_back(w_common);
+
+		rules::CardDef r_common;
+		r_common.id = "r_c";
+		r_common.name = "Runner";
+		r_common.cost = rules::parse_mana_cost("R");
+		r_common.type = rules::CardType::creature;
+		r_common.rarity = rules::CardRarity::common;
+		r_common.power = 2;
+		r_common.toughness = 1;
+		pack.cards.push_back(r_common);
+
+		rules::CardDef u_uncommon;
+		u_uncommon.id = "u_u";
+		u_uncommon.name = "Owl";
+		u_uncommon.cost = rules::parse_mana_cost("1U");
+		u_uncommon.type = rules::CardType::creature;
+		u_uncommon.rarity = rules::CardRarity::uncommon;
+		u_uncommon.power = 2;
+		u_uncommon.toughness = 2;
+		pack.cards.push_back(u_uncommon);
+
+		rules::CardDef multi_rare;
+		multi_rare.id = "wr_r";
+		multi_rare.name = "Dawn Captain";
+		multi_rare.cost = rules::parse_mana_cost("1WR");
+		multi_rare.type = rules::CardType::creature;
+		multi_rare.rarity = rules::CardRarity::rare;
+		multi_rare.power = 3;
+		multi_rare.toughness = 3;
+		pack.cards.push_back(multi_rare);
+
+		rules::CardDef colorless_common;
+		colorless_common.id = "c_c";
+		colorless_common.name = "Clockwork Scout";
+		colorless_common.cost = rules::parse_mana_cost("2");
+		colorless_common.type = rules::CardType::creature;
+		colorless_common.rarity = rules::CardRarity::common;
+		colorless_common.power = 2;
+		colorless_common.toughness = 2;
+		pack.cards.push_back(colorless_common);
+
+		world::DeckDef deck;
+		deck.id = "starter_w";
+		deck.name = "White Starter";
+		deck.entries = {
+			{ "plains", 3 },
+			{ "w_c", 1 },
+		};
+		pack.decks.push_back(deck);
+		pack.starter_deck_ids = { "starter_w" };
+
+		world::BoosterDef ember;
+		ember.id = "ember_pack";
+		ember.name = "Ember Pack";
+		ember.price = 100;
+		ember.required_badges = 0;
+		ember.slots = {
+			{ rules::CardRarity::common, 2, { rules::ManaColor::red } },
+			{ rules::CardRarity::rare, 1, { rules::ManaColor::white } },
+		};
+		pack.boosters.push_back(ember);
+
+		world::BoosterDef tide;
+		tide.id = "tide_pack";
+		tide.name = "Tide Pack";
+		tide.price = 120;
+		tide.required_badges = 1;
+		tide.slots = {
+			{ rules::CardRarity::uncommon, 1, { rules::ManaColor::blue } },
+		};
+		pack.boosters.push_back(tide);
+
+		world::ClubDef club1;
+		club1.id = "club_1";
+		club1.name = "First Club";
+		club1.badge_name = "First Crest";
+		club1.required_badges = 0;
+		club1.npcs.push_back({ "c1_m1", "Rowan", "Member", "starter_w", "Hi!", 50, world::NpcRole::member, "", "ember_pack", "GG!", "Try again!" });
+		club1.npcs.push_back({ "c1_m2", "Bren", "Member", "starter_w", "Go!", 60, world::NpcRole::member });
+		club1.npcs.push_back({ "c1_l1", "Mira", "Leader", "starter_w", "Leader!", 100, world::NpcRole::leader, "", "tide_pack" });
+		pack.clubs.push_back(club1);
+
+		world::ClubDef champ;
+		champ.id = "citadel";
+		champ.name = "Grand Citadel";
+		champ.badge_name = "Crown";
+		champ.required_badges = 1;
+		champ.is_champion = true;
+		champ.npcs.push_back({ "ch_guard", "Guard", "Sentry", "starter_w", "Halt!", 120, world::NpcRole::member });
+		champ.npcs.push_back({ "ch_boss", "Aurelius", "Champion", "starter_w", "Face me!", 300, world::NpcRole::champion, "", "tide_pack" });
+		pack.clubs.push_back(champ);
+
+		return pack;
+	}
 }
 
 TEST_CASE("valid pack passes validation")
@@ -66,6 +194,17 @@ TEST_CASE("valid pack passes validation")
 	CHECK_NOTHROW(world::validate_pack(pack));
 	REQUIRE(world::find_deck(pack, "starter") != nullptr);
 	CHECK(world::expand_deck(*world::find_deck(pack, "starter")).size() == 4);
+}
+
+TEST_CASE("NpcRole converts to and from string")
+{
+	CHECK(world::to_string(world::NpcRole::member) == "member");
+	CHECK(world::to_string(world::NpcRole::leader) == "leader");
+	CHECK(world::to_string(world::NpcRole::champion) == "champion");
+	CHECK(world::parse_npc_role("member") == world::NpcRole::member);
+	CHECK(world::parse_npc_role("leader") == world::NpcRole::leader);
+	CHECK(world::parse_npc_role("champion") == world::NpcRole::champion);
+	CHECK_THROWS_AS(world::parse_npc_role("boss"), std::invalid_argument);
 }
 
 TEST_CASE("pack validation rejects broken references and illegal counts")
@@ -104,6 +243,406 @@ TEST_CASE("pack validation rejects broken references and illegal counts")
 		pack.palette.max_colors = 300;
 		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
 	}
+
+	SUBCASE("negative duplicate refund")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.duplicate_refund.uncommon = -1;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("negative club required_badges")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.clubs[0].required_badges = -1;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("unknown NPC reward_booster_id")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.clubs[0].npcs[0].reward_booster_id = "no_such_booster";
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+}
+
+TEST_CASE("pack validation enforces effect and trigger rules")
+{
+	SUBCASE("add_plus_counters requires amount >= 1")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_enters,
+			{ rules::EffectKind::add_plus_counters, 0, 0, 0, rules::EffectTarget::self }
+		});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("add_plus_counters rejects target any")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_enters,
+			{ rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::any }
+		});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("add_plus_counters allows self on when_enters")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_enters,
+			{ rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self }
+		});
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("non-trigger spell cannot target self")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef spell;
+		spell.id = "bolt";
+		spell.name = "Bolt";
+		spell.cost = rules::parse_mana_cost("R");
+		spell.type = rules::CardType::instant;
+		spell.effect = { rules::EffectKind::gain_life, 2, 0, 0, rules::EffectTarget::self };
+		pack.cards.push_back(spell);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("when_dies trigger cannot target self")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_dies,
+			{ rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self }
+		});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("deal_damage draw_cards gain_life require amount >= 1")
+	{
+		for (const auto kind : {
+			rules::EffectKind::deal_damage,
+			rules::EffectKind::draw_cards,
+			rules::EffectKind::gain_life })
+		{
+			world::PackData pack = make_valid_pack();
+			rules::CardDef spell;
+			spell.id = "spell_bad";
+			spell.name = "Bad Spell";
+			spell.type = rules::CardType::sorcery;
+			spell.effect = { kind, 0, 0, 0, rules::EffectTarget::default_target };
+			pack.cards.push_back(spell);
+			CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+		}
+	}
+}
+
+TEST_CASE("booster validation and synthesis")
+{
+	SUBCASE("progression pack with boosters validates")
+	{
+		const world::PackData pack = make_progression_pack();
+		CHECK_NOTHROW(world::validate_pack(pack));
+		CHECK(world::find_club(pack, "club_1") != nullptr);
+		CHECK(world::find_club(pack, "missing") == nullptr);
+		CHECK(world::find_booster(pack, "ember_pack") != nullptr);
+		CHECK(world::find_booster(pack, "missing") == nullptr);
+	}
+
+	SUBCASE("colorless matches empty color filter but not colored filter")
+	{
+		world::PackData pack = make_progression_pack();
+		const rules::CardDef* colorless = world::find_card(pack, "c_c");
+		const rules::CardDef* land = world::find_card(pack, "plains");
+		const rules::CardDef* multi = world::find_card(pack, "wr_r");
+		REQUIRE(colorless != nullptr);
+		REQUIRE(land != nullptr);
+		REQUIRE(multi != nullptr);
+
+		CHECK(world::card_matches_booster_slot(*colorless, { rules::CardRarity::common, 1, {} }));
+		CHECK_FALSE(world::card_matches_booster_slot(*colorless, { rules::CardRarity::common, 1, { rules::ManaColor::red } }));
+		CHECK_FALSE(world::card_matches_booster_slot(*land, { rules::CardRarity::common, 1, {} }));
+		CHECK(world::card_matches_booster_slot(*multi, { rules::CardRarity::rare, 1, { rules::ManaColor::red } }));
+		CHECK(world::card_matches_booster_slot(*multi, { rules::CardRarity::rare, 1, { rules::ManaColor::white } }));
+		CHECK_FALSE(world::card_matches_booster_slot(*multi, { rules::CardRarity::rare, 1, { rules::ManaColor::green } }));
+	}
+
+	SUBCASE("invalid boosters rejected")
+	{
+		world::PackData dup = make_progression_pack();
+		dup.boosters.push_back(dup.boosters[0]);
+		CHECK_THROWS_AS(world::validate_pack(dup), std::runtime_error);
+
+		world::PackData empty_slots = make_progression_pack();
+		empty_slots.boosters[0].slots.clear();
+		CHECK_THROWS_AS(world::validate_pack(empty_slots), std::runtime_error);
+
+		world::PackData no_match = make_progression_pack();
+		no_match.boosters[0].slots.push_back({ rules::CardRarity::rare, 1, { rules::ManaColor::green } });
+		CHECK_THROWS_AS(world::validate_pack(no_match), std::runtime_error);
+
+		world::PackData neg_price = make_progression_pack();
+		neg_price.boosters[0].price = -5;
+		CHECK_THROWS_AS(world::validate_pack(neg_price), std::runtime_error);
+	}
+
+	SUBCASE("synthesize_default_boosters builds valid core_booster")
+	{
+		world::PackData pack = make_progression_pack();
+		pack.boosters.clear();
+		// Clear NPC booster refs to isolate synthesis check.
+		for (auto& club : pack.clubs)
+		{
+			for (auto& npc : club.npcs)
+			{
+				npc.reward_booster_id.clear();
+			}
+		}
+		world::synthesize_default_boosters(pack);
+		REQUIRE(pack.boosters.size() == 1);
+		CHECK(pack.boosters[0].id == "core_booster");
+		CHECK_NOTHROW(world::validate_pack(pack));
+
+		// Calling again does not overwrite existing boosters.
+		world::synthesize_default_boosters(pack);
+		CHECK(pack.boosters.size() == 1);
+	}
+
+	SUBCASE("synthesize_default_boosters skips packs with only lands")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards.resize(1); // land only
+		world::synthesize_default_boosters(pack);
+		CHECK(pack.boosters.empty());
+	}
+}
+
+TEST_CASE("booster opening applies filters NEW flag copy cap and refunds")
+{
+	const world::PackData pack = make_progression_pack();
+	world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+	CHECK(world::collection_unique_owned(save, pack) == 1); // w_c only (plains excluded)
+	CHECK(world::collection_total_unique(pack) == 5);
+	CHECK(world::owned_card_count(save, pack, "plains") == 99);
+	CHECK(world::owned_card_count(save, pack, "r_c") == 0);
+
+	// Locked booster cannot be bought even with currency.
+	save.currency = 500;
+	CHECK_FALSE(world::open_booster(save, pack, "tide_pack", 7, true).has_value());
+	CHECK(save.currency == 500);
+
+	// Free bonus open bypasses lock and currency.
+	const auto free_open = world::open_booster(save, pack, "tide_pack", 7, false);
+	REQUIRE(free_open.has_value());
+	REQUIRE(free_open->pulls.size() == 1);
+	CHECK(free_open->pulls[0].card_id == "u_u");
+	CHECK(free_open->pulls[0].is_new);
+	CHECK_FALSE(free_open->pulls[0].converted_to_currency);
+	CHECK(world::owned_card_count(save, pack, "u_u") == 1);
+
+	// Buying ember_pack spends 100, pulls 2 red commons (r_c) and 1 white rare (wr_r).
+	const auto open1 = world::open_booster(save, pack, "ember_pack", 123, true);
+	REQUIRE(open1.has_value());
+	CHECK(save.currency == 400);
+	REQUIRE(open1->pulls.size() == 3);
+	CHECK(open1->pulls[0].card_id == "r_c");
+	CHECK(open1->pulls[0].is_new);
+	CHECK(open1->pulls[1].card_id == "r_c");
+	CHECK_FALSE(open1->pulls[1].is_new);
+	CHECK(world::owned_card_count(save, pack, "r_c") == 2); // capped at max_copies_per_card=2
+	CHECK(open1->pulls[2].card_id == "wr_r");
+	CHECK(open1->pulls[2].is_new);
+	CHECK(world::owned_card_count(save, pack, "wr_r") == 1);
+
+	// Opening ember_pack again refunds excess r_c copies (2 * 10 = 20) and grants 2nd wr_r.
+	const auto open2 = world::open_booster(save, pack, "ember_pack", 456, true);
+	REQUIRE(open2.has_value());
+	CHECK(open2->pulls[0].converted_to_currency);
+	CHECK(open2->pulls[0].refund_currency == 10);
+	CHECK(open2->pulls[1].converted_to_currency);
+	CHECK(open2->pulls[1].refund_currency == 10);
+	CHECK_FALSE(open2->pulls[2].converted_to_currency);
+	CHECK(open2->total_refund == 20);
+	CHECK(save.currency == 320); // 400 - 100 + 20
+
+	// Opening a 3rd time also refunds wr_r (50).
+	const auto open3 = world::open_booster(save, pack, "ember_pack", 789, true);
+	REQUIRE(open3.has_value());
+	CHECK(open3->total_refund == 70); // 10 + 10 + 50
+	CHECK(save.currency == 290); // 320 - 100 + 70
+	CHECK(world::owned_card_count(save, pack, "r_c") == 2);
+	CHECK(world::owned_card_count(save, pack, "wr_r") == 2);
+
+	// Insufficient currency fails without mutation.
+	save.currency = 50;
+	CHECK_FALSE(world::open_booster(save, pack, "ember_pack", 999, true).has_value());
+	CHECK(save.currency == 50);
+}
+
+TEST_CASE("custom deck validation and active deck resolution")
+{
+	const world::PackData pack = make_progression_pack();
+	world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+	REQUIRE(save.custom_decks.size() == world::max_custom_deck_slots);
+	CHECK(save.custom_decks[0].name == "White Starter");
+	CHECK(save.custom_decks[1].name == "Deck 2");
+	CHECK(save.custom_decks[3].name == "Deck 4");
+	CHECK(save.active_deck_slot == 0);
+
+	// Unlimited lands pass even above max_copies_per_card.
+	world::CustomDeck valid_lands{ "All Plains", { { "plains", 5 } } };
+	const auto r_valid = world::validate_custom_deck(valid_lands, save, pack);
+	CHECK(r_valid.valid);
+	CHECK(r_valid.total_cards == 5);
+
+	// Unowned non-land fails.
+	world::CustomDeck unowned{ "Bad", { { "plains", 3 }, { "r_c", 1 } } };
+	CHECK_FALSE(world::validate_custom_deck(unowned, save, pack).valid);
+
+	// Exceeding owned copies fails.
+	world::CustomDeck too_many_owned{ "Bad", { { "plains", 2 }, { "w_c", 2 } } };
+	CHECK_FALSE(world::validate_custom_deck(too_many_owned, save, pack).valid);
+
+	// Exceeding max_copies_per_card fails even when owned would hypothetically be higher.
+	world::CustomDeck too_many_copies{ "Bad", { { "plains", 2 }, { "w_c", 3 } } };
+	CHECK_FALSE(world::validate_custom_deck(too_many_copies, save, pack).valid);
+
+	// Undersized deck fails.
+	world::CustomDeck small{ "Small", { { "plains", 3 } } };
+	CHECK_FALSE(world::validate_custom_deck(small, save, pack).valid);
+
+	// Active valid custom deck resolves directly.
+	save.custom_decks[1] = valid_lands;
+	save.active_deck_slot = 1;
+	std::string resolved_name;
+	const auto cards = world::resolve_active_player_deck(save, pack, &resolved_name);
+	CHECK(resolved_name == "All Plains");
+	CHECK(cards.size() == 5);
+
+	// Invalid active custom deck falls back to starter deck.
+	save.active_deck_slot = 2; // empty
+	const auto fallback = world::resolve_active_player_deck(save, pack, &resolved_name);
+	CHECK(resolved_name == "White Starter");
+	CHECK(fallback.size() == 4);
+}
+
+TEST_CASE("sanitize_save migrates v1 saves and cleans invalid fields")
+{
+	const world::PackData pack = make_progression_pack();
+	world::CampaignSave v1;
+	v1.schema_version = 1;
+	v1.pack_id = "old_id";
+	v1.selected_deck_id = "starter_w";
+	v1.currency = 175;
+	v1.wins = 4;
+	v1.losses = 2;
+	v1.draws = 1;
+	v1.defeated_npc_ids = { "c1_m1", "c1_m1", "ghost_npc", "ch_boss" };
+	v1.earned_badge_club_ids = { "club_1", "club_1", "ghost_club" };
+	v1.pending_bonus_boosters = { "ember_pack", "ember_pack", "ghost_pack" };
+	v1.active_deck_slot = 99;
+	v1.sfx_volume = std::numeric_limits<float>::quiet_NaN();
+	v1.music_volume = 1.5f;
+
+	world::sanitize_save(v1, pack);
+
+	CHECK(v1.schema_version == world::current_save_schema_version);
+	CHECK(v1.pack_id == pack.id);
+	CHECK(v1.currency == 175);
+	CHECK(v1.wins == 4);
+	CHECK(v1.losses == 2);
+	CHECK(v1.draws == 1);
+	CHECK(v1.defeated_npc_ids.size() == 2);
+	CHECK(v1.earned_badge_club_ids.size() == 1);
+	CHECK(v1.pending_bonus_boosters.size() == 2); // duplicates preserved
+	CHECK(v1.champion_defeated);
+	CHECK(v1.custom_decks.size() == world::max_custom_deck_slots);
+	CHECK(v1.custom_decks[0].name == "White Starter");
+	CHECK(v1.active_deck_slot == 0); // reset to 0 on fresh migration
+	CHECK(v1.collection.at("w_c") == 1);
+	CHECK(v1.collection.find("plains") == v1.collection.end());
+	CHECK(v1.sfx_volume == doctest::Approx(0.8f));
+	CHECK(v1.music_volume == doctest::Approx(1.0f));
+
+	// Second sanitize clamps out-of-range slot, negative volume, unknown/land collection entries.
+	v1.active_deck_slot = -3;
+	v1.music_volume = -0.5f;
+	v1.collection["plains"] = 4;
+	v1.collection["unknown"] = 2;
+	v1.collection["w_c"] = 9;
+	world::sanitize_save(v1, pack);
+	CHECK(v1.active_deck_slot == 0);
+	CHECK(v1.music_volume == doctest::Approx(0.0f));
+	CHECK(v1.collection.find("plains") == v1.collection.end());
+	CHECK(v1.collection.find("unknown") == v1.collection.end());
+	CHECK(v1.collection.at("w_c") == 2);
+}
+
+TEST_CASE("club leader champion unlock gating and first-win bonus boosters")
+{
+	const world::PackData pack = make_progression_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+
+	CHECK(world::is_club_unlocked(save, pack, "club_1"));
+	CHECK_FALSE(world::is_club_unlocked(save, pack, "citadel"));
+	CHECK_FALSE(world::is_champion_unlocked(save, pack));
+	CHECK(world::is_npc_unlocked(save, pack, "club_1", "c1_m1"));
+	CHECK(world::is_npc_unlocked(save, pack, "club_1", "c1_m2"));
+	CHECK_FALSE(world::is_npc_unlocked(save, pack, "club_1", "c1_l1"));
+	CHECK(world::is_booster_unlocked(save, pack, pack.boosters[0]));
+	CHECK_FALSE(world::is_booster_unlocked(save, pack, pack.boosters[1]));
+
+	// Beat first member -> grants bonus booster once.
+	const auto m1 = world::apply_duel_result(save, pack, "club_1", "c1_m1", 1);
+	CHECK(m1.first_npc_win);
+	REQUIRE(m1.bonus_booster_id.has_value());
+	CHECK(*m1.bonus_booster_id == "ember_pack");
+	CHECK(save.pending_bonus_boosters.size() == 1);
+	CHECK_FALSE(world::is_npc_unlocked(save, pack, "club_1", "c1_l1"));
+
+	// Rematch does not re-grant bonus booster.
+	const auto m1_rematch = world::apply_duel_result(save, pack, "club_1", "c1_m1", 1);
+	CHECK_FALSE(m1_rematch.first_npc_win);
+	CHECK_FALSE(m1_rematch.bonus_booster_id.has_value());
+	CHECK(save.pending_bonus_boosters.size() == 1);
+
+	// Beat second member -> unlocks leader.
+	world::apply_duel_result(save, pack, "club_1", "c1_m2", 1);
+	CHECK(world::is_npc_unlocked(save, pack, "club_1", "c1_l1"));
+	CHECK_FALSE(world::has_club_badge(save, "club_1"));
+
+	// Beat leader -> grants badge, unlocks citadel & tide_pack booster.
+	const auto l1 = world::apply_duel_result(save, pack, "club_1", "c1_l1", 1);
+	REQUIRE(l1.new_badge_name.has_value());
+	CHECK(*l1.new_badge_name == "First Crest");
+	REQUIRE(l1.bonus_booster_id.has_value());
+	CHECK(*l1.bonus_booster_id == "tide_pack");
+	CHECK(world::earned_regular_badge_count(save, pack) == 1);
+	CHECK(world::is_club_unlocked(save, pack, "citadel"));
+	CHECK(world::is_champion_unlocked(save, pack));
+	CHECK(world::is_booster_unlocked(save, pack, pack.boosters[1]));
+	CHECK(world::is_npc_unlocked(save, pack, "citadel", "ch_guard"));
+	CHECK_FALSE(world::is_npc_unlocked(save, pack, "citadel", "ch_boss"));
+
+	// Beat citadel guard -> unlocks champion.
+	world::apply_duel_result(save, pack, "citadel", "ch_guard", 1);
+	CHECK(world::is_npc_unlocked(save, pack, "citadel", "ch_boss"));
+
+	// Beat champion -> sets champion_defeated_now, grants champion badge (not counted in regular badge count).
+	const auto ch = world::apply_duel_result(save, pack, "citadel", "ch_boss", 1);
+	CHECK(ch.champion_defeated_now);
+	CHECK(save.champion_defeated);
+	REQUIRE(ch.new_badge_name.has_value());
+	CHECK(*ch.new_badge_name == "Crown");
+	CHECK(world::earned_regular_badge_count(save, pack) == 1);
+
+	// Rematch champion -> champion_defeated_now stays false.
+	const auto ch2 = world::apply_duel_result(save, pack, "citadel", "ch_boss", 1);
+	CHECK_FALSE(ch2.champion_defeated_now);
+	CHECK_FALSE(ch2.bonus_booster_id.has_value());
 }
 
 TEST_CASE("campaign progression awards currency and unlocks badge after all club NPCs")

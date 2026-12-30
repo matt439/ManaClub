@@ -134,6 +134,88 @@
         "toughness_delta": 2
       },
       "rules_text": "Target creature gets +1/+2 until end of turn."
+    },
+    {
+      "id": "demo_thorn_viper",
+      "name": "Thorn Viper",
+      "cost": "1G",
+      "type": "creature",
+      "subtypes": ["Serpent"],
+      "power": 1,
+      "toughness": 1,
+      "keywords": ["deathtouch"],
+      "rules_text": "Deathtouch",
+      "flavor_text": "A single scratch ends the skirmish."
+    },
+    {
+      "id": "demo_dusk_reaper",
+      "name": "Dusk Reaper",
+      "cost": "2B",
+      "type": "creature",
+      "subtypes": ["Shade"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["deathtouch"],
+      "rules_text": "Deathtouch",
+      "flavor_text": "Where its cloak drifts, shadows linger."
+    },
+    {
+      "id": "demo_grove_stag",
+      "name": "Grove Stag",
+      "cost": "2G",
+      "type": "creature",
+      "subtypes": ["Beast"],
+      "power": 3,
+      "toughness": 3,
+      "rules_text": "Steady steps across deep roots.",
+      "flavor_text": "Antlers crowned with quiet moss."
+    },
+    {
+      "id": "demo_shadow_sever",
+      "name": "Shadow Sever",
+      "cost": "2B",
+      "type": "sorcery",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "destroy_creature"
+      },
+      "rules_text": "Destroy target creature."
+    },
+    {
+      "id": "demo_frost_bind",
+      "name": "Frost Bind",
+      "cost": "U",
+      "type": "instant",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "tap_creature"
+      },
+      "rules_text": "Tap target creature."
+    },
+    {
+      "id": "demo_sun_mending",
+      "name": "Sun Mending",
+      "cost": "1W",
+      "type": "instant",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "gain_life",
+        "amount": 4
+      },
+      "rules_text": "You gain 4 life."
+    },
+    {
+      "id": "demo_briar_surge",
+      "name": "Briar Surge",
+      "cost": "1G",
+      "type": "instant",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "buff_until_eot",
+        "power_delta": 2,
+        "toughness_delta": 2
+      },
+      "rules_text": "Target creature gets +2/+2 until end of turn."
     }
   ]
 }

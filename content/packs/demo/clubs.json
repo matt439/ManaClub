@@ -12,6 +12,29 @@
           "deck_id": "tide_scholars",
           "greeting": "Welcome to ManaClub! Ready for a practice duel?",
           "reward_currency": 50
+        },
+        {
+          "id": "club_scout_bren",
+          "name": "Bren",
+          "title": "Ember Duelist",
+          "deck_id": "ember_vanguard",
+          "greeting": "Let's test your defenses against blazing speed!",
+          "reward_currency": 60
+        }
+      ]
+    },
+    {
+      "id": "verdant_court",
+      "name": "Verdant Court",
+      "badge_name": "Briar Crest",
+      "npcs": [
+        {
+          "id": "club_warden_sable",
+          "name": "Sable",
+          "title": "Grove Warden",
+          "deck_id": "dusk_grove",
+          "greeting": "Shadow and thorn wait for the careless. Shall we duel?",
+          "reward_currency": 100
         }
       ]
     }

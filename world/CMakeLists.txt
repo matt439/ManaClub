@@ -1,6 +1,7 @@
 add_library(ManaClubWorld STATIC
     club.cpp
     pack.cpp
+    campaign.cpp
 )
 target_include_directories(ManaClubWorld PUBLIC
     "${CMAKE_SOURCE_DIR}"

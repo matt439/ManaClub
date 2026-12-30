@@ -1,27 +1,76 @@
 #pragma once
 
 #include "rules/card.h"
+#include "rules/catalog.h"
 #include "rules/mana.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace manaclub::rules
 {
 	enum class Phase : std::uint8_t
 	{
+		mulligan,
 		untap,
 		draw,
 		main_1,
 		combat_attackers,
 		combat_blockers,
+		combat_first_strike_damage,
 		combat_damage,
 		main_2,
 		end,
+		cleanup,
+	};
+
+	std::string_view to_string(Phase phase) noexcept;
+
+	enum class TargetKind : std::uint8_t
+	{
+		none,
+		player,
+		permanent,
+	};
+
+	struct Target
+	{
+		TargetKind kind = TargetKind::none;
+		int id = -1;
+
+		bool operator==(const Target& other) const = default;
+	};
+
+	struct StackItem
+	{
+		int stack_id = 0;
+		std::string card_id;
+		int controller = 0;
+		Target target;
+	};
+
+	struct BlockAssignment
+	{
+		int blocker_id = 0;
+		int attacker_id = 0;
+
+		bool operator==(const BlockAssignment& other) const = default;
+	};
+
+	struct CombatState
+	{
+		std::vector<int> attackers;
+		std::vector<BlockAssignment> blocks;
+		std::vector<int> blocked_attackers;
+		std::vector<int> dealt_first_strike;
+		bool attackers_declared = false;
+		bool blockers_declared = false;
 	};
 
 	struct Permanent
@@ -34,6 +83,7 @@ namespace manaclub::rules
 		int damage = 0;
 		int temp_power = 0;
 		int temp_toughness = 0;
+		bool dealt_deathtouch_damage = false;
 	};
 
 	struct PlayerState
@@ -45,45 +95,166 @@ namespace manaclub::rules
 		ManaPool mana_pool;
 		int lands_played_this_turn = 0;
 		bool lost_by_empty_draw = false;
+		int mulligans_taken = 0;
+		bool mulligan_kept = false;
+		int bottom_cards_needed = 0;
+		std::vector<int> manual_tapped_lands;
 	};
 
 	struct MatchState
 	{
 		std::array<PlayerState, 2> players;
 		std::vector<Permanent> battlefield;
+		std::vector<StackItem> stack;
+		CombatState combat;
 		int active_player = 0;
+		int priority_player = 0;
+		int consecutive_passes = 0;
+		int starting_player = 0;
 		int turn_number = 1;
 		Phase phase = Phase::main_1;
 		std::optional<int> winner;
+		bool is_draw = false;
+		std::uint64_t rng_state = 0;
 		int next_instance_id = 1;
+		int next_stack_id = 1;
 	};
 
 	// Starts a deterministic match: shuffles both decks with `seed`, deals
 	// opening hands of 7 cards, and starts player 0 at turn 1 main_1 (skipping
-	// the opening draw as in authentic Magic).
+	// mulligan and the opening draw as in authentic Magic).
 	MatchState create_match(
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
 		std::uint64_t seed);
 
-	// Draws one card from the top (back) of `player`'s library. Sets
-	// lost_by_empty_draw and checks state-based actions if the library is empty.
-	bool draw_card(MatchState& state, int player);
+	// Starts a deterministic match in Phase::mulligan so both players perform
+	// London Mulligan decisions before turn 1 main_1 begins.
+	MatchState create_match_with_mulligan(
+		const std::vector<std::string>& deck_0,
+		const std::vector<std::string>& deck_1,
+		std::uint64_t seed,
+		int starting_player = 0);
 
-	// Plays a land from `hand_index` onto the battlefield if it is `player`'s
-	// main phase, they have not played a land this turn, and `def` is a land
-	// matching the card id in hand.
+	// Queries
+	bool match_over(const MatchState& state) noexcept;
+	const Permanent* find_permanent(const MatchState& state, int instance_id) noexcept;
+	Permanent* find_permanent(MatchState& state, int instance_id) noexcept;
+	int effective_power(const Permanent& perm, const CardDef& def) noexcept;
+	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept;
+
+	bool needs_attacker_declaration(const MatchState& state) noexcept;
+	bool needs_blocker_declaration(const MatchState& state) noexcept;
+	bool needs_cleanup_discard(const MatchState& state) noexcept;
+
+	bool can_attack(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept;
+	bool can_block(
+		const MatchState& state,
+		const Permanent& blocker,
+		const Permanent& attacker,
+		const CardCatalog& catalog) noexcept;
+
+	bool effect_requires_target(EffectKind kind) noexcept;
+	bool is_valid_target(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		const CardDef& card,
+		const Target& target) noexcept;
+	std::vector<Target> legal_targets_for_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		const CardDef& card);
+
+	// London Mulligan
+	bool mulligan_hand(MatchState& state, int player);
+	bool keep_hand(MatchState& state, int player);
+	bool put_hand_card_on_bottom(MatchState& state, int player, std::size_t hand_index);
+
+	// Library draw & turn untap
+	bool draw_card(MatchState& state, int player);
+	void untap_step(MatchState& state, int player);
+
+	// Mana tapping, undo, and auto-tap planning
+	bool tap_land_for_mana(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int permanent_id);
+	bool undo_last_land_tap(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player);
+	void undo_all_manual_land_taps(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player);
+	std::optional<std::vector<int>> plan_auto_tap(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const ManaCost& cost);
+
+	// Lands & spells
+	bool can_play_land(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index) noexcept;
 	bool play_land(
 		MatchState& state,
 		int player,
 		std::size_t hand_index,
 		const CardDef& def);
+	bool can_cast_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index) noexcept;
+	bool cast_spell(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index,
+		Target target = {});
 
-	// Untaps all permanents controlled by `player`, clears summoning sickness,
-	// and resets lands_played_this_turn.
-	void untap_step(MatchState& state, int player);
+	// Combat
+	bool declare_attackers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::span<const int> attacker_ids);
+	bool declare_blockers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::span<const BlockAssignment> blocks);
 
-	// Evaluates life totals and empty-library draw loss flags, setting winner
-	// when one player remains.
+	// Priority, phase progression & cleanup discard
+	bool discard_card(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index);
+	bool pass_priority(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player);
+
+	// State-based actions
 	void check_state_based_actions(MatchState& state);
+	void check_state_based_actions(MatchState& state, const CardCatalog& catalog);
+
+	// Smart auto-pass queries
+	bool has_any_legal_priority_action(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player);
+	bool should_auto_pass(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		bool full_control);
 }

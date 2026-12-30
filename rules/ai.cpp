@@ -1,0 +1,982 @@
+#include "rules/ai.h"
+
+#include <algorithm>
+#include <array>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace manaclub::rules
+{
+	namespace
+	{
+		int creature_value(const Permanent& perm, const CardDef& def) noexcept
+		{
+			int score = effective_power(perm, def) * 3 + effective_toughness(perm, def) * 2;
+			if (def.keywords.has(Keyword::flying)) score += 4;
+			if (def.keywords.has(Keyword::deathtouch)) score += 5;
+			if (def.keywords.has(Keyword::first_strike)) score += 3;
+			if (def.keywords.has(Keyword::vigilance)) score += 2;
+			if (def.keywords.has(Keyword::haste)) score += 1;
+			return score;
+		}
+
+		bool creature_kills(
+			const Permanent& source,
+			const CardDef& source_def,
+			const Permanent& target,
+			const CardDef& target_def) noexcept
+		{
+			const int power = effective_power(source, source_def);
+			if (power <= 0)
+			{
+				return false;
+			}
+			if (source_def.keywords.has(Keyword::deathtouch))
+			{
+				return true;
+			}
+			return power >= (effective_toughness(target, target_def) - target.damage);
+		}
+
+		bool contains_id(const std::vector<int>& ids, int id) noexcept
+		{
+			return std::find(ids.begin(), ids.end(), id) != ids.end();
+		}
+
+		int count_lands_in_hand(const PlayerState& player, const CardCatalog& catalog) noexcept
+		{
+			int count = 0;
+			for (const std::string& card_id : player.hand)
+			{
+				const CardDef* def = catalog.find(card_id);
+				if (def != nullptr && def->type == CardType::land)
+				{
+					++count;
+				}
+			}
+			return count;
+		}
+
+		int count_total_lands(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player) noexcept
+		{
+			int count = count_lands_in_hand(state.players[static_cast<std::size_t>(player)], catalog);
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller == player)
+				{
+					const CardDef* def = catalog.find(perm.card_id);
+					if (def != nullptr && def->type == CardType::land)
+					{
+						++count;
+					}
+				}
+			}
+			return count;
+		}
+
+		bool is_in_combat_as_attacker_or_blocker(const MatchState& state, int perm_id) noexcept
+		{
+			if (contains_id(state.combat.attackers, perm_id))
+			{
+				return true;
+			}
+			for (const BlockAssignment& block : state.combat.blocks)
+			{
+				if (block.blocker_id == perm_id)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		std::size_t choose_discard_or_bottom_index(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			int land_keep_threshold) noexcept
+		{
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			const int total_lands = count_total_lands(state, catalog, player);
+			const int hand_lands = count_lands_in_hand(current, catalog);
+
+			if (hand_lands > 0 && (hand_lands > land_keep_threshold || total_lands > 5))
+			{
+				for (std::size_t i = 0; i < current.hand.size(); ++i)
+				{
+					const CardDef* def = catalog.find(current.hand[i]);
+					if (def != nullptr && def->type == CardType::land)
+					{
+						return i;
+					}
+				}
+			}
+
+			std::size_t best = 0;
+			int best_cmc = -1;
+			for (std::size_t i = 0; i < current.hand.size(); ++i)
+			{
+				const CardDef* def = catalog.find(current.hand[i]);
+				const int cmc = def != nullptr ? def->cost.total() : 0;
+				if (cmc > best_cmc)
+				{
+					best_cmc = cmc;
+					best = i;
+				}
+			}
+			return best;
+		}
+
+		AiDecision choose_land_play(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player)
+		{
+			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+			std::array<int, mana_color_count> owned{};
+			std::array<int, mana_color_count> demand{};
+
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller == ai_player)
+				{
+					const CardDef* def = catalog.find(perm.card_id);
+					if (def != nullptr && def->type == CardType::land && def->produces.has_value())
+					{
+						++owned[color_index(*def->produces)];
+					}
+				}
+			}
+			for (const std::string& card_id : current.hand)
+			{
+				const CardDef* def = catalog.find(card_id);
+				if (def != nullptr && def->type != CardType::land)
+				{
+					for (std::size_t c = 0; c < mana_color_count; ++c)
+					{
+						demand[c] += def->cost.colored[c];
+					}
+				}
+			}
+
+			int best_idx = -1;
+			int best_need = -1000000;
+			for (std::size_t i = 0; i < current.hand.size(); ++i)
+			{
+				if (!can_play_land(state, catalog, ai_player, i))
+				{
+					continue;
+				}
+				const CardDef* def = catalog.find(current.hand[i]);
+				int need = 0;
+				if (def != nullptr && def->produces.has_value())
+				{
+					const std::size_t c = color_index(*def->produces);
+					need = (demand[c] > owned[c]) ? (demand[c] - owned[c] + 10) : (demand[c] - owned[c]);
+				}
+				if (best_idx < 0 || need > best_need)
+				{
+					best_idx = static_cast<int>(i);
+					best_need = need;
+				}
+			}
+
+			AiDecision decision;
+			if (best_idx >= 0)
+			{
+				const CardDef* def = catalog.find(current.hand[static_cast<std::size_t>(best_idx)]);
+				decision.kind = AiActionKind::play_land;
+				decision.hand_index = static_cast<std::size_t>(best_idx);
+				decision.summary = "AI plays " + (def != nullptr ? def->name : std::string("land"));
+			}
+			return decision;
+		}
+
+		std::vector<int> choose_attackers(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player)
+		{
+			const int opp = 1 - ai_player;
+			std::vector<const Permanent*> eligible;
+			std::vector<const Permanent*> opp_blockers;
+
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (can_attack(state, perm, catalog))
+				{
+					eligible.push_back(&perm);
+				}
+				if (perm.controller == opp && !perm.tapped)
+				{
+					const CardDef* def = catalog.find(perm.card_id);
+					if (def != nullptr && def->type == CardType::creature)
+					{
+						opp_blockers.push_back(&perm);
+					}
+				}
+			}
+
+			if (eligible.empty())
+			{
+				return {};
+			}
+
+			// Calculate guaranteed unblocked damage (rough lethal check).
+			int total_power = 0;
+			int unblocked_power = 0;
+			bool opp_has_flier = false;
+			for (const Permanent* blk : opp_blockers)
+			{
+				const CardDef* def = catalog.find(blk->card_id);
+				if (def != nullptr && def->keywords.has(Keyword::flying))
+				{
+					opp_has_flier = true;
+				}
+			}
+			for (const Permanent* atk : eligible)
+			{
+				const CardDef* def = catalog.find(atk->card_id);
+				if (def == nullptr)
+				{
+					continue;
+				}
+				const int p = effective_power(*atk, *def);
+				total_power += p;
+				if (opp_blockers.empty() || (def->keywords.has(Keyword::flying) && !opp_has_flier))
+				{
+					unblocked_power += p;
+				}
+			}
+
+			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
+			const bool swing_all_lethal =
+				unblocked_power >= opp_life ||
+				(eligible.size() > opp_blockers.size() && total_power >= opp_life &&
+					opp_blockers.size() <= 1);
+
+			std::vector<int> chosen;
+			for (const Permanent* atk : eligible)
+			{
+				const CardDef* atk_def = catalog.find(atk->card_id);
+				if (atk_def == nullptr)
+				{
+					continue;
+				}
+				const int p = effective_power(*atk, *atk_def);
+				if (p <= 0)
+				{
+					continue;
+				}
+				if (swing_all_lethal || opp_blockers.empty())
+				{
+					chosen.push_back(atk->instance_id);
+					continue;
+				}
+
+				const bool atk_flying = atk_def->keywords.has(Keyword::flying);
+				const bool atk_vigilance = atk_def->keywords.has(Keyword::vigilance);
+				const bool atk_fs = atk_def->keywords.has(Keyword::first_strike);
+				const bool atk_dt = atk_def->keywords.has(Keyword::deathtouch);
+
+				bool blocked_by_anything = false;
+				bool eaten_for_free = false;
+				bool trades_down = false;
+				for (const Permanent* blk : opp_blockers)
+				{
+					const CardDef* blk_def = catalog.find(blk->card_id);
+					if (blk_def == nullptr)
+					{
+						continue;
+					}
+					if (atk_flying && !blk_def->keywords.has(Keyword::flying))
+					{
+						continue;
+					}
+					blocked_by_anything = true;
+					const bool blk_fs = blk_def->keywords.has(Keyword::first_strike);
+					const bool atk_kills_blk = creature_kills(*atk, *atk_def, *blk, *blk_def);
+					const bool blk_kills_atk = creature_kills(*blk, *blk_def, *atk, *atk_def);
+
+					const bool blk_wins_before_damage = blk_fs && !atk_fs && blk_kills_atk;
+					const bool atk_wins_before_damage = atk_fs && !blk_fs && atk_kills_blk;
+
+					if (blk_wins_before_damage || (!atk_wins_before_damage && blk_kills_atk && !atk_kills_blk))
+					{
+						eaten_for_free = true;
+					}
+					else if (!atk_wins_before_damage && blk_kills_atk && atk_kills_blk)
+					{
+						if (creature_value(*atk, *atk_def) > creature_value(*blk, *blk_def) + 3)
+						{
+							trades_down = true;
+						}
+					}
+				}
+
+				if (!blocked_by_anything)
+				{
+					chosen.push_back(atk->instance_id);
+				}
+				else if (!eaten_for_free && (atk_vigilance || atk_dt || atk_fs || !trades_down))
+				{
+					if (!trades_down)
+					{
+						chosen.push_back(atk->instance_id);
+					}
+				}
+			}
+			return chosen;
+		}
+
+		std::vector<BlockAssignment> choose_blockers(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player)
+		{
+			std::vector<const Permanent*> attackers;
+			for (const int id : state.combat.attackers)
+			{
+				const Permanent* perm = find_permanent(state, id);
+				if (perm != nullptr)
+				{
+					attackers.push_back(perm);
+				}
+			}
+			std::sort(attackers.begin(), attackers.end(),
+				[&catalog](const Permanent* a, const Permanent* b)
+				{
+					const CardDef* da = catalog.find(a->card_id);
+					const CardDef* db = catalog.find(b->card_id);
+					const int pa = da != nullptr ? effective_power(*a, *da) : 0;
+					const int pb = db != nullptr ? effective_power(*b, *db) : 0;
+					if (pa != pb)
+					{
+						return pa > pb;
+					}
+					return a->instance_id < b->instance_id;
+				});
+
+			std::vector<const Permanent*> available;
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller == ai_player && !perm.tapped)
+				{
+					const CardDef* def = catalog.find(perm.card_id);
+					if (def != nullptr && def->type == CardType::creature)
+					{
+						available.push_back(&perm);
+					}
+				}
+			}
+			std::sort(available.begin(), available.end(),
+				[&catalog](const Permanent* a, const Permanent* b)
+				{
+					const CardDef* da = catalog.find(a->card_id);
+					const CardDef* db = catalog.find(b->card_id);
+					const int va = da != nullptr ? creature_value(*a, *da) : 0;
+					const int vb = db != nullptr ? creature_value(*b, *db) : 0;
+					if (va != vb)
+					{
+						return va < vb;
+					}
+					return a->instance_id < b->instance_id;
+				});
+
+			std::set<int> used_blockers;
+			std::set<int> blocked_attackers;
+			std::vector<BlockAssignment> blocks;
+
+			int incoming_damage = 0;
+			for (const Permanent* atk : attackers)
+			{
+				const CardDef* def = catalog.find(atk->card_id);
+				if (def != nullptr)
+				{
+					incoming_damage += effective_power(*atk, *def);
+				}
+			}
+			const int ai_life = state.players[static_cast<std::size_t>(ai_player)].life;
+
+			// Pass 1: clean kills (blocker survives) or favorable trades.
+			for (const Permanent* atk : attackers)
+			{
+				const CardDef* atk_def = catalog.find(atk->card_id);
+				if (atk_def == nullptr || effective_power(*atk, *atk_def) <= 0)
+				{
+					continue;
+				}
+				const int atk_val = creature_value(*atk, *atk_def);
+				const bool atk_fs = atk_def->keywords.has(Keyword::first_strike);
+
+				// Best single clean kill.
+				const Permanent* clean_pick = nullptr;
+				for (const Permanent* blk : available)
+				{
+					if (used_blockers.contains(blk->instance_id) || !can_block(state, *blk, *atk, catalog))
+					{
+						continue;
+					}
+					const CardDef* blk_def = catalog.find(blk->card_id);
+					if (blk_def == nullptr)
+					{
+						continue;
+					}
+					const bool blk_fs = blk_def->keywords.has(Keyword::first_strike);
+					const bool blk_kills = creature_kills(*blk, *blk_def, *atk, *atk_def);
+					const bool atk_kills = creature_kills(*atk, *atk_def, *blk, *blk_def);
+					const bool blk_lives = !atk_kills || (blk_fs && !atk_fs && blk_kills);
+					if (blk_kills && blk_lives)
+					{
+						clean_pick = blk;
+						break;
+					}
+				}
+				if (clean_pick != nullptr)
+				{
+					used_blockers.insert(clean_pick->instance_id);
+					blocked_attackers.insert(atk->instance_id);
+					blocks.push_back(BlockAssignment{ clean_pick->instance_id, atk->instance_id });
+					incoming_damage -= effective_power(*atk, *atk_def);
+					continue;
+				}
+
+				// Equal or favorable trade.
+				for (const Permanent* blk : available)
+				{
+					if (used_blockers.contains(blk->instance_id) || !can_block(state, *blk, *atk, catalog))
+					{
+						continue;
+					}
+					const CardDef* blk_def = catalog.find(blk->card_id);
+					if (blk_def == nullptr)
+					{
+						continue;
+					}
+					const bool blk_kills = creature_kills(*blk, *blk_def, *atk, *atk_def);
+					const bool atk_kills = creature_kills(*atk, *atk_def, *blk, *blk_def);
+					const bool blk_fs = blk_def->keywords.has(Keyword::first_strike);
+					const bool atk_dies_first = atk_fs && !blk_fs && atk_kills;
+					if (blk_kills && !atk_dies_first && creature_value(*blk, *blk_def) <= atk_val + 1)
+					{
+						used_blockers.insert(blk->instance_id);
+						blocked_attackers.insert(atk->instance_id);
+						blocks.push_back(BlockAssignment{ blk->instance_id, atk->instance_id });
+						incoming_damage -= effective_power(*atk, *atk_def);
+						break;
+					}
+				}
+			}
+
+			// Pass 2: 2-on-1 multi-block against big threats we haven't blocked yet.
+			for (const Permanent* atk : attackers)
+			{
+				if (blocked_attackers.contains(atk->instance_id))
+				{
+					continue;
+				}
+				const CardDef* atk_def = catalog.find(atk->card_id);
+				if (atk_def == nullptr)
+				{
+					continue;
+				}
+				const int atk_p = effective_power(*atk, *atk_def);
+				const int atk_t = effective_toughness(*atk, *atk_def) - atk->damage;
+				if (atk_p < 3 && !atk_def->keywords.has(Keyword::flying))
+				{
+					continue;
+				}
+				if (atk_def->keywords.has(Keyword::first_strike))
+				{
+					continue;
+				}
+
+				const Permanent* first = nullptr;
+				const Permanent* second = nullptr;
+				for (std::size_t i = 0; i < available.size() && second == nullptr; ++i)
+				{
+					const Permanent* b1 = available[i];
+					if (used_blockers.contains(b1->instance_id) || !can_block(state, *b1, *atk, catalog))
+					{
+						continue;
+					}
+					const CardDef* d1 = catalog.find(b1->card_id);
+					if (d1 == nullptr)
+					{
+						continue;
+					}
+					for (std::size_t j = i + 1; j < available.size(); ++j)
+					{
+						const Permanent* b2 = available[j];
+						if (used_blockers.contains(b2->instance_id) || !can_block(state, *b2, *atk, catalog))
+						{
+							continue;
+						}
+						const CardDef* d2 = catalog.find(b2->card_id);
+						if (d2 == nullptr)
+						{
+							continue;
+						}
+						const int combined_p = effective_power(*b1, *d1) + effective_power(*b2, *d2);
+						if (combined_p >= atk_t &&
+							(effective_power(*b1, *d1) > 0 && effective_power(*b2, *d2) > 0))
+						{
+							first = b1;
+							second = b2;
+							break;
+						}
+					}
+				}
+				if (first != nullptr && second != nullptr)
+				{
+					used_blockers.insert(first->instance_id);
+					used_blockers.insert(second->instance_id);
+					blocked_attackers.insert(atk->instance_id);
+					blocks.push_back(BlockAssignment{ first->instance_id, atk->instance_id });
+					blocks.push_back(BlockAssignment{ second->instance_id, atk->instance_id });
+					incoming_damage -= atk_p;
+				}
+			}
+
+			// Pass 3: chump-block to survive lethal damage.
+			if (incoming_damage >= ai_life)
+			{
+				for (const Permanent* atk : attackers)
+				{
+					if (incoming_damage < ai_life)
+					{
+						break;
+					}
+					if (blocked_attackers.contains(atk->instance_id))
+					{
+						continue;
+					}
+					const CardDef* atk_def = catalog.find(atk->card_id);
+					if (atk_def == nullptr || effective_power(*atk, *atk_def) <= 0)
+					{
+						continue;
+					}
+					for (const Permanent* blk : available)
+					{
+						if (used_blockers.contains(blk->instance_id) || !can_block(state, *blk, *atk, catalog))
+						{
+							continue;
+						}
+						used_blockers.insert(blk->instance_id);
+						blocked_attackers.insert(atk->instance_id);
+						blocks.push_back(BlockAssignment{ blk->instance_id, atk->instance_id });
+						incoming_damage -= effective_power(*atk, *atk_def);
+						break;
+					}
+				}
+			}
+
+			return blocks;
+		}
+
+		bool evaluate_spell_target(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			const CardDef& def,
+			Target& out_target,
+			int& out_score)
+		{
+			const int opp = 1 - ai_player;
+			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
+			const int ai_life = state.players[static_cast<std::size_t>(ai_player)].life;
+			const bool is_combat_window =
+				(state.phase == Phase::combat_blockers && state.combat.blockers_declared) ||
+				state.phase == Phase::combat_first_strike_damage;
+			const bool is_opp_end = (state.active_player == opp && state.phase == Phase::end);
+
+			out_target = {};
+			out_score = -1;
+
+			if (def.type == CardType::creature)
+			{
+				out_score = 40 + def.cost.total() * 5 + (def.keywords.has(Keyword::haste) ? 15 : 0);
+				return true;
+			}
+
+			switch (def.effect.kind)
+			{
+			case EffectKind::none:
+				return false;
+			case EffectKind::draw_cards:
+				if (state.players[static_cast<std::size_t>(ai_player)].hand.size() <= 5 ||
+					is_opp_end)
+				{
+					out_score = 38 + def.effect.amount * 8;
+					return true;
+				}
+				return false;
+			case EffectKind::gain_life:
+				if (ai_life <= 12 || is_opp_end)
+				{
+					out_score = (ai_life <= 8) ? 75 : (ai_life <= 12 ? 32 : 18);
+					return true;
+				}
+				return false;
+			case EffectKind::deal_damage:
+			{
+				if (opp_life <= def.effect.amount)
+				{
+					out_target = Target{ TargetKind::player, opp };
+					out_score = 1000;
+					return true;
+				}
+				int best_id = -1;
+				int best_val = -1;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != opp)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					const int remaining_t = effective_toughness(perm, *pdef) - perm.damage;
+					if (remaining_t <= def.effect.amount)
+					{
+						int val = creature_value(perm, *pdef) * 5;
+						if (is_in_combat_as_attacker_or_blocker(state, perm.instance_id))
+						{
+							val += 20;
+						}
+						if (val > best_val)
+						{
+							best_val = val;
+							best_id = perm.instance_id;
+						}
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					out_score = 55 + best_val;
+					return true;
+				}
+				// Cast burn to face on opponent's end step if nothing better to remove.
+				if (is_opp_end || (state.active_player == ai_player && state.phase == Phase::main_2 && opp_life <= 8))
+				{
+					out_target = Target{ TargetKind::player, opp };
+					out_score = 22;
+					return true;
+				}
+				return false;
+			}
+			case EffectKind::destroy_creature:
+			{
+				int best_id = -1;
+				int best_val = -1;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != opp)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					const int val = creature_value(perm, *pdef);
+					if (val > best_val)
+					{
+						best_val = val;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					out_score = 60 + best_val * 4;
+					return true;
+				}
+				return false;
+			}
+			case EffectKind::tap_creature:
+			{
+				const bool before_opp_attacks =
+					state.active_player == opp && state.phase == Phase::main_1 &&
+					state.consecutive_passes == 1;
+				const bool before_opp_blocks =
+					state.active_player == ai_player &&
+					state.phase == Phase::combat_attackers &&
+					state.combat.attackers_declared;
+				if (!before_opp_attacks && !before_opp_blocks)
+				{
+					return false;
+				}
+				int best_id = -1;
+				int best_val = -1;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != opp || perm.tapped)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					if (before_opp_attacks && !can_attack(state, perm, catalog))
+					{
+						continue;
+					}
+					const int val = creature_value(perm, *pdef);
+					if (val > best_val)
+					{
+						best_val = val;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					out_score = 50 + best_val * 2;
+					return true;
+				}
+				return false;
+			}
+			case EffectKind::buff_until_eot:
+			{
+				if (!is_combat_window && !is_opp_end)
+				{
+					return false;
+				}
+				int best_id = -1;
+				int best_score = -1;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != ai_player)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					if (is_combat_window && is_in_combat_as_attacker_or_blocker(state, perm.instance_id))
+					{
+						int s = 58 + effective_power(perm, *pdef) * 2;
+						if (contains_id(state.combat.attackers, perm.instance_id) &&
+							!contains_id(state.combat.blocked_attackers, perm.instance_id) &&
+							effective_power(perm, *pdef) + def.effect.power_delta >= opp_life)
+						{
+							s = 900;
+						}
+						if (s > best_score)
+						{
+							best_score = s;
+							best_id = perm.instance_id;
+						}
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					out_score = best_score;
+					return true;
+				}
+				return false;
+			}
+			}
+			return false;
+		}
+	}
+
+	AiDecision choose_ai_action(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int ai_player)
+	{
+		AiDecision decision;
+		if (match_over(state) || ai_player < 0 || ai_player > 1)
+		{
+			decision.summary = "AI waits";
+			return decision;
+		}
+
+		const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+
+		if (state.phase == Phase::mulligan)
+		{
+			if (!current.mulligan_kept)
+			{
+				const int lands = count_lands_in_hand(current, catalog);
+				const bool good_hand =
+					(lands >= 2 && lands <= 5) ||
+					(current.mulligans_taken >= 2 && lands >= 1) ||
+					current.mulligans_taken >= 3;
+				if (good_hand)
+				{
+					decision.kind = AiActionKind::keep;
+					decision.summary = "AI keeps hand";
+				}
+				else
+				{
+					decision.kind = AiActionKind::mulligan;
+					decision.summary = "AI mulligans";
+				}
+				return decision;
+			}
+			if (current.bottom_cards_needed > 0)
+			{
+				decision.kind = AiActionKind::bottom_card;
+				decision.hand_index = choose_discard_or_bottom_index(state, catalog, ai_player, 3);
+				decision.summary = "AI bottoms a card";
+				return decision;
+			}
+			decision.summary = "AI waits";
+			return decision;
+		}
+
+		if (needs_attacker_declaration(state) && state.active_player == ai_player)
+		{
+			decision.kind = AiActionKind::declare_attackers;
+			decision.attackers = choose_attackers(state, catalog, ai_player);
+			decision.summary = decision.attackers.empty()
+				? "AI declares no attackers"
+				: "AI attacks with " + std::to_string(decision.attackers.size());
+			return decision;
+		}
+
+		if (needs_blocker_declaration(state) && (1 - state.active_player) == ai_player)
+		{
+			decision.kind = AiActionKind::declare_blockers;
+			decision.blocks = choose_blockers(state, catalog, ai_player);
+			decision.summary = decision.blocks.empty()
+				? "AI declares no blockers"
+				: "AI assigns " + std::to_string(decision.blocks.size()) + " block(s)";
+			return decision;
+		}
+
+		if (needs_cleanup_discard(state) && state.active_player == ai_player)
+		{
+			decision.kind = AiActionKind::discard_card;
+			decision.hand_index = choose_discard_or_bottom_index(state, catalog, ai_player, 4);
+			decision.summary = "AI discards a card";
+			return decision;
+		}
+
+		if (state.priority_player != ai_player)
+		{
+			decision.summary = "AI waits";
+			return decision;
+		}
+
+		// Play a land first on our own main phase.
+		const AiDecision land_play = choose_land_play(state, catalog, ai_player);
+		if (land_play.kind == AiActionKind::play_land)
+		{
+			return land_play;
+		}
+
+		// Evaluate castable spells.
+		int best_score = -1;
+		std::size_t best_index = 0;
+		Target best_target;
+		std::string best_name;
+		for (std::size_t i = 0; i < current.hand.size(); ++i)
+		{
+			if (!can_cast_card(state, catalog, ai_player, i))
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(current.hand[i]);
+			if (def == nullptr)
+			{
+				continue;
+			}
+			Target candidate_target;
+			int candidate_score = -1;
+			if (evaluate_spell_target(state, catalog, ai_player, *def, candidate_target, candidate_score))
+			{
+				if (candidate_score > best_score)
+				{
+					best_score = candidate_score;
+					best_index = i;
+					best_target = candidate_target;
+					best_name = def->name;
+				}
+			}
+		}
+
+		if (best_score >= 0)
+		{
+			decision.kind = AiActionKind::cast_spell;
+			decision.hand_index = best_index;
+			decision.target = best_target;
+			decision.summary = "AI casts " + best_name;
+			return decision;
+		}
+
+		decision.kind = AiActionKind::pass;
+		decision.summary = state.stack.empty() ? "AI passes" : "AI lets stack resolve";
+		return decision;
+	}
+
+	bool apply_ai_decision(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int ai_player,
+		const AiDecision& decision)
+	{
+		switch (decision.kind)
+		{
+		case AiActionKind::pass:
+			return pass_priority(state, catalog, ai_player);
+		case AiActionKind::mulligan:
+			return mulligan_hand(state, ai_player);
+		case AiActionKind::keep:
+			return keep_hand(state, ai_player);
+		case AiActionKind::bottom_card:
+			return put_hand_card_on_bottom(state, ai_player, decision.hand_index);
+		case AiActionKind::play_land:
+		{
+			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+			if (decision.hand_index >= current.hand.size())
+			{
+				return false;
+			}
+			const CardDef* def = catalog.find(current.hand[decision.hand_index]);
+			return def != nullptr && play_land(state, ai_player, decision.hand_index, *def);
+		}
+		case AiActionKind::cast_spell:
+			return cast_spell(state, catalog, ai_player, decision.hand_index, decision.target);
+		case AiActionKind::declare_attackers:
+			return declare_attackers(state, catalog, ai_player, decision.attackers);
+		case AiActionKind::declare_blockers:
+			return declare_blockers(state, catalog, ai_player, decision.blocks);
+		case AiActionKind::discard_card:
+			return discard_card(state, catalog, ai_player, decision.hand_index);
+		}
+		return false;
+	}
+
+	bool step_ai(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int ai_player,
+		std::string* out_summary)
+	{
+		const AiDecision decision = choose_ai_action(state, catalog, ai_player);
+		if (out_summary != nullptr)
+		{
+			*out_summary = decision.summary;
+		}
+		return apply_ai_decision(state, catalog, ai_player, decision);
+	}
+}

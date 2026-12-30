@@ -1,5 +1,6 @@
 add_library(ManaClubPackLoader STATIC
     pack_loader.cpp
+    save_io.cpp
 )
 target_include_directories(ManaClubPackLoader PUBLIC
     "${CMAKE_SOURCE_DIR}"
@@ -15,7 +16,11 @@ target_link_libraries(ManaClubPackLoader
 
 labrador_add_game(ManaClub
     SOURCES
-        states/title_state.cpp
+        ui_theme.cpp
+        card_renderer.cpp
+        states/card_gallery_state.cpp
+        states/duel_state.cpp
+        states/club_hall_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html
     DPI_MANIFEST dpi_aware.manifest

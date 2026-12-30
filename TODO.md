@@ -10,33 +10,33 @@
 - [x] Portrait `288x512` title / card-preview shell + `--smoke-test`
 - [x] WebAssembly portrait shell (`game/web/shell.html`) and `labrador_bundle_web`
 
-## Milestone 1 — Minimal Authentic MTG Rules (`rules/`)
+## Milestone 1 — Minimal Authentic MTG Rules (`rules/`) (done)
 
-- [ ] Cast spells & creatures (mana payment, stack push/resolve, priority pass)
-- [ ] LIFO stack with instants and smart auto-pass queries
-- [ ] Full turn phase advancement (Untap -> Draw -> Main 1 -> Combat -> Main 2 -> End)
-- [ ] Combat: declare attackers, declare blockers, First Strike & regular damage, Deathtouch, Vigilance, Flying, Haste
-- [ ] Resolve v1 spell effects (`deal_damage`, `destroy_creature`, `tap_creature`, `buff_until_eot`, `draw_cards`, `gain_life`)
-- [ ] State-based actions: lethal damage, empty library draw, 0 life
-- [ ] Baseline deterministic AI opponent + headless AI-vs-AI `ctest` soak test
+- [x] Cast spells & creatures (mana payment, stack push/resolve, priority pass)
+- [x] LIFO stack with instants and smart auto-pass queries
+- [x] Full turn phase advancement (Mulligan -> Untap -> Draw -> Main 1 -> Combat -> Main 2 -> End -> Cleanup)
+- [x] Combat: declare attackers, declare blockers (multi-block + auto-lethal order), First Strike priority window & regular damage, Deathtouch, Vigilance, Flying, Haste
+- [x] Resolve v1 spell effects (`deal_damage`, `destroy_creature`, `tap_creature`, `buff_until_eot`, `draw_cards`, `gain_life`)
+- [x] State-based actions: lethal damage, deathtouch, 0 toughness, empty library draw, 0 life
+- [x] Baseline deterministic AI opponent + headless AI-vs-AI `ctest` soak test
 
-## Milestone 2 — Portrait Duel Vertical Slice (`game/`)
+## Milestone 2 — Portrait Duel Vertical Slice (`game/`) (done)
 
-- [ ] `288x512` vertical duel board (grouped basic lands, compact creature tiles, collapsible backline)
-- [ ] Tap/hold Card Inspector overlay with pixel card frame + inline mana symbols
-- [ ] Auto-tap mana preview with manual land-tap override
-- [ ] One-thumb anchored `PASS` / `RESOLVE` button + `CTRL` (Full Control) toggle
-- [ ] Stack chain popup showing exact LIFO resolution order
-- [ ] Attack/block pixel arrows across the center phase bar
+- [x] `288x512` vertical duel board (grouped basic lands, compact creature tiles)
+- [x] Tap/hold Card Inspector overlay with pixel card frame + inline mana symbols
+- [x] Auto-tap mana preview with manual land-tap override & undo
+- [x] One-thumb anchored `PASS` / `RESOLVE` button + `CTRL` (Full Control) toggle
+- [x] Stack chain popup showing exact LIFO resolution order
+- [x] Attack/block pixel arrows across the center phase bar
+- [x] Menu-driven Club Hall challenge loop, Card Gallery, and per-pack JSON save persistence
 
 ## Milestone 3 — Club Overworld & Progression
 
 - [ ] `2x` zoomed pixel Club rooms on top half, dialogue / D-pad controls on bottom half
 - [ ] Tap-to-walk pathing + virtual D-pad / keyboard / gamepad support
-- [ ] NPC dialogue trees, duel rewards, badge tracking
-- [ ] Booster pack opening screen with rarity reveals
+- [ ] NPC dialogue trees, booster pack opening screen with rarity reveals
 - [ ] Deckbuilder with scissor-clipped scrolling + copyable retro letter picker
-- [ ] Persistent saves via `JsonWriter` + `user_save_directory()` + `WEB_IDBFS_SAVES`
+- [x] Persistent saves via `JsonWriter` + `user_save_directory()` + `WEB_IDBFS_SAVES`
 
 ## Milestone 4 — MTG Expansion Ladder & Mobile Web Polish
 

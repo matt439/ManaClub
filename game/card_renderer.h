@@ -1,0 +1,59 @@
+#pragma once
+
+#include "engine/math/rectanglef.h"
+#include "engine/render/render_resources.h"
+#include "engine/render/renderer.h"
+#include "game/ui_theme.h"
+#include "rules/card.h"
+#include "rules/match.h"
+
+#include <string>
+
+namespace manaclub::game
+{
+	enum class TileHighlight : std::uint8_t
+	{
+		normal,
+		playable,
+		selected,
+		attacking,
+		blocking,
+		target,
+		danger,
+	};
+
+	void draw_compact_creature_tile(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const labrador::RectangleF& rect,
+		const rules::Permanent& perm,
+		const rules::CardDef& def,
+		const PaletteColours& palette,
+		TileHighlight highlight,
+		float flash_alpha = 0.0f);
+
+	void draw_hand_card_tile(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const labrador::RectangleF& rect,
+		const rules::CardDef& def,
+		const PaletteColours& palette,
+		bool playable,
+		bool selected);
+
+	void draw_card_inspector_overlay(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle title_font,
+		labrador::FontHandle mono_font,
+		labrador::FontHandle small_font,
+		const rules::CardDef& def,
+		const rules::Permanent* perm,
+		const std::string& wrapped_rules,
+		const std::string& wrapped_flavor,
+		const PaletteColours& palette,
+		bool draw_backdrop = true,
+		const std::string& footer_hint = "Tap anywhere / Esc to close");
+}

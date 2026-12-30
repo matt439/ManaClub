@@ -1,0 +1,155 @@
+#pragma once
+
+#include "engine/input/mouse.h"
+#include "engine/input/touch.h"
+#include "engine/math/rectanglef.h"
+#include "engine/math/vector2f.h"
+#include "engine/render/camera.h"
+#include "engine/render/colour.h"
+#include "engine/render/render_resources.h"
+#include "engine/render/renderer.h"
+#include "engine/render/viewport.h"
+#include "rules/card.h"
+#include "rules/mana.h"
+#include "world/pack.h"
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace manaclub::game
+{
+	inline constexpr float logical_width = 288.0f;
+	inline constexpr float logical_height = 512.0f;
+
+	struct PaletteColours
+	{
+		labrador::Colour bg = labrador::Colour(20, 24, 36);
+		labrador::Colour panel = labrador::Colour(34, 41, 59);
+		labrador::Colour panel_alt = labrador::Colour(26, 32, 46);
+		labrador::Colour border = labrador::Colour(104, 122, 156);
+		labrador::Colour accent = labrador::Colour(242, 193, 78);
+		labrador::Colour text = labrador::Colour(244, 241, 234);
+		labrador::Colour text_muted = labrador::Colour(160, 172, 194);
+		labrador::Colour danger = labrador::Colour(220, 82, 82);
+		labrador::Colour success = labrador::Colour(88, 196, 118);
+		labrador::Colour mana_generic = labrador::Colour(138, 146, 162);
+		std::array<labrador::Colour, rules::mana_color_count> mana_colors = {
+			labrador::Colour(236, 224, 176), // W
+			labrador::Colour(74, 150, 226),  // U
+			labrador::Colour(134, 96, 178),  // B
+			labrador::Colour(222, 88, 72),   // R
+			labrador::Colour(78, 172, 102),  // G
+		};
+	};
+
+	PaletteColours build_palette(const world::PaletteInfo& info);
+
+	labrador::Colour card_accent_colour(
+		const rules::CardDef& card,
+		const PaletteColours& palette) noexcept;
+
+	labrador::Colour contrasting_ink(const labrador::Colour& bg) noexcept;
+
+	bool contains(const labrador::RectangleF& rect, const labrador::Vector2F& pt) noexcept;
+
+	std::string truncate_text(
+		const labrador::RenderResources& resources,
+		labrador::FontHandle font,
+		std::string_view text,
+		float max_width);
+
+	// Tracks mouse left-button and primary touch contact seamlessly into 288x512
+	// world coordinates, distinguishing short taps from long presses (card inspect).
+	struct PointerSnapshot
+	{
+		bool pressed = false;
+		bool held = false;
+		bool released = false;
+		bool tap_released = false;
+		bool long_pressed = false;
+		labrador::Vector2F pos = labrador::Vector2F::zero;
+		labrador::Vector2F press_pos = labrador::Vector2F::zero;
+	};
+
+	class PointerTracker
+	{
+	public:
+		PointerSnapshot update(
+			float dt,
+			const labrador::Mouse& mouse,
+			const labrador::Touch& touch,
+			const labrador::Camera& camera,
+			const labrador::Viewport& viewport);
+
+	private:
+		bool active_ = false;
+		bool from_touch_ = false;
+		std::uint32_t touch_id_ = 0;
+		float held_time_ = 0.0f;
+		bool long_press_fired_ = false;
+		labrador::Vector2F press_pos_ = labrador::Vector2F::zero;
+		labrador::Vector2F last_pos_ = labrador::Vector2F::zero;
+	};
+
+	void draw_panel(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		const labrador::Colour& border,
+		const labrador::Colour& fill,
+		float border_px = 2.0f);
+
+	void draw_centered_text(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle font,
+		const labrador::RectangleF& rect,
+		std::string_view text,
+		const labrador::Colour& colour);
+
+	void draw_button(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle font,
+		const labrador::RectangleF& rect,
+		std::string_view text,
+		const PaletteColours& palette,
+		bool enabled = true,
+		bool active = false,
+		bool accent = false);
+
+	void draw_mana_pip(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const labrador::Vector2F& center,
+		const labrador::Colour& colour,
+		std::string_view label,
+		float radius = 5.5f);
+
+	void draw_mana_cost(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		float right_x,
+		float center_y,
+		const rules::ManaCost& cost,
+		const PaletteColours& palette,
+		float radius = 4.5f);
+
+	void draw_keyword_badges(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		float x,
+		float y,
+		rules::KeywordFlags keywords,
+		const PaletteColours& palette);
+
+	void draw_pixel_arrow(
+		labrador::DrawList& list,
+		const labrador::Vector2F& from,
+		const labrador::Vector2F& to,
+		const labrador::Colour& colour,
+		float shaft_width = 2.5f);
+}

@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "world/campaign.h"
 #include "world/pack.h"
 
 #include <stdexcept>
@@ -53,6 +54,7 @@ namespace
 		club.name = "Test Hall";
 		club.badge_name = "Badge";
 		club.npcs.push_back({ "npc_1", "Alex", "Host", "starter", "Hello!", 25 });
+		club.npcs.push_back({ "npc_2", "Jamie", "Champ", "starter", "Ready!", 40 });
 		pack.clubs.push_back(club);
 		return pack;
 	}
@@ -102,4 +104,44 @@ TEST_CASE("pack validation rejects broken references and illegal counts")
 		pack.palette.max_colors = 300;
 		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
 	}
+}
+
+TEST_CASE("campaign progression awards currency and unlocks badge after all club NPCs")
+{
+	const world::PackData pack = make_valid_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+	CHECK(save.selected_deck_id == "starter");
+
+	const auto r_loss = world::apply_duel_result(save, pack, "hall", "npc_1", -1);
+	CHECK(r_loss.currency_earned == 0);
+	CHECK(save.losses == 1);
+
+	const auto r1 = world::apply_duel_result(save, pack, "hall", "npc_1", 1);
+	CHECK(r1.currency_earned == 25);
+	CHECK(r1.first_npc_win);
+	CHECK_FALSE(r1.new_badge_name.has_value());
+	CHECK(world::is_npc_defeated(save, "npc_1"));
+	CHECK_FALSE(world::has_club_badge(save, "hall"));
+
+	const auto r2 = world::apply_duel_result(save, pack, "hall", "npc_2", 1);
+	CHECK(r2.currency_earned == 40);
+	REQUIRE(r2.new_badge_name.has_value());
+	CHECK(*r2.new_badge_name == "Badge");
+	CHECK(world::has_club_badge(save, "hall"));
+	CHECK(save.currency == 65);
+	CHECK(save.wins == 2);
+
+	const auto r_draw = world::apply_duel_result(save, pack, "hall", "npc_1", 0);
+	CHECK(r_draw.currency_earned == 0);
+	CHECK(save.draws == 1);
+
+	save.selected_deck_id = "removed_deck";
+	save.defeated_npc_ids.push_back("ghost_npc");
+	save.earned_badge_club_ids.push_back("ghost_club");
+	save.currency = -10;
+	world::sanitize_save(save, pack);
+	CHECK(save.selected_deck_id == "starter");
+	CHECK(save.currency == 0);
+	CHECK(save.defeated_npc_ids.size() == 2);
+	CHECK(save.earned_badge_club_ids.size() == 1);
 }

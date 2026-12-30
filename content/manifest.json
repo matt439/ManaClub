@@ -4,6 +4,7 @@
       "kind": "truetype_font",
       "directory": "./fonts/",
       "names": [
+        "ui_small",
         "ui_mono",
         "ui_title"
       ]

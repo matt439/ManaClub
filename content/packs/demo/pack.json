@@ -7,6 +7,7 @@
   "max_copies_per_card": 4,
   "starter_decks": [
     "ember_vanguard",
-    "tide_scholars"
+    "tide_scholars",
+    "dusk_grove"
   ]
 }

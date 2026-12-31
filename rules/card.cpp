@@ -53,6 +53,11 @@ namespace manaclub::rules
 		return false;
 	}
 
+	bool is_saga(const CardDef& def) noexcept
+	{
+		return def.type == CardType::enchantment && !def.is_aura && !def.saga_chapters.empty();
+	}
+
 	bool card_produces_color(const CardDef& def, ManaColor color) noexcept
 	{
 		if (def.produces.has_value() && *def.produces == color)
@@ -215,6 +220,17 @@ namespace manaclub::rules
 		return "unknown";
 	}
 
+	std::string_view to_string(AdditionalCostKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case AdditionalCostKind::none: return "none";
+		case AdditionalCostKind::sacrifice_creature: return "sacrifice_creature";
+		case AdditionalCostKind::discard_card: return "discard_card";
+		}
+		return "unknown";
+	}
+
 	CardType parse_card_type(std::string_view text)
 	{
 		if (text == "land") return CardType::land;
@@ -324,5 +340,14 @@ namespace manaclub::rules
 		if (text == "opponent_creatures") return StaticBuffScope::opponent_creatures;
 		throw std::invalid_argument(
 			"Unknown static buff scope '" + std::string(text) + "'.");
+	}
+
+	AdditionalCostKind parse_additional_cost_kind(std::string_view text)
+	{
+		if (text == "none") return AdditionalCostKind::none;
+		if (text == "sacrifice_creature") return AdditionalCostKind::sacrifice_creature;
+		if (text == "discard_card") return AdditionalCostKind::discard_card;
+		throw std::invalid_argument(
+			"Unknown additional cost kind '" + std::string(text) + "'.");
 	}
 }

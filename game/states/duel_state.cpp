@@ -2677,7 +2677,7 @@ namespace manaclub::game
 			return;
 		}
 
-		if (rules::cast_spell(this->match_, this->catalog_, human_player, hand_index, {}))
+		if (rules::cast_spell(this->match_, this->catalog_, human_player, hand_index, rules::Target{}))
 		{
 			this->session_->audio.play_sfx(SfxId::spell_cast);
 			this->show_toast("Cast " + def->name);

@@ -134,6 +134,19 @@ namespace manaclub::rules
 		opponent_creatures,
 	};
 
+	enum class AdditionalCostKind : std::uint8_t
+	{
+		none,
+		sacrifice_creature,
+		discard_card,
+	};
+
+	struct AdditionalCostDef
+	{
+		AdditionalCostKind kind = AdditionalCostKind::none;
+		int count = 1;
+	};
+
 	struct SpellEffect
 	{
 		EffectKind kind = EffectKind::none;
@@ -143,6 +156,22 @@ namespace manaclub::rules
 		EffectTarget target = EffectTarget::default_target;
 		std::string token_card_id{};
 		std::optional<ManaColor> mana_color{};
+		bool use_x = false;
+	};
+
+	struct ModalOption
+	{
+		std::string label;
+		SpellEffect effect;
+		std::vector<SpellEffect> effects;
+	};
+
+	struct SagaChapterDef
+	{
+		int chapter = 1;
+		std::string label;
+		SpellEffect effect;
+		std::vector<SpellEffect> effects;
 	};
 
 	struct StaticBuffDef
@@ -197,6 +226,12 @@ namespace manaclub::rules
 		KeywordFlags keywords;
 		SpellEffect effect;
 		std::vector<SpellEffect> effects;
+		bool has_x_cost = false;
+		std::optional<ManaCost> cycling_cost;
+		std::optional<ManaCost> flashback_cost;
+		std::vector<ModalOption> modal_options;
+		AdditionalCostDef additional_cost;
+		std::vector<SagaChapterDef> saga_chapters;
 		std::vector<ActivatedAbilityDef> activated_abilities;
 		std::vector<StaticBuffDef> static_buffs;
 		std::vector<TriggerDef> triggers;
@@ -210,6 +245,7 @@ namespace manaclub::rules
 		const std::vector<SpellEffect>& multi);
 	bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept;
 	bool card_has_subtype(const CardDef& def, std::string_view subtype) noexcept;
+	bool is_saga(const CardDef& def) noexcept;
 
 	bool card_produces_color(const CardDef& def, ManaColor color) noexcept;
 	std::vector<ManaColor> card_mana_colors(const CardDef& def);
@@ -221,6 +257,7 @@ namespace manaclub::rules
 	std::string_view to_string(TriggerEvent event) noexcept;
 	std::string_view to_string(EffectTarget target) noexcept;
 	std::string_view to_string(StaticBuffScope scope) noexcept;
+	std::string_view to_string(AdditionalCostKind kind) noexcept;
 
 	CardType parse_card_type(std::string_view text);
 	CardRarity parse_card_rarity(std::string_view text);
@@ -229,4 +266,5 @@ namespace manaclub::rules
 	TriggerEvent parse_trigger_event(std::string_view text);
 	EffectTarget parse_effect_target(std::string_view text);
 	StaticBuffScope parse_static_buff_scope(std::string_view text);
+	AdditionalCostKind parse_additional_cost_kind(std::string_view text);
 }

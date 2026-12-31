@@ -1,5 +1,6 @@
 out/
 .vs/
+.cloudflare/
 CMakeUserPresets.json
 *.pdb
 *.user

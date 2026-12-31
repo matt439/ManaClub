@@ -29,6 +29,7 @@ namespace manaclub::game
 		void open_overwrite_modal();
 		void enter_starter_picker();
 		void enter_club_hall();
+		void enter_tutorial();
 		void open_settings();
 
 		labrador::Application* app_ = nullptr;

@@ -60,9 +60,16 @@ namespace manaclub::game
 		const rules::CardDef& card,
 		const PaletteColours& palette) noexcept
 	{
-		if (card.type == rules::CardType::land && card.produces.has_value())
+		if (card.type == rules::CardType::land)
 		{
-			return palette.mana_colors[rules::color_index(*card.produces)];
+			if (card.produces.has_value())
+			{
+				return palette.mana_colors[rules::color_index(*card.produces)];
+			}
+			if (!card.produces_colors.empty())
+			{
+				return palette.mana_colors[rules::color_index(card.produces_colors.front())];
+			}
 		}
 		if (card.color.has_value())
 		{
@@ -460,12 +467,15 @@ namespace manaclub::game
 			const char* label;
 			labrador::Colour bg;
 		};
-		const std::array<Entry, 5> table = {{
+		const std::array<Entry, 8> table = {{
 			{ rules::Keyword::flying, "F", palette.mana_colors[1] },
 			{ rules::Keyword::haste, "H", palette.mana_colors[3] },
 			{ rules::Keyword::first_strike, "1", palette.accent },
 			{ rules::Keyword::vigilance, "V", palette.mana_colors[0] },
 			{ rules::Keyword::deathtouch, "D", palette.mana_colors[2] },
+			{ rules::Keyword::trample, "TRM", palette.mana_colors[4] },
+			{ rules::Keyword::lifelink, "LFK", palette.success },
+			{ rules::Keyword::reach, "RCH", palette.border },
 		}};
 
 		float cur_x = x;
@@ -475,11 +485,14 @@ namespace manaclub::game
 			{
 				continue;
 			}
-			const labrador::RectangleF box(cur_x, y, 8.0f, 9.0f);
+			const float box_w = (entry.label[1] == '\0')
+				? 8.0f
+				: std::max(16.0f, resources.measure_text(small_font, entry.label).x + 3.0f);
+			const labrador::RectangleF box(cur_x, y, box_w, 9.0f);
 			list.draw_rect(box, entry.bg);
 			draw_centered_text(list, resources, small_font, box, entry.label,
 				contrasting_ink(entry.bg));
-			cur_x += 9.5f;
+			cur_x += box_w + 1.5f;
 		}
 	}
 

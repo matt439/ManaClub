@@ -33,7 +33,11 @@ namespace manaclub::game
 			std::string club_id,
 			world::NpcDef npc,
 			std::uint64_t initial_seed,
-			MatchCompleteCallback on_complete);
+			MatchCompleteCallback on_complete,
+			bool tutorial_mode = false);
+
+		static std::unique_ptr<DuelState> create_tutorial(
+			std::shared_ptr<GameSession> session);
 
 		void init() override;
 		void on_resume() override;
@@ -74,6 +78,7 @@ namespace manaclub::game
 			none,
 			spell_target,
 			trigger_target,
+			equip_target,
 		};
 
 		struct LandBadgeLayout
@@ -98,6 +103,7 @@ namespace manaclub::game
 			std::string stack_summary = {});
 		void close_inspector();
 		void open_graveyard_modal(int owner);
+		void open_support_modal(int owner);
 		void open_log_modal();
 		void open_stack_picker(
 			StackPickerMode mode,
@@ -108,6 +114,7 @@ namespace manaclub::game
 		void trigger_primary_action();
 		void try_play_or_begin_targeting(std::size_t hand_index);
 		void handle_target_tap(const labrador::Vector2F& pos);
+		void handle_equip_target_tap(const labrador::Vector2F& pos);
 		void handle_trigger_target_tap(const labrador::Vector2F& pos);
 		void handle_board_tap(const labrador::Vector2F& pos);
 		void handle_hand_tap(const labrador::Vector2F& pos);
@@ -116,6 +123,7 @@ namespace manaclub::game
 		void handle_stack_popup_tap(const labrador::Vector2F& pos);
 		void handle_stack_picker_tap(const labrador::Vector2F& pos);
 		void handle_graveyard_tap(const labrador::Vector2F& pos);
+		void handle_support_tap(const labrador::Vector2F& pos);
 		void handle_log_tap(const labrador::Vector2F& pos);
 		void handle_help_tap(const labrador::Vector2F& pos);
 		void handle_menu_tap(const labrador::Vector2F& pos);
@@ -128,6 +136,9 @@ namespace manaclub::game
 		bool human_needs_trigger_target() const noexcept;
 		bool ai_needs_trigger_target() const noexcept;
 		std::vector<rules::Target> current_legal_targets() const;
+		std::vector<int> support_perm_ids_for(int controller) const;
+		int attached_count_for(int perm_id) const noexcept;
+		std::string format_attached_summary(int perm_id) const;
 		std::string format_stack_target_line(const rules::StackItem& item) const;
 
 		std::vector<CardLayoutItem> compute_hand_layout() const;
@@ -150,6 +161,7 @@ namespace manaclub::game
 		world::NpcDef npc_;
 		std::uint64_t seed_ = 1;
 		MatchCompleteCallback on_complete_;
+		bool tutorial_mode_ = false;
 
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
@@ -161,6 +173,8 @@ namespace manaclub::game
 		bool full_control_ = false;
 		std::optional<std::size_t> selected_hand_index_;
 		std::optional<std::size_t> targeting_hand_index_;
+		std::optional<int> equipping_perm_id_;
+		bool counter_target_mode_ = false;
 		std::vector<int> pending_attackers_;
 		std::vector<rules::BlockAssignment> pending_blocks_;
 		int selected_blocker_id_ = -1;
@@ -175,6 +189,9 @@ namespace manaclub::game
 		bool show_graveyard_modal_ = false;
 		int graveyard_owner_ = 0;
 		int graveyard_page_ = 0;
+		bool show_support_modal_ = false;
+		int support_owner_ = 0;
+		int support_page_ = 0;
 		bool show_log_modal_ = false;
 		int log_page_ = 0;
 		bool show_rules_help_ = false;
@@ -183,6 +200,7 @@ namespace manaclub::game
 		std::optional<std::string> inspected_card_id_;
 		int inspected_perm_id_ = -1;
 		std::string inspected_stack_summary_;
+		std::string inspected_attached_summary_;
 		std::string inspected_wrapped_rules_;
 		std::string inspected_wrapped_flavor_;
 

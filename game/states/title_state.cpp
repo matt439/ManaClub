@@ -4,7 +4,8 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
-#include "game/states/club_hall_state.h"
+#include "game/states/club_overworld_state.h"
+#include "game/states/duel_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/starter_picker_state.h"
 
@@ -19,10 +20,11 @@ namespace manaclub::game
 {
 	namespace
 	{
-		const labrador::RectangleF continue_btn(24.0f, 284.0f, 240.0f, 42.0f);
-		const labrador::RectangleF new_game_btn(24.0f, 336.0f, 240.0f, 42.0f);
-		const labrador::RectangleF settings_btn(24.0f, 388.0f, 240.0f, 42.0f);
-		const labrador::RectangleF quit_btn(24.0f, 440.0f, 240.0f, 42.0f);
+		const labrador::RectangleF continue_btn(24.0f, 278.0f, 240.0f, 36.0f);
+		const labrador::RectangleF new_game_btn(24.0f, 320.0f, 240.0f, 36.0f);
+		const labrador::RectangleF tutorial_btn(24.0f, 362.0f, 240.0f, 36.0f);
+		const labrador::RectangleF settings_btn(24.0f, 404.0f, 240.0f, 36.0f);
+		const labrador::RectangleF quit_btn(24.0f, 446.0f, 240.0f, 36.0f);
 
 		const labrador::RectangleF modal_panel(20.0f, 166.0f, 248.0f, 174.0f);
 		const labrador::RectangleF modal_start_btn(32.0f, 286.0f, 108.0f, 40.0f);
@@ -132,7 +134,13 @@ namespace manaclub::game
 	void TitleState::enter_club_hall()
 	{
 		this->confirm_overwrite_ = false;
-		this->context()->transition_to(std::make_unique<ClubHallState>(this->session_));
+		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
+	}
+
+	void TitleState::enter_tutorial()
+	{
+		this->confirm_overwrite_ = false;
+		this->context()->push(DuelState::create_tutorial(this->session_));
 	}
 
 	void TitleState::open_settings()
@@ -207,6 +215,12 @@ namespace manaclub::game
 			{
 				this->enter_starter_picker();
 			}
+			return;
+		}
+		if (contains(tutorial_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->enter_tutorial();
 			return;
 		}
 		if (contains(settings_btn, ptr.pos))
@@ -391,6 +405,9 @@ namespace manaclub::game
 			list, resources, session.mono_font, new_game_btn,
 			"NEW GAME", palette,
 			true, false, !session.has_existing_save);
+		draw_button(
+			list, resources, session.mono_font, tutorial_btn,
+			"TUTORIAL", palette);
 		draw_button(
 			list, resources, session.mono_font, settings_btn,
 			"SETTINGS", palette);

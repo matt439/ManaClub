@@ -24,4 +24,29 @@ namespace manaclub::world
 		throw std::invalid_argument(
 			"Unknown NPC role '" + std::string(text) + "'.");
 	}
+
+	rules::AiDifficulty effective_npc_ai_tier(
+		std::size_t club_index,
+		const NpcDef& npc,
+		bool rematch_mode) noexcept
+	{
+		if (rematch_mode)
+		{
+			return rules::AiDifficulty::master;
+		}
+		if (npc.ai_tier.has_value())
+		{
+			return *npc.ai_tier;
+		}
+		switch (npc.role)
+		{
+		case NpcRole::champion:
+			return rules::AiDifficulty::master;
+		case NpcRole::leader:
+			return rules::AiDifficulty::veteran;
+		case NpcRole::member:
+			return (club_index < 2) ? rules::AiDifficulty::rookie : rules::AiDifficulty::veteran;
+		}
+		return rules::AiDifficulty::veteran;
+	}
 }

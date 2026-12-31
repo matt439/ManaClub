@@ -25,24 +25,27 @@ namespace manaclub::game
 
 		world::PackAudioConfig load_audio_config(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 2> allowed = {
+			constexpr std::array<std::string_view, 3> allowed = {
 				"club_bgm",
 				"duel_bgm",
+				"boss_bgm",
 			};
 			node.reject_unknown_keys(allowed);
 
 			world::PackAudioConfig audio;
 			audio.club_bgm = node.string_or("club_bgm", "");
 			audio.duel_bgm = node.string_or("duel_bgm", "");
+			audio.boss_bgm = node.string_or("boss_bgm", "");
 			return audio;
 		}
 
 		world::PackArtSheets load_art_sheets(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 3> allowed = {
+			constexpr std::array<std::string_view, 4> allowed = {
 				"card_art",
 				"portraits",
 				"badges",
+				"overworld",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -50,6 +53,7 @@ namespace manaclub::game
 			sheets.card_art = node.string_or("card_art", "");
 			sheets.portraits = node.string_or("portraits", "");
 			sheets.badges = node.string_or("badges", "");
+			sheets.overworld = node.string_or("overworld", "");
 			return sheets;
 		}
 
@@ -97,13 +101,14 @@ namespace manaclub::game
 
 		rules::SpellEffect load_effect(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 6> allowed = {
+			constexpr std::array<std::string_view, 7> allowed = {
 				"kind",
 				"amount",
 				"power_delta",
 				"toughness_delta",
 				"target",
 				"token_id",
+				"mana_color",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -135,7 +140,109 @@ namespace manaclub::game
 			{
 				effect.token_card_id = node.identifier("token_id");
 			}
+			if (node.has("mana_color"))
+			{
+				try
+				{
+					effect.mana_color = rules::parse_mana_color(node.string("mana_color"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(node.where() + ": " + err.what());
+				}
+			}
 			return effect;
+		}
+
+		rules::ActivatedAbilityDef load_activated_ability(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 8> allowed = {
+				"label",
+				"mana_cost",
+				"tap",
+				"sacrifice_self",
+				"sorcery_speed",
+				"once_per_turn",
+				"effect",
+				"effects",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::ActivatedAbilityDef ab;
+			ab.label = node.string("label");
+			if (node.has("mana_cost"))
+			{
+				try
+				{
+					ab.mana_cost = rules::parse_mana_cost(node.string("mana_cost"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(node.where() + ": " + err.what());
+				}
+			}
+			ab.tap = node.boolean_or("tap", false);
+			ab.sacrifice_self = node.boolean_or("sacrifice_self", false);
+			ab.sorcery_speed = node.boolean_or("sorcery_speed", false);
+			ab.once_per_turn = node.boolean_or("once_per_turn", false);
+			if (node.has("effect"))
+			{
+				ab.effect = load_effect(node.object("effect"));
+			}
+			if (node.has("effects"))
+			{
+				const labrador::JsonValue effs = node.array("effects");
+				ab.effects.reserve(effs.size());
+				for (std::size_t i = 0; i < effs.size(); ++i)
+				{
+					ab.effects.push_back(load_effect(effs.at(i)));
+				}
+			}
+			return ab;
+		}
+
+		rules::StaticBuffDef load_static_buff(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 5> allowed = {
+				"scope",
+				"subtype",
+				"power_delta",
+				"toughness_delta",
+				"keywords",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::StaticBuffDef buff;
+			if (node.has("scope"))
+			{
+				try
+				{
+					buff.scope = rules::parse_static_buff_scope(node.string("scope"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(node.where() + ": " + err.what());
+				}
+			}
+			buff.subtype = node.string_or("subtype", "");
+			buff.power_delta = node.integer_or("power_delta", 0);
+			buff.toughness_delta = node.integer_or("toughness_delta", 0);
+			if (node.has("keywords"))
+			{
+				const labrador::JsonValue kws = node.array("keywords");
+				for (std::size_t i = 0; i < kws.size(); ++i)
+				{
+					try
+					{
+						buff.keywords.add(rules::parse_keyword(kws.at(i).as_string()));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(kws.at(i).where() + ": " + err.what());
+					}
+				}
+			}
+			return buff;
 		}
 
 		rules::TriggerDef load_trigger(const labrador::JsonValue& node)
@@ -167,7 +274,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 25> card_allowed = {
+			constexpr std::array<std::string_view, 28> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -189,6 +296,9 @@ namespace manaclub::game
 				"toughness",
 				"keywords",
 				"effect",
+				"effects",
+				"activated_abilities",
+				"static_buffs",
 				"triggers",
 				"rules_text",
 				"flavor_text",
@@ -333,6 +443,36 @@ namespace manaclub::game
 				if (node.has("effect"))
 				{
 					card.effect = load_effect(node.object("effect"));
+				}
+
+				if (node.has("effects"))
+				{
+					const labrador::JsonValue effs = node.array("effects");
+					card.effects.reserve(effs.size());
+					for (std::size_t j = 0; j < effs.size(); ++j)
+					{
+						card.effects.push_back(load_effect(effs.at(j)));
+					}
+				}
+
+				if (node.has("activated_abilities"))
+				{
+					const labrador::JsonValue abs = node.array("activated_abilities");
+					card.activated_abilities.reserve(abs.size());
+					for (std::size_t j = 0; j < abs.size(); ++j)
+					{
+						card.activated_abilities.push_back(load_activated_ability(abs.at(j)));
+					}
+				}
+
+				if (node.has("static_buffs"))
+				{
+					const labrador::JsonValue buffs = node.array("static_buffs");
+					card.static_buffs.reserve(buffs.size());
+					for (std::size_t j = 0; j < buffs.size(); ++j)
+					{
+						card.static_buffs.push_back(load_static_buff(buffs.at(j)));
+					}
 				}
 
 				if (node.has("triggers"))
@@ -491,7 +631,7 @@ namespace manaclub::game
 				"badge_art",
 				"npcs",
 			};
-			constexpr std::array<std::string_view, 11> npc_allowed = {
+			constexpr std::array<std::string_view, 14> npc_allowed = {
 				"id",
 				"name",
 				"title",
@@ -503,6 +643,9 @@ namespace manaclub::game
 				"defeat_line",
 				"reward_currency",
 				"reward_booster_id",
+				"rematch_deck_id",
+				"ai_tier",
+				"rematch_greeting",
 			};
 
 			std::vector<world::ClubDef> clubs;
@@ -548,6 +691,19 @@ namespace manaclub::game
 					npc.defeat_line = npc_node.string_or("defeat_line", "");
 					npc.reward_currency = npc_node.integer("reward_currency");
 					npc.reward_booster_id = npc_node.string_or("reward_booster_id", "");
+					npc.rematch_deck_id = npc_node.string_or("rematch_deck_id", "");
+					if (npc_node.has("ai_tier"))
+					{
+						try
+						{
+							npc.ai_tier = rules::parse_ai_difficulty(npc_node.string("ai_tier"));
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(npc_node.where() + ": " + err.what());
+						}
+					}
+					npc.rematch_greeting = npc_node.string_or("rematch_greeting", "");
 					club.npcs.push_back(std::move(npc));
 				}
 				clubs.push_back(std::move(club));

@@ -3,6 +3,7 @@
 
 #include "world/campaign.h"
 #include "world/pack.h"
+#include "world/tournament.h"
 
 #include <cmath>
 #include <limits>
@@ -1087,5 +1088,134 @@ TEST_CASE("v1.2-v1.4 validation and collectible dual lands")
 		c_bad.effect.target = rules::EffectTarget::creature;
 		bad_counter_target.cards.push_back(c_bad);
 		CHECK_THROWS_AS(world::validate_pack(bad_counter_target), std::runtime_error);
+	}
+}
+
+TEST_CASE("v2.0 pack validation, tournament bracket, deck stats, auto-lands, and save v3")
+{
+	SUBCASE("v2.0 validation: effects, activated_abilities, static_buffs, rematch_deck_id")
+	{
+		world::PackData ok = make_valid_pack();
+		rules::CardDef opt;
+		opt.id = "opt";
+		opt.name = "Opt";
+		opt.cost = rules::parse_mana_cost("U");
+		opt.type = rules::CardType::instant;
+		rules::SpellEffect sc; sc.kind = rules::EffectKind::scry; sc.amount = 2;
+		rules::SpellEffect dr; dr.kind = rules::EffectKind::draw_cards; dr.amount = 1;
+		opt.effects = { sc, dr };
+		ok.cards.push_back(opt);
+
+		rules::CardDef lord;
+		lord.id = "lord";
+		lord.name = "Bannerman";
+		lord.cost = rules::parse_mana_cost("2W");
+		lord.type = rules::CardType::creature;
+		lord.power = 2;
+		lord.toughness = 2;
+		rules::StaticBuffDef sb;
+		sb.scope = rules::StaticBuffScope::other_friendly_creatures;
+		sb.power_delta = 1;
+		sb.toughness_delta = 1;
+		lord.static_buffs.push_back(sb);
+		rules::ActivatedAbilityDef ab;
+		ab.label = "+W";
+		ab.tap = true;
+		ab.effect.kind = rules::EffectKind::add_mana;
+		ab.effect.amount = 1;
+		ab.effect.mana_color = rules::ManaColor::white;
+		lord.activated_abilities.push_back(ab);
+		ok.cards.push_back(lord);
+
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		// Reject both effect and effects on card 'opt'.
+		world::PackData both = ok;
+		both.cards[2].effect.kind = rules::EffectKind::gain_life;
+		both.cards[2].effect.amount = 1;
+		CHECK_THROWS_AS(world::validate_pack(both), std::runtime_error);
+
+		// Reject scry out of [1,5].
+		world::PackData bad_scry = ok;
+		bad_scry.cards[2].effects[0].amount = 6;
+		CHECK_THROWS_AS(world::validate_pack(bad_scry), std::runtime_error);
+
+		// Reject unknown rematch_deck_id.
+		world::PackData bad_rematch = make_valid_pack();
+		world::ClubDef club;
+		club.id = "c1";
+		club.name = "Club 1";
+		club.badge_name = "B1";
+		world::NpcDef npc;
+		npc.id = "n1";
+		npc.name = "Npc";
+		npc.title = "Lead";
+		npc.deck_id = "starter";
+		npc.greeting = "Hi";
+		npc.rematch_deck_id = "missing_deck";
+		club.npcs.push_back(npc);
+		bad_rematch.clubs.push_back(club);
+		CHECK_THROWS_AS(world::validate_pack(bad_rematch), std::runtime_error);
+	}
+
+	SUBCASE("tournament bracket progression and rewards")
+	{
+		world::PackData pack = make_progression_pack();
+		world::CampaignSave save = world::make_default_save(pack);
+		world::TournamentBracket bracket = world::generate_tournament_bracket(pack, 12345);
+		REQUIRE(bracket.rounds.size() == 4);
+		CHECK(bracket.rounds[3].is_final);
+		CHECK(bracket.rounds[3].ai_tier == rules::AiDifficulty::master);
+
+		for (int r = 0; r < 4; ++r)
+		{
+			world::DuelTelemetry tel{ 10, 4, 3 };
+			const auto res = world::apply_tournament_round_result(save, pack, bracket, 1, tel);
+			CHECK(res.currency_earned > 0);
+			if (r == 3)
+			{
+				CHECK(res.tournament_won_now);
+				CHECK(bracket.finished);
+				CHECK(bracket.won);
+				CHECK(save.tournaments_won == 1);
+				CHECK(save.best_tournament_round == 4);
+				CHECK(save.total_damage_dealt == 40);
+			}
+		}
+	}
+
+	SUBCASE("deck stats and idempotent auto_fill_lands")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.min_deck_size = 40;
+		rules::CardDef plains;
+		plains.id = "plains"; plains.name = "Plains"; plains.type = rules::CardType::land; plains.produces = rules::ManaColor::white;
+		rules::CardDef mountain;
+		mountain.id = "mountain"; mountain.name = "Mountain"; mountain.type = rules::CardType::land; mountain.produces = rules::ManaColor::red;
+		rules::CardDef bear;
+		bear.id = "bear"; bear.name = "Bear"; bear.cost = rules::parse_mana_cost("1W"); bear.type = rules::CardType::creature; bear.power = 2; bear.toughness = 2;
+		rules::CardDef bolt;
+		bolt.id = "bolt"; bolt.name = "Bolt"; bolt.cost = rules::parse_mana_cost("R"); bolt.type = rules::CardType::instant; bolt.effect.kind = rules::EffectKind::deal_damage; bolt.effect.amount = 3;
+		pack.cards = { plains, mountain, bear, bolt };
+		pack.decks[0].entries = { { "plains", 20 }, { "bear", 20 } };
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.collection["bear"] = 4;
+		save.collection["bolt"] = 4;
+
+		world::CustomDeck deck;
+		deck.name = "RW Test";
+		deck.entries = { { "bear", 4 }, { "bolt", 4 } };
+		const int added1 = world::auto_fill_lands(deck, save, pack);
+		const world::DeckStats st1 = world::compute_deck_stats(deck, pack);
+		CHECK(added1 == 32);
+		CHECK(st1.total_cards == 40);
+		CHECK(st1.lands == 32);
+		CHECK(st1.creatures == 4);
+		CHECK(st1.spells == 4);
+		// Idempotent re-run produces same totals.
+		const int added2 = world::auto_fill_lands(deck, save, pack);
+		CHECK(added2 == added1);
+		CHECK(world::compute_deck_stats(deck, pack).total_cards == 40);
 	}
 }

@@ -692,8 +692,8 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 	save.muted = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	const world::CampaignSave loaded = game::parse_campaign_save(json, "test_save_v2.json");
-	CHECK(loaded.schema_version == 2);
+	const world::CampaignSave loaded = game::parse_campaign_save(json, "test_save_v3.json");
+	CHECK(loaded.schema_version == world::current_save_schema_version);
 	CHECK(loaded.pack_id == "demo");
 	CHECK(loaded.selected_deck_id == "ember_vanguard");
 	CHECK(loaded.currency == 110);
@@ -727,7 +727,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":3,"pack_id":"demo"})", "bad_v3.json"),
+		game::parse_campaign_save(R"({"schema_version":4,"pack_id":"demo"})", "bad_v4.json"),
 		std::runtime_error);
 }
 
@@ -755,7 +755,7 @@ TEST_CASE("campaign save v1 parses and migrates cleanly to v2 via sanitize_save"
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 
 	world::sanitize_save(save, pack);
-	CHECK(save.schema_version == 2);
+	CHECK(save.schema_version == world::current_save_schema_version);
 	CHECK(save.currency == 75);
 	CHECK(save.wins == 2);
 	CHECK(save.losses == 1);
@@ -890,6 +890,140 @@ TEST_CASE("pack loader loads max_creature_slots, tokens, color, and create_token
   ]
 })");
 	CHECK_THROWS_AS(game::load_pack_from_directory(bad_dir.path().string()), std::runtime_error);
+}
+
+TEST_CASE("pack loader round-trips v2.0 fields and save v2->v3 migration")
+{
+	TempPackDir dir("v20_ok");
+	write_base_v1_pack(dir);
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v20",
+  "display_name": "Synthetic V2.0",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "audio": { "club_bgm": "c", "duel_bgm": "d", "boss_bgm": "b" },
+  "art_sheets": { "card_art": "ca", "portraits": "p", "badges": "bg", "overworld": "ow" }
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    {
+      "id": "unit_lord",
+      "name": "Lord Unit",
+      "cost": "1W",
+      "type": "creature",
+      "subtypes": ["knight"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["menace", "hexproof", "indestructible", "defender", "flash"],
+      "static_buffs": [
+        { "scope": "other_friendly_creatures", "subtype": "knight", "power_delta": 1, "toughness_delta": 1, "keywords": ["vigilance"] }
+      ],
+      "activated_abilities": [
+        { "label": "+W", "tap": true, "effect": { "kind": "add_mana", "amount": 1, "mana_color": "W" } }
+      ]
+    },
+    {
+      "id": "opt_sp",
+      "name": "Opt Spell",
+      "cost": "1",
+      "type": "instant",
+      "effects": [
+        { "kind": "scry", "amount": 2 },
+        { "kind": "draw_cards", "amount": 1 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_one",
+      "name": "Starter One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "unit_lord", "count": 2 }
+      ]
+    },
+    {
+      "id": "rematch_one",
+      "name": "Rematch One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "opt_sp", "count": 2 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "c1",
+      "name": "Hall",
+      "badge_name": "Crest",
+      "npcs": [
+        {
+          "id": "lead1",
+          "name": "Lead",
+          "title": "Captain",
+          "role": "leader",
+          "deck_id": "starter_one",
+          "rematch_deck_id": "rematch_one",
+          "ai_tier": "master",
+          "greeting": "Hi",
+          "rematch_greeting": "Round two!",
+          "reward_currency": 50
+        }
+      ]
+    }
+  ]
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.audio.boss_bgm == "b");
+	CHECK(pack.art_sheets.overworld == "ow");
+	const rules::CardDef* lord = world::find_card(pack, "unit_lord");
+	REQUIRE(lord != nullptr);
+	CHECK(lord->keywords.has(rules::Keyword::menace));
+	CHECK(lord->keywords.has(rules::Keyword::indestructible));
+	REQUIRE(lord->static_buffs.size() == 1);
+	CHECK(lord->static_buffs[0].subtype == "knight");
+	REQUIRE(lord->activated_abilities.size() == 1);
+	CHECK(lord->activated_abilities[0].effect.mana_color == rules::ManaColor::white);
+	CHECK(pack.clubs[0].npcs[0].rematch_deck_id == "rematch_one");
+	CHECK(pack.clubs[0].npcs[0].ai_tier == rules::AiDifficulty::master);
+	CHECK(pack.clubs[0].npcs[0].rematch_greeting == "Round two!");
+
+	// v2 -> v3 save migration
+	const std::string v2_json = R"({
+  "schema_version": 2,
+  "pack_id": "synth_v20",
+  "selected_deck_id": "starter_one",
+  "currency": 200,
+  "wins": 5,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": ["lead1"],
+  "earned_badge_club_ids": ["c1"],
+  "collection": { "unit_lord": 2 },
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.7,
+  "music_volume": 0.5,
+  "muted": false
+})";
+	world::CampaignSave migrated = game::parse_campaign_save(v2_json, "legacy_v2.json");
+	CHECK(migrated.schema_version == 2);
+	world::sanitize_save(migrated, pack);
+	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.display_filter == world::DisplayFilter::off);
+	CHECK(migrated.currency == 200);
+	CHECK(migrated.wins == 5);
 }
 
 TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
@@ -1037,4 +1171,138 @@ TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
   ]
 })");
 	CHECK_THROWS_AS(game::load_pack_from_directory(bad_dir.path().string()), std::runtime_error);
+}
+
+TEST_CASE("pack loader round-trips v2.0 fields and save v2->v3 migration")
+{
+	TempPackDir dir("v20_ok");
+	write_base_v1_pack(dir);
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v20",
+  "display_name": "Synthetic V2.0",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "audio": { "club_bgm": "c", "duel_bgm": "d", "boss_bgm": "b" },
+  "art_sheets": { "card_art": "ca", "portraits": "p", "badges": "bg", "overworld": "ow" }
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    {
+      "id": "unit_lord",
+      "name": "Lord Unit",
+      "cost": "1W",
+      "type": "creature",
+      "subtypes": ["knight"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["menace", "hexproof", "indestructible", "defender", "flash"],
+      "static_buffs": [
+        { "scope": "other_friendly_creatures", "subtype": "knight", "power_delta": 1, "toughness_delta": 1, "keywords": ["vigilance"] }
+      ],
+      "activated_abilities": [
+        { "label": "+W", "tap": true, "effect": { "kind": "add_mana", "amount": 1, "mana_color": "W" } }
+      ]
+    },
+    {
+      "id": "opt_sp",
+      "name": "Opt Spell",
+      "cost": "1",
+      "type": "instant",
+      "effects": [
+        { "kind": "scry", "amount": 2 },
+        { "kind": "draw_cards", "amount": 1 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_one",
+      "name": "Starter One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "unit_lord", "count": 2 }
+      ]
+    },
+    {
+      "id": "rematch_one",
+      "name": "Rematch One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "opt_sp", "count": 2 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "c1",
+      "name": "Hall",
+      "badge_name": "Crest",
+      "npcs": [
+        {
+          "id": "lead1",
+          "name": "Lead",
+          "title": "Captain",
+          "role": "leader",
+          "deck_id": "starter_one",
+          "rematch_deck_id": "rematch_one",
+          "ai_tier": "master",
+          "greeting": "Hi",
+          "rematch_greeting": "Round two!",
+          "reward_currency": 50
+        }
+      ]
+    }
+  ]
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.audio.boss_bgm == "b");
+	CHECK(pack.art_sheets.overworld == "ow");
+	const rules::CardDef* lord = world::find_card(pack, "unit_lord");
+	REQUIRE(lord != nullptr);
+	CHECK(lord->keywords.has(rules::Keyword::menace));
+	CHECK(lord->keywords.has(rules::Keyword::indestructible));
+	REQUIRE(lord->static_buffs.size() == 1);
+	CHECK(lord->static_buffs[0].subtype == "knight");
+	REQUIRE(lord->activated_abilities.size() == 1);
+	CHECK(lord->activated_abilities[0].effect.mana_color == rules::ManaColor::white);
+	CHECK(pack.clubs[0].npcs[0].rematch_deck_id == "rematch_one");
+	CHECK(pack.clubs[0].npcs[0].ai_tier == rules::AiDifficulty::master);
+	CHECK(pack.clubs[0].npcs[0].rematch_greeting == "Round two!");
+
+	// v2 -> v3 save migration
+	const std::string v2_json = R"({
+  "schema_version": 2,
+  "pack_id": "synth_v20",
+  "selected_deck_id": "starter_one",
+  "currency": 200,
+  "wins": 5,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": ["lead1"],
+  "earned_badge_club_ids": ["c1"],
+  "collection": { "unit_lord": 2 },
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.7,
+  "music_volume": 0.5,
+  "muted": false
+})";
+	world::CampaignSave migrated = game::parse_campaign_save(v2_json, "legacy_v2.json");
+	CHECK(migrated.schema_version == 2);
+	world::sanitize_save(migrated, pack);
+	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.display_filter == world::DisplayFilter::off);
+	CHECK(migrated.currency == 200);
+	CHECK(migrated.wins == 5);
 }

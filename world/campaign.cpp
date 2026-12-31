@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace manaclub::world
 {
@@ -171,6 +172,25 @@ namespace manaclub::world
 		}
 	}
 
+	std::string_view to_string(DisplayFilter filter) noexcept
+	{
+		switch (filter)
+		{
+		case DisplayFilter::off: return "off";
+		case DisplayFilter::lcd: return "lcd";
+		case DisplayFilter::crt: return "crt";
+		}
+		return "off";
+	}
+
+	DisplayFilter parse_display_filter(std::string_view text)
+	{
+		if (text == "off") return DisplayFilter::off;
+		if (text == "lcd") return DisplayFilter::lcd;
+		if (text == "crt") return DisplayFilter::crt;
+		throw std::invalid_argument("Unknown display filter '" + std::string(text) + "'.");
+	}
+
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id)
 	{
 		CampaignSave save;
@@ -219,6 +239,13 @@ namespace manaclub::world
 		if (save.draws < 0) save.draws = 0;
 		save.sfx_volume = sanitize_volume(save.sfx_volume, 0.8f);
 		save.music_volume = sanitize_volume(save.music_volume, 0.6f);
+		if (save.tournaments_won < 0) save.tournaments_won = 0;
+		save.best_tournament_round = std::clamp(save.best_tournament_round, 0, 4);
+		if (save.current_win_streak < 0) save.current_win_streak = 0;
+		if (save.best_win_streak < save.current_win_streak) save.best_win_streak = save.current_win_streak;
+		if (save.total_damage_dealt < 0) save.total_damage_dealt = 0;
+		if (save.total_spells_cast < 0) save.total_spells_cast = 0;
+		if (save.total_creatures_summoned < 0) save.total_creatures_summoned = 0;
 
 		const bool valid_selected =
 			find_deck(pack, save.selected_deck_id) != nullptr &&
@@ -349,6 +376,24 @@ namespace manaclub::world
 			}
 		}
 		save.pending_bonus_boosters = std::move(valid_boosters);
+
+		std::vector<std::string> valid_rematches;
+		for (const std::string& id : save.rematch_defeated_npc_ids)
+		{
+			if (contains_string(valid_rematches, id))
+			{
+				continue;
+			}
+			for (const ClubDef& club : pack.clubs)
+			{
+				if (find_npc(club, id) != nullptr)
+				{
+					valid_rematches.push_back(id);
+					break;
+				}
+			}
+		}
+		save.rematch_defeated_npc_ids = std::move(valid_rematches);
 	}
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept
@@ -518,6 +563,209 @@ namespace manaclub::world
 
 		result.valid = true;
 		return result;
+	}
+
+	DeckStats compute_deck_stats(
+		const CustomDeck& deck,
+		const PackData& pack) noexcept
+	{
+		DeckStats stats;
+		for (const DeckEntry& entry : deck.entries)
+		{
+			if (entry.count <= 0)
+			{
+				continue;
+			}
+			const rules::CardDef* card = find_card(pack, entry.card_id);
+			if (card == nullptr)
+			{
+				continue;
+			}
+			stats.total_cards += entry.count;
+			if (card->type == rules::CardType::land)
+			{
+				stats.lands += entry.count;
+				continue;
+			}
+			if (card->type == rules::CardType::creature)
+			{
+				stats.creatures += entry.count;
+			}
+			else if (card->type == rules::CardType::instant || card->type == rules::CardType::sorcery)
+			{
+				stats.spells += entry.count;
+			}
+			else
+			{
+				stats.supports += entry.count;
+			}
+			const int mv = std::clamp(card->cost.total(), 0, 6);
+			stats.mana_curve[static_cast<std::size_t>(mv)] += entry.count;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				stats.color_pips[c] += card->cost.colored[c] * entry.count;
+			}
+		}
+		return stats;
+	}
+
+	int auto_fill_lands(
+		CustomDeck& deck,
+		const CampaignSave& save,
+		const PackData& pack)
+	{
+		// Remove existing lands first so re-running AUTO-LANDS stays balanced and idempotent.
+		std::vector<DeckEntry> non_lands;
+		for (const DeckEntry& entry : deck.entries)
+		{
+			if (entry.count <= 0)
+			{
+				continue;
+			}
+			const rules::CardDef* card = find_card(pack, entry.card_id);
+			if (card != nullptr && card->type != rules::CardType::land)
+			{
+				non_lands.push_back(entry);
+			}
+		}
+
+		deck.entries = std::move(non_lands);
+		const DeckStats stats = compute_deck_stats(deck, pack);
+		const int min_target = std::max(14, static_cast<int>(std::lround(static_cast<double>(pack.min_deck_size) * 0.40)));
+		const int needed_for_min = std::max(0, pack.min_deck_size - stats.total_cards);
+		const int land_budget = std::max(min_target, needed_for_min);
+		if (land_budget <= 0)
+		{
+			return 0;
+		}
+
+		// Collect available basic lands (1 per color) and owned dual lands.
+		std::array<const rules::CardDef*, rules::mana_color_count> basic_by_color{};
+		std::vector<const rules::CardDef*> owned_duals;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.type != rules::CardType::land || card.is_token)
+			{
+				continue;
+			}
+			if (is_unlimited_land(card))
+			{
+				const auto colors = rules::card_mana_colors(card);
+				if (!colors.empty())
+				{
+					const std::size_t idx = rules::color_index(colors.front());
+					if (basic_by_color[idx] == nullptr)
+					{
+						basic_by_color[idx] = &card;
+					}
+				}
+			}
+			else if (owned_card_count(save, pack, card.id) > 0)
+			{
+				owned_duals.push_back(&card);
+			}
+		}
+
+		int total_pips = 0;
+		for (const int p : stats.color_pips)
+		{
+			total_pips += p;
+		}
+
+		int placed = 0;
+		std::map<std::string, int> land_counts;
+		std::array<int, rules::mana_color_count> color_supplied{};
+
+		// First include matching owned dual lands when playing 2+ colors.
+		int active_colors = 0;
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			if (stats.color_pips[c] > 0 && basic_by_color[c] != nullptr)
+			{
+				++active_colors;
+			}
+		}
+		if (active_colors >= 2)
+		{
+			for (const rules::CardDef* dual : owned_duals)
+			{
+				if (placed >= land_budget)
+				{
+					break;
+				}
+				const auto cols = rules::card_mana_colors(*dual);
+				bool all_match = !cols.empty();
+				for (const rules::ManaColor mc : cols)
+				{
+					if (stats.color_pips[rules::color_index(mc)] <= 0)
+					{
+						all_match = false;
+						break;
+					}
+				}
+				if (!all_match)
+				{
+					continue;
+				}
+				const int take = std::min(
+					owned_card_count(save, pack, dual->id),
+					std::min(pack.max_copies_per_card, land_budget - placed));
+				if (take > 0)
+				{
+					land_counts[dual->id] += take;
+					placed += take;
+					for (const rules::ManaColor mc : cols)
+					{
+						color_supplied[rules::color_index(mc)] += take;
+					}
+				}
+			}
+		}
+
+		// Fill remainder proportionally with basic lands matching color pips (or all available basics if colorless).
+		while (placed < land_budget)
+		{
+			int best_color = -1;
+			double best_deficit = -1e9;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (basic_by_color[c] == nullptr)
+				{
+					continue;
+				}
+				if (total_pips > 0 && stats.color_pips[c] <= 0)
+				{
+					continue;
+				}
+				const double share = (total_pips > 0)
+					? static_cast<double>(stats.color_pips[c]) / static_cast<double>(total_pips)
+					: 1.0;
+				const double target = share * static_cast<double>(land_budget);
+				const double deficit = target - static_cast<double>(color_supplied[c]);
+				if (deficit > best_deficit)
+				{
+					best_deficit = deficit;
+					best_color = static_cast<int>(c);
+				}
+			}
+			if (best_color < 0)
+			{
+				break;
+			}
+			const auto bc = static_cast<std::size_t>(best_color);
+			++land_counts[basic_by_color[bc]->id];
+			++color_supplied[bc];
+			++placed;
+		}
+
+		for (const auto& [cid, count] : land_counts)
+		{
+			if (count > 0)
+			{
+				deck.entries.push_back(DeckEntry{ cid, count });
+			}
+		}
+		return placed;
 	}
 
 	std::vector<std::string> resolve_active_player_deck(
@@ -754,10 +1002,27 @@ namespace manaclub::world
 		std::string_view npc_id,
 		int outcome)
 	{
+		return apply_duel_result(save, pack, club_id, npc_id, outcome, false, DuelTelemetry{});
+	}
+
+	DuelRewardSummary apply_duel_result(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id,
+		int outcome,
+		bool rematch_mode,
+		const DuelTelemetry& telemetry)
+	{
 		DuelRewardSummary summary;
+		save.total_damage_dealt += std::max(0, telemetry.damage_dealt);
+		save.total_spells_cast += std::max(0, telemetry.spells_cast);
+		save.total_creatures_summoned += std::max(0, telemetry.creatures_summoned);
+
 		if (outcome < 0)
 		{
 			++save.losses;
+			save.current_win_streak = 0;
 			return summary;
 		}
 		if (outcome == 0)
@@ -767,6 +1032,9 @@ namespace manaclub::world
 		}
 
 		++save.wins;
+		++save.current_win_streak;
+		save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+
 		const ClubDef* club = find_club(pack, club_id);
 		if (club == nullptr)
 		{
@@ -778,8 +1046,14 @@ namespace manaclub::world
 			return summary;
 		}
 
-		summary.currency_earned = std::max(0, npc->reward_currency);
+		const int base_reward = std::max(0, npc->reward_currency);
+		summary.currency_earned = rematch_mode ? ((base_reward * 5) / 4) : base_reward;
 		save.currency += summary.currency_earned;
+
+		if (rematch_mode && !contains_string(save.rematch_defeated_npc_ids, npc_id))
+		{
+			save.rematch_defeated_npc_ids.emplace_back(npc_id);
+		}
 
 		if (!is_npc_defeated(save, npc_id))
 		{

@@ -115,7 +115,7 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v1);
 			}
-			else if (save.schema_version == world::current_save_schema_version)
+			else if (save.schema_version == 2)
 			{
 				constexpr std::array<std::string_view, 17> allowed_v2 = {
 					"schema_version",
@@ -138,11 +138,44 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v2);
 			}
+			else if (save.schema_version == world::current_save_schema_version)
+			{
+				constexpr std::array<std::string_view, 27> allowed_v3 = {
+					"schema_version",
+					"pack_id",
+					"selected_deck_id",
+					"currency",
+					"wins",
+					"losses",
+					"draws",
+					"defeated_npc_ids",
+					"earned_badge_club_ids",
+					"collection",
+					"custom_decks",
+					"active_deck_slot",
+					"pending_bonus_boosters",
+					"champion_defeated",
+					"sfx_volume",
+					"music_volume",
+					"muted",
+					"display_filter",
+					"reduce_motion",
+					"tournaments_won",
+					"best_tournament_round",
+					"current_win_streak",
+					"best_win_streak",
+					"total_damage_dealt",
+					"total_spells_cast",
+					"total_creatures_summoned",
+					"rematch_defeated_npc_ids",
+				};
+				root.reject_unknown_keys(allowed_v3);
+			}
 			else
 			{
 				throw std::runtime_error(
 					root.where() + ": unsupported save schema_version " +
-					std::to_string(save.schema_version) + " (expected 1 or 2).");
+					std::to_string(save.schema_version) + " (expected 1, 2, or 3).");
 			}
 
 			save.pack_id = root.string("pack_id");
@@ -154,7 +187,7 @@ namespace manaclub::game
 			save.defeated_npc_ids = read_string_array(root, "defeated_npc_ids");
 			save.earned_badge_club_ids = read_string_array(root, "earned_badge_club_ids");
 
-			if (save.schema_version == world::current_save_schema_version)
+			if (save.schema_version >= 2)
 			{
 				save.collection = read_collection(root.object("collection"));
 				save.custom_decks = read_custom_decks(root.array("custom_decks"));
@@ -164,6 +197,26 @@ namespace manaclub::game
 				save.sfx_volume = root.number("sfx_volume");
 				save.music_volume = root.number("music_volume");
 				save.muted = root.boolean("muted");
+			}
+			if (save.schema_version >= 3)
+			{
+				try
+				{
+					save.display_filter = world::parse_display_filter(root.string("display_filter"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(root.where() + ": " + err.what());
+				}
+				save.reduce_motion = root.boolean("reduce_motion");
+				save.tournaments_won = root.integer("tournaments_won");
+				save.best_tournament_round = root.integer("best_tournament_round");
+				save.current_win_streak = root.integer("current_win_streak");
+				save.best_win_streak = root.integer("best_win_streak");
+				save.total_damage_dealt = root.integer("total_damage_dealt");
+				save.total_spells_cast = root.integer("total_spells_cast");
+				save.total_creatures_summoned = root.integer("total_creatures_summoned");
+				save.rematch_defeated_npc_ids = read_string_array(root, "rematch_defeated_npc_ids");
 			}
 
 			return save;
@@ -234,6 +287,25 @@ namespace manaclub::game
 		writer.number(static_cast<double>(save.music_volume));
 		writer.key("muted");
 		writer.boolean(save.muted);
+		writer.key("display_filter");
+		writer.string(world::to_string(save.display_filter));
+		writer.key("reduce_motion");
+		writer.boolean(save.reduce_motion);
+		writer.key("tournaments_won");
+		writer.integer(static_cast<std::int64_t>(save.tournaments_won));
+		writer.key("best_tournament_round");
+		writer.integer(static_cast<std::int64_t>(save.best_tournament_round));
+		writer.key("current_win_streak");
+		writer.integer(static_cast<std::int64_t>(save.current_win_streak));
+		writer.key("best_win_streak");
+		writer.integer(static_cast<std::int64_t>(save.best_win_streak));
+		writer.key("total_damage_dealt");
+		writer.integer(static_cast<std::int64_t>(save.total_damage_dealt));
+		writer.key("total_spells_cast");
+		writer.integer(static_cast<std::int64_t>(save.total_spells_cast));
+		writer.key("total_creatures_summoned");
+		writer.integer(static_cast<std::int64_t>(save.total_creatures_summoned));
+		write_string_array(writer, "rematch_defeated_npc_ids", save.rematch_defeated_npc_ids);
 		writer.end_object();
 		return writer.finish();
 	}

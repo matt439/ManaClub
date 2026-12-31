@@ -2,6 +2,7 @@
 
 #include "world/pack.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -12,8 +13,36 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 2;
+	inline constexpr int current_save_schema_version = 3;
 	inline constexpr std::size_t max_custom_deck_slots = 4;
+
+	enum class DisplayFilter : std::uint8_t
+	{
+		off,
+		lcd,
+		crt,
+	};
+
+	std::string_view to_string(DisplayFilter filter) noexcept;
+	DisplayFilter parse_display_filter(std::string_view text);
+
+	struct DuelTelemetry
+	{
+		int damage_dealt = 0;
+		int spells_cast = 0;
+		int creatures_summoned = 0;
+	};
+
+	struct DeckStats
+	{
+		int total_cards = 0;
+		int lands = 0;
+		int creatures = 0;
+		int spells = 0;
+		int supports = 0;
+		std::array<int, 7> mana_curve{}; // 0, 1, 2, 3, 4, 5, 6+
+		std::array<int, rules::mana_color_count> color_pips{};
+	};
 
 	struct CustomDeck
 	{
@@ -64,6 +93,16 @@ namespace manaclub::world
 		float sfx_volume = 0.8f;
 		float music_volume = 0.6f;
 		bool muted = false;
+		DisplayFilter display_filter = DisplayFilter::off;
+		bool reduce_motion = false;
+		int tournaments_won = 0;
+		int best_tournament_round = 0;
+		int current_win_streak = 0;
+		int best_win_streak = 0;
+		int total_damage_dealt = 0;
+		int total_spells_cast = 0;
+		int total_creatures_summoned = 0;
+		std::vector<std::string> rematch_defeated_npc_ids;
 	};
 
 	struct DuelRewardSummary
@@ -99,6 +138,13 @@ namespace manaclub::world
 
 	DeckValidationResult validate_custom_deck(
 		const CustomDeck& deck,
+		const CampaignSave& save,
+		const PackData& pack);
+	DeckStats compute_deck_stats(
+		const CustomDeck& deck,
+		const PackData& pack) noexcept;
+	int auto_fill_lands(
+		CustomDeck& deck,
 		const CampaignSave& save,
 		const PackData& pack);
 	std::vector<std::string> resolve_active_player_deck(
@@ -137,4 +183,13 @@ namespace manaclub::world
 		std::string_view club_id,
 		std::string_view npc_id,
 		int outcome);
+
+	DuelRewardSummary apply_duel_result(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id,
+		int outcome,
+		bool rematch_mode,
+		const DuelTelemetry& telemetry);
 }

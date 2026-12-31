@@ -66,62 +66,21 @@
       "id": "tide_scholars",
       "name": "Tide Scholars",
       "cards": [
-        {
-          "card_id": "demo_island",
-          "count": 9
-        },
-        {
-          "card_id": "demo_plains",
-          "count": 9
-        },
-        {
-          "card_id": "demo_wind_owl",
-          "count": 4
-        },
-        {
-          "card_id": "demo_ward_guard",
-          "count": 2
-        },
-        {
-          "card_id": "demo_tide_courier",
-          "count": 2
-        },
-        {
-          "card_id": "demo_dawn_medic",
-          "count": 2
-        },
-        {
-          "card_id": "demo_glacier_mage",
-          "count": 2
-        },
-        {
-          "card_id": "demo_wind_cloak",
-          "count": 1
-        },
-        {
-          "card_id": "demo_arcane_halt",
-          "count": 2
-        },
-        {
-          "card_id": "demo_banish_light",
-          "count": 1
-        },
-        {
-          "card_id": "demo_frost_bind",
-          "count": 2
-        },
-        {
-          "card_id": "demo_deep_study",
-          "count": 2
-        },
-        {
-          "card_id": "demo_rally_guard",
-          "count": 1
-        },
-        {
-          "card_id": "demo_sun_mending",
-          "count": 1
-        }
+        { "card_id": "demo_island", "count": 9 },
+        { "card_id": "demo_plains", "count": 9 },
+        { "card_id": "demo_wind_owl", "count": 2 },
+        { "card_id": "demo_blink_sprite", "count": 2 },
+        { "card_id": "demo_tide_courier", "count": 2 },
+        { "card_id": "demo_cloud_thief", "count": 2 },
+        { "card_id": "demo_ward_guard", "count": 2 },
+        { "card_id": "demo_lantern_squires", "count": 2 },
+        { "card_id": "demo_mist_drake", "count": 2 },
+        { "card_id": "demo_aether_archivist", "count": 1 },
+        { "card_id": "demo_pacify_shackles", "count": 2 },
+        { "card_id": "demo_banish_light", "count": 2 },
+        { "card_id": "demo_gale_return", "count": 1 },
+        { "card_id": "demo_arcane_halt", "count": 1 },
+        { "card_id": "demo_aegis_vow", "count": 1 }
       ]
     },
     {

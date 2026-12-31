@@ -836,3 +836,90 @@ TEST_CASE("max_creature_slots, token validation, and campaign token exclusion")
 		CHECK_THROWS_AS(world::validate_pack(extra_tok_id), std::runtime_error);
 	}
 }
+
+TEST_CASE("singles shop pricing, eligibility, and purchasing")
+{
+	world::PackData pack = make_progression_pack();
+
+	rules::CardDef tok;
+	tok.id = "tok_bird";
+	tok.name = "Bird Token";
+	tok.type = rules::CardType::creature;
+	tok.rarity = rules::CardRarity::rare;
+	tok.is_token = true;
+	tok.power = 1;
+	tok.toughness = 1;
+	pack.cards.push_back(tok);
+
+	const rules::CardDef* plains = world::find_card(pack, "plains");
+	const rules::CardDef* tok_def = world::find_card(pack, "tok_bird");
+	const rules::CardDef* common = world::find_card(pack, "r_c");
+	const rules::CardDef* uncommon = world::find_card(pack, "u_u");
+	const rules::CardDef* rare = world::find_card(pack, "wr_r");
+	REQUIRE(plains != nullptr);
+	REQUIRE(tok_def != nullptr);
+	REQUIRE(common != nullptr);
+	REQUIRE(uncommon != nullptr);
+	REQUIRE(rare != nullptr);
+
+	CHECK(world::single_card_price(pack, *plains) == 0);
+	CHECK(world::single_card_price(pack, *tok_def) == 0);
+	CHECK(world::single_card_price(pack, *common) == 40);
+	CHECK(world::single_card_price(pack, *uncommon) == 100);
+	CHECK(world::single_card_price(pack, *rare) == 220);
+
+	world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+	save.currency = 1000;
+
+	// Lands, tokens, and unknown cards are rejected with zero mutation.
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "plains"));
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "tok_bird"));
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "does_not_exist"));
+	CHECK_FALSE(world::buy_single_card(save, pack, "plains").has_value());
+	CHECK_FALSE(world::buy_single_card(save, pack, "tok_bird").has_value());
+	CHECK_FALSE(world::buy_single_card(save, pack, "does_not_exist").has_value());
+	CHECK(save.currency == 1000);
+	CHECK(save.collection.find("plains") == save.collection.end());
+	CHECK(save.collection.find("tok_bird") == save.collection.end());
+
+	// Buy common twice up to max_copies_per_card = 2.
+	CHECK(world::owned_card_count(save, pack, "r_c") == 0);
+	CHECK(world::can_buy_single_card(save, pack, "r_c"));
+	const auto paid1 = world::buy_single_card(save, pack, "r_c");
+	REQUIRE(paid1.has_value());
+	CHECK(*paid1 == 40);
+	CHECK(save.currency == 960);
+	CHECK(world::owned_card_count(save, pack, "r_c") == 1);
+
+	const auto paid2 = world::buy_single_card(save, pack, "r_c");
+	REQUIRE(paid2.has_value());
+	CHECK(*paid2 == 40);
+	CHECK(save.currency == 920);
+	CHECK(world::owned_card_count(save, pack, "r_c") == 2);
+
+	// Copy cap enforced without mutating save.
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "r_c"));
+	CHECK_FALSE(world::buy_single_card(save, pack, "r_c").has_value());
+	CHECK(save.currency == 920);
+	CHECK(world::owned_card_count(save, pack, "r_c") == 2);
+
+	// Buy uncommon and rare deduct exact prices.
+	const auto paid_u = world::buy_single_card(save, pack, "u_u");
+	REQUIRE(paid_u.has_value());
+	CHECK(*paid_u == 100);
+	CHECK(save.currency == 820);
+	CHECK(world::owned_card_count(save, pack, "u_u") == 1);
+
+	const auto paid_r = world::buy_single_card(save, pack, "wr_r");
+	REQUIRE(paid_r.has_value());
+	CHECK(*paid_r == 220);
+	CHECK(save.currency == 600);
+	CHECK(world::owned_card_count(save, pack, "wr_r") == 1);
+
+	// Insufficient currency rejected with zero mutation.
+	save.currency = 219;
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "wr_r"));
+	CHECK_FALSE(world::buy_single_card(save, pack, "wr_r").has_value());
+	CHECK(save.currency == 219);
+	CHECK(world::owned_card_count(save, pack, "wr_r") == 1);
+}

@@ -6,10 +6,14 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 #include "game/ui_theme.h"
+#include "rules/mana.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -25,23 +29,48 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
+		enum class ShopTab : std::uint8_t
+		{
+			packs,
+			singles,
+		};
+
 		void refresh_view();
+		void set_tab(ShopTab tab);
+		void set_color_filter(std::optional<rules::ManaColor> color);
+		void rebuild_filtered_singles();
 		std::size_t items_per_page() const noexcept;
 		std::size_t total_pages() const noexcept;
+		std::size_t& active_page_ref() noexcept;
+		std::size_t active_page() const noexcept;
 		void clamp_page() noexcept;
 		void step_page(int delta);
 		void open_free_bonus_booster();
 		void buy_booster(std::size_t booster_index);
-		void show_toast(std::string message);
+		void buy_single(std::size_t pack_card_index);
+		void open_inspector(std::size_t pack_card_index);
+		void close_inspector() noexcept;
+		void show_toast(std::string message, bool is_success = false);
 
 		std::shared_ptr<GameSession> session_;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		PointerTracker pointer_;
 
-		std::size_t page_ = 0;
+		ShopTab tab_ = ShopTab::packs;
+		std::optional<rules::ManaColor> color_filter_;
+		std::vector<std::size_t> filtered_singles_;
+
+		std::size_t packs_page_ = 0;
+		std::size_t singles_page_ = 0;
+
+		std::optional<std::size_t> inspected_card_index_;
+		std::string inspected_wrapped_rules_;
+		std::string inspected_wrapped_flavor_;
+
 		float pulse_time_ = 0.0f;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
+		bool toast_is_success_ = false;
 	};
 }

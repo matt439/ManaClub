@@ -87,6 +87,16 @@ namespace manaclub::world
 	int collection_unique_owned(const CampaignSave& save, const PackData& pack) noexcept;
 	int collection_total_unique(const PackData& pack) noexcept;
 
+	int single_card_price(const PackData& pack, const rules::CardDef& card) noexcept;
+	bool can_buy_single_card(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id) noexcept;
+	std::optional<int> buy_single_card(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id);
+
 	DeckValidationResult validate_custom_deck(
 		const CustomDeck& deck,
 		const CampaignSave& save,

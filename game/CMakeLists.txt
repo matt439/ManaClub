@@ -21,6 +21,7 @@ labrador_add_game(ManaClub
         game_session.cpp
         ui_theme.cpp
         card_renderer.cpp
+        tutorial_script.cpp
         states/title_state.cpp
         states/starter_picker_state.cpp
         states/club_hall_state.cpp

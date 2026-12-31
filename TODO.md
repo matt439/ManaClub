@@ -67,14 +67,14 @@ Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 - [x] `TournamentState`, `ProfileState`, DeckBuilder `STATS` modal (Mana Curve + Color Pip breakdown) & `AUTO-LANDS`, Settings Display & Motion panel
 - [x] `ManaClubGameTests`, 22-demo-deck AI soak test, and `.github/workflows/ci.yml`
 
-## Milestone 6 — MTG v2.5 Rules, Limited Gauntlet, Lethal Puzzles, Pack Tooling & Mobile-Web Resilience (planned)
+## Milestone 6 — MTG v2.5 Rules, Limited Gauntlet, Lethal Puzzles, Pack Tooling & Mobile-Web Resilience (done)
 
 Detailed plan: [docs/milestone-6-plan.md](docs/milestone-6-plan.md).
 
-- [ ] M6.1: MTG v2.5 rules engine & AI (`when_deals_combat_damage`, `at_upkeep`, `at_end_step`, `when_cast_noncreature`, `when_gains_life`, `when_any_creature_dies`; `double_strike`, `ward_cost`, `prowess`, `cant_attack`/`cant_block`, `fight`, `opponent_sacrifices`, `drain_life`, `fetch_basic_land`, combat outcome preview, and `create_puzzle_match`)
-- [ ] M6.2: Additive v1 pack schema (`puzzles.json`, v2.5 card fields), `world/limited.*` (Sealed + 4-seat Booster Draft Gauntlet), `world/deck_code.*` (`MC1:...` share codes), Save schema v4 (`v1/v2/v3 -> v4` migration), pack discovery, and `ManaClubBalanceTool` CLI
-- [ ] M6.3: Expanded `demo` pack (~20–25 new v2.5 cards + `<=256`-color art, refreshed decks, updated Hub station sprites, and 12 crafted Lethal Duel Puzzles with automated solution tests)
-- [ ] M6.4: Isolated mid-duel & mid-run autosave/resume (`resume_<pack_id>.json`), Duel v2.5 UX (Ward preview, 2-step Fight, Edict sacrifice picker, Fetch land picker, combat trade badges, Puzzle HUD, `AI Speed`), and multi-note chiptune jingles
-- [ ] M6.5: `LimitedState` (Sealed & Booster Draft Gauntlet), `PuzzleState` (Easy/Medium/Hard), 7-station Hub Overworld, In-App Pack Switcher, Title Resume banner, and updated `ProfileState`
-- [ ] M6.6: Save Backup & Deck Share Code transfer (`platform_transfer.*` + Web DOM/file/clipboard bridge in `shell.html` + Desktop clipboard/backups) and PWA offline packaging (`manifest.webmanifest`, pixel icons, versioned `sw.js`)
-- [ ] M6.7: Full verification matrix (`ManaClubGameTests`, 12-puzzle solution suite, resume round-trip tests, `ManaClubBalanceTool` audit, `wasm-release` PWA bundle check, docs & CI updates)
+- [x] M6.1: MTG v2.5 rules engine & AI (`when_deals_combat_damage`, `at_upkeep`, `at_end_step`, `when_cast_noncreature`, `when_gains_life`, `when_any_creature_dies`; `double_strike`, `ward_cost`, `prowess`, `cant_attack`/`cant_block`, `fight`, `opponent_sacrifices`, `drain_life`, `fetch_basic_land`, combat outcome preview, and `create_puzzle_match`)
+- [x] M6.2: Additive v1 pack schema (`puzzles.json`, v2.5 card fields), `world/limited.*` (Sealed + 4-seat Booster Draft Gauntlet), `world/deck_code.*` (`MC1:...` share codes), Save schema v4 (`v1/v2/v3 -> v4` migration), pack discovery, and `ManaClubBalanceTool` CLI
+- [x] M6.3: Expanded `demo` pack (124 cards total with 24 new v2.5 cards + `<=256`-color art, refreshed decks, updated Hub station sprites, and 12 crafted Lethal Duel Puzzles with automated solution tests)
+- [x] M6.4: Isolated mid-duel & mid-run autosave/resume (`resume_<pack_id>.json`), Duel v2.5 UX (Ward preview, 2-step Fight, Edict sacrifice picker, Fetch land picker, combat trade badges, Puzzle HUD, `AI Speed`), and multi-note chiptune jingles
+- [x] M6.5: `LimitedState` (Sealed & Booster Draft Gauntlet), `PuzzleState` (Easy/Medium/Hard), 7-station Hub Overworld, In-App Pack Switcher, Title Resume banner, and updated `ProfileState`
+- [x] M6.6: Save Backup & Deck Share Code transfer (`platform_transfer.*` + Web DOM/file/clipboard bridge in `shell.html` + Desktop clipboard/backups) and PWA offline packaging (`manifest.webmanifest`, pixel icons, content-hashed `sw.js`)
+- [x] M6.7: Full verification matrix (`ManaClubGameTests`, 12-puzzle solution suite, resume round-trip tests, `ManaClubBalanceTool` audit, `wasm-release` PWA bundle check, docs & CI updates)

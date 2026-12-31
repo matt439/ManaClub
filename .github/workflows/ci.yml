@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main, milestone-5 ]
+    branches: [ main, milestone-5, milestone-6 ]
   pull_request:
 
 jobs:
@@ -41,3 +41,6 @@ jobs:
 
       - name: Run headless tests
         run: ctest --preset x64-debug-null --output-on-failure
+
+      - name: Balance simulator smoke check
+        run: .\out\build\x64-debug-null\ManaClubBalanceTool.exe --pack content/packs/demo --games 1 --tier veteran

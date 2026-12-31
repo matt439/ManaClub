@@ -198,19 +198,27 @@ namespace manaclub::game
 								outcome,
 								world::DuelTelemetry{});
 						this->session_->persist_save();
-						if (!res.run_finished && this->session_->enable_saves)
+						if (this->session_->enable_saves)
 						{
 							try
 							{
-								ResumeSnapshot next_snap;
-								next_snap.schema_version = current_resume_schema_version;
-								next_snap.pack_id = this->session_->pack.id;
-								next_snap.limited_run = run;
-								save_resume_snapshot(next_snap);
+								if (!res.run_finished)
+								{
+									ResumeSnapshot next_snap;
+									next_snap.schema_version = current_resume_schema_version;
+									next_snap.pack_id = this->session_->pack.id;
+									next_snap.limited_run = run;
+									save_resume_snapshot(next_snap);
+								}
+								else
+								{
+									clear_resume_snapshot(this->session_->pack.id);
+								}
 							}
 							catch (...)
 							{
 							}
+							this->session_->refresh_resume_availability();
 						}
 						world::DuelRewardSummary reward;
 						reward.currency_earned = res.currency_earned;

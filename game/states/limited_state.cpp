@@ -1106,7 +1106,15 @@ namespace manaclub::game
 					outcome,
 					world::DuelTelemetry{});
 				this->session_->persist_save();
-				this->pending_resume_sync_ = true;
+				if (this->run_.finished)
+				{
+					this->clear_limited_resume();
+				}
+				else
+				{
+					this->save_limited_resume();
+				}
+				this->pending_resume_sync_ = false;
 
 				if (res.run_won_now)
 				{

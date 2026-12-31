@@ -977,6 +977,22 @@ namespace manaclub::game
 		}
 		else
 		{
+			const int ward_tax = this->active_ward_cost_for_target(chosen);
+			const rules::Permanent* src = rules::find_permanent(this->match_, perm_id);
+			const rules::CardDef* src_def = src != nullptr ? this->catalog_.find(src->card_id) : nullptr;
+			if (ward_tax > 0 && src_def != nullptr && ab_idx < src_def->activated_abilities.size())
+			{
+				const rules::ManaCost total_cost = rules::effective_ability_cost(
+					this->match_, this->catalog_, human_player,
+					src_def->activated_abilities[ab_idx], chosen);
+				if (!rules::plan_auto_tap(this->match_, this->catalog_, human_player, total_cost).has_value())
+				{
+					this->activating_ability_.reset();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->show_toast("Need +" + std::to_string(ward_tax) + " mana for Ward");
+					return;
+				}
+			}
 			this->activating_ability_.reset();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast("Can't activate");
@@ -1354,7 +1370,17 @@ namespace manaclub::game
 		}
 
 		// Match finished (win/loss/draw/forfeit) -> clear duel resume checkpoint.
-		this->clear_duel_resume_checkpoint();
+		// For Limited duels with an on_complete_ handler, that handler already
+		// persisted the updated post-round run or cleared the snapshot on finish.
+		if (this->resume_kind_ == DuelResumeKind::limited && this->on_complete_)
+		{
+			this->resumed_limited_run_.reset();
+		}
+		else
+		{
+			this->resumed_limited_run_.reset();
+			this->clear_duel_resume_checkpoint();
+		}
 
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		const std::string& line = (outcome > 0)
@@ -3710,6 +3736,16 @@ namespace manaclub::game
 						this->pending_primary_target_.has_value();
 					const rules::Target primary = picking_second ? *this->pending_primary_target_ : chosen;
 					const rules::Target secondary = picking_second ? chosen : rules::Target{};
+					const rules::ManaCost total_cost = rules::effective_cast_cost(
+						this->match_, this->catalog_, human_player, *def, primary, secondary);
+					const int ward_tax = this->active_ward_cost_for_target(picking_second ? secondary : primary);
+					if (ward_tax > 0 &&
+						!rules::plan_auto_tap(this->match_, this->catalog_, human_player, total_cost).has_value())
+					{
+						this->session_->audio.play_sfx(SfxId::ui_back);
+						this->show_toast("Need +" + std::to_string(ward_tax) + " mana for Ward");
+						return;
+					}
 					if (rules::cast_spell(this->match_, this->catalog_, human_player, hand_idx, primary, secondary))
 					{
 						this->session_->audio.play_sfx(SfxId::spell_cast);
@@ -3935,7 +3971,8 @@ namespace manaclub::game
 		if (contains(menu_settings_btn, pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->context()->push(std::make_unique<SettingsState>(this->session_, false));
+			this->context()->push(std::make_unique<SettingsState>(
+				this->session_, false, std::function<void()>{}, false));
 			return;
 		}
 		if (contains(menu_restart_btn, pos))

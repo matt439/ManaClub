@@ -334,11 +334,18 @@ namespace manaclub::game
 			{
 				std::filesystem::remove(path, ec);
 			}
+			const std::string resume_path = resume_snapshot_path(this->pack.id);
+			std::error_code resume_ec;
+			if (std::filesystem::exists(resume_path, resume_ec) && !resume_ec)
+			{
+				std::filesystem::remove(resume_path, resume_ec);
+			}
 			labrador::sync_user_save_directory();
 		}
 		this->save = world::make_default_save(this->pack);
 		restore_user_prefs(this->save, prefs);
 		this->has_existing_save = false;
+		this->has_resume_snapshot = false;
 		this->victory_shown_this_session = false;
 		this->apply_audio_settings();
 	}

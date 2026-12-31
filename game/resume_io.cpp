@@ -1604,6 +1604,12 @@ namespace manaclub::game
 				require_player_index(
 					state.pending_sacrifice->player,
 					"match_state.pending_sacrifice.player");
+				if (state.pending_sacrifice->remaining <= 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_sacrifice.remaining' must be > 0 (got " +
+						std::to_string(state.pending_sacrifice->remaining) + ").");
+				}
 			}
 
 			if (state.pending_land_fetch.has_value())
@@ -1611,6 +1617,38 @@ namespace manaclub::game
 				require_player_index(
 					state.pending_land_fetch->player,
 					"match_state.pending_land_fetch.player");
+				if (state.pending_land_fetch->available_colors.empty())
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_land_fetch.available_colors' must not be empty.");
+				}
+				const auto& lib =
+					state.players[static_cast<std::size_t>(state.pending_land_fetch->player)].library;
+				for (const rules::ManaColor color : state.pending_land_fetch->available_colors)
+				{
+					bool has_match = false;
+					for (const std::string& cid : lib)
+					{
+						const rules::CardDef* def = world::find_card(pack, cid);
+						if (def != nullptr &&
+							def->type == rules::CardType::land &&
+							!def->enters_tapped &&
+							!rules::card_has_subtype(*def, "Nonbasic") &&
+							rules::card_mana_colors(*def).size() == 1 &&
+							rules::card_produces_color(*def, color))
+						{
+							has_match = true;
+							break;
+						}
+					}
+					if (!has_match)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field 'match_state.pending_land_fetch.available_colors' lists color '" +
+							std::string(1, rules::to_char(color)) +
+							"' with no matching basic land in player library.");
+					}
+				}
 			}
 		}
 
@@ -1679,7 +1717,7 @@ namespace manaclub::game
 		{
 			if (out_error != nullptr)
 			{
-				*out_error = err.what();
+				*out_error = path + ": " + err.what();
 			}
 			return std::nullopt;
 		}

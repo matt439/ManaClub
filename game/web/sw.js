@@ -103,9 +103,14 @@ self.addEventListener("fetch", function (event) {
   const isPrecachedAsset = precacheSet.has(requestUrl.href);
 
   if (request.mode === "navigate") {
-    const scopeRoot = new URL("./", self.registration.scope).href;
-    const indexUrl = new URL("./index.html", self.registration.scope).href;
-    if (requestUrl.href !== scopeRoot && requestUrl.href !== indexUrl) {
+    const scopeUrl = new URL("./", self.registration.scope);
+    const indexUrlObj = new URL("./index.html", self.registration.scope);
+    const scopeRoot = scopeUrl.href;
+    const indexUrl = indexUrlObj.href;
+    const reqPathKey = requestUrl.origin + requestUrl.pathname;
+    const scopePathKey = scopeUrl.origin + scopeUrl.pathname;
+    const indexPathKey = indexUrlObj.origin + indexUrlObj.pathname;
+    if (reqPathKey !== scopePathKey && reqPathKey !== indexPathKey) {
       return;
     }
 

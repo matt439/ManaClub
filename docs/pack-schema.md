@@ -1,9 +1,10 @@
 # ManaClub — Content Pack Schema (v1, backward-compatible additive)
 
 Every pack is a directory containing five required JSON files plus optional
-`boosters.json`, `art/`, and `audio/` assets. The schema is **backward-compatible
-additive v1** (`"schema_version": 1`): existing packs that contain only the five
-core JSON files continue loading unchanged with safe defaults.
+`boosters.json`, `puzzles.json`, `art/`, and `audio/` assets. The schema is
+**backward-compatible additive v1** (`"schema_version": 1`): existing packs that
+contain only the five core JSON files continue loading unchanged with safe
+defaults.
 
 `ManaClubPackLoader` enforces `reject_unknown_keys(...)` on every JSON object
 and runs `world::validate_pack(...)` after loading. Any unknown key, wrong type,
@@ -20,6 +21,7 @@ offending ID.
 ├── decks.json         # required
 ├── clubs.json         # required
 ├── boosters.json      # optional (synthesizes core_booster when omitted)
+├── puzzles.json       # optional (Lethal Duel Puzzles)
 ├── art/               # optional (PNG + Labrador SpriteSheet JSON)
 └── audio/             # optional (Ogg Vorbis .ogg music streams)
 ```
@@ -109,7 +111,8 @@ Root object: `{ "cards": [ ... ] }`.
 | `grants_keywords` | string[] | no | Keywords granted to equipped/enchanted creature (default `[]`; only valid when `is_equipment || is_aura`) |
 | `power` | integer | creature | Must be `>= 0` (default `0`) |
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
-| `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"`, `"menace"`, `"hexproof"`, `"indestructible"`, `"defender"`, `"flash"` |
+| `ward_cost` | integer | no | Additional generic mana cost paid by an *opponent* when targeting this permanent (default `0`, must be `>= 0`) |
+| `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"double_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"`, `"menace"`, `"hexproof"`, `"indestructible"`, `"defender"`, `"flash"`, `"prowess"`, `"cant_attack"`, `"cant_block"` |
 | `effect` | object | no | Composable spell effect (see below; mutually exclusive with non-empty `effects`) |
 | `effects` | object[] | no | Ordered list of composable effects for multi-effect spells (see below; default `[]`) |
 | `static_buffs` | object[] | no | Continuous anthem / tribal lord bonuses while permanent is on the battlefield (see below; default `[]`) |
@@ -125,8 +128,8 @@ Used for both spell `effect` and trigger `effect`.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, or `"add_mana"` |
-| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `deal_damage_all`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`, `scry`, `mill`, `discard_opponent`, `add_mana`) |
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, `"add_mana"`, `"fight"`, `"opponent_sacrifices"`, `"drain_life"`, or `"fetch_basic_land"` |
+| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `deal_damage_all`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`, `scry`, `mill`, `discard_opponent`, `add_mana`, `opponent_sacrifices`, `drain_life`) |
 | `power_delta` | integer | no | Power modifier (default `0`; used by `buff_until_eot`) |
 | `toughness_delta` | integer | no | Toughness modifier (default `0`; used by `buff_until_eot`) |
 | `target` | string | no | `"default_target"`, `"self"`, `"creature"`, `"friendly_creature"`, or `"any"` (default `"default_target"`) |
@@ -140,6 +143,10 @@ Effect validation rules (`world::validate_pack`):
 - `counter_spell` requires `target: "default_target"` (targets a spell on the stack).
 - `deal_damage_all`, `scry`, `mill`, `discard_opponent`, and `add_mana` require `amount >= 1`.
 - `bounce_creature`, `destroy_support`, `reanimate_creature`, and `return_from_graveyard` resolve cleanly against legal permanents/graveyard targets.
+- `fight` uses 1-target selection on creature triggers/abilities and 2-step friendly → enemy creature targeting on spells.
+- `opponent_sacrifices` auto-sacrifices when the opponent controls 1 creature and prompts `PendingSacrifice` when they control 2+.
+- `drain_life` requires `amount >= 1` (deals damage to opponent and gains that much life).
+- `fetch_basic_land` searches the library for a basic land and puts it onto the battlefield tapped (using `PendingLandFetch` when multiple basic colors exist).
 - `target: "self"` is only allowed on `"when_enters"` and `"when_attacks"` triggers (forbidden on
   non-trigger spells and on `"when_dies"` triggers).
 - `deal_damage`, `draw_cards`, and `gain_life` require `amount >= 1`.
@@ -172,7 +179,7 @@ Effect validation rules (`world::validate_pack`):
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `event` | string | yes | `"when_enters"`, `"when_dies"`, or `"when_attacks"` |
+| `event` | string | yes | `"when_enters"`, `"when_dies"`, `"when_attacks"`, `"when_deals_combat_damage"`, `"at_upkeep"`, `"at_end_step"`, `"when_cast_noncreature"`, `"when_gains_life"`, or `"when_any_creature_dies"` |
 | `effect` | object | yes | Composable `effect` object (validated with trigger rules above) |
 
 ## `decks.json`
@@ -263,6 +270,48 @@ creates a safe fallback booster:
 - `uncommon` slot: `count` `1` (if any non-land uncommon exists).
 - `rare` slot: `count` `1` (if any non-land rare exists).
 - Synthesized slots leave `colors` empty (any color).
+
+## `puzzles.json` (optional)
+
+Root object: `{ "puzzles": [ ... ] }`.
+
+Each puzzle object:
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `id` | identifier string | yes | Unique puzzle ID within the pack |
+| `title` | string | yes | Non-empty display title |
+| `difficulty` | string | yes | `"easy"`, `"medium"`, or `"hard"` |
+| `description` | string | no | Short puzzle premise (default `""`) |
+| `hint` | string | no | Optional on-demand hint text (default `""`) |
+| `reward_currency` | integer | no | One-time currency reward on first solve (default `25`, must be `>= 0`) |
+| `turn_limit` | integer | no | Turns allowed to win (default `1`, must be `>= 1`) |
+| `starting_phase` | string | no | Optional starting match phase |
+| `opponent_ai_tier` | string | no | `"rookie"`, `"veteran"`, or `"master"` (default `"master"`) |
+| `player` | object | yes | Starting player side setup (see below) |
+| `opponent` | object | yes | Starting opponent side setup (see below) |
+
+Each side setup object (`player` / `opponent`):
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `life` | integer | no | Starting life total (default `20`) |
+| `hand` | string[] | no | Card IDs in hand (default `[]`) |
+| `battlefield` | object[] | no | Permanent setup objects (default `[]`) |
+| `graveyard` | string[] | no | Card IDs in graveyard (default `[]`) |
+| `library` | string[] | no | Ordered card IDs in library (default `[]`) |
+
+Each battlefield permanent setup object:
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `card_id` | identifier string | yes | Valid card ID from `cards.json` |
+| `tapped` | boolean | no | Starts tapped (default `false`) |
+| `summoning_sick` | boolean | no | Starts with summoning sickness (default `false`) |
+| `plus_one_counters` | integer | no | Starting `+1/+1` counters (default `0`) |
+| `damage` | integer | no | Starting marked damage (default `0`) |
+| `attached_to_index` | integer | no | Optional 0-based index of host permanent on the same side (default `-1`) |
+| `is_token` | boolean | no | Marks permanent as a token (default `false`) |
 
 ## Optional `art/` and `audio/` assets
 

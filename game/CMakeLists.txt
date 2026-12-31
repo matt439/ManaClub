@@ -83,13 +83,34 @@ else()
     add_dependencies(ManaClub manaclub_stage_content)
 endif()
 
+set(MANACLUB_SW_FILE "${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js")
+if(EMSCRIPTEN)
+    set(MANACLUB_SW_STAMPED "${CMAKE_CURRENT_BINARY_DIR}/web_stamped/sw.js")
+    add_custom_target(ManaClub_stamp_sw
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSW_INPUT=${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js"
+            "-DSW_OUTPUT=${MANACLUB_SW_STAMPED}"
+            "-DBUILD_DIR=$<TARGET_FILE_DIR:ManaClub>"
+            "-DWEB_DIR=${CMAKE_CURRENT_SOURCE_DIR}/web"
+            -P "${CMAKE_SOURCE_DIR}/cmake/stamp_sw.cmake"
+        DEPENDS ManaClub
+        COMMENT "Stamping sw.js with content-hashed CACHE_NAME"
+        VERBATIM
+    )
+    set(MANACLUB_SW_FILE "${MANACLUB_SW_STAMPED}")
+endif()
+
 labrador_bundle_web(ManaClub
     OUTPUT_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub"
     HAS_PRELOAD_DATA
     EXTRA_FILES
         "manifest.webmanifest=${CMAKE_CURRENT_SOURCE_DIR}/web/manifest.webmanifest"
-        "sw.js=${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js"
+        "sw.js=${MANACLUB_SW_FILE}"
         "icon-192.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/icon-192.png"
         "icon-512.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/icon-512.png"
         "apple-touch-icon.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/apple-touch-icon.png"
 )
+
+if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_dist)
+    add_dependencies(ManaClub_web_dist ManaClub_stamp_sw)
+endif()

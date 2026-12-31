@@ -6,11 +6,14 @@
 #include "game/duel_vfx.h"
 #include "game/overworld_map.h"
 #include "game/pack_loader.h"
+#include "game/resume_io.h"
 #include "game/save_io.h"
 #include "world/campaign.h"
+#include "world/deck_code.h"
 
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -317,4 +320,210 @@ TEST_CASE("card_renderer pure formatting helpers handle MTG v2.5 keywords, ward,
 	CHECK(game::format_combat_trade_badge(true, true, 0) == "TRADE");
 	CHECK(game::format_combat_trade_badge(true, false, 0) == "DIES");
 	CHECK(game::format_combat_trade_badge(false, true, 4) == "TRMP 4");
+}
+
+TEST_CASE("deck code import clamps non-basics to owned copies while keeping unlimited basic lands")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+	save.collection.clear();
+
+	std::string owned_nonbasic;
+	std::string missing_nonbasic;
+	std::string basic_land;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.is_token)
+		{
+			continue;
+		}
+		if (world::is_unlimited_land(card) && basic_land.empty())
+		{
+			basic_land = card.id;
+		}
+		else if (!world::is_unlimited_land(card) && card.type != rules::CardType::land)
+		{
+			if (owned_nonbasic.empty())
+			{
+				owned_nonbasic = card.id;
+			}
+			else if (missing_nonbasic.empty())
+			{
+				missing_nonbasic = card.id;
+			}
+		}
+	}
+	REQUIRE(!owned_nonbasic.empty());
+	REQUIRE(!missing_nonbasic.empty());
+	REQUIRE(!basic_land.empty());
+
+	// Own exactly 1 copy of owned_nonbasic, 0 copies of missing_nonbasic.
+	save.collection[owned_nonbasic] = 1;
+
+	const std::vector<world::DeckEntry> wanted = {
+		{ owned_nonbasic, 3 },
+		{ missing_nonbasic, 2 },
+		{ basic_land, 8 },
+	};
+	const std::string code = world::encode_deck_code(pack, wanted);
+	const world::DeckCodeImportSummary summary =
+		world::import_deck_code_clamped(code, save, pack);
+	REQUIRE(summary.ok);
+	CHECK(summary.total_imported == 9);   // 1 owned non-basic + 8 basics
+	CHECK(summary.clamped_copies == 4);   // 2 excess owned + 2 missing
+	CHECK(summary.missing_cards == 1);    // missing_nonbasic
+
+	std::map<std::string, int> got;
+	for (const world::DeckEntry& entry : summary.entries)
+	{
+		got[entry.card_id] = entry.count;
+	}
+	CHECK(got[owned_nonbasic] == 1);
+	CHECK(got.count(missing_nonbasic) == 0);
+	CHECK(got[basic_land] == 8);
+}
+
+TEST_CASE("discover_staged_packs finds demo pack sorted deterministically")
+{
+	const std::filesystem::path content_root =
+		std::filesystem::path(MANACLUB_DEMO_PACK_DIR).parent_path().parent_path();
+	const auto packs = game::discover_staged_packs(content_root.string());
+	REQUIRE(!packs.empty());
+
+	bool found_demo = false;
+	for (std::size_t i = 0; i < packs.size(); ++i)
+	{
+		CHECK(!packs[i].id.empty());
+		CHECK(!packs[i].display_name.empty());
+		CHECK(!packs[i].dir.empty());
+		if (i > 0)
+		{
+			CHECK(packs[i - 1].id < packs[i].id);
+		}
+		if (packs[i].id == "demo")
+		{
+			found_demo = true;
+		}
+	}
+	CHECK(found_demo);
+}
+
+TEST_CASE("save_io enum errors name literal snake_case field keys")
+{
+	const std::string bad_filter = R"({
+  "schema_version": 4,
+  "pack_id": "demo",
+  "selected_deck_id": "starter_a",
+  "currency": 0,
+  "wins": 0,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.5,
+  "music_volume": 0.5,
+  "muted": false,
+  "display_filter": "bogus_filter",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0
+})";
+	bool filter_named = false;
+	try
+	{
+		(void)game::parse_campaign_save(bad_filter, "bad_filter.json");
+	}
+	catch (const std::runtime_error& err)
+	{
+		filter_named = std::string(err.what()).find("display_filter") != std::string::npos;
+	}
+	CHECK(filter_named);
+
+	const std::string bad_ai_speed = R"({
+  "schema_version": 4,
+  "pack_id": "demo",
+  "selected_deck_id": "starter_a",
+  "currency": 0,
+  "wins": 0,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.5,
+  "music_volume": 0.5,
+  "muted": false,
+  "display_filter": "off",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "turbo",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0
+})";
+	bool ai_named = false;
+	try
+	{
+		(void)game::parse_campaign_save(bad_ai_speed, "bad_ai.json");
+	}
+	catch (const std::runtime_error& err)
+	{
+		ai_named = std::string(err.what()).find("ai_speed") != std::string::npos;
+	}
+	CHECK(ai_named);
+}
+
+TEST_CASE("resume_io rejects invalid pending_sacrifice and pending_land_fetch payloads")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+
+	game::ResumeSnapshot sac_snap;
+	sac_snap.schema_version = game::current_resume_schema_version;
+	sac_snap.pack_id = pack.id;
+	sac_snap.match_state.emplace();
+	sac_snap.match_state->pending_sacrifice = rules::PendingSacrifice{ 0, 0 };
+	CHECK_THROWS_AS(game::validate_resume_snapshot(sac_snap, pack), std::runtime_error);
+
+	game::ResumeSnapshot empty_fetch;
+	empty_fetch.schema_version = game::current_resume_schema_version;
+	empty_fetch.pack_id = pack.id;
+	empty_fetch.match_state.emplace();
+	empty_fetch.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, {} };
+	CHECK_THROWS_AS(game::validate_resume_snapshot(empty_fetch, pack), std::runtime_error);
+
+	game::ResumeSnapshot unmatched_fetch;
+	unmatched_fetch.schema_version = game::current_resume_schema_version;
+	unmatched_fetch.pack_id = pack.id;
+	unmatched_fetch.match_state.emplace();
+	unmatched_fetch.match_state->pending_land_fetch =
+		rules::PendingLandFetch{ 0, { rules::ManaColor::white } };
+	CHECK_THROWS_AS(game::validate_resume_snapshot(unmatched_fetch, pack), std::runtime_error);
 }

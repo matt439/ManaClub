@@ -18,7 +18,8 @@ namespace manaclub::game
 		SettingsState(
 			std::shared_ptr<GameSession> session,
 			bool allow_reset_save = true,
-			std::function<void()> on_reset_save = {});
+			std::function<void()> on_reset_save = {},
+			bool allow_pack_switch = true);
 
 		void init() override;
 		void update(float dt) override;
@@ -45,6 +46,7 @@ namespace manaclub::game
 		std::shared_ptr<GameSession> session_;
 		bool allow_reset_save_ = true;
 		std::function<void()> on_reset_save_;
+		bool allow_pack_switch_ = true;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;

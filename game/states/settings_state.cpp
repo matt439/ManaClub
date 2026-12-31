@@ -113,10 +113,12 @@ namespace manaclub::game
 	SettingsState::SettingsState(
 		std::shared_ptr<GameSession> session,
 		bool allow_reset_save,
-		std::function<void()> on_reset_save)
+		std::function<void()> on_reset_save,
+		bool allow_pack_switch)
 		: session_(std::move(session))
 		, allow_reset_save_(allow_reset_save)
 		, on_reset_save_(std::move(on_reset_save))
+		, allow_pack_switch_(allow_pack_switch)
 	{
 		if (this->session_ == nullptr)
 		{
@@ -217,7 +219,7 @@ namespace manaclub::game
 	void SettingsState::cycle_pack()
 	{
 		const auto& packs = this->session_->available_packs;
-		if (packs.size() < 2)
+		if (!this->allow_pack_switch_ || packs.size() < 2)
 		{
 			return;
 		}
@@ -431,7 +433,8 @@ namespace manaclub::game
 			this->toggle_ai_speed();
 			return;
 		}
-		const bool has_pack_switcher = this->session_->available_packs.size() >= 2;
+		const bool has_pack_switcher =
+			this->allow_pack_switch_ && this->session_->available_packs.size() >= 2;
 		if (has_pack_switcher && contains(pack_switch_btn, ptr.pos))
 		{
 			this->cycle_pack();
@@ -554,7 +557,8 @@ namespace manaclub::game
 			palette.text_muted);
 
 		// Display, Accessibility, AI Speed & Pack panel
-		const bool has_pack_switcher = session.available_packs.size() >= 2;
+		const bool has_pack_switcher =
+			this->allow_pack_switch_ && session.available_packs.size() >= 2;
 		const float display_panel_h = has_pack_switcher ? 139.0f : 109.0f;
 		draw_panel(list, labrador::RectangleF(12.0f, 187.0f, 264.0f, display_panel_h),
 			palette.border, palette.panel, 1.5f);

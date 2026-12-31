@@ -244,7 +244,7 @@ namespace manaclub::game
 				}
 				catch (const std::invalid_argument& err)
 				{
-					throw std::runtime_error(root.where() + ": " + err.what());
+					throw std::runtime_error(root.where() + " field 'display_filter': " + err.what());
 				}
 				save.reduce_motion = root.boolean("reduce_motion");
 				save.tournaments_won = root.integer("tournaments_won");
@@ -264,7 +264,7 @@ namespace manaclub::game
 				}
 				catch (const std::invalid_argument& err)
 				{
-					throw std::runtime_error(root.where() + ": " + err.what());
+					throw std::runtime_error(root.where() + " field 'ai_speed': " + err.what());
 				}
 				save.solved_puzzle_ids = read_string_array(root, "solved_puzzle_ids");
 				save.limited_runs_completed = root.integer("limited_runs_completed");

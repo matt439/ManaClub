@@ -46,10 +46,10 @@ Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 
 ## Milestone 4 — Post-MVP: Walkable Pixel Overworld & MTG Expansion Ladder
 
-- [ ] Walkable `2x` pixel Club rooms on top half, dialogue / virtual D-pad controls on bottom half, tap-to-walk pathing
-- [ ] Scripted tutorial duel rail & optional singles/crafting card shop
-- [ ] v1.2: Artifacts & Equipment (with collapsible non-creature backline)
-- [ ] v1.3: Enchantments / Auras, Exile, Counterspells
-- [ ] v1.4: Multi-color & non-basic lands, franchise-agnostic keyword/counter hooks
+- [x] Walkable `2x` pixel Club rooms on top half, dialogue / virtual D-pad controls on bottom half, tap-to-walk pathing
+- [x] Scripted tutorial duel rail & optional singles/crafting card shop
+- [x] v1.2: Artifacts & Equipment (with collapsible non-creature backline)
+- [x] v1.3: Enchantments / Auras, Exile, Counterspells
+- [x] v1.4: Multi-color & non-basic lands, franchise-agnostic keyword/counter hooks
 - [ ] Optional HLSL LCD / foil post-processing shader
-- [ ] Live public web hosting / deployment setup
+- [x] Live public web hosting / deployment setup (`https://manaclub.matt439.workers.dev`)

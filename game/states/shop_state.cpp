@@ -5,6 +5,7 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "game/card_renderer.h"
 #include "game/states/booster_open_state.h"
 #include "world/campaign.h"
 
@@ -20,13 +21,18 @@ namespace manaclub::game
 	namespace
 	{
 		constexpr float toast_duration_sec = 2.4f;
-		constexpr std::size_t cards_per_page_no_banner = 3;
-		constexpr std::size_t cards_per_page_with_banner = 2;
+		constexpr std::size_t packs_per_page_no_banner = 3;
+		constexpr std::size_t packs_per_page_with_banner = 2;
+		constexpr std::size_t singles_per_page = 5;
 
-		const labrador::RectangleF header_rect(12.0f, 10.0f, 264.0f, 52.0f);
-		const labrador::RectangleF bonus_banner_rect(12.0f, 68.0f, 264.0f, 58.0f);
-		const labrador::RectangleF open_free_btn(170.0f, 77.0f, 98.0f, 40.0f);
-		const labrador::RectangleF toast_rect(16.0f, 386.0f, 256.0f, 19.0f);
+		const labrador::RectangleF header_rect(12.0f, 10.0f, 264.0f, 48.0f);
+		const labrador::RectangleF packs_tab_btn(12.0f, 62.0f, 130.0f, 24.0f);
+		const labrador::RectangleF singles_tab_btn(146.0f, 62.0f, 130.0f, 24.0f);
+
+		const labrador::RectangleF bonus_banner_rect(12.0f, 92.0f, 264.0f, 56.0f);
+		const labrador::RectangleF open_free_btn(170.0f, 100.0f, 98.0f, 40.0f);
+
+		const labrador::RectangleF toast_rect(16.0f, 388.0f, 256.0f, 18.0f);
 		const labrador::RectangleF prev_page_btn(12.0f, 410.0f, 56.0f, 38.0f);
 		const labrador::RectangleF page_label_rect(76.0f, 410.0f, 136.0f, 38.0f);
 		const labrador::RectangleF next_page_btn(220.0f, 410.0f, 56.0f, 38.0f);
@@ -34,21 +40,60 @@ namespace manaclub::game
 
 		labrador::RectangleF booster_card_rect(std::size_t slot, bool has_banner) noexcept
 		{
-			const float start_y = has_banner ? 136.0f : 70.0f;
+			if (has_banner)
+			{
+				return labrador::RectangleF(
+					12.0f,
+					156.0f + static_cast<float>(slot) * 106.0f,
+					264.0f,
+					98.0f);
+			}
 			return labrador::RectangleF(
 				12.0f,
-				start_y + static_cast<float>(slot) * 106.0f,
+				92.0f + static_cast<float>(slot) * 98.0f,
 				264.0f,
-				98.0f);
+				92.0f);
 		}
 
-		labrador::RectangleF buy_button_rect(const labrador::RectangleF& card_rect) noexcept
+		labrador::RectangleF booster_buy_button_rect(const labrador::RectangleF& card_rect) noexcept
 		{
 			return labrador::RectangleF(
 				card_rect.x + card_rect.width - 84.0f,
-				card_rect.y + 50.0f,
+				card_rect.y + card_rect.height - 46.0f,
 				76.0f,
 				38.0f);
+		}
+
+		labrador::RectangleF filter_pill_rect(std::size_t index) noexcept
+		{
+			if (index == 0)
+			{
+				return labrador::RectangleF(12.0f, 92.0f, 48.0f, 24.0f);
+			}
+			return labrador::RectangleF(
+				64.0f + static_cast<float>(index - 1) * 43.0f,
+				92.0f,
+				40.0f,
+				24.0f);
+		}
+
+		labrador::RectangleF single_row_rect(std::size_t slot) noexcept
+		{
+			return labrador::RectangleF(
+				12.0f,
+				122.0f + static_cast<float>(slot) * 53.0f,
+				264.0f,
+				50.0f);
+		}
+
+		labrador::RectangleF single_inspect_rect(const labrador::RectangleF& row) noexcept
+		{
+			return labrador::RectangleF(row.x, row.y, 184.0f, row.height);
+		}
+
+		labrador::RectangleF single_buy_button_rect(const labrador::RectangleF& row) noexcept
+		{
+			return labrador::RectangleF(row.x + 188.0f, row.y + 17.0f, 72.0f, 29.0f);
 		}
 
 		int total_regular_badge_count(const world::PackData& pack) noexcept
@@ -140,6 +185,96 @@ namespace manaclub::game
 				(required_badges == 1 ? " Badge" : " Badges");
 		}
 
+		int card_primary_color_sort(const rules::CardDef& card) noexcept
+		{
+			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+			{
+				if (card.cost.colored[i] > 0)
+				{
+					return static_cast<int>(i);
+				}
+			}
+			if (card.color.has_value())
+			{
+				return static_cast<int>(rules::color_index(*card.color));
+			}
+			return static_cast<int>(rules::mana_color_count);
+		}
+
+		bool card_matches_color_filter(
+			const rules::CardDef& card,
+			const std::optional<rules::ManaColor>& filter) noexcept
+		{
+			if (!filter.has_value())
+			{
+				return true;
+			}
+			if (card.type == rules::CardType::land && rules::card_produces_color(card, *filter))
+			{
+				return true;
+			}
+			if (card.cost.colored[rules::color_index(*filter)] > 0)
+			{
+				return true;
+			}
+			return card.color.has_value() && *card.color == *filter;
+		}
+
+		std::string rarity_short_label(rules::CardRarity rarity)
+		{
+			switch (rarity)
+			{
+			case rules::CardRarity::common: return "C";
+			case rules::CardRarity::uncommon: return "U";
+			case rules::CardRarity::rare: return "R";
+			}
+			return "C";
+		}
+
+		std::string compact_type_and_cost(const rules::CardDef& card)
+		{
+			std::string tag;
+			switch (card.type)
+			{
+			case rules::CardType::creature:
+				tag = "CRT " + std::to_string(card.power) + "/" + std::to_string(card.toughness);
+				break;
+			case rules::CardType::sorcery:
+				tag = "SORC";
+				break;
+			case rules::CardType::instant:
+				tag = "INST";
+				break;
+			case rules::CardType::land:
+				tag = "LAND";
+				break;
+			case rules::CardType::artifact:
+				tag = card.is_equipment ? "EQP" : "ART";
+				break;
+			case rules::CardType::enchantment:
+				tag = card.is_aura ? "AURA" : "ENCH";
+				break;
+			}
+			tag += " ";
+			tag += rules::format_mana_cost(card.cost);
+			return tag;
+		}
+
+		std::string format_single_price(
+			const labrador::RenderResources& resources,
+			labrador::FontHandle font,
+			int price,
+			const std::string& currency_name,
+			float max_width)
+		{
+			const std::string with_name = std::to_string(price) + " " + currency_name;
+			if (resources.measure_text(font, with_name).x <= max_width)
+			{
+				return with_name;
+			}
+			return std::to_string(price);
+		}
+
 		void draw_pack_crest(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources,
@@ -222,15 +357,22 @@ namespace manaclub::game
 
 	void ShopState::init()
 	{
-		this->page_ = 0;
+		this->tab_ = ShopTab::packs;
+		this->color_filter_.reset();
+		this->packs_page_ = 0;
+		this->singles_page_ = 0;
+		this->close_inspector();
 		this->pulse_time_ = 0.0f;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
+		this->toast_is_success_ = false;
+		this->rebuild_filtered_singles();
 		this->refresh_view();
 	}
 
 	void ShopState::on_resume()
 	{
+		this->rebuild_filtered_singles();
 		this->clamp_page();
 		this->refresh_view();
 	}
@@ -246,16 +388,86 @@ namespace manaclub::game
 			this->viewport_);
 	}
 
+	void ShopState::set_tab(ShopTab tab)
+	{
+		if (this->tab_ == tab)
+		{
+			return;
+		}
+		this->tab_ = tab;
+		this->close_inspector();
+		this->clamp_page();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ShopState::set_color_filter(std::optional<rules::ManaColor> color)
+	{
+		if (this->color_filter_ == color)
+		{
+			return;
+		}
+		this->color_filter_ = color;
+		this->singles_page_ = 0;
+		this->close_inspector();
+		this->rebuild_filtered_singles();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ShopState::rebuild_filtered_singles()
+	{
+		this->filtered_singles_.clear();
+		const world::PackData& pack = this->session_->pack;
+		this->filtered_singles_.reserve(pack.cards.size());
+		for (std::size_t i = 0; i < pack.cards.size(); ++i)
+		{
+			const rules::CardDef& card = pack.cards[i];
+			if (card.is_token || world::is_unlimited_land(card))
+			{
+				continue;
+			}
+			if (card_matches_color_filter(card, this->color_filter_))
+			{
+				this->filtered_singles_.push_back(i);
+			}
+		}
+
+		std::sort(this->filtered_singles_.begin(), this->filtered_singles_.end(),
+			[&pack](std::size_t a_idx, std::size_t b_idx)
+			{
+				const rules::CardDef& a = pack.cards[a_idx];
+				const rules::CardDef& b = pack.cards[b_idx];
+				const int ca = card_primary_color_sort(a);
+				const int cb = card_primary_color_sort(b);
+				if (ca != cb) return ca < cb;
+				const int cmc_a = a.cost.total();
+				const int cmc_b = b.cost.total();
+				if (cmc_a != cmc_b) return cmc_a < cmc_b;
+				if (a.rarity != b.rarity)
+				{
+					return static_cast<int>(a.rarity) < static_cast<int>(b.rarity);
+				}
+				return a.name < b.name;
+			});
+
+		this->clamp_page();
+	}
+
 	std::size_t ShopState::items_per_page() const noexcept
 	{
+		if (this->tab_ == ShopTab::singles)
+		{
+			return singles_per_page;
+		}
 		return this->session_->save.pending_bonus_boosters.empty()
-			? cards_per_page_no_banner
-			: cards_per_page_with_banner;
+			? packs_per_page_no_banner
+			: packs_per_page_with_banner;
 	}
 
 	std::size_t ShopState::total_pages() const noexcept
 	{
-		const std::size_t count = this->session_->pack.boosters.size();
+		const std::size_t count = (this->tab_ == ShopTab::singles)
+			? this->filtered_singles_.size()
+			: this->session_->pack.boosters.size();
 		if (count == 0)
 		{
 			return 1;
@@ -264,12 +476,23 @@ namespace manaclub::game
 		return (count + per_page - 1) / per_page;
 	}
 
+	std::size_t& ShopState::active_page_ref() noexcept
+	{
+		return (this->tab_ == ShopTab::singles) ? this->singles_page_ : this->packs_page_;
+	}
+
+	std::size_t ShopState::active_page() const noexcept
+	{
+		return (this->tab_ == ShopTab::singles) ? this->singles_page_ : this->packs_page_;
+	}
+
 	void ShopState::clamp_page() noexcept
 	{
 		const std::size_t pages = this->total_pages();
-		if (this->page_ >= pages)
+		std::size_t& page = this->active_page_ref();
+		if (page >= pages)
 		{
-			this->page_ = pages - 1;
+			page = pages - 1;
 		}
 	}
 
@@ -280,20 +503,45 @@ namespace manaclub::game
 		{
 			return;
 		}
+		std::size_t& page = this->active_page_ref();
 		const int count = static_cast<int>(pages);
-		int next = (static_cast<int>(this->page_) + delta) % count;
+		int next = (static_cast<int>(page) + delta) % count;
 		if (next < 0)
 		{
 			next += count;
 		}
-		this->page_ = static_cast<std::size_t>(next);
+		page = static_cast<std::size_t>(next);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
-	void ShopState::show_toast(std::string message)
+	void ShopState::show_toast(std::string message, bool is_success)
 	{
 		this->toast_text_ = std::move(message);
 		this->toast_timer_ = toast_duration_sec;
+		this->toast_is_success_ = is_success;
+	}
+
+	void ShopState::open_inspector(std::size_t pack_card_index)
+	{
+		if (pack_card_index >= this->session_->pack.cards.size())
+		{
+			return;
+		}
+		const rules::CardDef& card = this->session_->pack.cards[pack_card_index];
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->inspected_card_index_ = pack_card_index;
+		this->inspected_wrapped_rules_ = resources->wrap_text(
+			this->session_->mono_font, card.rules_text, 218.0f);
+		this->inspected_wrapped_flavor_ = resources->wrap_text(
+			this->session_->small_font, card.flavor_text, 218.0f);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ShopState::close_inspector() noexcept
+	{
+		this->inspected_card_index_.reset();
+		this->inspected_wrapped_rules_.clear();
+		this->inspected_wrapped_flavor_.clear();
 	}
 
 	void ShopState::open_free_bonus_booster()
@@ -369,6 +617,46 @@ namespace manaclub::game
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
 	}
 
+	void ShopState::buy_single(std::size_t pack_card_index)
+	{
+		const world::PackData& pack = this->session_->pack;
+		if (pack_card_index >= pack.cards.size())
+		{
+			return;
+		}
+		const rules::CardDef& card = pack.cards[pack_card_index];
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+		const int owned = world::owned_card_count(this->session_->save, pack, card.id);
+		if (owned >= max_copies)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Max copies owned.");
+			return;
+		}
+		const int price = world::single_card_price(pack, card);
+		if (this->session_->save.currency < price)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Not enough " + pack.currency_name + ".");
+			return;
+		}
+
+		const std::optional<int> paid = world::buy_single_card(
+			this->session_->save, pack, card.id);
+		if (!paid.has_value())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Cannot buy card.");
+			return;
+		}
+
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->show_toast(
+			"Bought " + card.name + " (-" + std::to_string(*paid) + ")",
+			true);
+	}
+
 	void ShopState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
@@ -379,6 +667,7 @@ namespace manaclub::game
 			if (this->toast_timer_ == 0.0f)
 			{
 				this->toast_text_.clear();
+				this->toast_is_success_ = false;
 			}
 		}
 
@@ -394,6 +683,25 @@ namespace manaclub::game
 			this->viewport_);
 
 		bool back_requested = keyboard.pressed(labrador::Key::escape);
+		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		{
+			if (pads.pressed(slot, labrador::GamepadButton::b))
+			{
+				back_requested = true;
+			}
+		}
+
+		// Inspector overlay intercepts taps and Escape/B.
+		if (this->inspected_card_index_.has_value())
+		{
+			if (back_requested || ptr.tap_released)
+			{
+				this->close_inspector();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+
 		int page_delta = 0;
 		if (keyboard.pressed(labrador::Key::left) || keyboard.pressed(labrador::Key::a))
 		{
@@ -403,13 +711,14 @@ namespace manaclub::game
 		{
 			page_delta += 1;
 		}
+		if (keyboard.pressed(labrador::Key::tab))
+		{
+			this->set_tab(this->tab_ == ShopTab::packs ? ShopTab::singles : ShopTab::packs);
+			return;
+		}
 
 		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
 		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
-			{
-				back_requested = true;
-			}
 			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
 			{
 				page_delta -= 1;
@@ -426,10 +735,14 @@ namespace manaclub::game
 			{
 				back_requested = true;
 			}
-			else if (!this->session_->save.pending_bonus_boosters.empty() &&
-				contains(open_free_btn, ptr.pos))
+			else if (contains(packs_tab_btn, ptr.pos))
 			{
-				this->open_free_bonus_booster();
+				this->set_tab(ShopTab::packs);
+				return;
+			}
+			else if (contains(singles_tab_btn, ptr.pos))
+			{
+				this->set_tab(ShopTab::singles);
 				return;
 			}
 			else if (this->total_pages() > 1 && contains(prev_page_btn, ptr.pos))
@@ -440,11 +753,17 @@ namespace manaclub::game
 			{
 				page_delta += 1;
 			}
-			else
+			else if (this->tab_ == ShopTab::packs)
 			{
+				if (!this->session_->save.pending_bonus_boosters.empty() &&
+					contains(open_free_btn, ptr.pos))
+				{
+					this->open_free_bonus_booster();
+					return;
+				}
 				const bool has_banner = !this->session_->save.pending_bonus_boosters.empty();
 				const std::size_t per_page = this->items_per_page();
-				const std::size_t start_idx = this->page_ * per_page;
+				const std::size_t start_idx = this->active_page() * per_page;
 				const std::size_t total = this->session_->pack.boosters.size();
 				for (std::size_t slot = 0; slot < per_page; ++slot)
 				{
@@ -454,9 +773,52 @@ namespace manaclub::game
 						break;
 					}
 					const labrador::RectangleF card = booster_card_rect(slot, has_banner);
-					if (contains(buy_button_rect(card), ptr.pos))
+					if (contains(booster_buy_button_rect(card), ptr.pos))
 					{
 						this->buy_booster(idx);
+						return;
+					}
+				}
+			}
+			else
+			{
+				// Color filter pills (ALL, W, U, B, R, G).
+				for (std::size_t i = 0; i <= rules::mana_color_count; ++i)
+				{
+					if (contains(filter_pill_rect(i), ptr.pos))
+					{
+						if (i == 0)
+						{
+							this->set_color_filter(std::nullopt);
+						}
+						else
+						{
+							this->set_color_filter(static_cast<rules::ManaColor>(i - 1));
+						}
+						return;
+					}
+				}
+
+				const std::size_t per_page = this->items_per_page();
+				const std::size_t start_idx = this->active_page() * per_page;
+				const std::size_t total = this->filtered_singles_.size();
+				for (std::size_t slot = 0; slot < per_page; ++slot)
+				{
+					const std::size_t list_idx = start_idx + slot;
+					if (list_idx >= total)
+					{
+						break;
+					}
+					const std::size_t card_idx = this->filtered_singles_[list_idx];
+					const labrador::RectangleF row = single_row_rect(slot);
+					if (contains(single_buy_button_rect(row), ptr.pos))
+					{
+						this->buy_single(card_idx);
+						return;
+					}
+					if (contains(single_inspect_rect(row), ptr.pos))
+					{
+						this->open_inspector(card_idx);
 						return;
 					}
 				}
@@ -509,18 +871,18 @@ namespace manaclub::game
 		draw_panel(list, header_rect, palette.border, palette.panel, 2.0f);
 		draw_centered_text(
 			list, resources, title_font,
-			labrador::RectangleF(header_rect.x, header_rect.y + 4.0f, header_rect.width, 22.0f),
-			"BOOSTER SHOP",
+			labrador::RectangleF(header_rect.x, header_rect.y + 3.0f, header_rect.width, 20.0f),
+			this->tab_ == ShopTab::packs ? "BOOSTER SHOP" : "SINGLES SHOP",
 			palette.accent);
 
 		const std::string currency_line = truncate_text(
 			resources, mono_font,
 			std::to_string(save.currency) + " " + pack.currency_name,
-			150.0f);
+			154.0f);
 		list.draw_text(
 			mono_font,
 			currency_line,
-			labrador::Vector2F(std::floor(header_rect.x + 10.0f), std::floor(header_rect.y + 32.0f)),
+			labrador::Vector2F(std::floor(header_rect.x + 10.0f), std::floor(header_rect.y + 29.0f)),
 			palette.text);
 
 		const int earned_badges = world::earned_regular_badge_count(save, pack);
@@ -533,206 +895,352 @@ namespace manaclub::game
 			badge_line,
 			labrador::Vector2F(
 				std::floor(header_rect.x + header_rect.width - 10.0f - badge_w),
-				std::floor(header_rect.y + 34.0f)),
+				std::floor(header_rect.y + 31.0f)),
 			(total_badges > 0 && earned_badges >= total_badges) ? palette.success : palette.text_muted);
 
-		// Free Bonus Booster banner.
-		const bool has_banner = !save.pending_bonus_boosters.empty();
-		if (has_banner)
+		// Top tab toggle: PACKS | SINGLES.
+		const std::size_t bonus_count = save.pending_bonus_boosters.size();
+		const std::string packs_label = bonus_count > 0
+			? "PACKS (" + std::to_string(bonus_count) + ")"
+			: "PACKS";
+		draw_button(
+			list, resources, mono_font,
+			packs_tab_btn, packs_label, palette,
+			true, this->tab_ == ShopTab::packs, this->tab_ == ShopTab::packs);
+		draw_button(
+			list, resources, mono_font,
+			singles_tab_btn, "SINGLES", palette,
+			true, this->tab_ == ShopTab::singles, this->tab_ == ShopTab::singles);
+
+		const std::size_t pages = this->total_pages();
+		const std::size_t safe_page = std::min(this->active_page(), pages - 1);
+
+		if (this->tab_ == ShopTab::packs)
 		{
-			const float glow = 0.08f + 0.05f * std::sin(this->pulse_time_ * 4.0f);
-			draw_panel(list, bonus_banner_rect, palette.accent, palette.panel_alt, 2.0f);
-			list.draw_rect(
-				labrador::RectangleF(
-					bonus_banner_rect.x + 2.0f,
-					bonus_banner_rect.y + 2.0f,
-					bonus_banner_rect.width - 4.0f,
-					bonus_banner_rect.height - 4.0f),
-				palette.accent.premultiplied(glow));
+			// Free Bonus Booster banner.
+			const bool has_banner = bonus_count > 0;
+			if (has_banner)
+			{
+				const float glow = 0.08f + 0.05f * std::sin(this->pulse_time_ * 4.0f);
+				draw_panel(list, bonus_banner_rect, palette.accent, palette.panel_alt, 2.0f);
+				list.draw_rect(
+					labrador::RectangleF(
+						bonus_banner_rect.x + 2.0f,
+						bonus_banner_rect.y + 2.0f,
+						bonus_banner_rect.width - 4.0f,
+						bonus_banner_rect.height - 4.0f),
+					palette.accent.premultiplied(glow));
 
-			const std::string& next_id = save.pending_bonus_boosters.front();
-			const world::BoosterDef* next_booster = world::find_booster(pack, next_id);
-			const std::string next_name = next_booster != nullptr ? next_booster->name : next_id;
-			const std::size_t bonus_count = save.pending_bonus_boosters.size();
-			const std::string bonus_header =
-				"FREE BONUS (" + std::to_string(bonus_count) + ")";
+				const std::string& next_id = save.pending_bonus_boosters.front();
+				const world::BoosterDef* next_booster = world::find_booster(pack, next_id);
+				const std::string next_name = next_booster != nullptr ? next_booster->name : next_id;
+				const std::string bonus_header =
+					"FREE BONUS (" + std::to_string(bonus_count) + ")";
 
-			list.draw_text(
-				small_font,
-				bonus_header,
-				labrador::Vector2F(
-					std::floor(bonus_banner_rect.x + 10.0f),
-					std::floor(bonus_banner_rect.y + 8.0f)),
-				palette.accent);
-			list.draw_text(
-				mono_font,
-				truncate_text(resources, mono_font, next_name, 146.0f),
-				labrador::Vector2F(
-					std::floor(bonus_banner_rect.x + 10.0f),
-					std::floor(bonus_banner_rect.y + 22.0f)),
-				palette.text);
-			list.draw_text(
-				small_font,
-				"Tap to claim!",
-				labrador::Vector2F(
-					std::floor(bonus_banner_rect.x + 10.0f),
-					std::floor(bonus_banner_rect.y + 40.0f)),
-				palette.text_muted);
+				list.draw_text(
+					small_font,
+					bonus_header,
+					labrador::Vector2F(
+						std::floor(bonus_banner_rect.x + 10.0f),
+						std::floor(bonus_banner_rect.y + 7.0f)),
+					palette.accent);
+				list.draw_text(
+					mono_font,
+					truncate_text(resources, mono_font, next_name, 146.0f),
+					labrador::Vector2F(
+						std::floor(bonus_banner_rect.x + 10.0f),
+						std::floor(bonus_banner_rect.y + 21.0f)),
+					palette.text);
+				list.draw_text(
+					small_font,
+					"Tap to claim!",
+					labrador::Vector2F(
+						std::floor(bonus_banner_rect.x + 10.0f),
+						std::floor(bonus_banner_rect.y + 39.0f)),
+					palette.text_muted);
 
-			draw_button(
-				list, resources, mono_font,
-				open_free_btn, "OPEN FREE!", palette,
-				true, false, true);
-		}
+				draw_button(
+					list, resources, mono_font,
+					open_free_btn, "OPEN FREE!", palette,
+					true, false, true);
+			}
 
-		// Booster storefront.
-		if (pack.boosters.empty())
-		{
-			const float empty_y = has_banner ? 156.0f : 120.0f;
-			const labrador::RectangleF empty_panel(24.0f, empty_y, 240.0f, 88.0f);
-			draw_panel(list, empty_panel, palette.border, palette.panel, 1.5f);
-			draw_centered_text(
-				list, resources, mono_font,
-				empty_panel, "No boosters available.", palette.text_muted);
+			// Booster storefront.
+			if (pack.boosters.empty())
+			{
+				const float empty_y = has_banner ? 176.0f : 140.0f;
+				const labrador::RectangleF empty_panel(24.0f, empty_y, 240.0f, 88.0f);
+				draw_panel(list, empty_panel, palette.border, palette.panel, 1.5f);
+				draw_centered_text(
+					list, resources, mono_font,
+					empty_panel, "No boosters available.", palette.text_muted);
+			}
+			else
+			{
+				const std::size_t per_page = this->items_per_page();
+				const std::size_t start_idx = safe_page * per_page;
+
+				for (std::size_t slot = 0; slot < per_page; ++slot)
+				{
+					const std::size_t idx = start_idx + slot;
+					if (idx >= pack.boosters.size())
+					{
+						break;
+					}
+					const world::BoosterDef& booster = pack.boosters[idx];
+					const bool unlocked = world::is_booster_unlocked(save, pack, booster);
+					const bool can_afford = save.currency >= booster.price;
+					const bool can_buy = unlocked && can_afford;
+					const std::vector<rules::ManaColor> colors = collect_booster_colors(booster);
+					const labrador::Colour crest_colour = colors.empty()
+						? palette.accent
+						: palette.mana_colors[rules::color_index(colors.front())];
+
+					const labrador::RectangleF card = booster_card_rect(slot, has_banner);
+					const labrador::Colour card_border = unlocked
+						? (can_afford ? palette.border : palette.panel_alt)
+						: palette.panel_alt;
+					draw_panel(list, card, card_border, palette.panel, 2.0f);
+
+					// Pack icon / crest.
+					draw_pack_crest(
+						list, resources, small_font,
+						labrador::RectangleF(card.x + 8.0f, card.y + 7.0f, 54.0f, 78.0f),
+						crest_colour,
+						count_booster_cards(booster),
+						palette,
+						!unlocked);
+
+					// Name + summary.
+					const float info_x = card.x + 70.0f;
+					const std::string title = truncate_text(resources, mono_font, booster.name, 184.0f);
+					list.draw_text(
+						mono_font,
+						title,
+						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 6.0f)),
+						unlocked ? palette.text : palette.text_muted);
+
+					const std::string summary = truncate_text(
+						resources, small_font, format_booster_summary(booster), 184.0f);
+					list.draw_text(
+						small_font,
+						summary,
+						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 23.0f)),
+						palette.text_muted);
+
+					// Unique color pips.
+					const float pip_cy = card.y + 42.0f;
+					if (colors.empty())
+					{
+						list.draw_text(
+							small_font,
+							"All colors",
+							labrador::Vector2F(std::floor(info_x), std::floor(pip_cy - 5.0f)),
+							palette.text_muted);
+					}
+					else
+					{
+						float pip_cx = info_x + 5.5f;
+						for (const rules::ManaColor color : colors)
+						{
+							const std::string letter(1, rules::to_char(color));
+							draw_mana_pip(
+								list, resources, small_font,
+								labrador::Vector2F(pip_cx, pip_cy),
+								palette.mana_colors[rules::color_index(color)],
+								letter,
+								5.0f);
+							pip_cx += 14.0f;
+						}
+					}
+
+					// Price + lock hint.
+					const std::string price_text = truncate_text(
+						resources, mono_font,
+						std::to_string(booster.price) + " " + pack.currency_name,
+						108.0f);
+					const labrador::Colour price_colour = unlocked
+						? (can_afford ? palette.accent : palette.danger)
+						: palette.text_muted;
+					list.draw_text(
+						mono_font,
+						price_text,
+						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 57.0f)),
+						price_colour);
+
+					if (!unlocked)
+					{
+						list.draw_text(
+							small_font,
+							format_badge_requirement(booster.required_badges),
+							labrador::Vector2F(std::floor(info_x), std::floor(card.y + 74.0f)),
+							palette.danger);
+					}
+
+					draw_button(
+						list, resources, mono_font,
+						booster_buy_button_rect(card),
+						"BUY",
+						palette,
+						can_buy,
+						false,
+						can_buy);
+				}
+			}
 		}
 		else
 		{
-			const std::size_t per_page = this->items_per_page();
-			const std::size_t pages = this->total_pages();
-			const std::size_t safe_page = std::min(this->page_, pages - 1);
-			const std::size_t start_idx = safe_page * per_page;
-
-			for (std::size_t slot = 0; slot < per_page; ++slot)
+			// Singles tab: color filter pills (ALL, W, U, B, R, G).
+			draw_button(
+				list, resources, small_font,
+				filter_pill_rect(0), "ALL", palette,
+				true, !this->color_filter_.has_value(), !this->color_filter_.has_value());
+			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
 			{
-				const std::size_t idx = start_idx + slot;
-				if (idx >= pack.boosters.size())
-				{
-					break;
-				}
-				const world::BoosterDef& booster = pack.boosters[idx];
-				const bool unlocked = world::is_booster_unlocked(save, pack, booster);
-				const bool can_afford = save.currency >= booster.price;
-				const bool can_buy = unlocked && can_afford;
-				const std::vector<rules::ManaColor> colors = collect_booster_colors(booster);
-				const labrador::Colour crest_colour = colors.empty()
-					? palette.accent
-					: palette.mana_colors[rules::color_index(colors.front())];
-
-				const labrador::RectangleF card = booster_card_rect(slot, has_banner);
-				const labrador::Colour card_border = unlocked
-					? (can_afford ? palette.border : palette.panel_alt)
-					: palette.panel_alt;
-				draw_panel(list, card, card_border, palette.panel, 2.0f);
-
-				// Pack icon / crest.
-				draw_pack_crest(
-					list, resources, small_font,
-					labrador::RectangleF(card.x + 8.0f, card.y + 10.0f, 54.0f, 78.0f),
-					crest_colour,
-					count_booster_cards(booster),
-					palette,
-					!unlocked);
-
-				// Name + summary.
-				const float info_x = card.x + 70.0f;
-				const std::string title = truncate_text(resources, mono_font, booster.name, 184.0f);
-				list.draw_text(
-					mono_font,
-					title,
-					labrador::Vector2F(std::floor(info_x), std::floor(card.y + 8.0f)),
-					unlocked ? palette.text : palette.text_muted);
-
-				const std::string summary = truncate_text(
-					resources, small_font, format_booster_summary(booster), 184.0f);
-				list.draw_text(
-					small_font,
-					summary,
-					labrador::Vector2F(std::floor(info_x), std::floor(card.y + 26.0f)),
-					palette.text_muted);
-
-				// Unique color pips.
-				const float pip_cy = card.y + 46.0f;
-				if (colors.empty())
-				{
-					list.draw_text(
-						small_font,
-						"All colors",
-						labrador::Vector2F(std::floor(info_x), std::floor(pip_cy - 5.0f)),
-						palette.text_muted);
-				}
-				else
-				{
-					float pip_cx = info_x + 5.5f;
-					for (const rules::ManaColor color : colors)
-					{
-						const std::string letter(1, rules::to_char(color));
-						draw_mana_pip(
-							list, resources, small_font,
-							labrador::Vector2F(pip_cx, pip_cy),
-							palette.mana_colors[rules::color_index(color)],
-							letter,
-							5.0f);
-						pip_cx += 14.0f;
-					}
-				}
-
-				// Price + lock hint.
-				const std::string price_text = truncate_text(
-					resources, mono_font,
-					std::to_string(booster.price) + " " + pack.currency_name,
-					108.0f);
-				const labrador::Colour price_colour = unlocked
-					? (can_afford ? palette.accent : palette.danger)
-					: palette.text_muted;
-				list.draw_text(
-					mono_font,
-					price_text,
-					labrador::Vector2F(std::floor(info_x), std::floor(card.y + 62.0f)),
-					price_colour);
-
-				if (!unlocked)
-				{
-					list.draw_text(
-						small_font,
-						format_badge_requirement(booster.required_badges),
-						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 80.0f)),
-						palette.danger);
-				}
-
-				draw_button(
-					list, resources, mono_font,
-					buy_button_rect(card),
-					"BUY",
-					palette,
-					can_buy,
-					false,
-					can_buy);
+				const auto color = static_cast<rules::ManaColor>(i);
+				const bool selected = this->color_filter_.has_value() && *this->color_filter_ == color;
+				const labrador::RectangleF pill = filter_pill_rect(i + 1);
+				const labrador::Colour swatch = palette.mana_colors[i];
+				draw_panel(
+					list,
+					pill,
+					selected ? palette.accent : palette.border,
+					selected ? swatch : palette.panel_alt,
+					selected ? 2.0f : 1.0f);
+				draw_centered_text(
+					list, resources, small_font, pill,
+					std::string(1, rules::to_char(color)),
+					selected ? contrasting_ink(swatch) : swatch);
 			}
 
-			// Pagination controls when more than one page.
-			if (pages > 1)
+			if (this->filtered_singles_.empty())
 			{
-				draw_button(
-					list, resources, mono_font,
-					prev_page_btn, "<", palette, true);
+				const labrador::RectangleF empty_panel(24.0f, 176.0f, 240.0f, 88.0f);
+				draw_panel(list, empty_panel, palette.border, palette.panel, 1.5f);
 				draw_centered_text(
 					list, resources, mono_font,
-					page_label_rect,
-					std::to_string(safe_page + 1) + " / " + std::to_string(pages),
-					palette.text);
-				draw_button(
-					list, resources, mono_font,
-					next_page_btn, ">", palette, true);
+					empty_panel, "No cards match filter.", palette.text_muted);
 			}
+			else
+			{
+				const int max_copies = std::max(1, pack.max_copies_per_card);
+				const std::size_t start_idx = safe_page * singles_per_page;
+				for (std::size_t slot = 0; slot < singles_per_page; ++slot)
+				{
+					const std::size_t list_idx = start_idx + slot;
+					if (list_idx >= this->filtered_singles_.size())
+					{
+						break;
+					}
+					const rules::CardDef& card = pack.cards[this->filtered_singles_[list_idx]];
+					const int owned = world::owned_card_count(save, pack, card.id);
+					const bool maxed = owned >= max_copies;
+					const int price = world::single_card_price(pack, card);
+					const bool can_afford = save.currency >= price;
+					const bool can_buy = !maxed && can_afford;
+
+					const labrador::RectangleF row = single_row_rect(slot);
+					draw_panel(
+						list, row,
+						maxed ? palette.panel_alt : palette.border,
+						palette.panel, 1.5f);
+
+					// Left color stripe.
+					list.draw_rect(
+						labrador::RectangleF(row.x + 2.0f, row.y + 2.0f, 5.0f, row.height - 4.0f),
+						card_accent_colour(card, palette));
+
+					// Name (top line).
+					const std::string name_text = truncate_text(
+						resources, mono_font, card.name, 168.0f);
+					list.draw_text(
+						mono_font,
+						name_text,
+						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
+						maxed ? palette.text_muted : palette.text);
+
+					// Rarity badge + short type/cost tag (middle line).
+					const labrador::Colour r_col = rarity_colour(card.rarity, palette);
+					const labrador::RectangleF rarity_box(row.x + 11.0f, row.y + 21.0f, 13.0f, 12.0f);
+					list.draw_rect(rarity_box, r_col);
+					draw_centered_text(
+						list, resources, small_font, rarity_box,
+						rarity_short_label(card.rarity), contrasting_ink(r_col));
+
+					const std::string meta = truncate_text(
+						resources, small_font, compact_type_and_cost(card), 152.0f);
+					list.draw_text(
+						small_font,
+						meta,
+						labrador::Vector2F(std::floor(row.x + 28.0f), std::floor(row.y + 22.0f)),
+						palette.text_muted);
+
+					// Owned/max count (bottom line).
+					const std::string owned_text = maxed
+						? "MAX " + std::to_string(owned) + "/" + std::to_string(max_copies)
+						: "OWN " + std::to_string(owned) + "/" + std::to_string(max_copies);
+					const labrador::Colour owned_colour = maxed
+						? palette.success
+						: (owned > 0 ? palette.text : palette.text_muted);
+					list.draw_text(
+						small_font,
+						owned_text,
+						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 35.0f)),
+						owned_colour);
+
+					// Divider separating inspect area from buy controls.
+					list.draw_rect(
+						labrador::RectangleF(row.x + 184.0f, row.y + 5.0f, 1.0f, row.height - 10.0f),
+						palette.panel_alt);
+
+					// Price above BUY button.
+					const labrador::RectangleF price_rect(row.x + 188.0f, row.y + 3.0f, 72.0f, 13.0f);
+					const std::string price_label = maxed
+						? "OWNED"
+						: format_single_price(resources, small_font, price, pack.currency_name, 72.0f);
+					const labrador::Colour price_colour = maxed
+						? palette.success
+						: (can_afford ? palette.accent : palette.danger);
+					draw_centered_text(list, resources, small_font, price_rect, price_label, price_colour);
+
+					// Buy / Max button.
+					const char* btn_label = maxed ? "MAX" : "BUY";
+					draw_button(
+						list, resources, mono_font,
+						single_buy_button_rect(row),
+						btn_label,
+						palette,
+						can_buy,
+						false,
+						can_buy);
+				}
+			}
+		}
+
+		// Pagination controls when more than one page.
+		if (pages > 1)
+		{
+			draw_button(
+				list, resources, mono_font,
+				prev_page_btn, "<", palette, true);
+			draw_centered_text(
+				list, resources, mono_font,
+				page_label_rect,
+				std::to_string(safe_page + 1) + " / " + std::to_string(pages),
+				palette.text);
+			draw_button(
+				list, resources, mono_font,
+				next_page_btn, ">", palette, true);
 		}
 
 		// Brief status toast.
 		if (!this->toast_text_.empty() && this->toast_timer_ > 0.0f)
 		{
 			const float alpha = std::min(1.0f, this->toast_timer_ / 0.35f);
+			const labrador::Colour border = this->toast_is_success_ ? palette.success : palette.danger;
 			draw_panel(
 				list, toast_rect,
-				palette.danger.premultiplied(alpha),
+				border.premultiplied(alpha),
 				palette.panel.premultiplied(0.92f * alpha),
 				1.0f);
 			draw_centered_text(
@@ -744,5 +1252,22 @@ namespace manaclub::game
 
 		// Bottom BACK button.
 		draw_button(list, resources, mono_font, back_btn, "BACK", palette, true);
+
+		// Card inspector overlay on top of everything.
+		if (this->inspected_card_index_.has_value() &&
+			*this->inspected_card_index_ < pack.cards.size())
+		{
+			const rules::CardDef& card = pack.cards[*this->inspected_card_index_];
+			draw_card_inspector_overlay(
+				list, resources,
+				title_font, mono_font, small_font,
+				card, nullptr,
+				this->inspected_wrapped_rules_,
+				this->inspected_wrapped_flavor_,
+				palette,
+				true,
+				"Tap anywhere / Esc to close",
+				&this->session_->assets);
+		}
 	}
 }

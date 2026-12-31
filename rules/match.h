@@ -37,6 +37,7 @@ namespace manaclub::rules
 		none,
 		player,
 		permanent,
+		stack_item,
 	};
 
 	struct Target
@@ -51,6 +52,7 @@ namespace manaclub::rules
 	{
 		spell,
 		triggered_ability,
+		activated_ability,
 	};
 
 	struct StackItem
@@ -76,6 +78,7 @@ namespace manaclub::rules
 
 	inline constexpr int max_triggers_per_turn = 64;
 	inline constexpr int default_max_creature_slots = 4;
+	inline constexpr int default_max_support_slots = 4;
 
 	struct BlockAssignment
 	{
@@ -108,6 +111,7 @@ namespace manaclub::rules
 		int temp_power = 0;
 		int temp_toughness = 0;
 		bool dealt_deathtouch_damage = false;
+		int attached_to = 0;
 	};
 
 	struct PlayerState
@@ -116,6 +120,7 @@ namespace manaclub::rules
 		std::vector<std::string> library;
 		std::vector<std::string> hand;
 		std::vector<std::string> graveyard;
+		std::vector<std::string> exile;
 		ManaPool mana_pool;
 		int lands_played_this_turn = 0;
 		bool lost_by_empty_draw = false;
@@ -123,6 +128,7 @@ namespace manaclub::rules
 		bool mulligan_kept = false;
 		int bottom_cards_needed = 0;
 		std::vector<int> manual_tapped_lands;
+		std::vector<ManaColor> manual_tapped_colors;
 	};
 
 	struct MatchState
@@ -145,6 +151,7 @@ namespace manaclub::rules
 		int next_stack_id = 1;
 		int triggers_queued_this_turn = 0;
 		int max_creature_slots = default_max_creature_slots;
+		int max_support_slots = default_max_support_slots;
 		std::vector<std::string> action_log;
 	};
 
@@ -155,7 +162,8 @@ namespace manaclub::rules
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
 		std::uint64_t seed,
-		int max_creature_slots = default_max_creature_slots);
+		int max_creature_slots = default_max_creature_slots,
+		int max_support_slots = default_max_support_slots);
 
 	// Starts a deterministic match in Phase::mulligan so both players perform
 	// London Mulligan decisions before turn 1 main_1 begins.
@@ -164,7 +172,8 @@ namespace manaclub::rules
 		const std::vector<std::string>& deck_1,
 		std::uint64_t seed,
 		int starting_player = 0,
-		int max_creature_slots = default_max_creature_slots);
+		int max_creature_slots = default_max_creature_slots,
+		int max_support_slots = default_max_support_slots);
 
 	// Queries
 	bool match_over(const MatchState& state) noexcept;
@@ -172,8 +181,24 @@ namespace manaclub::rules
 	Permanent* find_permanent(MatchState& state, int instance_id) noexcept;
 	int effective_power(const Permanent& perm, const CardDef& def) noexcept;
 	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept;
+	int effective_power(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept;
+	int effective_toughness(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept;
+	KeywordFlags effective_keywords(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept;
 
 	int occupied_creature_slots(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	int occupied_support_slots(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int player) noexcept;
@@ -183,6 +208,10 @@ namespace manaclub::rules
 		int player,
 		std::string_view token_card_id) noexcept;
 	bool has_slot_for_creature(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	bool has_slot_for_support(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int player) noexcept;
@@ -264,7 +293,8 @@ namespace manaclub::rules
 		MatchState& state,
 		const CardCatalog& catalog,
 		int player,
-		int permanent_id);
+		int permanent_id,
+		std::optional<ManaColor> chosen_color = std::nullopt);
 	bool undo_last_land_tap(
 		MatchState& state,
 		const CardCatalog& catalog,
@@ -301,6 +331,18 @@ namespace manaclub::rules
 		int player,
 		std::size_t hand_index,
 		Target target = {});
+	bool can_activate_equip(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int equipment_perm_id,
+		int target_perm_id) noexcept;
+	bool activate_equip(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int equipment_perm_id,
+		int target_perm_id);
 
 	// Combat
 	bool declare_attackers(

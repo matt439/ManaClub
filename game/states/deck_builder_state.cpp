@@ -138,9 +138,15 @@ namespace manaclub::game
 		{
 			if (card.type == rules::CardType::land)
 			{
-				return card.produces.has_value()
-					? static_cast<int>(rules::color_index(*card.produces))
-					: 5;
+				if (card.produces.has_value())
+				{
+					return static_cast<int>(rules::color_index(*card.produces));
+				}
+				if (!card.produces_colors.empty())
+				{
+					return static_cast<int>(rules::color_index(card.produces_colors.front()));
+				}
+				return 5;
 			}
 			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
 			{
@@ -162,7 +168,7 @@ namespace manaclub::game
 			}
 			if (card.type == rules::CardType::land)
 			{
-				return card.produces.has_value() && *card.produces == *filter;
+				return rules::card_produces_color(card, *filter);
 			}
 			return card.cost.colored[rules::color_index(*filter)] > 0;
 		}
@@ -172,15 +178,30 @@ namespace manaclub::game
 			switch (card.type)
 			{
 			case rules::CardType::land:
-				return card.produces.has_value()
-					? std::string("LND +") + rules::to_char(*card.produces)
-					: "LND";
+			{
+				const std::vector<rules::ManaColor> colors = rules::card_mana_colors(card);
+				if (colors.empty())
+				{
+					return "LND";
+				}
+				std::string out = "LND +";
+				for (std::size_t i = 0; i < colors.size(); ++i)
+				{
+					if (i > 0) out.push_back('/');
+					out.push_back(rules::to_char(colors[i]));
+				}
+				return out;
+			}
 			case rules::CardType::creature:
 				return "CRT " + std::to_string(card.power) + "/" + std::to_string(card.toughness);
 			case rules::CardType::sorcery:
 				return "SORC";
 			case rules::CardType::instant:
 				return "INST";
+			case rules::CardType::artifact:
+				return card.is_equipment ? "EQP" : "ART";
+			case rules::CardType::enchantment:
+				return card.is_aura ? "AURA" : "ENCH";
 			}
 			return "";
 		}
@@ -244,7 +265,9 @@ namespace manaclub::game
 		std::vector<const rules::CardDef*> lands;
 		for (const rules::CardDef& card : this->session_->pack.cards)
 		{
-			if (world::is_unlimited_land(card))
+			if (world::is_unlimited_land(card) &&
+				card.produces.has_value() &&
+				card.produces_colors.empty())
 			{
 				lands.push_back(&card);
 			}
@@ -468,7 +491,9 @@ namespace manaclub::game
 				break;
 			case TypeFilter::spell:
 				type_ok = (card.type == rules::CardType::sorcery ||
-					card.type == rules::CardType::instant);
+					card.type == rules::CardType::instant ||
+					card.type == rules::CardType::artifact ||
+					card.type == rules::CardType::enchantment);
 				break;
 			case TypeFilter::land:
 				type_ok = (card.type == rules::CardType::land);
@@ -1469,14 +1494,20 @@ namespace manaclub::game
 						row.x + 171.0f, row.y + 28.0f,
 						card->cost, pal, 4.0f);
 				}
-				else if (card->produces.has_value())
+				else
 				{
-					draw_mana_pip(
-						list, resources, this->session_->small_font,
-						labrador::Vector2F(row.x + 166.0f, row.y + 28.0f),
-						accent,
-						std::string(1, rules::to_char(*card->produces)),
-						4.0f);
+					const std::vector<rules::ManaColor> colors = rules::card_mana_colors(*card);
+					float px = row.x + 166.0f;
+					for (auto it = colors.rbegin(); it != colors.rend(); ++it)
+					{
+						draw_mana_pip(
+							list, resources, this->session_->small_font,
+							labrador::Vector2F(px, row.y + 28.0f),
+							pal.mana_colors[rules::color_index(*it)],
+							std::string(1, rules::to_char(*it)),
+							4.0f);
+						px -= 9.5f;
+					}
 				}
 
 				const int in_deck = this->count_in_deck(card_id);

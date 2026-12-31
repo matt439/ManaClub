@@ -85,6 +85,7 @@ namespace manaclub::game
 			}
 			bool has_enters = false;
 			bool has_dies = false;
+			bool has_attacks = false;
 			for (const rules::TriggerDef& trg : def.triggers)
 			{
 				if (trg.event == rules::TriggerEvent::when_enters)
@@ -95,18 +96,45 @@ namespace manaclub::game
 				{
 					has_dies = true;
 				}
+				else if (trg.event == rules::TriggerEvent::when_attacks)
+				{
+					has_attacks = true;
+				}
 			}
-			if (has_enters && !has_dies) return "ETB";
-			if (has_dies && !has_enters) return "DIES";
+			const int count = (has_enters ? 1 : 0) + (has_dies ? 1 : 0) + (has_attacks ? 1 : 0);
+			if (count == 1)
+			{
+				if (has_enters) return "ETB";
+				if (has_dies) return "DIES";
+				if (has_attacks) return "ATK";
+			}
 			return "TRG";
 		}
 
 		std::string format_spotlight_meta(const rules::CardDef& def)
 		{
 			std::string line(rules::to_string(def.type));
-			if (def.type == rules::CardType::land && def.produces.has_value())
+			if (def.type == rules::CardType::artifact && def.is_equipment)
 			{
-				line += " [+" + std::string(1, rules::to_char(*def.produces)) + "]";
+				line += " - equip";
+			}
+			else if (def.type == rules::CardType::enchantment && def.is_aura)
+			{
+				line += " - aura";
+			}
+			else if (def.type == rules::CardType::land)
+			{
+				const std::vector<rules::ManaColor> colors = rules::card_mana_colors(def);
+				if (!colors.empty())
+				{
+					line += " [+";
+					for (std::size_t i = 0; i < colors.size(); ++i)
+					{
+						if (i > 0) line.push_back('/');
+						line.push_back(rules::to_char(colors[i]));
+					}
+					line.push_back(']');
+				}
 			}
 			return line;
 		}
@@ -854,14 +882,20 @@ namespace manaclub::game
 				header.x + header.width - 4.0f, header.y + header.height * 0.5f,
 				def->cost, palette, 4.2f);
 		}
-		else if (def->produces.has_value())
+		else
 		{
-			draw_mana_pip(
-				list, resources, small_font,
-				labrador::Vector2F(header.x + header.width - 9.0f, header.y + header.height * 0.5f),
-				palette.panel,
-				std::string(1, rules::to_char(*def->produces)),
-				4.5f);
+			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(*def);
+			float px = header.x + header.width - 9.0f;
+			for (auto it = colors.rbegin(); it != colors.rend(); ++it)
+			{
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(px, header.y + header.height * 0.5f),
+					palette.mana_colors[rules::color_index(*it)],
+					std::string(1, rules::to_char(*it)),
+					4.5f);
+				px -= 10.5f;
+			}
 		}
 
 		// Art frame (pack PNG art or tinted fallback).

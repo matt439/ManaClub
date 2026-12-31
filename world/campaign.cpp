@@ -353,7 +353,7 @@ namespace manaclub::world
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept
 	{
-		return card.type == rules::CardType::land;
+		return card.type == rules::CardType::land && card.produces_colors.size() <= 1;
 	}
 
 	int owned_card_count(
@@ -398,6 +398,57 @@ namespace manaclub::world
 			}
 		}
 		return total;
+	}
+
+	int single_card_price(const PackData& /*pack*/, const rules::CardDef& card) noexcept
+	{
+		if (is_unlimited_land(card) || card.is_token)
+		{
+			return 0;
+		}
+		switch (card.rarity)
+		{
+		case rules::CardRarity::common: return 40;
+		case rules::CardRarity::uncommon: return 100;
+		case rules::CardRarity::rare: return 220;
+		}
+		return 0;
+	}
+
+	bool can_buy_single_card(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id) noexcept
+	{
+		const rules::CardDef* card = find_card(pack, card_id);
+		if (card == nullptr || is_unlimited_land(*card) || card->is_token)
+		{
+			return false;
+		}
+		const int price = single_card_price(pack, *card);
+		if (price <= 0)
+		{
+			return false;
+		}
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+		return owned_card_count(save, pack, card_id) < max_copies &&
+			save.currency >= price;
+	}
+
+	std::optional<int> buy_single_card(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id)
+	{
+		if (!can_buy_single_card(save, pack, card_id))
+		{
+			return std::nullopt;
+		}
+		const rules::CardDef* card = find_card(pack, card_id);
+		const int price = single_card_price(pack, *card);
+		save.currency -= price;
+		++save.collection[card->id];
+		return price;
 	}
 
 	DeckValidationResult validate_custom_deck(

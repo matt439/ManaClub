@@ -35,6 +35,7 @@ offending ID.
 | `min_deck_size` | integer | yes | Must be `>= 1` (standard: `40`) |
 | `max_copies_per_card` | integer | yes | Must be `>= 1` (standard: `4`; exempt for lands) |
 | `max_creature_slots` | integer | no | Fixed battlefield creature slot cap per side (default `4`, must be `>= 1`). Same-name tokens stack into 1 slot. |
+| `max_support_slots` | integer | no | Fixed battlefield support (artifact/enchantment) slot cap per side (default `4`, must be `>= 1`). |
 | `starter_decks` | string[] | yes | Non-empty list of valid deck IDs from `decks.json` |
 | `audio` | object | no | Optional BGM asset stems (see below) |
 | `art_sheets` | object | no | Optional sprite sheet asset stems (see below) |
@@ -90,15 +91,23 @@ Root object: `{ "cards": [ ... ] }`.
 | `id` | identifier string | yes | Unique card ID within pack |
 | `name` | string | yes | Non-empty display name |
 | `cost` | string | yes | Mana cost like `""`, `"R"`, `"1U"`, `"2BB"`, `"10G"` (uppercase `W`/`U`/`B`/`R`/`G` + optional generic digits) |
-| `type` | string | yes | `"land"`, `"creature"`, `"sorcery"`, or `"instant"` |
+| `type` | string | yes | `"land"`, `"creature"`, `"sorcery"`, `"instant"`, `"artifact"`, or `"enchantment"` |
 | `rarity` | string | no | `"common"`, `"uncommon"`, or `"rare"` (default `"common"`) |
 | `subtypes` | string[] | no | Generic tribal/group tags (default `[]`) |
-| `produces` | string | land only | Single mana color letter: `"W"`, `"U"`, `"B"`, `"R"`, or `"G"` |
+| `produces` | string | land only | Single mana color letter: `"W"`, `"U"`, `"B"`, `"R"`, or `"G"`. Land cards must define `produces` or non-empty `produces_colors`. Forbidden on non-lands. |
+| `produces_colors` | string[] | land only | Mana color array (e.g. `["W", "G"]`) for dual/multi-color lands (default `[]`). Lands with 2+ colors are collectible and subject to `max_copies_per_card` (not unlimited basic lands). Forbidden on non-lands. |
+| `enters_tapped` | boolean | no | Permanent enters the battlefield tapped (default `false`; e.g. tap-dual lands) |
 | `color` | string | no | Optional color identity letter (`"W"`, `"U"`, `"B"`, `"R"`, or `"G"`) for tokens/colorless frames |
 | `is_token` | boolean | no | Marks a creature template as an uncollectible token (default `false`; forbidden in decks/boosters/gallery) |
+| `is_equipment` | boolean | no | Marks an `artifact` card as Equipment (default `false`; only valid when `type == "artifact"`) |
+| `is_aura` | boolean | no | Marks an `enchantment` card as an Aura (default `false`; only valid when `type == "enchantment"`) |
+| `equip_cost` | string | no | Mana cost string for activating Equip (default `""`; only valid when `is_equipment == true`, non-negative generic/colored) |
+| `grants_power` | integer | no | Power bonus granted to equipped/enchanted creature (default `0`; only valid when `is_equipment || is_aura`) |
+| `grants_toughness` | integer | no | Toughness bonus granted to equipped/enchanted creature (default `0`; only valid when `is_equipment || is_aura`) |
+| `grants_keywords` | string[] | no | Keywords granted to equipped/enchanted creature (default `[]`; only valid when `is_equipment || is_aura`) |
 | `power` | integer | creature | Must be `>= 0` (default `0`) |
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
-| `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"` |
+| `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"` |
 | `effect` | object | no | Composable spell effect (see below) |
 | `triggers` | object[] | no | Triggered abilities (see below; default `[]`) |
 | `rules_text` | string | no | Short player-facing card text (default `""`) |
@@ -111,7 +120,7 @@ Used for both spell `effect` and trigger `effect`.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, or `"create_tokens"` |
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"exile_creature"`, or `"counter_spell"` |
 | `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`) |
 | `power_delta` | integer | no | Power modifier (default `0`; used by `buff_until_eot`) |
 | `toughness_delta` | integer | no | Toughness modifier (default `0`; used by `buff_until_eot`) |
@@ -121,7 +130,9 @@ Used for both spell `effect` and trigger `effect`.
 Effect validation rules (`world::validate_pack`):
 - `add_plus_counters` requires `amount >= 1` and forbids `target: "any"`.
 - `create_tokens` requires `amount >= 1`, `target: "default_target"`, and a `token_id` referencing a creature card with `is_token: true`. Non-`create_tokens` effects must omit `token_id`.
-- `target: "self"` is only allowed on `"when_enters"` triggers (forbidden on
+- `exile_creature` allows `target` in `{"default_target", "creature", "friendly_creature"}` (forbids `"any"` and `"self"`).
+- `counter_spell` requires `target: "default_target"` (targets a spell on the stack).
+- `target: "self"` is only allowed on `"when_enters"` and `"when_attacks"` triggers (forbidden on
   non-trigger spells and on `"when_dies"` triggers).
 - `deal_damage`, `draw_cards`, and `gain_life` require `amount >= 1`.
 
@@ -129,7 +140,7 @@ Effect validation rules (`world::validate_pack`):
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `event` | string | yes | `"when_enters"` or `"when_dies"` |
+| `event` | string | yes | `"when_enters"`, `"when_dies"`, or `"when_attacks"` |
 | `effect` | object | yes | Composable `effect` object (validated with trigger rules above) |
 
 ## `decks.json`
@@ -144,7 +155,7 @@ Each deck object:
 Validation rules:
 - Every `card_id` must exist in `cards.json`.
 - Total expanded card count must be `>= min_deck_size`.
-- Non-land cards must not exceed `max_copies_per_card`.
+- Basic lands (`type: "land"` with `produces_colors.size() <= 1`) are exempt from `max_copies_per_card` and unlimited in deckbuilding. Multi-color dual lands (`produces_colors.size() >= 2`) are collectible and capped at `max_copies_per_card`.
 
 ## `clubs.json`
 

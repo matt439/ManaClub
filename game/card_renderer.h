@@ -47,7 +47,10 @@ namespace manaclub::game
 		TileHighlight highlight,
 		float flash_alpha = 0.0f,
 		const PackAssets* assets = nullptr,
-		const TokenStackVisual* stack = nullptr);
+		const TokenStackVisual* stack = nullptr,
+		const rules::MatchState* match = nullptr,
+		const rules::CardCatalog* catalog = nullptr,
+		int attached_count = 0);
 
 	void draw_hand_card_tile(
 		labrador::DrawList& list,
@@ -74,5 +77,8 @@ namespace manaclub::game
 		bool draw_backdrop = true,
 		const std::string& footer_hint = "Tap anywhere / Esc to close",
 		const PackAssets* assets = nullptr,
-		std::string_view stack_summary = {});
+		std::string_view stack_summary = {},
+		const rules::MatchState* match = nullptr,
+		const rules::CardCatalog* catalog = nullptr,
+		std::string_view attached_summary = {});
 }

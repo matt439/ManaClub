@@ -681,7 +681,9 @@ namespace manaclub::game
 		this->pending_return_to_title_ = false;
 		this->hub_mode_ = true;
 		this->dialogue_rematch_mode_ = false;
+		this->dialogue_focus_ = 0;
 		this->pending_station_kind_.reset();
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->rebuild_room();
 		this->player_pos_ = this->room_.spawn;
@@ -695,6 +697,7 @@ namespace manaclub::game
 
 	void ClubOverworldState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->rebuild_room();
 		if (this->handle_pending_transitions())
@@ -782,6 +785,7 @@ namespace manaclub::game
 		{
 			this->pending_return_to_title_ = false;
 			this->close_dialogue();
+			this->session_->stop_rumble();
 			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 			return true;
 		}
@@ -792,6 +796,7 @@ namespace manaclub::game
 			{
 				this->session_->victory_shown_this_session = true;
 				this->close_dialogue();
+				this->session_->stop_rumble();
 				this->context()->push(std::make_unique<VictoryState>(this->session_));
 				return true;
 			}
@@ -1065,6 +1070,7 @@ namespace manaclub::game
 
 	void ClubOverworldState::activate_station(RoomStationKind kind)
 	{
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		switch (kind)
 		{
@@ -1176,6 +1182,7 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_back, 0.6f);
 			return;
 		}
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(std::make_unique<SettingsState>(
 			this->session_,
@@ -1216,6 +1223,7 @@ namespace manaclub::game
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->dialogue_npc_index_ = npc_index;
 		this->dialogue_npc_unlocked_ = unlocked;
+		this->dialogue_focus_ = unlocked ? 0 : 1;
 		this->dialogue_wrapped_text_ = resources->wrap_text(
 			this->session_->mono_font, body_text, 238.0f);
 		this->path_.clear();
@@ -1285,6 +1293,7 @@ namespace manaclub::game
 		this->dialogue_rematch_mode_ = false;
 
 		const std::uint64_t seed = this->session_->next_rng_seed();
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 
 		auto duel = std::make_unique<DuelState>(
@@ -1488,20 +1497,20 @@ namespace manaclub::game
 		const PointerSnapshot& ptr,
 		bool has_pointer_hold) const noexcept
 	{
-		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		if (kb.held(labrador::Key::up) || kb.held(labrador::Key::w))
+		const UiInputSnapshot& ui = this->session_->last_ui_input();
+		if (ui.is_held(UiNavAction::up))
 		{
 			return FacingDir::up;
 		}
-		if (kb.held(labrador::Key::down) || kb.held(labrador::Key::s))
+		if (ui.is_held(UiNavAction::down))
 		{
 			return FacingDir::down;
 		}
-		if (kb.held(labrador::Key::left) || kb.held(labrador::Key::a))
+		if (ui.is_held(UiNavAction::left))
 		{
 			return FacingDir::left;
 		}
-		if (kb.held(labrador::Key::right) || kb.held(labrador::Key::d))
+		if (ui.is_held(UiNavAction::right))
 		{
 			return FacingDir::right;
 		}
@@ -1540,6 +1549,8 @@ namespace manaclub::game
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
 		// Advance current tile-to-tile interpolation.
 		if (this->moving_)
@@ -1555,27 +1566,106 @@ namespace manaclub::game
 			}
 		}
 
-		// Keyboard shortcuts.
-		if (keyboard.pressed(labrador::Key::escape))
+		// Unified keyboard / gamepad navigation.
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			this->handle_cancel();
 			return;
 		}
-		if (keyboard.pressed(labrador::Key::enter) || keyboard.pressed(labrador::Key::space))
+		if (this->dialogue_npc_index_.has_value())
 		{
-			this->handle_interact();
-			return;
+			const bool can_rematch = !this->hub_mode_ &&
+				this->club_index_ < this->session_->pack.clubs.size() &&
+				this->dialogue_npc_unlocked_ &&
+				world::is_npc_defeated(this->session_->save,
+					this->session_->pack.clubs[this->club_index_].npcs[*this->dialogue_npc_index_].id) &&
+				(this->session_->pack.clubs[this->club_index_].npcs[*this->dialogue_npc_index_].role == world::NpcRole::leader ||
+				 this->session_->pack.clubs[this->club_index_].npcs[*this->dialogue_npc_index_].role == world::NpcRole::champion);
+
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				if (this->dialogue_npc_unlocked_)
+				{
+					this->dialogue_focus_ = (this->dialogue_focus_ == 0) ? 1 : 0;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				if (can_rematch)
+				{
+					this->dialogue_focus_ = (this->dialogue_focus_ == 2) ? 0 : 2;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::alt_x) && can_rematch)
+			{
+				const auto& npc = this->session_->pack.clubs[this->club_index_].npcs[*this->dialogue_npc_index_];
+				this->dialogue_rematch_mode_ = !this->dialogue_rematch_mode_;
+				const std::string text = (this->dialogue_rematch_mode_ && !npc.rematch_greeting.empty())
+					? npc.rematch_greeting
+					: npc.greeting;
+				this->dialogue_wrapped_text_ = this->session_->app->render_resources()->wrap_text(
+					this->session_->mono_font, text, 238.0f);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->dialogue_focus_ == 2 && can_rematch)
+				{
+					const auto& npc = this->session_->pack.clubs[this->club_index_].npcs[*this->dialogue_npc_index_];
+					this->dialogue_rematch_mode_ = !this->dialogue_rematch_mode_;
+					const std::string text = (this->dialogue_rematch_mode_ && !npc.rematch_greeting.empty())
+						? npc.rematch_greeting
+						: npc.greeting;
+					this->dialogue_wrapped_text_ = this->session_->app->render_resources()->wrap_text(
+						this->session_->mono_font, text, 238.0f);
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->dialogue_focus_ == 0 && this->dialogue_npc_unlocked_)
+				{
+					this->launch_selected_duel();
+				}
+				else
+				{
+					this->close_dialogue();
+				}
+				return;
+			}
 		}
-		if (!this->dialogue_npc_index_.has_value())
+		else
 		{
-			if (keyboard.pressed(labrador::Key::q) || keyboard.pressed(labrador::Key::left_bracket))
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				this->handle_interact();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::tab_prev) || keyboard.pressed(labrador::Key::left_bracket))
 			{
 				this->cycle_club(-1);
 				return;
 			}
-			if (keyboard.pressed(labrador::Key::e) || keyboard.pressed(labrador::Key::right_bracket))
+			if (ui.is_pressed(UiNavAction::tab_next) || keyboard.pressed(labrador::Key::right_bracket))
 			{
 				this->cycle_club(1);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::alt_x))
+			{
+				this->activate_station(RoomStationKind::shop);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::alt_y))
+			{
+				this->activate_station(RoomStationKind::deck_pc);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::back))
+			{
+				this->open_club_hall_list();
 				return;
 			}
 		}
@@ -2427,6 +2517,21 @@ namespace manaclub::game
 				palette, false, false, false);
 		}
 		draw_button(list, resources, mono_font, offset_rect_y(dlg_close_btn, eh), "CLOSE", palette);
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			const bool can_rematch = unlocked && beaten &&
+				(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
+			labrador::RectangleF target = offset_rect_y(dlg_close_btn, eh);
+			if (this->dialogue_focus_ == 2 && can_rematch)
+			{
+				target = offset_rect_y(dlg_rematch_btn, eh);
+			}
+			else if (this->dialogue_focus_ == 0 && unlocked)
+			{
+				target = offset_rect_y(dlg_duel_btn, eh);
+			}
+			draw_focus_ring(list, target, palette, this->anim_time_);
+		}
 	}
 
 	void ClubOverworldState::draw(labrador::Renderer& renderer) const
@@ -2452,6 +2557,28 @@ namespace manaclub::game
 
 		// Top half (y=0..256): 2x zoomed walkable 9x8 pixel room + HUD bar.
 		this->draw_room(list, resources);
+		if (this->session_->last_ui_input().show_focus_ring() &&
+			!this->dialogue_npc_index_.has_value())
+		{
+			const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
+			const bool facing_interactable =
+				npc_at(this->room_, ahead) != nullptr ||
+				station_at(this->room_, ahead) != nullptr ||
+				ahead == this->room_.plinth_pos ||
+				ahead == this->room_.door_left ||
+				ahead == this->room_.door_right ||
+				ahead == this->room_.door_bottom;
+			const GridPos ring_pos = facing_interactable ? ahead : this->player_pos_;
+			draw_focus_ring(
+				list,
+				labrador::RectangleF(
+					static_cast<float>(ring_pos.x) * overworld_tile_px + 1.0f,
+					static_cast<float>(ring_pos.y) * overworld_tile_px + 1.0f,
+					overworld_tile_px - 2.0f,
+					overworld_tile_px - 2.0f),
+				palette,
+				this->anim_time_);
+		}
 		this->draw_top_hud(list, resources);
 
 		// Crisp horizontal handheld bezel divider.

@@ -363,15 +363,18 @@ namespace manaclub::game
 		this->singles_page_ = 0;
 		this->close_inspector();
 		this->pulse_time_ = 0.0f;
+		this->focus_index_ = 0;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
 		this->toast_is_success_ = false;
+		this->session_->stop_rumble();
 		this->rebuild_filtered_singles();
 		this->refresh_view();
 	}
 
 	void ShopState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->rebuild_filtered_singles();
 		this->clamp_page();
 		this->refresh_view();
@@ -394,6 +397,7 @@ namespace manaclub::game
 			return;
 		}
 		this->tab_ = tab;
+		this->focus_index_ = 0;
 		this->close_inspector();
 		this->clamp_page();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -569,6 +573,7 @@ namespace manaclub::game
 		this->session_->persist_save();
 		this->clamp_page();
 
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
@@ -611,6 +616,7 @@ namespace manaclub::game
 		}
 
 		this->session_->persist_save();
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
@@ -672,28 +678,21 @@ namespace manaclub::game
 
 		this->clamp_page();
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
-		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		bool back_requested = keyboard.pressed(labrador::Key::escape);
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
-		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
-			{
-				back_requested = true;
-			}
-		}
+		bool back_requested = ui.is_pressed(UiNavAction::cancel);
 
 		// Inspector overlay intercepts taps and Escape/B.
 		if (this->inspected_card_index_.has_value())
 		{
-			if (back_requested || ptr.tap_released)
+			if (back_requested || ui.is_pressed(UiNavAction::confirm) || ptr.tap_released)
 			{
 				this->close_inspector();
 				this->session_->audio.play_sfx(SfxId::ui_back);
@@ -701,30 +700,98 @@ namespace manaclub::game
 			return;
 		}
 
-		int page_delta = 0;
-		if (keyboard.pressed(labrador::Key::left) || keyboard.pressed(labrador::Key::a))
-		{
-			page_delta -= 1;
-		}
-		if (keyboard.pressed(labrador::Key::right) || keyboard.pressed(labrador::Key::d))
-		{
-			page_delta += 1;
-		}
-		if (keyboard.pressed(labrador::Key::tab))
+		// LB / RB switches Boosters / Singles tabs.
+		if (ui.is_pressed(UiNavAction::tab_prev) || ui.is_pressed(UiNavAction::tab_next))
 		{
 			this->set_tab(this->tab_ == ShopTab::packs ? ShopTab::singles : ShopTab::packs);
 			return;
 		}
 
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		int page_delta = 0;
+		const bool has_banner = (this->tab_ == ShopTab::packs) &&
+			!this->session_->save.pending_bonus_boosters.empty();
+		const std::size_t per_page = this->items_per_page();
+		const std::size_t total_items = (this->tab_ == ShopTab::packs)
+			? this->session_->pack.boosters.size()
+			: this->filtered_singles_.size();
+		const std::size_t start_idx = this->active_page() * per_page;
+		const std::size_t vis_count = (total_items > start_idx)
+			? std::min(per_page, total_items - start_idx)
+			: 0;
+		const std::size_t nav_slots = (has_banner ? 1u : 0u) + vis_count + 1u; // +1 for BACK
+		if (this->focus_index_ >= nav_slots)
 		{
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
+			this->focus_index_ = 0;
+		}
+
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_index_ = (this->focus_index_ + nav_slots - 1) % nav_slots;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_index_ = (this->focus_index_ + 1) % nav_slots;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::left))
+		{
+			page_delta -= 1;
+		}
+		if (ui.is_pressed(UiNavAction::right))
+		{
+			page_delta += 1;
+		}
+		if (ui.is_pressed(UiNavAction::alt_x) && this->tab_ == ShopTab::singles)
+		{
+			if (this->focus_index_ < vis_count)
 			{
-				page_delta -= 1;
+				this->open_inspector(this->filtered_singles_[start_idx + this->focus_index_]);
+				return;
 			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_right))
+		}
+		if (ui.is_pressed(UiNavAction::alt_y) && this->tab_ == ShopTab::singles)
+		{
+			// Cycle color filter quickly with Y.
+			if (!this->color_filter_.has_value())
 			{
-				page_delta += 1;
+				this->set_color_filter(rules::ManaColor::white);
+			}
+			else
+			{
+				const std::size_t next_c = rules::color_index(*this->color_filter_) + 1;
+				if (next_c >= rules::mana_color_count) this->set_color_filter(std::nullopt);
+				else this->set_color_filter(static_cast<rules::ManaColor>(next_c));
+			}
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->tab_ == ShopTab::packs)
+			{
+				if (has_banner && this->focus_index_ == 0)
+				{
+					this->open_free_bonus_booster();
+					return;
+				}
+				const std::size_t item_i = this->focus_index_ - (has_banner ? 1u : 0u);
+				if (item_i < vis_count)
+				{
+					this->buy_booster(start_idx + item_i);
+					return;
+				}
+				back_requested = true;
+			}
+			else
+			{
+				if (this->focus_index_ < vis_count)
+				{
+					this->buy_single(this->filtered_singles_[start_idx + this->focus_index_]);
+					return;
+				}
+				back_requested = true;
 			}
 		}
 
@@ -761,9 +828,7 @@ namespace manaclub::game
 					this->open_free_bonus_booster();
 					return;
 				}
-				const bool has_banner = !this->session_->save.pending_bonus_boosters.empty();
-				const std::size_t per_page = this->items_per_page();
-				const std::size_t start_idx = this->active_page() * per_page;
+				const bool banner_vis = !this->session_->save.pending_bonus_boosters.empty();
 				const std::size_t total = this->session_->pack.boosters.size();
 				for (std::size_t slot = 0; slot < per_page; ++slot)
 				{
@@ -772,7 +837,7 @@ namespace manaclub::game
 					{
 						break;
 					}
-					const labrador::RectangleF card = booster_card_rect(slot, has_banner);
+					const labrador::RectangleF card = booster_card_rect(slot, banner_vis);
 					if (contains(booster_buy_button_rect(card), ptr.pos))
 					{
 						this->buy_booster(idx);
@@ -799,8 +864,6 @@ namespace manaclub::game
 					}
 				}
 
-				const std::size_t per_page = this->items_per_page();
-				const std::size_t start_idx = this->active_page() * per_page;
 				const std::size_t total = this->filtered_singles_.size();
 				for (std::size_t slot = 0; slot < per_page; ++slot)
 				{
@@ -827,6 +890,7 @@ namespace manaclub::game
 
 		if (back_requested)
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -834,6 +898,7 @@ namespace manaclub::game
 		if (page_delta != 0)
 		{
 			this->step_page(page_delta);
+			this->focus_index_ = 0;
 		}
 	}
 
@@ -1268,6 +1333,41 @@ namespace manaclub::game
 
 		// Bottom BACK button.
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true);
+
+		if (this->session_->last_ui_input().show_focus_ring() &&
+			!this->inspected_card_index_.has_value())
+		{
+			const bool has_banner = (this->tab_ == ShopTab::packs) && !save.pending_bonus_boosters.empty();
+			const std::size_t per_page = this->items_per_page();
+			const std::size_t total_items = (this->tab_ == ShopTab::packs)
+				? pack.boosters.size()
+				: this->filtered_singles_.size();
+			const std::size_t start_idx = safe_page * per_page;
+			const std::size_t vis_count = (total_items > start_idx)
+				? std::min(per_page, total_items - start_idx)
+				: 0;
+			labrador::RectangleF target = offset_rect_y(back_btn, eh);
+			if (this->tab_ == ShopTab::packs)
+			{
+				if (has_banner && this->focus_index_ == 0)
+				{
+					target = open_free_btn;
+				}
+				else
+				{
+					const std::size_t item_i = this->focus_index_ - (has_banner ? 1u : 0u);
+					if (item_i < vis_count)
+					{
+						target = booster_card_rect(item_i, has_banner);
+					}
+				}
+			}
+			else if (this->focus_index_ < vis_count)
+			{
+				target = single_row_rect(this->focus_index_);
+			}
+			draw_focus_ring(list, target, palette, this->pulse_time_);
+		}
 
 		// Card inspector overlay on top of everything.
 		if (this->inspected_card_index_.has_value() &&

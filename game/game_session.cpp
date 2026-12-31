@@ -209,6 +209,7 @@ namespace manaclub::game
 		{
 			this->save.reduce_motion = labrador::prefers_reduced_motion();
 		}
+		set_colorblind_mode(this->save.colorblind_mode);
 		this->reset_ui_input();
 		this->refresh_resume_availability();
 
@@ -300,6 +301,7 @@ namespace manaclub::game
 		this->pack = std::move(next_pack);
 		this->palette = std::move(next_palette);
 		this->save = std::move(next_save);
+		set_colorblind_mode(this->save.colorblind_mode);
 		this->has_existing_save = next_has_save;
 		this->victory_shown_this_session = false;
 		this->refresh_resume_availability();
@@ -368,6 +370,7 @@ namespace manaclub::game
 		}
 		this->save = world::make_default_save(this->pack);
 		restore_user_prefs(this->save, prefs);
+		set_colorblind_mode(this->save.colorblind_mode);
 		this->stop_rumble();
 		this->has_existing_save = false;
 		this->has_resume_snapshot = false;

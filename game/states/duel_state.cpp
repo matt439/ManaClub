@@ -6713,7 +6713,14 @@ namespace manaclub::game
 					std::floor((from.x + to.x - mw) * 0.5f),
 					std::floor((from.y + to.y - 10.0f) * 0.5f),
 					mw, 10.0f);
-				list.draw_rect(pill, col);
+				if (colorblind_mode())
+				{
+					draw_panel(list, pill, labrador::Colour(8, 10, 14), col, 1.0f);
+				}
+				else
+				{
+					list.draw_rect(pill, col);
+				}
 				draw_centered_text(list, resources, small_font, pill, mult, contrasting_ink(col));
 			}
 		}
@@ -6725,12 +6732,31 @@ namespace manaclub::game
 		{
 			const labrador::Colour col = pal.mana_colors[rules::color_index(badge.color)];
 			const labrador::Colour border = (badge.preview_tap > 0) ? pal.accent : col;
+			const float border_w = (badge.preview_tap > 0 || colorblind_mode()) ? 2.0f : 1.0f;
+			if (colorblind_mode())
+			{
+				list.draw_rect(
+					labrador::RectangleF(
+						badge.rect.x - 1.0f, badge.rect.y - 1.0f,
+						badge.rect.width + 2.0f, badge.rect.height + 2.0f),
+					labrador::Colour(248, 246, 240));
+			}
 			draw_panel(list, badge.rect, border,
 				badge.preview_tap > 0 ? col.premultiplied(0.28f) : pal.bg,
-				badge.preview_tap > 0 ? 2.0f : 1.0f);
-			draw_centered_text(list, resources, small_font,
-				labrador::RectangleF(badge.rect.x, badge.rect.y + 1.0f, badge.rect.width, 11.0f),
-				std::string(1, rules::to_char(badge.color)), col);
+				border_w);
+			if (colorblind_mode())
+			{
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(badge.rect.x + badge.rect.width * 0.5f, badge.rect.y + 7.5f),
+					col, std::string(1, rules::to_char(badge.color)), 4.0f, badge.color);
+			}
+			else
+			{
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(badge.rect.x, badge.rect.y + 1.0f, badge.rect.width, 11.0f),
+					std::string(1, rules::to_char(badge.color)), col);
+			}
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(badge.rect.x, badge.rect.y + 12.0f, badge.rect.width, 12.0f),
 				std::to_string(badge.untapped) + "/" + std::to_string(badge.total),

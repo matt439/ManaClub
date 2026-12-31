@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -36,6 +37,45 @@ namespace manaclub::game
 		const labrador::RectangleF modal_panel(20.0f, 166.0f, 248.0f, 174.0f);
 		const labrador::RectangleF modal_start_btn(32.0f, 286.0f, 108.0f, 40.0f);
 		const labrador::RectangleF modal_cancel_btn(148.0f, 286.0f, 108.0f, 40.0f);
+
+		enum class TitleFocusItem : std::uint8_t
+		{
+			pack_switch,
+			resume,
+			resume_discard,
+			cont,
+			new_game,
+			tutorial,
+			settings,
+			quit,
+		};
+
+		std::vector<TitleFocusItem> build_title_focus_items(
+			bool has_pack_switch,
+			bool has_resume,
+			bool has_save)
+		{
+			std::vector<TitleFocusItem> items;
+			items.reserve(8);
+			if (has_pack_switch)
+			{
+				items.push_back(TitleFocusItem::pack_switch);
+			}
+			if (has_resume)
+			{
+				items.push_back(TitleFocusItem::resume);
+				items.push_back(TitleFocusItem::resume_discard);
+			}
+			if (has_save)
+			{
+				items.push_back(TitleFocusItem::cont);
+			}
+			items.push_back(TitleFocusItem::new_game);
+			items.push_back(TitleFocusItem::tutorial);
+			items.push_back(TitleFocusItem::settings);
+			items.push_back(TitleFocusItem::quit);
+			return items;
+		}
 
 		void draw_crest_diamond(
 			labrador::DrawList& list,
@@ -96,16 +136,35 @@ namespace manaclub::game
 			this->app_ = this->session_->app;
 		}
 		this->confirm_overwrite_ = false;
+		this->modal_focus_ = 1;
+		this->focus_index_ = 0;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
+		this->session_->stop_rumble();
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->refresh_view();
 		this->refresh_resume_state();
+		// Default focus to primary action (Resume > Continue > New Game).
+		const auto items = build_title_focus_items(
+			this->session_->available_packs.size() >= 2,
+			this->resume_snapshot_.has_value(),
+			this->session_->has_existing_save);
+		for (std::size_t i = 0; i < items.size(); ++i)
+		{
+			if (items[i] == TitleFocusItem::resume ||
+				items[i] == TitleFocusItem::cont ||
+				items[i] == TitleFocusItem::new_game)
+			{
+				this->focus_index_ = i;
+				break;
+			}
+		}
 	}
 
 	void TitleState::on_resume()
 	{
 		this->confirm_overwrite_ = false;
+		this->session_->stop_rumble();
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->refresh_view();
 		this->refresh_resume_state();
@@ -338,29 +397,34 @@ namespace manaclub::game
 			this->session_->mono_font,
 			"Starting a new game replaces your saved campaign progress.",
 			216.0f);
+		this->modal_focus_ = 1;
 		this->confirm_overwrite_ = true;
 	}
 
 	void TitleState::enter_starter_picker()
 	{
+		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->context()->transition_to(std::make_unique<StarterPickerState>(this->session_, true));
 	}
 
 	void TitleState::enter_club_hall()
 	{
+		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
 	}
 
 	void TitleState::enter_tutorial()
 	{
+		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->context()->push(DuelState::create_tutorial(this->session_));
 	}
 
 	void TitleState::open_settings()
 	{
+		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->context()->push(std::make_unique<SettingsState>(
 			this->session_,
@@ -380,12 +444,22 @@ namespace manaclub::game
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
 		}
 
-		const labrador::Keyboard& keyboard = *this->app_->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->app_->mouse(), *this->app_->touch(),
 			this->camera_, this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		if (keyboard.pressed(labrador::Key::escape))
+		const bool has_pack_switch = this->session_->available_packs.size() >= 2;
+		const bool has_resume = this->resume_snapshot_.has_value();
+		const auto items = build_title_focus_items(
+			has_pack_switch, has_resume, this->session_->has_existing_save);
+		if (this->focus_index_ >= items.size())
+		{
+			this->focus_index_ = items.empty() ? 0 : items.size() - 1;
+		}
+
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			if (this->confirm_overwrite_)
 			{
@@ -394,18 +468,39 @@ namespace manaclub::game
 			}
 			else
 			{
+				this->session_->stop_rumble();
 				this->app_->quit();
 			}
 			return;
 		}
 
-		if (!ptr.tap_released)
-		{
-			return;
-		}
-
 		if (this->confirm_overwrite_)
 		{
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->modal_focus_ = 1 - this->modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->modal_focus_ == 0)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->enter_starter_picker();
+				}
+				else
+				{
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->confirm_overwrite_ = false;
+				}
+				return;
+			}
+			if (!ptr.tap_released)
+			{
+				return;
+			}
 			if (contains(modal_start_btn, ptr.pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -416,6 +511,93 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_overwrite_ = false;
 			}
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_index_ = (this->focus_index_ + items.size() - 1) % items.size();
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_index_ = (this->focus_index_ + 1) % items.size();
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if ((ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right)) && !items.empty())
+		{
+			const TitleFocusItem cur = items[this->focus_index_];
+			if (cur == TitleFocusItem::pack_switch && has_pack_switch)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->cycle_pack();
+				return;
+			}
+			if (cur == TitleFocusItem::resume && this->focus_index_ + 1 < items.size())
+			{
+				this->focus_index_ += 1;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (cur == TitleFocusItem::resume_discard && this->focus_index_ > 0)
+			{
+				this->focus_index_ -= 1;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+		}
+		if (ui.is_pressed(UiNavAction::confirm) && !items.empty())
+		{
+			switch (items[this->focus_index_])
+			{
+			case TitleFocusItem::pack_switch:
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->cycle_pack();
+				return;
+			case TitleFocusItem::resume:
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->resume_saved_session();
+				return;
+			case TitleFocusItem::resume_discard:
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->discard_saved_session();
+				return;
+			case TitleFocusItem::cont:
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->enter_club_hall();
+				return;
+			case TitleFocusItem::new_game:
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				if (this->session_->has_existing_save)
+				{
+					this->open_overwrite_modal();
+				}
+				else
+				{
+					this->enter_starter_picker();
+				}
+				return;
+			case TitleFocusItem::tutorial:
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->enter_tutorial();
+				return;
+			case TitleFocusItem::settings:
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->open_settings();
+				return;
+			case TitleFocusItem::quit:
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->app_->quit();
+				return;
+			}
+		}
+
+		if (!ptr.tap_released)
+		{
 			return;
 		}
 
@@ -725,6 +907,32 @@ namespace manaclub::game
 		}
 
 		// Overwrite save confirmation modal
+		const bool show_focus = session.last_ui_input().show_focus_ring();
+		if (show_focus && !this->confirm_overwrite_)
+		{
+			const auto items = build_title_focus_items(
+				has_pack_switcher,
+				this->resume_snapshot_.has_value(),
+				session.has_existing_save);
+			if (!items.empty())
+			{
+				const std::size_t idx = std::min(this->focus_index_, items.size() - 1);
+				labrador::RectangleF target = offset_rect_y(new_game_btn, eh);
+				switch (items[idx])
+				{
+				case TitleFocusItem::pack_switch: target = pack_switch_btn; break;
+				case TitleFocusItem::resume: target = offset_rect_y(resume_btn, mid_eh); break;
+				case TitleFocusItem::resume_discard: target = offset_rect_y(resume_discard_btn, mid_eh); break;
+				case TitleFocusItem::cont: target = offset_rect_y(continue_btn, eh); break;
+				case TitleFocusItem::new_game: target = offset_rect_y(new_game_btn, eh); break;
+				case TitleFocusItem::tutorial: target = offset_rect_y(tutorial_btn, eh); break;
+				case TitleFocusItem::settings: target = offset_rect_y(settings_btn, eh); break;
+				case TitleFocusItem::quit: target = offset_rect_y(quit_btn, eh); break;
+				}
+				draw_focus_ring(list, target, palette, this->anim_time_);
+			}
+		}
+
 		if (this->confirm_overwrite_)
 		{
 			list.draw_rect(
@@ -752,6 +960,14 @@ namespace manaclub::game
 			draw_button(
 				list, resources, session.mono_font, modal_cancel_btn,
 				"CANCEL", palette);
+			if (show_focus)
+			{
+				draw_focus_ring(
+					list,
+					this->modal_focus_ == 0 ? modal_start_btn : modal_cancel_btn,
+					palette,
+					this->anim_time_);
+			}
 		}
 	}
 }

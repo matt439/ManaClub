@@ -157,16 +157,20 @@ namespace manaclub::game
 		this->club_index_ = 0;
 		this->npc_page_ = 0;
 		this->modal_npc_index_.reset();
+		this->modal_focus_ = 0;
+		this->focus_index_ = 0;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
 		this->pending_victory_screen_ = false;
 		this->pending_return_to_title_ = false;
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
 	}
 
 	void ClubHallState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->refresh_view();
 		if (this->handle_pending_transitions())
 		{
@@ -191,6 +195,7 @@ namespace manaclub::game
 		{
 			this->pending_return_to_title_ = false;
 			this->modal_npc_index_.reset();
+			this->session_->stop_rumble();
 			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 			return true;
 		}
@@ -201,6 +206,7 @@ namespace manaclub::game
 			{
 				this->session_->victory_shown_this_session = true;
 				this->modal_npc_index_.reset();
+				this->session_->stop_rumble();
 				this->context()->push(std::make_unique<VictoryState>(this->session_));
 				return true;
 			}
@@ -294,6 +300,7 @@ namespace manaclub::game
 		}
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->modal_npc_index_ = npc_index;
+		this->modal_focus_ = 0;
 		this->modal_wrapped_greeting_ = resources->wrap_text(
 			this->session_->mono_font, club.npcs[npc_index].greeting, 212.0f);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -338,6 +345,7 @@ namespace manaclub::game
 		this->modal_npc_index_.reset();
 
 		const std::uint64_t seed = this->session_->next_rng_seed();
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 
 		auto duel = std::make_unique<DuelState>(
@@ -417,15 +425,16 @@ namespace manaclub::game
 			return;
 		}
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		if (keyboard.pressed(labrador::Key::escape))
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			if (this->modal_npc_index_.has_value())
 			{
@@ -434,6 +443,7 @@ namespace manaclub::game
 			}
 			else
 			{
+				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->context()->push(std::make_unique<SettingsState>(
 					this->session_,
@@ -443,13 +453,32 @@ namespace manaclub::game
 			return;
 		}
 
-		if (!ptr.tap_released)
-		{
-			return;
-		}
-
 		if (this->modal_npc_index_.has_value())
 		{
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->modal_focus_ = 1 - this->modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->modal_focus_ == 0)
+				{
+					this->launch_selected_duel();
+				}
+				else
+				{
+					this->modal_npc_index_.reset();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+				return;
+			}
+			if (!ptr.tap_released)
+			{
+				return;
+			}
 			if (contains(modal_duel_btn, ptr.pos))
 			{
 				this->launch_selected_duel();
@@ -459,6 +488,142 @@ namespace manaclub::game
 				this->modal_npc_index_.reset();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 			}
+			return;
+		}
+
+		// LB / RB cycles clubs cleanly.
+		if (ui.is_pressed(UiNavAction::tab_prev))
+		{
+			this->cycle_club(-1);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::tab_next))
+		{
+			this->cycle_club(1);
+			return;
+		}
+
+		const std::size_t club_npc_count = (this->club_index_ < this->session_->pack.clubs.size())
+			? this->session_->pack.clubs[this->club_index_].npcs.size()
+			: 0;
+		const std::size_t page_start = this->npc_page_ * npcs_per_page;
+		const std::size_t vis_npcs = (club_npc_count > page_start)
+			? std::min(npcs_per_page, club_npc_count - page_start)
+			: 0;
+		// Focus order: 0 = CUP, 1 = PROF, 2 = DECKS, 3..3+vis_npcs-1 = NPCs, then 5 nav buttons
+		const std::size_t npc_base = 3;
+		const std::size_t nav_base = npc_base + vis_npcs;
+		const std::size_t total_items = nav_base + 5;
+		if (this->focus_index_ >= total_items)
+		{
+			this->focus_index_ = (vis_npcs > 0) ? npc_base : 0;
+		}
+
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_index_ = (this->focus_index_ + total_items - 1) % total_items;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_index_ = (this->focus_index_ + 1) % total_items;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+		{
+			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+			if (this->focus_index_ >= nav_base)
+			{
+				const int nav_i = static_cast<int>(this->focus_index_ - nav_base);
+				this->focus_index_ = nav_base + static_cast<std::size_t>((nav_i + lr + 5) % 5);
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			this->cycle_club(lr);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->focus_index_ == 0)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->push(std::make_unique<TournamentState>(this->session_));
+			}
+			else if (this->focus_index_ == 1)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->push(std::make_unique<ProfileState>(this->session_));
+			}
+			else if (this->focus_index_ == 2)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
+			}
+			else if (this->focus_index_ < nav_base &&
+				this->club_index_ < this->session_->pack.clubs.size())
+			{
+				const auto& club = this->session_->pack.clubs[this->club_index_];
+				const std::size_t npc_idx = page_start + (this->focus_index_ - npc_base);
+				if (npc_idx < club.npcs.size())
+				{
+					const bool club_unlocked =
+						world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
+					const auto& npc = club.npcs[npc_idx];
+					if (!club_unlocked)
+					{
+						this->session_->audio.play_sfx(SfxId::ui_back);
+						this->show_toast(badge_unlock_toast(club.required_badges));
+					}
+					else if (!world::is_npc_unlocked(
+						this->session_->save, this->session_->pack, club.id, npc.id))
+					{
+						this->session_->audio.play_sfx(SfxId::ui_back);
+						this->show_toast("Beat club members first");
+					}
+					else
+					{
+						this->open_npc_modal(npc_idx);
+					}
+				}
+			}
+			else if (this->focus_index_ >= nav_base)
+			{
+				const std::size_t nav_i = this->focus_index_ - nav_base;
+				this->session_->stop_rumble();
+				if (nav_i == 1)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
+				}
+				else if (nav_i == 2)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->context()->push(std::make_unique<ShopState>(this->session_));
+				}
+				else if (nav_i == 3)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->context()->push(std::make_unique<CardGalleryState>(this->session_));
+				}
+				else if (nav_i == 4)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->context()->push(std::make_unique<SettingsState>(
+						this->session_,
+						true,
+						[this]() { this->pending_return_to_title_ = true; }));
+				}
+			}
+			return;
+		}
+
+		if (!ptr.tap_released)
+		{
 			return;
 		}
 
@@ -1022,6 +1187,41 @@ namespace manaclub::game
 			draw_button(list, resources, mono_font, modal_duel_btn, "DUEL!",
 				palette, true, false, true);
 			draw_button(list, resources, mono_font, modal_back_btn, "BACK", palette);
+			if (this->session_->last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(
+					list,
+					this->modal_focus_ == 0 ? modal_duel_btn : modal_back_btn,
+					palette,
+					this->anim_time_);
+			}
+		}
+		else if (this->session_->last_ui_input().show_focus_ring())
+		{
+			const std::size_t club_npc_count = (this->club_index_ < pack.clubs.size())
+				? pack.clubs[this->club_index_].npcs.size()
+				: 0;
+			const std::size_t page_start = this->npc_page_ * npcs_per_page;
+			const std::size_t vis_npcs = (club_npc_count > page_start)
+				? std::min(npcs_per_page, club_npc_count - page_start)
+				: 0;
+			const std::size_t npc_base = 3;
+			const std::size_t nav_base = npc_base + vis_npcs;
+			labrador::RectangleF target = deck_rect;
+			if (this->focus_index_ == 0) target = cup_btn_rect;
+			else if (this->focus_index_ == 1) target = prof_btn_rect;
+			else if (this->focus_index_ == 2) target = deck_rect;
+			else if (this->focus_index_ < nav_base) target = npc_card_rect(this->focus_index_ - npc_base);
+			else
+			{
+				const std::size_t nav_i = this->focus_index_ - nav_base;
+				if (nav_i == 0) target = offset_rect_y(nav_hall_btn, eh);
+				else if (nav_i == 1) target = offset_rect_y(nav_decks_btn, eh);
+				else if (nav_i == 2) target = offset_rect_y(nav_shop_btn, eh);
+				else if (nav_i == 3) target = offset_rect_y(nav_cards_btn, eh);
+				else target = offset_rect_y(nav_menu_btn, eh);
+			}
+			draw_focus_ring(list, target, palette, this->anim_time_);
 		}
 
 		// Toast overlay (always on top, including over modal)

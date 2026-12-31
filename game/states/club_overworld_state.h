@@ -100,6 +100,7 @@ namespace manaclub::game
 		std::string dialogue_wrapped_text_;
 		bool dialogue_npc_unlocked_ = false;
 		bool dialogue_rematch_mode_ = false;
+		int dialogue_focus_ = 0; // 0 = DUEL, 1 = CLOSE, 2 = REMATCH
 		std::optional<RoomStationKind> pending_station_kind_;
 
 		std::string toast_text_;

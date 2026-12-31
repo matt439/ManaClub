@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace manaclub::game
@@ -61,6 +62,9 @@ namespace manaclub::game
 
 	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept;
 	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept;
+
+	void set_colorblind_mode(bool enabled) noexcept;
+	bool colorblind_mode() noexcept;
 
 	using PointerUnwarpFn = labrador::Vector2F(*)(const labrador::Vector2F&, const void*);
 	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
@@ -201,7 +205,8 @@ namespace manaclub::game
 		const labrador::Vector2F& center,
 		const labrador::Colour& colour,
 		std::string_view label,
-		float radius = 5.5f);
+		float radius = 5.5f,
+		std::optional<rules::ManaColor> color_hint = std::nullopt);
 
 	void draw_mana_cost(
 		labrador::DrawList& list,

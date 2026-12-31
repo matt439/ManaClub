@@ -48,6 +48,10 @@ namespace manaclub::game
 		}
 		this->filter_ = GalleryFilter::all;
 		this->filtered_pos_ = 0;
+		this->focus_zone_ = 1;
+		this->focus_col_ = 2;
+		this->focus_pulse_ = 0.0f;
+		this->session_->stop_rumble();
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
 		this->refresh_view();
@@ -231,35 +235,72 @@ namespace manaclub::game
 	void CardGalleryState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->focus_pulse_ += dt;
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
-		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		bool back_requested = keyboard.pressed(labrador::Key::escape);
+		bool back_requested = ui.is_pressed(UiNavAction::cancel);
 		int delta = 0;
-		if (keyboard.pressed(labrador::Key::left) || keyboard.pressed(labrador::Key::a))
-		{
-			delta -= 1;
-		}
-		if (keyboard.pressed(labrador::Key::right) || keyboard.pressed(labrador::Key::d))
-		{
-			delta += 1;
-		}
 
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		if (ui.is_pressed(UiNavAction::tab_prev) || ui.is_pressed(UiNavAction::tab_next))
 		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
+			const int step = ui.is_pressed(UiNavAction::tab_next) ? 1 : -1;
+			const int next_f = (static_cast<int>(this->filter_) + step + 3) % 3;
+			this->set_filter(static_cast<GalleryFilter>(next_f));
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_zone_ = (this->focus_zone_ + 2) % 3;
+			if (this->focus_zone_ == 0) this->focus_col_ = static_cast<std::size_t>(this->filter_);
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_zone_ = (this->focus_zone_ + 1) % 3;
+			if (this->focus_zone_ == 0) this->focus_col_ = static_cast<std::size_t>(this->filter_);
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+		{
+			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+			if (this->focus_zone_ == 0)
 			{
-				back_requested = true;
+				const int next_f = (static_cast<int>(this->focus_col_) + lr + 3) % 3;
+				this->focus_col_ = static_cast<std::size_t>(next_f);
+				this->set_filter(static_cast<GalleryFilter>(next_f));
+				return;
 			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
+			else if (this->focus_zone_ == 2)
 			{
-				delta -= 1;
+				this->focus_col_ = static_cast<std::size_t>((static_cast<int>(this->focus_col_) + lr + 3) % 3);
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
 			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_right))
+			else
+			{
+				delta += lr;
+			}
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->focus_zone_ == 0)
+			{
+				this->set_filter(static_cast<GalleryFilter>(std::min<std::size_t>(this->focus_col_, 2)));
+			}
+			else if (this->focus_zone_ == 2)
+			{
+				if (this->focus_col_ == 0) delta -= 1;
+				else if (this->focus_col_ == 1) back_requested = true;
+				else delta += 1;
+			}
+			else
 			{
 				delta += 1;
 			}
@@ -301,6 +342,7 @@ namespace manaclub::game
 
 		if (back_requested)
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -465,5 +507,23 @@ namespace manaclub::game
 		draw_button(list, resources, mono_font, offset_rect_y(prev_btn, eh), "PREV", palette, can_step);
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true, true);
 		draw_button(list, resources, mono_font, offset_rect_y(next_btn, eh), "NEXT", palette, can_step);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			labrador::RectangleF target = offset_rect_y(card_frame_rect, mid_eh);
+			if (this->focus_zone_ == 0)
+			{
+				if (this->focus_col_ == 0) target = filter_all_btn;
+				else if (this->focus_col_ == 1) target = filter_owned_btn;
+				else target = filter_missing_btn;
+			}
+			else if (this->focus_zone_ == 2)
+			{
+				if (this->focus_col_ == 0) target = offset_rect_y(prev_btn, eh);
+				else if (this->focus_col_ == 1) target = offset_rect_y(back_btn, eh);
+				else target = offset_rect_y(next_btn, eh);
+			}
+			draw_focus_ring(list, target, palette, this->focus_pulse_);
+		}
 	}
 }

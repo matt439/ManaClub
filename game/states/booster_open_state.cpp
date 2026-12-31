@@ -226,6 +226,9 @@ namespace manaclub::game
 		this->inspected_flavor_.clear();
 
 		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::sealed;
+		this->summary_focus_ = 0;
+		this->reveal_focus_ = 0;
+		this->session_->stop_rumble();
 		this->refresh_view();
 	}
 
@@ -522,48 +525,19 @@ namespace manaclub::game
 		this->elapsed_time_ += dt;
 		this->update_effects(dt);
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
-		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		bool back_pressed = keyboard.pressed(labrador::Key::escape);
-		bool confirm_pressed =
-			keyboard.pressed(labrador::Key::space) ||
-			keyboard.pressed(labrador::Key::enter);
-		int page_delta = 0;
-		if (keyboard.pressed(labrador::Key::left) || keyboard.pressed(labrador::Key::a))
-		{
-			page_delta -= 1;
-		}
-		if (keyboard.pressed(labrador::Key::right) || keyboard.pressed(labrador::Key::d))
-		{
-			page_delta += 1;
-		}
-
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
-		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
-			{
-				back_pressed = true;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::a))
-			{
-				confirm_pressed = true;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
-			{
-				page_delta -= 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_right))
-			{
-				page_delta += 1;
-			}
-		}
+		const bool back_pressed = ui.is_pressed(UiNavAction::cancel);
+		const bool confirm_pressed = ui.is_pressed(UiNavAction::confirm);
+		int page_delta = (ui.is_pressed(UiNavAction::tab_next) ? 1 : 0) -
+			(ui.is_pressed(UiNavAction::tab_prev) ? 1 : 0);
 
 		if (this->inspected_index_.has_value())
 		{
@@ -594,14 +568,37 @@ namespace manaclub::game
 			return;
 
 		case Stage::revealing:
-			if (back_pressed)
+			if (back_pressed || ui.is_pressed(UiNavAction::alt_y))
 			{
 				this->reveal_all();
 				return;
 			}
+			if (ui.is_pressed(UiNavAction::alt_x) && this->revealed_count_ > 0)
+			{
+				this->open_inspector(this->revealed_count_ - 1);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
+				if (!all_revealed)
+				{
+					this->reveal_focus_ = 1 - this->reveal_focus_;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			}
 			if (confirm_pressed)
 			{
-				this->reveal_next();
+				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
+				if (!all_revealed && this->reveal_focus_ == 1)
+				{
+					this->reveal_all();
+				}
+				else
+				{
+					this->reveal_next();
+				}
 				return;
 			}
 			if (ptr.tap_released)
@@ -612,6 +609,7 @@ namespace manaclub::game
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->stage_ = Stage::summary;
 					this->summary_page_ = 0;
+					this->summary_focus_ = 0;
 					return;
 				}
 				if (!all_revealed && contains(offset_rect_y(reveal_all_btn, eh), ptr.pos))
@@ -650,21 +648,101 @@ namespace manaclub::game
 			return;
 
 		case Stage::summary:
+		{
+			const std::size_t pages = this->summary_page_count();
+			const std::size_t safe_page = std::min(this->summary_page_, pages - 1);
+			const std::size_t start_idx = safe_page * summary_cards_per_page;
+			const std::size_t page_items = (this->result_.pulls.size() > start_idx)
+				? std::min(summary_cards_per_page, this->result_.pulls.size() - start_idx)
+				: 0;
+			const std::size_t extra_btns = (pages > 1) ? 3u : 1u; // prev, next, done OR done
+			const std::size_t item_count = page_items + extra_btns;
+			if (this->summary_focus_ >= item_count)
+			{
+				this->summary_focus_ = item_count > 0 ? item_count - 1 : 0;
+			}
+
 			if (back_pressed || (ptr.tap_released && contains(offset_rect_y(done_btn, eh), ptr.pos)))
 			{
+				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
 				return;
 			}
+			if (ui.is_pressed(UiNavAction::left))
+			{
+				if (this->summary_focus_ > 0) this->summary_focus_ -= 1;
+				else this->summary_focus_ = item_count - 1;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::right))
+			{
+				this->summary_focus_ = (this->summary_focus_ + 1) % item_count;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				if (this->summary_focus_ >= 3 && this->summary_focus_ < page_items)
+				{
+					this->summary_focus_ -= 3;
+				}
+				else if (this->summary_focus_ >= page_items && page_items > 0)
+				{
+					this->summary_focus_ = page_items - 1;
+				}
+				else
+				{
+					this->summary_focus_ = item_count - 1;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				if (this->summary_focus_ + 3 < page_items)
+				{
+					this->summary_focus_ += 3;
+				}
+				else if (this->summary_focus_ < page_items)
+				{
+					this->summary_focus_ = item_count - 1;
+				}
+				else
+				{
+					this->summary_focus_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
 			if (confirm_pressed)
 			{
+				if (this->summary_focus_ < page_items)
+				{
+					this->open_inspector(start_idx + this->summary_focus_);
+					return;
+				}
+				const std::size_t btn_i = this->summary_focus_ - page_items;
+				if (pages > 1 && btn_i == 0)
+				{
+					this->step_summary_page(-1);
+					this->summary_focus_ = 0;
+					return;
+				}
+				if (pages > 1 && btn_i == 1)
+				{
+					this->step_summary_page(1);
+					this->summary_focus_ = 0;
+					return;
+				}
+				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->context()->pop();
 				return;
 			}
 			if (ptr.tap_released)
 			{
-				const std::size_t pages = this->summary_page_count();
 				if (pages > 1 && contains(offset_rect_y(summary_prev_btn, eh), ptr.pos))
 				{
 					page_delta -= 1;
@@ -675,10 +753,6 @@ namespace manaclub::game
 				}
 				else
 				{
-					const std::size_t start_idx = this->summary_page_ * summary_cards_per_page;
-					const std::size_t page_items = std::min(
-						summary_cards_per_page,
-						this->result_.pulls.size() - start_idx);
 					for (std::size_t slot = 0; slot < page_items; ++slot)
 					{
 						if (contains(summary_card_rect(slot, page_items), ptr.pos))
@@ -694,6 +768,7 @@ namespace manaclub::game
 				this->step_summary_page(page_delta);
 			}
 			return;
+		}
 		}
 	}
 
@@ -808,6 +883,10 @@ namespace manaclub::game
 			list, resources, this->session_->mono_font,
 			offset_rect_y(tear_btn, eh), "TEAR OPEN", palette,
 			true, false, true);
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(list, offset_rect_y(tear_btn, eh), palette, this->elapsed_time_);
+		}
 	}
 
 	void BoosterOpenState::draw_spotlight_card(
@@ -1141,6 +1220,10 @@ namespace manaclub::game
 				list, resources, mono_font,
 				offset_rect_y(view_summary_btn, eh), "VIEW SUMMARY", palette,
 				true, false, true);
+			if (this->session_->last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(list, offset_rect_y(view_summary_btn, eh), palette, this->elapsed_time_);
+			}
 		}
 		else
 		{
@@ -1152,6 +1235,14 @@ namespace manaclub::game
 				list, resources, mono_font,
 				offset_rect_y(reveal_all_btn, eh), "REVEAL ALL", palette,
 				true, false, false);
+			if (this->session_->last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(
+					list,
+					offset_rect_y(this->reveal_focus_ == 1 ? reveal_all_btn : reveal_next_btn, eh),
+					palette,
+					this->elapsed_time_);
+			}
 		}
 	}
 
@@ -1270,6 +1361,28 @@ namespace manaclub::game
 			list, resources, mono_font,
 			offset_rect_y(done_btn, eh), "DONE", palette,
 			true, false, true);
+
+		if (this->session_->last_ui_input().show_focus_ring() && !this->inspected_index_.has_value())
+		{
+			const std::size_t pages = this->summary_page_count();
+			const std::size_t safe_page = std::min(this->summary_page_, pages - 1);
+			const std::size_t start_idx = safe_page * summary_cards_per_page;
+			const std::size_t page_items = (this->result_.pulls.size() > start_idx)
+				? std::min(summary_cards_per_page, this->result_.pulls.size() - start_idx)
+				: 0;
+			labrador::RectangleF target = offset_rect_y(done_btn, eh);
+			if (this->summary_focus_ < page_items)
+			{
+				target = summary_card_rect(this->summary_focus_, page_items);
+			}
+			else if (pages > 1)
+			{
+				const std::size_t btn_i = this->summary_focus_ - page_items;
+				if (btn_i == 0) target = offset_rect_y(summary_prev_btn, eh);
+				else if (btn_i == 1) target = offset_rect_y(summary_next_btn, eh);
+			}
+			draw_focus_ring(list, target, palette, this->elapsed_time_);
+		}
 	}
 
 	void BoosterOpenState::draw_particles(labrador::DrawList& list) const

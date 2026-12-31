@@ -353,7 +353,7 @@ namespace manaclub::world
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept
 	{
-		return card.type == rules::CardType::land;
+		return card.type == rules::CardType::land && card.produces_colors.size() <= 1;
 	}
 
 	int owned_card_count(

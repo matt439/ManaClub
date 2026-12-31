@@ -3,7 +3,7 @@
 for ManaClub's original demo pack (content/packs/demo/).
 
 Outputs:
-  content/packs/demo/art/card_art.png   (384x192, 8x6 grid of 48x32 frames, <=256 colors)
+  content/packs/demo/art/card_art.png   (384x224, 8x7 grid of 48x32 frames, <=256 colors)
   content/packs/demo/art/card_art.json  (Labrador spritesheet JSON)
   content/packs/demo/art/portraits.png  (160x64,  5x2 grid of 32x32 frames, <=256 colors)
   content/packs/demo/art/portraits.json (Labrador spritesheet JSON)
@@ -1421,7 +1421,240 @@ CARD_ART_LIST: list[tuple[str, Callable[[], PixelCanvas]]] = [
     ("demo_token_sapling", art_token_sapling),
     ("demo_muster_banner", art_muster_banner),
     ("demo_grove_broodkeeper", art_grove_broodkeeper),
+    # v1.2-v1.4 Equipment, Aura, Exile, Counter, Dual Lands, Keywords, Attack Trigger (44..53)
+    ("demo_iron_blade", lambda: art_iron_blade()),
+    ("demo_wind_cloak", lambda: art_wind_cloak()),
+    ("demo_sun_blessing", lambda: art_sun_blessing()),
+    ("demo_banish_light", lambda: art_banish_light()),
+    ("demo_arcane_halt", lambda: art_arcane_halt()),
+    ("demo_sunlit_hollow", lambda: art_sunlit_hollow()),
+    ("demo_ember_tarn", lambda: art_ember_tarn()),
+    ("demo_moss_charger", lambda: art_moss_charger()),
+    ("demo_spire_sentinel", lambda: art_spire_sentinel()),
+    ("demo_dawn_striker", lambda: art_dawn_striker()),
 ]
+
+
+def art_iron_blade() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["bg", "panel", "st_dk", "wd_dk"], 0, 26)
+    c.rect(0, 25, 47, 31, "st_lo")
+    c.line(0, 25, 47, 25, "st_hi")
+    # Warm forge glow behind anvil
+    c.ellipse(14, 6, 34, 24, "r_lo")
+    c.ellipse(18, 9, 30, 21, "r_mid")
+    # Diagonal forged broadsword
+    c.line(12, 23, 35, 5, "steel_br", 4)
+    c.line(13, 22, 36, 5, "white", 1)
+    c.line(15, 22, 33, 8, "steel_dk", 1)
+    # Crossguard & pommel
+    c.line(13, 18, 20, 25, "gold_hi", 2)
+    c.line(9, 25, 14, 21, "wd_hi", 2)
+    c.ellipse(7, 24, 10, 27, "gold", "gold_dk")
+    # Rising sparks
+    for sx, sy, col in [(25, 7, "r_core"), (32, 13, "r_br"), (16, 11, "gold_hi"), (38, 10, "white")]:
+        c.dot(sx, sy, col)
+    c.bevel_frame("steel_hi", "ink")
+    return c
+
+
+def art_wind_cloak() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["u_dk", "u_mid", "u_hi", "u_br"], 0, 32)
+    # Wind ribbons sweeping across sky
+    c.line(2, 9, 21, 7, "cream")
+    c.line(27, 6, 45, 9, "white")
+    c.line(3, 22, 43, 19, "u_br")
+    c.line(6, 26, 39, 24, "cream_lo")
+    # Billowing winged cloak
+    c.poly([(20, 6), (28, 6), (39, 17), (35, 27), (25, 24), (13, 28), (9, 17)], "teal_mid", "u_void")
+    c.poly([(21, 7), (27, 7), (33, 18), (24, 21), (16, 19)], "teal_hi")
+    c.line(18, 12, 12, 23, "u_br")
+    c.line(30, 12, 34, 22, "u_br")
+    # Feather clasp
+    c.ellipse(21, 5, 27, 10, "gold_hi", "gold_dk")
+    c.dot(24, 7, "white")
+    c.line(24, 7, 30, 3, "cream")
+    c.bevel_frame("u_br", "u_void")
+    return c
+
+
+def art_sun_blessing() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["w_dk", "w_lo", "gold_lo", "w_br"], 0, 32)
+    # Halo sun rays
+    for dx in (-18, -9, 0, 9, 18):
+        c.line(24, 15, 24 + dx, 1, "gold_hi")
+        c.line(24, 15, 24 + dx, 30, "w_br")
+    # Radiant heart & laurel ring
+    c.glow_ring(24, 15, 11, "white", 2)
+    c.ellipse(16, 7, 32, 23, "gold_hi", "gold_dk")
+    c.ellipse(19, 10, 29, 20, "white")
+    # Stylized lifelink emblem (heart + sunburst cross)
+    c.poly([(24, 20), (19, 15), (21, 12), (24, 14), (27, 12), (29, 15)], "r_hi", "gold_dk")
+    c.dot(22, 14, "white")
+    for sx, sy in [(9, 8), (39, 9), (10, 23), (38, 22)]:
+        c.dot(sx, sy, "white")
+    c.bevel_frame("gold_hi", "w_dk")
+    return c
+
+
+def art_banish_light() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["b_dk", "panel", "u_dk", "w_lo"], 0, 32)
+    # Tall beam of light sealing a figure away
+    c.poly([(16, 0), (32, 0), (38, 31), (10, 31)], "w_hi")
+    c.poly([(20, 0), (28, 0), (31, 31), (17, 31)], "white")
+    # Fading silhouette inside beam
+    c.ellipse(21, 8, 27, 14, "steel_hi")
+    c.poly([(18, 27), (20, 14), (28, 14), (30, 27)], "steel_hi")
+    # Seal rings around pillar
+    c.ellipse(13, 12, 35, 17, None, "gold")
+    c.ellipse(11, 20, 37, 25, None, "gold_hi")
+    for sx, sy in [(8, 7), (40, 8), (6, 20), (42, 19), (24, 4)]:
+        c.dot(sx, sy, "w_br")
+    c.bevel_frame("w_br", "b_void")
+    return c
+
+
+def art_arcane_halt() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["u_void", "u_dk", "u_lo", "b_dk"], 0, 32)
+    # Incoming spark bolt stopped at barrier
+    c.line(2, 16, 21, 16, "r_mid", 3)
+    c.line(4, 16, 21, 16, "r_br", 1)
+    # Hexagonal arcane ward wall
+    c.poly([(23, 3), (27, 3), (31, 16), (27, 29), (23, 29), (20, 16)], "u_hi", "white")
+    c.poly([(24, 6), (26, 6), (29, 16), (26, 26), (24, 26), (22, 16)], "u_br")
+    # Rebound ring & shards
+    c.glow_ring(21, 16, 6, "white", 2)
+    for sx, sy in [(18, 9), (17, 23), (14, 12), (14, 20), (35, 10), (38, 21)]:
+        c.dot(sx, sy, "u_br")
+    c.line(30, 16, 44, 10, "u_mid")
+    c.line(30, 16, 44, 22, "u_mid")
+    c.bevel_frame("u_br", "u_void")
+    return c
+
+
+def art_sunlit_hollow() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["u_hi", "w_br", "g_lime", "g_hi"], 0, 17)
+    # Warm sun peeking over emerald hollow
+    c.ellipse(18, 3, 30, 15, "w_br")
+    c.ellipse(20, 5, 28, 13, "white")
+    # Left golden meadow hill, right lush mossy forest hill
+    c.poly([(0, 18), (16, 13), (29, 21), (29, 31), (0, 31)], "w_mid")
+    c.poly([(47, 17), (33, 12), (19, 21), (19, 31), (47, 31)], "g_lo")
+    c.poly([(0, 23), (18, 20), (34, 22), (47, 19), (47, 31), (0, 31)], "g_mid")
+    # Glowing sunlit creek winding through center
+    c.poly([(22, 18), (26, 18), (29, 31), (16, 31)], "u_br")
+    c.line(23, 21, 20, 29, "white")
+    # Small trees on right & wheat on left
+    c.ellipse(35, 9, 44, 18, "g_hi", "g_dk")
+    c.rect(39, 17, 40, 22, "wd_lo")
+    for x in (5, 9, 13):
+        c.line(x, 28, x - 1, 22, "gold_hi")
+    c.bevel_frame("g_br", "w_dk")
+    return c
+
+
+def art_ember_tarn() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["u_dk", "sky_plum", "r_lo", "r_hi"], 0, 16)
+    # Jagged volcanic ridge behind blue pool
+    c.poly([(0, 19), (9, 8), (18, 15), (30, 7), (39, 13), (47, 9), (47, 20), (0, 20)], "panel")
+    c.line(30, 7, 33, 15, "r_hi")
+    c.line(30, 7, 26, 14, "r_br")
+    # Glowing magma vein
+    c.line(31, 9, 29, 16, "r_core", 2)
+    # Glass-blue thermal tarn
+    c.grad_v(["u_br", "u_hi", "u_mid", "u_dk"], 16, 32)
+    # Steam wisps rising
+    for sx, sy in [(14, 14), (21, 12), (24, 15), (32, 14)]:
+        c.line(sx, sy, sx + 2, sy - 4, "cream")
+    # Orange reflections in water
+    c.line(25, 19, 34, 19, "r_br")
+    c.line(21, 23, 31, 23, "r_hi")
+    c.line(8, 25, 19, 25, "u_br")
+    c.line(15, 28, 36, 28, "u_hi")
+    c.poly([(0, 22), (8, 24), (10, 31), (0, 31)], "st_dk")
+    c.bevel_frame("u_hi", "r_dk")
+    return c
+
+
+def art_moss_charger() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["g_dk", "g_lo", "g_mid", "sand_lo"], 0, 26)
+    c.rect(0, 25, 47, 31, "wd_dk")
+    # Dust cloud behind charging beast
+    c.ellipse(2, 19, 14, 28, "sand_mid")
+    c.ellipse(6, 21, 17, 29, "sand_hi")
+    # Hulking moss-armored beast charging right
+    c.ellipse(12, 10, 33, 25, "wd_mid", "ink")
+    c.poly([(13, 13), (20, 8), (30, 10), (33, 15), (15, 17)], "g_hi", "g_dk")
+    c.line(18, 10, 27, 11, "g_lime")
+    # Horned head lowered for trample
+    c.poly([(31, 13), (41, 15), (39, 23), (30, 22)], "wd_hi", "ink")
+    c.poly([(37, 16), (44, 11), (42, 18)], "bone_hi", "ink")
+    c.dot(36, 17, "r_br")
+    # Heavy legs
+    c.rect(14, 22, 19, 29, "wd_lo", "ink")
+    c.rect(26, 22, 31, 29, "wd_lo", "ink")
+    c.dot(18, 13, "g_br")
+    c.dot(24, 12, "g_lime")
+    c.bevel_frame("g_hi", "g_dk")
+    return c
+
+
+def art_spire_sentinel() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["u_dk", "u_mid", "u_hi", "g_mid"], 0, 26)
+    # Canopy branches & high rope bridge
+    c.rect(0, 0, 6, 31, "wd_dk")
+    c.rect(42, 0, 47, 31, "wd_dk")
+    c.line(5, 22, 43, 22, "sand_lo", 2)
+    c.line(5, 18, 43, 18, "sand_mid")
+    # Sentinel scout aiming upward longbow (reach!)
+    c.poly([(16, 23), (20, 13), (27, 13), (30, 23)], "g_lo", "ink")
+    c.ellipse(19, 7, 26, 14, "sk2_mid", "ink")
+    c.poly([(17, 9), (23, 4), (29, 8)], "g_hi", "ink")
+    c.dot(24, 10, "ink")
+    # Raised curved bow & arrow aimed at sky
+    c.line(28, 7, 34, 15, "wd_hi", 2)
+    c.line(34, 15, 29, 22, "wd_hi", 2)
+    c.line(28, 7, 29, 22, "cream")
+    c.line(22, 16, 39, 5, "bone_hi")
+    c.poly([(39, 5), (36, 5), (38, 8)], "steel_br")
+    # Distant soaring bird silhouette target
+    c.line(35, 3, 38, 4, "ink")
+    c.line(38, 4, 41, 2, "ink")
+    c.bevel_frame("g_hi", "u_void")
+    return c
+
+
+def art_dawn_striker() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["r_dk", "r_mid", "sky_peach", "gold_hi"], 0, 26)
+    # Rising dawn sun behind knight
+    c.ellipse(12, 5, 36, 29, "r_br")
+    c.ellipse(16, 9, 32, 25, "r_core")
+    c.rect(0, 25, 47, 31, "r_dk")
+    # Dynamic forward-leaning knight
+    c.poly([(10, 14), (26, 13), (18, 25), (4, 24)], "r_lo", "ink")
+    c.rect(19, 13, 28, 22, "steel_br", "ink")
+    c.line(21, 16, 27, 16, "gold_hi")
+    c.ellipse(20, 6, 27, 13, "gold_hi", "ink")
+    c.poly([(22, 3), (14, 5), (21, 8)], "r_hi")
+    c.rect(22, 9, 26, 10, "ink")
+    # Blazing charge lance/blade & lifelink spark trail
+    c.line(27, 17, 44, 10, "white", 2)
+    c.line(27, 18, 43, 12, "r_br", 1)
+    c.line(19, 22, 16, 29, "steel_dk", 2)
+    c.line(26, 22, 31, 29, "steel_dk", 2)
+    for sx, sy in [(39, 6), (43, 14), (10, 9), (33, 21)]:
+        c.dot(sx, sy, "white")
+    c.bevel_frame("gold_hi", "r_dk")
+    return c
 
 
 # ---------------------------------------------------------------------------
@@ -2043,7 +2276,7 @@ def main() -> None:
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
     ca_w, ca_h, ca_c, ca_n = build_spritesheet(
-        CARD_ART_LIST, 8, 6, 48, 32,
+        CARD_ART_LIST, 8, 7, 48, 32,
         ART_DIR / "card_art.png", ART_DIR / "card_art.json",
         transparent=False,
     )

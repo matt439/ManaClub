@@ -117,6 +117,22 @@ namespace manaclub::world
 				}
 				break;
 			}
+			case rules::EffectKind::exile_creature:
+				if (effect.target == rules::EffectTarget::any ||
+					effect.target == rules::EffectTarget::self)
+				{
+					throw std::runtime_error(
+						context + " 'exile_creature' cannot use target '" +
+						std::string(rules::to_string(effect.target)) + "'.");
+				}
+				break;
+			case rules::EffectKind::counter_spell:
+				if (effect.target != rules::EffectTarget::default_target)
+				{
+					throw std::runtime_error(
+						context + " 'counter_spell' must use default target.");
+				}
+				break;
 			case rules::EffectKind::none:
 			case rules::EffectKind::destroy_creature:
 			case rules::EffectKind::tap_creature:
@@ -293,6 +309,10 @@ namespace manaclub::world
 		{
 			throw std::runtime_error("Pack '" + pack.id + "' 'max_creature_slots' must be >= 1.");
 		}
+		if (pack.max_support_slots < 1)
+		{
+			throw std::runtime_error("Pack '" + pack.id + "' 'max_support_slots' must be >= 1.");
+		}
 		if (pack.duplicate_refund.common < 0 ||
 			pack.duplicate_refund.uncommon < 0 ||
 			pack.duplicate_refund.rare < 0)
@@ -350,11 +370,60 @@ namespace manaclub::world
 					"Pack '" + pack.id + "' token card '" + card.id +
 					"' must have type 'creature'.");
 			}
-			if (card.type == rules::CardType::land && !card.produces.has_value())
+			if (card.type == rules::CardType::land)
+			{
+				if (!card.produces.has_value() && card.produces_colors.empty())
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' land card '" + card.id +
+						"' must define 'produces' or non-empty 'produces_colors'.");
+				}
+			}
+			else if (card.produces.has_value() || !card.produces_colors.empty())
 			{
 				throw std::runtime_error(
-					"Pack '" + pack.id + "' land card '" + card.id +
-					"' must define 'produces' mana color.");
+					"Pack '" + pack.id + "' non-land card '" + card.id +
+					"' cannot define 'produces' or 'produces_colors'.");
+			}
+			if (card.is_equipment && card.type != rules::CardType::artifact)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' sets 'is_equipment=true' but type is not 'artifact'.");
+			}
+			if (card.is_aura && card.type != rules::CardType::enchantment)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' sets 'is_aura=true' but type is not 'enchantment'.");
+			}
+			if (card.equip_cost.generic < 0)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' 'equip_cost' generic cost must be >= 0.");
+			}
+			for (const int colored_cost : card.equip_cost.colored)
+			{
+				if (colored_cost < 0)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' 'equip_cost' colored costs must be >= 0.");
+				}
+			}
+			if (!card.equip_cost.empty() && !card.is_equipment)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' cannot specify 'equip_cost' unless 'is_equipment=true'.");
+			}
+			if ((card.grants_power != 0 || card.grants_toughness != 0 || !card.grants_keywords.empty()) &&
+				!card.is_equipment && !card.is_aura)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' cannot specify 'grants_power', 'grants_toughness', or 'grants_keywords' unless 'is_equipment=true' or 'is_aura=true'.");
 			}
 			if (card.type == rules::CardType::creature)
 			{
@@ -417,8 +486,11 @@ namespace manaclub::world
 						"Pack '" + pack.id + "' deck '" + deck.id +
 						"' cannot contain token card '" + entry.card_id + "'.");
 				}
+				const bool is_basic_land =
+					found->second->type == rules::CardType::land &&
+					found->second->produces_colors.size() <= 1;
 				const int new_count = (counts[entry.card_id] += entry.count);
-				if (found->second->type != rules::CardType::land &&
+				if (!is_basic_land &&
 					new_count > pack.max_copies_per_card)
 				{
 					throw std::runtime_error(

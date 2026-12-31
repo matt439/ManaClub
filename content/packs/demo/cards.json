@@ -813,6 +813,157 @@
       "rules_text": "When Grove Broodkeeper enters, create two 1/1 green Plant tokens.",
       "flavor_text": "Where she steps, a small forest follows.",
       "art": "demo_grove_broodkeeper"
+    },
+    {
+      "id": "demo_iron_blade",
+      "name": "Iron Blade",
+      "cost": "2",
+      "type": "artifact",
+      "rarity": "common",
+      "subtypes": ["Equipment"],
+      "is_equipment": true,
+      "equip_cost": "1",
+      "grants_power": 2,
+      "grants_toughness": 1,
+      "rules_text": "Equipped creature gets +2/+1. Equip 1.",
+      "flavor_text": "Forged plain, balanced true.",
+      "art": "demo_iron_blade"
+    },
+    {
+      "id": "demo_wind_cloak",
+      "name": "Wind Cloak",
+      "cost": "1",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "subtypes": ["Equipment"],
+      "is_equipment": true,
+      "equip_cost": "2",
+      "grants_keywords": ["flying"],
+      "rules_text": "Equipped creature has flying. Equip 2.",
+      "flavor_text": "Woven from ridge gusts and silk.",
+      "art": "demo_wind_cloak"
+    },
+    {
+      "id": "demo_sun_blessing",
+      "name": "Sun Blessing",
+      "cost": "1W",
+      "type": "enchantment",
+      "rarity": "common",
+      "subtypes": ["Aura"],
+      "is_aura": true,
+      "grants_power": 1,
+      "grants_toughness": 2,
+      "grants_keywords": ["lifelink"],
+      "rules_text": "Enchanted creature gets +1/+2 and has lifelink.",
+      "flavor_text": "Dawn settles lightly on stalwart shoulders.",
+      "art": "demo_sun_blessing"
+    },
+    {
+      "id": "demo_banish_light",
+      "name": "Banish Light",
+      "cost": "2W",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "exile_creature",
+        "target": "creature"
+      },
+      "rules_text": "Exile target creature.",
+      "flavor_text": "One bright seal sends trouble far away.",
+      "art": "demo_banish_light"
+    },
+    {
+      "id": "demo_arcane_halt",
+      "name": "Arcane Halt",
+      "cost": "1U",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "counter_spell"
+      },
+      "rules_text": "Counter target spell.",
+      "flavor_text": "A raised palm stills the half-spoken charm.",
+      "art": "demo_arcane_halt"
+    },
+    {
+      "id": "demo_sunlit_hollow",
+      "name": "Sunlit Hollow",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": ["Dual"],
+      "produces_colors": ["W", "G"],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add W or G.",
+      "flavor_text": "Warm glade where meadow meets canopy.",
+      "art": "demo_sunlit_hollow"
+    },
+    {
+      "id": "demo_ember_tarn",
+      "name": "Ember Tarn",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": ["Dual"],
+      "produces_colors": ["U", "R"],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add U or R.",
+      "flavor_text": "Steam curls off glass-blue pools.",
+      "art": "demo_ember_tarn"
+    },
+    {
+      "id": "demo_moss_charger",
+      "name": "Moss Charger",
+      "cost": "3G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Beast"],
+      "power": 3,
+      "toughness": 3,
+      "keywords": ["trample"],
+      "rules_text": "Trample",
+      "flavor_text": "Bark plates shrug off small shields.",
+      "art": "demo_moss_charger"
+    },
+    {
+      "id": "demo_spire_sentinel",
+      "name": "Spire Sentinel",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Scout"],
+      "power": 2,
+      "toughness": 3,
+      "keywords": ["reach"],
+      "rules_text": "Reach",
+      "flavor_text": "Nothing slips past the high rope bridge.",
+      "art": "demo_spire_sentinel"
+    },
+    {
+      "id": "demo_dawn_striker",
+      "name": "Dawn Striker",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Knight"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["lifelink"],
+      "triggers": [
+        {
+          "event": "when_attacks",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Lifelink. Whenever Dawn Striker attacks, put a +1/+1 counter on it.",
+      "flavor_text": "Every charge burns a little brighter.",
+      "art": "demo_dawn_striker"
     }
   ]
 }

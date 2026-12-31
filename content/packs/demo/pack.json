@@ -6,6 +6,7 @@
   "min_deck_size": 40,
   "max_copies_per_card": 4,
   "max_creature_slots": 4,
+  "max_support_slots": 4,
   "starter_decks": [
     "ember_vanguard",
     "tide_scholars",

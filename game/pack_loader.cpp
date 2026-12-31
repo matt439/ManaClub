@@ -167,7 +167,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 17> card_allowed = {
+			constexpr std::array<std::string_view, 25> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -175,8 +175,16 @@ namespace manaclub::game
 				"rarity",
 				"subtypes",
 				"produces",
+				"produces_colors",
+				"enters_tapped",
 				"color",
 				"is_token",
+				"is_equipment",
+				"is_aura",
+				"equip_cost",
+				"grants_power",
+				"grants_toughness",
+				"grants_keywords",
 				"power",
 				"toughness",
 				"keywords",
@@ -240,6 +248,26 @@ namespace manaclub::game
 					}
 				}
 
+				if (node.has("produces_colors"))
+				{
+					const labrador::JsonValue colors = node.array("produces_colors");
+					card.produces_colors.reserve(colors.size());
+					for (std::size_t j = 0; j < colors.size(); ++j)
+					{
+						try
+						{
+							card.produces_colors.push_back(
+								rules::parse_mana_color(colors.at(j).as_string()));
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(colors.at(j).where() + ": " + err.what());
+						}
+					}
+				}
+
+				card.enters_tapped = node.boolean_or("enters_tapped", false);
+
 				if (node.has("color"))
 				{
 					try
@@ -253,6 +281,36 @@ namespace manaclub::game
 				}
 
 				card.is_token = node.boolean_or("is_token", false);
+				card.is_equipment = node.boolean_or("is_equipment", false);
+				card.is_aura = node.boolean_or("is_aura", false);
+				if (node.has("equip_cost"))
+				{
+					try
+					{
+						card.equip_cost = rules::parse_mana_cost(node.string("equip_cost"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(node.where() + ": " + err.what());
+					}
+				}
+				card.grants_power = node.integer_or("grants_power", 0);
+				card.grants_toughness = node.integer_or("grants_toughness", 0);
+				if (node.has("grants_keywords"))
+				{
+					const labrador::JsonValue granted = node.array("grants_keywords");
+					for (std::size_t j = 0; j < granted.size(); ++j)
+					{
+						try
+						{
+							card.grants_keywords.add(rules::parse_keyword(granted.at(j).as_string()));
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(granted.at(j).where() + ": " + err.what());
+						}
+					}
+				}
 				card.power = node.integer_or("power", 0);
 				card.toughness = node.integer_or("toughness", 0);
 
@@ -519,7 +577,7 @@ namespace manaclub::game
 		const std::string pack_path = join_path(pack_dir, "pack.json");
 		const labrador::JsonDocument doc = labrador::read_json_file(pack_path.c_str());
 		const labrador::JsonValue root = doc.root();
-		constexpr std::array<std::string_view, 11> allowed = {
+		constexpr std::array<std::string_view, 12> allowed = {
 			"schema_version",
 			"id",
 			"display_name",
@@ -527,6 +585,7 @@ namespace manaclub::game
 			"min_deck_size",
 			"max_copies_per_card",
 			"max_creature_slots",
+			"max_support_slots",
 			"starter_decks",
 			"audio",
 			"art_sheets",
@@ -542,6 +601,7 @@ namespace manaclub::game
 		pack.min_deck_size = root.integer("min_deck_size");
 		pack.max_copies_per_card = root.integer("max_copies_per_card");
 		pack.max_creature_slots = root.integer_or("max_creature_slots", pack.max_creature_slots);
+		pack.max_support_slots = root.integer_or("max_support_slots", pack.max_support_slots);
 
 		const labrador::JsonValue starters = root.array("starter_decks");
 		pack.starter_deck_ids.reserve(starters.size());

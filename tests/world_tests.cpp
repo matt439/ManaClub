@@ -923,3 +923,169 @@ TEST_CASE("singles shop pricing, eligibility, and purchasing")
 	CHECK(save.currency == 219);
 	CHECK(world::owned_card_count(save, pack, "wr_r") == 1);
 }
+
+TEST_CASE("v1.2-v1.4 validation and collectible dual lands")
+{
+	SUBCASE("max_support_slots must be >= 1")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.max_support_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("equipment, aura, equip_cost, and grants rules")
+	{
+		world::PackData ok = make_valid_pack();
+		rules::CardDef blade;
+		blade.id = "blade";
+		blade.name = "Blade";
+		blade.cost = rules::parse_mana_cost("2");
+		blade.type = rules::CardType::artifact;
+		blade.is_equipment = true;
+		blade.equip_cost = rules::parse_mana_cost("1");
+		blade.grants_power = 2;
+		blade.grants_toughness = 1;
+		blade.grants_keywords.add(rules::Keyword::trample);
+		ok.cards.push_back(blade);
+
+		rules::CardDef aura;
+		aura.id = "aura";
+		aura.name = "Blessing";
+		aura.cost = rules::parse_mana_cost("1W");
+		aura.type = rules::CardType::enchantment;
+		aura.is_aura = true;
+		aura.grants_power = 1;
+		aura.grants_toughness = 1;
+		aura.grants_keywords.add(rules::Keyword::lifelink);
+		ok.cards.push_back(aura);
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		world::PackData bad_eq_type = make_valid_pack();
+		rules::CardDef bad_eq = blade;
+		bad_eq.type = rules::CardType::enchantment;
+		bad_eq_type.cards.push_back(bad_eq);
+		CHECK_THROWS_AS(world::validate_pack(bad_eq_type), std::runtime_error);
+
+		world::PackData bad_aura_type = make_valid_pack();
+		rules::CardDef bad_aura = aura;
+		bad_aura.type = rules::CardType::artifact;
+		bad_aura_type.cards.push_back(bad_aura);
+		CHECK_THROWS_AS(world::validate_pack(bad_aura_type), std::runtime_error);
+
+		world::PackData bad_equip_cost_owner = make_valid_pack();
+		rules::CardDef non_eq_cost;
+		non_eq_cost.id = "non_eq";
+		non_eq_cost.name = "NonEq";
+		non_eq_cost.type = rules::CardType::artifact;
+		non_eq_cost.equip_cost = rules::parse_mana_cost("1");
+		bad_equip_cost_owner.cards.push_back(non_eq_cost);
+		CHECK_THROWS_AS(world::validate_pack(bad_equip_cost_owner), std::runtime_error);
+
+		world::PackData neg_equip_cost = make_valid_pack();
+		rules::CardDef neg_eq = blade;
+		neg_eq.equip_cost.generic = -1;
+		neg_equip_cost.cards.push_back(neg_eq);
+		CHECK_THROWS_AS(world::validate_pack(neg_equip_cost), std::runtime_error);
+
+		world::PackData neg_equip_colored = make_valid_pack();
+		rules::CardDef neg_col = blade;
+		neg_col.equip_cost.colored[0] = -1;
+		neg_equip_colored.cards.push_back(neg_col);
+		CHECK_THROWS_AS(world::validate_pack(neg_equip_colored), std::runtime_error);
+
+		world::PackData bad_grants = make_valid_pack();
+		bad_grants.cards[1].grants_power = 1;
+		CHECK_THROWS_AS(world::validate_pack(bad_grants), std::runtime_error);
+
+		world::PackData bad_grants_kw = make_valid_pack();
+		bad_grants_kw.cards[1].grants_keywords.add(rules::Keyword::reach);
+		CHECK_THROWS_AS(world::validate_pack(bad_grants_kw), std::runtime_error);
+	}
+
+	SUBCASE("land produces_colors and non-land restrictions")
+	{
+		world::PackData empty_land = make_valid_pack();
+		empty_land.cards[0].produces.reset();
+		empty_land.cards[0].produces_colors.clear();
+		CHECK_THROWS_AS(world::validate_pack(empty_land), std::runtime_error);
+
+		world::PackData non_land_produces = make_valid_pack();
+		non_land_produces.cards[1].produces = rules::ManaColor::red;
+		CHECK_THROWS_AS(world::validate_pack(non_land_produces), std::runtime_error);
+
+		world::PackData non_land_colors = make_valid_pack();
+		non_land_colors.cards[1].produces_colors = { rules::ManaColor::red };
+		CHECK_THROWS_AS(world::validate_pack(non_land_colors), std::runtime_error);
+
+		world::PackData dual_pack = make_valid_pack();
+		rules::CardDef dual;
+		dual.id = "dual_wg";
+		dual.name = "Sunlit Hollow";
+		dual.type = rules::CardType::land;
+		dual.rarity = rules::CardRarity::uncommon;
+		dual.produces_colors = { rules::ManaColor::white, rules::ManaColor::green };
+		dual.enters_tapped = true;
+		dual_pack.cards.push_back(dual);
+		CHECK_NOTHROW(world::validate_pack(dual_pack));
+
+		CHECK(world::is_unlimited_land(dual_pack.cards[0]));
+		CHECK_FALSE(world::is_unlimited_land(dual));
+		CHECK_FALSE(world::card_matches_booster_slot(dual, { rules::CardRarity::uncommon, 1, {} }));
+
+		world::CampaignSave save = world::make_new_game_save(dual_pack, "starter");
+		CHECK(world::collection_total_unique(dual_pack) == 2); // imp + dual_wg
+		CHECK(world::owned_card_count(save, dual_pack, "dual_wg") == 0);
+		CHECK(world::single_card_price(dual_pack, dual) == 100);
+		save.currency = 200;
+		REQUIRE(world::buy_single_card(save, dual_pack, "dual_wg").has_value());
+		CHECK(world::owned_card_count(save, dual_pack, "dual_wg") == 1);
+
+		// Dual land enforces copy cap in validate_pack decks.
+		dual_pack.decks[0].entries.push_back({ "dual_wg", 3 });
+		CHECK_THROWS_AS(world::validate_pack(dual_pack), std::runtime_error);
+	}
+
+	SUBCASE("exile_creature, counter_spell, and when_attacks self trigger")
+	{
+		world::PackData ok = make_valid_pack();
+		rules::CardDef exile_spell;
+		exile_spell.id = "exile_c";
+		exile_spell.name = "Banish";
+		exile_spell.cost = rules::parse_mana_cost("2W");
+		exile_spell.type = rules::CardType::instant;
+		exile_spell.effect = { rules::EffectKind::exile_creature, 0, 0, 0, rules::EffectTarget::creature };
+		ok.cards.push_back(exile_spell);
+
+		rules::CardDef counter;
+		counter.id = "halt";
+		counter.name = "Halt";
+		counter.cost = rules::parse_mana_cost("1U");
+		counter.type = rules::CardType::instant;
+		counter.effect = { rules::EffectKind::counter_spell, 0, 0, 0, rules::EffectTarget::default_target };
+		ok.cards.push_back(counter);
+
+		ok.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_attacks,
+			{ rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self }
+		});
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		world::PackData bad_exile_any = make_valid_pack();
+		rules::CardDef ex_any = exile_spell;
+		ex_any.effect.target = rules::EffectTarget::any;
+		bad_exile_any.cards.push_back(ex_any);
+		CHECK_THROWS_AS(world::validate_pack(bad_exile_any), std::runtime_error);
+
+		world::PackData bad_exile_self = make_valid_pack();
+		rules::CardDef ex_self = exile_spell;
+		ex_self.effect.target = rules::EffectTarget::self;
+		bad_exile_self.cards.push_back(ex_self);
+		CHECK_THROWS_AS(world::validate_pack(bad_exile_self), std::runtime_error);
+
+		world::PackData bad_counter_target = make_valid_pack();
+		rules::CardDef c_bad = counter;
+		c_bad.effect.target = rules::EffectTarget::creature;
+		bad_counter_target.cards.push_back(c_bad);
+		CHECK_THROWS_AS(world::validate_pack(bad_counter_target), std::runtime_error);
+	}
+}

@@ -282,7 +282,7 @@ namespace
 
 		const rules::CardCatalog catalog(pack.cards);
 		rules::MatchState match = rules::create_match_with_mulligan(
-			expanded_0, expanded_1, 42, 0, pack.max_creature_slots);
+			expanded_0, expanded_1, 42, 0, pack.max_creature_slots, pack.max_support_slots);
 		CHECK(match.players[0].hand.size() == 7);
 		CHECK(match.players[1].hand.size() == 7);
 
@@ -322,7 +322,7 @@ namespace
 	}
 }
 
-TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI duel")
+TEST_CASE("built-in demo pack covers all v1-v1.4 keywords and effects and finishes AI duel")
 {
 	const std::filesystem::path demo_dir(MANACLUB_DEMO_PACK_DIR);
 	check_pack_and_starters(demo_dir);
@@ -336,10 +336,31 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 	bool has_draw = false;
 	bool has_gain_life = false;
 	bool has_create_tokens = false;
+	bool has_exile = false;
+	bool has_counter = false;
+	bool has_equipment = false;
+	bool has_aura = false;
+	bool has_dual_land = false;
+	bool has_when_attacks = false;
 	CHECK(pack.max_creature_slots == 4);
+	CHECK(pack.max_support_slots == 4);
+	for (const world::DeckDef& deck : pack.decks)
+	{
+		CHECK(world::expand_deck(deck).size() == 40);
+	}
 	for (const rules::CardDef& card : pack.cards)
 	{
 		seen_keywords.bits |= card.keywords.bits;
+		if (card.is_equipment) has_equipment = true;
+		if (card.is_aura) has_aura = true;
+		if (card.type == rules::CardType::land && card.produces_colors.size() >= 2 && card.enters_tapped)
+		{
+			has_dual_land = true;
+		}
+		for (const rules::TriggerDef& trig : card.triggers)
+		{
+			if (trig.event == rules::TriggerEvent::when_attacks) has_when_attacks = true;
+		}
 		switch (card.effect.kind)
 		{
 		case rules::EffectKind::deal_damage: has_damage = true; break;
@@ -349,6 +370,8 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 		case rules::EffectKind::draw_cards: has_draw = true; break;
 		case rules::EffectKind::gain_life: has_gain_life = true; break;
 		case rules::EffectKind::create_tokens: has_create_tokens = true; break;
+		case rules::EffectKind::exile_creature: has_exile = true; break;
+		case rules::EffectKind::counter_spell: has_counter = true; break;
 		case rules::EffectKind::add_plus_counters: break;
 		case rules::EffectKind::none: break;
 		}
@@ -358,6 +381,9 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 	CHECK(seen_keywords.has(rules::Keyword::first_strike));
 	CHECK(seen_keywords.has(rules::Keyword::vigilance));
 	CHECK(seen_keywords.has(rules::Keyword::deathtouch));
+	CHECK(seen_keywords.has(rules::Keyword::trample));
+	CHECK(seen_keywords.has(rules::Keyword::lifelink));
+	CHECK(seen_keywords.has(rules::Keyword::reach));
 	CHECK(has_damage);
 	CHECK(has_destroy);
 	CHECK(has_tap);
@@ -365,6 +391,12 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 	CHECK(has_draw);
 	CHECK(has_gain_life);
 	CHECK(has_create_tokens);
+	CHECK(has_exile);
+	CHECK(has_counter);
+	CHECK(has_equipment);
+	CHECK(has_aura);
+	CHECK(has_dual_land);
+	CHECK(has_when_attacks);
 }
 
 TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core booster")
@@ -855,6 +887,153 @@ TEST_CASE("pack loader loads max_creature_slots, tokens, color, and create_token
   "cards": [
     { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
     { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "extra_tok": true }
+  ]
+})");
+	CHECK_THROWS_AS(game::load_pack_from_directory(bad_dir.path().string()), std::runtime_error);
+}
+
+TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
+{
+	TempPackDir dir("v14_ok");
+	write_base_v1_pack(dir);
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v14",
+  "display_name": "Synthetic V1.4",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "max_creature_slots": 4,
+  "max_support_slots": 3,
+  "starter_decks": ["starter_one"]
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    {
+      "id": "dual_ug",
+      "name": "Misty Glade",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "produces_colors": ["U", "G"],
+      "enters_tapped": true
+    },
+    {
+      "id": "eq_sword",
+      "name": "Bronze Sword",
+      "cost": "2",
+      "type": "artifact",
+      "is_equipment": true,
+      "equip_cost": "1",
+      "grants_power": 2,
+      "grants_toughness": 1,
+      "grants_keywords": ["trample"]
+    },
+    {
+      "id": "aura_glow",
+      "name": "Dawn Aura",
+      "cost": "1W",
+      "type": "enchantment",
+      "is_aura": true,
+      "grants_power": 1,
+      "grants_toughness": 2,
+      "grants_keywords": ["lifelink"]
+    },
+    {
+      "id": "banish",
+      "name": "Banish",
+      "cost": "2W",
+      "type": "instant",
+      "effect": { "kind": "exile_creature", "target": "creature" }
+    },
+    {
+      "id": "halt",
+      "name": "Halt",
+      "cost": "1U",
+      "type": "instant",
+      "effect": { "kind": "counter_spell" }
+    },
+    {
+      "id": "striker",
+      "name": "Dawn Striker",
+      "cost": "2R",
+      "type": "creature",
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["reach", "lifelink"],
+      "triggers": [
+        { "event": "when_attacks", "effect": { "kind": "add_plus_counters", "amount": 1, "target": "self" } }
+      ]
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_one",
+      "name": "Starter One",
+      "cards": [
+        { "card_id": "dual_ug", "count": 2 },
+        { "card_id": "striker", "count": 2 }
+      ]
+    }
+  ]
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.max_support_slots == 3);
+
+	const rules::CardDef* dual = world::find_card(pack, "dual_ug");
+	REQUIRE(dual != nullptr);
+	CHECK_FALSE(dual->produces.has_value());
+	REQUIRE(dual->produces_colors.size() == 2);
+	CHECK(dual->produces_colors[0] == rules::ManaColor::blue);
+	CHECK(dual->produces_colors[1] == rules::ManaColor::green);
+	CHECK(dual->enters_tapped);
+	CHECK_FALSE(world::is_unlimited_land(*dual));
+
+	const rules::CardDef* eq = world::find_card(pack, "eq_sword");
+	REQUIRE(eq != nullptr);
+	CHECK(eq->type == rules::CardType::artifact);
+	CHECK(eq->is_equipment);
+	CHECK(rules::format_mana_cost(eq->equip_cost) == "1");
+	CHECK(eq->grants_power == 2);
+	CHECK(eq->grants_toughness == 1);
+	CHECK(eq->grants_keywords.has(rules::Keyword::trample));
+
+	const rules::CardDef* aura = world::find_card(pack, "aura_glow");
+	REQUIRE(aura != nullptr);
+	CHECK(aura->type == rules::CardType::enchantment);
+	CHECK(aura->is_aura);
+	CHECK(aura->grants_power == 1);
+	CHECK(aura->grants_toughness == 2);
+	CHECK(aura->grants_keywords.has(rules::Keyword::lifelink));
+
+	const rules::CardDef* banish = world::find_card(pack, "banish");
+	REQUIRE(banish != nullptr);
+	CHECK(banish->effect.kind == rules::EffectKind::exile_creature);
+	CHECK(banish->effect.target == rules::EffectTarget::creature);
+
+	const rules::CardDef* halt = world::find_card(pack, "halt");
+	REQUIRE(halt != nullptr);
+	CHECK(halt->effect.kind == rules::EffectKind::counter_spell);
+	CHECK(halt->effect.target == rules::EffectTarget::default_target);
+
+	const rules::CardDef* striker = world::find_card(pack, "striker");
+	REQUIRE(striker != nullptr);
+	CHECK(striker->keywords.has(rules::Keyword::reach));
+	CHECK(striker->keywords.has(rules::Keyword::lifelink));
+	REQUIRE(striker->triggers.size() == 1);
+	CHECK(striker->triggers[0].event == rules::TriggerEvent::when_attacks);
+	CHECK(striker->triggers[0].effect.target == rules::EffectTarget::self);
+
+	// Unknown key rejected on card.
+	TempPackDir bad_dir("v14_bad");
+	write_base_v1_pack(bad_dir);
+	bad_dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "extra_v14": 1 }
   ]
 })");
 	CHECK_THROWS_AS(game::load_pack_from_directory(bad_dir.path().string()), std::runtime_error);

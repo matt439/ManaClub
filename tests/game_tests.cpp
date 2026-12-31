@@ -1,0 +1,214 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include "game/duel_layout.h"
+#include "game/duel_vfx.h"
+#include "game/overworld_map.h"
+#include "game/pack_loader.h"
+#include "game/save_io.h"
+#include "world/campaign.h"
+
+#include <array>
+#include <cmath>
+#include <set>
+#include <stdexcept>
+#include <string>
+
+using namespace manaclub;
+
+TEST_CASE("Hub room contains all 5 interactive stations reachable via BFS")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+	const game::ClubRoom hub = game::build_hub_room(pack, save);
+
+	CHECK(hub.is_hub);
+	CHECK(game::is_walkable(hub, hub.spawn));
+	CHECK(hub.stations.size() == 5);
+
+	std::set<game::RoomStationKind> kinds;
+	for (const game::RoomStation& st : hub.stations)
+	{
+		kinds.insert(st.kind);
+		const auto adj = game::find_adjacent_walkable(hub, st.pos, hub.spawn);
+		REQUIRE(adj.has_value());
+		if (*adj != hub.spawn)
+		{
+			const auto path = game::find_path(hub, hub.spawn, *adj);
+			CHECK(!path.empty());
+			CHECK(path.back() == *adj);
+		}
+	}
+	CHECK(kinds.count(game::RoomStationKind::shop) == 1);
+	CHECK(kinds.count(game::RoomStationKind::deck_pc) == 1);
+	CHECK(kinds.count(game::RoomStationKind::tournament) == 1);
+	CHECK(kinds.count(game::RoomStationKind::trophy_plinth) == 1);
+	CHECK(kinds.count(game::RoomStationKind::club_directory) == 1);
+}
+
+TEST_CASE("Every demo club room has reachable NPC placements")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+	REQUIRE(pack.clubs.size() >= 6);
+
+	for (std::size_t i = 0; i < pack.clubs.size(); ++i)
+	{
+		const game::ClubRoom room = game::build_club_room(pack, save, i);
+		CHECK(!room.is_hub);
+		CHECK(game::is_walkable(room, room.spawn));
+		CHECK(room.npcs.size() == pack.clubs[i].npcs.size());
+		for (const game::RoomNpcPlacement& npc : room.npcs)
+		{
+			const auto adj = game::find_adjacent_walkable(room, npc.pos, room.spawn);
+			REQUIRE(adj.has_value());
+			if (*adj != room.spawn)
+			{
+				const auto path = game::find_path(room, room.spawn, *adj);
+				CHECK(!path.empty());
+			}
+		}
+	}
+}
+
+TEST_CASE("DuelVfxState updates timers and suppresses shake with reduce_motion")
+{
+	game::DuelVfxState vfx;
+	const labrador::Colour white = labrador::Colour::white;
+
+	vfx.trigger_shake(6.0f, 0.2f, true);
+	CHECK(vfx.shake_offset(false).x == doctest::Approx(0.0f));
+	CHECK(vfx.shake_timer() == doctest::Approx(0.0f));
+
+	vfx.trigger_shake(5.0f, 0.25f, false);
+	CHECK(vfx.shake_timer() > 0.0f);
+	const auto reduced = vfx.shake_offset(true);
+	CHECK(reduced.x == doctest::Approx(0.0f));
+	CHECK(reduced.y == doctest::Approx(0.0f));
+
+	vfx.trigger_lunge(7, labrador::Vector2F(0.0f, -10.0f), 0.2f);
+	CHECK(vfx.lunge_offset(7, true).y == doctest::Approx(0.0f));
+	CHECK(std::abs(vfx.lunge_offset(7, false).y) >= 0.0f);
+
+	vfx.spawn_projectile(labrador::Vector2F(10.0f, 10.0f), labrador::Vector2F(100.0f, 100.0f), white, 0.2f);
+	vfx.spawn_floating_text(labrador::Vector2F(50.0f, 50.0f), "-3", white, 0.5f);
+	vfx.spawn_burst(labrador::Vector2F(50.0f, 50.0f), white, 6, 40.0f);
+	vfx.show_phase_banner("COMBAT", white, 0.5f);
+
+	CHECK(vfx.active_projectile_count() == 1);
+	CHECK(vfx.active_text_count() == 1);
+	CHECK(vfx.active_particle_count() == 6);
+	CHECK(vfx.has_phase_banner());
+
+	vfx.update(0.1f, false);
+	CHECK(vfx.has_phase_banner());
+
+	vfx.update(1.0f, false);
+	CHECK(vfx.active_projectile_count() == 0);
+	CHECK(vfx.active_text_count() == 0);
+	CHECK(vfx.active_particle_count() == 0);
+	CHECK(!vfx.has_phase_banner());
+	CHECK(vfx.shake_timer() == doctest::Approx(0.0f));
+}
+
+TEST_CASE("duel_layout keeps all rects strictly in bounds across adaptive heights")
+{
+	constexpr std::array<float, 3> heights = {{ 512.0f, 560.0f, 640.0f }};
+	for (const float vh : heights)
+	{
+		const game::DuelLayoutRects r = game::compute_duel_layout_rects(vh);
+		auto check_bounds = [vh](const labrador::RectangleF& rect)
+		{
+			CHECK(rect.x >= 0.0f);
+			CHECK(rect.y >= 0.0f);
+			CHECK(rect.x + rect.width <= game::logical_width + 0.01f);
+			CHECK(rect.y + rect.height <= vh + 0.01f);
+		};
+		check_bounds(r.opp_bar);
+		check_bounds(r.center_bar);
+		check_bounds(r.player_bar);
+		check_bounds(r.hand_area);
+		check_bounds(r.pass_btn);
+		check_bounds(r.ctrl_btn);
+
+		for (int slots = 1; slots <= 4; ++slots)
+		{
+			const auto frames = game::compute_duel_slot_frames(r.player_creature_y, slots);
+			CHECK(static_cast<int>(frames.size()) == slots);
+			for (const auto& f : frames)
+			{
+				check_bounds(f);
+			}
+		}
+
+		for (std::size_t hand = 0; hand <= 10; ++hand)
+		{
+			const std::optional<std::size_t> sel = hand > 0 ? std::optional<std::size_t>(hand / 2) : std::nullopt;
+			const auto cards = game::compute_duel_hand_rects(hand, vh, sel);
+			CHECK(cards.size() == hand);
+			for (const auto& c : cards)
+			{
+				check_bounds(c);
+			}
+		}
+	}
+}
+
+TEST_CASE("save_io migrates v1/v2 to v3, round-trips v3 fields, and rejects unknown keys")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+
+	// v1 -> v3 migration
+	const std::string v1_json = R"({
+  "schema_version": 1,
+  "pack_id": "demo",
+  "selected_deck_id": ")" + pack.starter_deck_ids.front() + R"(",
+  "currency": 75,
+  "wins": 2,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": []
+})";
+	world::CampaignSave s1 = game::parse_campaign_save(v1_json, "save_v1.json");
+	CHECK(s1.schema_version == 1);
+	world::sanitize_save(s1, pack);
+	CHECK(s1.schema_version == 3);
+	CHECK(s1.currency == 75);
+	CHECK(s1.display_filter == world::DisplayFilter::off);
+	CHECK(!s1.reduce_motion);
+
+	// v3 round-trip
+	s1.display_filter = world::DisplayFilter::lcd;
+	s1.reduce_motion = true;
+	s1.tournaments_won = 2;
+	s1.best_tournament_round = 4;
+	s1.current_win_streak = 3;
+	s1.best_win_streak = 5;
+	s1.total_damage_dealt = 123;
+	s1.total_spells_cast = 45;
+	s1.total_creatures_summoned = 67;
+	s1.rematch_defeated_npc_ids = { pack.clubs.front().npcs.back().id };
+
+	const std::string serialized = game::serialize_campaign_save(s1);
+	world::CampaignSave rt = game::parse_campaign_save(serialized, "roundtrip_v3.json");
+	CHECK(rt.schema_version == 3);
+	CHECK(rt.display_filter == world::DisplayFilter::lcd);
+	CHECK(rt.reduce_motion);
+	CHECK(rt.tournaments_won == 2);
+	CHECK(rt.best_tournament_round == 4);
+	CHECK(rt.current_win_streak == 3);
+	CHECK(rt.best_win_streak == 5);
+	CHECK(rt.total_damage_dealt == 123);
+	CHECK(rt.total_spells_cast == 45);
+	CHECK(rt.total_creatures_summoned == 67);
+	CHECK(rt.rematch_defeated_npc_ids == s1.rematch_defeated_npc_ids);
+
+	// Unknown key rejected loudly
+	const std::string bad_json = R"({
+  "schema_version": 3,
+  "pack_id": "demo",
+  "bogus_field": 42
+})";
+	CHECK_THROWS_AS(game::parse_campaign_save(bad_json, "bad_save.json"), std::runtime_error);
+}

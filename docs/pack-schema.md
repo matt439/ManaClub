@@ -47,6 +47,7 @@ offending ID.
 |---|---|---|---|
 | `club_bgm` | string | `""` | Music stem loaded from `audio/<stem>.ogg` for club/menu screens |
 | `duel_bgm` | string | `""` | Music stem loaded from `audio/<stem>.ogg` for duels |
+| `boss_bgm` | string | `""` | Optional music stem loaded from `audio/<stem>.ogg` for Champion / Rematch / Cup Final duels (falls back to `duel_bgm`) |
 
 ### `art_sheets` object (optional)
 
@@ -55,6 +56,7 @@ offending ID.
 | `card_art` | string | `""` | Sprite sheet stem (`art/<stem>.png` + `.json`) for card art |
 | `portraits` | string | `""` | Sprite sheet stem (`art/<stem>.png` + `.json`) for NPC portraits |
 | `badges` | string | `""` | Sprite sheet stem (`art/<stem>.png` + `.json`) for club badges |
+| `overworld` | string | `""` | Optional sprite sheet stem (`art/<stem>.png` + `.json`) for Hub stations and 4-dir overworld character sprites |
 
 ### `duplicate_refund` object (optional)
 
@@ -107,8 +109,11 @@ Root object: `{ "cards": [ ... ] }`.
 | `grants_keywords` | string[] | no | Keywords granted to equipped/enchanted creature (default `[]`; only valid when `is_equipment || is_aura`) |
 | `power` | integer | creature | Must be `>= 0` (default `0`) |
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
-| `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"` |
-| `effect` | object | no | Composable spell effect (see below) |
+| `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"`, `"menace"`, `"hexproof"`, `"indestructible"`, `"defender"`, `"flash"` |
+| `effect` | object | no | Composable spell effect (see below; mutually exclusive with non-empty `effects`) |
+| `effects` | object[] | no | Ordered list of composable effects for multi-effect spells (see below; default `[]`) |
+| `static_buffs` | object[] | no | Continuous anthem / tribal lord bonuses while permanent is on the battlefield (see below; default `[]`) |
+| `activated_abilities` | object[] | no | Activated abilities payable on battlefield permanents (see below; default `[]`) |
 | `triggers` | object[] | no | Triggered abilities (see below; default `[]`) |
 | `rules_text` | string | no | Short player-facing card text (default `""`) |
 | `flavor_text` | string | no | Optional flavor line (default `""`) |
@@ -120,21 +125,48 @@ Used for both spell `effect` and trigger `effect`.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"exile_creature"`, or `"counter_spell"` |
-| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`) |
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, or `"add_mana"` |
+| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `deal_damage_all`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`, `scry`, `mill`, `discard_opponent`, `add_mana`) |
 | `power_delta` | integer | no | Power modifier (default `0`; used by `buff_until_eot`) |
 | `toughness_delta` | integer | no | Toughness modifier (default `0`; used by `buff_until_eot`) |
 | `target` | string | no | `"default_target"`, `"self"`, `"creature"`, `"friendly_creature"`, or `"any"` (default `"default_target"`) |
 | `token_id` | identifier string | `create_tokens` only | Card ID of a creature card in `cards.json` with `is_token: true` |
+| `mana_color` | string | `add_mana` only | Mana color letter `"W"`, `"U"`, `"B"`, `"R"`, or `"G"` produced by `add_mana` |
 
 Effect validation rules (`world::validate_pack`):
 - `add_plus_counters` requires `amount >= 1` and forbids `target: "any"`.
 - `create_tokens` requires `amount >= 1`, `target: "default_target"`, and a `token_id` referencing a creature card with `is_token: true`. Non-`create_tokens` effects must omit `token_id`.
 - `exile_creature` allows `target` in `{"default_target", "creature", "friendly_creature"}` (forbids `"any"` and `"self"`).
 - `counter_spell` requires `target: "default_target"` (targets a spell on the stack).
+- `deal_damage_all`, `scry`, `mill`, `discard_opponent`, and `add_mana` require `amount >= 1`.
+- `bounce_creature`, `destroy_support`, `reanimate_creature`, and `return_from_graveyard` resolve cleanly against legal permanents/graveyard targets.
 - `target: "self"` is only allowed on `"when_enters"` and `"when_attacks"` triggers (forbidden on
   non-trigger spells and on `"when_dies"` triggers).
 - `deal_damage`, `draw_cards`, and `gain_life` require `amount >= 1`.
+- Cards and activated abilities may specify either `effect` or non-empty `effects`, not both.
+
+### `static_buffs` entry object (optional, v2.0)
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `scope` | string | no | `"other_friendly_creatures"`, `"all_friendly_creatures"`, or `"friendly_subtype"` (default `"other_friendly_creatures"`) |
+| `subtype` | string | when `scope == "friendly_subtype"` | Subtype tag matched case-insensitively |
+| `power_delta` | integer | no | Continuous power bonus (default `0`) |
+| `toughness_delta` | integer | no | Continuous toughness bonus (default `0`) |
+| `keywords` | string[] | no | Continuous keywords granted (default `[]`) |
+
+### `activated_abilities` entry object (optional, v2.0)
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `label` | string | no | Short button label shown in UI (default `""`) |
+| `mana_cost` | string | no | Mana payment cost (default `""`) |
+| `tap` | boolean | no | Requires tapping source permanent (default `false`) |
+| `sacrifice_self` | boolean | no | Sacrifices source permanent as cost (default `false`) |
+| `once_per_turn` | boolean | no | Limit one activation per turn (default `false`) |
+| `sorcery_speed` | boolean | no | Main phase, empty stack, own turn only (default `false`) |
+| `effect` | object | no | Single composable effect (mutually exclusive with non-empty `effects`) |
+| `effects` | object[] | no | Ordered composable effects (default `[]`) |
 
 ### `triggers` entry object
 
@@ -183,7 +215,10 @@ Each NPC object:
 | `role` | string | no | `"member"`, `"leader"`, or `"champion"` (default `"member"`) |
 | `portrait` | string | no | Sprite frame name in `portraits` sheet (default `""`; falls back to NPC `id`) |
 | `deck_id` | identifier string | yes | Must exist in `decks.json` |
+| `rematch_deck_id` | string | no | Optional harder deck ID in `decks.json` used when challenging a beaten Leader/Champion with `REMATCH ★` (default `""`) |
+| `ai_tier` | string | no | Optional AI difficulty override: `"rookie"`, `"veteran"`, or `"master"` (defaults by club tier) |
 | `greeting` | string | yes | Non-empty pre-duel line |
+| `rematch_greeting` | string | no | Optional greeting shown when `REMATCH ★` is toggled (default `""`) |
 | `victory_line` | string | no | Post-duel line shown when the player wins (default `""`) |
 | `defeat_line` | string | no | Post-duel line shown when the player loses (default `""`) |
 | `reward_currency` | integer | yes | Must be `>= 0` |

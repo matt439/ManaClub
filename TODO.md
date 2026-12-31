@@ -51,5 +51,18 @@ Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 - [x] v1.2: Artifacts & Equipment (with collapsible non-creature backline)
 - [x] v1.3: Enchantments / Auras, Exile, Counterspells
 - [x] v1.4: Multi-color & non-basic lands, franchise-agnostic keyword/counter hooks
-- [ ] Optional HLSL LCD / foil post-processing shader
+- [x] Optional HLSL LCD / foil post-processing shader
 - [x] Live public web hosting / deployment setup (`https://manaclub.matt439.workers.dev`)
+
+## Milestone 5 — MTG v2.0 Rules, Knockout Cup, Hub Overworld, Shaders & 100-Card Demo Expansion (done)
+
+- [x] MTG v2.0 rules engine (`rules/`): activated abilities, static anthems/tribal lords, board wipes & bounce, graveyard (`reanimate_creature`, `return_from_graveyard`), `scry` (with deferred post-scry effects), `mill`, `discard_opponent`, `destroy_support`, `add_mana`, 5 new keywords (`menace`, `hexproof`, `indestructible`, `defender`, `flash`), multi-effect `effects`
+- [x] `AiDifficulty` (`rookie`/`veteran`/`master`) with board evaluation and 1-ply lookahead simulation + 120-seed fuzz soak
+- [x] Additive v2.0 pack schema (`rematch_deck_id`, `ai_tier`, `rematch_greeting`, `audio.boss_bgm`, `art_sheets.overworld`), save schema v3 with `v1 -> v3` & `v2 -> v3` migration
+- [x] `world/tournament.*` 4-round Knockout Cup model, `compute_deck_stats`, and idempotent `auto_fill_lands`
+- [x] Expanded `demo` pack: 100 original cards (all 10 dual lands, 4 tokens, every v2.0 mechanic), 6 clubs / 16 NPCs, 5 boosters, 22 legal 40-card decks, `<=256`-color PNG sheets (`card_art.png`, `portraits.png`, `badges.png`, `overworld.png`), and `boss_bgm.ogg`
+- [x] Custom cross-backend HLSL `handheld_lcd.hlsl` shader + `PostFxController` (`Off` / `Handheld LCD` / `Retro CRT`) with pointer un-warping, rare foil shimmer, `Reduce Motion` toggle, and 9 new procedural SFX
+- [x] Interactive Central Hub overworld (Shop, Deck PC, Cup Desk, Trophy Plinth, Club Map) + `REMATCH ★` toggle on beaten Leaders/Champion
+- [x] Duel VFX (`DuelVfxState`), extracted `duel_layout`, Scry picker modal, Forced Discard prompt, and human `ACT` activated-ability UI
+- [x] `TournamentState`, `ProfileState`, DeckBuilder `STATS` modal (Mana Curve + Color Pip breakdown) & `AUTO-LANDS`, Settings Display & Motion panel
+- [x] `ManaClubGameTests`, 22-demo-deck AI soak test, and `.github/workflows/ci.yml`

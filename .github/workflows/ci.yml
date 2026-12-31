@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, milestone-5 ]
+  pull_request:
+
+jobs:
+  headless-build-and-test:
+    runs-on: windows-latest
+    env:
+      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Verify public-repo IP boundary
+        shell: pwsh
+        run: |
+          if (git ls-files --error-unmatch CMakeUserPresets.json 2>$null) {
+            throw "CMakeUserPresets.json must never be tracked in the public repository."
+          }
+          $packs = Get-ChildItem -Path "content/packs" -Directory | Select-Object -ExpandProperty Name
+          foreach ($p in $packs) {
+            if ($p -ne "demo") {
+              throw "Unexpected content pack directory in public repo: content/packs/$p"
+            }
+          }
+
+      - name: Set up MSVC Developer Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure x64-debug-null
+        run: cmake --preset x64-debug-null
+
+      - name: Build x64-debug-null
+        run: cmake --build --preset x64-debug-null
+
+      - name: Run headless tests
+        run: ctest --preset x64-debug-null --output-on-failure

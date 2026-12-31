@@ -4874,7 +4874,7 @@ namespace manaclub::game
 				heading, won ? pal.success : (this->match_.is_draw ? pal.accent : pal.danger));
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(res_frame_rect.x, res_frame_rect.y + 44.0f, res_frame_rect.width, 16.0f),
-				"vs " + this->npc_.name, pal.text_muted);
+				(this->rematch_mode_ ? "REMATCH * vs " : "vs ") + this->npc_.name, pal.text_muted);
 
 			if (!this->result_wrapped_quote_.empty())
 			{

@@ -138,7 +138,7 @@ namespace manaclub::game
 
 		rules::SpellEffect load_effect(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 7> allowed = {
+			constexpr std::array<std::string_view, 8> allowed = {
 				"kind",
 				"amount",
 				"power_delta",
@@ -146,6 +146,7 @@ namespace manaclub::game
 				"target",
 				"token_id",
 				"mana_color",
+				"use_x",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -162,6 +163,7 @@ namespace manaclub::game
 			effect.amount = node.integer_or("amount", 0);
 			effect.power_delta = node.integer_or("power_delta", 0);
 			effect.toughness_delta = node.integer_or("toughness_delta", 0);
+			effect.use_x = node.boolean_or("use_x", false);
 			if (node.has("target"))
 			{
 				try
@@ -189,6 +191,83 @@ namespace manaclub::game
 				}
 			}
 			return effect;
+		}
+
+		rules::ModalOption load_modal_option(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 3> allowed = {
+				"label",
+				"effect",
+				"effects",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::ModalOption opt;
+			opt.label = node.string("label");
+			if (node.has("effect"))
+			{
+				opt.effect = load_effect(node.object("effect"));
+			}
+			if (node.has("effects"))
+			{
+				const labrador::JsonValue effs = node.array("effects");
+				opt.effects.reserve(effs.size());
+				for (std::size_t i = 0; i < effs.size(); ++i)
+				{
+					opt.effects.push_back(load_effect(effs.at(i)));
+				}
+			}
+			return opt;
+		}
+
+		rules::AdditionalCostDef load_additional_cost(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 2> allowed = {
+				"kind",
+				"count",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::AdditionalCostDef cost;
+			try
+			{
+				cost.kind = rules::parse_additional_cost_kind(node.string("kind"));
+			}
+			catch (const std::invalid_argument& err)
+			{
+				throw std::runtime_error(node.where() + ": " + err.what());
+			}
+			cost.count = node.integer_or("count", 1);
+			return cost;
+		}
+
+		rules::SagaChapterDef load_saga_chapter(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 4> allowed = {
+				"chapter",
+				"label",
+				"effect",
+				"effects",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::SagaChapterDef ch;
+			ch.chapter = node.integer("chapter");
+			ch.label = node.string("label");
+			if (node.has("effect"))
+			{
+				ch.effect = load_effect(node.object("effect"));
+			}
+			if (node.has("effects"))
+			{
+				const labrador::JsonValue effs = node.array("effects");
+				ch.effects.reserve(effs.size());
+				for (std::size_t i = 0; i < effs.size(); ++i)
+				{
+					ch.effects.push_back(load_effect(effs.at(i)));
+				}
+			}
+			return ch;
 		}
 
 		rules::ActivatedAbilityDef load_activated_ability(const labrador::JsonValue& node)
@@ -311,7 +390,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 29> card_allowed = {
+			constexpr std::array<std::string_view, 35> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -335,6 +414,12 @@ namespace manaclub::game
 				"keywords",
 				"effect",
 				"effects",
+				"has_x_cost",
+				"cycling_cost",
+				"flashback_cost",
+				"modal_options",
+				"additional_cost",
+				"saga_chapters",
 				"activated_abilities",
 				"static_buffs",
 				"triggers",
@@ -498,6 +583,64 @@ namespace manaclub::game
 					for (std::size_t j = 0; j < effs.size(); ++j)
 					{
 						card.effects.push_back(load_effect(effs.at(j)));
+					}
+				}
+
+				card.has_x_cost = node.boolean_or("has_x_cost", false);
+				if (node.has("cycling_cost"))
+				{
+					const std::string text = node.string("cycling_cost");
+					if (!text.empty())
+					{
+						try
+						{
+							card.cycling_cost = rules::parse_mana_cost(text);
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(
+								node.where() + ": card '" + card.id +
+								"' field 'cycling_cost': " + err.what());
+						}
+					}
+				}
+				if (node.has("flashback_cost"))
+				{
+					const std::string text = node.string("flashback_cost");
+					if (!text.empty())
+					{
+						try
+						{
+							card.flashback_cost = rules::parse_mana_cost(text);
+						}
+						catch (const std::invalid_argument& err)
+						{
+							throw std::runtime_error(
+								node.where() + ": card '" + card.id +
+								"' field 'flashback_cost': " + err.what());
+						}
+					}
+				}
+				if (node.has("modal_options"))
+				{
+					const labrador::JsonValue opts = node.array("modal_options");
+					card.modal_options.reserve(opts.size());
+					for (std::size_t j = 0; j < opts.size(); ++j)
+					{
+						card.modal_options.push_back(load_modal_option(opts.at(j)));
+					}
+				}
+				if (node.has("additional_cost"))
+				{
+					card.additional_cost = load_additional_cost(node.object("additional_cost"));
+				}
+				if (node.has("saga_chapters"))
+				{
+					const labrador::JsonValue chs = node.array("saga_chapters");
+					card.saga_chapters.reserve(chs.size());
+					for (std::size_t j = 0; j < chs.size(); ++j)
+					{
+						card.saga_chapters.push_back(load_saga_chapter(chs.at(j)));
 					}
 				}
 
@@ -668,13 +811,14 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue clubs_node = root.array("clubs");
-			constexpr std::array<std::string_view, 7> club_allowed = {
+			constexpr std::array<std::string_view, 8> club_allowed = {
 				"id",
 				"name",
 				"badge_name",
 				"required_badges",
 				"is_champion",
 				"badge_art",
+				"modifier",
 				"npcs",
 			};
 			constexpr std::array<std::string_view, 14> npc_allowed = {
@@ -708,6 +852,19 @@ namespace manaclub::game
 				club.required_badges = node.integer_or("required_badges", 0);
 				club.is_champion = node.boolean_or("is_champion", false);
 				club.badge_art = node.string_or("badge_art", "");
+				if (node.has("modifier"))
+				{
+					try
+					{
+						club.modifier = rules::parse_duel_modifier(node.string("modifier"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(
+							node.where() + ": club '" + club.id +
+							"' field 'modifier': " + err.what());
+					}
+				}
 
 				const labrador::JsonValue npcs_node = node.array("npcs");
 				club.npcs.reserve(npcs_node.size());

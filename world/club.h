@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rules/ai.h"
+#include "rules/match.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -66,5 +67,6 @@ namespace manaclub::world
 		int required_badges = 0;
 		bool is_champion = false;
 		std::string badge_art;
+		rules::DuelModifier modifier = rules::DuelModifier::none;
 	};
 }

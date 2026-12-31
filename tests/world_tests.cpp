@@ -1,9 +1,12 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "world/achievements.h"
+#include "world/bounties.h"
 #include "world/campaign.h"
 #include "world/deck_code.h"
 #include "world/limited.h"
+#include "world/modifiers.h"
 #include "world/pack.h"
 #include "world/puzzle.h"
 #include "world/tournament.h"
@@ -1610,4 +1613,372 @@ TEST_CASE("sanitize_save migrates v3 -> v4 and cleans puzzle and limited fields"
 	CHECK(save.limited_runs_completed == 0);
 	CHECK(save.limited_trophies == 0);
 	CHECK(save.best_limited_wins == 0);
+	CHECK(save.active_bounties.size() == world::active_bounty_count);
+}
+
+TEST_CASE("achievements catalog covers 18 medals with deduplication and zero-total guards")
+{
+	const auto& catalog = world::all_achievements();
+	REQUIRE(catalog.size() == 18);
+	CHECK(world::find_achievement("first_win") != nullptr);
+	CHECK(world::find_achievement("v3_tactician") != nullptr);
+	CHECK(world::find_achievement("nonexistent_medal") == nullptr);
+
+	// Zero-total guards prevent accidental unlocks when pack has no badges/cards.
+	world::AchievementEvalContext empty_ctx;
+	std::vector<std::string> unlocked;
+	const auto none = world::evaluate_achievements(empty_ctx, unlocked);
+	CHECK(none.newly_unlocked_ids.empty());
+	CHECK(none.total_reward_currency == 0);
+	CHECK(unlocked.empty());
+
+	// Unlock all 18 achievements across context fields.
+	world::AchievementEvalContext full;
+	full.wins = 1;
+	full.badges_earned = 4;
+	full.total_badges = 4;
+	full.champion_defeated = true;
+	full.rematch_wins = 1;
+	full.current_win_streak = 5;
+	full.best_win_streak = 5;
+	full.collection_owned = 10;
+	full.collection_total = 10;
+	full.tournaments_won = 1;
+	full.modifier_cups_won = 1;
+	full.limited_trophies = 1;
+	full.puzzles_solved = 1;
+	full.bounties_completed = 1;
+	full.has_duel_report = true;
+	full.won_last_duel = true;
+	full.last_final_life = 20;
+	full.last_mono_color = true;
+	full.last_spells_cast = 5;
+	full.last_cyclings = 1;
+
+	const auto first_pass = world::evaluate_achievements(full, unlocked);
+	CHECK(first_pass.newly_unlocked_ids.size() == 18);
+	CHECK(unlocked.size() == 18);
+	CHECK(first_pass.total_reward_currency > 0);
+
+	// Deduplication: re-evaluating awards nothing.
+	const auto second_pass = world::evaluate_achievements(full, unlocked);
+	CHECK(second_pass.newly_unlocked_ids.empty());
+	CHECK(second_pass.total_reward_currency == 0);
+	CHECK(unlocked.size() == 18);
+}
+
+TEST_CASE("bounties fill deterministically, rotate on completion, and manage rerolls")
+{
+	CHECK(world::parse_bounty_kind("win_duels") == world::BountyKind::win_duels);
+	CHECK(world::to_string(world::BountyKind::use_cycling_or_flashback) == "use_cycling_or_flashback");
+	CHECK_THROWS_AS(world::parse_bounty_kind("unknown_kind"), std::invalid_argument);
+
+	std::uint64_t seed_a = 0x12345678ABCDEF01ULL;
+	std::uint64_t seed_b = 0x12345678ABCDEF01ULL;
+	std::vector<world::ActiveBounty> active_a;
+	std::vector<world::ActiveBounty> active_b;
+	world::ensure_active_bounties(active_a, seed_a);
+	world::ensure_active_bounties(active_b, seed_b);
+
+	REQUIRE(active_a.size() == world::active_bounty_count);
+	REQUIRE(active_b.size() == world::active_bounty_count);
+	CHECK(seed_a == seed_b);
+	for (std::size_t i = 0; i < world::active_bounty_count; ++i)
+	{
+		CHECK(active_a[i].id == active_b[i].id);
+		CHECK(active_a[i].kind == active_b[i].kind);
+		for (std::size_t j = i + 1; j < world::active_bounty_count; ++j)
+		{
+			CHECK(active_a[i].kind != active_a[j].kind);
+		}
+	}
+
+	// Set up explicit slots for deterministic completion + rotation.
+	active_a = {
+		{ "b1", world::BountyKind::win_duels, "", 1, 0, 35, false },
+		{ "b2", world::BountyKind::cast_spells, "", 5, 2, 40, false },
+		{ "b3", world::BountyKind::deal_damage, "", 20, 10, 50, false },
+	};
+	world::ensure_active_bounties(active_a, seed_a);
+	CHECK_FALSE(active_a[0].label.empty());
+
+	bool reroll_available = true;
+	REQUIRE(world::reroll_bounty(active_a, 2, seed_a, reroll_available));
+	CHECK_FALSE(reroll_available);
+	CHECK(active_a[2].kind != world::BountyKind::deal_damage);
+	CHECK_FALSE(world::reroll_bounty(active_a, 0, seed_a, reroll_available));
+
+	world::BountyMatchReport report;
+	report.won = true;
+	report.spells_cast = 3;
+	const auto update = world::evaluate_bounties_after_duel(active_a, seed_a, reroll_available, report);
+	CHECK(update.completed_count == 2);
+	CHECK(update.total_reward_currency == 75);
+	CHECK(reroll_available); // reset after duel
+	CHECK(active_a.size() == world::active_bounty_count);
+	CHECK(active_a[0].kind != world::BountyKind::win_duels);
+	CHECK(active_a[1].kind != world::BountyKind::cast_spells);
+
+	// ensure_active_bounties strips duplicate kinds and clamps progress/target.
+	std::vector<world::ActiveBounty> messy = {
+		{ "", world::BountyKind::win_duels, "", 0, 5, -10, false },
+		{ "dup", world::BountyKind::win_duels, "dup", 3, 1, 50, false },
+	};
+	world::ensure_active_bounties(messy, seed_a);
+	REQUIRE(messy.size() == world::active_bounty_count);
+	CHECK(messy[0].target_value == 1);
+	CHECK(messy[0].progress == 1);
+	CHECK(messy[0].completed);
+	CHECK(messy[0].reward_currency == 0);
+	CHECK(messy[1].kind != messy[0].kind);
+	CHECK(messy[2].kind != messy[0].kind);
+	CHECK(messy[2].kind != messy[1].kind);
+}
+
+TEST_CASE("modifiers metadata and pauper/singleton deck legality validation")
+{
+	const auto& mods = world::all_modifiers();
+	REQUIRE(mods.size() == 7);
+	for (const auto& info : mods)
+	{
+		CHECK_FALSE(info.id.empty());
+		CHECK_FALSE(info.label.empty());
+		CHECK_FALSE(info.short_tag.empty());
+		CHECK_FALSE(info.description.empty());
+		CHECK(world::modifier_info(info.modifier).id == info.id);
+	}
+
+	world::PackData pack = make_progression_pack();
+	rules::CardDef dual;
+	dual.id = "dual_wr";
+	dual.name = "Plateau Ridge";
+	dual.type = rules::CardType::land;
+	dual.rarity = rules::CardRarity::rare;
+	dual.produces_colors = { rules::ManaColor::white, rules::ManaColor::red };
+	pack.cards.push_back(dual);
+
+	const std::vector<world::DeckEntry> pauper_ok = {
+		{ "plains", 10 },
+		{ "dual_wr", 2 }, // rare land is allowed in pauper
+		{ "w_c", 4 },
+	};
+	CHECK(world::validate_deck_for_modifier(pauper_ok, pack, rules::DuelModifier::pauper).legal);
+	CHECK(world::validate_deck_for_modifier(pauper_ok, pack, rules::DuelModifier::turbo_mana).legal);
+
+	const std::vector<world::DeckEntry> pauper_bad = {
+		{ "plains", 10 },
+		{ "u_u", 1 },
+		{ "wr_r", 1 },
+	};
+	const auto pauper_res = world::validate_deck_for_modifier(pauper_bad, pack, rules::DuelModifier::pauper);
+	CHECK_FALSE(pauper_res.legal);
+	CHECK(pauper_res.offending_count == 2);
+
+	const std::vector<world::DeckEntry> singleton_ok = {
+		{ "plains", 10 },
+		{ "dual_wr", 1 },
+		{ "w_c", 1 },
+		{ "u_u", 1 },
+	};
+	CHECK(world::validate_deck_for_modifier(singleton_ok, pack, rules::DuelModifier::singleton).legal);
+
+	const std::vector<world::DeckEntry> singleton_bad = {
+		{ "plains", 10 },
+		{ "dual_wr", 2 }, // non-basic land limited to 1 in singleton
+		{ "w_c", 2 },
+	};
+	const auto sing_res = world::validate_deck_for_modifier(singleton_bad, pack, rules::DuelModifier::singleton);
+	CHECK_FALSE(sing_res.legal);
+	CHECK(sing_res.offending_count == 2);
+}
+
+TEST_CASE("save v4 -> v5 migration, is_deck_mono_color, and apply_post_duel_progression")
+{
+	world::PackData pack = make_progression_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+	save.schema_version = 4;
+	save.unlocked_achievement_ids = { "first_win", "first_win", "bogus_achievement" };
+	save.active_bounties.clear();
+	save.bounties_completed = -3;
+	save.skirmishes_played = -1;
+	save.modifier_cups_won = -2;
+
+	world::sanitize_save(save, pack);
+	CHECK(save.schema_version == world::current_save_schema_version);
+	REQUIRE(save.unlocked_achievement_ids.size() == 1);
+	CHECK(save.unlocked_achievement_ids[0] == "first_win");
+	CHECK(save.active_bounties.size() == world::active_bounty_count);
+	CHECK(save.bounties_completed == 0);
+	CHECK(save.skirmishes_played == 0);
+	CHECK(save.modifier_cups_won == 0);
+
+	CHECK(world::is_deck_mono_color({ "plains", "w_c" }, pack));
+	CHECK_FALSE(world::is_deck_mono_color({ "plains", "c_c" }, pack));
+	CHECK_FALSE(world::is_deck_mono_color({ "plains", "w_c", "r_c" }, pack));
+
+	save.wins = 1;
+	save.unlocked_achievement_ids.clear();
+	save.active_bounties = {
+		{ "win1", world::BountyKind::win_duels, "", 1, 0, 40, false },
+		{ "cyc", world::BountyKind::use_cycling_or_flashback, "", 2, 0, 50, false },
+		{ "sk", world::BountyKind::play_skirmish, "", 1, 0, 30, false },
+	};
+	world::BountyMatchReport report;
+	report.won = true;
+	report.mono_color_deck = true;
+	report.final_player_life = 20;
+	report.spells_cast = 5;
+	report.cyclings = 2;
+	const auto prog = world::apply_post_duel_progression(save, pack, report, true);
+	CHECK(prog.bounties.completed_count == 2);
+	CHECK(save.bounties_completed == 2);
+	CHECK(prog.bounties.total_reward_currency == 90);
+	CHECK(prog.achievements.newly_unlocked_ids.size() >= 5);
+	CHECK(prog.total_bonus_currency == prog.bounties.total_reward_currency + prog.achievements.total_reward_currency);
+	CHECK(save.currency == prog.total_bonus_currency);
+}
+
+TEST_CASE("pack validation enforces v3.0 card fields")
+{
+	const auto make_v3_base = []()
+	{
+		return make_valid_pack();
+	};
+
+	SUBCASE("valid v3.0 cards pass validation")
+	{
+		world::PackData pack = make_v3_base();
+
+		rules::CardDef modal;
+		modal.id = "v3_modal";
+		modal.name = "Dual Choice";
+		modal.cost = rules::parse_mana_cost("1R");
+		modal.type = rules::CardType::instant;
+		modal.modal_options = {
+			{ "Burn", { rules::EffectKind::deal_damage, 2, 0, 0, rules::EffectTarget::any }, {} },
+			{ "Draw", { rules::EffectKind::draw_cards, 1 }, {} },
+		};
+		modal.cycling_cost = rules::parse_mana_cost("2");
+		modal.flashback_cost = rules::parse_mana_cost("3R");
+		pack.cards.push_back(modal);
+
+		rules::CardDef x_spell;
+		x_spell.id = "v3_x";
+		x_spell.name = "Variable Blaze";
+		x_spell.cost = rules::parse_mana_cost("R");
+		x_spell.type = rules::CardType::sorcery;
+		x_spell.has_x_cost = true;
+		x_spell.effect.kind = rules::EffectKind::deal_damage;
+		x_spell.effect.target = rules::EffectTarget::any;
+		x_spell.effect.use_x = true;
+		pack.cards.push_back(x_spell);
+
+		rules::CardDef add_cost;
+		add_cost.id = "v3_sac";
+		add_cost.name = "Costly Draw";
+		add_cost.cost = rules::parse_mana_cost("1");
+		add_cost.type = rules::CardType::sorcery;
+		add_cost.additional_cost = { rules::AdditionalCostKind::sacrifice_creature, 1 };
+		add_cost.effect = { rules::EffectKind::draw_cards, 2 };
+		pack.cards.push_back(add_cost);
+
+		rules::CardDef saga;
+		saga.id = "v3_saga";
+		saga.name = "Ancient Tale";
+		saga.cost = rules::parse_mana_cost("2R");
+		saga.type = rules::CardType::enchantment;
+		saga.saga_chapters = {
+			{ 1, "Spark", { rules::EffectKind::deal_damage, 1, 0, 0, rules::EffectTarget::any }, {} },
+			{ 2, "Study", { rules::EffectKind::draw_cards, 1 }, {} },
+		};
+		pack.cards.push_back(saga);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("invalid modal_options rejected")
+	{
+		world::PackData one_opt = make_v3_base();
+		rules::CardDef c;
+		c.id = "bad_modal";
+		c.name = "Bad Modal";
+		c.type = rules::CardType::instant;
+		c.modal_options = { { "Only", { rules::EffectKind::draw_cards, 1 }, {} } };
+		one_opt.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(one_opt), std::runtime_error);
+
+		world::PackData both = make_v3_base();
+		c.modal_options.push_back({ "Two", { rules::EffectKind::gain_life, 2 }, {} });
+		c.effect = { rules::EffectKind::draw_cards, 1 };
+		both.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(both), std::runtime_error);
+	}
+
+	SUBCASE("flashback_cost rejected on non-instant/sorcery")
+	{
+		world::PackData pack = make_v3_base();
+		pack.cards[1].flashback_cost = rules::parse_mana_cost("2R");
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+
+		world::PackData land_fb = make_v3_base();
+		land_fb.cards[0].flashback_cost = rules::parse_mana_cost("1");
+		CHECK_THROWS_AS(world::validate_pack(land_fb), std::runtime_error);
+	}
+
+	SUBCASE("additional_cost requires count >= 1")
+	{
+		world::PackData pack = make_v3_base();
+		rules::CardDef c;
+		c.id = "bad_add";
+		c.name = "Bad Add";
+		c.type = rules::CardType::sorcery;
+		c.additional_cost = { rules::AdditionalCostKind::discard_card, 0 };
+		c.effect = { rules::EffectKind::draw_cards, 2 };
+		pack.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("invalid saga_chapters rejected")
+	{
+		world::PackData on_creature = make_v3_base();
+		on_creature.cards[1].saga_chapters = { { 1, "I", { rules::EffectKind::draw_cards, 1 }, {} } };
+		CHECK_THROWS_AS(world::validate_pack(on_creature), std::runtime_error);
+
+		world::PackData gap = make_v3_base();
+		rules::CardDef s;
+		s.id = "gap_saga";
+		s.name = "Gap Saga";
+		s.type = rules::CardType::enchantment;
+		s.saga_chapters = {
+			{ 1, "I", { rules::EffectKind::draw_cards, 1 }, {} },
+			{ 3, "III", { rules::EffectKind::gain_life, 2 }, {} },
+		};
+		gap.cards.push_back(s);
+		CHECK_THROWS_AS(world::validate_pack(gap), std::runtime_error);
+
+		world::PackData on_aura = make_v3_base();
+		rules::CardDef a;
+		a.id = "aura_saga";
+		a.name = "Aura Saga";
+		a.type = rules::CardType::enchantment;
+		a.is_aura = true;
+		a.saga_chapters = { { 1, "I", { rules::EffectKind::draw_cards, 1 }, {} } };
+		on_aura.cards.push_back(a);
+		CHECK_THROWS_AS(world::validate_pack(on_aura), std::runtime_error);
+	}
+
+	SUBCASE("effect.use_x rejected without has_x_cost")
+	{
+		world::PackData pack = make_v3_base();
+		rules::CardDef c;
+		c.id = "bad_x";
+		c.name = "Bad X";
+		c.type = rules::CardType::sorcery;
+		c.has_x_cost = false;
+		c.effect.kind = rules::EffectKind::deal_damage;
+		c.effect.target = rules::EffectTarget::any;
+		c.effect.use_x = true;
+		pack.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
 }

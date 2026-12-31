@@ -730,7 +730,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":5,"pack_id":"demo"})", "bad_v5.json"),
+		game::parse_campaign_save(R"({"schema_version":6,"pack_id":"demo"})", "bad_v6.json"),
 		std::runtime_error);
 }
 
@@ -1190,8 +1190,8 @@ TEST_CASE("save v4 round-trips, v3 migrates to v4, and unknown keys rejected")
 	save.best_limited_wins = 3;
 
 	const std::string json = game::serialize_campaign_save(save);
-	const world::CampaignSave roundtrip = game::parse_campaign_save(json, "save_v4.json");
-	CHECK(roundtrip.schema_version == 4);
+	const world::CampaignSave roundtrip = game::parse_campaign_save(json, "save_v5.json");
+	CHECK(roundtrip.schema_version == world::current_save_schema_version);
 	CHECK(roundtrip.ai_speed == world::AiSpeed::fast);
 	CHECK(roundtrip.solved_puzzle_ids == save.solved_puzzle_ids);
 	CHECK(roundtrip.limited_runs_completed == 3);
@@ -1236,7 +1236,7 @@ TEST_CASE("save v4 round-trips, v3 migrates to v4, and unknown keys rejected")
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v3, pack);
-	CHECK(v3.schema_version == 4);
+	CHECK(v3.schema_version == world::current_save_schema_version);
 	CHECK(v3.ai_speed == world::AiSpeed::normal);
 	CHECK(v3.tournaments_won == 1);
 
@@ -2177,4 +2177,253 @@ TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknow
 	CHECK_FALSE(err.empty());
 	game::clear_resume_snapshot(temp_id);
 	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
+}
+
+TEST_CASE("save v5 round-trips uint64 seed and bounties, migrates v4 -> v5, rejects unknown keys")
+{
+	world::CampaignSave save;
+	save.schema_version = world::current_save_schema_version;
+	save.pack_id = "demo";
+	save.selected_deck_id = "ember_vanguard";
+	save.unlocked_achievement_ids = { "first_win", "v3_tactician" };
+	save.active_bounties = {
+		{ "b_1", world::BountyKind::win_duels, "Win 2 duels", 2, 1, 60, false },
+		{ "b_2", world::BountyKind::cast_spells, "Cast 5 spells", 5, 3, 35, false },
+		{ "b_3", world::BountyKind::play_skirmish, "Play 1 skirmish", 1, 1, 35, true },
+	};
+	save.bounty_rotation_seed = 0xFEDCBA9876543210ULL; // > INT64_MAX
+	save.bounty_reroll_available = false;
+	save.bounties_completed = 7;
+	save.skirmishes_played = 4;
+	save.modifier_cups_won = 2;
+
+	const std::string json = game::serialize_campaign_save(save);
+	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v5_rt.json");
+	CHECK(rt.schema_version == 5);
+	CHECK(rt.unlocked_achievement_ids == save.unlocked_achievement_ids);
+	REQUIRE(rt.active_bounties.size() == 3);
+	CHECK(rt.active_bounties[0].id == "b_1");
+	CHECK(rt.active_bounties[0].kind == world::BountyKind::win_duels);
+	CHECK(rt.active_bounties[0].progress == 1);
+	CHECK(rt.active_bounties[2].completed);
+	CHECK(rt.bounty_rotation_seed == 0xFEDCBA9876543210ULL);
+	CHECK_FALSE(rt.bounty_reroll_available);
+	CHECK(rt.bounties_completed == 7);
+	CHECK(rt.skirmishes_played == 4);
+	CHECK(rt.modifier_cups_won == 2);
+
+	const std::string v4_json = R"({
+  "schema_version": 4,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 55,
+  "wins": 2,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "off",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "fast",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 1,
+  "limited_trophies": 0,
+  "best_limited_wins": 2
+})";
+	world::CampaignSave v4 = game::parse_campaign_save(v4_json, "legacy_v4.json");
+	CHECK(v4.schema_version == 4);
+	TempPackDir dir("v4_migrate");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	world::sanitize_save(v4, pack);
+	CHECK(v4.schema_version == 5);
+	CHECK(v4.currency == 55);
+	CHECK(v4.ai_speed == world::AiSpeed::fast);
+	CHECK(v4.active_bounties.size() == world::active_bounty_count);
+
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":5,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":0,"limited_trophies":0,"best_limited_wins":0,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":1,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":0,"modifier_cups_won":0,"unknown_v5":1})", "bad_v5_key.json"),
+		std::runtime_error);
+}
+
+TEST_CASE("pack loader parses v3.0 cards and club modifier strictly")
+{
+	SUBCASE("valid v3.0 cards and club modifier")
+	{
+		TempPackDir dir("v3_valid");
+		write_base_v1_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "cycling_cost": "" },
+    {
+      "id": "modal_w",
+      "name": "Dawn Choice",
+      "cost": "1W",
+      "type": "instant",
+      "cycling_cost": "2",
+      "flashback_cost": "3W",
+      "modal_options": [
+        { "label": "Heal", "effect": { "kind": "gain_life", "amount": 3 } },
+        { "label": "Draw", "effects": [ { "kind": "draw_cards", "amount": 1 } ] }
+      ]
+    },
+    {
+      "id": "x_spell",
+      "name": "Radiance X",
+      "cost": "W",
+      "type": "sorcery",
+      "has_x_cost": true,
+      "effect": { "kind": "gain_life", "use_x": true }
+    },
+    {
+      "id": "sac_spell",
+      "name": "Tribute Draw",
+      "cost": "W",
+      "type": "sorcery",
+      "additional_cost": { "kind": "sacrifice_creature", "count": 1 },
+      "effect": { "kind": "draw_cards", "amount": 2 }
+    },
+    {
+      "id": "saga_w",
+      "name": "Chronicle",
+      "cost": "2W",
+      "type": "enchantment",
+      "saga_chapters": [
+        { "chapter": 1, "label": "Start", "effect": { "kind": "gain_life", "amount": 2 } },
+        { "chapter": 2, "label": "End", "effects": [ { "kind": "draw_cards", "amount": 1 } ] }
+      ]
+    }
+  ]
+})");
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_one",
+      "name": "Hall One",
+      "badge_name": "First Crest",
+      "modifier": "pauper",
+      "npcs": [
+        {
+          "id": "npc_one",
+          "name": "Rowan",
+          "title": "Host",
+          "deck_id": "starter_one",
+          "greeting": "Ready?",
+          "reward_currency": 25
+        }
+      ]
+    }
+  ]
+})");
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		const auto* unit = world::find_card(pack, "unit_w");
+		REQUIRE(unit != nullptr);
+		CHECK_FALSE(unit->cycling_cost.has_value());
+
+		const auto* modal = world::find_card(pack, "modal_w");
+		REQUIRE(modal != nullptr);
+		REQUIRE(modal->cycling_cost.has_value());
+		CHECK(modal->cycling_cost->generic == 2);
+		REQUIRE(modal->flashback_cost.has_value());
+		CHECK(modal->flashback_cost->generic == 3);
+		REQUIRE(modal->modal_options.size() == 2);
+
+		const auto* x_card = world::find_card(pack, "x_spell");
+		REQUIRE(x_card != nullptr);
+		CHECK(x_card->has_x_cost);
+		CHECK(x_card->effect.use_x);
+
+		const auto* sac_card = world::find_card(pack, "sac_spell");
+		REQUIRE(sac_card != nullptr);
+		CHECK(sac_card->additional_cost.kind == rules::AdditionalCostKind::sacrifice_creature);
+		CHECK(sac_card->additional_cost.count == 1);
+
+		const auto* saga = world::find_card(pack, "saga_w");
+		REQUIRE(saga != nullptr);
+		REQUIRE(saga->saga_chapters.size() == 2);
+		CHECK(pack.clubs[0].modifier == rules::DuelModifier::pauper);
+	}
+
+	SUBCASE("unknown keys in v3.0 objects rejected")
+	{
+		TempPackDir bad_modal("v3_bad_modal");
+		write_base_v1_pack(bad_modal);
+		bad_modal.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "P", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "G", "cost": "W", "type": "creature", "power": 1, "toughness": 1 },
+    {
+      "id": "m", "name": "M", "cost": "W", "type": "instant",
+      "modal_options": [
+        { "label": "A", "effect": { "kind": "draw_cards", "amount": 1 }, "extra": 1 },
+        { "label": "B", "effect": { "kind": "gain_life", "amount": 1 } }
+      ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_modal.path().string()), std::runtime_error);
+
+		TempPackDir bad_add("v3_bad_add");
+		write_base_v1_pack(bad_add);
+		bad_add.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "P", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "G", "cost": "W", "type": "creature", "power": 1, "toughness": 1 },
+    {
+      "id": "a", "name": "A", "cost": "W", "type": "sorcery",
+      "additional_cost": { "kind": "discard_card", "count": 1, "bogus": true },
+      "effect": { "kind": "draw_cards", "amount": 1 }
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_add.path().string()), std::runtime_error);
+
+		TempPackDir bad_saga("v3_bad_saga");
+		write_base_v1_pack(bad_saga);
+		bad_saga.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "P", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "G", "cost": "W", "type": "creature", "power": 1, "toughness": 1 },
+    {
+      "id": "s", "name": "S", "cost": "W", "type": "enchantment",
+      "saga_chapters": [
+        { "chapter": 1, "label": "I", "effect": { "kind": "draw_cards", "amount": 1 }, "unknown": 2 }
+      ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_saga.path().string()), std::runtime_error);
+
+		TempPackDir bad_mod("v3_bad_mod");
+		write_base_v1_pack(bad_mod);
+		bad_mod.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_one", "name": "Hall One", "badge_name": "Crest",
+      "modifier": "bogus_mod",
+      "npcs": [
+        { "id": "npc_one", "name": "Rowan", "title": "Host", "deck_id": "starter_one", "greeting": "Hi", "reward_currency": 10 }
+      ]
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_mod.path().string()), std::runtime_error);
+	}
 }

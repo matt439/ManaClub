@@ -95,6 +95,45 @@ namespace manaclub::game
 			return decks;
 		}
 
+		std::vector<world::ActiveBounty> read_active_bounties(const labrador::JsonValue& arr)
+		{
+			constexpr std::array<std::string_view, 7> allowed = {
+				"id",
+				"kind",
+				"label",
+				"target_value",
+				"progress",
+				"reward_currency",
+				"completed",
+			};
+
+			std::vector<world::ActiveBounty> bounties;
+			bounties.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				node.reject_unknown_keys(allowed);
+
+				world::ActiveBounty bounty;
+				bounty.id = node.string("id");
+				try
+				{
+					bounty.kind = world::parse_bounty_kind(node.string("kind"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(node.where() + " field 'kind': " + err.what());
+				}
+				bounty.label = node.string_or("label", "");
+				bounty.target_value = node.integer("target_value");
+				bounty.progress = node.integer("progress");
+				bounty.reward_currency = node.integer("reward_currency");
+				bounty.completed = node.boolean("completed");
+				bounties.push_back(std::move(bounty));
+			}
+			return bounties;
+		}
+
 		world::CampaignSave parse_save_root(const labrador::JsonValue& root)
 		{
 			world::CampaignSave save;
@@ -171,7 +210,7 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v3);
 			}
-			else if (save.schema_version == world::current_save_schema_version)
+			else if (save.schema_version == 4)
 			{
 				constexpr std::array<std::string_view, 32> allowed_v4 = {
 					"schema_version",
@@ -209,11 +248,56 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v4);
 			}
+			else if (save.schema_version == world::current_save_schema_version)
+			{
+				constexpr std::array<std::string_view, 39> allowed_v5 = {
+					"schema_version",
+					"pack_id",
+					"selected_deck_id",
+					"currency",
+					"wins",
+					"losses",
+					"draws",
+					"defeated_npc_ids",
+					"earned_badge_club_ids",
+					"collection",
+					"custom_decks",
+					"active_deck_slot",
+					"pending_bonus_boosters",
+					"champion_defeated",
+					"sfx_volume",
+					"music_volume",
+					"muted",
+					"display_filter",
+					"reduce_motion",
+					"tournaments_won",
+					"best_tournament_round",
+					"current_win_streak",
+					"best_win_streak",
+					"total_damage_dealt",
+					"total_spells_cast",
+					"total_creatures_summoned",
+					"rematch_defeated_npc_ids",
+					"ai_speed",
+					"solved_puzzle_ids",
+					"limited_runs_completed",
+					"limited_trophies",
+					"best_limited_wins",
+					"unlocked_achievement_ids",
+					"active_bounties",
+					"bounty_rotation_seed",
+					"bounty_reroll_available",
+					"bounties_completed",
+					"skirmishes_played",
+					"modifier_cups_won",
+				};
+				root.reject_unknown_keys(allowed_v5);
+			}
 			else
 			{
 				throw std::runtime_error(
 					root.where() + ": unsupported save schema_version " +
-					std::to_string(save.schema_version) + " (expected 1, 2, 3, or 4).");
+					std::to_string(save.schema_version) + " (expected 1, 2, 3, 4, or 5).");
 			}
 
 			save.pack_id = root.string("pack_id");
@@ -270,6 +354,16 @@ namespace manaclub::game
 				save.limited_runs_completed = root.integer("limited_runs_completed");
 				save.limited_trophies = root.integer("limited_trophies");
 				save.best_limited_wins = root.integer("best_limited_wins");
+			}
+			if (save.schema_version >= 5)
+			{
+				save.unlocked_achievement_ids = read_string_array(root, "unlocked_achievement_ids");
+				save.active_bounties = read_active_bounties(root.array("active_bounties"));
+				save.bounty_rotation_seed = root.uinteger64("bounty_rotation_seed");
+				save.bounty_reroll_available = root.boolean("bounty_reroll_available");
+				save.bounties_completed = root.integer("bounties_completed");
+				save.skirmishes_played = root.integer("skirmishes_played");
+				save.modifier_cups_won = root.integer("modifier_cups_won");
 			}
 
 			return save;
@@ -368,6 +462,39 @@ namespace manaclub::game
 		writer.integer(static_cast<std::int64_t>(save.limited_trophies));
 		writer.key("best_limited_wins");
 		writer.integer(static_cast<std::int64_t>(save.best_limited_wins));
+		write_string_array(writer, "unlocked_achievement_ids", save.unlocked_achievement_ids);
+		writer.key("active_bounties");
+		writer.begin_array();
+		for (const world::ActiveBounty& bounty : save.active_bounties)
+		{
+			writer.begin_object();
+			writer.key("id");
+			writer.string(bounty.id);
+			writer.key("kind");
+			writer.string(world::to_string(bounty.kind));
+			writer.key("label");
+			writer.string(bounty.label);
+			writer.key("target_value");
+			writer.integer(static_cast<std::int64_t>(bounty.target_value));
+			writer.key("progress");
+			writer.integer(static_cast<std::int64_t>(bounty.progress));
+			writer.key("reward_currency");
+			writer.integer(static_cast<std::int64_t>(bounty.reward_currency));
+			writer.key("completed");
+			writer.boolean(bounty.completed);
+			writer.end_object();
+		}
+		writer.end_array();
+		writer.key("bounty_rotation_seed");
+		writer.uinteger(save.bounty_rotation_seed);
+		writer.key("bounty_reroll_available");
+		writer.boolean(save.bounty_reroll_available);
+		writer.key("bounties_completed");
+		writer.integer(static_cast<std::int64_t>(save.bounties_completed));
+		writer.key("skirmishes_played");
+		writer.integer(static_cast<std::int64_t>(save.skirmishes_played));
+		writer.key("modifier_cups_won");
+		writer.integer(static_cast<std::int64_t>(save.modifier_cups_won));
 		writer.end_object();
 		return writer.finish();
 	}

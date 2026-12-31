@@ -1,5 +1,8 @@
 #pragma once
 
+#include "rules/match.h"
+#include "world/achievements.h"
+#include "world/bounties.h"
 #include "world/limited.h"
 #include "world/pack.h"
 
@@ -14,7 +17,7 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 4;
+	inline constexpr int current_save_schema_version = 5;
 	inline constexpr std::size_t max_custom_deck_slots = 4;
 
 	enum class DisplayFilter : std::uint8_t
@@ -41,6 +44,12 @@ namespace manaclub::world
 		int damage_dealt = 0;
 		int spells_cast = 0;
 		int creatures_summoned = 0;
+		int final_player_life = 0;
+		bool mono_color_deck = false;
+		int cyclings = 0;
+		int flashbacks = 0;
+		int saga_chapters = 0;
+		rules::DuelModifier modifier = rules::DuelModifier::none;
 	};
 
 	struct DeckStats
@@ -118,6 +127,20 @@ namespace manaclub::world
 		int limited_runs_completed = 0;
 		int limited_trophies = 0;
 		int best_limited_wins = 0;
+		std::vector<std::string> unlocked_achievement_ids;
+		std::vector<ActiveBounty> active_bounties;
+		std::uint64_t bounty_rotation_seed = 0x51A7BEEF12345678ULL;
+		bool bounty_reroll_available = true;
+		int bounties_completed = 0;
+		int skirmishes_played = 0;
+		int modifier_cups_won = 0;
+	};
+
+	struct PostDuelProgressionResult
+	{
+		AchievementUnlockSummary achievements;
+		BountyUpdateResult bounties;
+		int total_bonus_currency = 0;
 	};
 
 	struct LimitedRoundSummary
@@ -140,9 +163,19 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Transparently migrates v1/v2/v3 saves to v4, normalizes schema/slot counts/volumes,
-	// and strips unknown card, NPC, club, booster, and puzzle IDs while preserving stats.
+	// Transparently migrates v1/v2/v3/v4 saves to v5, normalizes schema/slot counts/volumes,
+	// strips unknown card, NPC, club, booster, puzzle, and achievement IDs, and ensures 3 active bounties.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
+
+	bool is_deck_mono_color(
+		const std::vector<std::string>& deck_cards,
+		const PackData& pack) noexcept;
+
+	PostDuelProgressionResult apply_post_duel_progression(
+		CampaignSave& save,
+		const PackData& pack,
+		const BountyMatchReport& report,
+		bool won_last_duel);
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept;
 	int owned_card_count(const CampaignSave& save, const PackData& pack, std::string_view card_id) noexcept;

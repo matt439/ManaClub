@@ -1,0 +1,629 @@
+{
+  "puzzles": [
+    {
+      "id": "pz_easy_double_strike",
+      "title": "Double Flash",
+      "difficulty": "easy",
+      "description": "Deal 4 damage this turn with a single knight.",
+      "hint": "Pump Sun Duelist with Rally Guard before attacking—double strike doubles the power bonus!",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 20,
+        "hand": [
+          "demo_rally_guard"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_sun_duelist"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 4,
+        "hand": [],
+        "battlefield": [],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_easy_pacify_lane",
+      "title": "Clear the Gate",
+      "difficulty": "easy",
+      "description": "Push past an indestructible wall for 3 lethal damage.",
+      "hint": "Quiet Shackles stops the enchanted creature from blocking—put it on Iron Golem!",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_pacify_shackles"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_grove_stag"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      },
+      "opponent": {
+        "life": 3,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_easy_drain_finish",
+      "title": "Last Siphon",
+      "difficulty": "easy",
+      "description": "Finish an opponent tucked behind a wall without combat.",
+      "hint": "Siphon Touch bypasses blockers completely to drain 3 life straight to zero.",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_siphon_touch"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_sun_priest"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 3,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_easy_edict_break",
+      "title": "Solitary Toll",
+      "difficulty": "easy",
+      "description": "Remove an indestructible defender and strike for 6.",
+      "hint": "Dusk Edict forces your opponent to sacrifice even an indestructible creature.",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 12,
+        "hand": [
+          "demo_dusk_edict"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_ember_brawler"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 6,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_valiant_paladin"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_prowess_rush",
+      "title": "Tempo Spark",
+      "difficulty": "medium",
+      "description": "Chain both spells in Main 1 to squeeze out exactly 9 damage.",
+      "hint": "Cast Cinder Bolt at your opponent and Rally Guard on Spark Scholar before attacking.",
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 15,
+        "hand": [
+          "demo_cinder_bolt",
+          "demo_rally_guard"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_spark_scholar",
+            "summoning_sick": true
+          },
+          {
+            "card_id": "demo_pyre_weaver"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "opponent": {
+        "life": 9,
+        "hand": [],
+        "battlefield": [],
+        "graveyard": [],
+        "library": [
+          "demo_island"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_fight_break",
+      "title": "Lunge for the Opening",
+      "difficulty": "medium",
+      "description": "Clear a towering 4/4 blocker so your charger breaks through.",
+      "hint": "Use Grove Ambush to make deathtouch Thorn Viper fight Elder Behemoth.",
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 14,
+        "hand": [
+          "demo_grove_ambush"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_thorn_viper"
+          },
+          {
+            "card_id": "demo_moss_charger"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      },
+      "opponent": {
+        "life": 3,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_elder_behemoth"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_death_drain",
+      "title": "Cellar Toll",
+      "difficulty": "medium",
+      "description": "Win from a crowded board of tiny tokens without attacking.",
+      "hint": "Cast Dawn Wrath—Crypt Watcher triggers for every single creature that dies!",
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 8,
+        "hand": [
+          "demo_dawn_wrath"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_crypt_watcher"
+          },
+          {
+            "card_id": "demo_token_militia",
+            "is_token": true
+          },
+          {
+            "card_id": "demo_token_militia",
+            "is_token": true
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 6,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_token_sapling",
+            "is_token": true
+          },
+          {
+            "card_id": "demo_token_sapling",
+            "is_token": true
+          },
+          {
+            "card_id": "demo_token_sapling",
+            "is_token": true
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_ward_tax",
+      "title": "Price of Protection",
+      "difficulty": "medium",
+      "description": "Account for Ward 2 and deal exactly 8 damage with 6 mana.",
+      "hint": "Spend 5 mana on Shadow Sever (2B + Ward 2) to clear Vault Reaper, then Cinder Bolt face for 1 mana.",
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_shadow_sever",
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_ember_brawler"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 8,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_vault_reaper"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_fight_trigger",
+      "title": "Double Ambush",
+      "difficulty": "hard",
+      "description": "Pick the exact fight target so trample hits for precisely 3.",
+      "hint": "Have Briar Hunter fight Ward Guard (3 toughness), leaving only 2-toughness Dusk Reaper to block your 5/5 trample Moss Charger.",
+      "reward_currency": 75,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_briar_hunter",
+          "demo_briar_surge"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_moss_charger"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      },
+      "opponent": {
+        "life": 3,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_ward_guard"
+          },
+          {
+            "card_id": "demo_dusk_reaper"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_lifegain_chain",
+      "title": "Solar Crescendo",
+      "difficulty": "hard",
+      "description": "Combine lifegain, pacify, and double strike for exact 7 damage.",
+      "hint": "Cast Sun Mending to grow Dawn Warden, shackle Bastion Wall, and put Rally Guard on Sun Duelist (not Warden!).",
+      "reward_currency": 75,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_sun_mending",
+          "demo_pacify_shackles",
+          "demo_rally_guard"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_dawn_warden"
+          },
+          {
+            "card_id": "demo_sun_duelist"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 7,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_fetch_prowess",
+      "title": "Landfall Spark",
+      "difficulty": "hard",
+      "description": "Thin your library in Main 1 so combat damage draws the kill.",
+      "hint": "Cast Wild Compass first to pull Sunfield out of your deck, attack with all three so Cloud Thief draws Cinder Bolt, then finish in Main 2!",
+      "reward_currency": 75,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_wild_compass"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_cloud_thief"
+          },
+          {
+            "card_id": "demo_pyre_weaver"
+          },
+          {
+            "card_id": "demo_spark_scholar",
+            "summoning_sick": true
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_cinder_bolt",
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 8,
+        "hand": [],
+        "battlefield": [],
+        "graveyard": [],
+        "library": [
+          "demo_island"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_endstep_drain",
+      "title": "Final Bell",
+      "difficulty": "hard",
+      "description": "Sidestep Ward 2 and let your end step deal the final 2 damage.",
+      "hint": "Cast Dusk Edict to bypass Ward 2 (triggering Crypt Watcher), bolt face, attack with Ember Brawler, and pass to end step for Vault Reaper!",
+      "reward_currency": 75,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 6,
+        "hand": [
+          "demo_dusk_edict",
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_vault_reaper",
+            "summoning_sick": true
+          },
+          {
+            "card_id": "demo_crypt_watcher",
+            "summoning_sick": true
+          },
+          {
+            "card_id": "demo_ember_brawler"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 11,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_dawn_warden"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    }
+  ]
+}

@@ -1099,6 +1099,270 @@
         "w": 48,
         "h": 32
       }
+    },
+    {
+      "name": "demo_pacify_shackles",
+      "position": {
+        "x": 0,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sun_duelist",
+      "position": {
+        "x": 48,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dawn_warden",
+      "position": {
+        "x": 96,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_lantern_mentor",
+      "position": {
+        "x": 144,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sunburst_paladin",
+      "position": {
+        "x": 192,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_tide_adept",
+      "position": {
+        "x": 240,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_cloud_thief",
+      "position": {
+        "x": 288,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_aether_wardmage",
+      "position": {
+        "x": 336,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_spire_oracle",
+      "position": {
+        "x": 384,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dusk_edict",
+      "position": {
+        "x": 432,
+        "y": 320
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_siphon_touch",
+      "position": {
+        "x": 0,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_crypt_watcher",
+      "position": {
+        "x": 48,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_night_courier",
+      "position": {
+        "x": 96,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_vault_reaper",
+      "position": {
+        "x": 144,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_spark_scholar",
+      "position": {
+        "x": 192,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_ember_brawler",
+      "position": {
+        "x": 240,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_pyre_weaver",
+      "position": {
+        "x": 288,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_cinder_warden",
+      "position": {
+        "x": 336,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_wild_compass",
+      "position": {
+        "x": 384,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_grove_ambush",
+      "position": {
+        "x": 432,
+        "y": 352
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_briar_hunter",
+      "position": {
+        "x": 0,
+        "y": 384
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_canopy_elder",
+      "position": {
+        "x": 48,
+        "y": 384
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dawn_drinker",
+      "position": {
+        "x": 96,
+        "y": 384
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_storm_duelist",
+      "position": {
+        "x": 144,
+        "y": 384
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
     }
   ],
   "animation_strips": []

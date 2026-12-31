@@ -1479,6 +1479,14 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 			{
 				actor = match.pending_discard->player;
 			}
+			else if (rules::needs_forced_sacrifice(match))
+			{
+				actor = match.pending_sacrifice->player;
+			}
+			else if (rules::needs_land_fetch(match))
+			{
+				actor = match.pending_land_fetch->player;
+			}
 			else if (rules::needs_trigger_target(match))
 			{
 				actor = match.pending_triggers.front().controller;
@@ -1507,4 +1515,454 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 		CHECK(rules::match_over(match));
 		CHECK(steps < max_steps);
 	}
+}
+
+TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve against master AI")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+
+	// 1) Verify every v2.5 trigger, keyword, ward_cost, and effect appears in demo pack.
+	rules::KeywordFlags kw_seen;
+	bool has_ward = false;
+	bool has_combat_dmg_trig = false;
+	bool has_upkeep_trig = false;
+	bool has_end_step_trig = false;
+	bool has_cast_noncreature_trig = false;
+	bool has_gains_life_trig = false;
+	bool has_any_dies_trig = false;
+	bool has_fight_spell = false;
+	bool has_fight_creature = false;
+	bool has_edict = false;
+	bool has_drain = false;
+	bool has_fetch = false;
+
+	for (const rules::CardDef& card : pack.cards)
+	{
+		kw_seen.bits |= card.keywords.bits;
+		kw_seen.bits |= card.grants_keywords.bits;
+		if (card.ward_cost > 0) has_ward = true;
+
+		if ((card.type == rules::CardType::instant || card.type == rules::CardType::sorcery) &&
+			card.effect.kind == rules::EffectKind::fight)
+		{
+			has_fight_spell = true;
+		}
+		if (card.effect.kind == rules::EffectKind::opponent_sacrifices) has_edict = true;
+		if (card.effect.kind == rules::EffectKind::drain_life) has_drain = true;
+		if (card.effect.kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
+
+		for (const rules::TriggerDef& trig : card.triggers)
+		{
+			switch (trig.event)
+			{
+			case rules::TriggerEvent::when_deals_combat_damage: has_combat_dmg_trig = true; break;
+			case rules::TriggerEvent::at_upkeep: has_upkeep_trig = true; break;
+			case rules::TriggerEvent::at_end_step: has_end_step_trig = true; break;
+			case rules::TriggerEvent::when_cast_noncreature: has_cast_noncreature_trig = true; break;
+			case rules::TriggerEvent::when_gains_life: has_gains_life_trig = true; break;
+			case rules::TriggerEvent::when_any_creature_dies: has_any_dies_trig = true; break;
+			default: break;
+			}
+			if (card.type == rules::CardType::creature && trig.effect.kind == rules::EffectKind::fight)
+			{
+				has_fight_creature = true;
+			}
+			if (trig.effect.kind == rules::EffectKind::drain_life) has_drain = true;
+			if (trig.effect.kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
+		}
+	}
+
+	CHECK(kw_seen.has(rules::Keyword::double_strike));
+	CHECK(kw_seen.has(rules::Keyword::prowess));
+	CHECK(kw_seen.has(rules::Keyword::cant_attack));
+	CHECK(kw_seen.has(rules::Keyword::cant_block));
+	CHECK(has_ward);
+	CHECK(has_combat_dmg_trig);
+	CHECK(has_upkeep_trig);
+	CHECK(has_end_step_trig);
+	CHECK(has_cast_noncreature_trig);
+	CHECK(has_gains_life_trig);
+	CHECK(has_any_dies_trig);
+	CHECK(has_fight_spell);
+	CHECK(has_fight_creature);
+	CHECK(has_edict);
+	CHECK(has_drain);
+	CHECK(has_fetch);
+
+	// 2) Verify exactly 12 puzzles (4 easy, 4 medium, 4 hard).
+	REQUIRE(pack.puzzles.size() == 12);
+	int easy_count = 0;
+	int medium_count = 0;
+	int hard_count = 0;
+	for (const world::PuzzleDef& p : pack.puzzles)
+	{
+		if (p.difficulty == world::PuzzleDifficulty::easy) ++easy_count;
+		else if (p.difficulty == world::PuzzleDifficulty::medium) ++medium_count;
+		else if (p.difficulty == world::PuzzleDifficulty::hard) ++hard_count;
+		CHECK(p.opponent_ai_tier == rules::AiDifficulty::master);
+		CHECK(p.reward_currency >= 0);
+		CHECK(p.turn_limit >= 1);
+		CHECK(p.turn_limit <= 2);
+		CHECK_FALSE(p.description.empty());
+		CHECK_FALSE(p.hint.empty());
+	}
+	CHECK(easy_count == 4);
+	CHECK(medium_count == 4);
+	CHECK(hard_count == 4);
+
+	// Helper lambdas for replaying exact legal human moves vs master AI.
+	auto find_hand_idx = [](const rules::MatchState& m, int player, std::string_view card_id) -> std::size_t
+	{
+		const auto& hand = m.players[static_cast<std::size_t>(player)].hand;
+		for (std::size_t i = 0; i < hand.size(); ++i)
+		{
+			if (hand[i] == card_id) return i;
+		}
+		FAIL("Card not found in hand: " << card_id);
+		return 0;
+	};
+
+	auto find_perm_id = [](const rules::MatchState& m, int controller, std::string_view card_id) -> int
+	{
+		for (const auto& perm : m.battlefield)
+		{
+			if (perm.controller == controller && perm.card_id == card_id)
+			{
+				return perm.instance_id;
+			}
+		}
+		FAIL("Permanent not found on battlefield: " << card_id);
+		return -1;
+	};
+
+	auto drain_opponent_ai = [&catalog](rules::MatchState& m, rules::AiDifficulty tier)
+	{
+		int guard = 0;
+		while (!rules::match_over(m) && guard < 200)
+		{
+			if (rules::needs_scry_choice(m))
+			{
+				if (m.pending_scry->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_forced_discard(m))
+			{
+				if (m.pending_discard->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_forced_sacrifice(m))
+			{
+				if (m.pending_sacrifice->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_land_fetch(m))
+			{
+				if (m.pending_land_fetch->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_trigger_target(m))
+			{
+				if (m.pending_triggers.front().controller == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_blocker_declaration(m))
+			{
+				REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+				++guard;
+				continue;
+			}
+			if (rules::needs_attacker_declaration(m))
+			{
+				if (m.active_player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (m.priority_player == 1)
+			{
+				REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+				++guard;
+				continue;
+			}
+			break;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	auto resolve_stack = [&](rules::MatchState& m, rules::AiDifficulty tier,
+		rules::Target default_player_trigger_target = {})
+	{
+		int guard = 0;
+		while (!rules::match_over(m) &&
+			(!m.stack.empty() || rules::needs_trigger_target(m) ||
+				rules::needs_forced_sacrifice(m) || rules::needs_forced_discard(m) ||
+				rules::needs_scry_choice(m) || rules::needs_land_fetch(m)) &&
+			guard < 200)
+		{
+			drain_opponent_ai(m, tier);
+			if (rules::match_over(m)) break;
+			if (rules::needs_trigger_target(m) && m.pending_triggers.front().controller == 0)
+			{
+				if (default_player_trigger_target.kind != rules::TargetKind::none)
+				{
+					REQUIRE(rules::choose_trigger_target(m, catalog, 0, default_player_trigger_target));
+					++guard;
+					continue;
+				}
+				FAIL("Unexpected player trigger target choice in resolve_stack");
+			}
+			if (rules::needs_scry_choice(m) && m.pending_scry->player == 0)
+			{
+				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, false));
+			}
+			else if (rules::needs_land_fetch(m) && m.pending_land_fetch->player == 0)
+			{
+				REQUIRE(rules::resolve_land_fetch(m, catalog, 0, m.pending_land_fetch->available_colors.front()));
+			}
+			else if (!m.stack.empty() && m.priority_player == 0)
+			{
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+			}
+			++guard;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	auto pass_to_phase = [&](rules::MatchState& m, rules::Phase target_phase, rules::AiDifficulty tier)
+	{
+		int guard = 0;
+		while (!rules::match_over(m) && m.phase != target_phase && guard < 200)
+		{
+			drain_opponent_ai(m, tier);
+			if (rules::match_over(m) || m.phase == target_phase) break;
+			REQUIRE(m.priority_player == 0);
+			REQUIRE(rules::pass_priority(m, catalog, 0));
+			++guard;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	auto attack_with_all = [&](rules::MatchState& m, rules::AiDifficulty tier)
+	{
+		pass_to_phase(m, rules::Phase::combat_attackers, tier);
+		if (rules::match_over(m)) return;
+		std::vector<int> attackers;
+		for (const auto& perm : m.battlefield)
+		{
+			if (rules::can_attack(m, perm, catalog))
+			{
+				attackers.push_back(perm.instance_id);
+			}
+		}
+		REQUIRE_FALSE(attackers.empty());
+		REQUIRE(rules::declare_attackers(m, catalog, 0, attackers));
+		drain_opponent_ai(m, tier);
+	};
+
+	auto cast_and_resolve = [&](rules::MatchState& m, std::string_view card_id,
+		rules::Target primary, rules::Target secondary, rules::AiDifficulty tier,
+		rules::Target default_player_trigger_target = {})
+	{
+		drain_opponent_ai(m, tier);
+		INFO("Casting " << card_id << " phase=" << rules::to_string(m.phase)
+			<< " prio=" << m.priority_player
+			<< " stack=" << m.stack.size()
+			<< " trig=" << m.pending_triggers.size()
+			<< " fetch=" << rules::needs_land_fetch(m)
+			<< " scry=" << rules::needs_scry_choice(m));
+		const std::size_t idx = find_hand_idx(m, 0, card_id);
+		REQUIRE(rules::can_cast_card(m, catalog, 0, idx));
+		REQUIRE(rules::cast_spell(m, catalog, 0, idx, primary, secondary));
+		resolve_stack(m, tier, default_player_trigger_target);
+	};
+
+	auto finish_combat_and_settle = [&](rules::MatchState& m, rules::AiDifficulty tier)
+	{
+		int guard = 0;
+		while (!rules::match_over(m) &&
+			(m.phase == rules::Phase::combat_attackers ||
+				m.phase == rules::Phase::combat_blockers ||
+				m.phase == rules::Phase::combat_first_strike_damage ||
+				m.phase == rules::Phase::combat_damage) &&
+			guard < 200)
+		{
+			drain_opponent_ai(m, tier);
+			if (rules::match_over(m)) break;
+			if (m.priority_player == 0)
+			{
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+			}
+			++guard;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	int solved_count = 0;
+	for (const world::PuzzleDef& p : pack.puzzles)
+	{
+		INFO("Puzzle: " << p.id << " (" << p.title << ")");
+		rules::MatchState m = rules::create_puzzle_match(world::to_rules_puzzle_spec(p));
+		const rules::AiDifficulty tier = p.opponent_ai_tier;
+
+		if (p.id == "pz_easy_double_strike")
+		{
+			const int duelist = find_perm_id(m, 0, "demo_sun_duelist");
+			cast_and_resolve(m, "demo_rally_guard", { rules::TargetKind::permanent, duelist }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_easy_pacify_lane")
+		{
+			const int golem = find_perm_id(m, 1, "demo_iron_golem");
+			cast_and_resolve(m, "demo_pacify_shackles", { rules::TargetKind::permanent, golem }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_easy_drain_finish")
+		{
+			cast_and_resolve(m, "demo_siphon_touch", {}, {}, tier);
+		}
+		else if (p.id == "pz_easy_edict_break")
+		{
+			cast_and_resolve(m, "demo_dusk_edict", {}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_prowess_rush")
+		{
+			const int scholar = find_perm_id(m, 0, "demo_spark_scholar");
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
+			cast_and_resolve(m, "demo_rally_guard", { rules::TargetKind::permanent, scholar }, {}, tier, face);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_fight_break")
+		{
+			const int viper = find_perm_id(m, 0, "demo_thorn_viper");
+			const int behemoth = find_perm_id(m, 1, "demo_elder_behemoth");
+			cast_and_resolve(
+				m, "demo_grove_ambush",
+				{ rules::TargetKind::permanent, viper },
+				{ rules::TargetKind::permanent, behemoth },
+				tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_death_drain")
+		{
+			cast_and_resolve(m, "demo_dawn_wrath", {}, {}, tier);
+		}
+		else if (p.id == "pz_med_ward_tax")
+		{
+			const int reaper = find_perm_id(m, 1, "demo_vault_reaper");
+			cast_and_resolve(m, "demo_shadow_sever", { rules::TargetKind::permanent, reaper }, {}, tier);
+			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::player, 1 }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_fight_trigger")
+		{
+			const int ward_guard = find_perm_id(m, 1, "demo_ward_guard");
+			const int charger = find_perm_id(m, 0, "demo_moss_charger");
+			const std::size_t hunter_idx = find_hand_idx(m, 0, "demo_briar_hunter");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, hunter_idx));
+			REQUIRE(rules::cast_spell(m, catalog, 0, hunter_idx));
+			// Resolve hunter onto battlefield, then choose Ward Guard for its ETB fight trigger.
+			int guard = 0;
+			while (!rules::needs_trigger_target(m) && !rules::match_over(m) && guard < 100)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::needs_trigger_target(m)) break;
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+				++guard;
+			}
+			REQUIRE(rules::needs_trigger_target(m));
+			REQUIRE(rules::choose_trigger_target(m, catalog, 0, { rules::TargetKind::permanent, ward_guard }));
+			resolve_stack(m, tier);
+			cast_and_resolve(m, "demo_briar_surge", { rules::TargetKind::permanent, charger }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_lifegain_chain")
+		{
+			const int wall = find_perm_id(m, 1, "demo_bastion_wall");
+			const int duelist = find_perm_id(m, 0, "demo_sun_duelist");
+			cast_and_resolve(m, "demo_sun_mending", {}, {}, tier);
+			cast_and_resolve(m, "demo_pacify_shackles", { rules::TargetKind::permanent, wall }, {}, tier);
+			cast_and_resolve(m, "demo_rally_guard", { rules::TargetKind::permanent, duelist }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_fetch_prowess")
+		{
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_wild_compass", {}, {}, tier, face);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+			REQUIRE(m.phase == rules::Phase::main_2);
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
+		}
+		else if (p.id == "pz_hard_endstep_drain")
+		{
+			cast_and_resolve(m, "demo_dusk_edict", {}, {}, tier);
+			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::player, 1 }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+			// Pass through Main 2 into End Step so Vault Reaper drains the last 2 life.
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number <= p.turn_limit && guard < 100)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m)) break;
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+				++guard;
+			}
+			REQUIRE(guard < 100);
+		}
+		else
+		{
+			FAIL("Unhandled puzzle id: " << p.id);
+		}
+
+		CHECK(rules::match_over(m));
+		CHECK(m.winner.has_value());
+		if (m.winner.has_value())
+		{
+			CHECK(*m.winner == 0);
+		}
+		CHECK(m.turn_number <= p.turn_limit);
+		++solved_count;
+	}
+
+	CHECK(solved_count == 12);
 }

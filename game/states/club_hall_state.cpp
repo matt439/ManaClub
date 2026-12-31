@@ -16,15 +16,18 @@
 #include "game/states/victory_state.h"
 #include "world/campaign.h"
 #include "world/club.h"
+#include "world/modifiers.h"
 #include "world/pack.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -117,6 +120,30 @@ namespace manaclub::game
 		{
 			return "Earn " + std::to_string(required_badges) +
 				(required_badges == 1 ? " badge" : " badges") + " to unlock";
+		}
+
+		std::vector<world::DeckEntry> active_deck_entries(
+			const world::CampaignSave& save,
+			const world::PackData& pack)
+		{
+			if (save.active_deck_slot >= 0 &&
+				static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+			{
+				return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].entries;
+			}
+			std::map<std::string, int> counts;
+			const std::vector<std::string> cards = world::resolve_active_player_deck(save, pack);
+			for (const std::string& cid : cards)
+			{
+				++counts[cid];
+			}
+			std::vector<world::DeckEntry> entries;
+			entries.reserve(counts.size());
+			for (const auto& [cid, count] : counts)
+			{
+				entries.push_back(world::DeckEntry{ cid, count });
+			}
+			return entries;
 		}
 	}
 
@@ -288,9 +315,26 @@ namespace manaclub::game
 		}
 
 		const auto& club = this->session_->pack.clubs[this->club_index_];
+		if (club.modifier == rules::DuelModifier::pauper ||
+			club.modifier == rules::DuelModifier::singleton)
+		{
+			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+				active_deck_entries(this->session_->save, this->session_->pack),
+				this->session_->pack,
+				club.modifier);
+			if (!mod_check.legal)
+			{
+				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Deck illegal for " + minfo.label + "!", 2.4f);
+				return;
+			}
+		}
+
 		const auto& npc = club.npcs[*this->modal_npc_index_];
 		const std::string club_id = club.id;
 		const std::string npc_id = npc.id;
+		const rules::DuelModifier club_mod = club.modifier;
 		this->modal_npc_index_.reset();
 
 		const std::uint64_t seed = this->session_->next_rng_seed();
@@ -320,7 +364,8 @@ namespace manaclub::game
 			false,
 			world::effective_npc_ai_tier(this->club_index_, npc, false),
 			npc.role == world::NpcRole::champion,
-			false);
+			false,
+			club_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
 		{
 			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
@@ -720,9 +765,21 @@ namespace manaclub::game
 				: (club.is_champion
 					? palette.accent
 					: (has_badge ? palette.success : palette.text));
+			const bool has_club_mod = (club.modifier != rules::DuelModifier::none);
+			const float club_name_max_w = has_club_mod ? 130.0f : 172.0f;
 			draw_ui_text(list, mono_font,
-				truncate_text(resources, mono_font, club.name, 172.0f),
+				truncate_text(resources, mono_font, club.name, club_name_max_w),
 				labrador::Vector2F(72.0f, 116.0f), name_colour);
+			if (has_club_mod)
+			{
+				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				const labrador::RectangleF mod_pill(206.0f, 116.0f, 40.0f, 14.0f);
+				draw_panel(list, mod_pill, unlocked ? palette.accent : palette.border,
+					unlocked ? palette.panel : palette.bg, 1.0f);
+				draw_centered_text(list, resources, small_font, mod_pill,
+					truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 4.0f),
+					unlocked ? palette.accent : palette.text_muted);
+			}
 
 			if (!unlocked)
 			{
@@ -885,6 +942,15 @@ namespace manaclub::game
 			draw_role_pill(list, resources, small_font,
 				labrador::RectangleF(110.0f, 108.0f, 70.0f, 16.0f),
 				npc.role, palette, false);
+			if (club.modifier != rules::DuelModifier::none)
+			{
+				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				const labrador::RectangleF mod_pill(184.0f, 108.0f, 74.0f, 16.0f);
+				draw_panel(list, mod_pill, palette.accent, palette.bg, 1.0f);
+				draw_centered_text(list, resources, small_font, mod_pill,
+					truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 6.0f),
+					palette.accent);
+			}
 
 			draw_ui_text(list, mono_font,
 				truncate_text(resources, mono_font, npc.name, 148.0f),
@@ -936,6 +1002,21 @@ namespace manaclub::game
 					labrador::RectangleF(24.0f, 333.0f, 240.0f, 18.0f),
 					"Active deck invalid - fix in DECKS",
 					palette.danger);
+			}
+			else if (club.modifier == rules::DuelModifier::pauper ||
+				club.modifier == rules::DuelModifier::singleton)
+			{
+				const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+					active_deck_entries(save, pack), pack, club.modifier);
+				if (!mod_check.legal)
+				{
+					const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+					draw_centered_text(list, resources, small_font,
+						labrador::RectangleF(24.0f, 333.0f, 240.0f, 18.0f),
+						truncate_text(resources, small_font,
+							"Illegal for " + minfo.label + " - fix in DECKS", 232.0f),
+						palette.danger);
+				}
 			}
 
 			draw_button(list, resources, mono_font, modal_duel_btn, "DUEL!",

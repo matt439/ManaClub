@@ -8,6 +8,7 @@
 #include "game/game_session.h"
 #include "game/ui_theme.h"
 #include "world/campaign.h"
+#include "world/modifiers.h"
 
 #include <array>
 #include <cstddef>
@@ -144,6 +145,8 @@ namespace manaclub::game
 		std::vector<std::string> filtered_card_ids_;
 
 		world::DeckValidationResult validation_;
+		world::ModifierLegalityResult pauper_legality_;
+		world::ModifierLegalityResult singleton_legality_;
 		world::DeckStats deck_stats_;
 		std::array<int, 6> curve_buckets_{};
 		int land_count_ = 0;

@@ -38,9 +38,11 @@ flowchart TD
   definitions, and pack validation invariants. Links only `ManaClubRules`.
 - **`ManaClubPackLoader`** translates checked JSON files (via Labrador's
   `JsonDocument` / `JsonValue`) into validated `world::PackData`, handles
-  versioned save persistence (`save_io.*`, schema v4 with `v1/v2/v3 -> v4`
-  migration), and manages isolated mid-duel / mid-run checkpoints
-  (`resume_io.*`, `resume_<pack_id>.json`).
+  (`game/pack_loader.*` + `save_io.*` + `resume_io.*`) — translates checked
+  JSON files (via Labrador's `JsonDocument` / `JsonValue`) into validated
+  `world::PackData`, handles versioned save persistence (`save_io.*`, schema
+  v5 with `v1/v2/v3/v4 -> v5` migration), and manages isolated mid-duel /
+  mid-run checkpoints (`resume_io.*`, `resume_<pack_id>.json`, schema v2).
 - **`ManaClubBalanceTool`** (`tools/balance_sim.cpp`) is a headless CLI that
   runs AI-vs-AI round-robin matrices across any pack's decks and reports win
   rates, average turn counts, color stats, and outlier flags.
@@ -86,15 +88,17 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
   vertical room for both gameplay modes.
 - Desktop opens at `576x1024` (2x crisp integer preview) with minimum size `288x512`.
 
-### Clubs mode (`ClubOverworldState` Hub + `ClubHallState` list + `TournamentState` + `LimitedState` + `PuzzleState` + `ProfileState`)
+### Clubs mode (`ClubOverworldState` Hub + `ClubHallState` list + `TournamentState` + `LimitedState` + `PuzzleState` + `BountyBoardState` + `SkirmishState` + `ProfileState`)
 
 - Main entry from `TitleState` (`CONTINUE`) and `StarterPickerState` is the
   walkable **`ClubOverworldState`** handheld split, starting in the central
   **Hub Lobby** (`build_hub_room`):
-  - **7 symmetrically placed, BFS-reachable Hub stations:** `SHOP` (`(2,1)`),
+  - **9 symmetrically placed, BFS-reachable Hub stations:** `SHOP` (`(2,1)`),
     `TROPHIES` (`(4,1)` → `ProfileState`), `DECK PC` (`(6,1)`), `LIMITED`
     (`(1,3)` → `LimitedState`), `PUZZLES` (`(7,3)` → `PuzzleState`), `CUP DESK`
-    (`(2,5)` → `TournamentState`), and `CLUB MAP` (`(6,5)` → `ClubHallState`).
+    (`(2,5)` → `TournamentState`), `CLUB MAP` (`(6,5)` → `ClubHallState`),
+    `BOUNTIES` (`(1,6)` → `BountyBoardState`), and `SKIRMISH` (`(7,6)` →
+    `SkirmishState`).
   - Top band (`256 px`): `2x` zoomed pixel room (`144x128` world px = `9x8` tiles)
     with `overworld.png` sprites, tap-to-walk, D-pad, or keyboard navigation and
     door transitions.
@@ -102,7 +106,19 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
     9-slice dialogue box + portrait bust (with `REMATCH ★` toggle on beaten
     Leaders/Champion) so thumbs never obscure the room.
   - Includes a `LIST` button that opens `ClubHallState` for quick roster browsing,
-    plus direct quick-access HUD pills.
+    plus direct quick-access HUD pills. Clubs that declare an optional
+    `modifier` pass it cleanly into `DuelState` and display a compact badge.
+- **`BountyBoardState`** (`world/bounties.*`) displays **3 active rotating Club
+  Bounties** drawn from 10 `BountyKind`s with progress bars, currency rewards,
+  completed checkmarks, lifetime total, deterministic completion-based rotation,
+  and **1 free reroll per duel** (zero wall-clock dependency).
+- **`SkirmishState`** lets players duel any unlocked NPC, mirror-match, or pit
+  their active deck against any of their 4 custom deck slots piloted by AI,
+  with selectable AI tier (`ROOKIE` / `VETERAN` / `MASTER`) and optional
+  `DuelModifier` (validating `pauper`/`singleton` legality before launch).
+  Awards **zero base currency** and zero Club badge/NPC progress, skips
+  `resume_io` checkpoints, and **does** advance active Bounties and eligible
+  Achievements.
 - **`LimitedState`** (`world/limited.*`) drives the phantom / free-entry
   **Limited Gauntlet** in both **Sealed Pool** (36 cards) and **4-Seat Booster
   Draft** (3×10-card packs vs 3 color-aware AI drafters) with unlimited basics,
@@ -112,15 +128,20 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
   grouped by Easy / Medium / Hard (all unlocked immediately, optional Hint,
   1-tap Reset, `master` AI, one-time currency reward).
 - **`TournamentState`** drives the free-entry 4-round **Knockout Cup**
-  (`world/tournament.*`), awarding scaling currency and a prize booster on win
-  while tracking `tournaments_won` and `best_tournament_round`.
-- **`ProfileState`** displays campaign record, win rate, streaks, Cup trophies,
-  Limited runs/trophies/best wins, solved puzzle counts, rematch wins, duel
-  telemetry, collection completion bar, and badge showcase.
+  (`world/tournament.*`) with an opt-in **Modifier Cup** toggle selecting a
+  `DuelModifier` (enforcing `pauper`/`singleton` legality and incrementing
+  `modifier_cups_won` on victory), awarding scaling currency and a prize booster
+  on win while tracking `tournaments_won` and `best_tournament_round`.
+- **`ProfileState`** includes **`STATS`** / **`ACHIEVEMENTS`** tabs covering
+  campaign record, win rate, streaks, Cup trophies, Modifier Cups won, Limited
+  runs/trophies/best wins, solved puzzle counts, bounties completed, skirmishes
+  played, rematch wins, duel telemetry, collection completion bar, badge
+  showcase, and all **18 pack-agnostic achievements** (`world/achievements.*`).
 - **`DeckBuilderState`** includes a visual **Stats & Curve** modal (mana curve
-  0–6+, color pip breakdown, type counts), one-tap **`AUTO-LANDS`**, and
-  checksummed **`MC1:...` Deck Share Code** export/import (`world/deck_code.*` +
-  `platform_transfer.*`) with friendly clamp-to-owned import and summary toast.
+  0–6+, color pip breakdown, type counts), one-tap **`AUTO-LANDS`**, modifier
+  legality chips (`PAUPER` / `SINGLETON`), and checksummed **`MC1:...` Deck
+  Share Code** export/import (`world/deck_code.*` + `platform_transfer.*`) with
+  friendly clamp-to-owned import and summary toast.
 - **`SettingsState`** exposes audio controls plus persisted `DISPLAY` filter
   (`OFF` / `HANDHELD LCD` / `RETRO CRT` via `PostFxController` +
   `game/shaders/handheld_lcd.hlsl`, synced strictly inside `update()`),
@@ -153,6 +174,12 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
 - Overlapping hand fan (zero scroll arrows; selected card pops to front) + anchored
   lower-right `PASS`/`RESOLVE` & `CTRL` buttons (plus `-1 TKN` / `ALL N` stepper
   buttons when declaring token stack attackers)
+- **v3.0 duel ergonomics:** centered Modal ("Choose One") option picker,
+  `CYCLE (<cost>)` button beside `CAST`, **`FB`** pill on `G:N` + Flashback cast
+  button in the Graveyard modal, `-` / `+` / `MAX` X-cost stepper with live
+  auto-tap preview, Saga chapter pips (`I/III`) in `SUP:N` + chapter banner,
+  pre-stack Additional Cost picker (creature sacrifice / hand discard) with
+  atomic `CANCEL` refund, and compact active `DuelModifier` HUD badge.
 - Tap/hold any card to open a centered Card Inspector overlay showing equip costs,
   granted stats/keywords, and attached names; mixed-state token stacks pop a
   compact picker only when targeting/equipping needs disambiguation
@@ -189,19 +216,36 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
   `PendingSacrifice`, `drain_life`, `fetch_basic_land` with `PendingLandFetch`),
   shared `preview_combat_outcomes(...)` driving `KILL` / `TRADE` / `DIES` /
   `TRMP` badges, and `create_puzzle_match(...)`.
+- **v3.0:** Adds **Modal ("Choose One")** spells (`modal_options`, 2–4 labeled
+  modes), **Cycling** (`cycling_cost`, instant-speed discard + mana to draw 1),
+  **Flashback** (`flashback_cost`, instant/sorcery cast from graveyard that
+  always exiles on resolution/counter/fizzle), **Sagas** (`saga_chapters`,
+  chapter 1 on ETB, chapters 2..N after draw step before Main 1, SBA sacrifice
+  after final chapter leaves the stack), **X-cost** spells (`has_x_cost` +
+  `SpellEffect::use_x`), **Additional Costs** (`additional_cost`:
+  `sacrifice_creature` / `discard_card` paid atomically before stack push), and
+  `DuelModifier` (`none`, `pauper`, `singleton`, `turbo_mana`, `fast_start`,
+  `emblem_power`, `emblem_draw`).
 
-## 5. Save schema v4, Resume I/O, Transfer, PWA & Duel VFX/Layout
+## 5. Save schema v5, Resume schema v2, Transfer, PWA & Duel VFX/Layout
 
-- **`world::CampaignSave` (`current_save_schema_version = 4`):** Extends v3
-  with `ai_speed` (`normal`/`fast`), `solved_puzzle_ids`,
-  `limited_runs_completed`, `limited_trophies`, and `best_limited_wins`.
-  `sanitize_save` migrates `v1`, `v2`, and `v3` saves cleanly to v4.
-- **`ResumeSnapshot` (`game/resume_io.*`, `resume_<pack_id>.json`):** Isolated
-  mid-duel and mid-Limited-run checkpoint (never mutates `save_<pack_id>.json`),
-  strictly validated against the active pack and card/player/library invariants.
+- **`world::CampaignSave` (`current_save_schema_version = 5`):** Extends v4
+  with `unlocked_achievement_ids`, `active_bounties` (3 slots),
+  `bounty_rotation_seed`, `bounty_reroll_available`, `bounties_completed`,
+  `skirmishes_played`, and `modifier_cups_won`. `sanitize_save` migrates
+  `v1`, `v2`, `v3`, and `v4` saves cleanly to v5 and seeds 3 deterministic
+  bounties when empty.
+- **`ResumeSnapshot` (`game/resume_io.*`, `resume_<pack_id>.json`,
+  `current_resume_schema_version = 2`):** Isolated mid-duel and mid-Limited-run
+  checkpoint (never mutates `save_<pack_id>.json`), strictly validated against
+  the active pack and card/player/library invariants. Persists
+  `MatchState::modifier`, `StackItem` v3.0 fields (`chosen_x`, `chosen_mode`,
+  `from_flashback`), and `Permanent::saga_lore_counters`. Legacy v1 snapshots
+  are safely discarded with an informational message instead of failing load.
   Cleared automatically on campaign duel completion/forfeit, on `reset_save()`,
   or on Limited run completion (and updated atomically after non-final Limited
-  rounds before returning from the duel result screen).
+  rounds before returning from the duel result screen). Skirmish duels skip
+  resume checkpoints completely.
 - **`platform_transfer` (`game/platform_transfer.*` + `game/web/shell.html`):**
   Cross-platform Save JSON export/import and clipboard/DOM paste modal for
   `MC1:...` Deck Share Codes (zero canvas soft-keyboard dependency on mobile).

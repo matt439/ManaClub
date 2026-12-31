@@ -122,7 +122,8 @@ namespace manaclub::game
 				}
 				catch (const std::invalid_argument& err)
 				{
-					throw std::runtime_error(node.where() + " field 'kind': " + err.what());
+					throw std::runtime_error(
+						node.where() + " bounty '" + bounty.id + "' field 'kind': " + err.what());
 				}
 				bounty.label = node.string_or("label", "");
 				bounty.target_value = node.integer("target_value");

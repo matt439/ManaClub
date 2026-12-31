@@ -1691,6 +1691,7 @@ namespace manaclub::game
 			{
 				this->counter_target_mode_ = false;
 				this->targeting_hand_index_.reset();
+				this->pending_primary_target_.reset();
 				this->pending_cast_ = {};
 			}
 			this->session_->audio.play_sfx(SfxId::ui_back);

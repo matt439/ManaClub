@@ -2462,11 +2462,11 @@ namespace manaclub::rules
 				perm.attached_to = 0;
 
 				const bool entering_is_saga = is_saga(*def);
+				const int entered_max_ch = entering_is_saga ? saga_max_chapter(*def) : 0;
 				if (entering_is_saga)
 				{
 					perm.saga_lore_counters = 1;
-					const int max_ch = saga_max_chapter(*def);
-					perm.saga_final_chapter_queued = (1 >= max_ch);
+					perm.saga_final_chapter_queued = false;
 				}
 
 				const int entered_id = perm.instance_id;
@@ -2493,6 +2493,18 @@ namespace manaclub::rules
 							append_log(state,
 								player_label(entered_controller) + " saga chapter 1: " + def->name);
 							state.pending_triggers.push_back(make_saga_pending_trigger(perm_copy, *ch1));
+							if (1 >= entered_max_ch)
+							{
+								if (Permanent* live = find_permanent(state, entered_id))
+								{
+									live->saga_final_chapter_queued = true;
+								}
+							}
+						}
+						else if (Permanent* live = find_permanent(state, entered_id))
+						{
+							live->saga_lore_counters = 0;
+							live->saga_final_chapter_queued = false;
 						}
 					}
 				}
@@ -2610,6 +2622,12 @@ namespace manaclub::rules
 				{
 					continue;
 				}
+				if (state.triggers_queued_this_turn + static_cast<int>(saga_triggers.size()) >=
+					max_triggers_per_turn)
+				{
+					append_log(state, "Trigger cap reached for turn");
+					break;
+				}
 				++perm.saga_lore_counters;
 				if (const SagaChapterDef* ch = find_saga_chapter(*def, perm.saga_lore_counters))
 				{
@@ -2631,11 +2649,6 @@ namespace manaclub::rules
 				});
 			for (PendingTrigger& pending : saga_triggers)
 			{
-				if (state.triggers_queued_this_turn >= max_triggers_per_turn)
-				{
-					append_log(state, "Trigger cap reached for turn");
-					break;
-				}
 				++state.triggers_queued_this_turn;
 				append_log(state,
 					player_label(pending.controller) + " saga chapter " +

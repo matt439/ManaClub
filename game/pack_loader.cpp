@@ -158,7 +158,7 @@ namespace manaclub::game
 			}
 			catch (const std::invalid_argument& err)
 			{
-				throw std::runtime_error(node.where() + ": " + err.what());
+				throw std::runtime_error(node.where() + " field 'kind': " + err.what());
 			}
 			effect.amount = node.integer_or("amount", 0);
 			effect.power_delta = node.integer_or("power_delta", 0);
@@ -235,7 +235,7 @@ namespace manaclub::game
 			}
 			catch (const std::invalid_argument& err)
 			{
-				throw std::runtime_error(node.where() + ": " + err.what());
+				throw std::runtime_error(node.where() + " field 'kind': " + err.what());
 			}
 			cost.count = node.integer_or("count", 1);
 			return cost;
@@ -376,7 +376,7 @@ namespace manaclub::game
 			}
 			catch (const std::invalid_argument& err)
 			{
-				throw std::runtime_error(node.where() + ": " + err.what());
+				throw std::runtime_error(node.where() + " field 'event': " + err.what());
 			}
 			trigger.effect = load_effect(node.object("effect"));
 			return trigger;

@@ -24,7 +24,7 @@ namespace manaclub::game
 		constexpr const char* sfx_group_name = "sfx";
 		constexpr const char* music_group_name = "music";
 
-		constexpr std::array<const char*, 22> sfx_names = {
+		constexpr std::array<const char*, 24> sfx_names = {
 			"ui_tap",
 			"ui_back",
 			"card_draw",
@@ -47,7 +47,11 @@ namespace manaclub::game
 			"ability_activate",
 			"door_step",
 			"trophy_fanfare",
+			"badge_jingle",
+			"puzzle_clear_jingle",
 		};
+		static_assert(
+			sfx_names.size() == static_cast<std::size_t>(SfxId::puzzle_clear_jingle) + 1);
 
 		float sanitize_level(float value, float min_val, float max_val,
 			float fallback) noexcept
@@ -369,28 +373,134 @@ namespace manaclub::game
 			return pcm;
 		}
 
+		struct JingleNote
+		{
+			int midi = 60;
+			float start = 0.0f;
+			float duration = 0.1f;
+			float gain = 0.3f;
+			float duty = 0.25f;
+			bool use_triangle = false;
+			float attack = 0.005f;
+			float decay_power = 1.15f;
+			float vibrato_hz = 0.0f;
+			float vibrato_semitones = 0.0f;
+		};
+
+		std::vector<int16_t> synth_jingle(
+			float total_duration,
+			const JingleNote* notes,
+			std::size_t note_count,
+			float shimmer_gain = 0.0f,
+			float shimmer_start = 0.0f,
+			std::uint32_t noise_seed = 0x24681357u)
+		{
+			constexpr float two_pi = 6.28318530717958647692f;
+			const std::size_t frames = seconds_to_frames(total_duration);
+			std::vector<int16_t> pcm(frames, 0);
+			std::vector<float> phases(note_count, 0.0f);
+			std::vector<float> base_freqs(note_count, 0.0f);
+			for (std::size_t n = 0; n < note_count; ++n)
+			{
+				base_freqs[n] = note_hz(notes[n].midi);
+			}
+
+			NoiseGen noise(noise_seed);
+			float prev_noise = 0.0f;
+			const float inv_sr = 1.0f / static_cast<float>(sample_rate);
+			const float fade_out_len = std::min(0.012f, total_duration * 0.2f);
+
+			for (std::size_t i = 0; i < frames; ++i)
+			{
+				const float t = static_cast<float>(i) * inv_sr;
+				float mix = 0.0f;
+				for (std::size_t n = 0; n < note_count; ++n)
+				{
+					const JingleNote& note = notes[n];
+					const float local_t = t - note.start;
+					if (local_t < 0.0f || local_t >= note.duration)
+					{
+						continue;
+					}
+					float freq = base_freqs[n];
+					if (note.vibrato_semitones > 0.0f && note.vibrato_hz > 0.0f)
+					{
+						const float vib_ramp = std::min(1.0f, local_t / 0.06f);
+						const float semitones = note.vibrato_semitones * vib_ramp *
+							std::sin(two_pi * note.vibrato_hz * local_t);
+						freq *= std::pow(2.0f, semitones / 12.0f);
+					}
+					phases[n] += freq * inv_sr;
+					const float env = std::pow(
+						envelope_ar(local_t, note.attack, note.duration),
+						note.decay_power);
+					const float osc = note.use_triangle
+						? triangle_wave(phases[n])
+						: square_wave(phases[n], note.duty);
+					mix += osc * env * note.gain;
+				}
+				if (shimmer_gain > 0.0f && t >= shimmer_start)
+				{
+					const float shimmer_dur = std::max(0.01f, total_duration - shimmer_start);
+					const float s_env = envelope_ar(t - shimmer_start, 0.018f, shimmer_dur);
+					const float raw = noise.next();
+					const float hp = raw - 0.65f * prev_noise;
+					prev_noise = raw;
+					mix += hp * shimmer_gain * s_env * s_env;
+				}
+				const float tail_remaining = total_duration - t;
+				const float master_fade = tail_remaining < fade_out_len
+					? std::max(0.0f, tail_remaining / fade_out_len)
+					: 1.0f;
+				pcm[i] = to_pcm16(mix * 0.78f * master_fade);
+			}
+			return pcm;
+		}
+
 		std::vector<int16_t> synth_victory_fanfare()
 		{
-			constexpr std::array<ArpeggioNote, 5> notes = { {
-				{ 60, 0.00f, 0.10f, 0.30f, 0.25f, false }, // C4
-				{ 64, 0.09f, 0.10f, 0.30f, 0.25f, false }, // E4
-				{ 67, 0.18f, 0.10f, 0.32f, 0.25f, false }, // G4
-				{ 72, 0.27f, 0.34f, 0.38f, 0.50f, false }, // C5
-				{ 60, 0.27f, 0.34f, 0.28f, 0.50f, true },  // C4 bass
+			// Original bright C-major club victory melody with triangle bass walk.
+			constexpr std::array<JingleNote, 16> notes = { {
+				// Opening triad climb
+				{ 72, 0.00f, 0.09f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // C5
+				{ 48, 0.00f, 0.16f, 0.26f, 0.50f, true,  0.006f, 1.10f, 0.0f, 0.0f }, // C3 bass
+				{ 76, 0.09f, 0.09f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // E5
+				{ 79, 0.18f, 0.09f, 0.30f, 0.25f, false, 0.004f, 1.10f, 0.0f, 0.0f }, // G5
+				{ 55, 0.18f, 0.09f, 0.24f, 0.50f, true,  0.005f, 1.15f, 0.0f, 0.0f }, // G3 bass
+				// IV lift -> cadential walk
+				{ 81, 0.27f, 0.14f, 0.32f, 0.25f, false, 0.005f, 1.05f, 0.0f, 0.0f }, // A5
+				{ 53, 0.27f, 0.14f, 0.25f, 0.50f, true,  0.006f, 1.10f, 0.0f, 0.0f }, // F3 bass
+				{ 79, 0.41f, 0.11f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // G5
+				{ 52, 0.41f, 0.11f, 0.23f, 0.50f, true,  0.005f, 1.15f, 0.0f, 0.0f }, // E3 bass
+				{ 77, 0.52f, 0.10f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // F5
+				{ 50, 0.52f, 0.10f, 0.23f, 0.50f, true,  0.005f, 1.15f, 0.0f, 0.0f }, // D3 bass
+				{ 79, 0.62f, 0.10f, 0.30f, 0.25f, false, 0.004f, 1.10f, 0.0f, 0.0f }, // G5
+				{ 55, 0.62f, 0.10f, 0.25f, 0.50f, true,  0.005f, 1.10f, 0.0f, 0.0f }, // G3 bass
+				// Tonic chord ring with sparkle arpeggio
+				{ 84, 0.72f, 0.62f, 0.30f, 0.50f, false, 0.006f, 1.00f, 5.8f, 0.14f }, // C6 lead
+				{ 79, 0.76f, 0.54f, 0.18f, 0.25f, false, 0.008f, 1.10f, 0.0f, 0.0f },  // G5 harm
+				{ 48, 0.72f, 0.62f, 0.28f, 0.50f, true,  0.008f, 1.05f, 0.0f, 0.0f },  // C3 bass
 			} };
-			return synth_arpeggio(0.62f, notes.data(), notes.size());
+			return synth_jingle(1.36f, notes.data(), notes.size());
 		}
 
 		std::vector<int16_t> synth_defeat_sting()
 		{
-			constexpr std::array<ArpeggioNote, 5> notes = { {
-				{ 62, 0.00f, 0.15f, 0.30f, 0.50f, false }, // D4
-				{ 61, 0.13f, 0.15f, 0.30f, 0.50f, false }, // Db4
-				{ 60, 0.26f, 0.16f, 0.30f, 0.50f, false }, // C4
-				{ 56, 0.39f, 0.20f, 0.34f, 0.50f, false }, // Ab3
-				{ 44, 0.39f, 0.20f, 0.30f, 0.50f, true },  // Ab2 bass
+			// Original descending A-minor cadence with gentle triangle bass.
+			constexpr std::array<JingleNote, 11> notes = { {
+				{ 76, 0.00f, 0.19f, 0.29f, 0.50f, false, 0.006f, 1.15f, 0.0f, 0.0f }, // E5
+				{ 57, 0.00f, 0.19f, 0.26f, 0.50f, true,  0.008f, 1.10f, 0.0f, 0.0f }, // A3 bass
+				{ 74, 0.19f, 0.19f, 0.28f, 0.50f, false, 0.006f, 1.15f, 0.0f, 0.0f }, // D5
+				{ 55, 0.19f, 0.19f, 0.25f, 0.50f, true,  0.008f, 1.10f, 0.0f, 0.0f }, // G3 bass
+				{ 72, 0.38f, 0.19f, 0.27f, 0.50f, false, 0.006f, 1.20f, 0.0f, 0.0f }, // C5
+				{ 53, 0.38f, 0.19f, 0.25f, 0.50f, true,  0.008f, 1.10f, 0.0f, 0.0f }, // F3 bass
+				{ 71, 0.57f, 0.17f, 0.27f, 0.50f, false, 0.006f, 1.20f, 0.0f, 0.0f }, // B4
+				{ 52, 0.57f, 0.17f, 0.25f, 0.50f, true,  0.008f, 1.10f, 0.0f, 0.0f }, // E3 bass
+				{ 69, 0.74f, 0.44f, 0.28f, 0.50f, false, 0.010f, 1.10f, 4.4f, 0.16f }, // A4 final
+				{ 60, 0.74f, 0.40f, 0.16f, 0.25f, false, 0.012f, 1.20f, 0.0f, 0.0f },  // C4 minor 3rd
+				{ 45, 0.74f, 0.44f, 0.30f, 0.50f, true,  0.010f, 1.05f, 0.0f, 0.0f },  // A2 bass
 			} };
-			return synth_arpeggio(0.60f, notes.data(), notes.size());
+			return synth_jingle(1.20f, notes.data(), notes.size());
 		}
 
 		std::vector<int16_t> synth_booster_tear()
@@ -475,15 +585,127 @@ namespace manaclub::game
 
 		std::vector<int16_t> synth_trophy_fanfare()
 		{
-			constexpr std::array<ArpeggioNote, 6> notes = { {
-				{ 64, 0.00f, 0.12f, 0.28f, 0.25f, false },
-				{ 68, 0.08f, 0.12f, 0.30f, 0.25f, false },
-				{ 71, 0.16f, 0.14f, 0.32f, 0.25f, false },
-				{ 76, 0.24f, 0.42f, 0.38f, 0.50f, false },
-				{ 64, 0.24f, 0.42f, 0.24f, 0.50f, true },
-				{ 80, 0.32f, 0.34f, 0.22f, 0.25f, true },
+			// Grand original D-major championship fanfare with pulse arpeggio and bass harmony.
+			constexpr std::array<JingleNote, 18> notes = { {
+				// Phrase 1: brisk brassy D-major call
+				{ 62, 0.00f, 0.08f, 0.26f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // D4
+				{ 50, 0.00f, 0.24f, 0.24f, 0.50f, true,  0.006f, 1.10f, 0.0f, 0.0f }, // D3 bass
+				{ 66, 0.08f, 0.08f, 0.27f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // F#4
+				{ 69, 0.16f, 0.08f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // A4
+				{ 74, 0.24f, 0.20f, 0.31f, 0.25f, false, 0.005f, 1.05f, 0.0f, 0.0f }, // D5
+				{ 50, 0.24f, 0.20f, 0.24f, 0.50f, true,  0.006f, 1.10f, 0.0f, 0.0f }, // D3 bass
+				{ 57, 0.24f, 0.20f, 0.16f, 0.25f, false, 0.006f, 1.15f, 0.0f, 0.0f }, // A3 fifth
+				// Phrase 2: rising B-minor -> G -> A turn
+				{ 76, 0.44f, 0.12f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // E5
+				{ 47, 0.44f, 0.24f, 0.24f, 0.50f, true,  0.006f, 1.10f, 0.0f, 0.0f }, // B2 bass
+				{ 78, 0.56f, 0.12f, 0.29f, 0.25f, false, 0.004f, 1.12f, 0.0f, 0.0f }, // F#5
+				{ 79, 0.68f, 0.12f, 0.30f, 0.25f, false, 0.004f, 1.10f, 0.0f, 0.0f }, // G5
+				{ 55, 0.68f, 0.12f, 0.24f, 0.50f, true,  0.005f, 1.10f, 0.0f, 0.0f }, // G3 bass
+				{ 81, 0.80f, 0.12f, 0.32f, 0.25f, false, 0.004f, 1.08f, 0.0f, 0.0f }, // A5
+				{ 57, 0.80f, 0.12f, 0.25f, 0.50f, true,  0.005f, 1.10f, 0.0f, 0.0f }, // A3 bass
+				// Phrase 3: soaring tonic chord + shimmering arpeggio tail
+				{ 86, 0.92f, 0.72f, 0.28f, 0.50f, false, 0.006f, 1.00f, 6.0f, 0.15f }, // D6 lead
+				{ 50, 0.92f, 0.72f, 0.28f, 0.50f, true,  0.008f, 1.05f, 0.0f, 0.0f },  // D3 bass
+				{ 69, 0.92f, 0.68f, 0.15f, 0.25f, false, 0.008f, 1.12f, 0.0f, 0.0f },  // A4 harm
+				{ 90, 1.16f, 0.48f, 0.18f, 0.125f, true, 0.010f, 1.10f, 0.0f, 0.0f },  // F#6 sparkle
 			} };
-			return synth_arpeggio(0.68f, notes.data(), notes.size());
+			return synth_jingle(1.68f, notes.data(), notes.size(), 0.045f, 0.92f, 0x3A5C7E91u);
+		}
+
+		std::vector<int16_t> synth_badge_jingle()
+		{
+			// Bright original F-major emblem chime with 12.5% pulse lead & sparkle tail.
+			constexpr std::array<JingleNote, 11> notes = { {
+				{ 77, 0.00f, 0.09f, 0.27f, 0.125f, false, 0.004f, 1.18f, 0.0f, 0.0f }, // F5
+				{ 53, 0.00f, 0.24f, 0.25f, 0.50f,  true,  0.006f, 1.10f, 0.0f, 0.0f }, // F3 bass
+				{ 79, 0.09f, 0.09f, 0.27f, 0.125f, false, 0.004f, 1.18f, 0.0f, 0.0f }, // G5
+				{ 81, 0.18f, 0.09f, 0.28f, 0.125f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // A5
+				{ 84, 0.27f, 0.14f, 0.30f, 0.25f,  false, 0.005f, 1.10f, 0.0f, 0.0f }, // C6
+				{ 60, 0.27f, 0.14f, 0.23f, 0.50f,  true,  0.006f, 1.12f, 0.0f, 0.0f }, // C4 bass
+				{ 81, 0.41f, 0.11f, 0.26f, 0.125f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // A5
+				{ 89, 0.52f, 0.52f, 0.27f, 0.25f,  false, 0.006f, 1.00f, 6.2f, 0.12f }, // F6 lead
+				{ 72, 0.52f, 0.48f, 0.15f, 0.25f,  false, 0.008f, 1.12f, 0.0f, 0.0f },  // C5 harm
+				{ 53, 0.52f, 0.52f, 0.26f, 0.50f,  true,  0.008f, 1.05f, 0.0f, 0.0f },  // F3 bass
+				{ 84, 0.64f, 0.38f, 0.16f, 0.125f, true,  0.008f, 1.15f, 0.0f, 0.0f },  // C6 bell
+			} };
+			return synth_jingle(1.06f, notes.data(), notes.size(), 0.035f, 0.52f, 0x51A7C3D9u);
+		}
+
+		std::vector<int16_t> synth_puzzle_clear_jingle()
+		{
+			// Brisk original G-major "eureka" staccato run resolving to a bright triad.
+			constexpr std::array<JingleNote, 13> notes = { {
+				{ 67, 0.000f, 0.075f, 0.26f, 0.25f,  false, 0.004f, 1.25f, 0.0f, 0.0f }, // G4
+				{ 55, 0.000f, 0.150f, 0.23f, 0.50f,  true,  0.005f, 1.15f, 0.0f, 0.0f }, // G3 bass
+				{ 71, 0.075f, 0.075f, 0.26f, 0.25f,  false, 0.004f, 1.25f, 0.0f, 0.0f }, // B4
+				{ 74, 0.150f, 0.075f, 0.27f, 0.25f,  false, 0.004f, 1.22f, 0.0f, 0.0f }, // D5
+				{ 76, 0.225f, 0.075f, 0.28f, 0.25f,  false, 0.004f, 1.20f, 0.0f, 0.0f }, // E5
+				{ 48, 0.225f, 0.075f, 0.22f, 0.50f,  true,  0.005f, 1.15f, 0.0f, 0.0f }, // C3 bass
+				{ 78, 0.300f, 0.075f, 0.29f, 0.25f,  false, 0.004f, 1.20f, 0.0f, 0.0f }, // F#5
+				{ 50, 0.300f, 0.150f, 0.23f, 0.50f,  true,  0.005f, 1.15f, 0.0f, 0.0f }, // D3 bass
+				{ 74, 0.375f, 0.075f, 0.25f, 0.125f, false, 0.004f, 1.25f, 0.0f, 0.0f }, // D5 bounce
+				{ 79, 0.450f, 0.470f, 0.28f, 0.25f,  false, 0.005f, 1.00f, 5.6f, 0.12f }, // G5 ring
+				{ 83, 0.450f, 0.430f, 0.18f, 0.50f,  true,  0.008f, 1.08f, 0.0f, 0.0f },  // B5 3rd
+				{ 55, 0.450f, 0.470f, 0.26f, 0.50f,  true,  0.006f, 1.05f, 0.0f, 0.0f },  // G3 bass
+				{ 86, 0.540f, 0.360f, 0.15f, 0.125f, false, 0.006f, 1.18f, 0.0f, 0.0f },  // D6 ping
+			} };
+			return synth_jingle(0.94f, notes.data(), notes.size());
+		}
+
+		std::vector<int16_t> synth_sfx(SfxId id)
+		{
+			switch (id)
+			{
+			case SfxId::ui_tap:
+				return synth_ui_tap();
+			case SfxId::ui_back:
+				return synth_ui_back();
+			case SfxId::card_draw:
+				return synth_card_draw();
+			case SfxId::land_tap:
+				return synth_land_tap();
+			case SfxId::spell_cast:
+				return synth_spell_cast();
+			case SfxId::trigger_chime:
+				return synth_trigger_chime();
+			case SfxId::hit_damage:
+				return synth_hit_damage();
+			case SfxId::creature_die:
+				return synth_creature_die();
+			case SfxId::victory_fanfare:
+				return synth_victory_fanfare();
+			case SfxId::defeat_sting:
+				return synth_defeat_sting();
+			case SfxId::booster_tear:
+				return synth_booster_tear();
+			case SfxId::card_flip:
+				return synth_card_flip();
+			case SfxId::rare_reveal:
+				return synth_rare_reveal();
+			case SfxId::combat_clash:
+				return synth_sweep(420.0f, 90.0f, 0.14f, 0.56f, 0.5f, 0.55f, 0x1313u);
+			case SfxId::shield_block:
+				return synth_sweep(260.0f, 180.0f, 0.10f, 0.44f, 0.25f, 0.20f, 0x1414u);
+			case SfxId::equip_clang:
+				return synth_sweep(980.0f, 1380.0f, 0.16f, 0.34f, 0.125f, 0.08f, 0x1515u);
+			case SfxId::exile_whoosh:
+				return synth_sweep(880.0f, 120.0f, 0.24f, 0.40f, 0.25f, 0.45f, 0x1616u);
+			case SfxId::counter_shatter:
+				return synth_sweep(1240.0f, 220.0f, 0.20f, 0.48f, 0.5f, 0.65f, 0x1717u);
+			case SfxId::scry_chime:
+				return synth_sweep(660.0f, 990.0f, 0.15f, 0.28f, 0.125f, 0.0f, 0x1818u);
+			case SfxId::ability_activate:
+				return synth_sweep(330.0f, 760.0f, 0.16f, 0.36f, 0.25f, 0.10f, 0x1919u);
+			case SfxId::door_step:
+				return synth_sweep(220.0f, 140.0f, 0.07f, 0.32f, 0.5f, 0.15f, 0x2020u);
+			case SfxId::trophy_fanfare:
+				return synth_trophy_fanfare();
+			case SfxId::badge_jingle:
+				return synth_badge_jingle();
+			case SfxId::puzzle_clear_jingle:
+				return synth_puzzle_clear_jingle();
+			}
+			return {};
 		}
 
 		labrador::WaveBankData build_sfx_bank_data()
@@ -491,29 +713,10 @@ namespace manaclub::game
 			labrador::WaveBankData bank;
 			bank.name = sfx_bank_name;
 			bank.waves.reserve(sfx_names.size());
-
-			bank.waves.push_back(make_wave(sfx_names[0], synth_ui_tap()));
-			bank.waves.push_back(make_wave(sfx_names[1], synth_ui_back()));
-			bank.waves.push_back(make_wave(sfx_names[2], synth_card_draw()));
-			bank.waves.push_back(make_wave(sfx_names[3], synth_land_tap()));
-			bank.waves.push_back(make_wave(sfx_names[4], synth_spell_cast()));
-			bank.waves.push_back(make_wave(sfx_names[5], synth_trigger_chime()));
-			bank.waves.push_back(make_wave(sfx_names[6], synth_hit_damage()));
-			bank.waves.push_back(make_wave(sfx_names[7], synth_creature_die()));
-			bank.waves.push_back(make_wave(sfx_names[8], synth_victory_fanfare()));
-			bank.waves.push_back(make_wave(sfx_names[9], synth_defeat_sting()));
-			bank.waves.push_back(make_wave(sfx_names[10], synth_booster_tear()));
-			bank.waves.push_back(make_wave(sfx_names[11], synth_card_flip()));
-			bank.waves.push_back(make_wave(sfx_names[12], synth_rare_reveal()));
-			bank.waves.push_back(make_wave(sfx_names[13], synth_sweep(420.0f, 90.0f, 0.14f, 0.56f, 0.5f, 0.55f, 0x1313u)));   // combat_clash
-			bank.waves.push_back(make_wave(sfx_names[14], synth_sweep(260.0f, 180.0f, 0.10f, 0.44f, 0.25f, 0.20f, 0x1414u))); // shield_block
-			bank.waves.push_back(make_wave(sfx_names[15], synth_sweep(980.0f, 1380.0f, 0.16f, 0.34f, 0.125f, 0.08f, 0x1515u))); // equip_clang
-			bank.waves.push_back(make_wave(sfx_names[16], synth_sweep(880.0f, 120.0f, 0.24f, 0.40f, 0.25f, 0.45f, 0x1616u))); // exile_whoosh
-			bank.waves.push_back(make_wave(sfx_names[17], synth_sweep(1240.0f, 220.0f, 0.20f, 0.48f, 0.5f, 0.65f, 0x1717u))); // counter_shatter
-			bank.waves.push_back(make_wave(sfx_names[18], synth_sweep(660.0f, 990.0f, 0.15f, 0.28f, 0.125f, 0.0f, 0x1818u))); // scry_chime
-			bank.waves.push_back(make_wave(sfx_names[19], synth_sweep(330.0f, 760.0f, 0.16f, 0.36f, 0.25f, 0.10f, 0x1919u))); // ability_activate
-			bank.waves.push_back(make_wave(sfx_names[20], synth_sweep(220.0f, 140.0f, 0.07f, 0.32f, 0.5f, 0.15f, 0x2020u)));  // door_step
-			bank.waves.push_back(make_wave(sfx_names[21], synth_trophy_fanfare()));                                            // trophy_fanfare
+			for (std::size_t i = 0; i < sfx_names.size(); ++i)
+			{
+				bank.waves.push_back(make_wave(sfx_names[i], synth_sfx(static_cast<SfxId>(i))));
+			}
 			return bank;
 		}
 	}

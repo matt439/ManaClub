@@ -34,6 +34,8 @@ namespace manaclub::game
 		ability_activate,
 		door_step,
 		trophy_fanfare,
+		badge_jingle,
+		puzzle_clear_jingle,
 	};
 
 	enum class BgmTrack : std::uint8_t
@@ -63,7 +65,8 @@ namespace manaclub::game
 		void update(float dt);
 
 	private:
-		static constexpr std::size_t sfx_count = 22;
+		static constexpr std::size_t sfx_count = 24;
+		static_assert(static_cast<std::size_t>(SfxId::puzzle_clear_jingle) + 1 == sfx_count);
 		static constexpr float crossfade_duration_sec = 0.35f;
 
 		labrador::AudioResources::SoundGroupHandle ensure_group(const char* name);

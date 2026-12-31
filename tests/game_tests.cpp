@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "game/card_renderer.h"
 #include "game/duel_layout.h"
 #include "game/duel_vfx.h"
 #include "game/overworld_map.h"
@@ -211,4 +212,79 @@ TEST_CASE("save_io migrates v1/v2 to v3, round-trips v3 fields, and rejects unkn
   "bogus_field": 42
 })";
 	CHECK_THROWS_AS(game::parse_campaign_save(bad_json, "bad_save.json"), std::runtime_error);
+}
+
+TEST_CASE("card_renderer pure formatting helpers handle MTG v2.5 keywords, ward, triggers, and combat badges")
+{
+	CHECK(game::format_ward_label(0).empty());
+	CHECK(game::format_ward_label(2) == "WARD 2");
+
+	rules::CardDef ds;
+	ds.type = rules::CardType::creature;
+	ds.keywords.add(rules::Keyword::double_strike);
+	CHECK(game::format_card_effect_hint(ds) == "2ST");
+
+	rules::CardDef prw;
+	prw.type = rules::CardType::creature;
+	prw.keywords.add(rules::Keyword::prowess);
+	CHECK(game::format_card_effect_hint(prw) == "PRW");
+
+	rules::CardDef ca;
+	ca.type = rules::CardType::creature;
+	ca.keywords.add(rules::Keyword::cant_attack);
+	CHECK(game::format_card_effect_hint(ca) == "!ATK");
+
+	rules::CardDef cb;
+	cb.type = rules::CardType::creature;
+	cb.keywords.add(rules::Keyword::cant_block);
+	CHECK(game::format_card_effect_hint(cb) == "!BLK");
+
+	rules::CardDef warded;
+	warded.type = rules::CardType::creature;
+	warded.ward_cost = 3;
+	CHECK(game::format_card_effect_hint(warded) == "WARD 3");
+
+	rules::CardDef fight_spell;
+	fight_spell.type = rules::CardType::sorcery;
+	fight_spell.effect.kind = rules::EffectKind::fight;
+	CHECK(game::format_card_effect_hint(fight_spell) == "FGHT");
+
+	rules::CardDef sac_spell;
+	sac_spell.type = rules::CardType::sorcery;
+	sac_spell.effect.kind = rules::EffectKind::opponent_sacrifices;
+	sac_spell.effect.amount = 1;
+	CHECK(game::format_card_effect_hint(sac_spell) == "SAC 1");
+
+	rules::CardDef drain_spell;
+	drain_spell.type = rules::CardType::sorcery;
+	drain_spell.effect.kind = rules::EffectKind::drain_life;
+	drain_spell.effect.amount = 3;
+	CHECK(game::format_card_effect_hint(drain_spell) == "DRN 3");
+
+	rules::CardDef fetch_spell;
+	fetch_spell.type = rules::CardType::sorcery;
+	fetch_spell.effect.kind = rules::EffectKind::fetch_basic_land;
+	CHECK(game::format_card_effect_hint(fetch_spell) == "LAND");
+
+	rules::CardDef trg;
+	trg.triggers.push_back({ rules::TriggerEvent::when_deals_combat_damage, {} });
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "HIT");
+	trg.triggers[0].event = rules::TriggerEvent::at_upkeep;
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "UPK");
+	trg.triggers[0].event = rules::TriggerEvent::at_end_step;
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "END");
+	trg.triggers[0].event = rules::TriggerEvent::when_cast_noncreature;
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "CST");
+	trg.triggers[0].event = rules::TriggerEvent::when_gains_life;
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "LFE");
+	trg.triggers[0].event = rules::TriggerEvent::when_any_creature_dies;
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "MORT");
+	trg.triggers.push_back({ rules::TriggerEvent::when_enters, {} });
+	CHECK(std::string(game::format_card_trigger_badge(trg)) == "TRG");
+
+	CHECK(game::format_combat_trade_badge(false, false, 0).empty());
+	CHECK(game::format_combat_trade_badge(false, true, 0) == "KILL");
+	CHECK(game::format_combat_trade_badge(true, true, 0) == "TRADE");
+	CHECK(game::format_combat_trade_badge(true, false, 0) == "DIES");
+	CHECK(game::format_combat_trade_badge(false, true, 4) == "TRMP 4");
 }

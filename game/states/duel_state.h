@@ -7,12 +7,15 @@
 #include "game/card_renderer.h"
 #include "game/duel_vfx.h"
 #include "game/game_session.h"
+#include "game/resume_io.h"
 #include "game/ui_theme.h"
 #include "rules/ai.h"
 #include "rules/catalog.h"
 #include "rules/match.h"
 #include "world/campaign.h"
 #include "world/club.h"
+#include "world/limited.h"
+#include "world/puzzle.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +50,21 @@ namespace manaclub::game
 
 		static std::unique_ptr<DuelState> create_tutorial(
 			std::shared_ptr<GameSession> session);
+
+		static std::unique_ptr<DuelState> create_puzzle(
+			std::shared_ptr<GameSession> session,
+			world::PuzzleDef puzzle,
+			MatchCompleteCallback on_solved = {});
+
+		static std::unique_ptr<DuelState> create_resumed(
+			std::shared_ptr<GameSession> session,
+			ResumeSnapshot snapshot,
+			MatchCompleteCallback on_complete = {});
+
+		void set_resume_context(
+			DuelResumeKind kind,
+			int round_index = 0,
+			std::optional<world::LimitedRunState> limited_run = std::nullopt);
 
 		void init() override;
 		void on_resume() override;
@@ -88,6 +106,17 @@ namespace manaclub::game
 			spell_target,
 			trigger_target,
 			equip_target,
+			sacrifice_target,
+		};
+
+		struct CombatTradeBadge
+		{
+			int perm_id = 0;
+			std::string label;
+			bool is_danger = false;
+			bool is_trade = false;
+			bool is_good = false;
+			bool is_trample = false;
 		};
 
 		struct LandBadgeLayout
@@ -104,6 +133,12 @@ namespace manaclub::game
 		void leave_to_club_hall();
 		void show_toast(const std::string& text, float duration = 1.6f);
 		void check_match_finished();
+		void enforce_puzzle_turn_limit();
+		bool can_checkpoint_resume() const noexcept;
+		void checkpoint_resume_state();
+		void clear_duel_resume_checkpoint();
+		float current_ai_step_delay() const noexcept;
+		float current_auto_pass_delay() const noexcept;
 		void sync_feedback_snapshots();
 		void observe_match_feedback();
 		void open_inspector(
@@ -137,6 +172,7 @@ namespace manaclub::game
 		void handle_help_tap(const labrador::Vector2F& pos);
 		void handle_menu_tap(const labrador::Vector2F& pos);
 		void handle_result_tap(const labrador::Vector2F& pos);
+		bool handle_puzzle_hud_tap(const labrador::Vector2F& pos);
 
 		static void decay_anim_list(std::vector<PermAnim>& list, float dt);
 		static void upsert_anim(std::vector<PermAnim>& list, int instance_id, float duration);
@@ -161,6 +197,9 @@ namespace manaclub::game
 		void adjust_attacker_stack(const std::string& card_id, int delta, bool toggle_all);
 		std::vector<LandBadgeLayout> compute_land_badges(int controller, float y) const;
 		std::vector<int> current_auto_tap_preview() const;
+		int active_ward_cost_for_target(const rules::Target& target) const noexcept;
+		std::vector<CombatTradeBadge> compute_combat_trade_badges(
+			const std::vector<rules::BlockAssignment>& active_blocks) const;
 		std::string primary_button_label() const;
 		bool primary_button_enabled() const;
 
@@ -172,6 +211,17 @@ namespace manaclub::game
 		MatchCompleteCallback on_complete_;
 		TelemetryCallback on_telemetry_;
 		bool tutorial_mode_ = false;
+		bool puzzle_mode_ = false;
+		world::PuzzleDef puzzle_;
+		bool show_puzzle_hint_ = false;
+		std::string puzzle_wrapped_hint_;
+		bool resumed_from_snapshot_ = false;
+		std::optional<rules::MatchState> resumed_match_state_;
+		DuelResumeKind resume_kind_ = DuelResumeKind::campaign;
+		int resume_round_index_ = 0;
+		std::optional<world::LimitedRunState> resumed_limited_run_;
+		std::vector<std::string> player_deck_cards_;
+		std::vector<std::string> opp_deck_cards_;
 		rules::AiDifficulty ai_tier_ = rules::AiDifficulty::veteran;
 		bool boss_bgm_ = false;
 		bool rematch_mode_ = false;
@@ -187,6 +237,7 @@ namespace manaclub::game
 		bool full_control_ = false;
 		std::optional<std::size_t> selected_hand_index_;
 		std::optional<std::size_t> targeting_hand_index_;
+		std::optional<rules::Target> pending_primary_target_;
 		std::optional<int> equipping_perm_id_;
 		std::optional<std::pair<int, std::size_t>> activating_ability_;
 		bool counter_target_mode_ = false;
@@ -221,7 +272,11 @@ namespace manaclub::game
 
 		bool human_needs_scry() const noexcept;
 		bool human_needs_forced_discard() const noexcept;
+		bool human_needs_forced_sacrifice() const noexcept;
+		bool human_needs_land_fetch() const noexcept;
 		void handle_scry_tap(const labrador::Vector2F& pos);
+		void handle_forced_sacrifice_tap(const labrador::Vector2F& pos);
+		void handle_land_fetch_tap(const labrador::Vector2F& pos);
 		bool try_activate_human_ability(int perm_id, std::size_t ab_idx);
 		void handle_ability_target_tap(const labrador::Vector2F& pos);
 

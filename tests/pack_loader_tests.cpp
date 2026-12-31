@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "game/pack_loader.h"
+#include "game/resume_io.h"
 #include "game/save_io.h"
 #include "rules/ai.h"
 #include "rules/catalog.h"
@@ -1965,4 +1966,215 @@ TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve a
 	}
 
 	CHECK(solved_count == 12);
+}
+
+TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, and LimitedRunState losslessly")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(pack.cards.size() >= 6);
+
+	const std::string c_plains = "demo_plains";
+	const std::string c_island = "demo_island";
+	const std::string c_guard = "demo_ward_guard";
+	const std::string c_bolt = "demo_cinder_bolt";
+	REQUIRE(world::find_card(pack, c_plains) != nullptr);
+	REQUIRE(world::find_card(pack, c_island) != nullptr);
+	REQUIRE(world::find_card(pack, c_guard) != nullptr);
+	REQUIRE(world::find_card(pack, c_bolt) != nullptr);
+
+	game::ResumeSnapshot snap;
+	snap.schema_version = game::current_resume_schema_version;
+	snap.pack_id = pack.id;
+
+	game::DuelResumeContext ctx;
+	ctx.kind = game::DuelResumeKind::limited;
+	ctx.club_id = "";
+	ctx.npc.id = "lim_opp_1";
+	ctx.npc.name = "Draft Rival";
+	ctx.npc.title = "Drafter";
+	ctx.npc.deck_id = "starter";
+	ctx.npc.greeting = "Good luck!";
+	ctx.npc.reward_currency = 50;
+	ctx.npc.ai_tier = rules::AiDifficulty::master;
+	ctx.seed = 987654321ULL;
+	ctx.ai_tier = rules::AiDifficulty::master;
+	ctx.boss_bgm = true;
+	ctx.rematch_mode = false;
+	ctx.round_index = 2;
+	ctx.player_deck_name = "Draft Deck";
+	ctx.player_deck_cards = { c_plains, c_guard };
+	ctx.opp_deck_cards = { c_island, c_bolt };
+	snap.duel_context = ctx;
+
+	rules::MatchState m;
+	m.active_player = 0;
+	m.priority_player = 1;
+	m.starting_player = 0;
+	m.turn_number = 4;
+	m.phase = rules::Phase::combat_blockers;
+	m.rng_state = 123456789ULL;
+	m.next_instance_id = 10;
+	m.next_stack_id = 5;
+	m.players[0].life = 17;
+	m.players[0].library = { c_plains, c_island };
+	m.players[0].hand = { c_bolt };
+	m.players[0].graveyard = { c_guard };
+	m.players[0].mana_pool.colored[0] = 2;
+	m.players[0].mana_pool.colorless = 1;
+	m.players[1].life = 12;
+	m.players[1].library = { c_island };
+	m.players[1].hand = { c_guard };
+
+	rules::Permanent p1;
+	p1.instance_id = 1;
+	p1.card_id = c_guard;
+	p1.controller = 0;
+	p1.tapped = true;
+	p1.summoning_sick = false;
+	p1.plus_one_counters = 2;
+	p1.damage = 1;
+	m.battlefield.push_back(p1);
+
+	rules::Permanent p2;
+	p2.instance_id = 2;
+	p2.card_id = c_guard;
+	p2.controller = 1;
+	p2.summoning_sick = false;
+	m.battlefield.push_back(p2);
+
+	m.combat.attackers = { 1 };
+	m.combat.blocks = { rules::BlockAssignment{ 2, 1 } };
+	m.combat.blocked_attackers = { 1 };
+	m.combat.dealt_first_strike = { 1 };
+	m.combat.attackers_declared = true;
+	m.combat.blockers_declared = false;
+
+	rules::StackItem item;
+	item.stack_id = 4;
+	item.card_id = c_bolt;
+	item.controller = 0;
+	item.target = rules::Target{ rules::TargetKind::permanent, 1 };
+	item.secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+	item.kind = rules::StackItemKind::spell;
+	m.stack.push_back(item);
+
+	m.pending_sacrifice = rules::PendingSacrifice{ 1, 2 };
+	m.pending_land_fetch = rules::PendingLandFetch{
+		0, { rules::ManaColor::white, rules::ManaColor::blue }
+	};
+	rules::PendingScry scry;
+	scry.player = 0;
+	scry.cards = { c_plains };
+	scry.after_target = rules::Target{ rules::TargetKind::permanent, 1 };
+	scry.after_secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+	m.pending_scry = scry;
+	m.action_log = { "T4 combat" };
+	snap.match_state = m;
+
+	world::LimitedRunState run;
+	run.format = world::LimitedFormat::draft;
+	run.stage = world::LimitedStage::gauntlet;
+	run.seed = 777ULL;
+	run.player_pool = { c_plains, c_guard };
+	run.pack_index = 2;
+	run.pick_index = 3;
+	run.seat_pools[0] = { c_plains };
+	run.seat_pools[1] = { c_island };
+	run.current_packs[0] = { c_bolt };
+	run.player_deck = { world::DeckEntry{ c_plains, 8 }, world::DeckEntry{ c_guard, 2 } };
+	world::LimitedMatchup round;
+	round.round_index = 0;
+	round.opponent_name = "Seat 2";
+	round.deck = { c_island, c_bolt };
+	round.ai_tier = rules::AiDifficulty::veteran;
+	round.reward_currency = 40;
+	round.completed = true;
+	round.won = true;
+	run.rounds.push_back(round);
+	run.current_round = 1;
+	run.wins = 1;
+	snap.limited_run = run;
+
+	const std::string json = game::serialize_resume_snapshot(snap);
+	const game::ResumeSnapshot loaded = game::parse_resume_snapshot(json, "test_resume.json");
+	CHECK_NOTHROW(game::validate_resume_snapshot(loaded, pack));
+
+	REQUIRE(loaded.duel_context.has_value());
+	CHECK(loaded.duel_context->kind == game::DuelResumeKind::limited);
+	CHECK(loaded.duel_context->round_index == 2);
+	CHECK(loaded.duel_context->seed == 987654321ULL);
+	CHECK(loaded.duel_context->boss_bgm);
+
+	REQUIRE(loaded.match_state.has_value());
+	const rules::MatchState& lm = *loaded.match_state;
+	CHECK(lm.phase == rules::Phase::combat_blockers);
+	CHECK(lm.combat.attackers == std::vector<int>{ 1 });
+	REQUIRE(lm.combat.blocks.size() == 1);
+	CHECK(lm.combat.blocks[0].blocker_id == 2);
+	CHECK(lm.combat.blocks[0].attacker_id == 1);
+	CHECK(lm.combat.blocked_attackers == std::vector<int>{ 1 });
+	CHECK(lm.combat.dealt_first_strike == std::vector<int>{ 1 });
+	REQUIRE(lm.stack.size() == 1);
+	CHECK(lm.stack[0].target == rules::Target{ rules::TargetKind::permanent, 1 });
+	CHECK(lm.stack[0].secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+	REQUIRE(lm.pending_sacrifice.has_value());
+	CHECK(lm.pending_sacrifice->player == 1);
+	CHECK(lm.pending_sacrifice->remaining == 2);
+	REQUIRE(lm.pending_land_fetch.has_value());
+	CHECK(lm.pending_land_fetch->player == 0);
+	CHECK(lm.pending_land_fetch->available_colors.size() == 2);
+	REQUIRE(lm.pending_scry.has_value());
+	CHECK(lm.pending_scry->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+
+	REQUIRE(loaded.limited_run.has_value());
+	CHECK(loaded.limited_run->format == world::LimitedFormat::draft);
+	CHECK(loaded.limited_run->stage == world::LimitedStage::gauntlet);
+	CHECK(loaded.limited_run->wins == 1);
+	REQUIRE(loaded.limited_run->player_deck.size() == 2);
+	CHECK(loaded.limited_run->player_deck[0].card_id == c_plains);
+	CHECK(loaded.limited_run->player_deck[0].count == 8);
+}
+
+TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknown keys/cards")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot("{ not valid json", "corrupt.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot(R"({"schema_version":1,"pack_id":"demo","bogus":1})", "extra_key.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot(R"({"schema_version":99,"pack_id":"demo"})", "bad_ver.json"),
+		std::runtime_error);
+
+	game::ResumeSnapshot wrong_pack;
+	wrong_pack.pack_id = "other_pack_id";
+	CHECK_THROWS_AS(game::validate_resume_snapshot(wrong_pack, pack), std::runtime_error);
+
+	game::ResumeSnapshot bad_card;
+	bad_card.pack_id = pack.id;
+	rules::MatchState m;
+	m.players[0].hand.push_back("nonexistent_card_xyz");
+	bad_card.match_state = m;
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_card, pack), std::runtime_error);
+
+	// File-based safe discard via load_resume_snapshot on corrupt contents.
+	const std::string temp_id = "manaclub_unit_test_resume_corrupt";
+	game::clear_resume_snapshot(temp_id);
+	{
+		const std::string path = game::resume_snapshot_path(temp_id);
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << "{ broken resume json !!!";
+	}
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_id;
+	std::string err;
+	const auto loaded = game::load_resume_snapshot(temp_pack, &err);
+	CHECK_FALSE(loaded.has_value());
+	CHECK_FALSE(err.empty());
+	game::clear_resume_snapshot(temp_id);
+	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
 }

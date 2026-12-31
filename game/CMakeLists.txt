@@ -1,6 +1,7 @@
 add_library(ManaClubPackLoader STATIC
     pack_loader.cpp
     save_io.cpp
+    resume_io.cpp
 )
 target_include_directories(ManaClubPackLoader PUBLIC
     "${CMAKE_SOURCE_DIR}"

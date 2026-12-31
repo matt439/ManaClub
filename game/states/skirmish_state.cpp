@@ -461,12 +461,12 @@ namespace manaclub::game
 		{
 			const world::AchievementDef* def = world::find_achievement(newly_unlocked_id);
 			const std::string label = def != nullptr ? def->name : newly_unlocked_id;
-			this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+			this->session_->audio.play_sfx(SfxId::achievement_fanfare);
 			this->show_toast("Achievement: " + label, 3.2f);
 		}
 		else if (bounty_delta > 0)
 		{
-			this->session_->audio.play_sfx(SfxId::badge_jingle);
+			this->session_->audio.play_sfx(SfxId::bounty_complete);
 			const std::string bonus = currency_delta > 0
 				? (" +" + std::to_string(currency_delta))
 				: std::string{};

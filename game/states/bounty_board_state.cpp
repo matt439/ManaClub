@@ -130,6 +130,14 @@ namespace manaclub::game
 		this->ensure_bounties_ready();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
+		for (const world::ActiveBounty& bounty : this->session_->save.active_bounties)
+		{
+			if (bounty.completed)
+			{
+				this->session_->audio.play_sfx(SfxId::bounty_complete);
+				break;
+			}
+		}
 	}
 
 	void BountyBoardState::on_resume()
@@ -137,6 +145,14 @@ namespace manaclub::game
 		this->ensure_bounties_ready();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
+		for (const world::ActiveBounty& bounty : this->session_->save.active_bounties)
+		{
+			if (bounty.completed)
+			{
+				this->session_->audio.play_sfx(SfxId::bounty_complete);
+				break;
+			}
+		}
 	}
 
 	void BountyBoardState::refresh_view()

@@ -155,14 +155,14 @@ namespace manaclub::game
 		this->anim_time_ = 0.0f;
 		this->refresh_view();
 		this->rebuild_filtered_puzzles();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::puzzle);
 	}
 
 	void PuzzleState::on_resume()
 	{
 		this->refresh_view();
 		this->rebuild_filtered_puzzles();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::puzzle);
 	}
 
 	void PuzzleState::refresh_view()

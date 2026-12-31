@@ -64,6 +64,7 @@ namespace manaclub::game
 	void VictoryState::init()
 	{
 		this->session_->victory_shown_this_session = true;
+		this->session_->audio.request_bgm(BgmTrack::victory);
 		this->session_->audio.play_sfx(SfxId::victory_fanfare);
 		this->refresh_view();
 	}

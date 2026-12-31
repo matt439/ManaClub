@@ -49,6 +49,9 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle club_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle duel_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle boss_bgm() const noexcept;
+		labrador::AudioResources::MusicHandle cup_bgm() const noexcept;
+		labrador::AudioResources::MusicHandle puzzle_bgm() const noexcept;
+		labrador::AudioResources::MusicHandle victory_bgm() const noexcept;
 
 		bool has_card_art(std::string_view art_key) const noexcept;
 		bool has_portrait(std::string_view portrait_key) const noexcept;
@@ -72,5 +75,8 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle club_bgm_;
 		labrador::AudioResources::MusicHandle duel_bgm_;
 		labrador::AudioResources::MusicHandle boss_bgm_;
+		labrador::AudioResources::MusicHandle cup_bgm_;
+		labrador::AudioResources::MusicHandle puzzle_bgm_;
+		labrador::AudioResources::MusicHandle victory_bgm_;
 	};
 }

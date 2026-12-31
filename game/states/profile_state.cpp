@@ -82,6 +82,7 @@ namespace manaclub::game
 	{
 		this->active_tab_ = Tab::stats;
 		this->ach_page_ = 0;
+		this->played_ach_fanfare_ = false;
 		this->refresh_view();
 	}
 
@@ -115,7 +116,16 @@ namespace manaclub::game
 			return;
 		}
 		this->active_tab_ = tab;
-		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (tab == Tab::achievements && !this->played_ach_fanfare_ &&
+			!this->session_->save.unlocked_achievement_ids.empty())
+		{
+			this->played_ach_fanfare_ = true;
+			this->session_->audio.play_sfx(SfxId::achievement_fanfare);
+		}
+		else
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
 	}
 
 	void ProfileState::step_ach_page(int delta)

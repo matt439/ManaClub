@@ -7,6 +7,9 @@
 #include "engine/input/mouse.h"
 #include "engine/input/scripted_gamepad_source.h"
 #include "engine/input/touch.h"
+#include "engine/audio/audio_resources.h"
+#include "engine/audio/music_stream.h"
+#include "game/audio_manager.h"
 #include "game/card_renderer.h"
 #include "game/duel_layout.h"
 #include "game/duel_vfx.h"
@@ -930,4 +933,79 @@ TEST_CASE("UiInput combines held-level edges, filters stick deadzone, flips Inpu
 	}
 	CHECK(saw_vibrate);
 	CHECK(saw_stop);
+}
+
+TEST_CASE("AudioManager handles null init safely and resolves BGM fallbacks cleanly")
+{
+	// Null init safety: all calls must be safe no-ops.
+	{
+		game::AudioManager null_audio;
+		null_audio.init(nullptr, nullptr);
+		null_audio.apply_settings(0.5f, 0.7f, false);
+		null_audio.apply_settings(1.5f, -0.5f, true);
+		CHECK_FALSE(null_audio.unlocked());
+		null_audio.request_bgm(game::BgmTrack::cup);
+		null_audio.request_bgm(game::BgmTrack::puzzle);
+		null_audio.request_bgm(game::BgmTrack::victory);
+		null_audio.notify_user_gesture();
+		CHECK(null_audio.unlocked());
+		null_audio.play_sfx(game::SfxId::saga_chime);
+		null_audio.play_sfx(game::SfxId::cycling_swoosh);
+		null_audio.play_sfx(game::SfxId::flashback_echo);
+		null_audio.play_sfx(game::SfxId::modal_select);
+		null_audio.play_sfx(game::SfxId::bounty_complete);
+		null_audio.play_sfx(game::SfxId::achievement_fanfare);
+		null_audio.update(0.1f);
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::none).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::club).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::duel).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::cup).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::puzzle).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::victory).valid());
+	}
+
+	// BGM fallback chains with valid MusicHandles from AudioResources.
+	labrador::AudioResources resources;
+	resources.add_music("club", labrador::MusicStream::silent());
+	resources.add_music("duel", labrador::MusicStream::silent());
+	resources.add_music("boss", labrador::MusicStream::silent());
+	resources.add_music("cup", labrador::MusicStream::silent());
+	resources.add_music("puzzle", labrador::MusicStream::silent());
+	resources.add_music("victory", labrador::MusicStream::silent());
+
+	const auto club = resources.resolve_music("club");
+	const auto duel = resources.resolve_music("duel");
+	const auto boss = resources.resolve_music("boss");
+	const auto cup = resources.resolve_music("cup");
+	const auto puzzle = resources.resolve_music("puzzle");
+	const auto victory = resources.resolve_music("victory");
+
+	game::AudioManager audio;
+	audio.init(nullptr, nullptr);
+
+	// Only club bound: cup, puzzle, boss, and victory all fall back to club.
+	audio.bind_music(club, {});
+	CHECK(audio.resolve_music_handle(game::BgmTrack::club) == club);
+	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::duel).valid());
+	CHECK(audio.resolve_music_handle(game::BgmTrack::boss) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::cup) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == club);
+
+	// Club + duel bound: cup/puzzle/boss fall back to duel; victory falls back to club.
+	audio.bind_music(club, duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::boss) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::cup) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == club);
+
+	// All 6 bound: every track resolves to its own handle.
+	audio.bind_music(club, duel, boss, cup, puzzle, victory);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::club) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::duel) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::boss) == boss);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::cup) == cup);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == puzzle);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == victory);
+	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::none).valid());
 }

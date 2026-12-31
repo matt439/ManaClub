@@ -2280,6 +2280,11 @@ def main() -> None:
     )
     from demo_v25_assets import make_v25_card_art, make_v25_hub_stations
     from demo_v3_assets import make_v3_card_art, make_v3_hub_stations
+    from demo_m8_audio import (
+        synthesize_cup_bgm,
+        synthesize_puzzle_bgm,
+        synthesize_victory_bgm,
+    )
 
     art_only = "--art-only" in sys.argv[1:]
     ART_DIR.mkdir(parents=True, exist_ok=True)
@@ -2332,9 +2337,24 @@ def main() -> None:
             synthesize_boss_bgm(add_tone_wrapped, add_drum_wrapped, midi_freq, smooth_lowpass, SAMPLE_RATE),
             AUDIO_DIR / "boss_bgm.ogg",
         )
-        print(f"club_bgm.ogg : {club_bytes} bytes ({club_bytes / 1024:.1f} KB)")
-        print(f"duel_bgm.ogg : {duel_bytes} bytes ({duel_bytes / 1024:.1f} KB)")
-        print(f"boss_bgm.ogg : {boss_bytes} bytes ({boss_bytes / 1024:.1f} KB)")
+        cup_bytes = normalize_and_transcode_ogg(
+            synthesize_cup_bgm(add_tone_wrapped, add_drum_wrapped, midi_freq, smooth_lowpass, SAMPLE_RATE),
+            AUDIO_DIR / "cup_bgm.ogg",
+        )
+        puzzle_bytes = normalize_and_transcode_ogg(
+            synthesize_puzzle_bgm(add_tone_wrapped, add_drum_wrapped, midi_freq, smooth_lowpass, SAMPLE_RATE),
+            AUDIO_DIR / "puzzle_bgm.ogg",
+        )
+        victory_bytes = normalize_and_transcode_ogg(
+            synthesize_victory_bgm(add_tone_wrapped, add_drum_wrapped, midi_freq, smooth_lowpass, SAMPLE_RATE),
+            AUDIO_DIR / "victory_bgm.ogg",
+        )
+        print(f"club_bgm.ogg   : {club_bytes} bytes ({club_bytes / 1024:.1f} KB)")
+        print(f"duel_bgm.ogg   : {duel_bytes} bytes ({duel_bytes / 1024:.1f} KB)")
+        print(f"boss_bgm.ogg   : {boss_bytes} bytes ({boss_bytes / 1024:.1f} KB)")
+        print(f"cup_bgm.ogg    : {cup_bytes} bytes ({cup_bytes / 1024:.1f} KB)")
+        print(f"puzzle_bgm.ogg : {puzzle_bytes} bytes ({puzzle_bytes / 1024:.1f} KB)")
+        print(f"victory_bgm.ogg: {victory_bytes} bytes ({victory_bytes / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

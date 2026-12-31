@@ -42,6 +42,7 @@ namespace manaclub::game
 		PointerTracker pointer_;
 		Tab active_tab_ = Tab::stats;
 		std::size_t ach_page_ = 0;
+		bool played_ach_fanfare_ = false;
 		float anim_time_ = 0.0f;
 	};
 }

@@ -24,7 +24,7 @@ namespace manaclub::game
 		constexpr const char* sfx_group_name = "sfx";
 		constexpr const char* music_group_name = "music";
 
-		constexpr std::array<const char*, 24> sfx_names = {
+		constexpr std::array<const char*, 30> sfx_names = {
 			"ui_tap",
 			"ui_back",
 			"card_draw",
@@ -49,9 +49,15 @@ namespace manaclub::game
 			"trophy_fanfare",
 			"badge_jingle",
 			"puzzle_clear_jingle",
+			"saga_chime",
+			"cycling_swoosh",
+			"flashback_echo",
+			"modal_select",
+			"bounty_complete",
+			"achievement_fanfare",
 		};
 		static_assert(
-			sfx_names.size() == static_cast<std::size_t>(SfxId::puzzle_clear_jingle) + 1);
+			sfx_names.size() == static_cast<std::size_t>(SfxId::achievement_fanfare) + 1);
 
 		float sanitize_level(float value, float min_val, float max_val,
 			float fallback) noexcept
@@ -652,6 +658,101 @@ namespace manaclub::game
 			return synth_jingle(0.94f, notes.data(), notes.size());
 		}
 
+		std::vector<int16_t> synth_saga_chime()
+		{
+			// Ascending D-major harp/bell shimmer for Saga chapter triggers.
+			constexpr std::array<ArpeggioNote, 4> notes = { {
+				{ 74, 0.00f, 0.24f, 0.25f, 0.50f, true  }, // D5
+				{ 78, 0.07f, 0.24f, 0.24f, 0.25f, false }, // F#5
+				{ 81, 0.14f, 0.24f, 0.26f, 0.50f, true  }, // A5
+				{ 86, 0.21f, 0.25f, 0.28f, 0.125f, false }, // D6
+			} };
+			return synth_arpeggio(0.46f, notes.data(), notes.size(), 0.03f, 0x5A6AC41Eu);
+		}
+
+		std::vector<int16_t> synth_cycling_swoosh()
+		{
+			// Crisp filtered card-swap swoosh with brisk upward flick.
+			constexpr float duration = 0.14f;
+			const std::size_t frames = seconds_to_frames(duration);
+			std::vector<int16_t> pcm(frames);
+			const float inv_sr = 1.0f / static_cast<float>(sample_rate);
+			NoiseGen noise(0xC7C11955u);
+			float prev = 0.0f;
+			float phase = 0.0f;
+			for (std::size_t i = 0; i < frames; ++i)
+			{
+				const float t = static_cast<float>(i) * inv_sr;
+				const float p = t / duration;
+				const float raw = noise.next();
+				const float band = (0.45f * prev + 0.55f * raw) * (1.0f - 0.35f * p);
+				prev = raw;
+				const float swoosh_env = std::sin(p * 3.14159265f);
+				const float freq = 420.0f + 780.0f * p * p;
+				phase += freq * inv_sr;
+				const float flick_env = envelope_ar(t, 0.01f, duration);
+				const float sig = band * swoosh_env * 0.42f +
+					triangle_wave(phase) * flick_env * 0.24f;
+				pcm[i] = to_pcm16(sig);
+			}
+			return pcm;
+		}
+
+		std::vector<int16_t> synth_flashback_echo()
+		{
+			// Ghostly decaying two-tap memory echo for graveyard Flashback casts.
+			constexpr std::array<JingleNote, 5> notes = { {
+				{ 79, 0.00f, 0.14f, 0.26f, 0.25f, false, 0.008f, 1.25f, 0.0f, 0.0f }, // G5
+				{ 74, 0.05f, 0.18f, 0.24f, 0.50f, true,  0.008f, 1.20f, 0.0f, 0.0f }, // D5
+				{ 79, 0.13f, 0.13f, 0.16f, 0.25f, false, 0.006f, 1.35f, 0.0f, 0.0f }, // echo 1 G5
+				{ 74, 0.18f, 0.16f, 0.14f, 0.50f, true,  0.006f, 1.35f, 0.0f, 0.0f }, // echo 1 D5
+				{ 74, 0.27f, 0.11f, 0.09f, 0.50f, true,  0.005f, 1.45f, 0.0f, 0.0f }, // echo 2 D5
+			} };
+			return synth_jingle(0.38f, notes.data(), notes.size(), 0.04f, 0.0f, 0xF1A54BECu);
+		}
+
+		std::vector<int16_t> synth_modal_select()
+		{
+			// Warm crisp double-pip selection chime for modal choices.
+			constexpr std::array<ArpeggioNote, 2> notes = { {
+				{ 84, 0.00f, 0.055f, 0.28f, 0.50f, true  }, // C6
+				{ 91, 0.045f, 0.065f, 0.26f, 0.25f, false }, // G6
+			} };
+			return synth_arpeggio(0.11f, notes.data(), notes.size());
+		}
+
+		std::vector<int16_t> synth_bounty_complete()
+		{
+			// Upbeat brisk E-major bounty completion pop with punchy triangle bass.
+			constexpr std::array<JingleNote, 6> notes = { {
+				{ 76, 0.00f, 0.08f, 0.27f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // E5
+				{ 52, 0.00f, 0.16f, 0.25f, 0.50f, true,  0.005f, 1.10f, 0.0f, 0.0f }, // E3 bass
+				{ 80, 0.08f, 0.08f, 0.28f, 0.25f, false, 0.004f, 1.15f, 0.0f, 0.0f }, // G#5
+				{ 83, 0.16f, 0.09f, 0.29f, 0.25f, false, 0.004f, 1.12f, 0.0f, 0.0f }, // B5
+				{ 88, 0.25f, 0.41f, 0.30f, 0.25f, false, 0.005f, 1.05f, 5.2f, 0.10f }, // E6 ring
+				{ 52, 0.25f, 0.41f, 0.24f, 0.50f, true,  0.006f, 1.08f, 0.0f, 0.0f }, // E3 bass
+			} };
+			return synth_jingle(0.68f, notes.data(), notes.size(), 0.03f, 0.25f, 0xB0071C0Du);
+		}
+
+		std::vector<int16_t> synth_achievement_fanfare()
+		{
+			// Sparkling compact A-major fanfare for Achievement unlocks.
+			constexpr std::array<JingleNote, 10> notes = { {
+				{ 69, 0.00f, 0.07f, 0.24f, 0.125f, false, 0.004f, 1.20f, 0.0f, 0.0f }, // A4
+				{ 57, 0.00f, 0.21f, 0.24f, 0.50f,  true,  0.005f, 1.10f, 0.0f, 0.0f }, // A3 bass
+				{ 73, 0.07f, 0.07f, 0.25f, 0.125f, false, 0.004f, 1.20f, 0.0f, 0.0f }, // C#5
+				{ 76, 0.14f, 0.07f, 0.26f, 0.125f, false, 0.004f, 1.18f, 0.0f, 0.0f }, // E5
+				{ 81, 0.21f, 0.14f, 0.29f, 0.25f,  false, 0.004f, 1.12f, 0.0f, 0.0f }, // A5
+				{ 85, 0.35f, 0.14f, 0.28f, 0.25f,  false, 0.004f, 1.12f, 0.0f, 0.0f }, // C#6
+				{ 88, 0.49f, 0.61f, 0.30f, 0.50f,  false, 0.006f, 1.02f, 5.8f, 0.12f }, // E6 lead
+				{ 81, 0.49f, 0.56f, 0.17f, 0.25f,  false, 0.008f, 1.10f, 0.0f, 0.0f }, // A5 harm
+				{ 57, 0.49f, 0.61f, 0.26f, 0.50f,  true,  0.008f, 1.05f, 0.0f, 0.0f }, // A3 bass
+				{ 93, 0.63f, 0.44f, 0.16f, 0.125f, true,  0.008f, 1.15f, 0.0f, 0.0f }, // A6 sparkle
+			} };
+			return synth_jingle(1.12f, notes.data(), notes.size(), 0.04f, 0.49f, 0xAC41E7E0u);
+		}
+
 		std::vector<int16_t> synth_sfx(SfxId id)
 		{
 			switch (id)
@@ -704,6 +805,18 @@ namespace manaclub::game
 				return synth_badge_jingle();
 			case SfxId::puzzle_clear_jingle:
 				return synth_puzzle_clear_jingle();
+			case SfxId::saga_chime:
+				return synth_saga_chime();
+			case SfxId::cycling_swoosh:
+				return synth_cycling_swoosh();
+			case SfxId::flashback_echo:
+				return synth_flashback_echo();
+			case SfxId::modal_select:
+				return synth_modal_select();
+			case SfxId::bounty_complete:
+				return synth_bounty_complete();
+			case SfxId::achievement_fanfare:
+				return synth_achievement_fanfare();
 			}
 			return {};
 		}
@@ -732,6 +845,9 @@ namespace manaclub::game
 		this->club_bgm_ = {};
 		this->duel_bgm_ = {};
 		this->boss_bgm_ = {};
+		this->cup_bgm_ = {};
+		this->puzzle_bgm_ = {};
+		this->victory_bgm_ = {};
 		this->active_track_ = BgmTrack::none;
 		this->fading_out_track_ = BgmTrack::none;
 		this->active_gain_ = 0.0f;
@@ -788,12 +904,18 @@ namespace manaclub::game
 	void AudioManager::bind_music(
 		labrador::AudioResources::MusicHandle club_bgm,
 		labrador::AudioResources::MusicHandle duel_bgm,
-		labrador::AudioResources::MusicHandle boss_bgm)
+		labrador::AudioResources::MusicHandle boss_bgm,
+		labrador::AudioResources::MusicHandle cup_bgm,
+		labrador::AudioResources::MusicHandle puzzle_bgm,
+		labrador::AudioResources::MusicHandle victory_bgm)
 	{
 		const bool changing =
 			(this->club_bgm_ != club_bgm) ||
 			(this->duel_bgm_ != duel_bgm) ||
-			(this->boss_bgm_ != boss_bgm);
+			(this->boss_bgm_ != boss_bgm) ||
+			(this->cup_bgm_ != cup_bgm) ||
+			(this->puzzle_bgm_ != puzzle_bgm) ||
+			(this->victory_bgm_ != victory_bgm);
 		if (changing)
 		{
 			auto stop_track = [this](BgmTrack track) noexcept
@@ -827,15 +949,52 @@ namespace manaclub::game
 		this->club_bgm_ = club_bgm;
 		this->duel_bgm_ = duel_bgm;
 		this->boss_bgm_ = boss_bgm;
+		this->cup_bgm_ = cup_bgm;
+		this->puzzle_bgm_ = puzzle_bgm;
+		this->victory_bgm_ = victory_bgm;
 
 		this->assign_music_group(this->club_bgm_);
 		this->assign_music_group(this->duel_bgm_);
 		this->assign_music_group(this->boss_bgm_);
+		this->assign_music_group(this->cup_bgm_);
+		this->assign_music_group(this->puzzle_bgm_);
+		this->assign_music_group(this->victory_bgm_);
 
 		if (this->unlocked_ && this->desired_track_ != BgmTrack::none &&
 			this->active_track_ == BgmTrack::none)
 		{
 			this->apply_desired_bgm();
+		}
+	}
+
+	labrador::AudioResources::MusicHandle AudioManager::resolve_music_handle(
+		BgmTrack track) const noexcept
+	{
+		switch (track)
+		{
+		case BgmTrack::club:
+			return this->club_bgm_;
+		case BgmTrack::duel:
+			return this->duel_bgm_;
+		case BgmTrack::boss:
+			return this->boss_bgm_.valid()
+				? this->boss_bgm_
+				: (this->duel_bgm_.valid() ? this->duel_bgm_ : this->club_bgm_);
+		case BgmTrack::cup:
+			return this->cup_bgm_.valid()
+				? this->cup_bgm_
+				: (this->duel_bgm_.valid() ? this->duel_bgm_ : this->club_bgm_);
+		case BgmTrack::puzzle:
+			return this->puzzle_bgm_.valid()
+				? this->puzzle_bgm_
+				: (this->duel_bgm_.valid() ? this->duel_bgm_ : this->club_bgm_);
+		case BgmTrack::victory:
+			return this->victory_bgm_.valid()
+				? this->victory_bgm_
+				: this->club_bgm_;
+		case BgmTrack::none:
+		default:
+			return {};
 		}
 	}
 
@@ -975,23 +1134,8 @@ namespace manaclub::game
 			return nullptr;
 		}
 
-		labrador::AudioResources::MusicHandle handle;
-		switch (track)
-		{
-		case BgmTrack::club:
-			handle = this->club_bgm_;
-			break;
-		case BgmTrack::duel:
-			handle = this->duel_bgm_;
-			break;
-		case BgmTrack::boss:
-			handle = this->boss_bgm_.valid() ? this->boss_bgm_ : this->duel_bgm_;
-			break;
-		case BgmTrack::none:
-		default:
-			return nullptr;
-		}
-
+		const labrador::AudioResources::MusicHandle handle =
+			this->resolve_music_handle(track);
 		if (!handle.valid())
 		{
 			return nullptr;
@@ -1072,6 +1216,14 @@ namespace manaclub::game
 
 		labrador::MusicStream* next_stream = this->music_stream(this->desired_track_);
 		labrador::MusicStream* current_stream = this->music_stream(this->active_track_);
+
+		// If the desired track resolves to the exact same fallback stream already playing,
+		// avoid restarting or crossfading it against itself.
+		if (next_stream != nullptr && next_stream == current_stream)
+		{
+			this->active_track_ = this->desired_track_;
+			return;
+		}
 
 		// If a third track is already fading out, stop it immediately before recycling the slot.
 		if (this->fading_out_track_ != BgmTrack::none)

@@ -695,7 +695,10 @@ namespace manaclub::game
 		this->vfx_.reset();
 		this->telemetry_reported_ = false;
 		this->last_seen_phase_ = this->match_.phase;
-		this->session_->audio.request_bgm(this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel);
+		this->session_->audio.request_bgm(
+			this->puzzle_mode_
+				? BgmTrack::puzzle
+				: (this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel));
 	}
 
 	void DuelState::on_resume()
@@ -703,7 +706,10 @@ namespace manaclub::game
 		this->refresh_view();
 		if (!rules::match_over(this->match_))
 		{
-			this->session_->audio.request_bgm(this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel);
+			this->session_->audio.request_bgm(
+				this->puzzle_mode_
+					? BgmTrack::puzzle
+					: (this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel));
 		}
 	}
 
@@ -1083,6 +1089,7 @@ namespace manaclub::game
 		bool play_draw = false;
 		bool play_die = false;
 		bool play_trigger = false;
+		bool play_saga = false;
 
 		const bool reduce_motion = this->session_->save.reduce_motion;
 		const int cur_p_life = this->match_.players[human_player].life;
@@ -1244,9 +1251,13 @@ namespace manaclub::game
 				? ("SAGA CH. " + format_roman_numeral(latest_chapter))
 				: "SAGA CHAPTER";
 			this->vfx_.show_phase_banner(banner, this->session_->palette.accent, 0.95f);
-			play_trigger = true;
+			play_saga = true;
 		}
 
+		if (play_saga)
+		{
+			this->session_->audio.play_sfx(SfxId::saga_chime);
+		}
 		if (play_trigger)
 		{
 			this->session_->audio.play_sfx(SfxId::trigger_chime);
@@ -1517,11 +1528,15 @@ namespace manaclub::game
 			{
 				this->session_->audio.play_sfx(SfxId::puzzle_clear_jingle);
 			}
-			else if (unlocked_ach && done_bounty)
+			else if (unlocked_ach)
 			{
-				this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+				this->session_->audio.play_sfx(SfxId::achievement_fanfare);
 			}
-			else if (this->last_reward_.new_badge_name.has_value() || unlocked_ach || done_bounty)
+			else if (done_bounty)
+			{
+				this->session_->audio.play_sfx(SfxId::bounty_complete);
+			}
+			else if (this->last_reward_.new_badge_name.has_value())
 			{
 				this->session_->audio.play_sfx(SfxId::badge_jingle);
 			}
@@ -1530,9 +1545,13 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::victory_fanfare);
 			}
 		}
-		else if (unlocked_ach || done_bounty)
+		else if (unlocked_ach)
 		{
-			this->session_->audio.play_sfx(SfxId::badge_jingle);
+			this->session_->audio.play_sfx(SfxId::achievement_fanfare);
+		}
+		else if (done_bounty)
+		{
+			this->session_->audio.play_sfx(SfxId::bounty_complete);
 		}
 		else if (outcome < 0)
 		{
@@ -2726,7 +2745,7 @@ namespace manaclub::game
 		}
 		if (rules::cycle_card(this->match_, this->catalog_, human_player, idx))
 		{
-			this->session_->audio.play_sfx(SfxId::card_flip);
+			this->session_->audio.play_sfx(SfxId::cycling_swoosh);
 			this->show_toast("Cycled " + def->name);
 			this->selected_hand_index_.reset();
 			this->auto_pass_timer_ = this->current_auto_pass_delay();
@@ -3035,7 +3054,7 @@ namespace manaclub::game
 
 		if (ok)
 		{
-			this->session_->audio.play_sfx(SfxId::spell_cast);
+			this->session_->audio.play_sfx(from_gy ? SfxId::flashback_echo : SfxId::spell_cast);
 			if (opts.target.kind == rules::TargetKind::permanent)
 			{
 				upsert_anim(this->perm_flashes_, opts.target.id, hit_flash_duration);
@@ -3094,7 +3113,7 @@ namespace manaclub::game
 				}
 				this->pending_cast_.chosen_mode = i;
 				this->pending_cast_.awaiting_mode = false;
-				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->session_->audio.play_sfx(SfxId::modal_select);
 				this->advance_pending_cast();
 				return;
 			}

@@ -36,6 +36,16 @@ namespace manaclub::game
 			return has_png && has_json;
 		}
 
+		bool music_file_exists(const std::string& audio_dir, const std::string& stem) noexcept
+		{
+			if (stem.empty())
+			{
+				return false;
+			}
+			std::error_code ec;
+			return std::filesystem::exists(join_path(audio_dir, stem + ".ogg"), ec) && !ec;
+		}
+
 		void try_resolve_frame(
 			const labrador::RenderResources& resources,
 			const std::string& sheet_name,
@@ -88,6 +98,9 @@ namespace manaclub::game
 		this->club_bgm_ = {};
 		this->duel_bgm_ = {};
 		this->boss_bgm_ = {};
+		this->cup_bgm_ = {};
+		this->puzzle_bgm_ = {};
+		this->victory_bgm_ = {};
 
 		const std::string art_dir = join_path(pack_dir, "art");
 		const std::string audio_dir = join_path(pack_dir, "audio");
@@ -120,9 +133,13 @@ namespace manaclub::game
 		maybe_add_sheet(pack.art_sheets.overworld);
 
 		std::set<std::string> queued_music;
-		const auto maybe_add_music = [&](const std::string& stem)
+		const auto maybe_add_music = [&](const std::string& stem, bool require_exists)
 		{
 			if (stem.empty() || queued_music.contains(stem))
+			{
+				return;
+			}
+			if (require_exists && !music_file_exists(audio_dir, stem))
 			{
 				return;
 			}
@@ -135,9 +152,12 @@ namespace manaclub::game
 			queued_music.insert(stem);
 		};
 
-		maybe_add_music(pack.audio.club_bgm);
-		maybe_add_music(pack.audio.duel_bgm);
-		maybe_add_music(pack.audio.boss_bgm);
+		maybe_add_music(pack.audio.club_bgm, false);
+		maybe_add_music(pack.audio.duel_bgm, false);
+		maybe_add_music(pack.audio.boss_bgm, true);
+		maybe_add_music(pack.audio.cup_bgm, true);
+		maybe_add_music(pack.audio.puzzle_bgm, true);
+		maybe_add_music(pack.audio.victory_bgm, true);
 
 		if (!manifest.entries.empty() && app.resource_loader() != nullptr)
 		{
@@ -216,6 +236,9 @@ namespace manaclub::game
 		this->club_bgm_ = try_resolve_music(audio_resources, pack.audio.club_bgm);
 		this->duel_bgm_ = try_resolve_music(audio_resources, pack.audio.duel_bgm);
 		this->boss_bgm_ = try_resolve_music(audio_resources, pack.audio.boss_bgm);
+		this->cup_bgm_ = try_resolve_music(audio_resources, pack.audio.cup_bgm);
+		this->puzzle_bgm_ = try_resolve_music(audio_resources, pack.audio.puzzle_bgm);
+		this->victory_bgm_ = try_resolve_music(audio_resources, pack.audio.victory_bgm);
 	}
 
 	bool PackAssets::draw_frame(
@@ -299,6 +322,21 @@ namespace manaclub::game
 	labrador::AudioResources::MusicHandle PackAssets::boss_bgm() const noexcept
 	{
 		return this->boss_bgm_;
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::cup_bgm() const noexcept
+	{
+		return this->cup_bgm_;
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::puzzle_bgm() const noexcept
+	{
+		return this->puzzle_bgm_;
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::victory_bgm() const noexcept
+	{
+		return this->victory_bgm_;
 	}
 
 	bool PackAssets::has_card_art(std::string_view art_key) const noexcept

@@ -298,7 +298,7 @@ namespace manaclub::game
 	void LimitedState::init()
 	{
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 		this->rebuild_basic_lands();
 
 		if (this->resumed_init_ && this->has_active_run_)
@@ -329,7 +329,7 @@ namespace manaclub::game
 	void LimitedState::on_resume()
 	{
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 
 		if (this->pending_resume_sync_)
 		{

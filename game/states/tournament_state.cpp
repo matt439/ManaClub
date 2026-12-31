@@ -67,14 +67,14 @@ namespace manaclub::game
 			this->selected_modifier_ = mods.front();
 		}
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 		this->start_new_cup();
 	}
 
 	void TournamentState::on_resume()
 	{
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 	}
 
 	void TournamentState::refresh_view()

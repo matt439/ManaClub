@@ -217,7 +217,10 @@ namespace manaclub::game
 		this->audio.bind_music(
 			this->assets.club_bgm(),
 			this->assets.duel_bgm(),
-			this->assets.boss_bgm());
+			this->assets.boss_bgm(),
+			this->assets.cup_bgm(),
+			this->assets.puzzle_bgm(),
+			this->assets.victory_bgm());
 		this->apply_audio_settings();
 		this->post_fx.reset();
 		set_pointer_unwarp(&unwarp_post_fx_pointer, &this->post_fx);
@@ -316,7 +319,10 @@ namespace manaclub::game
 		this->audio.bind_music(
 			this->assets.club_bgm(),
 			this->assets.duel_bgm(),
-			this->assets.boss_bgm());
+			this->assets.boss_bgm(),
+			this->assets.cup_bgm(),
+			this->assets.puzzle_bgm(),
+			this->assets.victory_bgm());
 		this->apply_audio_settings();
 		this->sync_post_fx();
 		this->audio.request_bgm(BgmTrack::club);

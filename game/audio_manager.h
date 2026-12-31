@@ -36,6 +36,12 @@ namespace manaclub::game
 		trophy_fanfare,
 		badge_jingle,
 		puzzle_clear_jingle,
+		saga_chime,
+		cycling_swoosh,
+		flashback_echo,
+		modal_select,
+		bounty_complete,
+		achievement_fanfare,
 	};
 
 	enum class BgmTrack : std::uint8_t
@@ -44,6 +50,9 @@ namespace manaclub::game
 		club,
 		duel,
 		boss,
+		cup,
+		puzzle,
+		victory,
 	};
 
 	// Manages procedural retro chiptune SFX (synthesized into an in-memory
@@ -56,7 +65,11 @@ namespace manaclub::game
 		void bind_music(
 			labrador::AudioResources::MusicHandle club_bgm,
 			labrador::AudioResources::MusicHandle duel_bgm,
-			labrador::AudioResources::MusicHandle boss_bgm = {});
+			labrador::AudioResources::MusicHandle boss_bgm = {},
+			labrador::AudioResources::MusicHandle cup_bgm = {},
+			labrador::AudioResources::MusicHandle puzzle_bgm = {},
+			labrador::AudioResources::MusicHandle victory_bgm = {});
+		labrador::AudioResources::MusicHandle resolve_music_handle(BgmTrack track) const noexcept;
 		void apply_settings(float sfx_volume, float music_volume, bool muted);
 		void notify_user_gesture();
 		bool unlocked() const noexcept;
@@ -65,8 +78,8 @@ namespace manaclub::game
 		void update(float dt);
 
 	private:
-		static constexpr std::size_t sfx_count = 24;
-		static_assert(static_cast<std::size_t>(SfxId::puzzle_clear_jingle) + 1 == sfx_count);
+		static constexpr std::size_t sfx_count = 30;
+		static_assert(static_cast<std::size_t>(SfxId::achievement_fanfare) + 1 == sfx_count);
 		static constexpr float crossfade_duration_sec = 0.35f;
 
 		labrador::AudioResources::SoundGroupHandle ensure_group(const char* name);
@@ -86,6 +99,9 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle club_bgm_;
 		labrador::AudioResources::MusicHandle duel_bgm_;
 		labrador::AudioResources::MusicHandle boss_bgm_;
+		labrador::AudioResources::MusicHandle cup_bgm_;
+		labrador::AudioResources::MusicHandle puzzle_bgm_;
+		labrador::AudioResources::MusicHandle victory_bgm_;
 
 		float sfx_volume_ = 1.0f;
 		float music_volume_ = 1.0f;

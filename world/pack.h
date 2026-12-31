@@ -65,6 +65,7 @@ namespace manaclub::world
 		int min_deck_size = 40;
 		int max_copies_per_card = 4;
 		int max_creature_slots = 4;
+		int max_support_slots = 4;
 		PaletteInfo palette;
 		PackAudioConfig audio;
 		PackArtSheets art_sheets;

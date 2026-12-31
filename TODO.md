@@ -30,7 +30,7 @@
 - [x] Attack/block pixel arrows across the center phase bar
 - [x] Menu-driven Club Hall challenge loop, Card Gallery, and per-pack JSON save persistence
 
-## Milestone 3 — MVP: Playable Club RPG Loop, v1.1 Rules, Art/Audio & Mobile Web
+## Milestone 3 — MVP: Playable Club RPG Loop, v1.1 Rules, Art/Audio & Mobile Web (done)
 
 Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 
@@ -41,8 +41,8 @@ Detailed plan: [docs/mvp-plan.md](docs/mvp-plan.md).
 - [x] M3.4: Core RPG screens (`Title`, `StarterPicker`, upgraded `ClubHall`, `Shop`, `BoosterOpen`, `DeckBuilder` with retro letter picker, `Settings`, `Victory`, upgraded `CardGallery`)
 - [x] M3.5: Duel v1.1 support & UX polish (counter badges, card art, portraits, trigger stack/targeting, Graveyard viewer, Action/Trigger log, `?` rules sheet, lightweight animations, audio)
 - [x] M3.6: Expanded `demo` pack (~40 cards C/U/R, 3 starters, 3 boosters, 3 clubs + Champion Club, 10 NPCs) + reproducible 256-color PNG & chiptune Ogg asset pipeline
-- [ ] M3.7: Mobile web polish (`shell.html`, `stage_content.cmake`, `wasm-release` bundle, full preset test matrix) and real-phone LAN Wi-Fi QA (iOS Safari + Android Chrome)
-  - Code & `wasm-release` bundle ready; pending real-phone LAN Wi-Fi QA on iOS Safari + Android Chrome
+- [x] M3.7: Mobile web polish (`shell.html`, `stage_content.cmake`, `wasm-release` bundle, full preset test matrix) and real-phone LAN Wi-Fi QA (iOS Safari + Android Chrome)
+- [x] M3.8: Portrait 4-slot battlefield cap (`max_creature_slots`), same-name token stacking (`create_tokens` + dedicated demo token pixel art), and overlapping hand fan (zero scroll arrows)
 
 ## Milestone 4 — Post-MVP: Walkable Pixel Overworld & MTG Expansion Ladder
 

@@ -138,6 +138,8 @@ namespace manaclub::game
 
 	void SkirmishState::init()
 	{
+		this->focus_row_ = 0;
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->rebuild_opponents();
@@ -146,6 +148,7 @@ namespace manaclub::game
 
 	void SkirmishState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->rebuild_opponents();
@@ -603,6 +606,7 @@ namespace manaclub::game
 			});
 		duel->set_skirmish_mode(true);
 
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(std::move(duel));
 	}
@@ -616,49 +620,96 @@ namespace manaclub::game
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
 		}
 
-		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		if (kb.pressed(labrador::Key::escape))
-		{
-			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->context()->pop();
-			return;
-		}
-		if (kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space))
-		{
-			this->launch_skirmish();
-			return;
-		}
-		if (kb.pressed(labrador::Key::left) || kb.pressed(labrador::Key::a))
-		{
-			this->cycle_opponent(-1);
-		}
-		else if (kb.pressed(labrador::Key::right) || kb.pressed(labrador::Key::d))
-		{
-			this->cycle_opponent(1);
-		}
-		if (kb.pressed(labrador::Key::up) || kb.pressed(labrador::Key::w))
-		{
-			this->cycle_modifier(-1);
-		}
-		else if (kb.pressed(labrador::Key::down) || kb.pressed(labrador::Key::s))
-		{
-			this->cycle_modifier(1);
-		}
-		if (kb.pressed(labrador::Key::q))
-		{
-			this->cycle_ai_tier(-1);
-		}
-		else if (kb.pressed(labrador::Key::e))
-		{
-			this->cycle_ai_tier(1);
-		}
-
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+
+		if (ui.is_pressed(UiNavAction::cancel))
+		{
+			this->session_->stop_rumble();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::start))
+		{
+			this->launch_skirmish();
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_row_ = wrap_index(this->focus_row_, -1, 6);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		else if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_row_ = wrap_index(this->focus_row_, 1, 6);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		const int lr_delta = (ui.is_pressed(UiNavAction::right) ? 1 : 0) -
+			(ui.is_pressed(UiNavAction::left) ? 1 : 0);
+		if (lr_delta != 0)
+		{
+			switch (this->focus_row_)
+			{
+			case 0:
+			{
+				const int next_cat = wrap_index(
+					static_cast<int>(this->opponent_category_), lr_delta, 3);
+				this->opponent_category_ = static_cast<OpponentCategory>(next_cat);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->refresh_validation();
+				break;
+			}
+			case 1:
+				this->cycle_opponent(lr_delta);
+				break;
+			case 2:
+				this->cycle_ai_tier(lr_delta);
+				break;
+			case 3:
+				this->cycle_modifier(lr_delta);
+				break;
+			case 4:
+				this->focus_row_ = 5;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				break;
+			case 5:
+				this->focus_row_ = 4;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				break;
+			default:
+				break;
+			}
+		}
+		if (ui.is_pressed(UiNavAction::tab_prev))
+		{
+			this->cycle_ai_tier(-1);
+		}
+		else if (ui.is_pressed(UiNavAction::tab_next))
+		{
+			this->cycle_ai_tier(1);
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->focus_row_ == 5)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+			}
+			else
+			{
+				this->launch_skirmish();
+			}
+			return;
+		}
+
 		if (!ptr.tap_released)
 		{
 			return;
@@ -667,6 +718,7 @@ namespace manaclub::game
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -959,6 +1011,33 @@ namespace manaclub::game
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", pal);
 		draw_button(list, resources, mono_font, offset_rect_y(start_btn, eh),
 			"START SKIRMISH", pal, this->can_launch_, false, this->can_launch_);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			switch (this->focus_row_)
+			{
+			case 0:
+				draw_focus_ring(list, labrador::RectangleF(12.0f, 60.0f, 264.0f, 24.0f), pal, this->anim_time_);
+				break;
+			case 1:
+				draw_focus_ring(list, opp_card_rect, pal, this->anim_time_);
+				break;
+			case 2:
+				draw_focus_ring(list, ai_panel, pal, this->anim_time_);
+				break;
+			case 3:
+				draw_focus_ring(list, labrador::RectangleF(12.0f, 254.0f, 264.0f, 34.0f), pal, this->anim_time_);
+				break;
+			case 4:
+				draw_focus_ring(list, offset_rect_y(start_btn, eh), pal, this->anim_time_);
+				break;
+			case 5:
+				draw_focus_ring(list, offset_rect_y(back_btn, eh), pal, this->anim_time_);
+				break;
+			default:
+				break;
+			}
+		}
 
 		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
 		{

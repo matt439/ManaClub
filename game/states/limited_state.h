@@ -115,7 +115,7 @@ namespace manaclub::game
 		void handle_deck_tap(const labrador::Vector2F& pos);
 		void handle_gauntlet_tap(const labrador::Vector2F& pos);
 		void handle_abandon_tap(const labrador::Vector2F& pos);
-		void handle_keyboard();
+		void handle_keyboard(const UiInputSnapshot& ui);
 		std::string draft_card_id_at(const labrador::Vector2F& pos) const;
 		std::string deck_card_id_at(const labrador::Vector2F& pos) const;
 
@@ -205,5 +205,12 @@ namespace manaclub::game
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;
+
+		// Unified nav focus cursors
+		int launcher_focus_ = 0; // 0=sealed, 1=draft, 2=back
+		std::size_t deck_cursor_row_ = 0;
+		int gauntlet_focus_ = 0; // 0=action, 1=prize/drop, 2=back
+		int stats_modal_focus_ = 0; // 0=auto-build, 1=close
+		int abandon_modal_focus_ = 0; // 0=keep, 1=drop
 	};
 }

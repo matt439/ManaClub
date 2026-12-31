@@ -123,6 +123,14 @@ namespace manaclub::game
 			labrador::RectangleF rect;
 		};
 
+		enum class CursorZone : std::uint8_t
+		{
+			hand,
+			player_board,
+			opp_board,
+			controls,
+		};
+
 		enum class StackPickerMode : std::uint8_t
 		{
 			none,
@@ -219,6 +227,11 @@ namespace manaclub::game
 		void handle_board_tap(const labrador::Vector2F& pos);
 		void handle_hand_tap(const labrador::Vector2F& pos);
 		void handle_long_press(const labrador::Vector2F& pos);
+		void handle_ui_nav(const UiInputSnapshot& ui);
+		void draw_nav_focus_ring(labrador::DrawList& list) const;
+		void clamp_cursor_index();
+		std::size_t cursor_zone_count(CursorZone zone) const;
+		std::optional<labrador::RectangleF> focused_main_rect() const;
 		void clear_drag() noexcept;
 		void handle_drag_started(const PointerSnapshot& ptr);
 		void handle_drag_move(const PointerSnapshot& ptr);
@@ -400,5 +413,20 @@ namespace manaclub::game
 		world::PostDuelProgressionResult last_progression_;
 		std::string result_wrapped_quote_;
 		std::string result_bonus_pack_name_;
+
+		// Unified Keyboard/Gamepad cursor state
+		CursorZone cursor_zone_ = CursorZone::hand;
+		std::size_t cursor_index_ = 0;
+		int menu_cursor_ = 0;
+		int result_cursor_ = 0;
+		int scry_cursor_ = 0;
+		int fetch_cursor_ = 0;
+		int modal_cursor_ = 0;
+		int mull_cursor_ = 0; // 0=keep, 1=mull, 2..=hand card
+		int stack_cursor_ = 0;
+		int picker_cursor_ = 0;
+		int gy_cursor_ = 0;
+		int sup_cursor_ = 0;
+		float focus_pulse_ = 0.0f;
 	};
 }

@@ -5675,6 +5675,7 @@ namespace manaclub::game
 	void DuelState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->focus_pulse_ += dt;
 
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -5709,55 +5710,10 @@ namespace manaclub::game
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		// Keyboard shortcuts.
-		if (keyboard.pressed(labrador::Key::escape))
-		{
-			if (this->inspected_card_id_.has_value() ||
-				this->show_menu_overlay_ ||
-				this->show_rules_help_ ||
-				this->show_log_modal_ ||
-				this->show_support_modal_ ||
-				this->show_graveyard_modal_ ||
-				this->stack_picker_mode_ != StackPickerMode::none ||
-				this->show_stack_popup_ ||
-				this->pending_cast_.active)
-			{
-				this->close_top_modal();
-			}
-			else if (this->activating_ability_.has_value())
-			{
-				this->activating_ability_.reset();
-				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->show_toast("Ability cancelled");
-			}
-			else if (this->equipping_perm_id_.has_value())
-			{
-				this->equipping_perm_id_.reset();
-				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->show_toast("Equip cancelled");
-			}
-			else if (this->targeting_hand_index_.has_value())
-			{
-				this->targeting_hand_index_.reset();
-				this->pending_primary_target_.reset();
-				this->counter_target_mode_ = false;
-				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->show_toast("Targeting cancelled");
-			}
-			else if (!rules::match_over(this->match_))
-			{
-				this->clear_drag();
-				this->session_->stop_rumble();
-				this->show_menu_overlay_ = true;
-				this->session_->audio.play_sfx(SfxId::ui_tap);
-			}
-			else
-			{
-				this->leave_to_club_hall();
-				return;
-			}
-		}
+		// Keyboard-only duel convenience shortcuts.
 		if (keyboard.pressed(labrador::Key::c))
 		{
 			this->full_control_ = !this->full_control_;
@@ -5769,20 +5725,9 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_inspector(this->match_.players[human_player].hand[*this->selected_hand_index_]);
 		}
-		if ((keyboard.pressed(labrador::Key::space) || keyboard.pressed(labrador::Key::enter)) &&
-			!this->show_menu_overlay_ &&
-			!this->show_rules_help_ &&
-			!this->show_log_modal_ &&
-			!this->show_support_modal_ &&
-			!this->show_graveyard_modal_ &&
-			!this->show_stack_popup_ &&
-			this->stack_picker_mode_ == StackPickerMode::none &&
-			!this->inspected_card_id_.has_value() &&
-			!rules::match_over(this->match_) &&
-			this->match_.phase != rules::Phase::mulligan)
-		{
-			this->trigger_primary_action();
-		}
+
+		// Unified keyboard/gamepad navigation & cursoring across main zones and all overlays.
+		this->handle_ui_nav(ui);
 
 		// Handle pointer input (highest overlay wins).
 		if (this->inspected_card_id_.has_value())
@@ -8007,7 +7952,1341 @@ namespace manaclub::game
 			}
 		}
 
+		this->draw_nav_focus_ring(list);
+
 		this->transition_.draw(
 			list, logical_width, this->view_height_, this->session_->save.reduce_motion);
+	}
+
+	std::size_t DuelState::cursor_zone_count(CursorZone zone) const
+	{
+		const bool targeting_player =
+			(this->targeting_hand_index_.has_value() ||
+				(this->pending_cast_.active && this->pending_cast_.awaiting_target) ||
+				this->activating_ability_.has_value() ||
+				this->human_needs_trigger_target());
+		const std::vector<rules::Target> legal = targeting_player
+			? this->current_legal_targets()
+			: std::vector<rules::Target>{};
+
+		switch (zone)
+		{
+		case CursorZone::hand:
+			return this->match_.players[human_player].hand.size();
+		case CursorZone::player_board:
+		{
+			std::size_t n = this->compute_board_slots(human_player, plr_creature_y).size();
+			if (targeting_player &&
+				contains_target(legal, rules::Target{ rules::TargetKind::player, human_player }))
+			{
+				++n;
+			}
+			return n;
+		}
+		case CursorZone::opp_board:
+		{
+			std::size_t n = this->compute_board_slots(ai_player, opp_creature_y).size();
+			if (targeting_player &&
+				contains_target(legal, rules::Target{ rules::TargetKind::player, ai_player }))
+			{
+				++n;
+			}
+			return n;
+		}
+		case CursorZone::controls:
+			return 5u; // 0=PASS/RESOLVE, 1=CTRL, 2=SUP:N, 3=G:N, 4=MENU
+		}
+		return 0u;
+	}
+
+	void DuelState::clamp_cursor_index()
+	{
+		const std::size_t count = this->cursor_zone_count(this->cursor_zone_);
+		if (count == 0u)
+		{
+			this->cursor_index_ = 0u;
+		}
+		else if (this->cursor_index_ >= count)
+		{
+			this->cursor_index_ = count - 1u;
+		}
+	}
+
+	std::optional<labrador::RectangleF> DuelState::focused_main_rect() const
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const bool targeting_player =
+			(this->targeting_hand_index_.has_value() ||
+				(this->pending_cast_.active && this->pending_cast_.awaiting_target) ||
+				this->activating_ability_.has_value() ||
+				this->human_needs_trigger_target());
+		const std::vector<rules::Target> legal = targeting_player
+			? this->current_legal_targets()
+			: std::vector<rules::Target>{};
+
+		switch (this->cursor_zone_)
+		{
+		case CursorZone::hand:
+		{
+			const auto hand_layout = this->compute_hand_layout();
+			if (hand_layout.empty())
+			{
+				return std::nullopt;
+			}
+			const std::size_t idx = std::min(this->cursor_index_, hand_layout.size() - 1u);
+			return hand_layout[idx].rect;
+		}
+		case CursorZone::player_board:
+		{
+			const auto slots = this->compute_board_slots(human_player, plr_creature_y);
+			const bool can_target_self = targeting_player &&
+				contains_target(legal, rules::Target{ rules::TargetKind::player, human_player });
+			const std::size_t total = slots.size() + (can_target_self ? 1u : 0u);
+			if (total == 0u)
+			{
+				return std::nullopt;
+			}
+			const std::size_t idx = std::min(this->cursor_index_, total - 1u);
+			if (idx < slots.size())
+			{
+				return slots[idx].rect;
+			}
+			return player_life_rect;
+		}
+		case CursorZone::opp_board:
+		{
+			const auto slots = this->compute_board_slots(ai_player, opp_creature_y);
+			const bool can_target_opp = targeting_player &&
+				contains_target(legal, rules::Target{ rules::TargetKind::player, ai_player });
+			const std::size_t total = slots.size() + (can_target_opp ? 1u : 0u);
+			if (total == 0u)
+			{
+				return std::nullopt;
+			}
+			const std::size_t idx = std::min(this->cursor_index_, total - 1u);
+			if (idx < slots.size())
+			{
+				return slots[idx].rect;
+			}
+			return opp_life_rect;
+		}
+		case CursorZone::controls:
+		{
+			switch (this->cursor_index_)
+			{
+			case 0u: return offset_rect_y(primary_btn, eh);
+			case 1u: return offset_rect_y(ctrl_btn, eh);
+			case 2u: return player_sup_btn_rect;
+			case 3u: return player_gy_btn_rect;
+			default: return menu_btn_rect;
+			}
+		}
+		}
+		return std::nullopt;
+	}
+
+	void DuelState::handle_ui_nav(const UiInputSnapshot& ui)
+	{
+		if (!ui.any_nav_input)
+		{
+			return;
+		}
+
+		auto rect_center = [](const labrador::RectangleF& r) noexcept {
+			return labrador::Vector2F(r.x + r.width * 0.5f, r.y + r.height * 0.5f);
+		};
+		auto wrap_i = [](int cur, int delta, int count) noexcept {
+			if (count <= 0) return 0;
+			int next = (cur + delta) % count;
+			return next < 0 ? next + count : next;
+		};
+		auto wrap_sz = [](std::size_t cur, int delta, std::size_t count) noexcept -> std::size_t {
+			if (count == 0u) return 0u;
+			const int n = static_cast<int>(count);
+			int next = (static_cast<int>(cur) + delta) % n;
+			if (next < 0) next += n;
+			return static_cast<std::size_t>(next);
+		};
+
+		const bool left = ui.is_pressed(UiNavAction::left);
+		const bool right = ui.is_pressed(UiNavAction::right);
+		const bool up = ui.is_pressed(UiNavAction::up);
+		const bool down = ui.is_pressed(UiNavAction::down);
+		const bool confirm = ui.is_pressed(UiNavAction::confirm);
+		const bool cancel = ui.is_pressed(UiNavAction::cancel);
+		const bool alt_x = ui.is_pressed(UiNavAction::alt_x);
+		const bool alt_y = ui.is_pressed(UiNavAction::alt_y);
+		const bool tab_prev = ui.is_pressed(UiNavAction::tab_prev);
+		const bool tab_next = ui.is_pressed(UiNavAction::tab_next);
+		const bool start = ui.is_pressed(UiNavAction::start);
+
+		if (!left && !right && !up && !down && !confirm && !cancel &&
+			!alt_x && !alt_y && !tab_prev && !tab_next && !start)
+		{
+			return;
+		}
+
+		// 1. Card Inspector overlay
+		if (this->inspected_card_id_.has_value())
+		{
+			if (cancel || alt_x || alt_y)
+			{
+				this->close_inspector();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else if (confirm || start)
+			{
+				const int insp_pid = this->inspected_perm_id_;
+				const bool can_act = insp_pid >= 0 &&
+					rules::can_activate_ability(this->match_, this->catalog_, human_player, insp_pid, 0);
+				this->close_inspector();
+				if (can_act)
+				{
+					this->try_activate_human_ability(insp_pid, 0);
+				}
+				else
+				{
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+			}
+			return;
+		}
+
+		// 2. Duel Menu overlay
+		if (this->show_menu_overlay_)
+		{
+			if (cancel || alt_y)
+			{
+				this->show_menu_overlay_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else if (up)
+			{
+				this->menu_cursor_ = wrap_i(this->menu_cursor_, -1, 4);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down)
+			{
+				this->menu_cursor_ = wrap_i(this->menu_cursor_, 1, 4);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (confirm || start)
+			{
+				const std::array<labrador::RectangleF, 4> btns = {{
+					menu_resume_btn, menu_settings_btn, menu_restart_btn, menu_concede_btn
+				}};
+				this->handle_menu_tap(rect_center(btns[static_cast<std::size_t>(std::clamp(this->menu_cursor_, 0, 3))]));
+			}
+			return;
+		}
+
+		// 3. Result screen
+		if (rules::match_over(this->match_))
+		{
+			if (cancel)
+			{
+				this->leave_to_club_hall();
+			}
+			else if (left || right || up || down)
+			{
+				this->result_cursor_ = 1 - std::clamp(this->result_cursor_, 0, 1);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (confirm || start)
+			{
+				this->handle_result_tap(rect_center(
+					this->result_cursor_ == 0 ? res_rematch_btn : res_hall_btn));
+			}
+			return;
+		}
+
+		// 4. Scry overlay
+		if (this->human_needs_scry())
+		{
+			if (left || right)
+			{
+				this->scry_cursor_ = 1 - std::clamp(this->scry_cursor_, 0, 1);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (start)
+			{
+				this->handle_scry_tap(rect_center(labrador::RectangleF(28.0f, 344.0f, 110.0f, 44.0f)));
+			}
+			else if (confirm)
+			{
+				const labrador::RectangleF target = (this->scry_cursor_ == 0)
+					? labrador::RectangleF(28.0f, 344.0f, 110.0f, 44.0f)
+					: labrador::RectangleF(150.0f, 344.0f, 110.0f, 44.0f);
+				this->handle_scry_tap(rect_center(target));
+			}
+			else if (alt_y)
+			{
+				this->session_->stop_rumble();
+				this->show_menu_overlay_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			return;
+		}
+
+		// 5. Land fetch modal
+		if (this->human_needs_land_fetch())
+		{
+			const auto& colors = this->match_.pending_land_fetch->available_colors;
+			const int n = static_cast<int>(colors.size());
+			if (n <= 0) return;
+			this->fetch_cursor_ = std::clamp(this->fetch_cursor_, 0, n - 1);
+			if (left)
+			{
+				this->fetch_cursor_ = wrap_i(this->fetch_cursor_, -1, n);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (right)
+			{
+				this->fetch_cursor_ = wrap_i(this->fetch_cursor_, 1, n);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (confirm || start)
+			{
+				constexpr float btn_w = 38.0f;
+				constexpr float btn_h = 44.0f;
+				constexpr float gap = 8.0f;
+				const float total_w = static_cast<float>(n) * btn_w + static_cast<float>(n - 1) * gap;
+				const float start_x = std::floor((logical_width - total_w) * 0.5f);
+				const float btn_y = fetch_modal_frame.y + 52.0f;
+				const labrador::RectangleF pip_rect(
+					start_x + static_cast<float>(this->fetch_cursor_) * (btn_w + gap),
+					btn_y, btn_w, btn_h);
+				this->handle_land_fetch_tap(rect_center(pip_rect));
+			}
+			return;
+		}
+
+		// 6. Forced sacrifice
+		if (this->human_needs_forced_sacrifice())
+		{
+			this->cursor_zone_ = CursorZone::player_board;
+			const auto slots = this->compute_board_slots(human_player, plr_creature_y);
+			if (alt_y)
+			{
+				this->session_->stop_rumble();
+				this->show_menu_overlay_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (slots.empty()) return;
+			if (this->cursor_index_ >= slots.size()) this->cursor_index_ = slots.size() - 1u;
+			if (left)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, -1, slots.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (right)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, 1, slots.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x)
+			{
+				const int rep_id = this->representative_perm_id(slots[this->cursor_index_]);
+				if (const rules::Permanent* p = rules::find_permanent(this->match_, rep_id))
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(p->card_id, rep_id);
+				}
+			}
+			else if (confirm)
+			{
+				this->handle_forced_sacrifice_tap(rect_center(slots[this->cursor_index_].rect));
+			}
+			return;
+		}
+
+		// 7. Forced discard
+		if (this->human_needs_forced_discard())
+		{
+			this->cursor_zone_ = CursorZone::hand;
+			const auto& hand = this->match_.players[human_player].hand;
+			if (alt_y)
+			{
+				this->session_->stop_rumble();
+				this->show_menu_overlay_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (hand.empty()) return;
+			if (this->cursor_index_ >= hand.size()) this->cursor_index_ = hand.size() - 1u;
+			if (left)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, -1, hand.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (right)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, 1, hand.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->open_inspector(hand[this->cursor_index_]);
+			}
+			else if (confirm)
+			{
+				if (rules::resolve_forced_discard(this->match_, this->catalog_, human_player, this->cursor_index_))
+				{
+					this->session_->audio.play_sfx(SfxId::card_flip);
+					this->show_toast("Card discarded");
+					this->checkpoint_resume_state();
+				}
+			}
+			return;
+		}
+
+		// 8. Modal ("Choose One") picker
+		if (this->pending_cast_.active && this->pending_cast_.awaiting_mode)
+		{
+			const rules::CardDef* def = this->pending_cast_card_def();
+			if (def == nullptr || def->modal_options.empty())
+			{
+				this->cancel_pending_cast();
+				return;
+			}
+			const int count = static_cast<int>(def->modal_options.size());
+			const int total = count + 1; // last entry = Cancel
+			this->modal_cursor_ = std::clamp(this->modal_cursor_, 0, total - 1);
+			if (cancel || alt_y)
+			{
+				this->cancel_pending_cast("Cast cancelled");
+			}
+			else if (up)
+			{
+				this->modal_cursor_ = wrap_i(this->modal_cursor_, -1, total);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down)
+			{
+				this->modal_cursor_ = wrap_i(this->modal_cursor_, 1, total);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (confirm)
+			{
+				const labrador::RectangleF r = (this->modal_cursor_ < count)
+					? modal_option_rect(this->modal_cursor_, count)
+					: modal_cancel_btn;
+				this->handle_modal_picker_tap(rect_center(r));
+			}
+			return;
+		}
+
+		// 9. X-Stepper modal
+		if (this->pending_cast_.active && this->pending_cast_.awaiting_x)
+		{
+			if (cancel)
+			{
+				this->cancel_pending_cast("Cast cancelled");
+			}
+			else if (left || down)
+			{
+				this->handle_x_stepper_tap(rect_center(x_minus_btn));
+			}
+			else if (right || up)
+			{
+				this->handle_x_stepper_tap(rect_center(x_plus_btn));
+			}
+			else if (alt_y)
+			{
+				this->handle_x_stepper_tap(rect_center(x_max_btn));
+			}
+			else if (confirm || start)
+			{
+				this->handle_x_stepper_tap(rect_center(x_cast_btn));
+			}
+			return;
+		}
+
+		// 10. Additional-cost sacrifice
+		if (this->pending_cast_.active && this->pending_cast_.awaiting_sac_perm)
+		{
+			if (cancel || alt_y)
+			{
+				this->cancel_pending_cast("Cast cancelled");
+				return;
+			}
+			this->cursor_zone_ = CursorZone::player_board;
+			const auto slots = this->compute_board_slots(human_player, plr_creature_y);
+			if (slots.empty()) return;
+			if (this->cursor_index_ >= slots.size()) this->cursor_index_ = slots.size() - 1u;
+			if (left)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, -1, slots.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (right)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, 1, slots.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x)
+			{
+				const int rep_id = this->representative_perm_id(slots[this->cursor_index_]);
+				if (const rules::Permanent* p = rules::find_permanent(this->match_, rep_id))
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(p->card_id, rep_id);
+				}
+			}
+			else if (confirm)
+			{
+				this->handle_additional_cost_sac_tap(rect_center(slots[this->cursor_index_].rect));
+			}
+			return;
+		}
+
+		// 11. Additional-cost discard
+		if (this->pending_cast_.active && this->pending_cast_.awaiting_discard_hand)
+		{
+			if (cancel || alt_y)
+			{
+				this->cancel_pending_cast("Cast cancelled");
+				return;
+			}
+			this->cursor_zone_ = CursorZone::hand;
+			const auto hand_layout = this->compute_hand_layout();
+			if (hand_layout.empty()) return;
+			if (this->cursor_index_ >= hand_layout.size()) this->cursor_index_ = hand_layout.size() - 1u;
+			if (left)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, -1, hand_layout.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (right)
+			{
+				this->cursor_index_ = wrap_sz(this->cursor_index_, 1, hand_layout.size());
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x)
+			{
+				const std::size_t hidx = hand_layout[this->cursor_index_].hand_index;
+				if (hidx < this->match_.players[human_player].hand.size())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(this->match_.players[human_player].hand[hidx]);
+				}
+			}
+			else if (confirm)
+			{
+				this->handle_additional_cost_discard_tap(rect_center(hand_layout[this->cursor_index_].rect));
+			}
+			return;
+		}
+
+		// 12. Rules help modal
+		if (this->show_rules_help_)
+		{
+			if (cancel || confirm || alt_y)
+			{
+				this->show_rules_help_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+
+		// 13. Action log modal
+		if (this->show_log_modal_)
+		{
+			if (cancel || alt_y)
+			{
+				this->show_log_modal_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else if (left || up)
+			{
+				this->handle_log_tap(rect_center(log_prev_btn));
+			}
+			else if (right || down)
+			{
+				this->handle_log_tap(rect_center(log_next_btn));
+			}
+			return;
+		}
+
+		// 14. Support modal (incl. Equip / Activate!)
+		if (this->show_support_modal_)
+		{
+			const auto ids = this->support_perm_ids_for(this->support_owner_);
+			const int pages = total_pages(ids.size(), sup_items_per_page);
+			const int page = std::clamp(this->support_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * sup_items_per_page);
+			const int visible = page_start < ids.size()
+				? static_cast<int>(std::min<std::size_t>(sup_items_per_page, ids.size() - page_start))
+				: 0;
+			if (visible > 0) this->sup_cursor_ = std::clamp(this->sup_cursor_, 0, visible - 1);
+			else this->sup_cursor_ = 0;
+
+			if (cancel || alt_y)
+			{
+				this->show_support_modal_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else if (tab_prev)
+			{
+				this->handle_support_tap(rect_center(sup_tab_you_btn));
+				this->sup_cursor_ = 0;
+			}
+			else if (tab_next)
+			{
+				this->handle_support_tap(rect_center(sup_tab_opp_btn));
+				this->sup_cursor_ = 0;
+			}
+			else if (left && pages > 1)
+			{
+				this->handle_support_tap(rect_center(sup_prev_btn));
+				this->sup_cursor_ = 0;
+			}
+			else if (right && pages > 1)
+			{
+				this->handle_support_tap(rect_center(sup_next_btn));
+				this->sup_cursor_ = 0;
+			}
+			else if (up && visible > 0)
+			{
+				this->sup_cursor_ = wrap_i(this->sup_cursor_, -1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down && visible > 0)
+			{
+				this->sup_cursor_ = wrap_i(this->sup_cursor_, 1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x && visible > 0)
+			{
+				const int pid = ids[page_start + static_cast<std::size_t>(this->sup_cursor_)];
+				if (const rules::Permanent* p = rules::find_permanent(this->match_, pid))
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(p->card_id, pid);
+				}
+			}
+			else if (confirm && visible > 0)
+			{
+				this->handle_support_tap(rect_center(gy_row_rect(this->sup_cursor_)));
+			}
+			return;
+		}
+
+		// 15. Graveyard modal (incl. Flashback!)
+		if (this->show_graveyard_modal_)
+		{
+			const auto& gy = this->match_.players[static_cast<std::size_t>(this->graveyard_owner_)].graveyard;
+			const int pages = total_pages(gy.size(), gy_items_per_page);
+			const int page = std::clamp(this->graveyard_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * gy_items_per_page);
+			const int visible = page_start < gy.size()
+				? static_cast<int>(std::min<std::size_t>(gy_items_per_page, gy.size() - page_start))
+				: 0;
+			if (visible > 0) this->gy_cursor_ = std::clamp(this->gy_cursor_, 0, visible - 1);
+			else this->gy_cursor_ = 0;
+
+			if (cancel || alt_y)
+			{
+				this->show_graveyard_modal_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else if (tab_prev)
+			{
+				this->handle_graveyard_tap(rect_center(gy_tab_you_btn));
+				this->gy_cursor_ = 0;
+			}
+			else if (tab_next)
+			{
+				this->handle_graveyard_tap(rect_center(gy_tab_opp_btn));
+				this->gy_cursor_ = 0;
+			}
+			else if (left && pages > 1)
+			{
+				this->handle_graveyard_tap(rect_center(gy_prev_btn));
+				this->gy_cursor_ = 0;
+			}
+			else if (right && pages > 1)
+			{
+				this->handle_graveyard_tap(rect_center(gy_next_btn));
+				this->gy_cursor_ = 0;
+			}
+			else if (up && visible > 0)
+			{
+				this->gy_cursor_ = wrap_i(this->gy_cursor_, -1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down && visible > 0)
+			{
+				this->gy_cursor_ = wrap_i(this->gy_cursor_, 1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x && visible > 0)
+			{
+				const std::size_t offset = page_start + static_cast<std::size_t>(this->gy_cursor_);
+				if (offset < gy.size())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(gy[gy.size() - 1u - offset]);
+				}
+			}
+			else if (confirm && visible > 0)
+			{
+				this->handle_graveyard_tap(rect_center(gy_row_rect(this->gy_cursor_)));
+			}
+			return;
+		}
+
+		// 16. Stack popup
+		if (this->show_stack_popup_)
+		{
+			const int pages = total_pages(this->match_.stack.size(), stack_items_per_page);
+			const int page = std::clamp(this->stack_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * stack_items_per_page);
+			const int visible = page_start < this->match_.stack.size()
+				? static_cast<int>(std::min<std::size_t>(stack_items_per_page, this->match_.stack.size() - page_start))
+				: 0;
+			if (visible > 0) this->stack_cursor_ = std::clamp(this->stack_cursor_, 0, visible - 1);
+			else this->stack_cursor_ = 0;
+
+			if (cancel || alt_y)
+			{
+				this->handle_stack_popup_tap(rect_center(stack_close_btn));
+			}
+			else if (left && pages > 1)
+			{
+				this->handle_stack_popup_tap(rect_center(stack_prev_btn));
+				this->stack_cursor_ = 0;
+			}
+			else if (right && pages > 1)
+			{
+				this->handle_stack_popup_tap(rect_center(stack_next_btn));
+				this->stack_cursor_ = 0;
+			}
+			else if (up && visible > 0)
+			{
+				this->stack_cursor_ = wrap_i(this->stack_cursor_, -1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down && visible > 0)
+			{
+				this->stack_cursor_ = wrap_i(this->stack_cursor_, 1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (confirm)
+			{
+				if (this->counter_target_mode_ && visible > 0)
+				{
+					this->handle_stack_popup_tap(rect_center(stack_row_rect(this->stack_cursor_)));
+				}
+				else
+				{
+					this->handle_stack_popup_tap(rect_center(stack_close_btn));
+				}
+			}
+			return;
+		}
+
+		// 17. Mixed token stack picker
+		if (this->stack_picker_mode_ != StackPickerMode::none)
+		{
+			const int pages = total_pages(this->stack_picker_ids_.size(), picker_items_per_page);
+			const int page = std::clamp(this->stack_picker_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * picker_items_per_page);
+			const int visible = page_start < this->stack_picker_ids_.size()
+				? static_cast<int>(std::min<std::size_t>(picker_items_per_page, this->stack_picker_ids_.size() - page_start))
+				: 0;
+			if (visible > 0) this->picker_cursor_ = std::clamp(this->picker_cursor_, 0, visible - 1);
+			else this->picker_cursor_ = 0;
+
+			if (cancel || alt_y)
+			{
+				this->close_stack_picker();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else if (left && pages > 1)
+			{
+				this->handle_stack_picker_tap(rect_center(picker_prev_btn));
+				this->picker_cursor_ = 0;
+			}
+			else if (right && pages > 1)
+			{
+				this->handle_stack_picker_tap(rect_center(picker_next_btn));
+				this->picker_cursor_ = 0;
+			}
+			else if (up && visible > 0)
+			{
+				this->picker_cursor_ = wrap_i(this->picker_cursor_, -1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down && visible > 0)
+			{
+				this->picker_cursor_ = wrap_i(this->picker_cursor_, 1, visible);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (confirm && visible > 0)
+			{
+				this->handle_stack_picker_tap(rect_center(picker_row_rect(this->picker_cursor_)));
+			}
+			return;
+		}
+
+		// 18. Mulligan overlay
+		if (this->match_.phase == rules::Phase::mulligan)
+		{
+			auto& p0 = this->match_.players[human_player];
+			const int card_count = static_cast<int>(p0.hand.size());
+			const int total = 2 + card_count; // 0=keep, 1=mull, 2..=cards
+			if (p0.mulligan_kept && this->mull_cursor_ < 2)
+			{
+				this->mull_cursor_ = card_count > 0 ? 2 : 0;
+			}
+			this->mull_cursor_ = std::clamp(this->mull_cursor_, 0, std::max(0, total - 1));
+
+			if (cancel || alt_y)
+			{
+				this->clear_drag();
+				this->session_->stop_rumble();
+				this->show_menu_overlay_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (start && !p0.mulligan_kept)
+			{
+				this->handle_mulligan_tap(rect_center(mull_keep_btn));
+			}
+			else if (left)
+			{
+				this->mull_cursor_ = wrap_i(this->mull_cursor_, -1, total);
+				if (p0.mulligan_kept && this->mull_cursor_ < 2 && card_count > 0) this->mull_cursor_ = total - 1;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (right)
+			{
+				this->mull_cursor_ = wrap_i(this->mull_cursor_, 1, total);
+				if (p0.mulligan_kept && this->mull_cursor_ < 2 && card_count > 0) this->mull_cursor_ = 2;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (up)
+			{
+				if (this->mull_cursor_ < 2)
+				{
+					this->mull_cursor_ = card_count > 0 ? (total - 1) : this->mull_cursor_;
+				}
+				else if (this->mull_cursor_ - 2 >= 4)
+				{
+					this->mull_cursor_ -= 4;
+				}
+				else if (!p0.mulligan_kept)
+				{
+					this->mull_cursor_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (down)
+			{
+				if (this->mull_cursor_ < 2)
+				{
+					this->mull_cursor_ = card_count > 0 ? 2 : this->mull_cursor_;
+				}
+				else if (this->mull_cursor_ - 2 + 4 < card_count)
+				{
+					this->mull_cursor_ += 4;
+				}
+				else if (!p0.mulligan_kept)
+				{
+					this->mull_cursor_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (alt_x && this->mull_cursor_ >= 2)
+			{
+				const std::size_t idx = static_cast<std::size_t>(this->mull_cursor_ - 2);
+				if (idx < p0.hand.size())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(p0.hand[idx]);
+				}
+			}
+			else if (confirm)
+			{
+				if (!p0.mulligan_kept && this->mull_cursor_ == 0)
+				{
+					this->handle_mulligan_tap(rect_center(mull_keep_btn));
+				}
+				else if (!p0.mulligan_kept && this->mull_cursor_ == 1)
+				{
+					this->handle_mulligan_tap(rect_center(mull_redraw_btn));
+				}
+				else if (this->mull_cursor_ >= 2)
+				{
+					const int idx = this->mull_cursor_ - 2;
+					const int row = idx / 4;
+					const int col = idx % 4;
+					const labrador::RectangleF card_rect(
+						28.0f + static_cast<float>(col) * 58.0f,
+						146.0f + static_cast<float>(row) * 102.0f,
+						52.0f, 94.0f);
+					this->handle_mulligan_tap(rect_center(card_rect));
+				}
+			}
+			return;
+		}
+
+		// 19. Active Duel: zones (Hand <-> Player Board <-> Opponent Board <-> Controls)
+		const bool is_targeting =
+			this->human_needs_trigger_target() ||
+			this->activating_ability_.has_value() ||
+			this->equipping_perm_id_.has_value() ||
+			(this->pending_cast_.active && this->pending_cast_.awaiting_target) ||
+			this->targeting_hand_index_.has_value();
+
+		if (cancel)
+		{
+			if (this->pending_cast_.active)
+			{
+				this->close_top_modal();
+			}
+			else if (this->activating_ability_.has_value())
+			{
+				this->activating_ability_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Ability cancelled");
+			}
+			else if (this->equipping_perm_id_.has_value())
+			{
+				this->equipping_perm_id_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Equip cancelled");
+			}
+			else if (this->targeting_hand_index_.has_value())
+			{
+				this->targeting_hand_index_.reset();
+				this->pending_primary_target_.reset();
+				this->counter_target_mode_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Targeting cancelled");
+			}
+			else if (this->selected_hand_index_.has_value())
+			{
+				this->selected_hand_index_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			else
+			{
+				this->clear_drag();
+				this->session_->stop_rumble();
+				this->show_menu_overlay_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			return;
+		}
+
+		if (alt_y)
+		{
+			if (is_targeting && !this->human_needs_trigger_target())
+			{
+				if (this->pending_cast_.active)
+				{
+					this->cancel_pending_cast("Cast cancelled");
+				}
+				else
+				{
+					this->activating_ability_.reset();
+					this->equipping_perm_id_.reset();
+					this->targeting_hand_index_.reset();
+					this->pending_primary_target_.reset();
+					this->counter_target_mode_ = false;
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->show_toast("Targeting cancelled");
+				}
+			}
+			else
+			{
+				this->clear_drag();
+				this->session_->stop_rumble();
+				this->show_menu_overlay_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			return;
+		}
+
+		if (start && !is_targeting)
+		{
+			this->trigger_primary_action();
+			return;
+		}
+
+		auto cycle_zone = [&](int delta) {
+			constexpr std::array<CursorZone, 4> order = {{
+				CursorZone::hand,
+				CursorZone::player_board,
+				CursorZone::opp_board,
+				CursorZone::controls,
+			}};
+			int cur = 0;
+			for (int i = 0; i < 4; ++i)
+			{
+				if (order[static_cast<std::size_t>(i)] == this->cursor_zone_)
+				{
+					cur = i;
+					break;
+				}
+			}
+			for (int step = 0; step < 4; ++step)
+			{
+				cur = wrap_i(cur, delta, 4);
+				const CursorZone candidate = order[static_cast<std::size_t>(cur)];
+				if (this->cursor_zone_count(candidate) > 0u)
+				{
+					this->cursor_zone_ = candidate;
+					this->cursor_index_ = 0u;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					return;
+				}
+			}
+		};
+
+		if (tab_next)
+		{
+			cycle_zone(1);
+			return;
+		}
+		if (tab_prev)
+		{
+			cycle_zone(-1);
+			return;
+		}
+		if (up)
+		{
+			// Visual order top-to-bottom: opp_board -> player_board -> hand -> controls
+			cycle_zone(this->cursor_zone_ == CursorZone::controls ? -1 : 1);
+			return;
+		}
+		if (down)
+		{
+			cycle_zone(this->cursor_zone_ == CursorZone::hand ? 3 : -1);
+			return;
+		}
+
+		this->clamp_cursor_index();
+		const std::size_t zone_count = this->cursor_zone_count(this->cursor_zone_);
+		if (left && zone_count > 0u)
+		{
+			this->cursor_index_ = wrap_sz(this->cursor_index_, -1, zone_count);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (right && zone_count > 0u)
+		{
+			this->cursor_index_ = wrap_sz(this->cursor_index_, 1, zone_count);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+
+		if (alt_x)
+		{
+			if (this->cursor_zone_ == CursorZone::hand)
+			{
+				const auto& hand = this->match_.players[human_player].hand;
+				if (this->cursor_index_ < hand.size())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(hand[this->cursor_index_]);
+				}
+			}
+			else if (this->cursor_zone_ == CursorZone::player_board ||
+				this->cursor_zone_ == CursorZone::opp_board)
+			{
+				const int ctrl = (this->cursor_zone_ == CursorZone::player_board) ? human_player : ai_player;
+				const float row_y = (ctrl == human_player) ? plr_creature_y : opp_creature_y;
+				const auto slots = this->compute_board_slots(ctrl, row_y);
+				if (this->cursor_index_ < slots.size())
+				{
+					const int rep_id = this->representative_perm_id(slots[this->cursor_index_]);
+					if (const rules::Permanent* p = rules::find_permanent(this->match_, rep_id))
+					{
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+						this->open_inspector(p->card_id, rep_id);
+					}
+				}
+			}
+			return;
+		}
+
+		if (confirm)
+		{
+			const std::optional<labrador::RectangleF> rect = this->focused_main_rect();
+			if (this->human_needs_trigger_target())
+			{
+				if (rect.has_value()) this->handle_trigger_target_tap(rect_center(*rect));
+			}
+			else if (this->activating_ability_.has_value())
+			{
+				if (rect.has_value()) this->handle_ability_target_tap(rect_center(*rect));
+			}
+			else if (this->equipping_perm_id_.has_value())
+			{
+				if (rect.has_value()) this->handle_equip_target_tap(rect_center(*rect));
+			}
+			else if ((this->pending_cast_.active && this->pending_cast_.awaiting_target) ||
+				this->targeting_hand_index_.has_value())
+			{
+				if (rect.has_value()) this->handle_target_tap(rect_center(*rect));
+			}
+			else if (this->cursor_zone_ == CursorZone::hand)
+			{
+				const auto hand_layout = this->compute_hand_layout();
+				if (!hand_layout.empty())
+				{
+					const std::size_t idx = std::min(this->cursor_index_, hand_layout.size() - 1u);
+					const std::size_t hidx = hand_layout[idx].hand_index;
+					if (this->selected_hand_index_.has_value() && *this->selected_hand_index_ == hidx)
+					{
+						this->try_play_or_begin_targeting(hidx);
+					}
+					else
+					{
+						this->handle_hand_tap(rect_center(hand_layout[idx].rect));
+					}
+				}
+			}
+			else if (this->cursor_zone_ == CursorZone::player_board ||
+				this->cursor_zone_ == CursorZone::opp_board)
+			{
+				if (rect.has_value())
+				{
+					this->handle_board_tap(rect_center(*rect));
+				}
+			}
+			else if (this->cursor_zone_ == CursorZone::controls)
+			{
+				switch (this->cursor_index_)
+				{
+				case 0u:
+					if (this->primary_button_enabled()) this->trigger_primary_action();
+					break;
+				case 1u:
+					this->full_control_ = !this->full_control_;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->show_toast(this->full_control_ ? "Full Control ON" : "Auto-Pass ON");
+					break;
+				case 2u:
+					this->open_support_modal(human_player);
+					break;
+				case 3u:
+					this->open_graveyard_modal(human_player);
+					break;
+				default:
+					this->clear_drag();
+					this->session_->stop_rumble();
+					this->show_menu_overlay_ = true;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					break;
+				}
+			}
+		}
+	}
+
+	void DuelState::draw_nav_focus_ring(labrador::DrawList& list) const
+	{
+		if (!this->session_->last_ui_input().show_focus_ring())
+		{
+			return;
+		}
+		const PaletteColours& pal = this->session_->palette;
+		const float pulse = this->focus_pulse_;
+
+		if (this->inspected_card_id_.has_value())
+		{
+			const int insp_pid = this->inspected_perm_id_;
+			if (insp_pid >= 0 &&
+				rules::can_activate_ability(this->match_, this->catalog_, human_player, insp_pid, 0))
+			{
+				const float frame_y = 76.0f + std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+				draw_focus_ring(list, labrador::RectangleF(24.0f, frame_y + 332.0f, 240.0f, 34.0f), pal, pulse);
+			}
+			return;
+		}
+		if (this->show_menu_overlay_)
+		{
+			const std::array<labrador::RectangleF, 4> btns = {{
+				menu_resume_btn, menu_settings_btn, menu_restart_btn, menu_concede_btn
+			}};
+			draw_focus_ring(list, btns[static_cast<std::size_t>(std::clamp(this->menu_cursor_, 0, 3))], pal, pulse);
+			return;
+		}
+		if (rules::match_over(this->match_))
+		{
+			draw_focus_ring(list, this->result_cursor_ == 0 ? res_rematch_btn : res_hall_btn, pal, pulse);
+			return;
+		}
+		if (this->human_needs_scry())
+		{
+			draw_focus_ring(
+				list,
+				this->scry_cursor_ == 0
+					? labrador::RectangleF(28.0f, 344.0f, 110.0f, 44.0f)
+					: labrador::RectangleF(150.0f, 344.0f, 110.0f, 44.0f),
+				pal, pulse);
+			return;
+		}
+		if (this->human_needs_land_fetch())
+		{
+			const auto& colors = this->match_.pending_land_fetch->available_colors;
+			if (!colors.empty())
+			{
+				const int n = static_cast<int>(colors.size());
+				const int idx = std::clamp(this->fetch_cursor_, 0, n - 1);
+				constexpr float btn_w = 38.0f;
+				constexpr float btn_h = 44.0f;
+				constexpr float gap = 8.0f;
+				const float total_w = static_cast<float>(n) * btn_w + static_cast<float>(n - 1) * gap;
+				const float start_x = std::floor((logical_width - total_w) * 0.5f);
+				draw_focus_ring(
+					list,
+					labrador::RectangleF(start_x + static_cast<float>(idx) * (btn_w + gap),
+						fetch_modal_frame.y + 52.0f, btn_w, btn_h),
+					pal, pulse);
+			}
+			return;
+		}
+		if (this->pending_cast_.active && this->pending_cast_.awaiting_mode)
+		{
+			const rules::CardDef* def = this->pending_cast_card_def();
+			if (def != nullptr && !def->modal_options.empty())
+			{
+				const int count = static_cast<int>(def->modal_options.size());
+				const int idx = std::clamp(this->modal_cursor_, 0, count);
+				draw_focus_ring(
+					list,
+					idx < count ? modal_option_rect(idx, count) : modal_cancel_btn,
+					pal, pulse);
+			}
+			return;
+		}
+		if (this->pending_cast_.active && this->pending_cast_.awaiting_x)
+		{
+			draw_focus_ring(list, x_cast_btn, pal, pulse);
+			return;
+		}
+		if (this->show_rules_help_)
+		{
+			draw_focus_ring(list, help_close_btn, pal, pulse);
+			return;
+		}
+		if (this->show_log_modal_)
+		{
+			draw_focus_ring(list, log_close_btn, pal, pulse);
+			return;
+		}
+		if (this->show_support_modal_)
+		{
+			const auto ids = this->support_perm_ids_for(this->support_owner_);
+			const int pages = total_pages(ids.size(), sup_items_per_page);
+			const int page = std::clamp(this->support_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * sup_items_per_page);
+			const int visible = page_start < ids.size()
+				? static_cast<int>(std::min<std::size_t>(sup_items_per_page, ids.size() - page_start))
+				: 0;
+			if (visible > 0)
+			{
+				draw_focus_ring(list, gy_row_rect(std::clamp(this->sup_cursor_, 0, visible - 1)), pal, pulse);
+			}
+			else
+			{
+				draw_focus_ring(list, sup_close_btn, pal, pulse);
+			}
+			return;
+		}
+		if (this->show_graveyard_modal_)
+		{
+			const auto& gy = this->match_.players[static_cast<std::size_t>(this->graveyard_owner_)].graveyard;
+			const int pages = total_pages(gy.size(), gy_items_per_page);
+			const int page = std::clamp(this->graveyard_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * gy_items_per_page);
+			const int visible = page_start < gy.size()
+				? static_cast<int>(std::min<std::size_t>(gy_items_per_page, gy.size() - page_start))
+				: 0;
+			if (visible > 0)
+			{
+				draw_focus_ring(list, gy_row_rect(std::clamp(this->gy_cursor_, 0, visible - 1)), pal, pulse);
+			}
+			else
+			{
+				draw_focus_ring(list, gy_close_btn, pal, pulse);
+			}
+			return;
+		}
+		if (this->show_stack_popup_)
+		{
+			const int pages = total_pages(this->match_.stack.size(), stack_items_per_page);
+			const int page = std::clamp(this->stack_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * stack_items_per_page);
+			const int visible = page_start < this->match_.stack.size()
+				? static_cast<int>(std::min<std::size_t>(stack_items_per_page, this->match_.stack.size() - page_start))
+				: 0;
+			if (visible > 0)
+			{
+				draw_focus_ring(list, stack_row_rect(std::clamp(this->stack_cursor_, 0, visible - 1)), pal, pulse);
+			}
+			else
+			{
+				draw_focus_ring(list, stack_close_btn, pal, pulse);
+			}
+			return;
+		}
+		if (this->stack_picker_mode_ != StackPickerMode::none)
+		{
+			const int pages = total_pages(this->stack_picker_ids_.size(), picker_items_per_page);
+			const int page = std::clamp(this->stack_picker_page_, 0, pages - 1);
+			const std::size_t page_start = static_cast<std::size_t>(page * picker_items_per_page);
+			const int visible = page_start < this->stack_picker_ids_.size()
+				? static_cast<int>(std::min<std::size_t>(picker_items_per_page, this->stack_picker_ids_.size() - page_start))
+				: 0;
+			if (visible > 0)
+			{
+				draw_focus_ring(list, picker_row_rect(std::clamp(this->picker_cursor_, 0, visible - 1)), pal, pulse);
+			}
+			else
+			{
+				draw_focus_ring(list, picker_close_btn, pal, pulse);
+			}
+			return;
+		}
+		if (this->match_.phase == rules::Phase::mulligan)
+		{
+			const auto& p0 = this->match_.players[human_player];
+			if (this->mull_cursor_ == 0 && !p0.mulligan_kept)
+			{
+				draw_focus_ring(list, mull_keep_btn, pal, pulse);
+			}
+			else if (this->mull_cursor_ == 1 && !p0.mulligan_kept)
+			{
+				draw_focus_ring(list, mull_redraw_btn, pal, pulse);
+			}
+			else if (this->mull_cursor_ >= 2)
+			{
+				const int idx = this->mull_cursor_ - 2;
+				if (idx < static_cast<int>(p0.hand.size()))
+				{
+					const int row = idx / 4;
+					const int col = idx % 4;
+					draw_focus_ring(
+						list,
+						labrador::RectangleF(
+							28.0f + static_cast<float>(col) * 58.0f,
+							146.0f + static_cast<float>(row) * 102.0f,
+							52.0f, 94.0f),
+						pal, pulse);
+				}
+			}
+			return;
+		}
+
+		if (const std::optional<labrador::RectangleF> rect = this->focused_main_rect())
+		{
+			draw_focus_ring(list, *rect, pal, pulse);
+		}
 	}
 }

@@ -1134,3 +1134,152 @@ TEST_CASE("ScreenTransition quantizes 4-step retro fade-in/fade-out and skips in
 	tr.clear();
 	CHECK_FALSE(tr.finished_fade_out());
 }
+
+TEST_CASE("colorblind_mode toggles cleanly and resets back to default")
+{
+	const bool original = game::colorblind_mode();
+	game::set_colorblind_mode(false);
+	CHECK_FALSE(game::colorblind_mode());
+
+	game::set_colorblind_mode(true);
+	CHECK(game::colorblind_mode());
+
+	game::set_colorblind_mode(true);
+	CHECK(game::colorblind_mode());
+
+	game::set_colorblind_mode(false);
+	CHECK_FALSE(game::colorblind_mode());
+
+	game::set_colorblind_mode(original);
+}
+
+TEST_CASE("trigger_gamepad_rumble suppresses when disabled or reduce_motion and stops all slots")
+{
+	labrador::ScriptedGamepadSource source;
+	labrador::GamepadReader reader(source);
+	labrador::Gamepads gamepads(&reader);
+
+	labrador::GamepadState pad0;
+	pad0.connected = true;
+	labrador::GamepadState pad1;
+	pad1.connected = true;
+	source.set_state(0, pad0);
+	source.set_state(1, pad1);
+	gamepads.poll();
+
+	// Suppressed when rumble disabled.
+	source.clear_records();
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, false, false, 0.6f, 0.4f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Suppressed when reduce_motion is enabled.
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, true, 0.6f, 0.4f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Suppressed when both disabled and reduce_motion are true.
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, false, true, 0.6f, 0.4f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Suppressed on zero duration or zero strength.
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, false, 0.6f, 0.4f, 0.0f));
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, false, 0.0f, 0.0f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Enabled + no reduce_motion broadcasts to connected slots, then stop_all stops all slots.
+	CHECK(game::trigger_gamepad_rumble(&gamepads, true, false, 0.5f, 0.25f, 0.12f));
+	game::stop_all_gamepad_rumble(&gamepads);
+
+	int vibrate_count = 0;
+	bool saw_stop_0 = false;
+	bool saw_stop_1 = false;
+	for (const labrador::ScriptedGamepadRecord& rec : source.records())
+	{
+		if (rec.event == labrador::ScriptedGamepadEvent::vibrate && rec.accepted)
+		{
+			++vibrate_count;
+		}
+		else if (rec.event == labrador::ScriptedGamepadEvent::stop)
+		{
+			if (rec.slot == 0) saw_stop_0 = true;
+			if (rec.slot == 1) saw_stop_1 = true;
+		}
+	}
+	CHECK(vibrate_count == 2);
+	CHECK(saw_stop_0);
+	CHECK(saw_stop_1);
+
+	// Null Gamepads pointer is a safe no-op.
+	CHECK_FALSE(game::trigger_gamepad_rumble(nullptr, true, false, 0.5f, 0.5f, 0.1f));
+	game::stop_all_gamepad_rumble(nullptr);
+}
+
+TEST_CASE("UiInput multi-frame gamepad navigation sequence and auto-hiding focus ring")
+{
+	labrador::ScriptedGamepadSource source;
+	labrador::GamepadReader reader(source);
+	labrador::Gamepads gamepads(&reader);
+	labrador::Keyboard keyboard;
+	keyboard.set_focused(true);
+
+	game::UiInput ui_input;
+	ui_input.reset();
+
+	// Starts in pointer mode (focus ring hidden).
+	auto s0 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s0.visual_mode == game::InputVisualMode::pointer);
+	CHECK_FALSE(s0.show_focus_ring());
+
+	// Frame 1: Connect gamepad (idle) -> still pointer mode.
+	labrador::GamepadState pad0;
+	pad0.connected = true;
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s1 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s1.show_focus_ring());
+
+	// Frame 2: D-pad down moves -> shows focus ring.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::dpad_down);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s2 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s2.is_pressed(game::UiNavAction::down));
+	CHECK(s2.show_focus_ring());
+
+	// Frame 3: Release D-pad, press A -> confirms, focus ring remains visible.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::a);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s3 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s3.is_pressed(game::UiNavAction::down));
+	CHECK(s3.is_pressed(game::UiNavAction::confirm));
+	CHECK(s3.show_focus_ring());
+
+	// Frame 4: Release A, press B -> cancels, focus ring remains visible.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::b);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s4 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s4.is_pressed(game::UiNavAction::cancel));
+	CHECK(s4.show_focus_ring());
+
+	// Frame 5: Release B, simulate mouse/touch input -> hides focus ring.
+	pad0.buttons = 0;
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s5 = ui_input.update(0.016f, &keyboard, &gamepads, true);
+	CHECK(s5.visual_mode == game::InputVisualMode::pointer);
+	CHECK_FALSE(s5.show_focus_ring());
+
+	// Frame 6: Idle frame stays in pointer mode.
+	auto s6 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s6.show_focus_ring());
+
+	// Frame 7: D-pad right -> shows focus ring again.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::dpad_right);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s7 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s7.is_pressed(game::UiNavAction::right));
+	CHECK(s7.visual_mode == game::InputVisualMode::nav);
+	CHECK(s7.show_focus_ring());
+}

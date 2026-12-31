@@ -47,6 +47,7 @@ namespace manaclub::game
 		bool modifier_cup_enabled_ = false;
 		rules::DuelModifier selected_modifier_ = rules::DuelModifier::pauper;
 		world::TournamentBracket bracket_;
+		std::size_t focus_index_ = 0;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;

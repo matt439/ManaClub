@@ -21,7 +21,7 @@
 
 using namespace manaclub;
 
-TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent and reachable via BFS")
+TEST_CASE("Hub room contains all 9 interactive stations orthogonally adjacent and reachable via BFS")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
@@ -30,7 +30,7 @@ TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent an
 	CHECK(hub.is_hub);
 	CHECK(hub.spawn == game::GridPos{ 4, 6 });
 	CHECK(game::is_walkable(hub, hub.spawn));
-	CHECK(hub.stations.size() == 7);
+	CHECK(hub.stations.size() == 9);
 
 	std::set<game::RoomStationKind> kinds;
 	std::map<game::RoomStationKind, game::GridPos> positions;
@@ -70,6 +70,8 @@ TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent an
 	CHECK(kinds.count(game::RoomStationKind::puzzles) == 1);
 	CHECK(kinds.count(game::RoomStationKind::tournament) == 1);
 	CHECK(kinds.count(game::RoomStationKind::club_directory) == 1);
+	CHECK(kinds.count(game::RoomStationKind::bounties) == 1);
+	CHECK(kinds.count(game::RoomStationKind::skirmish) == 1);
 
 	CHECK(positions[game::RoomStationKind::trophy_plinth] == game::GridPos{ 4, 1 });
 	CHECK(positions[game::RoomStationKind::shop] == game::GridPos{ 2, 1 });
@@ -78,6 +80,8 @@ TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent an
 	CHECK(positions[game::RoomStationKind::puzzles] == game::GridPos{ 7, 3 });
 	CHECK(positions[game::RoomStationKind::tournament] == game::GridPos{ 2, 5 });
 	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{ 6, 5 });
+	CHECK(positions[game::RoomStationKind::bounties] == game::GridPos{ 1, 6 });
+	CHECK(positions[game::RoomStationKind::skirmish] == game::GridPos{ 7, 6 });
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")

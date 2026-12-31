@@ -6,10 +6,13 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 #include "game/ui_theme.h"
+#include "rules/match.h"
+#include "world/club.h"
 #include "world/tournament.h"
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -27,6 +30,10 @@ namespace manaclub::game
 	private:
 		void refresh_view();
 		void start_new_cup();
+		void toggle_modifier_cup();
+		void cycle_modifier(int delta);
+		rules::DuelModifier active_cup_modifier() const noexcept;
+		std::vector<world::DeckEntry> active_player_deck_entries() const;
 		void launch_current_round();
 		void open_prize_pack();
 
@@ -37,6 +44,8 @@ namespace manaclub::game
 		PointerTracker pointer_;
 
 		bool has_active_cup_ = false;
+		bool modifier_cup_enabled_ = false;
+		rules::DuelModifier selected_modifier_ = rules::DuelModifier::pauper;
 		world::TournamentBracket bracket_;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

@@ -1,0 +1,47 @@
+#pragma once
+
+#include "engine/core/state.h"
+#include "engine/render/camera.h"
+#include "engine/render/renderer.h"
+#include "engine/render/viewport.h"
+#include "game/game_session.h"
+#include "game/ui_theme.h"
+
+#include <cstddef>
+#include <memory>
+#include <string>
+
+namespace manaclub::game
+{
+	class BountyBoardState final : public labrador::State
+	{
+	public:
+		explicit BountyBoardState(std::shared_ptr<GameSession> session);
+
+		void init() override;
+		void on_resume() override;
+		void update(float dt) override;
+		void draw(labrador::Renderer& renderer) const override;
+		void on_window_size_changed(int width, int height) override;
+
+	private:
+		void refresh_view();
+		void ensure_bounties_ready();
+		void clamp_selection() noexcept;
+		void step_selection(int delta);
+		void reroll_slot(std::size_t slot_index);
+		void show_toast(std::string message, bool is_success);
+
+		std::shared_ptr<GameSession> session_;
+		labrador::Viewport viewport_;
+		labrador::Camera camera_ = labrador::Camera::default_camera;
+		float view_height_ = logical_height;
+		PointerTracker pointer_;
+
+		std::size_t selected_slot_ = 0;
+		std::string toast_text_;
+		float toast_timer_ = 0.0f;
+		bool toast_is_success_ = false;
+		float anim_time_ = 0.0f;
+	};
+}

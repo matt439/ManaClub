@@ -512,7 +512,7 @@ namespace manaclub::game
 		set_tile(room, room.door_left, RoomTile::door);
 		set_tile(room, room.door_right, RoomTile::door);
 
-		// Place 7 symmetrically arranged, orthogonally reachable Hub stations
+		// Place 9 symmetrically arranged, orthogonally reachable Hub stations
 		// around the central cross carpet.
 		const auto add_station = [&](RoomStationKind kind, GridPos pos, const char* label, const char* subtitle)
 		{
@@ -527,6 +527,8 @@ namespace manaclub::game
 		add_station(RoomStationKind::puzzles, GridPos{ 7, 3 }, "PUZZLES", "Lethal Puzzles");
 		add_station(RoomStationKind::tournament, GridPos{ 2, 5 }, "CUP DESK", "4-Round Knockout");
 		add_station(RoomStationKind::club_directory, GridPos{ 6, 5 }, "CLUB MAP", "Browse All Clubs");
+		add_station(RoomStationKind::bounties, GridPos{ 1, 6 }, "BOUNTIES", "Club Bounties");
+		add_station(RoomStationKind::skirmish, GridPos{ 7, 6 }, "SKIRMISH", "Custom Playtest");
 
 		(void)pack;
 		return room;

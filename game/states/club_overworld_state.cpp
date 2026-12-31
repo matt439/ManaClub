@@ -5,6 +5,7 @@
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/states/booster_open_state.h"
+#include "game/states/bounty_board_state.h"
 #include "game/states/card_gallery_state.h"
 #include "game/states/club_hall_state.h"
 #include "game/states/deck_builder_state.h"
@@ -13,6 +14,7 @@
 #include "game/states/puzzle_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
+#include "game/states/skirmish_state.h"
 #include "game/states/title_state.h"
 #include "game/states/tournament_state.h"
 #include "game/states/profile_state.h"
@@ -63,8 +65,10 @@ namespace manaclub::game
 		const labrador::RectangleF btn_b_rect(152.0f, 376.0f, 52.0f, 48.0f);
 
 		// Hub quick-access pills positioned cleanly above A/B.
-		const labrador::RectangleF hub_limited_pill(140.0f, 307.0f, 64.0f, 20.0f);
-		const labrador::RectangleF hub_puzzles_pill(208.0f, 307.0f, 64.0f, 20.0f);
+		const labrador::RectangleF hub_limited_pill(140.0f, 306.0f, 64.0f, 16.0f);
+		const labrador::RectangleF hub_puzzles_pill(208.0f, 306.0f, 64.0f, 16.0f);
+		const labrador::RectangleF hub_bounties_pill(140.0f, 324.0f, 64.0f, 16.0f);
+		const labrador::RectangleF hub_skirmish_pill(208.0f, 324.0f, 64.0f, 16.0f);
 
 		// Bottom 5-button nav dock (matches ClubHallState).
 		const labrador::RectangleF nav_list_btn(8.0f, 458.0f, 52.0f, 48.0f);
@@ -104,6 +108,8 @@ namespace manaclub::game
 			case RoomStationKind::club_directory: return "station_directory";
 			case RoomStationKind::limited: return "station_limited";
 			case RoomStationKind::puzzles: return "station_puzzles";
+			case RoomStationKind::bounties: return "station_bounties";
+			case RoomStationKind::skirmish: return "station_skirmish";
 			}
 			return "station_shop";
 		}
@@ -1045,6 +1051,12 @@ namespace manaclub::game
 		case RoomStationKind::puzzles:
 			this->context()->push(std::make_unique<PuzzleState>(this->session_));
 			break;
+		case RoomStationKind::bounties:
+			this->context()->push(std::make_unique<BountyBoardState>(this->session_));
+			break;
+		case RoomStationKind::skirmish:
+			this->context()->push(std::make_unique<SkirmishState>(this->session_));
+			break;
 		}
 	}
 
@@ -1625,7 +1637,7 @@ namespace manaclub::game
 			return;
 		}
 
-		// Hub quick-access pills for Limited and Puzzles.
+		// Hub quick-access pills for Limited, Puzzles, Bounties, and Skirmish.
 		if (this->hub_mode_)
 		{
 			if (contains(offset_rect_y(hub_limited_pill, ctrl_eh), ptr.pos))
@@ -1636,6 +1648,16 @@ namespace manaclub::game
 			if (contains(offset_rect_y(hub_puzzles_pill, ctrl_eh), ptr.pos))
 			{
 				this->activate_station(RoomStationKind::puzzles);
+				return;
+			}
+			if (contains(offset_rect_y(hub_bounties_pill, ctrl_eh), ptr.pos))
+			{
+				this->activate_station(RoomStationKind::bounties);
+				return;
+			}
+			if (contains(offset_rect_y(hub_skirmish_pill, ctrl_eh), ptr.pos))
+			{
+				this->activate_station(RoomStationKind::skirmish);
 				return;
 			}
 		}
@@ -1742,18 +1764,32 @@ namespace manaclub::game
 								list, resources, station_sprite_key(st->kind),
 								labrador::RectangleF(r.x + 2.0f, r.y + 2.0f, 28.0f, 28.0f)))
 						{
-							const labrador::Colour fill =
-								(st->kind == RoomStationKind::limited)
-									? mix_colour(palette.mana_colors[4], palette.panel, 0.35f)
-									: ((st->kind == RoomStationKind::puzzles)
-										? mix_colour(palette.mana_colors[1], palette.panel, 0.35f)
-										: palette.panel);
+							labrador::Colour fill = palette.panel;
+							const char* glyph = "*";
+							switch (st->kind)
+							{
+							case RoomStationKind::limited:
+								fill = mix_colour(palette.mana_colors[4], palette.panel, 0.35f);
+								glyph = "L";
+								break;
+							case RoomStationKind::puzzles:
+								fill = mix_colour(palette.mana_colors[1], palette.panel, 0.35f);
+								glyph = "?";
+								break;
+							case RoomStationKind::bounties:
+								fill = mix_colour(palette.accent, palette.panel, 0.45f);
+								glyph = "B";
+								break;
+							case RoomStationKind::skirmish:
+								fill = mix_colour(palette.danger, palette.panel, 0.40f);
+								glyph = "S";
+								break;
+							default:
+								break;
+							}
 							draw_panel(list,
 								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
 								palette.accent, fill, 1.5f);
-							const char* glyph =
-								(st->kind == RoomStationKind::limited) ? "L"
-								: ((st->kind == RoomStationKind::puzzles) ? "?" : "*");
 							draw_centered_text(list, resources, small_font,
 								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
 								glyph, palette.accent);
@@ -2114,9 +2150,15 @@ namespace manaclub::game
 			draw_button(list, resources, small_font,
 				offset_rect_y(hub_puzzles_pill, ctrl_eh), "PUZZLES",
 				palette, true, false, false);
+			draw_button(list, resources, small_font,
+				offset_rect_y(hub_bounties_pill, ctrl_eh), "BOUNTIES",
+				palette, true, false, false);
+			draw_button(list, resources, small_font,
+				offset_rect_y(hub_skirmish_pill, ctrl_eh), "SKIRMISH",
+				palette, true, false, false);
 			draw_centered_text(list, resources, small_font,
-				labrador::RectangleF(140.0f, 328.0f + ctrl_eh, 134.0f, 13.0f),
-				truncate_text(resources, small_font, prompt, 130.0f),
+				labrador::RectangleF(140.0f, 344.0f + ctrl_eh, 68.0f, 28.0f),
+				truncate_text(resources, small_font, prompt, 66.0f),
 				this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
 		}
 		else

@@ -57,6 +57,82 @@ namespace manaclub::rules
 			return EffectTarget::creature;
 		}
 
+		bool is_aura_card(const CardDef& card) noexcept
+		{
+			return card.type == CardType::enchantment && card.is_aura;
+		}
+
+		bool is_equipment_card(const CardDef& card) noexcept
+		{
+			return card.type == CardType::artifact && card.is_equipment;
+		}
+
+		bool is_support_card(const CardDef& card) noexcept
+		{
+			return card.type == CardType::artifact || card.type == CardType::enchantment;
+		}
+
+		bool is_targetable_permanent_by(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const Permanent& perm) noexcept
+		{
+			if (perm.controller == controller)
+			{
+				return true;
+			}
+			return !effective_keywords(state, perm, catalog).has(Keyword::hexproof);
+		}
+
+		bool static_buff_applies(
+			const StaticBuffDef& buff,
+			int source_controller,
+			int source_instance_id,
+			const Permanent& target,
+			const CardDef& target_def) noexcept
+		{
+			if (target_def.type != CardType::creature)
+			{
+				return false;
+			}
+			if (!card_has_subtype(target_def, buff.subtype))
+			{
+				return false;
+			}
+			switch (buff.scope)
+			{
+			case StaticBuffScope::friendly_creatures:
+				return target.controller == source_controller;
+			case StaticBuffScope::other_friendly_creatures:
+				return target.controller == source_controller &&
+					target.instance_id != source_instance_id;
+			case StaticBuffScope::all_creatures:
+				return true;
+			case StaticBuffScope::opponent_creatures:
+				return target.controller != source_controller;
+			}
+			return false;
+		}
+
+		const SpellEffect* primary_targeted_effect(
+			const SpellEffect& single,
+			const std::vector<SpellEffect>& multi) noexcept
+		{
+			if (!multi.empty())
+			{
+				for (const SpellEffect& eff : multi)
+				{
+					if (effect_requires_target(eff))
+					{
+						return &eff;
+					}
+				}
+				return &multi.front();
+			}
+			return &single;
+		}
+
 		bool has_legal_effect_target(
 			const MatchState& state,
 			const CardCatalog& catalog,
@@ -78,6 +154,36 @@ namespace manaclub::rules
 				}
 				return false;
 			}
+			if (effect.kind == EffectKind::reanimate_creature)
+			{
+				const auto& gy = state.players[static_cast<std::size_t>(controller)].graveyard;
+				for (const std::string& cid : gy)
+				{
+					const CardDef* def = catalog.find(cid);
+					if (def != nullptr && def->type == CardType::creature)
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			if (effect.kind == EffectKind::return_from_graveyard)
+			{
+				return !state.players[static_cast<std::size_t>(controller)].graveyard.empty();
+			}
+			if (effect.kind == EffectKind::destroy_support)
+			{
+				for (const Permanent& perm : state.battlefield)
+				{
+					const CardDef* def = catalog.find(perm.card_id);
+					if (def != nullptr && is_support_card(*def) &&
+						is_targetable_permanent_by(state, catalog, controller, perm))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
 			const EffectTarget resolved = resolve_effect_target(effect);
 			if (resolved == EffectTarget::any)
 			{
@@ -88,6 +194,10 @@ namespace manaclub::rules
 				for (const Permanent& perm : state.battlefield)
 				{
 					if (resolved == EffectTarget::friendly_creature && perm.controller != controller)
+					{
+						continue;
+					}
+					if (!is_targetable_permanent_by(state, catalog, controller, perm))
 					{
 						continue;
 					}
@@ -110,21 +220,6 @@ namespace manaclub::rules
 				? EffectTarget::friendly_creature
 				: EffectTarget::creature;
 			return eff;
-		}
-
-		bool is_aura_card(const CardDef& card) noexcept
-		{
-			return card.type == CardType::enchantment && card.is_aura;
-		}
-
-		bool is_equipment_card(const CardDef& card) noexcept
-		{
-			return card.type == CardType::artifact && card.is_equipment;
-		}
-
-		bool is_support_card(const CardDef& card) noexcept
-		{
-			return card.type == CardType::artifact || card.type == CardType::enchantment;
 		}
 
 		struct PlannedLandTap
@@ -542,7 +637,8 @@ namespace manaclub::rules
 			const Target& target,
 			int source_permanent_id,
 			const std::string& source_label,
-			std::vector<TriggerSource>& out_triggers)
+			std::vector<TriggerSource>& out_triggers,
+			const std::string& target_card_id = {})
 		{
 			switch (effect.kind)
 			{
@@ -553,6 +649,10 @@ namespace manaclub::rules
 					(target.id == 0 || target.id == 1))
 				{
 					state.players[static_cast<std::size_t>(target.id)].life -= effect.amount;
+					if (effect.amount > 0)
+					{
+						state.total_damage_dealt[static_cast<std::size_t>(controller)] += effect.amount;
+					}
 					append_log(state,
 						source_label + " deals " + std::to_string(effect.amount) +
 						" to " + player_label(target.id));
@@ -562,10 +662,39 @@ namespace manaclub::rules
 					if (Permanent* perm = find_permanent(state, target.id))
 					{
 						perm->damage += effect.amount;
+						if (effect.amount > 0)
+						{
+							state.total_damage_dealt[static_cast<std::size_t>(controller)] += effect.amount;
+						}
 						append_log(state,
 							source_label + " deals " + std::to_string(effect.amount) +
 							" to " + card_label(catalog, perm->card_id));
 					}
+				}
+				break;
+			case EffectKind::deal_damage_all:
+				if (effect.amount > 0)
+				{
+					int total_hits = 0;
+					for (Permanent& perm : state.battlefield)
+					{
+						const CardDef* pdef = catalog.find(perm.card_id);
+						if (pdef != nullptr && pdef->type == CardType::creature)
+						{
+							perm.damage += effect.amount;
+							total_hits += effect.amount;
+						}
+					}
+					if (effect.target == EffectTarget::any)
+					{
+						state.players[0].life -= effect.amount;
+						state.players[1].life -= effect.amount;
+						total_hits += effect.amount * 2;
+					}
+					state.total_damage_dealt[static_cast<std::size_t>(controller)] += total_hits;
+					append_log(state,
+						source_label + " deals " + std::to_string(effect.amount) +
+						(effect.target == EffectTarget::any ? " to all creatures & players" : " to all creatures"));
 				}
 				break;
 			case EffectKind::destroy_creature:
@@ -580,6 +709,11 @@ namespace manaclub::rules
 						});
 					if (it != state.battlefield.end())
 					{
+						if (effective_keywords(state, *it, catalog).has(Keyword::indestructible))
+						{
+							append_log(state, card_label(catalog, it->card_id) + " is indestructible");
+							break;
+						}
 						TriggerSource died;
 						died.controller = it->controller;
 						died.card_id = it->card_id;
@@ -593,6 +727,95 @@ namespace manaclub::rules
 						}
 						state.battlefield.erase(it);
 						out_triggers.push_back(std::move(died));
+					}
+				}
+				break;
+			case EffectKind::destroy_all_creatures:
+			{
+				int destroyed = 0;
+				for (std::size_t i = state.battlefield.size(); i > 0; --i)
+				{
+					Permanent& perm = state.battlefield[i - 1];
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					if (effective_keywords(state, perm, catalog).has(Keyword::indestructible))
+					{
+						continue;
+					}
+					TriggerSource died;
+					died.controller = perm.controller;
+					died.card_id = perm.card_id;
+					died.instance_id = perm.instance_id;
+					died.event = TriggerEvent::when_dies;
+					if (!perm.is_token)
+					{
+						state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
+							std::move(perm.card_id));
+					}
+					state.battlefield.erase(
+						state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					out_triggers.push_back(std::move(died));
+					++destroyed;
+				}
+				append_log(state,
+					source_label + " destroys " + std::to_string(destroyed) +
+					(destroyed == 1 ? " creature" : " creatures"));
+				break;
+			}
+			case EffectKind::bounce_creature:
+				if (target.kind == TargetKind::permanent)
+				{
+					auto it = std::find_if(
+						state.battlefield.begin(),
+						state.battlefield.end(),
+						[&target](const Permanent& perm)
+						{
+							return perm.instance_id == target.id;
+						});
+					if (it != state.battlefield.end())
+					{
+						const std::string name = card_label(catalog, it->card_id);
+						if (!it->is_token)
+						{
+							state.players[static_cast<std::size_t>(it->controller)].hand.push_back(
+								std::move(it->card_id));
+						}
+						state.battlefield.erase(it);
+						append_log(state, source_label + " bounces " + name);
+					}
+				}
+				break;
+			case EffectKind::destroy_support:
+				if (target.kind == TargetKind::permanent)
+				{
+					auto it = std::find_if(
+						state.battlefield.begin(),
+						state.battlefield.end(),
+						[&target](const Permanent& perm)
+						{
+							return perm.instance_id == target.id;
+						});
+					if (it != state.battlefield.end())
+					{
+						const CardDef* sdef = catalog.find(it->card_id);
+						if (sdef != nullptr && is_support_card(*sdef))
+						{
+							if (effective_keywords(state, *it, catalog).has(Keyword::indestructible))
+							{
+								append_log(state, sdef->name + " is indestructible");
+								break;
+							}
+							append_log(state, source_label + " destroys " + sdef->name);
+							if (!it->is_token)
+							{
+								state.players[static_cast<std::size_t>(it->controller)].graveyard.push_back(
+									std::move(it->card_id));
+							}
+							state.battlefield.erase(it);
+						}
 					}
 				}
 				break;
@@ -668,6 +891,125 @@ namespace manaclub::rules
 			case EffectKind::gain_life:
 				state.players[static_cast<std::size_t>(controller)].life += effect.amount;
 				break;
+			case EffectKind::scry:
+			{
+				PlayerState& ps = state.players[static_cast<std::size_t>(controller)];
+				const int count = std::min(effect.amount, static_cast<int>(ps.library.size()));
+				if (count > 0)
+				{
+					PendingScry scry;
+					scry.player = controller;
+					for (int i = 0; i < count; ++i)
+					{
+						// Top of library is back().
+						scry.cards.push_back(std::move(ps.library.back()));
+						ps.library.pop_back();
+					}
+					state.pending_scry = std::move(scry);
+					append_log(state,
+						player_label(controller) + " scries " + std::to_string(count));
+				}
+				break;
+			}
+			case EffectKind::mill:
+			{
+				int mill_player = 1 - controller;
+				if (target.kind == TargetKind::player && (target.id == 0 || target.id == 1))
+				{
+					mill_player = target.id;
+				}
+				PlayerState& target_ps = state.players[static_cast<std::size_t>(mill_player)];
+				const int count = std::min(effect.amount, static_cast<int>(target_ps.library.size()));
+				for (int i = 0; i < count; ++i)
+				{
+					target_ps.graveyard.push_back(std::move(target_ps.library.back()));
+					target_ps.library.pop_back();
+				}
+				append_log(state,
+					source_label + " mills " + std::to_string(count) +
+					" from " + player_label(mill_player));
+				break;
+			}
+			case EffectKind::discard_opponent:
+			{
+				const int opp = 1 - controller;
+				const int hand_sz = static_cast<int>(state.players[static_cast<std::size_t>(opp)].hand.size());
+				const int count = std::min(effect.amount, hand_sz);
+				if (count > 0)
+				{
+					state.pending_discard = PendingDiscard{ opp, count };
+					append_log(state,
+						player_label(opp) + " must discard " + std::to_string(count));
+				}
+				break;
+			}
+			case EffectKind::reanimate_creature:
+			case EffectKind::return_from_graveyard:
+			{
+				PlayerState& ps = state.players[static_cast<std::size_t>(controller)];
+				int gy_index = -1;
+				if (target.kind == TargetKind::graveyard_card &&
+					target.id >= 0 &&
+					static_cast<std::size_t>(target.id) < ps.graveyard.size() &&
+					(target_card_id.empty() ||
+						ps.graveyard[static_cast<std::size_t>(target.id)] == target_card_id))
+				{
+					gy_index = target.id;
+				}
+				else if (!target_card_id.empty())
+				{
+					for (std::size_t i = ps.graveyard.size(); i > 0; --i)
+					{
+						if (ps.graveyard[i - 1] == target_card_id)
+						{
+							gy_index = static_cast<int>(i - 1);
+							break;
+						}
+					}
+				}
+				if (gy_index < 0)
+				{
+					break;
+				}
+				std::string card_id = std::move(ps.graveyard[static_cast<std::size_t>(gy_index)]);
+				ps.graveyard.erase(ps.graveyard.begin() + static_cast<std::ptrdiff_t>(gy_index));
+				const CardDef* rdef = catalog.find(card_id);
+				if (effect.kind == EffectKind::reanimate_creature &&
+					rdef != nullptr &&
+					rdef->type == CardType::creature &&
+					has_slot_for_creature(state, catalog, controller))
+				{
+					Permanent perm;
+					perm.instance_id = state.next_instance_id++;
+					perm.card_id = card_id;
+					perm.controller = controller;
+					perm.tapped = false;
+					perm.summoning_sick = true;
+					const int entered_id = perm.instance_id;
+					state.battlefield.push_back(std::move(perm));
+					++state.total_creatures_summoned[static_cast<std::size_t>(controller)];
+					out_triggers.push_back(TriggerSource{
+						controller,
+						card_id,
+						entered_id,
+						TriggerEvent::when_enters });
+					append_log(state, source_label + " reanimates " + rdef->name);
+				}
+				else
+				{
+					append_log(state,
+						source_label + " returns " + card_label(catalog, card_id) + " to hand");
+					ps.hand.push_back(std::move(card_id));
+				}
+				break;
+			}
+			case EffectKind::add_mana:
+				if (effect.mana_color.has_value() && effect.amount > 0)
+				{
+					state.players[static_cast<std::size_t>(controller)].mana_pool.add(
+						*effect.mana_color, effect.amount);
+				}
+				break;
 			case EffectKind::add_plus_counters:
 			{
 				Permanent* perm = nullptr;
@@ -713,6 +1055,7 @@ namespace manaclub::rules
 					token.is_token = true;
 					const int entered_id = token.instance_id;
 					state.battlefield.push_back(std::move(token));
+					++state.total_creatures_summoned[static_cast<std::size_t>(controller)];
 					out_triggers.push_back(TriggerSource{
 						controller,
 						token_def->id,
@@ -785,7 +1128,9 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			if (needs_trigger_target(state))
+			if (needs_trigger_target(state) ||
+				needs_scry_choice(state) ||
+				needs_forced_discard(state))
 			{
 				return false;
 			}
@@ -1041,6 +1386,9 @@ namespace manaclub::rules
 					{
 						perm->dealt_deathtouch_damage = true;
 					}
+					// Damage dealt to a permanent came from the opposing player's creatures.
+					const int dealer = 1 - perm->controller;
+					state.total_damage_dealt[static_cast<std::size_t>(dealer)] += entry.damage;
 				}
 			}
 
@@ -1049,6 +1397,7 @@ namespace manaclub::rules
 				if (player_damage[p] > 0)
 				{
 					state.players[p].life -= player_damage[p];
+					state.total_damage_dealt[1 - p] += player_damage[p];
 					append_log(state,
 						player_label(static_cast<int>(p)) + " takes " +
 						std::to_string(player_damage[p]) + " combat damage");
@@ -1178,6 +1527,62 @@ namespace manaclub::rules
 
 			if (item.kind == StackItemKind::activated_ability)
 			{
+				if (item.ability_index >= 0)
+				{
+					const CardDef* src_def = catalog.find(item.card_id);
+					if (src_def == nullptr ||
+						static_cast<std::size_t>(item.ability_index) >= src_def->activated_abilities.size())
+					{
+						return;
+					}
+					const ActivatedAbilityDef& ab =
+						src_def->activated_abilities[static_cast<std::size_t>(item.ability_index)];
+					const std::string label = src_def->name + " (" + ab.label + ")";
+					const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
+					std::vector<TriggerSource> triggers;
+					for (std::size_t eidx = 0; eidx < eff_list.size(); ++eidx)
+					{
+						if (match_over(state))
+						{
+							break;
+						}
+						const SpellEffect& eff = eff_list[eidx];
+						const bool needs_target = effect_requires_target(eff);
+						const bool target_ok = !needs_target ||
+							is_valid_effect_target(state, catalog, item.controller, eff, item.target);
+						if (!target_ok)
+						{
+							append_log(state, label + " fizzles");
+							continue;
+						}
+						execute_effect(
+							state,
+							catalog,
+							item.controller,
+							eff,
+							item.target,
+							item.source_permanent_id,
+							label,
+							triggers,
+							item.target_card_id);
+						if (needs_scry_choice(state) && eidx + 1 < eff_list.size())
+						{
+							state.pending_scry->after_effects.assign(
+								eff_list.begin() + static_cast<std::ptrdiff_t>(eidx + 1),
+								eff_list.end());
+							state.pending_scry->after_target = item.target;
+							state.pending_scry->after_source_permanent_id = item.source_permanent_id;
+							state.pending_scry->after_source_label = label;
+							state.pending_scry->after_target_card_id = item.target_card_id;
+							break;
+						}
+					}
+					enqueue_triggers(state, catalog, triggers);
+					check_state_based_actions(state, catalog);
+					flush_pending_triggers(state, catalog);
+					return;
+				}
+
 				const std::string label = card_label(catalog, item.card_id) + " equip";
 				Permanent* equip = find_permanent(state, item.source_permanent_id);
 				Permanent* target_perm = (item.target.kind == TargetKind::permanent)
@@ -1237,6 +1642,7 @@ namespace manaclub::rules
 				const std::string entered_card_id = perm.card_id;
 				const int entered_controller = perm.controller;
 				state.battlefield.push_back(std::move(perm));
+				++state.total_creatures_summoned[static_cast<std::size_t>(entered_controller)];
 
 				std::vector<TriggerSource> entered;
 				entered.push_back(TriggerSource{
@@ -1271,6 +1677,7 @@ namespace manaclub::rules
 				const std::string entered_card_id = perm.card_id;
 				const int entered_controller = perm.controller;
 				state.battlefield.push_back(std::move(perm));
+				++state.total_creatures_summoned[static_cast<std::size_t>(entered_controller)];
 
 				std::vector<TriggerSource> entered;
 				entered.push_back(TriggerSource{
@@ -1340,6 +1747,7 @@ namespace manaclub::rules
 				const std::string entered_card_id = perm.card_id;
 				const int entered_controller = perm.controller;
 				state.battlefield.push_back(std::move(perm));
+				++state.total_creatures_summoned[static_cast<std::size_t>(entered_controller)];
 
 				std::vector<TriggerSource> entered;
 				entered.push_back(TriggerSource{
@@ -1354,26 +1762,50 @@ namespace manaclub::rules
 			}
 
 			// Sorcery / Instant resolution
-			const bool needs_target = effect_requires_target(def->effect);
-			const bool target_ok = !needs_target ||
-				is_valid_effect_target(state, catalog, item.controller, def->effect, item.target);
-
+			const std::vector<SpellEffect> eff_list = resolved_effects(def->effect, def->effects);
 			std::vector<TriggerSource> triggers;
-			if (target_ok)
+			bool any_targeted_fizzled = false;
+			if (!eff_list.empty())
 			{
-				execute_effect(
-					state,
-					catalog,
-					item.controller,
-					def->effect,
-					item.target,
-					0,
-					def->name,
-					triggers);
-			}
-			else
-			{
-				append_log(state, def->name + " fizzles");
+				for (std::size_t eidx = 0; eidx < eff_list.size(); ++eidx)
+				{
+					if (match_over(state))
+					{
+						break;
+					}
+					const SpellEffect& eff = eff_list[eidx];
+					if (effect_requires_target(eff) &&
+						!is_valid_effect_target(state, catalog, item.controller, eff, item.target))
+					{
+						any_targeted_fizzled = true;
+						continue;
+					}
+					execute_effect(
+						state,
+						catalog,
+						item.controller,
+						eff,
+						item.target,
+						0,
+						def->name,
+						triggers,
+						item.target_card_id);
+					if (needs_scry_choice(state) && eidx + 1 < eff_list.size())
+					{
+						state.pending_scry->after_effects.assign(
+							eff_list.begin() + static_cast<std::ptrdiff_t>(eidx + 1),
+							eff_list.end());
+						state.pending_scry->after_target = item.target;
+						state.pending_scry->after_source_permanent_id = 0;
+						state.pending_scry->after_source_label = def->name;
+						state.pending_scry->after_target_card_id = item.target_card_id;
+						break;
+					}
+				}
+				if (any_targeted_fizzled && eff_list.size() == 1)
+				{
+					append_log(state, def->name + " fizzles");
+				}
 			}
 
 			state.players[static_cast<std::size_t>(item.controller)].graveyard.push_back(item.card_id);
@@ -1564,14 +1996,22 @@ namespace manaclub::rules
 		int power = def->power + perm.plus_one_counters + perm.temp_power;
 		for (const Permanent& other : state.battlefield)
 		{
-			if (other.attached_to != perm.instance_id)
+			const CardDef* odef = catalog.find(other.card_id);
+			if (odef == nullptr)
 			{
 				continue;
 			}
-			const CardDef* odef = catalog.find(other.card_id);
-			if (odef != nullptr && (is_equipment_card(*odef) || is_aura_card(*odef)))
+			if (other.attached_to == perm.instance_id &&
+				(is_equipment_card(*odef) || is_aura_card(*odef)))
 			{
 				power += odef->grants_power;
+			}
+			for (const StaticBuffDef& buff : odef->static_buffs)
+			{
+				if (static_buff_applies(buff, other.controller, other.instance_id, perm, *def))
+				{
+					power += buff.power_delta;
+				}
 			}
 		}
 		return std::max(0, power);
@@ -1590,14 +2030,22 @@ namespace manaclub::rules
 		int toughness = def->toughness + perm.plus_one_counters + perm.temp_toughness;
 		for (const Permanent& other : state.battlefield)
 		{
-			if (other.attached_to != perm.instance_id)
+			const CardDef* odef = catalog.find(other.card_id);
+			if (odef == nullptr)
 			{
 				continue;
 			}
-			const CardDef* odef = catalog.find(other.card_id);
-			if (odef != nullptr && (is_equipment_card(*odef) || is_aura_card(*odef)))
+			if (other.attached_to == perm.instance_id &&
+				(is_equipment_card(*odef) || is_aura_card(*odef)))
 			{
 				toughness += odef->grants_toughness;
+			}
+			for (const StaticBuffDef& buff : odef->static_buffs)
+			{
+				if (static_buff_applies(buff, other.controller, other.instance_id, perm, *def))
+				{
+					toughness += buff.toughness_delta;
+				}
 			}
 		}
 		return toughness;
@@ -1616,14 +2064,22 @@ namespace manaclub::rules
 		KeywordFlags keywords = def->keywords;
 		for (const Permanent& other : state.battlefield)
 		{
-			if (other.attached_to != perm.instance_id)
+			const CardDef* odef = catalog.find(other.card_id);
+			if (odef == nullptr)
 			{
 				continue;
 			}
-			const CardDef* odef = catalog.find(other.card_id);
-			if (odef != nullptr && (is_equipment_card(*odef) || is_aura_card(*odef)))
+			if (other.attached_to == perm.instance_id &&
+				(is_equipment_card(*odef) || is_aura_card(*odef)))
 			{
 				keywords.bits |= odef->grants_keywords.bits;
+			}
+			for (const StaticBuffDef& buff : odef->static_buffs)
+			{
+				if (static_buff_applies(buff, other.controller, other.instance_id, perm, *def))
+				{
+					keywords.bits |= buff.keywords.bits;
+				}
 			}
 		}
 		return keywords;
@@ -1778,6 +2234,122 @@ namespace manaclub::rules
 		return !match_over(state) && !state.pending_triggers.empty();
 	}
 
+	bool needs_scry_choice(const MatchState& state) noexcept
+	{
+		return !match_over(state) &&
+			state.pending_scry.has_value() &&
+			!state.pending_scry->cards.empty();
+	}
+
+	bool needs_forced_discard(const MatchState& state) noexcept
+	{
+		if (match_over(state) || !state.pending_discard.has_value())
+		{
+			return false;
+		}
+		const int p = state.pending_discard->player;
+		return state.pending_discard->remaining > 0 &&
+			(p == 0 || p == 1) &&
+			!state.players[static_cast<std::size_t>(p)].hand.empty();
+	}
+
+	bool resolve_scry_choice(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		bool put_on_bottom)
+	{
+		validate_player_index(player);
+		if (!needs_scry_choice(state) || state.pending_scry->player != player)
+		{
+			return false;
+		}
+		std::string card_id = std::move(state.pending_scry->cards.front());
+		state.pending_scry->cards.erase(state.pending_scry->cards.begin());
+		auto& lib = state.players[static_cast<std::size_t>(player)].library;
+		if (put_on_bottom)
+		{
+			lib.insert(lib.begin(), std::move(card_id));
+		}
+		else
+		{
+			lib.push_back(std::move(card_id));
+		}
+		if (state.pending_scry->cards.empty())
+		{
+			PendingScry completed = std::move(*state.pending_scry);
+			state.pending_scry.reset();
+			if (!completed.after_effects.empty())
+			{
+				std::vector<TriggerSource> triggers;
+				for (std::size_t eidx = 0; eidx < completed.after_effects.size(); ++eidx)
+				{
+					if (match_over(state))
+					{
+						break;
+					}
+					const SpellEffect& eff = completed.after_effects[eidx];
+					if (effect_requires_target(eff) &&
+						!is_valid_effect_target(state, catalog, player, eff, completed.after_target))
+					{
+						continue;
+					}
+					execute_effect(
+						state,
+						catalog,
+						player,
+						eff,
+						completed.after_target,
+						completed.after_source_permanent_id,
+						completed.after_source_label,
+						triggers,
+						completed.after_target_card_id);
+					if (needs_scry_choice(state) && eidx + 1 < completed.after_effects.size())
+					{
+						state.pending_scry->after_effects.assign(
+							completed.after_effects.begin() + static_cast<std::ptrdiff_t>(eidx + 1),
+							completed.after_effects.end());
+						state.pending_scry->after_target = completed.after_target;
+						state.pending_scry->after_source_permanent_id = completed.after_source_permanent_id;
+						state.pending_scry->after_source_label = completed.after_source_label;
+						state.pending_scry->after_target_card_id = completed.after_target_card_id;
+						break;
+					}
+				}
+				enqueue_triggers(state, catalog, triggers);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+			}
+		}
+		return true;
+	}
+
+	bool resolve_forced_discard(
+		MatchState& state,
+		const CardCatalog&,
+		int player,
+		std::size_t hand_index)
+	{
+		validate_player_index(player);
+		if (!needs_forced_discard(state) || state.pending_discard->player != player)
+		{
+			return false;
+		}
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		if (hand_index >= current.hand.size())
+		{
+			return false;
+		}
+		current.graveyard.push_back(std::move(current.hand[hand_index]));
+		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+		--state.pending_discard->remaining;
+		if (state.pending_discard->remaining <= 0 || current.hand.empty())
+		{
+			state.pending_discard.reset();
+		}
+		return true;
+	}
+
 	bool can_attack(
 		const MatchState& state,
 		const Permanent& perm,
@@ -1792,7 +2364,12 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (perm.summoning_sick && !effective_keywords(state, perm, catalog).has(Keyword::haste))
+		const KeywordFlags kw = effective_keywords(state, perm, catalog);
+		if (kw.has(Keyword::defender))
+		{
+			return false;
+		}
+		if (perm.summoning_sick && !kw.has(Keyword::haste))
 		{
 			return false;
 		}
@@ -1843,11 +2420,21 @@ namespace manaclub::rules
 		case EffectKind::add_plus_counters:
 		case EffectKind::exile_creature:
 		case EffectKind::counter_spell:
+		case EffectKind::bounce_creature:
+		case EffectKind::destroy_support:
+		case EffectKind::reanimate_creature:
+		case EffectKind::return_from_graveyard:
 			return true;
 		case EffectKind::none:
 		case EffectKind::draw_cards:
 		case EffectKind::gain_life:
 		case EffectKind::create_tokens:
+		case EffectKind::deal_damage_all:
+		case EffectKind::destroy_all_creatures:
+		case EffectKind::scry:
+		case EffectKind::mill:
+		case EffectKind::discard_opponent:
+		case EffectKind::add_mana:
 			return false;
 		}
 		return false;
@@ -1890,6 +2477,41 @@ namespace manaclub::rules
 			return false;
 		}
 
+		if (effect.kind == EffectKind::reanimate_creature ||
+			effect.kind == EffectKind::return_from_graveyard)
+		{
+			if (target.kind != TargetKind::graveyard_card || target.id < 0)
+			{
+				return false;
+			}
+			const auto& gy = state.players[static_cast<std::size_t>(controller)].graveyard;
+			if (static_cast<std::size_t>(target.id) >= gy.size())
+			{
+				return false;
+			}
+			if (effect.kind == EffectKind::reanimate_creature)
+			{
+				const CardDef* def = catalog.find(gy[static_cast<std::size_t>(target.id)]);
+				return def != nullptr && def->type == CardType::creature;
+			}
+			return true;
+		}
+
+		if (effect.kind == EffectKind::destroy_support)
+		{
+			if (target.kind != TargetKind::permanent)
+			{
+				return false;
+			}
+			const Permanent* perm = find_permanent(state, target.id);
+			if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
+			{
+				return false;
+			}
+			const CardDef* perm_def = catalog.find(perm->card_id);
+			return perm_def != nullptr && is_support_card(*perm_def);
+		}
+
 		const EffectTarget resolved = resolve_effect_target(effect);
 		switch (resolved)
 		{
@@ -1901,7 +2523,7 @@ namespace manaclub::rules
 			if (target.kind == TargetKind::permanent)
 			{
 				const Permanent* perm = find_permanent(state, target.id);
-				if (perm == nullptr)
+				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
 				{
 					return false;
 				}
@@ -1916,7 +2538,7 @@ namespace manaclub::rules
 			}
 			{
 				const Permanent* perm = find_permanent(state, target.id);
-				if (perm == nullptr)
+				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
 				{
 					return false;
 				}
@@ -1968,6 +2590,42 @@ namespace manaclub::rules
 			return targets;
 		}
 
+		if (effect.kind == EffectKind::reanimate_creature ||
+			effect.kind == EffectKind::return_from_graveyard)
+		{
+			const auto& gy = state.players[static_cast<std::size_t>(controller)].graveyard;
+			for (std::size_t i = 0; i < gy.size(); ++i)
+			{
+				if (effect.kind == EffectKind::reanimate_creature)
+				{
+					const CardDef* def = catalog.find(gy[i]);
+					if (def == nullptr || def->type != CardType::creature)
+					{
+						continue;
+					}
+				}
+				targets.push_back(Target{ TargetKind::graveyard_card, static_cast<int>(i) });
+			}
+			return targets;
+		}
+
+		if (effect.kind == EffectKind::destroy_support)
+		{
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (!is_targetable_permanent_by(state, catalog, controller, perm))
+				{
+					continue;
+				}
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def != nullptr && is_support_card(*def))
+				{
+					targets.push_back(Target{ TargetKind::permanent, perm.instance_id });
+				}
+			}
+			return targets;
+		}
+
 		const EffectTarget resolved = resolve_effect_target(effect);
 		if (resolved == EffectTarget::any)
 		{
@@ -1977,6 +2635,10 @@ namespace manaclub::rules
 		for (const Permanent& perm : state.battlefield)
 		{
 			if (resolved == EffectTarget::friendly_creature && perm.controller != controller)
+			{
+				continue;
+			}
+			if (!is_targetable_permanent_by(state, catalog, controller, perm))
 			{
 				continue;
 			}
@@ -2010,7 +2672,12 @@ namespace manaclub::rules
 			return is_valid_effect_target(
 				state, catalog, controller, aura_target_effect(card), target);
 		}
-		return is_valid_effect_target(state, catalog, controller, card.effect, target);
+		const SpellEffect* primary = primary_targeted_effect(card.effect, card.effects);
+		if (primary == nullptr)
+		{
+			return target.kind == TargetKind::none;
+		}
+		return is_valid_effect_target(state, catalog, controller, *primary, target);
 	}
 
 	std::vector<Target> legal_targets_for_card(
@@ -2032,7 +2699,12 @@ namespace manaclub::rules
 			return legal_targets_for_effect(
 				state, catalog, controller, aura_target_effect(card));
 		}
-		return legal_targets_for_effect(state, catalog, controller, card.effect);
+		const SpellEffect* primary = primary_targeted_effect(card.effect, card.effects);
+		if (primary == nullptr)
+		{
+			return {};
+		}
+		return legal_targets_for_effect(state, catalog, controller, *primary);
 	}
 
 	std::vector<Target> legal_targets_for_pending_trigger(
@@ -2180,6 +2852,7 @@ namespace manaclub::rules
 			{
 				permanent.tapped = false;
 				permanent.summoning_sick = false;
+				permanent.activated_mask_this_turn = 0;
 			}
 		}
 		state.players[static_cast<std::size_t>(player)].lands_played_this_turn = 0;
@@ -2436,10 +3109,9 @@ namespace manaclub::rules
 			return false;
 		}
 
-		if (def->type == CardType::creature ||
-			def->type == CardType::sorcery ||
-			def->type == CardType::artifact ||
-			def->type == CardType::enchantment)
+		const bool is_instant_speed =
+			def->type == CardType::instant || def->keywords.has(Keyword::flash);
+		if (!is_instant_speed)
 		{
 			if (state.active_player != player ||
 				!state.stack.empty() ||
@@ -2459,11 +3131,24 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if ((def->type == CardType::sorcery || def->type == CardType::instant) &&
-			def->effect.kind == EffectKind::create_tokens &&
-			!has_slot_for_token(state, catalog, player, def->effect.token_card_id))
+		if (def->type == CardType::sorcery || def->type == CardType::instant)
 		{
-			return false;
+			if (!def->effects.empty())
+			{
+				for (const SpellEffect& eff : def->effects)
+				{
+					if (eff.kind == EffectKind::create_tokens &&
+						!has_slot_for_token(state, catalog, player, eff.token_card_id))
+					{
+						return false;
+					}
+				}
+			}
+			else if (def->effect.kind == EffectKind::create_tokens &&
+				!has_slot_for_token(state, catalog, player, def->effect.token_card_id))
+			{
+				return false;
+			}
 		}
 
 		if (!plan_auto_tap_detailed(state, catalog, player, def->cost).has_value())
@@ -2475,7 +3160,12 @@ namespace manaclub::rules
 		{
 			return has_legal_effect_target(state, catalog, player, aura_target_effect(*def));
 		}
-		return has_legal_effect_target(state, catalog, player, def->effect);
+		const SpellEffect* primary = primary_targeted_effect(def->effect, def->effects);
+		if (primary != nullptr)
+		{
+			return has_legal_effect_target(state, catalog, player, *primary);
+		}
+		return true;
 	}
 
 	bool cast_spell(
@@ -2534,9 +3224,16 @@ namespace manaclub::rules
 		item.card_id = std::move(current.hand[hand_index]);
 		item.controller = player;
 		item.target = target;
+		if (target.kind == TargetKind::graveyard_card &&
+			target.id >= 0 &&
+			static_cast<std::size_t>(target.id) < current.graveyard.size())
+		{
+			item.target_card_id = current.graveyard[static_cast<std::size_t>(target.id)];
+		}
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
 
 		state.stack.push_back(std::move(item));
+		++state.total_spells_cast[static_cast<std::size_t>(player)];
 		state.consecutive_passes = 0;
 		state.priority_player = player;
 		append_log(state, player_label(player) + " casts " + def->name);
@@ -2647,6 +3344,258 @@ namespace manaclub::rules
 		return true;
 	}
 
+	bool can_activate_ability(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index) noexcept
+	{
+		if (player < 0 || player > 1 || ability_index >= 32)
+		{
+			return false;
+		}
+		if (!is_in_priority_window(state) || state.priority_player != player)
+		{
+			return false;
+		}
+		const Permanent* perm = find_permanent(state, perm_id);
+		if (perm == nullptr || perm->controller != player)
+		{
+			return false;
+		}
+		const CardDef* def = catalog.find(perm->card_id);
+		if (def == nullptr || ability_index >= def->activated_abilities.size())
+		{
+			return false;
+		}
+		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
+		if (ab.sorcery_speed)
+		{
+			if (state.active_player != player ||
+				!state.stack.empty() ||
+				(state.phase != Phase::main_1 && state.phase != Phase::main_2))
+			{
+				return false;
+			}
+		}
+		if (ab.once_per_turn &&
+			(perm->activated_mask_this_turn & (std::uint32_t{ 1 } << ability_index)) != 0)
+		{
+			return false;
+		}
+		if (ab.tap)
+		{
+			if (perm->tapped)
+			{
+				return false;
+			}
+			if (def->type == CardType::creature &&
+				perm->summoning_sick &&
+				!effective_keywords(state, *perm, catalog).has(Keyword::haste))
+			{
+				return false;
+			}
+		}
+		if (!plan_auto_tap_detailed(state, catalog, player, ab.mana_cost).has_value())
+		{
+			return false;
+		}
+		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		if (primary != nullptr)
+		{
+			if (!has_legal_effect_target(state, catalog, player, *primary))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	std::vector<Target> legal_targets_for_ability(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index)
+	{
+		if (player < 0 || player > 1)
+		{
+			return {};
+		}
+		const Permanent* perm = find_permanent(state, perm_id);
+		if (perm == nullptr || perm->controller != player)
+		{
+			return {};
+		}
+		const CardDef* def = catalog.find(perm->card_id);
+		if (def == nullptr || ability_index >= def->activated_abilities.size())
+		{
+			return {};
+		}
+		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
+		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		if (primary == nullptr)
+		{
+			return {};
+		}
+		return legal_targets_for_effect(state, catalog, player, *primary);
+	}
+
+	bool activate_ability(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index,
+		Target target)
+	{
+		validate_player_index(player);
+		if (!can_activate_ability(state, catalog, player, perm_id, ability_index))
+		{
+			return false;
+		}
+		Permanent* perm = find_permanent(state, perm_id);
+		const CardDef* def = (perm != nullptr) ? catalog.find(perm->card_id) : nullptr;
+		if (perm == nullptr || def == nullptr)
+		{
+			return false;
+		}
+		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
+		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		if (primary != nullptr)
+		{
+			if (!is_valid_effect_target(state, catalog, player, *primary, target))
+			{
+				return false;
+			}
+		}
+		else if (target.kind != TargetKind::none)
+		{
+			return false;
+		}
+
+		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, ab.mana_cost);
+		if (!tap_plan.has_value())
+		{
+			return false;
+		}
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					land->tapped = true;
+					current.mana_pool.add(tap.color, 1);
+				}
+			}
+		}
+		if (!current.mana_pool.pay(ab.mana_cost))
+		{
+			return false;
+		}
+		current.manual_tapped_lands.clear();
+		current.manual_tapped_colors.clear();
+
+		perm = find_permanent(state, perm_id);
+		if (perm == nullptr)
+		{
+			return false;
+		}
+
+		const std::string src_card_id = perm->card_id;
+		const std::string src_name = def->name;
+		if (ab.tap)
+		{
+			perm->tapped = true;
+		}
+		if (ab.once_per_turn)
+		{
+			perm->activated_mask_this_turn |= (std::uint32_t{ 1 } << ability_index);
+		}
+
+		std::string target_card_id;
+		if (target.kind == TargetKind::graveyard_card &&
+			target.id >= 0 &&
+			static_cast<std::size_t>(target.id) < current.graveyard.size())
+		{
+			target_card_id = current.graveyard[static_cast<std::size_t>(target.id)];
+		}
+
+		std::vector<TriggerSource> death_triggers;
+		if (ab.sacrifice_self)
+		{
+			auto it = std::find_if(
+				state.battlefield.begin(),
+				state.battlefield.end(),
+				[perm_id](const Permanent& p)
+				{
+					return p.instance_id == perm_id;
+				});
+			if (it != state.battlefield.end())
+			{
+				if (def->type == CardType::creature)
+				{
+					death_triggers.push_back(TriggerSource{
+						it->controller,
+						it->card_id,
+						it->instance_id,
+						TriggerEvent::when_dies });
+				}
+				if (!it->is_token)
+				{
+					current.graveyard.push_back(std::move(it->card_id));
+				}
+				state.battlefield.erase(it);
+			}
+		}
+
+		if (is_pure_mana_ability(ab))
+		{
+			const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (eff.kind == EffectKind::add_mana && eff.mana_color.has_value() && eff.amount > 0)
+				{
+					current.mana_pool.add(*eff.mana_color, eff.amount);
+				}
+			}
+			append_log(state, player_label(player) + " taps " + src_name + " for mana");
+			if (!death_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, death_triggers);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+			}
+			return true;
+		}
+
+		StackItem item;
+		item.stack_id = state.next_stack_id++;
+		item.card_id = src_card_id;
+		item.controller = player;
+		item.target = target;
+		item.kind = StackItemKind::activated_ability;
+		item.source_permanent_id = perm_id;
+		item.ability_index = static_cast<int>(ability_index);
+		item.target_card_id = std::move(target_card_id);
+		state.stack.push_back(std::move(item));
+		state.consecutive_passes = 0;
+		state.priority_player = player;
+		append_log(state, player_label(player) + " activates " + src_name + " (" + ab.label + ")");
+		if (!death_triggers.empty())
+		{
+			enqueue_triggers(state, catalog, death_triggers);
+			check_state_based_actions(state, catalog);
+			flush_pending_triggers(state, catalog);
+		}
+		return true;
+	}
+
 	bool declare_attackers(
 		MatchState& state,
 		const CardCatalog& catalog,
@@ -2745,6 +3694,28 @@ namespace manaclub::rules
 				return false;
 			}
 			used_blockers.push_back(block.blocker_id);
+		}
+
+		// Menace rule: any attacker with menace must be blocked by 0 or >= 2 creatures.
+		for (const int attacker_id : state.combat.attackers)
+		{
+			const Permanent* atk = find_permanent(state, attacker_id);
+			if (atk == nullptr || !effective_keywords(state, *atk, catalog).has(Keyword::menace))
+			{
+				continue;
+			}
+			int blocker_count = 0;
+			for (const BlockAssignment& block : blocks)
+			{
+				if (block.attacker_id == attacker_id)
+				{
+					++blocker_count;
+				}
+			}
+			if (blocker_count == 1)
+			{
+				return false;
+			}
 		}
 
 		state.combat.blocks.assign(blocks.begin(), blocks.end());
@@ -2954,7 +3925,10 @@ namespace manaclub::rules
 					continue;
 				}
 				const int tough = effective_toughness(state, perm, catalog);
-				if (tough <= 0 || perm.damage >= tough || perm.dealt_deathtouch_damage)
+				const bool is_indestructible =
+					effective_keywords(state, perm, catalog).has(Keyword::indestructible);
+				const bool lethal = (perm.damage >= tough || perm.dealt_deathtouch_damage);
+				if (tough <= 0 || (lethal && !is_indestructible))
 				{
 					died.push_back(TriggerSource{
 						perm.controller,
@@ -3060,6 +4034,29 @@ namespace manaclub::rules
 					{
 						return true;
 					}
+				}
+			}
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player)
+			{
+				continue;
+			}
+			const CardDef* pdef = catalog.find(perm.card_id);
+			if (pdef == nullptr)
+			{
+				continue;
+			}
+			for (std::size_t ab_idx = 0; ab_idx < pdef->activated_abilities.size(); ++ab_idx)
+			{
+				if (is_pure_mana_ability(pdef->activated_abilities[ab_idx]))
+				{
+					continue;
+				}
+				if (can_activate_ability(state, catalog, player, perm.instance_id, ab_idx))
+				{
+					return true;
 				}
 			}
 		}

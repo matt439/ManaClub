@@ -6,6 +6,53 @@
 
 namespace manaclub::rules
 {
+	std::vector<SpellEffect> resolved_effects(
+		const SpellEffect& single,
+		const std::vector<SpellEffect>& multi)
+	{
+		if (!multi.empty())
+		{
+			return multi;
+		}
+		if (single.kind != EffectKind::none)
+		{
+			return { single };
+		}
+		return {};
+	}
+
+	bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept
+	{
+		if (!ability.effects.empty())
+		{
+			for (const SpellEffect& eff : ability.effects)
+			{
+				if (eff.kind != EffectKind::add_mana)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+		return ability.effect.kind == EffectKind::add_mana;
+	}
+
+	bool card_has_subtype(const CardDef& def, std::string_view subtype) noexcept
+	{
+		if (subtype.empty())
+		{
+			return true;
+		}
+		for (const std::string& st : def.subtypes)
+		{
+			if (st == subtype)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	bool card_produces_color(const CardDef& def, ManaColor color) noexcept
 	{
 		if (def.produces.has_value() && *def.produces == color)
@@ -80,6 +127,11 @@ namespace manaclub::rules
 		case Keyword::trample: return "trample";
 		case Keyword::lifelink: return "lifelink";
 		case Keyword::reach: return "reach";
+		case Keyword::menace: return "menace";
+		case Keyword::hexproof: return "hexproof";
+		case Keyword::indestructible: return "indestructible";
+		case Keyword::defender: return "defender";
+		case Keyword::flash: return "flash";
 		}
 		return "unknown";
 	}
@@ -99,6 +151,16 @@ namespace manaclub::rules
 		case EffectKind::create_tokens: return "create_tokens";
 		case EffectKind::exile_creature: return "exile_creature";
 		case EffectKind::counter_spell: return "counter_spell";
+		case EffectKind::deal_damage_all: return "deal_damage_all";
+		case EffectKind::destroy_all_creatures: return "destroy_all_creatures";
+		case EffectKind::bounce_creature: return "bounce_creature";
+		case EffectKind::destroy_support: return "destroy_support";
+		case EffectKind::scry: return "scry";
+		case EffectKind::mill: return "mill";
+		case EffectKind::discard_opponent: return "discard_opponent";
+		case EffectKind::reanimate_creature: return "reanimate_creature";
+		case EffectKind::return_from_graveyard: return "return_from_graveyard";
+		case EffectKind::add_mana: return "add_mana";
 		}
 		return "unknown";
 	}
@@ -123,6 +185,18 @@ namespace manaclub::rules
 		case EffectTarget::creature: return "creature";
 		case EffectTarget::friendly_creature: return "friendly_creature";
 		case EffectTarget::any: return "any";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(StaticBuffScope scope) noexcept
+	{
+		switch (scope)
+		{
+		case StaticBuffScope::friendly_creatures: return "friendly_creatures";
+		case StaticBuffScope::other_friendly_creatures: return "other_friendly_creatures";
+		case StaticBuffScope::all_creatures: return "all_creatures";
+		case StaticBuffScope::opponent_creatures: return "opponent_creatures";
 		}
 		return "unknown";
 	}
@@ -158,6 +232,11 @@ namespace manaclub::rules
 		if (text == "trample") return Keyword::trample;
 		if (text == "lifelink") return Keyword::lifelink;
 		if (text == "reach") return Keyword::reach;
+		if (text == "menace") return Keyword::menace;
+		if (text == "hexproof") return Keyword::hexproof;
+		if (text == "indestructible") return Keyword::indestructible;
+		if (text == "defender") return Keyword::defender;
+		if (text == "flash") return Keyword::flash;
 		throw std::invalid_argument(
 			"Unknown keyword '" + std::string(text) + "'.");
 	}
@@ -175,6 +254,16 @@ namespace manaclub::rules
 		if (text == "create_tokens") return EffectKind::create_tokens;
 		if (text == "exile_creature") return EffectKind::exile_creature;
 		if (text == "counter_spell") return EffectKind::counter_spell;
+		if (text == "deal_damage_all") return EffectKind::deal_damage_all;
+		if (text == "destroy_all_creatures") return EffectKind::destroy_all_creatures;
+		if (text == "bounce_creature") return EffectKind::bounce_creature;
+		if (text == "destroy_support") return EffectKind::destroy_support;
+		if (text == "scry") return EffectKind::scry;
+		if (text == "mill") return EffectKind::mill;
+		if (text == "discard_opponent") return EffectKind::discard_opponent;
+		if (text == "reanimate_creature") return EffectKind::reanimate_creature;
+		if (text == "return_from_graveyard") return EffectKind::return_from_graveyard;
+		if (text == "add_mana") return EffectKind::add_mana;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
 	}
@@ -197,5 +286,15 @@ namespace manaclub::rules
 		if (text == "any") return EffectTarget::any;
 		throw std::invalid_argument(
 			"Unknown effect target '" + std::string(text) + "'.");
+	}
+
+	StaticBuffScope parse_static_buff_scope(std::string_view text)
+	{
+		if (text == "friendly_creatures") return StaticBuffScope::friendly_creatures;
+		if (text == "other_friendly_creatures") return StaticBuffScope::other_friendly_creatures;
+		if (text == "all_creatures") return StaticBuffScope::all_creatures;
+		if (text == "opponent_creatures") return StaticBuffScope::opponent_creatures;
+		throw std::invalid_argument(
+			"Unknown static buff scope '" + std::string(text) + "'.");
 	}
 }

@@ -4,11 +4,22 @@
 #include "rules/match.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace manaclub::rules
 {
+	enum class AiDifficulty : std::uint8_t
+	{
+		rookie,
+		veteran,
+		master,
+	};
+
+	std::string_view to_string(AiDifficulty difficulty) noexcept;
+	AiDifficulty parse_ai_difficulty(std::string_view text);
+
 	enum class AiActionKind : std::uint8_t
 	{
 		pass,
@@ -21,6 +32,9 @@ namespace manaclub::rules
 		declare_blockers,
 		discard_card,
 		choose_trigger_target,
+		activate_ability,
+		scry_choice,
+		forced_discard,
 	};
 
 	struct AiDecision
@@ -30,13 +44,22 @@ namespace manaclub::rules
 		Target target;
 		std::vector<int> attackers;
 		std::vector<BlockAssignment> blocks;
+		int perm_id = 0;
+		std::size_t ability_index = 0;
+		bool scry_put_on_bottom = false;
 		std::string summary;
 	};
+
+	int evaluate_board(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
 
 	AiDecision choose_ai_action(
 		const MatchState& state,
 		const CardCatalog& catalog,
-		int ai_player);
+		int ai_player,
+		AiDifficulty difficulty = AiDifficulty::veteran);
 
 	bool apply_ai_decision(
 		MatchState& state,
@@ -50,5 +73,6 @@ namespace manaclub::rules
 		MatchState& state,
 		const CardCatalog& catalog,
 		int ai_player,
-		std::string* out_summary = nullptr);
+		std::string* out_summary = nullptr,
+		AiDifficulty difficulty = AiDifficulty::veteran);
 }

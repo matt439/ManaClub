@@ -38,6 +38,7 @@ namespace manaclub::rules
 		player,
 		permanent,
 		stack_item,
+		graveyard_card,
 	};
 
 	struct Target
@@ -65,6 +66,26 @@ namespace manaclub::rules
 		TriggerEvent trigger_event = TriggerEvent::when_enters;
 		SpellEffect trigger_effect;
 		int source_permanent_id = 0;
+		int ability_index = -1;
+		std::string target_card_id;
+		std::vector<SpellEffect> extra_effects;
+	};
+
+	struct PendingScry
+	{
+		int player = 0;
+		std::vector<std::string> cards;
+		std::vector<SpellEffect> after_effects;
+		Target after_target{};
+		int after_source_permanent_id = 0;
+		std::string after_source_label;
+		std::string after_target_card_id;
+	};
+
+	struct PendingDiscard
+	{
+		int player = 0;
+		int remaining = 0;
 	};
 
 	struct PendingTrigger
@@ -112,6 +133,7 @@ namespace manaclub::rules
 		int temp_toughness = 0;
 		bool dealt_deathtouch_damage = false;
 		int attached_to = 0;
+		std::uint32_t activated_mask_this_turn = 0;
 	};
 
 	struct PlayerState
@@ -137,6 +159,8 @@ namespace manaclub::rules
 		std::vector<Permanent> battlefield;
 		std::vector<StackItem> stack;
 		std::vector<PendingTrigger> pending_triggers;
+		std::optional<PendingScry> pending_scry;
+		std::optional<PendingDiscard> pending_discard;
 		CombatState combat;
 		int active_player = 0;
 		int priority_player = 0;
@@ -152,6 +176,9 @@ namespace manaclub::rules
 		int triggers_queued_this_turn = 0;
 		int max_creature_slots = default_max_creature_slots;
 		int max_support_slots = default_max_support_slots;
+		std::array<int, 2> total_damage_dealt{ 0, 0 };
+		std::array<int, 2> total_spells_cast{ 0, 0 };
+		std::array<int, 2> total_creatures_summoned{ 0, 0 };
 		std::vector<std::string> action_log;
 	};
 
@@ -225,6 +252,19 @@ namespace manaclub::rules
 	bool needs_blocker_declaration(const MatchState& state) noexcept;
 	bool needs_cleanup_discard(const MatchState& state) noexcept;
 	bool needs_trigger_target(const MatchState& state) noexcept;
+	bool needs_scry_choice(const MatchState& state) noexcept;
+	bool needs_forced_discard(const MatchState& state) noexcept;
+
+	bool resolve_scry_choice(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		bool put_on_bottom);
+	bool resolve_forced_discard(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index);
 
 	bool can_attack(
 		const MatchState& state,
@@ -343,6 +383,25 @@ namespace manaclub::rules
 		int player,
 		int equipment_perm_id,
 		int target_perm_id);
+	bool can_activate_ability(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index) noexcept;
+	std::vector<Target> legal_targets_for_ability(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index);
+	bool activate_ability(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index,
+		Target target = {});
 
 	// Combat
 	bool declare_attackers(

@@ -334,12 +334,14 @@ namespace manaclub::game
 				writer.key("mana_color");
 				writer.string(mana_color_string(*effect.mana_color));
 			}
+			writer.key("use_x");
+			writer.boolean(effect.use_x);
 			writer.end_object();
 		}
 
 		rules::SpellEffect read_spell_effect(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 7> allowed = {
+			constexpr std::array<std::string_view, 8> allowed = {
 				"kind",
 				"amount",
 				"power_delta",
@@ -347,6 +349,7 @@ namespace manaclub::game
 				"target",
 				"token_card_id",
 				"mana_color",
+				"use_x",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -364,6 +367,7 @@ namespace manaclub::game
 					"mana_color",
 					rules::parse_mana_color);
 			}
+			effect.use_x = node.boolean("use_x");
 			return effect;
 		}
 
@@ -421,12 +425,20 @@ namespace manaclub::game
 			writer.key("target_card_id");
 			writer.string(item.target_card_id);
 			write_effect_array(writer, "extra_effects", item.extra_effects);
+			writer.key("chosen_x");
+			writer.integer(static_cast<std::int64_t>(item.chosen_x));
+			writer.key("chosen_mode");
+			writer.integer(static_cast<std::int64_t>(item.chosen_mode));
+			writer.key("from_flashback");
+			writer.boolean(item.from_flashback);
+			writer.key("saga_chapter");
+			writer.integer(static_cast<std::int64_t>(item.saga_chapter));
 			writer.end_object();
 		}
 
 		rules::StackItem read_stack_item(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 12> allowed = {
+			constexpr std::array<std::string_view, 16> allowed = {
 				"stack_id",
 				"card_id",
 				"controller",
@@ -439,6 +451,10 @@ namespace manaclub::game
 				"ability_index",
 				"target_card_id",
 				"extra_effects",
+				"chosen_x",
+				"chosen_mode",
+				"from_flashback",
+				"saga_chapter",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -458,6 +474,10 @@ namespace manaclub::game
 			item.ability_index = node.integer("ability_index");
 			item.target_card_id = node.string("target_card_id");
 			item.extra_effects = read_effect_array(node, "extra_effects");
+			item.chosen_x = node.integer("chosen_x");
+			item.chosen_mode = node.integer("chosen_mode");
+			item.from_flashback = node.boolean("from_flashback");
+			item.saga_chapter = node.integer("saga_chapter");
 			return item;
 		}
 
@@ -476,17 +496,22 @@ namespace manaclub::game
 			writer.string(rules::to_string(trigger.event));
 			writer.key("effect");
 			write_spell_effect(writer, trigger.effect);
+			writer.key("saga_chapter");
+			writer.integer(static_cast<std::int64_t>(trigger.saga_chapter));
+			write_effect_array(writer, "extra_effects", trigger.extra_effects);
 			writer.end_object();
 		}
 
 		rules::PendingTrigger read_pending_trigger(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 5> allowed = {
+			constexpr std::array<std::string_view, 7> allowed = {
 				"controller",
 				"source_card_id",
 				"source_permanent_id",
 				"event",
 				"effect",
+				"saga_chapter",
+				"extra_effects",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -496,6 +521,8 @@ namespace manaclub::game
 			trigger.source_permanent_id = node.integer("source_permanent_id");
 			trigger.event = parse_enum_field(node, "event", rules::parse_trigger_event);
 			trigger.effect = read_spell_effect(node.object("effect"));
+			trigger.saga_chapter = node.integer("saga_chapter");
+			trigger.extra_effects = read_effect_array(node, "extra_effects");
 			return trigger;
 		}
 
@@ -712,12 +739,16 @@ namespace manaclub::game
 			writer.integer(static_cast<std::int64_t>(perm.attached_to));
 			writer.key("activated_mask_this_turn");
 			writer.uinteger(static_cast<std::uint64_t>(perm.activated_mask_this_turn));
+			writer.key("saga_lore_counters");
+			writer.integer(static_cast<std::int64_t>(perm.saga_lore_counters));
+			writer.key("saga_final_chapter_queued");
+			writer.boolean(perm.saga_final_chapter_queued);
 			writer.end_object();
 		}
 
 		rules::Permanent read_permanent(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 13> allowed = {
+			constexpr std::array<std::string_view, 15> allowed = {
 				"instance_id",
 				"card_id",
 				"controller",
@@ -731,6 +762,8 @@ namespace manaclub::game
 				"dealt_deathtouch_damage",
 				"attached_to",
 				"activated_mask_this_turn",
+				"saga_lore_counters",
+				"saga_final_chapter_queued",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -748,6 +781,8 @@ namespace manaclub::game
 			perm.dealt_deathtouch_damage = node.boolean("dealt_deathtouch_damage");
 			perm.attached_to = node.integer("attached_to");
 			perm.activated_mask_this_turn = read_uint32(node, "activated_mask_this_turn");
+			perm.saga_lore_counters = node.integer("saga_lore_counters");
+			perm.saga_final_chapter_queued = node.boolean("saga_final_chapter_queued");
 			return perm;
 		}
 
@@ -902,16 +937,21 @@ namespace manaclub::game
 			writer.integer(static_cast<std::int64_t>(state.max_creature_slots));
 			writer.key("max_support_slots");
 			writer.integer(static_cast<std::int64_t>(state.max_support_slots));
+			writer.key("modifier");
+			writer.string(rules::to_string(state.modifier));
 			write_fixed_int_array(writer, "total_damage_dealt", state.total_damage_dealt);
 			write_fixed_int_array(writer, "total_spells_cast", state.total_spells_cast);
 			write_fixed_int_array(writer, "total_creatures_summoned", state.total_creatures_summoned);
+			write_fixed_int_array(writer, "total_cyclings", state.total_cyclings);
+			write_fixed_int_array(writer, "total_flashbacks", state.total_flashbacks);
+			write_fixed_int_array(writer, "total_saga_chapters", state.total_saga_chapters);
 			write_string_array(writer, "action_log", state.action_log);
 			writer.end_object();
 		}
 
 		rules::MatchState read_match_state(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 27> allowed = {
+			constexpr std::array<std::string_view, 31> allowed = {
 				"players",
 				"battlefield",
 				"stack",
@@ -935,9 +975,13 @@ namespace manaclub::game
 				"triggers_queued_this_turn",
 				"max_creature_slots",
 				"max_support_slots",
+				"modifier",
 				"total_damage_dealt",
 				"total_spells_cast",
 				"total_creatures_summoned",
+				"total_cyclings",
+				"total_flashbacks",
+				"total_saga_chapters",
 				"action_log",
 			};
 			node.reject_unknown_keys(allowed);
@@ -1011,9 +1055,13 @@ namespace manaclub::game
 			state.triggers_queued_this_turn = node.integer("triggers_queued_this_turn");
 			state.max_creature_slots = node.integer("max_creature_slots");
 			state.max_support_slots = node.integer("max_support_slots");
+			state.modifier = parse_enum_field(node, "modifier", rules::parse_duel_modifier);
 			state.total_damage_dealt = read_fixed_int_array<2>(node, "total_damage_dealt");
 			state.total_spells_cast = read_fixed_int_array<2>(node, "total_spells_cast");
 			state.total_creatures_summoned = read_fixed_int_array<2>(node, "total_creatures_summoned");
+			state.total_cyclings = read_fixed_int_array<2>(node, "total_cyclings");
+			state.total_flashbacks = read_fixed_int_array<2>(node, "total_flashbacks");
+			state.total_saga_chapters = read_fixed_int_array<2>(node, "total_saga_chapters");
 			state.action_log = read_string_array(node, "action_log");
 			return state;
 		}
@@ -1571,6 +1619,13 @@ namespace manaclub::game
 					pack,
 					trig.effect.token_card_id,
 					prefix + ".effect.token_card_id");
+				for (std::size_t j = 0; j < trig.extra_effects.size(); ++j)
+				{
+					require_optional_card(
+						pack,
+						trig.extra_effects[j].token_card_id,
+						prefix + ".extra_effects[" + std::to_string(j) + "].token_card_id");
+				}
 			}
 
 			if (state.pending_scry.has_value())
@@ -1709,7 +1764,21 @@ namespace manaclub::game
 		try
 		{
 			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
-			ResumeSnapshot snapshot = parse_resume_root(doc.root());
+			const labrador::JsonValue root = doc.root();
+			if (root.has("schema_version") && root.integer("schema_version") == 1)
+			{
+				// Legacy v1 resume snapshot: safely discard without touching campaign save.
+				std::error_code ec;
+				std::filesystem::remove(path, ec);
+				labrador::sync_user_save_directory();
+				if (out_error != nullptr)
+				{
+					*out_error =
+						"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
+				}
+				return std::nullopt;
+			}
+			ResumeSnapshot snapshot = parse_resume_root(root);
 			validate_resume_snapshot(snapshot, pack);
 			return snapshot;
 		}

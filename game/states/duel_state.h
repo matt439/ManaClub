@@ -44,9 +44,13 @@ namespace manaclub::game
 			bool tutorial_mode = false,
 			rules::AiDifficulty ai_tier = rules::AiDifficulty::veteran,
 			bool boss_bgm = false,
-			bool rematch_mode = false);
+			bool rematch_mode = false,
+			rules::DuelModifier modifier = rules::DuelModifier::none);
 
 		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
+		void set_modifier(rules::DuelModifier modifier) noexcept { this->modifier_ = modifier; }
+		void set_skirmish_mode(bool skirmish) noexcept { this->skirmish_mode_ = skirmish; }
+		const world::PostDuelProgressionResult& last_progression() const noexcept { return this->last_progression_; }
 
 		static std::unique_ptr<DuelState> create_tutorial(
 			std::shared_ptr<GameSession> session);
@@ -109,6 +113,26 @@ namespace manaclub::game
 			sacrifice_target,
 		};
 
+		struct PendingCastState
+		{
+			bool active = false;
+			bool from_graveyard = false;
+			std::size_t zone_index = 0;
+			int chosen_mode = -1;
+			int chosen_x = 0;
+			bool x_confirmed = false;
+			int max_x = 0;
+			int additional_cost_perm_id = 0;
+			std::optional<std::size_t> additional_cost_hand_index;
+			bool awaiting_mode = false;
+			bool awaiting_x = false;
+			bool awaiting_sac_perm = false;
+			bool awaiting_discard_hand = false;
+			bool awaiting_target = false;
+			rules::Target primary_target{};
+			rules::Target secondary_target{};
+		};
+
 		struct CombatTradeBadge
 		{
 			int perm_id = 0;
@@ -157,6 +181,19 @@ namespace manaclub::game
 		void close_top_modal();
 		void trigger_primary_action();
 		void try_play_or_begin_targeting(std::size_t hand_index);
+		void begin_cast_from_hand(std::size_t hand_index);
+		void begin_flashback_from_graveyard(std::size_t gy_index);
+		void advance_pending_cast();
+		void commit_pending_cast();
+		void cancel_pending_cast(std::string_view toast_msg = "Cast cancelled");
+		const rules::CardDef* pending_cast_card_def() const noexcept;
+		std::vector<rules::SpellEffect> pending_cast_effects(const rules::CardDef& def) const;
+		void handle_modal_picker_tap(const labrador::Vector2F& pos);
+		void handle_x_stepper_tap(const labrador::Vector2F& pos);
+		void handle_additional_cost_sac_tap(const labrador::Vector2F& pos);
+		void handle_additional_cost_discard_tap(const labrador::Vector2F& pos);
+		bool has_flashback_in_graveyard() const noexcept;
+		void try_cycle_selected_card();
 		void handle_target_tap(const labrador::Vector2F& pos);
 		void handle_equip_target_tap(const labrador::Vector2F& pos);
 		void handle_trigger_target_tap(const labrador::Vector2F& pos);
@@ -212,6 +249,8 @@ namespace manaclub::game
 		TelemetryCallback on_telemetry_;
 		bool tutorial_mode_ = false;
 		bool puzzle_mode_ = false;
+		bool skirmish_mode_ = false;
+		rules::DuelModifier modifier_ = rules::DuelModifier::none;
 		world::PuzzleDef puzzle_;
 		bool show_puzzle_hint_ = false;
 		std::string puzzle_wrapped_hint_;
@@ -240,6 +279,7 @@ namespace manaclub::game
 		std::optional<rules::Target> pending_primary_target_;
 		std::optional<int> equipping_perm_id_;
 		std::optional<std::pair<int, std::size_t>> activating_ability_;
+		PendingCastState pending_cast_;
 		bool counter_target_mode_ = false;
 		std::vector<int> pending_attackers_;
 		std::vector<rules::BlockAssignment> pending_blocks_;
@@ -294,6 +334,8 @@ namespace manaclub::game
 		bool was_mulligan_phase_ = true;
 		int last_seen_trigger_stack_id_ = 0;
 		std::size_t last_pending_trigger_count_ = 0;
+		int last_player_saga_chapters_ = 0;
+		int last_opp_saga_chapters_ = 0;
 		std::vector<int> last_seen_perm_ids_;
 		std::vector<int> last_seen_creature_ids_;
 		std::vector<PermDamageSnapshot> last_perm_damages_;
@@ -306,6 +348,7 @@ namespace manaclub::game
 
 		bool result_recorded_ = false;
 		world::DuelRewardSummary last_reward_;
+		world::PostDuelProgressionResult last_progression_;
 		std::string result_wrapped_quote_;
 		std::string result_bonus_pack_name_;
 	};

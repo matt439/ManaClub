@@ -2251,7 +2251,7 @@ TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknow
 		game::parse_resume_snapshot("{ not valid json", "corrupt.json"),
 		std::runtime_error);
 	CHECK_THROWS_AS(
-		game::parse_resume_snapshot(R"({"schema_version":1,"pack_id":"demo","bogus":1})", "extra_key.json"),
+		game::parse_resume_snapshot(R"({"schema_version":2,"pack_id":"demo","bogus":1})", "extra_key.json"),
 		std::runtime_error);
 	CHECK_THROWS_AS(
 		game::parse_resume_snapshot(R"({"schema_version":99,"pack_id":"demo"})", "bad_ver.json"),
@@ -2285,6 +2285,130 @@ TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknow
 	CHECK_FALSE(err.empty());
 	game::clear_resume_snapshot(temp_id);
 	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
+}
+
+TEST_CASE("resume_io v2 round-trips v3.0 fields and safely discards legacy v1 snapshot")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_guard = "demo_ward_guard";
+	const std::string c_bolt = "demo_cinder_bolt";
+	REQUIRE(world::find_card(pack, c_plains) != nullptr);
+	REQUIRE(world::find_card(pack, c_guard) != nullptr);
+	REQUIRE(world::find_card(pack, c_bolt) != nullptr);
+
+	game::ResumeSnapshot snap;
+	snap.schema_version = game::current_resume_schema_version;
+	REQUIRE(game::current_resume_schema_version == 2);
+	snap.pack_id = pack.id;
+
+	rules::MatchState m;
+	m.modifier = rules::DuelModifier::turbo_mana;
+	m.total_cyclings = { 3, 1 };
+	m.total_flashbacks = { 2, 0 };
+	m.total_saga_chapters = { 4, 2 };
+	m.players[0].library = { c_plains };
+	m.players[1].library = { c_plains };
+
+	rules::Permanent saga_perm;
+	saga_perm.instance_id = 11;
+	saga_perm.card_id = c_guard;
+	saga_perm.controller = 0;
+	saga_perm.saga_lore_counters = 2;
+	saga_perm.saga_final_chapter_queued = true;
+	m.battlefield.push_back(saga_perm);
+
+	rules::StackItem item;
+	item.stack_id = 7;
+	item.card_id = c_bolt;
+	item.controller = 0;
+	item.kind = rules::StackItemKind::spell;
+	item.chosen_x = 5;
+	item.chosen_mode = 1;
+	item.from_flashback = true;
+	item.saga_chapter = 3;
+	item.trigger_effect.kind = rules::EffectKind::deal_damage;
+	item.trigger_effect.use_x = true;
+	m.stack.push_back(item);
+
+	rules::PendingTrigger trig;
+	trig.controller = 0;
+	trig.source_card_id = c_guard;
+	trig.source_permanent_id = 11;
+	trig.event = rules::TriggerEvent::when_enters;
+	trig.saga_chapter = 2;
+	trig.effect.kind = rules::EffectKind::draw_cards;
+	trig.effect.amount = 1;
+	trig.effect.use_x = false;
+	rules::SpellEffect extra;
+	extra.kind = rules::EffectKind::gain_life;
+	extra.amount = 2;
+	extra.use_x = true;
+	trig.extra_effects.push_back(extra);
+	m.pending_triggers.push_back(trig);
+
+	snap.match_state = m;
+
+	const std::string json = game::serialize_resume_snapshot(snap);
+	const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "resume_v2_rt.json");
+	CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+	CHECK(rt.schema_version == 2);
+	REQUIRE(rt.match_state.has_value());
+	const rules::MatchState& rm = *rt.match_state;
+	CHECK(rm.modifier == rules::DuelModifier::turbo_mana);
+	CHECK(rm.total_cyclings == std::array<int, 2>{ 3, 1 });
+	CHECK(rm.total_flashbacks == std::array<int, 2>{ 2, 0 });
+	CHECK(rm.total_saga_chapters == std::array<int, 2>{ 4, 2 });
+	REQUIRE(rm.battlefield.size() == 1);
+	CHECK(rm.battlefield[0].saga_lore_counters == 2);
+	CHECK(rm.battlefield[0].saga_final_chapter_queued);
+	REQUIRE(rm.stack.size() == 1);
+	CHECK(rm.stack[0].chosen_x == 5);
+	CHECK(rm.stack[0].chosen_mode == 1);
+	CHECK(rm.stack[0].from_flashback);
+	CHECK(rm.stack[0].saga_chapter == 3);
+	CHECK(rm.stack[0].trigger_effect.use_x);
+	REQUIRE(rm.pending_triggers.size() == 1);
+	CHECK(rm.pending_triggers[0].saga_chapter == 2);
+	REQUIRE(rm.pending_triggers[0].extra_effects.size() == 1);
+	CHECK(rm.pending_triggers[0].extra_effects[0].use_x);
+
+	// Legacy v1 resume snapshot must be safely discarded without touching save_<pack_id>.json.
+	const std::string temp_id = "manaclub_unit_test_resume_v1_discard";
+	const std::string save_path = game::campaign_save_path(temp_id);
+	const std::string sentinel = R"({"sentinel":"intact"})";
+	{
+		std::ofstream save_out(save_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(save_out.is_open());
+		save_out << sentinel;
+	}
+	{
+		const std::string res_path = game::resume_snapshot_path(temp_id);
+		std::ofstream res_out(res_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(res_out.is_open());
+		res_out << R"({"schema_version":1,"pack_id":"manaclub_unit_test_resume_v1_discard"})";
+	}
+	REQUIRE(game::resume_snapshot_exists(temp_id));
+
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_id;
+	std::string err;
+	const auto loaded = game::load_resume_snapshot(temp_pack, &err);
+	CHECK_FALSE(loaded.has_value());
+	CHECK(err.find("v1") != std::string::npos);
+	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
+
+	// Campaign save file must remain completely untouched.
+	{
+		std::ifstream save_in(save_path, std::ios::binary);
+		REQUIRE(save_in.is_open());
+		std::string contents(
+			(std::istreambuf_iterator<char>(save_in)),
+			std::istreambuf_iterator<char>());
+		CHECK(contents == sentinel);
+	}
+	std::error_code ec;
+	std::filesystem::remove(save_path, ec);
 }
 
 TEST_CASE("save v5 round-trips uint64 seed and bounties, migrates v4 -> v5, rejects unknown keys")

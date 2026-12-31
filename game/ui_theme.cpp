@@ -14,6 +14,7 @@ namespace manaclub::game
 	namespace
 	{
 		constexpr float tap_move_tolerance = 10.0f;
+		constexpr float drag_move_threshold = 12.0f;
 		constexpr float long_press_threshold = 0.35f;
 
 		labrador::Colour parse_required_hex(
@@ -367,6 +368,61 @@ namespace manaclub::game
 	{
 		PointerSnapshot snap;
 
+		auto finish_release = [&]() noexcept
+		{
+			const float dx = this->last_pos_.x - this->press_pos_.x;
+			const float dy = this->last_pos_.y - this->press_pos_.y;
+			const float dist_sq = dx * dx + dy * dy;
+			const bool short_move = dist_sq <= (tap_move_tolerance * tap_move_tolerance);
+			snap.released = true;
+			snap.pos = this->last_pos_;
+			snap.press_pos = this->press_pos_;
+			if (this->dragging_)
+			{
+				snap.drag_released = true;
+				snap.drag_delta = labrador::Vector2F(dx, dy);
+				snap.tap_released = false;
+				snap.long_pressed = false;
+			}
+			else
+			{
+				snap.tap_released = short_move && !this->long_press_fired_ &&
+					this->held_time_ < long_press_threshold;
+			}
+			this->active_ = false;
+			this->from_touch_ = false;
+			this->touch_id_ = 0;
+			this->dragging_ = false;
+		};
+
+		auto advance_hold = [&]() noexcept
+		{
+			this->held_time_ += dt;
+			const float dx = this->last_pos_.x - this->press_pos_.x;
+			const float dy = this->last_pos_.y - this->press_pos_.y;
+			const float dist_sq = dx * dx + dy * dy;
+			const bool short_move = dist_sq <= (tap_move_tolerance * tap_move_tolerance);
+			const bool exceeded_drag = dist_sq >= (drag_move_threshold * drag_move_threshold);
+			snap.held = true;
+			snap.pos = this->last_pos_;
+			snap.press_pos = this->press_pos_;
+			if (!this->dragging_ && !this->long_press_fired_ && exceeded_drag)
+			{
+				this->dragging_ = true;
+				snap.drag_started = true;
+			}
+			if (this->dragging_)
+			{
+				snap.dragging = true;
+				snap.drag_delta = labrador::Vector2F(dx, dy);
+			}
+			else if (!this->long_press_fired_ && short_move && this->held_time_ >= long_press_threshold)
+			{
+				this->long_press_fired_ = true;
+				snap.long_pressed = true;
+			}
+		};
+
 		if (this->active_ && this->from_touch_)
 		{
 			if (touch.released(this->touch_id_))
@@ -376,17 +432,7 @@ namespace manaclub::game
 				{
 					this->last_pos_ = screen_to_world(prev->position, camera, viewport);
 				}
-				const float dx = this->last_pos_.x - this->press_pos_.x;
-				const float dy = this->last_pos_.y - this->press_pos_.y;
-				const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-				snap.released = true;
-				snap.tap_released = short_move && !this->long_press_fired_ &&
-					this->held_time_ < long_press_threshold;
-				snap.pos = this->last_pos_;
-				snap.press_pos = this->press_pos_;
-				this->active_ = false;
-				this->from_touch_ = false;
-				this->touch_id_ = 0;
+				finish_release();
 				return snap;
 			}
 			const auto* pt = touch.state().find(this->touch_id_);
@@ -396,21 +442,11 @@ namespace manaclub::game
 				this->active_ = false;
 				this->from_touch_ = false;
 				this->touch_id_ = 0;
+				this->dragging_ = false;
 				return snap;
 			}
 			this->last_pos_ = screen_to_world(pt->position, camera, viewport);
-			this->held_time_ += dt;
-			const float dx = this->last_pos_.x - this->press_pos_.x;
-			const float dy = this->last_pos_.y - this->press_pos_.y;
-			const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-			snap.held = true;
-			snap.pos = this->last_pos_;
-			snap.press_pos = this->press_pos_;
-			if (!this->long_press_fired_ && short_move && this->held_time_ >= long_press_threshold)
-			{
-				this->long_press_fired_ = true;
-				snap.long_pressed = true;
-			}
+			advance_hold();
 			return snap;
 		}
 
@@ -419,35 +455,17 @@ namespace manaclub::game
 			if (mouse.released(labrador::MouseButton::left))
 			{
 				this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
-				const float dx = this->last_pos_.x - this->press_pos_.x;
-				const float dy = this->last_pos_.y - this->press_pos_.y;
-				const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-				snap.released = true;
-				snap.tap_released = short_move && !this->long_press_fired_ &&
-					this->held_time_ < long_press_threshold;
-				snap.pos = this->last_pos_;
-				snap.press_pos = this->press_pos_;
-				this->active_ = false;
+				finish_release();
 				return snap;
 			}
 			if (!mouse.held(labrador::MouseButton::left))
 			{
 				this->active_ = false;
+				this->dragging_ = false;
 				return snap;
 			}
 			this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
-			this->held_time_ += dt;
-			const float dx = this->last_pos_.x - this->press_pos_.x;
-			const float dy = this->last_pos_.y - this->press_pos_.y;
-			const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-			snap.held = true;
-			snap.pos = this->last_pos_;
-			snap.press_pos = this->press_pos_;
-			if (!this->long_press_fired_ && short_move && this->held_time_ >= long_press_threshold)
-			{
-				this->long_press_fired_ = true;
-				snap.long_pressed = true;
-			}
+			advance_hold();
 			return snap;
 		}
 
@@ -462,6 +480,7 @@ namespace manaclub::game
 				this->touch_id_ = pt.id;
 				this->held_time_ = 0.0f;
 				this->long_press_fired_ = false;
+				this->dragging_ = false;
 				this->press_pos_ = world;
 				this->last_pos_ = world;
 				snap.pressed = true;
@@ -480,6 +499,7 @@ namespace manaclub::game
 			this->touch_id_ = 0;
 			this->held_time_ = 0.0f;
 			this->long_press_fired_ = false;
+			this->dragging_ = false;
 			this->press_pos_ = world;
 			this->last_pos_ = world;
 			snap.pressed = true;
@@ -491,6 +511,58 @@ namespace manaclub::game
 
 		snap.pos = camera.world_position(mouse.position(), viewport);
 		return snap;
+	}
+
+	void draw_focus_ring(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		float pulse_time)
+	{
+		if (rect.width <= 0.0f || rect.height <= 0.0f)
+		{
+			return;
+		}
+
+		const float x = std::floor(rect.x) - 1.0f;
+		const float y = std::floor(rect.y) - 1.0f;
+		const float w = std::ceil(rect.width) + 2.0f;
+		const float h = std::ceil(rect.height) + 2.0f;
+
+		const float wave = (pulse_time > 0.0f)
+			? (0.5f + 0.5f * std::sin(pulse_time * 6.0f))
+			: 0.0f;
+		const labrador::Colour highlight = mix_colour(palette.accent, palette.text, wave * 0.45f);
+		const labrador::Colour backing(10, 12, 18);
+
+		// Crisp 1px dark outer backing for contrast over bright cards/buttons.
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, w + 2.0f, 1.0f), backing);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y + h, w + 2.0f, 1.0f), backing);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y, 1.0f, h), backing);
+		list.draw_rect(labrador::RectangleF(x + w, y, 1.0f, h), backing);
+
+		// Thin continuous highlight frame.
+		list.draw_rect(labrador::RectangleF(x, y, w, 1.0f), highlight);
+		list.draw_rect(labrador::RectangleF(x, y + h - 1.0f, w, 1.0f), highlight);
+		list.draw_rect(labrador::RectangleF(x, y, 1.0f, h), highlight);
+		list.draw_rect(labrador::RectangleF(x + w - 1.0f, y, 1.0f, h), highlight);
+
+		// Bold pixel corner brackets.
+		const float arm = std::max(3.0f, std::min(6.0f, std::floor(std::min(w, h) * 0.28f)));
+		const float t = 2.0f;
+		const labrador::Colour corner_col = palette.text;
+		// Top-left
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, t, arm), corner_col);
+		// Top-right
+		list.draw_rect(labrador::RectangleF(x + w + 1.0f - arm, y - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x + w - 1.0f, y - 1.0f, t, arm), corner_col);
+		// Bottom-left
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y + h - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y + h + 1.0f - arm, t, arm), corner_col);
+		// Bottom-right
+		list.draw_rect(labrador::RectangleF(x + w + 1.0f - arm, y + h - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x + w - 1.0f, y + h + 1.0f - arm, t, arm), corner_col);
 	}
 
 	void draw_panel(

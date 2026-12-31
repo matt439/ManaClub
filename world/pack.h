@@ -42,6 +42,9 @@ namespace manaclub::world
 		std::string club_bgm;
 		std::string duel_bgm;
 		std::string boss_bgm;
+		std::string cup_bgm;
+		std::string puzzle_bgm;
+		std::string victory_bgm;
 	};
 
 	struct PackArtSheets

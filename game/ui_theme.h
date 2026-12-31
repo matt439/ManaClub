@@ -125,7 +125,7 @@ namespace manaclub::game
 		float max_width);
 
 	// Tracks mouse left-button and primary touch contact seamlessly into 288x512
-	// world coordinates, distinguishing short taps from long presses (card inspect).
+	// world coordinates, distinguishing short taps, drags, and long presses (card inspect).
 	struct PointerSnapshot
 	{
 		bool pressed = false;
@@ -133,8 +133,12 @@ namespace manaclub::game
 		bool released = false;
 		bool tap_released = false;
 		bool long_pressed = false;
+		bool drag_started = false;
+		bool dragging = false;
+		bool drag_released = false;
 		labrador::Vector2F pos = labrador::Vector2F::zero;
 		labrador::Vector2F press_pos = labrador::Vector2F::zero;
+		labrador::Vector2F drag_delta = labrador::Vector2F::zero;
 	};
 
 	class PointerTracker
@@ -153,9 +157,16 @@ namespace manaclub::game
 		std::uint32_t touch_id_ = 0;
 		float held_time_ = 0.0f;
 		bool long_press_fired_ = false;
+		bool dragging_ = false;
 		labrador::Vector2F press_pos_ = labrador::Vector2F::zero;
 		labrador::Vector2F last_pos_ = labrador::Vector2F::zero;
 	};
+
+	void draw_focus_ring(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		float pulse_time = 0.0f);
 
 	void draw_panel(
 		labrador::DrawList& list,

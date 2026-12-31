@@ -249,7 +249,7 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v4);
 			}
-			else if (save.schema_version == world::current_save_schema_version)
+			else if (save.schema_version == 5)
 			{
 				constexpr std::array<std::string_view, 39> allowed_v5 = {
 					"schema_version",
@@ -294,11 +294,58 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v5);
 			}
+			else if (save.schema_version == world::current_save_schema_version)
+			{
+				constexpr std::array<std::string_view, 41> allowed_v6 = {
+					"schema_version",
+					"pack_id",
+					"selected_deck_id",
+					"currency",
+					"wins",
+					"losses",
+					"draws",
+					"defeated_npc_ids",
+					"earned_badge_club_ids",
+					"collection",
+					"custom_decks",
+					"active_deck_slot",
+					"pending_bonus_boosters",
+					"champion_defeated",
+					"sfx_volume",
+					"music_volume",
+					"muted",
+					"display_filter",
+					"reduce_motion",
+					"tournaments_won",
+					"best_tournament_round",
+					"current_win_streak",
+					"best_win_streak",
+					"total_damage_dealt",
+					"total_spells_cast",
+					"total_creatures_summoned",
+					"rematch_defeated_npc_ids",
+					"ai_speed",
+					"solved_puzzle_ids",
+					"limited_runs_completed",
+					"limited_trophies",
+					"best_limited_wins",
+					"unlocked_achievement_ids",
+					"active_bounties",
+					"bounty_rotation_seed",
+					"bounty_reroll_available",
+					"bounties_completed",
+					"skirmishes_played",
+					"modifier_cups_won",
+					"colorblind_mode",
+					"rumble_enabled",
+				};
+				root.reject_unknown_keys(allowed_v6);
+			}
 			else
 			{
 				throw std::runtime_error(
 					root.where() + ": unsupported save schema_version " +
-					std::to_string(save.schema_version) + " (expected 1, 2, 3, 4, or 5).");
+					std::to_string(save.schema_version) + " (expected 1, 2, 3, 4, 5, or 6).");
 			}
 
 			save.pack_id = root.string("pack_id");
@@ -365,6 +412,11 @@ namespace manaclub::game
 				save.bounties_completed = root.integer("bounties_completed");
 				save.skirmishes_played = root.integer("skirmishes_played");
 				save.modifier_cups_won = root.integer("modifier_cups_won");
+			}
+			if (save.schema_version >= 6)
+			{
+				save.colorblind_mode = root.boolean("colorblind_mode");
+				save.rumble_enabled = root.boolean("rumble_enabled");
 			}
 
 			return save;
@@ -496,6 +548,10 @@ namespace manaclub::game
 		writer.integer(static_cast<std::int64_t>(save.skirmishes_played));
 		writer.key("modifier_cups_won");
 		writer.integer(static_cast<std::int64_t>(save.modifier_cups_won));
+		writer.key("colorblind_mode");
+		writer.boolean(save.colorblind_mode);
+		writer.key("rumble_enabled");
+		writer.boolean(save.rumble_enabled);
 		writer.end_object();
 		return writer.finish();
 	}

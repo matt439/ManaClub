@@ -1982,3 +1982,42 @@ TEST_CASE("pack validation enforces v3.0 card fields")
 		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
 	}
 }
+
+TEST_CASE("Save v6 defaults and v1 through v5 migration in sanitize_save")
+{
+	const world::PackData pack = make_progression_pack();
+	CHECK(world::current_save_schema_version == 6);
+
+	const world::CampaignSave fresh = world::make_default_save(pack);
+	CHECK(fresh.schema_version == 6);
+	CHECK_FALSE(fresh.colorblind_mode);
+	CHECK(fresh.rumble_enabled);
+	CHECK_FALSE(fresh.reduce_motion);
+
+	for (int ver = 1; ver <= 5; ++ver)
+	{
+		world::CampaignSave legacy;
+		legacy.schema_version = ver;
+		legacy.pack_id = pack.id;
+		legacy.selected_deck_id = "starter_w";
+		legacy.currency = ver * 15;
+		legacy.wins = ver;
+		world::sanitize_save(legacy, pack);
+		CHECK(legacy.schema_version == 6);
+		CHECK(legacy.currency == ver * 15);
+		CHECK(legacy.wins == ver);
+		CHECK_FALSE(legacy.colorblind_mode);
+		CHECK(legacy.rumble_enabled);
+		CHECK(legacy.active_bounties.size() == world::active_bounty_count);
+		CHECK(legacy.custom_decks.size() == world::max_custom_deck_slots);
+	}
+
+	world::CampaignSave explicit_prefs = world::make_default_save(pack);
+	explicit_prefs.colorblind_mode = true;
+	explicit_prefs.rumble_enabled = false;
+	explicit_prefs.reduce_motion = true;
+	world::sanitize_save(explicit_prefs, pack);
+	CHECK(explicit_prefs.colorblind_mode);
+	CHECK_FALSE(explicit_prefs.rumble_enabled);
+	CHECK(explicit_prefs.reduce_motion);
+}

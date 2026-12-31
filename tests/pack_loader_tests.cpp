@@ -730,7 +730,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":6,"pack_id":"demo"})", "bad_v6.json"),
+		game::parse_campaign_save(R"({"schema_version":7,"pack_id":"demo"})", "bad_v7.json"),
 		std::runtime_error);
 }
 
@@ -2431,7 +2431,7 @@ TEST_CASE("save v5 round-trips uint64 seed and bounties, migrates v4 -> v5, reje
 
 	const std::string json = game::serialize_campaign_save(save);
 	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v5_rt.json");
-	CHECK(rt.schema_version == 5);
+	CHECK(rt.schema_version == world::current_save_schema_version);
 	CHECK(rt.unlocked_achievement_ids == save.unlocked_achievement_ids);
 	REQUIRE(rt.active_bounties.size() == 3);
 	CHECK(rt.active_bounties[0].id == "b_1");
@@ -2484,7 +2484,7 @@ TEST_CASE("save v5 round-trips uint64 seed and bounties, migrates v4 -> v5, reje
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v4, pack);
-	CHECK(v4.schema_version == 5);
+	CHECK(v4.schema_version == world::current_save_schema_version);
 	CHECK(v4.currency == 55);
 	CHECK(v4.ai_speed == world::AiSpeed::fast);
 	CHECK(v4.active_bounties.size() == world::active_bounty_count);
@@ -2658,4 +2658,124 @@ TEST_CASE("pack loader parses v3.0 cards and club modifier strictly")
 })");
 		CHECK_THROWS_AS(game::load_pack_from_directory(bad_mod.path().string()), std::runtime_error);
 	}
+}
+
+TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and rejects unknown keys")
+{
+	world::CampaignSave save;
+	save.schema_version = world::current_save_schema_version;
+	save.pack_id = "demo";
+	save.selected_deck_id = "ember_vanguard";
+	save.colorblind_mode = true;
+	save.rumble_enabled = false;
+	save.reduce_motion = true;
+
+	const std::string json = game::serialize_campaign_save(save);
+	CHECK(json.find("\"schema_version\": 6") != std::string::npos);
+	CHECK(json.find("\"colorblind_mode\": true") != std::string::npos);
+	CHECK(json.find("\"rumble_enabled\": false") != std::string::npos);
+
+	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v6_rt.json");
+	CHECK(rt.schema_version == 6);
+	CHECK(rt.colorblind_mode);
+	CHECK_FALSE(rt.rumble_enabled);
+	CHECK(rt.reduce_motion);
+
+	const std::string v5_json = R"({
+  "schema_version": 5,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 88,
+  "wins": 3,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "lcd",
+  "reduce_motion": true,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "fast",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 7,
+  "bounty_reroll_available": true,
+  "bounties_completed": 2,
+  "skirmishes_played": 1,
+  "modifier_cups_won": 0
+})";
+	world::CampaignSave v5 = game::parse_campaign_save(v5_json, "legacy_v5.json");
+	CHECK(v5.schema_version == 5);
+	CHECK(v5.reduce_motion);
+	CHECK_FALSE(v5.colorblind_mode);
+	CHECK(v5.rumble_enabled);
+
+	TempPackDir dir("v5_migrate");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	world::sanitize_save(v5, pack);
+	CHECK(v5.schema_version == 6);
+	CHECK(v5.currency == 88);
+	CHECK(v5.reduce_motion);
+	CHECK_FALSE(v5.colorblind_mode);
+	CHECK(v5.rumble_enabled);
+
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":6,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":0,"limited_trophies":0,"best_limited_wins":0,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":1,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":0,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true,"unknown_v6":1})", "bad_v6_key.json"),
+		std::runtime_error);
+}
+
+TEST_CASE("pack loader parses additive cup_bgm, puzzle_bgm, and victory_bgm audio keys")
+{
+	TempPackDir dir("m8_audio");
+	write_base_v1_pack(dir);
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic M8 Audio",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "audio": {
+    "club_bgm": "club_bgm",
+    "duel_bgm": "duel_bgm",
+    "boss_bgm": "boss_bgm",
+    "cup_bgm": "cup_bgm",
+    "puzzle_bgm": "puzzle_bgm",
+    "victory_bgm": "victory_bgm"
+  }
+})");
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.audio.club_bgm == "club_bgm");
+	CHECK(pack.audio.duel_bgm == "duel_bgm");
+	CHECK(pack.audio.boss_bgm == "boss_bgm");
+	CHECK(pack.audio.cup_bgm == "cup_bgm");
+	CHECK(pack.audio.puzzle_bgm == "puzzle_bgm");
+	CHECK(pack.audio.victory_bgm == "victory_bgm");
+
+	TempPackDir omitted("m8_audio_omitted");
+	write_base_v1_pack(omitted);
+	const world::PackData omitted_pack = game::load_pack_from_directory(omitted.path().string());
+	CHECK(omitted_pack.audio.cup_bgm.empty());
+	CHECK(omitted_pack.audio.puzzle_bgm.empty());
+	CHECK(omitted_pack.audio.victory_bgm.empty());
 }

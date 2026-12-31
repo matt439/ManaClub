@@ -1,6 +1,7 @@
 #include "game/game_session.h"
 
 #include "engine/app/content_root.h"
+#include "engine/app/motion_preference.h"
 #include "engine/input/keyboard.h"
 #include "engine/input/mouse.h"
 #include "engine/input/touch.h"
@@ -51,6 +52,8 @@ namespace manaclub::game
 			bool muted = false;
 			world::DisplayFilter display_filter = world::DisplayFilter::off;
 			bool reduce_motion = false;
+			bool colorblind_mode = false;
+			bool rumble_enabled = true;
 		};
 
 		UserPrefs capture_user_prefs(const world::CampaignSave& save) noexcept
@@ -61,6 +64,8 @@ namespace manaclub::game
 				save.muted,
 				save.display_filter,
 				save.reduce_motion,
+				save.colorblind_mode,
+				save.rumble_enabled,
 			};
 		}
 
@@ -71,6 +76,8 @@ namespace manaclub::game
 			save.muted = prefs.muted;
 			save.display_filter = prefs.display_filter;
 			save.reduce_motion = prefs.reduce_motion;
+			save.colorblind_mode = prefs.colorblind_mode;
+			save.rumble_enabled = prefs.rumble_enabled;
 		}
 
 		labrador::Vector2F unwarp_post_fx_pointer(
@@ -198,6 +205,11 @@ namespace manaclub::game
 			this->has_existing_save = false;
 			this->save = world::make_default_save(this->pack);
 		}
+		if (!this->has_existing_save)
+		{
+			this->save.reduce_motion = labrador::prefers_reduced_motion();
+		}
+		this->reset_ui_input();
 		this->refresh_resume_availability();
 
 		this->assets.load(*this->app, this->pack_dir, this->pack);
@@ -273,7 +285,13 @@ namespace manaclub::game
 				next_save = load_campaign_save(next_pack);
 			}
 		}
+		if (!next_has_save)
+		{
+			next_save.reduce_motion = labrador::prefers_reduced_motion();
+		}
 
+		this->stop_rumble();
+		this->reset_ui_input();
 		this->active_pack_id = next_pack.id;
 		this->pack_dir = std::move(target_dir);
 		this->pack = std::move(next_pack);
@@ -344,6 +362,7 @@ namespace manaclub::game
 		}
 		this->save = world::make_default_save(this->pack);
 		restore_user_prefs(this->save, prefs);
+		this->stop_rumble();
 		this->has_existing_save = false;
 		this->has_resume_snapshot = false;
 		this->victory_shown_this_session = false;
@@ -384,6 +403,47 @@ namespace manaclub::game
 		}
 		this->sync_post_fx();
 		this->audio.update(dt);
+	}
+
+	UiInputSnapshot GameSession::poll_ui_input(float dt, bool pointer_active)
+	{
+		const labrador::Keyboard* keyboard =
+			(this->app != nullptr) ? this->app->keyboard() : nullptr;
+		const labrador::Gamepads* gamepads =
+			(this->app != nullptr) ? this->app->gamepads() : nullptr;
+		this->last_ui_input_ =
+			this->ui_input_.update(dt, keyboard, gamepads, pointer_active);
+		return this->last_ui_input_;
+	}
+
+	void GameSession::reset_ui_input() noexcept
+	{
+		this->ui_input_.reset();
+		this->last_ui_input_ = UiInputSnapshot{};
+	}
+
+	void GameSession::trigger_rumble(
+		float low_freq,
+		float high_freq,
+		float seconds) noexcept
+	{
+		labrador::Gamepads* gamepads =
+			(this->app != nullptr) ? this->app->gamepads() : nullptr;
+		(void)trigger_gamepad_rumble(
+			gamepads,
+			this->save.rumble_enabled,
+			this->save.reduce_motion,
+			low_freq,
+			high_freq,
+			seconds,
+			this->ui_input_.last_active_gamepad_slot());
+	}
+
+	void GameSession::stop_rumble() noexcept
+	{
+		labrador::Gamepads* gamepads =
+			(this->app != nullptr) ? this->app->gamepads() : nullptr;
+		stop_all_gamepad_rumble(gamepads);
 	}
 
 	std::uint64_t GameSession::next_rng_seed() noexcept

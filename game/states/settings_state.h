@@ -34,6 +34,10 @@ namespace manaclub::game
 		void toggle_reduce_motion();
 		void toggle_ai_speed();
 		void cycle_pack();
+		void export_save();
+		void request_import_save();
+		void apply_imported_save_json(const std::string& json);
+		void show_toast(const std::string& text, bool is_error = false, float duration = 2.6f);
 		void persist_if_saved();
 		void open_reset_modal();
 		void confirm_reset_save();
@@ -48,5 +52,8 @@ namespace manaclub::game
 
 		bool confirm_reset_ = false;
 		std::string reset_message_;
+		std::string toast_text_;
+		bool toast_is_error_ = false;
+		float toast_timer_ = 0.0f;
 	};
 }

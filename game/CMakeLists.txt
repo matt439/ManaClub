@@ -41,6 +41,7 @@ target_link_libraries(ManaClubCore
 
 labrador_add_game(ManaClub
     SOURCES
+        platform_transfer.cpp
         post_fx.cpp
         game_session.cpp
         states/title_state.cpp
@@ -85,4 +86,10 @@ endif()
 labrador_bundle_web(ManaClub
     OUTPUT_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub"
     HAS_PRELOAD_DATA
+    EXTRA_FILES
+        "manifest.webmanifest=${CMAKE_CURRENT_SOURCE_DIR}/web/manifest.webmanifest"
+        "sw.js=${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js"
+        "icon-192.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/icon-192.png"
+        "icon-512.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/icon-512.png"
+        "apple-touch-icon.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/apple-touch-icon.png"
 )

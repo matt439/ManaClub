@@ -85,6 +85,9 @@ namespace manaclub::game
 		void open_inspector(const std::string& card_id);
 		void close_inspector();
 		void apply_auto_lands();
+		void export_deck_code();
+		void request_import_deck_code();
+		void apply_imported_deck_code(const std::string& raw_text);
 		void show_toast(const std::string& text, float duration = 1.8f);
 
 		void handle_tap(const labrador::Vector2F& pos);

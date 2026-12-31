@@ -153,6 +153,7 @@ namespace manaclub::game
 			{
 			case rules::Phase::mulligan: return "MULL";
 			case rules::Phase::untap: return "UNTAP";
+			case rules::Phase::upkeep: return "UPKP";
 			case rules::Phase::draw: return "DRAW";
 			case rules::Phase::main_1: return "M1";
 			case rules::Phase::combat_attackers: return "ATK";
@@ -173,6 +174,12 @@ namespace manaclub::game
 			case rules::TriggerEvent::when_enters: return "[ETB]";
 			case rules::TriggerEvent::when_dies: return "[DIES]";
 			case rules::TriggerEvent::when_attacks: return "[ATK]";
+			case rules::TriggerEvent::when_deals_combat_damage: return "[HIT]";
+			case rules::TriggerEvent::at_upkeep: return "[UPK]";
+			case rules::TriggerEvent::at_end_step: return "[END]";
+			case rules::TriggerEvent::when_cast_noncreature: return "[CST]";
+			case rules::TriggerEvent::when_gains_life: return "[LFE]";
+			case rules::TriggerEvent::when_any_creature_dies: return "[MORT]";
 			}
 			return "[TRG]";
 		}
@@ -223,6 +230,14 @@ namespace manaclub::game
 				return "Regrow";
 			case rules::EffectKind::add_mana:
 				return "+Mana " + std::to_string(effect.amount);
+			case rules::EffectKind::fight:
+				return "Fight";
+			case rules::EffectKind::opponent_sacrifices:
+				return "Opp Sac " + std::to_string(std::max(1, effect.amount));
+			case rules::EffectKind::drain_life:
+				return "Drain " + std::to_string(effect.amount);
+			case rules::EffectKind::fetch_basic_land:
+				return "Fetch Land";
 			case rules::EffectKind::none:
 				return "";
 			}

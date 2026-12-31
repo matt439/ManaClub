@@ -184,10 +184,20 @@ namespace manaclub::world
 						"' must use default target.");
 				}
 				break;
+			case rules::EffectKind::drain_life:
+				if (effect.amount < 1)
+				{
+					throw std::runtime_error(
+						context + " 'drain_life' requires amount >= 1.");
+				}
+				break;
 			case rules::EffectKind::none:
 			case rules::EffectKind::destroy_creature:
 			case rules::EffectKind::tap_creature:
 			case rules::EffectKind::buff_until_eot:
+			case rules::EffectKind::fight:
+			case rules::EffectKind::opponent_sacrifices:
+			case rules::EffectKind::fetch_basic_land:
 				break;
 			}
 		}

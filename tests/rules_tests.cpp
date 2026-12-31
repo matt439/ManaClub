@@ -2379,3 +2379,700 @@ TEST_CASE("v2.0 randomized rules fuzz & invariant soak across AI difficulty tier
 		CHECK(match.turn_number <= 220);
 	}
 }
+
+TEST_CASE("v2.5 card enum parsing and formatting")
+{
+	CHECK(to_string(Keyword::double_strike) == "double_strike");
+	CHECK(to_string(Keyword::prowess) == "prowess");
+	CHECK(to_string(Keyword::cant_attack) == "cant_attack");
+	CHECK(to_string(Keyword::cant_block) == "cant_block");
+	CHECK(parse_keyword("double_strike") == Keyword::double_strike);
+	CHECK(parse_keyword("prowess") == Keyword::prowess);
+	CHECK(parse_keyword("cant_attack") == Keyword::cant_attack);
+	CHECK(parse_keyword("cant_block") == Keyword::cant_block);
+
+	CHECK(to_string(TriggerEvent::when_deals_combat_damage) == "when_deals_combat_damage");
+	CHECK(to_string(TriggerEvent::at_upkeep) == "at_upkeep");
+	CHECK(to_string(TriggerEvent::at_end_step) == "at_end_step");
+	CHECK(to_string(TriggerEvent::when_cast_noncreature) == "when_cast_noncreature");
+	CHECK(to_string(TriggerEvent::when_gains_life) == "when_gains_life");
+	CHECK(to_string(TriggerEvent::when_any_creature_dies) == "when_any_creature_dies");
+	CHECK(parse_trigger_event("when_deals_combat_damage") == TriggerEvent::when_deals_combat_damage);
+	CHECK(parse_trigger_event("at_upkeep") == TriggerEvent::at_upkeep);
+	CHECK(parse_trigger_event("at_end_step") == TriggerEvent::at_end_step);
+	CHECK(parse_trigger_event("when_cast_noncreature") == TriggerEvent::when_cast_noncreature);
+	CHECK(parse_trigger_event("when_gains_life") == TriggerEvent::when_gains_life);
+	CHECK(parse_trigger_event("when_any_creature_dies") == TriggerEvent::when_any_creature_dies);
+
+	CHECK(to_string(EffectKind::fight) == "fight");
+	CHECK(to_string(EffectKind::opponent_sacrifices) == "opponent_sacrifices");
+	CHECK(to_string(EffectKind::drain_life) == "drain_life");
+	CHECK(to_string(EffectKind::fetch_basic_land) == "fetch_basic_land");
+	CHECK(parse_effect_kind("fight") == EffectKind::fight);
+	CHECK(parse_effect_kind("opponent_sacrifices") == EffectKind::opponent_sacrifices);
+	CHECK(parse_effect_kind("drain_life") == EffectKind::drain_life);
+	CHECK(parse_effect_kind("fetch_basic_land") == EffectKind::fetch_basic_land);
+
+	CHECK(effect_requires_target(EffectKind::fight));
+	CHECK_FALSE(effect_requires_target(EffectKind::opponent_sacrifices));
+	CHECK_FALSE(effect_requires_target(EffectKind::drain_life));
+	CHECK_FALSE(effect_requires_target(EffectKind::fetch_basic_land));
+}
+
+TEST_CASE("v2.5 double_strike deals damage in both first-strike and regular steps")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("duelist", "Duelist", "2W", 2, 2, { Keyword::double_strike }));
+	catalog.add(make_creature("duel_trmp", "Duelist Trample", "3R", 3, 3, { Keyword::double_strike, Keyword::trample }));
+	catalog.add(make_creature("saboteur", "Saboteur", "2U", 2, 2, { Keyword::double_strike }));
+	CardDef& sab = const_cast<CardDef&>(catalog.require("saboteur"));
+	sab.triggers.push_back(TriggerDef{
+		TriggerEvent::when_deals_combat_damage,
+		SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } });
+
+	SUBCASE("unblocked double_strike hits twice and triggers when_deals_combat_damage twice")
+	{
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "island", "mountain" };
+		const int s = add_perm(match, 0, "saboteur");
+		const std::array<int, 1> atks = { s };
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		CHECK(match.phase == Phase::combat_first_strike_damage);
+		CHECK(match.players[1].life == 18);
+		REQUIRE(match.stack.size() == 1);
+		pass_both(match, catalog); // resolve first draw trigger
+		CHECK(match.players[0].hand.size() == 1);
+		pass_both(match, catalog); // advance to regular combat_damage
+		CHECK(match.phase == Phase::combat_damage);
+		CHECK(match.players[1].life == 16);
+		REQUIRE(match.stack.size() == 1);
+		pass_both(match, catalog); // resolve second draw trigger
+		CHECK(match.players[0].hand.size() == 2);
+	}
+
+	SUBCASE("blocked double_strike kills blocker in first strike and tramples full power in regular")
+	{
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		const int dt = add_perm(match, 0, "duel_trmp");
+		const int bear = add_perm(match, 1, "bear");
+		const std::array<int, 1> atks = { dt };
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ bear, dt } };
+		REQUIRE(declare_blockers(match, catalog, 1, blks));
+		pass_both(match, catalog);
+		CHECK(match.phase == Phase::combat_first_strike_damage);
+		CHECK(find_permanent(match, bear) == nullptr);
+		CHECK(match.players[1].life == 19); // 3 - 2 = 1 trample in first strike
+		pass_both(match, catalog);
+		CHECK(match.phase == Phase::combat_damage);
+		CHECK(match.players[1].life == 16); // full 3 trample in regular step
+	}
+}
+
+TEST_CASE("v2.5 prowess and when_cast_noncreature fire on noncreature spells only")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef mage = make_creature("mage", "Prowess Mage", "1U", 1, 2, { Keyword::prowess });
+	mage.triggers.push_back(TriggerDef{
+		TriggerEvent::when_cast_noncreature,
+		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	catalog.add(mage);
+
+	MatchState match;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	match.players[0].life = 10;
+	add_perm(match, 0, "mountain");
+	add_perm(match, 0, "mountain");
+	add_perm(match, 0, "forest");
+	add_perm(match, 0, "forest");
+	const int m = add_perm(match, 0, "mage");
+	match.players[0].hand = { "bolt", "bear" };
+
+	// Casting noncreature bolt triggers prowess + when_cast_noncreature.
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::player, 1 }));
+	CHECK(match.stack.size() == 3); // bolt + prowess + gain_life
+	pass_both(match, catalog); // gain_life resolves
+	pass_both(match, catalog); // prowess resolves
+	pass_both(match, catalog); // bolt resolves
+	CHECK(match.players[0].life == 11);
+	CHECK(match.players[1].life == 18);
+	CHECK(effective_power(match, *find_permanent(match, m), catalog) == 2);
+	CHECK(effective_toughness(match, *find_permanent(match, m), catalog) == 3);
+
+	// Casting creature bear does NOT trigger prowess or when_cast_noncreature.
+	REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+	CHECK(match.stack.size() == 1);
+	pass_both(match, catalog);
+	CHECK(match.players[0].life == 11);
+	CHECK(effective_power(match, *find_permanent(match, m), catalog) == 2);
+}
+
+TEST_CASE("v2.5 cant_attack and cant_block enforced directly and via Aura")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("pacified_atk", "No Atk", "1W", 2, 2, { Keyword::cant_attack }));
+	catalog.add(make_creature("pacified_blk", "No Blk", "1R", 2, 2, { Keyword::cant_block }));
+	CardDef pacify;
+	pacify.id = "pacify";
+	pacify.name = "Pacify";
+	pacify.cost = parse_mana_cost("1W");
+	pacify.type = CardType::enchantment;
+	pacify.is_aura = true;
+	pacify.grants_keywords.add(Keyword::cant_attack);
+	pacify.grants_keywords.add(Keyword::cant_block);
+	catalog.add(pacify);
+
+	MatchState match;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "plains");
+	const int bear = add_perm(match, 1, "bear");
+	const int no_atk = add_perm(match, 0, "pacified_atk");
+	const int no_blk = add_perm(match, 1, "pacified_blk");
+	const int normal = add_perm(match, 0, "guard");
+
+	CHECK_FALSE(can_attack(match, *find_permanent(match, no_atk), catalog));
+	CHECK(can_attack(match, *find_permanent(match, normal), catalog));
+
+	// Pacify enemy bear so it can neither attack nor block.
+	match.players[0].hand = { "pacify" };
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, bear }));
+	pass_both(match, catalog);
+
+	match.phase = Phase::combat_attackers;
+	match.combat.attackers_declared = false;
+	const std::array<int, 1> atks = { normal };
+	REQUIRE(declare_attackers(match, catalog, 0, atks));
+	CHECK_FALSE(can_block(match, *find_permanent(match, bear), *find_permanent(match, normal), catalog));
+	CHECK_FALSE(can_block(match, *find_permanent(match, no_blk), *find_permanent(match, normal), catalog));
+
+	match.active_player = 1;
+	CHECK_FALSE(can_attack(match, *find_permanent(match, bear), catalog));
+}
+
+TEST_CASE("v2.5 upkeep and end step triggers with smart empty-upkeep skip")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef relic;
+	relic.id = "relic";
+	relic.name = "Dawn Relic";
+	relic.cost = parse_mana_cost("2");
+	relic.type = CardType::artifact;
+	relic.triggers.push_back(TriggerDef{
+		TriggerEvent::at_upkeep,
+		SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+	relic.triggers.push_back(TriggerDef{
+		TriggerEvent::at_end_step,
+		SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+	catalog.add(relic);
+
+	SUBCASE("empty upkeep skips directly to main_1")
+	{
+		MatchState match;
+		match.phase = Phase::end;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[1].library = { "plains", "plains" };
+		pass_both(match, catalog);
+		CHECK(match.turn_number == 2);
+		CHECK(match.active_player == 1);
+		CHECK(match.phase == Phase::main_1);
+	}
+
+	SUBCASE("at_end_step and at_upkeep trigger cleanly")
+	{
+		MatchState match;
+		match.phase = Phase::main_2;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].life = 15;
+		match.players[0].library = { "plains", "plains" };
+		match.players[1].library = { "plains", "plains" };
+		add_perm(match, 0, "relic");
+		add_perm(match, 1, "relic");
+
+		// Main 2 -> End triggers P0's at_end_step (targeted damage 1).
+		pass_both(match, catalog);
+		CHECK(match.phase == Phase::end);
+		REQUIRE(needs_trigger_target(match));
+		REQUIRE(choose_trigger_target(match, catalog, 0, Target{ TargetKind::player, 1 }));
+		pass_both(match, catalog);
+		CHECK(match.players[1].life == 19);
+
+		// End -> Cleanup -> P1 Turn 2 pauses at Phase::upkeep with at_upkeep trigger on stack.
+		pass_both(match, catalog);
+		CHECK(match.turn_number == 2);
+		CHECK(match.active_player == 1);
+		CHECK(match.phase == Phase::upkeep);
+		REQUIRE(match.stack.size() == 1);
+		pass_both(match, catalog); // resolve gain_life 2
+		CHECK(match.players[1].life == 21);
+		pass_both(match, catalog); // leave upkeep -> draw -> main_1
+		CHECK(match.phase == Phase::main_1);
+		CHECK(match.players[1].hand.size() == 1);
+	}
+}
+
+TEST_CASE("v2.5 when_gains_life and when_any_creature_dies triggers")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef pridemate = make_creature("pridemate", "Pridemate", "1W", 2, 2);
+	pridemate.triggers.push_back(TriggerDef{
+		TriggerEvent::when_gains_life,
+		SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+	catalog.add(pridemate);
+
+	CardDef reaper = make_creature("reaper", "Reaper", "2B", 2, 3);
+	reaper.triggers.push_back(TriggerDef{
+		TriggerEvent::when_any_creature_dies,
+		SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } });
+	catalog.add(reaper);
+
+	MatchState match;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	match.players[0].life = 15;
+	match.players[1].life = 15;
+	add_perm(match, 0, "swamp");
+	add_perm(match, 0, "swamp");
+	add_perm(match, 0, "swamp");
+	const int pm = add_perm(match, 0, "pridemate");
+	add_perm(match, 0, "reaper");
+	const int victim = add_perm(match, 1, "bear");
+	match.players[0].hand = { "destroy" };
+
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, victim }));
+	pass_both(match, catalog); // destroy resolves -> triggers reaper drain_life
+	REQUIRE(match.stack.size() == 1);
+	pass_both(match, catalog); // drain_life resolves -> P1 loses 1, P0 gains 1 -> triggers pridemate
+	CHECK(match.players[1].life == 14);
+	CHECK(match.players[0].life == 16);
+	REQUIRE(match.stack.size() == 1);
+	pass_both(match, catalog); // pridemate +1/+1 counter resolves
+	CHECK(effective_power(match, *find_permanent(match, pm), catalog) == 3);
+	CHECK(effective_toughness(match, *find_permanent(match, pm), catalog) == 3);
+}
+
+TEST_CASE("v2.5 Ward enforces generic surcharge only on opponent permanents")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef warded = make_creature("warded", "Ward Knight", "2W", 2, 2);
+	warded.ward_cost = 2;
+	catalog.add(warded);
+	CardDef warded_fight = make_creature("warded_ally", "Ward Ally", "1G", 3, 3);
+	warded_fight.ward_cost = 3;
+	catalog.add(warded_fight);
+	catalog.add(make_spell("clash", "Clash", "G", CardType::sorcery, EffectKind::fight));
+
+	MatchState match;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	const int m1 = add_perm(match, 0, "mountain");
+	const int enemy_w = add_perm(match, 1, "warded");
+	const int own_w = add_perm(match, 0, "warded_ally");
+	match.players[0].hand = { "bolt", "buff" };
+
+	// Self-targeting buff ignores own Ward cost (costs only W).
+	const int p1 = add_perm(match, 0, "plains");
+	CHECK(effective_cast_cost(match, catalog, 0, catalog.require("buff"), Target{ TargetKind::permanent, own_w }).total() == 1);
+	REQUIRE(cast_spell(match, catalog, 0, 1, Target{ TargetKind::permanent, own_w }));
+	pass_both(match, catalog);
+	CHECK(effective_power(match, *find_permanent(match, own_w), catalog) == 4);
+
+	// Bolt (R) targeting opponent's Ward 2 creature costs 2R (only 1 untapped mountain available).
+	const ManaCost bolt_ward = effective_cast_cost(match, catalog, 0, catalog.require("bolt"), Target{ TargetKind::permanent, enemy_w });
+	CHECK(bolt_ward.generic == 2);
+	CHECK(bolt_ward.colored[color_index(ManaColor::red)] == 1);
+	CHECK_FALSE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, enemy_w }));
+
+	// Untap plains + add 1 more land -> now 3 mana available, bolt hits warded creature!
+	find_permanent(match, p1)->tapped = false;
+	add_perm(match, 0, "mountain");
+	CHECK(effective_ward_cost(match, *find_permanent(match, enemy_w), catalog) == 2);
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, enemy_w }));
+	CHECK(find_permanent(match, m1)->tapped);
+	pass_both(match, catalog);
+	CHECK(find_permanent(match, enemy_w) == nullptr);
+}
+
+TEST_CASE("v2.5 2-target spell fight and 1-target trigger fight")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_spell("clash", "Clash", "1G", CardType::sorcery, EffectKind::fight));
+	CardDef brawler = make_creature("brawler", "Brawler", "2G", 3, 4, { Keyword::lifelink });
+	brawler.triggers.push_back(TriggerDef{
+		TriggerEvent::when_enters,
+		SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::creature } });
+	catalog.add(brawler);
+
+	SUBCASE("2-target fight spell honors deathtouch, indestructible, and own-creature zero ward")
+	{
+		CardDef ward_ally = make_creature("ward_ally", "Ward Ally", "1G", 2, 3, { Keyword::deathtouch });
+		ward_ally.ward_cost = 3;
+		catalog.add(ward_ally);
+		catalog.add(make_creature("ind_foe", "Ind Foe", "2W", 1, 1, { Keyword::indestructible }));
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		const int ally = add_perm(match, 0, "ward_ally");
+		const int foe = add_perm(match, 1, "giant");
+		const int ind = add_perm(match, 1, "ind_foe");
+		match.players[0].hand = { "clash" };
+
+		CHECK(spell_requires_secondary_target(catalog.require("clash")));
+		// Only 2 mana available, and own ward_ally's Ward 3 must NOT apply!
+		REQUIRE(cast_spell(match, catalog, 0, 0,
+			Target{ TargetKind::permanent, ally },
+			Target{ TargetKind::permanent, foe }));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, foe) == nullptr); // killed by deathtouch
+		CHECK(find_permanent(match, ally) == nullptr); // 3 damage kills 2/3 ally
+
+		// Fight against indestructible leaves indestructible alive.
+		const int ally2 = add_perm(match, 0, "giant");
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		match.players[0].hand = { "clash" };
+		REQUIRE(cast_spell(match, catalog, 0, 0,
+			Target{ TargetKind::permanent, ally2 },
+			Target{ TargetKind::permanent, ind }));
+		pass_both(match, catalog);
+		REQUIRE(find_permanent(match, ind) != nullptr);
+		REQUIRE(find_permanent(match, ally2) != nullptr);
+	}
+
+	SUBCASE("1-target ETB fight trigger deals simultaneous damage and lifelink")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].life = 10;
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		const int bear = add_perm(match, 1, "bear");
+		match.players[0].hand = { "brawler" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog); // resolves brawler ETB -> trigger waits for target
+		REQUIRE(needs_trigger_target(match));
+		REQUIRE(choose_trigger_target(match, catalog, 0, Target{ TargetKind::permanent, bear }));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, bear) == nullptr);
+		CHECK(match.players[0].life == 13);
+	}
+}
+
+TEST_CASE("v2.5 opponent_sacrifices handles 0, 1, and 2+ creatures and bypasses hexproof/indestructible")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_spell("edict", "Edict", "1B", CardType::sorcery, EffectKind::opponent_sacrifices, 1));
+	catalog.add(make_creature("hex_ind", "Apex", "4G", 5, 5, { Keyword::hexproof, Keyword::indestructible }));
+
+	SUBCASE("0 creatures is a no-op")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "swamp");
+		add_perm(match, 0, "swamp");
+		match.players[0].hand = { "edict" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog);
+		CHECK_FALSE(needs_forced_sacrifice(match));
+	}
+
+	SUBCASE("1 creature is sacrificed immediately bypassing hexproof and indestructible")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "swamp");
+		add_perm(match, 0, "swamp");
+		const int apex = add_perm(match, 1, "hex_ind");
+		match.players[0].hand = { "edict" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog);
+		CHECK_FALSE(needs_forced_sacrifice(match));
+		CHECK(find_permanent(match, apex) == nullptr);
+		CHECK(match.players[1].graveyard.size() == 1);
+	}
+
+	SUBCASE("2+ creatures prompts defending player via PendingSacrifice")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "swamp");
+		add_perm(match, 0, "swamp");
+		const int bear = add_perm(match, 1, "bear");
+		const int apex = add_perm(match, 1, "hex_ind");
+		match.players[0].hand = { "edict" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog);
+		REQUIRE(needs_forced_sacrifice(match));
+		CHECK(match.pending_sacrifice->player == 1);
+		CHECK_FALSE(resolve_forced_sacrifice(match, catalog, 0, bear));
+		REQUIRE(resolve_forced_sacrifice(match, catalog, 1, bear));
+		CHECK_FALSE(needs_forced_sacrifice(match));
+		CHECK(find_permanent(match, bear) == nullptr);
+		CHECK(find_permanent(match, apex) != nullptr);
+	}
+}
+
+TEST_CASE("v2.5 fetch_basic_land handles 0, 1, and 2+ distinct basic colors")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_spell("ramp", "Ramp", "1G", CardType::sorcery, EffectKind::fetch_basic_land));
+
+	SUBCASE("0 basic lands simply shuffles")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.rng_state = 77;
+		match.players[0].library = { "bear", "giant", "dual_wu" };
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		match.players[0].hand = { "ramp" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog);
+		CHECK_FALSE(needs_land_fetch(match));
+		CHECK(match.players[0].library.size() == 3);
+	}
+
+	SUBCASE("1 basic color auto-fetches tapped")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "bear", "island", "dual_wu" };
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		match.players[0].hand = { "ramp" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog);
+		CHECK_FALSE(needs_land_fetch(match));
+		CHECK(match.players[0].library.size() == 2);
+		bool found_tapped_island = false;
+		for (const Permanent& p : match.battlefield)
+		{
+			if (p.controller == 0 && p.card_id == "island" && p.tapped)
+			{
+				found_tapped_island = true;
+			}
+		}
+		CHECK(found_tapped_island);
+	}
+
+	SUBCASE("2+ basic colors prompts PendingLandFetch color picker")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "mountain", "bear" };
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		match.players[0].hand = { "ramp" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, {}));
+		pass_both(match, catalog);
+		REQUIRE(needs_land_fetch(match));
+		CHECK(match.pending_land_fetch->available_colors.size() == 2);
+		CHECK_FALSE(resolve_land_fetch(match, catalog, 0, ManaColor::blue));
+		REQUIRE(resolve_land_fetch(match, catalog, 0, ManaColor::red));
+		CHECK_FALSE(needs_land_fetch(match));
+		bool found_tapped_mtn = false;
+		for (const Permanent& p : match.battlefield)
+		{
+			if (p.controller == 0 && p.card_id == "mountain" && p.tapped)
+			{
+				found_tapped_mtn = true;
+			}
+		}
+		CHECK(found_tapped_mtn);
+	}
+}
+
+TEST_CASE("v2.5 create_puzzle_match preserves exact board, hand, ordered library, and attachments")
+{
+	const CardCatalog catalog = make_test_catalog();
+	PuzzleSpec spec;
+	spec.starting_phase = Phase::main_1;
+	spec.active_player = 0;
+	spec.turn_number = 5;
+	spec.player.life = 4;
+	spec.player.hand = { "bolt" };
+	spec.player.graveyard = { "bear" };
+	spec.player.library = { "plains", "mountain" }; // mountain is top
+	spec.player.battlefield.push_back(PuzzlePermanentSpec{
+		"guard", false, false, false, 2, 1, { "wings" } });
+	spec.opponent.life = 3;
+	spec.opponent.battlefield.push_back(PuzzlePermanentSpec{
+		"giant", true, false, false, 0, 0, {} });
+
+	const MatchState m = create_puzzle_match(spec);
+	CHECK(m.turn_number == 5);
+	CHECK(m.phase == Phase::main_1);
+	CHECK(m.players[0].life == 4);
+	CHECK(m.players[1].life == 3);
+	CHECK(m.players[0].hand == std::vector<std::string>{ "bolt" });
+	CHECK(m.players[0].library.back() == "mountain");
+	REQUIRE(m.battlefield.size() == 3);
+	CHECK(m.battlefield[0].card_id == "guard");
+	CHECK(m.battlefield[0].plus_one_counters == 2);
+	CHECK(m.battlefield[0].damage == 1);
+	CHECK(m.battlefield[1].card_id == "wings");
+	CHECK(m.battlefield[1].attached_to == m.battlefield[0].instance_id);
+	CHECK(effective_keywords(m, m.battlefield[0], catalog).has(Keyword::flying));
+	CHECK(m.battlefield[2].card_id == "giant");
+	CHECK(m.battlefield[2].tapped);
+}
+
+TEST_CASE("v2.5 preview_combat_outcomes matches double strike, deathtouch, trample, lifelink, indestructible")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("ds_trmp_ll", "Apex Duelist", "3WR", 3, 3,
+		{ Keyword::double_strike, Keyword::trample, Keyword::lifelink }));
+	catalog.add(make_creature("dt_wall", "DT Wall", "1B", 1, 4, { Keyword::deathtouch }));
+	catalog.add(make_creature("ind_blk", "Ind Blk", "2W", 1, 1, { Keyword::indestructible }));
+
+	MatchState match;
+	match.phase = Phase::combat_blockers;
+	match.active_player = 0;
+	match.priority_player = 1;
+	const int atk_ds = add_perm(match, 0, "ds_trmp_ll");
+	const int atk_unblk = add_perm(match, 0, "paladin");
+	const int blk_ind = add_perm(match, 1, "ind_blk");
+	const int blk_dt = add_perm(match, 1, "dt_wall");
+
+	const std::array<int, 2> atks = { atk_ds, atk_unblk };
+	const std::array<BlockAssignment, 2> blks = {
+		BlockAssignment{ blk_ind, atk_ds },
+		BlockAssignment{ blk_dt, atk_ds },
+	};
+	const auto previews = preview_combat_outcomes(match, catalog, atks, blks);
+	REQUIRE(previews.size() == 2);
+
+	// Double strike + trample (3) blocked by 1/1 ind (1 dmg in FS, 0 lethal left in reg) and 1/4 dt (2 in FS, 2 in reg -> dies).
+	CHECK(previews[0].attacker_id == atk_ds);
+	CHECK(previews[0].attacker_dies); // dt_wall survives FS and kills attacker in regular step
+	CHECK(previews[0].dead_blocker_ids == std::vector<int>{ blk_dt });
+	CHECK(previews[0].trample_damage_to_player == 1); // 0 in FS (1 to ind, 2 to dt); 1 in reg (0 to ind, 2 to dt, 1 trample)
+	CHECK(previews[0].attacker_lifelink_gain == 6);
+
+	// Unblocked 3/2 lifelink paladin deals 3 unblocked & gains 3 life.
+	CHECK(previews[1].attacker_id == atk_unblk);
+	CHECK_FALSE(previews[1].attacker_dies);
+	CHECK(previews[1].unblocked_damage_to_player == 3);
+	CHECK(previews[1].attacker_lifelink_gain == 3);
+}
+
+TEST_CASE("v2.5 AI soak test with all new keywords, triggers, and effects")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("ds_k", "DS Knight", "2W", 2, 2, { Keyword::double_strike }));
+	CardDef prm = make_creature("prm", "Prowess", "1U", 1, 2, { Keyword::prowess });
+	prm.ward_cost = 1;
+	prm.triggers.push_back(TriggerDef{
+		TriggerEvent::when_cast_noncreature,
+		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	catalog.add(prm);
+	CardDef drain_s = make_spell("drain", "Drain", "1B", CardType::sorcery, EffectKind::drain_life, 2);
+	catalog.add(drain_s);
+	catalog.add(make_spell("edict", "Edict", "1B", CardType::sorcery, EffectKind::opponent_sacrifices, 1));
+	catalog.add(make_spell("clash", "Clash", "1G", CardType::sorcery, EffectKind::fight));
+	catalog.add(make_spell("ramp", "Ramp", "1G", CardType::sorcery, EffectKind::fetch_basic_land));
+	CardDef pac;
+	pac.id = "pac";
+	pac.name = "Pacify";
+	pac.cost = parse_mana_cost("1W");
+	pac.type = CardType::enchantment;
+	pac.is_aura = true;
+	pac.grants_keywords.add(Keyword::cant_attack);
+	pac.grants_keywords.add(Keyword::cant_block);
+	catalog.add(pac);
+	CardDef reaper = make_creature("reaper", "Reaper", "2B", 2, 3);
+	reaper.ward_cost = 1;
+	reaper.triggers.push_back(TriggerDef{
+		TriggerEvent::when_any_creature_dies,
+		SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } });
+	catalog.add(reaper);
+
+	const std::vector<std::string> deck_a = {
+		"plains","plains","plains","plains","plains","plains","plains","plains",
+		"island","island","island","island","island","island","island","island",
+		"ds_k","ds_k","ds_k","ds_k","prm","prm","prm","prm",
+		"guard","guard","guard","guard","pac","pac","pac","pac",
+		"draw2","draw2","freeze","freeze","heal","heal","owl","owl"
+	};
+	const std::vector<std::string> deck_b = {
+		"swamp","swamp","swamp","swamp","swamp","swamp","swamp","swamp",
+		"forest","forest","forest","forest","forest","forest","forest","forest",
+		"reaper","reaper","reaper","reaper","bear","bear","bear","bear",
+		"giant","giant","giant","giant","drain","drain","drain","drain",
+		"edict","edict","edict","clash","clash","ramp","ramp","ramp"
+	};
+
+	const std::array<AiDifficulty, 3> tiers = {
+		AiDifficulty::rookie, AiDifficulty::veteran, AiDifficulty::master
+	};
+	for (std::uint64_t seed = 1; seed <= 45; ++seed)
+	{
+		const AiDifficulty d0 = tiers[static_cast<std::size_t>(seed % 3)];
+		const AiDifficulty d1 = tiers[static_cast<std::size_t>((seed / 3) % 3)];
+		MatchState match = create_match_with_mulligan(deck_a, deck_b, seed * 4211, static_cast<int>(seed % 2));
+		const std::size_t expected_total = total_cards_in_match(match);
+		CHECK(expected_total == 80);
+
+		int steps = 0;
+		while (!match_over(match) && steps < 5000 && match.turn_number <= 200)
+		{
+			int actor = -1;
+			if (match.phase == Phase::mulligan)
+			{
+				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
+			}
+			else if (needs_scry_choice(match)) actor = match.pending_scry->player;
+			else if (needs_forced_discard(match)) actor = match.pending_discard->player;
+			else if (needs_forced_sacrifice(match)) actor = match.pending_sacrifice->player;
+			else if (needs_land_fetch(match)) actor = match.pending_land_fetch->player;
+			else if (needs_trigger_target(match)) actor = match.pending_triggers.front().controller;
+			else if (needs_attacker_declaration(match)) actor = match.active_player;
+			else if (needs_blocker_declaration(match)) actor = 1 - match.active_player;
+			else if (needs_cleanup_discard(match)) actor = match.active_player;
+			else actor = match.priority_player;
+
+			const AiDifficulty diff = (actor == 0) ? d0 : d1;
+			REQUIRE(step_ai(match, catalog, actor, nullptr, diff));
+			CHECK(total_cards_in_match(match) == expected_total);
+			++steps;
+		}
+		CHECK(match_over(match));
+		CHECK(match.turn_number <= 200);
+	}
+}

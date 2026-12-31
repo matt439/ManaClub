@@ -173,6 +173,14 @@ namespace manaclub::game
 				return "REGN";
 			case rules::EffectKind::add_mana:
 				return "+MANA";
+			case rules::EffectKind::fight:
+				return "FGHT";
+			case rules::EffectKind::opponent_sacrifices:
+				return "SAC " + std::to_string(std::max(1, eff.amount));
+			case rules::EffectKind::drain_life:
+				return "DRN " + std::to_string(eff.amount);
+			case rules::EffectKind::fetch_basic_land:
+				return "LAND";
 			case rules::EffectKind::none:
 				return !def.activated_abilities.empty() ? "ACT" : "";
 			}

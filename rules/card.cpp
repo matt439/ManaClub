@@ -132,6 +132,10 @@ namespace manaclub::rules
 		case Keyword::indestructible: return "indestructible";
 		case Keyword::defender: return "defender";
 		case Keyword::flash: return "flash";
+		case Keyword::double_strike: return "double_strike";
+		case Keyword::prowess: return "prowess";
+		case Keyword::cant_attack: return "cant_attack";
+		case Keyword::cant_block: return "cant_block";
 		}
 		return "unknown";
 	}
@@ -161,6 +165,10 @@ namespace manaclub::rules
 		case EffectKind::reanimate_creature: return "reanimate_creature";
 		case EffectKind::return_from_graveyard: return "return_from_graveyard";
 		case EffectKind::add_mana: return "add_mana";
+		case EffectKind::fight: return "fight";
+		case EffectKind::opponent_sacrifices: return "opponent_sacrifices";
+		case EffectKind::drain_life: return "drain_life";
+		case EffectKind::fetch_basic_land: return "fetch_basic_land";
 		}
 		return "unknown";
 	}
@@ -172,6 +180,12 @@ namespace manaclub::rules
 		case TriggerEvent::when_enters: return "when_enters";
 		case TriggerEvent::when_dies: return "when_dies";
 		case TriggerEvent::when_attacks: return "when_attacks";
+		case TriggerEvent::when_deals_combat_damage: return "when_deals_combat_damage";
+		case TriggerEvent::at_upkeep: return "at_upkeep";
+		case TriggerEvent::at_end_step: return "at_end_step";
+		case TriggerEvent::when_cast_noncreature: return "when_cast_noncreature";
+		case TriggerEvent::when_gains_life: return "when_gains_life";
+		case TriggerEvent::when_any_creature_dies: return "when_any_creature_dies";
 		}
 		return "unknown";
 	}
@@ -237,6 +251,10 @@ namespace manaclub::rules
 		if (text == "indestructible") return Keyword::indestructible;
 		if (text == "defender") return Keyword::defender;
 		if (text == "flash") return Keyword::flash;
+		if (text == "double_strike") return Keyword::double_strike;
+		if (text == "prowess") return Keyword::prowess;
+		if (text == "cant_attack") return Keyword::cant_attack;
+		if (text == "cant_block") return Keyword::cant_block;
 		throw std::invalid_argument(
 			"Unknown keyword '" + std::string(text) + "'.");
 	}
@@ -264,6 +282,10 @@ namespace manaclub::rules
 		if (text == "reanimate_creature") return EffectKind::reanimate_creature;
 		if (text == "return_from_graveyard") return EffectKind::return_from_graveyard;
 		if (text == "add_mana") return EffectKind::add_mana;
+		if (text == "fight") return EffectKind::fight;
+		if (text == "opponent_sacrifices") return EffectKind::opponent_sacrifices;
+		if (text == "drain_life") return EffectKind::drain_life;
+		if (text == "fetch_basic_land") return EffectKind::fetch_basic_land;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
 	}
@@ -273,6 +295,12 @@ namespace manaclub::rules
 		if (text == "when_enters") return TriggerEvent::when_enters;
 		if (text == "when_dies") return TriggerEvent::when_dies;
 		if (text == "when_attacks") return TriggerEvent::when_attacks;
+		if (text == "when_deals_combat_damage") return TriggerEvent::when_deals_combat_damage;
+		if (text == "at_upkeep") return TriggerEvent::at_upkeep;
+		if (text == "at_end_step") return TriggerEvent::at_end_step;
+		if (text == "when_cast_noncreature") return TriggerEvent::when_cast_noncreature;
+		if (text == "when_gains_life") return TriggerEvent::when_gains_life;
+		if (text == "when_any_creature_dies") return TriggerEvent::when_any_creature_dies;
 		throw std::invalid_argument(
 			"Unknown trigger event '" + std::string(text) + "'.");
 	}

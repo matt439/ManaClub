@@ -77,7 +77,7 @@ The logical canvas is **`288x512`** (exact 9:16), drawn with
   distinct `Permanent`s for combat, counters, targeting, and triggers)
 - Center phase bar + LIFO stack indicator + deduplicated attack/block arrows
 - Player creature row + grouped land badges
-- Scrollable hand fan + anchored lower-right `PASS`/`RESOLVE` & `CTRL` buttons
+- Overlapping hand fan (zero scroll arrows; selected card pops to front) + anchored lower-right `PASS`/`RESOLVE` & `CTRL` buttons
   (plus `-1 TKN` / `ALL N` stepper buttons when declaring token stack attackers)
 - Tap/hold any card to open a centered Card Inspector overlay; mixed-state
   token stacks pop a compact picker only when targeting needs disambiguation

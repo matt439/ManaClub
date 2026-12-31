@@ -3,7 +3,7 @@
 for ManaClub's original demo pack (content/packs/demo/).
 
 Outputs:
-  content/packs/demo/art/card_art.png   (384x160, 8x5 grid of 48x32 frames, <=256 colors)
+  content/packs/demo/art/card_art.png   (384x192, 8x6 grid of 48x32 frames, <=256 colors)
   content/packs/demo/art/card_art.json  (Labrador spritesheet JSON)
   content/packs/demo/art/portraits.png  (160x64,  5x2 grid of 32x32 frames, <=256 colors)
   content/packs/demo/art/portraits.json (Labrador spritesheet JSON)
@@ -21,6 +21,7 @@ import json
 import math
 import random
 import subprocess
+import sys
 import tempfile
 import wave
 from pathlib import Path
@@ -1271,6 +1272,103 @@ def art_elder_behemoth() -> PixelCanvas:
     return c
 
 
+def art_token_militia() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["w_hi", "sky_peach", "sand_hi"], 0, 22)
+    c.rect(0, 22, 47, 31, "sand_lo")
+    c.line(0, 22, 47, 22, "sand_hi")
+    # Two side-by-side small militia figures with spears & shields
+    for ox in (12, 27):
+        # Spear
+        c.line(ox + 9, 4, ox + 9, 26, "wd_hi", 1)
+        c.poly([(ox + 9, 1), (ox + 7, 5), (ox + 11, 5)], "steel_br", "ink")
+        # Tunic & cloak
+        c.poly([(ox + 1, 26), (ox + 2, 15), (ox + 7, 15), (ox + 8, 26)], "cream", "ink")
+        c.line(ox + 4, 16, ox + 4, 24, "gold_lo")
+        # Head & cap helm
+        c.ellipse(ox + 2, 8, ox + 7, 14, "sk2_mid", "ink")
+        c.rect(ox + 1, 7, ox + 8, 10, "steel_hi", "ink")
+        c.dot(ox + 6, 11, "ink")
+        # Round wooden shield with gold rim
+        c.ellipse(ox - 2, 15, ox + 4, 22, "wd_mid", "gold")
+        c.dot(ox + 1, 18, "gold_hi")
+    c.bevel_frame("w_br", "w_dk")
+    return c
+
+
+def art_token_sapling() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["g_mid", "g_hi", "g_br"], 0, 21)
+    c.rect(0, 21, 47, 31, "g_dk")
+    c.ellipse(6, 22, 42, 30, "g_lo")
+    # Walking sprout legs & bark body
+    c.line(20, 21, 17, 27, "wd_mid", 2)
+    c.line(28, 21, 31, 27, "wd_mid", 2)
+    c.ellipse(17, 12, 31, 24, "wd_mid", "ink")
+    c.ellipse(19, 14, 28, 21, "wd_hi")
+    # Bright glowing eyes
+    c.dot(21, 17, "gold_hi")
+    c.dot(27, 17, "gold_hi")
+    # Leaf crest
+    c.line(24, 12, 24, 6, "g_lo", 2)
+    c.poly([(24, 9), (14, 5), (17, 12)], "g_hi", "g_dk")
+    c.poly([(24, 9), (34, 4), (31, 12)], "g_lime", "g_dk")
+    c.ellipse(22, 3, 26, 7, "g_lime")
+    # Tiny moss flecks
+    c.dot(11, 25, "g_hi")
+    c.dot(37, 24, "g_lime")
+    c.bevel_frame("g_lime", "g_dk")
+    return c
+
+
+def art_muster_banner() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["gold_lo", "gold", "w_br"], 0, 24)
+    c.rect(0, 24, 47, 31, "w_dk")
+    # Tilted wooden banner staff
+    c.line(14, 28, 20, 3, "wd_hi", 2)
+    c.dot(20, 2, "gold_hi")
+    # Fluttering ivory-and-gold war banner
+    c.poly([(20, 5), (41, 7), (36, 13), (42, 18), (18, 19)], "cream", "ink")
+    c.line(20, 7, 38, 9, "gold_hi")
+    c.line(19, 17, 39, 16, "gold_hi")
+    # Sunburst emblem on banner
+    c.ellipse(25, 9, 32, 16, "gold", "gold_dk")
+    c.dot(28, 12, "w_br")
+    # Raised spear tips along the bottom
+    for sx in (6, 11, 24, 30, 36, 42):
+        c.line(sx, 31, sx, 23, "wd_mid")
+        c.poly([(sx, 20), (sx - 2, 24), (sx + 2, 24)], "steel_br", "ink")
+    c.bevel_frame("gold_hi", "w_dk")
+    return c
+
+
+def art_grove_broodkeeper() -> PixelCanvas:
+    c = PixelCanvas(48, 32)
+    c.grad_v(["sky_peach", "g_hi", "g_mid"], 0, 23)
+    c.rect(0, 23, 47, 31, "g_dk")
+    # Sunlit glade patch
+    c.ellipse(10, 21, 38, 30, "g_lo")
+    # Hooded green druid at center
+    c.poly([(17, 26), (19, 13), (29, 13), (31, 26)], "g_lo", "ink")
+    c.poly([(20, 25), (22, 15), (26, 15), (28, 25)], "g_mid")
+    c.ellipse(19, 5, 29, 14, "g_mid", "ink")
+    c.ellipse(21, 8, 27, 13, "sk1_mid")
+    c.dot(23, 10, "ink")
+    c.dot(26, 10, "ink")
+    # Glowing druid staff
+    c.line(31, 26, 33, 6, "wd_hi", 2)
+    c.ellipse(30, 3, 36, 9, "gold_hi", "gold_dk")
+    # Two tiny rising sprouts flanking the druid
+    for lx in (10, 39):
+        c.line(lx, 25, lx, 19, "wd_mid", 2)
+        c.ellipse(lx - 3, 15, lx, 19, "g_hi")
+        c.ellipse(lx, 15, lx + 3, 19, "g_lime")
+        c.dot(lx, 22, "gold_hi")
+    c.bevel_frame("g_br", "g_dk")
+    return c
+
+
 CARD_ART_LIST: list[tuple[str, Callable[[], PixelCanvas]]] = [
     # Lands (0..4)
     ("demo_plains", art_plains),
@@ -1318,6 +1416,11 @@ CARD_ART_LIST: list[tuple[str, Callable[[], PixelCanvas]]] = [
     ("demo_canopy_guide", art_canopy_guide),
     ("demo_wild_blessing", art_wild_blessing),
     ("demo_elder_behemoth", art_elder_behemoth),
+    # Tokens & token makers (40..43)
+    ("demo_token_militia", art_token_militia),
+    ("demo_token_sapling", art_token_sapling),
+    ("demo_muster_banner", art_muster_banner),
+    ("demo_grove_broodkeeper", art_grove_broodkeeper),
 ]
 
 
@@ -1613,7 +1716,7 @@ def build_spritesheet(
     json_path: Path,
     transparent: bool = False,
 ) -> tuple[int, int, int, int]:
-    assert len(items) == cols * rows, f"Expected {cols * rows} items, got {len(items)}"
+    assert len(items) <= cols * rows, f"Expected <= {cols * rows} items, got {len(items)}"
     sheet = Image.new("RGBA", (cols * fw, rows * fh), (0, 0, 0, 0) if transparent else C("bg"))
     entries: list[tuple[str, int, int, int, int]] = []
     for idx, (name, fn) in enumerate(items):
@@ -1935,11 +2038,12 @@ def synthesize_duel_bgm() -> list[float]:
 
 
 def main() -> None:
+    art_only = "--art-only" in sys.argv[1:]
     ART_DIR.mkdir(parents=True, exist_ok=True)
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
     ca_w, ca_h, ca_c, ca_n = build_spritesheet(
-        CARD_ART_LIST, 8, 5, 48, 32,
+        CARD_ART_LIST, 8, 6, 48, 32,
         ART_DIR / "card_art.png", ART_DIR / "card_art.json",
         transparent=False,
     )
@@ -1954,14 +2058,15 @@ def main() -> None:
         transparent=True,
     )
 
-    club_bytes = normalize_and_transcode_ogg(synthesize_club_bgm(), AUDIO_DIR / "club_bgm.ogg")
-    duel_bytes = normalize_and_transcode_ogg(synthesize_duel_bgm(), AUDIO_DIR / "duel_bgm.ogg")
-
     print(f"card_art.png : {ca_w}x{ca_h}, {ca_c} unique colors, {ca_n} frames")
     print(f"portraits.png: {pr_w}x{pr_h}, {pr_c} unique colors, {pr_n} frames")
     print(f"badges.png   : {bg_w}x{bg_h}, {bg_c} unique colors, {bg_n} frames")
-    print(f"club_bgm.ogg : {club_bytes} bytes ({club_bytes / 1024:.1f} KB)")
-    print(f"duel_bgm.ogg : {duel_bytes} bytes ({duel_bytes / 1024:.1f} KB)")
+
+    if not art_only:
+        club_bytes = normalize_and_transcode_ogg(synthesize_club_bgm(), AUDIO_DIR / "club_bgm.ogg")
+        duel_bytes = normalize_and_transcode_ogg(synthesize_duel_bgm(), AUDIO_DIR / "duel_bgm.ogg")
+        print(f"club_bgm.ogg : {club_bytes} bytes ({club_bytes / 1024:.1f} KB)")
+        print(f"duel_bgm.ogg : {duel_bytes} bytes ({duel_bytes / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

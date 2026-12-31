@@ -186,8 +186,6 @@ namespace manaclub::game
 		std::string inspected_wrapped_rules_;
 		std::string inspected_wrapped_flavor_;
 
-		int hand_scroll_ = 0;
-
 		float ai_timer_ = 0.0f;
 		float auto_pass_timer_ = 0.0f;
 		std::string toast_text_;

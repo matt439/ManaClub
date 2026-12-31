@@ -439,6 +439,50 @@
         "w": 48,
         "h": 32
       }
+    },
+    {
+      "name": "demo_token_militia",
+      "position": {
+        "x": 0,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_token_sapling",
+      "position": {
+        "x": 48,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_muster_banner",
+      "position": {
+        "x": 96,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_grove_broodkeeper",
+      "position": {
+        "x": 144,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
     }
   ],
   "animation_strips": []

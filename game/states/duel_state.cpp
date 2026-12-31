@@ -24,7 +24,6 @@ namespace manaclub::game
 	{
 		constexpr int human_player = 0;
 		constexpr int ai_player = 1;
-		constexpr int visible_hand_cards = 5;
 		constexpr int stack_items_per_page = 5;
 		constexpr int picker_items_per_page = 6;
 		constexpr int gy_items_per_page = 6;
@@ -50,9 +49,7 @@ namespace manaclub::game
 		const labrador::RectangleF player_life_rect(6.0f, 286.0f, 40.0f, 20.0f);
 		const labrador::RectangleF player_gy_btn_rect(238.0f, 286.0f, 44.0f, 20.0f);
 
-		// Hand scroll arrows & undo.
-		const labrador::RectangleF hand_scroll_left(2.0f, 356.0f, 14.0f, 54.0f);
-		const labrador::RectangleF hand_scroll_right(272.0f, 356.0f, 14.0f, 54.0f);
+		// Undo manual land taps.
 		const labrador::RectangleF undo_tap_rect(234.0f, 250.0f, 48.0f, 26.0f);
 
 		// Bottom one-thumb action bar (y=452..512).
@@ -549,7 +546,6 @@ namespace manaclub::game
 		this->show_rules_help_ = false;
 		this->show_menu_overlay_ = false;
 		this->close_inspector();
-		this->hand_scroll_ = 0;
 		this->ai_timer_ = ai_step_delay;
 		this->auto_pass_timer_ = auto_pass_delay;
 		this->player_life_flash_ = 0.0f;
@@ -828,28 +824,36 @@ namespace manaclub::game
 	{
 		std::vector<CardLayoutItem> items;
 		const auto& hand = this->match_.players[human_player].hand;
-		if (hand.empty())
+		const int n = static_cast<int>(hand.size());
+		if (n <= 0)
 		{
 			return items;
 		}
-		const int max_scroll = std::max(0, static_cast<int>(hand.size()) - visible_hand_cards);
-		const int start = std::clamp(this->hand_scroll_, 0, max_scroll);
-		const int count = std::min(visible_hand_cards, static_cast<int>(hand.size()) - start);
 		constexpr float card_w = 48.0f;
 		constexpr float card_h = 92.0f;
-		constexpr float gap = 3.0f;
-		const float total_w = static_cast<float>(count) * card_w + static_cast<float>(count - 1) * gap;
+		constexpr float max_span = 276.0f;
+		const float step = (n <= 5)
+			? (card_w + 5.0f)
+			: std::max(16.0f, std::floor((max_span - card_w) / static_cast<float>(n - 1)));
+		const float total_w = card_w + static_cast<float>(n - 1) * step;
 		const float base_x = std::floor((logical_width - total_w) * 0.5f);
 
-		for (int i = 0; i < count; ++i)
+		items.reserve(hand.size());
+		for (int i = 0; i < n; ++i)
 		{
-			const std::size_t hand_idx = static_cast<std::size_t>(start + i);
+			const std::size_t hand_idx = static_cast<std::size_t>(i);
 			const bool is_selected = this->selected_hand_index_.has_value() &&
 				*this->selected_hand_index_ == hand_idx;
-			const float y = is_selected ? 334.0f : 344.0f;
+			float arch_y = 0.0f;
+			if (n >= 4)
+			{
+				const float t = (2.0f * static_cast<float>(i) / static_cast<float>(n - 1)) - 1.0f;
+				arch_y = std::round(t * t * 5.0f);
+			}
+			const float y = is_selected ? 322.0f : (342.0f + arch_y);
 			items.push_back(CardLayoutItem{
 				hand_idx,
-				labrador::RectangleF(base_x + static_cast<float>(i) * (card_w + gap), y, card_w, card_h),
+				labrador::RectangleF(base_x + static_cast<float>(i) * step, y, card_w, card_h),
 			});
 		}
 		return items;
@@ -2007,55 +2011,74 @@ namespace manaclub::game
 
 	void DuelState::handle_hand_tap(const labrador::Vector2F& pos)
 	{
-		if (contains(hand_scroll_left, pos))
+		const std::vector<CardLayoutItem> layout = this->compute_hand_layout();
+		std::optional<std::size_t> hit_index;
+		if (this->selected_hand_index_.has_value())
 		{
-			this->hand_scroll_ = std::max(0, this->hand_scroll_ - 1);
-			this->session_->audio.play_sfx(SfxId::ui_tap);
-			return;
-		}
-		if (contains(hand_scroll_right, pos))
-		{
-			const int max_s = std::max(0, static_cast<int>(this->match_.players[human_player].hand.size()) - visible_hand_cards);
-			this->hand_scroll_ = std::min(max_s, this->hand_scroll_ + 1);
-			this->session_->audio.play_sfx(SfxId::ui_tap);
-			return;
-		}
-
-		for (const CardLayoutItem& item : this->compute_hand_layout())
-		{
-			if (!contains(item.rect, pos))
+			for (const CardLayoutItem& item : layout)
 			{
-				continue;
+				if (item.hand_index == *this->selected_hand_index_ && contains(item.rect, pos))
+				{
+					hit_index = item.hand_index;
+					break;
+				}
 			}
-			if (this->selected_hand_index_.has_value() && *this->selected_hand_index_ == item.hand_index)
+		}
+		if (!hit_index.has_value())
+		{
+			for (auto it = layout.rbegin(); it != layout.rend(); ++it)
 			{
-				if (rules::needs_cleanup_discard(this->match_) &&
-					this->match_.active_player == human_player)
+				if (contains(it->rect, pos))
 				{
-					this->trigger_primary_action();
+					hit_index = it->hand_index;
+					break;
 				}
-				else
-				{
-					this->try_play_or_begin_targeting(item.hand_index);
-				}
+			}
+		}
+		if (!hit_index.has_value())
+		{
+			return;
+		}
+		if (this->selected_hand_index_.has_value() && *this->selected_hand_index_ == *hit_index)
+		{
+			if (rules::needs_cleanup_discard(this->match_) &&
+				this->match_.active_player == human_player)
+			{
+				this->trigger_primary_action();
 			}
 			else
 			{
-				this->selected_hand_index_ = item.hand_index;
-				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->try_play_or_begin_targeting(*hit_index);
 			}
-			return;
+		}
+		else
+		{
+			this->selected_hand_index_ = *hit_index;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 	}
 
 	void DuelState::handle_long_press(const labrador::Vector2F& pos)
 	{
-		for (const CardLayoutItem& item : this->compute_hand_layout())
+		const std::vector<CardLayoutItem> hand_layout = this->compute_hand_layout();
+		if (this->selected_hand_index_.has_value())
 		{
-			if (contains(item.rect, pos))
+			for (const CardLayoutItem& item : hand_layout)
+			{
+				if (item.hand_index == *this->selected_hand_index_ && contains(item.rect, pos))
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->open_inspector(this->match_.players[human_player].hand[item.hand_index]);
+					return;
+				}
+			}
+		}
+		for (auto it = hand_layout.rbegin(); it != hand_layout.rend(); ++it)
+		{
+			if (contains(it->rect, pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->open_inspector(this->match_.players[human_player].hand[item.hand_index]);
+				this->open_inspector(this->match_.players[human_player].hand[it->hand_index]);
 				return;
 			}
 		}
@@ -3195,24 +3218,37 @@ namespace manaclub::game
 			"G:" + std::to_string(p0.graveyard.size()), pal, true,
 			this->show_graveyard_modal_ && this->graveyard_owner_ == human_player);
 
-		// === Scrollable Hand Strip (y=310..450) ===
+		// === Overlapping Hand Fan (y=310..450, zero scroll arrows) ===
 		const auto hand_layout = this->compute_hand_layout();
+		const CardLayoutItem* selected_hand_item = nullptr;
 		for (const CardLayoutItem& item : hand_layout)
 		{
+			const bool selected = this->selected_hand_index_.has_value() &&
+				*this->selected_hand_index_ == item.hand_index;
+			if (selected)
+			{
+				selected_hand_item = &item;
+				continue;
+			}
 			const rules::CardDef* def = this->catalog_.find(p0.hand[item.hand_index]);
 			if (def == nullptr) continue;
 			const bool playable = !human_trig &&
 				(rules::can_play_land(this->match_, this->catalog_, human_player, item.hand_index) ||
 					rules::can_cast_card(this->match_, this->catalog_, human_player, item.hand_index));
-			const bool selected = this->selected_hand_index_.has_value() &&
-				*this->selected_hand_index_ == item.hand_index;
 			draw_hand_card_tile(list, resources, small_font, item.rect, *def,
-				pal, playable, selected, assets);
+				pal, playable, false, assets);
 		}
-		if (p0.hand.size() > visible_hand_cards)
+		if (selected_hand_item != nullptr)
 		{
-			draw_button(list, resources, small_font, hand_scroll_left, "<", pal);
-			draw_button(list, resources, small_font, hand_scroll_right, ">", pal);
+			const rules::CardDef* def = this->catalog_.find(p0.hand[selected_hand_item->hand_index]);
+			if (def != nullptr)
+			{
+				const bool playable = !human_trig &&
+					(rules::can_play_land(this->match_, this->catalog_, human_player, selected_hand_item->hand_index) ||
+						rules::can_cast_card(this->match_, this->catalog_, human_player, selected_hand_item->hand_index));
+				draw_hand_card_tile(list, resources, small_font, selected_hand_item->rect, *def,
+					pal, playable, true, assets);
+			}
 		}
 
 		// === Bottom Action Bar (y=452..512) ===

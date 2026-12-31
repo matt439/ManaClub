@@ -759,7 +759,7 @@
       "toughness": 1,
       "rules_text": "Token creature.",
       "flavor_text": "Ordinary townsfolk answering the horn.",
-      "art": "demo_ward_guard"
+      "art": "demo_token_militia"
     },
     {
       "id": "demo_token_sapling",
@@ -773,7 +773,7 @@
       "toughness": 1,
       "rules_text": "Token creature.",
       "flavor_text": "Fresh shoots eager to fill the glade.",
-      "art": "demo_sapling_tender"
+      "art": "demo_token_sapling"
     },
     {
       "id": "demo_muster_banner",
@@ -789,7 +789,7 @@
       },
       "rules_text": "Create two 1/1 white Soldier tokens.",
       "flavor_text": "Raise the cloth and the courtyard fills.",
-      "art": "demo_rally_guard"
+      "art": "demo_muster_banner"
     },
     {
       "id": "demo_grove_broodkeeper",
@@ -812,7 +812,7 @@
       ],
       "rules_text": "When Grove Broodkeeper enters, create two 1/1 green Plant tokens.",
       "flavor_text": "Where she steps, a small forest follows.",
-      "art": "demo_canopy_guide"
+      "art": "demo_grove_broodkeeper"
     }
   ]
 }

@@ -1,0 +1,2017 @@
+#include "game/states/club_overworld_state.h"
+
+#include "engine/core/state_context.h"
+#include "engine/input/keyboard.h"
+#include "engine/math/rectanglef.h"
+#include "engine/render/render_resources.h"
+#include "game/states/booster_open_state.h"
+#include "game/states/card_gallery_state.h"
+#include "game/states/club_hall_state.h"
+#include "game/states/deck_builder_state.h"
+#include "game/states/duel_state.h"
+#include "game/states/settings_state.h"
+#include "game/states/shop_state.h"
+#include "game/states/title_state.h"
+#include "game/states/victory_state.h"
+#include "world/campaign.h"
+#include "world/club.h"
+#include "world/pack.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		constexpr float step_duration_sec = 0.14f;
+		constexpr float room_height_px =
+			static_cast<float>(overworld_room_height) * overworld_tile_px; // 256px
+
+		// Top HUD bar sits neatly over row 0 (top wall, y=0..32).
+		const labrador::RectangleF hud_bar_rect(0.0f, 0.0f, logical_width, 32.0f);
+		const labrador::RectangleF hud_prev_btn(0.0f, 0.0f, 32.0f, 32.0f);
+		const labrador::RectangleF hud_next_btn(256.0f, 0.0f, 32.0f, 32.0f);
+		const labrador::RectangleF hud_badge_rect(35.0f, 5.0f, 22.0f, 22.0f);
+
+		// Bottom half (y=256..512): deck strip + handheld controls + 5-button nav dock.
+		const labrador::RectangleF deck_strip_full_rect(8.0f, 260.0f, 272.0f, 36.0f);
+		const labrador::RectangleF deck_strip_short_rect(8.0f, 260.0f, 178.0f, 36.0f);
+		const labrador::RectangleF free_pack_btn(192.0f, 260.0f, 88.0f, 36.0f);
+
+		const labrador::RectangleF controls_panel_rect(8.0f, 302.0f, 272.0f, 150.0f);
+
+		// Virtual D-pad (each directional button is 40x40px).
+		const labrador::RectangleF dpad_up_btn(54.0f, 315.0f, 40.0f, 40.0f);
+		const labrador::RectangleF dpad_left_btn(14.0f, 355.0f, 40.0f, 40.0f);
+		const labrador::RectangleF dpad_center_rect(54.0f, 355.0f, 40.0f, 40.0f);
+		const labrador::RectangleF dpad_right_btn(94.0f, 355.0f, 40.0f, 40.0f);
+		const labrador::RectangleF dpad_down_btn(54.0f, 395.0f, 40.0f, 40.0f);
+
+		// Action buttons (A/B diagonal Game Boy layout).
+		const labrador::RectangleF btn_a_rect(212.0f, 342.0f, 56.0f, 56.0f);
+		const labrador::RectangleF btn_b_rect(152.0f, 376.0f, 52.0f, 48.0f);
+
+		// Bottom 5-button nav dock (matches ClubHallState).
+		const labrador::RectangleF nav_list_btn(8.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_decks_btn(63.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_shop_btn(118.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_cards_btn(173.0f, 458.0f, 52.0f, 48.0f);
+		const labrador::RectangleF nav_menu_btn(228.0f, 458.0f, 52.0f, 48.0f);
+
+		// Dialogue Mode layout (replaces bottom half y=256..512).
+		const labrador::RectangleF dlg_panel_rect(8.0f, 262.0f, 272.0f, 242.0f);
+		const labrador::RectangleF dlg_portrait_rect(16.0f, 270.0f, 64.0f, 64.0f);
+		const labrador::RectangleF dlg_speech_rect(16.0f, 340.0f, 256.0f, 78.0f);
+		const labrador::RectangleF dlg_duel_btn(16.0f, 454.0f, 124.0f, 42.0f);
+		const labrador::RectangleF dlg_close_btn(148.0f, 454.0f, 124.0f, 42.0f);
+
+		labrador::Colour mix_colour(
+			const labrador::Colour& a,
+			const labrador::Colour& b,
+			float t) noexcept
+		{
+			return labrador::Colour(
+				a.r + (b.r - a.r) * t,
+				a.g + (b.g - a.g) * t,
+				a.b + (b.b - a.b) * t,
+				1.0f);
+		}
+
+		const char* role_label(world::NpcRole role) noexcept
+		{
+			switch (role)
+			{
+			case world::NpcRole::member: return "MEMBER";
+			case world::NpcRole::leader: return "LEADER";
+			case world::NpcRole::champion: return "CHAMPION";
+			}
+			return "MEMBER";
+		}
+
+		void draw_role_pill(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const labrador::RectangleF& rect,
+			world::NpcRole role,
+			const PaletteColours& palette,
+			bool dimmed)
+		{
+			labrador::Colour border = palette.border;
+			labrador::Colour fill = palette.panel_alt;
+			labrador::Colour ink = palette.text_muted;
+
+			if (!dimmed)
+			{
+				if (role == world::NpcRole::champion)
+				{
+					border = palette.text;
+					fill = palette.accent;
+					ink = contrasting_ink(fill);
+				}
+				else if (role == world::NpcRole::leader)
+				{
+					border = palette.accent;
+					fill = palette.danger;
+					ink = contrasting_ink(fill);
+				}
+			}
+
+			draw_panel(list, rect, border, fill, 1.0f);
+			draw_centered_text(list, resources, small_font, rect, role_label(role), ink);
+		}
+
+		std::string badge_unlock_message(int required_badges)
+		{
+			return "Earn " + std::to_string(required_badges) +
+				(required_badges == 1 ? " badge" : " badges") + " to unlock";
+		}
+
+		labrador::RectangleF tile_rect(int tx, int ty) noexcept
+		{
+			return labrador::RectangleF(
+				static_cast<float>(tx) * overworld_tile_px,
+				static_cast<float>(ty) * overworld_tile_px,
+				overworld_tile_px,
+				overworld_tile_px);
+		}
+
+		void draw_corner_brackets(
+			labrador::DrawList& list,
+			const labrador::RectangleF& rect,
+			const labrador::Colour& colour,
+			float arm = 6.0f,
+			float thick = 2.0f)
+		{
+			const float x0 = rect.x;
+			const float y0 = rect.y;
+			const float x1 = rect.x + rect.width;
+			const float y1 = rect.y + rect.height;
+
+			list.draw_rect(labrador::RectangleF(x0, y0, arm, thick), colour);
+			list.draw_rect(labrador::RectangleF(x0, y0, thick, arm), colour);
+
+			list.draw_rect(labrador::RectangleF(x1 - arm, y0, arm, thick), colour);
+			list.draw_rect(labrador::RectangleF(x1 - thick, y0, thick, arm), colour);
+
+			list.draw_rect(labrador::RectangleF(x0, y1 - thick, arm, thick), colour);
+			list.draw_rect(labrador::RectangleF(x0, y1 - arm, thick, arm), colour);
+
+			list.draw_rect(labrador::RectangleF(x1 - arm, y1 - thick, arm, thick), colour);
+			list.draw_rect(labrador::RectangleF(x1 - thick, y1 - arm, thick, arm), colour);
+		}
+
+		void draw_wall_tile(
+			labrador::DrawList& list,
+			const labrador::RectangleF& r,
+			int tx,
+			int ty,
+			const ClubRoomTheme& theme,
+			const ClubRoom& room)
+		{
+			const labrador::Colour dark_mortar = mix_colour(theme.wall_base, labrador::Colour::black, 0.35f);
+			const labrador::Colour brick_alt = mix_colour(theme.wall_base, labrador::Colour::white, 0.06f);
+			list.draw_rect(r, dark_mortar);
+
+			// Crisp 2x brick courses (16x8 logical bricks).
+			for (int row = 0; row < 4; ++row)
+			{
+				const float by = r.y + static_cast<float>(row) * 8.0f;
+				const float offset = (row % 2 == 0) ? 0.0f : 8.0f;
+				for (int bx_i = -1; bx_i < 3; ++bx_i)
+				{
+					const float raw_x = r.x + offset + static_cast<float>(bx_i) * 16.0f + 1.0f;
+					const float x0 = std::max(r.x + 1.0f, raw_x);
+					const float x1 = std::min(r.x + r.width - 1.0f, raw_x + 14.0f);
+					if (x1 > x0)
+					{
+						const bool alt = ((tx + ty + row + bx_i) & 1) == 0;
+						list.draw_rect(
+							labrador::RectangleF(x0, by + 1.0f, x1 - x0, 6.0f),
+							alt ? theme.wall_base : brick_alt);
+					}
+				}
+			}
+
+			// Inner baseboard / trim where wall borders floor.
+			if (ty == 0)
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y + 28.0f, r.width, 4.0f), theme.wall_trim);
+			}
+			else if (ty == overworld_room_height - 1)
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y, r.width, 4.0f), theme.wall_trim);
+			}
+			if (tx == 0 && ty > 0 && ty < overworld_room_height - 1)
+			{
+				list.draw_rect(labrador::RectangleF(r.x + 28.0f, r.y, 4.0f, r.height), theme.wall_trim);
+			}
+			if (tx == overworld_room_width - 1 && ty > 0 && ty < overworld_room_height - 1)
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y, 4.0f, r.height), theme.wall_trim);
+			}
+			(void)room;
+		}
+
+		void draw_floor_tile(
+			labrador::DrawList& list,
+			const labrador::RectangleF& r,
+			int tx,
+			int ty,
+			const ClubRoomTheme& theme)
+		{
+			const bool light_tile = ((tx + ty) & 1) == 0;
+			const labrador::Colour base = light_tile ? theme.floor_light : theme.floor_dark;
+			const labrador::Colour speck = mix_colour(base, labrador::Colour::black, 0.14f);
+			const labrador::Colour sheen = mix_colour(base, labrador::Colour::white, 0.08f);
+
+			list.draw_rect(r, base);
+			// 2x pixel bevel + subtle checkered 16x16 sub-tiles.
+			list.draw_rect(labrador::RectangleF(r.x, r.y, 32.0f, 2.0f), sheen);
+			list.draw_rect(labrador::RectangleF(r.x, r.y + 16.0f, 32.0f, 2.0f), speck);
+			list.draw_rect(labrador::RectangleF(r.x + 16.0f, r.y, 2.0f, 32.0f), speck);
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 4.0f, 2.0f), speck);
+			list.draw_rect(labrador::RectangleF(r.x + 22.0f, r.y + 22.0f, 4.0f, 2.0f), sheen);
+		}
+
+		void draw_carpet_tile(
+			labrador::DrawList& list,
+			const labrador::RectangleF& r,
+			int tx,
+			int ty,
+			const ClubRoom& room,
+			const ClubRoomTheme& theme)
+		{
+			list.draw_rect(r, theme.carpet_main);
+			const labrador::Colour inner = mix_colour(theme.carpet_main, labrador::Colour::white, 0.12f);
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 4.0f, 24.0f, 24.0f), inner);
+
+			// Gold/accent woven diamond motif.
+			const std::array<labrador::Vector2F, 4> diamond = {{
+				labrador::Vector2F(r.x + 16.0f, r.y + 10.0f),
+				labrador::Vector2F(r.x + 22.0f, r.y + 16.0f),
+				labrador::Vector2F(r.x + 16.0f, r.y + 22.0f),
+				labrador::Vector2F(r.x + 10.0f, r.y + 16.0f),
+			}};
+			list.draw_polygon(diamond, theme.carpet_trim.premultiplied(0.55f));
+			list.draw_rect(labrador::RectangleF(r.x + 14.0f, r.y + 14.0f, 4.0f, 4.0f), theme.carpet_main);
+
+			// Draw border trim only on outer carpet edges.
+			const auto is_carpet_like = [&](int nx, int ny) noexcept
+			{
+				const RoomTile t = tile_at(room, GridPos{ nx, ny });
+				return t == RoomTile::carpet || t == RoomTile::door || t == RoomTile::plinth;
+			};
+			if (!is_carpet_like(tx, ty - 1))
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y, 32.0f, 3.0f), theme.carpet_trim);
+			}
+			if (!is_carpet_like(tx, ty + 1))
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y + 29.0f, 32.0f, 3.0f), theme.carpet_trim);
+			}
+			if (!is_carpet_like(tx - 1, ty))
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y, 3.0f, 32.0f), theme.carpet_trim);
+			}
+			if (!is_carpet_like(tx + 1, ty))
+			{
+				list.draw_rect(labrador::RectangleF(r.x + 29.0f, r.y, 3.0f, 32.0f), theme.carpet_trim);
+			}
+		}
+
+		void draw_table_tile(
+			labrador::DrawList& list,
+			const labrador::RectangleF& r,
+			int tx,
+			int ty,
+			const ClubRoomTheme& theme)
+		{
+			draw_floor_tile(list, r, tx, ty, theme);
+
+			// Ground shadow under duel table.
+			list.draw_rect(labrador::RectangleF(r.x + 2.0f, r.y + 24.0f, 28.0f, 6.0f),
+				labrador::Colour::black.premultiplied(0.38f));
+
+			// Wooden legs.
+			const labrador::Colour wood_dark = mix_colour(theme.table_wood, labrador::Colour::black, 0.35f);
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 20.0f, 4.0f, 8.0f), wood_dark);
+			list.draw_rect(labrador::RectangleF(r.x + 24.0f, r.y + 20.0f, 4.0f, 8.0f), wood_dark);
+
+			// Tabletop frame & felt playmat.
+			list.draw_rect(labrador::RectangleF(r.x + 2.0f, r.y + 4.0f, 28.0f, 18.0f), wood_dark);
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 14.0f), theme.table_wood);
+			list.draw_rect(labrador::RectangleF(r.x + 6.0f, r.y + 8.0f, 20.0f, 10.0f), theme.table_felt);
+
+			// Tiny deck boxes / duel zone divider line on felt.
+			list.draw_rect(labrador::RectangleF(r.x + 15.0f, r.y + 8.0f, 2.0f, 10.0f),
+				labrador::Colour(236, 232, 218).premultiplied(0.45f));
+			list.draw_rect(labrador::RectangleF(r.x + 8.0f, r.y + 10.0f, 4.0f, 6.0f),
+				labrador::Colour(236, 224, 188));
+			list.draw_rect(labrador::RectangleF(r.x + 20.0f, r.y + 10.0f, 4.0f, 6.0f),
+				labrador::Colour(214, 184, 118));
+		}
+
+		void draw_plinth_tile(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const PackAssets* assets,
+			std::string_view badge_key,
+			const labrador::RectangleF& r,
+			int tx,
+			int ty,
+			const ClubRoom& room,
+			const ClubRoomTheme& theme,
+			const PaletteColours& palette,
+			float anim_time)
+		{
+			draw_floor_tile(list, r, tx, ty, theme);
+
+			// Pedestal shadow & stepped stone column.
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 24.0f, 24.0f, 6.0f),
+				labrador::Colour::black.premultiplied(0.42f));
+			const labrador::Colour stone_dark = mix_colour(palette.border, labrador::Colour::black, 0.35f);
+			const labrador::Colour stone_top = mix_colour(palette.border, labrador::Colour::white, 0.25f);
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 20.0f, 24.0f, 8.0f), stone_dark);
+			list.draw_rect(labrador::RectangleF(r.x + 6.0f, r.y + 14.0f, 20.0f, 8.0f), palette.border);
+			list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y + 10.0f, 24.0f, 6.0f), stone_top);
+
+			// Earned aura pulse behind badge.
+			if (room.badge_earned && room.club_unlocked)
+			{
+				const float pulse = 0.5f + 0.5f * std::sin(anim_time * 3.8f);
+				list.draw_rect(labrador::RectangleF(r.x + 6.0f, r.y - 2.0f, 20.0f, 20.0f),
+					palette.accent.premultiplied(0.18f + 0.22f * pulse));
+			}
+
+			draw_badge_box(
+				list,
+				resources,
+				small_font,
+				assets,
+				badge_key,
+				labrador::RectangleF(r.x + 7.0f, r.y - 1.0f, 18.0f, 18.0f),
+				palette,
+				room.badge_earned,
+				!room.club_unlocked);
+		}
+
+		void draw_door_tile(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const labrador::RectangleF& r,
+			GridPos pos,
+			const ClubRoom& room,
+			const ClubRoomTheme& theme,
+			const PaletteColours& palette,
+			bool has_multiple_clubs,
+			float anim_time)
+		{
+			// Dark archway recess with trim pillars and threshold carpet mat.
+			list.draw_rect(r, labrador::Colour(14, 16, 24));
+			const labrador::Colour frame = theme.wall_trim;
+			const float pulse = 0.5f + 0.5f * std::sin(anim_time * 3.0f);
+			const labrador::Colour chevron_col = palette.accent.premultiplied(0.65f + 0.35f * pulse);
+
+			if (pos == room.door_left)
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y, 32.0f, 4.0f), frame);
+				list.draw_rect(labrador::RectangleF(r.x, r.y + 28.0f, 32.0f, 4.0f), frame);
+				list.draw_rect(labrador::RectangleF(r.x + 22.0f, r.y + 4.0f, 10.0f, 24.0f),
+					theme.carpet_main.premultiplied(0.85f));
+				if (has_multiple_clubs)
+				{
+					draw_centered_text(list, resources, small_font, r, "<", chevron_col);
+				}
+			}
+			else if (pos == room.door_right)
+			{
+				list.draw_rect(labrador::RectangleF(r.x, r.y, 32.0f, 4.0f), frame);
+				list.draw_rect(labrador::RectangleF(r.x, r.y + 28.0f, 32.0f, 4.0f), frame);
+				list.draw_rect(labrador::RectangleF(r.x, r.y + 4.0f, 10.0f, 24.0f),
+					theme.carpet_main.premultiplied(0.85f));
+				if (has_multiple_clubs)
+				{
+					draw_centered_text(list, resources, small_font, r, ">", chevron_col);
+				}
+			}
+			else
+			{
+				// Bottom club-list exit archway.
+				list.draw_rect(labrador::RectangleF(r.x, r.y, 4.0f, 32.0f), frame);
+				list.draw_rect(labrador::RectangleF(r.x + 28.0f, r.y, 4.0f, 32.0f), frame);
+				list.draw_rect(labrador::RectangleF(r.x + 4.0f, r.y, 24.0f, 10.0f),
+					theme.carpet_main.premultiplied(0.85f));
+				draw_centered_text(list, resources, small_font, r, "v", chevron_col);
+			}
+		}
+
+		// Draws a crisp 2x-pixel RPG character sprite (2px logical blocks) centered in tile.
+		void draw_character_sprite(
+			labrador::DrawList& list,
+			float tile_x,
+			float tile_y,
+			FacingDir facing,
+			const labrador::Colour& hair_colour,
+			const labrador::Colour& skin_colour,
+			const labrador::Colour& coat_colour,
+			const labrador::Colour& trim_colour,
+			bool has_cape,
+			bool has_crown,
+			bool dimmed,
+			bool walking,
+			float anim_time)
+		{
+			const float bob = walking
+				? -std::fabs(std::sin(anim_time * 18.0f)) * 2.0f
+				: (std::sin(anim_time * 3.0f) > 0.35f ? -1.0f : 0.0f);
+			const float stride = walking ? std::sin(anim_time * 18.0f) * 2.0f : 0.0f;
+
+			const float ox = std::floor(tile_x + 4.0f);
+			const float oy = std::floor(tile_y + 2.0f + bob);
+			const float sx = tile_x + 6.0f;
+			const float sy = tile_y + 25.0f;
+
+			const labrador::Colour outline = labrador::Colour(14, 14, 22);
+			const labrador::Colour boot_col = dimmed
+				? labrador::Colour(42, 46, 56)
+				: labrador::Colour(46, 36, 34);
+			const labrador::Colour hair = dimmed ? mix_colour(hair_colour, outline, 0.55f) : hair_colour;
+			const labrador::Colour skin = dimmed ? mix_colour(skin_colour, outline, 0.45f) : skin_colour;
+			const labrador::Colour coat = dimmed ? mix_colour(coat_colour, outline, 0.55f) : coat_colour;
+			const labrador::Colour trim = dimmed ? mix_colour(trim_colour, outline, 0.55f) : trim_colour;
+
+			// Ground contact shadow.
+			list.draw_rect(labrador::RectangleF(sx, sy, 20.0f, 5.0f),
+				labrador::Colour::black.premultiplied(0.42f));
+
+			// Optional flowing cape behind torso (leader / champion).
+			if (has_cape)
+			{
+				const float cape_sway = walking ? stride * 0.5f : 0.0f;
+				list.draw_rect(labrador::RectangleF(ox + 2.0f + cape_sway, oy + 14.0f, 20.0f, 12.0f),
+					mix_colour(trim, outline, 0.25f));
+			}
+
+			// Feet / stride boots.
+			const float left_foot_y = oy + 24.0f + (stride > 0.0f ? -1.0f : 1.0f) * (walking ? 1.0f : 0.0f);
+			const float right_foot_y = oy + 24.0f + (stride < 0.0f ? -1.0f : 1.0f) * (walking ? 1.0f : 0.0f);
+			list.draw_rect(labrador::RectangleF(ox + 6.0f, left_foot_y, 5.0f, 4.0f), boot_col);
+			list.draw_rect(labrador::RectangleF(ox + 13.0f, right_foot_y, 5.0f, 4.0f), boot_col);
+
+			// Torso / coat outline + body.
+			list.draw_rect(labrador::RectangleF(ox + 4.0f, oy + 13.0f, 16.0f, 12.0f), outline);
+			list.draw_rect(labrador::RectangleF(ox + 6.0f, oy + 15.0f, 12.0f, 9.0f), coat);
+			// Collar / trim stripe.
+			list.draw_rect(labrador::RectangleF(ox + 6.0f, oy + 15.0f, 12.0f, 2.0f), trim);
+			if (facing != FacingDir::up)
+			{
+				list.draw_rect(labrador::RectangleF(ox + 10.0f, oy + 17.0f, 4.0f, 7.0f), trim);
+			}
+
+			// Arms.
+			list.draw_rect(labrador::RectangleF(ox + 2.0f, oy + 15.0f, 4.0f, 7.0f), coat);
+			list.draw_rect(labrador::RectangleF(ox + 18.0f, oy + 15.0f, 4.0f, 7.0f), coat);
+			list.draw_rect(labrador::RectangleF(ox + 2.0f, oy + 21.0f, 4.0f, 2.0f), skin);
+			list.draw_rect(labrador::RectangleF(ox + 18.0f, oy + 21.0f, 4.0f, 2.0f), skin);
+
+			// Head outline & base.
+			list.draw_rect(labrador::RectangleF(ox + 4.0f, oy + 2.0f, 16.0f, 13.0f), outline);
+			list.draw_rect(labrador::RectangleF(ox + 6.0f, oy + 4.0f, 12.0f, 9.0f), skin);
+
+			// Hair & facing-specific features.
+			if (facing == FacingDir::up)
+			{
+				list.draw_rect(labrador::RectangleF(ox + 5.0f, oy + 3.0f, 14.0f, 10.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 7.0f, oy + 5.0f, 10.0f, 2.0f),
+					mix_colour(hair, labrador::Colour::white, 0.2f));
+			}
+			else if (facing == FacingDir::left)
+			{
+				list.draw_rect(labrador::RectangleF(ox + 5.0f, oy + 2.0f, 14.0f, 5.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 13.0f, oy + 5.0f, 6.0f, 8.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 7.0f, oy + 8.0f, 2.0f, 3.0f), outline);
+			}
+			else if (facing == FacingDir::right)
+			{
+				list.draw_rect(labrador::RectangleF(ox + 5.0f, oy + 2.0f, 14.0f, 5.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 5.0f, oy + 5.0f, 6.0f, 8.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 15.0f, oy + 8.0f, 2.0f, 3.0f), outline);
+			}
+			else
+			{
+				list.draw_rect(labrador::RectangleF(ox + 5.0f, oy + 2.0f, 14.0f, 5.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 5.0f, oy + 5.0f, 2.0f, 6.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 17.0f, oy + 5.0f, 2.0f, 6.0f), hair);
+				list.draw_rect(labrador::RectangleF(ox + 8.0f, oy + 8.0f, 2.0f, 3.0f), outline);
+				list.draw_rect(labrador::RectangleF(ox + 14.0f, oy + 8.0f, 2.0f, 3.0f), outline);
+			}
+
+			// Optional Champion crown with gentle glint.
+			if (has_crown)
+			{
+				const labrador::Colour gold = dimmed
+					? labrador::Colour(112, 96, 52)
+					: labrador::Colour(248, 208, 72);
+				list.draw_rect(labrador::RectangleF(ox + 6.0f, oy, 12.0f, 3.0f), gold);
+				list.draw_rect(labrador::RectangleF(ox + 6.0f, oy - 2.0f, 2.0f, 2.0f), gold);
+				list.draw_rect(labrador::RectangleF(ox + 11.0f, oy - 3.0f, 2.0f, 3.0f), gold);
+				list.draw_rect(labrador::RectangleF(ox + 16.0f, oy - 2.0f, 2.0f, 2.0f), gold);
+			}
+		}
+
+		void draw_npc_status_pip(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			float tile_x,
+			float tile_y,
+			bool unlocked,
+			bool defeated,
+			const PaletteColours& palette,
+			float anim_time)
+		{
+			const float bob = std::sin(anim_time * 4.5f) * 1.5f;
+			const float px = tile_x + 19.0f;
+			const float py = std::floor(tile_y - 3.0f + bob);
+
+			if (!unlocked)
+			{
+				// Padlock pixel icon.
+				list.draw_rect(labrador::RectangleF(px + 2.0f, py, 6.0f, 5.0f), palette.border);
+				list.draw_rect(labrador::RectangleF(px + 4.0f, py + 2.0f, 2.0f, 3.0f), palette.bg);
+				list.draw_rect(labrador::RectangleF(px, py + 4.0f, 10.0f, 7.0f), palette.panel);
+				list.draw_rect(labrador::RectangleF(px + 1.0f, py + 5.0f, 8.0f, 5.0f), palette.text_muted);
+				list.draw_rect(labrador::RectangleF(px + 4.0f, py + 6.0f, 2.0f, 3.0f), palette.bg);
+				return;
+			}
+
+			if (defeated)
+			{
+				// Crisp green checkmark badge.
+				const labrador::RectangleF pip(px - 1.0f, py, 12.0f, 11.0f);
+				draw_panel(list, pip, labrador::Colour(14, 18, 26), palette.success, 1.0f);
+				const labrador::Colour ink = contrasting_ink(palette.success);
+				list.draw_rect(labrador::RectangleF(px + 2.0f, py + 5.0f, 2.0f, 2.0f), ink);
+				list.draw_rect(labrador::RectangleF(px + 4.0f, py + 7.0f, 2.0f, 2.0f), ink);
+				list.draw_rect(labrador::RectangleF(px + 6.0f, py + 5.0f, 2.0f, 2.0f), ink);
+				list.draw_rect(labrador::RectangleF(px + 8.0f, py + 3.0f, 2.0f, 2.0f), ink);
+				return;
+			}
+
+			// Unlocked & undefeated: attention `!` pip.
+			const labrador::RectangleF pip(px - 1.0f, py, 12.0f, 11.0f);
+			draw_panel(list, pip, labrador::Colour(14, 18, 26), palette.accent, 1.0f);
+			draw_centered_text(list, resources, small_font, pip, "!",
+				contrasting_ink(palette.accent));
+		}
+
+		void draw_dpad_button(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle mono_font,
+			const labrador::RectangleF& rect,
+			const char* glyph,
+			bool pressed,
+			const PaletteColours& palette)
+		{
+			const labrador::Colour fill = pressed ? palette.accent : palette.panel;
+			const labrador::Colour border = pressed ? palette.text : palette.border;
+			const labrador::Colour ink = pressed ? contrasting_ink(palette.accent) : palette.text;
+			draw_panel(list, rect, border, fill, 2.0f);
+			draw_centered_text(list, resources, mono_font, rect, glyph, ink);
+		}
+	}
+
+	ClubOverworldState::ClubOverworldState(std::shared_ptr<GameSession> session)
+		: session_(std::move(session))
+	{
+	}
+
+	void ClubOverworldState::init()
+	{
+		this->club_index_ = 0;
+		this->dialogue_npc_index_.reset();
+		this->pending_talk_npc_index_.reset();
+		this->path_.clear();
+		this->moving_ = false;
+		this->move_progress_ = 0.0f;
+		this->toast_text_.clear();
+		this->toast_timer_ = 0.0f;
+		this->pending_toast_text_.clear();
+		this->pending_victory_screen_ = false;
+		this->pending_return_to_title_ = false;
+		this->refresh_view();
+		this->rebuild_room();
+		this->player_pos_ = this->room_.spawn;
+		this->move_from_ = this->room_.spawn;
+		this->move_to_ = this->room_.spawn;
+		this->player_facing_ = FacingDir::up;
+		this->session_->audio.request_bgm(BgmTrack::club);
+	}
+
+	void ClubOverworldState::on_resume()
+	{
+		this->refresh_view();
+		this->rebuild_room();
+		if (this->handle_pending_transitions())
+		{
+			return;
+		}
+		if (!this->pending_toast_text_.empty())
+		{
+			this->show_toast(this->pending_toast_text_, 2.4f);
+			this->pending_toast_text_.clear();
+		}
+		this->session_->audio.request_bgm(BgmTrack::club);
+	}
+
+	void ClubOverworldState::refresh_view()
+	{
+		const labrador::Vector2F resolution =
+			this->session_->app->resolution_manager()->resolution_vec();
+		this->viewport_ = labrador::Viewport(
+			labrador::RectangleF(labrador::Vector2F::zero, resolution));
+		this->camera_ = labrador::Camera::frame(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			this->viewport_);
+	}
+
+	void ClubOverworldState::rebuild_room()
+	{
+		if (this->session_->pack.clubs.empty())
+		{
+			this->club_index_ = 0;
+			this->room_ = ClubRoom{};
+			return;
+		}
+		if (this->club_index_ >= this->session_->pack.clubs.size())
+		{
+			this->club_index_ = 0;
+		}
+		this->room_ = build_club_room(
+			this->session_->pack,
+			this->session_->save,
+			this->club_index_);
+		this->room_theme_ = club_room_theme(
+			this->session_->pack.clubs[this->club_index_],
+			this->club_index_,
+			this->session_->palette);
+
+		// Safety clamp in case layout changed under player.
+		if (!is_walkable(this->room_, this->player_pos_))
+		{
+			this->player_pos_ = this->room_.spawn;
+			this->move_from_ = this->room_.spawn;
+			this->move_to_ = this->room_.spawn;
+			this->moving_ = false;
+			this->path_.clear();
+		}
+	}
+
+	bool ClubOverworldState::handle_pending_transitions()
+	{
+		if (this->pending_return_to_title_)
+		{
+			this->pending_return_to_title_ = false;
+			this->close_dialogue();
+			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
+			return true;
+		}
+		if (this->pending_victory_screen_)
+		{
+			this->pending_victory_screen_ = false;
+			if (!this->session_->victory_shown_this_session)
+			{
+				this->session_->victory_shown_this_session = true;
+				this->close_dialogue();
+				this->context()->push(std::make_unique<VictoryState>(this->session_));
+				return true;
+			}
+		}
+		return false;
+	}
+
+	ClubOverworldState::ActiveDeckStatus ClubOverworldState::active_deck_status() const
+	{
+		ActiveDeckStatus status;
+		const auto& save = this->session_->save;
+		if (save.active_deck_slot < 0 ||
+			static_cast<std::size_t>(save.active_deck_slot) >= save.custom_decks.size())
+		{
+			status.name = "No Active Deck";
+			status.error = "No active deck selected.";
+			return status;
+		}
+		const world::CustomDeck& deck =
+			save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)];
+		status.name = deck.name.empty()
+			? ("Deck " + std::to_string(save.active_deck_slot + 1))
+			: deck.name;
+		const world::DeckValidationResult result =
+			world::validate_custom_deck(deck, save, this->session_->pack);
+		status.card_count = result.total_cards;
+		status.valid = result.valid;
+		status.error = result.error;
+		return status;
+	}
+
+	void ClubOverworldState::show_toast(const std::string& text, float duration)
+	{
+		this->toast_text_ = text;
+		this->toast_timer_ = duration;
+	}
+
+	void ClubOverworldState::cycle_club(
+		int delta,
+		std::optional<GridPos> spawn_override,
+		FacingDir facing_override)
+	{
+		const auto& clubs = this->session_->pack.clubs;
+		if (clubs.size() <= 1)
+		{
+			this->show_toast("Only one club in this pack");
+			return;
+		}
+		const int count = static_cast<int>(clubs.size());
+		int next = (static_cast<int>(this->club_index_) + delta) % count;
+		if (next < 0)
+		{
+			next += count;
+		}
+		this->club_index_ = static_cast<std::size_t>(next);
+		this->dialogue_npc_index_.reset();
+		this->pending_talk_npc_index_.reset();
+		this->path_.clear();
+		this->moving_ = false;
+		this->move_progress_ = 0.0f;
+		this->rebuild_room();
+
+		const GridPos desired = spawn_override.value_or(this->room_.spawn);
+		this->player_pos_ = is_walkable(this->room_, desired) ? desired : this->room_.spawn;
+		this->move_from_ = this->player_pos_;
+		this->move_to_ = this->player_pos_;
+		this->player_facing_ = facing_override;
+
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		const auto& club = clubs[this->club_index_];
+		if (!this->room_.club_unlocked)
+		{
+			this->show_toast(club.name + " (" + badge_unlock_message(club.required_badges) + ")");
+		}
+		else
+		{
+			this->show_toast(club.name, 1.3f);
+		}
+	}
+
+	void ClubOverworldState::try_start_step(FacingDir dir)
+	{
+		if (this->moving_)
+		{
+			return;
+		}
+		this->player_facing_ = dir;
+		const GridPos next = step_pos(this->player_pos_, dir);
+		if (!is_walkable(this->room_, next))
+		{
+			return;
+		}
+		this->moving_ = true;
+		this->move_from_ = this->player_pos_;
+		this->move_to_ = next;
+		this->move_progress_ = 0.0f;
+		this->session_->audio.play_sfx(SfxId::ui_tap, 0.16f, -0.25f);
+	}
+
+	void ClubOverworldState::finish_step()
+	{
+		this->player_pos_ = this->move_to_;
+		this->move_from_ = this->player_pos_;
+		this->moving_ = false;
+		this->move_progress_ = 0.0f;
+
+		if (tile_at(this->room_, this->player_pos_) == RoomTile::door)
+		{
+			this->path_.clear();
+			this->pending_talk_npc_index_.reset();
+			this->handle_door_arrival(this->player_pos_);
+			return;
+		}
+
+		if (!this->path_.empty() && this->path_.front() == this->player_pos_)
+		{
+			this->path_.erase(this->path_.begin());
+		}
+
+		if (this->path_.empty() && this->pending_talk_npc_index_.has_value())
+		{
+			const std::size_t npc_idx = *this->pending_talk_npc_index_;
+			this->pending_talk_npc_index_.reset();
+			for (const RoomNpcPlacement& placement : this->room_.npcs)
+			{
+				if (placement.npc_index == npc_idx)
+				{
+					this->player_facing_ = direction_between(
+						this->player_pos_, placement.pos, this->player_facing_);
+					break;
+				}
+			}
+			this->open_npc_dialogue(npc_idx);
+		}
+	}
+
+	void ClubOverworldState::handle_door_arrival(GridPos door_pos)
+	{
+		if (door_pos == this->room_.door_left)
+		{
+			if (this->session_->pack.clubs.size() > 1)
+			{
+				this->cycle_club(-1, GridPos{ 7, 4 }, FacingDir::left);
+			}
+			else
+			{
+				this->player_pos_ = GridPos{ 1, 4 };
+				this->move_from_ = this->player_pos_;
+				this->move_to_ = this->player_pos_;
+				this->player_facing_ = FacingDir::right;
+			}
+		}
+		else if (door_pos == this->room_.door_right)
+		{
+			if (this->session_->pack.clubs.size() > 1)
+			{
+				this->cycle_club(1, GridPos{ 1, 4 }, FacingDir::right);
+			}
+			else
+			{
+				this->player_pos_ = GridPos{ 7, 4 };
+				this->move_from_ = this->player_pos_;
+				this->move_to_ = this->player_pos_;
+				this->player_facing_ = FacingDir::left;
+			}
+		}
+		else if (door_pos == this->room_.door_bottom)
+		{
+			this->player_pos_ = this->room_.spawn;
+			this->move_from_ = this->room_.spawn;
+			this->move_to_ = this->room_.spawn;
+			this->player_facing_ = FacingDir::up;
+			this->open_club_hall_list();
+		}
+	}
+
+	std::optional<std::size_t> ClubOverworldState::faced_npc_index() const noexcept
+	{
+		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
+		if (const RoomNpcPlacement* npc = npc_at(this->room_, ahead); npc != nullptr)
+		{
+			return npc->npc_index;
+		}
+		return std::nullopt;
+	}
+
+	std::string ClubOverworldState::interact_prompt_label() const
+	{
+		if (this->club_index_ >= this->session_->pack.clubs.size())
+		{
+			return "Tap floor to walk";
+		}
+		const auto& club = this->session_->pack.clubs[this->club_index_];
+		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
+		if (const RoomNpcPlacement* npc = npc_at(this->room_, ahead); npc != nullptr)
+		{
+			if (npc->npc_index < club.npcs.size())
+			{
+				return "A: " + club.npcs[npc->npc_index].name;
+			}
+		}
+		if (ahead == this->room_.plinth_pos)
+		{
+			return "A: " + club.badge_name;
+		}
+		if (ahead == this->room_.door_left && this->session_->pack.clubs.size() > 1)
+		{
+			return "A: Prev Club";
+		}
+		if (ahead == this->room_.door_right && this->session_->pack.clubs.size() > 1)
+		{
+			return "A: Next Club";
+		}
+		if (ahead == this->room_.door_bottom)
+		{
+			return "A: Club List";
+		}
+		return "Tap floor or D-pad";
+	}
+
+	void ClubOverworldState::handle_interact()
+	{
+		if (this->dialogue_npc_index_.has_value())
+		{
+			if (this->dialogue_npc_unlocked_)
+			{
+				this->launch_selected_duel();
+			}
+			else
+			{
+				this->close_dialogue();
+			}
+			return;
+		}
+
+		if (this->moving_)
+		{
+			return;
+		}
+
+		if (const std::optional<std::size_t> npc_idx = this->faced_npc_index();
+			npc_idx.has_value())
+		{
+			this->open_npc_dialogue(*npc_idx);
+			return;
+		}
+
+		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
+		if (ahead == this->room_.plinth_pos &&
+			this->club_index_ < this->session_->pack.clubs.size())
+		{
+			const auto& club = this->session_->pack.clubs[this->club_index_];
+			this->session_->audio.play_sfx(SfxId::trigger_chime, 0.7f);
+			if (!this->room_.club_unlocked)
+			{
+				this->show_toast(club.badge_name + " — " + badge_unlock_message(club.required_badges));
+			}
+			else if (this->room_.badge_earned)
+			{
+				this->show_toast(club.badge_name + " earned!");
+			}
+			else
+			{
+				this->show_toast("Beat the leader for " + club.badge_name);
+			}
+			return;
+		}
+
+		if (ahead == this->room_.door_left ||
+			ahead == this->room_.door_right ||
+			ahead == this->room_.door_bottom)
+		{
+			this->handle_door_arrival(ahead);
+			return;
+		}
+
+		this->session_->audio.play_sfx(SfxId::ui_back, 0.5f);
+	}
+
+	void ClubOverworldState::handle_cancel()
+	{
+		if (this->dialogue_npc_index_.has_value())
+		{
+			this->close_dialogue();
+			return;
+		}
+		if (!this->path_.empty() || this->pending_talk_npc_index_.has_value())
+		{
+			this->path_.clear();
+			this->pending_talk_npc_index_.reset();
+			this->session_->audio.play_sfx(SfxId::ui_back, 0.6f);
+			return;
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->context()->push(std::make_unique<SettingsState>(
+			this->session_,
+			true,
+			[this]() { this->pending_return_to_title_ = true; }));
+	}
+
+	void ClubOverworldState::open_npc_dialogue(std::size_t npc_index)
+	{
+		if (this->club_index_ >= this->session_->pack.clubs.size())
+		{
+			return;
+		}
+		const auto& club = this->session_->pack.clubs[this->club_index_];
+		if (npc_index >= club.npcs.size())
+		{
+			return;
+		}
+		const auto& npc = club.npcs[npc_index];
+		const bool unlocked = this->room_.club_unlocked &&
+			world::is_npc_unlocked(this->session_->save, this->session_->pack, club.id, npc.id);
+
+		std::string body_text;
+		if (!this->room_.club_unlocked)
+		{
+			body_text = badge_unlock_message(club.required_badges) +
+				" to challenge " + club.name + ".";
+		}
+		else if (!unlocked)
+		{
+			body_text = "Defeat the club regulars first to challenge " + npc.name + ".";
+		}
+		else
+		{
+			body_text = npc.greeting;
+		}
+
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->dialogue_npc_index_ = npc_index;
+		this->dialogue_npc_unlocked_ = unlocked;
+		this->dialogue_wrapped_text_ = resources->wrap_text(
+			this->session_->mono_font, body_text, 238.0f);
+		this->path_.clear();
+		this->pending_talk_npc_index_.reset();
+		this->session_->audio.play_sfx(unlocked ? SfxId::ui_tap : SfxId::ui_back);
+	}
+
+	void ClubOverworldState::close_dialogue()
+	{
+		if (this->dialogue_npc_index_.has_value())
+		{
+			this->dialogue_npc_index_.reset();
+			this->dialogue_npc_unlocked_ = false;
+			this->dialogue_wrapped_text_.clear();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+		}
+	}
+
+	void ClubOverworldState::launch_selected_duel()
+	{
+		if (!this->dialogue_npc_index_.has_value() || !this->dialogue_npc_unlocked_ ||
+			this->club_index_ >= this->session_->pack.clubs.size())
+		{
+			return;
+		}
+		const ActiveDeckStatus deck_status = this->active_deck_status();
+		if (!deck_status.valid)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Fix active deck first!");
+			return;
+		}
+
+		const auto& club = this->session_->pack.clubs[this->club_index_];
+		const auto& npc = club.npcs[*this->dialogue_npc_index_];
+		const std::string club_id = club.id;
+		const std::string npc_id = npc.id;
+		this->dialogue_npc_index_.reset();
+		this->dialogue_npc_unlocked_ = false;
+
+		const std::uint64_t seed = this->session_->next_rng_seed();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+
+		this->context()->push(std::make_unique<DuelState>(
+			this->session_,
+			club_id,
+			npc,
+			seed,
+			[this, club_id, npc_id](int outcome) -> world::DuelRewardSummary
+			{
+				const world::DuelRewardSummary reward = world::apply_duel_result(
+					this->session_->save,
+					this->session_->pack,
+					club_id,
+					npc_id,
+					outcome);
+				this->session_->persist_save();
+				if (reward.champion_defeated_now &&
+					!this->session_->victory_shown_this_session)
+				{
+					this->pending_victory_screen_ = true;
+				}
+				else if (reward.first_npc_win && reward.bonus_booster_id.has_value())
+				{
+					this->pending_toast_text_ = "Bonus pack unlocked! Tap FREE PACK";
+				}
+				else if (reward.new_badge_name.has_value())
+				{
+					this->pending_toast_text_ = "Earned badge: " + *reward.new_badge_name + "!";
+				}
+				return reward;
+			}));
+	}
+
+	void ClubOverworldState::open_bonus_booster()
+	{
+		auto& pending = this->session_->save.pending_bonus_boosters;
+		if (pending.empty())
+		{
+			return;
+		}
+		const std::string booster_id = pending.front();
+		std::optional<world::BoosterOpenResult> result = world::open_booster(
+			this->session_->save,
+			this->session_->pack,
+			booster_id,
+			this->session_->next_rng_seed(),
+			false);
+		if (!result.has_value())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ShopState>(this->session_));
+			return;
+		}
+		pending.erase(pending.begin());
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->context()->push(
+			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
+	}
+
+	void ClubOverworldState::open_club_hall_list()
+	{
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->context()->push(std::make_unique<ClubHallState>(this->session_));
+	}
+
+	void ClubOverworldState::handle_room_tap(const labrador::Vector2F& pos)
+	{
+		const int tx = static_cast<int>(std::floor(pos.x / overworld_tile_px));
+		const int ty = static_cast<int>(std::floor(pos.y / overworld_tile_px));
+		const GridPos goal{ tx, ty };
+		if (!in_room_bounds(goal))
+		{
+			return;
+		}
+
+		// Tapped an NPC: walk adjacent (or immediately open dialogue if already adjacent).
+		if (const RoomNpcPlacement* npc = npc_at(this->room_, goal); npc != nullptr)
+		{
+			const GridPos origin = this->moving_ ? this->move_to_ : this->player_pos_;
+			const int manhattan =
+				(goal.x > origin.x ? goal.x - origin.x : origin.x - goal.x) +
+				(goal.y > origin.y ? goal.y - origin.y : origin.y - goal.y);
+			if (manhattan == 1 && !this->moving_)
+			{
+				this->player_facing_ = direction_between(this->player_pos_, goal, this->player_facing_);
+				this->open_npc_dialogue(npc->npc_index);
+				return;
+			}
+			const std::optional<GridPos> stand_pos =
+				find_adjacent_walkable(this->room_, goal, origin);
+			if (!stand_pos.has_value())
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Path blocked");
+				return;
+			}
+			if (*stand_pos == origin)
+			{
+				this->path_.clear();
+				this->pending_talk_npc_index_ = npc->npc_index;
+				if (!this->moving_)
+				{
+					this->player_facing_ = direction_between(this->player_pos_, goal, this->player_facing_);
+					this->pending_talk_npc_index_.reset();
+					this->open_npc_dialogue(npc->npc_index);
+				}
+				return;
+			}
+			this->path_ = find_path(this->room_, origin, *stand_pos);
+			this->pending_talk_npc_index_ = npc->npc_index;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+			return;
+		}
+
+		// Tapped the trophy plinth.
+		if (goal == this->room_.plinth_pos &&
+			this->club_index_ < this->session_->pack.clubs.size())
+		{
+			const auto& club = this->session_->pack.clubs[this->club_index_];
+			this->session_->audio.play_sfx(SfxId::trigger_chime, 0.7f);
+			if (!this->room_.club_unlocked)
+			{
+				this->show_toast(club.badge_name + " — " + badge_unlock_message(club.required_badges));
+			}
+			else if (this->room_.badge_earned)
+			{
+				this->show_toast(club.badge_name + " earned!");
+			}
+			else
+			{
+				this->show_toast("Beat the leader for " + club.badge_name);
+			}
+			return;
+		}
+
+		// Walkable floor / carpet / door tile: BFS shortest path.
+		if (!is_walkable(this->room_, goal))
+		{
+			return;
+		}
+		const GridPos origin = this->moving_ ? this->move_to_ : this->player_pos_;
+		if (goal == origin)
+		{
+			return;
+		}
+		std::vector<GridPos> next_path = find_path(this->room_, origin, goal);
+		if (next_path.empty())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back, 0.5f);
+			return;
+		}
+		this->path_ = std::move(next_path);
+		this->pending_talk_npc_index_.reset();
+		this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+	}
+
+	std::optional<FacingDir> ClubOverworldState::read_held_direction(
+		const PointerSnapshot& ptr,
+		bool has_pointer_hold) const noexcept
+	{
+		const labrador::Keyboard& kb = *this->session_->app->keyboard();
+		if (kb.held(labrador::Key::up) || kb.held(labrador::Key::w))
+		{
+			return FacingDir::up;
+		}
+		if (kb.held(labrador::Key::down) || kb.held(labrador::Key::s))
+		{
+			return FacingDir::down;
+		}
+		if (kb.held(labrador::Key::left) || kb.held(labrador::Key::a))
+		{
+			return FacingDir::left;
+		}
+		if (kb.held(labrador::Key::right) || kb.held(labrador::Key::d))
+		{
+			return FacingDir::right;
+		}
+
+		if (has_pointer_hold)
+		{
+			if (contains(dpad_up_btn, ptr.pos)) return FacingDir::up;
+			if (contains(dpad_down_btn, ptr.pos)) return FacingDir::down;
+			if (contains(dpad_left_btn, ptr.pos)) return FacingDir::left;
+			if (contains(dpad_right_btn, ptr.pos)) return FacingDir::right;
+		}
+		return std::nullopt;
+	}
+
+	void ClubOverworldState::update(float dt)
+	{
+		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
+
+		if (this->handle_pending_transitions())
+		{
+			return;
+		}
+
+		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
+
+		// Advance current tile-to-tile interpolation.
+		if (this->moving_)
+		{
+			this->move_progress_ += dt / step_duration_sec;
+			if (this->move_progress_ >= 1.0f)
+			{
+				this->finish_step();
+				if (this->handle_pending_transitions())
+				{
+					return;
+				}
+			}
+		}
+
+		// Keyboard shortcuts.
+		if (keyboard.pressed(labrador::Key::escape))
+		{
+			this->handle_cancel();
+			return;
+		}
+		if (keyboard.pressed(labrador::Key::enter) || keyboard.pressed(labrador::Key::space))
+		{
+			this->handle_interact();
+			return;
+		}
+		if (!this->dialogue_npc_index_.has_value())
+		{
+			if (keyboard.pressed(labrador::Key::q) || keyboard.pressed(labrador::Key::left_bracket))
+			{
+				this->cycle_club(-1);
+				return;
+			}
+			if (keyboard.pressed(labrador::Key::e) || keyboard.pressed(labrador::Key::right_bracket))
+			{
+				this->cycle_club(1);
+				return;
+			}
+		}
+
+		// Track held D-pad / WASD / Arrow movement when not in dialogue mode.
+		this->active_dpad_dir_.reset();
+		if (!this->dialogue_npc_index_.has_value())
+		{
+			const std::optional<FacingDir> held_dir =
+				this->read_held_direction(ptr, ptr.held || ptr.pressed);
+			if (held_dir.has_value())
+			{
+				this->active_dpad_dir_ = held_dir;
+				this->path_.clear();
+				this->pending_talk_npc_index_.reset();
+				if (!this->moving_)
+				{
+					this->try_start_step(*held_dir);
+				}
+			}
+			else if (!this->moving_ && !this->path_.empty())
+			{
+				const GridPos next = this->path_.front();
+				const FacingDir dir = direction_between(this->player_pos_, next, this->player_facing_);
+				if (is_walkable(this->room_, next))
+				{
+					this->try_start_step(dir);
+				}
+				else
+				{
+					this->path_.clear();
+					this->pending_talk_npc_index_.reset();
+				}
+			}
+		}
+
+		if (!ptr.tap_released)
+		{
+			return;
+		}
+
+		// Top HUD arrows remain accessible even outside dialogue (and harmless in room).
+		if (contains(hud_prev_btn, ptr.pos))
+		{
+			this->cycle_club(-1);
+			return;
+		}
+		if (contains(hud_next_btn, ptr.pos))
+		{
+			this->cycle_club(1);
+			return;
+		}
+
+		// Dialogue Mode taps.
+		if (this->dialogue_npc_index_.has_value())
+		{
+			if (contains(dlg_duel_btn, ptr.pos) && this->dialogue_npc_unlocked_)
+			{
+				this->launch_selected_duel();
+			}
+			else if (contains(dlg_close_btn, ptr.pos))
+			{
+				this->close_dialogue();
+			}
+			else if (ptr.pos.y < room_height_px && ptr.pos.y >= 32.0f)
+			{
+				// Tapping the room closes dialogue cleanly.
+				this->close_dialogue();
+			}
+			return;
+		}
+
+		// Room tap-to-walk / tap-NPC.
+		if (ptr.pos.y >= 32.0f && ptr.pos.y < room_height_px)
+		{
+			this->handle_room_tap(ptr.pos);
+			return;
+		}
+
+		// Deck strip & bonus booster button.
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const labrador::RectangleF deck_rect =
+			has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
+		if (contains(deck_rect, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
+			return;
+		}
+		if (has_free_pack && contains(free_pack_btn, ptr.pos))
+		{
+			this->open_bonus_booster();
+			return;
+		}
+
+		// A / B handheld buttons (D-pad already handled smoothly via held state + tap fallback).
+		if (contains(btn_a_rect, ptr.pos))
+		{
+			this->handle_interact();
+			return;
+		}
+		if (contains(btn_b_rect, ptr.pos))
+		{
+			this->handle_cancel();
+			return;
+		}
+
+		// Bottom 5-button nav dock.
+		if (contains(nav_list_btn, ptr.pos))
+		{
+			this->open_club_hall_list();
+			return;
+		}
+		if (contains(nav_decks_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
+			return;
+		}
+		if (contains(nav_shop_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ShopState>(this->session_));
+			return;
+		}
+		if (contains(nav_cards_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<CardGalleryState>(this->session_));
+			return;
+		}
+		if (contains(nav_menu_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<SettingsState>(
+				this->session_,
+				true,
+				[this]() { this->pending_return_to_title_ = true; }));
+			return;
+		}
+	}
+
+	void ClubOverworldState::on_window_size_changed(int, int)
+	{
+		this->refresh_view();
+	}
+
+	void ClubOverworldState::draw_room(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const world::PackData& pack = this->session_->pack;
+		const labrador::FontHandle small_font = this->session_->small_font;
+		const bool has_multiple_clubs = pack.clubs.size() > 1;
+		const std::string_view badge_key = (this->club_index_ < pack.clubs.size())
+			? std::string_view(pack.clubs[this->club_index_].badge_art)
+			: std::string_view{};
+
+		// 1. Tile layer.
+		for (int ty = 0; ty < overworld_room_height; ++ty)
+		{
+			for (int tx = 0; tx < overworld_room_width; ++tx)
+			{
+				const GridPos pos{ tx, ty };
+				const labrador::RectangleF r = tile_rect(tx, ty);
+				switch (tile_at(this->room_, pos))
+				{
+				case RoomTile::wall:
+					draw_wall_tile(list, r, tx, ty, this->room_theme_, this->room_);
+					break;
+				case RoomTile::floor:
+					draw_floor_tile(list, r, tx, ty, this->room_theme_);
+					break;
+				case RoomTile::carpet:
+					draw_carpet_tile(list, r, tx, ty, this->room_, this->room_theme_);
+					break;
+				case RoomTile::table:
+					draw_table_tile(list, r, tx, ty, this->room_theme_);
+					break;
+				case RoomTile::plinth:
+					draw_plinth_tile(list, resources, small_font, &this->session_->assets,
+						badge_key, r, tx, ty, this->room_, this->room_theme_, palette,
+						this->anim_time_);
+					break;
+				case RoomTile::door:
+					draw_door_tile(list, resources, small_font, r, pos, this->room_,
+						this->room_theme_, palette, has_multiple_clubs, this->anim_time_);
+					break;
+				}
+			}
+		}
+
+		// 2. Subtle locked room vignette overlay if club is not yet unlocked.
+		if (!this->room_.club_unlocked)
+		{
+			list.draw_rect(
+				labrador::RectangleF(0.0f, 32.0f, logical_width, room_height_px - 32.0f),
+				labrador::Colour::black.premultiplied(0.26f));
+		}
+
+		// 3. Path destination highlight cursor.
+		if (!this->path_.empty())
+		{
+			const GridPos dest = this->path_.back();
+			const float pulse = 0.5f + 0.5f * std::sin(this->anim_time_ * 7.0f);
+			draw_corner_brackets(
+				list,
+				labrador::RectangleF(
+					static_cast<float>(dest.x) * overworld_tile_px + 2.0f,
+					static_cast<float>(dest.y) * overworld_tile_px + 2.0f,
+					overworld_tile_px - 4.0f,
+					overworld_tile_px - 4.0f),
+				palette.accent.premultiplied(0.55f + 0.45f * pulse),
+				7.0f,
+				2.0f);
+		}
+
+		// 4. Compute interpolated player screen position.
+		float px = static_cast<float>(this->player_pos_.x) * overworld_tile_px;
+		float py = static_cast<float>(this->player_pos_.y) * overworld_tile_px;
+		if (this->moving_)
+		{
+			const float t = std::clamp(this->move_progress_, 0.0f, 1.0f);
+			px = (static_cast<float>(this->move_from_.x) +
+				static_cast<float>(this->move_to_.x - this->move_from_.x) * t) * overworld_tile_px;
+			py = (static_cast<float>(this->move_from_.y) +
+				static_cast<float>(this->move_to_.y - this->move_from_.y) * t) * overworld_tile_px;
+		}
+
+		// 5. Depth-sorted characters (NPCs + player).
+		struct DrawActor
+		{
+			float sort_y = 0.0f;
+			bool is_player = false;
+			const RoomNpcPlacement* npc = nullptr;
+		};
+		std::vector<DrawActor> actors;
+		actors.reserve(this->room_.npcs.size() + 1);
+		actors.push_back(DrawActor{ py, true, nullptr });
+		for (const RoomNpcPlacement& npc : this->room_.npcs)
+		{
+			actors.push_back(DrawActor{
+				static_cast<float>(npc.pos.y) * overworld_tile_px,
+				false,
+				&npc
+			});
+		}
+		std::sort(actors.begin(), actors.end(),
+			[](const DrawActor& a, const DrawActor& b)
+			{
+				return a.sort_y < b.sort_y;
+			});
+
+		const std::optional<std::size_t> highlight_npc = this->dialogue_npc_index_.has_value()
+			? this->dialogue_npc_index_
+			: (this->pending_talk_npc_index_.has_value()
+				? this->pending_talk_npc_index_
+				: this->faced_npc_index());
+
+		constexpr std::array<labrador::Colour, 4> hair_swatches = {{
+			labrador::Colour(92, 62, 42),
+			labrador::Colour(52, 66, 98),
+			labrador::Colour(138, 72, 54),
+			labrador::Colour(198, 172, 114),
+		}};
+
+		for (const DrawActor& actor : actors)
+		{
+			if (actor.is_player)
+			{
+				draw_character_sprite(
+					list,
+					px,
+					py,
+					this->player_facing_,
+					labrador::Colour(62, 46, 38),
+					labrador::Colour(238, 198, 162),
+					palette.mana_colors[1],
+					palette.accent,
+					false,
+					false,
+					false,
+					this->moving_,
+					this->anim_time_);
+				continue;
+			}
+
+			const RoomNpcPlacement& npc = *actor.npc;
+			const float nx = static_cast<float>(npc.pos.x) * overworld_tile_px;
+			const float ny = static_cast<float>(npc.pos.y) * overworld_tile_px;
+
+			if (highlight_npc.has_value() && *highlight_npc == npc.npc_index)
+			{
+				const float pulse = 0.5f + 0.5f * std::sin(this->anim_time_ * 6.0f);
+				draw_corner_brackets(
+					list,
+					labrador::RectangleF(nx + 1.0f, ny + 1.0f, 30.0f, 30.0f),
+					npc.unlocked
+						? palette.accent.premultiplied(0.65f + 0.35f * pulse)
+						: palette.border.premultiplied(0.6f),
+					6.0f,
+					2.0f);
+			}
+
+			labrador::Colour coat = mix_colour(this->room_theme_.accent, palette.panel, 0.32f);
+			labrador::Colour trim = palette.text;
+			bool has_cape = false;
+			bool has_crown = false;
+			if (npc.role == world::NpcRole::champion)
+			{
+				coat = labrador::Colour(46, 40, 62);
+				trim = palette.accent;
+				has_cape = true;
+				has_crown = true;
+			}
+			else if (npc.role == world::NpcRole::leader)
+			{
+				coat = mix_colour(palette.danger, labrador::Colour(74, 24, 34), 0.25f);
+				trim = palette.accent;
+				has_cape = true;
+			}
+			else if (npc.defeated)
+			{
+				trim = palette.success;
+			}
+
+			const labrador::Colour hair = hair_swatches[npc.npc_index % hair_swatches.size()];
+			const FacingDir npc_facing =
+				(highlight_npc.has_value() && *highlight_npc == npc.npc_index &&
+				 this->dialogue_npc_index_.has_value())
+					? direction_between(npc.pos, this->player_pos_, npc.facing)
+					: npc.facing;
+
+			draw_character_sprite(
+				list,
+				nx,
+				ny,
+				npc_facing,
+				hair,
+				labrador::Colour(236, 194, 158),
+				coat,
+				trim,
+				has_cape,
+				has_crown,
+				!npc.unlocked,
+				false,
+				this->anim_time_ + static_cast<float>(npc.npc_index) * 0.9f);
+
+			draw_npc_status_pip(
+				list,
+				resources,
+				small_font,
+				nx,
+				ny,
+				npc.unlocked,
+				npc.defeated,
+				palette,
+				this->anim_time_ + static_cast<float>(npc.npc_index) * 0.7f);
+		}
+	}
+
+	void ClubOverworldState::draw_top_hud(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		list.draw_rect(hud_bar_rect, palette.bg.premultiplied(0.92f));
+		list.draw_rect(labrador::RectangleF(0.0f, 30.0f, logical_width, 2.0f),
+			this->room_.club_unlocked ? palette.border : palette.panel_alt);
+
+		const bool has_multi = pack.clubs.size() > 1;
+		draw_button(list, resources, mono_font, hud_prev_btn, "<", palette, has_multi);
+		draw_button(list, resources, mono_font, hud_next_btn, ">", palette, has_multi);
+
+		if (this->club_index_ >= pack.clubs.size())
+		{
+			draw_centered_text(list, resources, mono_font,
+				labrador::RectangleF(36.0f, 0.0f, 216.0f, 30.0f), "No Clubs", palette.text_muted);
+			return;
+		}
+
+		const auto& club = pack.clubs[this->club_index_];
+		draw_badge_box(list, resources, small_font, &this->session_->assets,
+			club.badge_art, hud_badge_rect, palette,
+			this->room_.badge_earned, !this->room_.club_unlocked);
+
+		const labrador::Colour title_col = !this->room_.club_unlocked
+			? palette.text_muted
+			: (club.is_champion
+				? palette.accent
+				: (this->room_.badge_earned ? palette.success : palette.text));
+		list.draw_text(mono_font,
+			truncate_text(resources, mono_font, club.name, 190.0f),
+			labrador::Vector2F(61.0f, 2.0f), title_col);
+
+		const std::string currency_str =
+			std::to_string(save.currency) + " " + pack.currency_name;
+		list.draw_text(small_font,
+			truncate_text(resources, small_font, currency_str, 118.0f),
+			labrador::Vector2F(61.0f, 17.0f), palette.success);
+
+		int regular_total = 0;
+		for (const auto& c : pack.clubs)
+		{
+			if (!c.is_champion)
+			{
+				++regular_total;
+			}
+		}
+		const int regular_earned = world::earned_regular_badge_count(save, pack);
+		const std::string badge_str = save.champion_defeated
+			? "CROWNED"
+			: (std::to_string(regular_earned) + "/" + std::to_string(regular_total) + " BDG");
+		const labrador::Vector2F badge_sz = resources.measure_text(small_font, badge_str);
+		list.draw_text(small_font, badge_str,
+			labrador::Vector2F(std::floor(250.0f - badge_sz.x), 17.0f),
+			save.champion_defeated ? palette.accent : palette.text_muted);
+	}
+
+	void ClubOverworldState::draw_controls_panel(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& palette = this->session_->palette;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		// Active Deck & Bonus Booster strip (y=260..296, height 36px).
+		const bool has_free_pack = !save.pending_bonus_boosters.empty();
+		const labrador::RectangleF deck_rect =
+			has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
+		const ActiveDeckStatus deck_status = this->active_deck_status();
+		draw_panel(list, deck_rect,
+			deck_status.valid ? palette.border : palette.danger,
+			palette.panel, 1.5f);
+
+		list.draw_text(mono_font,
+			truncate_text(resources, mono_font, "Deck: " + deck_status.name, deck_rect.width - 26.0f),
+			labrador::Vector2F(deck_rect.x + 8.0f, deck_rect.y + 4.0f),
+			palette.text);
+		const labrador::Colour dot_col = deck_status.valid ? palette.success : palette.danger;
+		list.draw_rect(labrador::RectangleF(deck_rect.x + 8.0f, deck_rect.y + 23.0f, 6.0f, 6.0f), dot_col);
+		const std::string status_line = deck_status.valid
+			? ("READY (" + std::to_string(deck_status.card_count) + " cards)")
+			: ("ILLEGAL (" + std::to_string(deck_status.card_count) + ") - FIX");
+		list.draw_text(small_font,
+			truncate_text(resources, small_font, status_line, deck_rect.width - 36.0f),
+			labrador::Vector2F(deck_rect.x + 18.0f, deck_rect.y + 20.0f),
+			dot_col);
+		draw_centered_text(list, resources, mono_font,
+			labrador::RectangleF(deck_rect.x + deck_rect.width - 16.0f, deck_rect.y, 14.0f, deck_rect.height),
+			">", deck_status.valid ? palette.text_muted : palette.danger);
+
+		if (has_free_pack)
+		{
+			const float pulse = 0.5f + 0.5f * std::sin(this->anim_time_ * 5.0f);
+			list.draw_rect(
+				labrador::RectangleF(
+					free_pack_btn.x - 2.0f,
+					free_pack_btn.y - 2.0f,
+					free_pack_btn.width + 4.0f,
+					free_pack_btn.height + 4.0f),
+				palette.accent.premultiplied(0.28f + 0.44f * pulse));
+			const std::string label = save.pending_bonus_boosters.size() > 1
+				? ("FREE x" + std::to_string(save.pending_bonus_boosters.size()))
+				: "FREE PACK!";
+			draw_button(list, resources, small_font, free_pack_btn,
+				label, palette, true, false, true);
+		}
+
+		// Handheld console controls panel (y=302..452).
+		draw_panel(list, controls_panel_rect, palette.border, palette.panel_alt, 1.5f);
+
+		// Virtual D-pad.
+		const bool up_active = this->active_dpad_dir_ == FacingDir::up;
+		const bool down_active = this->active_dpad_dir_ == FacingDir::down;
+		const bool left_active = this->active_dpad_dir_ == FacingDir::left;
+		const bool right_active = this->active_dpad_dir_ == FacingDir::right;
+
+		draw_panel(list, dpad_center_rect, palette.border, palette.panel, 2.0f);
+		list.draw_rect(labrador::RectangleF(dpad_center_rect.x + 12.0f, dpad_center_rect.y + 12.0f, 16.0f, 16.0f),
+			palette.bg);
+		draw_dpad_button(list, resources, mono_font, dpad_up_btn, "^", up_active, palette);
+		draw_dpad_button(list, resources, mono_font, dpad_down_btn, "v", down_active, palette);
+		draw_dpad_button(list, resources, mono_font, dpad_left_btn, "<", left_active, palette);
+		draw_dpad_button(list, resources, mono_font, dpad_right_btn, ">", right_active, palette);
+
+		// Context action hint above A / B.
+		const std::string prompt = this->interact_prompt_label();
+		draw_centered_text(list, resources, small_font,
+			labrador::RectangleF(140.0f, 310.0f, 134.0f, 22.0f),
+			truncate_text(resources, small_font, prompt, 130.0f),
+			this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
+
+		// A button (Interact / Talk) — highlighted accent.
+		draw_button(list, resources, mono_font, btn_a_rect, "A", palette, true, false, true);
+		draw_centered_text(list, resources, small_font,
+			labrador::RectangleF(btn_a_rect.x, btn_a_rect.y + btn_a_rect.height + 2.0f, btn_a_rect.width, 14.0f),
+			"TALK", palette.accent);
+
+		// B button (Back / Cancel).
+		draw_button(list, resources, mono_font, btn_b_rect, "B", palette, true, false, false);
+		draw_centered_text(list, resources, small_font,
+			labrador::RectangleF(btn_b_rect.x, btn_b_rect.y + btn_b_rect.height + 2.0f, btn_b_rect.width, 14.0f),
+			"BACK", palette.text_muted);
+
+		// Subtle decorative handheld speaker grille.
+		for (int i = 0; i < 4; ++i)
+		{
+			list.draw_rect(
+				labrador::RectangleF(118.0f + static_cast<float>(i) * 7.0f, 439.0f, 3.0f, 6.0f),
+				palette.bg);
+		}
+
+		// Bottom 5-button nav dock (y=458..506, height 48px).
+		draw_button(list, resources, small_font, nav_list_btn, "LIST", palette);
+		draw_button(list, resources, small_font, nav_decks_btn, "DECKS", palette);
+		draw_button(list, resources, small_font, nav_shop_btn, "SHOP", palette);
+		draw_button(list, resources, small_font, nav_cards_btn, "CARDS", palette);
+		draw_button(list, resources, small_font, nav_menu_btn, "MENU", palette);
+	}
+
+	void ClubOverworldState::draw_dialogue_panel(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		if (!this->dialogue_npc_index_.has_value() ||
+			this->club_index_ >= this->session_->pack.clubs.size())
+		{
+			return;
+		}
+		const PaletteColours& palette = this->session_->palette;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		const auto& club = pack.clubs[this->club_index_];
+		const auto& npc = club.npcs[*this->dialogue_npc_index_];
+		const bool beaten = world::is_npc_defeated(save, npc.id);
+		const bool unlocked = this->dialogue_npc_unlocked_;
+
+		draw_panel(list, dlg_panel_rect,
+			unlocked ? palette.accent : palette.border,
+			palette.panel, 2.5f);
+		draw_corner_brackets(list, dlg_panel_rect, palette.text.premultiplied(0.35f), 8.0f, 2.0f);
+
+		draw_portrait_box(list, resources, small_font, &this->session_->assets,
+			npc.portrait, npc.name, dlg_portrait_rect, palette,
+			unlocked ? (beaten ? palette.success : palette.accent) : palette.border);
+		if (!unlocked)
+		{
+			list.draw_rect(
+				labrador::RectangleF(
+					dlg_portrait_rect.x + 2.0f,
+					dlg_portrait_rect.y + 2.0f,
+					dlg_portrait_rect.width - 4.0f,
+					dlg_portrait_rect.height - 4.0f),
+				labrador::Colour::black.premultiplied(0.45f));
+		}
+
+		draw_role_pill(list, resources, small_font,
+			labrador::RectangleF(88.0f, 272.0f, 68.0f, 16.0f),
+			npc.role, palette, !unlocked);
+
+		const char* status_text = beaten ? "BEATEN" : (unlocked ? "READY" : "LOCKED");
+		const labrador::Colour status_col = beaten
+			? palette.success
+			: (unlocked ? palette.accent : palette.text_muted);
+		const labrador::Vector2F status_sz = resources.measure_text(small_font, status_text);
+		list.draw_text(small_font, status_text,
+			labrador::Vector2F(std::floor(270.0f - status_sz.x), 273.0f), status_col);
+
+		list.draw_text(mono_font,
+			truncate_text(resources, mono_font, npc.name, 182.0f),
+			labrador::Vector2F(88.0f, 293.0f),
+			unlocked ? (beaten ? palette.success : palette.accent) : palette.text_muted);
+		list.draw_text(small_font,
+			truncate_text(resources, small_font, npc.title, 182.0f),
+			labrador::Vector2F(88.0f, 313.0f), palette.text_muted);
+
+		// Recessed RPG speech box.
+		draw_panel(list, dlg_speech_rect, palette.border, palette.panel_alt, 1.5f);
+		list.draw_text(mono_font, this->dialogue_wrapped_text_,
+			labrador::Vector2F(dlg_speech_rect.x + 8.0f, dlg_speech_rect.y + 8.0f),
+			unlocked ? palette.text : palette.text_muted);
+
+		// Reward & deck legality preview strip.
+		const ActiveDeckStatus deck_status = this->active_deck_status();
+		if (unlocked)
+		{
+			std::string reward_line =
+				"+" + std::to_string(npc.reward_currency) + " " + pack.currency_name;
+			if (!npc.reward_booster_id.empty())
+			{
+				if (!beaten)
+				{
+					const world::BoosterDef* booster =
+						world::find_booster(pack, npc.reward_booster_id);
+					const std::string booster_name =
+						booster != nullptr ? booster->name : npc.reward_booster_id;
+					reward_line += "  + " + booster_name;
+				}
+				else
+				{
+					reward_line += "  (pack claimed)";
+				}
+			}
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(16.0f, 422.0f, 256.0f, 15.0f),
+				truncate_text(resources, small_font, reward_line, 250.0f),
+				palette.success);
+
+			if (!deck_status.valid)
+			{
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(16.0f, 437.0f, 256.0f, 14.0f),
+					"Active deck invalid - fix in DECKS",
+					palette.danger);
+			}
+		}
+		else
+		{
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(16.0f, 425.0f, 256.0f, 20.0f),
+				this->room_.club_unlocked
+					? "Beat club regulars to unlock this duel"
+					: badge_unlock_message(club.required_badges),
+				palette.accent);
+		}
+
+		if (unlocked)
+		{
+			draw_button(list, resources, mono_font, dlg_duel_btn, "DUEL!",
+				palette, true, false, true);
+		}
+		else
+		{
+			draw_button(list, resources, mono_font, dlg_duel_btn, "LOCKED",
+				palette, false, false, false);
+		}
+		draw_button(list, resources, mono_font, dlg_close_btn, "CLOSE", palette);
+	}
+
+	void ClubOverworldState::draw(labrador::Renderer& renderer) const
+	{
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		if (!list.valid())
+		{
+			return;
+		}
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours& palette = this->session_->palette;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		list.set_viewport(this->viewport_);
+		list.set_camera(this->camera_);
+		list.set_filter(labrador::TextureFilter::point);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			palette.bg);
+
+		// Top half (y=0..256): 2x zoomed walkable 9x8 pixel room + HUD bar.
+		this->draw_room(list, resources);
+		this->draw_top_hud(list, resources);
+
+		// Crisp horizontal handheld bezel divider.
+		list.draw_rect(labrador::RectangleF(0.0f, room_height_px - 1.0f, logical_width, 3.0f),
+			palette.border);
+
+		// Bottom half (y=256..512): Dialogue box OR handheld controls + nav dock.
+		if (this->dialogue_npc_index_.has_value())
+		{
+			this->draw_dialogue_panel(list, resources);
+		}
+		else
+		{
+			this->draw_controls_panel(list, resources);
+		}
+
+		// Toast overlay sits cleanly below top HUD bar over wall/top margin.
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		{
+			const labrador::RectangleF toast_rect(16.0f, 36.0f, 256.0f, 26.0f);
+			draw_panel(list, toast_rect, palette.accent, palette.bg, 1.5f);
+			draw_centered_text(list, resources, small_font, toast_rect,
+				truncate_text(resources, small_font, this->toast_text_, 244.0f),
+				palette.accent);
+		}
+	}
+}

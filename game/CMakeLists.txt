@@ -21,9 +21,11 @@ labrador_add_game(ManaClub
         game_session.cpp
         ui_theme.cpp
         card_renderer.cpp
+        overworld_map.cpp
         states/title_state.cpp
         states/starter_picker_state.cpp
         states/club_hall_state.cpp
+        states/club_overworld_state.cpp
         states/shop_state.cpp
         states/booster_open_state.cpp
         states/deck_builder_state.cpp

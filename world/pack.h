@@ -40,6 +40,7 @@ namespace manaclub::world
 	{
 		std::string club_bgm;
 		std::string duel_bgm;
+		std::string boss_bgm;
 	};
 
 	struct PackArtSheets
@@ -47,6 +48,7 @@ namespace manaclub::world
 		std::string card_art;
 		std::string portraits;
 		std::string badges;
+		std::string overworld;
 	};
 
 	struct DuplicateRefundConfig

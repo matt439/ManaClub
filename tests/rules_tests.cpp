@@ -104,6 +104,8 @@ namespace
 				++battlefield_cards;
 			}
 		}
+		const std::size_t scry_cards =
+			match.pending_scry.has_value() ? match.pending_scry->cards.size() : 0;
 		return match.players[0].library.size() +
 			match.players[0].hand.size() +
 			match.players[0].graveyard.size() +
@@ -113,7 +115,8 @@ namespace
 			match.players[1].graveyard.size() +
 			match.players[1].exile.size() +
 			battlefield_cards +
-			stack_spells;
+			stack_spells +
+			scry_cards;
 	}
 
 	CardCatalog make_test_catalog()
@@ -1900,5 +1903,479 @@ TEST_CASE("deterministic 30-seed v1.4 AI-vs-AI soak test conserves cards (includ
 		}
 		CHECK(match_over(match));
 		CHECK(match.turn_number <= 200);
+	}
+}
+
+TEST_CASE("v2.0 keywords: defender, flash, hexproof, indestructible, menace")
+{
+	CardCatalog catalog;
+	catalog.add(make_land("plains", "Plains", ManaColor::white));
+	catalog.add(make_land("island", "Island", ManaColor::blue));
+
+	CardDef wall;
+	wall.id = "wall";
+	wall.name = "Stone Wall";
+	wall.type = CardType::creature;
+	wall.power = 0;
+	wall.toughness = 5;
+	wall.keywords.add(Keyword::defender);
+	catalog.add(wall);
+
+	CardDef flasher;
+	flasher.id = "flasher";
+	flasher.name = "Flash Sprite";
+	flasher.cost = parse_mana_cost("U");
+	flasher.type = CardType::creature;
+	flasher.power = 2;
+	flasher.toughness = 1;
+	flasher.keywords.add(Keyword::flash);
+	catalog.add(flasher);
+
+	CardDef hex_guy;
+	hex_guy.id = "hex";
+	hex_guy.name = "Ward Bear";
+	hex_guy.type = CardType::creature;
+	hex_guy.power = 2;
+	hex_guy.toughness = 2;
+	hex_guy.keywords.add(Keyword::hexproof);
+	catalog.add(hex_guy);
+
+	CardDef ind_guy;
+	ind_guy.id = "ind";
+	ind_guy.name = "Iron Golem";
+	ind_guy.type = CardType::creature;
+	ind_guy.power = 3;
+	ind_guy.toughness = 3;
+	ind_guy.keywords.add(Keyword::indestructible);
+	catalog.add(ind_guy);
+
+	CardDef menace_guy;
+	menace_guy.id = "menace";
+	menace_guy.name = "Grim Stalker";
+	menace_guy.type = CardType::creature;
+	menace_guy.power = 3;
+	menace_guy.toughness = 2;
+	menace_guy.keywords.add(Keyword::menace);
+	catalog.add(menace_guy);
+
+	CardDef doom;
+	doom.id = "doom";
+	doom.name = "Doom";
+	doom.type = CardType::instant;
+	doom.effect.kind = EffectKind::destroy_creature;
+	doom.effect.target = EffectTarget::creature;
+	catalog.add(doom);
+
+	CardDef wipe;
+	wipe.id = "wipe";
+	wipe.name = "Wrath";
+	wipe.type = CardType::sorcery;
+	wipe.effect.kind = EffectKind::destroy_all_creatures;
+	catalog.add(wipe);
+
+	CardDef buff;
+	buff.id = "buff";
+	buff.name = "Shrink";
+	buff.type = CardType::instant;
+	buff.effect.kind = EffectKind::buff_until_eot;
+	buff.effect.power_delta = 0;
+	buff.effect.toughness_delta = -3;
+	buff.effect.target = EffectTarget::creature;
+	catalog.add(buff);
+
+	const std::vector<std::string> filler(10, "plains");
+	MatchState match = create_match(filler, filler, 42);
+	match.battlefield.clear();
+	match.players[0].hand.clear();
+	match.players[1].hand.clear();
+
+	Permanent p_wall{ 1, "wall", 0, false, false };
+	Permanent p_hex{ 2, "hex", 1, false, false };
+	Permanent p_ind{ 3, "ind", 1, false, false };
+	Permanent p_men{ 4, "menace", 0, false, false };
+	Permanent p_blk1{ 5, "wall", 1, false, false };
+	Permanent p_blk2{ 6, "wall", 1, false, false };
+	Permanent p_land{ 7, "island", 1, false, false };
+	match.next_instance_id = 10;
+	match.battlefield = { p_wall, p_hex, p_ind, p_men, p_blk1, p_blk2, p_land };
+
+	CHECK_FALSE(can_attack(match, *find_permanent(match, 1), catalog));
+	CHECK(can_attack(match, *find_permanent(match, 4), catalog));
+
+	CHECK_FALSE(is_valid_target(match, catalog, 0, doom, Target{ TargetKind::permanent, 2 }));
+	CHECK(is_valid_target(match, catalog, 1, doom, Target{ TargetKind::permanent, 2 }));
+
+	// Verify flash casting on opponent's turn with an open creature slot.
+	match.max_creature_slots = 5;
+	match.players[1].hand = { "flasher" };
+	match.priority_player = 1;
+	CHECK(can_cast_card(match, catalog, 1, 0));
+	match.priority_player = 0;
+	match.max_creature_slots = default_max_creature_slots;
+
+	match.players[0].hand = { "wipe" };
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	CHECK(find_permanent(match, 3) != nullptr);
+	CHECK(find_permanent(match, 1) == nullptr);
+	CHECK(find_permanent(match, 2) == nullptr);
+
+	match.players[0].hand = { "buff" };
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, 3 }));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	CHECK(find_permanent(match, 3) == nullptr);
+
+	Permanent m_atk{ 20, "menace", 0, false, false };
+	Permanent m_b1{ 21, "wall", 1, false, false };
+	Permanent m_b2{ 22, "wall", 1, false, false };
+	match.battlefield = { m_atk, m_b1, m_b2 };
+	match.phase = Phase::combat_attackers;
+	match.combat = {};
+	const int atks[] = { 20 };
+	REQUIRE(declare_attackers(match, catalog, 0, atks));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	REQUIRE(needs_blocker_declaration(match));
+	const BlockAssignment one_blk[] = { { 21, 20 } };
+	const BlockAssignment two_blk[] = { { 21, 20 }, { 22, 20 } };
+	CHECK_FALSE(declare_blockers(match, catalog, 1, one_blk));
+	CHECK(declare_blockers(match, catalog, 1, two_blk));
+}
+
+TEST_CASE("v2.0 static buffs, activated abilities, scry, mill, discard, bounce, reanimate")
+{
+	CardCatalog catalog;
+	catalog.add(make_land("plains", "Plains", ManaColor::white));
+	catalog.add(make_land("swamp", "Swamp", ManaColor::black));
+
+	CardDef soldier;
+	soldier.id = "soldier";
+	soldier.name = "Recruit";
+	soldier.type = CardType::creature;
+	soldier.subtypes = { "soldier" };
+	soldier.power = 1;
+	soldier.toughness = 1;
+	catalog.add(soldier);
+
+	CardDef lord;
+	lord.id = "lord";
+	lord.name = "Captain";
+	lord.type = CardType::creature;
+	lord.subtypes = { "soldier" };
+	lord.power = 2;
+	lord.toughness = 2;
+	StaticBuffDef buff;
+	buff.scope = StaticBuffScope::other_friendly_creatures;
+	buff.subtype = "soldier";
+	buff.power_delta = 1;
+	buff.toughness_delta = 1;
+	buff.keywords.add(Keyword::vigilance);
+	lord.static_buffs.push_back(buff);
+	catalog.add(lord);
+
+	CardDef dork;
+	dork.id = "dork";
+	dork.name = "Mana Sprite";
+	dork.type = CardType::creature;
+	dork.power = 0;
+	dork.toughness = 1;
+	ActivatedAbilityDef mana_ab;
+	mana_ab.label = "+W";
+	mana_ab.tap = true;
+	mana_ab.effect.kind = EffectKind::add_mana;
+	mana_ab.effect.amount = 1;
+	mana_ab.effect.mana_color = ManaColor::white;
+	dork.activated_abilities.push_back(mana_ab);
+	catalog.add(dork);
+
+	CardDef pinger;
+	pinger.id = "pinger";
+	pinger.name = "Spark Mage";
+	pinger.type = CardType::creature;
+	pinger.power = 1;
+	pinger.toughness = 1;
+	ActivatedAbilityDef ping_ab;
+	ping_ab.label = "Ping 1";
+	ping_ab.tap = true;
+	ping_ab.mana_cost = parse_mana_cost("W");
+	ping_ab.effect.kind = EffectKind::deal_damage;
+	ping_ab.effect.amount = 1;
+	ping_ab.effect.target = EffectTarget::any;
+	pinger.activated_abilities.push_back(ping_ab);
+	catalog.add(pinger);
+
+	CardDef scry_spell;
+	scry_spell.id = "opt";
+	scry_spell.name = "Opt";
+	scry_spell.type = CardType::sorcery;
+	SpellEffect e1; e1.kind = EffectKind::scry; e1.amount = 2;
+	SpellEffect e2; e2.kind = EffectKind::draw_cards; e2.amount = 1;
+	scry_spell.effects = { e1, e2 };
+	catalog.add(scry_spell);
+
+	CardDef reanim;
+	reanim.id = "reanim";
+	reanim.name = "Raise";
+	reanim.type = CardType::sorcery;
+	reanim.effect.kind = EffectKind::reanimate_creature;
+	catalog.add(reanim);
+
+	CardDef bounce;
+	bounce.id = "bounce";
+	bounce.name = "Unsummon";
+	bounce.type = CardType::instant;
+	bounce.effect.kind = EffectKind::bounce_creature;
+	bounce.effect.target = EffectTarget::creature;
+	catalog.add(bounce);
+
+	CardDef mill_sp;
+	mill_sp.id = "mill";
+	mill_sp.name = "Tome Mill";
+	mill_sp.type = CardType::sorcery;
+	mill_sp.effect.kind = EffectKind::mill;
+	mill_sp.effect.amount = 2;
+	catalog.add(mill_sp);
+
+	CardDef disc;
+	disc.id = "disc";
+	disc.name = "Mind Twist";
+	disc.type = CardType::sorcery;
+	disc.effect.kind = EffectKind::discard_opponent;
+	disc.effect.amount = 1;
+	catalog.add(disc);
+
+	const std::vector<std::string> filler(10, "plains");
+	MatchState match = create_match(filler, filler, 7);
+	match.battlefield = {
+		Permanent{ 1, "soldier", 0, false, false },
+		Permanent{ 2, "lord", 0, false, false },
+		Permanent{ 3, "dork", 0, false, false },
+		Permanent{ 4, "pinger", 0, false, false },
+	};
+	match.next_instance_id = 10;
+
+	CHECK(effective_power(match, *find_permanent(match, 1), catalog) == 2);
+	CHECK(effective_toughness(match, *find_permanent(match, 1), catalog) == 2);
+	CHECK(effective_keywords(match, *find_permanent(match, 1), catalog).has(Keyword::vigilance));
+	CHECK(effective_power(match, *find_permanent(match, 2), catalog) == 2);
+
+	REQUIRE(activate_ability(match, catalog, 0, 3, 0));
+	CHECK(match.stack.empty());
+	CHECK(match.players[0].mana_pool.colored[color_index(ManaColor::white)] == 1);
+	REQUIRE(activate_ability(match, catalog, 0, 4, 0, Target{ TargetKind::player, 1 }));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	CHECK(match.players[1].life == 19);
+	CHECK(match.total_damage_dealt[0] == 1);
+
+	match.players[0].library = { "plains", "swamp", "lord", "soldier" };
+	match.players[0].hand = { "opt" };
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	REQUIRE(needs_scry_choice(match));
+	CHECK(match.pending_scry->cards.size() == 2);
+	CHECK(match.pending_scry->cards.front() == "soldier");
+	// Draw must NOT happen yet!
+	CHECK(match.players[0].hand.empty());
+	REQUIRE(resolve_scry_choice(match, catalog, 0, true));
+	REQUIRE(resolve_scry_choice(match, catalog, 0, false));
+	CHECK_FALSE(needs_scry_choice(match));
+	CHECK(match.players[0].library.front() == "soldier");
+	// Trailing draw 1 runs AFTER scry finishes and draws "lord" into hand.
+	REQUIRE(match.players[0].hand.size() == 1);
+	CHECK(match.players[0].hand.front() == "lord");
+
+	match.players[1].library = { "plains" };
+	match.players[0].hand = { "mill" };
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	CHECK(match.players[1].library.empty());
+	CHECK_FALSE(match_over(match));
+
+	match.players[1].hand = { "plains", "swamp" };
+	match.players[0].hand = { "disc" };
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	REQUIRE(needs_forced_discard(match));
+	REQUIRE(resolve_forced_discard(match, catalog, 1, 0));
+	CHECK_FALSE(needs_forced_discard(match));
+	CHECK(match.players[1].hand.size() == 1);
+
+	match.players[0].hand = { "bounce" };
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, 2 }));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	CHECK(effective_power(match, *find_permanent(match, 1), catalog) == 1);
+	CHECK_FALSE(effective_keywords(match, *find_permanent(match, 1), catalog).has(Keyword::vigilance));
+
+	match.players[0].graveyard = { "lord" };
+	match.players[0].hand = { "reanim" };
+	REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::graveyard_card, 0 }));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(pass_priority(match, catalog, 1));
+	CHECK(effective_power(match, *find_permanent(match, 1), catalog) == 2);
+}
+
+TEST_CASE("v2.0 randomized rules fuzz & invariant soak across AI difficulty tiers")
+{
+	CardCatalog catalog;
+	catalog.add(make_land("plains", "Plains", ManaColor::white));
+	catalog.add(make_land("island", "Island", ManaColor::blue));
+	catalog.add(make_land("swamp", "Swamp", ManaColor::black));
+	catalog.add(make_land("mountain", "Mountain", ManaColor::red));
+	catalog.add(make_land("forest", "Forest", ManaColor::green));
+
+	auto add_cr = [&catalog](std::string id, std::string cost, int p, int t, std::initializer_list<Keyword> kws = {}, std::string sub = {})
+	{
+		CardDef c;
+		c.id = id; c.name = id; c.cost = parse_mana_cost(cost);
+		c.type = CardType::creature; c.power = p; c.toughness = t;
+		for (Keyword k : kws) c.keywords.add(k);
+		if (!sub.empty()) c.subtypes.push_back(sub);
+		catalog.add(c);
+	};
+
+	add_cr("sentry", "W", 0, 4, { Keyword::defender }, "soldier");
+	add_cr("vanguard", "1W", 2, 2, { Keyword::vigilance }, "soldier");
+	add_cr("stalker", "1B", 2, 1, { Keyword::menace });
+	add_cr("warden", "2G", 2, 3, { Keyword::hexproof });
+	add_cr("golem", "3", 3, 3, { Keyword::indestructible });
+	add_cr("sprite", "1U", 2, 1, { Keyword::flash, Keyword::flying });
+	add_cr("raider", "2R", 3, 2, { Keyword::haste, Keyword::trample });
+
+	CardDef captain;
+	captain.id = "captain"; captain.name = "Captain"; captain.cost = parse_mana_cost("2W");
+	captain.type = CardType::creature; captain.power = 2; captain.toughness = 2; captain.subtypes = { "soldier" };
+	StaticBuffDef sb; sb.scope = StaticBuffScope::other_friendly_creatures; sb.subtype = "soldier"; sb.power_delta = 1; sb.toughness_delta = 1;
+	captain.static_buffs.push_back(sb);
+	catalog.add(captain);
+
+	CardDef dork;
+	dork.id = "dork"; dork.name = "Dork"; dork.cost = parse_mana_cost("G");
+	dork.type = CardType::creature; dork.power = 0; dork.toughness = 1;
+	ActivatedAbilityDef ma; ma.label = "+G"; ma.tap = true; ma.effect.kind = EffectKind::add_mana; ma.effect.amount = 1; ma.effect.mana_color = ManaColor::green;
+	dork.activated_abilities.push_back(ma);
+	catalog.add(dork);
+
+	CardDef pinger;
+	pinger.id = "pinger"; pinger.name = "Pinger"; pinger.cost = parse_mana_cost("1R");
+	pinger.type = CardType::creature; pinger.power = 1; pinger.toughness = 1;
+	ActivatedAbilityDef pa; pa.label = "Ping"; pa.tap = true; pa.effect.kind = EffectKind::deal_damage; pa.effect.amount = 1; pa.effect.target = EffectTarget::any;
+	pinger.activated_abilities.push_back(pa);
+	catalog.add(pinger);
+
+	CardDef wrath; wrath.id = "wrath"; wrath.name = "Wrath"; wrath.cost = parse_mana_cost("3W");
+	wrath.type = CardType::sorcery; wrath.effect.kind = EffectKind::destroy_all_creatures; catalog.add(wrath);
+
+	CardDef sweep; sweep.id = "sweep"; sweep.name = "Sweep"; sweep.cost = parse_mana_cost("2R");
+	sweep.type = CardType::sorcery; sweep.effect.kind = EffectKind::deal_damage_all; sweep.effect.amount = 2; catalog.add(sweep);
+
+	CardDef unsummon; unsummon.id = "unsummon"; unsummon.name = "Unsummon"; unsummon.cost = parse_mana_cost("U");
+	unsummon.type = CardType::instant; unsummon.effect.kind = EffectKind::bounce_creature; unsummon.effect.target = EffectTarget::creature; catalog.add(unsummon);
+
+	CardDef opt; opt.id = "opt"; opt.name = "Opt"; opt.cost = parse_mana_cost("U");
+	opt.type = CardType::instant;
+	SpellEffect sc; sc.kind = EffectKind::scry; sc.amount = 2;
+	SpellEffect dr; dr.kind = EffectKind::draw_cards; dr.amount = 1;
+	opt.effects = { sc, dr }; catalog.add(opt);
+
+	CardDef mill; mill.id = "mill"; mill.name = "Mill"; mill.cost = parse_mana_cost("1U");
+	mill.type = CardType::sorcery; mill.effect.kind = EffectKind::mill; mill.effect.amount = 3; catalog.add(mill);
+
+	CardDef duress; duress.id = "duress"; duress.name = "Duress"; duress.cost = parse_mana_cost("1B");
+	duress.type = CardType::sorcery; duress.effect.kind = EffectKind::discard_opponent; duress.effect.amount = 1; catalog.add(duress);
+
+	CardDef raise; raise.id = "raise"; raise.name = "Raise"; raise.cost = parse_mana_cost("2B");
+	raise.type = CardType::sorcery; raise.effect.kind = EffectKind::reanimate_creature; catalog.add(raise);
+
+	CardDef anthem; anthem.id = "anthem"; anthem.name = "Anthem"; anthem.cost = parse_mana_cost("2W");
+	anthem.type = CardType::enchantment;
+	StaticBuffDef ab; ab.scope = StaticBuffScope::friendly_creatures; ab.power_delta = 1; ab.toughness_delta = 1;
+	anthem.static_buffs.push_back(ab); catalog.add(anthem);
+
+	CardDef smash; smash.id = "smash"; smash.name = "Smash"; smash.cost = parse_mana_cost("1G");
+	smash.type = CardType::instant; smash.effect.kind = EffectKind::destroy_support; catalog.add(smash);
+
+	const std::vector<std::string> deck_a = {
+		"plains","plains","plains","plains","plains","plains","plains","plains",
+		"island","island","island","island","island","island","island","island",
+		"sentry","sentry","vanguard","vanguard","vanguard","captain","captain",
+		"sprite","sprite","sprite","unsummon","unsummon","opt","opt","opt",
+		"mill","mill","wrath","wrath","anthem","anthem","golem","golem","golem"
+	};
+	const std::vector<std::string> deck_b = {
+		"swamp","swamp","swamp","swamp","mountain","mountain","mountain","mountain",
+		"forest","forest","forest","forest","forest","forest","forest","forest",
+		"stalker","stalker","stalker","warden","warden","warden","dork","dork","dork",
+		"pinger","pinger","raider","raider","raider","sweep","sweep","duress","duress",
+		"raise","raise","smash","smash","golem","golem"
+	};
+
+	const std::array<AiDifficulty, 3> tiers = {
+		AiDifficulty::rookie, AiDifficulty::veteran, AiDifficulty::master
+	};
+
+	for (std::uint64_t seed = 1; seed <= 120; ++seed)
+	{
+		const AiDifficulty d0 = tiers[static_cast<std::size_t>(seed % 3)];
+		const AiDifficulty d1 = tiers[static_cast<std::size_t>((seed / 3) % 3)];
+		MatchState match = create_match_with_mulligan(
+			deck_a, deck_b, seed * 9973, static_cast<int>(seed % 2), 4, 4);
+		const std::size_t expected_total = total_cards_in_match(match);
+		CHECK(expected_total == 80);
+
+		int steps = 0;
+		while (!match_over(match) && steps < 6000 && match.turn_number <= 220)
+		{
+			int actor = -1;
+			if (match.phase == Phase::mulligan)
+			{
+				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
+			}
+			else if (needs_scry_choice(match))
+			{
+				actor = match.pending_scry->player;
+			}
+			else if (needs_forced_discard(match))
+			{
+				actor = match.pending_discard->player;
+			}
+			else if (needs_trigger_target(match))
+			{
+				actor = match.pending_triggers.front().controller;
+			}
+			else if (needs_attacker_declaration(match))
+			{
+				actor = match.active_player;
+			}
+			else if (needs_blocker_declaration(match))
+			{
+				actor = 1 - match.active_player;
+			}
+			else if (needs_cleanup_discard(match))
+			{
+				actor = match.active_player;
+			}
+			else
+			{
+				actor = match.priority_player;
+			}
+
+			const AiDifficulty diff = (actor == 0) ? d0 : d1;
+			REQUIRE(step_ai(match, catalog, actor, nullptr, diff));
+			CHECK(total_cards_in_match(match) == expected_total);
+			CHECK(occupied_creature_slots(match, catalog, 0) <= match.max_creature_slots);
+			CHECK(occupied_creature_slots(match, catalog, 1) <= match.max_creature_slots);
+			CHECK(occupied_support_slots(match, catalog, 0) <= match.max_support_slots);
+			CHECK(occupied_support_slots(match, catalog, 1) <= match.max_support_slots);
+			++steps;
+		}
+		CHECK(match_over(match));
+		CHECK(match.turn_number <= 220);
 	}
 }

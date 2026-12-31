@@ -30,6 +30,11 @@ namespace manaclub::rules
 		trample,
 		lifelink,
 		reach,
+		menace,
+		hexproof,
+		indestructible,
+		defender,
+		flash,
 	};
 
 	struct KeywordFlags
@@ -95,6 +100,24 @@ namespace manaclub::rules
 		create_tokens,
 		exile_creature,
 		counter_spell,
+		deal_damage_all,
+		destroy_all_creatures,
+		bounce_creature,
+		destroy_support,
+		scry,
+		mill,
+		discard_opponent,
+		reanimate_creature,
+		return_from_graveyard,
+		add_mana,
+	};
+
+	enum class StaticBuffScope : std::uint8_t
+	{
+		friendly_creatures,
+		other_friendly_creatures,
+		all_creatures,
+		opponent_creatures,
 	};
 
 	struct SpellEffect
@@ -105,6 +128,28 @@ namespace manaclub::rules
 		int toughness_delta = 0;
 		EffectTarget target = EffectTarget::default_target;
 		std::string token_card_id{};
+		std::optional<ManaColor> mana_color{};
+	};
+
+	struct StaticBuffDef
+	{
+		StaticBuffScope scope = StaticBuffScope::friendly_creatures;
+		std::string subtype{};
+		int power_delta = 0;
+		int toughness_delta = 0;
+		KeywordFlags keywords{};
+	};
+
+	struct ActivatedAbilityDef
+	{
+		std::string label;
+		ManaCost mana_cost{};
+		bool tap = false;
+		bool sacrifice_self = false;
+		bool sorcery_speed = false;
+		bool once_per_turn = false;
+		SpellEffect effect;
+		std::vector<SpellEffect> effects;
 	};
 
 	struct TriggerDef
@@ -136,11 +181,20 @@ namespace manaclub::rules
 		int toughness = 0;
 		KeywordFlags keywords;
 		SpellEffect effect;
+		std::vector<SpellEffect> effects;
+		std::vector<ActivatedAbilityDef> activated_abilities;
+		std::vector<StaticBuffDef> static_buffs;
 		std::vector<TriggerDef> triggers;
 		std::string rules_text;
 		std::string flavor_text;
 		std::string art;
 	};
+
+	std::vector<SpellEffect> resolved_effects(
+		const SpellEffect& single,
+		const std::vector<SpellEffect>& multi);
+	bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept;
+	bool card_has_subtype(const CardDef& def, std::string_view subtype) noexcept;
 
 	bool card_produces_color(const CardDef& def, ManaColor color) noexcept;
 	std::vector<ManaColor> card_mana_colors(const CardDef& def);
@@ -151,6 +205,7 @@ namespace manaclub::rules
 	std::string_view to_string(EffectKind kind) noexcept;
 	std::string_view to_string(TriggerEvent event) noexcept;
 	std::string_view to_string(EffectTarget target) noexcept;
+	std::string_view to_string(StaticBuffScope scope) noexcept;
 
 	CardType parse_card_type(std::string_view text);
 	CardRarity parse_card_rarity(std::string_view text);
@@ -158,4 +213,5 @@ namespace manaclub::rules
 	EffectKind parse_effect_kind(std::string_view text);
 	TriggerEvent parse_trigger_event(std::string_view text);
 	EffectTarget parse_effect_target(std::string_view text);
+	StaticBuffScope parse_static_buff_scope(std::string_view text);
 }

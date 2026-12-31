@@ -15,7 +15,7 @@ namespace
 		labrador::ApplicationOptions options;
 		options.window_class_name = L"ManaClubWindowClass";
 		options.window_title = L"ManaClub";
-		options.client_size = labrador::Vector2I(432, 768);
+		options.client_size = labrador::Vector2I(576, 1024);
 		options.min_window_width = 288;
 		options.min_window_height = 512;
 		options.visible = !smoke_test;

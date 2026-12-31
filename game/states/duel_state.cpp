@@ -203,6 +203,26 @@ namespace manaclub::game
 				return "Exile";
 			case rules::EffectKind::counter_spell:
 				return "Counter";
+			case rules::EffectKind::deal_damage_all:
+				return "Dmg All " + std::to_string(effect.amount);
+			case rules::EffectKind::destroy_all_creatures:
+				return "Wipe Board";
+			case rules::EffectKind::bounce_creature:
+				return "Bounce";
+			case rules::EffectKind::destroy_support:
+				return "Destroy Sup";
+			case rules::EffectKind::scry:
+				return "Scry " + std::to_string(effect.amount);
+			case rules::EffectKind::mill:
+				return "Mill " + std::to_string(effect.amount);
+			case rules::EffectKind::discard_opponent:
+				return "Opp Disc " + std::to_string(effect.amount);
+			case rules::EffectKind::reanimate_creature:
+				return "Reanimate";
+			case rules::EffectKind::return_from_graveyard:
+				return "Regrow";
+			case rules::EffectKind::add_mana:
+				return "+Mana " + std::to_string(effect.amount);
 			case rules::EffectKind::none:
 				return "";
 			}
@@ -233,6 +253,11 @@ namespace manaclub::game
 			if (def.grants_keywords.has(rules::Keyword::trample)) add_kw("TRM");
 			if (def.grants_keywords.has(rules::Keyword::lifelink)) add_kw("LFK");
 			if (def.grants_keywords.has(rules::Keyword::reach)) add_kw("RCH");
+			if (def.grants_keywords.has(rules::Keyword::menace)) add_kw("MEN");
+			if (def.grants_keywords.has(rules::Keyword::hexproof)) add_kw("HEX");
+			if (def.grants_keywords.has(rules::Keyword::indestructible)) add_kw("IND");
+			if (def.grants_keywords.has(rules::Keyword::defender)) add_kw("DEF");
+			if (def.grants_keywords.has(rules::Keyword::flash)) add_kw("FLS");
 			return out;
 		}
 
@@ -304,7 +329,7 @@ namespace manaclub::game
 					cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0));
 			}
 			list.set_clip_rect(next_clip);
-			list.draw_text(font, text, pos, colour);
+			draw_ui_text(list, font, text, pos, colour);
 			if (prev_clip.has_value())
 			{
 				list.set_clip_rect(*prev_clip);
@@ -364,13 +389,19 @@ namespace manaclub::game
 		world::NpcDef npc,
 		std::uint64_t initial_seed,
 		MatchCompleteCallback on_complete,
-		bool tutorial_mode)
+		bool tutorial_mode,
+		rules::AiDifficulty ai_tier,
+		bool boss_bgm,
+		bool rematch_mode)
 		: session_(std::move(session))
 		, club_id_(std::move(club_id))
 		, npc_(std::move(npc))
 		, seed_(initial_seed)
 		, on_complete_(std::move(on_complete))
 		, tutorial_mode_(tutorial_mode)
+		, ai_tier_(ai_tier)
+		, boss_bgm_(boss_bgm)
+		, rematch_mode_(rematch_mode)
 		, catalog_(require_pack(this->session_).cards)
 	{
 		if (this->tutorial_mode_)
@@ -403,7 +434,10 @@ namespace manaclub::game
 	{
 		this->refresh_view();
 		this->start_match(this->seed_);
-		this->session_->audio.request_bgm(BgmTrack::duel);
+		this->vfx_.reset();
+		this->telemetry_reported_ = false;
+		this->last_seen_phase_ = this->match_.phase;
+		this->session_->audio.request_bgm(this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel);
 	}
 
 	void DuelState::on_resume()
@@ -411,7 +445,191 @@ namespace manaclub::game
 		this->refresh_view();
 		if (!rules::match_over(this->match_))
 		{
-			this->session_->audio.request_bgm(BgmTrack::duel);
+			this->session_->audio.request_bgm(this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel);
+		}
+	}
+
+	bool DuelState::human_needs_scry() const noexcept
+	{
+		return rules::needs_scry_choice(this->match_) &&
+			this->match_.pending_scry->player == human_player;
+	}
+
+	bool DuelState::human_needs_forced_discard() const noexcept
+	{
+		return rules::needs_forced_discard(this->match_) &&
+			this->match_.pending_discard->player == human_player;
+	}
+
+	void DuelState::handle_scry_tap(const labrador::Vector2F& pos)
+	{
+		if (!this->human_needs_scry())
+		{
+			return;
+		}
+		const labrador::RectangleF keep_btn(28.0f, 344.0f, 110.0f, 44.0f);
+		const labrador::RectangleF bot_btn(150.0f, 344.0f, 110.0f, 44.0f);
+		if (contains(keep_btn, pos))
+		{
+			if (rules::resolve_scry_choice(this->match_, this->catalog_, human_player, false))
+			{
+				this->session_->audio.play_sfx(SfxId::scry_chime);
+				this->show_toast("Kept on top!");
+			}
+		}
+		else if (contains(bot_btn, pos))
+		{
+			if (rules::resolve_scry_choice(this->match_, this->catalog_, human_player, true))
+			{
+				this->session_->audio.play_sfx(SfxId::scry_chime, 0.85f, -0.15f);
+				this->show_toast("Sent to bottom");
+			}
+		}
+	}
+
+	bool DuelState::try_activate_human_ability(int perm_id, std::size_t ab_idx)
+	{
+		const rules::Permanent* perm = rules::find_permanent(this->match_, perm_id);
+		const rules::CardDef* def = (perm != nullptr) ? this->catalog_.find(perm->card_id) : nullptr;
+		if (perm == nullptr || def == nullptr || perm->controller != human_player ||
+			ab_idx >= def->activated_abilities.size())
+		{
+			return false;
+		}
+		if (!rules::can_activate_ability(this->match_, this->catalog_, human_player, perm_id, ab_idx))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Can't activate now");
+			return false;
+		}
+		const rules::ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
+		const std::vector<rules::SpellEffect> effs = rules::resolved_effects(ab.effect, ab.effects);
+		bool requires_target = false;
+		for (const rules::SpellEffect& eff : effs)
+		{
+			if (rules::effect_requires_target(eff))
+			{
+				requires_target = true;
+				break;
+			}
+		}
+		if (!requires_target)
+		{
+			if (rules::activate_ability(this->match_, this->catalog_, human_player, perm_id, ab_idx, {}))
+			{
+				this->activating_ability_.reset();
+				this->session_->audio.play_sfx(SfxId::ability_activate);
+				this->show_toast(ab.label.empty() ? "Activated!" : ab.label);
+				this->ai_timer_ = ai_step_delay;
+				this->auto_pass_timer_ = auto_pass_delay;
+				this->check_match_finished();
+				return true;
+			}
+			return false;
+		}
+		const std::vector<rules::Target> targets =
+			rules::legal_targets_for_ability(this->match_, this->catalog_, human_player, perm_id, ab_idx);
+		if (targets.empty())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("No legal target");
+			return false;
+		}
+		if (targets.size() == 1)
+		{
+			if (rules::activate_ability(this->match_, this->catalog_, human_player, perm_id, ab_idx, targets.front()))
+			{
+				this->activating_ability_.reset();
+				this->session_->audio.play_sfx(SfxId::ability_activate);
+				this->show_toast(ab.label.empty() ? "Activated!" : ab.label);
+				this->ai_timer_ = ai_step_delay;
+				this->auto_pass_timer_ = auto_pass_delay;
+				this->check_match_finished();
+				return true;
+			}
+			return false;
+		}
+		this->activating_ability_ = std::make_pair(perm_id, ab_idx);
+		this->targeting_hand_index_.reset();
+		this->equipping_perm_id_.reset();
+		this->counter_target_mode_ = false;
+		this->selected_hand_index_.reset();
+		this->show_support_modal_ = false;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->show_toast("Tap target for ability", 3.0f);
+		return true;
+	}
+
+	void DuelState::handle_ability_target_tap(const labrador::Vector2F& pos)
+	{
+		if (!this->activating_ability_.has_value())
+		{
+			return;
+		}
+		const int perm_id = this->activating_ability_->first;
+		const std::size_t ab_idx = this->activating_ability_->second;
+		const std::vector<rules::Target> legal =
+			rules::legal_targets_for_ability(this->match_, this->catalog_, human_player, perm_id, ab_idx);
+		rules::Target chosen;
+		if (contains(opp_life_rect, pos))
+		{
+			chosen = rules::Target{ rules::TargetKind::player, ai_player };
+		}
+		else if (contains(player_life_rect, pos))
+		{
+			chosen = rules::Target{ rules::TargetKind::player, human_player };
+		}
+		else
+		{
+			const auto check_slots = [&](const std::vector<BoardSlotItem>& slots)
+			{
+				for (const BoardSlotItem& slot : slots)
+				{
+					if (!contains(slot.rect, pos)) continue;
+					for (const int id : slot.instance_ids)
+					{
+						const rules::Target cand{ rules::TargetKind::permanent, id };
+						if (contains_target(legal, cand))
+						{
+							chosen = cand;
+							return;
+						}
+					}
+				}
+			};
+			check_slots(this->compute_board_slots(ai_player, opp_creature_y));
+			if (chosen.kind == rules::TargetKind::none)
+			{
+				check_slots(this->compute_board_slots(human_player, plr_creature_y));
+			}
+		}
+		if (chosen.kind == rules::TargetKind::none)
+		{
+			this->activating_ability_.reset();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Ability cancelled");
+			return;
+		}
+		if (!contains_target(legal, chosen))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Invalid target");
+			return;
+		}
+		if (rules::activate_ability(this->match_, this->catalog_, human_player, perm_id, ab_idx, chosen))
+		{
+			this->activating_ability_.reset();
+			this->session_->audio.play_sfx(SfxId::ability_activate);
+			this->show_toast("Ability activated!");
+			this->ai_timer_ = ai_step_delay;
+			this->auto_pass_timer_ = auto_pass_delay;
+			this->check_match_finished();
+		}
+		else
+		{
+			this->activating_ability_.reset();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Can't activate");
 		}
 	}
 
@@ -419,11 +637,10 @@ namespace manaclub::game
 	{
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void DuelState::sync_feedback_snapshots()
@@ -466,25 +683,56 @@ namespace manaclub::game
 		bool play_die = false;
 		bool play_trigger = false;
 
+		const bool reduce_motion = this->session_->save.reduce_motion;
 		const int cur_p_life = this->match_.players[human_player].life;
 		const int cur_o_life = this->match_.players[ai_player].life;
 		if (cur_p_life != this->last_player_life_)
 		{
+			const int delta = cur_p_life - this->last_player_life_;
 			this->player_life_flash_ = 0.75f;
-			if (cur_p_life < this->last_player_life_)
+			this->vfx_.spawn_floating_text(
+				labrador::Vector2F(62.0f, 322.0f),
+				(delta > 0 ? "+" : "") + std::to_string(delta),
+				delta > 0 ? this->session_->palette.success : this->session_->palette.danger);
+			if (delta < 0)
 			{
 				play_hit = true;
+				this->vfx_.trigger_shake(std::min(5.0f, 1.5f + static_cast<float>(-delta) * 0.5f), 0.22f, reduce_motion);
+				this->vfx_.spawn_burst(labrador::Vector2F(62.0f, 330.0f), this->session_->palette.danger, 8, 52.0f);
+			}
+			else
+			{
+				this->vfx_.spawn_burst(labrador::Vector2F(62.0f, 330.0f), this->session_->palette.success, 6, 40.0f);
 			}
 			this->last_player_life_ = cur_p_life;
 		}
 		if (cur_o_life != this->last_opp_life_)
 		{
+			const int delta = cur_o_life - this->last_opp_life_;
 			this->opp_life_flash_ = 0.75f;
-			if (cur_o_life < this->last_opp_life_)
+			this->vfx_.spawn_floating_text(
+				labrador::Vector2F(186.0f, 22.0f),
+				(delta > 0 ? "+" : "") + std::to_string(delta),
+				delta > 0 ? this->session_->palette.success : this->session_->palette.danger);
+			if (delta < 0)
 			{
 				play_hit = true;
+				this->vfx_.trigger_shake(std::min(5.0f, 1.5f + static_cast<float>(-delta) * 0.5f), 0.22f, reduce_motion);
+				this->vfx_.spawn_burst(labrador::Vector2F(186.0f, 24.0f), this->session_->palette.danger, 8, 52.0f);
 			}
 			this->last_opp_life_ = cur_o_life;
+		}
+		if (this->match_.phase != this->last_seen_phase_)
+		{
+			this->last_seen_phase_ = this->match_.phase;
+			if (this->match_.phase == rules::Phase::combat_attackers)
+			{
+				this->vfx_.show_phase_banner("DECLARE ATTACKERS", this->session_->palette.danger, 0.75f);
+			}
+			else if (this->match_.phase == rules::Phase::combat_blockers)
+			{
+				this->vfx_.show_phase_banner("DECLARE BLOCKERS", this->session_->palette.mana_colors[1], 0.75f);
+			}
 		}
 
 		const bool is_mull = (this->match_.phase == rules::Phase::mulligan);
@@ -637,6 +885,7 @@ namespace manaclub::game
 		this->selected_hand_index_.reset();
 		this->targeting_hand_index_.reset();
 		this->equipping_perm_id_.reset();
+		this->activating_ability_.reset();
 		this->counter_target_mode_ = false;
 		this->pending_attackers_.clear();
 		this->pending_blocks_.clear();
@@ -699,6 +948,15 @@ namespace manaclub::game
 		if (!this->tutorial_mode_ && this->on_complete_)
 		{
 			this->last_reward_ = this->on_complete_(outcome);
+		}
+		if (!this->tutorial_mode_ && this->on_telemetry_ && !this->telemetry_reported_)
+		{
+			this->telemetry_reported_ = true;
+			this->on_telemetry_(world::DuelTelemetry{
+				this->match_.total_damage_dealt[human_player],
+				this->match_.total_spells_cast[human_player],
+				this->match_.total_creatures_summoned[human_player],
+			});
 		}
 
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
@@ -905,6 +1163,13 @@ namespace manaclub::game
 			return rules::legal_targets_for_pending_trigger(
 				this->match_, this->catalog_, this->match_.pending_triggers.front());
 		}
+		if (this->activating_ability_.has_value())
+		{
+			return rules::legal_targets_for_ability(
+				this->match_, this->catalog_, human_player,
+				this->activating_ability_->first,
+				this->activating_ability_->second);
+		}
 		if (this->equipping_perm_id_.has_value())
 		{
 			std::vector<rules::Target> targets;
@@ -1101,7 +1366,8 @@ namespace manaclub::game
 				const float t = (2.0f * static_cast<float>(i) / static_cast<float>(n - 1)) - 1.0f;
 				arch_y = std::round(t * t * 5.0f);
 			}
-			const float y = is_selected ? 322.0f : (342.0f + arch_y);
+			const float hand_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+			const float y = (is_selected ? 322.0f : (342.0f + arch_y)) + hand_eh;
 			items.push_back(CardLayoutItem{
 				hand_idx,
 				labrador::RectangleF(base_x + static_cast<float>(i) * step, y, card_w, card_h),
@@ -1717,7 +1983,20 @@ namespace manaclub::game
 			return;
 		}
 
-		if (def->effect.kind == rules::EffectKind::counter_spell)
+		const auto primary_eff_for = [](const rules::CardDef& d) noexcept -> const rules::SpellEffect&
+		{
+			for (const rules::SpellEffect& e : d.effects)
+			{
+				if (rules::effect_requires_target(e))
+				{
+					return e;
+				}
+			}
+			return d.effects.empty() ? d.effect : d.effects.front();
+		};
+		const rules::SpellEffect& primary_eff = primary_eff_for(*def);
+
+		if (primary_eff.kind == rules::EffectKind::counter_spell)
 		{
 			this->targeting_hand_index_ = hand_index;
 			this->counter_target_mode_ = true;
@@ -1728,15 +2007,86 @@ namespace manaclub::game
 			return;
 		}
 
-		if (rules::effect_requires_target(def->effect))
+		if (primary_eff.kind == rules::EffectKind::reanimate_creature ||
+			primary_eff.kind == rules::EffectKind::return_from_graveyard)
+		{
+			const auto legal = rules::legal_targets_for_card(this->match_, this->catalog_, human_player, *def);
+			if (!legal.empty())
+			{
+				// Choose highest-cost legal card cleanly if not opening a separate picker.
+				const auto& gy = this->match_.players[human_player].graveyard;
+				rules::Target best = legal.back();
+				int best_mv = -1;
+				for (const rules::Target& t : legal)
+				{
+					if (t.kind == rules::TargetKind::graveyard_card && t.id >= 0 &&
+						static_cast<std::size_t>(t.id) < gy.size())
+					{
+						const rules::CardDef* gdef = this->catalog_.find(gy[static_cast<std::size_t>(t.id)]);
+						const int mv = gdef != nullptr ? gdef->cost.total() : 0;
+						if (mv >= best_mv)
+						{
+							best_mv = mv;
+							best = t;
+						}
+					}
+				}
+				if (rules::cast_spell(this->match_, this->catalog_, human_player, hand_index, best))
+				{
+					this->session_->audio.play_sfx(SfxId::spell_cast);
+					this->show_toast("Cast " + def->name);
+					this->selected_hand_index_.reset();
+					this->auto_pass_timer_ = auto_pass_delay;
+				}
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("No legal card in graveyard");
+			}
+			return;
+		}
+
+		if (primary_eff.kind == rules::EffectKind::destroy_support)
+		{
+			const auto legal = rules::legal_targets_for_card(this->match_, this->catalog_, human_player, *def);
+			if (!legal.empty())
+			{
+				rules::Target best = legal.front();
+				for (const rules::Target& t : legal)
+				{
+					const rules::Permanent* p = rules::find_permanent(this->match_, t.id);
+					if (p != nullptr && p->controller == ai_player)
+					{
+						best = t;
+						break;
+					}
+				}
+				if (rules::cast_spell(this->match_, this->catalog_, human_player, hand_index, best))
+				{
+					this->session_->audio.play_sfx(SfxId::exile_whoosh);
+					this->show_toast("Cast " + def->name);
+					this->selected_hand_index_.reset();
+					this->auto_pass_timer_ = auto_pass_delay;
+				}
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("No target support");
+			}
+			return;
+		}
+
+		if (rules::effect_requires_target(primary_eff))
 		{
 			this->targeting_hand_index_ = hand_index;
 			this->counter_target_mode_ = false;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->show_toast(
-				def->effect.kind == rules::EffectKind::deal_damage &&
-					def->effect.target != rules::EffectTarget::creature &&
-					def->effect.target != rules::EffectTarget::friendly_creature
+				primary_eff.kind == rules::EffectKind::deal_damage &&
+					primary_eff.target != rules::EffectTarget::creature &&
+					primary_eff.target != rules::EffectTarget::friendly_creature
 					? "Tap creature or player"
 					: "Tap target creature",
 				3.0f);
@@ -1756,6 +2106,13 @@ namespace manaclub::game
 	{
 		if (this->human_needs_trigger_target())
 		{
+			return;
+		}
+		if (this->activating_ability_.has_value())
+		{
+			this->activating_ability_.reset();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Ability cancelled");
 			return;
 		}
 		if (this->equipping_perm_id_.has_value())
@@ -2835,6 +3192,14 @@ namespace manaclub::game
 				return;
 			}
 			if (this->support_owner_ == human_player &&
+				!def->activated_abilities.empty() &&
+				rules::can_activate_ability(this->match_, this->catalog_, human_player, perm_id, 0))
+			{
+				this->show_support_modal_ = false;
+				this->try_activate_human_ability(perm_id, 0);
+				return;
+			}
+			if (this->support_owner_ == human_player &&
 				def->type == rules::CardType::artifact &&
 				def->is_equipment)
 			{
@@ -2994,6 +3359,12 @@ namespace manaclub::game
 			{
 				this->close_top_modal();
 			}
+			else if (this->activating_ability_.has_value())
+			{
+				this->activating_ability_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Ability cancelled");
+			}
 			else if (this->equipping_perm_id_.has_value())
 			{
 				this->equipping_perm_id_.reset();
@@ -3049,8 +3420,21 @@ namespace manaclub::game
 		{
 			if (ptr.tap_released)
 			{
-				this->close_inspector();
-				this->session_->audio.play_sfx(SfxId::ui_back);
+				const float frame_y = 76.0f + std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+				const labrador::RectangleF act_btn(24.0f, frame_y + 332.0f, 240.0f, 34.0f);
+				const int insp_pid = this->inspected_perm_id_;
+				const bool can_act = insp_pid >= 0 &&
+					rules::can_activate_ability(this->match_, this->catalog_, human_player, insp_pid, 0);
+				if (can_act && contains(act_btn, ptr.pos))
+				{
+					this->close_inspector();
+					this->try_activate_human_ability(insp_pid, 0);
+				}
+				else
+				{
+					this->close_inspector();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
 			}
 		}
 		else if (this->show_menu_overlay_)
@@ -3065,6 +3449,32 @@ namespace manaclub::game
 			if (ptr.tap_released)
 			{
 				this->handle_result_tap(ptr.pos);
+			}
+		}
+		else if (this->human_needs_scry())
+		{
+			if (ptr.tap_released)
+			{
+				this->handle_scry_tap(ptr.pos);
+			}
+		}
+		else if (this->human_needs_forced_discard())
+		{
+			if (ptr.tap_released)
+			{
+				const auto layout = this->compute_hand_layout();
+				for (auto it = layout.rbegin(); it != layout.rend(); ++it)
+				{
+					if (contains(it->rect, ptr.pos))
+					{
+						if (rules::resolve_forced_discard(this->match_, this->catalog_, human_player, it->hand_index))
+						{
+							this->session_->audio.play_sfx(SfxId::card_flip);
+							this->show_toast("Card discarded");
+						}
+						break;
+					}
+				}
 			}
 		}
 		else if (this->show_rules_help_)
@@ -3160,7 +3570,7 @@ namespace manaclub::game
 					this->show_stack_popup_ = true;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
-				else if (contains(ctrl_btn, ptr.pos))
+				else if (contains(offset_rect_y(ctrl_btn, std::max(0.0f, this->view_height_ - logical_height)), ptr.pos))
 				{
 					this->full_control_ = !this->full_control_;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -3170,11 +3580,11 @@ namespace manaclub::game
 				{
 					this->handle_trigger_target_tap(ptr.pos);
 				}
-				else if (contains(primary_btn, ptr.pos) && this->primary_button_enabled())
+				else if (contains(offset_rect_y(primary_btn, std::max(0.0f, this->view_height_ - logical_height)), ptr.pos) && this->primary_button_enabled())
 				{
 					this->trigger_primary_action();
 				}
-				else if (contains(mid_action_btn, ptr.pos))
+				else if (contains(offset_rect_y(mid_action_btn, std::max(0.0f, this->view_height_ - logical_height)), ptr.pos))
 				{
 					if (rules::needs_attacker_declaration(this->match_) &&
 						this->match_.active_player == human_player)
@@ -3200,7 +3610,7 @@ namespace manaclub::game
 						this->open_inspector(this->match_.players[human_player].hand[*this->selected_hand_index_]);
 					}
 				}
-				else if (contains(left_action_btn, ptr.pos))
+				else if (contains(offset_rect_y(left_action_btn, std::max(0.0f, this->view_height_ - logical_height)), ptr.pos))
 				{
 					if (rules::needs_attacker_declaration(this->match_) &&
 						this->match_.active_player == human_player)
@@ -3230,6 +3640,10 @@ namespace manaclub::game
 						this->try_play_or_begin_targeting(*this->selected_hand_index_);
 					}
 				}
+				else if (this->activating_ability_.has_value())
+				{
+					this->handle_ability_target_tap(ptr.pos);
+				}
 				else if (this->equipping_perm_id_.has_value())
 				{
 					this->handle_equip_target_tap(ptr.pos);
@@ -3238,7 +3652,7 @@ namespace manaclub::game
 				{
 					this->handle_target_tap(ptr.pos);
 				}
-				else if (ptr.pos.y >= 306.0f && ptr.pos.y < 452.0f)
+				else if (ptr.pos.y >= 306.0f && ptr.pos.y < 452.0f + std::max(0.0f, this->view_height_ - logical_height))
 				{
 					this->handle_hand_tap(ptr.pos);
 				}
@@ -3260,20 +3674,32 @@ namespace manaclub::game
 			this->show_stack_popup_ ||
 			this->inspected_card_id_.has_value();
 
+		this->vfx_.update(dt, this->session_->save.reduce_motion);
+
 		if (!modal_open && !rules::match_over(this->match_))
 		{
 			const bool ai_needs_mull =
 				this->match_.phase == rules::Phase::mulligan &&
 				(!this->match_.players[ai_player].mulligan_kept ||
 					this->match_.players[ai_player].bottom_cards_needed > 0);
+			const bool ai_needs_scry =
+				rules::needs_scry_choice(this->match_) &&
+				this->match_.pending_scry->player == ai_player;
+			const bool ai_needs_fdisc =
+				rules::needs_forced_discard(this->match_) &&
+				this->match_.pending_discard->player == ai_player;
 			const bool ai_needs_trig = this->ai_needs_trigger_target();
 			const bool ai_needs_action =
 				ai_needs_mull ||
+				ai_needs_scry ||
+				ai_needs_fdisc ||
 				ai_needs_trig ||
 				(rules::needs_attacker_declaration(this->match_) && this->match_.active_player == ai_player) ||
 				(rules::needs_blocker_declaration(this->match_) && (1 - this->match_.active_player) == ai_player) ||
 				(rules::needs_cleanup_discard(this->match_) && this->match_.active_player == ai_player) ||
 				(this->match_.phase != rules::Phase::mulligan &&
+					!rules::needs_scry_choice(this->match_) &&
+					!rules::needs_forced_discard(this->match_) &&
 					!rules::needs_trigger_target(this->match_) &&
 					!rules::needs_attacker_declaration(this->match_) &&
 					!rules::needs_blocker_declaration(this->match_) &&
@@ -3286,7 +3712,7 @@ namespace manaclub::game
 				if (this->ai_timer_ <= 0.0f)
 				{
 					std::string summary;
-					if (rules::step_ai(this->match_, this->catalog_, ai_player, &summary))
+					if (rules::step_ai(this->match_, this->catalog_, ai_player, &summary, this->ai_tier_))
 					{
 						if (!summary.empty() && summary != "AI waits")
 						{
@@ -3339,12 +3765,18 @@ namespace manaclub::game
 		const PackAssets* assets = &this->session_->assets;
 
 		list.set_viewport(this->viewport_);
-		list.set_camera(this->camera_);
+		const labrador::Vector2F shake = this->vfx_.shake_offset(this->session_->save.reduce_motion);
+		labrador::Camera shaken_cam = this->camera_;
+		shaken_cam.translation = labrador::Vector2F(
+			this->camera_.translation.x + shake.x,
+			this->camera_.translation.y + shake.y);
+		list.set_camera(shaken_cam);
 		list.set_filter(labrador::TextureFilter::point);
 
 		// Base background.
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			pal.bg);
 
 		const bool human_trig = this->human_needs_trigger_target();
@@ -3383,7 +3815,7 @@ namespace manaclub::game
 			this->npc_.portrait, this->npc_.name,
 			opp_portrait_rect, pal, pal.border);
 
-		list.draw_text(mono_font,
+		draw_ui_text(list, mono_font,
 			truncate_text(resources, mono_font, this->npc_.name, 88.0f),
 			labrador::Vector2F(102.0f, 5.0f), pal.text);
 
@@ -3394,7 +3826,7 @@ namespace manaclub::game
 		const std::string opp_counts =
 			"H:" + std::to_string(p1.hand.size()) +
 			" L:" + std::to_string(p1.library.size());
-		list.draw_text(small_font, opp_counts,
+		draw_ui_text(list, small_font, opp_counts,
 			labrador::Vector2F(102.0f, 29.0f), pal.text_muted);
 
 		// Opponent grouped land badges.
@@ -3526,6 +3958,14 @@ namespace manaclub::game
 					draw_compact_creature_tile(list, resources, small_font, draw_rect,
 						*perm, *def, pal, hl, flash_alpha, assets, nullptr,
 						&this->match_, &this->catalog_, this->attached_count_for(perm->instance_id));
+					if (controller == human_player &&
+						!def->activated_abilities.empty() &&
+						rules::can_activate_ability(this->match_, this->catalog_, human_player, perm->instance_id, 0))
+					{
+						const labrador::RectangleF act_pill(draw_rect.x + draw_rect.width - 23.0f, draw_rect.y + 2.0f, 21.0f, 10.0f);
+						list.draw_rect(act_pill, pal.accent);
+						draw_centered_text(list, resources, small_font, act_pill, "ACT", contrasting_ink(pal.accent));
+					}
 				}
 			}
 		};
@@ -3539,7 +3979,7 @@ namespace manaclub::game
 			"T" + std::to_string(this->match_.turn_number) + " " +
 			(this->match_.active_player == human_player ? "YOU" : "OPP") + " " +
 			phase_short_label(this->match_.phase);
-		list.draw_text(mono_font, turn_hdr,
+		draw_ui_text(list, mono_font, turn_hdr,
 			labrador::Vector2F(8.0f, 132.0f), pal.accent);
 
 		std::string status_line;
@@ -3562,7 +4002,7 @@ namespace manaclub::game
 				? "Your priority"
 				: "Opponent thinking...";
 		}
-		list.draw_text(small_font,
+		draw_ui_text(list, small_font,
 			truncate_text(resources, small_font, status_line, 208.0f),
 			labrador::Vector2F(8.0f, 148.0f), status_col);
 
@@ -3777,7 +4217,7 @@ namespace manaclub::game
 		draw_centered_text(list, resources, mono_font, player_life_rect,
 			std::to_string(this->match_.players[human_player].life), pal.success);
 		const auto& p0 = this->match_.players[human_player];
-		list.draw_text(small_font,
+		draw_ui_text(list, small_font,
 			"H:" + std::to_string(p0.hand.size()) +
 			" L:" + std::to_string(p0.library.size()),
 			labrador::Vector2F(40.0f, 291.0f), pal.text_muted);
@@ -3838,8 +4278,8 @@ namespace manaclub::game
 			}
 		}
 
-		// === Bottom Action Bar (y=452..512) ===
-		draw_panel(list, labrador::RectangleF(0.0f, 452.0f, logical_width, 60.0f),
+		// === Bottom Action Bar (y=452+eh..512+eh) ===
+		draw_panel(list, labrador::RectangleF(0.0f, 452.0f + eh, logical_width, 60.0f),
 			pal.border, pal.panel, 1.5f);
 
 		if (rules::needs_attacker_declaration(this->match_) &&
@@ -3855,17 +4295,17 @@ namespace manaclub::game
 				{
 					if (contains_id(this->pending_attackers_, id)) ++cur_atk;
 				}
-				draw_button(list, resources, small_font, left_action_btn,
+				draw_button(list, resources, small_font, offset_rect_y(left_action_btn, eh),
 					"-1 TKN", pal, cur_atk > 0, false);
-				draw_button(list, resources, small_font, mid_action_btn,
+				draw_button(list, resources, small_font, offset_rect_y(mid_action_btn, eh),
 					"ALL " + std::to_string(elig.size()), pal, true, cur_atk == static_cast<int>(elig.size()));
 			}
 			else
 			{
-				draw_button(list, resources, small_font, left_action_btn, "ALL ATK", pal);
+				draw_button(list, resources, small_font, offset_rect_y(left_action_btn, eh), "ALL ATK", pal);
 				if (!this->pending_attackers_.empty())
 				{
-					draw_button(list, resources, small_font, mid_action_btn, "CLEAR", pal);
+					draw_button(list, resources, small_font, offset_rect_y(mid_action_btn, eh), "CLEAR", pal);
 				}
 			}
 		}
@@ -3876,14 +4316,14 @@ namespace manaclub::game
 			const bool can_act = !human_trig && (is_land
 				? rules::can_play_land(this->match_, this->catalog_, human_player, *this->selected_hand_index_)
 				: rules::can_cast_card(this->match_, this->catalog_, human_player, *this->selected_hand_index_));
-			draw_button(list, resources, small_font, left_action_btn,
+			draw_button(list, resources, small_font, offset_rect_y(left_action_btn, eh),
 				is_land ? "PLAY" : "CAST", pal, can_act, can_act);
-			draw_button(list, resources, small_font, mid_action_btn, "INFO", pal);
+			draw_button(list, resources, small_font, offset_rect_y(mid_action_btn, eh), "INFO", pal);
 		}
 
-		draw_button(list, resources, small_font, ctrl_btn, "CTRL",
+		draw_button(list, resources, small_font, offset_rect_y(ctrl_btn, eh), "CTRL",
 			pal, true, this->full_control_);
-		draw_button(list, resources, mono_font, primary_btn,
+		draw_button(list, resources, mono_font, offset_rect_y(primary_btn, eh),
 			this->primary_button_label(), pal,
 			this->primary_button_enabled(), false,
 			this->primary_button_enabled() && !this->targeting_hand_index_.has_value());
@@ -3892,7 +4332,7 @@ namespace manaclub::game
 		if (this->match_.phase == rules::Phase::mulligan)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.75f));
 			draw_panel(list, labrador::RectangleF(16.0f, 76.0f, 256.0f, 366.0f),
 				pal.accent, pal.panel, 2.0f);
@@ -3949,7 +4389,7 @@ namespace manaclub::game
 		if (this->show_stack_popup_ && !this->match_.stack.empty())
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.74f));
 			draw_panel(list, stack_frame_rect, pal.accent, pal.panel, 2.0f);
 			draw_centered_text(list, resources, mono_font,
@@ -3988,13 +4428,13 @@ namespace manaclub::game
 					(can_counter_row || is_trigger) ? pal.accent : pal.border,
 					pal.panel_alt,
 					can_counter_row ? 2.0f : 1.0f);
-				list.draw_text(small_font,
+				draw_ui_text(list, small_font,
 					truncate_text(resources, small_font, line1, can_counter_row ? 182.0f : 220.0f),
 					labrador::Vector2F(row_rect.x + 6.0f, row_rect.y + 6.0f),
 					(can_counter_row || is_trigger) ? pal.accent : pal.text);
 				if (!line2.empty())
 				{
-					list.draw_text(small_font,
+					draw_ui_text(list, small_font,
 						truncate_text(resources, small_font, line2, can_counter_row ? 182.0f : 220.0f),
 						labrador::Vector2F(row_rect.x + 6.0f, row_rect.y + 22.0f),
 						pal.text_muted);
@@ -4023,7 +4463,7 @@ namespace manaclub::game
 			!this->stack_picker_ids_.empty())
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.76f));
 			draw_panel(list, picker_frame_rect, pal.accent, pal.panel, 2.0f);
 			const rules::CardDef* tdef = this->catalog_.find(this->stack_picker_card_id_);
@@ -4075,9 +4515,9 @@ namespace manaclub::game
 				}
 				if (flags.empty()) flags = "Ready";
 
-				list.draw_text(small_font, label,
+				draw_ui_text(list, small_font, label,
 					labrador::Vector2F(r.x + 8.0f, r.y + 6.0f), pal.text);
-				list.draw_text(small_font,
+				draw_ui_text(list, small_font,
 					truncate_text(resources, small_font, flags, 160.0f),
 					labrador::Vector2F(r.x + 8.0f, r.y + 20.0f), pal.text_muted);
 				draw_centered_text(list, resources, small_font,
@@ -4099,7 +4539,7 @@ namespace manaclub::game
 		if (this->show_support_modal_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.76f));
 			draw_panel(list, sup_frame_rect, pal.accent, pal.panel, 2.0f);
 			draw_centered_text(list, resources, mono_font,
@@ -4159,7 +4599,14 @@ namespace manaclub::game
 						}
 					}
 
-					draw_panel(list, r, can_equip_any ? pal.accent : pal.border, pal.panel_alt, 1.0f);
+					bool can_act = false;
+					if (this->support_owner_ == human_player &&
+						!def->activated_abilities.empty() &&
+						rules::can_activate_ability(this->match_, this->catalog_, human_player, pid, 0))
+					{
+						can_act = true;
+					}
+					draw_panel(list, r, (can_act || can_equip_any) ? pal.accent : pal.border, pal.panel_alt, 1.0f);
 					list.draw_rect(labrador::RectangleF(r.x + 2.0f, r.y + 2.0f, 5.0f, r.height - 4.0f), accent);
 
 					const char* tag = is_eq
@@ -4167,7 +4614,7 @@ namespace manaclub::game
 						: (def->type == rules::CardType::enchantment
 							? (def->is_aura ? "AURA" : "ENCH")
 							: "ART");
-					list.draw_text(small_font,
+					draw_ui_text(list, small_font,
 						truncate_text(resources, small_font, std::string("[") + tag + "] " + def->name, 168.0f),
 						labrador::Vector2F(r.x + 11.0f, r.y + 5.0f), pal.text);
 
@@ -4182,23 +4629,27 @@ namespace manaclub::game
 					{
 						status = perm->tapped ? "Tapped" : "Active";
 					}
-					if (is_eq)
+					if (can_act && !def->activated_abilities.front().label.empty())
+					{
+						status = def->activated_abilities.front().label;
+					}
+					else if (is_eq)
 					{
 						status += " | Eq:" + rules::format_mana_cost(def->equip_cost);
 					}
 					const std::string bonus = support_bonus_summary(*def);
-					if (!bonus.empty() && status.size() < 26)
+					if (!can_act && !bonus.empty() && status.size() < 26)
 					{
 						status += " " + bonus;
 					}
-					list.draw_text(small_font,
+					draw_ui_text(list, small_font,
 						truncate_text(resources, small_font, status, 168.0f),
 						labrador::Vector2F(r.x + 11.0f, r.y + 19.0f), pal.text_muted);
 
 					draw_centered_text(list, resources, small_font,
 						labrador::RectangleF(r.x + r.width - 50.0f, r.y, 46.0f, r.height),
-						can_equip_any ? "EQUIP" : "INFO",
-						can_equip_any ? pal.accent : pal.text_muted);
+						can_act ? "ACT" : (can_equip_any ? "EQUIP" : "INFO"),
+						(can_act || can_equip_any) ? pal.accent : pal.text_muted);
 				}
 			}
 
@@ -4213,7 +4664,7 @@ namespace manaclub::game
 		if (this->show_graveyard_modal_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.76f));
 			draw_panel(list, gy_frame_rect, pal.accent, pal.panel, 2.0f);
 			draw_centered_text(list, resources, mono_font,
@@ -4255,7 +4706,7 @@ namespace manaclub::game
 					list.draw_rect(labrador::RectangleF(r.x + 2.0f, r.y + 2.0f, 5.0f, r.height - 4.0f), accent);
 
 					const std::string name = def != nullptr ? def->name : cid;
-					list.draw_text(small_font,
+					draw_ui_text(list, small_font,
 						truncate_text(resources, small_font, name, 152.0f),
 						labrador::Vector2F(r.x + 12.0f, r.y + 6.0f), pal.text);
 
@@ -4267,7 +4718,7 @@ namespace manaclub::game
 							meta = std::to_string(def->power) + "/" + std::to_string(def->toughness) + " crtr";
 						}
 						meta += " | " + std::string(rarity_letter(def->rarity));
-						list.draw_text(small_font, meta,
+						draw_ui_text(list, small_font, meta,
 							labrador::Vector2F(r.x + 12.0f, r.y + 19.0f), pal.text_muted);
 						draw_centered_text(list, resources, small_font,
 							labrador::RectangleF(r.x + r.width - 54.0f, r.y, 48.0f, r.height),
@@ -4287,7 +4738,7 @@ namespace manaclub::game
 		if (this->show_log_modal_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.76f));
 			draw_panel(list, log_frame_rect, pal.accent, pal.panel, 2.0f);
 			draw_centered_text(list, resources, mono_font,
@@ -4343,7 +4794,7 @@ namespace manaclub::game
 		if (this->show_rules_help_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.76f));
 			draw_panel(list, help_frame_rect, pal.accent, pal.panel, 2.0f);
 			draw_centered_text(list, resources, title_font,
@@ -4356,19 +4807,19 @@ namespace manaclub::game
 				const char* text;
 			};
 			constexpr std::array<HelpRow, 13> rows = {{
-				{ "SLOT", "Creature & support slots. Tokens stack." },
-				{ "FLY",  "Flying: Blocked by Flying or Reach." },
-				{ "RCH",  "Reach: Can block Flying creatures." },
-				{ "HST",  "Haste: Attacks the turn it enters." },
-				{ "FST",  "First Strike: Deals combat dmg first." },
-				{ "VIG",  "Vigilance: Attacks without tapping." },
-				{ "DTH",  "Deathtouch: Any dmg kills creature." },
-				{ "TRM",  "Trample: Excess dmg hits defender." },
-				{ "LFK",  "Lifelink: Damage dealt heals you." },
-				{ "EQP",  "EQP/AURA: Boosts attached creature." },
-				{ "EXL",  "EXL/CTR: Removes from play or stack." },
-				{ "TRG",  "ETB/Dies/Atk: Triggers use stack." },
-				{ "CTRL", "Full Control: Pause auto-pass." },
+				{ "FLY",  "Flying: Blocked by Flying/Reach." },
+				{ "HST",  "Haste: Attacks turn it enters." },
+				{ "FST",  "First Strike: Dmg before regular." },
+				{ "VIG",  "Vigilance: Doesn't tap to attack." },
+				{ "DTH",  "Deathtouch: Any dmg is lethal." },
+				{ "TRM",  "Trample: Excess dmg hits player." },
+				{ "LFK",  "Lifelink: Dmg dealt heals you." },
+				{ "MEN",  "Menace: Needs 2+ blockers." },
+				{ "HEX",  "Hexproof: Untargetable by foes." },
+				{ "IND",  "Indestructible: Survives lethal." },
+				{ "DEF",  "Defender: Can't attack." },
+				{ "FLS",  "Flash: Cast at instant speed." },
+				{ "ACT",  "ACT/SCRY: Tap to use or order top." },
 			}};
 
 			float y = 60.0f;
@@ -4396,7 +4847,7 @@ namespace manaclub::game
 		if (this->show_menu_overlay_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.72f));
 			draw_panel(list, menu_frame_rect, pal.accent, pal.panel, 2.0f);
 			draw_centered_text(list, resources, title_font,
@@ -4411,7 +4862,7 @@ namespace manaclub::game
 		if (rules::match_over(this->match_))
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.78f));
 			draw_panel(list, res_frame_rect, pal.accent, pal.panel, 2.5f);
 			const bool won = this->match_.winner.has_value() && *this->match_.winner == human_player;
@@ -4423,7 +4874,7 @@ namespace manaclub::game
 				heading, won ? pal.success : (this->match_.is_draw ? pal.accent : pal.danger));
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(res_frame_rect.x, res_frame_rect.y + 44.0f, res_frame_rect.width, 16.0f),
-				"vs " + this->npc_.name, pal.text_muted);
+				(this->rematch_mode_ ? "REMATCH * vs " : "vs ") + this->npc_.name, pal.text_muted);
 
 			if (!this->result_wrapped_quote_.empty())
 			{
@@ -4480,6 +4931,46 @@ namespace manaclub::game
 				this->tutorial_mode_ ? "TITLE" : "CLUB HALL", pal);
 		}
 
+		this->vfx_.draw(list, resources, small_font, mono_font, pal, this->session_->save.reduce_motion);
+
+		if (this->human_needs_scry())
+		{
+			const auto& scry = *this->match_.pending_scry;
+			const std::string& cid = scry.cards.front();
+			list.draw_rect(labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+				labrador::Colour::black.premultiplied(0.70f));
+			const labrador::RectangleF panel(18.0f, 112.0f, 252.0f, 290.0f);
+			draw_panel(list, panel, pal.accent, pal.panel, 2.0f);
+			draw_centered_text(list, resources, title_font,
+				labrador::RectangleF(24.0f, 120.0f, 240.0f, 22.0f),
+				"SCRY (" + std::to_string(scry.cards.size()) + " LEFT)", pal.accent);
+			if (const rules::CardDef* def = this->catalog_.find(cid))
+			{
+				const labrador::RectangleF art_box(84.0f, 152.0f, 120.0f, 80.0f);
+				draw_panel(list, art_box, card_accent_colour(*def, pal), pal.bg, 1.5f);
+				assets->draw_card_art(list, resources, !def->art.empty() ? def->art : def->id,
+					labrador::RectangleF(art_box.x + 2.0f, art_box.y + 2.0f, art_box.width - 4.0f, art_box.height - 4.0f));
+				draw_centered_text(list, resources, mono_font,
+					labrador::RectangleF(26.0f, 240.0f, 236.0f, 22.0f), def->name, pal.text);
+				const std::string wrapped = resources.wrap_text(small_font, def->rules_text, 224.0f);
+				draw_ui_text(list, small_font, wrapped,
+					labrador::Vector2F(32.0f, 268.0f), pal.text_muted);
+			}
+			draw_button(list, resources, mono_font,
+				labrador::RectangleF(28.0f, 344.0f, 110.0f, 44.0f), "KEEP TOP", pal, true, false, true);
+			draw_button(list, resources, mono_font,
+				labrador::RectangleF(150.0f, 344.0f, 110.0f, 44.0f), "BOTTOM", pal, true, false, false);
+		}
+
+		if (this->human_needs_forced_discard())
+		{
+			const int rem = this->match_.pending_discard->remaining;
+			const labrador::RectangleF banner(24.0f, 356.0f + eh, 240.0f, 26.0f);
+			draw_panel(list, banner, pal.danger, pal.bg, 1.5f);
+			draw_centered_text(list, resources, mono_font, banner,
+				"DISCARD " + std::to_string(rem) + " CARD(S) - TAP HAND", pal.danger);
+		}
+
 		if (this->inspected_card_id_.has_value())
 		{
 			if (const rules::CardDef* def = this->catalog_.find(*this->inspected_card_id_))
@@ -4492,7 +4983,20 @@ namespace manaclub::game
 					*def, perm, this->inspected_wrapped_rules_, this->inspected_wrapped_flavor_,
 					pal, true, "Tap anywhere / Esc to close", assets,
 					this->inspected_stack_summary_, &this->match_, &this->catalog_,
-					this->inspected_attached_summary_);
+					this->inspected_attached_summary_, this->view_height_);
+				if (perm != nullptr &&
+					perm->controller == human_player &&
+					!def->activated_abilities.empty() &&
+					rules::can_activate_ability(this->match_, this->catalog_, human_player, perm->instance_id, 0))
+				{
+					const float frame_y = 76.0f + std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+					const labrador::RectangleF act_btn(24.0f, frame_y + 332.0f, 240.0f, 34.0f);
+					const std::string& lbl = def->activated_abilities.front().label;
+					draw_button(list, resources, mono_font, act_btn,
+						truncate_text(resources, mono_font,
+							"ACTIVATE: " + (lbl.empty() ? std::string("USE") : lbl), 228.0f),
+						pal, true, false, true);
+				}
 			}
 		}
 	}

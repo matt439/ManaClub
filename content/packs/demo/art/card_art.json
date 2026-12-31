@@ -91,8 +91,8 @@
     {
       "name": "demo_dawn_medic",
       "position": {
-        "x": 0,
-        "y": 32
+        "x": 384,
+        "y": 0
       },
       "size": {
         "w": 48,
@@ -102,8 +102,8 @@
     {
       "name": "demo_lantern_squires",
       "position": {
-        "x": 48,
-        "y": 32
+        "x": 432,
+        "y": 0
       },
       "size": {
         "w": 48,
@@ -113,7 +113,7 @@
     {
       "name": "demo_aegis_vow",
       "position": {
-        "x": 96,
+        "x": 0,
         "y": 32
       },
       "size": {
@@ -124,7 +124,7 @@
     {
       "name": "demo_solstice_captain",
       "position": {
-        "x": 144,
+        "x": 48,
         "y": 32
       },
       "size": {
@@ -135,7 +135,7 @@
     {
       "name": "demo_wind_owl",
       "position": {
-        "x": 192,
+        "x": 96,
         "y": 32
       },
       "size": {
@@ -146,7 +146,7 @@
     {
       "name": "demo_frost_bind",
       "position": {
-        "x": 240,
+        "x": 144,
         "y": 32
       },
       "size": {
@@ -157,7 +157,7 @@
     {
       "name": "demo_deep_study",
       "position": {
-        "x": 288,
+        "x": 192,
         "y": 32
       },
       "size": {
@@ -168,7 +168,7 @@
     {
       "name": "demo_tide_courier",
       "position": {
-        "x": 336,
+        "x": 240,
         "y": 32
       },
       "size": {
@@ -179,8 +179,8 @@
     {
       "name": "demo_glacier_mage",
       "position": {
-        "x": 0,
-        "y": 64
+        "x": 288,
+        "y": 32
       },
       "size": {
         "w": 48,
@@ -190,8 +190,8 @@
     {
       "name": "demo_mist_drake",
       "position": {
-        "x": 48,
-        "y": 64
+        "x": 336,
+        "y": 32
       },
       "size": {
         "w": 48,
@@ -201,8 +201,8 @@
     {
       "name": "demo_aether_archivist",
       "position": {
-        "x": 96,
-        "y": 64
+        "x": 384,
+        "y": 32
       },
       "size": {
         "w": 48,
@@ -212,8 +212,8 @@
     {
       "name": "demo_dusk_reaper",
       "position": {
-        "x": 144,
-        "y": 64
+        "x": 432,
+        "y": 32
       },
       "size": {
         "w": 48,
@@ -223,7 +223,7 @@
     {
       "name": "demo_shadow_sever",
       "position": {
-        "x": 192,
+        "x": 0,
         "y": 64
       },
       "size": {
@@ -234,7 +234,7 @@
     {
       "name": "demo_ash_imp",
       "position": {
-        "x": 240,
+        "x": 48,
         "y": 64
       },
       "size": {
@@ -245,7 +245,7 @@
     {
       "name": "demo_crypt_acolyte",
       "position": {
-        "x": 288,
+        "x": 96,
         "y": 64
       },
       "size": {
@@ -256,7 +256,7 @@
     {
       "name": "demo_night_harvester",
       "position": {
-        "x": 336,
+        "x": 144,
         "y": 64
       },
       "size": {
@@ -267,8 +267,8 @@
     {
       "name": "demo_grave_mentor",
       "position": {
-        "x": 0,
-        "y": 96
+        "x": 192,
+        "y": 64
       },
       "size": {
         "w": 48,
@@ -278,8 +278,8 @@
     {
       "name": "demo_eclipse_sovereign",
       "position": {
-        "x": 48,
-        "y": 96
+        "x": 240,
+        "y": 64
       },
       "size": {
         "w": 48,
@@ -289,8 +289,8 @@
     {
       "name": "demo_spark_runner",
       "position": {
-        "x": 96,
-        "y": 96
+        "x": 288,
+        "y": 64
       },
       "size": {
         "w": 48,
@@ -300,8 +300,8 @@
     {
       "name": "demo_ember_knight",
       "position": {
-        "x": 144,
-        "y": 96
+        "x": 336,
+        "y": 64
       },
       "size": {
         "w": 48,
@@ -311,8 +311,8 @@
     {
       "name": "demo_cinder_bolt",
       "position": {
-        "x": 192,
-        "y": 96
+        "x": 384,
+        "y": 64
       },
       "size": {
         "w": 48,
@@ -322,8 +322,8 @@
     {
       "name": "demo_forge_hound",
       "position": {
-        "x": 240,
-        "y": 96
+        "x": 432,
+        "y": 64
       },
       "size": {
         "w": 48,
@@ -333,7 +333,7 @@
     {
       "name": "demo_pyre_acolyte",
       "position": {
-        "x": 288,
+        "x": 0,
         "y": 96
       },
       "size": {
@@ -344,7 +344,7 @@
     {
       "name": "demo_flame_lance",
       "position": {
-        "x": 336,
+        "x": 48,
         "y": 96
       },
       "size": {
@@ -355,8 +355,8 @@
     {
       "name": "demo_cinder_phoenix",
       "position": {
-        "x": 0,
-        "y": 128
+        "x": 96,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -366,8 +366,8 @@
     {
       "name": "demo_thorn_viper",
       "position": {
-        "x": 48,
-        "y": 128
+        "x": 144,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -377,8 +377,8 @@
     {
       "name": "demo_grove_stag",
       "position": {
-        "x": 96,
-        "y": 128
+        "x": 192,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -388,8 +388,8 @@
     {
       "name": "demo_briar_surge",
       "position": {
-        "x": 144,
-        "y": 128
+        "x": 240,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -399,8 +399,8 @@
     {
       "name": "demo_sapling_tender",
       "position": {
-        "x": 192,
-        "y": 128
+        "x": 288,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -410,8 +410,8 @@
     {
       "name": "demo_canopy_guide",
       "position": {
-        "x": 240,
-        "y": 128
+        "x": 336,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -421,8 +421,8 @@
     {
       "name": "demo_wild_blessing",
       "position": {
-        "x": 288,
-        "y": 128
+        "x": 384,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -432,8 +432,8 @@
     {
       "name": "demo_elder_behemoth",
       "position": {
-        "x": 336,
-        "y": 128
+        "x": 432,
+        "y": 96
       },
       "size": {
         "w": 48,
@@ -444,7 +444,7 @@
       "name": "demo_token_militia",
       "position": {
         "x": 0,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -455,7 +455,7 @@
       "name": "demo_token_sapling",
       "position": {
         "x": 48,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -466,7 +466,7 @@
       "name": "demo_muster_banner",
       "position": {
         "x": 96,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -477,7 +477,7 @@
       "name": "demo_grove_broodkeeper",
       "position": {
         "x": 144,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -488,7 +488,7 @@
       "name": "demo_iron_blade",
       "position": {
         "x": 192,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -499,7 +499,7 @@
       "name": "demo_wind_cloak",
       "position": {
         "x": 240,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -510,7 +510,7 @@
       "name": "demo_sun_blessing",
       "position": {
         "x": 288,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -521,7 +521,7 @@
       "name": "demo_banish_light",
       "position": {
         "x": 336,
-        "y": 160
+        "y": 128
       },
       "size": {
         "w": 48,
@@ -530,6 +530,138 @@
     },
     {
       "name": "demo_arcane_halt",
+      "position": {
+        "x": 384,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sunlit_hollow",
+      "position": {
+        "x": 432,
+        "y": 128
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_ember_tarn",
+      "position": {
+        "x": 0,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_moss_charger",
+      "position": {
+        "x": 48,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_spire_sentinel",
+      "position": {
+        "x": 96,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dawn_striker",
+      "position": {
+        "x": 144,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sky_citadel",
+      "position": {
+        "x": 192,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dawn_cloister",
+      "position": {
+        "x": 240,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sunforge_ridge",
+      "position": {
+        "x": 288,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_tide_crypt",
+      "position": {
+        "x": 336,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_mist_canopy",
+      "position": {
+        "x": 384,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_cinder_mire",
+      "position": {
+        "x": 432,
+        "y": 160
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_briar_crypt",
       "position": {
         "x": 0,
         "y": 192
@@ -540,7 +672,7 @@
       }
     },
     {
-      "name": "demo_sunlit_hollow",
+      "name": "demo_pyre_glade",
       "position": {
         "x": 48,
         "y": 192
@@ -551,7 +683,7 @@
       }
     },
     {
-      "name": "demo_ember_tarn",
+      "name": "demo_token_automaton",
       "position": {
         "x": 96,
         "y": 192
@@ -562,7 +694,7 @@
       }
     },
     {
-      "name": "demo_moss_charger",
+      "name": "demo_token_wisp",
       "position": {
         "x": 144,
         "y": 192
@@ -573,7 +705,7 @@
       }
     },
     {
-      "name": "demo_spire_sentinel",
+      "name": "demo_bastion_wall",
       "position": {
         "x": 192,
         "y": 192
@@ -584,10 +716,384 @@
       }
     },
     {
-      "name": "demo_dawn_striker",
+      "name": "demo_shield_captain",
       "position": {
         "x": 240,
         "y": 192
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dawn_wrath",
+      "position": {
+        "x": 288,
+        "y": 192
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_radiant_anthem",
+      "position": {
+        "x": 336,
+        "y": 192
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_valiant_paladin",
+      "position": {
+        "x": 384,
+        "y": 192
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_sun_priest",
+      "position": {
+        "x": 432,
+        "y": 192
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_blink_sprite",
+      "position": {
+        "x": 0,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_gale_return",
+      "position": {
+        "x": 48,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_aether_opt",
+      "position": {
+        "x": 96,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_chronicle_mill",
+      "position": {
+        "x": 144,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_frost_sentinel",
+      "position": {
+        "x": 192,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_spire_archon",
+      "position": {
+        "x": 240,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_alley_stalker",
+      "position": {
+        "x": 288,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_mind_fray",
+      "position": {
+        "x": 336,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_grave_revival",
+      "position": {
+        "x": 384,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_dusk_reclaim",
+      "position": {
+        "x": 432,
+        "y": 224
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_crypt_baron",
+      "position": {
+        "x": 0,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_ash_harvester",
+      "position": {
+        "x": 48,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_spark_archer",
+      "position": {
+        "x": 96,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_cinder_wave",
+      "position": {
+        "x": 144,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_brutal_ogre",
+      "position": {
+        "x": 192,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_forge_vanguard",
+      "position": {
+        "x": 240,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_pyre_charm",
+      "position": {
+        "x": 288,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_slag_crush",
+      "position": {
+        "x": 336,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_petal_mystic",
+      "position": {
+        "x": 384,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_briar_warden",
+      "position": {
+        "x": 432,
+        "y": 256
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_root_crush",
+      "position": {
+        "x": 0,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_canopy_alpha",
+      "position": {
+        "x": 48,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_moss_colossus",
+      "position": {
+        "x": 96,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_bloom_regrowth",
+      "position": {
+        "x": 144,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_prism_relic",
+      "position": {
+        "x": 192,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_clockwork_smith",
+      "position": {
+        "x": 240,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_aegis_plate",
+      "position": {
+        "x": 288,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_wisp_lantern",
+      "position": {
+        "x": 336,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_iron_golem",
+      "position": {
+        "x": 384,
+        "y": 288
+      },
+      "size": {
+        "w": 48,
+        "h": 32
+      }
+    },
+    {
+      "name": "demo_banner_core",
+      "position": {
+        "x": 432,
+        "y": 288
       },
       "size": {
         "w": 48,

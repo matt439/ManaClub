@@ -692,8 +692,8 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 	save.muted = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	const world::CampaignSave loaded = game::parse_campaign_save(json, "test_save_v2.json");
-	CHECK(loaded.schema_version == 2);
+	const world::CampaignSave loaded = game::parse_campaign_save(json, "test_save_v3.json");
+	CHECK(loaded.schema_version == world::current_save_schema_version);
 	CHECK(loaded.pack_id == "demo");
 	CHECK(loaded.selected_deck_id == "ember_vanguard");
 	CHECK(loaded.currency == 110);
@@ -727,7 +727,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":3,"pack_id":"demo"})", "bad_v3.json"),
+		game::parse_campaign_save(R"({"schema_version":4,"pack_id":"demo"})", "bad_v4.json"),
 		std::runtime_error);
 }
 
@@ -755,7 +755,7 @@ TEST_CASE("campaign save v1 parses and migrates cleanly to v2 via sanitize_save"
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 
 	world::sanitize_save(save, pack);
-	CHECK(save.schema_version == 2);
+	CHECK(save.schema_version == world::current_save_schema_version);
 	CHECK(save.currency == 75);
 	CHECK(save.wins == 2);
 	CHECK(save.losses == 1);
@@ -1037,4 +1037,254 @@ TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
   ]
 })");
 	CHECK_THROWS_AS(game::load_pack_from_directory(bad_dir.path().string()), std::runtime_error);
+}
+
+TEST_CASE("pack loader round-trips v2.0 fields and save v2->v3 migration")
+{
+	TempPackDir dir("v20_ok");
+	write_base_v1_pack(dir);
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v20",
+  "display_name": "Synthetic V2.0",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "audio": { "club_bgm": "c", "duel_bgm": "d", "boss_bgm": "b" },
+  "art_sheets": { "card_art": "ca", "portraits": "p", "badges": "bg", "overworld": "ow" }
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    {
+      "id": "unit_lord",
+      "name": "Lord Unit",
+      "cost": "1W",
+      "type": "creature",
+      "subtypes": ["knight"],
+      "power": 2,
+      "toughness": 2,
+      "keywords": ["menace", "hexproof", "indestructible", "defender", "flash"],
+      "static_buffs": [
+        { "scope": "other_friendly_creatures", "subtype": "knight", "power_delta": 1, "toughness_delta": 1, "keywords": ["vigilance"] }
+      ],
+      "activated_abilities": [
+        { "label": "+W", "tap": true, "effect": { "kind": "add_mana", "amount": 1, "mana_color": "W" } }
+      ]
+    },
+    {
+      "id": "opt_sp",
+      "name": "Opt Spell",
+      "cost": "1",
+      "type": "instant",
+      "effects": [
+        { "kind": "scry", "amount": 2 },
+        { "kind": "draw_cards", "amount": 1 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_one",
+      "name": "Starter One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "unit_lord", "count": 2 }
+      ]
+    },
+    {
+      "id": "rematch_one",
+      "name": "Rematch One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "opt_sp", "count": 2 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "c1",
+      "name": "Hall",
+      "badge_name": "Crest",
+      "npcs": [
+        {
+          "id": "lead1",
+          "name": "Lead",
+          "title": "Captain",
+          "role": "leader",
+          "deck_id": "starter_one",
+          "rematch_deck_id": "rematch_one",
+          "ai_tier": "master",
+          "greeting": "Hi",
+          "rematch_greeting": "Round two!",
+          "reward_currency": 50
+        }
+      ]
+    }
+  ]
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.audio.boss_bgm == "b");
+	CHECK(pack.art_sheets.overworld == "ow");
+	const rules::CardDef* lord = world::find_card(pack, "unit_lord");
+	REQUIRE(lord != nullptr);
+	CHECK(lord->keywords.has(rules::Keyword::menace));
+	CHECK(lord->keywords.has(rules::Keyword::indestructible));
+	REQUIRE(lord->static_buffs.size() == 1);
+	CHECK(lord->static_buffs[0].subtype == "knight");
+	REQUIRE(lord->activated_abilities.size() == 1);
+	CHECK(lord->activated_abilities[0].effect.mana_color == rules::ManaColor::white);
+	CHECK(pack.clubs[0].npcs[0].rematch_deck_id == "rematch_one");
+	CHECK(pack.clubs[0].npcs[0].ai_tier == rules::AiDifficulty::master);
+	CHECK(pack.clubs[0].npcs[0].rematch_greeting == "Round two!");
+
+	// v2 -> v3 save migration
+	const std::string v2_json = R"({
+  "schema_version": 2,
+  "pack_id": "synth_v20",
+  "selected_deck_id": "starter_one",
+  "currency": 200,
+  "wins": 5,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": ["lead1"],
+  "earned_badge_club_ids": ["c1"],
+  "collection": { "unit_lord": 2 },
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.7,
+  "music_volume": 0.5,
+  "muted": false
+})";
+	world::CampaignSave migrated = game::parse_campaign_save(v2_json, "legacy_v2.json");
+	CHECK(migrated.schema_version == 2);
+	world::sanitize_save(migrated, pack);
+	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.display_filter == world::DisplayFilter::off);
+	CHECK(migrated.currency == 200);
+	CHECK(migrated.wins == 5);
+}
+
+TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(pack.decks.size() >= 22);
+	const rules::CardCatalog catalog(pack.cards);
+
+	auto count_non_token_cards = [&catalog](const rules::MatchState& m) -> int
+	{
+		int total = 0;
+		for (int p = 0; p < 2; ++p)
+		{
+			const auto& ps = m.players[static_cast<std::size_t>(p)];
+			for (const auto& cid : ps.library)
+			{
+				const auto* def = catalog.find(cid);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+			for (const auto& cid : ps.hand)
+			{
+				const auto* def = catalog.find(cid);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+			for (const auto& cid : ps.graveyard)
+			{
+				const auto* def = catalog.find(cid);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+			for (const auto& cid : ps.exile)
+			{
+				const auto* def = catalog.find(cid);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+		}
+		for (const auto& perm : m.battlefield)
+		{
+			const auto* def = catalog.find(perm.card_id);
+			if (def != nullptr && !def->is_token) ++total;
+		}
+		for (const auto& item : m.stack)
+		{
+			if (item.kind == rules::StackItemKind::spell)
+			{
+				const auto* def = catalog.find(item.card_id);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+		}
+		if (m.pending_scry.has_value())
+		{
+			for (const auto& cid : m.pending_scry->cards)
+			{
+				const auto* def = catalog.find(cid);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+		}
+		return total;
+	};
+
+	for (std::size_t i = 0; i < pack.decks.size(); ++i)
+	{
+		const std::size_t j = (i + 1) % pack.decks.size();
+		const auto d0 = world::expand_deck(pack.decks[i]);
+		const auto d1 = world::expand_deck(pack.decks[j]);
+		const int expected_total = static_cast<int>(d0.size() + d1.size());
+		rules::MatchState match = rules::create_match_with_mulligan(
+			d0, d1, 10000ULL + static_cast<std::uint64_t>(i * 97),
+			static_cast<int>(i % 2),
+			pack.max_creature_slots,
+			pack.max_support_slots);
+
+		int steps = 0;
+		constexpr int max_steps = 4000;
+		while (!rules::match_over(match) && steps < max_steps)
+		{
+			int actor = -1;
+			if (match.phase == rules::Phase::mulligan)
+			{
+				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
+			}
+			else if (rules::needs_scry_choice(match))
+			{
+				actor = match.pending_scry->player;
+			}
+			else if (rules::needs_forced_discard(match))
+			{
+				actor = match.pending_discard->player;
+			}
+			else if (rules::needs_trigger_target(match))
+			{
+				actor = match.pending_triggers.front().controller;
+			}
+			else if (rules::needs_attacker_declaration(match))
+			{
+				actor = match.active_player;
+			}
+			else if (rules::needs_blocker_declaration(match))
+			{
+				actor = 1 - match.active_player;
+			}
+			else if (rules::needs_cleanup_discard(match))
+			{
+				actor = match.active_player;
+			}
+			else
+			{
+				actor = match.priority_player;
+			}
+			REQUIRE(rules::step_ai(match, catalog, actor, nullptr, rules::AiDifficulty::veteran));
+			CHECK(count_non_token_cards(match) == expected_total);
+			++steps;
+		}
+		INFO("Deck pair " << pack.decks[i].id << " vs " << pack.decks[j].id);
+		CHECK(rules::match_over(match));
+		CHECK(steps < max_steps);
+	}
 }

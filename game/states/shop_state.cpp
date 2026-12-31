@@ -381,11 +381,10 @@ namespace manaclub::game
 	{
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void ShopState::set_tab(ShopTab tab)
@@ -729,9 +728,10 @@ namespace manaclub::game
 			}
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (ptr.tap_released)
 		{
-			if (contains(back_btn, ptr.pos))
+			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 			{
 				back_requested = true;
 			}
@@ -745,11 +745,11 @@ namespace manaclub::game
 				this->set_tab(ShopTab::singles);
 				return;
 			}
-			else if (this->total_pages() > 1 && contains(prev_page_btn, ptr.pos))
+			else if (this->total_pages() > 1 && contains(offset_rect_y(prev_page_btn, eh), ptr.pos))
 			{
 				page_delta -= 1;
 			}
-			else if (this->total_pages() > 1 && contains(next_page_btn, ptr.pos))
+			else if (this->total_pages() > 1 && contains(offset_rect_y(next_page_btn, eh), ptr.pos))
 			{
 				page_delta += 1;
 			}
@@ -863,8 +863,10 @@ namespace manaclub::game
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Header panel: title, currency balance, badge count.
@@ -879,7 +881,8 @@ namespace manaclub::game
 			resources, mono_font,
 			std::to_string(save.currency) + " " + pack.currency_name,
 			154.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			mono_font,
 			currency_line,
 			labrador::Vector2F(std::floor(header_rect.x + 10.0f), std::floor(header_rect.y + 29.0f)),
@@ -890,7 +893,8 @@ namespace manaclub::game
 		const std::string badge_line =
 			std::to_string(earned_badges) + "/" + std::to_string(total_badges) + " Badges";
 		const float badge_w = resources.measure_text(small_font, badge_line).x;
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			badge_line,
 			labrador::Vector2F(
@@ -937,21 +941,24 @@ namespace manaclub::game
 				const std::string bonus_header =
 					"FREE BONUS (" + std::to_string(bonus_count) + ")";
 
-				list.draw_text(
+				draw_ui_text(
+					list,
 					small_font,
 					bonus_header,
 					labrador::Vector2F(
 						std::floor(bonus_banner_rect.x + 10.0f),
 						std::floor(bonus_banner_rect.y + 7.0f)),
 					palette.accent);
-				list.draw_text(
+				draw_ui_text(
+					list,
 					mono_font,
 					truncate_text(resources, mono_font, next_name, 146.0f),
 					labrador::Vector2F(
 						std::floor(bonus_banner_rect.x + 10.0f),
 						std::floor(bonus_banner_rect.y + 21.0f)),
 					palette.text);
-				list.draw_text(
+				draw_ui_text(
+					list,
 					small_font,
 					"Tap to claim!",
 					labrador::Vector2F(
@@ -1014,7 +1021,8 @@ namespace manaclub::game
 					// Name + summary.
 					const float info_x = card.x + 70.0f;
 					const std::string title = truncate_text(resources, mono_font, booster.name, 184.0f);
-					list.draw_text(
+					draw_ui_text(
+						list,
 						mono_font,
 						title,
 						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 6.0f)),
@@ -1022,7 +1030,8 @@ namespace manaclub::game
 
 					const std::string summary = truncate_text(
 						resources, small_font, format_booster_summary(booster), 184.0f);
-					list.draw_text(
+					draw_ui_text(
+						list,
 						small_font,
 						summary,
 						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 23.0f)),
@@ -1032,7 +1041,8 @@ namespace manaclub::game
 					const float pip_cy = card.y + 42.0f;
 					if (colors.empty())
 					{
-						list.draw_text(
+						draw_ui_text(
+							list,
 							small_font,
 							"All colors",
 							labrador::Vector2F(std::floor(info_x), std::floor(pip_cy - 5.0f)),
@@ -1062,7 +1072,8 @@ namespace manaclub::game
 					const labrador::Colour price_colour = unlocked
 						? (can_afford ? palette.accent : palette.danger)
 						: palette.text_muted;
-					list.draw_text(
+					draw_ui_text(
+						list,
 						mono_font,
 						price_text,
 						labrador::Vector2F(std::floor(info_x), std::floor(card.y + 57.0f)),
@@ -1070,7 +1081,8 @@ namespace manaclub::game
 
 					if (!unlocked)
 					{
-						list.draw_text(
+						draw_ui_text(
+							list,
 							small_font,
 							format_badge_requirement(booster.required_badges),
 							labrador::Vector2F(std::floor(info_x), std::floor(card.y + 74.0f)),
@@ -1153,7 +1165,8 @@ namespace manaclub::game
 					// Name (top line).
 					const std::string name_text = truncate_text(
 						resources, mono_font, card.name, 168.0f);
-					list.draw_text(
+					draw_ui_text(
+						list,
 						mono_font,
 						name_text,
 						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
@@ -1169,7 +1182,8 @@ namespace manaclub::game
 
 					const std::string meta = truncate_text(
 						resources, small_font, compact_type_and_cost(card), 152.0f);
-					list.draw_text(
+					draw_ui_text(
+						list,
 						small_font,
 						meta,
 						labrador::Vector2F(std::floor(row.x + 28.0f), std::floor(row.y + 22.0f)),
@@ -1182,7 +1196,8 @@ namespace manaclub::game
 					const labrador::Colour owned_colour = maxed
 						? palette.success
 						: (owned > 0 ? palette.text : palette.text_muted);
-					list.draw_text(
+					draw_ui_text(
+						list,
 						small_font,
 						owned_text,
 						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 35.0f)),
@@ -1222,15 +1237,15 @@ namespace manaclub::game
 		{
 			draw_button(
 				list, resources, mono_font,
-				prev_page_btn, "<", palette, true);
+				offset_rect_y(prev_page_btn, eh), "<", palette, true);
 			draw_centered_text(
 				list, resources, mono_font,
-				page_label_rect,
+				offset_rect_y(page_label_rect, eh),
 				std::to_string(safe_page + 1) + " / " + std::to_string(pages),
 				palette.text);
 			draw_button(
 				list, resources, mono_font,
-				next_page_btn, ">", palette, true);
+				offset_rect_y(next_page_btn, eh), ">", palette, true);
 		}
 
 		// Brief status toast.
@@ -1238,20 +1253,21 @@ namespace manaclub::game
 		{
 			const float alpha = std::min(1.0f, this->toast_timer_ / 0.35f);
 			const labrador::Colour border = this->toast_is_success_ ? palette.success : palette.danger;
+			const labrador::RectangleF t_rect = offset_rect_y(toast_rect, eh);
 			draw_panel(
-				list, toast_rect,
+				list, t_rect,
 				border.premultiplied(alpha),
 				palette.panel.premultiplied(0.92f * alpha),
 				1.0f);
 			draw_centered_text(
 				list, resources, small_font,
-				toast_rect,
-				truncate_text(resources, small_font, this->toast_text_, toast_rect.width - 12.0f),
+				t_rect,
+				truncate_text(resources, small_font, this->toast_text_, t_rect.width - 12.0f),
 				palette.text.premultiplied(alpha));
 		}
 
 		// Bottom BACK button.
-		draw_button(list, resources, mono_font, back_btn, "BACK", palette, true);
+		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true);
 
 		// Card inspector overlay on top of everything.
 		if (this->inspected_card_index_.has_value() &&
@@ -1267,7 +1283,12 @@ namespace manaclub::game
 				palette,
 				true,
 				"Tap anywhere / Esc to close",
-				&this->session_->assets);
+				&this->session_->assets,
+				{},
+				nullptr,
+				nullptr,
+				{},
+				this->view_height_);
 		}
 	}
 }

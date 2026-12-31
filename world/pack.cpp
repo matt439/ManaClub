@@ -61,6 +61,13 @@ namespace manaclub::world
 					context + " cannot specify 'token_id' unless kind is 'create_tokens'.");
 			}
 
+			if (effect.kind != rules::EffectKind::add_mana &&
+				effect.mana_color.has_value())
+			{
+				throw std::runtime_error(
+					context + " cannot specify 'mana_color' unless kind is 'add_mana'.");
+			}
+
 			switch (effect.kind)
 			{
 			case rules::EffectKind::add_plus_counters:
@@ -76,13 +83,55 @@ namespace manaclub::world
 				}
 				break;
 			case rules::EffectKind::deal_damage:
+			case rules::EffectKind::deal_damage_all:
 			case rules::EffectKind::draw_cards:
 			case rules::EffectKind::gain_life:
+			case rules::EffectKind::mill:
+			case rules::EffectKind::discard_opponent:
 				if (effect.amount < 1)
 				{
 					throw std::runtime_error(
 						context + " '" + std::string(rules::to_string(effect.kind)) +
 						"' requires amount >= 1.");
+				}
+				break;
+			case rules::EffectKind::scry:
+				if (effect.amount < 1 || effect.amount > 5)
+				{
+					throw std::runtime_error(
+						context + " 'scry' requires amount in [1, 5].");
+				}
+				break;
+			case rules::EffectKind::add_mana:
+				if (effect.amount < 1)
+				{
+					throw std::runtime_error(
+						context + " 'add_mana' requires amount >= 1.");
+				}
+				if (!effect.mana_color.has_value())
+				{
+					throw std::runtime_error(
+						context + " 'add_mana' requires 'mana_color'.");
+				}
+				break;
+			case rules::EffectKind::bounce_creature:
+			case rules::EffectKind::destroy_support:
+				if (effect.target == rules::EffectTarget::any ||
+					effect.target == rules::EffectTarget::self)
+				{
+					throw std::runtime_error(
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+						"' cannot use target '" +
+						std::string(rules::to_string(effect.target)) + "'.");
+				}
+				break;
+			case rules::EffectKind::reanimate_creature:
+			case rules::EffectKind::return_from_graveyard:
+				if (effect.target != rules::EffectTarget::default_target)
+				{
+					throw std::runtime_error(
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+						"' must use default target.");
 				}
 				break;
 			case rules::EffectKind::create_tokens:
@@ -127,10 +176,12 @@ namespace manaclub::world
 				}
 				break;
 			case rules::EffectKind::counter_spell:
+			case rules::EffectKind::destroy_all_creatures:
 				if (effect.target != rules::EffectTarget::default_target)
 				{
 					throw std::runtime_error(
-						context + " 'counter_spell' must use default target.");
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+						"' must use default target.");
 				}
 				break;
 			case rules::EffectKind::none:
@@ -438,7 +489,130 @@ namespace manaclub::world
 
 		for (const rules::CardDef& card : pack.cards)
 		{
+			if (card.effect.kind != rules::EffectKind::none && !card.effects.empty())
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' cannot specify both 'effect' and 'effects'.");
+			}
 			validate_effect(pack.id, card.id, card.effect, false, std::nullopt, card_map);
+			int targeted_count = 0;
+			for (const rules::SpellEffect& eff : card.effects)
+			{
+				validate_effect(pack.id, card.id, eff, false, std::nullopt, card_map);
+				if (eff.kind == rules::EffectKind::deal_damage ||
+					eff.kind == rules::EffectKind::destroy_creature ||
+					eff.kind == rules::EffectKind::tap_creature ||
+					eff.kind == rules::EffectKind::buff_until_eot ||
+					eff.kind == rules::EffectKind::add_plus_counters ||
+					eff.kind == rules::EffectKind::exile_creature ||
+					eff.kind == rules::EffectKind::counter_spell ||
+					eff.kind == rules::EffectKind::bounce_creature ||
+					eff.kind == rules::EffectKind::destroy_support ||
+					eff.kind == rules::EffectKind::reanimate_creature ||
+					eff.kind == rules::EffectKind::return_from_graveyard)
+				{
+					++targeted_count;
+				}
+			}
+			if (targeted_count > 1)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' 'effects' allows at most one targeted sub-effect.");
+			}
+			if (!card.activated_abilities.empty() && card.type == rules::CardType::land)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' land card '" + card.id +
+					"' cannot define 'activated_abilities'.");
+			}
+			for (std::size_t ai = 0; ai < card.activated_abilities.size(); ++ai)
+			{
+				const rules::ActivatedAbilityDef& ab = card.activated_abilities[ai];
+				if (ab.label.empty())
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' activated_abilities[" + std::to_string(ai) + "] requires non-empty 'label'.");
+				}
+				if (ab.mana_cost.generic < 0)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' activated_abilities[" + std::to_string(ai) + "] generic mana_cost must be >= 0.");
+				}
+				for (const int col : ab.mana_cost.colored)
+				{
+					if (col < 0)
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' activated_abilities[" + std::to_string(ai) + "] colored mana_cost must be >= 0.");
+					}
+				}
+				if (ab.effect.kind != rules::EffectKind::none && !ab.effects.empty())
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' activated_abilities[" + std::to_string(ai) + "] cannot specify both 'effect' and 'effects'.");
+				}
+				if (ab.effect.kind == rules::EffectKind::none && ab.effects.empty())
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' activated_abilities[" + std::to_string(ai) + "] must define an effect.");
+				}
+				validate_effect(pack.id, card.id, ab.effect, false, std::nullopt, card_map);
+				int ab_targeted = 0;
+				for (const rules::SpellEffect& eff : ab.effects)
+				{
+					validate_effect(pack.id, card.id, eff, false, std::nullopt, card_map);
+					if (eff.kind == rules::EffectKind::deal_damage ||
+						eff.kind == rules::EffectKind::destroy_creature ||
+						eff.kind == rules::EffectKind::tap_creature ||
+						eff.kind == rules::EffectKind::buff_until_eot ||
+						eff.kind == rules::EffectKind::add_plus_counters ||
+						eff.kind == rules::EffectKind::exile_creature ||
+						eff.kind == rules::EffectKind::counter_spell ||
+						eff.kind == rules::EffectKind::bounce_creature ||
+						eff.kind == rules::EffectKind::destroy_support ||
+						eff.kind == rules::EffectKind::reanimate_creature ||
+						eff.kind == rules::EffectKind::return_from_graveyard)
+					{
+						++ab_targeted;
+					}
+				}
+				if (ab_targeted > 1)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' activated_abilities[" + std::to_string(ai) + "] allows at most one targeted sub-effect.");
+				}
+			}
+			if (!card.static_buffs.empty())
+			{
+				const bool can_have_static =
+					card.type == rules::CardType::creature ||
+					card.type == rules::CardType::artifact ||
+					card.type == rules::CardType::enchantment;
+				if (!can_have_static || card.is_equipment || card.is_aura)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' 'static_buffs' is only valid on creatures or non-aura/non-equipment supports.");
+				}
+				for (std::size_t bi = 0; bi < card.static_buffs.size(); ++bi)
+				{
+					const rules::StaticBuffDef& buff = card.static_buffs[bi];
+					if (buff.power_delta == 0 && buff.toughness_delta == 0 && buff.keywords.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' static_buffs[" + std::to_string(bi) + "] must modify power, toughness, or keywords.");
+					}
+				}
+			}
 			for (const rules::TriggerDef& trigger : card.triggers)
 			{
 				validate_effect(pack.id, card.id, trigger.effect, true, trigger.event, card_map);
@@ -662,6 +836,13 @@ namespace manaclub::world
 						"Pack '" + pack.id + "' NPC '" + npc.id +
 						"' references unknown reward_booster_id '" +
 						npc.reward_booster_id + "'.");
+				}
+				if (!npc.rematch_deck_id.empty() && !deck_ids.contains(npc.rematch_deck_id))
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' NPC '" + npc.id +
+						"' references unknown rematch_deck_id '" +
+						npc.rematch_deck_id + "'.");
 				}
 			}
 		}

@@ -7,13 +7,19 @@ flowchart TD
     engine["LabradorEngine + LabradorMath<br/>(external/labrador)"]
     rules["ManaClubRules<br/>(rules/ — zero engine deps)"]
     world["ManaClubWorld<br/>(world/ — zero engine deps)"]
-    loader["ManaClubPackLoader<br/>(game/pack_loader.*)"]
-    app["ManaClub executable<br/>(game/ — 288x512 portrait UI)"]
+    loader["ManaClubPackLoader<br/>(game/pack_loader.* + save_io.*)"]
+    core["ManaClubCore<br/>(audio, assets, theme, card_renderer, overworld, vfx, layout)"]
+    app["ManaClub executable<br/>(game/ — 288x512 portrait UI + post_fx)"]
     packs["Content packs<br/>(content/packs/demo + optional external dir)"]
 
     world --> rules
     loader --> world
     loader --> engine
+    core --> loader
+    core --> world
+    core --> rules
+    core --> engine
+    app --> core
     app --> loader
     app --> world
     app --> rules
@@ -27,9 +33,16 @@ flowchart TD
 - **`ManaClubWorld`** holds pack data structures, deck definitions, club/NPC
   definitions, and pack validation invariants. Links only `ManaClubRules`.
 - **`ManaClubPackLoader`** translates checked JSON files (via Labrador's
-  `JsonDocument` / `JsonValue`) into validated `world::PackData`.
+  `JsonDocument` / `JsonValue`) into validated `world::PackData`, and handles
+  versioned save persistence (`save_io.*`, schema v3 with `v1 -> v3` and
+  `v2 -> v3` migration).
+- **`ManaClubCore`** packages reusable simulation-facing game helpers
+  (`audio_manager`, `pack_assets`, `ui_theme`, `card_renderer`,
+  `tutorial_script`, `overworld_map`, `duel_vfx`, `duel_layout`) so they can be
+  unit-tested headlessly via `ManaClubGameTests`.
 - **`ManaClub`** is the thin Labrador application shell handling portrait
-  presentation, touch/mouse/keyboard/gamepad input, audio, and saves.
+  presentation, post-processing (`PostFxController` + `handheld_lcd.hlsl`),
+  touch/mouse/keyboard/gamepad input, audio, and saves.
 
 ## 2. Content staging & private packs
 
@@ -52,24 +65,45 @@ staged_content/
   `MANACLUB_ACTIVE_PACK` in the gitignored `CMakeUserPresets.json`.
 - For single-pack web bundles, also set `MANACLUB_BUNDLE_ONLY_ACTIVE=ON`.
 
-## 3. Portrait-first virtual canvas (`288x512`)
+## 3. Portrait-first virtual canvas (`288x512`+)
 
-The logical canvas is **`288x512`** (exact 9:16), drawn with
-`TextureFilter::point` and framed to fit the host window or phone screen.
+The logical canvas is **`288x512`** at baseline (exact 9:16), integer-scaled
+with `TextureFilter::point` and adaptive height up to **`288x640`** on taller
+mobile screens so footers and action bars anchor cleanly to the bottom safe
+area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
+(`1x`/`2x`/`3x`/`4x`) keep text crisp at native physical resolution.
 
 - `288` is divisible by `16` (18 tiles across) and `512` gives comfortable
   vertical room for both gameplay modes.
-- Desktop opens at `432x768` (1.5x preview) with minimum size `288x512`.
+- Desktop opens at `576x1024` (2x crisp integer preview) with minimum size `288x512`.
 
-### Clubs mode (`ClubOverworldState` + `ClubHallState` list)
+### Clubs mode (`ClubOverworldState` Hub + `ClubHallState` list + `TournamentState` + `ProfileState`)
 
 - Main entry from `TitleState` (`CONTINUE`) and `StarterPickerState` is the
-  walkable **`ClubOverworldState`** handheld split:
+  walkable **`ClubOverworldState`** handheld split, starting in the central
+  **Hub Lobby** (`build_hub_room`):
+  - 5 interactive Hub stations: **Shop**, **Deck PC**, **Cup Desk**
+    (`TournamentState`), **Trophy Plinth** (`ProfileState`), and **Club Map**
+    (`ClubHallState`).
   - Top band (`256 px`): `2x` zoomed pixel room (`144x128` world px = `9x8` tiles)
-    with tap-to-walk, D-pad, or keyboard navigation and door transitions.
+    with `overworld.png` sprites, tap-to-walk, D-pad, or keyboard navigation and
+    door transitions.
   - Bottom band (`224 px`): flips between virtual D-pad + `A`/`B` controls and a
-    9-slice dialogue box + portrait bust so thumbs never obscure the room.
-  - Includes a `LIST` button that opens `ClubHallState` for quick roster browsing.
+    9-slice dialogue box + portrait bust (with `REMATCH ★` toggle on beaten
+    Leaders/Champion) so thumbs never obscure the room.
+  - Includes a `LIST` button that opens `ClubHallState` for quick roster browsing,
+    plus direct `CUP` and `PROF` buttons.
+- **`TournamentState`** drives the free-entry 4-round **Knockout Cup**
+  (`world/tournament.*`), awarding scaling currency and a prize booster on win
+  while tracking `tournaments_won` and `best_tournament_round`.
+- **`ProfileState`** displays campaign record, win rate, streaks, Cup trophies,
+  rematch wins, duel telemetry, collection completion bar, and badge showcase.
+- **`DeckBuilderState`** includes a visual **Stats & Curve** modal (mana curve
+  0–6+, color pip breakdown, type counts) and one-tap **`AUTO-LANDS`**.
+- **`SettingsState`** exposes audio controls plus persisted `DISPLAY` filter
+  (`OFF` / `HANDHELD LCD` / `RETRO CRT` via `PostFxController` +
+  `game/shaders/handheld_lcd.hlsl`, synced strictly inside `update()`) and
+  `REDUCE MOTION`.
 - **`ShopState`** supports both **Booster Packs** and a color-filtered **Singles**
   tab for buying individual owned-pool cards directly.
 - **`TutorialScript`** (`game/tutorial_script.*`) powers the `TUTORIAL` practice
@@ -111,3 +145,26 @@ The logical canvas is **`288x512`** (exact 9:16), drawn with
   `E:N` badges), Counterspells (`counter_spell`, `TargetKind::stack_item`).
 - **v1.4:** Multi-color / non-basic lands (`produces_colors`, `enters_tapped`),
   `when_attacks` triggers, and keywords `trample`, `lifelink`, `reach`.
+- **v2.0:** Activated abilities (tap/mana/sac/once-per-turn/sorcery-speed; pure
+  mana abilities skip stack), static anthems/tribal lords (`static_buffs`),
+  multi-effect spells (`effects`), 10 new effect primitives (`deal_damage_all`,
+  `destroy_all_creatures`, `bounce_creature`, `destroy_support`, `scry` with
+  deferred post-scry effects, `mill`, `discard_opponent`, `reanimate_creature`,
+  `return_from_graveyard`, `add_mana`), 5 new keywords (`menace`, `hexproof`,
+  `indestructible`, `defender`, `flash`), and `AiDifficulty`
+  (`rookie`/`veteran`/`master`) with 1-ply lookahead simulation.
+
+## 5. Save schema v3 & Duel VFX/Layout
+
+- **`world::CampaignSave` (`current_save_schema_version = 3`):** Adds
+  `display_filter` (`off`/`lcd`/`crt`), `reduce_motion`, `tournaments_won`,
+  `best_tournament_round`, `current_win_streak`, `best_win_streak`,
+  `total_damage_dealt`, `total_spells_cast`, `total_creatures_summoned`, and
+  `rematch_defeated_npc_ids`. `sanitize_save` migrates both v1 and v2 saves
+  cleanly.
+- **`DuelVfxState` (`game/duel_vfx.*`):** Manages floating numbers, pixel
+  particle bursts, attack lunges, spell projectiles, phase banners, and damped
+  screen shake (suppressed automatically when `reduce_motion` is true).
+- **`duel_layout` (`game/duel_layout.*`):** Pure geometry helper for portrait
+  duel rectangles, creature slots, and overlapping hand fans across adaptive
+  heights (`288x512`–`288x640`).

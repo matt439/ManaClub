@@ -5,8 +5,10 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/card_renderer.h"
+#include "game/duel_vfx.h"
 #include "game/game_session.h"
 #include "game/ui_theme.h"
+#include "rules/ai.h"
 #include "rules/catalog.h"
 #include "rules/match.h"
 #include "world/campaign.h"
@@ -27,6 +29,8 @@ namespace manaclub::game
 	public:
 		using MatchCompleteCallback =
 			std::function<world::DuelRewardSummary(int outcome)>;
+		using TelemetryCallback =
+			std::function<void(const world::DuelTelemetry&)>;
 
 		DuelState(
 			std::shared_ptr<GameSession> session,
@@ -34,7 +38,12 @@ namespace manaclub::game
 			world::NpcDef npc,
 			std::uint64_t initial_seed,
 			MatchCompleteCallback on_complete,
-			bool tutorial_mode = false);
+			bool tutorial_mode = false,
+			rules::AiDifficulty ai_tier = rules::AiDifficulty::veteran,
+			bool boss_bgm = false,
+			bool rematch_mode = false);
+
+		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
 
 		static std::unique_ptr<DuelState> create_tutorial(
 			std::shared_ptr<GameSession> session);
@@ -161,10 +170,15 @@ namespace manaclub::game
 		world::NpcDef npc_;
 		std::uint64_t seed_ = 1;
 		MatchCompleteCallback on_complete_;
+		TelemetryCallback on_telemetry_;
 		bool tutorial_mode_ = false;
+		rules::AiDifficulty ai_tier_ = rules::AiDifficulty::veteran;
+		bool boss_bgm_ = false;
+		bool rematch_mode_ = false;
 
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
+		float view_height_ = logical_height;
 		PointerTracker pointer_;
 
 		rules::CardCatalog catalog_;
@@ -174,6 +188,7 @@ namespace manaclub::game
 		std::optional<std::size_t> selected_hand_index_;
 		std::optional<std::size_t> targeting_hand_index_;
 		std::optional<int> equipping_perm_id_;
+		std::optional<std::pair<int, std::size_t>> activating_ability_;
 		bool counter_target_mode_ = false;
 		std::vector<int> pending_attackers_;
 		std::vector<rules::BlockAssignment> pending_blocks_;
@@ -204,10 +219,19 @@ namespace manaclub::game
 		std::string inspected_wrapped_rules_;
 		std::string inspected_wrapped_flavor_;
 
+		bool human_needs_scry() const noexcept;
+		bool human_needs_forced_discard() const noexcept;
+		void handle_scry_tap(const labrador::Vector2F& pos);
+		bool try_activate_human_ability(int perm_id, std::size_t ab_idx);
+		void handle_ability_target_tap(const labrador::Vector2F& pos);
+
 		float ai_timer_ = 0.0f;
 		float auto_pass_timer_ = 0.0f;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
+		DuelVfxState vfx_;
+		rules::Phase last_seen_phase_ = rules::Phase::mulligan;
+		bool telemetry_reported_ = false;
 
 		int last_player_life_ = 20;
 		int last_opp_life_ = 20;

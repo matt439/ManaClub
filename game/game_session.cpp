@@ -8,10 +8,27 @@
 #include "game/pack_loader.h"
 #include "game/save_io.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/em_js.h>
+
+EM_JS(void, manaclub_sync_web_bg, (int r, int g, int b), {
+	const hex = "#" + [r, g, b].map((c) =>
+		Math.max(0, Math.min(255, c | 0)).toString(16).padStart(2, "0")
+	).join("");
+	document.documentElement.style.setProperty("--mc-bg", hex);
+	const meta = document.querySelector('meta[name="theme-color"]');
+	if (meta) {
+		meta.setAttribute("content", hex);
+	}
+});
+#endif
 
 namespace manaclub::game
 {
@@ -26,23 +43,44 @@ namespace manaclub::game
 			return base + "/" + leaf;
 		}
 
-		struct AudioPrefs
+		struct UserPrefs
 		{
 			float sfx_volume = 0.8f;
 			float music_volume = 0.6f;
 			bool muted = false;
+			world::DisplayFilter display_filter = world::DisplayFilter::off;
+			bool reduce_motion = false;
 		};
 
-		AudioPrefs capture_audio_prefs(const world::CampaignSave& save) noexcept
+		UserPrefs capture_user_prefs(const world::CampaignSave& save) noexcept
 		{
-			return AudioPrefs{ save.sfx_volume, save.music_volume, save.muted };
+			return UserPrefs{
+				save.sfx_volume,
+				save.music_volume,
+				save.muted,
+				save.display_filter,
+				save.reduce_motion,
+			};
 		}
 
-		void restore_audio_prefs(world::CampaignSave& save, const AudioPrefs& prefs) noexcept
+		void restore_user_prefs(world::CampaignSave& save, const UserPrefs& prefs) noexcept
 		{
 			save.sfx_volume = prefs.sfx_volume;
 			save.music_volume = prefs.music_volume;
 			save.muted = prefs.muted;
+			save.display_filter = prefs.display_filter;
+			save.reduce_motion = prefs.reduce_motion;
+		}
+
+		labrador::Vector2F unwarp_post_fx_pointer(
+			const labrador::Vector2F& screen_px,
+			const void* ctx) noexcept
+		{
+			if (ctx == nullptr)
+			{
+				return screen_px;
+			}
+			return static_cast<const PostFxController*>(ctx)->unwarp_screen_point(screen_px);
 		}
 
 		bool detect_user_gesture(const labrador::Application& app) noexcept
@@ -116,11 +154,33 @@ namespace manaclub::game
 		this->mono_font = resources->resolve_sprite_font("ui_mono");
 		this->small_font = resources->resolve_sprite_font("ui_small");
 
+		const labrador::FontHandle ui_24 = resources->resolve_sprite_font("ui_24");
+		const labrador::FontHandle ui_27 = resources->resolve_sprite_font("ui_27");
+		const labrador::FontHandle ui_36 = resources->resolve_sprite_font("ui_36");
+		const labrador::FontHandle ui_48 = resources->resolve_sprite_font("ui_48");
+		const labrador::FontHandle ui_54 = resources->resolve_sprite_font("ui_54");
+		const labrador::FontHandle ui_72 = resources->resolve_sprite_font("ui_72");
+		set_ui_font_scale_map(UiFontScaleMap{
+			{ this->small_font, this->title_font, ui_27, ui_36 },
+			{ this->mono_font, ui_24, ui_36, ui_48 },
+			{ this->title_font, ui_36, ui_54, ui_72 },
+		});
+
 		this->content_root = labrador::executable_directory();
 		this->active_pack_id = read_active_pack_id(this->content_root);
 		this->pack_dir = join_path(join_path(this->content_root, "packs"), this->active_pack_id);
 		this->pack = load_pack_from_directory(this->pack_dir);
 		this->palette = build_palette(this->pack.palette);
+		if (this->app->renderer() != nullptr)
+		{
+			this->app->renderer()->set_clear_colour(this->palette.bg);
+		}
+#if defined(__EMSCRIPTEN__)
+		manaclub_sync_web_bg(
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.r, 0.0f, 1.0f) * 255.0f)),
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.g, 0.0f, 1.0f) * 255.0f)),
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.b, 0.0f, 1.0f) * 255.0f)));
+#endif
 
 		if (this->enable_saves)
 		{
@@ -139,8 +199,14 @@ namespace manaclub::game
 
 		this->assets.load(*this->app, this->pack_dir, this->pack);
 		this->audio.init(this->app->audio_device(), this->app->audio_resources());
-		this->audio.bind_music(this->assets.club_bgm(), this->assets.duel_bgm());
+		this->audio.bind_music(
+			this->assets.club_bgm(),
+			this->assets.duel_bgm(),
+			this->assets.boss_bgm());
 		this->apply_audio_settings();
+		this->post_fx.reset();
+		set_pointer_unwarp(&unwarp_post_fx_pointer, &this->post_fx);
+		this->sync_post_fx();
 
 		this->victory_shown_this_session = false;
 		this->initialized = true;
@@ -157,9 +223,9 @@ namespace manaclub::game
 
 	void GameSession::start_new_game_with_starter(const std::string& starter_deck_id)
 	{
-		const AudioPrefs prefs = capture_audio_prefs(this->save);
+		const UserPrefs prefs = capture_user_prefs(this->save);
 		this->save = world::make_new_game_save(this->pack, starter_deck_id);
-		restore_audio_prefs(this->save, prefs);
+		restore_user_prefs(this->save, prefs);
 		this->victory_shown_this_session = false;
 		this->apply_audio_settings();
 		this->persist_save();
@@ -167,7 +233,7 @@ namespace manaclub::game
 
 	void GameSession::reset_save()
 	{
-		const AudioPrefs prefs = capture_audio_prefs(this->save);
+		const UserPrefs prefs = capture_user_prefs(this->save);
 		if (this->enable_saves)
 		{
 			const std::string path = campaign_save_path(this->pack.id);
@@ -179,7 +245,7 @@ namespace manaclub::game
 			labrador::sync_user_save_directory();
 		}
 		this->save = world::make_default_save(this->pack);
-		restore_audio_prefs(this->save, prefs);
+		restore_user_prefs(this->save, prefs);
 		this->has_existing_save = false;
 		this->victory_shown_this_session = false;
 		this->apply_audio_settings();
@@ -193,12 +259,31 @@ namespace manaclub::game
 			this->save.muted);
 	}
 
+	void GameSession::sync_post_fx()
+	{
+		if (this->app == nullptr ||
+			this->app->renderer() == nullptr ||
+			this->app->resolution_manager() == nullptr)
+		{
+			return;
+		}
+		const labrador::Vector2F resolution =
+			this->app->resolution_manager()->resolution_vec();
+		const PortraitView view = compute_portrait_view(resolution);
+		this->post_fx.sync(
+			this->app->renderer(),
+			this->save.display_filter,
+			view,
+			this->app->renderer()->back_buffer_size());
+	}
+
 	void GameSession::poll_audio(float dt)
 	{
 		if (this->app != nullptr && !this->audio.unlocked() && detect_user_gesture(*this->app))
 		{
 			this->audio.notify_user_gesture();
 		}
+		this->sync_post_fx();
 		this->audio.update(dt);
 	}
 

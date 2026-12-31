@@ -40,11 +40,13 @@ namespace manaclub::game
 			const PaletteColours& palette,
 			const labrador::Colour& value_colour)
 		{
-			list.draw_text(
+			draw_ui_text(
+				list,
 				mono_font, label,
 				labrador::Vector2F(30.0f, y), palette.text_muted);
 			const float val_w = resources.measure_text(mono_font, value).x;
-			list.draw_text(
+			draw_ui_text(
+				list,
 				mono_font, value,
 				labrador::Vector2F(std::floor(258.0f - val_w), y), value_colour);
 		}
@@ -74,16 +76,16 @@ namespace manaclub::game
 		}
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void VictoryState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
 
 		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -97,7 +99,8 @@ namespace manaclub::game
 			return;
 		}
 
-		if (ptr.tap_released && contains(continue_btn, ptr.pos))
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (ptr.tap_released && contains(offset_rect_y(continue_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->pop();
@@ -126,12 +129,14 @@ namespace manaclub::game
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 		draw_panel(
 			list,
-			labrador::RectangleF(6.0f, 6.0f, logical_width - 12.0f, logical_height - 12.0f),
+			labrador::RectangleF(6.0f, 6.0f, logical_width - 12.0f, this->view_height_ - 12.0f),
 			palette.accent,
 			palette.bg,
 			2.0f);
@@ -151,6 +156,7 @@ namespace manaclub::game
 		// Champion badge showcase
 		const labrador::RectangleF badge_panel(16.0f, 86.0f, 256.0f, 134.0f);
 		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
+		draw_foil_shimmer(list, badge_panel, this->anim_time_, session.save.reduce_motion);
 
 		// Decorative pixel confetti around the champion badge
 		struct ConfettiDot
@@ -273,11 +279,11 @@ namespace manaclub::game
 		// Footer hint + button
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(16.0f, 418.0f, 256.0f, 16.0f),
+			labrador::RectangleF(16.0f, 418.0f + eh, 256.0f, 16.0f),
 			"Rematches, boosters & decks remain open!", palette.text_muted);
 
 		draw_button(
-			list, resources, session.mono_font, continue_btn,
+			list, resources, session.mono_font, offset_rect_y(continue_btn, eh),
 			"CONTINUE POST-GAME", palette, true, false, true);
 	}
 }

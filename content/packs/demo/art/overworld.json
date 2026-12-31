@@ -1,0 +1,412 @@
+{
+  "sprite_frames": [
+    {
+      "name": "player_down_0",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_down_1",
+      "position": {
+        "x": 16,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_up_0",
+      "position": {
+        "x": 32,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_up_1",
+      "position": {
+        "x": 48,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_left_0",
+      "position": {
+        "x": 64,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_left_1",
+      "position": {
+        "x": 80,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_right_0",
+      "position": {
+        "x": 96,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "player_right_1",
+      "position": {
+        "x": 112,
+        "y": 0
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_down_0",
+      "position": {
+        "x": 0,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_down_1",
+      "position": {
+        "x": 16,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_up_0",
+      "position": {
+        "x": 32,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_up_1",
+      "position": {
+        "x": 48,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_left_0",
+      "position": {
+        "x": 64,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_left_1",
+      "position": {
+        "x": 80,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_right_0",
+      "position": {
+        "x": 96,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_member_right_1",
+      "position": {
+        "x": 112,
+        "y": 16
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_down_0",
+      "position": {
+        "x": 0,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_down_1",
+      "position": {
+        "x": 16,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_up_0",
+      "position": {
+        "x": 32,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_up_1",
+      "position": {
+        "x": 48,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_left_0",
+      "position": {
+        "x": 64,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_left_1",
+      "position": {
+        "x": 80,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_right_0",
+      "position": {
+        "x": 96,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_leader_right_1",
+      "position": {
+        "x": 112,
+        "y": 32
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_down_0",
+      "position": {
+        "x": 0,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_down_1",
+      "position": {
+        "x": 16,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_up_0",
+      "position": {
+        "x": 32,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_up_1",
+      "position": {
+        "x": 48,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_left_0",
+      "position": {
+        "x": 64,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_left_1",
+      "position": {
+        "x": 80,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_right_0",
+      "position": {
+        "x": 96,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "npc_champion_right_1",
+      "position": {
+        "x": 112,
+        "y": 48
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "station_shop",
+      "position": {
+        "x": 0,
+        "y": 64
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "station_deck",
+      "position": {
+        "x": 16,
+        "y": 64
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "station_tournament",
+      "position": {
+        "x": 32,
+        "y": 64
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "station_trophy",
+      "position": {
+        "x": 48,
+        "y": 64
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "station_directory",
+      "position": {
+        "x": 64,
+        "y": 64
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    }
+  ],
+  "animation_strips": []
+}

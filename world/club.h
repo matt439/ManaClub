@@ -1,6 +1,10 @@
 #pragma once
 
+#include "rules/ai.h"
+
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,7 +47,15 @@ namespace manaclub::world
 		std::string reward_booster_id;
 		std::string victory_line;
 		std::string defeat_line;
+		std::string rematch_deck_id;
+		std::optional<rules::AiDifficulty> ai_tier;
+		std::string rematch_greeting;
 	};
+
+	rules::AiDifficulty effective_npc_ai_tier(
+		std::size_t club_index,
+		const NpcDef& npc,
+		bool rematch_mode) noexcept;
 
 	struct ClubDef
 	{

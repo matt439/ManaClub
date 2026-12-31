@@ -41,6 +41,195 @@ namespace manaclub::game
 				a.b + (b.b - a.b) * t,
 				1.0f);
 		}
+
+		UiFontScaleMap g_font_scale_map{};
+		PointerUnwarpFn g_pointer_unwarp_fn = nullptr;
+		const void* g_pointer_unwarp_ctx = nullptr;
+
+		labrador::Vector2F screen_to_world(
+			const labrador::Vector2F& raw_screen,
+			const labrador::Camera& camera,
+			const labrador::Viewport& viewport) noexcept
+		{
+			const labrador::Vector2F unwarped =
+				(g_pointer_unwarp_fn != nullptr)
+					? g_pointer_unwarp_fn(raw_screen, g_pointer_unwarp_ctx)
+					: raw_screen;
+			const labrador::Vector2I px(
+				static_cast<int>(std::lround(unwarped.x)),
+				static_cast<int>(std::lround(unwarped.y)));
+			return camera.world_position(px, viewport);
+		}
+
+		labrador::Vector2F screen_to_world(
+			const labrador::Vector2I& raw_screen,
+			const labrador::Camera& camera,
+			const labrador::Viewport& viewport) noexcept
+		{
+			return screen_to_world(
+				labrador::Vector2F(
+					static_cast<float>(raw_screen.x),
+					static_cast<float>(raw_screen.y)),
+				camera,
+				viewport);
+		}
+
+		float snap_to_device_pixel(float coord, float camera_scale) noexcept
+		{
+			if (camera_scale > 0.0f && std::isfinite(camera_scale))
+			{
+				return std::floor(coord * camera_scale) / camera_scale;
+			}
+			return std::floor(coord);
+		}
+	}
+
+	PortraitView compute_portrait_view(const labrador::Vector2F& resolution) noexcept
+	{
+		const float res_w = std::max(1.0f, resolution.x);
+		const float res_h = std::max(1.0f, resolution.y);
+
+		const int scale_x = static_cast<int>(std::floor(res_w / logical_width));
+		const int scale_y = static_cast<int>(std::floor(res_h / logical_height));
+		const int int_scale = std::min(scale_x, scale_y);
+
+		PortraitView view;
+		if (int_scale >= 1)
+		{
+			const float scale_f = static_cast<float>(int_scale);
+			view.integer_scale = int_scale;
+			view.logical_h = std::clamp(std::floor(res_h / scale_f), logical_height, max_logical_height);
+			const float vp_w = logical_width * scale_f;
+			const float vp_h = view.logical_h * scale_f;
+			const float vp_x = std::floor((res_w - vp_w) * 0.5f);
+			const float vp_y = std::floor((res_h - vp_h) * 0.5f);
+			view.viewport = labrador::Viewport(vp_x, vp_y, vp_w, vp_h);
+			view.camera = labrador::Camera(0.0f, 0.0f, scale_f);
+		}
+		else
+		{
+			view.integer_scale = 1;
+			view.logical_h = logical_height;
+			view.viewport = labrador::Viewport(
+				labrador::RectangleF(labrador::Vector2F::zero, labrador::Vector2F(res_w, res_h)));
+			view.camera = labrador::Camera::frame(
+				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				view.viewport);
+		}
+		return view;
+	}
+
+	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept
+	{
+		g_font_scale_map = map;
+	}
+
+	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept
+	{
+		g_pointer_unwarp_fn = fn;
+		g_pointer_unwarp_ctx = ctx;
+	}
+
+	void draw_foil_shimmer(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		float anim_time,
+		bool reduce_motion)
+	{
+		if (rect.width <= 4.0f || rect.height <= 4.0f)
+		{
+			return;
+		}
+		if (reduce_motion)
+		{
+			list.draw_rect(
+				labrador::RectangleF(rect.x + 1.0f, rect.y + 1.0f, rect.width - 2.0f, 3.0f),
+				labrador::Colour(255, 240, 180).premultiplied(0.22f));
+			return;
+		}
+		const float cycle = std::fmod(std::max(0.0f, anim_time), 3.2f) / 3.2f;
+		const float band_x = rect.x - rect.width * 0.4f + cycle * (rect.width * 1.8f);
+		const float x0 = std::max(rect.x, band_x);
+		const float x1 = std::min(rect.x + rect.width, band_x + std::max(8.0f, rect.width * 0.16f));
+		if (x1 <= x0)
+		{
+			return;
+		}
+		const float skew = std::min(rect.height * 0.28f, (x1 - x0) * 1.4f);
+		const std::array<labrador::Vector2F, 4> band = {{
+			labrador::Vector2F(x0, rect.y),
+			labrador::Vector2F(x1, rect.y),
+			labrador::Vector2F(std::max(rect.x, x1 - skew), rect.y + rect.height),
+			labrador::Vector2F(std::max(rect.x, x0 - skew), rect.y + rect.height),
+		}};
+		list.draw_polygon(band, labrador::Colour(255, 244, 196).premultiplied(0.18f));
+	}
+
+	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept
+	{
+		const std::array<labrador::FontHandle, 4>* family = nullptr;
+		if (base_font.valid() && base_font == g_font_scale_map.small_fonts[0])
+		{
+			family = &g_font_scale_map.small_fonts;
+		}
+		else if (base_font.valid() && base_font == g_font_scale_map.mono_fonts[0])
+		{
+			family = &g_font_scale_map.mono_fonts;
+		}
+		else if (base_font.valid() && base_font == g_font_scale_map.title_fonts[0])
+		{
+			family = &g_font_scale_map.title_fonts;
+		}
+
+		if (family == nullptr)
+		{
+			return ScaledFontChoice{ base_font, 1.0f };
+		}
+
+		int tier = 1;
+		if (camera_scale >= 1.0f && std::isfinite(camera_scale) &&
+			std::fabs(camera_scale - std::round(camera_scale)) < 1e-3f)
+		{
+			const int k = static_cast<int>(std::lround(camera_scale));
+			if (k <= 4)
+			{
+				tier = k;
+			}
+			else
+			{
+				tier = 4;
+				for (int t = 4; t >= 1; --t)
+				{
+					if ((k % t) == 0)
+					{
+						tier = t;
+						break;
+					}
+				}
+			}
+		}
+
+		const labrador::FontHandle chosen = (*family)[static_cast<std::size_t>(tier - 1)];
+		if (chosen.valid())
+		{
+			return ScaledFontChoice{ chosen, 1.0f / static_cast<float>(tier) };
+		}
+		return ScaledFontChoice{ base_font, 1.0f };
+	}
+
+	void draw_ui_text(
+		labrador::DrawList& list,
+		labrador::FontHandle font,
+		std::string_view text,
+		const labrador::Vector2F& position,
+		const labrador::Colour& colour)
+	{
+		const float cam_scale = list.camera().scale;
+		const ScaledFontChoice choice = select_scaled_font(font, cam_scale);
+		const labrador::Vector2F snapped(
+			snap_to_device_pixel(position.x, cam_scale),
+			snap_to_device_pixel(position.y, cam_scale));
+		list.draw_text(choice.font, text, snapped, colour, choice.draw_scale);
 	}
 
 	PaletteColours build_palette(const world::PaletteInfo& info)
@@ -185,7 +374,7 @@ namespace manaclub::game
 				const auto* prev = touch.previous_state().find(this->touch_id_);
 				if (prev != nullptr)
 				{
-					this->last_pos_ = camera.world_position(prev->position, viewport);
+					this->last_pos_ = screen_to_world(prev->position, camera, viewport);
 				}
 				const float dx = this->last_pos_.x - this->press_pos_.x;
 				const float dy = this->last_pos_.y - this->press_pos_.y;
@@ -209,7 +398,7 @@ namespace manaclub::game
 				this->touch_id_ = 0;
 				return snap;
 			}
-			this->last_pos_ = camera.world_position(pt->position, viewport);
+			this->last_pos_ = screen_to_world(pt->position, camera, viewport);
 			this->held_time_ += dt;
 			const float dx = this->last_pos_.x - this->press_pos_.x;
 			const float dy = this->last_pos_.y - this->press_pos_.y;
@@ -229,7 +418,7 @@ namespace manaclub::game
 		{
 			if (mouse.released(labrador::MouseButton::left))
 			{
-				this->last_pos_ = camera.world_position(mouse.position(), viewport);
+				this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
 				const float dx = this->last_pos_.x - this->press_pos_.x;
 				const float dy = this->last_pos_.y - this->press_pos_.y;
 				const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
@@ -246,7 +435,7 @@ namespace manaclub::game
 				this->active_ = false;
 				return snap;
 			}
-			this->last_pos_ = camera.world_position(mouse.position(), viewport);
+			this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
 			this->held_time_ += dt;
 			const float dx = this->last_pos_.x - this->press_pos_.x;
 			const float dy = this->last_pos_.y - this->press_pos_.y;
@@ -267,7 +456,7 @@ namespace manaclub::game
 		{
 			if (touch.pressed(pt.id))
 			{
-				const labrador::Vector2F world = camera.world_position(pt.position, viewport);
+				const labrador::Vector2F world = screen_to_world(pt.position, camera, viewport);
 				this->active_ = true;
 				this->from_touch_ = true;
 				this->touch_id_ = pt.id;
@@ -285,7 +474,7 @@ namespace manaclub::game
 
 		if (mouse.pressed(labrador::MouseButton::left))
 		{
-			const labrador::Vector2F world = camera.world_position(mouse.position(), viewport);
+			const labrador::Vector2F world = screen_to_world(mouse.position(), camera, viewport);
 			this->active_ = true;
 			this->from_touch_ = false;
 			this->touch_id_ = 0;
@@ -311,15 +500,16 @@ namespace manaclub::game
 		const labrador::Colour& fill,
 		float border_px)
 	{
+		const float b = (border_px > 0.0f) ? std::max(1.0f, std::floor(border_px)) : 0.0f;
 		list.draw_rect(rect, border);
-		if (rect.width > border_px * 2.0f && rect.height > border_px * 2.0f)
+		if (rect.width > b * 2.0f && rect.height > b * 2.0f)
 		{
 			list.draw_rect(
 				labrador::RectangleF(
-					rect.x + border_px,
-					rect.y + border_px,
-					rect.width - border_px * 2.0f,
-					rect.height - border_px * 2.0f),
+					rect.x + b,
+					rect.y + b,
+					rect.width - b * 2.0f,
+					rect.height - b * 2.0f),
 				fill);
 		}
 	}
@@ -332,10 +522,13 @@ namespace manaclub::game
 		std::string_view text,
 		const labrador::Colour& colour)
 	{
-		const labrador::Vector2F size = resources.measure_text(font, text);
-		const float x = std::floor(rect.x + (rect.width - size.x) * 0.5f);
-		const float y = std::floor(rect.y + (rect.height - size.y) * 0.5f);
-		list.draw_text(font, text, labrador::Vector2F(x, y), colour);
+		const float cam_scale = list.camera().scale;
+		const ScaledFontChoice choice = select_scaled_font(font, cam_scale);
+		const labrador::Vector2F raw_size = resources.measure_text(choice.font, text);
+		const labrador::Vector2F size(raw_size.x * choice.draw_scale, raw_size.y * choice.draw_scale);
+		const float x = snap_to_device_pixel(rect.x + (rect.width - size.x) * 0.5f, cam_scale);
+		const float y = snap_to_device_pixel(rect.y + (rect.height - size.y) * 0.5f, cam_scale);
+		list.draw_text(choice.font, text, labrador::Vector2F(x, y), colour, choice.draw_scale);
 	}
 
 	void draw_button(
@@ -396,7 +589,7 @@ namespace manaclub::game
 			list,
 			resources,
 			small_font,
-			labrador::RectangleF(x, y - 0.5f, size, size),
+			labrador::RectangleF(x, y, size, size),
 			label,
 			contrasting_ink(colour));
 	}
@@ -467,7 +660,7 @@ namespace manaclub::game
 			const char* label;
 			labrador::Colour bg;
 		};
-		const std::array<Entry, 8> table = {{
+		const std::array<Entry, 13> table = {{
 			{ rules::Keyword::flying, "F", palette.mana_colors[1] },
 			{ rules::Keyword::haste, "H", palette.mana_colors[3] },
 			{ rules::Keyword::first_strike, "1", palette.accent },
@@ -476,6 +669,11 @@ namespace manaclub::game
 			{ rules::Keyword::trample, "TRM", palette.mana_colors[4] },
 			{ rules::Keyword::lifelink, "LFK", palette.success },
 			{ rules::Keyword::reach, "RCH", palette.border },
+			{ rules::Keyword::menace, "MEN", palette.danger },
+			{ rules::Keyword::hexproof, "HEX", palette.mana_colors[1] },
+			{ rules::Keyword::indestructible, "IND", palette.accent },
+			{ rules::Keyword::defender, "DEF", palette.text_muted },
+			{ rules::Keyword::flash, "FLS", palette.mana_colors[1] },
 		}};
 
 		float cur_x = x;

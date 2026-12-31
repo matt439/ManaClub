@@ -108,11 +108,10 @@ namespace manaclub::game
 		}
 		const labrador::Vector2F resolution =
 			this->app_->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void TitleState::open_overwrite_modal()
@@ -158,6 +157,7 @@ namespace manaclub::game
 	void TitleState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
 
 		const labrador::Keyboard& keyboard = *this->app_->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -198,13 +198,14 @@ namespace manaclub::game
 			return;
 		}
 
-		if (contains(continue_btn, ptr.pos) && this->session_->has_existing_save)
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (contains(offset_rect_y(continue_btn, eh), ptr.pos) && this->session_->has_existing_save)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->enter_club_hall();
 			return;
 		}
-		if (contains(new_game_btn, ptr.pos))
+		if (contains(offset_rect_y(new_game_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			if (this->session_->has_existing_save)
@@ -217,19 +218,19 @@ namespace manaclub::game
 			}
 			return;
 		}
-		if (contains(tutorial_btn, ptr.pos))
+		if (contains(offset_rect_y(tutorial_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->enter_tutorial();
 			return;
 		}
-		if (contains(settings_btn, ptr.pos))
+		if (contains(offset_rect_y(settings_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_settings();
 			return;
 		}
-		if (contains(quit_btn, ptr.pos))
+		if (contains(offset_rect_y(quit_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->app_->quit();
@@ -258,12 +259,15 @@ namespace manaclub::game
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float mid_eh = std::floor(eh * 0.4f);
+
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 		draw_panel(
 			list,
-			labrador::RectangleF(6.0f, 6.0f, logical_width - 12.0f, logical_height - 12.0f),
+			labrador::RectangleF(6.0f, 6.0f, logical_width - 12.0f, this->view_height_ - 12.0f),
 			palette.panel_alt,
 			palette.bg,
 			1.5f);
@@ -271,6 +275,7 @@ namespace manaclub::game
 		// Stylized crest banner
 		const labrador::RectangleF banner(16.0f, 18.0f, 256.0f, 110.0f);
 		draw_panel(list, banner, palette.accent, palette.panel, 2.5f);
+		draw_foil_shimmer(list, banner, this->anim_time_, session.save.reduce_motion);
 		list.draw_rect(
 			labrador::RectangleF(banner.x + 6.0f, banner.y + 6.0f, banner.width - 12.0f, 3.0f),
 			palette.accent.premultiplied(0.55f));
@@ -302,7 +307,7 @@ namespace manaclub::game
 			"CLUB CARD RPG", palette.text_muted);
 
 		// Badge preview strip
-		const labrador::RectangleF badge_panel(16.0f, 138.0f, 256.0f, 78.0f);
+		const labrador::RectangleF badge_panel(16.0f, 138.0f + mid_eh, 256.0f, 78.0f);
 		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
 		const std::string badge_header = session.has_existing_save
 			? ("CLUB BADGES  " +
@@ -348,7 +353,7 @@ namespace manaclub::game
 		}
 
 		// Save summary or tagline
-		const labrador::RectangleF summary_panel(16.0f, 226.0f, 256.0f, 46.0f);
+		const labrador::RectangleF summary_panel(16.0f, 226.0f + mid_eh, 256.0f, 46.0f);
 		draw_panel(list, summary_panel, palette.border, palette.panel, 1.5f);
 		if (session.has_existing_save)
 		{
@@ -398,21 +403,21 @@ namespace manaclub::game
 
 		// Primary action buttons
 		draw_button(
-			list, resources, session.mono_font, continue_btn,
+			list, resources, session.mono_font, offset_rect_y(continue_btn, eh),
 			"CONTINUE", palette,
 			session.has_existing_save, false, session.has_existing_save);
 		draw_button(
-			list, resources, session.mono_font, new_game_btn,
+			list, resources, session.mono_font, offset_rect_y(new_game_btn, eh),
 			"NEW GAME", palette,
 			true, false, !session.has_existing_save);
 		draw_button(
-			list, resources, session.mono_font, tutorial_btn,
+			list, resources, session.mono_font, offset_rect_y(tutorial_btn, eh),
 			"TUTORIAL", palette);
 		draw_button(
-			list, resources, session.mono_font, settings_btn,
+			list, resources, session.mono_font, offset_rect_y(settings_btn, eh),
 			"SETTINGS", palette);
 		draw_button(
-			list, resources, session.mono_font, quit_btn,
+			list, resources, session.mono_font, offset_rect_y(quit_btn, eh),
 			"QUIT", palette);
 
 		// Subtle 5-color mana pip ornament along footer
@@ -423,7 +428,7 @@ namespace manaclub::game
 			const char sym = rules::to_char(static_cast<rules::ManaColor>(c));
 			draw_mana_pip(
 				list, resources, session.small_font,
-				labrador::Vector2F(pip_start_x + static_cast<float>(c) * pip_step, 496.0f),
+				labrador::Vector2F(pip_start_x + static_cast<float>(c) * pip_step, 496.0f + eh),
 				palette.mana_colors[c],
 				std::string(1, sym),
 				4.5f);
@@ -433,7 +438,7 @@ namespace manaclub::game
 		if (this->confirm_overwrite_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.76f));
 			draw_panel(list, modal_panel, palette.danger, palette.panel, 2.5f);
 			draw_centered_text(
@@ -445,7 +450,8 @@ namespace manaclub::game
 				labrador::RectangleF(modal_panel.x + 12.0f, modal_panel.y + 46.0f,
 					modal_panel.width - 24.0f, 64.0f),
 				palette.border, palette.panel_alt, 1.0f);
-			list.draw_text(
+			draw_ui_text(
+				list,
 				session.mono_font,
 				this->overwrite_message_,
 				labrador::Vector2F(modal_panel.x + 20.0f, modal_panel.y + 56.0f),

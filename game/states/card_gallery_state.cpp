@@ -61,11 +61,10 @@ namespace manaclub::game
 		}
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void CardGalleryState::refresh_collection_summary()
@@ -266,9 +265,11 @@ namespace manaclub::game
 			}
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float mid_eh = std::floor(eh * 0.5f);
 		if (ptr.tap_released)
 		{
-			if (contains(back_btn, ptr.pos))
+			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 			{
 				back_requested = true;
 			}
@@ -284,15 +285,15 @@ namespace manaclub::game
 			{
 				this->set_filter(GalleryFilter::missing);
 			}
-			else if (contains(prev_btn, ptr.pos))
+			else if (contains(offset_rect_y(prev_btn, eh), ptr.pos))
 			{
 				delta -= 1;
 			}
-			else if (contains(next_btn, ptr.pos))
+			else if (contains(offset_rect_y(next_btn, eh), ptr.pos))
 			{
 				delta += 1;
 			}
-			else if (!this->filtered_indices_.empty() && contains(card_frame_rect, ptr.pos))
+			else if (!this->filtered_indices_.empty() && contains(offset_rect_y(card_frame_rect, mid_eh), ptr.pos))
 			{
 				delta += (ptr.pos.x < logical_width * 0.5f) ? -1 : 1;
 			}
@@ -338,8 +339,11 @@ namespace manaclub::game
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float mid_eh = std::floor(eh * 0.5f);
+
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Header: title, active pack name, and collection completion.
@@ -347,14 +351,16 @@ namespace manaclub::game
 		draw_centered_text(list, resources, title_font, header_title_rect,
 			"CARD GALLERY", palette.accent);
 
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			this->pack_name_line_,
 			labrador::Vector2F(std::floor(header_sub_rect.x), std::floor(header_sub_rect.y + 2.0f)),
 			palette.text_muted);
 
 		const float stats_w = resources.measure_text(small_font, this->collection_line_).x;
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			this->collection_line_,
 			labrador::Vector2F(
@@ -388,31 +394,38 @@ namespace manaclub::game
 				palette,
 				false,
 				"Tap card sides to browse",
-				&this->session_->assets);
+				&this->session_->assets,
+				{},
+				nullptr,
+				nullptr,
+				{},
+				this->view_height_);
 
 			// Prominent owned status badge pill.
+			const labrador::RectangleF badge_rect = offset_rect_y(owned_badge_rect, eh);
 			if (this->current_is_land_)
 			{
-				draw_panel(list, owned_badge_rect, palette.accent, palette.panel_alt, 1.5f);
-				draw_centered_text(list, resources, mono_font, owned_badge_rect,
+				draw_panel(list, badge_rect, palette.accent, palette.panel_alt, 1.5f);
+				draw_centered_text(list, resources, mono_font, badge_rect,
 					this->owned_badge_text_, palette.accent);
 			}
 			else if (this->current_owned_count_ > 0)
 			{
-				draw_panel(list, owned_badge_rect, palette.success, palette.success, 1.5f);
-				draw_centered_text(list, resources, mono_font, owned_badge_rect,
+				draw_panel(list, badge_rect, palette.success, palette.success, 1.5f);
+				draw_centered_text(list, resources, mono_font, badge_rect,
 					this->owned_badge_text_, contrasting_ink(palette.success));
 			}
 			else
 			{
-				draw_panel(list, owned_badge_rect, palette.panel_alt, palette.bg, 1.5f);
-				draw_centered_text(list, resources, mono_font, owned_badge_rect,
+				draw_panel(list, badge_rect, palette.panel_alt, palette.bg, 1.5f);
+				draw_centered_text(list, resources, mono_font, badge_rect,
 					this->owned_badge_text_, palette.text_muted);
 			}
 		}
 		else
 		{
-			draw_panel(list, card_frame_rect, palette.border, palette.panel, 2.0f);
+			const labrador::RectangleF empty_frame = offset_rect_y(card_frame_rect, mid_eh);
+			draw_panel(list, empty_frame, palette.border, palette.panel, 2.0f);
 
 			const char* empty_title = "No cards found.";
 			const char* empty_sub = "Try switching filters above.";
@@ -433,24 +446,24 @@ namespace manaclub::game
 			}
 
 			draw_centered_text(list, resources, mono_font,
-				labrador::RectangleF(card_frame_rect.x + 12.0f, card_frame_rect.y + 132.0f,
-					card_frame_rect.width - 24.0f, 24.0f),
+				labrador::RectangleF(empty_frame.x + 12.0f, empty_frame.y + 132.0f,
+					empty_frame.width - 24.0f, 24.0f),
 				empty_title,
 				this->filter_ == GalleryFilter::missing ? palette.success : palette.accent);
 			draw_centered_text(list, resources, small_font,
-				labrador::RectangleF(card_frame_rect.x + 12.0f, card_frame_rect.y + 162.0f,
-					card_frame_rect.width - 24.0f, 18.0f),
+				labrador::RectangleF(empty_frame.x + 12.0f, empty_frame.y + 162.0f,
+					empty_frame.width - 24.0f, 18.0f),
 				empty_sub, palette.text_muted);
 		}
 
 		// Filtered counter line.
-		draw_centered_text(list, resources, mono_font, counter_rect,
+		draw_centered_text(list, resources, mono_font, offset_rect_y(counter_rect, eh),
 			this->counter_line_, palette.accent);
 
 		// Generous bottom navigation buttons (>= 36px tall).
 		const bool can_step = this->filtered_indices_.size() > 1;
-		draw_button(list, resources, mono_font, prev_btn, "PREV", palette, can_step);
-		draw_button(list, resources, mono_font, back_btn, "BACK", palette, true, true);
-		draw_button(list, resources, mono_font, next_btn, "NEXT", palette, can_step);
+		draw_button(list, resources, mono_font, offset_rect_y(prev_btn, eh), "PREV", palette, can_step);
+		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true, true);
+		draw_button(list, resources, mono_font, offset_rect_y(next_btn, eh), "NEXT", palette, can_step);
 	}
 }

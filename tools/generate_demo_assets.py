@@ -2271,35 +2271,59 @@ def synthesize_duel_bgm() -> list[float]:
 
 
 def main() -> None:
+    from demo_v2_assets import (
+        make_overworld_sprites,
+        make_v2_badges,
+        make_v2_card_art,
+        make_v2_portraits,
+        synthesize_boss_bgm,
+    )
+
     art_only = "--art-only" in sys.argv[1:]
     ART_DIR.mkdir(parents=True, exist_ok=True)
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
+    full_card_art = list(CARD_ART_LIST) + make_v2_card_art(PixelCanvas)
+    full_portraits = list(PORTRAIT_LIST) + make_v2_portraits(PixelCanvas)
+    full_badges = list(BADGE_LIST) + make_v2_badges(PixelCanvas)
+    overworld_items = make_overworld_sprites(PixelCanvas)
+
     ca_w, ca_h, ca_c, ca_n = build_spritesheet(
-        CARD_ART_LIST, 8, 7, 48, 32,
+        full_card_art, 10, 10, 48, 32,
         ART_DIR / "card_art.png", ART_DIR / "card_art.json",
         transparent=False,
     )
     pr_w, pr_h, pr_c, pr_n = build_spritesheet(
-        PORTRAIT_LIST, 5, 2, 32, 32,
+        full_portraits, 4, 4, 32, 32,
         ART_DIR / "portraits.png", ART_DIR / "portraits.json",
         transparent=False,
     )
     bg_w, bg_h, bg_c, bg_n = build_spritesheet(
-        BADGE_LIST, 4, 1, 24, 24,
+        full_badges, 6, 1, 24, 24,
         ART_DIR / "badges.png", ART_DIR / "badges.json",
+        transparent=True,
+    )
+    ow_w, ow_h, ow_c, ow_n = build_spritesheet(
+        overworld_items, 8, 5, 16, 16,
+        ART_DIR / "overworld.png", ART_DIR / "overworld.json",
         transparent=True,
     )
 
     print(f"card_art.png : {ca_w}x{ca_h}, {ca_c} unique colors, {ca_n} frames")
     print(f"portraits.png: {pr_w}x{pr_h}, {pr_c} unique colors, {pr_n} frames")
     print(f"badges.png   : {bg_w}x{bg_h}, {bg_c} unique colors, {bg_n} frames")
+    print(f"overworld.png: {ow_w}x{ow_h}, {ow_c} unique colors, {ow_n} frames")
 
     if not art_only:
         club_bytes = normalize_and_transcode_ogg(synthesize_club_bgm(), AUDIO_DIR / "club_bgm.ogg")
         duel_bytes = normalize_and_transcode_ogg(synthesize_duel_bgm(), AUDIO_DIR / "duel_bgm.ogg")
+        boss_bytes = normalize_and_transcode_ogg(
+            synthesize_boss_bgm(add_tone_wrapped, add_drum_wrapped, midi_freq, smooth_lowpass, SAMPLE_RATE),
+            AUDIO_DIR / "boss_bgm.ogg",
+        )
         print(f"club_bgm.ogg : {club_bytes} bytes ({club_bytes / 1024:.1f} KB)")
         print(f"duel_bgm.ogg : {duel_bytes} bytes ({duel_bytes / 1024:.1f} KB)")
+        print(f"boss_bgm.ogg : {boss_bytes} bytes ({boss_bytes / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

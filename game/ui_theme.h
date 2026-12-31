@@ -24,6 +24,59 @@ namespace manaclub::game
 
 	inline constexpr float logical_width = 288.0f;
 	inline constexpr float logical_height = 512.0f;
+	inline constexpr float max_logical_height = 640.0f;
+
+	struct PortraitView
+	{
+		labrador::Viewport viewport;
+		labrador::Camera camera = labrador::Camera::default_camera;
+		int integer_scale = 1;
+		float logical_h = logical_height;
+	};
+
+	PortraitView compute_portrait_view(const labrador::Vector2F& resolution) noexcept;
+
+	inline labrador::RectangleF offset_rect_y(const labrador::RectangleF& rect, float dy) noexcept
+	{
+		return labrador::RectangleF(rect.x, rect.y + dy, rect.width, rect.height);
+	}
+
+	inline labrador::RectangleF expand_rect_h(const labrador::RectangleF& rect, float dh) noexcept
+	{
+		return labrador::RectangleF(rect.x, rect.y, rect.width, rect.height + dh);
+	}
+
+	struct UiFontScaleMap
+	{
+		std::array<labrador::FontHandle, 4> small_fonts{}; // 1x..4x
+		std::array<labrador::FontHandle, 4> mono_fonts{};  // 1x..4x
+		std::array<labrador::FontHandle, 4> title_fonts{}; // 1x..4x
+	};
+
+	struct ScaledFontChoice
+	{
+		labrador::FontHandle font;
+		float draw_scale = 1.0f;
+	};
+
+	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept;
+	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept;
+
+	using PointerUnwarpFn = labrador::Vector2F(*)(const labrador::Vector2F&, const void*);
+	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
+
+	void draw_foil_shimmer(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		float anim_time,
+		bool reduce_motion);
+
+	void draw_ui_text(
+		labrador::DrawList& list,
+		labrador::FontHandle font,
+		std::string_view text,
+		const labrador::Vector2F& position,
+		const labrador::Colour& colour);
 
 	struct PaletteColours
 	{

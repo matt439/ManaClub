@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace manaclub::game
@@ -26,6 +27,7 @@ namespace manaclub::game
 		table,
 		plinth,
 		door,
+		station,
 	};
 
 	enum class FacingDir : std::uint8_t
@@ -43,6 +45,23 @@ namespace manaclub::game
 
 		bool operator==(const GridPos& other) const noexcept = default;
 		bool operator!=(const GridPos& other) const noexcept = default;
+	};
+
+	enum class RoomStationKind : std::uint8_t
+	{
+		shop,
+		deck_pc,
+		tournament,
+		trophy_plinth,
+		club_directory,
+	};
+
+	struct RoomStation
+	{
+		RoomStationKind kind = RoomStationKind::shop;
+		GridPos pos{};
+		std::string label;
+		std::string subtitle;
 	};
 
 	struct RoomNpcPlacement
@@ -71,6 +90,7 @@ namespace manaclub::game
 	struct ClubRoom
 	{
 		std::size_t club_index = 0;
+		bool is_hub = false;
 		bool club_unlocked = false;
 		bool badge_earned = false;
 		bool is_champion = false;
@@ -81,12 +101,14 @@ namespace manaclub::game
 		GridPos door_right{ 8, 4 };
 		std::array<RoomTile, static_cast<std::size_t>(overworld_room_width * overworld_room_height)> tiles{};
 		std::vector<RoomNpcPlacement> npcs;
+		std::vector<RoomStation> stations;
 	};
 
 	bool in_room_bounds(GridPos pos) noexcept;
 	bool is_tile_walkable(RoomTile tile) noexcept;
 	RoomTile tile_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomNpcPlacement* npc_at(const ClubRoom& room, GridPos pos) noexcept;
+	const RoomStation* station_at(const ClubRoom& room, GridPos pos) noexcept;
 	bool is_walkable(const ClubRoom& room, GridPos pos) noexcept;
 
 	GridPos step_pos(GridPos pos, FacingDir dir) noexcept;
@@ -102,6 +124,12 @@ namespace manaclub::game
 		const ClubRoom& room,
 		GridPos target,
 		GridPos from);
+
+	// Builds the central interactive Club Hub lobby with 5 reachable stations
+	// (Shop, Deck PC, Tournament Desk, Trophy Plinth, Club Directory).
+	ClubRoom build_hub_room(
+		const world::PackData& pack,
+		const world::CampaignSave& save);
 
 	// Builds a deterministic, pack-agnostic 9x8 tile club room with every NPC placed
 	// on a clean reachable tile and status flags derived from campaign save state.

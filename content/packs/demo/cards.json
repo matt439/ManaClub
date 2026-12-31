@@ -6,7 +6,10 @@
       "cost": "",
       "type": "land",
       "rarity": "common",
-      "subtypes": ["Basic", "Plains"],
+      "subtypes": [
+        "Basic",
+        "Plains"
+      ],
       "produces": "W",
       "rules_text": "Tap: Add W.",
       "flavor_text": "Warm grass beneath a quiet sky.",
@@ -18,7 +21,10 @@
       "cost": "",
       "type": "land",
       "rarity": "common",
-      "subtypes": ["Basic", "Island"],
+      "subtypes": [
+        "Basic",
+        "Island"
+      ],
       "produces": "U",
       "rules_text": "Tap: Add U.",
       "flavor_text": "Mirrors the drifting clouds.",
@@ -30,7 +36,10 @@
       "cost": "",
       "type": "land",
       "rarity": "common",
-      "subtypes": ["Basic", "Swamp"],
+      "subtypes": [
+        "Basic",
+        "Swamp"
+      ],
       "produces": "B",
       "rules_text": "Tap: Add B.",
       "flavor_text": "Lanterns stay dim past midnight.",
@@ -42,7 +51,10 @@
       "cost": "",
       "type": "land",
       "rarity": "common",
-      "subtypes": ["Basic", "Mountain"],
+      "subtypes": [
+        "Basic",
+        "Mountain"
+      ],
       "produces": "R",
       "rules_text": "Tap: Add R.",
       "flavor_text": "Sparks rise from every ridge.",
@@ -54,7 +66,10 @@
       "cost": "",
       "type": "land",
       "rarity": "common",
-      "subtypes": ["Basic", "Forest"],
+      "subtypes": [
+        "Basic",
+        "Forest"
+      ],
       "produces": "G",
       "rules_text": "Tap: Add G.",
       "flavor_text": "Ancient roots hold the path.",
@@ -66,10 +81,14 @@
       "cost": "1W",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Soldier"],
+      "subtypes": [
+        "Soldier"
+      ],
       "power": 2,
       "toughness": 3,
-      "keywords": ["vigilance"],
+      "keywords": [
+        "vigilance"
+      ],
       "rules_text": "Vigilance",
       "flavor_text": "Always ready for the counterattack.",
       "art": "demo_ward_guard"
@@ -80,7 +99,9 @@
       "cost": "W",
       "type": "instant",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "buff_until_eot",
         "power_delta": 1,
@@ -97,7 +118,9 @@
       "cost": "1W",
       "type": "instant",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "gain_life",
         "amount": 4
@@ -112,7 +135,9 @@
       "cost": "1W",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Cleric"],
+      "subtypes": [
+        "Cleric"
+      ],
       "power": 1,
       "toughness": 2,
       "triggers": [
@@ -134,10 +159,14 @@
       "cost": "2W",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Soldier"],
+      "subtypes": [
+        "Soldier"
+      ],
       "power": 2,
       "toughness": 2,
-      "keywords": ["vigilance"],
+      "keywords": [
+        "vigilance"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -158,7 +187,9 @@
       "cost": "1W",
       "type": "instant",
       "rarity": "uncommon",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "add_plus_counters",
         "amount": 1,
@@ -174,10 +205,15 @@
       "cost": "3W",
       "type": "creature",
       "rarity": "rare",
-      "subtypes": ["Knight"],
+      "subtypes": [
+        "Knight"
+      ],
       "power": 3,
       "toughness": 3,
-      "keywords": ["first_strike", "vigilance"],
+      "keywords": [
+        "first_strike",
+        "vigilance"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -198,10 +234,14 @@
       "cost": "1U",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Bird"],
+      "subtypes": [
+        "Bird"
+      ],
       "power": 1,
       "toughness": 2,
-      "keywords": ["flying"],
+      "keywords": [
+        "flying"
+      ],
       "rules_text": "Flying",
       "flavor_text": "Silent wings above the tower.",
       "art": "demo_wind_owl"
@@ -212,7 +252,9 @@
       "cost": "U",
       "type": "instant",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "tap_creature",
         "target": "creature"
@@ -227,7 +269,9 @@
       "cost": "1U",
       "type": "sorcery",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "draw_cards",
         "amount": 2
@@ -242,10 +286,14 @@
       "cost": "1U",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Bird"],
+      "subtypes": [
+        "Bird"
+      ],
       "power": 1,
       "toughness": 1,
-      "keywords": ["flying"],
+      "keywords": [
+        "flying"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -265,7 +313,9 @@
       "cost": "2U",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Wizard"],
+      "subtypes": [
+        "Wizard"
+      ],
       "power": 2,
       "toughness": 2,
       "triggers": [
@@ -287,10 +337,14 @@
       "cost": "3U",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Drake"],
+      "subtypes": [
+        "Drake"
+      ],
       "power": 2,
       "toughness": 3,
-      "keywords": ["flying"],
+      "keywords": [
+        "flying"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -311,10 +365,14 @@
       "cost": "3UU",
       "type": "creature",
       "rarity": "rare",
-      "subtypes": ["Wizard"],
+      "subtypes": [
+        "Wizard"
+      ],
       "power": 3,
       "toughness": 4,
-      "keywords": ["flying"],
+      "keywords": [
+        "flying"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -334,10 +392,14 @@
       "cost": "2B",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Shade"],
+      "subtypes": [
+        "Shade"
+      ],
       "power": 2,
       "toughness": 2,
-      "keywords": ["deathtouch"],
+      "keywords": [
+        "deathtouch"
+      ],
       "rules_text": "Deathtouch",
       "flavor_text": "Where its cloak drifts, shadows linger.",
       "art": "demo_dusk_reaper"
@@ -348,7 +410,9 @@
       "cost": "2B",
       "type": "sorcery",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "destroy_creature",
         "target": "creature"
@@ -363,10 +427,14 @@
       "cost": "B",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Imp"],
+      "subtypes": [
+        "Imp"
+      ],
       "power": 1,
       "toughness": 1,
-      "keywords": ["flying"],
+      "keywords": [
+        "flying"
+      ],
       "triggers": [
         {
           "event": "when_dies",
@@ -387,7 +455,9 @@
       "cost": "1B",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Cleric"],
+      "subtypes": [
+        "Cleric"
+      ],
       "power": 2,
       "toughness": 1,
       "triggers": [
@@ -409,7 +479,9 @@
       "cost": "2B",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Shade"],
+      "subtypes": [
+        "Shade"
+      ],
       "power": 2,
       "toughness": 2,
       "triggers": [
@@ -438,7 +510,9 @@
       "cost": "3B",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Wizard"],
+      "subtypes": [
+        "Wizard"
+      ],
       "power": 3,
       "toughness": 2,
       "triggers": [
@@ -461,10 +535,15 @@
       "cost": "3BB",
       "type": "creature",
       "rarity": "rare",
-      "subtypes": ["Avatar"],
+      "subtypes": [
+        "Avatar"
+      ],
       "power": 4,
       "toughness": 3,
-      "keywords": ["flying", "deathtouch"],
+      "keywords": [
+        "flying",
+        "deathtouch"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -492,10 +571,14 @@
       "cost": "R",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Scout"],
+      "subtypes": [
+        "Scout"
+      ],
       "power": 1,
       "toughness": 1,
-      "keywords": ["haste"],
+      "keywords": [
+        "haste"
+      ],
       "rules_text": "Haste",
       "flavor_text": "First through the gate.",
       "art": "demo_spark_runner"
@@ -506,10 +589,14 @@
       "cost": "1R",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Knight"],
+      "subtypes": [
+        "Knight"
+      ],
       "power": 2,
       "toughness": 2,
-      "keywords": ["first_strike"],
+      "keywords": [
+        "first_strike"
+      ],
       "rules_text": "First Strike",
       "flavor_text": "Steel warmed by resolve.",
       "art": "demo_ember_knight"
@@ -520,7 +607,9 @@
       "cost": "R",
       "type": "instant",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "deal_damage",
         "amount": 2,
@@ -536,10 +625,14 @@
       "cost": "1R",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Hound"],
+      "subtypes": [
+        "Hound"
+      ],
       "power": 1,
       "toughness": 1,
-      "keywords": ["haste"],
+      "keywords": [
+        "haste"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -560,7 +653,9 @@
       "cost": "1R",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Shaman"],
+      "subtypes": [
+        "Shaman"
+      ],
       "power": 2,
       "toughness": 1,
       "triggers": [
@@ -583,7 +678,9 @@
       "cost": "2R",
       "type": "instant",
       "rarity": "uncommon",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "deal_damage",
         "amount": 4,
@@ -599,10 +696,15 @@
       "cost": "3R",
       "type": "creature",
       "rarity": "rare",
-      "subtypes": ["Phoenix"],
+      "subtypes": [
+        "Phoenix"
+      ],
       "power": 3,
       "toughness": 2,
-      "keywords": ["flying", "haste"],
+      "keywords": [
+        "flying",
+        "haste"
+      ],
       "triggers": [
         {
           "event": "when_dies",
@@ -623,10 +725,14 @@
       "cost": "1G",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Serpent"],
+      "subtypes": [
+        "Serpent"
+      ],
       "power": 1,
       "toughness": 1,
-      "keywords": ["deathtouch"],
+      "keywords": [
+        "deathtouch"
+      ],
       "rules_text": "Deathtouch",
       "flavor_text": "A single scratch ends the skirmish.",
       "art": "demo_thorn_viper"
@@ -637,7 +743,9 @@
       "cost": "2G",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Beast"],
+      "subtypes": [
+        "Beast"
+      ],
       "power": 3,
       "toughness": 3,
       "rules_text": "",
@@ -650,7 +758,9 @@
       "cost": "1G",
       "type": "instant",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "buff_until_eot",
         "power_delta": 2,
@@ -667,7 +777,9 @@
       "cost": "1G",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Druid"],
+      "subtypes": [
+        "Druid"
+      ],
       "power": 1,
       "toughness": 2,
       "triggers": [
@@ -690,10 +802,14 @@
       "cost": "2G",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Scout"],
+      "subtypes": [
+        "Scout"
+      ],
       "power": 2,
       "toughness": 2,
-      "keywords": ["vigilance"],
+      "keywords": [
+        "vigilance"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -713,7 +829,9 @@
       "cost": "1G",
       "type": "sorcery",
       "rarity": "uncommon",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "add_plus_counters",
         "amount": 2,
@@ -729,10 +847,14 @@
       "cost": "4G",
       "type": "creature",
       "rarity": "rare",
-      "subtypes": ["Beast"],
+      "subtypes": [
+        "Beast"
+      ],
       "power": 4,
       "toughness": 4,
-      "keywords": ["vigilance"],
+      "keywords": [
+        "vigilance"
+      ],
       "triggers": [
         {
           "event": "when_enters",
@@ -754,7 +876,9 @@
       "color": "W",
       "type": "creature",
       "is_token": true,
-      "subtypes": ["Soldier"],
+      "subtypes": [
+        "Soldier"
+      ],
       "power": 1,
       "toughness": 1,
       "rules_text": "Token creature.",
@@ -768,7 +892,9 @@
       "color": "G",
       "type": "creature",
       "is_token": true,
-      "subtypes": ["Plant"],
+      "subtypes": [
+        "Plant"
+      ],
       "power": 1,
       "toughness": 1,
       "rules_text": "Token creature.",
@@ -781,7 +907,9 @@
       "cost": "1W",
       "type": "sorcery",
       "rarity": "common",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "create_tokens",
         "amount": 2,
@@ -797,7 +925,9 @@
       "cost": "2G",
       "type": "creature",
       "rarity": "uncommon",
-      "subtypes": ["Druid"],
+      "subtypes": [
+        "Druid"
+      ],
       "power": 2,
       "toughness": 2,
       "triggers": [
@@ -820,7 +950,9 @@
       "cost": "2",
       "type": "artifact",
       "rarity": "common",
-      "subtypes": ["Equipment"],
+      "subtypes": [
+        "Equipment"
+      ],
       "is_equipment": true,
       "equip_cost": "1",
       "grants_power": 2,
@@ -835,10 +967,14 @@
       "cost": "1",
       "type": "artifact",
       "rarity": "uncommon",
-      "subtypes": ["Equipment"],
+      "subtypes": [
+        "Equipment"
+      ],
       "is_equipment": true,
       "equip_cost": "2",
-      "grants_keywords": ["flying"],
+      "grants_keywords": [
+        "flying"
+      ],
       "rules_text": "Equipped creature has flying. Equip 2.",
       "flavor_text": "Woven from ridge gusts and silk.",
       "art": "demo_wind_cloak"
@@ -849,11 +985,15 @@
       "cost": "1W",
       "type": "enchantment",
       "rarity": "common",
-      "subtypes": ["Aura"],
+      "subtypes": [
+        "Aura"
+      ],
       "is_aura": true,
       "grants_power": 1,
       "grants_toughness": 2,
-      "grants_keywords": ["lifelink"],
+      "grants_keywords": [
+        "lifelink"
+      ],
       "rules_text": "Enchanted creature gets +1/+2 and has lifelink.",
       "flavor_text": "Dawn settles lightly on stalwart shoulders.",
       "art": "demo_sun_blessing"
@@ -864,7 +1004,9 @@
       "cost": "2W",
       "type": "instant",
       "rarity": "uncommon",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "exile_creature",
         "target": "creature"
@@ -879,7 +1021,9 @@
       "cost": "1U",
       "type": "instant",
       "rarity": "uncommon",
-      "subtypes": ["Spell"],
+      "subtypes": [
+        "Spell"
+      ],
       "effect": {
         "kind": "counter_spell"
       },
@@ -893,8 +1037,13 @@
       "cost": "",
       "type": "land",
       "rarity": "uncommon",
-      "subtypes": ["Dual"],
-      "produces_colors": ["W", "G"],
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "W",
+        "G"
+      ],
       "enters_tapped": true,
       "rules_text": "Enters tapped. Tap: Add W or G.",
       "flavor_text": "Warm glade where meadow meets canopy.",
@@ -906,8 +1055,13 @@
       "cost": "",
       "type": "land",
       "rarity": "uncommon",
-      "subtypes": ["Dual"],
-      "produces_colors": ["U", "R"],
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "U",
+        "R"
+      ],
       "enters_tapped": true,
       "rules_text": "Enters tapped. Tap: Add U or R.",
       "flavor_text": "Steam curls off glass-blue pools.",
@@ -919,10 +1073,14 @@
       "cost": "3G",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Beast"],
+      "subtypes": [
+        "Beast"
+      ],
       "power": 3,
       "toughness": 3,
-      "keywords": ["trample"],
+      "keywords": [
+        "trample"
+      ],
       "rules_text": "Trample",
       "flavor_text": "Bark plates shrug off small shields.",
       "art": "demo_moss_charger"
@@ -933,10 +1091,14 @@
       "cost": "2G",
       "type": "creature",
       "rarity": "common",
-      "subtypes": ["Scout"],
+      "subtypes": [
+        "Scout"
+      ],
       "power": 2,
       "toughness": 3,
-      "keywords": ["reach"],
+      "keywords": [
+        "reach"
+      ],
       "rules_text": "Reach",
       "flavor_text": "Nothing slips past the high rope bridge.",
       "art": "demo_spire_sentinel"
@@ -947,10 +1109,14 @@
       "cost": "2R",
       "type": "creature",
       "rarity": "rare",
-      "subtypes": ["Knight"],
+      "subtypes": [
+        "Knight"
+      ],
       "power": 2,
       "toughness": 2,
-      "keywords": ["lifelink"],
+      "keywords": [
+        "lifelink"
+      ],
       "triggers": [
         {
           "event": "when_attacks",
@@ -964,6 +1130,930 @@
       "rules_text": "Lifelink. Whenever Dawn Striker attacks, put a +1/+1 counter on it.",
       "flavor_text": "Every charge burns a little brighter.",
       "art": "demo_dawn_striker"
+    },
+    {
+      "id": "demo_sky_citadel",
+      "name": "Sky Citadel",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "W",
+        "U"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add W or U.",
+      "flavor_text": "Cloud spires gleam above the quiet sea.",
+      "art": "demo_sky_citadel"
+    },
+    {
+      "id": "demo_dawn_cloister",
+      "name": "Dawn Cloister",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "W",
+        "B"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add W or B.",
+      "flavor_text": "Sunlight splits the marble shadow.",
+      "art": "demo_dawn_cloister"
+    },
+    {
+      "id": "demo_sunforge_ridge",
+      "name": "Sunforge Ridge",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "W",
+        "R"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add W or R.",
+      "flavor_text": "Golden banners snap in furnace wind.",
+      "art": "demo_sunforge_ridge"
+    },
+    {
+      "id": "demo_tide_crypt",
+      "name": "Tide Crypt",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "U",
+        "B"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add U or B.",
+      "flavor_text": "Cold surf murmurs over sunken stone.",
+      "art": "demo_tide_crypt"
+    },
+    {
+      "id": "demo_mist_canopy",
+      "name": "Mist Canopy",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "U",
+        "G"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add U or G.",
+      "flavor_text": "Raindrops gather into glowing streams.",
+      "art": "demo_mist_canopy"
+    },
+    {
+      "id": "demo_cinder_mire",
+      "name": "Cinder Mire",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "B",
+        "R"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add B or R.",
+      "flavor_text": "Hot embers hiss along the dark bog.",
+      "art": "demo_cinder_mire"
+    },
+    {
+      "id": "demo_briar_crypt",
+      "name": "Briar Crypt",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "B",
+        "G"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add B or G.",
+      "flavor_text": "Thorns cradle ancient mossy vaults.",
+      "art": "demo_briar_crypt"
+    },
+    {
+      "id": "demo_pyre_glade",
+      "name": "Pyre Glade",
+      "cost": "",
+      "type": "land",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Dual"
+      ],
+      "produces_colors": [
+        "R",
+        "G"
+      ],
+      "enters_tapped": true,
+      "rules_text": "Enters tapped. Tap: Add R or G.",
+      "flavor_text": "Wild blossoms thrive in warm ash.",
+      "art": "demo_pyre_glade"
+    },
+    {
+      "id": "demo_token_automaton",
+      "name": "Clockwork Construct",
+      "cost": "",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Construct"
+      ],
+      "is_token": true,
+      "power": 2,
+      "toughness": 2,
+      "rules_text": "Artifact creature token.",
+      "flavor_text": "Wound tight and ready.",
+      "art": "demo_token_automaton"
+    },
+    {
+      "id": "demo_token_wisp",
+      "name": "Aether Wisp",
+      "cost": "",
+      "color": "U",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Spirit"
+      ],
+      "is_token": true,
+      "power": 1,
+      "toughness": 1,
+      "keywords": [
+        "flying"
+      ],
+      "rules_text": "Flying",
+      "flavor_text": "A lantern spark given wings.",
+      "art": "demo_token_wisp"
+    },
+    {
+      "id": "demo_bastion_wall",
+      "name": "Bastion Wall",
+      "cost": "1W",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Wall"
+      ],
+      "power": 0,
+      "toughness": 5,
+      "keywords": [
+        "defender"
+      ],
+      "rules_text": "Defender",
+      "flavor_text": "Built to turn back every charge.",
+      "art": "demo_bastion_wall"
+    },
+    {
+      "id": "demo_shield_captain",
+      "name": "Shield Captain",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Soldier"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "static_buffs": [
+        {
+          "scope": "other_friendly_creatures",
+          "subtype": "Soldier",
+          "power_delta": 1,
+          "toughness_delta": 1,
+          "keywords": [
+            "vigilance"
+          ]
+        }
+      ],
+      "rules_text": "Other friendly Soldiers get +1/+1 and vigilance.",
+      "flavor_text": "Formation wins the long march.",
+      "art": "demo_shield_captain"
+    },
+    {
+      "id": "demo_dawn_wrath",
+      "name": "Dawn Wrath",
+      "cost": "3W",
+      "type": "sorcery",
+      "rarity": "rare",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "destroy_all_creatures"
+      },
+      "rules_text": "Destroy all creatures.",
+      "flavor_text": "A blinding sweep clears the entire field.",
+      "art": "demo_dawn_wrath"
+    },
+    {
+      "id": "demo_radiant_anthem",
+      "name": "Radiant Anthem",
+      "cost": "2W",
+      "type": "enchantment",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Aura"
+      ],
+      "static_buffs": [
+        {
+          "scope": "friendly_creatures",
+          "power_delta": 1,
+          "toughness_delta": 1
+        }
+      ],
+      "rules_text": "Your creatures get +1/+1.",
+      "flavor_text": "Every blade rings louder under sunsong.",
+      "art": "demo_radiant_anthem"
+    },
+    {
+      "id": "demo_valiant_paladin",
+      "name": "Valiant Paladin",
+      "cost": "3W",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Knight",
+        "Soldier"
+      ],
+      "power": 3,
+      "toughness": 3,
+      "keywords": [
+        "indestructible",
+        "vigilance"
+      ],
+      "rules_text": "Indestructible, vigilance",
+      "flavor_text": "Neither blade nor storm bends the vow.",
+      "art": "demo_valiant_paladin"
+    },
+    {
+      "id": "demo_sun_priest",
+      "name": "Sun Priest",
+      "cost": "1W",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Cleric"
+      ],
+      "power": 1,
+      "toughness": 2,
+      "activated_abilities": [
+        {
+          "label": "Heal 2",
+          "mana_cost": "W",
+          "tap": true,
+          "effect": {
+            "kind": "gain_life",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "W, Tap: You gain 2 life.",
+      "flavor_text": "A calm breath restores the spirit.",
+      "art": "demo_sun_priest"
+    },
+    {
+      "id": "demo_blink_sprite",
+      "name": "Blink Sprite",
+      "cost": "1U",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Spirit"
+      ],
+      "power": 2,
+      "toughness": 1,
+      "keywords": [
+        "flash",
+        "flying"
+      ],
+      "rules_text": "Flash, flying",
+      "flavor_text": "Arrives between one ripple and the next.",
+      "art": "demo_blink_sprite"
+    },
+    {
+      "id": "demo_gale_return",
+      "name": "Gale Return",
+      "cost": "U",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "bounce_creature",
+        "target": "creature"
+      },
+      "rules_text": "Return target creature to its owner's hand.",
+      "flavor_text": "Back to the drawing board.",
+      "art": "demo_gale_return"
+    },
+    {
+      "id": "demo_aether_opt",
+      "name": "Starfall Glance",
+      "cost": "U",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effects": [
+        {
+          "kind": "scry",
+          "amount": 2
+        },
+        {
+          "kind": "draw_cards",
+          "amount": 1
+        }
+      ],
+      "rules_text": "Scry 2, then draw a card.",
+      "flavor_text": "A quick glimpse maps the turn ahead.",
+      "art": "demo_aether_opt"
+    },
+    {
+      "id": "demo_chronicle_mill",
+      "name": "Tome Erosion",
+      "cost": "1U",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "mill",
+        "amount": 4
+      },
+      "rules_text": "Opponent mills 4 cards.",
+      "flavor_text": "Loose pages drift straight into dusk.",
+      "art": "demo_chronicle_mill"
+    },
+    {
+      "id": "demo_frost_sentinel",
+      "name": "Frost Sentinel",
+      "cost": "2U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Elemental"
+      ],
+      "power": 1,
+      "toughness": 4,
+      "keywords": [
+        "defender",
+        "flash"
+      ],
+      "rules_text": "Flash, defender",
+      "flavor_text": "Rime hardens faster than footsteps fall.",
+      "art": "demo_frost_sentinel"
+    },
+    {
+      "id": "demo_spire_archon",
+      "name": "Spire Archon",
+      "cost": "3UU",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Archon"
+      ],
+      "power": 3,
+      "toughness": 4,
+      "keywords": [
+        "flying",
+        "hexproof"
+      ],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "scry",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Flying, hexproof. When enters: Scry 2.",
+      "flavor_text": "Untouched above the storm line.",
+      "art": "demo_spire_archon"
+    },
+    {
+      "id": "demo_alley_stalker",
+      "name": "Alley Stalker",
+      "cost": "1B",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Rogue"
+      ],
+      "power": 2,
+      "toughness": 1,
+      "keywords": [
+        "menace"
+      ],
+      "rules_text": "Menace",
+      "flavor_text": "One guard is never enough in narrow lanes.",
+      "art": "demo_alley_stalker"
+    },
+    {
+      "id": "demo_mind_fray",
+      "name": "Mind Fray",
+      "cost": "1B",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "discard_opponent",
+        "amount": 1
+      },
+      "rules_text": "Opponent discards a card.",
+      "flavor_text": "Doubt steals the sharpest plan first.",
+      "art": "demo_mind_fray"
+    },
+    {
+      "id": "demo_grave_revival",
+      "name": "Grave Revival",
+      "cost": "2B",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "reanimate_creature"
+      },
+      "rules_text": "Return target creature from your graveyard to play.",
+      "flavor_text": "Every echo answers a second bell.",
+      "art": "demo_grave_revival"
+    },
+    {
+      "id": "demo_dusk_reclaim",
+      "name": "Dusk Reclaim",
+      "cost": "B",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "return_from_graveyard"
+      },
+      "rules_text": "Return target card from your graveyard to hand.",
+      "flavor_text": "Nothing useful stays lost in the dark.",
+      "art": "demo_dusk_reclaim"
+    },
+    {
+      "id": "demo_crypt_baron",
+      "name": "Crypt Baron",
+      "cost": "3B",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Noble"
+      ],
+      "power": 3,
+      "toughness": 3,
+      "keywords": [
+        "menace"
+      ],
+      "static_buffs": [
+        {
+          "scope": "other_friendly_creatures",
+          "power_delta": 1,
+          "toughness_delta": 0
+        }
+      ],
+      "rules_text": "Menace. Other friendly creatures get +1/+0.",
+      "flavor_text": "Fear sharpens every follower's blade.",
+      "art": "demo_crypt_baron"
+    },
+    {
+      "id": "demo_ash_harvester",
+      "name": "Ash Harvester",
+      "cost": "2B",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Shaman"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "activated_abilities": [
+        {
+          "label": "Sac: Draw 2",
+          "sacrifice_self": true,
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Sacrifice: Draw 2 cards.",
+      "flavor_text": "Trade one spark for a brighter insight.",
+      "art": "demo_ash_harvester"
+    },
+    {
+      "id": "demo_spark_archer",
+      "name": "Spark Archer",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Archer"
+      ],
+      "power": 1,
+      "toughness": 1,
+      "activated_abilities": [
+        {
+          "label": "Ping 1",
+          "tap": true,
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 1,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Tap: Deal 1 damage to any target.",
+      "flavor_text": "Never wastes a single ember.",
+      "art": "demo_spark_archer"
+    },
+    {
+      "id": "demo_cinder_wave",
+      "name": "Cinder Wave",
+      "cost": "2R",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "deal_damage_all",
+        "amount": 2
+      },
+      "rules_text": "Deal 2 damage to all creatures.",
+      "flavor_text": "A rolling gust leaves only the sturdy.",
+      "art": "demo_cinder_wave"
+    },
+    {
+      "id": "demo_brutal_ogre",
+      "name": "Brutal Ogre",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Warrior"
+      ],
+      "power": 3,
+      "toughness": 2,
+      "keywords": [
+        "menace",
+        "haste"
+      ],
+      "rules_text": "Haste, menace",
+      "flavor_text": "Shakes the boards before the dust settles.",
+      "art": "demo_brutal_ogre"
+    },
+    {
+      "id": "demo_forge_vanguard",
+      "name": "Forge Vanguard",
+      "cost": "3R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Knight",
+        "Soldier"
+      ],
+      "power": 4,
+      "toughness": 2,
+      "keywords": [
+        "trample",
+        "first_strike"
+      ],
+      "rules_text": "First strike, trample",
+      "flavor_text": "Tempered edge cuts straight to the goal.",
+      "art": "demo_forge_vanguard"
+    },
+    {
+      "id": "demo_pyre_charm",
+      "name": "Pyre Charm",
+      "cost": "1R",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 2,
+          "target": "any"
+        },
+        {
+          "kind": "scry",
+          "amount": 1
+        }
+      ],
+      "rules_text": "Deal 2 damage to any target. Scry 1.",
+      "flavor_text": "Light the path as you clear it.",
+      "art": "demo_pyre_charm"
+    },
+    {
+      "id": "demo_slag_crush",
+      "name": "Slag Crush",
+      "cost": "1R",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "destroy_support",
+        "target": "default_target"
+      },
+      "rules_text": "Destroy target artifact or enchantment.",
+      "flavor_text": "Too hot for brass gears to survive.",
+      "art": "demo_slag_crush"
+    },
+    {
+      "id": "demo_petal_mystic",
+      "name": "Petal Mystic",
+      "cost": "G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Druid"
+      ],
+      "power": 0,
+      "toughness": 1,
+      "activated_abilities": [
+        {
+          "label": "+G",
+          "tap": true,
+          "effect": {
+            "kind": "add_mana",
+            "amount": 1,
+            "mana_color": "G"
+          }
+        }
+      ],
+      "rules_text": "Tap: Add G.",
+      "flavor_text": "Sings up extra dew at dawn.",
+      "art": "demo_petal_mystic"
+    },
+    {
+      "id": "demo_briar_warden",
+      "name": "Briar Warden",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Ranger"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "keywords": [
+        "hexproof",
+        "reach"
+      ],
+      "rules_text": "Hexproof, reach",
+      "flavor_text": "Unseen beneath the swaying canopy.",
+      "art": "demo_briar_warden"
+    },
+    {
+      "id": "demo_root_crush",
+      "name": "Root Crush",
+      "cost": "1G",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "destroy_support",
+        "target": "default_target"
+      },
+      "rules_text": "Destroy target artifact or enchantment.",
+      "flavor_text": "Ivy reclaims every forged wall.",
+      "art": "demo_root_crush"
+    },
+    {
+      "id": "demo_canopy_alpha",
+      "name": "Canopy Alpha",
+      "cost": "3G",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Beast"
+      ],
+      "power": 3,
+      "toughness": 3,
+      "static_buffs": [
+        {
+          "scope": "friendly_creatures",
+          "power_delta": 1,
+          "toughness_delta": 1,
+          "keywords": [
+            "trample"
+          ]
+        }
+      ],
+      "rules_text": "Your creatures get +1/+1 and trample.",
+      "flavor_text": "The whole pack runs heavier behind it.",
+      "art": "demo_canopy_alpha"
+    },
+    {
+      "id": "demo_moss_colossus",
+      "name": "Moss Colossus",
+      "cost": "4GG",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Elemental"
+      ],
+      "power": 5,
+      "toughness": 5,
+      "keywords": [
+        "hexproof",
+        "trample"
+      ],
+      "rules_text": "Hexproof, trample",
+      "flavor_text": "Moves like a waking hillside.",
+      "art": "demo_moss_colossus"
+    },
+    {
+      "id": "demo_bloom_regrowth",
+      "name": "Bloom Regrowth",
+      "cost": "1G",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "return_from_graveyard"
+      },
+      "rules_text": "Return target card from your graveyard to hand.",
+      "flavor_text": "Fresh petals grow over old scars.",
+      "art": "demo_bloom_regrowth"
+    },
+    {
+      "id": "demo_prism_relic",
+      "name": "Prism Relic",
+      "cost": "2",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Relic"
+      ],
+      "activated_abilities": [
+        {
+          "label": "+W",
+          "tap": true,
+          "effect": {
+            "kind": "add_mana",
+            "amount": 1,
+            "mana_color": "W"
+          }
+        }
+      ],
+      "rules_text": "Tap: Add W.",
+      "flavor_text": "Splits faint dawn into bright resolve.",
+      "art": "demo_prism_relic"
+    },
+    {
+      "id": "demo_clockwork_smith",
+      "name": "Clockwork Smith",
+      "cost": "3",
+      "type": "artifact",
+      "rarity": "rare",
+      "subtypes": [
+        "Machine"
+      ],
+      "activated_abilities": [
+        {
+          "label": "2x Build",
+          "mana_cost": "2",
+          "tap": true,
+          "effect": {
+            "kind": "create_tokens",
+            "amount": 1,
+            "token_id": "demo_token_automaton"
+          }
+        }
+      ],
+      "rules_text": "2, Tap: Create a 2/2 Construct token.",
+      "flavor_text": "Brass hammers strike on steady beat.",
+      "art": "demo_clockwork_smith"
+    },
+    {
+      "id": "demo_aegis_plate",
+      "name": "Aegis Plate",
+      "cost": "3",
+      "type": "artifact",
+      "rarity": "rare",
+      "subtypes": [
+        "Equipment"
+      ],
+      "is_equipment": true,
+      "equip_cost": "2",
+      "grants_power": 1,
+      "grants_toughness": 3,
+      "grants_keywords": [
+        "indestructible"
+      ],
+      "rules_text": "Equip 2. Equipped creature gets +1/+3 and indestructible.",
+      "flavor_text": "Forged to outlast the fiercest clash.",
+      "art": "demo_aegis_plate"
+    },
+    {
+      "id": "demo_wisp_lantern",
+      "name": "Wisp Lantern",
+      "cost": "2",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Relic"
+      ],
+      "activated_abilities": [
+        {
+          "label": "1x Wisp",
+          "mana_cost": "1",
+          "tap": true,
+          "effect": {
+            "kind": "create_tokens",
+            "amount": 1,
+            "token_id": "demo_token_wisp"
+          }
+        }
+      ],
+      "rules_text": "1, Tap: Create a 1/1 flying Wisp token.",
+      "flavor_text": "Draws bright moths from the dusk.",
+      "art": "demo_wisp_lantern"
+    },
+    {
+      "id": "demo_iron_golem",
+      "name": "Iron Golem",
+      "cost": "4",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Construct"
+      ],
+      "power": 3,
+      "toughness": 4,
+      "keywords": [
+        "indestructible",
+        "defender"
+      ],
+      "rules_text": "Indestructible, defender",
+      "flavor_text": "Still guards the gate after a century.",
+      "art": "demo_iron_golem"
+    },
+    {
+      "id": "demo_banner_core",
+      "name": "War Banner",
+      "cost": "3",
+      "type": "artifact",
+      "rarity": "rare",
+      "subtypes": [
+        "Relic"
+      ],
+      "static_buffs": [
+        {
+          "scope": "friendly_creatures",
+          "power_delta": 1,
+          "toughness_delta": 0
+        }
+      ],
+      "rules_text": "Your creatures get +1/+0.",
+      "flavor_text": "Stands tall wherever the club gathers.",
+      "art": "demo_banner_core"
     }
   ]
 }

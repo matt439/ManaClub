@@ -40,12 +40,20 @@ namespace manaclub::game
 			std::string_view badge_key,
 			const labrador::RectangleF& dst) const;
 
+		bool draw_overworld_sprite(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			std::string_view sprite_key,
+			const labrador::RectangleF& dst) const;
+
 		labrador::AudioResources::MusicHandle club_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle duel_bgm() const noexcept;
+		labrador::AudioResources::MusicHandle boss_bgm() const noexcept;
 
 		bool has_card_art(std::string_view art_key) const noexcept;
 		bool has_portrait(std::string_view portrait_key) const noexcept;
 		bool has_badge(std::string_view badge_key) const noexcept;
+		bool has_overworld_sprite(std::string_view sprite_key) const noexcept;
 
 	private:
 		using FrameMap = std::map<std::string, labrador::RenderResources::SheetFrame, std::less<>>;
@@ -60,7 +68,9 @@ namespace manaclub::game
 		FrameMap card_art_frames_;
 		FrameMap portrait_frames_;
 		FrameMap badge_frames_;
+		FrameMap overworld_frames_;
 		labrador::AudioResources::MusicHandle club_bgm_;
 		labrador::AudioResources::MusicHandle duel_bgm_;
+		labrador::AudioResources::MusicHandle boss_bgm_;
 	};
 }

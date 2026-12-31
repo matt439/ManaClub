@@ -43,6 +43,28 @@
         "w": 24,
         "h": 24
       }
+    },
+    {
+      "name": "badge_vault",
+      "position": {
+        "x": 96,
+        "y": 0
+      },
+      "size": {
+        "w": 24,
+        "h": 24
+      }
+    },
+    {
+      "name": "badge_bastion",
+      "position": {
+        "x": 120,
+        "y": 0
+      },
+      "size": {
+        "w": 24,
+        "h": 24
+      }
     }
   ],
   "animation_strips": []

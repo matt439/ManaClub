@@ -1,0 +1,119 @@
+#pragma once
+
+#include "engine/render/colour.h"
+#include "game/ui_theme.h"
+#include "world/campaign.h"
+#include "world/club.h"
+#include "world/pack.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace manaclub::game
+{
+	inline constexpr int overworld_room_width = 9;
+	inline constexpr int overworld_room_height = 8;
+	inline constexpr float overworld_tile_px = 32.0f;
+
+	enum class RoomTile : std::uint8_t
+	{
+		wall,
+		floor,
+		carpet,
+		table,
+		plinth,
+		door,
+	};
+
+	enum class FacingDir : std::uint8_t
+	{
+		down,
+		up,
+		left,
+		right,
+	};
+
+	struct GridPos
+	{
+		int x = 0;
+		int y = 0;
+
+		bool operator==(const GridPos& other) const noexcept = default;
+		bool operator!=(const GridPos& other) const noexcept = default;
+	};
+
+	struct RoomNpcPlacement
+	{
+		std::size_t npc_index = 0;
+		GridPos pos{};
+		FacingDir facing = FacingDir::down;
+		world::NpcRole role = world::NpcRole::member;
+		bool unlocked = false;
+		bool defeated = false;
+	};
+
+	struct ClubRoomTheme
+	{
+		labrador::Colour wall_base;
+		labrador::Colour wall_trim;
+		labrador::Colour floor_light;
+		labrador::Colour floor_dark;
+		labrador::Colour carpet_main;
+		labrador::Colour carpet_trim;
+		labrador::Colour table_felt;
+		labrador::Colour table_wood;
+		labrador::Colour accent;
+	};
+
+	struct ClubRoom
+	{
+		std::size_t club_index = 0;
+		bool club_unlocked = false;
+		bool badge_earned = false;
+		bool is_champion = false;
+		GridPos spawn{ 4, 6 };
+		GridPos plinth_pos{ 4, 1 };
+		GridPos door_bottom{ 4, 7 };
+		GridPos door_left{ 0, 4 };
+		GridPos door_right{ 8, 4 };
+		std::array<RoomTile, static_cast<std::size_t>(overworld_room_width * overworld_room_height)> tiles{};
+		std::vector<RoomNpcPlacement> npcs;
+	};
+
+	bool in_room_bounds(GridPos pos) noexcept;
+	bool is_tile_walkable(RoomTile tile) noexcept;
+	RoomTile tile_at(const ClubRoom& room, GridPos pos) noexcept;
+	const RoomNpcPlacement* npc_at(const ClubRoom& room, GridPos pos) noexcept;
+	bool is_walkable(const ClubRoom& room, GridPos pos) noexcept;
+
+	GridPos step_pos(GridPos pos, FacingDir dir) noexcept;
+	FacingDir direction_between(GridPos from, GridPos to, FacingDir fallback) noexcept;
+
+	// Deterministic 4-directional BFS shortest path excluding `start` and including `goal`.
+	// Returns empty if `start == goal`, `goal` is unwalkable, or unreachable.
+	std::vector<GridPos> find_path(const ClubRoom& room, GridPos start, GridPos goal);
+
+	// Finds the best walkable tile adjacent to `target` reachable from `from`.
+	// Returns `from` if already orthogonally adjacent to `target`.
+	std::optional<GridPos> find_adjacent_walkable(
+		const ClubRoom& room,
+		GridPos target,
+		GridPos from);
+
+	// Builds a deterministic, pack-agnostic 9x8 tile club room with every NPC placed
+	// on a clean reachable tile and status flags derived from campaign save state.
+	ClubRoom build_club_room(
+		const world::PackData& pack,
+		const world::CampaignSave& save,
+		std::size_t club_index);
+
+	// Deterministic club-themed floor, wall, carpet, and table felt tints derived
+	// from the pack palette so each club hall feels distinct yet cohesive.
+	ClubRoomTheme club_room_theme(
+		const world::ClubDef& club,
+		std::size_t club_index,
+		const PaletteColours& palette) noexcept;
+}

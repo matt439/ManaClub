@@ -65,6 +65,7 @@ labrador_add_game(ManaClub
         states/duel_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html
+    ICON_FILE icons/manaclub.ico
     DPI_MANIFEST dpi_aware.manifest
     WEB_PRELOAD_DIR "${MANACLUB_STAGED_CONTENT_DIR}"
     LIBRARIES

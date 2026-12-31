@@ -562,7 +562,14 @@ namespace manaclub::game
 				art_rect.y + art_rect.height - 9.5f,
 				ww,
 				9.0f);
-			list.draw_rect(ward_box, palette.mana_colors[1]);
+			if (colorblind_mode())
+			{
+				draw_panel(list, ward_box, labrador::Colour(8, 10, 14), palette.mana_colors[1], 1.0f);
+			}
+			else
+			{
+				list.draw_rect(ward_box, palette.mana_colors[1]);
+			}
 			draw_centered_text(
 				list, resources, small_font, ward_box,
 				ward_text, contrasting_ink(palette.mana_colors[1]));
@@ -614,7 +621,14 @@ namespace manaclub::game
 					art_rect.y + art_rect.height - 10.0f,
 					std::min(art_rect.width - 2.0f, sw),
 					9.5f);
-				list.draw_rect(status_box, status_bg);
+				if (colorblind_mode())
+				{
+					draw_panel(list, status_box, labrador::Colour(8, 10, 14), status_bg, 1.0f);
+				}
+				else
+				{
+					list.draw_rect(status_box, status_bg);
+				}
 				draw_centered_text(
 					list, resources, small_font, status_box,
 					status_text, contrasting_ink(status_bg));
@@ -678,7 +692,15 @@ namespace manaclub::game
 				art_rect.x + 1.0f,
 				art_rect.y + art_rect.height - 9.5f,
 				aw, 9.0f);
-			list.draw_rect(att_box, equip_count > 0 ? palette.accent : palette.mana_colors[2]);
+			if (colorblind_mode())
+			{
+				draw_panel(list, att_box, labrador::Colour(8, 10, 14),
+					equip_count > 0 ? palette.accent : palette.mana_colors[2], 1.0f);
+			}
+			else
+			{
+				list.draw_rect(att_box, equip_count > 0 ? palette.accent : palette.mana_colors[2]);
+			}
 			draw_centered_text(list, resources, small_font, att_box, att_text,
 				contrasting_ink(equip_count > 0 ? palette.accent : palette.mana_colors[2]));
 		}
@@ -699,7 +721,14 @@ namespace manaclub::game
 			const float pill_w = std::max(15.0f, resources.measure_text(small_font, counter_text).x + 5.0f);
 			const labrador::RectangleF ctr_box(
 				rect.x + rect.width - 3.0f - pill_w, rect.y + 34.0f, pill_w, 9.5f);
-			list.draw_rect(ctr_box, palette.accent);
+			if (colorblind_mode())
+			{
+				draw_panel(list, ctr_box, labrador::Colour(8, 10, 14), palette.accent, 1.0f);
+			}
+			else
+			{
+				list.draw_rect(ctr_box, palette.accent);
+			}
 			draw_centered_text(
 				list, resources, small_font, ctr_box,
 				counter_text, contrasting_ink(palette.accent));
@@ -710,7 +739,14 @@ namespace manaclub::game
 		if (shown_damage > 0)
 		{
 			const labrador::RectangleF dmg_box(rect.x + 3.0f, rect.y + rect.height - 14.0f, 16.0f, 11.0f);
-			list.draw_rect(dmg_box, palette.danger);
+			if (colorblind_mode())
+			{
+				draw_panel(list, dmg_box, labrador::Colour(8, 10, 14), palette.danger, 1.0f);
+			}
+			else
+			{
+				list.draw_rect(dmg_box, palette.danger);
+			}
 			draw_centered_text(list, resources, small_font, dmg_box,
 				"-" + std::to_string(shown_damage), labrador::Colour::white);
 		}
@@ -736,7 +772,14 @@ namespace manaclub::game
 		const float pt_w = std::max(23.0f, resources.measure_text(small_font, pt_text).x + 6.0f);
 		const labrador::RectangleF pt_box(
 			rect.x + rect.width - 3.0f - pt_w, rect.y + rect.height - 14.0f, pt_w, 11.0f);
-		list.draw_rect(pt_box, pt_bg);
+		if (colorblind_mode())
+		{
+			draw_panel(list, pt_box, labrador::Colour(248, 246, 240), pt_bg, 1.0f);
+		}
+		else
+		{
+			list.draw_rect(pt_box, pt_bg);
+		}
 		draw_centered_text(
 			list, resources, small_font, pt_box,
 			pt_text,
@@ -801,8 +844,9 @@ namespace manaclub::game
 					labrador::Vector2F(px, rect.y + 8.5f),
 					palette.mana_colors[rules::color_index(*it)],
 					std::string(1, rules::to_char(*it)),
-					4.2f);
-				px -= 9.5f;
+					4.2f,
+					*it);
+				px -= colorblind_mode() ? 10.5f : 9.5f;
 			}
 		}
 
@@ -900,16 +944,33 @@ namespace manaclub::game
 				? (rect.x + rect.width - 3.0f - tag_w)
 				: std::floor(rect.x + (rect.width - tag_w) * 0.5f);
 			const labrador::RectangleF trg_box(tag_x, rect.y + 56.0f, tag_w, 9.0f);
-			list.draw_rect(trg_box, palette.accent);
+			if (colorblind_mode())
+			{
+				draw_panel(list, trg_box, labrador::Colour(8, 10, 14), palette.accent, 1.0f);
+			}
+			else
+			{
+				list.draw_rect(trg_box, palette.accent);
+			}
 			draw_centered_text(
 				list, resources, small_font, trg_box,
 				trg_label, contrasting_ink(palette.accent));
 		}
 
-		// Bottom type/P/T pill.
+		// Bottom type/P/T pill (high-contrast border on lands / colorblind mode).
 		const labrador::RectangleF pill(
 			rect.x + 3.0f, rect.y + rect.height - 15.0f, rect.width - 6.0f, 12.0f);
-		list.draw_rect(pill, playable ? palette.success.premultiplied(0.28f) : palette.bg);
+		const labrador::Colour pill_fill = playable ? palette.success.premultiplied(0.28f) : palette.bg;
+		if (colorblind_mode())
+		{
+			draw_panel(list, pill,
+				def.type == rules::CardType::land ? accent : (playable ? palette.success : palette.text),
+				pill_fill, 1.0f);
+		}
+		else
+		{
+			list.draw_rect(pill, pill_fill);
+		}
 		draw_centered_text(
 			list, resources, small_font, pill,
 			short_type_tag(def),
@@ -986,8 +1047,9 @@ namespace manaclub::game
 					labrador::Vector2F(px, header.y + header.height * 0.5f),
 					palette.mana_colors[rules::color_index(*it)],
 					std::string(1, rules::to_char(*it)),
-					5.5f);
-				px -= 12.5f;
+					5.5f,
+					*it);
+				px -= colorblind_mode() ? 13.5f : 12.5f;
 			}
 		}
 
@@ -1061,7 +1123,14 @@ namespace manaclub::game
 			{
 				const float tag_w = std::max(22.0f, resources.measure_text(small_font, trg_label).x + 6.0f);
 				const labrador::RectangleF trg_box(right_x - tag_w, text_y, tag_w, 10.0f);
-				list.draw_rect(trg_box, palette.accent);
+				if (colorblind_mode())
+				{
+					draw_panel(list, trg_box, labrador::Colour(8, 10, 14), palette.accent, 1.0f);
+				}
+				else
+				{
+					list.draw_rect(trg_box, palette.accent);
+				}
 				draw_centered_text(
 					list, resources, small_font, trg_box,
 					trg_label, contrasting_ink(palette.accent));
@@ -1071,7 +1140,14 @@ namespace manaclub::game
 			{
 				const float ww = std::max(34.0f, resources.measure_text(small_font, ward_label).x + 6.0f);
 				const labrador::RectangleF ward_box(right_x - ww, text_y, ww, 10.0f);
-				list.draw_rect(ward_box, palette.mana_colors[1]);
+				if (colorblind_mode())
+				{
+					draw_panel(list, ward_box, labrador::Colour(8, 10, 14), palette.mana_colors[1], 1.0f);
+				}
+				else
+				{
+					list.draw_rect(ward_box, palette.mana_colors[1]);
+				}
 				draw_centered_text(
 					list, resources, small_font, ward_box,
 					ward_label, contrasting_ink(palette.mana_colors[1]));

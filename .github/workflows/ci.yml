@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main, milestone-5, milestone-6, milestone-7 ]
+    branches: [ master, milestone-8 ]
   pull_request:
 
 jobs:

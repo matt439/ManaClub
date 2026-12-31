@@ -6,6 +6,7 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 #include "game/overworld_map.h"
+#include "game/screen_transition.h"
 #include "game/ui_theme.h"
 
 #include <cstddef>
@@ -99,12 +100,14 @@ namespace manaclub::game
 		std::string dialogue_wrapped_text_;
 		bool dialogue_npc_unlocked_ = false;
 		bool dialogue_rematch_mode_ = false;
+		int dialogue_focus_ = 0; // 0 = DUEL, 1 = CLOSE, 2 = REMATCH
 		std::optional<RoomStationKind> pending_station_kind_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		std::string pending_toast_text_;
 		float anim_time_ = 0.0f;
+		ScreenTransition transition_;
 
 		bool pending_victory_screen_ = false;
 		bool pending_return_to_title_ = false;

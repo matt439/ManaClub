@@ -1,6 +1,15 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "engine/input/gamepad_reader.h"
+#include "engine/input/gamepads.h"
+#include "engine/input/keyboard.h"
+#include "engine/input/mouse.h"
+#include "engine/input/scripted_gamepad_source.h"
+#include "engine/input/touch.h"
+#include "engine/audio/audio_resources.h"
+#include "engine/audio/music_stream.h"
+#include "game/audio_manager.h"
 #include "game/card_renderer.h"
 #include "game/duel_layout.h"
 #include "game/duel_vfx.h"
@@ -8,6 +17,9 @@
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
+#include "game/screen_transition.h"
+#include "game/ui_input.h"
+#include "game/ui_theme.h"
 #include "world/bounties.h"
 #include "world/campaign.h"
 #include "world/deck_code.h"
@@ -16,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -604,27 +617,32 @@ TEST_CASE("MC1 deck codes round-trip v3.0 cards cleanly")
 	CHECK(world::validate_deck_for_modifier(imported.entries, pack, rules::DuelModifier::singleton).legal);
 }
 
-TEST_CASE("save_io exports v5 and migrates v1 through v4 backup JSONs cleanly")
+TEST_CASE("save_io exports v6 and migrates v1 through v5 backup JSONs cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave base = world::make_new_game_save(pack, pack.starter_deck_ids.front());
 	base.currency = 321;
 	base.skirmishes_played = 4;
 	base.modifier_cups_won = 2;
-	const std::string exported_v5 = game::serialize_campaign_save(base);
-	CHECK(exported_v5.find("\"schema_version\": 5") != std::string::npos);
+	base.colorblind_mode = true;
+	base.rumble_enabled = false;
+	const std::string exported_v6 = game::serialize_campaign_save(base);
+	CHECK(exported_v6.find("\"schema_version\": 6") != std::string::npos);
 
-	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v5, "export_v5.json");
-	CHECK(roundtrip.schema_version == 5);
+	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v6, "export_v6.json");
+	CHECK(roundtrip.schema_version == 6);
 	CHECK(roundtrip.currency == 321);
 	CHECK(roundtrip.skirmishes_played == 4);
 	CHECK(roundtrip.modifier_cups_won == 2);
+	CHECK(roundtrip.colorblind_mode);
+	CHECK_FALSE(roundtrip.rumble_enabled);
 
-	const std::array<std::string, 4> legacy_backups = {{
+	const std::array<std::string, 5> legacy_backups = {{
 		R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":11,"wins":1,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[]})",
 		R"({"schema_version":2,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":22,"wins":2,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false})",
 		R"({"schema_version":3,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":33,"wins":3,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"lcd","reduce_motion":true,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[]})",
-		R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":44,"wins":4,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"crt","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"fast","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2})"
+		R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":44,"wins":4,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"crt","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"fast","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2})",
+		R"({"schema_version":5,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":55,"wins":5,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0})"
 	}};
 
 	for (std::size_t i = 0; i < legacy_backups.size(); ++i)
@@ -636,7 +654,632 @@ TEST_CASE("save_io exports v5 and migrates v1 through v4 backup JSONs cleanly")
 		CHECK(migrated.schema_version == world::current_save_schema_version);
 		CHECK(migrated.currency == static_cast<int>((i + 1) * 11));
 		CHECK(migrated.wins == static_cast<int>(i + 1));
+		CHECK_FALSE(migrated.colorblind_mode);
+		CHECK(migrated.rumble_enabled);
 		CHECK(migrated.active_bounties.size() == world::active_bounty_count);
 		CHECK(migrated.custom_decks.size() == world::max_custom_deck_slots);
 	}
+}
+
+TEST_CASE("PointerTracker arbitrates drag (>= 12 px), stationary tap, and stationary long-press")
+{
+	const labrador::Viewport viewport(0.0f, 0.0f, 288.0f, 512.0f);
+	const labrador::Camera camera(0.0f, 0.0f, 1.0f);
+	game::set_pointer_unwarp(nullptr, nullptr);
+
+	SUBCASE("stationary short tap fires tap_released without drag or long-press")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(40, 40));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(down.pressed);
+		CHECK(down.held);
+		CHECK_FALSE(down.dragging);
+
+		mouse.on_move(labrador::Vector2I(43, 44));
+		mouse.poll();
+		const auto hold = tracker.update(0.10f, mouse, touch, camera, viewport);
+		CHECK(hold.held);
+		CHECK_FALSE(hold.drag_started);
+		CHECK_FALSE(hold.dragging);
+		CHECK_FALSE(hold.long_pressed);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto up = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(up.released);
+		CHECK(up.tap_released);
+		CHECK_FALSE(up.drag_released);
+		CHECK_FALSE(up.long_pressed);
+	}
+
+	SUBCASE("stationary hold >= 0.35s fires long_pressed without drag or tap")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(50, 80));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.poll();
+		const auto lp = tracker.update(0.36f, mouse, touch, camera, viewport);
+		CHECK(lp.held);
+		CHECK(lp.long_pressed);
+		CHECK_FALSE(lp.drag_started);
+		CHECK_FALSE(lp.dragging);
+
+		// Moving >= 12 px after long_press_fired_ must not retroactively enter drag.
+		mouse.on_move(labrador::Vector2I(80, 80));
+		mouse.poll();
+		const auto after = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(after.drag_started);
+		CHECK_FALSE(after.dragging);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto up = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(up.released);
+		CHECK_FALSE(up.tap_released);
+		CHECK_FALSE(up.drag_released);
+	}
+
+	SUBCASE("mouse drag >= 12 px suppresses tap and long-press")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(100, 200));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_move(labrador::Vector2I(112, 200));
+		mouse.poll();
+		const auto d0 = tracker.update(0.05f, mouse, touch, camera, viewport);
+		CHECK(d0.drag_started);
+		CHECK(d0.dragging);
+		CHECK(d0.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(d0.drag_delta.y == doctest::Approx(0.0f));
+		CHECK_FALSE(d0.long_pressed);
+
+		mouse.on_move(labrador::Vector2I(112, 160));
+		mouse.poll();
+		const auto d1 = tracker.update(0.50f, mouse, touch, camera, viewport);
+		CHECK_FALSE(d1.drag_started);
+		CHECK(d1.dragging);
+		CHECK(d1.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(d1.drag_delta.y == doctest::Approx(-40.0f));
+		CHECK_FALSE(d1.long_pressed);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto up = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(up.released);
+		CHECK(up.drag_released);
+		CHECK_FALSE(up.tap_released);
+		CHECK_FALSE(up.long_pressed);
+		CHECK(up.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(up.drag_delta.y == doctest::Approx(-40.0f));
+	}
+
+	SUBCASE("touch drag >= 12 px suppresses tap and long-press")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		touch.set_focused(true);
+		touch.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		touch.on_down(99u, labrador::Vector2I(60, 400));
+		touch.poll();
+		const auto down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(down.pressed);
+
+		touch.on_move(99u, labrador::Vector2I(60, 388));
+		touch.poll();
+		const auto d0 = tracker.update(0.05f, mouse, touch, camera, viewport);
+		CHECK(d0.drag_started);
+		CHECK(d0.dragging);
+		CHECK(d0.drag_delta.y == doctest::Approx(-12.0f));
+
+		touch.poll();
+		const auto d1 = tracker.update(0.45f, mouse, touch, camera, viewport);
+		CHECK_FALSE(d1.long_pressed);
+		CHECK(d1.dragging);
+
+		touch.on_move(99u, labrador::Vector2I(60, 370));
+		touch.poll();
+		const auto d2 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(d2.dragging);
+		CHECK(d2.drag_delta.y == doctest::Approx(-30.0f));
+
+		touch.on_up(99u, labrador::Vector2I(60, 370));
+		touch.poll();
+		const auto up = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(up.released);
+		CHECK(up.drag_released);
+		CHECK_FALSE(up.tap_released);
+		CHECK_FALSE(up.long_pressed);
+		CHECK(up.drag_delta.y == doctest::Approx(-30.0f));
+	}
+}
+
+TEST_CASE("UiInput combines held-level edges, filters stick deadzone, flips InputVisualMode, and gates rumble")
+{
+	labrador::ScriptedGamepadSource source;
+	labrador::GamepadReader reader(source);
+	labrador::Gamepads gamepads(&reader);
+	labrador::Keyboard keyboard;
+	game::UiInput ui_input;
+
+	keyboard.set_focused(true);
+	keyboard.poll();
+
+	labrador::GamepadState pad0;
+	pad0.connected = true;
+	source.set_state(0, pad0);
+	gamepads.poll();
+
+	// Initial idle frame stays in pointer mode.
+	auto s0 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s0.visual_mode == game::InputVisualMode::pointer);
+	CHECK_FALSE(s0.show_focus_ring());
+
+	// Press A on gamepad -> confirm edge fires, mode flips to nav.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::a);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	keyboard.poll();
+	auto s1 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s1.is_pressed(game::UiNavAction::confirm));
+	CHECK(s1.is_held(game::UiNavAction::confirm));
+	CHECK(s1.visual_mode == game::InputVisualMode::nav);
+	CHECK(s1.show_focus_ring());
+	CHECK(ui_input.last_active_gamepad_slot() == 0);
+
+	// Press Enter on keyboard WHILE A is still held -> combined held level must NOT fire a second edge.
+	keyboard.on_key_down(labrador::Key::enter);
+	keyboard.poll();
+	gamepads.poll();
+	auto s2 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s2.is_pressed(game::UiNavAction::confirm));
+	CHECK(s2.is_held(game::UiNavAction::confirm));
+
+	// Release A while Enter stays held -> still held, no new edge.
+	pad0.buttons = 0;
+	source.set_state(0, pad0);
+	gamepads.poll();
+	keyboard.poll();
+	auto s3 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s3.is_pressed(game::UiNavAction::confirm));
+	CHECK(s3.is_held(game::UiNavAction::confirm));
+
+	// Release Enter -> returns to not held.
+	keyboard.on_key_up(labrador::Key::enter);
+	keyboard.poll();
+	gamepads.poll();
+	auto s4 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s4.is_held(game::UiNavAction::confirm));
+
+	// Pointer activity flips visual mode back to pointer.
+	auto s5 = ui_input.update(0.016f, &keyboard, &gamepads, true);
+	CHECK(s5.visual_mode == game::InputVisualMode::pointer);
+	CHECK_FALSE(s5.show_focus_ring());
+
+	// Stick deflection inside deadzone (0.35f) emits no nav input.
+	pad0.left_stick = labrador::Vector2F(0.25f, 0.15f);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s6 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s6.is_held(game::UiNavAction::right));
+	CHECK_FALSE(s6.is_pressed(game::UiNavAction::right));
+	CHECK(s6.visual_mode == game::InputVisualMode::pointer);
+
+	// Stick deflection beyond deadzone fires right edge, then auto-repeats after initial delay.
+	pad0.left_stick = labrador::Vector2F(0.90f, 0.0f);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s7 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s7.is_pressed(game::UiNavAction::right));
+	CHECK(s7.visual_mode == game::InputVisualMode::nav);
+
+	gamepads.poll();
+	auto s8 = ui_input.update(0.20f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s8.is_pressed(game::UiNavAction::right));
+	auto s9 = ui_input.update(0.20f, &keyboard, &gamepads, false);
+	CHECK(s9.is_pressed(game::UiNavAction::right));
+
+	// Rumble gating: disabled or reduce_motion suppresses vibration; enabled submits & stop emits stop.
+	source.clear_records();
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, false, false, 0.5f, 0.3f, 0.12f, 0));
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, true, 0.5f, 0.3f, 0.12f, 0));
+	CHECK(source.records().empty());
+
+	CHECK(game::trigger_gamepad_rumble(&gamepads, true, false, 0.5f, 0.3f, 0.12f, 0));
+	game::stop_all_gamepad_rumble(&gamepads);
+	bool saw_vibrate = false;
+	bool saw_stop = false;
+	for (const labrador::ScriptedGamepadRecord& rec : source.records())
+	{
+		if (rec.event == labrador::ScriptedGamepadEvent::vibrate && rec.slot == 0 && rec.accepted)
+		{
+			saw_vibrate = true;
+		}
+		if (rec.event == labrador::ScriptedGamepadEvent::stop && rec.slot == 0)
+		{
+			saw_stop = true;
+		}
+	}
+	CHECK(saw_vibrate);
+	CHECK(saw_stop);
+}
+
+TEST_CASE("AudioManager handles null init safely and resolves BGM fallbacks cleanly")
+{
+	// Null init safety: all calls must be safe no-ops.
+	{
+		game::AudioManager null_audio;
+		null_audio.init(nullptr, nullptr);
+		null_audio.apply_settings(0.5f, 0.7f, false);
+		null_audio.apply_settings(1.5f, -0.5f, true);
+		CHECK_FALSE(null_audio.unlocked());
+		null_audio.request_bgm(game::BgmTrack::cup);
+		null_audio.request_bgm(game::BgmTrack::puzzle);
+		null_audio.request_bgm(game::BgmTrack::victory);
+		null_audio.notify_user_gesture();
+		CHECK(null_audio.unlocked());
+		null_audio.play_sfx(game::SfxId::saga_chime);
+		null_audio.play_sfx(game::SfxId::cycling_swoosh);
+		null_audio.play_sfx(game::SfxId::flashback_echo);
+		null_audio.play_sfx(game::SfxId::modal_select);
+		null_audio.play_sfx(game::SfxId::bounty_complete);
+		null_audio.play_sfx(game::SfxId::achievement_fanfare);
+		null_audio.update(0.1f);
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::none).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::club).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::duel).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::cup).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::puzzle).valid());
+		CHECK_FALSE(null_audio.resolve_music_handle(game::BgmTrack::victory).valid());
+	}
+
+	// BGM fallback chains with valid MusicHandles from AudioResources.
+	labrador::AudioResources resources;
+	resources.add_music("club", labrador::MusicStream::silent());
+	resources.add_music("duel", labrador::MusicStream::silent());
+	resources.add_music("boss", labrador::MusicStream::silent());
+	resources.add_music("cup", labrador::MusicStream::silent());
+	resources.add_music("puzzle", labrador::MusicStream::silent());
+	resources.add_music("victory", labrador::MusicStream::silent());
+
+	const auto club = resources.resolve_music("club");
+	const auto duel = resources.resolve_music("duel");
+	const auto boss = resources.resolve_music("boss");
+	const auto cup = resources.resolve_music("cup");
+	const auto puzzle = resources.resolve_music("puzzle");
+	const auto victory = resources.resolve_music("victory");
+
+	game::AudioManager audio;
+	audio.init(nullptr, nullptr);
+
+	// Only club bound: cup, puzzle, boss, and victory all fall back to club.
+	audio.bind_music(club, {});
+	CHECK(audio.resolve_music_handle(game::BgmTrack::club) == club);
+	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::duel).valid());
+	CHECK(audio.resolve_music_handle(game::BgmTrack::boss) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::cup) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == club);
+
+	// Club + duel bound: cup/puzzle/boss fall back to duel; victory falls back to club.
+	audio.bind_music(club, duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::boss) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::cup) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == club);
+
+	// All 6 bound: every track resolves to its own handle.
+	audio.bind_music(club, duel, boss, cup, puzzle, victory);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::club) == club);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::duel) == duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::boss) == boss);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::cup) == cup);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == puzzle);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == victory);
+	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::none).valid());
+}
+
+TEST_CASE("DuelVfxState CardFlight and ClashRing lifecycle and reduce_motion suppression")
+{
+	game::DuelVfxState vfx;
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 0);
+
+	// Invalid durations / radii / NaN are safely ignored.
+	vfx.spawn_card_flight(
+		labrador::Vector2F(0.0f, 0.0f), labrador::Vector2F(10.0f, 10.0f),
+		labrador::Colour::white, "BAD", 0.0f, 12.0f);
+	vfx.spawn_card_flight(
+		labrador::Vector2F(0.0f, 0.0f), labrador::Vector2F(10.0f, 10.0f),
+		labrador::Colour::white, "NAN", std::numeric_limits<float>::quiet_NaN(), 12.0f);
+	vfx.spawn_clash_ring(labrador::Vector2F(50.0f, 50.0f), labrador::Colour::white, -0.1f, 20.0f);
+	vfx.spawn_clash_ring(labrador::Vector2F(50.0f, 50.0f), labrador::Colour::white, 0.24f, 0.0f);
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 0);
+
+	// Valid flights and clash rings decay cleanly over time.
+	vfx.spawn_card_flight(
+		labrador::Vector2F(20.0f, 300.0f), labrador::Vector2F(140.0f, 200.0f),
+		labrador::Colour(242, 193, 78), "BOLT", 0.22f, 18.0f);
+	vfx.spawn_clash_ring(
+		labrador::Vector2F(144.0f, 120.0f), labrador::Colour(220, 82, 82), 0.24f, 26.0f);
+	CHECK(vfx.active_flight_count() == 1);
+	CHECK(vfx.active_clash_count() == 1);
+
+	vfx.update(0.10f, false);
+	CHECK(vfx.active_flight_count() == 1);
+	CHECK(vfx.active_clash_count() == 1);
+
+	vfx.update(0.13f, false);
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 1);
+
+	vfx.update(0.05f, false);
+	CHECK(vfx.active_clash_count() == 0);
+
+	// reduce_motion clears active flights, clash rings, and shake immediately.
+	vfx.spawn_card_flight(
+		labrador::Vector2F(10.0f, 10.0f), labrador::Vector2F(100.0f, 100.0f),
+		labrador::Colour::white, "DRW", 0.22f, 14.0f);
+	vfx.spawn_clash_ring(
+		labrador::Vector2F(80.0f, 80.0f), labrador::Colour::white, 0.24f, 24.0f);
+	vfx.trigger_shake(3.0f, 0.20f, false);
+	CHECK(vfx.active_flight_count() == 1);
+	CHECK(vfx.active_clash_count() == 1);
+	CHECK(vfx.shake_timer() > 0.0f);
+
+	vfx.update(0.016f, true);
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 0);
+	CHECK(vfx.shake_timer() == doctest::Approx(0.0f));
+}
+
+TEST_CASE("ScreenTransition quantizes 4-step retro fade-in/fade-out and skips instantly on reduce_motion")
+{
+	game::ScreenTransition tr;
+	CHECK_FALSE(tr.active());
+	CHECK_FALSE(tr.is_fading_out());
+	CHECK_FALSE(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	// Quantized 4-step fade-in (1.0 -> 0.75 -> 0.5 -> 0.25 -> 0.0).
+	tr.start_fade_in(labrador::Colour::black, 0.20f, false);
+	CHECK(tr.active());
+	CHECK_FALSE(tr.is_fading_out());
+	CHECK(tr.alpha() == doctest::Approx(1.0f));
+
+	tr.update(0.05f, false); // progress 0.25 -> raw 0.75
+	CHECK(tr.alpha() == doctest::Approx(0.75f));
+
+	tr.update(0.05f, false); // progress 0.50 -> raw 0.50
+	CHECK(tr.alpha() == doctest::Approx(0.50f));
+
+	tr.update(0.05f, false); // progress 0.75 -> raw 0.25
+	CHECK(tr.alpha() == doctest::Approx(0.25f));
+
+	tr.update(0.05f, false); // done
+	CHECK_FALSE(tr.active());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	// Quantized 4-step fade-out holding at 1.0 until consumed.
+	tr.start_fade_out(labrador::Colour::black, 0.20f, false);
+	CHECK(tr.active());
+	CHECK(tr.is_fading_out());
+	CHECK_FALSE(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	tr.update(0.05f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.25f));
+	tr.update(0.05f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.50f));
+	tr.update(0.05f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.75f));
+	tr.update(0.06f, false);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(1.0f));
+	CHECK(tr.consume_finished_fade_out());
+	CHECK_FALSE(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	// reduce_motion skips fade-in and fade-out instantaneously.
+	tr.start_fade_in(labrador::Colour::black, 0.15f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	tr.start_fade_out(labrador::Colour::black, 0.15f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+	CHECK(tr.consume_finished_fade_out());
+
+	// Enabling reduce_motion mid fade-out completes immediately.
+	tr.start_fade_out(labrador::Colour::black, 0.15f, false);
+	CHECK(tr.active());
+	tr.update(0.016f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+	tr.clear();
+	CHECK_FALSE(tr.finished_fade_out());
+}
+
+TEST_CASE("colorblind_mode toggles cleanly and resets back to default")
+{
+	const bool original = game::colorblind_mode();
+	game::set_colorblind_mode(false);
+	CHECK_FALSE(game::colorblind_mode());
+
+	game::set_colorblind_mode(true);
+	CHECK(game::colorblind_mode());
+
+	game::set_colorblind_mode(true);
+	CHECK(game::colorblind_mode());
+
+	game::set_colorblind_mode(false);
+	CHECK_FALSE(game::colorblind_mode());
+
+	game::set_colorblind_mode(original);
+}
+
+TEST_CASE("trigger_gamepad_rumble suppresses when disabled or reduce_motion and stops all slots")
+{
+	labrador::ScriptedGamepadSource source;
+	labrador::GamepadReader reader(source);
+	labrador::Gamepads gamepads(&reader);
+
+	labrador::GamepadState pad0;
+	pad0.connected = true;
+	labrador::GamepadState pad1;
+	pad1.connected = true;
+	source.set_state(0, pad0);
+	source.set_state(1, pad1);
+	gamepads.poll();
+
+	// Suppressed when rumble disabled.
+	source.clear_records();
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, false, false, 0.6f, 0.4f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Suppressed when reduce_motion is enabled.
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, true, 0.6f, 0.4f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Suppressed when both disabled and reduce_motion are true.
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, false, true, 0.6f, 0.4f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Suppressed on zero duration or zero strength.
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, false, 0.6f, 0.4f, 0.0f));
+	CHECK_FALSE(game::trigger_gamepad_rumble(&gamepads, true, false, 0.0f, 0.0f, 0.15f));
+	CHECK(source.records().empty());
+
+	// Enabled + no reduce_motion broadcasts to connected slots, then stop_all stops all slots.
+	CHECK(game::trigger_gamepad_rumble(&gamepads, true, false, 0.5f, 0.25f, 0.12f));
+	game::stop_all_gamepad_rumble(&gamepads);
+
+	int vibrate_count = 0;
+	bool saw_stop_0 = false;
+	bool saw_stop_1 = false;
+	for (const labrador::ScriptedGamepadRecord& rec : source.records())
+	{
+		if (rec.event == labrador::ScriptedGamepadEvent::vibrate && rec.accepted)
+		{
+			++vibrate_count;
+		}
+		else if (rec.event == labrador::ScriptedGamepadEvent::stop)
+		{
+			if (rec.slot == 0) saw_stop_0 = true;
+			if (rec.slot == 1) saw_stop_1 = true;
+		}
+	}
+	CHECK(vibrate_count == 2);
+	CHECK(saw_stop_0);
+	CHECK(saw_stop_1);
+
+	// Null Gamepads pointer is a safe no-op.
+	CHECK_FALSE(game::trigger_gamepad_rumble(nullptr, true, false, 0.5f, 0.5f, 0.1f));
+	game::stop_all_gamepad_rumble(nullptr);
+}
+
+TEST_CASE("UiInput multi-frame gamepad navigation sequence and auto-hiding focus ring")
+{
+	labrador::ScriptedGamepadSource source;
+	labrador::GamepadReader reader(source);
+	labrador::Gamepads gamepads(&reader);
+	labrador::Keyboard keyboard;
+	keyboard.set_focused(true);
+
+	game::UiInput ui_input;
+	ui_input.reset();
+
+	// Starts in pointer mode (focus ring hidden).
+	auto s0 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s0.visual_mode == game::InputVisualMode::pointer);
+	CHECK_FALSE(s0.show_focus_ring());
+
+	// Frame 1: Connect gamepad (idle) -> still pointer mode.
+	labrador::GamepadState pad0;
+	pad0.connected = true;
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s1 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s1.show_focus_ring());
+
+	// Frame 2: D-pad down moves -> shows focus ring.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::dpad_down);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s2 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s2.is_pressed(game::UiNavAction::down));
+	CHECK(s2.show_focus_ring());
+
+	// Frame 3: Release D-pad, press A -> confirms, focus ring remains visible.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::a);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s3 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s3.is_pressed(game::UiNavAction::down));
+	CHECK(s3.is_pressed(game::UiNavAction::confirm));
+	CHECK(s3.show_focus_ring());
+
+	// Frame 4: Release A, press B -> cancels, focus ring remains visible.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::b);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s4 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s4.is_pressed(game::UiNavAction::cancel));
+	CHECK(s4.show_focus_ring());
+
+	// Frame 5: Release B, simulate mouse/touch input -> hides focus ring.
+	pad0.buttons = 0;
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s5 = ui_input.update(0.016f, &keyboard, &gamepads, true);
+	CHECK(s5.visual_mode == game::InputVisualMode::pointer);
+	CHECK_FALSE(s5.show_focus_ring());
+
+	// Frame 6: Idle frame stays in pointer mode.
+	auto s6 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK_FALSE(s6.show_focus_ring());
+
+	// Frame 7: D-pad right -> shows focus ring again.
+	pad0.buttons = labrador::gamepad_button_bit(labrador::GamepadButton::dpad_right);
+	source.set_state(0, pad0);
+	gamepads.poll();
+	auto s7 = ui_input.update(0.016f, &keyboard, &gamepads, false);
+	CHECK(s7.is_pressed(game::UiNavAction::right));
+	CHECK(s7.visual_mode == game::InputVisualMode::nav);
+	CHECK(s7.show_focus_ring());
 }

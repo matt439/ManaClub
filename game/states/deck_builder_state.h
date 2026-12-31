@@ -166,5 +166,9 @@ namespace manaclub::game
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
+		std::size_t list_focus_ = 0; // 0..vis_rows-1 = card rows, vis_rows = BACK
+		int stats_modal_focus_ = 1;  // 0 = AUTO-LANDS, 1 = CLOSE
+		std::size_t rename_focus_ = 0; // 0..keys-1 = keys, keys = CANCEL, keys+1 = SAVE
+		float focus_pulse_ = 0.0f;
 	};
 }

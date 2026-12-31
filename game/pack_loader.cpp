@@ -62,10 +62,13 @@ namespace manaclub::game
 
 		world::PackAudioConfig load_audio_config(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 3> allowed = {
+			constexpr std::array<std::string_view, 6> allowed = {
 				"club_bgm",
 				"duel_bgm",
 				"boss_bgm",
+				"cup_bgm",
+				"puzzle_bgm",
+				"victory_bgm",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -73,6 +76,9 @@ namespace manaclub::game
 			audio.club_bgm = node.string_or("club_bgm", "");
 			audio.duel_bgm = node.string_or("duel_bgm", "");
 			audio.boss_bgm = node.string_or("boss_bgm", "");
+			audio.cup_bgm = node.string_or("cup_bgm", "");
+			audio.puzzle_bgm = node.string_or("puzzle_bgm", "");
+			audio.victory_bgm = node.string_or("victory_bgm", "");
 			return audio;
 		}
 

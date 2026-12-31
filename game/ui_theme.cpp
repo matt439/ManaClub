@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -14,6 +15,7 @@ namespace manaclub::game
 	namespace
 	{
 		constexpr float tap_move_tolerance = 10.0f;
+		constexpr float drag_move_threshold = 12.0f;
 		constexpr float long_press_threshold = 0.35f;
 
 		labrador::Colour parse_required_hex(
@@ -45,6 +47,51 @@ namespace manaclub::game
 		UiFontScaleMap g_font_scale_map{};
 		PointerUnwarpFn g_pointer_unwarp_fn = nullptr;
 		const void* g_pointer_unwarp_ctx = nullptr;
+		bool g_colorblind_mode = false;
+
+		std::optional<rules::ManaColor> infer_mana_color(
+			std::string_view label,
+			std::optional<rules::ManaColor> hint) noexcept
+		{
+			if (hint.has_value())
+			{
+				return hint;
+			}
+			if (label.size() == 1)
+			{
+				switch (label[0])
+				{
+				case 'W': return rules::ManaColor::white;
+				case 'U': return rules::ManaColor::blue;
+				case 'B': return rules::ManaColor::black;
+				case 'R': return rules::ManaColor::red;
+				case 'G': return rules::ManaColor::green;
+				default: break;
+				}
+			}
+			return std::nullopt;
+		}
+
+		void draw_regular_ngon(
+			labrador::DrawList& list,
+			const labrador::Vector2F& center,
+			float radius,
+			const labrador::Colour& colour,
+			float angle_offset,
+			std::size_t sides)
+		{
+			constexpr float two_pi = 6.28318530718f;
+			std::array<labrador::Vector2F, 12> pts{};
+			const std::size_t n = std::min(sides, pts.size());
+			for (std::size_t i = 0; i < n; ++i)
+			{
+				const float a = angle_offset + two_pi * (static_cast<float>(i) / static_cast<float>(n));
+				pts[i] = labrador::Vector2F(
+					center.x + std::cos(a) * radius,
+					center.y + std::sin(a) * radius);
+			}
+			list.draw_polygon(std::span<const labrador::Vector2F>(pts.data(), n), colour);
+		}
 
 		labrador::Vector2F screen_to_world(
 			const labrador::Vector2F& raw_screen,
@@ -122,6 +169,16 @@ namespace manaclub::game
 	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept
 	{
 		g_font_scale_map = map;
+	}
+
+	void set_colorblind_mode(bool enabled) noexcept
+	{
+		g_colorblind_mode = enabled;
+	}
+
+	bool colorblind_mode() noexcept
+	{
+		return g_colorblind_mode;
 	}
 
 	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept
@@ -367,6 +424,61 @@ namespace manaclub::game
 	{
 		PointerSnapshot snap;
 
+		auto finish_release = [&]() noexcept
+		{
+			const float dx = this->last_pos_.x - this->press_pos_.x;
+			const float dy = this->last_pos_.y - this->press_pos_.y;
+			const float dist_sq = dx * dx + dy * dy;
+			const bool short_move = dist_sq <= (tap_move_tolerance * tap_move_tolerance);
+			snap.released = true;
+			snap.pos = this->last_pos_;
+			snap.press_pos = this->press_pos_;
+			if (this->dragging_)
+			{
+				snap.drag_released = true;
+				snap.drag_delta = labrador::Vector2F(dx, dy);
+				snap.tap_released = false;
+				snap.long_pressed = false;
+			}
+			else
+			{
+				snap.tap_released = short_move && !this->long_press_fired_ &&
+					this->held_time_ < long_press_threshold;
+			}
+			this->active_ = false;
+			this->from_touch_ = false;
+			this->touch_id_ = 0;
+			this->dragging_ = false;
+		};
+
+		auto advance_hold = [&]() noexcept
+		{
+			this->held_time_ += dt;
+			const float dx = this->last_pos_.x - this->press_pos_.x;
+			const float dy = this->last_pos_.y - this->press_pos_.y;
+			const float dist_sq = dx * dx + dy * dy;
+			const bool short_move = dist_sq <= (tap_move_tolerance * tap_move_tolerance);
+			const bool exceeded_drag = dist_sq >= (drag_move_threshold * drag_move_threshold);
+			snap.held = true;
+			snap.pos = this->last_pos_;
+			snap.press_pos = this->press_pos_;
+			if (!this->dragging_ && !this->long_press_fired_ && exceeded_drag)
+			{
+				this->dragging_ = true;
+				snap.drag_started = true;
+			}
+			if (this->dragging_)
+			{
+				snap.dragging = true;
+				snap.drag_delta = labrador::Vector2F(dx, dy);
+			}
+			else if (!this->long_press_fired_ && short_move && this->held_time_ >= long_press_threshold)
+			{
+				this->long_press_fired_ = true;
+				snap.long_pressed = true;
+			}
+		};
+
 		if (this->active_ && this->from_touch_)
 		{
 			if (touch.released(this->touch_id_))
@@ -376,17 +488,7 @@ namespace manaclub::game
 				{
 					this->last_pos_ = screen_to_world(prev->position, camera, viewport);
 				}
-				const float dx = this->last_pos_.x - this->press_pos_.x;
-				const float dy = this->last_pos_.y - this->press_pos_.y;
-				const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-				snap.released = true;
-				snap.tap_released = short_move && !this->long_press_fired_ &&
-					this->held_time_ < long_press_threshold;
-				snap.pos = this->last_pos_;
-				snap.press_pos = this->press_pos_;
-				this->active_ = false;
-				this->from_touch_ = false;
-				this->touch_id_ = 0;
+				finish_release();
 				return snap;
 			}
 			const auto* pt = touch.state().find(this->touch_id_);
@@ -396,21 +498,11 @@ namespace manaclub::game
 				this->active_ = false;
 				this->from_touch_ = false;
 				this->touch_id_ = 0;
+				this->dragging_ = false;
 				return snap;
 			}
 			this->last_pos_ = screen_to_world(pt->position, camera, viewport);
-			this->held_time_ += dt;
-			const float dx = this->last_pos_.x - this->press_pos_.x;
-			const float dy = this->last_pos_.y - this->press_pos_.y;
-			const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-			snap.held = true;
-			snap.pos = this->last_pos_;
-			snap.press_pos = this->press_pos_;
-			if (!this->long_press_fired_ && short_move && this->held_time_ >= long_press_threshold)
-			{
-				this->long_press_fired_ = true;
-				snap.long_pressed = true;
-			}
+			advance_hold();
 			return snap;
 		}
 
@@ -419,35 +511,17 @@ namespace manaclub::game
 			if (mouse.released(labrador::MouseButton::left))
 			{
 				this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
-				const float dx = this->last_pos_.x - this->press_pos_.x;
-				const float dy = this->last_pos_.y - this->press_pos_.y;
-				const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-				snap.released = true;
-				snap.tap_released = short_move && !this->long_press_fired_ &&
-					this->held_time_ < long_press_threshold;
-				snap.pos = this->last_pos_;
-				snap.press_pos = this->press_pos_;
-				this->active_ = false;
+				finish_release();
 				return snap;
 			}
 			if (!mouse.held(labrador::MouseButton::left))
 			{
 				this->active_ = false;
+				this->dragging_ = false;
 				return snap;
 			}
 			this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
-			this->held_time_ += dt;
-			const float dx = this->last_pos_.x - this->press_pos_.x;
-			const float dy = this->last_pos_.y - this->press_pos_.y;
-			const bool short_move = (dx * dx + dy * dy) <= (tap_move_tolerance * tap_move_tolerance);
-			snap.held = true;
-			snap.pos = this->last_pos_;
-			snap.press_pos = this->press_pos_;
-			if (!this->long_press_fired_ && short_move && this->held_time_ >= long_press_threshold)
-			{
-				this->long_press_fired_ = true;
-				snap.long_pressed = true;
-			}
+			advance_hold();
 			return snap;
 		}
 
@@ -462,6 +536,7 @@ namespace manaclub::game
 				this->touch_id_ = pt.id;
 				this->held_time_ = 0.0f;
 				this->long_press_fired_ = false;
+				this->dragging_ = false;
 				this->press_pos_ = world;
 				this->last_pos_ = world;
 				snap.pressed = true;
@@ -480,6 +555,7 @@ namespace manaclub::game
 			this->touch_id_ = 0;
 			this->held_time_ = 0.0f;
 			this->long_press_fired_ = false;
+			this->dragging_ = false;
 			this->press_pos_ = world;
 			this->last_pos_ = world;
 			snap.pressed = true;
@@ -491,6 +567,58 @@ namespace manaclub::game
 
 		snap.pos = camera.world_position(mouse.position(), viewport);
 		return snap;
+	}
+
+	void draw_focus_ring(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		float pulse_time)
+	{
+		if (rect.width <= 0.0f || rect.height <= 0.0f)
+		{
+			return;
+		}
+
+		const float x = std::floor(rect.x) - 1.0f;
+		const float y = std::floor(rect.y) - 1.0f;
+		const float w = std::ceil(rect.width) + 2.0f;
+		const float h = std::ceil(rect.height) + 2.0f;
+
+		const float wave = (pulse_time > 0.0f)
+			? (0.5f + 0.5f * std::sin(pulse_time * 6.0f))
+			: 0.0f;
+		const labrador::Colour highlight = mix_colour(palette.accent, palette.text, wave * 0.45f);
+		const labrador::Colour backing(10, 12, 18);
+
+		// Crisp 1px dark outer backing for contrast over bright cards/buttons.
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, w + 2.0f, 1.0f), backing);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y + h, w + 2.0f, 1.0f), backing);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y, 1.0f, h), backing);
+		list.draw_rect(labrador::RectangleF(x + w, y, 1.0f, h), backing);
+
+		// Thin continuous highlight frame.
+		list.draw_rect(labrador::RectangleF(x, y, w, 1.0f), highlight);
+		list.draw_rect(labrador::RectangleF(x, y + h - 1.0f, w, 1.0f), highlight);
+		list.draw_rect(labrador::RectangleF(x, y, 1.0f, h), highlight);
+		list.draw_rect(labrador::RectangleF(x + w - 1.0f, y, 1.0f, h), highlight);
+
+		// Bold pixel corner brackets.
+		const float arm = std::max(3.0f, std::min(6.0f, std::floor(std::min(w, h) * 0.28f)));
+		const float t = 2.0f;
+		const labrador::Colour corner_col = palette.text;
+		// Top-left
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, t, arm), corner_col);
+		// Top-right
+		list.draw_rect(labrador::RectangleF(x + w + 1.0f - arm, y - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x + w - 1.0f, y - 1.0f, t, arm), corner_col);
+		// Bottom-left
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y + h - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x - 1.0f, y + h + 1.0f - arm, t, arm), corner_col);
+		// Bottom-right
+		list.draw_rect(labrador::RectangleF(x + w + 1.0f - arm, y + h - 1.0f, arm, t), corner_col);
+		list.draw_rect(labrador::RectangleF(x + w - 1.0f, y + h + 1.0f - arm, t, arm), corner_col);
 	}
 
 	void draw_panel(
@@ -576,14 +704,141 @@ namespace manaclub::game
 		const labrador::Vector2F& center,
 		const labrador::Colour& colour,
 		std::string_view label,
-		float radius)
+		float radius,
+		std::optional<rules::ManaColor> color_hint)
 	{
+		const float cx = std::floor(center.x) + 0.5f;
+		const float cy = std::floor(center.y) + 0.5f;
+		const labrador::Vector2F c(cx, cy);
+		const labrador::Colour dark_outline(8, 10, 14);
+		const labrador::Colour ink = contrasting_ink(colour);
+
+		if (g_colorblind_mode)
+		{
+			const std::optional<rules::ManaColor> mc = infer_mana_color(label, color_hint);
+			const float outer_r = radius + 1.5f;
+			const float inner_r = radius + 0.3f;
+			const float pip_r = std::max(2.0f, radius - 0.6f);
+			const labrador::Colour hi_ring = (ink.r > 0.5f)
+				? labrador::Colour(250, 250, 246)
+				: labrador::Colour(248, 246, 240);
+
+			if (!mc.has_value())
+			{
+				// Generic mana: Circle with double ring.
+				draw_regular_ngon(list, c, outer_r, dark_outline, 0.0f, 10);
+				draw_regular_ngon(list, c, inner_r, hi_ring, 0.0f, 10);
+				draw_regular_ngon(list, c, pip_r, colour, 0.0f, 10);
+			}
+			else
+			{
+				switch (*mc)
+				{
+				case rules::ManaColor::white:
+				{
+					// W = Sun / Cross-diamond (convex diamond + crisp cardinal rays).
+					const float arm_len = outer_r * 2.0f;
+					const float arm_w = std::max(2.5f, radius * 0.62f);
+					list.draw_rect(
+						labrador::RectangleF(cx - arm_w * 0.5f, cy - outer_r, arm_w, arm_len),
+						dark_outline);
+					list.draw_rect(
+						labrador::RectangleF(cx - outer_r, cy - arm_w * 0.5f, arm_len, arm_w),
+						dark_outline);
+					draw_regular_ngon(list, c, outer_r, dark_outline, 0.0f, 4);
+					draw_regular_ngon(list, c, inner_r, hi_ring, 0.0f, 4);
+					const float r_w = std::max(1.5f, arm_w - 1.6f);
+					list.draw_rect(
+						labrador::RectangleF(cx - r_w * 0.5f, cy - inner_r + 0.5f, r_w, (inner_r - 0.5f) * 2.0f),
+						colour);
+					list.draw_rect(
+						labrador::RectangleF(cx - inner_r + 0.5f, cy - r_w * 0.5f, (inner_r - 0.5f) * 2.0f, r_w),
+						colour);
+					draw_regular_ngon(list, c, pip_r, colour, 0.0f, 4);
+					break;
+				}
+				case rules::ManaColor::blue:
+				{
+					// U = Water drop (pointed teardrop: triangle crown + rounded base).
+					auto draw_drop = [&](float s, const labrador::Colour& col)
+					{
+						const float r = s;
+						const std::array<labrador::Vector2F, 6> drop = {{
+							labrador::Vector2F(cx, cy - r * 1.15f),
+							labrador::Vector2F(cx + r * 0.90f, cy + r * 0.05f),
+							labrador::Vector2F(cx + r * 0.72f, cy + r * 0.80f),
+							labrador::Vector2F(cx, cy + r * 1.05f),
+							labrador::Vector2F(cx - r * 0.72f, cy + r * 0.80f),
+							labrador::Vector2F(cx - r * 0.90f, cy + r * 0.05f),
+						}};
+						list.draw_polygon(drop, col);
+					};
+					draw_drop(outer_r, dark_outline);
+					draw_drop(inner_r, hi_ring);
+					draw_drop(pip_r, colour);
+					break;
+				}
+				case rules::ManaColor::black:
+				{
+					// B = Diamond / Skull pip (bold diamond with high-contrast inner rim).
+					draw_regular_ngon(list, c, outer_r, dark_outline, 0.0f, 4);
+					draw_regular_ngon(list, c, inner_r, hi_ring, 0.0f, 4);
+					draw_regular_ngon(list, c, pip_r, colour, 0.0f, 4);
+					// Small top skull-notch dots when pip is large enough to remain legible.
+					if (radius >= 4.5f)
+					{
+						list.draw_rect(labrador::RectangleF(cx - 2.0f, cy - 1.5f, 1.0f, 1.0f), dark_outline);
+						list.draw_rect(labrador::RectangleF(cx + 1.0f, cy - 1.5f, 1.0f, 1.0f), dark_outline);
+					}
+					break;
+				}
+				case rules::ManaColor::red:
+				{
+					// R = Triangle / Flame (upward-pointing equilateral triangle).
+					auto draw_flame_tri = [&](float s, const labrador::Colour& col)
+					{
+						const float y_off = s * 0.14f;
+						const std::array<labrador::Vector2F, 3> tri = {{
+							labrador::Vector2F(cx, cy - s * 1.15f + y_off),
+							labrador::Vector2F(cx + s * 1.12f, cy + s * 0.88f + y_off),
+							labrador::Vector2F(cx - s * 1.12f, cy + s * 0.88f + y_off),
+						}};
+						list.draw_polygon(tri, col);
+					};
+					draw_flame_tri(outer_r, dark_outline);
+					draw_flame_tri(inner_r, hi_ring);
+					draw_flame_tri(pip_r, colour);
+					break;
+				}
+				case rules::ManaColor::green:
+				{
+					// G = Hexagon / Leaf.
+					constexpr float flat_top = 0.0f;
+					draw_regular_ngon(list, c, outer_r, dark_outline, flat_top, 6);
+					draw_regular_ngon(list, c, inner_r, hi_ring, flat_top, 6);
+					draw_regular_ngon(list, c, pip_r, colour, flat_top, 6);
+					break;
+				}
+				}
+			}
+
+			const float size = radius * 2.0f;
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				labrador::RectangleF(cx - radius, cy - radius, size, size),
+				label,
+				ink);
+			return;
+		}
+
 		const float size = radius * 2.0f;
 		const float x = std::floor(center.x - radius);
 		const float y = std::floor(center.y - radius);
 		list.draw_rect(
 			labrador::RectangleF(x - 1.0f, y - 1.0f, size + 2.0f, size + 2.0f),
-			labrador::Colour(10, 12, 18));
+			dark_outline);
 		list.draw_rect(labrador::RectangleF(x, y, size, size), colour);
 		draw_centered_text(
 			list,
@@ -591,7 +846,7 @@ namespace manaclub::game
 			small_font,
 			labrador::RectangleF(x, y, size, size),
 			label,
-			contrasting_ink(colour));
+			ink);
 	}
 
 	void draw_mana_cost(
@@ -608,35 +863,37 @@ namespace manaclub::game
 		{
 			labrador::Colour colour;
 			std::string label;
+			std::optional<rules::ManaColor> color_hint;
 		};
 		std::vector<Pip> pips;
 		if (cost.empty())
 		{
-			pips.push_back(Pip{ palette.mana_generic, "0" });
+			pips.push_back(Pip{ palette.mana_generic, "0", std::nullopt });
 		}
 		else
 		{
 			if (cost.generic > 0)
 			{
-				pips.push_back(Pip{ palette.mana_generic, std::to_string(cost.generic) });
+				pips.push_back(Pip{ palette.mana_generic, std::to_string(cost.generic), std::nullopt });
 			}
 			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 			{
-				const char ch = rules::to_char(static_cast<rules::ManaColor>(c));
+				const auto mc = static_cast<rules::ManaColor>(c);
+				const char ch = rules::to_char(mc);
 				for (int i = 0; i < cost.colored[c]; ++i)
 				{
-					pips.push_back(Pip{ palette.mana_colors[c], std::string(1, ch) });
+					pips.push_back(Pip{ palette.mana_colors[c], std::string(1, ch), mc });
 				}
 			}
 		}
 
-		const float step = radius * 2.0f + 1.5f;
+		const float step = radius * 2.0f + (g_colorblind_mode ? 2.5f : 1.5f);
 		float cx = right_x - radius;
 		for (std::size_t i = pips.size(); i > 0; --i)
 		{
 			const Pip& pip = pips[i - 1];
 			draw_mana_pip(list, resources, small_font, labrador::Vector2F(cx, center_y),
-				pip.colour, pip.label, radius);
+				pip.colour, pip.label, radius, pip.color_hint);
 			cx -= step;
 		}
 	}
@@ -691,10 +948,16 @@ namespace manaclub::game
 				? 8.0f
 				: std::max(16.0f, resources.measure_text(small_font, entry.label).x + 3.0f);
 			const labrador::RectangleF box(cur_x, y, box_w, 9.0f);
+			if (g_colorblind_mode)
+			{
+				list.draw_rect(
+					labrador::RectangleF(box.x - 1.0f, box.y - 1.0f, box.width + 2.0f, box.height + 2.0f),
+					labrador::Colour(8, 10, 14));
+			}
 			list.draw_rect(box, entry.bg);
 			draw_centered_text(list, resources, small_font, box, entry.label,
 				contrasting_ink(entry.bg));
-			cur_x += box_w + 1.5f;
+			cur_x += box_w + (g_colorblind_mode ? 2.5f : 1.5f);
 		}
 	}
 

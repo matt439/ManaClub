@@ -153,16 +153,18 @@ namespace manaclub::game
 		this->toast_timer_ = 0.0f;
 		this->toast_is_success_ = false;
 		this->anim_time_ = 0.0f;
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->rebuild_filtered_puzzles();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::puzzle);
 	}
 
 	void PuzzleState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->refresh_view();
 		this->rebuild_filtered_puzzles();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::puzzle);
 	}
 
 	void PuzzleState::refresh_view()
@@ -362,6 +364,7 @@ namespace manaclub::game
 		const world::PuzzleDef puzzle = puzzles[pack_puzzle_index];
 		const std::string puzzle_id = puzzle.id;
 
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		auto duel = DuelState::create_puzzle(
 			this->session_,
@@ -419,41 +422,42 @@ namespace manaclub::game
 		this->clamp_page_and_selection();
 
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		bool back_requested = kb.pressed(labrador::Key::escape);
-		bool confirm_requested = kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space);
+		bool back_requested = ui.is_pressed(UiNavAction::cancel);
+		bool confirm_requested = ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start);
 		int page_delta = 0;
 		int sel_delta = 0;
 		int filter_delta = 0;
 
-		if (kb.pressed(labrador::Key::left) || kb.pressed(labrador::Key::a))
+		if (ui.is_pressed(UiNavAction::left))
 		{
 			page_delta -= 1;
 		}
-		if (kb.pressed(labrador::Key::right) || kb.pressed(labrador::Key::d))
+		if (ui.is_pressed(UiNavAction::right))
 		{
 			page_delta += 1;
 		}
-		if (kb.pressed(labrador::Key::up) || kb.pressed(labrador::Key::w))
+		if (ui.is_pressed(UiNavAction::up))
 		{
 			sel_delta -= 1;
 		}
-		if (kb.pressed(labrador::Key::down) || kb.pressed(labrador::Key::s))
+		if (ui.is_pressed(UiNavAction::down))
 		{
 			sel_delta += 1;
 		}
-		if (kb.pressed(labrador::Key::tab) || kb.pressed(labrador::Key::e))
+		if (ui.is_pressed(UiNavAction::tab_next))
 		{
 			filter_delta += 1;
 		}
-		if (kb.pressed(labrador::Key::q))
+		if (ui.is_pressed(UiNavAction::tab_prev))
 		{
 			filter_delta -= 1;
 		}
@@ -476,42 +480,6 @@ namespace manaclub::game
 		{
 			this->set_filter(PuzzleFilter::hard);
 			return;
-		}
-
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
-		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
-			{
-				back_requested = true;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::a))
-			{
-				confirm_requested = true;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
-			{
-				page_delta -= 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_right))
-			{
-				page_delta += 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_up))
-			{
-				sel_delta -= 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_down))
-			{
-				sel_delta += 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::left_shoulder))
-			{
-				filter_delta -= 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::right_shoulder))
-			{
-				filter_delta += 1;
-			}
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
@@ -561,6 +529,7 @@ namespace manaclub::game
 
 		if (back_requested)
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -880,6 +849,11 @@ namespace manaclub::game
 						r_col,
 						pal.bg,
 						r_col);
+				}
+
+				if (selected && this->session_->last_ui_input().show_focus_ring())
+				{
+					draw_focus_ring(list, card, pal, this->anim_time_);
 				}
 			}
 		}

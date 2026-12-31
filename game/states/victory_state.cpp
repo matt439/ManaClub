@@ -63,7 +63,9 @@ namespace manaclub::game
 
 	void VictoryState::init()
 	{
+		this->session_->stop_rumble();
 		this->session_->victory_shown_this_session = true;
+		this->session_->audio.request_bgm(BgmTrack::victory);
 		this->session_->audio.play_sfx(SfxId::victory_fanfare);
 		this->refresh_view();
 	}
@@ -87,14 +89,23 @@ namespace manaclub::game
 		this->session_->poll_audio(dt);
 		this->anim_time_ += dt;
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		if (keyboard.pressed(labrador::Key::escape))
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
+		{
+			this->session_->stop_rumble();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->pop();
 			return;
 		}
@@ -102,6 +113,7 @@ namespace manaclub::game
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (ptr.tap_released && contains(offset_rect_y(continue_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->pop();
 		}
@@ -285,5 +297,10 @@ namespace manaclub::game
 		draw_button(
 			list, resources, session.mono_font, offset_rect_y(continue_btn, eh),
 			"CONTINUE POST-GAME", palette, true, false, true);
+
+		if (session.last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(list, offset_rect_y(continue_btn, eh), palette, this->anim_time_);
+		}
 	}
 }

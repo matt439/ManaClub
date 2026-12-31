@@ -1,0 +1,352 @@
+#include "game/ui_input.h"
+
+#include "engine/input/gamepad.h"
+#include "engine/input/gamepads.h"
+#include "engine/input/keyboard.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		constexpr std::size_t action_index(UiNavAction action) noexcept
+		{
+			return static_cast<std::size_t>(action);
+		}
+
+		bool is_directional(UiNavAction action) noexcept
+		{
+			return action_index(action) < 4u;
+		}
+
+		// Threshold applied to the already deadzone-filtered left stick vector
+		// to convert radial deflection into discrete cardinal/diagonal nav bits.
+		// Not a second deadzone call: apply_deadzone() is invoked exactly once
+		// per connected slot.
+		constexpr float stick_axis_threshold = 0.20f;
+
+		void merge_keyboard_held(
+			const labrador::Keyboard& keyboard,
+			std::array<bool, ui_nav_action_count>& held) noexcept
+		{
+			if (!keyboard.focused())
+			{
+				return;
+			}
+
+			const labrador::KeyboardState& state = keyboard.state();
+			auto down = [&state](labrador::Key key) noexcept {
+				return state.is_down(key);
+			};
+
+			if (down(labrador::Key::up) || down(labrador::Key::w))
+			{
+				held[action_index(UiNavAction::up)] = true;
+			}
+			if (down(labrador::Key::down) || down(labrador::Key::s))
+			{
+				held[action_index(UiNavAction::down)] = true;
+			}
+			if (down(labrador::Key::left) || down(labrador::Key::a))
+			{
+				held[action_index(UiNavAction::left)] = true;
+			}
+			if (down(labrador::Key::right) || down(labrador::Key::d))
+			{
+				held[action_index(UiNavAction::right)] = true;
+			}
+			if (down(labrador::Key::enter) || down(labrador::Key::space))
+			{
+				held[action_index(UiNavAction::confirm)] = true;
+			}
+			if (down(labrador::Key::escape) || down(labrador::Key::backspace))
+			{
+				held[action_index(UiNavAction::cancel)] = true;
+			}
+			if (down(labrador::Key::z))
+			{
+				held[action_index(UiNavAction::alt_x)] = true;
+			}
+			if (down(labrador::Key::x))
+			{
+				held[action_index(UiNavAction::alt_y)] = true;
+			}
+
+			const bool shift = down(labrador::Key::shift);
+			const bool tab = down(labrador::Key::tab);
+			if (down(labrador::Key::q) || down(labrador::Key::page_up) || (shift && tab))
+			{
+				held[action_index(UiNavAction::tab_prev)] = true;
+			}
+			if (down(labrador::Key::e) || down(labrador::Key::page_down) || (!shift && tab))
+			{
+				held[action_index(UiNavAction::tab_next)] = true;
+			}
+			if (down(labrador::Key::p) || down(labrador::Key::enter))
+			{
+				held[action_index(UiNavAction::start)] = true;
+			}
+			if (tab)
+			{
+				held[action_index(UiNavAction::back)] = true;
+			}
+		}
+
+		bool sample_gamepad_slot(
+			const labrador::GamepadState& state,
+			std::array<bool, ui_nav_action_count>& held) noexcept
+		{
+			if (!state.connected)
+			{
+				return false;
+			}
+
+			bool slot_active = false;
+			auto set = [&held, &slot_active](UiNavAction action) noexcept {
+				held[action_index(action)] = true;
+				slot_active = true;
+			};
+
+			// Single deadzone pass on the raw analogue stick.
+			const labrador::Vector2F stick =
+				labrador::apply_deadzone(state.left_stick, ui_input_stick_deadzone);
+
+			if (state.is_down(labrador::GamepadButton::dpad_up) ||
+				stick.y < -stick_axis_threshold)
+			{
+				set(UiNavAction::up);
+			}
+			if (state.is_down(labrador::GamepadButton::dpad_down) ||
+				stick.y > stick_axis_threshold)
+			{
+				set(UiNavAction::down);
+			}
+			if (state.is_down(labrador::GamepadButton::dpad_left) ||
+				stick.x < -stick_axis_threshold)
+			{
+				set(UiNavAction::left);
+			}
+			if (state.is_down(labrador::GamepadButton::dpad_right) ||
+				stick.x > stick_axis_threshold)
+			{
+				set(UiNavAction::right);
+			}
+			if (state.is_down(labrador::GamepadButton::a))
+			{
+				set(UiNavAction::confirm);
+			}
+			if (state.is_down(labrador::GamepadButton::b))
+			{
+				set(UiNavAction::cancel);
+			}
+			if (state.is_down(labrador::GamepadButton::x))
+			{
+				set(UiNavAction::alt_x);
+			}
+			if (state.is_down(labrador::GamepadButton::y))
+			{
+				set(UiNavAction::alt_y);
+			}
+			if (state.is_down(labrador::GamepadButton::left_shoulder))
+			{
+				set(UiNavAction::tab_prev);
+			}
+			if (state.is_down(labrador::GamepadButton::right_shoulder))
+			{
+				set(UiNavAction::tab_next);
+			}
+			if (state.is_down(labrador::GamepadButton::start))
+			{
+				set(UiNavAction::start);
+			}
+			if (state.is_down(labrador::GamepadButton::back))
+			{
+				set(UiNavAction::back);
+			}
+
+			return slot_active;
+		}
+	} // namespace
+
+	void UiInput::reset() noexcept
+	{
+		this->prev_held_.fill(false);
+		this->dir_repeat_timer_.fill(0.0f);
+		this->visual_mode_ = InputVisualMode::pointer;
+		this->last_active_gamepad_slot_ = -1;
+	}
+
+	UiInputSnapshot UiInput::update(
+		float dt,
+		const labrador::Keyboard* keyboard,
+		const labrador::Gamepads* gamepads,
+		bool pointer_active)
+	{
+		const float safe_dt = (std::isfinite(dt) && dt > 0.0f) ? dt : 0.0f;
+
+		UiInputSnapshot snapshot;
+		snapshot.any_pointer_input = pointer_active;
+
+		if (keyboard != nullptr)
+		{
+			merge_keyboard_held(*keyboard, snapshot.held);
+		}
+
+		if (gamepads != nullptr)
+		{
+			if (this->last_active_gamepad_slot_ >= 0 &&
+				this->last_active_gamepad_slot_ < labrador::Gamepads::max_count &&
+				!gamepads->connected(this->last_active_gamepad_slot_))
+			{
+				this->last_active_gamepad_slot_ = -1;
+			}
+
+			for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+			{
+				const labrador::GamepadState& state = gamepads->state(slot);
+				if (sample_gamepad_slot(state, snapshot.held))
+				{
+					this->last_active_gamepad_slot_ = slot;
+				}
+			}
+		}
+		else
+		{
+			this->last_active_gamepad_slot_ = -1;
+		}
+
+		bool any_nav_edge = false;
+		for (std::size_t i = 0; i < ui_nav_action_count; ++i)
+		{
+			const auto action = static_cast<UiNavAction>(i);
+			const bool now_held = snapshot.held[i];
+			const bool rising_edge = now_held && !this->prev_held_[i];
+
+			if (now_held)
+			{
+				snapshot.any_nav_input = true;
+			}
+
+			if (is_directional(action))
+			{
+				if (!now_held)
+				{
+					this->dir_repeat_timer_[i] = 0.0f;
+					snapshot.pressed[i] = false;
+				}
+				else if (rising_edge)
+				{
+					snapshot.pressed[i] = true;
+					this->dir_repeat_timer_[i] = ui_input_repeat_initial_delay;
+				}
+				else
+				{
+					this->dir_repeat_timer_[i] -= safe_dt;
+					if (this->dir_repeat_timer_[i] <= 0.0f)
+					{
+						snapshot.pressed[i] = true;
+						this->dir_repeat_timer_[i] = ui_input_repeat_interval;
+					}
+				}
+			}
+			else
+			{
+				snapshot.pressed[i] = rising_edge;
+			}
+
+			if (snapshot.pressed[i])
+			{
+				any_nav_edge = true;
+			}
+
+			this->prev_held_[i] = now_held;
+		}
+
+		if (any_nav_edge)
+		{
+			this->visual_mode_ = InputVisualMode::nav;
+		}
+		else if (pointer_active)
+		{
+			this->visual_mode_ = InputVisualMode::pointer;
+		}
+		else if (snapshot.any_nav_input)
+		{
+			this->visual_mode_ = InputVisualMode::nav;
+		}
+
+		snapshot.visual_mode = this->visual_mode_;
+		return snapshot;
+	}
+
+	bool trigger_gamepad_rumble(
+		labrador::Gamepads* gamepads,
+		bool rumble_enabled,
+		bool reduce_motion,
+		float low_freq,
+		float high_freq,
+		float seconds,
+		int preferred_slot) noexcept
+	{
+		if (gamepads == nullptr || !rumble_enabled || reduce_motion)
+		{
+			return false;
+		}
+		if (!std::isfinite(low_freq) || !std::isfinite(high_freq) || !std::isfinite(seconds))
+		{
+			return false;
+		}
+		if (seconds <= 0.0f)
+		{
+			return false;
+		}
+
+		labrador::Vibration request;
+		request.low_frequency = std::clamp(low_freq, 0.0f, 1.0f);
+		request.high_frequency = std::clamp(high_freq, 0.0f, 1.0f);
+		request.seconds = std::min(seconds, labrador::max_vibration_seconds);
+
+		if (request.low_frequency == 0.0f && request.high_frequency == 0.0f)
+		{
+			return false;
+		}
+
+		if (preferred_slot >= 0 &&
+			preferred_slot < labrador::Gamepads::max_count &&
+			gamepads->connected(preferred_slot))
+		{
+			return gamepads->vibrate(preferred_slot, request) ==
+				labrador::VibrationResult::submitted;
+		}
+
+		bool any_submitted = false;
+		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		{
+			if (!gamepads->connected(slot))
+			{
+				continue;
+			}
+			if (gamepads->vibrate(slot, request) ==
+				labrador::VibrationResult::submitted)
+			{
+				any_submitted = true;
+			}
+		}
+		return any_submitted;
+	}
+
+	void stop_all_gamepad_rumble(labrador::Gamepads* gamepads) noexcept
+	{
+		if (gamepads == nullptr)
+		{
+			return;
+		}
+
+		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		{
+			gamepads->stop_vibration(slot);
+		}
+	}
+}

@@ -60,5 +60,8 @@ namespace manaclub::game
 		int current_owned_count_ = 0;
 		std::string wrapped_rules_;
 		std::string wrapped_flavor_;
+		std::size_t focus_zone_ = 2; // 0 = filter, 1 = card browse, 2 = bottom bar
+		std::size_t focus_col_ = 2;  // filter: 0..2, bottom: 0=prev,1=back,2=next
+		float focus_pulse_ = 0.0f;
 	};
 }

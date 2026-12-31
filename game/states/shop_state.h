@@ -70,6 +70,7 @@ namespace manaclub::game
 		std::string inspected_wrapped_flavor_;
 
 		float pulse_time_ = 0.0f;
+		std::size_t focus_index_ = 0;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		bool toast_is_success_ = false;

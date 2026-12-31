@@ -127,16 +127,34 @@ namespace manaclub::game
 		this->toast_timer_ = 0.0f;
 		this->toast_is_success_ = false;
 		this->anim_time_ = 0.0f;
+		this->session_->stop_rumble();
 		this->ensure_bounties_ready();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
+		for (const world::ActiveBounty& bounty : this->session_->save.active_bounties)
+		{
+			if (bounty.completed)
+			{
+				this->session_->audio.play_sfx(SfxId::bounty_complete);
+				break;
+			}
+		}
 	}
 
 	void BountyBoardState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->ensure_bounties_ready();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
+		for (const world::ActiveBounty& bounty : this->session_->save.active_bounties)
+		{
+			if (bounty.completed)
+			{
+				this->session_->audio.play_sfx(SfxId::bounty_complete);
+				break;
+			}
+		}
 	}
 
 	void BountyBoardState::refresh_view()
@@ -249,26 +267,27 @@ namespace manaclub::game
 		this->clamp_selection();
 
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		bool back_requested = kb.pressed(labrador::Key::escape);
+		bool back_requested = ui.is_pressed(UiNavAction::cancel);
 		bool reroll_requested =
 			kb.pressed(labrador::Key::r) ||
-			kb.pressed(labrador::Key::enter) ||
-			kb.pressed(labrador::Key::space);
+			ui.is_pressed(UiNavAction::confirm) ||
+			ui.is_pressed(UiNavAction::alt_x);
 		int sel_delta = 0;
 
-		if (kb.pressed(labrador::Key::up) || kb.pressed(labrador::Key::w))
+		if (ui.is_pressed(UiNavAction::up))
 		{
 			sel_delta -= 1;
 		}
-		if (kb.pressed(labrador::Key::down) || kb.pressed(labrador::Key::s))
+		if (ui.is_pressed(UiNavAction::down))
 		{
 			sel_delta += 1;
 		}
@@ -289,27 +308,6 @@ namespace manaclub::game
 			this->selected_slot_ = 2;
 			this->clamp_selection();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-		}
-
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
-		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
-			{
-				back_requested = true;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::a) ||
-				pads.pressed(slot, labrador::GamepadButton::x))
-			{
-				reroll_requested = true;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_up))
-			{
-				sel_delta -= 1;
-			}
-			if (pads.pressed(slot, labrador::GamepadButton::dpad_down))
-			{
-				sel_delta += 1;
-			}
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
@@ -349,6 +347,7 @@ namespace manaclub::game
 
 		if (back_requested)
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -556,6 +555,11 @@ namespace manaclub::game
 				reroll_ready,
 				false,
 				reroll_ready);
+
+			if (selected && this->session_->last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(list, card, pal, this->anim_time_);
+			}
 		}
 
 		// Optional toast feedback or compact key hint anchored to adaptive bottom.

@@ -297,8 +297,14 @@ namespace manaclub::game
 
 	void LimitedState::init()
 	{
+		this->launcher_focus_ = 0;
+		this->deck_cursor_row_ = 0;
+		this->gauntlet_focus_ = 0;
+		this->stats_modal_focus_ = 0;
+		this->abandon_modal_focus_ = 0;
+		this->session_->stop_rumble();
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 		this->rebuild_basic_lands();
 
 		if (this->resumed_init_ && this->has_active_run_)
@@ -328,8 +334,9 @@ namespace manaclub::game
 
 	void LimitedState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 
 		if (this->pending_resume_sync_)
 		{
@@ -830,6 +837,19 @@ namespace manaclub::game
 		{
 			this->deck_page_ = pages - 1;
 		}
+		const std::size_t start = this->deck_page_ * deck_rows_per_page;
+		if (start >= this->filtered_card_ids_.size())
+		{
+			this->deck_cursor_row_ = 0;
+		}
+		else
+		{
+			const std::size_t visible = std::min(deck_rows_per_page, this->filtered_card_ids_.size() - start);
+			if (this->deck_cursor_row_ >= visible)
+			{
+				this->deck_cursor_row_ = visible - 1;
+			}
+		}
 	}
 
 	std::size_t LimitedState::deck_page_count() const noexcept
@@ -1092,6 +1112,7 @@ namespace manaclub::game
 			}
 		}
 
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		auto duel = DuelState::create_resumed(
 			this->session_,
@@ -1185,6 +1206,7 @@ namespace manaclub::game
 		}
 		pending.erase(pending.begin());
 		this->session_->persist_save();
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
@@ -1259,14 +1281,16 @@ namespace manaclub::game
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
 		}
 
-		this->handle_keyboard();
-
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+
+		this->handle_keyboard(ui);
 
 		if (ptr.long_pressed)
 		{
@@ -1279,10 +1303,9 @@ namespace manaclub::game
 		}
 	}
 
-	void LimitedState::handle_keyboard()
+	void LimitedState::handle_keyboard(const UiInputSnapshot& ui)
 	{
-		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		if (kb.pressed(labrador::Key::escape))
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			if (this->inspected_card_id_.has_value())
 			{
@@ -1306,48 +1329,150 @@ namespace manaclub::game
 			{
 				this->save_limited_resume();
 			}
+			this->session_->stop_rumble();
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
 		}
 
-		if (this->inspected_card_id_.has_value() || this->abandon_modal_open_ ||
-			this->stats_modal_open_)
+		if (this->inspected_card_id_.has_value())
 		{
+			if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::alt_x) ||
+				ui.is_pressed(UiNavAction::alt_y))
+			{
+				this->close_inspector();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+		if (this->abandon_modal_open_)
+		{
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->abandon_modal_focus_ = 1 - this->abandon_modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->abandon_modal_focus_ == 1)
+				{
+					this->abandon_run();
+				}
+				else
+				{
+					this->abandon_modal_open_ = false;
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+			}
+			return;
+		}
+		if (this->stats_modal_open_)
+		{
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::confirm))
+			{
+				this->stats_modal_open_ = false;
+				if (this->stats_modal_focus_ == 0)
+				{
+					this->apply_auto_build();
+				}
+				else
+				{
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+			}
 			return;
 		}
 
-		if (this->view_ == View::drafting)
+		if (this->view_ == View::launcher)
+		{
+			if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::left))
+			{
+				this->launcher_focus_ = (this->launcher_focus_ + 2) % 3;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::down) || ui.is_pressed(UiNavAction::right))
+			{
+				this->launcher_focus_ = (this->launcher_focus_ + 1) % 3;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
+			{
+				if (this->launcher_focus_ == 0)
+				{
+					this->start_new_run(world::LimitedFormat::sealed);
+				}
+				else if (this->launcher_focus_ == 1)
+				{
+					this->start_new_run(world::LimitedFormat::draft);
+				}
+				else
+				{
+					this->session_->stop_rumble();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->context()->pop();
+				}
+			}
+		}
+		else if (this->view_ == View::drafting)
 		{
 			const std::size_t pack_size = this->run_.current_packs[0].size();
-			if (pack_size > 0)
+			if (ui.is_pressed(UiNavAction::tab_prev))
+			{
+				this->step_draft_page(-1);
+			}
+			else if (ui.is_pressed(UiNavAction::tab_next))
+			{
+				this->step_draft_page(1);
+			}
+			else if (ui.is_pressed(UiNavAction::alt_y))
+			{
+				this->abandon_modal_focus_ = 0;
+				this->abandon_modal_open_ = true;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (pack_size > 0)
 			{
 				const std::size_t cur = this->draft_selected_index_.value_or(0);
-				if (kb.pressed(labrador::Key::left) && cur > 0)
+				if (ui.is_pressed(UiNavAction::left) && cur > 0)
 				{
 					this->draft_selected_index_ = cur - 1;
 					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
-				else if (kb.pressed(labrador::Key::right) && cur + 1 < pack_size)
+				else if (ui.is_pressed(UiNavAction::right) && cur + 1 < pack_size)
 				{
 					this->draft_selected_index_ = cur + 1;
 					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
-				else if (kb.pressed(labrador::Key::up) && cur >= draft_cols)
+				else if (ui.is_pressed(UiNavAction::up) && cur >= draft_cols)
 				{
 					this->draft_selected_index_ = cur - draft_cols;
 					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
-				else if (kb.pressed(labrador::Key::down) && cur + draft_cols < pack_size)
+				else if (ui.is_pressed(UiNavAction::down) && cur + draft_cols < pack_size)
 				{
 					this->draft_selected_index_ = cur + draft_cols;
 					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
-				else if (kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space))
+				else if (ui.is_pressed(UiNavAction::alt_x))
+				{
+					if (this->draft_selected_index_.has_value() && *this->draft_selected_index_ < pack_size)
+					{
+						this->open_inspector(this->run_.current_packs[0][*this->draft_selected_index_]);
+					}
+				}
+				else if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
 				{
 					this->confirm_draft_pick();
 				}
@@ -1355,26 +1480,136 @@ namespace manaclub::game
 		}
 		else if (this->view_ == View::deck_building)
 		{
-			if (kb.pressed(labrador::Key::left))
+			const std::size_t start = this->deck_page_ * deck_rows_per_page;
+			const std::size_t visible = (start < this->filtered_card_ids_.size())
+				? std::min(deck_rows_per_page, this->filtered_card_ids_.size() - start)
+				: 0u;
+			if (this->deck_cursor_row_ >= visible)
 			{
-				this->step_deck_page(-1);
+				this->deck_cursor_row_ = visible > 0 ? visible - 1 : 0;
 			}
-			else if (kb.pressed(labrador::Key::right))
+
+			if (ui.is_pressed(UiNavAction::tab_prev))
 			{
-				this->step_deck_page(1);
+				this->set_deck_list_mode(DeckListMode::deck);
 			}
-			else if ((kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space)) &&
-				this->validation_.valid)
+			else if (ui.is_pressed(UiNavAction::tab_next))
 			{
-				this->confirm_deck_and_enter_gauntlet();
+				this->set_deck_list_mode(DeckListMode::pool);
+			}
+			else if (ui.is_pressed(UiNavAction::alt_y))
+			{
+				this->cycle_type_filter();
+			}
+			else if (ui.is_pressed(UiNavAction::up) && visible > 0)
+			{
+				if (this->deck_cursor_row_ > 0)
+				{
+					--this->deck_cursor_row_;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->deck_page_ > 0)
+				{
+					this->step_deck_page(-1);
+					this->deck_cursor_row_ = deck_rows_per_page - 1;
+				}
+			}
+			else if (ui.is_pressed(UiNavAction::down) && visible > 0)
+			{
+				if (this->deck_cursor_row_ + 1 < visible)
+				{
+					++this->deck_cursor_row_;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->deck_page_ + 1 < this->deck_page_count())
+				{
+					this->step_deck_page(1);
+					this->deck_cursor_row_ = 0;
+				}
+			}
+			else if (ui.is_pressed(UiNavAction::left))
+			{
+				if (visible > 0)
+				{
+					this->remove_card_from_deck(this->filtered_card_ids_[start + this->deck_cursor_row_]);
+				}
+				else
+				{
+					this->step_deck_page(-1);
+				}
+			}
+			else if (ui.is_pressed(UiNavAction::right))
+			{
+				if (visible > 0)
+				{
+					this->add_card_to_deck(this->filtered_card_ids_[start + this->deck_cursor_row_]);
+				}
+				else
+				{
+					this->step_deck_page(1);
+				}
+			}
+			else if (ui.is_pressed(UiNavAction::alt_x) && visible > 0)
+			{
+				this->open_inspector(this->filtered_card_ids_[start + this->deck_cursor_row_]);
+			}
+			else if (ui.is_pressed(UiNavAction::start))
+			{
+				if (this->validation_.valid)
+				{
+					this->confirm_deck_and_enter_gauntlet();
+				}
+				else
+				{
+					this->apply_auto_build();
+				}
+			}
+			else if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (visible > 0)
+				{
+					const std::string& cid = this->filtered_card_ids_[start + this->deck_cursor_row_];
+					if (this->deck_mode_ == DeckListMode::deck)
+					{
+						this->remove_card_from_deck(cid);
+					}
+					else
+					{
+						this->add_card_to_deck(cid);
+					}
+				}
+				else if (this->validation_.valid)
+				{
+					this->confirm_deck_and_enter_gauntlet();
+				}
 			}
 		}
 		else if (this->view_ == View::gauntlet)
 		{
-			if (kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space))
+			const bool has_prize = this->run_.finished && !this->session_->save.pending_bonus_boosters.empty();
+			const bool can_drop = !this->run_.finished;
+			const bool has_middle = has_prize || can_drop;
+			const int count = has_middle ? 3 : 2;
+			if (this->gauntlet_focus_ >= count)
+			{
+				this->gauntlet_focus_ = 0;
+			}
+
+			if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::left))
+			{
+				this->gauntlet_focus_ = (this->gauntlet_focus_ + count - 1) % count;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::down) || ui.is_pressed(UiNavAction::right))
+			{
+				this->gauntlet_focus_ = (this->gauntlet_focus_ + 1) % count;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::start))
 			{
 				if (this->run_.finished)
 				{
+					this->clear_limited_resume();
 					this->has_active_run_ = false;
 					this->view_ = View::launcher;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -1382,6 +1617,51 @@ namespace manaclub::game
 				else
 				{
 					this->launch_current_round();
+				}
+			}
+			else if (ui.is_pressed(UiNavAction::confirm))
+			{
+				const int back_idx = has_middle ? 2 : 1;
+				if (this->gauntlet_focus_ == 0)
+				{
+					if (this->run_.finished)
+					{
+						this->clear_limited_resume();
+						this->has_active_run_ = false;
+						this->view_ = View::launcher;
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+					}
+					else
+					{
+						this->launch_current_round();
+					}
+				}
+				else if (has_middle && this->gauntlet_focus_ == 1)
+				{
+					if (has_prize)
+					{
+						this->open_prize_pack();
+					}
+					else
+					{
+						this->abandon_modal_focus_ = 0;
+						this->abandon_modal_open_ = true;
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+					}
+				}
+				else if (this->gauntlet_focus_ == back_idx)
+				{
+					if (!this->run_.finished)
+					{
+						this->save_limited_resume();
+					}
+					else
+					{
+						this->clear_limited_resume();
+					}
+					this->session_->stop_rumble();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->context()->pop();
 				}
 			}
 		}
@@ -1478,6 +1758,7 @@ namespace manaclub::game
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(launcher_back_btn, eh), pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1501,6 +1782,7 @@ namespace manaclub::game
 		if (contains(draft_back_btn, pos))
 		{
 			this->save_limited_resume();
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1565,6 +1847,7 @@ namespace manaclub::game
 		{
 			this->run_.player_deck = this->deck_entries_;
 			this->save_limited_resume();
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1684,6 +1967,7 @@ namespace manaclub::game
 			{
 				this->clear_limited_resume();
 			}
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1876,6 +2160,22 @@ namespace manaclub::game
 		draw_button(list, resources, mono, offset_rect_y(launcher_back_btn, eh), "BACK", pal);
 		draw_button(list, resources, mono, offset_rect_y(launcher_sealed_btn, eh), "SEALED", pal, true, false, true);
 		draw_button(list, resources, mono, offset_rect_y(launcher_draft_btn, eh), "DRAFT", pal, true, false, true);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			if (this->launcher_focus_ == 0)
+			{
+				draw_focus_ring(list, launcher_sealed_card, pal, this->anim_time_);
+			}
+			else if (this->launcher_focus_ == 1)
+			{
+				draw_focus_ring(list, launcher_draft_card, pal, this->anim_time_);
+			}
+			else
+			{
+				draw_focus_ring(list, offset_rect_y(launcher_back_btn, eh), pal, this->anim_time_);
+			}
+		}
 	}
 
 	void LimitedState::draw_draft(
@@ -1983,6 +2283,11 @@ namespace manaclub::game
 					truncate_text(resources, small, hint, rect.width - 10.0f),
 					labrador::Vector2F(rect.x + 5.0f, meta_y + 15.0f),
 					selected ? pal.accent : pal.text_muted);
+
+				if (selected && this->session_->last_ui_input().show_focus_ring())
+				{
+					draw_focus_ring(list, rect, pal, this->anim_time_);
+				}
 			}
 		}
 
@@ -2337,6 +2642,12 @@ namespace manaclub::game
 				draw_centered_text(list, resources, small, row_count_rect(row),
 					count_label, in_deck > 0 ? pal.accent : pal.text_muted);
 				draw_button(list, resources, mono, row_plus_rect(row), "+", pal, can_add);
+
+				if ((i - start) == this->deck_cursor_row_ &&
+					this->session_->last_ui_input().show_focus_ring())
+				{
+					draw_focus_ring(list, row, pal, this->anim_time_);
+				}
 			}
 		}
 
@@ -2498,6 +2809,30 @@ namespace manaclub::game
 		draw_button(list, resources, mono, offset_rect_y(gauntlet_action_btn, eh),
 			this->run_.finished ? "NEW RUN" : "PLAY MATCH",
 			pal, true, false, !this->run_.finished);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			const bool has_prize = this->run_.finished && !this->session_->save.pending_bonus_boosters.empty();
+			const bool can_drop = !this->run_.finished;
+			const bool has_middle = has_prize || can_drop;
+			const int back_idx = has_middle ? 2 : 1;
+			if (this->gauntlet_focus_ == 0)
+			{
+				draw_focus_ring(list, offset_rect_y(gauntlet_action_btn, eh), pal, this->anim_time_);
+			}
+			else if (has_middle && this->gauntlet_focus_ == 1)
+			{
+				draw_focus_ring(
+					list,
+					has_prize ? offset_rect_y(gauntlet_prize_btn, eh) : gauntlet_drop_btn,
+					pal,
+					this->anim_time_);
+			}
+			else if (this->gauntlet_focus_ == back_idx)
+			{
+				draw_focus_ring(list, offset_rect_y(gauntlet_back_btn, eh), pal, this->anim_time_);
+			}
+		}
 	}
 
 	void LimitedState::draw_stats_modal(
@@ -2602,6 +2937,14 @@ namespace manaclub::game
 
 		draw_button(list, resources, mono, stats_auto_btn, "AUTO-BUILD", pal, true, false, true);
 		draw_button(list, resources, mono, stats_close_btn, "CLOSE", pal);
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(
+				list,
+				this->stats_modal_focus_ == 0 ? stats_auto_btn : stats_close_btn,
+				pal,
+				this->anim_time_);
+		}
 	}
 
 	void LimitedState::draw_abandon_modal(
@@ -2629,6 +2972,14 @@ namespace manaclub::game
 		draw_button(list, resources, mono, abandon_keep_btn, "KEEP", pal);
 		draw_panel(list, abandon_confirm_btn, pal.danger, pal.panel_alt, 2.0f);
 		draw_centered_text(list, resources, mono, abandon_confirm_btn, "DROP", pal.danger);
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(
+				list,
+				this->abandon_modal_focus_ == 0 ? abandon_keep_btn : abandon_confirm_btn,
+				pal,
+				this->anim_time_);
+		}
 	}
 
 	void LimitedState::draw_toast(

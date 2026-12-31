@@ -255,6 +255,11 @@ namespace manaclub::game
 		this->rebuild_rename_keys();
 		this->rebuild_deck_stats();
 		this->rebuild_filtered_cards();
+		this->list_focus_ = 0;
+		this->stats_modal_focus_ = 1;
+		this->rename_focus_ = 0;
+		this->focus_pulse_ = 0.0f;
+		this->session_->stop_rumble();
 		this->refresh_view();
 	}
 
@@ -1081,6 +1086,7 @@ namespace manaclub::game
 		// Top slot bar.
 		if (contains(top_back_btn, pos) || contains(offset_rect_y(bottom_back_btn, eh), pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1227,6 +1233,7 @@ namespace manaclub::game
 	void DeckBuilderState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->focus_pulse_ += dt;
 
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -1241,36 +1248,16 @@ namespace manaclub::game
 			this->cursor_timer_ += dt;
 		}
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
-		const labrador::Gamepads& pads = *this->session_->app->gamepads();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		bool back_pressed = keyboard.pressed(labrador::Key::escape);
-		int page_delta = 0;
-		if (!this->rename_open_ && !this->stats_modal_open_ && !this->inspected_card_id_.has_value())
-		{
-			if (keyboard.pressed(labrador::Key::left)) page_delta -= 1;
-			if (keyboard.pressed(labrador::Key::right)) page_delta += 1;
-		}
-		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
-		{
-			if (pads.pressed(slot, labrador::GamepadButton::b))
-			{
-				back_pressed = true;
-			}
-			if (!this->rename_open_ && !this->stats_modal_open_ && !this->inspected_card_id_.has_value())
-			{
-				if (pads.pressed(slot, labrador::GamepadButton::dpad_left)) page_delta -= 1;
-				if (pads.pressed(slot, labrador::GamepadButton::dpad_right)) page_delta += 1;
-			}
-		}
-
-		if (back_pressed)
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			if (this->inspected_card_id_.has_value())
 			{
@@ -1287,15 +1274,253 @@ namespace manaclub::game
 			}
 			else
 			{
+				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
 			}
 			return;
 		}
 
-		if (page_delta != 0)
+		if (this->inspected_card_id_.has_value())
 		{
-			this->step_page(page_delta);
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				this->close_inspector();
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
+
+		if (this->stats_modal_open_)
+		{
+			if (ui.is_pressed(UiNavAction::alt_x))
+			{
+				this->stats_modal_open_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::alt_y))
+			{
+				this->apply_auto_lands();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->stats_modal_focus_ == 0)
+				{
+					this->apply_auto_lands();
+				}
+				else
+				{
+					this->stats_modal_open_ = false;
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
+
+		if (this->rename_open_)
+		{
+			const std::size_t key_count = this->rename_keys_.size();
+			const std::size_t total_focus = key_count + 2u; // + CANCEL, SAVE
+			if (this->rename_focus_ >= total_focus)
+			{
+				this->rename_focus_ = 0;
+			}
+			if (ui.is_pressed(UiNavAction::left))
+			{
+				this->rename_focus_ = (this->rename_focus_ + total_focus - 1) % total_focus;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::right))
+			{
+				this->rename_focus_ = (this->rename_focus_ + 1) % total_focus;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				if (this->rename_focus_ >= 7) this->rename_focus_ -= 7;
+				else this->rename_focus_ = total_focus - 1;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				if (this->rename_focus_ + 7 < total_focus) this->rename_focus_ += 7;
+				else this->rename_focus_ = total_focus - 1;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->rename_focus_ < key_count)
+				{
+					const labrador::RectangleF r = this->rename_keys_[this->rename_focus_].rect;
+					this->handle_rename_tap(labrador::Vector2F(r.x + r.width * 0.5f, r.y + r.height * 0.5f));
+				}
+				else if (this->rename_focus_ == key_count)
+				{
+					this->close_rename_modal();
+				}
+				else
+				{
+					this->confirm_rename();
+				}
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
+
+		// LB / RB cycles deck slots 0..3.
+		const std::size_t slot_count = this->session_->save.custom_decks.size();
+		if (slot_count > 1)
+		{
+			if (ui.is_pressed(UiNavAction::tab_prev))
+			{
+				this->select_slot((this->selected_slot_ + slot_count - 1) % slot_count);
+				this->list_focus_ = 0;
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::tab_next))
+			{
+				this->select_slot((this->selected_slot_ + 1) % slot_count);
+				this->list_focus_ = 0;
+				return;
+			}
+		}
+
+		// Back button toggles DECK / COLLECTION tab.
+		if (ui.is_pressed(UiNavAction::back))
+		{
+			this->set_mode(this->mode_ == ListMode::deck ? ListMode::collection : ListMode::deck);
+			this->list_focus_ = 0;
+			return;
+		}
+
+		// X opens Stats modal, Y runs Auto-Lands, Start activates current deck slot.
+		if (ui.is_pressed(UiNavAction::alt_x))
+		{
+			this->stats_modal_focus_ = 1;
+			this->stats_modal_open_ = true;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::alt_y))
+		{
+			this->apply_auto_lands();
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::start))
+		{
+			this->try_activate_selected_slot();
+			return;
+		}
+
+		const std::size_t start = this->page_ * rows_per_page;
+		const std::size_t vis_rows = (this->filtered_card_ids_.size() > start)
+			? std::min(rows_per_page, this->filtered_card_ids_.size() - start)
+			: 0;
+		const std::size_t nav_count = vis_rows + 1u; // last item = BACK button
+		if (this->list_focus_ >= nav_count)
+		{
+			this->list_focus_ = 0;
+		}
+
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			if (this->list_focus_ > 0)
+			{
+				this->list_focus_ -= 1;
+			}
+			else if (this->page_ > 0)
+			{
+				this->step_page(-1);
+				this->list_focus_ = rows_per_page - 1;
+			}
+			else
+			{
+				this->list_focus_ = nav_count - 1;
+			}
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			if (this->list_focus_ + 1 < nav_count)
+			{
+				this->list_focus_ += 1;
+			}
+			else if (this->page_ + 1 < this->total_pages())
+			{
+				this->step_page(1);
+				this->list_focus_ = 0;
+			}
+			else
+			{
+				this->list_focus_ = 0;
+			}
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+		{
+			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+			if (this->list_focus_ < vis_rows)
+			{
+				const std::string card_id = this->filtered_card_ids_[start + this->list_focus_];
+				if (lr < 0) this->remove_card(card_id);
+				else this->add_card(card_id);
+			}
+			else
+			{
+				this->step_page(lr);
+			}
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->list_focus_ < vis_rows)
+			{
+				const std::string card_id = this->filtered_card_ids_[start + this->list_focus_];
+				if (this->mode_ == ListMode::collection)
+				{
+					this->add_card(card_id);
+				}
+				else
+				{
+					this->remove_card(card_id);
+				}
+			}
+			else
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+			}
+			return;
 		}
 
 		if (ptr.long_pressed)
@@ -2013,10 +2238,46 @@ namespace manaclub::game
 		if (this->rename_open_)
 		{
 			this->draw_rename_modal(list, resources);
+			if (this->session_->last_ui_input().show_focus_ring())
+			{
+				const std::size_t key_count = this->rename_keys_.size();
+				labrador::RectangleF target = rename_save_btn;
+				if (this->rename_focus_ < key_count)
+				{
+					target = this->rename_keys_[this->rename_focus_].rect;
+				}
+				else if (this->rename_focus_ == key_count)
+				{
+					target = rename_cancel_btn;
+				}
+				draw_focus_ring(list, target, this->session_->palette, this->focus_pulse_);
+			}
 		}
 		if (this->stats_modal_open_)
 		{
 			this->draw_stats_modal(list, resources);
+			if (this->session_->last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(
+					list,
+					this->stats_modal_focus_ == 0 ? stats_auto_btn : stats_close_btn,
+					this->session_->palette,
+					this->focus_pulse_);
+			}
+		}
+		if (!this->rename_open_ && !this->stats_modal_open_ &&
+			!this->inspected_card_id_.has_value() &&
+			this->session_->last_ui_input().show_focus_ring())
+		{
+			const float eh = std::max(0.0f, this->view_height_ - logical_height);
+			const std::size_t start = this->page_ * rows_per_page;
+			const std::size_t vis_rows = (this->filtered_card_ids_.size() > start)
+				? std::min(rows_per_page, this->filtered_card_ids_.size() - start)
+				: 0;
+			const labrador::RectangleF target = (this->list_focus_ < vis_rows)
+				? list_row_rect(this->list_focus_)
+				: offset_rect_y(bottom_back_btn, eh);
+			draw_focus_ring(list, target, this->session_->palette, this->focus_pulse_);
 		}
 		if (this->inspected_card_id_.has_value())
 		{

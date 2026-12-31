@@ -17,7 +17,7 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 5;
+	inline constexpr int current_save_schema_version = 6;
 	inline constexpr std::size_t max_custom_deck_slots = 4;
 
 	enum class DisplayFilter : std::uint8_t
@@ -114,6 +114,8 @@ namespace manaclub::world
 		bool muted = false;
 		DisplayFilter display_filter = DisplayFilter::off;
 		bool reduce_motion = false;
+		bool colorblind_mode = false;
+		bool rumble_enabled = true;
 		int tournaments_won = 0;
 		int best_tournament_round = 0;
 		int current_win_streak = 0;
@@ -163,7 +165,7 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Transparently migrates v1/v2/v3/v4 saves to v5, normalizes schema/slot counts/volumes,
+	// Transparently migrates v1/v2/v3/v4/v5 saves to v6, normalizes schema/slot counts/volumes,
 	// strips unknown card, NPC, club, booster, puzzle, and achievement IDs, and ensures 3 active bounties.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
 

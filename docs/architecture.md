@@ -9,7 +9,7 @@ flowchart TD
     world["ManaClubWorld<br/>(world/ — zero engine deps)"]
     loader["ManaClubPackLoader<br/>(game/pack_loader.* + save_io.* + resume_io.*)"]
     balance["ManaClubBalanceTool CLI<br/>(tools/balance_sim.cpp)"]
-    core["ManaClubCore<br/>(audio, assets, theme, card_renderer, overworld, vfx, layout)"]
+    core["ManaClubCore<br/>(audio, assets, theme, card_renderer, overworld, vfx, transition, ui_input, layout)"]
     app["ManaClub executable<br/>(game/ — 288x512 portrait UI + platform_transfer + post_fx)"]
     packs["Content packs<br/>(content/packs/demo + optional external dir)"]
 
@@ -36,20 +36,19 @@ flowchart TD
   stack/combat/AI). Zero graphics, audio, window, or JSON dependencies.
 - **`ManaClubWorld`** holds pack data structures, deck definitions, club/NPC
   definitions, and pack validation invariants. Links only `ManaClubRules`.
-- **`ManaClubPackLoader`** translates checked JSON files (via Labrador's
-  `JsonDocument` / `JsonValue`) into validated `world::PackData`, handles
-  (`game/pack_loader.*` + `save_io.*` + `resume_io.*`) — translates checked
-  JSON files (via Labrador's `JsonDocument` / `JsonValue`) into validated
-  `world::PackData`, handles versioned save persistence (`save_io.*`, schema
-  v5 with `v1/v2/v3/v4 -> v5` migration), and manages isolated mid-duel /
-  mid-run checkpoints (`resume_io.*`, `resume_<pack_id>.json`, schema v2).
+- **`ManaClubPackLoader`** (`game/pack_loader.*` + `save_io.*` + `resume_io.*`) —
+  translates checked JSON files (via Labrador's `JsonDocument` / `JsonValue`)
+  into validated `world::PackData`, handles versioned save persistence
+  (`save_io.*`, schema v6 with `v1/v2/v3/v4/v5 -> v6` migration), and manages
+  isolated mid-duel / mid-run checkpoints (`resume_io.*`, `resume_<pack_id>.json`,
+  schema v2).
 - **`ManaClubBalanceTool`** (`tools/balance_sim.cpp`) is a headless CLI that
   runs AI-vs-AI round-robin matrices across any pack's decks and reports win
   rates, average turn counts, color stats, and outlier flags.
 - **`ManaClubCore`** packages reusable simulation-facing game helpers
-  (`audio_manager`, `pack_assets`, `ui_theme`, `card_renderer`,
-  `tutorial_script`, `overworld_map`, `duel_vfx`, `duel_layout`) so they can be
-  unit-tested headlessly via `ManaClubGameTests`.
+  (`audio_manager`, `pack_assets`, `ui_theme`, `ui_input`, `card_renderer`,
+  `tutorial_script`, `overworld_map`, `duel_vfx`, `screen_transition`,
+  `duel_layout`) so they can be unit-tested headlessly via `ManaClubGameTests`.
 - **`ManaClub`** is the thin Labrador application shell handling portrait
   presentation, post-processing (`PostFxController` + `handheld_lcd.hlsl`),
   platform save/code transfer (`platform_transfer.*` + Web DOM/file/clipboard
@@ -145,9 +144,13 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
 - **`SettingsState`** exposes audio controls plus persisted `DISPLAY` filter
   (`OFF` / `HANDHELD LCD` / `RETRO CRT` via `PostFxController` +
   `game/shaders/handheld_lcd.hlsl`, synced strictly inside `update()`),
-  `REDUCE MOTION`, **`AI SPEED`** (`NORMAL` / `FAST`), **In-App Pack Switcher**
-  (shown when 2+ staged packs exist and outside mid-duel settings), and Save
-  JSON backup **`EXPORT SAVE` / `IMPORT SAVE`**.
+  `REDUCE MOTION` (defaulting to OS `labrador::prefers_reduced_motion()` on
+  fresh saves), **`COLORBLIND`** (distinct geometric mana-pip shapes +
+  high-contrast outlines rendered centrally through `draw_mana_pip` and
+  `card_renderer`), **`RUMBLE`** (bounded gamepad vibration suppressed when
+  disabled or under `reduce_motion`), **`AI SPEED`** (`NORMAL` / `FAST`),
+  **In-App Pack Switcher** (shown when 2+ staged packs exist and outside
+  mid-duel settings), and Save JSON backup **`EXPORT SAVE` / `IMPORT SAVE`**.
 - **`TitleState`** detects `resume_<pack_id>.json` and offers `RESUME DUEL` /
   `RESUME RUN` + `DISCARD` (auto-discarding corrupt or mismatched-pack snapshots
   with a toast) plus the In-App Pack Switcher.
@@ -174,12 +177,18 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
 - Overlapping hand fan (zero scroll arrows; selected card pops to front) + anchored
   lower-right `PASS`/`RESOLVE` & `CTRL` buttons (plus `-1 TKN` / `ALL N` stepper
   buttons when declaring token stack attackers)
-- **v3.0 duel ergonomics:** centered Modal ("Choose One") option picker,
-  `CYCLE (<cost>)` button beside `CAST`, **`FB`** pill on `G:N` + Flashback cast
-  button in the Graveyard modal, `-` / `+` / `MAX` X-cost stepper with live
-  auto-tap preview, Saga chapter pips (`I/III`) in `SUP:N` + chapter banner,
-  pre-stack Additional Cost picker (creature sacrifice / hand discard) with
-  atomic `CANCEL` refund, and compact active `DuelModifier` HUD badge.
+- **v3.0 duel ergonomics & tactile gestures:** centered Modal ("Choose One")
+  option picker, `CYCLE (<cost>)` button beside `CAST`, **`FB`** pill on
+  `G:N` + Flashback cast button in the Graveyard modal, `-` / `+` / `MAX`
+  X-cost stepper with live auto-tap preview, Saga chapter pips (`I/III`) in
+  `SUP:N` + chapter banner, pre-stack Additional Cost picker (creature sacrifice
+  / hand discard) with atomic `CANCEL` refund, and compact active `DuelModifier`
+  HUD badge. `PointerTracker` drag arbitration (`>= 12 px` threshold before
+  long-press fires) enables drag-to-cast/target from hand (live hover ring +
+  auto-tap preview + drop-on-hand cancel) and drag-to-attack/block (live arrow
+  + combat trade preview badge) alongside intact tap and long-press controls.
+  Full **Keyboard/Gamepad Duel cursoring** navigates Hand / Player Board /
+  Opponent Board / Controls and modals via `UiInput`.
 - Tap/hold any card to open a centered Card Inspector overlay showing equip costs,
   granted stats/keywords, and attached names; mixed-state token stacks pop a
   compact picker only when targeting/equipping needs disambiguation
@@ -227,14 +236,20 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
   `DuelModifier` (`none`, `pauper`, `singleton`, `turbo_mana`, `fast_start`,
   `emblem_power`, `emblem_draw`).
 
-## 5. Save schema v5, Resume schema v2, Transfer, PWA & Duel VFX/Layout
+## 5. Save schema v6, Resume schema v2, Input Parity, Packaging, Web E2E & VFX/Transitions
 
-- **`world::CampaignSave` (`current_save_schema_version = 5`):** Extends v4
-  with `unlocked_achievement_ids`, `active_bounties` (3 slots),
-  `bounty_rotation_seed`, `bounty_reroll_available`, `bounties_completed`,
-  `skirmishes_played`, and `modifier_cups_won`. `sanitize_save` migrates
-  `v1`, `v2`, `v3`, and `v4` saves cleanly to v5 and seeds 3 deterministic
-  bounties when empty.
+- **`world::CampaignSave` (`current_save_schema_version = 6`):** Extends v5
+  with `colorblind_mode` (default `false`) and `rumble_enabled` (default
+  `true`). Fresh saves seed `reduce_motion` from OS
+  `labrador::prefers_reduced_motion()` (explicit player toggles always win on
+  reload). `sanitize_save` migrates `v1`, `v2`, `v3`, `v4`, and `v5` saves
+  cleanly to v6 and seeds 3 deterministic bounties when empty.
+- **`UiInput` (`game/ui_input.*`):** Combines Keyboard and all 4
+  `labrador::Gamepads` slots using combined held-level edge detection, single
+  `labrador::apply_deadzone(...)`, directional auto-repeat, auto-hiding focus
+  rings (`InputVisualMode::pointer` vs `nav`) across **all 17 screens including
+  full Duel cursoring**, and bounded gamepad rumble (`GameSession::trigger_rumble`
+  / `stop_rumble`), verified with `labrador::ScriptedGamepadSource` tests.
 - **`ResumeSnapshot` (`game/resume_io.*`, `resume_<pack_id>.json`,
   `current_resume_schema_version = 2`):** Isolated mid-duel and mid-Limited-run
   checkpoint (never mutates `save_<pack_id>.json`), strictly validated against
@@ -249,15 +264,27 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
 - **`platform_transfer` (`game/platform_transfer.*` + `game/web/shell.html`):**
   Cross-platform Save JSON export/import and clipboard/DOM paste modal for
   `MC1:...` Deck Share Codes (zero canvas soft-keyboard dependency on mobile).
+- **Desktop packaging & Web E2E:** Multi-size original pixel-art Windows icon
+  (`game/icons/manaclub.ico`, wired via `ICON_FILE` in `game/CMakeLists.txt`)
+  plus a zero-dependency Node 22+ CDP Web E2E smoke test
+  (`tools/web_e2e_smoke.mjs`) exercising the `wasm-release` PWA bundle in
+  headless Chrome/Edge WebGL2 at `390x844` portrait resolution.
 - **PWA offline bundle (`game/web/manifest.webmanifest`, `game/web/sw.js`,
   `cmake/stamp_sw.cmake`):** Content-hashed `CACHE_NAME`, atomic precaching,
   query-safe offline navigation fallback, and user-initiated update reload.
-- **`AudioManager` (`game/audio_manager.*`):** Procedural retro SFX memory bank
-  plus multi-note chiptune jingles for victory, defeat, badge earned, puzzle
-  solved, and Limited trophy.
-- **`DuelVfxState` (`game/duel_vfx.*`):** Manages floating numbers, pixel
-  particle bursts, attack lunges, spell projectiles, phase banners, and damped
-  screen shake (suppressed automatically when `reduce_motion` is true).
+- **`AudioManager` (`game/audio_manager.*`):** 6 looping Ogg Vorbis BGM tracks
+  (`club_bgm`, `duel_bgm`, `boss_bgm`, `cup_bgm`, `puzzle_bgm`, `victory_bgm`,
+  with clean fallbacks when optional stems are omitted) plus **30 procedural
+  retro SFX** synthesized into an in-memory `SoundBank` (including
+  `saga_chime`, `cycling_swoosh`, `flashback_echo`, `modal_select`,
+  `bounty_complete`, and `achievement_fanfare`).
+- **`DuelVfxState` (`game/duel_vfx.*`) & `ScreenTransition`
+  (`game/screen_transition.*`):** Manages floating numbers, pixel particle
+  bursts, attack lunges, spell projectiles, **`CardFlight` arcs** (draw → hand,
+  cast → stack/board, leave → `G:N`/`E:N`), **`ClashRing` combat impact
+  bursts**, phase banners, damped screen shake, and **`0.15s` retro palette
+  fade transitions** between overworld doors and duels (all suppressed
+  automatically when `reduce_motion` is true).
 - **`duel_layout` (`game/duel_layout.*`):** Pure geometry helper for portrait
   duel rectangles, creature slots, and overlapping hand fans across adaptive
   heights (`288x512`–`288x640`).

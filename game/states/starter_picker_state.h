@@ -51,5 +51,7 @@ namespace manaclub::game
 		std::optional<std::string> inspected_card_id_;
 		std::string wrapped_rules_;
 		std::string wrapped_flavor_;
+		std::size_t focus_index_ = 0; // 0 = selector, 1..N = key cards, N+1 = start, N+2 = back
+		float focus_pulse_ = 0.0f;
 	};
 }

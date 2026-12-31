@@ -18,12 +18,14 @@ target_link_libraries(ManaClubPackLoader
 add_library(ManaClubCore STATIC
     audio_manager.cpp
     pack_assets.cpp
+    ui_input.cpp
     ui_theme.cpp
     card_renderer.cpp
     tutorial_script.cpp
     overworld_map.cpp
     duel_vfx.cpp
     duel_layout.cpp
+    screen_transition.cpp
 )
 target_include_directories(ManaClubCore PUBLIC
     "${CMAKE_SOURCE_DIR}"
@@ -63,6 +65,7 @@ labrador_add_game(ManaClub
         states/duel_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html
+    ICON_FILE icons/manaclub.ico
     DPI_MANIFEST dpi_aware.manifest
     WEB_PRELOAD_DIR "${MANACLUB_STAGED_CONTENT_DIR}"
     LIBRARIES

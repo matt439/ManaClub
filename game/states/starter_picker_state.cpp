@@ -48,6 +48,9 @@ namespace manaclub::game
 	{
 		this->deck_index_ = 0;
 		this->inspected_card_id_.reset();
+		this->focus_index_ = 0;
+		this->focus_pulse_ = 0.0f;
+		this->session_->stop_rumble();
 		this->rebuild_preview();
 		this->refresh_view();
 	}
@@ -212,6 +215,7 @@ namespace manaclub::game
 		{
 			return;
 		}
+		this->session_->stop_rumble();
 		this->session_->start_new_game_with_starter(this->current_deck_id_);
 		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
 	}
@@ -219,13 +223,15 @@ namespace manaclub::game
 	void StarterPickerState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->focus_pulse_ += dt;
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		if (keyboard.pressed(labrador::Key::escape))
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			if (this->inspected_card_id_.has_value())
 			{
@@ -234,6 +240,7 @@ namespace manaclub::game
 			}
 			else if (this->allow_back_)
 			{
+				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 			}
@@ -242,7 +249,7 @@ namespace manaclub::game
 
 		if (this->inspected_card_id_.has_value())
 		{
-			if (ptr.tap_released)
+			if (ui.is_pressed(UiNavAction::confirm) || ptr.tap_released)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->inspected_card_id_.reset();
@@ -251,20 +258,90 @@ namespace manaclub::game
 		}
 
 		const bool can_cycle = this->session_->pack.starter_deck_ids.size() > 1;
-		if (can_cycle)
+		const std::size_t key_count = this->key_card_ids_.size();
+		const std::size_t start_idx = 1 + key_count;
+		const std::size_t back_idx = start_idx + 1;
+		const std::size_t item_count = this->allow_back_ ? (back_idx + 1) : (start_idx + 1);
+		if (this->focus_index_ >= item_count)
 		{
-			if (keyboard.pressed(labrador::Key::left) || keyboard.pressed(labrador::Key::a))
+			this->focus_index_ = 0;
+		}
+
+		if (can_cycle && ui.is_pressed(UiNavAction::tab_prev))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->step_deck(-1);
+			return;
+		}
+		if (can_cycle && ui.is_pressed(UiNavAction::tab_next))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->step_deck(1);
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_index_ = (this->focus_index_ + item_count - 1) % item_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_index_ = (this->focus_index_ + 1) % item_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+		{
+			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+			if (this->focus_index_ >= 1 && this->focus_index_ <= key_count)
 			{
-				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->step_deck(-1);
+				const std::size_t cur = this->focus_index_ - 1;
+				const std::size_t next = (cur + key_count + static_cast<std::size_t>(lr > 0 ? 1 : -1)) % key_count;
+				this->focus_index_ = 1 + next;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				return;
 			}
-			if (keyboard.pressed(labrador::Key::right) || keyboard.pressed(labrador::Key::d))
+			if (can_cycle)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->step_deck(1);
+				this->step_deck(lr);
 				return;
 			}
+		}
+
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->focus_index_ == 0)
+			{
+				if (!this->current_deck_id_.empty())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->start_adventure();
+				}
+			}
+			else if (this->focus_index_ <= key_count)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->open_inspector(this->key_card_ids_[this->focus_index_ - 1]);
+			}
+			else if (this->focus_index_ == start_idx)
+			{
+				if (!this->current_deck_id_.empty())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->start_adventure();
+				}
+			}
+			else if (this->allow_back_)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->transition_to(std::make_unique<TitleState>(this->session_));
+			}
+			return;
 		}
 
 		if (!ptr.tap_released)
@@ -307,6 +384,7 @@ namespace manaclub::game
 
 		if (this->allow_back_ && contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 		}
@@ -453,6 +531,30 @@ namespace manaclub::game
 		if (this->allow_back_)
 		{
 			draw_button(list, resources, session.mono_font, offset_rect_y(back_btn, eh), "BACK", palette);
+		}
+
+		if (session.last_ui_input().show_focus_ring() && !this->inspected_card_id_.has_value())
+		{
+			const std::size_t key_count = this->key_card_ids_.size();
+			const std::size_t start_idx = 1 + key_count;
+			labrador::RectangleF target(12.0f, 60.0f, 264.0f, 46.0f);
+			if (this->focus_index_ == 0)
+			{
+				target = labrador::RectangleF(12.0f, 60.0f, 264.0f, 46.0f);
+			}
+			else if (this->focus_index_ <= key_count)
+			{
+				target = key_card_rect(this->focus_index_ - 1);
+			}
+			else if (this->focus_index_ == start_idx)
+			{
+				target = start_rect;
+			}
+			else
+			{
+				target = offset_rect_y(back_btn, eh);
+			}
+			draw_focus_ring(list, target, palette, this->focus_pulse_);
 		}
 
 		// Card inspector overlay

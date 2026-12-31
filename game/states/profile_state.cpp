@@ -82,6 +82,9 @@ namespace manaclub::game
 	{
 		this->active_tab_ = Tab::stats;
 		this->ach_page_ = 0;
+		this->played_ach_fanfare_ = false;
+		this->focus_index_ = 0;
+		this->session_->stop_rumble();
 		this->refresh_view();
 	}
 
@@ -115,7 +118,16 @@ namespace manaclub::game
 			return;
 		}
 		this->active_tab_ = tab;
-		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (tab == Tab::achievements && !this->played_ach_fanfare_ &&
+			!this->session_->save.unlocked_achievement_ids.empty())
+		{
+			this->played_ach_fanfare_ = true;
+			this->session_->audio.play_sfx(SfxId::achievement_fanfare);
+		}
+		else
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
 	}
 
 	void ProfileState::step_ach_page(int delta)
@@ -139,9 +151,19 @@ namespace manaclub::game
 	{
 		this->session_->poll_audio(dt);
 		this->anim_time_ += dt;
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		if (kb.pressed(labrador::Key::escape))
+		if (ui.is_pressed(UiNavAction::cancel))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -149,38 +171,87 @@ namespace manaclub::game
 		if (kb.pressed(labrador::Key::digit_1))
 		{
 			this->set_tab(Tab::stats);
+			this->focus_index_ = 0;
 			return;
 		}
 		if (kb.pressed(labrador::Key::digit_2))
 		{
 			this->set_tab(Tab::achievements);
+			this->focus_index_ = 1;
 			return;
 		}
-		if (kb.pressed(labrador::Key::tab) || kb.pressed(labrador::Key::q) || kb.pressed(labrador::Key::e))
+		if (ui.is_pressed(UiNavAction::tab_prev) || ui.is_pressed(UiNavAction::tab_next))
 		{
 			this->set_tab(this->active_tab_ == Tab::stats ? Tab::achievements : Tab::stats);
+			this->focus_index_ = (this->active_tab_ == Tab::stats) ? 0u : 1u;
 			return;
 		}
-		if (this->active_tab_ == Tab::achievements)
+
+		const bool has_ach_pages =
+			(this->active_tab_ == Tab::achievements) && (this->ach_total_pages() > 1);
+		const std::size_t prev_idx = 2;
+		const std::size_t next_idx = 3;
+		const std::size_t back_idx = has_ach_pages ? 4 : 2;
+		const std::size_t item_count = back_idx + 1;
+		if (this->focus_index_ >= item_count)
 		{
-			if (kb.pressed(labrador::Key::left) || kb.pressed(labrador::Key::a))
+			this->focus_index_ = back_idx;
+		}
+
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->focus_index_ = (this->focus_index_ + item_count - 1) % item_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_index_ = (this->focus_index_ + 1) % item_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+		{
+			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+			if (this->focus_index_ == 0 || this->focus_index_ == 1)
 			{
-				this->step_ach_page(-1);
+				this->set_tab(this->active_tab_ == Tab::stats ? Tab::achievements : Tab::stats);
+				this->focus_index_ = (this->active_tab_ == Tab::stats) ? 0u : 1u;
 				return;
 			}
-			if (kb.pressed(labrador::Key::right) || kb.pressed(labrador::Key::d))
+			if (this->active_tab_ == Tab::achievements)
 			{
-				this->step_ach_page(1);
+				this->step_ach_page(lr);
 				return;
 			}
 		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->focus_index_ == 0)
+			{
+				this->set_tab(Tab::stats);
+			}
+			else if (this->focus_index_ == 1)
+			{
+				this->set_tab(Tab::achievements);
+			}
+			else if (has_ach_pages && this->focus_index_ == prev_idx)
+			{
+				this->step_ach_page(-1);
+			}
+			else if (has_ach_pages && this->focus_index_ == next_idx)
+			{
+				this->step_ach_page(1);
+			}
+			else
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+			}
+			return;
+		}
 
-		const PointerSnapshot ptr = this->pointer_.update(
-			dt,
-			*this->session_->app->mouse(),
-			*this->session_->app->touch(),
-			this->camera_,
-			this->viewport_);
 		if (!ptr.tap_released)
 		{
 			return;
@@ -188,6 +259,7 @@ namespace manaclub::game
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -434,5 +506,34 @@ namespace manaclub::game
 		}
 
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", pal);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			const bool has_ach_pages =
+				(this->active_tab_ == Tab::achievements) && (this->ach_total_pages() > 1);
+			const std::size_t back_idx = has_ach_pages ? 4 : 2;
+			labrador::RectangleF target = offset_rect_y(back_btn, eh);
+			if (this->focus_index_ == 0)
+			{
+				target = tab_stats_btn;
+			}
+			else if (this->focus_index_ == 1)
+			{
+				target = tab_ach_btn;
+			}
+			else if (has_ach_pages && this->focus_index_ == 2)
+			{
+				target = offset_rect_y(ach_prev_btn, eh);
+			}
+			else if (has_ach_pages && this->focus_index_ == 3)
+			{
+				target = offset_rect_y(ach_next_btn, eh);
+			}
+			else if (this->focus_index_ >= back_idx)
+			{
+				target = offset_rect_y(back_btn, eh);
+			}
+			draw_focus_ring(list, target, pal, this->anim_time_);
+		}
 	}
 }

@@ -112,5 +112,7 @@ namespace manaclub::game
 		std::optional<std::size_t> inspected_index_;
 		std::string inspected_rules_;
 		std::string inspected_flavor_;
+		std::size_t summary_focus_ = 0; // 0..page_items-1 = cards, then prev/next/done
+		int reveal_focus_ = 0; // 0 = NEXT/SUMMARY, 1 = REVEAL ALL
 	};
 }

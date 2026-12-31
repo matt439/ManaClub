@@ -33,6 +33,8 @@ namespace manaclub::game
 		void toggle_muted();
 		void cycle_display_filter();
 		void toggle_reduce_motion();
+		void toggle_colorblind_mode();
+		void toggle_rumble();
 		void toggle_ai_speed();
 		void cycle_pack();
 		void export_save();
@@ -53,6 +55,9 @@ namespace manaclub::game
 		PointerTracker pointer_;
 
 		bool confirm_reset_ = false;
+		int modal_focus_ = 1; // 0 = RESET NOW, 1 = CANCEL
+		std::size_t focus_index_ = 0;
+		float focus_pulse_ = 0.0f;
 		std::string reset_message_;
 		std::string toast_text_;
 		bool toast_is_error_ = false;

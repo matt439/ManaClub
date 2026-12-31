@@ -8,6 +8,7 @@
 #include "game/duel_vfx.h"
 #include "game/game_session.h"
 #include "game/resume_io.h"
+#include "game/screen_transition.h"
 #include "game/ui_theme.h"
 #include "rules/ai.h"
 #include "rules/catalog.h"
@@ -90,6 +91,24 @@ namespace manaclub::game
 			int damage = 0;
 		};
 
+		struct PermSnapshot
+		{
+			int instance_id = 0;
+			int controller = 0;
+			std::string card_id;
+			int damage = 0;
+			bool is_creature = false;
+			labrador::Vector2F last_center{};
+		};
+
+		enum class DragKind : std::uint8_t
+		{
+			none,
+			hand_card,
+			attacker,
+			blocker,
+		};
+
 		struct CardLayoutItem
 		{
 			std::size_t hand_index = 0;
@@ -102,6 +121,14 @@ namespace manaclub::game
 			std::string card_id;
 			std::vector<int> instance_ids;
 			labrador::RectangleF rect;
+		};
+
+		enum class CursorZone : std::uint8_t
+		{
+			hand,
+			player_board,
+			opp_board,
+			controls,
 		};
 
 		enum class StackPickerMode : std::uint8_t
@@ -200,6 +227,25 @@ namespace manaclub::game
 		void handle_board_tap(const labrador::Vector2F& pos);
 		void handle_hand_tap(const labrador::Vector2F& pos);
 		void handle_long_press(const labrador::Vector2F& pos);
+		void handle_ui_nav(const UiInputSnapshot& ui);
+		void draw_nav_focus_ring(labrador::DrawList& list) const;
+		void clamp_cursor_index();
+		std::size_t cursor_zone_count(CursorZone zone) const;
+		std::optional<labrador::RectangleF> focused_main_rect() const;
+		void clear_drag() noexcept;
+		void handle_drag_started(const PointerSnapshot& ptr);
+		void handle_drag_move(const PointerSnapshot& ptr);
+		void handle_drag_released(const PointerSnapshot& ptr);
+		bool hand_card_needs_drag_target(std::size_t hand_index) const noexcept;
+		std::optional<rules::Target> hit_test_legal_target(
+			const labrador::Vector2F& pos,
+			const std::vector<rules::Target>& legal) const;
+		int hit_test_blockable_attacker(
+			const labrador::Vector2F& pos,
+			int blocker_id) const;
+		labrador::Vector2F board_slot_center_for(int controller, int perm_id) const;
+		labrador::Colour flight_colour_for_card(const std::string& card_id) const noexcept;
+		std::string flight_label_for_card(const std::string& card_id) const;
 		void handle_mulligan_tap(const labrador::Vector2F& pos);
 		void handle_stack_popup_tap(const labrador::Vector2F& pos);
 		void handle_stack_picker_tap(const labrador::Vector2F& pos);
@@ -285,6 +331,14 @@ namespace manaclub::game
 		std::vector<rules::BlockAssignment> pending_blocks_;
 		int selected_blocker_id_ = -1;
 		std::string selected_attacker_stack_card_id_;
+		DragKind drag_kind_ = DragKind::none;
+		std::size_t drag_hand_index_ = 0;
+		int drag_perm_id_ = -1;
+		std::string drag_card_id_;
+		labrador::Vector2F drag_origin_{};
+		labrador::Vector2F drag_pos_{};
+		std::optional<rules::Target> drag_hover_target_;
+		int drag_hover_attacker_id_ = -1;
 
 		bool show_stack_popup_ = false;
 		int stack_page_ = 0;
@@ -325,12 +379,19 @@ namespace manaclub::game
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		DuelVfxState vfx_;
+		ScreenTransition transition_;
 		rules::Phase last_seen_phase_ = rules::Phase::mulligan;
 		bool telemetry_reported_ = false;
 
 		int last_player_life_ = 20;
 		int last_opp_life_ = 20;
 		std::size_t last_player_hand_size_ = 0;
+		std::size_t last_opp_hand_size_ = 0;
+		std::size_t last_player_gy_size_ = 0;
+		std::size_t last_opp_gy_size_ = 0;
+		std::size_t last_player_exile_size_ = 0;
+		std::size_t last_opp_exile_size_ = 0;
+		std::vector<int> last_stack_ids_;
 		bool was_mulligan_phase_ = true;
 		int last_seen_trigger_stack_id_ = 0;
 		std::size_t last_pending_trigger_count_ = 0;
@@ -339,6 +400,7 @@ namespace manaclub::game
 		std::vector<int> last_seen_perm_ids_;
 		std::vector<int> last_seen_creature_ids_;
 		std::vector<PermDamageSnapshot> last_perm_damages_;
+		std::vector<PermSnapshot> last_perm_snapshots_;
 
 		float player_life_flash_ = 0.0f;
 		float opp_life_flash_ = 0.0f;
@@ -351,5 +413,20 @@ namespace manaclub::game
 		world::PostDuelProgressionResult last_progression_;
 		std::string result_wrapped_quote_;
 		std::string result_bonus_pack_name_;
+
+		// Unified Keyboard/Gamepad cursor state
+		CursorZone cursor_zone_ = CursorZone::hand;
+		std::size_t cursor_index_ = 0;
+		int menu_cursor_ = 0;
+		int result_cursor_ = 0;
+		int scry_cursor_ = 0;
+		int fetch_cursor_ = 0;
+		int modal_cursor_ = 0;
+		int mull_cursor_ = 0; // 0=keep, 1=mull, 2..=hand card
+		int stack_cursor_ = 0;
+		int picker_cursor_ = 0;
+		int gy_cursor_ = 0;
+		int sup_cursor_ = 0;
+		float focus_pulse_ = 0.0f;
 	};
 }

@@ -97,5 +97,6 @@ namespace manaclub::game
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;
+		int focus_row_ = 0; // 0=category, 1=opponent, 2=ai_tier, 3=modifier, 4=start, 5=back
 	};
 }

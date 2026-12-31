@@ -48,6 +48,8 @@ namespace manaclub::game
 		PointerTracker pointer_;
 
 		bool confirm_overwrite_ = false;
+		int modal_focus_ = 1; // 0 = START NEW, 1 = CANCEL
+		std::size_t focus_index_ = 0;
 		std::string overwrite_message_;
 		std::optional<ResumeSnapshot> resume_snapshot_;
 		std::string toast_text_;

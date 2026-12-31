@@ -66,15 +66,18 @@ namespace manaclub::game
 		{
 			this->selected_modifier_ = mods.front();
 		}
+		this->focus_index_ = 0;
+		this->session_->stop_rumble();
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 		this->start_new_cup();
 	}
 
 	void TournamentState::on_resume()
 	{
+		this->session_->stop_rumble();
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->session_->audio.request_bgm(BgmTrack::cup);
 	}
 
 	void TournamentState::refresh_view()
@@ -243,6 +246,7 @@ namespace manaclub::game
 		npc.defeat_line = "Good run! Tune your deck and try again.";
 		npc.reward_currency = m.reward_currency;
 
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		// DuelState::check_match_finished() invokes on_complete_, then on_telemetry_,
 		// and then calls world::apply_post_duel_progression(...) once with full duel
@@ -323,6 +327,7 @@ namespace manaclub::game
 		}
 		pending.erase(pending.begin());
 		this->session_->persist_save();
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
@@ -337,8 +342,30 @@ namespace manaclub::game
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
 		}
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
-		if (kb.pressed(labrador::Key::escape))
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+
+		// Focus items: 0 = Modifier Cup strip, [1 = Prize/Retry banner if finished], action_btn, back_btn
+		const bool show_finish_banner = this->bracket_.finished;
+		const std::size_t item_count = show_finish_banner ? 4u : 3u;
+		const std::size_t idx_mod = 0u;
+		const std::size_t idx_banner = show_finish_banner ? 1u : item_count;
+		const std::size_t idx_action = show_finish_banner ? 2u : 1u;
+		const std::size_t idx_back = show_finish_banner ? 3u : 2u;
+		if (this->focus_index_ >= item_count)
 		{
+			this->focus_index_ = idx_action;
+		}
+
+		if (ui.is_pressed(UiNavAction::cancel))
+		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -348,32 +375,91 @@ namespace manaclub::game
 			this->toggle_modifier_cup();
 			return;
 		}
-		if (this->modifier_cup_enabled_)
+		if (ui.is_pressed(UiNavAction::up))
 		{
-			if (kb.pressed(labrador::Key::left) || kb.pressed(labrador::Key::a))
+			this->focus_index_ = (this->focus_index_ == 0u) ? (item_count - 1u) : (this->focus_index_ - 1u);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		else if (ui.is_pressed(UiNavAction::down))
+		{
+			this->focus_index_ = (this->focus_index_ + 1u) % item_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		if (ui.is_pressed(UiNavAction::left))
+		{
+			if (this->focus_index_ == idx_mod || this->modifier_cup_enabled_)
 			{
 				this->cycle_modifier(-1);
 				return;
 			}
-			if (kb.pressed(labrador::Key::right) || kb.pressed(labrador::Key::d))
+		}
+		if (ui.is_pressed(UiNavAction::right))
+		{
+			if (this->focus_index_ == idx_mod || this->modifier_cup_enabled_)
 			{
 				this->cycle_modifier(1);
 				return;
 			}
 		}
+		if (ui.is_pressed(UiNavAction::start))
+		{
+			if (this->bracket_.finished)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->start_new_cup();
+			}
+			else
+			{
+				this->launch_current_round();
+			}
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->focus_index_ == idx_mod)
+			{
+				this->toggle_modifier_cup();
+			}
+			else if (show_finish_banner && this->focus_index_ == idx_banner)
+			{
+				if (!this->session_->save.pending_bonus_boosters.empty())
+				{
+					this->open_prize_pack();
+				}
+				else
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->start_new_cup();
+				}
+			}
+			else if (this->focus_index_ == idx_action)
+			{
+				if (this->bracket_.finished)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->start_new_cup();
+				}
+				else
+				{
+					this->launch_current_round();
+				}
+			}
+			else if (this->focus_index_ == idx_back)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+			}
+			return;
+		}
 
-		const PointerSnapshot ptr = this->pointer_.update(
-			dt,
-			*this->session_->app->mouse(),
-			*this->session_->app->touch(),
-			this->camera_,
-			this->viewport_);
 		if (!ptr.tap_released)
 		{
 			return;
 		}
 		if (contains(mod_toggle_btn, ptr.pos))
 		{
+			this->focus_index_ = idx_mod;
 			this->toggle_modifier_cup();
 			return;
 		}
@@ -381,11 +467,13 @@ namespace manaclub::game
 		{
 			if (contains(mod_prev_btn, ptr.pos))
 			{
+				this->focus_index_ = idx_mod;
 				this->cycle_modifier(-1);
 				return;
 			}
 			if (contains(mod_next_btn, ptr.pos) || contains(mod_name_btn, ptr.pos))
 			{
+				this->focus_index_ = idx_mod;
 				this->cycle_modifier(1);
 				return;
 			}
@@ -393,6 +481,7 @@ namespace manaclub::game
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -554,6 +643,30 @@ namespace manaclub::game
 			this->bracket_.finished ? "NEW CUP" : "PLAY!",
 			pal, this->bracket_.finished || !mod_illegal, false,
 			!this->bracket_.finished && !mod_illegal);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			const bool show_finish_banner = this->bracket_.finished;
+			const std::size_t idx_banner = show_finish_banner ? 1u : 99u;
+			const std::size_t idx_action = show_finish_banner ? 2u : 1u;
+			const std::size_t idx_back = show_finish_banner ? 3u : 2u;
+			if (this->focus_index_ == 0u)
+			{
+				draw_focus_ring(list, mod_panel, pal, this->anim_time_);
+			}
+			else if (show_finish_banner && this->focus_index_ == idx_banner)
+			{
+				draw_focus_ring(list, offset_rect_y(new_cup_btn, eh), pal, this->anim_time_);
+			}
+			else if (this->focus_index_ == idx_action)
+			{
+				draw_focus_ring(list, offset_rect_y(action_btn, eh), pal, this->anim_time_);
+			}
+			else if (this->focus_index_ == idx_back)
+			{
+				draw_focus_ring(list, offset_rect_y(back_btn, eh), pal, this->anim_time_);
+			}
+		}
 
 		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
 		{

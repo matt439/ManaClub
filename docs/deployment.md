@@ -88,6 +88,34 @@ $js = Get-Content out/build/wasm-release/web-dist/manaclub/ManaClub.js -Raw
   `controllerchange` when **both** a controller already existed and the user
   tapped the update toast (preventing forced reloads on first-time visits).
 
+## Automated Web E2E smoke test
+
+Run the zero-dependency Node 22+ CDP smoke test against the built
+`out/build/wasm-release/web-dist/manaclub/` bundle (auto-discovers local
+Chrome/Edge, or set `CHROME_PATH`):
+
+```powershell
+node tools/web_e2e_smoke.mjs
+```
+
+The test launches headless Chrome/Edge with SwiftShader WebGL2 at `390x844`
+mobile portrait resolution, serves the bundle over `127.0.0.1`, verifies zero
+console/page/WASM errors, hidden `#status`, non-blank `<canvas>`, valid
+`manifest.webmanifest`, Service Worker registration, and interactive tap/key
+survival before tearing down both the browser process and HTTP server.
+
+## Desktop Release install bundle
+
+Build and install the standalone Windows desktop bundle (with embedded
+multi-size `game/icons/manaclub.ico`, runtime DLLs, fonts, notices, and only
+the `demo` pack in public builds):
+
+```powershell
+cmake --preset x64-release
+cmake --build --preset x64-release --target ManaClub
+cmake --install out/build/x64-release --prefix out/install/x64-release
+```
+
 ## Dry run
 
 Validate the config and asset bundle without uploading:

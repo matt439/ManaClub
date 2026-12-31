@@ -44,6 +44,7 @@ namespace manaclub::game
 		void finish_step();
 		void handle_door_arrival(GridPos door_pos);
 		void handle_room_tap(const labrador::Vector2F& pos);
+		void activate_station(RoomStationKind kind);
 		void handle_interact();
 		void handle_cancel();
 		void open_npc_dialogue(std::size_t npc_index);
@@ -80,6 +81,7 @@ namespace manaclub::game
 		PointerTracker pointer_;
 
 		std::size_t club_index_ = 0;
+		bool hub_mode_ = true;
 		ClubRoom room_;
 		ClubRoomTheme room_theme_;
 
@@ -96,6 +98,8 @@ namespace manaclub::game
 		std::optional<std::size_t> dialogue_npc_index_;
 		std::string dialogue_wrapped_text_;
 		bool dialogue_npc_unlocked_ = false;
+		bool dialogue_rematch_mode_ = false;
+		std::optional<RoomStationKind> pending_station_kind_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

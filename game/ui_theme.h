@@ -62,6 +62,15 @@ namespace manaclub::game
 	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept;
 	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept;
 
+	using PointerUnwarpFn = labrador::Vector2F(*)(const labrador::Vector2F&, const void*);
+	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
+
+	void draw_foil_shimmer(
+		labrador::DrawList& list,
+		const labrador::RectangleF& rect,
+		float anim_time,
+		bool reduce_motion);
+
 	void draw_ui_text(
 		labrador::DrawList& list,
 		labrador::FontHandle font,

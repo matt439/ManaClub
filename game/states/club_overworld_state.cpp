@@ -70,7 +70,33 @@ namespace manaclub::game
 		const labrador::RectangleF dlg_portrait_rect(16.0f, 270.0f, 64.0f, 64.0f);
 		const labrador::RectangleF dlg_speech_rect(16.0f, 340.0f, 256.0f, 78.0f);
 		const labrador::RectangleF dlg_duel_btn(16.0f, 454.0f, 124.0f, 42.0f);
+		const labrador::RectangleF dlg_rematch_btn(16.0f, 422.0f, 124.0f, 26.0f);
 		const labrador::RectangleF dlg_close_btn(148.0f, 454.0f, 124.0f, 42.0f);
+
+		const char* facing_key_name(FacingDir dir) noexcept
+		{
+			switch (dir)
+			{
+			case FacingDir::down: return "down";
+			case FacingDir::up: return "up";
+			case FacingDir::left: return "left";
+			case FacingDir::right: return "right";
+			}
+			return "down";
+		}
+
+		const char* station_sprite_key(RoomStationKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case RoomStationKind::shop: return "station_shop";
+			case RoomStationKind::deck_pc: return "station_deck";
+			case RoomStationKind::tournament: return "station_tournament";
+			case RoomStationKind::trophy_plinth: return "station_trophy";
+			case RoomStationKind::club_directory: return "station_directory";
+			}
+			return "station_shop";
+		}
 
 		labrador::Colour mix_colour(
 			const labrador::Colour& a,
@@ -610,6 +636,9 @@ namespace manaclub::game
 		this->pending_toast_text_.clear();
 		this->pending_victory_screen_ = false;
 		this->pending_return_to_title_ = false;
+		this->hub_mode_ = true;
+		this->dialogue_rematch_mode_ = false;
+		this->pending_station_kind_.reset();
 		this->refresh_view();
 		this->rebuild_room();
 		this->player_pos_ = this->room_.spawn;
@@ -647,6 +676,29 @@ namespace manaclub::game
 
 	void ClubOverworldState::rebuild_room()
 	{
+		if (this->hub_mode_)
+		{
+			this->room_ = build_hub_room(this->session_->pack, this->session_->save);
+			const PaletteColours& palette = this->session_->palette;
+			this->room_theme_.accent = palette.accent;
+			this->room_theme_.wall_base = mix_colour(palette.panel, palette.bg, 0.25f);
+			this->room_theme_.wall_trim = palette.accent;
+			this->room_theme_.floor_light = mix_colour(palette.panel, labrador::Colour(210, 198, 174), 0.30f);
+			this->room_theme_.floor_dark = mix_colour(palette.panel_alt, labrador::Colour(152, 140, 118), 0.24f);
+			this->room_theme_.carpet_main = mix_colour(palette.mana_colors[3], palette.bg, 0.40f);
+			this->room_theme_.carpet_trim = palette.accent;
+			this->room_theme_.table_felt = mix_colour(palette.mana_colors[1], palette.bg, 0.40f);
+			this->room_theme_.table_wood = labrador::Colour(116, 78, 48);
+			if (!is_walkable(this->room_, this->player_pos_))
+			{
+				this->player_pos_ = this->room_.spawn;
+				this->move_from_ = this->room_.spawn;
+				this->move_to_ = this->room_.spawn;
+				this->moving_ = false;
+				this->path_.clear();
+			}
+			return;
+		}
 		if (this->session_->pack.clubs.empty())
 		{
 			this->club_index_ = 0;
@@ -736,20 +788,31 @@ namespace manaclub::game
 		FacingDir facing_override)
 	{
 		const auto& clubs = this->session_->pack.clubs;
-		if (clubs.size() <= 1)
+		const int total_rooms = 1 + static_cast<int>(clubs.size()); // index 0 = Hub, 1..N = Clubs
+		if (total_rooms <= 1)
 		{
-			this->show_toast("Only one club in this pack");
+			this->show_toast("Only the Hub is available");
 			return;
 		}
-		const int count = static_cast<int>(clubs.size());
-		int next = (static_cast<int>(this->club_index_) + delta) % count;
+		const int cur_idx = this->hub_mode_ ? 0 : (1 + static_cast<int>(this->club_index_));
+		int next = (cur_idx + delta) % total_rooms;
 		if (next < 0)
 		{
-			next += count;
+			next += total_rooms;
 		}
-		this->club_index_ = static_cast<std::size_t>(next);
+		if (next == 0)
+		{
+			this->hub_mode_ = true;
+		}
+		else
+		{
+			this->hub_mode_ = false;
+			this->club_index_ = static_cast<std::size_t>(next - 1);
+		}
 		this->dialogue_npc_index_.reset();
+		this->dialogue_rematch_mode_ = false;
 		this->pending_talk_npc_index_.reset();
+		this->pending_station_kind_.reset();
 		this->path_.clear();
 		this->moving_ = false;
 		this->move_progress_ = 0.0f;
@@ -761,7 +824,12 @@ namespace manaclub::game
 		this->move_to_ = this->player_pos_;
 		this->player_facing_ = facing_override;
 
-		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->audio.play_sfx(SfxId::door_step, 0.7f);
+		if (this->hub_mode_)
+		{
+			this->show_toast("ManaClub Central Hub", 1.3f);
+			return;
+		}
 		const auto& club = clubs[this->club_index_];
 		if (!this->room_.club_unlocked)
 		{
@@ -810,6 +878,14 @@ namespace manaclub::game
 		if (!this->path_.empty() && this->path_.front() == this->player_pos_)
 		{
 			this->path_.erase(this->path_.begin());
+		}
+
+		if (this->path_.empty() && this->pending_station_kind_.has_value())
+		{
+			const RoomStationKind kind = *this->pending_station_kind_;
+			this->pending_station_kind_.reset();
+			this->activate_station(kind);
+			return;
 		}
 
 		if (this->path_.empty() && this->pending_talk_npc_index_.has_value())
@@ -913,6 +989,32 @@ namespace manaclub::game
 		return "Tap floor or D-pad";
 	}
 
+	void ClubOverworldState::activate_station(RoomStationKind kind)
+	{
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		switch (kind)
+		{
+		case RoomStationKind::shop:
+			this->context()->push(std::make_unique<ShopState>(this->session_));
+			break;
+		case RoomStationKind::deck_pc:
+			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
+			break;
+		case RoomStationKind::club_directory:
+			this->open_club_hall_list();
+			break;
+		case RoomStationKind::tournament:
+			this->show_toast("Cup Desk ready in Wave 6!", 1.8f);
+			break;
+		case RoomStationKind::trophy_plinth:
+			this->show_toast(
+				"Wins: " + std::to_string(this->session_->save.wins) +
+				" | Cups: " + std::to_string(this->session_->save.tournaments_won),
+				2.0f);
+			break;
+		}
+	}
+
 	void ClubOverworldState::handle_interact()
 	{
 		if (this->dialogue_npc_index_.has_value())
@@ -941,6 +1043,11 @@ namespace manaclub::game
 		}
 
 		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
+		if (const RoomStation* st = station_at(this->room_, ahead); st != nullptr)
+		{
+			this->activate_station(st->kind);
+			return;
+		}
 		if (ahead == this->room_.plinth_pos &&
 			this->club_index_ < this->session_->pack.clubs.size())
 		{
@@ -1182,6 +1289,33 @@ namespace manaclub::game
 			return;
 		}
 
+		// Tapped an interactive Hub station.
+		if (const RoomStation* st = station_at(this->room_, goal); st != nullptr)
+		{
+			const GridPos origin = this->moving_ ? this->move_to_ : this->player_pos_;
+			const int manhattan =
+				(goal.x > origin.x ? goal.x - origin.x : origin.x - goal.x) +
+				(goal.y > origin.y ? goal.y - origin.y : origin.y - goal.y);
+			if (manhattan == 1 && !this->moving_)
+			{
+				this->player_facing_ = direction_between(this->player_pos_, goal, this->player_facing_);
+				this->activate_station(st->kind);
+				return;
+			}
+			const std::optional<GridPos> stand_pos =
+				find_adjacent_walkable(this->room_, goal, origin);
+			if (!stand_pos.has_value())
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			this->path_ = find_path(this->room_, origin, *stand_pos);
+			this->pending_talk_npc_index_.reset();
+			this->pending_station_kind_ = st->kind;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+			return;
+		}
+
 		// Tapped the trophy plinth.
 		if (goal == this->room_.plinth_pos &&
 			this->club_index_ < this->session_->pack.clubs.size())
@@ -1374,6 +1508,26 @@ namespace manaclub::game
 		// Dialogue Mode taps.
 		if (this->dialogue_npc_index_.has_value())
 		{
+			if (!this->hub_mode_ && this->club_index_ < this->session_->pack.clubs.size())
+			{
+				const auto& club = this->session_->pack.clubs[this->club_index_];
+				const auto& npc = club.npcs[*this->dialogue_npc_index_];
+				const bool can_rematch =
+					this->dialogue_npc_unlocked_ &&
+					world::is_npc_defeated(this->session_->save, npc.id) &&
+					(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
+				if (can_rematch && contains(offset_rect_y(dlg_rematch_btn, eh), ptr.pos))
+				{
+					this->dialogue_rematch_mode_ = !this->dialogue_rematch_mode_;
+					const std::string text = (this->dialogue_rematch_mode_ && !npc.rematch_greeting.empty())
+						? npc.rematch_greeting
+						: npc.greeting;
+					this->dialogue_wrapped_text_ = this->session_->app->render_resources()->wrap_text(
+						this->session_->mono_font, text, 238.0f);
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					return;
+				}
+			}
 			if (contains(offset_rect_y(dlg_duel_btn, eh), ptr.pos) && this->dialogue_npc_unlocked_)
 			{
 				this->launch_selected_duel();
@@ -1507,6 +1661,25 @@ namespace manaclub::game
 					draw_door_tile(list, resources, small_font, r, pos, this->room_,
 						this->room_theme_, palette, has_multiple_clubs, this->anim_time_);
 					break;
+				case RoomTile::station:
+					draw_floor_tile(list, r, tx, ty, this->room_theme_);
+					if (const RoomStation* st = station_at(this->room_, pos); st != nullptr)
+					{
+						if (!this->session_->assets.draw_overworld_sprite(
+								list, resources, station_sprite_key(st->kind),
+								labrador::RectangleF(r.x + 2.0f, r.y + 2.0f, 28.0f, 28.0f)))
+						{
+							draw_panel(list,
+								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
+								palette.accent, palette.panel, 1.5f);
+						}
+						const labrador::RectangleF lbl_rect(r.x - 6.0f, r.y - 8.0f, 44.0f, 11.0f);
+						list.draw_rect(lbl_rect, palette.bg.premultiplied(0.88f));
+						draw_centered_text(list, resources, small_font, lbl_rect,
+							truncate_text(resources, small_font, st->label, 42.0f),
+							palette.accent);
+					}
+					break;
 				}
 			}
 		}
@@ -1589,20 +1762,30 @@ namespace manaclub::game
 		{
 			if (actor.is_player)
 			{
-				draw_character_sprite(
-					list,
-					px,
-					py,
-					this->player_facing_,
-					labrador::Colour(62, 46, 38),
-					labrador::Colour(238, 198, 162),
-					palette.mana_colors[1],
-					palette.accent,
-					false,
-					false,
-					false,
-					this->moving_,
-					this->anim_time_);
+				const int step_frame = this->moving_
+					? (static_cast<int>(this->anim_time_ * 10.0f) & 1)
+					: 0;
+				const std::string pkey =
+					std::string("player_") + facing_key_name(this->player_facing_) + "_" + std::to_string(step_frame);
+				if (!this->session_->assets.draw_overworld_sprite(
+						list, resources, pkey,
+						labrador::RectangleF(px + 1.0f, py - 1.0f, 30.0f, 30.0f)))
+				{
+					draw_character_sprite(
+						list,
+						px,
+						py,
+						this->player_facing_,
+						labrador::Colour(62, 46, 38),
+						labrador::Colour(238, 198, 162),
+						palette.mana_colors[1],
+						palette.accent,
+						false,
+						false,
+						false,
+						this->moving_,
+						this->anim_time_);
+				}
 				continue;
 			}
 
@@ -1698,6 +1881,24 @@ namespace manaclub::game
 		draw_button(list, resources, mono_font, hud_prev_btn, "<", palette, has_multi);
 		draw_button(list, resources, mono_font, hud_next_btn, ">", palette, has_multi);
 
+		if (this->hub_mode_)
+		{
+			draw_badge_box(list, resources, small_font, &this->session_->assets,
+				"", hud_badge_rect, palette, save.champion_defeated, false);
+			draw_ui_text(list, mono_font, "Central Hub",
+				labrador::Vector2F(61.0f, 2.0f), palette.accent);
+			const std::string currency_str =
+				std::to_string(save.currency) + " " + pack.currency_name;
+			draw_ui_text(list, small_font,
+				truncate_text(resources, small_font, currency_str, 118.0f),
+				labrador::Vector2F(61.0f, 17.0f), palette.success);
+			const std::string cup_str =
+				"CUPS:" + std::to_string(save.tournaments_won);
+			const labrador::Vector2F cup_sz = resources.measure_text(small_font, cup_str);
+			draw_ui_text(list, small_font, cup_str,
+				labrador::Vector2F(std::floor(250.0f - cup_sz.x), 17.0f), palette.accent);
+			return;
+		}
 		if (this->club_index_ >= pack.clubs.size())
 		{
 			draw_centered_text(list, resources, mono_font,
@@ -1968,7 +2169,16 @@ namespace manaclub::game
 
 		if (unlocked)
 		{
-			draw_button(list, resources, mono_font, offset_rect_y(dlg_duel_btn, eh), "DUEL!",
+			const bool can_rematch = beaten &&
+				(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
+			if (can_rematch)
+			{
+				draw_button(list, resources, small_font, offset_rect_y(dlg_rematch_btn, eh),
+					this->dialogue_rematch_mode_ ? "REMATCH * ON" : "REMATCH *",
+					palette, true, this->dialogue_rematch_mode_, this->dialogue_rematch_mode_);
+			}
+			draw_button(list, resources, mono_font, offset_rect_y(dlg_duel_btn, eh),
+				(can_rematch && this->dialogue_rematch_mode_) ? "REMATCH!" : "DUEL!",
 				palette, true, false, true);
 		}
 		else

@@ -25,6 +25,15 @@ namespace manaclub::game
 		booster_tear,
 		card_flip,
 		rare_reveal,
+		combat_clash,
+		shield_block,
+		equip_clang,
+		exile_whoosh,
+		counter_shatter,
+		scry_chime,
+		ability_activate,
+		door_step,
+		trophy_fanfare,
 	};
 
 	enum class BgmTrack : std::uint8_t
@@ -32,6 +41,7 @@ namespace manaclub::game
 		none,
 		club,
 		duel,
+		boss,
 	};
 
 	// Manages procedural retro chiptune SFX (synthesized into an in-memory
@@ -43,7 +53,8 @@ namespace manaclub::game
 		void init(labrador::AudioDevice* device, labrador::AudioResources* resources);
 		void bind_music(
 			labrador::AudioResources::MusicHandle club_bgm,
-			labrador::AudioResources::MusicHandle duel_bgm);
+			labrador::AudioResources::MusicHandle duel_bgm,
+			labrador::AudioResources::MusicHandle boss_bgm = {});
 		void apply_settings(float sfx_volume, float music_volume, bool muted);
 		void notify_user_gesture();
 		bool unlocked() const noexcept;
@@ -52,7 +63,7 @@ namespace manaclub::game
 		void update(float dt);
 
 	private:
-		static constexpr std::size_t sfx_count = 13;
+		static constexpr std::size_t sfx_count = 22;
 		static constexpr float crossfade_duration_sec = 0.35f;
 
 		labrador::AudioResources::SoundGroupHandle ensure_group(const char* name);
@@ -71,6 +82,7 @@ namespace manaclub::game
 
 		labrador::AudioResources::MusicHandle club_bgm_;
 		labrador::AudioResources::MusicHandle duel_bgm_;
+		labrador::AudioResources::MusicHandle boss_bgm_;
 
 		float sfx_volume_ = 1.0f;
 		float music_volume_ = 1.0f;

@@ -136,6 +136,7 @@ namespace manaclub::game
 		case RoomTile::wall:
 		case RoomTile::table:
 		case RoomTile::plinth:
+		case RoomTile::station:
 			return false;
 		}
 		return false;
@@ -157,6 +158,18 @@ namespace manaclub::game
 			if (npc.pos == pos)
 			{
 				return &npc;
+			}
+		}
+		return nullptr;
+	}
+
+	const RoomStation* station_at(const ClubRoom& room, GridPos pos) noexcept
+	{
+		for (const RoomStation& station : room.stations)
+		{
+			if (station.pos == pos)
+			{
+				return &station;
 			}
 		}
 		return nullptr;
@@ -456,6 +469,63 @@ namespace manaclub::game
 			}
 		}
 
+		return room;
+	}
+
+	ClubRoom build_hub_room(
+		const world::PackData& pack,
+		const world::CampaignSave& save)
+	{
+		ClubRoom room;
+		room.is_hub = true;
+		room.club_unlocked = true;
+		room.badge_earned = save.champion_defeated;
+		room.spawn = GridPos{ 4, 6 };
+		room.plinth_pos = GridPos{ 4, 1 };
+		room.door_bottom = GridPos{ 4, 7 };
+		room.door_left = GridPos{ 0, 4 };
+		room.door_right = GridPos{ 8, 4 };
+
+		room.tiles.fill(RoomTile::floor);
+		for (int x = 0; x < overworld_room_width; ++x)
+		{
+			set_tile(room, GridPos{ x, 0 }, RoomTile::wall);
+			set_tile(room, GridPos{ x, overworld_room_height - 1 }, RoomTile::wall);
+		}
+		for (int y = 0; y < overworld_room_height; ++y)
+		{
+			set_tile(room, GridPos{ 0, y }, RoomTile::wall);
+			set_tile(room, GridPos{ overworld_room_width - 1, y }, RoomTile::wall);
+		}
+
+		// Central red/gold cross carpet connecting all doors & hub stations.
+		for (int y = 2; y <= 6; ++y)
+		{
+			set_tile(room, GridPos{ 4, y }, RoomTile::carpet);
+		}
+		for (int x = 1; x <= 7; ++x)
+		{
+			set_tile(room, GridPos{ x, 4 }, RoomTile::carpet);
+		}
+
+		set_tile(room, room.door_bottom, RoomTile::door);
+		set_tile(room, room.door_left, RoomTile::door);
+		set_tile(room, room.door_right, RoomTile::door);
+
+		// Place 5 clean, orthogonally reachable interactive hub stations.
+		const auto add_station = [&](RoomStationKind kind, GridPos pos, const char* label, const char* subtitle)
+		{
+			set_tile(room, pos, RoomTile::station);
+			room.stations.push_back(RoomStation{ kind, pos, label, subtitle });
+		};
+
+		add_station(RoomStationKind::trophy_plinth, GridPos{ 4, 1 }, "TROPHIES", "Profile & Badges");
+		add_station(RoomStationKind::shop, GridPos{ 2, 2 }, "SHOP", "Boosters & Singles");
+		add_station(RoomStationKind::deck_pc, GridPos{ 6, 2 }, "DECK PC", "Edit Decks & Stats");
+		add_station(RoomStationKind::tournament, GridPos{ 2, 5 }, "CUP DESK", "4-Round Knockout");
+		add_station(RoomStationKind::club_directory, GridPos{ 6, 5 }, "CLUB MAP", "Browse All Clubs");
+
+		(void)pack;
 		return room;
 	}
 

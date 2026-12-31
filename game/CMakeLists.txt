@@ -14,15 +14,32 @@ target_link_libraries(ManaClubPackLoader
         labrador_strict_warnings
 )
 
+add_library(ManaClubCore STATIC
+    audio_manager.cpp
+    pack_assets.cpp
+    ui_theme.cpp
+    card_renderer.cpp
+    tutorial_script.cpp
+    overworld_map.cpp
+)
+target_include_directories(ManaClubCore PUBLIC
+    "${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(ManaClubCore
+    PUBLIC
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        LabradorEngine
+        labrador_settings
+    PRIVATE
+        labrador_strict_warnings
+)
+
 labrador_add_game(ManaClub
     SOURCES
-        audio_manager.cpp
-        pack_assets.cpp
+        post_fx.cpp
         game_session.cpp
-        ui_theme.cpp
-        card_renderer.cpp
-        tutorial_script.cpp
-        overworld_map.cpp
         states/title_state.cpp
         states/starter_picker_state.cpp
         states/club_hall_state.cpp
@@ -39,6 +56,7 @@ labrador_add_game(ManaClub
     DPI_MANIFEST dpi_aware.manifest
     WEB_PRELOAD_DIR "${MANACLUB_STAGED_CONTENT_DIR}"
     LIBRARIES
+        ManaClubCore
         ManaClubPackLoader
         ManaClubWorld
         ManaClubRules
@@ -48,6 +66,8 @@ labrador_add_game(ManaClub
     SMOKE_TEST
     INSTALL_RELEASE
 )
+
+labrador_add_material(ManaClub handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
 
 if(TARGET ManaClub_content)
     add_dependencies(ManaClub_content manaclub_stage_content)

@@ -33,6 +33,12 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
+If you only changed JSON/assets since the previous web build, delete the stale
+`out\build\wasm-release\game\ManaClub.data` and `ManaClub.html` first so `em++`
+repacks the updated content and `ManaClub_stamp_sw` stamps a fresh `CACHE_NAME`.
+The Milestone 7 public `demo` bundle packages 144 cards (with v3.0 mechanics),
+22 decks, 6 clubs (16 NPCs), 5 boosters, and 18 verified Lethal Duel Puzzles.
+
 Before deploying to a public Worker URL, confirm `ManaClub.js` only preloads
 files under `/packs/demo/`:
 

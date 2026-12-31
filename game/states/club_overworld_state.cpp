@@ -5,6 +5,7 @@
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/states/booster_open_state.h"
+#include "game/states/bounty_board_state.h"
 #include "game/states/card_gallery_state.h"
 #include "game/states/club_hall_state.h"
 #include "game/states/deck_builder_state.h"
@@ -13,12 +14,14 @@
 #include "game/states/puzzle_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
+#include "game/states/skirmish_state.h"
 #include "game/states/title_state.h"
 #include "game/states/tournament_state.h"
 #include "game/states/profile_state.h"
 #include "game/states/victory_state.h"
 #include "world/campaign.h"
 #include "world/club.h"
+#include "world/modifiers.h"
 #include "world/pack.h"
 
 #include <algorithm>
@@ -26,9 +29,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -63,8 +68,10 @@ namespace manaclub::game
 		const labrador::RectangleF btn_b_rect(152.0f, 376.0f, 52.0f, 48.0f);
 
 		// Hub quick-access pills positioned cleanly above A/B.
-		const labrador::RectangleF hub_limited_pill(140.0f, 307.0f, 64.0f, 20.0f);
-		const labrador::RectangleF hub_puzzles_pill(208.0f, 307.0f, 64.0f, 20.0f);
+		const labrador::RectangleF hub_limited_pill(140.0f, 306.0f, 64.0f, 16.0f);
+		const labrador::RectangleF hub_puzzles_pill(208.0f, 306.0f, 64.0f, 16.0f);
+		const labrador::RectangleF hub_bounties_pill(140.0f, 324.0f, 64.0f, 16.0f);
+		const labrador::RectangleF hub_skirmish_pill(208.0f, 324.0f, 64.0f, 16.0f);
 
 		// Bottom 5-button nav dock (matches ClubHallState).
 		const labrador::RectangleF nav_list_btn(8.0f, 458.0f, 52.0f, 48.0f);
@@ -104,6 +111,8 @@ namespace manaclub::game
 			case RoomStationKind::club_directory: return "station_directory";
 			case RoomStationKind::limited: return "station_limited";
 			case RoomStationKind::puzzles: return "station_puzzles";
+			case RoomStationKind::bounties: return "station_bounties";
+			case RoomStationKind::skirmish: return "station_skirmish";
 			}
 			return "station_shop";
 		}
@@ -168,6 +177,30 @@ namespace manaclub::game
 		{
 			return "Earn " + std::to_string(required_badges) +
 				(required_badges == 1 ? " badge" : " badges") + " to unlock";
+		}
+
+		std::vector<world::DeckEntry> active_deck_entries(
+			const world::CampaignSave& save,
+			const world::PackData& pack)
+		{
+			if (save.active_deck_slot >= 0 &&
+				static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+			{
+				return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].entries;
+			}
+			std::map<std::string, int> counts;
+			const std::vector<std::string> cards = world::resolve_active_player_deck(save, pack);
+			for (const std::string& cid : cards)
+			{
+				++counts[cid];
+			}
+			std::vector<world::DeckEntry> entries;
+			entries.reserve(counts.size());
+			for (const auto& [cid, count] : counts)
+			{
+				entries.push_back(world::DeckEntry{ cid, count });
+			}
+			return entries;
 		}
 
 		labrador::RectangleF tile_rect(int tx, int ty) noexcept
@@ -845,6 +878,11 @@ namespace manaclub::game
 		{
 			this->show_toast(club.name + " (" + badge_unlock_message(club.required_badges) + ")");
 		}
+		else if (club.modifier != rules::DuelModifier::none)
+		{
+			const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+			this->show_toast(club.name + " [" + minfo.short_tag + "]", 1.6f);
+		}
 		else
 		{
 			this->show_toast(club.name, 1.3f);
@@ -1045,6 +1083,12 @@ namespace manaclub::game
 		case RoomStationKind::puzzles:
 			this->context()->push(std::make_unique<PuzzleState>(this->session_));
 			break;
+		case RoomStationKind::bounties:
+			this->context()->push(std::make_unique<BountyBoardState>(this->session_));
+			break;
+		case RoomStationKind::skirmish:
+			this->context()->push(std::make_unique<SkirmishState>(this->session_));
+			break;
 		}
 	}
 
@@ -1200,6 +1244,22 @@ namespace manaclub::game
 		}
 
 		const auto& club = this->session_->pack.clubs[this->club_index_];
+		if (club.modifier == rules::DuelModifier::pauper ||
+			club.modifier == rules::DuelModifier::singleton)
+		{
+			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+				active_deck_entries(this->session_->save, this->session_->pack),
+				this->session_->pack,
+				club.modifier);
+			if (!mod_check.legal)
+			{
+				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Deck illegal for " + minfo.label + "!", 2.4f);
+				return;
+			}
+		}
+
 		world::NpcDef npc = club.npcs[*this->dialogue_npc_index_];
 		const bool rematch_mode = this->dialogue_rematch_mode_ &&
 			world::is_npc_defeated(this->session_->save, npc.id) &&
@@ -1213,6 +1273,7 @@ namespace manaclub::game
 		const bool boss_bgm = rematch_mode || npc.role == world::NpcRole::champion;
 		const std::string club_id = club.id;
 		const std::string npc_id = npc.id;
+		const rules::DuelModifier club_mod = club.modifier;
 		this->dialogue_npc_index_.reset();
 		this->dialogue_npc_unlocked_ = false;
 		this->dialogue_rematch_mode_ = false;
@@ -1254,7 +1315,8 @@ namespace manaclub::game
 			false,
 			ai_tier,
 			boss_bgm,
-			rematch_mode);
+			rematch_mode,
+			club_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
 		{
 			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
@@ -1625,7 +1687,7 @@ namespace manaclub::game
 			return;
 		}
 
-		// Hub quick-access pills for Limited and Puzzles.
+		// Hub quick-access pills for Limited, Puzzles, Bounties, and Skirmish.
 		if (this->hub_mode_)
 		{
 			if (contains(offset_rect_y(hub_limited_pill, ctrl_eh), ptr.pos))
@@ -1636,6 +1698,16 @@ namespace manaclub::game
 			if (contains(offset_rect_y(hub_puzzles_pill, ctrl_eh), ptr.pos))
 			{
 				this->activate_station(RoomStationKind::puzzles);
+				return;
+			}
+			if (contains(offset_rect_y(hub_bounties_pill, ctrl_eh), ptr.pos))
+			{
+				this->activate_station(RoomStationKind::bounties);
+				return;
+			}
+			if (contains(offset_rect_y(hub_skirmish_pill, ctrl_eh), ptr.pos))
+			{
+				this->activate_station(RoomStationKind::skirmish);
 				return;
 			}
 		}
@@ -1742,18 +1814,32 @@ namespace manaclub::game
 								list, resources, station_sprite_key(st->kind),
 								labrador::RectangleF(r.x + 2.0f, r.y + 2.0f, 28.0f, 28.0f)))
 						{
-							const labrador::Colour fill =
-								(st->kind == RoomStationKind::limited)
-									? mix_colour(palette.mana_colors[4], palette.panel, 0.35f)
-									: ((st->kind == RoomStationKind::puzzles)
-										? mix_colour(palette.mana_colors[1], palette.panel, 0.35f)
-										: palette.panel);
+							labrador::Colour fill = palette.panel;
+							const char* glyph = "*";
+							switch (st->kind)
+							{
+							case RoomStationKind::limited:
+								fill = mix_colour(palette.mana_colors[4], palette.panel, 0.35f);
+								glyph = "L";
+								break;
+							case RoomStationKind::puzzles:
+								fill = mix_colour(palette.mana_colors[1], palette.panel, 0.35f);
+								glyph = "?";
+								break;
+							case RoomStationKind::bounties:
+								fill = mix_colour(palette.accent, palette.panel, 0.45f);
+								glyph = "B";
+								break;
+							case RoomStationKind::skirmish:
+								fill = mix_colour(palette.danger, palette.panel, 0.40f);
+								glyph = "S";
+								break;
+							default:
+								break;
+							}
 							draw_panel(list,
 								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
 								palette.accent, fill, 1.5f);
-							const char* glyph =
-								(st->kind == RoomStationKind::limited) ? "L"
-								: ((st->kind == RoomStationKind::puzzles) ? "?" : "*");
 							draw_centered_text(list, resources, small_font,
 								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
 								glyph, palette.accent);
@@ -2003,9 +2089,22 @@ namespace manaclub::game
 			: (club.is_champion
 				? palette.accent
 				: (this->room_.badge_earned ? palette.success : palette.text));
+		const bool has_club_mod = (club.modifier != rules::DuelModifier::none);
+		const float club_name_max_w = has_club_mod ? 146.0f : 190.0f;
 		draw_ui_text(list, mono_font,
-			truncate_text(resources, mono_font, club.name, 190.0f),
+			truncate_text(resources, mono_font, club.name, club_name_max_w),
 			labrador::Vector2F(61.0f, 2.0f), title_col);
+		if (has_club_mod)
+		{
+			const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+			const labrador::RectangleF mod_pill(211.0f, 3.0f, 41.0f, 13.0f);
+			draw_panel(list, mod_pill,
+				this->room_.club_unlocked ? palette.accent : palette.border,
+				palette.bg, 1.0f);
+			draw_centered_text(list, resources, small_font, mod_pill,
+				truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 4.0f),
+				this->room_.club_unlocked ? palette.accent : palette.text_muted);
+		}
 
 		const std::string currency_str =
 			std::to_string(save.currency) + " " + pack.currency_name;
@@ -2114,9 +2213,15 @@ namespace manaclub::game
 			draw_button(list, resources, small_font,
 				offset_rect_y(hub_puzzles_pill, ctrl_eh), "PUZZLES",
 				palette, true, false, false);
+			draw_button(list, resources, small_font,
+				offset_rect_y(hub_bounties_pill, ctrl_eh), "BOUNTIES",
+				palette, true, false, false);
+			draw_button(list, resources, small_font,
+				offset_rect_y(hub_skirmish_pill, ctrl_eh), "SKIRMISH",
+				palette, true, false, false);
 			draw_centered_text(list, resources, small_font,
-				labrador::RectangleF(140.0f, 328.0f + ctrl_eh, 134.0f, 13.0f),
-				truncate_text(resources, small_font, prompt, 130.0f),
+				labrador::RectangleF(140.0f, 344.0f + ctrl_eh, 68.0f, 28.0f),
+				truncate_text(resources, small_font, prompt, 66.0f),
 				this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
 		}
 		else
@@ -2203,6 +2308,16 @@ namespace manaclub::game
 		draw_role_pill(list, resources, small_font,
 			labrador::RectangleF(88.0f, 272.0f, 68.0f, 16.0f),
 			npc.role, palette, !unlocked);
+		if (club.modifier != rules::DuelModifier::none)
+		{
+			const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+			const labrador::RectangleF mod_pill(160.0f, 272.0f, 44.0f, 16.0f);
+			draw_panel(list, mod_pill, unlocked ? palette.accent : palette.border,
+				palette.bg, 1.0f);
+			draw_centered_text(list, resources, small_font, mod_pill,
+				truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 4.0f),
+				unlocked ? palette.accent : palette.text_muted);
+		}
 
 		const char* status_text = beaten ? "BEATEN" : (unlocked ? "READY" : "LOCKED");
 		const labrador::Colour status_col = beaten
@@ -2258,6 +2373,21 @@ namespace manaclub::game
 					labrador::RectangleF(16.0f, 437.0f + eh, 256.0f, 14.0f),
 					"Active deck invalid - fix in DECKS",
 					palette.danger);
+			}
+			else if (club.modifier == rules::DuelModifier::pauper ||
+				club.modifier == rules::DuelModifier::singleton)
+			{
+				const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+					active_deck_entries(save, pack), pack, club.modifier);
+				if (!mod_check.legal)
+				{
+					const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+					draw_centered_text(list, resources, small_font,
+						labrador::RectangleF(16.0f, 437.0f + eh, 256.0f, 14.0f),
+						truncate_text(resources, small_font,
+							"Illegal for " + minfo.label + " - fix in DECKS", 250.0f),
+						palette.danger);
+				}
 			}
 		}
 		else

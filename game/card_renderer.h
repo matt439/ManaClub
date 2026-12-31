@@ -37,7 +37,10 @@ namespace manaclub::game
 	};
 
 	// Pure formatting helpers shared by DuelState, card rendering, and tests.
+	std::string format_roman_numeral(int value);
 	std::string format_ward_label(int ward_cost);
+	std::string format_additional_cost_label(const rules::AdditionalCostDef& cost);
+	std::string format_saga_range_label(const rules::CardDef& def);
 	std::string format_card_effect_hint(const rules::CardDef& def);
 	const char* format_card_trigger_badge(const rules::CardDef& def) noexcept;
 	std::string format_combat_trade_badge(

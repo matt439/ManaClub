@@ -8,8 +8,10 @@
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
+#include "world/bounties.h"
 #include "world/campaign.h"
 #include "world/deck_code.h"
+#include "world/modifiers.h"
 
 #include <array>
 #include <cmath>
@@ -21,7 +23,7 @@
 
 using namespace manaclub;
 
-TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent and reachable via BFS")
+TEST_CASE("Hub room contains all 9 interactive stations orthogonally adjacent and reachable via BFS")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
@@ -30,7 +32,7 @@ TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent an
 	CHECK(hub.is_hub);
 	CHECK(hub.spawn == game::GridPos{ 4, 6 });
 	CHECK(game::is_walkable(hub, hub.spawn));
-	CHECK(hub.stations.size() == 7);
+	CHECK(hub.stations.size() == 9);
 
 	std::set<game::RoomStationKind> kinds;
 	std::map<game::RoomStationKind, game::GridPos> positions;
@@ -70,6 +72,8 @@ TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent an
 	CHECK(kinds.count(game::RoomStationKind::puzzles) == 1);
 	CHECK(kinds.count(game::RoomStationKind::tournament) == 1);
 	CHECK(kinds.count(game::RoomStationKind::club_directory) == 1);
+	CHECK(kinds.count(game::RoomStationKind::bounties) == 1);
+	CHECK(kinds.count(game::RoomStationKind::skirmish) == 1);
 
 	CHECK(positions[game::RoomStationKind::trophy_plinth] == game::GridPos{ 4, 1 });
 	CHECK(positions[game::RoomStationKind::shop] == game::GridPos{ 2, 1 });
@@ -78,6 +82,8 @@ TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent an
 	CHECK(positions[game::RoomStationKind::puzzles] == game::GridPos{ 7, 3 });
 	CHECK(positions[game::RoomStationKind::tournament] == game::GridPos{ 2, 5 });
 	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{ 6, 5 });
+	CHECK(positions[game::RoomStationKind::bounties] == game::GridPos{ 1, 6 });
+	CHECK(positions[game::RoomStationKind::skirmish] == game::GridPos{ 7, 6 });
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")
@@ -526,4 +532,111 @@ TEST_CASE("resume_io rejects invalid pending_sacrifice and pending_land_fetch pa
 	unmatched_fetch.match_state->pending_land_fetch =
 		rules::PendingLandFetch{ 0, { rules::ManaColor::white } };
 	CHECK_THROWS_AS(game::validate_resume_snapshot(unmatched_fetch, pack), std::runtime_error);
+}
+
+TEST_CASE("MC1 deck codes round-trip v3.0 cards cleanly")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+
+	std::string modal_id;
+	std::string cycling_id;
+	std::string flashback_id;
+	std::string saga_id;
+	std::string x_cost_id;
+	std::string add_cost_id;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.is_token || card.type == rules::CardType::land)
+		{
+			continue;
+		}
+		if (modal_id.empty() && !card.modal_options.empty()) modal_id = card.id;
+		if (cycling_id.empty() && card.cycling_cost.has_value()) cycling_id = card.id;
+		if (flashback_id.empty() && card.flashback_cost.has_value()) flashback_id = card.id;
+		if (saga_id.empty() && !card.saga_chapters.empty()) saga_id = card.id;
+		if (x_cost_id.empty() && card.has_x_cost) x_cost_id = card.id;
+		if (add_cost_id.empty() && card.additional_cost.kind != rules::AdditionalCostKind::none)
+		{
+			add_cost_id = card.id;
+		}
+	}
+
+	REQUIRE_FALSE(modal_id.empty());
+	REQUIRE_FALSE(cycling_id.empty());
+	REQUIRE_FALSE(flashback_id.empty());
+	REQUIRE_FALSE(saga_id.empty());
+	REQUIRE_FALSE(x_cost_id.empty());
+	REQUIRE_FALSE(add_cost_id.empty());
+
+	std::vector<world::DeckEntry> entries;
+	for (const std::string& id : { modal_id, cycling_id, flashback_id, saga_id, x_cost_id, add_cost_id })
+	{
+		save.collection[id] = 2;
+		bool seen = false;
+		for (const world::DeckEntry& existing : entries)
+		{
+			if (existing.card_id == id)
+			{
+				seen = true;
+				break;
+			}
+		}
+		if (!seen)
+		{
+			entries.push_back(world::DeckEntry{ id, 1 });
+		}
+	}
+
+	const std::string code = world::encode_deck_code(pack, entries);
+	CHECK(code.rfind("MC1:" + pack.id + ":", 0) == 0);
+
+	const world::DeckCodeDecodeResult decoded = world::decode_deck_code(code, pack);
+	REQUIRE(decoded.ok);
+	CHECK(decoded.entries.size() == entries.size());
+
+	const world::DeckCodeImportSummary imported =
+		world::import_deck_code_clamped(code, save, pack);
+	REQUIRE(imported.ok);
+	CHECK(imported.clamped_copies == 0);
+	CHECK(imported.missing_cards == 0);
+	CHECK(imported.total_imported == static_cast<int>(entries.size()));
+	CHECK(world::validate_deck_for_modifier(imported.entries, pack, rules::DuelModifier::singleton).legal);
+}
+
+TEST_CASE("save_io exports v5 and migrates v1 through v4 backup JSONs cleanly")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::CampaignSave base = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+	base.currency = 321;
+	base.skirmishes_played = 4;
+	base.modifier_cups_won = 2;
+	const std::string exported_v5 = game::serialize_campaign_save(base);
+	CHECK(exported_v5.find("\"schema_version\": 5") != std::string::npos);
+
+	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v5, "export_v5.json");
+	CHECK(roundtrip.schema_version == 5);
+	CHECK(roundtrip.currency == 321);
+	CHECK(roundtrip.skirmishes_played == 4);
+	CHECK(roundtrip.modifier_cups_won == 2);
+
+	const std::array<std::string, 4> legacy_backups = {{
+		R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":11,"wins":1,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[]})",
+		R"({"schema_version":2,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":22,"wins":2,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false})",
+		R"({"schema_version":3,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":33,"wins":3,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"lcd","reduce_motion":true,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[]})",
+		R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":44,"wins":4,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"crt","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"fast","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2})"
+	}};
+
+	for (std::size_t i = 0; i < legacy_backups.size(); ++i)
+	{
+		world::CampaignSave migrated =
+			game::parse_campaign_save(legacy_backups[i], "legacy_backup.json");
+		CHECK(migrated.schema_version == static_cast<int>(i + 1));
+		world::sanitize_save(migrated, pack);
+		CHECK(migrated.schema_version == world::current_save_schema_version);
+		CHECK(migrated.currency == static_cast<int>((i + 1) * 11));
+		CHECK(migrated.wins == static_cast<int>(i + 1));
+		CHECK(migrated.active_bounties.size() == world::active_bounty_count);
+		CHECK(migrated.custom_decks.size() == world::max_custom_deck_slots);
+	}
 }

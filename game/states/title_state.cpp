@@ -139,12 +139,19 @@ namespace manaclub::game
 			this->session_->has_resume_snapshot = true;
 			return;
 		}
-		// Corrupt or mismatched-pack checkpoint: auto-discard cleanly with toast.
+		// Corrupt, outdated v1, or mismatched-pack checkpoint: auto-discard cleanly with toast.
 		clear_resume_snapshot(this->session_->pack.id);
 		this->session_->has_resume_snapshot = false;
 		if (!error.empty())
 		{
-			this->show_toast("Saved session discarded (pack changed)", 3.0f);
+			if (error.find("(v1)") != std::string::npos)
+			{
+				this->show_toast("Old duel snapshot discarded", 3.0f);
+			}
+			else
+			{
+				this->show_toast("Saved session discarded (pack changed)", 3.0f);
+			}
 		}
 	}
 

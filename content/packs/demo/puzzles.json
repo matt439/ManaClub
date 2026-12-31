@@ -624,6 +624,305 @@
           "demo_plains"
         ]
       }
+    },
+    {
+      "id": "pz_easy_modal_choice",
+      "title": "Pick Your Lane",
+      "difficulty": "easy",
+      "description": "Choose the right Dawn Decree mode to push 3 lethal past a wall.",
+      "hint": "Buffing isn't enough against a blocker—choose the Tap Threat mode on Bastion Wall!",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 12,
+        "hand": [
+          "demo_dawn_decree"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_grove_stag"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 3,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_easy_flashback_finish",
+      "title": "Second Spark",
+      "difficulty": "easy",
+      "description": "Finish an opponent behind an indestructible golem using your graveyard.",
+      "hint": "Cast Cinder Bolt, then Flashback Ember Reprise from your graveyard for 2R!",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 3,
+        "hand": [
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          }
+        ],
+        "graveyard": [
+          "demo_ember_reprise"
+        ],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "opponent": {
+        "life": 4,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_cycle_lethal",
+      "title": "Dig for the Spark",
+      "difficulty": "medium",
+      "description": "You only have 2 mana and an indestructible blocker in the way.",
+      "hint": "Cycle Spark Skirmisher for R to draw Cinder Bolt, then fire it straight at your opponent!",
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_spark_cyclist"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_cinder_bolt"
+        ]
+      },
+      "opponent": {
+        "life": 2,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_x_burn",
+      "title": "Measured Heat",
+      "difficulty": "medium",
+      "description": "Deal exactly 7 damage using Pyre Weaver and 5 mana.",
+      "hint": "Spending all 5 mana on Cinder Burst (X=4) leaves them at 1! Cast Cinder Bolt first, then X=3 Cinder Burst to trigger Pyre Weaver twice.",
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 5,
+        "hand": [
+          "demo_cinder_bolt",
+          "demo_cinder_burst"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_pyre_weaver"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "opponent": {
+        "life": 7,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_sacrifice_chain",
+      "title": "Tribute in Ash",
+      "difficulty": "hard",
+      "description": "Pay both additional costs to deal exactly 7 damage without attacking.",
+      "hint": "Cast Dusk Bargain sacrificing Ash Imp (not Crypt Watcher!) for 4 damage and 2 drawn cards, then discard one to Wild Gamble for the final 3!",
+      "reward_currency": 75,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 4,
+        "hand": [
+          "demo_dusk_bargain",
+          "demo_wild_gamble"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_ash_imp"
+          },
+          {
+            "card_id": "demo_crypt_watcher"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains",
+          "demo_swamp",
+          "demo_mountain"
+        ]
+      },
+      "opponent": {
+        "life": 7,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_saga_finish",
+      "title": "Final Chapter",
+      "difficulty": "hard",
+      "description": "Survive the golem and win when your Saga hits Chapter II.",
+      "hint": "Play Ledger of Ash on Turn 1 (draining 2) and hold Grove Stag back! On your next turn Chapter II forces the sacrifice of Iron Golem for exact 3 lethal.",
+      "reward_currency": 75,
+      "turn_limit": 3,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 8,
+        "hand": [
+          "demo_ledger_of_ash"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_grove_stag"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_swamp",
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 5,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain",
+          "demo_mountain"
+        ]
+      }
     }
   ]
 }

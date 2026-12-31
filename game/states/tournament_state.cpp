@@ -7,9 +7,11 @@
 #include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
 #include "world/campaign.h"
+#include "world/modifiers.h"
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -17,13 +19,34 @@ namespace manaclub::game
 {
 	namespace
 	{
+		const labrador::RectangleF header_panel(8.0f, 6.0f, 272.0f, 54.0f);
+		const labrador::RectangleF mod_panel(8.0f, 64.0f, 272.0f, 34.0f);
+		const labrador::RectangleF mod_toggle_btn(12.0f, 69.0f, 96.0f, 24.0f);
+		const labrador::RectangleF mod_prev_btn(112.0f, 69.0f, 24.0f, 24.0f);
+		const labrador::RectangleF mod_name_btn(140.0f, 69.0f, 108.0f, 24.0f);
+		const labrador::RectangleF mod_next_btn(252.0f, 69.0f, 24.0f, 24.0f);
+
+		const labrador::RectangleF legality_banner(12.0f, 404.0f, 264.0f, 26.0f);
 		const labrador::RectangleF back_btn(12.0f, 462.0f, 126.0f, 40.0f);
 		const labrador::RectangleF action_btn(150.0f, 462.0f, 126.0f, 40.0f);
 		const labrador::RectangleF new_cup_btn(16.0f, 412.0f, 256.0f, 38.0f);
 
 		labrador::RectangleF round_card_rect(int idx) noexcept
 		{
-			return labrador::RectangleF(12.0f, 92.0f + static_cast<float>(idx) * 76.0f, 264.0f, 68.0f);
+			return labrador::RectangleF(12.0f, 104.0f + static_cast<float>(idx) * 73.0f, 264.0f, 66.0f);
+		}
+
+		std::vector<rules::DuelModifier> non_none_modifiers()
+		{
+			std::vector<rules::DuelModifier> list;
+			for (const world::ModifierInfo& info : world::all_modifiers())
+			{
+				if (info.modifier != rules::DuelModifier::none)
+				{
+					list.push_back(info.modifier);
+				}
+			}
+			return list;
 		}
 	}
 
@@ -38,6 +61,11 @@ namespace manaclub::game
 
 	void TournamentState::init()
 	{
+		const std::vector<rules::DuelModifier> mods = non_none_modifiers();
+		if (!mods.empty())
+		{
+			this->selected_modifier_ = mods.front();
+		}
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->start_new_cup();
@@ -70,6 +98,95 @@ namespace manaclub::game
 		this->has_active_cup_ = !this->bracket_.rounds.empty();
 	}
 
+	rules::DuelModifier TournamentState::active_cup_modifier() const noexcept
+	{
+		if (!this->modifier_cup_enabled_ ||
+			this->selected_modifier_ == rules::DuelModifier::none)
+		{
+			return rules::DuelModifier::none;
+		}
+		return this->selected_modifier_;
+	}
+
+	std::vector<world::DeckEntry> TournamentState::active_player_deck_entries() const
+	{
+		const auto& save = this->session_->save;
+		if (save.active_deck_slot >= 0 &&
+			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+		{
+			return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].entries;
+		}
+		std::map<std::string, int> counts;
+		const std::vector<std::string> cards =
+			world::resolve_active_player_deck(save, this->session_->pack);
+		for (const std::string& cid : cards)
+		{
+			++counts[cid];
+		}
+		std::vector<world::DeckEntry> entries;
+		entries.reserve(counts.size());
+		for (const auto& [cid, count] : counts)
+		{
+			entries.push_back(world::DeckEntry{ cid, count });
+		}
+		return entries;
+	}
+
+	void TournamentState::toggle_modifier_cup()
+	{
+		if (this->has_active_cup_ && !this->bracket_.finished && this->bracket_.current_round > 0)
+		{
+			this->toast_text_ = "Finish cup to switch modifier!";
+			this->toast_timer_ = 2.0f;
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		this->modifier_cup_enabled_ = !this->modifier_cup_enabled_;
+		if (this->modifier_cup_enabled_ && this->selected_modifier_ == rules::DuelModifier::none)
+		{
+			const std::vector<rules::DuelModifier> mods = non_none_modifiers();
+			if (!mods.empty())
+			{
+				this->selected_modifier_ = mods.front();
+			}
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void TournamentState::cycle_modifier(int delta)
+	{
+		if (this->has_active_cup_ && !this->bracket_.finished && this->bracket_.current_round > 0)
+		{
+			this->toast_text_ = "Finish cup to switch modifier!";
+			this->toast_timer_ = 2.0f;
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		const std::vector<rules::DuelModifier> mods = non_none_modifiers();
+		if (mods.empty())
+		{
+			return;
+		}
+		int cur = 0;
+		for (std::size_t i = 0; i < mods.size(); ++i)
+		{
+			if (mods[i] == this->selected_modifier_)
+			{
+				cur = static_cast<int>(i);
+				break;
+			}
+		}
+		const int n = static_cast<int>(mods.size());
+		int next = (cur + delta) % n;
+		if (next < 0)
+		{
+			next += n;
+		}
+		this->selected_modifier_ = mods[static_cast<std::size_t>(next)];
+		this->modifier_cup_enabled_ = true;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
 	void TournamentState::launch_current_round()
 	{
 		if (!this->has_active_cup_ || this->bracket_.finished ||
@@ -95,6 +212,24 @@ namespace manaclub::game
 			}
 		}
 
+		const rules::DuelModifier cup_mod = this->active_cup_modifier();
+		if (cup_mod == rules::DuelModifier::pauper ||
+			cup_mod == rules::DuelModifier::singleton)
+		{
+			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+				this->active_player_deck_entries(),
+				this->session_->pack,
+				cup_mod);
+			if (!mod_check.legal)
+			{
+				const world::ModifierInfo& minfo = world::modifier_info(cup_mod);
+				this->toast_text_ = "Deck illegal for " + minfo.label + "!";
+				this->toast_timer_ = 2.4f;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+		}
+
 		const world::TournamentMatchup& m =
 			this->bracket_.rounds[static_cast<std::size_t>(this->bracket_.current_round)];
 		world::NpcDef npc;
@@ -109,12 +244,15 @@ namespace manaclub::game
 		npc.reward_currency = m.reward_currency;
 
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		// DuelState::check_match_finished() invokes on_complete_, then on_telemetry_,
+		// and then calls world::apply_post_duel_progression(...) once with full duel
+		// telemetry so Bounties and Achievements advance cleanly without double-counting.
 		auto duel = std::make_unique<DuelState>(
 			this->session_,
 			m.club_id,
 			npc,
 			this->session_->next_rng_seed(),
-			[this](int outcome) -> world::DuelRewardSummary
+			[this, cup_mod](int outcome) -> world::DuelRewardSummary
 			{
 				const world::TournamentRoundSummary res = world::apply_tournament_round_result(
 					this->session_->save,
@@ -122,11 +260,17 @@ namespace manaclub::game
 					this->bracket_,
 					outcome,
 					world::DuelTelemetry{});
+				if (res.tournament_won_now && cup_mod != rules::DuelModifier::none)
+				{
+					this->session_->save.modifier_cups_won += 1;
+				}
 				this->session_->persist_save();
 				if (res.tournament_won_now)
 				{
 					this->session_->audio.play_sfx(SfxId::trophy_fanfare);
-					this->toast_text_ = "CUP CHAMPION! +" + std::to_string(res.currency_earned);
+					this->toast_text_ = (cup_mod != rules::DuelModifier::none
+						? "MOD CUP CHAMP! +"
+						: "CUP CHAMPION! +") + std::to_string(res.currency_earned);
 					this->toast_timer_ = 3.0f;
 				}
 				else if (outcome > 0)
@@ -147,7 +291,8 @@ namespace manaclub::game
 			false,
 			m.ai_tier,
 			m.is_final,
-			false);
+			false,
+			cup_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
 		{
 			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
@@ -198,6 +343,25 @@ namespace manaclub::game
 			this->context()->pop();
 			return;
 		}
+		if (kb.pressed(labrador::Key::m))
+		{
+			this->toggle_modifier_cup();
+			return;
+		}
+		if (this->modifier_cup_enabled_)
+		{
+			if (kb.pressed(labrador::Key::left) || kb.pressed(labrador::Key::a))
+			{
+				this->cycle_modifier(-1);
+				return;
+			}
+			if (kb.pressed(labrador::Key::right) || kb.pressed(labrador::Key::d))
+			{
+				this->cycle_modifier(1);
+				return;
+			}
+		}
+
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
@@ -207,6 +371,24 @@ namespace manaclub::game
 		if (!ptr.tap_released)
 		{
 			return;
+		}
+		if (contains(mod_toggle_btn, ptr.pos))
+		{
+			this->toggle_modifier_cup();
+			return;
+		}
+		if (this->modifier_cup_enabled_)
+		{
+			if (contains(mod_prev_btn, ptr.pos))
+			{
+				this->cycle_modifier(-1);
+				return;
+			}
+			if (contains(mod_next_btn, ptr.pos) || contains(mod_name_btn, ptr.pos))
+			{
+				this->cycle_modifier(1);
+				return;
+			}
 		}
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
@@ -260,24 +442,49 @@ namespace manaclub::game
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const rules::DuelModifier cup_mod = this->active_cup_modifier();
+		const bool mod_on = (cup_mod != rules::DuelModifier::none);
+		const bool mod_locked = this->has_active_cup_ && !this->bracket_.finished &&
+			this->bracket_.current_round > 0;
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 		list.draw_rect(labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_), pal.bg);
 
-		draw_panel(list, labrador::RectangleF(8.0f, 8.0f, 272.0f, 74.0f), pal.accent, pal.panel, 2.0f);
-		draw_foil_shimmer(list, labrador::RectangleF(8.0f, 8.0f, 272.0f, 74.0f),
-			this->anim_time_, this->session_->save.reduce_motion);
+		draw_panel(list, header_panel, pal.accent, pal.panel, 2.0f);
+		draw_foil_shimmer(list, header_panel, this->anim_time_, this->session_->save.reduce_motion);
 		draw_centered_text(list, resources, title_font,
-			labrador::RectangleF(12.0f, 16.0f, 264.0f, 24.0f),
-			"KNOCKOUT CUP", pal.accent);
+			labrador::RectangleF(12.0f, 10.0f, 264.0f, 22.0f),
+			mod_on ? "MODIFIER CUP" : "KNOCKOUT CUP", pal.accent);
 		const std::string stats_line =
-			"TROPHIES: " + std::to_string(this->session_->save.tournaments_won) +
+			"CUPS: " + std::to_string(this->session_->save.tournaments_won) +
+			"  |  MOD: " + std::to_string(this->session_->save.modifier_cups_won) +
 			"  |  BEST: R" + std::to_string(this->session_->save.best_tournament_round) + "/4";
 		draw_centered_text(list, resources, small_font,
-			labrador::RectangleF(12.0f, 48.0f, 264.0f, 18.0f),
+			labrador::RectangleF(12.0f, 36.0f, 264.0f, 16.0f),
 			stats_line, pal.text);
+
+		// Modifier Cup toggle & picker strip
+		draw_panel(list, mod_panel, mod_on ? pal.accent : pal.border, pal.panel_alt, 1.5f);
+		draw_button(list, resources, small_font, mod_toggle_btn,
+			mod_on ? "MOD CUP: ON" : "MOD CUP: OFF",
+			pal, !mod_locked, mod_on, mod_on);
+		if (mod_on)
+		{
+			const world::ModifierInfo& minfo = world::modifier_info(cup_mod);
+			draw_button(list, resources, small_font, mod_prev_btn, "<", pal, !mod_locked);
+			draw_button(list, resources, small_font, mod_name_btn,
+				truncate_text(resources, small_font, minfo.label, mod_name_btn.width - 8.0f),
+				pal, !mod_locked, true, false);
+			draw_button(list, resources, small_font, mod_next_btn, ">", pal, !mod_locked);
+		}
+		else
+		{
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(114.0f, 69.0f, 160.0f, 24.0f),
+				"Standard rules (opt-in)", pal.text_muted);
+		}
 
 		for (int i = 0; i < static_cast<int>(this->bracket_.rounds.size()); ++i)
 		{
@@ -295,24 +502,43 @@ namespace manaclub::game
 			}
 			draw_portrait_box(list, resources, small_font, &this->session_->assets,
 				m.portrait, m.npc_name,
-				labrador::RectangleF(card.x + 8.0f, card.y + 8.0f, 52.0f, 52.0f),
+				labrador::RectangleF(card.x + 8.0f, card.y + 8.0f, 50.0f, 50.0f),
 				pal, border);
 			const std::string rtitle =
 				"R" + std::to_string(i + 1) + (m.is_final ? " FINAL: " : ": ") + m.npc_name;
 			draw_ui_text(list, mono_font,
 				truncate_text(resources, mono_font, rtitle, 188.0f),
-				labrador::Vector2F(card.x + 68.0f, card.y + 10.0f),
+				labrador::Vector2F(card.x + 66.0f, card.y + 9.0f),
 				cleared ? pal.success : (active ? pal.accent : pal.text));
 			draw_ui_text(list, small_font,
 				truncate_text(resources, small_font, m.npc_title, 188.0f),
-				labrador::Vector2F(card.x + 68.0f, card.y + 30.0f), pal.text_muted);
+				labrador::Vector2F(card.x + 66.0f, card.y + 29.0f), pal.text_muted);
 			const std::string tag = cleared
 				? "CLEARED"
 				: ("+" + std::to_string(m.reward_currency) + " " + this->session_->pack.currency_name +
 					(m.is_final ? " + PACK" : ""));
 			draw_ui_text(list, small_font, tag,
-				labrador::Vector2F(card.x + 68.0f, card.y + 48.0f),
+				labrador::Vector2F(card.x + 66.0f, card.y + 46.0f),
 				cleared ? pal.success : pal.accent);
+		}
+
+		bool mod_illegal = false;
+		if (!this->bracket_.finished &&
+			(cup_mod == rules::DuelModifier::pauper || cup_mod == rules::DuelModifier::singleton))
+		{
+			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+				this->active_player_deck_entries(),
+				this->session_->pack,
+				cup_mod);
+			if (!mod_check.legal)
+			{
+				mod_illegal = true;
+				const labrador::RectangleF banner = offset_rect_y(legality_banner, eh);
+				draw_panel(list, banner, pal.danger, pal.panel, 1.5f);
+				draw_centered_text(list, resources, small_font, banner,
+					truncate_text(resources, small_font, mod_check.error, banner.width - 10.0f),
+					pal.danger);
+			}
 		}
 
 		if (this->bracket_.finished)
@@ -326,7 +552,8 @@ namespace manaclub::game
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", pal);
 		draw_button(list, resources, mono_font, offset_rect_y(action_btn, eh),
 			this->bracket_.finished ? "NEW CUP" : "PLAY!",
-			pal, true, false, !this->bracket_.finished);
+			pal, this->bracket_.finished || !mod_illegal, false,
+			!this->bracket_.finished && !mod_illegal);
 
 		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
 		{

@@ -96,9 +96,21 @@ namespace manaclub::game
 			case rules::CardType::artifact:
 				return def.is_equipment ? "EQP" : "ART";
 			case rules::CardType::enchantment:
+				if (rules::is_saga(def)) return "SAGA";
 				return def.is_aura ? "AURA" : "ENCH";
 			}
 			return "";
+		}
+
+		std::size_t mana_cost_pip_count(const rules::ManaCost& cost) noexcept
+		{
+			if (cost.empty()) return 1;
+			std::size_t count = (cost.generic > 0) ? 1 : 0;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				count += static_cast<std::size_t>(std::max(0, cost.colored[c]));
+			}
+			return count;
 		}
 
 		std::string short_effect_hint(const rules::CardDef& def)
@@ -163,6 +175,10 @@ namespace manaclub::game
 			{
 				line += " - equipment";
 			}
+			else if (card.type == rules::CardType::enchantment && rules::is_saga(card))
+			{
+				line += " - " + format_saga_range_label(card);
+			}
 			else if (card.type == rules::CardType::enchantment && card.is_aura)
 			{
 				line += " - aura";
@@ -188,6 +204,20 @@ namespace manaclub::game
 		}
 	}
 
+	std::string format_roman_numeral(int value)
+	{
+		switch (value)
+		{
+		case 1: return "I";
+		case 2: return "II";
+		case 3: return "III";
+		case 4: return "IV";
+		case 5: return "V";
+		case 6: return "VI";
+		default: return std::to_string(value);
+		}
+	}
+
 	std::string format_ward_label(int ward_cost)
 	{
 		if (ward_cost <= 0)
@@ -197,8 +227,47 @@ namespace manaclub::game
 		return "WARD " + std::to_string(ward_cost);
 	}
 
+	std::string format_additional_cost_label(const rules::AdditionalCostDef& cost)
+	{
+		if (cost.kind == rules::AdditionalCostKind::sacrifice_creature)
+		{
+			return cost.count > 1
+				? ("COST: SAC " + std::to_string(cost.count))
+				: "COST: SAC";
+		}
+		if (cost.kind == rules::AdditionalCostKind::discard_card)
+		{
+			return cost.count > 1
+				? ("COST: DISC " + std::to_string(cost.count))
+				: "COST: DISC";
+		}
+		return {};
+	}
+
+	std::string format_saga_range_label(const rules::CardDef& def)
+	{
+		if (!rules::is_saga(def))
+		{
+			return {};
+		}
+		const int max_ch = static_cast<int>(def.saga_chapters.size());
+		if (max_ch <= 1)
+		{
+			return "SAGA I";
+		}
+		return "SAGA I-" + format_roman_numeral(max_ch);
+	}
+
 	std::string format_card_effect_hint(const rules::CardDef& def)
 	{
+		if (rules::is_saga(def))
+		{
+			return format_saga_range_label(def);
+		}
+		if (!def.modal_options.empty())
+		{
+			return "MODAL";
+		}
 		if (def.type == rules::CardType::creature)
 		{
 			if (def.keywords.has(rules::Keyword::double_strike)) return "2ST";
@@ -231,13 +300,33 @@ namespace manaclub::game
 		const auto effs = rules::resolved_effects(def.effect, def.effects);
 		if (effs.empty())
 		{
+			if (def.cycling_cost.has_value())
+			{
+				return "CYCLE " + rules::format_mana_cost(*def.cycling_cost);
+			}
+			if (def.flashback_cost.has_value())
+			{
+				return "FB " + rules::format_mana_cost(*def.flashback_cost);
+			}
+			if (def.additional_cost.kind != rules::AdditionalCostKind::none)
+			{
+				return format_additional_cost_label(def.additional_cost);
+			}
+			if (def.has_x_cost)
+			{
+				return "X";
+			}
 			return !def.activated_abilities.empty() ? "ACT" : "";
 		}
 		const rules::SpellEffect& eff = effs.front();
+		const auto amount_text = [&eff, &def]() -> std::string
+		{
+			return (def.has_x_cost && eff.use_x) ? "X" : std::to_string(eff.amount);
+		};
 		switch (eff.kind)
 		{
 		case rules::EffectKind::deal_damage:
-			return "DMG " + std::to_string(eff.amount);
+			return "DMG " + amount_text();
 		case rules::EffectKind::destroy_creature:
 			return "KILL";
 		case rules::EffectKind::tap_creature:
@@ -246,20 +335,19 @@ namespace manaclub::game
 			return "+" + std::to_string(eff.power_delta) + "/+" +
 				std::to_string(eff.toughness_delta);
 		case rules::EffectKind::draw_cards:
-			return "DRAW " + std::to_string(eff.amount);
+			return "DRAW " + amount_text();
 		case rules::EffectKind::gain_life:
-			return "LIFE +" + std::to_string(eff.amount);
+			return "LIFE +" + amount_text();
 		case rules::EffectKind::add_plus_counters:
-			return "+" + std::to_string(eff.amount) + "/+" +
-				std::to_string(eff.amount);
+			return "+" + amount_text() + "/+" + amount_text();
 		case rules::EffectKind::create_tokens:
-			return "TKN x" + std::to_string(eff.amount);
+			return "TKN x" + amount_text();
 		case rules::EffectKind::exile_creature:
 			return "EXILE";
 		case rules::EffectKind::counter_spell:
 			return "CNTR";
 		case rules::EffectKind::deal_damage_all:
-			return "ALL " + std::to_string(eff.amount);
+			return "ALL " + amount_text();
 		case rules::EffectKind::destroy_all_creatures:
 			return "WIPE";
 		case rules::EffectKind::bounce_creature:
@@ -267,11 +355,11 @@ namespace manaclub::game
 		case rules::EffectKind::destroy_support:
 			return "SHAT";
 		case rules::EffectKind::scry:
-			return "SCRY " + std::to_string(eff.amount);
+			return "SCRY " + amount_text();
 		case rules::EffectKind::mill:
-			return "MILL " + std::to_string(eff.amount);
+			return "MILL " + amount_text();
 		case rules::EffectKind::discard_opponent:
-			return "DISC " + std::to_string(eff.amount);
+			return "DISC " + amount_text();
 		case rules::EffectKind::reanimate_creature:
 			return "REAN";
 		case rules::EffectKind::return_from_graveyard:
@@ -283,7 +371,7 @@ namespace manaclub::game
 		case rules::EffectKind::opponent_sacrifices:
 			return "SAC " + std::to_string(std::max(1, eff.amount));
 		case rules::EffectKind::drain_life:
-			return "DRN " + std::to_string(eff.amount);
+			return "DRN " + amount_text();
 		case rules::EffectKind::fetch_basic_land:
 			return "LAND";
 		case rules::EffectKind::none:
@@ -294,9 +382,19 @@ namespace manaclub::game
 
 	const char* format_card_trigger_badge(const rules::CardDef& def) noexcept
 	{
+		if (rules::is_saga(def))
+		{
+			return "SAGA";
+		}
 		if (def.triggers.empty())
 		{
-			return !def.activated_abilities.empty() ? "ACT" : nullptr;
+			if (!def.activated_abilities.empty()) return "ACT";
+			if (!def.modal_options.empty()) return "MOD";
+			if (def.flashback_cost.has_value()) return "FB";
+			if (def.cycling_cost.has_value()) return "CYC";
+			if (def.additional_cost.kind == rules::AdditionalCostKind::sacrifice_creature) return "SAC";
+			if (def.additional_cost.kind == rules::AdditionalCostKind::discard_card) return "DSC";
+			return nullptr;
 		}
 		std::uint32_t mask = 0;
 		for (const rules::TriggerDef& trg : def.triggers)
@@ -676,10 +774,21 @@ namespace manaclub::game
 
 		if (def.type != rules::CardType::land)
 		{
+			const float right_x = rect.x + rect.width - 3.0f;
+			const float cy = rect.y + 8.5f;
+			const float r = 4.0f;
 			draw_mana_cost(
 				list, resources, small_font,
-				rect.x + rect.width - 3.0f, rect.y + 8.5f,
-				def.cost, palette, 4.0f);
+				right_x, cy, def.cost, palette, r);
+			if (def.has_x_cost)
+			{
+				const float step = r * 2.0f + 1.5f;
+				const float x_cx = right_x - r - step * static_cast<float>(mana_cost_pip_count(def.cost));
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(x_cx, cy),
+					palette.mana_generic, "X", r);
+			}
 		}
 		else
 		{
@@ -726,9 +835,31 @@ namespace manaclub::game
 			3.0f,
 			rarity_colour(def.rarity, palette));
 
-		// Trigger tag + ward + keywords / short effect hint.
+		// Trigger tag + ward + v3.0 tags + keywords / short effect hint.
 		const char* trg_label = trigger_badge_label(def);
 		const std::string ward_label = format_ward_label(def.ward_cost);
+		const std::string add_cost_label = format_additional_cost_label(def.additional_cost);
+		std::string hand_v3_label;
+		if (!def.modal_options.empty())
+		{
+			hand_v3_label = "MODAL";
+		}
+		else if (def.cycling_cost.has_value())
+		{
+			hand_v3_label = "CYCLE " + rules::format_mana_cost(*def.cycling_cost);
+		}
+		else if (def.flashback_cost.has_value())
+		{
+			hand_v3_label = "FB " + rules::format_mana_cost(*def.flashback_cost);
+		}
+		else if (rules::is_saga(def))
+		{
+			hand_v3_label = format_saga_range_label(def);
+		}
+		else if (!add_cost_label.empty())
+		{
+			hand_v3_label = add_cost_label;
+		}
 		if (def.type == rules::CardType::creature && !def.keywords.empty())
 		{
 			draw_keyword_badges(
@@ -743,6 +874,14 @@ namespace manaclub::game
 				ward_label,
 				palette.mana_colors[1]);
 		}
+		else if (!hand_v3_label.empty())
+		{
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(rect.x + 2.0f, rect.y + 54.0f, rect.width - 4.0f, 12.0f),
+				truncate_text(resources, small_font, hand_v3_label, rect.width - 4.0f),
+				palette.accent);
+		}
 		else if (trg_label == nullptr)
 		{
 			draw_centered_text(
@@ -752,7 +891,7 @@ namespace manaclub::game
 				palette.text_muted);
 		}
 
-		if (trg_label != nullptr)
+		if (trg_label != nullptr && hand_v3_label.empty())
 		{
 			const float tag_w = std::min(
 				rect.width - 6.0f,
@@ -820,10 +959,21 @@ namespace manaclub::game
 			contrasting_ink(accent));
 		if (def.type != rules::CardType::land)
 		{
+			const float right_x = header.x + header.width - 6.0f;
+			const float cy = header.y + header.height * 0.5f;
+			const float r = 5.5f;
 			draw_mana_cost(
 				list, resources, small_font,
-				header.x + header.width - 6.0f, header.y + header.height * 0.5f,
-				def.cost, palette, 5.5f);
+				right_x, cy, def.cost, palette, r);
+			if (def.has_x_cost)
+			{
+				const float step = r * 2.0f + 1.5f;
+				const float x_cx = right_x - r - step * static_cast<float>(mana_cost_pip_count(def.cost));
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(x_cx, cy),
+					palette.mana_generic, "X", r);
+			}
 		}
 		else
 		{
@@ -951,6 +1101,51 @@ namespace manaclub::game
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(text_y)),
 				palette.accent);
 			text_y += 12.0f;
+		}
+
+		// Optional v3.0 mechanic pills (Modal, Cycling, Flashback, Saga, X, Additional Cost).
+		{
+			std::string v3_info;
+			auto append_v3 = [&v3_info](const std::string& part)
+			{
+				if (part.empty()) return;
+				if (!v3_info.empty()) v3_info += " | ";
+				v3_info += part;
+			};
+			if (def.has_x_cost) append_v3("X");
+			if (!def.modal_options.empty()) append_v3("MODAL");
+			if (def.cycling_cost.has_value())
+			{
+				append_v3("CYCLE " + rules::format_mana_cost(*def.cycling_cost));
+			}
+			if (def.flashback_cost.has_value())
+			{
+				append_v3("FB " + rules::format_mana_cost(*def.flashback_cost));
+			}
+			if (rules::is_saga(def))
+			{
+				if (perm != nullptr && perm->saga_lore_counters > 0)
+				{
+					const int max_ch = static_cast<int>(def.saga_chapters.size());
+					append_v3("SAGA " + format_roman_numeral(perm->saga_lore_counters) +
+						"/" + format_roman_numeral(max_ch));
+				}
+				else
+				{
+					append_v3(format_saga_range_label(def));
+				}
+			}
+			append_v3(format_additional_cost_label(def.additional_cost));
+			if (!v3_info.empty())
+			{
+				draw_ui_text(
+					list,
+					small_font,
+					truncate_text(resources, small_font, v3_info, frame.width - 24.0f),
+					labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(text_y)),
+					palette.accent);
+				text_y += 12.0f;
+			}
 		}
 
 		// Rules box (handles empty or long text cleanly with clipped bounds).

@@ -40,9 +40,9 @@ namespace manaclub::game
 		const labrador::RectangleF auto_lands_btn(218.0f, 90.0f, 58.0f, 24.0f);
 		const labrador::RectangleF land_panel(6.0f, 120.0f, 276.0f, 30.0f);
 
-		const labrador::RectangleF stats_modal_rect(14.0f, 64.0f, 260.0f, 384.0f);
-		const labrador::RectangleF stats_auto_btn(24.0f, 396.0f, 116.0f, 40.0f);
-		const labrador::RectangleF stats_close_btn(148.0f, 396.0f, 116.0f, 40.0f);
+		const labrador::RectangleF stats_modal_rect(14.0f, 56.0f, 260.0f, 396.0f);
+		const labrador::RectangleF stats_auto_btn(24.0f, 404.0f, 116.0f, 38.0f);
+		const labrador::RectangleF stats_close_btn(148.0f, 404.0f, 116.0f, 38.0f);
 
 		const labrador::RectangleF deck_tab_btn(6.0f, 153.0f, 136.0f, 21.0f);
 		const labrador::RectangleF collection_tab_btn(146.0f, 153.0f, 136.0f, 21.0f);
@@ -419,11 +419,17 @@ namespace manaclub::game
 		if (deck == nullptr)
 		{
 			this->validation_ = world::DeckValidationResult{ false, 0, "No deck slot" };
+			this->pauper_legality_ = world::ModifierLegalityResult{};
+			this->singleton_legality_ = world::ModifierLegalityResult{};
 			return;
 		}
 
 		this->validation_ = world::validate_custom_deck(
 			*deck, this->session_->save, this->session_->pack);
+		this->pauper_legality_ = world::validate_deck_for_modifier(
+			deck->entries, this->session_->pack, rules::DuelModifier::pauper);
+		this->singleton_legality_ = world::validate_deck_for_modifier(
+			deck->entries, this->session_->pack, rules::DuelModifier::singleton);
 		this->deck_stats_ = world::compute_deck_stats(*deck, this->session_->pack);
 
 		for (const world::DeckEntry& entry : deck->entries)
@@ -1410,19 +1416,32 @@ namespace manaclub::game
 			"IMPORT CODE",
 			pal);
 
-		// Live legality line.
+		// Live legality line + compact modifier legality chips.
 		const labrador::RectangleF status_area(12.0f, 65.0f, 120.0f, 14.0f);
 		if (this->validation_.valid)
 		{
 			const std::string legal_line =
 				std::to_string(this->validation_.total_cards) + "/" +
-				std::to_string(this->session_->pack.min_deck_size) + " LEGAL";
+				std::to_string(this->session_->pack.min_deck_size) + " OK";
 			draw_ui_text(
 				list,
 				this->session_->small_font,
 				legal_line,
 				labrador::Vector2F(status_area.x, status_area.y + 1.0f),
 				pal.success);
+
+			const bool p_ok = this->pauper_legality_.legal;
+			const bool s_ok = this->singleton_legality_.legal;
+			const labrador::RectangleF p_chip(74.0f, 65.0f, 32.0f, 13.0f);
+			const labrador::RectangleF s_chip(108.0f, 65.0f, 24.0f, 13.0f);
+			draw_panel(list, p_chip, p_ok ? pal.success : pal.border,
+				p_ok ? pal.panel_alt : pal.bg, 1.0f);
+			draw_centered_text(list, resources, this->session_->small_font,
+				p_chip, "PAUP", p_ok ? pal.success : pal.text_muted);
+			draw_panel(list, s_chip, s_ok ? pal.success : pal.border,
+				s_ok ? pal.panel_alt : pal.bg, 1.0f);
+			draw_centered_text(list, resources, this->session_->small_font,
+				s_chip, "1X", s_ok ? pal.success : pal.text_muted);
 		}
 		else
 		{
@@ -1846,7 +1865,7 @@ namespace manaclub::game
 			"DECK STATS & CURVE", pal.accent);
 
 		// Card type breakdown row
-		const labrador::RectangleF type_box(24.0f, 96.0f, 240.0f, 32.0f);
+		const labrador::RectangleF type_box(24.0f, 88.0f, 240.0f, 30.0f);
 		draw_panel(list, type_box, pal.border, pal.panel_alt, 1.0f);
 		const std::string type_line =
 			"TOT:" + std::to_string(this->deck_stats_.total_cards) +
@@ -1857,7 +1876,7 @@ namespace manaclub::game
 		draw_centered_text(list, resources, small, type_box, type_line, pal.text);
 
 		// Mana curve bar chart (0..6+)
-		const labrador::RectangleF curve_box(24.0f, 136.0f, 240.0f, 118.0f);
+		const labrador::RectangleF curve_box(24.0f, 124.0f, 240.0f, 114.0f);
 		draw_panel(list, curve_box, pal.border, pal.panel_alt, 1.0f);
 		int nonland = 0;
 		int mv_sum = 0;
@@ -1872,19 +1891,19 @@ namespace manaclub::game
 		const int avg_tenths = nonland > 0 ? ((mv_sum * 10) / nonland) : 0;
 		const std::string avg_str = "AVG MV: " + std::to_string(avg_tenths / 10) + "." + std::to_string(avg_tenths % 10);
 		draw_ui_text(list, small, "MANA CURVE",
-			labrador::Vector2F(32.0f, 142.0f), pal.text_muted);
+			labrador::Vector2F(32.0f, 130.0f), pal.text_muted);
 		draw_ui_text(list, small, avg_str,
-			labrador::Vector2F(186.0f, 142.0f), pal.accent);
+			labrador::Vector2F(186.0f, 130.0f), pal.accent);
 
 		constexpr std::array<const char*, 7> mv_labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
-		const float bar_base = 232.0f;
-		const float bar_max_h = 58.0f;
+		const float bar_base = 216.0f;
+		const float bar_max_h = 54.0f;
 		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
 		{
 			const int c = this->deck_stats_.mana_curve[i];
 			const float bx = 34.0f + static_cast<float>(i) * 32.0f;
 			draw_centered_text(list, resources, small,
-				labrador::RectangleF(bx, 158.0f, 24.0f, 14.0f),
+				labrador::RectangleF(bx, 146.0f, 24.0f, 14.0f),
 				std::to_string(c), c > 0 ? pal.text : pal.text_muted);
 			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f), pal.border);
 			if (c > 0)
@@ -1893,15 +1912,15 @@ namespace manaclub::game
 				list.draw_rect(labrador::RectangleF(bx + 3.0f, bar_base - h, 18.0f, h), pal.accent);
 			}
 			draw_centered_text(list, resources, small,
-				labrador::RectangleF(bx, 234.0f, 24.0f, 14.0f),
+				labrador::RectangleF(bx, 218.0f, 24.0f, 14.0f),
 				mv_labels[i], pal.text_muted);
 		}
 
 		// Color pip breakdown bars
-		const labrador::RectangleF pip_box(24.0f, 262.0f, 240.0f, 126.0f);
+		const labrador::RectangleF pip_box(24.0f, 244.0f, 240.0f, 124.0f);
 		draw_panel(list, pip_box, pal.border, pal.panel_alt, 1.0f);
 		draw_ui_text(list, small, "COLOR PIP BREAKDOWN",
-			labrador::Vector2F(32.0f, 268.0f), pal.text_muted);
+			labrador::Vector2F(32.0f, 250.0f), pal.text_muted);
 		int max_pip = 1;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
@@ -1911,7 +1930,7 @@ namespace manaclub::game
 		{
 			const auto mc = static_cast<rules::ManaColor>(c);
 			const int pips = this->deck_stats_.color_pips[c];
-			const float py = 286.0f + static_cast<float>(c) * 19.0f;
+			const float py = 268.0f + static_cast<float>(c) * 19.0f;
 			draw_mana_pip(list, resources, small,
 				labrador::Vector2F(40.0f, py + 7.0f),
 				pal.mana_colors[c], std::string(1, rules::to_char(mc)), 6.0f);
@@ -1926,6 +1945,22 @@ namespace manaclub::game
 			draw_ui_text(list, small, std::to_string(pips),
 				labrador::Vector2F(224.0f, py + 1.0f), pips > 0 ? pal.text : pal.text_muted);
 		}
+
+		// Modifier legality chips
+		const bool p_ok = this->validation_.valid && this->pauper_legality_.legal;
+		const bool s_ok = this->validation_.valid && this->singleton_legality_.legal;
+		const labrador::RectangleF pauper_chip(24.0f, 376.0f, 116.0f, 20.0f);
+		const labrador::RectangleF singleton_chip(148.0f, 376.0f, 116.0f, 20.0f);
+		draw_panel(list, pauper_chip, p_ok ? pal.success : pal.border,
+			p_ok ? pal.panel_alt : pal.bg, 1.0f);
+		draw_centered_text(list, resources, small, pauper_chip,
+			p_ok ? "PAUPER OK" : "PAUPER: NO",
+			p_ok ? pal.success : pal.text_muted);
+		draw_panel(list, singleton_chip, s_ok ? pal.success : pal.border,
+			s_ok ? pal.panel_alt : pal.bg, 1.0f);
+		draw_centered_text(list, resources, small, singleton_chip,
+			s_ok ? "SINGLETON OK" : "SINGLETON: NO",
+			s_ok ? pal.success : pal.text_muted);
 
 		draw_button(list, resources, mono, stats_auto_btn, "AUTO-LANDS", pal, true, false, true);
 		draw_button(list, resources, mono, stats_close_btn, "CLOSE", pal);

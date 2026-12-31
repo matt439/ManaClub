@@ -29,18 +29,70 @@ namespace manaclub::world
 			return true;
 		}
 
+		void validate_mana_cost(
+			const std::string& pack_id,
+			const std::string& card_id,
+			const std::string& field_name,
+			const rules::ManaCost& cost)
+		{
+			if (cost.generic < 0)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack_id + "' card '" + card_id + "' '" + field_name +
+					"' generic cost must be >= 0.");
+			}
+			for (const int colored_cost : cost.colored)
+			{
+				if (colored_cost < 0)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack_id + "' card '" + card_id + "' '" + field_name +
+						"' colored costs must be >= 0.");
+				}
+			}
+		}
+
+		bool is_targeted_effect(rules::EffectKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case rules::EffectKind::deal_damage:
+			case rules::EffectKind::destroy_creature:
+			case rules::EffectKind::tap_creature:
+			case rules::EffectKind::buff_until_eot:
+			case rules::EffectKind::add_plus_counters:
+			case rules::EffectKind::exile_creature:
+			case rules::EffectKind::counter_spell:
+			case rules::EffectKind::bounce_creature:
+			case rules::EffectKind::destroy_support:
+			case rules::EffectKind::reanimate_creature:
+			case rules::EffectKind::return_from_graveyard:
+			case rules::EffectKind::fight:
+				return true;
+			default:
+				return false;
+			}
+		}
+
 		void validate_effect(
 			const std::string& pack_id,
 			const std::string& card_id,
 			const rules::SpellEffect& effect,
 			bool is_trigger,
 			std::optional<rules::TriggerEvent> trigger_event,
-			const std::map<std::string, const rules::CardDef*>& card_map)
+			const std::map<std::string, const rules::CardDef*>& card_map,
+			bool allow_use_x = false)
 		{
 			const std::string context = is_trigger
 				? "Pack '" + pack_id + "' card '" + card_id + "' trigger '" +
 					std::string(rules::to_string(*trigger_event)) + "'"
 				: "Pack '" + pack_id + "' card '" + card_id + "'";
+
+			if (effect.use_x && !allow_use_x)
+			{
+				throw std::runtime_error(
+					context + " cannot set 'use_x=true' unless card has 'has_x_cost=true' on a cast spell effect.");
+			}
 
 			if (!is_trigger && effect.target == rules::EffectTarget::self)
 			{
@@ -71,10 +123,15 @@ namespace manaclub::world
 			switch (effect.kind)
 			{
 			case rules::EffectKind::add_plus_counters:
-				if (effect.amount < 1)
+				if (!effect.use_x && effect.amount < 1)
 				{
 					throw std::runtime_error(
 						context + " 'add_plus_counters' requires amount >= 1.");
+				}
+				if (effect.use_x && effect.amount < 0)
+				{
+					throw std::runtime_error(
+						context + " 'add_plus_counters' requires amount >= 0.");
 				}
 				if (effect.target == rules::EffectTarget::any)
 				{
@@ -88,18 +145,29 @@ namespace manaclub::world
 			case rules::EffectKind::gain_life:
 			case rules::EffectKind::mill:
 			case rules::EffectKind::discard_opponent:
-				if (effect.amount < 1)
+				if (!effect.use_x && effect.amount < 1)
 				{
 					throw std::runtime_error(
 						context + " '" + std::string(rules::to_string(effect.kind)) +
 						"' requires amount >= 1.");
 				}
+				if (effect.use_x && effect.amount < 0)
+				{
+					throw std::runtime_error(
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+						"' requires amount >= 0.");
+				}
 				break;
 			case rules::EffectKind::scry:
-				if (effect.amount < 1 || effect.amount > 5)
+				if (!effect.use_x && (effect.amount < 1 || effect.amount > 5))
 				{
 					throw std::runtime_error(
 						context + " 'scry' requires amount in [1, 5].");
+				}
+				if (effect.use_x && effect.amount < 0)
+				{
+					throw std::runtime_error(
+						context + " 'scry' requires amount >= 0.");
 				}
 				break;
 			case rules::EffectKind::add_mana:
@@ -136,10 +204,15 @@ namespace manaclub::world
 				break;
 			case rules::EffectKind::create_tokens:
 			{
-				if (effect.amount < 1)
+				if (!effect.use_x && effect.amount < 1)
 				{
 					throw std::runtime_error(
 						context + " 'create_tokens' requires amount >= 1.");
+				}
+				if (effect.use_x && effect.amount < 0)
+				{
+					throw std::runtime_error(
+						context + " 'create_tokens' requires amount >= 0.");
 				}
 				if (effect.target != rules::EffectTarget::default_target)
 				{
@@ -185,10 +258,15 @@ namespace manaclub::world
 				}
 				break;
 			case rules::EffectKind::drain_life:
-				if (effect.amount < 1)
+				if (!effect.use_x && effect.amount < 1)
 				{
 					throw std::runtime_error(
 						context + " 'drain_life' requires amount >= 1.");
+				}
+				if (effect.use_x && effect.amount < 0)
+				{
+					throw std::runtime_error(
+						context + " 'drain_life' requires amount >= 0.");
 				}
 				break;
 			case rules::EffectKind::fight:
@@ -523,6 +601,28 @@ namespace manaclub::world
 					"Pack '" + pack.id + "' card '" + card.id +
 					"' cannot specify 'grants_power', 'grants_toughness', or 'grants_keywords' unless 'is_equipment=true' or 'is_aura=true'.");
 			}
+			if (card.cycling_cost.has_value())
+			{
+				validate_mana_cost(pack.id, card.id, "cycling_cost", *card.cycling_cost);
+			}
+			if (card.flashback_cost.has_value())
+			{
+				validate_mana_cost(pack.id, card.id, "flashback_cost", *card.flashback_cost);
+				if (card.type != rules::CardType::instant &&
+					card.type != rules::CardType::sorcery)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' cannot specify 'flashback_cost' unless type is 'instant' or 'sorcery'.");
+				}
+			}
+			if (card.additional_cost.kind != rules::AdditionalCostKind::none &&
+				card.additional_cost.count < 1)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' 'additional_cost.count' must be >= 1.");
+			}
 			if (card.ward_cost < 0)
 			{
 				throw std::runtime_error(
@@ -548,23 +648,12 @@ namespace manaclub::world
 					"Pack '" + pack.id + "' card '" + card.id +
 					"' cannot specify both 'effect' and 'effects'.");
 			}
-			validate_effect(pack.id, card.id, card.effect, false, std::nullopt, card_map);
+			validate_effect(pack.id, card.id, card.effect, false, std::nullopt, card_map, card.has_x_cost);
 			int targeted_count = 0;
 			for (const rules::SpellEffect& eff : card.effects)
 			{
-				validate_effect(pack.id, card.id, eff, false, std::nullopt, card_map);
-				if (eff.kind == rules::EffectKind::deal_damage ||
-					eff.kind == rules::EffectKind::destroy_creature ||
-					eff.kind == rules::EffectKind::tap_creature ||
-					eff.kind == rules::EffectKind::buff_until_eot ||
-					eff.kind == rules::EffectKind::add_plus_counters ||
-					eff.kind == rules::EffectKind::exile_creature ||
-					eff.kind == rules::EffectKind::counter_spell ||
-					eff.kind == rules::EffectKind::bounce_creature ||
-					eff.kind == rules::EffectKind::destroy_support ||
-					eff.kind == rules::EffectKind::reanimate_creature ||
-					eff.kind == rules::EffectKind::return_from_graveyard ||
-					eff.kind == rules::EffectKind::fight)
+				validate_effect(pack.id, card.id, eff, false, std::nullopt, card_map, card.has_x_cost);
+				if (is_targeted_effect(eff.kind))
 				{
 					++targeted_count;
 				}
@@ -574,6 +663,114 @@ namespace manaclub::world
 				throw std::runtime_error(
 					"Pack '" + pack.id + "' card '" + card.id +
 					"' 'effects' allows at most one targeted sub-effect.");
+			}
+			if (!card.modal_options.empty())
+			{
+				if (card.modal_options.size() < 2 || card.modal_options.size() > 4)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' 'modal_options' must contain 0 or 2..4 entries.");
+				}
+				if (card.effect.kind != rules::EffectKind::none || !card.effects.empty())
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' cannot specify 'modal_options' together with top-level 'effect' or 'effects'.");
+				}
+				for (std::size_t mi = 0; mi < card.modal_options.size(); ++mi)
+				{
+					const rules::ModalOption& opt = card.modal_options[mi];
+					if (opt.label.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' modal_options[" + std::to_string(mi) + "] requires non-empty 'label'.");
+					}
+					if (opt.effect.kind != rules::EffectKind::none && !opt.effects.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' modal_options[" + std::to_string(mi) + "] cannot specify both 'effect' and 'effects'.");
+					}
+					if (opt.effect.kind == rules::EffectKind::none && opt.effects.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' modal_options[" + std::to_string(mi) + "] must define an effect.");
+					}
+					validate_effect(pack.id, card.id, opt.effect, false, std::nullopt, card_map, card.has_x_cost);
+					int mode_targeted = 0;
+					for (const rules::SpellEffect& eff : opt.effects)
+					{
+						validate_effect(pack.id, card.id, eff, false, std::nullopt, card_map, card.has_x_cost);
+						if (is_targeted_effect(eff.kind))
+						{
+							++mode_targeted;
+						}
+					}
+					if (mode_targeted > 1)
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' modal_options[" + std::to_string(mi) + "] allows at most one targeted sub-effect.");
+					}
+				}
+			}
+			if (!card.saga_chapters.empty())
+			{
+				if (card.type != rules::CardType::enchantment || card.is_aura)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' card '" + card.id +
+						"' 'saga_chapters' is only allowed on non-aura enchantments.");
+				}
+				for (std::size_t ci = 0; ci < card.saga_chapters.size(); ++ci)
+				{
+					const rules::SagaChapterDef& ch = card.saga_chapters[ci];
+					const int expected_chapter = static_cast<int>(ci) + 1;
+					if (ch.chapter != expected_chapter)
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' saga_chapters[" + std::to_string(ci) + "] must have contiguous chapter " +
+							std::to_string(expected_chapter) + " (got " + std::to_string(ch.chapter) + ").");
+					}
+					if (ch.label.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' saga_chapters[" + std::to_string(ci) + "] requires non-empty 'label'.");
+					}
+					if (ch.effect.kind != rules::EffectKind::none && !ch.effects.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' saga_chapters[" + std::to_string(ci) + "] cannot specify both 'effect' and 'effects'.");
+					}
+					if (ch.effect.kind == rules::EffectKind::none && ch.effects.empty())
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' saga_chapters[" + std::to_string(ci) + "] must define an effect.");
+					}
+					validate_effect(pack.id, card.id, ch.effect, false, std::nullopt, card_map, false);
+					int ch_targeted = 0;
+					for (const rules::SpellEffect& eff : ch.effects)
+					{
+						validate_effect(pack.id, card.id, eff, false, std::nullopt, card_map, false);
+						if (is_targeted_effect(eff.kind))
+						{
+							++ch_targeted;
+						}
+					}
+					if (ch_targeted > 1)
+					{
+						throw std::runtime_error(
+							"Pack '" + pack.id + "' card '" + card.id +
+							"' saga_chapters[" + std::to_string(ci) + "] allows at most one targeted sub-effect.");
+					}
+				}
 			}
 			if (!card.activated_abilities.empty() && card.type == rules::CardType::land)
 			{

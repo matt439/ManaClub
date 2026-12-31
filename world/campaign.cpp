@@ -227,6 +227,7 @@ namespace manaclub::world
 			save.custom_decks[0].name = deck->name;
 			save.custom_decks[0].entries = sanitize_deck_entries(deck->entries, pack);
 		}
+		ensure_active_bounties(save.active_bounties, save.bounty_rotation_seed);
 		return save;
 	}
 
@@ -266,6 +267,9 @@ namespace manaclub::world
 		if (save.limited_runs_completed < 0) save.limited_runs_completed = 0;
 		if (save.limited_trophies < 0) save.limited_trophies = 0;
 		if (save.best_limited_wins < 0) save.best_limited_wins = 0;
+		if (save.bounties_completed < 0) save.bounties_completed = 0;
+		if (save.skirmishes_played < 0) save.skirmishes_played = 0;
+		if (save.modifier_cups_won < 0) save.modifier_cups_won = 0;
 
 		const bool valid_selected =
 			find_deck(pack, save.selected_deck_id) != nullptr &&
@@ -424,6 +428,118 @@ namespace manaclub::world
 			}
 		}
 		save.solved_puzzle_ids = std::move(valid_puzzles);
+
+		std::vector<std::string> valid_achievements;
+		for (const std::string& id : save.unlocked_achievement_ids)
+		{
+			if (!contains_string(valid_achievements, id) && find_achievement(id) != nullptr)
+			{
+				valid_achievements.push_back(id);
+			}
+		}
+		save.unlocked_achievement_ids = std::move(valid_achievements);
+
+		ensure_active_bounties(save.active_bounties, save.bounty_rotation_seed);
+	}
+
+	bool is_deck_mono_color(
+		const std::vector<std::string>& deck_cards,
+		const PackData& pack) noexcept
+	{
+		std::array<bool, rules::mana_color_count> seen_colors{};
+		for (const std::string& card_id : deck_cards)
+		{
+			const rules::CardDef* card = find_card(pack, card_id);
+			if (card == nullptr || card->type == rules::CardType::land || card->is_token)
+			{
+				continue;
+			}
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (card->cost.colored[c] > 0)
+				{
+					seen_colors[c] = true;
+				}
+			}
+			if (card->color.has_value())
+			{
+				seen_colors[rules::color_index(*card->color)] = true;
+			}
+		}
+
+		int color_count = 0;
+		for (const bool present : seen_colors)
+		{
+			if (present)
+			{
+				++color_count;
+			}
+		}
+		return color_count == 1;
+	}
+
+	PostDuelProgressionResult apply_post_duel_progression(
+		CampaignSave& save,
+		const PackData& pack,
+		const BountyMatchReport& report,
+		bool won_last_duel)
+	{
+		PostDuelProgressionResult result;
+		result.bounties = evaluate_bounties_after_duel(
+			save.active_bounties,
+			save.bounty_rotation_seed,
+			save.bounty_reroll_available,
+			report);
+		save.bounties_completed += result.bounties.completed_count;
+
+		int total_regular_badges = 0;
+		for (const ClubDef& club : pack.clubs)
+		{
+			if (!club.is_champion)
+			{
+				++total_regular_badges;
+			}
+		}
+
+		AchievementEvalContext ctx;
+		ctx.wins = save.wins;
+		ctx.losses = save.losses;
+		ctx.draws = save.draws;
+		ctx.badges_earned = earned_regular_badge_count(save, pack);
+		ctx.total_badges = total_regular_badges;
+		ctx.champion_defeated = save.champion_defeated;
+		ctx.rematch_wins = static_cast<int>(save.rematch_defeated_npc_ids.size());
+		ctx.current_win_streak = save.current_win_streak;
+		ctx.best_win_streak = save.best_win_streak;
+		ctx.collection_owned = collection_unique_owned(save, pack);
+		ctx.collection_total = collection_total_unique(pack);
+		ctx.tournaments_won = save.tournaments_won;
+		ctx.modifier_cups_won = save.modifier_cups_won;
+		ctx.limited_runs_completed = save.limited_runs_completed;
+		ctx.limited_trophies = save.limited_trophies;
+		ctx.puzzles_solved = static_cast<int>(save.solved_puzzle_ids.size());
+		ctx.total_puzzles = static_cast<int>(pack.puzzles.size());
+		ctx.bounties_completed = save.bounties_completed;
+		ctx.skirmishes_played = save.skirmishes_played;
+		ctx.total_damage_dealt = save.total_damage_dealt;
+		ctx.total_spells_cast = save.total_spells_cast;
+		ctx.total_creatures_summoned = save.total_creatures_summoned;
+		ctx.has_duel_report = true;
+		ctx.won_last_duel = won_last_duel;
+		ctx.last_final_life = report.final_player_life;
+		ctx.last_mono_color = report.mono_color_deck;
+		ctx.last_spells_cast = report.spells_cast;
+		ctx.last_cyclings = report.cyclings;
+		ctx.last_flashbacks = report.flashbacks;
+		ctx.last_saga_chapters = report.saga_chapters;
+		ctx.last_modifier = report.modifier;
+
+		result.achievements = evaluate_achievements(ctx, save.unlocked_achievement_ids);
+		result.total_bonus_currency =
+			std::max(0, result.bounties.total_reward_currency) +
+			std::max(0, result.achievements.total_reward_currency);
+		save.currency += result.total_bonus_currency;
+		return result;
 	}
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept

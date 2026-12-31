@@ -6,6 +6,9 @@ add_library(ManaClubWorld STATIC
     puzzle.cpp
     limited.cpp
     deck_code.cpp
+    achievements.cpp
+    bounties.cpp
+    modifiers.cpp
 )
 target_include_directories(ManaClubWorld PUBLIC
     "${CMAKE_SOURCE_DIR}"

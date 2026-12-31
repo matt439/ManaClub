@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,14 +38,21 @@ namespace manaclub::rules
 		forced_discard,
 		forced_sacrifice,
 		land_fetch,
+		cycle_card,
+		cast_flashback,
 	};
 
 	struct AiDecision
 	{
 		AiActionKind kind = AiActionKind::pass;
 		std::size_t hand_index = 0;
+		std::size_t graveyard_index = 0;
 		Target target;
 		Target secondary_target;
+		int chosen_x = 0;
+		int chosen_mode = -1;
+		int additional_cost_perm_id = 0;
+		std::optional<std::size_t> additional_cost_hand_index;
 		std::vector<int> attackers;
 		std::vector<BlockAssignment> blocks;
 		int perm_id = 0;

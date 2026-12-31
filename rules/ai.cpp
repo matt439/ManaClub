@@ -1783,6 +1783,412 @@ namespace manaclub::rules
 			return false;
 		}
 
+		bool choose_additional_cost_options(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			const CardDef& def,
+			std::size_t zone_index,
+			bool is_flashback,
+			int spell_score,
+			int& out_sac_perm_id,
+			std::optional<std::size_t>& out_disc_hand_index) noexcept
+		{
+			out_sac_perm_id = 0;
+			out_disc_hand_index.reset();
+			if (def.additional_cost.kind == AdditionalCostKind::none)
+			{
+				return true;
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+			if (def.additional_cost.kind == AdditionalCostKind::sacrifice_creature)
+			{
+				int best_id = -1;
+				int lowest_val = 1000000;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != ai_player)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					int val = creature_value(state, perm, catalog);
+					if (perm.is_token)
+					{
+						val -= 4;
+					}
+					if (best_id < 0 || val < lowest_val || (val == lowest_val && perm.instance_id < best_id))
+					{
+						lowest_val = val;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id <= 0)
+				{
+					return false;
+				}
+				// Avoid sacrificing a very valuable creature unless spell is lethal or high-impact.
+				if (spell_score < 200 && lowest_val > 14 && spell_score < 60 + lowest_val * 2)
+				{
+					return false;
+				}
+				out_sac_perm_id = best_id;
+				return true;
+			}
+			if (def.additional_cost.kind == AdditionalCostKind::discard_card)
+			{
+				const int total_lands = count_total_lands(state, catalog, ai_player);
+				const int hand_lands = count_lands_in_hand(current, catalog);
+				int best_idx = -1;
+				int best_discard_score = -1000000;
+				for (std::size_t i = 0; i < current.hand.size(); ++i)
+				{
+					if (!is_flashback && i == zone_index)
+					{
+						continue;
+					}
+					const CardDef* hdef = catalog.find(current.hand[i]);
+					int dscore = 0;
+					if (hdef == nullptr)
+					{
+						dscore = 10;
+					}
+					else if (hdef->type == CardType::land)
+					{
+						dscore = (hand_lands >= 2 || total_lands >= 5) ? 100 : -20;
+					}
+					else
+					{
+						dscore = 30 - hdef->cost.total() * 2;
+						if (hdef->flashback_cost.has_value())
+						{
+							dscore += 25;
+						}
+						if (hdef->cost.total() >= total_lands + 2)
+						{
+							dscore += 20;
+						}
+					}
+					if (best_idx < 0 || dscore > best_discard_score)
+					{
+						best_discard_score = dscore;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx < 0)
+				{
+					return false;
+				}
+				out_disc_hand_index = static_cast<std::size_t>(best_idx);
+				return true;
+			}
+			return false;
+		}
+
+		bool evaluate_card_candidate(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			const CardDef& def,
+			std::size_t zone_index,
+			bool is_flashback,
+			AiDifficulty difficulty,
+			int base_board_score,
+			CastOptions& out_opts,
+			int& out_score)
+		{
+			const int opp = 1 - ai_player;
+			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
+			const PlayerState& me = state.players[static_cast<std::size_t>(ai_player)];
+			const ManaCost& base_cost = (is_flashback && def.flashback_cost.has_value())
+				? *def.flashback_cost
+				: def.cost;
+
+			// Helper to evaluate a single (mode_index, eff_list) candidate.
+			auto eval_mode = [&](int mode_idx, const std::vector<SpellEffect>& raw_eff_list,
+				CastOptions& mode_opts, int& mode_score) -> bool
+			{
+				mode_opts = {};
+				mode_opts.chosen_mode = mode_idx;
+				mode_score = -1;
+
+				// Build a synthetic CardDef representing this mode & cost.
+				CardDef synth = def;
+				synth.cost = base_cost;
+				synth.modal_options.clear();
+				synth.additional_cost = {};
+				if (!raw_eff_list.empty())
+				{
+					synth.effect = raw_eff_list.front();
+					synth.effects = raw_eff_list;
+				}
+
+				if (def.has_x_cost)
+				{
+					// Pick smart X per effect.
+					int best_x_score = -1;
+					CastOptions best_x_opts;
+					// Check affordability at X=0 first.
+					const int max_x_no_target = max_affordable_x(
+						state, catalog, ai_player, zone_index, {}, is_flashback);
+					const bool needs_tgt = !raw_eff_list.empty() &&
+						effect_requires_target(raw_eff_list.front());
+
+					if (raw_eff_list.size() == 1 &&
+						(raw_eff_list.front().kind == EffectKind::deal_damage ||
+							raw_eff_list.front().kind == EffectKind::drain_life) &&
+						raw_eff_list.front().use_x)
+					{
+						if (raw_eff_list.front().kind == EffectKind::drain_life)
+						{
+							const int x = std::min(max_x_no_target, std::max(0, opp_life));
+							if (x <= 0)
+							{
+								return false;
+							}
+							CastOptions trial = mode_opts;
+							trial.chosen_x = x;
+							int s = (opp_life <= x) ? 1000 : (42 + x * 9 + (me.life <= 10 ? 16 : 0));
+							best_x_score = s;
+							best_x_opts = trial;
+						}
+						else
+						{
+							// Check lethal face first.
+							const Target opp_face{ TargetKind::player, opp };
+							const int max_x_face = max_affordable_x(
+								state, catalog, ai_player, zone_index, opp_face, is_flashback);
+							if (max_x_face >= opp_life && opp_life > 0)
+							{
+								best_x_opts = mode_opts;
+								best_x_opts.target = opp_face;
+								best_x_opts.chosen_x = opp_life;
+								best_x_score = 1000;
+							}
+							else
+							{
+								// Try killing the highest-value opponent creature with minimal lethal X.
+								for (const Permanent& perm : state.battlefield)
+								{
+									if (perm.controller != opp) continue;
+									const Target cand{ TargetKind::permanent, perm.instance_id };
+									if (!is_valid_effect_target(state, catalog, ai_player, raw_eff_list.front(), cand))
+									{
+										continue;
+									}
+									const int max_x_t = max_affordable_x(
+										state, catalog, ai_player, zone_index, cand, is_flashback);
+									const int rem_t = effective_toughness(state, perm, catalog) - perm.damage;
+									if (rem_t > 0 && max_x_t >= rem_t)
+									{
+										int s = 55 + creature_value(state, perm, catalog) * 5;
+										if (is_in_combat_as_attacker_or_blocker(state, perm.instance_id)) s += 20;
+										if (s > best_x_score)
+										{
+											best_x_score = s;
+											best_x_opts = mode_opts;
+											best_x_opts.target = cand;
+											best_x_opts.chosen_x = rem_t;
+										}
+									}
+								}
+								// Or burn face when X is decent on opp end step / late game.
+								if (best_x_score < 0 && max_x_face >= 2 &&
+									((state.active_player == opp && state.phase == Phase::end) ||
+										(state.active_player == ai_player && state.phase == Phase::main_2 && opp_life <= 8)))
+								{
+									best_x_opts = mode_opts;
+									best_x_opts.target = opp_face;
+									best_x_opts.chosen_x = max_x_face;
+									best_x_score = 22 + max_x_face * 5;
+								}
+							}
+						}
+					}
+					else
+					{
+						int chosen_x = max_x_no_target;
+						if (!raw_eff_list.empty() && raw_eff_list.front().use_x)
+						{
+							const EffectKind ek = raw_eff_list.front().kind;
+							if (ek == EffectKind::draw_cards)
+							{
+								const int safe_max = std::max(0, static_cast<int>(me.library.size()) - 2);
+								chosen_x = std::min(chosen_x, safe_max);
+							}
+							if (chosen_x <= 0)
+							{
+								return false;
+							}
+							synth.effect.amount = chosen_x;
+							if (synth.effect.kind == EffectKind::buff_until_eot)
+							{
+								if (synth.effect.power_delta == 0 && synth.effect.toughness_delta == 0)
+								{
+									synth.effect.power_delta = chosen_x;
+									synth.effect.toughness_delta = chosen_x;
+								}
+								else
+								{
+									synth.effect.power_delta *= chosen_x;
+									synth.effect.toughness_delta *= chosen_x;
+								}
+							}
+							synth.effects = { synth.effect };
+						}
+						if (needs_tgt)
+						{
+							Target cand_t;
+							Target cand_t2;
+							int s = -1;
+							if (evaluate_spell_target(state, catalog, ai_player, synth, cand_t, cand_t2, s))
+							{
+								const int max_x_t = max_affordable_x(
+									state, catalog, ai_player, zone_index, cand_t, is_flashback);
+								int x = std::min(chosen_x, max_x_t);
+								if (x > 0)
+								{
+									best_x_score = s + x * 3;
+									best_x_opts = mode_opts;
+									best_x_opts.target = cand_t;
+									best_x_opts.secondary_target = cand_t2;
+									best_x_opts.chosen_x = x;
+								}
+							}
+						}
+						else
+						{
+							Target cand_t;
+							Target cand_t2;
+							int s = -1;
+							if (evaluate_spell_target(state, catalog, ai_player, synth, cand_t, cand_t2, s))
+							{
+								best_x_score = s + chosen_x * 3;
+								best_x_opts = mode_opts;
+								best_x_opts.chosen_x = chosen_x;
+							}
+						}
+					}
+
+					if (best_x_score < 0)
+					{
+						return false;
+					}
+					mode_opts = best_x_opts;
+					mode_score = best_x_score;
+				}
+				else
+				{
+					Target cand_t;
+					Target cand_t2;
+					int s = -1;
+					if (!evaluate_spell_target(state, catalog, ai_player, synth, cand_t, cand_t2, s))
+					{
+						return false;
+					}
+					mode_opts.target = cand_t;
+					mode_opts.secondary_target = cand_t2;
+					mode_score = s;
+				}
+
+				if (def.type == CardType::enchantment && is_saga(def))
+				{
+					mode_score += static_cast<int>(def.saga_chapters.size()) * 10;
+				}
+
+				if (is_flashback)
+				{
+					// Small bonus for using graveyard card advantage.
+					mode_score += 8;
+				}
+
+				// Choose additional cost sacrifice/discard.
+				if (!choose_additional_cost_options(
+					state, catalog, ai_player, def, zone_index, is_flashback, mode_score,
+					mode_opts.additional_cost_perm_id, mode_opts.additional_cost_hand_index))
+				{
+					return false;
+				}
+
+				// Lookahead scoring on veteran / master.
+				if (difficulty != AiDifficulty::rookie &&
+					def.type != CardType::instant &&
+					!def.keywords.has(Keyword::flash))
+				{
+					MatchState sim = state;
+					const bool ok = is_flashback
+						? cast_flashback(sim, catalog, ai_player, zone_index, mode_opts)
+						: cast_spell(sim, catalog, ai_player, zone_index, mode_opts);
+					if (!ok)
+					{
+						return false;
+					}
+					int guard = 0;
+					while (!match_over(sim) && !sim.stack.empty() && guard < 12)
+					{
+						if (needs_scry_choice(sim) || needs_forced_discard(sim) ||
+							needs_forced_sacrifice(sim) || needs_land_fetch(sim) ||
+							needs_trigger_target(sim))
+						{
+							break;
+						}
+						if (!pass_priority(sim, catalog, sim.priority_player))
+						{
+							break;
+						}
+						++guard;
+					}
+					const int delta = evaluate_board(sim, catalog, ai_player) - base_board_score;
+					if (difficulty == AiDifficulty::master && delta < -6 && mode_score < 200)
+					{
+						return false;
+					}
+					mode_score += delta / 2;
+				}
+				return true;
+			};
+
+			// On master difficulty, hold non-lethal instant burn back during own Main 1.
+			if (difficulty == AiDifficulty::master &&
+				def.type == CardType::instant &&
+				def.modal_options.empty() &&
+				!def.has_x_cost &&
+				def.effect.kind == EffectKind::deal_damage &&
+				state.active_player == ai_player &&
+				state.phase == Phase::main_1)
+			{
+				if (opp_life > def.effect.amount)
+				{
+					return false;
+				}
+			}
+
+			out_score = -1;
+			if (!def.modal_options.empty())
+			{
+				for (std::size_t m = 0; m < def.modal_options.size(); ++m)
+				{
+					const ModalOption& mo = def.modal_options[m];
+					const std::vector<SpellEffect> eff_list = resolved_effects(mo.effect, mo.effects);
+					CastOptions m_opts;
+					int m_score = -1;
+					if (eval_mode(static_cast<int>(m), eff_list, m_opts, m_score) && m_score > out_score)
+					{
+						out_score = m_score;
+						out_opts = m_opts;
+					}
+				}
+				return out_score >= 0;
+			}
+
+			const std::vector<SpellEffect> eff_list = resolved_effects(def.effect, def.effects);
+			return eval_mode(-1, eff_list, out_opts, out_score);
+		}
+
 		bool choose_activated_ability(
 			const MatchState& state,
 			const CardCatalog& catalog,
@@ -1931,8 +2337,24 @@ namespace manaclub::rules
 		if (me.life <= 5) score -= (6 - me.life) * 12;
 		if (op.life <= 5) score += (6 - op.life) * 10;
 		score += static_cast<int>(me.hand.size() - op.hand.size()) * 7;
-		if (me.library.size() <= 3) score -= 25;
-		if (op.library.size() <= 3) score += 20;
+		const std::size_t low_lib = (state.modifier == DuelModifier::emblem_draw) ? 5 : 3;
+		if (me.library.size() <= low_lib) score -= 25;
+		if (op.library.size() <= low_lib) score += 20;
+
+		for (const std::string& cid : me.graveyard)
+		{
+			if (const CardDef* gdef = catalog.find(cid); gdef != nullptr && gdef->flashback_cost.has_value())
+			{
+				score += 4;
+			}
+		}
+		for (const std::string& cid : op.graveyard)
+		{
+			if (const CardDef* gdef = catalog.find(cid); gdef != nullptr && gdef->flashback_cost.has_value())
+			{
+				score -= 4;
+			}
+		}
 
 		for (const Permanent& perm : state.battlefield)
 		{
@@ -1949,6 +2371,16 @@ namespace manaclub::rules
 			else if (def->type == CardType::land)
 			{
 				val = 6;
+			}
+			else if (is_saga(*def))
+			{
+				int max_ch = 0;
+				for (const SagaChapterDef& ch : def->saga_chapters)
+				{
+					max_ch = std::max(max_ch, ch.chapter);
+				}
+				const int remaining = std::max(0, max_ch - perm.saga_lore_counters);
+				val = 6 + remaining * 7;
 			}
 			else
 			{
@@ -2174,14 +2606,16 @@ namespace manaclub::rules
 			return land_play;
 		}
 
-		// Evaluate castable spells (with 1-ply lookahead scoring on veteran/master).
+		// Evaluate castable spells from hand and flashback from graveyard
+		// (with 1-ply lookahead scoring on veteran/master).
 		const int base_board_score =
 			(difficulty == AiDifficulty::rookie) ? 0 : evaluate_board(state, catalog, ai_player);
 		int best_score = -1;
+		bool best_is_flashback = false;
 		std::size_t best_index = 0;
-		Target best_target;
-		Target best_secondary_target;
+		CastOptions best_opts;
 		std::string best_name;
+
 		for (std::size_t i = 0; i < current.hand.size(); ++i)
 		{
 			if (!can_cast_card(state, catalog, ai_player, i))
@@ -2193,72 +2627,63 @@ namespace manaclub::rules
 			{
 				continue;
 			}
-			// On master difficulty, hold burn spells back from early face damage when not lethal.
-			if (difficulty == AiDifficulty::master &&
-				def->type == CardType::instant &&
-				def->effect.kind == EffectKind::deal_damage &&
-				state.active_player == ai_player &&
-				state.phase == Phase::main_1)
+			CastOptions cand_opts;
+			int cand_score = -1;
+			if (evaluate_card_candidate(
+				state, catalog, ai_player, *def, i, false, difficulty, base_board_score,
+				cand_opts, cand_score) && cand_score > best_score)
 			{
-				const int opp_life = state.players[static_cast<std::size_t>(1 - ai_player)].life;
-				if (opp_life > def->effect.amount)
-				{
-					continue;
-				}
+				best_score = cand_score;
+				best_is_flashback = false;
+				best_index = i;
+				best_opts = cand_opts;
+				best_name = def->name;
 			}
-			Target candidate_target;
-			Target candidate_secondary_target;
-			int candidate_score = -1;
-			if (evaluate_spell_target(state, catalog, ai_player, *def, candidate_target, candidate_secondary_target, candidate_score))
+		}
+
+		for (std::size_t i = 0; i < current.graveyard.size(); ++i)
+		{
+			if (!can_cast_flashback(state, catalog, ai_player, i))
 			{
-				if (difficulty != AiDifficulty::rookie &&
-					def->type != CardType::instant &&
-					!def->keywords.has(Keyword::flash))
-				{
-					MatchState sim = state;
-					if (cast_spell(sim, catalog, ai_player, i, candidate_target, candidate_secondary_target))
-					{
-						int guard = 0;
-						while (!match_over(sim) && !sim.stack.empty() && guard < 12)
-						{
-							if (needs_scry_choice(sim) || needs_forced_discard(sim) ||
-								needs_forced_sacrifice(sim) || needs_land_fetch(sim) ||
-								needs_trigger_target(sim))
-							{
-								break;
-							}
-							if (!pass_priority(sim, catalog, sim.priority_player))
-							{
-								break;
-							}
-							++guard;
-						}
-						const int delta = evaluate_board(sim, catalog, ai_player) - base_board_score;
-						if (difficulty == AiDifficulty::master && delta < -6 && candidate_score < 200)
-						{
-							continue;
-						}
-						candidate_score += delta / 2;
-					}
-				}
-				if (candidate_score > best_score)
-				{
-					best_score = candidate_score;
-					best_index = i;
-					best_target = candidate_target;
-					best_secondary_target = candidate_secondary_target;
-					best_name = def->name;
-				}
+				continue;
+			}
+			const CardDef* def = catalog.find(current.graveyard[i]);
+			if (def == nullptr)
+			{
+				continue;
+			}
+			CastOptions cand_opts;
+			int cand_score = -1;
+			if (evaluate_card_candidate(
+				state, catalog, ai_player, *def, i, true, difficulty, base_board_score,
+				cand_opts, cand_score) && cand_score > best_score)
+			{
+				best_score = cand_score;
+				best_is_flashback = true;
+				best_index = i;
+				best_opts = cand_opts;
+				best_name = def->name;
 			}
 		}
 
 		if (best_score >= 0)
 		{
-			decision.kind = AiActionKind::cast_spell;
-			decision.hand_index = best_index;
-			decision.target = best_target;
-			decision.secondary_target = best_secondary_target;
-			decision.summary = "AI casts " + best_name;
+			decision.kind = best_is_flashback ? AiActionKind::cast_flashback : AiActionKind::cast_spell;
+			if (best_is_flashback)
+			{
+				decision.graveyard_index = best_index;
+			}
+			else
+			{
+				decision.hand_index = best_index;
+			}
+			decision.target = best_opts.target;
+			decision.secondary_target = best_opts.secondary_target;
+			decision.chosen_x = best_opts.chosen_x;
+			decision.chosen_mode = best_opts.chosen_mode;
+			decision.additional_cost_perm_id = best_opts.additional_cost_perm_id;
+			decision.additional_cost_hand_index = best_opts.additional_cost_hand_index;
+			decision.summary = (best_is_flashback ? "AI flashbacks " : "AI casts ") + best_name;
 			return decision;
 		}
 
@@ -2267,6 +2692,34 @@ namespace manaclub::rules
 		if (choose_activated_ability(state, catalog, ai_player, difficulty, ab_decision))
 		{
 			return ab_decision;
+		}
+
+		// Consider cycling when flooded, on opponent's end step, or desperate for answers.
+		{
+			const int total_lands = count_total_lands(state, catalog, ai_player);
+			const int ai_life = current.life;
+			const bool opp_end = (state.active_player != ai_player && state.phase == Phase::end);
+			const bool desperate = (ai_life <= 8 && current.library.size() > 2);
+			const bool flooded = (total_lands >= 6 && current.library.size() > 2);
+			if (opp_end || desperate || flooded)
+			{
+				for (std::size_t i = 0; i < current.hand.size(); ++i)
+				{
+					if (!can_cycle_card(state, catalog, ai_player, i))
+					{
+						continue;
+					}
+					const CardDef* cdef = catalog.find(current.hand[i]);
+					if (cdef == nullptr || current.library.size() <= 2)
+					{
+						continue;
+					}
+					decision.kind = AiActionKind::cycle_card;
+					decision.hand_index = i;
+					decision.summary = "AI cycles " + cdef->name;
+					return decision;
+				}
+			}
 		}
 
 		// On veteran/master, tap an available mana dork/rock if doing so unlocks a castable card.
@@ -2347,7 +2800,29 @@ namespace manaclub::rules
 			return def != nullptr && play_land(state, ai_player, decision.hand_index, *def);
 		}
 		case AiActionKind::cast_spell:
-			return cast_spell(state, catalog, ai_player, decision.hand_index, decision.target, decision.secondary_target);
+		{
+			CastOptions opts;
+			opts.target = decision.target;
+			opts.secondary_target = decision.secondary_target;
+			opts.chosen_x = decision.chosen_x;
+			opts.chosen_mode = decision.chosen_mode;
+			opts.additional_cost_perm_id = decision.additional_cost_perm_id;
+			opts.additional_cost_hand_index = decision.additional_cost_hand_index;
+			return cast_spell(state, catalog, ai_player, decision.hand_index, opts);
+		}
+		case AiActionKind::cycle_card:
+			return cycle_card(state, catalog, ai_player, decision.hand_index);
+		case AiActionKind::cast_flashback:
+		{
+			CastOptions opts;
+			opts.target = decision.target;
+			opts.secondary_target = decision.secondary_target;
+			opts.chosen_x = decision.chosen_x;
+			opts.chosen_mode = decision.chosen_mode;
+			opts.additional_cost_perm_id = decision.additional_cost_perm_id;
+			opts.additional_cost_hand_index = decision.additional_cost_hand_index;
+			return cast_flashback(state, catalog, ai_player, decision.graveyard_index, opts);
+		}
 		case AiActionKind::declare_attackers:
 			return declare_attackers(state, catalog, ai_player, decision.attackers);
 		case AiActionKind::declare_blockers:

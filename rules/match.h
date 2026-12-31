@@ -33,6 +33,20 @@ namespace manaclub::rules
 
 	std::string_view to_string(Phase phase) noexcept;
 
+	enum class DuelModifier : std::uint8_t
+	{
+		none,
+		pauper,
+		singleton,
+		turbo_mana,
+		fast_start,
+		emblem_power,
+		emblem_draw,
+	};
+
+	std::string_view to_string(DuelModifier modifier) noexcept;
+	DuelModifier parse_duel_modifier(std::string_view text);
+
 	enum class TargetKind : std::uint8_t
 	{
 		none,
@@ -48,6 +62,16 @@ namespace manaclub::rules
 		int id = -1;
 
 		bool operator==(const Target& other) const = default;
+	};
+
+	struct CastOptions
+	{
+		Target target{};
+		Target secondary_target{};
+		int chosen_x = 0;
+		int chosen_mode = -1;
+		int additional_cost_perm_id = 0;
+		std::optional<std::size_t> additional_cost_hand_index;
 	};
 
 	enum class StackItemKind : std::uint8_t
@@ -71,6 +95,10 @@ namespace manaclub::rules
 		int ability_index = -1;
 		std::string target_card_id;
 		std::vector<SpellEffect> extra_effects;
+		int chosen_x = 0;
+		int chosen_mode = -1;
+		bool from_flashback = false;
+		int saga_chapter = 0;
 	};
 
 	struct PendingScry
@@ -110,6 +138,8 @@ namespace manaclub::rules
 		int source_permanent_id = 0;
 		TriggerEvent event = TriggerEvent::when_enters;
 		SpellEffect effect;
+		int saga_chapter = 0;
+		std::vector<SpellEffect> extra_effects;
 	};
 
 	inline constexpr int max_triggers_per_turn = 64;
@@ -149,6 +179,8 @@ namespace manaclub::rules
 		bool dealt_deathtouch_damage = false;
 		int attached_to = 0;
 		std::uint32_t activated_mask_this_turn = 0;
+		int saga_lore_counters = 0;
+		bool saga_final_chapter_queued = false;
 	};
 
 	struct PlayerState
@@ -193,9 +225,13 @@ namespace manaclub::rules
 		int triggers_queued_this_turn = 0;
 		int max_creature_slots = default_max_creature_slots;
 		int max_support_slots = default_max_support_slots;
+		DuelModifier modifier = DuelModifier::none;
 		std::array<int, 2> total_damage_dealt{ 0, 0 };
 		std::array<int, 2> total_spells_cast{ 0, 0 };
 		std::array<int, 2> total_creatures_summoned{ 0, 0 };
+		std::array<int, 2> total_cyclings{ 0, 0 };
+		std::array<int, 2> total_flashbacks{ 0, 0 };
+		std::array<int, 2> total_saga_chapters{ 0, 0 };
 		std::vector<std::string> action_log;
 	};
 
@@ -207,7 +243,8 @@ namespace manaclub::rules
 		const std::vector<std::string>& deck_1,
 		std::uint64_t seed,
 		int max_creature_slots = default_max_creature_slots,
-		int max_support_slots = default_max_support_slots);
+		int max_support_slots = default_max_support_slots,
+		DuelModifier modifier = DuelModifier::none);
 
 	// Starts a deterministic match in Phase::mulligan so both players perform
 	// London Mulligan decisions before turn 1 main_1 begins.
@@ -217,7 +254,8 @@ namespace manaclub::rules
 		std::uint64_t seed,
 		int starting_player = 0,
 		int max_creature_slots = default_max_creature_slots,
-		int max_support_slots = default_max_support_slots);
+		int max_support_slots = default_max_support_slots,
+		DuelModifier modifier = DuelModifier::none);
 
 	struct PuzzlePermanentSpec
 	{
@@ -248,6 +286,7 @@ namespace manaclub::rules
 		int turn_number = 1;
 		int max_creature_slots = default_max_creature_slots;
 		int max_support_slots = default_max_support_slots;
+		DuelModifier modifier = DuelModifier::none;
 		std::uint64_t seed = 1;
 	};
 
@@ -475,6 +514,19 @@ namespace manaclub::rules
 		int player,
 		std::size_t hand_index,
 		const CardDef& def);
+	std::vector<Target> legal_targets_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& def,
+		int mode_index);
+	int max_affordable_x(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index,
+		const Target& target = {},
+		bool is_flashback = false) noexcept;
 	bool can_cast_card(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -485,8 +537,35 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		std::size_t hand_index,
+		const CastOptions& options);
+	bool cast_spell(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index,
 		Target target = {},
 		Target secondary_target = {});
+	bool can_cycle_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index) noexcept;
+	bool cycle_card(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index);
+	bool can_cast_flashback(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t graveyard_index) noexcept;
+	bool cast_flashback(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t graveyard_index,
+		const CastOptions& options = {});
 	bool can_activate_equip(
 		const MatchState& state,
 		const CardCatalog& catalog,

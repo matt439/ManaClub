@@ -428,6 +428,28 @@
         "w": 16,
         "h": 16
       }
+    },
+    {
+      "name": "station_bounties",
+      "position": {
+        "x": 112,
+        "y": 64
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
+    },
+    {
+      "name": "station_skirmish",
+      "position": {
+        "x": 0,
+        "y": 80
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
     }
   ],
   "animation_strips": []

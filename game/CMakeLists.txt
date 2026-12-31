@@ -58,6 +58,8 @@ labrador_add_game(ManaClub
         states/limited_state.cpp
         states/puzzle_state.cpp
         states/profile_state.cpp
+        states/bounty_board_state.cpp
+        states/skirmish_state.cpp
         states/duel_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html

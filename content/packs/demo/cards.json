@@ -2602,6 +2602,544 @@
       "rules_text": "Haste, prowess. Combat damage to player: Scry 2.",
       "flavor_text": "Lightning reads the field one blink ahead.",
       "art": "demo_storm_duelist"
+    },
+    {
+      "id": "demo_dawn_decree",
+      "name": "Dawn Decree",
+      "cost": "1W",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "cycling_cost": "2",
+      "modal_options": [
+        {
+          "label": "+2/+2",
+          "effect": {
+            "kind": "buff_until_eot",
+            "power_delta": 2,
+            "toughness_delta": 2,
+            "target": "creature"
+          }
+        },
+        {
+          "label": "Gain 4 Life",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 4
+          }
+        },
+        {
+          "label": "Tap Threat",
+          "effect": {
+            "kind": "tap_creature",
+            "target": "creature"
+          }
+        }
+      ],
+      "rules_text": "Choose one: +2/+2 until EOT; gain 4 life; or tap target creature. Cycling 2.",
+      "flavor_text": "Every sunrise offers three quiet paths.",
+      "art": "demo_dawn_decree"
+    },
+    {
+      "id": "demo_sunlit_recall",
+      "name": "Sunlit Recall",
+      "cost": "1W",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "flashback_cost": "3W",
+      "effect": {
+        "kind": "create_tokens",
+        "amount": 2,
+        "token_id": "demo_token_militia"
+      },
+      "rules_text": "Create two 1/1 Militia tokens. Flashback 3W.",
+      "flavor_text": "Old banners rise again when the bell rings twice.",
+      "art": "demo_sunlit_recall"
+    },
+    {
+      "id": "demo_chronicle_of_dawn",
+      "name": "Chronicle of Dawn",
+      "cost": "2W",
+      "type": "enchantment",
+      "rarity": "rare",
+      "subtypes": [
+        "Saga"
+      ],
+      "saga_chapters": [
+        {
+          "chapter": 1,
+          "label": "Muster",
+          "effect": {
+            "kind": "create_tokens",
+            "amount": 1,
+            "token_id": "demo_token_militia"
+          }
+        },
+        {
+          "chapter": 2,
+          "label": "Mend",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 3
+          }
+        },
+        {
+          "chapter": 3,
+          "label": "Rally",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "friendly_creature"
+          }
+        }
+      ],
+      "rules_text": "Saga. I: 1/1 Militia. II: Gain 3 life. III: +1/+1 counter on your creature.",
+      "flavor_text": "Each stanza turns a weary line into a wall.",
+      "art": "demo_chronicle_of_dawn"
+    },
+    {
+      "id": "demo_banner_scout",
+      "name": "Banner Scout",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Soldier"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "keywords": [
+        "vigilance"
+      ],
+      "cycling_cost": "1W",
+      "rules_text": "Vigilance. Cycling 1W.",
+      "flavor_text": "Spots the flank before the dust rises.",
+      "art": "demo_banner_scout"
+    },
+    {
+      "id": "demo_tide_choice",
+      "name": "Tide Choice",
+      "cost": "1U",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "modal_options": [
+        {
+          "label": "Bounce",
+          "effect": {
+            "kind": "bounce_creature",
+            "target": "creature"
+          }
+        },
+        {
+          "label": "Scry 2, Draw",
+          "effects": [
+            {
+              "kind": "scry",
+              "amount": 2
+            },
+            {
+              "kind": "draw_cards",
+              "amount": 1
+            }
+          ]
+        },
+        {
+          "label": "Counter Spell",
+          "effect": {
+            "kind": "counter_spell"
+          }
+        }
+      ],
+      "rules_text": "Choose one: bounce creature; scry 2 then draw 1; or counter target spell.",
+      "flavor_text": "Currents bend smoothly around the calmest mind.",
+      "art": "demo_tide_choice"
+    },
+    {
+      "id": "demo_echo_study",
+      "name": "Echo Study",
+      "cost": "1U",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "flashback_cost": "2U",
+      "effects": [
+        {
+          "kind": "scry",
+          "amount": 1
+        },
+        {
+          "kind": "draw_cards",
+          "amount": 1
+        }
+      ],
+      "rules_text": "Scry 1, then draw a card. Flashback 2U.",
+      "flavor_text": "A good page reveals a second lesson on rereading.",
+      "art": "demo_echo_study"
+    },
+    {
+      "id": "demo_zenith_insight",
+      "name": "Zenith Insight",
+      "cost": "UU",
+      "type": "sorcery",
+      "rarity": "rare",
+      "subtypes": [
+        "Spell"
+      ],
+      "has_x_cost": true,
+      "effect": {
+        "kind": "draw_cards",
+        "use_x": true
+      },
+      "rules_text": "Draw X cards.",
+      "flavor_text": "At the spire's peak, the whole sky opens like a chart.",
+      "art": "demo_zenith_insight"
+    },
+    {
+      "id": "demo_gale_drifter",
+      "name": "Gale Drifter",
+      "cost": "3U",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Bird"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "keywords": [
+        "flying"
+      ],
+      "cycling_cost": "1U",
+      "rules_text": "Flying. Cycling 1U.",
+      "flavor_text": "Rides high drafts straight across the harbor.",
+      "art": "demo_gale_drifter"
+    },
+    {
+      "id": "demo_dusk_bargain",
+      "name": "Dusk Bargain",
+      "cost": "1B",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "additional_cost": {
+        "kind": "sacrifice_creature",
+        "count": 1
+      },
+      "effects": [
+        {
+          "kind": "drain_life",
+          "amount": 2
+        },
+        {
+          "kind": "draw_cards",
+          "amount": 2
+        }
+      ],
+      "rules_text": "As an additional cost, sacrifice a creature. Drain 2 life and draw 2 cards.",
+      "flavor_text": "The cellar demands a vessel before it shares its ink.",
+      "art": "demo_dusk_bargain"
+    },
+    {
+      "id": "demo_hollow_verdict",
+      "name": "Hollow Verdict",
+      "cost": "2B",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "modal_options": [
+        {
+          "label": "Destroy",
+          "effect": {
+            "kind": "destroy_creature",
+            "target": "creature"
+          }
+        },
+        {
+          "label": "Drain 3",
+          "effect": {
+            "kind": "drain_life",
+            "amount": 3
+          }
+        },
+        {
+          "label": "Discard 2",
+          "effect": {
+            "kind": "discard_opponent",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Choose one: destroy creature; drain 3 life; or opponent discards 2.",
+      "flavor_text": "The scales never settle empty.",
+      "art": "demo_hollow_verdict"
+    },
+    {
+      "id": "demo_ash_requiem",
+      "name": "Ash Requiem",
+      "cost": "1B",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "flashback_cost": "3B",
+      "effect": {
+        "kind": "drain_life",
+        "amount": 2
+      },
+      "rules_text": "Drain 2 life. Flashback 3B.",
+      "flavor_text": "Its refrain echoes long after the lantern dims.",
+      "art": "demo_ash_requiem"
+    },
+    {
+      "id": "demo_ledger_of_ash",
+      "name": "Ledger of Ash",
+      "cost": "2B",
+      "type": "enchantment",
+      "rarity": "rare",
+      "subtypes": [
+        "Saga"
+      ],
+      "saga_chapters": [
+        {
+          "chapter": 1,
+          "label": "Toll",
+          "effect": {
+            "kind": "drain_life",
+            "amount": 2
+          }
+        },
+        {
+          "chapter": 2,
+          "label": "Tithe",
+          "effect": {
+            "kind": "opponent_sacrifices",
+            "amount": 1
+          }
+        },
+        {
+          "chapter": 3,
+          "label": "Reclaim",
+          "effect": {
+            "kind": "reanimate_creature"
+          }
+        }
+      ],
+      "rules_text": "Saga. I: Drain 2. II: Opp. sacrifices a creature. III: Reanimate a creature.",
+      "flavor_text": "Every debt inscribed in soot comes due.",
+      "art": "demo_ledger_of_ash"
+    },
+    {
+      "id": "demo_cinder_burst",
+      "name": "Cinder Burst",
+      "cost": "R",
+      "type": "instant",
+      "rarity": "rare",
+      "subtypes": [
+        "Spell"
+      ],
+      "has_x_cost": true,
+      "effect": {
+        "kind": "deal_damage",
+        "target": "any",
+        "use_x": true
+      },
+      "rules_text": "Deal X damage to any target.",
+      "flavor_text": "Feed the bellows until the roof glows white.",
+      "art": "demo_cinder_burst"
+    },
+    {
+      "id": "demo_wild_gamble",
+      "name": "Wild Gamble",
+      "cost": "1R",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "additional_cost": {
+        "kind": "discard_card",
+        "count": 1
+      },
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 3,
+          "target": "any"
+        },
+        {
+          "kind": "draw_cards",
+          "amount": 1
+        }
+      ],
+      "rules_text": "As an additional cost, discard a card. Deal 3 damage to any target, draw 1.",
+      "flavor_text": "Toss the spare chart and aim straight at the mark.",
+      "art": "demo_wild_gamble"
+    },
+    {
+      "id": "demo_ember_reprise",
+      "name": "Ember Reprise",
+      "cost": "1R",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "flashback_cost": "2R",
+      "effect": {
+        "kind": "deal_damage",
+        "amount": 2,
+        "target": "any"
+      },
+      "rules_text": "Deal 2 damage to any target. Flashback 2R.",
+      "flavor_text": "A banked coal still bites on a second spark.",
+      "art": "demo_ember_reprise"
+    },
+    {
+      "id": "demo_spark_cyclist",
+      "name": "Spark Skirmisher",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Scout"
+      ],
+      "power": 2,
+      "toughness": 1,
+      "keywords": [
+        "haste"
+      ],
+      "cycling_cost": "R",
+      "rules_text": "Haste. Cycling R.",
+      "flavor_text": "Never slows long enough to cool down.",
+      "art": "demo_spark_cyclist"
+    },
+    {
+      "id": "demo_verdant_command",
+      "name": "Verdant Decree",
+      "cost": "1G",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "modal_options": [
+        {
+          "label": "Two +1/+1",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 2,
+            "target": "friendly_creature"
+          }
+        },
+        {
+          "label": "Fetch Land",
+          "effect": {
+            "kind": "fetch_basic_land"
+          }
+        },
+        {
+          "label": "Break Support",
+          "effect": {
+            "kind": "destroy_support",
+            "target": "default_target"
+          }
+        }
+      ],
+      "rules_text": "Choose one: two +1/+1 counters; fetch basic land; or destroy support.",
+      "flavor_text": "Roots mend, reach, or shatter—as the season asks.",
+      "art": "demo_verdant_command"
+    },
+    {
+      "id": "demo_wild_sprouting",
+      "name": "Wild Sprouting",
+      "cost": "G",
+      "type": "sorcery",
+      "rarity": "rare",
+      "subtypes": [
+        "Spell"
+      ],
+      "has_x_cost": true,
+      "effect": {
+        "kind": "create_tokens",
+        "token_id": "demo_token_sapling",
+        "use_x": true
+      },
+      "rules_text": "Create X 1/1 Sapling tokens.",
+      "flavor_text": "Rain turns one furrow into a whole thicket.",
+      "art": "demo_wild_sprouting"
+    },
+    {
+      "id": "demo_ballad_of_roots",
+      "name": "Ballad of Roots",
+      "cost": "2G",
+      "type": "enchantment",
+      "rarity": "rare",
+      "subtypes": [
+        "Saga"
+      ],
+      "saga_chapters": [
+        {
+          "chapter": 1,
+          "label": "Seed",
+          "effect": {
+            "kind": "fetch_basic_land"
+          }
+        },
+        {
+          "chapter": 2,
+          "label": "Sprout",
+          "effect": {
+            "kind": "create_tokens",
+            "amount": 2,
+            "token_id": "demo_token_sapling"
+          }
+        },
+        {
+          "chapter": 3,
+          "label": "Bloom",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 2,
+            "target": "friendly_creature"
+          }
+        }
+      ],
+      "rules_text": "Saga. I: Fetch land. II: Two 1/1 Saplings. III: Two +1/+1 counters.",
+      "flavor_text": "Sung softly while the rings widen year by year.",
+      "art": "demo_ballad_of_roots"
+    },
+    {
+      "id": "demo_canopy_wanderer",
+      "name": "Canopy Wanderer",
+      "cost": "4G",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Beast"
+      ],
+      "power": 4,
+      "toughness": 4,
+      "keywords": [
+        "trample"
+      ],
+      "cycling_cost": "1G",
+      "rules_text": "Trample. Cycling 1G.",
+      "flavor_text": "Its footsteps echo through three hollow groves.",
+      "art": "demo_canopy_wanderer"
     }
   ]
 }

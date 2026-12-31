@@ -14,7 +14,7 @@
 
 namespace manaclub::game
 {
-	inline constexpr int current_resume_schema_version = 1;
+	inline constexpr int current_resume_schema_version = 2;
 
 	enum class DuelResumeKind : std::uint8_t
 	{

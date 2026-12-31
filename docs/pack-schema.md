@@ -113,8 +113,14 @@ Root object: `{ "cards": [ ... ] }`.
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
 | `ward_cost` | integer | no | Additional generic mana cost paid by an *opponent* when targeting this permanent (default `0`, must be `>= 0`) |
 | `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"double_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"`, `"menace"`, `"hexproof"`, `"indestructible"`, `"defender"`, `"flash"`, `"prowess"`, `"cant_attack"`, `"cant_block"` |
-| `effect` | object | no | Composable spell effect (see below; mutually exclusive with non-empty `effects`) |
-| `effects` | object[] | no | Ordered list of composable effects for multi-effect spells (see below; default `[]`) |
+| `effect` | object | no | Composable spell effect (see below; mutually exclusive with non-empty `effects` and `modal_options`) |
+| `effects` | object[] | no | Ordered list of composable effects for multi-effect spells (see below; default `[]`; mutually exclusive with `effect` and `modal_options`) |
+| `has_x_cost` | boolean | no | Allows paying chosen generic `X >= 0` when cast (default `false`; pairs with `effect.use_x`) |
+| `cycling_cost` | string | no | Optional mana cost for instant-speed Cycling (discard + pay to draw 1; default `""` = disabled) |
+| `flashback_cost` | string | no | Optional mana cost for Flashback cast from graveyard, always exiling on leaving the stack (default `""` = disabled; valid only on `instant` / `sorcery`) |
+| `modal_options` | object[] | no | Optional "Choose One" modes (`0` or `2..4` entries, each `{ "label", "effect" | "effects" }`; mutually exclusive with top-level `effect`/`effects`) |
+| `additional_cost` | object | no | Optional pre-stack cost `{ "kind": "none" \| "sacrifice_creature" \| "discard_card", "count": int >= 1 }` |
+| `saga_chapters` | object[] | no | Optional Saga chapters (valid only when `type == "enchantment"` and `!is_aura`; contiguous `chapter: 1..N` with non-empty `label` and `effect` or `effects`) |
 | `static_buffs` | object[] | no | Continuous anthem / tribal lord bonuses while permanent is on the battlefield (see below; default `[]`) |
 | `activated_abilities` | object[] | no | Activated abilities payable on battlefield permanents (see below; default `[]`) |
 | `triggers` | object[] | no | Triggered abilities (see below; default `[]`) |
@@ -130,6 +136,7 @@ Used for both spell `effect` and trigger `effect`.
 |---|---|---|---|
 | `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, `"add_mana"`, `"fight"`, `"opponent_sacrifices"`, `"drain_life"`, or `"fetch_basic_land"` |
 | `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `deal_damage_all`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`, `scry`, `mill`, `discard_opponent`, `add_mana`, `opponent_sacrifices`, `drain_life`) |
+| `use_x` | boolean | no | When `true`, substitutes the spell's chosen `X` value as the numeric amount (default `false`; requires `has_x_cost: true` on the card) |
 | `power_delta` | integer | no | Power modifier (default `0`; used by `buff_until_eot`) |
 | `toughness_delta` | integer | no | Toughness modifier (default `0`; used by `buff_until_eot`) |
 | `target` | string | no | `"default_target"`, `"self"`, `"creature"`, `"friendly_creature"`, or `"any"` (default `"default_target"`) |
@@ -210,6 +217,7 @@ Each club object:
 | `required_badges` | integer | no | Badges needed to unlock club (default `0`, must be `>= 0`) |
 | `is_champion` | boolean | no | Marks the final Champion club (default `false`) |
 | `badge_art` | string | no | Sprite frame name in `badges` sheet (default `""`; falls back to club `id`) |
+| `modifier` | string | no | Optional club-wide `DuelModifier`: `"none"` (default), `"pauper"`, `"singleton"`, `"turbo_mana"`, `"fast_start"`, `"emblem_power"`, or `"emblem_draw"` |
 | `npcs` | object[] | yes | Array of NPC objects (see below) |
 
 Each NPC object:

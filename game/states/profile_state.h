@@ -7,6 +7,8 @@
 #include "game/game_session.h"
 #include "game/ui_theme.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 
 namespace manaclub::game
@@ -22,13 +24,24 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
+		enum class Tab : std::uint8_t
+		{
+			stats,
+			achievements,
+		};
+
 		void refresh_view();
+		void set_tab(Tab tab);
+		void step_ach_page(int delta);
+		std::size_t ach_total_pages() const noexcept;
 
 		std::shared_ptr<GameSession> session_;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
+		Tab active_tab_ = Tab::stats;
+		std::size_t ach_page_ = 0;
 		float anim_time_ = 0.0f;
 	};
 }

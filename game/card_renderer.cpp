@@ -318,7 +318,8 @@ namespace manaclub::game
 
 		const std::string short_name =
 			truncate_text(resources, small_font, def.name, rect.width - 6.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			short_name,
 			labrador::Vector2F(std::floor(rect.x + 3.0f), std::floor(rect.y + 2.0f)),
@@ -344,7 +345,8 @@ namespace manaclub::game
 			: (perm.summoning_sick && !eff_kw.has(rules::Keyword::haste));
 		if (show_sick)
 		{
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				"Z",
 				labrador::Vector2F(std::floor(art_rect.x + 2.0f), std::floor(art_rect.y + 1.0f)),
@@ -405,7 +407,8 @@ namespace manaclub::game
 
 			if (draw_tapped)
 			{
-				list.draw_text(
+				draw_ui_text(
+					list,
 					small_font,
 					"T",
 					labrador::Vector2F(std::floor(art_rect.x + 2.0f), std::floor(art_rect.y + 1.0f)),
@@ -414,7 +417,8 @@ namespace manaclub::game
 		}
 		else if (perm.tapped)
 		{
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				"T",
 				labrador::Vector2F(std::floor(art_rect.x + art_rect.width - 8.0f), std::floor(art_rect.y + 1.0f)),
@@ -579,7 +583,8 @@ namespace manaclub::game
 		// Card name wrapped/truncated.
 		const std::string name_line =
 			truncate_text(resources, small_font, def.name, rect.width - 6.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			name_line,
 			labrador::Vector2F(std::floor(rect.x + 3.0f), std::floor(rect.y + 17.0f)),
@@ -661,16 +666,18 @@ namespace manaclub::game
 		std::string_view stack_summary,
 		const rules::MatchState* match,
 		const rules::CardCatalog* catalog,
-		std::string_view attached_summary)
+		std::string_view attached_summary,
+		float view_height)
 	{
 		if (draw_backdrop)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, view_height),
 				labrador::Colour::black.premultiplied(0.72f));
 		}
 
-		const labrador::RectangleF frame(16.0f, 76.0f, 256.0f, 326.0f);
+		const float frame_y = 76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+		const labrador::RectangleF frame(16.0f, frame_y, 256.0f, 326.0f);
 		const labrador::Colour accent = card_accent_colour(def, palette);
 		draw_panel(list, frame, accent, palette.panel, 2.5f);
 
@@ -678,7 +685,8 @@ namespace manaclub::game
 		const labrador::RectangleF header(frame.x + 4.0f, frame.y + 4.0f, frame.width - 8.0f, 28.0f);
 		list.draw_rect(header, accent);
 		const std::string title = truncate_text(resources, mono_font, def.name, 168.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			mono_font, title,
 			labrador::Vector2F(std::floor(header.x + 6.0f), std::floor(header.y + 7.0f)),
 			contrasting_ink(accent));
@@ -726,14 +734,16 @@ namespace manaclub::game
 		const labrador::Colour rar_colour = rarity_colour(def.rarity, palette);
 		const std::string meta_text =
 			truncate_text(resources, mono_font, format_card_meta(def), frame.width - 54.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			mono_font,
 			meta_text,
 			labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 150.0f)),
 			palette.accent);
 		if (def.is_token)
 		{
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				"TKN",
 				labrador::Vector2F(std::floor(frame.x + frame.width - 30.0f), std::floor(frame.y + 152.0f)),
@@ -746,7 +756,8 @@ namespace manaclub::game
 				labrador::Vector2F(frame.x + frame.width - 28.0f, frame.y + 157.0f),
 				4.0f,
 				rar_colour);
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				rarity_short_label(def.rarity),
 				labrador::Vector2F(std::floor(frame.x + frame.width - 20.0f), std::floor(frame.y + 152.0f)),
@@ -791,7 +802,8 @@ namespace manaclub::game
 		}
 		if (!equip_info.empty())
 		{
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				truncate_text(resources, small_font, equip_info, frame.width - 24.0f),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(text_y)),
@@ -832,7 +844,8 @@ namespace manaclub::game
 
 		if (!wrapped_rules.empty())
 		{
-			list.draw_text(
+			draw_ui_text(
+				list,
 				mono_font, wrapped_rules,
 				labrador::Vector2F(std::floor(rules_box.x + 6.0f), std::floor(rules_box.y + 6.0f)),
 				palette.text);
@@ -842,7 +855,8 @@ namespace manaclub::game
 			const float flavor_y = wrapped_rules.empty()
 				? (rules_box.y + 8.0f)
 				: (rules_box.y + rules_box.height - flavor_reserve);
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font, wrapped_flavor,
 				labrador::Vector2F(std::floor(rules_box.x + 6.0f), std::floor(flavor_y)),
 				palette.text_muted);
@@ -884,7 +898,8 @@ namespace manaclub::game
 		if (!stack_summary.empty())
 		{
 			const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				truncate_text(resources, small_font, stack_summary, max_sum_w),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
@@ -893,7 +908,8 @@ namespace manaclub::game
 		else if (!attached_summary.empty())
 		{
 			const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				truncate_text(resources, small_font, attached_summary, max_sum_w),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
@@ -921,7 +937,8 @@ namespace manaclub::game
 			if (perm->summoning_sick && !shown_kw.has(rules::Keyword::haste)) status += "SICK";
 			if (!status.empty())
 			{
-				list.draw_text(
+				draw_ui_text(
+					list,
 					small_font, status,
 					labrador::Vector2F(std::floor(status_x), std::floor(frame.y + 284.0f)),
 					palette.text_muted);

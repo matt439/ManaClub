@@ -252,11 +252,10 @@ namespace manaclub::game
 	{
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void DeckBuilderState::rebuild_basic_lands()
@@ -936,8 +935,9 @@ namespace manaclub::game
 			return;
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		// Top slot bar.
-		if (contains(top_back_btn, pos) || contains(bottom_back_btn, pos))
+		if (contains(top_back_btn, pos) || contains(offset_rect_y(bottom_back_btn, eh), pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
@@ -1047,12 +1047,12 @@ namespace manaclub::game
 		}
 
 		// Bottom paging bar.
-		if (contains(bottom_prev_btn, pos))
+		if (contains(offset_rect_y(bottom_prev_btn, eh), pos))
 		{
 			this->step_page(-1);
 			return;
 		}
-		if (contains(bottom_next_btn, pos))
+		if (contains(offset_rect_y(bottom_next_btn, eh), pos))
 		{
 			this->step_page(1);
 			return;
@@ -1189,7 +1189,8 @@ namespace manaclub::game
 		const std::string name_text = deck != nullptr ? deck->name : "Deck";
 		const std::string clipped_name = truncate_text(
 			resources, this->session_->mono_font, name_text, 132.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			this->session_->mono_font,
 			clipped_name,
 			labrador::Vector2F(12.0f, 45.0f),
@@ -1233,7 +1234,8 @@ namespace manaclub::game
 			const std::string legal_line =
 				std::to_string(this->validation_.total_cards) + "/" +
 				std::to_string(this->session_->pack.min_deck_size) + " LEGAL";
-			list.draw_text(
+			draw_ui_text(
+				list,
 				this->session_->small_font,
 				legal_line,
 				labrador::Vector2F(status_area.x, status_area.y + 1.0f),
@@ -1244,7 +1246,8 @@ namespace manaclub::game
 			const std::string err_line = truncate_text(
 				resources, this->session_->small_font,
 				this->validation_.error, status_area.width);
-			list.draw_text(
+			draw_ui_text(
+				list,
 				this->session_->small_font,
 				err_line,
 				labrador::Vector2F(status_area.x, status_area.y + 1.0f),
@@ -1310,10 +1313,12 @@ namespace manaclub::game
 		const std::string line2 =
 			"SPL:" + std::to_string(this->spell_count_) +
 			"  TOT:" + std::to_string(this->total_count_);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			this->session_->small_font, line1,
 			labrador::Vector2F(158.0f, 90.0f), pal.text);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			this->session_->small_font, line2,
 			labrador::Vector2F(158.0f, 104.0f), pal.accent);
 	}
@@ -1421,11 +1426,14 @@ namespace manaclub::game
 		const labrador::RenderResources& resources) const
 	{
 		const PaletteColours& pal = this->session_->palette;
-		draw_panel(list, list_panel, pal.border, pal.panel_alt, 1.5f);
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const labrador::RectangleF panel_rect = expand_rect_h(list_panel, eh);
+		const labrador::RectangleF clip_world = expand_rect_h(list_clip_world, eh);
+		draw_panel(list, panel_rect, pal.border, pal.panel_alt, 1.5f);
 
 		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
 		labrador::RectangleI new_clip =
-			world_rect_to_clip(list_clip_world, list.camera(), list.viewport());
+			world_rect_to_clip(clip_world, list.camera(), list.viewport());
 		if (prev_clip.has_value())
 		{
 			const int cx0 = std::max(prev_clip->x, new_clip.x);
@@ -1444,7 +1452,7 @@ namespace manaclub::game
 				: "No matching cards owned";
 			draw_centered_text(
 				list, resources, this->session_->small_font,
-				list_clip_world, empty_msg, pal.text_muted);
+				clip_world, empty_msg, pal.text_muted);
 		}
 		else
 		{
@@ -1475,13 +1483,15 @@ namespace manaclub::game
 				// Name + compact type/P/T + mana pips.
 				const std::string name_text = truncate_text(
 					resources, this->session_->mono_font, card->name, 160.0f);
-				list.draw_text(
+				draw_ui_text(
+					list,
 					this->session_->mono_font,
 					name_text,
 					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
 					pal.text);
 
-				list.draw_text(
+				draw_ui_text(
+					list,
 					this->session_->small_font,
 					compact_card_meta(*card),
 					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 23.0f)),
@@ -1550,24 +1560,26 @@ namespace manaclub::game
 		const labrador::RenderResources& resources) const
 	{
 		const PaletteColours& pal = this->session_->palette;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const std::size_t pages = this->total_pages();
+		const labrador::RectangleF page_box = offset_rect_y(bottom_page_box, eh);
 		draw_button(
 			list, resources, this->session_->small_font,
-			bottom_prev_btn, "< PREV", pal, this->page_ > 0);
-		draw_panel(list, bottom_page_box, pal.border, pal.panel_alt, 1.5f);
+			offset_rect_y(bottom_prev_btn, eh), "< PREV", pal, this->page_ > 0);
+		draw_panel(list, page_box, pal.border, pal.panel_alt, 1.5f);
 		draw_centered_text(
 			list,
 			resources,
 			this->session_->mono_font,
-			bottom_page_box,
+			page_box,
 			std::to_string(this->page_ + 1) + "/" + std::to_string(pages),
 			pal.accent);
 		draw_button(
 			list, resources, this->session_->small_font,
-			bottom_next_btn, "NEXT >", pal, this->page_ + 1 < pages);
+			offset_rect_y(bottom_next_btn, eh), "NEXT >", pal, this->page_ + 1 < pages);
 		draw_button(
 			list, resources, this->session_->mono_font,
-			bottom_back_btn, "BACK", pal, true, true);
+			offset_rect_y(bottom_back_btn, eh), "BACK", pal, true, true);
 	}
 
 	void DeckBuilderState::draw_rename_modal(
@@ -1576,7 +1588,7 @@ namespace manaclub::game
 	{
 		const PaletteColours& pal = this->session_->palette;
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			labrador::Colour::black.premultiplied(0.76f));
 
 		draw_panel(list, rename_modal_rect, pal.accent, pal.panel, 2.0f);
@@ -1589,7 +1601,8 @@ namespace manaclub::game
 		draw_panel(list, rename_preview_rect, pal.border, pal.bg, 1.5f);
 		const bool show_cursor = (static_cast<int>(this->cursor_timer_ * 2.0f) % 2) == 0;
 		const std::string preview = this->rename_draft_ + (show_cursor ? "_" : "");
-		list.draw_text(
+		draw_ui_text(
+			list,
 			this->session_->mono_font,
 			preview,
 			labrador::Vector2F(24.0f, 72.0f),
@@ -1652,7 +1665,8 @@ namespace manaclub::game
 			return;
 		}
 		const PaletteColours& pal = this->session_->palette;
-		const float y = this->rename_open_ ? 393.0f : 422.0f;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float y = this->rename_open_ ? 393.0f : (422.0f + eh);
 		const labrador::RectangleF rect(18.0f, y, 252.0f, 20.0f);
 		draw_panel(list, rect, pal.accent, pal.bg, 1.5f);
 		const std::string msg = truncate_text(
@@ -1675,7 +1689,7 @@ namespace manaclub::game
 		list.set_filter(labrador::TextureFilter::point);
 
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			this->session_->palette.bg);
 
 		this->draw_top_slot_bar(list, resources);
@@ -1708,7 +1722,12 @@ namespace manaclub::game
 					this->session_->palette,
 					true,
 					"Tap anywhere / Esc to close",
-					&this->session_->assets);
+					&this->session_->assets,
+					{},
+					nullptr,
+					nullptr,
+					{},
+					this->view_height_);
 			}
 		}
 

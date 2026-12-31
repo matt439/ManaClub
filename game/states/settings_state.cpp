@@ -105,11 +105,10 @@ namespace manaclub::game
 		}
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void SettingsState::persist_if_saved()
@@ -240,13 +239,14 @@ namespace manaclub::game
 			this->toggle_muted();
 			return;
 		}
-		if (this->allow_reset_save_ && contains(reset_btn, ptr.pos))
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (this->allow_reset_save_ && contains(offset_rect_y(reset_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_reset_modal();
 			return;
 		}
-		if (contains(back_btn, ptr.pos))
+		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
@@ -275,8 +275,10 @@ namespace manaclub::game
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Header
@@ -296,12 +298,14 @@ namespace manaclub::game
 			palette.border, palette.panel, 1.5f);
 
 		// SFX volume
-		list.draw_text(
+		draw_ui_text(
+			list,
 			session.mono_font, "SFX VOLUME",
 			labrador::Vector2F(22.0f, 92.0f), palette.text);
 		const std::string sfx_pct = std::to_string(volume_percent(session.save.sfx_volume)) + "%";
 		const float sfx_pct_w = resources.measure_text(session.mono_font, sfx_pct).x;
-		list.draw_text(
+		draw_ui_text(
+			list,
 			session.mono_font, sfx_pct,
 			labrador::Vector2F(std::floor(266.0f - sfx_pct_w), 92.0f),
 			session.save.muted ? palette.text_muted : palette.accent);
@@ -312,12 +316,14 @@ namespace manaclub::game
 			session.save.sfx_volume < 0.999f);
 
 		// Music volume
-		list.draw_text(
+		draw_ui_text(
+			list,
 			session.mono_font, "MUSIC VOLUME",
 			labrador::Vector2F(22.0f, 170.0f), palette.text);
 		const std::string music_pct = std::to_string(volume_percent(session.save.music_volume)) + "%";
 		const float music_pct_w = resources.measure_text(session.mono_font, music_pct).x;
-		list.draw_text(
+		draw_ui_text(
+			list,
 			session.mono_font, music_pct,
 			labrador::Vector2F(std::floor(266.0f - music_pct_w), 170.0f),
 			session.save.muted ? palette.text_muted : palette.accent);
@@ -342,22 +348,23 @@ namespace manaclub::game
 		// Danger zone (Reset Save)
 		if (this->allow_reset_save_)
 		{
-			draw_panel(list, labrador::RectangleF(12.0f, 348.0f, 264.0f, 76.0f),
+			const labrador::RectangleF reset_rect = offset_rect_y(reset_btn, eh);
+			draw_panel(list, labrador::RectangleF(12.0f, 348.0f + eh, 264.0f, 76.0f),
 				palette.danger.premultiplied(0.7f), palette.panel_alt, 1.5f);
-			draw_panel(list, reset_btn, palette.danger, palette.panel, 1.5f);
+			draw_panel(list, reset_rect, palette.danger, palette.panel, 1.5f);
 			draw_centered_text(
-				list, resources, session.mono_font, reset_btn,
+				list, resources, session.mono_font, reset_rect,
 				"RESET SAVE", palette.danger);
 		}
 
 		// Footer Back button
-		draw_button(list, resources, session.mono_font, back_btn, "BACK", palette, true, false, true);
+		draw_button(list, resources, session.mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true, false, true);
 
 		// Two-step Reset Save confirmation modal
 		if (this->confirm_reset_)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				labrador::Colour::black.premultiplied(0.78f));
 			draw_panel(list, modal_panel, palette.danger, palette.panel, 2.5f);
 			draw_centered_text(
@@ -369,7 +376,8 @@ namespace manaclub::game
 				labrador::RectangleF(modal_panel.x + 12.0f, modal_panel.y + 42.0f,
 					modal_panel.width - 24.0f, 82.0f),
 				palette.border, palette.panel_alt, 1.0f);
-			list.draw_text(
+			draw_ui_text(
+				list,
 				session.mono_font,
 				this->reset_message_,
 				labrador::Vector2F(modal_panel.x + 20.0f, modal_panel.y + 52.0f),

@@ -36,6 +36,7 @@ namespace manaclub::game
 		bool allow_back_ = true;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
+		float view_height_ = logical_height;
 		PointerTracker pointer_;
 
 		std::size_t deck_index_ = 0;

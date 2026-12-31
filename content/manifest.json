@@ -6,7 +6,13 @@
       "names": [
         "ui_small",
         "ui_mono",
-        "ui_title"
+        "ui_title",
+        "ui_24",
+        "ui_27",
+        "ui_36",
+        "ui_48",
+        "ui_54",
+        "ui_72"
       ]
     }
   ]

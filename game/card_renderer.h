@@ -80,5 +80,6 @@ namespace manaclub::game
 		std::string_view stack_summary = {},
 		const rules::MatchState* match = nullptr,
 		const rules::CardCatalog* catalog = nullptr,
-		std::string_view attached_summary = {});
+		std::string_view attached_summary = {},
+		float view_height = logical_height);
 }

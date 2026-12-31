@@ -8,10 +8,27 @@
 #include "game/pack_loader.h"
 #include "game/save_io.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/em_js.h>
+
+EM_JS(void, manaclub_sync_web_bg, (int r, int g, int b), {
+	const hex = "#" + [r, g, b].map((c) =>
+		Math.max(0, Math.min(255, c | 0)).toString(16).padStart(2, "0")
+	).join("");
+	document.documentElement.style.setProperty("--mc-bg", hex);
+	const meta = document.querySelector('meta[name="theme-color"]');
+	if (meta) {
+		meta.setAttribute("content", hex);
+	}
+});
+#endif
 
 namespace manaclub::game
 {
@@ -116,11 +133,33 @@ namespace manaclub::game
 		this->mono_font = resources->resolve_sprite_font("ui_mono");
 		this->small_font = resources->resolve_sprite_font("ui_small");
 
+		const labrador::FontHandle ui_24 = resources->resolve_sprite_font("ui_24");
+		const labrador::FontHandle ui_27 = resources->resolve_sprite_font("ui_27");
+		const labrador::FontHandle ui_36 = resources->resolve_sprite_font("ui_36");
+		const labrador::FontHandle ui_48 = resources->resolve_sprite_font("ui_48");
+		const labrador::FontHandle ui_54 = resources->resolve_sprite_font("ui_54");
+		const labrador::FontHandle ui_72 = resources->resolve_sprite_font("ui_72");
+		set_ui_font_scale_map(UiFontScaleMap{
+			{ this->small_font, this->title_font, ui_27, ui_36 },
+			{ this->mono_font, ui_24, ui_36, ui_48 },
+			{ this->title_font, ui_36, ui_54, ui_72 },
+		});
+
 		this->content_root = labrador::executable_directory();
 		this->active_pack_id = read_active_pack_id(this->content_root);
 		this->pack_dir = join_path(join_path(this->content_root, "packs"), this->active_pack_id);
 		this->pack = load_pack_from_directory(this->pack_dir);
 		this->palette = build_palette(this->pack.palette);
+		if (this->app->renderer() != nullptr)
+		{
+			this->app->renderer()->set_clear_colour(this->palette.bg);
+		}
+#if defined(__EMSCRIPTEN__)
+		manaclub_sync_web_bg(
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.r, 0.0f, 1.0f) * 255.0f)),
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.g, 0.0f, 1.0f) * 255.0f)),
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.b, 0.0f, 1.0f) * 255.0f)));
+#endif
 
 		if (this->enable_saves)
 		{

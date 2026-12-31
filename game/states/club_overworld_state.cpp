@@ -639,11 +639,10 @@ namespace manaclub::game
 	{
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void ClubOverworldState::rebuild_room()
@@ -1249,10 +1248,12 @@ namespace manaclub::game
 
 		if (has_pointer_hold)
 		{
-			if (contains(dpad_up_btn, ptr.pos)) return FacingDir::up;
-			if (contains(dpad_down_btn, ptr.pos)) return FacingDir::down;
-			if (contains(dpad_left_btn, ptr.pos)) return FacingDir::left;
-			if (contains(dpad_right_btn, ptr.pos)) return FacingDir::right;
+			const float eh = std::max(0.0f, this->view_height_ - logical_height);
+			const float ctrl_eh = std::floor(eh * 0.5f);
+			if (contains(offset_rect_y(dpad_up_btn, ctrl_eh), ptr.pos)) return FacingDir::up;
+			if (contains(offset_rect_y(dpad_down_btn, ctrl_eh), ptr.pos)) return FacingDir::down;
+			if (contains(offset_rect_y(dpad_left_btn, ctrl_eh), ptr.pos)) return FacingDir::left;
+			if (contains(offset_rect_y(dpad_right_btn, ctrl_eh), ptr.pos)) return FacingDir::right;
 		}
 		return std::nullopt;
 	}
@@ -1367,14 +1368,17 @@ namespace manaclub::game
 			return;
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float ctrl_eh = std::floor(eh * 0.5f);
+
 		// Dialogue Mode taps.
 		if (this->dialogue_npc_index_.has_value())
 		{
-			if (contains(dlg_duel_btn, ptr.pos) && this->dialogue_npc_unlocked_)
+			if (contains(offset_rect_y(dlg_duel_btn, eh), ptr.pos) && this->dialogue_npc_unlocked_)
 			{
 				this->launch_selected_duel();
 			}
-			else if (contains(dlg_close_btn, ptr.pos))
+			else if (contains(offset_rect_y(dlg_close_btn, eh), ptr.pos))
 			{
 				this->close_dialogue();
 			}
@@ -1410,42 +1414,42 @@ namespace manaclub::game
 		}
 
 		// A / B handheld buttons (D-pad already handled smoothly via held state + tap fallback).
-		if (contains(btn_a_rect, ptr.pos))
+		if (contains(offset_rect_y(btn_a_rect, ctrl_eh), ptr.pos))
 		{
 			this->handle_interact();
 			return;
 		}
-		if (contains(btn_b_rect, ptr.pos))
+		if (contains(offset_rect_y(btn_b_rect, ctrl_eh), ptr.pos))
 		{
 			this->handle_cancel();
 			return;
 		}
 
 		// Bottom 5-button nav dock.
-		if (contains(nav_list_btn, ptr.pos))
+		if (contains(offset_rect_y(nav_list_btn, eh), ptr.pos))
 		{
 			this->open_club_hall_list();
 			return;
 		}
-		if (contains(nav_decks_btn, ptr.pos))
+		if (contains(offset_rect_y(nav_decks_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
 			return;
 		}
-		if (contains(nav_shop_btn, ptr.pos))
+		if (contains(offset_rect_y(nav_shop_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<ShopState>(this->session_));
 			return;
 		}
-		if (contains(nav_cards_btn, ptr.pos))
+		if (contains(offset_rect_y(nav_cards_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<CardGalleryState>(this->session_));
 			return;
 		}
-		if (contains(nav_menu_btn, ptr.pos))
+		if (contains(offset_rect_y(nav_menu_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<SettingsState>(
@@ -1711,13 +1715,13 @@ namespace manaclub::game
 			: (club.is_champion
 				? palette.accent
 				: (this->room_.badge_earned ? palette.success : palette.text));
-		list.draw_text(mono_font,
+		draw_ui_text(list, mono_font,
 			truncate_text(resources, mono_font, club.name, 190.0f),
 			labrador::Vector2F(61.0f, 2.0f), title_col);
 
 		const std::string currency_str =
 			std::to_string(save.currency) + " " + pack.currency_name;
-		list.draw_text(small_font,
+		draw_ui_text(list, small_font,
 			truncate_text(resources, small_font, currency_str, 118.0f),
 			labrador::Vector2F(61.0f, 17.0f), palette.success);
 
@@ -1734,7 +1738,7 @@ namespace manaclub::game
 			? "CROWNED"
 			: (std::to_string(regular_earned) + "/" + std::to_string(regular_total) + " BDG");
 		const labrador::Vector2F badge_sz = resources.measure_text(small_font, badge_str);
-		list.draw_text(small_font, badge_str,
+		draw_ui_text(list, small_font, badge_str,
 			labrador::Vector2F(std::floor(250.0f - badge_sz.x), 17.0f),
 			save.champion_defeated ? palette.accent : palette.text_muted);
 	}
@@ -1757,7 +1761,7 @@ namespace manaclub::game
 			deck_status.valid ? palette.border : palette.danger,
 			palette.panel, 1.5f);
 
-		list.draw_text(mono_font,
+		draw_ui_text(list, mono_font,
 			truncate_text(resources, mono_font, "Deck: " + deck_status.name, deck_rect.width - 26.0f),
 			labrador::Vector2F(deck_rect.x + 8.0f, deck_rect.y + 4.0f),
 			palette.text);
@@ -1766,7 +1770,7 @@ namespace manaclub::game
 		const std::string status_line = deck_status.valid
 			? ("READY (" + std::to_string(deck_status.card_count) + " cards)")
 			: ("ILLEGAL (" + std::to_string(deck_status.card_count) + ") - FIX");
-		list.draw_text(small_font,
+		draw_ui_text(list, small_font,
 			truncate_text(resources, small_font, status_line, deck_rect.width - 36.0f),
 			labrador::Vector2F(deck_rect.x + 18.0f, deck_rect.y + 20.0f),
 			dot_col);
@@ -1791,8 +1795,11 @@ namespace manaclub::game
 				label, palette, true, false, true);
 		}
 
-		// Handheld console controls panel (y=302..452).
-		draw_panel(list, controls_panel_rect, palette.border, palette.panel_alt, 1.5f);
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float ctrl_eh = std::floor(eh * 0.5f);
+
+		// Handheld console controls panel (y=302..452+eh).
+		draw_panel(list, expand_rect_h(controls_panel_rect, eh), palette.border, palette.panel_alt, 1.5f);
 
 		// Virtual D-pad.
 		const bool up_active = this->active_dpad_dir_ == FacingDir::up;
@@ -1800,47 +1807,50 @@ namespace manaclub::game
 		const bool left_active = this->active_dpad_dir_ == FacingDir::left;
 		const bool right_active = this->active_dpad_dir_ == FacingDir::right;
 
-		draw_panel(list, dpad_center_rect, palette.border, palette.panel, 2.0f);
-		list.draw_rect(labrador::RectangleF(dpad_center_rect.x + 12.0f, dpad_center_rect.y + 12.0f, 16.0f, 16.0f),
+		const labrador::RectangleF dpad_c = offset_rect_y(dpad_center_rect, ctrl_eh);
+		draw_panel(list, dpad_c, palette.border, palette.panel, 2.0f);
+		list.draw_rect(labrador::RectangleF(dpad_c.x + 12.0f, dpad_c.y + 12.0f, 16.0f, 16.0f),
 			palette.bg);
-		draw_dpad_button(list, resources, mono_font, dpad_up_btn, "^", up_active, palette);
-		draw_dpad_button(list, resources, mono_font, dpad_down_btn, "v", down_active, palette);
-		draw_dpad_button(list, resources, mono_font, dpad_left_btn, "<", left_active, palette);
-		draw_dpad_button(list, resources, mono_font, dpad_right_btn, ">", right_active, palette);
+		draw_dpad_button(list, resources, mono_font, offset_rect_y(dpad_up_btn, ctrl_eh), "^", up_active, palette);
+		draw_dpad_button(list, resources, mono_font, offset_rect_y(dpad_down_btn, ctrl_eh), "v", down_active, palette);
+		draw_dpad_button(list, resources, mono_font, offset_rect_y(dpad_left_btn, ctrl_eh), "<", left_active, palette);
+		draw_dpad_button(list, resources, mono_font, offset_rect_y(dpad_right_btn, ctrl_eh), ">", right_active, palette);
 
 		// Context action hint above A / B.
 		const std::string prompt = this->interact_prompt_label();
 		draw_centered_text(list, resources, small_font,
-			labrador::RectangleF(140.0f, 310.0f, 134.0f, 22.0f),
+			labrador::RectangleF(140.0f, 310.0f + ctrl_eh, 134.0f, 22.0f),
 			truncate_text(resources, small_font, prompt, 130.0f),
 			this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
 
 		// A button (Interact / Talk) — highlighted accent.
-		draw_button(list, resources, mono_font, btn_a_rect, "A", palette, true, false, true);
+		const labrador::RectangleF a_rect = offset_rect_y(btn_a_rect, ctrl_eh);
+		draw_button(list, resources, mono_font, a_rect, "A", palette, true, false, true);
 		draw_centered_text(list, resources, small_font,
-			labrador::RectangleF(btn_a_rect.x, btn_a_rect.y + btn_a_rect.height + 2.0f, btn_a_rect.width, 14.0f),
+			labrador::RectangleF(a_rect.x, a_rect.y + a_rect.height + 2.0f, a_rect.width, 14.0f),
 			"TALK", palette.accent);
 
 		// B button (Back / Cancel).
-		draw_button(list, resources, mono_font, btn_b_rect, "B", palette, true, false, false);
+		const labrador::RectangleF b_rect = offset_rect_y(btn_b_rect, ctrl_eh);
+		draw_button(list, resources, mono_font, b_rect, "B", palette, true, false, false);
 		draw_centered_text(list, resources, small_font,
-			labrador::RectangleF(btn_b_rect.x, btn_b_rect.y + btn_b_rect.height + 2.0f, btn_b_rect.width, 14.0f),
+			labrador::RectangleF(b_rect.x, b_rect.y + b_rect.height + 2.0f, b_rect.width, 14.0f),
 			"BACK", palette.text_muted);
 
 		// Subtle decorative handheld speaker grille.
 		for (int i = 0; i < 4; ++i)
 		{
 			list.draw_rect(
-				labrador::RectangleF(118.0f + static_cast<float>(i) * 7.0f, 439.0f, 3.0f, 6.0f),
+				labrador::RectangleF(118.0f + static_cast<float>(i) * 7.0f, 439.0f + eh, 3.0f, 6.0f),
 				palette.bg);
 		}
 
-		// Bottom 5-button nav dock (y=458..506, height 48px).
-		draw_button(list, resources, small_font, nav_list_btn, "LIST", palette);
-		draw_button(list, resources, small_font, nav_decks_btn, "DECKS", palette);
-		draw_button(list, resources, small_font, nav_shop_btn, "SHOP", palette);
-		draw_button(list, resources, small_font, nav_cards_btn, "CARDS", palette);
-		draw_button(list, resources, small_font, nav_menu_btn, "MENU", palette);
+		// Bottom 5-button nav dock (y=458+eh..506+eh, height 48px).
+		draw_button(list, resources, small_font, offset_rect_y(nav_list_btn, eh), "LIST", palette);
+		draw_button(list, resources, small_font, offset_rect_y(nav_decks_btn, eh), "DECKS", palette);
+		draw_button(list, resources, small_font, offset_rect_y(nav_shop_btn, eh), "SHOP", palette);
+		draw_button(list, resources, small_font, offset_rect_y(nav_cards_btn, eh), "CARDS", palette);
+		draw_button(list, resources, small_font, offset_rect_y(nav_menu_btn, eh), "MENU", palette);
 	}
 
 	void ClubOverworldState::draw_dialogue_panel(
@@ -1863,10 +1873,14 @@ namespace manaclub::game
 		const bool beaten = world::is_npc_defeated(save, npc.id);
 		const bool unlocked = this->dialogue_npc_unlocked_;
 
-		draw_panel(list, dlg_panel_rect,
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const labrador::RectangleF panel_rect = expand_rect_h(dlg_panel_rect, eh);
+		const labrador::RectangleF speech_rect = expand_rect_h(dlg_speech_rect, eh);
+
+		draw_panel(list, panel_rect,
 			unlocked ? palette.accent : palette.border,
 			palette.panel, 2.5f);
-		draw_corner_brackets(list, dlg_panel_rect, palette.text.premultiplied(0.35f), 8.0f, 2.0f);
+		draw_corner_brackets(list, panel_rect, palette.text.premultiplied(0.35f), 8.0f, 2.0f);
 
 		draw_portrait_box(list, resources, small_font, &this->session_->assets,
 			npc.portrait, npc.name, dlg_portrait_rect, palette,
@@ -1891,21 +1905,21 @@ namespace manaclub::game
 			? palette.success
 			: (unlocked ? palette.accent : palette.text_muted);
 		const labrador::Vector2F status_sz = resources.measure_text(small_font, status_text);
-		list.draw_text(small_font, status_text,
+		draw_ui_text(list, small_font, status_text,
 			labrador::Vector2F(std::floor(270.0f - status_sz.x), 273.0f), status_col);
 
-		list.draw_text(mono_font,
+		draw_ui_text(list, mono_font,
 			truncate_text(resources, mono_font, npc.name, 182.0f),
 			labrador::Vector2F(88.0f, 293.0f),
 			unlocked ? (beaten ? palette.success : palette.accent) : palette.text_muted);
-		list.draw_text(small_font,
+		draw_ui_text(list, small_font,
 			truncate_text(resources, small_font, npc.title, 182.0f),
 			labrador::Vector2F(88.0f, 313.0f), palette.text_muted);
 
 		// Recessed RPG speech box.
-		draw_panel(list, dlg_speech_rect, palette.border, palette.panel_alt, 1.5f);
-		list.draw_text(mono_font, this->dialogue_wrapped_text_,
-			labrador::Vector2F(dlg_speech_rect.x + 8.0f, dlg_speech_rect.y + 8.0f),
+		draw_panel(list, speech_rect, palette.border, palette.panel_alt, 1.5f);
+		draw_ui_text(list, mono_font, this->dialogue_wrapped_text_,
+			labrador::Vector2F(speech_rect.x + 8.0f, speech_rect.y + 8.0f),
 			unlocked ? palette.text : palette.text_muted);
 
 		// Reward & deck legality preview strip.
@@ -1930,14 +1944,14 @@ namespace manaclub::game
 				}
 			}
 			draw_centered_text(list, resources, small_font,
-				labrador::RectangleF(16.0f, 422.0f, 256.0f, 15.0f),
+				labrador::RectangleF(16.0f, 422.0f + eh, 256.0f, 15.0f),
 				truncate_text(resources, small_font, reward_line, 250.0f),
 				palette.success);
 
 			if (!deck_status.valid)
 			{
 				draw_centered_text(list, resources, small_font,
-					labrador::RectangleF(16.0f, 437.0f, 256.0f, 14.0f),
+					labrador::RectangleF(16.0f, 437.0f + eh, 256.0f, 14.0f),
 					"Active deck invalid - fix in DECKS",
 					palette.danger);
 			}
@@ -1945,7 +1959,7 @@ namespace manaclub::game
 		else
 		{
 			draw_centered_text(list, resources, small_font,
-				labrador::RectangleF(16.0f, 425.0f, 256.0f, 20.0f),
+				labrador::RectangleF(16.0f, 425.0f + eh, 256.0f, 20.0f),
 				this->room_.club_unlocked
 					? "Beat club regulars to unlock this duel"
 					: badge_unlock_message(club.required_badges),
@@ -1954,15 +1968,15 @@ namespace manaclub::game
 
 		if (unlocked)
 		{
-			draw_button(list, resources, mono_font, dlg_duel_btn, "DUEL!",
+			draw_button(list, resources, mono_font, offset_rect_y(dlg_duel_btn, eh), "DUEL!",
 				palette, true, false, true);
 		}
 		else
 		{
-			draw_button(list, resources, mono_font, dlg_duel_btn, "LOCKED",
+			draw_button(list, resources, mono_font, offset_rect_y(dlg_duel_btn, eh), "LOCKED",
 				palette, false, false, false);
 		}
-		draw_button(list, resources, mono_font, dlg_close_btn, "CLOSE", palette);
+		draw_button(list, resources, mono_font, offset_rect_y(dlg_close_btn, eh), "CLOSE", palette);
 	}
 
 	void ClubOverworldState::draw(labrador::Renderer& renderer) const
@@ -1983,7 +1997,7 @@ namespace manaclub::game
 		list.set_filter(labrador::TextureFilter::point);
 
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Top half (y=0..256): 2x zoomed walkable 9x8 pixel room + HUD bar.

@@ -41,6 +41,124 @@ namespace manaclub::game
 				a.b + (b.b - a.b) * t,
 				1.0f);
 		}
+
+		UiFontScaleMap g_font_scale_map{};
+
+		float snap_to_device_pixel(float coord, float camera_scale) noexcept
+		{
+			if (camera_scale > 0.0f && std::isfinite(camera_scale))
+			{
+				return std::floor(coord * camera_scale) / camera_scale;
+			}
+			return std::floor(coord);
+		}
+	}
+
+	PortraitView compute_portrait_view(const labrador::Vector2F& resolution) noexcept
+	{
+		const float res_w = std::max(1.0f, resolution.x);
+		const float res_h = std::max(1.0f, resolution.y);
+
+		const int scale_x = static_cast<int>(std::floor(res_w / logical_width));
+		const int scale_y = static_cast<int>(std::floor(res_h / logical_height));
+		const int int_scale = std::min(scale_x, scale_y);
+
+		PortraitView view;
+		if (int_scale >= 1)
+		{
+			const float scale_f = static_cast<float>(int_scale);
+			view.integer_scale = int_scale;
+			view.logical_h = std::clamp(std::floor(res_h / scale_f), logical_height, max_logical_height);
+			const float vp_w = logical_width * scale_f;
+			const float vp_h = view.logical_h * scale_f;
+			const float vp_x = std::floor((res_w - vp_w) * 0.5f);
+			const float vp_y = std::floor((res_h - vp_h) * 0.5f);
+			view.viewport = labrador::Viewport(vp_x, vp_y, vp_w, vp_h);
+			view.camera = labrador::Camera(0.0f, 0.0f, scale_f);
+		}
+		else
+		{
+			view.integer_scale = 1;
+			view.logical_h = logical_height;
+			view.viewport = labrador::Viewport(
+				labrador::RectangleF(labrador::Vector2F::zero, labrador::Vector2F(res_w, res_h)));
+			view.camera = labrador::Camera::frame(
+				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				view.viewport);
+		}
+		return view;
+	}
+
+	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept
+	{
+		g_font_scale_map = map;
+	}
+
+	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept
+	{
+		const std::array<labrador::FontHandle, 4>* family = nullptr;
+		if (base_font.valid() && base_font == g_font_scale_map.small_fonts[0])
+		{
+			family = &g_font_scale_map.small_fonts;
+		}
+		else if (base_font.valid() && base_font == g_font_scale_map.mono_fonts[0])
+		{
+			family = &g_font_scale_map.mono_fonts;
+		}
+		else if (base_font.valid() && base_font == g_font_scale_map.title_fonts[0])
+		{
+			family = &g_font_scale_map.title_fonts;
+		}
+
+		if (family == nullptr)
+		{
+			return ScaledFontChoice{ base_font, 1.0f };
+		}
+
+		int tier = 1;
+		if (camera_scale >= 1.0f && std::isfinite(camera_scale) &&
+			std::fabs(camera_scale - std::round(camera_scale)) < 1e-3f)
+		{
+			const int k = static_cast<int>(std::lround(camera_scale));
+			if (k <= 4)
+			{
+				tier = k;
+			}
+			else
+			{
+				tier = 4;
+				for (int t = 4; t >= 1; --t)
+				{
+					if ((k % t) == 0)
+					{
+						tier = t;
+						break;
+					}
+				}
+			}
+		}
+
+		const labrador::FontHandle chosen = (*family)[static_cast<std::size_t>(tier - 1)];
+		if (chosen.valid())
+		{
+			return ScaledFontChoice{ chosen, 1.0f / static_cast<float>(tier) };
+		}
+		return ScaledFontChoice{ base_font, 1.0f };
+	}
+
+	void draw_ui_text(
+		labrador::DrawList& list,
+		labrador::FontHandle font,
+		std::string_view text,
+		const labrador::Vector2F& position,
+		const labrador::Colour& colour)
+	{
+		const float cam_scale = list.camera().scale;
+		const ScaledFontChoice choice = select_scaled_font(font, cam_scale);
+		const labrador::Vector2F snapped(
+			snap_to_device_pixel(position.x, cam_scale),
+			snap_to_device_pixel(position.y, cam_scale));
+		list.draw_text(choice.font, text, snapped, colour, choice.draw_scale);
 	}
 
 	PaletteColours build_palette(const world::PaletteInfo& info)
@@ -311,15 +429,16 @@ namespace manaclub::game
 		const labrador::Colour& fill,
 		float border_px)
 	{
+		const float b = (border_px > 0.0f) ? std::max(1.0f, std::floor(border_px)) : 0.0f;
 		list.draw_rect(rect, border);
-		if (rect.width > border_px * 2.0f && rect.height > border_px * 2.0f)
+		if (rect.width > b * 2.0f && rect.height > b * 2.0f)
 		{
 			list.draw_rect(
 				labrador::RectangleF(
-					rect.x + border_px,
-					rect.y + border_px,
-					rect.width - border_px * 2.0f,
-					rect.height - border_px * 2.0f),
+					rect.x + b,
+					rect.y + b,
+					rect.width - b * 2.0f,
+					rect.height - b * 2.0f),
 				fill);
 		}
 	}
@@ -332,10 +451,13 @@ namespace manaclub::game
 		std::string_view text,
 		const labrador::Colour& colour)
 	{
-		const labrador::Vector2F size = resources.measure_text(font, text);
-		const float x = std::floor(rect.x + (rect.width - size.x) * 0.5f);
-		const float y = std::floor(rect.y + (rect.height - size.y) * 0.5f);
-		list.draw_text(font, text, labrador::Vector2F(x, y), colour);
+		const float cam_scale = list.camera().scale;
+		const ScaledFontChoice choice = select_scaled_font(font, cam_scale);
+		const labrador::Vector2F raw_size = resources.measure_text(choice.font, text);
+		const labrador::Vector2F size(raw_size.x * choice.draw_scale, raw_size.y * choice.draw_scale);
+		const float x = snap_to_device_pixel(rect.x + (rect.width - size.x) * 0.5f, cam_scale);
+		const float y = snap_to_device_pixel(rect.y + (rect.height - size.y) * 0.5f, cam_scale);
+		list.draw_text(choice.font, text, labrador::Vector2F(x, y), colour, choice.draw_scale);
 	}
 
 	void draw_button(
@@ -396,7 +518,7 @@ namespace manaclub::game
 			list,
 			resources,
 			small_font,
-			labrador::RectangleF(x, y - 0.5f, size, size),
+			labrador::RectangleF(x, y, size, size),
 			label,
 			contrasting_ink(colour));
 	}

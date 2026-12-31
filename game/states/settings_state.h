@@ -39,6 +39,7 @@ namespace manaclub::game
 		std::function<void()> on_reset_save_;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
+		float view_height_ = logical_height;
 		PointerTracker pointer_;
 
 		bool confirm_reset_ = false;

@@ -60,11 +60,10 @@ namespace manaclub::game
 		}
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	void StarterPickerState::step_deck(int delta)
@@ -296,8 +295,9 @@ namespace manaclub::game
 			}
 		}
 
-		const labrador::RectangleF& start_rect =
-			this->allow_back_ ? start_btn_with_back : start_btn_solo;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const labrador::RectangleF start_rect = offset_rect_y(
+			this->allow_back_ ? start_btn_with_back : start_btn_solo, eh);
 		if (!this->current_deck_id_.empty() && contains(start_rect, ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -305,7 +305,7 @@ namespace manaclub::game
 			return;
 		}
 
-		if (this->allow_back_ && contains(back_btn, ptr.pos))
+		if (this->allow_back_ && contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
@@ -334,8 +334,10 @@ namespace manaclub::game
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Header
@@ -442,15 +444,15 @@ namespace manaclub::game
 		}
 
 		// Footer buttons
-		const labrador::RectangleF& start_rect =
-			this->allow_back_ ? start_btn_with_back : start_btn_solo;
+		const labrador::RectangleF start_rect = offset_rect_y(
+			this->allow_back_ ? start_btn_with_back : start_btn_solo, eh);
 		draw_button(
 			list, resources, session.mono_font, start_rect,
 			"START ADVENTURE", palette,
 			!this->current_deck_id_.empty(), false, !this->current_deck_id_.empty());
 		if (this->allow_back_)
 		{
-			draw_button(list, resources, session.mono_font, back_btn, "BACK", palette);
+			draw_button(list, resources, session.mono_font, offset_rect_y(back_btn, eh), "BACK", palette);
 		}
 
 		// Card inspector overlay
@@ -472,7 +474,12 @@ namespace manaclub::game
 					palette,
 					true,
 					"Tap anywhere / Esc to close",
-					&session.assets);
+					&session.assets,
+					{},
+					nullptr,
+					nullptr,
+					{},
+					this->view_height_);
 			}
 		}
 	}

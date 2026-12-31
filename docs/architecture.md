@@ -52,14 +52,17 @@ staged_content/
   `MANACLUB_ACTIVE_PACK` in the gitignored `CMakeUserPresets.json`.
 - For single-pack web bundles, also set `MANACLUB_BUNDLE_ONLY_ACTIVE=ON`.
 
-## 3. Portrait-first virtual canvas (`288x512`)
+## 3. Portrait-first virtual canvas (`288x512`+)
 
-The logical canvas is **`288x512`** (exact 9:16), drawn with
-`TextureFilter::point` and framed to fit the host window or phone screen.
+The logical canvas is **`288x512`** at baseline (exact 9:16), integer-scaled
+with `TextureFilter::point` and adaptive height up to **`288x640`** on taller
+mobile screens so footers and action bars anchor cleanly to the bottom safe
+area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
+(`1x`/`2x`/`3x`/`4x`) keep text crisp at native physical resolution.
 
 - `288` is divisible by `16` (18 tiles across) and `512` gives comfortable
   vertical room for both gameplay modes.
-- Desktop opens at `432x768` (1.5x preview) with minimum size `288x512`.
+- Desktop opens at `576x1024` (2x crisp integer preview) with minimum size `288x512`.
 
 ### Clubs mode (`ClubOverworldState` + `ClubHallState` list)
 

@@ -233,11 +233,10 @@ namespace manaclub::game
 	{
 		const labrador::Vector2F resolution =
 			this->session_->app->resolution_manager()->resolution_vec();
-		this->viewport_ = labrador::Viewport(
-			labrador::RectangleF(labrador::Vector2F::zero, resolution));
-		this->camera_ = labrador::Camera::frame(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
-			this->viewport_);
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
 	}
 
 	const rules::CardDef* BoosterOpenState::find_pull_card(std::size_t index) const noexcept
@@ -575,6 +574,7 @@ namespace manaclub::game
 			return;
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		switch (this->stage_)
 		{
 		case Stage::sealed:
@@ -585,7 +585,7 @@ namespace manaclub::game
 			}
 			if (confirm_pressed ||
 				(ptr.tap_released &&
-					(contains(tear_btn, ptr.pos) ||
+					(contains(offset_rect_y(tear_btn, eh), ptr.pos) ||
 						contains(sealed_pack_rect, ptr.pos) ||
 						ptr.pos.y >= 64.0f)))
 			{
@@ -607,19 +607,19 @@ namespace manaclub::game
 			if (ptr.tap_released)
 			{
 				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
-				if (all_revealed && contains(view_summary_btn, ptr.pos))
+				if (all_revealed && contains(offset_rect_y(view_summary_btn, eh), ptr.pos))
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->stage_ = Stage::summary;
 					this->summary_page_ = 0;
 					return;
 				}
-				if (!all_revealed && contains(reveal_all_btn, ptr.pos))
+				if (!all_revealed && contains(offset_rect_y(reveal_all_btn, eh), ptr.pos))
 				{
 					this->reveal_all();
 					return;
 				}
-				if (!all_revealed && contains(reveal_next_btn, ptr.pos))
+				if (!all_revealed && contains(offset_rect_y(reveal_next_btn, eh), ptr.pos))
 				{
 					this->reveal_next();
 					return;
@@ -650,7 +650,7 @@ namespace manaclub::game
 			return;
 
 		case Stage::summary:
-			if (back_pressed || (ptr.tap_released && contains(done_btn, ptr.pos)))
+			if (back_pressed || (ptr.tap_released && contains(offset_rect_y(done_btn, eh), ptr.pos)))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
@@ -665,11 +665,11 @@ namespace manaclub::game
 			if (ptr.tap_released)
 			{
 				const std::size_t pages = this->summary_page_count();
-				if (pages > 1 && contains(summary_prev_btn, ptr.pos))
+				if (pages > 1 && contains(offset_rect_y(summary_prev_btn, eh), ptr.pos))
 				{
 					page_delta -= 1;
 				}
-				else if (pages > 1 && contains(summary_next_btn, ptr.pos))
+				else if (pages > 1 && contains(offset_rect_y(summary_next_btn, eh), ptr.pos))
 				{
 					page_delta += 1;
 				}
@@ -796,16 +796,17 @@ namespace manaclub::game
 		}
 
 		// Prompt text + big button.
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float text_pulse = 0.72f + 0.28f * std::sin(this->elapsed_time_ * 5.0f);
 		draw_centered_text(
 			list, resources, this->session_->mono_font,
-			labrador::RectangleF(12.0f, 356.0f, 264.0f, 24.0f),
+			labrador::RectangleF(12.0f, 356.0f + eh, 264.0f, 24.0f),
 			"TAP TO TEAR OPEN!",
 			palette.accent.premultiplied(text_pulse));
 
 		draw_button(
 			list, resources, this->session_->mono_font,
-			tear_btn, "TEAR OPEN", palette,
+			offset_rect_y(tear_btn, eh), "TEAR OPEN", palette,
 			true, false, true);
 	}
 
@@ -869,7 +870,8 @@ namespace manaclub::game
 			spotlight_rect.x + 4.0f, spotlight_rect.y + 4.0f, spotlight_rect.width - 8.0f, 22.0f);
 		list.draw_rect(header, accent);
 		const std::string title = truncate_text(resources, small_font, def->name, 106.0f);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			title,
 			labrador::Vector2F(std::floor(header.x + 5.0f), std::floor(header.y + 6.0f)),
@@ -913,7 +915,8 @@ namespace manaclub::game
 		}
 
 		// Type line + rarity diamond gem.
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			truncate_text(resources, small_font, format_spotlight_meta(*def), 112.0f),
 			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(spotlight_rect.y + 121.0f)),
@@ -923,7 +926,8 @@ namespace manaclub::game
 			labrador::Vector2F(spotlight_rect.x + spotlight_rect.width - 22.0f, spotlight_rect.y + 126.0f),
 			4.0f,
 			rar_colour);
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			rarity_short_label(def->rarity),
 			labrador::Vector2F(std::floor(spotlight_rect.x + spotlight_rect.width - 15.0f), std::floor(spotlight_rect.y + 121.0f)),
@@ -960,7 +964,8 @@ namespace manaclub::game
 				labrador::RectangleF(rules_box.x + 2.0f, rules_box.y + 2.0f,
 					rules_box.width - 4.0f, rules_box.height - 4.0f),
 				list.camera(), list.viewport()));
-			list.draw_text(
+			draw_ui_text(
+				list,
 				small_font,
 				this->cached_reveal_rules_,
 				labrador::Vector2F(std::floor(rules_box.x + 4.0f), std::floor(rules_box.y + 4.0f)),
@@ -976,7 +981,8 @@ namespace manaclub::game
 		}
 
 		// Footer: rarity label left, P/T right.
-		list.draw_text(
+		draw_ui_text(
+			list,
 			small_font,
 			rarity_label(def->rarity),
 			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(spotlight_rect.y + 206.0f)),
@@ -1123,23 +1129,24 @@ namespace manaclub::game
 		}
 
 		// Bottom action buttons.
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
 		if (all_revealed)
 		{
 			draw_button(
 				list, resources, mono_font,
-				view_summary_btn, "VIEW SUMMARY", palette,
+				offset_rect_y(view_summary_btn, eh), "VIEW SUMMARY", palette,
 				true, false, true);
 		}
 		else
 		{
 			draw_button(
 				list, resources, mono_font,
-				reveal_next_btn, "NEXT", palette,
+				offset_rect_y(reveal_next_btn, eh), "NEXT", palette,
 				true, false, true);
 			draw_button(
 				list, resources, mono_font,
-				reveal_all_btn, "REVEAL ALL", palette,
+				offset_rect_y(reveal_all_btn, eh), "REVEAL ALL", palette,
 				true, false, false);
 		}
 	}
@@ -1217,24 +1224,27 @@ namespace manaclub::game
 
 			if (pages > 1)
 			{
-				draw_button(list, resources, mono_font, summary_prev_btn, "<", palette, true);
+				const float eh = std::max(0.0f, this->view_height_ - logical_height);
+				draw_button(list, resources, mono_font, offset_rect_y(summary_prev_btn, eh), "<", palette, true);
 				draw_centered_text(
-					list, resources, mono_font, summary_page_rect,
+					list, resources, mono_font, offset_rect_y(summary_page_rect, eh),
 					std::to_string(safe_page + 1) + " / " + std::to_string(pages),
 					palette.text);
-				draw_button(list, resources, mono_font, summary_next_btn, ">", palette, true);
+				draw_button(list, resources, mono_font, offset_rect_y(summary_next_btn, eh), ">", palette, true);
 			}
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (this->result_.total_refund > 0)
 		{
-			draw_panel(list, refund_banner_rect, palette.success, palette.panel_alt, 1.5f);
+			const labrador::RectangleF r_banner = offset_rect_y(refund_banner_rect, eh);
+			draw_panel(list, r_banner, palette.success, palette.panel_alt, 1.5f);
 			const std::string refund_line =
 				"Duplicates refunded: +" + std::to_string(this->result_.total_refund) +
 				" " + this->session_->pack.currency_name;
 			draw_centered_text(
-				list, resources, small_font, refund_banner_rect,
-				truncate_text(resources, small_font, refund_line, refund_banner_rect.width - 12.0f),
+				list, resources, small_font, r_banner,
+				truncate_text(resources, small_font, refund_line, r_banner.width - 12.0f),
 				palette.success);
 		}
 
@@ -1242,13 +1252,13 @@ namespace manaclub::game
 		{
 			draw_centered_text(
 				list, resources, small_font,
-				labrador::RectangleF(12.0f, 368.0f, 264.0f, 16.0f),
+				labrador::RectangleF(12.0f, 368.0f + eh, 264.0f, 16.0f),
 				"Tap any card to inspect", palette.text_muted);
 		}
 
 		draw_button(
 			list, resources, mono_font,
-			done_btn, "DONE", palette,
+			offset_rect_y(done_btn, eh), "DONE", palette,
 			true, false, true);
 	}
 
@@ -1284,7 +1294,7 @@ namespace manaclub::game
 		list.set_filter(labrador::TextureFilter::point);
 
 		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Header panel.
@@ -1333,7 +1343,7 @@ namespace manaclub::game
 		if (this->flash_alpha_ > 0.01f)
 		{
 			list.draw_rect(
-				labrador::RectangleF(0.0f, 0.0f, logical_width, logical_height),
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 				this->flash_colour_.premultiplied(this->flash_alpha_));
 		}
 
@@ -1354,7 +1364,12 @@ namespace manaclub::game
 					palette,
 					true,
 					"Tap anywhere / Esc to close",
-					&this->session_->assets);
+					&this->session_->assets,
+					{},
+					nullptr,
+					nullptr,
+					{},
+					this->view_height_);
 			}
 		}
 	}

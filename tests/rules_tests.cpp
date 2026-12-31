@@ -107,9 +107,11 @@ namespace
 		return match.players[0].library.size() +
 			match.players[0].hand.size() +
 			match.players[0].graveyard.size() +
+			match.players[0].exile.size() +
 			match.players[1].library.size() +
 			match.players[1].hand.size() +
 			match.players[1].graveyard.size() +
+			match.players[1].exile.size() +
 			battlefield_cards +
 			stack_spells;
 	}
@@ -237,6 +239,103 @@ namespace
 			TriggerEvent::when_enters,
 			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } });
 		cat.add(captain);
+
+		// v1.2 Artifacts & Equipment
+		CardDef totem;
+		totem.id = "totem";
+		totem.name = "Brass Totem";
+		totem.cost = parse_mana_cost("1");
+		totem.type = CardType::artifact;
+		cat.add(totem);
+
+		CardDef blade;
+		blade.id = "blade";
+		blade.name = "Iron Blade";
+		blade.cost = parse_mana_cost("1");
+		blade.type = CardType::artifact;
+		blade.is_equipment = true;
+		blade.equip_cost = parse_mana_cost("2");
+		blade.grants_power = 2;
+		blade.grants_toughness = 1;
+		blade.grants_keywords.add(Keyword::trample);
+		blade.grants_keywords.add(Keyword::lifelink);
+		cat.add(blade);
+
+		// v1.3 Enchantments, Auras, Exile, Counterspells
+		CardDef banner;
+		banner.id = "banner";
+		banner.name = "War Banner";
+		banner.cost = parse_mana_cost("1W");
+		banner.type = CardType::enchantment;
+		cat.add(banner);
+
+		CardDef wings;
+		wings.id = "wings";
+		wings.name = "Wind Wings";
+		wings.cost = parse_mana_cost("1U");
+		wings.type = CardType::enchantment;
+		wings.is_aura = true;
+		wings.grants_power = 1;
+		wings.grants_toughness = 2;
+		wings.grants_keywords.add(Keyword::flying);
+		cat.add(wings);
+
+		CardDef curse;
+		curse.id = "curse";
+		curse.name = "Blight Curse";
+		curse.cost = parse_mana_cost("B");
+		curse.type = CardType::enchantment;
+		curse.is_aura = true;
+		curse.grants_power = -1;
+		curse.grants_toughness = -2;
+		cat.add(curse);
+
+		CardDef banish = make_spell("banish", "Banish", "2W", CardType::instant, EffectKind::exile_creature);
+		cat.add(banish);
+
+		CardDef negate = make_spell("negate", "Negate", "1U", CardType::instant, EffectKind::counter_spell);
+		cat.add(negate);
+
+		// v1.4 Dual lands, Trample/Lifelink/Reach, when_attacks
+		CardDef dual_wu;
+		dual_wu.id = "dual_wu";
+		dual_wu.name = "Mist Harbor";
+		dual_wu.type = CardType::land;
+		dual_wu.produces_colors = { ManaColor::white, ManaColor::blue };
+		dual_wu.enters_tapped = true;
+		cat.add(dual_wu);
+
+		CardDef dual_ub;
+		dual_ub.id = "dual_ub";
+		dual_ub.name = "Dusk Cove";
+		dual_ub.type = CardType::land;
+		dual_ub.produces_colors = { ManaColor::blue, ManaColor::black };
+		dual_ub.enters_tapped = true;
+		cat.add(dual_ub);
+
+		CardDef dual_rg;
+		dual_rg.id = "dual_rg";
+		dual_rg.name = "Timber Ridge";
+		dual_rg.type = CardType::land;
+		dual_rg.produces_colors = { ManaColor::red, ManaColor::green };
+		dual_rg.enters_tapped = false;
+		cat.add(dual_rg);
+
+		cat.add(make_creature("rhino", "Rhino", "2G", 5, 4, { Keyword::trample }));
+		cat.add(make_creature("paladin", "Paladin", "1W", 3, 2, { Keyword::lifelink }));
+		cat.add(make_creature("spider", "Spider", "1G", 1, 4, { Keyword::reach }));
+
+		CardDef raider = make_creature("raider", "Raider", "1R", 2, 1, { Keyword::haste });
+		raider.triggers.push_back(TriggerDef{
+			TriggerEvent::when_attacks,
+			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+		cat.add(raider);
+
+		CardDef battle_cry = make_creature("battle_cry", "Battle Cry", "1W", 2, 2);
+		battle_cry.triggers.push_back(TriggerDef{
+			TriggerEvent::when_attacks,
+			SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+		cat.add(battle_cry);
 
 		return cat;
 	}
@@ -1337,6 +1436,466 @@ TEST_CASE("deterministic 30-seed AI-vs-AI soak test with token swarm decks respe
 			CHECK(total_cards_in_match(match) == expected_total);
 			CHECK(occupied_creature_slots(match, catalog, 0) <= match.max_creature_slots);
 			CHECK(occupied_creature_slots(match, catalog, 1) <= match.max_creature_slots);
+			++steps;
+		}
+		CHECK(match_over(match));
+		CHECK(match.turn_number <= 200);
+	}
+}
+
+TEST_CASE("v1.2-v1.4 enum parsing, formatting, and land color helpers")
+{
+	CHECK(to_string(CardType::artifact) == "artifact");
+	CHECK(to_string(CardType::enchantment) == "enchantment");
+	CHECK(parse_card_type("artifact") == CardType::artifact);
+	CHECK(parse_card_type("enchantment") == CardType::enchantment);
+
+	CHECK(to_string(Keyword::trample) == "trample");
+	CHECK(to_string(Keyword::lifelink) == "lifelink");
+	CHECK(to_string(Keyword::reach) == "reach");
+	CHECK(parse_keyword("trample") == Keyword::trample);
+	CHECK(parse_keyword("lifelink") == Keyword::lifelink);
+	CHECK(parse_keyword("reach") == Keyword::reach);
+
+	CHECK(to_string(TriggerEvent::when_attacks) == "when_attacks");
+	CHECK(parse_trigger_event("when_attacks") == TriggerEvent::when_attacks);
+
+	CHECK(to_string(EffectKind::exile_creature) == "exile_creature");
+	CHECK(to_string(EffectKind::counter_spell) == "counter_spell");
+	CHECK(parse_effect_kind("exile_creature") == EffectKind::exile_creature);
+	CHECK(parse_effect_kind("counter_spell") == EffectKind::counter_spell);
+	CHECK(effect_requires_target(EffectKind::exile_creature));
+	CHECK(effect_requires_target(EffectKind::counter_spell));
+
+	const CardCatalog catalog = make_test_catalog();
+	CHECK(card_produces_color(catalog.require("plains"), ManaColor::white));
+	CHECK_FALSE(card_produces_color(catalog.require("plains"), ManaColor::blue));
+	CHECK(card_mana_colors(catalog.require("dual_wu")).size() == 2);
+	CHECK(card_produces_color(catalog.require("dual_wu"), ManaColor::white));
+	CHECK(card_produces_color(catalog.require("dual_wu"), ManaColor::blue));
+	CHECK_FALSE(card_produces_color(catalog.require("dual_wu"), ManaColor::red));
+}
+
+TEST_CASE("v1.2 artifacts, equipment equip/move/detach, grants, and support slot cap")
+{
+	const CardCatalog catalog = make_test_catalog();
+	MatchState match;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "plains");
+	const int b1 = add_perm(match, 0, "bear");
+	const int b2 = add_perm(match, 0, "guard");
+	match.players[0].hand = { "blade" };
+
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	pass_both(match, catalog);
+	CHECK(occupied_support_slots(match, catalog, 0) == 1);
+
+	int blade_id = -1;
+	for (const Permanent& p : match.battlefield)
+	{
+		if (p.card_id == "blade") { blade_id = p.instance_id; break; }
+	}
+	REQUIRE(blade_id > 0);
+	CHECK(find_permanent(match, blade_id)->attached_to == 0);
+
+	// Equip onto b1 (uses activated_ability on stack).
+	REQUIRE(can_activate_equip(match, catalog, 0, blade_id, b1));
+	CHECK_FALSE(can_activate_equip(match, catalog, 1, blade_id, b1));
+	REQUIRE(activate_equip(match, catalog, 0, blade_id, b1));
+	REQUIRE(match.stack.size() == 1);
+	CHECK(match.stack.back().kind == StackItemKind::activated_ability);
+	pass_both(match, catalog);
+
+	CHECK(find_permanent(match, blade_id)->attached_to == b1);
+	CHECK(occupied_support_slots(match, catalog, 0) == 0); // Attached equipment frees support slot!
+	CHECK(effective_power(match, *find_permanent(match, b1), catalog) == 4);
+	CHECK(effective_toughness(match, *find_permanent(match, b1), catalog) == 3);
+	CHECK(effective_keywords(match, *find_permanent(match, b1), catalog).has(Keyword::trample));
+	CHECK(effective_keywords(match, *find_permanent(match, b1), catalog).has(Keyword::lifelink));
+
+	// Re-equip to b2 (move attachment).
+	untap_step(match, 0);
+	REQUIRE(activate_equip(match, catalog, 0, blade_id, b2));
+	pass_both(match, catalog);
+	CHECK(find_permanent(match, blade_id)->attached_to == b2);
+	CHECK(effective_power(match, *find_permanent(match, b1), catalog) == 2);
+	CHECK(effective_power(match, *find_permanent(match, b2), catalog) == 4);
+
+	// Equip fizzles if target dies while equip is on stack.
+	untap_step(match, 0);
+	add_perm(match, 1, "mountain");
+	match.players[1].hand = { "bolt" };
+	REQUIRE(activate_equip(match, catalog, 0, blade_id, b1));
+	REQUIRE(pass_priority(match, catalog, 0));
+	REQUIRE(cast_spell(match, catalog, 1, 0, Target{ TargetKind::permanent, b1 }));
+	pass_both(match, catalog); // bolt deals 2 -> b1 dies
+	CHECK(find_permanent(match, b1) == nullptr);
+	pass_both(match, catalog); // equip fizzles cleanly, stays on b2
+	REQUIRE(find_permanent(match, blade_id) != nullptr);
+	CHECK(find_permanent(match, blade_id)->attached_to == b2);
+
+	// SBA: when equipped host dies, Equipment detaches and stays on battlefield!
+	find_permanent(match, b2)->damage = 4;
+	check_state_based_actions(match, catalog);
+	CHECK(find_permanent(match, b2) == nullptr);
+	REQUIRE(find_permanent(match, blade_id) != nullptr);
+	CHECK(find_permanent(match, blade_id)->attached_to == 0);
+	CHECK(occupied_support_slots(match, catalog, 0) == 1);
+
+	// Support slot cap (4 max) blocks non-Aura Enchantments & Artifacts.
+	add_perm(match, 0, "totem");
+	add_perm(match, 0, "totem");
+	add_perm(match, 0, "banner");
+	CHECK(occupied_support_slots(match, catalog, 0) == 4);
+	CHECK_FALSE(has_slot_for_support(match, catalog, 0));
+	untap_step(match, 0);
+	match.players[0].hand = { "totem", "banner" };
+	CHECK_FALSE(can_cast_card(match, catalog, 0, 0));
+	CHECK_FALSE(can_cast_card(match, catalog, 0, 1));
+}
+
+TEST_CASE("v1.3 enchantments, auras, exile skipping when_dies, and counterspells")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("aura attaches, bypasses support slot cap, grants stats/keywords, and dies to graveyard on SBA")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "island");
+		add_perm(match, 0, "island");
+		add_perm(match, 0, "swamp");
+		add_perm(match, 0, "totem");
+		add_perm(match, 0, "totem");
+		add_perm(match, 0, "totem");
+		add_perm(match, 0, "totem");
+		CHECK(occupied_support_slots(match, catalog, 0) == 4);
+
+		const int bear = add_perm(match, 0, "bear");
+		const int opp_runner = add_perm(match, 1, "runner");
+		match.players[0].hand = { "wings", "curse" };
+
+		// Aura bypasses support slot cap because it attaches!
+		REQUIRE(can_cast_card(match, catalog, 0, 0));
+		REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, bear }));
+		pass_both(match, catalog);
+		CHECK(occupied_support_slots(match, catalog, 0) == 4);
+		CHECK(effective_power(match, *find_permanent(match, bear), catalog) == 3);
+		CHECK(effective_toughness(match, *find_permanent(match, bear), catalog) == 4);
+		CHECK(effective_keywords(match, *find_permanent(match, bear), catalog).has(Keyword::flying));
+
+		// Curse gives -1/-2 and kills 1/1 runner via SBA, then curse goes to owner's graveyard!
+		REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, opp_runner }));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, opp_runner) == nullptr);
+		CHECK(match.players[1].graveyard.size() == 1);
+		CHECK(match.players[0].graveyard.size() == 1);
+		CHECK(match.players[0].graveyard.back() == "curse");
+		CHECK(match.players[0].exile.empty());
+
+		// Killing bear sends wings to owner's graveyard (never exile).
+		find_permanent(match, bear)->damage = 4;
+		check_state_based_actions(match, catalog);
+		CHECK(find_permanent(match, bear) == nullptr);
+		CHECK(match.players[0].graveyard.size() == 3); // curse + bear + wings
+		CHECK(match.players[0].exile.empty());
+	}
+
+	SUBCASE("exile_creature moves non-token to exile without queueing when_dies; tokens vanish")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		const int dp = add_perm(match, 1, "death_ping");
+		match.players[0].hand = { "banish" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, dp }));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, dp) == nullptr);
+		CHECK(match.players[1].graveyard.empty());
+		REQUIRE(match.players[1].exile.size() == 1);
+		CHECK(match.players[1].exile.front() == "death_ping");
+		CHECK_FALSE(needs_trigger_target(match)); // when_dies did NOT fire!
+		CHECK(match.pending_triggers.empty());
+
+		// Exile a token: vanishes cleanly, not in exile or graveyard.
+		untap_step(match, 0);
+		Permanent tok;
+		tok.instance_id = match.next_instance_id++;
+		tok.card_id = "tok_ping";
+		tok.controller = 1;
+		tok.is_token = true;
+		match.battlefield.push_back(tok);
+		match.players[0].hand = { "banish" };
+		REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::permanent, tok.instance_id }));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, tok.instance_id) == nullptr);
+		CHECK(match.players[1].exile.size() == 1);
+		CHECK(match.players[1].graveyard.empty());
+		CHECK_FALSE(needs_trigger_target(match));
+	}
+
+	SUBCASE("counter_spell only castable with spell on stack and removes target spell to graveyard")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		add_perm(match, 1, "island");
+		add_perm(match, 1, "island");
+		match.players[0].hand = { "bear" };
+		match.players[1].hand = { "negate" };
+
+		// Empty stack: P1 cannot cast counterspell.
+		REQUIRE(pass_priority(match, catalog, 0));
+		CHECK_FALSE(can_cast_card(match, catalog, 1, 0));
+		CHECK(pass_priority(match, catalog, 1));
+		// Back in P0's turn main_2 (no attackers).
+		REQUIRE(match.phase == Phase::main_2);
+		REQUIRE(cast_spell(match, catalog, 0, 0)); // bear on stack
+		const int bear_stack_id = match.stack.back().stack_id;
+		REQUIRE(pass_priority(match, catalog, 0));
+		REQUIRE(can_cast_card(match, catalog, 1, 0));
+		REQUIRE(cast_spell(match, catalog, 1, 0, Target{ TargetKind::stack_item, bear_stack_id }));
+		CHECK(match.stack.size() == 2);
+
+		pass_both(match, catalog); // negate resolves, counters bear
+		CHECK(match.stack.empty());
+		CHECK(match.battlefield.size() == 4); // only lands
+		REQUIRE(match.players[0].graveyard.size() == 1);
+		CHECK(match.players[0].graveyard.front() == "bear");
+		REQUIRE(match.players[1].graveyard.size() == 1);
+		CHECK(match.players[1].graveyard.front() == "negate");
+	}
+}
+
+TEST_CASE("v1.4 trample, lifelink, reach, when_attacks, and dual lands")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("reach blocks flying")
+	{
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		const int owl = add_perm(match, 0, "owl");
+		const int spider = add_perm(match, 1, "spider");
+		const std::array<int, 1> atks = { owl };
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		CHECK(can_block(match, *find_permanent(match, spider), *find_permanent(match, owl), catalog));
+	}
+
+	SUBCASE("trample spills excess damage past blocker and through removed blocker")
+	{
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		const int rhino = add_perm(match, 0, "rhino"); // 5/4 trample
+		const int bear = add_perm(match, 1, "bear");   // 2/2
+		const std::array<int, 1> atks = { rhino };
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ bear, rhino } };
+		REQUIRE(declare_blockers(match, catalog, 1, blks));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, bear) == nullptr);
+		CHECK(match.players[1].life == 17); // 5 - 2 = 3 trample damage!
+
+		// Removed blocker still tramples full 5 through.
+		MatchState m2;
+		m2.phase = Phase::combat_attackers;
+		m2.active_player = 0;
+		m2.priority_player = 0;
+		const int r2 = add_perm(m2, 0, "rhino");
+		const int run = add_perm(m2, 1, "runner");
+		add_perm(m2, 0, "mountain");
+		m2.players[0].hand = { "bolt" };
+		const std::array<int, 1> atks2 = { r2 };
+		REQUIRE(declare_attackers(m2, catalog, 0, atks2));
+		pass_both(m2, catalog);
+		const std::array<BlockAssignment, 1> blks2 = { BlockAssignment{ run, r2 } };
+		REQUIRE(declare_blockers(m2, catalog, 1, blks2));
+		REQUIRE(cast_spell(m2, catalog, 0, 0, Target{ TargetKind::permanent, run }));
+		pass_both(m2, catalog);
+		CHECK(find_permanent(m2, run) == nullptr);
+		pass_both(m2, catalog);
+		CHECK(m2.players[1].life == 15);
+	}
+
+	SUBCASE("lifelink heals controller simultaneously with combat damage")
+	{
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[1].life = 2; // Taking 3 unblocked from bear would kill P1 without lifelink!
+		const int bear = add_perm(match, 0, "bear");
+		find_permanent(match, bear)->temp_power = 1; // 3/2
+		const int paladin = add_perm(match, 1, "paladin"); // 3/2 lifelink
+		const std::array<int, 1> atks = { bear };
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ paladin, bear } };
+		REQUIRE(declare_blockers(match, catalog, 1, blks));
+		pass_both(match, catalog);
+		CHECK(match.players[1].life == 5); // Blocked + gained 3 from lifelink!
+		CHECK_FALSE(match_over(match));
+	}
+
+	SUBCASE("when_attacks fires in declare_attackers in APNAP order")
+	{
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		const int raider = add_perm(match, 0, "raider", true);
+		const int bc = add_perm(match, 0, "battle_cry", false);
+		const std::array<int, 2> atks = { raider, bc };
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		// battle_cry self-counter is non-targeted; raider needs a target.
+		REQUIRE(needs_trigger_target(match));
+		REQUIRE(choose_trigger_target(match, catalog, 0, Target{ TargetKind::player, 1 }));
+		REQUIRE(match.stack.size() == 2);
+		pass_both(match, catalog); // raider ping resolves
+		pass_both(match, catalog); // battle_cry +1/+1 resolves
+		CHECK(match.players[1].life == 19);
+		CHECK(find_permanent(match, bc)->plus_one_counters == 1);
+	}
+
+	SUBCASE("dual lands enters_tapped, chosen_color tap/undo, and smart auto-tap")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].hand = { "dual_wu", "dual_rg" };
+
+		REQUIRE(play_land(match, 0, 0, catalog.require("dual_wu")));
+		CHECK(match.battlefield.back().tapped); // enters_tapped = true
+
+		untap_step(match, 0);
+		REQUIRE(play_land(match, 0, 0, catalog.require("dual_rg")));
+		CHECK_FALSE(match.battlefield.back().tapped); // enters_tapped = false
+
+		const int wu_id = match.battlefield[0].instance_id;
+		CHECK_FALSE(tap_land_for_mana(match, catalog, 0, wu_id, ManaColor::red));
+		REQUIRE(tap_land_for_mana(match, catalog, 0, wu_id, ManaColor::blue));
+		CHECK(match.players[0].mana_pool.colored[color_index(ManaColor::blue)] == 1);
+		REQUIRE(undo_last_land_tap(match, catalog, 0));
+		CHECK(match.players[0].mana_pool.colored[color_index(ManaColor::blue)] == 0);
+		CHECK_FALSE(find_permanent(match, wu_id)->tapped);
+
+		// Auto-tap puzzle: dual_wu {W,U} + dual_ub {U,B} paying WB!
+		MatchState puz;
+		puz.phase = Phase::main_1;
+		puz.active_player = 0;
+		puz.priority_player = 0;
+		add_perm(puz, 0, "dual_wu");
+		add_perm(puz, 0, "dual_ub");
+		const auto plan = plan_auto_tap(puz, catalog, 0, parse_mana_cost("WB"));
+		REQUIRE(plan.has_value());
+		CHECK(plan->size() == 2);
+
+		// Prefers basic land over dual land when basic covers the cost.
+		const int basic_w = add_perm(puz, 0, "plains");
+		const auto save_dual = plan_auto_tap(puz, catalog, 0, parse_mana_cost("W"));
+		REQUIRE(save_dual.has_value());
+		REQUIRE(save_dual->size() == 1);
+		CHECK(save_dual->front() == basic_w);
+	}
+}
+
+TEST_CASE("deterministic 30-seed v1.4 AI-vs-AI soak test conserves cards (including exile) and respects slot limits")
+{
+	const CardCatalog catalog = make_test_catalog();
+	const std::vector<std::string> deck_v14_wu = {
+		"plains","plains","plains","plains","plains","plains",
+		"island","island","island","island","island","island",
+		"dual_wu","dual_wu","dual_wu","dual_wu",
+		"paladin","paladin","paladin",
+		"battle_cry","battle_cry","battle_cry",
+		"owl","owl",
+		"blade","blade",
+		"wings","wings",
+		"banish","banish","banish",
+		"negate","negate","negate",
+		"banner","banner",
+		"totem","totem",
+		"heal","heal",
+	};
+	const std::vector<std::string> deck_v14_brg = {
+		"swamp","swamp","swamp","swamp",
+		"mountain","mountain","mountain","mountain",
+		"forest","forest","forest","forest",
+		"dual_ub","dual_ub",
+		"dual_rg","dual_rg","dual_rg","dual_rg",
+		"raider","raider","raider",
+		"rhino","rhino","rhino",
+		"spider","spider","spider",
+		"death_ping","death_ping",
+		"curse","curse",
+		"blade","blade",
+		"bolt","bolt","bolt",
+		"destroy","destroy",
+		"bear","bear",
+	};
+
+	for (std::uint64_t seed = 1; seed <= 30; ++seed)
+	{
+		MatchState match = create_match_with_mulligan(
+			deck_v14_wu, deck_v14_brg, seed * 313, static_cast<int>(seed % 2), 4, 4);
+		const std::size_t expected_total = total_cards_in_match(match);
+		CHECK(expected_total == 80);
+
+		int steps = 0;
+		while (!match_over(match) && steps < 5000 && match.turn_number <= 200)
+		{
+			int actor = -1;
+			if (match.phase == Phase::mulligan)
+			{
+				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
+			}
+			else if (needs_trigger_target(match))
+			{
+				actor = match.pending_triggers.front().controller;
+			}
+			else if (needs_attacker_declaration(match))
+			{
+				actor = match.active_player;
+			}
+			else if (needs_blocker_declaration(match))
+			{
+				actor = 1 - match.active_player;
+			}
+			else if (needs_cleanup_discard(match))
+			{
+				actor = match.active_player;
+			}
+			else
+			{
+				actor = match.priority_player;
+			}
+
+			REQUIRE(step_ai(match, catalog, actor));
+			CHECK(total_cards_in_match(match) == expected_total);
+			CHECK(occupied_creature_slots(match, catalog, 0) <= match.max_creature_slots);
+			CHECK(occupied_creature_slots(match, catalog, 1) <= match.max_creature_slots);
+			CHECK(occupied_support_slots(match, catalog, 0) <= match.max_support_slots);
+			CHECK(occupied_support_slots(match, catalog, 1) <= match.max_support_slots);
 			++steps;
 		}
 		CHECK(match_over(match));

@@ -16,6 +16,8 @@ namespace manaclub::rules
 		creature,
 		sorcery,
 		instant,
+		artifact,
+		enchantment,
 	};
 
 	enum class Keyword : std::uint8_t
@@ -25,6 +27,9 @@ namespace manaclub::rules
 		first_strike,
 		vigilance,
 		deathtouch,
+		trample,
+		lifelink,
+		reach,
 	};
 
 	struct KeywordFlags
@@ -65,6 +70,7 @@ namespace manaclub::rules
 	{
 		when_enters,
 		when_dies,
+		when_attacks,
 	};
 
 	enum class EffectTarget : std::uint8_t
@@ -87,6 +93,8 @@ namespace manaclub::rules
 		gain_life,
 		add_plus_counters,
 		create_tokens,
+		exile_creature,
+		counter_spell,
 	};
 
 	struct SpellEffect
@@ -114,8 +122,16 @@ namespace manaclub::rules
 		CardRarity rarity = CardRarity::common;
 		std::vector<std::string> subtypes;
 		std::optional<ManaColor> produces;
+		std::vector<ManaColor> produces_colors{};
+		bool enters_tapped = false;
 		std::optional<ManaColor> color;
 		bool is_token = false;
+		bool is_equipment = false;
+		bool is_aura = false;
+		ManaCost equip_cost{};
+		int grants_power = 0;
+		int grants_toughness = 0;
+		KeywordFlags grants_keywords{};
 		int power = 0;
 		int toughness = 0;
 		KeywordFlags keywords;
@@ -125,6 +141,9 @@ namespace manaclub::rules
 		std::string flavor_text;
 		std::string art;
 	};
+
+	bool card_produces_color(const CardDef& def, ManaColor color) noexcept;
+	std::vector<ManaColor> card_mana_colors(const CardDef& def);
 
 	std::string_view to_string(CardType type) noexcept;
 	std::string_view to_string(CardRarity rarity) noexcept;

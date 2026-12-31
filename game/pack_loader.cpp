@@ -1,11 +1,16 @@
 #include "game/pack_loader.h"
 
 #include "engine/assets/json.h"
+#include "rules/ai.h"
 #include "rules/card.h"
 #include "rules/mana.h"
+#include "rules/match.h"
+#include "world/puzzle.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,6 +19,38 @@ namespace manaclub::game
 {
 	namespace
 	{
+		constexpr std::array<std::string_view, 12> k_pack_manifest_allowed = {
+			"schema_version",
+			"id",
+			"display_name",
+			"currency_name",
+			"min_deck_size",
+			"max_copies_per_card",
+			"max_creature_slots",
+			"max_support_slots",
+			"starter_decks",
+			"audio",
+			"art_sheets",
+			"duplicate_refund",
+		};
+
+		rules::Phase parse_phase(std::string_view text)
+		{
+			if (text == "mulligan") return rules::Phase::mulligan;
+			if (text == "untap") return rules::Phase::untap;
+			if (text == "upkeep") return rules::Phase::upkeep;
+			if (text == "draw") return rules::Phase::draw;
+			if (text == "main_1") return rules::Phase::main_1;
+			if (text == "combat_attackers") return rules::Phase::combat_attackers;
+			if (text == "combat_blockers") return rules::Phase::combat_blockers;
+			if (text == "combat_first_strike_damage") return rules::Phase::combat_first_strike_damage;
+			if (text == "combat_damage") return rules::Phase::combat_damage;
+			if (text == "main_2") return rules::Phase::main_2;
+			if (text == "end") return rules::Phase::end;
+			if (text == "cleanup") return rules::Phase::cleanup;
+			throw std::invalid_argument("Unknown phase '" + std::string(text) + "'.");
+		}
+
 		std::string join_path(const std::string& dir, std::string_view file)
 		{
 			if (dir.empty() || dir.back() == '/' || dir.back() == '\\')
@@ -274,7 +311,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 28> card_allowed = {
+			constexpr std::array<std::string_view, 29> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -294,6 +331,7 @@ namespace manaclub::game
 				"grants_keywords",
 				"power",
 				"toughness",
+				"ward_cost",
 				"keywords",
 				"effect",
 				"effects",
@@ -423,6 +461,14 @@ namespace manaclub::game
 				}
 				card.power = node.integer_or("power", 0);
 				card.toughness = node.integer_or("toughness", 0);
+				card.ward_cost = node.integer_or("ward_cost", 0);
+				if (card.ward_cost < 0)
+				{
+					throw std::runtime_error(
+						node.where() + ": card '" + card.id +
+						"' field 'ward_cost' must be >= 0 (got " +
+						std::to_string(card.ward_cost) + ").");
+				}
 
 				if (node.has("keywords"))
 				{
@@ -710,6 +756,156 @@ namespace manaclub::game
 			}
 			return clubs;
 		}
+
+		std::vector<std::string> load_card_id_array_or_empty(
+			const labrador::JsonValue& node,
+			const char* key_name)
+		{
+			std::vector<std::string> result;
+			if (!node.has(key_name))
+			{
+				return result;
+			}
+			const labrador::JsonValue arr = node.array(key_name);
+			result.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				result.push_back(arr.at(i).as_identifier());
+			}
+			return result;
+		}
+
+		world::PuzzlePermanentSetup load_puzzle_permanent(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 7> perm_allowed = {
+				"card_id",
+				"tapped",
+				"summoning_sick",
+				"plus_one_counters",
+				"damage",
+				"attached_to_index",
+				"is_token",
+			};
+			node.reject_unknown_keys(perm_allowed);
+
+			world::PuzzlePermanentSetup perm;
+			perm.card_id = node.identifier("card_id");
+			perm.tapped = node.boolean_or("tapped", false);
+			perm.summoning_sick = node.boolean_or("summoning_sick", false);
+			perm.plus_one_counters = node.integer_or("plus_one_counters", 0);
+			perm.damage = node.integer_or("damage", 0);
+			perm.attached_to_index = node.integer_or("attached_to_index", -1);
+			perm.is_token = node.boolean_or("is_token", false);
+			return perm;
+		}
+
+		world::PuzzleSideSetup load_puzzle_side(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 5> side_allowed = {
+				"life",
+				"hand",
+				"battlefield",
+				"graveyard",
+				"library",
+			};
+			node.reject_unknown_keys(side_allowed);
+
+			world::PuzzleSideSetup side;
+			side.life = node.integer_or("life", 20);
+			side.hand = load_card_id_array_or_empty(node, "hand");
+			side.graveyard = load_card_id_array_or_empty(node, "graveyard");
+			side.library = load_card_id_array_or_empty(node, "library");
+			if (node.has("battlefield"))
+			{
+				const labrador::JsonValue bf = node.array("battlefield");
+				side.battlefield.reserve(bf.size());
+				for (std::size_t i = 0; i < bf.size(); ++i)
+				{
+					side.battlefield.push_back(load_puzzle_permanent(bf.at(i)));
+				}
+			}
+			return side;
+		}
+
+		std::vector<world::PuzzleDef> load_puzzles(const std::string& path)
+		{
+			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 1> root_allowed = { "puzzles" };
+			root.reject_unknown_keys(root_allowed);
+
+			const labrador::JsonValue puzzles_node = root.array("puzzles");
+			constexpr std::array<std::string_view, 11> puzzle_allowed = {
+				"id",
+				"title",
+				"difficulty",
+				"description",
+				"hint",
+				"reward_currency",
+				"turn_limit",
+				"starting_phase",
+				"opponent_ai_tier",
+				"player",
+				"opponent",
+			};
+
+			std::vector<world::PuzzleDef> puzzles;
+			puzzles.reserve(puzzles_node.size());
+			for (std::size_t i = 0; i < puzzles_node.size(); ++i)
+			{
+				const labrador::JsonValue node = puzzles_node.at(i);
+				node.reject_unknown_keys(puzzle_allowed);
+
+				world::PuzzleDef puzzle;
+				puzzle.id = node.identifier("id");
+				puzzle.title = node.string("title");
+				try
+				{
+					puzzle.difficulty = world::parse_puzzle_difficulty(node.string("difficulty"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(
+						node.where() + ": puzzle '" + puzzle.id + "' field 'difficulty': " +
+						err.what());
+				}
+				puzzle.description = node.string_or("description", "");
+				puzzle.hint = node.string_or("hint", "");
+				puzzle.reward_currency = node.integer_or("reward_currency", 25);
+				puzzle.turn_limit = node.integer_or("turn_limit", 1);
+				if (node.has("starting_phase"))
+				{
+					try
+					{
+						puzzle.starting_phase = parse_phase(node.string("starting_phase"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(
+							node.where() + ": puzzle '" + puzzle.id +
+							"' field 'starting_phase': " + err.what());
+					}
+				}
+				if (node.has("opponent_ai_tier"))
+				{
+					try
+					{
+						puzzle.opponent_ai_tier =
+							rules::parse_ai_difficulty(node.string("opponent_ai_tier"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(
+							node.where() + ": puzzle '" + puzzle.id +
+							"' field 'opponent_ai_tier': " + err.what());
+					}
+				}
+				puzzle.player = load_puzzle_side(node.object("player"));
+				puzzle.opponent = load_puzzle_side(node.object("opponent"));
+				puzzles.push_back(std::move(puzzle));
+			}
+			return puzzles;
+		}
 	}
 
 	std::string read_active_pack_id(const std::string& content_root)
@@ -728,26 +924,69 @@ namespace manaclub::game
 		return active_pack;
 	}
 
+	std::vector<StagedPackInfo> discover_staged_packs(const std::string& content_root)
+	{
+		std::vector<StagedPackInfo> packs;
+		const std::filesystem::path packs_dir = std::filesystem::path(content_root) / "packs";
+		if (!std::filesystem::exists(packs_dir) || !std::filesystem::is_directory(packs_dir))
+		{
+			return packs;
+		}
+
+		std::set<std::string> seen_ids;
+		for (const std::filesystem::directory_entry& entry :
+			std::filesystem::directory_iterator(packs_dir))
+		{
+			if (!entry.is_directory())
+			{
+				continue;
+			}
+			const std::string folder_name = entry.path().filename().string();
+			if (!folder_name.empty() && folder_name[0] == '.')
+			{
+				continue;
+			}
+			const std::filesystem::path manifest_path = entry.path() / "pack.json";
+			if (!std::filesystem::exists(manifest_path))
+			{
+				continue;
+			}
+
+			const std::string manifest_str = manifest_path.string();
+			const labrador::JsonDocument doc = labrador::read_json_file(manifest_str.c_str());
+			const labrador::JsonValue root = doc.root();
+			root.reject_unknown_keys(k_pack_manifest_allowed);
+
+			StagedPackInfo info;
+			info.id = root.identifier("id");
+			info.display_name = root.string("display_name");
+			info.dir = entry.path().string();
+			if (info.id.empty())
+			{
+				throw std::runtime_error(root.where() + ": pack 'id' must not be empty.");
+			}
+			if (!seen_ids.insert(info.id).second)
+			{
+				throw std::runtime_error(
+					manifest_str + ": duplicate staged pack id '" + info.id + "'.");
+			}
+			packs.push_back(std::move(info));
+		}
+
+		std::sort(packs.begin(), packs.end(),
+			[](const StagedPackInfo& a, const StagedPackInfo& b)
+			{
+				return a.id < b.id;
+			});
+		return packs;
+	}
+
 	world::PackData load_pack_from_directory(const std::string& pack_dir)
 	{
 		const std::string pack_path = join_path(pack_dir, "pack.json");
 		const labrador::JsonDocument doc = labrador::read_json_file(pack_path.c_str());
 		const labrador::JsonValue root = doc.root();
-		constexpr std::array<std::string_view, 12> allowed = {
-			"schema_version",
-			"id",
-			"display_name",
-			"currency_name",
-			"min_deck_size",
-			"max_copies_per_card",
-			"max_creature_slots",
-			"max_support_slots",
-			"starter_decks",
-			"audio",
-			"art_sheets",
-			"duplicate_refund",
-		};
-		root.reject_unknown_keys(allowed);
+		root.reject_unknown_keys(k_pack_manifest_allowed);
 
 		world::PackData pack;
 		pack.schema_version = root.integer("schema_version");
@@ -792,6 +1031,12 @@ namespace manaclub::game
 		else
 		{
 			world::synthesize_default_boosters(pack);
+		}
+
+		const std::string puzzles_path = join_path(pack_dir, "puzzles.json");
+		if (std::filesystem::exists(puzzles_path))
+		{
+			pack.puzzles = load_puzzles(puzzles_path);
 		}
 
 		world::validate_pack(pack);

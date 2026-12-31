@@ -48,7 +48,9 @@ namespace
 
 		void write_file(std::string_view filename, std::string_view content) const
 		{
-			std::ofstream out(path_ / filename, std::ios::binary | std::ios::trunc);
+			const std::filesystem::path full_path = path_ / filename;
+			std::filesystem::create_directories(full_path.parent_path());
+			std::ofstream out(full_path, std::ios::binary | std::ios::trunc);
 			REQUIRE(out.is_open());
 			out << content;
 			REQUIRE(out.good());
@@ -727,7 +729,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":4,"pack_id":"demo"})", "bad_v4.json"),
+		game::parse_campaign_save(R"({"schema_version":5,"pack_id":"demo"})", "bad_v5.json"),
 		std::runtime_error);
 }
 
@@ -1167,10 +1169,228 @@ TEST_CASE("pack loader round-trips v2.0 fields and save v2->v3 migration")
 	world::CampaignSave migrated = game::parse_campaign_save(v2_json, "legacy_v2.json");
 	CHECK(migrated.schema_version == 2);
 	world::sanitize_save(migrated, pack);
-	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.schema_version == world::current_save_schema_version);
 	CHECK(migrated.display_filter == world::DisplayFilter::off);
+	CHECK(migrated.ai_speed == world::AiSpeed::normal);
 	CHECK(migrated.currency == 200);
 	CHECK(migrated.wins == 5);
+}
+
+TEST_CASE("save v4 round-trips, v3 migrates to v4, and unknown keys rejected")
+{
+	world::CampaignSave save;
+	save.schema_version = world::current_save_schema_version;
+	save.pack_id = "demo";
+	save.selected_deck_id = "ember_vanguard";
+	save.ai_speed = world::AiSpeed::fast;
+	save.solved_puzzle_ids = { "p1", "p2" };
+	save.limited_runs_completed = 3;
+	save.limited_trophies = 1;
+	save.best_limited_wins = 3;
+
+	const std::string json = game::serialize_campaign_save(save);
+	const world::CampaignSave roundtrip = game::parse_campaign_save(json, "save_v4.json");
+	CHECK(roundtrip.schema_version == 4);
+	CHECK(roundtrip.ai_speed == world::AiSpeed::fast);
+	CHECK(roundtrip.solved_puzzle_ids == save.solved_puzzle_ids);
+	CHECK(roundtrip.limited_runs_completed == 3);
+	CHECK(roundtrip.limited_trophies == 1);
+	CHECK(roundtrip.best_limited_wins == 3);
+
+	const std::string v3_json = R"({
+  "schema_version": 3,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 90,
+  "wins": 4,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "lcd",
+  "reduce_motion": true,
+  "tournaments_won": 1,
+  "best_tournament_round": 4,
+  "current_win_streak": 2,
+  "best_win_streak": 3,
+  "total_damage_dealt": 50,
+  "total_spells_cast": 12,
+  "total_creatures_summoned": 8,
+  "rematch_defeated_npc_ids": []
+})";
+	world::CampaignSave v3 = game::parse_campaign_save(v3_json, "legacy_v3.json");
+	CHECK(v3.schema_version == 3);
+	CHECK(v3.display_filter == world::DisplayFilter::lcd);
+	CHECK(v3.tournaments_won == 1);
+
+	TempPackDir dir("v3_migrate");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	world::sanitize_save(v3, pack);
+	CHECK(v3.schema_version == 4);
+	CHECK(v3.ai_speed == world::AiSpeed::normal);
+	CHECK(v3.tournaments_won == 1);
+
+	// Unknown key in v3 rejected.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":3,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"fast"})", "bad_v3.json"),
+		std::runtime_error);
+
+	// Unknown key in v4 rejected.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":0,"limited_trophies":0,"best_limited_wins":0,"extra":1})", "bad_v4.json"),
+		std::runtime_error);
+}
+
+TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers staged packs")
+{
+	SUBCASE("ward_cost and valid puzzles.json")
+	{
+		TempPackDir dir("v25_puzzles");
+		write_base_v1_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Warded Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "ward_cost": 2 }
+  ]
+})");
+		dir.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_one",
+      "title": "Ward Puzzle",
+      "difficulty": "medium",
+      "description": "Win this turn.",
+      "hint": "Attack!",
+      "reward_currency": 35,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": ["unit_w"],
+        "battlefield": [
+          { "card_id": "land_w", "tapped": false, "summoning_sick": false }
+        ],
+        "graveyard": [],
+        "library": []
+      },
+      "opponent": {
+        "life": 2,
+        "battlefield": [
+          { "card_id": "unit_w", "plus_one_counters": 1, "damage": 1 }
+        ]
+      }
+    }
+  ]
+})");
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		const rules::CardDef* u = world::find_card(pack, "unit_w");
+		REQUIRE(u != nullptr);
+		CHECK(u->ward_cost == 2);
+		REQUIRE(pack.puzzles.size() == 1);
+		CHECK(pack.puzzles[0].id == "pz_one");
+		CHECK(pack.puzzles[0].difficulty == world::PuzzleDifficulty::medium);
+		CHECK(pack.puzzles[0].reward_currency == 35);
+		REQUIRE(pack.puzzles[0].opponent.battlefield.size() == 1);
+		CHECK(pack.puzzles[0].opponent.battlefield[0].plus_one_counters == 1);
+		CHECK(pack.puzzles[0].opponent.battlefield[0].damage == 1);
+	}
+
+	SUBCASE("negative ward_cost and unknown puzzle keys are rejected")
+	{
+		TempPackDir neg_dir("neg_ward");
+		write_base_v1_pack(neg_dir);
+		neg_dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Bad Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "ward_cost": -1 }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(neg_dir.path().string()), std::runtime_error);
+
+		TempPackDir bad_puz("bad_puz_key");
+		write_base_v1_pack(bad_puz);
+		bad_puz.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_bad",
+      "title": "Bad",
+      "difficulty": "easy",
+      "extra_field": 1,
+      "player": { "life": 10 },
+      "opponent": { "life": 10 }
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_puz.path().string()), std::runtime_error);
+
+		TempPackDir bad_perm("bad_puz_perm");
+		write_base_v1_pack(bad_perm);
+		bad_perm.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_bad_perm",
+      "title": "Bad Perm",
+      "difficulty": "easy",
+      "player": {
+        "life": 10,
+        "battlefield": [ { "card_id": "land_w", "bogus": true } ]
+      },
+      "opponent": { "life": 10 }
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_perm.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("discover_staged_packs finds valid packs sorted by id")
+	{
+		TempPackDir root("discover_root");
+		root.write_file("packs/zeta/pack.json", R"({
+  "schema_version": 1,
+  "id": "zeta",
+  "display_name": "Zeta Pack",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		root.write_file("packs/alpha/pack.json", R"({
+  "schema_version": 1,
+  "id": "alpha",
+  "display_name": "Alpha Pack",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		root.write_file("packs/.hidden/pack.json", R"({
+  "schema_version": 1,
+  "id": "hidden",
+  "display_name": "Hidden",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		root.write_file("packs/not_a_pack/readme.txt", "ignore me");
+
+		const auto packs = game::discover_staged_packs(root.path().string());
+		REQUIRE(packs.size() == 2);
+		CHECK(packs[0].id == "alpha");
+		CHECK(packs[0].display_name == "Alpha Pack");
+		CHECK(packs[1].id == "zeta");
+		CHECK(packs[1].display_name == "Zeta Pack");
+	}
 }
 
 TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")

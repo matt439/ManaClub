@@ -173,12 +173,12 @@ TEST_CASE("save_io migrates v1/v2 to v3, round-trips v3 fields, and rejects unkn
 	world::CampaignSave s1 = game::parse_campaign_save(v1_json, "save_v1.json");
 	CHECK(s1.schema_version == 1);
 	world::sanitize_save(s1, pack);
-	CHECK(s1.schema_version == 3);
+	CHECK(s1.schema_version == world::current_save_schema_version);
 	CHECK(s1.currency == 75);
 	CHECK(s1.display_filter == world::DisplayFilter::off);
 	CHECK(!s1.reduce_motion);
 
-	// v3 round-trip
+	// round-trip
 	s1.display_filter = world::DisplayFilter::lcd;
 	s1.reduce_motion = true;
 	s1.tournaments_won = 2;
@@ -191,8 +191,8 @@ TEST_CASE("save_io migrates v1/v2 to v3, round-trips v3 fields, and rejects unkn
 	s1.rematch_defeated_npc_ids = { pack.clubs.front().npcs.back().id };
 
 	const std::string serialized = game::serialize_campaign_save(s1);
-	world::CampaignSave rt = game::parse_campaign_save(serialized, "roundtrip_v3.json");
-	CHECK(rt.schema_version == 3);
+	world::CampaignSave rt = game::parse_campaign_save(serialized, "roundtrip_v4.json");
+	CHECK(rt.schema_version == world::current_save_schema_version);
 	CHECK(rt.display_filter == world::DisplayFilter::lcd);
 	CHECK(rt.reduce_motion);
 	CHECK(rt.tournaments_won == 2);

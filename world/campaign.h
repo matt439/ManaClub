@@ -1,5 +1,6 @@
 #pragma once
 
+#include "world/limited.h"
 #include "world/pack.h"
 
 #include <array>
@@ -13,7 +14,7 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 3;
+	inline constexpr int current_save_schema_version = 4;
 	inline constexpr std::size_t max_custom_deck_slots = 4;
 
 	enum class DisplayFilter : std::uint8_t
@@ -25,6 +26,15 @@ namespace manaclub::world
 
 	std::string_view to_string(DisplayFilter filter) noexcept;
 	DisplayFilter parse_display_filter(std::string_view text);
+
+	enum class AiSpeed : std::uint8_t
+	{
+		normal,
+		fast,
+	};
+
+	std::string_view to_string(AiSpeed speed) noexcept;
+	AiSpeed parse_ai_speed(std::string_view text);
 
 	struct DuelTelemetry
 	{
@@ -103,6 +113,19 @@ namespace manaclub::world
 		int total_spells_cast = 0;
 		int total_creatures_summoned = 0;
 		std::vector<std::string> rematch_defeated_npc_ids;
+		AiSpeed ai_speed = AiSpeed::normal;
+		std::vector<std::string> solved_puzzle_ids;
+		int limited_runs_completed = 0;
+		int limited_trophies = 0;
+		int best_limited_wins = 0;
+	};
+
+	struct LimitedRoundSummary
+	{
+		int currency_earned = 0;
+		bool run_finished = false;
+		bool run_won_now = false;
+		std::optional<std::string> bonus_booster_id;
 	};
 
 	struct DuelRewardSummary
@@ -117,8 +140,8 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Transparently migrates v1 saves to v2, normalizes schema/slot counts/volumes,
-	// and strips unknown card, NPC, club, and booster IDs while preserving v1 stats.
+	// Transparently migrates v1/v2/v3 saves to v4, normalizes schema/slot counts/volumes,
+	// and strips unknown card, NPC, club, booster, and puzzle IDs while preserving stats.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept;
@@ -154,6 +177,11 @@ namespace manaclub::world
 
 	bool is_npc_defeated(const CampaignSave& save, std::string_view npc_id) noexcept;
 	bool has_club_badge(const CampaignSave& save, std::string_view club_id) noexcept;
+	bool is_puzzle_solved(const CampaignSave& save, std::string_view puzzle_id) noexcept;
+	int mark_puzzle_solved(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view puzzle_id);
 	int earned_regular_badge_count(const CampaignSave& save, const PackData& pack) noexcept;
 	bool is_club_unlocked(const CampaignSave& save, const PackData& pack, std::string_view club_id) noexcept;
 	bool is_npc_unlocked(
@@ -192,4 +220,11 @@ namespace manaclub::world
 		int outcome,
 		bool rematch_mode,
 		const DuelTelemetry& telemetry);
+
+	LimitedRoundSummary apply_limited_round_result(
+		CampaignSave& save,
+		const PackData& pack,
+		LimitedRunState& run,
+		int outcome,
+		const DuelTelemetry& telemetry = {});
 }

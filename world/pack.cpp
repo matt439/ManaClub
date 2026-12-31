@@ -191,13 +191,38 @@ namespace manaclub::world
 						context + " 'drain_life' requires amount >= 1.");
 				}
 				break;
+			case rules::EffectKind::fight:
+				if (effect.target == rules::EffectTarget::any ||
+					effect.target == rules::EffectTarget::self)
+				{
+					throw std::runtime_error(
+						context + " 'fight' cannot use target '" +
+						std::string(rules::to_string(effect.target)) + "'.");
+				}
+				break;
+			case rules::EffectKind::opponent_sacrifices:
+				if (effect.amount < 0)
+				{
+					throw std::runtime_error(
+						context + " 'opponent_sacrifices' requires amount >= 0.");
+				}
+				if (effect.target != rules::EffectTarget::default_target)
+				{
+					throw std::runtime_error(
+						context + " 'opponent_sacrifices' must use default target.");
+				}
+				break;
+			case rules::EffectKind::fetch_basic_land:
+				if (effect.target != rules::EffectTarget::default_target)
+				{
+					throw std::runtime_error(
+						context + " 'fetch_basic_land' must use default target.");
+				}
+				break;
 			case rules::EffectKind::none:
 			case rules::EffectKind::destroy_creature:
 			case rules::EffectKind::tap_creature:
 			case rules::EffectKind::buff_until_eot:
-			case rules::EffectKind::fight:
-			case rules::EffectKind::opponent_sacrifices:
-			case rules::EffectKind::fetch_basic_land:
 				break;
 			}
 		}
@@ -246,6 +271,18 @@ namespace manaclub::world
 			if (booster.id == booster_id)
 			{
 				return &booster;
+			}
+		}
+		return nullptr;
+	}
+
+	const PuzzleDef* find_puzzle(const PackData& pack, std::string_view puzzle_id) noexcept
+	{
+		for (const PuzzleDef& puzzle : pack.puzzles)
+		{
+			if (puzzle.id == puzzle_id)
+			{
+				return &puzzle;
 			}
 		}
 		return nullptr;
@@ -486,6 +523,12 @@ namespace manaclub::world
 					"Pack '" + pack.id + "' card '" + card.id +
 					"' cannot specify 'grants_power', 'grants_toughness', or 'grants_keywords' unless 'is_equipment=true' or 'is_aura=true'.");
 			}
+			if (card.ward_cost < 0)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' card '" + card.id +
+					"' 'ward_cost' must be >= 0.");
+			}
 			if (card.type == rules::CardType::creature)
 			{
 				if (card.power < 0 || card.toughness < 1)
@@ -520,7 +563,8 @@ namespace manaclub::world
 					eff.kind == rules::EffectKind::bounce_creature ||
 					eff.kind == rules::EffectKind::destroy_support ||
 					eff.kind == rules::EffectKind::reanimate_creature ||
-					eff.kind == rules::EffectKind::return_from_graveyard)
+					eff.kind == rules::EffectKind::return_from_graveyard ||
+					eff.kind == rules::EffectKind::fight)
 				{
 					++targeted_count;
 				}
@@ -854,6 +898,17 @@ namespace manaclub::world
 						"' references unknown rematch_deck_id '" +
 						npc.rematch_deck_id + "'.");
 				}
+			}
+		}
+
+		std::set<std::string> puzzle_ids;
+		for (const PuzzleDef& puzzle : pack.puzzles)
+		{
+			validate_puzzle(puzzle, pack.cards);
+			if (!puzzle_ids.insert(puzzle.id).second)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' has duplicate puzzle id '" + puzzle.id + "'.");
 			}
 		}
 	}

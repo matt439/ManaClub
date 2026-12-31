@@ -21,6 +21,8 @@ add_library(ManaClubCore STATIC
     card_renderer.cpp
     tutorial_script.cpp
     overworld_map.cpp
+    duel_vfx.cpp
+    duel_layout.cpp
 )
 target_include_directories(ManaClubCore PUBLIC
     "${CMAKE_SOURCE_DIR}"

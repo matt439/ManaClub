@@ -66,6 +66,11 @@ namespace manaclub::game
 			if (def.grants_keywords.has(rules::Keyword::trample)) append_kw("TRM");
 			if (def.grants_keywords.has(rules::Keyword::lifelink)) append_kw("LFK");
 			if (def.grants_keywords.has(rules::Keyword::reach)) append_kw("RCH");
+			if (def.grants_keywords.has(rules::Keyword::menace)) append_kw("MEN");
+			if (def.grants_keywords.has(rules::Keyword::hexproof)) append_kw("HEX");
+			if (def.grants_keywords.has(rules::Keyword::indestructible)) append_kw("IND");
+			if (def.grants_keywords.has(rules::Keyword::defender)) append_kw("DEF");
+			if (def.grants_keywords.has(rules::Keyword::flash)) append_kw("FLS");
 			return out;
 		}
 
@@ -104,6 +109,11 @@ namespace manaclub::game
 				if (def.keywords.has(rules::Keyword::trample)) return "TRM";
 				if (def.keywords.has(rules::Keyword::lifelink)) return "LFK";
 				if (def.keywords.has(rules::Keyword::reach)) return "RCH";
+				if (def.keywords.has(rules::Keyword::menace)) return "MEN";
+				if (def.keywords.has(rules::Keyword::hexproof)) return "HEX";
+				if (def.keywords.has(rules::Keyword::indestructible)) return "IND";
+				if (def.keywords.has(rules::Keyword::defender)) return "DEF";
+				if (def.keywords.has(rules::Keyword::flash)) return "FLS";
 				return "CRTR";
 			}
 			if ((def.type == rules::CardType::artifact && def.is_equipment) ||
@@ -113,32 +123,58 @@ namespace manaclub::game
 				if (!bonus.empty()) return bonus;
 				return def.is_equipment ? "EQP" : "AURA";
 			}
-			switch (def.effect.kind)
+			const auto effs = rules::resolved_effects(def.effect, def.effects);
+			if (effs.empty())
+			{
+				return !def.activated_abilities.empty() ? "ACT" : "";
+			}
+			const rules::SpellEffect& eff = effs.front();
+			switch (eff.kind)
 			{
 			case rules::EffectKind::deal_damage:
-				return "DMG " + std::to_string(def.effect.amount);
+				return "DMG " + std::to_string(eff.amount);
 			case rules::EffectKind::destroy_creature:
 				return "KILL";
 			case rules::EffectKind::tap_creature:
 				return "TAP";
 			case rules::EffectKind::buff_until_eot:
-				return "+" + std::to_string(def.effect.power_delta) + "/+" +
-					std::to_string(def.effect.toughness_delta);
+				return "+" + std::to_string(eff.power_delta) + "/+" +
+					std::to_string(eff.toughness_delta);
 			case rules::EffectKind::draw_cards:
-				return "DRAW " + std::to_string(def.effect.amount);
+				return "DRAW " + std::to_string(eff.amount);
 			case rules::EffectKind::gain_life:
-				return "LIFE +" + std::to_string(def.effect.amount);
+				return "LIFE +" + std::to_string(eff.amount);
 			case rules::EffectKind::add_plus_counters:
-				return "+" + std::to_string(def.effect.amount) + "/+" +
-					std::to_string(def.effect.amount);
+				return "+" + std::to_string(eff.amount) + "/+" +
+					std::to_string(eff.amount);
 			case rules::EffectKind::create_tokens:
-				return "TKN x" + std::to_string(def.effect.amount);
+				return "TKN x" + std::to_string(eff.amount);
 			case rules::EffectKind::exile_creature:
 				return "EXILE";
 			case rules::EffectKind::counter_spell:
 				return "CNTR";
+			case rules::EffectKind::deal_damage_all:
+				return "ALL " + std::to_string(eff.amount);
+			case rules::EffectKind::destroy_all_creatures:
+				return "WIPE";
+			case rules::EffectKind::bounce_creature:
+				return "BNCE";
+			case rules::EffectKind::destroy_support:
+				return "SHAT";
+			case rules::EffectKind::scry:
+				return "SCRY " + std::to_string(eff.amount);
+			case rules::EffectKind::mill:
+				return "MILL " + std::to_string(eff.amount);
+			case rules::EffectKind::discard_opponent:
+				return "DISC " + std::to_string(eff.amount);
+			case rules::EffectKind::reanimate_creature:
+				return "REAN";
+			case rules::EffectKind::return_from_graveyard:
+				return "REGN";
+			case rules::EffectKind::add_mana:
+				return "+MANA";
 			case rules::EffectKind::none:
-				return "";
+				return !def.activated_abilities.empty() ? "ACT" : "";
 			}
 			return "";
 		}
@@ -152,7 +188,7 @@ namespace manaclub::game
 		{
 			if (def.triggers.empty())
 			{
-				return nullptr;
+				return !def.activated_abilities.empty() ? "ACT" : nullptr;
 			}
 			bool has_enters = false;
 			bool has_dies = false;

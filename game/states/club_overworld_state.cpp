@@ -1167,28 +1167,41 @@ namespace manaclub::game
 		}
 
 		const auto& club = this->session_->pack.clubs[this->club_index_];
-		const auto& npc = club.npcs[*this->dialogue_npc_index_];
+		world::NpcDef npc = club.npcs[*this->dialogue_npc_index_];
+		const bool rematch_mode = this->dialogue_rematch_mode_ &&
+			world::is_npc_defeated(this->session_->save, npc.id) &&
+			(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
+		if (rematch_mode && !npc.rematch_deck_id.empty())
+		{
+			npc.deck_id = npc.rematch_deck_id;
+		}
+		const rules::AiDifficulty ai_tier =
+			world::effective_npc_ai_tier(this->club_index_, npc, rematch_mode);
+		const bool boss_bgm = rematch_mode || npc.role == world::NpcRole::champion;
 		const std::string club_id = club.id;
 		const std::string npc_id = npc.id;
 		this->dialogue_npc_index_.reset();
 		this->dialogue_npc_unlocked_ = false;
+		this->dialogue_rematch_mode_ = false;
 
 		const std::uint64_t seed = this->session_->next_rng_seed();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 
-		this->context()->push(std::make_unique<DuelState>(
+		auto duel = std::make_unique<DuelState>(
 			this->session_,
 			club_id,
 			npc,
 			seed,
-			[this, club_id, npc_id](int outcome) -> world::DuelRewardSummary
+			[this, club_id, npc_id, rematch_mode](int outcome) -> world::DuelRewardSummary
 			{
 				const world::DuelRewardSummary reward = world::apply_duel_result(
 					this->session_->save,
 					this->session_->pack,
 					club_id,
 					npc_id,
-					outcome);
+					outcome,
+					rematch_mode,
+					world::DuelTelemetry{});
 				this->session_->persist_save();
 				if (reward.champion_defeated_now &&
 					!this->session_->victory_shown_this_session)
@@ -1204,7 +1217,19 @@ namespace manaclub::game
 					this->pending_toast_text_ = "Earned badge: " + *reward.new_badge_name + "!";
 				}
 				return reward;
-			}));
+			},
+			false,
+			ai_tier,
+			boss_bgm,
+			rematch_mode);
+		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
+		{
+			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
+			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
+			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
+			this->session_->persist_save();
+		});
+		this->context()->push(std::move(duel));
 	}
 
 	void ClubOverworldState::open_bonus_booster()

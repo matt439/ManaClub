@@ -86,6 +86,7 @@ namespace manaclub::rules
 		draw_cards,
 		gain_life,
 		add_plus_counters,
+		create_tokens,
 	};
 
 	struct SpellEffect
@@ -95,6 +96,7 @@ namespace manaclub::rules
 		int power_delta = 0;
 		int toughness_delta = 0;
 		EffectTarget target = EffectTarget::default_target;
+		std::string token_card_id{};
 	};
 
 	struct TriggerDef
@@ -112,6 +114,8 @@ namespace manaclub::rules
 		CardRarity rarity = CardRarity::common;
 		std::vector<std::string> subtypes;
 		std::optional<ManaColor> produces;
+		std::optional<ManaColor> color;
+		bool is_token = false;
 		int power = 0;
 		int toughness = 0;
 		KeywordFlags keywords;

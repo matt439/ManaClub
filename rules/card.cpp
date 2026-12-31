@@ -53,6 +53,7 @@ namespace manaclub::rules
 		case EffectKind::draw_cards: return "draw_cards";
 		case EffectKind::gain_life: return "gain_life";
 		case EffectKind::add_plus_counters: return "add_plus_counters";
+		case EffectKind::create_tokens: return "create_tokens";
 		}
 		return "unknown";
 	}
@@ -120,6 +121,7 @@ namespace manaclub::rules
 		if (text == "draw_cards") return EffectKind::draw_cards;
 		if (text == "gain_life") return EffectKind::gain_life;
 		if (text == "add_plus_counters") return EffectKind::add_plus_counters;
+		if (text == "create_tokens") return EffectKind::create_tokens;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
 	}

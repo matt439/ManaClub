@@ -713,3 +713,126 @@ TEST_CASE("campaign progression awards currency and unlocks badge after all club
 	CHECK(save.defeated_npc_ids.size() == 2);
 	CHECK(save.earned_badge_club_ids.size() == 1);
 }
+
+TEST_CASE("max_creature_slots, token validation, and campaign token exclusion")
+{
+	SUBCASE("max_creature_slots must be >= 1")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.max_creature_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("forward token reference validates and excludes token from boosters and collection")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef spawner;
+		spawner.id = "spawn_spell";
+		spawner.name = "Call Militia";
+		spawner.cost = rules::parse_mana_cost("1W");
+		spawner.type = rules::CardType::sorcery;
+		spawner.effect = {
+			rules::EffectKind::create_tokens, 2, 0, 0,
+			rules::EffectTarget::default_target, "tok_militia"
+		};
+		pack.cards.push_back(spawner);
+
+		rules::CardDef tok;
+		tok.id = "tok_militia";
+		tok.name = "Militia";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.color = rules::ManaColor::white;
+		tok.power = 1;
+		tok.toughness = 1;
+		pack.cards.push_back(tok);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+		CHECK_FALSE(world::card_matches_booster_slot(tok, { rules::CardRarity::common, 1, {} }));
+
+		world::CampaignSave save = world::make_new_game_save(pack, "starter");
+		CHECK(world::collection_total_unique(pack) == 2); // imp + spawn_spell (land + token excluded)
+		CHECK(world::owned_card_count(save, pack, "tok_militia") == 0);
+
+		world::CustomDeck bad_deck{ "Bad Token", { { "land_r", 2 }, { "imp", 1 }, { "tok_militia", 1 } } };
+		CHECK_FALSE(world::validate_custom_deck(bad_deck, save, pack).valid);
+
+		save.collection["tok_militia"] = 3;
+		save.custom_decks[1] = bad_deck;
+		world::sanitize_save(save, pack);
+		CHECK(save.collection.find("tok_militia") == save.collection.end());
+		CHECK(save.custom_decks[1].entries.size() == 2);
+	}
+
+	SUBCASE("invalid token definitions and create_tokens effects are rejected")
+	{
+		world::PackData non_creature_tok = make_valid_pack();
+		rules::CardDef bad_tok;
+		bad_tok.id = "bad_tok";
+		bad_tok.name = "Bad Token";
+		bad_tok.type = rules::CardType::sorcery;
+		bad_tok.is_token = true;
+		non_creature_tok.cards.push_back(bad_tok);
+		CHECK_THROWS_AS(world::validate_pack(non_creature_tok), std::runtime_error);
+
+		world::PackData missing_tok = make_valid_pack();
+		rules::CardDef s1;
+		s1.id = "s1";
+		s1.name = "Spawn";
+		s1.type = rules::CardType::sorcery;
+		s1.effect = { rules::EffectKind::create_tokens, 1, 0, 0, rules::EffectTarget::default_target, "missing" };
+		missing_tok.cards.push_back(s1);
+		CHECK_THROWS_AS(world::validate_pack(missing_tok), std::runtime_error);
+
+		world::PackData non_tok_ref = make_valid_pack();
+		rules::CardDef s2;
+		s2.id = "s2";
+		s2.name = "Spawn";
+		s2.type = rules::CardType::sorcery;
+		s2.effect = { rules::EffectKind::create_tokens, 1, 0, 0, rules::EffectTarget::default_target, "imp" };
+		non_tok_ref.cards.push_back(s2);
+		CHECK_THROWS_AS(world::validate_pack(non_tok_ref), std::runtime_error);
+
+		world::PackData bad_target = make_valid_pack();
+		rules::CardDef tok;
+		tok.id = "tok_a";
+		tok.name = "Tok";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		bad_target.cards.push_back(tok);
+		rules::CardDef s3;
+		s3.id = "s3";
+		s3.name = "Spawn";
+		s3.type = rules::CardType::sorcery;
+		s3.effect = { rules::EffectKind::create_tokens, 1, 0, 0, rules::EffectTarget::creature, "tok_a" };
+		bad_target.cards.push_back(s3);
+		CHECK_THROWS_AS(world::validate_pack(bad_target), std::runtime_error);
+
+		world::PackData tok_in_deck = make_valid_pack();
+		tok_in_deck.cards.push_back(tok);
+		tok_in_deck.decks[0].entries.push_back({ "tok_a", 1 });
+		CHECK_THROWS_AS(world::validate_pack(tok_in_deck), std::runtime_error);
+
+		world::PackData bad_amount = make_valid_pack();
+		bad_amount.cards.push_back(tok);
+		rules::CardDef s4;
+		s4.id = "s4";
+		s4.name = "Spawn0";
+		s4.type = rules::CardType::sorcery;
+		s4.effect = { rules::EffectKind::create_tokens, 0, 0, 0, rules::EffectTarget::default_target, "tok_a" };
+		bad_amount.cards.push_back(s4);
+		CHECK_THROWS_AS(world::validate_pack(bad_amount), std::runtime_error);
+
+		world::PackData extra_tok_id = make_valid_pack();
+		extra_tok_id.cards.push_back(tok);
+		rules::CardDef s5;
+		s5.id = "s5";
+		s5.name = "HealWithTok";
+		s5.type = rules::CardType::instant;
+		s5.effect = { rules::EffectKind::gain_life, 2, 0, 0, rules::EffectTarget::default_target, "tok_a" };
+		extra_tok_id.cards.push_back(s5);
+		CHECK_THROWS_AS(world::validate_pack(extra_tok_id), std::runtime_error);
+	}
+}

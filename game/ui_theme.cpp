@@ -64,6 +64,10 @@ namespace manaclub::game
 		{
 			return palette.mana_colors[rules::color_index(*card.produces)];
 		}
+		if (card.color.has_value())
+		{
+			return palette.mana_colors[rules::color_index(*card.color)];
+		}
 		for (std::size_t i = 0; i < rules::mana_color_count; ++i)
 		{
 			if (card.cost.colored[i] > 0)

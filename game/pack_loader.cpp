@@ -97,12 +97,13 @@ namespace manaclub::game
 
 		rules::SpellEffect load_effect(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 5> allowed = {
+			constexpr std::array<std::string_view, 6> allowed = {
 				"kind",
 				"amount",
 				"power_delta",
 				"toughness_delta",
 				"target",
+				"token_id",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -129,6 +130,10 @@ namespace manaclub::game
 				{
 					throw std::runtime_error(node.where() + ": " + err.what());
 				}
+			}
+			if (node.has("token_id"))
+			{
+				effect.token_card_id = node.identifier("token_id");
 			}
 			return effect;
 		}
@@ -162,7 +167,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 15> card_allowed = {
+			constexpr std::array<std::string_view, 17> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -170,6 +175,8 @@ namespace manaclub::game
 				"rarity",
 				"subtypes",
 				"produces",
+				"color",
+				"is_token",
 				"power",
 				"toughness",
 				"keywords",
@@ -233,6 +240,19 @@ namespace manaclub::game
 					}
 				}
 
+				if (node.has("color"))
+				{
+					try
+					{
+						card.color = rules::parse_mana_color(node.string("color"));
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(node.where() + ": " + err.what());
+					}
+				}
+
+				card.is_token = node.boolean_or("is_token", false);
 				card.power = node.integer_or("power", 0);
 				card.toughness = node.integer_or("toughness", 0);
 
@@ -499,13 +519,14 @@ namespace manaclub::game
 		const std::string pack_path = join_path(pack_dir, "pack.json");
 		const labrador::JsonDocument doc = labrador::read_json_file(pack_path.c_str());
 		const labrador::JsonValue root = doc.root();
-		constexpr std::array<std::string_view, 10> allowed = {
+		constexpr std::array<std::string_view, 11> allowed = {
 			"schema_version",
 			"id",
 			"display_name",
 			"currency_name",
 			"min_deck_size",
 			"max_copies_per_card",
+			"max_creature_slots",
 			"starter_decks",
 			"audio",
 			"art_sheets",
@@ -520,6 +541,7 @@ namespace manaclub::game
 		pack.currency_name = root.string("currency_name");
 		pack.min_deck_size = root.integer("min_deck_size");
 		pack.max_copies_per_card = root.integer("max_copies_per_card");
+		pack.max_creature_slots = root.integer_or("max_creature_slots", pack.max_creature_slots);
 
 		const labrador::JsonValue starters = root.array("starter_decks");
 		pack.starter_deck_ids.reserve(starters.size());

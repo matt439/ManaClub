@@ -746,6 +746,73 @@
       "rules_text": "Vigilance. When Elder Behemoth enters, put two +1/+1 counters on it.",
       "flavor_text": "Footsteps echo like roots splitting stone.",
       "art": "demo_elder_behemoth"
+    },
+    {
+      "id": "demo_token_militia",
+      "name": "Sun Militia",
+      "cost": "",
+      "color": "W",
+      "type": "creature",
+      "is_token": true,
+      "subtypes": ["Soldier"],
+      "power": 1,
+      "toughness": 1,
+      "rules_text": "Token creature.",
+      "flavor_text": "Ordinary townsfolk answering the horn.",
+      "art": "demo_ward_guard"
+    },
+    {
+      "id": "demo_token_sapling",
+      "name": "Moss Sapling",
+      "cost": "",
+      "color": "G",
+      "type": "creature",
+      "is_token": true,
+      "subtypes": ["Plant"],
+      "power": 1,
+      "toughness": 1,
+      "rules_text": "Token creature.",
+      "flavor_text": "Fresh shoots eager to fill the glade.",
+      "art": "demo_sapling_tender"
+    },
+    {
+      "id": "demo_muster_banner",
+      "name": "Muster Banner",
+      "cost": "1W",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": ["Spell"],
+      "effect": {
+        "kind": "create_tokens",
+        "amount": 2,
+        "token_id": "demo_token_militia"
+      },
+      "rules_text": "Create two 1/1 white Soldier tokens.",
+      "flavor_text": "Raise the cloth and the courtyard fills.",
+      "art": "demo_rally_guard"
+    },
+    {
+      "id": "demo_grove_broodkeeper",
+      "name": "Grove Broodkeeper",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": ["Druid"],
+      "power": 2,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "create_tokens",
+            "amount": 2,
+            "token_id": "demo_token_sapling"
+          }
+        }
+      ],
+      "rules_text": "When Grove Broodkeeper enters, create two 1/1 green Plant tokens.",
+      "flavor_text": "Where she steps, a small forest follows.",
+      "art": "demo_canopy_guide"
     }
   ]
 }

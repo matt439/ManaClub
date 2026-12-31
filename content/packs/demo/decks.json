@@ -8,13 +8,13 @@
         { "card_id": "demo_plains", "count": 9 },
         { "card_id": "demo_spark_runner", "count": 4 },
         { "card_id": "demo_ember_knight", "count": 3 },
-        { "card_id": "demo_ward_guard", "count": 3 },
+        { "card_id": "demo_ward_guard", "count": 2 },
         { "card_id": "demo_forge_hound", "count": 2 },
         { "card_id": "demo_lantern_squires", "count": 2 },
         { "card_id": "demo_cinder_bolt", "count": 3 },
         { "card_id": "demo_rally_guard", "count": 2 },
         { "card_id": "demo_aegis_vow", "count": 2 },
-        { "card_id": "demo_sun_mending", "count": 1 }
+        { "card_id": "demo_muster_banner", "count": 2 }
       ]
     },
     {
@@ -40,9 +40,10 @@
       "cards": [
         { "card_id": "demo_swamp", "count": 9 },
         { "card_id": "demo_forest", "count": 9 },
-        { "card_id": "demo_thorn_viper", "count": 3 },
+        { "card_id": "demo_thorn_viper", "count": 2 },
         { "card_id": "demo_dusk_reaper", "count": 3 },
-        { "card_id": "demo_grove_stag", "count": 3 },
+        { "card_id": "demo_grove_stag", "count": 2 },
+        { "card_id": "demo_grove_broodkeeper", "count": 2 },
         { "card_id": "demo_ash_imp", "count": 2 },
         { "card_id": "demo_sapling_tender", "count": 2 },
         { "card_id": "demo_crypt_acolyte", "count": 2 },
@@ -57,8 +58,9 @@
       "cards": [
         { "card_id": "demo_plains", "count": 9 },
         { "card_id": "demo_mountain", "count": 9 },
-        { "card_id": "demo_ward_guard", "count": 3 },
-        { "card_id": "demo_dawn_medic", "count": 3 },
+        { "card_id": "demo_ward_guard", "count": 2 },
+        { "card_id": "demo_dawn_medic", "count": 2 },
+        { "card_id": "demo_muster_banner", "count": 2 },
         { "card_id": "demo_lantern_squires", "count": 3 },
         { "card_id": "demo_solstice_captain", "count": 2 },
         { "card_id": "demo_ember_knight", "count": 3 },
@@ -76,8 +78,9 @@
         { "card_id": "demo_plains", "count": 7 },
         { "card_id": "demo_sapling_tender", "count": 3 },
         { "card_id": "demo_thorn_viper", "count": 3 },
-        { "card_id": "demo_grove_stag", "count": 3 },
-        { "card_id": "demo_canopy_guide", "count": 3 },
+        { "card_id": "demo_grove_stag", "count": 2 },
+        { "card_id": "demo_canopy_guide", "count": 2 },
+        { "card_id": "demo_grove_broodkeeper", "count": 2 },
         { "card_id": "demo_elder_behemoth", "count": 2 },
         { "card_id": "demo_ward_guard", "count": 2 },
         { "card_id": "demo_wild_blessing", "count": 2 },

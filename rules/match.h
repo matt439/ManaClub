@@ -75,6 +75,7 @@ namespace manaclub::rules
 	};
 
 	inline constexpr int max_triggers_per_turn = 64;
+	inline constexpr int default_max_creature_slots = 4;
 
 	struct BlockAssignment
 	{
@@ -101,6 +102,7 @@ namespace manaclub::rules
 		int controller = 0;
 		bool tapped = false;
 		bool summoning_sick = true;
+		bool is_token = false;
 		int damage = 0;
 		int plus_one_counters = 0;
 		int temp_power = 0;
@@ -142,6 +144,7 @@ namespace manaclub::rules
 		int next_instance_id = 1;
 		int next_stack_id = 1;
 		int triggers_queued_this_turn = 0;
+		int max_creature_slots = default_max_creature_slots;
 		std::vector<std::string> action_log;
 	};
 
@@ -151,7 +154,8 @@ namespace manaclub::rules
 	MatchState create_match(
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
-		std::uint64_t seed);
+		std::uint64_t seed,
+		int max_creature_slots = default_max_creature_slots);
 
 	// Starts a deterministic match in Phase::mulligan so both players perform
 	// London Mulligan decisions before turn 1 main_1 begins.
@@ -159,7 +163,8 @@ namespace manaclub::rules
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
 		std::uint64_t seed,
-		int starting_player = 0);
+		int starting_player = 0,
+		int max_creature_slots = default_max_creature_slots);
 
 	// Queries
 	bool match_over(const MatchState& state) noexcept;
@@ -167,6 +172,25 @@ namespace manaclub::rules
 	Permanent* find_permanent(MatchState& state, int instance_id) noexcept;
 	int effective_power(const Permanent& perm, const CardDef& def) noexcept;
 	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept;
+
+	int occupied_creature_slots(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	bool has_token_stack(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id) noexcept;
+	bool has_slot_for_creature(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	bool has_slot_for_token(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id) noexcept;
 
 	bool needs_attacker_declaration(const MatchState& state) noexcept;
 	bool needs_blocker_declaration(const MatchState& state) noexcept;

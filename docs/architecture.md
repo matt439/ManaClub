@@ -71,12 +71,16 @@ The logical canvas is **`288x512`** (exact 9:16), drawn with
 ### Duel mode (full-height board)
 
 - Opponent bar + grouped land badges at the top
-- Collapsible non-creature backline + compact creature tile row (~`44x52 px`,
-  15-degree tilt when tapped, 6 distinct creatures visible per row with scroll)
-- Center phase bar + LIFO stack indicator
-- Player creature row + collapsible backline + grouped land badges
+- Fixed **4 creature slots per side** (`62x62 px` tiles, zero horizontal board
+  scrolling; configurable via `pack.json` `max_creature_slots`), with **same-name
+  token stacking** (multiple identical tokens occupy 1 slot while remaining
+  distinct `Permanent`s for combat, counters, targeting, and triggers)
+- Center phase bar + LIFO stack indicator + deduplicated attack/block arrows
+- Player creature row + grouped land badges
 - Scrollable hand fan + anchored lower-right `PASS`/`RESOLVE` & `CTRL` buttons
-- Tap/hold any card to open a centered Card Inspector overlay
+  (plus `-1 TKN` / `ALL N` stepper buttons when declaring token stack attackers)
+- Tap/hold any card to open a centered Card Inspector overlay; mixed-state
+  token stacks pop a compact picker only when targeting needs disambiguation
 
 ## 4. Minimal MTG v1 scope & expansion ladder
 

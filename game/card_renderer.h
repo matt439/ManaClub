@@ -8,6 +8,7 @@
 #include "rules/match.h"
 
 #include <string>
+#include <string_view>
 
 namespace manaclub::game
 {
@@ -22,6 +23,19 @@ namespace manaclub::game
 		danger,
 	};
 
+	struct TokenStackVisual
+	{
+		int total_count = 1;
+		int untapped_count = 0;
+		int ready_count = 0;
+		int attacking_count = 0;
+		int blocking_count = 0;
+		int blocked_count = 0;
+		int max_plus_counters = 0;
+		int max_damage = 0;
+		bool has_mixed_stats = false;
+	};
+
 	void draw_compact_creature_tile(
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources,
@@ -32,7 +46,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		TileHighlight highlight,
 		float flash_alpha = 0.0f,
-		const PackAssets* assets = nullptr);
+		const PackAssets* assets = nullptr,
+		const TokenStackVisual* stack = nullptr);
 
 	void draw_hand_card_tile(
 		labrador::DrawList& list,
@@ -58,5 +73,6 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		bool draw_backdrop = true,
 		const std::string& footer_hint = "Tap anywhere / Esc to close",
-		const PackAssets* assets = nullptr);
+		const PackAssets* assets = nullptr,
+		std::string_view stack_summary = {});
 }

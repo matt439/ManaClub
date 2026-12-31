@@ -34,7 +34,8 @@ namespace manaclub::world
 			const std::string& card_id,
 			const rules::SpellEffect& effect,
 			bool is_trigger,
-			std::optional<rules::TriggerEvent> trigger_event)
+			std::optional<rules::TriggerEvent> trigger_event,
+			const std::map<std::string, const rules::CardDef*>& card_map)
 		{
 			const std::string context = is_trigger
 				? "Pack '" + pack_id + "' card '" + card_id + "' trigger '" +
@@ -51,6 +52,13 @@ namespace manaclub::world
 			{
 				throw std::runtime_error(
 					context + " cannot use target 'self'.");
+			}
+
+			if (effect.kind != rules::EffectKind::create_tokens &&
+				!effect.token_card_id.empty())
+			{
+				throw std::runtime_error(
+					context + " cannot specify 'token_id' unless kind is 'create_tokens'.");
 			}
 
 			switch (effect.kind)
@@ -77,6 +85,38 @@ namespace manaclub::world
 						"' requires amount >= 1.");
 				}
 				break;
+			case rules::EffectKind::create_tokens:
+			{
+				if (effect.amount < 1)
+				{
+					throw std::runtime_error(
+						context + " 'create_tokens' requires amount >= 1.");
+				}
+				if (effect.target != rules::EffectTarget::default_target)
+				{
+					throw std::runtime_error(
+						context + " 'create_tokens' must use default target.");
+				}
+				if (effect.token_card_id.empty())
+				{
+					throw std::runtime_error(
+						context + " 'create_tokens' requires non-empty 'token_id'.");
+				}
+				const auto found = card_map.find(effect.token_card_id);
+				if (found == card_map.end())
+				{
+					throw std::runtime_error(
+						context + " 'create_tokens' references unknown token_id '" +
+						effect.token_card_id + "'.");
+				}
+				if (!found->second->is_token || found->second->type != rules::CardType::creature)
+				{
+					throw std::runtime_error(
+						context + " 'create_tokens' token_id '" +
+						effect.token_card_id + "' must reference a creature card with is_token=true.");
+				}
+				break;
+			}
 			case rules::EffectKind::none:
 			case rules::EffectKind::destroy_creature:
 			case rules::EffectKind::tap_creature:
@@ -136,7 +176,7 @@ namespace manaclub::world
 
 	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept
 	{
-		if (card.type == rules::CardType::land)
+		if (card.type == rules::CardType::land || card.is_token)
 		{
 			return false;
 		}
@@ -183,7 +223,7 @@ namespace manaclub::world
 		bool has_rare = false;
 		for (const rules::CardDef& card : pack.cards)
 		{
-			if (card.type == rules::CardType::land)
+			if (card.type == rules::CardType::land || card.is_token)
 			{
 				continue;
 			}
@@ -249,6 +289,10 @@ namespace manaclub::world
 		{
 			throw std::runtime_error("Pack '" + pack.id + "' 'max_copies_per_card' must be >= 1.");
 		}
+		if (pack.max_creature_slots < 1)
+		{
+			throw std::runtime_error("Pack '" + pack.id + "' 'max_creature_slots' must be >= 1.");
+		}
 		if (pack.duplicate_refund.common < 0 ||
 			pack.duplicate_refund.uncommon < 0 ||
 			pack.duplicate_refund.rare < 0)
@@ -300,6 +344,12 @@ namespace manaclub::world
 				throw std::runtime_error(
 					"Pack '" + pack.id + "' has duplicate card id '" + card.id + "'.");
 			}
+			if (card.is_token && card.type != rules::CardType::creature)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' token card '" + card.id +
+					"' must have type 'creature'.");
+			}
 			if (card.type == rules::CardType::land && !card.produces.has_value())
 			{
 				throw std::runtime_error(
@@ -315,11 +365,14 @@ namespace manaclub::world
 						"' must have power >= 0 and toughness >= 1.");
 				}
 			}
+		}
 
-			validate_effect(pack.id, card.id, card.effect, false, std::nullopt);
+		for (const rules::CardDef& card : pack.cards)
+		{
+			validate_effect(pack.id, card.id, card.effect, false, std::nullopt, card_map);
 			for (const rules::TriggerDef& trigger : card.triggers)
 			{
-				validate_effect(pack.id, card.id, trigger.effect, true, trigger.event);
+				validate_effect(pack.id, card.id, trigger.effect, true, trigger.event, card_map);
 			}
 		}
 
@@ -357,6 +410,12 @@ namespace manaclub::world
 					throw std::runtime_error(
 						"Pack '" + pack.id + "' deck '" + deck.id +
 						"' references unknown card '" + entry.card_id + "'.");
+				}
+				if (found->second->is_token)
+				{
+					throw std::runtime_error(
+						"Pack '" + pack.id + "' deck '" + deck.id +
+						"' cannot contain token card '" + entry.card_id + "'.");
 				}
 				const int new_count = (counts[entry.card_id] += entry.count);
 				if (found->second->type != rules::CardType::land &&

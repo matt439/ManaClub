@@ -865,6 +865,53 @@ namespace manaclub::rules
 				}
 				return false;
 			}
+			case EffectKind::create_tokens:
+			{
+				const CardDef* token_def = catalog.find(def.effect.token_card_id);
+				if (token_def == nullptr || def.effect.amount < 1)
+				{
+					return false;
+				}
+				int unit_score = token_def->power * 3 + token_def->toughness * 2;
+				if (token_def->keywords.has(Keyword::flying)) unit_score += 4;
+				if (token_def->keywords.has(Keyword::haste)) unit_score += 2;
+				if (token_def->keywords.has(Keyword::first_strike)) unit_score += 3;
+				if (token_def->keywords.has(Keyword::deathtouch)) unit_score += 5;
+				const int score = 45 + def.effect.amount * unit_score;
+
+				if (def.type == CardType::sorcery)
+				{
+					out_score = score;
+					return true;
+				}
+				const bool opp_declared_attackers =
+					state.active_player == opp &&
+					state.phase == Phase::combat_attackers &&
+					state.combat.attackers_declared;
+				bool ai_has_creature = false;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller == ai_player)
+					{
+						const CardDef* pdef = catalog.find(perm.card_id);
+						if (pdef != nullptr && pdef->type == CardType::creature)
+						{
+							ai_has_creature = true;
+							break;
+						}
+					}
+				}
+				const bool own_main_1_ok =
+					state.active_player == ai_player &&
+					state.phase == Phase::main_1 &&
+					(token_def->keywords.has(Keyword::haste) || !ai_has_creature);
+				if (is_opp_end || opp_declared_attackers || own_main_1_ok)
+				{
+					out_score = score + (opp_declared_attackers ? 15 : 0);
+					return true;
+				}
+				return false;
+			}
 			}
 			return false;
 		}
@@ -1098,6 +1145,7 @@ namespace manaclub::rules
 			case EffectKind::none:
 			case EffectKind::draw_cards:
 			case EffectKind::gain_life:
+			case EffectKind::create_tokens:
 				break;
 			}
 

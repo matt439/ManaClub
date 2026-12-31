@@ -34,6 +34,7 @@ offending ID.
 | `currency_name` | string | yes | Non-empty reward currency label |
 | `min_deck_size` | integer | yes | Must be `>= 1` (standard: `40`) |
 | `max_copies_per_card` | integer | yes | Must be `>= 1` (standard: `4`; exempt for lands) |
+| `max_creature_slots` | integer | no | Fixed battlefield creature slot cap per side (default `4`, must be `>= 1`). Same-name tokens stack into 1 slot. |
 | `starter_decks` | string[] | yes | Non-empty list of valid deck IDs from `decks.json` |
 | `audio` | object | no | Optional BGM asset stems (see below) |
 | `art_sheets` | object | no | Optional sprite sheet asset stems (see below) |
@@ -93,6 +94,8 @@ Root object: `{ "cards": [ ... ] }`.
 | `rarity` | string | no | `"common"`, `"uncommon"`, or `"rare"` (default `"common"`) |
 | `subtypes` | string[] | no | Generic tribal/group tags (default `[]`) |
 | `produces` | string | land only | Single mana color letter: `"W"`, `"U"`, `"B"`, `"R"`, or `"G"` |
+| `color` | string | no | Optional color identity letter (`"W"`, `"U"`, `"B"`, `"R"`, or `"G"`) for tokens/colorless frames |
+| `is_token` | boolean | no | Marks a creature template as an uncollectible token (default `false`; forbidden in decks/boosters/gallery) |
 | `power` | integer | creature | Must be `>= 0` (default `0`) |
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
 | `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"vigilance"`, `"deathtouch"` |
@@ -108,14 +111,16 @@ Used for both spell `effect` and trigger `effect`.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, or `"add_plus_counters"` |
-| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `draw_cards`, `gain_life`, `add_plus_counters`) |
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, or `"create_tokens"` |
+| `amount` | integer | no | Numeric amount (default `0`; used by `deal_damage`, `draw_cards`, `gain_life`, `add_plus_counters`, `create_tokens`) |
 | `power_delta` | integer | no | Power modifier (default `0`; used by `buff_until_eot`) |
 | `toughness_delta` | integer | no | Toughness modifier (default `0`; used by `buff_until_eot`) |
 | `target` | string | no | `"default_target"`, `"self"`, `"creature"`, `"friendly_creature"`, or `"any"` (default `"default_target"`) |
+| `token_id` | identifier string | `create_tokens` only | Card ID of a creature card in `cards.json` with `is_token: true` |
 
 Effect validation rules (`world::validate_pack`):
 - `add_plus_counters` requires `amount >= 1` and forbids `target: "any"`.
+- `create_tokens` requires `amount >= 1`, `target: "default_target"`, and a `token_id` referencing a creature card with `is_token: true`. Non-`create_tokens` effects must omit `token_id`.
 - `target: "self"` is only allowed on `"when_enters"` triggers (forbidden on
   non-trigger spells and on `"when_dies"` triggers).
 - `deal_damage`, `draw_cards`, and `gain_life` require `amount >= 1`.

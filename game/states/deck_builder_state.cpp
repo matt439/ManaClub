@@ -432,6 +432,10 @@ namespace manaclub::game
 		std::vector<const rules::CardDef*> matches;
 		for (const rules::CardDef& card : pack.cards)
 		{
+			if (card.is_token)
+			{
+				continue;
+			}
 			if (this->mode_ == ListMode::deck)
 			{
 				if (this->count_in_deck(card.id) <= 0)

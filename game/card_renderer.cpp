@@ -77,6 +77,8 @@ namespace manaclub::game
 			case rules::EffectKind::add_plus_counters:
 				return "+" + std::to_string(def.effect.amount) + "/+" +
 					std::to_string(def.effect.amount);
+			case rules::EffectKind::create_tokens:
+				return "TKN x" + std::to_string(def.effect.amount);
 			case rules::EffectKind::none:
 				return "";
 			}
@@ -155,7 +157,12 @@ namespace manaclub::game
 
 		std::string format_card_meta(const rules::CardDef& card)
 		{
-			std::string line(rules::to_string(card.type));
+			std::string line;
+			if (card.is_token)
+			{
+				line += "token ";
+			}
+			line += rules::to_string(card.type);
 			if (!card.subtypes.empty())
 			{
 				line += " - ";
@@ -183,14 +190,34 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		TileHighlight highlight,
 		float flash_alpha,
-		const PackAssets* assets)
+		const PackAssets* assets,
+		const TokenStackVisual* stack)
 	{
 		const labrador::Colour accent = card_accent_colour(def, palette);
 		const labrador::Colour border = highlight_border(highlight, palette);
-		const float rotation = perm.tapped ? 0.26f : 0.0f;
+		const bool draw_tapped = (stack != nullptr) ? (stack->untapped_count == 0) : perm.tapped;
+		const float rotation = draw_tapped ? 0.26f : 0.0f;
 		const labrador::Vector2F pivot(rect.width * 0.5f, rect.height * 0.5f);
 
-		if (perm.tapped)
+		if (stack != nullptr && !draw_tapped)
+		{
+			if (stack->total_count >= 3)
+			{
+				draw_panel(
+					list,
+					labrador::RectangleF(rect.x + 3.0f, rect.y - 3.0f, rect.width, rect.height),
+					palette.border, palette.panel_alt, 1.0f);
+			}
+			if (stack->total_count >= 2)
+			{
+				draw_panel(
+					list,
+					labrador::RectangleF(rect.x + 1.5f, rect.y - 1.5f, rect.width, rect.height),
+					palette.border, palette.panel_alt, 1.0f);
+			}
+		}
+
+		if (draw_tapped)
 		{
 			// draw_rect samples a 1x1 white texture, so origin (0.5, 0.5) pivots at center.
 			const labrador::Vector2F center_origin(0.5f, 0.5f);
@@ -207,7 +234,7 @@ namespace manaclub::game
 			draw_panel(list, rect, border, palette.panel, 1.5f);
 		}
 
-		// Color header strip (kept upright when untapped; compact indicator when tapped).
+		// Color header strip.
 		list.draw_rect(
 			labrador::RectangleF(rect.x + 2.0f, rect.y + 2.0f, rect.width - 4.0f, 9.0f),
 			accent);
@@ -222,44 +249,114 @@ namespace manaclub::game
 
 		// Art band (pack PNG art or palette-tinted pixel silhouette fallback).
 		const labrador::RectangleF art_rect(
-			rect.x + 3.0f, rect.y + 12.0f, rect.width - 6.0f, 16.0f);
+			rect.x + 3.0f, rect.y + 12.0f, rect.width - 6.0f, 20.0f);
 		list.draw_rect(art_rect, palette.bg);
 		if (assets == nullptr ||
 			!assets->draw_card_art(list, resources, card_art_key(def), art_rect))
 		{
 			list.draw_rect(
-				labrador::RectangleF(rect.x + 12.0f, rect.y + 15.0f, rect.width - 24.0f, 10.0f),
+				labrador::RectangleF(rect.x + 12.0f, rect.y + 16.0f, rect.width - 24.0f, 12.0f),
 				accent.premultiplied(0.45f));
 		}
 
-		if (perm.summoning_sick && !def.keywords.has(rules::Keyword::haste))
+		const bool show_sick = (stack != nullptr)
+			? (stack->ready_count == 0 && stack->untapped_count > 0 && !def.keywords.has(rules::Keyword::haste))
+			: (perm.summoning_sick && !def.keywords.has(rules::Keyword::haste));
+		if (show_sick)
 		{
 			list.draw_text(
 				small_font,
 				"Z",
-				labrador::Vector2F(std::floor(rect.x + 4.0f), std::floor(rect.y + 12.0f)),
+				labrador::Vector2F(std::floor(art_rect.x + 2.0f), std::floor(art_rect.y + 1.0f)),
 				palette.text_muted);
 		}
-		if (perm.tapped)
+
+		if (stack != nullptr)
+		{
+			// Prominent xN badge in top-right of art area.
+			const std::string count_text = "x" + std::to_string(stack->total_count);
+			const float pill_w = std::max(16.0f, resources.measure_text(small_font, count_text).x + 6.0f);
+			const labrador::RectangleF count_box(
+				art_rect.x + art_rect.width - pill_w - 1.0f,
+				art_rect.y + 1.0f,
+				pill_w,
+				9.5f);
+			list.draw_rect(count_box, palette.accent);
+			draw_centered_text(
+				list, resources, small_font, count_box,
+				count_text, contrasting_ink(palette.accent));
+
+			// Compact status pill in bottom-left of art area.
+			std::string status_text;
+			labrador::Colour status_bg = palette.panel_alt;
+			if (stack->attacking_count > 0)
+			{
+				status_text = "A" + std::to_string(stack->attacking_count);
+				if (stack->blocked_count > 0)
+				{
+					status_text += " B" + std::to_string(stack->blocked_count);
+				}
+				status_bg = palette.danger;
+			}
+			else if (stack->blocking_count > 0)
+			{
+				status_text = "B" + std::to_string(stack->blocking_count);
+				status_bg = palette.mana_colors[1];
+			}
+			else if (stack->total_count > 1 && stack->ready_count < stack->total_count)
+			{
+				status_text = std::to_string(stack->ready_count) + "/" + std::to_string(stack->total_count);
+				status_bg = palette.panel;
+			}
+
+			if (!status_text.empty())
+			{
+				const float sw = std::max(16.0f, resources.measure_text(small_font, status_text).x + 5.0f);
+				const labrador::RectangleF status_box(
+					art_rect.x + 1.0f,
+					art_rect.y + art_rect.height - 10.0f,
+					std::min(art_rect.width - 2.0f, sw),
+					9.5f);
+				list.draw_rect(status_box, status_bg);
+				draw_centered_text(
+					list, resources, small_font, status_box,
+					status_text, contrasting_ink(status_bg));
+			}
+
+			if (draw_tapped)
+			{
+				list.draw_text(
+					small_font,
+					"T",
+					labrador::Vector2F(std::floor(art_rect.x + 2.0f), std::floor(art_rect.y + 1.0f)),
+					palette.accent);
+			}
+		}
+		else if (perm.tapped)
 		{
 			list.draw_text(
 				small_font,
 				"T",
-				labrador::Vector2F(std::floor(rect.x + rect.width - 10.0f), std::floor(rect.y + 12.0f)),
+				labrador::Vector2F(std::floor(art_rect.x + art_rect.width - 8.0f), std::floor(art_rect.y + 1.0f)),
 				palette.accent);
 		}
 
 		// Keywords row + optional +1/+1 counter badge.
 		draw_keyword_badges(
 			list, resources, small_font,
-			rect.x + 3.0f, rect.y + 30.0f, def.keywords, palette);
+			rect.x + 3.0f, rect.y + 34.0f, def.keywords, palette);
 
-		if (perm.plus_one_counters > 0)
+		const int shown_counters = (stack != nullptr) ? stack->max_plus_counters : perm.plus_one_counters;
+		if (shown_counters > 0)
 		{
-			const std::string counter_text = "+" + std::to_string(perm.plus_one_counters);
-			const float pill_w = perm.plus_one_counters >= 10 ? 19.0f : 15.0f;
+			std::string counter_text = "+" + std::to_string(shown_counters);
+			if (stack != nullptr && stack->has_mixed_stats)
+			{
+				counter_text += "*";
+			}
+			const float pill_w = std::max(15.0f, resources.measure_text(small_font, counter_text).x + 5.0f);
 			const labrador::RectangleF ctr_box(
-				rect.x + rect.width - 3.0f - pill_w, rect.y + 30.0f, pill_w, 9.0f);
+				rect.x + rect.width - 3.0f - pill_w, rect.y + 34.0f, pill_w, 9.5f);
 			list.draw_rect(ctr_box, palette.accent);
 			draw_centered_text(
 				list, resources, small_font, ctr_box,
@@ -267,28 +364,35 @@ namespace manaclub::game
 		}
 
 		// Damage marker badge if damaged.
-		if (perm.damage > 0)
+		const int shown_damage = (stack != nullptr) ? stack->max_damage : perm.damage;
+		if (shown_damage > 0)
 		{
-			const labrador::RectangleF dmg_box(rect.x + 3.0f, rect.y + rect.height - 14.0f, 15.0f, 11.0f);
+			const labrador::RectangleF dmg_box(rect.x + 3.0f, rect.y + rect.height - 14.0f, 16.0f, 11.0f);
 			list.draw_rect(dmg_box, palette.danger);
 			draw_centered_text(list, resources, small_font, dmg_box,
-				"-" + std::to_string(perm.damage), labrador::Colour::white);
+				"-" + std::to_string(shown_damage), labrador::Colour::white);
 		}
 
 		// P/T box.
 		const int eff_p = rules::effective_power(perm, def);
 		const int eff_t = rules::effective_toughness(perm, def);
-		const bool buffed = (perm.plus_one_counters > 0 || perm.temp_power > 0 || perm.temp_toughness > 0);
-		const bool hurt = (perm.damage > 0 || perm.temp_toughness < 0);
+		const bool buffed = (shown_counters > 0 || perm.temp_power > 0 || perm.temp_toughness > 0);
+		const bool hurt = (shown_damage > 0 || perm.temp_toughness < 0);
 		const labrador::Colour pt_bg = hurt
 			? palette.danger
 			: (buffed ? palette.success : palette.panel_alt);
+		std::string pt_text = std::to_string(eff_p) + "/" + std::to_string(eff_t);
+		if (stack != nullptr && stack->has_mixed_stats && shown_counters == 0)
+		{
+			pt_text += "*";
+		}
+		const float pt_w = std::max(23.0f, resources.measure_text(small_font, pt_text).x + 6.0f);
 		const labrador::RectangleF pt_box(
-			rect.x + rect.width - 24.0f, rect.y + rect.height - 14.0f, 21.0f, 11.0f);
+			rect.x + rect.width - 3.0f - pt_w, rect.y + rect.height - 14.0f, pt_w, 11.0f);
 		list.draw_rect(pt_box, pt_bg);
 		draw_centered_text(
 			list, resources, small_font, pt_box,
-			std::to_string(eff_p) + "/" + std::to_string(eff_t),
+			pt_text,
 			contrasting_ink(pt_bg));
 
 		if (flash_alpha > 0.01f)
@@ -419,7 +523,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		bool draw_backdrop,
 		const std::string& footer_hint,
-		const PackAssets* assets)
+		const PackAssets* assets,
+		std::string_view stack_summary)
 	{
 		if (draw_backdrop)
 		{
@@ -474,7 +579,7 @@ namespace manaclub::game
 				accent);
 		}
 
-		// Type & subtypes bar + rarity gem.
+		// Type & subtypes bar + rarity gem (or TKN label for tokens).
 		const labrador::Colour rar_colour = rarity_colour(def.rarity, palette);
 		const std::string meta_text =
 			truncate_text(resources, mono_font, format_card_meta(def), frame.width - 54.0f);
@@ -483,16 +588,27 @@ namespace manaclub::game
 			meta_text,
 			labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 150.0f)),
 			palette.accent);
-		draw_rarity_gem(
-			list,
-			labrador::Vector2F(frame.x + frame.width - 28.0f, frame.y + 157.0f),
-			4.0f,
-			rar_colour);
-		list.draw_text(
-			small_font,
-			rarity_short_label(def.rarity),
-			labrador::Vector2F(std::floor(frame.x + frame.width - 20.0f), std::floor(frame.y + 152.0f)),
-			rar_colour);
+		if (def.is_token)
+		{
+			list.draw_text(
+				small_font,
+				"TKN",
+				labrador::Vector2F(std::floor(frame.x + frame.width - 30.0f), std::floor(frame.y + 152.0f)),
+				palette.accent);
+		}
+		else
+		{
+			draw_rarity_gem(
+				list,
+				labrador::Vector2F(frame.x + frame.width - 28.0f, frame.y + 157.0f),
+				4.0f,
+				rar_colour);
+			list.draw_text(
+				small_font,
+				rarity_short_label(def.rarity),
+				labrador::Vector2F(std::floor(frame.x + frame.width - 20.0f), std::floor(frame.y + 152.0f)),
+				rar_colour);
+		}
 
 		// Keyword pills & trigger indicator row.
 		float text_y = frame.y + 174.0f;
@@ -588,7 +704,16 @@ namespace manaclub::game
 			draw_centered_text(list, resources, mono_font, pt_box, stat_text, palette.accent);
 		}
 
-		if (perm != nullptr)
+		if (!stack_summary.empty())
+		{
+			const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
+			list.draw_text(
+				small_font,
+				truncate_text(resources, small_font, stack_summary, max_sum_w),
+				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
+				palette.accent);
+		}
+		else if (perm != nullptr)
 		{
 			float status_x = frame.x + 12.0f;
 			if (perm->plus_one_counters > 0)

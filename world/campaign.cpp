@@ -108,7 +108,7 @@ namespace manaclub::world
 					continue;
 				}
 				const rules::CardDef* card = find_card(pack, entry.card_id);
-				if (card == nullptr || is_unlimited_land(*card))
+				if (card == nullptr || card->is_token || is_unlimited_land(*card))
 				{
 					continue;
 				}
@@ -130,7 +130,12 @@ namespace manaclub::world
 			std::vector<DeckEntry> result;
 			for (const DeckEntry& entry : entries)
 			{
-				if (entry.count <= 0 || find_card(pack, entry.card_id) == nullptr)
+				if (entry.count <= 0)
+				{
+					continue;
+				}
+				const rules::CardDef* card = find_card(pack, entry.card_id);
+				if (card == nullptr || card->is_token)
 				{
 					continue;
 				}
@@ -288,7 +293,7 @@ namespace manaclub::world
 				continue;
 			}
 			const rules::CardDef* card = find_card(pack, card_id);
-			if (card == nullptr || is_unlimited_land(*card))
+			if (card == nullptr || card->is_token || is_unlimited_land(*card))
 			{
 				continue;
 			}
@@ -357,7 +362,7 @@ namespace manaclub::world
 		std::string_view card_id) noexcept
 	{
 		const rules::CardDef* card = find_card(pack, card_id);
-		if (card == nullptr)
+		if (card == nullptr || card->is_token)
 		{
 			return 0;
 		}
@@ -373,7 +378,8 @@ namespace manaclub::world
 		int owned = 0;
 		for (const rules::CardDef& card : pack.cards)
 		{
-			if (!is_unlimited_land(card) && collection_entry_value(save.collection, card.id) > 0)
+			if (!card.is_token && !is_unlimited_land(card) &&
+				collection_entry_value(save.collection, card.id) > 0)
 			{
 				++owned;
 			}
@@ -386,7 +392,7 @@ namespace manaclub::world
 		int total = 0;
 		for (const rules::CardDef& card : pack.cards)
 		{
-			if (!is_unlimited_land(card))
+			if (!card.is_token && !is_unlimited_land(card))
 			{
 				++total;
 			}
@@ -418,6 +424,12 @@ namespace manaclub::world
 				result.error = "Unknown card '" + entry.card_id + "'.";
 				return result;
 			}
+			if (card->is_token)
+			{
+				result.total_cards = total_cards;
+				result.error = "Token card '" + card->name + "' cannot be added to a deck.";
+				return result;
+			}
 			counts[entry.card_id] += entry.count;
 			total_cards += entry.count;
 		}
@@ -427,7 +439,7 @@ namespace manaclub::world
 		for (const auto& [card_id, count] : counts)
 		{
 			const rules::CardDef* card = find_card(pack, card_id);
-			if (card == nullptr || is_unlimited_land(*card))
+			if (card == nullptr || card->is_token || is_unlimited_land(*card))
 			{
 				continue;
 			}

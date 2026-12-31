@@ -281,7 +281,8 @@ namespace
 		CHECK(static_cast<int>(expanded_1.size()) >= pack.min_deck_size);
 
 		const rules::CardCatalog catalog(pack.cards);
-		rules::MatchState match = rules::create_match_with_mulligan(expanded_0, expanded_1, 42, 0);
+		rules::MatchState match = rules::create_match_with_mulligan(
+			expanded_0, expanded_1, 42, 0, pack.max_creature_slots);
 		CHECK(match.players[0].hand.size() == 7);
 		CHECK(match.players[1].hand.size() == 7);
 
@@ -334,6 +335,8 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 	bool has_buff = false;
 	bool has_draw = false;
 	bool has_gain_life = false;
+	bool has_create_tokens = false;
+	CHECK(pack.max_creature_slots == 4);
 	for (const rules::CardDef& card : pack.cards)
 	{
 		seen_keywords.bits |= card.keywords.bits;
@@ -345,6 +348,7 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 		case rules::EffectKind::buff_until_eot: has_buff = true; break;
 		case rules::EffectKind::draw_cards: has_draw = true; break;
 		case rules::EffectKind::gain_life: has_gain_life = true; break;
+		case rules::EffectKind::create_tokens: has_create_tokens = true; break;
 		case rules::EffectKind::add_plus_counters: break;
 		case rules::EffectKind::none: break;
 		}
@@ -360,6 +364,7 @@ TEST_CASE("built-in demo pack covers all v1 keywords and effects and finishes AI
 	CHECK(has_buff);
 	CHECK(has_draw);
 	CHECK(has_gain_life);
+	CHECK(has_create_tokens);
 }
 
 TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core booster")
@@ -369,6 +374,7 @@ TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core boos
 
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	CHECK(pack.id == "synth_v1");
+	CHECK(pack.max_creature_slots == 4);
 	CHECK(pack.audio.club_bgm.empty());
 	CHECK(pack.audio.duel_bgm.empty());
 	CHECK(pack.art_sheets.card_art.empty());
@@ -778,4 +784,78 @@ TEST_CASE("configured external packs load and validate when present")
 		}
 	}
 	CHECK(validated_count > 0);
+}
+
+TEST_CASE("pack loader loads max_creature_slots, tokens, color, and create_tokens")
+{
+	TempPackDir dir("tokens_ok");
+	write_base_v1_pack(dir);
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_tokens",
+  "display_name": "Synthetic Tokens",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "max_creature_slots": 3,
+  "starter_decks": ["starter_one"]
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    {
+      "id": "spawn_w",
+      "name": "Call Guard",
+      "cost": "1W",
+      "type": "sorcery",
+      "effect": { "kind": "create_tokens", "amount": 2, "token_id": "tok_guard" }
+    },
+    {
+      "id": "tok_guard",
+      "name": "Guard Token",
+      "cost": "",
+      "color": "W",
+      "type": "creature",
+      "is_token": true,
+      "power": 1,
+      "toughness": 1
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_one",
+      "name": "Starter One",
+      "cards": [
+        { "card_id": "land_w", "count": 2 },
+        { "card_id": "spawn_w", "count": 2 }
+      ]
+    }
+  ]
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	CHECK(pack.max_creature_slots == 3);
+	const rules::CardDef* tok = world::find_card(pack, "tok_guard");
+	REQUIRE(tok != nullptr);
+	CHECK(tok->is_token);
+	REQUIRE(tok->color.has_value());
+	CHECK(*tok->color == rules::ManaColor::white);
+	const rules::CardDef* spawn = world::find_card(pack, "spawn_w");
+	REQUIRE(spawn != nullptr);
+	CHECK(spawn->effect.kind == rules::EffectKind::create_tokens);
+	CHECK(spawn->effect.amount == 2);
+	CHECK(spawn->effect.token_card_id == "tok_guard");
+
+	// Reject unknown key in effect/token field.
+	TempPackDir bad_dir("tokens_bad");
+	write_base_v1_pack(bad_dir);
+	bad_dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "extra_tok": true }
+  ]
+})");
+	CHECK_THROWS_AS(game::load_pack_from_directory(bad_dir.path().string()), std::runtime_error);
 }

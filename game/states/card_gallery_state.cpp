@@ -129,6 +129,10 @@ namespace manaclub::game
 		for (std::size_t i = 0; i < pack.cards.size(); ++i)
 		{
 			const rules::CardDef& card = pack.cards[i];
+			if (card.is_token)
+			{
+				continue;
+			}
 			if (this->filter_ == GalleryFilter::all)
 			{
 				this->filtered_indices_.push_back(i);

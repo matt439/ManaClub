@@ -234,7 +234,7 @@ namespace manaclub::rules
 			const Target& target,
 			int source_permanent_id,
 			const std::string& source_label,
-			std::vector<TriggerSource>& out_destroyed)
+			std::vector<TriggerSource>& out_triggers)
 		{
 			switch (effect.kind)
 			{
@@ -278,10 +278,13 @@ namespace manaclub::rules
 						died.instance_id = it->instance_id;
 						died.event = TriggerEvent::when_dies;
 						append_log(state, card_label(catalog, it->card_id) + " dies");
-						state.players[static_cast<std::size_t>(it->controller)].graveyard.push_back(
-							std::move(it->card_id));
+						if (!it->is_token)
+						{
+							state.players[static_cast<std::size_t>(it->controller)].graveyard.push_back(
+								std::move(it->card_id));
+						}
 						state.battlefield.erase(it);
-						out_destroyed.push_back(std::move(died));
+						out_triggers.push_back(std::move(died));
 					}
 				}
 				break;
@@ -335,6 +338,41 @@ namespace manaclub::rules
 						"/+" + std::to_string(effect.amount) + " counter on " +
 						card_label(catalog, perm->card_id));
 				}
+				break;
+			}
+			case EffectKind::create_tokens:
+			{
+				const CardDef* token_def = catalog.find(effect.token_card_id);
+				if (token_def == nullptr || !token_def->is_token ||
+					token_def->type != CardType::creature || effect.amount < 1)
+				{
+					break;
+				}
+				if (!has_slot_for_token(state, catalog, controller, effect.token_card_id))
+				{
+					append_log(state, source_label + ": no open slot for tokens");
+					break;
+				}
+				for (int i = 0; i < effect.amount; ++i)
+				{
+					Permanent token;
+					token.instance_id = state.next_instance_id++;
+					token.card_id = token_def->id;
+					token.controller = controller;
+					token.tapped = false;
+					token.summoning_sick = true;
+					token.is_token = true;
+					const int entered_id = token.instance_id;
+					state.battlefield.push_back(std::move(token));
+					out_triggers.push_back(TriggerSource{
+						controller,
+						token_def->id,
+						entered_id,
+						TriggerEvent::when_enters });
+				}
+				append_log(state,
+					source_label + " creates " + std::to_string(effect.amount) + " " +
+					token_def->name + (effect.amount == 1 ? " token" : " tokens"));
 				break;
 			}
 			}
@@ -721,7 +759,7 @@ namespace manaclub::rules
 					is_valid_effect_target(
 						state, catalog, item.controller, item.trigger_effect, item.target);
 
-				std::vector<TriggerSource> destroyed;
+				std::vector<TriggerSource> triggers;
 				if (target_ok)
 				{
 					append_log(state, player_label(item.controller) + " resolves " + label);
@@ -733,7 +771,7 @@ namespace manaclub::rules
 						item.target,
 						item.source_permanent_id,
 						label,
-						destroyed);
+						triggers);
 				}
 				else
 				{
@@ -741,7 +779,7 @@ namespace manaclub::rules
 				}
 
 				// Do NOT move triggered abilities to any graveyard.
-				enqueue_triggers(state, catalog, destroyed);
+				enqueue_triggers(state, catalog, triggers);
 				check_state_based_actions(state, catalog);
 				flush_pending_triggers(state, catalog);
 				return;
@@ -756,6 +794,13 @@ namespace manaclub::rules
 
 			if (def->type == CardType::creature)
 			{
+				if (!has_slot_for_creature(state, catalog, item.controller))
+				{
+					append_log(state, def->name + " fizzles (board full)");
+					state.players[static_cast<std::size_t>(item.controller)].graveyard.push_back(
+						item.card_id);
+					return;
+				}
 				Permanent perm;
 				perm.instance_id = state.next_instance_id++;
 				perm.card_id = item.card_id;
@@ -785,7 +830,7 @@ namespace manaclub::rules
 			const bool target_ok = !needs_target ||
 				is_valid_effect_target(state, catalog, item.controller, def->effect, item.target);
 
-			std::vector<TriggerSource> destroyed;
+			std::vector<TriggerSource> triggers;
 			if (target_ok)
 			{
 				execute_effect(
@@ -796,7 +841,7 @@ namespace manaclub::rules
 					item.target,
 					0,
 					def->name,
-					destroyed);
+					triggers);
 			}
 			else
 			{
@@ -804,7 +849,7 @@ namespace manaclub::rules
 			}
 
 			state.players[static_cast<std::size_t>(item.controller)].graveyard.push_back(item.card_id);
-			enqueue_triggers(state, catalog, destroyed);
+			enqueue_triggers(state, catalog, triggers);
 			check_state_based_actions(state, catalog);
 			flush_pending_triggers(state, catalog);
 		}
@@ -874,9 +919,10 @@ namespace manaclub::rules
 	MatchState create_match(
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
-		std::uint64_t seed)
+		std::uint64_t seed,
+		int max_creature_slots)
 	{
-		MatchState match = create_match_with_mulligan(deck_0, deck_1, seed, 0);
+		MatchState match = create_match_with_mulligan(deck_0, deck_1, seed, 0, max_creature_slots);
 		match.players[0].mulligan_kept = true;
 		match.players[1].mulligan_kept = true;
 		match.active_player = 0;
@@ -891,11 +937,17 @@ namespace manaclub::rules
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
 		std::uint64_t seed,
-		int starting_player)
+		int starting_player,
+		int max_creature_slots)
 	{
 		validate_player_index(starting_player);
+		if (max_creature_slots < 1)
+		{
+			throw std::invalid_argument("max_creature_slots must be >= 1.");
+		}
 
 		MatchState match;
+		match.max_creature_slots = max_creature_slots;
 		match.players[0].library = deck_0;
 		match.players[1].library = deck_1;
 
@@ -961,6 +1013,92 @@ namespace manaclub::rules
 	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept
 	{
 		return def.toughness + perm.plus_one_counters + perm.temp_toughness;
+	}
+
+	int occupied_creature_slots(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return 0;
+		}
+		int slots = 0;
+		std::vector<std::string_view> seen_tokens;
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player)
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(perm.card_id);
+			if (def == nullptr || def->type != CardType::creature)
+			{
+				continue;
+			}
+			if (!perm.is_token)
+			{
+				++slots;
+				continue;
+			}
+			if (std::find(seen_tokens.begin(), seen_tokens.end(), perm.card_id) == seen_tokens.end())
+			{
+				seen_tokens.push_back(perm.card_id);
+				++slots;
+			}
+		}
+		return slots;
+	}
+
+	bool has_token_stack(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id) noexcept
+	{
+		if (player < 0 || player > 1 || token_card_id.empty())
+		{
+			return false;
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller == player && perm.is_token && perm.card_id == token_card_id)
+			{
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def != nullptr && def->type == CardType::creature)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool has_slot_for_creature(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		return occupied_creature_slots(state, catalog, player) < state.max_creature_slots;
+	}
+
+	bool has_slot_for_token(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		return has_token_stack(state, catalog, player, token_card_id) ||
+			occupied_creature_slots(state, catalog, player) < state.max_creature_slots;
 	}
 
 	bool needs_attacker_declaration(const MatchState& state) noexcept
@@ -1053,6 +1191,7 @@ namespace manaclub::rules
 		case EffectKind::none:
 		case EffectKind::draw_cards:
 		case EffectKind::gain_life:
+		case EffectKind::create_tokens:
 			return false;
 		}
 		return false;
@@ -1690,6 +1829,17 @@ namespace manaclub::rules
 			}
 		}
 
+		if (def->type == CardType::creature && !has_slot_for_creature(state, catalog, player))
+		{
+			return false;
+		}
+		if (def->type != CardType::creature &&
+			def->effect.kind == EffectKind::create_tokens &&
+			!has_slot_for_token(state, catalog, player, def->effect.token_card_id))
+		{
+			return false;
+		}
+
 		if (!plan_auto_tap(state, catalog, player, def->cost).has_value())
 		{
 			return false;
@@ -2054,8 +2204,11 @@ namespace manaclub::rules
 					perm.instance_id,
 					TriggerEvent::when_dies });
 				append_log(state, def->name + " dies");
-				state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
-					std::move(perm.card_id));
+				if (!perm.is_token)
+				{
+					state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
+						std::move(perm.card_id));
+				}
 				state.battlefield.erase(
 					state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));
 			}

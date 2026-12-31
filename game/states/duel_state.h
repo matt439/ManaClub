@@ -4,6 +4,7 @@
 #include "engine/render/camera.h"
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
+#include "game/card_renderer.h"
 #include "game/game_session.h"
 #include "game/ui_theme.h"
 #include "rules/catalog.h"
@@ -60,10 +61,19 @@ namespace manaclub::game
 			labrador::RectangleF rect;
 		};
 
-		struct PermLayoutItem
+		struct BoardSlotItem
 		{
-			int instance_id = 0;
+			bool is_token_stack = false;
+			std::string card_id;
+			std::vector<int> instance_ids;
 			labrador::RectangleF rect;
+		};
+
+		enum class StackPickerMode : std::uint8_t
+		{
+			none,
+			spell_target,
+			trigger_target,
 		};
 
 		struct LandBadgeLayout
@@ -82,10 +92,18 @@ namespace manaclub::game
 		void check_match_finished();
 		void sync_feedback_snapshots();
 		void observe_match_feedback();
-		void open_inspector(const std::string& card_id, int perm_id = -1);
+		void open_inspector(
+			const std::string& card_id,
+			int perm_id = -1,
+			std::string stack_summary = {});
 		void close_inspector();
 		void open_graveyard_modal(int owner);
 		void open_log_modal();
+		void open_stack_picker(
+			StackPickerMode mode,
+			const std::string& card_id,
+			std::vector<int> ids);
+		void close_stack_picker();
 		void close_top_modal();
 		void trigger_primary_action();
 		void try_play_or_begin_targeting(std::size_t hand_index);
@@ -96,6 +114,7 @@ namespace manaclub::game
 		void handle_long_press(const labrador::Vector2F& pos);
 		void handle_mulligan_tap(const labrador::Vector2F& pos);
 		void handle_stack_popup_tap(const labrador::Vector2F& pos);
+		void handle_stack_picker_tap(const labrador::Vector2F& pos);
 		void handle_graveyard_tap(const labrador::Vector2F& pos);
 		void handle_log_tap(const labrador::Vector2F& pos);
 		void handle_help_tap(const labrador::Vector2F& pos);
@@ -112,7 +131,14 @@ namespace manaclub::game
 		std::string format_stack_target_line(const rules::StackItem& item) const;
 
 		std::vector<CardLayoutItem> compute_hand_layout() const;
-		std::vector<PermLayoutItem> compute_creature_layout(int controller, float y) const;
+		std::vector<labrador::RectangleF> compute_slot_frames(float y) const;
+		std::vector<BoardSlotItem> compute_board_slots(int controller, float y) const;
+		TokenStackVisual summarize_token_stack(const BoardSlotItem& slot) const;
+		bool tokens_have_mixed_state(const std::vector<int>& ids) const;
+		int representative_perm_id(const BoardSlotItem& slot) const noexcept;
+		std::string format_token_stack_summary(const BoardSlotItem& slot) const;
+		std::vector<int> eligible_stack_attackers(const std::string& card_id) const;
+		void adjust_attacker_stack(const std::string& card_id, int delta, bool toggle_all);
 		std::vector<LandBadgeLayout> compute_land_badges(int controller, float y) const;
 		std::vector<int> current_auto_tap_preview() const;
 		std::string primary_button_label() const;
@@ -138,9 +164,14 @@ namespace manaclub::game
 		std::vector<int> pending_attackers_;
 		std::vector<rules::BlockAssignment> pending_blocks_;
 		int selected_blocker_id_ = -1;
+		std::string selected_attacker_stack_card_id_;
 
 		bool show_stack_popup_ = false;
 		int stack_page_ = 0;
+		StackPickerMode stack_picker_mode_ = StackPickerMode::none;
+		std::string stack_picker_card_id_;
+		std::vector<int> stack_picker_ids_;
+		int stack_picker_page_ = 0;
 		bool show_graveyard_modal_ = false;
 		int graveyard_owner_ = 0;
 		int graveyard_page_ = 0;
@@ -151,12 +182,11 @@ namespace manaclub::game
 
 		std::optional<std::string> inspected_card_id_;
 		int inspected_perm_id_ = -1;
+		std::string inspected_stack_summary_;
 		std::string inspected_wrapped_rules_;
 		std::string inspected_wrapped_flavor_;
 
 		int hand_scroll_ = 0;
-		int opp_board_scroll_ = 0;
-		int player_board_scroll_ = 0;
 
 		float ai_timer_ = 0.0f;
 		float auto_pass_timer_ = 0.0f;

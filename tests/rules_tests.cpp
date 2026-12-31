@@ -96,13 +96,21 @@ namespace
 				++stack_spells;
 			}
 		}
+		std::size_t battlefield_cards = 0;
+		for (const Permanent& perm : match.battlefield)
+		{
+			if (!perm.is_token)
+			{
+				++battlefield_cards;
+			}
+		}
 		return match.players[0].library.size() +
 			match.players[0].hand.size() +
 			match.players[0].graveyard.size() +
 			match.players[1].library.size() +
 			match.players[1].hand.size() +
 			match.players[1].graveyard.size() +
-			match.battlefield.size() +
+			battlefield_cards +
 			stack_spells;
 	}
 
@@ -193,6 +201,42 @@ namespace
 			TriggerEvent::when_enters,
 			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
 		cat.add(chain_a);
+
+		CardDef soldier_tok = make_creature("tok_soldier", "Soldier", "", 1, 1);
+		soldier_tok.is_token = true;
+		soldier_tok.color = ManaColor::white;
+		cat.add(soldier_tok);
+
+		CardDef spirit_tok = make_creature("tok_spirit", "Spirit", "", 1, 1, { Keyword::flying });
+		spirit_tok.is_token = true;
+		spirit_tok.color = ManaColor::blue;
+		cat.add(spirit_tok);
+
+		CardDef ping_tok = make_creature("tok_ping", "Sparkling", "", 1, 1);
+		ping_tok.is_token = true;
+		ping_tok.color = ManaColor::red;
+		ping_tok.triggers.push_back(TriggerDef{
+			TriggerEvent::when_dies,
+			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+		cat.add(ping_tok);
+
+		CardDef muster = make_spell("muster", "Muster", "1W", CardType::sorcery, EffectKind::create_tokens, 2);
+		muster.effect.token_card_id = "tok_soldier";
+		cat.add(muster);
+
+		CardDef instant_spirits = make_spell("instant_spirits", "Call Spirits", "1U", CardType::instant, EffectKind::create_tokens, 2);
+		instant_spirits.effect.token_card_id = "tok_spirit";
+		cat.add(instant_spirits);
+
+		CardDef spark_swarm = make_spell("spark_swarm", "Spark Swarm", "1R", CardType::sorcery, EffectKind::create_tokens, 2);
+		spark_swarm.effect.token_card_id = "tok_ping";
+		cat.add(spark_swarm);
+
+		CardDef captain = make_creature("captain", "Token Captain", "2W", 2, 2);
+		captain.triggers.push_back(TriggerDef{
+			TriggerEvent::when_enters,
+			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } });
+		cat.add(captain);
 
 		return cat;
 	}
@@ -1051,6 +1095,248 @@ TEST_CASE("deterministic 30-seed AI-vs-AI soak test with v1.1 trigger and counte
 			REQUIRE(step_ai(match, catalog, actor));
 			CHECK(total_cards_in_match(match) == expected_total);
 			CHECK(match.action_log.size() <= 64);
+			++steps;
+		}
+		CHECK(match_over(match));
+		CHECK(match.turn_number <= 200);
+	}
+}
+
+TEST_CASE("4-slot creature cap enforces limits, fizzles full board on resolution, and frees slots on death")
+{
+	const CardCatalog catalog = make_test_catalog();
+	MatchState match;
+	match.max_creature_slots = 4;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	add_perm(match, 0, "forest");
+	add_perm(match, 0, "forest");
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "island");
+	add_perm(match, 0, "island");
+
+	add_perm(match, 0, "bear");
+	add_perm(match, 0, "bear");
+	const int b3 = add_perm(match, 0, "bear");
+	CHECK(occupied_creature_slots(match, catalog, 0) == 3);
+	CHECK(has_slot_for_creature(match, catalog, 0));
+
+	// Cast 4th creature: allowed, and while it is on the stack fill the 4th slot with instant tokens!
+	match.players[0].hand = { "bear", "instant_spirits" };
+	REQUIRE(can_cast_card(match, catalog, 0, 0));
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	// Now cast instant_spirits while bear is on the stack.
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	pass_both(match, catalog); // instant_spirits resolves -> 2 spirit tokens fill slot 4/4!
+	CHECK(occupied_creature_slots(match, catalog, 0) == 4);
+	CHECK_FALSE(has_slot_for_creature(match, catalog, 0));
+
+	// Bear on the stack now resolves into a full board and fizzles to graveyard!
+	const std::size_t gy_before = match.players[0].graveyard.size();
+	pass_both(match, catalog);
+	CHECK(occupied_creature_slots(match, catalog, 0) == 4);
+	CHECK(match.players[0].graveyard.size() == gy_before + 1);
+	CHECK(match.players[0].graveyard.back() == "bear");
+
+	// Cannot cast another creature at 4/4 even with full mana available.
+	untap_step(match, 0);
+	match.players[0].hand = { "bear" };
+	CHECK_FALSE(can_cast_card(match, catalog, 0, 0));
+
+	// Killing a creature frees a slot.
+	find_permanent(match, b3)->damage = 2;
+	check_state_based_actions(match, catalog);
+	CHECK(occupied_creature_slots(match, catalog, 0) == 3);
+	CHECK(has_slot_for_creature(match, catalog, 0));
+	CHECK(can_cast_card(match, catalog, 0, 0));
+}
+
+TEST_CASE("same-name tokens stack into 1 slot, bypass cap when stack exists, and never enter graveyard")
+{
+	const CardCatalog catalog = make_test_catalog();
+	MatchState match;
+	match.max_creature_slots = 4;
+	match.phase = Phase::main_1;
+	match.active_player = 0;
+	match.priority_player = 0;
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "plains");
+	add_perm(match, 0, "island");
+	add_perm(match, 0, "island");
+	add_perm(match, 0, "red_unused_check"); // harmless unknown ignored by slot count
+	match.battlefield.pop_back();
+
+	// 3 non-token creatures occupy 3 slots.
+	add_perm(match, 0, "bear");
+	add_perm(match, 0, "bear");
+	add_perm(match, 0, "bear");
+	CHECK(occupied_creature_slots(match, catalog, 0) == 3);
+
+	// Casting muster creates 2 Soldier tokens -> occupies 1 slot (4/4 total).
+	match.players[0].hand = { "muster", "muster", "instant_spirits" };
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	pass_both(match, catalog);
+	CHECK(occupied_creature_slots(match, catalog, 0) == 4);
+	CHECK(has_token_stack(match, catalog, 0, "tok_soldier"));
+	CHECK_FALSE(has_token_stack(match, catalog, 0, "tok_spirit"));
+
+	// Casting a SECOND muster is allowed at 4/4 because Soldiers already have a stack!
+	CHECK(has_slot_for_token(match, catalog, 0, "tok_soldier"));
+	CHECK(can_cast_card(match, catalog, 0, 0));
+	REQUIRE(cast_spell(match, catalog, 0, 0));
+	pass_both(match, catalog);
+	CHECK(occupied_creature_slots(match, catalog, 0) == 4);
+
+	int soldier_count = 0;
+	for (const Permanent& p : match.battlefield)
+	{
+		if (p.controller == 0 && p.is_token && p.card_id == "tok_soldier") ++soldier_count;
+	}
+	CHECK(soldier_count == 4);
+
+	// Casting a DIFFERENT token type (Spirits) is blocked at 4/4.
+	CHECK_FALSE(has_slot_for_token(match, catalog, 0, "tok_spirit"));
+	CHECK_FALSE(can_cast_card(match, catalog, 0, 0));
+
+	// Token dying triggers when_dies and NEVER enters graveyard.
+	MatchState m2;
+	m2.phase = Phase::main_1;
+	m2.active_player = 0;
+	m2.priority_player = 0;
+	add_perm(m2, 0, "mountain");
+	add_perm(m2, 0, "mountain");
+	m2.players[0].hand = { "spark_swarm" };
+	REQUIRE(cast_spell(m2, catalog, 0, 0));
+	pass_both(m2, catalog);
+	const std::size_t gy_after_cast = m2.players[0].graveyard.size();
+	REQUIRE(gy_after_cast == 1); // spark_swarm sorcery only
+
+	int ping_id = -1;
+	for (const Permanent& p : m2.battlefield)
+	{
+		if (p.is_token && p.card_id == "tok_ping") { ping_id = p.instance_id; break; }
+	}
+	REQUIRE(ping_id > 0);
+	find_permanent(m2, ping_id)->damage = 1;
+	check_state_based_actions(m2, catalog);
+	CHECK(find_permanent(m2, ping_id) == nullptr);
+	CHECK(m2.players[0].graveyard.size() == gy_after_cast); // Token vanished!
+	REQUIRE(needs_trigger_target(m2));
+	REQUIRE(choose_trigger_target(m2, catalog, 0, Target{ TargetKind::player, 1 }));
+	pass_both(m2, catalog);
+	CHECK(m2.players[1].life == 19);
+}
+
+TEST_CASE("partial token stack combat and multi-block work authentically")
+{
+	const CardCatalog catalog = make_test_catalog();
+	MatchState match;
+	match.phase = Phase::combat_attackers;
+	match.active_player = 0;
+	match.priority_player = 0;
+
+	std::vector<int> tok_ids;
+	for (int i = 0; i < 4; ++i)
+	{
+		Permanent tok;
+		tok.instance_id = match.next_instance_id++;
+		tok.card_id = "tok_soldier";
+		tok.controller = 0;
+		tok.tapped = false;
+		tok.summoning_sick = false;
+		tok.is_token = true;
+		match.battlefield.push_back(tok);
+		tok_ids.push_back(tok.instance_id);
+	}
+	const int opp_bear = add_perm(match, 1, "bear");
+	CHECK(occupied_creature_slots(match, catalog, 0) == 1);
+
+	// Attack with only 3 of the 4 tokens.
+	const std::array<int, 3> atks = { tok_ids[0], tok_ids[1], tok_ids[2] };
+	REQUIRE(declare_attackers(match, catalog, 0, atks));
+	CHECK(find_permanent(match, tok_ids[0])->tapped);
+	CHECK(find_permanent(match, tok_ids[1])->tapped);
+	CHECK(find_permanent(match, tok_ids[2])->tapped);
+	CHECK_FALSE(find_permanent(match, tok_ids[3])->tapped);
+
+	pass_both(match, catalog);
+	const std::array<BlockAssignment, 1> blks = { BlockAssignment{ opp_bear, tok_ids[0] } };
+	REQUIRE(declare_blockers(match, catalog, 1, blks));
+	pass_both(match, catalog);
+
+	// 1 token died to bear, 2 went through for 2 damage, 1 stayed back untouched.
+	CHECK(find_permanent(match, tok_ids[0]) == nullptr);
+	CHECK(match.players[1].life == 18);
+	CHECK(find_permanent(match, tok_ids[3]) != nullptr);
+	CHECK_FALSE(find_permanent(match, tok_ids[3])->tapped);
+	CHECK(match.players[0].graveyard.empty());
+}
+
+TEST_CASE("deterministic 30-seed AI-vs-AI soak test with token swarm decks respects 4-slot cap")
+{
+	const CardCatalog catalog = make_test_catalog();
+	const std::vector<std::string> deck_tokens_wu = {
+		"plains","plains","plains","plains","plains","plains","plains","plains","plains","plains",
+		"island","island","island","island","island","island","island","island","island","island",
+		"muster","muster","muster","muster",
+		"captain","captain","captain","captain",
+		"instant_spirits","instant_spirits","instant_spirits","instant_spirits",
+		"guard","guard","guard","guard",
+		"buff","buff","heal","heal",
+	};
+	const std::vector<std::string> deck_tokens_rg = {
+		"mountain","mountain","mountain","mountain","mountain","mountain","mountain","mountain","mountain","mountain",
+		"forest","forest","forest","forest","forest","forest","forest","forest","forest","forest",
+		"spark_swarm","spark_swarm","spark_swarm","spark_swarm",
+		"runner","runner","runner","runner",
+		"knight","knight","knight","knight",
+		"bear","bear","bear","bear",
+		"bolt","bolt","surge","surge",
+	};
+
+	for (std::uint64_t seed = 1; seed <= 30; ++seed)
+	{
+		MatchState match = create_match_with_mulligan(
+			deck_tokens_wu, deck_tokens_rg, seed * 211, static_cast<int>(seed % 2), 4);
+		const std::size_t expected_total = total_cards_in_match(match);
+		CHECK(expected_total == 80);
+
+		int steps = 0;
+		while (!match_over(match) && steps < 5000 && match.turn_number <= 200)
+		{
+			int actor = -1;
+			if (match.phase == Phase::mulligan)
+			{
+				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
+			}
+			else if (needs_trigger_target(match))
+			{
+				actor = match.pending_triggers.front().controller;
+			}
+			else if (needs_attacker_declaration(match))
+			{
+				actor = match.active_player;
+			}
+			else if (needs_blocker_declaration(match))
+			{
+				actor = 1 - match.active_player;
+			}
+			else if (needs_cleanup_discard(match))
+			{
+				actor = match.active_player;
+			}
+			else
+			{
+				actor = match.priority_player;
+			}
+
+			REQUIRE(step_ai(match, catalog, actor));
+			CHECK(total_cards_in_match(match) == expected_total);
+			CHECK(occupied_creature_slots(match, catalog, 0) <= match.max_creature_slots);
+			CHECK(occupied_creature_slots(match, catalog, 1) <= match.max_creature_slots);
 			++steps;
 		}
 		CHECK(match_over(match));

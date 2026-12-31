@@ -90,3 +90,14 @@ Detailed plan: [docs/milestone-7-plan.md](docs/milestone-7-plan.md).
 - [x] M7.5: `BountyBoardState`, `SkirmishState` (Playtester, zero base currency, advances Bounties/Achievements), `ProfileState` Achievements tab, `TournamentState` Modifier Cup toggle, and 9-station Hub Overworld
 - [x] M7.6: Optional club `modifier` wiring, Save v5 backup/import check, `DeckBuilderState` modifier legality chips, and clean `wasm-release` PWA bundle repack
 - [x] M7.7: Parallel quality audits, full verification matrix (`x64-debug-null`, `x64-debug`, `x64-debug-null-packs`, `ManaClubBalanceTool` 0 outliers, `wasm-release` PWA check), and docs/CI updates
+
+## Milestone 8 — Game Feel, Audio Atmosphere, Accessibility, Input Parity & Platform Polish (planned)
+
+Detailed plan: [docs/milestone-8-plan.md](docs/milestone-8-plan.md).
+
+- [ ] M8.1: Save schema v6 (`colorblind_mode`, `rumble_enabled`, OS `prefers_reduced_motion()` default, `v1–v5 -> v6` migration), additive `pack.json` audio hooks (`cup_bgm`, `puzzle_bgm`, `victory_bgm`), unified `game/ui_input.*` (Keyboard + 4-slot Gamepads + rumble), and `PointerTracker` drag arbitration
+- [ ] M8.2: Audio atmosphere expansion (3 original chiptune Ogg tracks in `demo` — `cup_bgm.ogg`, `puzzle_bgm.ogg`, `victory_bgm.ogg` — clean BGM fallbacks, and 6 new procedural SFX wired across modes)
+- [ ] M8.3: Duel feel & tactile gestures (drag-to-cast/target from hand, drag-to-attack/block with live arrow & trade preview, `DuelVfxState` card-flight trails & combat clash impacts, and `0.15s` retro screen/door fades — all honoring `Reduce Motion`)
+- [ ] M8.4: Colorblind geometric mana pips & high-contrast outlines, Settings accessibility toggles, full Keyboard/Gamepad navigation + auto-hiding focus ring across all 17 screens (including Duel cursoring), and `ScriptedGamepadSource` tests
+- [ ] M8.5: Native multi-size pixel `game/icons/manaclub.ico` (`ICON_FILE`), verified `x64-release` desktop install bundle, and zero-dependency Node 22+ CDP Web E2E smoke test (`tools/web_e2e_smoke.mjs`)
+- [ ] M8.6: Parallel quality audits, full verification matrix (`x64-debug-null`, `x64-debug`, `x64-debug-null-packs`, `x64-release` install, `wasm-release` + `web_e2e_smoke.mjs`), docs updates, and CI `master` branch fix

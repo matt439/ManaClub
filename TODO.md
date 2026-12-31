@@ -78,3 +78,15 @@ Detailed plan: [docs/milestone-6-plan.md](docs/milestone-6-plan.md).
 - [x] M6.5: `LimitedState` (Sealed & Booster Draft Gauntlet), `PuzzleState` (Easy/Medium/Hard), 7-station Hub Overworld, In-App Pack Switcher, Title Resume banner, and updated `ProfileState`
 - [x] M6.6: Save Backup & Deck Share Code transfer (`platform_transfer.*` + Web DOM/file/clipboard bridge in `shell.html` + Desktop clipboard/backups) and PWA offline packaging (`manifest.webmanifest`, pixel icons, content-hashed `sw.js`)
 - [x] M6.7: Full verification matrix (`ManaClubGameTests`, 12-puzzle solution suite, resume round-trip tests, `ManaClubBalanceTool` audit, `wasm-release` PWA bundle check, docs & CI updates)
+
+## Milestone 7 — MTG v3.0 Rules, Achievements & Bounties, Custom Skirmish & Duel Modifiers (planned)
+
+Detailed plan: [docs/milestone-7-plan.md](docs/milestone-7-plan.md).
+
+- [ ] M7.1: MTG v3.0 rules engine & AI (Modal "Choose One", Cycling, Flashback, Sagas, X-cost spells, Additional Costs sacrifice/discard, `DuelModifier` engine hooks, and expanded soak tests)
+- [ ] M7.2: Additive v1 pack schema (v3.0 card fields, optional club `modifier`), `world/achievements.*` (~18 medals), `world/bounties.*` (3-slot deterministic rotation + reroll), `world/modifiers.*`, and Save schema v5 (`v1/v2/v3/v4 -> v5` migration)
+- [ ] M7.3: Expanded `demo` pack (~18–20 original v3.0 cards + `<=256`-color art, `station_bounties` & `station_skirmish` sprites, refreshed decks, 6 new puzzles = 18 verified total, BalanceTool 0-outlier check)
+- [ ] M7.4: Resume snapshot v2 (v3.0 fields + safe v1 discard), Duel v3.0 UX (Modal picker, `CYCLE` button, `FB` graveyard pill, `-`/`+`/`MAX` X-stepper, Saga chapter pips, pre-stack Additional Cost picker, Modifier badge, telemetry hooks)
+- [ ] M7.5: `BountyBoardState`, `SkirmishState` (Playtester, zero base currency, advances Bounties/Achievements), `ProfileState` Achievements tab, `TournamentState` Modifier Cup toggle, and 9-station Hub Overworld
+- [ ] M7.6: Optional club `modifier` wiring, Save v5 backup/import check, `DeckBuilderState` modifier legality chips, and clean `wasm-release` PWA bundle repack
+- [ ] M7.7: Parallel quality audits, full verification matrix (`x64-debug-null`, `x64-debug`, `x64-debug-null-packs`, `ManaClubBalanceTool` 0 outliers, `wasm-release` PWA check), and docs/CI updates

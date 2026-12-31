@@ -1,10 +1,48 @@
 #include "rules/card.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
 namespace manaclub::rules
 {
+	bool card_produces_color(const CardDef& def, ManaColor color) noexcept
+	{
+		if (def.produces.has_value() && *def.produces == color)
+		{
+			return true;
+		}
+		for (const ManaColor c : def.produces_colors)
+		{
+			if (c == color)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	std::vector<ManaColor> card_mana_colors(const CardDef& def)
+	{
+		std::vector<ManaColor> colors;
+		auto push_unique = [&colors](ManaColor c)
+		{
+			if (std::find(colors.begin(), colors.end(), c) == colors.end())
+			{
+				colors.push_back(c);
+			}
+		};
+		if (def.produces.has_value())
+		{
+			push_unique(*def.produces);
+		}
+		for (const ManaColor c : def.produces_colors)
+		{
+			push_unique(c);
+		}
+		return colors;
+	}
+
 	std::string_view to_string(CardType type) noexcept
 	{
 		switch (type)
@@ -13,6 +51,8 @@ namespace manaclub::rules
 		case CardType::creature: return "creature";
 		case CardType::sorcery: return "sorcery";
 		case CardType::instant: return "instant";
+		case CardType::artifact: return "artifact";
+		case CardType::enchantment: return "enchantment";
 		}
 		return "unknown";
 	}
@@ -37,6 +77,9 @@ namespace manaclub::rules
 		case Keyword::first_strike: return "first_strike";
 		case Keyword::vigilance: return "vigilance";
 		case Keyword::deathtouch: return "deathtouch";
+		case Keyword::trample: return "trample";
+		case Keyword::lifelink: return "lifelink";
+		case Keyword::reach: return "reach";
 		}
 		return "unknown";
 	}
@@ -54,6 +97,8 @@ namespace manaclub::rules
 		case EffectKind::gain_life: return "gain_life";
 		case EffectKind::add_plus_counters: return "add_plus_counters";
 		case EffectKind::create_tokens: return "create_tokens";
+		case EffectKind::exile_creature: return "exile_creature";
+		case EffectKind::counter_spell: return "counter_spell";
 		}
 		return "unknown";
 	}
@@ -64,6 +109,7 @@ namespace manaclub::rules
 		{
 		case TriggerEvent::when_enters: return "when_enters";
 		case TriggerEvent::when_dies: return "when_dies";
+		case TriggerEvent::when_attacks: return "when_attacks";
 		}
 		return "unknown";
 	}
@@ -87,6 +133,8 @@ namespace manaclub::rules
 		if (text == "creature") return CardType::creature;
 		if (text == "sorcery") return CardType::sorcery;
 		if (text == "instant") return CardType::instant;
+		if (text == "artifact") return CardType::artifact;
+		if (text == "enchantment") return CardType::enchantment;
 		throw std::invalid_argument(
 			"Unknown card type '" + std::string(text) + "'.");
 	}
@@ -107,6 +155,9 @@ namespace manaclub::rules
 		if (text == "first_strike") return Keyword::first_strike;
 		if (text == "vigilance") return Keyword::vigilance;
 		if (text == "deathtouch") return Keyword::deathtouch;
+		if (text == "trample") return Keyword::trample;
+		if (text == "lifelink") return Keyword::lifelink;
+		if (text == "reach") return Keyword::reach;
 		throw std::invalid_argument(
 			"Unknown keyword '" + std::string(text) + "'.");
 	}
@@ -122,6 +173,8 @@ namespace manaclub::rules
 		if (text == "gain_life") return EffectKind::gain_life;
 		if (text == "add_plus_counters") return EffectKind::add_plus_counters;
 		if (text == "create_tokens") return EffectKind::create_tokens;
+		if (text == "exile_creature") return EffectKind::exile_creature;
+		if (text == "counter_spell") return EffectKind::counter_spell;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
 	}
@@ -130,6 +183,7 @@ namespace manaclub::rules
 	{
 		if (text == "when_enters") return TriggerEvent::when_enters;
 		if (text == "when_dies") return TriggerEvent::when_dies;
+		if (text == "when_attacks") return TriggerEvent::when_attacks;
 		throw std::invalid_argument(
 			"Unknown trigger event '" + std::string(text) + "'.");
 	}

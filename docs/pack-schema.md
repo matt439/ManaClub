@@ -50,6 +50,9 @@ offending ID.
 | `club_bgm` | string | `""` | Music stem loaded from `audio/<stem>.ogg` for club/menu screens |
 | `duel_bgm` | string | `""` | Music stem loaded from `audio/<stem>.ogg` for duels |
 | `boss_bgm` | string | `""` | Optional music stem loaded from `audio/<stem>.ogg` for Champion / Rematch / Cup Final duels (falls back to `duel_bgm`) |
+| `cup_bgm` | string | `""` | Optional music stem loaded from `audio/<stem>.ogg` for Knockout Cup / Limited Gauntlet screens (falls back to `duel_bgm` / `club_bgm`) |
+| `puzzle_bgm` | string | `""` | Optional music stem loaded from `audio/<stem>.ogg` for Lethal Duel Puzzles (falls back to `duel_bgm` / `club_bgm`) |
+| `victory_bgm` | string | `""` | Optional music stem loaded from `audio/<stem>.ogg` for Victory / Hall of Fame screen (falls back to `club_bgm`) |
 
 ### `art_sheets` object (optional)
 
@@ -353,6 +356,8 @@ Each battlefield permanent setup object:
 ### `audio/` (Ogg Vorbis `.ogg` streams)
 
 - Optional looping background music streams referenced by stem in `pack.json`
-  (`audio.club_bgm`, `audio.duel_bgm`) are queued as streaming `"music"` entries
-  from `audio/<stem>.ogg`.
+  (`audio.club_bgm`, `audio.duel_bgm`, `audio.boss_bgm`, `audio.cup_bgm`,
+  `audio.puzzle_bgm`, `audio.victory_bgm`) are queued as streaming `"music"`
+  entries from `audio/<stem>.ogg`. Optional stems fall back cleanly to
+  `duel_bgm` / `club_bgm` when omitted.
 - In browser builds, audio playback unlocks on the first user tap/click.

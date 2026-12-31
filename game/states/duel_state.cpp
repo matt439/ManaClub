@@ -1155,7 +1155,7 @@ namespace manaclub::game
 				any_combat_hit = true;
 				this->vfx_.trigger_shake(std::min(5.0f, 1.5f + static_cast<float>(-delta) * 0.5f), 0.22f, reduce_motion);
 				this->vfx_.spawn_burst(labrador::Vector2F(62.0f, 330.0f), pal.danger, 8, 52.0f);
-				this->vfx_.spawn_clash_ring(labrador::Vector2F(62.0f, 330.0f), pal.danger, 0.24f, 24.0f);
+				this->vfx_.spawn_clash_ring(labrador::Vector2F(62.0f, 330.0f), pal.danger, 0.24f, 24.0f, reduce_motion);
 			}
 			else
 			{
@@ -1177,7 +1177,7 @@ namespace manaclub::game
 				any_combat_hit = true;
 				this->vfx_.trigger_shake(std::min(5.0f, 1.5f + static_cast<float>(-delta) * 0.5f), 0.22f, reduce_motion);
 				this->vfx_.spawn_burst(labrador::Vector2F(186.0f, 24.0f), pal.danger, 8, 52.0f);
-				this->vfx_.spawn_clash_ring(labrador::Vector2F(186.0f, 24.0f), pal.danger, 0.24f, 24.0f);
+				this->vfx_.spawn_clash_ring(labrador::Vector2F(186.0f, 24.0f), pal.danger, 0.24f, 24.0f, reduce_motion);
 			}
 			this->last_opp_life_ = cur_o_life;
 		}
@@ -1228,7 +1228,8 @@ namespace manaclub::game
 						this->flight_colour_for_card(cid),
 						this->flight_label_for_card(cid),
 						0.22f,
-						22.0f);
+						22.0f,
+						reduce_motion);
 				}
 			}
 			if (cur_opp_hand > this->last_opp_hand_size_)
@@ -1242,7 +1243,8 @@ namespace manaclub::game
 						pal.border,
 						"",
 						0.20f,
-						12.0f);
+						12.0f,
+						reduce_motion);
 				}
 			}
 		}
@@ -1271,7 +1273,8 @@ namespace manaclub::game
 					item.from_flashback ? pal.accent : this->flight_colour_for_card(item.card_id),
 					this->flight_label_for_card(item.card_id),
 					0.22f,
-					20.0f);
+					20.0f,
+					reduce_motion);
 			}
 			if (item.kind == rules::StackItemKind::triggered_ability &&
 				item.stack_id > this->last_seen_trigger_stack_id_)
@@ -1333,7 +1336,8 @@ namespace manaclub::game
 					this->flight_colour_for_card(perm.card_id),
 					this->flight_label_for_card(perm.card_id),
 					0.22f,
-					18.0f);
+					18.0f,
+					reduce_motion);
 			}
 
 			for (const PermDamageSnapshot& prev : this->last_perm_damages_)
@@ -1355,7 +1359,8 @@ namespace manaclub::game
 						slot_center,
 						lethal_hit ? pal.accent : pal.danger,
 						0.24f,
-						lethal_hit ? 30.0f : 22.0f);
+						lethal_hit ? 30.0f : 22.0f,
+						reduce_motion);
 					break;
 				}
 			}
@@ -1387,7 +1392,7 @@ namespace manaclub::game
 			{
 				play_die = true;
 				any_lethal_hit = true;
-				this->vfx_.spawn_clash_ring(snap.last_center, pal.danger, 0.26f, 30.0f);
+				this->vfx_.spawn_clash_ring(snap.last_center, pal.danger, 0.26f, 30.0f, reduce_motion);
 			}
 			if (exit_flights < 4)
 			{
@@ -1405,7 +1410,8 @@ namespace manaclub::game
 						to_exile ? pal.accent : this->flight_colour_for_card(snap.card_id),
 						this->flight_label_for_card(snap.card_id),
 						0.22f,
-						16.0f);
+						16.0f,
+						reduce_motion);
 				}
 			}
 		}
@@ -1420,7 +1426,8 @@ namespace manaclub::game
 				pal.accent,
 				this->flight_label_for_card(cid),
 				0.22f,
-				18.0f);
+				18.0f,
+				reduce_motion);
 		}
 		else if (p_gy_grew && !p_perm_exited && !this->match_.players[human_player].graveyard.empty())
 		{
@@ -1432,7 +1439,8 @@ namespace manaclub::game
 				this->flight_colour_for_card(cid),
 				this->flight_label_for_card(cid),
 				0.22f,
-				16.0f);
+				16.0f,
+				reduce_motion);
 		}
 		if (o_ex_grew && !o_perm_exited && !this->match_.players[ai_player].exile.empty())
 		{
@@ -1443,7 +1451,8 @@ namespace manaclub::game
 				pal.accent,
 				this->flight_label_for_card(cid),
 				0.22f,
-				16.0f);
+				16.0f,
+				reduce_motion);
 		}
 		else if (o_gy_grew && !o_perm_exited && !this->match_.players[ai_player].graveyard.empty())
 		{
@@ -1455,7 +1464,8 @@ namespace manaclub::game
 				this->flight_colour_for_card(cid),
 				this->flight_label_for_card(cid),
 				0.22f,
-				14.0f);
+				14.0f,
+				reduce_motion);
 		}
 
 		this->last_player_gy_size_ = cur_p_gy;

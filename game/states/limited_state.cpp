@@ -1330,6 +1330,7 @@ namespace manaclub::game
 				this->save_limited_resume();
 			}
 			this->session_->stop_rumble();
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1757,6 +1758,7 @@ namespace manaclub::game
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(launcher_back_btn, eh), pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1780,6 +1782,7 @@ namespace manaclub::game
 		if (contains(draft_back_btn, pos))
 		{
 			this->save_limited_resume();
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1844,6 +1847,7 @@ namespace manaclub::game
 		{
 			this->run_.player_deck = this->deck_entries_;
 			this->save_limited_resume();
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1963,6 +1967,7 @@ namespace manaclub::game
 			{
 				this->clear_limited_resume();
 			}
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;

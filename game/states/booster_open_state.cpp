@@ -783,7 +783,9 @@ namespace manaclub::game
 	{
 		const PaletteColours& palette = this->session_->palette;
 		const labrador::Colour theme = this->pack_theme_colour();
-		const float bob = std::round(std::sin(this->elapsed_time_ * 2.8f) * 4.0f);
+		const float bob = this->session_->save.reduce_motion
+			? 0.0f
+			: std::round(std::sin(this->elapsed_time_ * 2.8f) * 4.0f);
 		const labrador::RectangleF pack(
 			sealed_pack_rect.x,
 			sealed_pack_rect.y + bob,
@@ -797,7 +799,9 @@ namespace manaclub::game
 			labrador::Colour::black.premultiplied(0.45f));
 
 		// Outer accent halo pulse.
-		const float glow_a = 0.16f + 0.08f * std::sin(this->elapsed_time_ * 4.2f);
+		const float glow_a = this->session_->save.reduce_motion
+			? 0.18f
+			: (0.16f + 0.08f * std::sin(this->elapsed_time_ * 4.2f));
 		list.draw_rect(
 			labrador::RectangleF(pack.x - 4.0f, pack.y - 4.0f, pack.width + 8.0f, pack.height + 8.0f),
 			palette.accent.premultiplied(glow_a));
@@ -850,29 +854,13 @@ namespace manaclub::game
 			palette.text);
 
 		// Diagonal animated foil shimmer clipped to the pack rectangle.
-		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
-		list.set_clip_rect(world_rect_to_clip(pack, list.camera(), list.viewport()));
-		const float cycle = std::fmod(this->elapsed_time_ * 0.65f, 1.6f);
-		const float shimmer_x = pack.x - 44.0f + cycle * (pack.width + 110.0f);
-		const std::array<labrador::Vector2F, 4> shimmer = {{
-			labrador::Vector2F(shimmer_x, pack.y),
-			labrador::Vector2F(shimmer_x + 22.0f, pack.y),
-			labrador::Vector2F(shimmer_x - 24.0f, pack.y + pack.height),
-			labrador::Vector2F(shimmer_x - 46.0f, pack.y + pack.height),
-		}};
-		list.draw_polygon(shimmer, labrador::Colour::white.premultiplied(0.22f));
-		if (prev_clip.has_value())
-		{
-			list.set_clip_rect(*prev_clip);
-		}
-		else
-		{
-			list.clear_clip_rect();
-		}
+		draw_foil_shimmer(list, pack, this->elapsed_time_, this->session_->save.reduce_motion);
 
 		// Prompt text + big button.
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		const float text_pulse = 0.72f + 0.28f * std::sin(this->elapsed_time_ * 5.0f);
+		const float text_pulse = this->session_->save.reduce_motion
+			? 1.0f
+			: (0.72f + 0.28f * std::sin(this->elapsed_time_ * 5.0f));
 		draw_centered_text(
 			list, resources, this->session_->mono_font,
 			labrador::RectangleF(12.0f, 356.0f + eh, 264.0f, 24.0f),
@@ -914,7 +902,9 @@ namespace manaclub::game
 		{
 			const float halo_pad = (pull.rarity == rules::CardRarity::rare) ? 6.0f : 4.0f;
 			const float halo_alpha = (pull.rarity == rules::CardRarity::rare)
-				? (0.34f + 0.14f * std::sin(this->elapsed_time_ * 6.0f))
+				? (this->session_->save.reduce_motion
+					? 0.34f
+					: (0.34f + 0.14f * std::sin(this->elapsed_time_ * 6.0f)))
 				: 0.22f;
 			list.draw_rect(
 				labrador::RectangleF(
@@ -1101,7 +1091,9 @@ namespace manaclub::game
 		if (this->revealed_count_ == 0)
 		{
 			// Ornate face-down card back before first flip.
-			const float bob = std::round(std::sin(this->elapsed_time_ * 3.0f) * 3.0f);
+			const float bob = this->session_->save.reduce_motion
+				? 0.0f
+				: std::round(std::sin(this->elapsed_time_ * 3.0f) * 3.0f);
 			const labrador::RectangleF back(
 				spotlight_rect.x, spotlight_rect.y + bob,
 				spotlight_rect.width, spotlight_rect.height);

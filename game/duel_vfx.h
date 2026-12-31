@@ -106,12 +106,14 @@ namespace manaclub::game
 			const labrador::Colour& colour,
 			std::string label = "",
 			float duration = 0.22f,
-			float arc_height = 18.0f);
+			float arc_height = 18.0f,
+			bool reduce_motion = false);
 		void spawn_clash_ring(
 			const labrador::Vector2F& center,
 			const labrador::Colour& colour,
 			float duration = 0.24f,
-			float end_radius = 26.0f);
+			float end_radius = 26.0f,
+			bool reduce_motion = false);
 		void show_phase_banner(std::string text, const labrador::Colour& colour, float duration = 0.95f);
 
 		labrador::Vector2F shake_offset(bool reduce_motion) const noexcept;

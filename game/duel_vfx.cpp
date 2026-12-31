@@ -174,9 +174,10 @@ namespace manaclub::game
 		const labrador::Colour& colour,
 		std::string label,
 		float duration,
-		float arc_height)
+		float arc_height,
+		bool reduce_motion)
 	{
-		if (duration <= 0.0f || !std::isfinite(duration) || !std::isfinite(arc_height))
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration) || !std::isfinite(arc_height))
 		{
 			return;
 		}
@@ -200,9 +201,10 @@ namespace manaclub::game
 		const labrador::Vector2F& center,
 		const labrador::Colour& colour,
 		float duration,
-		float end_radius)
+		float end_radius,
+		bool reduce_motion)
 	{
-		if (duration <= 0.0f || !std::isfinite(duration) ||
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration) ||
 			end_radius <= 0.0f || !std::isfinite(end_radius))
 		{
 			return;

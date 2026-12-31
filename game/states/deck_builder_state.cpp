@@ -1086,6 +1086,7 @@ namespace manaclub::game
 		// Top slot bar.
 		if (contains(top_back_btn, pos) || contains(offset_rect_y(bottom_back_btn, eh), pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;

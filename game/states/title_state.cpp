@@ -322,12 +322,14 @@ namespace manaclub::game
 				this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
 				this->session_->persist_save();
 			});
+			this->session_->stop_rumble();
 			this->context()->push(std::move(duel));
 			return;
 		}
 
 		if (snap.limited_run.has_value())
 		{
+			this->session_->stop_rumble();
 			this->context()->push(
 				std::make_unique<LimitedState>(this->session_, *snap.limited_run));
 		}

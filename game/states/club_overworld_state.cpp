@@ -1358,12 +1358,14 @@ namespace manaclub::game
 			false);
 		if (!result.has_value())
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<ShopState>(this->session_));
 			return;
 		}
 		pending.erase(pending.begin());
 		this->session_->persist_save();
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
@@ -1371,6 +1373,7 @@ namespace manaclub::game
 
 	void ClubOverworldState::open_club_hall_list()
 	{
+		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->context()->push(std::make_unique<ClubHallState>(this->session_));
 	}
@@ -1648,7 +1651,7 @@ namespace manaclub::game
 				this->cycle_club(-1);
 				return;
 			}
-			if (ui.is_pressed(UiNavAction::tab_next) || keyboard.pressed(labrador::Key::right_bracket))
+			else if (ui.is_pressed(UiNavAction::tab_next) || keyboard.pressed(labrador::Key::right_bracket))
 			{
 				this->cycle_club(1);
 				return;
@@ -1774,6 +1777,7 @@ namespace manaclub::game
 			has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
 		if (contains(deck_rect, ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
 			return;
@@ -1829,24 +1833,28 @@ namespace manaclub::game
 		}
 		if (contains(offset_rect_y(nav_decks_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
 			return;
 		}
 		if (contains(offset_rect_y(nav_shop_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<ShopState>(this->session_));
 			return;
 		}
 		if (contains(offset_rect_y(nav_cards_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<CardGalleryState>(this->session_));
 			return;
 		}
 		if (contains(offset_rect_y(nav_menu_btn, eh), ptr.pos))
 		{
+			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->context()->push(std::make_unique<SettingsState>(
 				this->session_,

@@ -689,6 +689,8 @@ namespace manaclub::game
 		this->move_to_ = this->room_.spawn;
 		this->player_facing_ = FacingDir::up;
 		this->session_->audio.request_bgm(BgmTrack::club);
+		this->transition_.start_fade_in(
+			this->session_->palette.bg, 0.15f, this->session_->save.reduce_motion);
 	}
 
 	void ClubOverworldState::on_resume()
@@ -705,6 +707,8 @@ namespace manaclub::game
 			this->pending_toast_text_.clear();
 		}
 		this->session_->audio.request_bgm(BgmTrack::club);
+		this->transition_.start_fade_in(
+			this->session_->palette.bg, 0.15f, this->session_->save.reduce_motion);
 	}
 
 	void ClubOverworldState::refresh_view()
@@ -868,6 +872,8 @@ namespace manaclub::game
 		this->player_facing_ = facing_override;
 
 		this->session_->audio.play_sfx(SfxId::door_step, 0.7f);
+		this->transition_.start_fade_in(
+			this->session_->palette.bg, 0.15f, this->session_->save.reduce_motion);
 		if (this->hub_mode_)
 		{
 			this->show_toast("ManaClub Central Hub", 1.3f);
@@ -1516,6 +1522,7 @@ namespace manaclub::game
 	{
 		this->session_->poll_audio(dt);
 		this->anim_time_ += dt;
+		this->transition_.update(dt, this->session_->save.reduce_motion);
 		if (this->toast_timer_ > 0.0f)
 		{
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
@@ -2470,5 +2477,8 @@ namespace manaclub::game
 				truncate_text(resources, small_font, this->toast_text_, 244.0f),
 				palette.accent);
 		}
+
+		this->transition_.draw(
+			list, logical_width, this->view_height_, this->session_->save.reduce_motion);
 	}
 }

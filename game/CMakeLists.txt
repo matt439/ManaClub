@@ -25,6 +25,7 @@ add_library(ManaClubCore STATIC
     overworld_map.cpp
     duel_vfx.cpp
     duel_layout.cpp
+    screen_transition.cpp
 )
 target_include_directories(ManaClubCore PUBLIC
     "${CMAKE_SOURCE_DIR}"

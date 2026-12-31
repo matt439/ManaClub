@@ -6,6 +6,7 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 #include "game/overworld_map.h"
+#include "game/screen_transition.h"
 #include "game/ui_theme.h"
 
 #include <cstddef>
@@ -105,6 +106,7 @@ namespace manaclub::game
 		float toast_timer_ = 0.0f;
 		std::string pending_toast_text_;
 		float anim_time_ = 0.0f;
+		ScreenTransition transition_;
 
 		bool pending_victory_screen_ = false;
 		bool pending_return_to_title_ = false;

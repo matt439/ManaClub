@@ -50,9 +50,32 @@ namespace manaclub::game
 		float size = 3.0f;
 	};
 
+	struct CardFlight
+	{
+		labrador::Vector2F from{};
+		labrador::Vector2F to{};
+		labrador::Colour colour = labrador::Colour::white;
+		std::string label;
+		float timer = 0.0f;
+		float duration = 0.22f;
+		float arc_height = 18.0f;
+		labrador::Vector2F size{ 14.0f, 20.0f };
+	};
+
+	struct ClashRing
+	{
+		labrador::Vector2F center{};
+		labrador::Colour colour = labrador::Colour::white;
+		float timer = 0.0f;
+		float duration = 0.24f;
+		float start_radius = 4.0f;
+		float end_radius = 26.0f;
+	};
+
 	// Lightweight visual-effects state for duels: attack lunges, projectiles,
-	// floating damage/status tags, pixel particle bursts, phase banner, and
-	// damped screen shake (automatically suppressed when reduce_motion is true).
+	// mini-card flight arcs, combat clash rings, floating damage/status tags,
+	// pixel particle bursts, phase banner, and damped screen shake
+	// (automatically suppressed when reduce_motion is true).
 	class DuelVfxState
 	{
 	public:
@@ -77,6 +100,18 @@ namespace manaclub::game
 			const labrador::Colour& colour,
 			int count = 8,
 			float speed = 58.0f);
+		void spawn_card_flight(
+			const labrador::Vector2F& from,
+			const labrador::Vector2F& to,
+			const labrador::Colour& colour,
+			std::string label = "",
+			float duration = 0.22f,
+			float arc_height = 18.0f);
+		void spawn_clash_ring(
+			const labrador::Vector2F& center,
+			const labrador::Colour& colour,
+			float duration = 0.24f,
+			float end_radius = 26.0f);
 		void show_phase_banner(std::string text, const labrador::Colour& colour, float duration = 0.95f);
 
 		labrador::Vector2F shake_offset(bool reduce_motion) const noexcept;
@@ -85,6 +120,8 @@ namespace manaclub::game
 		std::size_t active_projectile_count() const noexcept { return this->projectiles_.size(); }
 		std::size_t active_text_count() const noexcept { return this->floating_texts_.size(); }
 		std::size_t active_particle_count() const noexcept { return this->particles_.size(); }
+		std::size_t active_flight_count() const noexcept { return this->card_flights_.size(); }
+		std::size_t active_clash_count() const noexcept { return this->clash_rings_.size(); }
 		float shake_timer() const noexcept { return this->shake_timer_; }
 		bool has_phase_banner() const noexcept { return this->banner_timer_ > 0.0f && !this->banner_text_.empty(); }
 
@@ -101,6 +138,8 @@ namespace manaclub::game
 		std::vector<DuelProjectile> projectiles_;
 		std::vector<FloatingTextPop> floating_texts_;
 		std::vector<DuelParticle> particles_;
+		std::vector<CardFlight> card_flights_;
+		std::vector<ClashRing> clash_rings_;
 		std::string banner_text_;
 		labrador::Colour banner_colour_ = labrador::Colour::white;
 		float banner_timer_ = 0.0f;

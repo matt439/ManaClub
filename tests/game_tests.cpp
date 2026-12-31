@@ -17,6 +17,7 @@
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
+#include "game/screen_transition.h"
 #include "game/ui_input.h"
 #include "game/ui_theme.h"
 #include "world/bounties.h"
@@ -27,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -1008,4 +1010,127 @@ TEST_CASE("AudioManager handles null init safely and resolves BGM fallbacks clea
 	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == puzzle);
 	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == victory);
 	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::none).valid());
+}
+
+TEST_CASE("DuelVfxState CardFlight and ClashRing lifecycle and reduce_motion suppression")
+{
+	game::DuelVfxState vfx;
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 0);
+
+	// Invalid durations / radii / NaN are safely ignored.
+	vfx.spawn_card_flight(
+		labrador::Vector2F(0.0f, 0.0f), labrador::Vector2F(10.0f, 10.0f),
+		labrador::Colour::white, "BAD", 0.0f, 12.0f);
+	vfx.spawn_card_flight(
+		labrador::Vector2F(0.0f, 0.0f), labrador::Vector2F(10.0f, 10.0f),
+		labrador::Colour::white, "NAN", std::numeric_limits<float>::quiet_NaN(), 12.0f);
+	vfx.spawn_clash_ring(labrador::Vector2F(50.0f, 50.0f), labrador::Colour::white, -0.1f, 20.0f);
+	vfx.spawn_clash_ring(labrador::Vector2F(50.0f, 50.0f), labrador::Colour::white, 0.24f, 0.0f);
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 0);
+
+	// Valid flights and clash rings decay cleanly over time.
+	vfx.spawn_card_flight(
+		labrador::Vector2F(20.0f, 300.0f), labrador::Vector2F(140.0f, 200.0f),
+		labrador::Colour(242, 193, 78), "BOLT", 0.22f, 18.0f);
+	vfx.spawn_clash_ring(
+		labrador::Vector2F(144.0f, 120.0f), labrador::Colour(220, 82, 82), 0.24f, 26.0f);
+	CHECK(vfx.active_flight_count() == 1);
+	CHECK(vfx.active_clash_count() == 1);
+
+	vfx.update(0.10f, false);
+	CHECK(vfx.active_flight_count() == 1);
+	CHECK(vfx.active_clash_count() == 1);
+
+	vfx.update(0.13f, false);
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 1);
+
+	vfx.update(0.05f, false);
+	CHECK(vfx.active_clash_count() == 0);
+
+	// reduce_motion clears active flights, clash rings, and shake immediately.
+	vfx.spawn_card_flight(
+		labrador::Vector2F(10.0f, 10.0f), labrador::Vector2F(100.0f, 100.0f),
+		labrador::Colour::white, "DRW", 0.22f, 14.0f);
+	vfx.spawn_clash_ring(
+		labrador::Vector2F(80.0f, 80.0f), labrador::Colour::white, 0.24f, 24.0f);
+	vfx.trigger_shake(3.0f, 0.20f, false);
+	CHECK(vfx.active_flight_count() == 1);
+	CHECK(vfx.active_clash_count() == 1);
+	CHECK(vfx.shake_timer() > 0.0f);
+
+	vfx.update(0.016f, true);
+	CHECK(vfx.active_flight_count() == 0);
+	CHECK(vfx.active_clash_count() == 0);
+	CHECK(vfx.shake_timer() == doctest::Approx(0.0f));
+}
+
+TEST_CASE("ScreenTransition quantizes 4-step retro fade-in/fade-out and skips instantly on reduce_motion")
+{
+	game::ScreenTransition tr;
+	CHECK_FALSE(tr.active());
+	CHECK_FALSE(tr.is_fading_out());
+	CHECK_FALSE(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	// Quantized 4-step fade-in (1.0 -> 0.75 -> 0.5 -> 0.25 -> 0.0).
+	tr.start_fade_in(labrador::Colour::black, 0.20f, false);
+	CHECK(tr.active());
+	CHECK_FALSE(tr.is_fading_out());
+	CHECK(tr.alpha() == doctest::Approx(1.0f));
+
+	tr.update(0.05f, false); // progress 0.25 -> raw 0.75
+	CHECK(tr.alpha() == doctest::Approx(0.75f));
+
+	tr.update(0.05f, false); // progress 0.50 -> raw 0.50
+	CHECK(tr.alpha() == doctest::Approx(0.50f));
+
+	tr.update(0.05f, false); // progress 0.75 -> raw 0.25
+	CHECK(tr.alpha() == doctest::Approx(0.25f));
+
+	tr.update(0.05f, false); // done
+	CHECK_FALSE(tr.active());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	// Quantized 4-step fade-out holding at 1.0 until consumed.
+	tr.start_fade_out(labrador::Colour::black, 0.20f, false);
+	CHECK(tr.active());
+	CHECK(tr.is_fading_out());
+	CHECK_FALSE(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	tr.update(0.05f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.25f));
+	tr.update(0.05f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.50f));
+	tr.update(0.05f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.75f));
+	tr.update(0.06f, false);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(1.0f));
+	CHECK(tr.consume_finished_fade_out());
+	CHECK_FALSE(tr.finished_fade_out());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	// reduce_motion skips fade-in and fade-out instantaneously.
+	tr.start_fade_in(labrador::Colour::black, 0.15f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.alpha() == doctest::Approx(0.0f));
+
+	tr.start_fade_out(labrador::Colour::black, 0.15f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+	CHECK(tr.consume_finished_fade_out());
+
+	// Enabling reduce_motion mid fade-out completes immediately.
+	tr.start_fade_out(labrador::Colour::black, 0.15f, false);
+	CHECK(tr.active());
+	tr.update(0.016f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+	tr.clear();
+	CHECK_FALSE(tr.finished_fade_out());
 }

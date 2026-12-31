@@ -30,20 +30,64 @@ namespace manaclub::game
 			return palette.border;
 		}
 
+		std::string format_land_colors_tag(const rules::CardDef& def)
+		{
+			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(def);
+			std::string tag;
+			for (std::size_t i = 0; i < colors.size(); ++i)
+			{
+				if (i > 0) tag.push_back('/');
+				tag.push_back(rules::to_char(colors[i]));
+			}
+			return tag;
+		}
+
+		std::string format_granted_bonuses(const rules::CardDef& def)
+		{
+			std::string out;
+			if (def.grants_power != 0 || def.grants_toughness != 0)
+			{
+				if (def.grants_power >= 0) out.push_back('+');
+				out += std::to_string(def.grants_power);
+				out.push_back('/');
+				if (def.grants_toughness >= 0) out.push_back('+');
+				out += std::to_string(def.grants_toughness);
+			}
+			auto append_kw = [&out](const char* label)
+			{
+				if (!out.empty()) out.push_back(' ');
+				out += label;
+			};
+			if (def.grants_keywords.has(rules::Keyword::flying)) append_kw("FLY");
+			if (def.grants_keywords.has(rules::Keyword::haste)) append_kw("HST");
+			if (def.grants_keywords.has(rules::Keyword::first_strike)) append_kw("FST");
+			if (def.grants_keywords.has(rules::Keyword::vigilance)) append_kw("VIG");
+			if (def.grants_keywords.has(rules::Keyword::deathtouch)) append_kw("DTH");
+			if (def.grants_keywords.has(rules::Keyword::trample)) append_kw("TRM");
+			if (def.grants_keywords.has(rules::Keyword::lifelink)) append_kw("LFK");
+			if (def.grants_keywords.has(rules::Keyword::reach)) append_kw("RCH");
+			return out;
+		}
+
 		std::string short_type_tag(const rules::CardDef& def)
 		{
 			switch (def.type)
 			{
 			case rules::CardType::land:
-				return def.produces.has_value()
-					? std::string("LAND +") + rules::to_char(*def.produces)
-					: "LAND";
+			{
+				const std::string tag = format_land_colors_tag(def);
+				return !tag.empty() ? ("L +" + tag) : "LAND";
+			}
 			case rules::CardType::creature:
 				return std::to_string(def.power) + "/" + std::to_string(def.toughness);
 			case rules::CardType::sorcery:
 				return "SORC";
 			case rules::CardType::instant:
 				return "INST";
+			case rules::CardType::artifact:
+				return def.is_equipment ? "EQP" : "ART";
+			case rules::CardType::enchantment:
+				return def.is_aura ? "AURA" : "ENCH";
 			}
 			return "";
 		}
@@ -57,7 +101,17 @@ namespace manaclub::game
 				if (def.keywords.has(rules::Keyword::first_strike)) return "FST";
 				if (def.keywords.has(rules::Keyword::vigilance)) return "VIG";
 				if (def.keywords.has(rules::Keyword::haste)) return "HST";
+				if (def.keywords.has(rules::Keyword::trample)) return "TRM";
+				if (def.keywords.has(rules::Keyword::lifelink)) return "LFK";
+				if (def.keywords.has(rules::Keyword::reach)) return "RCH";
 				return "CRTR";
+			}
+			if ((def.type == rules::CardType::artifact && def.is_equipment) ||
+				(def.type == rules::CardType::enchantment && def.is_aura))
+			{
+				const std::string bonus = format_granted_bonuses(def);
+				if (!bonus.empty()) return bonus;
+				return def.is_equipment ? "EQP" : "AURA";
 			}
 			switch (def.effect.kind)
 			{
@@ -79,6 +133,10 @@ namespace manaclub::game
 					std::to_string(def.effect.amount);
 			case rules::EffectKind::create_tokens:
 				return "TKN x" + std::to_string(def.effect.amount);
+			case rules::EffectKind::exile_creature:
+				return "EXILE";
+			case rules::EffectKind::counter_spell:
+				return "CNTR";
 			case rules::EffectKind::none:
 				return "";
 			}
@@ -98,6 +156,7 @@ namespace manaclub::game
 			}
 			bool has_enters = false;
 			bool has_dies = false;
+			bool has_attacks = false;
 			for (const rules::TriggerDef& trg : def.triggers)
 			{
 				if (trg.event == rules::TriggerEvent::when_enters)
@@ -108,14 +167,17 @@ namespace manaclub::game
 				{
 					has_dies = true;
 				}
+				else if (trg.event == rules::TriggerEvent::when_attacks)
+				{
+					has_attacks = true;
+				}
 			}
-			if (has_enters && !has_dies)
+			const int count = (has_enters ? 1 : 0) + (has_dies ? 1 : 0) + (has_attacks ? 1 : 0);
+			if (count == 1)
 			{
-				return "ETB";
-			}
-			if (has_dies && !has_enters)
-			{
-				return "DIES";
+				if (has_enters) return "ETB";
+				if (has_dies) return "DIES";
+				if (has_attacks) return "ATK";
 			}
 			return "TRG";
 		}
@@ -163,6 +225,14 @@ namespace manaclub::game
 				line += "token ";
 			}
 			line += rules::to_string(card.type);
+			if (card.type == rules::CardType::artifact && card.is_equipment)
+			{
+				line += " - equipment";
+			}
+			else if (card.type == rules::CardType::enchantment && card.is_aura)
+			{
+				line += " - aura";
+			}
 			if (!card.subtypes.empty())
 			{
 				line += " - ";
@@ -172,9 +242,13 @@ namespace manaclub::game
 					line += card.subtypes[i];
 				}
 			}
-			if (card.type == rules::CardType::land && card.produces.has_value())
+			if (card.type == rules::CardType::land)
 			{
-				line += " [+" + std::string(1, rules::to_char(*card.produces)) + "]";
+				const std::string tag = format_land_colors_tag(card);
+				if (!tag.empty())
+				{
+					line += " [+" + tag + "]";
+				}
 			}
 			return line;
 		}
@@ -191,7 +265,10 @@ namespace manaclub::game
 		TileHighlight highlight,
 		float flash_alpha,
 		const PackAssets* assets,
-		const TokenStackVisual* stack)
+		const TokenStackVisual* stack,
+		const rules::MatchState* match,
+		const rules::CardCatalog* catalog,
+		int attached_count)
 	{
 		const labrador::Colour accent = card_accent_colour(def, palette);
 		const labrador::Colour border = highlight_border(highlight, palette);
@@ -259,9 +336,12 @@ namespace manaclub::game
 				accent.premultiplied(0.45f));
 		}
 
+		const rules::KeywordFlags eff_kw = (match != nullptr && catalog != nullptr)
+			? rules::effective_keywords(*match, perm, *catalog)
+			: def.keywords;
 		const bool show_sick = (stack != nullptr)
-			? (stack->ready_count == 0 && stack->untapped_count > 0 && !def.keywords.has(rules::Keyword::haste))
-			: (perm.summoning_sick && !def.keywords.has(rules::Keyword::haste));
+			? (stack->ready_count == 0 && stack->untapped_count > 0 && !eff_kw.has(rules::Keyword::haste))
+			: (perm.summoning_sick && !eff_kw.has(rules::Keyword::haste));
 		if (show_sick)
 		{
 			list.draw_text(
@@ -341,10 +421,53 @@ namespace manaclub::game
 				palette.accent);
 		}
 
+		int equip_count = 0;
+		int aura_count = 0;
+		if (match != nullptr && catalog != nullptr)
+		{
+			for (const rules::Permanent& other : match->battlefield)
+			{
+				if (other.attached_to != perm.instance_id)
+				{
+					continue;
+				}
+				const rules::CardDef* odef = catalog->find(other.card_id);
+				if (odef == nullptr)
+				{
+					continue;
+				}
+				if (odef->type == rules::CardType::artifact && odef->is_equipment)
+				{
+					++equip_count;
+				}
+				else if (odef->type == rules::CardType::enchantment && odef->is_aura)
+				{
+					++aura_count;
+				}
+			}
+		}
+		const int total_attached = std::max(attached_count, equip_count + aura_count);
+		if (total_attached > 0 && stack == nullptr)
+		{
+			std::string att_text;
+			if (equip_count > 0 && aura_count > 0) att_text = "EA" + std::to_string(total_attached);
+			else if (equip_count > 0) att_text = equip_count > 1 ? ("E" + std::to_string(equip_count)) : "EQ";
+			else if (aura_count > 0) att_text = aura_count > 1 ? ("A" + std::to_string(aura_count)) : "AU";
+			else att_text = "+" + std::to_string(total_attached);
+			const float aw = std::max(14.0f, resources.measure_text(small_font, att_text).x + 4.0f);
+			const labrador::RectangleF att_box(
+				art_rect.x + 1.0f,
+				art_rect.y + art_rect.height - 9.5f,
+				aw, 9.0f);
+			list.draw_rect(att_box, equip_count > 0 ? palette.accent : palette.mana_colors[2]);
+			draw_centered_text(list, resources, small_font, att_box, att_text,
+				contrasting_ink(equip_count > 0 ? palette.accent : palette.mana_colors[2]));
+		}
+
 		// Keywords row + optional +1/+1 counter badge.
 		draw_keyword_badges(
 			list, resources, small_font,
-			rect.x + 3.0f, rect.y + 34.0f, def.keywords, palette);
+			rect.x + 3.0f, rect.y + 34.0f, eff_kw, palette);
 
 		const int shown_counters = (stack != nullptr) ? stack->max_plus_counters : perm.plus_one_counters;
 		if (shown_counters > 0)
@@ -374,10 +497,15 @@ namespace manaclub::game
 		}
 
 		// P/T box.
-		const int eff_p = rules::effective_power(perm, def);
-		const int eff_t = rules::effective_toughness(perm, def);
-		const bool buffed = (shown_counters > 0 || perm.temp_power > 0 || perm.temp_toughness > 0);
-		const bool hurt = (shown_damage > 0 || perm.temp_toughness < 0);
+		const int eff_p = (match != nullptr && catalog != nullptr)
+			? rules::effective_power(*match, perm, *catalog)
+			: rules::effective_power(perm, def);
+		const int eff_t = (match != nullptr && catalog != nullptr)
+			? rules::effective_toughness(*match, perm, *catalog)
+			: rules::effective_toughness(perm, def);
+		const bool buffed = (shown_counters > 0 || perm.temp_power > 0 || perm.temp_toughness > 0 ||
+			eff_p > def.power || eff_t > def.toughness);
+		const bool hurt = (shown_damage > 0 || perm.temp_toughness < 0 || eff_t < def.toughness);
 		const labrador::Colour pt_bg = hurt
 			? palette.danger
 			: (buffed ? palette.success : palette.panel_alt);
@@ -432,14 +560,20 @@ namespace manaclub::game
 				rect.x + rect.width - 3.0f, rect.y + 8.5f,
 				def.cost, palette, 4.0f);
 		}
-		else if (def.produces.has_value())
+		else
 		{
-			draw_mana_pip(
-				list, resources, small_font,
-				labrador::Vector2F(rect.x + rect.width - 7.5f, rect.y + 8.5f),
-				accent,
-				std::string(1, rules::to_char(*def.produces)),
-				4.2f);
+			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(def);
+			float px = rect.x + rect.width - 7.5f;
+			for (auto it = colors.rbegin(); it != colors.rend(); ++it)
+			{
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(px, rect.y + 8.5f),
+					palette.mana_colors[rules::color_index(*it)],
+					std::string(1, rules::to_char(*it)),
+					4.2f);
+				px -= 9.5f;
+			}
 		}
 
 		// Card name wrapped/truncated.
@@ -524,7 +658,10 @@ namespace manaclub::game
 		bool draw_backdrop,
 		const std::string& footer_hint,
 		const PackAssets* assets,
-		std::string_view stack_summary)
+		std::string_view stack_summary,
+		const rules::MatchState* match,
+		const rules::CardCatalog* catalog,
+		std::string_view attached_summary)
 	{
 		if (draw_backdrop)
 		{
@@ -552,14 +689,20 @@ namespace manaclub::game
 				header.x + header.width - 6.0f, header.y + header.height * 0.5f,
 				def.cost, palette, 5.5f);
 		}
-		else if (def.produces.has_value())
+		else
 		{
-			draw_mana_pip(
-				list, resources, small_font,
-				labrador::Vector2F(header.x + header.width - 12.0f, header.y + header.height * 0.5f),
-				palette.panel,
-				std::string(1, rules::to_char(*def.produces)),
-				6.0f);
+			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(def);
+			float px = header.x + header.width - 12.0f;
+			for (auto it = colors.rbegin(); it != colors.rend(); ++it)
+			{
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(px, header.y + header.height * 0.5f),
+					palette.mana_colors[rules::color_index(*it)],
+					std::string(1, rules::to_char(*it)),
+					5.5f);
+				px -= 12.5f;
+			}
 		}
 
 		// Art slot (pack PNG art or procedural fallback).
@@ -613,10 +756,13 @@ namespace manaclub::game
 		// Keyword pills & trigger indicator row.
 		float text_y = frame.y + 174.0f;
 		const char* trg_label = trigger_badge_label(def);
-		if (!def.keywords.empty() || trg_label != nullptr)
+		const rules::KeywordFlags shown_kw = (perm != nullptr && match != nullptr && catalog != nullptr)
+			? rules::effective_keywords(*match, *perm, *catalog)
+			: def.keywords;
+		if (!shown_kw.empty() || trg_label != nullptr)
 		{
 			draw_keyword_badges(
-				list, resources, small_font, frame.x + 12.0f, text_y, def.keywords, palette);
+				list, resources, small_font, frame.x + 12.0f, text_y, shown_kw, palette);
 			if (trg_label != nullptr)
 			{
 				const float tag_w = (trg_label[3] != '\0') ? 26.0f : 22.0f;
@@ -628,6 +774,29 @@ namespace manaclub::game
 					trg_label, contrasting_ink(palette.accent));
 			}
 			text_y += 14.0f;
+		}
+
+		// Optional equipment/aura stat line (equip cost + granted stats/keywords).
+		std::string equip_info;
+		if (def.type == rules::CardType::artifact && def.is_equipment)
+		{
+			equip_info = "Equip " + rules::format_mana_cost(def.equip_cost);
+			const std::string bonus = format_granted_bonuses(def);
+			if (!bonus.empty()) equip_info += " -> " + bonus;
+		}
+		else if (def.type == rules::CardType::enchantment && def.is_aura)
+		{
+			const std::string bonus = format_granted_bonuses(def);
+			if (!bonus.empty()) equip_info = "Grants " + bonus;
+		}
+		if (!equip_info.empty())
+		{
+			list.draw_text(
+				small_font,
+				truncate_text(resources, small_font, equip_info, frame.width - 24.0f),
+				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(text_y)),
+				palette.accent);
+			text_y += 12.0f;
 		}
 
 		// Rules box (handles empty or long text cleanly with clipped bounds).
@@ -691,8 +860,16 @@ namespace manaclub::game
 		// P/T & live status footer.
 		if (def.type == rules::CardType::creature)
 		{
-			const int p = perm != nullptr ? rules::effective_power(*perm, def) : def.power;
-			const int t = perm != nullptr ? rules::effective_toughness(*perm, def) : def.toughness;
+			const int p = perm != nullptr
+				? ((match != nullptr && catalog != nullptr)
+					? rules::effective_power(*match, *perm, *catalog)
+					: rules::effective_power(*perm, def))
+				: def.power;
+			const int t = perm != nullptr
+				? ((match != nullptr && catalog != nullptr)
+					? rules::effective_toughness(*match, *perm, *catalog)
+					: rules::effective_toughness(*perm, def))
+				: def.toughness;
 			std::string stat_text = std::to_string(p) + "/" + std::to_string(t);
 			if (perm != nullptr && perm->damage > 0)
 			{
@@ -710,6 +887,15 @@ namespace manaclub::game
 			list.draw_text(
 				small_font,
 				truncate_text(resources, small_font, stack_summary, max_sum_w),
+				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
+				palette.accent);
+		}
+		else if (!attached_summary.empty())
+		{
+			const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
+			list.draw_text(
+				small_font,
+				truncate_text(resources, small_font, attached_summary, max_sum_w),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
 				palette.accent);
 		}
@@ -732,7 +918,7 @@ namespace manaclub::game
 			}
 			std::string status;
 			if (perm->tapped) status += "TAPPED ";
-			if (perm->summoning_sick && !def.keywords.has(rules::Keyword::haste)) status += "SICK";
+			if (perm->summoning_sick && !shown_kw.has(rules::Keyword::haste)) status += "SICK";
 			if (!status.empty())
 			{
 				list.draw_text(

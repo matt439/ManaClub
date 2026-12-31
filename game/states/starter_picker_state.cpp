@@ -5,7 +5,7 @@
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
-#include "game/states/club_hall_state.h"
+#include "game/states/club_overworld_state.h"
 #include "game/states/title_state.h"
 
 #include <algorithm>
@@ -135,9 +135,9 @@ namespace manaclub::game
 			if (card->type == rules::CardType::land)
 			{
 				this->land_count_ += entry.count;
-				if (card->produces.has_value())
+				for (const rules::ManaColor mc : rules::card_mana_colors(*card))
 				{
-					this->deck_colors_[rules::color_index(*card->produces)] = true;
+					this->deck_colors_[rules::color_index(mc)] = true;
 				}
 				continue;
 			}
@@ -214,7 +214,7 @@ namespace manaclub::game
 			return;
 		}
 		this->session_->start_new_game_with_starter(this->current_deck_id_);
-		this->context()->transition_to(std::make_unique<ClubHallState>(this->session_));
+		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
 	}
 
 	void StarterPickerState::update(float dt)

@@ -157,6 +157,7 @@ namespace manaclub::game
 	void TitleState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
 
 		const labrador::Keyboard& keyboard = *this->app_->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -274,6 +275,7 @@ namespace manaclub::game
 		// Stylized crest banner
 		const labrador::RectangleF banner(16.0f, 18.0f, 256.0f, 110.0f);
 		draw_panel(list, banner, palette.accent, palette.panel, 2.5f);
+		draw_foil_shimmer(list, banner, this->anim_time_, session.save.reduce_motion);
 		list.draw_rect(
 			labrador::RectangleF(banner.x + 6.0f, banner.y + 6.0f, banner.width - 12.0f, 3.0f),
 			palette.accent.premultiplied(0.55f));

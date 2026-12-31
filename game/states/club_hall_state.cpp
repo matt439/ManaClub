@@ -11,6 +11,8 @@
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
 #include "game/states/title_state.h"
+#include "game/states/tournament_state.h"
+#include "game/states/profile_state.h"
 #include "game/states/victory_state.h"
 #include "world/campaign.h"
 #include "world/club.h"
@@ -31,6 +33,8 @@ namespace manaclub::game
 		constexpr std::size_t npcs_per_page = 4;
 
 		const labrador::RectangleF header_rect(8.0f, 4.0f, 272.0f, 64.0f);
+		const labrador::RectangleF cup_btn_rect(144.0f, 8.0f, 42.0f, 18.0f);
+		const labrador::RectangleF prof_btn_rect(190.0f, 8.0f, 42.0f, 18.0f);
 
 		const labrador::RectangleF deck_strip_full_rect(8.0f, 70.0f, 272.0f, 38.0f);
 		const labrador::RectangleF deck_strip_short_rect(8.0f, 70.0f, 178.0f, 38.0f);
@@ -292,7 +296,7 @@ namespace manaclub::game
 		const std::uint64_t seed = this->session_->next_rng_seed();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 
-		this->context()->push(std::make_unique<DuelState>(
+		auto duel = std::make_unique<DuelState>(
 			this->session_,
 			club_id,
 			npc,
@@ -312,7 +316,19 @@ namespace manaclub::game
 					this->pending_victory_screen_ = true;
 				}
 				return reward;
-			}));
+			},
+			false,
+			world::effective_npc_ai_tier(this->club_index_, npc, false),
+			npc.role == world::NpcRole::champion,
+			false);
+		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
+		{
+			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
+			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
+			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
+			this->session_->persist_save();
+		});
+		this->context()->push(std::move(duel));
 	}
 
 	void ClubHallState::open_bonus_booster()
@@ -398,6 +414,19 @@ namespace manaclub::game
 				this->modal_npc_index_.reset();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 			}
+			return;
+		}
+
+		if (contains(cup_btn_rect, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<TournamentState>(this->session_));
+			return;
+		}
+		if (contains(prof_btn_rect, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ProfileState>(this->session_));
 			return;
 		}
 
@@ -545,12 +574,14 @@ namespace manaclub::game
 		draw_panel(list, header_rect, header_border, palette.panel, 2.0f);
 		draw_ui_text(list, title_font, "MANACLUB",
 			labrador::Vector2F(16.0f, 7.0f), palette.accent);
+		draw_button(list, resources, small_font, cup_btn_rect, "CUP", palette, true, false, true);
+		draw_button(list, resources, small_font, prof_btn_rect, "PROF", palette);
 
 		const std::string record =
 			std::to_string(save.wins) + "W-" + std::to_string(save.losses) + "L";
 		const labrador::Vector2F record_size = resources.measure_text(small_font, record);
 		draw_ui_text(list, small_font, record,
-			labrador::Vector2F(std::floor(272.0f - record_size.x), 10.0f),
+			labrador::Vector2F(std::floor(274.0f - record_size.x), 12.0f),
 			palette.text_muted);
 
 		draw_ui_text(list, small_font,

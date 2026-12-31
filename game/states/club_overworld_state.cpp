@@ -12,6 +12,8 @@
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
 #include "game/states/title_state.h"
+#include "game/states/tournament_state.h"
+#include "game/states/profile_state.h"
 #include "game/states/victory_state.h"
 #include "world/campaign.h"
 #include "world/club.h"
@@ -909,7 +911,7 @@ namespace manaclub::game
 	{
 		if (door_pos == this->room_.door_left)
 		{
-			if (this->session_->pack.clubs.size() > 1)
+			if (!this->session_->pack.clubs.empty())
 			{
 				this->cycle_club(-1, GridPos{ 7, 4 }, FacingDir::left);
 			}
@@ -923,7 +925,7 @@ namespace manaclub::game
 		}
 		else if (door_pos == this->room_.door_right)
 		{
-			if (this->session_->pack.clubs.size() > 1)
+			if (!this->session_->pack.clubs.empty())
 			{
 				this->cycle_club(1, GridPos{ 1, 4 }, FacingDir::right);
 			}
@@ -957,12 +959,32 @@ namespace manaclub::game
 
 	std::string ClubOverworldState::interact_prompt_label() const
 	{
+		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
+		if (this->hub_mode_)
+		{
+			if (const RoomStation* st = station_at(this->room_, ahead); st != nullptr)
+			{
+				return "A: " + st->label;
+			}
+			if (ahead == this->room_.door_left && !this->session_->pack.clubs.empty())
+			{
+				return "A: Prev Club";
+			}
+			if (ahead == this->room_.door_right && !this->session_->pack.clubs.empty())
+			{
+				return "A: Next Club";
+			}
+			if (ahead == this->room_.door_bottom)
+			{
+				return "A: Club List";
+			}
+			return "Tap station or D-pad";
+		}
 		if (this->club_index_ >= this->session_->pack.clubs.size())
 		{
 			return "Tap floor to walk";
 		}
 		const auto& club = this->session_->pack.clubs[this->club_index_];
-		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
 		if (const RoomNpcPlacement* npc = npc_at(this->room_, ahead); npc != nullptr)
 		{
 			if (npc->npc_index < club.npcs.size())
@@ -974,11 +996,11 @@ namespace manaclub::game
 		{
 			return "A: " + club.badge_name;
 		}
-		if (ahead == this->room_.door_left && this->session_->pack.clubs.size() > 1)
+		if (ahead == this->room_.door_left && !this->session_->pack.clubs.empty())
 		{
 			return "A: Prev Club";
 		}
-		if (ahead == this->room_.door_right && this->session_->pack.clubs.size() > 1)
+		if (ahead == this->room_.door_right && !this->session_->pack.clubs.empty())
 		{
 			return "A: Next Club";
 		}
@@ -1004,13 +1026,10 @@ namespace manaclub::game
 			this->open_club_hall_list();
 			break;
 		case RoomStationKind::tournament:
-			this->show_toast("Cup Desk ready in Wave 6!", 1.8f);
+			this->context()->push(std::make_unique<TournamentState>(this->session_));
 			break;
 		case RoomStationKind::trophy_plinth:
-			this->show_toast(
-				"Wins: " + std::to_string(this->session_->save.wins) +
-				" | Cups: " + std::to_string(this->session_->save.tournaments_won),
-				2.0f);
+			this->context()->push(std::make_unique<ProfileState>(this->session_));
 			break;
 		}
 	}

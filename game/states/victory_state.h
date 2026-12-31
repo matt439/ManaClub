@@ -28,5 +28,6 @@ namespace manaclub::game
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
+		float anim_time_ = 0.0f;
 	};
 }

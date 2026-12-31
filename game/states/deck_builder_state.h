@@ -84,6 +84,7 @@ namespace manaclub::game
 
 		void open_inspector(const std::string& card_id);
 		void close_inspector();
+		void apply_auto_lands();
 		void show_toast(const std::string& text, float duration = 1.8f);
 
 		void handle_tap(const labrador::Vector2F& pos);
@@ -117,6 +118,9 @@ namespace manaclub::game
 		void draw_rename_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
+		void draw_stats_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
 		void draw_toast(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
@@ -137,12 +141,14 @@ namespace manaclub::game
 		std::vector<std::string> filtered_card_ids_;
 
 		world::DeckValidationResult validation_;
+		world::DeckStats deck_stats_;
 		std::array<int, 6> curve_buckets_{};
 		int land_count_ = 0;
 		int creature_count_ = 0;
 		int spell_count_ = 0;
 		int total_count_ = 0;
 
+		bool stats_modal_open_ = false;
 		bool rename_open_ = false;
 		std::string rename_draft_;
 		float cursor_timer_ = 0.0f;

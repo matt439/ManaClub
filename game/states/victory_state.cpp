@@ -85,6 +85,7 @@ namespace manaclub::game
 	void VictoryState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
 
 		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -155,6 +156,7 @@ namespace manaclub::game
 		// Champion badge showcase
 		const labrador::RectangleF badge_panel(16.0f, 86.0f, 256.0f, 134.0f);
 		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
+		draw_foil_shimmer(list, badge_panel, this->anim_time_, session.save.reduce_motion);
 
 		// Decorative pixel confetti around the champion badge
 		struct ConfettiDot

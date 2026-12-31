@@ -30,6 +30,8 @@ namespace manaclub::game
 		void adjust_sfx_volume(int step_delta);
 		void adjust_music_volume(int step_delta);
 		void toggle_muted();
+		void cycle_display_filter();
+		void toggle_reduce_motion();
 		void persist_if_saved();
 		void open_reset_modal();
 		void confirm_reset_save();

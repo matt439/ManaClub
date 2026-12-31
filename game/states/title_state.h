@@ -42,5 +42,6 @@ namespace manaclub::game
 
 		bool confirm_overwrite_ = false;
 		std::string overwrite_message_;
+		float anim_time_ = 0.0f;
 	};
 }

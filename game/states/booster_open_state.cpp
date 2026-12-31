@@ -999,7 +999,11 @@ namespace manaclub::game
 				palette.accent);
 		}
 
-		// Brief white pop flash settling over the card.
+		// Brief white pop flash settling over the card + rare foil shimmer.
+		if (def->rarity == rules::CardRarity::rare)
+		{
+			draw_foil_shimmer(list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion);
+		}
 		if (t < 0.72f)
 		{
 			const float card_flash = (1.0f - (t - 0.35f) / 0.37f) * 0.35f;
@@ -1189,6 +1193,12 @@ namespace manaclub::game
 						pull.rarity == rules::CardRarity::uncommon,
 						pull.rarity == rules::CardRarity::rare,
 						&this->session_->assets);
+					if (pull.rarity == rules::CardRarity::rare)
+					{
+						draw_foil_shimmer(list, card,
+							this->elapsed_time_ + static_cast<float>(slot) * 0.45f,
+							this->session_->save.reduce_motion);
+					}
 				}
 				else
 				{

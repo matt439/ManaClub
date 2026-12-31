@@ -2279,18 +2279,28 @@ def main() -> None:
         synthesize_boss_bgm,
     )
     from demo_v25_assets import make_v25_card_art, make_v25_hub_stations
+    from demo_v3_assets import make_v3_card_art, make_v3_hub_stations
 
     art_only = "--art-only" in sys.argv[1:]
     ART_DIR.mkdir(parents=True, exist_ok=True)
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
-    full_card_art = list(CARD_ART_LIST) + make_v2_card_art(PixelCanvas) + make_v25_card_art(PixelCanvas)
+    full_card_art = (
+        list(CARD_ART_LIST)
+        + make_v2_card_art(PixelCanvas)
+        + make_v25_card_art(PixelCanvas)
+        + make_v3_card_art(PixelCanvas)
+    )
     full_portraits = list(PORTRAIT_LIST) + make_v2_portraits(PixelCanvas)
     full_badges = list(BADGE_LIST) + make_v2_badges(PixelCanvas)
-    overworld_items = make_overworld_sprites(PixelCanvas) + make_v25_hub_stations(PixelCanvas)
+    overworld_items = (
+        make_overworld_sprites(PixelCanvas)
+        + make_v25_hub_stations(PixelCanvas)
+        + make_v3_hub_stations(PixelCanvas)
+    )
 
     ca_w, ca_h, ca_c, ca_n = build_spritesheet(
-        full_card_art, 10, 13, 48, 32,
+        full_card_art, 10, 15, 48, 32,
         ART_DIR / "card_art.png", ART_DIR / "card_art.json",
         transparent=False,
     )
@@ -2305,7 +2315,7 @@ def main() -> None:
         transparent=True,
     )
     ow_w, ow_h, ow_c, ow_n = build_spritesheet(
-        overworld_items, 8, 5, 16, 16,
+        overworld_items, 8, 6, 16, 16,
         ART_DIR / "overworld.png", ART_DIR / "overworld.json",
         transparent=True,
     )

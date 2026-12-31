@@ -1518,7 +1518,7 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 	}
 }
 
-TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve against master AI")
+TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 18 lethal puzzles solve against master AI")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const rules::CardCatalog catalog(pack.cards);
@@ -1592,7 +1592,7 @@ TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve a
 	CHECK(has_fetch);
 
 	// 2) Verify exactly 12 puzzles (4 easy, 4 medium, 4 hard).
-	REQUIRE(pack.puzzles.size() == 12);
+	REQUIRE(pack.puzzles.size() == 18);
 	int easy_count = 0;
 	int medium_count = 0;
 	int hard_count = 0;
@@ -1604,13 +1604,13 @@ TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve a
 		CHECK(p.opponent_ai_tier == rules::AiDifficulty::master);
 		CHECK(p.reward_currency >= 0);
 		CHECK(p.turn_limit >= 1);
-		CHECK(p.turn_limit <= 2);
+		CHECK(p.turn_limit <= 3);
 		CHECK_FALSE(p.description.empty());
 		CHECK_FALSE(p.hint.empty());
 	}
-	CHECK(easy_count == 4);
-	CHECK(medium_count == 4);
-	CHECK(hard_count == 4);
+	CHECK(easy_count == 6);
+	CHECK(medium_count == 6);
+	CHECK(hard_count == 6);
 
 	// Helper lambdas for replaying exact legal human moves vs master AI.
 	auto find_hand_idx = [](const rules::MatchState& m, int player, std::string_view card_id) -> std::size_t
@@ -1950,6 +1950,114 @@ TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve a
 			}
 			REQUIRE(guard < 100);
 		}
+		else if (p.id == "pz_easy_modal_choice")
+		{
+			const int wall = find_perm_id(m, 1, "demo_bastion_wall");
+			const std::size_t idx = find_hand_idx(m, 0, "demo_dawn_decree");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, idx));
+			rules::CastOptions opts;
+			opts.chosen_mode = 2; // Tap Threat
+			opts.target = { rules::TargetKind::permanent, wall };
+			REQUIRE(rules::cast_spell(m, catalog, 0, idx, opts));
+			resolve_stack(m, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_easy_flashback_finish")
+		{
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier);
+			REQUIRE_FALSE(m.players[0].graveyard.empty());
+			std::size_t gy_idx = 0;
+			bool found = false;
+			for (std::size_t i = 0; i < m.players[0].graveyard.size(); ++i)
+			{
+				if (m.players[0].graveyard[i] == "demo_ember_reprise")
+				{
+					gy_idx = i;
+					found = true;
+					break;
+				}
+			}
+			REQUIRE(found);
+			REQUIRE(rules::can_cast_flashback(m, catalog, 0, gy_idx));
+			rules::CastOptions opts;
+			opts.target = face;
+			REQUIRE(rules::cast_flashback(m, catalog, 0, gy_idx, opts));
+			resolve_stack(m, tier);
+			// Flashback invariant: card must be exiled, not left in graveyard.
+			CHECK(std::find(m.players[0].exile.begin(), m.players[0].exile.end(), "demo_ember_reprise") != m.players[0].exile.end());
+		}
+		else if (p.id == "pz_med_cycle_lethal")
+		{
+			const std::size_t cyc_idx = find_hand_idx(m, 0, "demo_spark_cyclist");
+			REQUIRE(rules::can_cycle_card(m, catalog, 0, cyc_idx));
+			REQUIRE(rules::cycle_card(m, catalog, 0, cyc_idx));
+			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::player, 1 }, {}, tier);
+		}
+		else if (p.id == "pz_med_x_burn")
+		{
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
+			const std::size_t burst_idx = find_hand_idx(m, 0, "demo_cinder_burst");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, burst_idx));
+			REQUIRE(rules::max_affordable_x(m, catalog, 0, burst_idx, face) == 3);
+			rules::CastOptions opts;
+			opts.chosen_x = 3;
+			opts.target = face;
+			REQUIRE(rules::cast_spell(m, catalog, 0, burst_idx, opts));
+			resolve_stack(m, tier, face);
+		}
+		else if (p.id == "pz_hard_sacrifice_chain")
+		{
+			const int imp = find_perm_id(m, 0, "demo_ash_imp");
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			const std::size_t bargain_idx = find_hand_idx(m, 0, "demo_dusk_bargain");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, bargain_idx));
+			rules::CastOptions b_opts;
+			b_opts.additional_cost_perm_id = imp;
+			REQUIRE(rules::cast_spell(m, catalog, 0, bargain_idx, b_opts));
+			resolve_stack(m, tier, face);
+			const std::size_t gamble_idx = find_hand_idx(m, 0, "demo_wild_gamble");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, gamble_idx));
+			const std::size_t disc_idx = (gamble_idx == 0) ? 1 : 0;
+			rules::CastOptions g_opts;
+			g_opts.target = face;
+			g_opts.additional_cost_hand_index = disc_idx;
+			REQUIRE(rules::cast_spell(m, catalog, 0, gamble_idx, g_opts));
+			resolve_stack(m, tier, face);
+		}
+		else if (p.id == "pz_hard_saga_finish")
+		{
+			cast_and_resolve(m, "demo_ledger_of_ash", {}, {}, tier);
+			// Pass Turn 1 without attacking so Grove Stag stays safe against Iron Golem.
+			pass_to_phase(m, rules::Phase::combat_attackers, tier);
+			REQUIRE(rules::declare_attackers(m, catalog, 0, {}));
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number < 3 && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m) || m.turn_number >= 3) break;
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+			REQUIRE(m.turn_number == 3);
+			// Advance to Main 1 so Chapter II resolves and sacrifices Iron Golem.
+			pass_to_phase(m, rules::Phase::main_1, tier);
+			resolve_stack(m, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
 		else
 		{
 			FAIL("Unhandled puzzle id: " << p.id);
@@ -1965,7 +2073,7 @@ TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve a
 		++solved_count;
 	}
 
-	CHECK(solved_count == 12);
+	CHECK(solved_count == 18);
 }
 
 TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, and LimitedRunState losslessly")

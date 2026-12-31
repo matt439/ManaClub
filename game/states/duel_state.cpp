@@ -616,7 +616,7 @@ namespace manaclub::game
 				this->match_ = rules::create_match_with_mulligan(
 					d0, d1, seed, human_player,
 					this->session_->pack.max_creature_slots,
-					rules::default_max_support_slots);
+					this->session_->pack.max_support_slots);
 			}
 		}
 		else
@@ -632,7 +632,7 @@ namespace manaclub::game
 			this->match_ = rules::create_match_with_mulligan(
 				d0, d1, seed, human_player,
 				this->session_->pack.max_creature_slots,
-				rules::default_max_support_slots);
+				this->session_->pack.max_support_slots);
 		}
 		this->selected_hand_index_.reset();
 		this->targeting_hand_index_.reset();

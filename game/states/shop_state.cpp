@@ -209,6 +209,10 @@ namespace manaclub::game
 			{
 				return true;
 			}
+			if (card.type == rules::CardType::land && rules::card_produces_color(card, *filter))
+			{
+				return true;
+			}
 			if (card.cost.colored[rules::color_index(*filter)] > 0)
 			{
 				return true;
@@ -243,6 +247,12 @@ namespace manaclub::game
 				break;
 			case rules::CardType::land:
 				tag = "LAND";
+				break;
+			case rules::CardType::artifact:
+				tag = card.is_equipment ? "EQP" : "ART";
+				break;
+			case rules::CardType::enchantment:
+				tag = card.is_aura ? "AURA" : "ENCH";
 				break;
 			}
 			tag += " ";

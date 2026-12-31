@@ -18,7 +18,8 @@ namespace manaclub::game
 		SettingsState(
 			std::shared_ptr<GameSession> session,
 			bool allow_reset_save = true,
-			std::function<void()> on_reset_save = {});
+			std::function<void()> on_reset_save = {},
+			bool allow_pack_switch = true);
 
 		void init() override;
 		void update(float dt) override;
@@ -32,6 +33,12 @@ namespace manaclub::game
 		void toggle_muted();
 		void cycle_display_filter();
 		void toggle_reduce_motion();
+		void toggle_ai_speed();
+		void cycle_pack();
+		void export_save();
+		void request_import_save();
+		void apply_imported_save_json(const std::string& json);
+		void show_toast(const std::string& text, bool is_error = false, float duration = 2.6f);
 		void persist_if_saved();
 		void open_reset_modal();
 		void confirm_reset_save();
@@ -39,6 +46,7 @@ namespace manaclub::game
 		std::shared_ptr<GameSession> session_;
 		bool allow_reset_save_ = true;
 		std::function<void()> on_reset_save_;
+		bool allow_pack_switch_ = true;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
@@ -46,5 +54,8 @@ namespace manaclub::game
 
 		bool confirm_reset_ = false;
 		std::string reset_message_;
+		std::string toast_text_;
+		bool toast_is_error_ = false;
+		float toast_timer_ = 0.0f;
 	};
 }

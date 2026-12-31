@@ -138,7 +138,7 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v2);
 			}
-			else if (save.schema_version == world::current_save_schema_version)
+			else if (save.schema_version == 3)
 			{
 				constexpr std::array<std::string_view, 27> allowed_v3 = {
 					"schema_version",
@@ -171,11 +171,49 @@ namespace manaclub::game
 				};
 				root.reject_unknown_keys(allowed_v3);
 			}
+			else if (save.schema_version == world::current_save_schema_version)
+			{
+				constexpr std::array<std::string_view, 32> allowed_v4 = {
+					"schema_version",
+					"pack_id",
+					"selected_deck_id",
+					"currency",
+					"wins",
+					"losses",
+					"draws",
+					"defeated_npc_ids",
+					"earned_badge_club_ids",
+					"collection",
+					"custom_decks",
+					"active_deck_slot",
+					"pending_bonus_boosters",
+					"champion_defeated",
+					"sfx_volume",
+					"music_volume",
+					"muted",
+					"display_filter",
+					"reduce_motion",
+					"tournaments_won",
+					"best_tournament_round",
+					"current_win_streak",
+					"best_win_streak",
+					"total_damage_dealt",
+					"total_spells_cast",
+					"total_creatures_summoned",
+					"rematch_defeated_npc_ids",
+					"ai_speed",
+					"solved_puzzle_ids",
+					"limited_runs_completed",
+					"limited_trophies",
+					"best_limited_wins",
+				};
+				root.reject_unknown_keys(allowed_v4);
+			}
 			else
 			{
 				throw std::runtime_error(
 					root.where() + ": unsupported save schema_version " +
-					std::to_string(save.schema_version) + " (expected 1, 2, or 3).");
+					std::to_string(save.schema_version) + " (expected 1, 2, 3, or 4).");
 			}
 
 			save.pack_id = root.string("pack_id");
@@ -206,7 +244,7 @@ namespace manaclub::game
 				}
 				catch (const std::invalid_argument& err)
 				{
-					throw std::runtime_error(root.where() + ": " + err.what());
+					throw std::runtime_error(root.where() + " field 'display_filter': " + err.what());
 				}
 				save.reduce_motion = root.boolean("reduce_motion");
 				save.tournaments_won = root.integer("tournaments_won");
@@ -217,6 +255,21 @@ namespace manaclub::game
 				save.total_spells_cast = root.integer("total_spells_cast");
 				save.total_creatures_summoned = root.integer("total_creatures_summoned");
 				save.rematch_defeated_npc_ids = read_string_array(root, "rematch_defeated_npc_ids");
+			}
+			if (save.schema_version >= 4)
+			{
+				try
+				{
+					save.ai_speed = world::parse_ai_speed(root.string("ai_speed"));
+				}
+				catch (const std::invalid_argument& err)
+				{
+					throw std::runtime_error(root.where() + " field 'ai_speed': " + err.what());
+				}
+				save.solved_puzzle_ids = read_string_array(root, "solved_puzzle_ids");
+				save.limited_runs_completed = root.integer("limited_runs_completed");
+				save.limited_trophies = root.integer("limited_trophies");
+				save.best_limited_wins = root.integer("best_limited_wins");
 			}
 
 			return save;
@@ -306,6 +359,15 @@ namespace manaclub::game
 		writer.key("total_creatures_summoned");
 		writer.integer(static_cast<std::int64_t>(save.total_creatures_summoned));
 		write_string_array(writer, "rematch_defeated_npc_ids", save.rematch_defeated_npc_ids);
+		writer.key("ai_speed");
+		writer.string(world::to_string(save.ai_speed));
+		write_string_array(writer, "solved_puzzle_ids", save.solved_puzzle_ids);
+		writer.key("limited_runs_completed");
+		writer.integer(static_cast<std::int64_t>(save.limited_runs_completed));
+		writer.key("limited_trophies");
+		writer.integer(static_cast<std::int64_t>(save.limited_trophies));
+		writer.key("best_limited_wins");
+		writer.integer(static_cast<std::int64_t>(save.best_limited_wins));
 		writer.end_object();
 		return writer.finish();
 	}

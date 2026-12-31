@@ -61,6 +61,7 @@ namespace manaclub::game
 			if (def.grants_keywords.has(rules::Keyword::flying)) append_kw("FLY");
 			if (def.grants_keywords.has(rules::Keyword::haste)) append_kw("HST");
 			if (def.grants_keywords.has(rules::Keyword::first_strike)) append_kw("FST");
+			if (def.grants_keywords.has(rules::Keyword::double_strike)) append_kw("2ST");
 			if (def.grants_keywords.has(rules::Keyword::vigilance)) append_kw("VIG");
 			if (def.grants_keywords.has(rules::Keyword::deathtouch)) append_kw("DTH");
 			if (def.grants_keywords.has(rules::Keyword::trample)) append_kw("TRM");
@@ -71,6 +72,9 @@ namespace manaclub::game
 			if (def.grants_keywords.has(rules::Keyword::indestructible)) append_kw("IND");
 			if (def.grants_keywords.has(rules::Keyword::defender)) append_kw("DEF");
 			if (def.grants_keywords.has(rules::Keyword::flash)) append_kw("FLS");
+			if (def.grants_keywords.has(rules::Keyword::prowess)) append_kw("PRW");
+			if (def.grants_keywords.has(rules::Keyword::cant_attack)) append_kw("!ATK");
+			if (def.grants_keywords.has(rules::Keyword::cant_block)) append_kw("!BLK");
 			return out;
 		}
 
@@ -99,84 +103,7 @@ namespace manaclub::game
 
 		std::string short_effect_hint(const rules::CardDef& def)
 		{
-			if (def.type == rules::CardType::creature)
-			{
-				if (def.keywords.has(rules::Keyword::flying)) return "FLY";
-				if (def.keywords.has(rules::Keyword::deathtouch)) return "DTH";
-				if (def.keywords.has(rules::Keyword::first_strike)) return "FST";
-				if (def.keywords.has(rules::Keyword::vigilance)) return "VIG";
-				if (def.keywords.has(rules::Keyword::haste)) return "HST";
-				if (def.keywords.has(rules::Keyword::trample)) return "TRM";
-				if (def.keywords.has(rules::Keyword::lifelink)) return "LFK";
-				if (def.keywords.has(rules::Keyword::reach)) return "RCH";
-				if (def.keywords.has(rules::Keyword::menace)) return "MEN";
-				if (def.keywords.has(rules::Keyword::hexproof)) return "HEX";
-				if (def.keywords.has(rules::Keyword::indestructible)) return "IND";
-				if (def.keywords.has(rules::Keyword::defender)) return "DEF";
-				if (def.keywords.has(rules::Keyword::flash)) return "FLS";
-				return "CRTR";
-			}
-			if ((def.type == rules::CardType::artifact && def.is_equipment) ||
-				(def.type == rules::CardType::enchantment && def.is_aura))
-			{
-				const std::string bonus = format_granted_bonuses(def);
-				if (!bonus.empty()) return bonus;
-				return def.is_equipment ? "EQP" : "AURA";
-			}
-			const auto effs = rules::resolved_effects(def.effect, def.effects);
-			if (effs.empty())
-			{
-				return !def.activated_abilities.empty() ? "ACT" : "";
-			}
-			const rules::SpellEffect& eff = effs.front();
-			switch (eff.kind)
-			{
-			case rules::EffectKind::deal_damage:
-				return "DMG " + std::to_string(eff.amount);
-			case rules::EffectKind::destroy_creature:
-				return "KILL";
-			case rules::EffectKind::tap_creature:
-				return "TAP";
-			case rules::EffectKind::buff_until_eot:
-				return "+" + std::to_string(eff.power_delta) + "/+" +
-					std::to_string(eff.toughness_delta);
-			case rules::EffectKind::draw_cards:
-				return "DRAW " + std::to_string(eff.amount);
-			case rules::EffectKind::gain_life:
-				return "LIFE +" + std::to_string(eff.amount);
-			case rules::EffectKind::add_plus_counters:
-				return "+" + std::to_string(eff.amount) + "/+" +
-					std::to_string(eff.amount);
-			case rules::EffectKind::create_tokens:
-				return "TKN x" + std::to_string(eff.amount);
-			case rules::EffectKind::exile_creature:
-				return "EXILE";
-			case rules::EffectKind::counter_spell:
-				return "CNTR";
-			case rules::EffectKind::deal_damage_all:
-				return "ALL " + std::to_string(eff.amount);
-			case rules::EffectKind::destroy_all_creatures:
-				return "WIPE";
-			case rules::EffectKind::bounce_creature:
-				return "BNCE";
-			case rules::EffectKind::destroy_support:
-				return "SHAT";
-			case rules::EffectKind::scry:
-				return "SCRY " + std::to_string(eff.amount);
-			case rules::EffectKind::mill:
-				return "MILL " + std::to_string(eff.amount);
-			case rules::EffectKind::discard_opponent:
-				return "DISC " + std::to_string(eff.amount);
-			case rules::EffectKind::reanimate_creature:
-				return "REAN";
-			case rules::EffectKind::return_from_graveyard:
-				return "REGN";
-			case rules::EffectKind::add_mana:
-				return "+MANA";
-			case rules::EffectKind::none:
-				return !def.activated_abilities.empty() ? "ACT" : "";
-			}
-			return "";
+			return format_card_effect_hint(def);
 		}
 
 		std::string_view card_art_key(const rules::CardDef& def) noexcept
@@ -186,36 +113,7 @@ namespace manaclub::game
 
 		const char* trigger_badge_label(const rules::CardDef& def) noexcept
 		{
-			if (def.triggers.empty())
-			{
-				return !def.activated_abilities.empty() ? "ACT" : nullptr;
-			}
-			bool has_enters = false;
-			bool has_dies = false;
-			bool has_attacks = false;
-			for (const rules::TriggerDef& trg : def.triggers)
-			{
-				if (trg.event == rules::TriggerEvent::when_enters)
-				{
-					has_enters = true;
-				}
-				else if (trg.event == rules::TriggerEvent::when_dies)
-				{
-					has_dies = true;
-				}
-				else if (trg.event == rules::TriggerEvent::when_attacks)
-				{
-					has_attacks = true;
-				}
-			}
-			const int count = (has_enters ? 1 : 0) + (has_dies ? 1 : 0) + (has_attacks ? 1 : 0);
-			if (count == 1)
-			{
-				if (has_enters) return "ETB";
-				if (has_dies) return "DIES";
-				if (has_attacks) return "ATK";
-			}
-			return "TRG";
+			return format_card_trigger_badge(def);
 		}
 
 		const char* rarity_short_label(rules::CardRarity rarity) noexcept
@@ -288,6 +186,169 @@ namespace manaclub::game
 			}
 			return line;
 		}
+	}
+
+	std::string format_ward_label(int ward_cost)
+	{
+		if (ward_cost <= 0)
+		{
+			return {};
+		}
+		return "WARD " + std::to_string(ward_cost);
+	}
+
+	std::string format_card_effect_hint(const rules::CardDef& def)
+	{
+		if (def.type == rules::CardType::creature)
+		{
+			if (def.keywords.has(rules::Keyword::double_strike)) return "2ST";
+			if (def.keywords.has(rules::Keyword::flying)) return "FLY";
+			if (def.keywords.has(rules::Keyword::deathtouch)) return "DTH";
+			if (def.keywords.has(rules::Keyword::first_strike)) return "FST";
+			if (def.keywords.has(rules::Keyword::prowess)) return "PRW";
+			if (def.keywords.has(rules::Keyword::vigilance)) return "VIG";
+			if (def.keywords.has(rules::Keyword::haste)) return "HST";
+			if (def.keywords.has(rules::Keyword::trample)) return "TRM";
+			if (def.keywords.has(rules::Keyword::lifelink)) return "LFK";
+			if (def.keywords.has(rules::Keyword::reach)) return "RCH";
+			if (def.keywords.has(rules::Keyword::menace)) return "MEN";
+			if (def.keywords.has(rules::Keyword::hexproof)) return "HEX";
+			if (def.keywords.has(rules::Keyword::indestructible)) return "IND";
+			if (def.keywords.has(rules::Keyword::cant_attack)) return "!ATK";
+			if (def.keywords.has(rules::Keyword::cant_block)) return "!BLK";
+			if (def.keywords.has(rules::Keyword::defender)) return "DEF";
+			if (def.keywords.has(rules::Keyword::flash)) return "FLS";
+			if (def.ward_cost > 0) return format_ward_label(def.ward_cost);
+			return "CRTR";
+		}
+		if ((def.type == rules::CardType::artifact && def.is_equipment) ||
+			(def.type == rules::CardType::enchantment && def.is_aura))
+		{
+			const std::string bonus = format_granted_bonuses(def);
+			if (!bonus.empty()) return bonus;
+			return def.is_equipment ? "EQP" : "AURA";
+		}
+		const auto effs = rules::resolved_effects(def.effect, def.effects);
+		if (effs.empty())
+		{
+			return !def.activated_abilities.empty() ? "ACT" : "";
+		}
+		const rules::SpellEffect& eff = effs.front();
+		switch (eff.kind)
+		{
+		case rules::EffectKind::deal_damage:
+			return "DMG " + std::to_string(eff.amount);
+		case rules::EffectKind::destroy_creature:
+			return "KILL";
+		case rules::EffectKind::tap_creature:
+			return "TAP";
+		case rules::EffectKind::buff_until_eot:
+			return "+" + std::to_string(eff.power_delta) + "/+" +
+				std::to_string(eff.toughness_delta);
+		case rules::EffectKind::draw_cards:
+			return "DRAW " + std::to_string(eff.amount);
+		case rules::EffectKind::gain_life:
+			return "LIFE +" + std::to_string(eff.amount);
+		case rules::EffectKind::add_plus_counters:
+			return "+" + std::to_string(eff.amount) + "/+" +
+				std::to_string(eff.amount);
+		case rules::EffectKind::create_tokens:
+			return "TKN x" + std::to_string(eff.amount);
+		case rules::EffectKind::exile_creature:
+			return "EXILE";
+		case rules::EffectKind::counter_spell:
+			return "CNTR";
+		case rules::EffectKind::deal_damage_all:
+			return "ALL " + std::to_string(eff.amount);
+		case rules::EffectKind::destroy_all_creatures:
+			return "WIPE";
+		case rules::EffectKind::bounce_creature:
+			return "BNCE";
+		case rules::EffectKind::destroy_support:
+			return "SHAT";
+		case rules::EffectKind::scry:
+			return "SCRY " + std::to_string(eff.amount);
+		case rules::EffectKind::mill:
+			return "MILL " + std::to_string(eff.amount);
+		case rules::EffectKind::discard_opponent:
+			return "DISC " + std::to_string(eff.amount);
+		case rules::EffectKind::reanimate_creature:
+			return "REAN";
+		case rules::EffectKind::return_from_graveyard:
+			return "REGN";
+		case rules::EffectKind::add_mana:
+			return "+MANA";
+		case rules::EffectKind::fight:
+			return "FGHT";
+		case rules::EffectKind::opponent_sacrifices:
+			return "SAC " + std::to_string(std::max(1, eff.amount));
+		case rules::EffectKind::drain_life:
+			return "DRN " + std::to_string(eff.amount);
+		case rules::EffectKind::fetch_basic_land:
+			return "LAND";
+		case rules::EffectKind::none:
+			return !def.activated_abilities.empty() ? "ACT" : "";
+		}
+		return "";
+	}
+
+	const char* format_card_trigger_badge(const rules::CardDef& def) noexcept
+	{
+		if (def.triggers.empty())
+		{
+			return !def.activated_abilities.empty() ? "ACT" : nullptr;
+		}
+		std::uint32_t mask = 0;
+		for (const rules::TriggerDef& trg : def.triggers)
+		{
+			mask |= (std::uint32_t{ 1 } << static_cast<std::uint32_t>(trg.event));
+		}
+		int distinct = 0;
+		for (std::uint32_t m = mask; m != 0; m &= (m - 1))
+		{
+			++distinct;
+		}
+		if (distinct != 1)
+		{
+			return "TRG";
+		}
+		switch (def.triggers.front().event)
+		{
+		case rules::TriggerEvent::when_enters: return "ETB";
+		case rules::TriggerEvent::when_dies: return "DIES";
+		case rules::TriggerEvent::when_attacks: return "ATK";
+		case rules::TriggerEvent::when_deals_combat_damage: return "HIT";
+		case rules::TriggerEvent::at_upkeep: return "UPK";
+		case rules::TriggerEvent::at_end_step: return "END";
+		case rules::TriggerEvent::when_cast_noncreature: return "CST";
+		case rules::TriggerEvent::when_gains_life: return "LFE";
+		case rules::TriggerEvent::when_any_creature_dies: return "MORT";
+		}
+		return "TRG";
+	}
+
+	std::string format_combat_trade_badge(
+		bool self_dies,
+		bool opponent_dies,
+		int trample_damage)
+	{
+		if (trample_damage > 0)
+		{
+			return "TRMP " + std::to_string(trample_damage);
+		}
+		if (self_dies && opponent_dies)
+		{
+			return "TRADE";
+		}
+		if (opponent_dies)
+		{
+			return "KILL";
+		}
+		if (self_dies)
+		{
+			return "DIES";
+		}
+		return {};
 	}
 
 	void draw_compact_creature_tile(
@@ -387,6 +448,26 @@ namespace manaclub::game
 				"Z",
 				labrador::Vector2F(std::floor(art_rect.x + 2.0f), std::floor(art_rect.y + 1.0f)),
 				palette.text_muted);
+		}
+
+		const int shown_ward = (match != nullptr && catalog != nullptr)
+			? rules::effective_ward_cost(*match, perm, *catalog)
+			: def.ward_cost;
+		if (shown_ward > 0 && stack == nullptr)
+		{
+			const std::string ward_text = format_ward_label(shown_ward);
+			const float ww = std::min(
+				art_rect.width - 2.0f,
+				std::max(28.0f, resources.measure_text(small_font, ward_text).x + 4.0f));
+			const labrador::RectangleF ward_box(
+				art_rect.x + art_rect.width - ww - 1.0f,
+				art_rect.y + art_rect.height - 9.5f,
+				ww,
+				9.0f);
+			list.draw_rect(ward_box, palette.mana_colors[1]);
+			draw_centered_text(
+				list, resources, small_font, ward_box,
+				ward_text, contrasting_ink(palette.mana_colors[1]));
 		}
 
 		if (stack != nullptr)
@@ -645,13 +726,22 @@ namespace manaclub::game
 			3.0f,
 			rarity_colour(def.rarity, palette));
 
-		// Trigger tag + keywords / short effect hint.
+		// Trigger tag + ward + keywords / short effect hint.
 		const char* trg_label = trigger_badge_label(def);
+		const std::string ward_label = format_ward_label(def.ward_cost);
 		if (def.type == rules::CardType::creature && !def.keywords.empty())
 		{
 			draw_keyword_badges(
 				list, resources, small_font,
 				rect.x + 4.0f, rect.y + 56.0f, def.keywords, palette);
+		}
+		else if (!ward_label.empty())
+		{
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(rect.x + 2.0f, rect.y + 54.0f, rect.width - 4.0f, 12.0f),
+				ward_label,
+				palette.mana_colors[1]);
 		}
 		else if (trg_label == nullptr)
 		{
@@ -664,7 +754,9 @@ namespace manaclub::game
 
 		if (trg_label != nullptr)
 		{
-			const float tag_w = (trg_label[3] != '\0') ? 21.0f : 18.0f;
+			const float tag_w = std::min(
+				rect.width - 6.0f,
+				std::max(18.0f, resources.measure_text(small_font, trg_label).x + 4.0f));
 			const float tag_x = (def.type == rules::CardType::creature && !def.keywords.empty())
 				? (rect.x + rect.width - 3.0f - tag_w)
 				: std::floor(rect.x + (rect.width - tag_w) * 0.5f);
@@ -800,25 +892,39 @@ namespace manaclub::game
 				rar_colour);
 		}
 
-		// Keyword pills & trigger indicator row.
+		// Keyword pills, ward cost & trigger indicator row.
 		float text_y = frame.y + 174.0f;
 		const char* trg_label = trigger_badge_label(def);
 		const rules::KeywordFlags shown_kw = (perm != nullptr && match != nullptr && catalog != nullptr)
 			? rules::effective_keywords(*match, *perm, *catalog)
 			: def.keywords;
-		if (!shown_kw.empty() || trg_label != nullptr)
+		const int shown_ward = (perm != nullptr && match != nullptr && catalog != nullptr)
+			? rules::effective_ward_cost(*match, *perm, *catalog)
+			: def.ward_cost;
+		const std::string ward_label = format_ward_label(shown_ward);
+		if (!shown_kw.empty() || !ward_label.empty() || trg_label != nullptr)
 		{
 			draw_keyword_badges(
 				list, resources, small_font, frame.x + 12.0f, text_y, shown_kw, palette);
+			float right_x = frame.x + frame.width - 12.0f;
 			if (trg_label != nullptr)
 			{
-				const float tag_w = (trg_label[3] != '\0') ? 26.0f : 22.0f;
-				const labrador::RectangleF trg_box(
-					frame.x + frame.width - 12.0f - tag_w, text_y, tag_w, 10.0f);
+				const float tag_w = std::max(22.0f, resources.measure_text(small_font, trg_label).x + 6.0f);
+				const labrador::RectangleF trg_box(right_x - tag_w, text_y, tag_w, 10.0f);
 				list.draw_rect(trg_box, palette.accent);
 				draw_centered_text(
 					list, resources, small_font, trg_box,
 					trg_label, contrasting_ink(palette.accent));
+				right_x -= tag_w + 3.0f;
+			}
+			if (!ward_label.empty())
+			{
+				const float ww = std::max(34.0f, resources.measure_text(small_font, ward_label).x + 6.0f);
+				const labrador::RectangleF ward_box(right_x - ww, text_y, ww, 10.0f);
+				list.draw_rect(ward_box, palette.mana_colors[1]);
+				draw_centered_text(
+					list, resources, small_font, ward_box,
+					ward_label, contrasting_ink(palette.mana_colors[1]));
 			}
 			text_y += 14.0f;
 		}

@@ -36,6 +36,15 @@ namespace manaclub::game
 		bool has_mixed_stats = false;
 	};
 
+	// Pure formatting helpers shared by DuelState, card rendering, and tests.
+	std::string format_ward_label(int ward_cost);
+	std::string format_card_effect_hint(const rules::CardDef& def);
+	const char* format_card_trigger_badge(const rules::CardDef& def) noexcept;
+	std::string format_combat_trade_badge(
+		bool self_dies,
+		bool opponent_dies,
+		int trample_damage = 0);
+
 	void draw_compact_creature_tile(
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources,

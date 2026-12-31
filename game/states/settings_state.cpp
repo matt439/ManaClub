@@ -4,9 +4,12 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "game/platform_transfer.h"
+#include "game/save_io.h"
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,19 +18,36 @@ namespace manaclub::game
 {
 	namespace
 	{
-		const labrador::RectangleF sfx_minus_btn(20.0f, 84.0f, 40.0f, 30.0f);
-		const labrador::RectangleF sfx_bar_rect(68.0f, 89.0f, 152.0f, 20.0f);
-		const labrador::RectangleF sfx_plus_btn(228.0f, 84.0f, 40.0f, 30.0f);
+		const labrador::RectangleF sfx_minus_btn(20.0f, 66.0f, 40.0f, 24.0f);
+		const labrador::RectangleF sfx_bar_rect(68.0f, 69.0f, 152.0f, 18.0f);
+		const labrador::RectangleF sfx_plus_btn(228.0f, 66.0f, 40.0f, 24.0f);
 
-		const labrador::RectangleF music_minus_btn(20.0f, 136.0f, 40.0f, 30.0f);
-		const labrador::RectangleF music_bar_rect(68.0f, 141.0f, 152.0f, 20.0f);
-		const labrador::RectangleF music_plus_btn(228.0f, 136.0f, 40.0f, 30.0f);
+		const labrador::RectangleF music_minus_btn(20.0f, 108.0f, 40.0f, 24.0f);
+		const labrador::RectangleF music_bar_rect(68.0f, 111.0f, 152.0f, 18.0f);
+		const labrador::RectangleF music_plus_btn(228.0f, 108.0f, 40.0f, 24.0f);
 
-		const labrador::RectangleF mute_btn(20.0f, 178.0f, 248.0f, 32.0f);
-		const labrador::RectangleF display_filter_btn(20.0f, 250.0f, 248.0f, 36.0f);
-		const labrador::RectangleF reduce_motion_btn(20.0f, 294.0f, 248.0f, 36.0f);
-		const labrador::RectangleF reset_btn(20.0f, 366.0f, 248.0f, 42.0f);
-		const labrador::RectangleF back_btn(20.0f, 448.0f, 248.0f, 42.0f);
+		const labrador::RectangleF mute_btn(20.0f, 137.0f, 248.0f, 24.0f);
+		const labrador::RectangleF display_filter_btn(20.0f, 204.0f, 248.0f, 26.0f);
+		const labrador::RectangleF reduce_motion_btn(20.0f, 234.0f, 248.0f, 26.0f);
+		const labrador::RectangleF ai_speed_btn(20.0f, 264.0f, 248.0f, 26.0f);
+		const labrador::RectangleF pack_switch_btn(20.0f, 294.0f, 248.0f, 26.0f);
+		const labrador::RectangleF reset_btn(20.0f, 396.0f, 248.0f, 38.0f);
+		const labrador::RectangleF back_btn(20.0f, 452.0f, 248.0f, 42.0f);
+
+		float backup_panel_y(bool has_pack_switcher) noexcept
+		{
+			return has_pack_switcher ? 332.0f : 304.0f;
+		}
+
+		labrador::RectangleF export_save_rect(bool has_pack_switcher) noexcept
+		{
+			return labrador::RectangleF(20.0f, backup_panel_y(has_pack_switcher) + 17.0f, 120.0f, 26.0f);
+		}
+
+		labrador::RectangleF import_save_rect(bool has_pack_switcher) noexcept
+		{
+			return labrador::RectangleF(148.0f, backup_panel_y(has_pack_switcher) + 17.0f, 120.0f, 26.0f);
+		}
 
 		const char* display_filter_label(world::DisplayFilter f) noexcept
 		{
@@ -93,10 +113,12 @@ namespace manaclub::game
 	SettingsState::SettingsState(
 		std::shared_ptr<GameSession> session,
 		bool allow_reset_save,
-		std::function<void()> on_reset_save)
+		std::function<void()> on_reset_save,
+		bool allow_pack_switch)
 		: session_(std::move(session))
 		, allow_reset_save_(allow_reset_save)
 		, on_reset_save_(std::move(on_reset_save))
+		, allow_pack_switch_(allow_pack_switch)
 	{
 		if (this->session_ == nullptr)
 		{
@@ -184,6 +206,121 @@ namespace manaclub::game
 		this->persist_if_saved();
 	}
 
+	void SettingsState::toggle_ai_speed()
+	{
+		this->session_->save.ai_speed =
+			(this->session_->save.ai_speed == world::AiSpeed::fast)
+				? world::AiSpeed::normal
+				: world::AiSpeed::fast;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::cycle_pack()
+	{
+		const auto& packs = this->session_->available_packs;
+		if (!this->allow_pack_switch_ || packs.size() < 2)
+		{
+			return;
+		}
+		std::size_t current_idx = 0;
+		for (std::size_t i = 0; i < packs.size(); ++i)
+		{
+			if (packs[i].id == this->session_->active_pack_id)
+			{
+				current_idx = i;
+				break;
+			}
+		}
+		const std::size_t next_idx = (current_idx + 1) % packs.size();
+		this->session_->switch_pack(packs[next_idx].id);
+		this->allow_reset_save_ = this->session_->has_existing_save;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (this->on_reset_save_)
+		{
+			this->on_reset_save_();
+		}
+		this->context()->pop();
+	}
+
+	void SettingsState::show_toast(const std::string& text, bool is_error, float duration)
+	{
+		this->toast_text_ = text;
+		this->toast_is_error_ = is_error;
+		this->toast_timer_ = duration;
+	}
+
+	void SettingsState::export_save()
+	{
+		try
+		{
+			const std::string filename = "save_" + this->session_->pack.id + ".json";
+			const std::string json = serialize_campaign_save(this->session_->save);
+			std::string status;
+			if (export_save_json_file(filename, json, &status))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->show_toast(status.empty() ? "Save exported!" : status, false, 2.8f);
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(status.empty() ? "Save export failed." : status, true, 3.0f);
+			}
+		}
+		catch (const std::exception& err)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(std::string("Export failed: ") + err.what(), true, 3.2f);
+		}
+	}
+
+	void SettingsState::request_import_save()
+	{
+		std::string status;
+		if (!request_import_save_json(&status))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(status.empty() ? "Save import failed." : status, true, 3.0f);
+			return;
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (supports_async_modal_transfer())
+		{
+			this->show_toast(status.empty() ? "Choose a save JSON file." : status, false, 2.4f);
+		}
+	}
+
+	void SettingsState::apply_imported_save_json(const std::string& json)
+	{
+		try
+		{
+			world::CampaignSave imported = parse_campaign_save(json, "imported_save.json");
+			if (imported.pack_id != this->session_->pack.id)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(
+					"Wrong pack: got '" + imported.pack_id + "' (need '" + this->session_->pack.id + "')",
+					true,
+					3.4f);
+				return;
+			}
+			world::sanitize_save(imported, this->session_->pack);
+			this->session_->save = std::move(imported);
+			this->session_->persist_save();
+			this->allow_reset_save_ = this->session_->has_existing_save;
+			this->session_->apply_audio_settings();
+			this->session_->sync_post_fx();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->show_toast("Save imported successfully!", false, 2.8f);
+		}
+		catch (const std::exception& err)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(std::string("Import error: ") + err.what(), true, 3.4f);
+		}
+	}
+
 	void SettingsState::open_reset_modal()
 	{
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
@@ -209,6 +346,14 @@ namespace manaclub::game
 	void SettingsState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
+		if (const std::optional<std::string> imported = poll_imported_save_json())
+		{
+			this->apply_imported_save_json(*imported);
+		}
 
 		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -283,6 +428,28 @@ namespace manaclub::game
 			this->toggle_reduce_motion();
 			return;
 		}
+		if (contains(ai_speed_btn, ptr.pos))
+		{
+			this->toggle_ai_speed();
+			return;
+		}
+		const bool has_pack_switcher =
+			this->allow_pack_switch_ && this->session_->available_packs.size() >= 2;
+		if (has_pack_switcher && contains(pack_switch_btn, ptr.pos))
+		{
+			this->cycle_pack();
+			return;
+		}
+		if (contains(export_save_rect(has_pack_switcher), ptr.pos))
+		{
+			this->export_save();
+			return;
+		}
+		if (contains(import_save_rect(has_pack_switcher), ptr.pos))
+		{
+			this->request_import_save();
+			return;
+		}
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (this->allow_reset_save_ && contains(offset_rect_y(reset_btn, eh), ptr.pos))
 		{
@@ -326,32 +493,32 @@ namespace manaclub::game
 			palette.bg);
 
 		// Header
-		draw_panel(list, labrador::RectangleF(12.0f, 10.0f, 264.0f, 44.0f),
+		draw_panel(list, labrador::RectangleF(12.0f, 8.0f, 264.0f, 36.0f),
 			palette.border, palette.panel, 1.5f);
 		draw_centered_text(
 			list, resources, session.title_font,
-			labrador::RectangleF(12.0f, 12.0f, 264.0f, 24.0f),
+			labrador::RectangleF(12.0f, 8.0f, 264.0f, 20.0f),
 			"SETTINGS", palette.accent);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(12.0f, 36.0f, 264.0f, 14.0f),
+			labrador::RectangleF(12.0f, 27.0f, 264.0f, 13.0f),
 			session.pack.display_name, palette.text_muted);
 
 		// Audio controls panel
-		draw_panel(list, labrador::RectangleF(12.0f, 60.0f, 264.0f, 168.0f),
+		draw_panel(list, labrador::RectangleF(12.0f, 48.0f, 264.0f, 134.0f),
 			palette.border, palette.panel, 1.5f);
 
 		// SFX volume
 		draw_ui_text(
 			list,
 			session.mono_font, "SFX VOLUME",
-			labrador::Vector2F(22.0f, 66.0f), palette.text);
+			labrador::Vector2F(22.0f, 52.0f), palette.text);
 		const std::string sfx_pct = std::to_string(volume_percent(session.save.sfx_volume)) + "%";
 		const float sfx_pct_w = resources.measure_text(session.mono_font, sfx_pct).x;
 		draw_ui_text(
 			list,
 			session.mono_font, sfx_pct,
-			labrador::Vector2F(std::floor(266.0f - sfx_pct_w), 66.0f),
+			labrador::Vector2F(std::floor(266.0f - sfx_pct_w), 52.0f),
 			session.save.muted ? palette.text_muted : palette.accent);
 		draw_button(list, resources, session.mono_font, sfx_minus_btn, "-", palette,
 			session.save.sfx_volume > 0.001f);
@@ -363,13 +530,13 @@ namespace manaclub::game
 		draw_ui_text(
 			list,
 			session.mono_font, "MUSIC VOLUME",
-			labrador::Vector2F(22.0f, 118.0f), palette.text);
+			labrador::Vector2F(22.0f, 94.0f), palette.text);
 		const std::string music_pct = std::to_string(volume_percent(session.save.music_volume)) + "%";
 		const float music_pct_w = resources.measure_text(session.mono_font, music_pct).x;
 		draw_ui_text(
 			list,
 			session.mono_font, music_pct,
-			labrador::Vector2F(std::floor(266.0f - music_pct_w), 118.0f),
+			labrador::Vector2F(std::floor(266.0f - music_pct_w), 94.0f),
 			session.save.muted ? palette.text_muted : palette.accent);
 		draw_button(list, resources, session.mono_font, music_minus_btn, "-", palette,
 			session.save.music_volume > 0.001f);
@@ -385,17 +552,20 @@ namespace manaclub::game
 
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, 212.0f, 248.0f, 14.0f),
+			labrador::RectangleF(20.0f, 164.0f, 248.0f, 14.0f),
 			session.audio.unlocked() ? "Audio active" : "Tap to unlock browser audio",
 			palette.text_muted);
 
-		// Display & Accessibility panel
-		draw_panel(list, labrador::RectangleF(12.0f, 234.0f, 264.0f, 108.0f),
+		// Display, Accessibility, AI Speed & Pack panel
+		const bool has_pack_switcher =
+			this->allow_pack_switch_ && session.available_packs.size() >= 2;
+		const float display_panel_h = has_pack_switcher ? 139.0f : 109.0f;
+		draw_panel(list, labrador::RectangleF(12.0f, 187.0f, 264.0f, display_panel_h),
 			palette.border, palette.panel, 1.5f);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, 236.0f, 248.0f, 12.0f),
-			"DISPLAY & MOTION", palette.text_muted);
+			labrador::RectangleF(20.0f, 190.0f, 248.0f, 12.0f),
+			"GAMEPLAY & DISPLAY", palette.text_muted);
 		draw_button(
 			list, resources, session.mono_font, display_filter_btn,
 			display_filter_label(session.save.display_filter),
@@ -404,12 +574,43 @@ namespace manaclub::game
 			list, resources, session.mono_font, reduce_motion_btn,
 			session.save.reduce_motion ? "REDUCE MOTION: ON" : "REDUCE MOTION: OFF",
 			palette, true, session.save.reduce_motion, false);
+		const bool fast_ai = session.save.ai_speed == world::AiSpeed::fast;
+		draw_button(
+			list, resources, session.mono_font, ai_speed_btn,
+			fast_ai ? "AI SPEED: FAST" : "AI SPEED: NORMAL",
+			palette, true, fast_ai, false);
+		if (has_pack_switcher)
+		{
+			const std::string pack_label =
+				"PACK: " + truncate_text(resources, session.small_font,
+					session.pack.display_name, 168.0f) + "  >";
+			draw_button(
+				list, resources, session.small_font, pack_switch_btn,
+				pack_label, palette, true, false, false);
+		}
+
+		// Save backup transfer panel
+		const float backup_y = backup_panel_y(has_pack_switcher);
+		draw_panel(list, labrador::RectangleF(12.0f, backup_y, 264.0f, 50.0f),
+			palette.border, palette.panel, 1.5f);
+		draw_centered_text(
+			list, resources, session.small_font,
+			labrador::RectangleF(20.0f, backup_y + 3.0f, 248.0f, 12.0f),
+			"SAVE BACKUP", palette.text_muted);
+		draw_button(
+			list, resources, session.small_font,
+			export_save_rect(has_pack_switcher),
+			"EXPORT SAVE", palette, true, false, false);
+		draw_button(
+			list, resources, session.small_font,
+			import_save_rect(has_pack_switcher),
+			"IMPORT SAVE", palette, true, false, false);
 
 		// Danger zone (Reset Save)
 		if (this->allow_reset_save_)
 		{
 			const labrador::RectangleF reset_rect = offset_rect_y(reset_btn, eh);
-			draw_panel(list, labrador::RectangleF(12.0f, 348.0f + eh, 264.0f, 76.0f),
+			draw_panel(list, labrador::RectangleF(12.0f, 390.0f + eh, 264.0f, 50.0f),
 				palette.danger.premultiplied(0.7f), palette.panel_alt, 1.5f);
 			draw_panel(list, reset_rect, palette.danger, palette.panel, 1.5f);
 			draw_centered_text(
@@ -450,6 +651,16 @@ namespace manaclub::game
 			draw_button(
 				list, resources, session.mono_font, modal_cancel_btn,
 				"CANCEL", palette);
+		}
+
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		{
+			const labrador::RectangleF toast_rect(14.0f, 422.0f + eh, 260.0f, 22.0f);
+			const labrador::Colour toast_col = this->toast_is_error_ ? palette.danger : palette.accent;
+			draw_panel(list, toast_rect, toast_col, palette.bg, 1.5f);
+			const std::string msg = truncate_text(
+				resources, session.small_font, this->toast_text_, toast_rect.width - 12.0f);
+			draw_centered_text(list, resources, session.small_font, toast_rect, msg, toast_col);
 		}
 	}
 }

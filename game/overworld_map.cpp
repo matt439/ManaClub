@@ -512,7 +512,8 @@ namespace manaclub::game
 		set_tile(room, room.door_left, RoomTile::door);
 		set_tile(room, room.door_right, RoomTile::door);
 
-		// Place 5 clean, orthogonally reachable interactive hub stations.
+		// Place 7 symmetrically arranged, orthogonally reachable Hub stations
+		// around the central cross carpet.
 		const auto add_station = [&](RoomStationKind kind, GridPos pos, const char* label, const char* subtitle)
 		{
 			set_tile(room, pos, RoomTile::station);
@@ -520,8 +521,10 @@ namespace manaclub::game
 		};
 
 		add_station(RoomStationKind::trophy_plinth, GridPos{ 4, 1 }, "TROPHIES", "Profile & Badges");
-		add_station(RoomStationKind::shop, GridPos{ 2, 2 }, "SHOP", "Boosters & Singles");
-		add_station(RoomStationKind::deck_pc, GridPos{ 6, 2 }, "DECK PC", "Edit Decks & Stats");
+		add_station(RoomStationKind::shop, GridPos{ 2, 1 }, "SHOP", "Boosters & Singles");
+		add_station(RoomStationKind::deck_pc, GridPos{ 6, 1 }, "DECK PC", "Edit Decks & Stats");
+		add_station(RoomStationKind::limited, GridPos{ 1, 3 }, "LIMITED", "Sealed & Draft");
+		add_station(RoomStationKind::puzzles, GridPos{ 7, 3 }, "PUZZLES", "Lethal Puzzles");
 		add_station(RoomStationKind::tournament, GridPos{ 2, 5 }, "CUP DESK", "4-Round Knockout");
 		add_station(RoomStationKind::club_directory, GridPos{ 6, 5 }, "CLUB MAP", "Browse All Clubs");
 

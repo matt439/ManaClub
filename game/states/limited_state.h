@@ -1,0 +1,209 @@
+#pragma once
+
+#include "engine/core/state.h"
+#include "engine/render/camera.h"
+#include "engine/render/renderer.h"
+#include "engine/render/viewport.h"
+#include "game/game_session.h"
+#include "game/ui_theme.h"
+#include "world/campaign.h"
+#include "world/limited.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace manaclub::game
+{
+	class LimitedState final : public labrador::State
+	{
+	public:
+		explicit LimitedState(std::shared_ptr<GameSession> session);
+		LimitedState(
+			std::shared_ptr<GameSession> session,
+			world::LimitedRunState resumed_run);
+
+		void init() override;
+		void on_resume() override;
+		void update(float dt) override;
+		void draw(labrador::Renderer& renderer) const override;
+		void on_window_size_changed(int width, int height) override;
+
+	private:
+		enum class View : std::uint8_t
+		{
+			launcher,
+			drafting,
+			deck_building,
+			gauntlet,
+		};
+
+		enum class DeckListMode : std::uint8_t
+		{
+			deck,
+			pool,
+		};
+
+		enum class TypeFilter : std::uint8_t
+		{
+			all,
+			creature,
+			spell,
+			land,
+		};
+
+		struct LandTileLayout
+		{
+			std::string card_id;
+			labrador::RectangleF tile_rect;
+			labrador::RectangleF minus_rect;
+			labrador::RectangleF plus_rect;
+		};
+
+		void refresh_view();
+		void sync_view_from_run();
+		void start_new_run(world::LimitedFormat format);
+		void abandon_run();
+		void save_limited_resume() const;
+		void clear_limited_resume() const;
+		void show_toast(const std::string& text, float duration = 1.8f);
+
+		// Draft helpers
+		void clamp_draft_selection();
+		std::size_t draft_page_count() const noexcept;
+		void step_draft_page(int delta);
+		void confirm_draft_pick();
+		void rebuild_draft_pool_summary();
+
+		// Deckbuilder helpers
+		void rebuild_basic_lands();
+		void rebuild_pool_counts();
+		void rebuild_deck_stats();
+		void rebuild_filtered_cards();
+		void clamp_deck_page();
+		std::size_t deck_page_count() const noexcept;
+		void step_deck_page(int delta);
+		int count_in_deck(const std::string& card_id) const noexcept;
+		int count_in_pool(const std::string& card_id) const noexcept;
+		void add_card_to_deck(const std::string& card_id);
+		void remove_card_from_deck(const std::string& card_id);
+		void apply_auto_build();
+		void confirm_deck_and_enter_gauntlet();
+		void set_deck_list_mode(DeckListMode mode);
+		void set_color_filter(std::optional<rules::ManaColor> color);
+		void cycle_type_filter();
+
+		// Gauntlet helpers
+		void launch_current_round();
+		void open_prize_pack();
+		int total_run_currency_earned() const noexcept;
+
+		// Inspector helpers
+		void open_inspector(const std::string& card_id);
+		void close_inspector();
+
+		// Input handlers
+		void handle_tap(const labrador::Vector2F& pos);
+		void handle_long_press(const labrador::Vector2F& pos);
+		void handle_launcher_tap(const labrador::Vector2F& pos);
+		void handle_draft_tap(const labrador::Vector2F& pos);
+		void handle_deck_tap(const labrador::Vector2F& pos);
+		void handle_gauntlet_tap(const labrador::Vector2F& pos);
+		void handle_abandon_tap(const labrador::Vector2F& pos);
+		void handle_keyboard();
+		std::string draft_card_id_at(const labrador::Vector2F& pos) const;
+		std::string deck_card_id_at(const labrador::Vector2F& pos) const;
+
+		// Drawing helpers (const)
+		void draw_launcher(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_draft(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_draft_pool_strip(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_deck_builder(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_deck_header(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_deck_curve_bar(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_deck_land_strip(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_deck_filter_bar(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_deck_card_list(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_gauntlet(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_stats_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_abandon_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_toast(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+
+		std::shared_ptr<GameSession> session_;
+		labrador::Viewport viewport_;
+		labrador::Camera camera_ = labrador::Camera::default_camera;
+		float view_height_ = logical_height;
+		PointerTracker pointer_;
+
+		bool has_active_run_ = false;
+		world::LimitedRunState run_;
+		View view_ = View::launcher;
+		bool resumed_init_ = false;
+		bool pending_resume_sync_ = false;
+		bool pending_trophy_fanfare_ = false;
+
+		// Draft state
+		std::size_t draft_page_ = 0;
+		std::optional<std::size_t> draft_selected_index_;
+		std::array<int, rules::mana_color_count> draft_color_counts_{};
+		std::array<int, 6> draft_curve_buckets_{};
+		int draft_creature_count_ = 0;
+		int draft_total_picked_ = 0;
+
+		// Deckbuilder state
+		std::vector<world::DeckEntry> deck_entries_;
+		std::map<std::string, int> pool_counts_;
+		std::vector<LandTileLayout> land_tiles_;
+		std::vector<std::string> filtered_card_ids_;
+		DeckListMode deck_mode_ = DeckListMode::pool;
+		std::optional<rules::ManaColor> color_filter_;
+		TypeFilter type_filter_ = TypeFilter::all;
+		std::size_t deck_page_ = 0;
+		world::LimitedDeckValidationResult validation_;
+		world::DeckStats deck_stats_;
+		std::array<int, 6> curve_buckets_{};
+		int total_deck_cards_ = 0;
+
+		// Overlays / modals
+		bool stats_modal_open_ = false;
+		bool abandon_modal_open_ = false;
+		std::optional<std::string> inspected_card_id_;
+		std::string inspected_wrapped_rules_;
+		std::string inspected_wrapped_flavor_;
+
+		std::string toast_text_;
+		float toast_timer_ = 0.0f;
+		float anim_time_ = 0.0f;
+	};
+}

@@ -19,6 +19,7 @@ namespace manaclub::rules
 	{
 		mulligan,
 		untap,
+		upkeep,
 		draw,
 		main_1,
 		combat_attackers,
@@ -62,6 +63,7 @@ namespace manaclub::rules
 		std::string card_id;
 		int controller = 0;
 		Target target;
+		Target secondary_target;
 		StackItemKind kind = StackItemKind::spell;
 		TriggerEvent trigger_event = TriggerEvent::when_enters;
 		SpellEffect trigger_effect;
@@ -77,6 +79,7 @@ namespace manaclub::rules
 		std::vector<std::string> cards;
 		std::vector<SpellEffect> after_effects;
 		Target after_target{};
+		Target after_secondary_target{};
 		int after_source_permanent_id = 0;
 		std::string after_source_label;
 		std::string after_target_card_id;
@@ -86,6 +89,18 @@ namespace manaclub::rules
 	{
 		int player = 0;
 		int remaining = 0;
+	};
+
+	struct PendingSacrifice
+	{
+		int player = 0;
+		int remaining = 0;
+	};
+
+	struct PendingLandFetch
+	{
+		int player = 0;
+		std::vector<ManaColor> available_colors;
 	};
 
 	struct PendingTrigger
@@ -161,6 +176,8 @@ namespace manaclub::rules
 		std::vector<PendingTrigger> pending_triggers;
 		std::optional<PendingScry> pending_scry;
 		std::optional<PendingDiscard> pending_discard;
+		std::optional<PendingSacrifice> pending_sacrifice;
+		std::optional<PendingLandFetch> pending_land_fetch;
 		CombatState combat;
 		int active_player = 0;
 		int priority_player = 0;
@@ -202,6 +219,61 @@ namespace manaclub::rules
 		int max_creature_slots = default_max_creature_slots,
 		int max_support_slots = default_max_support_slots);
 
+	struct PuzzlePermanentSpec
+	{
+		std::string card_id;
+		bool tapped = false;
+		bool summoning_sick = false;
+		bool is_token = false;
+		int plus_one_counters = 0;
+		int damage = 0;
+		std::vector<std::string> attached_card_ids;
+	};
+
+	struct PuzzleSideSpec
+	{
+		int life = 20;
+		std::vector<std::string> hand;
+		std::vector<PuzzlePermanentSpec> battlefield;
+		std::vector<std::string> graveyard;
+		std::vector<std::string> library;
+	};
+
+	struct PuzzleSpec
+	{
+		PuzzleSideSpec player;
+		PuzzleSideSpec opponent;
+		Phase starting_phase = Phase::main_1;
+		int active_player = 0;
+		int turn_number = 1;
+		int max_creature_slots = default_max_creature_slots;
+		int max_support_slots = default_max_support_slots;
+		std::uint64_t seed = 1;
+	};
+
+	// Constructs a deterministic fixed-board match with zero shuffling.
+	MatchState create_puzzle_match(const PuzzleSpec& spec);
+
+	struct CombatOutcomePreview
+	{
+		int attacker_id = 0;
+		std::vector<int> blocker_ids;
+		bool attacker_dies = false;
+		std::vector<int> dead_blocker_ids;
+		int trample_damage_to_player = 0;
+		int unblocked_damage_to_player = 0;
+		int attacker_lifelink_gain = 0;
+		int blocker_lifelink_gain = 0;
+	};
+
+	// Deterministic combat outcome preview honoring first strike, double strike,
+	// deathtouch, trample, lifelink, and indestructible.
+	std::vector<CombatOutcomePreview> preview_combat_outcomes(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		std::span<const int> attackers,
+		std::span<const BlockAssignment> blocks);
+
 	// Queries
 	bool match_over(const MatchState& state) noexcept;
 	const Permanent* find_permanent(const MatchState& state, int instance_id) noexcept;
@@ -220,6 +292,23 @@ namespace manaclub::rules
 		const MatchState& state,
 		const Permanent& perm,
 		const CardCatalog& catalog) noexcept;
+	int effective_ward_cost(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept;
+	ManaCost effective_cast_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& card,
+		const Target& target,
+		const Target& secondary_target = {}) noexcept;
+	ManaCost effective_ability_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const ActivatedAbilityDef& ability,
+		const Target& target) noexcept;
 
 	int occupied_creature_slots(
 		const MatchState& state,
@@ -254,6 +343,8 @@ namespace manaclub::rules
 	bool needs_trigger_target(const MatchState& state) noexcept;
 	bool needs_scry_choice(const MatchState& state) noexcept;
 	bool needs_forced_discard(const MatchState& state) noexcept;
+	bool needs_forced_sacrifice(const MatchState& state) noexcept;
+	bool needs_land_fetch(const MatchState& state) noexcept;
 
 	bool resolve_scry_choice(
 		MatchState& state,
@@ -265,6 +356,16 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		std::size_t hand_index);
+	bool resolve_forced_sacrifice(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int permanent_id);
+	bool resolve_land_fetch(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		ManaColor color);
 
 	bool can_attack(
 		const MatchState& state,
@@ -309,6 +410,20 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int controller,
 		const CardDef& card);
+	bool spell_requires_secondary_target(const CardDef& card) noexcept;
+	bool is_valid_secondary_target(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		const Target& primary_target,
+		const Target& secondary_target) noexcept;
+	std::vector<Target> legal_secondary_targets_for_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		const Target& primary_target);
 	std::vector<Target> legal_targets_for_pending_trigger(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -370,7 +485,8 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		std::size_t hand_index,
-		Target target = {});
+		Target target = {},
+		Target secondary_target = {});
 	bool can_activate_equip(
 		const MatchState& state,
 		const CardCatalog& catalog,

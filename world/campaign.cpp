@@ -191,6 +191,23 @@ namespace manaclub::world
 		throw std::invalid_argument("Unknown display filter '" + std::string(text) + "'.");
 	}
 
+	std::string_view to_string(AiSpeed speed) noexcept
+	{
+		switch (speed)
+		{
+		case AiSpeed::normal: return "normal";
+		case AiSpeed::fast: return "fast";
+		}
+		return "normal";
+	}
+
+	AiSpeed parse_ai_speed(std::string_view text)
+	{
+		if (text == "normal") return AiSpeed::normal;
+		if (text == "fast") return AiSpeed::fast;
+		throw std::invalid_argument("Unknown ai speed '" + std::string(text) + "'.");
+	}
+
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id)
 	{
 		CampaignSave save;
@@ -246,6 +263,9 @@ namespace manaclub::world
 		if (save.total_damage_dealt < 0) save.total_damage_dealt = 0;
 		if (save.total_spells_cast < 0) save.total_spells_cast = 0;
 		if (save.total_creatures_summoned < 0) save.total_creatures_summoned = 0;
+		if (save.limited_runs_completed < 0) save.limited_runs_completed = 0;
+		if (save.limited_trophies < 0) save.limited_trophies = 0;
+		if (save.best_limited_wins < 0) save.best_limited_wins = 0;
 
 		const bool valid_selected =
 			find_deck(pack, save.selected_deck_id) != nullptr &&
@@ -394,6 +414,16 @@ namespace manaclub::world
 			}
 		}
 		save.rematch_defeated_npc_ids = std::move(valid_rematches);
+
+		std::vector<std::string> valid_puzzles;
+		for (const std::string& id : save.solved_puzzle_ids)
+		{
+			if (!contains_string(valid_puzzles, id) && find_puzzle(pack, id) != nullptr)
+			{
+				valid_puzzles.push_back(id);
+			}
+		}
+		save.solved_puzzle_ids = std::move(valid_puzzles);
 	}
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept
@@ -814,6 +844,27 @@ namespace manaclub::world
 		return contains_string(save.earned_badge_club_ids, club_id);
 	}
 
+	bool is_puzzle_solved(const CampaignSave& save, std::string_view puzzle_id) noexcept
+	{
+		return contains_string(save.solved_puzzle_ids, puzzle_id);
+	}
+
+	int mark_puzzle_solved(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view puzzle_id)
+	{
+		const PuzzleDef* puzzle = find_puzzle(pack, puzzle_id);
+		if (puzzle == nullptr || is_puzzle_solved(save, puzzle_id))
+		{
+			return 0;
+		}
+		save.solved_puzzle_ids.emplace_back(puzzle_id);
+		const int reward = std::max(0, puzzle->reward_currency);
+		save.currency += reward;
+		return reward;
+	}
+
 	int earned_regular_badge_count(const CampaignSave& save, const PackData& pack) noexcept
 	{
 		int count = 0;
@@ -1109,6 +1160,83 @@ namespace manaclub::world
 			{
 				save.earned_badge_club_ids.push_back(club->id);
 				summary.new_badge_name = club->badge_name;
+			}
+		}
+
+		return summary;
+	}
+
+	LimitedRoundSummary apply_limited_round_result(
+		CampaignSave& save,
+		const PackData& pack,
+		LimitedRunState& run,
+		int outcome,
+		const DuelTelemetry& telemetry)
+	{
+		LimitedRoundSummary summary;
+		if (run.finished || run.stage != LimitedStage::gauntlet ||
+			run.current_round < 0 ||
+			static_cast<std::size_t>(run.current_round) >= run.rounds.size())
+		{
+			return summary;
+		}
+
+		save.total_damage_dealt += std::max(0, telemetry.damage_dealt);
+		save.total_spells_cast += std::max(0, telemetry.spells_cast);
+		save.total_creatures_summoned += std::max(0, telemetry.creatures_summoned);
+
+		if (outcome == 0)
+		{
+			++save.draws;
+			return summary;
+		}
+
+		if (outcome < 0)
+		{
+			++save.losses;
+			save.current_win_streak = 0;
+		}
+		else
+		{
+			++save.wins;
+			++save.current_win_streak;
+			save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+
+			const LimitedMatchup& matchup =
+				run.rounds[static_cast<std::size_t>(run.current_round)];
+			summary.currency_earned = std::max(0, matchup.reward_currency);
+			save.currency += summary.currency_earned;
+		}
+
+		advance_limited_round(run, outcome);
+		save.best_limited_wins = std::max(save.best_limited_wins, run.wins);
+
+		if (run.finished)
+		{
+			summary.run_finished = true;
+			++save.limited_runs_completed;
+			if (run.won)
+			{
+				++save.limited_trophies;
+				summary.run_won_now = true;
+
+				const BoosterDef* reward_booster = nullptr;
+				for (const BoosterDef& booster : pack.boosters)
+				{
+					if (is_booster_unlocked(save, pack, booster))
+					{
+						reward_booster = &booster;
+					}
+				}
+				if (reward_booster == nullptr && !pack.boosters.empty())
+				{
+					reward_booster = &pack.boosters.front();
+				}
+				if (reward_booster != nullptr)
+				{
+					save.pending_bonus_boosters.push_back(reward_booster->id);
+					summary.bonus_booster_id = reward_booster->id;
+				}
 			}
 		}
 

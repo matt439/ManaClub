@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "game/pack_loader.h"
+#include "game/resume_io.h"
 #include "game/save_io.h"
 #include "rules/ai.h"
 #include "rules/catalog.h"
@@ -48,7 +49,9 @@ namespace
 
 		void write_file(std::string_view filename, std::string_view content) const
 		{
-			std::ofstream out(path_ / filename, std::ios::binary | std::ios::trunc);
+			const std::filesystem::path full_path = path_ / filename;
+			std::filesystem::create_directories(full_path.parent_path());
+			std::ofstream out(full_path, std::ios::binary | std::ios::trunc);
 			REQUIRE(out.is_open());
 			out << content;
 			REQUIRE(out.good());
@@ -727,7 +730,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":4,"pack_id":"demo"})", "bad_v4.json"),
+		game::parse_campaign_save(R"({"schema_version":5,"pack_id":"demo"})", "bad_v5.json"),
 		std::runtime_error);
 }
 
@@ -1167,10 +1170,228 @@ TEST_CASE("pack loader round-trips v2.0 fields and save v2->v3 migration")
 	world::CampaignSave migrated = game::parse_campaign_save(v2_json, "legacy_v2.json");
 	CHECK(migrated.schema_version == 2);
 	world::sanitize_save(migrated, pack);
-	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.schema_version == world::current_save_schema_version);
 	CHECK(migrated.display_filter == world::DisplayFilter::off);
+	CHECK(migrated.ai_speed == world::AiSpeed::normal);
 	CHECK(migrated.currency == 200);
 	CHECK(migrated.wins == 5);
+}
+
+TEST_CASE("save v4 round-trips, v3 migrates to v4, and unknown keys rejected")
+{
+	world::CampaignSave save;
+	save.schema_version = world::current_save_schema_version;
+	save.pack_id = "demo";
+	save.selected_deck_id = "ember_vanguard";
+	save.ai_speed = world::AiSpeed::fast;
+	save.solved_puzzle_ids = { "p1", "p2" };
+	save.limited_runs_completed = 3;
+	save.limited_trophies = 1;
+	save.best_limited_wins = 3;
+
+	const std::string json = game::serialize_campaign_save(save);
+	const world::CampaignSave roundtrip = game::parse_campaign_save(json, "save_v4.json");
+	CHECK(roundtrip.schema_version == 4);
+	CHECK(roundtrip.ai_speed == world::AiSpeed::fast);
+	CHECK(roundtrip.solved_puzzle_ids == save.solved_puzzle_ids);
+	CHECK(roundtrip.limited_runs_completed == 3);
+	CHECK(roundtrip.limited_trophies == 1);
+	CHECK(roundtrip.best_limited_wins == 3);
+
+	const std::string v3_json = R"({
+  "schema_version": 3,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 90,
+  "wins": 4,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "lcd",
+  "reduce_motion": true,
+  "tournaments_won": 1,
+  "best_tournament_round": 4,
+  "current_win_streak": 2,
+  "best_win_streak": 3,
+  "total_damage_dealt": 50,
+  "total_spells_cast": 12,
+  "total_creatures_summoned": 8,
+  "rematch_defeated_npc_ids": []
+})";
+	world::CampaignSave v3 = game::parse_campaign_save(v3_json, "legacy_v3.json");
+	CHECK(v3.schema_version == 3);
+	CHECK(v3.display_filter == world::DisplayFilter::lcd);
+	CHECK(v3.tournaments_won == 1);
+
+	TempPackDir dir("v3_migrate");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	world::sanitize_save(v3, pack);
+	CHECK(v3.schema_version == 4);
+	CHECK(v3.ai_speed == world::AiSpeed::normal);
+	CHECK(v3.tournaments_won == 1);
+
+	// Unknown key in v3 rejected.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":3,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"fast"})", "bad_v3.json"),
+		std::runtime_error);
+
+	// Unknown key in v4 rejected.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"a","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":0,"limited_trophies":0,"best_limited_wins":0,"extra":1})", "bad_v4.json"),
+		std::runtime_error);
+}
+
+TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers staged packs")
+{
+	SUBCASE("ward_cost and valid puzzles.json")
+	{
+		TempPackDir dir("v25_puzzles");
+		write_base_v1_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Warded Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "ward_cost": 2 }
+  ]
+})");
+		dir.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_one",
+      "title": "Ward Puzzle",
+      "difficulty": "medium",
+      "description": "Win this turn.",
+      "hint": "Attack!",
+      "reward_currency": 35,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": ["unit_w"],
+        "battlefield": [
+          { "card_id": "land_w", "tapped": false, "summoning_sick": false }
+        ],
+        "graveyard": [],
+        "library": []
+      },
+      "opponent": {
+        "life": 2,
+        "battlefield": [
+          { "card_id": "unit_w", "plus_one_counters": 1, "damage": 1 }
+        ]
+      }
+    }
+  ]
+})");
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		const rules::CardDef* u = world::find_card(pack, "unit_w");
+		REQUIRE(u != nullptr);
+		CHECK(u->ward_cost == 2);
+		REQUIRE(pack.puzzles.size() == 1);
+		CHECK(pack.puzzles[0].id == "pz_one");
+		CHECK(pack.puzzles[0].difficulty == world::PuzzleDifficulty::medium);
+		CHECK(pack.puzzles[0].reward_currency == 35);
+		REQUIRE(pack.puzzles[0].opponent.battlefield.size() == 1);
+		CHECK(pack.puzzles[0].opponent.battlefield[0].plus_one_counters == 1);
+		CHECK(pack.puzzles[0].opponent.battlefield[0].damage == 1);
+	}
+
+	SUBCASE("negative ward_cost and unknown puzzle keys are rejected")
+	{
+		TempPackDir neg_dir("neg_ward");
+		write_base_v1_pack(neg_dir);
+		neg_dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Bad Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "ward_cost": -1 }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(neg_dir.path().string()), std::runtime_error);
+
+		TempPackDir bad_puz("bad_puz_key");
+		write_base_v1_pack(bad_puz);
+		bad_puz.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_bad",
+      "title": "Bad",
+      "difficulty": "easy",
+      "extra_field": 1,
+      "player": { "life": 10 },
+      "opponent": { "life": 10 }
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_puz.path().string()), std::runtime_error);
+
+		TempPackDir bad_perm("bad_puz_perm");
+		write_base_v1_pack(bad_perm);
+		bad_perm.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_bad_perm",
+      "title": "Bad Perm",
+      "difficulty": "easy",
+      "player": {
+        "life": 10,
+        "battlefield": [ { "card_id": "land_w", "bogus": true } ]
+      },
+      "opponent": { "life": 10 }
+    }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_perm.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("discover_staged_packs finds valid packs sorted by id")
+	{
+		TempPackDir root("discover_root");
+		root.write_file("packs/zeta/pack.json", R"({
+  "schema_version": 1,
+  "id": "zeta",
+  "display_name": "Zeta Pack",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		root.write_file("packs/alpha/pack.json", R"({
+  "schema_version": 1,
+  "id": "alpha",
+  "display_name": "Alpha Pack",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		root.write_file("packs/.hidden/pack.json", R"({
+  "schema_version": 1,
+  "id": "hidden",
+  "display_name": "Hidden",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		root.write_file("packs/not_a_pack/readme.txt", "ignore me");
+
+		const auto packs = game::discover_staged_packs(root.path().string());
+		REQUIRE(packs.size() == 2);
+		CHECK(packs[0].id == "alpha");
+		CHECK(packs[0].display_name == "Alpha Pack");
+		CHECK(packs[1].id == "zeta");
+		CHECK(packs[1].display_name == "Zeta Pack");
+	}
 }
 
 TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
@@ -1259,6 +1480,14 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 			{
 				actor = match.pending_discard->player;
 			}
+			else if (rules::needs_forced_sacrifice(match))
+			{
+				actor = match.pending_sacrifice->player;
+			}
+			else if (rules::needs_land_fetch(match))
+			{
+				actor = match.pending_land_fetch->player;
+			}
 			else if (rules::needs_trigger_target(match))
 			{
 				actor = match.pending_triggers.front().controller;
@@ -1287,4 +1516,665 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 		CHECK(rules::match_over(match));
 		CHECK(steps < max_steps);
 	}
+}
+
+TEST_CASE("demo pack covers all v2.5 mechanics and all 12 lethal puzzles solve against master AI")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+
+	// 1) Verify every v2.5 trigger, keyword, ward_cost, and effect appears in demo pack.
+	rules::KeywordFlags kw_seen;
+	bool has_ward = false;
+	bool has_combat_dmg_trig = false;
+	bool has_upkeep_trig = false;
+	bool has_end_step_trig = false;
+	bool has_cast_noncreature_trig = false;
+	bool has_gains_life_trig = false;
+	bool has_any_dies_trig = false;
+	bool has_fight_spell = false;
+	bool has_fight_creature = false;
+	bool has_edict = false;
+	bool has_drain = false;
+	bool has_fetch = false;
+
+	for (const rules::CardDef& card : pack.cards)
+	{
+		kw_seen.bits |= card.keywords.bits;
+		kw_seen.bits |= card.grants_keywords.bits;
+		if (card.ward_cost > 0) has_ward = true;
+
+		if ((card.type == rules::CardType::instant || card.type == rules::CardType::sorcery) &&
+			card.effect.kind == rules::EffectKind::fight)
+		{
+			has_fight_spell = true;
+		}
+		if (card.effect.kind == rules::EffectKind::opponent_sacrifices) has_edict = true;
+		if (card.effect.kind == rules::EffectKind::drain_life) has_drain = true;
+		if (card.effect.kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
+
+		for (const rules::TriggerDef& trig : card.triggers)
+		{
+			switch (trig.event)
+			{
+			case rules::TriggerEvent::when_deals_combat_damage: has_combat_dmg_trig = true; break;
+			case rules::TriggerEvent::at_upkeep: has_upkeep_trig = true; break;
+			case rules::TriggerEvent::at_end_step: has_end_step_trig = true; break;
+			case rules::TriggerEvent::when_cast_noncreature: has_cast_noncreature_trig = true; break;
+			case rules::TriggerEvent::when_gains_life: has_gains_life_trig = true; break;
+			case rules::TriggerEvent::when_any_creature_dies: has_any_dies_trig = true; break;
+			default: break;
+			}
+			if (card.type == rules::CardType::creature && trig.effect.kind == rules::EffectKind::fight)
+			{
+				has_fight_creature = true;
+			}
+			if (trig.effect.kind == rules::EffectKind::drain_life) has_drain = true;
+			if (trig.effect.kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
+		}
+	}
+
+	CHECK(kw_seen.has(rules::Keyword::double_strike));
+	CHECK(kw_seen.has(rules::Keyword::prowess));
+	CHECK(kw_seen.has(rules::Keyword::cant_attack));
+	CHECK(kw_seen.has(rules::Keyword::cant_block));
+	CHECK(has_ward);
+	CHECK(has_combat_dmg_trig);
+	CHECK(has_upkeep_trig);
+	CHECK(has_end_step_trig);
+	CHECK(has_cast_noncreature_trig);
+	CHECK(has_gains_life_trig);
+	CHECK(has_any_dies_trig);
+	CHECK(has_fight_spell);
+	CHECK(has_fight_creature);
+	CHECK(has_edict);
+	CHECK(has_drain);
+	CHECK(has_fetch);
+
+	// 2) Verify exactly 12 puzzles (4 easy, 4 medium, 4 hard).
+	REQUIRE(pack.puzzles.size() == 12);
+	int easy_count = 0;
+	int medium_count = 0;
+	int hard_count = 0;
+	for (const world::PuzzleDef& p : pack.puzzles)
+	{
+		if (p.difficulty == world::PuzzleDifficulty::easy) ++easy_count;
+		else if (p.difficulty == world::PuzzleDifficulty::medium) ++medium_count;
+		else if (p.difficulty == world::PuzzleDifficulty::hard) ++hard_count;
+		CHECK(p.opponent_ai_tier == rules::AiDifficulty::master);
+		CHECK(p.reward_currency >= 0);
+		CHECK(p.turn_limit >= 1);
+		CHECK(p.turn_limit <= 2);
+		CHECK_FALSE(p.description.empty());
+		CHECK_FALSE(p.hint.empty());
+	}
+	CHECK(easy_count == 4);
+	CHECK(medium_count == 4);
+	CHECK(hard_count == 4);
+
+	// Helper lambdas for replaying exact legal human moves vs master AI.
+	auto find_hand_idx = [](const rules::MatchState& m, int player, std::string_view card_id) -> std::size_t
+	{
+		const auto& hand = m.players[static_cast<std::size_t>(player)].hand;
+		for (std::size_t i = 0; i < hand.size(); ++i)
+		{
+			if (hand[i] == card_id) return i;
+		}
+		FAIL("Card not found in hand: " << card_id);
+		return 0;
+	};
+
+	auto find_perm_id = [](const rules::MatchState& m, int controller, std::string_view card_id) -> int
+	{
+		for (const auto& perm : m.battlefield)
+		{
+			if (perm.controller == controller && perm.card_id == card_id)
+			{
+				return perm.instance_id;
+			}
+		}
+		FAIL("Permanent not found on battlefield: " << card_id);
+		return -1;
+	};
+
+	auto drain_opponent_ai = [&catalog](rules::MatchState& m, rules::AiDifficulty tier)
+	{
+		int guard = 0;
+		while (!rules::match_over(m) && guard < 200)
+		{
+			if (rules::needs_scry_choice(m))
+			{
+				if (m.pending_scry->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_forced_discard(m))
+			{
+				if (m.pending_discard->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_forced_sacrifice(m))
+			{
+				if (m.pending_sacrifice->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_land_fetch(m))
+			{
+				if (m.pending_land_fetch->player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_trigger_target(m))
+			{
+				if (m.pending_triggers.front().controller == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (rules::needs_blocker_declaration(m))
+			{
+				REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+				++guard;
+				continue;
+			}
+			if (rules::needs_attacker_declaration(m))
+			{
+				if (m.active_player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
+			}
+			if (m.priority_player == 1)
+			{
+				REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+				++guard;
+				continue;
+			}
+			break;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	auto resolve_stack = [&](rules::MatchState& m, rules::AiDifficulty tier,
+		rules::Target default_player_trigger_target = {})
+	{
+		int guard = 0;
+		while (!rules::match_over(m) &&
+			(!m.stack.empty() || rules::needs_trigger_target(m) ||
+				rules::needs_forced_sacrifice(m) || rules::needs_forced_discard(m) ||
+				rules::needs_scry_choice(m) || rules::needs_land_fetch(m)) &&
+			guard < 200)
+		{
+			drain_opponent_ai(m, tier);
+			if (rules::match_over(m)) break;
+			if (rules::needs_trigger_target(m) && m.pending_triggers.front().controller == 0)
+			{
+				if (default_player_trigger_target.kind != rules::TargetKind::none)
+				{
+					REQUIRE(rules::choose_trigger_target(m, catalog, 0, default_player_trigger_target));
+					++guard;
+					continue;
+				}
+				FAIL("Unexpected player trigger target choice in resolve_stack");
+			}
+			if (rules::needs_scry_choice(m) && m.pending_scry->player == 0)
+			{
+				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, false));
+			}
+			else if (rules::needs_land_fetch(m) && m.pending_land_fetch->player == 0)
+			{
+				REQUIRE(rules::resolve_land_fetch(m, catalog, 0, m.pending_land_fetch->available_colors.front()));
+			}
+			else if (!m.stack.empty() && m.priority_player == 0)
+			{
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+			}
+			++guard;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	auto pass_to_phase = [&](rules::MatchState& m, rules::Phase target_phase, rules::AiDifficulty tier)
+	{
+		int guard = 0;
+		while (!rules::match_over(m) && m.phase != target_phase && guard < 200)
+		{
+			drain_opponent_ai(m, tier);
+			if (rules::match_over(m) || m.phase == target_phase) break;
+			REQUIRE(m.priority_player == 0);
+			REQUIRE(rules::pass_priority(m, catalog, 0));
+			++guard;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	auto attack_with_all = [&](rules::MatchState& m, rules::AiDifficulty tier)
+	{
+		pass_to_phase(m, rules::Phase::combat_attackers, tier);
+		if (rules::match_over(m)) return;
+		std::vector<int> attackers;
+		for (const auto& perm : m.battlefield)
+		{
+			if (rules::can_attack(m, perm, catalog))
+			{
+				attackers.push_back(perm.instance_id);
+			}
+		}
+		REQUIRE_FALSE(attackers.empty());
+		REQUIRE(rules::declare_attackers(m, catalog, 0, attackers));
+		drain_opponent_ai(m, tier);
+	};
+
+	auto cast_and_resolve = [&](rules::MatchState& m, std::string_view card_id,
+		rules::Target primary, rules::Target secondary, rules::AiDifficulty tier,
+		rules::Target default_player_trigger_target = {})
+	{
+		drain_opponent_ai(m, tier);
+		INFO("Casting " << card_id << " phase=" << rules::to_string(m.phase)
+			<< " prio=" << m.priority_player
+			<< " stack=" << m.stack.size()
+			<< " trig=" << m.pending_triggers.size()
+			<< " fetch=" << rules::needs_land_fetch(m)
+			<< " scry=" << rules::needs_scry_choice(m));
+		const std::size_t idx = find_hand_idx(m, 0, card_id);
+		REQUIRE(rules::can_cast_card(m, catalog, 0, idx));
+		REQUIRE(rules::cast_spell(m, catalog, 0, idx, primary, secondary));
+		resolve_stack(m, tier, default_player_trigger_target);
+	};
+
+	auto finish_combat_and_settle = [&](rules::MatchState& m, rules::AiDifficulty tier)
+	{
+		int guard = 0;
+		while (!rules::match_over(m) &&
+			(m.phase == rules::Phase::combat_attackers ||
+				m.phase == rules::Phase::combat_blockers ||
+				m.phase == rules::Phase::combat_first_strike_damage ||
+				m.phase == rules::Phase::combat_damage) &&
+			guard < 200)
+		{
+			drain_opponent_ai(m, tier);
+			if (rules::match_over(m)) break;
+			if (m.priority_player == 0)
+			{
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+			}
+			++guard;
+		}
+		REQUIRE(guard < 200);
+	};
+
+	int solved_count = 0;
+	for (const world::PuzzleDef& p : pack.puzzles)
+	{
+		INFO("Puzzle: " << p.id << " (" << p.title << ")");
+		rules::MatchState m = rules::create_puzzle_match(world::to_rules_puzzle_spec(p));
+		const rules::AiDifficulty tier = p.opponent_ai_tier;
+
+		if (p.id == "pz_easy_double_strike")
+		{
+			const int duelist = find_perm_id(m, 0, "demo_sun_duelist");
+			cast_and_resolve(m, "demo_rally_guard", { rules::TargetKind::permanent, duelist }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_easy_pacify_lane")
+		{
+			const int golem = find_perm_id(m, 1, "demo_iron_golem");
+			cast_and_resolve(m, "demo_pacify_shackles", { rules::TargetKind::permanent, golem }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_easy_drain_finish")
+		{
+			cast_and_resolve(m, "demo_siphon_touch", {}, {}, tier);
+		}
+		else if (p.id == "pz_easy_edict_break")
+		{
+			cast_and_resolve(m, "demo_dusk_edict", {}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_prowess_rush")
+		{
+			const int scholar = find_perm_id(m, 0, "demo_spark_scholar");
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
+			cast_and_resolve(m, "demo_rally_guard", { rules::TargetKind::permanent, scholar }, {}, tier, face);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_fight_break")
+		{
+			const int viper = find_perm_id(m, 0, "demo_thorn_viper");
+			const int behemoth = find_perm_id(m, 1, "demo_elder_behemoth");
+			cast_and_resolve(
+				m, "demo_grove_ambush",
+				{ rules::TargetKind::permanent, viper },
+				{ rules::TargetKind::permanent, behemoth },
+				tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_death_drain")
+		{
+			cast_and_resolve(m, "demo_dawn_wrath", {}, {}, tier);
+		}
+		else if (p.id == "pz_med_ward_tax")
+		{
+			const int reaper = find_perm_id(m, 1, "demo_vault_reaper");
+			cast_and_resolve(m, "demo_shadow_sever", { rules::TargetKind::permanent, reaper }, {}, tier);
+			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::player, 1 }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_fight_trigger")
+		{
+			const int ward_guard = find_perm_id(m, 1, "demo_ward_guard");
+			const int charger = find_perm_id(m, 0, "demo_moss_charger");
+			const std::size_t hunter_idx = find_hand_idx(m, 0, "demo_briar_hunter");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, hunter_idx));
+			REQUIRE(rules::cast_spell(m, catalog, 0, hunter_idx));
+			// Resolve hunter onto battlefield, then choose Ward Guard for its ETB fight trigger.
+			int guard = 0;
+			while (!rules::needs_trigger_target(m) && !rules::match_over(m) && guard < 100)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::needs_trigger_target(m)) break;
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+				++guard;
+			}
+			REQUIRE(rules::needs_trigger_target(m));
+			REQUIRE(rules::choose_trigger_target(m, catalog, 0, { rules::TargetKind::permanent, ward_guard }));
+			resolve_stack(m, tier);
+			cast_and_resolve(m, "demo_briar_surge", { rules::TargetKind::permanent, charger }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_lifegain_chain")
+		{
+			const int wall = find_perm_id(m, 1, "demo_bastion_wall");
+			const int duelist = find_perm_id(m, 0, "demo_sun_duelist");
+			cast_and_resolve(m, "demo_sun_mending", {}, {}, tier);
+			cast_and_resolve(m, "demo_pacify_shackles", { rules::TargetKind::permanent, wall }, {}, tier);
+			cast_and_resolve(m, "demo_rally_guard", { rules::TargetKind::permanent, duelist }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_fetch_prowess")
+		{
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_wild_compass", {}, {}, tier, face);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+			REQUIRE(m.phase == rules::Phase::main_2);
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
+		}
+		else if (p.id == "pz_hard_endstep_drain")
+		{
+			cast_and_resolve(m, "demo_dusk_edict", {}, {}, tier);
+			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::player, 1 }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+			// Pass through Main 2 into End Step so Vault Reaper drains the last 2 life.
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number <= p.turn_limit && guard < 100)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m)) break;
+				REQUIRE(rules::pass_priority(m, catalog, 0));
+				++guard;
+			}
+			REQUIRE(guard < 100);
+		}
+		else
+		{
+			FAIL("Unhandled puzzle id: " << p.id);
+		}
+
+		CHECK(rules::match_over(m));
+		CHECK(m.winner.has_value());
+		if (m.winner.has_value())
+		{
+			CHECK(*m.winner == 0);
+		}
+		CHECK(m.turn_number <= p.turn_limit);
+		++solved_count;
+	}
+
+	CHECK(solved_count == 12);
+}
+
+TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, and LimitedRunState losslessly")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(pack.cards.size() >= 6);
+
+	const std::string c_plains = "demo_plains";
+	const std::string c_island = "demo_island";
+	const std::string c_guard = "demo_ward_guard";
+	const std::string c_bolt = "demo_cinder_bolt";
+	REQUIRE(world::find_card(pack, c_plains) != nullptr);
+	REQUIRE(world::find_card(pack, c_island) != nullptr);
+	REQUIRE(world::find_card(pack, c_guard) != nullptr);
+	REQUIRE(world::find_card(pack, c_bolt) != nullptr);
+
+	game::ResumeSnapshot snap;
+	snap.schema_version = game::current_resume_schema_version;
+	snap.pack_id = pack.id;
+
+	game::DuelResumeContext ctx;
+	ctx.kind = game::DuelResumeKind::limited;
+	ctx.club_id = "";
+	ctx.npc.id = "lim_opp_1";
+	ctx.npc.name = "Draft Rival";
+	ctx.npc.title = "Drafter";
+	ctx.npc.deck_id = "starter";
+	ctx.npc.greeting = "Good luck!";
+	ctx.npc.reward_currency = 50;
+	ctx.npc.ai_tier = rules::AiDifficulty::master;
+	ctx.seed = 987654321ULL;
+	ctx.ai_tier = rules::AiDifficulty::master;
+	ctx.boss_bgm = true;
+	ctx.rematch_mode = false;
+	ctx.round_index = 2;
+	ctx.player_deck_name = "Draft Deck";
+	ctx.player_deck_cards = { c_plains, c_guard };
+	ctx.opp_deck_cards = { c_island, c_bolt };
+	snap.duel_context = ctx;
+
+	rules::MatchState m;
+	m.active_player = 0;
+	m.priority_player = 1;
+	m.starting_player = 0;
+	m.turn_number = 4;
+	m.phase = rules::Phase::combat_blockers;
+	m.rng_state = 123456789ULL;
+	m.next_instance_id = 10;
+	m.next_stack_id = 5;
+	m.players[0].life = 17;
+	m.players[0].library = { c_plains, c_island };
+	m.players[0].hand = { c_bolt };
+	m.players[0].graveyard = { c_guard };
+	m.players[0].mana_pool.colored[0] = 2;
+	m.players[0].mana_pool.colorless = 1;
+	m.players[1].life = 12;
+	m.players[1].library = { c_island };
+	m.players[1].hand = { c_guard };
+
+	rules::Permanent p1;
+	p1.instance_id = 1;
+	p1.card_id = c_guard;
+	p1.controller = 0;
+	p1.tapped = true;
+	p1.summoning_sick = false;
+	p1.plus_one_counters = 2;
+	p1.damage = 1;
+	m.battlefield.push_back(p1);
+
+	rules::Permanent p2;
+	p2.instance_id = 2;
+	p2.card_id = c_guard;
+	p2.controller = 1;
+	p2.summoning_sick = false;
+	m.battlefield.push_back(p2);
+
+	m.combat.attackers = { 1 };
+	m.combat.blocks = { rules::BlockAssignment{ 2, 1 } };
+	m.combat.blocked_attackers = { 1 };
+	m.combat.dealt_first_strike = { 1 };
+	m.combat.attackers_declared = true;
+	m.combat.blockers_declared = false;
+
+	rules::StackItem item;
+	item.stack_id = 4;
+	item.card_id = c_bolt;
+	item.controller = 0;
+	item.target = rules::Target{ rules::TargetKind::permanent, 1 };
+	item.secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+	item.kind = rules::StackItemKind::spell;
+	m.stack.push_back(item);
+
+	m.pending_sacrifice = rules::PendingSacrifice{ 1, 2 };
+	m.pending_land_fetch = rules::PendingLandFetch{
+		0, { rules::ManaColor::white, rules::ManaColor::blue }
+	};
+	rules::PendingScry scry;
+	scry.player = 0;
+	scry.cards = { c_plains };
+	scry.after_target = rules::Target{ rules::TargetKind::permanent, 1 };
+	scry.after_secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+	m.pending_scry = scry;
+	m.action_log = { "T4 combat" };
+	snap.match_state = m;
+
+	world::LimitedRunState run;
+	run.format = world::LimitedFormat::draft;
+	run.stage = world::LimitedStage::gauntlet;
+	run.seed = 777ULL;
+	run.player_pool = { c_plains, c_guard };
+	run.pack_index = 2;
+	run.pick_index = 3;
+	run.seat_pools[0] = { c_plains };
+	run.seat_pools[1] = { c_island };
+	run.current_packs[0] = { c_bolt };
+	run.player_deck = { world::DeckEntry{ c_plains, 8 }, world::DeckEntry{ c_guard, 2 } };
+	world::LimitedMatchup round;
+	round.round_index = 0;
+	round.opponent_name = "Seat 2";
+	round.deck = { c_island, c_bolt };
+	round.ai_tier = rules::AiDifficulty::veteran;
+	round.reward_currency = 40;
+	round.completed = true;
+	round.won = true;
+	run.rounds.push_back(round);
+	run.current_round = 1;
+	run.wins = 1;
+	snap.limited_run = run;
+
+	const std::string json = game::serialize_resume_snapshot(snap);
+	const game::ResumeSnapshot loaded = game::parse_resume_snapshot(json, "test_resume.json");
+	CHECK_NOTHROW(game::validate_resume_snapshot(loaded, pack));
+
+	REQUIRE(loaded.duel_context.has_value());
+	CHECK(loaded.duel_context->kind == game::DuelResumeKind::limited);
+	CHECK(loaded.duel_context->round_index == 2);
+	CHECK(loaded.duel_context->seed == 987654321ULL);
+	CHECK(loaded.duel_context->boss_bgm);
+
+	REQUIRE(loaded.match_state.has_value());
+	const rules::MatchState& lm = *loaded.match_state;
+	CHECK(lm.phase == rules::Phase::combat_blockers);
+	CHECK(lm.combat.attackers == std::vector<int>{ 1 });
+	REQUIRE(lm.combat.blocks.size() == 1);
+	CHECK(lm.combat.blocks[0].blocker_id == 2);
+	CHECK(lm.combat.blocks[0].attacker_id == 1);
+	CHECK(lm.combat.blocked_attackers == std::vector<int>{ 1 });
+	CHECK(lm.combat.dealt_first_strike == std::vector<int>{ 1 });
+	REQUIRE(lm.stack.size() == 1);
+	CHECK(lm.stack[0].target == rules::Target{ rules::TargetKind::permanent, 1 });
+	CHECK(lm.stack[0].secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+	REQUIRE(lm.pending_sacrifice.has_value());
+	CHECK(lm.pending_sacrifice->player == 1);
+	CHECK(lm.pending_sacrifice->remaining == 2);
+	REQUIRE(lm.pending_land_fetch.has_value());
+	CHECK(lm.pending_land_fetch->player == 0);
+	CHECK(lm.pending_land_fetch->available_colors.size() == 2);
+	REQUIRE(lm.pending_scry.has_value());
+	CHECK(lm.pending_scry->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+
+	REQUIRE(loaded.limited_run.has_value());
+	CHECK(loaded.limited_run->format == world::LimitedFormat::draft);
+	CHECK(loaded.limited_run->stage == world::LimitedStage::gauntlet);
+	CHECK(loaded.limited_run->wins == 1);
+	REQUIRE(loaded.limited_run->player_deck.size() == 2);
+	CHECK(loaded.limited_run->player_deck[0].card_id == c_plains);
+	CHECK(loaded.limited_run->player_deck[0].count == 8);
+}
+
+TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknown keys/cards")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot("{ not valid json", "corrupt.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot(R"({"schema_version":1,"pack_id":"demo","bogus":1})", "extra_key.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot(R"({"schema_version":99,"pack_id":"demo"})", "bad_ver.json"),
+		std::runtime_error);
+
+	game::ResumeSnapshot wrong_pack;
+	wrong_pack.pack_id = "other_pack_id";
+	CHECK_THROWS_AS(game::validate_resume_snapshot(wrong_pack, pack), std::runtime_error);
+
+	game::ResumeSnapshot bad_card;
+	bad_card.pack_id = pack.id;
+	rules::MatchState m;
+	m.players[0].hand.push_back("nonexistent_card_xyz");
+	bad_card.match_state = m;
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_card, pack), std::runtime_error);
+
+	// File-based safe discard via load_resume_snapshot on corrupt contents.
+	const std::string temp_id = "manaclub_unit_test_resume_corrupt";
+	game::clear_resume_snapshot(temp_id);
+	{
+		const std::string path = game::resume_snapshot_path(temp_id);
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << "{ broken resume json !!!";
+	}
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_id;
+	std::string err;
+	const auto loaded = game::load_resume_snapshot(temp_pack, &err);
+	CHECK_FALSE(loaded.has_value());
+	CHECK_FALSE(err.empty());
+	game::clear_resume_snapshot(temp_id);
+	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
 }

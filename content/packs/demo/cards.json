@@ -2054,6 +2054,554 @@
       "rules_text": "Your creatures get +1/+0.",
       "flavor_text": "Stands tall wherever the club gathers.",
       "art": "demo_banner_core"
+    },
+    {
+      "id": "demo_pacify_shackles",
+      "name": "Quiet Shackles",
+      "cost": "1W",
+      "type": "enchantment",
+      "rarity": "common",
+      "subtypes": [
+        "Aura"
+      ],
+      "is_aura": true,
+      "grants_keywords": [
+        "cant_attack",
+        "cant_block"
+      ],
+      "rules_text": "Enchanted creature can't attack or block.",
+      "flavor_text": "Peace weighs heavier than iron links.",
+      "art": "demo_pacify_shackles"
+    },
+    {
+      "id": "demo_sun_duelist",
+      "name": "Sun Duelist",
+      "cost": "1W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Knight"
+      ],
+      "power": 1,
+      "toughness": 2,
+      "keywords": [
+        "double_strike"
+      ],
+      "rules_text": "Double strike",
+      "flavor_text": "Two flashes of brass before the shield drops.",
+      "art": "demo_sun_duelist"
+    },
+    {
+      "id": "demo_dawn_warden",
+      "name": "Dawn Warden",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Cleric",
+        "Soldier"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "ward_cost": 2,
+      "triggers": [
+        {
+          "event": "when_gains_life",
+          "effect": {
+            "kind": "add_plus_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Ward 2. Whenever you gain life, put a +1/+1 counter on Dawn Warden.",
+      "flavor_text": "Every prayer tempers the crest upon her mail.",
+      "art": "demo_dawn_warden"
+    },
+    {
+      "id": "demo_lantern_mentor",
+      "name": "Lantern Mentor",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Cleric"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "at_upkeep",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "At your upkeep, you gain 1 life.",
+      "flavor_text": "A steady lamp welcomes every morning.",
+      "art": "demo_lantern_mentor"
+    },
+    {
+      "id": "demo_sunburst_paladin",
+      "name": "Sunburst Paladin",
+      "cost": "3W",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Knight"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "ward_cost": 1,
+      "keywords": [
+        "double_strike",
+        "lifelink"
+      ],
+      "rules_text": "Double strike, lifelink, ward 1.",
+      "flavor_text": "Each strike mends what the battle wears thin.",
+      "art": "demo_sunburst_paladin"
+    },
+    {
+      "id": "demo_tide_adept",
+      "name": "Tide Adept",
+      "cost": "1U",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Wizard"
+      ],
+      "power": 1,
+      "toughness": 2,
+      "keywords": [
+        "prowess"
+      ],
+      "rules_text": "Prowess",
+      "flavor_text": "Reads the current faster than steel can follow.",
+      "art": "demo_tide_adept"
+    },
+    {
+      "id": "demo_cloud_thief",
+      "name": "Cloud Thief",
+      "cost": "1U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Rogue",
+        "Bird"
+      ],
+      "power": 1,
+      "toughness": 2,
+      "keywords": [
+        "flying"
+      ],
+      "triggers": [
+        {
+          "event": "when_deals_combat_damage",
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Flying. When Cloud Thief deals combat damage to a player, draw a card.",
+      "flavor_text": "Leaves nothing behind but a rustled ledger.",
+      "art": "demo_cloud_thief"
+    },
+    {
+      "id": "demo_aether_wardmage",
+      "name": "Aether Wardmage",
+      "cost": "2U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Wizard"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "ward_cost": 2,
+      "triggers": [
+        {
+          "event": "when_cast_noncreature",
+          "effect": {
+            "kind": "scry",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Ward 2. Whenever you cast a noncreature spell, scry 1.",
+      "flavor_text": "Woven glass turns clumsy hexes astray.",
+      "art": "demo_aether_wardmage"
+    },
+    {
+      "id": "demo_spire_oracle",
+      "name": "Spire Oracle",
+      "cost": "3U",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Wizard"
+      ],
+      "power": 2,
+      "toughness": 4,
+      "keywords": [
+        "flying",
+        "prowess"
+      ],
+      "triggers": [
+        {
+          "event": "at_end_step",
+          "effect": {
+            "kind": "scry",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Flying, prowess. At your end step, scry 2.",
+      "flavor_text": "Plans tomorrow before the last bell fades.",
+      "art": "demo_spire_oracle"
+    },
+    {
+      "id": "demo_dusk_edict",
+      "name": "Dusk Edict",
+      "cost": "1B",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "opponent_sacrifices",
+        "amount": 1
+      },
+      "rules_text": "Opponent sacrifices a creature.",
+      "flavor_text": "The vault demands a toll from someone.",
+      "art": "demo_dusk_edict"
+    },
+    {
+      "id": "demo_siphon_touch",
+      "name": "Siphon Touch",
+      "cost": "2B",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "drain_life",
+        "amount": 3
+      },
+      "rules_text": "Opponent loses 3 life and you gain 3 life.",
+      "flavor_text": "Borrowed warmth lasts just long enough.",
+      "art": "demo_siphon_touch"
+    },
+    {
+      "id": "demo_crypt_watcher",
+      "name": "Crypt Watcher",
+      "cost": "1B",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Shade"
+      ],
+      "power": 1,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_any_creature_dies",
+          "effect": {
+            "kind": "drain_life",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Whenever any creature dies, drain 1 life.",
+      "flavor_text": "Every fallen token rings the cellar bell.",
+      "art": "demo_crypt_watcher"
+    },
+    {
+      "id": "demo_night_courier",
+      "name": "Night Courier",
+      "cost": "2B",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Rogue"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "keywords": [
+        "menace"
+      ],
+      "triggers": [
+        {
+          "event": "when_deals_combat_damage",
+          "effect": {
+            "kind": "discard_opponent",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Menace. When it deals combat damage to a player, opponent discards a card.",
+      "flavor_text": "Takes secrets straight from the satchel.",
+      "art": "demo_night_courier"
+    },
+    {
+      "id": "demo_vault_reaper",
+      "name": "Vault Reaper",
+      "cost": "3B",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Avatar"
+      ],
+      "power": 3,
+      "toughness": 3,
+      "ward_cost": 2,
+      "triggers": [
+        {
+          "event": "at_end_step",
+          "effect": {
+            "kind": "drain_life",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Ward 2. At your end step, drain 2 life.",
+      "flavor_text": "Silence settles heavier every dusk.",
+      "art": "demo_vault_reaper"
+    },
+    {
+      "id": "demo_spark_scholar",
+      "name": "Spark Scholar",
+      "cost": "R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Shaman"
+      ],
+      "power": 1,
+      "toughness": 1,
+      "keywords": [
+        "haste",
+        "prowess"
+      ],
+      "rules_text": "Haste, prowess.",
+      "flavor_text": "Every chant stokes a quicker sprint.",
+      "art": "demo_spark_scholar"
+    },
+    {
+      "id": "demo_ember_brawler",
+      "name": "Ember Brawler",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Warrior"
+      ],
+      "power": 3,
+      "toughness": 2,
+      "keywords": [
+        "double_strike"
+      ],
+      "rules_text": "Double strike",
+      "flavor_text": "Swings twice before the soot settles.",
+      "art": "demo_ember_brawler"
+    },
+    {
+      "id": "demo_pyre_weaver",
+      "name": "Pyre Weaver",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Shaman"
+      ],
+      "power": 1,
+      "toughness": 3,
+      "triggers": [
+        {
+          "event": "when_cast_noncreature",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 1,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Whenever you cast a noncreature spell, deal 1 damage to any target.",
+      "flavor_text": "Sparks leap off every inked syllable.",
+      "art": "demo_pyre_weaver"
+    },
+    {
+      "id": "demo_cinder_warden",
+      "name": "Cinder Warden",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Knight"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "keywords": [
+        "prowess"
+      ],
+      "triggers": [
+        {
+          "event": "at_upkeep",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 1,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Prowess. At your upkeep, deal 1 damage to any target.",
+      "flavor_text": "First light always bites at the hearth.",
+      "art": "demo_cinder_warden"
+    },
+    {
+      "id": "demo_wild_compass",
+      "name": "Wild Compass",
+      "cost": "1G",
+      "type": "sorcery",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "fetch_basic_land"
+      },
+      "rules_text": "Search your library for a basic land and put it onto the battlefield tapped.",
+      "flavor_text": "Moss always points toward deeper soil.",
+      "art": "demo_wild_compass"
+    },
+    {
+      "id": "demo_grove_ambush",
+      "name": "Grove Ambush",
+      "cost": "1G",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "fight",
+        "target": "friendly_creature"
+      },
+      "rules_text": "Target creature you control fights an enemy creature.",
+      "flavor_text": "The first lunge belongs to the forest.",
+      "art": "demo_grove_ambush"
+    },
+    {
+      "id": "demo_briar_hunter",
+      "name": "Briar Hunter",
+      "cost": "3G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Beast"
+      ],
+      "power": 3,
+      "toughness": 3,
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "fight",
+            "target": "creature"
+          }
+        }
+      ],
+      "rules_text": "When Briar Hunter enters, it fights target creature.",
+      "flavor_text": "Claims the clearing the moment it arrives.",
+      "art": "demo_briar_hunter"
+    },
+    {
+      "id": "demo_canopy_elder",
+      "name": "Canopy Elder",
+      "cost": "4G",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Elemental"
+      ],
+      "power": 4,
+      "toughness": 4,
+      "ward_cost": 2,
+      "keywords": [
+        "trample"
+      ],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "fetch_basic_land"
+          }
+        }
+      ],
+      "rules_text": "Trample, ward 2. When it enters, fetch a basic land tapped.",
+      "flavor_text": "Its stride wakes springs beneath the stone.",
+      "art": "demo_canopy_elder"
+    },
+    {
+      "id": "demo_dawn_drinker",
+      "name": "Dawn Drinker",
+      "cost": "1WB",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Cleric",
+        "Shade"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "keywords": [
+        "flying",
+        "lifelink"
+      ],
+      "triggers": [
+        {
+          "event": "when_any_creature_dies",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Flying, lifelink. Whenever any creature dies, gain 1 life.",
+      "flavor_text": "Every hush returns a drop of light.",
+      "art": "demo_dawn_drinker"
+    },
+    {
+      "id": "demo_storm_duelist",
+      "name": "Storm Duelist",
+      "cost": "1UR",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Wizard",
+        "Knight"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "keywords": [
+        "haste",
+        "prowess"
+      ],
+      "triggers": [
+        {
+          "event": "when_deals_combat_damage",
+          "effect": {
+            "kind": "scry",
+            "amount": 2
+          }
+        }
+      ],
+      "rules_text": "Haste, prowess. Combat damage to player: Scry 2.",
+      "flavor_text": "Lightning reads the field one blink ahead.",
+      "art": "demo_storm_duelist"
     }
   ]
 }

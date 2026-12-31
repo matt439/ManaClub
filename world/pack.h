@@ -2,6 +2,7 @@
 
 #include "rules/card.h"
 #include "world/club.h"
+#include "world/puzzle.h"
 
 #include <string>
 #include <string_view>
@@ -77,12 +78,14 @@ namespace manaclub::world
 		std::vector<std::string> starter_deck_ids;
 		std::vector<BoosterDef> boosters;
 		std::vector<ClubDef> clubs;
+		std::vector<PuzzleDef> puzzles;
 	};
 
 	const rules::CardDef* find_card(const PackData& pack, std::string_view card_id) noexcept;
 	const DeckDef* find_deck(const PackData& pack, std::string_view deck_id) noexcept;
 	const ClubDef* find_club(const PackData& pack, std::string_view club_id) noexcept;
 	const BoosterDef* find_booster(const PackData& pack, std::string_view booster_id) noexcept;
+	const PuzzleDef* find_puzzle(const PackData& pack, std::string_view puzzle_id) noexcept;
 	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept;
 	std::vector<std::string> expand_deck(const DeckDef& deck);
 

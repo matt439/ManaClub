@@ -35,6 +35,10 @@ namespace manaclub::rules
 		indestructible,
 		defender,
 		flash,
+		double_strike,
+		prowess,
+		cant_attack,
+		cant_block,
 	};
 
 	struct KeywordFlags
@@ -76,6 +80,12 @@ namespace manaclub::rules
 		when_enters,
 		when_dies,
 		when_attacks,
+		when_deals_combat_damage,
+		at_upkeep,
+		at_end_step,
+		when_cast_noncreature,
+		when_gains_life,
+		when_any_creature_dies,
 	};
 
 	enum class EffectTarget : std::uint8_t
@@ -110,6 +120,10 @@ namespace manaclub::rules
 		reanimate_creature,
 		return_from_graveyard,
 		add_mana,
+		fight,
+		opponent_sacrifices,
+		drain_life,
+		fetch_basic_land,
 	};
 
 	enum class StaticBuffScope : std::uint8_t
@@ -179,6 +193,7 @@ namespace manaclub::rules
 		KeywordFlags grants_keywords{};
 		int power = 0;
 		int toughness = 0;
+		int ward_cost = 0;
 		KeywordFlags keywords;
 		SpellEffect effect;
 		std::vector<SpellEffect> effects;

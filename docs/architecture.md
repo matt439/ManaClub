@@ -7,14 +7,18 @@ flowchart TD
     engine["LabradorEngine + LabradorMath<br/>(external/labrador)"]
     rules["ManaClubRules<br/>(rules/ — zero engine deps)"]
     world["ManaClubWorld<br/>(world/ — zero engine deps)"]
-    loader["ManaClubPackLoader<br/>(game/pack_loader.* + save_io.*)"]
+    loader["ManaClubPackLoader<br/>(game/pack_loader.* + save_io.* + resume_io.*)"]
+    balance["ManaClubBalanceTool CLI<br/>(tools/balance_sim.cpp)"]
     core["ManaClubCore<br/>(audio, assets, theme, card_renderer, overworld, vfx, layout)"]
-    app["ManaClub executable<br/>(game/ — 288x512 portrait UI + post_fx)"]
+    app["ManaClub executable<br/>(game/ — 288x512 portrait UI + platform_transfer + post_fx)"]
     packs["Content packs<br/>(content/packs/demo + optional external dir)"]
 
     world --> rules
     loader --> world
     loader --> engine
+    balance --> loader
+    balance --> world
+    balance --> rules
     core --> loader
     core --> world
     core --> rules
@@ -33,16 +37,21 @@ flowchart TD
 - **`ManaClubWorld`** holds pack data structures, deck definitions, club/NPC
   definitions, and pack validation invariants. Links only `ManaClubRules`.
 - **`ManaClubPackLoader`** translates checked JSON files (via Labrador's
-  `JsonDocument` / `JsonValue`) into validated `world::PackData`, and handles
-  versioned save persistence (`save_io.*`, schema v3 with `v1 -> v3` and
-  `v2 -> v3` migration).
+  `JsonDocument` / `JsonValue`) into validated `world::PackData`, handles
+  versioned save persistence (`save_io.*`, schema v4 with `v1/v2/v3 -> v4`
+  migration), and manages isolated mid-duel / mid-run checkpoints
+  (`resume_io.*`, `resume_<pack_id>.json`).
+- **`ManaClubBalanceTool`** (`tools/balance_sim.cpp`) is a headless CLI that
+  runs AI-vs-AI round-robin matrices across any pack's decks and reports win
+  rates, average turn counts, color stats, and outlier flags.
 - **`ManaClubCore`** packages reusable simulation-facing game helpers
   (`audio_manager`, `pack_assets`, `ui_theme`, `card_renderer`,
   `tutorial_script`, `overworld_map`, `duel_vfx`, `duel_layout`) so they can be
   unit-tested headlessly via `ManaClubGameTests`.
 - **`ManaClub`** is the thin Labrador application shell handling portrait
   presentation, post-processing (`PostFxController` + `handheld_lcd.hlsl`),
-  touch/mouse/keyboard/gamepad input, audio, and saves.
+  platform save/code transfer (`platform_transfer.*` + Web DOM/file/clipboard
+  bridge), touch/mouse/keyboard/gamepad input, audio, and saves.
 
 ## 2. Content staging & private packs
 
@@ -77,14 +86,15 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
   vertical room for both gameplay modes.
 - Desktop opens at `576x1024` (2x crisp integer preview) with minimum size `288x512`.
 
-### Clubs mode (`ClubOverworldState` Hub + `ClubHallState` list + `TournamentState` + `ProfileState`)
+### Clubs mode (`ClubOverworldState` Hub + `ClubHallState` list + `TournamentState` + `LimitedState` + `PuzzleState` + `ProfileState`)
 
 - Main entry from `TitleState` (`CONTINUE`) and `StarterPickerState` is the
   walkable **`ClubOverworldState`** handheld split, starting in the central
   **Hub Lobby** (`build_hub_room`):
-  - 5 interactive Hub stations: **Shop**, **Deck PC**, **Cup Desk**
-    (`TournamentState`), **Trophy Plinth** (`ProfileState`), and **Club Map**
-    (`ClubHallState`).
+  - **7 symmetrically placed, BFS-reachable Hub stations:** `SHOP` (`(2,1)`),
+    `TROPHIES` (`(4,1)` → `ProfileState`), `DECK PC` (`(6,1)`), `LIMITED`
+    (`(1,3)` → `LimitedState`), `PUZZLES` (`(7,3)` → `PuzzleState`), `CUP DESK`
+    (`(2,5)` → `TournamentState`), and `CLUB MAP` (`(6,5)` → `ClubHallState`).
   - Top band (`256 px`): `2x` zoomed pixel room (`144x128` world px = `9x8` tiles)
     with `overworld.png` sprites, tap-to-walk, D-pad, or keyboard navigation and
     door transitions.
@@ -92,18 +102,34 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
     9-slice dialogue box + portrait bust (with `REMATCH ★` toggle on beaten
     Leaders/Champion) so thumbs never obscure the room.
   - Includes a `LIST` button that opens `ClubHallState` for quick roster browsing,
-    plus direct `CUP` and `PROF` buttons.
+    plus direct quick-access HUD pills.
+- **`LimitedState`** (`world/limited.*`) drives the phantom / free-entry
+  **Limited Gauntlet** in both **Sealed Pool** (36 cards) and **4-Seat Booster
+  Draft** (3×10-card packs vs 3 color-aware AI drafters) with unlimited basics,
+  `AUTO-LANDS`, `STATS`, and a 3-round pod gauntlet awarding scaling currency +
+  prize booster on 3-0.
+- **`PuzzleState`** (`world/puzzle.*`) lists all **Lethal Duel Puzzles**
+  grouped by Easy / Medium / Hard (all unlocked immediately, optional Hint,
+  1-tap Reset, `master` AI, one-time currency reward).
 - **`TournamentState`** drives the free-entry 4-round **Knockout Cup**
   (`world/tournament.*`), awarding scaling currency and a prize booster on win
   while tracking `tournaments_won` and `best_tournament_round`.
 - **`ProfileState`** displays campaign record, win rate, streaks, Cup trophies,
-  rematch wins, duel telemetry, collection completion bar, and badge showcase.
+  Limited runs/trophies/best wins, solved puzzle counts, rematch wins, duel
+  telemetry, collection completion bar, and badge showcase.
 - **`DeckBuilderState`** includes a visual **Stats & Curve** modal (mana curve
-  0–6+, color pip breakdown, type counts) and one-tap **`AUTO-LANDS`**.
+  0–6+, color pip breakdown, type counts), one-tap **`AUTO-LANDS`**, and
+  checksummed **`MC1:...` Deck Share Code** export/import (`world/deck_code.*` +
+  `platform_transfer.*`) with friendly clamp-to-owned import and summary toast.
 - **`SettingsState`** exposes audio controls plus persisted `DISPLAY` filter
   (`OFF` / `HANDHELD LCD` / `RETRO CRT` via `PostFxController` +
-  `game/shaders/handheld_lcd.hlsl`, synced strictly inside `update()`) and
-  `REDUCE MOTION`.
+  `game/shaders/handheld_lcd.hlsl`, synced strictly inside `update()`),
+  `REDUCE MOTION`, **`AI SPEED`** (`NORMAL` / `FAST`), **In-App Pack Switcher**
+  (shown when 2+ staged packs exist and outside mid-duel settings), and Save
+  JSON backup **`EXPORT SAVE` / `IMPORT SAVE`**.
+- **`TitleState`** detects `resume_<pack_id>.json` and offers `RESUME DUEL` /
+  `RESUME RUN` + `DISCARD` (auto-discarding corrupt or mismatched-pack snapshots
+  with a toast) plus the In-App Pack Switcher.
 - **`ShopState`** supports both **Booster Packs** and a color-filtered **Singles**
   tab for buying individual owned-pool cards directly.
 - **`TutorialScript`** (`game/tutorial_script.*`) powers the `TUTORIAL` practice
@@ -154,14 +180,37 @@ area with zero fractional pixel resampling. Scale-matched HiDPI TrueType fonts
   `indestructible`, `defender`, `flash`), and `AiDifficulty`
   (`rookie`/`veteran`/`master`) with 1-ply lookahead simulation.
 
-## 5. Save schema v3 & Duel VFX/Layout
+- **v2.5:** Adds triggers (`when_deals_combat_damage`, `at_upkeep`,
+  `at_end_step`, `when_cast_noncreature`, `when_gains_life`,
+  `when_any_creature_dies`), keywords (`double_strike`, `prowess`,
+  `cant_attack`, `cant_block`), integer `ward_cost` (opponent-only targeting
+  surcharge previewed by auto-tap and `+W<N>` badges), effect primitives
+  (`fight` with 2-step spell targeting, `opponent_sacrifices` with
+  `PendingSacrifice`, `drain_life`, `fetch_basic_land` with `PendingLandFetch`),
+  shared `preview_combat_outcomes(...)` driving `KILL` / `TRADE` / `DIES` /
+  `TRMP` badges, and `create_puzzle_match(...)`.
 
-- **`world::CampaignSave` (`current_save_schema_version = 3`):** Adds
-  `display_filter` (`off`/`lcd`/`crt`), `reduce_motion`, `tournaments_won`,
-  `best_tournament_round`, `current_win_streak`, `best_win_streak`,
-  `total_damage_dealt`, `total_spells_cast`, `total_creatures_summoned`, and
-  `rematch_defeated_npc_ids`. `sanitize_save` migrates both v1 and v2 saves
-  cleanly.
+## 5. Save schema v4, Resume I/O, Transfer, PWA & Duel VFX/Layout
+
+- **`world::CampaignSave` (`current_save_schema_version = 4`):** Extends v3
+  with `ai_speed` (`normal`/`fast`), `solved_puzzle_ids`,
+  `limited_runs_completed`, `limited_trophies`, and `best_limited_wins`.
+  `sanitize_save` migrates `v1`, `v2`, and `v3` saves cleanly to v4.
+- **`ResumeSnapshot` (`game/resume_io.*`, `resume_<pack_id>.json`):** Isolated
+  mid-duel and mid-Limited-run checkpoint (never mutates `save_<pack_id>.json`),
+  strictly validated against the active pack and card/player/library invariants.
+  Cleared automatically on campaign duel completion/forfeit, on `reset_save()`,
+  or on Limited run completion (and updated atomically after non-final Limited
+  rounds before returning from the duel result screen).
+- **`platform_transfer` (`game/platform_transfer.*` + `game/web/shell.html`):**
+  Cross-platform Save JSON export/import and clipboard/DOM paste modal for
+  `MC1:...` Deck Share Codes (zero canvas soft-keyboard dependency on mobile).
+- **PWA offline bundle (`game/web/manifest.webmanifest`, `game/web/sw.js`,
+  `cmake/stamp_sw.cmake`):** Content-hashed `CACHE_NAME`, atomic precaching,
+  query-safe offline navigation fallback, and user-initiated update reload.
+- **`AudioManager` (`game/audio_manager.*`):** Procedural retro SFX memory bank
+  plus multi-note chiptune jingles for victory, defeat, badge earned, puzzle
+  solved, and Limited trophy.
 - **`DuelVfxState` (`game/duel_vfx.*`):** Manages floating numbers, pixel
   particle bursts, attack lunges, spell projectiles, phase banners, and damped
   screen shake (suppressed automatically when `reduce_motion` is true).

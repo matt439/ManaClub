@@ -35,6 +35,8 @@ namespace manaclub::rules
 		activate_ability,
 		scry_choice,
 		forced_discard,
+		forced_sacrifice,
+		land_fetch,
 	};
 
 	struct AiDecision
@@ -42,11 +44,13 @@ namespace manaclub::rules
 		AiActionKind kind = AiActionKind::pass;
 		std::size_t hand_index = 0;
 		Target target;
+		Target secondary_target;
 		std::vector<int> attackers;
 		std::vector<BlockAssignment> blocks;
 		int perm_id = 0;
 		std::size_t ability_index = 0;
 		bool scry_put_on_bottom = false;
+		ManaColor land_fetch_color = ManaColor::white;
 		std::string summary;
 	};
 

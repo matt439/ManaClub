@@ -23,11 +23,13 @@ namespace manaclub::rules
 				return 0;
 			}
 			const KeywordFlags kw = effective_keywords(state, perm, catalog);
-			int score = effective_power(state, perm, catalog) * 3 +
+			const int eff_p = effective_power(state, perm, catalog);
+			int score = eff_p * 3 +
 				effective_toughness(state, perm, catalog) * 2;
 			if (kw.has(Keyword::flying)) score += 4;
 			if (kw.has(Keyword::deathtouch)) score += 5;
 			if (kw.has(Keyword::first_strike)) score += 3;
+			if (kw.has(Keyword::double_strike)) score += 7 + eff_p * 2;
 			if (kw.has(Keyword::vigilance)) score += 2;
 			if (kw.has(Keyword::trample)) score += 3;
 			if (kw.has(Keyword::lifelink)) score += 4;
@@ -38,11 +40,22 @@ namespace manaclub::rules
 			if (kw.has(Keyword::indestructible)) score += 8;
 			if (kw.has(Keyword::defender)) score -= 2;
 			if (kw.has(Keyword::flash)) score += 2;
+			if (kw.has(Keyword::prowess)) score += 3;
+			if (kw.has(Keyword::cant_attack)) score -= 3;
+			if (kw.has(Keyword::cant_block)) score -= 2;
+			const int ward = effective_ward_cost(state, perm, catalog);
+			if (ward > 0) score += std::min(ward, 4) * 2;
 			score += static_cast<int>(def->static_buffs.size()) * 6;
 			score += static_cast<int>(def->activated_abilities.size()) * 4;
 			for (const TriggerDef& trig : def->triggers)
 			{
-				if (trig.event == TriggerEvent::when_attacks)
+				if (trig.event == TriggerEvent::when_attacks ||
+					trig.event == TriggerEvent::when_deals_combat_damage ||
+					trig.event == TriggerEvent::at_upkeep ||
+					trig.event == TriggerEvent::at_end_step ||
+					trig.event == TriggerEvent::when_cast_noncreature ||
+					trig.event == TriggerEvent::when_gains_life ||
+					trig.event == TriggerEvent::when_any_creature_dies)
 				{
 					score += 4;
 				}
@@ -295,10 +308,11 @@ namespace manaclub::rules
 				}
 				const int p = effective_power(state, *atk, catalog);
 				const KeywordFlags akw = effective_keywords(state, *atk, catalog);
-				total_power += p;
+				const int dmg = akw.has(Keyword::double_strike) ? p * 2 : p;
+				total_power += dmg;
 				if (opp_blockers.empty() || (akw.has(Keyword::flying) && !opp_has_anti_air))
 				{
-					unblocked_power += p;
+					unblocked_power += dmg;
 				}
 			}
 
@@ -330,7 +344,7 @@ namespace manaclub::rules
 				const KeywordFlags atk_kw = effective_keywords(state, *atk, catalog);
 				const bool atk_flying = atk_kw.has(Keyword::flying);
 				const bool atk_vigilance = atk_kw.has(Keyword::vigilance);
-				const bool atk_fs = atk_kw.has(Keyword::first_strike);
+				const bool atk_fs = atk_kw.has(Keyword::first_strike) || atk_kw.has(Keyword::double_strike);
 				const bool atk_dt = atk_kw.has(Keyword::deathtouch);
 				const bool atk_trample = atk_kw.has(Keyword::trample);
 				const bool atk_lifelink = atk_kw.has(Keyword::lifelink);
@@ -346,12 +360,16 @@ namespace manaclub::rules
 						continue;
 					}
 					const KeywordFlags blk_kw = effective_keywords(state, *blk, catalog);
+					if (blk_kw.has(Keyword::cant_block))
+					{
+						continue;
+					}
 					if (atk_flying && !blk_kw.has(Keyword::flying) && !blk_kw.has(Keyword::reach))
 					{
 						continue;
 					}
 					blocked_by_anything = true;
-					const bool blk_fs = blk_kw.has(Keyword::first_strike);
+					const bool blk_fs = blk_kw.has(Keyword::first_strike) || blk_kw.has(Keyword::double_strike);
 					const bool atk_kills_blk = creature_kills(state, *atk, *blk, catalog);
 					const bool blk_kills_atk = creature_kills(state, *blk, *atk, catalog);
 
@@ -463,7 +481,7 @@ namespace manaclub::rules
 					// Menace cannot be single-blocked; handled in multi-block pass.
 					continue;
 				}
-				const bool atk_fs = atk_kw.has(Keyword::first_strike);
+				const bool atk_fs = atk_kw.has(Keyword::first_strike) || atk_kw.has(Keyword::double_strike);
 
 				// Best single clean kill.
 				const Permanent* clean_pick = nullptr;
@@ -474,7 +492,7 @@ namespace manaclub::rules
 						continue;
 					}
 					const KeywordFlags blk_kw = effective_keywords(state, *blk, catalog);
-					const bool blk_fs = blk_kw.has(Keyword::first_strike);
+					const bool blk_fs = blk_kw.has(Keyword::first_strike) || blk_kw.has(Keyword::double_strike);
 					const bool blk_kills = creature_kills(state, *blk, *atk, catalog);
 					const bool atk_kills = creature_kills(state, *atk, *blk, catalog);
 					const bool blk_lives = !atk_kills || (blk_fs && !atk_fs && blk_kills);
@@ -503,7 +521,7 @@ namespace manaclub::rules
 					const KeywordFlags blk_kw = effective_keywords(state, *blk, catalog);
 					const bool blk_kills = creature_kills(state, *blk, *atk, catalog);
 					const bool atk_kills = creature_kills(state, *atk, *blk, catalog);
-					const bool blk_fs = blk_kw.has(Keyword::first_strike);
+					const bool blk_fs = blk_kw.has(Keyword::first_strike) || blk_kw.has(Keyword::double_strike);
 					const bool atk_dies_first = atk_fs && !blk_fs && atk_kills;
 					if (blk_kills && !atk_dies_first && creature_value(state, *blk, catalog) <= atk_val + 1)
 					{
@@ -531,7 +549,7 @@ namespace manaclub::rules
 				{
 					continue;
 				}
-				if (atk_kw.has(Keyword::first_strike) && !atk_menace)
+				if ((atk_kw.has(Keyword::first_strike) || atk_kw.has(Keyword::double_strike)) && !atk_menace)
 				{
 					continue;
 				}
@@ -646,6 +664,7 @@ namespace manaclub::rules
 			int ai_player,
 			const CardDef& def,
 			Target& out_target,
+			Target& out_secondary_target,
 			int& out_score)
 		{
 			const int opp = 1 - ai_player;
@@ -657,7 +676,14 @@ namespace manaclub::rules
 			const bool is_opp_end = (state.active_player == opp && state.phase == Phase::end);
 
 			out_target = {};
+			out_secondary_target = {};
 			out_score = -1;
+
+			auto can_afford_targets = [&](const Target& t1, const Target& t2 = {}) noexcept
+			{
+				const ManaCost total = effective_cast_cost(state, catalog, ai_player, def, t1, t2);
+				return plan_auto_tap(state, catalog, ai_player, total).has_value();
+			};
 
 			if (def.type == CardType::creature)
 			{
@@ -714,7 +740,8 @@ namespace manaclub::rules
 				for (const Permanent& perm : state.battlefield)
 				{
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_target(state, catalog, ai_player, def, candidate))
+					if (!is_valid_target(state, catalog, ai_player, def, candidate) ||
+						!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -874,7 +901,8 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
+						!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -906,7 +934,8 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
+						!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -974,6 +1003,148 @@ namespace manaclub::rules
 			}
 			case EffectKind::add_mana:
 				return false;
+			case EffectKind::drain_life:
+				if (primary_eff.amount > 0)
+				{
+					if (opp_life <= primary_eff.amount)
+					{
+						out_score = 1000;
+						return true;
+					}
+					out_score = 44 + primary_eff.amount * 8 + (ai_life <= 10 ? 18 : 0);
+					return true;
+				}
+				return false;
+			case EffectKind::opponent_sacrifices:
+			{
+				int opp_creatures = 0;
+				int best_opp_val = 0;
+				int worst_opp_val = 1000000;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != opp)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && pdef->type == CardType::creature)
+					{
+						++opp_creatures;
+						const int v = creature_value(state, perm, catalog);
+						best_opp_val = std::max(best_opp_val, v);
+						worst_opp_val = std::min(worst_opp_val, v);
+					}
+				}
+				if (opp_creatures <= 0)
+				{
+					return false;
+				}
+				const int expected = (opp_creatures <= std::max(1, primary_eff.amount))
+					? best_opp_val
+					: worst_opp_val;
+				out_score = 54 + expected * 3;
+				return true;
+			}
+			case EffectKind::fetch_basic_land:
+			{
+				const auto& lib = state.players[static_cast<std::size_t>(ai_player)].library;
+				bool has_basic = false;
+				for (const std::string& cid : lib)
+				{
+					const CardDef* ldef = catalog.find(cid);
+					if (ldef != nullptr && ldef->type == CardType::land &&
+						!ldef->enters_tapped && card_mana_colors(*ldef).size() == 1)
+					{
+						has_basic = true;
+						break;
+					}
+				}
+				if (!has_basic)
+				{
+					return false;
+				}
+				const int total_lands = count_total_lands(state, catalog, ai_player);
+				out_score = (total_lands <= 4) ? 58 : 34;
+				return true;
+			}
+			case EffectKind::fight:
+			{
+				if (spell_requires_secondary_target(def))
+				{
+					int best_fight_score = -1;
+					Target best_t1;
+					Target best_t2;
+					const std::vector<Target> primaries =
+						legal_targets_for_card(state, catalog, ai_player, def);
+					for (const Target& t1 : primaries)
+					{
+						const Permanent* mine = find_permanent(state, t1.id);
+						if (mine == nullptr) continue;
+						const std::vector<Target> secondaries =
+							legal_secondary_targets_for_card(state, catalog, ai_player, def, t1);
+						for (const Target& t2 : secondaries)
+						{
+							if (!can_afford_targets(t1, t2)) continue;
+							const Permanent* theirs = find_permanent(state, t2.id);
+							if (theirs == nullptr) continue;
+							const bool i_kill = creature_kills(state, *mine, *theirs, catalog);
+							const bool they_kill = creature_kills(state, *theirs, *mine, catalog);
+							if (!i_kill) continue;
+							const int my_val = creature_value(state, *mine, catalog);
+							const int their_val = creature_value(state, *theirs, catalog);
+							int s = -1;
+							if (!they_kill)
+							{
+								s = 68 + their_val * 4;
+							}
+							else if (their_val >= my_val)
+							{
+								s = 46 + (their_val - my_val) * 3;
+							}
+							if (s > best_fight_score)
+							{
+								best_fight_score = s;
+								best_t1 = t1;
+								best_t2 = t2;
+							}
+						}
+					}
+					if (best_fight_score >= 0)
+					{
+						out_target = best_t1;
+						out_secondary_target = best_t2;
+						out_score = best_fight_score;
+						return true;
+					}
+					return false;
+				}
+				// 1-target fight (activated ability / synthetic card)
+				int best_id = -1;
+				int best_val = -1;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != opp) continue;
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
+						!can_afford_targets(candidate))
+					{
+						continue;
+					}
+					const int val = creature_value(state, perm, catalog);
+					if (val > best_val)
+					{
+						best_val = val;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					out_score = 48 + best_val * 2;
+					return true;
+				}
+				return false;
+			}
 			case EffectKind::deal_damage:
 			{
 				const Target opp_face{ TargetKind::player, opp };
@@ -993,7 +1164,8 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate) ||
+						!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -1045,7 +1217,8 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate) ||
+						!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -1121,7 +1294,8 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, def.effect, candidate) ||
+						!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -1549,7 +1723,38 @@ namespace manaclub::rules
 			case EffectKind::destroy_support:
 			case EffectKind::reanimate_creature:
 			case EffectKind::return_from_graveyard:
+			case EffectKind::opponent_sacrifices:
+			case EffectKind::drain_life:
+			case EffectKind::fetch_basic_land:
 				break;
+			case EffectKind::fight:
+			{
+				const Permanent* src = find_permanent(state, trigger.source_permanent_id);
+				int best_idx = -1;
+				int best_score = -1000000;
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const Permanent* perm = find_permanent(state, legal[i].id);
+					if (perm == nullptr || perm->controller != opp) continue;
+					int s = creature_value(state, *perm, catalog);
+					if (src != nullptr && creature_kills(state, *src, *perm, catalog))
+					{
+						s += 50;
+						if (!creature_kills(state, *perm, *src, catalog))
+						{
+							s += 50;
+						}
+					}
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+				break;
+			}
 			}
 
 			return legal.front();
@@ -1629,11 +1834,13 @@ namespace manaclub::rules
 					CardDef synth;
 					synth.name = def->name;
 					synth.type = CardType::instant;
+					synth.cost = ab.mana_cost;
 					synth.effect = eff_list.front();
 					synth.effects = eff_list;
 					Target cand_target;
+					Target cand_secondary_target;
 					int cand_score = -1;
-					if (!evaluate_spell_target(state, catalog, ai_player, synth, cand_target, cand_score))
+					if (!evaluate_spell_target(state, catalog, ai_player, synth, cand_target, cand_secondary_target, cand_score))
 					{
 						continue;
 					}
@@ -1828,6 +2035,90 @@ namespace manaclub::rules
 			return decision;
 		}
 
+		if (needs_forced_sacrifice(state))
+		{
+			if (state.pending_sacrifice->player == ai_player)
+			{
+				int best_id = -1;
+				int lowest_val = 1000000;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != ai_player)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef == nullptr || pdef->type != CardType::creature)
+					{
+						continue;
+					}
+					const int val = creature_value(state, perm, catalog);
+					if (best_id < 0 || val < lowest_val || (val == lowest_val && perm.instance_id < best_id))
+					{
+						lowest_val = val;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id > 0)
+				{
+					decision.kind = AiActionKind::forced_sacrifice;
+					decision.perm_id = best_id;
+					decision.summary = "AI sacrifices a creature";
+					return decision;
+				}
+			}
+			decision.summary = "AI waits";
+			return decision;
+		}
+
+		if (needs_land_fetch(state))
+		{
+			if (state.pending_land_fetch->player == ai_player)
+			{
+				std::array<int, mana_color_count> owned{};
+				std::array<int, mana_color_count> demand{};
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != ai_player) continue;
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && pdef->type == CardType::land)
+					{
+						for (const ManaColor mc : card_mana_colors(*pdef))
+						{
+							++owned[color_index(mc)];
+						}
+					}
+				}
+				for (const std::string& cid : current.hand)
+				{
+					const CardDef* cdef = catalog.find(cid);
+					if (cdef == nullptr || cdef->type == CardType::land) continue;
+					for (std::size_t c = 0; c < mana_color_count; ++c)
+					{
+						demand[c] += cdef->cost.colored[c];
+					}
+				}
+				ManaColor best_color = state.pending_land_fetch->available_colors.front();
+				int best_need = -1000000;
+				for (const ManaColor mc : state.pending_land_fetch->available_colors)
+				{
+					const std::size_t c = color_index(mc);
+					const int need = demand[c] - owned[c];
+					if (need > best_need)
+					{
+						best_need = need;
+						best_color = mc;
+					}
+				}
+				decision.kind = AiActionKind::land_fetch;
+				decision.land_fetch_color = best_color;
+				decision.summary = "AI fetches basic land";
+				return decision;
+			}
+			decision.summary = "AI waits";
+			return decision;
+		}
+
 		if (needs_trigger_target(state))
 		{
 			const PendingTrigger& trig = state.pending_triggers.front();
@@ -1889,6 +2180,7 @@ namespace manaclub::rules
 		int best_score = -1;
 		std::size_t best_index = 0;
 		Target best_target;
+		Target best_secondary_target;
 		std::string best_name;
 		for (std::size_t i = 0; i < current.hand.size(); ++i)
 		{
@@ -1915,20 +2207,23 @@ namespace manaclub::rules
 				}
 			}
 			Target candidate_target;
+			Target candidate_secondary_target;
 			int candidate_score = -1;
-			if (evaluate_spell_target(state, catalog, ai_player, *def, candidate_target, candidate_score))
+			if (evaluate_spell_target(state, catalog, ai_player, *def, candidate_target, candidate_secondary_target, candidate_score))
 			{
 				if (difficulty != AiDifficulty::rookie &&
 					def->type != CardType::instant &&
 					!def->keywords.has(Keyword::flash))
 				{
 					MatchState sim = state;
-					if (cast_spell(sim, catalog, ai_player, i, candidate_target))
+					if (cast_spell(sim, catalog, ai_player, i, candidate_target, candidate_secondary_target))
 					{
 						int guard = 0;
 						while (!match_over(sim) && !sim.stack.empty() && guard < 12)
 						{
-							if (needs_scry_choice(sim) || needs_forced_discard(sim) || needs_trigger_target(sim))
+							if (needs_scry_choice(sim) || needs_forced_discard(sim) ||
+								needs_forced_sacrifice(sim) || needs_land_fetch(sim) ||
+								needs_trigger_target(sim))
 							{
 								break;
 							}
@@ -1951,6 +2246,7 @@ namespace manaclub::rules
 					best_score = candidate_score;
 					best_index = i;
 					best_target = candidate_target;
+					best_secondary_target = candidate_secondary_target;
 					best_name = def->name;
 				}
 			}
@@ -1961,6 +2257,7 @@ namespace manaclub::rules
 			decision.kind = AiActionKind::cast_spell;
 			decision.hand_index = best_index;
 			decision.target = best_target;
+			decision.secondary_target = best_secondary_target;
 			decision.summary = "AI casts " + best_name;
 			return decision;
 		}
@@ -2050,7 +2347,7 @@ namespace manaclub::rules
 			return def != nullptr && play_land(state, ai_player, decision.hand_index, *def);
 		}
 		case AiActionKind::cast_spell:
-			return cast_spell(state, catalog, ai_player, decision.hand_index, decision.target);
+			return cast_spell(state, catalog, ai_player, decision.hand_index, decision.target, decision.secondary_target);
 		case AiActionKind::declare_attackers:
 			return declare_attackers(state, catalog, ai_player, decision.attackers);
 		case AiActionKind::declare_blockers:
@@ -2065,6 +2362,10 @@ namespace manaclub::rules
 			return resolve_scry_choice(state, catalog, ai_player, decision.scry_put_on_bottom);
 		case AiActionKind::forced_discard:
 			return resolve_forced_discard(state, catalog, ai_player, decision.hand_index);
+		case AiActionKind::forced_sacrifice:
+			return resolve_forced_sacrifice(state, catalog, ai_player, decision.perm_id);
+		case AiActionKind::land_fetch:
+			return resolve_land_fetch(state, catalog, ai_player, decision.land_fetch_color);
 		}
 		return false;
 	}

@@ -5,6 +5,8 @@
 #include "engine/input/keyboard.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "game/platform_transfer.h"
+#include "world/deck_code.h"
 
 #include <algorithm>
 #include <array>
@@ -28,8 +30,10 @@ namespace manaclub::game
 		const labrador::RectangleF top_back_btn(200.0f, 4.0f, 82.0f, 32.0f);
 
 		const labrador::RectangleF header_panel(6.0f, 38.0f, 276.0f, 46.0f);
-		const labrador::RectangleF rename_btn(148.0f, 42.0f, 58.0f, 21.0f);
-		const labrador::RectangleF use_deck_btn(210.0f, 42.0f, 68.0f, 21.0f);
+		const labrador::RectangleF rename_btn(136.0f, 41.0f, 70.0f, 20.0f);
+		const labrador::RectangleF use_deck_btn(209.0f, 41.0f, 69.0f, 20.0f);
+		const labrador::RectangleF export_code_btn(136.0f, 63.0f, 70.0f, 18.0f);
+		const labrador::RectangleF import_code_btn(209.0f, 63.0f, 69.0f, 18.0f);
 
 		const labrador::RectangleF curve_panel(6.0f, 86.0f, 276.0f, 32.0f);
 		const labrador::RectangleF stats_open_btn(160.0f, 90.0f, 54.0f, 24.0f);
@@ -951,6 +955,96 @@ namespace manaclub::game
 		}
 	}
 
+	void DeckBuilderState::export_deck_code()
+	{
+		const world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr)
+		{
+			return;
+		}
+		const std::string code = world::encode_deck_code(this->session_->pack, deck->entries);
+		if (code.empty())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Deck has no exportable cards", 2.2f);
+			return;
+		}
+		std::string status;
+		if (copy_text_to_clipboard(code, &status))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->show_toast("Deck code copied!", 2.4f);
+		}
+		else
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(status.empty() ? "Could not copy deck code" : status, 2.8f);
+		}
+	}
+
+	void DeckBuilderState::request_import_deck_code()
+	{
+		if (this->current_deck() == nullptr)
+		{
+			return;
+		}
+		std::string status;
+		if (!request_paste_text("Import Deck Code", "", &status))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(status.empty() ? "Import unavailable" : status, 2.8f);
+			return;
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (supports_async_modal_transfer())
+		{
+			this->show_toast("Paste MC1 code in dialog", 2.2f);
+		}
+	}
+
+	void DeckBuilderState::apply_imported_deck_code(const std::string& raw_text)
+	{
+		world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr)
+		{
+			return;
+		}
+		const std::string trimmed = trim_copy(raw_text);
+		if (trimmed.empty())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("No deck code pasted", 2.4f);
+			return;
+		}
+		const world::DeckCodeImportSummary summary =
+			world::import_deck_code_clamped(trimmed, this->session_->save, this->session_->pack);
+		if (!summary.ok)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				summary.error.empty() ? "Invalid deck code" : summary.error,
+				3.0f);
+			return;
+		}
+		deck->entries = summary.entries;
+		this->page_ = 0;
+		this->rebuild_deck_stats();
+		this->rebuild_filtered_cards();
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+
+		std::string msg = "Imported " + std::to_string(summary.total_imported);
+		if (summary.clamped_copies > 0)
+		{
+			msg += ", " + std::to_string(summary.clamped_copies) + " clamped";
+		}
+		if (summary.missing_cards > 0)
+		{
+			msg += ", " + std::to_string(summary.missing_cards) + " missing";
+		}
+		this->show_toast(msg, 3.2f);
+	}
+
 	void DeckBuilderState::handle_tap(const labrador::Vector2F& pos)
 	{
 		if (this->inspected_card_id_.has_value())
@@ -1006,6 +1100,16 @@ namespace manaclub::game
 			{
 				this->try_activate_selected_slot();
 			}
+			return;
+		}
+		if (contains(export_code_btn, pos))
+		{
+			this->export_deck_code();
+			return;
+		}
+		if (contains(import_code_btn, pos))
+		{
+			this->request_import_deck_code();
 			return;
 		}
 
@@ -1121,6 +1225,10 @@ namespace manaclub::game
 		if (this->toast_timer_ > 0.0f)
 		{
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
+		if (const std::optional<std::string> pasted = poll_pasted_text())
+		{
+			this->apply_imported_deck_code(*pasted);
 		}
 		if (this->rename_open_)
 		{
@@ -1248,12 +1356,12 @@ namespace manaclub::game
 		const world::CustomDeck* deck = this->current_deck();
 		const std::string name_text = deck != nullptr ? deck->name : "Deck";
 		const std::string clipped_name = truncate_text(
-			resources, this->session_->mono_font, name_text, 132.0f);
+			resources, this->session_->mono_font, name_text, 120.0f);
 		draw_ui_text(
 			list,
 			this->session_->mono_font,
 			clipped_name,
-			labrador::Vector2F(12.0f, 45.0f),
+			labrador::Vector2F(12.0f, 44.0f),
 			pal.text);
 
 		draw_button(
@@ -1287,8 +1395,23 @@ namespace manaclub::game
 				this->validation_.valid);
 		}
 
+		draw_button(
+			list,
+			resources,
+			this->session_->small_font,
+			export_code_btn,
+			"EXPORT CODE",
+			pal);
+		draw_button(
+			list,
+			resources,
+			this->session_->small_font,
+			import_code_btn,
+			"IMPORT CODE",
+			pal);
+
 		// Live legality line.
-		const labrador::RectangleF status_area(12.0f, 66.0f, 264.0f, 14.0f);
+		const labrador::RectangleF status_area(12.0f, 65.0f, 120.0f, 14.0f);
 		if (this->validation_.valid)
 		{
 			const std::string legal_line =

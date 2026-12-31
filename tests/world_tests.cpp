@@ -2,7 +2,10 @@
 #include <doctest/doctest.h>
 
 #include "world/campaign.h"
+#include "world/deck_code.h"
+#include "world/limited.h"
 #include "world/pack.h"
+#include "world/puzzle.h"
 #include "world/tournament.h"
 
 #include <cmath>
@@ -1218,4 +1221,393 @@ TEST_CASE("v2.0 pack validation, tournament bracket, deck stats, auto-lands, and
 		CHECK(added2 == added1);
 		CHECK(world::compute_deck_stats(deck, pack).total_cards == 40);
 	}
+}
+
+namespace
+{
+	world::PackData make_wave2_pack()
+	{
+		world::PackData pack;
+		pack.id = "wave2_test";
+		pack.display_name = "Wave 2 Test Pack";
+		pack.currency_name = "Coins";
+		pack.schema_version = 1;
+		pack.min_deck_size = 12;
+		pack.max_copies_per_card = 4;
+		pack.palette = { "Test", 16, "000000", "111111", "222222", "333333", "FFFFFF" };
+
+		auto add_land = [&](const char* id, const char* name, rules::ManaColor c)
+		{
+			rules::CardDef card;
+			card.id = id;
+			card.name = name;
+			card.type = rules::CardType::land;
+			card.produces = c;
+			pack.cards.push_back(std::move(card));
+		};
+		add_land("plains", "Plains", rules::ManaColor::white);
+		add_land("island", "Island", rules::ManaColor::blue);
+		add_land("swamp", "Swamp", rules::ManaColor::black);
+		add_land("mountain", "Mountain", rules::ManaColor::red);
+		add_land("forest", "Forest", rules::ManaColor::green);
+
+		auto add_creature = [&](
+			const char* id,
+			const char* name,
+			const char* cost,
+			rules::CardRarity rarity,
+			int p,
+			int t,
+			int ward = 0)
+		{
+			rules::CardDef card;
+			card.id = id;
+			card.name = name;
+			card.cost = rules::parse_mana_cost(cost);
+			card.type = rules::CardType::creature;
+			card.rarity = rarity;
+			card.power = p;
+			card.toughness = t;
+			card.ward_cost = ward;
+			pack.cards.push_back(std::move(card));
+		};
+
+		// Enough varied cards across colors & rarities for Sealed and 4-seat Draft.
+		for (int i = 0; i < 6; ++i)
+		{
+			const rules::CardRarity rar = (i == 0)
+				? rules::CardRarity::rare
+				: (i <= 2 ? rules::CardRarity::uncommon : rules::CardRarity::common);
+			add_creature(("w_" + std::to_string(i)).c_str(), "WUnit", "1W", rar, 2, 2, i == 0 ? 2 : 0);
+			add_creature(("u_" + std::to_string(i)).c_str(), "UUnit", "1U", rar, 2, 2);
+			add_creature(("b_" + std::to_string(i)).c_str(), "BUnit", "1B", rar, 2, 2);
+			add_creature(("r_" + std::to_string(i)).c_str(), "RUnit", "1R", rar, 2, 1);
+			add_creature(("g_" + std::to_string(i)).c_str(), "GUnit", "1G", rar, 2, 3);
+		}
+
+		rules::CardDef aura;
+		aura.id = "pacify";
+		aura.name = "Pacify Aura";
+		aura.cost = rules::parse_mana_cost("1W");
+		aura.type = rules::CardType::enchantment;
+		aura.rarity = rules::CardRarity::common;
+		aura.is_aura = true;
+		aura.grants_keywords.add(rules::Keyword::cant_attack);
+		aura.grants_keywords.add(rules::Keyword::cant_block);
+		pack.cards.push_back(std::move(aura));
+
+		rules::CardDef tok;
+		tok.id = "tok_w";
+		tok.name = "Wisp";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		pack.cards.push_back(std::move(tok));
+
+		world::DeckDef starter;
+		starter.id = "starter_w";
+		starter.name = "Starter White";
+		starter.entries = {
+			{ "plains", 6 },
+			{ "w_0", 2 },
+			{ "w_1", 2 },
+			{ "w_2", 2 },
+		};
+		pack.decks.push_back(starter);
+		pack.starter_deck_ids = { "starter_w" };
+		world::synthesize_default_boosters(pack);
+		return pack;
+	}
+}
+
+TEST_CASE("v2.5 card validation in validate_pack")
+{
+	SUBCASE("valid v2.5 card fields pass")
+	{
+		world::PackData pack = make_wave2_pack();
+		rules::CardDef duel;
+		duel.id = "duel_spell";
+		duel.name = "Clash";
+		duel.cost = rules::parse_mana_cost("1G");
+		duel.type = rules::CardType::sorcery;
+		duel.effect = { rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::creature };
+		pack.cards.push_back(duel);
+
+		rules::CardDef edict;
+		edict.id = "edict";
+		edict.name = "Edict";
+		edict.cost = rules::parse_mana_cost("1B");
+		edict.type = rules::CardType::instant;
+		edict.effect = { rules::EffectKind::opponent_sacrifices, 1, 0, 0, rules::EffectTarget::default_target };
+		pack.cards.push_back(edict);
+
+		rules::CardDef drain;
+		drain.id = "drain";
+		drain.name = "Drain";
+		drain.cost = rules::parse_mana_cost("2B");
+		drain.type = rules::CardType::sorcery;
+		drain.effect = { rules::EffectKind::drain_life, 2, 0, 0, rules::EffectTarget::default_target };
+		pack.cards.push_back(drain);
+
+		rules::CardDef fetch;
+		fetch.id = "fetch";
+		fetch.name = "Wild Search";
+		fetch.cost = rules::parse_mana_cost("1G");
+		fetch.type = rules::CardType::sorcery;
+		fetch.effect = { rules::EffectKind::fetch_basic_land, 1, 0, 0, rules::EffectTarget::default_target };
+		pack.cards.push_back(fetch);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("invalid ward_cost and v2.5 effects throw")
+	{
+		world::PackData bad_ward = make_wave2_pack();
+		bad_ward.cards[5].ward_cost = -1;
+		CHECK_THROWS_AS(world::validate_pack(bad_ward), std::runtime_error);
+
+		world::PackData bad_fight = make_wave2_pack();
+		rules::CardDef f;
+		f.id = "bad_f";
+		f.name = "Bad Fight";
+		f.type = rules::CardType::sorcery;
+		f.effect = { rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::any };
+		bad_fight.cards.push_back(f);
+		CHECK_THROWS_AS(world::validate_pack(bad_fight), std::runtime_error);
+
+		world::PackData bad_fight_self = make_wave2_pack();
+		f.effect.target = rules::EffectTarget::self;
+		bad_fight_self.cards.push_back(f);
+		CHECK_THROWS_AS(world::validate_pack(bad_fight_self), std::runtime_error);
+
+		world::PackData bad_drain = make_wave2_pack();
+		rules::CardDef d;
+		d.id = "bad_d";
+		d.name = "Bad Drain";
+		d.type = rules::CardType::sorcery;
+		d.effect = { rules::EffectKind::drain_life, 0, 0, 0, rules::EffectTarget::default_target };
+		bad_drain.cards.push_back(d);
+		CHECK_THROWS_AS(world::validate_pack(bad_drain), std::runtime_error);
+
+		world::PackData bad_edict_target = make_wave2_pack();
+		rules::CardDef e;
+		e.id = "bad_e";
+		e.name = "Bad Edict";
+		e.type = rules::CardType::sorcery;
+		e.effect = { rules::EffectKind::opponent_sacrifices, 1, 0, 0, rules::EffectTarget::creature };
+		bad_edict_target.cards.push_back(e);
+		CHECK_THROWS_AS(world::validate_pack(bad_edict_target), std::runtime_error);
+
+		world::PackData bad_edict_amt = make_wave2_pack();
+		e.effect = { rules::EffectKind::opponent_sacrifices, -1, 0, 0, rules::EffectTarget::default_target };
+		bad_edict_amt.cards.push_back(e);
+		CHECK_THROWS_AS(world::validate_pack(bad_edict_amt), std::runtime_error);
+
+		world::PackData bad_fetch = make_wave2_pack();
+		rules::CardDef fe;
+		fe.id = "bad_fe";
+		fe.name = "Bad Fetch";
+		fe.type = rules::CardType::sorcery;
+		fe.effect = { rules::EffectKind::fetch_basic_land, 0, 0, 0, rules::EffectTarget::creature };
+		bad_fetch.cards.push_back(fe);
+		CHECK_THROWS_AS(world::validate_pack(bad_fetch), std::runtime_error);
+	}
+}
+
+TEST_CASE("puzzle validation, to_rules_puzzle_spec, and mark_puzzle_solved")
+{
+	world::PackData pack = make_wave2_pack();
+	world::PuzzleDef puz;
+	puz.id = "p_easy_1";
+	puz.title = "First Lethal";
+	puz.difficulty = world::PuzzleDifficulty::easy;
+	puz.reward_currency = 40;
+	puz.turn_limit = 1;
+	puz.player.life = 10;
+	puz.player.hand = { "w_1" };
+	puz.player.battlefield = {
+		{ "plains", false, false, 0, 0, -1, false },
+		{ "w_0", false, false, 1, 0, -1, false },
+	};
+	puz.opponent.life = 3;
+	puz.opponent.battlefield = {
+		{ "r_0", false, false, 0, 0, -1, false },
+		{ "pacify", false, false, 0, 0, 0, false },
+	};
+	pack.puzzles.push_back(puz);
+
+	CHECK_NOTHROW(world::validate_pack(pack));
+	REQUIRE(world::find_puzzle(pack, "p_easy_1") != nullptr);
+	CHECK(world::find_puzzle(pack, "missing") == nullptr);
+
+	const rules::PuzzleSpec spec = world::to_rules_puzzle_spec(puz);
+	CHECK(spec.player.life == 10);
+	REQUIRE(spec.player.battlefield.size() == 2);
+	CHECK(spec.player.battlefield[1].plus_one_counters == 1);
+	REQUIRE(spec.opponent.battlefield.size() == 1);
+	REQUIRE(spec.opponent.battlefield[0].attached_card_ids.size() == 1);
+	CHECK(spec.opponent.battlefield[0].attached_card_ids[0] == "pacify");
+
+	world::CampaignSave save = world::make_default_save(pack);
+	CHECK_FALSE(world::is_puzzle_solved(save, "p_easy_1"));
+	CHECK(world::mark_puzzle_solved(save, pack, "p_easy_1") == 40);
+	CHECK(world::is_puzzle_solved(save, "p_easy_1"));
+	CHECK(save.currency == 40);
+	CHECK(world::mark_puzzle_solved(save, pack, "p_easy_1") == 0);
+	CHECK(save.currency == 40);
+	CHECK(world::mark_puzzle_solved(save, pack, "nonexistent") == 0);
+
+	// Duplicate puzzle IDs rejected.
+	pack.puzzles.push_back(puz);
+	CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+}
+
+TEST_CASE("limited sealed and 4-seat draft determinism, validation, and rewards")
+{
+	const world::PackData pack = make_wave2_pack();
+
+	// Sealed determinism & auto-build.
+	world::LimitedRunState s1 = world::start_sealed_run(pack, 4242);
+	world::LimitedRunState s2 = world::start_sealed_run(pack, 4242);
+	CHECK(s1.format == world::LimitedFormat::sealed);
+	CHECK(s1.stage == world::LimitedStage::deck_building);
+	CHECK(s1.player_pool.size() == static_cast<std::size_t>(world::sealed_pool_size));
+	CHECK(s1.player_pool == s2.player_pool);
+
+	const auto sealed_deck = world::auto_build_limited_deck(s1, pack);
+	std::string err;
+	REQUIRE(world::confirm_limited_deck(s1, pack, sealed_deck, &err));
+	CHECK(s1.stage == world::LimitedStage::gauntlet);
+	REQUIRE(s1.rounds.size() == static_cast<std::size_t>(world::limited_round_count));
+
+	// Draft determinism & 4-seat AI picks.
+	world::LimitedRunState d1 = world::start_draft_run(pack, 777);
+	world::LimitedRunState d2 = world::start_draft_run(pack, 777);
+	CHECK(d1.stage == world::LimitedStage::drafting);
+	CHECK(d1.current_packs[0] == d2.current_packs[0]);
+
+	int picks = 0;
+	while (d1.stage == world::LimitedStage::drafting && picks < 50)
+	{
+		REQUIRE(world::make_draft_pick(d1, pack, 0));
+		REQUIRE(world::make_draft_pick(d2, pack, 0));
+		++picks;
+	}
+	CHECK(d1.stage == world::LimitedStage::deck_building);
+	CHECK(d1.player_pool == d2.player_pool);
+	CHECK(d1.player_pool.size() == static_cast<std::size_t>(world::draft_pack_count * world::draft_pack_size));
+	for (std::size_t s = 0; s < world::limited_seat_count; ++s)
+	{
+		CHECK(d1.seat_pools[s].size() == d1.player_pool.size());
+	}
+
+	// Reject deck with card not in pool.
+	std::vector<world::DeckEntry> bad_deck = { { "plains", 11 }, { "tok_w", 1 } };
+	CHECK_FALSE(world::confirm_limited_deck(d1, pack, bad_deck, &err));
+	CHECK(d1.stage == world::LimitedStage::deck_building);
+
+	const auto draft_deck = world::auto_build_limited_deck(d1, pack);
+	REQUIRE(world::confirm_limited_deck(d1, pack, draft_deck, &err));
+
+	// 3-round progression + draw replay + scaling rewards + 3-0 trophy & booster.
+	world::CampaignSave save = world::make_default_save(pack);
+	const auto draw_res = world::apply_limited_round_result(save, pack, d1, 0, { 2, 1, 1 });
+	CHECK(draw_res.currency_earned == 0);
+	CHECK_FALSE(draw_res.run_finished);
+	CHECK(d1.current_round == 0);
+	CHECK(save.draws == 1);
+
+	int prev_reward = 0;
+	for (int r = 0; r < 3; ++r)
+	{
+		const auto res = world::apply_limited_round_result(save, pack, d1, 1, { 8, 3, 2 });
+		CHECK(res.currency_earned > prev_reward);
+		prev_reward = res.currency_earned;
+		if (r < 2)
+		{
+			CHECK_FALSE(res.run_finished);
+			CHECK_FALSE(res.run_won_now);
+		}
+		else
+		{
+			CHECK(res.run_finished);
+			CHECK(res.run_won_now);
+			REQUIRE(res.bonus_booster_id.has_value());
+			CHECK(save.limited_runs_completed == 1);
+			CHECK(save.limited_trophies == 1);
+			CHECK(save.best_limited_wins == 3);
+			CHECK(save.pending_bonus_boosters.size() == 1);
+		}
+	}
+	CHECK(save.total_damage_dealt == 26);
+	CHECK(save.total_spells_cast == 10);
+	CHECK(save.total_creatures_summoned == 7);
+}
+
+TEST_CASE("deck code encode/decode round-trip, checksum, pack mismatch, and clamp")
+{
+	const world::PackData pack = make_wave2_pack();
+	world::PackData other_pack = pack;
+	other_pack.id = "different_pack";
+
+	const std::vector<world::DeckEntry> entries = {
+		{ "w_0", 4 },
+		{ "w_1", 3 },
+		{ "plains", 8 },
+		{ "w_2", 1 },
+	};
+	const std::string code = world::encode_deck_code(pack, entries);
+	CHECK(code.rfind("MC1:wave2_test:", 0) == 0);
+
+	const auto decoded = world::decode_deck_code(code, pack);
+	REQUIRE(decoded.ok);
+	CHECK(decoded.pack_id == "wave2_test");
+	CHECK(decoded.entries.size() == 4);
+
+	// Tampered checksum fails.
+	std::string bad_crc = code;
+	bad_crc.back() = (bad_crc.back() == '0') ? '1' : '0';
+	CHECK_FALSE(world::decode_deck_code(bad_crc, pack).ok);
+
+	// Wrong pack_id fails.
+	CHECK_FALSE(world::decode_deck_code(code, other_pack).ok);
+
+	// Clamp-to-owned import summary.
+	world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+	// Starter owns w_0 x2, w_1 x2, w_2 x2; plains is unlimited.
+	save.collection.erase("w_2");
+	const auto imported = world::import_deck_code_clamped(code, save, pack);
+	REQUIRE(imported.ok);
+	CHECK(imported.missing_cards == 1); // w_2 missing
+	CHECK(imported.clamped_copies == 4); // (4-2) + (3-2) + (1-0) = 4
+	CHECK(imported.total_imported == 12); // 2 + 2 + 8 = 12
+}
+
+TEST_CASE("sanitize_save migrates v3 -> v4 and cleans puzzle and limited fields")
+{
+	world::PackData pack = make_wave2_pack();
+	world::PuzzleDef puz;
+	puz.id = "p_known";
+	puz.title = "Known";
+	puz.player.life = 10;
+	puz.opponent.life = 10;
+	pack.puzzles.push_back(puz);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.schema_version = 3;
+	save.ai_speed = world::AiSpeed::fast;
+	save.solved_puzzle_ids = { "p_known", "p_known", "p_deleted" };
+	save.limited_runs_completed = -2;
+	save.limited_trophies = -1;
+	save.best_limited_wins = -5;
+
+	world::sanitize_save(save, pack);
+	CHECK(save.schema_version == world::current_save_schema_version);
+	CHECK(save.ai_speed == world::AiSpeed::fast);
+	REQUIRE(save.solved_puzzle_ids.size() == 1);
+	CHECK(save.solved_puzzle_ids[0] == "p_known");
+	CHECK(save.limited_runs_completed == 0);
+	CHECK(save.limited_trophies == 0);
+	CHECK(save.best_limited_wins == 0);
 }

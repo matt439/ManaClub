@@ -3,6 +3,9 @@ add_library(ManaClubWorld STATIC
     pack.cpp
     campaign.cpp
     tournament.cpp
+    puzzle.cpp
+    limited.cpp
+    deck_code.cpp
 )
 target_include_directories(ManaClubWorld PUBLIC
     "${CMAKE_SOURCE_DIR}"

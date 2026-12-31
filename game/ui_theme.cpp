@@ -660,10 +660,11 @@ namespace manaclub::game
 			const char* label;
 			labrador::Colour bg;
 		};
-		const std::array<Entry, 13> table = {{
+		const std::array<Entry, 17> table = {{
 			{ rules::Keyword::flying, "F", palette.mana_colors[1] },
 			{ rules::Keyword::haste, "H", palette.mana_colors[3] },
 			{ rules::Keyword::first_strike, "1", palette.accent },
+			{ rules::Keyword::double_strike, "2ST", palette.accent },
 			{ rules::Keyword::vigilance, "V", palette.mana_colors[0] },
 			{ rules::Keyword::deathtouch, "D", palette.mana_colors[2] },
 			{ rules::Keyword::trample, "TRM", palette.mana_colors[4] },
@@ -674,6 +675,9 @@ namespace manaclub::game
 			{ rules::Keyword::indestructible, "IND", palette.accent },
 			{ rules::Keyword::defender, "DEF", palette.text_muted },
 			{ rules::Keyword::flash, "FLS", palette.mana_colors[1] },
+			{ rules::Keyword::prowess, "PRW", palette.mana_colors[3] },
+			{ rules::Keyword::cant_attack, "!ATK", palette.text_muted },
+			{ rules::Keyword::cant_block, "!BLK", palette.text_muted },
 		}};
 
 		float cur_x = x;

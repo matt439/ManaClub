@@ -1,9 +1,10 @@
 # Web Deployment (Cloudflare Workers Static Assets)
 
-ManaClub's Emscripten (`wasm-release`) build produces a standalone static
-bundle under `out/build/wasm-release/web-dist/manaclub/` (`index.html`,
-`ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `NOTICE.txt`, and
-`BUILD.json`).
+ManaClub's Emscripten (`wasm-release`) build produces a standalone PWA
+static bundle under `out/build/wasm-release/web-dist/manaclub/` (`index.html`,
+`ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
+`sw.js`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `NOTICE.txt`,
+and `BUILD.json`).
 
 It deploys as an assets-only Cloudflare Worker named `manaclub` using
 Cloudflare's official **`cf` CLI (v1.3+)** configured by
@@ -53,6 +54,33 @@ $js = Get-Content out/build/wasm-release/web-dist/manaclub/ManaClub.js -Raw
   `logs.enabled: true`) and Traces (`traces.enabled: true`).
 - `cf` writes generated Build Output to `.cloudflare/`. Keep `.cloudflare/`
   untracked (and add it to `.gitignore` if not already ignored).
+
+## PWA offline support & cache invalidation
+
+- `game/web/manifest.webmanifest` configures standalone portrait installation
+  (`display: "standalone"`, `orientation: "portrait"`, `theme_color: "#141824"`)
+  with `<=256`-color pixel icons (`icon-192.png`, `icon-512.png`, and
+  `apple-touch-icon.png`, supporting both `any` and `maskable`).
+- `game/web/sw.js` uses **atomic precaching** (`cache: "reload"`, checking
+  `response.ok` for every artifact before committing to Cache Storage) so a
+  stale `ManaClub.wasm` is never paired with a newer `ManaClub.js` or
+  `ManaClub.data`.
+- During `ManaClub_web_dist`, [cmake/stamp_sw.cmake](../cmake/stamp_sw.cmake)
+  runs as the `ManaClub_stamp_sw` build target and stamps `CACHE_NAME` in the
+  bundled `sw.js` with a deterministic 12-hex SHA-256 content hash over
+  `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
+  all 3 icon PNGs, and source `sw.js`. Any asset or worker change automatically
+  yields a new cache version (`manaclub-pwa-<hash>`), writes into that isolated
+  cache without disturbing the active cache, and prunes older `manaclub-pwa-*`
+  caches on `activate`.
+- Offline navigation fallback matches by `origin + pathname`, so launches with
+  query strings (for example `./?source=pwa`) still resolve to the cached
+  `index.html`.
+- `game/web/shell.html` registers `./sw.js` on HTTPS/localhost, surfaces a
+  non-intrusive update toast when a new worker reaches `installed` while a
+  controller is already active, and only calls `window.location.reload()` on
+  `controllerchange` when **both** a controller already existed and the user
+  tapped the update toast (preventing forced reloads on first-time visits).
 
 ## Dry run
 

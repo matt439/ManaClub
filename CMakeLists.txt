@@ -45,4 +45,18 @@ add_custom_target(manaclub_stage_content ALL
 add_subdirectory(rules)
 add_subdirectory(world)
 add_subdirectory(game)
+if(NOT EMSCRIPTEN)
+    add_executable(ManaClubBalanceTool
+        tools/balance_sim.cpp
+    )
+    target_include_directories(ManaClubBalanceTool PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(ManaClubBalanceTool PRIVATE
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        labrador_strict_warnings
+    )
+endif()
 add_subdirectory(tests)

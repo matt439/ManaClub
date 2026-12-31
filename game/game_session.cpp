@@ -6,6 +6,7 @@
 #include "engine/input/touch.h"
 #include "engine/render/render_resources.h"
 #include "game/pack_loader.h"
+#include "game/resume_io.h"
 #include "game/save_io.h"
 
 #include <algorithm>
@@ -167,6 +168,7 @@ namespace manaclub::game
 		});
 
 		this->content_root = labrador::executable_directory();
+		this->available_packs = discover_staged_packs(this->content_root);
 		this->active_pack_id = read_active_pack_id(this->content_root);
 		this->pack_dir = join_path(join_path(this->content_root, "packs"), this->active_pack_id);
 		this->pack = load_pack_from_directory(this->pack_dir);
@@ -196,6 +198,7 @@ namespace manaclub::game
 			this->has_existing_save = false;
 			this->save = world::make_default_save(this->pack);
 		}
+		this->refresh_resume_availability();
 
 		this->assets.load(*this->app, this->pack_dir, this->pack);
 		this->audio.init(this->app->audio_device(), this->app->audio_resources());
@@ -210,6 +213,95 @@ namespace manaclub::game
 
 		this->victory_shown_this_session = false;
 		this->initialized = true;
+	}
+
+	void GameSession::refresh_resume_availability() noexcept
+	{
+		if (!this->enable_saves)
+		{
+			this->has_resume_snapshot = false;
+			return;
+		}
+		try
+		{
+			this->has_resume_snapshot = resume_snapshot_exists(this->pack.id);
+		}
+		catch (...)
+		{
+			this->has_resume_snapshot = false;
+		}
+	}
+
+	void GameSession::switch_pack(const std::string& pack_id)
+	{
+		if (!this->initialized || this->app == nullptr)
+		{
+			return;
+		}
+		if (pack_id == this->active_pack_id && !this->pack.id.empty())
+		{
+			return;
+		}
+
+		std::string target_dir;
+		for (const StagedPackInfo& info : this->available_packs)
+		{
+			if (info.id == pack_id)
+			{
+				target_dir = info.dir;
+				break;
+			}
+		}
+		if (target_dir.empty())
+		{
+			throw std::runtime_error("Unknown staged pack id: " + pack_id);
+		}
+
+		// Load and validate before mutating the active session.
+		world::PackData next_pack = load_pack_from_directory(target_dir);
+		PaletteColours next_palette = build_palette(next_pack.palette);
+
+		bool next_has_save = false;
+		world::CampaignSave next_save = world::make_default_save(next_pack);
+		if (this->enable_saves)
+		{
+			std::error_code ec;
+			next_has_save =
+				std::filesystem::exists(campaign_save_path(next_pack.id), ec) && !ec;
+			if (next_has_save)
+			{
+				next_save = load_campaign_save(next_pack);
+			}
+		}
+
+		this->active_pack_id = next_pack.id;
+		this->pack_dir = std::move(target_dir);
+		this->pack = std::move(next_pack);
+		this->palette = std::move(next_palette);
+		this->save = std::move(next_save);
+		this->has_existing_save = next_has_save;
+		this->victory_shown_this_session = false;
+		this->refresh_resume_availability();
+
+		if (this->app->renderer() != nullptr)
+		{
+			this->app->renderer()->set_clear_colour(this->palette.bg);
+		}
+#if defined(__EMSCRIPTEN__)
+		manaclub_sync_web_bg(
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.r, 0.0f, 1.0f) * 255.0f)),
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.g, 0.0f, 1.0f) * 255.0f)),
+			static_cast<int>(std::lround(std::clamp(this->palette.bg.b, 0.0f, 1.0f) * 255.0f)));
+#endif
+
+		this->assets.load(*this->app, this->pack_dir, this->pack);
+		this->audio.bind_music(
+			this->assets.club_bgm(),
+			this->assets.duel_bgm(),
+			this->assets.boss_bgm());
+		this->apply_audio_settings();
+		this->sync_post_fx();
+		this->audio.request_bgm(BgmTrack::club);
 	}
 
 	void GameSession::persist_save()

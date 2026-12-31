@@ -6,8 +6,10 @@
 #include "engine/render/render_resources.h"
 #include "game/states/club_overworld_state.h"
 #include "game/states/duel_state.h"
+#include "game/states/limited_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/starter_picker_state.h"
+#include "world/campaign.h"
 
 #include <algorithm>
 #include <array>
@@ -20,11 +22,16 @@ namespace manaclub::game
 {
 	namespace
 	{
-		const labrador::RectangleF continue_btn(24.0f, 278.0f, 240.0f, 36.0f);
-		const labrador::RectangleF new_game_btn(24.0f, 320.0f, 240.0f, 36.0f);
-		const labrador::RectangleF tutorial_btn(24.0f, 362.0f, 240.0f, 36.0f);
-		const labrador::RectangleF settings_btn(24.0f, 404.0f, 240.0f, 36.0f);
-		const labrador::RectangleF quit_btn(24.0f, 446.0f, 240.0f, 36.0f);
+		const labrador::RectangleF pack_switch_btn(24.0f, 102.0f, 240.0f, 24.0f);
+
+		const labrador::RectangleF resume_btn(24.0f, 246.0f, 170.0f, 38.0f);
+		const labrador::RectangleF resume_discard_btn(198.0f, 246.0f, 66.0f, 38.0f);
+
+		const labrador::RectangleF continue_btn(24.0f, 290.0f, 240.0f, 34.0f);
+		const labrador::RectangleF new_game_btn(24.0f, 329.0f, 240.0f, 34.0f);
+		const labrador::RectangleF tutorial_btn(24.0f, 368.0f, 240.0f, 34.0f);
+		const labrador::RectangleF settings_btn(24.0f, 407.0f, 240.0f, 34.0f);
+		const labrador::RectangleF quit_btn(24.0f, 446.0f, 240.0f, 34.0f);
 
 		const labrador::RectangleF modal_panel(20.0f, 166.0f, 248.0f, 174.0f);
 		const labrador::RectangleF modal_start_btn(32.0f, 286.0f, 108.0f, 40.0f);
@@ -89,8 +96,11 @@ namespace manaclub::game
 			this->app_ = this->session_->app;
 		}
 		this->confirm_overwrite_ = false;
+		this->toast_text_.clear();
+		this->toast_timer_ = 0.0f;
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->refresh_view();
+		this->refresh_resume_state();
 	}
 
 	void TitleState::on_resume()
@@ -98,6 +108,198 @@ namespace manaclub::game
 		this->confirm_overwrite_ = false;
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->refresh_view();
+		this->refresh_resume_state();
+	}
+
+	void TitleState::show_toast(const std::string& text, float duration)
+	{
+		this->toast_text_ = text;
+		this->toast_timer_ = duration;
+	}
+
+	void TitleState::refresh_resume_state()
+	{
+		this->resume_snapshot_.reset();
+		if (!this->session_->enable_saves)
+		{
+			this->session_->has_resume_snapshot = false;
+			return;
+		}
+		if (!resume_snapshot_exists(this->session_->pack.id))
+		{
+			this->session_->has_resume_snapshot = false;
+			return;
+		}
+		std::string error;
+		std::optional<ResumeSnapshot> loaded =
+			load_resume_snapshot(this->session_->pack, &error);
+		if (loaded.has_value())
+		{
+			this->resume_snapshot_ = std::move(loaded);
+			this->session_->has_resume_snapshot = true;
+			return;
+		}
+		// Corrupt or mismatched-pack checkpoint: auto-discard cleanly with toast.
+		clear_resume_snapshot(this->session_->pack.id);
+		this->session_->has_resume_snapshot = false;
+		if (!error.empty())
+		{
+			this->show_toast("Saved session discarded (pack changed)", 3.0f);
+		}
+	}
+
+	void TitleState::resume_saved_session()
+	{
+		if (!this->resume_snapshot_.has_value())
+		{
+			return;
+		}
+		ResumeSnapshot snap = *this->resume_snapshot_;
+		this->resume_snapshot_.reset();
+		this->session_->has_resume_snapshot = false;
+		this->confirm_overwrite_ = false;
+
+		if (snap.duel_context.has_value() && snap.match_state.has_value())
+		{
+			const DuelResumeKind kind = snap.duel_context->kind;
+			const std::string club_id = snap.duel_context->club_id;
+			const std::string npc_id = snap.duel_context->npc.id;
+			const int npc_reward = snap.duel_context->npc.reward_currency;
+			const bool rematch_mode = snap.duel_context->rematch_mode;
+			const std::optional<world::LimitedRunState> limited_run = snap.limited_run;
+
+			auto duel = DuelState::create_resumed(
+				this->session_,
+				std::move(snap),
+				[this, kind, club_id, npc_id, npc_reward, rematch_mode, limited_run](
+					int outcome) -> world::DuelRewardSummary
+				{
+					if (kind == DuelResumeKind::campaign && !club_id.empty())
+					{
+						const world::DuelRewardSummary reward = world::apply_duel_result(
+							this->session_->save,
+							this->session_->pack,
+							club_id,
+							npc_id,
+							outcome,
+							rematch_mode,
+							world::DuelTelemetry{});
+						this->session_->persist_save();
+						return reward;
+					}
+					if (kind == DuelResumeKind::limited && limited_run.has_value())
+					{
+						world::LimitedRunState run = *limited_run;
+						const world::LimitedRoundSummary res =
+							world::apply_limited_round_result(
+								this->session_->save,
+								this->session_->pack,
+								run,
+								outcome,
+								world::DuelTelemetry{});
+						this->session_->persist_save();
+						if (!res.run_finished && this->session_->enable_saves)
+						{
+							try
+							{
+								ResumeSnapshot next_snap;
+								next_snap.schema_version = current_resume_schema_version;
+								next_snap.pack_id = this->session_->pack.id;
+								next_snap.limited_run = run;
+								save_resume_snapshot(next_snap);
+							}
+							catch (...)
+							{
+							}
+						}
+						world::DuelRewardSummary reward;
+						reward.currency_earned = res.currency_earned;
+						reward.bonus_booster_id = res.bonus_booster_id;
+						return reward;
+					}
+
+					world::DuelRewardSummary reward;
+					if (outcome > 0)
+					{
+						this->session_->save.wins += 1;
+						this->session_->save.current_win_streak += 1;
+						this->session_->save.best_win_streak = std::max(
+							this->session_->save.best_win_streak,
+							this->session_->save.current_win_streak);
+						reward.currency_earned = std::max(0, npc_reward);
+						this->session_->save.currency += reward.currency_earned;
+					}
+					else if (outcome < 0)
+					{
+						this->session_->save.losses += 1;
+						this->session_->save.current_win_streak = 0;
+					}
+					else
+					{
+						this->session_->save.draws += 1;
+					}
+					this->session_->persist_save();
+					return reward;
+				});
+			duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
+			{
+				this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
+				this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
+				this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
+				this->session_->persist_save();
+			});
+			this->context()->push(std::move(duel));
+			return;
+		}
+
+		if (snap.limited_run.has_value())
+		{
+			this->context()->push(
+				std::make_unique<LimitedState>(this->session_, *snap.limited_run));
+		}
+	}
+
+	void TitleState::discard_saved_session()
+	{
+		if (this->session_->enable_saves)
+		{
+			clear_resume_snapshot(this->session_->pack.id);
+		}
+		this->resume_snapshot_.reset();
+		this->session_->has_resume_snapshot = false;
+		this->show_toast("Saved session discarded", 1.8f);
+	}
+
+	void TitleState::cycle_pack()
+	{
+		const auto& packs = this->session_->available_packs;
+		if (packs.size() < 2)
+		{
+			return;
+		}
+		std::size_t current_idx = 0;
+		for (std::size_t i = 0; i < packs.size(); ++i)
+		{
+			if (packs[i].id == this->session_->active_pack_id)
+			{
+				current_idx = i;
+				break;
+			}
+		}
+		const std::size_t next_idx = (current_idx + 1) % packs.size();
+		try
+		{
+			this->session_->switch_pack(packs[next_idx].id);
+			this->confirm_overwrite_ = false;
+			this->refresh_view();
+			this->refresh_resume_state();
+			this->show_toast("Pack: " + this->session_->pack.display_name, 2.0f);
+		}
+		catch (const std::exception&)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Failed to load pack", 2.4f);
+		}
 	}
 
 	void TitleState::refresh_view()
@@ -158,6 +360,10 @@ namespace manaclub::game
 	{
 		this->session_->poll_audio(dt);
 		this->anim_time_ += dt;
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
 
 		const labrador::Keyboard& keyboard = *this->app_->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -199,6 +405,29 @@ namespace manaclub::game
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float mid_eh = std::floor(eh * 0.4f);
+		if (this->session_->available_packs.size() >= 2 &&
+			contains(pack_switch_btn, ptr.pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->cycle_pack();
+			return;
+		}
+		if (this->resume_snapshot_.has_value())
+		{
+			if (contains(offset_rect_y(resume_btn, mid_eh), ptr.pos))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->resume_saved_session();
+				return;
+			}
+			if (contains(offset_rect_y(resume_discard_btn, mid_eh), ptr.pos))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->discard_saved_session();
+				return;
+			}
+		}
 		if (contains(offset_rect_y(continue_btn, eh), ptr.pos) && this->session_->has_existing_save)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -273,41 +502,55 @@ namespace manaclub::game
 			1.5f);
 
 		// Stylized crest banner
-		const labrador::RectangleF banner(16.0f, 18.0f, 256.0f, 110.0f);
+		const bool has_pack_switcher = session.available_packs.size() >= 2;
+		const labrador::RectangleF banner(16.0f, 12.0f, 256.0f, 86.0f);
 		draw_panel(list, banner, palette.accent, palette.panel, 2.5f);
 		draw_foil_shimmer(list, banner, this->anim_time_, session.save.reduce_motion);
 		list.draw_rect(
-			labrador::RectangleF(banner.x + 6.0f, banner.y + 6.0f, banner.width - 12.0f, 3.0f),
+			labrador::RectangleF(banner.x + 6.0f, banner.y + 4.0f, banner.width - 12.0f, 2.0f),
 			palette.accent.premultiplied(0.55f));
 		list.draw_rect(
 			labrador::RectangleF(
-				banner.x + 6.0f, banner.y + banner.height - 9.0f, banner.width - 12.0f, 3.0f),
+				banner.x + 6.0f, banner.y + banner.height - 6.0f, banner.width - 12.0f, 2.0f),
 			palette.accent.premultiplied(0.55f));
 
-		const labrador::Vector2F crest_center(logical_width * 0.5f, 39.0f);
-		draw_crest_diamond(list, crest_center, 11.0f, 11.0f, palette.text, palette.accent);
-		draw_crest_diamond(list, crest_center, 5.0f, 5.0f, palette.panel, palette.mana_colors[1]);
-		list.draw_rect(labrador::RectangleF(crest_center.x - 36.0f, crest_center.y - 1.0f, 18.0f, 2.0f),
+		const labrador::Vector2F crest_center(logical_width * 0.5f, 26.0f);
+		draw_crest_diamond(list, crest_center, 9.0f, 9.0f, palette.text, palette.accent);
+		draw_crest_diamond(list, crest_center, 4.0f, 4.0f, palette.panel, palette.mana_colors[1]);
+		list.draw_rect(labrador::RectangleF(crest_center.x - 32.0f, crest_center.y - 1.0f, 16.0f, 2.0f),
 			palette.border);
-		list.draw_rect(labrador::RectangleF(crest_center.x + 18.0f, crest_center.y - 1.0f, 18.0f, 2.0f),
+		list.draw_rect(labrador::RectangleF(crest_center.x + 16.0f, crest_center.y - 1.0f, 16.0f, 2.0f),
 			palette.border);
 
 		draw_centered_text(
 			list, resources, session.title_font,
-			labrador::RectangleF(banner.x, 54.0f, banner.width, 28.0f),
+			labrador::RectangleF(banner.x, 38.0f, banner.width, 24.0f),
 			"MANACLUB", palette.accent);
 		draw_centered_text(
 			list, resources, session.mono_font,
-			labrador::RectangleF(banner.x + 8.0f, 82.0f, banner.width - 16.0f, 18.0f),
+			labrador::RectangleF(banner.x + 8.0f, 62.0f, banner.width - 16.0f, 16.0f),
 			truncate_text(resources, session.mono_font, session.pack.display_name, banner.width - 20.0f),
 			palette.text);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(banner.x, 102.0f, banner.width, 14.0f),
+			labrador::RectangleF(banner.x, 79.0f, banner.width, 13.0f),
 			"CLUB CARD RPG", palette.text_muted);
 
+		// Compact In-App Pack Switcher when 2+ staged packs exist.
+		if (has_pack_switcher)
+		{
+			const std::string pack_label =
+				"PACK: " + truncate_text(resources, session.small_font,
+					session.pack.display_name, 168.0f) + "  >";
+			draw_button(
+				list, resources, session.small_font, pack_switch_btn,
+				pack_label, palette, true, false, false);
+		}
+
 		// Badge preview strip
-		const labrador::RectangleF badge_panel(16.0f, 138.0f + mid_eh, 256.0f, 78.0f);
+		const labrador::RectangleF badge_panel = has_pack_switcher
+			? labrador::RectangleF(16.0f, 130.0f + mid_eh, 256.0f, 66.0f)
+			: labrador::RectangleF(16.0f, 108.0f + mid_eh, 256.0f, 76.0f);
 		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
 		const std::string badge_header = session.has_existing_save
 			? ("CLUB BADGES  " +
@@ -316,7 +559,7 @@ namespace manaclub::game
 			: "CLUB BADGES";
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(badge_panel.x, badge_panel.y + 6.0f, badge_panel.width, 14.0f),
+			labrador::RectangleF(badge_panel.x, badge_panel.y + 4.0f, badge_panel.width, 13.0f),
 			badge_header, palette.text_muted);
 
 		const std::size_t club_count = session.pack.clubs.size();
@@ -326,10 +569,12 @@ namespace manaclub::game
 			const float gap = club_count <= 4 ? 12.0f : (club_count <= 6 ? 6.0f : 4.0f);
 			const float count_f = static_cast<float>(club_count);
 			const float raw_size = (max_row_w - gap * (count_f - 1.0f)) / count_f;
-			const float badge_size = std::clamp(raw_size, 20.0f, 38.0f);
+			const float max_badge = has_pack_switcher ? 34.0f : 38.0f;
+			const float badge_size = std::clamp(raw_size, 20.0f, max_badge);
 			const float total_w = badge_size * count_f + gap * (count_f - 1.0f);
 			float bx = std::floor(badge_panel.x + (badge_panel.width - total_w) * 0.5f);
-			const float by = std::floor(badge_panel.y + 26.0f + (44.0f - badge_size) * 0.5f);
+			const float row_h = badge_panel.height - 22.0f;
+			const float by = std::floor(badge_panel.y + 19.0f + (row_h - badge_size) * 0.5f);
 
 			for (const world::ClubDef& club : session.pack.clubs)
 			{
@@ -353,7 +598,9 @@ namespace manaclub::game
 		}
 
 		// Save summary or tagline
-		const labrador::RectangleF summary_panel(16.0f, 226.0f + mid_eh, 256.0f, 46.0f);
+		const labrador::RectangleF summary_panel = has_pack_switcher
+			? labrador::RectangleF(16.0f, 200.0f + mid_eh, 256.0f, 42.0f)
+			: labrador::RectangleF(16.0f, 192.0f + mid_eh, 256.0f, 46.0f);
 		draw_panel(list, summary_panel, palette.border, palette.panel, 1.5f);
 		if (session.has_existing_save)
 		{
@@ -368,7 +615,7 @@ namespace manaclub::game
 				session.pack.currency_name;
 			draw_centered_text(
 				list, resources, session.mono_font,
-				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 6.0f,
+				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 4.0f,
 					summary_panel.width - 12.0f, 18.0f),
 				truncate_text(resources, session.mono_font, record_line, summary_panel.width - 16.0f),
 				palette.text);
@@ -381,7 +628,7 @@ namespace manaclub::game
 				"  Cards: " + std::to_string(unique_owned) + "/" + std::to_string(total_unique);
 			draw_centered_text(
 				list, resources, session.small_font,
-				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 26.0f,
+				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 23.0f,
 					summary_panel.width - 12.0f, 14.0f),
 				progress_line,
 				session.save.champion_defeated ? palette.accent : palette.success);
@@ -390,15 +637,32 @@ namespace manaclub::game
 		{
 			draw_centered_text(
 				list, resources, session.mono_font,
-				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 6.0f,
+				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 4.0f,
 					summary_panel.width - 12.0f, 18.0f),
 				"CHALLENGE EVERY CLUB", palette.text);
 			draw_centered_text(
 				list, resources, session.small_font,
-				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 26.0f,
+				labrador::RectangleF(summary_panel.x + 6.0f, summary_panel.y + 23.0f,
 					summary_panel.width - 12.0f, 14.0f),
 				"Pick a starter deck and earn every crest!",
 				palette.text_muted);
+		}
+
+		// Resume checkpoint banner (mid-duel or mid-Limited run)
+		if (this->resume_snapshot_.has_value())
+		{
+			const bool has_duel =
+				this->resume_snapshot_->duel_context.has_value() &&
+				this->resume_snapshot_->match_state.has_value();
+			const std::string resume_label = has_duel ? "RESUME DUEL" : "RESUME RUN";
+			draw_button(
+				list, resources, session.mono_font, offset_rect_y(resume_btn, mid_eh),
+				resume_label, palette, true, false, true);
+			const labrador::RectangleF discard_rect = offset_rect_y(resume_discard_btn, mid_eh);
+			draw_panel(list, discard_rect, palette.danger, palette.panel, 1.5f);
+			draw_centered_text(
+				list, resources, session.small_font, discard_rect,
+				"DISCARD", palette.danger);
 		}
 
 		// Primary action buttons
@@ -432,6 +696,17 @@ namespace manaclub::game
 				palette.mana_colors[c],
 				std::string(1, sym),
 				4.5f);
+		}
+
+		// Toast banner for resume discard / pack switch feedback
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		{
+			const labrador::RectangleF toast_rect(16.0f, 14.0f, 256.0f, 24.0f);
+			draw_panel(list, toast_rect, palette.accent, palette.bg, 1.5f);
+			draw_centered_text(
+				list, resources, session.small_font, toast_rect,
+				truncate_text(resources, session.small_font, this->toast_text_, 244.0f),
+				palette.accent);
 		}
 
 		// Overwrite save confirmation modal

@@ -790,6 +790,40 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle duel_bgm,
 		labrador::AudioResources::MusicHandle boss_bgm)
 	{
+		const bool changing =
+			(this->club_bgm_ != club_bgm) ||
+			(this->duel_bgm_ != duel_bgm) ||
+			(this->boss_bgm_ != boss_bgm);
+		if (changing)
+		{
+			auto stop_track = [this](BgmTrack track) noexcept
+			{
+				labrador::MusicStream* stream = this->music_stream(track);
+				if (stream != nullptr && stream->audible())
+				{
+					try
+					{
+						stream->stop();
+					}
+					catch (...)
+					{
+					}
+				}
+			};
+			if (this->active_track_ != BgmTrack::none)
+			{
+				stop_track(this->active_track_);
+			}
+			if (this->fading_out_track_ != BgmTrack::none)
+			{
+				stop_track(this->fading_out_track_);
+			}
+			this->active_track_ = BgmTrack::none;
+			this->fading_out_track_ = BgmTrack::none;
+			this->active_gain_ = 0.0f;
+			this->fade_out_gain_ = 0.0f;
+		}
+
 		this->club_bgm_ = club_bgm;
 		this->duel_bgm_ = duel_bgm;
 		this->boss_bgm_ = boss_bgm;

@@ -11,26 +11,46 @@
 
 #include <array>
 #include <cmath>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
 
 using namespace manaclub;
 
-TEST_CASE("Hub room contains all 5 interactive stations reachable via BFS")
+TEST_CASE("Hub room contains all 7 interactive stations orthogonally adjacent and reachable via BFS")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
 	const game::ClubRoom hub = game::build_hub_room(pack, save);
 
 	CHECK(hub.is_hub);
+	CHECK(hub.spawn == game::GridPos{ 4, 6 });
 	CHECK(game::is_walkable(hub, hub.spawn));
-	CHECK(hub.stations.size() == 5);
+	CHECK(hub.stations.size() == 7);
 
 	std::set<game::RoomStationKind> kinds;
+	std::map<game::RoomStationKind, game::GridPos> positions;
 	for (const game::RoomStation& st : hub.stations)
 	{
 		kinds.insert(st.kind);
+		positions.insert_or_assign(st.kind, st.pos);
+
+		// Confirm at least one orthogonal neighbor is walkable.
+		constexpr std::array<game::GridPos, 4> ortho = {{
+			{ 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 }
+		}};
+		bool has_walkable_neighbor = false;
+		for (const game::GridPos d : ortho)
+		{
+			if (game::is_walkable(hub, game::GridPos{ st.pos.x + d.x, st.pos.y + d.y }))
+			{
+				has_walkable_neighbor = true;
+				break;
+			}
+		}
+		CHECK(has_walkable_neighbor);
+
 		const auto adj = game::find_adjacent_walkable(hub, st.pos, hub.spawn);
 		REQUIRE(adj.has_value());
 		if (*adj != hub.spawn)
@@ -40,11 +60,21 @@ TEST_CASE("Hub room contains all 5 interactive stations reachable via BFS")
 			CHECK(path.back() == *adj);
 		}
 	}
+	CHECK(kinds.count(game::RoomStationKind::trophy_plinth) == 1);
 	CHECK(kinds.count(game::RoomStationKind::shop) == 1);
 	CHECK(kinds.count(game::RoomStationKind::deck_pc) == 1);
+	CHECK(kinds.count(game::RoomStationKind::limited) == 1);
+	CHECK(kinds.count(game::RoomStationKind::puzzles) == 1);
 	CHECK(kinds.count(game::RoomStationKind::tournament) == 1);
-	CHECK(kinds.count(game::RoomStationKind::trophy_plinth) == 1);
 	CHECK(kinds.count(game::RoomStationKind::club_directory) == 1);
+
+	CHECK(positions[game::RoomStationKind::trophy_plinth] == game::GridPos{ 4, 1 });
+	CHECK(positions[game::RoomStationKind::shop] == game::GridPos{ 2, 1 });
+	CHECK(positions[game::RoomStationKind::deck_pc] == game::GridPos{ 6, 1 });
+	CHECK(positions[game::RoomStationKind::limited] == game::GridPos{ 1, 3 });
+	CHECK(positions[game::RoomStationKind::puzzles] == game::GridPos{ 7, 3 });
+	CHECK(positions[game::RoomStationKind::tournament] == game::GridPos{ 2, 5 });
+	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{ 6, 5 });
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")

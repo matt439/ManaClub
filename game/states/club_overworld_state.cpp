@@ -9,6 +9,8 @@
 #include "game/states/club_hall_state.h"
 #include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
+#include "game/states/limited_state.h"
+#include "game/states/puzzle_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
 #include "game/states/title_state.h"
@@ -60,6 +62,10 @@ namespace manaclub::game
 		const labrador::RectangleF btn_a_rect(212.0f, 342.0f, 56.0f, 56.0f);
 		const labrador::RectangleF btn_b_rect(152.0f, 376.0f, 52.0f, 48.0f);
 
+		// Hub quick-access pills positioned cleanly above A/B.
+		const labrador::RectangleF hub_limited_pill(140.0f, 307.0f, 64.0f, 20.0f);
+		const labrador::RectangleF hub_puzzles_pill(208.0f, 307.0f, 64.0f, 20.0f);
+
 		// Bottom 5-button nav dock (matches ClubHallState).
 		const labrador::RectangleF nav_list_btn(8.0f, 458.0f, 52.0f, 48.0f);
 		const labrador::RectangleF nav_decks_btn(63.0f, 458.0f, 52.0f, 48.0f);
@@ -96,6 +102,8 @@ namespace manaclub::game
 			case RoomStationKind::tournament: return "station_tournament";
 			case RoomStationKind::trophy_plinth: return "station_trophy";
 			case RoomStationKind::club_directory: return "station_directory";
+			case RoomStationKind::limited: return "station_limited";
+			case RoomStationKind::puzzles: return "station_puzzles";
 			}
 			return "station_shop";
 		}
@@ -1031,6 +1039,12 @@ namespace manaclub::game
 		case RoomStationKind::trophy_plinth:
 			this->context()->push(std::make_unique<ProfileState>(this->session_));
 			break;
+		case RoomStationKind::limited:
+			this->context()->push(std::make_unique<LimitedState>(this->session_));
+			break;
+		case RoomStationKind::puzzles:
+			this->context()->push(std::make_unique<PuzzleState>(this->session_));
+			break;
 		}
 	}
 
@@ -1611,6 +1625,21 @@ namespace manaclub::game
 			return;
 		}
 
+		// Hub quick-access pills for Limited and Puzzles.
+		if (this->hub_mode_)
+		{
+			if (contains(offset_rect_y(hub_limited_pill, ctrl_eh), ptr.pos))
+			{
+				this->activate_station(RoomStationKind::limited);
+				return;
+			}
+			if (contains(offset_rect_y(hub_puzzles_pill, ctrl_eh), ptr.pos))
+			{
+				this->activate_station(RoomStationKind::puzzles);
+				return;
+			}
+		}
+
 		// A / B handheld buttons (D-pad already handled smoothly via held state + tap fallback).
 		if (contains(offset_rect_y(btn_a_rect, ctrl_eh), ptr.pos))
 		{
@@ -1713,11 +1742,25 @@ namespace manaclub::game
 								list, resources, station_sprite_key(st->kind),
 								labrador::RectangleF(r.x + 2.0f, r.y + 2.0f, 28.0f, 28.0f)))
 						{
+							const labrador::Colour fill =
+								(st->kind == RoomStationKind::limited)
+									? mix_colour(palette.mana_colors[4], palette.panel, 0.35f)
+									: ((st->kind == RoomStationKind::puzzles)
+										? mix_colour(palette.mana_colors[1], palette.panel, 0.35f)
+										: palette.panel);
 							draw_panel(list,
 								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
-								palette.accent, palette.panel, 1.5f);
+								palette.accent, fill, 1.5f);
+							const char* glyph =
+								(st->kind == RoomStationKind::limited) ? "L"
+								: ((st->kind == RoomStationKind::puzzles) ? "?" : "*");
+							draw_centered_text(list, resources, small_font,
+								labrador::RectangleF(r.x + 4.0f, r.y + 6.0f, 24.0f, 22.0f),
+								glyph, palette.accent);
 						}
-						const labrador::RectangleF lbl_rect(r.x - 6.0f, r.y - 8.0f, 44.0f, 11.0f);
+						// Keep row-1 station labels below the top HUD bar (y=0..32).
+						const float lbl_y = (r.y < 42.0f) ? (r.y + 22.0f) : (r.y - 8.0f);
+						const labrador::RectangleF lbl_rect(r.x - 6.0f, lbl_y, 44.0f, 11.0f);
 						list.draw_rect(lbl_rect, palette.bg.premultiplied(0.88f));
 						draw_centered_text(list, resources, small_font, lbl_rect,
 							truncate_text(resources, small_font, st->label, 42.0f),
@@ -2061,12 +2104,28 @@ namespace manaclub::game
 		draw_dpad_button(list, resources, mono_font, offset_rect_y(dpad_left_btn, ctrl_eh), "<", left_active, palette);
 		draw_dpad_button(list, resources, mono_font, offset_rect_y(dpad_right_btn, ctrl_eh), ">", right_active, palette);
 
-		// Context action hint above A / B.
+		// Hub quick-access pills & context action hint above A / B.
 		const std::string prompt = this->interact_prompt_label();
-		draw_centered_text(list, resources, small_font,
-			labrador::RectangleF(140.0f, 310.0f + ctrl_eh, 134.0f, 22.0f),
-			truncate_text(resources, small_font, prompt, 130.0f),
-			this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
+		if (this->hub_mode_)
+		{
+			draw_button(list, resources, small_font,
+				offset_rect_y(hub_limited_pill, ctrl_eh), "LIMITED",
+				palette, true, false, false);
+			draw_button(list, resources, small_font,
+				offset_rect_y(hub_puzzles_pill, ctrl_eh), "PUZZLES",
+				palette, true, false, false);
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(140.0f, 328.0f + ctrl_eh, 134.0f, 13.0f),
+				truncate_text(resources, small_font, prompt, 130.0f),
+				this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
+		}
+		else
+		{
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(140.0f, 310.0f + ctrl_eh, 134.0f, 22.0f),
+				truncate_text(resources, small_font, prompt, 130.0f),
+				this->faced_npc_index().has_value() ? palette.accent : palette.text_muted);
+		}
 
 		// A button (Interact / Talk) — highlighted accent.
 		const labrador::RectangleF a_rect = offset_rect_y(btn_a_rect, ctrl_eh);

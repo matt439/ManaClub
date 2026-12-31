@@ -1,0 +1,2643 @@
+#include "game/states/limited_state.h"
+
+#include "engine/core/state_context.h"
+#include "engine/input/keyboard.h"
+#include "engine/render/render_resources.h"
+#include "game/card_renderer.h"
+#include "game/resume_io.h"
+#include "game/states/booster_open_state.h"
+#include "game/states/duel_state.h"
+#include "world/club.h"
+#include "world/pack.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		constexpr std::size_t draft_cards_per_page = 6;
+		constexpr std::size_t draft_cols = 2;
+		constexpr std::size_t draft_rows = 3;
+		constexpr std::size_t deck_rows_per_page = 6;
+		constexpr int max_basic_land_copies = 99;
+
+		// Launcher layout
+		const labrador::RectangleF launcher_header(8.0f, 8.0f, 272.0f, 76.0f);
+		const labrador::RectangleF launcher_sealed_card(10.0f, 94.0f, 268.0f, 124.0f);
+		const labrador::RectangleF launcher_sealed_cta(20.0f, 180.0f, 248.0f, 28.0f);
+		const labrador::RectangleF launcher_draft_card(10.0f, 228.0f, 268.0f, 124.0f);
+		const labrador::RectangleF launcher_draft_cta(20.0f, 314.0f, 248.0f, 28.0f);
+		const labrador::RectangleF launcher_reward_panel(10.0f, 364.0f, 268.0f, 84.0f);
+		const labrador::RectangleF launcher_back_btn(10.0f, 462.0f, 78.0f, 40.0f);
+		const labrador::RectangleF launcher_sealed_btn(96.0f, 462.0f, 90.0f, 40.0f);
+		const labrador::RectangleF launcher_draft_btn(194.0f, 462.0f, 84.0f, 40.0f);
+
+		// Draft layout
+		const labrador::RectangleF draft_header_box(6.0f, 4.0f, 154.0f, 36.0f);
+		const labrador::RectangleF draft_drop_btn(164.0f, 4.0f, 56.0f, 36.0f);
+		const labrador::RectangleF draft_back_btn(224.0f, 4.0f, 58.0f, 36.0f);
+		const labrador::RectangleF draft_grid_panel(6.0f, 44.0f, 276.0f, 346.0f);
+		const labrador::RectangleF draft_pool_strip(6.0f, 394.0f, 276.0f, 58.0f);
+		const labrador::RectangleF draft_prev_btn(6.0f, 458.0f, 40.0f, 44.0f);
+		const labrador::RectangleF draft_page_box(48.0f, 458.0f, 36.0f, 44.0f);
+		const labrador::RectangleF draft_next_btn(86.0f, 458.0f, 40.0f, 44.0f);
+		const labrador::RectangleF draft_info_btn(132.0f, 458.0f, 60.0f, 44.0f);
+		const labrador::RectangleF draft_pick_btn(198.0f, 458.0f, 84.0f, 44.0f);
+
+		// Limited deckbuilder layout
+		const labrador::RectangleF deck_title_box(6.0f, 4.0f, 150.0f, 32.0f);
+		const labrador::RectangleF deck_drop_btn(160.0f, 4.0f, 58.0f, 32.0f);
+		const labrador::RectangleF deck_back_btn(222.0f, 4.0f, 60.0f, 32.0f);
+		const labrador::RectangleF deck_header_panel(6.0f, 38.0f, 276.0f, 36.0f);
+		const labrador::RectangleF deck_curve_panel(6.0f, 76.0f, 276.0f, 34.0f);
+		const labrador::RectangleF deck_stats_btn(152.0f, 80.0f, 46.0f, 26.0f);
+		const labrador::RectangleF deck_auto_btn(202.0f, 80.0f, 74.0f, 26.0f);
+		const labrador::RectangleF deck_tab_btn(6.0f, 150.0f, 136.0f, 22.0f);
+		const labrador::RectangleF deck_pool_tab_btn(146.0f, 150.0f, 136.0f, 22.0f);
+		const labrador::RectangleF deck_type_filter_btn(184.0f, 175.0f, 98.0f, 20.0f);
+		const labrador::RectangleF deck_list_panel(6.0f, 198.0f, 276.0f, 254.0f);
+		const labrador::RectangleF deck_list_clip(8.0f, 200.0f, 272.0f, 250.0f);
+		const labrador::RectangleF deck_prev_btn(6.0f, 460.0f, 66.0f, 42.0f);
+		const labrador::RectangleF deck_page_box(74.0f, 460.0f, 48.0f, 42.0f);
+		const labrador::RectangleF deck_next_btn(124.0f, 460.0f, 66.0f, 42.0f);
+		const labrador::RectangleF deck_play_btn(196.0f, 460.0f, 86.0f, 42.0f);
+
+		// Stats modal
+		const labrador::RectangleF stats_modal_rect(14.0f, 64.0f, 260.0f, 384.0f);
+		const labrador::RectangleF stats_auto_btn(24.0f, 396.0f, 116.0f, 40.0f);
+		const labrador::RectangleF stats_close_btn(148.0f, 396.0f, 116.0f, 40.0f);
+
+		// Gauntlet layout
+		const labrador::RectangleF gauntlet_header(8.0f, 8.0f, 272.0f, 78.0f);
+		const labrador::RectangleF gauntlet_summary_panel(10.0f, 332.0f, 268.0f, 74.0f);
+		const labrador::RectangleF gauntlet_drop_btn(198.0f, 338.0f, 72.0f, 22.0f);
+		const labrador::RectangleF gauntlet_prize_btn(14.0f, 412.0f, 260.0f, 38.0f);
+		const labrador::RectangleF gauntlet_back_btn(10.0f, 462.0f, 104.0f, 40.0f);
+		const labrador::RectangleF gauntlet_action_btn(122.0f, 462.0f, 156.0f, 40.0f);
+
+		// Abandon modal
+		const labrador::RectangleF abandon_modal_rect(24.0f, 180.0f, 240.0f, 144.0f);
+		const labrador::RectangleF abandon_keep_btn(34.0f, 274.0f, 106.0f, 38.0f);
+		const labrador::RectangleF abandon_confirm_btn(148.0f, 274.0f, 106.0f, 38.0f);
+
+		labrador::RectangleF draft_card_rect(std::size_t visual_idx, float eh) noexcept
+		{
+			const std::size_t col = visual_idx % draft_cols;
+			const std::size_t row = visual_idx / draft_cols;
+			const float row_h = 108.0f + std::floor(eh / static_cast<float>(draft_rows));
+			const float col_w = 128.0f;
+			const float gap_x = 8.0f;
+			const float gap_y = 6.0f;
+			const float x = 12.0f + static_cast<float>(col) * (col_w + gap_x);
+			const float y = 50.0f + static_cast<float>(row) * (row_h + gap_y);
+			return labrador::RectangleF(x, y, col_w, row_h);
+		}
+
+		labrador::RectangleF deck_color_filter_rect(std::size_t index) noexcept
+		{
+			if (index == 0)
+			{
+				return labrador::RectangleF(6.0f, 175.0f, 32.0f, 20.0f);
+			}
+			return labrador::RectangleF(
+				40.0f + static_cast<float>(index - 1) * 28.0f,
+				175.0f,
+				26.0f,
+				20.0f);
+		}
+
+		labrador::RectangleF deck_row_rect(std::size_t visual_index) noexcept
+		{
+			constexpr float row_h = 39.0f;
+			constexpr float row_gap = 2.0f;
+			return labrador::RectangleF(
+				10.0f,
+				201.0f + static_cast<float>(visual_index) * (row_h + row_gap),
+				268.0f,
+				row_h);
+		}
+
+		labrador::RectangleF row_minus_rect(const labrador::RectangleF& row) noexcept
+		{
+			return labrador::RectangleF(row.x + 176.0f, row.y + 6.0f, 26.0f, 27.0f);
+		}
+
+		labrador::RectangleF row_count_rect(const labrador::RectangleF& row) noexcept
+		{
+			return labrador::RectangleF(row.x + 203.0f, row.y + 6.0f, 36.0f, 27.0f);
+		}
+
+		labrador::RectangleF row_plus_rect(const labrador::RectangleF& row) noexcept
+		{
+			return labrador::RectangleF(row.x + 240.0f, row.y + 6.0f, 26.0f, 27.0f);
+		}
+
+		labrador::RectangleF gauntlet_round_rect(int idx) noexcept
+		{
+			return labrador::RectangleF(
+				10.0f,
+				96.0f + static_cast<float>(idx) * 78.0f,
+				268.0f,
+				70.0f);
+		}
+
+		int card_primary_color_sort(const rules::CardDef& card) noexcept
+		{
+			if (card.type == rules::CardType::land)
+			{
+				if (card.produces.has_value())
+				{
+					return static_cast<int>(rules::color_index(*card.produces));
+				}
+				if (!card.produces_colors.empty())
+				{
+					return static_cast<int>(rules::color_index(card.produces_colors.front()));
+				}
+				return 5;
+			}
+			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+			{
+				if (card.cost.colored[i] > 0)
+				{
+					return static_cast<int>(i);
+				}
+			}
+			return 5;
+		}
+
+		bool card_matches_color(
+			const rules::CardDef& card,
+			std::optional<rules::ManaColor> filter) noexcept
+		{
+			if (!filter.has_value())
+			{
+				return true;
+			}
+			if (card.type == rules::CardType::land)
+			{
+				return rules::card_produces_color(card, *filter);
+			}
+			return card.cost.colored[rules::color_index(*filter)] > 0;
+		}
+
+		std::string compact_card_meta(const rules::CardDef& card)
+		{
+			switch (card.type)
+			{
+			case rules::CardType::land:
+			{
+				const std::vector<rules::ManaColor> colors = rules::card_mana_colors(card);
+				if (colors.empty())
+				{
+					return "LND";
+				}
+				std::string out = "LND +";
+				for (std::size_t i = 0; i < colors.size(); ++i)
+				{
+					if (i > 0) out.push_back('/');
+					out.push_back(rules::to_char(colors[i]));
+				}
+				return out;
+			}
+			case rules::CardType::creature:
+				return "CRT " + std::to_string(card.power) + "/" + std::to_string(card.toughness);
+			case rules::CardType::sorcery:
+				return "SORC";
+			case rules::CardType::instant:
+				return "INST";
+			case rules::CardType::artifact:
+				return card.is_equipment ? "EQP" : "ART";
+			case rules::CardType::enchantment:
+				return card.is_aura ? "AURA" : "ENCH";
+			}
+			return "";
+		}
+
+		const char* rarity_letter(rules::CardRarity rarity) noexcept
+		{
+			switch (rarity)
+			{
+			case rules::CardRarity::common: return "C";
+			case rules::CardRarity::uncommon: return "U";
+			case rules::CardRarity::rare: return "R";
+			}
+			return "C";
+		}
+
+		const char* type_filter_label(bool is_all, bool is_creature, bool is_spell) noexcept
+		{
+			if (is_all) return "TYPE: ALL";
+			if (is_creature) return "TYPE: CRTR";
+			if (is_spell) return "TYPE: SPL";
+			return "TYPE: LND";
+		}
+
+		std::string ai_tier_label(rules::AiDifficulty tier)
+		{
+			switch (tier)
+			{
+			case rules::AiDifficulty::rookie: return "ROOKIE";
+			case rules::AiDifficulty::veteran: return "VETERAN";
+			case rules::AiDifficulty::master: return "MASTER";
+			}
+			return "VETERAN";
+		}
+
+		std::vector<std::string> expand_entries(const std::vector<world::DeckEntry>& entries)
+		{
+			std::vector<std::string> cards;
+			for (const world::DeckEntry& entry : entries)
+			{
+				if (entry.count > 0)
+				{
+					cards.insert(
+						cards.end(),
+						static_cast<std::size_t>(entry.count),
+						entry.card_id);
+				}
+			}
+			return cards;
+		}
+	}
+
+	LimitedState::LimitedState(std::shared_ptr<GameSession> session)
+		: session_(std::move(session))
+	{
+		if (this->session_ == nullptr)
+		{
+			throw std::invalid_argument("LimitedState requires a non-null GameSession.");
+		}
+	}
+
+	LimitedState::LimitedState(
+		std::shared_ptr<GameSession> session,
+		world::LimitedRunState resumed_run)
+		: session_(std::move(session))
+		, has_active_run_(true)
+		, run_(std::move(resumed_run))
+		, resumed_init_(true)
+	{
+		if (this->session_ == nullptr)
+		{
+			throw std::invalid_argument("LimitedState requires a non-null GameSession.");
+		}
+	}
+
+	void LimitedState::init()
+	{
+		this->refresh_view();
+		this->session_->audio.request_bgm(BgmTrack::club);
+		this->rebuild_basic_lands();
+
+		if (this->resumed_init_ && this->has_active_run_)
+		{
+			this->resumed_init_ = false;
+			this->deck_entries_ = this->run_.player_deck;
+			this->sync_view_from_run();
+			this->rebuild_draft_pool_summary();
+			this->rebuild_pool_counts();
+			this->rebuild_deck_stats();
+			this->rebuild_filtered_cards();
+			this->clamp_draft_selection();
+			if (this->run_.finished)
+			{
+				this->clear_limited_resume();
+			}
+			else
+			{
+				this->show_toast("Limited run resumed", 1.8f);
+			}
+		}
+		else
+		{
+			this->view_ = View::launcher;
+		}
+	}
+
+	void LimitedState::on_resume()
+	{
+		this->refresh_view();
+		this->session_->audio.request_bgm(BgmTrack::club);
+
+		if (this->pending_resume_sync_)
+		{
+			this->pending_resume_sync_ = false;
+			if (!this->has_active_run_ || this->run_.finished)
+			{
+				this->clear_limited_resume();
+			}
+			else
+			{
+				this->save_limited_resume();
+			}
+		}
+
+		if (this->pending_trophy_fanfare_)
+		{
+			this->pending_trophy_fanfare_ = false;
+			this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+		}
+	}
+
+	void LimitedState::on_window_size_changed(int, int)
+	{
+		this->refresh_view();
+	}
+
+	void LimitedState::refresh_view()
+	{
+		if (this->session_->app == nullptr)
+		{
+			return;
+		}
+		const PortraitView view = compute_portrait_view(
+			this->session_->app->resolution_manager()->resolution_vec());
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
+	}
+
+	void LimitedState::sync_view_from_run()
+	{
+		if (!this->has_active_run_)
+		{
+			this->view_ = View::launcher;
+			return;
+		}
+		switch (this->run_.stage)
+		{
+		case world::LimitedStage::drafting:
+			this->view_ = View::drafting;
+			break;
+		case world::LimitedStage::deck_building:
+			this->view_ = View::deck_building;
+			break;
+		case world::LimitedStage::gauntlet:
+		case world::LimitedStage::finished:
+			this->view_ = View::gauntlet;
+			break;
+		}
+	}
+
+	void LimitedState::start_new_run(world::LimitedFormat format)
+	{
+		const std::uint64_t seed = this->session_->next_rng_seed();
+		if (format == world::LimitedFormat::sealed)
+		{
+			this->run_ = world::start_sealed_run(this->session_->pack, seed);
+			this->show_toast("Opened 36-card Sealed pool!", 1.8f);
+		}
+		else
+		{
+			this->run_ = world::start_draft_run(this->session_->pack, seed);
+			this->show_toast("Draft Pack 1/3 started!", 1.8f);
+		}
+
+		this->has_active_run_ = true;
+		this->draft_page_ = 0;
+		this->draft_selected_index_.reset();
+		this->deck_entries_.clear();
+		this->deck_mode_ = DeckListMode::pool;
+		this->color_filter_.reset();
+		this->type_filter_ = TypeFilter::all;
+		this->deck_page_ = 0;
+		this->stats_modal_open_ = false;
+		this->abandon_modal_open_ = false;
+		this->close_inspector();
+
+		this->sync_view_from_run();
+		this->rebuild_draft_pool_summary();
+		this->rebuild_pool_counts();
+		this->rebuild_deck_stats();
+		this->rebuild_filtered_cards();
+		this->clamp_draft_selection();
+		this->save_limited_resume();
+		this->session_->audio.play_sfx(SfxId::booster_tear);
+	}
+
+	void LimitedState::abandon_run()
+	{
+		this->abandon_modal_open_ = false;
+		this->stats_modal_open_ = false;
+		this->close_inspector();
+		this->has_active_run_ = false;
+		this->run_ = world::LimitedRunState{};
+		this->deck_entries_.clear();
+		this->pool_counts_.clear();
+		this->filtered_card_ids_.clear();
+		this->view_ = View::launcher;
+		this->clear_limited_resume();
+		this->show_toast("Limited run abandoned", 1.8f);
+		this->session_->audio.play_sfx(SfxId::ui_back);
+	}
+
+	void LimitedState::save_limited_resume() const
+	{
+		if (this->session_ == nullptr || !this->session_->enable_saves ||
+			!this->has_active_run_ || this->run_.finished)
+		{
+			return;
+		}
+		try
+		{
+			ResumeSnapshot snap;
+			snap.schema_version = current_resume_schema_version;
+			snap.pack_id = this->session_->pack.id;
+			snap.limited_run = this->run_;
+			save_resume_snapshot(snap);
+		}
+		catch (...)
+		{
+			// Never interrupt gameplay on transient checkpoint write failures.
+		}
+	}
+
+	void LimitedState::clear_limited_resume() const
+	{
+		if (this->session_ == nullptr || !this->session_->enable_saves)
+		{
+			return;
+		}
+		try
+		{
+			clear_resume_snapshot(this->session_->pack.id);
+		}
+		catch (...)
+		{
+		}
+	}
+
+	void LimitedState::show_toast(const std::string& text, float duration)
+	{
+		this->toast_text_ = text;
+		this->toast_timer_ = duration;
+	}
+
+	void LimitedState::clamp_draft_selection()
+	{
+		const std::size_t pack_size = this->run_.current_packs[0].size();
+		if (pack_size == 0)
+		{
+			this->draft_page_ = 0;
+			this->draft_selected_index_.reset();
+			return;
+		}
+		const std::size_t pages = this->draft_page_count();
+		if (this->draft_page_ >= pages)
+		{
+			this->draft_page_ = pages - 1;
+		}
+		if (!this->draft_selected_index_.has_value() ||
+			*this->draft_selected_index_ >= pack_size)
+		{
+			this->draft_selected_index_ = std::min(
+				this->draft_page_ * draft_cards_per_page,
+				pack_size - 1);
+		}
+	}
+
+	std::size_t LimitedState::draft_page_count() const noexcept
+	{
+		const std::size_t count = this->run_.current_packs[0].size();
+		if (count == 0)
+		{
+			return 1;
+		}
+		return (count + draft_cards_per_page - 1) / draft_cards_per_page;
+	}
+
+	void LimitedState::step_draft_page(int delta)
+	{
+		const std::size_t pages = this->draft_page_count();
+		if (pages <= 1)
+		{
+			return;
+		}
+		const int next = std::clamp(
+			static_cast<int>(this->draft_page_) + delta,
+			0,
+			static_cast<int>(pages - 1));
+		if (static_cast<std::size_t>(next) != this->draft_page_)
+		{
+			this->draft_page_ = static_cast<std::size_t>(next);
+			this->draft_selected_index_ = this->draft_page_ * draft_cards_per_page;
+			this->clamp_draft_selection();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+	}
+
+	void LimitedState::confirm_draft_pick()
+	{
+		if (this->run_.stage != world::LimitedStage::drafting)
+		{
+			return;
+		}
+		const std::size_t pack_size = this->run_.current_packs[0].size();
+		if (pack_size == 0 || !this->draft_selected_index_.has_value() ||
+			*this->draft_selected_index_ >= pack_size)
+		{
+			return;
+		}
+
+		const int prev_pack = this->run_.pack_index;
+		const std::string picked_id = this->run_.current_packs[0][*this->draft_selected_index_];
+		if (!world::make_draft_pick(this->run_, this->session_->pack, *this->draft_selected_index_))
+		{
+			return;
+		}
+
+		this->close_inspector();
+		this->draft_page_ = 0;
+		this->draft_selected_index_.reset();
+		this->rebuild_draft_pool_summary();
+
+		if (this->run_.stage == world::LimitedStage::deck_building)
+		{
+			this->view_ = View::deck_building;
+			this->deck_entries_.clear();
+			this->deck_mode_ = DeckListMode::pool;
+			this->color_filter_.reset();
+			this->type_filter_ = TypeFilter::all;
+			this->deck_page_ = 0;
+			this->rebuild_pool_counts();
+			this->rebuild_deck_stats();
+			this->rebuild_filtered_cards();
+			this->show_toast("Draft complete! Build your deck.", 2.2f);
+			this->session_->audio.play_sfx(SfxId::card_flip);
+		}
+		else
+		{
+			this->clamp_draft_selection();
+			if (this->run_.pack_index != prev_pack)
+			{
+				this->show_toast(
+					"Pack " + std::to_string(this->run_.pack_index + 1) +
+					"/" + std::to_string(world::draft_pack_count) + " opened!",
+					1.6f);
+				this->session_->audio.play_sfx(SfxId::booster_tear);
+			}
+			else
+			{
+				if (const rules::CardDef* def = world::find_card(this->session_->pack, picked_id))
+				{
+					this->show_toast("Picked " + def->name, 1.2f);
+				}
+				this->session_->audio.play_sfx(SfxId::card_draw);
+			}
+		}
+
+		this->save_limited_resume();
+	}
+
+	void LimitedState::rebuild_draft_pool_summary()
+	{
+		this->draft_color_counts_.fill(0);
+		this->draft_curve_buckets_.fill(0);
+		this->draft_creature_count_ = 0;
+		this->draft_total_picked_ = 0;
+
+		for (const std::string& id : this->run_.seat_pools[0])
+		{
+			const rules::CardDef* card = world::find_card(this->session_->pack, id);
+			if (card == nullptr)
+			{
+				continue;
+			}
+			++this->draft_total_picked_;
+			if (card->type == rules::CardType::creature)
+			{
+				++this->draft_creature_count_;
+			}
+			if (card->type != rules::CardType::land)
+			{
+				const int mv = std::clamp(card->cost.total(), 0, 5);
+				++this->draft_curve_buckets_[static_cast<std::size_t>(mv)];
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if (card->cost.colored[c] > 0)
+					{
+						++this->draft_color_counts_[c];
+					}
+				}
+			}
+			else
+			{
+				for (const rules::ManaColor mc : rules::card_mana_colors(*card))
+				{
+					++this->draft_color_counts_[rules::color_index(mc)];
+				}
+			}
+		}
+	}
+
+	void LimitedState::rebuild_basic_lands()
+	{
+		this->land_tiles_.clear();
+		std::vector<const rules::CardDef*> basics;
+		for (const rules::CardDef& card : this->session_->pack.cards)
+		{
+			if (world::is_unlimited_land(card) && !card.is_token)
+			{
+				basics.push_back(&card);
+			}
+		}
+		std::sort(
+			basics.begin(),
+			basics.end(),
+			[](const rules::CardDef* a, const rules::CardDef* b)
+			{
+				const int ca = card_primary_color_sort(*a);
+				const int cb = card_primary_color_sort(*b);
+				if (ca != cb) return ca < cb;
+				return a->id < b->id;
+			});
+		if (basics.size() > 5)
+		{
+			basics.resize(5);
+		}
+		if (basics.empty())
+		{
+			return;
+		}
+		const float gap = 3.0f;
+		const float total_w = 276.0f;
+		const float tile_w = std::floor(
+			(total_w - gap * static_cast<float>(basics.size() - 1)) /
+			static_cast<float>(basics.size()));
+		for (std::size_t i = 0; i < basics.size(); ++i)
+		{
+			const float x = 6.0f + static_cast<float>(i) * (tile_w + gap);
+			const labrador::RectangleF tile(x, 114.0f, tile_w, 32.0f);
+			LandTileLayout layout;
+			layout.card_id = basics[i]->id;
+			layout.tile_rect = tile;
+			layout.minus_rect = labrador::RectangleF(tile.x + 2.0f, tile.y + 4.0f, 15.0f, 24.0f);
+			layout.plus_rect = labrador::RectangleF(
+				tile.x + tile.width - 17.0f, tile.y + 4.0f, 15.0f, 24.0f);
+			this->land_tiles_.push_back(std::move(layout));
+		}
+	}
+
+	void LimitedState::rebuild_pool_counts()
+	{
+		this->pool_counts_.clear();
+		for (const std::string& id : this->run_.player_pool)
+		{
+			++this->pool_counts_[id];
+		}
+	}
+
+	void LimitedState::rebuild_deck_stats()
+	{
+		this->run_.player_deck = this->deck_entries_;
+		this->validation_ = world::validate_limited_deck(this->run_, this->session_->pack);
+		world::CustomDeck temp;
+		temp.name = "Limited";
+		temp.entries = this->deck_entries_;
+		this->deck_stats_ = world::compute_deck_stats(temp, this->session_->pack);
+		this->total_deck_cards_ = this->deck_stats_.total_cards;
+		this->curve_buckets_.fill(0);
+		for (std::size_t i = 0; i < 5; ++i)
+		{
+			this->curve_buckets_[i] = this->deck_stats_.mana_curve[i];
+		}
+		this->curve_buckets_[5] = this->deck_stats_.mana_curve[5] + this->deck_stats_.mana_curve[6];
+	}
+
+	void LimitedState::rebuild_filtered_cards()
+	{
+		this->filtered_card_ids_.clear();
+		std::vector<const rules::CardDef*> candidates;
+
+		if (this->deck_mode_ == DeckListMode::deck)
+		{
+			for (const world::DeckEntry& entry : this->deck_entries_)
+			{
+				if (entry.count <= 0)
+				{
+					continue;
+				}
+				if (const rules::CardDef* def = world::find_card(this->session_->pack, entry.card_id))
+				{
+					candidates.push_back(def);
+				}
+			}
+		}
+		else
+		{
+			for (const auto& [card_id, count] : this->pool_counts_)
+			{
+				if (count <= 0)
+				{
+					continue;
+				}
+				if (const rules::CardDef* def = world::find_card(this->session_->pack, card_id))
+				{
+					if (!def->is_token)
+					{
+						candidates.push_back(def);
+					}
+				}
+			}
+			for (const LandTileLayout& lt : this->land_tiles_)
+			{
+				if (this->pool_counts_.contains(lt.card_id))
+				{
+					continue;
+				}
+				if (const rules::CardDef* def = world::find_card(this->session_->pack, lt.card_id))
+				{
+					candidates.push_back(def);
+				}
+			}
+		}
+
+		for (const rules::CardDef* def : candidates)
+		{
+			if (!card_matches_color(*def, this->color_filter_))
+			{
+				continue;
+			}
+			if (this->type_filter_ == TypeFilter::creature &&
+				def->type != rules::CardType::creature)
+			{
+				continue;
+			}
+			if (this->type_filter_ == TypeFilter::land &&
+				def->type != rules::CardType::land)
+			{
+				continue;
+			}
+			if (this->type_filter_ == TypeFilter::spell &&
+				(def->type == rules::CardType::creature || def->type == rules::CardType::land))
+			{
+				continue;
+			}
+			this->filtered_card_ids_.push_back(def->id);
+		}
+
+		std::sort(
+			this->filtered_card_ids_.begin(),
+			this->filtered_card_ids_.end(),
+			[this](const std::string& a_id, const std::string& b_id)
+			{
+				const rules::CardDef* a = world::find_card(this->session_->pack, a_id);
+				const rules::CardDef* b = world::find_card(this->session_->pack, b_id);
+				if (a == nullptr || b == nullptr)
+				{
+					return a_id < b_id;
+				}
+				const int a_land = (a->type == rules::CardType::land) ? 1 : 0;
+				const int b_land = (b->type == rules::CardType::land) ? 1 : 0;
+				if (a_land != b_land)
+				{
+					return a_land < b_land;
+				}
+				const int a_mv = a->cost.total();
+				const int b_mv = b->cost.total();
+				if (a_mv != b_mv)
+				{
+					return a_mv < b_mv;
+				}
+				const int a_col = card_primary_color_sort(*a);
+				const int b_col = card_primary_color_sort(*b);
+				if (a_col != b_col)
+				{
+					return a_col < b_col;
+				}
+				return a->name < b->name;
+			});
+
+		this->clamp_deck_page();
+	}
+
+	void LimitedState::clamp_deck_page()
+	{
+		const std::size_t pages = this->deck_page_count();
+		if (this->deck_page_ >= pages)
+		{
+			this->deck_page_ = pages - 1;
+		}
+	}
+
+	std::size_t LimitedState::deck_page_count() const noexcept
+	{
+		if (this->filtered_card_ids_.empty())
+		{
+			return 1;
+		}
+		return (this->filtered_card_ids_.size() + deck_rows_per_page - 1) / deck_rows_per_page;
+	}
+
+	void LimitedState::step_deck_page(int delta)
+	{
+		const std::size_t pages = this->deck_page_count();
+		if (pages <= 1)
+		{
+			return;
+		}
+		const int next = std::clamp(
+			static_cast<int>(this->deck_page_) + delta,
+			0,
+			static_cast<int>(pages - 1));
+		if (static_cast<std::size_t>(next) != this->deck_page_)
+		{
+			this->deck_page_ = static_cast<std::size_t>(next);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+	}
+
+	int LimitedState::count_in_deck(const std::string& card_id) const noexcept
+	{
+		for (const world::DeckEntry& entry : this->deck_entries_)
+		{
+			if (entry.card_id == card_id)
+			{
+				return entry.count;
+			}
+		}
+		return 0;
+	}
+
+	int LimitedState::count_in_pool(const std::string& card_id) const noexcept
+	{
+		const auto it = this->pool_counts_.find(card_id);
+		return (it != this->pool_counts_.end()) ? it->second : 0;
+	}
+
+	void LimitedState::add_card_to_deck(const std::string& card_id)
+	{
+		const rules::CardDef* def = world::find_card(this->session_->pack, card_id);
+		if (def == nullptr || def->is_token)
+		{
+			return;
+		}
+		const int cur = this->count_in_deck(card_id);
+		const int cap = world::is_unlimited_land(*def)
+			? max_basic_land_copies
+			: this->count_in_pool(card_id);
+		if (cur >= cap)
+		{
+			return;
+		}
+
+		for (world::DeckEntry& entry : this->deck_entries_)
+		{
+			if (entry.card_id == card_id)
+			{
+				++entry.count;
+				this->rebuild_deck_stats();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+		}
+		this->deck_entries_.push_back(world::DeckEntry{ card_id, 1 });
+		this->rebuild_deck_stats();
+		if (this->deck_mode_ == DeckListMode::deck)
+		{
+			this->rebuild_filtered_cards();
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::remove_card_from_deck(const std::string& card_id)
+	{
+		for (auto it = this->deck_entries_.begin(); it != this->deck_entries_.end(); ++it)
+		{
+			if (it->card_id != card_id)
+			{
+				continue;
+			}
+			--it->count;
+			if (it->count <= 0)
+			{
+				this->deck_entries_.erase(it);
+			}
+			this->rebuild_deck_stats();
+			if (this->deck_mode_ == DeckListMode::deck)
+			{
+				this->rebuild_filtered_cards();
+			}
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+	}
+
+	void LimitedState::apply_auto_build()
+	{
+		this->deck_entries_ = world::auto_build_limited_deck(this->run_, this->session_->pack);
+		this->deck_mode_ = DeckListMode::deck;
+		this->deck_page_ = 0;
+		this->rebuild_deck_stats();
+		this->rebuild_filtered_cards();
+		this->save_limited_resume();
+		this->show_toast(
+			"Auto-built " + std::to_string(this->total_deck_cards_) + "-card deck!",
+			1.8f);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::confirm_deck_and_enter_gauntlet()
+	{
+		std::string err;
+		if (!world::confirm_limited_deck(
+			this->run_, this->session_->pack, this->deck_entries_, &err))
+		{
+			this->show_toast(err.empty() ? "Invalid deck!" : err, 2.2f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		this->stats_modal_open_ = false;
+		this->close_inspector();
+		this->view_ = View::gauntlet;
+		this->save_limited_resume();
+		this->show_toast("Gauntlet ready! Good luck!", 1.8f);
+		this->session_->audio.play_sfx(SfxId::card_flip);
+	}
+
+	void LimitedState::set_deck_list_mode(DeckListMode mode)
+	{
+		if (this->deck_mode_ == mode)
+		{
+			return;
+		}
+		this->deck_mode_ = mode;
+		this->deck_page_ = 0;
+		this->rebuild_filtered_cards();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::set_color_filter(std::optional<rules::ManaColor> color)
+	{
+		if (this->color_filter_ == color)
+		{
+			return;
+		}
+		this->color_filter_ = color;
+		this->deck_page_ = 0;
+		this->rebuild_filtered_cards();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::cycle_type_filter()
+	{
+		switch (this->type_filter_)
+		{
+		case TypeFilter::all: this->type_filter_ = TypeFilter::creature; break;
+		case TypeFilter::creature: this->type_filter_ = TypeFilter::spell; break;
+		case TypeFilter::spell: this->type_filter_ = TypeFilter::land; break;
+		case TypeFilter::land: this->type_filter_ = TypeFilter::all; break;
+		}
+		this->deck_page_ = 0;
+		this->rebuild_filtered_cards();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	int LimitedState::total_run_currency_earned() const noexcept
+	{
+		int total = 0;
+		for (const world::LimitedMatchup& m : this->run_.rounds)
+		{
+			if (m.completed && m.won)
+			{
+				total += std::max(0, m.reward_currency);
+			}
+		}
+		return total;
+	}
+
+	void LimitedState::launch_current_round()
+	{
+		if (!this->has_active_run_ || this->run_.finished ||
+			this->run_.stage != world::LimitedStage::gauntlet ||
+			this->run_.current_round < 0 ||
+			static_cast<std::size_t>(this->run_.current_round) >= this->run_.rounds.size())
+		{
+			return;
+		}
+
+		const world::LimitedMatchup& m =
+			this->run_.rounds[static_cast<std::size_t>(this->run_.current_round)];
+		const std::vector<std::string> player_cards = expand_entries(this->run_.player_deck);
+		if (player_cards.empty() || m.deck.empty())
+		{
+			this->show_toast("Unable to start match: empty deck", 2.0f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+
+		const std::uint64_t match_seed = this->session_->next_rng_seed();
+		const bool is_final = (this->run_.current_round == world::limited_round_count - 1);
+
+		world::NpcDef npc;
+		npc.id = "limited_r" + std::to_string(m.round_index + 1);
+		npc.name = m.opponent_name;
+		npc.title = (this->run_.format == world::LimitedFormat::draft)
+			? ("Draft R" + std::to_string(m.round_index + 1) + "/3")
+			: ("Sealed R" + std::to_string(m.round_index + 1) + "/3");
+		npc.greeting = "Round " + std::to_string(m.round_index + 1) + " of the Limited Gauntlet!";
+		npc.victory_line = is_final ? "You conquered the pod!" : "Well played! On to the next round.";
+		npc.defeat_line = "Tough match! Keep battling.";
+		npc.reward_currency = m.reward_currency;
+		npc.ai_tier = m.ai_tier;
+
+		rules::MatchState match = rules::create_match_with_mulligan(
+			player_cards,
+			m.deck,
+			match_seed,
+			0,
+			this->session_->pack.max_creature_slots,
+			this->session_->pack.max_support_slots);
+
+		ResumeSnapshot snap;
+		snap.schema_version = current_resume_schema_version;
+		snap.pack_id = this->session_->pack.id;
+		DuelResumeContext ctx;
+		ctx.kind = DuelResumeKind::limited;
+		ctx.club_id = {};
+		ctx.npc = npc;
+		ctx.seed = match_seed;
+		ctx.ai_tier = m.ai_tier;
+		ctx.boss_bgm = is_final;
+		ctx.rematch_mode = false;
+		ctx.round_index = this->run_.current_round;
+		ctx.player_deck_name =
+			(this->run_.format == world::LimitedFormat::draft) ? "Draft Deck" : "Sealed Deck";
+		ctx.player_deck_cards = player_cards;
+		ctx.opp_deck_cards = m.deck;
+		snap.duel_context = std::move(ctx);
+		snap.match_state = std::move(match);
+		snap.limited_run = this->run_;
+
+		if (this->session_->enable_saves)
+		{
+			try
+			{
+				save_resume_snapshot(snap);
+			}
+			catch (...)
+			{
+			}
+		}
+
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		auto duel = DuelState::create_resumed(
+			this->session_,
+			std::move(snap),
+			[this](int outcome) -> world::DuelRewardSummary
+			{
+				const int played_round = this->run_.current_round + 1;
+				const world::LimitedRoundSummary res = world::apply_limited_round_result(
+					this->session_->save,
+					this->session_->pack,
+					this->run_,
+					outcome,
+					world::DuelTelemetry{});
+				this->session_->persist_save();
+				this->pending_resume_sync_ = true;
+
+				if (res.run_won_now)
+				{
+					this->pending_trophy_fanfare_ = true;
+					this->show_toast(
+						"3-0 TROPHY! +" + std::to_string(res.currency_earned),
+						3.0f);
+				}
+				else if (res.run_finished)
+				{
+					this->show_toast(
+						"Run done (" + std::to_string(this->run_.wins) + "-" +
+						std::to_string(this->run_.losses) + ")",
+						2.4f);
+				}
+				else if (outcome > 0)
+				{
+					this->show_toast(
+						"Won R" + std::to_string(played_round) + "! +" +
+						std::to_string(res.currency_earned),
+						2.0f);
+				}
+				else if (outcome < 0)
+				{
+					this->show_toast(
+						"Lost R" + std::to_string(played_round) + ". Next round ready!",
+						2.0f);
+				}
+				else
+				{
+					this->show_toast("Draw! Replay this round.", 2.0f);
+				}
+
+				world::DuelRewardSummary reward;
+				reward.currency_earned = res.currency_earned;
+				reward.bonus_booster_id = res.bonus_booster_id;
+				return reward;
+			});
+
+		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
+		{
+			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
+			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
+			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
+			this->session_->persist_save();
+		});
+
+		this->context()->push(std::move(duel));
+	}
+
+	void LimitedState::open_prize_pack()
+	{
+		auto& pending = this->session_->save.pending_bonus_boosters;
+		if (pending.empty())
+		{
+			return;
+		}
+		const std::string booster_id = pending.front();
+		std::optional<world::BoosterOpenResult> result = world::open_booster(
+			this->session_->save,
+			this->session_->pack,
+			booster_id,
+			this->session_->next_rng_seed(),
+			false);
+		if (!result.has_value())
+		{
+			return;
+		}
+		pending.erase(pending.begin());
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->context()->push(
+			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
+	}
+
+	void LimitedState::open_inspector(const std::string& card_id)
+	{
+		const rules::CardDef* def = world::find_card(this->session_->pack, card_id);
+		if (def == nullptr)
+		{
+			return;
+		}
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		this->inspected_card_id_ = card_id;
+		this->inspected_wrapped_rules_ = def->rules_text.empty()
+			? std::string{}
+			: resources.wrap_text(this->session_->small_font, def->rules_text, 224.0f);
+		this->inspected_wrapped_flavor_ = def->flavor_text.empty()
+			? std::string{}
+			: resources.wrap_text(this->session_->small_font, def->flavor_text, 224.0f);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::close_inspector()
+	{
+		this->inspected_card_id_.reset();
+		this->inspected_wrapped_rules_.clear();
+		this->inspected_wrapped_flavor_.clear();
+	}
+
+	std::string LimitedState::draft_card_id_at(const labrador::Vector2F& pos) const
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const auto& pack_cards = this->run_.current_packs[0];
+		const std::size_t start = this->draft_page_ * draft_cards_per_page;
+		const std::size_t end = std::min(start + draft_cards_per_page, pack_cards.size());
+		for (std::size_t i = start; i < end; ++i)
+		{
+			if (contains(draft_card_rect(i - start, eh), pos))
+			{
+				return pack_cards[i];
+			}
+		}
+		return {};
+	}
+
+	std::string LimitedState::deck_card_id_at(const labrador::Vector2F& pos) const
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (!contains(expand_rect_h(deck_list_clip, eh), pos))
+		{
+			return {};
+		}
+		const std::size_t start = this->deck_page_ * deck_rows_per_page;
+		const std::size_t end = std::min(start + deck_rows_per_page, this->filtered_card_ids_.size());
+		for (std::size_t i = start; i < end; ++i)
+		{
+			if (contains(deck_row_rect(i - start), pos))
+			{
+				return this->filtered_card_ids_[i];
+			}
+		}
+		return {};
+	}
+
+	void LimitedState::update(float dt)
+	{
+		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
+
+		this->handle_keyboard();
+
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
+
+		if (ptr.long_pressed)
+		{
+			this->handle_long_press(ptr.pos);
+			return;
+		}
+		if (ptr.tap_released)
+		{
+			this->handle_tap(ptr.pos);
+		}
+	}
+
+	void LimitedState::handle_keyboard()
+	{
+		const labrador::Keyboard& kb = *this->session_->app->keyboard();
+		if (kb.pressed(labrador::Key::escape))
+		{
+			if (this->inspected_card_id_.has_value())
+			{
+				this->close_inspector();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (this->abandon_modal_open_)
+			{
+				this->abandon_modal_open_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (this->stats_modal_open_)
+			{
+				this->stats_modal_open_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (this->has_active_run_ && !this->run_.finished)
+			{
+				this->save_limited_resume();
+			}
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+
+		if (this->inspected_card_id_.has_value() || this->abandon_modal_open_ ||
+			this->stats_modal_open_)
+		{
+			return;
+		}
+
+		if (this->view_ == View::drafting)
+		{
+			const std::size_t pack_size = this->run_.current_packs[0].size();
+			if (pack_size > 0)
+			{
+				const std::size_t cur = this->draft_selected_index_.value_or(0);
+				if (kb.pressed(labrador::Key::left) && cur > 0)
+				{
+					this->draft_selected_index_ = cur - 1;
+					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (kb.pressed(labrador::Key::right) && cur + 1 < pack_size)
+				{
+					this->draft_selected_index_ = cur + 1;
+					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (kb.pressed(labrador::Key::up) && cur >= draft_cols)
+				{
+					this->draft_selected_index_ = cur - draft_cols;
+					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (kb.pressed(labrador::Key::down) && cur + draft_cols < pack_size)
+				{
+					this->draft_selected_index_ = cur + draft_cols;
+					this->draft_page_ = *this->draft_selected_index_ / draft_cards_per_page;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space))
+				{
+					this->confirm_draft_pick();
+				}
+			}
+		}
+		else if (this->view_ == View::deck_building)
+		{
+			if (kb.pressed(labrador::Key::left))
+			{
+				this->step_deck_page(-1);
+			}
+			else if (kb.pressed(labrador::Key::right))
+			{
+				this->step_deck_page(1);
+			}
+			else if ((kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space)) &&
+				this->validation_.valid)
+			{
+				this->confirm_deck_and_enter_gauntlet();
+			}
+		}
+		else if (this->view_ == View::gauntlet)
+		{
+			if (kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space))
+			{
+				if (this->run_.finished)
+				{
+					this->has_active_run_ = false;
+					this->view_ = View::launcher;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else
+				{
+					this->launch_current_round();
+				}
+			}
+		}
+	}
+
+	void LimitedState::handle_long_press(const labrador::Vector2F& pos)
+	{
+		if (this->inspected_card_id_.has_value() || this->abandon_modal_open_ ||
+			this->stats_modal_open_)
+		{
+			return;
+		}
+		if (this->view_ == View::drafting)
+		{
+			const std::string cid = this->draft_card_id_at(pos);
+			if (!cid.empty())
+			{
+				this->open_inspector(cid);
+			}
+		}
+		else if (this->view_ == View::deck_building)
+		{
+			const std::string cid = this->deck_card_id_at(pos);
+			if (!cid.empty())
+			{
+				this->open_inspector(cid);
+			}
+		}
+	}
+
+	void LimitedState::handle_tap(const labrador::Vector2F& pos)
+	{
+		if (this->inspected_card_id_.has_value())
+		{
+			this->close_inspector();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		if (this->abandon_modal_open_)
+		{
+			this->handle_abandon_tap(pos);
+			return;
+		}
+		if (this->stats_modal_open_)
+		{
+			if (contains(stats_auto_btn, pos))
+			{
+				this->stats_modal_open_ = false;
+				this->apply_auto_build();
+				return;
+			}
+			if (contains(stats_close_btn, pos) || !contains(stats_modal_rect, pos))
+			{
+				this->stats_modal_open_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			return;
+		}
+
+		switch (this->view_)
+		{
+		case View::launcher:
+			this->handle_launcher_tap(pos);
+			break;
+		case View::drafting:
+			this->handle_draft_tap(pos);
+			break;
+		case View::deck_building:
+			this->handle_deck_tap(pos);
+			break;
+		case View::gauntlet:
+			this->handle_gauntlet_tap(pos);
+			break;
+		}
+	}
+
+	void LimitedState::handle_abandon_tap(const labrador::Vector2F& pos)
+	{
+		if (contains(abandon_confirm_btn, pos))
+		{
+			this->abandon_run();
+			return;
+		}
+		if (contains(abandon_keep_btn, pos) || !contains(abandon_modal_rect, pos))
+		{
+			this->abandon_modal_open_ = false;
+			this->session_->audio.play_sfx(SfxId::ui_back);
+		}
+	}
+
+	void LimitedState::handle_launcher_tap(const labrador::Vector2F& pos)
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (contains(offset_rect_y(launcher_back_btn, eh), pos))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (contains(offset_rect_y(launcher_sealed_btn, eh), pos) ||
+			contains(launcher_sealed_card, pos))
+		{
+			this->start_new_run(world::LimitedFormat::sealed);
+			return;
+		}
+		if (contains(offset_rect_y(launcher_draft_btn, eh), pos) ||
+			contains(launcher_draft_card, pos))
+		{
+			this->start_new_run(world::LimitedFormat::draft);
+		}
+	}
+
+	void LimitedState::handle_draft_tap(const labrador::Vector2F& pos)
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (contains(draft_back_btn, pos))
+		{
+			this->save_limited_resume();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (contains(draft_drop_btn, pos))
+		{
+			this->abandon_modal_open_ = true;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (contains(offset_rect_y(draft_prev_btn, eh), pos))
+		{
+			this->step_draft_page(-1);
+			return;
+		}
+		if (contains(offset_rect_y(draft_next_btn, eh), pos))
+		{
+			this->step_draft_page(1);
+			return;
+		}
+		if (contains(offset_rect_y(draft_info_btn, eh), pos))
+		{
+			if (this->draft_selected_index_.has_value() &&
+				*this->draft_selected_index_ < this->run_.current_packs[0].size())
+			{
+				this->open_inspector(this->run_.current_packs[0][*this->draft_selected_index_]);
+			}
+			return;
+		}
+		if (contains(offset_rect_y(draft_pick_btn, eh), pos))
+		{
+			this->confirm_draft_pick();
+			return;
+		}
+
+		const auto& pack_cards = this->run_.current_packs[0];
+		const std::size_t start = this->draft_page_ * draft_cards_per_page;
+		const std::size_t end = std::min(start + draft_cards_per_page, pack_cards.size());
+		for (std::size_t i = start; i < end; ++i)
+		{
+			if (contains(draft_card_rect(i - start, eh), pos))
+			{
+				if (this->draft_selected_index_.has_value() &&
+					*this->draft_selected_index_ == i)
+				{
+					this->open_inspector(pack_cards[i]);
+				}
+				else
+				{
+					this->draft_selected_index_ = i;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				return;
+			}
+		}
+	}
+
+	void LimitedState::handle_deck_tap(const labrador::Vector2F& pos)
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (contains(deck_back_btn, pos))
+		{
+			this->run_.player_deck = this->deck_entries_;
+			this->save_limited_resume();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (contains(deck_drop_btn, pos))
+		{
+			this->abandon_modal_open_ = true;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (contains(deck_stats_btn, pos))
+		{
+			this->stats_modal_open_ = true;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (contains(deck_auto_btn, pos))
+		{
+			this->apply_auto_build();
+			return;
+		}
+		for (const LandTileLayout& tile : this->land_tiles_)
+		{
+			if (contains(tile.minus_rect, pos))
+			{
+				this->remove_card_from_deck(tile.card_id);
+				return;
+			}
+			if (contains(tile.plus_rect, pos))
+			{
+				this->add_card_to_deck(tile.card_id);
+				return;
+			}
+		}
+		if (contains(deck_tab_btn, pos))
+		{
+			this->set_deck_list_mode(DeckListMode::deck);
+			return;
+		}
+		if (contains(deck_pool_tab_btn, pos))
+		{
+			this->set_deck_list_mode(DeckListMode::pool);
+			return;
+		}
+		if (contains(deck_color_filter_rect(0), pos))
+		{
+			this->set_color_filter(std::nullopt);
+			return;
+		}
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			if (contains(deck_color_filter_rect(c + 1), pos))
+			{
+				this->set_color_filter(static_cast<rules::ManaColor>(c));
+				return;
+			}
+		}
+		if (contains(deck_type_filter_btn, pos))
+		{
+			this->cycle_type_filter();
+			return;
+		}
+		if (contains(offset_rect_y(deck_prev_btn, eh), pos))
+		{
+			this->step_deck_page(-1);
+			return;
+		}
+		if (contains(offset_rect_y(deck_next_btn, eh), pos))
+		{
+			this->step_deck_page(1);
+			return;
+		}
+		if (contains(offset_rect_y(deck_play_btn, eh), pos))
+		{
+			this->confirm_deck_and_enter_gauntlet();
+			return;
+		}
+
+		if (contains(expand_rect_h(deck_list_clip, eh), pos))
+		{
+			const std::size_t start = this->deck_page_ * deck_rows_per_page;
+			const std::size_t end = std::min(start + deck_rows_per_page, this->filtered_card_ids_.size());
+			for (std::size_t i = start; i < end; ++i)
+			{
+				const labrador::RectangleF row = deck_row_rect(i - start);
+				if (!contains(row, pos))
+				{
+					continue;
+				}
+				const std::string& cid = this->filtered_card_ids_[i];
+				if (contains(row_minus_rect(row), pos))
+				{
+					this->remove_card_from_deck(cid);
+					return;
+				}
+				if (contains(row_plus_rect(row), pos))
+				{
+					this->add_card_to_deck(cid);
+					return;
+				}
+				this->open_inspector(cid);
+				return;
+			}
+		}
+	}
+
+	void LimitedState::handle_gauntlet_tap(const labrador::Vector2F& pos)
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (contains(offset_rect_y(gauntlet_back_btn, eh), pos))
+		{
+			if (!this->run_.finished)
+			{
+				this->save_limited_resume();
+			}
+			else
+			{
+				this->clear_limited_resume();
+			}
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (!this->run_.finished && contains(gauntlet_drop_btn, pos))
+		{
+			this->abandon_modal_open_ = true;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (this->run_.finished &&
+			!this->session_->save.pending_bonus_boosters.empty() &&
+			contains(offset_rect_y(gauntlet_prize_btn, eh), pos))
+		{
+			this->open_prize_pack();
+			return;
+		}
+		if (contains(offset_rect_y(gauntlet_action_btn, eh), pos))
+		{
+			if (this->run_.finished)
+			{
+				this->clear_limited_resume();
+				this->has_active_run_ = false;
+				this->view_ = View::launcher;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else
+			{
+				this->launch_current_round();
+			}
+		}
+	}
+
+	void LimitedState::draw(labrador::Renderer& renderer) const
+	{
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		if (!list.valid() || this->session_ == nullptr)
+		{
+			return;
+		}
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours& pal = this->session_->palette;
+
+		list.set_viewport(this->viewport_);
+		list.set_camera(this->camera_);
+		list.set_filter(labrador::TextureFilter::point);
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			pal.bg);
+
+		switch (this->view_)
+		{
+		case View::launcher:
+			this->draw_launcher(list, resources);
+			break;
+		case View::drafting:
+			this->draw_draft(list, resources);
+			break;
+		case View::deck_building:
+			this->draw_deck_builder(list, resources);
+			break;
+		case View::gauntlet:
+			this->draw_gauntlet(list, resources);
+			break;
+		}
+
+		if (this->stats_modal_open_)
+		{
+			this->draw_stats_modal(list, resources);
+		}
+		if (this->abandon_modal_open_)
+		{
+			this->draw_abandon_modal(list, resources);
+		}
+		if (this->inspected_card_id_.has_value())
+		{
+			if (const rules::CardDef* def =
+				world::find_card(this->session_->pack, *this->inspected_card_id_))
+			{
+				draw_card_inspector_overlay(
+					list,
+					resources,
+					this->session_->title_font,
+					this->session_->mono_font,
+					this->session_->small_font,
+					*def,
+					nullptr,
+					this->inspected_wrapped_rules_,
+					this->inspected_wrapped_flavor_,
+					pal,
+					true,
+					"Tap anywhere / Esc to close",
+					&this->session_->assets,
+					{},
+					nullptr,
+					nullptr,
+					{},
+					this->view_height_);
+			}
+		}
+
+		this->draw_toast(list, resources);
+	}
+
+	void LimitedState::draw_launcher(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle title = this->session_->title_font;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		draw_panel(list, launcher_header, pal.accent, pal.panel, 2.0f);
+		draw_foil_shimmer(list, launcher_header, this->anim_time_,
+			this->session_->save.reduce_motion);
+		draw_centered_text(list, resources, title,
+			labrador::RectangleF(12.0f, 15.0f, 264.0f, 24.0f),
+			"LIMITED GAUNTLET", pal.accent);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(12.0f, 41.0f, 264.0f, 14.0f),
+			"FREE ENTRY  |  PHANTOM POD", pal.text_muted);
+		const std::string stats_line =
+			"TROPHIES: " + std::to_string(this->session_->save.limited_trophies) +
+			"  |  BEST: " + std::to_string(this->session_->save.best_limited_wins) + "/3" +
+			"  |  RUNS: " + std::to_string(this->session_->save.limited_runs_completed);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(12.0f, 59.0f, 264.0f, 16.0f),
+			truncate_text(resources, small, stats_line, 260.0f), pal.text);
+
+		// Sealed card
+		draw_panel(list, launcher_sealed_card, pal.accent, pal.panel, 2.0f);
+		draw_ui_text(list, mono, "SEALED POOL",
+			labrador::Vector2F(20.0f, 102.0f), pal.accent);
+		draw_panel(list, labrador::RectangleF(196.0f, 101.0f, 72.0f, 17.0f),
+			pal.border, pal.panel_alt, 1.0f);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(196.0f, 101.0f, 72.0f, 17.0f),
+			std::to_string(world::sealed_pool_size) + " CARDS", pal.text);
+		draw_ui_text(list, small, "Open a 36-card phantom pool.",
+			labrador::Vector2F(20.0f, 126.0f), pal.text);
+		draw_ui_text(list, small,
+			"Build a " + std::to_string(this->session_->pack.min_deck_size) +
+			"+ card deck with unlimited",
+			labrador::Vector2F(20.0f, 142.0f), pal.text_muted);
+		draw_ui_text(list, small, "basic lands. 3-round gauntlet.",
+			labrador::Vector2F(20.0f, 158.0f), pal.text_muted);
+		draw_button(list, resources, mono, launcher_sealed_cta,
+			"PLAY SEALED", pal, true, false, true);
+
+		// Draft card
+		draw_panel(list, launcher_draft_card, pal.border, pal.panel, 2.0f);
+		draw_ui_text(list, mono, "4-SEAT DRAFT",
+			labrador::Vector2F(20.0f, 236.0f), pal.text);
+		draw_panel(list, labrador::RectangleF(196.0f, 235.0f, 72.0f, 17.0f),
+			pal.border, pal.panel_alt, 1.0f);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(196.0f, 235.0f, 72.0f, 17.0f),
+			std::to_string(world::draft_pack_count) + "x" +
+			std::to_string(world::draft_pack_size) + " PACKS", pal.accent);
+		draw_ui_text(list, small, "Draft 3 packs of 10 cards vs",
+			labrador::Vector2F(20.0f, 260.0f), pal.text);
+		draw_ui_text(list, small, "3 color-aware AI seats (L/R/L).",
+			labrador::Vector2F(20.0f, 276.0f), pal.text_muted);
+		draw_ui_text(list, small, "Battle your pod in 3 rounds.",
+			labrador::Vector2F(20.0f, 292.0f), pal.text_muted);
+		draw_button(list, resources, mono, launcher_draft_cta,
+			"PLAY DRAFT", pal, true, false, true);
+
+		// Rewards panel
+		draw_panel(list, launcher_reward_panel, pal.border, pal.panel_alt, 1.5f);
+		draw_centered_text(list, resources, mono,
+			labrador::RectangleF(16.0f, 370.0f, 256.0f, 18.0f),
+			"GAUNTLET REWARDS", pal.accent);
+		const std::string rwd_line =
+			"R1: +50   R2: +80   R3: +130 " + this->session_->pack.currency_name;
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(16.0f, 392.0f, 256.0f, 15.0f),
+			truncate_text(resources, small, rwd_line, 250.0f),
+			pal.text);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(16.0f, 409.0f, 256.0f, 15.0f),
+			"3-0 SWEEP: TROPHY + PRIZE BOOSTER", pal.success);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(16.0f, 426.0f, 256.0f, 14.0f),
+			"AUTO-SAVES BETWEEN PICKS & ROUNDS", pal.text_muted);
+
+		draw_button(list, resources, mono, offset_rect_y(launcher_back_btn, eh), "BACK", pal);
+		draw_button(list, resources, mono, offset_rect_y(launcher_sealed_btn, eh), "SEALED", pal, true, false, true);
+		draw_button(list, resources, mono, offset_rect_y(launcher_draft_btn, eh), "DRAFT", pal, true, false, true);
+	}
+
+	void LimitedState::draw_draft(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		// Header bar
+		draw_panel(list, draft_header_box, pal.accent, pal.panel, 1.5f);
+		const std::string pack_label =
+			"Pack " + std::to_string(this->run_.pack_index + 1) + "/" +
+			std::to_string(world::draft_pack_count) +
+			" Pick " + std::to_string(this->run_.pick_index + 1) + "/" +
+			std::to_string(world::draft_pack_size);
+		draw_ui_text(list, mono,
+			truncate_text(resources, mono, pack_label, 142.0f),
+			labrador::Vector2F(12.0f, 8.0f), pal.accent);
+		const bool pass_left = (this->run_.pack_index % 2) == 0;
+		const std::string pass_line =
+			std::string(pass_left ? "PASS L" : "PASS R") + "  |  " +
+			std::to_string(this->run_.current_packs[0].size()) + " LEFT";
+		draw_ui_text(list, small, pass_line,
+			labrador::Vector2F(12.0f, 25.0f), pal.text_muted);
+
+		draw_button(list, resources, small, draft_drop_btn, "DROP", pal);
+		draw_button(list, resources, small, draft_back_btn, "BACK", pal);
+
+		// Card grid panel
+		draw_panel(list, expand_rect_h(draft_grid_panel, eh), pal.border, pal.panel_alt, 1.5f);
+		const auto& pack_cards = this->run_.current_packs[0];
+		if (pack_cards.empty())
+		{
+			draw_centered_text(list, resources, small,
+				expand_rect_h(draft_grid_panel, eh), "No cards in pack", pal.text_muted);
+		}
+		else
+		{
+			const std::size_t start = this->draft_page_ * draft_cards_per_page;
+			const std::size_t end = std::min(start + draft_cards_per_page, pack_cards.size());
+			for (std::size_t i = start; i < end; ++i)
+			{
+				const rules::CardDef* def = world::find_card(this->session_->pack, pack_cards[i]);
+				if (def == nullptr)
+				{
+					continue;
+				}
+				const labrador::RectangleF rect = draft_card_rect(i - start, eh);
+				const bool selected = this->draft_selected_index_.has_value() &&
+					(*this->draft_selected_index_ == i);
+				const labrador::Colour accent = card_accent_colour(*def, pal);
+				const labrador::Colour rcol = rarity_colour(def->rarity, pal);
+				const labrador::Colour border = selected ? pal.accent : rcol;
+
+				draw_panel(list, rect, border, selected ? pal.panel_alt : pal.panel,
+					selected ? 2.5f : 1.5f);
+
+				// Top color strip + name + mana cost
+				const labrador::RectangleF hdr(rect.x + 2.0f, rect.y + 2.0f, rect.width - 4.0f, 18.0f);
+				list.draw_rect(hdr, accent.premultiplied(0.32f));
+				const float name_max_w = (def->type == rules::CardType::land)
+					? (rect.width - 12.0f)
+					: (rect.width - 38.0f);
+				draw_ui_text(list, small,
+					truncate_text(resources, small, def->name, name_max_w),
+					labrador::Vector2F(rect.x + 5.0f, rect.y + 5.0f), pal.text);
+				if (def->type != rules::CardType::land)
+				{
+					draw_mana_cost(list, resources, small,
+						rect.x + rect.width - 5.0f, rect.y + 11.0f,
+						def->cost, pal, 4.0f);
+				}
+
+				// Art box
+				const float art_h = std::max(44.0f, rect.height - 58.0f);
+				const labrador::RectangleF art_box(rect.x + 4.0f, rect.y + 22.0f, rect.width - 8.0f, art_h);
+				draw_panel(list, art_box, pal.border, pal.bg, 1.0f);
+				const bool drew_art = this->session_->assets.draw_card_art(
+					list, resources, def->art,
+					labrador::RectangleF(art_box.x + 1.0f, art_box.y + 1.0f,
+						art_box.width - 2.0f, art_box.height - 2.0f));
+				if (!drew_art)
+				{
+					draw_centered_text(list, resources, small, art_box,
+						compact_card_meta(*def), accent);
+				}
+
+				// Meta & rarity strip
+				const float meta_y = rect.y + 24.0f + art_h;
+				draw_ui_text(list, small, compact_card_meta(*def),
+					labrador::Vector2F(rect.x + 5.0f, meta_y), pal.text);
+				const std::string r_tag = rarity_letter(def->rarity);
+				draw_centered_text(list, resources, small,
+					labrador::RectangleF(rect.x + rect.width - 18.0f, meta_y - 1.0f, 14.0f, 12.0f),
+					r_tag, rcol);
+
+				// Bottom hint / effect line
+				const std::string hint = selected
+					? "TAP AGAIN: INFO"
+					: format_card_effect_hint(*def);
+				draw_ui_text(list, small,
+					truncate_text(resources, small, hint, rect.width - 10.0f),
+					labrador::Vector2F(rect.x + 5.0f, meta_y + 15.0f),
+					selected ? pal.accent : pal.text_muted);
+			}
+		}
+
+		this->draw_draft_pool_strip(list, resources);
+
+		// Bottom navigation + confirm PICK bar
+		const std::size_t pages = this->draft_page_count();
+		draw_button(list, resources, mono, offset_rect_y(draft_prev_btn, eh),
+			"<", pal, this->draft_page_ > 0);
+		const labrador::RectangleF page_box = offset_rect_y(draft_page_box, eh);
+		draw_panel(list, page_box, pal.border, pal.panel_alt, 1.5f);
+		draw_centered_text(list, resources, small, page_box,
+			std::to_string(this->draft_page_ + 1) + "/" + std::to_string(pages), pal.accent);
+		draw_button(list, resources, mono, offset_rect_y(draft_next_btn, eh),
+			">", pal, this->draft_page_ + 1 < pages);
+
+		const bool has_sel = this->draft_selected_index_.has_value() &&
+			*this->draft_selected_index_ < pack_cards.size();
+		draw_button(list, resources, small, offset_rect_y(draft_info_btn, eh),
+			"INFO", pal, has_sel);
+		draw_button(list, resources, mono, offset_rect_y(draft_pick_btn, eh),
+			"PICK", pal, has_sel, false, has_sel);
+	}
+
+	void LimitedState::draw_draft_pool_strip(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const labrador::RectangleF strip = offset_rect_y(draft_pool_strip, eh);
+
+		draw_panel(list, strip, pal.border, pal.panel, 1.5f);
+		const std::string header =
+			"POOL: " + std::to_string(this->draft_total_picked_) +
+			"  (" + std::to_string(this->draft_creature_count_) + " CRT)";
+		draw_ui_text(list, small, header,
+			labrador::Vector2F(strip.x + 8.0f, strip.y + 5.0f), pal.text);
+
+		// W/U/B/R/G counts on bottom left
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			const float px = strip.x + 14.0f + static_cast<float>(c) * 26.0f;
+			const float py = strip.y + 30.0f;
+			const auto mc = static_cast<rules::ManaColor>(c);
+			draw_mana_pip(list, resources, small, labrador::Vector2F(px, py),
+				pal.mana_colors[c], std::string(1, rules::to_char(mc)), 5.0f);
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(px - 10.0f, py + 7.0f, 20.0f, 12.0f),
+				std::to_string(this->draft_color_counts_[c]),
+				this->draft_color_counts_[c] > 0 ? pal.text : pal.text_muted);
+		}
+
+		// Mini curve on right
+		draw_ui_text(list, small, "CURVE",
+			labrador::Vector2F(strip.x + 154.0f, strip.y + 5.0f), pal.text_muted);
+		int max_bucket = 1;
+		for (const int count : this->draft_curve_buckets_)
+		{
+			max_bucket = std::max(max_bucket, count);
+		}
+		constexpr std::array<const char*, 6> labels = {{ "0", "1", "2", "3", "4", "5+" }};
+		const float bar_base = strip.y + 42.0f;
+		const float bar_max_h = 18.0f;
+		for (std::size_t i = 0; i < this->draft_curve_buckets_.size(); ++i)
+		{
+			const float bx = strip.x + 154.0f + static_cast<float>(i) * 19.0f;
+			const int count = this->draft_curve_buckets_[i];
+			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 14.0f, 1.0f), pal.border);
+			if (count > 0)
+			{
+				const float h = std::max(2.0f, std::round(
+					(static_cast<float>(count) / static_cast<float>(max_bucket)) * bar_max_h));
+				list.draw_rect(labrador::RectangleF(bx + 2.0f, bar_base - h, 12.0f, h), pal.accent);
+			}
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(bx - 1.0f, bar_base + 2.0f, 18.0f, 10.0f),
+				labels[i], pal.text_muted);
+		}
+	}
+
+	void LimitedState::draw_deck_builder(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		// Top bar
+		draw_panel(list, deck_title_box, pal.accent, pal.panel, 1.5f);
+		const std::string title =
+			(this->run_.format == world::LimitedFormat::draft) ? "DRAFT DECK" : "SEALED DECK";
+		draw_centered_text(list, resources, mono, deck_title_box, title, pal.accent);
+		draw_button(list, resources, small, deck_drop_btn, "DROP", pal);
+		draw_button(list, resources, small, deck_back_btn, "BACK", pal);
+
+		this->draw_deck_header(list, resources);
+		this->draw_deck_curve_bar(list, resources);
+		this->draw_deck_land_strip(list, resources);
+		this->draw_deck_filter_bar(list, resources);
+		this->draw_deck_card_list(list, resources);
+
+		// Bottom bar
+		const std::size_t pages = this->deck_page_count();
+		draw_button(list, resources, small, offset_rect_y(deck_prev_btn, eh),
+			"< PREV", pal, this->deck_page_ > 0);
+		const labrador::RectangleF page_box = offset_rect_y(deck_page_box, eh);
+		draw_panel(list, page_box, pal.border, pal.panel_alt, 1.5f);
+		draw_centered_text(list, resources, mono, page_box,
+			std::to_string(this->deck_page_ + 1) + "/" + std::to_string(pages), pal.accent);
+		draw_button(list, resources, small, offset_rect_y(deck_next_btn, eh),
+			"NEXT >", pal, this->deck_page_ + 1 < pages);
+		draw_button(list, resources, mono, offset_rect_y(deck_play_btn, eh),
+			"PLAY", pal, this->validation_.valid, false, this->validation_.valid);
+	}
+
+	void LimitedState::draw_deck_header(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle small = this->session_->small_font;
+		draw_panel(list, deck_header_panel, pal.border, pal.panel, 1.5f);
+
+		const std::string counts =
+			"CRT:" + std::to_string(this->deck_stats_.creatures) +
+			"  SPL:" + std::to_string(this->deck_stats_.spells + this->deck_stats_.supports) +
+			"  LND:" + std::to_string(this->deck_stats_.lands);
+		draw_ui_text(list, small, counts,
+			labrador::Vector2F(12.0f, 43.0f), pal.text);
+
+		if (this->validation_.valid)
+		{
+			const std::string legal =
+				std::to_string(this->validation_.total_cards) + "/" +
+				std::to_string(this->session_->pack.min_deck_size) + " LEGAL";
+			draw_ui_text(list, small, legal,
+				labrador::Vector2F(12.0f, 57.0f), pal.success);
+		}
+		else
+		{
+			const std::string err = truncate_text(
+				resources, small, this->validation_.error, 260.0f);
+			draw_ui_text(list, small, err,
+				labrador::Vector2F(12.0f, 57.0f), pal.danger);
+		}
+	}
+
+	void LimitedState::draw_deck_curve_bar(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle small = this->session_->small_font;
+		draw_panel(list, deck_curve_panel, pal.border, pal.panel_alt, 1.5f);
+
+		int max_bucket = 1;
+		for (const int count : this->curve_buckets_)
+		{
+			max_bucket = std::max(max_bucket, count);
+		}
+		constexpr std::array<const char*, 6> labels = {{ "0", "1", "2", "3", "4", "5+" }};
+		constexpr float col_w = 20.0f;
+		constexpr float col_gap = 2.0f;
+		constexpr float bar_bottom = 97.0f;
+		constexpr float bar_max_h = 11.0f;
+		for (std::size_t i = 0; i < this->curve_buckets_.size(); ++i)
+		{
+			const float x = 12.0f + static_cast<float>(i) * (col_w + col_gap);
+			const int count = this->curve_buckets_[i];
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(x, 77.0f, col_w, 9.0f),
+				std::to_string(count), count > 0 ? pal.text : pal.text_muted);
+			list.draw_rect(labrador::RectangleF(x + 2.0f, bar_bottom - 1.0f, col_w - 4.0f, 1.0f),
+				pal.border);
+			if (count > 0)
+			{
+				const float h = std::max(2.0f, std::round(
+					(static_cast<float>(count) / static_cast<float>(max_bucket)) * bar_max_h));
+				list.draw_rect(labrador::RectangleF(x + 3.0f, bar_bottom - h, col_w - 6.0f, h),
+					pal.accent);
+			}
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(x, 98.0f, col_w, 9.0f), labels[i], pal.text_muted);
+		}
+
+		draw_button(list, resources, small, deck_stats_btn, "STATS", pal);
+		draw_button(list, resources, small, deck_auto_btn, "AUTO-BUILD", pal, true, false, true);
+	}
+
+	void LimitedState::draw_deck_land_strip(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle small = this->session_->small_font;
+		for (const LandTileLayout& tile : this->land_tiles_)
+		{
+			const rules::CardDef* card = world::find_card(this->session_->pack, tile.card_id);
+			if (card == nullptr)
+			{
+				continue;
+			}
+			const int count = this->count_in_deck(tile.card_id);
+			const labrador::Colour accent = card_accent_colour(*card, pal);
+			draw_panel(list, tile.tile_rect, pal.border, pal.panel, 1.5f);
+			draw_button(list, resources, small, tile.minus_rect, "-", pal, count > 0);
+			draw_button(list, resources, small, tile.plus_rect, "+", pal, count < max_basic_land_copies);
+
+			const float cx = tile.tile_rect.x + tile.tile_rect.width * 0.5f;
+			const std::string sym = card->produces.has_value()
+				? std::string(1, rules::to_char(*card->produces))
+				: "L";
+			draw_mana_pip(list, resources, small,
+				labrador::Vector2F(cx, tile.tile_rect.y + 9.0f), accent, sym, 4.5f);
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(cx - 10.0f, tile.tile_rect.y + 16.0f, 20.0f, 12.0f),
+				std::to_string(count), count > 0 ? pal.text : pal.text_muted);
+		}
+	}
+
+	void LimitedState::draw_deck_filter_bar(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle small = this->session_->small_font;
+		const std::string deck_lbl = "DECK (" + std::to_string(this->total_deck_cards_) + ")";
+		const std::string pool_lbl = "POOL (" + std::to_string(this->run_.player_pool.size()) + ")";
+		draw_button(list, resources, small, deck_tab_btn, deck_lbl, pal,
+			true, this->deck_mode_ == DeckListMode::deck);
+		draw_button(list, resources, small, deck_pool_tab_btn, pool_lbl, pal,
+			true, this->deck_mode_ == DeckListMode::pool);
+
+		draw_button(list, resources, small, deck_color_filter_rect(0), "ALL", pal,
+			true, !this->color_filter_.has_value());
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			const auto mc = static_cast<rules::ManaColor>(c);
+			const labrador::RectangleF rect = deck_color_filter_rect(c + 1);
+			const bool selected = this->color_filter_.has_value() && (*this->color_filter_ == mc);
+			const labrador::Colour swatch = pal.mana_colors[c];
+			draw_panel(list, rect, selected ? pal.accent : pal.border,
+				selected ? swatch : pal.panel, selected ? 2.0f : 1.0f);
+			draw_centered_text(list, resources, small, rect,
+				std::string(1, rules::to_char(mc)),
+				selected ? contrasting_ink(swatch) : swatch);
+		}
+
+		draw_button(list, resources, small, deck_type_filter_btn,
+			type_filter_label(
+				this->type_filter_ == TypeFilter::all,
+				this->type_filter_ == TypeFilter::creature,
+				this->type_filter_ == TypeFilter::spell),
+			pal, true, this->type_filter_ != TypeFilter::all);
+	}
+
+	void LimitedState::draw_deck_card_list(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const labrador::RectangleF panel_rect = expand_rect_h(deck_list_panel, eh);
+		const labrador::RectangleF clip_world = expand_rect_h(deck_list_clip, eh);
+		draw_panel(list, panel_rect, pal.border, pal.panel_alt, 1.5f);
+
+		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+		labrador::RectangleI new_clip =
+			world_rect_to_clip(clip_world, list.camera(), list.viewport());
+		if (prev_clip.has_value())
+		{
+			const int cx0 = std::max(prev_clip->x, new_clip.x);
+			const int cy0 = std::max(prev_clip->y, new_clip.y);
+			const int cx1 = std::min(prev_clip->x + prev_clip->width, new_clip.x + new_clip.width);
+			const int cy1 = std::min(prev_clip->y + prev_clip->height, new_clip.y + new_clip.height);
+			new_clip = labrador::RectangleI(
+				cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0));
+		}
+		list.set_clip_rect(new_clip);
+
+		if (this->filtered_card_ids_.empty())
+		{
+			const std::string empty_msg = (this->deck_mode_ == DeckListMode::deck)
+				? "Deck is empty - tap AUTO-BUILD or POOL"
+				: "No matching cards in pool";
+			draw_centered_text(list, resources, small, clip_world, empty_msg, pal.text_muted);
+		}
+		else
+		{
+			const std::size_t start = this->deck_page_ * deck_rows_per_page;
+			const std::size_t end = std::min(start + deck_rows_per_page, this->filtered_card_ids_.size());
+			for (std::size_t i = start; i < end; ++i)
+			{
+				const std::string& cid = this->filtered_card_ids_[i];
+				const rules::CardDef* def = world::find_card(this->session_->pack, cid);
+				if (def == nullptr)
+				{
+					continue;
+				}
+				const labrador::RectangleF row = deck_row_rect(i - start);
+				draw_panel(list, row, pal.border, pal.panel, 1.0f);
+
+				list.draw_rect(labrador::RectangleF(row.x + 2.0f, row.y + 2.0f, 5.0f, 24.0f),
+					card_accent_colour(*def, pal));
+				list.draw_rect(labrador::RectangleF(row.x + 2.0f, row.y + 26.0f, 5.0f, 11.0f),
+					rarity_colour(def->rarity, pal));
+
+				draw_ui_text(list, mono,
+					truncate_text(resources, mono, def->name, 160.0f),
+					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
+					pal.text);
+				draw_ui_text(list, small, compact_card_meta(*def),
+					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 23.0f)),
+					pal.text_muted);
+
+				if (def->type != rules::CardType::land)
+				{
+					draw_mana_cost(list, resources, small,
+						row.x + 171.0f, row.y + 28.0f, def->cost, pal, 4.0f);
+				}
+				else
+				{
+					const std::vector<rules::ManaColor> colors = rules::card_mana_colors(*def);
+					float px = row.x + 166.0f;
+					for (auto it = colors.rbegin(); it != colors.rend(); ++it)
+					{
+						draw_mana_pip(list, resources, small,
+							labrador::Vector2F(px, row.y + 28.0f),
+							pal.mana_colors[rules::color_index(*it)],
+							std::string(1, rules::to_char(*it)), 4.0f);
+						px -= 9.5f;
+					}
+				}
+
+				const int in_deck = this->count_in_deck(cid);
+				const bool is_basic = world::is_unlimited_land(*def);
+				const int available = this->count_in_pool(cid);
+				const bool can_add = is_basic
+					? (in_deck < max_basic_land_copies)
+					: (in_deck < available);
+				const std::string count_label = is_basic
+					? (std::to_string(in_deck) + "/INF")
+					: (std::to_string(in_deck) + "/" + std::to_string(available));
+
+				draw_button(list, resources, mono, row_minus_rect(row), "-", pal, in_deck > 0);
+				draw_centered_text(list, resources, small, row_count_rect(row),
+					count_label, in_deck > 0 ? pal.accent : pal.text_muted);
+				draw_button(list, resources, mono, row_plus_rect(row), "+", pal, can_add);
+			}
+		}
+
+		if (prev_clip.has_value())
+		{
+			list.set_clip_rect(*prev_clip);
+		}
+		else
+		{
+			list.clear_clip_rect();
+		}
+	}
+
+	void LimitedState::draw_gauntlet(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle title = this->session_->title_font;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		// Header panel
+		draw_panel(list, gauntlet_header, pal.accent, pal.panel, 2.0f);
+		draw_foil_shimmer(list, gauntlet_header, this->anim_time_,
+			this->session_->save.reduce_motion);
+		const std::string hdr_title = this->run_.won
+			? "3-0 TROPHY!"
+			: ((this->run_.format == world::LimitedFormat::draft)
+				? "DRAFT GAUNTLET"
+				: "SEALED GAUNTLET");
+		draw_centered_text(list, resources, title,
+			labrador::RectangleF(12.0f, 15.0f, 264.0f, 24.0f),
+			hdr_title, this->run_.won ? pal.success : pal.accent);
+
+		const std::string stats_line =
+			"TROPHIES: " + std::to_string(this->session_->save.limited_trophies) +
+			"  |  BEST: " + std::to_string(this->session_->save.best_limited_wins) + "/3";
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(12.0f, 41.0f, 264.0f, 14.0f), stats_line, pal.text_muted);
+
+		// Win / Loss pips row
+		for (int i = 0; i < world::limited_round_count; ++i)
+		{
+			const labrador::RectangleF pip(18.0f + static_cast<float>(i) * 32.0f, 60.0f, 26.0f, 18.0f);
+			labrador::Colour pborder = pal.border;
+			labrador::Colour pfill = pal.panel_alt;
+			const char* label = "-";
+			if (i < static_cast<int>(this->run_.rounds.size()))
+			{
+				const world::LimitedMatchup& m = this->run_.rounds[static_cast<std::size_t>(i)];
+				if (m.completed)
+				{
+					pborder = m.won ? pal.success : pal.danger;
+					pfill = m.won ? pal.success.premultiplied(0.25f) : pal.danger.premultiplied(0.25f);
+					label = m.won ? "W" : "L";
+				}
+				else if (!this->run_.finished && i == this->run_.current_round)
+				{
+					pborder = pal.accent;
+					label = "!";
+				}
+			}
+			draw_panel(list, pip, pborder, pfill, 1.5f);
+			draw_centered_text(list, resources, small, pip, label, pborder);
+		}
+		const std::string rec =
+			"RECORD: " + std::to_string(this->run_.wins) + "-" +
+			std::to_string(this->run_.losses);
+		draw_ui_text(list, mono, rec,
+			labrador::Vector2F(158.0f, 61.0f), pal.text);
+
+		// 3 Round cards
+		for (int i = 0; i < static_cast<int>(this->run_.rounds.size()); ++i)
+		{
+			const world::LimitedMatchup& m = this->run_.rounds[static_cast<std::size_t>(i)];
+			const labrador::RectangleF card = gauntlet_round_rect(i);
+			const bool is_final = (i == world::limited_round_count - 1);
+			const bool active = (!this->run_.finished && i == this->run_.current_round);
+			const labrador::Colour border = m.completed
+				? (m.won ? pal.success : pal.danger)
+				: (active ? pal.accent : pal.border);
+
+			draw_panel(list, card, border, active ? pal.panel_alt : pal.panel,
+				active ? 2.0f : 1.5f);
+			if (is_final)
+			{
+				draw_foil_shimmer(list, card, this->anim_time_ + 1.0f,
+					this->session_->save.reduce_motion);
+			}
+
+			const labrador::RectangleF badge(card.x + 8.0f, card.y + 10.0f, 46.0f, 50.0f);
+			draw_panel(list, badge, border, pal.bg, 1.5f);
+			draw_centered_text(list, resources, mono,
+				labrador::RectangleF(badge.x, badge.y + 6.0f, badge.width, 20.0f),
+				"R" + std::to_string(i + 1), border);
+			const char* status_lbl = m.completed
+				? (m.won ? "WON" : "LOST")
+				: (active ? "NEXT" : "WAIT");
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(badge.x, badge.y + 28.0f, badge.width, 16.0f),
+				status_lbl, border);
+
+			draw_ui_text(list, mono,
+				truncate_text(resources, mono, m.opponent_name, 198.0f),
+				labrador::Vector2F(card.x + 62.0f, card.y + 12.0f),
+				m.completed ? border : (active ? pal.accent : pal.text));
+			draw_ui_text(list, small,
+				"AI: " + ai_tier_label(m.ai_tier) + (is_final ? "  |  FINALS" : ""),
+				labrador::Vector2F(card.x + 62.0f, card.y + 32.0f), pal.text_muted);
+
+			const std::string reward_tag = m.completed
+				? (m.won ? ("EARNED +" + std::to_string(m.reward_currency)) : "NO REWARD")
+				: ("+" + std::to_string(m.reward_currency) + " " +
+					this->session_->pack.currency_name +
+					(is_final ? " + PACK" : ""));
+			draw_ui_text(list, small,
+				truncate_text(resources, small, reward_tag, 198.0f),
+				labrador::Vector2F(card.x + 62.0f, card.y + 49.0f),
+				m.completed ? border : pal.accent);
+		}
+
+		// Reward summary panel
+		draw_panel(list, gauntlet_summary_panel,
+			this->run_.won ? pal.success : pal.border, pal.panel_alt, 1.5f);
+		draw_ui_text(list, mono,
+			this->run_.won ? "CHAMPION!" : (this->run_.finished ? "RUN COMPLETE" : "REWARDS"),
+			labrador::Vector2F(18.0f, 340.0f),
+			this->run_.won ? pal.success : pal.accent);
+		if (!this->run_.finished)
+		{
+			draw_button(list, resources, small, gauntlet_drop_btn, "DROP RUN", pal);
+		}
+		const std::string earned_line =
+			"EARNED: +" + std::to_string(this->total_run_currency_earned()) + " " +
+			this->session_->pack.currency_name;
+		draw_ui_text(list, small,
+			truncate_text(resources, small, earned_line, 250.0f),
+			labrador::Vector2F(18.0f, 364.0f), pal.text);
+		const std::string note_line = this->run_.won
+			? "Trophy recorded! Claim prize booster."
+			: (this->run_.finished
+				? "Finished " + std::to_string(this->run_.wins) + "-" +
+					std::to_string(this->run_.losses) + ". Free re-entry!"
+				: "3-0 sweep awards a Trophy & Prize Pack.");
+		draw_ui_text(list, small,
+			truncate_text(resources, small, note_line, 250.0f),
+			labrador::Vector2F(18.0f, 382.0f),
+			this->run_.won ? pal.success : pal.text_muted);
+
+		if (this->run_.finished && !this->session_->save.pending_bonus_boosters.empty())
+		{
+			draw_button(list, resources, mono, offset_rect_y(gauntlet_prize_btn, eh),
+				"OPEN PRIZE PACK!", pal, true, false, true);
+		}
+
+		draw_button(list, resources, mono, offset_rect_y(gauntlet_back_btn, eh), "BACK", pal);
+		draw_button(list, resources, mono, offset_rect_y(gauntlet_action_btn, eh),
+			this->run_.finished ? "NEW RUN" : "PLAY MATCH",
+			pal, true, false, !this->run_.finished);
+	}
+
+	void LimitedState::draw_stats_modal(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			labrador::Colour::black.premultiplied(0.76f));
+		draw_panel(list, stats_modal_rect, pal.accent, pal.panel, 2.0f);
+		draw_centered_text(list, resources, mono,
+			labrador::RectangleF(stats_modal_rect.x, stats_modal_rect.y + 8.0f,
+				stats_modal_rect.width, 20.0f),
+			"LIMITED DECK STATS", pal.accent);
+
+		const labrador::RectangleF type_box(24.0f, 96.0f, 240.0f, 32.0f);
+		draw_panel(list, type_box, pal.border, pal.panel_alt, 1.0f);
+		const std::string type_line =
+			"TOT:" + std::to_string(this->deck_stats_.total_cards) +
+			"  LND:" + std::to_string(this->deck_stats_.lands) +
+			"  CRT:" + std::to_string(this->deck_stats_.creatures) +
+			"  SPL:" + std::to_string(this->deck_stats_.spells) +
+			"  SUP:" + std::to_string(this->deck_stats_.supports);
+		draw_centered_text(list, resources, small, type_box, type_line, pal.text);
+
+		const labrador::RectangleF curve_box(24.0f, 136.0f, 240.0f, 118.0f);
+		draw_panel(list, curve_box, pal.border, pal.panel_alt, 1.0f);
+		int nonland = 0;
+		int mv_sum = 0;
+		int max_bucket = 1;
+		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
+		{
+			const int c = this->deck_stats_.mana_curve[i];
+			nonland += c;
+			mv_sum += static_cast<int>(i) * c;
+			max_bucket = std::max(max_bucket, c);
+		}
+		const int avg_tenths = nonland > 0 ? ((mv_sum * 10) / nonland) : 0;
+		const std::string avg_str =
+			"AVG MV: " + std::to_string(avg_tenths / 10) + "." + std::to_string(avg_tenths % 10);
+		draw_ui_text(list, small, "MANA CURVE",
+			labrador::Vector2F(32.0f, 142.0f), pal.text_muted);
+		draw_ui_text(list, small, avg_str,
+			labrador::Vector2F(186.0f, 142.0f), pal.accent);
+
+		constexpr std::array<const char*, 7> mv_labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
+		const float bar_base = 232.0f;
+		const float bar_max_h = 58.0f;
+		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
+		{
+			const int c = this->deck_stats_.mana_curve[i];
+			const float bx = 34.0f + static_cast<float>(i) * 32.0f;
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(bx, 158.0f, 24.0f, 14.0f),
+				std::to_string(c), c > 0 ? pal.text : pal.text_muted);
+			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f), pal.border);
+			if (c > 0)
+			{
+				const float h = std::max(3.0f, std::round(
+					(static_cast<float>(c) / static_cast<float>(max_bucket)) * bar_max_h));
+				list.draw_rect(labrador::RectangleF(bx + 3.0f, bar_base - h, 18.0f, h), pal.accent);
+			}
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(bx, 234.0f, 24.0f, 14.0f),
+				mv_labels[i], pal.text_muted);
+		}
+
+		const labrador::RectangleF pip_box(24.0f, 262.0f, 240.0f, 126.0f);
+		draw_panel(list, pip_box, pal.border, pal.panel_alt, 1.0f);
+		draw_ui_text(list, small, "COLOR PIP BREAKDOWN",
+			labrador::Vector2F(32.0f, 268.0f), pal.text_muted);
+		int max_pip = 1;
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			max_pip = std::max(max_pip, this->deck_stats_.color_pips[c]);
+		}
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			const auto mc = static_cast<rules::ManaColor>(c);
+			const int pips = this->deck_stats_.color_pips[c];
+			const float py = 286.0f + static_cast<float>(c) * 19.0f;
+			draw_mana_pip(list, resources, small,
+				labrador::Vector2F(40.0f, py + 7.0f),
+				pal.mana_colors[c], std::string(1, rules::to_char(mc)), 6.0f);
+			const labrador::RectangleF track(54.0f, py + 2.0f, 162.0f, 10.0f);
+			draw_panel(list, track, pal.border, pal.bg, 1.0f);
+			if (pips > 0)
+			{
+				const float fw = std::max(3.0f, std::round(
+					(static_cast<float>(pips) / static_cast<float>(max_pip)) * (track.width - 4.0f)));
+				list.draw_rect(
+					labrador::RectangleF(track.x + 2.0f, track.y + 2.0f, fw, track.height - 4.0f),
+					pal.mana_colors[c]);
+			}
+			draw_ui_text(list, small, std::to_string(pips),
+				labrador::Vector2F(224.0f, py + 1.0f), pips > 0 ? pal.text : pal.text_muted);
+		}
+
+		draw_button(list, resources, mono, stats_auto_btn, "AUTO-BUILD", pal, true, false, true);
+		draw_button(list, resources, mono, stats_close_btn, "CLOSE", pal);
+	}
+
+	void LimitedState::draw_abandon_modal(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			labrador::Colour::black.premultiplied(0.76f));
+		draw_panel(list, abandon_modal_rect, pal.danger, pal.panel, 2.0f);
+		draw_centered_text(list, resources, mono,
+			labrador::RectangleF(32.0f, 194.0f, 224.0f, 22.0f),
+			"ABANDON RUN?", pal.danger);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(32.0f, 224.0f, 224.0f, 16.0f),
+			"Current Limited progress", pal.text);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(32.0f, 240.0f, 224.0f, 16.0f),
+			"will be cleared.", pal.text_muted);
+
+		draw_button(list, resources, mono, abandon_keep_btn, "KEEP", pal);
+		draw_panel(list, abandon_confirm_btn, pal.danger, pal.panel_alt, 2.0f);
+		draw_centered_text(list, resources, mono, abandon_confirm_btn, "DROP", pal.danger);
+	}
+
+	void LimitedState::draw_toast(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		if (this->toast_timer_ <= 0.0f || this->toast_text_.empty())
+		{
+			return;
+		}
+		const PaletteColours& pal = this->session_->palette;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float y = (this->view_ == View::drafting) ? (364.0f + eh) : (420.0f + eh);
+		const labrador::RectangleF rect(18.0f, y, 252.0f, 22.0f);
+		draw_panel(list, rect, pal.accent, pal.bg, 1.5f);
+		draw_centered_text(list, resources, this->session_->small_font, rect,
+			truncate_text(resources, this->session_->small_font, this->toast_text_, rect.width - 12.0f),
+			pal.accent);
+	}
+}

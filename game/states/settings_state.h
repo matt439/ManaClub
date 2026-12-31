@@ -32,6 +32,8 @@ namespace manaclub::game
 		void toggle_muted();
 		void cycle_display_filter();
 		void toggle_reduce_motion();
+		void toggle_ai_speed();
+		void cycle_pack();
 		void persist_if_saved();
 		void open_reset_modal();
 		void confirm_reset_save();

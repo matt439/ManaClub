@@ -6,8 +6,10 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
+#include "game/resume_io.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace manaclub::game
@@ -26,6 +28,11 @@ namespace manaclub::game
 
 	private:
 		void refresh_view();
+		void refresh_resume_state();
+		void show_toast(const std::string& text, float duration = 2.4f);
+		void resume_saved_session();
+		void discard_saved_session();
+		void cycle_pack();
 		void open_overwrite_modal();
 		void enter_starter_picker();
 		void enter_club_hall();
@@ -42,6 +49,9 @@ namespace manaclub::game
 
 		bool confirm_overwrite_ = false;
 		std::string overwrite_message_;
+		std::optional<ResumeSnapshot> resume_snapshot_;
+		std::string toast_text_;
+		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;
 	};
 }

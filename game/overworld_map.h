@@ -54,6 +54,8 @@ namespace manaclub::game
 		tournament,
 		trophy_plinth,
 		club_directory,
+		limited,
+		puzzles,
 	};
 
 	struct RoomStation
@@ -125,8 +127,9 @@ namespace manaclub::game
 		GridPos target,
 		GridPos from);
 
-	// Builds the central interactive Club Hub lobby with 5 reachable stations
-	// (Shop, Deck PC, Tournament Desk, Trophy Plinth, Club Directory).
+	// Builds the central interactive Club Hub lobby with 7 symmetrically placed
+	// reachable stations (Trophies, Shop, Deck PC, Limited, Puzzles, Cup Desk,
+	// Club Directory).
 	ClubRoom build_hub_room(
 		const world::PackData& pack,
 		const world::CampaignSave& save);

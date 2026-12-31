@@ -15,19 +15,21 @@ namespace manaclub::game
 {
 	namespace
 	{
-		const labrador::RectangleF sfx_minus_btn(20.0f, 84.0f, 40.0f, 30.0f);
-		const labrador::RectangleF sfx_bar_rect(68.0f, 89.0f, 152.0f, 20.0f);
-		const labrador::RectangleF sfx_plus_btn(228.0f, 84.0f, 40.0f, 30.0f);
+		const labrador::RectangleF sfx_minus_btn(20.0f, 76.0f, 40.0f, 26.0f);
+		const labrador::RectangleF sfx_bar_rect(68.0f, 79.0f, 152.0f, 20.0f);
+		const labrador::RectangleF sfx_plus_btn(228.0f, 76.0f, 40.0f, 26.0f);
 
-		const labrador::RectangleF music_minus_btn(20.0f, 136.0f, 40.0f, 30.0f);
-		const labrador::RectangleF music_bar_rect(68.0f, 141.0f, 152.0f, 20.0f);
-		const labrador::RectangleF music_plus_btn(228.0f, 136.0f, 40.0f, 30.0f);
+		const labrador::RectangleF music_minus_btn(20.0f, 125.0f, 40.0f, 26.0f);
+		const labrador::RectangleF music_bar_rect(68.0f, 128.0f, 152.0f, 20.0f);
+		const labrador::RectangleF music_plus_btn(228.0f, 125.0f, 40.0f, 26.0f);
 
-		const labrador::RectangleF mute_btn(20.0f, 178.0f, 248.0f, 32.0f);
-		const labrador::RectangleF display_filter_btn(20.0f, 250.0f, 248.0f, 36.0f);
-		const labrador::RectangleF reduce_motion_btn(20.0f, 294.0f, 248.0f, 36.0f);
-		const labrador::RectangleF reset_btn(20.0f, 366.0f, 248.0f, 42.0f);
-		const labrador::RectangleF back_btn(20.0f, 448.0f, 248.0f, 42.0f);
+		const labrador::RectangleF mute_btn(20.0f, 158.0f, 248.0f, 30.0f);
+		const labrador::RectangleF display_filter_btn(20.0f, 232.0f, 248.0f, 30.0f);
+		const labrador::RectangleF reduce_motion_btn(20.0f, 267.0f, 248.0f, 30.0f);
+		const labrador::RectangleF ai_speed_btn(20.0f, 302.0f, 248.0f, 30.0f);
+		const labrador::RectangleF pack_switch_btn(20.0f, 337.0f, 248.0f, 30.0f);
+		const labrador::RectangleF reset_btn(20.0f, 390.0f, 248.0f, 40.0f);
+		const labrador::RectangleF back_btn(20.0f, 452.0f, 248.0f, 42.0f);
 
 		const char* display_filter_label(world::DisplayFilter f) noexcept
 		{
@@ -184,6 +186,43 @@ namespace manaclub::game
 		this->persist_if_saved();
 	}
 
+	void SettingsState::toggle_ai_speed()
+	{
+		this->session_->save.ai_speed =
+			(this->session_->save.ai_speed == world::AiSpeed::fast)
+				? world::AiSpeed::normal
+				: world::AiSpeed::fast;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::cycle_pack()
+	{
+		const auto& packs = this->session_->available_packs;
+		if (packs.size() < 2)
+		{
+			return;
+		}
+		std::size_t current_idx = 0;
+		for (std::size_t i = 0; i < packs.size(); ++i)
+		{
+			if (packs[i].id == this->session_->active_pack_id)
+			{
+				current_idx = i;
+				break;
+			}
+		}
+		const std::size_t next_idx = (current_idx + 1) % packs.size();
+		this->session_->switch_pack(packs[next_idx].id);
+		this->allow_reset_save_ = this->session_->has_existing_save;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (this->on_reset_save_)
+		{
+			this->on_reset_save_();
+		}
+		this->context()->pop();
+	}
+
 	void SettingsState::open_reset_modal()
 	{
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
@@ -283,6 +322,17 @@ namespace manaclub::game
 			this->toggle_reduce_motion();
 			return;
 		}
+		if (contains(ai_speed_btn, ptr.pos))
+		{
+			this->toggle_ai_speed();
+			return;
+		}
+		if (this->session_->available_packs.size() >= 2 &&
+			contains(pack_switch_btn, ptr.pos))
+		{
+			this->cycle_pack();
+			return;
+		}
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (this->allow_reset_save_ && contains(offset_rect_y(reset_btn, eh), ptr.pos))
 		{
@@ -326,32 +376,32 @@ namespace manaclub::game
 			palette.bg);
 
 		// Header
-		draw_panel(list, labrador::RectangleF(12.0f, 10.0f, 264.0f, 44.0f),
+		draw_panel(list, labrador::RectangleF(12.0f, 8.0f, 264.0f, 40.0f),
 			palette.border, palette.panel, 1.5f);
 		draw_centered_text(
 			list, resources, session.title_font,
-			labrador::RectangleF(12.0f, 12.0f, 264.0f, 24.0f),
+			labrador::RectangleF(12.0f, 9.0f, 264.0f, 22.0f),
 			"SETTINGS", palette.accent);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(12.0f, 36.0f, 264.0f, 14.0f),
+			labrador::RectangleF(12.0f, 31.0f, 264.0f, 14.0f),
 			session.pack.display_name, palette.text_muted);
 
 		// Audio controls panel
-		draw_panel(list, labrador::RectangleF(12.0f, 60.0f, 264.0f, 168.0f),
+		draw_panel(list, labrador::RectangleF(12.0f, 54.0f, 264.0f, 154.0f),
 			palette.border, palette.panel, 1.5f);
 
 		// SFX volume
 		draw_ui_text(
 			list,
 			session.mono_font, "SFX VOLUME",
-			labrador::Vector2F(22.0f, 66.0f), palette.text);
+			labrador::Vector2F(22.0f, 59.0f), palette.text);
 		const std::string sfx_pct = std::to_string(volume_percent(session.save.sfx_volume)) + "%";
 		const float sfx_pct_w = resources.measure_text(session.mono_font, sfx_pct).x;
 		draw_ui_text(
 			list,
 			session.mono_font, sfx_pct,
-			labrador::Vector2F(std::floor(266.0f - sfx_pct_w), 66.0f),
+			labrador::Vector2F(std::floor(266.0f - sfx_pct_w), 59.0f),
 			session.save.muted ? palette.text_muted : palette.accent);
 		draw_button(list, resources, session.mono_font, sfx_minus_btn, "-", palette,
 			session.save.sfx_volume > 0.001f);
@@ -363,13 +413,13 @@ namespace manaclub::game
 		draw_ui_text(
 			list,
 			session.mono_font, "MUSIC VOLUME",
-			labrador::Vector2F(22.0f, 118.0f), palette.text);
+			labrador::Vector2F(22.0f, 108.0f), palette.text);
 		const std::string music_pct = std::to_string(volume_percent(session.save.music_volume)) + "%";
 		const float music_pct_w = resources.measure_text(session.mono_font, music_pct).x;
 		draw_ui_text(
 			list,
 			session.mono_font, music_pct,
-			labrador::Vector2F(std::floor(266.0f - music_pct_w), 118.0f),
+			labrador::Vector2F(std::floor(266.0f - music_pct_w), 108.0f),
 			session.save.muted ? palette.text_muted : palette.accent);
 		draw_button(list, resources, session.mono_font, music_minus_btn, "-", palette,
 			session.save.music_volume > 0.001f);
@@ -385,17 +435,19 @@ namespace manaclub::game
 
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, 212.0f, 248.0f, 14.0f),
+			labrador::RectangleF(20.0f, 191.0f, 248.0f, 14.0f),
 			session.audio.unlocked() ? "Audio active" : "Tap to unlock browser audio",
 			palette.text_muted);
 
-		// Display & Accessibility panel
-		draw_panel(list, labrador::RectangleF(12.0f, 234.0f, 264.0f, 108.0f),
+		// Display, Accessibility, AI Speed & Pack panel
+		const bool has_pack_switcher = session.available_packs.size() >= 2;
+		const float display_panel_h = has_pack_switcher ? 160.0f : 126.0f;
+		draw_panel(list, labrador::RectangleF(12.0f, 214.0f, 264.0f, display_panel_h),
 			palette.border, palette.panel, 1.5f);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, 236.0f, 248.0f, 12.0f),
-			"DISPLAY & MOTION", palette.text_muted);
+			labrador::RectangleF(20.0f, 217.0f, 248.0f, 12.0f),
+			"GAMEPLAY & DISPLAY", palette.text_muted);
 		draw_button(
 			list, resources, session.mono_font, display_filter_btn,
 			display_filter_label(session.save.display_filter),
@@ -404,12 +456,26 @@ namespace manaclub::game
 			list, resources, session.mono_font, reduce_motion_btn,
 			session.save.reduce_motion ? "REDUCE MOTION: ON" : "REDUCE MOTION: OFF",
 			palette, true, session.save.reduce_motion, false);
+		const bool fast_ai = session.save.ai_speed == world::AiSpeed::fast;
+		draw_button(
+			list, resources, session.mono_font, ai_speed_btn,
+			fast_ai ? "AI SPEED: FAST" : "AI SPEED: NORMAL",
+			palette, true, fast_ai, false);
+		if (has_pack_switcher)
+		{
+			const std::string pack_label =
+				"PACK: " + truncate_text(resources, session.small_font,
+					session.pack.display_name, 168.0f) + "  >";
+			draw_button(
+				list, resources, session.small_font, pack_switch_btn,
+				pack_label, palette, true, false, false);
+		}
 
 		// Danger zone (Reset Save)
 		if (this->allow_reset_save_)
 		{
 			const labrador::RectangleF reset_rect = offset_rect_y(reset_btn, eh);
-			draw_panel(list, labrador::RectangleF(12.0f, 348.0f + eh, 264.0f, 76.0f),
+			draw_panel(list, labrador::RectangleF(12.0f, 382.0f + eh, 264.0f, 56.0f),
 				palette.danger.premultiplied(0.7f), palette.panel_alt, 1.5f);
 			draw_panel(list, reset_rect, palette.danger, palette.panel, 1.5f);
 			draw_centered_text(

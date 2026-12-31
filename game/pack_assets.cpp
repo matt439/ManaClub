@@ -201,7 +201,8 @@ namespace manaclub::game
 				}
 				constexpr const char* stations[] = {
 					"station_shop", "station_deck", "station_tournament",
-					"station_trophy", "station_directory"
+					"station_trophy", "station_directory", "station_limited",
+					"station_puzzles"
 				};
 				for (const char* st : stations)
 				{

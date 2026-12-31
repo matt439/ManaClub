@@ -54,6 +54,8 @@ labrador_add_game(ManaClub
         states/victory_state.cpp
         states/card_gallery_state.cpp
         states/tournament_state.cpp
+        states/limited_state.cpp
+        states/puzzle_state.cpp
         states/profile_state.cpp
         states/duel_state.cpp
     NATIVE_MAIN main.cpp

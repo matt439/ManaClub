@@ -1,0 +1,936 @@
+#include "game/states/puzzle_state.h"
+
+#include "engine/core/state_context.h"
+#include "engine/input/gamepads.h"
+#include "engine/input/keyboard.h"
+#include "engine/math/rectanglef.h"
+#include "engine/render/render_resources.h"
+#include "game/states/duel_state.h"
+#include "world/campaign.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		constexpr float toast_duration_sec = 2.8f;
+		constexpr std::size_t filter_count = 4;
+
+		constexpr float list_top_y = 112.0f;
+		constexpr float card_x = 12.0f;
+		constexpr float card_w = 264.0f;
+		constexpr float card_h = 64.0f;
+		constexpr float card_gap = 6.0f;
+		constexpr float toast_base_y = 390.0f;
+
+		const labrador::RectangleF header_rect(10.0f, 8.0f, 268.0f, 62.0f);
+		const labrador::RectangleF progress_bar_rect(20.0f, 52.0f, 248.0f, 10.0f);
+		const labrador::RectangleF empty_panel_rect(12.0f, 114.0f, 264.0f, 264.0f);
+
+		const labrador::RectangleF toast_rect(12.0f, toast_base_y, 264.0f, 20.0f);
+		const labrador::RectangleF prev_page_btn(12.0f, 414.0f, 56.0f, 36.0f);
+		const labrador::RectangleF page_label_rect(76.0f, 414.0f, 136.0f, 36.0f);
+		const labrador::RectangleF next_page_btn(220.0f, 414.0f, 56.0f, 36.0f);
+		const labrador::RectangleF back_btn(12.0f, 458.0f, 264.0f, 42.0f);
+
+		labrador::RectangleF filter_tab_rect(std::size_t index) noexcept
+		{
+			constexpr float gap = 4.0f;
+			constexpr float tab_w = 64.0f;
+			return labrador::RectangleF(
+				10.0f + static_cast<float>(index) * (tab_w + gap),
+				76.0f,
+				tab_w,
+				28.0f);
+		}
+
+		labrador::RectangleF puzzle_card_rect(std::size_t slot) noexcept
+		{
+			return labrador::RectangleF(
+				card_x,
+				list_top_y + static_cast<float>(slot) * (card_h + card_gap),
+				card_w,
+				card_h);
+		}
+
+		const char* difficulty_short_label(world::PuzzleDifficulty difficulty) noexcept
+		{
+			switch (difficulty)
+			{
+			case world::PuzzleDifficulty::easy: return "EASY";
+			case world::PuzzleDifficulty::medium: return "MED";
+			case world::PuzzleDifficulty::hard: return "HARD";
+			}
+			return "EASY";
+		}
+
+		labrador::Colour difficulty_colour(
+			world::PuzzleDifficulty difficulty,
+			const PaletteColours& pal) noexcept
+		{
+			switch (difficulty)
+			{
+			case world::PuzzleDifficulty::easy: return pal.success;
+			case world::PuzzleDifficulty::medium: return pal.accent;
+			case world::PuzzleDifficulty::hard: return pal.danger;
+			}
+			return pal.accent;
+		}
+
+		std::string format_reward_label(
+			const labrador::RenderResources& resources,
+			labrador::FontHandle font,
+			int reward_currency,
+			const std::string& currency_name,
+			float max_width)
+		{
+			if (reward_currency <= 0)
+			{
+				return "PRACTICE";
+			}
+			const std::string full = "+" + std::to_string(reward_currency) + " " + currency_name;
+			if (resources.measure_text(font, full).x <= max_width)
+			{
+				return full;
+			}
+			return truncate_text(resources, font, "+" + std::to_string(reward_currency), max_width);
+		}
+
+		void draw_checkmark(
+			labrador::DrawList& list,
+			const labrador::Vector2F& origin,
+			float unit,
+			const labrador::Colour& colour)
+		{
+			const float u = std::max(1.0f, std::floor(unit));
+			const float x = std::floor(origin.x);
+			const float y = std::floor(origin.y);
+			list.draw_rect(labrador::RectangleF(x + 0.0f * u, y + 3.0f * u, u, 2.0f * u), colour);
+			list.draw_rect(labrador::RectangleF(x + 1.0f * u, y + 4.0f * u, u, 2.0f * u), colour);
+			list.draw_rect(labrador::RectangleF(x + 2.0f * u, y + 4.0f * u, u, 2.0f * u), colour);
+			list.draw_rect(labrador::RectangleF(x + 3.0f * u, y + 3.0f * u, u, 2.0f * u), colour);
+			list.draw_rect(labrador::RectangleF(x + 4.0f * u, y + 2.0f * u, u, 2.0f * u), colour);
+			list.draw_rect(labrador::RectangleF(x + 5.0f * u, y + 1.0f * u, u, 2.0f * u), colour);
+			list.draw_rect(labrador::RectangleF(x + 6.0f * u, y + 0.0f * u, u, 2.0f * u), colour);
+		}
+
+		void draw_pill(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle font,
+			const labrador::RectangleF& rect,
+			const std::string& label,
+			const labrador::Colour& border,
+			const labrador::Colour& fill,
+			const labrador::Colour& ink)
+		{
+			draw_panel(list, rect, border, fill, 1.0f);
+			draw_centered_text(list, resources, font, rect, label, ink);
+		}
+	}
+
+	PuzzleState::PuzzleState(std::shared_ptr<GameSession> session)
+		: session_(std::move(session))
+	{
+		if (this->session_ == nullptr || this->session_->app == nullptr)
+		{
+			throw std::invalid_argument("PuzzleState requires an initialized GameSession.");
+		}
+	}
+
+	void PuzzleState::init()
+	{
+		this->filter_ = PuzzleFilter::all;
+		this->page_ = 0;
+		this->selected_slot_ = 0;
+		this->toast_text_.clear();
+		this->toast_timer_ = 0.0f;
+		this->toast_is_success_ = false;
+		this->anim_time_ = 0.0f;
+		this->refresh_view();
+		this->rebuild_filtered_puzzles();
+		this->session_->audio.request_bgm(BgmTrack::club);
+	}
+
+	void PuzzleState::on_resume()
+	{
+		this->refresh_view();
+		this->rebuild_filtered_puzzles();
+		this->session_->audio.request_bgm(BgmTrack::club);
+	}
+
+	void PuzzleState::refresh_view()
+	{
+		const labrador::Vector2F resolution =
+			this->session_->app->resolution_manager()->resolution_vec();
+		const PortraitView view = compute_portrait_view(resolution);
+		this->viewport_ = view.viewport;
+		this->camera_ = view.camera;
+		this->view_height_ = view.logical_h;
+		this->clamp_page_and_selection();
+	}
+
+	void PuzzleState::set_filter(PuzzleFilter filter)
+	{
+		if (this->filter_ == filter)
+		{
+			return;
+		}
+		this->filter_ = filter;
+		this->page_ = 0;
+		this->selected_slot_ = 0;
+		this->rebuild_filtered_puzzles();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void PuzzleState::cycle_filter(int delta)
+	{
+		const int count = static_cast<int>(filter_count);
+		int next = (static_cast<int>(this->filter_) + delta) % count;
+		if (next < 0)
+		{
+			next += count;
+		}
+		this->set_filter(static_cast<PuzzleFilter>(next));
+	}
+
+	void PuzzleState::rebuild_filtered_puzzles()
+	{
+		this->filtered_indices_.clear();
+		const auto& puzzles = this->session_->pack.puzzles;
+		this->filtered_indices_.reserve(puzzles.size());
+		for (std::size_t i = 0; i < puzzles.size(); ++i)
+		{
+			const world::PuzzleDifficulty diff = puzzles[i].difficulty;
+			bool match = false;
+			switch (this->filter_)
+			{
+			case PuzzleFilter::all:
+				match = true;
+				break;
+			case PuzzleFilter::easy:
+				match = (diff == world::PuzzleDifficulty::easy);
+				break;
+			case PuzzleFilter::medium:
+				match = (diff == world::PuzzleDifficulty::medium);
+				break;
+			case PuzzleFilter::hard:
+				match = (diff == world::PuzzleDifficulty::hard);
+				break;
+			}
+			if (match)
+			{
+				this->filtered_indices_.push_back(i);
+			}
+		}
+
+		// Stable grouping by difficulty when viewing All.
+		if (this->filter_ == PuzzleFilter::all)
+		{
+			std::stable_sort(
+				this->filtered_indices_.begin(),
+				this->filtered_indices_.end(),
+				[&puzzles](std::size_t a_idx, std::size_t b_idx)
+				{
+					return static_cast<int>(puzzles[a_idx].difficulty) <
+						static_cast<int>(puzzles[b_idx].difficulty);
+				});
+		}
+
+		this->clamp_page_and_selection();
+	}
+
+	std::size_t PuzzleState::items_per_page() const noexcept
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float available_h = (toast_base_y + eh) - list_top_y;
+		const float row_stride = card_h + card_gap;
+		const int count = static_cast<int>((available_h + card_gap) / row_stride);
+		return static_cast<std::size_t>(std::max(1, count));
+	}
+
+	std::size_t PuzzleState::total_pages() const noexcept
+	{
+		if (this->filtered_indices_.empty())
+		{
+			return 1;
+		}
+		const std::size_t per_page = this->items_per_page();
+		return (this->filtered_indices_.size() + per_page - 1) / per_page;
+	}
+
+	void PuzzleState::clamp_page_and_selection() noexcept
+	{
+		const std::size_t pages = this->total_pages();
+		if (this->page_ >= pages)
+		{
+			this->page_ = pages - 1;
+		}
+		const std::size_t per_page = this->items_per_page();
+		const std::size_t start = this->page_ * per_page;
+		if (start >= this->filtered_indices_.size())
+		{
+			this->selected_slot_ = 0;
+			return;
+		}
+		const std::size_t visible = std::min(per_page, this->filtered_indices_.size() - start);
+		if (this->selected_slot_ >= visible)
+		{
+			this->selected_slot_ = visible - 1;
+		}
+	}
+
+	void PuzzleState::step_page(int delta)
+	{
+		const std::size_t pages = this->total_pages();
+		if (pages <= 1 || delta == 0)
+		{
+			return;
+		}
+		const int count = static_cast<int>(pages);
+		int next = (static_cast<int>(this->page_) + delta) % count;
+		if (next < 0)
+		{
+			next += count;
+		}
+		this->page_ = static_cast<std::size_t>(next);
+		this->selected_slot_ = 0;
+		this->clamp_page_and_selection();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void PuzzleState::step_selection(int delta)
+	{
+		if (this->filtered_indices_.empty() || delta == 0)
+		{
+			return;
+		}
+		const std::size_t per_page = this->items_per_page();
+		const std::size_t start = this->page_ * per_page;
+		if (start >= this->filtered_indices_.size())
+		{
+			return;
+		}
+		const std::size_t visible = std::min(per_page, this->filtered_indices_.size() - start);
+		if (visible == 0)
+		{
+			return;
+		}
+		const int count = static_cast<int>(visible);
+		int next = (static_cast<int>(this->selected_slot_) + delta) % count;
+		if (next < 0)
+		{
+			next += count;
+		}
+		this->selected_slot_ = static_cast<std::size_t>(next);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void PuzzleState::show_toast(std::string message, bool is_success)
+	{
+		this->toast_text_ = std::move(message);
+		this->toast_timer_ = toast_duration_sec;
+		this->toast_is_success_ = is_success;
+	}
+
+	int PuzzleState::count_solved_total() const noexcept
+	{
+		int solved = 0;
+		for (const world::PuzzleDef& puzzle : this->session_->pack.puzzles)
+		{
+			if (world::is_puzzle_solved(this->session_->save, puzzle.id))
+			{
+				++solved;
+			}
+		}
+		return solved;
+	}
+
+	void PuzzleState::launch_puzzle(std::size_t pack_puzzle_index)
+	{
+		const auto& puzzles = this->session_->pack.puzzles;
+		if (pack_puzzle_index >= puzzles.size())
+		{
+			return;
+		}
+		const world::PuzzleDef puzzle = puzzles[pack_puzzle_index];
+		const std::string puzzle_id = puzzle.id;
+
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		auto duel = DuelState::create_puzzle(
+			this->session_,
+			puzzle,
+			[this, puzzle_id](int outcome) -> world::DuelRewardSummary
+			{
+				world::DuelRewardSummary reward;
+				if (outcome <= 0)
+				{
+					return reward;
+				}
+				const bool already_solved =
+					world::is_puzzle_solved(this->session_->save, puzzle_id);
+				const int earned = world::mark_puzzle_solved(
+					this->session_->save,
+					this->session_->pack,
+					puzzle_id);
+				this->session_->persist_save();
+				reward.currency_earned = earned;
+				reward.first_npc_win = !already_solved;
+				if (!already_solved && earned > 0)
+				{
+					this->show_toast(
+						"Solved! +" + std::to_string(earned) + " " +
+							this->session_->pack.currency_name,
+						true);
+				}
+				else if (!already_solved)
+				{
+					this->show_toast("Puzzle solved!", true);
+				}
+				else
+				{
+					this->show_toast("Replayed! Reward already claimed", false);
+				}
+				return reward;
+			});
+		this->context()->push(std::move(duel));
+	}
+
+	void PuzzleState::update(float dt)
+	{
+		this->session_->poll_audio(dt);
+		this->anim_time_ += dt;
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+			if (this->toast_timer_ == 0.0f)
+			{
+				this->toast_text_.clear();
+				this->toast_is_success_ = false;
+			}
+		}
+
+		this->clamp_page_and_selection();
+
+		const labrador::Keyboard& kb = *this->session_->app->keyboard();
+		const labrador::Gamepads& pads = *this->session_->app->gamepads();
+		const PointerSnapshot ptr = this->pointer_.update(
+			dt,
+			*this->session_->app->mouse(),
+			*this->session_->app->touch(),
+			this->camera_,
+			this->viewport_);
+
+		bool back_requested = kb.pressed(labrador::Key::escape);
+		bool confirm_requested = kb.pressed(labrador::Key::enter) || kb.pressed(labrador::Key::space);
+		int page_delta = 0;
+		int sel_delta = 0;
+		int filter_delta = 0;
+
+		if (kb.pressed(labrador::Key::left) || kb.pressed(labrador::Key::a))
+		{
+			page_delta -= 1;
+		}
+		if (kb.pressed(labrador::Key::right) || kb.pressed(labrador::Key::d))
+		{
+			page_delta += 1;
+		}
+		if (kb.pressed(labrador::Key::up) || kb.pressed(labrador::Key::w))
+		{
+			sel_delta -= 1;
+		}
+		if (kb.pressed(labrador::Key::down) || kb.pressed(labrador::Key::s))
+		{
+			sel_delta += 1;
+		}
+		if (kb.pressed(labrador::Key::tab) || kb.pressed(labrador::Key::e))
+		{
+			filter_delta += 1;
+		}
+		if (kb.pressed(labrador::Key::q))
+		{
+			filter_delta -= 1;
+		}
+		if (kb.pressed(labrador::Key::digit_1))
+		{
+			this->set_filter(PuzzleFilter::all);
+			return;
+		}
+		if (kb.pressed(labrador::Key::digit_2))
+		{
+			this->set_filter(PuzzleFilter::easy);
+			return;
+		}
+		if (kb.pressed(labrador::Key::digit_3))
+		{
+			this->set_filter(PuzzleFilter::medium);
+			return;
+		}
+		if (kb.pressed(labrador::Key::digit_4))
+		{
+			this->set_filter(PuzzleFilter::hard);
+			return;
+		}
+
+		for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+		{
+			if (pads.pressed(slot, labrador::GamepadButton::b))
+			{
+				back_requested = true;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::a))
+			{
+				confirm_requested = true;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::dpad_left))
+			{
+				page_delta -= 1;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::dpad_right))
+			{
+				page_delta += 1;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::dpad_up))
+			{
+				sel_delta -= 1;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::dpad_down))
+			{
+				sel_delta += 1;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::left_shoulder))
+			{
+				filter_delta -= 1;
+			}
+			if (pads.pressed(slot, labrador::GamepadButton::right_shoulder))
+			{
+				filter_delta += 1;
+			}
+		}
+
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (ptr.tap_released)
+		{
+			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+			{
+				back_requested = true;
+			}
+			else if (this->total_pages() > 1 && contains(offset_rect_y(prev_page_btn, eh), ptr.pos))
+			{
+				page_delta -= 1;
+			}
+			else if (this->total_pages() > 1 && contains(offset_rect_y(next_page_btn, eh), ptr.pos))
+			{
+				page_delta += 1;
+			}
+			else
+			{
+				for (std::size_t i = 0; i < filter_count; ++i)
+				{
+					if (contains(filter_tab_rect(i), ptr.pos))
+					{
+						this->set_filter(static_cast<PuzzleFilter>(i));
+						return;
+					}
+				}
+
+				const std::size_t per_page = this->items_per_page();
+				const std::size_t start = this->page_ * per_page;
+				for (std::size_t slot = 0; slot < per_page; ++slot)
+				{
+					const std::size_t list_idx = start + slot;
+					if (list_idx >= this->filtered_indices_.size())
+					{
+						break;
+					}
+					if (contains(puzzle_card_rect(slot), ptr.pos))
+					{
+						this->selected_slot_ = slot;
+						this->launch_puzzle(this->filtered_indices_[list_idx]);
+						return;
+					}
+				}
+			}
+		}
+
+		if (back_requested)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (filter_delta != 0)
+		{
+			this->cycle_filter(filter_delta);
+			return;
+		}
+		if (page_delta != 0)
+		{
+			this->step_page(page_delta);
+			return;
+		}
+		if (sel_delta != 0)
+		{
+			this->step_selection(sel_delta);
+			return;
+		}
+		if (confirm_requested && !this->filtered_indices_.empty())
+		{
+			const std::size_t list_idx = this->page_ * this->items_per_page() + this->selected_slot_;
+			if (list_idx < this->filtered_indices_.size())
+			{
+				this->launch_puzzle(this->filtered_indices_[list_idx]);
+			}
+		}
+	}
+
+	void PuzzleState::on_window_size_changed(int, int)
+	{
+		this->refresh_view();
+	}
+
+	void PuzzleState::draw(labrador::Renderer& renderer) const
+	{
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		if (!list.valid())
+		{
+			return;
+		}
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours& pal = this->session_->palette;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle title_font = this->session_->title_font;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		list.set_viewport(this->viewport_);
+		list.set_camera(this->camera_);
+		list.set_filter(labrador::TextureFilter::point);
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			pal.bg);
+
+		// Header panel with overall progress bar.
+		draw_panel(list, header_rect, pal.accent, pal.panel, 2.0f);
+		draw_foil_shimmer(list, header_rect, this->anim_time_, save.reduce_motion);
+		draw_centered_text(
+			list,
+			resources,
+			title_font,
+			labrador::RectangleF(14.0f, 12.0f, 260.0f, 22.0f),
+			"LETHAL PUZZLES",
+			pal.accent);
+
+		const int total_puzzles = static_cast<int>(pack.puzzles.size());
+		const int solved_total = this->count_solved_total();
+		const std::string progress_text = (total_puzzles > 0)
+			? (std::to_string(solved_total) + " / " + std::to_string(total_puzzles) + " SOLVED")
+			: "0 / 0 SOLVED";
+		const bool all_solved = (total_puzzles > 0 && solved_total >= total_puzzles);
+		draw_centered_text(
+			list,
+			resources,
+			small_font,
+			labrador::RectangleF(20.0f, 35.0f, 248.0f, 14.0f),
+			progress_text,
+			all_solved ? pal.accent : pal.text);
+
+		draw_panel(list, progress_bar_rect, pal.border, pal.panel_alt, 1.0f);
+		if (total_puzzles > 0 && solved_total > 0)
+		{
+			const float inner_w = progress_bar_rect.width - 2.0f;
+			const float ratio = std::clamp(
+				static_cast<float>(solved_total) / static_cast<float>(total_puzzles),
+				0.0f,
+				1.0f);
+			const float fill_w = std::max(2.0f, std::round(inner_w * ratio));
+			const labrador::Colour fill_col = all_solved ? pal.accent : pal.success;
+			list.draw_rect(
+				labrador::RectangleF(
+					progress_bar_rect.x + 1.0f,
+					progress_bar_rect.y + 1.0f,
+					fill_w,
+					progress_bar_rect.height - 2.0f),
+				fill_col);
+			list.draw_rect(
+				labrador::RectangleF(
+					progress_bar_rect.x + 1.0f,
+					progress_bar_rect.y + 1.0f,
+					fill_w,
+					2.0f),
+				labrador::Colour::white.premultiplied(0.28f));
+		}
+
+		// Tier filter tabs: ALL / EASY / MEDIUM / HARD.
+		const std::array<const char*, filter_count> tab_labels = {{
+			"ALL",
+			"EASY",
+			"MEDIUM",
+			"HARD",
+		}};
+		const std::array<labrador::Colour, filter_count> tab_accents = {{
+			pal.accent,
+			pal.success,
+			pal.accent,
+			pal.danger,
+		}};
+		for (std::size_t i = 0; i < filter_count; ++i)
+		{
+			const bool active = (static_cast<std::size_t>(this->filter_) == i);
+			const labrador::RectangleF tab = filter_tab_rect(i);
+			const labrador::Colour border = active ? tab_accents[i] : pal.border;
+			const labrador::Colour fill = active ? pal.panel_alt : pal.panel;
+			draw_panel(list, tab, border, fill, active ? 2.0f : 1.0f);
+			if (active)
+			{
+				list.draw_rect(
+					labrador::RectangleF(tab.x + 2.0f, tab.y + tab.height - 4.0f, tab.width - 4.0f, 2.0f),
+					tab_accents[i]);
+			}
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				tab,
+				tab_labels[i],
+				active ? tab_accents[i] : pal.text_muted);
+		}
+
+		// Puzzle list or graceful empty state.
+		if (pack.puzzles.empty())
+		{
+			const labrador::RectangleF panel = expand_rect_h(empty_panel_rect, eh);
+			draw_panel(list, panel, pal.border, pal.panel, 1.5f);
+			draw_centered_text(
+				list,
+				resources,
+				mono_font,
+				labrador::RectangleF(panel.x + 12.0f, panel.y + 82.0f, panel.width - 24.0f, 22.0f),
+				"NO PUZZLES AVAILABLE",
+				pal.accent);
+			const std::string wrapped = resources.wrap_text(
+				small_font,
+				"This pack does not define any lethal duel puzzles yet (puzzles.json).",
+				panel.width - 36.0f);
+			draw_ui_text(
+				list,
+				small_font,
+				wrapped,
+				labrador::Vector2F(panel.x + 18.0f, panel.y + 114.0f),
+				pal.text);
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				labrador::RectangleF(panel.x + 12.0f, panel.y + 168.0f, panel.width - 24.0f, 16.0f),
+				"Try another pack or come back later.",
+				pal.text_muted);
+		}
+		else if (this->filtered_indices_.empty())
+		{
+			const labrador::RectangleF panel = expand_rect_h(empty_panel_rect, eh);
+			draw_panel(list, panel, pal.border, pal.panel, 1.5f);
+			const std::string empty_title =
+				std::string("NO ") + tab_labels[static_cast<std::size_t>(this->filter_)] + " PUZZLES";
+			draw_centered_text(
+				list,
+				resources,
+				mono_font,
+				labrador::RectangleF(panel.x + 12.0f, panel.y + 98.0f, panel.width - 24.0f, 22.0f),
+				empty_title,
+				pal.accent);
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				labrador::RectangleF(panel.x + 12.0f, panel.y + 128.0f, panel.width - 24.0f, 18.0f),
+				"Try another difficulty tab.",
+				pal.text_muted);
+		}
+		else
+		{
+			const std::size_t per_page = this->items_per_page();
+			const std::size_t start = this->page_ * per_page;
+			for (std::size_t slot = 0; slot < per_page; ++slot)
+			{
+				const std::size_t list_idx = start + slot;
+				if (list_idx >= this->filtered_indices_.size())
+				{
+					break;
+				}
+				const world::PuzzleDef& puzzle = pack.puzzles[this->filtered_indices_[list_idx]];
+				const bool solved = world::is_puzzle_solved(save, puzzle.id);
+				const bool selected = (slot == this->selected_slot_);
+				const labrador::RectangleF card = puzzle_card_rect(slot);
+				const labrador::Colour tier_col = difficulty_colour(puzzle.difficulty, pal);
+				const labrador::Colour border = selected
+					? pal.accent
+					: (solved ? pal.success : pal.border);
+				const labrador::Colour fill = selected ? pal.panel_alt : pal.panel;
+
+				draw_panel(list, card, border, fill, selected ? 2.0f : 1.5f);
+				// Crisp left tier accent bar.
+				list.draw_rect(
+					labrador::RectangleF(card.x + 2.0f, card.y + 2.0f, 3.0f, card.height - 4.0f),
+					solved ? pal.success : tier_col);
+
+				// Row 1: Title + optional solved checkmark badge.
+				const float title_x = card.x + 10.0f;
+				const float title_max_w = solved ? 182.0f : 244.0f;
+				draw_ui_text(
+					list,
+					mono_font,
+					truncate_text(resources, mono_font, puzzle.title, title_max_w),
+					labrador::Vector2F(title_x, card.y + 6.0f),
+					solved ? pal.success : (selected ? pal.accent : pal.text));
+
+				if (solved)
+				{
+					const labrador::RectangleF badge(card.x + card.width - 66.0f, card.y + 5.0f, 58.0f, 16.0f);
+					draw_panel(list, badge, pal.success, pal.panel_alt, 1.0f);
+					draw_checkmark(
+						list,
+						labrador::Vector2F(badge.x + 5.0f, badge.y + 5.0f),
+						1.0f,
+						pal.success);
+					draw_centered_text(
+						list,
+						resources,
+						small_font,
+						labrador::RectangleF(badge.x + 14.0f, badge.y, badge.width - 16.0f, badge.height),
+						"DONE",
+						pal.success);
+				}
+
+				// Row 2: Short description.
+				draw_ui_text(
+					list,
+					small_font,
+					truncate_text(resources, small_font, puzzle.description, 244.0f),
+					labrador::Vector2F(title_x, card.y + 25.0f),
+					pal.text_muted);
+
+				// Row 3: WIN IN N pill, tier pill, and one-time reward currency badge.
+				const int turn_limit = std::max(1, puzzle.turn_limit);
+				const labrador::RectangleF win_pill(title_x, card.y + 42.0f, 66.0f, 16.0f);
+				draw_pill(
+					list,
+					resources,
+					small_font,
+					win_pill,
+					"WIN IN " + std::to_string(turn_limit),
+					pal.accent,
+					pal.bg,
+					pal.accent);
+
+				const labrador::RectangleF tier_pill(title_x + 70.0f, card.y + 42.0f, 40.0f, 16.0f);
+				draw_pill(
+					list,
+					resources,
+					small_font,
+					tier_pill,
+					difficulty_short_label(puzzle.difficulty),
+					tier_col,
+					pal.bg,
+					tier_col);
+
+				const labrador::RectangleF reward_pill(
+					card.x + card.width - 134.0f,
+					card.y + 42.0f,
+					126.0f,
+					16.0f);
+				if (solved)
+				{
+					draw_pill(
+						list,
+						resources,
+						small_font,
+						reward_pill,
+						"CLAIMED",
+						pal.success,
+						pal.bg,
+						pal.success);
+				}
+				else
+				{
+					const std::string reward_text = format_reward_label(
+						resources,
+						small_font,
+						puzzle.reward_currency,
+						pack.currency_name,
+						reward_pill.width - 8.0f);
+					const labrador::Colour r_col =
+						(puzzle.reward_currency > 0) ? pal.accent : pal.text_muted;
+					draw_pill(
+						list,
+						resources,
+						small_font,
+						reward_pill,
+						reward_text,
+						r_col,
+						pal.bg,
+						r_col);
+				}
+			}
+		}
+
+		// Optional toast feedback banner.
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		{
+			const labrador::RectangleF toast = offset_rect_y(toast_rect, eh);
+			const labrador::Colour toast_col = this->toast_is_success_ ? pal.success : pal.accent;
+			draw_panel(list, toast, toast_col, pal.bg, 1.5f);
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				toast,
+				truncate_text(resources, small_font, this->toast_text_, toast.width - 12.0f),
+				toast_col);
+		}
+
+		// Pagination & Back controls anchored to adaptive bottom.
+		const std::size_t pages = this->total_pages();
+		const bool multi_page = (pages > 1);
+		draw_button(
+			list,
+			resources,
+			mono_font,
+			offset_rect_y(prev_page_btn, eh),
+			"<",
+			pal,
+			multi_page);
+		draw_centered_text(
+			list,
+			resources,
+			mono_font,
+			offset_rect_y(page_label_rect, eh),
+			std::to_string(this->page_ + 1) + " / " + std::to_string(pages),
+			pal.text);
+		draw_button(
+			list,
+			resources,
+			mono_font,
+			offset_rect_y(next_page_btn, eh),
+			">",
+			pal,
+			multi_page);
+		draw_button(
+			list,
+			resources,
+			mono_font,
+			offset_rect_y(back_btn, eh),
+			"BACK",
+			pal);
+	}
+}

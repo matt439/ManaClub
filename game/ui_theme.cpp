@@ -369,6 +369,34 @@ namespace manaclub::game
 			}
 			return std::floor(coord);
 		}
+
+		std::string extract_initials(std::string_view name)
+		{
+			std::string initials;
+			std::size_t initial_count = 0;
+			bool want_char = true;
+			std::size_t idx = 0;
+			while (idx < name.size())
+			{
+				const char32_t cp = labrador::next_utf8_code_point(name, idx);
+				if (is_utf8_whitespace(cp))
+				{
+					want_char = true;
+					continue;
+				}
+				if (want_char)
+				{
+					labrador::append_utf8(initials, upper_utf8_code_point(cp));
+					want_char = false;
+					++initial_count;
+					if (initial_count >= 2)
+					{
+						break;
+					}
+				}
+			}
+			return initials.empty() ? std::string("?") : initials;
+		}
 	}
 
 	PortraitView compute_portrait_view(
@@ -689,6 +717,21 @@ namespace manaclub::game
 			labrador::Colour(96, 230, 128),  // G
 		}};
 		return hc;
+	}
+
+	labrador::Colour colour_from_hex_or(
+		std::string_view hex,
+		const labrador::Colour& fallback)
+	{
+		if (!hex.empty() && hex.front() == '#')
+		{
+			hex.remove_prefix(1);
+		}
+		if (const auto parsed = labrador::colour_from_hex(hex); parsed.has_value())
+		{
+			return parsed->premultiplied();
+		}
+		return fallback;
 	}
 
 	PaletteColours build_palette(const world::PaletteInfo& info)
@@ -2058,34 +2101,142 @@ namespace manaclub::game
 				border_colour.premultiplied(0.28f));
 		}
 
-		std::string initials;
-		std::size_t initial_count = 0;
-		bool want_char = true;
-		std::size_t idx = 0;
-		while (idx < fallback_name.size())
+		draw_centered_text(list, resources, small_font, inner, extract_initials(fallback_name), palette.text);
+	}
+
+	void draw_avatar_badge(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		const world::PackData* pack,
+		std::string_view avatar_id,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		const labrador::Colour& border_colour,
+		std::string_view fallback_label)
+	{
+		const PaletteColours eff = g_high_contrast_mode ? apply_high_contrast(palette) : palette;
+		draw_panel(list, rect, border_colour, eff.bg, 1.5f);
+		const labrador::RectangleF inner(
+			rect.x + 2.0f,
+			rect.y + 2.0f,
+			std::max(0.0f, rect.width - 4.0f),
+			std::max(0.0f, rect.height - 4.0f));
+		if (inner.width <= 0.0f || inner.height <= 0.0f)
 		{
-			const char32_t cp = labrador::next_utf8_code_point(fallback_name, idx);
-			if (is_utf8_whitespace(cp))
+			return;
+		}
+
+		const world::CosmeticDef* def = (pack != nullptr && !avatar_id.empty())
+			? world::find_cosmetic(*pack, avatar_id)
+			: nullptr;
+		if (def != nullptr && def->kind != world::CosmeticKind::avatar)
+		{
+			def = nullptr;
+		}
+
+		if (assets != nullptr)
+		{
+			if (def != nullptr && !def->art_key.empty() &&
+				assets->draw_portrait(list, resources, def->art_key, inner))
 			{
-				want_char = true;
-				continue;
+				return;
 			}
-			if (want_char)
+			if (!avatar_id.empty() &&
+				assets->draw_portrait(list, resources, avatar_id, inner))
 			{
-				labrador::append_utf8(initials, upper_utf8_code_point(cp));
-				want_char = false;
-				++initial_count;
-				if (initial_count >= 2)
-				{
-					break;
-				}
+				return;
 			}
 		}
-		if (initials.empty())
+
+		// Procedural pixel silhouette & palette-tint fallback.
+		const labrador::Colour primary = (def != nullptr)
+			? colour_from_hex_or(def->primary_hex, eff.panel_alt)
+			: eff.panel_alt;
+		const labrador::Colour secondary = (def != nullptr)
+			? colour_from_hex_or(def->secondary_hex, eff.bg)
+			: eff.bg;
+		const labrador::Colour accent = (def != nullptr)
+			? colour_from_hex_or(def->accent_hex, border_colour)
+			: border_colour;
+
+		list.draw_rect(inner, secondary);
+		const float band_h = std::max(1.0f, std::floor(inner.height * 0.28f));
+		list.draw_rect(
+			labrador::RectangleF(inner.x, inner.y, inner.width, band_h),
+			primary.premultiplied(0.55f));
+
+		if (inner.width >= 8.0f && inner.height >= 8.0f)
 		{
-			initials = "?";
+			std::uint32_t hash = 2166136261u;
+			for (const char ch : avatar_id)
+			{
+				hash ^= static_cast<std::uint8_t>(ch);
+				hash *= 16777619u;
+			}
+
+			const float s = std::min(inner.width, inner.height);
+			const float head_sz = std::max(3.0f, std::floor(s * 0.36f));
+			const float head_x = std::floor(inner.x + (inner.width - head_sz) * 0.5f);
+			const float head_y = std::floor(inner.y + inner.height * 0.18f);
+			const float shoulder_w = std::max(head_sz + 2.0f, std::floor(inner.width * 0.72f));
+			const float shoulder_h = std::max(2.0f, std::floor(inner.height * 0.34f));
+			const float shoulder_x = std::floor(inner.x + (inner.width - shoulder_w) * 0.5f);
+			const float shoulder_y = inner.y + inner.height - shoulder_h;
+
+			const labrador::Colour silhouette_col =
+				(def == nullptr && !fallback_label.empty())
+					? primary.premultiplied(0.45f)
+					: primary;
+			list.draw_rect(
+				labrador::RectangleF(shoulder_x, shoulder_y, shoulder_w, shoulder_h),
+				silhouette_col);
+			list.draw_rect(
+				labrador::RectangleF(head_x, head_y, head_sz, head_sz),
+				silhouette_col);
+
+			const std::uint32_t motif = hash % 3u;
+			if (motif == 0u)
+			{
+				const float stripe_h = std::max(1.0f, std::floor(head_sz * 0.25f));
+				list.draw_rect(
+					labrador::RectangleF(
+						head_x,
+						head_y + std::floor(head_sz * 0.20f),
+						head_sz,
+						stripe_h),
+					accent);
+			}
+			else if (motif == 1u)
+			{
+				const float collar_h = std::max(1.0f, std::floor(shoulder_h * 0.28f));
+				list.draw_rect(
+					labrador::RectangleF(shoulder_x, shoulder_y, shoulder_w, collar_h),
+					accent);
+			}
+			else
+			{
+				const float cx = inner.x + inner.width * 0.5f;
+				const float cy = std::max(inner.y + 2.0f, head_y - 1.5f);
+				const float r = std::max(1.5f, std::floor(s * 0.10f));
+				const std::array<labrador::Vector2F, 4> crest = {{
+					labrador::Vector2F(cx, cy - r),
+					labrador::Vector2F(cx + r, cy),
+					labrador::Vector2F(cx, cy + r),
+					labrador::Vector2F(cx - r, cy),
+				}};
+				list.draw_polygon(crest, accent);
+			}
 		}
-		draw_centered_text(list, resources, small_font, inner, initials, palette.text);
+
+		if (def == nullptr && !fallback_label.empty() &&
+			inner.width >= 14.0f && inner.height >= 14.0f)
+		{
+			draw_centered_text(
+				list, resources, small_font, inner,
+				extract_initials(fallback_label), eff.text);
+		}
 	}
 
 	void draw_badge_box(

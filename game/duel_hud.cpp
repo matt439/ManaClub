@@ -31,14 +31,399 @@ namespace manaclub::game
 			case 3:
 				return phase == rules::Phase::combat_blockers;
 			case 4:
-				return phase == rules::Phase::combat_first_strike_damage ||
-					phase == rules::Phase::combat_damage;
+				return phase == rules::Phase::combat_first_strike_damage;
 			case 5:
-				return phase == rules::Phase::main_2 ||
-					phase == rules::Phase::end ||
+				return phase == rules::Phase::combat_damage;
+			case 6:
+				return phase == rules::Phase::main_2;
+			case 7:
+				return phase == rules::Phase::end ||
 					phase == rules::Phase::cleanup;
 			default:
 				return false;
+			}
+		}
+
+		struct AbilityManaYield
+		{
+			int amount = 0;
+			int colorless = 0;
+			std::array<int, rules::mana_color_count> colored{};
+		};
+
+		AbilityManaYield compute_ability_mana_yield(const rules::ActivatedAbilityDef& ab) noexcept
+		{
+			AbilityManaYield yield;
+			const auto add_eff = [&](const rules::SpellEffect& eff) noexcept
+			{
+				if (eff.kind != rules::EffectKind::add_mana || eff.amount <= 0)
+				{
+					return;
+				}
+				yield.amount += eff.amount;
+				if (eff.mana_color.has_value())
+				{
+					yield.colored[rules::color_index(*eff.mana_color)] += eff.amount;
+				}
+				else
+				{
+					yield.colorless += eff.amount;
+				}
+			};
+			if (!ab.effects.empty())
+			{
+				for (const rules::SpellEffect& eff : ab.effects)
+				{
+					add_eff(eff);
+				}
+			}
+			else
+			{
+				add_eff(ab.effect);
+			}
+			return yield;
+		}
+
+		struct ManaSourceSummary
+		{
+			std::array<int, rules::mana_color_count> total_colored{};
+			std::array<int, rules::mana_color_count> untapped_colored{};
+			std::array<int, rules::mana_color_count> preview_colored{};
+			std::array<bool, rules::mana_color_count> has_dual{};
+			std::array<bool, rules::mana_color_count> has_non_land{};
+			int total_colorless = 0;
+			int untapped_colorless = 0;
+			bool colorless_has_dual = false;
+			bool colorless_has_non_land = false;
+			int total_sources = 0;
+			int untapped_sources = 0;
+			int non_land_total = 0;
+			int non_land_untapped = 0;
+			bool has_any_dual = false;
+		};
+
+		ManaSourceSummary collect_mana_source_summary(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int controller,
+			bool track_preview,
+			std::span<const int> auto_tap_preview)
+		{
+			ManaSourceSummary out;
+			const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, controller);
+			out.untapped_sources = open.land_mana + open.non_land_mana;
+			out.non_land_untapped = open.non_land_mana;
+
+			for (const rules::Permanent& perm : match.battlefield)
+			{
+				if (perm.controller != controller)
+				{
+					continue;
+				}
+				const rules::CardDef* def = catalog.find(perm.card_id);
+				if (def == nullptr)
+				{
+					continue;
+				}
+
+				const bool is_land = (def->type == rules::CardType::land);
+				bool land_has_tap_mana = false;
+				if (is_land)
+				{
+					const rules::ManaColorList colors = rules::card_mana_colors(*def);
+					if (!colors.empty())
+					{
+						land_has_tap_mana = true;
+						++out.total_sources;
+						const bool is_dual = (colors.size() >= 2u);
+						const bool in_preview = track_preview && contains_id(auto_tap_preview, perm.instance_id);
+						if (is_dual)
+						{
+							out.has_any_dual = true;
+						}
+						for (const rules::ManaColor mc : colors)
+						{
+							const std::size_t idx = rules::color_index(mc);
+							++out.total_colored[idx];
+							if (!perm.tapped)
+							{
+								++out.untapped_colored[idx];
+							}
+							if (is_dual)
+							{
+								out.has_dual[idx] = true;
+							}
+							if (in_preview)
+							{
+								++out.preview_colored[idx];
+							}
+						}
+					}
+				}
+
+				const rules::OpenManaProducer* open_excl = nullptr;
+				for (const rules::OpenManaProducer& p : open.producers)
+				{
+					if (p.permanent_id != perm.instance_id || !p.is_ability)
+					{
+						continue;
+					}
+					if (p.ability_index < def->activated_abilities.size())
+					{
+						const rules::ActivatedAbilityDef& pab = def->activated_abilities[p.ability_index];
+						if (pab.tap || pab.sacrifice_self)
+						{
+							open_excl = &p;
+							break;
+						}
+					}
+				}
+
+				bool has_excl = false;
+				int excl_best_amount = 0;
+				int excl_colorless_cap = 0;
+				std::array<int, rules::mana_color_count> excl_colored_cap{};
+
+				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32u; ++ab_idx)
+				{
+					const rules::ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
+					if (!rules::is_pure_mana_ability(ab) || !ab.mana_cost.empty())
+					{
+						continue;
+					}
+					if (ab.tap && land_has_tap_mana)
+					{
+						continue;
+					}
+					const AbilityManaYield yield = compute_ability_mana_yield(ab);
+					if (yield.amount <= 0)
+					{
+						continue;
+					}
+
+					if (ab.tap || ab.sacrifice_self)
+					{
+						has_excl = true;
+						excl_best_amount = std::max(excl_best_amount, yield.amount);
+						excl_colorless_cap = std::max(excl_colorless_cap, yield.colorless);
+						for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+						{
+							excl_colored_cap[c] = std::max(excl_colored_cap[c], yield.colored[c]);
+						}
+					}
+					else
+					{
+						out.total_sources += yield.amount;
+						if (!is_land)
+						{
+							out.non_land_total += yield.amount;
+						}
+						if (yield.colorless > 0)
+						{
+							out.total_colorless += yield.colorless;
+							if (!is_land)
+							{
+								out.colorless_has_non_land = true;
+							}
+						}
+						for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+						{
+							if (yield.colored[c] <= 0)
+							{
+								continue;
+							}
+							out.total_colored[c] += yield.colored[c];
+							if (!is_land)
+							{
+								out.has_non_land[c] = true;
+							}
+						}
+						for (const rules::OpenManaProducer& p : open.producers)
+						{
+							if (p.permanent_id == perm.instance_id && p.is_ability && p.ability_index == ab_idx)
+							{
+								out.untapped_colorless += yield.colorless;
+								for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+								{
+									out.untapped_colored[c] += yield.colored[c];
+								}
+								break;
+							}
+						}
+					}
+				}
+
+				if (has_excl)
+				{
+					out.total_sources += excl_best_amount;
+					if (!is_land)
+					{
+						out.non_land_total += excl_best_amount;
+					}
+					int cap_sum = excl_colorless_cap;
+					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+					{
+						cap_sum += excl_colored_cap[c];
+					}
+					const bool excl_is_dual = (cap_sum > excl_best_amount);
+					if (excl_is_dual)
+					{
+						out.has_any_dual = true;
+					}
+					if (excl_colorless_cap > 0)
+					{
+						out.total_colorless += excl_colorless_cap;
+						if (excl_is_dual)
+						{
+							out.colorless_has_dual = true;
+						}
+						if (!is_land)
+						{
+							out.colorless_has_non_land = true;
+						}
+					}
+					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+					{
+						if (excl_colored_cap[c] <= 0)
+						{
+							continue;
+						}
+						out.total_colored[c] += excl_colored_cap[c];
+						if (excl_is_dual)
+						{
+							out.has_dual[c] = true;
+						}
+						if (!is_land)
+						{
+							out.has_non_land[c] = true;
+						}
+					}
+					if (open_excl != nullptr)
+					{
+						if (open_excl->colorless_amount > 0)
+						{
+							out.untapped_colorless += std::min(excl_colorless_cap, open_excl->colorless_amount);
+						}
+						for (const rules::ManaColor mc : open_excl->colors)
+						{
+							const std::size_t idx = rules::color_index(mc);
+							out.untapped_colored[idx] += std::min(excl_colored_cap[idx], open_excl->amount);
+						}
+					}
+				}
+			}
+
+			// Clamp untapped <= total in case of unexpected rule/ability overlaps.
+			out.untapped_sources = std::min(out.untapped_sources, out.total_sources);
+			out.non_land_untapped = std::min(out.non_land_untapped, out.non_land_total);
+			out.untapped_colorless = std::min(out.untapped_colorless, out.total_colorless);
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				out.untapped_colored[c] = std::min(out.untapped_colored[c], out.total_colored[c]);
+			}
+			return out;
+		}
+
+		void draw_colorblind_mana_pill(
+			labrador::DrawList& list,
+			const labrador::RectangleF& rect,
+			const labrador::Colour& fill,
+			const labrador::Colour& panel_bg,
+			std::optional<rules::ManaColor> color_hint,
+			bool is_overflow)
+		{
+			const labrador::Colour dark_outline(8, 10, 14);
+			const labrador::Colour hi_ring = contrasting_ink(panel_bg);
+			const labrador::Colour ink = contrasting_ink(fill);
+
+			const float x0 = rect.x;
+			const float y0 = rect.y;
+			const float x1 = rect.x + rect.width;
+			const float y1 = rect.y + rect.height;
+			const float mx = x0 + rect.width * 0.5f;
+			const float my = y0 + rect.height * 0.5f;
+
+			if (is_overflow)
+			{
+				draw_panel(list, rect, dark_outline, fill, 1.0f);
+				list.draw_rect(labrador::RectangleF(x0 + 2.0f, y0 + 1.0f, rect.width - 4.0f, 1.0f), ink);
+				list.draw_rect(labrador::RectangleF(x0 + 2.0f, y1 - 2.0f, rect.width - 4.0f, 1.0f), ink);
+				return;
+			}
+			if (!color_hint.has_value())
+			{
+				// Colorless (C): double-ring frame with 4 corner dots.
+				draw_panel(list,
+					labrador::RectangleF(x0 - 0.5f, y0 - 0.5f, rect.width + 1.0f, rect.height + 1.0f),
+					hi_ring, dark_outline, 1.0f);
+				draw_panel(list, rect, dark_outline, fill, 1.0f);
+				list.draw_rect(labrador::RectangleF(x0 + 1.0f, y0 + 1.0f, 2.0f, 1.0f), ink);
+				list.draw_rect(labrador::RectangleF(x1 - 3.0f, y0 + 1.0f, 2.0f, 1.0f), ink);
+				list.draw_rect(labrador::RectangleF(x0 + 1.0f, y1 - 2.0f, 2.0f, 1.0f), ink);
+				list.draw_rect(labrador::RectangleF(x1 - 3.0f, y1 - 2.0f, 2.0f, 1.0f), ink);
+				return;
+			}
+
+			switch (*color_hint)
+			{
+			case rules::ManaColor::white:
+				// W: sun-ray bordered pill (top/bottom cardinal ray ticks).
+				list.draw_rect(labrador::RectangleF(mx - 2.5f, y0 - 1.5f, 5.0f, rect.height + 3.0f), hi_ring);
+				draw_panel(list, rect, hi_ring, fill, 1.0f);
+				list.draw_rect(labrador::RectangleF(x0 + 2.0f, y0 + 1.0f, rect.width - 4.0f, 1.5f), ink);
+				break;
+			case rules::ManaColor::blue:
+			{
+				// U: drop-crown silhouette (pointed upper center).
+				const std::array<labrador::Vector2F, 5> outer = {{
+					{ mx, y0 - 1.5f }, { x1 + 0.5f, y0 + 3.0f }, { x1 + 0.5f, y1 + 0.5f },
+					{ x0 - 0.5f, y1 + 0.5f }, { x0 - 0.5f, y0 + 3.0f },
+				}};
+				const std::array<labrador::Vector2F, 5> inner = {{
+					{ mx, y0 }, { x1 - 1.0f, y0 + 3.5f }, { x1 - 1.0f, y1 - 1.0f },
+					{ x0 + 1.0f, y1 - 1.0f }, { x0 + 1.0f, y0 + 3.5f },
+				}};
+				list.draw_polygon(outer, hi_ring);
+				list.draw_polygon(inner, fill);
+				break;
+			}
+			case rules::ManaColor::black:
+			{
+				// B: diamond-beveled chamfered pill with top skull notches.
+				const std::array<labrador::Vector2F, 6> outer = {{
+					{ x0 + 2.5f, y0 - 0.5f }, { x1 - 2.5f, y0 - 0.5f }, { x1 + 0.5f, my },
+					{ x1 - 2.5f, y1 + 0.5f }, { x0 + 2.5f, y1 + 0.5f }, { x0 - 0.5f, my },
+				}};
+				const std::array<labrador::Vector2F, 6> inner = {{
+					{ x0 + 3.0f, y0 + 1.0f }, { x1 - 3.0f, y0 + 1.0f }, { x1 - 1.0f, my },
+					{ x1 - 3.0f, y1 - 1.0f }, { x0 + 3.0f, y1 - 1.0f }, { x0 + 1.0f, my },
+				}};
+				list.draw_polygon(outer, hi_ring);
+				list.draw_polygon(inner, fill);
+				list.draw_rect(labrador::RectangleF(x0 + 2.5f, y0 + 1.5f, 1.5f, 1.5f), dark_outline);
+				list.draw_rect(labrador::RectangleF(x1 - 4.0f, y0 + 1.5f, 1.5f, 1.5f), dark_outline);
+				break;
+			}
+			case rules::ManaColor::red:
+			{
+				// R: flame-peaked crest along top-left & chevron roof.
+				const std::array<labrador::Vector2F, 5> outer = {{
+					{ x0 - 0.5f, y1 + 0.5f }, { x0 - 0.5f, y0 + 2.5f }, { x0 + 3.0f, y0 - 1.5f },
+					{ x1 + 0.5f, y0 + 2.5f }, { x1 + 0.5f, y1 + 0.5f },
+				}};
+				const std::array<labrador::Vector2F, 5> inner = {{
+					{ x0 + 1.0f, y1 - 1.0f }, { x0 + 1.0f, y0 + 3.0f }, { x0 + 3.0f, y0 + 0.0f },
+					{ x1 - 1.0f, y0 + 3.0f }, { x1 - 1.0f, y1 - 1.0f },
+				}};
+				list.draw_polygon(outer, hi_ring);
+				list.draw_polygon(inner, fill);
+				break;
+			}
+			case rules::ManaColor::green:
+				// G: left-stem leaf pill with crisp flat-top outline.
+				draw_panel(list, rect, hi_ring, fill, 1.0f);
+				list.draw_rect(labrador::RectangleF(x0 + 1.0f, y0 + 1.0f, 2.0f, rect.height - 2.0f), ink);
+				break;
 			}
 		}
 
@@ -117,8 +502,10 @@ namespace manaclub::game
 		case 1: return rules::Phase::main_1;
 		case 2: return rules::Phase::combat_attackers;
 		case 3: return rules::Phase::combat_blockers;
-		case 4: return rules::Phase::combat_damage;
-		case 5: return rules::Phase::end;
+		case 4: return rules::Phase::combat_first_strike_damage;
+		case 5: return rules::Phase::combat_damage;
+		case 6: return rules::Phase::main_2;
+		case 7: return rules::Phase::end;
 		default: return rules::Phase::end;
 		}
 	}
@@ -131,8 +518,10 @@ namespace manaclub::game
 		case 1: return "M1";
 		case 2: return "AT";
 		case 3: return "BK";
-		case 4: return "DM";
-		case 5: return "EN";
+		case 4: return "FS";
+		case 5: return "DM";
+		case 6: return "M2";
+		case 7: return "EN";
 		default: return "";
 		}
 	}
@@ -142,11 +531,11 @@ namespace manaclub::game
 	{
 		std::array<labrador::RectangleF, duel_phase_pip_count> rects{};
 		const bool compressed = (layout.center_bar.height < 32.0f);
-		const float pip_w = 20.0f;
+		const float pip_w = 16.0f;
 		const float pip_h = compressed ? 12.0f : 13.0f;
-		const float gap = 2.0f;
+		const float gap = 1.0f;
 		const float y = layout.center_bar.y + (compressed ? 2.0f : 3.0f);
-		const float start_x = 84.0f;
+		const float start_x = 80.0f;
 		for (std::size_t i = 0; i < duel_phase_pip_count; ++i)
 		{
 			const labrador::RectangleF raw(
@@ -169,6 +558,13 @@ namespace manaclub::game
 			r.height = std::max(r.height, 20.0f);
 		}
 		return rects;
+	}
+
+	labrador::RectangleF duel_player_avatar_rect(
+		const DuelLayoutRects& layout) noexcept
+	{
+		const labrador::RectangleF raw(42.0f, layout.player_bar.y + 7.0f, 18.0f, 18.0f);
+		return mirror_rect_x(raw, layout.left_handed);
 	}
 
 	labrador::RectangleF duel_opp_sup_rect(
@@ -219,28 +615,23 @@ namespace manaclub::game
 		const rules::CardCatalog& catalog,
 		int controller) noexcept
 	{
-		DuelLandTotals out;
-		for (const rules::Permanent& perm : match.battlefield)
+		try
 		{
-			if (perm.controller != controller)
-			{
-				continue;
-			}
-			const rules::CardDef* def = catalog.find(perm.card_id);
-			if (def != nullptr && def->type == rules::CardType::land)
-			{
-				++out.total;
-				if (!perm.tapped)
-				{
-					++out.untapped;
-				}
-				if (rules::card_mana_colors(*def).size() >= 2u)
-				{
-					out.has_any_dual = true;
-				}
-			}
+			const ManaSourceSummary summary = collect_mana_source_summary(match, catalog, controller, false, {});
+			return DuelLandTotals{
+				summary.untapped_sources,
+				summary.total_sources,
+				summary.has_any_dual,
+				summary.non_land_untapped,
+				summary.non_land_total,
+				summary.untapped_colorless,
+				summary.total_colorless,
+			};
 		}
-		return out;
+		catch (...)
+		{
+			return {};
+		}
 	}
 
 	std::vector<DuelLandBadge> compute_duel_land_badges(
@@ -251,61 +642,35 @@ namespace manaclub::game
 		const DuelLayoutRects& layout,
 		std::span<const int> auto_tap_preview)
 	{
-		std::array<int, rules::mana_color_count> total{};
-		std::array<int, rules::mana_color_count> untapped{};
-		std::array<int, rules::mana_color_count> preview{};
-		std::array<bool, rules::mana_color_count> has_dual{};
-
 		const bool is_human = (controller == human_player);
-		for (const rules::Permanent& perm : match.battlefield)
-		{
-			if (perm.controller != controller)
-			{
-				continue;
-			}
-			const rules::CardDef* def = catalog.find(perm.card_id);
-			if (def != nullptr && def->type == rules::CardType::land)
-			{
-				const rules::ManaColorList colors = rules::card_mana_colors(*def);
-				const bool is_dual = (colors.size() >= 2u);
-				for (const rules::ManaColor mc : colors)
-				{
-					const std::size_t idx = rules::color_index(mc);
-					++total[idx];
-					if (!perm.tapped)
-					{
-						++untapped[idx];
-					}
-					if (is_dual)
-					{
-						has_dual[idx] = true;
-					}
-					if (is_human && contains_id(auto_tap_preview, perm.instance_id))
-					{
-						++preview[idx];
-					}
-				}
-			}
-		}
+		const ManaSourceSummary summary = collect_mana_source_summary(
+			match, catalog, controller, is_human, auto_tap_preview);
 
 		std::size_t badge_count = 0;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
-			if (total[c] > 0)
+			if (summary.total_colored[c] > 0)
 			{
 				++badge_count;
 			}
 		}
+		if (summary.total_colorless > 0)
+		{
+			++badge_count;
+		}
 
 		std::vector<DuelLandBadge> badges;
-		const float badge_w = is_human ? (badge_count >= 5u ? 24.0f : 32.0f) : 24.0f;
+		badges.reserve(badge_count);
+		const float badge_w = is_human
+			? (badge_count >= 5u ? 24.0f : 32.0f)
+			: (badge_count >= 6u ? 20.0f : 24.0f);
 		const float badge_h = is_human ? 26.0f : 20.0f;
 		const float gap = is_human ? min_touch_target_gap : 1.0f;
 		const float y = is_human ? layout.player_land_y : layout.opp_land_y;
 		float x = is_human ? 6.0f : 156.0f;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
-			if (total[c] <= 0)
+			if (summary.total_colored[c] <= 0)
 			{
 				continue;
 			}
@@ -313,13 +678,30 @@ namespace manaclub::game
 			badges.push_back(DuelLandBadge{
 				static_cast<rules::ManaColor>(c),
 				mirror_rect_x(raw_rect, layout.left_handed),
-				total[c],
-				untapped[c],
-				preview[c],
-				has_dual[c],
+				summary.total_colored[c],
+				summary.untapped_colored[c],
+				summary.preview_colored[c],
+				summary.has_dual[c],
 				false,
+				false,
+				summary.has_non_land[c],
 			});
 			x += badge_w + gap;
+		}
+		if (summary.total_colorless > 0)
+		{
+			const labrador::RectangleF raw_rect(x, y, badge_w, badge_h);
+			badges.push_back(DuelLandBadge{
+				rules::ManaColor::white,
+				mirror_rect_x(raw_rect, layout.left_handed),
+				summary.total_colorless,
+				summary.untapped_colorless,
+				0,
+				summary.colorless_has_dual,
+				false,
+				true,
+				summary.colorless_has_non_land,
+			});
 		}
 		return badges;
 	}
@@ -401,7 +783,9 @@ namespace manaclub::game
 
 		for (const DuelLandBadge& badge : model.opponent_lands)
 		{
-			const labrador::Colour col = pal.mana_colors[rules::color_index(badge.color)];
+			const labrador::Colour col = badge.is_colorless
+				? pal.mana_generic
+				: pal.mana_colors[rules::color_index(badge.color)];
 			draw_panel(list, badge.rect, col, pal.bg, 1.0f);
 			draw_centered_text(list, resources, small_font, badge.rect,
 				std::to_string(badge.untapped) + "/" + std::to_string(badge.total), col);
@@ -410,6 +794,12 @@ namespace manaclub::game
 				list.draw_rect(
 					labrador::RectangleF(badge.rect.x + badge.rect.width - 4.0f, badge.rect.y + 1.0f, 3.0f, 3.0f),
 					pal.accent);
+			}
+			if (badge.has_non_land)
+			{
+				list.draw_rect(
+					labrador::RectangleF(badge.rect.x + 1.0f, badge.rect.y + 1.0f, 2.5f, 2.5f),
+					pal.success);
 			}
 		}
 	}
@@ -432,50 +822,54 @@ namespace manaclub::game
 			"T" + std::to_string(model.turn_number) + " " +
 			(model.player_active ? "YOU" : "OPP");
 		const labrador::RectangleF turn_rect = mirror_rect_x(
-			labrador::RectangleF(8.0f, layout.center_bar.y + (compressed ? 2.0f : 3.0f), 62.0f, 13.0f),
+			labrador::RectangleF(8.0f, layout.center_bar.y + (compressed ? 2.0f : 3.0f), 58.0f, 13.0f),
 			layout.left_handed);
 		draw_ui_text(list, mono_font,
 			truncate_text(resources, mono_font, turn_hdr, turn_rect.width, model.camera_scale),
 			labrador::Vector2F(turn_rect.x, turn_rect.y),
 			model.player_active ? pal.accent : pal.mana_colors[1]);
 
-		// Priority indicator dot beside turn owner label.
+		// Priority indicator beside turn owner label (distinct shapes & colorblind outlines).
 		const labrador::Colour prio_col = model.player_has_priority ? pal.success : pal.danger;
 		const labrador::RectangleF dot_rect = mirror_rect_x(
-			labrador::RectangleF(72.0f, layout.center_bar.y + (compressed ? 5.0f : 6.0f), 6.0f, 6.0f),
+			labrador::RectangleF(68.0f, layout.center_bar.y + (compressed ? 5.0f : 6.0f), 6.0f, 6.0f),
 			layout.left_handed);
-		if (colorblind_mode() || high_contrast_mode())
+		const bool cb_or_hc = colorblind_mode() || high_contrast_mode();
+		const labrador::Colour prio_outline = cb_or_hc ? contrasting_ink(pal.panel_alt) : labrador::Colour(8, 10, 14);
+		if (model.player_has_priority)
 		{
-			const labrador::Colour outline(8, 10, 14);
-			if (model.player_has_priority)
-			{
-				const float cx = dot_rect.x + dot_rect.width * 0.5f;
-				const float cy = dot_rect.y + dot_rect.height * 0.5f;
-				const std::array<labrador::Vector2F, 4> outer = {{
-					{ cx, dot_rect.y - 1.5f }, { dot_rect.x + dot_rect.width + 1.5f, cy },
-					{ cx, dot_rect.y + dot_rect.height + 1.5f }, { dot_rect.x - 1.5f, cy },
-				}};
-				const std::array<labrador::Vector2F, 4> inner = {{
-					{ cx, dot_rect.y }, { dot_rect.x + dot_rect.width, cy },
-					{ cx, dot_rect.y + dot_rect.height }, { dot_rect.x, cy },
-				}};
-				list.draw_polygon(outer, outline);
-				list.draw_polygon(inner, prio_col);
-			}
-			else
-			{
-				list.draw_rect(
-					labrador::RectangleF(dot_rect.x - 1.0f, dot_rect.y - 1.0f, dot_rect.width + 2.0f, dot_rect.height + 2.0f),
-					outline);
-				list.draw_rect(dot_rect, prio_col);
-			}
+			// Filled diamond for player priority.
+			const float cx = dot_rect.x + dot_rect.width * 0.5f;
+			const float cy = dot_rect.y + dot_rect.height * 0.5f;
+			const float pad = cb_or_hc ? 1.5f : 0.75f;
+			const std::array<labrador::Vector2F, 4> outer = {{
+				{ cx, dot_rect.y - pad }, { dot_rect.x + dot_rect.width + pad, cy },
+				{ cx, dot_rect.y + dot_rect.height + pad }, { dot_rect.x - pad, cy },
+			}};
+			const std::array<labrador::Vector2F, 4> inner = {{
+				{ cx, dot_rect.y }, { dot_rect.x + dot_rect.width, cy },
+				{ cx, dot_rect.y + dot_rect.height }, { dot_rect.x, cy },
+			}};
+			list.draw_polygon(outer, prio_outline);
+			list.draw_polygon(inner, prio_col);
 		}
 		else
 		{
+			// Outlined square with inner cutout bar for opponent priority.
+			const float pad = cb_or_hc ? 1.0f : 0.5f;
+			list.draw_rect(
+				labrador::RectangleF(dot_rect.x - pad, dot_rect.y - pad, dot_rect.width + pad * 2.0f, dot_rect.height + pad * 2.0f),
+				prio_outline);
 			list.draw_rect(dot_rect, prio_col);
+			if (cb_or_hc)
+			{
+				list.draw_rect(
+					labrador::RectangleF(dot_rect.x + 1.5f, dot_rect.y + 2.25f, dot_rect.width - 3.0f, 1.5f),
+					contrasting_ink(prio_col));
+			}
 		}
 
-		// Visual 6-pip phase timeline & stop toggles (clear of stack_badge_rect).
+		// Visual 8-pip phase timeline & stop toggles (UP/M1/AT/BK/FS/DM/M2/EN, clear of stack_badge_rect).
 		const auto pip_rects = duel_phase_pip_rects(layout);
 		for (std::size_t i = 0; i < duel_phase_pip_count; ++i)
 		{
@@ -489,10 +883,7 @@ namespace manaclub::game
 				: (is_active ? owner_tint : pal.border);
 			const float border_w = (has_stop || is_active) ? 1.5f : 1.0f;
 			draw_panel(list, pip_rects[i], border, bg, border_w);
-			const char* lbl = (i == 5 && model.phase == rules::Phase::main_2)
-				? "M2"
-				: duel_phase_pip_label(i);
-			draw_centered_text(list, resources, small_font, pip_rects[i], lbl,
+			draw_centered_text(list, resources, small_font, pip_rects[i], duel_phase_pip_label(i),
 				is_active ? contrasting_ink(bg) : (has_stop ? pal.danger : pal.text_muted));
 			if (has_stop)
 			{
@@ -532,12 +923,21 @@ namespace manaclub::game
 		const bool pulse_bright = model.reduce_motion || (std::sin(model.pulse_time * 8.0f) >= 0.0f);
 		for (const DuelLandBadge& badge : model.player_lands)
 		{
-			const labrador::Colour col = pal.mana_colors[rules::color_index(badge.color)];
-			const bool pulsing = badge.shortfall_pulse && pulse_bright;
+			const labrador::Colour col = badge.is_colorless
+				? pal.mana_generic
+				: pal.mana_colors[rules::color_index(badge.color)];
+			const std::string badge_lbl = badge.is_colorless
+				? std::string("C")
+				: std::string(1, rules::to_char(badge.color));
+			const std::optional<rules::ManaColor> color_hint = badge.is_colorless
+				? std::nullopt
+				: std::optional<rules::ManaColor>(badge.color);
+			const bool is_shortfall = !badge.is_colorless && badge.shortfall_pulse;
+			const bool pulsing = is_shortfall && pulse_bright;
 			const labrador::Colour border = (badge.preview_tap > 0 || pulsing)
-				? (badge.shortfall_pulse ? pal.danger : pal.accent)
+				? (is_shortfall ? pal.danger : pal.accent)
 				: col;
-			const float border_w = (badge.preview_tap > 0 || badge.shortfall_pulse || colorblind_mode()) ? 2.0f : 1.0f;
+			const float border_w = (badge.preview_tap > 0 || is_shortfall || colorblind_mode()) ? 2.0f : 1.0f;
 			if (colorblind_mode())
 			{
 				list.draw_rect(
@@ -556,17 +956,24 @@ namespace manaclub::game
 				draw_mana_pip(
 					list, resources, small_font,
 					labrador::Vector2F(badge.rect.x + badge.rect.width * 0.5f, badge.rect.y + 7.5f),
-					col, std::string(1, rules::to_char(badge.color)), 4.0f, badge.color);
+					col, badge_lbl, 4.0f, color_hint);
 			}
 			else
 			{
 				draw_centered_text(list, resources, small_font,
 					labrador::RectangleF(badge.rect.x, badge.rect.y + 1.0f, badge.rect.width, 11.0f),
-					std::string(1, rules::to_char(badge.color)), col);
+					badge_lbl, col);
+			}
+			if (badge.has_non_land)
+			{
+				// Non-land producer marker (top-left pip clear of glyph and '+' marker).
+				list.draw_rect(
+					labrador::RectangleF(badge.rect.x + 2.0f, badge.rect.y + 2.0f, 3.0f, 3.0f),
+					pal.success);
 			}
 			if (badge.has_dual)
 			{
-				// Shared-source dual-land marker ('+' chip in top-right corner).
+				// Shared-source dual/multi-color producer marker ('+' chip in top-right corner).
 				const labrador::RectangleF dual_dot(
 					badge.rect.x + badge.rect.width - 7.0f, badge.rect.y + 1.0f, 6.0f, 7.0f);
 				list.draw_rect(dual_dot, pal.accent);
@@ -639,6 +1046,8 @@ namespace manaclub::game
 						labrador::Colour color;
 						int count = 0;
 						std::string label;
+						std::optional<rules::ManaColor> color_hint;
+						bool is_overflow = false;
 					};
 					std::array<ManaPill, rules::mana_color_count + 1u> pills{};
 					std::size_t pill_count = 0;
@@ -646,10 +1055,13 @@ namespace manaclub::game
 					{
 						const int count = pool.colored[c];
 						if (count <= 0) continue;
+						const auto mc = static_cast<rules::ManaColor>(c);
 						pills[pill_count++] = ManaPill{
 							pal.mana_colors[c],
 							count,
-							std::to_string(count) + rules::to_char(static_cast<rules::ManaColor>(c)),
+							std::to_string(count) + rules::to_char(mc),
+							mc,
+							false,
 						};
 					}
 					if (pool.colorless > 0)
@@ -658,12 +1070,14 @@ namespace manaclub::game
 							pal.mana_generic,
 							pool.colorless,
 							std::to_string(pool.colorless) + "C",
+							std::nullopt,
+							false,
 						};
 					}
 
 					const float pill_w = (dyn_bounds.width >= 55.0f) ? 18.0f : 17.0f;
 					const float pill_h = 12.0f;
-					const float gap_x = 1.0f;
+					const float gap_x = (colorblind_mode() || high_contrast_mode()) ? 2.0f : 1.0f;
 					const float gap_y = 2.0f;
 					const int max_cols = std::max(
 						1, static_cast<int>((area_right - area_left + gap_x) / (pill_w + gap_x)));
@@ -681,6 +1095,8 @@ namespace manaclub::game
 							pal.accent,
 							overflow_mana,
 							"+" + std::to_string(overflow_mana),
+							std::nullopt,
+							true,
 						};
 					}
 
@@ -699,12 +1115,11 @@ namespace manaclub::game
 							start_y + static_cast<float>(row) * (pill_h + gap_y),
 							pill_w, pill_h);
 						const labrador::RectangleF pill_rect = mirror_rect_x(raw_pill, layout.left_handed);
-						if (colorblind_mode())
+						if (colorblind_mode() || high_contrast_mode())
 						{
-							draw_panel(list, pill_rect, labrador::Colour(8, 10, 14), pills[i].color, 1.0f);
-							list.draw_rect(
-								labrador::RectangleF(pill_rect.x + 1.0f, pill_rect.y + 1.0f, 3.0f, 2.0f),
-								contrasting_ink(pills[i].color));
+							draw_colorblind_mana_pill(
+								list, pill_rect, pills[i].color, pal.panel_alt,
+								pills[i].color_hint, pills[i].is_overflow);
 						}
 						else
 						{
@@ -764,19 +1179,51 @@ namespace manaclub::game
 			std::to_string(model.player_life), pal.success);
 
 		const bool has_back = !model.equipped_card_back_id.empty();
+		const bool has_avatar = !model.equipped_avatar_id.empty() || model.draw_avatar_chip != nullptr;
 		const float counts_y = (model.projected_life_delta != 0)
 			? (layout.player_counts_rect.y + 12.0f)
 			: (layout.player_counts_rect.y + 7.0f);
-		draw_ui_text(list, small_font,
+		const float raw_counts_x = has_avatar ? 62.0f : 42.0f;
+		const float raw_counts_right = has_back ? (has_avatar ? 101.0f : 99.0f) : 116.0f;
+		const float raw_counts_w = std::max(16.0f, raw_counts_right - raw_counts_x);
+		const labrador::RectangleF counts_rect = mirror_rect_x(
+			labrador::RectangleF(raw_counts_x, counts_y, raw_counts_w, 12.0f),
+			layout.left_handed);
+		const std::string counts_text =
 			"H:" + std::to_string(model.hand_count) +
-			" L:" + std::to_string(model.library_count),
-			labrador::Vector2F(layout.player_counts_rect.x, counts_y),
+			" L:" + std::to_string(model.library_count);
+		draw_ui_text(list, small_font,
+			truncate_text(resources, small_font, counts_text, counts_rect.width, 1.0f),
+			labrador::Vector2F(counts_rect.x, counts_rect.y),
 			pal.text_muted);
+
+		if (has_avatar)
+		{
+			const labrador::RectangleF avatar_rect = duel_player_avatar_rect(layout);
+			const std::string_view fallback_name = !model.player_name.empty()
+				? model.player_name
+				: std::string_view("YOU");
+			if (model.draw_avatar_chip != nullptr)
+			{
+				model.draw_avatar_chip(
+					list, resources, small_font, model.assets,
+					model.equipped_avatar_id, fallback_name,
+					avatar_rect, pal, model.avatar_chip_ctx);
+			}
+			else
+			{
+				draw_portrait_box(
+					list, resources, small_font, model.assets,
+					model.equipped_avatar_id, fallback_name,
+					avatar_rect, pal, pal.accent);
+			}
+		}
 
 		if (has_back)
 		{
-			const labrador::RectangleF raw_back(
-				42.0f + 74.0f - 15.0f, layout.player_bar.y + 6.0f, 14.0f, 20.0f);
+			const labrador::RectangleF raw_back = has_avatar
+				? labrador::RectangleF(103.0f, layout.player_bar.y + 7.0f, 12.0f, 18.0f)
+				: labrador::RectangleF(42.0f + 74.0f - 15.0f, layout.player_bar.y + 6.0f, 14.0f, 20.0f);
 			draw_card_back(list, resources, mirror_rect_x(raw_back, layout.left_handed),
 				pal, model.equipped_card_back_id, model.assets);
 		}
@@ -784,7 +1231,11 @@ namespace manaclub::game
 		if (model.projected_life_delta != 0)
 		{
 			const labrador::RectangleF pill_rect = mirror_rect_x(
-				labrador::RectangleF(42.0f, layout.player_bar.y + 1.0f, has_back ? 54.0f : 62.0f, 11.0f),
+				labrador::RectangleF(
+					raw_counts_x,
+					layout.player_bar.y + 1.0f,
+					has_avatar ? std::max(34.0f, raw_counts_w) : (has_back ? 54.0f : 62.0f),
+					11.0f),
 				layout.left_handed);
 			draw_projected_life_pill(list, resources, small_font, pill_rect, pal,
 				model.projected_life_delta, model.projected_life, model.projected_lethal,

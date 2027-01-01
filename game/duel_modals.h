@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -330,10 +331,57 @@ namespace manaclub::game
 		labrador::RectangleF frame;
 		labrador::RectangleF title_rect;
 		float rows_start_y = 0.0f;
-		float row_height = 26.0f;
+		float row_height = 20.0f;
 		float row_step = 29.0f;
 		labrador::RectangleF close_btn;
 	};
+
+	inline constexpr int rules_help_tab_count = 4;
+	inline constexpr int rules_help_rows_per_page = 8;
+	inline constexpr int rules_help_cursor_prev = 4;
+	inline constexpr int rules_help_cursor_next = 5;
+	inline constexpr int rules_help_cursor_close = 6;
+
+	struct RulesHelpRow
+	{
+		const char* tag;
+		const char* text;
+	};
+
+	struct RulesHelpLayout
+	{
+		labrador::RectangleF frame;
+		labrador::RectangleF title_rect;
+		std::array<labrador::RectangleF, rules_help_tab_count> tab_rects;
+		float rows_start_y = 0.0f;
+		float row_height = 20.0f;
+		float row_step = 29.0f;
+		labrador::RectangleF prev_btn;
+		labrador::RectangleF next_btn;
+		labrador::RectangleF page_label_rect;
+		labrador::RectangleF close_btn;
+
+		labrador::RectangleF row_rect(int visible_row) const noexcept;
+		labrador::RectangleF cursor_rect(int cursor) const noexcept;
+	};
+
+	enum class RulesHelpAction : std::uint8_t
+	{
+		none,
+		tab_changed,
+		page_changed,
+		cursor_moved,
+		closed,
+	};
+
+	std::span<const char* const> rules_help_tab_labels() noexcept;
+	std::span<const RulesHelpRow> rules_help_rows_for_tab(int tab) noexcept;
+	int rules_help_pages_for_tab(int tab) noexcept;
+
+	RulesHelpLayout compute_rules_help_layout(
+		float view_height,
+		float safe_top = 0.0f,
+		float safe_bottom = 0.0f) noexcept;
 
 	struct MenuOverlayLayout
 	{
@@ -387,6 +435,8 @@ namespace manaclub::game
 		float safe_top = 0.0f,
 		float safe_bottom = 0.0f) noexcept;
 
+	// Compatibility shim delegating to compute_rules_help_layout() until
+	// remaining callers migrate to RulesHelpLayout.
 	HelpOverlayLayout compute_help_overlay_layout(
 		float view_height,
 		float safe_top = 0.0f,
@@ -461,7 +511,42 @@ namespace manaclub::game
 	struct RulesHelpModalData
 	{
 		int cursor = 0;
+		int tab = 0;
+		int page = 0;
 	};
+
+	RulesHelpAction handle_rules_help_tap(
+		const RulesHelpLayout& layout,
+		RulesHelpModalData& state,
+		const labrador::Vector2F& pos) noexcept;
+
+	bool handle_rules_help_wheel(
+		RulesHelpModalData& state,
+		float wheel_delta) noexcept;
+
+	RulesHelpAction handle_rules_help_nav(
+		RulesHelpModalData& state,
+		const UiInputSnapshot& ui) noexcept;
+
+	void draw_rules_help_overlay(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle title_font,
+		labrador::FontHandle mono_font,
+		labrador::FontHandle small_font,
+		const PaletteColours& pal,
+		const RulesHelpModalData& state,
+		float view_height,
+		float safe_top = 0.0f,
+		float safe_bottom = 0.0f,
+		float camera_scale = 1.0f);
+
+	void draw_rules_help_focus_ring(
+		labrador::DrawList& list,
+		const RulesHelpLayout& layout,
+		const RulesHelpModalData& state,
+		const PaletteColours& pal,
+		float pulse_time);
 
 	struct MenuModalData
 	{

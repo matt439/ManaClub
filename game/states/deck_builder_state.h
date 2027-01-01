@@ -206,6 +206,7 @@ namespace manaclub::game
 			import_deck,
 			reset_starter,
 			auto_build,
+			salvage_card,
 		};
 
 		struct LandTileLayout
@@ -259,6 +260,9 @@ namespace manaclub::game
 
 		void open_inspector(const std::string& card_id);
 		void close_inspector();
+		void craft_inspected_card();
+		void request_salvage_inspected_card();
+		void execute_salvage_card();
 		void apply_auto_lands();
 		void request_auto_build();
 		void execute_auto_build();
@@ -354,6 +358,8 @@ namespace manaclub::game
 		std::optional<std::string> inspected_card_id_;
 		std::string inspected_wrapped_rules_;
 		std::string inspected_wrapped_flavor_;
+		int inspector_action_focus_ = 2; // 0 = CRAFT, 1 = SALVAGE, 2 = CLOSE
+		std::optional<std::string> pending_salvage_card_id_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

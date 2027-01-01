@@ -29,6 +29,8 @@ namespace manaclub::game
 		int preview_tap = 0;
 		bool has_dual = false;
 		bool shortfall_pulse = false;
+		bool is_colorless = false;
+		bool has_non_land = false;
 	};
 
 	struct DuelLandTotals
@@ -36,6 +38,10 @@ namespace manaclub::game
 		int untapped = 0;
 		int total = 0;
 		bool has_any_dual = false;
+		int non_land_untapped = 0;
+		int non_land_total = 0;
+		int colorless_untapped = 0;
+		int colorless_total = 0;
 	};
 
 	struct DuelHudTopBarModel
@@ -94,6 +100,17 @@ namespace manaclub::game
 		bool reduce_motion = false;
 	};
 
+	using DuelAvatarChipDrawFn = void(*)(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		std::string_view avatar_id,
+		std::string_view fallback_name,
+		const labrador::RectangleF& rect,
+		const PaletteColours& pal,
+		const void* ctx);
+
 	struct DuelHudPlayerBarModel
 	{
 		int player_life = 20;
@@ -115,6 +132,10 @@ namespace manaclub::game
 		bool reduce_motion = false;
 		std::string_view equipped_card_back_id;
 		const PackAssets* assets = nullptr;
+		std::string_view equipped_avatar_id;
+		std::string_view player_name;
+		DuelAvatarChipDrawFn draw_avatar_chip = nullptr;
+		const void* avatar_chip_ctx = nullptr;
 	};
 
 	struct DuelHudBannerModel
@@ -156,12 +177,14 @@ namespace manaclub::game
 
 	const char* duel_phase_short_label(rules::Phase phase) noexcept;
 
-	inline constexpr std::size_t duel_phase_pip_count = 6;
+	inline constexpr std::size_t duel_phase_pip_count = 8;
 	rules::Phase duel_phase_pip_phase(std::size_t index) noexcept;
 	const char* duel_phase_pip_label(std::size_t index) noexcept;
 	std::array<labrador::RectangleF, duel_phase_pip_count> duel_phase_pip_rects(
 		const DuelLayoutRects& layout) noexcept;
 	std::array<labrador::RectangleF, duel_phase_pip_count> duel_phase_pip_hit_rects(
+		const DuelLayoutRects& layout) noexcept;
+	labrador::RectangleF duel_player_avatar_rect(
 		const DuelLayoutRects& layout) noexcept;
 	labrador::RectangleF duel_opp_sup_rect(
 		const DuelLayoutRects& layout,

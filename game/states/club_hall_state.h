@@ -87,7 +87,8 @@ namespace manaclub::game
 		std::size_t club_index_ = 0;
 		std::size_t npc_page_ = 0;
 		std::optional<std::size_t> modal_npc_index_;
-		int modal_focus_ = 0; // 0 = DUEL, 1 = BACK
+		bool modal_rematch_mode_ = false;
+		int modal_focus_ = 0; // 0 = DUEL, 1 = BACK, 2 = REMATCH
 		std::size_t focus_index_ = 0;
 		std::string modal_wrapped_greeting_;
 		std::set<std::string> last_lost_opponent_ids_;

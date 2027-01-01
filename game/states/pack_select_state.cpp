@@ -1387,19 +1387,33 @@ namespace manaclub::game
 				}
 				if (!drew_sprite)
 				{
+					const labrador::Colour panel_sw = entry.has_palette ? entry.swatches[1] : icon_bg;
+					const labrador::Colour ink_sw = !entry.valid
+						? palette.danger
+						: (entry.has_palette ? entry.swatches[4] : icon_accent);
 					const labrador::RectangleF inner_emblem(
-						icon_box.x + 5.0f, icon_box.y + 5.0f,
-						icon_box.width - 10.0f, icon_box.height - 10.0f);
-					draw_panel(list, inner_emblem, icon_accent, icon_bg, 1.0f);
+						icon_box.x + 4.0f, icon_box.y + 4.0f,
+						icon_box.width - 8.0f, icon_box.height - 8.0f);
+					draw_panel(list, inner_emblem, icon_accent, panel_sw, 1.0f);
+					if (entry.valid && entry.has_palette)
+					{
+						list.draw_rect(
+							labrador::RectangleF(
+								inner_emblem.x + 2.0f, inner_emblem.y + 2.0f,
+								inner_emblem.width - 4.0f, 3.0f),
+							icon_accent);
+					}
 					const std::string glyph = !entry.valid
 						? std::string("!")
 						: first_uppercase_glyph(entry.display_name);
-					draw_centered_text(list, resources, session.mono_font, inner_emblem, glyph, icon_accent);
+					draw_centered_text(list, resources, session.mono_font, inner_emblem, glyph, ink_sw);
 				}
 
-				// 5-color palette swatch strip beneath icon
+				// 5-color palette swatch strip beneath icon (for both active and inactive valid packs)
 				const labrador::RectangleF swatch_frame(rect.x + 6.0f, rect.y + 40.0f, 30.0f, 12.0f);
-				list.draw_rect(swatch_frame, palette.border);
+				list.draw_rect(
+					swatch_frame,
+					entry.has_palette ? entry.swatches[2] : palette.border);
 				for (std::size_t s = 0; s < entry.swatches.size(); ++s)
 				{
 					const labrador::Colour sw = entry.has_palette
@@ -1597,11 +1611,27 @@ namespace manaclub::game
 			const std::string heading = !sel.valid
 				? ("QUARANTINED: " + sel.id)
 				: (sel.display_name + " (" + sel.id + ")");
+			const float detail_head_w = sel.has_palette ? (d_rect.width - 48.0f) : (d_rect.width - 14.0f);
 			draw_ui_text(
 				list, session.small_font,
-				truncate_text(resources, session.small_font, heading, d_rect.width - 14.0f, cam_scale),
+				truncate_text(resources, session.small_font, heading, detail_head_w, cam_scale),
 				labrador::Vector2F(d_rect.x + 7.0f, d_rect.y + 5.0f),
 				!sel.valid ? palette.danger : palette.accent);
+			if (sel.has_palette)
+			{
+				const labrador::RectangleF d_swatch(d_rect.x + d_rect.width - 37.0f, d_rect.y + 5.0f, 30.0f, 10.0f);
+				list.draw_rect(d_swatch, sel.swatches[2]);
+				for (std::size_t s = 0; s < sel.swatches.size(); ++s)
+				{
+					list.draw_rect(
+						labrador::RectangleF(
+							d_swatch.x + 1.0f + static_cast<float>(s) * 5.6f,
+							d_swatch.y + 1.0f,
+							5.6f,
+							8.0f),
+						sel.swatches[s]);
+				}
+			}
 
 			std::string body;
 			labrador::Colour body_col = palette.text;
@@ -1645,9 +1675,26 @@ namespace manaclub::game
 				}
 				if (lines == 2)
 				{
-					clamped_body += truncate_text(
-						resources, session.small_font, wrapped.substr(pos, nl - pos),
-						d_rect.width - 14.0f, cam_scale);
+					const std::string_view line = wrapped.substr(pos, nl - pos);
+					const std::string trimmed = trim_utf8(line);
+					const bool has_more = (nl + 1u < wrapped.size());
+					const bool ends_dots = trimmed.size() >= 2u &&
+						trimmed[trimmed.size() - 2u] == '.' && trimmed[trimmed.size() - 1u] == '.';
+					const std::string_view suffix = (!has_more || ends_dots)
+						? std::string_view{}
+						: ((!trimmed.empty() && trimmed.back() == '.') ? std::string_view(".") : std::string_view(".."));
+					const std::string with_suffix = suffix.empty() ? trimmed : (trimmed + std::string(suffix));
+					if (measure_ui_text(resources, session.small_font, with_suffix, cam_scale).x <=
+						d_rect.width - 14.0f)
+					{
+						clamped_body += with_suffix;
+					}
+					else
+					{
+						clamped_body += truncate_text(
+							resources, session.small_font, line,
+							d_rect.width - 14.0f, cam_scale);
+					}
 					break;
 				}
 				clamped_body += wrapped.substr(pos, nl - pos + 1u);

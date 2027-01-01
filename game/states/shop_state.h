@@ -86,6 +86,9 @@ namespace manaclub::game
 		void buy_booster(std::size_t booster_index, std::optional<int> qty_override = std::nullopt);
 		void buy_single(std::size_t pack_card_index);
 		void craft_single(std::size_t pack_card_index);
+		void request_salvage_single(std::size_t pack_card_index);
+		void confirm_salvage_single();
+		void cancel_salvage_single() noexcept;
 		void salvage_surplus();
 		void activate_cosmetic_item(std::size_t item_index);
 		void open_inspector(std::size_t pack_card_index);
@@ -132,6 +135,10 @@ namespace manaclub::game
 		std::optional<std::size_t> inspected_card_index_;
 		std::string inspected_wrapped_rules_;
 		std::string inspected_wrapped_flavor_;
+		int inspector_action_focus_ = 3; // 0 = BUY, 1 = CRAFT, 2 = SALVAGE, 3 = CLOSE
+
+		std::optional<std::size_t> pending_salvage_card_index_;
+		int salvage_confirm_focus_ = 1; // 0 = SALVAGE, 1 = CANCEL
 
 		float pulse_time_ = 0.0f;
 		std::size_t focus_index_ = 0;

@@ -851,6 +851,64 @@ namespace manaclub::game
 				is_rival ? "R" : "!", contrasting_ink(fill));
 		}
 
+		void draw_player_avatar_chip(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const PackAssets* assets,
+			const world::PackData& pack,
+			const world::CampaignSave& save,
+			const labrador::RectangleF& rect,
+			const PaletteColours& palette)
+		{
+			if (!save.equipped_avatar_id.empty())
+			{
+				if (const world::CosmeticDef* def =
+					world::find_cosmetic(pack, save.equipped_avatar_id);
+					def != nullptr && def->kind == world::CosmeticKind::avatar)
+				{
+					labrador::Colour accent = palette.accent;
+					if (!def->accent_hex.empty())
+					{
+						std::string_view hex(def->accent_hex);
+						if (hex.front() == '#') hex.remove_prefix(1);
+						accent = labrador::colour_from_hex(hex).value_or(accent);
+					}
+					labrador::Colour primary = palette.panel_alt;
+					if (!def->primary_hex.empty())
+					{
+						std::string_view hex(def->primary_hex);
+						if (hex.front() == '#') hex.remove_prefix(1);
+						primary = labrador::colour_from_hex(hex).value_or(primary);
+					}
+					PaletteColours chip_pal = palette;
+					chip_pal.bg = primary;
+					draw_portrait_box(
+						list, resources, small_font, assets,
+						def->art_key, def->name, rect, chip_pal, accent);
+					return;
+				}
+			}
+			draw_panel(
+				list, rect,
+				save.champion_defeated ? palette.accent : palette.border,
+				palette.panel_alt, 1.5f);
+			const float cx = rect.x + rect.width * 0.5f;
+			const float head_y = rect.y + 5.0f;
+			list.draw_rect(
+				labrador::RectangleF(std::floor(cx - 3.5f), head_y, 7.0f, 6.0f),
+				palette.text);
+			list.draw_rect(
+				labrador::RectangleF(std::floor(cx - 5.5f), head_y + 7.0f, 11.0f, 7.0f),
+				save.champion_defeated ? palette.accent : palette.mana_colors[1]);
+			if (save.champion_defeated)
+			{
+				list.draw_rect(
+					labrador::RectangleF(std::floor(cx - 4.0f), head_y - 2.0f, 8.0f, 2.0f),
+					palette.accent);
+			}
+		}
+
 		void draw_dpad_button(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources,
@@ -1898,7 +1956,8 @@ namespace manaclub::game
 		}
 
 		const rules::AiDifficulty ai_tier =
-			world::effective_npc_ai_tier(this->club_index_, npc, rematch_mode);
+			world::effective_npc_ai_tier(
+				this->club_index_, npc, rematch_mode, this->session_->save.casual_assist);
 		const bool boss_bgm = rematch_mode || npc.role == world::NpcRole::champion || is_rival;
 		const std::string club_id = club.id;
 		const std::string opp_id = actor.id;
@@ -3174,18 +3233,23 @@ namespace manaclub::game
 			deck_status.valid ? palette.border : palette.danger,
 			palette.panel, 1.5f);
 
+		const labrador::RectangleF avatar_chip(deck_rect.x + 5.0f, deck_rect.y + 5.0f, 26.0f, 26.0f);
+		draw_player_avatar_chip(
+			list, resources, small_font, &this->session_->assets,
+			pack, save, avatar_chip, palette);
+
 		draw_ui_text(list, mono_font,
-			truncate_text(resources, mono_font, "Deck: " + deck_status.name, deck_rect.width - 26.0f),
-			labrador::Vector2F(deck_rect.x + 8.0f, deck_rect.y + 4.0f),
+			truncate_text(resources, mono_font, "Deck: " + deck_status.name, deck_rect.width - 54.0f),
+			labrador::Vector2F(deck_rect.x + 36.0f, deck_rect.y + 4.0f),
 			palette.text);
 		const labrador::Colour dot_col = deck_status.valid ? palette.success : palette.danger;
-		list.draw_rect(labrador::RectangleF(deck_rect.x + 8.0f, deck_rect.y + 23.0f, 6.0f, 6.0f), dot_col);
+		list.draw_rect(labrador::RectangleF(deck_rect.x + 36.0f, deck_rect.y + 23.0f, 6.0f, 6.0f), dot_col);
 		const std::string status_line = deck_status.valid
 			? ("READY (" + std::to_string(deck_status.card_count) + " cards)")
 			: ("ILLEGAL (" + std::to_string(deck_status.card_count) + ") - FIX");
 		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, status_line, deck_rect.width - 36.0f),
-			labrador::Vector2F(deck_rect.x + 18.0f, deck_rect.y + 20.0f),
+			truncate_text(resources, small_font, status_line, deck_rect.width - 64.0f),
+			labrador::Vector2F(deck_rect.x + 46.0f, deck_rect.y + 20.0f),
 			dot_col);
 		draw_centered_text(list, resources, mono_font,
 			labrador::RectangleF(deck_rect.x + deck_rect.width - 16.0f, deck_rect.y, 14.0f, deck_rect.height),

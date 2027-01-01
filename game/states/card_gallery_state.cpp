@@ -37,7 +37,38 @@ namespace manaclub::game
 
 		const labrador::RectangleF card_frame_rect(16.0f, 76.0f, 256.0f, 326.0f);
 		const labrador::RectangleF owned_badge_rect(24.0f, 408.0f, 240.0f, 22.0f);
+		const labrador::RectangleF owned_compact_rect(16.0f, 407.0f, 98.0f, 24.0f);
+		const labrador::RectangleF detail_craft_btn(118.0f, 407.0f, 76.0f, 24.0f);
+		const labrador::RectangleF detail_salvage_btn(198.0f, 407.0f, 74.0f, 24.0f);
 		const labrador::RectangleF counter_rect(12.0f, 434.0f, 264.0f, 18.0f);
+
+		int salvage_coin_refund(const world::PackData& pack, rules::CardRarity rarity) noexcept
+		{
+			switch (rarity)
+			{
+			case rules::CardRarity::common: return std::max(0, pack.duplicate_refund.common);
+			case rules::CardRarity::uncommon: return std::max(0, pack.duplicate_refund.uncommon);
+			case rules::CardRarity::rare: return std::max(0, pack.duplicate_refund.rare);
+			}
+			return 0;
+		}
+
+		struct GallerySalvageLayout
+		{
+			labrador::RectangleF panel;
+			labrador::RectangleF confirm_btn;
+			labrador::RectangleF cancel_btn;
+		};
+
+		GallerySalvageLayout gallery_salvage_layout(float view_height) noexcept
+		{
+			const float mid_eh = std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+			return GallerySalvageLayout{
+				labrador::RectangleF(20.0f, 174.0f + mid_eh, 248.0f, 152.0f),
+				labrador::RectangleF(30.0f, 278.0f + mid_eh, 110.0f, 38.0f),
+				labrador::RectangleF(148.0f, 278.0f + mid_eh, 110.0f, 38.0f),
+			};
+		}
 
 		const labrador::RectangleF list_panel_rect(12.0f, 78.0f, 264.0f, 256.0f);
 		const labrador::RectangleF jump_panel_rect(12.0f, 344.0f, 264.0f, 80.0f);
@@ -87,6 +118,11 @@ namespace manaclub::game
 		this->list_page_ = 0;
 		this->list_focus_row_ = 0;
 		this->scrubbing_jump_bar_ = false;
+		this->confirm_salvage_open_ = false;
+		this->confirm_salvage_focus_ = 1;
+		this->salvage_card_id_.clear();
+		this->toast_text_.clear();
+		this->toast_timer_ = 0.0f;
 		this->focus_zone_ = 1;
 		this->focus_col_ = 2;
 		this->focus_pulse_ = 0.0f;
@@ -380,7 +416,8 @@ namespace manaclub::game
 		{
 			this->counter_line_ =
 				"Card " + std::to_string(this->filtered_pos_ + 1) +
-				" / " + std::to_string(this->filtered_indices_.size());
+				" / " + std::to_string(this->filtered_indices_.size()) +
+				"  |  " + std::to_string(save.crafting_shards) + " SH";
 		}
 
 		this->current_is_land_ = world::is_unlimited_land(card);
@@ -406,10 +443,166 @@ namespace manaclub::game
 		}
 	}
 
+	void CardGalleryState::show_toast(std::string text, float duration)
+	{
+		this->toast_text_ = std::move(text);
+		this->toast_timer_ = duration;
+	}
+
+	void CardGalleryState::craft_current_card()
+	{
+		if (this->session_ == nullptr || this->filtered_indices_.empty())
+		{
+			return;
+		}
+		const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+		const rules::CardDef& card = this->session_->pack.cards[card_idx];
+		const std::string target_id = card.id;
+		const std::string target_name = card.name;
+		if (card.is_token || world::is_unlimited_land(card))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Cannot craft this card.");
+			return;
+		}
+		const int cost = world::single_card_craft_cost(this->session_->pack, card);
+		if (!card.purchasable_single || cost <= 0)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Card not craftable.");
+			return;
+		}
+		const int max_copies = std::max(1, this->session_->pack.max_copies_per_card);
+		if (world::owned_card_count(this->session_->save, this->session_->pack, target_id) >= max_copies)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Max copies owned.");
+			return;
+		}
+		if (this->session_->save.crafting_shards < cost)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Not enough Crafting Shards.");
+			return;
+		}
+		const std::optional<int> spent =
+			world::craft_single_card(this->session_->save, this->session_->pack, target_id);
+		if (!spent.has_value())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Cannot craft card.");
+			return;
+		}
+		this->session_->persist_save();
+		const std::size_t prev_pos = this->filtered_pos_;
+		this->refresh_collection_summary();
+		this->rebuild_filtered_list();
+		for (std::size_t i = 0; i < this->filtered_indices_.size(); ++i)
+		{
+			if (this->session_->pack.cards[this->filtered_indices_[i]].id == target_id)
+			{
+				this->filtered_pos_ = i;
+				break;
+			}
+		}
+		if (this->filtered_pos_ >= this->filtered_indices_.size() && !this->filtered_indices_.empty())
+		{
+			this->filtered_pos_ = std::min(prev_pos, this->filtered_indices_.size() - 1u);
+		}
+		this->sync_list_focus_from_pos();
+		this->update_cached_card_text();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->show_toast("Crafted " + target_name + " (-" + std::to_string(*spent) + " SH)", 2.2f);
+	}
+
+	void CardGalleryState::request_salvage_current_card()
+	{
+		if (this->session_ == nullptr || this->filtered_indices_.empty())
+		{
+			return;
+		}
+		const rules::CardDef& card =
+			this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
+		if (card.is_token || world::is_unlimited_land(card) ||
+			world::owned_card_count(this->session_->save, this->session_->pack, card.id) <= 0)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("No owned copies to salvage.");
+			return;
+		}
+		this->salvage_card_id_ = card.id;
+		this->confirm_salvage_focus_ = 1; // default CANCEL
+		this->confirm_salvage_open_ = true;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void CardGalleryState::confirm_salvage_current_card()
+	{
+		this->confirm_salvage_open_ = false;
+		if (this->session_ == nullptr || this->salvage_card_id_.empty())
+		{
+			return;
+		}
+		const std::string target_id = this->salvage_card_id_;
+		this->salvage_card_id_.clear();
+		const rules::CardDef* card = world::find_card(this->session_->pack, target_id);
+		const std::string name = card != nullptr ? card->name : target_id;
+		const world::SalvageResult res =
+			world::salvage_card_copies(this->session_->save, this->session_->pack, target_id, 1);
+		if (!res.ok || res.cards_salvaged <= 0)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Cannot salvage card.");
+			return;
+		}
+		this->session_->persist_save();
+		const std::size_t prev_pos = this->filtered_pos_;
+		this->refresh_collection_summary();
+		this->rebuild_filtered_list();
+		bool found = false;
+		for (std::size_t i = 0; i < this->filtered_indices_.size(); ++i)
+		{
+			if (this->session_->pack.cards[this->filtered_indices_[i]].id == target_id)
+			{
+				this->filtered_pos_ = i;
+				found = true;
+				break;
+			}
+		}
+		if (!found && !this->filtered_indices_.empty())
+		{
+			this->filtered_pos_ = std::min(prev_pos, this->filtered_indices_.size() - 1u);
+		}
+		this->sync_list_focus_from_pos();
+		this->update_cached_card_text();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		std::string msg = "Salvaged " + name + ":";
+		if (res.currency_earned > 0)
+		{
+			msg += " +" + std::to_string(res.currency_earned) + " " + this->session_->pack.currency_name;
+		}
+		if (res.shards_earned > 0)
+		{
+			msg += " +" + std::to_string(res.shards_earned) + " Crafting Shards";
+		}
+		this->show_toast(std::move(msg), 2.4f);
+	}
+
+	void CardGalleryState::cancel_salvage_current_card() noexcept
+	{
+		this->confirm_salvage_open_ = false;
+		this->confirm_salvage_focus_ = 1;
+		this->salvage_card_id_.clear();
+	}
+
 	void CardGalleryState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
 		this->focus_pulse_ += dt;
+		if (this->toast_timer_ > 0.0f)
+		{
+			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
 
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
@@ -419,6 +612,50 @@ namespace manaclub::game
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float mid_eh = std::floor(eh * 0.5f);
+
+		if (this->confirm_salvage_open_)
+		{
+			const GallerySalvageLayout modal = gallery_salvage_layout(this->view_height_);
+			if (ui.is_pressed(UiNavAction::cancel) || ptr.right_pressed)
+			{
+				this->cancel_salvage_current_card();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->confirm_salvage_focus_ = 1 - this->confirm_salvage_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->confirm_salvage_focus_ == 0)
+				{
+					this->confirm_salvage_current_card();
+				}
+				else
+				{
+					this->cancel_salvage_current_card();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				if (contains(modal.confirm_btn, ptr.pos))
+				{
+					this->confirm_salvage_current_card();
+				}
+				else if (contains(modal.cancel_btn, ptr.pos) || !contains(modal.panel, ptr.pos))
+				{
+					this->cancel_salvage_current_card();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+			}
+			return;
+		}
 
 		if (this->filter_sheet_.is_open())
 		{
@@ -545,6 +782,11 @@ namespace manaclub::game
 			this->list_focus_row_ = list_vis > 0 ? (list_vis - 1) : 0;
 		}
 
+		const bool has_detail_actions =
+			this->view_mode_ == ViewMode::card &&
+			!this->filtered_indices_.empty() &&
+			!this->current_is_land_;
+
 		if (ui.is_pressed(UiNavAction::up))
 		{
 			if (this->view_mode_ == ViewMode::list && this->focus_zone_ == 1)
@@ -562,7 +804,17 @@ namespace manaclub::game
 					return;
 				}
 			}
-			this->focus_zone_ = (this->focus_zone_ + 2) % 3;
+			if (has_detail_actions)
+			{
+				if (this->focus_zone_ == 2) this->focus_zone_ = 3;
+				else if (this->focus_zone_ == 3) this->focus_zone_ = 1;
+				else if (this->focus_zone_ == 1) this->focus_zone_ = 0;
+				else this->focus_zone_ = 2;
+			}
+			else
+			{
+				this->focus_zone_ = (this->focus_zone_ + 2) % 3;
+			}
 			if (this->focus_zone_ == 0 && this->focus_col_ > 4)
 			{
 				this->focus_col_ = static_cast<std::size_t>(this->filter_.ownership);
@@ -570,6 +822,10 @@ namespace manaclub::game
 			if (this->focus_zone_ == 2 && this->focus_col_ > 2)
 			{
 				this->focus_col_ = 2;
+			}
+			if (this->focus_zone_ == 3 && this->focus_col_ > 1)
+			{
+				this->focus_col_ = 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 			return;
@@ -591,7 +847,17 @@ namespace manaclub::game
 					return;
 				}
 			}
-			this->focus_zone_ = (this->focus_zone_ + 1) % 3;
+			if (has_detail_actions)
+			{
+				if (this->focus_zone_ == 0) this->focus_zone_ = 1;
+				else if (this->focus_zone_ == 1) this->focus_zone_ = 3;
+				else if (this->focus_zone_ == 3) this->focus_zone_ = 2;
+				else this->focus_zone_ = 0;
+			}
+			else
+			{
+				this->focus_zone_ = (this->focus_zone_ + 1) % 3;
+			}
 			if (this->focus_zone_ == 0 && this->focus_col_ > 4)
 			{
 				this->focus_col_ = static_cast<std::size_t>(this->filter_.ownership);
@@ -599,6 +865,10 @@ namespace manaclub::game
 			if (this->focus_zone_ == 2 && this->focus_col_ > 2)
 			{
 				this->focus_col_ = 2;
+			}
+			if (this->focus_zone_ == 3 && this->focus_col_ > 1)
+			{
+				this->focus_col_ = 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 			return;
@@ -620,6 +890,12 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				return;
 			}
+			if (this->focus_zone_ == 3)
+			{
+				this->focus_col_ = (this->focus_col_ == 0) ? 1 : 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
 			delta += lr;
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
@@ -638,6 +914,12 @@ namespace manaclub::game
 				{
 					this->set_view_mode(this->view_mode_ == ViewMode::card ? ViewMode::list : ViewMode::card);
 				}
+				return;
+			}
+			if (this->focus_zone_ == 3 && has_detail_actions)
+			{
+				if (this->focus_col_ == 0) this->craft_current_card();
+				else this->request_salvage_current_card();
 				return;
 			}
 			if (this->focus_zone_ == 2)
@@ -717,6 +999,16 @@ namespace manaclub::game
 						}
 					}
 				}
+			}
+			else if (has_detail_actions && contains(offset_rect_y(detail_craft_btn, eh), ptr.pos))
+			{
+				this->craft_current_card();
+				return;
+			}
+			else if (has_detail_actions && contains(offset_rect_y(detail_salvage_btn, eh), ptr.pos))
+			{
+				this->request_salvage_current_card();
+				return;
 			}
 			else if (!this->filtered_indices_.empty() &&
 				contains(offset_rect_y(card_frame_rect, mid_eh), ptr.pos))
@@ -837,12 +1129,20 @@ namespace manaclub::game
 				for (std::size_t i = start; i < end; ++i)
 				{
 					const rules::CardDef& card = this->session_->pack.cards[this->filtered_indices_[i]];
+					const bool foiled = world::is_card_foiled(this->session_->save, card.id);
 					const labrador::RectangleF row = gallery_row_rect(i - start);
 					const bool is_current = (i == this->filtered_pos_);
 					draw_panel(list, row,
-						is_current ? palette.accent : palette.border,
+						is_current ? palette.accent : (foiled ? palette.accent : palette.border),
 						is_current ? palette.panel_alt : palette.panel,
-						is_current ? 1.5f : 1.0f);
+						(is_current || foiled) ? 1.5f : 1.0f);
+					if (foiled)
+					{
+						draw_foil_shimmer(
+							list, row,
+							this->focus_pulse_ + static_cast<float>(i - start) * 0.35f,
+							this->session_->save.reduce_motion);
+					}
 
 					const labrador::Colour accent = card_accent_colour(card, palette);
 					list.draw_rect(labrador::RectangleF(row.x + 2.0f, row.y + 2.0f, 5.0f, 24.0f), accent);
@@ -850,9 +1150,15 @@ namespace manaclub::game
 						rarity_colour(card.rarity, palette));
 
 					draw_ui_text(list, mono_font,
-						truncate_text(resources, mono_font, card.name, 178.0f),
+						truncate_text(resources, mono_font, card.name, foiled ? 148.0f : 178.0f),
 						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
 						is_current ? palette.accent : palette.text);
+					if (foiled)
+					{
+						const labrador::RectangleF foil_pill(row.x + 162.0f, row.y + 4.0f, 30.0f, 13.0f);
+						draw_panel(list, foil_pill, palette.text, palette.accent, 1.0f);
+						draw_centered_text(list, resources, small_font, foil_pill, "FOIL", contrasting_ink(palette.accent));
+					}
 					draw_ui_text(list, small_font, compact_card_meta_text(card),
 						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 23.0f)),
 						palette.text_muted);
@@ -950,6 +1256,7 @@ namespace manaclub::game
 		{
 			const rules::CardDef& card =
 				this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
+			const bool foiled = world::is_card_foiled(this->session_->save, card.id);
 			draw_card_inspector_overlay(
 				list,
 				resources,
@@ -970,25 +1277,64 @@ namespace manaclub::game
 				{},
 				this->view_height_);
 
-			// Prominent owned status badge pill.
-			const labrador::RectangleF badge_rect = offset_rect_y(owned_badge_rect, eh);
+			if (foiled)
+			{
+				const float frame_y = 76.0f + mid_eh;
+				draw_foil_shimmer(
+					list,
+					labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
+					this->focus_pulse_,
+					this->session_->save.reduce_motion);
+				const labrador::RectangleF foil_badge(220.0f, frame_y + 306.0f, 44.0f, 14.0f);
+				draw_panel(list, foil_badge, palette.text, palette.accent, 1.0f);
+				draw_centered_text(list, resources, small_font, foil_badge, "FOIL", contrasting_ink(palette.accent));
+			}
+
+			// Prominent owned status badge pill + quick CRAFT / SALVAGE bar.
 			if (this->current_is_land_)
 			{
+				const labrador::RectangleF badge_rect = offset_rect_y(owned_badge_rect, eh);
 				draw_panel(list, badge_rect, palette.accent, palette.panel_alt, 1.5f);
 				draw_centered_text(list, resources, mono_font, badge_rect,
 					this->owned_badge_text_, palette.accent);
 			}
-			else if (this->current_owned_count_ > 0)
-			{
-				draw_panel(list, badge_rect, palette.success, palette.success, 1.5f);
-				draw_centered_text(list, resources, mono_font, badge_rect,
-					this->owned_badge_text_, contrasting_ink(palette.success));
-			}
 			else
 			{
-				draw_panel(list, badge_rect, palette.panel_alt, palette.bg, 1.5f);
-				draw_centered_text(list, resources, mono_font, badge_rect,
-					this->owned_badge_text_, palette.text_muted);
+				const labrador::RectangleF badge_rect = offset_rect_y(owned_compact_rect, eh);
+				if (this->current_owned_count_ > 0)
+				{
+					draw_panel(list, badge_rect, palette.success, palette.success, 1.5f);
+					draw_centered_text(list, resources, small_font, badge_rect,
+						this->owned_badge_text_, contrasting_ink(palette.success));
+				}
+				else
+				{
+					draw_panel(list, badge_rect, palette.panel_alt, palette.bg, 1.5f);
+					draw_centered_text(list, resources, small_font, badge_rect,
+						this->owned_badge_text_, palette.text_muted);
+				}
+
+				const int craft_cost = world::single_card_craft_cost(this->session_->pack, card);
+				const bool can_craft = world::can_craft_single_card(
+					this->session_->save, this->session_->pack, card.id);
+				const std::string craft_lbl = (craft_cost > 0)
+					? ("CRAFT " + std::to_string(craft_cost))
+					: "CRAFT";
+				draw_button(list, resources, small_font,
+					offset_rect_y(detail_craft_btn, eh),
+					truncate_text(resources, small_font, craft_lbl, detail_craft_btn.width - 4.0f),
+					palette, can_craft, false, can_craft);
+
+				const bool can_salvage = this->current_owned_count_ > 0;
+				const int slvg_shards = world::shard_refund_for_rarity(this->session_->pack, card.rarity);
+				const int slvg_coins = salvage_coin_refund(this->session_->pack, card.rarity);
+				const std::string slvg_lbl = can_salvage
+					? (slvg_shards > 0 ? ("SLVG +" + std::to_string(slvg_shards) + "S") : ("SLVG +" + std::to_string(slvg_coins)))
+					: "SALVAGE";
+				draw_button(list, resources, small_font,
+					offset_rect_y(detail_salvage_btn, eh),
+					truncate_text(resources, small_font, slvg_lbl, detail_salvage_btn.width - 4.0f),
+					palette, can_salvage, false, false);
 			}
 		}
 		else
@@ -1059,7 +1405,7 @@ namespace manaclub::game
 				this->session_->last_ui_input().show_focus_ring(),
 				this->focus_pulse_);
 		}
-		else if (this->session_->last_ui_input().show_focus_ring())
+		else if (!this->confirm_salvage_open_ && this->session_->last_ui_input().show_focus_ring())
 		{
 			labrador::RectangleF target = (this->view_mode_ == ViewMode::list && !this->filtered_indices_.empty())
 				? gallery_row_rect(this->list_focus_row_)
@@ -1072,6 +1418,10 @@ namespace manaclub::game
 				else if (this->focus_col_ == 3) target = filter_sheet_btn;
 				else target = view_mode_btn;
 			}
+			else if (this->focus_zone_ == 3)
+			{
+				target = offset_rect_y(this->focus_col_ == 0 ? detail_craft_btn : detail_salvage_btn, eh);
+			}
 			else if (this->focus_zone_ == 2)
 			{
 				if (this->focus_col_ == 0) target = offset_rect_y(prev_btn, eh);
@@ -1079,6 +1429,64 @@ namespace manaclub::game
 				else target = offset_rect_y(next_btn, eh);
 			}
 			draw_focus_ring(list, target, palette, this->focus_pulse_);
+		}
+
+		if (this->confirm_salvage_open_ && !this->salvage_card_id_.empty())
+		{
+			const rules::CardDef* card = world::find_card(this->session_->pack, this->salvage_card_id_);
+			if (card != nullptr)
+			{
+				const int owned = world::owned_card_count(this->session_->save, this->session_->pack, card->id);
+				const int coins = salvage_coin_refund(this->session_->pack, card->rarity);
+				const int shards = world::shard_refund_for_rarity(this->session_->pack, card->rarity);
+				const GallerySalvageLayout modal = gallery_salvage_layout(this->view_height_);
+
+				list.draw_rect(
+					labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+					labrador::Colour::black.premultiplied(0.76f));
+				draw_panel(list, modal.panel, palette.danger, palette.panel, 2.0f);
+				draw_centered_text(list, resources, mono_font,
+					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 10.0f, modal.panel.width - 16.0f, 20.0f),
+					"SALVAGE 1 COPY?", palette.danger);
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 34.0f, modal.panel.width - 16.0f, 16.0f),
+					truncate_text(resources, small_font, card->name, modal.panel.width - 20.0f),
+					palette.text);
+				const std::string owned_line = owned <= 1
+					? "Owned: 1 -> 0 (Last copy!)"
+					: ("Owned: " + std::to_string(owned) + " -> " + std::to_string(owned - 1));
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 54.0f, modal.panel.width - 16.0f, 16.0f),
+					owned_line, owned <= 1 ? palette.danger : palette.text_muted);
+				std::string refund_line = "+" + std::to_string(coins) + " " + this->session_->pack.currency_name;
+				if (shards > 0)
+				{
+					refund_line += "  +" + std::to_string(shards) + " Crafting Shards";
+				}
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 74.0f, modal.panel.width - 16.0f, 16.0f),
+					truncate_text(resources, small_font, refund_line, modal.panel.width - 18.0f),
+					palette.success);
+				draw_button(list, resources, mono_font, modal.confirm_btn, "SALVAGE", palette, true, false, false);
+				draw_button(list, resources, mono_font, modal.cancel_btn, "CANCEL", palette, true, false, true);
+				if (this->session_->last_ui_input().show_focus_ring())
+				{
+					draw_focus_ring(
+						list,
+						this->confirm_salvage_focus_ == 0 ? modal.confirm_btn : modal.cancel_btn,
+						palette,
+						this->focus_pulse_);
+				}
+			}
+		}
+
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		{
+			const labrador::RectangleF toast(14.0f, 52.0f, 260.0f, 22.0f);
+			draw_panel(list, toast, palette.accent, palette.bg, 1.5f);
+			draw_centered_text(list, resources, small_font, toast,
+				truncate_text(resources, small_font, this->toast_text_, toast.width - 12.0f),
+				palette.accent);
 		}
 	}
 }

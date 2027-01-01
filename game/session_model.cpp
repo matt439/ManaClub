@@ -404,6 +404,7 @@ namespace manaclub::game
 		this->has_existing_save = next_has_save;
 		this->has_resume_snapshot = next_has_resume;
 		this->victory_shown_this_session = false;
+		this->last_lost_npc_id.clear();
 		this->set_warning(std::move(warnings));
 	}
 
@@ -498,6 +499,7 @@ namespace manaclub::game
 		this->has_existing_save = next_has_save;
 		this->has_resume_snapshot = next_has_resume;
 		this->victory_shown_this_session = false;
+		this->last_lost_npc_id.clear();
 		this->set_warning(std::move(warnings));
 	}
 
@@ -556,6 +558,7 @@ namespace manaclub::game
 		this->has_existing_save = next_has_save;
 		this->has_resume_snapshot = next_has_resume;
 		this->victory_shown_this_session = false;
+		this->last_lost_npc_id.clear();
 		if (this->persist_active_pack && this->enable_saves)
 		{
 			try
@@ -640,6 +643,7 @@ namespace manaclub::game
 		this->save = world::make_new_game_save(this->pack, starter_deck_id);
 		restore_user_prefs(this->save, prefs);
 		this->victory_shown_this_session = false;
+		this->last_lost_npc_id.clear();
 		this->persist_save();
 	}
 
@@ -656,6 +660,7 @@ namespace manaclub::game
 		this->has_existing_save = false;
 		this->has_resume_snapshot = false;
 		this->victory_shown_this_session = false;
+		this->last_lost_npc_id.clear();
 	}
 
 	UiInputSnapshot SessionModel::poll_ui_input(

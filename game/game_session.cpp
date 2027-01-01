@@ -162,62 +162,61 @@ namespace manaclub::game
 
 			if (!requested.empty())
 			{
-				for (const world::CosmeticDef& cosmetic : session->model.pack.cosmetics)
+				if (const world::CosmeticDef* cosmetic =
+						world::find_cosmetic(session->model.pack, requested);
+					cosmetic != nullptr && cosmetic->kind == world::CosmeticKind::card_back)
 				{
-					if (cosmetic.kind == world::CosmeticKind::card_back &&
-						cosmetic.id == requested)
+					if (!cosmetic->art_key.empty() &&
+						session->assets.draw_card_back(list, resources, cosmetic->art_key, dst))
 					{
-						if (!cosmetic.art_key.empty() &&
-							session->assets.draw_card_back(list, resources, cosmetic.art_key, dst))
+						return true;
+					}
+					if (cosmetic->id != cosmetic->art_key &&
+						session->assets.draw_card_back(list, resources, cosmetic->id, dst))
+					{
+						return true;
+					}
+					if (!cosmetic->primary_hex.empty() ||
+						!cosmetic->secondary_hex.empty() ||
+						!cosmetic->accent_hex.empty())
+					{
+						const PaletteColours pal = session->effective_palette();
+						const labrador::Colour primary =
+							colour_from_hex_or(cosmetic->primary_hex, pal.panel);
+						const labrador::Colour secondary =
+							colour_from_hex_or(cosmetic->secondary_hex, pal.bg);
+						const labrador::Colour accent =
+							colour_from_hex_or(cosmetic->accent_hex, pal.accent);
+						draw_panel(list, dst, accent, primary, 1.5f);
+						const float inset = std::max(2.0f, std::min(dst.width, dst.height) * 0.12f);
+						if (dst.width > inset * 2.0f + 2.0f && dst.height > inset * 2.0f + 2.0f)
 						{
-							return true;
-						}
-						if (!cosmetic.primary_hex.empty())
-						{
-							auto parse_hex = [](std::string_view hex, const labrador::Colour& fallback) noexcept
+							const labrador::RectangleF inner(
+								dst.x + inset,
+								dst.y + inset,
+								dst.width - inset * 2.0f,
+								dst.height - inset * 2.0f);
+							draw_panel(list, inner, accent, secondary, 1.0f);
+							const float cx = inner.x + inner.width * 0.5f;
+							const float cy = inner.y + inner.height * 0.5f;
+							const float rx = std::max(2.0f, inner.width * 0.30f);
+							const float ry = std::max(2.0f, inner.height * 0.28f);
+							const std::array<labrador::Vector2F, 4> diamond = {{
+								{ cx, cy - ry }, { cx + rx, cy }, { cx, cy + ry }, { cx - rx, cy },
+							}};
+							list.draw_polygon(diamond, accent);
+							if (rx >= 3.0f && ry >= 3.0f)
 							{
-								auto nib = [](char ch) noexcept -> int
-								{
-									if (ch >= '0' && ch <= '9') return ch - '0';
-									if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
-									if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
-									return -1;
-								};
-								if (hex.size() == 7 && hex[0] == '#')
-								{
-									const int r0 = nib(hex[1]), r1 = nib(hex[2]);
-									const int g0 = nib(hex[3]), g1 = nib(hex[4]);
-									const int b0 = nib(hex[5]), b1 = nib(hex[6]);
-									if (r0 >= 0 && r1 >= 0 && g0 >= 0 && g1 >= 0 && b0 >= 0 && b1 >= 0)
-									{
-										return labrador::Colour(
-											static_cast<std::uint8_t>((r0 << 4) | r1),
-											static_cast<std::uint8_t>((g0 << 4) | g1),
-											static_cast<std::uint8_t>((b0 << 4) | b1));
-									}
-								}
-								return fallback;
-							};
-							const labrador::Colour primary = parse_hex(cosmetic.primary_hex, session->palette.panel);
-							const labrador::Colour secondary = parse_hex(cosmetic.secondary_hex, session->palette.bg);
-							const labrador::Colour accent = parse_hex(cosmetic.accent_hex, session->palette.accent);
-							draw_panel(list, dst, accent, primary, 1.5f);
-							if (dst.width > 6.0f && dst.height > 6.0f)
-							{
-								const labrador::RectangleF inner(
-									dst.x + 3.0f, dst.y + 3.0f, dst.width - 6.0f, dst.height - 6.0f);
-								draw_panel(list, inner, accent, secondary, 1.0f);
-								const float cx = inner.x + inner.width * 0.5f;
-								const float cy = inner.y + inner.height * 0.5f;
-								const float rx = std::min(inner.width, inner.height) * 0.28f;
-								const float ry = rx * 1.25f;
-								const std::array<labrador::Vector2F, 4> diamond = {{
-									{ cx, cy - ry }, { cx + rx, cy }, { cx, cy + ry }, { cx - rx, cy },
+								const std::array<labrador::Vector2F, 4> core = {{
+									{ cx, cy - ry * 0.5f },
+									{ cx + rx * 0.5f, cy },
+									{ cx, cy + ry * 0.5f },
+									{ cx - rx * 0.5f, cy },
 								}};
-								list.draw_polygon(diamond, accent);
+								list.draw_polygon(core, primary);
 							}
-							return true;
 						}
+						return true;
 					}
 				}
 				if (session->assets.draw_card_back(list, resources, requested, dst))
@@ -481,6 +480,7 @@ namespace manaclub::game
 		const bool prev_has_save = this->model.has_existing_save;
 		const bool prev_has_resume = this->model.has_resume_snapshot;
 		const bool prev_victory_shown = this->model.victory_shown_this_session;
+		const std::string prev_last_lost_npc_id = this->model.last_lost_npc_id;
 		const bool prev_persist_active = this->model.persist_active_pack;
 		const PaletteColours prev_palette = this->palette;
 		const bool prev_colorblind = colorblind_mode();
@@ -515,6 +515,7 @@ namespace manaclub::game
 			this->model.has_existing_save = prev_has_save;
 			this->model.has_resume_snapshot = prev_has_resume;
 			this->model.victory_shown_this_session = prev_victory_shown;
+			this->model.last_lost_npc_id = prev_last_lost_npc_id;
 			this->palette = prev_palette;
 			set_colorblind_mode(prev_colorblind);
 			set_high_contrast_mode(prev_high_contrast);

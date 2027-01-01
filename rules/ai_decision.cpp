@@ -306,7 +306,8 @@ namespace manaclub::rules
 									const int max_x_t = max_affordable_x(
 										state, catalog, ai_player, zone_index, cand, is_flashback);
 									const int rem_t = entry.toughness - perm.damage;
-									if (rem_t > 0 && max_x_t >= rem_t)
+									if (!entry.keywords.has(Keyword::indestructible) &&
+										rem_t > 0 && max_x_t >= rem_t)
 									{
 										int s = 55 + creature_value(entry) * 5;
 										if (is_in_combat_as_attacker_or_blocker(state, perm.instance_id)) s += 20;
@@ -529,16 +530,18 @@ namespace manaclub::rules
 			AiDecision& out_decision)
 		{
 			const int base_eval = evaluate_board(state, catalog, ai_player);
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 			int best_score = (difficulty == AiDifficulty::rookie) ? 0 : 1;
 			bool found = false;
 
-			for (const Permanent& perm : state.battlefield)
+			for (const SnapshotEntry& entry : snap.entries())
 			{
+				const Permanent& perm = *entry.perm;
 				if (perm.controller != ai_player)
 				{
 					continue;
 				}
-				const CardDef* def = catalog.find(perm.card_id);
+				const CardDef* def = entry.def;
 				if (def == nullptr)
 				{
 					continue;
@@ -560,8 +563,8 @@ namespace manaclub::rules
 						continue;
 					}
 					// Avoid sacrificing a valuable creature just for a minor effect unless lethal or draw/removal.
-					if (ab.sacrifice_self && def->type == CardType::creature &&
-						creature_value(state, perm, catalog) > 10 &&
+					if (ab.sacrifice_self && entry.is_creature &&
+						creature_value(entry) > 10 &&
 						eff_list.front().kind != EffectKind::destroy_creature &&
 						eff_list.front().kind != EffectKind::exile_creature &&
 						eff_list.front().kind != EffectKind::draw_cards)
@@ -578,9 +581,9 @@ namespace manaclub::rules
 						continue;
 					}
 					// Avoid activating sorcery-only self-tap creatures before attacking if we'd miss combat damage.
-					if (ab.tap && def->type == CardType::creature &&
+					if (ab.tap && entry.is_creature &&
 						state.active_player == ai_player && state.phase == Phase::main_1 &&
-						effective_power(state, perm, catalog) >= 3 && cand_score < 80)
+						entry.power >= 3 && cand_score < 80)
 					{
 						continue;
 					}
@@ -701,24 +704,20 @@ namespace manaclub::rules
 		{
 			if (state.pending_sacrifice->player == ai_player)
 			{
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				int best_id = -1;
 				int lowest_val = 1000000;
-				for (const Permanent& perm : state.battlefield)
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (perm.controller != ai_player)
+					if (entry.perm->controller != ai_player || !entry.is_creature)
 					{
 						continue;
 					}
-					const CardDef* pdef = catalog.find(perm.card_id);
-					if (pdef == nullptr || pdef->type != CardType::creature)
-					{
-						continue;
-					}
-					const int val = creature_value(state, perm, catalog);
-					if (best_id < 0 || val < lowest_val || (val == lowest_val && perm.instance_id < best_id))
+					const int val = creature_value(entry);
+					if (best_id < 0 || val < lowest_val || (val == lowest_val && entry.perm->instance_id < best_id))
 					{
 						lowest_val = val;
-						best_id = perm.instance_id;
+						best_id = entry.perm->instance_id;
 					}
 				}
 				if (best_id > 0)

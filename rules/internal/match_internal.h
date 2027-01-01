@@ -326,7 +326,87 @@ namespace manaclub::rules::internal
 	void advance_active_player_sagas(MatchState& state, const CardCatalog& catalog);
 	void finish_cleanup_and_start_next_turn(MatchState& state, const CardCatalog& catalog);
 
+	// Reusable scratch storage for preview_combat_outcomes_with_snapshot() to avoid
+	// per-candidate heap allocations during AI combat search.
+	struct CombatPreviewScratch
+	{
+		struct SimCreature
+		{
+			int instance_id = 0;
+			int power = 0;
+			int toughness = 0;
+			int damage = 0;
+			bool dt_marked = false;
+			KeywordFlags keywords{};
+			bool dealt_fs = false;
+			bool dead = false;
+			int pending_damage = 0;
+			bool pending_dt = false;
+		};
+
+		struct AttackerGroup
+		{
+			std::size_t result_index = 0;
+			int attacker_id = 0;
+			bool was_blocked = false;
+			std::array<int, 2> inline_blockers{};
+			std::size_t inline_blocker_count = 0;
+			std::vector<int> overflow_blockers{};
+
+			void add_blocker(int id)
+			{
+				if (!this->overflow_blockers.empty())
+				{
+					this->overflow_blockers.push_back(id);
+					return;
+				}
+				if (this->inline_blocker_count < this->inline_blockers.size())
+				{
+					this->inline_blockers[this->inline_blocker_count++] = id;
+					return;
+				}
+				this->overflow_blockers.assign(
+					this->inline_blockers.begin(),
+					this->inline_blockers.end());
+				this->overflow_blockers.push_back(id);
+			}
+
+			std::span<const int> blocker_ids() const noexcept
+			{
+				if (!this->overflow_blockers.empty())
+				{
+					return this->overflow_blockers;
+				}
+				return { this->inline_blockers.data(), this->inline_blocker_count };
+			}
+		};
+
+		std::vector<SimCreature> sim_creatures;
+		std::vector<AttackerGroup> groups;
+		std::vector<int> dead_ids;
+		std::vector<SimCreature*> alive_blks;
+		BattlefieldSnapshot rebuilt_snap;
+
+		void reset() noexcept
+		{
+			this->sim_creatures.clear();
+			this->groups.clear();
+			this->dead_ids.clear();
+			this->alive_blks.clear();
+			this->rebuilt_snap.overflow_entries.clear();
+			this->rebuilt_snap.entry_count = 0;
+		}
+	};
+
 	// match_combat_sba.cpp
+	void preview_combat_outcomes_with_snapshot(
+		const MatchState& state,
+		const BattlefieldSnapshot& initial_snap,
+		const CardCatalog& catalog,
+		std::span<const int> attackers,
+		std::span<const BlockAssignment> blocks,
+		std::vector<CombatOutcomePreview>& out_results,
+		CombatPreviewScratch& scratch);
 	void preview_combat_outcomes_with_snapshot(
 		const MatchState& state,
 		const BattlefieldSnapshot& initial_snap,

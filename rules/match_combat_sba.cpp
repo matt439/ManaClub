@@ -284,28 +284,29 @@ namespace manaclub::rules
 			const MatchState& state,
 			const CardCatalog& catalog) noexcept
 		{
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 			for (const int id : state.combat.attackers)
 			{
-				const Permanent* perm = find_permanent(state, id);
-				if (perm == nullptr)
+				const SnapshotEntry* entry = snap.find(id);
+				if (entry == nullptr)
 				{
 					continue;
 				}
-				const KeywordFlags kw = effective_keywords(state, *perm, catalog);
-				if (kw.has(Keyword::first_strike) || kw.has(Keyword::double_strike))
+				if (entry->keywords.has(Keyword::first_strike) ||
+					entry->keywords.has(Keyword::double_strike))
 				{
 					return true;
 				}
 			}
 			for (const BlockAssignment& block : state.combat.blocks)
 			{
-				const Permanent* perm = find_permanent(state, block.blocker_id);
-				if (perm == nullptr)
+				const SnapshotEntry* entry = snap.find(block.blocker_id);
+				if (entry == nullptr)
 				{
 					continue;
 				}
-				const KeywordFlags kw = effective_keywords(state, *perm, catalog);
-				if (kw.has(Keyword::first_strike) || kw.has(Keyword::double_strike))
+				if (entry->keywords.has(Keyword::first_strike) ||
+					entry->keywords.has(Keyword::double_strike))
 				{
 					return true;
 				}
@@ -317,9 +318,10 @@ namespace manaclub::rules
 			const MatchState& state,
 			const CardCatalog& catalog) noexcept
 		{
-			for (const Permanent& perm : state.battlefield)
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			for (const SnapshotEntry& entry : snap.entries())
 			{
-				if (can_attack(state, perm, catalog))
+				if (snap.can_attack(state, entry))
 				{
 					return true;
 				}
@@ -331,16 +333,19 @@ namespace manaclub::rules
 			const MatchState& state,
 			const CardCatalog& catalog) noexcept
 		{
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			const int defender = 1 - state.active_player;
 			for (const int attacker_id : state.combat.attackers)
 			{
-				const Permanent* atk = find_permanent(state, attacker_id);
+				const SnapshotEntry* atk = snap.find(attacker_id);
 				if (atk == nullptr)
 				{
 					continue;
 				}
-				for (const Permanent& perm : state.battlefield)
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (can_block(state, perm, *atk, catalog))
+					if (entry.perm->controller == defender &&
+						snap.can_block_pair(entry, *atk))
 					{
 						return true;
 					}
@@ -358,28 +363,21 @@ namespace manaclub::rules
 			const CardCatalog& catalog,
 			std::span<const int> attackers,
 			std::span<const BlockAssignment> blocks,
-			std::vector<CombatOutcomePreview>& out_results)
+			std::vector<CombatOutcomePreview>& out_results,
+			CombatPreviewScratch& scratch)
 		{
-			out_results.resize(attackers.size());
+			using SimCreature = CombatPreviewScratch::SimCreature;
+			using AttackerGroup = CombatPreviewScratch::AttackerGroup;
 
-			struct SimCreature
-			{
-				int instance_id = 0;
-				int power = 0;
-				int toughness = 0;
-				int damage = 0;
-				bool dt_marked = false;
-				KeywordFlags keywords{};
-				bool dealt_fs = false;
-				bool dead = false;
-				int pending_damage = 0;
-				bool pending_dt = false;
-			};
+			out_results.resize(attackers.size());
+			scratch.reset();
 
 			const BattlefieldSnapshot* active_snap = &initial_snap;
-			BattlefieldSnapshot rebuilt_snap;
+			const bool fs_already_resolved =
+				(state.phase == Phase::combat_first_strike_damage) ||
+				!state.combat.dealt_first_strike.empty();
 
-			std::vector<SimCreature> sim_creatures;
+			std::vector<SimCreature>& sim_creatures = scratch.sim_creatures;
 			sim_creatures.reserve(attackers.size() + blocks.size());
 
 			auto find_sim = [&sim_creatures](int id) noexcept -> SimCreature*
@@ -407,19 +405,13 @@ namespace manaclub::rules
 				s.damage = entry.perm->damage;
 				s.dt_marked = entry.perm->dealt_deathtouch_damage;
 				s.keywords = entry.keywords;
+				s.dealt_fs = fs_already_resolved &&
+					contains_id(state.combat.dealt_first_strike, s.instance_id);
 				sim_creatures.push_back(s);
 				return &sim_creatures.back();
 			};
 
-			struct AttackerGroup
-			{
-				std::size_t result_index = 0;
-				int attacker_id = 0;
-				bool was_blocked = false;
-				std::vector<int> blocker_ids;
-			};
-
-			std::vector<AttackerGroup> groups;
+			std::vector<AttackerGroup>& groups = scratch.groups;
 			groups.reserve(attackers.size());
 			bool any_fs = false;
 
@@ -442,8 +434,9 @@ namespace manaclub::rules
 					continue;
 				}
 				const SimCreature* sim_atk = ensure_sim(*atk_entry);
-				if (sim_atk->keywords.has(Keyword::first_strike) ||
-					sim_atk->keywords.has(Keyword::double_strike))
+				if (!fs_already_resolved &&
+					(sim_atk->keywords.has(Keyword::first_strike) ||
+						sim_atk->keywords.has(Keyword::double_strike)))
 				{
 					any_fs = true;
 				}
@@ -463,19 +456,21 @@ namespace manaclub::rules
 						continue;
 					}
 					preview.blocker_ids.push_back(b.blocker_id);
-					group.blocker_ids.push_back(b.blocker_id);
+					group.add_blocker(b.blocker_id);
 					const SimCreature* sim_blk = ensure_sim(*blk_entry);
-					if (sim_blk->keywords.has(Keyword::first_strike) ||
-						sim_blk->keywords.has(Keyword::double_strike))
+					if (!fs_already_resolved &&
+						(sim_blk->keywords.has(Keyword::first_strike) ||
+							sim_blk->keywords.has(Keyword::double_strike)))
 					{
 						any_fs = true;
 					}
 				}
-				group.was_blocked = !group.blocker_ids.empty();
+				group.was_blocked = !group.blocker_ids().empty() ||
+					(fs_already_resolved && contains_id(state.combat.blocked_attackers, attacker_id));
 				groups.push_back(std::move(group));
 			}
 
-			std::vector<int> dead_ids;
+			std::vector<int>& dead_ids = scratch.dead_ids;
 
 			auto is_dead_id = [&dead_ids](int id) noexcept
 			{
@@ -554,8 +549,8 @@ namespace manaclub::rules
 					}
 					if (need_rebuild)
 					{
-						rebuilt_snap = BattlefieldSnapshot::build_excluding(state, catalog, dead_ids);
-						active_snap = &rebuilt_snap;
+						scratch.rebuilt_snap = BattlefieldSnapshot::build_excluding(state, catalog, dead_ids);
+						active_snap = &scratch.rebuilt_snap;
 						any_stat_refresh = true;
 						changed = true;
 					}
@@ -579,6 +574,8 @@ namespace manaclub::rules
 					}
 				}
 			};
+
+			std::vector<SimCreature*>& alive_blks = scratch.alive_blks;
 
 			auto run_step = [&](bool fs_step)
 			{
@@ -628,9 +625,8 @@ namespace manaclub::rules
 						continue;
 					}
 
-					std::vector<SimCreature*> alive_blks;
-					alive_blks.reserve(group.blocker_ids.size());
-					for (const int blk_id : group.blocker_ids)
+					alive_blks.clear();
+					for (const int blk_id : group.blocker_ids())
 					{
 						SimCreature* sim_blk = find_sim(blk_id);
 						if (sim_blk != nullptr && !sim_blk->dead)
@@ -697,7 +693,7 @@ namespace manaclub::rules
 						continue;
 					}
 					CombatOutcomePreview& preview = out_results[group.result_index];
-					for (const int blk_id : group.blocker_ids)
+					for (const int blk_id : group.blocker_ids())
 					{
 						SimCreature* sim_blk = find_sim(blk_id);
 						if (sim_blk == nullptr || !participates(*sim_blk))
@@ -737,7 +733,7 @@ namespace manaclub::rules
 				CombatOutcomePreview& preview = out_results[group.result_index];
 				const SimCreature* sim_atk = find_sim(group.attacker_id);
 				preview.attacker_dies = (sim_atk != nullptr && sim_atk->dead);
-				for (const int blk_id : group.blocker_ids)
+				for (const int blk_id : group.blocker_ids())
 				{
 					const SimCreature* sim_blk = find_sim(blk_id);
 					if (sim_blk != nullptr && sim_blk->dead)
@@ -746,6 +742,19 @@ namespace manaclub::rules
 					}
 				}
 			}
+		}
+
+		void preview_combat_outcomes_with_snapshot(
+			const MatchState& state,
+			const BattlefieldSnapshot& initial_snap,
+			const CardCatalog& catalog,
+			std::span<const int> attackers,
+			std::span<const BlockAssignment> blocks,
+			std::vector<CombatOutcomePreview>& out_results)
+		{
+			CombatPreviewScratch scratch;
+			preview_combat_outcomes_with_snapshot(
+				state, initial_snap, catalog, attackers, blocks, out_results, scratch);
 		}
 	}
 
@@ -773,6 +782,7 @@ namespace manaclub::rules
 			return false;
 		}
 
+		const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 		std::vector<int> seen;
 		seen.reserve(attacker_ids.size());
 		for (const int id : attacker_ids)
@@ -781,8 +791,8 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			const Permanent* perm = find_permanent(state, id);
-			if (perm == nullptr || !can_attack(state, *perm, catalog))
+			const SnapshotEntry* entry = snap.find(id);
+			if (entry == nullptr || !snap.can_attack(state, *entry))
 			{
 				return false;
 			}
@@ -792,10 +802,13 @@ namespace manaclub::rules
 		clear_combat(state);
 		for (const int id : seen)
 		{
-			Permanent* perm = find_permanent(state, id);
-			if (perm != nullptr && !effective_keywords(state, *perm, catalog).has(Keyword::vigilance))
+			const SnapshotEntry* entry = snap.find(id);
+			if (entry != nullptr && !entry->keywords.has(Keyword::vigilance))
 			{
-				perm->tapped = true;
+				if (Permanent* perm = find_permanent(state, id))
+				{
+					perm->tapped = true;
+				}
 			}
 		}
 
@@ -843,18 +856,22 @@ namespace manaclub::rules
 			return false;
 		}
 
+		const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+		const int defender = 1 - state.active_player;
 		std::vector<int> used_blockers;
 		used_blockers.reserve(blocks.size());
 		for (const BlockAssignment& block : blocks)
 		{
-			if (contains_id(used_blockers, block.blocker_id))
+			if (contains_id(used_blockers, block.blocker_id) ||
+				!contains_id(state.combat.attackers, block.attacker_id))
 			{
 				return false;
 			}
-			const Permanent* blocker = find_permanent(state, block.blocker_id);
-			const Permanent* attacker = find_permanent(state, block.attacker_id);
+			const SnapshotEntry* blocker = snap.find(block.blocker_id);
+			const SnapshotEntry* attacker = snap.find(block.attacker_id);
 			if (blocker == nullptr || attacker == nullptr ||
-				!can_block(state, *blocker, *attacker, catalog))
+				blocker->perm->controller != defender ||
+				!snap.can_block_pair(*blocker, *attacker))
 			{
 				return false;
 			}
@@ -864,8 +881,8 @@ namespace manaclub::rules
 		// Menace rule: any attacker with menace must be blocked by 0 or >= 2 creatures.
 		for (const int attacker_id : state.combat.attackers)
 		{
-			const Permanent* atk = find_permanent(state, attacker_id);
-			if (atk == nullptr || !effective_keywords(state, *atk, catalog).has(Keyword::menace))
+			const SnapshotEntry* atk = snap.find(attacker_id);
+			if (atk == nullptr || !atk->keywords.has(Keyword::menace))
 			{
 				continue;
 			}

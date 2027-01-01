@@ -430,28 +430,24 @@ namespace manaclub::rules
 			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
 			if (def.additional_cost.kind == AdditionalCostKind::sacrifice_creature)
 			{
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				int best_id = -1;
 				int lowest_val = 1000000;
-				for (const Permanent& perm : state.battlefield)
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (perm.controller != ai_player)
+					if (entry.perm->controller != ai_player || !entry.is_creature)
 					{
 						continue;
 					}
-					const CardDef* pdef = catalog.find(perm.card_id);
-					if (pdef == nullptr || pdef->type != CardType::creature)
-					{
-						continue;
-					}
-					int val = creature_value(state, perm, catalog);
-					if (perm.is_token)
+					int val = creature_value(entry);
+					if (entry.perm->is_token)
 					{
 						val -= 4;
 					}
-					if (best_id < 0 || val < lowest_val || (val == lowest_val && perm.instance_id < best_id))
+					if (best_id < 0 || val < lowest_val || (val == lowest_val && entry.perm->instance_id < best_id))
 					{
 						lowest_val = val;
-						best_id = perm.instance_id;
+						best_id = entry.perm->instance_id;
 					}
 				}
 				if (best_id <= 0)

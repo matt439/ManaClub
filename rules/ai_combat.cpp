@@ -162,26 +162,36 @@ namespace manaclub::rules
 			return score;
 		}
 
-		std::vector<std::size_t> select_distinct_blocker_indices(
+		struct BlockerCandidate
+		{
+			std::size_t primary_idx = 0;
+			std::optional<std::size_t> duplicate_idx{};
+		};
+
+		std::vector<BlockerCandidate> select_distinct_blocker_candidates(
 			const std::vector<const SnapshotEntry*>& blockers,
 			const std::vector<std::size_t>& unused_indices)
 		{
-			std::vector<std::size_t> distinct;
+			std::vector<BlockerCandidate> distinct;
 			distinct.reserve(unused_indices.size());
 			for (const std::size_t idx : unused_indices)
 			{
-				bool dup = false;
-				for (const std::size_t existing : distinct)
+				bool matched = false;
+				for (BlockerCandidate& existing : distinct)
 				{
-					if (same_blocker_signature(*blockers[idx], *blockers[existing]))
+					if (same_blocker_signature(*blockers[idx], *blockers[existing.primary_idx]))
 					{
-						dup = true;
+						if (!existing.duplicate_idx.has_value())
+						{
+							existing.duplicate_idx = idx;
+						}
+						matched = true;
 						break;
 					}
 				}
-				if (!dup)
+				if (!matched)
 				{
-					distinct.push_back(idx);
+					distinct.push_back(BlockerCandidate{ idx, std::nullopt });
 				}
 			}
 
@@ -191,32 +201,38 @@ namespace manaclub::rules
 			}
 
 			// Always preserve cheapest chump plus highest keyword/stat diversity blockers.
-			std::size_t cheapest = distinct.front();
-			int cheapest_val = creature_value(*blockers[cheapest]);
-			for (const std::size_t idx : distinct)
+			BlockerCandidate cheapest = distinct.front();
+			int cheapest_val = creature_value(*blockers[cheapest.primary_idx]);
+			for (const BlockerCandidate& cand : distinct)
 			{
-				const int v = creature_value(*blockers[idx]);
+				const int v = creature_value(*blockers[cand.primary_idx]);
 				if (v < cheapest_val)
 				{
 					cheapest_val = v;
-					cheapest = idx;
+					cheapest = cand;
 				}
 			}
 
 			std::sort(distinct.begin(), distinct.end(),
-				[&blockers](std::size_t a, std::size_t b) noexcept
+				[&blockers](const BlockerCandidate& a, const BlockerCandidate& b) noexcept
 				{
-					const int pa = blocker_diversity_priority(*blockers[a]);
-					const int pb = blocker_diversity_priority(*blockers[b]);
+					const int pa = blocker_diversity_priority(*blockers[a.primary_idx]);
+					const int pb = blocker_diversity_priority(*blockers[b.primary_idx]);
 					if (pa != pb)
 					{
 						return pa > pb;
 					}
-					return blockers[a]->perm->instance_id < blockers[b]->perm->instance_id;
+					return blockers[a.primary_idx]->perm->instance_id <
+						blockers[b.primary_idx]->perm->instance_id;
 				});
 
 			distinct.resize(max_distinct_blockers);
-			if (std::find(distinct.begin(), distinct.end(), cheapest) == distinct.end())
+			const auto found = std::find_if(distinct.begin(), distinct.end(),
+				[&cheapest](const BlockerCandidate& cand) noexcept
+				{
+					return cand.primary_idx == cheapest.primary_idx;
+				});
+			if (found == distinct.end())
 			{
 				distinct.back() = cheapest;
 			}
@@ -229,7 +245,8 @@ namespace manaclub::rules
 			const CardCatalog& catalog,
 			int defending_player,
 			std::span<const SnapshotEntry* const> attackers_in,
-			std::span<const SnapshotEntry* const> available_blockers)
+			std::span<const SnapshotEntry* const> available_blockers,
+			CombatPreviewScratch& combat_scratch)
 		{
 			if (attackers_in.empty() || available_blockers.empty())
 			{
@@ -344,7 +361,7 @@ namespace manaclub::rules
 					std::span<const BlockAssignment> opt_blocks)
 				{
 					preview_combat_outcomes_with_snapshot(
-						state, snap, catalog, single_atk_id, opt_blocks, preview_scratch);
+						state, snap, catalog, single_atk_id, opt_blocks, preview_scratch, combat_scratch);
 					if (preview_scratch.empty())
 					{
 						return;
@@ -408,14 +425,15 @@ namespace manaclub::rules
 						continue;
 					}
 
-					const std::vector<std::size_t> candidates =
-						select_distinct_blocker_indices(blockers, unused_legal);
+					const std::vector<BlockerCandidate> candidates =
+						select_distinct_blocker_candidates(blockers, unused_legal);
 
 					// Option 1: 1-blocker assignments (illegal for menace).
 					if (!has_menace)
 					{
-						for (const std::size_t bi : candidates)
+						for (const BlockerCandidate& cand : candidates)
 						{
+							const std::size_t bi = cand.primary_idx;
 							const std::array<std::size_t, 1> idx_arr = { bi };
 							const std::array<BlockAssignment, 1> blk_arr = {
 								BlockAssignment{ blockers[bi]->perm->instance_id, atk->perm->instance_id }
@@ -424,14 +442,24 @@ namespace manaclub::rules
 						}
 					}
 
-					// Option 2: 2-blocker assignments (including deathtouch + first_strike pairs
-					// and both blocker orderings when damage assignment order can change outcomes).
+					// Option 2: 2-blocker assignments (including identical-signature pairs,
+					// deathtouch + first_strike pairs, and both blocker orderings when order matters).
 					for (std::size_t i = 0; i < candidates.size(); ++i)
 					{
-						const std::size_t b1 = candidates[i];
+						const std::size_t b1 = candidates[i].primary_idx;
+						if (candidates[i].duplicate_idx.has_value())
+						{
+							const std::size_t b_dup = *candidates[i].duplicate_idx;
+							const std::array<std::size_t, 2> idx_arr = { b1, b_dup };
+							pair_blocks[0] = BlockAssignment{
+								blockers[b1]->perm->instance_id, atk->perm->instance_id };
+							pair_blocks[1] = BlockAssignment{
+								blockers[b_dup]->perm->instance_id, atk->perm->instance_id };
+							push_option(bs, idx_arr, pair_blocks);
+						}
 						for (std::size_t j = i + 1; j < candidates.size(); ++j)
 						{
-							const std::size_t b2 = candidates[j];
+							const std::size_t b2 = candidates[j].primary_idx;
 							const std::array<std::size_t, 2> idx_arr = { b1, b2 };
 							pair_blocks[0] = BlockAssignment{
 								blockers[b1]->perm->instance_id, atk->perm->instance_id };
@@ -476,7 +504,7 @@ namespace manaclub::rules
 			auto consider_final = [&](const std::vector<BlockAssignment>& cand_blocks)
 			{
 				preview_combat_outcomes_with_snapshot(
-					state, snap, catalog, all_attacker_ids, cand_blocks, preview_scratch);
+					state, snap, catalog, all_attacker_ids, cand_blocks, preview_scratch, combat_scratch);
 				const CombatScoreSummary summary =
 					score_combat_previews(state, snap, catalog, attacking_player, preview_scratch);
 				int def_score = -summary.attacker_score;
@@ -595,6 +623,7 @@ namespace manaclub::rules
 			};
 
 			std::vector<CombatOutcomePreview> eval_previews_scratch;
+			CombatPreviewScratch combat_scratch;
 			auto eval_attack_mask = [&](const std::vector<std::uint8_t>& mask) -> int
 			{
 				std::vector<const SnapshotEntry*> atk_entries;
@@ -614,9 +643,9 @@ namespace manaclub::rules
 
 				const std::vector<BlockAssignment> best_opp_blocks =
 					choose_blockers_with_snapshot(
-						state, snap, catalog, opp, atk_entries, opp_blockers);
+						state, snap, catalog, opp, atk_entries, opp_blockers, combat_scratch);
 				preview_combat_outcomes_with_snapshot(
-					state, snap, catalog, atk_ids, best_opp_blocks, eval_previews_scratch);
+					state, snap, catalog, atk_ids, best_opp_blocks, eval_previews_scratch, combat_scratch);
 				const CombatScoreSummary summary =
 					score_combat_previews(state, snap, catalog, ai_player, eval_previews_scratch);
 
@@ -703,39 +732,45 @@ namespace manaclub::rules
 			consider_mask(all_mask);
 
 			// Candidate 2: attackers that are solo non-negative against worst-case single/double block.
-			std::vector<std::uint8_t> safe_mask(eligible.size(), 0);
-			std::vector<std::uint8_t> vig_or_safe_mask(eligible.size(), 0);
-			std::array<int, 1> solo_id{};
-			for (std::size_t i = 0; i < eligible.size(); ++i)
+			if (eligible.size() > 1)
 			{
-				const SnapshotEntry* atk = eligible[i];
-				solo_id[0] = atk->perm->instance_id;
-				const std::array<const SnapshotEntry*, 1> solo_arr = { atk };
-				const std::vector<BlockAssignment> solo_blk =
-					choose_blockers_with_snapshot(
-						state, snap, catalog, opp, solo_arr, opp_blockers);
-				preview_combat_outcomes_with_snapshot(
-					state, snap, catalog, solo_id, solo_blk, eval_previews_scratch);
-				const CombatScoreSummary solo_sum =
-					score_combat_previews(state, snap, catalog, ai_player, eval_previews_scratch);
-				if (solo_sum.attacker_score >= 0)
+				std::vector<std::uint8_t> safe_mask(eligible.size(), 0);
+				std::vector<std::uint8_t> vig_or_safe_mask(eligible.size(), 0);
+				std::array<int, 1> solo_id{};
+				for (std::size_t i = 0; i < eligible.size(); ++i)
 				{
-					safe_mask[i] = 1;
-					vig_or_safe_mask[i] = 1;
+					const SnapshotEntry* atk = eligible[i];
+					solo_id[0] = atk->perm->instance_id;
+					const std::array<const SnapshotEntry*, 1> solo_arr = { atk };
+					const std::vector<BlockAssignment> solo_blk =
+						choose_blockers_with_snapshot(
+							state, snap, catalog, opp, solo_arr, opp_blockers, combat_scratch);
+					preview_combat_outcomes_with_snapshot(
+						state, snap, catalog, solo_id, solo_blk, eval_previews_scratch, combat_scratch);
+					const CombatScoreSummary solo_sum =
+						score_combat_previews(state, snap, catalog, ai_player, eval_previews_scratch);
+					if (solo_sum.attacker_score >= 0)
+					{
+						safe_mask[i] = 1;
+						vig_or_safe_mask[i] = 1;
+					}
+					else if (atk->keywords.has(Keyword::vigilance) && solo_sum.atk_loss_value == 0)
+					{
+						vig_or_safe_mask[i] = 1;
+					}
 				}
-				else if (atk->keywords.has(Keyword::vigilance) && solo_sum.atk_loss_value == 0)
+				if (safe_mask != all_mask)
 				{
-					vig_or_safe_mask[i] = 1;
+					consider_mask(safe_mask);
 				}
-			}
-			consider_mask(safe_mask);
-			if (vig_or_safe_mask != safe_mask)
-			{
-				consider_mask(vig_or_safe_mask);
+				if (vig_or_safe_mask != safe_mask && vig_or_safe_mask != all_mask)
+				{
+					consider_mask(vig_or_safe_mask);
+				}
 			}
 
 			// Candidate 3: single greedy improvement pass over best mask so far.
-			if (best_score < 50000)
+			if (eligible.size() > 1 && best_score < 50000)
 			{
 				std::vector<std::uint8_t> trial = best_mask;
 				for (std::size_t i = 0; i < eligible.size(); ++i)
@@ -790,8 +825,9 @@ namespace manaclub::rules
 					available_blockers.push_back(&entry);
 				}
 			}
+			CombatPreviewScratch combat_scratch;
 			return choose_blockers_with_snapshot(
-				state, snap, catalog, ai_player, attackers, available_blockers);
+				state, snap, catalog, ai_player, attackers, available_blockers, combat_scratch);
 		}
 	}
 }

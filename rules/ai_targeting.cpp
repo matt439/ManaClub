@@ -414,8 +414,7 @@ namespace manaclub::rules
 				for (const std::string& cid : lib)
 				{
 					const CardDef* ldef = catalog.find(cid);
-					if (ldef != nullptr && ldef->type == CardType::land &&
-						!ldef->enters_tapped && card_mana_colors(*ldef).size() == 1)
+					if (ldef != nullptr && is_basic_land_card(*ldef))
 					{
 						has_basic = true;
 						break;
@@ -534,7 +533,8 @@ namespace manaclub::rules
 						continue;
 					}
 					const int remaining_t = entry.toughness - perm.damage;
-					if (remaining_t <= primary_eff.amount)
+					if (!entry.keywords.has(Keyword::indestructible) &&
+						remaining_t <= primary_eff.amount)
 					{
 						int val = creature_value(entry) * 5;
 						if (is_in_combat_as_attacker_or_blocker(state, perm.instance_id))
@@ -655,7 +655,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					if (before_opp_attacks && !can_attack(state, perm, catalog))
+					if (before_opp_attacks && !snap.can_attack(state, entry))
 					{
 						continue;
 					}
@@ -896,7 +896,8 @@ namespace manaclub::rules
 					const SnapshotEntry* entry = snap.find(legal[i].id);
 					if (entry == nullptr || entry->perm->controller != opp) continue;
 					const int remaining_t = entry->toughness - entry->perm->damage;
-					if (remaining_t <= effect.amount)
+					if (!entry->keywords.has(Keyword::indestructible) &&
+						remaining_t <= effect.amount)
 					{
 						int s = creature_value(*entry) * 5;
 						if (is_in_combat_as_attacker_or_blocker(state, entry->perm->instance_id)) s += 20;
@@ -941,7 +942,10 @@ namespace manaclub::rules
 					const SnapshotEntry* entry = snap.find(legal[i].id);
 					if (entry == nullptr) continue;
 					const int remaining_t = entry->toughness - entry->perm->damage;
-					const int s = (remaining_t > effect.amount ? 100 : 0) - creature_value(*entry);
+					const bool survives =
+						entry->keywords.has(Keyword::indestructible) ||
+						remaining_t > effect.amount;
+					const int s = (survives ? 100 : 0) - creature_value(*entry);
 					if (best_idx < 0 || s > best_score)
 					{
 						best_score = s;

@@ -5147,3 +5147,700 @@ TEST_CASE("wave1c Rule 608.2b fizzle, graveyard identity, mana heuristics, and t
 		CHECK(static_cast<int>(m.battlefield.size()) == max_battlefield_permanents);
 	}
 }
+
+TEST_CASE("wave1c mid-combat preview parity after first-strike damage and 3+ blocker overflow")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("fs_ll_33", "Swift Saint", "2W", 3, 3,
+		{ Keyword::first_strike, Keyword::lifelink }));
+	catalog.add(make_creature("ds_33", "Twin Blade", "2W", 3, 3, { Keyword::double_strike }));
+	catalog.add(make_creature("ds_trmp_33", "Twin Trampler", "3G", 3, 3,
+		{ Keyword::double_strike, Keyword::trample }));
+	catalog.add(make_creature("wall_25", "Iron Wall", "2W", 2, 5));
+	catalog.add(make_creature("ds_dt_trmp", "Apex Viper", "4BG", 3, 3,
+		{ Keyword::double_strike, Keyword::deathtouch, Keyword::trample }));
+	catalog.add(make_creature("wall_24", "Bulwark", "2W", 2, 4));
+
+	SUBCASE("first-strike lifelink attacker with cleared blocker does not double-count in preview")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "fs_ll_33");
+		const int blk = add_perm(m, 1, "bear");
+		const std::array<int, 1> atks = { atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ blk, atk } };
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		pass_both(m, catalog); // resolves first-strike damage; enters combat_first_strike_damage
+
+		REQUIRE(m.phase == Phase::combat_first_strike_damage);
+		CHECK(find_permanent(m, blk) == nullptr);
+		CHECK(m.players[0].life == 23);
+
+		const auto mid_preview = preview_combat_outcomes(m, catalog, m.combat.attackers, m.combat.blocks);
+		REQUIRE(mid_preview.size() == 1);
+		CHECK(mid_preview[0].unblocked_damage_to_player == 0);
+		CHECK(mid_preview[0].trample_damage_to_player == 0);
+		CHECK(mid_preview[0].attacker_lifelink_gain == 0);
+		CHECK_FALSE(mid_preview[0].attacker_dies);
+
+		pass_both(m, catalog); // regular damage step
+		CHECK(m.players[0].life == 23);
+		CHECK(m.players[1].life == 20);
+		CHECK(find_permanent(m, atk) != nullptr);
+	}
+
+	SUBCASE("double_strike without trample and cleared blocker previews 0 unblocked damage")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "ds_33");
+		const int blk = add_perm(m, 1, "bear");
+		const std::array<int, 1> atks = { atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ blk, atk } };
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		pass_both(m, catalog);
+
+		REQUIRE(m.phase == Phase::combat_first_strike_damage);
+		CHECK(find_permanent(m, blk) == nullptr);
+		const auto mid_preview = preview_combat_outcomes(m, catalog, m.combat.attackers, m.combat.blocks);
+		REQUIRE(mid_preview.size() == 1);
+		CHECK(mid_preview[0].unblocked_damage_to_player == 0);
+		CHECK(mid_preview[0].trample_damage_to_player == 0);
+		CHECK_FALSE(mid_preview[0].attacker_dies);
+
+		pass_both(m, catalog);
+		CHECK(m.players[1].life == 20);
+		CHECK(find_permanent(m, atk) != nullptr);
+	}
+
+	SUBCASE("double_strike trample with cleared blocker previews only regular step damage")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "ds_trmp_33");
+		const int blk = add_perm(m, 1, "bear");
+		const std::array<int, 1> atks = { atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ blk, atk } };
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		pass_both(m, catalog);
+
+		REQUIRE(m.phase == Phase::combat_first_strike_damage);
+		const int life_after_fs = m.players[1].life;
+		CHECK(life_after_fs == 19); // 1 trample left after killing 2/2
+		const auto mid_preview = preview_combat_outcomes(m, catalog, m.combat.attackers, m.combat.blocks);
+		REQUIRE(mid_preview.size() == 1);
+		CHECK(mid_preview[0].unblocked_damage_to_player == 0);
+		CHECK(mid_preview[0].trample_damage_to_player == 3);
+		CHECK_FALSE(mid_preview[0].attacker_dies);
+
+		pass_both(m, catalog);
+		CHECK(life_after_fs - m.players[1].life == 3);
+	}
+
+	SUBCASE("first-strike attacker vs surviving wall does not double-hit wall in mid-combat preview")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "knight"); // 2/2 first_strike
+		const int blk = add_perm(m, 1, "wall_25");
+		const std::array<int, 1> atks = { atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ blk, atk } };
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		pass_both(m, catalog);
+
+		REQUIRE(m.phase == Phase::combat_first_strike_damage);
+		REQUIRE(find_permanent(m, blk) != nullptr);
+		CHECK(find_permanent(m, blk)->damage == 2);
+		const auto mid_preview = preview_combat_outcomes(m, catalog, m.combat.attackers, m.combat.blocks);
+		REQUIRE(mid_preview.size() == 1);
+		CHECK(mid_preview[0].attacker_dies);
+		CHECK(mid_preview[0].dead_blocker_ids.empty());
+
+		pass_both(m, catalog);
+		CHECK(find_permanent(m, atk) == nullptr);
+		REQUIRE(find_permanent(m, blk) != nullptr);
+		CHECK(find_permanent(m, blk)->damage == 2);
+	}
+
+	SUBCASE("3-blocker and 4-blocker gang blocks overflow inline preview storage cleanly")
+	{
+		auto verify_gang = [&](const char* atk_id, const std::vector<const char*>& blk_ids,
+			int expected_trample, bool expected_atk_dies, std::size_t expected_dead_blks)
+		{
+			MatchState m;
+			m.phase = Phase::combat_attackers;
+			m.active_player = 0;
+			m.priority_player = 0;
+			const int atk = add_perm(m, 0, atk_id);
+			std::vector<BlockAssignment> blks;
+			for (const char* cid : blk_ids)
+			{
+				blks.push_back(BlockAssignment{ add_perm(m, 1, cid), atk });
+			}
+			const std::array<int, 1> atks = { atk };
+			const auto preview = preview_combat_outcomes(m, catalog, atks, blks);
+			REQUIRE(preview.size() == 1);
+			CHECK(preview[0].trample_damage_to_player == expected_trample);
+			CHECK(preview[0].attacker_dies == expected_atk_dies);
+			CHECK(preview[0].dead_blocker_ids.size() == expected_dead_blks);
+
+			REQUIRE(declare_attackers(m, catalog, 0, atks));
+			pass_both(m, catalog);
+			REQUIRE(declare_blockers(m, catalog, 1, blks));
+			pass_both(m, catalog);
+			if (!match_over(m) && m.phase == Phase::combat_first_strike_damage)
+			{
+				pass_both(m, catalog);
+			}
+			CHECK(20 - m.players[1].life == preview[0].trample_damage_to_player);
+			CHECK((find_permanent(m, atk) == nullptr) == preview[0].attacker_dies);
+			for (const BlockAssignment& b : blks)
+			{
+				const bool expected_dead =
+					std::find(preview[0].dead_blocker_ids.begin(), preview[0].dead_blocker_ids.end(), b.blocker_id)
+					!= preview[0].dead_blocker_ids.end();
+				CHECK((find_permanent(m, b.blocker_id) == nullptr) == expected_dead);
+			}
+		};
+
+		// 3x 2/4s vs 3/3 double_strike deathtouch trample: FS assigns 1 DT each (all 3 die); Reg tramples 3.
+		verify_gang("ds_dt_trmp", { "wall_24", "wall_24", "wall_24" }, 3, false, 3);
+		// 4x 2/2 bears vs 5/4 trample rhino: rhino kills first 2 bears, dies to 8 damage, tramples 0.
+		verify_gang("rhino", { "bear", "bear", "bear", "bear" }, 0, true, 2);
+	}
+}
+
+TEST_CASE("wave1c AI combat identical-blocker deduplication and single-attacker path")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("menace_33", "Dread Stalker", "2R", 3, 3, { Keyword::menace }));
+	catalog.add(make_creature("brute_33", "Iron Brute", "2G", 3, 3));
+
+	SUBCASE("AI uses two identical creatures to double-block a menace attacker")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[1].life = 3;
+		const int atk = add_perm(m, 0, "menace_33");
+		const int b1 = add_perm(m, 1, "bear");
+		const int b2 = add_perm(m, 1, "bear");
+
+		REQUIRE(declare_attackers(m, catalog, 0, std::array<int, 1>{ atk }));
+		pass_both(m, catalog);
+		REQUIRE(needs_blocker_declaration(m));
+
+		const AiDecision dec = choose_ai_action(m, catalog, 1, AiDifficulty::master);
+		REQUIRE(dec.kind == AiActionKind::declare_blockers);
+		REQUIRE(dec.blocks.size() == 2);
+		CHECK(dec.blocks[0].blocker_id != dec.blocks[1].blocker_id);
+		CHECK(((dec.blocks[0].blocker_id == b1 && dec.blocks[1].blocker_id == b2) ||
+			(dec.blocks[0].blocker_id == b2 && dec.blocks[1].blocker_id == b1)));
+		CHECK(declare_blockers(m, catalog, 1, dec.blocks));
+	}
+
+	SUBCASE("AI collapses 3+ identical tokens while still legally double-blocking menace")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[1].life = 3;
+		const int atk = add_perm(m, 0, "menace_33");
+		for (int i = 0; i < 3; ++i)
+		{
+			const int tok = add_perm(m, 1, "tok_soldier");
+			find_permanent(m, tok)->is_token = true;
+		}
+
+		REQUIRE(declare_attackers(m, catalog, 0, std::array<int, 1>{ atk }));
+		pass_both(m, catalog);
+		const AiDecision dec = choose_ai_action(m, catalog, 1, AiDifficulty::master);
+		REQUIRE(dec.kind == AiActionKind::declare_blockers);
+		REQUIRE(dec.blocks.size() == 2);
+		CHECK(dec.blocks[0].blocker_id != dec.blocks[1].blocker_id);
+		CHECK(declare_blockers(m, catalog, 1, dec.blocks));
+	}
+
+	SUBCASE("AI double-blocks a non-menace 3/3 with two identical 2/2 creatures")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[1].life = 20;
+		const int atk = add_perm(m, 0, "brute_33");
+		const int b1 = add_perm(m, 1, "bear");
+		const int b2 = add_perm(m, 1, "bear");
+
+		REQUIRE(declare_attackers(m, catalog, 0, std::array<int, 1>{ atk }));
+		pass_both(m, catalog);
+		const AiDecision dec = choose_ai_action(m, catalog, 1, AiDifficulty::master);
+		REQUIRE(dec.kind == AiActionKind::declare_blockers);
+		REQUIRE(dec.blocks.size() == 2);
+		CHECK(dec.blocks[0].blocker_id != dec.blocks[1].blocker_id);
+		CHECK(((dec.blocks[0].blocker_id == b1 && dec.blocks[1].blocker_id == b2) ||
+			(dec.blocks[0].blocker_id == b2 && dec.blocks[1].blocker_id == b1)));
+		CHECK(declare_blockers(m, catalog, 1, dec.blocks));
+	}
+
+	SUBCASE("single eligible attacker exercises skip path cleanly")
+	{
+		MatchState m_open;
+		m_open.phase = Phase::combat_attackers;
+		m_open.active_player = 0;
+		m_open.priority_player = 0;
+		const int guard_id = add_perm(m_open, 0, "guard"); // 2/3 vigilance
+		const AiDecision open_dec = choose_ai_action(m_open, catalog, 0, AiDifficulty::master);
+		REQUIRE(open_dec.kind == AiActionKind::declare_attackers);
+		CHECK(open_dec.attackers == std::vector<int>{ guard_id });
+
+		MatchState m_bad;
+		m_bad.phase = Phase::combat_attackers;
+		m_bad.active_player = 0;
+		m_bad.priority_player = 0;
+		add_perm(m_bad, 0, "bear");
+		add_perm(m_bad, 1, "giant"); // 3/4 eats bear cleanly
+		const AiDecision bad_dec = choose_ai_action(m_bad, catalog, 0, AiDifficulty::master);
+		REQUIRE(bad_dec.kind == AiActionKind::declare_attackers);
+		CHECK(bad_dec.attackers.empty());
+	}
+}
+
+TEST_CASE("wave1c AI targeting parity for indestructible, fetch_basic_land, sacrifice, and tap abilities")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("ind_22", "Steel Cub", "2W", 2, 2, { Keyword::indestructible }));
+	CardDef x_bolt = make_spell("x_bolt", "X Bolt", "R", CardType::instant, EffectKind::deal_damage, 0);
+	x_bolt.has_x_cost = true;
+	x_bolt.effect.use_x = true;
+	catalog.add(x_bolt);
+	catalog.add(make_spell("fetch_land", "Wild Search", "1G", CardType::sorcery, EffectKind::fetch_basic_land, 1));
+
+	SUBCASE("burn targeting excludes indestructible creatures from lethal kills")
+	{
+		MatchState m_both;
+		m_both.phase = Phase::main_2;
+		m_both.active_player = 0;
+		m_both.priority_player = 0;
+		m_both.players[0].library = { "plains" };
+		m_both.players[1].library = { "plains" };
+		add_perm(m_both, 1, "ind_22");
+		const int bear_id = add_perm(m_both, 1, "bear");
+		add_perm(m_both, 0, "mountain");
+		m_both.players[0].hand = { "bolt" };
+
+		const AiDecision dec_both = choose_ai_action(m_both, catalog, 0, AiDifficulty::master);
+		REQUIRE(dec_both.kind == AiActionKind::cast_spell);
+		CHECK(dec_both.target == Target{ TargetKind::permanent, bear_id });
+
+		MatchState m_only_ind;
+		m_only_ind.phase = Phase::main_2;
+		m_only_ind.active_player = 0;
+		m_only_ind.priority_player = 0;
+		m_only_ind.players[0].library = { "plains" };
+		m_only_ind.players[1].library = { "plains" };
+		const int ind_id = add_perm(m_only_ind, 1, "ind_22");
+		add_perm(m_only_ind, 0, "mountain");
+		m_only_ind.players[0].hand = { "bolt" };
+
+		const AiDecision dec_only = choose_ai_action(m_only_ind, catalog, 0, AiDifficulty::master);
+		if (dec_only.kind == AiActionKind::cast_spell)
+		{
+			CHECK(dec_only.target != Target{ TargetKind::permanent, ind_id });
+		}
+	}
+
+	SUBCASE("X-burn ignores indestructible creature for lethal check")
+	{
+		MatchState m_only_ind;
+		m_only_ind.phase = Phase::main_1;
+		m_only_ind.active_player = 0;
+		m_only_ind.priority_player = 0;
+		m_only_ind.players[0].library = { "plains" };
+		m_only_ind.players[1].library = { "plains" };
+		add_perm(m_only_ind, 1, "ind_22");
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(m_only_ind, 0, "mountain");
+		}
+		m_only_ind.players[0].hand = { "x_bolt" };
+		const AiDecision dec_only = choose_ai_action(m_only_ind, catalog, 0, AiDifficulty::master);
+		CHECK(dec_only.kind == AiActionKind::pass);
+
+		MatchState m_both;
+		m_both.phase = Phase::main_1;
+		m_both.active_player = 0;
+		m_both.priority_player = 0;
+		m_both.players[0].library = { "plains" };
+		m_both.players[1].library = { "plains" };
+		add_perm(m_both, 1, "ind_22");
+		const int bear_id = add_perm(m_both, 1, "bear");
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(m_both, 0, "mountain");
+		}
+		m_both.players[0].hand = { "x_bolt" };
+		const AiDecision dec_both = choose_ai_action(m_both, catalog, 0, AiDifficulty::master);
+		REQUIRE(dec_both.kind == AiActionKind::cast_spell);
+		CHECK(dec_both.target == Target{ TargetKind::permanent, bear_id });
+		CHECK(dec_both.chosen_x == 2);
+	}
+
+	SUBCASE("forced self-damage trigger prefers indestructible creature")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int bear_id = add_perm(m, 0, "bear");
+		const int ind_id = add_perm(m, 0, "ind_22");
+		PendingTrigger trig;
+		trig.controller = 0;
+		trig.source_card_id = "bolt";
+		trig.source_permanent_id = bear_id;
+		trig.event = TriggerEvent::when_enters;
+		trig.effect = SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::friendly_creature };
+		m.pending_triggers.push_back(trig);
+
+		const AiDecision dec = choose_ai_action(m, catalog, 0, AiDifficulty::master);
+		REQUIRE(dec.kind == AiActionKind::choose_trigger_target);
+		CHECK(dec.target == Target{ TargetKind::permanent, ind_id });
+	}
+
+	SUBCASE("fetch_basic_land uses is_basic_land_card and ignores non-basic dual lands")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "dual_wu", "dual_rg" };
+		m.players[1].library = { "plains" };
+		add_perm(m, 0, "forest");
+		add_perm(m, 0, "forest");
+		m.players[0].hand = { "fetch_land" };
+
+		const AiDecision no_basic = choose_ai_action(m, catalog, 0, AiDifficulty::master);
+		CHECK(no_basic.kind == AiActionKind::pass);
+
+		m.players[0].library.push_back("plains");
+		const AiDecision with_basic = choose_ai_action(m, catalog, 0, AiDifficulty::master);
+		CHECK(with_basic.kind == AiActionKind::cast_spell);
+	}
+
+	SUBCASE("AI prefers token for sacrifice_creature, respects lord buff in forced sacrifice, and keeps 3+ power untapped")
+	{
+		CardDef sac_draw = make_spell("sac_draw", "Dark Bargain", "1B", CardType::sorcery, EffectKind::draw_cards, 2);
+		sac_draw.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
+		catalog.add(sac_draw);
+
+		MatchState m_sac;
+		m_sac.phase = Phase::main_1;
+		m_sac.active_player = 0;
+		m_sac.priority_player = 0;
+		m_sac.players[0].library = { "plains", "plains", "plains" };
+		m_sac.players[1].library = { "plains" };
+		add_perm(m_sac, 0, "bear");
+		const int tok_id = add_perm(m_sac, 0, "tok_soldier");
+		find_permanent(m_sac, tok_id)->is_token = true;
+		add_perm(m_sac, 0, "swamp");
+		add_perm(m_sac, 0, "swamp");
+		m_sac.players[0].hand = { "sac_draw" };
+
+		const AiDecision sac_dec = choose_ai_action(m_sac, catalog, 0, AiDifficulty::master);
+		REQUIRE(sac_dec.kind == AiActionKind::cast_spell);
+		CHECK(sac_dec.additional_cost_perm_id == tok_id);
+
+		CardDef knight_11 = make_creature("knight_11", "Squire", "W", 1, 1);
+		knight_11.subtypes = { "knight" };
+		catalog.add(knight_11);
+		CardDef knight_banner;
+		knight_banner.id = "knight_banner";
+		knight_banner.name = "Order Banner";
+		knight_banner.cost = parse_mana_cost("2W");
+		knight_banner.type = CardType::enchantment;
+		knight_banner.static_buffs.push_back(StaticBuffDef{
+			StaticBuffScope::friendly_creatures, "knight", 3, 3, {} });
+		catalog.add(knight_banner);
+
+		MatchState m_fsac;
+		m_fsac.phase = Phase::main_1;
+		m_fsac.active_player = 0;
+		m_fsac.priority_player = 0;
+		add_perm(m_fsac, 0, "knight_banner");
+		add_perm(m_fsac, 0, "knight_11"); // buffed to 4/4
+		const int plain_bear = add_perm(m_fsac, 0, "bear");
+		m_fsac.pending_sacrifice = PendingSacrifice{ 0, 1 };
+
+		const AiDecision fsac_dec = choose_ai_action(m_fsac, catalog, 0, AiDifficulty::master);
+		REQUIRE(fsac_dec.kind == AiActionKind::forced_sacrifice);
+		CHECK(fsac_dec.perm_id == plain_bear);
+
+		CardDef tapper = make_creature("tapper_33", "Strong Tapper", "2W", 3, 3);
+		ActivatedAbilityDef ping_self;
+		ping_self.label = "Gain 1";
+		ping_self.tap = true;
+		ping_self.effect = SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target };
+		tapper.activated_abilities.push_back(ping_self);
+		catalog.add(tapper);
+
+		MatchState m_tap;
+		m_tap.phase = Phase::main_1;
+		m_tap.active_player = 0;
+		m_tap.priority_player = 0;
+		m_tap.players[0].library = { "plains" };
+		m_tap.players[1].library = { "plains" };
+		add_perm(m_tap, 0, "tapper_33");
+		const AiDecision tap_dec = choose_ai_action(m_tap, catalog, 0, AiDifficulty::master);
+		CHECK(tap_dec.kind != AiActionKind::activate_ability);
+	}
+}
+
+TEST_CASE("wave1c supplementary P0 gaps: dual opponent Ward, Flashback X+Ward, Flashback 608.2b fizzle, and demand/utility mana")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef ward_bear = make_creature("ward_bear", "Ward Bear", "1G", 2, 2);
+	ward_bear.ward_cost = 2;
+	catalog.add(ward_bear);
+
+	CardDef x_fight = make_spell("x_fight", "Dual X Fight", "G", CardType::sorcery, EffectKind::fight, 0);
+	x_fight.has_x_cost = true;
+	x_fight.effect.use_x = true;
+	catalog.add(x_fight);
+
+	CardDef fb_x = make_spell("fb_x", "Echo Blaze", "R", CardType::sorcery, EffectKind::deal_damage, 0);
+	fb_x.has_x_cost = true;
+	fb_x.effect.use_x = true;
+	fb_x.flashback_cost = parse_mana_cost("1R");
+	catalog.add(fb_x);
+
+	SUBCASE("dual distinct opponent Ward targets stack in max_affordable_x and enforce payment")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int opp_w1 = add_perm(m, 1, "ward_bear");
+		const int opp_w2 = add_perm(m, 1, "ward_bear");
+		add_perm(m, 0, "forest");
+		for (int i = 0; i < 5; ++i)
+		{
+			add_perm(m, 0, "plains");
+		}
+		m.players[0].hand = { "x_fight" };
+
+		// 6 mana total; base G (1) + Ward(2) + Ward(2) = 5 -> max X = 1.
+		const Target t1{ TargetKind::permanent, opp_w1 };
+		const Target t2{ TargetKind::permanent, opp_w2 };
+		CHECK(effective_cast_cost(m, catalog, 0, catalog.require("x_fight"), t1, t2).total() == 5);
+		CHECK(max_affordable_x(m, catalog, 0, 0, t1, false, t2) == 1);
+	}
+
+	SUBCASE("Flashback max_affordable_x deducts opponent Ward and rolls back atomically on failure")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int opp_w = add_perm(m, 1, "ward_bear");
+		const int m1 = add_perm(m, 0, "mountain");
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(m, 0, "plains");
+		}
+		m.players[0].mana_pool.add(ManaColor::red, 1);
+		m.players[0].graveyard = { "fb_x" };
+
+		// 6 total mana; Flashback base 1R (2) + Ward (2) = 4 -> max X = 2.
+		const Target t{ TargetKind::permanent, opp_w };
+		CHECK(max_affordable_x(m, catalog, 0, 0, t, true) == 2);
+
+		CastOptions fail_opts;
+		fail_opts.target = t;
+		fail_opts.chosen_x = 3;
+		CHECK_FALSE(cast_flashback(m, catalog, 0, 0, fail_opts));
+		CHECK_FALSE(find_permanent(m, m1)->tapped);
+		CHECK(m.players[0].mana_pool.total() == 1);
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "fb_x" });
+		CHECK(m.players[0].exile.empty());
+
+		CastOptions ok_opts;
+		ok_opts.target = t;
+		ok_opts.chosen_x = 2;
+		REQUIRE(cast_flashback(m, catalog, 0, 0, ok_opts));
+		pass_both(m, catalog);
+		CHECK(find_permanent(m, opp_w) == nullptr);
+		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_x" });
+	}
+
+	SUBCASE("Flashback Rule 608.2b full fizzle skips untargeted trailing effects and exiles")
+	{
+		CardDef fb_cantrip;
+		fb_cantrip.id = "fb_cantrip";
+		fb_cantrip.name = "Echo Cantrip";
+		fb_cantrip.cost = parse_mana_cost("R");
+		fb_cantrip.flashback_cost = parse_mana_cost("1R");
+		fb_cantrip.type = CardType::instant;
+		fb_cantrip.effects = {
+			SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature },
+			SpellEffect{ EffectKind::draw_cards, 2, 0, 0, EffectTarget::default_target },
+			SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target },
+		};
+		catalog.add(fb_cantrip);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "plains" };
+		const int bear_id = add_perm(m, 1, "bear");
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "mountain");
+		m.players[0].graveyard = { "fb_cantrip" };
+		m.players[0].hand = { "bolt" };
+
+		CastOptions opts;
+		opts.target = Target{ TargetKind::permanent, bear_id };
+		REQUIRE(cast_flashback(m, catalog, 0, 0, opts));
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, bear_id }));
+		pass_both(m, catalog); // bolt kills bear
+		pass_both(m, catalog); // fb_cantrip fizzles
+		CHECK(m.players[0].hand.empty());
+		CHECK(m.players[0].library.size() == 2);
+		CHECK(m.players[0].life == 20);
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "bolt" });
+		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_cantrip" });
+	}
+
+	SUBCASE("plan_auto_tap respects flashback and usable activated-ability future demand")
+	{
+		CardDef dual_wu_u;
+		dual_wu_u.id = "dual_wu_u";
+		dual_wu_u.name = "Bright Harbor";
+		dual_wu_u.type = CardType::land;
+		dual_wu_u.produces_colors = { ManaColor::white, ManaColor::blue };
+		catalog.add(dual_wu_u);
+
+		CardDef dual_wr_u;
+		dual_wr_u.id = "dual_wr_u";
+		dual_wr_u.name = "Sun Forge";
+		dual_wr_u.type = CardType::land;
+		dual_wr_u.produces_colors = { ManaColor::white, ManaColor::red };
+		catalog.add(dual_wr_u);
+
+		CardDef fb_blue = make_spell("fb_blue", "Echo Freeze", "U", CardType::instant, EffectKind::tap_creature);
+		fb_blue.flashback_cost = parse_mana_cost("1U");
+		catalog.add(fb_blue);
+
+		CardDef blue_sink = make_creature("blue_sink", "Blue Mage", "1", 1, 1);
+		ActivatedAbilityDef draw_ab;
+		draw_ab.label = "Draw";
+		draw_ab.mana_cost = parse_mana_cost("U");
+		draw_ab.tap = true;
+		draw_ab.once_per_turn = true;
+		draw_ab.effect = SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target };
+		blue_sink.activated_abilities.push_back(draw_ab);
+		catalog.add(blue_sink);
+
+		// Graveyard flashback demand preserves U dual land over plain W land.
+		MatchState m_fb;
+		m_fb.phase = Phase::main_1;
+		m_fb.active_player = 0;
+		m_fb.priority_player = 0;
+		const int dual_fb = add_perm(m_fb, 0, "dual_wu_u");
+		const int plains_fb = add_perm(m_fb, 0, "plains");
+		m_fb.players[0].graveyard = { "fb_blue" };
+		const auto plan_fb = plan_auto_tap(m_fb, catalog, 0, parse_mana_cost("1"));
+		REQUIRE(plan_fb.has_value());
+		REQUIRE(plan_fb->size() == 1);
+		CHECK((*plan_fb)[0] == plains_fb);
+		CHECK((*plan_fb)[0] != dual_fb);
+
+		// Use two 2-color lands so zero U demand falls back to lower instance_id (dual_ab).
+		MatchState m_ab;
+		m_ab.phase = Phase::main_1;
+		m_ab.active_player = 0;
+		m_ab.priority_player = 0;
+		const int dual_ab = add_perm(m_ab, 0, "dual_wu_u");
+		const int dual_wr_ab = add_perm(m_ab, 0, "dual_wr_u");
+		const int mage_id = add_perm(m_ab, 0, "blue_sink", false);
+		const auto plan_ready = plan_auto_tap(m_ab, catalog, 0, parse_mana_cost("W"));
+		REQUIRE(plan_ready.has_value());
+		REQUIRE(plan_ready->size() == 1);
+		CHECK((*plan_ready)[0] == dual_wr_ab);
+
+		find_permanent(m_ab, mage_id)->summoning_sick = true;
+		const auto plan_sick = plan_auto_tap(m_ab, catalog, 0, parse_mana_cost("W"));
+		REQUIRE(plan_sick.has_value());
+		REQUIRE(plan_sick->size() == 1);
+		CHECK((*plan_sick)[0] == dual_ab);
+
+		find_permanent(m_ab, mage_id)->summoning_sick = false;
+		find_permanent(m_ab, mage_id)->activated_mask_this_turn = 1u;
+		const auto plan_used = plan_auto_tap(m_ab, catalog, 0, parse_mana_cost("W"));
+		REQUIRE(plan_used.has_value());
+		REQUIRE(plan_used->size() == 1);
+		CHECK((*plan_used)[0] == dual_ab);
+	}
+
+	SUBCASE("declare_attackers and declare_blockers snapshot validation rejects illegal declarations")
+	{
+		catalog.add(make_creature("menace_33", "Dread Stalker", "2R", 3, 3, { Keyword::menace }));
+		catalog.add(make_creature("shy_22", "Shy", "1W", 2, 2, { Keyword::cant_attack }));
+
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int vig_id = add_perm(m, 0, "guard");
+		const int menace_id = add_perm(m, 0, "menace_33");
+		const int shy_id = add_perm(m, 0, "shy_22");
+		const int sick_id = add_perm(m, 0, "bear", true);
+		const int b1 = add_perm(m, 1, "bear");
+		const int b2 = add_perm(m, 1, "bear");
+
+		CHECK_FALSE(declare_attackers(m, catalog, 0, std::array<int, 1>{ shy_id }));
+		CHECK_FALSE(declare_attackers(m, catalog, 0, std::array<int, 1>{ sick_id }));
+		CHECK_FALSE(declare_attackers(m, catalog, 0, std::array<int, 2>{ vig_id, vig_id }));
+
+		REQUIRE(declare_attackers(m, catalog, 0, std::array<int, 2>{ vig_id, menace_id }));
+		CHECK_FALSE(find_permanent(m, vig_id)->tapped);
+		CHECK(find_permanent(m, menace_id)->tapped);
+
+		pass_both(m, catalog);
+		REQUIRE(needs_blocker_declaration(m));
+
+		CHECK_FALSE(declare_blockers(m, catalog, 1, std::array<BlockAssignment, 1>{
+			BlockAssignment{ b1, menace_id } }));
+		CHECK_FALSE(declare_blockers(m, catalog, 1, std::array<BlockAssignment, 2>{
+			BlockAssignment{ b1, vig_id }, BlockAssignment{ b1, menace_id } }));
+		CHECK_FALSE(declare_blockers(m, catalog, 1, std::array<BlockAssignment, 1>{
+			BlockAssignment{ shy_id, vig_id } }));
+		CHECK_FALSE(declare_blockers(m, catalog, 1, std::array<BlockAssignment, 1>{
+			BlockAssignment{ b1, shy_id } }));
+		CHECK(declare_blockers(m, catalog, 1, std::array<BlockAssignment, 2>{
+			BlockAssignment{ b1, menace_id }, BlockAssignment{ b2, menace_id } }));
+	}
+}

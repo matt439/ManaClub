@@ -48,6 +48,7 @@ namespace manaclub::game
 		PostFxController post_fx;
 		std::uint64_t& next_seed = model.next_seed;
 		bool& victory_shown_this_session = model.victory_shown_this_session;
+		std::string& last_lost_npc_id = model.last_lost_npc_id;
 		bool initialized = false;
 
 		GameSession() = default;
@@ -103,6 +104,10 @@ namespace manaclub::game
 		void trigger_rumble(float low_freq, float high_freq, float seconds = 0.12f) noexcept;
 		void stop_rumble() noexcept;
 		std::uint64_t next_rng_seed() noexcept;
+
+		const std::string& get_last_lost_npc_id() const noexcept { return this->model.get_last_lost_npc_id(); }
+		void set_last_lost_npc_id(std::string npc_id) { this->model.set_last_lost_npc_id(std::move(npc_id)); }
+		void clear_last_lost_npc_id() noexcept { this->model.clear_last_lost_npc_id(); }
 
 		bool has_warning() const noexcept { return this->model.has_warning(); }
 		const std::string& last_warning() const noexcept { return this->model.last_warning(); }

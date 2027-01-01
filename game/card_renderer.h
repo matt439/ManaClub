@@ -7,8 +7,10 @@
 #include "rules/card.h"
 #include "rules/match.h"
 
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -120,6 +122,28 @@ namespace manaclub::game
 		float camera_scale = 1.0f,
 		float view_height = logical_height);
 
+	struct CompactCreatureTileItem
+	{
+		labrador::RectangleF rect;
+		const rules::Permanent* perm = nullptr;
+		const rules::CardDef* def = nullptr;
+		TileHighlight highlight = TileHighlight::normal;
+		float flash_alpha = 0.0f;
+		const TokenStackVisual* stack = nullptr;
+		int attached_count = 0;
+		bool show_act_badge = false;
+		bool foiled = false;
+	};
+
+	struct HandCardTileItem
+	{
+		labrador::RectangleF rect;
+		const rules::CardDef* def = nullptr;
+		bool playable = false;
+		bool selected = false;
+		bool foiled = false;
+	};
+
 	void draw_compact_creature_tile(
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources,
@@ -135,7 +159,26 @@ namespace manaclub::game
 		const rules::MatchState* match = nullptr,
 		const rules::CardCatalog* catalog = nullptr,
 		int attached_count = 0,
-		bool show_act_badge = false);
+		bool show_act_badge = false,
+		bool foiled = false,
+		float anim_time = 0.0f,
+		bool reduce_motion = false);
+
+	// Texture-grouped batch pass across creature tiles (backdrops -> art ->
+	// overlays -> text -> hit flashes) to cut WebGL2/D3D11 draw batch flushes.
+	// Falls back to painter's order if tiles overlap.
+	void draw_compact_creature_tiles_batched(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		std::span<const CompactCreatureTileItem> items,
+		const PaletteColours& palette,
+		const PackAssets* assets = nullptr,
+		const rules::MatchState* match = nullptr,
+		const rules::CardCatalog* catalog = nullptr,
+		float anim_time = 0.0f,
+		bool reduce_motion = false,
+		std::vector<DeferredUiText>* external_text = nullptr);
 
 	void draw_hand_card_tile(
 		labrador::DrawList& list,
@@ -146,7 +189,23 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		bool playable,
 		bool selected,
-		const PackAssets* assets = nullptr);
+		const PackAssets* assets = nullptr,
+		bool foiled = false,
+		float anim_time = 0.0f,
+		bool reduce_motion = false);
+
+	// Texture-grouped batch pass across hand cards (backdrops -> art ->
+	// overlays -> text) drawing unselected cards before selected cards.
+	// Falls back to painter's order within any overlapping subset.
+	void draw_hand_card_tiles_batched(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		std::span<const HandCardTileItem> items,
+		const PaletteColours& palette,
+		const PackAssets* assets = nullptr,
+		float anim_time = 0.0f,
+		bool reduce_motion = false);
 
 	void draw_card_inspector_overlay(
 		labrador::DrawList& list,
@@ -168,5 +227,8 @@ namespace manaclub::game
 		std::string_view attached_summary = {},
 		float view_height = logical_height,
 		float rules_scroll_offset = 0.0f,
-		bool show_reminders = true);
+		bool show_reminders = true,
+		bool foiled = false,
+		float anim_time = 0.0f,
+		bool reduce_motion = false);
 }

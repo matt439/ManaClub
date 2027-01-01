@@ -438,7 +438,7 @@
       "title": "Dig for the Spark",
       "difficulty": "medium",
       "description": "You only have 2 mana and an indestructible blocker in the way.",
-      "hint": "Cycle Spark Skirmisher to draw Cinder Bolt, then cast it on your opponent!",
+      "hint": "Cycle Spark Cyclist to draw Cinder Bolt, then cast it on your opponent!",
       "reward_currency": 45,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -477,8 +477,8 @@
       "par_actions": 2,
       "hints": [
         "You have 2 mana and an indestructible blocker in front of you.",
-        "Spark Skirmisher has Cycling R\u2014discard it to draw the top card of your library.",
-        "Cycle Spark Skirmisher to draw Cinder Bolt, then cast it on your opponent!"
+        "Spark Cyclist has Cycling R\u2014discard it to draw the top card of your library.",
+        "Cycle Spark Cyclist to draw Cinder Bolt, then cast it on your opponent!"
       ]
     },
     {
@@ -1120,8 +1120,8 @@
       "id": "pz_hard_fetch_prowess",
       "title": "Landfall Spark",
       "difficulty": "hard",
-      "description": "Thin your library in Main 1 so combat damage draws the kill.",
-      "hint": "Cast Wild Compass in Main 1, attack with all three, then cast Cinder Bolt in Main 2!",
+      "description": "Trigger Cinderfall Scout's Landfall and thin your library so combat draws exact 10 lethal.",
+      "hint": "Cast Wild Compass in Main 1 (pinging face via Pyre Weaver and Landfall), attack with all four, then cast Cinder Bolt in Main 2!",
       "reward_currency": 80,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -1150,6 +1150,9 @@
           {
             "card_id": "demo_spark_scholar",
             "summoning_sick": true
+          },
+          {
+            "card_id": "demo_cinderfall_scout"
           }
         ],
         "graveyard": [],
@@ -1159,7 +1162,7 @@
         ]
       },
       "opponent": {
-        "life": 8,
+        "life": 10,
         "hand": [],
         "battlefield": [],
         "graveyard": [],
@@ -1169,9 +1172,9 @@
       },
       "par_actions": 3,
       "hints": [
-        "Wild Compass fetches the basic land sitting on top of your library.",
+        "Wild Compass fetches the basic land sitting on top of your library, triggering Cinderfall Scout's Landfall.",
         "Removing that land guarantees Cloud Thief draws Cinder Bolt on combat damage.",
-        "Cast Wild Compass in Main 1, attack with all three, then cast Cinder Bolt in Main 2!"
+        "Cast Wild Compass in Main 1 (pinging face via Pyre Weaver and Landfall), attack with all four, then cast Cinder Bolt in Main 2!"
       ]
     },
     {
@@ -1477,11 +1480,11 @@
       "title": "Second Wind in Main 2",
       "difficulty": "hard",
       "description": "Win by Turn 3 while keeping Tide Choice up to stop Cinder Bolt.",
-      "hint": "Cycle Spark Skirmisher, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!",
+      "hint": "Cycle Spark Cyclist, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!",
       "hints": [
         "You only have 4 mana in Main 2 and 2 life\u2014spending 3 mana on flashback now leaves you unable to stop lethal burn.",
-        "Cycling Spark Skirmisher (R) draws Cinder Bolt (R), leaving 1U up for Tide Choice.",
-        "Cycle Spark Skirmisher, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!"
+        "Cycling Spark Cyclist (R) draws Cinder Bolt (R), leaving 1U up for Tide Choice.",
+        "Cycle Spark Cyclist, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!"
       ],
       "par_actions": 4,
       "reward_currency": 100,
@@ -1533,6 +1536,174 @@
         "library": [
           "demo_mountain",
           "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_easy_blockers_tempo",
+      "title": "Mid-Combat Opening",
+      "difficulty": "easy",
+      "description": "Play starts in Declare Blockers—burn face now, neutralize the golem in Main 2, and swing for exact 5 on Turn 3.",
+      "hint": "Cast Cinder Bolt at your opponent during Declare Blockers, cast Quiet Shackles on Iron Golem in Main 2, then attack with Grove Stag on Turn 3!",
+      "hints": [
+        "You start in Declare Blockers, where instant-speed burn can still be cast once priority returns.",
+        "Quiet Shackles shuts down Iron Golem even though it is indestructible.",
+        "Cast Cinder Bolt at your opponent during Declare Blockers, cast Quiet Shackles on Iron Golem in Main 2, then attack with Grove Stag on Turn 3!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 35,
+      "turn_limit": 3,
+      "starting_phase": "combat_blockers",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_cinder_bolt",
+          "demo_pacify_shackles"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_grove_stag"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest",
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 5,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain",
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_upkeep_ally",
+      "title": "Dawn Bell Formation",
+      "difficulty": "medium",
+      "description": "Grow Grove Herald with reinforcements and finish behind the wall with Cinder Warden's upkeep spark.",
+      "hint": "Cast Muster Banner and attack on Turn 1, ping face with Cinder Warden at Turn 3 upkeep, then swing wide for exact 8!",
+      "hints": [
+        "Muster Banner triggers both Cinder Warden's prowess and Grove Herald's ally growth.",
+        "Bastion Wall can only block one attacker—let your next upkeep damage soften the finish.",
+        "Cast Muster Banner and attack on Turn 1, ping face with Cinder Warden at Turn 3 upkeep, then swing wide for exact 8!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 55,
+      "turn_limit": 3,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_muster_banner"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_grove_herald"
+          },
+          {
+            "card_id": "demo_cinder_warden"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains",
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 8,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains",
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_hard_landfall_cascade",
+      "title": "Landfall Cascade",
+      "difficulty": "hard",
+      "description": "Chain two land drops in one turn to power up both Landfall creatures for exact 9 damage.",
+      "hint": "Play Cinderpeak, cast Wild Compass to fetch Sunfield (triggering both Landfall abilities twice), bolt face with Cinder Bolt, and attack for exact 9!",
+      "hints": [
+        "Every land that enters triggers both Cinderfall Scout (1 damage) and Tidebloom Sage (+1/+1 counter).",
+        "Play Cinderpeak from hand and fetch Sunfield with Wild Compass to reach two Landfall triggers this turn.",
+        "Play Cinderpeak, cast Wild Compass to fetch Sunfield (triggering both Landfall abilities twice), bolt face with Cinder Bolt, and attack for exact 9!"
+      ],
+      "par_actions": 4,
+      "reward_currency": 85,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_mountain",
+          "demo_wild_compass",
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_cinderfall_scout"
+          },
+          {
+            "card_id": "demo_tidebloom_sage"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 9,
+        "hand": [],
+        "battlefield": [],
+        "graveyard": [],
+        "library": [
+          "demo_island"
         ]
       }
     }

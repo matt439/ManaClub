@@ -69,6 +69,8 @@ namespace manaclub::game
 		labrador::Vector2F to{};
 		bool is_stack = false;
 		bool is_harmful = false;
+		bool is_top_stack = true;
+		bool is_secondary = false;
 	};
 
 	struct DuelBlockerOrderBadge
@@ -115,6 +117,10 @@ namespace manaclub::game
 	struct DuelCachedSupportRow
 	{
 		int perm_id = 0;
+		std::vector<int> instance_ids;
+		bool is_token_stack = false;
+		int ready_count = 0;
+		int tapped_count = 0;
 		std::string tag;
 		std::string status;
 		std::string right_label;
@@ -170,6 +176,8 @@ namespace manaclub::game
 
 		std::vector<int> player_support_ids;
 		std::vector<int> opp_support_ids;
+		int player_support_count = 0;
+		int opp_support_count = 0;
 		std::vector<DuelCachedSupportRow> player_support_rows;
 		std::vector<DuelCachedSupportRow> opp_support_rows;
 		std::vector<bool> player_gy_can_flashback;
@@ -330,8 +338,68 @@ namespace manaclub::game
 			controls,
 		};
 
+		struct DuelViewCacheStamp
+		{
+			std::uint64_t next_command_seq = 0;
+			std::size_t action_log_size = 0;
+			std::size_t stack_size = 0;
+			std::size_t battlefield_size = 0;
+			std::size_t pending_triggers_size = 0;
+			int turn_number = 0;
+			rules::Phase phase = rules::Phase::mulligan;
+			int active_player = 0;
+			int priority_player = 0;
+			bool match_winner_has = false;
+			int match_winner = 0;
+			bool match_is_draw = false;
+			std::uint64_t reload_generation = 0;
+			std::size_t pending_atk_size = 0;
+			std::size_t pending_blk_size = 0;
+			std::size_t pending_ord_size = 0;
+			bool selected_hand_has = false;
+			std::size_t selected_hand_index = 0;
+			int selected_blocker_id = -1;
+			std::string selected_attacker_stack_card_id;
+			DragKind drag_kind = DragKind::none;
+			std::size_t drag_hand_index = 0;
+			int drag_perm_id = -1;
+			int drag_hover_attacker_id = -1;
+			bool drag_hover_target_has = false;
+			rules::Target drag_hover_target{};
+			bool pc_active = false;
+			bool pc_awaiting_mode = false;
+			bool pc_awaiting_x = false;
+			bool pc_awaiting_target = false;
+			int pc_chosen_x = 0;
+			bool primary_confirm_active = false;
+			bool toast_active = false;
+			bool peek_active = false;
+			DuelModalKind top_modal = DuelModalKind::none;
+			int help_tab = 0;
+			int help_page = 0;
+			bool zone_viewer_show_exile = false;
+			bool show_puzzle_hint = false;
+			std::size_t puzzle_hint_level = 0;
+			std::size_t puzzle_undo_size = 0;
+			bool casual_assist = false;
+			std::string equipped_playmat_id;
+			std::string equipped_card_back_id;
+			std::string equipped_avatar_id;
+			float view_height = logical_height;
+			float safe_top = 0.0f;
+			float safe_bottom = 0.0f;
+			float camera_scale = 1.0f;
+			bool left_handed = false;
+			bool large_text = false;
+			bool colorblind = false;
+			bool high_contrast = false;
+
+			bool operator==(const DuelViewCacheStamp&) const = default;
+		};
+
 		void refresh_view();
 		void mark_view_cache_dirty() noexcept { this->view_cache_dirty_ = true; }
+		DuelViewCacheStamp capture_cache_stamp() const noexcept;
 		std::uint64_t compute_view_cache_hash() const noexcept;
 		void sync_wrapped_log_cache(const labrador::RenderResources& resources);
 		void refresh_view_cache();
@@ -352,7 +420,8 @@ namespace manaclub::game
 		void open_inspector(
 			const std::string& card_id,
 			int perm_id = -1,
-			std::string stack_summary = {});
+			std::string stack_summary = {},
+			bool allow_foil = true);
 		void close_inspector();
 		void clamp_inspector_scroll();
 		void open_graveyard_modal(int owner);
@@ -432,15 +501,6 @@ namespace manaclub::game
 		void handle_graveyard_tap(const labrador::Vector2F& pos);
 		void handle_support_tap(const labrador::Vector2F& pos);
 		void handle_log_tap(const labrador::Vector2F& pos);
-		void handle_help_tap(const labrador::Vector2F& pos);
-		void handle_help_nav(const UiInputSnapshot& ui);
-		void draw_help_overlay(
-			labrador::DrawList& list,
-			const labrador::RenderResources& resources,
-			labrador::FontHandle title_font,
-			labrador::FontHandle mono_font,
-			labrador::FontHandle small_font,
-			const PaletteColours& pal) const;
 		void handle_menu_tap(const labrador::Vector2F& pos);
 		void handle_result_tap(const labrador::Vector2F& pos);
 		bool handle_puzzle_hud_tap(const labrador::Vector2F& pos);
@@ -456,6 +516,7 @@ namespace manaclub::game
 
 		bool human_needs_trigger_target() const noexcept;
 		bool ai_needs_trigger_target() const noexcept;
+		bool try_tap_or_activate_mana_badge(const DuelLandBadge& badge);
 		std::vector<int> support_perm_ids_for(int controller) const;
 		int attached_count_for(int perm_id) const noexcept;
 		std::string format_attached_summary(int perm_id) const;
@@ -530,10 +591,9 @@ namespace manaclub::game
 		int pending_order_attacker_id_ = -1;
 		bool zone_viewer_show_exile_ = false;
 		std::optional<rules::ManaColor> pending_land_tap_color_;
-		int help_tab_ = 0;
-		int help_page_ = 0;
 		float inspector_scroll_ = 0.0f;
 		bool inspector_show_reminders_ = true;
+		bool inspector_allow_foil_ = true;
 		int selected_blocker_id_ = -1;
 		std::string selected_attacker_stack_card_id_;
 		DragKind drag_kind_ = DragKind::none;
@@ -548,6 +608,7 @@ namespace manaclub::game
 		DuelModalHost modals_;
 		bool primary_confirm_armed_ = false;
 		float primary_confirm_timer_ = 0.0f;
+		float primary_confirm_debounce_timer_ = 0.0f;
 		rules::Phase primary_confirm_phase_ = rules::Phase::main_1;
 		int primary_confirm_turn_ = 0;
 		std::size_t primary_confirm_stack_size_ = 0;
@@ -558,6 +619,8 @@ namespace manaclub::game
 		rules::Target self_target_confirm_target_{};
 
 		bool view_cache_dirty_ = true;
+		bool has_cache_stamp_ = false;
+		DuelViewCacheStamp last_cache_stamp_{};
 		DuelViewCache view_cache_{};
 
 		bool human_needs_scry() const noexcept;

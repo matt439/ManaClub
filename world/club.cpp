@@ -185,30 +185,53 @@ namespace manaclub::world
 			stage.greeting);
 	}
 
+	namespace
+	{
+		rules::AiDifficulty step_down_ai_tier(rules::AiDifficulty tier) noexcept
+		{
+			switch (tier)
+			{
+			case rules::AiDifficulty::master: return rules::AiDifficulty::veteran;
+			case rules::AiDifficulty::veteran: return rules::AiDifficulty::rookie;
+			case rules::AiDifficulty::rookie: return rules::AiDifficulty::rookie;
+			}
+			return rules::AiDifficulty::rookie;
+		}
+	}
+
 	rules::AiDifficulty effective_npc_ai_tier(
 		std::size_t club_index,
 		const NpcDef& npc,
-		bool rematch_mode) noexcept
+		bool rematch_mode,
+		bool casual_assist) noexcept
 	{
+		rules::AiDifficulty tier = rules::AiDifficulty::veteran;
 		if (rematch_mode)
 		{
-			return rules::AiDifficulty::master;
+			tier = rules::AiDifficulty::master;
 		}
-		if (npc.ai_tier.has_value())
+		else if (npc.ai_tier.has_value())
 		{
-			return *npc.ai_tier;
+			tier = *npc.ai_tier;
 		}
-		switch (npc.role)
+		else
 		{
-		case NpcRole::champion:
-			return rules::AiDifficulty::master;
-		case NpcRole::leader:
-			return rules::AiDifficulty::veteran;
-		case NpcRole::rival:
-			return (club_index < 2) ? rules::AiDifficulty::veteran : rules::AiDifficulty::master;
-		case NpcRole::member:
-			return (club_index < 2) ? rules::AiDifficulty::rookie : rules::AiDifficulty::veteran;
+			switch (npc.role)
+			{
+			case NpcRole::champion:
+				tier = rules::AiDifficulty::master;
+				break;
+			case NpcRole::leader:
+				tier = rules::AiDifficulty::veteran;
+				break;
+			case NpcRole::rival:
+				tier = (club_index < 2) ? rules::AiDifficulty::veteran : rules::AiDifficulty::master;
+				break;
+			case NpcRole::member:
+				tier = (club_index < 2) ? rules::AiDifficulty::rookie : rules::AiDifficulty::veteran;
+				break;
+			}
 		}
-		return rules::AiDifficulty::veteran;
+		return casual_assist ? step_down_ai_tier(tier) : tier;
 	}
 }

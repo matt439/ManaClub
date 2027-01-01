@@ -144,6 +144,10 @@ namespace manaclub::game
 		};
 	};
 
+	labrador::Colour colour_from_hex_or(
+		std::string_view hex,
+		const labrador::Colour& fallback);
+
 	PaletteColours build_palette(const world::PaletteInfo& info);
 	PaletteColours apply_high_contrast(const PaletteColours& base) noexcept;
 
@@ -310,6 +314,20 @@ namespace manaclub::game
 		const labrador::RectangleF& rect,
 		const PaletteColours& palette,
 		const labrador::Colour& border_colour);
+
+	// Renders an equipped avatar cosmetic badge using its portrait sprite frame
+	// when available, or a deterministic pixel silhouette/palette-tint fallback.
+	void draw_avatar_badge(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle small_font,
+		const PackAssets* assets,
+		const world::PackData* pack,
+		std::string_view avatar_id,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette,
+		const labrador::Colour& border_colour,
+		std::string_view fallback_label = "YOU");
 
 	void draw_badge_box(
 		labrador::DrawList& list,

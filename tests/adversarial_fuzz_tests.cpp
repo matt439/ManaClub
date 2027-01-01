@@ -210,6 +210,16 @@ namespace
 
 	void write_minimal_valid_pack(const TempPackDir& dir, std::string_view pack_id = "adv_pack")
 	{
+		for (const std::string_view optional_file : {
+				"boosters.json",
+				"puzzles.json",
+				"achievements.json",
+				"bounties.json",
+				"quests.json",
+				"rivals.json" })
+		{
+			dir.remove_entry(optional_file);
+		}
 		dir.write_file("pack.json",
 			std::string("{\n"
 				"  \"schema_version\": 1,\n"
@@ -419,6 +429,125 @@ namespace
 			pack.max_support_slots);
 		return snap;
 	}
+
+	std::vector<std::string> expand_pack_deck(
+		const world::PackData& pack,
+		std::string_view deck_id)
+	{
+		std::vector<std::string> out;
+		const world::DeckDef* def = world::find_deck(pack, deck_id);
+		if (def == nullptr)
+		{
+			return out;
+		}
+		for (const world::DeckEntry& e : def->entries)
+		{
+			out.insert(out.end(), static_cast<std::size_t>(std::max(0, e.count)), e.card_id);
+		}
+		return out;
+	}
+
+	void fuzz_match_command_replay(
+		std::string_view payload,
+		const world::PackData& pack,
+		const rules::CardCatalog& catalog)
+	{
+		if (pack.starter_deck_ids.empty())
+		{
+			return;
+		}
+		const std::vector<std::string> d0 = expand_pack_deck(pack, pack.starter_deck_ids.front());
+		const std::vector<std::string> d1 = expand_pack_deck(pack, pack.starter_deck_ids.back());
+		if (d0.empty() || d1.empty())
+		{
+			return;
+		}
+
+		std::uint64_t seed = 0xC0FFEE11ULL;
+		for (std::size_t i = 0; i < std::min<std::size_t>(payload.size(), 8u); ++i)
+		{
+			seed = (seed << 8u) | static_cast<std::uint64_t>(static_cast<unsigned char>(payload[i]));
+		}
+
+		const rules::MatchState initial = rules::create_match(
+			d0, d1, seed, pack.max_creature_slots, pack.max_support_slots);
+
+		constexpr std::size_t k_stride = 10u;
+		constexpr std::size_t k_max_cmds = 64u;
+		std::vector<rules::MatchCommand> commands;
+		const std::size_t available = payload.size() / k_stride;
+		const std::size_t count = std::min(available, k_max_cmds);
+		commands.reserve(count);
+
+		auto byte_at = [&](std::size_t idx) noexcept -> std::uint8_t
+		{
+			return static_cast<std::uint8_t>(static_cast<unsigned char>(payload[idx]));
+		};
+
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			const std::size_t base = i * k_stride;
+			rules::MatchCommand cmd;
+			cmd.command_seq = static_cast<std::uint64_t>(i + 1u);
+			cmd.turn_number = static_cast<int>(byte_at(base + 0u) % 8u) + 1;
+			cmd.phase = static_cast<rules::Phase>(byte_at(base + 1u) % 12u);
+			cmd.kind = static_cast<rules::CommandKind>(byte_at(base + 2u) % 25u);
+			cmd.player = static_cast<int>(byte_at(base + 3u) % 4u) - 1; // exercises -1, 0, 1, 2
+			cmd.zone_index = static_cast<std::size_t>(byte_at(base + 4u) % 16u);
+			cmd.permanent_id = static_cast<int>(byte_at(base + 5u)) - 4;
+			cmd.secondary_permanent_id = static_cast<int>(byte_at(base + 6u)) - 4;
+			cmd.ability_index = static_cast<std::size_t>(byte_at(base + 7u) % 6u);
+			cmd.target.kind = static_cast<rules::TargetKind>(byte_at(base + 8u) % 5u);
+			cmd.target.id = static_cast<int>(byte_at(base + 9u)) - 4;
+			cmd.cast_options.target = cmd.target;
+			cmd.cast_options.chosen_x = static_cast<int>(byte_at(base + 7u) % 6u) - 1;
+			cmd.cast_options.chosen_mode = static_cast<int>(byte_at(base + 8u) % 5u) - 1;
+			if ((byte_at(base + 9u) & 0x01u) != 0u)
+			{
+				cmd.mana_color = static_cast<rules::ManaColor>(byte_at(base + 4u) % 5u);
+			}
+			cmd.flag = (byte_at(base + 0u) & 0x01u) != 0u;
+			cmd.target_phase = static_cast<rules::Phase>(byte_at(base + 6u) % 12u);
+			cmd.own_turn = (byte_at(base + 1u) & 0x01u) != 0u;
+			cmd.auto_pass_mode = static_cast<rules::AutoPassMode>(byte_at(base + 2u) % 3u);
+			if (cmd.kind == rules::CommandKind::declare_attackers && (byte_at(base + 5u) & 0x03u) != 0u)
+			{
+				cmd.attacker_ids = { cmd.permanent_id, cmd.secondary_permanent_id };
+			}
+			else if (cmd.kind == rules::CommandKind::declare_blockers && (byte_at(base + 5u) & 0x03u) != 0u)
+			{
+				cmd.blocks = { rules::BlockAssignment{ cmd.permanent_id, cmd.secondary_permanent_id } };
+			}
+			else if (cmd.kind == rules::CommandKind::order_blockers && (byte_at(base + 5u) & 0x03u) != 0u)
+			{
+				cmd.ordered_blocker_ids = { cmd.permanent_id, cmd.secondary_permanent_id };
+			}
+			commands.push_back(std::move(cmd));
+		}
+
+		try
+		{
+			rules::MatchState replayed;
+			const rules::ReplayResult res =
+				rules::replay_commands(initial, catalog, commands, replayed, true);
+			if (res.ok)
+			{
+				std::string inv_err;
+				if (!rules::check_match_invariants(replayed, catalog, &inv_err))
+				{
+					std::abort();
+				}
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			std::abort();
+		}
+		catch (const std::exception&)
+		{
+			// Rejections must not abort or leave invariants violated on accepted replays.
+		}
+	}
 }
 
 #if defined(MANACLUB_LIBFUZZER_HARNESS)
@@ -431,17 +560,24 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 	}
 
 	static const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	static const rules::CardCatalog catalog(pack.cards);
 	static const world::CampaignSave default_save = world::make_default_save(pack);
 	static const TempPackDir fuzz_pack_dir("libfuzzer");
-	static constexpr std::array<std::string_view, 5> k_pack_files = {
+	static constexpr std::array<std::string_view, 11> k_pack_files = {
 		"pack.json",
 		"cards.json",
 		"decks.json",
 		"clubs.json",
 		"palette.json",
+		"boosters.json",
+		"puzzles.json",
+		"achievements.json",
+		"bounties.json",
+		"quests.json",
+		"rivals.json",
 	};
 
-	const std::uint8_t selector = data[0] % 4u;
+	const std::uint8_t selector = data[0] % 5u;
 	const char* payload_ptr = reinterpret_cast<const char*>(data + 1u);
 	const std::size_t payload_size = size - 1u;
 	const std::string_view payload(payload_ptr, payload_size);
@@ -458,7 +594,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		(void)try_parse_and_validate_resume(payload, pack);
 		break;
 	case 3u:
-	default:
 	{
 		if (payload_size > 16384u)
 		{
@@ -475,6 +610,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		}
 		break;
 	}
+	case 4u:
+	default:
+		fuzz_match_command_replay(payload, pack, catalog);
+		break;
 	}
 
 	return 0;
@@ -916,6 +1055,51 @@ TEST_CASE("Deterministic mutated parser corpus completes without crashes, OOMs, 
 		}
 	}
 
+	// Mutate all 6 remaining optional pack JSON files individually.
+	struct PackFileSeed
+	{
+		std::string_view filename;
+		std::string_view seed_json;
+	};
+	constexpr std::array<PackFileSeed, 6> k_optional_file_seeds = {{
+		{
+			"boosters.json",
+			R"({"boosters":[{"id":"b1","name":"B1","price":50,"slots":[{"rarity":"common","count":1}]}]})"
+		},
+		{
+			"puzzles.json",
+			R"({"puzzles":[{"id":"p1","title":"P1","difficulty":"easy","player":{"life":10},"opponent":{"life":10}}]})"
+		},
+		{
+			"achievements.json",
+			R"({"achievements":[{"id":"a1","name":"A1","reward_currency":10,"predicate":{"metric":"wins","min_value":1}}]})"
+		},
+		{
+			"bounties.json",
+			R"({"bounties":[{"id":"bt1","kind":"win_duels","label":"Win","target_value":1,"reward_currency":20,"predicate":{"metric":"wins","min_value":1}}]})"
+		},
+		{
+			"quests.json",
+			R"({"quests":[{"id":"q1","title":"Q1","club_id":"hall_one","objective":{"metric":"win_duel","min_value":1,"club_id":"hall_one"}}]})"
+		},
+		{
+			"rivals.json",
+			R"({"rivals":[{"id":"r1","name":"R1","title":"T1","stages":[{"id":"r1_s0","club_id":"hall_one","deck_id":"starter_one","greeting":"Go!"}]}]})"
+		},
+	}};
+	for (const PackFileSeed& seed : k_optional_file_seeds)
+	{
+		const std::string base_json(seed.seed_json);
+		for (int iter = 0; iter < 32; ++iter)
+		{
+			write_minimal_valid_pack(mut_dir, "adv_pack");
+			if (mut_dir.write_file(seed.filename, mutate_string(base_json, rng)))
+			{
+				(void)try_load_pack(mut_dir.path().string());
+			}
+		}
+	}
+
 	// Verify multi-file parse error collection reports all malformed JSON files together.
 	write_minimal_valid_pack(mut_dir, "adv_pack");
 	REQUIRE(mut_dir.write_file("palette.json", "{bad_palette"));
@@ -935,18 +1119,10 @@ TEST_CASE("Deterministic mutated parser corpus completes without crashes, OOMs, 
 
 	// Verify match invariants hold across deterministic command execution.
 	const rules::CardCatalog catalog(pack.cards);
-	const world::DeckDef* opp = world::find_deck(pack, pack.starter_deck_ids.back());
-	REQUIRE(opp != nullptr);
-	std::vector<std::string> d0;
-	std::vector<std::string> d1;
-	for (const world::DeckEntry& e : starter->entries)
-	{
-		d0.insert(d0.end(), static_cast<std::size_t>(std::max(0, e.count)), e.card_id);
-	}
-	for (const world::DeckEntry& e : opp->entries)
-	{
-		d1.insert(d1.end(), static_cast<std::size_t>(std::max(0, e.count)), e.card_id);
-	}
+	const std::vector<std::string> d0 = expand_pack_deck(pack, pack.starter_deck_ids.front());
+	const std::vector<std::string> d1 = expand_pack_deck(pack, pack.starter_deck_ids.back());
+	REQUIRE(!d0.empty());
+	REQUIRE(!d1.empty());
 	rules::MatchState match = rules::create_match(
 		d0, d1, 0xA51A51u, pack.max_creature_slots, pack.max_support_slots);
 	std::string inv_err;
@@ -963,6 +1139,107 @@ TEST_CASE("Deterministic mutated parser corpus completes without crashes, OOMs, 
 		(void)rules::apply_ai_decision(match, catalog, actor, dec);
 		CHECK(rules::check_match_invariants(match, catalog, &inv_err));
 	}
+}
+
+TEST_CASE("Adversarial MatchCommand replay preserves structural invariants across valid, truncated, and mutated streams")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+	const std::vector<std::string> d0 = expand_pack_deck(pack, pack.starter_deck_ids.front());
+	const std::vector<std::string> d1 = expand_pack_deck(pack, pack.starter_deck_ids.back());
+	REQUIRE(!d0.empty());
+	REQUIRE(!d1.empty());
+
+	const rules::MatchState initial = rules::create_match(
+		d0, d1, 0xBEEFCAFEu, pack.max_creature_slots, pack.max_support_slots);
+	rules::MatchState live = initial;
+	for (int step = 0; step < 120 && !rules::match_over(live); ++step)
+	{
+		const int actor = rules::needs_blocker_declaration(live)
+			? (1 - live.active_player)
+			: (rules::needs_attacker_declaration(live) || rules::needs_cleanup_discard(live)
+				? live.active_player
+				: live.priority_player);
+		const rules::AiDecision dec = rules::choose_ai_action(
+			live, catalog, actor, rules::AiDifficulty::rookie);
+		(void)rules::apply_ai_decision(live, catalog, actor, dec);
+	}
+	REQUIRE(!live.command_log.empty());
+
+	// Full replay matches live state and passes invariants.
+	rules::MatchState full_replayed;
+	const rules::ReplayResult full_res = rules::replay_commands(
+		initial, catalog, live.command_log, full_replayed, true);
+	CHECK(full_res.ok);
+	CHECK(full_res.applied_count == live.command_log.size());
+	CHECK(full_replayed.turn_number == live.turn_number);
+	CHECK(full_replayed.phase == live.phase);
+	CHECK(full_replayed.players[0].life == live.players[0].life);
+	CHECK(full_replayed.players[1].life == live.players[1].life);
+	CHECK(full_replayed.battlefield.size() == live.battlefield.size());
+	CHECK(full_replayed.winner == live.winner);
+	CHECK(full_replayed.is_draw == live.is_draw);
+	std::string inv_err;
+	CHECK(rules::check_match_invariants(full_replayed, catalog, &inv_err));
+
+	// Sampled prefix truncations replay cleanly and preserve invariants.
+	for (std::size_t len = 0; len <= live.command_log.size(); len += 5u)
+	{
+		rules::MatchState prefix_replayed;
+		const rules::ReplayResult prefix_res = rules::replay_commands(
+			initial,
+			catalog,
+			std::span<const rules::MatchCommand>(live.command_log.data(), len),
+			prefix_replayed,
+			true);
+		CHECK(prefix_res.ok);
+		CHECK(prefix_res.applied_count == len);
+		CHECK(rules::check_match_invariants(prefix_replayed, catalog, &inv_err));
+	}
+
+	// Deterministic mutated command_log streams and raw byte-driven streams.
+	DeterministicRng rng;
+	for (int iter = 0; iter < 128; ++iter)
+	{
+		std::string payload(80u, '\0');
+		for (char& ch : payload)
+		{
+			ch = static_cast<char>(rng.next() & 0xFFu);
+		}
+		fuzz_match_command_replay(payload, pack, catalog);
+	}
+
+	// Boundary/extreme single-command inputs must never crash or corrupt invariants.
+	rules::MatchState sandbox = initial;
+	const std::vector<rules::MatchCommand> extreme_cmds = {
+		rules::MatchCommand{ 1u, 1, rules::Phase::main_1, rules::CommandKind::cast_spell, -1, 0, 0, 0, 0, {}, {}, {}, {}, {}, std::nullopt, false, rules::Phase::main_1, true, rules::AutoPassMode::smart_auto },
+		rules::MatchCommand{ 2u, 1, rules::Phase::main_1, rules::CommandKind::cast_spell, 2, std::numeric_limits<std::size_t>::max(), -1, -1, std::numeric_limits<std::size_t>::max(), {}, {}, {}, {}, {}, std::nullopt, false, rules::Phase::main_1, true, rules::AutoPassMode::smart_auto },
+		rules::MatchCommand{ 3u, 1, rules::Phase::main_1, rules::CommandKind::play_land, 0, std::numeric_limits<std::size_t>::max(), std::numeric_limits<int>::max(), -1, 0, {}, {}, {}, {}, {}, std::nullopt, false, rules::Phase::main_1, true, rules::AutoPassMode::smart_auto },
+		rules::MatchCommand{ 4u, 1, rules::Phase::combat_attackers, rules::CommandKind::declare_attackers, 0, 0, 0, 0, 0, {}, {}, { -1, std::numeric_limits<int>::max() }, {}, {}, std::nullopt, false, rules::Phase::main_1, true, rules::AutoPassMode::smart_auto },
+		rules::MatchCommand{ 5u, 1, rules::Phase::combat_blockers, rules::CommandKind::declare_blockers, 1, 0, 0, 0, 0, {}, {}, {}, { rules::BlockAssignment{ -1, -1 }, rules::BlockAssignment{ 99, 99 } }, {}, std::nullopt, false, rules::Phase::main_1, true, rules::AutoPassMode::smart_auto },
+	};
+	for (const rules::MatchCommand& cmd : extreme_cmds)
+	{
+		if (rules::apply_command(sandbox, catalog, cmd))
+		{
+			CHECK(rules::check_match_invariants(sandbox, catalog, &inv_err));
+		}
+	}
+
+	// Resume snapshot round-trip preserves command_log and replays identically.
+	game::ResumeSnapshot snap = make_valid_resume_snapshot(pack);
+	snap.match_state = live;
+	const std::string snap_json = game::serialize_resume_snapshot(snap);
+	const game::ResumeSnapshot parsed_snap =
+		game::parse_resume_snapshot(snap_json, "replay_resume.json");
+	REQUIRE_NOTHROW(game::validate_resume_snapshot(parsed_snap, pack));
+	REQUIRE(parsed_snap.match_state.has_value());
+	CHECK(parsed_snap.match_state->command_log.size() == live.command_log.size());
+	rules::MatchState json_replayed;
+	const rules::ReplayResult json_res = rules::replay_commands(
+		initial, catalog, parsed_snap.match_state->command_log, json_replayed, true);
+	CHECK(json_res.ok);
+	CHECK(rules::check_match_invariants(json_replayed, catalog, &inv_err));
 }
 
 #endif

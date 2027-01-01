@@ -113,9 +113,9 @@ namespace manaclub::game
 		}
 
 		// Abandon modal
-		const labrador::RectangleF abandon_modal_rect(24.0f, 180.0f, 240.0f, 144.0f);
-		const labrador::RectangleF abandon_keep_btn(34.0f, 274.0f, 106.0f, 38.0f);
-		const labrador::RectangleF abandon_confirm_btn(148.0f, 274.0f, 106.0f, 38.0f);
+		const labrador::RectangleF abandon_modal_rect(22.0f, 170.0f, 244.0f, 158.0f);
+		const labrador::RectangleF abandon_keep_btn(32.0f, 280.0f, 108.0f, 38.0f);
+		const labrador::RectangleF abandon_confirm_btn(148.0f, 280.0f, 108.0f, 38.0f);
 
 		// Export modal
 		const labrador::RectangleF export_modal_rect(18.0f, 92.0f, 252.0f, 324.0f);
@@ -2965,14 +2965,20 @@ namespace manaclub::game
 			labrador::RectangleF(16.0f, 372.0f, 256.0f, 18.0f),
 			this->keeper_mode_ ? "KEEPER REWARDS" : "GAUNTLET REWARDS", pal.accent);
 		const std::string rwd_line =
-			"R1: +50   R2: +80   R3: +130 " + pack.currency_name;
+			"R1: +" + std::to_string(world::limited_round_reward_currency(this->keeper_mode_, 0)) +
+			"   R2: +" + std::to_string(world::limited_round_reward_currency(this->keeper_mode_, 1)) +
+			"   R3: +" + std::to_string(world::limited_round_reward_currency(this->keeper_mode_, 2)) +
+			" " + pack.currency_name;
 		draw_centered_text(list, resources, small,
 			labrador::RectangleF(16.0f, 394.0f, 256.0f, 15.0f),
 			truncate_text(resources, small, rwd_line, 250.0f),
 			pal.text);
 		draw_centered_text(list, resources, small,
 			labrador::RectangleF(16.0f, 411.0f, 256.0f, 15.0f),
-			"3-0 SWEEP: TROPHY + PRIZE BOOSTER", pal.success);
+			this->keeper_mode_
+				? "3-0 SWEEP: TROPHY + 2 PRIZE BOOSTERS"
+				: "3-0 SWEEP: TROPHY + PRIZE BOOSTER",
+			pal.success);
 		draw_centered_text(list, resources, small,
 			labrador::RectangleF(16.0f, 428.0f, 256.0f, 14.0f),
 			this->keeper_mode_
@@ -3667,7 +3673,7 @@ namespace manaclub::game
 				? (m.won ? ("EARNED +" + std::to_string(m.reward_currency)) : "NO REWARD")
 				: ("+" + std::to_string(m.reward_currency) + " " +
 					this->session_->pack.currency_name +
-					(is_final ? " + PACK" : ""));
+					(is_final ? (this->run_.is_keeper ? " + 2 PACKS" : " + PACK") : ""));
 			draw_ui_text(list, small,
 				truncate_text(resources, small, reward_tag, 198.0f),
 				labrador::Vector2F(card.x + 62.0f, card.y + 49.0f),
@@ -3698,12 +3704,16 @@ namespace manaclub::game
 			truncate_text(resources, small, earned_line, 250.0f),
 			labrador::Vector2F(18.0f, 364.0f), pal.text);
 		const std::string note_line = this->run_.won
-			? "Trophy recorded! Claim prize booster."
+			? (this->run_.is_keeper
+				? "Trophy recorded! Claim 2 prize boosters."
+				: "Trophy recorded! Claim prize booster.")
 			: (this->run_.finished
 				? "Finished " + std::to_string(this->run_.wins) + "-" +
 					std::to_string(this->run_.losses) +
 					(this->run_.is_keeper ? ". Kept cards saved." : ". Free re-entry!")
-				: "3-0 sweep awards a Trophy & Prize Pack.");
+				: (this->run_.is_keeper
+					? "3-0 sweep awards a Trophy & 2 Prize Packs."
+					: "3-0 sweep awards a Trophy & Prize Pack."));
 		draw_ui_text(list, small,
 			truncate_text(resources, small, note_line, 250.0f),
 			labrador::Vector2F(18.0f, 382.0f),
@@ -3897,19 +3907,44 @@ namespace manaclub::game
 			labrador::Colour::black.premultiplied(0.76f));
 		draw_panel(list, abandon_modal_rect, pal.danger, pal.panel, 2.0f);
 		draw_centered_text(list, resources, mono,
-			labrador::RectangleF(32.0f, 194.0f, 224.0f, 22.0f),
+			labrador::RectangleF(30.0f, 184.0f, 228.0f, 22.0f),
 			"ABANDON RUN?", pal.danger);
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(32.0f, 224.0f, 224.0f, 16.0f),
-			"Current Limited progress", pal.text);
-		const char* drop_note = this->run_.is_keeper
-			? (this->run_.pool_granted_to_collection
-				? "Kept cards stay in collection."
-				: "Entry fee is not refunded.")
-			: "will be cleared.";
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(32.0f, 240.0f, 224.0f, 16.0f),
-			drop_note, pal.text_muted);
+		const bool mid_draft_keeper =
+			this->run_.is_keeper &&
+			this->run_.stage == world::LimitedStage::drafting &&
+			!this->run_.pool_granted_to_collection;
+		if (mid_draft_keeper)
+		{
+			const int fee = world::limited_keeper_entry_fee(
+				this->session_->pack, this->run_.format);
+			const std::string warn_line = fee > 0
+				? ("Forfeits " + std::to_string(fee) + " " +
+					this->session_->pack.currency_name + " Keeper entry fee")
+				: std::string("Forfeits Keeper entry fee");
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(28.0f, 214.0f, 232.0f, 16.0f),
+				"WARNING: Abandoning mid-draft", pal.danger);
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(28.0f, 232.0f, 232.0f, 16.0f),
+				truncate_text(resources, small, warn_line, 228.0f), pal.accent);
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(28.0f, 250.0f, 232.0f, 16.0f),
+				"before cards are added to collection!", pal.text_muted);
+		}
+		else
+		{
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(30.0f, 220.0f, 228.0f, 16.0f),
+				"Current Limited progress", pal.text);
+			const char* drop_note = this->run_.is_keeper
+				? (this->run_.pool_granted_to_collection
+					? "Kept cards stay in collection."
+					: "Entry fee is not refunded.")
+				: "will be cleared.";
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(30.0f, 240.0f, 228.0f, 16.0f),
+				drop_note, pal.text_muted);
+		}
 
 		draw_button(list, resources, mono, abandon_keep_btn, "KEEP", pal);
 		draw_panel(list, abandon_confirm_btn, pal.danger, pal.panel_alt, 2.0f);

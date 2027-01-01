@@ -1,0 +1,64 @@
+{
+  "bounties": [
+    {
+      "id": "demo_bty_white_win",
+      "kind": "win_duels",
+      "label": "Sunlit Victory: Win 2 duels with White",
+      "target_value": 2,
+      "reward_currency": 65,
+      "predicate": {
+        "metric": "win_with_color",
+        "min_value": 2,
+        "color": "W"
+      }
+    },
+    {
+      "id": "demo_bty_red_win",
+      "kind": "win_duels",
+      "label": "Ember Sprint: Win 2 duels with Red",
+      "target_value": 2,
+      "reward_currency": 65,
+      "predicate": {
+        "metric": "win_with_color",
+        "min_value": 2,
+        "color": "R"
+      }
+    },
+    {
+      "id": "demo_bty_wizard_win",
+      "kind": "win_duels",
+      "label": "Archive Duelist: Win with a Wizard deck",
+      "target_value": 1,
+      "reward_currency": 55,
+      "predicate": {
+        "metric": "win_with_subtype",
+        "min_value": 1,
+        "subtype": "Wizard"
+      }
+    },
+    {
+      "id": "demo_bty_turbo_win",
+      "kind": "win_with_modifier",
+      "label": "Turbo Tactician: Win under Turbo Mana",
+      "target_value": 1,
+      "reward_currency": 75,
+      "predicate": {
+        "metric": "win_with_modifier",
+        "min_value": 1,
+        "modifier": "turbo_mana"
+      }
+    },
+    {
+      "id": "demo_bty_landfall_puzzle",
+      "kind": "solve_puzzle",
+      "label": "Spark the Ridge: Solve Landfall Spark",
+      "target_value": 1,
+      "reward_currency": 60,
+      "predicate": {
+        "metric": "solve_puzzle",
+        "min_value": 1,
+        "puzzle_id": "pz_hard_fetch_prowess"
+      }
+    }
+  ]
+}

@@ -252,7 +252,11 @@
           "count": 2
         },
         {
-          "card_id": "demo_dawn_medic",
+          "card_id": "demo_blink_sprite",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ward_guard",
           "count": 2
         },
         {
@@ -264,20 +268,24 @@
           "count": 2
         },
         {
+          "card_id": "demo_glacier_mage",
+          "count": 2
+        },
+        {
           "card_id": "demo_mist_drake",
           "count": 2
         },
         {
-          "card_id": "demo_frost_bind",
+          "card_id": "demo_dawn_seraph",
+          "count": 1
+        },
+        {
+          "card_id": "demo_banish_light",
           "count": 2
         },
         {
-          "card_id": "demo_deep_study",
-          "count": 2
-        },
-        {
-          "card_id": "demo_sun_mending",
-          "count": 2
+          "card_id": "demo_arcane_halt",
+          "count": 1
         },
         {
           "card_id": "demo_tide_chronicle",
@@ -285,11 +293,11 @@
         },
         {
           "card_id": "demo_aether_opt",
-          "count": 2
+          "count": 1
         },
         {
           "card_id": "demo_pacify_shackles",
-          "count": 2
+          "count": 1
         },
         {
           "card_id": "demo_aether_archivist",
@@ -376,11 +384,19 @@
           "count": 2
         },
         {
+          "card_id": "demo_sapling_tender",
+          "count": 1
+        },
+        {
           "card_id": "demo_thorn_viper",
           "count": 2
         },
         {
           "card_id": "demo_spire_sentinel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_stag",
           "count": 2
         },
         {
@@ -400,20 +416,12 @@
           "count": 2
         },
         {
-          "card_id": "demo_ash_fiend",
-          "count": 1
+          "card_id": "demo_shadow_sever",
+          "count": 2
         },
         {
           "card_id": "demo_dusk_edict",
           "count": 2
-        },
-        {
-          "card_id": "demo_mind_fray",
-          "count": 2
-        },
-        {
-          "card_id": "demo_root_crush",
-          "count": 1
         },
         {
           "card_id": "demo_grove_ambush",
@@ -421,7 +429,7 @@
         },
         {
           "card_id": "demo_siphon_touch",
-          "count": 2
+          "count": 1
         },
         {
           "card_id": "demo_briar_mantle",
@@ -1712,6 +1720,14 @@
           "count": 2
         },
         {
+          "card_id": "demo_ward_guard",
+          "count": 1
+        },
+        {
+          "card_id": "demo_ember_knight",
+          "count": 1
+        },
+        {
           "card_id": "demo_sun_duelist",
           "count": 2
         },
@@ -1729,10 +1745,10 @@
         },
         {
           "card_id": "demo_sunburst_paladin",
-          "count": 2
+          "count": 1
         },
         {
-          "card_id": "demo_canopy_alpha",
+          "card_id": "demo_moss_charger",
           "count": 1
         },
         {
@@ -1741,7 +1757,7 @@
         },
         {
           "card_id": "demo_forge_vanguard",
-          "count": 2
+          "count": 1
         },
         {
           "card_id": "demo_cinder_burst",
@@ -1752,8 +1768,12 @@
           "count": 2
         },
         {
+          "card_id": "demo_rally_guard",
+          "count": 1
+        },
+        {
           "card_id": "demo_dawn_wrath",
-          "count": 2
+          "count": 1
         }
       ]
     },

@@ -145,6 +145,8 @@ and crafting unowned singles. All values must be `>= 0`.
 ### `shop_deals` object (optional)
 
 Deterministic rotating discounted deals in the Shop (`save.shop_rotation_seed`).
+Purchased deal keys (`"<kind>:<item_id>"`) persist in optional v8 field
+`save.purchased_shop_deals` and clear when the rotation advances or rerolls.
 
 | Key | Type | Default | Contract |
 |---|---|---|---|
@@ -192,6 +194,7 @@ without `#`.
 | `primary_hex` | hex string | no | Optional `RRGGBB`/`RRGGBBAA` fallback tint |
 | `secondary_hex` | hex string | no | Optional `RRGGBB`/`RRGGBBAA` fallback tint |
 | `accent_hex` | hex string | no | Optional `RRGGBB`/`RRGGBBAA` fallback tint |
+| `target_card_id` | identifier string | no | Optional non-token, non-basic-land card ID from `cards.json` (allowed only when `kind` is `"foil_upgrade"`; syncs foil state on purchase/ownership/sanitize) |
 | `default_unlocked` | boolean | no | Default `false` |
 
 ### `limited_cubes` entry object (optional)

@@ -40,13 +40,13 @@ namespace manaclub::rules
 				phase == Phase::combat_damage;
 		}
 
-		bool is_valid_auto_pass_mode(AutoPassMode mode) noexcept
+		bool is_valid_undo_action_kind(UndoActionKind kind) noexcept
 		{
-			switch (mode)
+			switch (kind)
 			{
-			case AutoPassMode::smart_auto:
-			case AutoPassMode::hold_priority_once:
-			case AutoPassMode::pass_to_end:
+			case UndoActionKind::tap_land:
+			case UndoActionKind::mana_ability:
+			case UndoActionKind::play_land:
 				return true;
 			}
 			return false;
@@ -162,6 +162,113 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "Invalid auto_pass_mode value.");
 					return false;
 				}
+				for (const std::string& cid : ps.library)
+				{
+					if (catalog.find(cid) == nullptr)
+					{
+						set_invariant_error(out_error, "Library contains unknown catalog card_id '" + cid + "'.");
+						return false;
+					}
+				}
+				for (const std::string& cid : ps.hand)
+				{
+					if (catalog.find(cid) == nullptr)
+					{
+						set_invariant_error(out_error, "Hand contains unknown catalog card_id '" + cid + "'.");
+						return false;
+					}
+				}
+				for (const std::string& cid : ps.graveyard)
+				{
+					if (catalog.find(cid) == nullptr)
+					{
+						set_invariant_error(out_error, "Graveyard contains unknown catalog card_id '" + cid + "'.");
+						return false;
+					}
+				}
+				for (const std::string& cid : ps.exile)
+				{
+					if (catalog.find(cid) == nullptr)
+					{
+						set_invariant_error(out_error, "Exile contains unknown catalog card_id '" + cid + "'.");
+						return false;
+					}
+				}
+				for (const UndoAction& undo : ps.undo_stack)
+				{
+					if (!is_valid_undo_action_kind(undo.kind))
+					{
+						set_invariant_error(out_error, "UndoAction has invalid kind.");
+						return false;
+					}
+					if (undo.permanent_id <= 0 || undo.permanent_id >= state.next_instance_id)
+					{
+						set_invariant_error(out_error, "UndoAction permanent_id out of [1, next_instance_id) bounds.");
+						return false;
+					}
+					if (undo.turn_number < 1 || !is_valid_phase(undo.phase) ||
+						!is_valid_player_id(undo.priority_player))
+					{
+						set_invariant_error(out_error, "UndoAction turn_number, phase, or priority_player invalid.");
+						return false;
+					}
+					if (undo.prev_consecutive_passes < 0 || undo.prev_consecutive_passes > 2)
+					{
+						set_invariant_error(out_error, "UndoAction prev_consecutive_passes must be in [0, 2].");
+						return false;
+					}
+					if (undo.colorless_added < 0 || undo.prev_mana_pool.colorless < 0)
+					{
+						set_invariant_error(out_error, "UndoAction colorless mana fields must be >= 0.");
+						return false;
+					}
+					for (std::size_t c = 0; c < mana_color_count; ++c)
+					{
+						if (undo.prev_mana_pool.colored[c] < 0)
+						{
+							set_invariant_error(out_error, "UndoAction prev_mana_pool colored count must be >= 0.");
+							return false;
+						}
+					}
+					if (!undo.card_id.empty() && catalog.find(undo.card_id) == nullptr)
+					{
+						set_invariant_error(out_error, "UndoAction contains unknown catalog card_id '" + undo.card_id + "'.");
+						return false;
+					}
+					if (undo.kind == UndoActionKind::tap_land)
+					{
+						if (undo.colors_added.size() != 1 || undo.colorless_added != 0)
+						{
+							set_invariant_error(out_error, "UndoAction tap_land must record exactly 1 added color and 0 colorless.");
+							return false;
+						}
+					}
+					else if (undo.kind == UndoActionKind::mana_ability)
+					{
+						if (undo.card_id.empty() || undo.ability_index < 0)
+						{
+							set_invariant_error(out_error, "UndoAction mana_ability requires non-empty card_id and ability_index >= 0.");
+							return false;
+						}
+						for (const int tid : undo.auto_tapped_perm_ids)
+						{
+							if (tid <= 0 || tid >= state.next_instance_id)
+							{
+								set_invariant_error(out_error, "UndoAction auto_tapped_perm_id out of [1, next_instance_id) bounds.");
+								return false;
+							}
+						}
+					}
+					else if (undo.kind == UndoActionKind::play_land)
+					{
+						if (undo.card_id.empty() || undo.ability_index != -1 ||
+							!undo.colors_added.empty() || undo.colorless_added != 0)
+						{
+							set_invariant_error(out_error, "UndoAction play_land has invalid fields.");
+							return false;
+						}
+					}
+				}
 				for (const int gy_id : ps.graveyard_ids)
 				{
 					if (gy_id <= 0 || gy_id >= state.next_instance_id)
@@ -178,9 +285,14 @@ namespace manaclub::rules
 				}
 			}
 
-			// Battlefield instance IDs, bounds, and non-negative counters.
+			// Battlefield instance IDs, catalog card IDs, bounds, and non-negative counters.
 			for (const Permanent& perm : state.battlefield)
 			{
+				if (catalog.find(perm.card_id) == nullptr)
+				{
+					set_invariant_error(out_error, "Battlefield permanent contains unknown catalog card_id '" + perm.card_id + "'.");
+					return false;
+				}
 				if (perm.instance_id <= 0 || perm.instance_id >= state.next_instance_id)
 				{
 					set_invariant_error(out_error, "Permanent instance_id out of [1, next_instance_id) bounds.");
@@ -204,7 +316,22 @@ namespace manaclub::rules
 				used_instance_ids.push_back(perm.instance_id);
 			}
 
-			// Attachment host validity.
+			// Creature and support slot caps per player.
+			for (int p = 0; p < 2; ++p)
+			{
+				if (occupied_creature_slots(state, catalog, p) > state.max_creature_slots)
+				{
+					set_invariant_error(out_error, "Player exceeds max_creature_slots.");
+					return false;
+				}
+				if (occupied_support_slots(state, catalog, p) > state.max_support_slots)
+				{
+					set_invariant_error(out_error, "Player exceeds max_support_slots.");
+					return false;
+				}
+			}
+
+			// Attachment host and equipment controller validity.
 			for (const Permanent& perm : state.battlefield)
 			{
 				if (perm.attached_to == 0)
@@ -228,6 +355,11 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "Non-equipment/non-aura permanent has attached_to set.");
 					return false;
 				}
+				if (att_def != nullptr && is_equipment_card(*att_def) && host->controller != perm.controller)
+				{
+					set_invariant_error(out_error, "Equipment must be attached to a creature controlled by the same player.");
+					return false;
+				}
 				const CardDef* host_def = catalog.find(host->card_id);
 				if (host_def != nullptr && host_def->type != CardType::creature)
 				{
@@ -236,11 +368,21 @@ namespace manaclub::rules
 				}
 			}
 
-			// Stack ID monotonicity and uniqueness.
+			// Stack ID monotonicity, catalog card IDs, and uniqueness.
 			std::vector<int> used_stack_ids;
 			used_stack_ids.reserve(state.stack.size());
 			for (const StackItem& item : state.stack)
 			{
+				if (catalog.find(item.card_id) == nullptr)
+				{
+					set_invariant_error(out_error, "StackItem contains unknown catalog card_id '" + item.card_id + "'.");
+					return false;
+				}
+				if (!item.target_card_id.empty() && catalog.find(item.target_card_id) == nullptr)
+				{
+					set_invariant_error(out_error, "StackItem contains unknown target_card_id '" + item.target_card_id + "'.");
+					return false;
+				}
 				if (item.stack_id <= 0 || item.stack_id >= state.next_stack_id)
 				{
 					set_invariant_error(out_error, "StackItem stack_id out of [1, next_stack_id) bounds.");
@@ -264,9 +406,14 @@ namespace manaclub::rules
 				used_stack_ids.push_back(item.stack_id);
 			}
 
-			// Pending prompt controller bounds.
+			// Pending prompt controller bounds and catalog card IDs.
 			for (const PendingTrigger& trig : state.pending_triggers)
 			{
+				if (catalog.find(trig.source_card_id) == nullptr)
+				{
+					set_invariant_error(out_error, "PendingTrigger contains unknown source_card_id '" + trig.source_card_id + "'.");
+					return false;
+				}
 				if (!is_valid_player_id(trig.controller))
 				{
 					set_invariant_error(out_error, "PendingTrigger controller must be 0 or 1.");
@@ -278,10 +425,27 @@ namespace manaclub::rules
 					return false;
 				}
 			}
-			if (state.pending_scry.has_value() && !is_valid_player_id(state.pending_scry->player))
+			if (state.pending_scry.has_value())
 			{
-				set_invariant_error(out_error, "PendingScry player must be 0 or 1.");
-				return false;
+				if (!is_valid_player_id(state.pending_scry->player))
+				{
+					set_invariant_error(out_error, "PendingScry player must be 0 or 1.");
+					return false;
+				}
+				for (const std::string& cid : state.pending_scry->cards)
+				{
+					if (catalog.find(cid) == nullptr)
+					{
+						set_invariant_error(out_error, "PendingScry contains unknown catalog card_id '" + cid + "'.");
+						return false;
+					}
+				}
+				if (!state.pending_scry->after_target_card_id.empty() &&
+					catalog.find(state.pending_scry->after_target_card_id) == nullptr)
+				{
+					set_invariant_error(out_error, "PendingScry contains unknown after_target_card_id.");
+					return false;
+				}
 			}
 			if (state.pending_discard.has_value())
 			{
@@ -551,8 +715,7 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			undo_all_manual_land_taps(state, catalog, cmd.player);
-			return true;
+			return undo_all_manual_land_taps_impl(state, catalog, cmd.player);
 		case CommandKind::undo_last_action:
 			return undo_last_action(state, catalog, cmd.player);
 		case CommandKind::play_land:
@@ -611,19 +774,9 @@ namespace manaclub::rules
 		case CommandKind::pass_priority:
 			return pass_priority(state, catalog, cmd.player);
 		case CommandKind::set_phase_stop:
-			if (cmd.player < 0 || cmd.player > 1)
-			{
-				return false;
-			}
-			set_phase_stop(state, cmd.player, cmd.target_phase, cmd.own_turn, cmd.flag);
-			return true;
+			return set_phase_stop_impl(state, cmd.player, cmd.target_phase, cmd.own_turn, cmd.flag);
 		case CommandKind::set_auto_pass_mode:
-			if (cmd.player < 0 || cmd.player > 1)
-			{
-				return false;
-			}
-			set_auto_pass_mode(state, cmd.player, cmd.auto_pass_mode);
-			return true;
+			return set_auto_pass_mode_impl(state, cmd.player, cmd.auto_pass_mode);
 		}
 		return false;
 	}

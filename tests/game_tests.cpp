@@ -9,9 +9,12 @@
 #include "engine/input/touch.h"
 #include "engine/audio/audio_resources.h"
 #include "engine/audio/music_stream.h"
+#include "engine/core/file_path.h"
 #include "engine/core/utf8.h"
 #include "engine/render/font.h"
 #include "engine/render/render_resources.h"
+#include "engine/render/renderer.h"
+#include "engine/render/resource_factory.h"
 #include "game/audio_manager.h"
 #include "game/card_renderer.h"
 #include "game/desktop_prefs.h"
@@ -126,11 +129,22 @@ TEST_CASE("Every demo club room has reachable NPC placements")
 	for (std::size_t i = 0; i < pack.clubs.size(); ++i)
 	{
 		const game::ClubRoom room = game::build_club_room(pack, save, i);
+		const auto active_rivals = world::active_rival_stages_in_club(save, pack, pack.clubs[i].id);
 		CHECK(!room.is_hub);
 		CHECK(game::is_walkable(room, room.spawn));
-		CHECK(room.npcs.size() == pack.clubs[i].npcs.size());
+		CHECK(room.npcs.size() == pack.clubs[i].npcs.size() + active_rivals.size());
+		std::size_t club_npc_count = 0;
+		std::size_t rival_npc_count = 0;
 		for (const game::RoomNpcPlacement& npc : room.npcs)
 		{
+			if (npc.is_rival)
+			{
+				++rival_npc_count;
+			}
+			else
+			{
+				++club_npc_count;
+			}
 			const auto adj = game::find_adjacent_walkable(room, npc.pos, room.spawn);
 			REQUIRE(adj.has_value());
 			if (*adj != room.spawn)
@@ -139,6 +153,8 @@ TEST_CASE("Every demo club room has reachable NPC placements")
 				CHECK(!path.empty());
 			}
 		}
+		CHECK(club_npc_count == pack.clubs[i].npcs.size());
+		CHECK(rival_npc_count == active_rivals.size());
 	}
 }
 
@@ -3871,4 +3887,830 @@ TEST_CASE("step_ai_budgeted parity sanity against choose_ai_action on demo pack"
 			CHECK(bud_state.stack.size() == ref_state.stack.size());
 		}
 	}
+}
+
+namespace
+{
+	struct ScopedAllAccessibilityFlags
+	{
+		bool prev_cb = false;
+		bool prev_hc = false;
+		bool prev_lt = false;
+
+		ScopedAllAccessibilityFlags()
+			: prev_cb(game::colorblind_mode())
+			, prev_hc(game::high_contrast_mode())
+			, prev_lt(game::large_text_mode())
+		{
+		}
+
+		~ScopedAllAccessibilityFlags()
+		{
+			game::set_colorblind_mode(this->prev_cb);
+			game::set_high_contrast_mode(this->prev_hc);
+			game::set_large_text_mode(this->prev_lt);
+		}
+
+		ScopedAllAccessibilityFlags(const ScopedAllAccessibilityFlags&) = delete;
+		ScopedAllAccessibilityFlags& operator=(const ScopedAllAccessibilityFlags&) = delete;
+	};
+
+	struct ScopedDesktopPrefsBackup
+	{
+		std::filesystem::path primary;
+		std::filesystem::path backup;
+		bool had_primary = false;
+		bool had_backup = false;
+		std::string primary_bytes;
+		std::string backup_bytes;
+
+		ScopedDesktopPrefsBackup()
+			: primary(labrador::path_from_utf8(game::desktop_prefs_path()))
+			, backup(labrador::path_from_utf8(game::desktop_prefs_path() + ".bak"))
+		{
+			this->capture(this->primary, this->had_primary, this->primary_bytes);
+			this->capture(this->backup, this->had_backup, this->backup_bytes);
+			this->remove_both();
+		}
+
+		~ScopedDesktopPrefsBackup()
+		{
+			this->restore(this->primary, this->had_primary, this->primary_bytes);
+			this->restore(this->backup, this->had_backup, this->backup_bytes);
+		}
+
+		void remove_both() const noexcept
+		{
+			std::error_code ec;
+			std::filesystem::remove(this->primary, ec);
+			std::filesystem::remove(this->backup, ec);
+		}
+
+		ScopedDesktopPrefsBackup(const ScopedDesktopPrefsBackup&) = delete;
+		ScopedDesktopPrefsBackup& operator=(const ScopedDesktopPrefsBackup&) = delete;
+
+	private:
+		static void capture(
+			const std::filesystem::path& p,
+			bool& out_exists,
+			std::string& out_bytes)
+		{
+			std::error_code ec;
+			if (!std::filesystem::exists(p, ec) || ec)
+			{
+				out_exists = false;
+				return;
+			}
+			out_exists = true;
+			std::ifstream in(p, std::ios::binary);
+			std::ostringstream ss;
+			ss << in.rdbuf();
+			out_bytes = ss.str();
+		}
+
+		static void restore(
+			const std::filesystem::path& p,
+			bool existed,
+			std::string_view bytes) noexcept
+		{
+			try
+			{
+				std::error_code ec;
+				if (!existed)
+				{
+					std::filesystem::remove(p, ec);
+					return;
+				}
+				std::filesystem::create_directories(p.parent_path(), ec);
+				std::ofstream out(p, std::ios::binary | std::ios::trunc);
+				out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+			}
+			catch (...)
+			{
+			}
+		}
+	};
+
+	std::unique_ptr<labrador::Font> make_drawable_test_font(
+		labrador::TextureHandle atlas,
+		int advance_w,
+		int line_h)
+	{
+		std::vector<labrador::Glyph> glyphs;
+		glyphs.reserve(96);
+		for (char32_t cp = 32; cp <= 126; ++cp)
+		{
+			labrador::Glyph g;
+			g.character = cp;
+			g.subrect = labrador::RectangleI(0, 0, advance_w, line_h);
+			g.x_offset = 0.0f;
+			g.y_offset = 0.0f;
+			g.x_advance = 0.0f;
+			glyphs.push_back(g);
+		}
+		auto font = std::make_unique<labrador::Font>(
+			atlas,
+			std::move(glyphs),
+			static_cast<float>(line_h));
+		font->set_stand_in('?');
+		return font;
+	}
+
+	bool try_init_null_renderer(
+		labrador::Renderer& renderer,
+		labrador::RenderResources& resources,
+		labrador::FontHandle& out_mono,
+		labrador::FontHandle& out_small)
+	{
+		try
+		{
+			renderer.create_device(nullptr, 288, 512, 1);
+		}
+		catch (const std::invalid_argument&)
+		{
+			return false;
+		}
+		if (renderer.device_info().kind != labrador::RenderDeviceKind::null_device)
+		{
+			return false;
+		}
+		renderer.set_resources(&resources);
+		labrador::add_white_texture(renderer, resources);
+		resources.add_font("w3c_mono", make_drawable_test_font(resources.white_texture(), 6, 10));
+		resources.add_font("w3c_small", make_drawable_test_font(resources.white_texture(), 5, 8));
+		out_mono = resources.resolve_sprite_font("w3c_mono");
+		out_small = resources.resolve_sprite_font("w3c_small");
+		return true;
+	}
+
+	rules::ActivatedAbilityDef make_mana_ability(
+		int amount,
+		std::optional<rules::ManaColor> mana_color,
+		bool tap = true,
+		bool sacrifice_self = false)
+	{
+		rules::ActivatedAbilityDef ab;
+		ab.tap = tap;
+		ab.sacrifice_self = sacrifice_self;
+		ab.effect.kind = rules::EffectKind::add_mana;
+		ab.effect.amount = amount;
+		ab.effect.mana_color = mana_color;
+		return ab;
+	}
+
+	const game::DuelLandBadge* find_land_badge(
+		const std::vector<game::DuelLandBadge>& badges,
+		rules::ManaColor color,
+		bool is_colorless = false) noexcept
+	{
+		for (const game::DuelLandBadge& b : badges)
+		{
+			if (is_colorless)
+			{
+				if (b.is_colorless)
+				{
+					return &b;
+				}
+			}
+			else if (!b.is_colorless && b.color == color)
+			{
+				return &b;
+			}
+		}
+		return nullptr;
+	}
+}
+
+TEST_CASE("DesktopPrefs json_codec round-trip, depth guard, backup rotation, and .bak corruption recovery")
+{
+	SUBCASE("deeply nested JSON exceeding max_desktop_prefs_json_depth is rejected")
+	{
+		std::string nested;
+		for (std::size_t i = 0; i <= game::max_desktop_prefs_json_depth + 2u; ++i)
+		{
+			nested.push_back('[');
+		}
+		for (std::size_t i = 0; i <= game::max_desktop_prefs_json_depth + 2u; ++i)
+		{
+			nested.push_back(']');
+		}
+		CHECK_THROWS_AS(game::parse_desktop_prefs(nested, "deep.json"), std::runtime_error);
+	}
+
+	ScopedDesktopPrefsBackup backup_guard;
+	std::string warning;
+
+	// Missing primary and backup yield defaults with no warning.
+	CHECK_FALSE(game::desktop_prefs_exists());
+	const game::DesktopPrefs initial = game::load_desktop_prefs(&warning);
+	CHECK(warning.empty());
+	CHECK(initial.client_width == game::default_desktop_client_width);
+	CHECK(initial.client_height == game::default_desktop_client_height);
+	CHECK_FALSE(initial.fullscreen);
+	CHECK(initial.vsync);
+	CHECK(initial.scaling_mode == game::ScalingMode::integer_pixel);
+
+	// Persist first prefs, then second prefs so first rotates into prefs.json.bak.
+	game::DesktopPrefs first;
+	first.client_width = 864;
+	first.client_height = 1536;
+	first.fullscreen = true;
+	first.vsync = false;
+	first.scaling_mode = game::ScalingMode::aspect_fit;
+	game::save_desktop_prefs(first);
+	CHECK(game::desktop_prefs_exists());
+
+	const game::DesktopPrefs loaded_first = game::load_desktop_prefs(&warning);
+	CHECK(warning.empty());
+	CHECK(loaded_first.client_width == 864);
+	CHECK(loaded_first.client_height == 1536);
+	CHECK(loaded_first.fullscreen);
+	CHECK_FALSE(loaded_first.vsync);
+	CHECK(loaded_first.scaling_mode == game::ScalingMode::aspect_fit);
+
+	game::DesktopPrefs second;
+	second.client_width = 576;
+	second.client_height = 1024;
+	second.fullscreen = false;
+	second.vsync = true;
+	second.scaling_mode = game::ScalingMode::integer_pixel;
+	game::save_desktop_prefs(second);
+	CHECK(std::filesystem::exists(backup_guard.backup));
+
+	const game::DesktopPrefs loaded_second = game::load_desktop_prefs(&warning);
+	CHECK(warning.empty());
+	CHECK(loaded_second.client_width == 576);
+	CHECK(loaded_second.scaling_mode == game::ScalingMode::integer_pixel);
+
+	// Corrupt primary -> recovers first from .bak with warning.
+	write_text_file(backup_guard.primary, "{not valid json");
+	const game::DesktopPrefs recovered_corrupt = game::load_desktop_prefs(&warning);
+	CHECK(warning.find("restored backup") != std::string::npos);
+	CHECK(recovered_corrupt.client_width == 864);
+	CHECK(recovered_corrupt.client_height == 1536);
+	CHECK(recovered_corrupt.fullscreen);
+	CHECK_FALSE(recovered_corrupt.vsync);
+	CHECK(recovered_corrupt.scaling_mode == game::ScalingMode::aspect_fit);
+
+	// Saving while primary is corrupt must preserve the verified .bak (must not overwrite it).
+	game::DesktopPrefs third;
+	third.client_width = 288;
+	third.client_height = 512;
+	third.scaling_mode = game::ScalingMode::aspect_fit;
+	game::save_desktop_prefs(third);
+	write_text_file(backup_guard.primary, R"({"scaling_mode":"aspect_fit","bogus_key":1})");
+	const game::DesktopPrefs recovered_unknown_key = game::load_desktop_prefs(&warning);
+	CHECK(warning.find("restored backup") != std::string::npos);
+	CHECK(recovered_unknown_key.client_width == 864);
+	CHECK(recovered_unknown_key.fullscreen);
+
+	// Missing primary with valid .bak restores backup with missing-file warning.
+	std::error_code rm_ec;
+	std::filesystem::remove(backup_guard.primary, rm_ec);
+	CHECK(game::desktop_prefs_exists());
+	const game::DesktopPrefs recovered_missing = game::load_desktop_prefs(&warning);
+	CHECK(warning.find("missing") != std::string::npos);
+	CHECK(warning.find("restored backup") != std::string::npos);
+	CHECK(recovered_missing.client_width == 864);
+	CHECK(recovered_missing.scaling_mode == game::ScalingMode::aspect_fit);
+
+	// Both primary and .bak unreadable -> returns defaults with warning.
+	write_text_file(backup_guard.primary, "{bad primary");
+	write_text_file(backup_guard.backup, "{bad backup");
+	const game::DesktopPrefs fallback_defaults = game::load_desktop_prefs(&warning);
+	CHECK(warning.find("defaults") != std::string::npos);
+	CHECK(fallback_defaults.client_width == game::default_desktop_client_width);
+	CHECK(fallback_defaults.client_height == game::default_desktop_client_height);
+	CHECK_FALSE(fallback_defaults.fullscreen);
+	CHECK(fallback_defaults.vsync);
+	CHECK(fallback_defaults.scaling_mode == game::ScalingMode::integer_pixel);
+}
+
+TEST_CASE("DuelHud non-land mana producer totals respect summoning sickness, tap state, haste, and colorblind shapes")
+{
+	ScopedAllAccessibilityFlags scoped_a11y;
+	const game::DuelLayoutRects layout = game::compute_duel_layout_rects(512.0f);
+
+	rules::CardCatalog catalog;
+	catalog.add(make_tf_land("hud_forest", "Forest", rules::ManaColor::green));
+
+	{
+		rules::CardDef dork = make_tf_creature("hud_dork", "Mana Dork", "G", 1, 1);
+		dork.activated_abilities.push_back(make_mana_ability(1, rules::ManaColor::green));
+		catalog.add(dork);
+	}
+	{
+		rules::CardDef haste_dork = make_tf_creature("hud_haste_dork", "Hasty Dork", "1R", 1, 1);
+		haste_dork.keywords.add(rules::Keyword::haste);
+		haste_dork.activated_abilities.push_back(make_mana_ability(1, rules::ManaColor::red));
+		catalog.add(haste_dork);
+	}
+	{
+		rules::CardDef rock;
+		rock.id = "hud_rock";
+		rock.name = "Colorless Rock";
+		rock.type = rules::CardType::artifact;
+		rock.activated_abilities.push_back(make_mana_ability(2, std::nullopt));
+		catalog.add(rock);
+	}
+	{
+		rules::CardDef treasure;
+		treasure.id = "hud_treasure";
+		treasure.name = "Treasure";
+		treasure.type = rules::CardType::artifact;
+		treasure.is_token = true;
+		treasure.activated_abilities.push_back(make_mana_ability(1, rules::ManaColor::blue, true, true));
+		catalog.add(treasure);
+	}
+
+	SUBCASE("non-land mana producer totals and badges respect summoning sickness, haste, and tap state")
+	{
+		// Summoning-sick non-haste dork: counted in total, excluded from untapped.
+		rules::MatchState match = make_tf_match();
+		const int dork_id = add_tf_perm(match, 0, "hud_dork", false, true);
+		auto totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.total == 1);
+		CHECK(totals.untapped == 0);
+		CHECK(totals.non_land_total == 1);
+		CHECK(totals.non_land_untapped == 0);
+		CHECK(totals.colorless_total == 0);
+		CHECK(totals.colorless_untapped == 0);
+
+		auto badges = game::compute_duel_land_badges(match, catalog, 0, 0, layout);
+		const auto* g_badge = find_land_badge(badges, rules::ManaColor::green);
+		REQUIRE(g_badge != nullptr);
+		CHECK(g_badge->total == 1);
+		CHECK(g_badge->untapped == 0);
+		CHECK(g_badge->has_non_land);
+		CHECK_FALSE(g_badge->is_colorless);
+
+		// Clearing summoning sickness makes the dork available.
+		rules::find_permanent(match, dork_id)->summoning_sick = false;
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.untapped == 1);
+		CHECK(totals.non_land_untapped == 1);
+		badges = game::compute_duel_land_badges(match, catalog, 0, 0, layout);
+		g_badge = find_land_badge(badges, rules::ManaColor::green);
+		REQUIRE(g_badge != nullptr);
+		CHECK(g_badge->untapped == 1);
+
+		// Tapping the dork drops untapped back to 0 while keeping total at 1.
+		rules::find_permanent(match, dork_id)->tapped = true;
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.total == 1);
+		CHECK(totals.untapped == 0);
+		CHECK(totals.non_land_total == 1);
+		CHECK(totals.non_land_untapped == 0);
+
+		// Summoning-sick Haste dork remains available until tapped.
+		const int haste_id = add_tf_perm(match, 0, "hud_haste_dork", false, true);
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.total == 2);
+		CHECK(totals.untapped == 1);
+		CHECK(totals.non_land_total == 2);
+		CHECK(totals.non_land_untapped == 1);
+		badges = game::compute_duel_land_badges(match, catalog, 0, 0, layout);
+		const auto* r_badge = find_land_badge(badges, rules::ManaColor::red);
+		REQUIRE(r_badge != nullptr);
+		CHECK(r_badge->total == 1);
+		CHECK(r_badge->untapped == 1);
+		CHECK(r_badge->has_non_land);
+
+		rules::find_permanent(match, haste_id)->tapped = true;
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.untapped == 0);
+		CHECK(totals.non_land_untapped == 0);
+
+		// Non-creature artifact mana rock ignores summoning sickness and tracks colorless yield.
+		const int rock_id = add_tf_perm(match, 0, "hud_rock", false, true);
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.total == 4);
+		CHECK(totals.untapped == 2);
+		CHECK(totals.non_land_total == 4);
+		CHECK(totals.non_land_untapped == 2);
+		CHECK(totals.colorless_total == 2);
+		CHECK(totals.colorless_untapped == 2);
+		badges = game::compute_duel_land_badges(match, catalog, 0, 0, layout);
+		const auto* c_badge = find_land_badge(badges, rules::ManaColor::white, true);
+		REQUIRE(c_badge != nullptr);
+		CHECK(c_badge->is_colorless);
+		CHECK(c_badge->has_non_land);
+		CHECK(c_badge->total == 2);
+		CHECK(c_badge->untapped == 2);
+		CHECK_FALSE(c_badge->shortfall_pulse);
+
+		rules::find_permanent(match, rock_id)->tapped = true;
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.colorless_total == 2);
+		CHECK(totals.colorless_untapped == 0);
+		CHECK(totals.untapped == 0);
+
+		// Combine land + non-land treasure token and verify opponent badge flags too.
+		add_tf_perm(match, 0, "hud_forest", false, false);
+		add_tf_perm(match, 0, "hud_treasure", false, true);
+		totals = game::compute_duel_land_totals(match, catalog, 0);
+		CHECK(totals.total == 6);           // 1 forest + 1 dork + 1 haste dork + 2 rock + 1 treasure
+		CHECK(totals.untapped == 2);        // 1 forest + 1 treasure
+		CHECK(totals.non_land_total == 5);
+		CHECK(totals.non_land_untapped == 1);
+
+		badges = game::compute_duel_land_badges(match, catalog, 0, 0, layout);
+		g_badge = find_land_badge(badges, rules::ManaColor::green);
+		REQUIRE(g_badge != nullptr);
+		CHECK(g_badge->total == 2);
+		CHECK(g_badge->untapped == 1);
+		CHECK(g_badge->has_non_land);
+		const auto* u_badge = find_land_badge(badges, rules::ManaColor::blue);
+		REQUIRE(u_badge != nullptr);
+		CHECK(u_badge->total == 1);
+		CHECK(u_badge->untapped == 1);
+		CHECK(u_badge->has_non_land);
+
+		// Land-only opponent keeps has_non_land == false.
+		add_tf_perm(match, 1, "hud_forest", false, false);
+		const auto opp_badges = game::compute_duel_land_badges(match, catalog, 1, 0, layout);
+		const auto* opp_g = find_land_badge(opp_badges, rules::ManaColor::green);
+		REQUIRE(opp_g != nullptr);
+		CHECK_FALSE(opp_g->has_non_land);
+		CHECK(opp_g->total == 1);
+		CHECK(opp_g->untapped == 1);
+	}
+
+	SUBCASE("8-pip phase timeline distinguishes FS and M2 cleanly within 288px")
+	{
+		REQUIRE(game::duel_phase_pip_count == 8u);
+		constexpr std::array<const char*, 8> expected_labels = {{
+			"UP", "M1", "AT", "BK", "FS", "DM", "M2", "EN",
+		}};
+		constexpr std::array<rules::Phase, 8> expected_phases = {{
+			rules::Phase::upkeep,
+			rules::Phase::main_1,
+			rules::Phase::combat_attackers,
+			rules::Phase::combat_blockers,
+			rules::Phase::combat_first_strike_damage,
+			rules::Phase::combat_damage,
+			rules::Phase::main_2,
+			rules::Phase::end,
+		}};
+		for (std::size_t i = 0; i < game::duel_phase_pip_count; ++i)
+		{
+			CHECK(std::string_view(game::duel_phase_pip_label(i)) == expected_labels[i]);
+			CHECK(game::duel_phase_pip_phase(i) == expected_phases[i]);
+		}
+
+		for (const float vh : { 512.0f, 640.0f })
+		{
+			for (const bool lh : { false, true })
+			{
+				const game::DuelLayoutRects r = game::compute_duel_layout_rects(vh, 0.0f, 0.0f, lh);
+				const auto pips = game::duel_phase_pip_rects(r);
+				const auto hits = game::duel_phase_pip_hit_rects(r);
+				for (std::size_t i = 0; i < pips.size(); ++i)
+				{
+					check_rect_in_bounds(pips[i], vh);
+					check_rect_in_bounds(hits[i], vh);
+					CHECK(hits[i].height >= 20.0f);
+					CHECK_FALSE(rects_overlap(pips[i], r.stack_badge_rect));
+				}
+				check_pairwise_disjoint(std::vector<labrador::RectangleF>(pips.begin(), pips.end()));
+			}
+		}
+	}
+
+	SUBCASE("colorblind mana pills (>3 mana) and priority indicator emit distinct shape geometry")
+	{
+		// Declare RenderResources before Renderer so it outlives the Renderer.
+		labrador::RenderResources resources;
+		labrador::Renderer renderer;
+		labrador::FontHandle mono_font;
+		labrador::FontHandle small_font;
+		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
+		{
+			MESSAGE("Skipping null-renderer draw geometry check on non-null backend");
+			return;
+		}
+
+		const game::PaletteColours pal;
+
+		auto render_land_strip = [&](const game::DuelHudLandStripModel& model)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_land_strip(list, resources, small_font, layout, pal, model);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+
+		auto render_center_bar = [&](const game::DuelHudCenterBarModel& model)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_center_bar(list, resources, mono_font, small_font, layout, pal, model);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+
+		// Colored polygon-shaped pills (U/B/R) produce triangles only in colorblind/high-contrast mode.
+		for (const rules::ManaColor poly_color : {
+				rules::ManaColor::blue,
+				rules::ManaColor::black,
+				rules::ManaColor::red })
+		{
+			rules::ManaPool pool;
+			pool.add(poly_color, 4);
+			game::DuelHudLandStripModel strip;
+			strip.mana_pool = &pool;
+
+			game::set_colorblind_mode(false);
+			game::set_high_contrast_mode(false);
+			const auto normal_stats = render_land_strip(strip);
+			CHECK(normal_stats.primitive_triangles == 0u);
+
+			game::set_colorblind_mode(true);
+			const auto cb_stats = render_land_strip(strip);
+			CHECK(cb_stats.primitive_triangles > 0u);
+
+			game::set_colorblind_mode(false);
+			game::set_high_contrast_mode(true);
+			const auto hc_stats = render_land_strip(strip);
+			CHECK(hc_stats.primitive_triangles > 0u);
+		}
+
+		// Rect-based colorblind pills (W/G/C) emit extra border/motif quads in high-contrast mode.
+		for (const int kind : { 0, 1, 2 })
+		{
+			rules::ManaPool pool;
+			if (kind == 0) pool.add(rules::ManaColor::white, 4);
+			else if (kind == 1) pool.add(rules::ManaColor::green, 4);
+			else pool.add_colorless(4);
+			game::DuelHudLandStripModel strip;
+			strip.mana_pool = &pool;
+
+			game::set_colorblind_mode(false);
+			game::set_high_contrast_mode(false);
+			const auto normal_stats = render_land_strip(strip);
+			CHECK(normal_stats.primitive_triangles == 0u);
+
+			game::set_high_contrast_mode(true);
+			const auto hc_stats = render_land_strip(strip);
+			CHECK(hc_stats.sprite_quads > normal_stats.sprite_quads);
+		}
+
+		// Overflow pill branch (> max_slots) emits extra outline/top-bottom bars under high contrast.
+		std::vector<game::DuelLandBadge> six_badges(6u);
+		for (std::size_t i = 0; i < 6u; ++i)
+		{
+			six_badges[i].rect = labrador::RectangleF(6.0f + static_cast<float>(i) * 28.0f, layout.player_land_y, 24.0f, 26.0f);
+			six_badges[i].total = 1;
+			six_badges[i].untapped = 1;
+			six_badges[i].is_colorless = (i == 5u);
+			six_badges[i].color = (i < 5u) ? static_cast<rules::ManaColor>(i) : rules::ManaColor::white;
+		}
+		rules::ManaPool overflow_pool;
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			overflow_pool.add(static_cast<rules::ManaColor>(c), 1);
+		}
+		overflow_pool.add_colorless(1);
+		game::DuelHudLandStripModel overflow_strip;
+		overflow_strip.player_lands = six_badges;
+		overflow_strip.mana_pool = &overflow_pool;
+		overflow_strip.has_any_dual = true;
+		overflow_strip.has_undo = true;
+		game::set_colorblind_mode(false);
+		game::set_high_contrast_mode(false);
+		const auto overflow_normal = render_land_strip(overflow_strip);
+		game::set_high_contrast_mode(true);
+		const auto overflow_hc = render_land_strip(overflow_strip);
+		CHECK(overflow_hc.sprite_quads > overflow_normal.sprite_quads);
+
+		// Priority indicator: player priority draws diamond polygons; opponent priority draws square rects.
+		game::set_colorblind_mode(false);
+		game::set_high_contrast_mode(false);
+		game::DuelHudCenterBarModel center;
+		center.phase = rules::Phase::combat_first_strike_damage;
+		center.status_line = "FS";
+		center.player_has_priority = true;
+		const auto plr_prio_stats = render_center_bar(center);
+		CHECK(plr_prio_stats.primitive_triangles == 4u);
+
+		center.phase = rules::Phase::main_2;
+		center.status_line = "M2";
+		center.player_has_priority = false;
+		const auto opp_prio_normal = render_center_bar(center);
+		CHECK(opp_prio_normal.primitive_triangles == 0u);
+
+		game::set_colorblind_mode(true);
+		const auto opp_prio_cb = render_center_bar(center);
+		CHECK(opp_prio_cb.primitive_triangles == 0u);
+		CHECK(opp_prio_cb.sprite_quads > opp_prio_normal.sprite_quads);
+	}
+}
+
+TEST_CASE("DuelModals rules_help includes HASTE, keeps modal open on tab confirm, and handles tabs/paging/wheel")
+{
+	const auto labels = game::rules_help_tab_labels();
+	REQUIRE(labels.size() == static_cast<std::size_t>(game::rules_help_tab_count));
+	CHECK(std::string_view(labels[0]) == "KWD");
+	CHECK(std::string_view(labels[1]) == "TURN");
+	CHECK(std::string_view(labels[2]) == "CTRL");
+	CHECK(std::string_view(labels[3]) == "MODE");
+
+	// HASTE row must be present in the KWD tab.
+	bool found_haste = false;
+	for (const game::RulesHelpRow& row : game::rules_help_rows_for_tab(0))
+	{
+		if (std::string_view(row.tag) == "HASTE")
+		{
+			found_haste = true;
+			CHECK(std::string_view(row.text).find("Haste") != std::string_view::npos);
+			break;
+		}
+	}
+	CHECK(found_haste);
+
+	for (int t = 0; t < game::rules_help_tab_count; ++t)
+	{
+		const auto rows = game::rules_help_rows_for_tab(t);
+		CHECK_FALSE(rows.empty());
+		CHECK(game::rules_help_pages_for_tab(t) >= 1);
+		for (const game::RulesHelpRow& row : rows)
+		{
+			CHECK(row.tag != nullptr);
+			CHECK(row.text != nullptr);
+			CHECK(row.tag[0] != '\0');
+			CHECK(row.text[0] != '\0');
+		}
+	}
+	CHECK(game::rules_help_pages_for_tab(0) == 3); // 18 rows at 8 per page
+
+	// Layout and compatibility shim stay within safe bounds at 288x512 and 288x640.
+	constexpr std::array<std::array<float, 3>, 4> views = {{
+		{ 512.0f, 0.0f, 0.0f },
+		{ 512.0f, 20.0f, 24.0f },
+		{ 640.0f, 0.0f, 0.0f },
+		{ 640.0f, 30.0f, 34.0f },
+	}};
+	for (const auto& v : views)
+	{
+		const game::RulesHelpLayout hl = game::compute_rules_help_layout(v[0], v[1], v[2]);
+		const game::HelpOverlayLayout shim = game::compute_help_overlay_layout(v[0], v[1], v[2]);
+		CHECK(shim.frame.y == doctest::Approx(hl.frame.y));
+		CHECK(shim.frame.height == doctest::Approx(hl.frame.height));
+		CHECK(shim.close_btn.y == doctest::Approx(hl.close_btn.y));
+		CHECK(hl.frame.y >= v[1] - 0.01f);
+		CHECK(hl.frame.y + hl.frame.height <= v[0] - v[2] + 0.01f);
+		for (int t = 0; t < game::rules_help_tab_count; ++t)
+		{
+			check_rect_in_bounds(hl.tab_rects[static_cast<std::size_t>(t)], v[0]);
+		}
+		for (int r = 0; r < game::rules_help_rows_per_page; ++r)
+		{
+			check_rect_in_bounds(hl.row_rect(r), v[0]);
+		}
+		check_rect_in_bounds(hl.prev_btn, v[0]);
+		check_rect_in_bounds(hl.next_btn, v[0]);
+		check_rect_in_bounds(hl.page_label_rect, v[0]);
+		check_rect_in_bounds(hl.close_btn, v[0]);
+		CHECK(hl.cursor_rect(game::rules_help_cursor_prev).x == doctest::Approx(hl.prev_btn.x));
+		CHECK(hl.cursor_rect(game::rules_help_cursor_next).x == doctest::Approx(hl.next_btn.x));
+		CHECK(hl.cursor_rect(game::rules_help_cursor_close).x == doctest::Approx(hl.close_btn.x));
+	}
+
+	labrador::Keyboard keyboard;
+	keyboard.set_focused(true);
+	game::UiInput ui_input;
+	game::UiInputSnapshot snap;
+
+	// Confirm while focused on a tab stays open instead of closing (same tab, page>0, and other tab).
+	game::DuelModalHost host;
+	host.open_graveyard(0);
+	game::RulesHelpModalData& state = host.open_rules_help();
+	CHECK(host.top_kind() == game::DuelModalKind::rules_help);
+	CHECK_FALSE(host.has(game::DuelModalKind::graveyard));
+	CHECK(state.tab == 0);
+	CHECK(state.page == 0);
+	CHECK(state.cursor == 0);
+
+	press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::none);
+	CHECK(state.tab == 0);
+	CHECK(state.page == 0);
+
+	state.page = 1;
+	press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 0);
+	CHECK(state.page == 0);
+
+	state.cursor = 2;
+	state.page = 1;
+	press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 2);
+	CHECK(state.page == 0);
+
+	// Left/Right on tabs wraps cleanly; Up/Down jumps between tabs and CLOSE.
+	press_single_key(keyboard, ui_input, labrador::Key::right, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 3);
+	CHECK(state.cursor == 3);
+
+	press_single_key(keyboard, ui_input, labrador::Key::right, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 0);
+	CHECK(state.cursor == 0);
+
+	press_single_key(keyboard, ui_input, labrador::Key::down, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::cursor_moved);
+	CHECK(state.cursor == game::rules_help_cursor_close);
+
+	// Step to NEXT and confirm pages forward; PREV pages back; confirm on CLOSE closes.
+	press_single_key(keyboard, ui_input, labrador::Key::left, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::cursor_moved);
+	CHECK(state.cursor == game::rules_help_cursor_next);
+	press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::page_changed);
+	CHECK(state.page == 1);
+
+	press_single_key(keyboard, ui_input, labrador::Key::left, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::cursor_moved);
+	CHECK(state.cursor == game::rules_help_cursor_prev);
+	press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::page_changed);
+	CHECK(state.page == 0);
+
+	// LB/RB (Q/E) tab shortcuts cycle tabs cleanly from footer cursor.
+	press_single_key(keyboard, ui_input, labrador::Key::e, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 1);
+	CHECK(state.cursor == 1);
+	press_single_key(keyboard, ui_input, labrador::Key::q, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 0);
+	CHECK(state.cursor == 0);
+
+	// Wheel paging clamps strictly to [0, pages - 1].
+	CHECK_FALSE(game::handle_rules_help_wheel(state, 0.0f));
+	CHECK_FALSE(game::handle_rules_help_wheel(state, 1.0f));
+	CHECK(game::handle_rules_help_wheel(state, -1.0f));
+	CHECK(state.page == 1);
+	CHECK(game::handle_rules_help_wheel(state, -1.0f));
+	CHECK(state.page == 2);
+	CHECK_FALSE(game::handle_rules_help_wheel(state, -1.0f));
+	CHECK(game::handle_rules_help_wheel(state, 1.0f));
+	CHECK(state.page == 1);
+
+	// Tap handling: re-tapping active tab at page 0 returns cursor_moved (not closed).
+	const game::RulesHelpLayout hl = game::compute_rules_help_layout(512.0f);
+	auto center_of = [](const labrador::RectangleF& r) noexcept
+	{
+		return labrador::Vector2F(r.x + r.width * 0.5f, r.y + r.height * 0.5f);
+	};
+	CHECK(game::handle_rules_help_tap(hl, state, center_of(hl.tab_rects[1])) == game::RulesHelpAction::tab_changed);
+	CHECK(state.tab == 1);
+	CHECK(state.page == 0);
+	CHECK(game::handle_rules_help_tap(hl, state, center_of(hl.tab_rects[1])) == game::RulesHelpAction::cursor_moved);
+	CHECK(game::handle_rules_help_tap(hl, state, center_of(hl.next_btn)) == game::RulesHelpAction::page_changed);
+	CHECK(state.page == 1);
+	CHECK(game::handle_rules_help_tap(hl, state, center_of(hl.prev_btn)) == game::RulesHelpAction::page_changed);
+	CHECK(state.page == 0);
+	CHECK(game::handle_rules_help_tap(hl, state, center_of(hl.close_btn)) == game::RulesHelpAction::closed);
+	CHECK(game::handle_rules_help_tap(hl, state, labrador::Vector2F(0.0f, 0.0f)) == game::RulesHelpAction::closed);
+
+	// Confirm on CLOSE and cancel both close the overlay.
+	state.cursor = game::rules_help_cursor_close;
+	press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::closed);
+	press_single_key(keyboard, ui_input, labrador::Key::escape, snap);
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::closed);
+	press_single_key(keyboard, ui_input, labrador::Key::x, snap); // alt_y
+	CHECK(game::handle_rules_help_nav(state, snap) == game::RulesHelpAction::closed);
+
+	// Support modal host payload lifecycle (artifact-token stacking itself stays internal to duel_state.cpp).
+	game::SupportModalData& sup = host.open_support(0);
+	CHECK(host.top_kind() == game::DuelModalKind::support);
+	CHECK_FALSE(host.has(game::DuelModalKind::rules_help));
+	CHECK(sup.list.owner == 0);
+	CHECK(sup.list.focus == game::PagedListFocus::row);
+
+	game::PagedListModalSpec sup_spec;
+	sup_spec.title = "SUPPORTS";
+	sup_spec.tab_you_label = "YOU";
+	sup_spec.tab_opp_label = "OPP";
+	sup_spec.item_count = 8;
+	sup_spec.per_page = 6;
+	sup_spec.has_tabs = true;
+	sup_spec.rows_interactive = true;
+
+	press_single_key(keyboard, ui_input, labrador::Key::z, snap); // alt_x
+	const auto inspect_act = game::handle_paged_list_nav(sup_spec, sup.list, snap);
+	CHECK(inspect_act.kind == game::PagedListActionKind::row_inspect);
+	CHECK(inspect_act.item_index == 0u);
 }

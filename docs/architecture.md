@@ -45,9 +45,13 @@ flowchart TD
   (`tap_land`, pure `mana_ability`, trigger-free `play_land`), typed
   `MatchCommand` stream (`apply_command()`, `replay_commands()`, `noexcept
   check_match_invariants()`), `CastBlockReason` / `diagnose_cast_block()`,
-  exact bipartite-matching `compute_mana_shortfall()`, extended
-  `CombatOutcomePreview`, and resumable budgeted `AiThinkJob` /
-  `step_ai_budgeted()` with reusable `sim_scratch`. Zero engine dependencies.
+  exact bipartite-matching `compute_mana_shortfall()`,
+  `compute_open_mana()` (`OpenManaProducer` / `OpenManaSummary` covering pool
+  mana, untapped lands, and non-land pure mana producers),
+  `effective_equip_cost()` / `effective_cycling_cost()`, bounded 1-ply
+  instant/flash lookahead, extended `CombatOutcomePreview`, and resumable
+  budgeted `AiThinkJob` / `step_ai_budgeted()` with reusable `sim_scratch` and
+  cached `BoardPosture`. Zero engine dependencies.
 - **`ManaClubWorld`** holds pack data structures, deck/sideboard rules (`12`
   custom deck slots, `15`-card sideboards), crafting shards & duplicate salvage,
   deterministic rotating shop deals, cosmetics & foil upgrades, Keeper/Cube
@@ -62,12 +66,14 @@ flowchart TD
   declarative C++20 `Field<Struct, MemberPtr, MinVersion>` codec with bounded
   JSON (`<= 4 MiB` packs / `<= 1 MiB` saves and resumes, depth `<= 32`,
   `reject_unknown_keys`), ASCII slug validation, path containment + symlink
-  rejection, multi-root `discover_staged_packs()` with quarantine, persisted
-  `active_pack.json`, **Save schema v8** (`v1–v7 -> v8` migration + `.bak`
-  recovery), and **Resume schema v3** (`v2 -> v3` additive migration, breaking
-  `v1` safely discarded, uncommitted `pending_attackers` / `pending_blocks`).
-  Loads optional `boosters.json`, `puzzles.json`, `achievements.json`,
-  `bounties.json`, `quests.json`, and `rivals.json`.
+  rejection, multi-root `discover_staged_packs()` with UTF-8-safe non-ASCII
+  path handling and quarantine, persisted `active_pack.json`, **Save schema v8**
+  (`v1–v7 -> v8` migration, optional `purchased_shop_deals` rejected in v7, +
+  `.bak` recovery), and **Resume schema v3** (`v2 -> v3` additive migration,
+  breaking `v1` safely discarded, uncommitted `pending_attackers` /
+  `pending_blocks`). Loads optional `boosters.json`, `puzzles.json`,
+  `achievements.json`, `bounties.json`, `quests.json`, and `rivals.json` (plus
+  `cosmetics[].target_card_id`).
 - **`ManaClubPackValidator`** (`tools/pack_validator.cpp`) — standalone CLI
   (`--pack`, `--all-in`, `--strict`, `--json`) enforcing schema, slugs,
   `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG decoding, and
@@ -82,9 +88,10 @@ flowchart TD
   - `session_model` (`SessionModel`) — multi-root pack discovery/refresh/reload,
     optional persisted `active_pack.json`, active pack/save/resume loading,
     warning capture, `UiInput` polling, RNG seeding.
-  - `desktop_prefs` (`DesktopPrefs`) — `prefs.json` persistence (`client_width`,
-    `client_height`, `fullscreen`, `vsync`, `scaling_mode`), window size
-    presets, and `--smoke-test` / `--packs-dir` startup arg parsing.
+  - `desktop_prefs` (`DesktopPrefs`) — `json_codec.h` `DesktopPrefsSchema`
+    `prefs.json` persistence with verified `.bak` backup/recovery
+    (`client_width`, `client_height`, `fullscreen`, `vsync`, `scaling_mode`),
+    window size presets, and `--smoke-test` / `--packs-dir` startup arg parsing.
   - `audio_manager` (`AudioManager`) — 6 global + per-club/NPC/rival BGM
     overrides, 30 procedural retro SFX, fanfare ducking envelope, split
     `sfx_muted`/`music_muted`, transient `set_focus_muted(bool)`, and
@@ -99,10 +106,12 @@ flowchart TD
     ladder, 17 colorblind-safe 9×9px keyword micro-glyphs, rarity silhouettes
     (`C`/`U`/`R`), `TileHighlight` corner/edge markers, `format_card_reminders()`,
     scrollable Card Inspector, `high_contrast`, `large_text`, `ScalingMode`
-    (`integer_pixel` vs `aspect_fit`), `CardVisualHooks`, and `DeferredUiText`
-    batching.
+    (`integer_pixel` vs `aspect_fit`), `CardVisualHooks`, texture-grouped
+    batched tile draw passes with foil shimmer/`FOIL` badge support,
+    `colour_from_hex_or()`, `draw_avatar_badge()`, and `DeferredUiText` batching.
   - `duel_layout`, `duel_hud`, `duel_modals` (`DuelModalHost` variant stack,
-    shared `PagedListModal`, safe vertical centering, Board-Peek headers),
+    shared `PagedListModal`, consolidated `rules_help`, safe vertical centering,
+    Board-Peek headers),
     `duel_target_flow` (manual GY/support targeting, modal/X-cost/additional
     cost, Ward, mixed-token disambiguation), `duel_vfx`, `screen_transition`,
     `overworld_map`, `tutorial_script`, `ui_input`.
@@ -158,22 +167,30 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `0.15s` `ScreenTransition` warps, bidirectional club sync, room props &
   `floor_tile_key`/`table_tile_key` overrides, live Hub station status pips,
   contextual `dialogue_variants` greetings, recurring `RivalStageDef` encounters,
-  per-club room palettes/BGM, and mouse-wheel paging.
+  `casual_assist` AI tier step-down (`world::effective_npc_ai_tier()`) and
+  campaign defeat consolation Coins (`15`), player avatar chips, per-club room
+  palettes/BGM, and mouse-wheel paging.
 - **`ShopState` & `BoosterOpenState`:** `PACKS`, `SINGLES`, and `COSMETICS`
-  tabs; Crafting Shards readout, surplus `SALVAGE`, `CRAFT`, `MISSING` filter,
-  deterministic rotating discounted deals (Coin reroll + multi-page support),
-  cosmetic buy/equip/unequip previews, and foil upgrades. `BoosterOpenState`
-  renders equipped card backs, foil shimmer/`FOIL` badges, and shard refund
-  readouts.
+  tabs; Crafting Shards readout, manual per-card `SALVAGE`/`SLVG`, `CRAFT`,
+  `MISSING` filter, deterministic rotating discounted deals (`SOLD`/`SOLD OUT`
+  via `purchased_shop_deals`, Coin reroll + multi-page support), cosmetic
+  buy/equip/unequip previews, and targeted `foil_upgrade` entries
+  (`target_card_id`). `BoosterOpenState` renders equipped card backs, foil
+  shimmer/`FOIL` badges, and shard refund readouts.
 - **`DeckBuilderState` & `SkirmishState`:** 12 custom deck slots (paged),
   15-card sideboard editing (joint maindeck+sideboard ownership/copy caps),
   `MC2:` export and `MC1:`/`MC2:` import, constructed `AUTO-BUILD` and `RESET
   STARTER` with confirm guards, on-color `UPGRADE` suggestions/swap reasons,
   deck health diagnostics + `PAUPER`/`SINGLETON` legends in `STATS`, and UTF-8
-  codepoint-safe deck renaming.
+  codepoint-safe deck renaming. `SkirmishState` includes a portrait **Pre-Duel
+  Sideboard Swap** modal (`SIDE` / `alt_x`) for custom decks with a non-empty
+  sideboard, allowing temporary 1-for-1 swaps (`SWAP 1-1`, `RESET`, `DONE`) with
+  live legality re-validation without mutating `save.custom_decks`.
 - **`LimitedState`:** `PHANTOM`/`KEEPER` toggle, `limited_cubes` selector,
-  Keeper pool grants/fees, and `MC2:` / Constructed slot export from Deck Builder
-  and Gauntlet views (including finished runs).
+  Keeper pool grants/fees, dynamic round payout copy (`+80/+120/+200` and 2
+  prize boosters for Keeper vs `+50/+80/+130` and 1 prize booster for Phantom),
+  mid-draft Keeper abandon warning, and `MC2:` / Constructed slot export from
+  Deck Builder and Gauntlet views (including finished runs).
 - **`PuzzleState`:** Easy/Medium/Hard groups, `PAR` & best-action badges, header
   PAR progress counter, progressive `CLUE k/N` hints, and 24-step puzzle `UNDO`.
 - **`BountyBoardState`:** `BOUNTIES | MISSIONS` tabs (3 active rotating bounty
@@ -194,24 +211,26 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
 
 ### Duel mode (`DuelState`)
 
-- **Overlays & caching:** consolidated into `DuelModalHost` (`duel_modals.*`)
-  with `PagedListModal`, safe vertical centering, Board-Peek headers,
-  dirty-flagged `DuelViewCache`, and frame-budgeted `AiThinkJob` /
-  `step_ai_budgeted()` thinking.
-- **Priority & speed:** interactive 6-pip `PhaseStopMask` timeline (`UP`/`M1`/
-  `AT`/`BK`/`DM`/`EN`/`M2`), `AUTO -> HOLD -> YIELD` (`AutoPassMode`) on `ctrl_btn`
-  / `Key::c`, tightened `AiSpeed::fast` delays (`0.06s` step), and combat resume
-  checkpointing (`pending_attackers` / `pending_blocks`).
+- **Overlays & caching:** consolidated into `DuelModalHost` (`duel_modals.*`,
+  including `rules_help`) with `PagedListModal`, safe vertical centering,
+  Board-Peek headers, dirty-flagged `DuelViewCache` (O(1) stamp bailout), and
+  frame-budgeted `AiThinkJob` / `step_ai_budgeted()` thinking.
+- **Priority & speed:** interactive 8-pip `PhaseStopMask` timeline (`UP`/`M1`/
+  `AT`/`BK`/`FS`/`DM`/`M2`/`EN`), `AUTO -> HOLD -> YIELD` (`AutoPassMode`) on
+  `ctrl_btn` / `Key::c`, tightened `AiSpeed::fast` delays (`0.06s` step), and
+  combat resume checkpointing (`pending_attackers` / `pending_blocks`).
 - **Clarity & targeting:** `diagnose_cast_block()` / `compute_mana_shortfall()`
-  diagnostics and shortfall pill, dual-land `+` badges & non-double-counted
-  `u/t` total chip, manual land tap (`CursorZone::lands` + Land Picker),
-  lethal-on-board life delta projection (`FACE N`, `2X`, colorblind trade
-  badges), live stack/attachment arrows, manual GY/support targeting, interactive
-  `OPP SUP:N` and `EXILE`/`GY` toggles, attacker multi-blocker reorder taps
-  (`#1`, `#2`, `ORDER`), safe pre-commit `UNDO` (`can_undo_safely()` /
-  `undo_last_action()`), `COACH HINT` (`casual_assist`), 24-step puzzle `UNDO`,
-  progressive `CLUE k/N`, focus-spread (6–10) & two-tier (11+) hand fan,
-  equipped `playmat`/`card_back` visuals, and paginated 4-tab `'?'` reference
+  diagnostics and shortfall pill, `compute_open_mana()` non-land mana producer
+  totals/badges & non-double-counted `u/t` total chip, manual land tap
+  (`CursorZone::lands` + Land Picker), stacked identical non-creature artifact
+  tokens, colorblind shapes for >3 mana pills, priority, Ward, and `2X`,
+  lethal-on-board life delta projection (`FACE N`), live stack/attachment arrows,
+  manual GY/support targeting, interactive `OPP SUP:N` and `EXILE`/`GY` toggles,
+  attacker multi-blocker reorder taps (`#1`, `#2`, `ORDER`), safe pre-commit
+  `UNDO` (`can_undo_safely()` / `undo_last_action()`), `0.18s` `SURE?` confirm
+  debounce, `COACH HINT` (`casual_assist`), 24-step puzzle `UNDO`, progressive
+  `CLUE k/N`, focus-spread (6–10) & two-tier (11+) hand fan, equipped
+  `playmat`/`card_back`/`avatar` visuals, and paginated 4-tab `'?'` reference
   (`KWD`/`TURN`/`CTRL`/`MODE`).
 
 ## 4. MTG expansion ladder
@@ -244,18 +263,23 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
 
 - **Save schema v8 (`world::CampaignSave`, `game/save_io.*`):** migrates
   `v1–v7 -> v8` cleanly with `.bak` recovery. Adds `crafting_shards`,
-  `shop_rotation_seed`, `duels_since_shop_refresh`, `completed_quest_ids`,
-  `quest_progress`, `unlocked_cosmetic_ids`, `foil_card_ids`,
-  `equipped_playmat_id`, `equipped_card_back_id`, `equipped_avatar_id`,
-  `rival_stage_progress`, `puzzle_best_actions`, `sfx_muted`, `music_muted`,
-  `high_contrast`, `large_text`, `tap_only_mode`, `left_handed_hud`,
-  `casual_assist`, and `auto_resume_on_launch` (plus 12-slot `CustomDeck` with
+  `shop_rotation_seed`, `duels_since_shop_refresh`, optional
+  `purchased_shop_deals` (`"<kind>:<item_id>"` keys, omitted cleanly in legacy
+  v8 saves and rejected in v7, cleared on rotation/reroll),
+  `completed_quest_ids`, `quest_progress`, `unlocked_cosmetic_ids`,
+  `foil_card_ids`, `equipped_playmat_id`, `equipped_card_back_id`,
+  `equipped_avatar_id`, `rival_stage_progress`, `puzzle_best_actions`,
+  `sfx_muted`, `music_muted`, `high_contrast`, `large_text`, `tap_only_mode`,
+  `left_handed_hud`, `casual_assist` (steps down campaign NPC AI tier one rank
+  and grants `15` consolation Coins on campaign NPC/rival defeats, plus Coach
+  Hint in duels), and `auto_resume_on_launch` (plus 12-slot `CustomDeck` with
   15-card `sideboard`).
 - **Resume schema v3 (`game/resume_io*.cpp`, `resume_<pack_id>.json`):**
   additive `v2 -> v3` migration (breaking `v1` discarded safely) persisting
   uncommitted `pending_attackers` / `pending_blocks` plus Wave 1A/1B/2A match,
   limited, and tournament fields.
-- **Desktop preferences (`game/desktop_prefs.*`, `prefs.json`):** stores
+- **Desktop preferences (`game/desktop_prefs.*`, `prefs.json`):** `json_codec.h`
+  `DesktopPrefsSchema` with verified `.bak` backup/recovery storing
   `client_width`, `client_height`, `fullscreen`, `vsync`, and `scaling_mode` in
   `<user_save_directory("ManaClub")>/prefs.json`.
 - **Cross-platform transfer (`game/platform_transfer.*`):** shared Windows +

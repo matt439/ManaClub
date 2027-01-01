@@ -59,10 +59,74 @@ namespace manaclub::game
 		const labrador::RectangleF nav_cards_btn(173.0f, 458.0f, 52.0f, 48.0f);
 		const labrador::RectangleF nav_menu_btn(228.0f, 458.0f, 52.0f, 48.0f);
 
-		const labrador::RectangleF modal_panel_rect(18.0f, 92.0f, 252.0f, 326.0f);
-		const labrador::RectangleF modal_portrait_rect(30.0f, 106.0f, 72.0f, 72.0f);
-		const labrador::RectangleF modal_duel_btn(30.0f, 358.0f, 110.0f, 42.0f);
-		const labrador::RectangleF modal_back_btn(148.0f, 358.0f, 110.0f, 42.0f);
+		const labrador::RectangleF modal_panel_rect(18.0f, 88.0f, 252.0f, 336.0f);
+		const labrador::RectangleF modal_portrait_rect(30.0f, 102.0f, 72.0f, 72.0f);
+		const labrador::RectangleF modal_rematch_btn(30.0f, 348.0f, 228.0f, 22.0f);
+		const labrador::RectangleF modal_duel_btn(30.0f, 374.0f, 110.0f, 38.0f);
+		const labrador::RectangleF modal_back_btn(148.0f, 374.0f, 110.0f, 38.0f);
+
+		const labrador::RectangleF player_avatar_rect(13.0f, 29.0f, 26.0f, 26.0f);
+
+		labrador::Colour parse_cosmetic_hex(
+			std::string_view hex,
+			const labrador::Colour& fallback) noexcept
+		{
+			if (hex.empty())
+			{
+				return fallback;
+			}
+			if (hex.front() == '#')
+			{
+				hex.remove_prefix(1);
+			}
+			return labrador::colour_from_hex(hex).value_or(fallback);
+		}
+
+		void draw_player_avatar_chip(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const PackAssets* assets,
+			const world::PackData& pack,
+			const world::CampaignSave& save,
+			const labrador::RectangleF& rect,
+			const PaletteColours& palette)
+		{
+			if (!save.equipped_avatar_id.empty())
+			{
+				if (const world::CosmeticDef* def =
+					world::find_cosmetic(pack, save.equipped_avatar_id);
+					def != nullptr && def->kind == world::CosmeticKind::avatar)
+				{
+					const labrador::Colour accent = parse_cosmetic_hex(def->accent_hex, palette.accent);
+					const labrador::Colour primary = parse_cosmetic_hex(def->primary_hex, palette.panel_alt);
+					PaletteColours chip_pal = palette;
+					chip_pal.bg = primary;
+					draw_portrait_box(
+						list, resources, small_font, assets,
+						def->art_key, def->name, rect, chip_pal, accent);
+					return;
+				}
+			}
+			draw_panel(
+				list, rect,
+				save.champion_defeated ? palette.accent : palette.border,
+				palette.panel_alt, 1.5f);
+			const float cx = rect.x + rect.width * 0.5f;
+			const float head_y = rect.y + 5.0f;
+			list.draw_rect(
+				labrador::RectangleF(std::floor(cx - 3.5f), head_y, 7.0f, 6.0f),
+				palette.text);
+			list.draw_rect(
+				labrador::RectangleF(std::floor(cx - 5.5f), head_y + 7.0f, 11.0f, 7.0f),
+				save.champion_defeated ? palette.accent : palette.mana_colors[1]);
+			if (save.champion_defeated)
+			{
+				list.draw_rect(
+					labrador::RectangleF(std::floor(cx - 4.0f), head_y - 2.0f, 8.0f, 2.0f),
+					palette.accent);
+			}
+		}
 
 		labrador::RectangleF npc_card_rect(std::size_t slot) noexcept
 		{
@@ -173,6 +237,7 @@ namespace manaclub::game
 				: 0;
 		this->npc_page_ = 0;
 		this->modal_npc_index_.reset();
+		this->modal_rematch_mode_ = false;
 		this->modal_focus_ = 0;
 		this->focus_index_ = 0;
 		this->toast_text_.clear();
@@ -285,11 +350,9 @@ namespace manaclub::game
 		for (std::size_t i = 0; i < club.npcs.size(); ++i)
 		{
 			const auto& npc = club.npcs[i];
-			const bool lost_last =
-				this->last_lost_opponent_ids_.find(npc.id) != this->last_lost_opponent_ids_.end();
-			const bool defeated_once = world::is_npc_defeated(save, npc.id);
+			const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
 			const world::DialogueContext ctx =
-				world::build_dialogue_context(save, pack, club.id, npc.id, defeated_once, lost_last);
+				world::build_dialogue_context(save, pack, club.id, npc.id, false, lost_last);
 
 			RosterEntry entry;
 			entry.is_rival = false;
@@ -321,8 +384,7 @@ namespace manaclub::game
 				continue;
 			}
 			bool defeated = false;
-			bool lost_last =
-				this->last_lost_opponent_ids_.find(arc->id) != this->last_lost_opponent_ids_.end();
+			bool lost_last = (this->session_->get_last_lost_npc_id() == arc->id);
 			if (const auto it = save.rival_stage_progress.find(arc->id);
 				it != save.rival_stage_progress.end())
 			{
@@ -431,6 +493,7 @@ namespace manaclub::game
 		}
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->modal_npc_index_ = roster_index;
+		this->modal_rematch_mode_ = false;
 		this->modal_focus_ = 0;
 		this->modal_wrapped_greeting_ = wrap_utf8_text(
 			*resources, route_accessible_font(this->session_->mono_font),
@@ -478,9 +541,17 @@ namespace manaclub::game
 
 		const RosterEntry entry = roster[*this->modal_npc_index_];
 		world::NpcDef npc;
+		bool rematch_mode = false;
 		if (!entry.is_rival && entry.source_npc_index < club.npcs.size())
 		{
 			npc = club.npcs[entry.source_npc_index];
+			rematch_mode = this->modal_rematch_mode_ &&
+				entry.defeated &&
+				(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
+			if (rematch_mode && !npc.rematch_deck_id.empty())
+			{
+				npc.deck_id = npc.rematch_deck_id;
+			}
 		}
 		else
 		{
@@ -504,6 +575,7 @@ namespace manaclub::game
 		const bool is_rival = entry.is_rival;
 		const rules::DuelModifier club_mod = club.modifier;
 		this->modal_npc_index_.reset();
+		this->modal_rematch_mode_ = false;
 
 		const std::uint64_t seed = this->session_->next_rng_seed();
 		this->session_->stop_rumble();
@@ -514,16 +586,8 @@ namespace manaclub::game
 			club_id,
 			npc,
 			seed,
-			[this, club_id, opp_id, is_rival](int outcome) -> world::DuelRewardSummary
+			[this, club_id, opp_id, is_rival, rematch_mode](int outcome) -> world::DuelRewardSummary
 			{
-				if (outcome < 0)
-				{
-					this->last_lost_opponent_ids_.insert(opp_id);
-				}
-				else if (outcome > 0)
-				{
-					this->last_lost_opponent_ids_.erase(opp_id);
-				}
 				const world::DuelRewardSummary reward = is_rival
 					? world::apply_rival_duel_result(
 						this->session_->save,
@@ -536,7 +600,9 @@ namespace manaclub::game
 						this->session_->pack,
 						club_id,
 						opp_id,
-						outcome);
+						outcome,
+						rematch_mode,
+						world::DuelTelemetry{});
 				this->session_->persist_save();
 				if (reward.champion_defeated_now &&
 					!this->session_->victory_shown_this_session)
@@ -546,9 +612,10 @@ namespace manaclub::game
 				return reward;
 			},
 			false,
-			world::effective_npc_ai_tier(this->club_index_, npc, false),
-			npc.role == world::NpcRole::champion || is_rival,
-			false,
+			world::effective_npc_ai_tier(
+				this->club_index_, npc, rematch_mode, this->session_->save.casual_assist),
+			rematch_mode || npc.role == world::NpcRole::champion || is_rival,
+			rematch_mode,
 			club_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
 		{
@@ -617,6 +684,7 @@ namespace manaclub::game
 			if (this->modal_npc_index_.has_value())
 			{
 				this->modal_npc_index_.reset();
+				this->modal_rematch_mode_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
 			}
 			else
@@ -630,22 +698,84 @@ namespace manaclub::game
 
 		if (this->modal_npc_index_.has_value())
 		{
-			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
-				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			const std::vector<RosterEntry> roster = this->build_club_roster();
+			const bool valid_modal =
+				this->club_index_ < this->session_->pack.clubs.size() &&
+				*this->modal_npc_index_ < roster.size();
+			const bool can_rematch = valid_modal &&
+				!roster[*this->modal_npc_index_].is_rival &&
+				roster[*this->modal_npc_index_].unlocked &&
+				roster[*this->modal_npc_index_].defeated &&
+				(roster[*this->modal_npc_index_].role == world::NpcRole::leader ||
+				 roster[*this->modal_npc_index_].role == world::NpcRole::champion);
+
+			auto toggle_rematch = [&]()
 			{
-				this->modal_focus_ = 1 - this->modal_focus_;
+				const auto& club = this->session_->pack.clubs[this->club_index_];
+				const RosterEntry& entry = roster[*this->modal_npc_index_];
+				if (entry.source_npc_index >= club.npcs.size())
+				{
+					return;
+				}
+				const auto& npc = club.npcs[entry.source_npc_index];
+				this->modal_rematch_mode_ = !this->modal_rematch_mode_;
+				const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
+				const world::DialogueContext ctx = world::build_dialogue_context(
+					this->session_->save,
+					this->session_->pack,
+					club.id,
+					npc.id,
+					this->modal_rematch_mode_,
+					lost_last);
+				const std::string_view line = world::resolve_npc_greeting(npc, ctx);
+				this->modal_wrapped_greeting_ = wrap_utf8_text(
+					*this->session_->app->render_resources(),
+					route_accessible_font(this->session_->mono_font),
+					line,
+					212.0f,
+					this->camera_.scale);
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			};
+
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				this->modal_focus_ = (this->modal_focus_ == 0) ? 1 : 0;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				if (can_rematch)
+				{
+					this->modal_focus_ = (this->modal_focus_ == 2) ? 0 : 2;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				else
+				{
+					this->modal_focus_ = (this->modal_focus_ == 0) ? 1 : 0;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::alt_x) && can_rematch)
+			{
+				toggle_rematch();
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
 			{
-				if (this->modal_focus_ == 0)
+				if (this->modal_focus_ == 2 && can_rematch)
+				{
+					toggle_rematch();
+				}
+				else if (this->modal_focus_ == 0)
 				{
 					this->launch_selected_duel();
 				}
 				else
 				{
 					this->modal_npc_index_.reset();
+					this->modal_rematch_mode_ = false;
 					this->session_->audio.play_sfx(SfxId::ui_back);
 				}
 				return;
@@ -654,13 +784,18 @@ namespace manaclub::game
 			{
 				return;
 			}
-			if (contains(modal_duel_btn, ptr.pos))
+			if (can_rematch && contains(modal_rematch_btn, ptr.pos))
+			{
+				toggle_rematch();
+			}
+			else if (contains(modal_duel_btn, ptr.pos))
 			{
 				this->launch_selected_duel();
 			}
 			else if (contains(modal_back_btn, ptr.pos) || !contains(modal_panel_rect, ptr.pos))
 			{
 				this->modal_npc_index_.reset();
+				this->modal_rematch_mode_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
 			}
 			return;
@@ -1004,15 +1139,19 @@ namespace manaclub::game
 			labrador::Vector2F(std::floor(274.0f - record_size.x), 12.0f),
 			palette.text_muted);
 
+		draw_player_avatar_chip(
+			list, resources, small_font, &this->session_->assets,
+			pack, save, player_avatar_rect, palette);
+
 		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, pack.display_name, 136.0f),
-			labrador::Vector2F(16.0f, 29.0f), palette.text);
+			truncate_text(resources, small_font, pack.display_name, 108.0f),
+			labrador::Vector2F(44.0f, 29.0f), palette.text);
 
 		const std::string currency_text =
 			std::to_string(save.currency) + " " + pack.currency_name;
 		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, currency_text, 136.0f),
-			labrador::Vector2F(16.0f, 45.0f), palette.success);
+			truncate_text(resources, small_font, currency_text, 108.0f),
+			labrador::Vector2F(44.0f, 45.0f), palette.success);
 
 		const std::string badge_summary = save.champion_defeated
 			? "CROWNED"
@@ -1384,7 +1523,7 @@ namespace manaclub::game
 			if (!deck_status.valid)
 			{
 				draw_centered_text(list, resources, small_font,
-					labrador::RectangleF(24.0f, 333.0f, 240.0f, 18.0f),
+					labrador::RectangleF(24.0f, 329.0f, 240.0f, 16.0f),
 					"Active deck invalid - fix in DECKS",
 					palette.danger);
 			}
@@ -1397,23 +1536,38 @@ namespace manaclub::game
 				{
 					const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
 					draw_centered_text(list, resources, small_font,
-						labrador::RectangleF(24.0f, 333.0f, 240.0f, 18.0f),
+						labrador::RectangleF(24.0f, 329.0f, 240.0f, 16.0f),
 						truncate_text(resources, small_font,
 							"Illegal for " + minfo.label + " - fix in DECKS", 232.0f),
 						palette.danger);
 				}
 			}
 
-			draw_button(list, resources, mono_font, modal_duel_btn, "DUEL!",
+			const bool can_rematch = !entry.is_rival && entry.unlocked && entry.defeated &&
+				(entry.role == world::NpcRole::leader || entry.role == world::NpcRole::champion);
+			if (can_rematch)
+			{
+				draw_button(list, resources, small_font, modal_rematch_btn,
+					this->modal_rematch_mode_ ? "REMATCH * ON" : "REMATCH *",
+					palette, true, this->modal_rematch_mode_, this->modal_rematch_mode_);
+			}
+
+			draw_button(list, resources, mono_font, modal_duel_btn,
+				(can_rematch && this->modal_rematch_mode_) ? "REMATCH!" : "DUEL!",
 				palette, true, false, true);
 			draw_button(list, resources, mono_font, modal_back_btn, "BACK", palette);
 			if (this->session_->last_ui_input().show_focus_ring())
 			{
-				draw_focus_ring(
-					list,
-					this->modal_focus_ == 0 ? modal_duel_btn : modal_back_btn,
-					palette,
-					this->anim_time_);
+				labrador::RectangleF target = modal_back_btn;
+				if (this->modal_focus_ == 2 && can_rematch)
+				{
+					target = modal_rematch_btn;
+				}
+				else if (this->modal_focus_ == 0)
+				{
+					target = modal_duel_btn;
+				}
+				draw_focus_ring(list, target, palette, this->anim_time_);
 			}
 		}
 		else if (this->session_->last_ui_input().show_focus_ring())

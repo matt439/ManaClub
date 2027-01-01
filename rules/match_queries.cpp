@@ -1,13 +1,90 @@
 #include "rules/internal/match_internal.h"
 #include "rules/match.h"
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 namespace manaclub::rules
 {
 	using namespace internal;
 
+	namespace
+	{
+		int clamp_ward_total(std::int64_t value) noexcept
+		{
+			if (value <= 0)
+			{
+				return 0;
+			}
+			constexpr std::int64_t max_int =
+				static_cast<std::int64_t>(std::numeric_limits<int>::max());
+			return static_cast<int>(std::min(value, max_int));
+		}
+	}
+
 	namespace internal
 	{
+		bool is_valid_phase(Phase phase) noexcept
+		{
+			return static_cast<unsigned>(phase) <= static_cast<unsigned>(Phase::cleanup);
+		}
+
+		bool is_valid_auto_pass_mode(AutoPassMode mode) noexcept
+		{
+			switch (mode)
+			{
+			case AutoPassMode::smart_auto:
+			case AutoPassMode::hold_priority_once:
+			case AutoPassMode::pass_to_end:
+				return true;
+			}
+			return false;
+		}
+
+		bool set_phase_stop_impl(
+			MatchState& state,
+			int player,
+			Phase phase,
+			bool own_turn,
+			bool enabled)
+		{
+			if (player < 0 || player > 1 || match_over(state) || !is_valid_phase(phase))
+			{
+				return false;
+			}
+			state.players[static_cast<std::size_t>(player)].phase_stops.set_stop(phase, own_turn, enabled);
+			MatchCommand cmd;
+			cmd.turn_number = state.turn_number;
+			cmd.phase = state.phase;
+			cmd.kind = CommandKind::set_phase_stop;
+			cmd.player = player;
+			cmd.target_phase = phase;
+			cmd.own_turn = own_turn;
+			cmd.flag = enabled;
+			record_command(state, std::move(cmd));
+			return true;
+		}
+
+		bool set_auto_pass_mode_impl(
+			MatchState& state,
+			int player,
+			AutoPassMode mode)
+		{
+			if (player < 0 || player > 1 || match_over(state) || !is_valid_auto_pass_mode(mode))
+			{
+				return false;
+			}
+			state.players[static_cast<std::size_t>(player)].auto_pass_mode = mode;
+			MatchCommand cmd;
+			cmd.turn_number = state.turn_number;
+			cmd.phase = state.phase;
+			cmd.kind = CommandKind::set_auto_pass_mode;
+			cmd.player = player;
+			cmd.auto_pass_mode = mode;
+			record_command(state, std::move(cmd));
+			return true;
+		}
+
 		int saga_max_chapter(const CardDef& def) noexcept
 		{
 			int max_ch = 0;
@@ -448,7 +525,9 @@ namespace manaclub::rules
 					target.power += att.def->grants_power;
 					target.toughness += att.def->grants_toughness;
 					target.keywords.bits |= att.def->grants_keywords.bits;
-					target.ward_cost += att.def->grants_ward_cost;
+					target.ward_cost = clamp_ward_total(
+						static_cast<std::int64_t>(target.ward_cost) +
+						static_cast<std::int64_t>(att.def->grants_ward_cost));
 					break;
 				}
 			}
@@ -484,7 +563,9 @@ namespace manaclub::rules
 						target.power += buff.power_delta;
 						target.toughness += buff.toughness_delta;
 						target.keywords.bits |= buff.keywords.bits;
-						target.ward_cost += buff.ward_delta;
+						target.ward_cost = clamp_ward_total(
+							static_cast<std::int64_t>(target.ward_cost) +
+							static_cast<std::int64_t>(buff.ward_delta));
 					}
 				}
 			}
@@ -671,7 +752,7 @@ namespace manaclub::rules
 		{
 			return 0;
 		}
-		int ward = (def->ward_cost > 0) ? def->ward_cost : 0;
+		std::int64_t ward = (def->ward_cost > 0) ? static_cast<std::int64_t>(def->ward_cost) : 0;
 		for (const Permanent& other : state.battlefield)
 		{
 			const CardDef* odef = catalog.find(other.card_id);
@@ -682,18 +763,18 @@ namespace manaclub::rules
 			if (other.attached_to == perm.instance_id &&
 				(is_equipment_card(*odef) || is_aura_card(*odef)))
 			{
-				ward += odef->grants_ward_cost;
+				ward += static_cast<std::int64_t>(odef->grants_ward_cost);
 			}
 			for (const StaticBuffDef& buff : odef->static_buffs)
 			{
 				if (buff.ward_delta != 0 &&
 					static_buff_applies(buff, other.controller, other.instance_id, perm, *def))
 				{
-					ward += buff.ward_delta;
+					ward += static_cast<std::int64_t>(buff.ward_delta);
 				}
 			}
 		}
-		return std::max(0, ward);
+		return clamp_ward_total(ward);
 	}
 
 	bool permanent_enters_tapped(
@@ -1123,7 +1204,7 @@ namespace manaclub::rules
 		{
 			for (const Permanent& equip : state.battlefield)
 			{
-				if (equip.controller != player || equip.attached_to != 0)
+				if (equip.controller != player)
 				{
 					continue;
 				}
@@ -1134,6 +1215,10 @@ namespace manaclub::rules
 				}
 				for (const Permanent& target : state.battlefield)
 				{
+					if (target.instance_id == equip.attached_to)
+					{
+						continue;
+					}
 					if (can_activate_equip(state, catalog, player, equip.instance_id, target.instance_id))
 					{
 						return true;
@@ -1190,16 +1275,7 @@ namespace manaclub::rules
 		bool enabled)
 	{
 		validate_player_index(player);
-		state.players[static_cast<std::size_t>(player)].phase_stops.set_stop(phase, own_turn, enabled);
-		MatchCommand cmd;
-		cmd.turn_number = state.turn_number;
-		cmd.phase = state.phase;
-		cmd.kind = CommandKind::set_phase_stop;
-		cmd.player = player;
-		cmd.target_phase = phase;
-		cmd.own_turn = own_turn;
-		cmd.flag = enabled;
-		record_command(state, std::move(cmd));
+		(void)set_phase_stop_impl(state, player, phase, own_turn, enabled);
 	}
 
 	void toggle_phase_stop(
@@ -1220,14 +1296,7 @@ namespace manaclub::rules
 		AutoPassMode mode)
 	{
 		validate_player_index(player);
-		state.players[static_cast<std::size_t>(player)].auto_pass_mode = mode;
-		MatchCommand cmd;
-		cmd.turn_number = state.turn_number;
-		cmd.phase = state.phase;
-		cmd.kind = CommandKind::set_auto_pass_mode;
-		cmd.player = player;
-		cmd.auto_pass_mode = mode;
-		record_command(state, std::move(cmd));
+		(void)set_auto_pass_mode_impl(state, player, mode);
 	}
 
 	bool should_auto_pass(

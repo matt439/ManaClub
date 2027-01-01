@@ -24,6 +24,7 @@ namespace manaclub::world
 	inline constexpr int pity_rare_threshold = 5;
 	inline constexpr int bulk_booster_discount_count = 5;
 	inline constexpr int bulk_booster_discount_percent = 10;
+	inline constexpr int casual_assist_consolation_currency = 15;
 
 	enum class DisplayFilter : std::uint8_t
 	{
@@ -225,6 +226,7 @@ namespace manaclub::world
 		int crafting_shards = 0;
 		std::uint64_t shop_rotation_seed = 0x7A3D19C54B2E8F01ULL;
 		int duels_since_shop_refresh = 0;
+		std::vector<std::string> purchased_shop_deals;
 		std::vector<std::string> completed_quest_ids;
 		std::map<std::string, int> quest_progress;
 		std::vector<std::string> unlocked_cosmetic_ids;
@@ -258,6 +260,7 @@ namespace manaclub::world
 		bool run_finished = false;
 		bool run_won_now = false;
 		std::optional<std::string> bonus_booster_id;
+		int bonus_booster_count = 0;
 	};
 
 	struct DuelRewardSummary
@@ -332,6 +335,14 @@ namespace manaclub::world
 		const PackData& pack);
 
 	// Deterministic rotating shop specials derived from save.shop_rotation_seed.
+	std::string shop_deal_key(ShopDealKind kind, std::string_view item_id);
+	bool is_shop_deal_purchased(
+		const CampaignSave& save,
+		ShopDealKind kind,
+		std::string_view item_id) noexcept;
+	bool is_shop_deal_purchased(
+		const CampaignSave& save,
+		const ShopDeal& deal) noexcept;
 	std::vector<ShopDeal> current_shop_deals(
 		const CampaignSave& save,
 		const PackData& pack);

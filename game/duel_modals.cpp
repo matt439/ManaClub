@@ -61,6 +61,102 @@ namespace manaclub::game
 			int next = (cur + delta) % count;
 			return (next < 0) ? (next + count) : next;
 		}
+
+		constexpr std::array<const char*, rules_help_tab_count> k_rules_help_tab_labels = {{
+			"KWD", "TURN", "CTRL", "MODE",
+		}};
+
+		constexpr std::array<RulesHelpRow, 18> k_rules_help_kwd_rows = {{
+			{ "FLY",   "Flying: Blocked by Fly/Reach." },
+			{ "HASTE", "Haste (HST): Attacks/taps now." },
+			{ "2ST",   "Double Strike: 1st + reg dmg." },
+			{ "FST",   "First Strike: Strikes first." },
+			{ "VIG",   "Vigilance: No tap to attack." },
+			{ "DTH",   "Deathtouch: Any dmg kills." },
+			{ "TRM",   "Trample: Excess hits player." },
+			{ "LFK",   "Lifelink: Dmg heals you." },
+			{ "RCH",   "Reach: Can block Flying." },
+			{ "MEN",   "Menace: Needs 2+ blockers." },
+			{ "HEX",   "Hexproof: Foes can't target." },
+			{ "IND",   "Indestructible: Survives kill." },
+			{ "DEF",   "Defender: Cannot attack." },
+			{ "PRW",   "Prowess: +1/+1 noncreature." },
+			{ "FLS",   "Flash: Cast at instant speed." },
+			{ "WARD",  "Ward N: Foes pay +N mana." },
+			{ "!ATK",  "Can't attack this match." },
+			{ "!BLK",  "Can't block this match." },
+		}};
+
+		constexpr std::array<RulesHelpRow, 11> k_rules_help_turn_rows = {{
+			{ "UNTAP", "Untap your permanents." },
+			{ "UPK",   "Upkeep triggers & stops." },
+			{ "DRAW",  "Draw a card (skip T1 P1)." },
+			{ "M1",    "Main 1: Lands & sorceries." },
+			{ "ATK",   "Declare attackers (drag/tap)." },
+			{ "BLK",   "Assign blockers to attackers." },
+			{ "ORDER", "Multi-block: tap to reorder." },
+			{ "DMG",   "1st strike then regular dmg." },
+			{ "M2",    "Main 2: Post-combat plays." },
+			{ "END",   "End step triggers & clean." },
+			{ "STOPS", "Tap phase pips to set stops." },
+		}};
+
+		constexpr std::array<RulesHelpRow, 10> k_rules_help_ctrl_rows = {{
+			{ "TAP",   "Tap hand once sel, twice cast." },
+			{ "HOLD",  "Hold card/land to inspect/pick." },
+			{ "DRAG",  "Drag up to cast/atk/block." },
+			{ "PEEK",  "Hold/tap PEEK on choice modal." },
+			{ "AUTO",  "CTRL cycles AUTO/HOLD/YIELD." },
+			{ "UNDO",  "Undo safe taps/lands pre-info." },
+			{ "EXILE", "Tap E:N to inspect Exile zone." },
+			{ "KEYS",  "C=mode G=GY L=log H=? I=info." },
+			{ "SCRL",  "Wheel/Up/Down scrolls rules." },
+			{ "PAD",   "LB/RB or Tab cycles board zones." },
+		}};
+
+		constexpr std::array<RulesHelpRow, 9> k_rules_help_mode_rows = {{
+			{ "SCRY",  "Scry: Keep top or send bottom." },
+			{ "CYC",   "Cycle: Discard + draw card." },
+			{ "FB",    "Flashback: Cast from GY once." },
+			{ "SAGA",  "Saga: Chapter each turn." },
+			{ "EQP",   "Equip: Attach artifact to unit." },
+			{ "FIGHT", "Fight: Two units deal power." },
+			{ "FETCH", "Fetch: Put basic land tapped." },
+			{ "CLUE",  "Puzzles: CLUE steps, Z=undo." },
+			{ "COACH", "Casual Assist shows COACH." },
+		}};
+
+		void draw_modal_clipped_text(
+			labrador::DrawList& list,
+			labrador::FontHandle font,
+			std::string_view text,
+			const labrador::RectangleF& clip_world,
+			const labrador::Vector2F& pos,
+			const labrador::Colour& colour)
+		{
+			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+			labrador::RectangleI next_clip =
+				world_rect_to_clip(clip_world, list.camera(), list.viewport());
+			if (prev_clip.has_value())
+			{
+				const int cx0 = std::max(prev_clip->x, next_clip.x);
+				const int cy0 = std::max(prev_clip->y, next_clip.y);
+				const int cx1 = std::min(prev_clip->x + prev_clip->width, next_clip.x + next_clip.width);
+				const int cy1 = std::min(prev_clip->y + prev_clip->height, next_clip.y + next_clip.height);
+				next_clip = labrador::RectangleI(
+					cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0));
+			}
+			list.set_clip_rect(next_clip);
+			draw_ui_text(list, font, text, pos, colour);
+			if (prev_clip.has_value())
+			{
+				list.set_clip_rect(*prev_clip);
+			}
+			else
+			{
+				list.clear_clip_rect();
+			}
+		}
 	}
 
 	float modal_centered_y(
@@ -919,26 +1015,357 @@ namespace manaclub::game
 		return out;
 	}
 
+	std::span<const char* const> rules_help_tab_labels() noexcept
+	{
+		return k_rules_help_tab_labels;
+	}
+
+	std::span<const RulesHelpRow> rules_help_rows_for_tab(int tab) noexcept
+	{
+		switch (std::clamp(tab, 0, rules_help_tab_count - 1))
+		{
+		case 0: return k_rules_help_kwd_rows;
+		case 1: return k_rules_help_turn_rows;
+		case 2: return k_rules_help_ctrl_rows;
+		default: return k_rules_help_mode_rows;
+		}
+	}
+
+	int rules_help_pages_for_tab(int tab) noexcept
+	{
+		const std::size_t n = rules_help_rows_for_tab(tab).size();
+		return std::max(1, static_cast<int>(
+			(n + static_cast<std::size_t>(rules_help_rows_per_page) - 1u) /
+			static_cast<std::size_t>(rules_help_rows_per_page)));
+	}
+
+	labrador::RectangleF RulesHelpLayout::row_rect(int visible_row) const noexcept
+	{
+		return labrador::RectangleF(
+			this->frame.x + 10.0f,
+			this->rows_start_y + static_cast<float>(visible_row) * this->row_step,
+			this->frame.width - 20.0f,
+			this->row_height);
+	}
+
+	labrador::RectangleF RulesHelpLayout::cursor_rect(int cursor) const noexcept
+	{
+		const int hc = std::clamp(cursor, 0, rules_help_cursor_close);
+		if (hc < rules_help_tab_count)
+		{
+			return this->tab_rects[static_cast<std::size_t>(hc)];
+		}
+		if (hc == rules_help_cursor_prev)
+		{
+			return this->prev_btn;
+		}
+		if (hc == rules_help_cursor_next)
+		{
+			return this->next_btn;
+		}
+		return this->close_btn;
+	}
+
+	RulesHelpLayout compute_rules_help_layout(
+		float view_height,
+		float safe_top,
+		float safe_bottom) noexcept
+	{
+		RulesHelpLayout out;
+		const float usable_h = std::max(280.0f, view_height - std::max(0.0f, safe_top) - std::max(0.0f, safe_bottom));
+		const float frame_h = std::min(464.0f, usable_h);
+		out.frame = centered_modal_rect(268.0f, frame_h, view_height, safe_top, safe_bottom);
+		out.title_rect = labrador::RectangleF(out.frame.x, out.frame.y + 6.0f, out.frame.width, 22.0f);
+
+		constexpr float pad = 10.0f;
+		constexpr float tab_gap = 3.0f;
+		const float total_w = out.frame.width - pad * 2.0f;
+		const float tab_w = std::floor((total_w - tab_gap * static_cast<float>(rules_help_tab_count - 1)) /
+			static_cast<float>(rules_help_tab_count));
+		for (int t = 0; t < rules_help_tab_count; ++t)
+		{
+			out.tab_rects[static_cast<std::size_t>(t)] = labrador::RectangleF(
+				out.frame.x + pad + static_cast<float>(t) * (tab_w + tab_gap),
+				out.frame.y + 30.0f,
+				tab_w,
+				24.0f);
+		}
+
+		out.rows_start_y = out.frame.y + 58.0f;
+		out.close_btn = labrador::RectangleF(
+			out.frame.x + out.frame.width - 78.0f,
+			out.frame.y + out.frame.height - 44.0f,
+			68.0f,
+			36.0f);
+		out.prev_btn = labrador::RectangleF(out.frame.x + 10.0f, out.close_btn.y, 50.0f, out.close_btn.height);
+		out.next_btn = labrador::RectangleF(out.frame.x + 64.0f, out.close_btn.y, 50.0f, out.close_btn.height);
+		const float label_x = out.next_btn.x + out.next_btn.width + 4.0f;
+		out.page_label_rect = labrador::RectangleF(
+			label_x,
+			out.close_btn.y,
+			std::max(16.0f, out.close_btn.x - label_x - 4.0f),
+			out.close_btn.height);
+
+		const float avail_h = std::max(100.0f, out.close_btn.y - 6.0f - out.rows_start_y);
+		out.row_step = std::min(34.0f, std::floor(avail_h / static_cast<float>(rules_help_rows_per_page)));
+		out.row_height = std::max(18.0f, out.row_step - 3.0f);
+		return out;
+	}
+
 	HelpOverlayLayout compute_help_overlay_layout(
 		float view_height,
 		float safe_top,
 		float safe_bottom) noexcept
 	{
-		HelpOverlayLayout out;
-		const float usable_h = std::max(280.0f, view_height - std::max(0.0f, safe_top) - std::max(0.0f, safe_bottom));
-		const float frame_h = std::min(464.0f, usable_h);
-		out.frame = centered_modal_rect(268.0f, frame_h, view_height, safe_top, safe_bottom);
-		out.title_rect = labrador::RectangleF(out.frame.x, out.frame.y + 6.0f, out.frame.width, 24.0f);
-		out.rows_start_y = out.frame.y + 32.0f;
-		out.close_btn = labrador::RectangleF(
-			out.frame.x + std::floor((out.frame.width - 120.0f) * 0.5f),
-			out.frame.y + out.frame.height - 44.0f,
-			120.0f,
-			36.0f);
-		const float avail = std::max(130.0f, out.close_btn.y - 6.0f - out.rows_start_y);
-		out.row_step = std::min(29.0f, std::floor(avail / 13.0f));
-		out.row_height = std::max(16.0f, out.row_step - 3.0f);
-		return out;
+		const RulesHelpLayout rl = compute_rules_help_layout(view_height, safe_top, safe_bottom);
+		return HelpOverlayLayout{
+			rl.frame,
+			rl.title_rect,
+			rl.rows_start_y,
+			rl.row_height,
+			rl.row_step,
+			rl.close_btn,
+		};
+	}
+
+	RulesHelpAction handle_rules_help_tap(
+		const RulesHelpLayout& layout,
+		RulesHelpModalData& state,
+		const labrador::Vector2F& pos) noexcept
+	{
+		state.tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
+		const int pages = rules_help_pages_for_tab(state.tab);
+		state.page = std::clamp(state.page, 0, pages - 1);
+
+		if (contains(layout.close_btn, pos) || !contains(layout.frame, pos))
+		{
+			return RulesHelpAction::closed;
+		}
+		for (int t = 0; t < rules_help_tab_count; ++t)
+		{
+			if (contains(layout.tab_rects[static_cast<std::size_t>(t)], pos))
+			{
+				const bool changed = (state.tab != t || state.page != 0);
+				state.tab = t;
+				state.page = 0;
+				state.cursor = t;
+				return changed ? RulesHelpAction::tab_changed : RulesHelpAction::cursor_moved;
+			}
+		}
+		if (contains(layout.prev_btn, pos) && state.page > 0)
+		{
+			--state.page;
+			state.cursor = rules_help_cursor_prev;
+			return RulesHelpAction::page_changed;
+		}
+		if (contains(layout.next_btn, pos) && state.page + 1 < pages)
+		{
+			++state.page;
+			state.cursor = rules_help_cursor_next;
+			return RulesHelpAction::page_changed;
+		}
+		return RulesHelpAction::none;
+	}
+
+	bool handle_rules_help_wheel(
+		RulesHelpModalData& state,
+		float wheel_delta) noexcept
+	{
+		if (std::abs(wheel_delta) <= 0.001f)
+		{
+			return false;
+		}
+		state.tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
+		const int pages = rules_help_pages_for_tab(state.tab);
+		if (pages <= 1)
+		{
+			return false;
+		}
+		const int cur = std::clamp(state.page, 0, pages - 1);
+		const int next = std::clamp(cur + (wheel_delta > 0.0f ? -1 : 1), 0, pages - 1);
+		if (next == cur)
+		{
+			return false;
+		}
+		state.page = next;
+		return true;
+	}
+
+	RulesHelpAction handle_rules_help_nav(
+		RulesHelpModalData& state,
+		const UiInputSnapshot& ui) noexcept
+	{
+		state.tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
+		const int pages = rules_help_pages_for_tab(state.tab);
+		state.page = std::clamp(state.page, 0, pages - 1);
+		state.cursor = std::clamp(state.cursor, 0, rules_help_cursor_close);
+
+		if (ui.is_pressed(UiNavAction::cancel) || ui.is_pressed(UiNavAction::alt_y))
+		{
+			return RulesHelpAction::closed;
+		}
+		if (ui.is_pressed(UiNavAction::tab_prev))
+		{
+			state.tab = wrap_index(state.tab, -1, rules_help_tab_count);
+			state.page = 0;
+			state.cursor = state.tab;
+			return RulesHelpAction::tab_changed;
+		}
+		if (ui.is_pressed(UiNavAction::tab_next))
+		{
+			state.tab = wrap_index(state.tab, 1, rules_help_tab_count);
+			state.page = 0;
+			state.cursor = state.tab;
+			return RulesHelpAction::tab_changed;
+		}
+
+		if (ui.is_pressed(UiNavAction::left))
+		{
+			if (state.cursor < rules_help_tab_count)
+			{
+				state.tab = wrap_index(state.tab, -1, rules_help_tab_count);
+				state.page = 0;
+				state.cursor = state.tab;
+				return RulesHelpAction::tab_changed;
+			}
+			state.cursor = (state.cursor == rules_help_cursor_prev)
+				? rules_help_cursor_close
+				: (state.cursor - 1);
+			return RulesHelpAction::cursor_moved;
+		}
+		if (ui.is_pressed(UiNavAction::right))
+		{
+			if (state.cursor < rules_help_tab_count)
+			{
+				state.tab = wrap_index(state.tab, 1, rules_help_tab_count);
+				state.page = 0;
+				state.cursor = state.tab;
+				return RulesHelpAction::tab_changed;
+			}
+			state.cursor = (state.cursor == rules_help_cursor_close)
+				? rules_help_cursor_prev
+				: (state.cursor + 1);
+			return RulesHelpAction::cursor_moved;
+		}
+		if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+		{
+			state.cursor = (state.cursor < rules_help_tab_count)
+				? rules_help_cursor_close
+				: state.tab;
+			return RulesHelpAction::cursor_moved;
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (state.cursor < rules_help_tab_count)
+			{
+				if (state.tab != state.cursor || state.page != 0)
+				{
+					state.tab = state.cursor;
+					state.page = 0;
+					return RulesHelpAction::tab_changed;
+				}
+				return RulesHelpAction::none;
+			}
+			if (state.cursor == rules_help_cursor_prev && state.page > 0)
+			{
+				--state.page;
+				return RulesHelpAction::page_changed;
+			}
+			if (state.cursor == rules_help_cursor_next && state.page + 1 < pages)
+			{
+				++state.page;
+				return RulesHelpAction::page_changed;
+			}
+			if (state.cursor == rules_help_cursor_close)
+			{
+				return RulesHelpAction::closed;
+			}
+		}
+		return RulesHelpAction::none;
+	}
+
+	void draw_rules_help_overlay(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle title_font,
+		labrador::FontHandle mono_font,
+		labrador::FontHandle small_font,
+		const PaletteColours& pal,
+		const RulesHelpModalData& state,
+		float view_height,
+		float safe_top,
+		float safe_bottom,
+		float camera_scale)
+	{
+		const RulesHelpLayout hl = compute_rules_help_layout(view_height, safe_top, safe_bottom);
+		const int cur_tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
+		const std::span<const RulesHelpRow> rows = rules_help_rows_for_tab(cur_tab);
+		const int pages = rules_help_pages_for_tab(cur_tab);
+		const int cur_page = std::clamp(state.page, 0, pages - 1);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, view_height),
+			labrador::Colour::black.premultiplied(0.76f));
+		draw_panel(list, hl.frame, pal.accent, pal.panel, 2.0f);
+		draw_centered_text(list, resources, title_font, hl.title_rect, "RULES & CONTROLS", pal.accent);
+
+		const auto tab_labels = rules_help_tab_labels();
+		for (int t = 0; t < rules_help_tab_count; ++t)
+		{
+			draw_button(list, resources, small_font, hl.tab_rects[static_cast<std::size_t>(t)],
+				tab_labels[static_cast<std::size_t>(t)], pal, true, cur_tab == t, cur_tab == t);
+		}
+
+		const std::size_t start = static_cast<std::size_t>(cur_page * rules_help_rows_per_page);
+		const std::size_t end = std::min(rows.size(), start + static_cast<std::size_t>(rules_help_rows_per_page));
+		const bool cb_or_hc = colorblind_mode() || high_contrast_mode();
+		for (std::size_t i = start; i < end; ++i)
+		{
+			const int visible_row = static_cast<int>(i - start);
+			const labrador::RectangleF row_box = hl.row_rect(visible_row);
+			draw_panel(list, row_box, pal.border, pal.panel_alt, 1.0f);
+			const float badge_h = std::max(13.0f, row_box.height - 8.0f);
+			const labrador::RectangleF badge(
+				row_box.x + 4.0f,
+				row_box.y + std::floor((row_box.height - badge_h) * 0.5f),
+				38.0f, badge_h);
+			const labrador::Colour badge_col = (cur_tab == 0)
+				? pal.mana_colors[i % pal.mana_colors.size()]
+				: pal.accent;
+			if (cb_or_hc)
+			{
+				draw_panel(list, badge, contrasting_ink(pal.panel_alt), badge_col, 1.0f);
+			}
+			else
+			{
+				list.draw_rect(badge, badge_col);
+			}
+			draw_centered_text(list, resources, small_font, badge, rows[i].tag, contrasting_ink(badge_col));
+			draw_modal_clipped_text(
+				list, small_font,
+				truncate_text(resources, small_font, rows[i].text, row_box.width - 54.0f, camera_scale),
+				labrador::RectangleF(row_box.x + 46.0f, row_box.y + 1.0f, row_box.width - 50.0f, row_box.height - 2.0f),
+				labrador::Vector2F(
+					std::floor(row_box.x + 48.0f),
+					std::floor(row_box.y + std::floor((row_box.height - 10.0f) * 0.5f))),
+				pal.text);
+		}
+
+		draw_button(list, resources, small_font, hl.prev_btn, "PREV", pal, cur_page > 0);
+		draw_button(list, resources, small_font, hl.next_btn, "NEXT", pal, cur_page + 1 < pages);
+		draw_centered_text(list, resources, small_font, hl.page_label_rect,
+			std::to_string(cur_page + 1) + "/" + std::to_string(pages), pal.text_muted);
+		draw_button(list, resources, mono_font, hl.close_btn, "CLOSE", pal, true, false, true);
+	}
+
+	void draw_rules_help_focus_ring(
+		labrador::DrawList& list,
+		const RulesHelpLayout& layout,
+		const RulesHelpModalData& state,
+		const PaletteColours& pal,
+		float pulse_time)
+	{
+		draw_focus_ring(list, layout.cursor_rect(state.cursor), pal, pulse_time);
 	}
 
 	MenuOverlayLayout compute_menu_overlay_layout(

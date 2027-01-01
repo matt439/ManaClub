@@ -35,8 +35,11 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
-The public `demo` bundle packages **175 cards (171 collectible, 4 tokens), 25
-decks, 6 clubs (16 NPCs), 7 boosters, and 26 verified Lethal Duel Puzzles**.
+The public `demo` bundle packages **180 cards (176 collectible, 4 tokens), 25
+decks, 6 clubs (16 NPCs), 9 boosters, 29 verified Lethal Duel Puzzles (9 easy,
+10 medium, 10 hard), 5 quests, 5 bounties, 5 pack achievements, 1 recurring
+rival arc (3 stages), 11 cosmetics, and 1 curated 120-card singleton cube
+(`dusk_showcase_cube`)**.
 
 Confirm `ManaClub.js` only preloads files under `/packs/demo/`:
 
@@ -80,9 +83,8 @@ Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'
   `./manifest.webmanifest`, and all 3 icon PNGs; `OPTIONAL_AUDIO_URLS` warms
   the 5 lazy `.ogg` BGM tracks asynchronously after load. `stamp_sw.cmake`
   stamps `CACHE_NAME` with a 12-hex SHA-256 over `sw.js`,
-  `ManaClub.html`/`index.html`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
-  `manifest.webmanifest`, and all 3 icons (note: adding `shell.css`/`shell.js`
-  to the hash input list is tracked as a follow-up).
+  `ManaClub.html`/`index.html`, `shell.css`, `shell.js`, `ManaClub.js`,
+  `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`, and all 3 icons.
 - **Web Audio & Safari persistence:** handles `interrupted` recovery via
   `#mc-audio-toast`, requests `navigator.storage.persist()`, and displays a
   dismissible non-standalone WebKit storage warning banner (`#mc-storage-banner`)

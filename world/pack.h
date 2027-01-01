@@ -53,6 +53,7 @@ namespace manaclub::world
 		std::string secondary_hex;
 		std::string accent_hex;
 		bool default_unlocked = false;
+		std::string target_card_id; // Optional target card ID when kind == foil_upgrade.
 	};
 
 	struct FoilPricingConfig

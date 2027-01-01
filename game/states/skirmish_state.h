@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -63,6 +64,13 @@ namespace manaclub::game
 		void cycle_ai_tier(int delta);
 		void show_toast(const std::string& text, float duration = 2.0f);
 		void check_return_notifications();
+		void reset_session_deck_from_slot();
+		void open_sideboard_modal();
+		void close_sideboard_modal();
+		void perform_sideboard_swap();
+		void draw_sideboard_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
 		void launch_skirmish();
 
 		std::vector<world::DeckEntry> active_player_deck_entries() const;
@@ -83,6 +91,19 @@ namespace manaclub::game
 
 		rules::AiDifficulty ai_tier_ = rules::AiDifficulty::veteran;
 		rules::DuelModifier modifier_ = rules::DuelModifier::none;
+
+		std::vector<world::DeckEntry> session_main_entries_;
+		std::vector<world::DeckEntry> session_sideboard_entries_;
+		int session_swaps_made_ = 0;
+		bool sb_modal_open_ = false;
+		int sb_focus_col_ = 0; // 0 = main, 1 = side, 2 = buttons
+		std::size_t sb_main_cursor_ = 0;
+		std::size_t sb_side_cursor_ = 0;
+		std::size_t sb_main_page_ = 0;
+		std::size_t sb_side_page_ = 0;
+		int sb_btn_focus_ = 2; // 0 = SWAP 1-1, 1 = RESET, 2 = DONE
+		std::optional<std::string> sb_selected_main_id_;
+		std::optional<std::string> sb_selected_side_id_;
 
 		std::string active_deck_name_;
 		int active_deck_card_count_ = 0;

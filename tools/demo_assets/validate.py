@@ -259,9 +259,9 @@ def verify_demo_assets(
 
     clubs_json = _load_json(demo_dir / "clubs.json")
     clubs_list = clubs_json.get("clubs")
+    portrait_keys: set[str] = set()
     if isinstance(clubs_list, list):
         badge_keys: set[str] = set()
-        portrait_keys: set[str] = set()
         for club in clubs_list:
             if not isinstance(club, dict):
                 continue
@@ -285,29 +285,48 @@ def verify_demo_assets(
                     sheet_frame_sets["badges"],
                 )
             )
-        if "portraits" in sheet_frame_sets:
-            report.errors.extend(
-                _compare_key_sets(
-                    "clubs.json NPC portraits",
-                    portrait_keys,
-                    "art/portraits.json",
-                    sheet_frame_sets["portraits"],
-                )
-            )
     else:
         report.errors.append("clubs.json: missing 'clubs' list")
 
     rivals_path = demo_dir / "rivals.json"
-    if rivals_path.exists() and "portraits" in sheet_frame_sets:
+    if rivals_path.exists():
         rivals_json = _load_json(rivals_path)
-        for arc in rivals_json.get("arcs", []) if isinstance(rivals_json.get("arcs"), list) else []:
-            if not isinstance(arc, dict):
+        rivals_list = rivals_json.get("rivals")
+        if isinstance(rivals_list, list):
+            for arc in rivals_list:
+                if not isinstance(arc, dict):
+                    continue
+                p_key = arc.get("portrait")
+                if isinstance(p_key, str) and p_key:
+                    portrait_keys.add(p_key)
+
+    cosmetics_cfg = pack_json.get("cosmetics")
+    if isinstance(cosmetics_cfg, list):
+        for cos in cosmetics_cfg:
+            if not isinstance(cos, dict):
                 continue
-            p_key = arc.get("portrait") or arc.get("id")
-            if isinstance(p_key, str) and p_key and p_key not in sheet_frame_sets["portraits"]:
-                report.errors.append(
-                    f"rivals.json portrait {p_key!r} missing from art/portraits.json"
-                )
+            if cos.get("kind") == "avatar":
+                art_key = cos.get("art_key")
+                if isinstance(art_key, str) and art_key:
+                    portrait_keys.add(art_key)
+
+    if "portraits" in sheet_frame_sets:
+        report.errors.extend(
+            _compare_key_sets(
+                "clubs/rivals/avatars portraits",
+                portrait_keys,
+                "art/portraits.json",
+                sheet_frame_sets["portraits"],
+            )
+        )
+
+    pack_icon = pack_json.get("icon")
+    if isinstance(pack_icon, str) and pack_icon:
+        icon_pool = sheet_frame_sets.get("badges", set()) | sheet_frame_sets.get("overworld", set())
+        if pack_icon not in icon_pool:
+            report.errors.append(
+                f"pack.json icon {pack_icon!r} missing from art/badges.json and art/overworld.json"
+            )
 
     if pack_assets_cpp.exists() and "overworld" in sheet_frame_sets:
         stations, archetypes = parse_pack_assets_overworld_keys(pack_assets_cpp)

@@ -37,6 +37,7 @@ namespace manaclub::game
 		bool has_resume_snapshot = false;
 		std::uint64_t next_seed = 1001;
 		bool victory_shown_this_session = false;
+		std::string last_lost_npc_id;
 
 		// Discovers staged packs across `<content_root>/packs`, default roots
 		// (when `include_default_pack_roots` is true), and `extra_packs_dir`.
@@ -103,6 +104,10 @@ namespace manaclub::game
 		}
 
 		std::uint64_t next_rng_seed() noexcept;
+
+		const std::string& get_last_lost_npc_id() const noexcept { return this->last_lost_npc_id; }
+		void set_last_lost_npc_id(std::string npc_id) { this->last_lost_npc_id = std::move(npc_id); }
+		void clear_last_lost_npc_id() noexcept { this->last_lost_npc_id.clear(); }
 
 		bool has_warning() const noexcept { return !this->last_warning_.empty(); }
 		const std::string& last_warning() const noexcept { return this->last_warning_; }

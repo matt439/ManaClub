@@ -47,6 +47,11 @@ namespace manaclub::game
 		std::size_t current_list_page() const noexcept;
 		void sync_list_focus_from_pos() noexcept;
 		void update_cached_card_text();
+		void craft_current_card();
+		void request_salvage_current_card();
+		void confirm_salvage_current_card();
+		void cancel_salvage_current_card() noexcept;
+		void show_toast(std::string text, float duration = 2.0f);
 
 		std::shared_ptr<GameSession> session_;
 		labrador::Viewport viewport_;
@@ -73,8 +78,15 @@ namespace manaclub::game
 		int current_owned_count_ = 0;
 		std::string wrapped_rules_;
 		std::string wrapped_flavor_;
-		std::size_t focus_zone_ = 1; // 0 = filter/mode bar, 1 = card/list, 2 = bottom bar
-		std::size_t focus_col_ = 2;  // bar: 0=ALL,1=OWN,2=MISS,3=FILT,4=LIST/CARD; bottom: 0=PREV,1=BACK,2=NEXT
+
+		bool confirm_salvage_open_ = false;
+		int confirm_salvage_focus_ = 1; // 0 = SALVAGE, 1 = CANCEL
+		std::string salvage_card_id_;
+		std::string toast_text_;
+		float toast_timer_ = 0.0f;
+
+		std::size_t focus_zone_ = 1; // 0 = filter/mode bar, 1 = card/list, 2 = bottom bar, 3 = craft/salvage bar
+		std::size_t focus_col_ = 2;  // bar: 0=ALL,1=OWN,2=MISS,3=FILT,4=LIST/CARD; bottom: 0=PREV,1=BACK,2=NEXT; act: 0=CRAFT,1=SALVAGE
 		float focus_pulse_ = 0.0f;
 	};
 }

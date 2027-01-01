@@ -16,7 +16,6 @@ namespace manaclub::world
 {
 	namespace
 	{
-		constexpr std::array<int, limited_round_count> k_round_rewards = { 50, 80, 130 };
 		constexpr std::array<rules::AiDifficulty, limited_round_count> k_round_ai_tiers = {
 			rules::AiDifficulty::rookie,
 			rules::AiDifficulty::veteran,
@@ -546,16 +545,44 @@ namespace manaclub::world
 				? base
 				: build_shuffled_cube_deck(
 					pack, cube, mix_seed(seed, static_cast<std::uint64_t>(current_cycle)));
-			for (std::size_t i = 0; i < count; ++i)
+			const auto load_cycle = [&](std::size_t cycle)
 			{
-				const std::size_t cycle = cursor / base.size();
 				if (cycle != current_cycle)
 				{
 					current_cycle = cycle;
 					cycle_deck = build_shuffled_cube_deck(
 						pack, cube, mix_seed(seed, static_cast<std::uint64_t>(current_cycle)));
 				}
-				out.push_back(cycle_deck[cursor % cycle_deck.size()]);
+			};
+			if (cube.singleton)
+			{
+				// Keep each epoch of up to base.size() dealt cards strictly duplicate-free,
+				// even across cycle boundaries; clear only once all unique cube cards appear.
+				std::set<std::string> seen_in_epoch;
+				for (std::size_t i = 0; i < count; ++i)
+				{
+					if (seen_in_epoch.size() >= base.size())
+					{
+						seen_in_epoch.clear();
+					}
+					while (true)
+					{
+						load_cycle(cursor / base.size());
+						const std::string& candidate = cycle_deck[cursor % base.size()];
+						++cursor;
+						if (seen_in_epoch.insert(candidate).second)
+						{
+							out.push_back(candidate);
+							break;
+						}
+					}
+				}
+				return out;
+			}
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				load_cycle(cursor / base.size());
+				out.push_back(cycle_deck[cursor % base.size()]);
 				++cursor;
 			}
 			return out;
@@ -569,6 +596,16 @@ namespace manaclub::world
 			}
 			return "Sealed Rival " + std::to_string(round_index + 1);
 		}
+	}
+
+	int limited_round_reward_currency(bool is_keeper, int round_index) noexcept
+	{
+		if (round_index < 0 || round_index >= limited_round_count)
+		{
+			return 0;
+		}
+		const auto idx = static_cast<std::size_t>(round_index);
+		return is_keeper ? keeper_round_rewards[idx] : phantom_round_rewards[idx];
 	}
 
 	std::string_view to_string(LimitedFormat format) noexcept
@@ -1567,7 +1604,7 @@ namespace manaclub::world
 			matchup.opponent_name = limited_opponent_name(run.format, r);
 			matchup.deck = expand_deck_entries(opp_entries);
 			matchup.ai_tier = k_round_ai_tiers[static_cast<std::size_t>(r)];
-			matchup.reward_currency = k_round_rewards[static_cast<std::size_t>(r)];
+			matchup.reward_currency = limited_round_reward_currency(run.is_keeper, r);
 			matchup.completed = false;
 			matchup.won = false;
 			run.rounds.push_back(std::move(matchup));

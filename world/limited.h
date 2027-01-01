@@ -17,6 +17,10 @@ namespace manaclub::world
 	inline constexpr int draft_pack_size = 10;
 	inline constexpr int sealed_pool_size = 36;
 	inline constexpr int limited_round_count = 3;
+	inline constexpr std::array<int, limited_round_count> phantom_round_rewards = { 50, 80, 130 };
+	inline constexpr std::array<int, limited_round_count> keeper_round_rewards = { 80, 120, 200 };
+
+	int limited_round_reward_currency(bool is_keeper, int round_index) noexcept;
 
 	enum class LimitedFormat : std::uint8_t
 	{

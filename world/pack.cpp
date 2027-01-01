@@ -2261,6 +2261,48 @@ namespace manaclub::world
 								"' must be RRGGBB or RRGGBBAA without '#'.");
 					}
 				}
+				if (!cosmetic.target_card_id.empty())
+				{
+					if (cosmetic.kind != CosmeticKind::foil_upgrade)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"pack.json",
+							cosmetic.id,
+							"cosmetics.target_card_id",
+							"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
+								"' cannot set target_card_id unless kind is 'foil_upgrade'.");
+					}
+					else
+					{
+						const auto found = card_map.find(cosmetic.target_card_id);
+						if (found == card_map.end())
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"pack.json",
+								cosmetic.id,
+								"cosmetics.target_card_id",
+								"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
+									"' references unknown target_card_id '" +
+									cosmetic.target_card_id + "'.");
+						}
+						else if (found->second->is_token || is_basic_land(*found->second))
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"pack.json",
+								cosmetic.id,
+								"cosmetics.target_card_id",
+								"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
+									"' cannot target token or basic land '" +
+									cosmetic.target_card_id + "'.");
+						}
+					}
+				}
 			}
 
 			std::set<std::string> cube_ids;

@@ -339,7 +339,7 @@ namespace manaclub::game
 
 		std::vector<world::CosmeticDef> load_cosmetics(const labrador::JsonValue& arr)
 		{
-			constexpr std::array<std::string_view, 11> allowed = {
+			constexpr std::array<std::string_view, 12> allowed = {
 				"id",
 				"name",
 				"description",
@@ -351,6 +351,7 @@ namespace manaclub::game
 				"secondary_hex",
 				"accent_hex",
 				"default_unlocked",
+				"target_card_id",
 			};
 			codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "cosmetics");
 			std::vector<world::CosmeticDef> items;
@@ -372,6 +373,7 @@ namespace manaclub::game
 				c.secondary_hex = node.string_or("secondary_hex", "");
 				c.accent_hex = node.string_or("accent_hex", "");
 				c.default_unlocked = node.boolean_or("default_unlocked", false);
+				c.target_card_id = node.string_or("target_card_id", "");
 				items.push_back(std::move(c));
 			}
 			return items;
@@ -1635,8 +1637,10 @@ namespace manaclub::game
 				{
 					continue;
 				}
-				const std::string folder_name = entry.path().filename().string();
-				if (!folder_name.empty() && folder_name[0] == '.')
+				const std::filesystem::path filename_path = entry.path().filename();
+				const auto& native_name = filename_path.native();
+				if (!native_name.empty() &&
+					native_name[0] == static_cast<std::filesystem::path::value_type>('.'))
 				{
 					continue;
 				}
@@ -1647,10 +1651,14 @@ namespace manaclub::game
 					continue;
 				}
 
-				const std::string manifest_str = manifest_path.string();
+				std::string folder_name;
+				std::string entry_dir_str;
 				std::string parsed_display;
 				try
 				{
+					entry_dir_str = labrador::path_to_utf8(entry.path());
+					folder_name = entry.path().filename().string();
+					const std::string manifest_str = labrador::path_to_utf8(manifest_path);
 					if (codec::is_symlink_entry(entry.path()))
 					{
 						throw std::runtime_error(
@@ -1682,7 +1690,7 @@ namespace manaclub::game
 					info.id = root.identifier("id");
 					info.display_name = root.string("display_name");
 					parsed_display = info.display_name;
-					info.dir = entry.path().string();
+					info.dir = entry_dir_str;
 					info.source = root_entry.source;
 
 					require_valid_slug(info.id, root.where(), "id");
@@ -1726,9 +1734,29 @@ namespace manaclub::game
 				catch (const std::exception& err)
 				{
 					StagedPackInfo quarantined;
-					quarantined.id = folder_name;
-					quarantined.display_name = !parsed_display.empty() ? parsed_display : folder_name;
-					quarantined.dir = entry.path().string();
+					std::string safe_name = folder_name;
+					std::string safe_dir = entry_dir_str;
+					try
+					{
+						if (safe_name.empty())
+						{
+							safe_name = labrador::path_to_utf8(filename_path);
+						}
+						if (safe_dir.empty())
+						{
+							safe_dir = labrador::path_to_utf8(entry.path());
+						}
+					}
+					catch (const std::exception&)
+					{
+						if (safe_name.empty())
+						{
+							safe_name = "<invalid-path>";
+						}
+					}
+					quarantined.id = safe_name;
+					quarantined.display_name = !parsed_display.empty() ? parsed_display : safe_name;
+					quarantined.dir = std::move(safe_dir);
 					quarantined.valid = false;
 					quarantined.error_summary = err.what();
 					quarantined.source = root_entry.source;

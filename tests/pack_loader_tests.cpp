@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "engine/core/file_path.h"
 #include "game/json_codec.h"
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
@@ -1520,7 +1521,7 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 	}
 }
 
-TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzles solve against master AI")
+TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 29 lethal puzzles solve against master AI")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const rules::CardCatalog catalog(pack.cards);
@@ -1593,8 +1594,8 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzle
 	CHECK(has_drain);
 	CHECK(has_fetch);
 
-	// 2) Verify all 26 demo puzzles (8 easy, 9 medium, 9 hard) with progressive hints and par_actions.
-	REQUIRE(pack.puzzles.size() == 26);
+	// 2) Verify all 29 demo puzzles (9 easy, 10 medium, 10 hard) with progressive hints and par_actions.
+	REQUIRE(pack.puzzles.size() == 29);
 	int easy_count = 0;
 	int medium_count = 0;
 	int hard_count = 0;
@@ -1612,9 +1613,9 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzle
 		CHECK_FALSE(p.hints.empty());
 		CHECK(p.par_actions >= 1);
 	}
-	CHECK(easy_count == 8);
-	CHECK(medium_count == 9);
-	CHECK(hard_count == 9);
+	CHECK(easy_count == 9);
+	CHECK(medium_count == 10);
+	CHECK(hard_count == 10);
 
 	// Helper lambdas for replaying exact legal human moves vs master AI.
 	auto find_hand_idx = [](const rules::MatchState& m, int player, std::string_view card_id) -> std::size_t
@@ -1930,6 +1931,7 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzle
 		}
 		else if (p.id == "pz_hard_fetch_prowess")
 		{
+			CHECK(find_perm_id(m, 0, "demo_cinderfall_scout") >= 0);
 			const rules::Target face{ rules::TargetKind::player, 1 };
 			cast_and_resolve(m, "demo_wild_compass", {}, {}, tier, face);
 			attack_with_all(m, tier);
@@ -2296,6 +2298,95 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzle
 			REQUIRE(rules::cast_flashback(m, catalog, 0, gy_idx, fb_opts));
 			resolve_stack(m, tier);
 		}
+		else if (p.id == "pz_easy_blockers_tempo")
+		{
+			REQUIRE(m.phase == rules::Phase::combat_blockers);
+			drain_opponent_ai(m, tier);
+			REQUIRE(m.phase == rules::Phase::combat_blockers);
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier);
+			pass_to_phase(m, rules::Phase::main_2, tier);
+			const int golem = find_perm_id(m, 1, "demo_iron_golem");
+			cast_and_resolve(m, "demo_pacify_shackles", { rules::TargetKind::permanent, golem }, {}, tier);
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number < 3 && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m) || m.turn_number >= 3) break;
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+			REQUIRE(m.turn_number == 3);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_upkeep_ally")
+		{
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			cast_and_resolve(m, "demo_muster_banner", {}, {}, tier, face);
+			const int herald_id = find_perm_id(m, 0, "demo_grove_herald");
+			bool grew_herald = false;
+			for (const auto& perm : m.battlefield)
+			{
+				if (perm.instance_id == herald_id && perm.plus_one_counters >= 1)
+				{
+					grew_herald = true;
+					break;
+				}
+			}
+			CHECK(grew_herald);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number < 3 && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m) || m.turn_number >= 3) break;
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+			REQUIRE(m.turn_number == 3);
+			// Resolve Cinder Warden's upkeep trigger at face, then swing wide for lethal.
+			resolve_stack(m, tier, face);
+			pass_to_phase(m, rules::Phase::main_1, tier);
+			resolve_stack(m, tier, face);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_landfall_cascade")
+		{
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			const std::size_t land_idx = find_hand_idx(m, 0, "demo_mountain");
+			const rules::CardDef* mountain_def = world::find_card(pack, "demo_mountain");
+			REQUIRE(mountain_def != nullptr);
+			REQUIRE(rules::can_play_land(m, catalog, 0, land_idx));
+			REQUIRE(rules::play_land(m, catalog, 0, land_idx, *mountain_def));
+			resolve_stack(m, tier, face);
+			cast_and_resolve(m, "demo_wild_compass", {}, {}, tier, face);
+			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
 		else
 		{
 			FAIL("Unhandled puzzle id: " << p.id);
@@ -2311,7 +2402,122 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzle
 		++solved_count;
 	}
 
-	CHECK(solved_count == 26);
+	CHECK(solved_count == 29);
+}
+
+TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	CHECK(pack.author == "ManaClub");
+	CHECK(pack.version == "1.10.0");
+	CHECK_FALSE(pack.description.empty());
+	CHECK(pack.icon == "badge_citadel");
+	CHECK(pack.crafting_shards.cost_common > pack.crafting_shards.refund_common);
+	CHECK(pack.crafting_shards.cost_uncommon > pack.crafting_shards.refund_uncommon);
+	CHECK(pack.crafting_shards.cost_rare > pack.crafting_shards.refund_rare);
+	CHECK(pack.shop_deals.deal_count == 3);
+	CHECK(pack.limited_entry_fees.keeper_draft_fee == 200);
+	CHECK(pack.limited_entry_fees.keeper_sealed_fee == 250);
+
+	CHECK(pack.cards.size() == 180);
+	bool has_cost_modifier = false;
+	bool has_static_rule = false;
+	bool has_red_ward = false;
+	bool has_white_x_cost = false;
+	bool has_landfall_scout = false;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (!card.cost_modifiers.empty()) has_cost_modifier = true;
+		if (!card.static_rules.empty()) has_static_rule = true;
+		if (card.ward_cost > 0 && card.cost.colored[rules::color_index(rules::ManaColor::red)] > 0)
+		{
+			has_red_ward = true;
+		}
+		if (card.has_x_cost && card.cost.colored[rules::color_index(rules::ManaColor::white)] > 0)
+		{
+			has_white_x_cost = true;
+		}
+		if (card.id == "demo_cinderfall_scout")
+		{
+			for (const rules::TriggerDef& trig : card.triggers)
+			{
+				if (trig.event == rules::TriggerEvent::when_land_enters)
+				{
+					has_landfall_scout = true;
+				}
+			}
+		}
+	}
+	CHECK(has_cost_modifier);
+	CHECK(has_static_rule);
+	CHECK(has_red_ward);
+	CHECK(has_white_x_cost);
+	CHECK(has_landfall_scout);
+
+	const rules::CardDef* cyclist = world::find_card(pack, "demo_spark_cyclist");
+	REQUIRE(cyclist != nullptr);
+	CHECK(cyclist->name == "Spark Cyclist");
+
+	REQUIRE(pack.boosters.size() == 9);
+	bool has_gu_booster = false;
+	bool has_br_booster = false;
+	for (const world::BoosterDef& b : pack.boosters)
+	{
+		if (b.slots.empty()) continue;
+		const auto& colors = b.slots[0].colors;
+		if (colors.size() == 2)
+		{
+			const bool has_g = std::find(colors.begin(), colors.end(), rules::ManaColor::green) != colors.end();
+			const bool has_u = std::find(colors.begin(), colors.end(), rules::ManaColor::blue) != colors.end();
+			const bool has_b = std::find(colors.begin(), colors.end(), rules::ManaColor::black) != colors.end();
+			const bool has_r = std::find(colors.begin(), colors.end(), rules::ManaColor::red) != colors.end();
+			if (has_g && has_u) has_gu_booster = true;
+			if (has_b && has_r) has_br_booster = true;
+		}
+	}
+	CHECK(has_gu_booster);
+	CHECK(has_br_booster);
+
+	REQUIRE(pack.cosmetics.size() == 11);
+	int playmats = 0;
+	int card_backs = 0;
+	int avatars = 0;
+	int foils = 0;
+	for (const world::CosmeticDef& cos : pack.cosmetics)
+	{
+		switch (cos.kind)
+		{
+		case world::CosmeticKind::playmat: ++playmats; break;
+		case world::CosmeticKind::card_back: ++card_backs; break;
+		case world::CosmeticKind::avatar: ++avatars; break;
+		case world::CosmeticKind::foil_upgrade: ++foils; break;
+		}
+	}
+	CHECK(playmats == 3);
+	CHECK(card_backs == 3);
+	CHECK(avatars == 3);
+	CHECK(foils == 2);
+
+	REQUIRE(pack.limited_cubes.size() == 1);
+	CHECK(pack.limited_cubes[0].singleton);
+	CHECK(pack.limited_cubes[0].card_ids.size() == 120);
+
+	CHECK(pack.pack_achievements.size() == 5);
+	CHECK(pack.pack_bounties.size() == 5);
+	CHECK(pack.quests.size() == 5);
+	REQUIRE(pack.rival_arcs.size() == 1);
+	CHECK(pack.rival_arcs[0].stages.size() == 3);
+
+	for (const world::ClubDef& club : pack.clubs)
+	{
+		for (const world::NpcDef& npc : club.npcs)
+		{
+			if (npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion)
+			{
+				CHECK_FALSE(npc.dialogue_variants.empty());
+			}
+		}
+	}
 }
 
 TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, and LimitedRunState losslessly")
@@ -3027,7 +3233,7 @@ TEST_CASE("pack loader parses additive cup_bgm, puzzle_bgm, and victory_bgm audi
 	CHECK(omitted_pack.audio.victory_bgm.empty());
 }
 
-TEST_CASE("demo booster coverage covers all 11 colorless cards and 10 dual lands with no arbitrage")
+TEST_CASE("demo booster coverage covers all 12 colorless cards and 10 dual lands with no arbitrage")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.singles_pricing.common == 40);
@@ -3098,7 +3304,7 @@ TEST_CASE("demo booster coverage covers all 11 colorless cards and 10 dual lands
 			}
 		}
 	}
-	CHECK(colorless_count == 11);
+	CHECK(colorless_count == 12);
 	CHECK(dual_count == 10);
 	CHECK(basic_count == 5);
 
@@ -4417,5 +4623,157 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 		CHECK_THROWS_AS(game::write_persisted_active_pack_id("../escape"), std::runtime_error);
 		game::write_persisted_active_pack_id("demo");
 		CHECK(game::read_persisted_active_pack_id() == "demo");
+	}
+}
+
+TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id loading, and non-ASCII pack quarantine")
+{
+	SUBCASE("save_io v8 persists optional purchased_shop_deals and rejects it on v7")
+	{
+		TempPackDir dir("v8_deals");
+		write_base_v2_pack(dir);
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+		world::CampaignSave save = world::make_new_game_save(pack, "starter_v2");
+		save.purchased_shop_deals = {
+			world::shop_deal_key(world::ShopDealKind::single_card, "unit_uncommon"),
+			world::shop_deal_key(world::ShopDealKind::booster, "starter_pack"),
+		};
+		const std::string json = game::serialize_campaign_save(save);
+		CHECK(json.find("\"purchased_shop_deals\"") != std::string::npos);
+
+		const world::CampaignSave rt = game::parse_campaign_save(json, "rt_deals.json");
+		CHECK(rt.schema_version == 8);
+		CHECK(rt.purchased_shop_deals == save.purchased_shop_deals);
+
+		// Existing v8 save JSON omitting optional purchased_shop_deals still loads cleanly.
+		const std::size_t key_pos = json.find("\"purchased_shop_deals\"");
+		REQUIRE(key_pos != std::string::npos);
+		const std::size_t line_start = json.rfind('\n', key_pos);
+		const std::size_t arr_end = json.find(']', key_pos);
+		const std::size_t comma_pos = json.find(',', arr_end);
+		REQUIRE(line_start != std::string::npos);
+		REQUIRE(arr_end != std::string::npos);
+		REQUIRE(comma_pos != std::string::npos);
+		std::string legacy_v8 = json;
+		legacy_v8.erase(line_start, (comma_pos + 1u) - line_start);
+		REQUIRE(legacy_v8.find("purchased_shop_deals") == std::string::npos);
+
+		const world::CampaignSave loaded_legacy =
+			game::parse_campaign_save(legacy_v8, "legacy_v8_no_deals.json");
+		CHECK(loaded_legacy.schema_version == 8);
+		CHECK(loaded_legacy.purchased_shop_deals.empty());
+
+		// sanitize_save filters bogus entries and deduplicates valid ones.
+		world::CampaignSave dirty = rt;
+		dirty.purchased_shop_deals.push_back("single_card:unit_uncommon");
+		dirty.purchased_shop_deals.push_back("single_card:land_w");
+		dirty.purchased_shop_deals.push_back("single_card:missing");
+		dirty.purchased_shop_deals.push_back("booster:missing");
+		dirty.purchased_shop_deals.push_back("bogus:entry");
+		world::sanitize_save(dirty, pack);
+		CHECK(dirty.purchased_shop_deals == save.purchased_shop_deals);
+
+		// v7 JSON must reject purchased_shop_deals (min_version = 8).
+		const std::string v7_bad = R"({"schema_version":7,"pack_id":"synth_v2","selected_deck_id":"starter_v2","currency":0,"wins":0,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.8,"music_volume":0.6,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":0,"best_tournament_round":0,"current_win_streak":0,"best_win_streak":0,"total_damage_dealt":0,"total_spells_cast":0,"total_creatures_summoned":0,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":0,"limited_trophies":0,"best_limited_wins":0,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":0,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true,"bounty_streak":0,"pity_uncommon":0,"pity_rare":0,"purchased_shop_deals":[]})";
+		CHECK_THROWS_AS(
+			game::parse_campaign_save(v7_bad, "bad_v7_deals.json"),
+			std::runtime_error);
+	}
+
+	SUBCASE("load_cosmetics parses target_card_id and validates foil_upgrade constraints")
+	{
+		TempPackDir dir("cosmetic_target");
+		write_base_v2_pack(dir);
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "cosmetics": [
+    { "id": "foil_targeted", "name": "Shiny Scout", "kind": "foil_upgrade", "price": 100, "target_card_id": "unit_uncommon" },
+    { "id": "foil_untargeted", "name": "Any Foil", "kind": "foil_upgrade", "price": 120 }
+  ]
+})");
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		REQUIRE(pack.cosmetics.size() == 2);
+		CHECK(pack.cosmetics[0].target_card_id == "unit_uncommon");
+		CHECK(pack.cosmetics[1].target_card_id.empty());
+
+		// Non-foil_upgrade cosmetic setting target_card_id must fail validation.
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "cosmetics": [
+    { "id": "bad_mat", "name": "Bad Mat", "kind": "playmat", "price": 100, "target_card_id": "unit_uncommon" }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+
+		// foil_upgrade targeting basic land must fail validation.
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v2",
+  "display_name": "Synthetic V2",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v2"],
+  "cosmetics": [
+    { "id": "bad_foil_land", "name": "Bad Foil", "kind": "foil_upgrade", "price": 100, "target_card_id": "land_w" }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("discover_staged_packs quarantines non-ASCII pack directory names without aborting discovery")
+	{
+		TempPackDir root("non_ascii_discover");
+		root.write_file("packs/valid_pack/pack.json", R"({
+  "schema_version": 1,
+  "id": "valid_pack",
+  "display_name": "Valid Pack",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s"]
+})");
+		const std::filesystem::path non_ascii_manifest =
+			root.path() / labrador::path_from_utf8("packs/caf\xC3\xA9_pack/pack.json");
+		std::filesystem::create_directories(non_ascii_manifest.parent_path());
+		{
+			std::ofstream out(non_ascii_manifest, std::ios::binary | std::ios::trunc);
+			REQUIRE(out.is_open());
+			out << R"({"schema_version":1,"id":"cafe_pack","display_name":"Cafe","currency_name":"Coins","min_deck_size":4,"max_copies_per_card":4,"starter_decks":["s"]})";
+			REQUIRE(out.good());
+		}
+
+		std::vector<game::StagedPackInfo> staged;
+		REQUIRE_NOTHROW(staged = game::discover_staged_packs(root.path().string(), "", false));
+		REQUIRE(staged.size() == 2);
+
+		bool saw_valid = false;
+		bool saw_quarantined = false;
+		for (const game::StagedPackInfo& info : staged)
+		{
+			if (info.id == "valid_pack")
+			{
+				saw_valid = info.valid;
+			}
+			else if (!info.valid)
+			{
+				saw_quarantined = true;
+			}
+		}
+		CHECK(saw_valid);
+		CHECK(saw_quarantined);
 	}
 }

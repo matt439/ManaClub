@@ -3046,7 +3046,7 @@
     },
     {
       "id": "demo_spark_cyclist",
-      "name": "Spark Skirmisher",
+      "name": "Spark Cyclist",
       "cost": "2R",
       "type": "creature",
       "rarity": "common",
@@ -3060,7 +3060,7 @@
       ],
       "cycling_cost": "R",
       "rules_text": "Haste. Cycling R.",
-      "flavor_text": "Never slows long enough to cool down.",
+      "flavor_text": "Cycles past the front line before a spark can cool.",
       "art": "demo_spark_cyclist"
     },
     {
@@ -4037,6 +4037,116 @@
       "rules_text": "Enchanted creature gets +2/+0 and has haste.",
       "flavor_text": "A cloak woven from furnace sparks.",
       "art": "demo_ember_mantle"
+    },
+    {
+      "id": "demo_archivist_lectern",
+      "name": "Archivist Lectern",
+      "cost": "2",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Relic"
+      ],
+      "cost_modifiers": [
+        {
+          "scope": "controller_spells",
+          "generic_delta": -1,
+          "noncreature_only": true
+        }
+      ],
+      "rules_text": "Your noncreature spells cost 1 less generic mana to cast.",
+      "flavor_text": "Indexed ink flows faster from a steady desk.",
+      "art": "demo_archivist_lectern"
+    },
+    {
+      "id": "demo_sunseal_arbiter",
+      "name": "Sunseal Arbiter",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Cleric",
+        "Soldier"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "static_rules": [
+        {
+          "enters_tapped_scope": "opponent_creatures",
+          "prevent_opponent_lifegain": true
+        }
+      ],
+      "rules_text": "Opponents' creatures enter tapped. Opponents can't gain life.",
+      "flavor_text": "Every late arrival bows before the noon bell.",
+      "art": "demo_sunseal_arbiter"
+    },
+    {
+      "id": "demo_slaghide_warden",
+      "name": "Slaghide Warden",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Warrior",
+        "Elemental"
+      ],
+      "power": 3,
+      "toughness": 2,
+      "ward_cost": 2,
+      "keywords": [
+        "haste"
+      ],
+      "rules_text": "Haste, ward 2.",
+      "flavor_text": "Molten crust turns hasty arrows into harmless steam.",
+      "art": "demo_slaghide_warden"
+    },
+    {
+      "id": "demo_solar_muster",
+      "name": "Solar Muster",
+      "cost": "W",
+      "type": "sorcery",
+      "rarity": "rare",
+      "subtypes": [
+        "Spell"
+      ],
+      "has_x_cost": true,
+      "effect": {
+        "kind": "create_tokens",
+        "token_id": "demo_token_militia",
+        "use_x": true
+      },
+      "rules_text": "Create X 1/1 Sun Militia tokens.",
+      "flavor_text": "Raise the brass bell and every courtyard answers.",
+      "art": "demo_solar_muster"
+    },
+    {
+      "id": "demo_cinderfall_scout",
+      "name": "Cinderfall Scout",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Elemental",
+        "Scout"
+      ],
+      "power": 1,
+      "toughness": 2,
+      "keywords": [
+        "haste"
+      ],
+      "triggers": [
+        {
+          "event": "when_land_enters",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 1,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Haste. Landfall: Whenever a land enters, deal 1 damage to any target.",
+      "flavor_text": "Every fresh tremor shakes loose another ember.",
+      "art": "demo_cinderfall_scout"
     }
   ]
 }

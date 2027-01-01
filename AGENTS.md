@@ -20,7 +20,9 @@ This repository is intended to be **public-safe**.
 - Never add third-party franchise names, characters, lore, art, audio, or
   trademarked pack IDs to any tracked file in `ManaClub`.
 - The only built-in content pack in this repo is the original `content/packs/demo/`
-  (175 cards, 25 decks, 6 clubs / 16 NPCs, 7 boosters, 26 verified puzzles).
+  (180 cards [176 collectible, 4 tokens], 25 decks, 6 clubs / 16 NPCs, 9 boosters,
+  29 verified puzzles, 5 quests, 5 bounties, 5 achievements, 1 rival arc / 3
+  stages, 11 cosmetics, 1 singleton cube).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,
@@ -101,7 +103,7 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   respect split `sfx_muted`/`music_muted` and transient `set_focus_muted(bool)`.
 - **Persistence files** in `<user_save_directory("ManaClub")>`: `save_<pack_id>.json`
   (schema v8 + `.bak`), `resume_<pack_id>.json` (schema v3 + `.bak`),
-  `active_pack.json`, and `prefs.json` (`game/desktop_prefs.*`).
+  `active_pack.json`, and `prefs.json` + `.bak` (`game/desktop_prefs.*`).
 
 ## Build, test, and validate
 

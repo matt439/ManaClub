@@ -1034,7 +1034,12 @@ namespace manaclub::game
 				std::to_string(entry.count) + "x", palette.accent);
 
 			const float text_x = row.x + 36.0f;
-			const float max_name_w = (card->type == rules::CardType::land) ? 146.0f : 126.0f;
+			const std::vector<rules::ManaColor> land_colors = (card->type == rules::CardType::land)
+				? rules::card_mana_colors(*card)
+				: std::vector<rules::ManaColor>{};
+			const float max_name_w = (card->type == rules::CardType::land && land_colors.size() <= 2)
+				? 146.0f
+				: 126.0f;
 			draw_ui_text(
 				list, session.small_font,
 				truncate_text(resources, session.small_font, card->name, max_name_w),
@@ -1053,12 +1058,29 @@ namespace manaclub::game
 					row.x + row.width - 5.0f, row.y + row.height * 0.5f,
 					card->cost, palette, 4.0f, 76.0f, card->has_x_cost);
 			}
+			else if (!land_colors.empty())
+			{
+				float px = row.x + row.width - 10.0f;
+				const float py = row.y + row.height * 0.5f;
+				for (auto it = land_colors.rbegin(); it != land_colors.rend(); ++it)
+				{
+					draw_mana_pip(
+						list, resources, session.small_font,
+						labrador::Vector2F(px, py),
+						palette.mana_colors[rules::color_index(*it)],
+						std::string(1, rules::to_char(*it)),
+						4.0f);
+					px -= 9.5f;
+				}
+			}
 			else
 			{
-				draw_centered_text(
+				draw_mana_pip(
 					list, resources, session.small_font,
-					labrador::RectangleF(row.x + row.width - 42.0f, row.y + 4.0f, 36.0f, row.height - 8.0f),
-					"LAND", palette.text_muted);
+					labrador::Vector2F(row.x + row.width - 10.0f, row.y + row.height * 0.5f),
+					palette.mana_generic,
+					"C",
+					4.0f);
 			}
 		}
 

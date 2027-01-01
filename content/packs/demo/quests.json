@@ -1,0 +1,73 @@
+{
+  "quests": [
+    {
+      "id": "q_founders_warmup",
+      "title": "Founders Warmup",
+      "description": "Defeat Rowan in Founders Hall to earn your first bonus Ember & Sun pack.",
+      "club_id": "founders_hall",
+      "required_badges": 0,
+      "objective": {
+        "metric": "defeat_npc",
+        "min_value": 1,
+        "npc_id": "club_host_rowan"
+      },
+      "reward_currency": 60,
+      "reward_booster_id": "ember_pack"
+    },
+    {
+      "id": "q_verdant_bloom",
+      "title": "Canopy Expedition",
+      "description": "Claim 2 wins using Green spells to unlock the Briar Weave card back.",
+      "club_id": "verdant_court",
+      "required_badges": 1,
+      "objective": {
+        "metric": "win_with_color",
+        "min_value": 2,
+        "color": "G"
+      },
+      "reward_currency": 80,
+      "reward_booster_id": "tidebloom_pack",
+      "reward_cosmetic_id": "back_briar_weave"
+    },
+    {
+      "id": "q_spire_spells",
+      "title": "Arcane Cadence",
+      "description": "Cast 6 or more spells in a single duel while climbing the spire.",
+      "club_id": "aether_spire",
+      "required_badges": 2,
+      "objective": {
+        "metric": "cast_spells_in_duel",
+        "min_value": 6
+      },
+      "reward_currency": 95,
+      "reward_booster_id": "spire_pack"
+    },
+    {
+      "id": "q_vault_rematch",
+      "title": "Vault Reckoning",
+      "description": "Win any Club Leader rematch to earn a Cinder & Shadow pack.",
+      "club_id": "obsidian_vault",
+      "required_badges": 3,
+      "objective": {
+        "metric": "win_rematch",
+        "min_value": 1
+      },
+      "reward_currency": 120,
+      "reward_booster_id": "cinder_vault_pack"
+    },
+    {
+      "id": "q_citadel_tactics",
+      "title": "Citadel Study",
+      "description": "Solve the Landfall Cascade puzzle to claim the Aether Star Chart playmat.",
+      "club_id": "grand_citadel",
+      "required_badges": 4,
+      "objective": {
+        "metric": "solve_puzzle",
+        "min_value": 1,
+        "puzzle_id": "pz_hard_landfall_cascade"
+      },
+      "reward_currency": 140,
+      "reward_cosmetic_id": "mat_aether_chart"
+    }
+  ]
+}

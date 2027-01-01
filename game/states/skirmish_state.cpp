@@ -50,6 +50,47 @@ namespace manaclub::game
 		const labrador::RectangleF deck_slot_prev_btn(14.0f, 371.0f, 22.0f, 20.0f);
 		const labrador::RectangleF deck_slot_box(38.0f, 371.0f, 76.0f, 20.0f);
 		const labrador::RectangleF deck_slot_next_btn(116.0f, 371.0f, 22.0f, 20.0f);
+		const labrador::RectangleF deck_sideboard_btn(224.0f, 371.0f, 50.0f, 20.0f);
+
+		constexpr std::size_t sb_rows_per_page = 6;
+		const labrador::RectangleF sb_modal_panel_base(8.0f, 26.0f, 272.0f, 460.0f);
+		const labrador::RectangleF sb_main_prev_base(16.0f, 376.0f, 38.0f, 22.0f);
+		const labrador::RectangleF sb_main_next_base(98.0f, 376.0f, 38.0f, 22.0f);
+		const labrador::RectangleF sb_side_prev_base(152.0f, 376.0f, 38.0f, 22.0f);
+		const labrador::RectangleF sb_side_next_base(234.0f, 376.0f, 38.0f, 22.0f);
+		const labrador::RectangleF sb_swap_btn_base(16.0f, 406.0f, 90.0f, 38.0f);
+		const labrador::RectangleF sb_reset_btn_base(110.0f, 406.0f, 74.0f, 38.0f);
+		const labrador::RectangleF sb_done_btn_base(188.0f, 406.0f, 84.0f, 38.0f);
+
+		labrador::RectangleF sb_row_rect(int col, std::size_t vis_idx, float mid_eh) noexcept
+		{
+			const float x = (col == 0) ? 16.0f : 152.0f;
+			return labrador::RectangleF(
+				x,
+				96.0f + mid_eh + static_cast<float>(vis_idx) * 45.0f,
+				120.0f,
+				41.0f);
+		}
+
+		void adjust_entry_count(std::vector<world::DeckEntry>& entries, const std::string& card_id, int delta)
+		{
+			for (auto it = entries.begin(); it != entries.end(); ++it)
+			{
+				if (it->card_id == card_id)
+				{
+					it->count += delta;
+					if (it->count <= 0)
+					{
+						entries.erase(it);
+					}
+					return;
+				}
+			}
+			if (delta > 0)
+			{
+				entries.push_back(world::DeckEntry{ card_id, delta });
+			}
+		}
 
 		// Bottom action bar: y=462..502 (offset by extra height eh)
 		const labrador::RectangleF back_btn(12.0f, 462.0f, 102.0f, 40.0f);
@@ -155,6 +196,7 @@ namespace manaclub::game
 			this->player_slot_ = 0;
 		}
 		this->session_->audio.request_bgm(BgmTrack::club);
+		this->reset_session_deck_from_slot();
 		this->rebuild_opponents();
 		this->refresh_validation();
 	}
@@ -172,6 +214,7 @@ namespace manaclub::game
 				: 0;
 		}
 		this->session_->audio.request_bgm(BgmTrack::club);
+		this->reset_session_deck_from_slot();
 		this->rebuild_opponents();
 		this->refresh_validation();
 		this->check_return_notifications();
@@ -259,6 +302,10 @@ namespace manaclub::game
 		const auto& save = this->session_->save;
 		if (this->player_slot_ < save.custom_decks.size())
 		{
+			if (!this->session_main_entries_.empty() || !this->session_sideboard_entries_.empty())
+			{
+				return this->session_main_entries_;
+			}
 			return save.custom_decks[this->player_slot_].entries;
 		}
 		if (save.active_deck_slot >= 0 &&
@@ -293,8 +340,105 @@ namespace manaclub::game
 		}
 		this->player_slot_ = static_cast<std::size_t>(
 			wrap_index(static_cast<int>(this->player_slot_), delta, static_cast<int>(slot_count)));
+		this->reset_session_deck_from_slot();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->refresh_validation();
+	}
+
+	void SkirmishState::reset_session_deck_from_slot()
+	{
+		this->session_main_entries_.clear();
+		this->session_sideboard_entries_.clear();
+		this->session_swaps_made_ = 0;
+		this->sb_selected_main_id_.reset();
+		this->sb_selected_side_id_.reset();
+		this->sb_main_page_ = 0;
+		this->sb_side_page_ = 0;
+		this->sb_main_cursor_ = 0;
+		this->sb_side_cursor_ = 0;
+		const auto& save = this->session_->save;
+		if (this->player_slot_ < save.custom_decks.size())
+		{
+			this->session_main_entries_ = save.custom_decks[this->player_slot_].entries;
+			this->session_sideboard_entries_ = save.custom_decks[this->player_slot_].sideboard;
+		}
+	}
+
+	void SkirmishState::open_sideboard_modal()
+	{
+		if (this->active_deck_sideboard_count_ <= 0 && this->session_sideboard_entries_.empty())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Selected deck has no sideboard", 1.8f);
+			return;
+		}
+		this->sb_modal_open_ = true;
+		this->sb_focus_col_ = 0;
+		this->sb_btn_focus_ = 2;
+		this->sb_main_cursor_ = 0;
+		this->sb_side_cursor_ = 0;
+		this->sb_selected_main_id_.reset();
+		this->sb_selected_side_id_.reset();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void SkirmishState::close_sideboard_modal()
+	{
+		this->sb_modal_open_ = false;
+		this->sb_selected_main_id_.reset();
+		this->sb_selected_side_id_.reset();
+		this->refresh_validation();
+		this->session_->audio.play_sfx(SfxId::ui_back);
+	}
+
+	void SkirmishState::perform_sideboard_swap()
+	{
+		if (!this->sb_selected_main_id_.has_value() || !this->sb_selected_side_id_.has_value())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Pick 1 main + 1 side card", 1.6f);
+			return;
+		}
+		const std::string out_id = *this->sb_selected_main_id_;
+		const std::string in_id = *this->sb_selected_side_id_;
+		if (out_id == in_id)
+		{
+			this->sb_selected_main_id_.reset();
+			this->sb_selected_side_id_.reset();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		adjust_entry_count(this->session_main_entries_, out_id, -1);
+		adjust_entry_count(this->session_sideboard_entries_, out_id, 1);
+		adjust_entry_count(this->session_sideboard_entries_, in_id, -1);
+		adjust_entry_count(this->session_main_entries_, in_id, 1);
+		++this->session_swaps_made_;
+
+		const auto has_entry = [](const std::vector<world::DeckEntry>& entries, const std::string& id)
+		{
+			for (const world::DeckEntry& e : entries)
+			{
+				if (e.card_id == id && e.count > 0) return true;
+			}
+			return false;
+		};
+		if (!has_entry(this->session_main_entries_, out_id))
+		{
+			this->sb_selected_main_id_.reset();
+		}
+		if (!has_entry(this->session_sideboard_entries_, in_id))
+		{
+			this->sb_selected_side_id_.reset();
+		}
+		const std::size_t main_pages = std::max<std::size_t>(
+			1u, (this->session_main_entries_.size() + sb_rows_per_page - 1u) / sb_rows_per_page);
+		const std::size_t side_pages = std::max<std::size_t>(
+			1u, (this->session_sideboard_entries_.size() + sb_rows_per_page - 1u) / sb_rows_per_page);
+		if (this->sb_main_page_ >= main_pages) this->sb_main_page_ = main_pages - 1u;
+		if (this->sb_side_page_ >= side_pages) this->sb_side_page_ = side_pages - 1u;
+		this->refresh_validation();
+		this->session_->audio.play_sfx(SfxId::card_flip);
+		this->show_toast("Swapped 1-for-1 (temp only)", 1.5f);
 	}
 
 	std::size_t SkirmishState::current_modifier_index() const noexcept
@@ -570,7 +714,14 @@ namespace manaclub::game
 			player_deck_name = deck.name.empty()
 				? ("Deck " + std::to_string(this->player_slot_ + 1))
 				: deck.name;
-			player_cards = expand_deck_entries(deck.entries);
+			if (!this->session_main_entries_.empty() || !this->session_sideboard_entries_.empty())
+			{
+				player_cards = expand_deck_entries(this->session_main_entries_);
+			}
+			else
+			{
+				player_cards = expand_deck_entries(deck.entries);
+			}
 		}
 		else
 		{
@@ -711,6 +862,233 @@ namespace manaclub::game
 			this->viewport_);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float mid_eh = std::floor(eh * 0.5f);
+
+		if (this->sb_modal_open_)
+		{
+			const std::size_t main_pages = std::max<std::size_t>(
+				1u, (this->session_main_entries_.size() + sb_rows_per_page - 1u) / sb_rows_per_page);
+			const std::size_t side_pages = std::max<std::size_t>(
+				1u, (this->session_sideboard_entries_.size() + sb_rows_per_page - 1u) / sb_rows_per_page);
+			const std::size_t main_start = this->sb_main_page_ * sb_rows_per_page;
+			const std::size_t side_start = this->sb_side_page_ * sb_rows_per_page;
+			const std::size_t main_vis = (this->session_main_entries_.size() > main_start)
+				? std::min(sb_rows_per_page, this->session_main_entries_.size() - main_start)
+				: 0u;
+			const std::size_t side_vis = (this->session_sideboard_entries_.size() > side_start)
+				? std::min(sb_rows_per_page, this->session_sideboard_entries_.size() - side_start)
+				: 0u;
+			if (main_vis > 0 && this->sb_main_cursor_ >= main_vis) this->sb_main_cursor_ = main_vis - 1u;
+			if (side_vis > 0 && this->sb_side_cursor_ >= side_vis) this->sb_side_cursor_ = side_vis - 1u;
+
+			if (ui.is_pressed(UiNavAction::cancel))
+			{
+				this->close_sideboard_modal();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::tab_prev))
+			{
+				if (this->sb_focus_col_ == 0 && main_pages > 1u)
+				{
+					this->sb_main_page_ = static_cast<std::size_t>(
+						wrap_index(static_cast<int>(this->sb_main_page_), -1, static_cast<int>(main_pages)));
+					this->sb_main_cursor_ = 0;
+				}
+				else if (this->sb_focus_col_ == 1 && side_pages > 1u)
+				{
+					this->sb_side_page_ = static_cast<std::size_t>(
+						wrap_index(static_cast<int>(this->sb_side_page_), -1, static_cast<int>(side_pages)));
+					this->sb_side_cursor_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::tab_next))
+			{
+				if (this->sb_focus_col_ == 0 && main_pages > 1u)
+				{
+					this->sb_main_page_ = static_cast<std::size_t>(
+						wrap_index(static_cast<int>(this->sb_main_page_), 1, static_cast<int>(main_pages)));
+					this->sb_main_cursor_ = 0;
+				}
+				else if (this->sb_focus_col_ == 1 && side_pages > 1u)
+				{
+					this->sb_side_page_ = static_cast<std::size_t>(
+						wrap_index(static_cast<int>(this->sb_side_page_), 1, static_cast<int>(side_pages)));
+					this->sb_side_cursor_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+				if (this->sb_focus_col_ == 2)
+				{
+					this->sb_btn_focus_ = wrap_index(this->sb_btn_focus_, lr, 3);
+				}
+				else
+				{
+					this->sb_focus_col_ = (this->sb_focus_col_ == 0) ? 1 : 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				if (this->sb_focus_col_ == 0)
+				{
+					if (this->sb_main_cursor_ > 0) --this->sb_main_cursor_;
+					else this->sb_focus_col_ = 2;
+				}
+				else if (this->sb_focus_col_ == 1)
+				{
+					if (this->sb_side_cursor_ > 0) --this->sb_side_cursor_;
+					else this->sb_focus_col_ = 2;
+				}
+				else
+				{
+					this->sb_focus_col_ = 0;
+					if (main_vis > 0) this->sb_main_cursor_ = main_vis - 1u;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				if (this->sb_focus_col_ == 0)
+				{
+					if (this->sb_main_cursor_ + 1u < main_vis) ++this->sb_main_cursor_;
+					else this->sb_focus_col_ = 2;
+				}
+				else if (this->sb_focus_col_ == 1)
+				{
+					if (this->sb_side_cursor_ + 1u < side_vis) ++this->sb_side_cursor_;
+					else this->sb_focus_col_ = 2;
+				}
+				else
+				{
+					this->sb_focus_col_ = 0;
+					this->sb_main_cursor_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->sb_focus_col_ == 0 && this->sb_main_cursor_ < main_vis)
+				{
+					this->sb_selected_main_id_ = this->session_main_entries_[main_start + this->sb_main_cursor_].card_id;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->sb_focus_col_ == 1 && this->sb_side_cursor_ < side_vis)
+				{
+					this->sb_selected_side_id_ = this->session_sideboard_entries_[side_start + this->sb_side_cursor_].card_id;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->sb_focus_col_ == 2)
+				{
+					if (this->sb_btn_focus_ == 0) this->perform_sideboard_swap();
+					else if (this->sb_btn_focus_ == 1)
+					{
+						this->reset_session_deck_from_slot();
+						this->refresh_validation();
+						this->session_->audio.play_sfx(SfxId::ui_back);
+						this->show_toast("Restored saved deck", 1.5f);
+					}
+					else
+					{
+						this->close_sideboard_modal();
+					}
+				}
+				return;
+			}
+			if (!ptr.tap_released)
+			{
+				return;
+			}
+			if (contains(offset_rect_y(sb_done_btn_base, mid_eh), ptr.pos) ||
+				!contains(offset_rect_y(sb_modal_panel_base, mid_eh), ptr.pos))
+			{
+				this->close_sideboard_modal();
+				return;
+			}
+			if (contains(offset_rect_y(sb_swap_btn_base, mid_eh), ptr.pos))
+			{
+				this->perform_sideboard_swap();
+				return;
+			}
+			if (contains(offset_rect_y(sb_reset_btn_base, mid_eh), ptr.pos))
+			{
+				this->reset_session_deck_from_slot();
+				this->refresh_validation();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Restored saved deck", 1.5f);
+				return;
+			}
+			if (main_pages > 1u && contains(offset_rect_y(sb_main_prev_base, mid_eh), ptr.pos))
+			{
+				this->sb_main_page_ = static_cast<std::size_t>(
+					wrap_index(static_cast<int>(this->sb_main_page_), -1, static_cast<int>(main_pages)));
+				this->sb_main_cursor_ = 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (main_pages > 1u && contains(offset_rect_y(sb_main_next_base, mid_eh), ptr.pos))
+			{
+				this->sb_main_page_ = static_cast<std::size_t>(
+					wrap_index(static_cast<int>(this->sb_main_page_), 1, static_cast<int>(main_pages)));
+				this->sb_main_cursor_ = 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (side_pages > 1u && contains(offset_rect_y(sb_side_prev_base, mid_eh), ptr.pos))
+			{
+				this->sb_side_page_ = static_cast<std::size_t>(
+					wrap_index(static_cast<int>(this->sb_side_page_), -1, static_cast<int>(side_pages)));
+				this->sb_side_cursor_ = 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (side_pages > 1u && contains(offset_rect_y(sb_side_next_base, mid_eh), ptr.pos))
+			{
+				this->sb_side_page_ = static_cast<std::size_t>(
+					wrap_index(static_cast<int>(this->sb_side_page_), 1, static_cast<int>(side_pages)));
+				this->sb_side_cursor_ = 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			for (std::size_t r = 0; r < main_vis; ++r)
+			{
+				if (contains(sb_row_rect(0, r, mid_eh), ptr.pos))
+				{
+					this->sb_main_cursor_ = r;
+					this->sb_focus_col_ = 0;
+					this->sb_selected_main_id_ = this->session_main_entries_[main_start + r].card_id;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					return;
+				}
+			}
+			for (std::size_t r = 0; r < side_vis; ++r)
+			{
+				if (contains(sb_row_rect(1, r, mid_eh), ptr.pos))
+				{
+					this->sb_side_cursor_ = r;
+					this->sb_focus_col_ = 1;
+					this->sb_selected_side_id_ = this->session_sideboard_entries_[side_start + r].card_id;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					return;
+				}
+			}
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::alt_x) && this->active_deck_sideboard_count_ > 0)
+		{
+			this->open_sideboard_modal();
+			return;
+		}
 
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
@@ -805,7 +1183,6 @@ namespace manaclub::game
 			return;
 		}
 
-		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
 			this->session_->stop_rumble();
@@ -896,10 +1273,140 @@ namespace manaclub::game
 			this->step_player_slot(-1);
 			return;
 		}
+		if (this->active_deck_sideboard_count_ > 0 && contains(deck_sideboard_btn, ptr.pos))
+		{
+			this->open_sideboard_modal();
+			return;
+		}
 		if (contains(deck_slot_next_btn, ptr.pos) || contains(deck_slot_box, ptr.pos))
 		{
 			this->step_player_slot(1);
 			return;
+		}
+	}
+
+	void SkirmishState::draw_sideboard_modal(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+		const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+		const labrador::RectangleF panel = offset_rect_y(sb_modal_panel_base, mid_eh);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			labrador::Colour::black.premultiplied(0.78f));
+		draw_panel(list, panel, pal.accent, pal.panel, 2.0f);
+		draw_centered_text(list, resources, mono,
+			labrador::RectangleF(panel.x + 8.0f, panel.y + 8.0f, panel.width - 16.0f, 18.0f),
+			"SIDEBOARD SWAP (TEMP)", pal.accent);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(panel.x + 8.0f, panel.y + 27.0f, panel.width - 16.0f, 14.0f),
+			"1-for-1 | Saved deck unchanged", pal.text_muted);
+
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(16.0f, 76.0f + mid_eh, 120.0f, 16.0f),
+			"MAIN (OUT)", pal.text);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(152.0f, 76.0f + mid_eh, 120.0f, 16.0f),
+			"SIDE (IN)", pal.accent);
+
+		const std::size_t main_pages = std::max<std::size_t>(
+			1u, (this->session_main_entries_.size() + sb_rows_per_page - 1u) / sb_rows_per_page);
+		const std::size_t side_pages = std::max<std::size_t>(
+			1u, (this->session_sideboard_entries_.size() + sb_rows_per_page - 1u) / sb_rows_per_page);
+		const std::size_t main_start = this->sb_main_page_ * sb_rows_per_page;
+		const std::size_t side_start = this->sb_side_page_ * sb_rows_per_page;
+		const std::size_t main_vis = (this->session_main_entries_.size() > main_start)
+			? std::min(sb_rows_per_page, this->session_main_entries_.size() - main_start)
+			: 0u;
+		const std::size_t side_vis = (this->session_sideboard_entries_.size() > side_start)
+			? std::min(sb_rows_per_page, this->session_sideboard_entries_.size() - side_start)
+			: 0u;
+
+		for (std::size_t r = 0; r < main_vis; ++r)
+		{
+			const world::DeckEntry& entry = this->session_main_entries_[main_start + r];
+			const rules::CardDef* def = world::find_card(this->session_->pack, entry.card_id);
+			const std::string name = def != nullptr ? def->name : entry.card_id;
+			const bool selected = this->sb_selected_main_id_.has_value() &&
+				*this->sb_selected_main_id_ == entry.card_id;
+			const labrador::RectangleF rect = sb_row_rect(0, r, mid_eh);
+			draw_panel(list, rect, selected ? pal.danger : pal.border,
+				selected ? pal.panel_alt : pal.bg, selected ? 2.0f : 1.0f);
+			draw_ui_text(list, small,
+				truncate_text(resources, small, name, rect.width - 10.0f),
+				labrador::Vector2F(rect.x + 5.0f, rect.y + 5.0f),
+				selected ? pal.danger : pal.text);
+			draw_ui_text(list, small, "x" + std::to_string(entry.count),
+				labrador::Vector2F(rect.x + 5.0f, rect.y + 22.0f),
+				pal.text_muted);
+		}
+		for (std::size_t r = 0; r < side_vis; ++r)
+		{
+			const world::DeckEntry& entry = this->session_sideboard_entries_[side_start + r];
+			const rules::CardDef* def = world::find_card(this->session_->pack, entry.card_id);
+			const std::string name = def != nullptr ? def->name : entry.card_id;
+			const bool selected = this->sb_selected_side_id_.has_value() &&
+				*this->sb_selected_side_id_ == entry.card_id;
+			const labrador::RectangleF rect = sb_row_rect(1, r, mid_eh);
+			draw_panel(list, rect, selected ? pal.success : pal.border,
+				selected ? pal.panel_alt : pal.bg, selected ? 2.0f : 1.0f);
+			draw_ui_text(list, small,
+				truncate_text(resources, small, name, rect.width - 10.0f),
+				labrador::Vector2F(rect.x + 5.0f, rect.y + 5.0f),
+				selected ? pal.success : pal.text);
+			draw_ui_text(list, small, "x" + std::to_string(entry.count),
+				labrador::Vector2F(rect.x + 5.0f, rect.y + 22.0f),
+				pal.accent);
+		}
+
+		draw_button(list, resources, small, offset_rect_y(sb_main_prev_base, mid_eh), "<", pal, main_pages > 1u);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(56.0f, 376.0f + mid_eh, 40.0f, 22.0f),
+			std::to_string(this->sb_main_page_ + 1u) + "/" + std::to_string(main_pages), pal.text_muted);
+		draw_button(list, resources, small, offset_rect_y(sb_main_next_base, mid_eh), ">", pal, main_pages > 1u);
+
+		draw_button(list, resources, small, offset_rect_y(sb_side_prev_base, mid_eh), "<", pal, side_pages > 1u);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(192.0f, 376.0f + mid_eh, 40.0f, 22.0f),
+			std::to_string(this->sb_side_page_ + 1u) + "/" + std::to_string(side_pages), pal.text_muted);
+		draw_button(list, resources, small, offset_rect_y(sb_side_next_base, mid_eh), ">", pal, side_pages > 1u);
+
+		const bool can_swap = this->sb_selected_main_id_.has_value() && this->sb_selected_side_id_.has_value();
+		draw_button(list, resources, small, offset_rect_y(sb_swap_btn_base, mid_eh), "SWAP 1-1", pal,
+			can_swap, false, can_swap);
+		draw_button(list, resources, small, offset_rect_y(sb_reset_btn_base, mid_eh), "RESET", pal,
+			this->session_swaps_made_ > 0);
+		draw_button(list, resources, mono, offset_rect_y(sb_done_btn_base, mid_eh), "DONE", pal, true, false, true);
+
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(panel.x + 8.0f, 452.0f + mid_eh, panel.width - 16.0f, 18.0f),
+			"Temp swaps: " + std::to_string(this->session_swaps_made_),
+			this->session_swaps_made_ > 0 ? pal.accent : pal.text_muted);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			labrador::RectangleF target = offset_rect_y(sb_done_btn_base, mid_eh);
+			if (this->sb_focus_col_ == 0 && main_vis > 0)
+			{
+				target = sb_row_rect(0, std::min(this->sb_main_cursor_, main_vis - 1u), mid_eh);
+			}
+			else if (this->sb_focus_col_ == 1 && side_vis > 0)
+			{
+				target = sb_row_rect(1, std::min(this->sb_side_cursor_, side_vis - 1u), mid_eh);
+			}
+			else if (this->sb_btn_focus_ == 0)
+			{
+				target = offset_rect_y(sb_swap_btn_base, mid_eh);
+			}
+			else if (this->sb_btn_focus_ == 1)
+			{
+				target = offset_rect_y(sb_reset_btn_base, mid_eh);
+			}
+			draw_focus_ring(list, target, pal, this->anim_time_);
 		}
 	}
 
@@ -1113,16 +1620,25 @@ namespace manaclub::game
 			: std::string{};
 		const std::string deck_line = this->active_deck_name_ +
 			" (" + std::to_string(this->active_deck_card_count_) + sb_tag + ")";
+		const bool show_sb_btn = (this->active_deck_sideboard_count_ > 0);
 		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, deck_line, 132.0f),
+			truncate_text(resources, small_font, deck_line, show_sb_btn ? 78.0f : 132.0f),
 			labrador::Vector2F(142.0f, deck_panel.y + 10.0f), pal.text);
+		if (show_sb_btn)
+		{
+			draw_button(list, resources, small_font, deck_sideboard_btn,
+				this->session_swaps_made_ > 0 ? ("SB*" + std::to_string(this->session_swaps_made_)) : "SIDE",
+				pal, true, this->session_swaps_made_ > 0, this->session_swaps_made_ > 0);
+		}
 		draw_wrapped_lines(list, small_font, this->wrapped_legality_status_,
 			deck_panel.x + 8.0f, deck_panel.y + 30.0f, 12.0f, 2,
 			this->legality_is_error_ ? pal.danger : pal.success);
 		draw_ui_text(list, small_font,
-			"Bounties & Achievements advance",
+			this->session_swaps_made_ > 0
+				? ("Temp swaps: " + std::to_string(this->session_swaps_made_) + " (saved unchanged)")
+				: "Bounties & Achievements advance",
 			labrador::Vector2F(deck_panel.x + 8.0f, deck_panel.y + 62.0f),
-			pal.text_muted);
+			this->session_swaps_made_ > 0 ? pal.accent : pal.text_muted);
 
 		// Bottom bar
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", pal);
@@ -1157,6 +1673,11 @@ namespace manaclub::game
 			default:
 				break;
 			}
+		}
+
+		if (this->sb_modal_open_)
+		{
+			this->draw_sideboard_modal(list, resources);
 		}
 
 		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())

@@ -27,8 +27,13 @@
     "overworld": "overworld"
   },
   "duplicate_refund": {
-    "common": 10,
-    "uncommon": 25,
-    "rare": 50
+    "common": 8,
+    "uncommon": 20,
+    "rare": 40
+  },
+  "singles_pricing": {
+    "common": 40,
+    "uncommon": 100,
+    "rare": 220
   }
 }

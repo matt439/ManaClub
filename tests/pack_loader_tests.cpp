@@ -730,7 +730,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":7,"pack_id":"demo"})", "bad_v7.json"),
+		game::parse_campaign_save(R"({"schema_version":8,"pack_id":"demo"})", "bad_v8.json"),
 		std::runtime_error);
 }
 
@@ -2199,6 +2199,13 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 	round.completed = true;
 	round.won = true;
 	run.rounds.push_back(round);
+	world::LimitedMatchup round2;
+	round2.round_index = 1;
+	round2.opponent_name = "Seat 3";
+	round2.deck = { c_plains, c_guard };
+	round2.ai_tier = rules::AiDifficulty::master;
+	round2.reward_currency = 60;
+	run.rounds.push_back(round2);
 	run.current_round = 1;
 	run.wins = 1;
 	snap.limited_run = run;
@@ -2671,12 +2678,12 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	save.reduce_motion = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	CHECK(json.find("\"schema_version\": 6") != std::string::npos);
+	CHECK(json.find("\"schema_version\": 7") != std::string::npos);
 	CHECK(json.find("\"colorblind_mode\": true") != std::string::npos);
 	CHECK(json.find("\"rumble_enabled\": false") != std::string::npos);
 
-	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v6_rt.json");
-	CHECK(rt.schema_version == 6);
+	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v7_rt.json");
+	CHECK(rt.schema_version == 7);
 	CHECK(rt.colorblind_mode);
 	CHECK_FALSE(rt.rumble_enabled);
 	CHECK(rt.reduce_motion);
@@ -2732,7 +2739,7 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v5, pack);
-	CHECK(v5.schema_version == 6);
+	CHECK(v5.schema_version == 7);
 	CHECK(v5.currency == 88);
 	CHECK(v5.reduce_motion);
 	CHECK_FALSE(v5.colorblind_mode);
@@ -2778,4 +2785,807 @@ TEST_CASE("pack loader parses additive cup_bgm, puzzle_bgm, and victory_bgm audi
 	CHECK(omitted_pack.audio.cup_bgm.empty());
 	CHECK(omitted_pack.audio.puzzle_bgm.empty());
 	CHECK(omitted_pack.audio.victory_bgm.empty());
+}
+
+TEST_CASE("demo booster coverage covers all 8 colorless cards and 10 dual lands with no arbitrage")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	CHECK(pack.singles_pricing.common == 40);
+	CHECK(pack.singles_pricing.uncommon == 100);
+	CHECK(pack.singles_pricing.rare == 220);
+
+	const auto diags = world::lint_pack(pack);
+	for (const auto& d : diags)
+	{
+		CAPTURE(d.file);
+		CAPTURE(d.entity_id);
+		CAPTURE(d.field);
+		CAPTURE(d.message);
+		CHECK(d.severity != world::PackDiagnosticSeverity::error);
+		CHECK(d.message.find("does not match any booster slot") == std::string::npos);
+	}
+
+	int colorless_count = 0;
+	int dual_count = 0;
+	int basic_count = 0;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.is_token)
+		{
+			continue;
+		}
+		bool matches_any = false;
+		for (const world::BoosterDef& booster : pack.boosters)
+		{
+			for (const world::BoosterSlot& slot : booster.slots)
+			{
+				if (world::card_matches_booster_slot(card, slot))
+				{
+					matches_any = true;
+					break;
+				}
+			}
+			if (matches_any) break;
+		}
+
+		if (card.type == rules::CardType::land)
+		{
+			if (card.produces_colors.size() >= 2)
+			{
+				++dual_count;
+				CAPTURE(card.id);
+				CHECK(matches_any);
+			}
+			else
+			{
+				++basic_count;
+				CAPTURE(card.id);
+				CHECK_FALSE(matches_any);
+			}
+		}
+		else
+		{
+			bool colorless = true;
+			for (const int pip : card.cost.colored)
+			{
+				if (pip > 0) colorless = false;
+			}
+			if (colorless)
+			{
+				++colorless_count;
+				CAPTURE(card.id);
+				CHECK(matches_any);
+			}
+		}
+	}
+	CHECK(colorless_count == 8);
+	CHECK(dual_count == 10);
+	CHECK(basic_count == 5);
+
+	REQUIRE_FALSE(pack.boosters.empty());
+	bool found_ember = false;
+	for (const world::BoosterDef& b : pack.boosters)
+	{
+		int max_refund = 0;
+		for (const world::BoosterSlot& s : b.slots)
+		{
+			const int unit = (s.rarity == rules::CardRarity::common) ? pack.duplicate_refund.common
+				: (s.rarity == rules::CardRarity::uncommon ? pack.duplicate_refund.uncommon
+					: pack.duplicate_refund.rare);
+			max_refund += s.count * unit;
+		}
+		CAPTURE(b.id);
+		CHECK(max_refund < b.price);
+		CHECK(max_refund * 5 < world::booster_bulk_price(b, 5));
+		if (b.id == "ember_pack")
+		{
+			found_ember = true;
+		}
+	}
+	CHECK(found_ember);
+}
+
+TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and .bak recovery")
+{
+	CHECK_THROWS_AS(game::campaign_save_path("../escape"), std::runtime_error);
+	CHECK_THROWS_AS(game::campaign_save_path("foo:bar"), std::runtime_error);
+
+	const std::vector<std::string> bad_jsons = {
+		"",
+		"{",
+		"not json",
+		R"({"schema_version":7)",
+		R"({"schema_version":0,"pack_id":"demo"})",
+		R"({"schema_version":-1,"pack_id":"demo"})",
+		R"({"schema_version":8,"pack_id":"demo"})",
+		R"({"schema_version":"7","pack_id":"demo"})",
+		std::string(game::max_save_json_nesting_depth + 2, '{') + std::string(game::max_save_json_nesting_depth + 2, '}'),
+	};
+	for (const std::string& raw : bad_jsons)
+	{
+		CAPTURE(raw);
+		CHECK_THROWS_AS(game::parse_campaign_save(raw, "fuzz_save.json"), std::runtime_error);
+	}
+
+	world::CampaignSave valid;
+	valid.schema_version = world::current_save_schema_version;
+	valid.pack_id = "demo";
+	valid.selected_deck_id = "ember_vanguard";
+	valid.bounty_streak = 7;
+	valid.pity_uncommon = 3;
+	valid.pity_rare = 4;
+	const std::string v7_json = game::serialize_campaign_save(valid);
+	const world::CampaignSave v7_rt = game::parse_campaign_save(v7_json, "v7_rt.json");
+	CHECK(v7_rt.schema_version == 7);
+	CHECK(v7_rt.bounty_streak == 7);
+	CHECK(v7_rt.pity_uncommon == 3);
+	CHECK(v7_rt.pity_rare == 4);
+
+	auto replace_once = [](std::string text, std::string_view from, std::string_view to)
+	{
+		const std::size_t pos = text.find(from);
+		REQUIRE(pos != std::string::npos);
+		text.replace(pos, from.size(), to);
+		return text;
+	};
+
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"currency\": 0", "\"currency\": \"lots\""), "bad_curr.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"muted\": false", "\"muted\": 1"), "bad_muted.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"collection\": {}", "\"collection\": []"), "bad_coll_type.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"custom_decks\": []", "\"custom_decks\": {}"), "bad_decks_type.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"display_filter\": \"off\"", "\"display_filter\": \"vhs\""), "bad_filter.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"ai_speed\": \"normal\"", "\"ai_speed\": \"turbo\""), "bad_ai.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"active_bounties\": []",
+			R"("active_bounties": [{"id":"b","kind":"destroy_moon","label":"","target_value":1,"progress":0,"reward_currency":1,"completed":false}])"), "bad_bounty.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"collection\": {}", R"("collection": {"": 1})"), "empty_key.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"collection\": {}", R"("collection": {"a\u0000b": 1})"), "nul_key.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(replace_once(v7_json, "\"pity_rare\": 4", "\"pity_rare\": 4, \"extra_v7\": true"), "extra_v7.json"),
+		std::runtime_error);
+
+	// Size cap check.
+	CHECK_THROWS_AS(
+		game::parse_campaign_save(std::string(game::max_save_json_bytes + 1, ' '), "oversize_save.json"),
+		std::runtime_error);
+
+	// Real v6 -> v7 migration.
+	const std::string v6_json = R"({
+  "schema_version": 6,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 123,
+  "wins": 4,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "crt",
+  "reduce_motion": true,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "fast",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 9,
+  "bounty_reroll_available": true,
+  "bounties_completed": 2,
+  "skirmishes_played": 1,
+  "modifier_cups_won": 0,
+  "colorblind_mode": true,
+  "rumble_enabled": false
+})";
+	TempPackDir v6_dir("v6_migrate_dir");
+	write_base_v1_pack(v6_dir);
+	const world::PackData synth = game::load_pack_from_directory(v6_dir.path().string());
+	world::CampaignSave v6 = game::parse_campaign_save(v6_json, "legacy_v6.json");
+	CHECK(v6.schema_version == 6);
+	world::sanitize_save(v6, synth);
+	CHECK(v6.schema_version == 7);
+	CHECK(v6.currency == 123);
+	CHECK(v6.colorblind_mode);
+	CHECK_FALSE(v6.rumble_enabled);
+	CHECK(v6.bounty_streak == 0);
+	CHECK(v6.pity_uncommon == 0);
+	CHECK(v6.pity_rare == 0);
+
+	// File lifecycle: pack_id mismatch & .bak recovery with out_warning.
+	const std::string temp_id = "manaclub_unit_test_save_bak_recovery";
+	game::delete_campaign_save(temp_id);
+	world::PackData temp_pack = synth;
+	temp_pack.id = temp_id;
+	const std::string primary_path = game::campaign_save_path(temp_id);
+	const std::string bak_path = primary_path + ".bak";
+
+	world::CampaignSave s1 = world::make_default_save(temp_pack);
+	s1.currency = 111;
+	game::save_campaign_save(s1);
+	world::CampaignSave s2 = s1;
+	s2.currency = 222;
+	game::save_campaign_save(s2); // rotates s1 (111) into .bak
+
+	// Corrupt primary -> recovers .bak with warning.
+	{
+		std::ofstream out(primary_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << "{ broken primary json";
+	}
+	std::string warning;
+	const world::CampaignSave rec_corrupt = game::load_campaign_save(temp_pack, &warning);
+	CHECK(rec_corrupt.currency == 111);
+	CHECK_FALSE(warning.empty());
+
+	// Overwriting corrupt primary must NOT clobber valid .bak.
+	world::CampaignSave s3 = s1;
+	s3.currency = 333;
+	game::save_campaign_save(s3);
+	{
+		std::ofstream out(primary_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << "{ broken again";
+	}
+	const world::CampaignSave rec_preserved = game::load_campaign_save(temp_pack, &warning);
+	CHECK(rec_preserved.currency == 111);
+	CHECK_FALSE(warning.empty());
+
+	// Missing primary with valid .bak -> recovers .bak with warning.
+	std::filesystem::remove(primary_path);
+	const world::CampaignSave rec_missing = game::load_campaign_save(temp_pack, &warning);
+	CHECK(rec_missing.currency == 111);
+	CHECK_FALSE(warning.empty());
+
+	// Primary pack_id mismatch without valid .bak -> fresh default save + warning.
+	std::filesystem::remove(bak_path);
+	world::CampaignSave mismatch = world::make_default_save(synth);
+	mismatch.pack_id = "other_pack";
+	mismatch.currency = 999;
+	{
+		std::ofstream out(primary_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << game::serialize_campaign_save(mismatch);
+	}
+	const world::CampaignSave rec_mismatch = game::load_campaign_save(temp_pack, &warning);
+	CHECK(rec_mismatch.pack_id == temp_id);
+	CHECK(rec_mismatch.currency == 0);
+	CHECK_FALSE(warning.empty());
+
+	// Primary + .bak both corrupt -> fresh default save + warning.
+	{
+		std::ofstream out(bak_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << "{ broken bak";
+	}
+	const world::CampaignSave rec_both = game::load_campaign_save(temp_pack, &warning);
+	CHECK(rec_both.pack_id == temp_id);
+	CHECK(rec_both.currency == 0);
+	CHECK_FALSE(warning.empty());
+
+	game::delete_campaign_save(temp_id);
+	CHECK_FALSE(game::campaign_save_exists(temp_id));
+}
+
+TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and round-trips tournament")
+{
+	CHECK_THROWS_AS(game::resume_snapshot_path("../bad"), std::runtime_error);
+	CHECK(game::to_string(game::DuelResumeKind::tournament) == "tournament");
+	CHECK(game::parse_duel_resume_kind("tournament") == game::DuelResumeKind::tournament);
+	CHECK_THROWS_AS(game::parse_duel_resume_kind("invalid_kind"), std::invalid_argument);
+
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_guard = "demo_ward_guard";
+	const std::string c_bolt = "demo_cinder_bolt";
+	std::string c_dual;
+	for (const auto& c : pack.cards)
+	{
+		if (c.type == rules::CardType::land && c.produces_colors.size() >= 2)
+		{
+			c_dual = c.id;
+			break;
+		}
+	}
+	REQUIRE_FALSE(c_dual.empty());
+
+	auto make_valid_snap = [&]()
+	{
+		game::ResumeSnapshot s;
+		s.schema_version = game::current_resume_schema_version;
+		s.pack_id = pack.id;
+		rules::MatchState m;
+		m.players[0].library = { c_plains };
+		m.players[1].library = { c_plains };
+		rules::Permanent p1;
+		p1.instance_id = 1;
+		p1.card_id = c_guard;
+		p1.controller = 0;
+		rules::Permanent p2;
+		p2.instance_id = 2;
+		p2.card_id = c_guard;
+		p2.controller = 1;
+		m.battlefield = { p1, p2 };
+		s.match_state = m;
+		return s;
+	};
+
+	// Tournament bracket round-trip.
+	{
+		game::ResumeSnapshot tsnap = make_valid_snap();
+		tsnap.tournament = world::generate_tournament_bracket(pack, 2027ULL);
+		tsnap.cup_modifier = rules::DuelModifier::pauper;
+		game::DuelResumeContext ctx;
+		ctx.kind = game::DuelResumeKind::tournament;
+		ctx.club_id = tsnap.tournament->rounds[0].club_id;
+		ctx.npc.id = tsnap.tournament->rounds[0].npc_id;
+		ctx.npc.name = tsnap.tournament->rounds[0].npc_name;
+		ctx.npc.title = tsnap.tournament->rounds[0].npc_title;
+		ctx.npc.deck_id = tsnap.tournament->rounds[0].deck_id;
+		ctx.npc.greeting = "Cup round!";
+		ctx.round_index = tsnap.tournament->current_round;
+		ctx.player_deck_cards = { c_plains, c_guard };
+		ctx.opp_deck_cards = { c_plains, c_bolt };
+		tsnap.duel_context = ctx;
+
+		const std::string json = game::serialize_resume_snapshot(tsnap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "tourney_rt.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		REQUIRE(rt.duel_context.has_value());
+		CHECK(rt.duel_context->kind == game::DuelResumeKind::tournament);
+		CHECK(rt.cup_modifier == rules::DuelModifier::pauper);
+		REQUIRE(rt.tournament.has_value());
+		CHECK(rt.tournament->seed == 2027ULL);
+		CHECK(rt.tournament->rounds.size() == tsnap.tournament->rounds.size());
+	}
+
+	auto expect_reject = [&](std::string_view label, auto mutator)
+	{
+		CAPTURE(label);
+		game::ResumeSnapshot s = make_valid_snap();
+		mutator(s);
+		CHECK_THROWS_AS(game::validate_resume_snapshot(s, pack), std::runtime_error);
+	};
+
+	expect_reject("schema_version_bad", [](game::ResumeSnapshot& s) { s.schema_version = 1; });
+	expect_reject("active_player_oob", [](game::ResumeSnapshot& s) { s.match_state->active_player = 2; });
+	expect_reject("priority_player_neg", [](game::ResumeSnapshot& s) { s.match_state->priority_player = -1; });
+	expect_reject("starting_player_oob", [](game::ResumeSnapshot& s) { s.match_state->starting_player = 3; });
+	expect_reject("winner_oob", [](game::ResumeSnapshot& s) { s.match_state->winner = 2; });
+	expect_reject("turn_number_zero", [](game::ResumeSnapshot& s) { s.match_state->turn_number = 0; });
+	expect_reject("max_creature_slots_zero", [](game::ResumeSnapshot& s) { s.match_state->max_creature_slots = 0; });
+	expect_reject("max_support_slots_zero", [](game::ResumeSnapshot& s) { s.match_state->max_support_slots = 0; });
+	expect_reject("perm_controller_oob", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].controller = 2; });
+	expect_reject("perm_instance_id_zero", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].instance_id = 0; });
+	expect_reject("perm_duplicate_id", [](game::ResumeSnapshot& s) { s.match_state->battlefield[1].instance_id = 1; });
+	expect_reject("perm_attached_self", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].attached_to = 1; });
+	expect_reject("perm_attached_missing", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].attached_to = 999; });
+	expect_reject("creature_slots_overflow", [](game::ResumeSnapshot& s) {
+		s.match_state->max_creature_slots = 1;
+		rules::Permanent extra = s.match_state->battlefield[0];
+		extra.instance_id = 3;
+		s.match_state->battlefield.push_back(extra);
+	});
+	expect_reject("combat_unknown_attacker", [](game::ResumeSnapshot& s) { s.match_state->combat.attackers = { 999 }; });
+	expect_reject("combat_dup_attacker", [](game::ResumeSnapshot& s) { s.match_state->combat.attackers = { 1, 1 }; });
+	expect_reject("combat_blocked_non_attacker", [](game::ResumeSnapshot& s) {
+		s.match_state->combat.attackers = { 1 };
+		s.match_state->combat.blocked_attackers = { 2 };
+	});
+	expect_reject("combat_first_strike_unknown", [](game::ResumeSnapshot& s) { s.match_state->combat.dealt_first_strike = { 999 }; });
+	expect_reject("combat_block_self", [](game::ResumeSnapshot& s) {
+		s.match_state->combat.attackers = { 1 };
+		s.match_state->combat.blocks = { { 1, 1 } };
+	});
+	expect_reject("stack_controller_oob", [&](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 1; item.controller = 2; item.card_id = c_bolt;
+		s.match_state->stack.push_back(item);
+	});
+	expect_reject("stack_id_zero", [&](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 0; item.controller = 0; item.card_id = c_bolt;
+		s.match_state->stack.push_back(item);
+	});
+	expect_reject("stack_dup_id", [&](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 1; item.controller = 0; item.card_id = c_bolt;
+		s.match_state->stack = { item, item };
+	});
+	expect_reject("stack_unknown_token", [&](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 1; item.controller = 0; item.trigger_effect.token_card_id = "ghost_tok";
+		s.match_state->stack.push_back(item);
+	});
+	expect_reject("trigger_controller_oob", [&](game::ResumeSnapshot& s) {
+		rules::PendingTrigger t; t.controller = -1; t.source_card_id = c_guard;
+		s.match_state->pending_triggers.push_back(t);
+	});
+	expect_reject("scry_player_oob", [&](game::ResumeSnapshot& s) {
+		rules::PendingScry sc; sc.player = 2; sc.cards = { c_plains };
+		s.match_state->pending_scry = sc;
+	});
+	expect_reject("scry_unknown_card", [&](game::ResumeSnapshot& s) {
+		rules::PendingScry sc; sc.player = 0; sc.cards = { "ghost_card" };
+		s.match_state->pending_scry = sc;
+	});
+	expect_reject("discard_remaining_zero", [](game::ResumeSnapshot& s) {
+		s.match_state->pending_discard = rules::PendingDiscard{ 0, 0 };
+	});
+	expect_reject("discard_player_oob", [](game::ResumeSnapshot& s) {
+		s.match_state->pending_discard = rules::PendingDiscard{ 2, 1 };
+	});
+	expect_reject("sacrifice_remaining_zero", [](game::ResumeSnapshot& s) {
+		s.match_state->pending_sacrifice = rules::PendingSacrifice{ 0, 0 };
+	});
+	expect_reject("sacrifice_player_oob", [](game::ResumeSnapshot& s) {
+		s.match_state->pending_sacrifice = rules::PendingSacrifice{ -1, 1 };
+	});
+	expect_reject("land_fetch_empty_colors", [](game::ResumeSnapshot& s) {
+		s.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, {} };
+	});
+	expect_reject("land_fetch_missing_basic_in_lib", [&](game::ResumeSnapshot& s) {
+		s.match_state->players[0].library = { c_dual }; // nonbasic dual must NOT satisfy basic fetch
+		s.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, { rules::ManaColor::white } };
+	});
+	expect_reject("land_fetch_color_not_in_lib", [](game::ResumeSnapshot& s) {
+		s.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, { rules::ManaColor::blue } };
+	});
+	expect_reject("limited_unknown_pool_card", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;
+		run.player_pool = { "ghost_card" };
+		s.limited_run = run;
+	});
+	expect_reject("limited_draft_bad_pack_index", [&](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::drafting;
+		run.pack_index = world::draft_pack_count; run.pick_index = 0;
+		for (auto& p : run.current_packs) p = { c_plains };
+		s.limited_run = run;
+	});
+	expect_reject("limited_draft_seat_mismatch", [&](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::drafting;
+		run.current_packs[0] = { c_plains };
+		s.limited_run = run;
+	});
+	expect_reject("limited_gauntlet_empty_rounds", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::gauntlet;
+		s.limited_run = run;
+	});
+	expect_reject("limited_gauntlet_round_oob", [&](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::gauntlet;
+		world::LimitedMatchup r; r.deck = { c_plains }; run.rounds = { r }; run.current_round = 1;
+		s.limited_run = run;
+	});
+	expect_reject("tournament_empty_rounds", [](game::ResumeSnapshot& s) {
+		s.tournament = world::TournamentBracket{};
+	});
+	expect_reject("tournament_bad_round_index", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.rounds[0].round_index = 5;
+		s.tournament = b;
+	});
+	expect_reject("tournament_unknown_deck", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.rounds[0].deck_id = "ghost_deck";
+		s.tournament = b;
+	});
+	expect_reject("tournament_unknown_club", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.rounds[0].club_id = "ghost_club";
+		s.tournament = b;
+	});
+	expect_reject("tournament_ctx_round_mismatch", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.current_round = 0;
+		s.tournament = b;
+		game::DuelResumeContext ctx;
+		ctx.kind = game::DuelResumeKind::tournament;
+		ctx.round_index = 2;
+		s.duel_context = ctx;
+	});
+	expect_reject("cup_modifier_invalid", [](game::ResumeSnapshot& s) {
+		s.cup_modifier = static_cast<rules::DuelModifier>(255);
+	});
+	expect_reject("duel_ctx_ai_tier_invalid", [](game::ResumeSnapshot& s) {
+		game::DuelResumeContext ctx;
+		ctx.ai_tier = static_cast<rules::AiDifficulty>(255);
+		s.duel_context = ctx;
+	});
+	expect_reject("duel_ctx_unknown_player_card", [](game::ResumeSnapshot& s) {
+		game::DuelResumeContext ctx;
+		ctx.player_deck_cards = { "ghost_card" };
+		s.duel_context = ctx;
+	});
+	expect_reject("duel_ctx_unknown_opp_card", [](game::ResumeSnapshot& s) {
+		game::DuelResumeContext ctx;
+		ctx.opp_deck_cards = { "ghost_card" };
+		s.duel_context = ctx;
+	});
+	expect_reject("battlefield_over_max", [&](game::ResumeSnapshot& s) {
+		s.match_state->battlefield.clear();
+		for (int i = 1; i <= rules::max_battlefield_permanents + 1; ++i)
+		{
+			rules::Permanent p; p.instance_id = i; p.card_id = c_plains; p.controller = i % 2;
+			s.match_state->battlefield.push_back(p);
+		}
+	});
+	expect_reject("match_modifier_invalid", [](game::ResumeSnapshot& s) {
+		s.match_state->modifier = static_cast<rules::DuelModifier>(255);
+	});
+	expect_reject("support_slots_overflow", [&](game::ResumeSnapshot& s) {
+		std::string c_support;
+		for (const auto& c : pack.cards)
+		{
+			if ((c.type == rules::CardType::artifact || c.type == rules::CardType::enchantment) &&
+				!c.is_token && !c.is_aura && !c.is_equipment)
+			{
+				c_support = c.id;
+				break;
+			}
+		}
+		REQUIRE_FALSE(c_support.empty());
+		s.match_state->max_support_slots = 1;
+		rules::Permanent a; a.instance_id = 10; a.card_id = c_support; a.controller = 0;
+		rules::Permanent b; b.instance_id = 11; b.card_id = c_support; b.controller = 0;
+		s.match_state->battlefield = { a, b };
+	});
+	expect_reject("combat_block_unknown_blocker", [](game::ResumeSnapshot& s) {
+		s.match_state->combat.attackers = { 1 };
+		s.match_state->combat.blocks = { { 999, 1 } };
+	});
+	expect_reject("combat_block_non_attacker", [](game::ResumeSnapshot& s) {
+		s.match_state->combat.attackers = { 1 };
+		s.match_state->combat.blocks = { { 1, 2 } };
+	});
+	expect_reject("stack_unknown_card_id", [](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 1; item.controller = 0; item.card_id = "ghost_card";
+		s.match_state->stack.push_back(item);
+	});
+	expect_reject("stack_unknown_target_card_id", [](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 1; item.controller = 0; item.target_card_id = "ghost_card";
+		s.match_state->stack.push_back(item);
+	});
+	expect_reject("stack_unknown_extra_token", [](game::ResumeSnapshot& s) {
+		rules::StackItem item; item.stack_id = 1; item.controller = 0;
+		rules::SpellEffect eff; eff.token_card_id = "ghost_tok";
+		item.extra_effects.push_back(eff);
+		s.match_state->stack.push_back(item);
+	});
+	expect_reject("trigger_unknown_source", [](game::ResumeSnapshot& s) {
+		rules::PendingTrigger t; t.controller = 0; t.source_card_id = "ghost_card";
+		s.match_state->pending_triggers.push_back(t);
+	});
+	expect_reject("trigger_unknown_token", [](game::ResumeSnapshot& s) {
+		rules::PendingTrigger t; t.controller = 0; t.effect.token_card_id = "ghost_tok";
+		s.match_state->pending_triggers.push_back(t);
+	});
+	expect_reject("trigger_unknown_extra_token", [](game::ResumeSnapshot& s) {
+		rules::PendingTrigger t; t.controller = 0;
+		rules::SpellEffect eff; eff.token_card_id = "ghost_tok";
+		t.extra_effects.push_back(eff);
+		s.match_state->pending_triggers.push_back(t);
+	});
+	expect_reject("scry_unknown_after_target_card", [&](game::ResumeSnapshot& s) {
+		rules::PendingScry sc; sc.player = 0; sc.cards = { c_plains }; sc.after_target_card_id = "ghost_card";
+		s.match_state->pending_scry = sc;
+	});
+	expect_reject("scry_unknown_after_extra_token", [&](game::ResumeSnapshot& s) {
+		rules::PendingScry sc; sc.player = 0; sc.cards = { c_plains };
+		rules::SpellEffect eff; eff.token_card_id = "ghost_tok";
+		sc.after_effects.push_back(eff);
+		s.match_state->pending_scry = sc;
+	});
+	expect_reject("limited_unknown_seat_pool", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;
+		run.seat_pools[1] = { "ghost_card" };
+		s.limited_run = run;
+	});
+	expect_reject("limited_unknown_pack_card", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;
+		run.current_packs[2] = { "ghost_card" };
+		s.limited_run = run;
+	});
+	expect_reject("limited_unknown_player_deck_card", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;
+		run.player_deck = { { "ghost_card", 1 } };
+		s.limited_run = run;
+	});
+	expect_reject("limited_unknown_round_deck_card", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;
+		world::LimitedMatchup r; r.deck = { "ghost_card" };
+		run.rounds = { r };
+		s.limited_run = run;
+	});
+	expect_reject("limited_draft_bad_pick_index", [&](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::drafting;
+		run.pack_index = 0; run.pick_index = world::draft_pack_size;
+		for (auto& p : run.current_packs) p = { c_plains };
+		s.limited_run = run;
+	});
+	expect_reject("limited_draft_empty_pack", [](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::drafting;
+		s.limited_run = run;
+	});
+	expect_reject("limited_draft_oversized_pack", [&](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::drafting;
+		std::vector<std::string> big(static_cast<std::size_t>(world::draft_pack_size) + 1u, c_plains);
+		for (auto& p : run.current_packs) p = big;
+		s.limited_run = run;
+	});
+	expect_reject("limited_finished_round_oob", [&](game::ResumeSnapshot& s) {
+		world::LimitedRunState run; run.stage = world::LimitedStage::finished;
+		world::LimitedMatchup r; r.deck = { c_plains };
+		run.rounds = { r }; run.current_round = 2;
+		s.limited_run = run;
+	});
+	expect_reject("tournament_negative_round", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.current_round = -1;
+		s.tournament = b;
+	});
+	expect_reject("tournament_unfinished_round_oob", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.finished = false;
+		b.current_round = static_cast<int>(b.rounds.size());
+		s.tournament = b;
+	});
+	expect_reject("tournament_finished_round_oob", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.finished = true;
+		b.current_round = static_cast<int>(b.rounds.size()) + 1;
+		s.tournament = b;
+	});
+	expect_reject("tournament_negative_reward", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.rounds[0].reward_currency = -10;
+		s.tournament = b;
+	});
+	expect_reject("tournament_invalid_ai_tier", [&](game::ResumeSnapshot& s) {
+		auto b = world::generate_tournament_bracket(pack, 1ULL);
+		b.rounds[0].ai_tier = static_cast<rules::AiDifficulty>(255);
+		s.tournament = b;
+	});
+}
+
+TEST_CASE("discover_staged_packs quarantines malformed packs and loader parses Wave 2A schema keys")
+{
+	TempPackDir root("quarantine_root");
+	root.write_file("active_pack.json", R"({"active_pack":"../bad"})");
+	CHECK_THROWS_AS(game::read_active_pack_id(root.path().string()), std::runtime_error);
+
+	root.write_file("packs/good_pack/pack.json", R"({
+  "schema_version": 1,
+  "id": "good_pack",
+  "display_name": "Good Pack",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s1"]
+})");
+	root.write_file("packs/bad_json/pack.json", "{ broken manifest");
+	root.write_file("packs/id_mismatch/pack.json", R"({
+  "schema_version": 1,
+  "id": "different_id",
+  "display_name": "Mismatch",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s1"]
+})");
+	root.write_file("packs/BadSlug/pack.json", R"({
+  "schema_version": 1,
+  "id": "BadSlug",
+  "display_name": "Bad Slug",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s1"]
+})");
+	root.write_file("packs/bad_audio_slug/pack.json", R"({
+  "schema_version": 1,
+  "id": "bad_audio_slug",
+  "display_name": "Bad Audio",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s1"],
+  "audio": { "club_bgm": "../escape" }
+})");
+
+	const auto discovered = game::discover_staged_packs(root.path().string());
+	REQUIRE(discovered.size() == 5);
+	for (const auto& info : discovered)
+	{
+		CAPTURE(info.id);
+		if (info.id == "good_pack")
+		{
+			CHECK(info.valid);
+			CHECK(info.error_summary.empty());
+		}
+		else
+		{
+			CHECK_FALSE(info.valid);
+			CHECK_FALSE(info.error_summary.empty());
+		}
+	}
+
+	// Wave 2A optional JSON fields in pack_loader.
+	TempPackDir w2("wave2a_fields");
+	write_base_v1_pack(w2);
+	w2.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Wave 2A",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "singles_pricing": { "common": 25, "uncommon": 75, "rare": 180 }
+})");
+	w2.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "single_price": 50, "purchasable_single": false }
+  ]
+})");
+	w2.write_file("boosters.json", R"({
+  "boosters": [
+    {
+      "id": "b1",
+      "name": "B1",
+      "price": 100,
+      "slots": [
+        { "rarity": "common", "count": 1, "colors": ["W"], "allow_colorless": true, "allow_dual_lands": true }
+      ]
+    }
+  ]
+})");
+	const world::PackData w2_pack = game::load_pack_from_directory(w2.path().string());
+	CHECK(w2_pack.singles_pricing.common == 25);
+	CHECK(w2_pack.singles_pricing.uncommon == 75);
+	CHECK(w2_pack.singles_pricing.rare == 180);
+	const auto* unit = world::find_card(w2_pack, "unit_w");
+	REQUIRE(unit != nullptr);
+	CHECK(unit->single_price == 50);
+	CHECK_FALSE(unit->purchasable_single);
+	REQUIRE(w2_pack.boosters.size() == 1);
+	CHECK(w2_pack.boosters[0].slots[0].allow_colorless);
+	CHECK(w2_pack.boosters[0].slots[0].allow_dual_lands);
+
+	// Negative single_price rejected in JSON.
+	w2.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2, "single_price": -1 }
+  ]
+})");
+	CHECK_THROWS_AS(game::load_pack_from_directory(w2.path().string()), std::runtime_error);
 }

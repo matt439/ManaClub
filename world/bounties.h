@@ -2,6 +2,7 @@
 
 #include "rules/match.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -11,6 +12,8 @@
 namespace manaclub::world
 {
 	inline constexpr std::size_t active_bounty_count = 3;
+	inline constexpr std::array<int, 3> bounty_streak_milestones = { 3, 6, 10 };
+	inline constexpr std::array<int, 3> bounty_streak_milestone_rewards = { 50, 100, 200 };
 
 	enum class BountyKind : std::uint8_t
 	{
@@ -24,6 +27,9 @@ namespace manaclub::world
 		solve_puzzle,
 		play_skirmish,
 		use_cycling_or_flashback,
+		win_cup_round,
+		play_limited_match,
+		win_rematch,
 	};
 
 	std::string_view to_string(BountyKind kind) noexcept;
@@ -54,32 +60,73 @@ namespace manaclub::world
 		int flashbacks = 0;
 		int saga_chapters = 0;
 		rules::DuelModifier modifier = rules::DuelModifier::none;
+		bool is_cup = false;
+		bool is_limited = false;
+		bool is_rematch = false;
 	};
 
 	struct BountyUpdateResult
 	{
 		std::vector<std::string> completed_labels;
+		// Pending-claim currency total for newly completed bounties this duel
+		// (awarded when claimed via claim_bounty / claim_completed_bounties).
 		int total_reward_currency = 0;
 		int completed_count = 0;
 	};
 
+	struct BountyClaimResult
+	{
+		bool claimed = false;
+		int claimed_count = 0;
+		std::vector<std::string> claimed_labels;
+		int base_reward_currency = 0;
+		int milestone_bonus_currency = 0;
+		int total_reward_currency = 0;
+		int hit_milestone = 0; // 3, 6, 10, or 0 if no milestone was crossed.
+	};
+
 	std::string bounty_label(BountyKind kind, int target_value);
+
+	// Returns milestone bonus currency for reaching `streak` (repeatable every 10 claims
+	// at steps 3, 6, and 10), or 0 otherwise.
+	int bounty_streak_milestone_bonus(int streak) noexcept;
+
+	// Returns progress in [0, 10] for the 3/6/10 bounty streak milestone meter.
+	int bounty_streak_meter_value(int streak) noexcept;
+
+	// Returns the number of active bounties currently completed and awaiting claim.
+	int claimable_bounty_count(const std::vector<ActiveBounty>& active) noexcept;
 
 	// Sanitizes/clamps existing entries and fills up to active_bounty_count (3)
 	// distinct BountyKind slots using the deterministic splitmix64 rotation_seed.
 	void ensure_active_bounties(std::vector<ActiveBounty>& active, std::uint64_t& rotation_seed);
 
-	// Advances bounty progress from report, marks completed bounties, sums awarded
-	// currency, immediately rotates in fresh distinct replacements for completed
-	// slots, and resets reroll_available to true.
+	// Advances bounty progress from report, marks newly completed bounties as
+	// visible/claimable (without replacing them), records their pending reward sum,
+	// and resets reroll_available to true.
 	BountyUpdateResult evaluate_bounties_after_duel(
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
 		bool& reroll_available,
 		const BountyMatchReport& report);
 
+	// Claims active[slot_index] if completed, increments bounty_streak, awards any
+	// 3/6/10 milestone bonus, and rotates in a fresh distinct replacement bounty.
+	BountyClaimResult claim_bounty(
+		std::vector<ActiveBounty>& active,
+		std::size_t slot_index,
+		std::uint64_t& rotation_seed,
+		int& bounty_streak);
+
+	// Claims every completed slot in active, summing base rewards and milestone bonuses,
+	// incrementing bounty_streak per claimed slot, and rotating fresh replacements.
+	BountyClaimResult claim_completed_bounties(
+		std::vector<ActiveBounty>& active,
+		std::uint64_t& rotation_seed,
+		int& bounty_streak);
+
 	// Replaces active[slot_index] with a distinct BountyKind if reroll_available
-	// is true and slot_index is in range, consuming the reroll.
+	// is true, slot_index is in range, and the slot is not completed/claimable.
 	bool reroll_bounty(
 		std::vector<ActiveBounty>& active,
 		std::size_t slot_index,

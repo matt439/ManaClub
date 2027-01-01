@@ -334,6 +334,12 @@ namespace manaclub::world
 	{
 		DeckCodeDecodeResult result;
 		const std::string_view trimmed = trim_ascii_whitespace(code);
+		if (trimmed.size() > max_deck_code_length)
+		{
+			result.error = "Deck code exceeds maximum length (" +
+				std::to_string(max_deck_code_length) + " chars).";
+			return result;
+		}
 
 		std::array<std::string_view, 4> parts{};
 		std::size_t part_index = 0;
@@ -366,9 +372,9 @@ namespace manaclub::world
 			return result;
 		}
 
-		if (parts[1].empty())
+		if (parts[1].empty() || !is_valid_slug(parts[1]))
 		{
-			result.error = "Deck code is missing pack_id.";
+			result.error = "Deck code has invalid pack_id slug.";
 			return result;
 		}
 
@@ -396,14 +402,37 @@ namespace manaclub::world
 			return result;
 		}
 
+		const std::size_t enc_rem = parts[2].size() % 4u;
+		if (enc_rem == 1u)
+		{
+			result.error = "Invalid base64url payload in deck code.";
+			return result;
+		}
+		const std::size_t est_payload_bytes =
+			(parts[2].size() / 4u) * 3u + (enc_rem == 0u ? 0u : enc_rem - 1u);
+		if (est_payload_bytes > max_deck_code_payload_bytes)
+		{
+			result.error = "Deck code payload exceeds maximum size (" +
+				std::to_string(max_deck_code_payload_bytes) + " bytes).";
+			return result;
+		}
+
 		std::vector<std::uint8_t> payload_bytes;
 		if (!decode_base64url(parts[2], payload_bytes))
 		{
 			result.error = "Invalid base64url payload in deck code.";
 			return result;
 		}
+		if (payload_bytes.size() > max_deck_code_payload_bytes)
+		{
+			result.error = "Deck code payload exceeds maximum size (" +
+				std::to_string(max_deck_code_payload_bytes) + " bytes).";
+			return result;
+		}
 
-		const std::uint64_t max_int = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+		const int deck_cap = max_total_deck_cards(pack);
+		const std::uint64_t deck_cap_u64 = static_cast<std::uint64_t>(deck_cap);
+		std::int64_t total_cards = 0;
 		std::map<std::size_t, int> merged;
 		std::size_t offset = 0;
 		while (offset < payload_bytes.size())
@@ -431,20 +460,22 @@ namespace manaclub::world
 				return result;
 			}
 
-			if (raw_count == 0u || raw_count > max_int)
+			if (raw_count == 0u || raw_count > deck_cap_u64)
 			{
 				result.error = "Deck code contains invalid count for card '" + card.id + "'.";
 				return result;
 			}
 
-			int& total = merged[card_index];
 			const int add = static_cast<int>(raw_count);
-			if (add > std::numeric_limits<int>::max() - total)
+			if (total_cards + add > deck_cap)
 			{
-				result.error = "Deck code count overflow for card '" + card.id + "'.";
+				result.error = "Deck code exceeds maximum total card count (" +
+					std::to_string(deck_cap) + ").";
 				return result;
 			}
-			total += add;
+			total_cards += add;
+
+			merged[card_index] += add;
 		}
 
 		result.entries.reserve(merged.size());
@@ -470,6 +501,7 @@ namespace manaclub::world
 		}
 
 		const int max_copies = std::max(1, pack.max_copies_per_card);
+		const int deck_cap = max_total_deck_cards(pack);
 		summary.entries.reserve(decoded.entries.size());
 
 		for (const DeckEntry& entry : decoded.entries)
@@ -485,15 +517,24 @@ namespace manaclub::world
 				return summary;
 			}
 
+			const int remaining = std::max(0, deck_cap - summary.total_imported);
 			if (is_unlimited_land(*card))
 			{
-				summary.entries.push_back(DeckEntry{ entry.card_id, entry.count });
-				summary.total_imported += entry.count;
+				const int allowed = std::min(entry.count, std::min(deck_cap, remaining));
+				if (allowed < entry.count)
+				{
+					summary.clamped_copies += (entry.count - allowed);
+				}
+				if (allowed > 0)
+				{
+					summary.entries.push_back(DeckEntry{ entry.card_id, allowed });
+					summary.total_imported += allowed;
+				}
 				continue;
 			}
 
 			const int owned = std::max(0, owned_card_count(save, pack, entry.card_id));
-			const int allowed = std::min(entry.count, std::min(owned, max_copies));
+			const int allowed = std::min(entry.count, std::min(std::min(owned, max_copies), remaining));
 			if (allowed < entry.count)
 			{
 				summary.clamped_copies += (entry.count - allowed);

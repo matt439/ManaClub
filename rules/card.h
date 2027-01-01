@@ -241,6 +241,8 @@ namespace manaclub::rules
 		std::string rules_text;
 		std::string flavor_text;
 		std::string art;
+		int single_price = -1;
+		bool purchasable_single = true;
 	};
 
 	struct ManaColorList

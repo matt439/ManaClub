@@ -58,5 +58,22 @@ if(NOT EMSCRIPTEN)
         ManaClubRules
         labrador_strict_warnings
     )
+
+    if(NOT TARGET lodepng)
+        find_package(lodepng CONFIG REQUIRED)
+    endif()
+    add_executable(ManaClubPackValidator
+        tools/pack_validator.cpp
+    )
+    target_include_directories(ManaClubPackValidator PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(ManaClubPackValidator PRIVATE
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        lodepng
+        labrador_strict_warnings
+    )
 endif()
 add_subdirectory(tests)

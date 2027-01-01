@@ -11,10 +11,16 @@
 #include "world/puzzle.h"
 #include "world/tournament.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 using namespace manaclub;
 
@@ -1716,6 +1722,23 @@ TEST_CASE("bounties fill deterministically, rotate on completion, and manage rer
 	CHECK(update.total_reward_currency == 75);
 	CHECK(reroll_available); // reset after duel
 	CHECK(active_a.size() == world::active_bounty_count);
+	// Completed bounties stay visible and claimable until explicitly claimed.
+	CHECK(active_a[0].completed);
+	CHECK(active_a[0].kind == world::BountyKind::win_duels);
+	CHECK(active_a[1].completed);
+	CHECK(active_a[1].kind == world::BountyKind::cast_spells);
+	CHECK(world::claimable_bounty_count(active_a) == 2);
+	CHECK_FALSE(world::reroll_bounty(active_a, 0, seed_a, reroll_available));
+	CHECK(reroll_available); // rejected reroll on completed slot does not consume reroll
+
+	int bounty_streak = 0;
+	const auto claim = world::claim_completed_bounties(active_a, seed_a, bounty_streak);
+	CHECK(claim.claimed);
+	CHECK(claim.claimed_count == 2);
+	CHECK(claim.base_reward_currency == 75);
+	CHECK(claim.milestone_bonus_currency == 0);
+	CHECK(bounty_streak == 2);
+	CHECK(world::claimable_bounty_count(active_a) == 0);
 	CHECK(active_a[0].kind != world::BountyKind::win_duels);
 	CHECK(active_a[1].kind != world::BountyKind::cast_spells);
 
@@ -1831,11 +1854,18 @@ TEST_CASE("save v4 -> v5 migration, is_deck_mono_color, and apply_post_duel_prog
 	report.cyclings = 2;
 	const auto prog = world::apply_post_duel_progression(save, pack, report, true);
 	CHECK(prog.bounties.completed_count == 2);
-	CHECK(save.bounties_completed == 2);
+	CHECK(save.bounties_completed == 0); // credited only on explicit claim
 	CHECK(prog.bounties.total_reward_currency == 90);
 	CHECK(prog.achievements.newly_unlocked_ids.size() >= 5);
-	CHECK(prog.total_bonus_currency == prog.bounties.total_reward_currency + prog.achievements.total_reward_currency);
+	CHECK(prog.total_bonus_currency == prog.achievements.total_reward_currency);
 	CHECK(save.currency == prog.total_bonus_currency);
+
+	const auto claimed = world::claim_completed_bounties(save);
+	CHECK(claimed.claimed);
+	CHECK(claimed.claimed_count == 2);
+	CHECK(claimed.base_reward_currency == 90);
+	CHECK(save.bounties_completed == 2);
+	CHECK(save.currency == prog.total_bonus_currency + claimed.total_reward_currency);
 }
 
 TEST_CASE("pack validation enforces v3.0 card fields")
@@ -1983,18 +2013,21 @@ TEST_CASE("pack validation enforces v3.0 card fields")
 	}
 }
 
-TEST_CASE("Save v6 defaults and v1 through v5 migration in sanitize_save")
+TEST_CASE("Save v7 defaults and v1 through v6 migration in sanitize_save")
 {
 	const world::PackData pack = make_progression_pack();
-	CHECK(world::current_save_schema_version == 6);
+	CHECK(world::current_save_schema_version == 7);
 
 	const world::CampaignSave fresh = world::make_default_save(pack);
-	CHECK(fresh.schema_version == 6);
+	CHECK(fresh.schema_version == 7);
 	CHECK_FALSE(fresh.colorblind_mode);
 	CHECK(fresh.rumble_enabled);
 	CHECK_FALSE(fresh.reduce_motion);
+	CHECK(fresh.bounty_streak == 0);
+	CHECK(fresh.pity_uncommon == 0);
+	CHECK(fresh.pity_rare == 0);
 
-	for (int ver = 1; ver <= 5; ++ver)
+	for (int ver = 1; ver <= 6; ++ver)
 	{
 		world::CampaignSave legacy;
 		legacy.schema_version = ver;
@@ -2003,11 +2036,14 @@ TEST_CASE("Save v6 defaults and v1 through v5 migration in sanitize_save")
 		legacy.currency = ver * 15;
 		legacy.wins = ver;
 		world::sanitize_save(legacy, pack);
-		CHECK(legacy.schema_version == 6);
+		CHECK(legacy.schema_version == 7);
 		CHECK(legacy.currency == ver * 15);
 		CHECK(legacy.wins == ver);
 		CHECK_FALSE(legacy.colorblind_mode);
 		CHECK(legacy.rumble_enabled);
+		CHECK(legacy.bounty_streak == 0);
+		CHECK(legacy.pity_uncommon == 0);
+		CHECK(legacy.pity_rare == 0);
 		CHECK(legacy.active_bounties.size() == world::active_bounty_count);
 		CHECK(legacy.custom_decks.size() == world::max_custom_deck_slots);
 	}
@@ -2020,4 +2056,826 @@ TEST_CASE("Save v6 defaults and v1 through v5 migration in sanitize_save")
 	CHECK(explicit_prefs.colorblind_mode);
 	CHECK_FALSE(explicit_prefs.rumble_enabled);
 	CHECK(explicit_prefs.reduce_motion);
+}
+
+namespace
+{
+	std::uint32_t test_crc32(std::string_view data) noexcept
+	{
+		std::uint32_t crc = 0xFFFFFFFFu;
+		for (const char ch : data)
+		{
+			crc ^= static_cast<std::uint8_t>(static_cast<unsigned char>(ch));
+			for (int bit = 0; bit < 8; ++bit)
+			{
+				if ((crc & 1u) != 0u)
+				{
+					crc = (crc >> 1u) ^ 0xEDB88320u;
+				}
+				else
+				{
+					crc >>= 1u;
+				}
+			}
+		}
+		return crc ^ 0xFFFFFFFFu;
+	}
+
+	std::string test_crc32_hex(std::string_view data)
+	{
+		static constexpr std::string_view hex = "0123456789abcdef";
+		const std::uint32_t crc = test_crc32(data);
+		std::string out(8, '0');
+		for (std::size_t i = 0; i < 8; ++i)
+		{
+			out[i] = hex[(crc >> static_cast<unsigned>((7 - i) * 4)) & 0x0Fu];
+		}
+		return out;
+	}
+
+	std::string test_base64url_encode(const std::vector<std::uint8_t>& bytes)
+	{
+		static constexpr std::string_view alpha =
+			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+		std::string out;
+		for (std::size_t i = 0; i < bytes.size(); i += 3u)
+		{
+			const std::size_t rem = bytes.size() - i;
+			const std::uint32_t b0 = bytes[i];
+			const std::uint32_t b1 = (rem > 1u) ? bytes[i + 1u] : 0u;
+			const std::uint32_t b2 = (rem > 2u) ? bytes[i + 2u] : 0u;
+			const std::uint32_t triple = (b0 << 16u) | (b1 << 8u) | b2;
+			out.push_back(alpha[(triple >> 18u) & 0x3Fu]);
+			out.push_back(alpha[(triple >> 12u) & 0x3Fu]);
+			if (rem > 1u) out.push_back(alpha[(triple >> 6u) & 0x3Fu]);
+			if (rem > 2u) out.push_back(alpha[triple & 0x3Fu]);
+		}
+		return out;
+	}
+
+	void test_append_varint(std::vector<std::uint8_t>& out, std::uint64_t value)
+	{
+		do
+		{
+			std::uint8_t byte = static_cast<std::uint8_t>(value & 0x7Fu);
+			value >>= 7u;
+			if (value != 0u) byte |= 0x80u;
+			out.push_back(byte);
+		} while (value != 0u);
+	}
+
+	std::string sign_mc1(std::string_view prefix, std::string_view pack_id, std::string_view payload)
+	{
+		std::string body(prefix);
+		body.push_back(':');
+		body.append(pack_id);
+		body.push_back(':');
+		body.append(payload);
+		return body + ":" + test_crc32_hex(body);
+	}
+
+	std::string sign_mc1_bytes(std::string_view pack_id, const std::vector<std::uint8_t>& bytes)
+	{
+		return sign_mc1("MC1", pack_id, test_base64url_encode(bytes));
+	}
+}
+
+TEST_CASE("negative validate_pack checks for slugs, slots, fight targeting, sagas, use_x, and token caps")
+{
+	SUBCASE("is_valid_slug boundaries and traversal rejection")
+	{
+		CHECK(world::is_valid_slug("a"));
+		CHECK(world::is_valid_slug("demo_pack-09"));
+		CHECK(world::is_valid_slug(std::string(world::max_slug_length, 'z')));
+		CHECK_FALSE(world::is_valid_slug(""));
+		CHECK_FALSE(world::is_valid_slug(std::string(world::max_slug_length + 1, 'z')));
+		for (const std::string_view bad : {
+				std::string_view("."),
+				std::string_view(".."),
+				std::string_view("../bad"),
+				std::string_view("a/b"),
+				std::string_view("a\\b"),
+				std::string_view("foo:bar"),
+				std::string_view("UPPER"),
+				std::string_view("has space"),
+				std::string_view("a.b"),
+				std::string_view("id\0x", 4) })
+		{
+			CHECK_FALSE(world::is_valid_slug(bad));
+		}
+	}
+
+	SUBCASE("pack.id and asset stems reject traversal slugs")
+	{
+		for (const char* bad_id : { "", "../bad", "foo:bar", "a\\b", "BadCap" })
+		{
+			world::PackData p = make_valid_pack();
+			p.id = bad_id;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		world::PackData bad_audio = make_valid_pack();
+		bad_audio.audio.club_bgm = "../escape";
+		CHECK_THROWS_AS(world::validate_pack(bad_audio), std::runtime_error);
+
+		world::PackData bad_sheet = make_valid_pack();
+		bad_sheet.art_sheets.card_art = "foo:bar";
+		CHECK_THROWS_AS(world::validate_pack(bad_sheet), std::runtime_error);
+
+		world::PackData bad_art = make_valid_pack();
+		bad_art.cards[1].art = "sub/frame";
+		CHECK_THROWS_AS(world::validate_pack(bad_art), std::runtime_error);
+
+		world::PackData bad_portrait = make_valid_pack();
+		bad_portrait.clubs[0].npcs[0].portrait = "../npc";
+		CHECK_THROWS_AS(world::validate_pack(bad_portrait), std::runtime_error);
+
+		world::PackData bad_badge = make_valid_pack();
+		bad_badge.clubs[0].badge_art = "badge.png";
+		CHECK_THROWS_AS(world::validate_pack(bad_badge), std::runtime_error);
+	}
+
+	SUBCASE("max_creature_slots, max_support_slots, singles_pricing, and single_price bounds")
+	{
+		world::PackData p = make_valid_pack();
+		p.max_creature_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.max_support_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.singles_pricing.common = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.singles_pricing.rare = -5;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.cards[1].single_price = -2;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.cards[1].single_price = -1;
+		CHECK_NOTHROW(world::validate_pack(p));
+		p.cards[1].single_price = 0;
+		CHECK_NOTHROW(world::validate_pack(p));
+	}
+
+	SUBCASE("EffectKind::fight rejected with invalid target or as second targeted effect in activated ability")
+	{
+		world::PackData p = make_wave2_pack();
+		rules::CardDef fight_ab;
+		fight_ab.id = "multi_fight_ab";
+		fight_ab.name = "Arena";
+		fight_ab.type = rules::CardType::artifact;
+		rules::ActivatedAbilityDef ab;
+		ab.label = "Clash & Zap";
+		ab.effects = {
+			{ rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::creature },
+			{ rules::EffectKind::deal_damage, 1, 0, 0, rules::EffectTarget::any },
+		};
+		fight_ab.activated_abilities.push_back(ab);
+		p.cards.push_back(fight_ab);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		world::PackData p_single = make_wave2_pack();
+		fight_ab.activated_abilities[0].effects = {
+			{ rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::creature },
+			{ rules::EffectKind::draw_cards, 1 },
+		};
+		p_single.cards.push_back(fight_ab);
+		CHECK_NOTHROW(world::validate_pack(p_single));
+
+		world::PackData p_bad_target = make_wave2_pack();
+		fight_ab.activated_abilities[0].effects = {
+			{ rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::self },
+		};
+		p_bad_target.cards.push_back(fight_ab);
+		CHECK_THROWS_AS(world::validate_pack(p_bad_target), std::runtime_error);
+	}
+
+	SUBCASE("non-contiguous saga_chapters, empty static_buff, and use_x in sub-effects rejected")
+	{
+		world::PackData p_start2 = make_valid_pack();
+		rules::CardDef saga;
+		saga.id = "saga_start2";
+		saga.name = "Late Saga";
+		saga.type = rules::CardType::enchantment;
+		saga.saga_chapters = { { 2, "II", { rules::EffectKind::draw_cards, 1 }, {} } };
+		p_start2.cards.push_back(saga);
+		CHECK_THROWS_AS(world::validate_pack(p_start2), std::runtime_error);
+
+		world::PackData p_dup = make_valid_pack();
+		saga.saga_chapters = {
+			{ 1, "I", { rules::EffectKind::draw_cards, 1 }, {} },
+			{ 1, "I again", { rules::EffectKind::gain_life, 1 }, {} },
+		};
+		p_dup.cards.push_back(saga);
+		CHECK_THROWS_AS(world::validate_pack(p_dup), std::runtime_error);
+
+		world::PackData p_saga_x = make_valid_pack();
+		saga.has_x_cost = true; // still forbidden inside saga chapters
+		rules::SpellEffect x_eff;
+		x_eff.kind = rules::EffectKind::gain_life;
+		x_eff.use_x = true;
+		saga.saga_chapters = { { 1, "I", x_eff, {} } };
+		p_saga_x.cards.push_back(saga);
+		CHECK_THROWS_AS(world::validate_pack(p_saga_x), std::runtime_error);
+
+		world::PackData p_ab_x = make_valid_pack();
+		rules::CardDef ab_card;
+		ab_card.id = "ab_x";
+		ab_card.name = "Bad Ab X";
+		ab_card.type = rules::CardType::artifact;
+		ab_card.has_x_cost = true;
+		ab_card.activated_abilities = { { "Pump", {}, false, false, false, false, x_eff, {} } };
+		p_ab_x.cards.push_back(ab_card);
+		CHECK_THROWS_AS(world::validate_pack(p_ab_x), std::runtime_error);
+
+		world::PackData p_empty_buff = make_valid_pack();
+		p_empty_buff.cards[1].static_buffs.push_back(rules::StaticBuffDef{});
+		CHECK_THROWS_AS(world::validate_pack(p_empty_buff), std::runtime_error);
+	}
+
+	SUBCASE("create_tokens enforces max_tokens_per_effect and deck caps")
+	{
+		world::PackData p = make_wave2_pack();
+		rules::CardDef swarm;
+		swarm.id = "swarm_ok";
+		swarm.name = "Swarm";
+		swarm.type = rules::CardType::sorcery;
+		swarm.effect.kind = rules::EffectKind::create_tokens;
+		swarm.effect.amount = world::max_tokens_per_effect;
+		swarm.effect.token_card_id = "tok_w";
+		p.cards.push_back(swarm);
+		CHECK_NOTHROW(world::validate_pack(p));
+
+		p.cards.back().effect.amount = world::max_tokens_per_effect + 1;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		world::PackData cap_pack = make_valid_pack();
+		cap_pack.min_deck_size = 40;
+		CHECK(world::max_total_deck_cards(cap_pack) == 250);
+		cap_pack.min_deck_size = 100;
+		CHECK(world::max_total_deck_cards(cap_pack) == 400);
+		cap_pack.min_deck_size = 5000;
+		CHECK(world::max_total_deck_cards(cap_pack) == 10000);
+
+		world::DeckDef huge;
+		huge.id = "huge";
+		huge.name = "Huge";
+		huge.entries = { { "land_r", 9999 } };
+		CHECK(world::expand_deck(huge).size() == 4096);
+	}
+}
+
+TEST_CASE("lint_pack reports soft authoring warnings and asset inventory diagnostics")
+{
+	CHECK(world::to_string(world::PackDiagnosticSeverity::warning) == "warning");
+	CHECK(world::to_string(world::PackDiagnosticSeverity::error) == "error");
+
+	world::PackData pack = make_wave2_pack();
+	pack.audio.club_bgm = "club_theme";
+	pack.art_sheets.card_art = "cards_sheet";
+	pack.cards[5].art = "hero_art"; // w_0
+	pack.cards[5].rules_text = "Ward 2.";
+	// Dead tribal lord referencing non-existent subtype "Dragon"
+	rules::StaticBuffDef dead_lord;
+	dead_lord.scope = rules::StaticBuffScope::friendly_creatures;
+	dead_lord.subtype = "Dragon";
+	dead_lord.power_delta = 1;
+	pack.cards[5].static_buffs.push_back(dead_lord);
+
+	// Live tribal lord referencing token subtype "Wisp" should NOT warn.
+	pack.cards.back().subtypes.push_back("Wisp"); // tok_w
+	rules::StaticBuffDef live_lord;
+	live_lord.scope = rules::StaticBuffScope::friendly_creatures;
+	live_lord.subtype = "Wisp";
+	live_lord.toughness_delta = 1;
+	pack.cards[6].static_buffs.push_back(live_lord); // u_0
+	pack.cards[6].rules_text = "Wisps get +0/+1.";
+
+	// Non-vanilla card with empty rules_text
+	pack.cards[7].keywords.add(rules::Keyword::flying); // b_0
+	pack.cards[7].rules_text.clear();
+
+	// Unreachable club + empty club
+	world::ClubDef unreachable;
+	unreachable.id = "sky_hall";
+	unreachable.name = "Sky Hall";
+	unreachable.badge_name = "Sky Crest";
+	unreachable.required_badges = 5;
+	pack.clubs.push_back(unreachable);
+
+	// Orphan deck
+	world::DeckDef orphan;
+	orphan.id = "orphan_deck";
+	orphan.name = "Orphan";
+	orphan.entries = { { "plains", 12 } };
+	pack.decks.push_back(orphan);
+
+	// Unpopulated inventory must NOT emit missing sheet/audio warnings.
+	const auto base_diags = world::lint_pack(pack);
+	auto has_diag = [](const std::vector<world::PackDiagnostic>& diags,
+		world::PackDiagnosticSeverity sev,
+		std::string_view entity_substr,
+		std::string_view msg_substr)
+	{
+		for (const auto& d : diags)
+		{
+			if (d.severity == sev &&
+				d.entity_id.find(entity_substr) != std::string::npos &&
+				d.message.find(msg_substr) != std::string::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "w_0", "Dragon"));
+	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "u_0", "Wisp"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "sky_hall", "no NPCs"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "sky_hall", "5 badges"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "tok_w", "never referenced"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "orphan_deck", "orphaned"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "b_0", "empty rules_text"));
+	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "cards_sheet", "not found"));
+	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::warning, pack.id, "club_theme"));
+
+	// Populated empty inventory emits missing sheet & missing audio warnings.
+	world::PackAssetInventory missing_inv;
+	missing_inv.populated = true;
+	const auto missing_diags = world::lint_pack(pack, missing_inv);
+	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::warning, "cards_sheet", "not found"));
+	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::warning, pack.id, "club_theme"));
+
+	// Populated inventory with missing frame, unused frame, PNG >256 (error), PNG >palette (warning).
+	world::PackAssetInventory inv;
+	inv.populated = true;
+	inv.sprite_frames["cards_sheet"] = { "unused_frame" };
+	inv.png_files = {
+		{ "over256", 300, true },
+		{ "overpal", 32, false },
+		{ "good_png", 12, false },
+	};
+	const auto inv_diags = world::lint_pack(pack, inv);
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "w_0", "hero_art"));
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "unused_frame", "Unused sprite frame"));
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::error, "over256", "256-color"));
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "overpal", "palette max_colors"));
+	CHECK_FALSE(has_diag(inv_diags, world::PackDiagnosticSeverity::error, "good_png", ""));
+	CHECK_FALSE(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "good_png", ""));
+}
+
+TEST_CASE("adversarial sanitize_save clamping and preference survival across pack switches")
+{
+	world::PackData pack_a = make_progression_pack();
+
+	world::CampaignSave save = world::make_default_save(pack_a);
+	save.best_tournament_round = 9;
+	save.current_win_streak = 5;
+	save.best_win_streak = 2;
+	save.active_deck_slot = 99;
+	save.sfx_volume = std::numeric_limits<float>::quiet_NaN();
+	save.music_volume = 2.5f;
+	save.bounty_streak = -4;
+	save.pity_uncommon = 99;
+	save.pity_rare = -3;
+	save.custom_decks.resize(6);
+	save.custom_decks[0].name.clear();
+	save.custom_decks[0].entries = {
+		{ "plains", 500 },
+		{ "ghost_card", 3 },
+		{ "w_c", 0 },
+		{ "w_c", -2 },
+	};
+	save.collection = {
+		{ "w_c", 0 },
+		{ "r_c", -5 },
+		{ "u_u", 99 },
+		{ "plains", 4 },
+		{ "unknown_card", 2 },
+	};
+	save.rematch_defeated_npc_ids = { "c1_m1", "c1_m1", "ghost_npc" };
+	save.defeated_npc_ids = { "ch_boss", "ch_boss", "ghost_npc" };
+	save.pending_bonus_boosters = { "ember_pack", "ember_pack", "ghost_booster" };
+	save.active_bounties = {
+		{ "done1", world::BountyKind::win_duels, "Win 1 duel", 1, 1, 45, true },
+	};
+	// Preferences to preserve
+	save.muted = true;
+	save.display_filter = world::DisplayFilter::crt;
+	save.reduce_motion = true;
+	save.colorblind_mode = true;
+	save.rumble_enabled = false;
+	save.ai_speed = world::AiSpeed::fast;
+
+	world::sanitize_save(save, pack_a);
+	CHECK(save.best_tournament_round == 4);
+	CHECK(save.best_win_streak == 5);
+	CHECK(save.active_deck_slot == static_cast<int>(world::max_custom_deck_slots) - 1);
+	CHECK(save.sfx_volume == doctest::Approx(0.8f));
+	CHECK(save.music_volume == doctest::Approx(1.0f));
+	CHECK(save.bounty_streak == 0);
+	CHECK(save.pity_uncommon == world::pity_uncommon_threshold);
+	CHECK(save.pity_rare == 0);
+	REQUIRE(save.custom_decks.size() == world::max_custom_deck_slots);
+	CHECK(save.custom_decks[0].name == "Deck 1");
+	REQUIRE(save.custom_decks[0].entries.size() == 1);
+	CHECK(save.custom_decks[0].entries[0].card_id == "plains");
+	CHECK(save.custom_decks[0].entries[0].count == world::max_total_deck_cards(pack_a));
+	CHECK(save.collection.count("w_c") == 0);
+	CHECK(save.collection.count("r_c") == 0);
+	CHECK(save.collection.count("plains") == 0);
+	CHECK(save.collection.count("unknown_card") == 0);
+	CHECK(save.collection.at("u_u") == pack_a.max_copies_per_card);
+	CHECK(save.champion_defeated);
+	CHECK(save.rematch_defeated_npc_ids == std::vector<std::string>{ "c1_m1" });
+	CHECK(save.defeated_npc_ids == std::vector<std::string>{ "ch_boss" });
+	CHECK(save.pending_bonus_boosters == std::vector<std::string>{ "ember_pack", "ember_pack" });
+	CHECK(save.active_bounties.size() == world::active_bounty_count);
+	CHECK(save.active_bounties[0].id == "done1");
+	CHECK(save.active_bounties[0].completed);
+
+	// Switch to a different pack: foreign entities cleared, user preferences survive intact.
+	world::PackData pack_b = make_valid_pack();
+	pack_b.id = "other_pack";
+	world::sanitize_save(save, pack_b);
+	CHECK(save.pack_id == "other_pack");
+	CHECK(save.selected_deck_id == "starter");
+	CHECK(save.defeated_npc_ids.empty());
+	CHECK(save.rematch_defeated_npc_ids.empty());
+	CHECK(save.pending_bonus_boosters.empty());
+	CHECK(save.muted);
+	CHECK(save.display_filter == world::DisplayFilter::crt);
+	CHECK(save.reduce_motion);
+	CHECK(save.colorblind_mode);
+	CHECK_FALSE(save.rumble_enabled);
+	CHECK(save.ai_speed == world::AiSpeed::fast);
+}
+
+TEST_CASE("table-driven adversarial MC1 deck code fuzz tests and clamped land caps")
+{
+	const world::PackData pack = make_wave2_pack();
+	const int deck_cap = world::max_total_deck_cards(pack);
+	REQUIRE(deck_cap == 250);
+
+	// Locate token index and basic/non-basic indices dynamically (pack-agnostic).
+	std::size_t plains_idx = pack.cards.size();
+	std::size_t token_idx = pack.cards.size();
+	std::size_t unit_idx = pack.cards.size();
+	for (std::size_t i = 0; i < pack.cards.size(); ++i)
+	{
+		if (pack.cards[i].id == "plains") plains_idx = i;
+		if (pack.cards[i].is_token) token_idx = i;
+		if (pack.cards[i].id == "w_0") unit_idx = i;
+	}
+	REQUIRE(plains_idx < pack.cards.size());
+	REQUIRE(token_idx < pack.cards.size());
+	REQUIRE(unit_idx < pack.cards.size());
+
+	struct BadCodeCase
+	{
+		const char* label;
+		std::string code;
+	};
+
+	std::vector<BadCodeCase> bad_cases;
+	bad_cases.push_back({ "exceeds_max_length",
+		"MC1:wave2_test:" + std::string(world::max_deck_code_length + 1, 'A') + ":00000000" });
+	bad_cases.push_back({ "bad_prefix", sign_mc1("MC2", pack.id, "") });
+	bad_cases.push_back({ "too_few_colons", "MC1:wave2_test:00000000" });
+	bad_cases.push_back({ "too_many_colons", "MC1:wave2_test::extra:00000000" });
+	bad_cases.push_back({ "empty_pack_id", sign_mc1("MC1", "", "") });
+	bad_cases.push_back({ "invalid_slug_pack_id", sign_mc1("MC1", "../bad", "") });
+	bad_cases.push_back({ "crc_too_short", "MC1:wave2_test::1234567" });
+	bad_cases.push_back({ "crc_uppercase", "MC1:wave2_test::DEADBEEF" });
+	bad_cases.push_back({ "crc_non_hex", "MC1:wave2_test::zzzzzzzz" });
+	bad_cases.push_back({ "mismatched_crc", "MC1:wave2_test::00000000" });
+	bad_cases.push_back({ "wrong_pack_id", sign_mc1("MC1", "other_pack", "") });
+	bad_cases.push_back({ "invalid_b64_char_plus", sign_mc1("MC1", pack.id, "AB+C") });
+	bad_cases.push_back({ "invalid_b64_char_eq", sign_mc1("MC1", pack.id, "AA==") });
+	bad_cases.push_back({ "invalid_b64_mod4_eq_1", sign_mc1("MC1", pack.id, "AAAAA") });
+	bad_cases.push_back({ "nonzero_pad_bits_mod2", sign_mc1("MC1", pack.id, "AB") }); // low 4 bits 0x1
+	bad_cases.push_back({ "nonzero_pad_bits_mod3", sign_mc1("MC1", pack.id, "AAB") }); // low 2 bits 0x1
+	bad_cases.push_back({ "payload_exceeds_4096",
+		sign_mc1("MC1", pack.id, std::string(((world::max_deck_code_payload_bytes + 3) / 3) * 4, 'A')) });
+	bad_cases.push_back({ "truncated_varint_single", sign_mc1_bytes(pack.id, { 0x80 }) });
+	bad_cases.push_back({ "truncated_varint_count",
+		sign_mc1_bytes(pack.id, { static_cast<std::uint8_t>(unit_idx), 0x80 }) });
+	{
+		std::vector<std::uint8_t> over64(10, 0x80);
+		over64.push_back(0x02);
+		bad_cases.push_back({ "varint_over_64_bits", sign_mc1_bytes(pack.id, over64) });
+	}
+	{
+		std::vector<std::uint8_t> oob;
+		test_append_varint(oob, pack.cards.size());
+		test_append_varint(oob, 1);
+		bad_cases.push_back({ "oob_card_index", sign_mc1_bytes(pack.id, oob) });
+	}
+	{
+		std::vector<std::uint8_t> tok;
+		test_append_varint(tok, token_idx);
+		test_append_varint(tok, 1);
+		bad_cases.push_back({ "token_card_index", sign_mc1_bytes(pack.id, tok) });
+	}
+	{
+		std::vector<std::uint8_t> zero_cnt;
+		test_append_varint(zero_cnt, unit_idx);
+		test_append_varint(zero_cnt, 0);
+		bad_cases.push_back({ "count_zero", sign_mc1_bytes(pack.id, zero_cnt) });
+	}
+	{
+		std::vector<std::uint8_t> over_cap;
+		test_append_varint(over_cap, plains_idx);
+		test_append_varint(over_cap, static_cast<std::uint64_t>(deck_cap) + 1u);
+		bad_cases.push_back({ "count_over_cap", sign_mc1_bytes(pack.id, over_cap) });
+	}
+	{
+		std::vector<std::uint8_t> sum_over;
+		test_append_varint(sum_over, plains_idx);
+		test_append_varint(sum_over, 200);
+		test_append_varint(sum_over, unit_idx);
+		test_append_varint(sum_over, 100);
+		bad_cases.push_back({ "cumulative_sum_over_cap", sign_mc1_bytes(pack.id, sum_over) });
+	}
+	{
+		std::vector<std::uint8_t> int_max_over;
+		test_append_varint(int_max_over, plains_idx);
+		test_append_varint(int_max_over, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
+		test_append_varint(int_max_over, unit_idx);
+		test_append_varint(int_max_over, 1);
+		bad_cases.push_back({ "int_max_sum_overflow", sign_mc1_bytes(pack.id, int_max_over) });
+	}
+
+	for (const BadCodeCase& tc : bad_cases)
+	{
+		CAPTURE(tc.label);
+		CHECK_FALSE(world::decode_deck_code(tc.code, pack).ok);
+	}
+
+	// Whitespace trimming & empty payload decode cleanly.
+	const std::string empty_code = sign_mc1("MC1", pack.id, "");
+	const auto empty_decoded = world::decode_deck_code(" \t\r\n" + empty_code + "\r\n ", pack);
+	CHECK(empty_decoded.ok);
+	CHECK(empty_decoded.entries.empty());
+
+	// encode_deck_code deduplicates repeats and strips invalid/token/non-positive entries.
+	const std::string dedup_code = world::encode_deck_code(pack, {
+		{ "w_0", 2 },
+		{ "w_0", 1 },
+		{ "w_0", -3 },
+		{ "tok_w", 2 },
+		{ "nonexistent", 4 },
+		{ "plains", 5 },
+		{ "plains", 5 },
+	});
+	const auto dedup = world::decode_deck_code(dedup_code, pack);
+	REQUIRE(dedup.ok);
+	REQUIRE(dedup.entries.size() == 2);
+	int w0_count = 0;
+	int plains_count = 0;
+	for (const auto& e : dedup.entries)
+	{
+		if (e.card_id == "w_0") w0_count = e.count;
+		if (e.card_id == "plains") plains_count = e.count;
+	}
+	CHECK(w0_count == 3);
+	CHECK(plains_count == 10);
+
+	// INT_MAX saturation in encode_deck_code does not overflow (decode rejects > cap).
+	const std::string sat_code = world::encode_deck_code(pack, {
+		{ "plains", std::numeric_limits<int>::max() },
+		{ "plains", 5 },
+	});
+	CHECK_FALSE(world::decode_deck_code(sat_code, pack).ok);
+
+	// import_deck_code_clamped: dual lands are capped by owned/max_copies, basics are unlimited up to deck_cap.
+	world::PackData dual_pack = pack;
+	rules::CardDef dual;
+	dual.id = "dual_wr";
+	dual.name = "Sun Forge";
+	dual.type = rules::CardType::land;
+	dual.rarity = rules::CardRarity::rare;
+	dual.produces_colors = { rules::ManaColor::white, rules::ManaColor::red };
+	dual_pack.cards.push_back(dual);
+	std::size_t dual_idx = dual_pack.cards.size() - 1;
+	world::CampaignSave save = world::make_new_game_save(dual_pack, "starter_w");
+	save.collection["dual_wr"] = 2; // own only 2 duals
+	std::vector<std::uint8_t> land_bytes;
+	test_append_varint(land_bytes, dual_idx);
+	test_append_varint(land_bytes, 4);
+	test_append_varint(land_bytes, plains_idx);
+	test_append_varint(land_bytes, 246);
+	const auto imported = world::import_deck_code_clamped(
+		sign_mc1_bytes(dual_pack.id, land_bytes), save, dual_pack);
+	REQUIRE(imported.ok);
+	CHECK(imported.clamped_copies == 2); // dual clamped 4 -> 2
+	CHECK(imported.total_imported == 248); // 2 dual + 246 basic plains
+	CHECK(imported.missing_cards == 0);
+}
+
+TEST_CASE("bounty new kinds, claimable lifecycle, and 3/6/10 streak milestones")
+{
+	CHECK(world::parse_bounty_kind("win_cup_round") == world::BountyKind::win_cup_round);
+	CHECK(world::parse_bounty_kind("play_limited_match") == world::BountyKind::play_limited_match);
+	CHECK(world::parse_bounty_kind("win_rematch") == world::BountyKind::win_rematch);
+	CHECK(world::to_string(world::BountyKind::win_cup_round) == "win_cup_round");
+	CHECK(world::to_string(world::BountyKind::play_limited_match) == "play_limited_match");
+	CHECK(world::to_string(world::BountyKind::win_rematch) == "win_rematch");
+
+	CHECK(world::bounty_streak_milestone_bonus(0) == 0);
+	CHECK(world::bounty_streak_milestone_bonus(2) == 0);
+	CHECK(world::bounty_streak_milestone_bonus(3) == 50);
+	CHECK(world::bounty_streak_milestone_bonus(6) == 100);
+	CHECK(world::bounty_streak_milestone_bonus(10) == 200);
+	CHECK(world::bounty_streak_milestone_bonus(13) == 50);
+	CHECK(world::bounty_streak_milestone_bonus(16) == 100);
+	CHECK(world::bounty_streak_milestone_bonus(20) == 200);
+	CHECK(world::bounty_streak_meter_value(0) == 0);
+	CHECK(world::bounty_streak_meter_value(3) == 3);
+	CHECK(world::bounty_streak_meter_value(10) == 10);
+	CHECK(world::bounty_streak_meter_value(11) == 1);
+
+	world::PackData pack = make_progression_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+	save.bounty_streak = 2; // next claim hits milestone 3 (+50)
+	save.active_bounties = {
+		{ "cup", world::BountyKind::win_cup_round, "", 1, 0, 45, false },
+		{ "lim", world::BountyKind::play_limited_match, "", 1, 0, 40, false },
+		{ "rem", world::BountyKind::win_rematch, "", 1, 0, 50, false },
+	};
+
+	// Non-winning cup/rematch do not advance, limited play advances regardless of outcome.
+	world::BountyMatchReport loss_report;
+	loss_report.won = false;
+	loss_report.is_cup = true;
+	loss_report.is_limited = true;
+	loss_report.is_rematch = true;
+	const auto u1 = world::evaluate_bounties_after_duel(
+		save.active_bounties, save.bounty_rotation_seed, save.bounty_reroll_available, loss_report);
+	CHECK(u1.completed_count == 1);
+	CHECK(save.active_bounties[1].completed);
+	CHECK_FALSE(save.active_bounties[0].completed);
+	CHECK_FALSE(save.active_bounties[2].completed);
+
+	// Winning cup + rematch completes the remaining two without disturbing slot 1.
+	world::BountyMatchReport win_report;
+	win_report.won = true;
+	win_report.is_cup = true;
+	win_report.is_rematch = true;
+	const auto u2 = world::evaluate_bounties_after_duel(
+		save.active_bounties, save.bounty_rotation_seed, save.bounty_reroll_available, win_report);
+	CHECK(u2.completed_count == 2);
+	CHECK(world::claimable_bounty_count(save.active_bounties) == 3);
+
+	// Single claim hits milestone 3 (+50).
+	const auto c1 = world::claim_bounty(save, 0);
+	REQUIRE(c1.claimed);
+	CHECK(c1.base_reward_currency == 45);
+	CHECK(c1.milestone_bonus_currency == 50);
+	CHECK(c1.hit_milestone == 3);
+	CHECK(save.bounty_streak == 3);
+	CHECK(save.currency == 95);
+	CHECK(save.bounties_completed == 1);
+	CHECK_FALSE(world::claim_bounty(save, 0).claimed);
+	CHECK_FALSE(world::claim_bounty(save, 99).claimed);
+
+	// Advance streak to 5, then claim_completed_bounties claims slots 1 & 2 hitting milestone 6 (+100).
+	save.bounty_streak = 5;
+	const auto c_all = world::claim_completed_bounties(save);
+	REQUIRE(c_all.claimed);
+	CHECK(c_all.claimed_count == 2);
+	CHECK(c_all.base_reward_currency == 90);
+	CHECK(c_all.milestone_bonus_currency == 100);
+	CHECK(c_all.hit_milestone == 6);
+	CHECK(save.bounty_streak == 7);
+	CHECK(save.currency == 285);
+	CHECK(save.bounties_completed == 3);
+
+	// Reaching milestone 10 awards +200.
+	save.bounty_streak = 9;
+	save.active_bounties[0] = { "m10", world::BountyKind::win_duels, "", 1, 1, 35, true };
+	const auto c10 = world::claim_bounty(save, 0);
+	REQUIRE(c10.claimed);
+	CHECK(c10.milestone_bonus_currency == 200);
+	CHECK(c10.hit_milestone == 10);
+	CHECK(save.bounty_streak == 10);
+}
+
+TEST_CASE("booster slot filters, pity timers, singles_pricing, and open_boosters_bulk")
+{
+	world::PackData pack = make_progression_pack();
+	rules::CardDef dual;
+	dual.id = "dual_wr";
+	dual.name = "Ridge";
+	dual.type = rules::CardType::land;
+	dual.rarity = rules::CardRarity::common;
+	dual.produces_colors = { rules::ManaColor::white, rules::ManaColor::red };
+	pack.cards.push_back(dual);
+	rules::CardDef dual_bg;
+	dual_bg.id = "dual_bg";
+	dual_bg.name = "Bog";
+	dual_bg.type = rules::CardType::land;
+	dual_bg.rarity = rules::CardRarity::common;
+	dual_bg.produces_colors = { rules::ManaColor::black, rules::ManaColor::green };
+	pack.cards.push_back(dual_bg);
+	rules::CardDef rare_2;
+	rare_2.id = "r_rare";
+	rare_2.name = "Phoenix";
+	rare_2.cost = rules::parse_mana_cost("2R");
+	rare_2.type = rules::CardType::creature;
+	rare_2.rarity = rules::CardRarity::rare;
+	rare_2.power = 3;
+	rare_2.toughness = 3;
+	pack.cards.push_back(rare_2);
+	rules::CardDef unc_2;
+	unc_2.id = "w_unc";
+	unc_2.name = "Monk";
+	unc_2.cost = rules::parse_mana_cost("1W");
+	unc_2.type = rules::CardType::creature;
+	unc_2.rarity = rules::CardRarity::uncommon;
+	unc_2.power = 2;
+	unc_2.toughness = 3;
+	pack.cards.push_back(unc_2);
+
+	const auto* plains = world::find_card(pack, "plains");
+	const auto* c_c = world::find_card(pack, "c_c");
+	REQUIRE(plains != nullptr);
+	REQUIRE(c_c != nullptr);
+
+	world::BoosterSlot slot_rw_strict{ rules::CardRarity::common, 1, { rules::ManaColor::red }, false, false };
+	world::BoosterSlot slot_rw_open{ rules::CardRarity::common, 1, { rules::ManaColor::red }, true, true };
+	CHECK_FALSE(world::card_matches_booster_slot(*plains, slot_rw_open)); // basics always excluded
+	CHECK_FALSE(world::card_matches_booster_slot(dual, slot_rw_strict));
+	CHECK(world::card_matches_booster_slot(dual, slot_rw_open));
+	CHECK_FALSE(world::card_matches_booster_slot(dual_bg, slot_rw_open));
+	CHECK_FALSE(world::card_matches_booster_slot(*c_c, slot_rw_strict));
+	CHECK(world::card_matches_booster_slot(*c_c, slot_rw_open));
+
+	// Singles pricing override, disable via 0, and disable via purchasable_single=false.
+	pack.singles_pricing = { 30, 90, 200 };
+	pack.cards[1].single_price = -1; // w_c common default
+	CHECK(world::single_card_price(pack, pack.cards[1]) == 30);
+	pack.cards[2].single_price = 55; // r_c explicit override
+	CHECK(world::single_card_price(pack, pack.cards[2]) == 55);
+	pack.cards[3].single_price = 0; // u_u disabled
+	pack.cards[4].purchasable_single = false; // wr_r disabled
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 500;
+	CHECK(world::can_buy_single_card(save, pack, "r_c"));
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "u_u"));
+	CHECK_FALSE(world::buy_single_card(save, pack, "u_u").has_value());
+	CHECK_FALSE(world::can_buy_single_card(save, pack, "wr_r"));
+	CHECK_FALSE(world::buy_single_card(save, pack, "wr_r").has_value());
+
+	// Pity timer guarantees unowned rare/uncommon and resets to 0.
+	world::BoosterDef pity_box;
+	pity_box.id = "pity_box";
+	pity_box.name = "Pity Box";
+	pity_box.price = 100;
+	pity_box.required_badges = 0;
+	pity_box.slots = {
+		{ rules::CardRarity::uncommon, 1, {} },
+		{ rules::CardRarity::rare, 1, {} },
+	};
+	pack.boosters.push_back(pity_box);
+	save.collection["u_u"] = pack.max_copies_per_card;
+	save.collection["wr_r"] = pack.max_copies_per_card;
+	save.collection.erase("w_unc");
+	save.collection.erase("r_rare");
+	save.pity_uncommon = world::pity_uncommon_threshold;
+	save.pity_rare = world::pity_rare_threshold;
+	const auto pity_res = world::open_booster(save, pack, "pity_box", 42ULL, true);
+	REQUIRE(pity_res.has_value());
+	REQUIRE(pity_res->pulls.size() == 2);
+	CHECK(pity_res->pulls[0].card_id == "w_unc");
+	CHECK(pity_res->pulls[0].is_new);
+	CHECK(pity_res->pulls[1].card_id == "r_rare");
+	CHECK(pity_res->pulls[1].is_new);
+	CHECK(save.pity_uncommon == 0);
+	CHECK(save.pity_rare == 0);
+
+	// Bulk pricing & open_boosters_bulk edge cases.
+	CHECK(world::booster_bulk_price(pity_box, 4) == 400);
+	CHECK(world::booster_bulk_price(pity_box, 5) == 450); // 10% discount
+	CHECK_FALSE(world::open_boosters_bulk(save, pack, "pity_box", 0, 1ULL, true).has_value());
+	CHECK_FALSE(world::open_boosters_bulk(save, pack, "pity_box", 101, 1ULL, true).has_value());
+	save.currency = 449;
+	CHECK_FALSE(world::open_boosters_bulk(save, pack, "pity_box", 5, 1ULL, true).has_value());
+	CHECK(save.currency == 449);
+
+	save.currency = 500;
+	const auto bulk = world::open_boosters_bulk(save, pack, "pity_box", 5, 99ULL, true);
+	REQUIRE(bulk.has_value());
+	CHECK(bulk->pulls.size() == 10);
+	CHECK(save.currency == 50 + bulk->total_refund); // 500 - 450 + refunds
+	CHECK(save.pity_uncommon >= 0);
+	CHECK(save.pity_uncommon <= world::pity_uncommon_threshold);
+	CHECK(save.pity_rare >= 0);
+	CHECK(save.pity_rare <= world::pity_rare_threshold);
 }

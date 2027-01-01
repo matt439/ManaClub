@@ -16,6 +16,19 @@ target_link_libraries(ManaClubPackLoader
     PRIVATE
         labrador_strict_warnings
 )
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+    target_precompile_headers(ManaClubPackLoader PRIVATE
+        <algorithm>
+        <memory>
+        <string>
+        <string_view>
+        <vector>
+        <engine/assets/json.h>
+    )
+endif()
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubPackLoader)
+endif()
 
 if(NOT TARGET lodepng)
     find_package(lodepng CONFIG REQUIRED)
@@ -54,6 +67,19 @@ target_link_libraries(ManaClubCore
         lodepng
         labrador_strict_warnings
 )
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+    target_precompile_headers(ManaClubCore PRIVATE
+        <algorithm>
+        <memory>
+        <string>
+        <vector>
+        <engine/render/render_resources.h>
+        <engine/render/renderer.h>
+    )
+endif()
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubCore)
+endif()
 
 set(MANACLUB_LAZY_BGM_FILES
     "duel_bgm.ogg"
@@ -186,6 +212,7 @@ endif()
 labrador_add_game(ManaClub
     SOURCES
         platform_transfer.cpp
+        golden_capture.cpp
         post_fx.cpp
         game_session.cpp
         states/title_state.cpp
@@ -223,6 +250,19 @@ labrador_add_game(ManaClub
     SMOKE_TEST
     INSTALL_RELEASE
 )
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+    target_precompile_headers(ManaClub PRIVATE
+        <algorithm>
+        <memory>
+        <string>
+        <vector>
+        <engine/render/render_resources.h>
+        <engine/render/renderer.h>
+    )
+endif()
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClub)
+endif()
 
 if(EMSCRIPTEN)
     # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
@@ -302,6 +342,10 @@ else()
             DESTINATION share/icons/hicolor/512x512/apps
             RENAME manaclub.png)
     endif()
+endif()
+
+if(NOT EMSCRIPTEN AND TARGET ManaClub)
+    target_link_libraries(ManaClub PRIVATE lodepng)
 endif()
 
 if(WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)

@@ -7,6 +7,72 @@ option(MANACLUB_SANITIZERS
     "Enable ASan/UBSan instrumentation for native-null Debug sanitizer presets" OFF)
 option(MANACLUB_FUZZERS
     "Build Clang libFuzzer parser harness targets (requires Clang)" OFF)
+option(MANACLUB_USE_CCACHE
+    "Enable sccache or ccache compiler caching when available" OFF)
+option(MANACLUB_ENABLE_CLANG_TIDY
+    "Run clang-tidy on ManaClub targets when clang-tidy is installed" OFF)
+
+set(manaclub_enable_pch_default ON)
+if(MANACLUB_ENABLE_CLANG_TIDY)
+    set(manaclub_enable_pch_default OFF)
+endif()
+option(MANACLUB_ENABLE_PCH
+    "Enable layered precompiled headers on ManaClub libraries"
+    ${manaclub_enable_pch_default})
+
+if(MANACLUB_ENABLE_PCH AND MANACLUB_ENABLE_CLANG_TIDY)
+    message(STATUS
+        "ManaClub: disabling PCH automatically while MANACLUB_ENABLE_CLANG_TIDY is ON.")
+endif()
+
+if(MANACLUB_USE_CCACHE)
+    find_program(MANACLUB_COMPILER_CACHE_PROGRAM NAMES sccache ccache)
+    if(MANACLUB_COMPILER_CACHE_PROGRAM)
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${MANACLUB_COMPILER_CACHE_PROGRAM}")
+        message(STATUS
+            "ManaClub: compiler cache enabled via ${MANACLUB_COMPILER_CACHE_PROGRAM}")
+        if(MSVC)
+            if(CMAKE_CXX_FLAGS_DEBUG MATCHES "/Zi")
+                string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+                set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}" CACHE STRING
+                    "Flags used by the CXX compiler during DEBUG builds." FORCE)
+            endif()
+            if(CMAKE_CXX_FLAGS_RELWITHDEBINFO MATCHES "/Zi")
+                string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_RELWITHDEBINFO
+                    "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+                set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}" CACHE STRING
+                    "Flags used by the CXX compiler during RELWITHDEBINFO builds." FORCE)
+            endif()
+            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT
+                "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+        endif()
+    else()
+        message(WARNING
+            "ManaClub: MANACLUB_USE_CCACHE is ON, but neither sccache nor ccache "
+            "was found on PATH. Continuing without compiler cache.")
+    endif()
+endif()
+
+set(MANACLUB_CLANG_TIDY_CMD "")
+if(MANACLUB_ENABLE_CLANG_TIDY)
+    find_program(MANACLUB_CLANG_TIDY_PROGRAM NAMES clang-tidy)
+    if(MANACLUB_CLANG_TIDY_PROGRAM)
+        set(MANACLUB_CLANG_TIDY_CMD "${MANACLUB_CLANG_TIDY_PROGRAM}")
+        message(STATUS
+            "ManaClub: clang-tidy enabled via ${MANACLUB_CLANG_TIDY_PROGRAM}")
+    else()
+        message(WARNING
+            "ManaClub: MANACLUB_ENABLE_CLANG_TIDY is ON, but clang-tidy was not found on PATH.")
+    endif()
+endif()
+
+function(manaclub_enable_clang_tidy target_name)
+    if(MANACLUB_ENABLE_CLANG_TIDY AND MANACLUB_CLANG_TIDY_CMD AND TARGET "${target_name}")
+        set_target_properties("${target_name}" PROPERTIES
+            CXX_CLANG_TIDY "${MANACLUB_CLANG_TIDY_CMD}"
+        )
+    endif()
+endfunction()
 
 # Labrador's sanitizers.cmake is guarded behind PROJECT_IS_TOP_LEVEL, so
 # ManaClub enforces its own opt-in sanitizer policy before adding subdirectories.
@@ -76,6 +142,32 @@ endif()
 add_subdirectory(external/labrador)
 include("${CMAKE_CURRENT_SOURCE_DIR}/external/labrador/cmake/add_game.cmake")
 
+# Deterministic build flags scoped strictly to ManaClub targets (leaving
+# external/labrador untouched).
+include(CheckCXXCompilerFlag)
+include(CMakePushCheckState)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" OR EMSCRIPTEN)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_FLAGS "-Werror")
+    check_cxx_compiler_flag("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=." MANACLUB_HAS_FILE_PREFIX_MAP)
+    cmake_pop_check_state()
+    if(MANACLUB_HAS_FILE_PREFIX_MAP)
+        add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+    endif()
+elseif(MSVC)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_FLAGS "/W4 /WX")
+    check_cxx_compiler_flag("/d1trimfile:${CMAKE_SOURCE_DIR}/" MANACLUB_HAS_D1TRIMFILE)
+    cmake_pop_check_state()
+    if(MANACLUB_HAS_D1TRIMFILE)
+        add_compile_options("$<$<CONFIG:Release>:/d1trimfile:${CMAKE_SOURCE_DIR}/>")
+    endif()
+    add_link_options(
+        "$<$<CONFIG:Release>:/Brepro>"
+        "$<$<CONFIG:Release>:/INCREMENTAL:NO>"
+    )
+endif()
+
 set(MANACLUB_SOURCE_CONTENT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/content")
 set(MANACLUB_STAGED_CONTENT_DIR "${CMAKE_BINARY_DIR}/staged_content")
 
@@ -127,8 +219,50 @@ add_custom_target(manaclub_stage_content ALL
     DEPENDS "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp"
 )
 
+add_custom_target(manaclub_check_layer_includes ALL
+    COMMAND "${CMAKE_COMMAND}"
+        "-DREPO_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_layer_includes.cmake"
+    COMMENT "Checking ManaClub layer include walls"
+    VERBATIM
+)
+
+find_program(MANACLUB_CLANG_FORMAT_PROGRAM NAMES clang-format)
+if(MANACLUB_CLANG_FORMAT_PROGRAM)
+    file(GLOB_RECURSE manaclub_format_sources
+        RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+        CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rules/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rules/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/world/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/world/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/game/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/game/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
+    )
+    list(SORT manaclub_format_sources COMPARE STRING CASE SENSITIVE)
+    add_custom_target(manaclub_format_check
+        COMMAND "${MANACLUB_CLANG_FORMAT_PROGRAM}" --dry-run --Werror
+            ${manaclub_format_sources}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Checking C++ formatting with clang-format"
+        VERBATIM
+    )
+else()
+    add_custom_target(manaclub_format_check
+        COMMAND "${CMAKE_COMMAND}" -E echo
+            "manaclub_format_check: skipped (clang-format not found on PATH)"
+        VERBATIM
+    )
+endif()
+
 add_subdirectory(rules)
 add_subdirectory(world)
+add_dependencies(ManaClubRules manaclub_check_layer_includes)
+add_dependencies(ManaClubWorld manaclub_check_layer_includes)
 add_subdirectory(game)
 if(NOT EMSCRIPTEN)
     add_executable(ManaClubBalanceTool
@@ -143,6 +277,7 @@ if(NOT EMSCRIPTEN)
         ManaClubRules
         labrador_strict_warnings
     )
+    manaclub_enable_clang_tidy(ManaClubBalanceTool)
 
     if(NOT TARGET lodepng)
         find_package(lodepng CONFIG REQUIRED)
@@ -160,5 +295,6 @@ if(NOT EMSCRIPTEN)
         lodepng
         labrador_strict_warnings
     )
+    manaclub_enable_clang_tidy(ManaClubPackValidator)
 endif()
 add_subdirectory(tests)

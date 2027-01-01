@@ -25,12 +25,19 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 const DEFAULT_DIR = 'out/build/wasm-release/web-dist/manaclub';
+const DEFAULT_GOLDEN_DIR = 'tests/golden';
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_FULL_TIMEOUT_MS = 60000;
 const VIEWPORT = {
   width: 390,
   height: 844,
   deviceScaleFactor: 2,
+  mobile: true,
+};
+const GOLDEN_VIEWPORT = {
+  width: 288,
+  height: 512,
+  deviceScaleFactor: 1,
   mobile: true,
 };
 
@@ -104,6 +111,8 @@ function parseArgs(argv) {
   let timeoutMs = null;
   let screenshotPath = null;
   let fullE2e = false;
+  let golden = false;
+  let goldenDir = DEFAULT_GOLDEN_DIR;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -117,6 +126,8 @@ function parseArgs(argv) {
           `  --timeout <ms>          Overall wait timeout in ms (default: ${DEFAULT_TIMEOUT_MS}, or ${DEFAULT_FULL_TIMEOUT_MS} with --full-e2e)`,
           '  --screenshot <png_path> Optional path to save the captured PNG screenshot',
           '  --full-e2e              Run deep campaign, IDBFS reload, offline PWA, touch-drag, and modal checks',
+          '  --golden                Compare WebGL2 288x512 TitleState against desktop golden PNG',
+          `  --golden-dir <path>     Golden reference directory (default: ${DEFAULT_GOLDEN_DIR})`,
           '  -h, --help              Show this help text',
         ].join('\n')
       );
@@ -148,6 +159,15 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg === '--full-e2e') {
       fullE2e = true;
+    } else if (arg === '--golden') {
+      golden = true;
+    } else if (arg === '--golden-dir') {
+      const value = argv[i + 1];
+      if (!value) {
+        throw new Error('Missing value for --golden-dir');
+      }
+      goldenDir = value;
+      i += 1;
     } else {
       throw new Error(`Unknown argument "${arg}". Run with --help for usage.`);
     }
@@ -158,6 +178,8 @@ function parseArgs(argv) {
     timeoutMs: timeoutMs ?? (fullE2e ? DEFAULT_FULL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
     screenshotPath: screenshotPath ? path.resolve(screenshotPath) : null,
     fullE2e,
+    golden,
+    goldenDir: path.resolve(goldenDir),
   };
 }
 
@@ -996,6 +1018,119 @@ function comparePngRegions(pngA, pngB, cssRect = null, viewportWidth = VIEWPORT.
     meanDelta: sampled > 0 ? totalDelta / sampled : 0,
     maxDelta,
   };
+}
+
+function downsampleRgbGrid(decoded, gridW, gridH) {
+  const out = new Float64Array(gridW * gridH * 3);
+  const srcW = decoded.width;
+  const srcH = decoded.height;
+  for (let gy = 0; gy < gridH; gy += 1) {
+    const y0 = Math.floor((gy * srcH) / gridH);
+    const y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * srcH) / gridH));
+    for (let gx = 0; gx < gridW; gx += 1) {
+      const x0 = Math.floor((gx * srcW) / gridW);
+      const x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * srcW) / gridW));
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let count = 0;
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          const [r, g, b] = readRgb(decoded, x, y);
+          sumR += r;
+          sumG += g;
+          sumB += b;
+          count += 1;
+        }
+      }
+      const idx = (gy * gridW + gx) * 3;
+      out[idx] = sumR / count;
+      out[idx + 1] = sumG / count;
+      out[idx + 2] = sumB / count;
+    }
+  }
+  return out;
+}
+
+function pearsonCorrelation(xs, ys) {
+  const n = xs.length;
+  if (n === 0 || n !== ys.length) {
+    return 0;
+  }
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i += 1) {
+    sumX += xs[i];
+    sumY += ys[i];
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let cov = 0;
+  let varX = 0;
+  let varY = 0;
+  for (let i = 0; i < n; i += 1) {
+    const dx = xs[i] - meanX;
+    const dy = ys[i] - meanY;
+    cov += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+  if (varX < 1e-6 || varY < 1e-6) {
+    return (varX < 1e-6 && varY < 1e-6) ? 1 : 0;
+  }
+  return cov / Math.sqrt(varX * varY);
+}
+
+function compareWebglGolden(webglPngBuffer, refPngPath) {
+  if (!fs.existsSync(refPngPath)) {
+    throw new Error(
+      `Desktop golden reference not found at "${refPngPath}". ` +
+      'Run ManaClub.exe --golden-update --golden-dir tests/golden first.'
+    );
+  }
+  const stats = analyzePngBuffer(webglPngBuffer);
+  if (stats.isSolidOrBlank) {
+    return {
+      passed: false,
+      detail: `WebGL2 golden capture is blank/solid (uniqueColors=${stats.uniqueColors}, maxChannelRange=${stats.maxChannelRange})`,
+    };
+  }
+  const actualDecoded = decodePngBuffer(webglPngBuffer);
+  const refBuffer = fs.readFileSync(refPngPath);
+  const refDecoded = decodePngBuffer(refBuffer);
+
+  const gridW = 36;
+  const gridH = 64;
+  const cells = gridW * gridH;
+  const gridA = downsampleRgbGrid(actualDecoded, gridW, gridH);
+  const gridB = downsampleRgbGrid(refDecoded, gridW, gridH);
+
+  let absErrSum = 0;
+  const lumaA = new Float64Array(cells);
+  const lumaB = new Float64Array(cells);
+  for (let i = 0; i < cells; i += 1) {
+    const idx = i * 3;
+    absErrSum +=
+      Math.abs(gridA[idx] - gridB[idx]) +
+      Math.abs(gridA[idx + 1] - gridB[idx + 1]) +
+      Math.abs(gridA[idx + 2] - gridB[idx + 2]);
+    lumaA[i] = 0.2126 * gridA[idx] + 0.7152 * gridA[idx + 1] + 0.0722 * gridA[idx + 2];
+    lumaB[i] = 0.2126 * gridB[idx] + 0.7152 * gridB[idx + 1] + 0.0722 * gridB[idx + 2];
+  }
+  const mae = absErrSum / (cells * 3);
+  const lumaCorr = pearsonCorrelation(lumaA, lumaB);
+  const rgbCorr = pearsonCorrelation(gridA, gridB);
+
+  const maxMae = 18.0;
+  const minLumaCorr = 0.85;
+  const minRgbCorr = 0.85;
+  const passed = mae <= maxMae && lumaCorr >= minLumaCorr && rgbCorr >= minRgbCorr;
+  const detail =
+    `grid=${gridW}x${gridH}, actual=${actualDecoded.width}x${actualDecoded.height}, ` +
+    `ref=${refDecoded.width}x${refDecoded.height}, mae=${mae.toFixed(2)} (<=${maxMae.toFixed(1)}), ` +
+    `lumaCorr=${lumaCorr.toFixed(3)} (>=${minLumaCorr.toFixed(2)}), ` +
+    `rgbCorr=${rgbCorr.toFixed(3)} (>=${minRgbCorr.toFixed(2)})`;
+  return { passed, detail };
 }
 
 function buildCanvasMetrics(raw) {
@@ -4342,6 +4477,52 @@ async function run() {
         ? `${swInfo.state || 'registered'} (${swInfo.scriptURL})`
         : (swInfo.supported ? `registrations=${swInfo.count}` : 'serviceWorker unsupported')
     );
+
+    // Optional WebGL2 cross-driver golden comparison against D3D11 title_288x512.png.
+    if (options.golden) {
+      const refPath = path.join(options.goldenDir, 'title_288x512.png');
+      try {
+        await cdp.send(
+          'Emulation.setEmulatedMedia',
+          { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] },
+          remainingMs()
+        );
+        await cdp.send('Emulation.setDeviceMetricsOverride', GOLDEN_VIEWPORT, remainingMs());
+        await waitForPageLoad(
+          cdp,
+          () => cdp.send('Page.navigate', { url: `${baseUrl}/index.html` }, remainingMs()),
+          Math.min(10000, remainingMs())
+        );
+        const goldenStatus = await waitForStatusHidden(cdp, deadline, remainingMs, () => targetCrashed);
+        if (!goldenStatus.exists || !goldenStatus.hidden) {
+          throw new Error('Runtime did not initialize during --golden capture');
+        }
+        await waitFrames(cdp, 4, remainingMs());
+        await delay(250);
+        const goldenPng = await capturePng(cdp, remainingMs());
+        const cmp = compareWebglGolden(goldenPng.buffer, refPath);
+        record('WebGL2 golden (TitleState)', cmp.passed, cmp.detail);
+      } catch (err) {
+        record('WebGL2 golden (TitleState)', false, err?.message || String(err));
+      } finally {
+        try {
+          await cdp.send('Emulation.setEmulatedMedia', { features: [] }, remainingMs());
+          await cdp.send('Emulation.setDeviceMetricsOverride', VIEWPORT, remainingMs());
+          if (options.fullE2e) {
+            await waitForPageLoad(
+              cdp,
+              () => cdp.send('Page.navigate', { url: `${baseUrl}/index.html` }, remainingMs()),
+              Math.min(10000, remainingMs())
+            );
+            await waitForStatusHidden(cdp, deadline, remainingMs, () => targetCrashed);
+            await waitFrames(cdp, 4, remainingMs());
+            await delay(250);
+          }
+        } catch {
+          // Best-effort restore after golden check failure.
+        }
+      }
+    }
 
     if (options.fullE2e) {
       await runFullE2eChecks({

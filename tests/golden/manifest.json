@@ -1,0 +1,59 @@
+{
+    "schema_version": 1,
+    "pack_id": "demo",
+    "tolerance": {
+        "max_channel_diff": 4,
+        "diff_pixel_ratio": 0.005,
+        "mean_abs_error": 1.0
+    },
+    "frames": [
+        {
+            "name": "title_288x512",
+            "file": "title_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "65dbbc0487893a32d612a4af65f55874b525b1d0ea24ec417700de26775f265d",
+            "unique_colors": 1085
+        },
+        {
+            "name": "duel_288x512",
+            "file": "duel_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "e7a0a15f72e98a8bd393d6f14efa466984d7a08a715d9b25f27fbab16698643f",
+            "unique_colors": 2310
+        },
+        {
+            "name": "duel_288x640",
+            "file": "duel_288x640.png",
+            "width": 288,
+            "height": 640,
+            "sha256": "261c12a6923b5aedc1f952a813027cf95b14cc7538619ab02a0292ef7d67c765",
+            "unique_colors": 2306
+        },
+        {
+            "name": "duel_colorblind_288x512",
+            "file": "duel_colorblind_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "0cf3d0f05d86be63d3c565468f50da100b5a1452d5acc620abb97a063a69a12e",
+            "unique_colors": 2353
+        },
+        {
+            "name": "duel_lcd_288x512",
+            "file": "duel_lcd_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "a5418acb0a350d808912e0bbe9d43e93af8b5a1f5cc81db3aa4346159d65fb69",
+            "unique_colors": 4801
+        },
+        {
+            "name": "duel_crt_288x512",
+            "file": "duel_crt_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "4966001b424bf42a1d1fe152b662a80597000abf6b24952ed214035355258ed0",
+            "unique_colors": 38703
+        }
+    ]
+}

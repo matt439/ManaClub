@@ -245,6 +245,8 @@ namespace manaclub::game
 		{
 			StartupArgs result;
 			constexpr std::string_view packs_prefix = "--packs-dir=";
+			constexpr std::string_view golden_dir_prefix = "--golden-dir=";
+			constexpr std::string_view golden_report_prefix = "--golden-report=";
 
 			for (std::size_t i = 0; i < tokens.size(); ++i)
 			{
@@ -252,6 +254,16 @@ namespace manaclub::game
 				if (arg == "--smoke-test")
 				{
 					result.smoke_test = true;
+					continue;
+				}
+				if (arg == "--golden-check")
+				{
+					result.golden_check = true;
+					continue;
+				}
+				if (arg == "--golden-update")
+				{
+					result.golden_update = true;
 					continue;
 				}
 				if (arg == "--packs-dir")
@@ -275,6 +287,54 @@ namespace manaclub::game
 					result.packs_dir = std::string(value);
 					continue;
 				}
+				if (arg == "--golden-dir")
+				{
+					if (i + 1 >= tokens.size() || tokens[i + 1].empty())
+					{
+						throw std::invalid_argument(
+							"Command line flag '--golden-dir' requires a non-empty directory path.");
+					}
+					result.golden_dir = tokens[++i];
+					continue;
+				}
+				if (arg.starts_with(golden_dir_prefix))
+				{
+					const std::string_view value = arg.substr(golden_dir_prefix.size());
+					if (value.empty())
+					{
+						throw std::invalid_argument(
+							"Command line flag '--golden-dir=' requires a non-empty directory path.");
+					}
+					result.golden_dir = std::string(value);
+					continue;
+				}
+				if (arg == "--golden-report")
+				{
+					if (i + 1 >= tokens.size() || tokens[i + 1].empty())
+					{
+						throw std::invalid_argument(
+							"Command line flag '--golden-report' requires a non-empty file path.");
+					}
+					result.golden_report = tokens[++i];
+					continue;
+				}
+				if (arg.starts_with(golden_report_prefix))
+				{
+					const std::string_view value = arg.substr(golden_report_prefix.size());
+					if (value.empty())
+					{
+						throw std::invalid_argument(
+							"Command line flag '--golden-report=' requires a non-empty file path.");
+					}
+					result.golden_report = std::string(value);
+					continue;
+				}
+			}
+
+			if (result.golden_check && result.golden_update)
+			{
+				throw std::invalid_argument(
+					"Command line flags '--golden-check' and '--golden-update' cannot be used together.");
 			}
 
 			return result;

@@ -3,6 +3,7 @@
 #include "game/desktop_prefs.h"
 #include "game/diagnostics_log.h"
 #include "game/game_session.h"
+#include "game/golden_capture.h"
 #include "game/states/title_state.h"
 
 #if defined(_WIN32)
@@ -19,6 +20,12 @@ namespace
 	int run_manaclub(const manaclub::game::StartupArgs& args)
 	{
 		const bool smoke_test = args.smoke_test;
+#if !defined(__EMSCRIPTEN__)
+		const bool golden_mode = args.golden_check || args.golden_update;
+#else
+		const bool golden_mode = false;
+#endif
+		const bool headless = smoke_test || golden_mode;
 		manaclub::game::set_startup_extra_packs_dir(args.packs_dir);
 
 		labrador::ApplicationOptions options;
@@ -26,11 +33,11 @@ namespace
 		options.window_title = L"ManaClub";
 		options.min_window_width = manaclub::game::min_desktop_client_width;
 		options.min_window_height = manaclub::game::min_desktop_client_height;
-		options.visible = !smoke_test;
+		options.visible = !headless;
 		options.view_capacity = 1;
 
 #if !defined(__EMSCRIPTEN__)
-		if (!smoke_test)
+		if (!headless)
 		{
 			std::string prefs_warning;
 			const manaclub::game::DesktopPrefs prefs =
@@ -38,6 +45,14 @@ namespace
 			options.client_size = labrador::Vector2I(prefs.client_width, prefs.client_height);
 			options.fullscreen = prefs.fullscreen;
 			options.vsync = prefs.vsync;
+		}
+		else if (golden_mode)
+		{
+			options.client_size = labrador::Vector2I(
+				manaclub::game::min_desktop_client_width,
+				manaclub::game::min_desktop_client_height);
+			options.fullscreen = false;
+			options.vsync = false;
 		}
 		else
 		{
@@ -55,11 +70,29 @@ namespace
 		options.vsync = !smoke_test;
 #endif
 
+		int golden_exit_code = 0;
 		const bool show_dialog = options.visible;
 		const int exit_code = labrador::run_app(
 			std::move(options),
-			[smoke_test](labrador::Application& app)
+			[&args, smoke_test, golden_mode, &golden_exit_code](labrador::Application& app)
 			{
+#if !defined(__EMSCRIPTEN__)
+				if (golden_mode)
+				{
+					manaclub::game::GoldenCaptureConfig config;
+					config.update = args.golden_update;
+					config.golden_dir = args.golden_dir.empty()
+						? std::string("tests/golden")
+						: args.golden_dir;
+					config.report_path = args.golden_report;
+					return manaclub::game::create_golden_capture_state(
+						app, std::move(config), &golden_exit_code);
+				}
+#else
+				static_cast<void>(args);
+				static_cast<void>(golden_mode);
+				static_cast<void>(golden_exit_code);
+#endif
 				std::unique_ptr<labrador::State> state =
 					std::make_unique<manaclub::game::TitleState>(&app, !smoke_test);
 				if (smoke_test)
@@ -78,7 +111,7 @@ namespace
 #if !defined(__EMSCRIPTEN__)
 		manaclub::game::shutdown_diagnostics_log();
 #endif
-		return exit_code;
+		return (exit_code != 0) ? exit_code : golden_exit_code;
 	}
 }
 

@@ -30,6 +30,7 @@ add_library(ManaClubCore STATIC
     duel_vfx.cpp
     duel_layout.cpp
     duel_hud.cpp
+    duel_modals.cpp
     duel_target_flow.cpp
     screen_transition.cpp
 )

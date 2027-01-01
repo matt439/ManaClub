@@ -109,6 +109,15 @@ namespace manaclub::game
 		int slot_count = 4,
 		float tile_height = 62.0f);
 
+	inline constexpr float duel_hand_card_width = 48.0f;
+	inline constexpr float duel_hand_card_height = 92.0f;
+	inline constexpr std::size_t duel_hand_two_tier_threshold = 11u;
+
+	constexpr int duel_hand_tier_count(std::size_t hand_size) noexcept
+	{
+		return (hand_size >= duel_hand_two_tier_threshold) ? 2 : 1;
+	}
+
 	std::vector<labrador::RectangleF> compute_duel_hand_rects(
 		std::size_t hand_size,
 		float view_height,

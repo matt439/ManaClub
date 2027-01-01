@@ -9,7 +9,9 @@
 #include "rules/mana.h"
 #include "rules/match.h"
 
+#include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -25,6 +27,15 @@ namespace manaclub::game
 		int total = 0;
 		int untapped = 0;
 		int preview_tap = 0;
+		bool has_dual = false;
+		bool shortfall_pulse = false;
+	};
+
+	struct DuelLandTotals
+	{
+		int untapped = 0;
+		int total = 0;
+		bool has_any_dual = false;
 	};
 
 	struct DuelHudTopBarModel
@@ -45,6 +56,14 @@ namespace manaclub::game
 		std::string_view modifier_short_tag;
 		std::span<const DuelLandBadge> opponent_lands;
 		float camera_scale = 1.0f;
+		int opponent_support_count = 0;
+		bool show_opp_support = false;
+		bool show_opp_exile = false;
+		int projected_life_delta = 0;
+		int projected_life = 20;
+		bool projected_lethal = false;
+		float pulse_time = 0.0f;
+		bool reduce_motion = false;
 	};
 
 	struct DuelHudCenterBarModel
@@ -57,6 +76,8 @@ namespace manaclub::game
 		bool status_is_danger = false;
 		std::size_t stack_size = 0;
 		float camera_scale = 1.0f;
+		bool player_has_priority = true;
+		rules::PhaseStopMask phase_stops{};
 	};
 
 	struct DuelHudLandStripModel
@@ -64,6 +85,13 @@ namespace manaclub::game
 		std::span<const DuelLandBadge> player_lands;
 		const rules::ManaPool* mana_pool = nullptr;
 		bool has_undo = false;
+		int total_lands = 0;
+		int untapped_lands = 0;
+		bool has_any_dual = false;
+		std::optional<rules::UndoActionKind> undo_kind;
+		std::optional<rules::ManaColor> undo_refund_color;
+		float pulse_time = 0.0f;
+		bool reduce_motion = false;
 	};
 
 	struct DuelHudPlayerBarModel
@@ -79,6 +107,14 @@ namespace manaclub::game
 		bool support_active = false;
 		bool graveyard_active = false;
 		bool has_flashback = false;
+		bool exile_active = false;
+		int projected_life_delta = 0;
+		int projected_life = 20;
+		bool projected_lethal = false;
+		float pulse_time = 0.0f;
+		bool reduce_motion = false;
+		std::string_view equipped_card_back_id;
+		const PackAssets* assets = nullptr;
 	};
 
 	struct DuelHudBannerModel
@@ -91,6 +127,10 @@ namespace manaclub::game
 		bool show_tutorial_banner = false;
 		std::string_view tutorial_hint;
 		float camera_scale = 1.0f;
+		std::string_view puzzle_hint_label;
+		bool puzzle_has_undo = false;
+		bool show_coach_banner = false;
+		std::string_view coach_hint;
 	};
 
 	struct DuelHudBottomBarModel
@@ -109,9 +149,35 @@ namespace manaclub::game
 		std::string_view primary_label;
 		bool primary_enabled = true;
 		bool primary_accent = false;
+		std::string_view ctrl_label = "AUTO";
+		bool ctrl_accent = false;
+		std::string_view cast_shortfall_label;
 	};
 
 	const char* duel_phase_short_label(rules::Phase phase) noexcept;
+
+	inline constexpr std::size_t duel_phase_pip_count = 6;
+	rules::Phase duel_phase_pip_phase(std::size_t index) noexcept;
+	const char* duel_phase_pip_label(std::size_t index) noexcept;
+	std::array<labrador::RectangleF, duel_phase_pip_count> duel_phase_pip_rects(
+		const DuelLayoutRects& layout) noexcept;
+	std::array<labrador::RectangleF, duel_phase_pip_count> duel_phase_pip_hit_rects(
+		const DuelLayoutRects& layout) noexcept;
+	labrador::RectangleF duel_opp_sup_rect(
+		const DuelLayoutRects& layout,
+		bool has_modifier) noexcept;
+	labrador::RectangleF duel_puzzle_undo_rect(
+		const DuelLayoutRects& layout,
+		bool has_undo) noexcept;
+	labrador::RectangleF duel_floating_mana_bounds(
+		std::span<const DuelLandBadge> player_lands,
+		bool has_any_dual,
+		bool has_undo) noexcept;
+
+	DuelLandTotals compute_duel_land_totals(
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		int controller) noexcept;
 
 	std::vector<DuelLandBadge> compute_duel_land_badges(
 		const rules::MatchState& match,

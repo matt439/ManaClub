@@ -44,6 +44,7 @@ namespace manaclub::game
 		trigger_target,
 		equip_target,
 		sacrifice_target,
+		land_tap,
 	};
 
 	struct PendingCastState
@@ -66,6 +67,8 @@ namespace manaclub::game
 		bool awaiting_discard_hand = false;
 		bool awaiting_target = false;
 		bool counter_target_mode = false;
+		bool graveyard_target_mode = false;
+		bool support_target_mode = false;
 		rules::Target primary_target{};
 		rules::Target secondary_target{};
 	};
@@ -82,6 +85,8 @@ namespace manaclub::game
 		committed_sacrifice,
 		needs_stack_picker,
 		open_stack_popup,
+		open_graveyard_picker,
+		open_support_picker,
 		cancelled,
 		invalid_target,
 		ward_mana_shortfall,
@@ -139,6 +144,8 @@ namespace manaclub::game
 		bool awaiting_discard_hand() const noexcept { return this->state_.active && this->state_.awaiting_discard_hand; }
 		bool awaiting_target() const noexcept { return this->state_.active && this->state_.awaiting_target; }
 		bool counter_target_mode() const noexcept { return this->state_.active && this->state_.counter_target_mode; }
+		bool graveyard_target_mode() const noexcept { return this->state_.active && this->state_.graveyard_target_mode; }
+		bool support_target_mode() const noexcept { return this->state_.active && this->state_.support_target_mode; }
 		bool has_primary_target() const noexcept
 		{
 			return this->state_.active && this->state_.primary_target.kind != rules::TargetKind::none;

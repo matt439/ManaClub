@@ -130,7 +130,8 @@ namespace manaclub::rules
 			int ai_player,
 			const SpellEffect& eff,
 			const CardDef* source_card,
-			const ManaCost& cast_cost)
+			const ManaCost& cast_cost,
+			const ActivatedAbilityDef* source_ability = nullptr)
 		{
 			if (eff.amount <= 0)
 			{
@@ -141,9 +142,13 @@ namespace manaclub::rules
 			std::vector<MultiColorLandOption> base_lands;
 			collect_base_lands(state, catalog, ai_player, base_lands);
 
-			// Subtract cast_cost from pool first when already floating; otherwise approximate remaining lands.
+			const ManaCost effective_cost = (source_ability != nullptr)
+				? effective_ability_cost(state, catalog, ai_player, *source_ability, {}, source_card)
+				: effective_cast_cost_with_base(state, catalog, ai_player, cast_cost, {}, {}, 0, source_card);
+
+			// Subtract effective_cost from pool first when already floating; otherwise approximate remaining lands.
 			std::vector<PlannedLandTap> spent;
-			const auto plan = plan_auto_tap_detailed(state, catalog, ai_player, cast_cost);
+			const auto plan = plan_auto_tap_detailed(state, catalog, ai_player, effective_cost);
 			if (!plan.has_value())
 			{
 				return 0;
@@ -161,9 +166,9 @@ namespace manaclub::rules
 				}
 			}
 			// Any spare mana paid by pool is approximated conservatively by spending pool mana directly.
-			if (sim_pool.can_pay(cast_cost))
+			if (sim_pool.can_pay(effective_cost))
 			{
-				sim_pool.pay(cast_cost);
+				sim_pool.pay(effective_cost);
 			}
 			else
 			{
@@ -266,7 +271,8 @@ namespace manaclub::rules
 			const SpellEffect& eff,
 			const CardDef* source_card,
 			const ManaCost& cast_cost,
-			const BattlefieldSnapshot& snap)
+			const BattlefieldSnapshot& snap,
+			const ActivatedAbilityDef* source_ability = nullptr)
 		{
 			const int opp = 1 - ai_player;
 			const int ai_life = state.players[static_cast<std::size_t>(ai_player)].life;
@@ -334,7 +340,8 @@ namespace manaclub::rules
 				return 0;
 			}
 			case EffectKind::add_mana:
-				return score_add_mana_unlock(state, catalog, ai_player, eff, source_card, cast_cost);
+				return score_add_mana_unlock(
+					state, catalog, ai_player, eff, source_card, cast_cost, source_ability);
 			case EffectKind::buff_until_eot:
 				return std::max(4, eff.power_delta * 3 + eff.toughness_delta * 2 +
 					keyword_grant_bonus({}, eff.grants_keywords, std::max(1, eff.power_delta), true, false));
@@ -829,7 +836,7 @@ namespace manaclub::rules
 			case EffectKind::add_mana:
 			{
 				const int unlock = score_add_mana_unlock(
-					state, catalog, ai_player, primary_eff, source_card, cast_cost);
+					state, catalog, ai_player, primary_eff, source_card, cast_cost, source_ability);
 				if (unlock > 0)
 				{
 					primary_score = unlock;
@@ -1462,7 +1469,7 @@ namespace manaclub::rules
 					continue;
 				}
 				secondary_sum += score_secondary_effect(
-					state, catalog, ai_player, effects[i], source_card, cast_cost, snap);
+					state, catalog, ai_player, effects[i], source_card, cast_cost, snap, source_ability);
 			}
 			if (!primary_ok && secondary_sum <= 0)
 			{

@@ -7379,3 +7379,1087 @@ TEST_CASE("wave1d: AI instant timing, mana reservation, activate_equip, multi-ef
 		CHECK(stale_summary == after_expected.summary);
 	}
 }
+
+TEST_CASE("wave1b: activate_ability with sacrifice_self fires when_any_creature_dies")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef sac_life_creature = make_creature("sac_life_c", "Martyr", "W", 1, 1);
+	sac_life_creature.triggers.push_back(TriggerDef{
+		TriggerEvent::when_dies,
+		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	ActivatedAbilityDef sac_life_ab;
+	sac_life_ab.label = "Sacrifice for life";
+	sac_life_ab.sacrifice_self = true;
+	sac_life_ab.effect = SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target };
+	sac_life_creature.activated_abilities.push_back(sac_life_ab);
+	catalog.add(sac_life_creature);
+
+	CardDef sac_mana_creature = make_creature("sac_mana_c", "Spark Vessel", "R", 1, 1);
+	ActivatedAbilityDef sac_mana_ab;
+	sac_mana_ab.label = "Sacrifice for red";
+	sac_mana_ab.sacrifice_self = true;
+	sac_mana_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red };
+	sac_mana_creature.activated_abilities.push_back(sac_mana_ab);
+	catalog.add(sac_mana_creature);
+
+	CardDef death_watcher = make_creature("death_watcher", "Mourner", "1B", 1, 2);
+	death_watcher.triggers.push_back(TriggerDef{
+		TriggerEvent::when_any_creature_dies,
+		SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } });
+	catalog.add(death_watcher);
+
+	SUBCASE("non-mana sacrifice_self fires own when_dies and both players' when_any_creature_dies")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int martyr = add_perm(m, 0, "sac_life_c");
+		add_perm(m, 0, "death_watcher");
+		add_perm(m, 1, "death_watcher");
+
+		REQUIRE(activate_ability(m, catalog, 0, martyr, 0));
+		CHECK(find_permanent(m, martyr) == nullptr);
+		REQUIRE(m.players[0].graveyard.size() == 1);
+		CHECK(m.players[0].graveyard[0] == "sac_life_c");
+
+		while (!m.stack.empty())
+		{
+			pass_both(m, catalog);
+		}
+		// Player 0: +2 (ability) +1 (when_dies) +3 (friendly watcher) = 26
+		// Player 1: +3 (opponent watcher) = 23
+		CHECK(m.players[0].life == 26);
+		CHECK(m.players[1].life == 23);
+	}
+
+	SUBCASE("pure-mana sacrifice_self adds mana immediately and still fires when_any_creature_dies")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int vessel = add_perm(m, 0, "sac_mana_c");
+		add_perm(m, 0, "death_watcher");
+		add_perm(m, 1, "death_watcher");
+
+		REQUIRE(activate_ability(m, catalog, 0, vessel, 0));
+		CHECK(find_permanent(m, vessel) == nullptr);
+		CHECK(m.players[0].mana_pool.colored[color_index(ManaColor::red)] == 1);
+		REQUIRE(m.stack.size() == 2);
+
+		while (!m.stack.empty())
+		{
+			pass_both(m, catalog);
+		}
+		CHECK(m.players[0].life == 23);
+		CHECK(m.players[1].life == 23);
+	}
+}
+
+TEST_CASE("wave1b: land when_enters and when_land_enters parity and enters-tapped static rule")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef etb_land = make_land("etb_forest", "Grove Shrine", ManaColor::green);
+	etb_land.triggers.push_back(TriggerDef{
+		TriggerEvent::when_enters,
+		SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+	catalog.add(etb_land);
+
+	CardDef self_tap_land = make_land("self_tap_land", "Damp Clearing", ManaColor::green);
+	StaticRuleDef self_tap_rule;
+	self_tap_rule.enters_tapped_scope = PermanentScope::all_lands;
+	self_tap_land.static_rules.push_back(self_tap_rule);
+	catalog.add(self_tap_land);
+
+	CardDef tap_rule_ench;
+	tap_rule_ench.id = "tap_all_lands";
+	tap_rule_ench.name = "Root Lock";
+	tap_rule_ench.cost = parse_mana_cost("1G");
+	tap_rule_ench.type = CardType::enchantment;
+	tap_rule_ench.static_rules.push_back(self_tap_rule);
+	catalog.add(tap_rule_ench);
+
+	CardDef landfall_bear = make_creature("landfall_bear", "Landfall Bear", "1G", 2, 2);
+	landfall_bear.triggers.push_back(TriggerDef{
+		TriggerEvent::when_land_enters,
+		SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+	catalog.add(landfall_bear);
+
+	catalog.add(make_spell("ramp", "Ramp", "1G", CardType::sorcery, EffectKind::fetch_basic_land));
+	catalog.add(make_spell("copy_perm", "Mirror Copy", "1U", CardType::sorcery, EffectKind::create_token_copy, 1));
+
+	SUBCASE("4-arg play_land fires when_enters, rejects empty id, preserves undo for plain lands, and checks static enters_tapped")
+	{
+		MatchState m_empty;
+		m_empty.phase = Phase::main_1;
+		m_empty.active_player = 0;
+		m_empty.priority_player = 0;
+		m_empty.players[0].hand = { "" };
+		CardDef unnamed_land = make_land("", "Unnamed", ManaColor::green);
+		CHECK_FALSE(play_land(m_empty, 0, 0, unnamed_land));
+
+		MatchState m_plain;
+		m_plain.phase = Phase::main_1;
+		m_plain.active_player = 0;
+		m_plain.priority_player = 0;
+		m_plain.players[0].hand = { "forest" };
+		REQUIRE(play_land(m_plain, 0, 0, catalog.require("forest")));
+		CHECK(m_plain.stack.empty());
+		REQUIRE(m_plain.players[0].undo_stack.size() == 1);
+		CHECK(m_plain.players[0].undo_stack[0].kind == UndoActionKind::play_land);
+		CHECK_FALSE(m_plain.battlefield[0].tapped);
+
+		MatchState m_etb;
+		m_etb.phase = Phase::main_1;
+		m_etb.active_player = 0;
+		m_etb.priority_player = 0;
+		m_etb.players[0].hand = { "etb_forest" };
+		REQUIRE(play_land(m_etb, 0, 0, etb_land));
+		CHECK(m_etb.players[0].undo_stack.empty());
+		REQUIRE(m_etb.stack.size() == 1);
+		pass_both(m_etb, catalog);
+		CHECK(m_etb.players[0].life == 22);
+
+		// A land carrying its own enters_tapped_scope static rule is NOT bypassed by 4-arg play_land.
+		MatchState m_self_tap;
+		m_self_tap.phase = Phase::main_1;
+		m_self_tap.active_player = 0;
+		m_self_tap.priority_player = 0;
+		add_perm(m_self_tap, 1, "self_tap_land");
+		m_self_tap.players[0].hand = { "self_tap_land" };
+		REQUIRE(play_land(m_self_tap, 0, 0, self_tap_land));
+		CHECK(m_self_tap.battlefield.back().tapped);
+
+		// 5-arg play_land evaluates external battlefield enters_tapped_scope and landfall triggers.
+		MatchState m_full;
+		m_full.phase = Phase::main_1;
+		m_full.active_player = 0;
+		m_full.priority_player = 0;
+		const int lf = add_perm(m_full, 0, "landfall_bear");
+		add_perm(m_full, 1, "tap_all_lands");
+		m_full.players[0].hand = { "etb_forest" };
+		REQUIRE(play_land(m_full, catalog, 0, 0, etb_land));
+		CHECK(m_full.battlefield.back().tapped);
+		REQUIRE(m_full.stack.size() == 2);
+		while (!m_full.stack.empty())
+		{
+			pass_both(m_full, catalog);
+		}
+		CHECK(m_full.players[0].life == 22);
+		CHECK(find_permanent(m_full, lf)->plus_one_counters == 1);
+	}
+
+	SUBCASE("fetch_basic_land auto-fetch triggers both when_enters and when_land_enters")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int lf = add_perm(m, 0, "landfall_bear");
+		add_perm(m, 0, "forest");
+		add_perm(m, 0, "forest");
+		m.players[0].hand = { "ramp" };
+		m.players[0].library = { "etb_forest" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog); // resolve ramp -> auto-fetch etb_forest -> enqueue 2 triggers
+		REQUIRE(m.stack.size() == 2);
+		while (!m.stack.empty())
+		{
+			pass_both(m, catalog);
+		}
+		CHECK(m.players[0].life == 22);
+		CHECK(find_permanent(m, lf)->plus_one_counters == 1);
+	}
+
+	SUBCASE("resolve_land_fetch triggers both when_enters and when_land_enters")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int lf = add_perm(m, 0, "landfall_bear");
+		add_perm(m, 0, "forest");
+		add_perm(m, 0, "forest");
+		m.players[0].hand = { "ramp" };
+		m.players[0].library = { "plains", "etb_forest" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		REQUIRE(needs_land_fetch(m));
+		REQUIRE(resolve_land_fetch(m, catalog, 0, ManaColor::green));
+		REQUIRE(m.stack.size() == 2);
+		while (!m.stack.empty())
+		{
+			pass_both(m, catalog);
+		}
+		CHECK(m.players[0].life == 22);
+		CHECK(find_permanent(m, lf)->plus_one_counters == 1);
+	}
+
+	SUBCASE("create_token_copy of a land triggers when_enters once and when_land_enters")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int lf = add_perm(m, 0, "landfall_bear");
+		const int shrine = add_perm(m, 0, "etb_forest");
+		add_perm(m, 0, "island");
+		add_perm(m, 0, "island");
+		m.players[0].hand = { "copy_perm" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, shrine }));
+		pass_both(m, catalog);
+		REQUIRE(m.stack.size() == 2);
+		while (!m.stack.empty())
+		{
+			pass_both(m, catalog);
+		}
+		CHECK(m.players[0].life == 22);
+		CHECK(find_permanent(m, lf)->plus_one_counters == 1);
+	}
+}
+
+TEST_CASE("wave1b: armed combat_attackers phase stop with 0 attackers and re-equip priority action")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("armed combat_attackers stop opens priority with attackers_declared and skips to main_2")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		// No creatures on board at all -> 0 legal attackers.
+		set_phase_stop(m, 0, Phase::combat_attackers, true, true);
+		REQUIRE(any_phase_stop_armed(m, Phase::combat_attackers));
+
+		pass_both(m, catalog);
+		CHECK(m.phase == Phase::combat_attackers);
+		CHECK(m.combat.attackers_declared);
+		CHECK(m.combat.attackers.empty());
+		CHECK(m.priority_player == 0);
+		CHECK_FALSE(needs_attacker_declaration(m));
+
+		pass_both(m, catalog);
+		CHECK(m.phase == Phase::main_2);
+		CHECK(m.priority_player == 0);
+	}
+
+	SUBCASE("has_any_legal_priority_action includes re-equipping already-attached equipment only when another host exists")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int blade_id = add_perm(m, 0, "blade");
+		const int host_1 = add_perm(m, 0, "bear");
+		find_permanent(m, blade_id)->attached_to = host_1;
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "plains");
+		// Tap lands? No, keep them untapped so equip is affordable; player already played a land.
+		m.players[0].lands_played_this_turn = 1;
+
+		// Only host_1 exists (already equipped) -> no legal re-equip action.
+		CHECK_FALSE(has_any_legal_priority_action(m, catalog, 0));
+
+		// Adding a second friendly creature unlocks re-equipping blade_id -> priority action true.
+		add_perm(m, 0, "bear");
+		CHECK(has_any_legal_priority_action(m, catalog, 0));
+	}
+}
+
+TEST_CASE("wave1b: compute_open_mana handles lands, dorks, rocks, Treasures, exclusions, and leaves auto-tap land-only")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef mana_dork = make_creature("mana_dork", "Leaf Tender", "G", 0, 1);
+	ActivatedAbilityDef dork_ab;
+	dork_ab.label = "Add G";
+	dork_ab.tap = true;
+	dork_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green };
+	mana_dork.activated_abilities.push_back(dork_ab);
+	catalog.add(mana_dork);
+
+	CardDef hasty_dork = make_creature("hasty_dork", "Swift Tender", "G", 1, 1, { Keyword::haste });
+	hasty_dork.activated_abilities.push_back(dork_ab);
+	catalog.add(hasty_dork);
+
+	CardDef mana_rock;
+	mana_rock.id = "mana_rock";
+	mana_rock.name = "Brass Signet";
+	mana_rock.cost = parse_mana_cost("2");
+	mana_rock.type = CardType::artifact;
+	ActivatedAbilityDef rock_ab;
+	rock_ab.label = "Add 2";
+	rock_ab.tap = true;
+	rock_ab.effect = SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target };
+	mana_rock.activated_abilities.push_back(rock_ab);
+	catalog.add(mana_rock);
+
+	CardDef treasure;
+	treasure.id = "treasure_tok";
+	treasure.name = "Treasure";
+	treasure.type = CardType::artifact;
+	treasure.is_token = true;
+	ActivatedAbilityDef tr_red;
+	tr_red.label = "Sac for R";
+	tr_red.tap = true;
+	tr_red.sacrifice_self = true;
+	tr_red.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red };
+	ActivatedAbilityDef tr_white = tr_red;
+	tr_white.label = "Sac for W";
+	tr_white.effect.mana_color = ManaColor::white;
+	treasure.activated_abilities = { tr_red, tr_white };
+	catalog.add(treasure);
+
+	CardDef excluded_rock;
+	excluded_rock.id = "excl_rock";
+	excluded_rock.name = "Filtered Relic";
+	excluded_rock.cost = parse_mana_cost("1");
+	excluded_rock.type = CardType::artifact;
+	ActivatedAbilityDef once_ab;
+	once_ab.label = "Once U";
+	once_ab.once_per_turn = true;
+	once_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::blue };
+	ActivatedAbilityDef costed_ab;
+	costed_ab.label = "Filter BB";
+	costed_ab.mana_cost = parse_mana_cost("1");
+	costed_ab.effect = SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target, {}, ManaColor::black };
+	ActivatedAbilityDef sorc_ab;
+	sorc_ab.label = "Sorcery W";
+	sorc_ab.sorcery_speed = true;
+	sorc_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::white };
+	excluded_rock.activated_abilities = { once_ab, costed_ab, sorc_ab };
+	catalog.add(excluded_rock);
+
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	m.players[0].mana_pool.add(ManaColor::blue, 1);
+
+	add_perm(m, 0, "forest");                           // +1 land (G)
+	add_perm(m, 0, "mana_dork", true);                  // summoning-sick -> excluded
+	add_perm(m, 0, "hasty_dork", true);                 // haste -> +1 non-land (G)
+	const int tapped_dork = add_perm(m, 0, "mana_dork", false);
+	find_permanent(m, tapped_dork)->tapped = true;      // tapped -> excluded
+	const int rock_id = add_perm(m, 0, "mana_rock", true); // artifact ignores sickness -> +2 colorless
+	const int tr_id = add_perm(m, 0, "treasure_tok", true); // merged mutually exclusive -> +1 (R/W, sac)
+	const int excl_id = add_perm(m, 0, "excl_rock", false);
+	find_permanent(m, excl_id)->activated_mask_this_turn = 1u; // once_ab spent; costed_ab excluded; sorc_ab active in main_1
+
+	const OpenManaSummary sum = compute_open_mana(m, catalog, 0);
+	CHECK(sum.pool_mana == 1);
+	CHECK(sum.land_mana == 1);
+	CHECK(sum.non_land_mana == 5); // hasty_dork(1) + rock(2) + treasure(1) + sorc_ab(1)
+	CHECK(sum.total_mana == 7);
+	CHECK(sum.colored_sources[color_index(ManaColor::green)] == 2); // forest + hasty_dork
+	CHECK(sum.colored_sources[color_index(ManaColor::red)] == 1);   // treasure (not double-counted)
+	CHECK(sum.colored_sources[color_index(ManaColor::white)] == 2); // treasure + sorc_ab
+	CHECK(sum.colored_sources[color_index(ManaColor::blue)] == 0);  // once_ab spent; pool mana is not a battlefield source
+	CHECK(sum.colored_sources[color_index(ManaColor::black)] == 0); // costed_ab excluded
+	CHECK(sum.colorless_sources == 2);
+
+	bool found_rock = false;
+	bool found_treasure = false;
+	for (const OpenManaProducer& prod : sum.producers)
+	{
+		if (prod.permanent_id == rock_id)
+		{
+			found_rock = true;
+			CHECK_FALSE(prod.is_land);
+			CHECK(prod.is_ability);
+			CHECK_FALSE(prod.requires_sacrifice);
+			CHECK(prod.amount == 2);
+			CHECK(prod.colorless_amount == 2);
+		}
+		if (prod.permanent_id == tr_id)
+		{
+			CHECK_FALSE(found_treasure); // exactly one merged producer entry
+			found_treasure = true;
+			CHECK_FALSE(prod.is_land);
+			CHECK(prod.is_ability);
+			CHECK(prod.requires_sacrifice);
+			CHECK(prod.amount == 1);
+			CHECK(prod.colors.size() == 2);
+		}
+	}
+	CHECK(found_rock);
+	CHECK(found_treasure);
+
+	// Outside main empty-stack window, sorcery-speed mana ability is excluded.
+	m.phase = Phase::combat_attackers;
+	const OpenManaSummary combat_sum = compute_open_mana(m, catalog, 0);
+	CHECK(combat_sum.non_land_mana == 4);
+	CHECK(combat_sum.colored_sources[color_index(ManaColor::white)] == 1);
+
+	// Invalid player returns empty summary.
+	const OpenManaSummary invalid_sum = compute_open_mana(m, catalog, 2);
+	CHECK(invalid_sum.total_mana == 0);
+	CHECK(invalid_sum.producers.empty());
+
+	// plan_auto_tap remains land-only (does not auto-tap dorks/rocks or sacrifice Treasures).
+	m.phase = Phase::main_1;
+	m.players[0].mana_pool = {};
+	CHECK_FALSE(plan_auto_tap(m, catalog, 0, parse_mana_cost("1G")).has_value());
+	CHECK_FALSE(compute_mana_shortfall(m, catalog, 0, parse_mana_cost("1G")).affordable);
+}
+
+TEST_CASE("wave1b: CostModifierDef on equip/cycle/abilities and static ward_delta on triggers and non-creatures")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef discount_ench;
+	discount_ench.id = "ab_discount";
+	discount_ench.name = "Forge Discount";
+	discount_ench.cost = parse_mana_cost("1W");
+	discount_ench.type = CardType::enchantment;
+	CostModifierDef ab_mod;
+	ab_mod.scope = CostModifierScope::controller_abilities;
+	ab_mod.generic_delta = -1;
+	discount_ench.cost_modifiers.push_back(ab_mod);
+	catalog.add(discount_ench);
+
+	CardDef tax_ench;
+	tax_ench.id = "ab_tax";
+	tax_ench.name = "Heavy Gears";
+	tax_ench.cost = parse_mana_cost("1W");
+	tax_ench.type = CardType::enchantment;
+	CostModifierDef tax_mod;
+	tax_mod.scope = CostModifierScope::controller_abilities;
+	tax_mod.generic_delta = 1;
+	tax_ench.cost_modifiers.push_back(tax_mod);
+	catalog.add(tax_ench);
+
+	CardDef cycler = make_creature("cycler_2", "Scout", "2R", 2, 2);
+	cycler.cycling_cost = parse_mana_cost("2");
+	catalog.add(cycler);
+
+	CardDef ping_ab_art;
+	ping_ab_art.id = "ping_art";
+	ping_ab_art.name = "Spark Wand";
+	ping_ab_art.cost = parse_mana_cost("1");
+	ping_ab_art.type = CardType::artifact;
+	ActivatedAbilityDef ping_ab;
+	ping_ab.label = "Ping 1";
+	ping_ab.mana_cost = parse_mana_cost("2");
+	ping_ab.tap = true;
+	ping_ab.effect = SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any };
+	ping_ab_art.activated_abilities.push_back(ping_ab);
+	catalog.add(ping_ab_art);
+
+	CardDef warded_supp;
+	warded_supp.id = "warded_totem";
+	warded_supp.name = "Ward Relic";
+	warded_supp.cost = parse_mana_cost("2");
+	warded_supp.type = CardType::artifact;
+	warded_supp.ward_cost = 2;
+	catalog.add(warded_supp);
+
+	CardDef ward_aura_ench;
+	ward_aura_ench.id = "ward_banner";
+	ward_aura_ench.name = "Aegis Banner";
+	ward_aura_ench.cost = parse_mana_cost("1W");
+	ward_aura_ench.type = CardType::enchantment;
+	StaticBuffDef ward_buff;
+	ward_buff.scope = StaticBuffScope::friendly_creatures;
+	ward_buff.ward_delta = 2;
+	ward_aura_ench.static_buffs.push_back(ward_buff);
+	catalog.add(ward_aura_ench);
+
+	CardDef ward_bear = make_creature("ward_bear", "Warded Bear", "1G", 2, 2);
+	ward_bear.ward_cost = 1;
+	catalog.add(ward_bear);
+
+	CardDef huge_ward_bear = make_creature("huge_ward", "Infinite Ward", "1G", 2, 2);
+	huge_ward_bear.ward_cost = std::numeric_limits<int>::max() - 1;
+	catalog.add(huge_ward_bear);
+
+	CardDef huge_ward_aura;
+	huge_ward_aura.id = "huge_ward_aura";
+	huge_ward_aura.name = "Huge Ward Aura";
+	huge_ward_aura.cost = parse_mana_cost("1W");
+	huge_ward_aura.type = CardType::enchantment;
+	huge_ward_aura.is_aura = true;
+	huge_ward_aura.grants_ward_cost = 100;
+	catalog.add(huge_ward_aura);
+
+	SUBCASE("CostModifierDef controller_abilities discounts and taxes equip, cycle, and activated abilities")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int blade_id = add_perm(m, 0, "blade"); // equip_cost = 2
+		const int bear_id = add_perm(m, 0, "bear");
+		const int wand_id = add_perm(m, 0, "ping_art");
+		add_perm(m, 0, "ab_discount");
+		add_perm(m, 0, "plains");
+		m.players[0].hand = { "cycler_2" };
+		m.players[0].library = { "mountain" };
+
+		CHECK(effective_equip_cost(m, catalog, 0, catalog.require("blade")).generic == 1);
+		CHECK(effective_cycling_cost(m, catalog, 0, cycler).generic == 1);
+		CHECK(effective_ability_cost(m, catalog, 0, ping_ab, {}, &ping_ab_art).generic == 1);
+
+		// With 1 land, discounted cycling succeeds and taps that 1 land.
+		CHECK(can_cycle_card(m, catalog, 0, 0));
+		REQUIRE(cycle_card(m, catalog, 0, 0));
+		CHECK(m.players[0].hand.size() == 1);
+		CHECK(m.players[0].hand[0] == "mountain");
+
+		// Untap and verify discounted equip succeeds with 1 land (puts equip ability on stack).
+		for (Permanent& p : m.battlefield) p.tapped = false;
+		CHECK(can_activate_equip(m, catalog, 0, blade_id, bear_id));
+		REQUIRE(activate_equip(m, catalog, 0, blade_id, bear_id));
+		pass_both(m, catalog);
+		CHECK(find_permanent(m, blade_id)->attached_to == bear_id);
+
+		// Add two tax enchantments (net +1) -> equip cost becomes 3, cycling becomes 3.
+		add_perm(m, 0, "ab_tax");
+		add_perm(m, 0, "ab_tax");
+		const int bear_2 = add_perm(m, 0, "bear");
+		add_perm(m, 0, "plains"); // 2 lands total
+		for (Permanent& p : m.battlefield) p.tapped = false;
+		m.players[0].hand = { "cycler_2" };
+		CHECK(effective_equip_cost(m, catalog, 0, catalog.require("blade")).generic == 3);
+		CHECK(effective_cycling_cost(m, catalog, 0, cycler).generic == 3);
+		CHECK_FALSE(can_activate_equip(m, catalog, 0, blade_id, bear_2));
+		CHECK_FALSE(activate_equip(m, catalog, 0, blade_id, bear_2));
+		CHECK_FALSE(can_cycle_card(m, catalog, 0, 0));
+		CHECK_FALSE(cycle_card(m, catalog, 0, 0));
+		CHECK(effective_ability_cost(m, catalog, 0, ping_ab, {}, &ping_ab_art).generic == 3);
+		CHECK_FALSE(can_activate_ability(m, catalog, 0, wand_id, 0));
+	}
+
+	SUBCASE("effective_ward_cost clamps INT_MAX overflow and is enforced on triggered abilities for creatures and non-creatures")
+	{
+		MatchState m_ovf;
+		const int hb = add_perm(m_ovf, 0, "huge_ward");
+		const int ha = add_perm(m_ovf, 0, "huge_ward_aura");
+		find_permanent(m_ovf, ha)->attached_to = hb;
+		add_perm(m_ovf, 0, "ward_banner");
+		CHECK(effective_ward_cost(m_ovf, *find_permanent(m_ovf, hb), catalog) ==
+			std::numeric_limits<int>::max());
+
+		// Creature target with base ward 1 + static ward_delta 2 = 3.
+		MatchState m_trig;
+		m_trig.phase = Phase::main_1;
+		m_trig.active_player = 0;
+		m_trig.priority_player = 0;
+		const int target_c = add_perm(m_trig, 1, "ward_bear");
+		add_perm(m_trig, 1, "ward_banner");
+		CHECK(effective_ward_cost(m_trig, *find_permanent(m_trig, target_c), catalog) == 3);
+
+		PendingTrigger c_trig;
+		c_trig.controller = 0;
+		c_trig.source_card_id = "spark_etb";
+		c_trig.source_permanent_id = 99;
+		c_trig.event = TriggerEvent::when_enters;
+		c_trig.effect = SpellEffect{ EffectKind::destroy_creature, 0, 0, 0, EffectTarget::creature };
+		m_trig.pending_triggers.push_back(c_trig);
+
+		add_perm(m_trig, 0, "plains");
+		add_perm(m_trig, 0, "plains");
+		CHECK(legal_targets_for_pending_trigger(m_trig, catalog, c_trig).empty());
+		CHECK_FALSE(choose_trigger_target(m_trig, catalog, 0, Target{ TargetKind::permanent, target_c }));
+
+		add_perm(m_trig, 0, "plains"); // 3 open mana
+		const std::vector<Target> c_targets = legal_targets_for_pending_trigger(m_trig, catalog, c_trig);
+		REQUIRE(c_targets.size() == 1);
+		CHECK(c_targets[0] == Target{ TargetKind::permanent, target_c });
+		REQUIRE(choose_trigger_target(m_trig, catalog, 0, Target{ TargetKind::permanent, target_c }));
+		int tapped_lands = 0;
+		for (const Permanent& p : m_trig.battlefield)
+		{
+			if (p.controller == 0 && p.tapped) ++tapped_lands;
+		}
+		CHECK(tapped_lands == 3);
+
+		// Non-creature permanent target with ward 2.
+		MatchState m_supp;
+		m_supp.phase = Phase::main_1;
+		m_supp.active_player = 0;
+		m_supp.priority_player = 0;
+		const int supp_id = add_perm(m_supp, 1, "warded_totem");
+		PendingTrigger s_trig;
+		s_trig.controller = 0;
+		s_trig.source_card_id = "spark_etb";
+		s_trig.source_permanent_id = 99;
+		s_trig.event = TriggerEvent::when_enters;
+		s_trig.effect = SpellEffect{ EffectKind::destroy_support, 0, 0, 0, EffectTarget::default_target };
+		m_supp.pending_triggers.push_back(s_trig);
+
+		add_perm(m_supp, 0, "plains");
+		CHECK(legal_targets_for_pending_trigger(m_supp, catalog, s_trig).empty());
+		CHECK_FALSE(choose_trigger_target(m_supp, catalog, 0, Target{ TargetKind::permanent, supp_id }));
+
+		add_perm(m_supp, 0, "plains");
+		const std::vector<Target> s_targets = legal_targets_for_pending_trigger(m_supp, catalog, s_trig);
+		REQUIRE(s_targets.size() == 1);
+		CHECK(s_targets[0] == Target{ TargetKind::permanent, supp_id });
+		REQUIRE(choose_trigger_target(m_supp, catalog, 0, Target{ TargetKind::permanent, supp_id }));
+		int supp_tapped = 0;
+		for (const Permanent& p : m_supp.battlefield)
+		{
+			if (p.controller == 0 && p.tapped) ++supp_tapped;
+		}
+		CHECK(supp_tapped == 2);
+	}
+}
+
+TEST_CASE("wave1b: AI main-1 burn hold via effects[], Ward/X reservation, bounded instant lookahead, and cached posture")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef bolt_arr;
+	bolt_arr.id = "bolt_arr";
+	bolt_arr.name = "Array Bolt";
+	bolt_arr.cost = parse_mana_cost("R");
+	bolt_arr.type = CardType::instant;
+	bolt_arr.flashback_cost = parse_mana_cost("R");
+	bolt_arr.effects = {
+		SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any },
+	};
+	catalog.add(bolt_arr);
+
+	CardDef instant_kill = make_spell("instant_kill", "Instant Doom", "1B", CardType::instant, EffectKind::destroy_creature);
+	catalog.add(instant_kill);
+
+	CardDef ward_creature = make_creature("ward2_bear", "Warded Bear", "1G", 2, 2);
+	ward_creature.ward_cost = 2;
+	catalog.add(ward_creature);
+
+	CardDef x_burn;
+	x_burn.id = "x_burn";
+	x_burn.name = "Blaze X";
+	x_burn.cost = parse_mana_cost("R");
+	x_burn.has_x_cost = true;
+	x_burn.type = CardType::instant;
+	x_burn.effect = SpellEffect{ EffectKind::deal_damage, 0, 0, 0, EffectTarget::creature, {}, std::nullopt, true };
+	catalog.add(x_burn);
+
+	CardDef x_burn_any = x_burn;
+	x_burn_any.id = "x_burn_any";
+	x_burn_any.name = "Flare X";
+	x_burn_any.effect.target = EffectTarget::any;
+	catalog.add(x_burn_any);
+
+	SUBCASE("master AI holds non-lethal instant burn defined via effects[] in hand and graveyard flashback")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "mountain");
+		m.players[0].hand = { "bolt_arr" };
+		m.players[1].life = 10;
+		CHECK(choose_ai_action(m, catalog, 0, AiDifficulty::master).kind == AiActionKind::pass);
+
+		// Lethal burn defined via effects[] is cast immediately in main_1.
+		m.players[1].life = 2;
+		CHECK(choose_ai_action(m, catalog, 0, AiDifficulty::master).kind == AiActionKind::cast_spell);
+
+		// Graveyard flashback non-lethal burn defined via effects[] is held in main_1.
+		m.players[0].hand.clear();
+		m.players[0].graveyard = { "bolt_arr" };
+		m.players[1].life = 10;
+		CHECK(choose_ai_action(m, catalog, 0, AiDifficulty::master).kind == AiActionKind::pass);
+	}
+
+	SUBCASE("compute_reserved_mana_plan accounts for Ward and X cost")
+	{
+		// Ward-aware reservation: instant_kill (1B) vs ward 2 creature = 3B (4 total).
+		// In main_2 with 4 lands, master reserves 3B and must pass instead of casting bear (1G).
+		MatchState m_ward;
+		m_ward.phase = Phase::main_2;
+		m_ward.active_player = 0;
+		m_ward.priority_player = 0;
+		add_perm(m_ward, 0, "swamp");
+		add_perm(m_ward, 0, "forest");
+		add_perm(m_ward, 0, "plains");
+		add_perm(m_ward, 0, "plains");
+		add_perm(m_ward, 1, "ward2_bear");
+		m_ward.players[0].hand = { "instant_kill", "bear" };
+		AiThinkJob job_ward;
+		begin_ai_think(job_ward, m_ward, 0, AiDifficulty::master);
+		(void)step_ai_think(job_ward, m_ward, catalog, 1);
+		REQUIRE(job_ward.has_reserved_mana);
+		CHECK(job_ward.reserved_hand_index == 0);
+		CHECK(job_ward.reserved_mana.generic == 3);
+		CHECK(job_ward.reserved_mana.colored[color_index(ManaColor::black)] == 1);
+		CHECK(job_ward.reserved_mana.total() == 4);
+		CHECK(choose_ai_action(m_ward, catalog, 0, AiDifficulty::master).kind == AiActionKind::pass);
+
+		// With 6 lands (enough for bear AND 3B warded kill), AI casts bear.
+		add_perm(m_ward, 0, "plains");
+		add_perm(m_ward, 0, "plains");
+		const AiDecision ward_dec_rich = choose_ai_action(m_ward, catalog, 0, AiDifficulty::master);
+		CHECK(ward_dec_rich.kind == AiActionKind::cast_spell);
+		CHECK(ward_dec_rich.hand_index == 1);
+
+		// X-aware reservation: creature-targeted x_burn (XR) vs 2/2 creature needs X=2 -> 2R (3 total).
+		// With 3 lands in main_2, master reserves 2R and does not cast bear (1G, hand_index 1).
+		MatchState m_x;
+		m_x.phase = Phase::main_2;
+		m_x.active_player = 0;
+		m_x.priority_player = 0;
+		add_perm(m_x, 0, "mountain");
+		add_perm(m_x, 0, "forest");
+		add_perm(m_x, 0, "plains");
+		add_perm(m_x, 1, "bear");
+		m_x.players[0].hand = { "x_burn", "bear" };
+		AiThinkJob job_x;
+		begin_ai_think(job_x, m_x, 0, AiDifficulty::master);
+		(void)step_ai_think(job_x, m_x, catalog, 1);
+		REQUIRE(job_x.has_reserved_mana);
+		CHECK(job_x.reserved_hand_index == 0);
+		CHECK(job_x.reserved_mana.generic == 2);
+		CHECK(job_x.reserved_mana.colored[color_index(ManaColor::red)] == 1);
+		CHECK(job_x.reserved_mana.total() == 3);
+		const AiDecision x_dec_tight = choose_ai_action(m_x, catalog, 0, AiDifficulty::master);
+		CHECK_FALSE((x_dec_tight.kind == AiActionKind::cast_spell && x_dec_tight.hand_index == 1));
+
+		// With 5 lands (enough for bear AND 2R X-burn), AI is free to cast spells.
+		add_perm(m_x, 0, "plains");
+		add_perm(m_x, 0, "plains");
+		CHECK(choose_ai_action(m_x, catalog, 0, AiDifficulty::master).kind == AiActionKind::cast_spell);
+
+		// For EffectTarget::any X-burn, compute_reactive_reserve_cost() takes the minimum cost
+		// across legal targets (including opponent player at base X=1 -> 1R).
+		MatchState m_x_any;
+		m_x_any.phase = Phase::main_2;
+		m_x_any.active_player = 0;
+		m_x_any.priority_player = 0;
+		add_perm(m_x_any, 0, "mountain");
+		add_perm(m_x_any, 0, "forest");
+		add_perm(m_x_any, 0, "plains");
+		add_perm(m_x_any, 1, "bear");
+		m_x_any.players[0].hand = { "x_burn_any", "bear" };
+		AiThinkJob job_x_any;
+		begin_ai_think(job_x_any, m_x_any, 0, AiDifficulty::master);
+		(void)step_ai_think(job_x_any, m_x_any, catalog, 1);
+		REQUIRE(job_x_any.has_reserved_mana);
+		CHECK(job_x_any.reserved_mana.generic == 1);
+		CHECK(job_x_any.reserved_mana.colored[color_index(ManaColor::red)] == 1);
+		CHECK(job_x_any.reserved_mana.total() == 2);
+	}
+
+	SUBCASE("bounded instant/flash 1-ply lookahead caps instant_sims_executed at 6 and caches BoardPosture in AiThinkJob")
+	{
+		CardDef flash_bear = make_creature("flash_bear", "Ambush Bear", "1G", 2, 2, { Keyword::flash });
+		catalog.add(flash_bear);
+
+		MatchState m;
+		m.phase = Phase::end;
+		m.active_player = 1;
+		m.priority_player = 0;
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(m, 0, "forest");
+			add_perm(m, 0, "island");
+			add_perm(m, 0, "plains");
+			add_perm(m, 0, "mountain");
+		}
+		add_perm(m, 0, "giant"); // 3/4
+		add_perm(m, 1, "bear");  // 2/2
+		add_perm(m, 1, "island");
+		add_perm(m, 1, "island");
+		m.players[0].hand = {
+			"flash_bear", "flash_bear", "flash_bear", "flash_bear",
+			"bolt", "bolt", "heal", "heal",
+		};
+		m.players[0].library = { "plains", "forest" };
+		m.players[1].library = { "plains", "forest" };
+		m.players[0].life = 10;
+		m.players[1].life = 12;
+
+		AiThinkJob job;
+		begin_ai_think(job, m, 0, AiDifficulty::veteran);
+		REQUIRE_FALSE(step_ai_think(job, m, catalog, 1));
+		// Verify cached BoardPosture fields populated on first tick.
+		CHECK(job.stage != AiThinkStage::init);
+		CHECK(job.my_creatures == 1);
+		CHECK(job.opp_creatures == 1);
+		CHECK(job.my_power == 3);
+		CHECK(job.opp_power == 2);
+		CHECK(job.my_clock == 4);  // ceil(12 / 3)
+		CHECK(job.opp_clock == 5); // ceil(10 / 2)
+		CHECK(job.opp_untapped_lands == 2);
+		CHECK_FALSE(job.combat_non_trivial); // opponent's end step -> no own ready attacker
+		CHECK(job.instant_sims_executed == 1);
+
+		// Confirm combat_non_trivial is also cached accurately during own main_1.
+		MatchState m_m1 = m;
+		m_m1.phase = Phase::main_1;
+		m_m1.active_player = 0;
+		m_m1.priority_player = 0;
+		AiThinkJob job_m1;
+		begin_ai_think(job_m1, m_m1, 0, AiDifficulty::veteran);
+		(void)step_ai_think(job_m1, m_m1, catalog, 1);
+		CHECK(job_m1.combat_non_trivial);
+
+		int ticks = 1;
+		while (!job.ready && ticks < 32)
+		{
+			(void)step_ai_think(job, m, catalog, 1);
+			++ticks;
+		}
+		REQUIRE(job.ready);
+		CHECK(job.instant_sims_executed == 6);
+		CHECK(job.sims_executed >= 6);
+
+		// Multi-tick budgeted step matches synchronous choose_ai_action.
+		const AiDecision sync_dec = choose_ai_action(m, catalog, 0, AiDifficulty::veteran);
+		CHECK(job.best_decision.kind == sync_dec.kind);
+		CHECK(job.best_decision.summary == sync_dec.summary);
+
+		// Reset clears cached posture fields and instant_sims_executed.
+		job.reset();
+		CHECK(job.my_power == 0);
+		CHECK(job.opp_power == 0);
+		CHECK(job.opp_untapped_lands == 0);
+		CHECK(job.instant_sims_executed == 0);
+	}
+}
+
+TEST_CASE("wave1b: check_match_invariants extensions and apply_command false returns")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("check_match_invariants catches unknown catalog card IDs across zones")
+	{
+		std::string err;
+
+		MatchState bad_lib;
+		bad_lib.players[0].library = { "missing_card" };
+		CHECK_FALSE(check_match_invariants(bad_lib, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_hand;
+		bad_hand.players[0].hand = { "missing_card" };
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_hand, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_gy;
+		bad_gy.players[0].graveyard = { "missing_card" };
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_gy, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_exile;
+		bad_exile.players[0].exile = { "missing_card" };
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_exile, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_bf;
+		add_perm(bad_bf, 0, "missing_card");
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_bf, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_stack;
+		StackItem si;
+		si.stack_id = bad_stack.next_stack_id++;
+		si.card_id = "missing_card";
+		bad_stack.stack.push_back(si);
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_stack, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_stack_tgt;
+		StackItem si2;
+		si2.stack_id = bad_stack_tgt.next_stack_id++;
+		si2.card_id = "bolt";
+		si2.target_card_id = "missing_card";
+		bad_stack_tgt.stack.push_back(si2);
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_stack_tgt, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_trig;
+		PendingTrigger pt;
+		pt.controller = 0;
+		pt.source_card_id = "missing_card";
+		bad_trig.pending_triggers.push_back(pt);
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_trig, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_scry;
+		bad_scry.pending_scry = PendingScry{ 0, { "missing_card" }, {}, {}, {}, 0, "", "" };
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_scry, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_scry_after;
+		bad_scry_after.pending_scry = PendingScry{ 0, { "plains" }, {}, {}, {}, 0, "", "missing_card" };
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_scry_after, catalog, &err));
+		CHECK_FALSE(err.empty());
+	}
+
+	SUBCASE("check_match_invariants catches slot cap violations and bad equipment controller")
+	{
+		std::string err;
+
+		MatchState over_creatures;
+		over_creatures.max_creature_slots = 1;
+		add_perm(over_creatures, 0, "bear");
+		add_perm(over_creatures, 0, "bear");
+		CHECK_FALSE(check_match_invariants(over_creatures, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState over_supports;
+		over_supports.max_support_slots = 1;
+		add_perm(over_supports, 0, "totem");
+		add_perm(over_supports, 0, "banner");
+		err.clear();
+		CHECK_FALSE(check_match_invariants(over_supports, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		MatchState bad_equip_ctrl;
+		const int blade_id = add_perm(bad_equip_ctrl, 0, "blade");
+		const int opp_bear = add_perm(bad_equip_ctrl, 1, "bear");
+		find_permanent(bad_equip_ctrl, blade_id)->attached_to = opp_bear;
+		err.clear();
+		CHECK_FALSE(check_match_invariants(bad_equip_ctrl, catalog, &err));
+		CHECK_FALSE(err.empty());
+
+		// Same equipment attached to friendly creature passes invariants.
+		const int own_bear = add_perm(bad_equip_ctrl, 0, "bear");
+		find_permanent(bad_equip_ctrl, blade_id)->attached_to = own_bear;
+		CHECK(check_match_invariants(bad_equip_ctrl, catalog, &err));
+	}
+
+	SUBCASE("check_match_invariants validates undo_stack entries")
+	{
+		MatchState valid;
+		valid.phase = Phase::main_1;
+		valid.active_player = 0;
+		valid.priority_player = 0;
+		valid.players[0].hand = { "forest" };
+		REQUIRE(play_land(valid, catalog, 0, 0, catalog.require("forest")));
+		std::string err;
+		REQUIRE(check_match_invariants(valid, catalog, &err));
+
+		// Invalid kind
+		MatchState bad_kind = valid;
+		bad_kind.players[0].undo_stack[0].kind = static_cast<UndoActionKind>(99);
+		CHECK_FALSE(check_match_invariants(bad_kind, catalog, &err));
+
+		// Out-of-bounds permanent_id
+		MatchState bad_pid = valid;
+		bad_pid.players[0].undo_stack[0].permanent_id = 0;
+		CHECK_FALSE(check_match_invariants(bad_pid, catalog, &err));
+
+		// Invalid turn_number / consecutive passes
+		MatchState bad_turn = valid;
+		bad_turn.players[0].undo_stack[0].turn_number = 0;
+		CHECK_FALSE(check_match_invariants(bad_turn, catalog, &err));
+
+		MatchState bad_passes = valid;
+		bad_passes.players[0].undo_stack[0].prev_consecutive_passes = 3;
+		CHECK_FALSE(check_match_invariants(bad_passes, catalog, &err));
+
+		// Negative mana fields
+		MatchState bad_pool = valid;
+		bad_pool.players[0].undo_stack[0].prev_mana_pool.colorless = -1;
+		CHECK_FALSE(check_match_invariants(bad_pool, catalog, &err));
+
+		// Unknown card_id in undo entry
+		MatchState bad_card = valid;
+		bad_card.players[0].undo_stack[0].card_id = "missing_card";
+		CHECK_FALSE(check_match_invariants(bad_card, catalog, &err));
+
+		// Invalid play_land fields
+		MatchState bad_play_land = valid;
+		bad_play_land.players[0].undo_stack[0].ability_index = 0;
+		CHECK_FALSE(check_match_invariants(bad_play_land, catalog, &err));
+
+		// Invalid tap_land fields
+		MatchState bad_tap = valid;
+		bad_tap.players[0].undo_stack[0].kind = UndoActionKind::tap_land;
+		bad_tap.players[0].undo_stack[0].colors_added.clear();
+		CHECK_FALSE(check_match_invariants(bad_tap, catalog, &err));
+
+		// Invalid mana_ability fields
+		MatchState bad_mana_ab = valid;
+		bad_mana_ab.players[0].undo_stack[0].kind = UndoActionKind::mana_ability;
+		bad_mana_ab.players[0].undo_stack[0].ability_index = -1;
+		CHECK_FALSE(check_match_invariants(bad_mana_ab, catalog, &err));
+
+		MatchState bad_mana_ab_tap = valid;
+		bad_mana_ab_tap.players[0].undo_stack[0].kind = UndoActionKind::mana_ability;
+		bad_mana_ab_tap.players[0].undo_stack[0].ability_index = 0;
+		bad_mana_ab_tap.players[0].undo_stack[0].auto_tapped_perm_ids = { 9999 };
+		CHECK_FALSE(check_match_invariants(bad_mana_ab_tap, catalog, &err));
+	}
+
+	SUBCASE("apply_command returns false cleanly for invalid undo_all_manual_land_taps, set_phase_stop, and set_auto_pass_mode")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int f1 = add_perm(m, 0, "forest");
+
+		// undo_all_manual_land_taps with nothing tapped returns false.
+		MatchCommand undo_cmd;
+		undo_cmd.kind = CommandKind::undo_all_manual_land_taps;
+		undo_cmd.player = 0;
+		CHECK_FALSE(apply_command(m, catalog, undo_cmd));
+
+		// After a manual tap, undo_all_manual_land_taps returns true and untaps.
+		REQUIRE(tap_land_for_mana(m, catalog, 0, f1));
+		CHECK(apply_command(m, catalog, undo_cmd));
+		CHECK_FALSE(find_permanent(m, f1)->tapped);
+
+		// Second call returns false again.
+		CHECK_FALSE(apply_command(m, catalog, undo_cmd));
+
+		// set_phase_stop validation.
+		MatchCommand stop_cmd;
+		stop_cmd.kind = CommandKind::set_phase_stop;
+		stop_cmd.player = 0;
+		stop_cmd.target_phase = Phase::combat_attackers;
+		stop_cmd.own_turn = true;
+		stop_cmd.flag = true;
+		CHECK(apply_command(m, catalog, stop_cmd));
+
+		stop_cmd.player = 2;
+		CHECK_FALSE(apply_command(m, catalog, stop_cmd));
+
+		stop_cmd.player = 0;
+		stop_cmd.target_phase = static_cast<Phase>(99);
+		CHECK_FALSE(apply_command(m, catalog, stop_cmd));
+
+		// set_auto_pass_mode validation.
+		MatchCommand ap_cmd;
+		ap_cmd.kind = CommandKind::set_auto_pass_mode;
+		ap_cmd.player = 0;
+		ap_cmd.auto_pass_mode = AutoPassMode::hold_priority_once;
+		CHECK(apply_command(m, catalog, ap_cmd));
+
+		ap_cmd.player = -1;
+		CHECK_FALSE(apply_command(m, catalog, ap_cmd));
+
+		ap_cmd.player = 0;
+		ap_cmd.auto_pass_mode = static_cast<AutoPassMode>(99);
+		CHECK_FALSE(apply_command(m, catalog, ap_cmd));
+
+		// Both return false once the match is over.
+		m.winner = 0;
+		stop_cmd.target_phase = Phase::combat_attackers;
+		ap_cmd.auto_pass_mode = AutoPassMode::smart_auto;
+		CHECK_FALSE(apply_command(m, catalog, stop_cmd));
+		CHECK_FALSE(apply_command(m, catalog, ap_cmd));
+	}
+}

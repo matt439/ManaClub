@@ -746,6 +746,31 @@ namespace manaclub::rules
 					}),
 				targets.end());
 		}
+		// Enforce effective_ward_cost (base + attached + static ward_delta) on
+		// opponent permanent targets (both creatures and non-creature permanents).
+		targets.erase(
+			std::remove_if(targets.begin(), targets.end(),
+				[&state, &catalog, ctrl = trigger.controller](const Target& t)
+				{
+					if (t.kind != TargetKind::permanent)
+					{
+						return false;
+					}
+					const Permanent* perm = find_permanent(state, t.id);
+					if (perm == nullptr || perm->controller == ctrl)
+					{
+						return false;
+					}
+					const int ward = effective_ward_cost(state, *perm, catalog);
+					if (ward <= 0)
+					{
+						return false;
+					}
+					ManaCost ward_cost;
+					ward_cost.generic = ward;
+					return !plan_auto_tap_detailed(state, catalog, ctrl, ward_cost).has_value();
+				}),
+			targets.end());
 		return targets;
 	}
 
@@ -780,9 +805,71 @@ namespace manaclub::rules
 			return false;
 		}
 
+		ManaCost ward_cost;
+		std::optional<std::vector<PlannedLandTap>> ward_tap_plan;
+		if (target.kind == TargetKind::permanent)
+		{
+			const Permanent* tperm = find_permanent(state, target.id);
+			if (tperm != nullptr && tperm->controller != player)
+			{
+				const int ward = effective_ward_cost(state, *tperm, catalog);
+				if (ward > 0)
+				{
+					ward_cost.generic = ward;
+					ward_tap_plan = plan_auto_tap_detailed(state, catalog, player, ward_cost);
+					if (!ward_tap_plan.has_value())
+					{
+						return false;
+					}
+					const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+					ManaPool sim_pool = current.mana_pool;
+					for (const PlannedLandTap& tap : *ward_tap_plan)
+					{
+						const Permanent* land = find_permanent(state, tap.instance_id);
+						if (land != nullptr && !land->tapped)
+						{
+							const CardDef* land_def = catalog.find(land->card_id);
+							if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+							{
+								sim_pool.add(tap.color, 1);
+							}
+						}
+					}
+					if (!sim_pool.can_pay(ward_cost))
+					{
+						return false;
+					}
+				}
+			}
+		}
+
 		const int pre_turn = state.turn_number;
 		const Phase pre_phase = state.phase;
 		const Target original_target = target;
+		if (ward_cost.generic > 0 && ward_tap_plan.has_value())
+		{
+			PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			const std::array<int, mana_color_count> preserve_demand =
+				compute_future_demand(state, catalog, player);
+			for (const PlannedLandTap& tap : *ward_tap_plan)
+			{
+				Permanent* land = find_permanent(state, tap.instance_id);
+				if (land != nullptr && !land->tapped)
+				{
+					const CardDef* land_def = catalog.find(land->card_id);
+					if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+					{
+						land->tapped = true;
+						current.mana_pool.add(tap.color, 1);
+					}
+				}
+			}
+			if (!current.mana_pool.pay(ward_cost, preserve_demand))
+			{
+				return false;
+			}
+			clear_manual_mana_taps(current);
+		}
 		clear_all_undo_state(state);
 
 		StackItem item;

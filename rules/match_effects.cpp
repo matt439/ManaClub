@@ -103,6 +103,33 @@ namespace manaclub::rules
 			}
 		}
 
+		void collect_land_enters_triggers(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const std::string& land_card_id,
+			int land_instance_id,
+			std::vector<TriggerSource>& out_triggers)
+		{
+			if (const CardDef* land_def = catalog.find(land_card_id))
+			{
+				for (const TriggerDef& trig : land_def->triggers)
+				{
+					if (trig.event == TriggerEvent::when_enters)
+					{
+						out_triggers.push_back(TriggerSource{
+							controller,
+							land_card_id,
+							land_instance_id,
+							TriggerEvent::when_enters });
+						break;
+					}
+				}
+			}
+			collect_event_triggers_for_player(
+				state, catalog, controller, TriggerEvent::when_land_enters, out_triggers);
+		}
+
 		const SpellEffect* pending_trigger_target_effect(
 			const PendingTrigger& trigger) noexcept
 		{
@@ -790,13 +817,15 @@ namespace manaclub::rules
 							land.controller = controller;
 							land.tapped = true;
 							land.summoning_sick = false;
+							const int land_id = land.instance_id;
+							const std::string land_card_id = land.card_id;
 							const std::string lname = ldef->name;
 							ps.library.erase(ps.library.begin() + static_cast<std::ptrdiff_t>(i - 1));
 							state.battlefield.push_back(std::move(land));
 							shuffle_deck(ps.library, state.rng_state);
 							clear_all_undo_state(state);
-							collect_event_triggers_for_player(
-								state, catalog, controller, TriggerEvent::when_land_enters, out_triggers);
+							collect_land_enters_triggers(
+								state, catalog, controller, land_card_id, land_id, out_triggers);
 							append_log(state,
 								player_label(controller) + " fetches " + lname + " (tapped)");
 							break;
@@ -1093,6 +1122,12 @@ namespace manaclub::rules
 				}
 				for (const int entered_id : entered_ids)
 				{
+					if (is_land)
+					{
+						collect_land_enters_triggers(
+							state, catalog, controller, orig_def->id, entered_id, out_triggers);
+						continue;
+					}
 					out_triggers.push_back(TriggerSource{
 						controller,
 						orig_def->id,
@@ -1102,11 +1137,6 @@ namespace manaclub::rules
 					{
 						collect_other_creature_enters_triggers(
 							state, catalog, controller, entered_id, out_triggers);
-					}
-					if (is_land)
-					{
-						collect_event_triggers_for_player(
-							state, catalog, controller, TriggerEvent::when_land_enters, out_triggers);
 					}
 				}
 				append_log(state,
@@ -1502,6 +1532,8 @@ namespace manaclub::rules
 				land.controller = player;
 				land.tapped = true;
 				land.summoning_sick = false;
+				const int land_id = land.instance_id;
+				const std::string land_card_id = land.card_id;
 				const std::string lname = ldef->name;
 				ps.library.erase(ps.library.begin() + static_cast<std::ptrdiff_t>(i - 1));
 				state.battlefield.push_back(std::move(land));
@@ -1510,8 +1542,8 @@ namespace manaclub::rules
 				state.pending_land_fetch.reset();
 				append_log(state, player_label(player) + " fetches " + lname + " (tapped)");
 				std::vector<TriggerSource> triggers;
-				collect_event_triggers_for_player(
-					state, catalog, player, TriggerEvent::when_land_enters, triggers);
+				collect_land_enters_triggers(
+					state, catalog, player, land_card_id, land_id, triggers);
 				if (!completed.after_effects.empty())
 				{
 					EffectResolutionContext ctx;

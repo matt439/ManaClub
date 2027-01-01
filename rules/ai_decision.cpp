@@ -253,6 +253,138 @@ namespace manaclub::rules
 			return effect_priority(resolved_effects(def.effect, def.effects));
 		}
 
+		constexpr int max_instant_lookahead_sims = 6;
+		constexpr int sorcery_lookahead_steps = 16;
+		constexpr int instant_lookahead_steps = 8;
+
+		bool is_nonlethal_single_burn_instant(
+			const CardDef& def,
+			int opp_life) noexcept
+		{
+			if (def.type != CardType::instant || !def.modal_options.empty() || def.has_x_cost)
+			{
+				return false;
+			}
+			const auto eff_list = resolved_effects(def.effect, def.effects);
+			return eff_list.size() == 1 &&
+				eff_list.front().kind == EffectKind::deal_damage &&
+				opp_life > eff_list.front().amount;
+		}
+
+		std::optional<ManaCost> compute_reactive_reserve_cost(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			const BattlefieldSnapshot& snap,
+			int ai_player,
+			const CardDef& def)
+		{
+			const int base_x = def.has_x_cost ? 1 : 0;
+			if (def.type != CardType::instant || !def.modal_options.empty())
+			{
+				const ManaCost eff = effective_cast_cost_with_base(
+					state, catalog, ai_player, def.cost, {}, {}, base_x, &def);
+				if (plan_auto_tap_detailed(state, catalog, ai_player, eff).has_value())
+				{
+					return eff;
+				}
+				return std::nullopt;
+			}
+
+			const auto eff_list = resolved_effects(def.effect, def.effects);
+			const SpellEffect* primary = nullptr;
+			for (const SpellEffect& e : eff_list)
+			{
+				if (effect_requires_target(e))
+				{
+					primary = &e;
+					break;
+				}
+			}
+
+			if (primary == nullptr ||
+				primary->kind == EffectKind::counter_spell ||
+				primary->kind == EffectKind::buff_until_eot ||
+				primary->kind == EffectKind::add_plus_counters)
+			{
+				const ManaCost eff = effective_cast_cost_with_base(
+					state, catalog, ai_player, def.cost, {}, {}, base_x, &def);
+				if (plan_auto_tap_detailed(state, catalog, ai_player, eff).has_value())
+				{
+					return eff;
+				}
+				return std::nullopt;
+			}
+
+			const int opp = 1 - ai_player;
+			std::optional<ManaCost> best_cost;
+			int best_total = std::numeric_limits<int>::max();
+			auto consider = [&](const Target& target, int chosen_x)
+			{
+				const ManaCost eff = effective_cast_cost_with_base(
+					state, catalog, ai_player, def.cost, target, {}, chosen_x, &def);
+				const int total = eff.total();
+				if (total >= best_total)
+				{
+					return;
+				}
+				if (plan_auto_tap_detailed(state, catalog, ai_player, eff).has_value())
+				{
+					best_total = total;
+					best_cost = eff;
+				}
+			};
+
+			if (primary->kind == EffectKind::destroy_support)
+			{
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					if (entry.perm->controller != opp || entry.def == nullptr ||
+						!is_support_card(*entry.def) || !snap.is_targetable_by(entry, ai_player))
+					{
+						continue;
+					}
+					consider(Target{ TargetKind::permanent, entry.perm->instance_id }, base_x);
+				}
+				return best_cost;
+			}
+
+			if (primary->kind == EffectKind::destroy_creature ||
+				primary->kind == EffectKind::exile_creature ||
+				primary->kind == EffectKind::bounce_creature ||
+				primary->kind == EffectKind::tap_creature ||
+				primary->kind == EffectKind::deal_damage)
+			{
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					if (entry.perm->controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player))
+					{
+						continue;
+					}
+					int needed_x = base_x;
+					if (def.has_x_cost && primary->kind == EffectKind::deal_damage && primary->use_x)
+					{
+						needed_x = std::max(1, entry.toughness - entry.perm->damage);
+					}
+					consider(Target{ TargetKind::permanent, entry.perm->instance_id }, needed_x);
+				}
+				if (primary->kind == EffectKind::deal_damage &&
+					resolve_effect_target(*primary) == EffectTarget::any)
+				{
+					consider(Target{ TargetKind::player, opp }, base_x);
+				}
+				return best_cost;
+			}
+
+			const ManaCost eff = effective_cast_cost_with_base(
+				state, catalog, ai_player, def.cost, {}, {}, base_x, &def);
+			if (plan_auto_tap_detailed(state, catalog, ai_player, eff).has_value())
+			{
+				return eff;
+			}
+			return std::nullopt;
+		}
+
 		ReservedManaPlan compute_reserved_mana_plan(
 			const MatchState& state,
 			const CardCatalog& catalog,
@@ -274,6 +406,7 @@ namespace manaclub::rules
 			const bool veteran_survival_override =
 				(difficulty == AiDifficulty::veteran &&
 					posture.my_creatures == 0 && posture.opp_creatures >= 1);
+			std::optional<BattlefieldSnapshot> snap;
 
 			int best_prio = 0;
 			int second_prio = 0;
@@ -289,9 +422,13 @@ namespace manaclub::rules
 				{
 					continue;
 				}
-				const ManaCost eff_cost = effective_cast_cost_with_base(
-					state, catalog, ai_player, def->cost, {}, {}, 0, def);
-				if (!plan_auto_tap_detailed(state, catalog, ai_player, eff_cost).has_value())
+				if (!snap.has_value())
+				{
+					snap = BattlefieldSnapshot::build(state, catalog);
+				}
+				const std::optional<ManaCost> eff_cost =
+					compute_reactive_reserve_cost(state, catalog, *snap, ai_player, *def);
+				if (!eff_cost.has_value())
 				{
 					continue;
 				}
@@ -302,12 +439,12 @@ namespace manaclub::rules
 					best_prio = prio;
 					plan.has_primary = true;
 					plan.primary_hand_index = i;
-					plan.primary_cost = eff_cost;
+					plan.primary_cost = *eff_cost;
 				}
 				else if (prio > second_prio)
 				{
 					second_prio = prio;
-					plan.secondary_cost = eff_cost;
+					plan.secondary_cost = *eff_cost;
 				}
 			}
 			return plan;
@@ -380,12 +517,15 @@ namespace manaclub::rules
 			int base_board_score,
 			const BoardPosture& posture,
 			const ManaCost& reserved_cost,
+			bool allow_instant_sim,
 			MatchState& sim_scratch,
 			bool& out_did_sim,
+			bool& out_is_instant_sim,
 			CastOptions& out_opts,
 			int& out_score)
 		{
 			out_did_sim = false;
+			out_is_instant_sim = false;
 			out_opts = {};
 			out_opts.chosen_mode = mode_idx;
 			out_score = -1;
@@ -697,7 +837,10 @@ namespace manaclub::rules
 				return false;
 			}
 
-			if (difficulty != AiDifficulty::rookie && is_sorcery_speed)
+			const bool run_lookahead =
+				difficulty != AiDifficulty::rookie &&
+				(is_sorcery_speed || allow_instant_sim);
+			if (run_lookahead)
 			{
 				copy_for_sim(state, sim_scratch);
 				const bool ok = is_flashback
@@ -708,9 +851,17 @@ namespace manaclub::rules
 					return false;
 				}
 				out_did_sim = true;
-				advance_sim_after_action(sim_scratch, catalog, ai_player, 16);
+				out_is_instant_sim = !is_sorcery_speed;
+				advance_sim_after_action(
+					sim_scratch,
+					catalog,
+					ai_player,
+					is_sorcery_speed ? sorcery_lookahead_steps : instant_lookahead_steps);
 				const int delta = evaluate_board(sim_scratch, catalog, ai_player) - base_board_score;
-				if (difficulty == AiDifficulty::master && delta < -6 && out_score < 200)
+				if (difficulty == AiDifficulty::master &&
+					state.stack.empty() &&
+					delta < -6 &&
+					out_score < 200)
 				{
 					return false;
 				}
@@ -747,14 +898,16 @@ namespace manaclub::rules
 				return false;
 			}
 			const CardDef& equip_def = *equip_entry->def;
-			if (!plan_auto_tap_detailed(state, catalog, ai_player, equip_def.equip_cost).has_value())
+			const ManaCost equip_cost =
+				effective_equip_cost(state, catalog, ai_player, equip_def);
+			if (!plan_auto_tap_detailed(state, catalog, ai_player, equip_cost).has_value())
 			{
 				return false;
 			}
 			if (difficulty != AiDifficulty::rookie &&
 				!reserved_cost.empty() &&
 				(!posture.ahead || posture.opp_creatures > 0) &&
-				!can_afford_with_reservation(state, catalog, ai_player, equip_def.equip_cost, reserved_cost))
+				!can_afford_with_reservation(state, catalog, ai_player, equip_cost, reserved_cost))
 			{
 				return false;
 			}
@@ -774,7 +927,7 @@ namespace manaclub::rules
 
 			int best_target_id = -1;
 			int best_gain = 0;
-			const int move_penalty = 4 + equip_def.equip_cost.total() * 2;
+			const int move_penalty = 4 + equip_cost.total() * 2;
 			for (const SnapshotEntry& target_entry : snap.entries())
 			{
 				const Permanent& target = *target_entry.perm;
@@ -873,10 +1026,12 @@ namespace manaclub::rules
 				{
 					continue;
 				}
+				const ManaCost eff_cycle_cost =
+					effective_cycling_cost(state, catalog, ai_player, *cdef);
 				if (difficulty != AiDifficulty::rookie &&
 					!opp_end && !reserved_cost.empty() &&
 					!(ai_life <= 6 || (land_screwed && board_lands <= 1)) &&
-					!can_afford_with_reservation(state, catalog, ai_player, *cdef->cycling_cost, reserved_cost))
+					!can_afford_with_reservation(state, catalog, ai_player, eff_cycle_cost, reserved_cost))
 				{
 					continue;
 				}
@@ -1603,8 +1758,11 @@ namespace manaclub::rules
 			const BoardPosture posture = compute_board_posture(state, catalog, ai_player);
 			job.my_creatures = posture.my_creatures;
 			job.opp_creatures = posture.opp_creatures;
+			job.my_power = posture.my_power;
+			job.opp_power = posture.opp_power;
 			job.my_clock = posture.my_clock;
 			job.opp_clock = posture.opp_clock;
+			job.opp_untapped_lands = posture.opp_untapped_lands;
 			job.posture_ahead = posture.ahead;
 			job.posture_behind = posture.behind;
 			job.posture_sweeper_risk = posture.sweeper_risk;
@@ -1636,7 +1794,19 @@ namespace manaclub::rules
 			job.sub_cursor = 0;
 		}
 
-		const BoardPosture posture = compute_board_posture(state, catalog, ai_player);
+		const BoardPosture posture{
+			job.my_creatures,
+			job.opp_creatures,
+			job.my_power,
+			job.opp_power,
+			job.my_clock,
+			job.opp_clock,
+			job.opp_untapped_lands,
+			job.posture_ahead,
+			job.posture_behind,
+			job.posture_sweeper_risk,
+			job.combat_non_trivial,
+		};
 		const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
 		const int opp = 1 - ai_player;
 		const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
@@ -1667,13 +1837,9 @@ namespace manaclub::rules
 				}
 				// On master difficulty, hold non-lethal instant burn back during own Main 1.
 				if (difficulty == AiDifficulty::master &&
-					def->type == CardType::instant &&
-					def->modal_options.empty() &&
-					!def->has_x_cost &&
-					def->effect.kind == EffectKind::deal_damage &&
 					state.active_player == ai_player &&
 					state.phase == Phase::main_1 &&
-					opp_life > def->effect.amount)
+					is_nonlethal_single_burn_instant(*def, opp_life))
 				{
 					++job.cursor;
 					job.sub_cursor = 0;
@@ -1689,13 +1855,15 @@ namespace manaclub::rules
 						const ModalOption& mo = def->modal_options[m];
 						const auto eff_list = resolved_effects(mo.effect, mo.effects);
 						bool did_sim = false;
+						bool is_instant_sim = false;
 						CastOptions m_opts;
 						int m_score = -1;
 						++job.candidate_count;
 						if (evaluate_card_mode(
 							state, catalog, ai_player, *def, hi, false, static_cast<int>(m), eff_list,
 							difficulty, job.base_board_score, posture, reserved,
-							job.sim_scratch, did_sim, m_opts, m_score) && m_score > job.best_score)
+							job.instant_sims_executed < max_instant_lookahead_sims,
+							job.sim_scratch, did_sim, is_instant_sim, m_opts, m_score) && m_score > job.best_score)
 						{
 							job.best_score = m_score;
 							job.has_best_decision = true;
@@ -1714,6 +1882,10 @@ namespace manaclub::rules
 						{
 							++sims_this_tick;
 							++job.sims_executed;
+							if (is_instant_sim)
+							{
+								++job.instant_sims_executed;
+							}
 							if (sims_this_tick >= budget)
 							{
 								if (job.sub_cursor >= def->modal_options.size())
@@ -1732,13 +1904,15 @@ namespace manaclub::rules
 				{
 					const auto eff_list = resolved_effects(def->effect, def->effects);
 					bool did_sim = false;
+					bool is_instant_sim = false;
 					CastOptions c_opts;
 					int c_score = -1;
 					++job.candidate_count;
 					if (evaluate_card_mode(
 						state, catalog, ai_player, *def, hi, false, -1, eff_list,
 						difficulty, job.base_board_score, posture, reserved,
-						job.sim_scratch, did_sim, c_opts, c_score) && c_score > job.best_score)
+						job.instant_sims_executed < max_instant_lookahead_sims,
+						job.sim_scratch, did_sim, is_instant_sim, c_opts, c_score) && c_score > job.best_score)
 					{
 						job.best_score = c_score;
 						job.has_best_decision = true;
@@ -1759,6 +1933,10 @@ namespace manaclub::rules
 					{
 						++sims_this_tick;
 						++job.sims_executed;
+						if (is_instant_sim)
+						{
+							++job.instant_sims_executed;
+						}
 						if (sims_this_tick >= budget)
 						{
 							return false;
@@ -1790,13 +1968,9 @@ namespace manaclub::rules
 					continue;
 				}
 				if (difficulty == AiDifficulty::master &&
-					def->type == CardType::instant &&
-					def->modal_options.empty() &&
-					!def->has_x_cost &&
-					def->effect.kind == EffectKind::deal_damage &&
 					state.active_player == ai_player &&
 					state.phase == Phase::main_1 &&
-					opp_life > def->effect.amount)
+					is_nonlethal_single_burn_instant(*def, opp_life))
 				{
 					++job.cursor;
 					job.sub_cursor = 0;
@@ -1812,13 +1986,15 @@ namespace manaclub::rules
 						const ModalOption& mo = def->modal_options[m];
 						const auto eff_list = resolved_effects(mo.effect, mo.effects);
 						bool did_sim = false;
+						bool is_instant_sim = false;
 						CastOptions m_opts;
 						int m_score = -1;
 						++job.candidate_count;
 						if (evaluate_card_mode(
 							state, catalog, ai_player, *def, gi, true, static_cast<int>(m), eff_list,
 							difficulty, job.base_board_score, posture, reserved,
-							job.sim_scratch, did_sim, m_opts, m_score) && m_score > job.best_score)
+							job.instant_sims_executed < max_instant_lookahead_sims,
+							job.sim_scratch, did_sim, is_instant_sim, m_opts, m_score) && m_score > job.best_score)
 						{
 							job.best_score = m_score;
 							job.has_best_decision = true;
@@ -1837,6 +2013,10 @@ namespace manaclub::rules
 						{
 							++sims_this_tick;
 							++job.sims_executed;
+							if (is_instant_sim)
+							{
+								++job.instant_sims_executed;
+							}
 							if (sims_this_tick >= budget)
 							{
 								if (job.sub_cursor >= def->modal_options.size())
@@ -1855,13 +2035,15 @@ namespace manaclub::rules
 				{
 					const auto eff_list = resolved_effects(def->effect, def->effects);
 					bool did_sim = false;
+					bool is_instant_sim = false;
 					CastOptions c_opts;
 					int c_score = -1;
 					++job.candidate_count;
 					if (evaluate_card_mode(
 						state, catalog, ai_player, *def, gi, true, -1, eff_list,
 						difficulty, job.base_board_score, posture, reserved,
-						job.sim_scratch, did_sim, c_opts, c_score) && c_score > job.best_score)
+						job.instant_sims_executed < max_instant_lookahead_sims,
+						job.sim_scratch, did_sim, is_instant_sim, c_opts, c_score) && c_score > job.best_score)
 					{
 						job.best_score = c_score;
 						job.has_best_decision = true;
@@ -1882,6 +2064,10 @@ namespace manaclub::rules
 					{
 						++sims_this_tick;
 						++job.sims_executed;
+						if (is_instant_sim)
+						{
+							++job.instant_sims_executed;
+						}
 						if (sims_this_tick >= budget)
 						{
 							return false;
@@ -2108,26 +2294,28 @@ namespace manaclub::rules
 						{
 							continue;
 						}
+						const ManaCost eff_ab_cost =
+							effective_ability_cost(state, catalog, ai_player, ab, {}, pdef);
 						bool unlocks_spell = false;
 						bool did_sim = false;
 						if (!ab.sacrifice_self &&
-							(ab.mana_cost.empty() || current.mana_pool.can_pay(ab.mana_cost)))
+							(eff_ab_cost.empty() || current.mana_pool.can_pay(eff_ab_cost)))
 						{
 							ensure_base_lands();
 							ManaPool after_pool = current.mana_pool;
-							if (!ab.mana_cost.empty())
+							if (!eff_ab_cost.empty())
 							{
 								std::array<int, mana_color_count> preserve =
 									compute_future_demand(state, catalog, ai_player);
 								for (std::size_t c = 0; c < mana_color_count; ++c)
 								{
-									const int pips = ab.mana_cost.colored[c];
+									const int pips = eff_ab_cost.colored[c];
 									if (pips > 0)
 									{
 										preserve[c] = (preserve[c] > pips) ? (preserve[c] - pips) : 0;
 									}
 								}
-								after_pool.pay(ab.mana_cost, preserve);
+								after_pool.pay(eff_ab_cost, preserve);
 							}
 							const auto eff_list = resolved_effects(ab.effect, ab.effects);
 							for (const SpellEffect& eff : eff_list)

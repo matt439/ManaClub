@@ -1288,7 +1288,8 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		return plan_auto_tap_detailed(state, catalog, player, *def->cycling_cost).has_value();
+		const ManaCost total_cost = effective_cycling_cost(state, catalog, player, *def);
+		return plan_auto_tap_detailed(state, catalog, player, total_cost).has_value();
 	}
 
 	bool cycle_card(
@@ -1308,7 +1309,8 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, *def->cycling_cost);
+		const ManaCost total_cost = effective_cycling_cost(state, catalog, player, *def);
+		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, total_cost);
 		if (!tap_plan.has_value())
 		{
 			return false;
@@ -1326,7 +1328,7 @@ namespace manaclub::rules
 				}
 			}
 		}
-		if (!sim_pool.can_pay(*def->cycling_cost))
+		if (!sim_pool.can_pay(total_cost))
 		{
 			return false;
 		}
@@ -1334,7 +1336,7 @@ namespace manaclub::rules
 		const int pre_turn = state.turn_number;
 		const Phase pre_phase = state.phase;
 		const std::array<int, mana_color_count> preserve_demand =
-			preserve_demand_for_payment(state, catalog, player, *def->cycling_cost);
+			preserve_demand_for_payment(state, catalog, player, total_cost);
 		for (const PlannedLandTap& tap : *tap_plan)
 		{
 			Permanent* land = find_permanent(state, tap.instance_id);
@@ -1348,7 +1350,7 @@ namespace manaclub::rules
 				}
 			}
 		}
-		(void)current.mana_pool.pay(*def->cycling_cost, preserve_demand);
+		(void)current.mana_pool.pay(total_cost, preserve_demand);
 		clear_manual_mana_taps(current);
 		clear_all_undo_state(state);
 
@@ -1432,7 +1434,9 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		return plan_auto_tap_detailed(state, catalog, player, equip_def->equip_cost).has_value();
+		const ManaCost total_cost = effective_equip_cost(
+			state, catalog, player, *equip_def, Target{ TargetKind::permanent, target_perm_id });
+		return plan_auto_tap_detailed(state, catalog, player, total_cost).has_value();
 	}
 
 	bool activate_equip(
@@ -1454,7 +1458,9 @@ namespace manaclub::rules
 			return false;
 		}
 
-		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, equip_def->equip_cost);
+		const ManaCost total_cost = effective_equip_cost(
+			state, catalog, player, *equip_def, Target{ TargetKind::permanent, target_perm_id });
+		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, total_cost);
 		if (!tap_plan.has_value())
 		{
 			return false;
@@ -1473,12 +1479,12 @@ namespace manaclub::rules
 				}
 			}
 		}
-		if (!sim_pool.can_pay(equip_def->equip_cost))
+		if (!sim_pool.can_pay(total_cost))
 		{
 			return false;
 		}
 		const std::array<int, mana_color_count> preserve_demand =
-			preserve_demand_for_payment(state, catalog, player, equip_def->equip_cost);
+			preserve_demand_for_payment(state, catalog, player, total_cost);
 		for (const PlannedLandTap& tap : *tap_plan)
 		{
 			Permanent* land = find_permanent(state, tap.instance_id);
@@ -1492,7 +1498,7 @@ namespace manaclub::rules
 				}
 			}
 		}
-		if (!current.mana_pool.pay(equip_def->equip_cost, preserve_demand))
+		if (!current.mana_pool.pay(total_cost, preserve_demand))
 		{
 			return false;
 		}
@@ -1999,19 +2005,30 @@ namespace manaclub::rules
 			advance_active_player_sagas(state, catalog);
 			break;
 		case Phase::main_1:
+			clear_combat(state);
 			if (active_player_has_attacker(state, catalog))
 			{
-				clear_combat(state);
 				state.phase = Phase::combat_attackers;
+			}
+			else if (any_phase_stop_armed(state, Phase::combat_attackers))
+			{
+				state.phase = Phase::combat_attackers;
+				state.combat.attackers_declared = true;
 			}
 			else
 			{
-				clear_combat(state);
 				state.phase = Phase::main_2;
 			}
 			state.priority_player = state.active_player;
 			break;
 		case Phase::combat_attackers:
+			if (state.combat.attackers.empty())
+			{
+				clear_combat(state);
+				state.phase = Phase::main_2;
+				state.priority_player = state.active_player;
+				break;
+			}
 			if (defender_has_legal_blocker(state, catalog))
 			{
 				state.phase = Phase::combat_blockers;

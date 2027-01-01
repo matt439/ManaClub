@@ -595,6 +595,17 @@ namespace manaclub::rules
 		const ActivatedAbilityDef& ability,
 		const Target& target,
 		const CardDef* source_card = nullptr) noexcept;
+	ManaCost effective_equip_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& equipment,
+		const Target& target = {}) noexcept;
+	ManaCost effective_cycling_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& card) noexcept;
 
 	int occupied_creature_slots(
 		const MatchState& state,
@@ -753,6 +764,39 @@ namespace manaclub::rules
 		MatchState& state,
 		const CardCatalog& catalog,
 		int player);
+	struct OpenManaProducer
+	{
+		int permanent_id = 0;
+		std::size_t ability_index = 0;
+		bool is_land = false;
+		bool is_ability = false;
+		bool requires_sacrifice = false;
+		int amount = 0;
+		int colorless_amount = 0;
+		ManaColorList colors{};
+	};
+
+	struct OpenManaSummary
+	{
+		int pool_mana = 0;
+		int land_mana = 0;
+		int non_land_mana = 0;
+		int total_mana = 0;
+		std::array<int, mana_color_count> colored_sources{};
+		int colorless_sources = 0;
+		std::vector<OpenManaProducer> producers;
+	};
+
+	// Summarizes currently usable mana from the player's mana pool, untapped
+	// lands, and non-land pure mana producers (mana dorks/rocks/Treasure tokens,
+	// respecting tapped state, summoning sickness for tap abilities, once-per-turn
+	// flags, and sorcery-speed timing). Mutually exclusive tap/sacrifice abilities
+	// on a single permanent are not double-counted in non_land_mana/total_mana or
+	// colored_sources.
+	OpenManaSummary compute_open_mana(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
 	ManaShortfall compute_mana_shortfall(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -770,6 +814,9 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		std::size_t hand_index) noexcept;
+	// Convenience overload for single-card callers without a full CardCatalog;
+	// callers with a catalog should prefer the 5-arg overload so battlefield
+	// landfall triggers and enters_tapped_scope static rules are evaluated.
 	bool play_land(
 		MatchState& state,
 		int player,

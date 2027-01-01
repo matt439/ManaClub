@@ -248,6 +248,18 @@ namespace manaclub::rules::internal
 	void try_finish_mulligan(MatchState& state) noexcept;
 
 	// match_queries.cpp
+	bool is_valid_phase(Phase phase) noexcept;
+	bool is_valid_auto_pass_mode(AutoPassMode mode) noexcept;
+	bool set_phase_stop_impl(
+		MatchState& state,
+		int player,
+		Phase phase,
+		bool own_turn,
+		bool enabled);
+	bool set_auto_pass_mode_impl(
+		MatchState& state,
+		int player,
+		AutoPassMode mode);
 	int saga_max_chapter(const CardDef& def) noexcept;
 	const SagaChapterDef* find_saga_chapter(const CardDef& def, int chapter) noexcept;
 	bool has_pending_saga_chapter(const MatchState& state, int permanent_id) noexcept;
@@ -290,6 +302,10 @@ namespace manaclub::rules::internal
 		const CardCatalog& catalog,
 		int player,
 		bool record_cmd);
+	bool undo_all_manual_land_taps_impl(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player);
 	std::array<int, mana_color_count> compute_future_demand(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -344,6 +360,13 @@ namespace manaclub::rules::internal
 		const CardCatalog& catalog,
 		int controller,
 		int entered_instance_id,
+		std::vector<TriggerSource>& out_triggers);
+	void collect_land_enters_triggers(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const std::string& land_card_id,
+		int land_instance_id,
 		std::vector<TriggerSource>& out_triggers);
 	const SpellEffect* pending_trigger_target_effect(
 		const PendingTrigger& trigger) noexcept;

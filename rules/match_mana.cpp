@@ -812,6 +812,45 @@ namespace manaclub::rules
 		return total;
 	}
 
+	ManaCost effective_equip_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& equipment,
+		const Target& target) noexcept
+	{
+		ManaCost total = equipment.equip_cost;
+		std::int64_t generic = static_cast<std::int64_t>(total.generic);
+		if (target.kind == TargetKind::permanent)
+		{
+			const Permanent* perm = find_permanent(state, target.id);
+			if (perm != nullptr && perm->controller != player)
+			{
+				generic += static_cast<std::int64_t>(effective_ward_cost(state, *perm, catalog));
+			}
+		}
+		generic += cost_modifier_delta_for_ability(state, catalog, player, &equipment);
+		total.generic = clamp_to_nonneg_int(generic);
+		return total;
+	}
+
+	ManaCost effective_cycling_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& card) noexcept
+	{
+		if (!card.cycling_cost.has_value())
+		{
+			return {};
+		}
+		ManaCost total = *card.cycling_cost;
+		std::int64_t generic = static_cast<std::int64_t>(total.generic);
+		generic += cost_modifier_delta_for_ability(state, catalog, player, &card);
+		total.generic = clamp_to_nonneg_int(generic);
+		return total;
+	}
+
 	namespace
 	{
 		bool can_undo_action_impl(
@@ -1289,30 +1328,254 @@ namespace manaclub::rules
 		return undo_last_land_tap_impl(state, catalog, player, true);
 	}
 
+	namespace internal
+	{
+		bool undo_all_manual_land_taps_impl(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int player)
+		{
+			validate_player_index(player);
+			const int pre_turn = state.turn_number;
+			const Phase pre_phase = state.phase;
+			bool any_undone = false;
+			{
+				ScopedSuppressCommands suppress(state);
+				while (undo_last_land_tap_impl(state, catalog, player, false))
+				{
+					any_undone = true;
+				}
+			}
+			if (any_undone)
+			{
+				MatchCommand cmd;
+				cmd.turn_number = pre_turn;
+				cmd.phase = pre_phase;
+				cmd.kind = CommandKind::undo_all_manual_land_taps;
+				cmd.player = player;
+				record_command(state, std::move(cmd));
+			}
+			return any_undone;
+		}
+	}
+
 	void undo_all_manual_land_taps(
 		MatchState& state,
 		const CardCatalog& catalog,
 		int player)
 	{
-		validate_player_index(player);
-		const int pre_turn = state.turn_number;
-		const Phase pre_phase = state.phase;
-		bool any_undone = false;
+		(void)undo_all_manual_land_taps_impl(state, catalog, player);
+	}
+
+	OpenManaSummary compute_open_mana(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		OpenManaSummary out;
+		try
 		{
-			ScopedSuppressCommands suppress(state);
-			while (undo_last_land_tap_impl(state, catalog, player, false))
+			if (player < 0 || player > 1)
 			{
-				any_undone = true;
+				return out;
 			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			out.pool_mana = current.mana_pool.total();
+
+			const bool sorcery_window =
+				is_in_priority_window(state) &&
+				state.active_player == player &&
+				state.priority_player == player &&
+				state.stack.empty() &&
+				(state.phase == Phase::main_1 || state.phase == Phase::main_2);
+
+			std::optional<BattlefieldSnapshot> snap;
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller != player)
+				{
+					continue;
+				}
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def == nullptr)
+				{
+					continue;
+				}
+
+				const bool is_land = (def->type == CardType::land);
+				bool land_has_tap_mana = false;
+				if (is_land && !perm.tapped)
+				{
+					const ManaColorList colors = card_mana_colors(*def);
+					if (!colors.empty())
+					{
+						land_has_tap_mana = true;
+						++out.land_mana;
+						for (const ManaColor mc : colors)
+						{
+							++out.colored_sources[color_index(mc)];
+						}
+						out.producers.push_back(OpenManaProducer{
+							perm.instance_id,
+							0,
+							true,
+							false,
+							false,
+							1,
+							0,
+							colors });
+					}
+				}
+
+				bool has_excl = false;
+				std::size_t excl_ability_index = 0;
+				bool excl_all_require_sac = true;
+				int excl_best_amount = 0;
+				int excl_best_colorless = 0;
+				ManaColorList excl_colors{};
+				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32; ++ab_idx)
+				{
+					const ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
+					if (!is_pure_mana_ability(ab) || !ab.mana_cost.empty())
+					{
+						continue;
+					}
+					if (ab.once_per_turn &&
+						(perm.activated_mask_this_turn & (std::uint32_t{ 1 } << ab_idx)) != 0)
+					{
+						continue;
+					}
+					if (ab.sorcery_speed && !sorcery_window)
+					{
+						continue;
+					}
+					if (ab.tap)
+					{
+						if (perm.tapped || land_has_tap_mana)
+						{
+							continue;
+						}
+						if (def->type == CardType::creature && perm.summoning_sick)
+						{
+							if (!snap.has_value())
+							{
+								snap = BattlefieldSnapshot::build(state, catalog);
+							}
+							const SnapshotEntry* entry = snap->find(perm.instance_id);
+							if (entry == nullptr || !entry->keywords.has(Keyword::haste))
+							{
+								continue;
+							}
+						}
+					}
+
+					const auto eff_list = resolved_effects(ab.effect, ab.effects);
+					int ab_amount = 0;
+					int ab_colorless = 0;
+					ManaColorList ab_colors{};
+					for (const SpellEffect& eff : eff_list)
+					{
+						if (eff.kind != EffectKind::add_mana || eff.amount <= 0)
+						{
+							continue;
+						}
+						ab_amount += eff.amount;
+						if (eff.mana_color.has_value())
+						{
+							if (!ab_colors.contains(*eff.mana_color))
+							{
+								ab_colors.push_back(*eff.mana_color);
+							}
+						}
+						else
+						{
+							ab_colorless += eff.amount;
+						}
+					}
+					if (ab_amount <= 0)
+					{
+						continue;
+					}
+
+					if (ab.tap || ab.sacrifice_self)
+					{
+						if (!has_excl || ab_amount > excl_best_amount ||
+							(ab_amount == excl_best_amount && excl_all_require_sac && !ab.sacrifice_self))
+						{
+							excl_ability_index = ab_idx;
+						}
+						has_excl = true;
+						excl_all_require_sac = excl_all_require_sac && ab.sacrifice_self;
+						excl_best_amount = std::max(excl_best_amount, ab_amount);
+						excl_best_colorless = std::max(excl_best_colorless, ab_colorless);
+						for (const ManaColor mc : ab_colors)
+						{
+							if (!excl_colors.contains(mc))
+							{
+								excl_colors.push_back(mc);
+							}
+						}
+					}
+					else
+					{
+						if (is_land)
+						{
+							out.land_mana += ab_amount;
+						}
+						else
+						{
+							out.non_land_mana += ab_amount;
+						}
+						out.colorless_sources += ab_colorless;
+						for (const ManaColor mc : ab_colors)
+						{
+							++out.colored_sources[color_index(mc)];
+						}
+						out.producers.push_back(OpenManaProducer{
+							perm.instance_id,
+							ab_idx,
+							is_land,
+							true,
+							false,
+							ab_amount,
+							ab_colorless,
+							ab_colors });
+					}
+				}
+
+				if (has_excl)
+				{
+					if (is_land)
+					{
+						out.land_mana += excl_best_amount;
+					}
+					else
+					{
+						out.non_land_mana += excl_best_amount;
+					}
+					out.colorless_sources += excl_best_colorless;
+					for (const ManaColor mc : excl_colors)
+					{
+						++out.colored_sources[color_index(mc)];
+					}
+					out.producers.push_back(OpenManaProducer{
+						perm.instance_id,
+						excl_ability_index,
+						is_land,
+						true,
+						excl_all_require_sac,
+						excl_best_amount,
+						excl_best_colorless,
+						excl_colors });
+				}
+			}
+
+			out.total_mana = out.pool_mana + out.land_mana + out.non_land_mana;
+			return out;
 		}
-		if (any_undone)
+		catch (...)
 		{
-			MatchCommand cmd;
-			cmd.turn_number = pre_turn;
-			cmd.phase = pre_phase;
-			cmd.kind = CommandKind::undo_all_manual_land_taps;
-			cmd.player = player;
-			record_command(state, std::move(cmd));
+			return {};
 		}
 	}
 
@@ -1481,138 +1744,19 @@ namespace manaclub::rules
 		return def != nullptr && def->type == CardType::land;
 	}
 
-	namespace
-	{
-		bool play_land_impl(
-			MatchState& state,
-			const CardCatalog* catalog,
-			int player,
-			std::size_t hand_index,
-			const CardDef& def)
-		{
-			validate_player_index(player);
-			if (!is_in_priority_window(state))
-			{
-				return false;
-			}
-			if (state.active_player != player || state.priority_player != player || !state.stack.empty())
-			{
-				return false;
-			}
-			if (state.phase != Phase::main_1 && state.phase != Phase::main_2)
-			{
-				return false;
-			}
-			if (def.type != CardType::land)
-			{
-				return false;
-			}
-
-			PlayerState& current = state.players[static_cast<std::size_t>(player)];
-			if (current.lands_played_this_turn >= max_lands_per_turn(state))
-			{
-				return false;
-			}
-			if (hand_index >= current.hand.size())
-			{
-				return false;
-			}
-			if (current.hand[hand_index] != def.id)
-			{
-				return false;
-			}
-
-			const int pre_turn = state.turn_number;
-			const Phase pre_phase = state.phase;
-			const int prev_passes = state.consecutive_passes;
-			const std::uint64_t prev_rng = state.rng_state;
-			const std::size_t prev_stack_sz = state.stack.size();
-			const std::size_t prev_pending_sz = state.pending_triggers.size();
-			const int prev_triggers_queued = state.triggers_queued_this_turn;
-
-			Permanent land;
-			land.instance_id = state.next_instance_id++;
-			land.card_id = current.hand[hand_index];
-			land.controller = player;
-			land.tapped = (catalog != nullptr)
-				? permanent_enters_tapped(state, *catalog, player, def)
-				: def.enters_tapped;
-			land.summoning_sick = false;
-			const int land_id = land.instance_id;
-			const std::string land_card_id = land.card_id;
-			const bool entered_tapped = land.tapped;
-			state.battlefield.push_back(std::move(land));
-
-			current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
-			++current.lands_played_this_turn;
-			state.consecutive_passes = 0;
-			append_log(state, player_label(player) + " plays " + def.name);
-
-			bool fired_trigger = false;
-			if (catalog != nullptr)
-			{
-				std::vector<TriggerSource> landfall_triggers;
-				collect_event_triggers_for_player(
-					state, *catalog, player, TriggerEvent::when_land_enters, landfall_triggers);
-				if (!landfall_triggers.empty())
-				{
-					fired_trigger = true;
-					enqueue_triggers(state, *catalog, landfall_triggers);
-					flush_pending_triggers(state, *catalog);
-					if (!match_over(state))
-					{
-						check_state_based_actions(state, *catalog);
-					}
-				}
-			}
-
-			if (fired_trigger ||
-				state.rng_state != prev_rng ||
-				state.stack.size() != prev_stack_sz ||
-				state.pending_triggers.size() != prev_pending_sz ||
-				state.triggers_queued_this_turn != prev_triggers_queued ||
-				needs_scry_choice(state) ||
-				needs_forced_discard(state) ||
-				needs_forced_sacrifice(state) ||
-				needs_land_fetch(state) ||
-				match_over(state))
-			{
-				clear_all_undo_state(state);
-			}
-			else
-			{
-				UndoAction undo;
-				undo.kind = UndoActionKind::play_land;
-				undo.permanent_id = land_id;
-				undo.card_id = land_card_id;
-				undo.hand_index = hand_index;
-				undo.entered_tapped = entered_tapped;
-				undo.prev_consecutive_passes = prev_passes;
-				undo.rng_state_snapshot = state.rng_state;
-				undo.turn_number = pre_turn;
-				undo.phase = pre_phase;
-				undo.priority_player = state.priority_player;
-				push_undo_action(current, std::move(undo));
-			}
-
-			MatchCommand cmd;
-			cmd.turn_number = pre_turn;
-			cmd.phase = pre_phase;
-			cmd.kind = CommandKind::play_land;
-			cmd.player = player;
-			cmd.zone_index = hand_index;
-			record_command(state, std::move(cmd));
-			return true;
-		}
-	}
-
 	bool play_land(
 		MatchState& state,
 		int player,
 		std::size_t hand_index,
 		const CardDef& def)
 	{
-		return play_land_impl(state, nullptr, player, hand_index, def);
+		if (def.id.empty())
+		{
+			return false;
+		}
+		CardCatalog single_catalog;
+		single_catalog.add(def);
+		return play_land(state, single_catalog, player, hand_index, def);
 	}
 
 	bool play_land(
@@ -1622,7 +1766,113 @@ namespace manaclub::rules
 		std::size_t hand_index,
 		const CardDef& def)
 	{
-		return play_land_impl(state, &catalog, player, hand_index, def);
+		validate_player_index(player);
+		if (!is_in_priority_window(state))
+		{
+			return false;
+		}
+		if (state.active_player != player || state.priority_player != player || !state.stack.empty())
+		{
+			return false;
+		}
+		if (state.phase != Phase::main_1 && state.phase != Phase::main_2)
+		{
+			return false;
+		}
+		if (def.type != CardType::land)
+		{
+			return false;
+		}
+
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		if (current.lands_played_this_turn >= max_lands_per_turn(state))
+		{
+			return false;
+		}
+		if (hand_index >= current.hand.size())
+		{
+			return false;
+		}
+		if (current.hand[hand_index] != def.id)
+		{
+			return false;
+		}
+
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		const int prev_passes = state.consecutive_passes;
+		const std::uint64_t prev_rng = state.rng_state;
+		const std::size_t prev_stack_sz = state.stack.size();
+		const std::size_t prev_pending_sz = state.pending_triggers.size();
+		const int prev_triggers_queued = state.triggers_queued_this_turn;
+
+		Permanent land;
+		land.instance_id = state.next_instance_id++;
+		land.card_id = current.hand[hand_index];
+		land.controller = player;
+		land.tapped = permanent_enters_tapped(state, catalog, player, def);
+		land.summoning_sick = false;
+		const int land_id = land.instance_id;
+		const std::string land_card_id = land.card_id;
+		const bool entered_tapped = land.tapped;
+		state.battlefield.push_back(std::move(land));
+
+		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+		++current.lands_played_this_turn;
+		state.consecutive_passes = 0;
+		append_log(state, player_label(player) + " plays " + def.name);
+
+		std::vector<TriggerSource> land_triggers;
+		collect_land_enters_triggers(
+			state, catalog, player, land_card_id, land_id, land_triggers);
+		const bool fired_trigger = !land_triggers.empty();
+		if (fired_trigger)
+		{
+			enqueue_triggers(state, catalog, land_triggers);
+			flush_pending_triggers(state, catalog);
+			if (!match_over(state))
+			{
+				check_state_based_actions(state, catalog);
+			}
+		}
+
+		if (fired_trigger ||
+			state.rng_state != prev_rng ||
+			state.stack.size() != prev_stack_sz ||
+			state.pending_triggers.size() != prev_pending_sz ||
+			state.triggers_queued_this_turn != prev_triggers_queued ||
+			needs_scry_choice(state) ||
+			needs_forced_discard(state) ||
+			needs_forced_sacrifice(state) ||
+			needs_land_fetch(state) ||
+			match_over(state))
+		{
+			clear_all_undo_state(state);
+		}
+		else
+		{
+			UndoAction undo;
+			undo.kind = UndoActionKind::play_land;
+			undo.permanent_id = land_id;
+			undo.card_id = land_card_id;
+			undo.hand_index = hand_index;
+			undo.entered_tapped = entered_tapped;
+			undo.prev_consecutive_passes = prev_passes;
+			undo.rng_state_snapshot = state.rng_state;
+			undo.turn_number = pre_turn;
+			undo.phase = pre_phase;
+			undo.priority_player = state.priority_player;
+			push_undo_action(current, std::move(undo));
+		}
+
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::play_land;
+		cmd.player = player;
+		cmd.zone_index = hand_index;
+		record_command(state, std::move(cmd));
+		return true;
 	}
 
 	int max_affordable_x(

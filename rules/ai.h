@@ -99,8 +99,11 @@ namespace manaclub::rules
 		bool posture_sweeper_risk = false;
 		int my_creatures = 0;
 		int opp_creatures = 0;
+		int my_power = 0;
+		int opp_power = 0;
 		int my_clock = 99;
 		int opp_clock = 99;
+		int opp_untapped_lands = 0;
 		int turn_number = 0;
 		Phase phase = Phase::main_1;
 		int active_player = 0;
@@ -108,6 +111,7 @@ namespace manaclub::rules
 		std::uint64_t command_seq = 0;
 		std::size_t stack_size = 0;
 		int sims_executed = 0;
+		int instant_sims_executed = 0;
 		std::size_t candidate_count = 0;
 		MatchState sim_scratch{};
 
@@ -134,8 +138,11 @@ namespace manaclub::rules
 			this->posture_sweeper_risk = false;
 			this->my_creatures = 0;
 			this->opp_creatures = 0;
+			this->my_power = 0;
+			this->opp_power = 0;
 			this->my_clock = 99;
 			this->opp_clock = 99;
+			this->opp_untapped_lands = 0;
 			this->turn_number = 0;
 			this->phase = Phase::main_1;
 			this->active_player = 0;
@@ -143,6 +150,7 @@ namespace manaclub::rules
 			this->command_seq = 0;
 			this->stack_size = 0;
 			this->sims_executed = 0;
+			this->instant_sims_executed = 0;
 			this->candidate_count = 0;
 			this->sim_scratch.record_log = false;
 			this->sim_scratch.record_commands = false;

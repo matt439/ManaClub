@@ -1792,6 +1792,7 @@ namespace manaclub::rules
 						it->card_id,
 						it->instance_id,
 						TriggerEvent::when_dies });
+					collect_any_creature_dies_triggers(state, catalog, death_triggers);
 				}
 				if (!it->is_token)
 				{
@@ -1990,6 +1991,7 @@ namespace manaclub::rules
 			perform_draw_step(state, state.active_player);
 			if (match_over(state))
 			{
+				record_pass();
 				return true;
 			}
 			state.phase = Phase::main_1;

@@ -553,10 +553,12 @@ namespace manaclub::game
 	void TitleState::open_overwrite_modal()
 	{
 		const labrador::RenderResources* resources = this->app_->render_resources();
-		this->overwrite_message_ = resources->wrap_text(
-			this->session_->mono_font,
+		this->overwrite_message_ = wrap_utf8_text(
+			*resources,
+			route_accessible_font(this->session_->mono_font),
 			"Starting a new game replaces your saved campaign progress.",
-			216.0f);
+			216.0f,
+			this->camera_.scale);
 		this->modal_focus_ = 1;
 		this->confirm_discard_resume_ = false;
 		this->confirm_overwrite_ = true;
@@ -594,8 +596,9 @@ namespace manaclub::game
 			text = "Discard your saved limited run?";
 		}
 		const labrador::RenderResources* resources = this->app_->render_resources();
-		this->discard_resume_message_ = resources->wrap_text(
-			this->session_->mono_font, text, 216.0f);
+		this->discard_resume_message_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->mono_font),
+			text, 216.0f, this->camera_.scale);
 		this->discard_modal_focus_ = 1;
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = true;

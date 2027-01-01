@@ -980,9 +980,21 @@ namespace manaclub::game
 		this->assign_music_group(this->puzzle_bgm_);
 		this->assign_music_group(this->victory_bgm_);
 
-		if (this->unlocked_ && !this->desired_.is_empty() && this->active_.is_empty())
+		if (this->unlocked_ && !this->desired_.is_empty())
 		{
-			this->apply_desired_bgm();
+			const labrador::AudioResources::MusicHandle next_handle =
+				this->resolve_selection_handle(this->desired_);
+			const labrador::AudioResources::MusicHandle current_handle =
+				this->resolve_selection_handle(this->active_);
+			if (this->active_.is_empty() ||
+				(next_handle.valid() && next_handle != current_handle))
+			{
+				if (this->active_ == this->desired_)
+				{
+					this->active_ = {};
+				}
+				this->apply_desired_bgm();
+			}
 		}
 	}
 

@@ -83,6 +83,9 @@ namespace manaclub::world
 		std::string club_id{};
 		std::string npc_id{};
 		std::string puzzle_id{};
+		std::vector<std::string> defeated_npc_ids{};
+		std::vector<std::string> earned_badge_club_ids{};
+		std::vector<std::string> solved_puzzle_ids{};
 	};
 
 	struct BountyUpdateResult

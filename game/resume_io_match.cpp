@@ -411,9 +411,9 @@ namespace manaclub::game::codec
 			const labrador::JsonValue& n,
 			const char* k,
 			std::vector<rules::BlockAssignment>& out,
-			int /*version*/)
+			int version)
 		{
-			out = read_block_assignments(n, k);
+			out = read_block_assignments(n, k, version);
 		}
 
 		struct CombatStateSchema
@@ -1075,7 +1075,8 @@ namespace manaclub::game::codec
 
 	std::vector<rules::BlockAssignment> read_block_assignments(
 		const labrador::JsonValue& node,
-		const char* key_name)
+		const char* key_name,
+		int version)
 	{
 		const labrador::JsonValue arr = node.array(key_name);
 		require_element_limit(arr, arr.size(), k_max_array_items, key_name);
@@ -1085,9 +1086,9 @@ namespace manaclub::game::codec
 		{
 			const labrador::JsonValue bnode = arr.at(i);
 			reject_unknown_keys_for_version<2, current_resume_schema_version, BlockAssignmentSchema>(
-				bnode, current_resume_schema_version);
+				bnode, version);
 			rules::BlockAssignment block;
-			read_fields<BlockAssignmentSchema>(bnode, block, current_resume_schema_version);
+			read_fields<BlockAssignmentSchema>(bnode, block, version);
 			blocks.push_back(block);
 		}
 		return blocks;

@@ -15,11 +15,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <string_view>
 #include <vector>
+
+#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__))
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -639,8 +646,12 @@ namespace manaclub::game
 		}
 
 		const std::filesystem::path target_path = *backups_dir / *entry_name;
+		static std::uint64_t temp_counter = 0;
+		const std::uint64_t stamp = static_cast<std::uint64_t>(
+			std::chrono::steady_clock::now().time_since_epoch().count());
 		std::filesystem::path temp_path = target_path;
-		temp_path += ".tmp";
+		temp_path += "." + std::to_string(stamp) + "." +
+			std::to_string(++temp_counter) + ".tmp";
 
 		std::error_code status_ec;
 		const std::filesystem::file_status target_st =
@@ -690,6 +701,32 @@ namespace manaclub::game
 				return false;
 			}
 		}
+#if defined(_WIN32)
+		{
+			HANDLE fh = CreateFileW(
+				temp_path.c_str(),
+				GENERIC_WRITE,
+				FILE_SHARE_READ | FILE_SHARE_WRITE,
+				nullptr,
+				OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL,
+				nullptr);
+			if (fh != INVALID_HANDLE_VALUE)
+			{
+				FlushFileBuffers(fh);
+				CloseHandle(fh);
+			}
+		}
+#elif defined(__unix__) || defined(__APPLE__)
+		{
+			const int fd = ::open(temp_path.c_str(), O_RDONLY);
+			if (fd >= 0)
+			{
+				static_cast<void>(::fsync(fd));
+				::close(fd);
+			}
+		}
+#endif
 
 		std::filesystem::rename(temp_path, target_path, ec);
 #if defined(_WIN32)

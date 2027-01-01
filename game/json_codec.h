@@ -1153,7 +1153,8 @@ namespace manaclub::game::codec
 		const std::vector<rules::BlockAssignment>& blocks);
 	std::vector<rules::BlockAssignment> read_block_assignments(
 		const labrador::JsonValue& node,
-		const char* key_name);
+		const char* key_name,
+		int version = 3);
 
 	void write_match_state(
 		labrador::JsonWriter& writer,

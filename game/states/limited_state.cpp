@@ -1479,10 +1479,12 @@ namespace manaclub::game
 		this->inspected_card_id_ = card_id;
 		this->inspected_wrapped_rules_ = def->rules_text.empty()
 			? std::string{}
-			: resources.wrap_text(this->session_->small_font, def->rules_text, 224.0f);
+			: wrap_utf8_text(resources, route_accessible_font(this->session_->small_font),
+				def->rules_text, 224.0f, this->camera_.scale);
 		this->inspected_wrapped_flavor_ = def->flavor_text.empty()
 			? std::string{}
-			: resources.wrap_text(this->session_->small_font, def->flavor_text, 224.0f);
+			: wrap_utf8_text(resources, route_accessible_font(this->session_->small_font),
+				def->flavor_text, 224.0f, this->camera_.scale);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 

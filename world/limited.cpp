@@ -506,10 +506,16 @@ namespace manaclub::world
 			for (const std::string& id : cube.card_ids)
 			{
 				const rules::CardDef* card = find_card(pack, id);
-				if (card != nullptr && !card->is_token)
+				if (card == nullptr || card->is_token)
 				{
-					deck.push_back(id);
+					continue;
 				}
+				if (cube.singleton &&
+					std::find(deck.begin(), deck.end(), id) != deck.end())
+				{
+					continue;
+				}
+				deck.push_back(id);
 			}
 			std::uint64_t rng = mix_seed(seed, 0xC0BE123456789ABCULL);
 			shuffle_vec(deck, rng);

@@ -701,7 +701,18 @@ window.addEventListener("error", function (event) {
     return list;
   }
 
+  function setFocusMuted(muted) {
+    if (Module && typeof Module._manaclub_set_focus_muted === "function") {
+      try {
+        Module._manaclub_set_focus_muted(muted ? 1 : 0);
+      } catch (_err) {
+        // Ignore bridge call errors during teardown.
+      }
+    }
+  }
+
   function pauseAudioForLifecycle() {
+    setFocusMuted(true);
     var devices = getLiveAudioDevices();
     for (var i = 0; i < devices.length; i += 1) {
       var dev = devices[i];
@@ -830,9 +841,23 @@ window.addEventListener("error", function (event) {
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") {
       pauseAudioForLifecycle();
+      flushIdbfsDefensively();
     } else {
+      setFocusMuted(false);
       syncAudioMonitors();
     }
+  });
+  window.addEventListener("blur", function () {
+    setFocusMuted(true);
+  });
+  window.addEventListener("focus", function () {
+    if (document.visibilityState !== "hidden") {
+      setFocusMuted(false);
+      syncAudioMonitors();
+    }
+  });
+  window.addEventListener("beforeunload", function () {
+    flushIdbfsDefensively();
   });
   window.addEventListener("pagehide", function () {
     pauseAudioForLifecycle();

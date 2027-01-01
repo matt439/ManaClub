@@ -816,11 +816,24 @@ namespace manaclub::world
 		bool won_last_duel)
 	{
 		PostDuelProgressionResult result;
+		BountyMatchReport enriched_report = report;
+		if (enriched_report.defeated_npc_ids.empty())
+		{
+			enriched_report.defeated_npc_ids = save.defeated_npc_ids;
+		}
+		if (enriched_report.earned_badge_club_ids.empty())
+		{
+			enriched_report.earned_badge_club_ids = save.earned_badge_club_ids;
+		}
+		if (enriched_report.solved_puzzle_ids.empty())
+		{
+			enriched_report.solved_puzzle_ids = save.solved_puzzle_ids;
+		}
 		result.bounties = evaluate_bounties_after_duel(
 			save.active_bounties,
 			save.bounty_rotation_seed,
 			save.bounty_reroll_available,
-			report,
+			enriched_report,
 			pack.pack_bounties);
 
 		int total_regular_badges = 0;

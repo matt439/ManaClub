@@ -3,7 +3,10 @@
 #include "engine/assets/asset_manifest.h"
 #include "engine/assets/json.h"
 #include "engine/assets/resource_loader.h"
+#include "engine/core/file_path.h"
 #include "engine/render/sprite_sheet.h"
+#include "game/json_codec.h"
+#include "game/pack_loader.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +16,65 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/em_js.h>
+
+EM_JS(void, manaclub_fetch_lazy_bgm, (const char* url_c, const char* memfs_path_c, const char* stem_c), {
+	const url = UTF8ToString(url_c);
+	const memfsPath = UTF8ToString(memfs_path_c);
+	const stem = UTF8ToString(stem_c);
+	if (!Module.__mcReadyBgm) Module.__mcReadyBgm = [];
+	if (!Module.__mcFailedBgm) Module.__mcFailedBgm = [];
+	if (typeof fetch !== "function" || typeof FS === "undefined") {
+		Module.__mcFailedBgm.push(stem);
+		return;
+	}
+	fetch(url, { cache: "default" })
+		.then((resp) => {
+			if (!resp || !resp.ok) {
+				throw new Error("HTTP " + (resp ? resp.status : 0));
+			}
+			return resp.arrayBuffer();
+		})
+		.then((buf) => {
+			const bytes = new Uint8Array(buf);
+			const slash = memfsPath.lastIndexOf("/");
+			if (slash > 0) {
+				const dir = memfsPath.slice(0, slash);
+				try {
+					FS.mkdirTree(dir);
+				} catch (_err) {
+					// Already exists.
+				}
+			}
+			FS.writeFile(memfsPath, bytes);
+			Module.__mcReadyBgm.push(stem);
+		})
+		.catch(() => {
+			Module.__mcFailedBgm.push(stem);
+		});
+});
+
+EM_JS(int, manaclub_pop_lazy_bgm_result, (char* out_buf, int buf_len, int* out_ok), {
+	if (!Module.__mcReadyBgm) Module.__mcReadyBgm = [];
+	if (!Module.__mcFailedBgm) Module.__mcFailedBgm = [];
+	let stem = null;
+	let ok = 0;
+	if (Module.__mcReadyBgm.length > 0) {
+		stem = Module.__mcReadyBgm.shift();
+		ok = 1;
+	} else if (Module.__mcFailedBgm.length > 0) {
+		stem = Module.__mcFailedBgm.shift();
+		ok = 0;
+	} else {
+		return 0;
+	}
+	if (out_ok) setValue(out_ok, ok, "i32");
+	stringToUTF8(String(stem), out_buf, buf_len);
+	return 1;
+});
+#endif
 
 namespace manaclub::game
 {
@@ -42,17 +104,83 @@ namespace manaclub::game
 			}
 		}
 
+		std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
+		{
+			std::error_code ec;
+			const std::filesystem::path canon = std::filesystem::canonical(path, ec);
+			if (!ec && !canon.empty())
+			{
+				return canon;
+			}
+			ec.clear();
+			const std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
+			if (!ec && !weak.empty())
+			{
+				return weak;
+			}
+			ec.clear();
+			const std::filesystem::path abs = std::filesystem::absolute(path, ec);
+			if (!ec && !abs.empty())
+			{
+				return abs.lexically_normal();
+			}
+			return path.lexically_normal();
+		}
+
+		bool is_path_contained(
+			const std::filesystem::path& root,
+			const std::filesystem::path& candidate) noexcept
+		{
+			const std::filesystem::path root_norm = resolve_canonical_like(root);
+			const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
+			auto r_it = root_norm.begin();
+			auto c_it = cand_norm.begin();
+			for (; r_it != root_norm.end(); ++r_it)
+			{
+				if (r_it->empty())
+				{
+					continue;
+				}
+				if (c_it == cand_norm.end() || *c_it != *r_it)
+				{
+					return false;
+				}
+				++c_it;
+			}
+			while (c_it != cand_norm.end() && c_it->empty())
+			{
+				++c_it;
+			}
+			return c_it != cand_norm.end();
+		}
+
+		bool is_contained_regular_file(
+			const std::filesystem::path& root_dir,
+			const std::filesystem::path& file_path) noexcept
+		{
+			if (codec::is_symlink_entry(root_dir) || codec::is_symlink_entry(file_path))
+			{
+				return false;
+			}
+			if (!is_path_contained(root_dir, file_path))
+			{
+				return false;
+			}
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(file_path, ec);
+			return !ec && st.type() == std::filesystem::file_type::regular;
+		}
+
 		bool sprite_sheet_files_exist(const std::string& art_dir, const std::string& stem) noexcept
 		{
 			if (!world::is_valid_slug(stem))
 			{
 				return false;
 			}
-			std::error_code ec;
-			const bool has_png = std::filesystem::exists(join_path(art_dir, stem + ".png"), ec) && !ec;
-			ec.clear();
-			const bool has_json = std::filesystem::exists(join_path(art_dir, stem + ".json"), ec) && !ec;
-			return has_png && has_json;
+			const std::filesystem::path root = labrador::path_from_utf8(art_dir);
+			const std::filesystem::path png = labrador::path_from_utf8(join_path(art_dir, stem + ".png"));
+			const std::filesystem::path json = labrador::path_from_utf8(join_path(art_dir, stem + ".json"));
+			return is_contained_regular_file(root, png) && is_contained_regular_file(root, json);
 		}
 
 		bool music_file_exists(const std::string& audio_dir, const std::string& stem) noexcept
@@ -61,8 +189,9 @@ namespace manaclub::game
 			{
 				return false;
 			}
-			std::error_code ec;
-			return std::filesystem::exists(join_path(audio_dir, stem + ".ogg"), ec) && !ec;
+			const std::filesystem::path root = labrador::path_from_utf8(audio_dir);
+			const std::filesystem::path ogg = labrador::path_from_utf8(join_path(audio_dir, stem + ".ogg"));
+			return is_contained_regular_file(root, ogg);
 		}
 
 		template <typename Handle>
@@ -141,7 +270,8 @@ namespace manaclub::game
 
 		std::vector<std::string> collect_sprite_sheet_frame_names(const std::string& json_path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(json_path.c_str());
+			const labrador::JsonDocument doc = codec::read_json_file_bounded(
+				json_path, max_pack_json_bytes, max_json_nesting_depth, true);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 2> root_keys = {
 				"sprite_frames", "animation_strips"
@@ -337,16 +467,24 @@ namespace manaclub::game
 		this->victory_bgm_ = {};
 	}
 
-	void PackAssets::release_prior_resources(
+	void PackAssets::release_unused_resources(
 		labrador::RenderResources* render_resources,
-		labrador::AudioResources* audio_resources) noexcept
+		labrador::AudioResources* audio_resources,
+		const std::vector<labrador::RenderResources::SpriteSheetHandle>& keep_sheets,
+		const std::vector<labrador::TextureHandle>& keep_textures,
+		const std::vector<labrador::AudioResources::MusicHandle>& keep_music) noexcept
 	{
+		auto contains_handle = [](const auto& vec, auto h) noexcept
+		{
+			return std::find(vec.begin(), vec.end(), h) != vec.end();
+		};
+
 		if (render_resources != nullptr)
 		{
 			for (const labrador::RenderResources::SpriteSheetHandle sheet :
 				this->loaded_sprite_sheets_)
 			{
-				if (!sheet.valid())
+				if (!sheet.valid() || contains_handle(keep_sheets, sheet))
 				{
 					continue;
 				}
@@ -360,7 +498,7 @@ namespace manaclub::game
 			}
 			for (const labrador::TextureHandle texture : this->loaded_textures_)
 			{
-				if (!texture.valid())
+				if (!texture.valid() || contains_handle(keep_textures, texture))
 				{
 					continue;
 				}
@@ -373,14 +511,12 @@ namespace manaclub::game
 				}
 			}
 		}
-		this->loaded_sprite_sheets_.clear();
-		this->loaded_textures_.clear();
 
 		if (audio_resources != nullptr)
 		{
 			for (const labrador::AudioResources::MusicHandle music : this->loaded_music_)
 			{
-				if (!music.valid())
+				if (!music.valid() || contains_handle(keep_music, music))
 				{
 					continue;
 				}
@@ -393,7 +529,113 @@ namespace manaclub::game
 				}
 			}
 		}
-		this->loaded_music_.clear();
+	}
+
+	void PackAssets::register_loaded_music_handle(
+		const std::string& stem,
+		labrador::AudioResources::MusicHandle handle)
+	{
+		if (!handle.valid())
+		{
+			return;
+		}
+		push_unique(this->loaded_music_, handle);
+		this->music_by_stem_.emplace(stem, handle);
+		this->music_by_stem_.finalize();
+		if (stem == this->club_bgm_stem_) this->club_bgm_ = handle;
+		if (stem == this->duel_bgm_stem_) this->duel_bgm_ = handle;
+		if (stem == this->boss_bgm_stem_) this->boss_bgm_ = handle;
+		if (stem == this->cup_bgm_stem_) this->cup_bgm_ = handle;
+		if (stem == this->puzzle_bgm_stem_) this->puzzle_bgm_ = handle;
+		if (stem == this->victory_bgm_stem_) this->victory_bgm_ = handle;
+	}
+
+	bool PackAssets::poll_lazy_audio(
+		labrador::Application& app,
+		BgmTrack desired_track)
+	{
+#if defined(__EMSCRIPTEN__)
+		const auto stem_for_track = [this](BgmTrack track) -> const std::string&
+		{
+			switch (track)
+			{
+			case BgmTrack::duel: return this->duel_bgm_stem_;
+			case BgmTrack::boss: return this->boss_bgm_stem_;
+			case BgmTrack::cup: return this->cup_bgm_stem_;
+			case BgmTrack::puzzle: return this->puzzle_bgm_stem_;
+			case BgmTrack::victory: return this->victory_bgm_stem_;
+			case BgmTrack::club: return this->club_bgm_stem_;
+			case BgmTrack::none:
+			default: return this->duel_bgm_stem_;
+			}
+		};
+
+		if (desired_track != BgmTrack::none)
+		{
+			const std::string& wanted = stem_for_track(desired_track);
+			if (!wanted.empty() &&
+				world::is_valid_slug(wanted) &&
+				this->pending_lazy_stems_.contains(wanted) &&
+				!this->inflight_lazy_stems_.contains(wanted) &&
+				!this->failed_lazy_stems_.contains(wanted))
+			{
+				const std::string url = "./" + wanted + ".ogg";
+				const std::string dst = join_path(this->audio_dir_, wanted + ".ogg");
+				this->inflight_lazy_stems_.insert(wanted);
+				manaclub_fetch_lazy_bgm(url.c_str(), dst.c_str(), wanted.c_str());
+			}
+		}
+
+		bool updated = false;
+		char stem_buf[128]{};
+		int ok = 0;
+		while (manaclub_pop_lazy_bgm_result(stem_buf, static_cast<int>(sizeof(stem_buf)), &ok) != 0)
+		{
+			const std::string stem(stem_buf);
+			this->inflight_lazy_stems_.erase(stem);
+			this->pending_lazy_stems_.erase(stem);
+			if (ok == 0 || !world::is_valid_slug(stem) ||
+				!music_file_exists(this->audio_dir_, stem) ||
+				app.resource_loader() == nullptr ||
+				app.audio_resources() == nullptr)
+			{
+				this->failed_lazy_stems_.insert(stem);
+				continue;
+			}
+			try
+			{
+				labrador::AssetManifest lazy_manifest;
+				lazy_manifest.source_path = this->audio_dir_;
+				lazy_manifest.entries.push_back(labrador::AssetEntry{
+					"music",
+					this->audio_dir_,
+					stem,
+					true,
+				});
+				app.resource_loader()->load_manifest(std::move(lazy_manifest));
+				const labrador::AudioResources::MusicHandle handle =
+					try_resolve_music(app.audio_resources(), stem);
+				if (handle.valid())
+				{
+					this->register_loaded_music_handle(stem, handle);
+					updated = true;
+				}
+				else
+				{
+					this->failed_lazy_stems_.insert(stem);
+				}
+			}
+			catch (...)
+			{
+				this->failed_lazy_stems_.insert(stem);
+			}
+		}
+		return updated;
+#else
+		static_cast<void>(app);
+		static_cast<void>(desired_track);
+		return false;
+#endif
 	}
 
 	void PackAssets::load(
@@ -452,11 +694,37 @@ namespace manaclub::game
 			}
 		}
 
-		this->clear_caches();
-		this->release_prior_resources(app.render_resources(), app.audio_resources());
-
 		const std::string art_dir = join_path(pack_dir, "art");
 		const std::string audio_dir = join_path(pack_dir, "audio");
+		const std::filesystem::path pack_root = labrador::path_from_utf8(pack_dir);
+		const std::filesystem::path art_root = labrador::path_from_utf8(art_dir);
+		const std::filesystem::path audio_root = labrador::path_from_utf8(audio_dir);
+		if (codec::is_symlink_entry(art_root) ||
+			(std::filesystem::exists(art_root) && !is_path_contained(pack_root, art_root)))
+		{
+			throw std::runtime_error("Pack art directory escapes pack root or is a symlink: '" + art_dir + "'");
+		}
+		if (codec::is_symlink_entry(audio_root) ||
+			(std::filesystem::exists(audio_root) && !is_path_contained(pack_root, audio_root)))
+		{
+			throw std::runtime_error("Pack audio directory escapes pack root or is a symlink: '" + audio_dir + "'");
+		}
+
+		// Pre-validate optional frame metadata JSONs before mutating any active resources.
+		std::vector<std::string> card_back_frame_names;
+		std::vector<std::string> card_frame_names;
+		if (!pack.art_sheets.card_back.empty() &&
+			sprite_sheet_files_exist(art_dir, pack.art_sheets.card_back))
+		{
+			card_back_frame_names = collect_sprite_sheet_frame_names(
+				join_path(art_dir, pack.art_sheets.card_back + ".json"));
+		}
+		if (!pack.art_sheets.card_frames.empty() &&
+			sprite_sheet_files_exist(art_dir, pack.art_sheets.card_frames))
+		{
+			card_frame_names = collect_sprite_sheet_frame_names(
+				join_path(art_dir, pack.art_sheets.card_frames + ".json"));
+		}
 
 		labrador::AssetManifest manifest;
 		manifest.source_path = manifest_path;
@@ -488,6 +756,7 @@ namespace manaclub::game
 		maybe_add_sheet(pack.art_sheets.card_frames);
 
 		std::set<std::string> queued_music;
+		std::set<std::string> next_pending_lazy_stems;
 		const auto maybe_add_music = [&](const std::string& stem, bool require_exists)
 		{
 			if (stem.empty() || queued_music.contains(stem))
@@ -496,6 +765,12 @@ namespace manaclub::game
 			}
 			if (require_exists && !music_file_exists(audio_dir, stem))
 			{
+#if defined(__EMSCRIPTEN__)
+				if (world::is_valid_slug(stem))
+				{
+					next_pending_lazy_stems.insert(stem);
+				}
+#endif
 				return;
 			}
 			manifest.entries.push_back(labrador::AssetEntry{
@@ -510,7 +785,7 @@ namespace manaclub::game
 		maybe_add_music(pack.audio.club_bgm, false);
 #if defined(__EMSCRIPTEN__)
 		// Mode-specific BGMs are split out of ManaClub.data on web builds and
-		// warmed asynchronously by sw.js for offline lazy streaming.
+		// fetched on demand from HTTP / sw.js Cache Storage into MEMFS.
 		maybe_add_music(pack.audio.duel_bgm, true);
 #else
 		maybe_add_music(pack.audio.duel_bgm, false);
@@ -537,33 +812,30 @@ namespace manaclub::game
 			}
 		}
 
+		// Stage into temporary handle/cache tables so active state survives load errors.
+		std::vector<labrador::RenderResources::SpriteSheetHandle> next_sheets;
+		std::vector<labrador::TextureHandle> next_textures;
+		std::vector<labrador::AudioResources::MusicHandle> next_music;
 		if (!manifest.entries.empty() && app.resource_loader() != nullptr)
 		{
-			try
-			{
-				app.resource_loader()->load_manifest(std::move(manifest));
-			}
-			catch (...)
-			{
-				record_loaded_resources(
-					app.render_resources(),
-					app.audio_resources(),
-					queued_sheets,
-					queued_music,
-					this->loaded_sprite_sheets_,
-					this->loaded_textures_,
-					this->loaded_music_);
-				throw;
-			}
+			app.resource_loader()->load_manifest(std::move(manifest));
 			record_loaded_resources(
 				app.render_resources(),
 				app.audio_resources(),
 				queued_sheets,
 				queued_music,
-				this->loaded_sprite_sheets_,
-				this->loaded_textures_,
-				this->loaded_music_);
+				next_sheets,
+				next_textures,
+				next_music);
 		}
+
+		FlatFrameCache next_card_art;
+		FlatFrameCache next_portraits;
+		FlatFrameCache next_badges;
+		FlatFrameCache next_overworld;
+		FlatFrameCache next_card_backs;
+		FlatFrameCache next_card_frames;
+		FlatMusicCache next_music_by_stem;
 
 		const labrador::RenderResources* render_resources = app.render_resources();
 		const auto try_resolve_frame = [&](
@@ -612,9 +884,9 @@ namespace manaclub::game
 				for (const rules::CardDef& card : pack.cards)
 				{
 					const std::string& key = !card.art.empty() ? card.art : card.id;
-					try_resolve_frame(pack.art_sheets.card_art, key, this->card_art_frames_);
+					try_resolve_frame(pack.art_sheets.card_art, key, next_card_art);
 				}
-				this->card_art_frames_.finalize();
+				next_card_art.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.portraits))
@@ -624,23 +896,23 @@ namespace manaclub::game
 					for (const world::NpcDef& npc : club.npcs)
 					{
 						const std::string& key = !npc.portrait.empty() ? npc.portrait : npc.id;
-						try_resolve_frame(pack.art_sheets.portraits, key, this->portrait_frames_);
+						try_resolve_frame(pack.art_sheets.portraits, key, next_portraits);
 					}
 				}
 				for (const world::RivalArcDef& arc : pack.rival_arcs)
 				{
 					const std::string& key = !arc.portrait.empty() ? arc.portrait : arc.id;
-					try_resolve_frame(pack.art_sheets.portraits, key, this->portrait_frames_);
+					try_resolve_frame(pack.art_sheets.portraits, key, next_portraits);
 				}
 				for (const world::CosmeticDef& cosmetic : pack.cosmetics)
 				{
 					if (cosmetic.kind == world::CosmeticKind::avatar && !cosmetic.art_key.empty())
 					{
 						try_resolve_frame(
-							pack.art_sheets.portraits, cosmetic.art_key, this->portrait_frames_);
+							pack.art_sheets.portraits, cosmetic.art_key, next_portraits);
 					}
 				}
-				this->portrait_frames_.finalize();
+				next_portraits.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.badges))
@@ -648,9 +920,9 @@ namespace manaclub::game
 				for (const world::ClubDef& club : pack.clubs)
 				{
 					const std::string& key = !club.badge_art.empty() ? club.badge_art : club.id;
-					try_resolve_frame(pack.art_sheets.badges, key, this->badge_frames_);
+					try_resolve_frame(pack.art_sheets.badges, key, next_badges);
 				}
-				this->badge_frames_.finalize();
+				next_badges.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.overworld))
@@ -668,7 +940,7 @@ namespace manaclub::game
 							const std::string key =
 								std::string(arch) + "_" + dir + "_" + std::to_string(step);
 							try_resolve_frame(
-								pack.art_sheets.overworld, key, this->overworld_frames_);
+								pack.art_sheets.overworld, key, next_overworld);
 						}
 					}
 				}
@@ -679,7 +951,7 @@ namespace manaclub::game
 				};
 				for (const char* st : stations)
 				{
-					try_resolve_frame(pack.art_sheets.overworld, st, this->overworld_frames_);
+					try_resolve_frame(pack.art_sheets.overworld, st, next_overworld);
 				}
 				for (const world::ClubDef& club : pack.clubs)
 				{
@@ -688,38 +960,34 @@ namespace manaclub::game
 						try_resolve_frame(
 							pack.art_sheets.overworld,
 							club.room->floor_tile_key,
-							this->overworld_frames_);
+							next_overworld);
 						try_resolve_frame(
 							pack.art_sheets.overworld,
 							club.room->table_tile_key,
-							this->overworld_frames_);
+							next_overworld);
 					}
 				}
-				this->overworld_frames_.finalize();
+				next_overworld.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.card_back))
 			{
-				const std::string json_path =
-					join_path(art_dir, pack.art_sheets.card_back + ".json");
-				for (const std::string& frame_name : collect_sprite_sheet_frame_names(json_path))
+				for (const std::string& frame_name : card_back_frame_names)
 				{
 					try_resolve_frame(
-						pack.art_sheets.card_back, frame_name, this->card_back_frames_);
+						pack.art_sheets.card_back, frame_name, next_card_backs);
 				}
-				this->card_back_frames_.finalize();
+				next_card_backs.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.card_frames))
 			{
-				const std::string json_path =
-					join_path(art_dir, pack.art_sheets.card_frames + ".json");
-				for (const std::string& frame_name : collect_sprite_sheet_frame_names(json_path))
+				for (const std::string& frame_name : card_frame_names)
 				{
 					try_resolve_frame(
-						pack.art_sheets.card_frames, frame_name, this->card_frames_);
+						pack.art_sheets.card_frames, frame_name, next_card_frames);
 				}
-				this->card_frames_.finalize();
+				next_card_frames.finalize();
 			}
 		}
 
@@ -730,17 +998,45 @@ namespace manaclub::game
 			{
 				const labrador::AudioResources::MusicHandle handle =
 					try_resolve_music(audio_resources, stem);
-				this->music_by_stem_.emplace(stem, handle);
+				next_music_by_stem.emplace(stem, handle);
 			}
-			this->music_by_stem_.finalize();
+			next_music_by_stem.finalize();
 		}
 
-		this->club_bgm_ = this->music_by_stem_.find(pack.audio.club_bgm);
-		this->duel_bgm_ = this->music_by_stem_.find(pack.audio.duel_bgm);
-		this->boss_bgm_ = this->music_by_stem_.find(pack.audio.boss_bgm);
-		this->cup_bgm_ = this->music_by_stem_.find(pack.audio.cup_bgm);
-		this->puzzle_bgm_ = this->music_by_stem_.find(pack.audio.puzzle_bgm);
-		this->victory_bgm_ = this->music_by_stem_.find(pack.audio.victory_bgm);
+		// Commit transaction: release only obsolete handles and swap in staged state.
+		this->release_unused_resources(
+			app.render_resources(),
+			app.audio_resources(),
+			next_sheets,
+			next_textures,
+			next_music);
+		this->loaded_sprite_sheets_ = std::move(next_sheets);
+		this->loaded_textures_ = std::move(next_textures);
+		this->loaded_music_ = std::move(next_music);
+		this->card_art_frames_ = std::move(next_card_art);
+		this->portrait_frames_ = std::move(next_portraits);
+		this->badge_frames_ = std::move(next_badges);
+		this->overworld_frames_ = std::move(next_overworld);
+		this->card_back_frames_ = std::move(next_card_backs);
+		this->card_frames_ = std::move(next_card_frames);
+		this->music_by_stem_ = std::move(next_music_by_stem);
+		this->audio_dir_ = audio_dir;
+		this->club_bgm_stem_ = pack.audio.club_bgm;
+		this->duel_bgm_stem_ = pack.audio.duel_bgm;
+		this->boss_bgm_stem_ = pack.audio.boss_bgm;
+		this->cup_bgm_stem_ = pack.audio.cup_bgm;
+		this->puzzle_bgm_stem_ = pack.audio.puzzle_bgm;
+		this->victory_bgm_stem_ = pack.audio.victory_bgm;
+		this->pending_lazy_stems_ = std::move(next_pending_lazy_stems);
+		this->inflight_lazy_stems_.clear();
+		this->failed_lazy_stems_.clear();
+
+		this->club_bgm_ = this->music_by_stem_.find(this->club_bgm_stem_);
+		this->duel_bgm_ = this->music_by_stem_.find(this->duel_bgm_stem_);
+		this->boss_bgm_ = this->music_by_stem_.find(this->boss_bgm_stem_);
+		this->cup_bgm_ = this->music_by_stem_.find(this->cup_bgm_stem_);
+		this->puzzle_bgm_ = this->music_by_stem_.find(this->puzzle_bgm_stem_);
+		this->victory_bgm_ = this->music_by_stem_.find(this->victory_bgm_stem_);
 	}
 
 	bool PackAssets::draw_cached_frame(

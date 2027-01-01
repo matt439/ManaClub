@@ -547,6 +547,10 @@ namespace manaclub::rules
 		case CommandKind::undo_last_land_tap:
 			return undo_last_land_tap(state, catalog, cmd.player);
 		case CommandKind::undo_all_manual_land_taps:
+			if (!is_in_priority_window(state) || state.priority_player != cmd.player)
+			{
+				return false;
+			}
 			undo_all_manual_land_taps(state, catalog, cmd.player);
 			return true;
 		case CommandKind::undo_last_action:
@@ -607,9 +611,17 @@ namespace manaclub::rules
 		case CommandKind::pass_priority:
 			return pass_priority(state, catalog, cmd.player);
 		case CommandKind::set_phase_stop:
+			if (cmd.player < 0 || cmd.player > 1)
+			{
+				return false;
+			}
 			set_phase_stop(state, cmd.player, cmd.target_phase, cmd.own_turn, cmd.flag);
 			return true;
 		case CommandKind::set_auto_pass_mode:
+			if (cmd.player < 0 || cmd.player > 1)
+			{
+				return false;
+			}
 			set_auto_pass_mode(state, cmd.player, cmd.auto_pass_mode);
 			return true;
 		}

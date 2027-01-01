@@ -9,9 +9,11 @@
 #include "engine/render/render_resources.h"
 #include "engine/render/renderer.h"
 #include "engine/render/sprite_sheet.h"
+#include "game/audio_manager.h"
 #include "world/club.h"
 #include "world/pack.h"
 
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +41,13 @@ namespace manaclub::game
 			labrador::Application& app,
 			const std::string& pack_dir,
 			const world::PackData& pack);
+
+		// On Emscripten, lazily fetches missing mode-specific Ogg BGM tracks from
+		// HTTP/Service-Worker Cache Storage into MEMFS and registers them once
+		// ready. Returns true if at least one newly loaded track was bound.
+		bool poll_lazy_audio(
+			labrador::Application& app,
+			BgmTrack desired_track);
 
 		static bool draw_cached_frame(
 			labrador::DrawList& list,
@@ -158,9 +167,15 @@ namespace manaclub::game
 			const labrador::RectangleF& dst);
 
 		void clear_caches() noexcept;
-		void release_prior_resources(
+		void release_unused_resources(
 			labrador::RenderResources* render_resources,
-			labrador::AudioResources* audio_resources) noexcept;
+			labrador::AudioResources* audio_resources,
+			const std::vector<labrador::RenderResources::SpriteSheetHandle>& keep_sheets,
+			const std::vector<labrador::TextureHandle>& keep_textures,
+			const std::vector<labrador::AudioResources::MusicHandle>& keep_music) noexcept;
+		void register_loaded_music_handle(
+			const std::string& stem,
+			labrador::AudioResources::MusicHandle handle);
 
 		FlatFrameCache card_art_frames_;
 		FlatFrameCache portrait_frames_;
@@ -172,6 +187,16 @@ namespace manaclub::game
 		std::vector<labrador::RenderResources::SpriteSheetHandle> loaded_sprite_sheets_;
 		std::vector<labrador::TextureHandle> loaded_textures_;
 		std::vector<labrador::AudioResources::MusicHandle> loaded_music_;
+		std::string audio_dir_;
+		std::string club_bgm_stem_;
+		std::string duel_bgm_stem_;
+		std::string boss_bgm_stem_;
+		std::string cup_bgm_stem_;
+		std::string puzzle_bgm_stem_;
+		std::string victory_bgm_stem_;
+		std::set<std::string> pending_lazy_stems_;
+		std::set<std::string> inflight_lazy_stems_;
+		std::set<std::string> failed_lazy_stems_;
 		labrador::AudioResources::MusicHandle club_bgm_;
 		labrador::AudioResources::MusicHandle duel_bgm_;
 		labrador::AudioResources::MusicHandle boss_bgm_;

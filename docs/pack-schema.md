@@ -313,7 +313,7 @@ supports.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `scope` | string | no | `"friendly_creatures"`, `"other_friendly_creatures"` (default), `"all_creatures"`, or `"opponent_creatures"` |
+| `scope` | string | no | `"friendly_creatures"` (default), `"other_friendly_creatures"`, `"all_creatures"`, or `"opponent_creatures"` |
 | `subtype` | string | no | Case-sensitive subtype filter (default `""`) |
 | `power_delta` | integer | no | Continuous power bonus (default `0`) |
 | `toughness_delta` | integer | no | Continuous toughness bonus (default `0`) |
@@ -472,7 +472,7 @@ Root object: `{ "puzzles": [ ... ] }`.
 | `par_actions` | integer | no | Optional target action count for PAR badge (`0` = unspecified) |
 | `reward_currency` | integer | no | One-time currency reward on first solve (default `25`, `>= 0`) |
 | `turn_limit` | integer | no | Turns allowed to win (default `1`, `>= 1`) |
-| `starting_phase` | string | no | Default `"main_1"`. Accepts: `"mulligan"`, `"untap"`, `"upkeep"`, `"draw"`, `"main_1"`, `"combat_attackers"`, `"combat_blockers"`, `"combat_first_strike_damage"`, `"combat_damage"`, `"main_2"`, `"end"`, `"cleanup"`. |
+| `starting_phase` | string | no | Default `"main_1"`. Accepts: `"untap"`, `"upkeep"`, `"draw"`, `"main_1"`, `"combat_attackers"`, `"combat_blockers"`, `"combat_first_strike_damage"`, `"combat_damage"`, `"main_2"`, `"end"`, `"cleanup"` (`"mulligan"` is rejected). |
 | `opponent_ai_tier` | string | no | `"rookie"`, `"veteran"`, or `"master"` (default `"master"`) |
 | `player` / `opponent` | object | yes | `{ "life": >0 (default 20), "hand": [], "battlefield": [], "graveyard": [], "library": [] }` |
 

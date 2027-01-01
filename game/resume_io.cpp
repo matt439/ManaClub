@@ -137,9 +137,9 @@ namespace manaclub::game
 			const labrador::JsonValue& node,
 			const char* key,
 			std::vector<rules::BlockAssignment>& out,
-			int /*version*/)
+			int version)
 		{
-			out = codec::read_block_assignments(node, key);
+			out = codec::read_block_assignments(node, key, version);
 		}
 
 		struct ResumeSnapshotSchema

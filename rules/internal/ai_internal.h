@@ -163,7 +163,8 @@ namespace manaclub::rules::internal
 		Target& out_secondary_target,
 		int& out_score,
 		const CardDef* source_card = nullptr,
-		AiDifficulty difficulty = AiDifficulty::veteran);
+		AiDifficulty difficulty = AiDifficulty::veteran,
+		const ActivatedAbilityDef* source_ability = nullptr);
 	Target choose_best_trigger_target(
 		const MatchState& state,
 		const CardCatalog& catalog,

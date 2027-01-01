@@ -1,6 +1,7 @@
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
+#include "rules/ai.h"
 #include "rules/match.h"
 #include "world/campaign.h"
 #include "world/deck_code.h"
@@ -795,10 +796,7 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 TEST_CASE("Adversarial pack directories reject traversal, NUL, malformed, nested, oversized, and directory entries")
 {
 	// Non-existent and traversal paths.
-	// NOTE: load_pack_from_directory("") currently triggers std::terminate()
-	// because resolve_canonical_like() in game/pack_loader.cpp:88 is noexcept
-	// and calls throwing std::filesystem::absolute(path) without std::error_code.
-	// Re-enable CHECK(!try_load_pack("")) once game/pack_loader.cpp is fixed.
+	CHECK(!try_load_pack(""));
 	CHECK(!try_load_pack("../../../../nonexistent_manaclub_pack_dir"));
 	CHECK(!try_load_pack("..\\..\\..\\nonexistent_manaclub_pack_dir"));
 	CHECK(!try_load_pack(std::string("pack\0traversal", 14u)));
@@ -916,6 +914,54 @@ TEST_CASE("Deterministic mutated parser corpus completes without crashes, OOMs, 
 		{
 			(void)try_load_pack(mut_dir.path().string());
 		}
+	}
+
+	// Verify multi-file parse error collection reports all malformed JSON files together.
+	write_minimal_valid_pack(mut_dir, "adv_pack");
+	REQUIRE(mut_dir.write_file("palette.json", "{bad_palette"));
+	REQUIRE(mut_dir.write_file("cards.json", "{bad_cards"));
+	bool saw_both = false;
+	try
+	{
+		(void)game::load_pack_from_directory_unvalidated(mut_dir.path().string());
+	}
+	catch (const std::exception& err)
+	{
+		const std::string msg(err.what());
+		saw_both = msg.find("palette.json") != std::string::npos &&
+			msg.find("cards.json") != std::string::npos;
+	}
+	CHECK(saw_both);
+
+	// Verify match invariants hold across deterministic command execution.
+	const rules::CardCatalog catalog(pack.cards);
+	const world::DeckDef* opp = world::find_deck(pack, pack.starter_deck_ids.back());
+	REQUIRE(opp != nullptr);
+	std::vector<std::string> d0;
+	std::vector<std::string> d1;
+	for (const world::DeckEntry& e : starter->entries)
+	{
+		d0.insert(d0.end(), static_cast<std::size_t>(std::max(0, e.count)), e.card_id);
+	}
+	for (const world::DeckEntry& e : opp->entries)
+	{
+		d1.insert(d1.end(), static_cast<std::size_t>(std::max(0, e.count)), e.card_id);
+	}
+	rules::MatchState match = rules::create_match(
+		d0, d1, 0xA51A51u, pack.max_creature_slots, pack.max_support_slots);
+	std::string inv_err;
+	CHECK(rules::check_match_invariants(match, catalog, &inv_err));
+	for (int step = 0; step < 32 && !rules::match_over(match); ++step)
+	{
+		const int actor = rules::needs_blocker_declaration(match)
+			? (1 - match.active_player)
+			: (rules::needs_attacker_declaration(match) || rules::needs_cleanup_discard(match)
+				? match.active_player
+				: match.priority_player);
+		const rules::AiDecision dec = rules::choose_ai_action(
+			match, catalog, actor, rules::AiDifficulty::rookie);
+		(void)rules::apply_ai_decision(match, catalog, actor, dec);
+		CHECK(rules::check_match_invariants(match, catalog, &inv_err));
 	}
 }
 

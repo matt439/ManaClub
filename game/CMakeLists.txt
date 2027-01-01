@@ -227,7 +227,7 @@ if(EMSCRIPTEN)
         "$<$<CONFIG:Release>:-Oz>"
     )
     target_link_options(ManaClub PRIVATE
-        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free"
+        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_manaclub_set_focus_muted"
         "$<$<CONFIG:Release>:-Oz>"
         "$<$<CONFIG:Release>:-sLZ4=1>"
     )
@@ -264,6 +264,7 @@ else()
 "</dict>\n"
 "</plist>\n")
         set_target_properties(ManaClub PROPERTIES
+            MACOSX_BUNDLE TRUE
             MACOSX_BUNDLE_INFO_PLIST "${MANACLUB_INFO_PLIST}"
             MACOSX_BUNDLE_BUNDLE_NAME "ManaClub"
             MACOSX_BUNDLE_GUI_IDENTIFIER "com.manaclub.game"
@@ -283,7 +284,7 @@ else()
 "Type=Application\n"
 "Name=ManaClub\n"
 "Comment=Offline-first portrait trading card club RPG\n"
-"Exec=ManaClub\n"
+"Exec=./ManaClub\n"
 "Icon=manaclub\n"
 "Terminal=false\n"
 "Categories=Game;CardGame;\n"

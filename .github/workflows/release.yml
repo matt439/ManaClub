@@ -112,6 +112,14 @@ jobs:
             ctest --preset ${{ matrix.preset }} --output-on-failure
           fi
 
+      - name: Validate demo pack and run balance gate
+        shell: bash
+        run: |
+          EXE_EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXE_EXT=".exe"; fi
+          ./out/build/${{ matrix.preset }}/ManaClubPackValidator${EXE_EXT} --pack content/packs/demo --strict
+          ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${EXE_EXT} --pack content/packs/demo --games 2 --tier veteran --max-timeouts 0 --max-win-rate 95
+
       - name: Install release bundle
         run: cmake --install out/build/${{ matrix.preset }} --prefix dist/ManaClub-${{ matrix.platform }}
 

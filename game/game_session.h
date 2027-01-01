@@ -67,6 +67,7 @@ namespace manaclub::game
 		// stores the exact diagnostic in last_warning() and status_banner(), and
 		// returns false. Always returns false on Emscripten.
 		bool reload_active_pack();
+		std::uint64_t reload_generation() const noexcept { return this->reload_generation_; }
 
 		void refresh_resume_availability() noexcept;
 		void persist_save();
@@ -130,5 +131,6 @@ namespace manaclub::game
 		std::string status_banner_;
 		bool status_banner_is_error_ = false;
 		float status_banner_timer_ = 0.0f;
+		std::uint64_t reload_generation_ = 0;
 	};
 }

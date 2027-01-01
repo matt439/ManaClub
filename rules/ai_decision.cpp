@@ -1974,7 +1974,7 @@ namespace manaclub::rules
 					const CardType timing_type = ab.sorcery_speed ? CardType::sorcery : CardType::instant;
 					if (!evaluate_spell_target(
 						state, catalog, ai_player, timing_type, ab.mana_cost, eff_list,
-						cand_target, cand_secondary_target, cand_score, nullptr, difficulty))
+						cand_target, cand_secondary_target, cand_score, def, difficulty, &ab))
 					{
 						continue;
 					}

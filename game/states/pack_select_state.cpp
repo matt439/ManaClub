@@ -103,7 +103,13 @@ namespace manaclub::game
 			{
 				return weak;
 			}
-			return std::filesystem::absolute(path).lexically_normal();
+			ec.clear();
+			const std::filesystem::path abs = std::filesystem::absolute(path, ec);
+			if (!ec && !abs.empty())
+			{
+				return abs.lexically_normal();
+			}
+			return path.lexically_normal();
 		}
 
 		bool is_path_contained_in(
@@ -1641,7 +1647,7 @@ namespace manaclub::game
 				{
 					clamped_body += truncate_text(
 						resources, session.small_font, wrapped.substr(pos, nl - pos),
-						d_rect.width - 22.0f, cam_scale) + "...";
+						d_rect.width - 14.0f, cam_scale);
 					break;
 				}
 				clamped_body += wrapped.substr(pos, nl - pos + 1u);

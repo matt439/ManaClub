@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <exception>
 #include <stdexcept>
@@ -19,6 +20,17 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
+
+namespace
+{
+	std::atomic<bool> g_web_focus_muted{ false };
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void manaclub_set_focus_muted(int muted)
+{
+	g_web_focus_muted.store(muted != 0, std::memory_order_relaxed);
+}
 
 EM_JS(void, manaclub_sync_web_bg, (int r, int g, int b), {
 	const hex = "#" + [r, g, b].map((c) =>
@@ -153,11 +165,59 @@ namespace manaclub::game
 				for (const world::CosmeticDef& cosmetic : session->model.pack.cosmetics)
 				{
 					if (cosmetic.kind == world::CosmeticKind::card_back &&
-						cosmetic.id == requested &&
-						!cosmetic.art_key.empty() &&
-						session->assets.draw_card_back(list, resources, cosmetic.art_key, dst))
+						cosmetic.id == requested)
 					{
-						return true;
+						if (!cosmetic.art_key.empty() &&
+							session->assets.draw_card_back(list, resources, cosmetic.art_key, dst))
+						{
+							return true;
+						}
+						if (!cosmetic.primary_hex.empty())
+						{
+							auto parse_hex = [](std::string_view hex, const labrador::Colour& fallback) noexcept
+							{
+								auto nib = [](char ch) noexcept -> int
+								{
+									if (ch >= '0' && ch <= '9') return ch - '0';
+									if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+									if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+									return -1;
+								};
+								if (hex.size() == 7 && hex[0] == '#')
+								{
+									const int r0 = nib(hex[1]), r1 = nib(hex[2]);
+									const int g0 = nib(hex[3]), g1 = nib(hex[4]);
+									const int b0 = nib(hex[5]), b1 = nib(hex[6]);
+									if (r0 >= 0 && r1 >= 0 && g0 >= 0 && g1 >= 0 && b0 >= 0 && b1 >= 0)
+									{
+										return labrador::Colour(
+											static_cast<std::uint8_t>((r0 << 4) | r1),
+											static_cast<std::uint8_t>((g0 << 4) | g1),
+											static_cast<std::uint8_t>((b0 << 4) | b1));
+									}
+								}
+								return fallback;
+							};
+							const labrador::Colour primary = parse_hex(cosmetic.primary_hex, session->palette.panel);
+							const labrador::Colour secondary = parse_hex(cosmetic.secondary_hex, session->palette.bg);
+							const labrador::Colour accent = parse_hex(cosmetic.accent_hex, session->palette.accent);
+							draw_panel(list, dst, accent, primary, 1.5f);
+							if (dst.width > 6.0f && dst.height > 6.0f)
+							{
+								const labrador::RectangleF inner(
+									dst.x + 3.0f, dst.y + 3.0f, dst.width - 6.0f, dst.height - 6.0f);
+								draw_panel(list, inner, accent, secondary, 1.0f);
+								const float cx = inner.x + inner.width * 0.5f;
+								const float cy = inner.y + inner.height * 0.5f;
+								const float rx = std::min(inner.width, inner.height) * 0.28f;
+								const float ry = rx * 1.25f;
+								const std::array<labrador::Vector2F, 4> diamond = {{
+									{ cx, cy - ry }, { cx + rx, cy }, { cx, cy + ry }, { cx - rx, cy },
+								}};
+								list.draw_polygon(diamond, accent);
+							}
+							return true;
+						}
 					}
 				}
 				if (session->assets.draw_card_back(list, resources, requested, dst))
@@ -502,6 +562,7 @@ namespace manaclub::game
 		this->sync_post_fx();
 		this->audio.request_bgm(BgmTrack::club);
 		this->app->reset_elapsed_time();
+		++this->reload_generation_;
 	}
 
 	bool GameSession::reload_active_pack()
@@ -517,10 +578,16 @@ namespace manaclub::game
 		const std::string prev_pack_id = this->model.active_pack_id;
 		const world::PackData prev_pack = this->model.pack;
 		const world::CampaignSave prev_save = this->model.save;
+		const bool prev_has_save = this->model.has_existing_save;
+		const bool prev_has_resume = this->model.has_resume_snapshot;
 		const PaletteColours prev_palette = this->palette;
 		const bool prev_colorblind = colorblind_mode();
 		const bool prev_high_contrast = high_contrast_mode();
 		const bool prev_large_text = large_text_mode();
+		const BgmTrack prev_bgm_track =
+			(this->audio.desired_track() != BgmTrack::none)
+				? this->audio.desired_track()
+				: BgmTrack::club;
 
 		if (!this->model.reload_active_pack())
 		{
@@ -532,18 +599,19 @@ namespace manaclub::game
 			return false;
 		}
 
-		const std::string rescan_warning = this->model.last_warning();
-		this->audio.reset_bgm_state();
+		std::string rescan_warning = this->model.last_warning();
 		try
 		{
 			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
 		}
 		catch (const std::exception& err)
 		{
-			const std::string msg = "Reload assets failed: " + std::string(err.what());
+			std::string msg = "Reload assets failed: " + std::string(err.what());
 			this->model.active_pack_id = prev_pack_id;
 			this->model.pack = prev_pack;
 			this->model.save = prev_save;
+			this->model.has_existing_save = prev_has_save;
+			this->model.has_resume_snapshot = prev_has_resume;
 			this->palette = prev_palette;
 			set_colorblind_mode(prev_colorblind);
 			set_high_contrast_mode(prev_high_contrast);
@@ -553,15 +621,15 @@ namespace manaclub::game
 			{
 				this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
 			}
-			catch (...)
+			catch (const std::exception& rollback_err)
 			{
-				// Best-effort rollback of outgoing pack assets.
+				msg += " (rollback failed: " + std::string(rollback_err.what()) + ")";
 			}
 			this->register_card_visual_hooks();
 			this->bind_pack_audio();
 			this->apply_audio_settings();
 			this->sync_post_fx();
-			this->audio.request_bgm(BgmTrack::club);
+			this->audio.request_bgm(prev_bgm_track);
 			this->model.set_warning(msg);
 			this->show_status_banner(msg, 4.5f, true);
 			this->audio.play_sfx(SfxId::ui_back);
@@ -569,14 +637,28 @@ namespace manaclub::game
 			return false;
 		}
 
+		try
+		{
+			this->model.refresh_available_packs();
+		}
+		catch (const std::exception& err)
+		{
+			if (!rescan_warning.empty())
+			{
+				rescan_warning += " | ";
+			}
+			rescan_warning += "Failed to rescan pack roots: " + std::string(err.what());
+		}
+
 		this->apply_accessibility_settings();
 		this->register_card_visual_hooks();
 		this->bind_pack_audio();
 		this->apply_audio_settings();
 		this->sync_post_fx();
-		this->audio.request_bgm(BgmTrack::club);
+		this->audio.request_bgm(prev_bgm_track);
 		this->audio.play_sfx(SfxId::ui_tap);
 		this->app->reset_elapsed_time();
+		++this->reload_generation_;
 
 		if (!rescan_warning.empty())
 		{
@@ -861,10 +943,20 @@ namespace manaclub::game
 		{
 			this->status_banner_timer_ = std::max(0.0f, this->status_banner_timer_ - dt);
 		}
+#if defined(__EMSCRIPTEN__)
+		this->set_focus_muted(g_web_focus_muted.load(std::memory_order_relaxed));
+#endif
 		if (this->app != nullptr && !this->audio.unlocked() && detect_user_gesture(*this->app))
 		{
 			this->audio.notify_user_gesture();
 		}
+#if defined(__EMSCRIPTEN__)
+		if (this->app != nullptr &&
+			this->assets.poll_lazy_audio(*this->app, this->audio.desired_track()))
+		{
+			this->bind_pack_audio();
+		}
+#endif
 		this->audio.update(dt);
 		this->poll_desktop_hotkeys(dt);
 	}

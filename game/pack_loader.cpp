@@ -85,7 +85,13 @@ namespace manaclub::game
 			{
 				return weak;
 			}
-			return std::filesystem::absolute(path).lexically_normal();
+			ec.clear();
+			std::filesystem::path abs = std::filesystem::absolute(path, ec);
+			if (!ec && !abs.empty())
+			{
+				return abs.lexically_normal();
+			}
+			return path.lexically_normal();
 		}
 
 		bool is_path_contained(
@@ -1949,49 +1955,94 @@ namespace manaclub::game
 			pack.limited_cubes = load_limited_cubes(root.array("limited_cubes"));
 		}
 
-		pack.palette = load_palette(checked_subfile("palette.json"));
-		pack.cards = load_cards(checked_subfile("cards.json"));
-		pack.decks = load_decks(checked_subfile("decks.json"));
-		pack.clubs = load_clubs(checked_subfile("clubs.json"));
+		std::vector<std::string> parse_errors;
+		auto try_load_section = [&](auto&& fn)
+		{
+			try
+			{
+				fn();
+			}
+			catch (const std::exception& err)
+			{
+				parse_errors.emplace_back(err.what());
+			}
+		};
 
-		const std::string boosters_path = checked_subfile("boosters.json");
-		if (std::filesystem::exists(labrador::path_from_utf8(boosters_path)))
-		{
-			pack.boosters = load_boosters(boosters_path);
-		}
-		else
-		{
-			world::synthesize_default_boosters(pack);
-		}
+		try_load_section([&]() { pack.palette = load_palette(checked_subfile("palette.json")); });
+		try_load_section([&]() { pack.cards = load_cards(checked_subfile("cards.json")); });
+		try_load_section([&]() { pack.decks = load_decks(checked_subfile("decks.json")); });
+		try_load_section([&]() { pack.clubs = load_clubs(checked_subfile("clubs.json")); });
 
-		const std::string puzzles_path = checked_subfile("puzzles.json");
-		if (std::filesystem::exists(labrador::path_from_utf8(puzzles_path)))
+		try_load_section([&]()
 		{
-			pack.puzzles = load_puzzles(puzzles_path);
-		}
+			const std::string boosters_path = checked_subfile("boosters.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(boosters_path)))
+			{
+				pack.boosters = load_boosters(boosters_path);
+			}
+			else if (!pack.cards.empty())
+			{
+				world::synthesize_default_boosters(pack);
+			}
+		});
 
-		const std::string achievements_path = checked_subfile("achievements.json");
-		if (std::filesystem::exists(labrador::path_from_utf8(achievements_path)))
+		try_load_section([&]()
 		{
-			pack.pack_achievements = load_achievements(achievements_path);
-		}
+			const std::string puzzles_path = checked_subfile("puzzles.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(puzzles_path)))
+			{
+				pack.puzzles = load_puzzles(puzzles_path);
+			}
+		});
 
-		const std::string bounties_path = checked_subfile("bounties.json");
-		if (std::filesystem::exists(labrador::path_from_utf8(bounties_path)))
+		try_load_section([&]()
 		{
-			pack.pack_bounties = load_bounties(bounties_path);
-		}
+			const std::string achievements_path = checked_subfile("achievements.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(achievements_path)))
+			{
+				pack.pack_achievements = load_achievements(achievements_path);
+			}
+		});
 
-		const std::string quests_path = checked_subfile("quests.json");
-		if (std::filesystem::exists(labrador::path_from_utf8(quests_path)))
+		try_load_section([&]()
 		{
-			pack.quests = load_quests(quests_path);
-		}
+			const std::string bounties_path = checked_subfile("bounties.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(bounties_path)))
+			{
+				pack.pack_bounties = load_bounties(bounties_path);
+			}
+		});
 
-		const std::string rivals_path = checked_subfile("rivals.json");
-		if (std::filesystem::exists(labrador::path_from_utf8(rivals_path)))
+		try_load_section([&]()
 		{
-			pack.rival_arcs = load_rivals(rivals_path);
+			const std::string quests_path = checked_subfile("quests.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(quests_path)))
+			{
+				pack.quests = load_quests(quests_path);
+			}
+		});
+
+		try_load_section([&]()
+		{
+			const std::string rivals_path = checked_subfile("rivals.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(rivals_path)))
+			{
+				pack.rival_arcs = load_rivals(rivals_path);
+			}
+		});
+
+		if (!parse_errors.empty())
+		{
+			std::string combined;
+			for (std::size_t i = 0; i < parse_errors.size(); ++i)
+			{
+				if (i > 0u)
+				{
+					combined.push_back('\n');
+				}
+				combined += parse_errors[i];
+			}
+			throw std::runtime_error(combined);
 		}
 
 		return pack;

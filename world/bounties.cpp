@@ -255,6 +255,9 @@ namespace manaclub::world
 			ctx.last_is_cup = report.is_cup;
 			ctx.last_is_limited = report.is_limited;
 			ctx.last_is_rematch = report.is_rematch;
+			ctx.defeated_npc_ids = report.defeated_npc_ids;
+			ctx.earned_badge_club_ids = report.earned_badge_club_ids;
+			ctx.solved_puzzle_ids = report.solved_puzzle_ids;
 			return ctx;
 		}
 

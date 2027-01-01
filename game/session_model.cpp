@@ -427,18 +427,6 @@ namespace manaclub::game
 			return false;
 		}
 
-		std::string warnings;
-		try
-		{
-			this->refresh_available_packs();
-		}
-		catch (const std::exception& err)
-		{
-			append_detail(
-				warnings,
-				"Failed to rescan pack roots: " + std::string(err.what()));
-		}
-
 		world::PackData next_pack;
 		try
 		{
@@ -461,9 +449,20 @@ namespace manaclub::game
 			return false;
 		}
 
+		std::string warnings;
+		bool next_has_save = this->has_existing_save;
+		if (this->enable_saves)
+		{
+			next_has_save = campaign_save_exists(next_pack.id);
+		}
+		const bool next_has_resume =
+			probe_resume_for_pack(next_pack, this->enable_saves, warnings);
+
 		this->active_pack_id = next_pack.id;
 		this->pack = std::move(next_pack);
 		this->save = std::move(next_save);
+		this->has_existing_save = next_has_save;
+		this->has_resume_snapshot = next_has_resume;
 		this->set_warning(std::move(warnings));
 		return true;
 	}

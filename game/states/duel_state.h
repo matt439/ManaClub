@@ -227,6 +227,8 @@ namespace manaclub::game
 	public:
 		using MatchCompleteCallback =
 			std::function<world::DuelRewardSummary(int outcome)>;
+		using PuzzleCompleteCallback =
+			std::function<world::DuelRewardSummary(int outcome, int action_count)>;
 		using TelemetryCallback =
 			std::function<void(const world::DuelTelemetry&)>;
 
@@ -259,7 +261,7 @@ namespace manaclub::game
 		static std::unique_ptr<DuelState> create_puzzle(
 			std::shared_ptr<GameSession> session,
 			world::PuzzleDef puzzle,
-			MatchCompleteCallback on_solved = {});
+			PuzzleCompleteCallback on_solved = {});
 
 		static std::unique_ptr<DuelState> create_resumed(
 			std::shared_ptr<GameSession> session,
@@ -333,6 +335,7 @@ namespace manaclub::game
 		std::uint64_t compute_view_cache_hash() const noexcept;
 		void sync_wrapped_log_cache(const labrador::RenderResources& resources);
 		void refresh_view_cache();
+		void request_duel_bgm();
 		void start_match(std::uint64_t seed);
 		void leave_to_club_hall();
 		void show_toast(const std::string& text, float duration = 1.6f);
@@ -479,6 +482,7 @@ namespace manaclub::game
 		world::NpcDef npc_;
 		std::uint64_t seed_ = 1;
 		MatchCompleteCallback on_complete_;
+		PuzzleCompleteCallback on_puzzle_complete_;
 		TelemetryCallback on_telemetry_;
 		bool tutorial_mode_ = false;
 		bool puzzle_mode_ = false;
@@ -518,7 +522,6 @@ namespace manaclub::game
 		rules::MatchState match_;
 		rules::AiThinkJob ai_think_job_;
 
-		bool full_control_ = false;
 		std::optional<std::size_t> selected_hand_index_;
 		DuelTargetFlow target_flow_;
 		std::vector<int> pending_attackers_;

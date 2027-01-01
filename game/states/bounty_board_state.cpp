@@ -81,8 +81,16 @@ namespace manaclub::game
 			ctx.wins = save.wins;
 			ctx.losses = save.losses;
 			ctx.draws = save.draws;
-			ctx.badges_earned = static_cast<int>(save.earned_badge_club_ids.size());
-			ctx.total_badges = static_cast<int>(pack.clubs.size());
+			int total_regular_badges = 0;
+			for (const world::ClubDef& club : pack.clubs)
+			{
+				if (!club.is_champion)
+				{
+					++total_regular_badges;
+				}
+			}
+			ctx.badges_earned = world::earned_regular_badge_count(save, pack);
+			ctx.total_badges = total_regular_badges;
 			ctx.champion_defeated = save.champion_defeated;
 			ctx.rematch_wins = static_cast<int>(save.rematch_defeated_npc_ids.size());
 			ctx.current_win_streak = save.current_win_streak;

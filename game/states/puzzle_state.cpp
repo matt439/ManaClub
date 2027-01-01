@@ -407,13 +407,14 @@ namespace manaclub::game
 		}
 		const world::PuzzleDef puzzle = puzzles[pack_puzzle_index];
 		const std::string puzzle_id = puzzle.id;
+		const int par_actions = puzzle.par_actions;
 
 		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		auto duel = DuelState::create_puzzle(
 			this->session_,
 			puzzle,
-			[this, puzzle_id](int outcome) -> world::DuelRewardSummary
+			[this, puzzle_id, par_actions](int outcome, int action_count) -> world::DuelRewardSummary
 			{
 				world::DuelRewardSummary reward;
 				if (outcome <= 0)
@@ -425,24 +426,31 @@ namespace manaclub::game
 				const int earned = world::mark_puzzle_solved(
 					this->session_->save,
 					this->session_->pack,
-					puzzle_id);
+					puzzle_id,
+					action_count);
 				this->session_->persist_save();
 				reward.currency_earned = earned;
 				reward.first_npc_win = !already_solved;
+				const bool met_par = (par_actions > 0 && action_count <= par_actions);
 				if (!already_solved && earned > 0)
 				{
 					this->show_toast(
-						"Solved! +" + std::to_string(earned) + " " +
+						std::string(met_par ? "Solved (Par)! +" : "Solved! +") +
+							std::to_string(earned) + " " +
 							this->session_->pack.currency_name,
 						true);
 				}
 				else if (!already_solved)
 				{
-					this->show_toast("Puzzle solved!", true);
+					this->show_toast(met_par ? "Puzzle solved (Par)!" : "Puzzle solved!", true);
 				}
 				else
 				{
-					this->show_toast("Replayed! Reward already claimed", false);
+					this->show_toast(
+						met_par
+							? "Replayed (Par)! Reward already claimed"
+							: "Replayed! Reward already claimed",
+						false);
 				}
 				return reward;
 			});
@@ -738,10 +746,12 @@ namespace manaclub::game
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 82.0f, panel.width - 24.0f, 22.0f),
 				"NO PUZZLES AVAILABLE",
 				pal.accent);
-			const std::string wrapped = resources.wrap_text(
-				small_font,
+			const std::string wrapped = wrap_utf8_text(
+				resources,
+				route_accessible_font(small_font),
 				"This pack does not define any lethal duel puzzles yet (puzzles.json).",
-				panel.width - 36.0f);
+				panel.width - 36.0f,
+				this->camera_.scale);
 			draw_ui_text(
 				list,
 				small_font,

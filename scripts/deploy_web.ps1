@@ -4,6 +4,7 @@ param(
     [string]$Preset = "wasm-release",
     [string]$AssetsDir = "",
     [switch]$DryRun,
+    [switch]$SkipE2E,
     [string]$Message = "",
     [string]$Tag = ""
 )
@@ -301,15 +302,19 @@ try {
         throw ("Brotli bundle size budget exceeded:`n  - " + ($budgetViolations -join "`n  - "))
     }
 
-    # 6. Full Web E2E CDP verification gate.
-    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-    if ($null -eq $nodeCmd) {
-        throw "Node.js 22+ ('node') was not found on PATH; required to run tools/web_e2e_smoke.mjs."
-    }
-    Write-Host "Running Web E2E gate (tools/web_e2e_smoke.mjs --full-e2e)..."
-    & $nodeCmd.Source (Join-Path $repoRoot "tools/web_e2e_smoke.mjs") --dir $AssetsDir --full-e2e
-    if ($LASTEXITCODE -ne 0) {
-        throw "tools/web_e2e_smoke.mjs --full-e2e failed with exit code $LASTEXITCODE."
+    # 6. Full Web E2E CDP verification gate (skippable when caller already ran it).
+    if (-not $SkipE2E) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($null -eq $nodeCmd) {
+            throw "Node.js 22+ ('node') was not found on PATH; required to run tools/web_e2e_smoke.mjs."
+        }
+        Write-Host "Running Web E2E gate (tools/web_e2e_smoke.mjs --full-e2e)..."
+        & $nodeCmd.Source (Join-Path $repoRoot "tools/web_e2e_smoke.mjs") --dir $AssetsDir --full-e2e
+        if ($LASTEXITCODE -ne 0) {
+            throw "tools/web_e2e_smoke.mjs --full-e2e failed with exit code $LASTEXITCODE."
+        }
+    } else {
+        Write-Host "Skipping Web E2E gate (-SkipE2E)."
     }
 
     $cfCommand = Get-Command cf -ErrorAction SilentlyContinue

@@ -119,6 +119,7 @@ jobs:
             --games 2 \
             --tier veteran \
             --max-timeouts 0 \
+            --max-win-rate 95 \
             --json \
             --out "out/balance-${{ matrix.preset }}.json" > /dev/null
 
@@ -462,18 +463,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Ensure Chromium is installed
-        run: |
-          sudo apt-get update
-          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
-            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
-          fi
-
       - name: Install Cloudflare CLI (cf)
         run: npm install --global cf
 
       - name: Run deploy_web.ps1 bundle validation (dry run)
-        run: pwsh ./scripts/deploy_web.ps1 -DryRun -AssetsDir out/build/wasm-release/web-dist/manaclub
+        run: pwsh ./scripts/deploy_web.ps1 -DryRun -SkipE2E -AssetsDir out/build/wasm-release/web-dist/manaclub
 
       - name: Upload Cloudflare Workers PR preview version
         id: preview
@@ -637,9 +631,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            echo "::notice::Skipping Cloudflare production deploy (CLOUDFLARE_API_TOKEN secret is not configured)."
-            echo "### Cloudflare Production Deploy: skipped (CLOUDFLARE_API_TOKEN not configured)" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::notice::Skipping Cloudflare production deploy (CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not configured)."
+            echo "### Cloudflare Production Deploy: skipped (secrets not configured)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           pwsh ./scripts/deploy_web.ps1 \

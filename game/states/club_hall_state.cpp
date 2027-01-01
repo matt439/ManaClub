@@ -287,8 +287,9 @@ namespace manaclub::game
 			const auto& npc = club.npcs[i];
 			const bool lost_last =
 				this->last_lost_opponent_ids_.find(npc.id) != this->last_lost_opponent_ids_.end();
+			const bool defeated_once = world::is_npc_defeated(save, npc.id);
 			const world::DialogueContext ctx =
-				world::build_dialogue_context(save, pack, club.id, npc.id, false, lost_last);
+				world::build_dialogue_context(save, pack, club.id, npc.id, defeated_once, lost_last);
 
 			RosterEntry entry;
 			entry.is_rival = false;
@@ -329,7 +330,7 @@ namespace manaclub::game
 				lost_last = lost_last || it->second.last_match_lost;
 			}
 			world::DialogueContext ctx =
-				world::build_dialogue_context(save, pack, club.id, arc->id, false, lost_last);
+				world::build_dialogue_context(save, pack, club.id, arc->id, defeated, lost_last);
 			ctx.defeated_once = defeated;
 
 			RosterEntry entry;
@@ -431,8 +432,9 @@ namespace manaclub::game
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->modal_npc_index_ = roster_index;
 		this->modal_focus_ = 0;
-		this->modal_wrapped_greeting_ = resources->wrap_text(
-			this->session_->mono_font, roster[roster_index].resolved_greeting, 212.0f);
+		this->modal_wrapped_greeting_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->mono_font),
+			roster[roster_index].resolved_greeting, 212.0f, this->camera_.scale);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 

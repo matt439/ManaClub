@@ -446,11 +446,34 @@ namespace manaclub::game
 			layout.left_handed);
 		if (colorblind_mode() || high_contrast_mode())
 		{
-			list.draw_rect(
-				labrador::RectangleF(dot_rect.x - 1.0f, dot_rect.y - 1.0f, dot_rect.width + 2.0f, dot_rect.height + 2.0f),
-				labrador::Colour(8, 10, 14));
+			const labrador::Colour outline(8, 10, 14);
+			if (model.player_has_priority)
+			{
+				const float cx = dot_rect.x + dot_rect.width * 0.5f;
+				const float cy = dot_rect.y + dot_rect.height * 0.5f;
+				const std::array<labrador::Vector2F, 4> outer = {{
+					{ cx, dot_rect.y - 1.5f }, { dot_rect.x + dot_rect.width + 1.5f, cy },
+					{ cx, dot_rect.y + dot_rect.height + 1.5f }, { dot_rect.x - 1.5f, cy },
+				}};
+				const std::array<labrador::Vector2F, 4> inner = {{
+					{ cx, dot_rect.y }, { dot_rect.x + dot_rect.width, cy },
+					{ cx, dot_rect.y + dot_rect.height }, { dot_rect.x, cy },
+				}};
+				list.draw_polygon(outer, outline);
+				list.draw_polygon(inner, prio_col);
+			}
+			else
+			{
+				list.draw_rect(
+					labrador::RectangleF(dot_rect.x - 1.0f, dot_rect.y - 1.0f, dot_rect.width + 2.0f, dot_rect.height + 2.0f),
+					outline);
+				list.draw_rect(dot_rect, prio_col);
+			}
 		}
-		list.draw_rect(dot_rect, prio_col);
+		else
+		{
+			list.draw_rect(dot_rect, prio_col);
+		}
 
 		// Visual 6-pip phase timeline & stop toggles (clear of stack_badge_rect).
 		const auto pip_rects = duel_phase_pip_rects(layout);
@@ -676,7 +699,17 @@ namespace manaclub::game
 							start_y + static_cast<float>(row) * (pill_h + gap_y),
 							pill_w, pill_h);
 						const labrador::RectangleF pill_rect = mirror_rect_x(raw_pill, layout.left_handed);
-						list.draw_rect(pill_rect, pills[i].color);
+						if (colorblind_mode())
+						{
+							draw_panel(list, pill_rect, labrador::Colour(8, 10, 14), pills[i].color, 1.0f);
+							list.draw_rect(
+								labrador::RectangleF(pill_rect.x + 1.0f, pill_rect.y + 1.0f, 3.0f, 2.0f),
+								contrasting_ink(pills[i].color));
+						}
+						else
+						{
+							list.draw_rect(pill_rect, pills[i].color);
+						}
 						draw_centered_text(list, resources, small_font, pill_rect,
 							pills[i].label, contrasting_ink(pills[i].color));
 					}

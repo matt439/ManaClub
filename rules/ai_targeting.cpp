@@ -401,7 +401,8 @@ namespace manaclub::rules
 			Target& out_secondary_target,
 			int& out_score,
 			const CardDef* source_card,
-			AiDifficulty difficulty)
+			AiDifficulty difficulty,
+			const ActivatedAbilityDef* source_ability)
 		{
 			const int opp = 1 - ai_player;
 			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
@@ -427,8 +428,10 @@ namespace manaclub::rules
 
 			auto can_afford_targets = [&](const Target& t1, const Target& t2 = {}) noexcept
 			{
-				const ManaCost total = effective_cast_cost_with_base(
-					state, catalog, ai_player, cast_cost, t1, t2, 0, source_card);
+				const ManaCost total = (source_ability != nullptr)
+					? effective_ability_cost(state, catalog, ai_player, *source_ability, t1, source_card)
+					: effective_cast_cost_with_base(
+						state, catalog, ai_player, cast_cost, t1, t2, 0, source_card);
 				return plan_auto_tap(state, catalog, ai_player, total).has_value();
 			};
 

@@ -420,10 +420,12 @@ namespace manaclub::game
 		if (this->session_->app != nullptr && this->session_->app->render_resources() != nullptr)
 		{
 			const labrador::RenderResources* resources = this->session_->app->render_resources();
-			this->wrapped_mod_desc_ = resources->wrap_text(
-				this->session_->small_font, minfo.description, mod_desc_box.width - 12.0f);
-			this->wrapped_legality_status_ = resources->wrap_text(
-				this->session_->small_font, this->legality_status_, deck_panel.width - 16.0f);
+			this->wrapped_mod_desc_ = wrap_utf8_text(
+				*resources, route_accessible_font(this->session_->small_font),
+				minfo.description, mod_desc_box.width - 12.0f, this->camera_.scale);
+			this->wrapped_legality_status_ = wrap_utf8_text(
+				*resources, route_accessible_font(this->session_->small_font),
+				this->legality_status_, deck_panel.width - 16.0f, this->camera_.scale);
 		}
 		else
 		{

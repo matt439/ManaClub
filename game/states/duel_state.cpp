@@ -58,8 +58,9 @@ namespace manaclub::game
 			"KWD", "TURN", "CTRL", "MODE",
 		}};
 
-		constexpr std::array<HelpRow, 17> help_kwd_rows = {{
+		constexpr std::array<HelpRow, 18> help_kwd_rows = {{
 			{ "FLY",  "Flying: Blocked by Fly/Reach." },
+			{ "HST",  "Haste: Attacks right away." },
 			{ "2ST",  "Double Strike: 1st + reg dmg." },
 			{ "FST",  "First Strike: Strikes first." },
 			{ "VIG",  "Vigilance: No tap to attack." },
@@ -963,7 +964,7 @@ namespace manaclub::game
 	std::unique_ptr<DuelState> DuelState::create_puzzle(
 		std::shared_ptr<GameSession> session,
 		world::PuzzleDef puzzle,
-		MatchCompleteCallback on_solved)
+		PuzzleCompleteCallback on_solved)
 	{
 		(void)require_pack(session);
 		world::NpcDef pz_npc;
@@ -982,11 +983,12 @@ namespace manaclub::game
 			std::string{},
 			std::move(pz_npc),
 			1u,
-			std::move(on_solved),
+			MatchCompleteCallback{},
 			false,
 			puzzle.opponent_ai_tier,
 			is_hard,
 			false);
+		state->on_puzzle_complete_ = std::move(on_solved);
 		state->puzzle_mode_ = true;
 		state->puzzle_ = std::move(puzzle);
 		state->player_deck_name_ = "Puzzle";
@@ -1180,8 +1182,71 @@ namespace manaclub::game
 		}
 	}
 
+	void DuelState::request_duel_bgm()
+	{
+		if (!this->session_)
+		{
+			return;
+		}
+		if (this->puzzle_mode_)
+		{
+			this->session_->audio.request_bgm(BgmTrack::puzzle);
+			return;
+		}
+		const BgmTrack fallback = this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel;
+		const world::PackData& pack = this->session_->pack;
+		const PackAssets& assets = this->session_->assets;
+
+		for (const world::RivalArcDef& arc : pack.rival_arcs)
+		{
+			if (arc.id != this->npc_.id)
+			{
+				continue;
+			}
+			for (const world::RivalStageDef& stage : arc.stages)
+			{
+				if (stage.deck_id == this->npc_.deck_id ||
+					(!this->npc_.duel_bgm.empty() && stage.duel_bgm == this->npc_.duel_bgm))
+				{
+					this->session_->audio.request_music(
+						assets.rival_stage_duel_bgm(stage), fallback);
+					return;
+				}
+			}
+		}
+
+		if (const world::ClubDef* club = world::find_club(pack, this->club_id_))
+		{
+			for (const world::NpcDef& npc : club->npcs)
+			{
+				if (npc.id == this->npc_.id)
+				{
+					this->session_->audio.request_music(
+						assets.npc_duel_bgm(*club, npc), fallback);
+					return;
+				}
+			}
+			this->session_->audio.request_music(
+				assets.club_duel_bgm(*club), fallback);
+			return;
+		}
+
+		if (!this->npc_.duel_bgm.empty())
+		{
+			const auto custom = assets.music_for_stem(this->npc_.duel_bgm);
+			if (custom.valid())
+			{
+				this->session_->audio.request_music(custom, fallback);
+				return;
+			}
+		}
+
+		this->session_->audio.request_bgm(fallback);
+	}
+
 	void DuelState::init()
 	{
+		this->set_left_handed(this->session_->save.left_handed_hud);
 		this->refresh_view();
 		if (this->puzzle_mode_)
 		{
@@ -1225,24 +1290,19 @@ namespace manaclub::game
 			this->session_->palette.bg, 0.15f, this->session_->save.reduce_motion);
 		this->telemetry_reported_ = false;
 		this->last_seen_phase_ = this->match_.phase;
-		this->session_->audio.request_bgm(
-			this->puzzle_mode_
-				? BgmTrack::puzzle
-				: (this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel));
+		this->request_duel_bgm();
 		this->mark_view_cache_dirty();
 		this->refresh_view_cache();
 	}
 
 	void DuelState::on_resume()
 	{
+		this->set_left_handed(this->session_->save.left_handed_hud);
 		this->refresh_view();
 		this->session_->stop_rumble();
 		if (!rules::match_over(this->match_))
 		{
-			this->session_->audio.request_bgm(
-				this->puzzle_mode_
-					? BgmTrack::puzzle
-					: (this->boss_bgm_ ? BgmTrack::boss : BgmTrack::duel));
+			this->request_duel_bgm();
 		}
 		this->mark_view_cache_dirty();
 		this->refresh_view_cache();
@@ -2472,7 +2532,11 @@ namespace manaclub::game
 		}
 		if (this->puzzle_mode_)
 		{
-			if (this->on_complete_)
+			if (this->on_puzzle_complete_)
+			{
+				this->last_reward_ = this->on_puzzle_complete_(outcome, this->puzzle_action_count_);
+			}
+			else if (this->on_complete_)
 			{
 				this->last_reward_ = this->on_complete_(outcome);
 			}
@@ -2525,6 +2589,41 @@ namespace manaclub::game
 			report.flashbacks = tel.flashbacks;
 			report.saga_chapters = tel.saga_chapters;
 			report.modifier = tel.modifier;
+			report.club_id = this->club_id_;
+			report.npc_id = this->puzzle_mode_ ? std::string{} : this->npc_.id;
+			report.puzzle_id = this->puzzle_mode_ ? this->puzzle_.id : std::string{};
+			report.defeated_npc_ids = this->session_->save.defeated_npc_ids;
+			report.earned_badge_club_ids = this->session_->save.earned_badge_club_ids;
+			report.solved_puzzle_ids = this->session_->save.solved_puzzle_ids;
+			if (!this->puzzle_mode_)
+			{
+				for (const std::string& cid : this->player_deck_cards_)
+				{
+					const rules::CardDef* cdef = this->catalog_.find(cid);
+					if (cdef == nullptr)
+					{
+						continue;
+					}
+					if (cdef->color.has_value())
+					{
+						report.deck_colors[static_cast<std::size_t>(*cdef->color)] = true;
+					}
+					for (const rules::ManaColor mc : cdef->produces_colors)
+					{
+						report.deck_colors[static_cast<std::size_t>(mc)] = true;
+					}
+					for (const std::string& st : cdef->subtypes)
+					{
+						if (std::find(
+							report.deck_subtypes.begin(),
+							report.deck_subtypes.end(),
+							st) == report.deck_subtypes.end())
+						{
+							report.deck_subtypes.push_back(st);
+						}
+					}
+				}
+			}
 
 			this->last_progression_ = world::apply_post_duel_progression(
 				this->session_->save,
@@ -2535,28 +2634,39 @@ namespace manaclub::game
 
 			const bool has_ach = !this->last_progression_.achievements.newly_unlocked_ids.empty();
 			const bool has_bounty = (this->last_progression_.bounties.completed_count > 0);
-			if (has_ach && has_bounty)
+			const bool has_quest = !this->last_progression_.quests.newly_completed_ids.empty();
+			std::string prog_toast;
+			if (has_ach)
 			{
 				const std::string& first_id = this->last_progression_.achievements.newly_unlocked_ids.front();
-				const world::AchievementDef* adef = world::find_achievement(first_id);
+				const world::AchievementDef* adef =
+					world::find_achievement(first_id, this->session_->pack.pack_achievements);
 				const std::string name = adef != nullptr ? adef->name : first_id;
-				this->show_toast(
-					"Ach: " + name + " | Bounty ready — claim at Bounty Board",
-					3.8f);
+				prog_toast = (has_bounty || has_quest) ? ("Ach: " + name) : ("Achievement: " + name);
 			}
-			else if (has_ach)
+			if (has_quest)
 			{
-				const std::string& first_id = this->last_progression_.achievements.newly_unlocked_ids.front();
-				const world::AchievementDef* adef = world::find_achievement(first_id);
-				const std::string name = adef != nullptr ? adef->name : first_id;
-				this->show_toast("Achievement: " + name, 3.2f);
+				const std::string& qid = this->last_progression_.quests.newly_completed_ids.front();
+				const world::QuestDef* qdef = world::find_quest(this->session_->pack, qid);
+				const std::string qname = qdef != nullptr ? qdef->title : qid;
+				if (!prog_toast.empty()) prog_toast += " | ";
+				prog_toast += "Quest: " + qname;
 			}
-			else if (has_bounty)
+			if (has_bounty)
 			{
-				this->show_toast(
-					"Bounty ready! Claim at Bounty Board (+" +
-						std::to_string(this->last_progression_.bounties.total_reward_currency) + ")",
-					3.4f);
+				if (!prog_toast.empty())
+				{
+					prog_toast += " | Bounty ready";
+				}
+				else
+				{
+					prog_toast = "Bounty ready! Claim at Bounty Board (+" +
+						std::to_string(this->last_progression_.bounties.total_reward_currency) + ")";
+				}
+			}
+			if (!prog_toast.empty())
+			{
+				this->show_toast(prog_toast, (has_ach && (has_bounty || has_quest)) ? 3.8f : 3.4f);
 			}
 		}
 
@@ -2782,7 +2892,6 @@ namespace manaclub::game
 			next = rules::AutoPassMode::smart_auto;
 			msg = "Auto-Pass ON";
 		}
-		this->full_control_ = false;
 		rules::set_auto_pass_mode(this->match_, human_player, next);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->show_toast(msg);
@@ -5226,7 +5335,8 @@ namespace manaclub::game
 	void DuelState::handle_drag_started(const PointerSnapshot& ptr)
 	{
 		this->clear_drag();
-		if (this->target_flow_.is_busy(this->match_, human_player))
+		if (this->session_->save.tap_only_mode ||
+			this->target_flow_.is_busy(this->match_, human_player))
 		{
 			return;
 		}
@@ -6211,7 +6321,17 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->mark_view_cache_dirty();
 			}
-			else if (hm->cursor == 6 || hm->cursor <= 3)
+			else if (hm->cursor <= 3)
+			{
+				if (this->help_tab_ != hm->cursor)
+				{
+					this->help_tab_ = hm->cursor;
+					this->help_page_ = 0;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->mark_view_cache_dirty();
+				}
+			}
+			else if (hm->cursor == 6)
 			{
 				this->modals_.close_kind(DuelModalKind::rules_help);
 				this->session_->audio.play_sfx(SfxId::ui_back);
@@ -6575,7 +6695,6 @@ namespace manaclub::game
 		hash_int(h, static_cast<int>(pc.secondary_target.kind));
 		hash_int(h, pc.secondary_target.id);
 
-		hash_bool(h, this->full_control_);
 		hash_bool(h, this->primary_confirm_active());
 		hash_bool(h, this->toast_timer_ > 0.0f);
 		if (this->toast_timer_ > 0.0f) hash_string(h, this->toast_text_);
@@ -7724,7 +7843,11 @@ namespace manaclub::game
 		}
 		else
 		{
-			if (ptr.drag_started)
+			if (this->session_->save.tap_only_mode && this->drag_kind_ != DragKind::none)
+			{
+				this->clear_drag();
+			}
+			if (!this->session_->save.tap_only_mode && ptr.drag_started)
 			{
 				this->handle_drag_started(ptr);
 			}
@@ -7738,7 +7861,7 @@ namespace manaclub::game
 			{
 				this->handle_long_press(ptr.pos);
 			}
-			else if (ptr.tap_released)
+			else if (ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released))
 			{
 				const DuelLayoutRects layout = this->current_layout();
 				if (this->handle_puzzle_hud_tap(ptr.pos))
@@ -8009,7 +8132,7 @@ namespace manaclub::game
 					this->ai_think_job_.reset();
 				}
 				if (!this->target_flow_.is_busy(this->match_, human_player) &&
-					rules::should_auto_pass(this->match_, this->catalog_, human_player, this->full_control_))
+					rules::should_auto_pass(this->match_, this->catalog_, human_player, false))
 				{
 					this->auto_pass_timer_ -= dt;
 					if (this->auto_pass_timer_ <= 0.0f)
@@ -8202,7 +8325,17 @@ namespace manaclub::game
 						draw_rect.x + draw_rect.width - ww - 1.0f,
 						std::max(ward_min_y, draw_rect.y - 9.0f),
 						ww, 9.5f);
-					list.draw_rect(wbox, pal.mana_colors[1]);
+					if (colorblind_mode() || high_contrast_mode())
+					{
+						draw_panel(list, wbox, labrador::Colour(8, 10, 14), pal.mana_colors[1], 1.0f);
+						list.draw_rect(
+							labrador::RectangleF(wbox.x + 1.0f, wbox.y + 1.0f, 2.0f, wbox.height - 2.0f),
+							contrasting_ink(pal.mana_colors[1]));
+					}
+					else
+					{
+						list.draw_rect(wbox, pal.mana_colors[1]);
+					}
 					draw_centered_text(list, resources, small_font, wbox,
 						data.ward_label, contrasting_ink(pal.mana_colors[1]));
 				}
@@ -8227,7 +8360,14 @@ namespace manaclub::game
 					if (tb.has_double_strike)
 					{
 						const labrador::RectangleF ds_pill(bbox.x + bbox.width - 14.0f, bbox.y - 8.0f, 14.0f, 8.0f);
-						list.draw_rect(ds_pill, pal.accent);
+						if (colorblind_mode() || high_contrast_mode())
+						{
+							draw_panel(list, ds_pill, labrador::Colour(8, 10, 14), pal.accent, 1.0f);
+						}
+						else
+						{
+							list.draw_rect(ds_pill, pal.accent);
+						}
 						draw_centered_text(list, resources, small_font, ds_pill, "2X", contrasting_ink(pal.accent));
 					}
 					break;

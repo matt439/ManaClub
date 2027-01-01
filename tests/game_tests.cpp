@@ -1041,6 +1041,47 @@ TEST_CASE("AudioManager handles null init safely and resolves BGM fallbacks clea
 	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::none).valid());
 }
 
+TEST_CASE("AudioManager split mutes, focus mute, ducking, and lazy rebind crossfade")
+{
+	labrador::AudioResources resources;
+	resources.add_music("club", labrador::MusicStream::silent());
+	resources.add_music("duel", labrador::MusicStream::silent());
+	const auto club = resources.resolve_music("club");
+	const auto duel = resources.resolve_music("duel");
+
+	game::AudioManager audio;
+	audio.init(nullptr, &resources);
+	audio.apply_settings(0.8f, 0.6f, true, false);
+	CHECK(audio.sfx_muted());
+	CHECK_FALSE(audio.music_muted());
+	CHECK_FALSE(audio.focus_muted());
+	CHECK(audio.duck_gain() == doctest::Approx(1.0f));
+
+	audio.apply_settings(0.8f, 0.6f, false, true);
+	CHECK_FALSE(audio.sfx_muted());
+	CHECK(audio.music_muted());
+
+	audio.set_focus_muted(true);
+	CHECK(audio.focus_muted());
+	audio.set_focus_muted(false);
+	CHECK_FALSE(audio.focus_muted());
+
+	// Late-arriving duel BGM rebind keeps desired_track() intact.
+	audio.apply_settings(0.8f, 0.6f, false, false);
+	audio.bind_music(club, {});
+	audio.request_bgm(game::BgmTrack::duel);
+	audio.notify_user_gesture();
+	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	audio.bind_music(club, duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::duel) == duel);
+	audio.update(0.18f);
+	audio.update(0.25f);
+	audio.play_sfx(game::SfxId::victory_fanfare);
+	audio.update(0.10f);
+	audio.reset_bgm_state();
+	CHECK(audio.desired_track() == game::BgmTrack::none);
+}
+
 TEST_CASE("DuelVfxState CardFlight and ClashRing lifecycle and reduce_motion suppression")
 {
 	game::DuelVfxState vfx;

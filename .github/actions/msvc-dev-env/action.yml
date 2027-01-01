@@ -1,0 +1,79 @@
+name: MSVC x64 Developer Environment
+description: Locate Visual Studio via vswhere, run vcvars64.bat, and export environment changes to GITHUB_ENV and GITHUB_PATH without Node.js.
+
+runs:
+  using: composite
+  steps:
+    - name: Export vcvars64.bat environment
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not (Test-Path -LiteralPath $vswhere)) {
+          throw "vswhere.exe not found at $vswhere"
+        }
+        $installPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($installPath)) {
+          throw "vswhere.exe failed to locate a Visual Studio installation with VC x86/x64 tools."
+        }
+        $vcvars = Join-Path $installPath.Trim() "VC\Auxiliary\Build\vcvars64.bat"
+        if (-not (Test-Path -LiteralPath $vcvars)) {
+          throw "vcvars64.bat not found at $vcvars"
+        }
+
+        $beforeEnv = @{}
+        foreach ($entry in [System.Environment]::GetEnvironmentVariables().GetEnumerator()) {
+          $beforeEnv[$entry.Key.ToLowerInvariant()] = [string]$entry.Value
+        }
+
+        $tmpDir = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+        $tmpCmd = Join-Path $tmpDir ("vcvars64_" + [guid]::NewGuid().ToString("N") + ".cmd")
+        try {
+          @(
+            "@echo off"
+            "call `"$vcvars`" >nul || exit /b 1"
+            "set"
+          ) | Set-Content -LiteralPath $tmpCmd -Encoding ascii
+
+          $cmdOut = & cmd.exe /d /c $tmpCmd
+          if ($LASTEXITCODE -ne 0) {
+            throw "vcvars64.bat failed with exit code $LASTEXITCODE"
+          }
+        } finally {
+          Remove-Item -LiteralPath $tmpCmd -Force -ErrorAction SilentlyContinue
+        }
+
+        $oldParts = @($beforeEnv['path'] -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().TrimEnd('\').ToLowerInvariant() })
+        $oldSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$oldParts)
+        $seenNew = [System.Collections.Generic.HashSet[string]]::new()
+        $pathAdded = [System.Collections.Generic.List[string]]::new()
+        $skipKeys = [System.Collections.Generic.HashSet[string]]::new([string[]]@("path", "vcpkg_root", "prompt"))
+
+        foreach ($line in $cmdOut) {
+          $idx = $line.IndexOf('=')
+          if ($idx -le 0) { continue }
+          $k = $line.Substring(0, $idx)
+          $v = $line.Substring($idx + 1)
+          if ($k -like '=*') { continue }
+          $kLower = $k.ToLowerInvariant()
+          if ($kLower -eq 'path') {
+            foreach ($p in ($v -split ';')) {
+              $trimmed = $p.Trim()
+              if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+              $norm = $trimmed.TrimEnd('\').ToLowerInvariant()
+              if (-not $oldSet.Contains($norm) -and $seenNew.Add($norm)) {
+                $pathAdded.Add($trimmed)
+              }
+            }
+          } elseif (-not $skipKeys.Contains($kLower)) {
+            $oldVal = $beforeEnv[$kLower]
+            if ($oldVal -cne $v -and -not $v.Contains("`n") -and -not $v.Contains("`r")) {
+              Add-Content -Path $env:GITHUB_ENV -Value "$k=$v" -Encoding utf8
+            }
+          }
+        }
+
+        # Write in reverse order so GitHub Actions' per-line prepending preserves vcvars64.bat precedence.
+        for ($i = $pathAdded.Count - 1; $i -ge 0; $i--) {
+          Add-Content -Path $env:GITHUB_PATH -Value $pathAdded[$i] -Encoding utf8
+        }

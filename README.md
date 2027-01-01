@@ -57,7 +57,7 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
 Clone with submodules:
 
 ```text
-git clone --recurse-submodules <repo-url>
+git clone --recurse-submodules https://github.com/matt439/ManaClub.git
 ```
 
 ## Build, test, and validate

@@ -37,9 +37,6 @@ jobs:
             platform: macos
             archive_ext: tar.gz
             python: python3
-    env:
-      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
-      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
 
     steps:
       - name: Checkout repository with submodules
@@ -86,9 +83,17 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
-      - name: Prepare vcpkg binary cache directory
+      - name: Prepare vcpkg environment and binary cache directory
         shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP "vcpkg-cache"
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          $vcpkgRoot = if (-not [string]::IsNullOrWhiteSpace($env:VCPKG_INSTALLATION_ROOT)) { $env:VCPKG_INSTALLATION_ROOT } else { $env:VCPKG_ROOT }
+          if ([string]::IsNullOrWhiteSpace($vcpkgRoot)) {
+            throw "Neither VCPKG_INSTALLATION_ROOT nor VCPKG_ROOT is set on this runner."
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_BINARY_SOURCES=clear;files,$cacheDir,readwrite"
 
       - name: Cache vcpkg binaries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -150,9 +155,6 @@ jobs:
     name: web (wasm-release)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
-      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
 
     steps:
       - name: Checkout repository with submodules
@@ -187,8 +189,17 @@ jobs:
             sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
           fi
 
-      - name: Prepare vcpkg binary cache directory
-        run: mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+      - name: Prepare vcpkg environment and binary cache directory
+        run: |
+          cache_dir="${RUNNER_TEMP}/vcpkg-cache"
+          mkdir -p "${cache_dir}"
+          vcpkg_root="${VCPKG_INSTALLATION_ROOT:-${VCPKG_ROOT:-}}"
+          if [ -z "${vcpkg_root}" ]; then
+            echo "Neither VCPKG_INSTALLATION_ROOT nor VCPKG_ROOT is set on this runner." >&2
+            exit 1
+          fi
+          echo "VCPKG_ROOT=${vcpkg_root}" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;files,${cache_dir},readwrite" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg binaries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

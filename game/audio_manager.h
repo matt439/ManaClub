@@ -75,6 +75,7 @@ namespace manaclub::game
 		bool unlocked() const noexcept;
 		void play_sfx(SfxId id, float volume = 1.0f, float pitch = 0.0f);
 		void request_bgm(BgmTrack track);
+		void reset_bgm_state();
 		void update(float dt);
 
 	private:
@@ -86,6 +87,7 @@ namespace manaclub::game
 		labrador::MusicStream* music_stream(BgmTrack track) const noexcept;
 		void assign_music_group(labrador::AudioResources::MusicHandle handle) noexcept;
 		void push_group_volumes() noexcept;
+		void stop_bgm_tracks() noexcept;
 		void apply_desired_bgm() noexcept;
 
 		labrador::AudioDevice* device_ = nullptr;

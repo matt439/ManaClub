@@ -4,11 +4,13 @@
 #include "engine/assets/resource_loader.h"
 #include "engine/render/sprite_sheet.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -23,9 +25,24 @@ namespace manaclub::game
 			return base + "/" + std::string(leaf);
 		}
 
+		void validate_asset_stem(
+			const std::string& manifest_path,
+			std::string_view field,
+			std::string_view stem)
+		{
+			if (!stem.empty() && !world::is_valid_slug(stem))
+			{
+				throw std::runtime_error(
+					"Invalid asset stem in '" + manifest_path + "' field '" +
+					std::string(field) + "': '" + std::string(stem) +
+					"' (must be a valid ASCII slug matching [a-z0-9_-]+, 1.." +
+					std::to_string(world::max_slug_length) + " chars).");
+			}
+		}
+
 		bool sprite_sheet_files_exist(const std::string& art_dir, const std::string& stem) noexcept
 		{
-			if (stem.empty())
+			if (!world::is_valid_slug(stem))
 			{
 				return false;
 			}
@@ -38,12 +55,86 @@ namespace manaclub::game
 
 		bool music_file_exists(const std::string& audio_dir, const std::string& stem) noexcept
 		{
-			if (stem.empty())
+			if (!world::is_valid_slug(stem))
 			{
 				return false;
 			}
 			std::error_code ec;
 			return std::filesystem::exists(join_path(audio_dir, stem + ".ogg"), ec) && !ec;
+		}
+
+		template <typename Handle>
+		void push_unique(std::vector<Handle>& handles, Handle handle)
+		{
+			if (!handle.valid())
+			{
+				return;
+			}
+			if (std::find(handles.begin(), handles.end(), handle) == handles.end())
+			{
+				handles.push_back(handle);
+			}
+		}
+
+		void record_loaded_resources(
+			const labrador::RenderResources* render_resources,
+			const labrador::AudioResources* audio_resources,
+			const std::set<std::string>& sheet_stems,
+			const std::set<std::string>& music_stems,
+			std::vector<labrador::RenderResources::SpriteSheetHandle>& loaded_sheets,
+			std::vector<labrador::TextureHandle>& loaded_textures,
+			std::vector<labrador::AudioResources::MusicHandle>& loaded_music)
+		{
+			if (render_resources != nullptr)
+			{
+				for (const std::string& stem : sheet_stems)
+				{
+					try
+					{
+						const labrador::TextureHandle texture =
+							render_resources->resolve_texture(stem);
+						static_cast<void>(render_resources->texture_size(texture));
+						push_unique(loaded_textures, texture);
+					}
+					catch (const std::out_of_range&)
+					{
+					}
+					try
+					{
+						const labrador::RenderResources::SpriteSheetHandle sheet_handle =
+							render_resources->resolve_sprite_sheet(stem);
+						const labrador::SpriteSheet* sheet =
+							render_resources->sprite_sheet(sheet_handle);
+						if (sheet != nullptr)
+						{
+							push_unique(loaded_sheets, sheet_handle);
+							push_unique(loaded_textures, sheet->texture());
+						}
+					}
+					catch (const std::out_of_range&)
+					{
+					}
+				}
+			}
+
+			if (audio_resources != nullptr)
+			{
+				for (const std::string& stem : music_stems)
+				{
+					try
+					{
+						const labrador::AudioResources::MusicHandle music_handle =
+							audio_resources->resolve_music(stem);
+						if (audio_resources->music(music_handle) != nullptr)
+						{
+							push_unique(loaded_music, music_handle);
+						}
+					}
+					catch (const std::out_of_range&)
+					{
+					}
+				}
+			}
 		}
 
 		void try_resolve_frame(
@@ -86,11 +177,82 @@ namespace manaclub::game
 		}
 	}
 
+	void PackAssets::release_prior_resources(
+		labrador::RenderResources* render_resources,
+		labrador::AudioResources* audio_resources) noexcept
+	{
+		if (render_resources != nullptr)
+		{
+			for (const labrador::RenderResources::SpriteSheetHandle sheet :
+				this->loaded_sprite_sheets_)
+			{
+				if (!sheet.valid())
+				{
+					continue;
+				}
+				try
+				{
+					render_resources->release_sprite_sheet(sheet);
+				}
+				catch (const std::out_of_range&)
+				{
+				}
+			}
+			for (const labrador::TextureHandle texture : this->loaded_textures_)
+			{
+				if (!texture.valid())
+				{
+					continue;
+				}
+				try
+				{
+					render_resources->release_texture(texture);
+				}
+				catch (const std::out_of_range&)
+				{
+				}
+			}
+		}
+		this->loaded_sprite_sheets_.clear();
+		this->loaded_textures_.clear();
+
+		if (audio_resources != nullptr)
+		{
+			for (const labrador::AudioResources::MusicHandle music : this->loaded_music_)
+			{
+				if (!music.valid())
+				{
+					continue;
+				}
+				try
+				{
+					audio_resources->release_music(music);
+				}
+				catch (const std::out_of_range&)
+				{
+				}
+			}
+		}
+		this->loaded_music_.clear();
+	}
+
 	void PackAssets::load(
 		labrador::Application& app,
 		const std::string& pack_dir,
 		const world::PackData& pack)
 	{
+		const std::string manifest_path = join_path(pack_dir, "pack.json");
+		validate_asset_stem(manifest_path, "art_sheets.card_art", pack.art_sheets.card_art);
+		validate_asset_stem(manifest_path, "art_sheets.portraits", pack.art_sheets.portraits);
+		validate_asset_stem(manifest_path, "art_sheets.badges", pack.art_sheets.badges);
+		validate_asset_stem(manifest_path, "art_sheets.overworld", pack.art_sheets.overworld);
+		validate_asset_stem(manifest_path, "audio.club_bgm", pack.audio.club_bgm);
+		validate_asset_stem(manifest_path, "audio.duel_bgm", pack.audio.duel_bgm);
+		validate_asset_stem(manifest_path, "audio.boss_bgm", pack.audio.boss_bgm);
+		validate_asset_stem(manifest_path, "audio.cup_bgm", pack.audio.cup_bgm);
+		validate_asset_stem(manifest_path, "audio.puzzle_bgm", pack.audio.puzzle_bgm);
+		validate_asset_stem(manifest_path, "audio.victory_bgm", pack.audio.victory_bgm);
+
 		this->card_art_frames_.clear();
 		this->portrait_frames_.clear();
 		this->badge_frames_.clear();
@@ -102,11 +264,13 @@ namespace manaclub::game
 		this->puzzle_bgm_ = {};
 		this->victory_bgm_ = {};
 
+		this->release_prior_resources(app.render_resources(), app.audio_resources());
+
 		const std::string art_dir = join_path(pack_dir, "art");
 		const std::string audio_dir = join_path(pack_dir, "audio");
 
 		labrador::AssetManifest manifest;
-		manifest.source_path = join_path(pack_dir, "pack.json");
+		manifest.source_path = manifest_path;
 
 		std::set<std::string> queued_sheets;
 		const auto maybe_add_sheet = [&](const std::string& stem)
@@ -161,7 +325,30 @@ namespace manaclub::game
 
 		if (!manifest.entries.empty() && app.resource_loader() != nullptr)
 		{
-			app.resource_loader()->load_manifest(std::move(manifest));
+			try
+			{
+				app.resource_loader()->load_manifest(std::move(manifest));
+			}
+			catch (...)
+			{
+				record_loaded_resources(
+					app.render_resources(),
+					app.audio_resources(),
+					queued_sheets,
+					queued_music,
+					this->loaded_sprite_sheets_,
+					this->loaded_textures_,
+					this->loaded_music_);
+				throw;
+			}
+			record_loaded_resources(
+				app.render_resources(),
+				app.audio_resources(),
+				queued_sheets,
+				queued_music,
+				this->loaded_sprite_sheets_,
+				this->loaded_textures_,
+				this->loaded_music_);
 		}
 
 		const labrador::RenderResources* render_resources = app.render_resources();
@@ -222,7 +409,7 @@ namespace manaclub::game
 				constexpr const char* stations[] = {
 					"station_shop", "station_deck", "station_tournament",
 					"station_trophy", "station_directory", "station_limited",
-					"station_puzzles"
+					"station_puzzles", "station_bounties", "station_skirmish"
 				};
 				for (const char* st : stations)
 				{

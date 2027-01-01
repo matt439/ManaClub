@@ -1,5 +1,6 @@
 #include "game/ui_theme.h"
 
+#include "engine/core/utf8.h"
 #include "game/pack_assets.h"
 
 #include <algorithm>
@@ -244,25 +245,31 @@ namespace manaclub::game
 		}
 
 		int tier = 1;
-		if (camera_scale >= 1.0f && std::isfinite(camera_scale) &&
-			std::fabs(camera_scale - std::round(camera_scale)) < 1e-3f)
+		if (camera_scale >= 1.0f && std::isfinite(camera_scale))
 		{
-			const int k = static_cast<int>(std::lround(camera_scale));
-			if (k <= 4)
+			if (std::fabs(camera_scale - std::round(camera_scale)) < 1e-3f)
 			{
-				tier = k;
-			}
-			else
-			{
-				tier = 4;
-				for (int t = 4; t >= 1; --t)
+				const int k = static_cast<int>(std::lround(camera_scale));
+				if (k <= 4)
 				{
-					if ((k % t) == 0)
+					tier = k;
+				}
+				else
+				{
+					tier = 4;
+					for (int t = 4; t >= 1; --t)
 					{
-						tier = t;
-						break;
+						if ((k % t) == 0)
+						{
+							tier = t;
+							break;
+						}
 					}
 				}
+			}
+			else if (camera_scale > 1.0f)
+			{
+				tier = std::clamp(static_cast<int>(std::ceil(camera_scale)), 1, 4);
 			}
 		}
 
@@ -272,6 +279,17 @@ namespace manaclub::game
 			return ScaledFontChoice{ chosen, 1.0f / static_cast<float>(tier) };
 		}
 		return ScaledFontChoice{ base_font, 1.0f };
+	}
+
+	labrador::Vector2F measure_ui_text(
+		const labrador::RenderResources& resources,
+		labrador::FontHandle base_font,
+		std::string_view text,
+		float camera_scale)
+	{
+		const ScaledFontChoice choice = select_scaled_font(base_font, camera_scale);
+		const labrador::Vector2F raw = resources.measure_text(choice.font, text);
+		return labrador::Vector2F(raw.x * choice.draw_scale, raw.y * choice.draw_scale);
 	}
 
 	void draw_ui_text(
@@ -397,22 +415,69 @@ namespace manaclub::game
 		const labrador::RenderResources& resources,
 		labrador::FontHandle font,
 		std::string_view text,
-		float max_width)
+		float max_width,
+		float camera_scale)
 	{
-		if (text.empty() || resources.measure_text(font, text).x <= max_width)
+		if (text.empty() || max_width <= 0.0f)
+		{
+			return {};
+		}
+		if (measure_ui_text(resources, font, text, camera_scale).x <= max_width)
 		{
 			return std::string(text);
 		}
-		std::string out(text);
-		while (out.size() > 1)
+
+		std::vector<std::size_t> codepoint_ends;
+		codepoint_ends.reserve(text.size());
+		std::size_t idx = 0;
+		while (idx < text.size())
 		{
-			out.pop_back();
-			if (resources.measure_text(font, out + ".").x <= max_width)
+			(void)labrador::next_utf8_code_point(text, idx);
+			codepoint_ends.push_back(idx);
+		}
+
+		const bool fits_double_dot =
+			measure_ui_text(resources, font, "..", camera_scale).x <= max_width;
+		if (fits_double_dot)
+		{
+			for (std::size_t i = codepoint_ends.size(); i > 1; --i)
 			{
-				return out + ".";
+				std::string candidate(text.substr(0, codepoint_ends[i - 2]));
+				candidate += "..";
+				if (measure_ui_text(resources, font, candidate, camera_scale).x <= max_width)
+				{
+					return candidate;
+				}
 			}
 		}
-		return out;
+
+		for (std::size_t i = codepoint_ends.size(); i > 1; --i)
+		{
+			std::string candidate(text.substr(0, codepoint_ends[i - 2]));
+			candidate.push_back('.');
+			if (measure_ui_text(resources, font, candidate, camera_scale).x <= max_width)
+			{
+				return candidate;
+			}
+		}
+
+		if (!codepoint_ends.empty())
+		{
+			const std::string_view first = text.substr(0, codepoint_ends.front());
+			if (measure_ui_text(resources, font, first, camera_scale).x <= max_width)
+			{
+				return std::string(first);
+			}
+		}
+		if (fits_double_dot)
+		{
+			return "..";
+		}
+		if (measure_ui_text(resources, font, ".", camera_scale).x <= max_width)
+		{
+			return ".";
+		}
+		return {};
 	}
 
 	PointerSnapshot PointerTracker::update(
@@ -423,6 +488,8 @@ namespace manaclub::game
 		const labrador::Viewport& viewport)
 	{
 		PointerSnapshot snap;
+		snap.right_pressed = mouse.pressed(labrador::MouseButton::right);
+		snap.wheel_delta = mouse.wheel();
 
 		auto finish_release = [&]() noexcept
 		{
@@ -857,7 +924,9 @@ namespace manaclub::game
 		float center_y,
 		const rules::ManaCost& cost,
 		const PaletteColours& palette,
-		float radius)
+		float radius,
+		float max_width,
+		bool has_x_cost)
 	{
 		struct Pip
 		{
@@ -865,29 +934,146 @@ namespace manaclub::game
 			std::string label;
 			std::optional<rules::ManaColor> color_hint;
 		};
+
+		const float step = radius * 2.0f + (g_colorblind_mode ? 2.5f : 1.5f);
+		const float pip_span = radius * 2.0f + (g_colorblind_mode ? 3.0f : 2.0f);
+		const bool constrained = (max_width >= 0.0f);
+		const std::size_t max_fit = !constrained
+			? 0u
+			: (max_width < pip_span
+				? 1u
+				: (1u + static_cast<std::size_t>(std::floor((max_width - pip_span) / step))));
+
+		std::array<int, rules::mana_color_count> colored{};
+		std::array<bool, rules::mana_color_count> folded_color{};
+		int colored_total = 0;
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			colored[c] = std::max(0, cost.colored[c]);
+			colored_total += colored[c];
+		}
+
+		const int generic = std::max(0, cost.generic);
+		const int raw_total = (has_x_cost ? 1 : 0) + (generic > 0 ? 1 : 0) + colored_total;
+
+		// On narrow hand cards (<= 46 px available), fold repeated identical colored pips
+		// whenever the cost has 4+ total pips so 4+ identical pips stay compact and legible.
+		auto current_pip_count = [&]() noexcept -> std::size_t
+		{
+			std::size_t count = (has_x_cost ? 1u : 0u) + (generic > 0 ? 1u : 0u);
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (colored[c] > 0)
+				{
+					count += folded_color[c] ? 1u : static_cast<std::size_t>(colored[c]);
+				}
+			}
+			return count == 0u ? 1u : count;
+		};
+
+		if (constrained && max_width <= 46.0f && raw_total >= 4)
+		{
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (colored[c] >= 2)
+				{
+					folded_color[c] = true;
+				}
+			}
+		}
+
+		while (constrained && current_pip_count() > max_fit)
+		{
+			std::size_t best_c = rules::mana_color_count;
+			int best_count = 1;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (!folded_color[c] && colored[c] > best_count)
+				{
+					best_count = colored[c];
+					best_c = c;
+				}
+			}
+			if (best_c == rules::mana_color_count)
+			{
+				break;
+			}
+			folded_color[best_c] = true;
+		}
+
 		std::vector<Pip> pips;
-		if (cost.empty())
+		if (has_x_cost)
+		{
+			pips.push_back(Pip{ palette.mana_generic, "X", std::nullopt });
+		}
+		if (cost.empty() && !has_x_cost)
 		{
 			pips.push_back(Pip{ palette.mana_generic, "0", std::nullopt });
 		}
 		else
 		{
-			if (cost.generic > 0)
+			if (generic > 0)
 			{
-				pips.push_back(Pip{ palette.mana_generic, std::to_string(cost.generic), std::nullopt });
+				pips.push_back(Pip{ palette.mana_generic, std::to_string(generic), std::nullopt });
 			}
 			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 			{
-				const auto mc = static_cast<rules::ManaColor>(c);
-				const char ch = rules::to_char(mc);
-				for (int i = 0; i < cost.colored[c]; ++i)
+				if (colored[c] <= 0)
 				{
-					pips.push_back(Pip{ palette.mana_colors[c], std::string(1, ch), mc });
+					continue;
+				}
+				const auto mc = static_cast<rules::ManaColor>(c);
+				if (folded_color[c])
+				{
+					pips.push_back(Pip{ palette.mana_colors[c], std::to_string(colored[c]), mc });
+				}
+				else
+				{
+					const char ch = rules::to_char(mc);
+					for (int i = 0; i < colored[c]; ++i)
+					{
+						pips.push_back(Pip{ palette.mana_colors[c], std::string(1, ch), mc });
+					}
 				}
 			}
 		}
 
-		const float step = radius * 2.0f + (g_colorblind_mode ? 2.5f : 1.5f);
+		if (constrained && pips.size() > max_fit)
+		{
+			std::vector<Pip> clamped;
+			if (max_fit <= 1u)
+			{
+				int total_mv = generic + colored_total;
+				const std::string lbl = has_x_cost
+					? (total_mv > 0 ? ("X+" + std::to_string(total_mv)) : "X")
+					: std::to_string(total_mv);
+				clamped.push_back(Pip{ palette.mana_generic, lbl, std::nullopt });
+			}
+			else if (has_x_cost && max_fit >= 3u)
+			{
+				const std::size_t keep_right = max_fit - 2u;
+				const std::size_t non_x_count = pips.size() - 1u;
+				const std::size_t omitted = non_x_count - keep_right;
+				clamped.push_back(pips.front());
+				clamped.push_back(Pip{ palette.mana_generic, "+" + std::to_string(omitted), std::nullopt });
+				for (std::size_t i = pips.size() - keep_right; i < pips.size(); ++i)
+				{
+					clamped.push_back(pips[i]);
+				}
+			}
+			else
+			{
+				const std::size_t keep_right = max_fit - 1u;
+				const std::size_t omitted = pips.size() - keep_right;
+				clamped.push_back(Pip{ palette.mana_generic, "+" + std::to_string(omitted), std::nullopt });
+				for (std::size_t i = pips.size() - keep_right; i < pips.size(); ++i)
+				{
+					clamped.push_back(pips[i]);
+				}
+			}
+			pips = std::move(clamped);
+		}
+
 		float cx = right_x - radius;
 		for (std::size_t i = pips.size(); i > 0; --i)
 		{
@@ -905,7 +1091,8 @@ namespace manaclub::game
 		float x,
 		float y,
 		rules::KeywordFlags keywords,
-		const PaletteColours& palette)
+		const PaletteColours& palette,
+		float max_width)
 	{
 		if (keywords.empty())
 		{
@@ -937,27 +1124,101 @@ namespace manaclub::game
 			{ rules::Keyword::cant_block, "!BLK", palette.text_muted },
 		}};
 
-		float cur_x = x;
+		const float cam_scale = list.camera().scale;
+		const float gap = g_colorblind_mode ? 2.5f : 1.5f;
+		const float cb_pad = g_colorblind_mode ? 1.0f : 0.0f;
+
+		std::array<const Entry*, 17> active{};
+		std::array<float, 17> widths{};
+		std::size_t active_count = 0;
 		for (const Entry& entry : table)
 		{
 			if (!keywords.has(entry.kw))
 			{
 				continue;
 			}
-			const float box_w = (entry.label[1] == '\0')
+			active[active_count] = &entry;
+			widths[active_count] = (entry.label[1] == '\0')
 				? 8.0f
-				: std::max(16.0f, resources.measure_text(small_font, entry.label).x + 3.0f);
-			const labrador::RectangleF box(cur_x, y, box_w, 9.0f);
+				: std::max(16.0f, measure_ui_text(resources, small_font, entry.label, cam_scale).x + 3.0f);
+			++active_count;
+		}
+		if (active_count == 0)
+		{
+			return;
+		}
+
+		std::size_t show_count = active_count;
+		std::size_t overflow_count = 0;
+		float overflow_w = 0.0f;
+		std::string overflow_label;
+		const bool clamped = (max_width >= 0.0f);
+		if (clamped)
+		{
+			const float inner_w = max_width - cb_pad * 2.0f;
+			if (inner_w <= 0.0f)
+			{
+				return;
+			}
+			float total_w = 0.0f;
+			for (std::size_t i = 0; i < active_count; ++i)
+			{
+				total_w += widths[i] + (i > 0 ? gap : 0.0f);
+			}
+			if (total_w > inner_w)
+			{
+				show_count = 0;
+				overflow_count = 0;
+				for (std::size_t k = active_count; k > 0; --k)
+				{
+					const std::size_t keep = k - 1;
+					const std::size_t rem = active_count - keep;
+					const std::string lbl = "+" + std::to_string(rem);
+					const float chip_w = std::max(12.0f,
+						measure_ui_text(resources, small_font, lbl, cam_scale).x + 3.0f);
+					float needed = chip_w;
+					for (std::size_t i = 0; i < keep; ++i)
+					{
+						needed += widths[i] + gap;
+					}
+					if (needed <= inner_w)
+					{
+						show_count = keep;
+						overflow_count = rem;
+						overflow_w = chip_w;
+						overflow_label = lbl;
+						break;
+					}
+				}
+				if (show_count == 0 && overflow_count == 0)
+				{
+					return;
+				}
+			}
+		}
+
+		auto draw_pill = [&](float px, float bw, const labrador::Colour& bg, std::string_view label)
+		{
+			const labrador::RectangleF box(px, y, bw, 9.0f);
 			if (g_colorblind_mode)
 			{
 				list.draw_rect(
 					labrador::RectangleF(box.x - 1.0f, box.y - 1.0f, box.width + 2.0f, box.height + 2.0f),
 					labrador::Colour(8, 10, 14));
 			}
-			list.draw_rect(box, entry.bg);
-			draw_centered_text(list, resources, small_font, box, entry.label,
-				contrasting_ink(entry.bg));
-			cur_x += box_w + (g_colorblind_mode ? 2.5f : 1.5f);
+			list.draw_rect(box, bg);
+			draw_centered_text(list, resources, small_font, box, label, contrasting_ink(bg));
+		};
+
+		float cur_x = clamped ? (x + cb_pad) : x;
+		for (std::size_t i = 0; i < show_count; ++i)
+		{
+			draw_pill(cur_x, widths[i], active[i]->bg, active[i]->label);
+			cur_x += widths[i] + gap;
+		}
+		if (overflow_count > 0)
+		{
+			draw_pill(cur_x, overflow_w, palette.border, overflow_label);
 		}
 	}
 

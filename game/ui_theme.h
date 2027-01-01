@@ -62,6 +62,11 @@ namespace manaclub::game
 
 	void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept;
 	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept;
+	labrador::Vector2F measure_ui_text(
+		const labrador::RenderResources& resources,
+		labrador::FontHandle base_font,
+		std::string_view text,
+		float camera_scale = 1.0f);
 
 	void set_colorblind_mode(bool enabled) noexcept;
 	bool colorblind_mode() noexcept;
@@ -126,7 +131,8 @@ namespace manaclub::game
 		const labrador::RenderResources& resources,
 		labrador::FontHandle font,
 		std::string_view text,
-		float max_width);
+		float max_width,
+		float camera_scale = 1.0f);
 
 	// Tracks mouse left-button and primary touch contact seamlessly into 288x512
 	// world coordinates, distinguishing short taps, drags, and long presses (card inspect).
@@ -140,6 +146,8 @@ namespace manaclub::game
 		bool drag_started = false;
 		bool dragging = false;
 		bool drag_released = false;
+		bool right_pressed = false;
+		float wheel_delta = 0.0f;
 		labrador::Vector2F pos = labrador::Vector2F::zero;
 		labrador::Vector2F press_pos = labrador::Vector2F::zero;
 		labrador::Vector2F drag_delta = labrador::Vector2F::zero;
@@ -216,7 +224,9 @@ namespace manaclub::game
 		float center_y,
 		const rules::ManaCost& cost,
 		const PaletteColours& palette,
-		float radius = 4.5f);
+		float radius = 4.5f,
+		float max_width = -1.0f,
+		bool has_x_cost = false);
 
 	void draw_keyword_badges(
 		labrador::DrawList& list,
@@ -225,7 +235,8 @@ namespace manaclub::game
 		float x,
 		float y,
 		rules::KeywordFlags keywords,
-		const PaletteColours& palette);
+		const PaletteColours& palette,
+		float max_width = -1.0f);
 
 	void draw_pixel_arrow(
 		labrador::DrawList& list,

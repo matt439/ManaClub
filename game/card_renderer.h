@@ -62,7 +62,8 @@ namespace manaclub::game
 		const TokenStackVisual* stack = nullptr,
 		const rules::MatchState* match = nullptr,
 		const rules::CardCatalog* catalog = nullptr,
-		int attached_count = 0);
+		int attached_count = 0,
+		bool show_act_badge = false);
 
 	void draw_hand_card_tile(
 		labrador::DrawList& list,

@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -68,10 +69,17 @@ namespace manaclub::game
 			std::string_view key,
 			const labrador::RectangleF& dst);
 
+		void release_prior_resources(
+			labrador::RenderResources* render_resources,
+			labrador::AudioResources* audio_resources) noexcept;
+
 		FrameMap card_art_frames_;
 		FrameMap portrait_frames_;
 		FrameMap badge_frames_;
 		FrameMap overworld_frames_;
+		std::vector<labrador::RenderResources::SpriteSheetHandle> loaded_sprite_sheets_;
+		std::vector<labrador::TextureHandle> loaded_textures_;
+		std::vector<labrador::AudioResources::MusicHandle> loaded_music_;
 		labrador::AudioResources::MusicHandle club_bgm_;
 		labrador::AudioResources::MusicHandle duel_bgm_;
 		labrador::AudioResources::MusicHandle boss_bgm_;

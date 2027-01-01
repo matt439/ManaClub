@@ -33,6 +33,63 @@ namespace manaclub::rules
 
 	std::string_view to_string(Phase phase) noexcept;
 
+	enum class AutoPassMode : std::uint8_t
+	{
+		smart_auto,
+		hold_priority_once,
+		pass_to_end,
+	};
+
+	std::string_view to_string(AutoPassMode mode) noexcept;
+	AutoPassMode parse_auto_pass_mode(std::string_view text);
+
+	struct PhaseStopMask
+	{
+		std::uint16_t my_turn_stops = 0;
+		std::uint16_t opp_turn_stops = 0;
+
+		static constexpr std::uint16_t bit(Phase phase) noexcept
+		{
+			const auto idx = static_cast<unsigned>(phase);
+			return idx < 16u
+				? static_cast<std::uint16_t>(std::uint16_t{ 1 } << idx)
+				: std::uint16_t{ 0 };
+		}
+
+		constexpr bool has_stop(Phase phase, bool own_turn) const noexcept
+		{
+			const std::uint16_t mask = own_turn ? this->my_turn_stops : this->opp_turn_stops;
+			return (mask & bit(phase)) != 0;
+		}
+
+		constexpr void set_stop(Phase phase, bool own_turn, bool enabled) noexcept
+		{
+			std::uint16_t& mask = own_turn ? this->my_turn_stops : this->opp_turn_stops;
+			if (enabled)
+			{
+				mask = static_cast<std::uint16_t>(mask | bit(phase));
+			}
+			else
+			{
+				mask = static_cast<std::uint16_t>(mask & ~bit(phase));
+			}
+		}
+
+		constexpr void toggle_stop(Phase phase, bool own_turn) noexcept
+		{
+			std::uint16_t& mask = own_turn ? this->my_turn_stops : this->opp_turn_stops;
+			mask = static_cast<std::uint16_t>(mask ^ bit(phase));
+		}
+
+		constexpr void clear() noexcept
+		{
+			this->my_turn_stops = 0;
+			this->opp_turn_stops = 0;
+		}
+
+		bool operator==(const PhaseStopMask& other) const = default;
+	};
+
 	enum class DuelModifier : std::uint8_t
 	{
 		none,
@@ -162,6 +219,110 @@ namespace manaclub::rules
 		bool operator==(const BlockAssignment& other) const = default;
 	};
 
+	enum class UndoActionKind : std::uint8_t
+	{
+		tap_land,
+		mana_ability,
+		play_land,
+	};
+
+	std::string_view to_string(UndoActionKind kind) noexcept;
+
+	struct ManualManaTap
+	{
+		int permanent_id = 0;
+		std::vector<ManaColor> colors_added;
+		int colorless_added = 0;
+		bool was_land_tap = false;
+		int ability_index = -1;
+	};
+
+	struct UndoAction
+	{
+		UndoActionKind kind = UndoActionKind::tap_land;
+		int permanent_id = 0;
+		std::string card_id;
+		std::size_t hand_index = 0;
+		bool entered_tapped = false;
+		bool prev_tapped = false;
+		int ability_index = -1;
+		std::uint32_t prev_activated_mask = 0;
+		std::vector<int> auto_tapped_perm_ids;
+		std::vector<ManaColor> colors_added;
+		int colorless_added = 0;
+		ManaPool prev_mana_pool{};
+		int prev_consecutive_passes = 0;
+		std::uint64_t rng_state_snapshot = 0;
+		int turn_number = 0;
+		Phase phase = Phase::main_1;
+		int priority_player = 0;
+	};
+
+	inline constexpr std::size_t max_undo_stack_entries = 32;
+
+	enum class CommandKind : std::uint8_t
+	{
+		mulligan_hand,
+		keep_hand,
+		put_hand_card_on_bottom,
+		tap_land_for_mana,
+		undo_last_land_tap,
+		undo_all_manual_land_taps,
+		undo_last_action,
+		play_land,
+		cast_spell,
+		cycle_card,
+		cast_flashback,
+		activate_equip,
+		activate_ability,
+		declare_attackers,
+		declare_blockers,
+		order_blockers,
+		choose_trigger_target,
+		resolve_scry_choice,
+		resolve_forced_discard,
+		resolve_forced_sacrifice,
+		resolve_land_fetch,
+		discard_card,
+		pass_priority,
+		set_phase_stop,
+		set_auto_pass_mode,
+	};
+
+	std::string_view to_string(CommandKind kind) noexcept;
+	CommandKind parse_command_kind(std::string_view text);
+
+	struct MatchCommand
+	{
+		std::uint64_t command_seq = 0;
+		int turn_number = 1;
+		Phase phase = Phase::main_1;
+		CommandKind kind = CommandKind::pass_priority;
+		int player = 0;
+		std::size_t zone_index = 0;
+		int permanent_id = 0;
+		int secondary_permanent_id = 0;
+		std::size_t ability_index = 0;
+		CastOptions cast_options{};
+		Target target{};
+		std::vector<int> attacker_ids;
+		std::vector<BlockAssignment> blocks;
+		std::vector<int> ordered_blocker_ids;
+		std::optional<ManaColor> mana_color;
+		bool flag = false;
+		Phase target_phase = Phase::main_1;
+		bool own_turn = true;
+		AutoPassMode auto_pass_mode = AutoPassMode::smart_auto;
+	};
+
+	struct ReplayResult
+	{
+		bool ok = false;
+		std::size_t applied_count = 0;
+		std::size_t failed_index = 0;
+		std::string error;
+	};
+
 	struct CombatState
 	{
 		std::vector<int> attackers;
@@ -170,6 +331,8 @@ namespace manaclub::rules
 		std::vector<int> dealt_first_strike;
 		bool attackers_declared = false;
 		bool blockers_declared = false;
+		bool blocker_order_declared = true;
+		std::vector<int> unordered_attackers;
 	};
 
 	struct Permanent
@@ -189,6 +352,8 @@ namespace manaclub::rules
 		std::uint32_t activated_mask_this_turn = 0;
 		int saga_lore_counters = 0;
 		bool saga_final_chapter_queued = false;
+		KeywordFlags temp_keywords{};
+		bool sacrifice_at_end_step = false;
 	};
 
 	struct PlayerState
@@ -207,6 +372,10 @@ namespace manaclub::rules
 		int bottom_cards_needed = 0;
 		std::vector<int> manual_tapped_lands;
 		std::vector<ManaColor> manual_tapped_colors;
+		std::vector<ManualManaTap> manual_mana_taps;
+		std::vector<UndoAction> undo_stack;
+		PhaseStopMask phase_stops{};
+		AutoPassMode auto_pass_mode = AutoPassMode::smart_auto;
 	};
 
 	struct MatchState
@@ -243,6 +412,10 @@ namespace manaclub::rules
 		std::array<int, 2> total_saga_chapters{ 0, 0 };
 		bool record_log = true;
 		std::vector<std::string> action_log;
+		std::uint64_t initial_seed = 0;
+		std::uint64_t next_command_seq = 1;
+		bool record_commands = true;
+		std::vector<MatchCommand> command_log;
 	};
 
 	// Copies simulation state from `src` into `dst` without copying action_log,
@@ -317,6 +490,41 @@ namespace manaclub::rules
 		int unblocked_damage_to_player = 0;
 		int attacker_lifelink_gain = 0;
 		int blocker_lifelink_gain = 0;
+		bool has_double_strike = false;
+		int strike_count = 1;
+		int total_player_damage = 0;
+	};
+
+	enum class CastBlockReason : std::uint8_t
+	{
+		none,
+		invalid_player,
+		match_over,
+		pending_choice,
+		not_your_priority,
+		invalid_zone_index,
+		unknown_card,
+		is_land,
+		no_flashback,
+		wrong_timing,
+		insufficient_additional_cost,
+		no_creature_slot,
+		no_support_slot,
+		no_token_slot,
+		no_legal_target,
+		insufficient_mana,
+	};
+
+	std::string_view to_string(CastBlockReason reason) noexcept;
+
+	struct ManaShortfall
+	{
+		int generic_short = 0;
+		std::array<int, mana_color_count> colored_short{};
+		int total_short = 0;
+		bool affordable = true;
+
+		bool operator==(const ManaShortfall& other) const = default;
 	};
 
 	// Deterministic combat outcome preview honoring first strike, double strike,
@@ -364,6 +572,15 @@ namespace manaclub::rules
 		const MatchState& state,
 		const Permanent& perm,
 		const CardCatalog& catalog) noexcept;
+	bool permanent_enters_tapped(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& def) noexcept;
+	bool lifegain_prevented(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
 	ManaCost effective_cast_cost(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -376,7 +593,8 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		const ActivatedAbilityDef& ability,
-		const Target& target) noexcept;
+		const Target& target,
+		const CardDef* source_card = nullptr) noexcept;
 
 	int occupied_creature_slots(
 		const MatchState& state,
@@ -407,6 +625,7 @@ namespace manaclub::rules
 
 	bool needs_attacker_declaration(const MatchState& state) noexcept;
 	bool needs_blocker_declaration(const MatchState& state) noexcept;
+	bool needs_blocker_order(const MatchState& state) noexcept;
 	bool needs_cleanup_discard(const MatchState& state) noexcept;
 	bool needs_trigger_target(const MatchState& state) noexcept;
 	bool needs_scry_choice(const MatchState& state) noexcept;
@@ -518,6 +737,14 @@ namespace manaclub::rules
 		int player,
 		int permanent_id,
 		std::optional<ManaColor> chosen_color = std::nullopt);
+	bool can_undo_safely(const MatchState& state, int player) noexcept;
+	std::optional<UndoActionKind> next_undo_action_kind(
+		const MatchState& state,
+		int player) noexcept;
+	bool undo_last_action(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player);
 	bool undo_last_land_tap(
 		MatchState& state,
 		const CardCatalog& catalog,
@@ -526,6 +753,11 @@ namespace manaclub::rules
 		MatchState& state,
 		const CardCatalog& catalog,
 		int player);
+	ManaShortfall compute_mana_shortfall(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const ManaCost& cost) noexcept;
 	std::optional<std::vector<int>> plan_auto_tap(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -543,6 +775,12 @@ namespace manaclub::rules
 		int player,
 		std::size_t hand_index,
 		const CardDef& def);
+	bool play_land(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index,
+		const CardDef& def);
 	std::vector<Target> legal_targets_for_mode(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -557,6 +795,12 @@ namespace manaclub::rules
 		const Target& target = {},
 		bool is_flashback = false,
 		const Target& secondary_target = {}) noexcept;
+	CastBlockReason diagnose_cast_block(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t zone_index,
+		bool is_flashback = false) noexcept;
 	bool can_cast_card(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -639,6 +883,17 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		std::span<const BlockAssignment> blocks);
+	bool order_blockers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int attacker_id,
+		std::span<const int> ordered_blocker_ids);
+	bool order_blockers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::span<const BlockAssignment> ordered_blocks);
 
 	// Priority, phase progression & cleanup discard
 	bool discard_card(
@@ -655,7 +910,24 @@ namespace manaclub::rules
 	void check_state_based_actions(MatchState& state);
 	void check_state_based_actions(MatchState& state, const CardCatalog& catalog);
 
-	// Smart auto-pass queries
+	// Phase stops, hold-priority & smart auto-pass queries
+	bool has_phase_stop(const MatchState& state, int player, Phase phase) noexcept;
+	bool any_phase_stop_armed(const MatchState& state, Phase phase) noexcept;
+	void set_phase_stop(
+		MatchState& state,
+		int player,
+		Phase phase,
+		bool own_turn,
+		bool enabled);
+	void toggle_phase_stop(
+		MatchState& state,
+		int player,
+		Phase phase,
+		bool own_turn);
+	void set_auto_pass_mode(
+		MatchState& state,
+		int player,
+		AutoPassMode mode);
 	bool has_any_legal_priority_action(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -665,4 +937,20 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		bool full_control);
+
+	// Command stream, deterministic replay & structural invariants
+	bool apply_command(
+		MatchState& state,
+		const CardCatalog& catalog,
+		const MatchCommand& cmd);
+	ReplayResult replay_commands(
+		const MatchState& initial_state,
+		const CardCatalog& catalog,
+		std::span<const MatchCommand> commands,
+		MatchState& out_state,
+		bool verify_invariants = true);
+	bool check_match_invariants(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		std::string* out_error = nullptr) noexcept;
 }

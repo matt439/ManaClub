@@ -70,6 +70,90 @@ namespace manaclub::rules
 			}
 		}
 
+		void collect_other_creature_enters_triggers(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			int entered_instance_id,
+			std::vector<TriggerSource>& out_triggers)
+		{
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller != controller || perm.instance_id == entered_instance_id)
+				{
+					continue;
+				}
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def == nullptr)
+				{
+					continue;
+				}
+				for (const TriggerDef& trig : def->triggers)
+				{
+					if (trig.event == TriggerEvent::when_other_creature_enters)
+					{
+						out_triggers.push_back(TriggerSource{
+							perm.controller,
+							perm.card_id,
+							perm.instance_id,
+							TriggerEvent::when_other_creature_enters });
+						break;
+					}
+				}
+			}
+		}
+
+		const SpellEffect* pending_trigger_target_effect(
+			const PendingTrigger& trigger) noexcept
+		{
+			if (effect_requires_target(trigger.effect))
+			{
+				return &trigger.effect;
+			}
+			for (const SpellEffect& extra : trigger.extra_effects)
+			{
+				if (effect_requires_target(extra))
+				{
+					return &extra;
+				}
+			}
+			return nullptr;
+		}
+
+		void emit_post_blocker_triggers(
+			MatchState& state,
+			const CardCatalog& catalog)
+		{
+			std::vector<TriggerSource> block_triggers;
+			for (const BlockAssignment& block : state.combat.blocks)
+			{
+				if (const Permanent* blk = find_permanent(state, block.blocker_id))
+				{
+					block_triggers.push_back(TriggerSource{
+						blk->controller,
+						blk->card_id,
+						blk->instance_id,
+						TriggerEvent::when_blocks });
+				}
+			}
+			for (const int attacker_id : state.combat.blocked_attackers)
+			{
+				if (const Permanent* atk = find_permanent(state, attacker_id))
+				{
+					block_triggers.push_back(TriggerSource{
+						atk->controller,
+						atk->card_id,
+						atk->instance_id,
+						TriggerEvent::when_becomes_blocked });
+				}
+			}
+			if (!block_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, block_triggers);
+				flush_pending_triggers(state, catalog);
+			}
+		}
+
 		void grant_life(
 			MatchState& state,
 			const CardCatalog& catalog,
@@ -79,6 +163,11 @@ namespace manaclub::rules
 		{
 			if (amount <= 0 || player < 0 || player > 1)
 			{
+				return;
+			}
+			if (lifegain_prevented(state, catalog, player))
+			{
+				append_log(state, player_label(player) + " lifegain prevented");
 				return;
 			}
 			state.players[static_cast<std::size_t>(player)].life += amount;
@@ -108,12 +197,21 @@ namespace manaclub::rules
 				{
 					if (trig.event == src.event)
 					{
+						const auto eff_list = resolved_effects(trig.effect, trig.effects);
+						if (eff_list.empty())
+						{
+							continue;
+						}
 						PendingTrigger pending;
 						pending.controller = src.controller;
 						pending.source_card_id = src.card_id;
 						pending.source_permanent_id = src.instance_id;
 						pending.event = trig.event;
-						pending.effect = trig.effect;
+						pending.effect = eff_list.front();
+						if (eff_list.size() > 1)
+						{
+							pending.extra_effects.assign(eff_list.begin() + 1, eff_list.end());
+						}
 						collected.push_back(std::move(pending));
 					}
 				}
@@ -123,6 +221,8 @@ namespace manaclub::rules
 			{
 				return;
 			}
+
+			clear_all_undo_state(state);
 
 			// Sort in APNAP order: active player's triggers first, non-active
 			// player's triggers second, preserving instance_id and trigger
@@ -163,7 +263,7 @@ namespace manaclub::rules
 			while (!match_over(state) && !state.pending_triggers.empty())
 			{
 				const PendingTrigger& front = state.pending_triggers.front();
-				if (!effect_requires_target(front.effect))
+				if (pending_trigger_target_effect(front) == nullptr)
 				{
 					StackItem item;
 					item.stack_id = state.next_stack_id++;
@@ -479,6 +579,7 @@ namespace manaclub::rules
 				{
 					perm->temp_power += effect.power_delta;
 					perm->temp_toughness += effect.toughness_delta;
+					perm->temp_keywords.bits |= effect.grants_keywords.bits;
 				}
 				break;
 			}
@@ -637,6 +738,7 @@ namespace manaclub::rules
 				}
 				else
 				{
+					clear_all_undo_state(state);
 					state.pending_sacrifice = PendingSacrifice{ opp, required };
 					append_log(state,
 						player_label(opp) + " must sacrifice " + std::to_string(required));
@@ -670,6 +772,7 @@ namespace manaclub::rules
 				if (distinct.empty())
 				{
 					shuffle_deck(ps.library, state.rng_state);
+					clear_all_undo_state(state);
 					append_log(state, player_label(controller) + " finds no basic land; shuffles");
 				}
 				else if (distinct.size() == 1)
@@ -691,6 +794,9 @@ namespace manaclub::rules
 							ps.library.erase(ps.library.begin() + static_cast<std::ptrdiff_t>(i - 1));
 							state.battlefield.push_back(std::move(land));
 							shuffle_deck(ps.library, state.rng_state);
+							clear_all_undo_state(state);
+							collect_event_triggers_for_player(
+								state, catalog, controller, TriggerEvent::when_land_enters, out_triggers);
 							append_log(state,
 								player_label(controller) + " fetches " + lname + " (tapped)");
 							break;
@@ -699,6 +805,7 @@ namespace manaclub::rules
 				}
 				else
 				{
+					clear_all_undo_state(state);
 					state.pending_land_fetch = PendingLandFetch{ controller, std::move(distinct) };
 					append_log(state, player_label(controller) + " chooses basic land color");
 				}
@@ -710,6 +817,7 @@ namespace manaclub::rules
 				const int count = std::min(effect.amount, static_cast<int>(ps.library.size()));
 				if (count > 0)
 				{
+					clear_all_undo_state(state);
 					PendingScry scry;
 					scry.player = controller;
 					for (int i = 0; i < count; ++i)
@@ -751,6 +859,7 @@ namespace manaclub::rules
 				const int count = std::min(effect.amount, hand_sz);
 				if (count > 0)
 				{
+					clear_all_undo_state(state);
 					state.pending_discard = PendingDiscard{ opp, count };
 					append_log(state,
 						player_label(opp) + " must discard " + std::to_string(count));
@@ -793,7 +902,7 @@ namespace manaclub::rules
 					perm.instance_id = state.next_instance_id++;
 					perm.card_id = card_id;
 					perm.controller = controller;
-					perm.tapped = false;
+					perm.tapped = permanent_enters_tapped(state, catalog, controller, *check_def);
 					perm.summoning_sick = true;
 					const int entered_id = perm.instance_id;
 					state.battlefield.push_back(std::move(perm));
@@ -803,6 +912,8 @@ namespace manaclub::rules
 						card_id,
 						entered_id,
 						TriggerEvent::when_enters });
+					collect_other_creature_enters_triggers(
+						state, catalog, controller, entered_id, out_triggers);
 					append_log(state, source_label + " reanimates " + check_def->name);
 				}
 				else
@@ -846,8 +957,15 @@ namespace manaclub::rules
 			case EffectKind::create_tokens:
 			{
 				const CardDef* token_def = catalog.find(effect.token_card_id);
-				if (token_def == nullptr || !token_def->is_token ||
-					token_def->type != CardType::creature || effect.amount < 1)
+				if (token_def == nullptr || !token_def->is_token || effect.amount < 1)
+				{
+					break;
+				}
+				const bool is_valid_token_type =
+					(token_def->type == CardType::creature) ||
+					(token_def->type == CardType::artifact) ||
+					(token_def->type == CardType::enchantment && !token_def->is_aura);
+				if (!is_valid_token_type)
 				{
 					break;
 				}
@@ -865,27 +983,135 @@ namespace manaclub::rules
 					append_log(state, source_label + ": battlefield permanent limit reached");
 					break;
 				}
+				const bool is_creature = (token_def->type == CardType::creature);
+				const bool enters_tapped =
+					effect.enters_tapped ||
+					permanent_enters_tapped(state, catalog, controller, *token_def);
+				std::vector<int> entered_ids;
+				entered_ids.reserve(static_cast<std::size_t>(spawn_count));
 				for (int i = 0; i < spawn_count; ++i)
 				{
 					Permanent token;
 					token.instance_id = state.next_instance_id++;
 					token.card_id = token_def->id;
 					token.controller = controller;
-					token.tapped = false;
-					token.summoning_sick = true;
+					token.tapped = enters_tapped;
+					token.summoning_sick = is_creature && !effect.haste;
 					token.is_token = true;
-					const int entered_id = token.instance_id;
+					token.sacrifice_at_end_step = effect.sacrifice_at_end_step;
+					if (effect.haste)
+					{
+						token.temp_keywords.add(Keyword::haste);
+					}
+					entered_ids.push_back(token.instance_id);
 					state.battlefield.push_back(std::move(token));
-					++state.total_creatures_summoned[static_cast<std::size_t>(controller)];
+					if (is_creature)
+					{
+						++state.total_creatures_summoned[static_cast<std::size_t>(controller)];
+					}
+				}
+				for (const int entered_id : entered_ids)
+				{
 					out_triggers.push_back(TriggerSource{
 						controller,
 						token_def->id,
 						entered_id,
 						TriggerEvent::when_enters });
+					if (is_creature)
+					{
+						collect_other_creature_enters_triggers(
+							state, catalog, controller, entered_id, out_triggers);
+					}
 				}
 				append_log(state,
 					source_label + " creates " + std::to_string(spawn_count) + " " +
 					token_def->name + (spawn_count == 1 ? " token" : " tokens"));
+				break;
+			}
+			case EffectKind::create_token_copy:
+			{
+				const Permanent* orig_perm = nullptr;
+				if (effect.target == EffectTarget::self)
+				{
+					orig_perm = find_permanent(state, source_permanent_id);
+				}
+				else if (target.kind == TargetKind::permanent)
+				{
+					orig_perm = find_permanent(state, target.id);
+				}
+				if (orig_perm == nullptr)
+				{
+					break;
+				}
+				const CardDef* orig_def = catalog.find(orig_perm->card_id);
+				if (orig_def == nullptr || is_aura_card(*orig_def))
+				{
+					break;
+				}
+				if (!has_slot_for_token(state, catalog, controller, orig_def->id))
+				{
+					append_log(state, source_label + ": no open slot for token copy");
+					break;
+				}
+				const int requested = std::max(1, effect.amount);
+				const int remaining_board = std::max(
+					0, max_battlefield_permanents - static_cast<int>(state.battlefield.size()));
+				const int spawn_count = std::min(
+					{ requested, max_tokens_per_effect, remaining_board });
+				if (spawn_count <= 0)
+				{
+					append_log(state, source_label + ": battlefield permanent limit reached");
+					break;
+				}
+				const bool is_creature = (orig_def->type == CardType::creature);
+				const bool is_land = (orig_def->type == CardType::land);
+				const bool enters_tapped =
+					effect.enters_tapped ||
+					permanent_enters_tapped(state, catalog, controller, *orig_def);
+				std::vector<int> entered_ids;
+				entered_ids.reserve(static_cast<std::size_t>(spawn_count));
+				for (int i = 0; i < spawn_count; ++i)
+				{
+					Permanent token;
+					token.instance_id = state.next_instance_id++;
+					token.card_id = orig_def->id;
+					token.controller = controller;
+					token.tapped = enters_tapped;
+					token.summoning_sick = is_creature && !effect.haste;
+					token.is_token = true;
+					token.sacrifice_at_end_step = effect.sacrifice_at_end_step;
+					if (effect.haste)
+					{
+						token.temp_keywords.add(Keyword::haste);
+					}
+					entered_ids.push_back(token.instance_id);
+					state.battlefield.push_back(std::move(token));
+					if (is_creature)
+					{
+						++state.total_creatures_summoned[static_cast<std::size_t>(controller)];
+					}
+				}
+				for (const int entered_id : entered_ids)
+				{
+					out_triggers.push_back(TriggerSource{
+						controller,
+						orig_def->id,
+						entered_id,
+						TriggerEvent::when_enters });
+					if (is_creature)
+					{
+						collect_other_creature_enters_triggers(
+							state, catalog, controller, entered_id, out_triggers);
+					}
+					if (is_land)
+					{
+						collect_event_triggers_for_player(
+							state, catalog, controller, TriggerEvent::when_land_enters, out_triggers);
+					}
+				}
+				append_log(state,
+					source_label + " creates " + std::to_string(spawn_count) + " token " +
+					(spawn_count == 1 ? "copy of " : "copies of ") + orig_def->name);
 				break;
 			}
 			}
@@ -1083,6 +1309,9 @@ namespace manaclub::rules
 		{
 			return false;
 		}
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		std::string card_id = std::move(state.pending_scry->cards.front());
 		state.pending_scry->cards.erase(state.pending_scry->cards.begin());
 		auto& lib = state.players[static_cast<std::size_t>(player)].library;
@@ -1116,6 +1345,13 @@ namespace manaclub::rules
 				flush_pending_triggers(state, catalog);
 			}
 		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::resolve_scry_choice;
+		cmd.player = player;
+		cmd.flag = put_on_bottom;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -1135,6 +1371,9 @@ namespace manaclub::rules
 		{
 			return false;
 		}
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		std::string discarded = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
 		push_graveyard_card(state, player, std::move(discarded));
@@ -1143,6 +1382,13 @@ namespace manaclub::rules
 		{
 			state.pending_discard.reset();
 		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::resolve_forced_discard;
+		cmd.player = player;
+		cmd.zone_index = hand_index;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -1174,6 +1420,9 @@ namespace manaclub::rules
 			return false;
 		}
 
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		std::vector<TriggerSource> triggers;
 		collect_any_creature_dies_triggers(state, catalog, triggers);
 		TriggerSource died;
@@ -1211,6 +1460,13 @@ namespace manaclub::rules
 		enqueue_triggers(state, catalog, triggers);
 		check_state_based_actions(state, catalog);
 		flush_pending_triggers(state, catalog);
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::resolve_forced_sacrifice;
+		cmd.player = player;
+		cmd.permanent_id = permanent_id;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -1230,6 +1486,8 @@ namespace manaclub::rules
 		{
 			return false;
 		}
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
 		PlayerState& ps = state.players[static_cast<std::size_t>(player)];
 		for (std::size_t i = ps.library.size(); i > 0; --i)
 		{
@@ -1237,6 +1495,7 @@ namespace manaclub::rules
 			if (ldef != nullptr && is_basic_land_card(*ldef) &&
 				card_produces_color(*ldef, color))
 			{
+				clear_all_undo_state(state);
 				Permanent land;
 				land.instance_id = state.next_instance_id++;
 				land.card_id = std::move(ps.library[i - 1]);
@@ -1250,6 +1509,9 @@ namespace manaclub::rules
 				PendingLandFetch completed = std::move(*state.pending_land_fetch);
 				state.pending_land_fetch.reset();
 				append_log(state, player_label(player) + " fetches " + lname + " (tapped)");
+				std::vector<TriggerSource> triggers;
+				collect_event_triggers_for_player(
+					state, catalog, player, TriggerEvent::when_land_enters, triggers);
 				if (!completed.after_effects.empty())
 				{
 					EffectResolutionContext ctx;
@@ -1261,12 +1523,21 @@ namespace manaclub::rules
 					ctx.target_card_id = completed.after_target_card_id;
 					ctx.is_spell = (completed.after_source_permanent_id == 0);
 					ctx.skip_initial_target_check = true;
-					std::vector<TriggerSource> triggers;
 					(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
+				}
+				if (!triggers.empty() || !completed.after_effects.empty())
+				{
 					enqueue_triggers(state, catalog, triggers);
 					check_state_based_actions(state, catalog);
 					flush_pending_triggers(state, catalog);
 				}
+				MatchCommand cmd;
+				cmd.turn_number = pre_turn;
+				cmd.phase = pre_phase;
+				cmd.kind = CommandKind::resolve_land_fetch;
+				cmd.player = player;
+				cmd.mana_color = color;
+				record_command(state, std::move(cmd));
 				return true;
 			}
 		}

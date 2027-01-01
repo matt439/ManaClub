@@ -177,6 +177,7 @@ namespace manaclub::rules
 		case EffectKind::opponent_sacrifices: return "opponent_sacrifices";
 		case EffectKind::drain_life: return "drain_life";
 		case EffectKind::fetch_basic_land: return "fetch_basic_land";
+		case EffectKind::create_token_copy: return "create_token_copy";
 		}
 		return "unknown";
 	}
@@ -194,6 +195,10 @@ namespace manaclub::rules
 		case TriggerEvent::when_cast_noncreature: return "when_cast_noncreature";
 		case TriggerEvent::when_gains_life: return "when_gains_life";
 		case TriggerEvent::when_any_creature_dies: return "when_any_creature_dies";
+		case TriggerEvent::when_land_enters: return "when_land_enters";
+		case TriggerEvent::when_other_creature_enters: return "when_other_creature_enters";
+		case TriggerEvent::when_blocks: return "when_blocks";
+		case TriggerEvent::when_becomes_blocked: return "when_becomes_blocked";
 		}
 		return "unknown";
 	}
@@ -207,6 +212,8 @@ namespace manaclub::rules
 		case EffectTarget::creature: return "creature";
 		case EffectTarget::friendly_creature: return "friendly_creature";
 		case EffectTarget::any: return "any";
+		case EffectTarget::attacking_creature: return "attacking_creature";
+		case EffectTarget::blocking_creature: return "blocking_creature";
 		}
 		return "unknown";
 	}
@@ -219,6 +226,35 @@ namespace manaclub::rules
 		case StaticBuffScope::other_friendly_creatures: return "other_friendly_creatures";
 		case StaticBuffScope::all_creatures: return "all_creatures";
 		case StaticBuffScope::opponent_creatures: return "opponent_creatures";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(CostModifierScope scope) noexcept
+	{
+		switch (scope)
+		{
+		case CostModifierScope::controller_spells: return "controller_spells";
+		case CostModifierScope::opponent_spells: return "opponent_spells";
+		case CostModifierScope::all_spells: return "all_spells";
+		case CostModifierScope::controller_abilities: return "controller_abilities";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(PermanentScope scope) noexcept
+	{
+		switch (scope)
+		{
+		case PermanentScope::none: return "none";
+		case PermanentScope::opponent_permanents: return "opponent_permanents";
+		case PermanentScope::opponent_creatures: return "opponent_creatures";
+		case PermanentScope::opponent_lands: return "opponent_lands";
+		case PermanentScope::opponent_artifacts: return "opponent_artifacts";
+		case PermanentScope::all_permanents: return "all_permanents";
+		case PermanentScope::all_creatures: return "all_creatures";
+		case PermanentScope::all_lands: return "all_lands";
+		case PermanentScope::all_artifacts: return "all_artifacts";
 		}
 		return "unknown";
 	}
@@ -305,6 +341,7 @@ namespace manaclub::rules
 		if (text == "opponent_sacrifices") return EffectKind::opponent_sacrifices;
 		if (text == "drain_life") return EffectKind::drain_life;
 		if (text == "fetch_basic_land") return EffectKind::fetch_basic_land;
+		if (text == "create_token_copy") return EffectKind::create_token_copy;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
 	}
@@ -320,6 +357,10 @@ namespace manaclub::rules
 		if (text == "when_cast_noncreature") return TriggerEvent::when_cast_noncreature;
 		if (text == "when_gains_life") return TriggerEvent::when_gains_life;
 		if (text == "when_any_creature_dies") return TriggerEvent::when_any_creature_dies;
+		if (text == "when_land_enters") return TriggerEvent::when_land_enters;
+		if (text == "when_other_creature_enters") return TriggerEvent::when_other_creature_enters;
+		if (text == "when_blocks") return TriggerEvent::when_blocks;
+		if (text == "when_becomes_blocked") return TriggerEvent::when_becomes_blocked;
 		throw std::invalid_argument(
 			"Unknown trigger event '" + std::string(text) + "'.");
 	}
@@ -331,6 +372,8 @@ namespace manaclub::rules
 		if (text == "creature") return EffectTarget::creature;
 		if (text == "friendly_creature") return EffectTarget::friendly_creature;
 		if (text == "any") return EffectTarget::any;
+		if (text == "attacking_creature") return EffectTarget::attacking_creature;
+		if (text == "blocking_creature") return EffectTarget::blocking_creature;
 		throw std::invalid_argument(
 			"Unknown effect target '" + std::string(text) + "'.");
 	}
@@ -343,6 +386,31 @@ namespace manaclub::rules
 		if (text == "opponent_creatures") return StaticBuffScope::opponent_creatures;
 		throw std::invalid_argument(
 			"Unknown static buff scope '" + std::string(text) + "'.");
+	}
+
+	CostModifierScope parse_cost_modifier_scope(std::string_view text)
+	{
+		if (text == "controller_spells") return CostModifierScope::controller_spells;
+		if (text == "opponent_spells") return CostModifierScope::opponent_spells;
+		if (text == "all_spells") return CostModifierScope::all_spells;
+		if (text == "controller_abilities") return CostModifierScope::controller_abilities;
+		throw std::invalid_argument(
+			"Unknown cost modifier scope '" + std::string(text) + "'.");
+	}
+
+	PermanentScope parse_permanent_scope(std::string_view text)
+	{
+		if (text == "none") return PermanentScope::none;
+		if (text == "opponent_permanents") return PermanentScope::opponent_permanents;
+		if (text == "opponent_creatures") return PermanentScope::opponent_creatures;
+		if (text == "opponent_lands") return PermanentScope::opponent_lands;
+		if (text == "opponent_artifacts") return PermanentScope::opponent_artifacts;
+		if (text == "all_permanents") return PermanentScope::all_permanents;
+		if (text == "all_creatures") return PermanentScope::all_creatures;
+		if (text == "all_lands") return PermanentScope::all_lands;
+		if (text == "all_artifacts") return PermanentScope::all_artifacts;
+		throw std::invalid_argument(
+			"Unknown permanent scope '" + std::string(text) + "'.");
 	}
 
 	AdditionalCostKind parse_additional_cost_kind(std::string_view text)

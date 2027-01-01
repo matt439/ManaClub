@@ -8,8 +8,80 @@ namespace manaclub::rules
 {
 	using namespace internal;
 
+	namespace
+	{
+		bool card_is_token_support(const CardDef& def) noexcept
+		{
+			return def.type == CardType::artifact ||
+				(def.type == CardType::enchantment && !def.is_aura);
+		}
+	}
+
 	namespace internal
 	{
+		int keyword_grant_bonus(
+			KeywordFlags existing,
+			KeywordFlags granted,
+			int power,
+			bool in_combat,
+			bool summoning_sick_own_main1) noexcept
+		{
+			if (granted.empty())
+			{
+				return 0;
+			}
+			int bonus = 0;
+			if (granted.has(Keyword::flying) && !existing.has(Keyword::flying))
+			{
+				bonus += in_combat ? 8 : 5;
+			}
+			if (granted.has(Keyword::double_strike) && !existing.has(Keyword::double_strike))
+			{
+				bonus += 10 + std::max(0, power) * 3;
+			}
+			else if (granted.has(Keyword::first_strike) && !existing.has(Keyword::first_strike))
+			{
+				bonus += in_combat ? 7 : 4;
+			}
+			if (granted.has(Keyword::deathtouch) && !existing.has(Keyword::deathtouch))
+			{
+				bonus += in_combat ? 9 : 6;
+			}
+			if (granted.has(Keyword::lifelink) && !existing.has(Keyword::lifelink))
+			{
+				bonus += 4 + std::max(0, power);
+			}
+			if (granted.has(Keyword::trample) && !existing.has(Keyword::trample))
+			{
+				bonus += (power >= 3) ? 6 : 2;
+			}
+			if (granted.has(Keyword::vigilance) && !existing.has(Keyword::vigilance))
+			{
+				bonus += 3;
+			}
+			if (granted.has(Keyword::reach) && !existing.has(Keyword::reach))
+			{
+				bonus += in_combat ? 4 : 2;
+			}
+			if (granted.has(Keyword::menace) && !existing.has(Keyword::menace))
+			{
+				bonus += in_combat ? 6 : 4;
+			}
+			if (granted.has(Keyword::hexproof) && !existing.has(Keyword::hexproof))
+			{
+				bonus += 6;
+			}
+			if (granted.has(Keyword::indestructible) && !existing.has(Keyword::indestructible))
+			{
+				bonus += in_combat ? 14 : 9;
+			}
+			if (granted.has(Keyword::haste) && !existing.has(Keyword::haste) && summoning_sick_own_main1)
+			{
+				bonus += 6 + std::max(0, power) * 2;
+			}
+			return bonus;
+		}
+
 		int creature_value(const SnapshotEntry& entry) noexcept
 		{
 			const CardDef* def = entry.def;
@@ -39,6 +111,8 @@ namespace manaclub::rules
 			if (kw.has(Keyword::cant_block)) score -= 2;
 			if (entry.ward_cost > 0) score += std::min(entry.ward_cost, 4) * 2;
 			score += static_cast<int>(def->static_buffs.size()) * 6;
+			score += static_cast<int>(def->static_rules.size()) * 4;
+			score += static_cast<int>(def->cost_modifiers.size()) * 4;
 			score += static_cast<int>(def->activated_abilities.size()) * 4;
 			for (const TriggerDef& trig : def->triggers)
 			{
@@ -48,7 +122,11 @@ namespace manaclub::rules
 					trig.event == TriggerEvent::at_end_step ||
 					trig.event == TriggerEvent::when_cast_noncreature ||
 					trig.event == TriggerEvent::when_gains_life ||
-					trig.event == TriggerEvent::when_any_creature_dies)
+					trig.event == TriggerEvent::when_any_creature_dies ||
+					trig.event == TriggerEvent::when_land_enters ||
+					trig.event == TriggerEvent::when_other_creature_enters ||
+					trig.event == TriggerEvent::when_blocks ||
+					trig.event == TriggerEvent::when_becomes_blocked)
 				{
 					score += 4;
 				}
@@ -73,7 +151,7 @@ namespace manaclub::rules
 			entry.power = stats.power;
 			entry.toughness = stats.toughness;
 			entry.keywords = stats.keywords;
-			entry.ward_cost = (def->ward_cost > 0) ? def->ward_cost : 0;
+			entry.ward_cost = effective_ward_cost(state, perm, catalog);
 			entry.is_creature = (def->type == CardType::creature);
 			return creature_value(entry);
 		}
@@ -146,17 +224,49 @@ namespace manaclub::rules
 				{
 					return count * 6;
 				}
-				int unit = tok->power * 3 + tok->toughness * 2;
-				if (tok->keywords.has(Keyword::flying)) unit += 4;
-				if (tok->keywords.has(Keyword::deathtouch)) unit += 5;
-				if (tok->keywords.has(Keyword::lifelink)) unit += 4;
-				if (tok->keywords.has(Keyword::trample)) unit += 3;
+				int unit = 0;
+				if (tok->type == CardType::creature)
+				{
+					unit = tok->power * 3 + tok->toughness * 2;
+					if (tok->keywords.has(Keyword::flying)) unit += 4;
+					if (tok->keywords.has(Keyword::deathtouch)) unit += 5;
+					if (tok->keywords.has(Keyword::lifelink)) unit += 4;
+					if (tok->keywords.has(Keyword::trample)) unit += 3;
+					if (tok->keywords.has(Keyword::first_strike)) unit += 3;
+					if (tok->keywords.has(Keyword::haste) || eff.haste) unit += 2;
+					unit = std::max(4, unit);
+				}
+				else if (card_is_token_support(*tok))
+				{
+					unit = 8 + tok->cost.total() * 2 +
+						static_cast<int>(tok->static_buffs.size()) * 8 +
+						static_cast<int>(tok->activated_abilities.size()) * 5 +
+						static_cast<int>(tok->triggers.size()) * 4;
+				}
+				else
+				{
+					unit = 6;
+				}
+				if (eff.enters_tapped) unit = std::max(2, unit - 2);
+				if (eff.sacrifice_at_end_step && !eff.haste) unit = std::max(2, unit / 2);
+				return count * unit;
+			}
+			case EffectKind::create_token_copy:
+			{
+				const int count = std::max(1, eff.amount);
+				int unit = eff.haste ? 20 : 16;
+				if (eff.enters_tapped) unit -= 3;
+				if (eff.sacrifice_at_end_step && !eff.haste) unit = 6;
 				return count * std::max(4, unit);
 			}
 			case EffectKind::add_plus_counters:
 				return std::max(1, eff.amount) * 8;
 			case EffectKind::buff_until_eot:
-				return std::max(4, eff.power_delta * 3 + eff.toughness_delta * 2);
+			{
+				int s = eff.power_delta * 3 + eff.toughness_delta * 2 +
+					keyword_grant_bonus({}, eff.grants_keywords, std::max(1, eff.power_delta), true, false);
+				return std::max(4, s);
+			}
 			case EffectKind::scry:
 				return std::max(1, eff.amount) * 5;
 			case EffectKind::mill:
@@ -190,6 +300,38 @@ namespace manaclub::rules
 			return 0;
 		}
 
+		int remaining_saga_value(
+			const CardDef& def,
+			int current_lore,
+			const CardCatalog& catalog) noexcept
+		{
+			if (!is_saga(def))
+			{
+				return 0;
+			}
+			int total = 0;
+			for (const SagaChapterDef& ch : def.saga_chapters)
+			{
+				if (ch.chapter <= current_lore)
+				{
+					continue;
+				}
+				const auto eff_list = resolved_effects(ch.effect, ch.effects);
+				int ch_val = 0;
+				for (const SpellEffect& eff : eff_list)
+				{
+					ch_val += trigger_effect_score(eff, catalog);
+				}
+				const int turns_away = ch.chapter - current_lore - 1;
+				const int pct =
+					(turns_away <= 0) ? 100 :
+					(turns_away == 1) ? 70 :
+					(turns_away == 2) ? 50 : 35;
+				total += (ch_val * pct) / 100;
+			}
+			return total;
+		}
+
 		int trigger_attack_bonus(
 			const CardDef& def,
 			const CardCatalog& catalog) noexcept
@@ -199,7 +341,11 @@ namespace manaclub::rules
 			{
 				if (trig.event == TriggerEvent::when_attacks)
 				{
-					bonus += trigger_effect_score(trig.effect, catalog);
+					const auto eff_list = resolved_effects(trig.effect, trig.effects);
+					for (const SpellEffect& eff : eff_list)
+					{
+						bonus += trigger_effect_score(eff, catalog);
+					}
 				}
 			}
 			return bonus;
@@ -214,10 +360,29 @@ namespace manaclub::rules
 			{
 				if (trig.event == TriggerEvent::when_deals_combat_damage)
 				{
-					bonus += trigger_effect_score(trig.effect, catalog);
+					const auto eff_list = resolved_effects(trig.effect, trig.effects);
+					for (const SpellEffect& eff : eff_list)
+					{
+						bonus += trigger_effect_score(eff, catalog);
+					}
 				}
 			}
 			return bonus;
+		}
+
+		int available_token_slots(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			std::string_view token_card_id) noexcept
+		{
+			if (!has_slot_for_token(state, catalog, player, token_card_id))
+			{
+				return 0;
+			}
+			const int remaining_board = std::max(
+				0, max_battlefield_permanents - static_cast<int>(state.battlefield.size()));
+			return std::min(max_tokens_per_effect, remaining_board);
 		}
 
 		int count_lands_in_hand(const PlayerState& player, const CardCatalog& catalog) noexcept
@@ -234,24 +399,162 @@ namespace manaclub::rules
 			return count;
 		}
 
+		int count_lands_on_battlefield(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player) noexcept
+		{
+			int count = 0;
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller != player)
+				{
+					continue;
+				}
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def != nullptr && def->type == CardType::land)
+				{
+					++count;
+				}
+			}
+			return count;
+		}
+
 		int count_total_lands(
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int player) noexcept
 		{
-			int count = count_lands_in_hand(state.players[static_cast<std::size_t>(player)], catalog);
+			return count_lands_in_hand(state.players[static_cast<std::size_t>(player)], catalog) +
+				count_lands_on_battlefield(state, catalog, player);
+		}
+
+		std::array<int, mana_color_count> count_owned_land_colors(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			bool include_hand) noexcept
+		{
+			std::array<int, mana_color_count> owned{};
 			for (const Permanent& perm : state.battlefield)
 			{
-				if (perm.controller == player)
+				if (perm.controller != player)
 				{
-					const CardDef* def = catalog.find(perm.card_id);
-					if (def != nullptr && def->type == CardType::land)
+					continue;
+				}
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def != nullptr && def->type == CardType::land)
+				{
+					for (const ManaColor mc : card_mana_colors(*def))
 					{
-						++count;
+						++owned[color_index(mc)];
 					}
 				}
 			}
-			return count;
+			if (include_hand)
+			{
+				for (const std::string& card_id : state.players[static_cast<std::size_t>(player)].hand)
+				{
+					const CardDef* def = catalog.find(card_id);
+					if (def != nullptr && def->type == CardType::land)
+					{
+						for (const ManaColor mc : card_mana_colors(*def))
+						{
+							++owned[color_index(mc)];
+						}
+					}
+				}
+			}
+			return owned;
+		}
+
+		bool card_colors_supported(
+			const CardDef& def,
+			const std::array<int, mana_color_count>& owned_colors) noexcept
+		{
+			for (std::size_t c = 0; c < mana_color_count; ++c)
+			{
+				if (def.cost.colored[c] > 0 && owned_colors[c] <= 0)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		BoardPosture compute_board_posture(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player) noexcept
+		{
+			BoardPosture p;
+			if (ai_player < 0 || ai_player > 1)
+			{
+				return p;
+			}
+			const int opp = 1 - ai_player;
+			const int my_life = state.players[static_cast<std::size_t>(ai_player)].life;
+			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			int my_board_val = 0;
+			int opp_board_val = 0;
+			bool has_ready_attacker = false;
+			bool has_opp_blocker = false;
+
+			for (const SnapshotEntry& entry : snap.entries())
+			{
+				if (entry.is_land && entry.perm->controller == opp && !entry.perm->tapped)
+				{
+					++p.opp_untapped_lands;
+					continue;
+				}
+				if (!entry.is_creature)
+				{
+					continue;
+				}
+				const int hits = entry.keywords.has(Keyword::double_strike) ? 2 : 1;
+				const int effective_atk = entry.keywords.has(Keyword::defender) || entry.keywords.has(Keyword::cant_attack)
+					? 0
+					: std::max(0, entry.power * hits);
+				const int val = creature_value(entry);
+				if (entry.perm->controller == ai_player)
+				{
+					++p.my_creatures;
+					p.my_power += effective_atk;
+					my_board_val += val;
+					if (snap.can_attack(state, entry) &&
+						(entry.power > 0 || trigger_attack_bonus(*entry.def, catalog) > 0))
+					{
+						has_ready_attacker = true;
+					}
+				}
+				else if (entry.perm->controller == opp)
+				{
+					++p.opp_creatures;
+					p.opp_power += effective_atk;
+					opp_board_val += val;
+					if (!entry.perm->tapped && !entry.keywords.has(Keyword::cant_block))
+					{
+						has_opp_blocker = true;
+					}
+				}
+			}
+
+			if (p.my_power > 0)
+			{
+				p.my_clock = std::min(99, (std::max(1, opp_life) + p.my_power - 1) / p.my_power);
+			}
+			if (p.opp_power > 0)
+			{
+				p.opp_clock = std::min(99, (std::max(1, my_life) + p.opp_power - 1) / p.opp_power);
+			}
+			p.ahead = (p.my_creatures >= 3 && p.my_creatures >= p.opp_creatures + 2) ||
+				(my_board_val > opp_board_val + 25 && p.my_clock <= p.opp_clock);
+			p.behind = (p.opp_creatures > p.my_creatures) || (p.opp_clock < p.my_clock && p.opp_clock <= 4);
+			p.sweeper_risk = (p.my_creatures >= 3 && p.opp_untapped_lands >= 3 &&
+				state.players[static_cast<std::size_t>(opp)].hand.size() >= 2);
+			p.combat_non_trivial = has_ready_attacker && (has_opp_blocker || p.opp_untapped_lands > 0);
+			return p;
 		}
 
 		bool is_in_combat_as_attacker_or_blocker(const MatchState& state, int perm_id) noexcept
@@ -270,6 +573,105 @@ namespace manaclub::rules
 			return false;
 		}
 
+		bool is_urgent_removal_target(
+			const MatchState& state,
+			const SnapshotEntry& entry,
+			int ai_player) noexcept
+		{
+			if (entry.def == nullptr || !entry.is_creature)
+			{
+				return false;
+			}
+			if (is_in_combat_as_attacker_or_blocker(state, entry.perm->instance_id))
+			{
+				return true;
+			}
+			const int ai_life = state.players[static_cast<std::size_t>(ai_player)].life;
+			const int hits = entry.keywords.has(Keyword::double_strike) ? 2 : 1;
+			if (entry.power * hits >= ai_life)
+			{
+				return true;
+			}
+			if (creature_value(entry) >= 22)
+			{
+				return true;
+			}
+			if (!entry.def->static_buffs.empty() || !entry.def->triggers.empty() ||
+				!entry.def->activated_abilities.empty())
+			{
+				return true;
+			}
+			if (entry.power >= 4 || entry.keywords.has(Keyword::deathtouch))
+			{
+				return true;
+			}
+			if ((entry.keywords.has(Keyword::flying) || entry.keywords.has(Keyword::menace) ||
+				entry.keywords.has(Keyword::trample)) && entry.power >= 3)
+			{
+				return true;
+			}
+			return false;
+		}
+
+		bool should_keep_mulligan_hand(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			AiDifficulty difficulty) noexcept
+		{
+			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+			const int lands = count_lands_in_hand(current, catalog);
+			if (current.mulligans_taken >= 3)
+			{
+				return true;
+			}
+			if (current.mulligans_taken >= 2)
+			{
+				return lands >= 1 && lands <= 6;
+			}
+			if (lands < 2 || lands > 5)
+			{
+				return false;
+			}
+			if (difficulty == AiDifficulty::rookie)
+			{
+				return true;
+			}
+
+			// Factor colored-mana castability and early curve for veteran/master.
+			const std::array<int, mana_color_count> owned_colors =
+				count_owned_land_colors(state, catalog, ai_player, true);
+			int nonland_count = 0;
+			int color_castable = 0;
+			int early_castable = 0;
+			for (const std::string& cid : current.hand)
+			{
+				const CardDef* def = catalog.find(cid);
+				if (def == nullptr || def->type == CardType::land)
+				{
+					continue;
+				}
+				++nonland_count;
+				if (card_colors_supported(*def, owned_colors))
+				{
+					++color_castable;
+					if (def->cost.total() <= lands + 1)
+					{
+						++early_castable;
+					}
+				}
+			}
+			if (nonland_count > 0 && color_castable == 0)
+			{
+				return false;
+			}
+			if (current.mulligans_taken == 0 && lands == 2 && early_castable == 0 && nonland_count >= 3)
+			{
+				return false;
+			}
+			return true;
+		}
+
 		std::size_t choose_discard_or_bottom_index(
 			const MatchState& state,
 			const CardCatalog& catalog,
@@ -279,32 +681,138 @@ namespace manaclub::rules
 			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
 			const int total_lands = count_total_lands(state, catalog, player);
 			const int hand_lands = count_lands_in_hand(current, catalog);
+			const std::array<int, mana_color_count> owned_colors =
+				count_owned_land_colors(state, catalog, player, true);
+
+			std::array<int, mana_color_count> demand{};
+			for (const std::string& cid : current.hand)
+			{
+				const CardDef* def = catalog.find(cid);
+				if (def == nullptr || def->type == CardType::land)
+				{
+					continue;
+				}
+				for (std::size_t c = 0; c < mana_color_count; ++c)
+				{
+					demand[c] += def->cost.colored[c];
+				}
+			}
 
 			if (hand_lands > 0 && (hand_lands > land_keep_threshold || total_lands > 5))
 			{
+				// Prefer discarding a redundant land that does not leave us off a needed color.
+				std::size_t best_land = current.hand.size();
+				int best_redundancy = -1000000;
 				for (std::size_t i = 0; i < current.hand.size(); ++i)
 				{
 					const CardDef* def = catalog.find(current.hand[i]);
-					if (def != nullptr && def->type == CardType::land)
+					if (def == nullptr || def->type != CardType::land)
 					{
-						return i;
+						continue;
 					}
+					const auto cols = card_mana_colors(*def);
+					int redundancy = 0;
+					if (def->enters_tapped) redundancy += 4;
+					if (cols.size() > 1) redundancy -= 8;
+					for (const ManaColor mc : cols)
+					{
+						const std::size_t c = color_index(mc);
+						if (demand[c] > 0 && owned_colors[c] <= 1)
+						{
+							redundancy -= 25;
+						}
+						else
+						{
+							redundancy += owned_colors[c] - demand[c];
+						}
+					}
+					if (best_land >= current.hand.size() || redundancy > best_redundancy)
+					{
+						best_redundancy = redundancy;
+						best_land = i;
+					}
+				}
+				if (best_land < current.hand.size())
+				{
+					return best_land;
 				}
 			}
 
 			std::size_t best = 0;
-			int best_cmc = -1;
+			int best_drop_score = -1000000;
 			for (std::size_t i = 0; i < current.hand.size(); ++i)
 			{
 				const CardDef* def = catalog.find(current.hand[i]);
-				const int cmc = def != nullptr ? def->cost.total() : 0;
-				if (cmc > best_cmc)
+				if (def == nullptr)
 				{
-					best_cmc = cmc;
+					continue;
+				}
+				int drop_score = 0;
+				if (def->type == CardType::land)
+				{
+					drop_score = -20;
+				}
+				else
+				{
+					drop_score = def->cost.total() * 4;
+					if (!card_colors_supported(*def, owned_colors))
+					{
+						drop_score += 20;
+					}
+					if (def->flashback_cost.has_value())
+					{
+						drop_score += 14;
+					}
+					if (def->cost.total() >= total_lands + 2)
+					{
+						drop_score += 10;
+					}
+				}
+				if (drop_score > best_drop_score)
+				{
+					best_drop_score = drop_score;
 					best = i;
 				}
 			}
 			return best;
+		}
+
+		ManaColor choose_land_fetch_color(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			std::span<const ManaColor> available_colors) noexcept
+		{
+			if (available_colors.empty())
+			{
+				return ManaColor::white;
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+			const std::array<int, mana_color_count> owned =
+				count_owned_land_colors(state, catalog, ai_player, true);
+			std::array<int, mana_color_count> demand{};
+			for (const std::string& cid : current.hand)
+			{
+				const CardDef* cdef = catalog.find(cid);
+				if (cdef == nullptr || cdef->type == CardType::land) continue;
+				for (std::size_t c = 0; c < mana_color_count; ++c)
+				{
+					demand[c] += cdef->cost.colored[c];
+				}
+			}
+			ManaColor best_color = available_colors.front();
+			int best_need = -1000000;
+			for (const ManaColor mc : available_colors)
+			{
+				const std::size_t c = color_index(mc);
+				const int need = demand[c] - owned[c] + (demand[c] > 0 && owned[c] == 0 ? 12 : 0);
+				if (need > best_need)
+				{
+					best_need = need;
+					best_color = mc;
+				}
+			}
+			return best_color;
 		}
 
 		AiDecision choose_land_play(
@@ -313,23 +821,10 @@ namespace manaclub::rules
 			int ai_player)
 		{
 			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
-			std::array<int, mana_color_count> owned{};
+			const std::array<int, mana_color_count> owned =
+				count_owned_land_colors(state, catalog, ai_player, false);
 			std::array<int, mana_color_count> demand{};
 
-			for (const Permanent& perm : state.battlefield)
-			{
-				if (perm.controller == ai_player)
-				{
-					const CardDef* def = catalog.find(perm.card_id);
-					if (def != nullptr && def->type == CardType::land)
-					{
-						for (const ManaColor mc : card_mana_colors(*def))
-						{
-							++owned[color_index(mc)];
-						}
-					}
-				}
-			}
 			for (const std::string& card_id : current.hand)
 			{
 				const CardDef* def = catalog.find(card_id);
@@ -364,7 +859,7 @@ namespace manaclub::rules
 					{
 						need += static_cast<int>(colors.size()) * 3;
 					}
-					if (def->enters_tapped)
+					if (def->enters_tapped || permanent_enters_tapped(state, catalog, ai_player, *def))
 					{
 						need -= 2;
 					}
@@ -398,12 +893,58 @@ namespace manaclub::rules
 			{
 				return false;
 			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
 			const int total_lands = count_total_lands(state, catalog, ai_player);
+			const int board_lands = count_lands_on_battlefield(state, catalog, ai_player);
+			const int hand_lands = count_lands_in_hand(current, catalog);
+			const std::array<int, mana_color_count> owned_colors =
+				count_owned_land_colors(state, catalog, ai_player, true);
+
 			if (def->type == CardType::land)
 			{
+				// Keep a land if it fixes a color needed by a spell currently in hand.
+				const auto land_cols = card_mana_colors(*def);
+				bool fixes_missing_color = false;
+				for (const std::string& hid : current.hand)
+				{
+					const CardDef* hdef = catalog.find(hid);
+					if (hdef == nullptr || hdef->type == CardType::land)
+					{
+						continue;
+					}
+					for (const ManaColor mc : land_cols)
+					{
+						const std::size_t c = color_index(mc);
+						if (hdef->cost.colored[c] > 0 && owned_colors[c] == 0)
+						{
+							fixes_missing_color = true;
+							break;
+						}
+					}
+					if (fixes_missing_color)
+					{
+						break;
+					}
+				}
+				if (fixes_missing_color && total_lands <= 6)
+				{
+					return false;
+				}
 				return total_lands >= 5;
 			}
+
+			// Non-land card: factor colored-mana castability and land screw.
+			const bool color_ok = card_colors_supported(*def, owned_colors);
+			if (!color_ok && (total_lands >= 3 || state.turn_number >= 3))
+			{
+				return true;
+			}
 			if (def->cost.total() >= total_lands + 2 && state.turn_number <= 4)
+			{
+				return true;
+			}
+			if (board_lands <= 2 && hand_lands == 0 && state.turn_number >= 2 &&
+				def->cost.total() > board_lands)
 			{
 				return true;
 			}
@@ -454,7 +995,6 @@ namespace manaclub::rules
 				{
 					return false;
 				}
-				// Avoid sacrificing a very valuable creature unless spell is lethal or high-impact.
 				if (spell_score < 200 && lowest_val > 14 && spell_score < 60 + lowest_val * 2)
 				{
 					return false;
@@ -466,6 +1006,8 @@ namespace manaclub::rules
 			{
 				const int total_lands = count_total_lands(state, catalog, ai_player);
 				const int hand_lands = count_lands_in_hand(current, catalog);
+				const std::array<int, mana_color_count> owned_colors =
+					count_owned_land_colors(state, catalog, ai_player, true);
 				int best_idx = -1;
 				int best_discard_score = -1000000;
 				for (std::size_t i = 0; i < current.hand.size(); ++i)
@@ -487,6 +1029,10 @@ namespace manaclub::rules
 					else
 					{
 						dscore = 30 - hdef->cost.total() * 2;
+						if (!card_colors_supported(*hdef, owned_colors))
+						{
+							dscore += 18;
+						}
 						if (hdef->flashback_cost.has_value())
 						{
 							dscore += 25;
@@ -591,17 +1137,15 @@ namespace manaclub::rules
 			}
 			else if (is_saga(*def))
 			{
-				int max_ch = 0;
-				for (const SagaChapterDef& ch : def->saga_chapters)
-				{
-					max_ch = std::max(max_ch, ch.chapter);
-				}
-				const int remaining = std::max(0, max_ch - perm.saga_lore_counters);
-				val = 6 + remaining * 7;
+				val = 4 + remaining_saga_value(*def, perm.saga_lore_counters, catalog) / 2;
 			}
 			else
 			{
-				val = 10 + def->cost.total() * 2 + static_cast<int>(def->static_buffs.size()) * 8;
+				val = 10 + def->cost.total() * 2 +
+					static_cast<int>(def->static_buffs.size()) * 8 +
+					static_cast<int>(def->cost_modifiers.size()) * 4 +
+					static_cast<int>(def->static_rules.size()) * 5 +
+					entry.ward_cost * 2;
 			}
 			score += (perm.controller == player) ? val : -val;
 		}

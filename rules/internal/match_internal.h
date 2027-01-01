@@ -214,7 +214,34 @@ namespace manaclub::rules::internal
 		const PlayerState& player,
 		int target_id) noexcept;
 	void clear_mana_pools(MatchState& state) noexcept;
+	void clear_manual_mana_taps(PlayerState& player) noexcept;
+	void clear_undo_state(MatchState& state, int player) noexcept;
+	void clear_all_undo_state(MatchState& state) noexcept;
+	void push_undo_action(PlayerState& player, UndoAction action);
 	void clear_combat(MatchState& state) noexcept;
+
+	struct ScopedSuppressCommands
+	{
+		MatchState& state;
+		bool prev = false;
+
+		explicit ScopedSuppressCommands(MatchState& s) noexcept
+			: state(s), prev(s.record_commands)
+		{
+			this->state.record_commands = false;
+		}
+
+		~ScopedSuppressCommands() noexcept
+		{
+			this->state.record_commands = this->prev;
+		}
+
+		ScopedSuppressCommands(const ScopedSuppressCommands&) = delete;
+		ScopedSuppressCommands& operator=(const ScopedSuppressCommands&) = delete;
+	};
+
+	// match_commands.cpp
+	void record_command(MatchState& state, MatchCommand cmd);
 	bool contains_id(const std::vector<int>& ids, int id) noexcept;
 	bool is_priority_phase(const MatchState& state) noexcept;
 	bool is_in_priority_window(const MatchState& state) noexcept;
@@ -258,6 +285,11 @@ namespace manaclub::rules::internal
 	SpellEffect aura_target_effect(const CardDef& card) noexcept;
 
 	// match_mana.cpp
+	bool undo_last_land_tap_impl(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		bool record_cmd);
 	std::array<int, mana_color_count> compute_future_demand(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -279,7 +311,8 @@ namespace manaclub::rules::internal
 		const ManaCost& base_cost,
 		const Target& target,
 		const Target& secondary_target,
-		int chosen_x) noexcept;
+		int chosen_x,
+		const CardDef* card = nullptr) noexcept;
 
 	// match_targeting.cpp
 	bool is_valid_effect_target_for_resolution(
@@ -306,6 +339,17 @@ namespace manaclub::rules::internal
 		const MatchState& state,
 		const CardCatalog& catalog,
 		std::vector<TriggerSource>& out_triggers);
+	void collect_other_creature_enters_triggers(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		int entered_instance_id,
+		std::vector<TriggerSource>& out_triggers);
+	const SpellEffect* pending_trigger_target_effect(
+		const PendingTrigger& trigger) noexcept;
+	void emit_post_blocker_triggers(
+		MatchState& state,
+		const CardCatalog& catalog);
 	void grant_life(
 		MatchState& state,
 		const CardCatalog& catalog,

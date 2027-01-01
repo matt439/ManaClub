@@ -262,8 +262,9 @@ namespace manaclub::rules
 				}
 				if (life_gain[p] > 0)
 				{
+					const bool prevented = lifegain_prevented(state, catalog, static_cast<int>(p));
 					grant_life(state, catalog, static_cast<int>(p), life_gain[p], combat_triggers);
-					if (state.record_log)
+					if (state.record_log && !prevented)
 					{
 						append_log(state,
 							player_label(static_cast<int>(p)) + " gains " +
@@ -373,6 +374,10 @@ namespace manaclub::rules
 			scratch.reset();
 
 			const BattlefieldSnapshot* active_snap = &initial_snap;
+			const std::array<bool, 2> lg_prevented{
+				lifegain_prevented(state, catalog, 0),
+				lifegain_prevented(state, catalog, 1)
+			};
 			const bool fs_already_resolved =
 				(state.phase == Phase::combat_first_strike_damage) ||
 				!state.combat.dealt_first_strike.empty();
@@ -427,6 +432,9 @@ namespace manaclub::rules
 				preview.unblocked_damage_to_player = 0;
 				preview.attacker_lifelink_gain = 0;
 				preview.blocker_lifelink_gain = 0;
+				preview.has_double_strike = false;
+				preview.strike_count = 0;
+				preview.total_player_damage = 0;
 
 				const SnapshotEntry* atk_entry = active_snap->find(attacker_id);
 				if (atk_entry == nullptr || !atk_entry->is_creature)
@@ -434,6 +442,7 @@ namespace manaclub::rules
 					continue;
 				}
 				const SimCreature* sim_atk = ensure_sim(*atk_entry);
+				preview.has_double_strike = sim_atk->keywords.has(Keyword::double_strike);
 				if (!fs_already_resolved &&
 					(sim_atk->keywords.has(Keyword::first_strike) ||
 						sim_atk->keywords.has(Keyword::double_strike)))
@@ -605,15 +614,18 @@ namespace manaclub::rules
 					{
 						sim_atk->dealt_fs = true;
 					}
+					CombatOutcomePreview& preview = out_results[group.result_index];
+					++preview.strike_count;
 					if (sim_atk->power <= 0)
 					{
 						continue;
 					}
-
-					CombatOutcomePreview& preview = out_results[group.result_index];
+					const SnapshotEntry* atk_meta = active_snap->find(group.attacker_id);
+					const int atk_ctrl = (atk_meta != nullptr) ? atk_meta->perm->controller : state.active_player;
 					const bool has_dt = sim_atk->keywords.has(Keyword::deathtouch);
 					const bool has_trample = sim_atk->keywords.has(Keyword::trample);
-					const bool has_ll = sim_atk->keywords.has(Keyword::lifelink);
+					const bool has_ll = sim_atk->keywords.has(Keyword::lifelink) &&
+						!lg_prevented[static_cast<std::size_t>(atk_ctrl)];
 
 					if (!group.was_blocked)
 					{
@@ -713,7 +725,14 @@ namespace manaclub::rules
 							}
 							if (sim_blk->keywords.has(Keyword::lifelink))
 							{
-								preview.blocker_lifelink_gain += sim_blk->power;
+								const SnapshotEntry* blk_meta = active_snap->find(blk_id);
+								const int blk_ctrl = (blk_meta != nullptr)
+									? blk_meta->perm->controller
+									: (1 - state.active_player);
+								if (!lg_prevented[static_cast<std::size_t>(blk_ctrl)])
+								{
+									preview.blocker_lifelink_gain += sim_blk->power;
+								}
 							}
 						}
 					}
@@ -733,6 +752,8 @@ namespace manaclub::rules
 				CombatOutcomePreview& preview = out_results[group.result_index];
 				const SimCreature* sim_atk = find_sim(group.attacker_id);
 				preview.attacker_dies = (sim_atk != nullptr && sim_atk->dead);
+				preview.total_player_damage =
+					preview.unblocked_damage_to_player + preview.trample_damage_to_player;
 				for (const int blk_id : group.blocker_ids())
 				{
 					const SimCreature* sim_blk = find_sim(blk_id);
@@ -799,6 +820,9 @@ namespace manaclub::rules
 			seen.push_back(id);
 		}
 
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		clear_combat(state);
 		for (const int id : seen)
 		{
@@ -841,6 +865,13 @@ namespace manaclub::rules
 			enqueue_triggers(state, catalog, attacked);
 			flush_pending_triggers(state, catalog);
 		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::declare_attackers;
+		cmd.player = player;
+		cmd.attacker_ids = { attacker_ids.begin(), attacker_ids.end() };
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -900,6 +931,9 @@ namespace manaclub::rules
 			}
 		}
 
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		state.combat.blocks.assign(blocks.begin(), blocks.end());
 		state.combat.blocked_attackers.clear();
 		for (const BlockAssignment& block : state.combat.blocks)
@@ -910,8 +944,165 @@ namespace manaclub::rules
 			}
 		}
 		state.combat.blockers_declared = true;
+		state.combat.unordered_attackers.clear();
+		for (const int attacker_id : state.combat.blocked_attackers)
+		{
+			int blocker_count = 0;
+			for (const BlockAssignment& block : state.combat.blocks)
+			{
+				if (block.attacker_id == attacker_id)
+				{
+					++blocker_count;
+				}
+			}
+			if (blocker_count >= 2)
+			{
+				state.combat.unordered_attackers.push_back(attacker_id);
+			}
+		}
+		state.combat.blocker_order_declared = state.combat.unordered_attackers.empty();
 		state.consecutive_passes = 0;
 		state.priority_player = state.active_player;
+		if (state.combat.blocker_order_declared)
+		{
+			emit_post_blocker_triggers(state, catalog);
+		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::declare_blockers;
+		cmd.player = player;
+		cmd.blocks = { blocks.begin(), blocks.end() };
+		record_command(state, std::move(cmd));
+		return true;
+	}
+
+	bool order_blockers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int attacker_id,
+		std::span<const int> ordered_blocker_ids)
+	{
+		validate_player_index(player);
+		if (!needs_blocker_order(state) || player != state.active_player)
+		{
+			return false;
+		}
+		if (!contains_id(state.combat.blocked_attackers, attacker_id))
+		{
+			return false;
+		}
+
+		std::vector<std::size_t> slot_indices;
+		std::vector<int> existing_blockers;
+		for (std::size_t i = 0; i < state.combat.blocks.size(); ++i)
+		{
+			if (state.combat.blocks[i].attacker_id == attacker_id)
+			{
+				slot_indices.push_back(i);
+				existing_blockers.push_back(state.combat.blocks[i].blocker_id);
+			}
+		}
+		if (slot_indices.size() < 2 || ordered_blocker_ids.size() != existing_blockers.size())
+		{
+			return false;
+		}
+
+		// Ensure ordered_blocker_ids is an exact permutation of existing_blockers.
+		std::vector<int> seen;
+		seen.reserve(ordered_blocker_ids.size());
+		for (const int bid : ordered_blocker_ids)
+		{
+			if (contains_id(seen, bid) || !contains_id(existing_blockers, bid))
+			{
+				return false;
+			}
+			seen.push_back(bid);
+		}
+
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
+		for (std::size_t i = 0; i < slot_indices.size(); ++i)
+		{
+			state.combat.blocks[slot_indices[i]].blocker_id = ordered_blocker_ids[i];
+		}
+		state.combat.unordered_attackers.erase(
+			std::remove(
+				state.combat.unordered_attackers.begin(),
+				state.combat.unordered_attackers.end(),
+				attacker_id),
+			state.combat.unordered_attackers.end());
+		if (state.combat.unordered_attackers.empty())
+		{
+			state.combat.blocker_order_declared = true;
+			state.consecutive_passes = 0;
+			state.priority_player = state.active_player;
+			emit_post_blocker_triggers(state, catalog);
+		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::order_blockers;
+		cmd.player = player;
+		cmd.permanent_id = attacker_id;
+		cmd.ordered_blocker_ids = { ordered_blocker_ids.begin(), ordered_blocker_ids.end() };
+		record_command(state, std::move(cmd));
+		return true;
+	}
+
+	bool order_blockers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::span<const BlockAssignment> ordered_blocks)
+	{
+		validate_player_index(player);
+		if (!needs_blocker_order(state) || player != state.active_player)
+		{
+			return false;
+		}
+		if (ordered_blocks.size() != state.combat.blocks.size())
+		{
+			return false;
+		}
+
+		std::vector<bool> matched(state.combat.blocks.size(), false);
+		for (const BlockAssignment& candidate : ordered_blocks)
+		{
+			bool found = false;
+			for (std::size_t i = 0; i < state.combat.blocks.size(); ++i)
+			{
+				if (!matched[i] && state.combat.blocks[i] == candidate)
+				{
+					matched[i] = true;
+					found = true;
+					break;
+				}
+			}
+			if (!found)
+			{
+				return false;
+			}
+		}
+
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
+		state.combat.blocks.assign(ordered_blocks.begin(), ordered_blocks.end());
+		state.combat.unordered_attackers.clear();
+		state.combat.blocker_order_declared = true;
+		state.consecutive_passes = 0;
+		state.priority_player = state.active_player;
+		emit_post_blocker_triggers(state, catalog);
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::order_blockers;
+		cmd.player = player;
+		cmd.blocks = { ordered_blocks.begin(), ordered_blocks.end() };
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -928,14 +1119,17 @@ namespace manaclub::rules
 		if (p0_lost && p1_lost)
 		{
 			state.is_draw = true;
+			clear_all_undo_state(state);
 		}
 		else if (p0_lost)
 		{
 			state.winner = 1;
+			clear_all_undo_state(state);
 		}
 		else if (p1_lost)
 		{
 			state.winner = 0;
+			clear_all_undo_state(state);
 		}
 	}
 
@@ -951,6 +1145,7 @@ namespace manaclub::rules
 		// whose effective toughness drops to <= 0 or <= damage.
 		std::vector<TriggerSource> died;
 		bool changed = true;
+		bool any_changed = false;
 		while (changed && !match_over(state))
 		{
 			changed = false;
@@ -997,6 +1192,7 @@ namespace manaclub::rules
 					}
 					state.battlefield.erase(state.battlefield.begin() + idx);
 					changed = true;
+					any_changed = true;
 				}
 			}
 			for (int k = 0; k < sweep_died; ++k)
@@ -1032,6 +1228,7 @@ namespace manaclub::rules
 					state.battlefield.erase(
 						state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));
 					changed = true;
+					any_changed = true;
 				}
 			}
 
@@ -1061,6 +1258,7 @@ namespace manaclub::rules
 							append_log(state, def->name + " detaches");
 						}
 						changed = true;
+						any_changed = true;
 					}
 					else if (is_aura_card(*def))
 					{
@@ -1075,11 +1273,16 @@ namespace manaclub::rules
 						state.battlefield.erase(
 							state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));
 						changed = true;
+						any_changed = true;
 					}
 				}
 			}
 		}
 
+		if (any_changed)
+		{
+			clear_all_undo_state(state);
+		}
 		check_state_based_actions(state);
 		if (!match_over(state) && !died.empty())
 		{

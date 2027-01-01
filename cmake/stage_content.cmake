@@ -17,6 +17,16 @@ if(NOT DEFINED BUNDLE_ONLY_ACTIVE)
     set(BUNDLE_ONLY_ACTIVE OFF)
 endif()
 
+if(DEFINED ENV{SOURCE_DATE_EPOCH} AND NOT "$ENV{SOURCE_DATE_EPOCH}" STREQUAL "")
+    if(NOT "$ENV{SOURCE_DATE_EPOCH}" MATCHES "^[0-9]+$")
+        message(FATAL_ERROR
+            "stage_content.cmake: SOURCE_DATE_EPOCH must be a non-negative integer, "
+            "got '$ENV{SOURCE_DATE_EPOCH}'.")
+    endif()
+    message(STATUS
+        "stage_content.cmake: SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH} (deterministic staging active)")
+endif()
+
 if(NOT EXISTS "${SOURCE_CONTENT_DIR}/manifest.json")
     message(FATAL_ERROR
         "stage_content.cmake: missing manifest.json in '${SOURCE_CONTENT_DIR}'.")
@@ -30,6 +40,7 @@ function(manaclub_sync_directory src_dir dst_dir)
 
     file(GLOB_RECURSE src_files RELATIVE "${src_dir}" LIST_DIRECTORIES false
         "${src_dir}/*")
+    list(SORT src_files COMPARE STRING CASE SENSITIVE)
     foreach(rel IN LISTS src_files)
         set(src_path "${src_dir}/${rel}")
         set(dst_path "${dst_dir}/${rel}")
@@ -46,6 +57,7 @@ function(manaclub_sync_directory src_dir dst_dir)
 
     file(GLOB_RECURSE dst_files RELATIVE "${dst_dir}" LIST_DIRECTORIES false
         "${dst_dir}/*")
+    list(SORT dst_files COMPARE STRING CASE SENSITIVE)
     foreach(rel IN LISTS dst_files)
         list(FIND src_files "${rel}" found_index)
         if(found_index EQUAL -1)
@@ -110,7 +122,7 @@ else()
     if(EXISTS "${SOURCE_CONTENT_DIR}/packs")
         file(GLOB builtin_entries RELATIVE "${SOURCE_CONTENT_DIR}/packs"
             "${SOURCE_CONTENT_DIR}/packs/*")
-        list(SORT builtin_entries)
+        list(SORT builtin_entries COMPARE STRING CASE SENSITIVE)
         foreach(entry IN LISTS builtin_entries)
             if(IS_DIRECTORY "${SOURCE_CONTENT_DIR}/packs/${entry}" AND
                EXISTS "${SOURCE_CONTENT_DIR}/packs/${entry}/pack.json")
@@ -127,7 +139,7 @@ else()
                 "stage_content.cmake: EXTRA_PACKS_DIR '${EXTRA_PACKS_DIR}' does not exist or is not a directory.")
         endif()
         file(GLOB extra_entries RELATIVE "${EXTRA_PACKS_DIR}" "${EXTRA_PACKS_DIR}/*")
-        list(SORT extra_entries)
+        list(SORT extra_entries COMPARE STRING CASE SENSITIVE)
         foreach(entry IN LISTS extra_entries)
             if(entry MATCHES "^\\.")
                 continue()
@@ -159,6 +171,7 @@ endif()
 
 file(GLOB staged_pack_entries RELATIVE "${STAGED_DIR}/packs"
     "${STAGED_DIR}/packs/*")
+list(SORT staged_pack_entries COMPARE STRING CASE SENSITIVE)
 foreach(entry IN LISTS staged_pack_entries)
     list(FIND desired_pack_ids "${entry}" keep_index)
     if(keep_index EQUAL -1)

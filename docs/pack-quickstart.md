@@ -6,8 +6,8 @@ field-by-field reference (including v4.0 card mechanics, `replacements`,
 `protection_colors`, v4.0 counters, combinable `ModifierFlags`, `EmblemDef`,
 `cosmetics`, `limited_cubes`, per-club `room`/`props`/`master_modifier`/BGM,
 secret NPC `unlock_condition`/`rule_overrides`, `achievements.json`,
-`bounties.json`, `quests.json`, `rivals.json`, and survival `puzzles.json`), see
-[docs/pack-schema.md](pack-schema.md).
+`bounties.json`, `quests.json`, `rivals.json`, `tutorial.json`, and survival
+`puzzles.json`), see [docs/pack-schema.md](pack-schema.md).
 
 ## 1. Where to place your pack
 
@@ -33,7 +33,8 @@ must match `"id"` in `pack.json`.
     ├── achievements.json  # optional
     ├── bounties.json      # optional
     ├── quests.json        # optional
-    └── rivals.json        # optional
+    ├── rivals.json        # optional
+    └── tutorial.json      # optional
 ```
 
 ## 2. Create the minimal 5-file pack
@@ -231,9 +232,9 @@ out/build/x64-debug-null/ManaClubPackValidator.exe --all-in ../my-packs --strict
 
 `ManaClubPackValidator` checks strict JSON parsing, ASCII slugs, all
 cross-references (including optional `achievements.json`, `bounties.json`,
-`quests.json`, `rivals.json`, `cosmetics`, `limited_cubes`, and `room` BFS
-reachability), `world::lint_pack()` warnings, `art/*.json` sprite sheet
-metadata, decoded `art/*.png` `<= 256`-color limits, and referenced
+`quests.json`, `rivals.json`, `tutorial.json`, `cosmetics`, `limited_cubes`, and
+`room` BFS reachability), `world::lint_pack()` warnings, `art/*.json` sprite
+sheet metadata, decoded `art/*.png` `<= 256`-color limits, and referenced
 `audio/*.ogg` files.
 
 ## 4. Balance with `ManaClubBalanceTool`
@@ -253,15 +254,36 @@ out/build/x64-debug-null/ManaClubBalanceTool.exe \
 ```
 
 CLI flags:
+- `--mode constructed|limited|puzzles` — execution mode (default `constructed`)
 - `--games <N>` — games per ordered deck pair (default `4`, range `1..1000000`)
 - `--seed <S>` — base RNG seed (default `1`)
 - `--tier rookie|veteran|master` — AI difficulty tier (default `veteran`)
 - `--threads <N>` — worker threads (default: `hardware_concurrency()`; output is bit-identical regardless of thread count)
 - `--json` — print machine-readable JSON to stdout
-- `--out <path>` — write enriched JSON report (deck curves/color breakdowns, card telemetry, matchup matrix)
-- `--html <path>` — write a self-contained HTML report (matchup heatmap, sortable/filterable card table, outlier badges, baseline deltas)
+- `--out <path>` — write enriched JSON report (deck curves/color breakdowns, card telemetry, matchup matrix, or limited/puzzle report data)
+- `--html <path>` — write a self-contained HTML report (matchup heatmap, sortable/filterable card table, outlier badges, baseline deltas, or limited/puzzle tables)
 - `--baseline <prev.json>` — diff against a prior `--out` / `--json` report (validated with `reject_unknown_keys`)
-- CI gates (return exit code `2` on violation): `--max-timeouts <N>`, `--fail-on-outlier`, `--min-win-rate <pct>`, `--max-win-rate <pct>`
+- `--modifiers <comma-list|all>` — **constructed mode only**; runs the modifier matrix across the requested `DuelModifier` IDs (or `all` non-`none` modifiers)
+- `--limited-format draft|sealed|both` — **limited mode only**; selects simulated format (default `both`)
+- `--pods <N>` — **limited mode only**; number of simulated Limited pods (default `4`, range `1..10000`)
+- `--puzzle-max-nodes <N>` — **puzzles mode only**; node search budget per puzzle (default `10000`, range `1..10000000`)
+- CI gates (return exit code `2` on violation): `--max-timeouts <N>`, `--fail-on-outlier`, `--min-win-rate <pct>`, `--max-win-rate <pct>` (in `--mode puzzles`, exits `2` automatically if any puzzle is unsolved within `--puzzle-max-nodes`)
+
+Examples for non-constructed modes:
+
+```text
+# Modifier matrix in constructed mode
+out/build/x64-debug-null/ManaClubBalanceTool.exe \
+  --pack ../my-packs/my_pack --mode constructed --modifiers all --games 2 --out mod_matrix.json
+
+# Simulated Limited Draft/Sealed pods
+out/build/x64-debug-null/ManaClubBalanceTool.exe \
+  --pack ../my-packs/my_pack --mode limited --limited-format both --pods 4 --out limited.json --html limited.html
+
+# Automated puzzle solvability gate (exit code 2 if any puzzle fails to solve)
+out/build/x64-debug-null/ManaClubBalanceTool.exe \
+  --pack ../my-packs/my_pack --mode puzzles --puzzle-max-nodes 10000 --json --out puzzles_check.json
+```
 
 Decks below `25%` or above `75%` win rate are flagged as outliers. For
 `boosters.json`, also confirm that the maximum duplicate refund of a booster
@@ -360,3 +382,52 @@ pack keeps isolated `save_<pack_id>.json` [v9] and `resume_<pack_id>.json` [v4]
 files). Press **`F5`** on desktop to transactionally hot-reload the active pack
 while iterating on JSON, PNG, or Ogg files. `ManaClubPackLoaderTests`
 automatically validates every pack under `MANACLUB_EXTRA_PACKS_DIR`.
+
+## 7. Importing `.zip` packs (Web IDBFS & Desktop)
+
+Players and pack testers can install packaged packs directly at runtime without
+recompiling or manually placing folders:
+
+- **Web (browser / PWA):** open **`PackSelectState`** and tap **`IMPORT ZIP`**
+  (triggers hidden `#mc-zip-input` via `window.ManaClubBridge.requestImportPackZip()`),
+  or **drag and drop a single `.zip` file** anywhere onto the window
+  (`#mc-drop-overlay` appears while dragging). Archives are extracted safely
+  into IDBFS staging at `/save/ManaClub/packs/.incoming_<nonce>`, queued via
+  `pollPackZipImport()` (queue cap `8`), and validated/committed by
+  `validate_and_commit_staged_pack()`.
+- **Desktop:** open **`PackSelectState`** and click **`IMPORT ZIP`**. On
+  Windows, a native `GetOpenFileNameW` file picker opens (defaulting to
+  `<user_save_directory("ManaClub")>/imports/` when present). On non-Windows
+  or non-interactive environments, ManaClub falls back to picking the newest
+  `.zip` in `<user_save_directory("ManaClub")>/imports/`, then parses and
+  commits it via `import_pack_zip_file()`.
+
+Sandboxing, format, and validation rules enforced on both Web and Desktop:
+- **Archive & size caps:** `.zip` extension required, non-empty, `<= 24 MiB`
+  archive size (`max_zip_archive_bytes`), `<= 1024` entries (`max_zip_entries`),
+  `<= 8 MiB` per uncompressed file (`max_zip_entry_uncompressed_bytes`),
+  `<= 32 MiB` total uncompressed bytes (`max_zip_total_uncompressed_bytes`).
+- **Compression & integrity:** only `STORE` (`0`) and `DEFLATE` (`8`) entries
+  with CRC-32 verification; rejects encrypted entries, multi-disk archives,
+  ZIP64 headers/extra fields, overlapping local entry ranges, non-UTF-8
+  filenames, symlinks, and special Unix filesystem entries.
+- **Path safety:** relative path `<= 240` UTF-8 bytes and `<= 16` segments;
+  normalizes internal `\` to `/`; rejects leading `/` or `\`, control chars,
+  `< > " | ? * :` (including Windows drive letters and NTFS ADS), `.`/`..`/empty
+  segments, trailing spaces/dots, and Windows reserved device names (`CON`,
+  `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+- **Extension allowlist:** case-insensitive `.json`, `.png`, and `.ogg` files
+  only (must have a non-empty stem).
+- **Wrapper & manifest rules:** requires **exactly one** `pack.json` (strips at
+  most one single top-level wrapper folder; rejects mixed files outside the
+  wrapper or case-insensitive duplicate paths).
+- **PNG & pack validation:** every PNG is checked via `lodepng_inspect`
+  (dimension `<= 16384`, pixels `<= 16M`, ICC chunk `<= 262144` bytes) and
+  `lodepng_decode32` for **`<= 256` unique RGBA colors**, then loaded and
+  checked via `load_pack_from_directory()`, `world::validate_pack()`,
+  `world::lint_pack()`, and ASCII slug rules.
+- **Atomic commit & collision protection:** built-in/reserved pack IDs (always
+  including `"demo"`) are rejected. Valid packs are staged under a
+  dot-prefixed directory in `<user_save_directory("ManaClub")>/packs/` and
+  atomically moved into `<packs_root>/<pack_id>/`; any error deletes the
+  staging directory and leaves existing installed packs untouched.

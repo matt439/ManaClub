@@ -125,6 +125,16 @@ namespace manaclub::game
 		TutorialLesson lesson,
 		TutorialDuelSetup& out_setup);
 
+	// Returns a concise, portrait-fitting plain-English coaching hint using
+	// declarative `pack.tutorial.hints` when `pack.has_tutorial` is true,
+	// falling back to `tutorial_hint_for_state()` when omitted or unmatched.
+	std::string tutorial_hint_for_pack(
+		const world::PackData& pack,
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		bool targeting,
+		bool has_selected_hand);
+
 	// Returns a concise, portrait-fitting plain-English coaching hint
 	// (action + reason) for the current duel state.
 	std::string tutorial_hint_for_state(

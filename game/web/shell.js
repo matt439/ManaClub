@@ -171,6 +171,13 @@ window.addEventListener("error", function (event) {
 (function () {
   var MAX_SAVE_JSON_BYTES = 1024 * 1024;
   var MAX_DECK_CODE_BYTES = 8192;
+  var MAX_ZIP_ARCHIVE_BYTES = 24 * 1024 * 1024;
+  var MAX_ZIP_ENTRIES = 1024;
+  var MAX_ZIP_ENTRY_BYTES = 8 * 1024 * 1024;
+  var MAX_ZIP_TOTAL_BYTES = 32 * 1024 * 1024;
+  var MAX_ZIP_PATH_BYTES = 240;
+  var MAX_ZIP_PATH_SEGMENTS = 16;
+  var MAX_ZIP_QUEUE_LEN = 8;
   var EXPORT_REVOKE_DELAY_MS = 30000;
   var IDBFS_SYNC_TIMEOUT_MS = 2500;
   var SW_UPDATE_THROTTLE_MS = 60 * 1000;
@@ -195,6 +202,8 @@ window.addEventListener("error", function (event) {
   var ariaPolite = document.getElementById("mc-aria-polite");
   var ariaAssertive = document.getElementById("mc-aria-assertive");
   var fileInput = document.getElementById("mc-file-input");
+  var zipInput = document.getElementById("mc-zip-input");
+  var dropOverlay = document.getElementById("mc-drop-overlay");
   var modalBackdrop = document.getElementById("mc-modal-backdrop");
   var modal = document.getElementById("mc-modal");
   var modalTitle = document.getElementById("mc-modal-title");
@@ -216,6 +225,11 @@ window.addEventListener("error", function (event) {
   var activeModalReadOnly = false;
   var activeFileHandler = null;
   var activeCancelHandler = null;
+  var pendingPackZipQueue = [];
+  var zipImportInFlight = false;
+  var zipImportNonce = 0;
+  var dragDepth = 0;
+  var crc32Table = null;
   var transferToastTimer = null;
   var storageBannerDismissed = false;
   var storagePersistAttempted = false;
@@ -1214,10 +1228,714 @@ window.addEventListener("error", function (event) {
     reader.readAsText(file);
   }
 
+  function computeCrc32(bytes) {
+    if (!crc32Table) {
+      crc32Table = new Uint32Array(256);
+      for (var n = 0; n < 256; n += 1) {
+        var c = n;
+        for (var k = 0; k < 8; k += 1) {
+          c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        crc32Table[n] = c >>> 0;
+      }
+    }
+    var crc = 0xffffffff;
+    for (var i = 0; i < bytes.length; i += 1) {
+      crc = crc32Table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function hasZip64ExtraField(bytes, offset, length) {
+    var pos = 0;
+    while (pos + 4 <= length) {
+      var id = bytes[offset + pos] | (bytes[offset + pos + 1] << 8);
+      var size = bytes[offset + pos + 2] | (bytes[offset + pos + 3] << 8);
+      if (id === 0x0001) {
+        return true;
+      }
+      if (size > length - (pos + 4)) {
+        return false;
+      }
+      pos += 4 + size;
+    }
+    return false;
+  }
+
+  function normalizeSafeZipPath(rawPath) {
+    if (typeof rawPath !== "string" || !rawPath) {
+      return null;
+    }
+    if (utf8ByteLength(rawPath) > MAX_ZIP_PATH_BYTES) {
+      return null;
+    }
+    if (rawPath.charAt(0) === "/" || rawPath.charAt(0) === "\\") {
+      return null;
+    }
+    var normalized = "";
+    for (var i = 0; i < rawPath.length; i += 1) {
+      var ch = rawPath.charAt(i);
+      var code = rawPath.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f) {
+        return null;
+      }
+      if (ch === ":" || ch === "<" || ch === ">" || ch === "\"" ||
+          ch === "|" || ch === "?" || ch === "*") {
+        return null;
+      }
+      normalized += (ch === "\\") ? "/" : ch;
+    }
+    if (normalized.charAt(normalized.length - 1) === "/") {
+      return null;
+    }
+    var parts = normalized.split("/");
+    if (parts.length > MAX_ZIP_PATH_SEGMENTS) {
+      return null;
+    }
+    for (var p = 0; p < parts.length; p += 1) {
+      var seg = parts[p];
+      if (!seg || seg === "." || seg === "..") {
+        return null;
+      }
+      var lastCh = seg.charAt(seg.length - 1);
+      if (lastCh === " " || lastCh === ".") {
+        return null;
+      }
+      var dotIdx = seg.indexOf(".");
+      var stem = (dotIdx >= 0 ? seg.slice(0, dotIdx) : seg).toUpperCase();
+      if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem)) {
+        return null;
+      }
+    }
+    return normalized;
+  }
+
+  function isAllowedPackExtension(relPath) {
+    var slash = relPath.lastIndexOf("/");
+    var base = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+    if (!base) {
+      return false;
+    }
+    var dot = base.lastIndexOf(".");
+    if (dot <= 0) {
+      return false;
+    }
+    var ext = base.slice(dot).toLowerCase();
+    return ext === ".json" || ext === ".png" || ext === ".ogg";
+  }
+
+  function readFileAsArrayBuffer(file) {
+    if (typeof file.arrayBuffer === "function") {
+      return file.arrayBuffer();
+    }
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        if (reader.result instanceof ArrayBuffer) {
+          resolve(reader.result);
+        } else {
+          reject(new Error("Could not read ZIP file bytes."));
+        }
+      };
+      reader.onerror = function () {
+        reject(reader.error || new Error("Failed to read ZIP file."));
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function concatenateChunks(chunks, totalBytes) {
+    var out = new Uint8Array(totalBytes);
+    var offset = 0;
+    for (var i = 0; i < chunks.length; i += 1) {
+      out.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+    return out;
+  }
+
+  function inflateRawBounded(compBytes, expectedSize, entryName) {
+    if (typeof DecompressionStream !== "function") {
+      return Promise.reject(new Error(
+        "Browser lacks DecompressionStream('deflate-raw'); use a STORE ZIP or update your browser."
+      ));
+    }
+    var ds = new DecompressionStream("deflate-raw");
+    var reader = null;
+    var writePromise = null;
+    try {
+      if (typeof Blob === "function" && typeof Blob.prototype.stream === "function") {
+        reader = new Blob([compBytes]).stream().pipeThrough(ds).getReader();
+      } else {
+        var writer = ds.writable.getWriter();
+        reader = ds.readable.getReader();
+        writePromise = writer.write(compBytes).then(function () {
+          return writer.close();
+        });
+      }
+    } catch (err) {
+      return Promise.reject(new Error(
+        "Failed to initialize DEFLATE decoder for '" + entryName + "': " +
+        (err && err.message ? err.message : String(err))
+      ));
+    }
+
+    var chunks = [];
+    var total = 0;
+    function pump() {
+      return reader.read().then(function (step) {
+        if (step.done) {
+          return (writePromise ? writePromise : Promise.resolve()).then(function () {
+            if (total !== expectedSize) {
+              throw new Error(
+                "ZIP entry '" + entryName + "' inflated size (" + total +
+                ") does not match header (" + expectedSize + ")."
+              );
+            }
+            return concatenateChunks(chunks, total);
+          });
+        }
+        var chunk = step.value;
+        var chunkLen = chunk ? chunk.byteLength : 0;
+        if (chunkLen > 0) {
+          if (total + chunkLen > MAX_ZIP_ENTRY_BYTES || total + chunkLen > expectedSize) {
+            return reader.cancel().catch(function () {}).then(function () {
+              throw new Error(
+                "ZIP entry '" + entryName + "' exceeds declared or 8 MiB size limit."
+              );
+            });
+          }
+          chunks.push(chunk);
+          total += chunkLen;
+        }
+        return pump();
+      });
+    }
+    return pump().catch(function (err) {
+      if (reader) {
+        reader.cancel().catch(function () {});
+      }
+      throw new Error(
+        "Failed to inflate ZIP entry '" + entryName + "': " +
+        (err && err.message ? err.message : String(err))
+      );
+    });
+  }
+
+  function ensureFsDir(absPath) {
+    var parts = absPath.split("/").filter(Boolean);
+    var cur = "";
+    for (var i = 0; i < parts.length; i += 1) {
+      cur += "/" + parts[i];
+      try {
+        var st = FS.stat(cur);
+        if (!FS.isDir(st.mode)) {
+          throw new Error("Path exists and is not a directory: " + cur);
+        }
+      } catch (err) {
+        if (err && err.message && err.message.indexOf("not a directory") !== -1) {
+          throw err;
+        }
+        FS.mkdir(cur);
+      }
+    }
+  }
+
+  function rmTreeFs(absPath) {
+    try {
+      var st = FS.lstat(absPath);
+      if (FS.isDir(st.mode)) {
+        var entries = FS.readdir(absPath);
+        for (var i = 0; i < entries.length; i += 1) {
+          var name = entries[i];
+          if (name === "." || name === "..") {
+            continue;
+          }
+          rmTreeFs(absPath + "/" + name);
+        }
+        FS.rmdir(absPath);
+      } else {
+        FS.unlink(absPath);
+      }
+    } catch (_err) {
+      // Best-effort cleanup of staged directory.
+    }
+  }
+
+  function enqueuePackZipEvent(evt) {
+    if (pendingPackZipQueue.length >= MAX_ZIP_QUEUE_LEN) {
+      pendingPackZipQueue.shift();
+    }
+    pendingPackZipQueue.push(evt);
+  }
+
+  function reportPackZipError(message) {
+    var msg = String(message || "Pack ZIP import failed.");
+    enqueuePackZipEvent({ ok: false, error: msg });
+    showTransferToast(msg, false);
+    announceAria(msg, true);
+  }
+
+  function parsePackZipDirectory(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var len = bytes.byteLength;
+    if (len < 22) {
+      throw new Error("ZIP archive is too small or truncated.");
+    }
+    if (len > MAX_ZIP_ARCHIVE_BYTES) {
+      throw new Error("ZIP archive exceeds maximum size of 24 MiB.");
+    }
+    var view = new DataView(buffer, 0, len);
+    var maxScan = Math.min(len - 22, 65535);
+    var minPos = (len - 22) - maxScan;
+    var eocdPos = -1;
+    for (var pos = len - 22; pos >= minPos; pos -= 1) {
+      if (view.getUint32(pos, true) === 0x06054b50) {
+        var commentLen = view.getUint16(pos + 20, true);
+        if (commentLen === len - (pos + 22)) {
+          eocdPos = pos;
+          break;
+        }
+      }
+      if (pos === 0) {
+        break;
+      }
+    }
+    if (eocdPos < 0) {
+      throw new Error("ZIP archive is missing a valid End of Central Directory record.");
+    }
+    if (eocdPos >= 20 && view.getUint32(eocdPos - 20, true) === 0x07064b50) {
+      throw new Error("ZIP64 archives are not supported.");
+    }
+
+    var diskNum = view.getUint16(eocdPos + 4, true);
+    var cdDisk = view.getUint16(eocdPos + 6, true);
+    var entriesOnDisk = view.getUint16(eocdPos + 8, true);
+    var totalEntries = view.getUint16(eocdPos + 10, true);
+    var cdSize = view.getUint32(eocdPos + 12, true);
+    var cdOffset = view.getUint32(eocdPos + 16, true);
+
+    if (diskNum !== 0 || cdDisk !== 0 || entriesOnDisk !== totalEntries) {
+      throw new Error("Multi-disk ZIP archives are not supported.");
+    }
+    if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Error("ZIP64 archives are not supported.");
+    }
+    if (totalEntries > MAX_ZIP_ENTRIES) {
+      throw new Error("ZIP archive contains " + totalEntries + " entries (maximum is 1024).");
+    }
+    if (cdOffset > eocdPos || cdSize > eocdPos - cdOffset) {
+      throw new Error("ZIP central directory bounds are invalid.");
+    }
+
+    var nameDecoder = new TextDecoder("utf-8", { fatal: true });
+    var cdEnd = cdOffset + cdSize;
+    var cdPos = cdOffset;
+    var headerTotal = 0;
+    var entries = [];
+
+    for (var i = 0; i < totalEntries; i += 1) {
+      if (cdPos > cdEnd || cdEnd - cdPos < 46) {
+        throw new Error("ZIP central directory entry is truncated.");
+      }
+      if (view.getUint32(cdPos, true) !== 0x02014b50) {
+        throw new Error("ZIP central directory entry has an invalid signature.");
+      }
+      var versionMadeBy = view.getUint16(cdPos + 4, true);
+      var flags = view.getUint16(cdPos + 8, true);
+      var method = view.getUint16(cdPos + 10, true);
+      var crc32 = view.getUint32(cdPos + 16, true) >>> 0;
+      var compSize = view.getUint32(cdPos + 20, true) >>> 0;
+      var uncompSize = view.getUint32(cdPos + 24, true) >>> 0;
+      var nameLen = view.getUint16(cdPos + 28, true);
+      var extraLen = view.getUint16(cdPos + 30, true);
+      var commentLenCd = view.getUint16(cdPos + 32, true);
+      var diskStart = view.getUint16(cdPos + 34, true);
+      var externalAttr = view.getUint32(cdPos + 38, true) >>> 0;
+      var localOffset = view.getUint32(cdPos + 42, true) >>> 0;
+
+      var varLen = nameLen + extraLen + commentLenCd;
+      if (varLen > cdEnd - (cdPos + 46)) {
+        throw new Error("ZIP central directory variable fields are truncated.");
+      }
+
+      var rawNameBytes = bytes.subarray(cdPos + 46, cdPos + 46 + nameLen);
+      var rawName;
+      try {
+        rawName = nameDecoder.decode(rawNameBytes);
+      } catch (_err) {
+        throw new Error("ZIP archive contains a non-UTF-8 filename.");
+      }
+      if (diskStart !== 0) {
+        throw new Error("Multi-disk ZIP entries are not supported.");
+      }
+      if (compSize === 0xffffffff || uncompSize === 0xffffffff ||
+          localOffset === 0xffffffff ||
+          hasZip64ExtraField(bytes, cdPos + 46 + nameLen, extraLen)) {
+        throw new Error("ZIP64 entries are not supported.");
+      }
+      if ((flags & 0x0041) !== 0) {
+        throw new Error("Encrypted ZIP entries are not supported: '" + rawName + "'.");
+      }
+
+      var unixType = (externalAttr >>> 16) & 0xf000;
+      if (unixType === 0xa000) {
+        throw new Error("Symlink entries are not permitted in pack ZIP: '" + rawName + "'.");
+      }
+      var madeByOs = (versionMadeBy >>> 8) & 0xff;
+      if ((madeByOs === 3 || madeByOs === 19) &&
+          unixType !== 0 && unixType !== 0x8000 && unixType !== 0x4000) {
+        throw new Error("Special filesystem entries are not permitted: '" + rawName + "'.");
+      }
+      if (!rawName) {
+        throw new Error("ZIP archive contains an entry with an empty filename.");
+      }
+
+      var lastCh = rawName.charAt(rawName.length - 1);
+      var isDir = lastCh === "/" || lastCh === "\\" || unixType === 0x4000;
+      if (isDir) {
+        var dirTrimmed = rawName.replace(/[\\/]+$/, "");
+        var safeDir = normalizeSafeZipPath(dirTrimmed);
+        if (!safeDir) {
+          throw new Error("Unsafe directory path in ZIP archive: '" + rawName + "'.");
+        }
+        if (uncompSize !== 0 || method !== 0) {
+          throw new Error("Malformed directory entry in ZIP archive: '" + safeDir + "'.");
+        }
+        cdPos += 46 + varLen;
+        continue;
+      }
+
+      var normPath = normalizeSafeZipPath(rawName);
+      if (!normPath) {
+        throw new Error("Unsafe path in ZIP archive: '" + rawName + "'.");
+      }
+      if (!isAllowedPackExtension(normPath)) {
+        throw new Error(
+          "Disallowed file extension in ZIP archive: '" + normPath +
+          "' (allowed: .json, .png, .ogg)."
+        );
+      }
+      if (method !== 0 && method !== 8) {
+        throw new Error(
+          "Unsupported compression method " + method + " for '" + normPath + "'."
+        );
+      }
+      if (uncompSize > MAX_ZIP_ENTRY_BYTES) {
+        throw new Error("ZIP entry '" + normPath + "' exceeds 8 MiB per-file limit.");
+      }
+      if (uncompSize > MAX_ZIP_TOTAL_BYTES - headerTotal) {
+        throw new Error("ZIP archive exceeds 32 MiB total uncompressed limit.");
+      }
+      headerTotal += uncompSize;
+
+      if (localOffset > cdOffset || cdOffset - localOffset < 30) {
+        throw new Error("ZIP local file header offset is out of bounds for '" + normPath + "'.");
+      }
+      if (view.getUint32(localOffset, true) !== 0x04034b50) {
+        throw new Error("ZIP local file header signature is invalid for '" + normPath + "'.");
+      }
+      var lhFlags = view.getUint16(localOffset + 6, true);
+      var lhMethod = view.getUint16(localOffset + 8, true);
+      var lhNameLen = view.getUint16(localOffset + 26, true);
+      var lhExtraLen = view.getUint16(localOffset + 28, true);
+      if ((lhFlags & 0x0041) !== 0) {
+        throw new Error("Encrypted ZIP local header is not supported: '" + normPath + "'.");
+      }
+      if (lhMethod !== method) {
+        throw new Error("ZIP compression method mismatch for '" + normPath + "'.");
+      }
+      var lhVar = lhNameLen + lhExtraLen;
+      if (lhVar > cdOffset - (localOffset + 30)) {
+        throw new Error("ZIP local file header fields are truncated for '" + normPath + "'.");
+      }
+      var dataOffset = localOffset + 30 + lhVar;
+      if (compSize > cdOffset - dataOffset) {
+        throw new Error("ZIP entry data exceeds archive bounds for '" + normPath + "'.");
+      }
+
+      entries.push({
+        normalizedPath: normPath,
+        strippedPath: normPath,
+        method: method,
+        crc32: crc32,
+        compSize: compSize,
+        uncompSize: uncompSize,
+        localOffset: localOffset,
+        dataOffset: dataOffset,
+        localEnd: dataOffset + compSize
+      });
+      cdPos += 46 + varLen;
+    }
+
+    var intervals = entries.map(function (e) {
+      return [e.localOffset, e.localEnd];
+    }).sort(function (a, b) {
+      return a[0] - b[0];
+    });
+    for (var j = 1; j < intervals.length; j += 1) {
+      if (intervals[j][0] < intervals[j - 1][1]) {
+        throw new Error("ZIP archive contains overlapping entry ranges.");
+      }
+    }
+
+    var manifests = [];
+    for (var m = 0; m < entries.length; m += 1) {
+      var ep = entries[m].normalizedPath;
+      var slashIdx = ep.lastIndexOf("/");
+      var base = slashIdx >= 0 ? ep.slice(slashIdx + 1) : ep;
+      if (base.toLowerCase() === "pack.json") {
+        manifests.push(ep);
+      }
+    }
+    if (manifests.length === 0) {
+      throw new Error("ZIP archive is missing pack.json.");
+    }
+    if (manifests.length > 1) {
+      throw new Error("ZIP archive contains multiple pack.json files.");
+    }
+
+    var manifestPath = manifests[0];
+    var wrapperPrefix = "";
+    var firstSlash = manifestPath.indexOf("/");
+    if (firstSlash >= 0) {
+      if (manifestPath.indexOf("/", firstSlash + 1) >= 0) {
+        throw new Error(
+          "pack.json must be at archive root or inside a single top-level directory."
+        );
+      }
+      wrapperPrefix = manifestPath.slice(0, firstSlash + 1);
+    }
+
+    var seenLower = new Set();
+    for (var s = 0; s < entries.length; s += 1) {
+      var entry = entries[s];
+      if (wrapperPrefix) {
+        if (entry.normalizedPath.indexOf(wrapperPrefix) !== 0) {
+          throw new Error(
+            "ZIP archive mixes files outside wrapper directory '" + wrapperPrefix + "'."
+          );
+        }
+        entry.strippedPath = entry.normalizedPath.slice(wrapperPrefix.length);
+      }
+      var safeStripped = normalizeSafeZipPath(entry.strippedPath);
+      if (!safeStripped) {
+        throw new Error("Unsafe stripped path in ZIP archive: '" + entry.strippedPath + "'.");
+      }
+      var lower = safeStripped.toLowerCase();
+      if (seenLower.has(lower)) {
+        throw new Error("ZIP archive contains duplicate entry path: '" + safeStripped + "'.");
+      }
+      seenLower.add(lower);
+    }
+
+    return { bytes: bytes, entries: entries };
+  }
+
+  function handlePackZipFile(file) {
+    if (!file) {
+      return;
+    }
+    if (zipImportInFlight) {
+      showTransferToast("Pack import already in progress.", false);
+      return;
+    }
+    if (!runtimeInitialized || typeof FS === "undefined" || typeof FS.writeFile !== "function") {
+      reportPackZipError("Wait for ManaClub to finish loading before importing a pack.");
+      return;
+    }
+    var fileName = String(file.name || "");
+    if (!/\.zip$/i.test(fileName)) {
+      reportPackZipError("Please select or drop a .zip pack archive.");
+      return;
+    }
+    if (file.size <= 0) {
+      reportPackZipError("ZIP archive is empty.");
+      return;
+    }
+    if (file.size > MAX_ZIP_ARCHIVE_BYTES) {
+      reportPackZipError("ZIP archive exceeds maximum size of 24 MiB.");
+      return;
+    }
+
+    zipImportInFlight = true;
+    showTransferToast("Reading pack ZIP...", true);
+    var stageRoot = null;
+
+    readFileAsArrayBuffer(file).then(function (buffer) {
+      var parsed = parsePackZipDirectory(buffer);
+      var nonce = Date.now().toString(36) + "_" + (++zipImportNonce);
+      stageRoot = "/save/ManaClub/packs/.incoming_" + nonce;
+      ensureFsDir("/save/ManaClub/packs");
+      ensureFsDir(stageRoot);
+
+      var totalActual = 0;
+      var chain = Promise.resolve();
+      parsed.entries.forEach(function (entry) {
+        chain = chain.then(function () {
+          var compBytes = parsed.bytes.subarray(entry.dataOffset, entry.dataOffset + entry.compSize);
+          var dataPromise;
+          if (entry.method === 0) {
+            if (entry.compSize !== entry.uncompSize) {
+              throw new Error(
+                "ZIP STORE entry '" + entry.strippedPath + "' has mismatched sizes."
+              );
+            }
+            dataPromise = Promise.resolve(compBytes);
+          } else {
+            dataPromise = inflateRawBounded(compBytes, entry.uncompSize, entry.strippedPath);
+          }
+          return dataPromise.then(function (data) {
+            if (data.byteLength > MAX_ZIP_ENTRY_BYTES) {
+              throw new Error("ZIP entry '" + entry.strippedPath + "' exceeds 8 MiB limit.");
+            }
+            if (data.byteLength > MAX_ZIP_TOTAL_BYTES - totalActual) {
+              throw new Error("ZIP archive exceeds 32 MiB total uncompressed limit.");
+            }
+            var crc = data.byteLength === 0 ? 0 : computeCrc32(data);
+            if (crc !== entry.crc32) {
+              throw new Error("CRC-32 mismatch for ZIP entry '" + entry.strippedPath + "'.");
+            }
+            totalActual += data.byteLength;
+
+            var fullPath = stageRoot + "/" + entry.strippedPath;
+            var slashIdx = fullPath.lastIndexOf("/");
+            if (slashIdx > stageRoot.length) {
+              ensureFsDir(fullPath.slice(0, slashIdx));
+            }
+            FS.writeFile(fullPath, data);
+          });
+        });
+      });
+
+      return chain.then(function () {
+        var committedStage = stageRoot;
+        stageRoot = null;
+        enqueuePackZipEvent({ ok: true, stagedDir: committedStage });
+        showTransferToast("Validating pack archive...", true);
+        announceAria("Pack archive staged for validation.", false);
+      });
+    }).catch(function (err) {
+      if (stageRoot) {
+        rmTreeFs(stageRoot);
+        stageRoot = null;
+      }
+      reportPackZipError(err && err.message ? err.message : String(err));
+    }).then(function () {
+      zipImportInFlight = false;
+      focusCanvas();
+    });
+  }
+
+  function eventHasFiles(event) {
+    var dt = event && event.dataTransfer;
+    if (!dt || !dt.types) {
+      return false;
+    }
+    for (var i = 0; i < dt.types.length; i += 1) {
+      if (dt.types[i] === "Files") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hideDropOverlay() {
+    dragDepth = 0;
+    if (dropOverlay) {
+      dropOverlay.hidden = true;
+    }
+  }
+
+  if (zipInput) {
+    zipInput.addEventListener("change", function () {
+      var file = zipInput.files && zipInput.files[0];
+      zipInput.value = "";
+      if (file) {
+        handlePackZipFile(file);
+      } else {
+        focusCanvas();
+      }
+    });
+    zipInput.addEventListener("cancel", function () {
+      zipInput.value = "";
+      focusCanvas();
+    });
+  }
+
+  window.addEventListener("dragenter", function (event) {
+    if (!eventHasFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    if (isModalOpen()) {
+      return;
+    }
+    dragDepth += 1;
+    if (dropOverlay) {
+      dropOverlay.hidden = false;
+    }
+  });
+  window.addEventListener("dragover", function (event) {
+    if (!eventHasFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = isModalOpen() ? "none" : "copy";
+    }
+  });
+  window.addEventListener("dragleave", function (event) {
+    if (dragDepth > 0) {
+      dragDepth -= 1;
+    }
+    if (dragDepth === 0 || !event.relatedTarget) {
+      hideDropOverlay();
+    }
+  });
+  window.addEventListener("drop", function (event) {
+    if (!eventHasFiles(event)) {
+      hideDropOverlay();
+      return;
+    }
+    event.preventDefault();
+    hideDropOverlay();
+    if (isModalOpen()) {
+      return;
+    }
+    var files = event.dataTransfer && event.dataTransfer.files;
+    if (!files || files.length === 0) {
+      return;
+    }
+    if (files.length > 1) {
+      reportPackZipError("Drop a single .zip pack archive at a time.");
+      return;
+    }
+    handlePackZipFile(files[0]);
+  });
+  window.addEventListener("blur", hideDropOverlay);
+
   window.ManaClubBridge = {
     isNonStandaloneWebKit: isNonStandaloneWebKit,
     requestStoragePersistence: requestStoragePersistence,
     announce: announceAria,
+
+    requestImportPackZip: function () {
+      if (!zipInput) {
+        return false;
+      }
+      if (!storagePersisted) {
+        storagePersistAttempted = false;
+        requestStoragePersistence();
+      }
+      zipInput.value = "";
+      zipInput.click();
+      return true;
+    },
+
+    pollPackZipImport: function () {
+      return pendingPackZipQueue.length > 0 ? pendingPackZipQueue.shift() : null;
+    },
 
     exportSaveJson: function (filename, jsonText) {
       if (!storagePersisted) {

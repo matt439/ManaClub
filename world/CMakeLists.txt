@@ -20,3 +20,21 @@ target_link_libraries(ManaClubWorld
     PRIVATE
         labrador_strict_warnings
 )
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+    target_precompile_headers(ManaClubWorld PRIVATE
+        <algorithm>
+        <array>
+        <cstddef>
+        <cstdint>
+        <map>
+        <memory>
+        <optional>
+        <string>
+        <string_view>
+        <variant>
+        <vector>
+    )
+endif()
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubWorld)
+endif()

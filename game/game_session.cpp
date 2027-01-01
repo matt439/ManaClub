@@ -7,6 +7,7 @@
 #include "engine/input/touch.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "game/diagnostics_log.h"
 #include "game/platform_transfer.h"
 
 #include <algorithm>
@@ -495,6 +496,7 @@ namespace manaclub::game
 			labrador::executable_directory(),
 			saves_enabled,
 			labrador::prefers_reduced_motion());
+		set_diagnostics_active_pack(this->model.active_pack_id);
 		if (!prefs_warning.empty())
 		{
 			this->model.append_warning(std::move(prefs_warning));
@@ -609,6 +611,7 @@ namespace manaclub::game
 		}
 
 		this->model.persist_active_pack = prev_persist_active;
+		set_diagnostics_active_pack(this->model.active_pack_id);
 		if (this->model.persist_active_pack && this->enable_saves)
 		{
 			try

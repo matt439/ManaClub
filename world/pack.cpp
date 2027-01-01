@@ -3213,12 +3213,169 @@ namespace manaclub::world
 				}
 			}
 
+			if (pack.has_tutorial)
+			{
+				const TutorialDef& tut = pack.tutorial;
+				for (const PuzzlePermanentSetup& perm : tut.player.battlefield)
+				{
+					referenced_tokens.insert(perm.card_id);
+				}
+				for (const PuzzlePermanentSetup& perm : tut.opponent.battlefield)
+				{
+					referenced_tokens.insert(perm.card_id);
+				}
+
+				if (tut.tutor_npc.id.empty() || !is_valid_slug(tut.tutor_npc.id))
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::error,
+						"tutorial.json",
+						"tutorial",
+						"tutor_npc.id",
+						"Pack '" + pack.id + "' tutorial.json field 'tutor_npc.id' value '" +
+							tut.tutor_npc.id + "' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+							std::to_string(max_slug_length) + " chars).");
+				}
+				if (tut.tutor_npc.name.empty())
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::error,
+						"tutorial.json",
+						"tutorial",
+						"tutor_npc.name",
+						"Pack '" + pack.id +
+							"' tutorial.json field 'tutor_npc.name' must not be empty.");
+				}
+				validate_asset_slug(
+					out, pack.id, "tutorial.json", "tutorial",
+					"tutor_npc.portrait", tut.tutor_npc.portrait);
+				validate_asset_slug(
+					out, pack.id, "tutorial.json", "tutorial",
+					"tutor_npc.duel_bgm", tut.tutor_npc.duel_bgm);
+
+				PuzzleDef synth_puzzle;
+				synth_puzzle.id = "tutorial";
+				synth_puzzle.title = !tut.tutor_npc.name.empty()
+					? tut.tutor_npc.name
+					: "Tutorial";
+				synth_puzzle.starting_phase = rules::Phase::main_1;
+				synth_puzzle.player = tut.player;
+				synth_puzzle.opponent = tut.opponent;
+				try
+				{
+					validate_puzzle(synth_puzzle, pack.cards);
+				}
+				catch (const std::exception& ex)
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::error,
+						"tutorial.json",
+						"tutorial",
+						"",
+						"Pack '" + pack.id + "' tutorial.json: " + ex.what());
+				}
+
+				for (std::size_t i = 0; i < tut.hints.size(); ++i)
+				{
+					const TutorialHintRule& rule = tut.hints[i];
+					const std::string field = "hints[" + std::to_string(i) + "]";
+					if (rule.text.empty())
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"tutorial.json",
+							"tutorial",
+							field + ".text",
+							"Pack '" + pack.id + "' tutorial.json field '" + field +
+								".text' must not be empty.");
+					}
+					else if (rule.text.size() > max_tutorial_hint_length)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"tutorial.json",
+							"tutorial",
+							field + ".text",
+							"Pack '" + pack.id + "' tutorial.json field '" + field +
+								".text' length (" + std::to_string(rule.text.size()) +
+								") exceeds max portrait hint length (" +
+								std::to_string(max_tutorial_hint_length) + ").");
+					}
+					if (rule.min_turn.has_value() && *rule.min_turn < 1)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"tutorial.json",
+							"tutorial",
+							field + ".min_turn",
+							"Pack '" + pack.id + "' tutorial.json field '" + field +
+								".min_turn' must be >= 1 (got " +
+								std::to_string(*rule.min_turn) + ").");
+					}
+					if (rule.max_turn.has_value() && *rule.max_turn < 1)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"tutorial.json",
+							"tutorial",
+							field + ".max_turn",
+							"Pack '" + pack.id + "' tutorial.json field '" + field +
+								".max_turn' must be >= 1 (got " +
+								std::to_string(*rule.max_turn) + ").");
+					}
+					if (rule.min_turn.has_value() && rule.max_turn.has_value() &&
+						*rule.min_turn > *rule.max_turn)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"tutorial.json",
+							"tutorial",
+							field + ".min_turn",
+							"Pack '" + pack.id + "' tutorial.json field '" + field +
+								".min_turn' (" + std::to_string(*rule.min_turn) +
+								") must be <= max_turn (" +
+								std::to_string(*rule.max_turn) + ").");
+					}
+				}
+			}
+
 			if (!emit_warnings)
 			{
 				return;
 			}
 
 			// Soft-lint pass: authoring issues that do not crash runtime loading.
+			if (pack.has_tutorial)
+			{
+				if (pack.tutorial.hints.empty())
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::warning,
+						"tutorial.json",
+						"tutorial",
+						"hints",
+						"Tutorial defines no declarative hint rules; built-in hints will be used.");
+				}
+				if (pack.tutorial.player.hand.empty() && pack.tutorial.player.library.empty())
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::warning,
+						"tutorial.json",
+						"tutorial",
+						"player",
+						"Tutorial player setup has empty hand and library.");
+				}
+			}
 			for (const ClubDef& club : pack.clubs)
 			{
 				if (club.npcs.empty())
@@ -3457,6 +3614,12 @@ namespace manaclub::world
 						}
 					}
 				}
+				if (pack.has_tutorial && !pack.tutorial.tutor_npc.portrait.empty())
+				{
+					portrait_refs.insert(pack.tutorial.tutor_npc.portrait);
+					npc_entity_refs.emplace_back(
+						pack.tutorial.tutor_npc.id, pack.tutorial.tutor_npc.portrait);
+				}
 				check_sprite_sheet_usage(
 					out, *inventory, pack.art_sheets.portraits, "portraits",
 					portrait_refs, npc_entity_refs, true);
@@ -3597,6 +3760,18 @@ namespace manaclub::world
 									".ogg' referenced by rival stage '" + stage.id + "'.duel_bgm.");
 						}
 					}
+				}
+				if (pack.has_tutorial && !pack.tutorial.tutor_npc.duel_bgm.empty() &&
+					!inventory->audio_stems.contains(pack.tutorial.tutor_npc.duel_bgm))
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::warning,
+						"audio/" + pack.tutorial.tutor_npc.duel_bgm + ".ogg",
+						pack.tutorial.tutor_npc.id,
+						"tutor_npc.duel_bgm",
+						"Missing audio file 'audio/" + pack.tutorial.tutor_npc.duel_bgm +
+							".ogg' referenced by tutorial tutor_npc.duel_bgm.");
 				}
 			}
 
@@ -3817,6 +3992,34 @@ namespace manaclub::world
 			}
 		}
 		return nullptr;
+	}
+
+	std::optional<std::string_view> match_tutorial_hint(
+		const TutorialDef& tutorial,
+		rules::Phase phase,
+		int turn_number,
+		bool targeting,
+		bool has_selected_hand,
+		bool stack_nonempty,
+		bool has_playable_land,
+		bool has_castable_spell,
+		bool has_attackers) noexcept
+	{
+		for (const TutorialHintRule& rule : tutorial.hints)
+		{
+			if (rule.text.empty()) continue;
+			if (rule.phase.has_value() && *rule.phase != phase) continue;
+			if (rule.min_turn.has_value() && turn_number < *rule.min_turn) continue;
+			if (rule.max_turn.has_value() && turn_number > *rule.max_turn) continue;
+			if (rule.targeting.has_value() && *rule.targeting != targeting) continue;
+			if (rule.has_selected_hand.has_value() && *rule.has_selected_hand != has_selected_hand) continue;
+			if (rule.stack_nonempty.has_value() && *rule.stack_nonempty != stack_nonempty) continue;
+			if (rule.has_playable_land.has_value() && *rule.has_playable_land != has_playable_land) continue;
+			if (rule.has_castable_spell.has_value() && *rule.has_castable_spell != has_castable_spell) continue;
+			if (rule.has_attackers.has_value() && *rule.has_attackers != has_attackers) continue;
+			return rule.text;
+		}
+		return std::nullopt;
 	}
 
 	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept

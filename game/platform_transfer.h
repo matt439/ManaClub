@@ -9,12 +9,21 @@ namespace manaclub::game
 {
 	inline constexpr std::size_t max_transfer_save_json_bytes = 1u * 1024u * 1024u;
 	inline constexpr std::size_t max_transfer_deck_code_bytes = 64u * 1024u;
+	inline constexpr std::size_t max_transfer_diagnostics_bytes = 2u * 1024u * 1024u;
 
 	// Exports save JSON text as a downloadable file (Web) or under
 	// <user_save_directory("ManaClub")>/backups/<filename> (Windows).
 	bool export_save_json_file(
 		const std::string& filename,
 		const std::string& json,
+		std::string* out_status = nullptr);
+
+	// Exports a plain-text diagnostics report as a downloadable file (Web,
+	// text/plain;charset=utf-8) or under <user_save_directory("ManaClub")>/logs/<filename>
+	// (desktop, sanitizing filename to a safe basename).
+	bool export_diagnostics_text_file(
+		const std::string& filename,
+		const std::string& text,
 		std::string* out_status = nullptr);
 
 	// Begins an import flow (Web file/modal picker) or immediately loads the
@@ -39,6 +48,24 @@ namespace manaclub::game
 
 	// Returns and clears the most recently pasted text, if any.
 	std::optional<std::string> poll_pasted_text();
+
+	struct PackZipImportEvent
+	{
+		bool ok = false;
+		bool is_staged_dir = false;
+		std::string path;
+		std::string error;
+	};
+
+	// Begins a .zip pack import flow (Web file picker via ManaClubBridge, or
+	// Desktop native GetOpenFileNameW picker with <user_save_directory>/imports/
+	// fallback for non-interactive/non-Windows environments).
+	bool request_import_pack_zip(std::string* out_status = nullptr);
+
+	// Returns and clears the next queued pack ZIP import event (either a
+	// staged IDBFS directory on Web, a selected .zip path on Desktop, or an
+	// error diagnostic).
+	std::optional<PackZipImportEvent> poll_imported_pack_zip();
 
 	// True when the active platform delivers imported/pasted text asynchronously
 	// through an external modal UI (browser builds with window.ManaClubBridge).

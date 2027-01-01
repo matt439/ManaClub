@@ -2490,6 +2490,16 @@ namespace manaclub::game
 			return setup;
 		}
 
+		if (lesson == TutorialLesson::basics && pack.has_tutorial)
+		{
+			setup.seed = pack.tutorial.seed;
+			setup.tutor_npc = pack.tutorial.tutor_npc;
+			setup.tutor_npc.reward_currency = 0;
+			setup.player_deck = pack.tutorial.player.library;
+			setup.opp_deck = pack.tutorial.opponent.library;
+			return setup;
+		}
+
 		setup.seed = 1001;
 		setup.tutor_npc.id = tutorial_npc_id;
 		setup.tutor_npc.name = "Coach";
@@ -2561,6 +2571,25 @@ namespace manaclub::game
 	{
 		out_setup = build_tutorial_setup(pack, lesson);
 
+		if (lesson == TutorialLesson::basics && pack.has_tutorial)
+		{
+			world::PuzzleDef synth_puzzle;
+			synth_puzzle.id = "tutorial";
+			synth_puzzle.title = out_setup.tutor_npc.name;
+			synth_puzzle.starting_phase = rules::Phase::main_1;
+			synth_puzzle.starting_active_player = 0;
+			synth_puzzle.player = pack.tutorial.player;
+			synth_puzzle.opponent = pack.tutorial.opponent;
+
+			rules::PuzzleSpec spec = world::to_rules_puzzle_spec(synth_puzzle);
+			spec.max_creature_slots = std::max(1, pack.max_creature_slots);
+			spec.max_support_slots = std::max(1, pack.max_support_slots);
+			spec.seed = pack.tutorial.seed;
+
+			const rules::CardCatalog catalog(pack.cards);
+			return rules::create_puzzle_match(spec, catalog);
+		}
+
 		rules::MatchState match;
 		match.config.max_creature_slots = std::max(1, pack.max_creature_slots);
 		match.config.max_support_slots = std::max(1, pack.max_support_slots);
@@ -2586,6 +2615,60 @@ namespace manaclub::game
 		match.turn_number = 1;
 		match.phase = rules::Phase::mulligan;
 		return match;
+	}
+
+	std::string tutorial_hint_for_pack(
+		const world::PackData& pack,
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		bool targeting,
+		bool has_selected_hand)
+	{
+		if (pack.has_tutorial && !rules::match_over(match))
+		{
+			const bool opponent_acting =
+				(rules::needs_trigger_target(match) &&
+					!match.pending_triggers.empty() &&
+					match.pending_triggers.front().controller != 0) ||
+				(rules::needs_blocker_order(match) && match.active_player != 0) ||
+				(rules::needs_attacker_declaration(match) && match.active_player != 0) ||
+				(rules::needs_blocker_declaration(match) && match.active_player != 1) ||
+				(!rules::needs_attacker_declaration(match) &&
+					!rules::needs_blocker_declaration(match) &&
+					!targeting &&
+					match.phase != rules::Phase::mulligan &&
+					match.priority_player != 0);
+
+			if (!opponent_acting)
+			{
+				const bool stack_nonempty = !match.stack.empty();
+				const bool has_playable_land = player_has_playable_land(match, catalog, 0);
+				const bool instants_only =
+					stack_nonempty ||
+					(match.phase != rules::Phase::main_1 && match.phase != rules::Phase::main_2);
+				const bool has_castable_spell =
+					player_has_castable_spell(match, catalog, 0, instants_only);
+				const bool has_attackers =
+					player_has_ready_attacker(match, catalog, 0, false);
+
+				if (const std::optional<std::string_view> matched = world::match_tutorial_hint(
+						pack.tutorial,
+						match.phase,
+						match.turn_number,
+						targeting,
+						has_selected_hand,
+						stack_nonempty,
+						has_playable_land,
+						has_castable_spell,
+						has_attackers);
+					matched.has_value())
+				{
+					return std::string(*matched);
+				}
+			}
+		}
+
+		return tutorial_hint_for_state(match, catalog, targeting, has_selected_hand);
 	}
 
 	std::string tutorial_hint_for_state(

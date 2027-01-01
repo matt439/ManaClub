@@ -4,6 +4,13 @@ else()
     find_package(doctest CONFIG REQUIRED)
 endif()
 
+add_test(
+    NAME ManaClubLayerIncludeWall
+    COMMAND "${CMAKE_COMMAND}"
+        "-DREPO_DIR=${CMAKE_SOURCE_DIR}"
+        -P "${CMAKE_SOURCE_DIR}/cmake/check_layer_includes.cmake"
+)
+
 add_executable(ManaClubRulesTests
     rules_tests.cpp
 )
@@ -13,6 +20,9 @@ target_link_libraries(ManaClubRulesTests PRIVATE
     labrador_settings
     labrador_strict_warnings
 )
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubRulesTests)
+endif()
 add_test(NAME ManaClubRulesTests COMMAND ManaClubRulesTests)
 
 add_executable(ManaClubWorldTests
@@ -24,6 +34,9 @@ target_link_libraries(ManaClubWorldTests PRIVATE
     labrador_settings
     labrador_strict_warnings
 )
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubWorldTests)
+endif()
 add_test(NAME ManaClubWorldTests COMMAND ManaClubWorldTests)
 
 add_executable(ManaClubPackLoaderTests
@@ -35,6 +48,9 @@ target_link_libraries(ManaClubPackLoaderTests PRIVATE
     labrador_settings
     labrador_strict_warnings
 )
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubPackLoaderTests)
+endif()
 add_test(NAME ManaClubPackLoaderTests COMMAND ManaClubPackLoaderTests)
 
 add_executable(ManaClubAdversarialFuzzTests
@@ -48,6 +64,9 @@ target_link_libraries(ManaClubAdversarialFuzzTests PRIVATE
     labrador_settings
     labrador_strict_warnings
 )
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubAdversarialFuzzTests)
+endif()
 add_test(NAME ManaClubAdversarialFuzzTests COMMAND ManaClubAdversarialFuzzTests)
 
 add_executable(ManaClubGameTests
@@ -59,6 +78,9 @@ target_link_libraries(ManaClubGameTests PRIVATE
     labrador_settings
     labrador_strict_warnings
 )
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubGameTests)
+endif()
 add_test(NAME ManaClubGameTests COMMAND ManaClubGameTests)
 
 if(EMSCRIPTEN)
@@ -115,6 +137,12 @@ else()
     target_compile_definitions(ManaClubGameTests PRIVATE
         MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
     )
+    if(NOT LABRADOR_RENDER_BACKEND STREQUAL "null")
+        add_test(
+            NAME ManaClubGoldenTests
+            COMMAND $<TARGET_FILE:ManaClub> --golden-check --golden-dir "${CMAKE_SOURCE_DIR}/tests/golden"
+        )
+    endif()
     if(MANACLUB_FUZZERS)
         add_executable(ManaClubParserFuzzer
             adversarial_fuzz_tests.cpp
@@ -130,6 +158,9 @@ else()
             labrador_settings
             labrador_strict_warnings
         )
+        if(COMMAND manaclub_enable_clang_tidy)
+            manaclub_enable_clang_tidy(ManaClubParserFuzzer)
+        endif()
         if(MANACLUB_SANITIZERS)
             target_compile_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
             target_link_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)

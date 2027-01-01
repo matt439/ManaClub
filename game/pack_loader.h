@@ -55,7 +55,8 @@ namespace manaclub::game
 
 	// Loads pack JSON files (`pack.json`, `palette.json`, `cards.json`,
 	// `decks.json`, `clubs.json`, and optional `boosters.json`, `puzzles.json`,
-	// `achievements.json`, `bounties.json`, `quests.json`, `rivals.json`) from
+	// `achievements.json`, `bounties.json`, `quests.json`, `rivals.json`,
+	// `tutorial.json`) from
 	// `pack_dir` without running validate_pack() so callers such as
 	// ManaClubPackValidator can run multi-error lint_pack() across schema,
 	// cross-reference, PNG, audio, and sprite checks.
@@ -63,9 +64,9 @@ namespace manaclub::game
 
 	// Loads and validates all pack JSON files (including optional
 	// `boosters.json`, `puzzles.json`, `achievements.json`, `bounties.json`,
-	// `quests.json`, and `rivals.json`) from `pack_dir`. When `boosters.json`
-	// is absent, synthesizes a default core booster from non-land cards before
-	// validation. Runs multi-error lint_pack() and throws std::runtime_error
-	// listing all error diagnostics if any are found.
+	// `quests.json`, `rivals.json`, and `tutorial.json`) from `pack_dir`. When
+	// `boosters.json` is absent, synthesizes a default core booster from
+	// non-land cards before validation. Runs multi-error lint_pack() and throws
+	// std::runtime_error listing all error diagnostics if any are found.
 	world::PackData load_pack_from_directory(const std::string& pack_dir);
 }

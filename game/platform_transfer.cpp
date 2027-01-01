@@ -8,6 +8,7 @@
 #include <utility>
 
 #if defined(__EMSCRIPTEN__)
+#include <cstdlib>
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #else
@@ -37,6 +38,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <commdlg.h>
 
 #include <cstring>
 #elif defined(__has_include)
@@ -64,6 +66,12 @@ namespace
 	std::optional<std::string>& pending_paste_slot()
 	{
 		static std::optional<std::string> slot;
+		return slot;
+	}
+
+	std::optional<manaclub::game::PackZipImportEvent>& pending_pack_zip_slot()
+	{
+		static std::optional<manaclub::game::PackZipImportEvent> slot;
 		return slot;
 	}
 
@@ -110,6 +118,8 @@ namespace
 static_assert(manaclub::game::max_transfer_save_json_bytes <=
 	static_cast<std::size_t>(std::numeric_limits<int>::max()));
 static_assert(manaclub::game::max_transfer_deck_code_bytes <=
+	static_cast<std::size_t>(std::numeric_limits<int>::max()));
+static_assert(manaclub::game::max_transfer_diagnostics_bytes <=
 	static_cast<std::size_t>(std::numeric_limits<int>::max()));
 
 // Global scope because EM_JS declares C-linkage functions.
@@ -181,6 +191,61 @@ EM_JS(int, manaclub_bridge_export_save_json, (const char* filename, const char* 
 		return res === false ? 0 : 1;
 	} catch (err) {
 		console.error('ManaClubBridge.exportSaveJson failed:', err);
+		return 0;
+	}
+});
+
+EM_JS(int, manaclub_download_text_file, (const char* filename, const char* text), {
+	if (typeof document === 'undefined' || typeof Blob === 'undefined' ||
+		typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+		return 0;
+	}
+	try {
+		const rawName = UTF8ToString(filename) || "manaclub_diagnostics.txt";
+		// Avoid regex backslash literal inside EM_JS because C preprocessor
+		// stringification turns unquoted \\ into a single \ in JS output.
+		let name = rawName.split(String.fromCharCode(92)).join("/");
+		const slashIdx = name.lastIndexOf("/");
+		if (slashIdx >= 0) {
+			name = name.slice(slashIdx + 1);
+		}
+		let clean = "";
+		const forbidden = "<>:\"|?*";
+		for (let i = 0; i < name.length; i += 1) {
+			const ch = name.charAt(i);
+			const code = name.charCodeAt(i);
+			clean += (code < 0x20 || code === 0x7f || forbidden.indexOf(ch) !== -1) ? "_" : ch;
+		}
+		name = clean.trim();
+		while (name.length > 0 && (name.charAt(0) === "." || name.charAt(0) === " ")) {
+			name = name.slice(1);
+		}
+		while (name.length > 0 &&
+			(name.charAt(name.length - 1) === "." || name.charAt(name.length - 1) === " ")) {
+			name = name.slice(0, -1);
+		}
+		if (!name || name === "." || name === "..") {
+			name = "manaclub_diagnostics.txt";
+		}
+		const blob = new Blob([UTF8ToString(text)], { type: "text/plain;charset=utf-8" });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = name;
+		link.rel = "noopener";
+		link.hidden = true;
+		document.body.appendChild(link);
+		link.click();
+		document.body.removeChild(link);
+		window.setTimeout(function () {
+			try {
+				URL.revokeObjectURL(url);
+			} catch (_err) {
+			}
+		}, 30000);
+		return 1;
+	} catch (err) {
+		console.error("Diagnostics text download failed:", err);
 		return 0;
 	}
 });
@@ -284,6 +349,48 @@ EM_JS(int, manaclub_bridge_request_paste_text,
 		console.error('ManaClubBridge.requestPasteText failed:', err);
 		return 0;
 	}
+});
+
+EM_JS(int, manaclub_bridge_request_import_pack_zip, (), {
+	if (typeof window === "undefined" || !window.ManaClubBridge ||
+		typeof window.ManaClubBridge.requestImportPackZip !== "function") {
+		return -1;
+	}
+	try {
+		const res = window.ManaClubBridge.requestImportPackZip();
+		return res === false ? 0 : 1;
+	} catch (err) {
+		console.error("ManaClubBridge.requestImportPackZip failed:", err);
+		return 0;
+	}
+});
+
+EM_JS(char*, manaclub_bridge_poll_pack_zip, (), {
+	if (typeof window === "undefined" || !window.ManaClubBridge ||
+		typeof window.ManaClubBridge.pollPackZipImport !== "function") {
+		return 0;
+	}
+	let evt = null;
+	try {
+		evt = window.ManaClubBridge.pollPackZipImport();
+	} catch (err) {
+		console.error("ManaClubBridge.pollPackZipImport failed:", err);
+		return 0;
+	}
+	if (!evt || typeof evt !== "object") {
+		return 0;
+	}
+	const payload = evt.ok
+		? ("D" + String(evt.stagedDir || ""))
+		: ("E" + String(evt.error || "Pack ZIP import failed."));
+	const utf8Bytes = lengthBytesUTF8(payload);
+	const allocBytes = utf8Bytes + 1;
+	const ptr = _malloc(allocBytes);
+	if (!ptr) {
+		return 0;
+	}
+	stringToUTF8(payload, ptr, allocBytes);
+	return ptr;
 });
 #else
 namespace
@@ -438,7 +545,31 @@ namespace
 		return ext == ".json";
 	}
 
-	std::optional<std::filesystem::path> resolve_backups_directory(std::string* out_status)
+	bool has_zip_extension(const std::filesystem::path& path)
+	{
+		std::string ext = path_to_utf8(path.extension());
+		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) {
+			return static_cast<char>(std::tolower(ch));
+		});
+		return ext == ".zip";
+	}
+
+	std::optional<std::string> sanitize_diagnostics_basename(std::string_view raw)
+	{
+		const std::size_t slash_pos = raw.find_last_of("/\\");
+		const std::string_view base =
+			(slash_pos == std::string_view::npos) ? raw : raw.substr(slash_pos + 1u);
+		if (!is_safe_backup_filename(base))
+		{
+			return std::nullopt;
+		}
+		return std::string(base);
+	}
+
+	std::optional<std::filesystem::path> resolve_save_subdir(
+		std::string_view subdir_name,
+		std::string_view label,
+		std::string* out_status)
 	{
 		std::string save_dir_utf8;
 		try
@@ -456,13 +587,266 @@ namespace
 			set_status(out_status, "Could not convert save directory path.");
 			return std::nullopt;
 		}
-		const std::filesystem::path backups_dir = *save_dir / "backups";
-		if (is_symlink_path(backups_dir))
+		const std::filesystem::path target_dir = *save_dir / subdir_name;
+		if (is_symlink_path(target_dir))
 		{
-			set_status(out_status, "Backups directory must not be a symlink.");
+			set_status(out_status, std::string(label) + " directory must not be a symlink.");
 			return std::nullopt;
 		}
-		return backups_dir;
+		return target_dir;
+	}
+
+	std::optional<std::filesystem::path> resolve_backups_directory(std::string* out_status)
+	{
+		return resolve_save_subdir("backups", "Backups", out_status);
+	}
+
+	bool find_newest_zip_in_imports(
+		std::filesystem::path& out_path,
+		std::string* out_status)
+	{
+		const std::optional<std::filesystem::path> imports_dir =
+			resolve_save_subdir("imports", "Imports", out_status);
+		if (!imports_dir.has_value())
+		{
+			return false;
+		}
+		std::error_code ec;
+		const std::filesystem::file_status dir_st =
+			std::filesystem::symlink_status(*imports_dir, ec);
+		if (ec || dir_st.type() != std::filesystem::file_type::directory)
+		{
+			set_status(out_status, "No .zip packs found in " + path_to_utf8(*imports_dir));
+			return false;
+		}
+
+		struct Candidate
+		{
+			std::filesystem::path path;
+			std::filesystem::file_time_type mtime{};
+			std::string name;
+		};
+		std::vector<Candidate> candidates;
+		for (std::filesystem::directory_iterator it(*imports_dir, ec), end;
+			!ec && it != end;
+			it.increment(ec))
+		{
+			const std::filesystem::path entry_path = it->path();
+			std::error_code entry_ec;
+			const std::filesystem::file_status entry_st =
+				std::filesystem::symlink_status(entry_path, entry_ec);
+			if (entry_ec || entry_st.type() != std::filesystem::file_type::regular)
+			{
+				continue;
+			}
+			if (!has_zip_extension(entry_path))
+			{
+				continue;
+			}
+			const std::filesystem::file_time_type mtime =
+				std::filesystem::last_write_time(entry_path, entry_ec);
+			if (entry_ec)
+			{
+				continue;
+			}
+			candidates.push_back(Candidate{
+				entry_path,
+				mtime,
+				path_to_utf8(entry_path.filename()),
+			});
+		}
+
+		if (candidates.empty())
+		{
+			set_status(out_status, "No .zip packs found in " + path_to_utf8(*imports_dir));
+			return false;
+		}
+
+		const auto newest_it = std::max_element(
+			candidates.begin(),
+			candidates.end(),
+			[](const Candidate& a, const Candidate& b) {
+				if (a.mtime != b.mtime)
+				{
+					return a.mtime < b.mtime;
+				}
+				return a.name < b.name;
+			});
+		out_path = newest_it->path;
+		return true;
+	}
+
+#if defined(_WIN32)
+	bool is_interactive_windows_session() noexcept
+	{
+		HWINSTA winsta = GetProcessWindowStation();
+		if (winsta == nullptr)
+		{
+			return false;
+		}
+		USEROBJECTFLAGS flags{};
+		DWORD needed = 0;
+		if (!GetUserObjectInformationW(
+			winsta, UOI_FLAGS, &flags, sizeof(flags), &needed))
+		{
+			return false;
+		}
+		return (flags.dwFlags & WSF_VISIBLE) != 0;
+	}
+#endif
+
+	bool write_text_file_atomically(
+		const std::filesystem::path& target_dir,
+		const std::string& filename,
+		const std::string& content,
+		std::string_view dir_label,
+		std::string_view file_label,
+		std::string_view saved_prefix,
+		std::string* out_status)
+	{
+		std::error_code ec;
+		const std::filesystem::file_status dir_st =
+			std::filesystem::symlink_status(target_dir, ec);
+		if (!ec && dir_st.type() == std::filesystem::file_type::symlink)
+		{
+			set_status(out_status, std::string(dir_label) + " directory must not be a symlink.");
+			return false;
+		}
+		if (!ec && dir_st.type() != std::filesystem::file_type::not_found &&
+			dir_st.type() != std::filesystem::file_type::directory)
+		{
+			set_status(out_status, std::string(dir_label) + " path is not a directory.");
+			return false;
+		}
+		ec.clear();
+		std::filesystem::create_directories(target_dir, ec);
+		if (ec)
+		{
+			set_status(
+				out_status,
+				"Could not create " + std::string(file_label) + " directory: " + ec.message());
+			return false;
+		}
+		if (is_symlink_path(target_dir))
+		{
+			set_status(out_status, std::string(dir_label) + " directory must not be a symlink.");
+			return false;
+		}
+		const std::optional<std::filesystem::path> entry_name = utf8_to_path(filename);
+		if (!entry_name.has_value())
+		{
+			set_status(out_status, "Could not convert " + std::string(file_label) + " filename.");
+			return false;
+		}
+
+		const std::filesystem::path target_path = target_dir / *entry_name;
+		static std::uint64_t temp_counter = 0;
+		const std::uint64_t stamp = static_cast<std::uint64_t>(
+			std::chrono::steady_clock::now().time_since_epoch().count());
+		std::filesystem::path temp_path = target_path;
+		temp_path += "." + std::to_string(stamp) + "." +
+			std::to_string(++temp_counter) + ".tmp";
+
+		std::error_code status_ec;
+		const std::filesystem::file_status target_st =
+			std::filesystem::symlink_status(target_path, status_ec);
+		if (!status_ec && target_st.type() == std::filesystem::file_type::symlink)
+		{
+			set_status(out_status, std::string(dir_label) + " target must not be a symlink.");
+			return false;
+		}
+		if (!status_ec && target_st.type() == std::filesystem::file_type::directory)
+		{
+			set_status(out_status, std::string(dir_label) + " target is a directory.");
+			return false;
+		}
+		status_ec.clear();
+		const std::filesystem::file_status temp_st =
+			std::filesystem::symlink_status(temp_path, status_ec);
+		if (!status_ec && temp_st.type() == std::filesystem::file_type::symlink)
+		{
+			set_status(out_status, "Temporary " + std::string(file_label) + " file must not be a symlink.");
+			return false;
+		}
+		if (!status_ec && temp_st.type() == std::filesystem::file_type::directory)
+		{
+			set_status(out_status, "Temporary " + std::string(file_label) + " path is a directory.");
+			return false;
+		}
+
+		{
+			std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
+			if (!out.is_open())
+			{
+				set_status(out_status, "Failed to open " + std::string(file_label) + " file: " + path_to_utf8(target_path));
+				return false;
+			}
+			if (!content.empty())
+			{
+				out.write(content.data(), static_cast<std::streamsize>(content.size()));
+			}
+			out.flush();
+			out.close();
+			if (!out.good())
+			{
+				std::error_code remove_ec;
+				std::filesystem::remove(temp_path, remove_ec);
+				set_status(out_status, "Failed to write " + std::string(file_label) + " file: " + path_to_utf8(target_path));
+				return false;
+			}
+		}
+#if defined(_WIN32)
+		{
+			HANDLE fh = CreateFileW(
+				temp_path.c_str(),
+				GENERIC_WRITE,
+				FILE_SHARE_READ | FILE_SHARE_WRITE,
+				nullptr,
+				OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL,
+				nullptr);
+			if (fh != INVALID_HANDLE_VALUE)
+			{
+				FlushFileBuffers(fh);
+				CloseHandle(fh);
+			}
+		}
+#elif defined(__unix__) || defined(__APPLE__)
+		{
+			const int fd = ::open(temp_path.c_str(), O_RDONLY);
+			if (fd >= 0)
+			{
+				static_cast<void>(::fsync(fd));
+				::close(fd);
+			}
+		}
+#endif
+
+		std::filesystem::rename(temp_path, target_path, ec);
+#if defined(_WIN32)
+		if (ec)
+		{
+			std::error_code remove_ec;
+			if (!is_symlink_path(target_path))
+			{
+				std::filesystem::remove(target_path, remove_ec);
+			}
+			ec.clear();
+			std::filesystem::rename(temp_path, target_path, ec);
+		}
+#endif
+		if (ec)
+		{
+			std::error_code remove_ec;
+			std::filesystem::remove(temp_path, remove_ec);
+			set_status(
+				out_status,
+				"Failed to finalize " + std::string(file_label) + " file: " + ec.message());
+			return false;
+		}
+
+		set_status(out_status, std::string(saved_prefix) + path_to_utf8(target_path));
+		return true;
 	}
 
 #if defined(_WIN32)
@@ -623,149 +1007,57 @@ namespace manaclub::game
 		{
 			return false;
 		}
-		std::error_code ec;
-		const std::filesystem::file_status dir_st =
-			std::filesystem::symlink_status(*backups_dir, ec);
-		if (!ec && dir_st.type() == std::filesystem::file_type::symlink)
-		{
-			set_status(out_status, "Backups directory must not be a symlink.");
-			return false;
-		}
-		if (!ec && dir_st.type() != std::filesystem::file_type::not_found &&
-			dir_st.type() != std::filesystem::file_type::directory)
-		{
-			set_status(out_status, "Backups path is not a directory.");
-			return false;
-		}
-		ec.clear();
-		std::filesystem::create_directories(*backups_dir, ec);
-		if (ec)
-		{
-			set_status(
-				out_status,
-				"Could not create backups directory: " + ec.message());
-			return false;
-		}
-		if (is_symlink_path(*backups_dir))
-		{
-			set_status(out_status, "Backups directory must not be a symlink.");
-			return false;
-		}
-		const std::optional<std::filesystem::path> entry_name = utf8_to_path(filename);
-		if (!entry_name.has_value())
-		{
-			set_status(out_status, "Could not convert backup filename.");
-			return false;
-		}
-
-		const std::filesystem::path target_path = *backups_dir / *entry_name;
-		static std::uint64_t temp_counter = 0;
-		const std::uint64_t stamp = static_cast<std::uint64_t>(
-			std::chrono::steady_clock::now().time_since_epoch().count());
-		std::filesystem::path temp_path = target_path;
-		temp_path += "." + std::to_string(stamp) + "." +
-			std::to_string(++temp_counter) + ".tmp";
-
-		std::error_code status_ec;
-		const std::filesystem::file_status target_st =
-			std::filesystem::symlink_status(target_path, status_ec);
-		if (!status_ec && target_st.type() == std::filesystem::file_type::symlink)
-		{
-			set_status(out_status, "Backup target must not be a symlink.");
-			return false;
-		}
-		if (!status_ec && target_st.type() == std::filesystem::file_type::directory)
-		{
-			set_status(out_status, "Backup target is a directory.");
-			return false;
-		}
-		status_ec.clear();
-		const std::filesystem::file_status temp_st =
-			std::filesystem::symlink_status(temp_path, status_ec);
-		if (!status_ec && temp_st.type() == std::filesystem::file_type::symlink)
-		{
-			set_status(out_status, "Temporary backup file must not be a symlink.");
-			return false;
-		}
-		if (!status_ec && temp_st.type() == std::filesystem::file_type::directory)
-		{
-			set_status(out_status, "Temporary backup path is a directory.");
-			return false;
-		}
-
-		{
-			std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-			if (!out.is_open())
-			{
-				set_status(out_status, "Failed to open backup file: " + path_to_utf8(target_path));
-				return false;
-			}
-			if (!json.empty())
-			{
-				out.write(json.data(), static_cast<std::streamsize>(json.size()));
-			}
-			out.flush();
-			out.close();
-			if (!out.good())
-			{
-				std::error_code remove_ec;
-				std::filesystem::remove(temp_path, remove_ec);
-				set_status(out_status, "Failed to write backup file: " + path_to_utf8(target_path));
-				return false;
-			}
-		}
-#if defined(_WIN32)
-		{
-			HANDLE fh = CreateFileW(
-				temp_path.c_str(),
-				GENERIC_WRITE,
-				FILE_SHARE_READ | FILE_SHARE_WRITE,
-				nullptr,
-				OPEN_EXISTING,
-				FILE_ATTRIBUTE_NORMAL,
-				nullptr);
-			if (fh != INVALID_HANDLE_VALUE)
-			{
-				FlushFileBuffers(fh);
-				CloseHandle(fh);
-			}
-		}
-#elif defined(__unix__) || defined(__APPLE__)
-		{
-			const int fd = ::open(temp_path.c_str(), O_RDONLY);
-			if (fd >= 0)
-			{
-				static_cast<void>(::fsync(fd));
-				::close(fd);
-			}
-		}
+		return write_text_file_atomically(
+			*backups_dir,
+			filename,
+			json,
+			"Backups",
+			"backup",
+			"Saved backup: ",
+			out_status);
 #endif
+	}
 
-		std::filesystem::rename(temp_path, target_path, ec);
-#if defined(_WIN32)
-		if (ec)
+	bool export_diagnostics_text_file(
+		const std::string& filename,
+		const std::string& text,
+		std::string* out_status)
+	{
+		if (text.size() > max_transfer_diagnostics_bytes)
 		{
-			std::error_code remove_ec;
-			if (!is_symlink_path(target_path))
-			{
-				std::filesystem::remove(target_path, remove_ec);
-			}
-			ec.clear();
-			std::filesystem::rename(temp_path, target_path, ec);
-		}
-#endif
-		if (ec)
-		{
-			std::error_code remove_ec;
-			std::filesystem::remove(temp_path, remove_ec);
-			set_status(
-				out_status,
-				"Failed to finalize backup file: " + ec.message());
+			set_status(out_status, "Diagnostics report exceeds 2 MB limit.");
 			return false;
 		}
-
-		set_status(out_status, "Saved backup: " + path_to_utf8(target_path));
+#if defined(__EMSCRIPTEN__)
+		const int result = manaclub_download_text_file(filename.c_str(), text.c_str());
+		if (result == 0)
+		{
+			set_status(out_status, "Failed to export diagnostics.");
+			return false;
+		}
+		set_status(out_status, "Exported " + filename + ".");
 		return true;
+#else
+		const std::optional<std::string> safe_name = sanitize_diagnostics_basename(filename);
+		if (!safe_name.has_value())
+		{
+			set_status(out_status, "Invalid diagnostics filename.");
+			return false;
+		}
+		const std::optional<std::filesystem::path> logs_dir =
+			resolve_save_subdir("logs", "Logs", out_status);
+		if (!logs_dir.has_value())
+		{
+			return false;
+		}
+		return write_text_file_atomically(
+			*logs_dir,
+			*safe_name,
+			text,
+			"Logs",
+			"diagnostics",
+			"Saved diagnostics: ",
+			out_status);
 #endif
 	}
 
@@ -1067,6 +1359,144 @@ namespace manaclub::game
 	std::optional<std::string> poll_pasted_text()
 	{
 		return std::exchange(pending_paste_slot(), std::nullopt);
+	}
+
+	bool request_import_pack_zip(std::string* out_status)
+	{
+		pending_pack_zip_slot().reset();
+
+#if defined(__EMSCRIPTEN__)
+		const int result = manaclub_bridge_request_import_pack_zip();
+		if (result < 0)
+		{
+			set_status(out_status, "Web ZIP import bridge unavailable.");
+			return false;
+		}
+		if (result == 0)
+		{
+			set_status(out_status, "Could not open ZIP pack picker.");
+			return false;
+		}
+		set_status(out_status, "Choose a .zip pack file.");
+		return true;
+#elif defined(_WIN32)
+		if (is_interactive_windows_session())
+		{
+			std::vector<wchar_t> file_buf(32768u, L'\0');
+			std::wstring initial_dir_wide;
+			std::string ignored_status;
+			const std::optional<std::filesystem::path> imports_dir =
+				resolve_save_subdir("imports", "Imports", &ignored_status);
+			if (imports_dir.has_value())
+			{
+				std::error_code ec;
+				if (std::filesystem::is_directory(*imports_dir, ec) && !ec)
+				{
+					initial_dir_wide = imports_dir->wstring();
+				}
+			}
+
+			OPENFILENAMEW ofn{};
+			ofn.lStructSize = sizeof(ofn);
+			ofn.hwndOwner = GetForegroundWindow();
+			ofn.lpstrFilter = L"ManaClub Pack ZIP (*.zip)\0*.zip\0All Files (*.*)\0*.*\0";
+			ofn.lpstrFile = file_buf.data();
+			ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
+			ofn.lpstrInitialDir = initial_dir_wide.empty() ? nullptr : initial_dir_wide.c_str();
+			ofn.lpstrTitle = L"Import ManaClub Pack ZIP";
+			ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+
+			if (GetOpenFileNameW(&ofn))
+			{
+				const std::optional<std::string> utf8_path =
+					utf16_to_utf8(file_buf.data(), file_buf.size());
+				if (!utf8_path.has_value() || utf8_path->empty())
+				{
+					set_status(out_status, "Could not decode selected ZIP path as UTF-8.");
+					return false;
+				}
+				pending_pack_zip_slot() = PackZipImportEvent{
+					true,
+					false,
+					*utf8_path,
+					{},
+				};
+				set_status(out_status, "Validating selected pack ZIP...");
+				return true;
+			}
+
+			const DWORD dlg_err = CommDlgExtendedError();
+			if (dlg_err == 0u)
+			{
+				set_status(out_status, "Pack import canceled.");
+				return false;
+			}
+			// Fall through to imports/ folder if the dialog could not open.
+		}
+
+		std::filesystem::path fallback_zip;
+		if (!find_newest_zip_in_imports(fallback_zip, out_status))
+		{
+			return false;
+		}
+		const std::string utf8_path = path_to_utf8(fallback_zip);
+		pending_pack_zip_slot() = PackZipImportEvent{
+			true,
+			false,
+			utf8_path,
+			{},
+		};
+		set_status(out_status, "Validating pack ZIP: " + path_to_utf8(fallback_zip.filename()));
+		return true;
+#else
+		std::filesystem::path fallback_zip;
+		if (!find_newest_zip_in_imports(fallback_zip, out_status))
+		{
+			return false;
+		}
+		const std::string utf8_path = path_to_utf8(fallback_zip);
+		pending_pack_zip_slot() = PackZipImportEvent{
+			true,
+			false,
+			utf8_path,
+			{},
+		};
+		set_status(out_status, "Validating pack ZIP: " + path_to_utf8(fallback_zip.filename()));
+		return true;
+#endif
+	}
+
+	std::optional<PackZipImportEvent> poll_imported_pack_zip()
+	{
+#if defined(__EMSCRIPTEN__)
+		char* raw = manaclub_bridge_poll_pack_zip();
+		if (raw == nullptr)
+		{
+			return std::nullopt;
+		}
+		std::string payload(raw);
+		std::free(raw);
+		if (payload.empty())
+		{
+			return std::nullopt;
+		}
+		PackZipImportEvent evt;
+		if (payload[0] == 'D')
+		{
+			evt.ok = true;
+			evt.is_staged_dir = true;
+			evt.path = payload.substr(1u);
+		}
+		else
+		{
+			evt.ok = false;
+			evt.is_staged_dir = false;
+			evt.error = (payload[0] == 'E') ? payload.substr(1u) : payload;
+		}
+		return evt;
+#else
+		return std::exchange(pending_pack_zip_slot(), std::nullopt);
+#endif
 	}
 
 	bool supports_async_modal_transfer() noexcept

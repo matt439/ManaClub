@@ -6,11 +6,14 @@
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
 #include "game/desktop_prefs.h"
+#include "game/diagnostics_log.h"
 #include "game/platform_transfer.h"
+#include "game/resume_io.h"
 #include "game/save_io.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -238,6 +241,7 @@ namespace manaclub::game
 			reload_pack,
 			export_save,
 			import_save,
+			export_diagnostics,
 			reset_save,
 			// Footer
 			back,
@@ -334,6 +338,7 @@ namespace manaclub::game
 			labrador::RectangleF backup_header_rect{};
 			labrador::RectangleF export_btn{};
 			labrador::RectangleF import_btn{};
+			labrador::RectangleF export_diag_btn{};
 			labrador::RectangleF danger_panel_rect{};
 			labrador::RectangleF reset_btn{};
 
@@ -540,7 +545,11 @@ namespace manaclub::game
 				layout.import_btn = labrador::RectangleF(content_x + 125.0f, y, 121.0f, 26.0f);
 				layout.focus_items.push_back(ControlId::export_save);
 				layout.focus_items.push_back(ControlId::import_save);
-				y += 38.0f;
+				y += 31.0f;
+
+				layout.export_diag_btn = labrador::RectangleF(content_x, y, content_w, 26.0f);
+				layout.focus_items.push_back(ControlId::export_diagnostics);
+				y += 34.0f;
 
 				if (allow_reset_save)
 				{
@@ -585,6 +594,7 @@ namespace manaclub::game
 			case ControlId::reload_pack: out = layout.reload_pack_btn; return true;
 			case ControlId::export_save: out = layout.export_btn; return true;
 			case ControlId::import_save: out = layout.import_btn; return true;
+			case ControlId::export_diagnostics: out = layout.export_diag_btn; return true;
 			case ControlId::reset_save: out = layout.reset_btn; return true;
 			case ControlId::tab_bar:
 			case ControlId::back:
@@ -788,6 +798,10 @@ namespace manaclub::game
 		this->focus_index_ = 0;
 		this->focus_pulse_ = 0.0f;
 		this->session_->stop_rumble();
+		set_diagnostics_active_pack(
+			!this->session_->active_pack_id.empty()
+				? this->session_->active_pack_id
+				: this->session_->pack.id);
 		this->refresh_view();
 		this->surface_session_warning();
 	}
@@ -1270,6 +1284,81 @@ namespace manaclub::game
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast(std::string("Export failed: ") + err.what(), true, 3.2f);
+		}
+	}
+
+	void SettingsState::export_diagnostics()
+	{
+		try
+		{
+			const std::string pack_id = !this->session_->active_pack_id.empty()
+				? this->session_->active_pack_id
+				: this->session_->pack.id;
+			set_diagnostics_active_pack(pack_id);
+
+			DiagnosticsSnapshot snapshot;
+			snapshot.active_pack_id = pack_id;
+			snapshot.save_schema_version = world::current_save_schema_version;
+			snapshot.resume_schema_version = current_resume_schema_version;
+#if defined(__EMSCRIPTEN__)
+			snapshot.platform_label = "Web (Emscripten/WebGL2)";
+#elif defined(_WIN32)
+			snapshot.platform_label = "Windows";
+#elif defined(__APPLE__)
+			snapshot.platform_label = "macOS";
+#elif defined(__linux__)
+			snapshot.platform_label = "Linux";
+#else
+			snapshot.platform_label = "Desktop";
+#endif
+			if (this->session_->app != nullptr)
+			{
+				const labrador::WindowDisplayInfo display = this->session_->app->display_info();
+				if (display.content_scale.has_value())
+				{
+					snapshot.content_scale = *display.content_scale;
+				}
+				if (display.nominal_refresh_hz.has_value())
+				{
+					snapshot.refresh_hz = *display.nominal_refresh_hz;
+				}
+				if (const labrador::ResolutionManager* rm =
+					this->session_->app->resolution_manager())
+				{
+					const labrador::Vector2I size = rm->resolution_ivec();
+					snapshot.display_width = size.x;
+					snapshot.display_height = size.y;
+				}
+				const labrador::FrameTimings timings = this->session_->app->frame_timings();
+				snapshot.frame_time_ms =
+					std::chrono::duration<double, std::milli>(timings.interval).count();
+				snapshot.update_time_ms =
+					std::chrono::duration<double, std::milli>(timings.update_time).count();
+				snapshot.draw_time_ms =
+					std::chrono::duration<double, std::milli>(timings.draw_time).count();
+			}
+			snapshot.lines = recent_diagnostics_lines();
+
+			const std::string report = format_diagnostics_report(snapshot);
+			std::string status;
+			if (export_diagnostics_text_file("manaclub_diagnostics.txt", report, &status))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->show_toast(
+					status.empty() ? "Diagnostics exported!" : status, false, 2.8f);
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(
+					status.empty() ? "Diagnostics export failed." : status, true, 3.0f);
+			}
+		}
+		catch (const std::exception& err)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				std::string("Diagnostics export failed: ") + err.what(), true, 3.2f);
 		}
 	}
 
@@ -1877,6 +1966,7 @@ namespace manaclub::game
 			case ControlId::reload_pack: this->reload_pack(); return;
 			case ControlId::export_save: this->export_save(); return;
 			case ControlId::import_save: this->request_import_save(); return;
+			case ControlId::export_diagnostics: this->export_diagnostics(); return;
 			case ControlId::reset_save:
 				this->modal_focus_ = 1;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -2082,6 +2172,11 @@ namespace manaclub::game
 		if (contains(shift_rect_y(layout.import_btn, content_origin_y), ptr.pos))
 		{
 			this->request_import_save();
+			return;
+		}
+		if (contains(shift_rect_y(layout.export_diag_btn, content_origin_y), ptr.pos))
+		{
+			this->export_diagnostics();
 			return;
 		}
 		if (this->allow_reset_save_ &&
@@ -2525,6 +2620,10 @@ namespace manaclub::game
 					list, resources, session.small_font,
 					shift_rect_y(layout.import_btn, origin_y),
 					"IMPORT SAVE", palette, true, false, false);
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.export_diag_btn, origin_y),
+					"EXPORT DIAGNOSTICS", palette, true, false, false);
 
 				if (this->allow_reset_save_)
 				{

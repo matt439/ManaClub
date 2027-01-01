@@ -138,7 +138,20 @@ Detailed plan: [docs/milestone-8-plan.md](docs/milestone-8-plan.md).
 - [x] Wave 5 — `DuelState` `seat_is_ai_[2]` Spectator API (`PLAY/PAUSE`, `STEP`, `1x/2x/4x`, `PEEK/HIDE HANDS`, no-farm guards, `RETRY SEED`/`NEW SEED`/`SKIRMISH`), `PuzzleGoal::survive` enforcement/banners, `N MODS`/`N EMB` badges + emblem pips + `'?' MODE` rows, exhaustive v4.0 counter/protection/foil/`DuelVfxState` integration, throttled ARIA announcements, and Demo Pack v4.0 showcase (**192 cards [188 collectible, 4 tokens], 37 decks, 6 clubs / 18 NPCs [16 regular + 2 secret], 13 `ClubProp` props, 1 Champion `EmblemDef`, 9 boosters, 32 puzzles [10 easy, 11 medium, 11 hard; 29 lethal, 3 survive], 2 new portraits**)
 - [x] Wave 6 — Sync all 7 core docs (`docs/pack-schema.md`, `docs/pack-quickstart.md`, `docs/architecture.md`, `docs/deployment.md`, `README.md`, `TODO.md`, `AGENTS.md`)
 
+## Milestone 11B — P2 Tracks D+E: Tooling, Onboarding, ZIP Import, Build Hygiene & Golden Tests (done)
+
+All 6 ManaClub-native P2 Tracks D+E items completed (18/18 ManaClub-native P2
+items across Milestones 11A+11B):
+
+- [x] Wave 1 — `ManaClubBalanceTool` `--mode limited` (Draft/Sealed pods), `--modifiers` matrix, and `--mode puzzles` automated solver CI gate (exit code `2` on unsolved puzzles)
+- [x] Wave 1 — Optional declarative `tutorial.json` schema (`seed`, `tutor_npc`, `player`, `opponent`, closed `hints` predicates `<= 46` chars, validation & soft-lint rules, `content/packs/demo/tutorial.json` with 14 hints)
+- [x] Wave 1 — `game/diagnostics_log.*` (immortal placement-new ring buffer, `manaclub.log`/`.1` rotation, `labrador::set_diagnostic_callback` & `on_error` hook, `SettingsState` `EXPORT DIAGNOSTICS`)
+- [x] Wave 2 — Sandboxed Web (IDBFS drag-and-drop `#mc-drop-overlay` / `#mc-zip-input` via `ManaClubBridge`) and Desktop (`PackSelectState` `IMPORT ZIP` + `imports/` fallback) `.zip` pack import (`game/zip_import.*`)
+- [x] Wave 3 — Build hygiene & layer include-wall enforcement (`cmake/check_layer_includes.cmake` / `manaclub_check_layer_includes` / `ManaClubLayerIncludeWall`, layered `MANACLUB_ENABLE_PCH`, `MANACLUB_USE_CCACHE`, `MANACLUB_ENABLE_CLANG_TIDY`, `.clang-format` / `.clang-tidy`, deterministic `SOURCE_DATE_EPOCH` & prefix maps / `/Brepro`)
+- [x] Wave 3 — D3D11/WebGL2 golden regression harness (`game/golden_capture.*`, `--golden-check`/`--golden-update`/`--golden-dir`/`--golden-report`, `ManaClubGoldenTests`, 6 frames in `tests/golden/manifest.json`, and `web_e2e_smoke.mjs --golden`)
+- [x] Wave 4 — Sync all 7 core docs (`docs/pack-schema.md`, `docs/pack-quickstart.md`, `docs/architecture.md`, `docs/deployment.md`, `README.md`, `TODO.md`, `AGENTS.md`)
+
 ## Next Up
 
-- [ ] **Milestone 11B (Tracks D+E & upstream Labrador `(4,0)`):** next-wave content/engine tracks and upstream Labrador `(4,0)` integration
+- [ ] **Upstream Labrador P2 item `(4,0)`:** upstream Labrador seams remain tracked externally in Labrador (never modify `external/labrador` inside this repo)
 - [ ] Execute the real-device iOS Safari + Android Chrome QA checklist in [docs/deployment.md](docs/deployment.md)

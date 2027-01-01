@@ -10,8 +10,8 @@ flowchart TD
     loader["ManaClubPackLoader<br/>(json_codec, pack_loader, save_io v9, resume_io v4)"]
     validator["ManaClubPackValidator CLI<br/>(tools/pack_validator.cpp)"]
     balance["ManaClubBalanceTool CLI<br/>(tools/balance_sim.cpp)"]
-    core["ManaClubCore<br/>(SessionModel, desktop_prefs, audio, assets, theme, ui_input,<br/>card_renderer, overworld, vfx, transition, duel_layout/hud/modals/target_flow)"]
-    app["ManaClub executable<br/>(game/ — 288x512..288x640 portrait UI + platform_transfer + post_fx)"]
+    core["ManaClubCore<br/>(SessionModel, desktop_prefs, diagnostics_log, zip_import, audio, assets,<br/>theme, ui_input, card_renderer, overworld, vfx, transition, duel_*)"]
+    app["ManaClub executable<br/>(game/ — 288x512..288x640 portrait UI + platform_transfer +<br/>post_fx + golden_capture)"]
     packs["Content packs<br/>(content/packs/demo + multi-root external dirs)"]
 
     world --> rules
@@ -97,18 +97,21 @@ flowchart TD
   `MatchRulesConfig::{modifiers, overrides, goldfish_mode}`, and
   `TournamentBracket` v4 fields; breaking `v1` safely discarded). Loads
   optional `boosters.json`, `puzzles.json`, `achievements.json`,
-  `bounties.json`, `quests.json`, and `rivals.json` (plus
+  `bounties.json`, `quests.json`, `rivals.json`, and `tutorial.json` (plus
   `cosmetics[].target_card_id`).
 - **`ManaClubPackValidator`** (`tools/pack_validator.cpp`) — standalone CLI
   (`--pack`, `--all-in`, `--strict`, `--json`) enforcing schema, slugs,
   `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG decoding, and
   `audio/*.ogg` presence.
 - **`ManaClubBalanceTool`** (`tools/balance_sim.cpp`) — deterministic,
-  lock-free multithreaded (`--threads N`) AI-vs-AI round-robin simulator with
-  card-level telemetry (WRWD/WRWP/IWD/play rate/mulligan/cycle/flashback),
-  enriched JSON export (`--out`), strict baseline diffing (`--baseline`),
-  self-contained HTML reports (`--html`), and CI gate flags returning exit code
-  `2` on violation.
+  lock-free multithreaded (`--threads N`) AI-vs-AI round-robin simulator across
+  `--mode constructed|limited|puzzles`: constructed round-robin with card-level
+  telemetry (WRWD/WRWP/IWD/play rate/mulligan/cycle/flashback), `--modifiers`
+  matrix, `--mode limited` Draft/Sealed pod simulation (`--limited-format`,
+  `--pods`), `--mode puzzles` automated solver (`--puzzle-max-nodes`), enriched
+  JSON export (`--out`), strict baseline diffing (`--baseline`), self-contained
+  HTML reports (`--html`), and CI gate flags returning exit code `2` on
+  violation or unsolved puzzles.
 - **`ManaClubCore`** packages headless-testable game helpers:
   - `session_model` (`SessionModel`) — multi-root pack discovery/refresh/reload,
     optional persisted `active_pack.json`, active pack/save/resume loading,
@@ -116,7 +119,27 @@ flowchart TD
   - `desktop_prefs` (`DesktopPrefs`) — `json_codec.h` `DesktopPrefsSchema`
     `prefs.json` persistence with verified `.bak` backup/recovery
     (`client_width`, `client_height`, `fullscreen`, `vsync`, `scaling_mode`),
-    window size presets, and `--smoke-test` / `--packs-dir` startup arg parsing.
+    window size presets, and `--smoke-test` / `--packs-dir` / `--golden-check` /
+    `--golden-update` / `--golden-dir` / `--golden-report` startup arg parsing.
+  - `diagnostics_log` (`game/diagnostics_log.*`) — immortal placement-new
+    thread-safe logger initialized at startup in `main.cpp` (never dangling
+    across browser callbacks outliving `main()`), maintaining a 256-entry ring
+    buffer (`diagnostics_ring_capacity = 256`), rotating
+    `<user_save_directory("ManaClub")>/logs/manaclub.log` to `manaclub.log.1`,
+    wiring `labrador::set_diagnostic_callback(...)` and `labrador::run_app`'s
+    `on_error` hook (`record_fatal_error()`), flushing on shutdown (and
+    unregistering/closing on native builds only), and formatting
+    `DiagnosticsSnapshot` reports for `SettingsState`'s `EXPORT DIAGNOSTICS`
+    button (`export_diagnostics_text_file()`, `<= 2 MiB`).
+  - `zip_import` (`game/zip_import.*`) — sandboxed `.zip` pack importer
+    enforcing path-safety (`is_safe_pack_relative_path()`), extension allowlist
+    (`.json`, `.png`, `.ogg` via `is_allowed_pack_extension()`), archive/entry
+    limits (`24 MiB` zip / `1024` entries / `8 MiB` file / `32 MiB` total),
+    `STORE`/`DEFLATE` + CRC-32 via `lodepng`, single `pack.json` wrapper
+    stripping, `<= 256`-color PNG decode verification, `world::validate_pack()`
+    / `lint_pack()`, `"demo"`/built-in collision rejection, and atomic
+    dot-prefixed staging commits (`validate_and_commit_staged_pack()`,
+    `import_pack_zip_bytes()`, `import_pack_zip_file()`).
   - `audio_manager` (`AudioManager`) — 6 global + per-club/NPC/rival BGM
     overrides, 30 procedural retro SFX, fanfare ducking envelope, split
     `sfx_muted`/`music_muted`, transient `set_focus_muted(bool)`, and
@@ -154,13 +177,42 @@ flowchart TD
     `screen_transition`, `overworld_map` (`ClubProp` lore props, secret
     challenger placements with pulsing `!` alerts, Hub visitors Scout Mina &
     Trader Vex), `tutorial_script` (6-Lesson Interactive Academy presets via
-    `build_all_academy_lessons()` / `create_academy_lesson_match()`),
+    `build_all_academy_lessons()` / `create_academy_lesson_match()`, plus
+    `tutorial_hint_for_pack()` reading declarative `pack.tutorial.hints` with
+    built-in fallback),
     `ui_input`.
 - **`ManaClub`** is the thin Labrador application shell (18 portrait states,
   `PostFxController` + `handheld_lcd.hlsl` fed float `effective_scale`,
-  cross-platform Windows + POSIX `platform_transfer.*` with SDL3 clipboard &
-  symlink-safe atomic backups, desktop `F5` transactional pack reload,
-  `F11`/`Alt+Enter` fullscreen toggle, and WebGL2 PWA shell).
+  `golden_capture` (`game/golden_capture.*`, offscreen
+  `Renderer::read_back_buffer()` regression/update state driving
+  `ManaClubGoldenTests` against 6 checked-in frames in `tests/golden/manifest.json`),
+  cross-platform Windows + POSIX `platform_transfer.*` with SDL3 clipboard,
+  symlink-safe atomic backups, diagnostics text export, and native/Web `.zip`
+  import hooks, desktop `F5` transactional pack reload, `F11`/`Alt+Enter`
+  fullscreen toggle, and WebGL2 PWA shell).
+
+### Build hygiene & layer include-wall enforcement
+
+- **One-way include wall (`cmake/check_layer_includes.cmake`):** exposed as
+  both the always-run `manaclub_check_layer_includes` custom target (depended on
+  by `ManaClubRules` and `ManaClubWorld`) and the `ManaClubLayerIncludeWall`
+  CTest entry. Fails loudly if `rules/` includes `engine/`, `game/`, or
+  `world/`; if `world/` includes `engine/`, `game/`, or `rules/internal/`; or
+  if `game/`, `tools/`, or `tests/` includes `rules/internal/`.
+- **Layered PCH & compiler tooling:** `MANACLUB_ENABLE_PCH` (default `ON`,
+  automatically disabled when `MANACLUB_ENABLE_CLANG_TIDY` is `ON`) configures
+  scoped precompiled headers across `ManaClubRules`, `ManaClubWorld`,
+  `ManaClubPackLoader`, `ManaClubCore`, and `ManaClub`. `MANACLUB_USE_CCACHE`
+  auto-detects `sccache`/`ccache` (switching MSVC Debug/RelWithDebInfo to
+  embedded `/Z7`). `MANACLUB_ENABLE_CLANG_TIDY` applies `.clang-tidy` via
+  `manaclub_enable_clang_tidy(...)` across all ManaClub targets;
+  `manaclub_format_check` runs `clang-format --dry-run --Werror` using
+  `.clang-format` when installed.
+- **Deterministic builds:** root `CMakeLists.txt` applies
+  `-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.` (Clang/GCC/Emscripten) or
+  `/d1trimfile:${CMAKE_SOURCE_DIR}/`, `/Brepro`, `/INCREMENTAL:NO` (MSVC
+  Release); `stage_content.cmake` and `stamp_sw.cmake` validate non-negative
+  integer `SOURCE_DATE_EPOCH` env vars.
 
 ## 2. Content staging & multi-root packs
 
@@ -200,7 +252,9 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `completed_lesson_ids` with `SURVIVE`/`LETHAL` badges and a `PRACTICE` button
   for the legacy freeform tutorial duel.
   `PackSelectState` shows palette swatches, pack metadata, completion stats,
-  source badges, rescan, and user-pack deletion with confirm guard.
+  source badges, `IMPORT ZIP` (Web file picker/drag-and-drop & Desktop native
+  picker / `imports/` fallback), rescan, and user-pack deletion with confirm
+  guard.
 - **`StarterPickerState`:** compact 0–6+ mana curve histogram, archetype &
   difficulty pills, strategy summary, paginated `FULL DECK` modal (12 rows/page,
   inspectable without closing), toggleable `CASUAL ASSIST` before start, and
@@ -269,8 +323,8 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   combined-mute safe), desktop display/window controls, all 9 accessibility and
   gameplay toggles (`COLORBLIND`, `HIGH CONTRAST`, `LARGE TEXT`, `TAP-ONLY`,
   `LEFT-HANDED`, `REDUCE MOTION`, `RUMBLE`, `CASUAL ASSIST`, `AUTO-RESUME`) with
-  live preview strip, pack refresh/reload/select controls, and save backup
-  export/import.
+  live preview strip, pack refresh/reload/select controls, save backup
+  export/import, and `EXPORT DIAGNOSTICS`.
 - Plus `DuelState` (below).
 
 ### Duel mode (`DuelState`)
@@ -372,10 +426,13 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   Windows + POSIX `std::filesystem` atomic backup export/import (symlink-safe,
   `1 MiB` save / `64 KiB` clipboard caps, reserved-name and DEL checks), SDL3
   clipboard guarded for headless safety, Web DOM/file/modal bridge
-  (`maxlength="8192"`), and `announce_aria(text, assertive)` (1024-byte UTF-8
-  cap via `EM_JS`, no-op on desktop; coalesced in
-  `GameSession::announce_accessibility()` at 180 ms polite / 120 ms assertive
-  and flushed in `poll_audio()`).
+  (`maxlength="8192"`), `.zip` pack import DOM controls (`#mc-zip-input`,
+  `#mc-drop-overlay`, `requestImportPackZip()`, `pollPackZipImport()` with
+  queue cap `8` and IDBFS staging under `/save/ManaClub/packs/.incoming_<nonce>`),
+  diagnostics report download (`text/plain;charset=utf-8`), and
+  `announce_aria(text, assertive)` (1024-byte UTF-8 cap via `EM_JS`, no-op on
+  desktop; coalesced in `GameSession::announce_accessibility()` at 180 ms polite
+  / 120 ms assertive and flushed in `poll_audio()`).
 - **Strict-CSP PWA shell (`game/web/shell.{html,css,js}`, `sw.js`, `_headers`):**
   zero inline scripts/styles/handlers, visually hidden `.sr-only` live regions
   (`#mc-aria-polite`, `#mc-aria-assertive`) fed by

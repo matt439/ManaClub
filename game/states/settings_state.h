@@ -83,6 +83,7 @@ namespace manaclub::game
 		void reload_pack();
 		void cycle_pack();
 		void export_save();
+		void export_diagnostics();
 		void request_import_save();
 		void apply_imported_save_json(const std::string& json);
 		void open_import_confirm_modal(world::CampaignSave imported);

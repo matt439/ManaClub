@@ -23,8 +23,8 @@ This repository is intended to be **public-safe**.
   (192 cards [188 collectible, 4 tokens], 37 decks, 6 clubs / 18 NPCs [16
   regular + 2 secret challengers, 13 `ClubProp` lore props, 1 Champion
   `EmblemDef`], 9 boosters, 32 verified puzzles [29 lethal, 3 survive], 5
-  quests, 5 bounties, 5 achievements, 1 rival arc / 3 stages, 11 cosmetics, 1
-  singleton cube).
+  quests, 5 bounties, 5 achievements, 1 rival arc / 3 stages, optional
+  `tutorial.json` [14 hints], 11 cosmetics, 1 singleton cube).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,
@@ -46,16 +46,27 @@ world/ (ManaClubWorld)         — links ManaClubRules, zero engine deps
   ▲
 game/  (ManaClubPackLoader)    — json_codec.h, pack_loader, save_io v9, resume_io v4 (split TUs)
   ▲
-game/  (ManaClubCore)          — SessionModel, desktop_prefs (prefs.json), audio, assets, UI input/theme,
-                                 card_renderer, duel_layout/hud/modals/target_flow, overworld, VFX
+game/  (ManaClubCore)          — SessionModel, desktop_prefs (prefs.json), diagnostics_log,
+                                 zip_import, audio, assets, UI input/theme, card_renderer,
+                                 duel_layout/hud/modals/target_flow, overworld, VFX
   ▲
 game/  (ManaClub executable)   — 18 portrait UI states (incl. PackSelectState), cross-platform
-                                 platform_transfer, PostFxController, strict-CSP WebGL2 shell
+                                 platform_transfer, PostFxController, golden_capture,
+                                 strict-CSP WebGL2 shell
 ```
 
 Standalone headless CLIs (native builds, `if(NOT EMSCRIPTEN)`):
 - `ManaClubPackValidator` (`tools/pack_validator.cpp`) — schema, slug, `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG, and `audio/*.ogg` validator.
-- `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--threads`, `--out`, `--html`, `--baseline`, CI gate flags returning exit code `2`).
+- `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--mode constructed|limited|puzzles`, `--modifiers`, `--limited-format`, `--pods`, `--puzzle-max-nodes`, `--threads`, `--out`, `--html`, `--baseline`, CI gate flags returning exit code `2`).
+
+Milestone status: **18/18 ManaClub-native P2 items are complete** across Milestones
+11A and 11B (Tracks D+E). P2 item **`(4,0)` (Upstream Labrador seams)** remains
+tracked upstream outside `external/labrador`.
+
+Build hygiene & regression guards:
+- `cmake/check_layer_includes.cmake` (`manaclub_check_layer_includes` / CTest `ManaClubLayerIncludeWall`) enforces one-way layer includes and forbids `rules/internal/` outside `rules/`.
+- Layered PCH (`MANACLUB_ENABLE_PCH`, auto-off under clang-tidy), `MANACLUB_USE_CCACHE` (`sccache`/`ccache`), `MANACLUB_ENABLE_CLANG_TIDY` (`.clang-tidy`), `manaclub_format_check` (`.clang-format`), and deterministic builds (`SOURCE_DATE_EPOCH`, `-ffile-prefix-map` / `/d1trimfile` / `/Brepro`).
+- `game/golden_capture.*` registers `ManaClubGoldenTests` on non-null native builds (`--golden-check` / `--golden-update` / `--golden-dir` / `--golden-report`) alongside `node tools/web_e2e_smoke.mjs --golden`.
 
 Rules:
 - **Nothing in `rules/` or `world/` may include `engine/` headers.** Keep the
@@ -107,7 +118,9 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   respect split `sfx_muted`/`music_muted` and transient `set_focus_muted(bool)`.
 - **Persistence files** in `<user_save_directory("ManaClub")>`: `save_<pack_id>.json`
   (schema v9 + `.bak`), `resume_<pack_id>.json` (schema v4 + `.bak`),
-  `active_pack.json`, and `prefs.json` + `.bak` (`game/desktop_prefs.*`).
+  `active_pack.json`, `prefs.json` + `.bak` (`game/desktop_prefs.*`),
+  `logs/manaclub.log` + `.1` (`game/diagnostics_log.*`), and optional
+  `imports/` for desktop `.zip` pack import (`game/zip_import.*`).
 
 ## Build, test, and validate
 
@@ -120,12 +133,13 @@ cmake --preset x64-debug-null
 cmake --build --preset x64-debug-null
 ctest --preset x64-debug-null --output-on-failure
 
-# Pack validation, asset check & balance simulation
+# Pack validation, asset check, balance simulation & puzzle solver gate
 out/build/x64-debug-null/ManaClubPackValidator.exe --pack content/packs/demo --strict
 python -m tools.demo_assets --verify-only
 out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --games 4 --tier veteran --html out/balance.html
+out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --mode puzzles --puzzle-max-nodes 10000
 
-# Public baseline (D3D11 desktop window + smoke test)
+# Public baseline (D3D11 desktop window, smoke test & ManaClubGoldenTests)
 cmake --preset x64-debug
 cmake --build --preset x64-debug
 ctest --preset x64-debug --output-on-failure
@@ -139,7 +153,8 @@ ctest --preset x64-debug-null-packs --output-on-failure
 cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 node tools/web_e2e_smoke.mjs            # fast smoke test
-node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag & modal checks
+node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, zip-import UI & modal checks
+node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 TitleState against desktop golden PNG
 ```
 
 `ManaClubPackLoaderTests` validates `content/packs/demo` and, whenever

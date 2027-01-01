@@ -8,27 +8,41 @@ foreach(_var IN ITEMS SW_INPUT SW_OUTPUT BUILD_DIR WEB_DIR)
     endif()
 endforeach()
 
-set(_hash_files
-    "${SW_INPUT}"
-    "${BUILD_DIR}/ManaClub.html"
-    "${WEB_DIR}/shell.css"
-    "${WEB_DIR}/shell.js"
-    "${BUILD_DIR}/ManaClub.js"
-    "${BUILD_DIR}/ManaClub.wasm"
-    "${BUILD_DIR}/ManaClub.data"
-    "${WEB_DIR}/manifest.webmanifest"
-    "${WEB_DIR}/icons/icon-192.png"
-    "${WEB_DIR}/icons/icon-512.png"
-    "${WEB_DIR}/icons/apple-touch-icon.png"
+if(DEFINED ENV{SOURCE_DATE_EPOCH} AND NOT "$ENV{SOURCE_DATE_EPOCH}" STREQUAL "")
+    if(NOT "$ENV{SOURCE_DATE_EPOCH}" MATCHES "^[0-9]+$")
+        message(FATAL_ERROR
+            "stamp_sw.cmake: SOURCE_DATE_EPOCH must be a non-negative integer, "
+            "got '$ENV{SOURCE_DATE_EPOCH}'.")
+    endif()
+    message(STATUS
+        "stamp_sw.cmake: SOURCE_DATE_EPOCH=$ENV{SOURCE_DATE_EPOCH} (deterministic stamping active)")
+endif()
+
+set(_hash_entries
+    "sw.js|${SW_INPUT}"
+    "index.html|${BUILD_DIR}/ManaClub.html"
+    "shell.css|${WEB_DIR}/shell.css"
+    "shell.js|${WEB_DIR}/shell.js"
+    "ManaClub.js|${BUILD_DIR}/ManaClub.js"
+    "ManaClub.wasm|${BUILD_DIR}/ManaClub.wasm"
+    "ManaClub.data|${BUILD_DIR}/ManaClub.data"
+    "manifest.webmanifest|${WEB_DIR}/manifest.webmanifest"
+    "icon-192.png|${WEB_DIR}/icons/icon-192.png"
+    "icon-512.png|${WEB_DIR}/icons/icon-512.png"
+    "apple-touch-icon.png|${WEB_DIR}/icons/apple-touch-icon.png"
 )
+list(SORT _hash_entries COMPARE STRING CASE SENSITIVE)
 
 set(_combined "")
-foreach(_f IN LISTS _hash_files)
+foreach(_entry IN LISTS _hash_entries)
+    string(REPLACE "|" ";" _pair "${_entry}")
+    list(GET _pair 0 _label)
+    list(GET _pair 1 _f)
     if(NOT EXISTS "${_f}")
         message(FATAL_ERROR "stamp_sw.cmake: missing input file '${_f}'.")
     endif()
     file(SHA256 "${_f}" _fhash)
-    string(APPEND _combined "${_fhash}\n")
+    string(APPEND _combined "${_label} ${_fhash}\n")
 endforeach()
 
 string(SHA256 _full_hash "${_combined}")
@@ -45,5 +59,14 @@ string(REPLACE "${_marker}" "const CACHE_NAME = CACHE_PREFIX + \"${_short_hash}\
 
 get_filename_component(_out_dir "${SW_OUTPUT}" DIRECTORY)
 file(MAKE_DIRECTORY "${_out_dir}")
-file(WRITE "${SW_OUTPUT}" "${_stamped}")
+set(_write_sw TRUE)
+if(EXISTS "${SW_OUTPUT}")
+    file(READ "${SW_OUTPUT}" _existing_sw)
+    if(_existing_sw STREQUAL _stamped)
+        set(_write_sw FALSE)
+    endif()
+endif()
+if(_write_sw)
+    file(WRITE "${SW_OUTPUT}" "${_stamped}")
+endif()
 message(STATUS "Stamped sw.js with CACHE_NAME manaclub-pwa-${_short_hash}")

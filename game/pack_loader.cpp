@@ -1917,6 +1917,141 @@ namespace manaclub::game
 			return arcs;
 		}
 
+		world::NpcDef load_tutorial_npc(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 10> allowed = {
+				"id",
+				"name",
+				"title",
+				"role",
+				"portrait",
+				"greeting",
+				"victory_line",
+				"defeat_line",
+				"ai_tier",
+				"duel_bgm",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::NpcDef npc;
+			npc.id = node.identifier("id");
+			npc.name = node.string("name");
+			npc.title = node.string_or("title", "Club Tutor");
+			if (node.has("role"))
+			{
+				npc.role = codec::parse_enum_field(
+					node, "role", world::parse_npc_role);
+			}
+			npc.portrait = node.string_or("portrait", "");
+			npc.greeting = node.string_or(
+				"greeting", "Let's practice the basics in a quick duel!");
+			npc.victory_line = node.string_or(
+				"victory_line", "Nice win! You're ready for the Club Hall.");
+			npc.defeat_line = node.string_or(
+				"defeat_line", "Good practice! Challenge Coach anytime.");
+			if (node.has("ai_tier"))
+			{
+				npc.ai_tier = codec::parse_enum_field(
+					node, "ai_tier", rules::parse_ai_difficulty);
+			}
+			npc.duel_bgm = node.string_or("duel_bgm", "");
+			npc.reward_currency = 0;
+			return npc;
+		}
+
+		world::TutorialHintRule load_tutorial_hint_rule(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 10> allowed = {
+				"phase",
+				"min_turn",
+				"max_turn",
+				"targeting",
+				"has_selected_hand",
+				"stack_nonempty",
+				"has_playable_land",
+				"has_castable_spell",
+				"has_attackers",
+				"text",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::TutorialHintRule rule;
+			if (node.has("phase"))
+			{
+				rule.phase = codec::parse_enum_field(node, "phase", codec::parse_phase);
+			}
+			if (node.has("min_turn"))
+			{
+				rule.min_turn = node.integer("min_turn");
+			}
+			if (node.has("max_turn"))
+			{
+				rule.max_turn = node.integer("max_turn");
+			}
+			if (node.has("targeting"))
+			{
+				rule.targeting = node.boolean("targeting");
+			}
+			if (node.has("has_selected_hand"))
+			{
+				rule.has_selected_hand = node.boolean("has_selected_hand");
+			}
+			if (node.has("stack_nonempty"))
+			{
+				rule.stack_nonempty = node.boolean("stack_nonempty");
+			}
+			if (node.has("has_playable_land"))
+			{
+				rule.has_playable_land = node.boolean("has_playable_land");
+			}
+			if (node.has("has_castable_spell"))
+			{
+				rule.has_castable_spell = node.boolean("has_castable_spell");
+			}
+			if (node.has("has_attackers"))
+			{
+				rule.has_attackers = node.boolean("has_attackers");
+			}
+			rule.text = node.string("text");
+			return rule;
+		}
+
+		world::TutorialDef load_tutorial(const std::string& path)
+		{
+			const labrador::JsonDocument doc = codec::read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 5> allowed = {
+				"seed",
+				"tutor_npc",
+				"player",
+				"opponent",
+				"hints",
+			};
+			root.reject_unknown_keys(allowed);
+
+			world::TutorialDef tutorial;
+			if (root.has("seed"))
+			{
+				tutorial.seed = root.uinteger64("seed");
+			}
+			tutorial.tutor_npc = load_tutorial_npc(root.object("tutor_npc"));
+			tutorial.player = load_puzzle_side(root.object("player"));
+			tutorial.opponent = load_puzzle_side(root.object("opponent"));
+			if (root.has("hints"))
+			{
+				const labrador::JsonValue hints_node = root.array("hints");
+				codec::require_element_limit(
+					hints_node, hints_node.size(), codec::k_max_array_items, "hints");
+				tutorial.hints.reserve(hints_node.size());
+				for (std::size_t i = 0; i < hints_node.size(); ++i)
+				{
+					tutorial.hints.push_back(load_tutorial_hint_rule(hints_node.at(i)));
+				}
+			}
+			return tutorial;
+		}
+
 		struct PackScanRoot
 		{
 			std::filesystem::path dir;
@@ -2379,6 +2514,16 @@ namespace manaclub::game
 			if (std::filesystem::exists(labrador::path_from_utf8(rivals_path)))
 			{
 				pack.rival_arcs = load_rivals(rivals_path);
+			}
+		});
+
+		try_load_section([&]()
+		{
+			const std::string tutorial_path = checked_subfile("tutorial.json");
+			if (std::filesystem::exists(labrador::path_from_utf8(tutorial_path)))
+			{
+				pack.tutorial = load_tutorial(tutorial_path);
+				pack.has_tutorial = true;
 			}
 		});
 

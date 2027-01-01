@@ -33,6 +33,10 @@ namespace manaclub::game
 	{
 		bool smoke_test = false;
 		std::string packs_dir;
+		bool golden_check = false;
+		bool golden_update = false;
+		std::string golden_dir;
+		std::string golden_report;
 	};
 
 	std::string_view to_string(ScalingMode mode) noexcept;

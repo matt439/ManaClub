@@ -859,7 +859,7 @@ namespace manaclub::game
 			entry.title = arc->title.empty()
 				? ("Rival Stage " + std::to_string(stage->stage_index + 1))
 				: (arc->title + " (St." + std::to_string(stage->stage_index + 1) + ")");
-			entry.portrait = arc->portrait;
+			entry.portrait = !arc->portrait.empty() ? arc->portrait : arc->id;
 			entry.deck_id = stage->deck_id;
 			entry.reward_booster_id = stage->reward_booster_id;
 			entry.duel_bgm = stage->duel_bgm;
@@ -2130,6 +2130,14 @@ namespace manaclub::game
 				palette.border, palette.panel_alt, 1.0f);
 			draw_ui_text(list, route_accessible_font(mono_font), this->modal_wrapped_greeting_,
 				labrador::Vector2F(38.0f, 196.0f), palette.text);
+			if (entry.unlocked && entry.defeated && !preview_rematch &&
+				!entry.ambient_line.empty())
+			{
+				draw_ui_text(list, small_font,
+					truncate_text(resources, small_font, "\"" + entry.ambient_line + "\"", 212.0f),
+					labrador::Vector2F(38.0f, 267.0f),
+					palette.text_muted);
+			}
 
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(24.0f, 292.0f, 240.0f, 18.0f),

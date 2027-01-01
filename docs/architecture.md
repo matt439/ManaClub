@@ -147,9 +147,12 @@ flowchart TD
   - `pack_assets` (`PackAssets`) — sorted flat `CachedFrame` and `MusicHandle`
     caches, slug validation, optional `card_back` / `card_frames` sheets,
     per-club/NPC/rival BGM lookups, and tracked resource release.
-  - `ui_theme` / `card_renderer` — extended Unicode BMP font ranges
-    (`[32,126]`, `[160,255]`, `[256,383]`) across all 9 `content/fonts/*.json`
-    manifests, UTF-8 helpers (`wrap_utf8_text()`, `trim_utf8()`,
+  - `ui_theme` / `card_renderer` — 102 supported Unicode glyphs baked from
+    `ui_mono.ttf` (KaTeX_Typewriter: ASCII `[32,126]`, `[160]`, `[168]`,
+    `[176]`, `[184]`, `[305]`, and curly quotes `‘’`) across all 9
+    `content/fonts/*.json` manifests, paired with ASCII punctuation fallback
+    via `normalize_ui_punctuation()` in `game/ui_theme.cpp`, UTF-8 helpers
+    (`wrap_utf8_text()`, `trim_utf8()`,
     `pop_utf8_code_point()`, `upper_utf8_code_point()`), `draw_button()` auto-fit
     ladder, 17 colorblind-safe 9×9px keyword micro-glyphs, rarity silhouettes
     (`C`/`U`/`R`), pack-agnostic `CardFrameDescriptor` (`ui_theme.h`) &

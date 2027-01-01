@@ -91,13 +91,17 @@ canvas:focus-visible {
   box-sizing: border-box;
   width: min(100%, 288px, calc((100dvh - 32px) * 9 / 16));
   aspect-ratio: 9 / 16;
-  max-height: 512px;
+  max-height: min(512px, 100%);
+  min-height: 0;
   padding: 24px 20px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  justify-content: safe center;
   gap: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 10px;
   background: linear-gradient(180deg, #1a2033 0%, #101420 100%);
   border: 2px solid rgba(242, 193, 78, 0.55);
@@ -121,17 +125,20 @@ canvas:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   margin-bottom: 4px;
 }
 
 .mc-splash-svg {
-  width: clamp(78px, 28vw, 120px);
+  width: clamp(48px, min(28vw, 18dvh), 120px);
   height: auto;
+  max-width: 100%;
   display: block;
 }
 
 .mc-splash-title {
   margin: 0;
+  flex-shrink: 0;
   font: 700 22px/1.15 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: 0.04em;
   color: var(--mc-accent);
@@ -139,6 +146,7 @@ canvas:focus-visible {
 
 .mc-splash-subtitle {
   margin: 0 0 4px 0;
+  flex-shrink: 0;
   font: 600 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -146,6 +154,7 @@ canvas:focus-visible {
 }
 
 .mc-offline-badge {
+  flex-shrink: 0;
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid rgba(114, 214, 152, 0.7);
@@ -161,6 +170,7 @@ canvas:focus-visible {
 
 .mc-progress-wrap {
   width: 100%;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -212,6 +222,7 @@ canvas:focus-visible {
 
 #status-retry {
   margin-top: 4px;
+  flex-shrink: 0;
   padding: 8px 16px;
   border: 1px solid var(--mc-accent);
   border-radius: 4px;
@@ -220,6 +231,40 @@ canvas:focus-visible {
   font: 600 12px/1.2 system-ui, sans-serif;
   cursor: pointer;
   touch-action: manipulation;
+}
+
+@media (max-height: 480px) {
+  .mc-splash-frame {
+    padding: 12px 14px;
+    gap: 6px;
+  }
+
+  #status.error .mc-splash-frame {
+    aspect-ratio: auto;
+    width: min(100%, 320px);
+  }
+
+  .mc-splash-emblem {
+    margin-bottom: 0;
+  }
+
+  .mc-splash-svg {
+    width: auto;
+    height: clamp(48px, 18dvh, 96px);
+  }
+
+  .mc-splash-title {
+    font-size: 18px;
+  }
+
+  .mc-splash-subtitle {
+    margin-bottom: 0;
+    font-size: 11px;
+  }
+
+  .mc-progress-wrap {
+    margin-top: 2px;
+  }
 }
 
 #status-retry[hidden] {
@@ -235,25 +280,28 @@ canvas:focus-visible {
 #mc-top-notices {
   position: fixed;
   top: max(8px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   width: min(92vw, 360px);
   pointer-events: none;
-  z-index: 40;
 }
 
 .mc-notice-btn,
 .mc-notice-banner {
+  position: relative;
+  z-index: 40;
   box-sizing: border-box;
   max-width: 100%;
   padding: 7px 12px;
   border-radius: 6px;
   font: 600 12px/1.3 system-ui, sans-serif;
   text-align: center;
+  overflow-wrap: anywhere;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
   pointer-events: auto;
 }
@@ -287,6 +335,7 @@ canvas:focus-visible {
 }
 
 #mc-transfer-toast {
+  z-index: 52;
   border: 1px solid var(--mc-danger);
   background: rgba(34, 18, 22, 0.96);
   color: #ffb8b8;

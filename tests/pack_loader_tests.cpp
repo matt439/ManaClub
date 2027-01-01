@@ -2307,12 +2307,9 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		}
 		else if (p.id == "pz_easy_blockers_tempo")
 		{
-			REQUIRE(m.phase == rules::Phase::combat_blockers);
-			drain_opponent_ai(m, tier);
-			REQUIRE(m.phase == rules::Phase::combat_blockers);
+			REQUIRE(m.phase == rules::Phase::main_2);
 			const rules::Target face{ rules::TargetKind::player, 1 };
 			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier);
-			pass_to_phase(m, rules::Phase::main_2, tier);
 			const int golem = find_perm_id(m, 1, "demo_iron_golem");
 			cast_and_resolve(m, "demo_pacify_shackles", { rules::TargetKind::permanent, golem }, {}, tier);
 			int guard = 0;

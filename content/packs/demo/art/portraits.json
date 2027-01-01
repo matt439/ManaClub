@@ -197,6 +197,17 @@
         "w": 32,
         "h": 32
       }
+    },
+    {
+      "name": "rival_talia",
+      "position": {
+        "x": 64,
+        "y": 128
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
     }
   ],
   "animation_strips": []

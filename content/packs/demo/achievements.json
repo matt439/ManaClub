@@ -25,7 +25,7 @@
     {
       "id": "demo_puzzle_adept",
       "name": "Puzzle Tactician",
-      "description": "Solve 10 lethal duel puzzles.",
+      "description": "Solve 10 duel puzzles.",
       "reward_currency": 50,
       "predicate": {
         "metric": "puzzles_solved",
@@ -35,7 +35,7 @@
     {
       "id": "demo_puzzle_master",
       "name": "Grand Tactician",
-      "description": "Solve every lethal puzzle in ManaClub Demo.",
+      "description": "Solve every puzzle in ManaClub Demo.",
       "reward_currency": 150,
       "predicate": {
         "metric": "all_puzzles_solved",
@@ -45,11 +45,11 @@
     {
       "id": "demo_knight_captain",
       "name": "Knight's Banner",
-      "description": "Win 3 duels fielding at least one Knight.",
+      "description": "Win a duel fielding at least one Knight.",
       "reward_currency": 45,
       "predicate": {
         "metric": "win_with_subtype",
-        "min_value": 3,
+        "min_value": 1,
         "subtype": "Knight"
       }
     }

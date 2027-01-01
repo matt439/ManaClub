@@ -150,9 +150,9 @@
           "deck_id": "sable_grove_deck",
           "rematch_deck_id": "sable_rematch_deck",
           "greeting": "Shadow and thorn wait for the careless. Shall we duel?",
-          "rematch_greeting": "Fresh mist hangs over the briars—mind your swings.",
+          "rematch_greeting": "Fresh mist hangs over the briars -- mind your swings.",
           "victory_line": "Your resolve cut straight through the briars.",
-          "defeat_line": "Tread lightly—every scratch counts in duskwood.",
+          "defeat_line": "Tread lightly -- every scratch counts in duskwood.",
           "reward_currency": 80
         },
         {
@@ -186,7 +186,7 @@
           "dialogue_variants": [
             {
               "trigger": "first_meet",
-              "line": "Fast Start favors bold tempo—let us see how your deck grows."
+              "line": "Fast Start favors bold tempo -- let us see how your deck grows."
             },
             {
               "trigger": "after_loss",
@@ -248,7 +248,7 @@
           "deck_id": "spire_fliers_deck",
           "rematch_deck_id": "lyra_rematch_deck",
           "greeting": "The winds read every hand. Care to test your tempo?",
-          "rematch_greeting": "I etched new sky sigils across my margins—keep up!",
+          "rematch_greeting": "I etched new sky sigils across my margins -- keep up!",
           "victory_line": "Remarkable! I never saw that line through the clouds.",
           "defeat_line": "Control the sky and the board follows.",
           "reward_currency": 100
@@ -262,7 +262,7 @@
           "portrait": "npc_toren",
           "deck_id": "spire_burn_deck",
           "rematch_deck_id": "toren_rematch_deck",
-          "greeting": "Step back from the anvil—these sparks bite hard!",
+          "greeting": "Step back from the anvil -- these sparks bite hard!",
           "rematch_greeting": "My new bellows bring an ember storm before the first swing.",
           "victory_line": "Ha! Tempered steel beats reckless flame today.",
           "defeat_line": "Cinders leave no room for slow starts!",
@@ -288,7 +288,7 @@
             },
             {
               "trigger": "after_loss",
-              "line": "Hold your answers for the crest of the storm—not the first breeze."
+              "line": "Hold your answers for the crest of the storm -- not the first breeze."
             },
             {
               "trigger": "after_badge",
@@ -364,7 +364,7 @@
           "x": 7,
           "y": 1,
           "label": "Sealed Relics",
-          "tip_line": "Turbo Mana accelerates deep vaults—keep removal ready early."
+          "tip_line": "Turbo Mana accelerates deep vaults -- keep removal ready early."
         }
       ],
       "npcs": [
@@ -393,7 +393,7 @@
           "deck_id": "vault_reanimate_deck",
           "rematch_deck_id": "nyx_rematch_deck",
           "greeting": "Down here, nothing stays buried for long.",
-          "rematch_greeting": "Fresh wards and older curses—ready for round two?",
+          "rematch_greeting": "Fresh wards and older curses -- ready for round two?",
           "victory_line": "Clean counterplay! You shut my crypt right down.",
           "defeat_line": "Every fall only fuels the next rise.",
           "reward_currency": 125
@@ -423,10 +423,6 @@
             {
               "trigger": "after_badge",
               "line": "Few claim the Vault Crest cleanly. Dare you test the deeper shelf?"
-            },
-            {
-              "trigger": "after_win",
-              "line": "The archive still remembers your last line. Care to write another?"
             },
             {
               "trigger": "rematch",
@@ -475,7 +471,7 @@
           "portrait": "npc_hela",
           "deck_id": "bastion_soldier_deck",
           "rematch_deck_id": "hela_rematch_deck",
-          "greeting": "Stand shoulder to shoulder—our formation never breaks!",
+          "greeting": "Stand shoulder to shoulder -- our formation never breaks!",
           "rematch_greeting": "Fresh shield counters across the entire front rank!",
           "victory_line": "You shattered a wall few duelists can scratch!",
           "defeat_line": "Together we are unyielding. Rally and try again.",
@@ -490,7 +486,7 @@
           "portrait": "npc_bram",
           "deck_id": "bastion_artifact_deck",
           "rematch_deck_id": "bram_rematch_deck",
-          "greeting": "Gears, plates, and sparks—watch my workshop hum!",
+          "greeting": "Gears, plates, and sparks -- watch my workshop hum!",
           "rematch_greeting": "Let's test my newly tuned prism coil against your best!",
           "victory_line": "Whoa, knocked the mainspring clean loose!",
           "defeat_line": "Steel beats haste every afternoon.",
@@ -507,7 +503,7 @@
           "rematch_deck_id": "bastion_rematch_deck",
           "greeting": "Five crests guard the summit. Prove yourself worthy of the Forge Crest!",
           "rematch_greeting": "The forge burns hotter than ever. Ready yourself!",
-          "victory_line": "A dazzling duel! The Forge Crest—and the Citadel gate—are yours.",
+          "victory_line": "A dazzling duel! The Forge Crest -- and the Citadel gate -- are yours.",
           "defeat_line": "Temper your deck in battle and come back stronger.",
           "dialogue_variants": [
             {
@@ -575,10 +571,9 @@
           "rematch_deck_id": "champion_rematch_deck",
           "greeting": "Five crests shine upon your coat. Let our final match echo across the Citadel!",
           "rematch_greeting": "You wear the crown well. Let us test it against my finest brew!",
-          "post_defeat_greeting": "The balcony stays bright for a true champion's rematch.",
           "ambient_lines": [
             "Every crest tells a story of disciplined play.",
-            "Mind the Citadel Crest emblem—my guard endures."
+            "Mind the Citadel Crest emblem -- my guard endures."
           ],
           "victory_line": "Magnificent! A new champion claims the Citadel Crown!",
           "defeat_line": "You fought with heart. Refine your craft and meet me at the summit again.",
@@ -620,10 +615,6 @@
               "line": "No champion climbs unscarred. Adjust your lines and ascend once more."
             },
             {
-              "trigger": "after_win",
-              "line": "That match still shines in memory. Shall we test the summit again?"
-            },
-            {
               "trigger": "after_champion",
               "line": "Hail, Grand Champion! My Legend list waits whenever you seek a challenge."
             },
@@ -649,7 +640,7 @@
             "Protection and shield counters bend the longest duels.",
             "Every victory enters the Chronicle in gold ink."
           ],
-          "victory_line": "Steel meets steel—and your deck holds the edge!",
+          "victory_line": "Steel meets steel -- and your deck holds the edge!",
           "defeat_line": "Well fought, Champion. Sharpen your answers and return.",
           "unlock_condition": {
             "min_badges": 5,

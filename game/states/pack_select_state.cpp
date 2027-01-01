@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -1102,9 +1103,38 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast(err, true, 5.0f);
 			this->session_->show_status_banner(err, 5.5f, true);
-			this->session_->announce_accessibility(err, true);
+			if (!event->already_announced)
+			{
+				this->session_->announce_accessibility(err, true);
+			}
 			return;
 		}
+
+		const auto cleanup_staged_dir = [&event]() noexcept
+		{
+			if (!event->is_staged_dir || event->path.empty())
+			{
+				return;
+			}
+			try
+			{
+				const std::filesystem::path staged = labrador::path_from_utf8(event->path);
+				const std::string name = labrador::path_to_utf8(staged.filename());
+				if (name.empty() || name.front() != '.' || name == "." || name == "..")
+				{
+					return;
+				}
+				std::error_code rm_ec;
+				const std::filesystem::file_status st = std::filesystem::symlink_status(staged, rm_ec);
+				if (!rm_ec && st.type() == std::filesystem::file_type::directory)
+				{
+					std::filesystem::remove_all(staged, rm_ec);
+				}
+			}
+			catch (...)
+			{
+			}
+		};
 
 		std::string packs_root_utf8;
 		try
@@ -1124,6 +1154,7 @@ namespace manaclub::game
 		}
 		catch (const std::exception& err)
 		{
+			cleanup_staged_dir();
 			const std::string msg = err.what();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast(msg, true, 5.0f);

@@ -4113,10 +4113,7 @@ namespace manaclub::world
 					if (!rival_portrait.empty())
 					{
 						portrait_refs.insert(rival_portrait);
-						if (!arc.portrait.empty())
-						{
-							npc_entity_refs.emplace_back(arc.id, rival_portrait);
-						}
+						npc_entity_refs.emplace_back(arc.id, rival_portrait);
 					}
 				}
 				for (const CosmeticDef& cosmetic : pack.cosmetics)

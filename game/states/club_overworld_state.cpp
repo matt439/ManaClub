@@ -1895,7 +1895,7 @@ namespace manaclub::game
 			actor.title = arc->title.empty()
 				? ("Rival Stage " + std::to_string(stage->stage_index + 1))
 				: (arc->title + " (St." + std::to_string(stage->stage_index + 1) + ")");
-			actor.portrait = arc->portrait;
+			actor.portrait = !arc->portrait.empty() ? arc->portrait : arc->id;
 			actor.deck_id = stage->deck_id;
 			actor.greeting = std::string(world::resolve_rival_stage_greeting(*stage, ctx));
 			actor.victory_line = stage->victory_line;
@@ -5178,8 +5178,7 @@ namespace manaclub::game
 		draw_ui_text(list, route_accessible_font(mono_font), this->dialogue_wrapped_text_,
 			labrador::Vector2F(speech_rect.x + 8.0f, speech_rect.y + 7.0f),
 			unlocked ? palette.text : palette.text_muted);
-		if (unlocked && beaten && !preview_rematch && !actor.has_post_defeat_greeting &&
-			!actor.ambient_line.empty())
+		if (unlocked && beaten && !preview_rematch && !actor.ambient_line.empty())
 		{
 			draw_ui_text(list, small_font,
 				truncate_text(resources, small_font, "\"" + actor.ambient_line + "\"", speech_rect.width - 16.0f),

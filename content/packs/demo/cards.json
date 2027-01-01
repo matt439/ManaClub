@@ -266,7 +266,7 @@
     {
       "id": "demo_deep_study",
       "name": "Deep Study",
-      "cost": "1U",
+      "cost": "2U",
       "type": "sorcery",
       "rarity": "common",
       "subtypes": [
@@ -1287,7 +1287,7 @@
       "is_token": true,
       "power": 2,
       "toughness": 2,
-      "rules_text": "Construct artifact creature token.",
+      "rules_text": "Construct token creature.",
       "flavor_text": "Wound tight and ready.",
       "art": "demo_token_automaton"
     },
@@ -2429,7 +2429,7 @@
     {
       "id": "demo_ember_brawler",
       "name": "Ember Brawler",
-      "cost": "2R",
+      "cost": "3R",
       "type": "creature",
       "rarity": "uncommon",
       "subtypes": [
@@ -2760,7 +2760,7 @@
     {
       "id": "demo_tide_choice",
       "name": "Tide Choice",
-      "cost": "1U",
+      "cost": "UU",
       "type": "instant",
       "rarity": "uncommon",
       "subtypes": [
@@ -2775,11 +2775,11 @@
           }
         },
         {
-          "label": "Scry 2, Draw",
+          "label": "Scry 1, Draw",
           "effects": [
             {
               "kind": "scry",
-              "amount": 2
+              "amount": 1
             },
             {
               "kind": "draw_cards",
@@ -2794,7 +2794,7 @@
           }
         }
       ],
-      "rules_text": "Choose one: bounce creature; scry 2 then draw 1; or counter target spell.",
+      "rules_text": "Choose one: bounce creature; scry 1 then draw 1; or counter target spell.",
       "flavor_text": "Currents bend smoothly around the calmest mind.",
       "art": "demo_tide_choice"
     },
@@ -2889,7 +2889,7 @@
     {
       "id": "demo_hollow_verdict",
       "name": "Hollow Verdict",
-      "cost": "2B",
+      "cost": "3B",
       "type": "instant",
       "rarity": "uncommon",
       "subtypes": [
@@ -3311,7 +3311,7 @@
           }
         }
       ],
-      "rules_text": "Vigilance. When Grove Herald enters, create a 1/1 Moss Sapling token. Whenever another creature enters, put a +1/+1 counter on Grove Herald.",
+      "rules_text": "Vigilance. When Grove Herald enters, create a 1/1 Moss Sapling token. Whenever another creature you control enters, put a +1/+1 counter on Grove Herald.",
       "flavor_text": "Every sprout calls the clearing stronger.",
       "art": "demo_grove_herald"
     },
@@ -3400,7 +3400,7 @@
           }
         }
       ],
-      "rules_text": "When Tidebloom Sage enters, fetch a basic land tapped. Whenever a land enters, put a +1/+1 counter on Tidebloom Sage.",
+      "rules_text": "When Tidebloom Sage enters, fetch a basic land tapped. Whenever a land you control enters, put a +1/+1 counter on Tidebloom Sage.",
       "flavor_text": "Roots follow the tide until stone yields.",
       "art": "demo_tidebloom_sage"
     },
@@ -4144,7 +4144,7 @@
           }
         }
       ],
-      "rules_text": "Haste. Landfall: Whenever a land enters, deal 1 damage to any target.",
+      "rules_text": "Haste. Landfall: Whenever a land you control enters, deal 1 damage to any target.",
       "flavor_text": "Every fresh tremor shakes loose another ember.",
       "art": "demo_cinderfall_scout"
     },
@@ -4240,7 +4240,7 @@
         }
       ],
       "rules_text": "Put a shield counter on target creature you control. You gain 2 life.",
-      "flavor_text": "A raised crest buys one breath—and one breath turns a duel.",
+      "flavor_text": "A raised crest buys one breath--and one breath turns a duel.",
       "art": "demo_sunward_buckler"
     },
     {
@@ -4324,7 +4324,7 @@
           }
         }
       ],
-      "rules_text": "Enters with a charge counter. T: Put a charge counter on target permanent. T, remove 2 charge counters: Deal 3 damage to any target.",
+      "rules_text": "When this enters, put a charge counter on it. T: Put a charge counter on target permanent. T, remove 2 charge counters: Deal 3 damage to any target.",
       "flavor_text": "Patience hums across brass rings until the room lights up.",
       "art": "demo_prism_coil"
     },
@@ -4461,7 +4461,7 @@
         }
       ],
       "rules_text": "Prevent the next 2 damage that would be dealt to this. When this leaves the battlefield, deal 2 damage to any target.",
-      "flavor_text": "Strike the glowing plate twice—the third spark strikes back.",
+      "flavor_text": "Strike the glowing plate twice--the third spark strikes back.",
       "art": "demo_ember_warden"
     }
   ]

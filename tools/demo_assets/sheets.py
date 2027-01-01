@@ -338,6 +338,22 @@ def make_v2_portraits(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tuple
             return c
         return draw
 
+    def rival_talia():
+        c = base_portrait(
+            "r_dk", "gold_dk", "sk2_hi", "sk2_mid",
+            "r_mid", "gold_hi", "hr_aub_lo", "hr_aub_hi",
+            eyes="u_br", smile=True,
+        )
+        # High ponytail and gold headband for the circuit rival.
+        c.poly([(21, 7), (26, 4), (28, 12), (25, 19), (22, 11)], "hr_aub_hi", "ink")
+        c.line(10, 8, 22, 8, "gold_hi")
+        c.dot(16, 8, "r_br")
+        # Crimson scarf collar with brass clasp.
+        c.rect(10, 21, 22, 24, "r_hi", "r_dk")
+        c.dot(16, 23, "gold_hi")
+        c.bevel_frame("gold_hi", "r_dk")
+        return c
+
     return [
         ("npc_corin", portrait("u_void", "b_dk", "u_lo", "steel_hi", "cream_lo", "steel_br", "u_br", False)),
         ("npc_nyx", portrait("b_void", "b_lo", "b_dk", "b_br", "bone", "b_hi", "r_br", False)),
@@ -347,6 +363,7 @@ def make_v2_portraits(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tuple
         ("npc_solara", portrait("r_lo", "gold_dk", "r_mid", "gold_hi", "cream", "gold_hi", "white", True)),
         ("npc_celeste", portrait("u_void", "u_mid", "u_dk", "hr_sl_hi", "sk_pale_hi", "u_br", "gold_hi", False)),
         ("npc_vorn", portrait("st_dk", "bog_dk", "st_lo", "hr_br_lo", "sk2_mid", "steel_br", "g_lime", True)),
+        ("rival_talia", rival_talia),
     ]
 
 

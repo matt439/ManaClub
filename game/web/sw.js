@@ -74,7 +74,7 @@ async function warmOptionalAudio(requestedUrls) {
           return;
         }
         const response = await fetch(new Request(canonicalUrl, { cache: "no-cache" }));
-        if (!response.ok) {
+        if (!response.ok || response.status !== 200 || response.type !== "basic") {
           return;
         }
         const clean = await normalizeResponse(response);
@@ -91,10 +91,13 @@ function normalizeResponse(response) {
     return Promise.resolve(response);
   }
   return response.blob().then(function (body) {
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("content-length");
     return new Response(body, {
       status: response.status,
       statusText: response.statusText,
-      headers: response.headers
+      headers: headers
     });
   });
 }
@@ -215,8 +218,9 @@ self.addEventListener("fetch", function (event) {
         if (cached) {
           return cached;
         }
+        const canCacheCanonical = requestUrl.search === "";
         const response = await fetch(request);
-        if (response && response.ok) {
+        if (canCacheCanonical && response && response.status === 200 && response.type === "basic") {
           const clean = await normalizeResponse(response.clone());
           cache.put(optionalUrl, clean).catch(function () {});
         }

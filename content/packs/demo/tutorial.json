@@ -101,7 +101,7 @@
       "phase": "main_1",
       "has_playable_land": true,
       "has_selected_hand": true,
-      "text": "Tap PLAY to place this land on board."
+      "text": "Tap PLAY for a land, or CAST a spell."
     },
     {
       "phase": "main_1",
@@ -127,16 +127,7 @@
     {
       "phase": "combat_attackers",
       "has_attackers": false,
-      "text": "No attackers ready. Tap PASS to continue."
-    },
-    {
-      "phase": "combat_blockers",
-      "has_castable_spell": true,
-      "text": "Assign blockers or cast an instant now."
-    },
-    {
-      "phase": "combat_blockers",
-      "text": "Tap your blocker, then the attacker."
+      "text": "No attackers ready. Tap NO ATK to continue."
     },
     {
       "phase": "main_2",

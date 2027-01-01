@@ -4,6 +4,7 @@
       "id": "rival_talia",
       "name": "Talia",
       "title": "Circuit Challenger",
+      "portrait": "rival_talia",
       "stages": [
         {
           "id": "talia_stage_1",
@@ -21,15 +22,11 @@
           "dialogue_variants": [
             {
               "trigger": "first_meet",
-              "line": "I'm Talia—remember the name. First one to the Grand Citadel buys the tea!"
+              "line": "I'm Talia -- remember the name. First one to the Grand Citadel buys the tea!"
             },
             {
               "trigger": "after_loss",
               "line": "Back for a rematch? Watch out, my ember curve hits fast!"
-            },
-            {
-              "trigger": "after_win",
-              "line": "Nice round! You'll see me higher up the circuit before long."
             }
           ]
         },
@@ -44,7 +41,7 @@
           "reward_currency": 130,
           "reward_booster_id": "cinder_vault_pack",
           "greeting": "You made it up the Spire! My new shadow-and-ember brew is primed.",
-          "victory_line": "Okay, okay—you earned that win. I'll wait for you at Sunforge Bastion!",
+          "victory_line": "Okay, okay -- you earned that win. I'll wait for you at Sunforge Bastion!",
           "defeat_line": "Looks like my foundry burns hotter than the wind up here!",
           "dialogue_variants": [
             {
@@ -54,10 +51,6 @@
             {
               "trigger": "after_loss",
               "line": "Still climbing? My Pyre Foundry won't yield twice!"
-            },
-            {
-              "trigger": "after_win",
-              "line": "Two rounds gone—one final showdown waits at the Bastion!"
             }
           ]
         },
@@ -72,7 +65,7 @@
           "reward_currency": 220,
           "reward_booster_id": "citadel_pack",
           "greeting": "Four crests apiece. One final rival match before the Citadel gates open!",
-          "victory_line": "Incredible game! Go take that crown—and save me a shot at the title!",
+          "victory_line": "Incredible game! Go take that crown -- and save me a shot at the title!",
           "defeat_line": "Told you I'd catch up! Bring everything you've got next round.",
           "dialogue_variants": [
             {
@@ -82,10 +75,6 @@
             {
               "trigger": "after_loss",
               "line": "Every spar sharpens us both. Ready to run the final match again?"
-            },
-            {
-              "trigger": "after_win",
-              "line": "I'm proud to share this circuit with you. Next stop: the Citadel!"
             },
             {
               "trigger": "after_champion",

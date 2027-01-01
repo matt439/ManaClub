@@ -17,7 +17,7 @@
 <div id="top-edge-guard" aria-hidden="true"></div>
 <main>
   <canvas id="canvas" tabindex="0" aria-label="ManaClub"></canvas>
-  <div id="status" role="status" aria-live="polite">
+  <div id="status">
     <div class="mc-splash-frame">
       <div class="mc-splash-emblem" aria-hidden="true">
         <svg class="mc-splash-svg" viewBox="0 0 120 156" width="120" height="156" focusable="false">
@@ -37,15 +37,15 @@
         <progress id="status-progress" class="mc-progress" max="100" value="0" role="progressbar" aria-label="Loading ManaClub" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></progress>
         <span id="status-pct" class="mc-progress-pct">0%</span>
       </div>
-      <span id="status-text">Downloading assets...</span>
+      <span id="status-text" role="status" aria-live="polite" aria-atomic="true">Downloading assets...</span>
       <button id="status-retry" type="button" hidden>Retry</button>
     </div>
   </div>
 </main>
 <div id="mc-top-notices">
-  <button id="mc-sw-toast" class="mc-notice-btn" type="button" hidden aria-live="polite">Update available — Tap to reload</button>
-  <button id="mc-audio-toast" class="mc-notice-btn" type="button" hidden aria-live="polite">Audio paused — Tap to resume</button>
-  <button id="mc-transfer-toast" class="mc-notice-btn" type="button" hidden aria-live="assertive"></button>
+  <button id="mc-sw-toast" class="mc-notice-btn" type="button" hidden>Update available — Tap to reload</button>
+  <button id="mc-audio-toast" class="mc-notice-btn" type="button" hidden>Audio paused — Tap to resume</button>
+  <button id="mc-transfer-toast" class="mc-notice-btn" type="button" hidden></button>
   <div id="mc-storage-banner" class="mc-notice-banner" role="region" aria-label="Save storage warning" hidden>
     <span id="mc-storage-banner-text">Safari may clear saves after 7 days. Add to Home Screen or export a backup in Settings.</span>
     <button id="mc-storage-dismiss" type="button" aria-label="Dismiss storage warning">Dismiss</button>

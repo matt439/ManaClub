@@ -502,6 +502,7 @@ namespace manaclub::game
 		constexpr float pi = 3.14159265f;
 		constexpr float two_pi = 6.2831853f;
 		const bool has_banner = (this->banner_timer_ > 0.0f && !this->banner_text_.empty());
+		const float cam_scale = list.camera().scale;
 
 		// Pass 1: all untextured backdrop/VFX quads (single engine:white batch).
 		if (!reduce_motion)
@@ -613,7 +614,7 @@ namespace manaclub::game
 				const float h = std::round(fl.size.y * (1.0f + 0.14f * lift));
 				if (!fl.label.empty())
 				{
-					const labrador::Vector2F label_sz = resources.measure_text(small_font, fl.label);
+					const labrador::Vector2F label_sz = measure_ui_text(resources, small_font, fl.label, cam_scale);
 					w = std::max(w, std::floor(label_sz.x + 4.0f));
 				}
 
@@ -809,7 +810,7 @@ namespace manaclub::game
 			const float progress = 1.0f - std::clamp(ft.timer / std::max(0.01f, ft.duration), 0.0f, 1.0f);
 			const float alpha = progress < 0.7f ? 1.0f : (1.0f - (progress - 0.7f) / 0.3f);
 			const float y = ft.pos.y - (reduce_motion ? 8.0f : progress * ft.rise_px);
-			const labrador::Vector2F sz = resources.measure_text(small_font, ft.text);
+			const labrador::Vector2F sz = measure_ui_text(resources, small_font, ft.text, cam_scale);
 			const labrador::RectangleF bg(
 				std::floor(ft.pos.x - sz.x * 0.5f - 3.0f),
 				std::floor(y - 2.0f),
@@ -845,7 +846,7 @@ namespace manaclub::game
 				const float lift = std::sin(t * pi);
 				const float cx = fl.from.x + (fl.to.x - fl.from.x) * t;
 				const float cy = fl.from.y + (fl.to.y - fl.from.y) * t - lift * fl.arc_height;
-				const labrador::Vector2F label_sz = resources.measure_text(small_font, fl.label);
+				const labrador::Vector2F label_sz = measure_ui_text(resources, small_font, fl.label, cam_scale);
 				const float w = std::max(std::round(fl.size.x * (1.0f + 0.14f * lift)),
 					std::floor(label_sz.x + 4.0f));
 				const float h = std::round(fl.size.y * (1.0f + 0.14f * lift));
@@ -887,7 +888,7 @@ namespace manaclub::game
 			const float progress = 1.0f - std::clamp(ft.timer / std::max(0.01f, ft.duration), 0.0f, 1.0f);
 			const float alpha = progress < 0.7f ? 1.0f : (1.0f - (progress - 0.7f) / 0.3f);
 			const float y = ft.pos.y - (reduce_motion ? 8.0f : progress * ft.rise_px);
-			const labrador::Vector2F sz = resources.measure_text(small_font, ft.text);
+			const labrador::Vector2F sz = measure_ui_text(resources, small_font, ft.text, cam_scale);
 			const labrador::RectangleF bg(
 				std::floor(ft.pos.x - sz.x * 0.5f - 3.0f),
 				std::floor(y - 2.0f),

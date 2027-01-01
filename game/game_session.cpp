@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <exception>
 #include <random>
 #include <stdexcept>
@@ -85,65 +86,116 @@ namespace manaclub::game
 		constexpr auto aria_assertive_throttle = std::chrono::milliseconds(120);
 		constexpr std::size_t max_aria_announcement_bytes = 1024u;
 
+		bool is_stripped_accessibility_cp(std::uint32_t cp) noexcept
+		{
+			if (cp <= 0x20u || (cp >= 0x7Fu && cp <= 0x9Fu))
+			{
+				return true;
+			}
+			if (cp == 0x061Cu || cp == 0x200Eu || cp == 0x200Fu)
+			{
+				return true;
+			}
+			return (cp >= 0x202Au && cp <= 0x202Eu) ||
+				(cp >= 0x2066u && cp <= 0x2069u);
+		}
+
 		std::string normalize_accessibility_text(std::string_view text)
 		{
 			std::string cleaned;
 			cleaned.reserve(text.size() < max_aria_announcement_bytes
 				? text.size()
 				: max_aria_announcement_bytes);
-			bool truncated = false;
-			for (const char ch : text)
+			std::size_t i = 0u;
+			while (i < text.size())
 			{
-				if (cleaned.size() >= max_aria_announcement_bytes)
+				const unsigned char lead = static_cast<unsigned char>(text[i]);
+				std::size_t seq_len = 0u;
+				std::uint32_t cp = 0u;
+				if (lead < 0x80u)
 				{
-					truncated = true;
-					break;
+					seq_len = 1u;
+					cp = lead;
 				}
-				const unsigned char uch = static_cast<unsigned char>(ch);
-				if (uch <= 0x20u || uch == 0x7Fu)
+				else if ((lead & 0xE0u) == 0xC0u && i + 1u < text.size())
+				{
+					const unsigned char b1 = static_cast<unsigned char>(text[i + 1u]);
+					if ((b1 & 0xC0u) == 0x80u)
+					{
+						const std::uint32_t v =
+							((static_cast<std::uint32_t>(lead & 0x1Fu) << 6u) |
+							 static_cast<std::uint32_t>(b1 & 0x3Fu));
+						if (v >= 0x80u)
+						{
+							seq_len = 2u;
+							cp = v;
+						}
+					}
+				}
+				else if ((lead & 0xF0u) == 0xE0u && i + 2u < text.size())
+				{
+					const unsigned char b1 = static_cast<unsigned char>(text[i + 1u]);
+					const unsigned char b2 = static_cast<unsigned char>(text[i + 2u]);
+					if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u)
+					{
+						const std::uint32_t v =
+							((static_cast<std::uint32_t>(lead & 0x0Fu) << 12u) |
+							 (static_cast<std::uint32_t>(b1 & 0x3Fu) << 6u) |
+							 static_cast<std::uint32_t>(b2 & 0x3Fu));
+						if (v >= 0x800u && !(v >= 0xD800u && v <= 0xDFFFu))
+						{
+							seq_len = 3u;
+							cp = v;
+						}
+					}
+				}
+				else if ((lead & 0xF8u) == 0xF0u && i + 3u < text.size())
+				{
+					const unsigned char b1 = static_cast<unsigned char>(text[i + 1u]);
+					const unsigned char b2 = static_cast<unsigned char>(text[i + 2u]);
+					const unsigned char b3 = static_cast<unsigned char>(text[i + 3u]);
+					if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u)
+					{
+						const std::uint32_t v =
+							((static_cast<std::uint32_t>(lead & 0x07u) << 18u) |
+							 (static_cast<std::uint32_t>(b1 & 0x3Fu) << 12u) |
+							 (static_cast<std::uint32_t>(b2 & 0x3Fu) << 6u) |
+							 static_cast<std::uint32_t>(b3 & 0x3Fu));
+						if (v >= 0x10000u && v <= 0x10FFFFu)
+						{
+							seq_len = 4u;
+							cp = v;
+						}
+					}
+				}
+				if (seq_len == 0u)
+				{
+					++i;
+					continue;
+				}
+				if (is_stripped_accessibility_cp(cp))
 				{
 					if (!cleaned.empty() && cleaned.back() != ' ')
 					{
+						if (cleaned.size() >= max_aria_announcement_bytes)
+						{
+							break;
+						}
 						cleaned.push_back(' ');
 					}
+					i += seq_len;
 					continue;
 				}
-				cleaned.push_back(ch);
+				if (cleaned.size() + seq_len > max_aria_announcement_bytes)
+				{
+					break;
+				}
+				cleaned.append(text.data() + i, seq_len);
+				i += seq_len;
 			}
 			while (!cleaned.empty() && cleaned.back() == ' ')
 			{
 				cleaned.pop_back();
-			}
-			if (truncated && !cleaned.empty())
-			{
-				std::size_t end = cleaned.size();
-				std::size_t cont = 0u;
-				while (end > 0u &&
-					(static_cast<unsigned char>(cleaned[end - 1u]) & 0xC0u) == 0x80u)
-				{
-					--end;
-					++cont;
-				}
-				if (end > 0u)
-				{
-					const unsigned char lead = static_cast<unsigned char>(cleaned[end - 1u]);
-					std::size_t seq_len = 1u;
-					if ((lead & 0xE0u) == 0xC0u) { seq_len = 2u; }
-					else if ((lead & 0xF0u) == 0xE0u) { seq_len = 3u; }
-					else if ((lead & 0xF8u) == 0xF0u) { seq_len = 4u; }
-					if (seq_len > 1u && cont + 1u < seq_len)
-					{
-						cleaned.resize(end - 1u);
-					}
-				}
-				else
-				{
-					cleaned.clear();
-				}
-				while (!cleaned.empty() && cleaned.back() == ' ')
-				{
-					cleaned.pop_back();
-				}
 			}
 			return cleaned;
 		}

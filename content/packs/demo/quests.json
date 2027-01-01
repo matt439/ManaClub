@@ -32,7 +32,7 @@
     {
       "id": "q_spire_spells",
       "title": "Arcane Cadence",
-      "description": "Cast 6 or more spells in a single duel while climbing the spire.",
+      "description": "Cast 6 spells while climbing the spire.",
       "club_id": "aether_spire",
       "required_badges": 2,
       "objective": {
@@ -45,7 +45,7 @@
     {
       "id": "q_vault_rematch",
       "title": "Vault Reckoning",
-      "description": "Win any Club Leader rematch to earn a Cinder & Shadow pack.",
+      "description": "Win any club rematch to earn a Cinder & Shadow pack.",
       "club_id": "obsidian_vault",
       "required_badges": 3,
       "objective": {

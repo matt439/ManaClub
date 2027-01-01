@@ -52,9 +52,11 @@ function setSplashProgress(percent, label) {
 
 function showStatus(text, isError) {
   statusLine.className = isError ? "error" : "";
-  statusLine.setAttribute("role", isError ? "alert" : "status");
-  statusLine.setAttribute("aria-live", isError ? "assertive" : "polite");
-  statusText.textContent = text;
+  if (statusText) {
+    statusText.setAttribute("role", isError ? "alert" : "status");
+    statusText.setAttribute("aria-live", isError ? "assertive" : "polite");
+    statusText.textContent = text;
+  }
   statusRetry.hidden = !isError;
   statusLine.hidden = false;
 }
@@ -187,8 +189,14 @@ window.addEventListener("error", function (event) {
   var EDGE_SWIPE_GUARD_PX = 18;
   var OPTIONAL_AUDIO_WARM_DELAY_MS = 250;
   var MAX_ARIA_TEXT_CHARS = 512;
+  var MAX_TOAST_TEXT_CHARS = 180;
+  var MAX_ZIP_LABEL_CHARS = 64;
   var ARIA_REANNOUNCE_DELAY_MS = 25;
   var ARIA_REPEAT_SUPPRESS_MS = 250;
+  var ARIA_POLITE_MIN_INTERVAL_MS = 180;
+  var ARIA_ASSERTIVE_MIN_INTERVAL_MS = 120;
+  var SW_RELOAD_FALLBACK_MS = 4000;
+  var CONTROL_AND_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
   var MODAL_FOCUSABLE_SELECTOR = [
     "button:not([disabled])",
     "textarea:not([disabled])",
@@ -199,6 +207,7 @@ window.addEventListener("error", function (event) {
   ].join(",");
 
   var mainEl = document.querySelector("main");
+  var topNotices = document.getElementById("mc-top-notices");
   var ariaPolite = document.getElementById("mc-aria-polite");
   var ariaAssertive = document.getElementById("mc-aria-assertive");
   var fileInput = document.getElementById("mc-file-input");
@@ -223,6 +232,7 @@ window.addEventListener("error", function (event) {
 
   var activeModalSubmit = null;
   var activeModalReadOnly = false;
+  var modalSessionId = 0;
   var activeFileHandler = null;
   var activeCancelHandler = null;
   var pendingPackZipQueue = [];
@@ -236,24 +246,54 @@ window.addEventListener("error", function (event) {
   var storagePersisted = null;
   var storageLowQuota = false;
   var shellIdbfsFlush = null;
+  var reloadStarted = false;
+  var swReloadFallbackTimer = null;
   var visualViewportBound = false;
   var runtimeInitialized = false;
   var optionalAudioWarmed = false;
+  var savedAriaHidden = (typeof WeakMap === "function") ? new WeakMap() : null;
+  var rotateMediaQuery = (typeof window.matchMedia === "function")
+    ? window.matchMedia("(orientation: landscape) and (pointer: coarse)")
+    : null;
+  var rotateOverlayActive = false;
+  var rotatePrevFocus = null;
   var ariaChannels = {
-    polite: { node: ariaPolite, timer: null, lastText: "", lastAt: 0 },
-    assertive: { node: ariaAssertive, timer: null, lastText: "", lastAt: 0 }
+    polite: {
+      node: ariaPolite,
+      timer: null,
+      lastText: "",
+      lastAt: -Infinity,
+      pendingText: "",
+      minSpacingMs: ARIA_POLITE_MIN_INTERVAL_MS
+    },
+    assertive: {
+      node: ariaAssertive,
+      timer: null,
+      lastText: "",
+      lastAt: -Infinity,
+      pendingText: "",
+      minSpacingMs: ARIA_ASSERTIVE_MIN_INTERVAL_MS
+    }
   };
 
-  function normalizeAriaText(text) {
+  function monotonicNowMs() {
+    if (typeof performance !== "undefined" && typeof performance.now === "function") {
+      return performance.now();
+    }
+    return Date.now();
+  }
+
+  function sanitizeDisplayText(text, maxChars) {
     if (text === undefined || text === null) {
       return "";
     }
+    var limit = (typeof maxChars === "number" && maxChars > 0) ? maxChars : MAX_ARIA_TEXT_CHARS;
     var cleaned = String(text)
-      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(CONTROL_AND_BIDI_RE, " ")
       .replace(/\s+/g, " ")
       .trim();
-    if (cleaned.length > MAX_ARIA_TEXT_CHARS) {
-      var cut = MAX_ARIA_TEXT_CHARS;
+    if (cleaned.length > limit) {
+      var cut = limit;
       var code = cleaned.charCodeAt(cut - 1);
       if (code >= 0xd800 && code <= 0xdbff) {
         cut -= 1;
@@ -261,6 +301,39 @@ window.addEventListener("error", function (event) {
       cleaned = cleaned.slice(0, cut).trim();
     }
     return cleaned;
+  }
+
+  function formatZipEntryLabel(rawName) {
+    return sanitizeDisplayText(rawName, MAX_ZIP_LABEL_CHARS) || "(invalid)";
+  }
+
+  function normalizeAriaText(text) {
+    return sanitizeDisplayText(text, MAX_ARIA_TEXT_CHARS);
+  }
+
+  function emitAriaMessage(ch, msg) {
+    if (!ch.node || !msg) {
+      return;
+    }
+    ch.lastText = msg;
+    ch.lastAt = monotonicNowMs();
+    if (ch.node.textContent === msg) {
+      ch.node.textContent = "";
+      ch.timer = window.setTimeout(function () {
+        ch.timer = null;
+        if (ch.pendingText) {
+          var next = ch.pendingText;
+          ch.pendingText = "";
+          emitAriaMessage(ch, next);
+          return;
+        }
+        if (ch.node && ch.lastText === msg) {
+          ch.node.textContent = msg;
+        }
+      }, ARIA_REANNOUNCE_DELAY_MS);
+    } else {
+      ch.node.textContent = msg;
+    }
   }
 
   function announceAria(text, assertive) {
@@ -272,35 +345,39 @@ window.addEventListener("error", function (event) {
     if (!ch.node) {
       return false;
     }
-    var now = Date.now();
+    var now = monotonicNowMs();
     if (msg === ch.lastText && (now - ch.lastAt) < ARIA_REPEAT_SUPPRESS_MS) {
+      return false;
+    }
+    var elapsed = now - ch.lastAt;
+    if (elapsed < ch.minSpacingMs) {
+      ch.pendingText = msg;
+      if (ch.timer === null) {
+        ch.timer = window.setTimeout(function () {
+          ch.timer = null;
+          var queued = ch.pendingText;
+          ch.pendingText = "";
+          if (queued) {
+            emitAriaMessage(ch, queued);
+          }
+        }, Math.max(0, Math.ceil(ch.minSpacingMs - elapsed)));
+      }
       return false;
     }
     if (ch.timer !== null) {
       window.clearTimeout(ch.timer);
       ch.timer = null;
     }
-    ch.lastText = msg;
-    ch.lastAt = now;
-    if (ch.node.textContent === msg) {
-      ch.node.textContent = "";
-      ch.timer = window.setTimeout(function () {
-        ch.timer = null;
-        if (ch.node && ch.lastText === msg) {
-          ch.node.textContent = msg;
-        }
-      }, ARIA_REANNOUNCE_DELAY_MS);
-    } else {
-      ch.node.textContent = msg;
-    }
+    ch.pendingText = "";
+    emitAriaMessage(ch, msg);
     return true;
   }
 
-  function getModalFocusableElements() {
-    if (!modal || typeof modal.querySelectorAll !== "function") {
+  function getFocusableElements(container) {
+    if (!container || typeof container.querySelectorAll !== "function") {
       return [];
     }
-    var nodes = modal.querySelectorAll(MODAL_FOCUSABLE_SELECTOR);
+    var nodes = container.querySelectorAll(MODAL_FOCUSABLE_SELECTOR);
     var result = [];
     for (var i = 0; i < nodes.length; i += 1) {
       var el = nodes[i];
@@ -322,6 +399,10 @@ window.addEventListener("error", function (event) {
       result.push(el);
     }
     return result;
+  }
+
+  function getModalFocusableElements() {
+    return getFocusableElements(modal);
   }
 
   function isModalOpen() {
@@ -380,6 +461,134 @@ window.addEventListener("error", function (event) {
     }
   }, { passive: false });
 
+  function isRotateOverlayActive() {
+    if (!rotateOverlay || rotateOverlay.hidden || rotateOverlay.classList.contains("dismissed")) {
+      return false;
+    }
+    if (rotateMediaQuery) {
+      return Boolean(rotateMediaQuery.matches);
+    }
+    if (typeof window.getComputedStyle === "function") {
+      return window.getComputedStyle(rotateOverlay).display !== "none";
+    }
+    return false;
+  }
+
+  function setManagedAriaHidden(el, hide) {
+    if (!el || typeof el.setAttribute !== "function") {
+      return;
+    }
+    if (hide) {
+      if (savedAriaHidden) {
+        if (!savedAriaHidden.has(el)) {
+          savedAriaHidden.set(el, el.getAttribute("aria-hidden"));
+        }
+      } else if (!el.__mcAriaHiddenSaved) {
+        el.__mcAriaHiddenSaved = true;
+        el.__mcAriaHiddenPrev = el.getAttribute("aria-hidden");
+      }
+      el.setAttribute("aria-hidden", "true");
+    } else {
+      var hasSaved = savedAriaHidden ? savedAriaHidden.has(el) : Boolean(el.__mcAriaHiddenSaved);
+      if (!hasSaved) {
+        return;
+      }
+      var prev = savedAriaHidden ? savedAriaHidden.get(el) : el.__mcAriaHiddenPrev;
+      if (savedAriaHidden) {
+        savedAriaHidden.delete(el);
+      } else {
+        el.__mcAriaHiddenSaved = false;
+        delete el.__mcAriaHiddenPrev;
+      }
+      if (prev === null || prev === undefined) {
+        el.removeAttribute("aria-hidden");
+      } else {
+        el.setAttribute("aria-hidden", prev);
+      }
+    }
+  }
+
+  function syncBackgroundAriaHidden() {
+    var rotateActive = isRotateOverlayActive();
+    var modalActive = isModalOpen();
+    var transferVisible = Boolean(transferToast && !transferToast.hidden);
+    setManagedAriaHidden(mainEl, rotateActive || modalActive);
+    setManagedAriaHidden(dropOverlay, rotateActive || modalActive);
+    setManagedAriaHidden(modalBackdrop, rotateActive);
+    setManagedAriaHidden(rotateOverlay, modalActive && !rotateActive);
+    setManagedAriaHidden(swToast, rotateActive || modalActive);
+    setManagedAriaHidden(audioToast, rotateActive || modalActive);
+    setManagedAriaHidden(storageBanner, rotateActive || modalActive);
+    setManagedAriaHidden(topNotices, rotateActive || (modalActive && !transferVisible));
+  }
+
+  function restoreFocusAfterRotateOverlay(forceRestore) {
+    var active = document.activeElement;
+    var insideOverlay = Boolean(rotateOverlay && rotateOverlay.contains(active));
+    var shouldRestore = forceRestore || insideOverlay || !active || active === document.body;
+    if (!shouldRestore) {
+      rotatePrevFocus = null;
+      return;
+    }
+    if (isModalOpen() && modal) {
+      var focusables = getModalFocusableElements();
+      if (rotatePrevFocus && modal.contains(rotatePrevFocus) &&
+          focusables.indexOf(rotatePrevFocus) !== -1 &&
+          typeof rotatePrevFocus.focus === "function") {
+        rotatePrevFocus.focus();
+      } else if (focusables.length > 0) {
+        focusables[0].focus();
+      } else if (typeof modal.focus === "function") {
+        modal.focus();
+      }
+    } else {
+      focusCanvas();
+    }
+    rotatePrevFocus = null;
+  }
+
+  function syncRotateOverlayState() {
+    var active = isRotateOverlayActive();
+    if (active && !rotateOverlayActive) {
+      rotateOverlayActive = true;
+      var prev = document.activeElement;
+      if (prev && prev !== document.body && (!rotateOverlay || !rotateOverlay.contains(prev))) {
+        rotatePrevFocus = prev;
+      }
+      syncBackgroundAriaHidden();
+      if (rotateDismiss && typeof rotateDismiss.focus === "function") {
+        try {
+          rotateDismiss.focus({ preventScroll: true });
+        } catch (_err) {
+          rotateDismiss.focus();
+        }
+      }
+    } else if (!active && rotateOverlayActive) {
+      rotateOverlayActive = false;
+      syncBackgroundAriaHidden();
+      restoreFocusAfterRotateOverlay(false);
+    } else {
+      syncBackgroundAriaHidden();
+    }
+  }
+
+  function dismissRotateOverlay() {
+    if (!rotateOverlay) {
+      return;
+    }
+    rotateOverlay.classList.add("dismissed");
+    rotateOverlay.hidden = true;
+    try {
+      window.sessionStorage.setItem(ROTATE_DISMISSED_KEY, "1");
+    } catch (_err) {
+      // Ignore storage errors.
+    }
+    var wasActive = rotateOverlayActive;
+    rotateOverlayActive = false;
+    syncBackgroundAriaHidden();
+    restoreFocusAfterRotateOverlay(wasActive || true);
+  }
+
   // Session-dismissible mobile landscape guard.
   if (rotateOverlay && rotateDismiss) {
     try {
@@ -393,16 +602,65 @@ window.addEventListener("error", function (event) {
     ["keydown", "keyup", "keypress", "pointerdown", "mousedown", "touchstart", "wheel"].forEach(function (name) {
       rotateOverlay.addEventListener(name, stopPropagation);
     });
-    rotateDismiss.addEventListener("click", function () {
-      rotateOverlay.classList.add("dismissed");
-      rotateOverlay.hidden = true;
-      try {
-        window.sessionStorage.setItem(ROTATE_DISMISSED_KEY, "1");
-      } catch (_err) {
-        // Ignore storage errors.
+    rotateDismiss.addEventListener("click", dismissRotateOverlay);
+    if (rotateMediaQuery) {
+      if (typeof rotateMediaQuery.addEventListener === "function") {
+        rotateMediaQuery.addEventListener("change", syncRotateOverlayState);
+      } else if (typeof rotateMediaQuery.addListener === "function") {
+        rotateMediaQuery.addListener(syncRotateOverlayState);
       }
-      focusCanvas();
+    }
+    window.addEventListener("resize", syncRotateOverlayState);
+    window.addEventListener("orientationchange", syncRotateOverlayState);
+    document.addEventListener("keydown", function (event) {
+      if (!isRotateOverlayActive()) {
+        return;
+      }
+      event.stopPropagation();
+      if (event.isComposing) {
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismissRotateOverlay();
+        return;
+      }
+      if (event.key === "Tab") {
+        var focusables = getFocusableElements(rotateOverlay);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        var active = document.activeElement;
+        var idx = focusables.indexOf(active);
+        if (focusables.length === 1 || idx === -1) {
+          event.preventDefault();
+          focusables[0].focus();
+        } else if (event.shiftKey && idx === 0) {
+          event.preventDefault();
+          focusables[focusables.length - 1].focus();
+        } else if (!event.shiftKey && idx === focusables.length - 1) {
+          event.preventDefault();
+          focusables[0].focus();
+        }
+      }
+    }, true);
+    ["keyup", "keypress"].forEach(function (name) {
+      document.addEventListener(name, function (event) {
+        if (isRotateOverlayActive()) {
+          event.stopPropagation();
+        }
+      }, true);
     });
+    document.addEventListener("focusin", function (event) {
+      if (!isRotateOverlayActive() || rotateOverlay.contains(event.target)) {
+        return;
+      }
+      if (document.activeElement !== rotateDismiss && typeof rotateDismiss.focus === "function") {
+        rotateDismiss.focus();
+      }
+    }, true);
+    syncRotateOverlayState();
   }
 
   function syncModalViewport() {
@@ -412,10 +670,19 @@ window.addEventListener("error", function (event) {
     var vv = window.visualViewport;
     var height = Math.max(120, Math.round(vv.height));
     var offsetTop = Math.max(0, Math.round(vv.offsetTop));
+    var padY = 32;
+    if (typeof window.getComputedStyle === "function") {
+      var cs = window.getComputedStyle(modalBackdrop);
+      var padTop = parseFloat(cs.paddingTop);
+      var padBottom = parseFloat(cs.paddingBottom);
+      if (isFinite(padTop) && isFinite(padBottom)) {
+        padY = Math.ceil(padTop + padBottom);
+      }
+    }
     modalBackdrop.style.top = offsetTop + "px";
     modalBackdrop.style.height = height + "px";
     modalBackdrop.style.bottom = "auto";
-    modal.style.maxHeight = Math.max(120, height - 24) + "px";
+    modal.style.maxHeight = Math.max(80, height - padY) + "px";
   }
 
   function resetModalViewport() {
@@ -469,18 +736,25 @@ window.addEventListener("error", function (event) {
     return bytes;
   }
 
-  function showTransferToast(message, isSuccess) {
+  function showTransferToast(message, isSuccess, options) {
     if (transferToastTimer !== null) {
       window.clearTimeout(transferToastTimer);
       transferToastTimer = null;
     }
+    var cleanMsg = sanitizeDisplayText(message || "Transfer failed.", MAX_TOAST_TEXT_CHARS) ||
+      "Transfer failed.";
     transferToast.classList.toggle("ok", Boolean(isSuccess));
-    transferToast.textContent = String(message || "Transfer failed.");
+    transferToast.textContent = cleanMsg;
     transferToast.hidden = false;
+    syncBackgroundAriaHidden();
+    if (!options || !options.skipAnnounce) {
+      announceAria(cleanMsg, !isSuccess);
+    }
     transferToastTimer = window.setTimeout(function () {
       transferToast.hidden = true;
       transferToast.classList.remove("ok");
       transferToastTimer = null;
+      syncBackgroundAriaHidden();
     }, isSuccess ? 2600 : 4200);
   }
 
@@ -491,7 +765,14 @@ window.addEventListener("error", function (event) {
     }
     transferToast.hidden = true;
     transferToast.classList.remove("ok");
-    focusCanvas();
+    syncBackgroundAriaHidden();
+    if (isRotateOverlayActive()) {
+      if (rotateDismiss && typeof rotateDismiss.focus === "function") {
+        rotateDismiss.focus();
+      }
+    } else if (!isModalOpen()) {
+      focusCanvas();
+    }
   });
 
   function sanitizeDownloadFilename(rawName) {
@@ -695,10 +976,10 @@ window.addEventListener("error", function (event) {
 
   function awaitPendingIdbfsSync(timeoutMs) {
     var limit = typeof timeoutMs === "number" ? timeoutMs : IDBFS_SYNC_TIMEOUT_MS;
-    var deadline = Date.now() + limit;
+    var deadline = monotonicNowMs() + limit;
 
     function step() {
-      var remaining = deadline - Date.now();
+      var remaining = deadline - monotonicNowMs();
       if (remaining <= 0) {
         return Promise.resolve();
       }
@@ -732,57 +1013,156 @@ window.addEventListener("error", function (event) {
     return step();
   }
 
+  function drainIdbfsCallbacks(syncState, ok, message) {
+    if (!syncState || !Array.isArray(syncState.callbacks) || syncState.callbacks.length === 0) {
+      return;
+    }
+    if (typeof syncState.notify === "function") {
+      try {
+        syncState.notify(ok, message);
+      } catch (err) {
+        console.error("IDBFS sync notify failed:", err);
+      }
+      return;
+    }
+    var resolveFn = null;
+    if (Module && typeof Module.getWasmTableEntry === "function") {
+      resolveFn = Module.getWasmTableEntry;
+    } else if (typeof globalThis.getWasmTableEntry === "function") {
+      resolveFn = globalThis.getWasmTableEntry;
+    } else if (Module && Module.wasmTable && typeof Module.wasmTable.get === "function") {
+      resolveFn = function (idx) {
+        return Module.wasmTable.get(idx);
+      };
+    }
+    if (!resolveFn) {
+      // Leave callbacks intact for the next labrador_sync_idbfs_save() drain.
+      console.warn("Deferring IDBFS callbacks: WASM table resolver unavailable.");
+      return;
+    }
+    var pendingCallbacks = syncState.callbacks.splice(0, syncState.callbacks.length);
+    var msg = message ? String(message) : "";
+    var lenFn = (Module && typeof Module.lengthBytesUTF8 === "function")
+      ? Module.lengthBytesUTF8
+      : (typeof globalThis.lengthBytesUTF8 === "function" ? globalThis.lengthBytesUTF8 : null);
+    var writeFn = (Module && typeof Module.stringToUTF8 === "function")
+      ? Module.stringToUTF8
+      : (typeof globalThis.stringToUTF8 === "function" ? globalThis.stringToUTF8 : null);
+    var mallocFn = (Module && typeof Module._malloc === "function")
+      ? Module._malloc
+      : (typeof globalThis._malloc === "function" ? globalThis._malloc : null);
+    var freeFn = (Module && typeof Module._free === "function")
+      ? Module._free
+      : (typeof globalThis._free === "function" ? globalThis._free : null);
+    var ptr = 0;
+    if (msg && lenFn && writeFn && mallocFn && freeFn) {
+      var bytes = lenFn(msg) + 1;
+      ptr = mallocFn(bytes);
+      if (ptr) {
+        writeFn(msg, ptr, bytes);
+      }
+    }
+    try {
+      for (var i = 0; i < pendingCallbacks.length; i += 1) {
+        var fn = resolveFn(pendingCallbacks[i]);
+        if (typeof fn === "function") {
+          fn(ok ? 1 : 0, ptr || 0);
+        }
+      }
+    } finally {
+      if (ptr && freeFn) {
+        freeFn(ptr);
+      }
+    }
+  }
+
+  function ensureSharedIdbfsSyncState() {
+    var syncState = globalThis.__labradorIdbfsSync;
+    if (!syncState || typeof syncState !== "object" || typeof syncState.then === "function") {
+      syncState = {
+        inFlight: false,
+        pending: false,
+        callbacks: [],
+        promise: null
+      };
+      globalThis.__labradorIdbfsSync = syncState;
+    } else if (!Array.isArray(syncState.callbacks)) {
+      syncState.callbacks = [];
+    }
+    return syncState;
+  }
+
   function flushIdbfsDefensively() {
     if (!hasIdbfsSaveMount()) {
       return Promise.resolve();
     }
-    var syncState = globalThis.__labradorIdbfsSync;
-    if (syncState && typeof syncState === "object" && syncState.inFlight) {
+    var syncState = ensureSharedIdbfsSyncState();
+    if (syncState.inFlight) {
       syncState.pending = true;
       return awaitPendingIdbfsSync(IDBFS_SYNC_TIMEOUT_MS);
     }
     if (shellIdbfsFlush) {
       return shellIdbfsFlush;
     }
+    var syncDone = false;
+    var wrappedFlush = null;
     var rawFlush = new Promise(function (resolve) {
-      var finished = false;
-      function done() {
-        if (finished) {
+      function finish(ok, message) {
+        if (syncDone) {
           return;
         }
-        finished = true;
+        syncDone = true;
+        syncState.inFlight = false;
+        syncState.pending = false;
+        if (wrappedFlush && shellIdbfsFlush === wrappedFlush) {
+          shellIdbfsFlush = null;
+        }
+        if (wrappedFlush && syncState.promise === wrappedFlush) {
+          syncState.promise = null;
+        }
+        drainIdbfsCallbacks(syncState, ok, message);
         resolve();
       }
-      try {
-        FS.syncfs(false, function (err) {
-          if (err) {
-            console.error("Defensive IDBFS flush failed:", err);
-          }
-          done();
-        });
-      } catch (err) {
-        console.error("Defensive IDBFS flush threw:", err);
-        done();
+      function runSync() {
+        syncState.inFlight = true;
+        syncState.pending = false;
+        try {
+          FS.syncfs(false, function (err) {
+            var ok = !err;
+            var msg = err ? String(err.message !== undefined ? err.message : err) : "";
+            if (err) {
+              console.error("Defensive IDBFS flush failed:", err);
+            }
+            if (syncState.pending) {
+              runSync();
+              return;
+            }
+            finish(ok, msg);
+          });
+        } catch (err) {
+          console.error("Defensive IDBFS flush threw:", err);
+          finish(false, err ? String(err.message !== undefined ? err.message : err) : "IDBFS flush threw.");
+        }
       }
+      runSync();
     });
-    var wrappedFlush = rawFlush.then(function () {
-      if (shellIdbfsFlush === wrappedFlush) {
-        shellIdbfsFlush = null;
-      }
-      if (globalThis.__labradorIdbfsSync &&
-          typeof globalThis.__labradorIdbfsSync === "object" &&
-          globalThis.__labradorIdbfsSync.promise === wrappedFlush) {
-        globalThis.__labradorIdbfsSync.promise = null;
-      }
-    });
-    shellIdbfsFlush = wrappedFlush;
-    if (syncState && typeof syncState === "object" && !syncState.promise) {
+    if (!syncDone) {
+      wrappedFlush = rawFlush;
+      shellIdbfsFlush = wrappedFlush;
       syncState.promise = wrappedFlush;
     }
-    return wrappedFlush;
+    return rawFlush;
   }
 
   function flushAndReload() {
+    if (swReloadFallbackTimer !== null) {
+      window.clearTimeout(swReloadFallbackTimer);
+      swReloadFallbackTimer = null;
+    }
+    if (reloadStarted) {
+      return;
+    }
+    reloadStarted = true;
     awaitPendingIdbfsSync(IDBFS_SYNC_TIMEOUT_MS).then(function () {
       var syncState = globalThis.__labradorIdbfsSync;
       if (syncState && typeof syncState === "object" && syncState.inFlight) {
@@ -796,6 +1176,7 @@ window.addEventListener("error", function (event) {
 
   var trackedAudioContexts = (typeof WeakSet === "function") ? new WeakSet() : null;
   var shellPausedContexts = (typeof WeakSet === "function") ? new WeakSet() : null;
+  var observedResumePromises = (typeof WeakSet === "function") ? new WeakSet() : null;
   var audioRetryTimer = null;
 
   function getLiveAudioDevices() {
@@ -859,20 +1240,29 @@ window.addEventListener("error", function (event) {
     var needsResume = false;
     for (var i = 0; i < devices.length; i += 1) {
       var dev = devices[i];
-      if (dev.suspended) {
-        continue;
-      }
       var state = dev.context.state;
       if (state === "interrupted" || state === "suspended") {
+        // Show the resume toast even while dev.suspended or dev.resume_pending
+        // is still set (iOS Safari can stall non-gesture resume()).
         if (dev.resume_pending && typeof dev.resume_pending.then === "function") {
-          dev.resume_pending.then(updateAudioToast, updateAudioToast);
-          return;
+          if (observedResumePromises) {
+            if (!observedResumePromises.has(dev.resume_pending)) {
+              observedResumePromises.add(dev.resume_pending);
+              dev.resume_pending.then(updateAudioToast, updateAudioToast);
+            }
+          } else {
+            dev.resume_pending.then(updateAudioToast, updateAudioToast);
+          }
         }
         needsResume = true;
         break;
       }
     }
+    var wasHidden = audioToast.hidden;
     audioToast.hidden = !needsResume;
+    if (wasHidden && !audioToast.hidden) {
+      announceAria(audioToast.textContent, false);
+    }
   }
 
   function hookAudioUnlockApi() {
@@ -910,26 +1300,59 @@ window.addEventListener("error", function (event) {
   }
 
   function unlockPausedAudioDevices() {
-    hookAudioUnlockApi();
-    var audioApi = Module && Module.labradorAudio;
-    if (!audioApi || typeof audioApi.unlock !== "function") {
+    if (document.visibilityState === "hidden") {
       return;
     }
+    setFocusMuted(false);
+    hookAudioUnlockApi();
+    var audioApi = Module && Module.labradorAudio;
     var devices = getLiveAudioDevices();
     for (var i = 0; i < devices.length; i += 1) {
       var dev = devices[i];
-      if (dev.suspended) {
-        continue;
-      }
-      var state = dev.context.state;
+      var ctx = dev.context;
+      var state = ctx.state;
       if (state === "interrupted" || state === "suspended") {
         if (shellPausedContexts) {
-          shellPausedContexts.delete(dev.context);
+          shellPausedContexts.delete(ctx);
         }
-        try {
-          audioApi.unlock(dev);
-        } catch (err) {
-          console.warn("Audio resume failed:", err);
+        // Invoke ctx.resume() directly inside the user gesture when dev.suspended
+        // or dev.resume_pending would otherwise cause Labrador's unlock() to short-circuit.
+        var useDirectResume = Boolean(
+          dev.suspended ||
+          dev.resume_pending ||
+          !audioApi ||
+          typeof audioApi.unlock !== "function"
+        );
+        if (useDirectResume) {
+          if (typeof ctx.resume === "function") {
+            try {
+              var res = ctx.resume();
+              if (res && typeof res.then === "function") {
+                res.then(updateAudioToast, function (err) {
+                  console.warn("Audio resume failed:", err);
+                  updateAudioToast();
+                });
+              }
+            } catch (err) {
+              console.warn("Audio resume failed:", err);
+            }
+          }
+        } else {
+          try {
+            audioApi.unlock(dev);
+          } catch (err) {
+            console.warn("Audio resume failed:", err);
+            if (typeof ctx.resume === "function") {
+              try {
+                var fallbackRes = ctx.resume();
+                if (fallbackRes && typeof fallbackRes.then === "function") {
+                  fallbackRes.then(updateAudioToast, updateAudioToast);
+                }
+              } catch (_fallbackErr) {
+                // Ignore fallback resume failures.
+              }
+            }
+          }
         }
       }
     }
@@ -944,7 +1367,9 @@ window.addEventListener("error", function (event) {
 
   audioToast.addEventListener("click", function () {
     unlockPausedAudioDevices();
-    focusCanvas();
+    if (!isModalOpen() && !isRotateOverlayActive()) {
+      focusCanvas();
+    }
   });
   window.addEventListener("touchend", unlockPausedAudioDevices, { passive: true });
   window.addEventListener("pointerup", unlockPausedAudioDevices, { passive: true });
@@ -980,30 +1405,44 @@ window.addEventListener("error", function (event) {
     flushIdbfsDefensively();
   });
   document.addEventListener("resume", function () {
+    if (document.visibilityState !== "hidden" &&
+        (typeof document.hasFocus !== "function" || document.hasFocus())) {
+      setFocusMuted(false);
+    }
     syncAudioMonitors();
   });
   window.addEventListener("pageshow", function () {
+    if (document.visibilityState !== "hidden") {
+      setFocusMuted(false);
+    }
     syncAudioMonitors();
   });
   onRuntimeInitializedHooks.push(syncAudioMonitors);
 
   function closeTextModal() {
+    modalSessionId += 1;
     unbindVisualViewport();
     resetModalViewport();
     modalBackdrop.hidden = true;
-    if (mainEl) {
-      mainEl.removeAttribute("aria-hidden");
-    }
     activeModalSubmit = null;
     activeModalReadOnly = false;
     modalHint.hidden = true;
     modalHint.textContent = "";
     modalTextarea.removeAttribute("aria-describedby");
     modalTextarea.readOnly = false;
-    focusCanvas();
+    syncBackgroundAriaHidden();
+    if (isRotateOverlayActive()) {
+      if (rotateDismiss && typeof rotateDismiss.focus === "function") {
+        rotateDismiss.focus();
+      }
+    } else {
+      focusCanvas();
+    }
   }
 
   function openTextModal(title, initialText, options) {
+    modalSessionId += 1;
+    var session = modalSessionId;
     var opts = options || {};
     var readOnly = Boolean(opts.readOnly);
     activeModalReadOnly = readOnly;
@@ -1030,15 +1469,20 @@ window.addEventListener("error", function (event) {
     modalCancel.textContent = readOnly ? "Close" : "Cancel";
     modalSubmit.textContent = opts.submitLabel ? String(opts.submitLabel) : (readOnly ? "Select All" : "Import");
     modalSubmit.hidden = !readOnly && !activeModalSubmit;
-    if (mainEl) {
-      mainEl.setAttribute("aria-hidden", "true");
-    }
     modalBackdrop.hidden = false;
+    syncBackgroundAriaHidden();
     bindVisualViewport();
     syncModalViewport();
 
+    if (isRotateOverlayActive()) {
+      rotatePrevFocus = modalTextarea;
+      return;
+    }
+
     window.setTimeout(function () {
-      if (!isModalOpen()) { return; }
+      if (session !== modalSessionId || !isModalOpen() || isRotateOverlayActive()) {
+        return;
+      }
       modalTextarea.focus();
       if (readOnly || modalTextarea.value.length > 0) {
         try {
@@ -1054,9 +1498,15 @@ window.addEventListener("error", function (event) {
 
   if (modalCopy) {
     modalCopy.addEventListener("click", function () {
+      var session = modalSessionId;
       var text = modalTextarea.value;
       function fallbackSelect() {
-        modalTextarea.focus();
+        if (session !== modalSessionId || !isModalOpen()) {
+          return;
+        }
+        if (!isRotateOverlayActive()) {
+          modalTextarea.focus();
+        }
         try {
           modalTextarea.select();
           modalTextarea.setSelectionRange(0, modalTextarea.value.length);
@@ -1070,6 +1520,9 @@ window.addEventListener("error", function (event) {
       if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.writeText === "function") {
         try {
           navigator.clipboard.writeText(text).then(function () {
+            if (session !== modalSessionId || !isModalOpen()) {
+              return;
+            }
             showTransferToast("Copied to clipboard.", true);
           }, fallbackSelect);
           return;
@@ -1087,8 +1540,14 @@ window.addEventListener("error", function (event) {
       if (activeModalReadOnly) {
         return;
       }
+      var session = modalSessionId;
       function fallbackHint() {
-        modalTextarea.focus();
+        if (session !== modalSessionId || !isModalOpen() || activeModalReadOnly) {
+          return;
+        }
+        if (!isRotateOverlayActive()) {
+          modalTextarea.focus();
+        }
         modalHint.textContent = "Clipboard blocked. Long-press inside the box to paste.";
         modalHint.hidden = false;
         modalTextarea.setAttribute("aria-describedby", "mc-modal-hint");
@@ -1096,13 +1555,18 @@ window.addEventListener("error", function (event) {
       if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.readText === "function") {
         try {
           navigator.clipboard.readText().then(function (pasted) {
+            if (session !== modalSessionId || !isModalOpen() || activeModalReadOnly) {
+              return;
+            }
             var text = typeof pasted === "string" ? pasted : "";
             if (text.length > MAX_DECK_CODE_BYTES || utf8ByteLength(text) > MAX_DECK_CODE_BYTES) {
               showTransferToast("Pasted text is too large (max 8 KB).");
               return;
             }
             modalTextarea.value = text;
-            modalTextarea.focus();
+            if (!isRotateOverlayActive()) {
+              modalTextarea.focus();
+            }
             showTransferToast("Pasted from clipboard.", true);
           }, fallbackHint);
           return;
@@ -1144,7 +1608,7 @@ window.addEventListener("error", function (event) {
     }
   });
   document.addEventListener("keydown", function (event) {
-    if (!isModalOpen() || event.isComposing) {
+    if (isRotateOverlayActive() || !isModalOpen() || event.isComposing) {
       return;
     }
     if (event.key === "Escape") {
@@ -1183,7 +1647,7 @@ window.addEventListener("error", function (event) {
     }
   }, true);
   document.addEventListener("focusin", function (event) {
-    if (!isModalOpen() || !modal || modal.contains(event.target)) {
+    if (isRotateOverlayActive() || !isModalOpen() || !modal || modal.contains(event.target)) {
       return;
     }
     var focusables = getModalFocusableElements();
@@ -1355,29 +1819,45 @@ window.addEventListener("error", function (event) {
   }
 
   function inflateRawBounded(compBytes, expectedSize, entryName) {
+    var safeLabel = formatZipEntryLabel(entryName);
     if (typeof DecompressionStream !== "function") {
       return Promise.reject(new Error(
         "Browser lacks DecompressionStream('deflate-raw'); use a STORE ZIP or update your browser."
       ));
     }
-    var ds = new DecompressionStream("deflate-raw");
     var reader = null;
+    var writer = null;
     var writePromise = null;
+    var streamFinished = false;
     try {
+      var ds = new DecompressionStream("deflate-raw");
       if (typeof Blob === "function" && typeof Blob.prototype.stream === "function") {
         reader = new Blob([compBytes]).stream().pipeThrough(ds).getReader();
       } else {
-        var writer = ds.writable.getWriter();
+        writer = ds.writable.getWriter();
         reader = ds.readable.getReader();
         writePromise = writer.write(compBytes).then(function () {
           return writer.close();
         });
+        writePromise.catch(function () {});
       }
     } catch (err) {
+      if (writer) {
+        writer.abort().catch(function () {});
+      }
       return Promise.reject(new Error(
-        "Failed to initialize DEFLATE decoder for '" + entryName + "': " +
+        "Failed to initialize DEFLATE decoder for '" + safeLabel + "': " +
         (err && err.message ? err.message : String(err))
       ));
+    }
+
+    function abortStreams() {
+      if (reader) {
+        reader.cancel().catch(function () {});
+      }
+      if (writer && !streamFinished) {
+        writer.abort().catch(function () {});
+      }
     }
 
     var chunks = [];
@@ -1385,10 +1865,11 @@ window.addEventListener("error", function (event) {
     function pump() {
       return reader.read().then(function (step) {
         if (step.done) {
+          streamFinished = true;
           return (writePromise ? writePromise : Promise.resolve()).then(function () {
             if (total !== expectedSize) {
               throw new Error(
-                "ZIP entry '" + entryName + "' inflated size (" + total +
+                "ZIP entry '" + safeLabel + "' inflated size (" + total +
                 ") does not match header (" + expectedSize + ")."
               );
             }
@@ -1399,11 +1880,10 @@ window.addEventListener("error", function (event) {
         var chunkLen = chunk ? chunk.byteLength : 0;
         if (chunkLen > 0) {
           if (total + chunkLen > MAX_ZIP_ENTRY_BYTES || total + chunkLen > expectedSize) {
-            return reader.cancel().catch(function () {}).then(function () {
-              throw new Error(
-                "ZIP entry '" + entryName + "' exceeds declared or 8 MiB size limit."
-              );
-            });
+            abortStreams();
+            throw new Error(
+              "ZIP entry '" + safeLabel + "' exceeds declared or 8 MiB size limit."
+            );
           }
           chunks.push(chunk);
           total += chunkLen;
@@ -1412,11 +1892,9 @@ window.addEventListener("error", function (event) {
       });
     }
     return pump().catch(function (err) {
-      if (reader) {
-        reader.cancel().catch(function () {});
-      }
+      abortStreams();
       throw new Error(
-        "Failed to inflate ZIP entry '" + entryName + "': " +
+        "Failed to inflate ZIP entry '" + safeLabel + "': " +
         (err && err.message ? err.message : String(err))
       );
     });
@@ -1462,18 +1940,87 @@ window.addEventListener("error", function (event) {
     }
   }
 
+  function makeRandomHexNonce(byteCount) {
+    var buf = new Uint8Array(byteCount);
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      crypto.getRandomValues(buf);
+    } else {
+      for (var i = 0; i < byteCount; i += 1) {
+        buf[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    var hex = "";
+    for (var j = 0; j < buf.length; j += 1) {
+      hex += (buf[j] < 16 ? "0" : "") + buf[j].toString(16);
+    }
+    return hex;
+  }
+
+  function isActiveStagedDir(absPath) {
+    for (var i = 0; i < pendingPackZipQueue.length; i += 1) {
+      if (pendingPackZipQueue[i] && pendingPackZipQueue[i].stagedDir === absPath) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function cleanupOrphanPackStagingDirs() {
+    if (zipImportInFlight || typeof FS === "undefined" ||
+        typeof FS.readdir !== "function" || typeof FS.lstat !== "function") {
+      return;
+    }
+    var packsRoot = "/save/ManaClub/packs";
+    var entries;
+    try {
+      var st = FS.stat(packsRoot);
+      if (!FS.isDir(st.mode)) {
+        return;
+      }
+      entries = FS.readdir(packsRoot);
+    } catch (_err) {
+      return;
+    }
+    var removedAny = false;
+    for (var i = 0; i < entries.length; i += 1) {
+      var name = entries[i];
+      if (name === "." || name === "..") {
+        continue;
+      }
+      if (name.indexOf(".incoming_") !== 0 &&
+          name.indexOf(".staging_") !== 0 &&
+          name.indexOf(".old_") !== 0) {
+        continue;
+      }
+      var fullPath = packsRoot + "/" + name;
+      if (isActiveStagedDir(fullPath)) {
+        continue;
+      }
+      rmTreeFs(fullPath);
+      removedAny = true;
+    }
+    if (removedAny) {
+      flushIdbfsDefensively();
+    }
+  }
+
+  onRuntimeInitializedHooks.push(cleanupOrphanPackStagingDirs);
+
   function enqueuePackZipEvent(evt) {
     if (pendingPackZipQueue.length >= MAX_ZIP_QUEUE_LEN) {
-      pendingPackZipQueue.shift();
+      var dropped = pendingPackZipQueue.shift();
+      if (dropped && dropped.stagedDir) {
+        rmTreeFs(dropped.stagedDir);
+      }
     }
     pendingPackZipQueue.push(evt);
   }
 
   function reportPackZipError(message) {
-    var msg = String(message || "Pack ZIP import failed.");
-    enqueuePackZipEvent({ ok: false, error: msg });
+    var msg = sanitizeDisplayText(message || "Pack ZIP import failed.", MAX_TOAST_TEXT_CHARS) ||
+      "Pack ZIP import failed.";
+    enqueuePackZipEvent({ ok: false, error: msg, announced: true });
     showTransferToast(msg, false);
-    announceAria(msg, true);
   }
 
   function parsePackZipDirectory(buffer) {
@@ -1575,17 +2122,17 @@ window.addEventListener("error", function (event) {
         throw new Error("ZIP64 entries are not supported.");
       }
       if ((flags & 0x0041) !== 0) {
-        throw new Error("Encrypted ZIP entries are not supported: '" + rawName + "'.");
+        throw new Error("Encrypted ZIP entries are not supported: '" + formatZipEntryLabel(rawName) + "'.");
       }
 
       var unixType = (externalAttr >>> 16) & 0xf000;
       if (unixType === 0xa000) {
-        throw new Error("Symlink entries are not permitted in pack ZIP: '" + rawName + "'.");
+        throw new Error("Symlink entries are not permitted in pack ZIP: '" + formatZipEntryLabel(rawName) + "'.");
       }
       var madeByOs = (versionMadeBy >>> 8) & 0xff;
       if ((madeByOs === 3 || madeByOs === 19) &&
           unixType !== 0 && unixType !== 0x8000 && unixType !== 0x4000) {
-        throw new Error("Special filesystem entries are not permitted: '" + rawName + "'.");
+        throw new Error("Special filesystem entries are not permitted: '" + formatZipEntryLabel(rawName) + "'.");
       }
       if (!rawName) {
         throw new Error("ZIP archive contains an entry with an empty filename.");
@@ -1597,10 +2144,10 @@ window.addEventListener("error", function (event) {
         var dirTrimmed = rawName.replace(/[\\/]+$/, "");
         var safeDir = normalizeSafeZipPath(dirTrimmed);
         if (!safeDir) {
-          throw new Error("Unsafe directory path in ZIP archive: '" + rawName + "'.");
+          throw new Error("Unsafe directory path in ZIP archive: '" + formatZipEntryLabel(rawName) + "'.");
         }
         if (uncompSize !== 0 || method !== 0) {
-          throw new Error("Malformed directory entry in ZIP archive: '" + safeDir + "'.");
+          throw new Error("Malformed directory entry in ZIP archive: '" + formatZipEntryLabel(safeDir) + "'.");
         }
         cdPos += 46 + varLen;
         continue;
@@ -1608,21 +2155,22 @@ window.addEventListener("error", function (event) {
 
       var normPath = normalizeSafeZipPath(rawName);
       if (!normPath) {
-        throw new Error("Unsafe path in ZIP archive: '" + rawName + "'.");
+        throw new Error("Unsafe path in ZIP archive: '" + formatZipEntryLabel(rawName) + "'.");
       }
+      var normLabel = formatZipEntryLabel(normPath);
       if (!isAllowedPackExtension(normPath)) {
         throw new Error(
-          "Disallowed file extension in ZIP archive: '" + normPath +
+          "Disallowed file extension in ZIP archive: '" + normLabel +
           "' (allowed: .json, .png, .ogg)."
         );
       }
       if (method !== 0 && method !== 8) {
         throw new Error(
-          "Unsupported compression method " + method + " for '" + normPath + "'."
+          "Unsupported compression method " + method + " for '" + normLabel + "'."
         );
       }
       if (uncompSize > MAX_ZIP_ENTRY_BYTES) {
-        throw new Error("ZIP entry '" + normPath + "' exceeds 8 MiB per-file limit.");
+        throw new Error("ZIP entry '" + normLabel + "' exceeds 8 MiB per-file limit.");
       }
       if (uncompSize > MAX_ZIP_TOTAL_BYTES - headerTotal) {
         throw new Error("ZIP archive exceeds 32 MiB total uncompressed limit.");
@@ -1630,28 +2178,28 @@ window.addEventListener("error", function (event) {
       headerTotal += uncompSize;
 
       if (localOffset > cdOffset || cdOffset - localOffset < 30) {
-        throw new Error("ZIP local file header offset is out of bounds for '" + normPath + "'.");
+        throw new Error("ZIP local file header offset is out of bounds for '" + normLabel + "'.");
       }
       if (view.getUint32(localOffset, true) !== 0x04034b50) {
-        throw new Error("ZIP local file header signature is invalid for '" + normPath + "'.");
+        throw new Error("ZIP local file header signature is invalid for '" + normLabel + "'.");
       }
       var lhFlags = view.getUint16(localOffset + 6, true);
       var lhMethod = view.getUint16(localOffset + 8, true);
       var lhNameLen = view.getUint16(localOffset + 26, true);
       var lhExtraLen = view.getUint16(localOffset + 28, true);
       if ((lhFlags & 0x0041) !== 0) {
-        throw new Error("Encrypted ZIP local header is not supported: '" + normPath + "'.");
+        throw new Error("Encrypted ZIP local header is not supported: '" + normLabel + "'.");
       }
       if (lhMethod !== method) {
-        throw new Error("ZIP compression method mismatch for '" + normPath + "'.");
+        throw new Error("ZIP compression method mismatch for '" + normLabel + "'.");
       }
       var lhVar = lhNameLen + lhExtraLen;
       if (lhVar > cdOffset - (localOffset + 30)) {
-        throw new Error("ZIP local file header fields are truncated for '" + normPath + "'.");
+        throw new Error("ZIP local file header fields are truncated for '" + normLabel + "'.");
       }
       var dataOffset = localOffset + 30 + lhVar;
       if (compSize > cdOffset - dataOffset) {
-        throw new Error("ZIP entry data exceeds archive bounds for '" + normPath + "'.");
+        throw new Error("ZIP entry data exceeds archive bounds for '" + normLabel + "'.");
       }
 
       entries.push({
@@ -1713,18 +2261,18 @@ window.addEventListener("error", function (event) {
       if (wrapperPrefix) {
         if (entry.normalizedPath.indexOf(wrapperPrefix) !== 0) {
           throw new Error(
-            "ZIP archive mixes files outside wrapper directory '" + wrapperPrefix + "'."
+            "ZIP archive mixes files outside wrapper directory '" + formatZipEntryLabel(wrapperPrefix) + "'."
           );
         }
         entry.strippedPath = entry.normalizedPath.slice(wrapperPrefix.length);
       }
       var safeStripped = normalizeSafeZipPath(entry.strippedPath);
       if (!safeStripped) {
-        throw new Error("Unsafe stripped path in ZIP archive: '" + entry.strippedPath + "'.");
+        throw new Error("Unsafe stripped path in ZIP archive: '" + formatZipEntryLabel(entry.strippedPath) + "'.");
       }
       var lower = safeStripped.toLowerCase();
       if (seenLower.has(lower)) {
-        throw new Error("ZIP archive contains duplicate entry path: '" + safeStripped + "'.");
+        throw new Error("ZIP archive contains duplicate entry path: '" + formatZipEntryLabel(safeStripped) + "'.");
       }
       seenLower.add(lower);
     }
@@ -1759,26 +2307,24 @@ window.addEventListener("error", function (event) {
     }
 
     zipImportInFlight = true;
-    showTransferToast("Reading pack ZIP...", true);
+    showTransferToast("Reading pack ZIP...", true, { skipAnnounce: true });
     var stageRoot = null;
+    var stageCreated = false;
 
     readFileAsArrayBuffer(file).then(function (buffer) {
       var parsed = parsePackZipDirectory(buffer);
-      var nonce = Date.now().toString(36) + "_" + (++zipImportNonce);
-      stageRoot = "/save/ManaClub/packs/.incoming_" + nonce;
-      ensureFsDir("/save/ManaClub/packs");
-      ensureFsDir(stageRoot);
-
       var totalActual = 0;
+      var inflatedFiles = [];
       var chain = Promise.resolve();
       parsed.entries.forEach(function (entry) {
         chain = chain.then(function () {
+          var entryLabel = formatZipEntryLabel(entry.strippedPath);
           var compBytes = parsed.bytes.subarray(entry.dataOffset, entry.dataOffset + entry.compSize);
           var dataPromise;
           if (entry.method === 0) {
             if (entry.compSize !== entry.uncompSize) {
               throw new Error(
-                "ZIP STORE entry '" + entry.strippedPath + "' has mismatched sizes."
+                "ZIP STORE entry '" + entryLabel + "' has mismatched sizes."
               );
             }
             dataPromise = Promise.resolve(compBytes);
@@ -1787,43 +2333,58 @@ window.addEventListener("error", function (event) {
           }
           return dataPromise.then(function (data) {
             if (data.byteLength > MAX_ZIP_ENTRY_BYTES) {
-              throw new Error("ZIP entry '" + entry.strippedPath + "' exceeds 8 MiB limit.");
+              throw new Error("ZIP entry '" + entryLabel + "' exceeds 8 MiB limit.");
             }
             if (data.byteLength > MAX_ZIP_TOTAL_BYTES - totalActual) {
               throw new Error("ZIP archive exceeds 32 MiB total uncompressed limit.");
             }
             var crc = data.byteLength === 0 ? 0 : computeCrc32(data);
             if (crc !== entry.crc32) {
-              throw new Error("CRC-32 mismatch for ZIP entry '" + entry.strippedPath + "'.");
+              throw new Error("CRC-32 mismatch for ZIP entry '" + entryLabel + "'.");
             }
             totalActual += data.byteLength;
-
-            var fullPath = stageRoot + "/" + entry.strippedPath;
-            var slashIdx = fullPath.lastIndexOf("/");
-            if (slashIdx > stageRoot.length) {
-              ensureFsDir(fullPath.slice(0, slashIdx));
-            }
-            FS.writeFile(fullPath, data);
+            inflatedFiles.push({ path: entry.strippedPath, data: data });
           });
         });
       });
 
       return chain.then(function () {
+        var nonce = Date.now().toString(36) + "_" + (++zipImportNonce) + "_" + makeRandomHexNonce(8);
+        stageRoot = "/save/ManaClub/packs/.incoming_" + nonce;
+        ensureFsDir("/save/ManaClub/packs");
+        // Create stageRoot directly so any collision fails instead of reusing/deleting an existing entry.
+        FS.mkdir(stageRoot);
+        stageCreated = true;
+
+        for (var i = 0; i < inflatedFiles.length; i += 1) {
+          var item = inflatedFiles[i];
+          var fullPath = stageRoot + "/" + item.path;
+          var slashIdx = fullPath.lastIndexOf("/");
+          if (slashIdx > stageRoot.length) {
+            ensureFsDir(fullPath.slice(0, slashIdx));
+          }
+          FS.writeFile(fullPath, item.data);
+        }
+        inflatedFiles = null;
         var committedStage = stageRoot;
         stageRoot = null;
+        stageCreated = false;
         enqueuePackZipEvent({ ok: true, stagedDir: committedStage });
-        showTransferToast("Validating pack archive...", true);
+        showTransferToast("Validating pack archive...", true, { skipAnnounce: true });
         announceAria("Pack archive staged for validation.", false);
       });
     }).catch(function (err) {
-      if (stageRoot) {
+      if (stageCreated && stageRoot) {
         rmTreeFs(stageRoot);
-        stageRoot = null;
       }
+      stageRoot = null;
+      stageCreated = false;
       reportPackZipError(err && err.message ? err.message : String(err));
     }).then(function () {
       zipImportInFlight = false;
-      focusCanvas();
+      if (!isModalOpen() && !isRotateOverlayActive()) {
+        focusCanvas();
+      }
     });
   }
 
@@ -2103,6 +2664,18 @@ window.addEventListener("error", function (event) {
 
     onRuntimeInitializedHooks.push(warmOptionalAudio);
 
+    var watchedSwWorkers = (typeof WeakSet === "function") ? new WeakSet() : null;
+
+    function triggerSwReload() {
+      if (refreshing) {
+        return;
+      }
+      refreshing = true;
+      swToast.disabled = true;
+      swToast.textContent = "Reloading...";
+      flushAndReload();
+    }
+
     function ensureSwChannel() {
       if (swChannel || typeof BroadcastChannel !== "function") {
         return swChannel;
@@ -2112,11 +2685,7 @@ window.addEventListener("error", function (event) {
         swChannel.addEventListener("message", function (event) {
           var data = event && event.data;
           if (data && data.type === "SW_RELOAD_INITIATED" && !refreshing) {
-            waitingWorker = null;
-            swReloadOnly = true;
-            swToast.disabled = false;
-            swToast.textContent = "Update active — Tap to reload";
-            swToast.hidden = false;
+            showUpdateActiveToast();
           }
         });
       } catch (_err) {
@@ -2126,19 +2695,69 @@ window.addEventListener("error", function (event) {
     }
 
     function showUpdateToast(worker) {
+      if (refreshing) {
+        return;
+      }
+      var nextText = "Update available — Tap to reload";
+      var wasHidden = swToast.hidden;
+      var changed = swToast.textContent !== nextText;
       waitingWorker = worker;
       swReloadOnly = false;
       swToast.disabled = false;
-      swToast.textContent = "Update available — Tap to reload";
+      swToast.textContent = nextText;
       swToast.hidden = false;
+      if (wasHidden || changed) {
+        announceAria(nextText, false);
+      }
     }
 
     function showUpdateActiveToast() {
+      if (refreshing) {
+        return;
+      }
+      var nextText = "Update active — Tap to reload";
+      var wasHidden = swToast.hidden;
+      var changed = swToast.textContent !== nextText;
       waitingWorker = null;
       swReloadOnly = true;
       swToast.disabled = false;
-      swToast.textContent = "Update active — Tap to reload";
+      swToast.textContent = nextText;
       swToast.hidden = false;
+      if (wasHidden || changed) {
+        announceAria(nextText, false);
+      }
+    }
+
+    function watchInstallingWorker(newWorker) {
+      if (!newWorker || typeof newWorker.addEventListener !== "function") {
+        return;
+      }
+      if (watchedSwWorkers) {
+        if (watchedSwWorkers.has(newWorker)) {
+          return;
+        }
+        watchedSwWorkers.add(newWorker);
+      } else if (newWorker.__mcWatched) {
+        return;
+      } else {
+        newWorker.__mcWatched = true;
+      }
+      newWorker.addEventListener("statechange", function () {
+        if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
+          showUpdateToast(newWorker);
+        } else if (newWorker.state === "redundant" && waitingWorker === newWorker) {
+          var replacement = (swRegistration && swRegistration.waiting &&
+            swRegistration.waiting !== newWorker)
+            ? swRegistration.waiting
+            : null;
+          if (replacement) {
+            showUpdateToast(replacement);
+          } else if (!refreshing) {
+            waitingWorker = null;
+            swToast.hidden = true;
+          }
+        }
+      });
     }
 
     ensureSwChannel();
@@ -2162,12 +2781,23 @@ window.addEventListener("error", function (event) {
       if (refreshing) {
         return;
       }
-      if (swReloadOnly || !waitingWorker) {
-        refreshing = true;
-        swToast.disabled = true;
-        swToast.textContent = "Reloading...";
-        flushAndReload();
+      var targetWorker = waitingWorker || (swRegistration && swRegistration.waiting) || null;
+      if (swReloadOnly || !targetWorker) {
+        triggerSwReload();
         return;
+      }
+      if (targetWorker.state === "redundant" || targetWorker.state === "activated") {
+        var nextWaiting = (swRegistration && swRegistration.waiting &&
+          swRegistration.waiting !== targetWorker)
+          ? swRegistration.waiting
+          : null;
+        if (nextWaiting && nextWaiting.state !== "redundant" && nextWaiting.state !== "activated") {
+          targetWorker = nextWaiting;
+          waitingWorker = nextWaiting;
+        } else {
+          triggerSwReload();
+          return;
+        }
       }
       swToast.disabled = true;
       swToast.textContent = "Reloading...";
@@ -2180,7 +2810,33 @@ window.addEventListener("error", function (event) {
           // Ignore broadcast errors.
         }
       }
-      waitingWorker.postMessage({ type: "SKIP_WAITING" });
+      var skipHandled = false;
+      if (typeof targetWorker.addEventListener === "function") {
+        targetWorker.addEventListener("statechange", function () {
+          if (skipHandled || refreshing) {
+            return;
+          }
+          if (targetWorker.state === "redundant" || targetWorker.state === "activated") {
+            skipHandled = true;
+            triggerSwReload();
+          }
+        });
+      }
+      if (swReloadFallbackTimer !== null) {
+        window.clearTimeout(swReloadFallbackTimer);
+      }
+      swReloadFallbackTimer = window.setTimeout(function () {
+        swReloadFallbackTimer = null;
+        if (!refreshing) {
+          triggerSwReload();
+        }
+      }, SW_RELOAD_FALLBACK_MS);
+      try {
+        targetWorker.postMessage({ type: "SKIP_WAITING" });
+      } catch (_err) {
+        skipHandled = true;
+        triggerSwReload();
+      }
     });
 
     navigator.serviceWorker.addEventListener("controllerchange", function () {
@@ -2190,7 +2846,9 @@ window.addEventListener("error", function (event) {
       warmOptionalAudio();
       if (!hadController) {
         hadController = true;
-        return;
+        if (!userTriggeredUpdate) {
+          return;
+        }
       }
       if (refreshing) {
         return;
@@ -2199,8 +2857,7 @@ window.addEventListener("error", function (event) {
         showUpdateActiveToast();
         return;
       }
-      refreshing = true;
-      flushAndReload();
+      triggerSwReload();
     });
 
     document.addEventListener("visibilitychange", function () {
@@ -2225,16 +2882,11 @@ window.addEventListener("error", function (event) {
         if (registration.waiting) {
           showUpdateToast(registration.waiting);
         }
+        if (registration.installing) {
+          watchInstallingWorker(registration.installing);
+        }
         registration.addEventListener("updatefound", function () {
-          var newWorker = registration.installing;
-          if (!newWorker) {
-            return;
-          }
-          newWorker.addEventListener("statechange", function () {
-            if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
-              showUpdateToast(newWorker);
-            }
-          });
+          watchInstallingWorker(registration.installing);
         });
       }).catch(function (err) {
         console.warn("Service worker registration skipped:", err);

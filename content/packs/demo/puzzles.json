@@ -39,7 +39,7 @@
       },
       "par_actions": 2,
       "hints": [
-        "Sun Duelist has double strike\u2014it deals combat damage twice.",
+        "Sun Duelist has double strike -- it deals combat damage twice.",
         "Every +1 power buff adds 2 total damage on a double-striker.",
         "Cast Rally Guard on Sun Duelist before attacking for exact 4 lethal!"
       ]
@@ -51,7 +51,7 @@
       "description": "Re-equip both pieces off your wall to soar over the blocker for 4.",
       "hint": "Re-equip both Iron Blade and Wind Cloak onto Ward Guard, then attack over Grove Stag for 4!",
       "hints": [
-        "Bastion Wall has Defender and can't attack\u2014move its gear onto a creature that can.",
+        "Bastion Wall has Defender and can't attack -- move its gear onto a creature that can.",
         "Iron Blade gives +2/+1 (equip 1) and Wind Cloak gives flying (equip 2).",
         "Re-equip both Iron Blade and Wind Cloak onto Ward Guard, then attack over Grove Stag for 4!"
       ],
@@ -115,7 +115,7 @@
       "hint": "Cast Cinder Bolt on Ward Guard, cast Briar Surge on Grove Stag (6/6 with 2 damage), and attack for 6!",
       "hints": [
         "Elder Behemoth is tapped, so it can't block this turn.",
-        "Ward Guard already has 2 damage on it\u2014only 1 more finishes it off.",
+        "Ward Guard already has 2 damage on it -- only 1 more finishes it off.",
         "Cast Cinder Bolt on Ward Guard, cast Briar Surge on Grove Stag (6/6 with 2 damage), and attack for 6!"
       ],
       "par_actions": 3,
@@ -428,7 +428,7 @@
       },
       "par_actions": 2,
       "hints": [
-        "Indestructible protects against damage and destroy\u2014not sacrifice.",
+        "Indestructible protects against damage and destroy -- not sacrifice.",
         "Dusk Edict forces your opponent to sacrifice a creature.",
         "Cast Dusk Edict to clear Valiant Paladin, then attack for 6!"
       ]
@@ -477,7 +477,7 @@
       "par_actions": 2,
       "hints": [
         "You have 2 mana and an indestructible blocker in front of you.",
-        "Spark Cyclist has Cycling R\u2014discard it to draw the top card of your library.",
+        "Spark Cyclist has Cycling R -- discard it to draw the top card of your library.",
         "Cycle Spark Cyclist to draw Cinder Bolt, then cast it on your opponent!"
       ]
     },
@@ -526,7 +526,7 @@
           "demo_island"
         ]
       },
-      "par_actions": 3,
+      "par_actions": 5,
       "hints": [
         "Spark Scholar has haste and prowess, growing every time you cast a noncreature spell.",
         "Pyre Weaver deals 1 damage whenever you cast a noncreature spell.",
@@ -657,7 +657,7 @@
       "par_actions": 1,
       "hints": [
         "Count every creature on both sides of the battlefield.",
-        "Crypt Watcher drains 1 life whenever any creature dies\u2014even itself!",
+        "Crypt Watcher drains 1 life whenever any creature dies -- even itself!",
         "Cast Dawn Wrath to trigger Crypt Watcher six times for exact 6 lethal!"
       ]
     },
@@ -779,9 +779,9 @@
           "demo_plains"
         ]
       },
-      "par_actions": 2,
+      "par_actions": 4,
       "hints": [
-        "Spending all 5 mana on Cinder Burst (X=4) triggers Pyre Weaver only once (6 total).",
+        "Spending all 5 mana on Cinder Burst (X=4) triggers Pyre Weaver only once (5 total).",
         "Splitting your 5 mana across two spells triggers Pyre Weaver twice.",
         "Cast Cinder Bolt first, then cast Cinder Burst with X=3 for exact 7 damage!"
       ]
@@ -791,11 +791,11 @@
       "title": "Banner Math",
       "difficulty": "medium",
       "description": "Pick the two best banners with 6 mana to swing for exactly 12.",
-      "hint": "Play Radiant Anthem and Banner Knight\u2014Ember Knight (4) + Militia (2) + Sun Duelist (6) deals exactly 12!",
+      "hint": "Play Radiant Anthem and Banner Knight -- Ember Knight (4) + Militia (2) + Sun Duelist (6) deals exactly 12!",
       "hints": [
         "With 6 mana, you can only play two of your three 3-mana cards.",
         "Buffing Sun Duelist (a Knight with double strike) counts twice in combat damage.",
-        "Play Radiant Anthem and Banner Knight\u2014Ember Knight (4) + Militia (2) + Sun Duelist (6) deals exactly 12!"
+        "Play Radiant Anthem and Banner Knight -- Ember Knight (4) + Militia (2) + Sun Duelist (6) deals exactly 12!"
       ],
       "par_actions": 3,
       "reward_currency": 55,
@@ -859,13 +859,13 @@
       "title": "Final Page",
       "difficulty": "medium",
       "description": "Empty your opponent's library behind an indestructible golem.",
-      "hint": "Scry Island to the bottom, keep Tome Erosion on top, cast both Tome Erosions (mill 8), and pass for the deck-out win!",
+      "hint": "Scry Skypool to the bottom, keep Tome Erosion on top, cast both Tome Erosions (mill 8), and pass for the deck-out win!",
       "hints": [
-        "Combat won't beat an indestructible Iron Golem\u2014look at your opponent's 8-card library.",
-        "Aether Opt lets you scry past a land on top to reach your second Tome Erosion.",
-        "Scry Island to the bottom, keep Tome Erosion on top, cast both Tome Erosions (mill 8), and pass for the deck-out win!"
+        "Combat won't beat an indestructible Iron Golem -- look at your opponent's 8-card library.",
+        "Starfall Glance lets you scry past a land on top to reach your second Tome Erosion.",
+        "Scry Skypool to the bottom, keep Tome Erosion on top, cast both Tome Erosions (mill 8), and pass for the deck-out win!"
       ],
-      "par_actions": 3,
+      "par_actions": 5,
       "reward_currency": 60,
       "turn_limit": 2,
       "starting_phase": "main_1",
@@ -1044,9 +1044,9 @@
           "demo_swamp"
         ]
       },
-      "par_actions": 3,
+      "par_actions": 4,
       "hints": [
-        "Moss Charger has trample\u2014look at which blocker leaves exact lethal overflow.",
+        "Moss Charger has trample -- look at which blocker leaves exact lethal overflow.",
         "Briar Hunter fights a creature of your choice when it enters.",
         "Have Briar Hunter fight Ward Guard (3 toughness), pump Moss Charger, and trample over Dusk Reaper for 3!"
       ]
@@ -1170,7 +1170,7 @@
           "demo_island"
         ]
       },
-      "par_actions": 3,
+      "par_actions": 6,
       "hints": [
         "Wild Compass fetches the basic land sitting on top of your library, triggering Cinderfall Scout's Landfall.",
         "Removing that land guarantees Cloud Thief draws Cinder Bolt on combat damage.",
@@ -1295,7 +1295,7 @@
       },
       "par_actions": 3,
       "hints": [
-        "Dawn Warden has Ward 2, which you can't afford\u2014use a spell that doesn't target it.",
+        "Dawn Warden has Ward 2, which you can't afford -- use a spell that doesn't target it.",
         "Vault Reaper triggers at your end step to drain 2 life.",
         "Cast Dusk Edict and Cinder Bolt face, attack with Ember Brawler, then pass to end step for the final 2!"
       ]
@@ -1356,7 +1356,7 @@
           "demo_mountain"
         ]
       },
-      "par_actions": 2,
+      "par_actions": 3,
       "hints": [
         "Dusk Bargain and Wild Gamble both require additional costs paid up front.",
         "Sacrificing Ash Imp (instead of Crypt Watcher) adds 1 extra death-trigger damage and triggers Crypt Watcher too!",
@@ -1367,11 +1367,11 @@
       "id": "pz_hard_counter_combat",
       "title": "Hold the Counter",
       "difficulty": "hard",
-      "description": "Combat has begun\u2014keep blue mana open to stop your opponent's trick.",
+      "description": "Combat has begun -- keep blue mana open to stop your opponent's trick.",
       "hint": "Attack with Grove Stag and Ember Knight, then cast Arcane Halt targeting Cinder Bolt on the stack!",
       "hints": [
         "You start directly in Declare Attackers, and your opponent has mana and a card in hand.",
-        "An instant-speed burn spell from your opponent could eliminate a blocker-free attacker\u2014or end you at 2 life!",
+        "An instant-speed burn spell from your opponent could eliminate a blocker-free attacker -- or end you at 2 life!",
         "Attack with Grove Stag and Ember Knight, then cast Arcane Halt targeting Cinder Bolt on the stack!"
       ],
       "par_actions": 2,
@@ -1468,9 +1468,9 @@
           "demo_mountain"
         ]
       },
-      "par_actions": 2,
+      "par_actions": 4,
       "hints": [
-        "Don't lose Grove Stag blocking or attacking into Iron Golem on Turn 1.",
+        "Don't lose Grove Stag by attacking into Iron Golem on Turn 1.",
         "Ledger of Ash Chapter II forces your opponent to sacrifice Iron Golem on Turn 3.",
         "Play Ledger of Ash on Turn 1, hold Grove Stag back, then attack after Chapter II fires on Turn 3!"
       ]
@@ -1482,11 +1482,11 @@
       "description": "Win by Turn 3 while keeping Tide Choice up to stop Cinder Bolt.",
       "hint": "Cycle Spark Cyclist, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!",
       "hints": [
-        "You only have 4 mana in Main 2 and 2 life\u2014spending 3 mana on flashback now leaves you unable to stop lethal burn.",
-        "Cycling Spark Cyclist (R) draws Cinder Bolt (R), leaving 1U up for Tide Choice.",
+        "You only have 4 mana in Main 2 and 2 life -- spending 3 mana on flashback now leaves you unable to stop lethal burn.",
+        "Cycling Spark Cyclist (R) draws Cinder Bolt (R), leaving UU up for Tide Choice.",
         "Cycle Spark Cyclist, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!"
       ],
-      "par_actions": 4,
+      "par_actions": 6,
       "reward_currency": 100,
       "turn_limit": 3,
       "starting_phase": "main_2",
@@ -1541,19 +1541,19 @@
     },
     {
       "id": "pz_easy_blockers_tempo",
-      "title": "Mid-Combat Opening",
+      "title": "Post-Combat Opening",
       "difficulty": "easy",
-      "description": "Play starts in Declare Blockers—burn face now, neutralize the golem in Main 2, and swing for exact 5 on Turn 3.",
-      "hint": "Cast Cinder Bolt at your opponent during Declare Blockers, cast Quiet Shackles on Iron Golem in Main 2, then attack with Grove Stag on Turn 3!",
+      "description": "Play starts in Main 2 -- burn face for 2 now, neutralize the golem, and swing for exact 3 on Turn 3.",
+      "hint": "Cast Cinder Bolt at your opponent and Quiet Shackles on Iron Golem in Main 2, then attack with Grove Stag on Turn 3!",
       "hints": [
-        "You start in Declare Blockers, where instant-speed burn can still be cast once priority returns.",
+        "You start in Main 2 with 3 mana and both spells ready to cast.",
         "Quiet Shackles shuts down Iron Golem even though it is indestructible.",
-        "Cast Cinder Bolt at your opponent during Declare Blockers, cast Quiet Shackles on Iron Golem in Main 2, then attack with Grove Stag on Turn 3!"
+        "Cast Cinder Bolt at your opponent and Quiet Shackles on Iron Golem in Main 2, then attack with Grove Stag on Turn 3!"
       ],
-      "par_actions": 3,
+      "par_actions": 4,
       "reward_currency": 35,
       "turn_limit": 3,
-      "starting_phase": "combat_blockers",
+      "starting_phase": "main_2",
       "opponent_ai_tier": "master",
       "player": {
         "life": 10,
@@ -1604,10 +1604,10 @@
       "hint": "Cast Muster Banner and attack on Turn 1, ping face with Cinder Warden at Turn 3 upkeep, then swing wide for exact 8!",
       "hints": [
         "Muster Banner triggers both Cinder Warden's prowess and Grove Herald's ally growth.",
-        "Bastion Wall can only block one attacker—let your next upkeep damage soften the finish.",
+        "Bastion Wall can only block one attacker -- let your next upkeep damage soften the finish.",
         "Cast Muster Banner and attack on Turn 1, ping face with Cinder Warden at Turn 3 upkeep, then swing wide for exact 8!"
       ],
-      "par_actions": 3,
+      "par_actions": 5,
       "reward_currency": 55,
       "turn_limit": 3,
       "starting_phase": "main_1",
@@ -1663,7 +1663,7 @@
         "Play Cinderpeak from hand and fetch Sunfield with Wild Compass to reach two Landfall triggers this turn.",
         "Play Cinderpeak, cast Wild Compass to fetch Sunfield (triggering both Landfall abilities twice), bolt face with Cinder Bolt, and attack for exact 9!"
       ],
-      "par_actions": 4,
+      "par_actions": 6,
       "reward_currency": 85,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -1779,7 +1779,7 @@
         "Aegis Sentinel's shield counter protects it, not your life total.",
         "Wait for combat, then cast Canopy Haze to prevent all combat damage this turn!"
       ],
-      "par_actions": 1,
+      "par_actions": 2,
       "reward_currency": 50,
       "turn_limit": 1,
       "starting_phase": "combat_attackers",
@@ -1836,7 +1836,7 @@
       "description": "Answer both a lethal bolt on the stack and a flying attacker to survive Turn 1.",
       "hint": "Cast Sunward Buckler on Ward Guard to survive Cinder Bolt, and Blight Mark on Mist Drake to shrink its power to 0!",
       "hints": [
-        "Surviving Cinder Bolt leaves you at 2 life—still dead to Mist Drake in the air.",
+        "Surviving Cinder Bolt leaves you at 2 life -- still dead to Mist Drake in the air.",
         "Ward Guard cannot block flying creatures, so weaken or remove Mist Drake directly.",
         "Cast Sunward Buckler on Ward Guard to survive Cinder Bolt, and Blight Mark on Mist Drake to shrink its power to 0!"
       ],

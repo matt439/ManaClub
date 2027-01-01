@@ -69,8 +69,8 @@ namespace manaclub::world
 			case rules::Phase::upkeep:
 			case rules::Phase::main_1:
 			case rules::Phase::combat_attackers:
-			// Demo puzzle pz_easy_blockers_tempo (and pack_loader_tests.cpp) start in
-			// combat_blockers; keep accepted until migrated or initialized in rules/match_setup.cpp.
+			// Demo puzzle pz_easy_blockers_tempo migrated to main_2; keep combat_blockers
+			// accepted so custom packs can still start in Declare Blockers.
 			case rules::Phase::combat_blockers:
 			case rules::Phase::main_2:
 			case rules::Phase::end:

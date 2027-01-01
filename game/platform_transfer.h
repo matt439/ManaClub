@@ -55,6 +55,7 @@ namespace manaclub::game
 		bool is_staged_dir = false;
 		std::string path;
 		std::string error;
+		bool already_announced = false;
 	};
 
 	// Begins a .zip pack import flow (Web file picker via ManaClubBridge, or

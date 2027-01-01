@@ -296,7 +296,7 @@ def verify_demo_assets(
             for arc in rivals_list:
                 if not isinstance(arc, dict):
                     continue
-                p_key = arc.get("portrait")
+                p_key = arc.get("portrait") or arc.get("id")
                 if isinstance(p_key, str) and p_key:
                     portrait_keys.add(p_key)
 

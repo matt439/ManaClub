@@ -1397,7 +1397,7 @@ TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers st
 	}
 }
 
-TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
+TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	REQUIRE(pack.decks.size() >= 22);
@@ -1521,7 +1521,7 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 	}
 }
 
-TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 29 lethal puzzles solve against master AI")
+TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and all 32 puzzles solve against master AI")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const rules::CardCatalog catalog(pack.cards);
@@ -1594,16 +1594,18 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 	CHECK(has_drain);
 	CHECK(has_fetch);
 
-	// 2) Verify all 29 demo puzzles (9 easy, 10 medium, 10 hard) with progressive hints and par_actions.
-	REQUIRE(pack.puzzles.size() == 29);
+	// 2) Verify all 32 demo puzzles (10 easy, 11 medium, 11 hard, incl. 3 survive puzzles) with progressive hints and par_actions.
+	REQUIRE(pack.puzzles.size() == 32);
 	int easy_count = 0;
 	int medium_count = 0;
 	int hard_count = 0;
+	int survive_count = 0;
 	for (const world::PuzzleDef& p : pack.puzzles)
 	{
 		if (p.difficulty == world::PuzzleDifficulty::easy) ++easy_count;
 		else if (p.difficulty == world::PuzzleDifficulty::medium) ++medium_count;
 		else if (p.difficulty == world::PuzzleDifficulty::hard) ++hard_count;
+		if (p.goal == rules::PuzzleGoal::survive) ++survive_count;
 		CHECK(p.opponent_ai_tier == rules::AiDifficulty::master);
 		CHECK(p.reward_currency >= 0);
 		CHECK(p.turn_limit >= 1);
@@ -1613,9 +1615,10 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 		CHECK_FALSE(p.hints.empty());
 		CHECK(p.par_actions >= 1);
 	}
-	CHECK(easy_count == 9);
-	CHECK(medium_count == 10);
-	CHECK(hard_count == 10);
+	CHECK(easy_count == 10);
+	CHECK(medium_count == 11);
+	CHECK(hard_count == 11);
+	CHECK(survive_count == 3);
 
 	// Helper lambdas for replaying exact legal human moves vs master AI.
 	auto find_hand_idx = [](const rules::MatchState& m, int player, std::string_view card_id) -> std::size_t
@@ -1699,9 +1702,13 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 			}
 			if (rules::needs_blocker_declaration(m))
 			{
-				REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
-				++guard;
-				continue;
+				if (1 - m.active_player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				break;
 			}
 			if (rules::needs_attacker_declaration(m))
 			{
@@ -2387,22 +2394,300 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 			attack_with_all(m, tier);
 			finish_combat_and_settle(m, tier);
 		}
+		else if (p.id == "pz_survive_stack_bolt")
+		{
+			REQUIRE(p.goal == rules::PuzzleGoal::survive);
+			REQUIRE(p.starting_active_player == 1);
+			REQUIRE(m.stack.size() == 1);
+			REQUIRE(p.player.exile == std::vector<std::string>{ "demo_sun_mending" });
+
+			// Negative check: failing to respond to Cinder Bolt on the stack is lethal.
+			rules::MatchState pass_m = rules::create_puzzle_match(world::to_rules_puzzle_spec(p), catalog);
+			int neg_guard = 0;
+			while (!rules::match_over(pass_m) && pass_m.turn_number <= p.turn_limit && neg_guard < 100)
+			{
+				drain_opponent_ai(pass_m, tier);
+				if (rules::match_over(pass_m) || pass_m.turn_number > p.turn_limit) break;
+				if (rules::needs_blocker_declaration(pass_m))
+				{
+					REQUIRE(rules::declare_blockers(pass_m, catalog, 0, {}));
+				}
+				else if (pass_m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(pass_m, catalog, 0));
+				}
+				++neg_guard;
+			}
+			CHECK(rules::match_over(pass_m));
+			CHECK(pass_m.winner == 1);
+
+			// Positive solution: respond with Sunward Buckler targeting Ward Guard.
+			drain_opponent_ai(m, tier);
+			REQUIRE(m.stack.size() == 1);
+			const int guard_id = find_perm_id(m, 0, "demo_ward_guard");
+			cast_and_resolve(m, "demo_sunward_buckler", { rules::TargetKind::permanent, guard_id }, {}, tier);
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number <= p.turn_limit && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m) || m.turn_number > p.turn_limit) break;
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+				}
+				else if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+		}
+		else if (p.id == "pz_survive_fog_charge")
+		{
+			REQUIRE(p.goal == rules::PuzzleGoal::survive);
+			REQUIRE(p.starting_active_player == 1);
+			REQUIRE(m.phase == rules::Phase::combat_attackers);
+
+			// Negative check: even optimal single blocking leaves lethal damage through.
+			rules::MatchState pass_m = rules::create_puzzle_match(world::to_rules_puzzle_spec(p), catalog);
+			int neg_guard = 0;
+			while (!rules::match_over(pass_m) && pass_m.turn_number <= p.turn_limit && neg_guard < 100)
+			{
+				drain_opponent_ai(pass_m, tier);
+				if (rules::match_over(pass_m) || pass_m.turn_number > p.turn_limit) break;
+				if (rules::needs_blocker_declaration(pass_m))
+				{
+					const int sent = find_perm_id(pass_m, 0, "demo_aegis_sentinel");
+					const int brawler = find_perm_id(pass_m, 1, "demo_ember_brawler");
+					const std::array<rules::BlockAssignment, 1> blocks = { { { sent, brawler } } };
+					REQUIRE(rules::declare_blockers(pass_m, catalog, 0, blocks));
+				}
+				else if (pass_m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(pass_m, catalog, 0));
+				}
+				++neg_guard;
+			}
+			CHECK(rules::match_over(pass_m));
+			CHECK(pass_m.winner == 1);
+
+			// Positive solution: cast Canopy Haze during opponent's combat to prevent all combat damage.
+			drain_opponent_ai(m, tier);
+			if (rules::needs_blocker_declaration(m))
+			{
+				REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+			}
+			cast_and_resolve(m, "demo_canopy_haze", {}, {}, tier);
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number <= p.turn_limit && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m) || m.turn_number > p.turn_limit) break;
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+				}
+				else if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+		}
+		else if (p.id == "pz_survive_saga_minus")
+		{
+			REQUIRE(p.goal == rules::PuzzleGoal::survive);
+			REQUIRE(p.starting_active_player == 1);
+			REQUIRE(m.stack.size() == 1);
+			REQUIRE(p.player.exile == std::vector<std::string>{ "demo_ember_reprise" });
+			bool saw_saga_lore = false;
+			for (const auto& perm : m.battlefield)
+			{
+				if (perm.card_id == "demo_chronicle_of_dawn" && perm.saga_lore_counters == 1)
+				{
+					saw_saga_lore = true;
+				}
+			}
+			REQUIRE(saw_saga_lore);
+
+			// Negative check: answering only the bolt still loses to Mist Drake in the air.
+			rules::MatchState partial_m = rules::create_puzzle_match(world::to_rules_puzzle_spec(p), catalog);
+			drain_opponent_ai(partial_m, tier);
+			const int p_guard_id = find_perm_id(partial_m, 0, "demo_ward_guard");
+			cast_and_resolve(partial_m, "demo_sunward_buckler", { rules::TargetKind::permanent, p_guard_id }, {}, tier);
+			int neg_guard = 0;
+			while (!rules::match_over(partial_m) && partial_m.turn_number <= p.turn_limit && neg_guard < 100)
+			{
+				drain_opponent_ai(partial_m, tier);
+				if (rules::match_over(partial_m) || partial_m.turn_number > p.turn_limit) break;
+				if (rules::needs_blocker_declaration(partial_m))
+				{
+					REQUIRE(rules::declare_blockers(partial_m, catalog, 0, {}));
+				}
+				else if (partial_m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(partial_m, catalog, 0));
+				}
+				++neg_guard;
+			}
+			CHECK(rules::match_over(partial_m));
+			CHECK(partial_m.winner == 1);
+
+			// Positive solution: Sunward Buckler survives bolt AND Blight Mark finishes damaged Mist Drake.
+			drain_opponent_ai(m, tier);
+			const int guard_id = find_perm_id(m, 0, "demo_ward_guard");
+			const int drake_id = find_perm_id(m, 1, "demo_mist_drake");
+			cast_and_resolve(m, "demo_sunward_buckler", { rules::TargetKind::permanent, guard_id }, {}, tier);
+			cast_and_resolve(m, "demo_blight_mark", { rules::TargetKind::permanent, drake_id }, {}, tier);
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number <= p.turn_limit && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m) || m.turn_number > p.turn_limit) break;
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+				}
+				else if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+		}
 		else
 		{
 			FAIL("Unhandled puzzle id: " << p.id);
 		}
 
-		CHECK(rules::match_over(m));
-		CHECK(m.winner.has_value());
-		if (m.winner.has_value())
+		if (p.goal == rules::PuzzleGoal::survive)
 		{
-			CHECK(*m.winner == 0);
+			CHECK_FALSE(rules::match_over(m));
+			CHECK(m.turn_number > p.turn_limit);
+			CHECK(m.players[0].life > 0);
 		}
-		CHECK(m.turn_number <= p.turn_limit);
+		else
+		{
+			CHECK(rules::match_over(m));
+			CHECK(m.winner.has_value());
+			if (m.winner.has_value())
+			{
+				CHECK(*m.winner == 0);
+			}
+			CHECK(m.turn_number <= p.turn_limit);
+		}
 		++solved_count;
 	}
 
-	CHECK(solved_count == 29);
+	CHECK(solved_count == 32);
+}
+
+TEST_CASE("demo pack v4.0 showcase cards, clubs, props, secret challengers, and champion emblem")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	CHECK(pack.cards.size() == 192);
+	CHECK(pack.decks.size() == 37);
+
+	bool has_enters_plus = false;
+	bool has_prevent_next = false;
+	bool has_fog = false;
+	bool has_shield = false;
+	bool has_prot = false;
+	bool has_grants_prot = false;
+	bool has_minus = false;
+	bool has_stun = false;
+	bool has_charge_add = false;
+	bool has_charge_cost = false;
+	bool has_kw_counter = false;
+	bool has_leaves_trig = false;
+	bool has_cast_self = false;
+	bool has_cast_creature = false;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (!card.protection_colors.empty()) has_prot = true;
+		if (!card.grants_protection_colors.empty()) has_grants_prot = true;
+		for (const auto& rep : card.replacements)
+		{
+			if (rep.kind == rules::ReplacementKind::enters_with_plus_counters) has_enters_plus = true;
+			if (rep.kind == rules::ReplacementKind::prevent_next_damage) has_prevent_next = true;
+		}
+		auto scan_eff = [&](const rules::SpellEffect& eff)
+		{
+			if (eff.kind == rules::EffectKind::prevent_combat_damage) has_fog = true;
+			if (eff.kind == rules::EffectKind::add_shield_counters) has_shield = true;
+			if (eff.kind == rules::EffectKind::add_minus_counters) has_minus = true;
+			if (eff.kind == rules::EffectKind::add_stun_counters) has_stun = true;
+			if (eff.kind == rules::EffectKind::add_charge_counters) has_charge_add = true;
+			if (eff.kind == rules::EffectKind::add_keyword_counter) has_kw_counter = true;
+		};
+		scan_eff(card.effect);
+		for (const auto& eff : card.effects) scan_eff(eff);
+		for (const auto& ab : card.activated_abilities)
+		{
+			if (ab.charge_cost > 0) has_charge_cost = true;
+			scan_eff(ab.effect);
+			for (const auto& eff : ab.effects) scan_eff(eff);
+		}
+		for (const auto& trig : card.triggers)
+		{
+			if (trig.event == rules::TriggerEvent::when_leaves_battlefield) has_leaves_trig = true;
+			if (trig.event == rules::TriggerEvent::when_cast_self) has_cast_self = true;
+			if (trig.event == rules::TriggerEvent::when_cast_creature) has_cast_creature = true;
+			scan_eff(trig.effect);
+			for (const auto& eff : trig.effects) scan_eff(eff);
+		}
+	}
+	CHECK(has_enters_plus);
+	CHECK(has_prevent_next);
+	CHECK(has_fog);
+	CHECK(has_shield);
+	CHECK(has_prot);
+	CHECK(has_grants_prot);
+	CHECK(has_minus);
+	CHECK(has_stun);
+	CHECK(has_charge_add);
+	CHECK(has_charge_cost);
+	CHECK(has_kw_counter);
+	CHECK(has_leaves_trig);
+	CHECK(has_cast_self);
+	CHECK(has_cast_creature);
+
+	int secret_count = 0;
+	int regular_with_rematch = 0;
+	int total_props = 0;
+	bool champion_has_emblem = false;
+	for (const world::ClubDef& club : pack.clubs)
+	{
+		CHECK_FALSE(club.effective_master_modifiers().empty());
+		total_props += static_cast<int>(club.props.size());
+		for (const world::NpcDef& npc : club.npcs)
+		{
+			if (npc.unlock_condition.has_value())
+			{
+				++secret_count;
+				CHECK(npc.secret_slot.has_value());
+				CHECK(npc.unlock_condition->hidden_until_unlocked);
+				CHECK_FALSE(npc.post_defeat_greeting.empty());
+				CHECK_FALSE(npc.ambient_lines.empty());
+			}
+			else if (npc.role == world::NpcRole::member && !npc.rematch_deck_id.empty())
+			{
+				++regular_with_rematch;
+			}
+			if (npc.role == world::NpcRole::champion &&
+				!npc.rule_overrides.sides[1].emblems.empty())
+			{
+				champion_has_emblem = true;
+			}
+		}
+	}
+	CHECK(secret_count == 2);
+	CHECK(regular_with_rematch == 10);
+	CHECK(total_props >= 12);
+	CHECK(champion_has_emblem);
 }
 
 TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards")
@@ -2419,7 +2704,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 	CHECK(pack.limited_entry_fees.keeper_draft_fee == 200);
 	CHECK(pack.limited_entry_fees.keeper_sealed_fee == 250);
 
-	CHECK(pack.cards.size() == 180);
+	CHECK(pack.cards.size() == 192);
 	bool has_cost_modifier = false;
 	bool has_static_rule = false;
 	bool has_red_ward = false;
@@ -3277,7 +3562,7 @@ TEST_CASE("pack loader parses additive cup_bgm, puzzle_bgm, and victory_bgm audi
 	CHECK(omitted_pack.audio.victory_bgm.empty());
 }
 
-TEST_CASE("demo booster coverage covers all 12 colorless cards and 10 dual lands with no arbitrage")
+TEST_CASE("demo booster coverage covers all 14 colorless cards and 10 dual lands with no arbitrage")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.singles_pricing.common == 40);
@@ -3348,7 +3633,7 @@ TEST_CASE("demo booster coverage covers all 12 colorless cards and 10 dual lands
 			}
 		}
 	}
-	CHECK(colorless_count == 12);
+	CHECK(colorless_count == 14);
 	CHECK(dual_count == 10);
 	CHECK(basic_count == 5);
 

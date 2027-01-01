@@ -203,6 +203,9 @@ namespace manaclub::game
 		bool support_targeting_equip = false;
 		bool primary_confirm_active = false;
 		std::string modifier_short_tag;
+		int opp_emblem_count = 0;
+		int plr_emblem_count = 0;
+		std::vector<std::pair<std::string, std::string>> active_mode_rows;
 
 		std::vector<bool> modal_option_legal;
 		std::string x_cost_line;
@@ -214,10 +217,12 @@ namespace manaclub::game
 		std::string tutorial_hint;
 		std::string puzzle_diff_label;
 		int puzzle_turns_left = 0;
+		bool puzzle_is_survive = false;
 
 		std::string primary_label;
 		bool primary_enabled = false;
 		bool primary_accent = false;
+		bool primary_small_font = false;
 		bool left_visible = false;
 		std::string left_label;
 		bool left_enabled = false;
@@ -255,6 +260,18 @@ namespace manaclub::game
 		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
 		void set_modifier(rules::DuelModifier modifier) noexcept;
 		void set_skirmish_mode(bool skirmish) noexcept { this->skirmish_mode_ = skirmish; }
+		void set_seat_is_ai(int seat, bool is_ai) noexcept;
+		bool seat_is_ai(int seat) const noexcept;
+		void set_seat_ai_tier(int seat, rules::AiDifficulty tier) noexcept;
+		void set_spectator_mode(bool enabled) noexcept;
+		bool is_spectator_mode() const noexcept { return this->seat_is_ai_[0] && this->seat_is_ai_[1]; }
+		void set_spectator_paused(bool paused) noexcept;
+		bool spectator_paused() const noexcept { return this->spectator_paused_; }
+		void cycle_spectator_speed() noexcept;
+		int spectator_speed() const noexcept { return this->spectator_speed_; }
+		void toggle_spectator_peek_hands() noexcept;
+		bool spectator_peek_hands() const noexcept { return this->spectator_peek_hands_; }
+		void trigger_spectator_step() noexcept;
 		void set_safe_area_insets(float safe_top, float safe_bottom) noexcept;
 		void set_left_handed(bool left_handed) noexcept;
 		bool left_handed() const noexcept { return this->left_handed_; }
@@ -310,6 +327,17 @@ namespace manaclub::game
 			int damage = 0;
 			bool is_creature = false;
 			labrador::Vector2F last_center{};
+		};
+
+		struct StackItemSnapshot
+		{
+			int stack_id = 0;
+			int controller = 0;
+			std::string card_id;
+			rules::StackItemKind kind = rules::StackItemKind::spell;
+			rules::Target target{};
+			int source_permanent_id = 0;
+			int saga_chapter = 0;
 		};
 
 		enum class DragKind : std::uint8_t
@@ -393,6 +421,14 @@ namespace manaclub::game
 			bool large_text = false;
 			bool colorblind = false;
 			bool high_contrast = false;
+			bool spectator_mode = false;
+			bool spectator_paused = false;
+			int spectator_speed = 1;
+			bool spectator_peek_hands = false;
+			std::uint32_t modifier_bits = 0;
+			bool goldfish_mode = false;
+			std::size_t emblem_count_0 = 0;
+			std::size_t emblem_count_1 = 0;
 
 			bool operator==(const DuelViewCacheStamp&) const = default;
 		};
@@ -436,7 +472,35 @@ namespace manaclub::game
 		void push_puzzle_undo_snapshot();
 		bool pop_puzzle_undo_snapshot();
 		std::string compute_coach_hint() const;
-		void toggle_rules_help();
+		int human_seat() const noexcept { return (this->seat_is_ai_[0] && !this->seat_is_ai_[1]) ? 1 : 0; }
+		int opp_seat() const noexcept { return 1 - this->human_seat(); }
+		std::size_t human_seat_idx() const noexcept { return static_cast<std::size_t>(this->human_seat()); }
+		std::size_t opp_seat_idx() const noexcept { return static_cast<std::size_t>(this->opp_seat()); }
+		bool is_human_seat(int seat) const noexcept
+		{
+			return seat >= 0 && seat <= 1 && !this->seat_is_ai_[static_cast<std::size_t>(seat)];
+		}
+		bool is_ai_seat(int seat) const noexcept
+		{
+			return seat >= 0 && seat <= 1 && this->seat_is_ai_[static_cast<std::size_t>(seat)];
+		}
+		int active_ai_seat() const noexcept;
+		std::vector<RulesHelpRow> active_mode_row_views() const;
+		int active_mode_row_count() const noexcept
+		{
+			return static_cast<int>(this->view_cache_.active_mode_rows.size());
+		}
+		void update_foil_tilt(float dt, const PointerSnapshot& ptr, const UiInputSnapshot& ui);
+		bool handle_spectator_tap(const labrador::Vector2F& pos);
+		std::string describe_focus_for_aria() const;
+		void announce_aria_if_needed(bool nav_moved);
+		void announce_modal_state_if_changed();
+		void announce_inspector_card(
+			const rules::CardDef& def,
+			const rules::Permanent* perm,
+			std::string_view stack_summary,
+			std::string_view attached_summary) const;
+		void toggle_rules_help(int initial_tab = -1);
 		bool can_toggle_utility_modal() const noexcept;
 		void open_stack_picker(
 			StackPickerMode mode,
@@ -548,7 +612,18 @@ namespace manaclub::game
 		bool tutorial_mode_ = false;
 		bool puzzle_mode_ = false;
 		bool skirmish_mode_ = false;
+		std::array<bool, 2> seat_is_ai_{ false, true };
+		std::array<rules::AiDifficulty, 2> seat_ai_tiers_{ rules::AiDifficulty::veteran, rules::AiDifficulty::veteran };
+		bool spectator_paused_ = false;
+		bool spectator_step_requested_ = false;
+		int spectator_speed_ = 1;
+		bool spectator_peek_hands_ = false;
 		rules::DuelModifier modifier_ = rules::DuelModifier::none;
+		rules::ModifierFlags modifiers_{};
+		rules::MatchRuleOverrides rule_overrides_{};
+		bool goldfish_mode_ = false;
+		bool skirmish_has_sandbox_config_ = false;
+		rules::SandboxConfig skirmish_sandbox_config_{};
 		world::PuzzleDef puzzle_;
 		bool show_puzzle_hint_ = false;
 		std::string puzzle_wrapped_hint_;
@@ -664,6 +739,10 @@ namespace manaclub::game
 		std::vector<PermAnim> perm_flashes_;
 		std::vector<PermAnim> perm_pop_ins_;
 		std::vector<PermAnim> trigger_pulses_;
+		std::vector<StackItemSnapshot> last_stack_items_;
+		std::vector<int> last_attackers_;
+		std::vector<rules::BlockAssignment> last_blocks_;
+		std::size_t last_action_log_size_ = 0;
 
 		bool result_recorded_ = false;
 		world::DuelRewardSummary last_reward_;
@@ -675,5 +754,20 @@ namespace manaclub::game
 		CursorZone cursor_zone_ = CursorZone::hand;
 		std::size_t cursor_index_ = 0;
 		float focus_pulse_ = 0.0f;
+		labrador::Vector2F last_pointer_pos_{ logical_width * 0.5f, logical_height * 0.5f };
+		labrador::Vector2F foil_tilt_{ 0.0f, 0.0f };
+
+		// ARIA deduplication state (throttling/coalescing runs inside GameSession).
+		bool aria_initialized_ = false;
+		int last_aria_turn_ = -1;
+		int last_aria_active_player_ = -1;
+		rules::Phase last_aria_phase_ = rules::Phase::mulligan;
+		int last_aria_priority_player_ = -1;
+		DuelModalKind last_aria_modal_kind_ = DuelModalKind::none;
+		ChoiceOverlayKind last_aria_choice_overlay_ = ChoiceOverlayKind::none;
+		bool last_aria_peek_ = false;
+		int last_aria_help_tab_ = -1;
+		int last_aria_help_page_ = -1;
+		std::string last_aria_focus_text_;
 	};
 }

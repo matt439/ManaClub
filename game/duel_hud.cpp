@@ -738,6 +738,17 @@ namespace manaclub::game
 		draw_portrait_box(list, resources, small_font, assets,
 			model.opponent_portrait, model.opponent_name,
 			layout.opp_portrait_rect, pal, pal.border);
+		if (model.opponent_emblem_count > 0)
+		{
+			const std::string emb_lbl = "E" + std::to_string(model.opponent_emblem_count);
+			const labrador::RectangleF emb_rect(
+				layout.opp_portrait_rect.x + 1.0f,
+				layout.opp_portrait_rect.y + 1.0f,
+				std::min(layout.opp_portrait_rect.width - 2.0f, 16.0f),
+				9.0f);
+			draw_panel(list, emb_rect, labrador::Colour(8, 10, 14), pal.accent, 1.0f);
+			draw_centered_text(list, resources, small_font, emb_rect, emb_lbl, contrasting_ink(pal.accent));
+		}
 
 		if (model.projected_life_delta != 0)
 		{
@@ -1202,7 +1213,7 @@ namespace manaclub::game
 			const labrador::RectangleF avatar_rect = duel_player_avatar_rect(layout);
 			const std::string_view fallback_name = !model.player_name.empty()
 				? model.player_name
-				: std::string_view("YOU");
+				: (model.spectator_mode ? std::string_view("S0") : std::string_view("YOU"));
 			if (model.draw_avatar_chip != nullptr)
 			{
 				model.draw_avatar_chip(
@@ -1217,6 +1228,16 @@ namespace manaclub::game
 					model.equipped_avatar_id, fallback_name,
 					avatar_rect, pal, pal.accent);
 			}
+		}
+
+		if (model.player_emblem_count > 0)
+		{
+			const std::string emb_lbl = "E" + std::to_string(model.player_emblem_count);
+			const labrador::RectangleF emb_rect = mirror_rect_x(
+				labrador::RectangleF(22.0f, layout.player_life_rect.y - 3.0f, 16.0f, 9.0f),
+				layout.left_handed);
+			draw_panel(list, emb_rect, labrador::Colour(8, 10, 14), pal.accent, 1.0f);
+			draw_centered_text(list, resources, small_font, emb_rect, emb_lbl, contrasting_ink(pal.accent));
 		}
 
 		if (has_back)
@@ -1267,10 +1288,15 @@ namespace manaclub::game
 	{
 		if (model.puzzle_mode)
 		{
-			const labrador::Colour turns_col = model.puzzle_turns_left <= 1 ? pal.danger : pal.accent;
+			const labrador::Colour turns_col = model.puzzle_turns_left <= 1
+				? (model.puzzle_is_survive ? pal.success : pal.danger)
+				: pal.accent;
 			draw_panel(list, layout.puzzle_turns_rect, turns_col, pal.bg, 1.0f);
+			const std::string turns_lbl = (model.puzzle_is_survive ? "SURVIVE " : "WIN IN ") +
+				std::to_string(model.puzzle_turns_left);
 			draw_centered_text(list, resources, small_font, layout.puzzle_turns_rect,
-				"WIN IN " + std::to_string(model.puzzle_turns_left), turns_col);
+				truncate_text(resources, small_font, turns_lbl, layout.puzzle_turns_rect.width - 4.0f, model.camera_scale),
+				turns_col);
 			const std::string_view hint_lbl = !model.puzzle_hint_label.empty()
 				? model.puzzle_hint_label
 				: std::string_view("HINT");
@@ -1358,7 +1384,9 @@ namespace manaclub::game
 			: std::string_view("AUTO");
 		draw_button(list, resources, small_font, layout.ctrl_btn, ctrl_lbl,
 			pal, true, model.full_control, model.ctrl_accent);
-		draw_button(list, resources, mono_font, layout.pass_btn,
-			model.primary_label, pal, model.primary_enabled, false, model.primary_accent);
+		const labrador::FontHandle primary_font = model.primary_small_font ? small_font : mono_font;
+		draw_button(list, resources, primary_font, layout.pass_btn,
+			truncate_text(resources, primary_font, model.primary_label, layout.pass_btn.width - 6.0f, 1.0f),
+			pal, model.primary_enabled, false, model.primary_accent);
 	}
 }

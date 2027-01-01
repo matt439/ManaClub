@@ -70,6 +70,8 @@ namespace manaclub::game
 		bool projected_lethal = false;
 		float pulse_time = 0.0f;
 		bool reduce_motion = false;
+		int opponent_emblem_count = 0;
+		bool spectator_mode = false;
 	};
 
 	struct DuelHudCenterBarModel
@@ -98,6 +100,8 @@ namespace manaclub::game
 		std::optional<rules::ManaColor> undo_refund_color;
 		float pulse_time = 0.0f;
 		bool reduce_motion = false;
+		int opponent_emblem_count = 0;
+		bool spectator_mode = false;
 	};
 
 	using DuelAvatarChipDrawFn = void(*)(
@@ -136,6 +140,8 @@ namespace manaclub::game
 		std::string_view player_name;
 		DuelAvatarChipDrawFn draw_avatar_chip = nullptr;
 		const void* avatar_chip_ctx = nullptr;
+		int player_emblem_count = 0;
+		bool spectator_mode = false;
 	};
 
 	struct DuelHudBannerModel
@@ -152,6 +158,7 @@ namespace manaclub::game
 		bool puzzle_has_undo = false;
 		bool show_coach_banner = false;
 		std::string_view coach_hint;
+		bool puzzle_is_survive = false;
 	};
 
 	struct DuelHudBottomBarModel
@@ -173,6 +180,7 @@ namespace manaclub::game
 		std::string_view ctrl_label = "AUTO";
 		bool ctrl_accent = false;
 		std::string_view cast_shortfall_label;
+		bool primary_small_font = false;
 	};
 
 	const char* duel_phase_short_label(rules::Phase phase) noexcept;

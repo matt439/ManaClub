@@ -7,6 +7,33 @@
       "required_badges": 0,
       "is_champion": false,
       "badge_art": "badge_founders",
+      "master_modifier": "fast_start",
+      "props": [
+        {
+          "id": "founders_banner",
+          "kind": "banner",
+          "x": 1,
+          "y": 1,
+          "label": "Founders Pennant",
+          "tip_line": "Earning the Starter Crest unlocks the winding trail to Verdant Court."
+        },
+        {
+          "id": "founders_board",
+          "kind": "chalkboard",
+          "x": 2,
+          "y": 1,
+          "label": "Rule Notes",
+          "tip_line": "Tap lands for mana before casting spells. Flying blockers guard the skies!"
+        },
+        {
+          "id": "founders_shelf",
+          "kind": "bookshelf",
+          "x": 7,
+          "y": 1,
+          "label": "Club Charter",
+          "tip_line": "ManaClub began as a lantern-lit table for friendly duels and bold brews."
+        }
+      ],
       "npcs": [
         {
           "id": "club_host_rowan",
@@ -16,7 +43,14 @@
           "ai_tier": "rookie",
           "portrait": "npc_rowan",
           "deck_id": "rowan_hall_deck",
+          "rematch_deck_id": "rowan_rematch_deck",
           "greeting": "Welcome to ManaClub! Ready for a practice duel?",
+          "rematch_greeting": "Care to see the new frost tricks I picked up for the hall?",
+          "post_defeat_greeting": "Anytime you want to warm up, my table is open.",
+          "ambient_lines": [
+            "Check the chalkboard for tips!",
+            "A clean curve wins more games than luck."
+          ],
           "victory_line": "Clean lines! Keep watching the skies and you'll go far.",
           "defeat_line": "Good hustle. Remember to spend your mana before ending the turn!",
           "reward_currency": 50,
@@ -30,7 +64,10 @@
           "ai_tier": "rookie",
           "portrait": "npc_bren",
           "deck_id": "bren_ember_deck",
+          "rematch_deck_id": "bren_rematch_deck",
           "greeting": "Let's test your defenses against blazing speed!",
+          "rematch_greeting": "I forged a shield wall to back up my sparks this time!",
+          "post_defeat_greeting": "My rematch list runs hotter than ever.",
           "victory_line": "Whoa, you weathered the whole rush! Respect.",
           "defeat_line": "Too fast! Try holding back a sturdy blocker next round.",
           "reward_currency": 60
@@ -83,6 +120,25 @@
       "is_champion": false,
       "badge_art": "badge_verdant",
       "modifier": "fast_start",
+      "master_modifier": "emblem_power",
+      "props": [
+        {
+          "id": "verdant_planter",
+          "kind": "plant",
+          "x": 1,
+          "y": 1,
+          "label": "Lantern Fern",
+          "tip_line": "Fog and patience stall giant attackers until your Grove outgrows them."
+        },
+        {
+          "id": "verdant_sign",
+          "kind": "sign",
+          "x": 7,
+          "y": 1,
+          "label": "Court Notice",
+          "tip_line": "Fast Start favors bold early curves and efficient blockers."
+        }
+      ],
       "npcs": [
         {
           "id": "club_warden_sable",
@@ -92,7 +148,9 @@
           "ai_tier": "rookie",
           "portrait": "npc_sable",
           "deck_id": "sable_grove_deck",
+          "rematch_deck_id": "sable_rematch_deck",
           "greeting": "Shadow and thorn wait for the careless. Shall we duel?",
+          "rematch_greeting": "Fresh mist hangs over the briars—mind your swings.",
           "victory_line": "Your resolve cut straight through the briars.",
           "defeat_line": "Tread lightly—every scratch counts in duskwood.",
           "reward_currency": 80
@@ -105,7 +163,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_kestrel",
           "deck_id": "verdant_growth_deck",
+          "rematch_deck_id": "kestrel_rematch_deck",
           "greeting": "Watch how quickly a sapling outgrows the yard!",
+          "rematch_greeting": "Something huge woke beneath the roots. Ready to meet it?",
           "victory_line": "Sharp timing! You trimmed my growth right at the roots.",
           "defeat_line": "Once the canopy towers, it's hard to turn back.",
           "reward_currency": 85
@@ -158,6 +218,25 @@
       "is_champion": false,
       "badge_art": "badge_spire",
       "modifier": "emblem_draw",
+      "master_modifier": "turbo_mana",
+      "props": [
+        {
+          "id": "spire_shelf",
+          "kind": "bookshelf",
+          "x": 1,
+          "y": 1,
+          "label": "Sky Atlases",
+          "tip_line": "Stun counters keep tapped threats pinned across your foe's untap step."
+        },
+        {
+          "id": "spire_desk",
+          "kind": "desk",
+          "x": 7,
+          "y": 1,
+          "label": "Astrolabe Desk",
+          "tip_line": "Extra card draw rewards instants held open for your opponent's turn."
+        }
+      ],
       "npcs": [
         {
           "id": "club_scholar_lyra",
@@ -167,7 +246,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_lyra",
           "deck_id": "spire_fliers_deck",
+          "rematch_deck_id": "lyra_rematch_deck",
           "greeting": "The winds read every hand. Care to test your tempo?",
+          "rematch_greeting": "I etched new sky sigils across my margins—keep up!",
           "victory_line": "Remarkable! I never saw that line through the clouds.",
           "defeat_line": "Control the sky and the board follows.",
           "reward_currency": 100
@@ -180,7 +261,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_toren",
           "deck_id": "spire_burn_deck",
+          "rematch_deck_id": "toren_rematch_deck",
           "greeting": "Step back from the anvil—these sparks bite hard!",
+          "rematch_greeting": "My new bellows bring an ember storm before the first swing.",
           "victory_line": "Ha! Tempered steel beats reckless flame today.",
           "defeat_line": "Cinders leave no room for slow starts!",
           "reward_currency": 105
@@ -222,6 +305,38 @@
           ],
           "reward_currency": 170,
           "reward_booster_id": "spire_pack"
+        },
+        {
+          "id": "club_secret_celeste",
+          "name": "Celeste",
+          "title": "Starbound Archivist",
+          "role": "rival",
+          "ai_tier": "master",
+          "portrait": "npc_celeste",
+          "deck_id": "celeste_secret_deck",
+          "greeting": "A cup champion climbs above the weather line. Shall we chart the stars?",
+          "post_defeat_greeting": "The high chart stays open whenever you wish to rematch.",
+          "ambient_lines": [
+            "Frost and prism coils reward patient turns.",
+            "Every star in the atlas turns on timing."
+          ],
+          "victory_line": "Brilliant navigation! Your lines stayed clear above every squall.",
+          "defeat_line": "The high spire demands exact tempo. Try another orbit!",
+          "unlock_condition": {
+            "min_badges": 3,
+            "require_champion": false,
+            "min_tournaments_won": 1,
+            "min_win_streak": 0,
+            "min_collection_pct": 0,
+            "hidden_until_unlocked": true
+          },
+          "secret_slot": {
+            "x": 7,
+            "y": 2,
+            "facing": "left"
+          },
+          "reward_currency": 180,
+          "reward_booster_id": "spire_pack"
         }
       ]
     },
@@ -233,6 +348,25 @@
       "is_champion": false,
       "badge_art": "badge_vault",
       "modifier": "turbo_mana",
+      "master_modifier": "emblem_power",
+      "props": [
+        {
+          "id": "vault_brazier",
+          "kind": "brazier",
+          "x": 1,
+          "y": 1,
+          "label": "Violet Brazier",
+          "tip_line": "Minus counters defeat indestructible creatures by lowering toughness to 0."
+        },
+        {
+          "id": "vault_trophy",
+          "kind": "trophy_case",
+          "x": 7,
+          "y": 1,
+          "label": "Sealed Relics",
+          "tip_line": "Turbo Mana accelerates deep vaults—keep removal ready early."
+        }
+      ],
       "npcs": [
         {
           "id": "club_scribe_corin",
@@ -242,7 +376,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_corin",
           "deck_id": "vault_mill_deck",
+          "rematch_deck_id": "corin_rematch_deck",
           "greeting": "Every page lost brings your deck closer to silence.",
+          "rematch_greeting": "I wired a prism coil beside the shelves. Care to listen?",
           "victory_line": "You kept your focus right to the final card!",
           "defeat_line": "Once the archive empties, defeat writes itself.",
           "reward_currency": 120
@@ -255,7 +391,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_nyx",
           "deck_id": "vault_reanimate_deck",
+          "rematch_deck_id": "nyx_rematch_deck",
           "greeting": "Down here, nothing stays buried for long.",
+          "rematch_greeting": "Fresh wards and older curses—ready for round two?",
           "victory_line": "Clean counterplay! You shut my crypt right down.",
           "defeat_line": "Every fall only fuels the next rise.",
           "reward_currency": 125
@@ -308,6 +446,25 @@
       "is_champion": false,
       "badge_art": "badge_bastion",
       "modifier": "emblem_power",
+      "master_modifier": "emblem_draw",
+      "props": [
+        {
+          "id": "bastion_brazier",
+          "kind": "brazier",
+          "x": 1,
+          "y": 1,
+          "label": "Forge Hearth",
+          "tip_line": "Charge counters fuel repeatable relic strikes once warmed up."
+        },
+        {
+          "id": "bastion_banner",
+          "kind": "banner",
+          "x": 7,
+          "y": 1,
+          "label": "Bastion Standard",
+          "tip_line": "Shield counters absorb one lethal hit or destroy effect."
+        }
+      ],
       "npcs": [
         {
           "id": "club_captain_hela",
@@ -317,7 +474,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_hela",
           "deck_id": "bastion_soldier_deck",
+          "rematch_deck_id": "hela_rematch_deck",
           "greeting": "Stand shoulder to shoulder—our formation never breaks!",
+          "rematch_greeting": "Fresh shield counters across the entire front rank!",
           "victory_line": "You shattered a wall few duelists can scratch!",
           "defeat_line": "Together we are unyielding. Rally and try again.",
           "reward_currency": 140
@@ -330,7 +489,9 @@
           "ai_tier": "veteran",
           "portrait": "npc_bram",
           "deck_id": "bastion_artifact_deck",
+          "rematch_deck_id": "bram_rematch_deck",
           "greeting": "Gears, plates, and sparks—watch my workshop hum!",
+          "rematch_greeting": "Let's test my newly tuned prism coil against your best!",
           "victory_line": "Whoa, knocked the mainspring clean loose!",
           "defeat_line": "Steel beats haste every afternoon.",
           "reward_currency": 145
@@ -383,6 +544,25 @@
       "is_champion": true,
       "badge_art": "badge_citadel",
       "modifier": "turbo_mana",
+      "master_modifier": "emblem_power",
+      "props": [
+        {
+          "id": "citadel_trophy",
+          "kind": "trophy_case",
+          "x": 1,
+          "y": 1,
+          "label": "Hall of Crowns",
+          "tip_line": "Champions may enter Master League for tougher decks and modifiers."
+        },
+        {
+          "id": "citadel_sign",
+          "kind": "sign",
+          "x": 7,
+          "y": 1,
+          "label": "Summit Decree",
+          "tip_line": "Aurelius wields the Citadel Crest emblem during every title match."
+        }
+      ],
       "npcs": [
         {
           "id": "club_champion_aurelius",
@@ -395,8 +575,41 @@
           "rematch_deck_id": "champion_rematch_deck",
           "greeting": "Five crests shine upon your coat. Let our final match echo across the Citadel!",
           "rematch_greeting": "You wear the crown well. Let us test it against my finest brew!",
+          "post_defeat_greeting": "The balcony stays bright for a true champion's rematch.",
+          "ambient_lines": [
+            "Every crest tells a story of disciplined play.",
+            "Mind the Citadel Crest emblem—my guard endures."
+          ],
           "victory_line": "Magnificent! A new champion claims the Citadel Crown!",
           "defeat_line": "You fought with heart. Refine your craft and meet me at the summit again.",
+          "rule_overrides": {
+            "sides": [
+              {},
+              {
+                "emblems": [
+                  {
+                    "id": "citadel_dawn_crest",
+                    "label": "Citadel Crest",
+                    "static_buffs": [
+                      {
+                        "scope": "friendly_creatures",
+                        "toughness_delta": 1
+                      }
+                    ],
+                    "triggers": [
+                      {
+                        "event": "at_upkeep",
+                        "effect": {
+                          "kind": "gain_life",
+                          "amount": 1
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
           "dialogue_variants": [
             {
               "trigger": "first_meet",
@@ -420,6 +633,38 @@
             }
           ],
           "reward_currency": 350,
+          "reward_booster_id": "citadel_pack"
+        },
+        {
+          "id": "club_secret_vorn",
+          "name": "Vorn",
+          "title": "Iron Chronicler",
+          "role": "rival",
+          "ai_tier": "master",
+          "portrait": "npc_vorn",
+          "deck_id": "vorn_secret_deck",
+          "greeting": "Only a reigning Champion on a winning streak draws me from the archives.",
+          "post_defeat_greeting": "Still holding the crown? My iron ledger awaits another entry.",
+          "ambient_lines": [
+            "Protection and shield counters bend the longest duels.",
+            "Every victory enters the Chronicle in gold ink."
+          ],
+          "victory_line": "Steel meets steel—and your deck holds the edge!",
+          "defeat_line": "Well fought, Champion. Sharpen your answers and return.",
+          "unlock_condition": {
+            "min_badges": 5,
+            "require_champion": true,
+            "min_tournaments_won": 0,
+            "min_win_streak": 3,
+            "min_collection_pct": 0,
+            "hidden_until_unlocked": true
+          },
+          "secret_slot": {
+            "x": 2,
+            "y": 2,
+            "facing": "right"
+          },
+          "reward_currency": 260,
           "reward_booster_id": "citadel_pack"
         }
       ]

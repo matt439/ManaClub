@@ -1706,6 +1706,203 @@
           "demo_island"
         ]
       }
+    },
+    {
+      "id": "pz_survive_stack_bolt",
+      "title": "Hold the Line",
+      "difficulty": "easy",
+      "goal": "survive",
+      "description": "A lethal bolt is on the stack. Respond at instant speed to survive Turn 1.",
+      "hint": "Cast Sunward Buckler on Ward Guard while Cinder Bolt is on the stack!",
+      "hints": [
+        "Your opponent's Cinder Bolt deals 2 damage, which drops your life to 0.",
+        "Instants can be cast in response before the top spell on the stack resolves.",
+        "Cast Sunward Buckler on Ward Guard while Cinder Bolt is on the stack!"
+      ],
+      "par_actions": 1,
+      "reward_currency": 35,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "starting_active_player": 1,
+      "opponent_ai_tier": "master",
+      "starting_stack": [
+        {
+          "card_id": "demo_cinder_bolt",
+          "controller": 1,
+          "target": {
+            "kind": "player",
+            "id": 0
+          }
+        }
+      ],
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_sunward_buckler"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_ward_guard"
+          }
+        ],
+        "graveyard": [],
+        "exile": [
+          "demo_sun_mending"
+        ],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 10,
+        "hand": [],
+        "battlefield": [],
+        "graveyard": [],
+        "exile": [],
+        "library": [
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_survive_fog_charge",
+      "title": "Veil of Leaves",
+      "difficulty": "medium",
+      "goal": "survive",
+      "description": "Two heavy attackers threaten lethal damage. Survive their combat step!",
+      "hint": "Wait for combat, then cast Canopy Haze to prevent all combat damage this turn!",
+      "hints": [
+        "Blocking Ember Brawler still leaves Elder Behemoth hitting for 4 lethal damage.",
+        "Aegis Sentinel's shield counter protects it, not your life total.",
+        "Wait for combat, then cast Canopy Haze to prevent all combat damage this turn!"
+      ],
+      "par_actions": 1,
+      "reward_currency": 50,
+      "turn_limit": 1,
+      "starting_phase": "combat_attackers",
+      "starting_active_player": 1,
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 4,
+        "hand": [
+          "demo_canopy_haze"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_aegis_sentinel",
+            "shield_counters": 1
+          }
+        ],
+        "graveyard": [],
+        "exile": [
+          "demo_sun_mending"
+        ],
+        "library": [
+          "demo_forest"
+        ]
+      },
+      "opponent": {
+        "life": 12,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_ember_brawler"
+          },
+          {
+            "card_id": "demo_elder_behemoth"
+          }
+        ],
+        "graveyard": [],
+        "exile": [],
+        "library": [
+          "demo_mountain"
+        ]
+      }
+    },
+    {
+      "id": "pz_survive_saga_minus",
+      "title": "Two-Front Defense",
+      "difficulty": "hard",
+      "goal": "survive",
+      "description": "Answer both a lethal bolt on the stack and a flying attacker to survive Turn 1.",
+      "hint": "Cast Sunward Buckler on Ward Guard to survive Cinder Bolt, and Blight Mark on Mist Drake to shrink its power to 0!",
+      "hints": [
+        "Surviving Cinder Bolt leaves you at 2 life—still dead to Mist Drake in the air.",
+        "Ward Guard cannot block flying creatures, so weaken or remove Mist Drake directly.",
+        "Cast Sunward Buckler on Ward Guard to survive Cinder Bolt, and Blight Mark on Mist Drake to shrink its power to 0!"
+      ],
+      "par_actions": 2,
+      "reward_currency": 65,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "starting_active_player": 1,
+      "opponent_ai_tier": "master",
+      "starting_stack": [
+        {
+          "card_id": "demo_cinder_bolt",
+          "controller": 1,
+          "target": {
+            "kind": "player",
+            "id": 0
+          }
+        }
+      ],
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_sunward_buckler",
+          "demo_blight_mark"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_ward_guard"
+          },
+          {
+            "card_id": "demo_chronicle_of_dawn",
+            "saga_lore_counters": 1
+          }
+        ],
+        "graveyard": [],
+        "exile": [
+          "demo_ember_reprise"
+        ],
+        "library": [
+          "demo_swamp"
+        ]
+      },
+      "opponent": {
+        "life": 10,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_mist_drake",
+            "damage": 1
+          }
+        ],
+        "graveyard": [],
+        "exile": [],
+        "library": [
+          "demo_island"
+        ]
+      }
     }
   ]
 }

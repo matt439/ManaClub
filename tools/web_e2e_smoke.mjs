@@ -1364,12 +1364,14 @@ async function dispatchKeyTap(cdp, keySpec, timeoutMs) {
   await cdp.send('Input.dispatchKeyEvent', {
     type: 'keyDown',
     ...base,
+    ...(keySpec.modifiers ? { modifiers: keySpec.modifiers } : {}),
     ...(keySpec.text !== undefined ? { text: keySpec.text } : {}),
   }, timeoutMs);
   await delay(30);
   await cdp.send('Input.dispatchKeyEvent', {
     type: 'keyUp',
     ...base,
+    ...(keySpec.modifiers ? { modifiers: keySpec.modifiers } : {}),
   }, timeoutMs);
 }
 
@@ -2955,6 +2957,420 @@ async function runFullE2eChecks({
   } catch (err) {
     record('Bridge modal (paste/copy/focus)', false, err?.message || String(err));
     record('Modal Copy/Paste & key isolation', false, err?.message || String(err));
+  }
+
+  // 5b. Visually hidden .sr-only ARIA live regions & ManaClubBridge.announce normalization/dedup.
+  try {
+    const ariaResult = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const polite = document.getElementById('mc-aria-polite');
+          const assertive = document.getElementById('mc-aria-assertive');
+          const mainEl = document.querySelector('main');
+          const backdrop = document.getElementById('mc-modal-backdrop');
+          const bridge = window.ManaClubBridge;
+          if (!polite || !assertive) {
+            return { ok: false, reason: 'missing #mc-aria-polite or #mc-aria-assertive' };
+          }
+          const describe = (el) => {
+            const st = getComputedStyle(el);
+            return {
+              hasSrOnly: el.classList.contains('sr-only'),
+              role: el.getAttribute('role') || '',
+              ariaLive: el.getAttribute('aria-live') || '',
+              ariaAtomic: el.getAttribute('aria-atomic') || '',
+              outsideMain: Boolean(!mainEl || !mainEl.contains(el)),
+              outsideModal: Boolean(!backdrop || !backdrop.contains(el)),
+              position: st.position,
+              width: st.width,
+              height: st.height,
+              overflow: st.overflow,
+              pointerEvents: st.pointerEvents,
+              clipPath: st.clipPath || ''
+            };
+          };
+          const politeMeta = describe(polite);
+          const assertiveMeta = describe(assertive);
+          const hasAnnounce = Boolean(bridge && typeof bridge.announce === 'function');
+          let politeAccepted = false;
+          let politeRepeatSuppressed = false;
+          let assertiveAccepted = false;
+          let politeText = '';
+          let assertiveText = '';
+          const prevPolite = polite.textContent;
+          const prevAssertive = assertive.textContent;
+          try {
+            if (hasAnnounce) {
+              politeAccepted = bridge.announce('  Turn\\n1\\tMain  Phase  ', false);
+              politeText = polite.textContent || '';
+              politeRepeatSuppressed = bridge.announce('Turn 1 Main Phase', false) === false;
+              assertiveAccepted = bridge.announce('Turn 1 Main Phase', true);
+              assertiveText = assertive.textContent || '';
+            }
+          } finally {
+            polite.textContent = prevPolite;
+            assertive.textContent = prevAssertive;
+          }
+          return {
+            ok: true,
+            politeMeta,
+            assertiveMeta,
+            hasAnnounce,
+            politeAccepted,
+            politeRepeatSuppressed,
+            assertiveAccepted,
+            politeText,
+            assertiveText
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { ok: false, reason: 'no evaluation result' };
+
+    const issues = [];
+    if (!ariaResult.ok) {
+      issues.push(ariaResult.reason || 'ARIA probe failed');
+    } else {
+      const checkRegion = (label, meta, expectedRole, expectedLive) => {
+        if (!meta.hasSrOnly) issues.push(`${label} missing .sr-only class`);
+        if (meta.role !== expectedRole) issues.push(`${label} role="${meta.role}" (expected "${expectedRole}")`);
+        if (meta.ariaLive !== expectedLive) issues.push(`${label} aria-live="${meta.ariaLive}" (expected "${expectedLive}")`);
+        if (meta.ariaAtomic !== 'true') issues.push(`${label} aria-atomic="${meta.ariaAtomic}" (expected "true")`);
+        if (!meta.outsideMain) issues.push(`${label} must sit outside <main>`);
+        if (!meta.outsideModal) issues.push(`${label} must sit outside #mc-modal-backdrop`);
+        if (meta.position !== 'absolute') issues.push(`${label} position="${meta.position}"`);
+        if (meta.width !== '1px' || meta.height !== '1px') issues.push(`${label} size=${meta.width}x${meta.height}`);
+        if (meta.overflow !== 'hidden') issues.push(`${label} overflow="${meta.overflow}"`);
+        if (meta.pointerEvents !== 'none') issues.push(`${label} pointer-events="${meta.pointerEvents}"`);
+      };
+      checkRegion('#mc-aria-polite', ariaResult.politeMeta, 'status', 'polite');
+      checkRegion('#mc-aria-assertive', ariaResult.assertiveMeta, 'alert', 'assertive');
+      if (!ariaResult.hasAnnounce) {
+        issues.push('window.ManaClubBridge.announce missing');
+      } else {
+        if (!ariaResult.politeAccepted || ariaResult.politeText !== 'Turn 1 Main Phase') {
+          issues.push(`polite announce mismatch (accepted=${ariaResult.politeAccepted}, text="${ariaResult.politeText}")`);
+        }
+        if (!ariaResult.politeRepeatSuppressed) {
+          issues.push('polite repeat within 250ms was not suppressed');
+        }
+        if (!ariaResult.assertiveAccepted || ariaResult.assertiveText !== 'Turn 1 Main Phase') {
+          issues.push(`assertive independence failed (accepted=${ariaResult.assertiveAccepted}, text="${ariaResult.assertiveText}")`);
+        }
+      }
+    }
+
+    record(
+      'ARIA live regions (.sr-only)',
+      issues.length === 0,
+      issues.length === 0
+        ? 'polite(role=status) + assertive(role=alert) .sr-only outside <main>/modal, announce normalized & deduped'
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('ARIA live regions (.sr-only)', false, err?.message || String(err));
+  }
+
+  // 5c. #mc-modal keyboard focus trap (Tab / Shift+Tab wrap, focusin recovery, aria-hidden, Escape -> #canvas).
+  try {
+    const trapIssues = [];
+    const openPaste = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const modal = document.getElementById('mc-modal');
+          const backdrop = document.getElementById('mc-modal-backdrop');
+          const mainEl = document.querySelector('main');
+          const canvas = document.getElementById('canvas');
+          const textarea = document.getElementById('mc-modal-textarea');
+          if (!modal || !backdrop || !mainEl || !canvas || !textarea) {
+            return { ok: false, reason: 'missing modal/main/canvas/textarea' };
+          }
+          window.__mcE2eTrapCanvasKeys = [];
+          window.__mcE2eTrapWindowKeys = [];
+          window.__mcE2eTrapCanvasFn = (ev) => {
+            window.__mcE2eTrapCanvasKeys.push({ type: ev.type, key: ev.key });
+          };
+          window.__mcE2eTrapWindowFn = (ev) => {
+            window.__mcE2eTrapWindowKeys.push({ type: ev.type, key: ev.key });
+          };
+          for (const evtName of ['keydown', 'keyup', 'keypress']) {
+            canvas.addEventListener(evtName, window.__mcE2eTrapCanvasFn);
+            window.addEventListener(evtName, window.__mcE2eTrapWindowFn);
+          }
+          window.ManaClubBridge.requestPasteText('Focus Trap Probe', 'MC1:TRAP', () => {});
+          return {
+            ok: true,
+            modalTabIndex: modal.getAttribute('tabindex'),
+            modalRole: modal.getAttribute('role'),
+            ariaModal: modal.getAttribute('aria-modal')
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { ok: false, reason: 'no evaluation result' };
+
+    if (!openPaste.ok) {
+      throw new Error(openPaste.reason || 'focus trap setup failed');
+    }
+    await delay(80);
+
+    const readFocus = async () => (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const modal = document.getElementById('mc-modal');
+          const mainEl = document.querySelector('main');
+          const backdrop = document.getElementById('mc-modal-backdrop');
+          const textarea = document.getElementById('mc-modal-textarea');
+          const active = document.activeElement;
+          return {
+            activeId: active ? (active.id || active.tagName.toLowerCase()) : '',
+            insideModal: Boolean(modal && active && modal.contains(active)),
+            mainAriaHidden: mainEl ? mainEl.getAttribute('aria-hidden') : null,
+            modalHidden: Boolean(backdrop && backdrop.hidden),
+            describedBy: textarea ? textarea.getAttribute('aria-describedby') : null
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+
+    if (openPaste.modalTabIndex !== '-1' || openPaste.modalRole !== 'dialog' || openPaste.ariaModal !== 'true') {
+      trapIssues.push(`#mc-modal attrs invalid (${JSON.stringify(openPaste)})`);
+    }
+
+    const startState = await readFocus();
+    if (startState.modalHidden || startState.activeId !== 'mc-modal-textarea' || !startState.insideModal) {
+      trapIssues.push(`paste initial focus invalid (${JSON.stringify(startState)})`);
+    }
+    if (startState.mainAriaHidden !== 'true') {
+      trapIssues.push(`<main> aria-hidden="${startState.mainAriaHidden}" while modal open`);
+    }
+    if (startState.describedBy !== 'mc-modal-hint') {
+      trapIssues.push(`textarea aria-describedby="${startState.describedBy}" (expected "mc-modal-hint")`);
+    }
+
+    const expectedPasteOrder = [
+      'mc-modal-copy',
+      'mc-modal-paste',
+      'mc-modal-cancel',
+      'mc-modal-submit',
+      'mc-modal-textarea',
+    ];
+    for (const expectedId of expectedPasteOrder) {
+      await dispatchKeyTap(cdp, { key: 'Tab', code: 'Tab', vk: 9 }, remainingMs());
+      await delay(30);
+      const snap = await readFocus();
+      if (!snap.insideModal || snap.activeId !== expectedId) {
+        trapIssues.push(`Tab expected "${expectedId}", got "${snap.activeId}" (inside=${snap.insideModal})`);
+        break;
+      }
+    }
+
+    // Shift+Tab from textarea wraps backward to submit, then cancel.
+    await dispatchKeyTap(cdp, { key: 'Tab', code: 'Tab', vk: 9, modifiers: 8 }, remainingMs());
+    await delay(30);
+    const shiftWrap = await readFocus();
+    if (!shiftWrap.insideModal || shiftWrap.activeId !== 'mc-modal-submit') {
+      trapIssues.push(`Shift+Tab wrap expected "mc-modal-submit", got "${shiftWrap.activeId}" (inside=${shiftWrap.insideModal})`);
+    }
+    await dispatchKeyTap(cdp, { key: 'Tab', code: 'Tab', vk: 9, modifiers: 8 }, remainingMs());
+    await delay(30);
+    const shiftPrev = await readFocus();
+    if (!shiftPrev.insideModal || shiftPrev.activeId !== 'mc-modal-cancel') {
+      trapIssues.push(`Shift+Tab prev expected "mc-modal-cancel", got "${shiftPrev.activeId}" (inside=${shiftPrev.insideModal})`);
+    }
+
+    // Escape attempt via programmatic focus(#canvas) must be pulled back into #mc-modal.
+    const recovery = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const canvas = document.getElementById('canvas');
+          const modal = document.getElementById('mc-modal');
+          canvas.focus();
+          return {
+            activeId: document.activeElement ? document.activeElement.id : '',
+            insideModal: Boolean(modal && modal.contains(document.activeElement))
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (!recovery.insideModal) {
+      trapIssues.push(`focusin trap failed to recover focus (got "${recovery.activeId}")`);
+    }
+
+    // Check zero leaked Tab/Shift+Tab/Escape keydowns while modal is open (Escape keyUp fires on #canvas after close).
+    const leakedBeforeEsc = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => ({
+          canvas: (window.__mcE2eTrapCanvasKeys || []).length,
+          window: (window.__mcE2eTrapWindowKeys || []).length
+        }))()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (leakedBeforeEsc.canvas !== 0 || leakedBeforeEsc.window !== 0) {
+      trapIssues.push(`paste focus-trap leaked keys (canvas=${leakedBeforeEsc.canvas}, window=${leakedBeforeEsc.window})`);
+    }
+
+    // Escape closes modal, clears aria-hidden on <main>, and returns focus to #canvas.
+    await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
+    await delay(60);
+    const afterPasteClose = await readFocus();
+    if (!afterPasteClose.modalHidden) {
+      trapIssues.push('Escape did not close paste modal during focus-trap check');
+    }
+    if (afterPasteClose.mainAriaHidden !== null) {
+      trapIssues.push(`<main> aria-hidden="${afterPasteClose.mainAriaHidden}" after close`);
+    }
+    if (afterPasteClose.activeId !== 'canvas') {
+      trapIssues.push(`focus after Escape="${afterPasteClose.activeId}" (expected "canvas")`);
+    }
+
+    // Read-only mode must skip hidden #mc-modal-paste and still wrap Tab back to textarea.
+    const roOpened = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(async () => {
+          window.__mcE2eTrapCanvasKeys = [];
+          window.__mcE2eTrapWindowKeys = [];
+          const clip = navigator.clipboard;
+          const ownDesc = clip ? Object.getOwnPropertyDescriptor(clip, 'writeText') : undefined;
+          const proto = clip ? Object.getPrototypeOf(clip) : null;
+          const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'writeText') : undefined;
+          let restore = null;
+          if (clip) {
+            try {
+              Object.defineProperty(clip, 'writeText', {
+                configurable: true,
+                writable: true,
+                value: () => Promise.reject(new Error('trap ro fallback'))
+              });
+              restore = () => {
+                try {
+                  if (ownDesc) Object.defineProperty(clip, 'writeText', ownDesc);
+                  else delete clip.writeText;
+                } catch (_e) {}
+              };
+            } catch (_e) {
+              if (proto && protoDesc && protoDesc.configurable) {
+                Object.defineProperty(proto, 'writeText', {
+                  configurable: true,
+                  writable: true,
+                  value: () => Promise.reject(new Error('trap ro fallback'))
+                });
+                restore = () => {
+                  try { Object.defineProperty(proto, 'writeText', protoDesc); } catch (_e2) {}
+                };
+              }
+            }
+          }
+          try {
+            window.ManaClubBridge.copyText('MC1:RO_TRAP');
+            await new Promise((r) => setTimeout(r, 100));
+            const backdrop = document.getElementById('mc-modal-backdrop');
+            return Boolean(backdrop && !backdrop.hidden);
+          } finally {
+            if (restore) restore();
+          }
+        })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value === true;
+    if (!roOpened) {
+      trapIssues.push('read-only copy fallback modal failed to open');
+    } else {
+      const expectedRoOrder = [
+        'mc-modal-copy',
+        'mc-modal-cancel',
+        'mc-modal-submit',
+        'mc-modal-textarea',
+      ];
+      for (const expectedId of expectedRoOrder) {
+        await dispatchKeyTap(cdp, { key: 'Tab', code: 'Tab', vk: 9 }, remainingMs());
+        await delay(30);
+        const snap = await readFocus();
+        if (!snap.insideModal || snap.activeId !== expectedId) {
+          trapIssues.push(`RO Tab expected "${expectedId}", got "${snap.activeId}" (inside=${snap.insideModal})`);
+          break;
+        }
+      }
+      const leakedRo = (await cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => ({
+            canvas: (window.__mcE2eTrapCanvasKeys || []).length,
+            window: (window.__mcE2eTrapWindowKeys || []).length
+          }))()`,
+          returnByValue: true,
+        },
+        remainingMs()
+      )).result?.value || {};
+      if (leakedRo.canvas !== 0 || leakedRo.window !== 0) {
+        trapIssues.push(`RO focus-trap leaked keys (canvas=${leakedRo.canvas}, window=${leakedRo.window})`);
+      }
+      await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
+      await delay(60);
+      const afterRoClose = await readFocus();
+      if (!afterRoClose.modalHidden || afterRoClose.activeId !== 'canvas' || afterRoClose.mainAriaHidden !== null) {
+        trapIssues.push(`RO close state invalid (${JSON.stringify(afterRoClose)})`);
+      }
+    }
+
+    const leaked = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const canvas = document.getElementById('canvas');
+          const leakedKeydowns = (window.__mcE2eTrapCanvasKeys || []).filter((k) => k.type === 'keydown').length +
+            (window.__mcE2eTrapWindowKeys || []).filter((k) => k.type === 'keydown').length;
+          for (const evtName of ['keydown', 'keyup', 'keypress']) {
+            if (canvas && window.__mcE2eTrapCanvasFn) {
+              canvas.removeEventListener(evtName, window.__mcE2eTrapCanvasFn);
+            }
+            if (window.__mcE2eTrapWindowFn) {
+              window.removeEventListener(evtName, window.__mcE2eTrapWindowFn);
+            }
+          }
+          delete window.__mcE2eTrapCanvasFn;
+          delete window.__mcE2eTrapWindowFn;
+          delete window.__mcE2eTrapCanvasKeys;
+          delete window.__mcE2eTrapWindowKeys;
+          const backdrop = document.getElementById('mc-modal-backdrop');
+          if (backdrop && !backdrop.hidden) {
+            document.getElementById('mc-modal-cancel').click();
+          }
+          return { leakedKeydowns };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (leaked.leakedKeydowns !== 0) {
+      trapIssues.push(`focus-trap leaked keydowns=${leaked.leakedKeydowns}`);
+    }
+
+    record(
+      'Modal focus trap (Tab/Shift+Tab)',
+      trapIssues.length === 0,
+      trapIssues.length === 0
+        ? 'paste+RO Tab/Shift+Tab wrap ok, focusin recovery ok, aria-hidden toggled, Escape->#canvas, 0 leaked keys'
+        : trapIssues.join('; ')
+    );
+  } catch (err) {
+    record('Modal focus trap (Tab/Shift+Tab)', false, err?.message || String(err));
   }
 
   // 6. Landscape 844x390 #mc-rotate-overlay appearance & "Continue Anyway" dismissal.

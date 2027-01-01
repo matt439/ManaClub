@@ -783,7 +783,7 @@ namespace manaclub::rules
 		bool is_token = false;
 		int plus_one_counters = 0;
 		int damage = 0;
-		std::vector<std::string> attached_card_ids;
+		std::vector<std::string> attached_card_ids{};
 		int minus_one_counters = 0;
 		int saga_lore_counters = 0;
 		int shield_counters = 0;

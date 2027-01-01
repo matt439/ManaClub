@@ -68,8 +68,8 @@ namespace manaclub::game
 		bool blocks_movement = true;
 		bool inspectable = true;
 		// Additive pack-authored ClubProp metadata (Wave 3C / Milestone 11A):
-		std::string id;
-		std::string sprite_key;
+		std::string id{};
+		std::string sprite_key{};
 		std::optional<world::ClubPropKind> club_prop_kind{};
 	};
 

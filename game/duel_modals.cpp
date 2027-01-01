@@ -1031,9 +1031,13 @@ namespace manaclub::game
 		}
 	}
 
-	int rules_help_pages_for_tab(int tab) noexcept
+	int rules_help_pages_for_tab(int tab, int extra_mode_rows) noexcept
 	{
-		const std::size_t n = rules_help_rows_for_tab(tab).size();
+		const int clamped_tab = std::clamp(tab, 0, rules_help_tab_count - 1);
+		const std::size_t extra = (clamped_tab == 3 && extra_mode_rows > 0)
+			? static_cast<std::size_t>(extra_mode_rows)
+			: std::size_t{ 0 };
+		const std::size_t n = rules_help_rows_for_tab(clamped_tab).size() + extra;
 		return std::max(1, static_cast<int>(
 			(n + static_cast<std::size_t>(rules_help_rows_per_page) - 1u) /
 			static_cast<std::size_t>(rules_help_rows_per_page)));
@@ -1131,10 +1135,11 @@ namespace manaclub::game
 	RulesHelpAction handle_rules_help_tap(
 		const RulesHelpLayout& layout,
 		RulesHelpModalData& state,
-		const labrador::Vector2F& pos) noexcept
+		const labrador::Vector2F& pos,
+		int extra_mode_rows) noexcept
 	{
 		state.tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
-		const int pages = rules_help_pages_for_tab(state.tab);
+		const int pages = rules_help_pages_for_tab(state.tab, extra_mode_rows);
 		state.page = std::clamp(state.page, 0, pages - 1);
 
 		if (contains(layout.close_btn, pos) || !contains(layout.frame, pos))
@@ -1169,14 +1174,15 @@ namespace manaclub::game
 
 	bool handle_rules_help_wheel(
 		RulesHelpModalData& state,
-		float wheel_delta) noexcept
+		float wheel_delta,
+		int extra_mode_rows) noexcept
 	{
 		if (std::abs(wheel_delta) <= 0.001f)
 		{
 			return false;
 		}
 		state.tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
-		const int pages = rules_help_pages_for_tab(state.tab);
+		const int pages = rules_help_pages_for_tab(state.tab, extra_mode_rows);
 		if (pages <= 1)
 		{
 			return false;
@@ -1193,10 +1199,11 @@ namespace manaclub::game
 
 	RulesHelpAction handle_rules_help_nav(
 		RulesHelpModalData& state,
-		const UiInputSnapshot& ui) noexcept
+		const UiInputSnapshot& ui,
+		int extra_mode_rows) noexcept
 	{
 		state.tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
-		const int pages = rules_help_pages_for_tab(state.tab);
+		const int pages = rules_help_pages_for_tab(state.tab, extra_mode_rows);
 		state.page = std::clamp(state.page, 0, pages - 1);
 		state.cursor = std::clamp(state.cursor, 0, rules_help_cursor_close);
 
@@ -1295,12 +1302,24 @@ namespace manaclub::game
 		float view_height,
 		float safe_top,
 		float safe_bottom,
-		float camera_scale)
+		float camera_scale,
+		std::span<const RulesHelpRow> extra_mode_rows)
 	{
 		const RulesHelpLayout hl = compute_rules_help_layout(view_height, safe_top, safe_bottom);
 		const int cur_tab = std::clamp(state.tab, 0, rules_help_tab_count - 1);
-		const std::span<const RulesHelpRow> rows = rules_help_rows_for_tab(cur_tab);
-		const int pages = rules_help_pages_for_tab(cur_tab);
+		const std::span<const RulesHelpRow> base_rows = rules_help_rows_for_tab(cur_tab);
+		const bool prepend_extra = (cur_tab == 3 && !extra_mode_rows.empty());
+		std::vector<RulesHelpRow> combined_rows;
+		std::span<const RulesHelpRow> rows = base_rows;
+		if (prepend_extra)
+		{
+			combined_rows.reserve(extra_mode_rows.size() + base_rows.size());
+			combined_rows.insert(combined_rows.end(), extra_mode_rows.begin(), extra_mode_rows.end());
+			combined_rows.insert(combined_rows.end(), base_rows.begin(), base_rows.end());
+			rows = combined_rows;
+		}
+		const int extra_count = prepend_extra ? static_cast<int>(extra_mode_rows.size()) : 0;
+		const int pages = rules_help_pages_for_tab(cur_tab, extra_count);
 		const int cur_page = std::clamp(state.page, 0, pages - 1);
 
 		list.draw_rect(
@@ -1331,7 +1350,7 @@ namespace manaclub::game
 				38.0f, badge_h);
 			const labrador::Colour badge_col = (cur_tab == 0)
 				? pal.mana_colors[i % pal.mana_colors.size()]
-				: pal.accent;
+				: ((prepend_extra && i < extra_mode_rows.size()) ? pal.success : pal.accent);
 			if (cb_or_hc)
 			{
 				draw_panel(list, badge, contrasting_ink(pal.panel_alt), badge_col, 1.0f);
@@ -1411,6 +1430,8 @@ namespace manaclub::game
 		out.title_rect = labrador::RectangleF(out.frame.x, out.frame.y + 12.0f, out.frame.width, 32.0f);
 		out.subtitle_rect = labrador::RectangleF(out.frame.x, out.frame.y + 44.0f, out.frame.width, 16.0f);
 		out.quote_box = labrador::RectangleF(out.frame.x + 12.0f, out.frame.y + 68.0f, 232.0f, 48.0f);
+		out.retry_seed_btn = labrador::RectangleF(out.frame.x + 14.0f, out.frame.y + 182.0f, 108.0f, 32.0f);
+		out.new_seed_btn = labrador::RectangleF(out.frame.x + 134.0f, out.frame.y + 182.0f, 108.0f, 32.0f);
 		out.rematch_btn = labrador::RectangleF(out.frame.x + 14.0f, out.frame.y + 220.0f, 108.0f, 38.0f);
 		out.hall_btn = labrador::RectangleF(out.frame.x + 134.0f, out.frame.y + 220.0f, 108.0f, 38.0f);
 		out.solo_exit_btn = labrador::RectangleF(out.frame.x + 74.0f, out.frame.y + 220.0f, 108.0f, 38.0f);

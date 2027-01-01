@@ -14,6 +14,62 @@ namespace manaclub::world
 			return std::find(list.begin(), list.end(), value) != list.end();
 		}
 
+		bool matches_shop_deal_key(
+			std::string_view entry,
+			ShopDealKind kind,
+			std::string_view item_id) noexcept
+		{
+			const std::string_view prefix = to_string(kind);
+			return entry.size() == prefix.size() + 1u + item_id.size() &&
+				entry.compare(0, prefix.size(), prefix) == 0 &&
+				entry[prefix.size()] == ':' &&
+				entry.compare(prefix.size() + 1u, item_id.size(), item_id) == 0;
+		}
+
+		int saturated_mul_int(int a, int b) noexcept
+		{
+			if (a <= 0 || b <= 0)
+			{
+				return 0;
+			}
+			const std::int64_t prod =
+				static_cast<std::int64_t>(a) * static_cast<std::int64_t>(b);
+			const std::int64_t max_int =
+				static_cast<std::int64_t>(std::numeric_limits<int>::max());
+			return static_cast<int>(std::clamp<std::int64_t>(prod, 0, max_int));
+		}
+
+		bool is_campaign_duel_telemetry(const DuelTelemetry& telemetry) noexcept
+		{
+			return !telemetry.is_puzzle && !telemetry.is_skirmish &&
+				!telemetry.is_cup && !telemetry.is_limited;
+		}
+
+		bool apply_foil_cosmetic_unlock(
+			CampaignSave& save,
+			const PackData& pack,
+			const CosmeticDef& def)
+		{
+			if (def.kind != CosmeticKind::foil_upgrade)
+			{
+				return false;
+			}
+			if (def.target_card_id.empty())
+			{
+				return true;
+			}
+			const rules::CardDef* card = find_card(pack, def.target_card_id);
+			if (card == nullptr || card->is_token || is_unlimited_land(*card))
+			{
+				return false;
+			}
+			if (!contains_string(save.foil_card_ids, card->id))
+			{
+				save.foil_card_ids.push_back(card->id);
+			}
+			return true;
+		}
+
 		const NpcDef* find_npc(const ClubDef& club, std::string_view npc_id) noexcept
 		{
 			for (const NpcDef& npc : club.npcs)
@@ -712,6 +768,36 @@ namespace manaclub::world
 		}
 		save.unlocked_cosmetic_ids = std::move(valid_cosmetics);
 
+		std::vector<std::string> valid_purchased_deals;
+		constexpr std::string_view single_deal_prefix = "single_card:";
+		constexpr std::string_view booster_deal_prefix = "booster:";
+		for (const std::string& entry : save.purchased_shop_deals)
+		{
+			if (contains_string(valid_purchased_deals, entry))
+			{
+				continue;
+			}
+			const std::string_view view(entry);
+			if (view.starts_with(single_deal_prefix))
+			{
+				const std::string_view card_id = view.substr(single_deal_prefix.size());
+				const rules::CardDef* card = find_card(pack, card_id);
+				if (card != nullptr && !card->is_token && !is_unlimited_land(*card))
+				{
+					valid_purchased_deals.push_back(entry);
+				}
+			}
+			else if (view.starts_with(booster_deal_prefix))
+			{
+				const std::string_view booster_id = view.substr(booster_deal_prefix.size());
+				if (find_booster(pack, booster_id) != nullptr)
+				{
+					valid_purchased_deals.push_back(entry);
+				}
+			}
+		}
+		save.purchased_shop_deals = std::move(valid_purchased_deals);
+
 		std::vector<std::string> valid_foils;
 		for (const std::string& id : save.foil_card_ids)
 		{
@@ -723,6 +809,15 @@ namespace manaclub::world
 			}
 		}
 		save.foil_card_ids = std::move(valid_foils);
+
+		for (const CosmeticDef& def : pack.cosmetics)
+		{
+			if (def.kind == CosmeticKind::foil_upgrade && !def.target_card_id.empty() &&
+				is_cosmetic_unlocked(save, pack, def.id))
+			{
+				(void)apply_foil_cosmetic_unlock(save, pack, def);
+			}
+		}
 
 		const auto validate_equipped = [&](std::string& slot_id, CosmeticKind expected_kind)
 		{
@@ -929,12 +1024,20 @@ namespace manaclub::world
 					save.pending_bonus_boosters.push_back(quest.reward_booster_id);
 					result.quests.granted_booster_ids.push_back(quest.reward_booster_id);
 				}
-				if (!quest.reward_cosmetic_id.empty() &&
-					find_cosmetic(pack, quest.reward_cosmetic_id) != nullptr &&
-					!contains_string(save.unlocked_cosmetic_ids, quest.reward_cosmetic_id))
+				if (!quest.reward_cosmetic_id.empty())
 				{
-					save.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
-					result.quests.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
+					if (const CosmeticDef* cos_def = find_cosmetic(pack, quest.reward_cosmetic_id))
+					{
+						if (!contains_string(save.unlocked_cosmetic_ids, quest.reward_cosmetic_id))
+						{
+							save.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
+							result.quests.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
+						}
+						if (cos_def->kind == CosmeticKind::foil_upgrade)
+						{
+							(void)apply_foil_cosmetic_unlock(save, pack, *cos_def);
+						}
+					}
 				}
 			}
 		}
@@ -1242,8 +1345,8 @@ namespace manaclub::world
 			return result;
 		}
 		const int take = std::min(count, it->second);
-		const int coins = take * duplicate_refund_amount(pack, card->rarity);
-		const int shards = take * shard_refund_for_rarity(pack, card->rarity);
+		const int coins = saturated_mul_int(take, duplicate_refund_amount(pack, card->rarity));
+		const int shards = saturated_mul_int(take, shard_refund_for_rarity(pack, card->rarity));
 		it->second -= take;
 		if (it->second <= 0)
 		{
@@ -1275,8 +1378,8 @@ namespace manaclub::world
 			if (it->second > max_copies)
 			{
 				const int surplus = it->second - max_copies;
-				const int coins = surplus * duplicate_refund_amount(pack, card->rarity);
-				const int shards = surplus * shard_refund_for_rarity(pack, card->rarity);
+				const int coins = saturated_mul_int(surplus, duplicate_refund_amount(pack, card->rarity));
+				const int shards = saturated_mul_int(surplus, shard_refund_for_rarity(pack, card->rarity));
 				it->second = max_copies;
 				save.currency += coins;
 				save.crafting_shards += shards;
@@ -1288,6 +1391,36 @@ namespace manaclub::world
 			++it;
 		}
 		return total;
+	}
+
+	std::string shop_deal_key(ShopDealKind kind, std::string_view item_id)
+	{
+		std::string key(to_string(kind));
+		key.push_back(':');
+		key.append(item_id);
+		return key;
+	}
+
+	bool is_shop_deal_purchased(
+		const CampaignSave& save,
+		ShopDealKind kind,
+		std::string_view item_id) noexcept
+	{
+		for (const std::string& entry : save.purchased_shop_deals)
+		{
+			if (matches_shop_deal_key(entry, kind, item_id))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool is_shop_deal_purchased(
+		const CampaignSave& save,
+		const ShopDeal& deal) noexcept
+	{
+		return is_shop_deal_purchased(save, deal.kind, deal.item_id);
 	}
 
 	std::vector<ShopDeal> current_shop_deals(
@@ -1373,7 +1506,8 @@ namespace manaclub::world
 				break;
 			}
 			const rules::CardDef* card = candidate_pool[idx];
-			if (owned_card_count(save, pack, card->id) < max_copies)
+			if (owned_card_count(save, pack, card->id) < max_copies ||
+				is_shop_deal_purchased(save, ShopDealKind::single_card, card->id))
 			{
 				chosen.push_back(card);
 			}
@@ -1402,7 +1536,9 @@ namespace manaclub::world
 			deal.base_price = base;
 			deal.sale_price = apply_discount(base);
 			deal.discount_percent = discount;
-			deal.sold_out = (owned_card_count(save, pack, card->id) >= max_copies);
+			deal.sold_out =
+				is_shop_deal_purchased(save, ShopDealKind::single_card, card->id) ||
+				(owned_card_count(save, pack, card->id) >= max_copies);
 			deals.push_back(std::move(deal));
 		}
 
@@ -1416,7 +1552,9 @@ namespace manaclub::world
 			deal.base_price = deal_booster->price;
 			deal.sale_price = apply_discount(deal_booster->price);
 			deal.discount_percent = discount;
-			deal.sold_out = !is_booster_unlocked(save, pack, *deal_booster);
+			deal.sold_out =
+				is_shop_deal_purchased(save, ShopDealKind::booster, deal_booster->id) ||
+				!is_booster_unlocked(save, pack, *deal_booster);
 			deals.push_back(std::move(deal));
 		}
 
@@ -1435,7 +1573,8 @@ namespace manaclub::world
 			return false;
 		}
 		const ShopDeal& deal = deals[slot_index];
-		if (deal.sold_out || deal.sale_price < 0 || save.currency < deal.sale_price)
+		if (deal.sold_out || is_shop_deal_purchased(save, deal) ||
+			deal.sale_price < 0 || save.currency < deal.sale_price)
 		{
 			return false;
 		}
@@ -1460,9 +1599,15 @@ namespace manaclub::world
 			save.currency -= deal.sale_price;
 			save.pending_bonus_boosters.push_back(booster->id);
 		}
+		const std::string key = shop_deal_key(deal.kind, deal.item_id);
+		if (!contains_string(save.purchased_shop_deals, key))
+		{
+			save.purchased_shop_deals.push_back(key);
+		}
 		if (out_deal != nullptr)
 		{
 			*out_deal = deal;
+			out_deal->sold_out = true;
 		}
 		return true;
 	}
@@ -1480,6 +1625,7 @@ namespace manaclub::world
 		save.currency -= fee;
 		save.duels_since_shop_refresh = 0;
 		(void)next_rand(save.shop_rotation_seed);
+		save.purchased_shop_deals.clear();
 		return true;
 	}
 
@@ -1493,6 +1639,7 @@ namespace manaclub::world
 		{
 			save.duels_since_shop_refresh = 0;
 			(void)next_rand(save.shop_rotation_seed);
+			save.purchased_shop_deals.clear();
 		}
 	}
 
@@ -1528,8 +1675,20 @@ namespace manaclub::world
 		{
 			return false;
 		}
+		if (def->kind == CosmeticKind::foil_upgrade && !def->target_card_id.empty())
+		{
+			const rules::CardDef* target = find_card(pack, def->target_card_id);
+			if (target == nullptr || target->is_token || is_unlimited_land(*target))
+			{
+				return false;
+			}
+		}
 		save.currency -= price;
 		save.unlocked_cosmetic_ids.push_back(def->id);
+		if (def->kind == CosmeticKind::foil_upgrade)
+		{
+			(void)apply_foil_cosmetic_unlock(save, pack, *def);
+		}
 		return true;
 	}
 
@@ -1555,7 +1714,7 @@ namespace manaclub::world
 			save.equipped_avatar_id = def->id;
 			return true;
 		case CosmeticKind::foil_upgrade:
-			return false;
+			return apply_foil_cosmetic_unlock(save, pack, *def);
 		}
 		return false;
 	}
@@ -1832,6 +1991,11 @@ namespace manaclub::world
 			save.current_win_streak = 0;
 			++prog.losses;
 			prog.last_match_lost = true;
+			if (save.casual_assist && is_campaign_duel_telemetry(telemetry))
+			{
+				summary.currency_earned = casual_assist_consolation_currency;
+				save.currency += summary.currency_earned;
+			}
 			return summary;
 		}
 
@@ -2757,6 +2921,15 @@ namespace manaclub::world
 			++save.losses;
 			save.current_win_streak = 0;
 			advance_shop_rotation_after_duel(save, pack);
+			if (save.casual_assist && is_campaign_duel_telemetry(telemetry))
+			{
+				const ClubDef* club = find_club(pack, club_id);
+				if (club != nullptr && find_npc(*club, npc_id) != nullptr)
+				{
+					summary.currency_earned = casual_assist_consolation_currency;
+					save.currency += summary.currency_earned;
+				}
+			}
 			return summary;
 		}
 		if (outcome == 0)
@@ -2894,7 +3067,12 @@ namespace manaclub::world
 
 			const LimitedMatchup& matchup =
 				run.rounds[static_cast<std::size_t>(run.current_round)];
-			summary.currency_earned = std::max(0, matchup.reward_currency);
+			const int base_reward = std::max(0, matchup.reward_currency);
+			const int expected_reward =
+				limited_round_reward_currency(run.is_keeper, run.current_round);
+			summary.currency_earned = run.is_keeper
+				? std::max(base_reward, expected_reward)
+				: base_reward;
 			save.currency += summary.currency_earned;
 		}
 
@@ -2924,8 +3102,13 @@ namespace manaclub::world
 				}
 				if (reward_booster != nullptr)
 				{
-					save.pending_bonus_boosters.push_back(reward_booster->id);
+					const int prize_count = run.is_keeper ? 2 : 1;
+					for (int i = 0; i < prize_count; ++i)
+					{
+						save.pending_bonus_boosters.push_back(reward_booster->id);
+					}
 					summary.bonus_booster_id = reward_booster->id;
+					summary.bonus_booster_count = prize_count;
 				}
 			}
 		}

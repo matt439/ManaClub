@@ -6,26 +6,94 @@
 #include "game/json_codec.h"
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace manaclub::game
 {
 	namespace
 	{
-		constexpr std::array<std::string_view, 5> k_desktop_prefs_allowed = {
-			"client_width",
-			"client_height",
-			"fullscreen",
-			"vsync",
-			"scaling_mode",
+		void write_scaling_mode(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const ScalingMode& mode)
+		{
+			writer.key(key);
+			writer.string(to_string(mode));
+		}
+
+		void read_scaling_mode(
+			const labrador::JsonValue& node,
+			const char* key,
+			ScalingMode& out,
+			int /*version*/)
+		{
+			out = codec::parse_enum_field(node, key, parse_scaling_mode);
+		}
+
+		struct DesktopPrefsSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				codec::Field<DesktopPrefs, &DesktopPrefs::client_width, 1>{
+					"client_width", codec::FieldPresence::optional },
+				codec::Field<DesktopPrefs, &DesktopPrefs::client_height, 1>{
+					"client_height", codec::FieldPresence::optional },
+				codec::Field<DesktopPrefs, &DesktopPrefs::fullscreen, 1>{
+					"fullscreen", codec::FieldPresence::optional },
+				codec::Field<DesktopPrefs, &DesktopPrefs::vsync, 1>{
+					"vsync", codec::FieldPresence::optional },
+				codec::Field<DesktopPrefs, &DesktopPrefs::scaling_mode, 1>{
+					"scaling_mode", codec::FieldPresence::optional,
+					write_scaling_mode, read_scaling_mode });
 		};
+
+		DesktopPrefs parse_desktop_prefs_root(const labrador::JsonValue& root)
+		{
+			codec::reject_unknown_keys_for_version<1, 1, DesktopPrefsSchema>(root, 1);
+			DesktopPrefs prefs;
+			codec::read_fields<DesktopPrefsSchema>(root, prefs, 1);
+			sanitize_desktop_prefs(prefs);
+			return prefs;
+		}
+
+		DesktopPrefs load_and_verify_desktop_prefs_file(const std::string& candidate_path)
+		{
+			const labrador::JsonDocument doc = codec::read_json_file_bounded(
+				candidate_path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true);
+			return parse_desktop_prefs_root(doc.root());
+		}
+
+		void rotate_verified_desktop_prefs_backup(const std::string& path)
+		{
+			const std::filesystem::path native = labrador::path_from_utf8(path);
+			std::error_code ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec || st.type() != std::filesystem::file_type::regular)
+			{
+				return;
+			}
+			try
+			{
+				std::string existing_text;
+				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
+					path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true,
+					&existing_text);
+				(void)parse_desktop_prefs_root(existing_doc.root());
+				const std::string bak_path = codec::backup_path_for(path);
+				labrador::write_json_file(bak_path.c_str(), existing_text);
+			}
+			catch (const std::exception&)
+			{
+				// Never overwrite a valid .bak with an unreadable or corrupt primary.
+			}
+		}
 
 		bool is_cmd_whitespace(wchar_t ch) noexcept
 		{
@@ -262,16 +330,7 @@ namespace manaclub::game
 
 		labrador::JsonWriter writer(true);
 		writer.begin_object();
-		writer.key("client_width");
-		writer.integer(static_cast<std::int64_t>(sanitized.client_width));
-		writer.key("client_height");
-		writer.integer(static_cast<std::int64_t>(sanitized.client_height));
-		writer.key("fullscreen");
-		writer.boolean(sanitized.fullscreen);
-		writer.key("vsync");
-		writer.boolean(sanitized.vsync);
-		writer.key("scaling_mode");
-		writer.string(to_string(sanitized.scaling_mode));
+		codec::write_fields<DesktopPrefsSchema>(writer, sanitized, 1);
 		writer.end_object();
 		return writer.finish();
 	}
@@ -284,33 +343,7 @@ namespace manaclub::game
 			json, source_name, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth);
 		const labrador::JsonDocument doc =
 			labrador::parse_json(json, std::string(source_name));
-		const labrador::JsonValue root = doc.root();
-		root.reject_unknown_keys(k_desktop_prefs_allowed);
-
-		DesktopPrefs prefs;
-		if (root.has("client_width"))
-		{
-			prefs.client_width = root.integer("client_width");
-		}
-		if (root.has("client_height"))
-		{
-			prefs.client_height = root.integer("client_height");
-		}
-		if (root.has("fullscreen"))
-		{
-			prefs.fullscreen = root.boolean("fullscreen");
-		}
-		if (root.has("vsync"))
-		{
-			prefs.vsync = root.boolean("vsync");
-		}
-		if (root.has("scaling_mode"))
-		{
-			prefs.scaling_mode = codec::parse_enum_field(
-				root, "scaling_mode", parse_scaling_mode);
-		}
-		sanitize_desktop_prefs(prefs);
-		return prefs;
+		return parse_desktop_prefs_root(doc.root());
 	}
 
 	std::string desktop_prefs_path()
@@ -321,10 +354,16 @@ namespace manaclub::game
 	bool desktop_prefs_exists()
 	{
 		const std::string path = desktop_prefs_path();
+		const std::string bak_path = codec::backup_path_for(path);
 		std::error_code ec;
 		const std::filesystem::file_status st =
 			std::filesystem::symlink_status(labrador::path_from_utf8(path), ec);
-		return !ec && st.type() != std::filesystem::file_type::not_found;
+		const bool has_primary = !ec && st.type() != std::filesystem::file_type::not_found;
+		ec.clear();
+		const std::filesystem::file_status bak_st =
+			std::filesystem::symlink_status(labrador::path_from_utf8(bak_path), ec);
+		const bool has_backup = !ec && bak_st.type() != std::filesystem::file_type::not_found;
+		return has_primary || has_backup;
 	}
 
 	DesktopPrefs load_desktop_prefs(std::string* out_warning)
@@ -334,61 +373,93 @@ namespace manaclub::game
 			out_warning->clear();
 		}
 		const std::string path = desktop_prefs_path();
+		const std::string bak_path = codec::backup_path_for(path);
 		std::error_code ec;
 		const std::filesystem::file_status st =
 			std::filesystem::symlink_status(labrador::path_from_utf8(path), ec);
-		if (ec || st.type() == std::filesystem::file_type::not_found)
-		{
-			return DesktopPrefs{};
-		}
-		try
-		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true);
-			const labrador::JsonValue root = doc.root();
-			root.reject_unknown_keys(k_desktop_prefs_allowed);
+		const bool has_primary = !ec && st.type() != std::filesystem::file_type::not_found;
+		ec.clear();
+		const std::filesystem::file_status bak_st =
+			std::filesystem::symlink_status(labrador::path_from_utf8(bak_path), ec);
+		const bool has_backup = !ec && bak_st.type() != std::filesystem::file_type::not_found;
 
-			DesktopPrefs prefs;
-			if (root.has("client_width"))
-			{
-				prefs.client_width = root.integer("client_width");
-			}
-			if (root.has("client_height"))
-			{
-				prefs.client_height = root.integer("client_height");
-			}
-			if (root.has("fullscreen"))
-			{
-				prefs.fullscreen = root.boolean("fullscreen");
-			}
-			if (root.has("vsync"))
-			{
-				prefs.vsync = root.boolean("vsync");
-			}
-			if (root.has("scaling_mode"))
-			{
-				prefs.scaling_mode = codec::parse_enum_field(
-					root, "scaling_mode", parse_scaling_mode);
-			}
-			sanitize_desktop_prefs(prefs);
-			return prefs;
-		}
-		catch (const std::exception& err)
+		if (has_primary)
 		{
-			if (out_warning != nullptr)
+			try
 			{
-				*out_warning =
-					"Desktop prefs file '" + path +
-					"' was unreadable; using defaults. (" + err.what() + ")";
+				return load_and_verify_desktop_prefs_file(path);
 			}
-			return DesktopPrefs{};
+			catch (const std::exception& primary_err)
+			{
+				if (has_backup)
+				{
+					try
+					{
+						DesktopPrefs recovered = load_and_verify_desktop_prefs_file(bak_path);
+						if (out_warning != nullptr)
+						{
+							*out_warning =
+								"Desktop prefs file '" + path +
+								"' was unreadable; restored backup. (" +
+								primary_err.what() + ")";
+						}
+						return recovered;
+					}
+					catch (const std::exception& bak_err)
+					{
+						if (out_warning != nullptr)
+						{
+							*out_warning =
+								"Desktop prefs file '" + path +
+								"' and backup were unreadable; using defaults. (" +
+								primary_err.what() + " | " + bak_err.what() + ")";
+						}
+						return DesktopPrefs{};
+					}
+				}
+				if (out_warning != nullptr)
+				{
+					*out_warning =
+						"Desktop prefs file '" + path +
+						"' was unreadable; using defaults. (" + primary_err.what() + ")";
+				}
+				return DesktopPrefs{};
+			}
 		}
+
+		if (has_backup)
+		{
+			try
+			{
+				DesktopPrefs recovered = load_and_verify_desktop_prefs_file(bak_path);
+				if (out_warning != nullptr)
+				{
+					*out_warning =
+						"Desktop prefs file '" + path + "' was missing; restored backup.";
+				}
+				return recovered;
+			}
+			catch (const std::exception& bak_err)
+			{
+				if (out_warning != nullptr)
+				{
+					*out_warning =
+						"Desktop prefs file '" + path +
+						"' was missing and backup unreadable; using defaults. (" +
+						bak_err.what() + ")";
+				}
+				return DesktopPrefs{};
+			}
+		}
+
+		return DesktopPrefs{};
 	}
 
 	void save_desktop_prefs(const DesktopPrefs& prefs)
 	{
 		const std::string path = desktop_prefs_path();
 		const std::string json = serialize_desktop_prefs(prefs);
+		rotate_verified_desktop_prefs_backup(path);
 		labrador::write_json_file(path.c_str(), json);
 		labrador::sync_user_save_directory();
 	}

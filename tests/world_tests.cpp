@@ -4279,3 +4279,393 @@ TEST_CASE("Wave 2 rivals, dialogue precedence, quests, pack achievements/bountie
 	const auto suggestions = world::suggest_deck_upgrades(starter_like, save, pack, 5);
 	CHECK_FALSE(suggestions.empty());
 }
+
+TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosmetics, Limited payouts, cube dedup, and casual_assist")
+{
+	SUBCASE("purchased_shop_deals enforces sold_out, anti-arbitrage, slot pinning, rotation reset, and sanitize_save")
+	{
+		world::PackData pack = make_progression_pack();
+		// Add extra uncommon/rare cards so pinning competes with other under-max singles.
+		rules::CardDef u2;
+		u2.id = "u_extra_1";
+		u2.name = "Extra Owl 1";
+		u2.cost = rules::parse_mana_cost("1U");
+		u2.type = rules::CardType::creature;
+		u2.rarity = rules::CardRarity::uncommon;
+		u2.power = 2;
+		u2.toughness = 2;
+		pack.cards.push_back(u2);
+
+		rules::CardDef r2;
+		r2.id = "r_extra_1";
+		r2.name = "Extra Captain 1";
+		r2.cost = rules::parse_mana_cost("2W");
+		r2.type = rules::CardType::creature;
+		r2.rarity = rules::CardRarity::rare;
+		r2.power = 3;
+		r2.toughness = 3;
+		pack.cards.push_back(r2);
+
+		world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+		save.currency = 1000;
+		pack.shop_deals.deal_count = 3;
+		pack.shop_deals.refresh_interval_duels = 2;
+		pack.shop_deals.reroll_cost = 30;
+
+		const auto initial = world::current_shop_deals(save, pack);
+		REQUIRE(initial.size() == 3);
+		REQUIRE(initial[0].kind == world::ShopDealKind::single_card);
+		REQUIRE(initial[2].kind == world::ShopDealKind::booster);
+
+		const std::string single_id = initial[0].item_id;
+		const std::string booster_id = initial[2].item_id;
+		CHECK(world::shop_deal_key(world::ShopDealKind::single_card, single_id) == "single_card:" + single_id);
+		CHECK(world::shop_deal_key(world::ShopDealKind::booster, booster_id) == "booster:" + booster_id);
+		CHECK_FALSE(world::is_shop_deal_purchased(save, initial[0]));
+
+		// Put single at max_copies_per_card - 1 so buying it hits max copies and exercises slot pinning.
+		save.collection[single_id] = pack.max_copies_per_card - 1;
+		world::ShopDeal bought_single;
+		REQUIRE(world::buy_shop_deal(save, pack, 0, &bought_single));
+		CHECK(bought_single.sold_out);
+		CHECK(world::is_shop_deal_purchased(save, world::ShopDealKind::single_card, single_id));
+		CHECK(world::owned_card_count(save, pack, single_id) == pack.max_copies_per_card);
+
+		// Cannot rebuy single deal on the same seed.
+		CHECK_FALSE(world::buy_shop_deal(save, pack, 0));
+
+		// Pinned in slot 0 as sold_out even at max copies while other under-max cards exist.
+		const auto after_single = world::current_shop_deals(save, pack);
+		REQUIRE(after_single.size() == 3);
+		CHECK(after_single[0].item_id == single_id);
+		CHECK(after_single[0].sold_out);
+
+		// Buy -> salvage anti-arbitrage: salvaging still keeps the deal sold_out on the same seed.
+		const auto salv = world::salvage_card_copies(save, pack, single_id, 1);
+		REQUIRE(salv.ok);
+		CHECK(world::owned_card_count(save, pack, single_id) == pack.max_copies_per_card - 1);
+		const auto after_salv = world::current_shop_deals(save, pack);
+		CHECK(after_salv[0].item_id == single_id);
+		CHECK(after_salv[0].sold_out);
+		CHECK_FALSE(world::buy_shop_deal(save, pack, 0));
+
+		// Booster deal also marks sold_out and blocks rebuy on the same seed.
+		world::ShopDeal bought_booster;
+		REQUIRE(world::buy_shop_deal(save, pack, 2, &bought_booster));
+		CHECK(bought_booster.sold_out);
+		CHECK(world::is_shop_deal_purchased(save, world::ShopDealKind::booster, booster_id));
+		CHECK_FALSE(world::buy_shop_deal(save, pack, 2));
+
+		// sanitize_save deduplicates valid keys and drops invalid/token/basic-land/unknown entries.
+		save.purchased_shop_deals.push_back(world::shop_deal_key(world::ShopDealKind::single_card, single_id));
+		save.purchased_shop_deals.push_back("single_card:plains");
+		save.purchased_shop_deals.push_back("single_card:no_such_card");
+		save.purchased_shop_deals.push_back("booster:no_such_booster");
+		save.purchased_shop_deals.push_back("other:foo");
+		world::sanitize_save(save, pack);
+		CHECK(save.purchased_shop_deals.size() == 2);
+
+		// Rotation clears only when refresh_interval_duels is reached.
+		world::advance_shop_rotation_after_duel(save, pack);
+		CHECK(save.purchased_shop_deals.size() == 2);
+		world::advance_shop_rotation_after_duel(save, pack);
+		CHECK(save.purchased_shop_deals.empty());
+
+		// Reroll also clears purchased deals (and fails without clearing if broke).
+		REQUIRE(world::buy_shop_deal(save, pack, 0));
+		REQUIRE_FALSE(save.purchased_shop_deals.empty());
+		const int saved_currency = save.currency;
+		save.currency = 5;
+		CHECK_FALSE(world::reroll_shop_deals(save, pack, true));
+		CHECK_FALSE(save.purchased_shop_deals.empty());
+		save.currency = saved_currency;
+		REQUIRE(world::reroll_shop_deals(save, pack, true));
+		CHECK(save.purchased_shop_deals.empty());
+	}
+
+	SUBCASE("salvage_card_copies clamps to owned, erases at zero, rejects invalid, and pays coins + shards")
+	{
+		world::PackData pack = make_progression_pack();
+		rules::CardDef tok;
+		tok.id = "tok_soldier";
+		tok.name = "Token";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		pack.cards.push_back(tok);
+
+		world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+		save.currency = 0;
+		save.crafting_shards = 0;
+		save.collection["wr_r"] = 2;
+
+		CHECK_FALSE(world::salvage_card_copies(save, pack, "wr_r", 0).ok);
+		CHECK_FALSE(world::salvage_card_copies(save, pack, "wr_r", -1).ok);
+		CHECK_FALSE(world::salvage_card_copies(save, pack, "plains", 1).ok);
+		CHECK_FALSE(world::salvage_card_copies(save, pack, "tok_soldier", 1).ok);
+		CHECK_FALSE(world::salvage_card_copies(save, pack, "unknown_card", 1).ok);
+		CHECK_FALSE(world::salvage_card_copies(save, pack, "r_c", 1).ok);
+
+		const auto one = world::salvage_card_copies(save, pack, "wr_r", 1);
+		REQUIRE(one.ok);
+		CHECK(one.cards_salvaged == 1);
+		CHECK(one.currency_earned == pack.duplicate_refund.rare);
+		CHECK(one.shards_earned == pack.crafting_shards.refund_rare);
+		CHECK(save.collection.at("wr_r") == 1);
+
+		// Asking for more than owned clamps to remaining copy and erases key at 0.
+		const auto rest = world::salvage_card_copies(save, pack, "wr_r", 99);
+		REQUIRE(rest.ok);
+		CHECK(rest.cards_salvaged == 1);
+		CHECK(rest.currency_earned == pack.duplicate_refund.rare);
+		CHECK(rest.shards_earned == pack.crafting_shards.refund_rare);
+		CHECK(save.collection.find("wr_r") == save.collection.end());
+		CHECK(save.currency == pack.duplicate_refund.rare * 2);
+		CHECK(save.crafting_shards == pack.crafting_shards.refund_rare * 2);
+	}
+
+	SUBCASE("CosmeticDef target_card_id validation, buy/equip/quest/sanitize foil syncing")
+	{
+		world::PackData pack = make_progression_pack();
+		rules::CardDef tok;
+		tok.id = "tok_w";
+		tok.name = "Token W";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		pack.cards.push_back(tok);
+
+		// Validation rejects non-foil_upgrade, unknown, token, and basic land targets.
+		{
+			world::PackData bad = pack;
+			world::CosmeticDef c{ "m1", "Mat", "", world::CosmeticKind::playmat, 50, 0, "", "", "", "", false, "w_c" };
+			bad.cosmetics.push_back(c);
+			CHECK_THROWS_AS(world::validate_pack(bad), std::runtime_error);
+		}
+		{
+			world::PackData bad = pack;
+			world::CosmeticDef c{ "f1", "Foil", "", world::CosmeticKind::foil_upgrade, 50, 0, "", "", "", "", false, "missing" };
+			bad.cosmetics.push_back(c);
+			CHECK_THROWS_AS(world::validate_pack(bad), std::runtime_error);
+		}
+		{
+			world::PackData bad = pack;
+			world::CosmeticDef c{ "f2", "Foil", "", world::CosmeticKind::foil_upgrade, 50, 0, "", "", "", "", false, "tok_w" };
+			bad.cosmetics.push_back(c);
+			CHECK_THROWS_AS(world::validate_pack(bad), std::runtime_error);
+		}
+		{
+			world::PackData bad = pack;
+			world::CosmeticDef c{ "f3", "Foil", "", world::CosmeticKind::foil_upgrade, 50, 0, "", "", "", "", false, "plains" };
+			bad.cosmetics.push_back(c);
+			CHECK_THROWS_AS(world::validate_pack(bad), std::runtime_error);
+		}
+
+		// Valid targeted, untargeted, default-unlocked, and quest-reward foil cosmetics.
+		pack.cosmetics.push_back({ "foil_u", "Foil Owl", "", world::CosmeticKind::foil_upgrade, 60, 0, "", "", "", "", false, "u_u" });
+		pack.cosmetics.push_back({ "foil_any", "Any Foil", "", world::CosmeticKind::foil_upgrade, 40, 0, "", "", "", "", false, "" });
+		pack.cosmetics.push_back({ "foil_def", "Default Foil", "", world::CosmeticKind::foil_upgrade, 0, 0, "", "", "", "", true, "r_c" });
+		pack.cosmetics.push_back({ "foil_quest", "Quest Foil", "", world::CosmeticKind::foil_upgrade, 100, 0, "", "", "", "", false, "wr_r" });
+
+		world::QuestDef fq;
+		fq.id = "q_foil";
+		fq.title = "Foil Quest";
+		fq.club_id = "club_1";
+		fq.objective = { world::PredicateMetric::win_duel, 1, std::nullopt, std::nullopt, "", "club_1", "c1_m1", "" };
+		fq.reward_cosmetic_id = "foil_quest";
+		pack.quests.push_back(fq);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 200;
+
+		// buy_cosmetic() rejects invalid target_card_id before deducting currency.
+		world::PackData unval_pack = pack;
+		unval_pack.cosmetics.push_back({ "foil_bad", "Bad", "", world::CosmeticKind::foil_upgrade, 50, 0, "", "", "", "", false, "plains" });
+		CHECK_FALSE(world::buy_cosmetic(save, unval_pack, "foil_bad"));
+		CHECK(save.currency == 200);
+
+		// Buying targeted foil unlocks and foils target card.
+		REQUIRE(world::buy_cosmetic(save, pack, "foil_u"));
+		CHECK(save.currency == 140);
+		CHECK(world::is_card_foiled(save, "u_u"));
+
+		// Equipping targeted foil re-applies foil status if cleared.
+		save.foil_card_ids.clear();
+		CHECK(world::equip_cosmetic(save, pack, "foil_u"));
+		CHECK(world::is_card_foiled(save, "u_u"));
+
+		// Buying and equipping untargeted foil_upgrade returns true cleanly.
+		REQUIRE(world::buy_cosmetic(save, pack, "foil_any"));
+		CHECK(world::equip_cosmetic(save, pack, "foil_any"));
+
+		// Quest reward unlocks cosmetic and syncs foil_card_ids.
+		world::BountyMatchReport rep;
+		rep.won = true;
+		rep.club_id = "club_1";
+		rep.npc_id = "c1_m1";
+		(void)world::apply_post_duel_progression(save, pack, rep, true);
+		CHECK(world::is_card_foiled(save, "wr_r"));
+
+		// sanitize_save re-syncs foil_card_ids for default_unlocked and unlocked cosmetics.
+		save.foil_card_ids.clear();
+		world::sanitize_save(save, pack);
+		CHECK(world::is_card_foiled(save, "u_u"));
+		CHECK(world::is_card_foiled(save, "r_c"));
+		CHECK(world::is_card_foiled(save, "wr_r"));
+	}
+
+	SUBCASE("Keeper vs Phantom Limited payouts, legacy std::max boost, and singleton cube epoch dedup")
+	{
+		CHECK(world::phantom_round_rewards == std::array<int, 3>{ 50, 80, 130 });
+		CHECK(world::keeper_round_rewards == std::array<int, 3>{ 80, 120, 200 });
+		CHECK(world::limited_round_reward_currency(false, 0) == 50);
+		CHECK(world::limited_round_reward_currency(false, 1) == 80);
+		CHECK(world::limited_round_reward_currency(false, 2) == 130);
+		CHECK(world::limited_round_reward_currency(true, 0) == 80);
+		CHECK(world::limited_round_reward_currency(true, 1) == 120);
+		CHECK(world::limited_round_reward_currency(true, 2) == 200);
+
+		world::PackData pack = make_progression_pack();
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 1000;
+
+		// Phantom 3-0 sweep -> {50, 80, 130} + 1 prize booster.
+		world::LimitedRunState phantom = world::start_sealed_run(pack, 11ULL, false);
+		REQUIRE(world::confirm_limited_deck(phantom, pack, world::auto_build_limited_deck(phantom, pack)));
+		for (int r = 0; r < 3; ++r)
+		{
+			const auto res = world::apply_limited_round_result(save, pack, phantom, 1);
+			CHECK(res.currency_earned == world::phantom_round_rewards[static_cast<std::size_t>(r)]);
+			if (r == 2)
+			{
+				CHECK(res.run_finished);
+				CHECK(res.run_won_now);
+				CHECK(res.bonus_booster_count == 1);
+			}
+		}
+		CHECK(save.pending_bonus_boosters.size() == 1);
+
+		// Keeper 3-0 sweep -> {80, 120, 200} + 2 prize boosters.
+		save.pending_bonus_boosters.clear();
+		world::LimitedRunState keeper = world::start_sealed_run(pack, 12ULL, true);
+		REQUIRE(world::confirm_limited_deck(keeper, pack, world::auto_build_limited_deck(keeper, pack)));
+		for (int r = 0; r < 3; ++r)
+		{
+			const auto res = world::apply_limited_round_result(save, pack, keeper, 1);
+			CHECK(res.currency_earned == world::keeper_round_rewards[static_cast<std::size_t>(r)]);
+			if (r == 2)
+			{
+				CHECK(res.bonus_booster_count == 2);
+			}
+		}
+		CHECK(save.pending_bonus_boosters.size() == 2);
+
+		// Legacy Keeper run saved with Phantom payouts boosts via std::max, preserving higher values.
+		world::LimitedRunState legacy_keeper = world::start_sealed_run(pack, 13ULL, true);
+		REQUIRE(world::confirm_limited_deck(legacy_keeper, pack, world::auto_build_limited_deck(legacy_keeper, pack)));
+		legacy_keeper.rounds[0].reward_currency = 50;
+		legacy_keeper.rounds[1].reward_currency = 80;
+		legacy_keeper.rounds[2].reward_currency = 250;
+		CHECK(world::apply_limited_round_result(save, pack, legacy_keeper, 1).currency_earned == 80);
+		CHECK(world::apply_limited_round_result(save, pack, legacy_keeper, 1).currency_earned == 120);
+		CHECK(world::apply_limited_round_result(save, pack, legacy_keeper, 1).currency_earned == 250);
+
+		// Singleton cube epoch deduplication across cycle boundary and wrapping when count > size.
+		world::PackData cube_pack = make_progression_pack();
+		world::LimitedCubeDef cube;
+		cube.id = "dedup_cube";
+		cube.name = "Dedup Cube";
+		cube.singleton = true;
+		cube.pack_count = 3;
+		cube.pack_size = 4;
+		cube.sealed_pool_size = 10;
+		for (int i = 0; i < 10; ++i)
+		{
+			rules::CardDef card;
+			card.id = "cube_c" + std::to_string(i);
+			card.name = "Cube Card " + std::to_string(i);
+			card.cost = rules::parse_mana_cost("1W");
+			card.type = rules::CardType::creature;
+			card.power = 2;
+			card.toughness = 2;
+			cube_pack.cards.push_back(card);
+			cube.card_ids.push_back(card.id);
+		}
+		cube_pack.limited_cubes.push_back(cube);
+		CHECK_NOTHROW(world::validate_pack(cube_pack));
+
+		// Seat 2 starts at offset 8, pack_size 4 -> crosses 10-card cycle boundary; must have 0 dupes.
+		const world::LimitedRunState draft = world::start_draft_run(cube_pack, 77ULL, false, "dedup_cube");
+		REQUIRE(draft.current_packs[2].size() == 4);
+		std::set<std::string> seat2_unique(draft.current_packs[2].begin(), draft.current_packs[2].end());
+		CHECK(seat2_unique.size() == 4);
+
+		// Sealed pool with size == cube.size() (10) contains all 10 distinct cards.
+		const auto pool_exact = world::generate_sealed_pool(cube_pack, 88ULL, "dedup_cube");
+		REQUIRE(pool_exact.size() == 10);
+		CHECK(std::set<std::string>(pool_exact.begin(), pool_exact.end()).size() == 10);
+
+		// Sealed pool with size > cube.size() (14) preserves size 14 and all 10 unique cards in first epoch.
+		cube_pack.limited_cubes[0].sealed_pool_size = 14;
+		const auto pool_wrap = world::generate_sealed_pool(cube_pack, 88ULL, "dedup_cube");
+		REQUIRE(pool_wrap.size() == 14);
+		CHECK(std::set<std::string>(pool_wrap.begin(), pool_wrap.begin() + 10).size() == 10);
+	}
+
+	SUBCASE("casual_assist AI tier step-down and Campaign-only defeat consolation Coins")
+	{
+		world::PackData pack = make_progression_pack();
+		world::RivalArcDef arc;
+		arc.id = "r_assist";
+		arc.name = "Assist Rival";
+		arc.title = "Rival";
+		arc.stages = {
+			{ "r_s0", 0, 0, false, "club_1", "starter_w", std::nullopt, 50, "", "Hi", "", "", {}, "" },
+		};
+		pack.rival_arcs.push_back(arc);
+
+		const world::NpcDef member = pack.clubs[0].npcs[0]; // rookie in club 0
+		const world::NpcDef leader = pack.clubs[0].npcs[2]; // veteran
+		const world::NpcDef champ = pack.clubs[1].npcs[1];  // master
+
+		CHECK(world::effective_npc_ai_tier(0, member, false, false) == rules::AiDifficulty::rookie);
+		CHECK(world::effective_npc_ai_tier(0, member, false, true) == rules::AiDifficulty::rookie);
+		CHECK(world::effective_npc_ai_tier(0, leader, false, false) == rules::AiDifficulty::veteran);
+		CHECK(world::effective_npc_ai_tier(0, leader, false, true) == rules::AiDifficulty::rookie);
+		CHECK(world::effective_npc_ai_tier(1, champ, false, false) == rules::AiDifficulty::master);
+		CHECK(world::effective_npc_ai_tier(1, champ, false, true) == rules::AiDifficulty::veteran);
+		CHECK(world::effective_npc_ai_tier(0, member, true, true) == rules::AiDifficulty::veteran);
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 0;
+		save.casual_assist = false;
+		CHECK(world::apply_duel_result(save, pack, "club_1", "c1_m1", -1, false, {}).currency_earned == 0);
+		CHECK(world::apply_rival_duel_result(save, pack, "r_assist", -1, {}).currency_earned == 0);
+		CHECK(save.currency == 0);
+
+		save.casual_assist = true;
+		// Campaign defeat awards consolation Coins for both regular NPC and rival.
+		const auto npc_loss = world::apply_duel_result(save, pack, "club_1", "c1_m1", -1, false, {});
+		CHECK(npc_loss.currency_earned == world::casual_assist_consolation_currency);
+		const auto rival_loss = world::apply_rival_duel_result(save, pack, "r_assist", -1, {});
+		CHECK(rival_loss.currency_earned == world::casual_assist_consolation_currency);
+		CHECK(save.currency == world::casual_assist_consolation_currency * 2);
+
+		// Non-campaign telemetry flags suppress consolation Coins.
+		for (int flag = 0; flag < 4; ++flag)
+		{
+			world::DuelTelemetry t;
+			t.is_puzzle = (flag == 0);
+			t.is_skirmish = (flag == 1);
+			t.is_cup = (flag == 2);
+			t.is_limited = (flag == 3);
+			CHECK(world::apply_duel_result(save, pack, "club_1", "c1_m1", -1, false, t).currency_earned == 0);
+			CHECK(world::apply_rival_duel_result(save, pack, "r_assist", -1, t).currency_earned == 0);
+		}
+		CHECK(save.currency == world::casual_assist_consolation_currency * 2);
+	}
+}

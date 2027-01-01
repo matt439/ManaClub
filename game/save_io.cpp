@@ -324,10 +324,12 @@ namespace manaclub::game
 				codec::Field<world::CampaignSave, &world::CampaignSave::bounty_streak, 7>{ "bounty_streak" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::pity_uncommon, 7>{ "pity_uncommon" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::pity_rare, 7>{ "pity_rare" },
-				// v8 (+20 = 64 fields)
+				// v8 (+21 = 65 fields)
 				codec::Field<world::CampaignSave, &world::CampaignSave::crafting_shards, 8>{ "crafting_shards" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::shop_rotation_seed, 8>{ "shop_rotation_seed" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::duels_since_shop_refresh, 8>{ "duels_since_shop_refresh" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::purchased_shop_deals, 8>{
+					"purchased_shop_deals", codec::FieldPresence::optional },
 				codec::Field<world::CampaignSave, &world::CampaignSave::completed_quest_ids, 8>{ "completed_quest_ids" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::quest_progress, 8>{ "quest_progress" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::unlocked_cosmetic_ids, 8>{ "unlocked_cosmetic_ids" },

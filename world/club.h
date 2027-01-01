@@ -164,7 +164,8 @@ namespace manaclub::world
 	rules::AiDifficulty effective_npc_ai_tier(
 		std::size_t club_index,
 		const NpcDef& npc,
-		bool rematch_mode) noexcept;
+		bool rematch_mode,
+		bool casual_assist = false) noexcept;
 
 	struct ClubDef
 	{

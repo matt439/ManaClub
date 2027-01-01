@@ -84,6 +84,9 @@ namespace manaclub::game
 		std::size_t rows_per_page() const noexcept;
 		std::size_t page_count() const noexcept;
 		void show_toast(const std::string& text, bool is_error = false, float duration = 2.8f);
+		void rewrap_delete_message();
+		void announce_list_focus();
+		void announce_action_focus();
 		void activate_selected();
 		void import_pack_zip();
 		void poll_pack_zip_import();
@@ -108,8 +111,10 @@ namespace manaclub::game
 		int action_focus_ = 0; // 0 = Activate, 1 = Import Zip, 2 = Rescan, 3 = Delete, 4 = Back
 		bool confirm_delete_ = false;
 		int delete_modal_focus_ = 1; // 0 = DELETE, 1 = CANCEL
+		std::string delete_raw_message_;
 		std::string delete_message_;
 		bool pack_changed_ = false;
+		std::uint64_t last_reload_generation_ = 0;
 
 		std::string toast_text_;
 		bool toast_is_error_ = false;

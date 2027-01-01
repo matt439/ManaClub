@@ -33,6 +33,45 @@ namespace manaclub::game
 			return pack.clubs.empty() ? nullptr : &pack.clubs.front();
 		}
 
+		std::string master_league_label(int current_tier)
+		{
+			return (current_tier == 0)
+				? std::string("ENTER MASTER LEAGUE (NG+)")
+				: ("NEXT MASTER TIER (" + std::to_string(current_tier + 1) + ")");
+		}
+
+		std::string focused_button_label(bool can_master, int focus_index, int current_tier)
+		{
+			return (can_master && focus_index == 0)
+				? master_league_label(current_tier)
+				: std::string("CONTINUE POST-GAME");
+		}
+
+		void draw_accessible_small_centered(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle base_small_font,
+			const labrador::RectangleF& rect,
+			std::string_view text,
+			float max_width,
+			const labrador::Colour& colour)
+		{
+			const float cam_scale = list.camera().scale;
+			const labrador::FontHandle routed = route_accessible_font(base_small_font);
+			const labrador::FontHandle chosen =
+				(routed == base_small_font ||
+					measure_ui_text(resources, routed, text, cam_scale).x <= max_width)
+					? routed
+					: base_small_font;
+			draw_centered_text(
+				list,
+				resources,
+				chosen,
+				rect,
+				truncate_text(resources, chosen, text, max_width, cam_scale),
+				colour);
+		}
+
 		void draw_stat_row(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources,
@@ -47,7 +86,8 @@ namespace manaclub::game
 				list,
 				mono_font, label,
 				labrador::Vector2F(30.0f, y), palette.text_muted);
-			const float val_w = resources.measure_text(mono_font, value).x;
+			const float val_w =
+				measure_ui_text(resources, mono_font, value, list.camera().scale).x;
 			draw_ui_text(
 				list,
 				mono_font, value,
@@ -68,10 +108,48 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->session_->victory_shown_this_session = true;
-		this->focus_index_ = world::can_enter_master_league(this->session_->save) ? 0 : 1;
+		this->last_reload_generation_ = this->session_->reload_generation();
+		const bool can_master = world::can_enter_master_league(this->session_->save);
+		this->focus_index_ = can_master ? 0 : 1;
 		this->session_->audio.request_bgm(BgmTrack::victory);
 		this->session_->audio.play_sfx(SfxId::victory_fanfare);
 		this->refresh_view();
+
+		const int owned_unique =
+			world::collection_unique_owned(this->session_->save, this->session_->pack);
+		const int total_unique = world::collection_total_unique(this->session_->pack);
+		const std::string heading = (this->session_->save.master_league_tier > 0)
+			? ("Master Tier " + std::to_string(this->session_->save.master_league_tier))
+			: std::string("Champion");
+		this->session_->announce_accessibility(
+			"Hall of Fame: " + heading + ". " + this->session_->pack.display_name +
+			". Record " + std::to_string(this->session_->save.wins) + " wins, " +
+			std::to_string(this->session_->save.losses) + " losses, " +
+			std::to_string(this->session_->save.draws) + " draws. Badges " +
+			std::to_string(this->session_->save.earned_badge_club_ids.size()) + " of " +
+			std::to_string(this->session_->pack.clubs.size()) + ". Collection " +
+			std::to_string(owned_unique) + " of " + std::to_string(total_unique) +
+			". Focus: " +
+			focused_button_label(
+				can_master, this->focus_index_, this->session_->save.master_league_tier) +
+			".",
+			false);
+	}
+
+	void VictoryState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void VictoryState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void VictoryState::refresh_view()
@@ -80,9 +158,7 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
@@ -91,15 +167,28 @@ namespace manaclub::game
 	void VictoryState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
-		this->anim_time_ += dt;
+		if (this->session_->save.reduce_motion)
+		{
+			this->anim_time_ = 0.0f;
+		}
+		else
+		{
+			this->anim_time_ += dt;
+		}
+
+		const bool can_master = world::can_enter_master_league(this->session_->save);
+		if (this->session_->reload_generation() != this->last_reload_generation_)
+		{
+			this->last_reload_generation_ = this->session_->reload_generation();
+			this->refresh_view();
+		}
+		this->focus_index_ = can_master ? std::clamp(this->focus_index_, 0, 1) : 1;
 
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
-
-		const bool can_master = world::can_enter_master_league(this->session_->save);
 		auto enter_master_and_pop = [this]()
 		{
 			if (world::enter_master_league(this->session_->save, this->session_->pack))
@@ -129,6 +218,10 @@ namespace manaclub::game
 		{
 			this->focus_index_ = (this->focus_index_ == 0) ? 1 : 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->session_->announce_accessibility(
+				"Focus: " + focused_button_label(
+					can_master, this->focus_index_, this->session_->save.master_league_tier),
+				false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
@@ -147,7 +240,9 @@ namespace manaclub::game
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (ptr.tap_released)
+		const bool tap_released =
+			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
+		if (tap_released)
 		{
 			if (can_master)
 			{
@@ -173,8 +268,9 @@ namespace manaclub::game
 		}
 	}
 
-	void VictoryState::on_window_size_changed(int, int)
+	void VictoryState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
 	}
 
@@ -188,13 +284,15 @@ namespace manaclub::game
 		}
 
 		const GameSession& session = *this->session_;
-		const PaletteColours& palette = session.palette;
+		const PaletteColours palette = session.effective_palette();
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
 
+		const float cam_scale = this->camera_.scale;
+		const float focus_pulse = session.save.reduce_motion ? 0.0f : this->anim_time_;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 
 		list.draw_rect(
@@ -273,21 +371,22 @@ namespace manaclub::game
 		draw_centered_text(
 			list, resources, session.mono_font,
 			labrador::RectangleF(badge_panel.x + 12.0f, 162.0f, badge_panel.width - 24.0f, 18.0f),
-			truncate_text(resources, session.mono_font, badge_title, badge_panel.width - 28.0f),
+			truncate_text(
+				resources, session.mono_font, badge_title, badge_panel.width - 28.0f, cam_scale),
 			palette.accent);
-		draw_centered_text(
+		draw_accessible_small_centered(
 			list, resources, session.small_font,
 			labrador::RectangleF(badge_panel.x + 12.0f, 181.0f, badge_panel.width - 24.0f, 14.0f),
-			session.pack.display_name, palette.text_muted);
+			session.pack.display_name, badge_panel.width - 28.0f, palette.text_muted);
 
 		// Stats summary panel
 		const labrador::RectangleF stats_panel(16.0f, 210.0f, 256.0f, 178.0f);
 		draw_panel(list, stats_panel, palette.border, palette.panel, 1.5f);
 
-		draw_centered_text(
+		draw_accessible_small_centered(
 			list, resources, session.small_font,
 			labrador::RectangleF(stats_panel.x, stats_panel.y + 7.0f, stats_panel.width, 14.0f),
-			"CAMPAIGN SUMMARY", palette.text_muted);
+			"CAMPAIGN SUMMARY", stats_panel.width - 16.0f, palette.text_muted);
 		list.draw_rect(
 			labrador::RectangleF(28.0f, 234.0f, 232.0f, 1.0f),
 			palette.border.premultiplied(0.6f));
@@ -309,7 +408,7 @@ namespace manaclub::game
 
 		draw_stat_row(
 			list, resources, session.mono_font, 290.0f,
-			truncate_text(resources, session.mono_font, session.pack.currency_name, 120.0f),
+			truncate_text(resources, session.mono_font, session.pack.currency_name, 120.0f, cam_scale),
 			std::to_string(session.save.currency), palette, palette.success);
 
 		const int owned_unique = world::collection_unique_owned(session.save, session.pack);
@@ -352,27 +451,25 @@ namespace manaclub::game
 				"  |  NG+: " + std::to_string(session.save.ng_plus_badge_club_ids.size()) +
 				"/" + std::to_string(session.pack.clubs.size()))
 			: "Master League (NG+) unlocked!";
-		draw_centered_text(
+		draw_accessible_small_centered(
 			list, resources, session.small_font,
 			labrador::RectangleF(24.0f, 364.0f, 240.0f, 16.0f),
-			truncate_text(resources, session.small_font, ng_line, 236.0f),
-			palette.accent);
+			ng_line, 236.0f, palette.accent);
 
 		// Footer hint + buttons
 		const bool can_master = world::can_enter_master_league(session.save);
-		draw_centered_text(
+		draw_accessible_small_centered(
 			list, resources, session.small_font,
 			labrador::RectangleF(16.0f, 396.0f + eh, 256.0f, 16.0f),
 			can_master
 				? "Harder decks, 1.5x rewards & Title Defense!"
 				: "Rematches, boosters & decks remain open!",
-			palette.text_muted);
+			248.0f, palette.text_muted);
 
 		if (can_master)
 		{
-			const std::string master_label = (session.save.master_league_tier == 0)
-				? "ENTER MASTER LEAGUE (NG+)"
-				: ("NEXT MASTER TIER (" + std::to_string(session.save.master_league_tier + 1) + ")");
+			const std::string master_label =
+				master_league_label(session.save.master_league_tier);
 			const labrador::RectangleF m_rect = offset_rect_y(master_league_btn, eh);
 			const labrador::RectangleF c_rect = offset_rect_y(continue_split_btn, eh);
 			draw_button(
@@ -388,7 +485,7 @@ namespace manaclub::game
 					list,
 					(this->focus_index_ == 0) ? m_rect : c_rect,
 					palette,
-					this->anim_time_);
+					focus_pulse);
 			}
 		}
 		else
@@ -399,8 +496,10 @@ namespace manaclub::game
 
 			if (session.last_ui_input().show_focus_ring())
 			{
-				draw_focus_ring(list, offset_rect_y(continue_btn, eh), palette, this->anim_time_);
+				draw_focus_ring(list, offset_rect_y(continue_btn, eh), palette, focus_pulse);
 			}
 		}
+
+		session.draw_status_banner(list, resources, this->view_height_);
 	}
 }

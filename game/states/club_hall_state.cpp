@@ -99,8 +99,12 @@ namespace manaclub::game
 					world::find_cosmetic(pack, save.equipped_avatar_id);
 					def != nullptr && def->kind == world::CosmeticKind::avatar)
 				{
-					const labrador::Colour accent = parse_cosmetic_hex(def->accent_hex, palette.accent);
-					const labrador::Colour primary = parse_cosmetic_hex(def->primary_hex, palette.panel_alt);
+					const labrador::Colour accent = save.high_contrast
+						? palette.accent
+						: parse_cosmetic_hex(def->accent_hex, palette.accent);
+					const labrador::Colour primary = save.high_contrast
+						? palette.panel_alt
+						: parse_cosmetic_hex(def->primary_hex, palette.panel_alt);
 					PaletteColours chip_pal = palette;
 					chip_pal.bg = primary;
 					draw_portrait_box(
@@ -196,6 +200,99 @@ namespace manaclub::game
 				 npc.unlock_condition->hidden_until_unlocked);
 		}
 
+		bool role_or_deck_allows_rematch(world::NpcRole role, bool has_rematch_deck) noexcept
+		{
+			return role == world::NpcRole::leader ||
+				role == world::NpcRole::champion ||
+				has_rematch_deck;
+		}
+
+		enum class FocusKind : std::uint8_t
+		{
+			cup,
+			prof,
+			decks,
+			free_pack,
+			npc,
+			page_prev,
+			page_next,
+			nav,
+		};
+
+		struct FocusSlot
+		{
+			FocusKind kind = FocusKind::decks;
+			labrador::RectangleF rect{};
+			std::size_t index = 0;
+		};
+
+		std::vector<FocusSlot> build_focus_slots(
+			std::size_t vis_npcs,
+			bool has_free_pack,
+			bool has_pager,
+			float eh)
+		{
+			const labrador::RectangleF deck_rect =
+				has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
+			std::vector<FocusSlot> slots;
+			slots.reserve(3u + (has_free_pack ? 1u : 0u) + vis_npcs + (has_pager ? 2u : 0u) + 5u);
+			slots.push_back(FocusSlot{ FocusKind::cup, cup_btn_rect, 0 });
+			slots.push_back(FocusSlot{ FocusKind::prof, prof_btn_rect, 0 });
+			slots.push_back(FocusSlot{ FocusKind::decks, deck_rect, 0 });
+			if (has_free_pack)
+			{
+				slots.push_back(FocusSlot{ FocusKind::free_pack, free_pack_btn, 0 });
+			}
+			for (std::size_t slot = 0; slot < vis_npcs; ++slot)
+			{
+				slots.push_back(FocusSlot{ FocusKind::npc, npc_card_rect(slot), slot });
+			}
+			if (has_pager)
+			{
+				slots.push_back(FocusSlot{ FocusKind::page_prev, offset_rect_y(page_prev_btn, eh), 0 });
+				slots.push_back(FocusSlot{ FocusKind::page_next, offset_rect_y(page_next_btn, eh), 0 });
+			}
+			slots.push_back(FocusSlot{ FocusKind::nav, offset_rect_y(nav_hall_btn, eh), 0 });
+			slots.push_back(FocusSlot{ FocusKind::nav, offset_rect_y(nav_decks_btn, eh), 1 });
+			slots.push_back(FocusSlot{ FocusKind::nav, offset_rect_y(nav_shop_btn, eh), 2 });
+			slots.push_back(FocusSlot{ FocusKind::nav, offset_rect_y(nav_cards_btn, eh), 3 });
+			slots.push_back(FocusSlot{ FocusKind::nav, offset_rect_y(nav_menu_btn, eh), 4 });
+			return slots;
+		}
+
+		std::size_t find_focus_slot(
+			const std::vector<FocusSlot>& slots,
+			FocusKind kind,
+			std::size_t index = 0) noexcept
+		{
+			for (std::size_t i = 0; i < slots.size(); ++i)
+			{
+				if (slots[i].kind == kind && slots[i].index == index)
+				{
+					return i;
+				}
+			}
+			return slots.empty() ? 0 : std::min(index, slots.size() - 1);
+		}
+
+		bool effective_tap_released(const PointerSnapshot& ptr, bool tap_only_mode) noexcept
+		{
+			return ptr.tap_released || (tap_only_mode && ptr.drag_released);
+		}
+
+		const char* nav_slot_label(std::size_t nav_i) noexcept
+		{
+			switch (nav_i)
+			{
+			case 0: return "Room";
+			case 1: return "Decks";
+			case 2: return "Shop";
+			case 3: return "Cards";
+			case 4: return "Menu";
+			default: return "Navigation";
+			}
+		}
+
 		int effective_npc_reward(
 			int base_reward,
 			bool rematch_mode,
@@ -284,6 +381,10 @@ namespace manaclub::game
 		this->modal_rematch_mode_ = false;
 		this->modal_focus_ = 0;
 		this->focus_index_ = 0;
+		this->modal_wrapped_greeting_.clear();
+		this->modal_wrapped_large_text_ = large_text_mode();
+		this->modal_wrapped_scale_ = this->camera_.scale;
+		this->seen_reload_generation_ = this->session_->reload_generation();
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
 		this->pending_toast_text_.clear();
@@ -292,7 +393,14 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->sync_secret_unlocks(false);
 		this->refresh_view();
+		this->sync_pack_bounds(true);
 		this->request_current_club_bgm();
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		const std::string club_name = (this->club_index_ < this->session_->pack.clubs.size())
+			? this->session_->pack.clubs[this->club_index_].name
+			: std::string("None");
+		this->session_->announce_accessibility("Club Hall. Club: " + club_name, false);
+		this->announce_current_focus(roster, false);
 	}
 
 	void ClubHallState::on_resume()
@@ -300,6 +408,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->sync_secret_unlocks(true);
+		this->sync_pack_bounds(true);
 		if (this->handle_pending_transitions())
 		{
 			return;
@@ -310,6 +419,22 @@ namespace manaclub::game
 			this->pending_toast_text_.clear();
 		}
 		this->request_current_club_bgm();
+	}
+
+	void ClubHallState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void ClubHallState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void ClubHallState::sync_secret_unlocks(bool notify)
@@ -331,12 +456,252 @@ namespace manaclub::game
 
 	void ClubHallState::refresh_view()
 	{
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		if (this->session_ == nullptr)
+		{
+			return;
+		}
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
+	}
+
+	void ClubHallState::rewrap_modal_greeting(const std::vector<RosterEntry>& roster)
+	{
+		if (!this->modal_npc_index_.has_value() ||
+			this->club_index_ >= this->session_->pack.clubs.size() ||
+			*this->modal_npc_index_ >= roster.size())
+		{
+			this->modal_wrapped_greeting_.clear();
+			return;
+		}
+		const labrador::RenderResources* resources =
+			(this->session_->app != nullptr) ? this->session_->app->render_resources() : nullptr;
+		if (resources == nullptr)
+		{
+			this->modal_wrapped_greeting_.clear();
+			return;
+		}
+		const RosterEntry& entry = roster[*this->modal_npc_index_];
+		std::string greeting = entry.resolved_greeting;
+		if (!entry.is_rival && this->modal_rematch_mode_)
+		{
+			const auto& club = this->session_->pack.clubs[this->club_index_];
+			if (entry.source_npc_index < club.npcs.size())
+			{
+				const auto& npc = club.npcs[entry.source_npc_index];
+				const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
+				const world::DialogueContext ctx = world::build_dialogue_context(
+					this->session_->save,
+					this->session_->pack,
+					club.id,
+					npc.id,
+					true,
+					lost_last);
+				greeting = std::string(world::resolve_npc_greeting(npc, ctx));
+			}
+		}
+		const bool large_txt = large_text_mode();
+		const float cam_scale = this->camera_.scale;
+		this->modal_wrapped_large_text_ = large_txt;
+		this->modal_wrapped_scale_ = cam_scale;
+		this->modal_wrapped_greeting_ = wrap_utf8_text(
+			*resources,
+			route_accessible_font(this->session_->mono_font),
+			greeting,
+			212.0f,
+			cam_scale);
+	}
+
+	void ClubHallState::sync_pack_bounds(bool force_rewrap)
+	{
+		this->seen_reload_generation_ = this->session_->reload_generation();
+		const auto& clubs = this->session_->pack.clubs;
+		if (clubs.empty())
+		{
+			this->club_index_ = 0;
+			this->npc_page_ = 0;
+			this->modal_npc_index_.reset();
+			this->modal_rematch_mode_ = false;
+			this->modal_focus_ = 0;
+			this->modal_wrapped_greeting_.clear();
+		}
+		else if (this->club_index_ >= clubs.size())
+		{
+			this->club_index_ = clubs.size() - 1;
+			this->npc_page_ = 0;
+			this->modal_npc_index_.reset();
+			this->modal_rematch_mode_ = false;
+			this->modal_focus_ = 0;
+			this->modal_wrapped_greeting_.clear();
+		}
+
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		const std::size_t pages = this->total_npc_pages(roster.size());
+		if (this->npc_page_ >= pages)
+		{
+			this->npc_page_ = pages - 1;
+		}
+
+		if (this->modal_npc_index_.has_value())
+		{
+			if (this->club_index_ >= clubs.size() ||
+				*this->modal_npc_index_ >= roster.size() ||
+				!roster[*this->modal_npc_index_].unlocked)
+			{
+				this->modal_npc_index_.reset();
+				this->modal_rematch_mode_ = false;
+				this->modal_focus_ = 0;
+				this->modal_wrapped_greeting_.clear();
+			}
+			else
+			{
+				const RosterEntry& entry = roster[*this->modal_npc_index_];
+				const bool can_rematch = !entry.is_rival && entry.unlocked && entry.defeated &&
+					role_or_deck_allows_rematch(entry.role, entry.has_rematch_deck);
+				if (!can_rematch)
+				{
+					this->modal_rematch_mode_ = false;
+					if (this->modal_focus_ == 2)
+					{
+						this->modal_focus_ = 0;
+					}
+				}
+				if (force_rewrap ||
+					this->modal_wrapped_large_text_ != large_text_mode() ||
+					std::fabs(this->modal_wrapped_scale_ - this->camera_.scale) > 0.001f)
+				{
+					this->rewrap_modal_greeting(roster);
+				}
+			}
+		}
+
+		const std::size_t page_start = this->npc_page_ * npcs_per_page;
+		const std::size_t vis_npcs = (roster.size() > page_start)
+			? std::min(npcs_per_page, roster.size() - page_start)
+			: 0;
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const std::vector<FocusSlot> slots =
+			build_focus_slots(vis_npcs, has_free_pack, pages > 1, eh);
+		if (!slots.empty() && this->focus_index_ >= slots.size())
+		{
+			this->focus_index_ = (vis_npcs > 0)
+				? find_focus_slot(slots, FocusKind::npc, 0)
+				: 0;
+		}
+	}
+
+	void ClubHallState::announce_current_focus(
+		const std::vector<RosterEntry>& roster,
+		bool assertive) const
+	{
+		if (this->session_ == nullptr)
+		{
+			return;
+		}
+		const std::size_t pages = this->total_npc_pages(roster.size());
+		const std::size_t clamped_page = (this->npc_page_ < pages) ? this->npc_page_ : 0;
+		const std::size_t page_start = clamped_page * npcs_per_page;
+		const std::size_t vis_npcs = (roster.size() > page_start)
+			? std::min(npcs_per_page, roster.size() - page_start)
+			: 0;
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const std::vector<FocusSlot> slots =
+			build_focus_slots(vis_npcs, has_free_pack, pages > 1, eh);
+		if (slots.empty())
+		{
+			return;
+		}
+		const FocusSlot& slot = slots[std::min(this->focus_index_, slots.size() - 1)];
+		switch (slot.kind)
+		{
+		case FocusKind::cup:
+			this->session_->announce_accessibility("Tournaments button", assertive);
+			break;
+		case FocusKind::prof:
+			this->session_->announce_accessibility("Profile button", assertive);
+			break;
+		case FocusKind::decks:
+		{
+			const ActiveDeckStatus deck_status = this->active_deck_status();
+			this->session_->announce_accessibility(
+				"Active deck: " + deck_status.name + (deck_status.valid ? ", ready" : ", illegal"),
+				assertive);
+			break;
+		}
+		case FocusKind::free_pack:
+		{
+			const std::size_t count = this->session_->save.pending_bonus_boosters.size();
+			this->session_->announce_accessibility(
+				"Free bonus pack button, " + std::to_string(count) + " pending",
+				assertive);
+			break;
+		}
+		case FocusKind::npc:
+		{
+			const std::size_t r_idx = page_start + slot.index;
+			if (r_idx < roster.size())
+			{
+				const RosterEntry& entry = roster[r_idx];
+				const std::string status = entry.defeated
+					? "beaten"
+					: (entry.unlocked ? "ready to challenge" : "locked");
+				this->session_->announce_accessibility(
+					entry.name + ", " + role_label(entry.role) + ", " + status,
+					assertive);
+			}
+			break;
+		}
+		case FocusKind::page_prev:
+			this->session_->announce_accessibility(
+				"Previous roster page, page " + std::to_string(clamped_page + 1) +
+					" of " + std::to_string(pages),
+				assertive);
+			break;
+		case FocusKind::page_next:
+			this->session_->announce_accessibility(
+				"Next roster page, page " + std::to_string(clamped_page + 1) +
+					" of " + std::to_string(pages),
+				assertive);
+			break;
+		case FocusKind::nav:
+			this->session_->announce_accessibility(
+				std::string("Navigation: ") + nav_slot_label(slot.index),
+				assertive);
+			break;
+		}
+	}
+
+	void ClubHallState::announce_modal_focus(
+		const std::vector<RosterEntry>& roster,
+		bool assertive) const
+	{
+		if (this->session_ == nullptr || !this->modal_npc_index_.has_value() ||
+			*this->modal_npc_index_ >= roster.size())
+		{
+			return;
+		}
+		const RosterEntry& entry = roster[*this->modal_npc_index_];
+		const bool can_rematch = !entry.is_rival && entry.unlocked && entry.defeated &&
+			role_or_deck_allows_rematch(entry.role, entry.has_rematch_deck);
+		if (this->modal_focus_ == 2 && can_rematch)
+		{
+			this->session_->announce_accessibility(
+				this->modal_rematch_mode_ ? "Focus: Rematch toggle on" : "Focus: Rematch toggle off",
+				assertive);
+		}
+		else if (this->modal_focus_ == 0)
+		{
+			this->session_->announce_accessibility(
+				(can_rematch && this->modal_rematch_mode_) ? "Focus: Rematch button" : "Focus: Duel button",
+				assertive);
+		}
+		else
+		{
+			this->session_->announce_accessibility("Focus: Back button", assertive);
+		}
 	}
 
 	void ClubHallState::request_current_club_bgm()
@@ -360,7 +725,13 @@ namespace manaclub::game
 		{
 			this->pending_return_to_title_ = false;
 			this->modal_npc_index_.reset();
+			this->modal_rematch_mode_ = false;
+			this->modal_wrapped_greeting_.clear();
 			this->session_->stop_rumble();
+			for (int d = this->context()->depth(); d > 1; --d)
+			{
+				this->context()->pop();
+			}
 			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
 			return true;
 		}
@@ -448,6 +819,7 @@ namespace manaclub::game
 			entry.source_npc_index = i;
 			entry.unlocked = unlocked;
 			entry.defeated = defeated;
+			entry.has_rematch_deck = !npc.rematch_deck_id.empty();
 			entry.is_secret = is_secret;
 			entry.pulse_alert = is_secret && unlocked && !defeated;
 			entry.resolved_greeting = std::string(world::resolve_npc_greeting(npc, ctx));
@@ -520,6 +892,10 @@ namespace manaclub::game
 	{
 		this->toast_text_ = text;
 		this->toast_timer_ = duration;
+		if (this->session_ != nullptr && !text.empty())
+		{
+			this->session_->announce_accessibility(text, false);
+		}
 	}
 
 	void ClubHallState::cycle_club(int delta)
@@ -535,12 +911,19 @@ namespace manaclub::game
 		this->club_index_ = static_cast<std::size_t>(next);
 		this->npc_page_ = 0;
 		this->modal_npc_index_.reset();
+		this->modal_rematch_mode_ = false;
+		this->modal_wrapped_greeting_.clear();
 		if (this->on_club_changed_)
 		{
 			this->on_club_changed_(this->club_index_);
 		}
 		this->request_current_club_bgm();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		const auto& club = clubs[this->club_index_];
+		const bool unlocked = world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
+		this->session_->announce_accessibility(
+			"Club: " + club.name + (unlocked ? "" : ", locked"),
+			false);
 	}
 
 	void ClubHallState::warp_to_current_room()
@@ -567,6 +950,9 @@ namespace manaclub::game
 		if (next < 0) next += count;
 		this->npc_page_ = static_cast<std::size_t>(next);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Page " + std::to_string(this->npc_page_ + 1) + " of " + std::to_string(pages),
+			false);
 	}
 
 	void ClubHallState::open_npc_modal(std::size_t roster_index)
@@ -576,14 +962,17 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->modal_npc_index_ = roster_index;
 		this->modal_rematch_mode_ = false;
 		this->modal_focus_ = 0;
-		this->modal_wrapped_greeting_ = wrap_utf8_text(
-			*resources, route_accessible_font(this->session_->mono_font),
-			roster[roster_index].resolved_greeting, 212.0f, this->camera_.scale);
+		this->rewrap_modal_greeting(roster);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		const RosterEntry& entry = roster[roster_index];
+		const std::string status = entry.defeated ? "beaten" : "ready";
+		this->session_->announce_accessibility(
+			entry.name + ", " + entry.title + ", " + status + ". " +
+				entry.resolved_greeting + " Focus: Duel button.",
+			true);
 	}
 
 	void ClubHallState::launch_selected_duel()
@@ -627,14 +1016,23 @@ namespace manaclub::game
 		}
 
 		const RosterEntry entry = roster[*this->modal_npc_index_];
+		if (!entry.unlocked)
+		{
+			this->modal_npc_index_.reset();
+			this->modal_rematch_mode_ = false;
+			this->modal_wrapped_greeting_.clear();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
 		world::NpcDef npc;
 		bool rematch_mode = false;
 		if (!entry.is_rival && entry.source_npc_index < club.npcs.size())
 		{
 			npc = club.npcs[entry.source_npc_index];
 			rematch_mode = this->modal_rematch_mode_ &&
+				entry.unlocked &&
 				entry.defeated &&
-				(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
+				role_or_deck_allows_rematch(npc.role, !npc.rematch_deck_id.empty());
 			npc.deck_id = std::string(world::effective_npc_deck_id(npc, rematch_mode, master_tier));
 		}
 		else
@@ -745,6 +1143,7 @@ namespace manaclub::game
 		{
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->session_->announce_accessibility("Bonus booster unavailable, opening shop", false);
 			this->context()->push(std::make_unique<ShopState>(this->session_));
 			return;
 		}
@@ -752,6 +1151,7 @@ namespace manaclub::game
 		this->session_->persist_save();
 		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility("Opening bonus booster pack", false);
 		this->context()->push(
 			std::make_unique<BoosterOpenState>(this->session_, std::move(*result)));
 	}
@@ -770,12 +1170,20 @@ namespace manaclub::game
 			return;
 		}
 
+		if (this->session_->reload_generation() != this->seen_reload_generation_)
+		{
+			this->refresh_view();
+			this->sync_pack_bounds(true);
+			this->request_current_club_bgm();
+		}
+
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool tap_rel = effective_tap_released(ptr, this->session_->save.tap_only_mode);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -785,7 +1193,10 @@ namespace manaclub::game
 			{
 				this->modal_npc_index_.reset();
 				this->modal_rematch_mode_ = false;
+				this->modal_focus_ = 0;
+				this->modal_wrapped_greeting_.clear();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility("Challenge dialog closed", false);
 			}
 			else
 			{
@@ -801,46 +1212,60 @@ namespace manaclub::game
 			const std::vector<RosterEntry> roster = this->build_club_roster();
 			const bool valid_modal =
 				this->club_index_ < this->session_->pack.clubs.size() &&
-				*this->modal_npc_index_ < roster.size();
-			const bool can_rematch = valid_modal &&
-				!roster[*this->modal_npc_index_].is_rival &&
-				roster[*this->modal_npc_index_].unlocked &&
-				roster[*this->modal_npc_index_].defeated &&
-				(roster[*this->modal_npc_index_].role == world::NpcRole::leader ||
-				 roster[*this->modal_npc_index_].role == world::NpcRole::champion);
+				*this->modal_npc_index_ < roster.size() &&
+				roster[*this->modal_npc_index_].unlocked;
+			if (!valid_modal)
+			{
+				this->modal_npc_index_.reset();
+				this->modal_rematch_mode_ = false;
+				this->modal_focus_ = 0;
+				this->modal_wrapped_greeting_.clear();
+				return;
+			}
+			if (this->modal_wrapped_large_text_ != large_text_mode() ||
+				std::fabs(this->modal_wrapped_scale_ - this->camera_.scale) > 0.001f)
+			{
+				this->rewrap_modal_greeting(roster);
+			}
+			const RosterEntry& modal_entry = roster[*this->modal_npc_index_];
+			const bool can_rematch =
+				!modal_entry.is_rival &&
+				modal_entry.unlocked &&
+				modal_entry.defeated &&
+				role_or_deck_allows_rematch(modal_entry.role, modal_entry.has_rematch_deck);
+			if (!can_rematch)
+			{
+				if (this->modal_focus_ == 2)
+				{
+					this->modal_focus_ = 0;
+				}
+				if (this->modal_rematch_mode_)
+				{
+					this->modal_rematch_mode_ = false;
+					this->rewrap_modal_greeting(roster);
+				}
+			}
 
 			auto toggle_rematch = [&]()
 			{
 				const auto& club = this->session_->pack.clubs[this->club_index_];
-				const RosterEntry& entry = roster[*this->modal_npc_index_];
-				if (entry.source_npc_index >= club.npcs.size())
+				if (modal_entry.source_npc_index >= club.npcs.size())
 				{
 					return;
 				}
-				const auto& npc = club.npcs[entry.source_npc_index];
 				this->modal_rematch_mode_ = !this->modal_rematch_mode_;
-				const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
-				const world::DialogueContext ctx = world::build_dialogue_context(
-					this->session_->save,
-					this->session_->pack,
-					club.id,
-					npc.id,
-					this->modal_rematch_mode_,
-					lost_last);
-				const std::string_view line = world::resolve_npc_greeting(npc, ctx);
-				this->modal_wrapped_greeting_ = wrap_utf8_text(
-					*this->session_->app->render_resources(),
-					route_accessible_font(this->session_->mono_font),
-					line,
-					212.0f,
-					this->camera_.scale);
+				this->rewrap_modal_greeting(roster);
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->session_->announce_accessibility(
+					this->modal_rematch_mode_ ? "Rematch mode on" : "Rematch mode off",
+					false);
 			};
 
 			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 			{
 				this->modal_focus_ = (this->modal_focus_ == 0) ? 1 : 0;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_modal_focus(roster, false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
@@ -848,13 +1273,13 @@ namespace manaclub::game
 				if (can_rematch)
 				{
 					this->modal_focus_ = (this->modal_focus_ == 2) ? 0 : 2;
-					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				}
 				else
 				{
 					this->modal_focus_ = (this->modal_focus_ == 0) ? 1 : 0;
-					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_modal_focus(roster, false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::alt_x) && can_rematch)
@@ -876,11 +1301,14 @@ namespace manaclub::game
 				{
 					this->modal_npc_index_.reset();
 					this->modal_rematch_mode_ = false;
+					this->modal_focus_ = 0;
+					this->modal_wrapped_greeting_.clear();
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility("Challenge dialog closed", false);
 				}
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!tap_rel)
 			{
 				return;
 			}
@@ -896,7 +1324,10 @@ namespace manaclub::game
 			{
 				this->modal_npc_index_.reset();
 				this->modal_rematch_mode_ = false;
+				this->modal_focus_ = 0;
+				this->modal_wrapped_greeting_.clear();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility("Challenge dialog closed", false);
 			}
 			return;
 		}
@@ -939,35 +1370,62 @@ namespace manaclub::game
 		const std::size_t vis_npcs = (roster.size() > page_start)
 			? std::min(npcs_per_page, roster.size() - page_start)
 			: 0;
-		// Focus order: 0 = CUP, 1 = PROF, 2 = DECKS, 3..3+vis_npcs-1 = NPCs, then 5 nav buttons
-		const std::size_t npc_base = 3;
-		const std::size_t nav_base = npc_base + vis_npcs;
-		const std::size_t total_items = nav_base + 5;
-		if (this->focus_index_ >= total_items)
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const bool has_pager = pages > 1;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const std::vector<FocusSlot> slots =
+			build_focus_slots(vis_npcs, has_free_pack, has_pager, eh);
+		if (this->focus_index_ >= slots.size())
 		{
-			this->focus_index_ = (vis_npcs > 0) ? npc_base : 0;
+			this->focus_index_ = (vis_npcs > 0)
+				? find_focus_slot(slots, FocusKind::npc, 0)
+				: 0;
 		}
+		const FocusSlot focused = slots[this->focus_index_];
 
 		if (ui.is_pressed(UiNavAction::up))
 		{
-			this->focus_index_ = (this->focus_index_ + total_items - 1) % total_items;
+			this->focus_index_ = (this->focus_index_ + slots.size() - 1) % slots.size();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_current_focus(roster, false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
-			this->focus_index_ = (this->focus_index_ + 1) % total_items;
+			this->focus_index_ = (this->focus_index_ + 1) % slots.size();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_current_focus(roster, false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 		{
 			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
-			if (this->focus_index_ >= nav_base)
+			if (focused.kind == FocusKind::nav)
 			{
-				const int nav_i = static_cast<int>(this->focus_index_ - nav_base);
-				this->focus_index_ = nav_base + static_cast<std::size_t>((nav_i + lr + 5) % 5);
+				const std::size_t next_nav =
+					static_cast<std::size_t>((static_cast<int>(focused.index) + lr + 5) % 5);
+				this->focus_index_ = find_focus_slot(slots, FocusKind::nav, next_nav);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_current_focus(roster, false);
+				return;
+			}
+			if (focused.kind == FocusKind::page_prev || focused.kind == FocusKind::page_next)
+			{
+				const FocusKind next_kind =
+					(focused.kind == FocusKind::page_prev) ? FocusKind::page_next : FocusKind::page_prev;
+				this->focus_index_ = find_focus_slot(slots, next_kind, 0);
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_current_focus(roster, false);
+				return;
+			}
+			if (has_free_pack &&
+				(focused.kind == FocusKind::decks || focused.kind == FocusKind::free_pack))
+			{
+				const FocusKind next_kind =
+					(focused.kind == FocusKind::decks) ? FocusKind::free_pack : FocusKind::decks;
+				this->focus_index_ = find_focus_slot(slots, next_kind, 0);
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_current_focus(roster, false);
 				return;
 			}
 			this->cycle_club(lr);
@@ -980,73 +1438,88 @@ namespace manaclub::game
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
 		{
-			if (this->focus_index_ == 0)
+			switch (focused.kind)
 			{
+			case FocusKind::cup:
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->context()->push(std::make_unique<TournamentState>(this->session_));
-			}
-			else if (this->focus_index_ == 1)
-			{
+				break;
+			case FocusKind::prof:
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->context()->push(std::make_unique<ProfileState>(this->session_));
-			}
-			else if (this->focus_index_ == 2)
-			{
+				break;
+			case FocusKind::decks:
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
-			}
-			else if (this->focus_index_ < nav_base &&
-				this->club_index_ < this->session_->pack.clubs.size())
-			{
-				const auto& club = this->session_->pack.clubs[this->club_index_];
-				const std::size_t r_idx = page_start + (this->focus_index_ - npc_base);
-				if (r_idx < roster.size())
+				break;
+			case FocusKind::free_pack:
+				this->open_bonus_booster();
+				break;
+			case FocusKind::npc:
+				if (this->club_index_ < this->session_->pack.clubs.size())
 				{
-					const bool club_unlocked =
-						world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
-					if (!club_unlocked)
+					const auto& club = this->session_->pack.clubs[this->club_index_];
+					const std::size_t r_idx = page_start + focused.index;
+					if (r_idx < roster.size())
 					{
-						this->session_->audio.play_sfx(SfxId::ui_back);
-						this->show_toast(badge_unlock_toast(club.required_badges));
-					}
-					else if (!roster[r_idx].unlocked)
-					{
-						this->session_->audio.play_sfx(SfxId::ui_back);
-						this->show_toast("Beat club members first");
-					}
-					else
-					{
-						this->open_npc_modal(r_idx);
+						const bool club_unlocked =
+							world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
+						if (!club_unlocked)
+						{
+							this->session_->audio.play_sfx(SfxId::ui_back);
+							this->show_toast(badge_unlock_toast(club.required_badges));
+						}
+						else if (!roster[r_idx].unlocked)
+						{
+							this->session_->audio.play_sfx(SfxId::ui_back);
+							this->show_toast("Beat club members first");
+						}
+						else
+						{
+							this->open_npc_modal(r_idx);
+						}
 					}
 				}
-			}
-			else if (this->focus_index_ >= nav_base)
+				break;
+			case FocusKind::page_prev:
+			case FocusKind::page_next:
 			{
-				const std::size_t nav_i = this->focus_index_ - nav_base;
+				const FocusKind prev_kind = focused.kind;
+				this->change_npc_page(prev_kind == FocusKind::page_prev ? -1 : 1);
+				const std::size_t new_page_start = this->npc_page_ * npcs_per_page;
+				const std::size_t new_vis_npcs = (roster.size() > new_page_start)
+					? std::min(npcs_per_page, roster.size() - new_page_start)
+					: 0;
+				const std::vector<FocusSlot> new_slots =
+					build_focus_slots(new_vis_npcs, has_free_pack, has_pager, eh);
+				this->focus_index_ = find_focus_slot(new_slots, prev_kind, 0);
+				break;
+			}
+			case FocusKind::nav:
 				this->session_->stop_rumble();
-				if (nav_i == 0)
+				if (focused.index == 0)
 				{
 					this->warp_to_current_room();
 				}
-				else if (nav_i == 1)
+				else if (focused.index == 1)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
 				}
-				else if (nav_i == 2)
+				else if (focused.index == 2)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->context()->push(std::make_unique<ShopState>(this->session_));
 				}
-				else if (nav_i == 3)
+				else if (focused.index == 3)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->context()->push(std::make_unique<CardGalleryState>(this->session_));
 				}
-				else if (nav_i == 4)
+				else if (focused.index == 4)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->context()->push(std::make_unique<SettingsState>(
@@ -1054,11 +1527,12 @@ namespace manaclub::game
 						true,
 						[this]() { this->pending_return_to_title_ = true; }));
 				}
+				break;
 			}
 			return;
 		}
 
-		if (!ptr.tap_released)
+		if (!tap_rel)
 		{
 			return;
 		}
@@ -1078,7 +1552,6 @@ namespace manaclub::game
 			return;
 		}
 
-		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
 		const labrador::RectangleF deck_rect =
 			has_free_pack ? deck_strip_short_rect : deck_strip_full_rect;
 		if (contains(deck_rect, ptr.pos))
@@ -1110,7 +1583,6 @@ namespace manaclub::game
 			return;
 		}
 
-		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (pages > 1)
 		{
 			if (contains(offset_rect_y(page_prev_btn, eh), ptr.pos))
@@ -1191,8 +1663,12 @@ namespace manaclub::game
 		}
 	}
 
-	void ClubHallState::on_window_size_changed(int, int)
+	void ClubHallState::on_window_size_changed(int width, int height)
 	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->on_window_size_changed(width, height);
+		}
 		this->refresh_view();
 	}
 
@@ -1328,7 +1804,9 @@ namespace manaclub::game
 
 		if (has_free_pack)
 		{
-			const float pulse = 0.5f + 0.5f * std::sin(this->anim_time_ * 5.0f);
+			const float pulse = save.reduce_motion
+				? 0.5f
+				: (0.5f + 0.5f * std::sin(this->anim_time_ * 5.0f));
 			const labrador::RectangleF glow_rect(
 				free_pack_btn.x - 2.0f,
 				free_pack_btn.y - 2.0f,
@@ -1360,7 +1838,8 @@ namespace manaclub::game
 				club_border = palette.panel_alt;
 				club_fill = palette.bg;
 			}
-			else if (club.room.has_value() && !club.room->theme_hex.empty())
+			else if (!save.high_contrast &&
+				club.room.has_value() && !club.room->theme_hex.empty())
 			{
 				if (const auto custom_theme = labrador::colour_from_hex(club.room->theme_hex);
 					custom_theme.has_value())
@@ -1589,9 +2068,9 @@ namespace manaclub::game
 		{
 			const auto& club = pack.clubs[this->club_index_];
 			const RosterEntry& entry = roster[*this->modal_npc_index_];
-			const bool preview_rematch = !entry.is_rival &&
-				this->modal_rematch_mode_ && entry.unlocked && entry.defeated &&
-				(entry.role == world::NpcRole::leader || entry.role == world::NpcRole::champion);
+			const bool can_rematch = !entry.is_rival && entry.unlocked && entry.defeated &&
+				role_or_deck_allows_rematch(entry.role, entry.has_rematch_deck);
+			const bool preview_rematch = can_rematch && this->modal_rematch_mode_;
 			const std::string display_deck_id = (!entry.is_rival && entry.source_npc_index < club.npcs.size())
 				? std::string(world::effective_npc_deck_id(
 					club.npcs[entry.source_npc_index], preview_rematch, save.master_league_tier))
@@ -1649,7 +2128,7 @@ namespace manaclub::game
 
 			draw_panel(list, labrador::RectangleF(30.0f, 188.0f, 228.0f, 96.0f),
 				palette.border, palette.panel_alt, 1.0f);
-			draw_ui_text(list, mono_font, this->modal_wrapped_greeting_,
+			draw_ui_text(list, route_accessible_font(mono_font), this->modal_wrapped_greeting_,
 				labrador::Vector2F(38.0f, 196.0f), palette.text);
 
 			draw_centered_text(list, resources, small_font,
@@ -1702,8 +2181,6 @@ namespace manaclub::game
 				}
 			}
 
-			const bool can_rematch = !entry.is_rival && entry.unlocked && entry.defeated &&
-				(entry.role == world::NpcRole::leader || entry.role == world::NpcRole::champion);
 			if (can_rematch)
 			{
 				draw_button(list, resources, small_font, modal_rematch_btn,
@@ -1726,7 +2203,7 @@ namespace manaclub::game
 				{
 					target = modal_duel_btn;
 				}
-				draw_focus_ring(list, target, palette, this->anim_time_);
+				draw_focus_ring(list, target, palette, save.reduce_motion ? 0.0f : this->anim_time_);
 			}
 		}
 		else if (this->session_->last_ui_input().show_focus_ring())
@@ -1734,33 +2211,30 @@ namespace manaclub::game
 			const std::size_t vis_npcs = (roster.size() > page_start)
 				? std::min(npcs_per_page, roster.size() - page_start)
 				: 0;
-			const std::size_t npc_base = 3;
-			const std::size_t nav_base = npc_base + vis_npcs;
-			labrador::RectangleF target = deck_rect;
-			if (this->focus_index_ == 0) target = cup_btn_rect;
-			else if (this->focus_index_ == 1) target = prof_btn_rect;
-			else if (this->focus_index_ == 2) target = deck_rect;
-			else if (this->focus_index_ < nav_base) target = npc_card_rect(this->focus_index_ - npc_base);
-			else
+			const std::vector<FocusSlot> slots =
+				build_focus_slots(vis_npcs, has_free_pack, pages > 1, eh);
+			if (!slots.empty())
 			{
-				const std::size_t nav_i = this->focus_index_ - nav_base;
-				if (nav_i == 0) target = offset_rect_y(nav_hall_btn, eh);
-				else if (nav_i == 1) target = offset_rect_y(nav_decks_btn, eh);
-				else if (nav_i == 2) target = offset_rect_y(nav_shop_btn, eh);
-				else if (nav_i == 3) target = offset_rect_y(nav_cards_btn, eh);
-				else target = offset_rect_y(nav_menu_btn, eh);
+				const std::size_t focus_i = std::min(this->focus_index_, slots.size() - 1);
+				draw_focus_ring(
+					list,
+					slots[focus_i].rect,
+					palette,
+					save.reduce_motion ? 0.0f : this->anim_time_);
 			}
-			draw_focus_ring(list, target, palette, this->anim_time_);
 		}
 
 		// Toast overlay (always on top, including over modal)
 		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
 		{
 			const labrador::RectangleF toast_rect(16.0f, 418.0f + eh, 256.0f, 30.0f);
+			const labrador::FontHandle toast_font = route_accessible_font(small_font);
 			draw_panel(list, toast_rect, palette.accent, palette.bg, 2.0f);
-			draw_centered_text(list, resources, small_font, toast_rect,
-				truncate_text(resources, small_font, this->toast_text_, 244.0f),
+			draw_centered_text(list, resources, toast_font, toast_rect,
+				truncate_text(resources, toast_font, this->toast_text_, 244.0f, this->camera_.scale),
 				palette.accent);
 		}
+
+		this->session_->draw_status_banner(list, resources, this->view_height_);
 	}
 }

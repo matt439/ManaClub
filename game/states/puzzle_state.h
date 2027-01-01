@@ -23,6 +23,8 @@ namespace manaclub::game
 
 		void init() override;
 		void on_resume() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
@@ -67,5 +69,6 @@ namespace manaclub::game
 		float toast_timer_ = 0.0f;
 		bool toast_is_success_ = false;
 		float anim_time_ = 0.0f;
+		std::uint64_t last_reload_gen_ = 0;
 	};
 }

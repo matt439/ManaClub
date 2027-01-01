@@ -372,15 +372,32 @@ namespace manaclub::game
 		this->summary_focus_ = 0;
 		this->reveal_focus_ = 0;
 		this->foil_tilt_ = labrador::Vector2F::zero;
+		this->last_reload_gen_ = this->session_->reload_generation();
+		this->last_large_text_mode_ = large_text_mode();
 		this->session_->stop_rumble();
 		this->refresh_view();
+		this->announce_stage_entry();
+	}
+
+	void BoosterOpenState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void BoosterOpenState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void BoosterOpenState::refresh_view()
 	{
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
@@ -397,7 +414,7 @@ namespace manaclub::game
 
 	labrador::Colour BoosterOpenState::pack_theme_colour() const noexcept
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		if (const world::BoosterDef* booster =
 			world::find_booster(this->session_->pack, this->result_.booster_id))
 		{
@@ -435,6 +452,11 @@ namespace manaclub::game
 		const labrador::Colour& primary,
 		const labrador::Colour& secondary)
 	{
+		if (this->session_->save.reduce_motion)
+		{
+			this->particles_.clear();
+			return;
+		}
 		for (int i = 0; i < count; ++i)
 		{
 			const float angle = this->next_unit_float() * 2.0f * pi;
@@ -455,12 +477,24 @@ namespace manaclub::game
 
 	void BoosterOpenState::trigger_flash(const labrador::Colour& colour, float alpha) noexcept
 	{
+		if (this->session_->save.reduce_motion)
+		{
+			this->flash_alpha_ = 0.0f;
+			return;
+		}
 		this->flash_colour_ = colour;
 		this->flash_alpha_ = std::max(this->flash_alpha_, alpha);
 	}
 
 	void BoosterOpenState::update_effects(float dt)
 	{
+		if (this->session_->save.reduce_motion)
+		{
+			this->reveal_anim_ = 1.0f;
+			this->flash_alpha_ = 0.0f;
+			this->particles_.clear();
+			return;
+		}
 		if (this->reveal_anim_ < 1.0f)
 		{
 			this->reveal_anim_ = std::min(1.0f, this->reveal_anim_ + dt / reveal_anim_duration_sec);
@@ -487,20 +521,24 @@ namespace manaclub::game
 
 	void BoosterOpenState::tear_pack()
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		this->session_->audio.play_sfx(SfxId::booster_tear);
-		this->trigger_flash(labrador::Colour::white, 0.85f);
-		this->spawn_burst(
-			sealed_pack_rect.x + sealed_pack_rect.width * 0.5f,
-			sealed_pack_rect.y + sealed_pack_rect.height * 0.45f,
-			30,
-			55.0f,
-			190.0f,
-			this->pack_theme_colour(),
-			palette.accent);
+		if (!this->session_->save.reduce_motion)
+		{
+			this->trigger_flash(labrador::Colour::white, 0.85f);
+			this->spawn_burst(
+				sealed_pack_rect.x + sealed_pack_rect.width * 0.5f,
+				sealed_pack_rect.y + sealed_pack_rect.height * 0.45f,
+				30,
+				55.0f,
+				190.0f,
+				this->pack_theme_colour(),
+				palette.accent);
+		}
 		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::revealing;
 		this->revealed_count_ = 0;
 		this->reveal_anim_ = 1.0f;
+		this->announce_stage_entry();
 	}
 
 	void BoosterOpenState::cache_reveal_rules_text()
@@ -521,6 +559,102 @@ namespace manaclub::game
 			def->rules_text, spotlight_rect.width - 28.0f, this->camera_.scale);
 	}
 
+	void BoosterOpenState::rewrap_cached_text()
+	{
+		this->cache_reveal_rules_text();
+		if (!this->inspected_index_.has_value())
+		{
+			return;
+		}
+		const rules::CardDef* def = this->find_pull_card(*this->inspected_index_);
+		if (def == nullptr)
+		{
+			this->inspected_index_.reset();
+			this->inspected_rules_.clear();
+			this->inspected_flavor_.clear();
+			return;
+		}
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->inspected_rules_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->mono_font),
+			def->rules_text, 218.0f, this->camera_.scale);
+		this->inspected_flavor_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->small_font),
+			def->flavor_text, 218.0f, this->camera_.scale);
+	}
+
+	std::string BoosterOpenState::describe_summary_focus() const
+	{
+		const std::size_t pages = this->summary_page_count();
+		const std::size_t safe_page = std::min(this->summary_page_, pages - 1);
+		const std::size_t start_idx = safe_page * summary_cards_per_page;
+		const std::size_t page_items = (this->result_.pulls.size() > start_idx)
+			? std::min(summary_cards_per_page, this->result_.pulls.size() - start_idx)
+			: 0;
+		if (this->summary_focus_ < page_items)
+		{
+			const std::size_t pull_idx = start_idx + this->summary_focus_;
+			const world::BoosterPull& pull = this->result_.pulls[pull_idx];
+			const rules::CardDef* def = this->find_pull_card(pull_idx);
+			std::string desc = (def != nullptr) ? def->name : pull.card_id;
+			desc += ", ";
+			desc += rarity_label(pull.rarity);
+			if (world::is_card_foiled(this->session_->save, pull.card_id))
+			{
+				desc += ", FOIL";
+			}
+			if (pull.is_new)
+			{
+				desc += ", NEW";
+			}
+			else if (pull.converted_to_currency)
+			{
+				desc += ", duplicate refunded";
+			}
+			else
+			{
+				desc += ", owned";
+			}
+			return desc;
+		}
+		if (pages > 1)
+		{
+			const std::size_t btn_i = this->summary_focus_ - page_items;
+			if (btn_i == 0) return "Previous page button";
+			if (btn_i == 1) return "Next page button";
+		}
+		return "Done button";
+	}
+
+	void BoosterOpenState::announce_stage_entry() const
+	{
+		if (this->stage_ == Stage::sealed)
+		{
+			this->session_->announce_accessibility(
+				"Sealed booster pack: " + this->result_.booster_name + ", " +
+				std::to_string(this->result_.pulls.size()) +
+				" cards. Tap or press Confirm to tear open.",
+				false);
+		}
+		else if (this->stage_ == Stage::revealing)
+		{
+			this->session_->announce_accessibility(
+				"Pack opened. " + std::to_string(this->result_.pulls.size()) +
+				" cards ready. Tap or press Confirm to reveal.",
+				false);
+		}
+		else
+		{
+			std::string msg = "Booster summary: " + this->result_.booster_name + ", " +
+				std::to_string(this->result_.pulls.size()) + " cards.";
+			if (!this->result_.pulls.empty())
+			{
+				msg += " Focus: " + this->describe_summary_focus();
+			}
+			this->session_->announce_accessibility(msg, false);
+		}
+	}
+
 	void BoosterOpenState::reveal_next()
 	{
 		if (this->revealed_count_ >= this->result_.pulls.size())
@@ -528,13 +662,14 @@ namespace manaclub::game
 			this->stage_ = Stage::summary;
 			this->summary_page_ = 0;
 			this->summary_focus_ = 0;
+			this->announce_stage_entry();
 			return;
 		}
 
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const world::BoosterPull& pull = this->result_.pulls[this->revealed_count_];
 		this->revealed_count_ += 1;
-		this->reveal_anim_ = 0.0f;
+		this->reveal_anim_ = this->session_->save.reduce_motion ? 1.0f : 0.0f;
 		this->cache_reveal_rules_text();
 
 		const float cx = spotlight_rect.x + spotlight_rect.width * 0.5f;
@@ -556,11 +691,33 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::card_flip);
 			this->spawn_burst(cx, cy, 8, 28.0f, 75.0f, palette.border, palette.text);
 		}
+
+		const rules::CardDef* def = this->find_pull_card(this->revealed_count_ - 1);
+		std::string msg = "Card " + std::to_string(this->revealed_count_) + " of " +
+			std::to_string(this->result_.pulls.size()) + ": " +
+			((def != nullptr) ? def->name : pull.card_id) + ", " + rarity_label(pull.rarity);
+		if (world::is_card_foiled(this->session_->save, pull.card_id))
+		{
+			msg += ", FOIL";
+		}
+		if (pull.is_new)
+		{
+			msg += ", NEW";
+		}
+		else if (pull.converted_to_currency)
+		{
+			msg += ", duplicate refunded";
+		}
+		else
+		{
+			msg += ", +1 to collection";
+		}
+		this->session_->announce_accessibility(msg, false);
 	}
 
 	void BoosterOpenState::reveal_all()
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		bool found_rare = false;
 		for (std::size_t i = this->revealed_count_; i < this->result_.pulls.size(); ++i)
 		{
@@ -574,6 +731,7 @@ namespace manaclub::game
 		this->revealed_count_ = this->result_.pulls.size();
 		this->stage_ = Stage::summary;
 		this->summary_page_ = 0;
+		this->summary_focus_ = 0;
 
 		if (found_rare)
 		{
@@ -592,6 +750,7 @@ namespace manaclub::game
 		{
 			this->session_->audio.play_sfx(SfxId::card_flip);
 		}
+		this->announce_stage_entry();
 	}
 
 	void BoosterOpenState::open_inspector(std::size_t index)
@@ -601,15 +760,13 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->inspected_index_ = index;
-		this->inspected_rules_ = wrap_utf8_text(
-			*resources, route_accessible_font(this->session_->mono_font),
-			def->rules_text, 218.0f, this->camera_.scale);
-		this->inspected_flavor_ = wrap_utf8_text(
-			*resources, route_accessible_font(this->session_->small_font),
-			def->flavor_text, 218.0f, this->camera_.scale);
+		this->rewrap_cached_text();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Inspecting " + def->name + ", " + std::string(rules::to_string(def->type)) +
+			". Tap anywhere or press Escape to close.",
+			false);
 	}
 
 	void BoosterOpenState::close_inspector()
@@ -618,6 +775,11 @@ namespace manaclub::game
 		this->inspected_rules_.clear();
 		this->inspected_flavor_.clear();
 		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->session_->announce_accessibility(
+			this->stage_ == Stage::summary
+				? ("Inspector closed. Focus: " + this->describe_summary_focus())
+				: std::string("Inspector closed."),
+			false);
 	}
 
 	std::size_t BoosterOpenState::summary_page_count() const noexcept
@@ -644,7 +806,20 @@ namespace manaclub::game
 			next += count;
 		}
 		this->summary_page_ = static_cast<std::size_t>(next);
+		const std::size_t start_idx = this->summary_page_ * summary_cards_per_page;
+		const std::size_t page_items = (this->result_.pulls.size() > start_idx)
+			? std::min(summary_cards_per_page, this->result_.pulls.size() - start_idx)
+			: 0;
+		const std::size_t item_count = page_items + ((pages > 1) ? 3u : 1u);
+		if (this->summary_focus_ >= item_count)
+		{
+			this->summary_focus_ = item_count > 0 ? item_count - 1 : 0;
+		}
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Summary page " + std::to_string(this->summary_page_ + 1) + " of " +
+			std::to_string(pages) + ". Focus: " + this->describe_summary_focus(),
+			false);
 	}
 
 	std::size_t BoosterOpenState::mini_strip_start() const noexcept
@@ -707,6 +882,18 @@ namespace manaclub::game
 	void BoosterOpenState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		const std::uint64_t reload_gen = this->session_->reload_generation();
+		const bool cur_large_text = large_text_mode();
+		if (reload_gen != this->last_reload_gen_ || cur_large_text != this->last_large_text_mode_)
+		{
+			this->last_reload_gen_ = reload_gen;
+			this->last_large_text_mode_ = cur_large_text;
+			this->refresh_view();
+			this->revealed_count_ = std::min(this->revealed_count_, this->result_.pulls.size());
+			const std::size_t pages = this->summary_page_count();
+			this->summary_page_ = std::min(this->summary_page_, pages - 1);
+			this->rewrap_cached_text();
+		}
 		this->elapsed_time_ += dt;
 		this->update_effects(dt);
 
@@ -717,6 +904,8 @@ namespace manaclub::game
 			this->camera_,
 			this->viewport_);
 		this->update_foil_tilt(dt, ptr);
+		const bool tap_rel =
+			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -727,7 +916,7 @@ namespace manaclub::game
 
 		if (this->inspected_index_.has_value())
 		{
-			if (back_pressed || confirm_pressed || ptr.tap_released)
+			if (back_pressed || confirm_pressed || tap_rel)
 			{
 				this->close_inspector();
 			}
@@ -744,7 +933,7 @@ namespace manaclub::game
 				return;
 			}
 			if (confirm_pressed ||
-				(ptr.tap_released &&
+				(tap_rel &&
 					(contains(offset_rect_y(tear_btn, eh), ptr.pos) ||
 						contains(sealed_pack_rect, ptr.pos) ||
 						ptr.pos.y >= 64.0f)))
@@ -771,6 +960,9 @@ namespace manaclub::game
 				{
 					this->reveal_focus_ = 1 - this->reveal_focus_;
 					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					this->session_->announce_accessibility(
+						this->reveal_focus_ == 1 ? "Reveal all button" : "Next card button",
+						false);
 				}
 				return;
 			}
@@ -787,7 +979,7 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
 				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
 				if (all_revealed && contains(offset_rect_y(view_summary_btn, eh), ptr.pos))
@@ -796,6 +988,7 @@ namespace manaclub::game
 					this->stage_ = Stage::summary;
 					this->summary_page_ = 0;
 					this->summary_focus_ = 0;
+					this->announce_stage_entry();
 					return;
 				}
 				if (!all_revealed && contains(offset_rect_y(reveal_all_btn, eh), ptr.pos))
@@ -848,7 +1041,7 @@ namespace manaclub::game
 				this->summary_focus_ = item_count > 0 ? item_count - 1 : 0;
 			}
 
-			if (back_pressed || (ptr.tap_released && contains(offset_rect_y(done_btn, eh), ptr.pos)))
+			if (back_pressed || (tap_rel && contains(offset_rect_y(done_btn, eh), ptr.pos)))
 			{
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
@@ -860,12 +1053,14 @@ namespace manaclub::game
 				if (this->summary_focus_ > 0) this->summary_focus_ -= 1;
 				else this->summary_focus_ = item_count - 1;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_summary_focus(), false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::right))
 			{
 				this->summary_focus_ = (this->summary_focus_ + 1) % item_count;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_summary_focus(), false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::up))
@@ -874,24 +1069,73 @@ namespace manaclub::game
 				{
 					this->summary_focus_ -= 3;
 				}
-				else if (this->summary_focus_ >= page_items && page_items > 0)
+				else if (pages > 1 &&
+					this->summary_focus_ >= page_items &&
+					this->summary_focus_ < item_count - 1)
 				{
-					this->summary_focus_ = page_items - 1;
+					if (page_items > 0)
+					{
+						this->summary_focus_ = (this->summary_focus_ == page_items)
+							? (page_items > 3 ? 3u : 0u)
+							: (page_items - 1);
+					}
+					else
+					{
+						this->summary_focus_ = item_count - 1;
+					}
+				}
+				else if (this->summary_focus_ == item_count - 1)
+				{
+					if (pages > 1)
+					{
+						this->summary_focus_ = page_items;
+					}
+					else if (page_items > 0)
+					{
+						this->summary_focus_ = page_items - 1;
+					}
 				}
 				else
 				{
 					this->summary_focus_ = item_count - 1;
 				}
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_summary_focus(), false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::down))
 			{
-				if (this->summary_focus_ + 3 < page_items)
+				if (this->summary_focus_ < 3 && this->summary_focus_ < page_items)
 				{
-					this->summary_focus_ += 3;
+					if (page_items > 3)
+					{
+						this->summary_focus_ = std::min(this->summary_focus_ + 3, page_items - 1);
+					}
+					else if (pages > 1)
+					{
+						this->summary_focus_ = (this->summary_focus_ % 3 == 2)
+							? (page_items + 1)
+							: page_items;
+					}
+					else
+					{
+						this->summary_focus_ = item_count - 1;
+					}
 				}
 				else if (this->summary_focus_ < page_items)
+				{
+					if (pages > 1)
+					{
+						this->summary_focus_ = (this->summary_focus_ % 3 == 2)
+							? (page_items + 1)
+							: page_items;
+					}
+					else
+					{
+						this->summary_focus_ = item_count - 1;
+					}
+				}
+				else if (pages > 1 && this->summary_focus_ < item_count - 1)
 				{
 					this->summary_focus_ = item_count - 1;
 				}
@@ -900,6 +1144,7 @@ namespace manaclub::game
 					this->summary_focus_ = 0;
 				}
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_summary_focus(), false);
 				return;
 			}
 			if (confirm_pressed)
@@ -927,7 +1172,7 @@ namespace manaclub::game
 				this->context()->pop();
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
 				if (pages > 1 && contains(offset_rect_y(summary_prev_btn, eh), ptr.pos))
 				{
@@ -958,9 +1203,11 @@ namespace manaclub::game
 		}
 	}
 
-	void BoosterOpenState::on_window_size_changed(int, int)
+	void BoosterOpenState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
+		this->rewrap_cached_text();
 	}
 
 	void BoosterOpenState::draw_equipped_card_back(
@@ -1100,7 +1347,8 @@ namespace manaclub::game
 			true, false, true);
 		if (this->session_->last_ui_input().show_focus_ring())
 		{
-			draw_focus_ring(list, offset_rect_y(tear_btn, eh), palette, this->elapsed_time_);
+			const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->elapsed_time_;
+			draw_focus_ring(list, offset_rect_y(tear_btn, eh), palette, focus_pulse);
 		}
 	}
 
@@ -1111,6 +1359,7 @@ namespace manaclub::game
 		const rules::CardDef* def) const
 	{
 		const PaletteColours palette = this->session_->effective_palette();
+		const bool reduce_motion = this->session_->save.reduce_motion;
 		const bool is_foiled = world::is_card_foiled(this->session_->save, pull.card_id);
 		const bool is_rare = (pull.rarity == rules::CardRarity::rare);
 		const labrador::Colour rar_colour = rarity_colour(pull.rarity, palette);
@@ -1119,7 +1368,7 @@ namespace manaclub::game
 			: rar_colour;
 		const labrador::Colour frame_border = is_foiled ? palette.accent : rar_colour;
 
-		const float t = std::clamp(this->reveal_anim_, 0.0f, 1.0f);
+		const float t = reduce_motion ? 1.0f : std::clamp(this->reveal_anim_, 0.0f, 1.0f);
 		const float scale = (t < 1.0f) ? (0.76f + 0.24f * ease_out_back(t)) : 1.0f;
 		const float cx = spotlight_rect.x + spotlight_rect.width * 0.5f;
 		const float cy = spotlight_rect.y + spotlight_rect.height * 0.5f;
@@ -1132,7 +1381,7 @@ namespace manaclub::game
 		{
 			const float halo_pad = (is_foiled || is_rare) ? 6.0f : 4.0f;
 			const float halo_alpha = (is_foiled || is_rare)
-				? (this->session_->save.reduce_motion
+				? (reduce_motion
 					? 0.34f
 					: (0.34f + 0.14f * std::sin(this->elapsed_time_ * 6.0f)))
 				: 0.22f;
@@ -1150,7 +1399,7 @@ namespace manaclub::game
 			if (is_foiled || is_rare)
 			{
 				draw_foil_shimmer(
-					list, card, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
+					list, card, this->elapsed_time_, reduce_motion, this->foil_tilt_);
 			}
 			const float flash = 1.0f - (t / 0.35f);
 			list.draw_rect(card, labrador::Colour::white.premultiplied(flash * 0.65f));
@@ -1159,6 +1408,8 @@ namespace manaclub::game
 
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float cam_scale = list.camera().scale;
 
 		draw_panel(list, spotlight_rect, frame_border, palette.panel, 2.5f);
 
@@ -1173,12 +1424,15 @@ namespace manaclub::game
 		const labrador::RectangleF header(
 			spotlight_rect.x + 4.0f, spotlight_rect.y + 4.0f, spotlight_rect.width - 8.0f, 22.0f);
 		list.draw_rect(header, accent);
-		const std::string title = truncate_text(resources, small_font, def->name, 106.0f);
+		constexpr float title_max_w = 106.0f;
+		const float mana_max_w = std::max(0.0f, header.width - (title_max_w + 10.0f));
+		const std::string title = truncate_text(resources, eff_small, def->name, title_max_w, cam_scale);
+		const float title_y = (eff_small != small_font) ? (header.y + 5.0f) : (header.y + 6.0f);
 		draw_ui_text(
 			list,
-			small_font,
+			eff_small,
 			title,
-			labrador::Vector2F(std::floor(header.x + 5.0f), std::floor(header.y + 6.0f)),
+			labrador::Vector2F(std::floor(header.x + 5.0f), std::floor(title_y)),
 			contrasting_ink(accent));
 
 		if (def->type != rules::CardType::land)
@@ -1186,20 +1440,26 @@ namespace manaclub::game
 			draw_mana_cost(
 				list, resources, small_font,
 				header.x + header.width - 4.0f, header.y + header.height * 0.5f,
-				def->cost, palette, 4.2f);
+				def->cost, palette, 4.2f, mana_max_w, def->has_x_cost);
 		}
 		else
 		{
 			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(*def);
 			float px = header.x + header.width - 9.0f;
+			const float min_px = header.x + header.width - 4.0f - mana_max_w + 4.5f;
 			for (auto it = colors.rbegin(); it != colors.rend(); ++it)
 			{
+				if (px < min_px)
+				{
+					break;
+				}
 				draw_mana_pip(
 					list, resources, small_font,
 					labrador::Vector2F(px, header.y + header.height * 0.5f),
 					palette.mana_colors[rules::color_index(*it)],
 					std::string(1, rules::to_char(*it)),
-					4.5f);
+					4.5f,
+					*it);
 				px -= 10.5f;
 			}
 		}
@@ -1219,11 +1479,14 @@ namespace manaclub::game
 		}
 
 		// Type line + rarity diamond gem.
+		const float meta_y = (eff_small != small_font)
+			? (spotlight_rect.y + 120.0f)
+			: (spotlight_rect.y + 121.0f);
 		draw_ui_text(
 			list,
-			small_font,
-			truncate_text(resources, small_font, format_spotlight_meta(*def), 112.0f),
-			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(spotlight_rect.y + 121.0f)),
+			eff_small,
+			truncate_text(resources, eff_small, format_spotlight_meta(*def), 112.0f, cam_scale),
+			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(meta_y)),
 			palette.accent);
 		draw_diamond_gem(
 			list,
@@ -1242,11 +1505,17 @@ namespace manaclub::game
 		const char* trg_label = trigger_badge_label(*def);
 		if (!def->keywords.empty() || trg_label != nullptr)
 		{
+			const float tag_w = (trg_label != nullptr)
+				? (std::string_view(trg_label).size() > 3u ? 24.0f : 20.0f)
+				: 0.0f;
+			const float kw_max_w = std::max(
+				0.0f,
+				spotlight_rect.width - 20.0f - (trg_label != nullptr ? tag_w + 4.0f : 0.0f));
 			draw_keyword_badges(
-				list, resources, small_font, spotlight_rect.x + 10.0f, rules_y, def->keywords, palette);
+				list, resources, small_font, spotlight_rect.x + 10.0f, rules_y,
+				def->keywords, palette, kw_max_w);
 			if (trg_label != nullptr)
 			{
-				const float tag_w = (trg_label[3] != '\0') ? 24.0f : 20.0f;
 				const labrador::RectangleF trg_box(
 					spotlight_rect.x + spotlight_rect.width - 10.0f - tag_w, rules_y, tag_w, 9.0f);
 				list.draw_rect(trg_box, palette.accent);
@@ -1270,7 +1539,7 @@ namespace manaclub::game
 				list.camera(), list.viewport()));
 			draw_ui_text(
 				list,
-				small_font,
+				eff_small,
 				this->cached_reveal_rules_,
 				labrador::Vector2F(std::floor(rules_box.x + 4.0f), std::floor(rules_box.y + 4.0f)),
 				palette.text);
@@ -1315,8 +1584,8 @@ namespace manaclub::game
 		if (is_foiled)
 		{
 			draw_foil_shimmer(
-				list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
-			if (!this->session_->save.reduce_motion)
+				list, spotlight_rect, this->elapsed_time_, reduce_motion, this->foil_tilt_);
+			if (!reduce_motion)
 			{
 				draw_foil_shimmer(
 					list, spotlight_rect, this->elapsed_time_ + 1.6f, false, this->foil_tilt_);
@@ -1325,15 +1594,15 @@ namespace manaclub::game
 		else if (is_rare)
 		{
 			draw_foil_shimmer(
-				list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
+				list, spotlight_rect, this->elapsed_time_, reduce_motion, this->foil_tilt_);
 		}
-		else if (t < 0.92f)
+		else if (!reduce_motion && t < 0.92f)
 		{
 			// Crisp one-shot foil sheen sweeping across newly revealed commons/uncommons.
 			draw_foil_shimmer(
-				list, spotlight_rect, t * 3.0f, this->session_->save.reduce_motion, this->foil_tilt_);
+				list, spotlight_rect, t * 3.0f, false, this->foil_tilt_);
 		}
-		if (t < 0.72f)
+		if (!reduce_motion && t < 0.72f)
 		{
 			const float card_flash = (1.0f - (t - 0.35f) / 0.37f) * 0.35f;
 			list.draw_rect(spotlight_rect, labrador::Colour::white.premultiplied(card_flash));
@@ -1347,6 +1616,9 @@ namespace manaclub::game
 		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float cam_scale = list.camera().scale;
+		const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->elapsed_time_;
 
 		if (this->revealed_count_ == 0)
 		{
@@ -1393,20 +1665,21 @@ namespace manaclub::game
 				}
 				draw_panel(list, reveal_pill_rect, palette.text, palette.success, 1.5f);
 				draw_centered_text(
-					list, resources, small_font, reveal_pill_rect,
-					truncate_text(resources, small_font, refund_text, reveal_pill_rect.width - 10.0f),
+					list, resources, eff_small, reveal_pill_rect,
+					truncate_text(resources, eff_small, refund_text, reveal_pill_rect.width - 10.0f, cam_scale),
 					contrasting_ink(palette.success));
 			}
 			else
 			{
 				draw_panel(list, reveal_pill_rect, palette.border, palette.panel_alt, 1.0f);
 				draw_centered_text(
-					list, resources, small_font, reveal_pill_rect,
-					"+1 TO COLLECTION", palette.text_muted);
+					list, resources, eff_small, reveal_pill_rect,
+					truncate_text(resources, eff_small, "+1 TO COLLECTION", reveal_pill_rect.width - 8.0f, cam_scale),
+					palette.text_muted);
 			}
 
 			draw_centered_text(
-				list, resources, small_font,
+				list, resources, eff_small,
 				labrador::RectangleF(12.0f, 338.0f, 264.0f, 16.0f),
 				"Tap card to inspect", palette.text_muted);
 		}
@@ -1491,7 +1764,7 @@ namespace manaclub::game
 				true, false, true);
 			if (this->session_->last_ui_input().show_focus_ring())
 			{
-				draw_focus_ring(list, offset_rect_y(view_summary_btn, eh), palette, this->elapsed_time_);
+				draw_focus_ring(list, offset_rect_y(view_summary_btn, eh), palette, focus_pulse);
 			}
 		}
 		else
@@ -1510,7 +1783,7 @@ namespace manaclub::game
 					list,
 					offset_rect_y(this->reveal_focus_ == 1 ? reveal_all_btn : reveal_next_btn, eh),
 					palette,
-					this->elapsed_time_);
+					focus_pulse);
 			}
 		}
 	}
@@ -1522,6 +1795,9 @@ namespace manaclub::game
 		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float cam_scale = list.camera().scale;
+		const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->elapsed_time_;
 
 		if (this->result_.pulls.empty())
 		{
@@ -1642,15 +1918,15 @@ namespace manaclub::game
 					" Shards";
 			}
 			draw_centered_text(
-				list, resources, small_font, r_banner,
-				truncate_text(resources, small_font, refund_line, r_banner.width - 12.0f),
+				list, resources, eff_small, r_banner,
+				truncate_text(resources, eff_small, refund_line, r_banner.width - 12.0f, cam_scale),
 				palette.success);
 		}
 
 		if (!this->result_.pulls.empty())
 		{
 			draw_centered_text(
-				list, resources, small_font,
+				list, resources, eff_small,
 				labrador::RectangleF(12.0f, 368.0f + eh, 264.0f, 16.0f),
 				"Tap any card to inspect", palette.text_muted);
 		}
@@ -1679,12 +1955,16 @@ namespace manaclub::game
 				if (btn_i == 0) target = offset_rect_y(summary_prev_btn, eh);
 				else if (btn_i == 1) target = offset_rect_y(summary_next_btn, eh);
 			}
-			draw_focus_ring(list, target, palette, this->elapsed_time_);
+			draw_focus_ring(list, target, palette, focus_pulse);
 		}
 	}
 
 	void BoosterOpenState::draw_particles(labrador::DrawList& list) const
 	{
+		if (this->session_->save.reduce_motion)
+		{
+			return;
+		}
 		for (const SparkParticle& p : this->particles_)
 		{
 			const float alpha = std::clamp(p.life / p.max_life, 0.0f, 1.0f);
@@ -1709,6 +1989,8 @@ namespace manaclub::game
 		const labrador::FontHandle title_font = this->session_->title_font;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float cam_scale = this->camera_.scale;
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
@@ -1754,9 +2036,9 @@ namespace manaclub::game
 			subline += ")";
 		}
 		draw_centered_text(
-			list, resources, small_font,
+			list, resources, eff_small,
 			labrador::RectangleF(header_rect.x + 6.0f, header_rect.y + 26.0f, header_rect.width - 12.0f, 16.0f),
-			subline,
+			truncate_text(resources, eff_small, subline, header_rect.width - 12.0f, cam_scale),
 			this->stage_ == Stage::revealing ? palette.text : palette.text_muted);
 
 		switch (this->stage_)
@@ -1774,7 +2056,7 @@ namespace manaclub::game
 
 		this->draw_particles(list);
 
-		if (this->flash_alpha_ > 0.01f)
+		if (!this->session_->save.reduce_motion && this->flash_alpha_ > 0.01f)
 		{
 			list.draw_rect(
 				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
@@ -1823,5 +2105,7 @@ namespace manaclub::game
 				}
 			}
 		}
+
+		this->session_->draw_status_banner(list, resources, this->view_height_);
 	}
 }

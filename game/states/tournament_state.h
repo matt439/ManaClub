@@ -11,6 +11,7 @@
 #include "world/tournament.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +29,8 @@ namespace manaclub::game
 			rules::ModifierFlags cup_modifiers = {});
 
 		void init() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void on_resume() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
@@ -66,8 +69,9 @@ namespace manaclub::game
 		};
 
 		void refresh_view();
-		void save_tournament_resume() const;
-		void clear_tournament_resume() const;
+		void sync_reload_generation();
+		void save_tournament_resume();
+		void clear_tournament_resume();
 		void show_toast(const std::string& text, float duration = 2.0f);
 		void announce(std::string_view text, bool assertive = false) const noexcept;
 
@@ -113,6 +117,8 @@ namespace manaclub::game
 		bool has_active_cup_ = false;
 		bool resumed_init_ = false;
 		bool pending_resume_sync_ = false;
+		bool owns_resume_checkpoint_ = false;
+		std::uint64_t last_reload_generation_ = 0;
 
 		world::TournamentFormat selected_format_ = world::TournamentFormat::knockout_8;
 		rules::ModifierFlags custom_modifiers_{};

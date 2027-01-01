@@ -46,11 +46,15 @@ namespace manaclub::game
 		};
 
 		void refresh_view();
+		void sync_after_reload();
 		void surface_session_warning();
 		void select_category(Category next);
 		void cycle_category(int delta);
 		void clamp_scroll() noexcept;
 		void ensure_focus_visible();
+		void announce_focus();
+		std::string format_import_message(const world::CampaignSave& imported) const;
+		std::string format_reset_message() const;
 
 		void adjust_sfx_volume(int step_delta);
 		void adjust_music_volume(int step_delta);
@@ -94,15 +98,9 @@ namespace manaclub::game
 		void open_reset_modal();
 		void confirm_reset_save();
 
-		struct ImportSyncState
-		{
-			bool done = false;
-			bool succeeded = false;
-			std::string error;
-		};
-
 		std::shared_ptr<GameSession> session_;
 		bool allow_reset_save_ = true;
+		bool reset_save_allowed_ = true;
 		std::function<void()> on_reset_save_;
 		bool allow_pack_switch_ = true;
 		std::function<void()> on_open_pack_select_;
@@ -110,6 +108,7 @@ namespace manaclub::game
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
+		std::uint64_t seen_reload_generation_ = 0;
 
 		Category category_ = Category::audio;
 		float scroll_offset_ = 0.0f;
@@ -122,7 +121,6 @@ namespace manaclub::game
 		bool confirm_import_ = false;
 		int import_modal_focus_ = 1; // 0 = IMPORT, 1 = CANCEL
 		std::optional<world::CampaignSave> pending_import_save_;
-		std::shared_ptr<ImportSyncState> pending_import_sync_;
 		std::size_t focus_index_ = 0;
 		float focus_pulse_ = 0.0f;
 		std::string reset_message_;

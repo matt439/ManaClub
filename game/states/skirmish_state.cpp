@@ -307,7 +307,10 @@ namespace manaclub::game
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->reset_session_deck_from_slot();
 		this->rebuild_opponents();
+		this->last_reload_gen_ = this->session_->reload_generation();
+		this->last_large_text_mode_ = large_text_mode();
 		this->refresh_validation();
+		this->session_->announce_accessibility("Playtest Lab", false);
 	}
 
 	void SkirmishState::on_resume()
@@ -324,19 +327,37 @@ namespace manaclub::game
 		}
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->reset_session_deck_from_slot();
+		if (this->sb_modal_open_ && this->session_sideboard_entries_.empty())
+		{
+			this->sb_modal_open_ = false;
+		}
 		this->rebuild_opponents();
+		this->last_reload_gen_ = this->session_->reload_generation();
+		this->last_large_text_mode_ = large_text_mode();
 		this->refresh_validation();
 		this->check_return_notifications();
 	}
 
+	void SkirmishState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+			this->session_->sync_post_fx();
+		}
+	}
+
+	void SkirmishState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
+	}
+
 	void SkirmishState::refresh_view()
 	{
-		if (this->session_->app == nullptr)
-		{
-			return;
-		}
-		const PortraitView view = compute_portrait_view(
-			this->session_->app->resolution_manager()->resolution_vec());
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
@@ -547,6 +568,8 @@ namespace manaclub::game
 		this->sb_selected_main_id_.reset();
 		this->sb_selected_side_id_.reset();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Sideboard swap opened. " + this->describe_sideboard_focus(), false);
 	}
 
 	void SkirmishState::close_sideboard_modal()
@@ -556,6 +579,8 @@ namespace manaclub::game
 		this->sb_selected_side_id_.reset();
 		this->refresh_validation();
 		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->session_->announce_accessibility(
+			"Sideboard swap closed. " + this->describe_main_focus(), false);
 	}
 
 	void SkirmishState::open_sandbox_modal()
@@ -564,6 +589,8 @@ namespace manaclub::game
 		this->sbx_focus_row_ = 6;
 		this->sbx_focus_col_ = 1;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Sandbox Presets opened. " + this->describe_sandbox_focus(), false);
 	}
 
 	void SkirmishState::close_sandbox_modal()
@@ -571,6 +598,8 @@ namespace manaclub::game
 		this->sandbox_modal_open_ = false;
 		this->refresh_validation();
 		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->session_->announce_accessibility(
+			"Sandbox Presets closed. " + this->describe_main_focus(), false);
 	}
 
 	void SkirmishState::perform_sideboard_swap()
@@ -630,6 +659,233 @@ namespace manaclub::game
 			return 15;
 		}
 		return this->sandbox_life_;
+	}
+
+	bool SkirmishState::is_nonstandard_sandbox() const noexcept
+	{
+		const int default_life = this->modifiers_.has(rules::ModifierFlag::fast_start) ? 15 : 20;
+		return this->sandbox_goldfish_ai_ ||
+			this->sandbox_lands_0_ != 0 ||
+			this->sandbox_lands_1_ != 0 ||
+			this->effective_sandbox_life() != default_life ||
+			this->sandbox_hand_size_ != 7 ||
+			this->sandbox_starting_player_ != 0 ||
+			this->seat0_category_ == Seat0Category::npc;
+	}
+
+	void SkirmishState::sync_sandbox_focus_col() noexcept
+	{
+		if (this->sbx_focus_row_ == 0)
+		{
+			int idx = 2; // 20 HP default preset
+			for (std::size_t i = 0; i < k_life_presets.size(); ++i)
+			{
+				if (k_life_presets[i] == this->sandbox_life_)
+				{
+					idx = static_cast<int>(i);
+					break;
+				}
+			}
+			this->sbx_focus_col_ = idx;
+		}
+		else if (this->sbx_focus_row_ == 1)
+		{
+			this->sbx_focus_col_ = std::clamp(this->sandbox_hand_size_, 0, 7);
+		}
+		else if (this->sbx_focus_row_ == 6)
+		{
+			this->sbx_focus_col_ = 1; // Default to DONE instead of RESET
+		}
+		else
+		{
+			this->sbx_focus_col_ = 0;
+		}
+	}
+
+	std::string SkirmishState::describe_main_focus() const
+	{
+		const auto ai_label = [](rules::AiDifficulty tier) noexcept -> const char*
+		{
+			switch (tier)
+			{
+			case rules::AiDifficulty::rookie: return "Rookie";
+			case rules::AiDifficulty::veteran: return "Veteran";
+			case rules::AiDifficulty::master: return "Master";
+			}
+			return "Veteran";
+		};
+		switch (this->focus_row_)
+		{
+		case 0:
+			if (this->focus_col_ == 0)
+			{
+				return std::string("Mode Solo") + (this->playtest_mode_ == PlaytestMode::solo ? ", selected" : "");
+			}
+			if (this->focus_col_ == 1)
+			{
+				return std::string("Mode Spectate") + (this->playtest_mode_ == PlaytestMode::spectate ? ", selected" : "");
+			}
+			if (this->focus_col_ == 2)
+			{
+				return this->seed_locked_ ? format_seed_short(this->locked_seed_) : "Seed: Auto random";
+			}
+			return "Reroll locked seed";
+		case 1:
+			if (this->seat0_category_ == Seat0Category::npc)
+			{
+				if (this->seat0_npc_index_ < this->npc_opponents_.size())
+				{
+					return "Seat 0 NPC: " + this->npc_opponents_[this->seat0_npc_index_].npc.name;
+				}
+				return "Seat 0 NPC: none unlocked";
+			}
+			return "Seat 0 deck: " + this->active_deck_name_ + ", " +
+				std::to_string(this->active_deck_card_count_) + " cards";
+		case 2:
+			return std::string("Seat 0 AI: ") + ai_label(this->seat0_ai_tier_);
+		case 3:
+			if (this->opponent_category_ == OpponentCategory::mirror) return "Seat 1 category: Mirror";
+			if (this->opponent_category_ == OpponentCategory::custom_deck) return "Seat 1 category: Custom deck";
+			return "Seat 1 category: NPC";
+		case 4:
+			if (this->opponent_category_ == OpponentCategory::mirror)
+			{
+				return this->sandbox_goldfish_ai_ ? "Seat 1: Goldfish Mirror" : "Seat 1: Mirror Match";
+			}
+			if (this->opponent_category_ == OpponentCategory::custom_deck)
+			{
+				if (this->custom_deck_index_ < this->custom_deck_opponents_.size())
+				{
+					const CustomDeckOpponentEntry& entry = this->custom_deck_opponents_[this->custom_deck_index_];
+					return "Seat 1 deck: " + entry.name + (entry.valid ? "" : ", invalid");
+				}
+				return "Seat 1 deck: none available";
+			}
+			if (this->npc_index_ < this->npc_opponents_.size())
+			{
+				return "Seat 1 NPC: " + this->npc_opponents_[this->npc_index_].npc.name;
+			}
+			return "Seat 1 NPC: none unlocked";
+		case 5:
+			return std::string("Seat 1 AI: ") + ai_label(this->ai_tier_);
+		case 6:
+		{
+			const auto& flags = world::all_modifier_flags();
+			if (this->focus_col_ >= static_cast<int>(flags.size()) || flags.empty())
+			{
+				return this->modifiers_.empty() ? "Clear modifiers, none active" : "Clear modifiers";
+			}
+			const std::size_t idx = static_cast<std::size_t>(std::clamp(this->focus_col_, 0, static_cast<int>(flags.size()) - 1));
+			const world::ModifierInfo& info = flags[idx];
+			const bool active = info.flag.has_value() && this->modifiers_.has(*info.flag);
+			return "Modifier " + info.label + (active ? ", active" : ", off");
+		}
+		case 7:
+			return "Sandbox Lab: " + this->format_sandbox_summary();
+		case 8:
+			if (this->focus_col_ == 1)
+			{
+				return "Back";
+			}
+			return (this->playtest_mode_ == PlaytestMode::spectate ? "Launch Test" : "Start Skirmish") +
+				std::string(this->can_launch_ ? "" : ", unavailable");
+		default:
+			return "Playtest Lab";
+		}
+	}
+
+	std::string SkirmishState::describe_sandbox_focus() const
+	{
+		switch (this->sbx_focus_row_)
+		{
+		case 0:
+		{
+			const std::size_t idx = static_cast<std::size_t>(std::clamp(this->sbx_focus_col_, 0, 4));
+			const int preset = k_life_presets[idx];
+			return "Starting life " + std::to_string(preset) +
+				(this->sandbox_life_ == preset ? ", selected" : "");
+		}
+		case 1:
+			return "Opening hand size " + std::to_string(this->sandbox_hand_size_);
+		case 2:
+			return "Seat 0 starting lands " + std::to_string(this->sandbox_lands_0_);
+		case 3:
+			return "Seat 1 starting lands " + std::to_string(this->sandbox_lands_1_);
+		case 4:
+			if (this->sbx_focus_col_ == 0)
+			{
+				return std::string("Mulligan: ") + (this->sandbox_skip_mulligan_ ? "Skip" : "On");
+			}
+			if (this->sbx_focus_col_ == 1)
+			{
+				return std::string("Goldfish AI: ") + (this->sandbox_goldfish_ai_ ? "On" : "Off");
+			}
+			return std::string("Starting player: ") + (this->sandbox_starting_player_ == 0 ? "Seat 0" : "Seat 1");
+		case 5:
+		{
+			const std::size_t idx = static_cast<std::size_t>(std::clamp(this->sbx_focus_col_, 0, 3));
+			return std::string("Quick preset: ") + k_sandbox_preset_labels[idx];
+		}
+		case 6:
+			return (this->sbx_focus_col_ == 0) ? "Reset sandbox settings" : "Done";
+		default:
+			return "Sandbox Presets";
+		}
+	}
+
+	std::string SkirmishState::describe_sideboard_focus() const
+	{
+		if (this->sb_focus_col_ == 0)
+		{
+			const std::size_t idx = this->sb_main_page_ * sb_rows_per_page + this->sb_main_cursor_;
+			if (idx < this->session_main_entries_.size())
+			{
+				const world::DeckEntry& entry = this->session_main_entries_[idx];
+				const rules::CardDef* def = world::find_card(this->session_->pack, entry.card_id);
+				const bool selected = this->sb_selected_main_id_.has_value() &&
+					*this->sb_selected_main_id_ == entry.card_id;
+				return "Main deck: " + (def != nullptr ? def->name : entry.card_id) +
+					" times " + std::to_string(entry.count) + (selected ? ", selected" : "");
+			}
+			return "Main deck empty";
+		}
+		if (this->sb_focus_col_ == 1)
+		{
+			const std::size_t idx = this->sb_side_page_ * sb_rows_per_page + this->sb_side_cursor_;
+			if (idx < this->session_sideboard_entries_.size())
+			{
+				const world::DeckEntry& entry = this->session_sideboard_entries_[idx];
+				const rules::CardDef* def = world::find_card(this->session_->pack, entry.card_id);
+				const bool selected = this->sb_selected_side_id_.has_value() &&
+					*this->sb_selected_side_id_ == entry.card_id;
+				return "Sideboard: " + (def != nullptr ? def->name : entry.card_id) +
+					" times " + std::to_string(entry.count) + (selected ? ", selected" : "");
+			}
+			return "Sideboard empty";
+		}
+		if (this->sb_btn_focus_ == 0) return "Swap 1 for 1";
+		if (this->sb_btn_focus_ == 1) return "Reset temp swaps";
+		return "Done";
+	}
+
+	void SkirmishState::announce_focus(bool assertive) const
+	{
+		if (this->session_ == nullptr)
+		{
+			return;
+		}
+		if (this->sandbox_modal_open_)
+		{
+			this->session_->announce_accessibility(this->describe_sandbox_focus(), assertive);
+		}
+		else if (this->sb_modal_open_)
+		{
+			this->session_->announce_accessibility(this->describe_sideboard_focus(), assertive);
+		}
+		else
+		{
+			this->session_->announce_accessibility(this->describe_main_focus(), assertive);
+		}
 	}
 
 	std::string SkirmishState::format_sandbox_summary() const
@@ -917,6 +1173,7 @@ namespace manaclub::game
 			this->wrapped_legality_status_ = wrap_utf8_text(
 				*resources, route_accessible_font(this->session_->small_font),
 				this->legality_status_, sandbox_panel.width - 16.0f, this->camera_.scale);
+			this->last_camera_scale_ = this->camera_.scale;
 		}
 		else
 		{
@@ -996,15 +1253,18 @@ namespace manaclub::game
 
 		if (!newly_unlocked_id.empty())
 		{
-			const world::AchievementDef* def = world::find_achievement(newly_unlocked_id);
+			const world::AchievementDef* def = world::find_achievement(
+				newly_unlocked_id, this->session_->pack.pack_achievements);
 			const std::string label = def != nullptr ? def->name : newly_unlocked_id;
 			this->session_->audio.play_sfx(SfxId::achievement_fanfare);
 			this->show_toast("Achievement: " + label, 3.2f);
+			this->session_->announce_accessibility("Achievement unlocked: " + label, true);
 		}
 		else if (claimable_delta > 0)
 		{
 			this->session_->audio.play_sfx(SfxId::bounty_complete);
 			this->show_toast("Bounty ready! Claim at Bounty Board", 3.4f);
+			this->session_->announce_accessibility("Bounty ready! Claim at Bounty Board", true);
 		}
 		else if (bounty_delta > 0)
 		{
@@ -1013,6 +1273,7 @@ namespace manaclub::game
 				? (" +" + std::to_string(currency_delta))
 				: std::string{};
 			this->show_toast("Bounty complete!" + bonus, 3.0f);
+			this->session_->announce_accessibility("Bounty complete!" + bonus, true);
 		}
 	}
 
@@ -1060,7 +1321,19 @@ namespace manaclub::game
 		}
 		else if (this->opponent_category_ == OpponentCategory::custom_deck)
 		{
+			if (this->custom_deck_index_ >= this->custom_deck_opponents_.size())
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Opponent deck unavailable!", 2.0f);
+				return;
+			}
 			const CustomDeckOpponentEntry& entry = this->custom_deck_opponents_[this->custom_deck_index_];
+			if (entry.slot_index >= save.custom_decks.size())
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Opponent deck unavailable!", 2.0f);
+				return;
+			}
 			const world::CustomDeck& deck = save.custom_decks[entry.slot_index];
 			opp_npc.id = "skirmish_slot_" + std::to_string(entry.slot_index + 1);
 			opp_npc.name = entry.name;
@@ -1075,6 +1348,12 @@ namespace manaclub::game
 		}
 		else
 		{
+			if (this->npc_index_ >= this->npc_opponents_.size())
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast("Opponent NPC unavailable!", 2.0f);
+				return;
+			}
 			const NpcOpponentEntry& entry = this->npc_opponents_[this->npc_index_];
 			opp_club_id = entry.club_id;
 			opp_npc = entry.npc;
@@ -1092,18 +1371,27 @@ namespace manaclub::game
 			return;
 		}
 
-		this->awaiting_duel_return_ = true;
-		this->pre_duel_achievement_ids_ = save.unlocked_achievement_ids;
-		this->pre_duel_bounties_completed_ = save.bounties_completed;
-		this->pre_duel_claimable_bounties_ = 0;
-		for (const world::ActiveBounty& slot : save.active_bounties)
+		const bool is_spectate = (this->playtest_mode_ == PlaytestMode::spectate);
+		const bool suppress_tracking = is_spectate || this->is_nonstandard_sandbox();
+		if (!suppress_tracking)
 		{
-			if (slot.completed)
+			this->awaiting_duel_return_ = true;
+			this->pre_duel_achievement_ids_ = save.unlocked_achievement_ids;
+			this->pre_duel_bounties_completed_ = save.bounties_completed;
+			this->pre_duel_claimable_bounties_ = 0;
+			for (const world::ActiveBounty& slot : save.active_bounties)
 			{
-				++this->pre_duel_claimable_bounties_;
+				if (slot.completed)
+				{
+					++this->pre_duel_claimable_bounties_;
+				}
 			}
+			this->pre_duel_currency_ = save.currency;
 		}
-		this->pre_duel_currency_ = save.currency;
+		else
+		{
+			this->awaiting_duel_return_ = false;
+		}
 
 		const std::uint64_t seed = this->seed_locked_
 			? this->locked_seed_
@@ -1159,15 +1447,19 @@ namespace manaclub::game
 		auto duel = DuelState::create_resumed(
 			this->session_,
 			std::move(snap),
-			[this](int /*outcome*/) -> world::DuelRewardSummary
+			[session = this->session_, suppress_tracking](int /*outcome*/) -> world::DuelRewardSummary
 			{
-				this->session_->save.skirmishes_played += 1;
-				this->session_->persist_save();
+				if (!suppress_tracking)
+				{
+					session->save.skirmishes_played += 1;
+					session->persist_save();
+				}
 				return world::DuelRewardSummary{};
-			});
+			},
+			false);
 		duel->set_skirmish_mode(true);
 
-		if (this->playtest_mode_ == PlaytestMode::spectate)
+		if (is_spectate)
 		{
 			duel->set_spectator_mode(true);
 			duel->set_seat_ai_tier(0, this->seat0_ai_tier_);
@@ -1218,6 +1510,7 @@ namespace manaclub::game
 				this->sb_side_cursor_ = 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::tab_next))
@@ -1235,6 +1528,7 @@ namespace manaclub::game
 				this->sb_side_cursor_ = 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
@@ -1249,6 +1543,7 @@ namespace manaclub::game
 				this->sb_focus_col_ = (this->sb_focus_col_ == 0) ? 1 : 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::up))
@@ -1269,6 +1564,7 @@ namespace manaclub::game
 				if (main_vis > 0) this->sb_main_cursor_ = main_vis - 1u;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
@@ -1289,6 +1585,7 @@ namespace manaclub::game
 				this->sb_main_cursor_ = 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
@@ -1297,11 +1594,13 @@ namespace manaclub::game
 			{
 				this->sb_selected_main_id_ = this->session_main_entries_[main_start + this->sb_main_cursor_].card_id;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 			}
 			else if (this->sb_focus_col_ == 1 && this->sb_side_cursor_ < side_vis)
 			{
 				this->sb_selected_side_id_ = this->session_sideboard_entries_[side_start + this->sb_side_cursor_].card_id;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 			}
 			else if (this->sb_focus_col_ == 2)
 			{
@@ -1312,6 +1611,7 @@ namespace manaclub::game
 					this->refresh_validation();
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->show_toast("Restored saved deck", 1.5f);
+					this->session_->announce_accessibility("Restored saved deck", false);
 				}
 				else
 				{
@@ -1320,7 +1620,9 @@ namespace manaclub::game
 			}
 			return;
 		}
-		if (!ptr.tap_released)
+		const bool tap_rel = ptr.tap_released ||
+			(this->session_->save.tap_only_mode && ptr.drag_released);
+		if (!tap_rel)
 		{
 			return;
 		}
@@ -1410,15 +1712,17 @@ namespace manaclub::game
 		if (ui.is_pressed(UiNavAction::up))
 		{
 			this->sbx_focus_row_ = wrap_index(this->sbx_focus_row_, -1, 7);
-			this->sbx_focus_col_ = 0;
+			this->sync_sandbox_focus_col();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
 			this->sbx_focus_row_ = wrap_index(this->sbx_focus_row_, 1, 7);
-			this->sbx_focus_col_ = 0;
+			this->sync_sandbox_focus_col();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		const int lr = (ui.is_pressed(UiNavAction::right) ? 1 : 0) -
@@ -1454,6 +1758,7 @@ namespace manaclub::game
 				break;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
@@ -1463,35 +1768,58 @@ namespace manaclub::game
 			case 0:
 				this->sandbox_life_ = k_life_presets[static_cast<std::size_t>(std::clamp(this->sbx_focus_col_, 0, 4))];
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 				break;
 			case 1:
 				this->sandbox_hand_size_ = (this->sandbox_hand_size_ + 1) % 8;
+				this->sbx_focus_col_ = this->sandbox_hand_size_;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 				break;
 			case 2:
 				this->sandbox_lands_0_ = (this->sandbox_lands_0_ + 1) % 6;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 				break;
 			case 3:
 				this->sandbox_lands_1_ = (this->sandbox_lands_1_ + 1) % 6;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 				break;
 			case 4:
 				if (this->sbx_focus_col_ == 0) this->sandbox_skip_mulligan_ = !this->sandbox_skip_mulligan_;
 				else if (this->sbx_focus_col_ == 1) this->sandbox_goldfish_ai_ = !this->sandbox_goldfish_ai_;
 				else this->sandbox_starting_player_ = 1 - this->sandbox_starting_player_;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 				break;
 			case 5:
-				this->apply_sandbox_preset(std::clamp(this->sbx_focus_col_, 0, 3));
+			{
+				const int p_idx = std::clamp(this->sbx_focus_col_, 0, 3);
+				this->apply_sandbox_preset(p_idx);
+				this->session_->announce_accessibility(
+					"Applied preset " + std::string(k_sandbox_preset_labels[static_cast<std::size_t>(p_idx)]), false);
 				break;
+			}
 			case 6:
-				if (this->sbx_focus_col_ == 0) this->reset_sandbox_config();
-				else this->close_sandbox_modal();
+				if (this->sbx_focus_col_ == 0)
+				{
+					this->reset_sandbox_config();
+					this->session_->announce_accessibility("Reset sandbox settings to standard", false);
+				}
+				else
+				{
+					this->close_sandbox_modal();
+				}
 				break;
 			default:
 				break;
 			}
 			return;
 		}
-		if (!ptr.tap_released)
+		const bool tap_rel = ptr.tap_released ||
+			(this->session_->save.tap_only_mode && ptr.drag_released);
+		if (!tap_rel)
 		{
 			return;
 		}
@@ -1511,6 +1839,8 @@ namespace manaclub::game
 			if (contains(sbx_life_chip_rect(i, mid_eh), ptr.pos))
 			{
 				this->sandbox_life_ = k_life_presets[i];
+				this->sbx_focus_row_ = 0;
+				this->sbx_focus_col_ = static_cast<int>(i);
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				return;
 			}
@@ -1520,6 +1850,8 @@ namespace manaclub::game
 			if (contains(sbx_hand_chip_rect(i, mid_eh), ptr.pos))
 			{
 				this->sandbox_hand_size_ = static_cast<int>(i);
+				this->sbx_focus_row_ = 1;
+				this->sbx_focus_col_ = static_cast<int>(i);
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				return;
 			}
@@ -1579,6 +1911,60 @@ namespace manaclub::game
 	void SkirmishState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		const std::uint64_t reload_gen = this->session_->reload_generation();
+		const bool cur_large_text = large_text_mode();
+		if (reload_gen != this->last_reload_gen_ || cur_large_text != this->last_large_text_mode_)
+		{
+			const bool pack_reloaded = (reload_gen != this->last_reload_gen_);
+			this->last_reload_gen_ = reload_gen;
+			this->last_large_text_mode_ = cur_large_text;
+			this->refresh_view();
+			if (pack_reloaded)
+			{
+				const auto& save = this->session_->save;
+				if (this->player_slot_ >= save.custom_decks.size())
+				{
+					this->player_slot_ = (!save.custom_decks.empty() && save.active_deck_slot >= 0 &&
+						static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+						? static_cast<std::size_t>(save.active_deck_slot)
+						: 0;
+				}
+				this->reset_session_deck_from_slot();
+				this->rebuild_opponents();
+				if (this->sb_selected_main_id_.has_value() &&
+					world::find_card(this->session_->pack, *this->sb_selected_main_id_) == nullptr)
+				{
+					this->sb_selected_main_id_.reset();
+				}
+				if (this->sb_selected_side_id_.has_value() &&
+					world::find_card(this->session_->pack, *this->sb_selected_side_id_) == nullptr)
+				{
+					this->sb_selected_side_id_.reset();
+				}
+				if (this->sb_modal_open_ && this->session_sideboard_entries_.empty())
+				{
+					this->sb_modal_open_ = false;
+				}
+				if (this->custom_deck_index_ >= this->custom_deck_opponents_.size())
+				{
+					this->custom_deck_index_ = 0;
+				}
+				if (this->npc_index_ >= this->npc_opponents_.size())
+				{
+					this->npc_index_ = 0;
+				}
+				if (this->seat0_npc_index_ >= this->npc_opponents_.size())
+				{
+					this->seat0_npc_index_ = 0;
+				}
+				const int mod_stops = static_cast<int>(world::all_modifier_flags().size()) + 1;
+				if (this->focus_row_ == 6)
+				{
+					this->focus_col_ = std::clamp(this->focus_col_, 0, std::max(0, mod_stops - 1));
+				}
+			}
+			this->refresh_validation();
+		}
 		this->anim_time_ += dt;
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -1630,17 +2016,20 @@ namespace manaclub::game
 			this->launch_skirmish();
 			return;
 		}
+		bool focus_changed = false;
 		if (ui.is_pressed(UiNavAction::up))
 		{
 			this->focus_row_ = wrap_index(this->focus_row_, -1, 9);
 			this->focus_col_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			focus_changed = true;
 		}
 		else if (ui.is_pressed(UiNavAction::down))
 		{
 			this->focus_row_ = wrap_index(this->focus_row_, 1, 9);
 			this->focus_col_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			focus_changed = true;
 		}
 		const int lr_delta = (ui.is_pressed(UiNavAction::right) ? 1 : 0) -
 			(ui.is_pressed(UiNavAction::left) ? 1 : 0);
@@ -1651,12 +2040,15 @@ namespace manaclub::game
 			case 0:
 				this->focus_col_ = wrap_index(this->focus_col_, lr_delta, 4);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				focus_changed = true;
 				break;
 			case 1:
 				this->cycle_seat0(lr_delta);
+				focus_changed = true;
 				break;
 			case 2:
 				this->cycle_ai_tier(this->seat0_ai_tier_, lr_delta);
+				focus_changed = true;
 				break;
 			case 3:
 			{
@@ -1664,25 +2056,33 @@ namespace manaclub::game
 				this->opponent_category_ = static_cast<OpponentCategory>(next_cat);
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->refresh_validation();
+				focus_changed = true;
 				break;
 			}
 			case 4:
 				this->cycle_opponent(lr_delta);
+				focus_changed = true;
 				break;
 			case 5:
 				this->cycle_ai_tier(this->ai_tier_, lr_delta);
+				focus_changed = true;
 				break;
 			case 6:
-				this->focus_col_ = wrap_index(this->focus_col_, lr_delta,
-					static_cast<int>(world::all_modifier_flags().size()));
+			{
+				const int mod_stops = static_cast<int>(world::all_modifier_flags().size()) + 1;
+				this->focus_col_ = wrap_index(this->focus_col_, lr_delta, mod_stops);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				focus_changed = true;
 				break;
+			}
 			case 7:
-				this->open_sandbox_modal();
+				// Open SANDBOX LAB only via confirm / alt_y so Left/Right never
+				// opens the modal mid-update.
 				break;
 			case 8:
 				this->focus_col_ = wrap_index(this->focus_col_, lr_delta, 2);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				focus_changed = true;
 				break;
 			default:
 				break;
@@ -1691,10 +2091,26 @@ namespace manaclub::game
 		if (ui.is_pressed(UiNavAction::tab_prev))
 		{
 			this->cycle_ai_tier(this->ai_tier_, -1);
+			this->session_->announce_accessibility(
+				std::string("Seat 1 AI: ") +
+					(this->ai_tier_ == rules::AiDifficulty::rookie ? "Rookie" :
+						(this->ai_tier_ == rules::AiDifficulty::veteran ? "Veteran" : "Master")),
+				false);
+			focus_changed = false;
 		}
 		else if (ui.is_pressed(UiNavAction::tab_next))
 		{
 			this->cycle_ai_tier(this->ai_tier_, 1);
+			this->session_->announce_accessibility(
+				std::string("Seat 1 AI: ") +
+					(this->ai_tier_ == rules::AiDifficulty::rookie ? "Rookie" :
+						(this->ai_tier_ == rules::AiDifficulty::veteran ? "Veteran" : "Master")),
+				false);
+			focus_changed = false;
+		}
+		if (focus_changed)
+		{
+			this->announce_focus(false);
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
 		{
@@ -1706,6 +2122,7 @@ namespace manaclub::game
 				else if (this->focus_col_ == 2) this->toggle_seed_lock();
 				else this->reroll_locked_seed();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce_focus(false);
 				break;
 			case 1:
 				this->seat0_category_ = (this->seat0_category_ == Seat0Category::custom_deck)
@@ -1713,9 +2130,11 @@ namespace manaclub::game
 					: Seat0Category::custom_deck;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->refresh_validation();
+				this->announce_focus(false);
 				break;
 			case 2:
 				this->cycle_ai_tier(this->seat0_ai_tier_, 1);
+				this->announce_focus(false);
 				break;
 			case 3:
 			{
@@ -1723,21 +2142,42 @@ namespace manaclub::game
 				this->opponent_category_ = static_cast<OpponentCategory>(next_cat);
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->refresh_validation();
+				this->announce_focus(false);
 				break;
 			}
 			case 4:
 				this->cycle_opponent(1);
+				this->announce_focus(false);
 				break;
 			case 5:
 				this->cycle_ai_tier(this->ai_tier_, 1);
+				this->announce_focus(false);
 				break;
 			case 6:
 			{
 				const auto& flags = world::all_modifier_flags();
-				const std::size_t idx = static_cast<std::size_t>(std::clamp(this->focus_col_, 0, static_cast<int>(flags.size()) - 1));
-				if (flags[idx].flag.has_value())
+				if (this->focus_col_ >= static_cast<int>(flags.size()) || flags.empty())
 				{
-					this->toggle_modifier_flag(*flags[idx].flag);
+					if (this->modifiers_.empty())
+					{
+						this->session_->audio.play_sfx(SfxId::ui_back);
+						this->session_->announce_accessibility("No active modifiers", false);
+					}
+					else
+					{
+						this->clear_modifiers();
+						this->session_->announce_accessibility("Modifiers cleared", false);
+					}
+				}
+				else
+				{
+					const std::size_t idx = static_cast<std::size_t>(
+						std::clamp(this->focus_col_, 0, static_cast<int>(flags.size()) - 1));
+					if (flags[idx].flag.has_value())
+					{
+						this->toggle_modifier_flag(*flags[idx].flag);
+					}
+					this->announce_focus(false);
 				}
 				break;
 			}
@@ -1762,7 +2202,9 @@ namespace manaclub::game
 			return;
 		}
 
-		if (!ptr.tap_released)
+		const bool tap_rel = ptr.tap_released ||
+			(this->session_->save.tap_only_mode && ptr.drag_released);
+		if (!tap_rel)
 		{
 			return;
 		}
@@ -1949,9 +2391,11 @@ namespace manaclub::game
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources) const
 	{
-		const PaletteColours& pal = this->session_->palette;
+		const PaletteColours pal = this->session_->effective_palette();
 		const labrador::FontHandle mono = this->session_->mono_font;
 		const labrador::FontHandle small = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small);
+		const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
 		const labrador::RectangleF panel = offset_rect_y(sbx_modal_panel_base, mid_eh);
 
@@ -1964,7 +2408,7 @@ namespace manaclub::game
 			"SANDBOX PRESETS", pal.accent);
 
 		// Starting life chips
-		draw_ui_text(list, small, "STARTING LIFE" + std::string(
+		draw_ui_text(list, eff_small, "STARTING LIFE" + std::string(
 			this->modifiers_.has(rules::ModifierFlag::fast_start) && this->sandbox_life_ == 20
 				? " (FAST->15)" : ""),
 			labrador::Vector2F(18.0f, 68.0f + mid_eh), pal.text_muted);
@@ -1976,7 +2420,7 @@ namespace manaclub::game
 		}
 
 		// Opening hand chips 0..7
-		draw_ui_text(list, small, "OPENING HAND SIZE (0..7)",
+		draw_ui_text(list, eff_small, "OPENING HAND SIZE (0..7)",
 			labrador::Vector2F(18.0f, 118.0f + mid_eh), pal.text_muted);
 		for (std::size_t i = 0; i < 8u; ++i)
 		{
@@ -1986,7 +2430,7 @@ namespace manaclub::game
 		}
 
 		// Starting lands S0 / S1
-		draw_ui_text(list, small, "STARTING LANDS (SEAT 0)",
+		draw_ui_text(list, eff_small, "STARTING LANDS (SEAT 0)",
 			labrador::Vector2F(18.0f, 186.0f + mid_eh), pal.text);
 		draw_button(list, resources, mono, offset_rect_y(sbx_lands0_minus_base, mid_eh), "-", pal, this->sandbox_lands_0_ > 0);
 		draw_panel(list, offset_rect_y(sbx_lands0_val_base, mid_eh), pal.border, pal.panel_alt, 1.0f);
@@ -1994,7 +2438,7 @@ namespace manaclub::game
 			std::to_string(this->sandbox_lands_0_), pal.accent);
 		draw_button(list, resources, mono, offset_rect_y(sbx_lands0_plus_base, mid_eh), "+", pal, this->sandbox_lands_0_ < 5);
 
-		draw_ui_text(list, small, "STARTING LANDS (SEAT 1)",
+		draw_ui_text(list, eff_small, "STARTING LANDS (SEAT 1)",
 			labrador::Vector2F(18.0f, 220.0f + mid_eh), pal.text);
 		draw_button(list, resources, mono, offset_rect_y(sbx_lands1_minus_base, mid_eh), "-", pal, this->sandbox_lands_1_ > 0);
 		draw_panel(list, offset_rect_y(sbx_lands1_val_base, mid_eh), pal.border, pal.panel_alt, 1.0f);
@@ -2014,7 +2458,7 @@ namespace manaclub::game
 			this->sandbox_starting_player_ == 1, false);
 
 		// Quick presets
-		draw_ui_text(list, small, "QUICK PRESETS",
+		draw_ui_text(list, eff_small, "QUICK PRESETS",
 			labrador::Vector2F(18.0f, 306.0f + mid_eh), pal.text_muted);
 		for (std::size_t i = 0; i < k_sandbox_preset_labels.size(); ++i)
 		{
@@ -2025,10 +2469,10 @@ namespace manaclub::game
 		// Summary preview line
 		const labrador::RectangleF preview_box(18.0f, 366.0f + mid_eh, 252.0f, 44.0f);
 		draw_panel(list, preview_box, pal.border, pal.panel_alt, 1.0f);
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(preview_box.x + 6.0f, preview_box.y + 6.0f, preview_box.width - 12.0f, 14.0f),
 			"ACTIVE: " + this->format_sandbox_summary(), pal.accent);
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(preview_box.x + 6.0f, preview_box.y + 23.0f, preview_box.width - 12.0f, 14.0f),
 			this->sandbox_goldfish_ai_ ? "Goldfish: S1 skips combat & passes" : "Normal S1 AI decisions",
 			pal.text_muted);
@@ -2042,7 +2486,7 @@ namespace manaclub::game
 			switch (this->sbx_focus_row_)
 			{
 			case 0: target = sbx_life_chip_rect(static_cast<std::size_t>(std::clamp(this->sbx_focus_col_, 0, 4)), mid_eh); break;
-			case 1: target = sbx_hand_chip_rect(static_cast<std::size_t>(this->sandbox_hand_size_), mid_eh); break;
+			case 1: target = sbx_hand_chip_rect(static_cast<std::size_t>(std::clamp(this->sandbox_hand_size_, 0, 7)), mid_eh); break;
 			case 2: target = offset_rect_y(sbx_lands0_val_base, mid_eh); break;
 			case 3: target = offset_rect_y(sbx_lands1_val_base, mid_eh); break;
 			case 4:
@@ -2054,7 +2498,7 @@ namespace manaclub::game
 			case 6: target = offset_rect_y(this->sbx_focus_col_ == 0 ? sbx_reset_btn_base : sbx_done_btn_base, mid_eh); break;
 			default: break;
 			}
-			draw_focus_ring(list, target, pal, this->anim_time_);
+			draw_focus_ring(list, target, pal, focus_pulse);
 		}
 	}
 
@@ -2062,9 +2506,12 @@ namespace manaclub::game
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources) const
 	{
-		const PaletteColours& pal = this->session_->palette;
+		const PaletteColours pal = this->session_->effective_palette();
 		const labrador::FontHandle mono = this->session_->mono_font;
 		const labrador::FontHandle small = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small);
+		const float cam_scale = this->camera_.scale;
+		const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
 		const labrador::RectangleF panel = offset_rect_y(sb_modal_panel_base, mid_eh);
 
@@ -2075,14 +2522,14 @@ namespace manaclub::game
 		draw_centered_text(list, resources, mono,
 			labrador::RectangleF(panel.x + 8.0f, panel.y + 8.0f, panel.width - 16.0f, 18.0f),
 			"SIDEBOARD SWAP (TEMP)", pal.accent);
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(panel.x + 8.0f, panel.y + 27.0f, panel.width - 16.0f, 14.0f),
 			"1-for-1 | Saved deck unchanged", pal.text_muted);
 
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(16.0f, 76.0f + mid_eh, 120.0f, 16.0f),
 			"MAIN (OUT)", pal.text);
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(152.0f, 76.0f + mid_eh, 120.0f, 16.0f),
 			"SIDE (IN)", pal.accent);
 
@@ -2109,11 +2556,11 @@ namespace manaclub::game
 			const labrador::RectangleF rect = sb_row_rect(0, r, mid_eh);
 			draw_panel(list, rect, selected ? pal.danger : pal.border,
 				selected ? pal.panel_alt : pal.bg, selected ? 2.0f : 1.0f);
-			draw_ui_text(list, small,
-				truncate_text(resources, small, name, rect.width - 10.0f),
+			draw_ui_text(list, eff_small,
+				truncate_text(resources, eff_small, name, rect.width - 10.0f, cam_scale),
 				labrador::Vector2F(rect.x + 5.0f, rect.y + 5.0f),
 				selected ? pal.danger : pal.text);
-			draw_ui_text(list, small, "x" + std::to_string(entry.count),
+			draw_ui_text(list, eff_small, "x" + std::to_string(entry.count),
 				labrador::Vector2F(rect.x + 5.0f, rect.y + 22.0f),
 				pal.text_muted);
 		}
@@ -2127,23 +2574,23 @@ namespace manaclub::game
 			const labrador::RectangleF rect = sb_row_rect(1, r, mid_eh);
 			draw_panel(list, rect, selected ? pal.success : pal.border,
 				selected ? pal.panel_alt : pal.bg, selected ? 2.0f : 1.0f);
-			draw_ui_text(list, small,
-				truncate_text(resources, small, name, rect.width - 10.0f),
+			draw_ui_text(list, eff_small,
+				truncate_text(resources, eff_small, name, rect.width - 10.0f, cam_scale),
 				labrador::Vector2F(rect.x + 5.0f, rect.y + 5.0f),
 				selected ? pal.success : pal.text);
-			draw_ui_text(list, small, "x" + std::to_string(entry.count),
+			draw_ui_text(list, eff_small, "x" + std::to_string(entry.count),
 				labrador::Vector2F(rect.x + 5.0f, rect.y + 22.0f),
 				pal.accent);
 		}
 
 		draw_button(list, resources, small, offset_rect_y(sb_main_prev_base, mid_eh), "<", pal, main_pages > 1u);
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(56.0f, 376.0f + mid_eh, 40.0f, 22.0f),
 			std::to_string(this->sb_main_page_ + 1u) + "/" + std::to_string(main_pages), pal.text_muted);
 		draw_button(list, resources, small, offset_rect_y(sb_main_next_base, mid_eh), ">", pal, main_pages > 1u);
 
 		draw_button(list, resources, small, offset_rect_y(sb_side_prev_base, mid_eh), "<", pal, side_pages > 1u);
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(192.0f, 376.0f + mid_eh, 40.0f, 22.0f),
 			std::to_string(this->sb_side_page_ + 1u) + "/" + std::to_string(side_pages), pal.text_muted);
 		draw_button(list, resources, small, offset_rect_y(sb_side_next_base, mid_eh), ">", pal, side_pages > 1u);
@@ -2155,7 +2602,7 @@ namespace manaclub::game
 			this->session_swaps_made_ > 0);
 		draw_button(list, resources, mono, offset_rect_y(sb_done_btn_base, mid_eh), "DONE", pal, true, false, true);
 
-		draw_centered_text(list, resources, small,
+		draw_centered_text(list, resources, eff_small,
 			labrador::RectangleF(panel.x + 8.0f, 452.0f + mid_eh, panel.width - 16.0f, 18.0f),
 			"Temp swaps: " + std::to_string(this->session_swaps_made_),
 			this->session_swaps_made_ > 0 ? pal.accent : pal.text_muted);
@@ -2179,13 +2626,21 @@ namespace manaclub::game
 			{
 				target = offset_rect_y(sb_reset_btn_base, mid_eh);
 			}
-			draw_focus_ring(list, target, pal, this->anim_time_);
+			draw_focus_ring(list, target, pal, focus_pulse);
 		}
 	}
 
-	void SkirmishState::on_window_size_changed(int, int)
+	void SkirmishState::on_window_size_changed(int width, int height)
 	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->on_window_size_changed(width, height);
+		}
 		this->refresh_view();
+		if (std::abs(this->camera_.scale - this->last_camera_scale_) > 0.001f)
+		{
+			this->refresh_validation();
+		}
 	}
 
 	void SkirmishState::draw(labrador::Renderer& renderer) const
@@ -2198,10 +2653,13 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& pal = this->session_->palette;
+		const PaletteColours pal = this->session_->effective_palette();
 		const labrador::FontHandle title_font = this->session_->title_font;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float cam_scale = this->camera_.scale;
+		const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 
 		list.set_viewport(this->viewport_);
@@ -2215,8 +2673,8 @@ namespace manaclub::game
 		draw_ui_text(list, title_font, "PLAYTEST LAB",
 			labrador::Vector2F(16.0f, 12.0f), pal.accent);
 		const std::string played_txt = "PLAYED: " + std::to_string(this->session_->save.skirmishes_played);
-		const float pw = measure_ui_text(resources, small_font, played_txt, this->camera_.scale).x;
-		draw_ui_text(list, small_font, played_txt,
+		const float pw = measure_ui_text(resources, eff_small, played_txt, cam_scale).x;
+		draw_ui_text(list, eff_small, played_txt,
 			labrador::Vector2F(std::floor(header_panel.x + header_panel.width - pw - 8.0f), 16.0f),
 			pal.text_muted);
 
@@ -2238,7 +2696,7 @@ namespace manaclub::game
 		const bool s0_spec = (this->playtest_mode_ == PlaytestMode::spectate);
 
 		draw_panel(list, seat0_panel, s0_spec ? pal.accent : pal.border, pal.panel, 1.5f);
-		draw_ui_text(list, small_font, "S0", labrador::Vector2F(14.0f, 75.0f), pal.accent);
+		draw_ui_text(list, eff_small, "S0", labrador::Vector2F(14.0f, 75.0f), pal.accent);
 		draw_button(list, resources, small_font, s0_cat_deck_btn, "DECK", pal, true, s0_custom, false);
 		draw_button(list, resources, small_font, s0_cat_npc_btn, "NPC", pal, true, !s0_custom, false);
 		const bool show_sb_btn = s0_custom && (this->active_deck_sideboard_count_ > 0);
@@ -2263,33 +2721,37 @@ namespace manaclub::game
 			const std::string s0_meta = std::to_string(this->active_deck_card_count_) + " cards" +
 				(this->active_deck_sideboard_count_ > 0 ? (" | SB:" + std::to_string(this->active_deck_sideboard_count_)) : "") +
 				(s0_spec ? " | AI" : " | YOU");
-			draw_ui_text(list, mono_font, truncate_text(resources, mono_font, s0_title, s0_card_rect.width - 12.0f),
+			draw_ui_text(list, mono_font,
+				truncate_text(resources, mono_font, s0_title, s0_card_rect.width - 12.0f, cam_scale),
 				labrador::Vector2F(s0_card_rect.x + 6.0f, s0_card_rect.y + 4.0f), pal.text);
-			draw_ui_text(list, small_font, truncate_text(resources, small_font, s0_meta, s0_card_rect.width - 12.0f),
+			draw_ui_text(list, eff_small,
+				truncate_text(resources, eff_small, s0_meta, s0_card_rect.width - 12.0f, cam_scale),
 				labrador::Vector2F(s0_card_rect.x + 6.0f, s0_card_rect.y + 23.0f),
 				s0_spec ? pal.accent : pal.text_muted);
 		}
 		else if (!this->npc_opponents_.empty() && this->seat0_npc_index_ < this->npc_opponents_.size())
 		{
 			const NpcOpponentEntry& entry = this->npc_opponents_[this->seat0_npc_index_];
-			draw_ui_text(list, mono_font, truncate_text(resources, mono_font, entry.npc.name, s0_card_rect.width - 12.0f),
+			draw_ui_text(list, mono_font,
+				truncate_text(resources, mono_font, entry.npc.name, s0_card_rect.width - 12.0f, cam_scale),
 				labrador::Vector2F(s0_card_rect.x + 6.0f, s0_card_rect.y + 4.0f), pal.text);
 			const std::string meta = entry.club_name + " (" +
 				std::to_string(this->seat0_npc_index_ + 1) + "/" +
 				std::to_string(this->npc_opponents_.size()) + ")" +
 				(s0_spec ? " | AI" : " | YOU");
-			draw_ui_text(list, small_font, truncate_text(resources, small_font, meta, s0_card_rect.width - 12.0f),
+			draw_ui_text(list, eff_small,
+				truncate_text(resources, eff_small, meta, s0_card_rect.width - 12.0f, cam_scale),
 				labrador::Vector2F(s0_card_rect.x + 6.0f, s0_card_rect.y + 23.0f), pal.accent);
 		}
 		else
 		{
-			draw_centered_text(list, resources, small_font, s0_card_rect, "No unlocked NPCs", pal.danger);
+			draw_centered_text(list, resources, eff_small, s0_card_rect, "No unlocked NPCs", pal.danger);
 		}
 		draw_button(list, resources, mono_font, s0_next_btn, ">", pal, can_cycle_s0);
 
 		// Seat 1 panel
 		draw_panel(list, seat1_panel, pal.border, pal.panel, 1.5f);
-		draw_ui_text(list, small_font, "S1", labrador::Vector2F(14.0f, 151.0f), pal.accent);
+		draw_ui_text(list, eff_small, "S1", labrador::Vector2F(14.0f, 151.0f), pal.accent);
 		draw_button(list, resources, small_font, s1_cat_mir_btn, "MIR", pal,
 			true, this->opponent_category_ == OpponentCategory::mirror, false);
 		draw_button(list, resources, small_font, s1_cat_deck_btn, "DECK", pal,
@@ -2363,16 +2825,16 @@ namespace manaclub::game
 
 		draw_button(list, resources, mono_font, opp_prev_btn, "<", pal, can_cycle_opp);
 		draw_panel(list, opp_card_rect, opp_border, pal.panel_alt, 1.5f);
-		draw_portrait_box(list, resources, small_font, &this->session_->assets,
+		draw_portrait_box(list, resources, eff_small, &this->session_->assets,
 			opp_portrait, opp_name,
 			labrador::RectangleF(opp_card_rect.x + 5.0f, opp_card_rect.y + 5.0f, 36.0f, 36.0f),
 			pal, opp_border);
 		draw_ui_text(list, mono_font,
-			truncate_text(resources, mono_font, opp_name, 148.0f),
+			truncate_text(resources, mono_font, opp_name, 148.0f, cam_scale),
 			labrador::Vector2F(opp_card_rect.x + 46.0f, opp_card_rect.y + 6.0f),
 			pal.text);
-		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, opp_meta, 148.0f),
+		draw_ui_text(list, eff_small,
+			truncate_text(resources, eff_small, opp_meta, 148.0f, cam_scale),
 			labrador::Vector2F(opp_card_rect.x + 46.0f, opp_card_rect.y + 26.0f),
 			opp_is_error ? pal.danger : (this->sandbox_goldfish_ai_ ? pal.success : pal.accent));
 		draw_button(list, resources, mono_font, opp_next_btn, ">", pal, can_cycle_opp);
@@ -2380,9 +2842,9 @@ namespace manaclub::game
 		// Combinable ModifierFlags panel
 		const bool has_mods = !this->modifiers_.empty();
 		draw_panel(list, mod_panel, has_mods ? pal.accent : pal.border, pal.panel, 1.5f);
-		draw_ui_text(list, small_font, "MODIFIERS:", labrador::Vector2F(14.0f, 231.0f), pal.text_muted);
-		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, world::format_modifiers_short(this->modifiers_), 154.0f),
+		draw_ui_text(list, eff_small, "MODIFIERS:", labrador::Vector2F(14.0f, 231.0f), pal.text_muted);
+		draw_ui_text(list, eff_small,
+			truncate_text(resources, eff_small, world::format_modifiers_short(this->modifiers_), 154.0f, cam_scale),
 			labrador::Vector2F(76.0f, 231.0f), has_mods ? pal.accent : pal.text_muted);
 		draw_button(list, resources, small_font, mod_clear_btn, "CLR", pal, has_mods);
 
@@ -2392,14 +2854,16 @@ namespace manaclub::game
 			const world::ModifierInfo& info = all_flags[i];
 			const bool active = info.flag.has_value() && this->modifiers_.has(*info.flag);
 			draw_button(list, resources, small_font, mod_flag_chip_rect(i),
-				truncate_text(resources, small_font, info.short_tag, 54.0f),
+				truncate_text(resources, small_font, info.short_tag, 54.0f, cam_scale),
 				pal, true, active, active);
 		}
 		draw_panel(list, mod_desc_box, pal.border, pal.panel_alt, 1.0f);
-		draw_wrapped_lines(list, small_font, this->wrapped_mod_desc_,
-			mod_desc_box.x + 5.0f, mod_desc_box.y + 4.0f, 11.0f, 2, pal.text);
+		draw_wrapped_lines(list, eff_small, this->wrapped_mod_desc_,
+			mod_desc_box.x + 5.0f, mod_desc_box.y + 4.0f,
+			eff_small != small_font ? 12.0f : 11.0f, 2, pal.text);
 
 		// Sandbox preset drawer & legality panel
+		const bool nonstandard_sandbox = this->is_nonstandard_sandbox();
 		draw_panel(list, sandbox_panel,
 			this->legality_is_error_ ? pal.danger : pal.success,
 			pal.panel, 1.5f);
@@ -2408,22 +2872,27 @@ namespace manaclub::game
 				this->sandbox_life_ != 20 || this->sandbox_hand_size_ != 7 || !this->sandbox_skip_mulligan_,
 			false);
 		draw_panel(list, sandbox_summary_box, pal.border, pal.panel_alt, 1.0f);
-		draw_centered_text(list, resources, small_font, sandbox_summary_box,
-			truncate_text(resources, small_font, this->format_sandbox_summary(), sandbox_summary_box.width - 6.0f),
+		draw_centered_text(list, resources, eff_small, sandbox_summary_box,
+			truncate_text(resources, eff_small, this->format_sandbox_summary(), sandbox_summary_box.width - 6.0f, cam_scale),
 			pal.accent);
 
-		draw_wrapped_lines(list, small_font, this->wrapped_legality_status_,
-			sandbox_panel.x + 8.0f, sandbox_panel.y + 37.0f, 12.0f, 4,
+		draw_wrapped_lines(list, eff_small, this->wrapped_legality_status_,
+			sandbox_panel.x + 8.0f, sandbox_panel.y + 37.0f,
+			eff_small != small_font ? 13.0f : 12.0f, 4,
 			this->legality_is_error_ ? pal.danger : pal.success);
 		const std::string foot_note = (this->playtest_mode_ == PlaytestMode::spectate)
 			? "Spectate: AI vs AI (no rewards)"
-			: (this->session_swaps_made_ > 0
-				? ("Temp swaps: " + std::to_string(this->session_swaps_made_) + " (saved unchanged)")
-				: "Bounties & Achievements advance | 0 base reward");
-		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, foot_note, sandbox_panel.width - 16.0f),
+			: (nonstandard_sandbox
+				? (this->seat0_category_ == Seat0Category::npc
+					? "Borrowed NPC: no rewards or stats"
+					: "Sandbox/Goldfish: no rewards or stats")
+				: (this->session_swaps_made_ > 0
+					? ("Temp swaps: " + std::to_string(this->session_swaps_made_) + " (saved unchanged)")
+					: "Practice mode: no rewards or progress"));
+		draw_ui_text(list, eff_small,
+			truncate_text(resources, eff_small, foot_note, sandbox_panel.width - 16.0f, cam_scale),
 			labrador::Vector2F(sandbox_panel.x + 8.0f, sandbox_panel.y + 92.0f),
-			this->playtest_mode_ == PlaytestMode::spectate ? pal.accent :
+			(this->playtest_mode_ == PlaytestMode::spectate || nonstandard_sandbox) ? pal.accent :
 				(this->session_swaps_made_ > 0 ? pal.accent : pal.text_muted));
 
 		// Bottom bar
@@ -2442,23 +2911,31 @@ namespace manaclub::game
 				const std::array<labrador::RectangleF, 4> row0 = {{
 					mode_solo_btn, mode_spec_btn, seed_toggle_btn, seed_reroll_btn,
 				}};
-				draw_focus_ring(list, row0[static_cast<std::size_t>(std::clamp(this->focus_col_, 0, 3))], pal, this->anim_time_);
+				draw_focus_ring(list, row0[static_cast<std::size_t>(std::clamp(this->focus_col_, 0, 3))], pal, focus_pulse);
 				break;
 			}
-			case 1: draw_focus_ring(list, s0_card_rect, pal, this->anim_time_); break;
-			case 2: draw_focus_ring(list, labrador::RectangleF(158.0f, 68.0f, 116.0f, 22.0f), pal, this->anim_time_); break;
-			case 3: draw_focus_ring(list, labrador::RectangleF(28.0f, 144.0f, 128.0f, 22.0f), pal, this->anim_time_); break;
-			case 4: draw_focus_ring(list, opp_card_rect, pal, this->anim_time_); break;
-			case 5: draw_focus_ring(list, labrador::RectangleF(158.0f, 144.0f, 116.0f, 22.0f), pal, this->anim_time_); break;
+			case 1: draw_focus_ring(list, s0_card_rect, pal, focus_pulse); break;
+			case 2: draw_focus_ring(list, labrador::RectangleF(158.0f, 68.0f, 116.0f, 22.0f), pal, focus_pulse); break;
+			case 3: draw_focus_ring(list, labrador::RectangleF(28.0f, 144.0f, 128.0f, 22.0f), pal, focus_pulse); break;
+			case 4: draw_focus_ring(list, opp_card_rect, pal, focus_pulse); break;
+			case 5: draw_focus_ring(list, labrador::RectangleF(158.0f, 144.0f, 116.0f, 22.0f), pal, focus_pulse); break;
 			case 6:
 			{
-				const std::size_t idx = static_cast<std::size_t>(std::clamp(this->focus_col_, 0, 7));
-				draw_focus_ring(list, mod_flag_chip_rect(idx), pal, this->anim_time_);
+				if (this->focus_col_ >= static_cast<int>(all_flags.size()) || all_flags.empty())
+				{
+					draw_focus_ring(list, mod_clear_btn, pal, focus_pulse);
+				}
+				else
+				{
+					const std::size_t idx = static_cast<std::size_t>(
+						std::clamp(this->focus_col_, 0, static_cast<int>(all_flags.size()) - 1));
+					draw_focus_ring(list, mod_flag_chip_rect(idx), pal, focus_pulse);
+				}
 				break;
 			}
-			case 7: draw_focus_ring(list, sandbox_open_btn, pal, this->anim_time_); break;
+			case 7: draw_focus_ring(list, sandbox_open_btn, pal, focus_pulse); break;
 			case 8:
-				draw_focus_ring(list, offset_rect_y(this->focus_col_ == 1 ? back_btn : start_btn, eh), pal, this->anim_time_);
+				draw_focus_ring(list, offset_rect_y(this->focus_col_ == 1 ? back_btn : start_btn, eh), pal, focus_pulse);
 				break;
 			default:
 				break;
@@ -2478,8 +2955,8 @@ namespace manaclub::game
 		{
 			const labrador::RectangleF toast(14.0f, 34.0f, 260.0f, 24.0f);
 			draw_panel(list, toast, pal.accent, pal.bg, 1.5f);
-			draw_centered_text(list, resources, small_font, toast,
-				truncate_text(resources, small_font, this->toast_text_, toast.width - 12.0f),
+			draw_centered_text(list, resources, eff_small, toast,
+				truncate_text(resources, eff_small, this->toast_text_, toast.width - 12.0f, cam_scale),
 				pal.accent);
 		}
 	}

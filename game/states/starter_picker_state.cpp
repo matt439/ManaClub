@@ -264,27 +264,245 @@ namespace manaclub::game
 		this->full_deck_page_ = 0;
 		this->full_deck_focus_index_ = 0;
 		this->inspected_card_id_.reset();
+		this->wrapped_rules_.clear();
+		this->wrapped_flavor_.clear();
 		this->inspector_scroll_ = 0.0f;
 		this->inspector_show_reminders_ = true;
 		this->focus_index_ = 0;
 		this->focus_pulse_ = 0.0f;
+		this->pending_casual_assist_ = this->session_->save.casual_assist;
+		this->seen_reload_generation_ = this->session_->reload_generation();
 		this->session_->stop_rumble();
 		this->rebuild_preview();
 		this->refresh_view();
+		this->announce_deck_summary();
+	}
+
+	void StarterPickerState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void StarterPickerState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void StarterPickerState::refresh_view()
 	{
-		if (this->session_->app == nullptr)
+		if (this->session_->app == nullptr ||
+			this->session_->app->resolution_manager() == nullptr)
 		{
 			return;
 		}
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const float prev_scale = this->camera_.scale;
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
+		if (this->inspected_card_id_.has_value() &&
+			std::abs(this->camera_.scale - prev_scale) > 1e-4f)
+		{
+			this->rewrap_inspector_text();
+		}
+	}
+
+	std::size_t StarterPickerState::main_focus_item_count() const noexcept
+	{
+		const std::size_t start_idx = 2 + this->key_card_ids_.size() + 1;
+		return this->allow_back_ ? (start_idx + 2) : (start_idx + 1);
+	}
+
+	std::size_t StarterPickerState::full_deck_visible_count() const noexcept
+	{
+		const std::size_t pages = this->full_deck_total_pages();
+		const std::size_t safe_page = std::min(this->full_deck_page_, pages - 1);
+		const std::size_t start = safe_page * deck_rows_per_page;
+		return std::min(
+			deck_rows_per_page,
+			this->full_deck_entries_.size() > start
+				? (this->full_deck_entries_.size() - start)
+				: std::size_t{ 0 });
+	}
+
+	void StarterPickerState::clamp_full_deck_focus() noexcept
+	{
+		const std::size_t pages = this->full_deck_total_pages();
+		const std::size_t visible = this->full_deck_visible_count();
+		const bool multi_page = pages > 1;
+		const std::size_t item_count = 1 + visible + (multi_page ? 2 : 0);
+		if (this->full_deck_focus_index_ >= item_count)
+		{
+			this->full_deck_focus_index_ = (visible > 0) ? visible : 0;
+		}
+	}
+
+	void StarterPickerState::handle_pack_reloaded()
+	{
+		const std::string prev_deck_id = this->current_deck_id_;
+		const auto& starters = this->session_->pack.starter_deck_ids;
+		if (!prev_deck_id.empty())
+		{
+			const auto it = std::find(starters.begin(), starters.end(), prev_deck_id);
+			if (it != starters.end())
+			{
+				this->deck_index_ = static_cast<std::size_t>(it - starters.begin());
+			}
+			else
+			{
+				this->deck_index_ = 0;
+			}
+		}
+		else
+		{
+			this->deck_index_ = 0;
+		}
+
+		this->rebuild_preview();
+
+		if (this->full_deck_entries_.empty())
+		{
+			this->full_deck_open_ = false;
+			this->full_deck_page_ = 0;
+			this->full_deck_focus_index_ = 0;
+		}
+		else
+		{
+			const std::size_t pages = this->full_deck_total_pages();
+			this->full_deck_page_ = std::min(this->full_deck_page_, pages - 1);
+			this->clamp_full_deck_focus();
+		}
+
+		if (this->inspected_card_id_.has_value())
+		{
+			const bool in_pack =
+				world::find_card(this->session_->pack, *this->inspected_card_id_) != nullptr;
+			const bool in_deck = std::any_of(
+				this->full_deck_entries_.begin(),
+				this->full_deck_entries_.end(),
+				[this](const DeckListEntry& entry)
+				{
+					return entry.card_id == *this->inspected_card_id_;
+				});
+			if (in_pack && in_deck)
+			{
+				this->rewrap_inspector_text();
+			}
+			else
+			{
+				this->inspected_card_id_.reset();
+				this->wrapped_rules_.clear();
+				this->wrapped_flavor_.clear();
+				this->inspector_scroll_ = 0.0f;
+			}
+		}
+	}
+
+	std::string StarterPickerState::describe_main_focus() const
+	{
+		const std::size_t starter_count = this->session_->pack.starter_deck_ids.size();
+		const std::size_t key_count = this->key_card_ids_.size();
+		const std::size_t key_start_idx = 2;
+		const std::size_t assist_idx = key_start_idx + key_count;
+		const std::size_t start_idx = assist_idx + 1;
+
+		if (this->focus_index_ == 0)
+		{
+			if (starter_count == 0)
+			{
+				return "No starter decks available";
+			}
+			std::string desc =
+				"Starter deck " + std::to_string(this->deck_index_ + 1) +
+				" of " + std::to_string(starter_count) + ": " + this->current_deck_name_;
+			if (!this->archetype_label_.empty())
+			{
+				desc += ", " + this->archetype_label_;
+			}
+			if (!this->difficulty_label_.empty())
+			{
+				desc += ", " + this->difficulty_label_;
+			}
+			return desc;
+		}
+		if (this->focus_index_ == 1)
+		{
+			return "Full deck list";
+		}
+		if (this->focus_index_ < assist_idx)
+		{
+			const std::string& id = this->key_card_ids_[this->focus_index_ - key_start_idx];
+			const rules::CardDef* card = world::find_card(this->session_->pack, id);
+			return "Key card: " + (card != nullptr ? card->name : id);
+		}
+		if (this->focus_index_ == assist_idx)
+		{
+			return this->pending_casual_assist_ ? "Casual assist: on" : "Casual assist: off";
+		}
+		if (this->focus_index_ == start_idx)
+		{
+			return "Start adventure";
+		}
+		return "Back to title screen";
+	}
+
+	std::string StarterPickerState::describe_full_deck_focus() const
+	{
+		const std::size_t pages = this->full_deck_total_pages();
+		const std::size_t safe_page = std::min(this->full_deck_page_, pages - 1);
+		const std::size_t start = safe_page * deck_rows_per_page;
+		const std::size_t visible = this->full_deck_visible_count();
+		const bool multi_page = pages > 1;
+
+		if (this->full_deck_focus_index_ == 0)
+		{
+			return "Close full deck list";
+		}
+		if (this->full_deck_focus_index_ <= visible)
+		{
+			const DeckListEntry& entry =
+				this->full_deck_entries_[start + this->full_deck_focus_index_ - 1];
+			const rules::CardDef* card = world::find_card(this->session_->pack, entry.card_id);
+			return std::to_string(entry.count) + "x " +
+				(card != nullptr ? card->name : entry.card_id);
+		}
+		if (multi_page && this->full_deck_focus_index_ == 1 + visible)
+		{
+			return "Previous page";
+		}
+		if (multi_page)
+		{
+			return "Next page";
+		}
+		return "Close full deck list";
+	}
+
+	void StarterPickerState::announce_deck_summary() const
+	{
+		const std::size_t starter_count = this->session_->pack.starter_deck_ids.size();
+		if (starter_count == 0)
+		{
+			this->session_->announce_accessibility("Choose starter. No starter decks available.", false);
+			return;
+		}
+		std::string msg =
+			"Choose starter. Deck " + std::to_string(this->deck_index_ + 1) +
+			" of " + std::to_string(starter_count) + ": " + this->current_deck_name_;
+		if (!this->archetype_label_.empty())
+		{
+			msg += ", " + this->archetype_label_;
+		}
+		if (!this->difficulty_label_.empty())
+		{
+			msg += ", " + this->difficulty_label_;
+		}
+		this->session_->announce_accessibility(msg, false);
 	}
 
 	void StarterPickerState::step_deck(int delta)
@@ -305,7 +523,11 @@ namespace manaclub::game
 		this->full_deck_page_ = 0;
 		this->full_deck_focus_index_ = 0;
 		this->inspected_card_id_.reset();
+		this->wrapped_rules_.clear();
+		this->wrapped_flavor_.clear();
+		this->inspector_scroll_ = 0.0f;
 		this->rebuild_preview();
+		this->announce_deck_summary();
 	}
 
 	void StarterPickerState::rebuild_preview()
@@ -491,6 +713,12 @@ namespace manaclub::game
 				}
 				return ca->name < cb->name;
 			});
+
+		const std::size_t main_items = this->main_focus_item_count();
+		if (this->focus_index_ >= main_items)
+		{
+			this->focus_index_ = 0;
+		}
 	}
 
 	std::size_t StarterPickerState::full_deck_total_pages() const noexcept
@@ -511,11 +739,19 @@ namespace manaclub::game
 		this->full_deck_open_ = true;
 		this->full_deck_page_ = 0;
 		this->full_deck_focus_index_ = 1; // first entry row
+		const std::size_t pages = this->full_deck_total_pages();
+		this->session_->announce_accessibility(
+			"Full deck list, " + this->current_deck_name_ + ", " +
+			std::to_string(this->deck_stats_.total_cards) + " cards, page 1 of " +
+			std::to_string(pages) + ". Focus: " + this->describe_full_deck_focus(),
+			false);
 	}
 
 	void StarterPickerState::close_full_deck()
 	{
 		this->full_deck_open_ = false;
+		this->session_->announce_accessibility(
+			"Closed full deck list. Focus: " + this->describe_main_focus(), false);
 	}
 
 	void StarterPickerState::step_full_deck_page(int delta)
@@ -525,6 +761,9 @@ namespace manaclub::game
 		{
 			return;
 		}
+		const std::size_t prev_visible = this->full_deck_visible_count();
+		const bool was_prev_btn = (this->full_deck_focus_index_ == 1 + prev_visible);
+		const bool was_next_btn = (this->full_deck_focus_index_ == 2 + prev_visible);
 		const int count = static_cast<int>(pages);
 		int next = (static_cast<int>(this->full_deck_page_) + delta) % count;
 		if (next < 0)
@@ -532,29 +771,78 @@ namespace manaclub::game
 			next += count;
 		}
 		this->full_deck_page_ = static_cast<std::size_t>(next);
+		const std::size_t new_visible = this->full_deck_visible_count();
+		if (was_prev_btn)
+		{
+			this->full_deck_focus_index_ = 1 + new_visible;
+		}
+		else if (was_next_btn)
+		{
+			this->full_deck_focus_index_ = 2 + new_visible;
+		}
+		else if (this->full_deck_focus_index_ > new_visible)
+		{
+			this->full_deck_focus_index_ = (new_visible > 0) ? new_visible : 0;
+		}
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Page " + std::to_string(this->full_deck_page_ + 1) + " of " +
+			std::to_string(pages) + ". Focus: " + this->describe_full_deck_focus(),
+			false);
 	}
 
 	void StarterPickerState::open_inspector(const std::string& card_id)
 	{
+		if (this->session_->app == nullptr ||
+			this->session_->app->render_resources() == nullptr)
+		{
+			return;
+		}
 		const rules::CardDef* card = world::find_card(this->session_->pack, card_id);
 		if (card == nullptr)
 		{
 			return;
 		}
-		const labrador::RenderResources& resources = *this->session_->app->render_resources();
 		this->inspected_card_id_ = card_id;
 		this->inspector_scroll_ = 0.0f;
 		this->inspector_show_reminders_ = true;
+		this->rewrap_inspector_text();
+		this->session_->announce_accessibility("Inspecting " + card->name, false);
+	}
+
+	void StarterPickerState::rewrap_inspector_text()
+	{
+		if (!this->inspected_card_id_.has_value() ||
+			this->session_->app == nullptr ||
+			this->session_->app->render_resources() == nullptr)
+		{
+			return;
+		}
+		const rules::CardDef* card =
+			world::find_card(this->session_->pack, *this->inspected_card_id_);
+		if (card == nullptr)
+		{
+			this->inspected_card_id_.reset();
+			this->wrapped_rules_.clear();
+			this->wrapped_flavor_.clear();
+			this->inspector_scroll_ = 0.0f;
+			return;
+		}
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
 		this->wrapped_rules_ = wrap_utf8_text(
-			resources, this->session_->mono_font, card->rules_text, 218.0f, this->camera_.scale);
+			resources, route_accessible_font(this->session_->mono_font),
+			card->rules_text, 218.0f, this->camera_.scale);
 		this->wrapped_flavor_ = wrap_utf8_text(
-			resources, this->session_->small_font, card->flavor_text, 218.0f, this->camera_.scale);
+			resources, route_accessible_font(this->session_->small_font),
+			card->flavor_text, 218.0f, this->camera_.scale);
+		this->clamp_inspector_scroll();
 	}
 
 	void StarterPickerState::clamp_inspector_scroll()
 	{
-		if (!this->inspected_card_id_.has_value())
+		if (!this->inspected_card_id_.has_value() ||
+			this->session_->app == nullptr ||
+			this->session_->app->render_resources() == nullptr)
 		{
 			this->inspector_scroll_ = 0.0f;
 			return;
@@ -585,10 +873,13 @@ namespace manaclub::game
 
 	void StarterPickerState::toggle_casual_assist()
 	{
-		// Mutate session state only; start_new_game_with_starter() carries user prefs
-		// through capture_user_prefs()/restore_user_prefs() and persists when starting.
-		this->session_->save.casual_assist = !this->session_->save.casual_assist;
+		// Keep Casual Assist as a local draft until start_adventure() commits it so
+		// backing out leaves an existing campaign's setting untouched.
+		this->pending_casual_assist_ = !this->pending_casual_assist_;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			this->pending_casual_assist_ ? "Casual assist: on" : "Casual assist: off",
+			false);
 	}
 
 	void StarterPickerState::start_adventure()
@@ -597,6 +888,7 @@ namespace manaclub::game
 		{
 			return;
 		}
+		this->session_->save.casual_assist = this->pending_casual_assist_;
 		this->session_->stop_rumble();
 		this->session_->start_new_game_with_starter(this->current_deck_id_);
 		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
@@ -605,7 +897,21 @@ namespace manaclub::game
 	void StarterPickerState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
-		this->focus_pulse_ += dt;
+		const std::uint64_t reload_gen = this->session_->reload_generation();
+		if (reload_gen != this->seen_reload_generation_)
+		{
+			this->seen_reload_generation_ = reload_gen;
+			this->refresh_view();
+			this->handle_pack_reloaded();
+		}
+		if (this->session_->save.reduce_motion)
+		{
+			this->focus_pulse_ = 0.0f;
+		}
+		else
+		{
+			this->focus_pulse_ += dt;
+		}
 
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
@@ -621,6 +927,10 @@ namespace manaclub::game
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->inspected_card_id_.reset();
+				this->wrapped_rules_.clear();
+				this->wrapped_flavor_.clear();
+				this->inspector_scroll_ = 0.0f;
+				this->session_->announce_accessibility("Closed card inspector", false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::alt_y) || kb.pressed(labrador::Key::r))
@@ -628,6 +938,9 @@ namespace manaclub::game
 				this->inspector_show_reminders_ = !this->inspector_show_reminders_;
 				this->clamp_inspector_scroll();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->session_->announce_accessibility(
+					this->inspector_show_reminders_ ? "Reminder tips on" : "Reminder tips off",
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::up))
@@ -659,12 +972,19 @@ namespace manaclub::game
 				this->inspector_show_reminders_ = !this->inspector_show_reminders_;
 				this->clamp_inspector_scroll();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->session_->announce_accessibility(
+					this->inspector_show_reminders_ ? "Reminder tips on" : "Reminder tips off",
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm) || ptr.tap_released)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->inspected_card_id_.reset();
+				this->wrapped_rules_.clear();
+				this->wrapped_flavor_.clear();
+				this->inspector_scroll_ = 0.0f;
+				this->session_->announce_accessibility("Closed card inspector", false);
 			}
 			return;
 		}
@@ -714,12 +1034,14 @@ namespace manaclub::game
 				this->full_deck_focus_index_ =
 					(this->full_deck_focus_index_ + item_count - 1) % item_count;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_full_deck_focus(), false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::down))
 			{
 				this->full_deck_focus_index_ = (this->full_deck_focus_index_ + 1) % item_count;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_full_deck_focus(), false);
 				return;
 			}
 			if (multi_page && (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right)))
@@ -767,11 +1089,13 @@ namespace manaclub::game
 			{
 				if (contains(offset_rect_y(modal_prev_btn, eh), ptr.pos))
 				{
+					this->full_deck_focus_index_ = 1 + visible;
 					this->step_full_deck_page(-1);
 					return;
 				}
 				if (contains(offset_rect_y(modal_next_btn, eh), ptr.pos))
 				{
+					this->full_deck_focus_index_ = 2 + visible;
 					this->step_full_deck_page(1);
 					return;
 				}
@@ -830,12 +1154,14 @@ namespace manaclub::game
 		{
 			this->focus_index_ = (this->focus_index_ + item_count - 1) % item_count;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->session_->announce_accessibility(this->describe_main_focus(), false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
 			this->focus_index_ = (this->focus_index_ + 1) % item_count;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->session_->announce_accessibility(this->describe_main_focus(), false);
 			return;
 		}
 
@@ -849,6 +1175,7 @@ namespace manaclub::game
 					(cur + key_count + static_cast<std::size_t>(lr > 0 ? 1 : -1)) % key_count;
 				this->focus_index_ = key_start_idx + next;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_main_focus(), false);
 				return;
 			}
 			if (can_cycle)
@@ -922,6 +1249,7 @@ namespace manaclub::game
 		}
 		if (!this->full_deck_entries_.empty() && contains(full_deck_btn, ptr.pos))
 		{
+			this->focus_index_ = full_deck_idx;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_full_deck();
 			return;
@@ -931,6 +1259,7 @@ namespace manaclub::game
 		{
 			if (contains(key_card_rect(i), ptr.pos))
 			{
+				this->focus_index_ = key_start_idx + i;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->open_inspector(this->key_card_ids_[i]);
 				return;
@@ -941,6 +1270,7 @@ namespace manaclub::game
 			this->allow_back_ ? assist_btn_with_back : assist_btn_solo, eh);
 		if (contains(assist_rect, ptr.pos))
 		{
+			this->focus_index_ = assist_idx;
 			this->toggle_casual_assist();
 			return;
 		}
@@ -962,8 +1292,9 @@ namespace manaclub::game
 		}
 	}
 
-	void StarterPickerState::on_window_size_changed(int, int)
+	void StarterPickerState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
 	}
 
@@ -973,7 +1304,7 @@ namespace manaclub::game
 		float eh) const
 	{
 		const GameSession& session = *this->session_;
-		const PaletteColours& palette = session.palette;
+		const PaletteColours palette = session.effective_palette();
 		const world::PackData& pack = session.pack;
 
 		list.draw_rect(
@@ -1125,7 +1456,7 @@ namespace manaclub::game
 		}
 
 		const GameSession& session = *this->session_;
-		const PaletteColours& palette = session.palette;
+		const PaletteColours palette = session.effective_palette();
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
 
 		list.set_viewport(this->viewport_);
@@ -1301,13 +1632,16 @@ namespace manaclub::game
 				palette,
 				false,
 				false,
-				&session.assets);
+				&session.assets,
+				false,
+				0.0f,
+				session.save.reduce_motion);
 		}
 
 		// Casual assist toggle
 		const labrador::RectangleF assist_rect = offset_rect_y(
 			this->allow_back_ ? assist_btn_with_back : assist_btn_solo, eh);
-		const bool assist_on = session.save.casual_assist;
+		const bool assist_on = this->pending_casual_assist_;
 		draw_button(
 			list, resources, session.small_font, assist_rect,
 			assist_on ? "CASUAL ASSIST: ON" : "CASUAL ASSIST: OFF",
@@ -1391,12 +1725,17 @@ namespace manaclub::game
 					{},
 					this->view_height_,
 					this->inspector_scroll_,
-					this->inspector_show_reminders_);
+					this->inspector_show_reminders_,
+					false,
+					0.0f,
+					session.save.reduce_motion);
 				draw_button(
 					list, resources, session.small_font, inspector_rem_btn,
 					this->inspector_show_reminders_ ? "TIPS: ON" : "TIPS: OFF",
 					palette, true, this->inspector_show_reminders_, false);
 			}
 		}
+
+		session.draw_status_banner(list, resources, this->view_height_);
 	}
 }

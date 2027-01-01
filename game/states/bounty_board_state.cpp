@@ -14,6 +14,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace manaclub::game
@@ -235,20 +236,42 @@ namespace manaclub::game
 			return pal.accent;
 		}
 
+		labrador::FontHandle pick_accessible_font(
+			const labrador::RenderResources& resources,
+			labrador::FontHandle base_font,
+			std::string_view text,
+			float max_width,
+			float max_height,
+			float cam_scale)
+		{
+			const labrador::FontHandle routed = route_accessible_font(base_font);
+			if (routed == base_font)
+			{
+				return base_font;
+			}
+			const labrador::Vector2F sz = measure_ui_text(resources, routed, text, cam_scale);
+			if (sz.x <= max_width && (max_height <= 0.0f || sz.y <= max_height))
+			{
+				return routed;
+			}
+			return base_font;
+		}
+
 		std::string format_reward_label(
 			const labrador::RenderResources& resources,
 			labrador::FontHandle font,
 			int reward_currency,
 			const std::string& currency_name,
-			float max_width)
+			float max_width,
+			float cam_scale)
 		{
 			const int amount = std::max(0, reward_currency);
 			const std::string full = "+" + std::to_string(amount) + " " + currency_name;
-			if (resources.measure_text(font, full).x <= max_width)
+			if (measure_ui_text(resources, font, full, cam_scale).x <= max_width)
 			{
 				return full;
 			}
-			return truncate_text(resources, font, "+" + std::to_string(amount), max_width);
+			return truncate_text(resources, font, "+" + std::to_string(amount), max_width, cam_scale);
 		}
 
 		void draw_checkmark(
@@ -289,6 +312,7 @@ namespace manaclub::game
 		this->toast_timer_ = 0.0f;
 		this->toast_is_success_ = false;
 		this->anim_time_ = 0.0f;
+		this->last_reload_generation_ = this->session_->reload_generation();
 		this->session_->stop_rumble();
 		this->ensure_bounties_ready();
 		this->refresh_view();
@@ -301,10 +325,12 @@ namespace manaclub::game
 				break;
 			}
 		}
+		this->announce_focus();
 	}
 
 	void BountyBoardState::on_resume()
 	{
+		this->last_reload_generation_ = this->session_->reload_generation();
 		this->session_->stop_rumble();
 		this->ensure_bounties_ready();
 		this->refresh_view();
@@ -316,14 +342,29 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::bounty_complete);
 				break;
 			}
+		}
+		this->announce_focus();
+	}
+
+	void BountyBoardState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void BountyBoardState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
 		}
 	}
 
 	void BountyBoardState::refresh_view()
 	{
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
@@ -398,6 +439,7 @@ namespace manaclub::game
 		this->tab_ = tab;
 		this->clamp_selection();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->announce_focus();
 	}
 
 	void BountyBoardState::step_selection(int delta)
@@ -425,6 +467,7 @@ namespace manaclub::game
 			}
 			this->selected_mission_ = static_cast<std::size_t>(next);
 			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->announce_focus();
 			return;
 		}
 
@@ -443,6 +486,7 @@ namespace manaclub::game
 		}
 		this->selected_slot_ = static_cast<std::size_t>(next);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->announce_focus();
 	}
 
 	void BountyBoardState::step_mission_page(int delta)
@@ -462,6 +506,7 @@ namespace manaclub::game
 		this->selected_mission_ = 0;
 		this->clamp_selection();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->announce_focus();
 	}
 
 	void BountyBoardState::claim_slot(std::size_t slot_index)
@@ -553,17 +598,167 @@ namespace manaclub::game
 		this->show_toast("Bounty #" + std::to_string(slot_index + 1) + " rerolled!", true);
 	}
 
+	void BountyBoardState::inspect_mission_slot(std::size_t visible_index)
+	{
+		const std::size_t quest_count = this->session_->pack.quests.size();
+		const std::size_t start = this->mission_page_ * quests_per_page;
+		const std::size_t vis_count = (quest_count > start)
+			? std::min(quests_per_page, quest_count - start)
+			: 0;
+		if (visible_index >= vis_count)
+		{
+			return;
+		}
+		this->selected_mission_ = visible_index;
+		const world::QuestDef& quest = this->session_->pack.quests[start + visible_index];
+		const int badges = world::earned_regular_badge_count(
+			this->session_->save, this->session_->pack);
+		if (is_quest_completed(this->session_->save, quest.id))
+		{
+			this->show_toast("Mission complete!", true);
+		}
+		else if (badges < quest.required_badges)
+		{
+			this->show_toast(
+				"Need " + std::to_string(quest.required_badges) +
+				(quest.required_badges == 1 ? " badge" : " badges"),
+				false);
+		}
+		else
+		{
+			this->show_toast(
+				format_quest_rewards(quest, this->session_->pack),
+				true);
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	std::string BountyBoardState::describe_bounty_slot(std::size_t slot_index) const
+	{
+		const world::CampaignSave& save = this->session_->save;
+		if (slot_index >= save.active_bounties.size())
+		{
+			return {};
+		}
+		const world::ActiveBounty& bounty = save.active_bounties[slot_index];
+		const int target = std::max(1, bounty.target_value);
+		const int progress = std::clamp(bounty.progress, 0, target);
+		const bool completed = is_bounty_claimable(bounty);
+		const std::string label = bounty.label.empty()
+			? world::bounty_label(bounty.kind, target)
+			: bounty.label;
+		return "Bounty #" + std::to_string(slot_index + 1) + ": " + label + ". " +
+			std::to_string(progress) + " of " + std::to_string(target) + ". " +
+			(completed ? "Ready to claim. " : "In progress. ") +
+			"Reward: +" + std::to_string(std::max(0, bounty.reward_currency)) +
+			" " + this->session_->pack.currency_name + ".";
+	}
+
+	std::string BountyBoardState::describe_mission_slot(std::size_t visible_index) const
+	{
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const std::size_t start = this->mission_page_ * quests_per_page;
+		const std::size_t vis_count = (pack.quests.size() > start)
+			? std::min(quests_per_page, pack.quests.size() - start)
+			: 0;
+		if (visible_index >= vis_count)
+		{
+			return {};
+		}
+		const world::QuestDef& quest = pack.quests[start + visible_index];
+		const int earned_badges = world::earned_regular_badge_count(save, pack);
+		const bool completed = is_quest_completed(save, quest.id);
+		const bool unlocked = completed || earned_badges >= quest.required_badges;
+		const int target = std::max(1, quest.objective.min_value);
+		const world::AchievementEvalContext eval_ctx = build_quest_eval_context(save, pack);
+		const int shown_progress = unlocked
+			? effective_quest_progress(quest, save, eval_ctx)
+			: 0;
+
+		std::string desc = "Mission: " + quest.title + ". ";
+		if (completed)
+		{
+			desc += "Completed. ";
+		}
+		else if (!unlocked)
+		{
+			desc += "Locked, requires " + std::to_string(quest.required_badges) +
+				(quest.required_badges == 1 ? " badge. " : " badges. ");
+		}
+		else
+		{
+			desc += "Active. ";
+		}
+		desc += std::to_string(shown_progress) + " of " + std::to_string(target) + ".";
+		if (unlocked)
+		{
+			desc += " " + format_quest_rewards(quest, pack) + ".";
+		}
+		return desc;
+	}
+
+	void BountyBoardState::announce_focus() const
+	{
+		if (this->tab_ == BoardTab::missions)
+		{
+			const std::size_t pages = this->total_mission_pages();
+			std::string text = "Side-Missions";
+			if (this->session_->pack.quests.empty())
+			{
+				text += ". No side-missions in pack.";
+			}
+			else
+			{
+				if (pages > 1)
+				{
+					text += ", page " + std::to_string(this->mission_page_ + 1) +
+						" of " + std::to_string(pages);
+				}
+				const std::string item = this->describe_mission_slot(this->selected_mission_);
+				if (!item.empty())
+				{
+					text += ". " + item;
+				}
+			}
+			this->session_->announce_accessibility(text, false);
+			return;
+		}
+
+		const int claimable =
+			world::claimable_bounty_count(this->session_->save.active_bounties);
+		std::string text = "Club Bounties";
+		if (claimable > 0)
+		{
+			text += ", " + std::to_string(claimable) + " ready to claim";
+		}
+		const std::string item = this->describe_bounty_slot(this->selected_slot_);
+		if (!item.empty())
+		{
+			text += ". " + item;
+		}
+		this->session_->announce_accessibility(text, false);
+	}
+
 	void BountyBoardState::show_toast(std::string message, bool is_success)
 	{
 		this->toast_text_ = std::move(message);
 		this->toast_timer_ = toast_duration_sec;
 		this->toast_is_success_ = is_success;
+		this->session_->announce_accessibility(this->toast_text_, !is_success);
 	}
 
 	void BountyBoardState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
-		this->anim_time_ += dt;
+		if (this->session_->save.reduce_motion)
+		{
+			this->anim_time_ = 0.0f;
+		}
+		else
+		{
+			this->anim_time_ += dt;
+		}
 		if (this->toast_timer_ > 0.0f)
 		{
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
@@ -574,6 +769,12 @@ namespace manaclub::game
 			}
 		}
 
+		if (this->session_->reload_generation() != this->last_reload_generation_)
+		{
+			this->last_reload_generation_ = this->session_->reload_generation();
+			this->ensure_bounties_ready();
+			this->refresh_view();
+		}
 		this->clamp_selection();
 
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
@@ -584,6 +785,8 @@ namespace manaclub::game
 			this->camera_,
 			this->viewport_);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const bool tap_released =
+			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
 		bool back_requested = ui.is_pressed(UiNavAction::cancel);
@@ -603,7 +806,7 @@ namespace manaclub::game
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (ptr.tap_released)
+		if (tap_released)
 		{
 			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 			{
@@ -646,12 +849,17 @@ namespace manaclub::game
 				this->step_mission_page(1);
 				return;
 			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				this->inspect_mission_slot(this->selected_mission_);
+				return;
+			}
 			if (this->total_mission_pages() > 1 && std::abs(ptr.wheel_delta) > 0.001f)
 			{
 				this->step_mission_page(ptr.wheel_delta > 0.0f ? -1 : 1);
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_released)
 			{
 				if (this->total_mission_pages() > 1)
 				{
@@ -676,28 +884,7 @@ namespace manaclub::game
 					const labrador::RectangleF card = bounty_card_rect(i);
 					if (contains(card, ptr.pos))
 					{
-						this->selected_mission_ = i;
-						const world::QuestDef& quest = this->session_->pack.quests[start + i];
-						const int badges = world::earned_regular_badge_count(
-							this->session_->save, this->session_->pack);
-						if (is_quest_completed(this->session_->save, quest.id))
-						{
-							this->show_toast("Mission complete!", true);
-						}
-						else if (badges < quest.required_badges)
-						{
-							this->show_toast(
-								"Need " + std::to_string(quest.required_badges) +
-								(quest.required_badges == 1 ? " badge" : " badges"),
-								false);
-						}
-						else
-						{
-							this->show_toast(
-								format_quest_rewards(quest, this->session_->pack),
-								true);
-						}
-						this->session_->audio.play_sfx(SfxId::ui_tap);
+						this->inspect_mission_slot(i);
 						return;
 					}
 				}
@@ -719,27 +906,38 @@ namespace manaclub::game
 		{
 			sel_delta += 1;
 		}
+		auto select_digit_slot = [this](std::size_t slot)
+		{
+			const std::size_t visible_count = std::min(
+				world::active_bounty_count,
+				this->session_->save.active_bounties.size());
+			if (slot >= visible_count)
+			{
+				return;
+			}
+			const bool changed = (this->selected_slot_ != slot);
+			this->selected_slot_ = slot;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			if (changed)
+			{
+				this->announce_focus();
+			}
+		};
 		if (kb.pressed(labrador::Key::digit_1))
 		{
-			this->selected_slot_ = 0;
-			this->clamp_selection();
-			this->session_->audio.play_sfx(SfxId::ui_tap);
+			select_digit_slot(0);
 		}
 		else if (kb.pressed(labrador::Key::digit_2))
 		{
-			this->selected_slot_ = 1;
-			this->clamp_selection();
-			this->session_->audio.play_sfx(SfxId::ui_tap);
+			select_digit_slot(1);
 		}
 		else if (kb.pressed(labrador::Key::digit_3))
 		{
-			this->selected_slot_ = 2;
-			this->clamp_selection();
-			this->session_->audio.play_sfx(SfxId::ui_tap);
+			select_digit_slot(2);
 		}
 
 		const int claimable_count = world::claimable_bounty_count(this->session_->save.active_bounties);
-		if (ptr.tap_released)
+		if (tap_released)
 		{
 			if (claimable_count >= 2 && contains(claim_all_btn, ptr.pos))
 			{
@@ -772,6 +970,7 @@ namespace manaclub::game
 					{
 						this->selected_slot_ = i;
 						this->session_->audio.play_sfx(SfxId::ui_tap);
+						this->announce_focus();
 					}
 					return;
 				}
@@ -807,8 +1006,12 @@ namespace manaclub::game
 		}
 	}
 
-	void BountyBoardState::on_window_size_changed(int, int)
+	void BountyBoardState::on_window_size_changed(int width, int height)
 	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->on_window_size_changed(width, height);
+		}
 		this->refresh_view();
 	}
 
@@ -822,6 +1025,8 @@ namespace manaclub::game
 		const world::CampaignSave& save = this->session_->save;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const float cam_scale = list.camera().scale;
+		const float focus_pulse = save.reduce_motion ? 0.0f : this->anim_time_;
 
 		// Status banner: claim-all shortcut when 2+ bounties are ready, else reroll status.
 		const int claimable_count = world::claimable_bounty_count(save.active_bounties);
@@ -834,16 +1039,20 @@ namespace manaclub::game
 			1.5f);
 		if (claimable_count >= 2)
 		{
+			const std::string ready_text = std::to_string(claimable_count) + " READY TO CLAIM!";
+			const labrador::RectangleF ready_rect(
+				reroll_banner_rect.x + 6.0f,
+				reroll_banner_rect.y,
+				166.0f,
+				reroll_banner_rect.height);
+			const labrador::FontHandle ready_font = pick_accessible_font(
+				resources, small_font, ready_text, ready_rect.width - 4.0f, ready_rect.height - 4.0f, cam_scale);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
-				labrador::RectangleF(
-					reroll_banner_rect.x + 6.0f,
-					reroll_banner_rect.y,
-					166.0f,
-					reroll_banner_rect.height),
-				std::to_string(claimable_count) + " READY TO CLAIM!",
+				ready_font,
+				ready_rect,
+				truncate_text(resources, ready_font, ready_text, ready_rect.width - 4.0f, cam_scale),
 				pal.success);
 			draw_button(
 				list,
@@ -858,22 +1067,31 @@ namespace manaclub::game
 		}
 		else if (claimable_count == 1)
 		{
+			const std::string_view banner_msg = "1 BOUNTY READY - TAP CLAIM!";
+			const labrador::FontHandle banner_font = pick_accessible_font(
+				resources, small_font, banner_msg, reroll_banner_rect.width - 12.0f,
+				reroll_banner_rect.height - 4.0f, cam_scale);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				banner_font,
 				reroll_banner_rect,
-				"1 BOUNTY READY - TAP CLAIM!",
+				banner_msg,
 				pal.success);
 		}
 		else
 		{
+			const std::string_view banner_msg =
+				reroll_ready ? "1 FREE REROLL READY" : "Play a duel to unlock reroll";
+			const labrador::FontHandle banner_font = pick_accessible_font(
+				resources, small_font, banner_msg, reroll_banner_rect.width - 12.0f,
+				reroll_banner_rect.height - 4.0f, cam_scale);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				banner_font,
 				reroll_banner_rect,
-				reroll_ready ? "1 FREE REROLL READY" : "Play a duel to unlock reroll",
+				banner_msg,
 				reroll_ready ? pal.accent : pal.text_muted);
 		}
 
@@ -902,23 +1120,28 @@ namespace manaclub::game
 				completed ? pal.success : accent);
 
 			const labrador::RectangleF slot_pill(card.x + 10.0f, card.y + 6.0f, 24.0f, 16.0f);
+			const std::string slot_label = "#" + std::to_string(i + 1);
+			const labrador::FontHandle slot_font = pick_accessible_font(
+				resources, small_font, slot_label, slot_pill.width - 4.0f, slot_pill.height - 2.0f, cam_scale);
 			draw_panel(list, slot_pill, selected ? pal.accent : accent, pal.bg, 1.0f);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				slot_font,
 				slot_pill,
-				"#" + std::to_string(i + 1),
+				slot_label,
 				selected ? pal.accent : accent);
 
 			const std::string label = bounty.label.empty()
 				? world::bounty_label(bounty.kind, target)
 				: bounty.label;
 			const float label_max_w = completed ? 150.0f : 214.0f;
+			const labrador::FontHandle label_font = pick_accessible_font(
+				resources, small_font, label, label_max_w, 17.0f, cam_scale);
 			draw_ui_text(
 				list,
-				small_font,
-				truncate_text(resources, small_font, label, label_max_w),
+				label_font,
+				truncate_text(resources, label_font, label, label_max_w, cam_scale),
 				labrador::Vector2F(card.x + 40.0f, card.y + 8.0f),
 				completed ? pal.success : pal.text);
 
@@ -929,6 +1152,14 @@ namespace manaclub::game
 					card.y + 6.0f,
 					52.0f,
 					16.0f);
+				const labrador::RectangleF done_text_rect(
+					done_badge.x + 14.0f,
+					done_badge.y,
+					done_badge.width - 16.0f,
+					done_badge.height);
+				const labrador::FontHandle done_font = pick_accessible_font(
+					resources, small_font, "DONE", done_text_rect.width - 2.0f,
+					done_text_rect.height - 2.0f, cam_scale);
 				draw_panel(list, done_badge, pal.success, pal.panel_alt, 1.0f);
 				draw_checkmark(
 					list,
@@ -938,12 +1169,8 @@ namespace manaclub::game
 				draw_centered_text(
 					list,
 					resources,
-					small_font,
-					labrador::RectangleF(
-						done_badge.x + 14.0f,
-						done_badge.y,
-						done_badge.width - 16.0f,
-						done_badge.height),
+					done_font,
+					done_text_rect,
 					"DONE",
 					pal.success);
 			}
@@ -972,24 +1199,33 @@ namespace manaclub::game
 
 			const std::string prog_text =
 				std::to_string(progress) + " / " + std::to_string(target);
+			const labrador::RectangleF prog_rect(card.x + 188.0f, card.y + 26.0f, 66.0f, 16.0f);
+			const labrador::FontHandle prog_font = pick_accessible_font(
+				resources, small_font, prog_text, prog_rect.width - 2.0f, prog_rect.height - 2.0f, cam_scale);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
-				labrador::RectangleF(card.x + 188.0f, card.y + 26.0f, 66.0f, 16.0f),
+				prog_font,
+				prog_rect,
 				prog_text,
 				completed ? pal.success : pal.text);
 
 			const labrador::RectangleF reward_badge(card.x + 10.0f, card.y + 49.0f, 128.0f, 24.0f);
 			const labrador::Colour reward_col = completed ? pal.success : pal.accent;
 			draw_panel(list, reward_badge, reward_col, pal.bg, 1.0f);
+			const std::string full_reward =
+				"+" + std::to_string(std::max(0, bounty.reward_currency)) + " " + pack.currency_name;
+			const labrador::FontHandle reward_font = pick_accessible_font(
+				resources, small_font, full_reward, reward_badge.width - 10.0f,
+				reward_badge.height - 4.0f, cam_scale);
 			const std::string reward_text = format_reward_label(
 				resources,
-				small_font,
+				reward_font,
 				bounty.reward_currency,
 				pack.currency_name,
-				reward_badge.width - 10.0f);
-			draw_centered_text(list, resources, small_font, reward_badge, reward_text, reward_col);
+				reward_badge.width - 10.0f,
+				cam_scale);
+			draw_centered_text(list, resources, reward_font, reward_badge, reward_text, reward_col);
 
 			const labrador::RectangleF action_rect = action_button_rect(card);
 			draw_button(
@@ -1005,7 +1241,7 @@ namespace manaclub::game
 
 			if (selected && this->session_->last_ui_input().show_focus_ring())
 			{
-				draw_focus_ring(list, card, pal, this->anim_time_);
+				draw_focus_ring(list, card, pal, focus_pulse);
 			}
 		}
 
@@ -1024,9 +1260,11 @@ namespace manaclub::game
 		const std::string streak_left =
 			"STREAK " + std::to_string(total_streak) +
 			" (" + std::to_string(meter) + "/10)";
+		const labrador::FontHandle streak_font = pick_accessible_font(
+			resources, small_font, streak_left, meter_panel.width * 0.5f, 13.0f, cam_scale);
 		draw_ui_text(
 			list,
-			small_font,
+			streak_font,
 			streak_left,
 			labrador::Vector2F(std::floor(meter_panel.x + 8.0f), std::floor(meter_panel.y + 4.0f)),
 			at_cap ? pal.success : pal.text);
@@ -1043,10 +1281,12 @@ namespace manaclub::game
 				break;
 			}
 		}
-		const float next_w = resources.measure_text(small_font, next_text).x;
+		const labrador::FontHandle next_font = pick_accessible_font(
+			resources, small_font, next_text, meter_panel.width * 0.45f, 13.0f, cam_scale);
+		const float next_w = measure_ui_text(resources, next_font, next_text, cam_scale).x;
 		draw_ui_text(
 			list,
-			small_font,
+			next_font,
 			next_text,
 			labrador::Vector2F(
 				std::floor(meter_panel.x + meter_panel.width - 8.0f - next_w),
@@ -1085,7 +1325,7 @@ namespace manaclub::game
 				reached ? pal.success : pal.text_muted);
 
 			const std::string tick = std::to_string(step) + ":+" + std::to_string(bonus);
-			const float tick_w = resources.measure_text(small_font, tick).x;
+			const float tick_w = measure_ui_text(resources, small_font, tick, cam_scale).x;
 			const float lx = std::clamp(
 				std::floor(mx - tick_w * 0.5f),
 				meter_panel.x + 6.0f,
@@ -1109,6 +1349,8 @@ namespace manaclub::game
 		const world::CampaignSave& save = this->session_->save;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const float cam_scale = list.camera().scale;
+		const float focus_pulse = save.reduce_motion ? 0.0f : this->anim_time_;
 
 		const int total_quests = static_cast<int>(pack.quests.size());
 		const int done_quests = completed_quest_count(save, pack);
@@ -1132,12 +1374,18 @@ namespace manaclub::game
 				(pages > 1
 					? ("  P" + std::to_string(this->mission_page_ + 1) + "/" + std::to_string(pages))
 					: ""));
+		const labrador::RectangleF banner_text_rect = (pages > 1)
+			? labrador::RectangleF(46.0f, reroll_banner_rect.y, 196.0f, reroll_banner_rect.height)
+			: reroll_banner_rect;
+		const labrador::FontHandle banner_font = pick_accessible_font(
+			resources, small_font, banner_text, banner_text_rect.width - 8.0f,
+			banner_text_rect.height - 4.0f, cam_scale);
 		draw_centered_text(
 			list,
 			resources,
-			small_font,
-			reroll_banner_rect,
-			banner_text,
+			banner_font,
+			banner_text_rect,
+			truncate_text(resources, banner_font, banner_text, banner_text_rect.width - 8.0f, cam_scale),
 			(total_quests > 0 && done_quests == total_quests) ? pal.success : pal.accent);
 
 		if (pack.quests.empty())
@@ -1151,14 +1399,27 @@ namespace manaclub::game
 					empty_missions_rect.width - 24.0f, 22.0f),
 				"No Side-Missions",
 				pal.text);
-			const std::string wrapped = wrap_utf8_text(
-				resources,
-				small_font,
-				"This pack does not define quests.json side-missions. Complete rotating Club Bounties on the first tab for bonus rewards!",
-				empty_missions_rect.width - 28.0f);
+			const std::string_view empty_body =
+				"This pack does not define quests.json side-missions. Complete rotating Club Bounties on the first tab for bonus rewards!";
+			const float body_max_w = empty_missions_rect.width - 28.0f;
+			const float body_max_h = empty_missions_rect.height - 62.0f;
+			const labrador::FontHandle routed_small = route_accessible_font(small_font);
+			labrador::FontHandle body_font = small_font;
+			std::string wrapped = wrap_utf8_text(
+				resources, small_font, empty_body, body_max_w, cam_scale);
+			if (routed_small != small_font)
+			{
+				std::string large_wrapped = wrap_utf8_text(
+					resources, routed_small, empty_body, body_max_w, cam_scale);
+				if (measure_ui_text(resources, routed_small, large_wrapped, cam_scale).y <= body_max_h)
+				{
+					body_font = routed_small;
+					wrapped = std::move(large_wrapped);
+				}
+			}
 			draw_ui_text(
 				list,
-				small_font,
+				body_font,
 				wrapped,
 				labrador::Vector2F(empty_missions_rect.x + 14.0f, empty_missions_rect.y + 56.0f),
 				pal.text_muted);
@@ -1180,6 +1441,7 @@ namespace manaclub::game
 			const bool unlocked = completed || earned_badges >= quest.required_badges;
 			const int target = std::max(1, quest.objective.min_value);
 			const int progress = effective_quest_progress(quest, save, eval_ctx);
+			const int shown_progress = unlocked ? progress : 0;
 
 			const labrador::RectangleF card = bounty_card_rect(i);
 			const labrador::Colour accent = completed
@@ -1199,13 +1461,21 @@ namespace manaclub::game
 			draw_ui_text(
 				list,
 				mono_font,
-				truncate_text(resources, mono_font, quest.title, 182.0f),
+				truncate_text(resources, mono_font, quest.title, 182.0f, cam_scale),
 				labrador::Vector2F(card.x + 10.0f, card.y + 6.0f),
 				completed ? pal.success : (unlocked ? pal.text : pal.text_muted));
 
 			const labrador::RectangleF status_badge(card.x + card.width - 62.0f, card.y + 6.0f, 52.0f, 16.0f);
 			if (completed)
 			{
+				const labrador::RectangleF done_text_rect(
+					status_badge.x + 14.0f,
+					status_badge.y,
+					status_badge.width - 16.0f,
+					status_badge.height);
+				const labrador::FontHandle done_font = pick_accessible_font(
+					resources, small_font, "DONE", done_text_rect.width - 2.0f,
+					done_text_rect.height - 2.0f, cam_scale);
 				draw_panel(list, status_badge, pal.success, pal.panel_alt, 1.0f);
 				draw_checkmark(
 					list,
@@ -1215,24 +1485,26 @@ namespace manaclub::game
 				draw_centered_text(
 					list,
 					resources,
-					small_font,
-					labrador::RectangleF(
-						status_badge.x + 14.0f,
-						status_badge.y,
-						status_badge.width - 16.0f,
-						status_badge.height),
+					done_font,
+					done_text_rect,
 					"DONE",
 					pal.success);
 			}
 			else if (!unlocked)
 			{
+				const labrador::FontHandle badge_font = pick_accessible_font(
+					resources, small_font, "LOCK", status_badge.width - 4.0f,
+					status_badge.height - 2.0f, cam_scale);
 				draw_panel(list, status_badge, pal.border, pal.bg, 1.0f);
-				draw_centered_text(list, resources, small_font, status_badge, "LOCK", pal.text_muted);
+				draw_centered_text(list, resources, badge_font, status_badge, "LOCK", pal.text_muted);
 			}
 			else
 			{
+				const labrador::FontHandle badge_font = pick_accessible_font(
+					resources, small_font, "ACTIVE", status_badge.width - 4.0f,
+					status_badge.height - 2.0f, cam_scale);
 				draw_panel(list, status_badge, pal.accent, pal.bg, 1.0f);
-				draw_centered_text(list, resources, small_font, status_badge, "ACTIVE", pal.accent);
+				draw_centered_text(list, resources, badge_font, status_badge, "ACTIVE", pal.accent);
 			}
 
 			// Row 2: Description / club tag.
@@ -1250,20 +1522,22 @@ namespace manaclub::game
 					desc = "Club: " + club->name;
 				}
 			}
+			const labrador::FontHandle desc_font = pick_accessible_font(
+				resources, small_font, desc, 244.0f, 15.0f, cam_scale);
 			draw_ui_text(
 				list,
-				small_font,
-				truncate_text(resources, small_font, desc, 244.0f),
+				desc_font,
+				truncate_text(resources, desc_font, desc, 244.0f, cam_scale),
 				labrador::Vector2F(card.x + 10.0f, card.y + 25.0f),
 				unlocked ? pal.text_muted : pal.accent);
 
 			// Row 3: Progress bar + numeric readout.
 			const labrador::RectangleF bar_bg(card.x + 10.0f, card.y + 42.0f, 178.0f, 10.0f);
 			draw_panel(list, bar_bg, pal.border, pal.bg, 1.0f);
-			if (progress > 0 && unlocked)
+			if (shown_progress > 0)
 			{
 				const float ratio = std::clamp(
-					static_cast<float>(progress) / static_cast<float>(target),
+					static_cast<float>(shown_progress) / static_cast<float>(target),
 					0.0f,
 					1.0f);
 				const float fill_w = std::max(2.0f, std::round((bar_bg.width - 2.0f) * ratio));
@@ -1271,47 +1545,64 @@ namespace manaclub::game
 					labrador::RectangleF(bar_bg.x + 1.0f, bar_bg.y + 1.0f, fill_w, bar_bg.height - 2.0f),
 					completed ? pal.success : pal.accent);
 			}
+			const std::string prog_text =
+				std::to_string(shown_progress) + " / " + std::to_string(target);
+			const labrador::RectangleF prog_rect(card.x + 192.0f, card.y + 40.0f, 62.0f, 14.0f);
+			const labrador::FontHandle prog_font = pick_accessible_font(
+				resources, small_font, prog_text, prog_rect.width - 2.0f,
+				prog_rect.height - 1.0f, cam_scale);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
-				labrador::RectangleF(card.x + 192.0f, card.y + 40.0f, 62.0f, 14.0f),
-				std::to_string(progress) + " / " + std::to_string(target),
+				prog_font,
+				prog_rect,
+				prog_text,
 				completed ? pal.success : (unlocked ? pal.text : pal.text_muted));
 
 			// Row 4: Rewards summary line.
 			const std::string rewards = format_quest_rewards(quest, pack);
+			const labrador::FontHandle rewards_font = pick_accessible_font(
+				resources, small_font, rewards, 244.0f, 18.0f, cam_scale);
 			draw_ui_text(
 				list,
-				small_font,
-				truncate_text(resources, small_font, rewards, 244.0f),
+				rewards_font,
+				truncate_text(resources, rewards_font, rewards, 244.0f, cam_scale),
 				labrador::Vector2F(card.x + 10.0f, card.y + 60.0f),
 				completed ? pal.success : (unlocked ? pal.accent : pal.text_muted));
 
 			if (selected && this->session_->last_ui_input().show_focus_ring())
 			{
-				draw_focus_ring(list, card, pal, this->anim_time_);
+				draw_focus_ring(list, card, pal, focus_pulse);
 			}
 		}
 
 		// Summary card anchored cleanly at the streak meter slot.
 		const labrador::RectangleF summary_panel = offset_rect_y(streak_meter_rect, eh);
 		draw_panel(list, summary_panel, pal.border, pal.panel, 1.5f);
+		const std::string completed_summary =
+			"COMPLETED: " + std::to_string(done_quests) + " / " + std::to_string(total_quests);
+		const labrador::RectangleF summary_top(
+			summary_panel.x + 8.0f, summary_panel.y + 4.0f, summary_panel.width - 16.0f, 16.0f);
+		const labrador::FontHandle summary_top_font = pick_accessible_font(
+			resources, small_font, completed_summary, summary_top.width - 4.0f, 15.0f, cam_scale);
 		draw_centered_text(
 			list,
 			resources,
-			small_font,
-			labrador::RectangleF(summary_panel.x + 8.0f, summary_panel.y + 4.0f,
-				summary_panel.width - 16.0f, 16.0f),
-			"COMPLETED: " + std::to_string(done_quests) + " / " + std::to_string(total_quests),
+			summary_top_font,
+			summary_top,
+			truncate_text(resources, summary_top_font, completed_summary, summary_top.width - 4.0f, cam_scale),
 			done_quests == total_quests ? pal.success : pal.text);
+		const std::string_view summary_note = "Missions auto-complete & grant rewards after duels";
+		const labrador::RectangleF summary_bot(
+			summary_panel.x + 8.0f, summary_panel.y + 20.0f, summary_panel.width - 16.0f, 16.0f);
+		const labrador::FontHandle summary_bot_font = pick_accessible_font(
+			resources, small_font, summary_note, summary_bot.width - 4.0f, 15.0f, cam_scale);
 		draw_centered_text(
 			list,
 			resources,
-			small_font,
-			labrador::RectangleF(summary_panel.x + 8.0f, summary_panel.y + 20.0f,
-				summary_panel.width - 16.0f, 16.0f),
-			"Missions auto-complete & grant rewards after duels",
+			summary_bot_font,
+			summary_bot,
+			truncate_text(resources, summary_bot_font, summary_note, summary_bot.width - 4.0f, cam_scale),
 			pal.text_muted);
 	}
 
@@ -1336,6 +1627,7 @@ namespace manaclub::game
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
 		list.set_filter(labrador::TextureFilter::point);
+		const float cam_scale = list.camera().scale;
 		list.draw_rect(
 			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			pal.bg);
@@ -1353,12 +1645,15 @@ namespace manaclub::game
 		const std::string sub = this->tab_ == BoardTab::bounties
 			? ("LIFETIME COMPLETED: " + std::to_string(std::max(0, save.bounties_completed)))
 			: ("BADGES EARNED: " + std::to_string(world::earned_regular_badge_count(save, pack)));
+		const labrador::RectangleF sub_rect(16.0f, 31.0f, 256.0f, 15.0f);
+		const labrador::FontHandle sub_font = pick_accessible_font(
+			resources, small_font, sub, sub_rect.width - 4.0f, sub_rect.height - 1.0f, cam_scale);
 		draw_centered_text(
 			list,
 			resources,
-			small_font,
-			labrador::RectangleF(16.0f, 31.0f, 256.0f, 15.0f),
-			sub,
+			sub_font,
+			sub_rect,
+			truncate_text(resources, sub_font, sub, sub_rect.width - 4.0f, cam_scale),
 			save.bounties_completed > 0 ? pal.success : pal.text_muted);
 
 		// Tab bar: BOUNTIES | MISSIONS.
@@ -1406,28 +1701,34 @@ namespace manaclub::game
 		{
 			const labrador::RectangleF toast = offset_rect_y(toast_rect, eh);
 			const labrador::Colour toast_col = this->toast_is_success_ ? pal.success : pal.accent;
+			const labrador::FontHandle toast_font = pick_accessible_font(
+				resources, small_font, this->toast_text_, toast.width - 12.0f,
+				toast.height - 6.0f, cam_scale);
 			draw_panel(list, toast, toast_col, pal.bg, 1.5f);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				toast_font,
 				toast,
-				truncate_text(resources, small_font, this->toast_text_, toast.width - 12.0f),
+				truncate_text(resources, toast_font, this->toast_text_, toast.width - 12.0f, cam_scale),
 				toast_col);
 		}
 		else
 		{
-			const char* hint_text = (this->tab_ == BoardTab::missions)
-				? "TAB/LB/RB: SWITCH  L/R: PAGE  ESC: BACK"
+			const std::string_view hint_text = (this->tab_ == BoardTab::missions)
+				? "ENTER: INFO  L/R: PAGE  ESC: BACK"
 				: (claimable_count > 0
 					? "ENTER: CLAIM  C: CLAIM ALL  TAB: MISSIONS"
 					: "TAB: MISSIONS  R: REROLL  ESC: BACK");
+			const labrador::RectangleF hint = offset_rect_y(hint_rect, eh);
+			const labrador::FontHandle hint_font = pick_accessible_font(
+				resources, small_font, hint_text, hint.width - 4.0f, hint.height - 1.0f, cam_scale);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
-				offset_rect_y(hint_rect, eh),
-				truncate_text(resources, small_font, hint_text, hint_rect.width),
+				hint_font,
+				hint,
+				truncate_text(resources, hint_font, hint_text, hint.width - 4.0f, cam_scale),
 				pal.text_muted);
 		}
 
@@ -1438,5 +1739,6 @@ namespace manaclub::game
 			offset_rect_y(back_btn, eh),
 			"BACK",
 			pal);
+		this->session_->draw_status_banner(list, resources, this->view_height_);
 	}
 }

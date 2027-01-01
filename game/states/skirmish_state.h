@@ -26,6 +26,8 @@ namespace manaclub::game
 
 		void init() override;
 		void on_resume() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
@@ -101,6 +103,12 @@ namespace manaclub::game
 		std::vector<world::DeckEntry> active_player_deck_entries() const;
 		std::vector<world::DeckEntry> seat1_deck_entries() const;
 		int effective_sandbox_life() const noexcept;
+		bool is_nonstandard_sandbox() const noexcept;
+		void sync_sandbox_focus_col() noexcept;
+		std::string describe_main_focus() const;
+		std::string describe_sandbox_focus() const;
+		std::string describe_sideboard_focus() const;
+		void announce_focus(bool assertive = false) const;
 		std::string format_sandbox_summary() const;
 
 		std::shared_ptr<GameSession> session_;
@@ -172,9 +180,12 @@ namespace manaclub::game
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;
+		std::uint64_t last_reload_gen_ = 0;
+		bool last_large_text_mode_ = false;
+		float last_camera_scale_ = 0.0f;
 		// Focus rows:
 		// 0=mode/seed, 1=seat0 deck/npc, 2=seat0 ai, 3=seat1 cat, 4=seat1 opp,
-		// 5=seat1 ai, 6=modifiers(0..7), 7=sandbox drawer, 8=start/back
+		// 5=seat1 ai, 6=modifiers(0..7, 8=CLR), 7=sandbox drawer, 8=start/back
 		int focus_row_ = 0;
 		int focus_col_ = 0;
 	};

@@ -24,6 +24,8 @@ namespace manaclub::game
 
 		void init() override;
 		void on_resume() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
@@ -77,6 +79,10 @@ namespace manaclub::game
 
 		void refresh_view();
 		void rebuild_room();
+		bool sync_reload_generation();
+		void refresh_deck_validation_cache();
+		bool is_overlay_open() const noexcept;
+		void clear_pending_movement_and_settle() noexcept;
 		void request_current_room_bgm();
 		void sync_secret_unlocks(bool notify);
 		void cycle_club(int delta, std::optional<GridPos> spawn_override = std::nullopt,
@@ -109,6 +115,10 @@ namespace manaclub::game
 		void open_bonus_booster();
 		void open_club_hall_list();
 		void show_toast(const std::string& text, float duration = 1.9f);
+		void announce_map_focus() const;
+		void announce_dialogue_focus() const;
+		void announce_visitor_focus() const;
+		void announce_master_focus() const;
 		bool handle_pending_transitions();
 		ActiveDeckStatus active_deck_status() const;
 		ResolvedRoomActor resolve_room_npc(const RoomNpcPlacement& placement) const;
@@ -197,6 +207,11 @@ namespace manaclub::game
 		std::string pending_toast_text_;
 		float anim_time_ = 0.0f;
 		ScreenTransition transition_;
+
+		std::uint64_t last_reload_generation_ = 0;
+		ActiveDeckStatus cached_deck_status_;
+		bool cached_club_mod_legal_ = true;
+		bool cached_title_defense_mod_legal_ = true;
 
 		bool pending_victory_screen_ = false;
 		bool pending_return_to_title_ = false;

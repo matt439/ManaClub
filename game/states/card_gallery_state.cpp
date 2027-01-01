@@ -184,10 +184,15 @@ namespace manaclub::game
 		this->focus_col_ = 2;
 		this->focus_pulse_ = 0.0f;
 		this->foil_tilt_ = labrador::Vector2F::zero;
+		this->current_card_id_.clear();
+		this->last_reload_gen_ = this->session_->reload_generation();
+		this->last_large_text_mode_ = large_text_mode();
 		this->session_->stop_rumble();
+		this->refresh_view();
+		this->last_wrap_scale_ = this->camera_.scale;
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
-		this->refresh_view();
+		this->session_->announce_accessibility("Card Gallery. " + this->collection_line_, false);
 	}
 
 	void CardGalleryState::refresh_view()
@@ -196,12 +201,188 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
+	}
+
+	bool CardGalleryState::has_detail_actions() const noexcept
+	{
+		return this->view_mode_ == ViewMode::card &&
+			!this->filtered_indices_.empty() &&
+			this->filtered_pos_ < this->filtered_indices_.size() &&
+			!this->current_is_land_;
+	}
+
+	void CardGalleryState::clamp_focus_zone() noexcept
+	{
+		const bool actions = this->has_detail_actions();
+		if (this->focus_zone_ > 3u || (this->focus_zone_ == 3u && !actions))
+		{
+			this->focus_zone_ = this->filtered_indices_.empty() ? 0u : 1u;
+		}
+		if (this->focus_zone_ == 0u && this->focus_col_ > 4u)
+		{
+			this->focus_col_ = static_cast<std::size_t>(this->filter_.ownership);
+		}
+		else if (this->focus_zone_ == 2u && this->focus_col_ > 2u)
+		{
+			this->focus_col_ = 2u;
+		}
+		else if (this->focus_zone_ == 3u && this->focus_col_ > 1u)
+		{
+			this->focus_col_ = 0u;
+		}
+	}
+
+	std::string CardGalleryState::describe_focus() const
+	{
+		if (this->focus_zone_ == 0u)
+		{
+			switch (this->focus_col_)
+			{
+			case 0u: return "Filter: All";
+			case 1u: return "Filter: Owned";
+			case 2u: return "Filter: Missing";
+			case 3u: return "Filter sheet button";
+			default: return this->view_mode_ == ViewMode::list
+				? "Switch to Card view"
+				: "Switch to List view";
+			}
+		}
+		if (this->focus_zone_ == 2u)
+		{
+			if (this->focus_col_ == 0u) return "Previous";
+			if (this->focus_col_ == 1u) return "Back";
+			return "Next";
+		}
+		if (this->focus_zone_ == 3u && this->has_detail_actions())
+		{
+			return (this->focus_col_ == 0u) ? "Craft button" : "Salvage button";
+		}
+		if (this->session_ == nullptr || this->filtered_indices_.empty())
+		{
+			return "No cards match";
+		}
+		if (this->view_mode_ == ViewMode::list)
+		{
+			const std::size_t start = this->current_list_page() * gallery_rows_per_page;
+			const std::size_t abs_idx = start + this->list_focus_row_;
+			if (abs_idx < this->filtered_indices_.size())
+			{
+				const std::size_t card_idx = this->filtered_indices_[abs_idx];
+				if (card_idx < this->session_->pack.cards.size())
+				{
+					const rules::CardDef& card = this->session_->pack.cards[card_idx];
+					std::string status;
+					if (world::is_unlimited_land(card))
+					{
+						status = "Basic land";
+					}
+					else
+					{
+						const int owned = world::owned_card_count(
+							this->session_->save, this->session_->pack, card.id);
+						status = (owned > 0) ? ("Owned " + std::to_string(owned)) : "Unowned";
+					}
+					return "Row " + std::to_string(this->list_focus_row_ + 1u) + ": " +
+						card.name + ", " + status;
+				}
+			}
+			return "List";
+		}
+		if (this->filtered_pos_ < this->filtered_indices_.size())
+		{
+			const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+			if (card_idx < this->session_->pack.cards.size())
+			{
+				const rules::CardDef& card = this->session_->pack.cards[card_idx];
+				return "Card " + std::to_string(this->filtered_pos_ + 1u) + " of " +
+					std::to_string(this->filtered_indices_.size()) + ": " +
+					card.name + ", " + this->owned_badge_text_;
+			}
+		}
+		return "Card view";
+	}
+
+	void CardGalleryState::announce_focus(bool assertive)
+	{
+		if (this->session_ == nullptr)
+		{
+			return;
+		}
+		this->session_->announce_accessibility(this->describe_focus(), assertive);
+	}
+
+	void CardGalleryState::sync_pack_reload()
+	{
+		if (this->session_ == nullptr)
+		{
+			return;
+		}
+		this->last_reload_gen_ = this->session_->reload_generation();
+		this->refresh_view();
+		this->scrubbing_jump_bar_ = false;
+		const bool closed_filter_sheet = this->filter_sheet_.is_open();
+		if (closed_filter_sheet)
+		{
+			this->filter_sheet_.close();
+		}
+		if (this->confirm_salvage_open_)
+		{
+			const rules::CardDef* salvage_card = this->salvage_card_id_.empty()
+				? nullptr
+				: world::find_card(this->session_->pack, this->salvage_card_id_);
+			if (salvage_card == nullptr ||
+				salvage_card->is_token ||
+				world::is_unlimited_land(*salvage_card) ||
+				world::owned_card_count(
+					this->session_->save, this->session_->pack, salvage_card->id) <= 0)
+			{
+				this->cancel_salvage_current_card();
+			}
+		}
+
+		const std::string target_id = this->current_card_id_;
+		const std::size_t prev_pos = this->filtered_pos_;
+		const std::size_t prev_zone = this->focus_zone_;
+		const std::size_t prev_col = this->focus_col_;
+		this->refresh_collection_summary();
+		this->rebuild_filtered_list();
+		bool found = false;
+		if (!target_id.empty())
+		{
+			for (std::size_t i = 0; i < this->filtered_indices_.size(); ++i)
+			{
+				const std::size_t idx = this->filtered_indices_[i];
+				if (idx < this->session_->pack.cards.size() &&
+					this->session_->pack.cards[idx].id == target_id)
+				{
+					this->filtered_pos_ = i;
+					found = true;
+					break;
+				}
+			}
+		}
+		if (!found && !this->filtered_indices_.empty())
+		{
+			this->filtered_pos_ = std::min(prev_pos, this->filtered_indices_.size() - 1u);
+		}
+		this->sync_list_focus_from_pos();
+		this->update_cached_card_text();
+		if (found && prev_zone == 3u && this->has_detail_actions())
+		{
+			this->focus_zone_ = prev_zone;
+			this->focus_col_ = prev_col;
+		}
+		this->clamp_focus_zone();
+		std::string msg = "Pack reloaded. " + this->counter_line_;
+		if (closed_filter_sheet)
+		{
+			msg += " Filter sheet closed.";
+		}
+		this->session_->announce_accessibility(msg, false);
 	}
 
 	CardFilterSheetOptions CardGalleryState::filter_sheet_options() const noexcept
@@ -234,11 +415,12 @@ namespace manaclub::game
 			" (" + std::to_string(pct) + "%)";
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const float stats_w = resources.measure_text(
-			this->session_->small_font, this->collection_line_).x;
-		const float max_name_w = std::max(40.0f, header_sub_rect.width - stats_w - 8.0f);
+		const labrador::FontHandle eff_small = route_accessible_font(this->session_->small_font);
+		const float stats_w = measure_ui_text(
+			resources, eff_small, this->collection_line_, this->camera_.scale).x;
+		const float max_name_w = std::max(24.0f, header_sub_rect.width - stats_w - 8.0f);
 		this->pack_name_line_ = truncate_text(
-			resources, this->session_->small_font, pack.display_name, max_name_w);
+			resources, eff_small, pack.display_name, max_name_w, this->camera_.scale);
 	}
 
 	void CardGalleryState::set_ownership_filter(OwnershipFilter ownership)
@@ -254,6 +436,16 @@ namespace manaclub::game
 		}
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
+		if (this->session_ != nullptr)
+		{
+			const char* label = (ownership == OwnershipFilter::all)
+				? "All"
+				: (ownership == OwnershipFilter::owned ? "Owned" : "Missing");
+			this->session_->announce_accessibility(
+				std::string("Filter: ") + label + ". " +
+				std::to_string(this->filtered_indices_.size()) + " cards.",
+				false);
+		}
 	}
 
 	void CardGalleryState::set_view_mode(ViewMode mode)
@@ -273,6 +465,14 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 		this->update_cached_card_text();
+		this->clamp_focus_zone();
+		if (this->session_ != nullptr)
+		{
+			this->session_->announce_accessibility(
+				std::string(mode == ViewMode::list ? "List view. " : "Card view. ") +
+				this->counter_line_,
+				false);
+		}
 	}
 
 	void CardGalleryState::open_filter_sheet()
@@ -284,6 +484,7 @@ namespace manaclub::game
 		this->scrubbing_jump_bar_ = false;
 		this->filter_sheet_.open(this->session_->pack, this->filter_sheet_options());
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility("Filter gallery sheet opened", false);
 	}
 
 	void CardGalleryState::rebuild_filtered_list()
@@ -296,6 +497,7 @@ namespace manaclub::game
 		if (this->session_ == nullptr)
 		{
 			this->update_cached_card_text();
+			this->clamp_focus_zone();
 			return;
 		}
 
@@ -334,6 +536,7 @@ namespace manaclub::game
 		}
 
 		this->update_cached_card_text();
+		this->clamp_focus_zone();
 	}
 
 	std::size_t CardGalleryState::list_page_count() const noexcept
@@ -390,6 +593,13 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.7f);
 			}
 			this->update_cached_card_text();
+			if (this->session_ != nullptr)
+			{
+				this->session_->announce_accessibility(
+					"Page " + std::to_string(this->current_list_page() + 1u) +
+					" of " + std::to_string(this->list_page_count()),
+					false);
+			}
 		}
 	}
 
@@ -429,10 +639,17 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 		this->update_cached_card_text();
+		this->clamp_focus_zone();
+		this->announce_focus(false);
 	}
 
 	void CardGalleryState::update_cached_card_text()
 	{
+		if (this->session_ != nullptr)
+		{
+			this->last_wrap_scale_ = this->camera_.scale;
+			this->last_large_text_mode_ = large_text_mode();
+		}
 		if (this->session_ == nullptr ||
 			this->session_->app == nullptr ||
 			this->filtered_indices_.empty())
@@ -443,6 +660,7 @@ namespace manaclub::game
 			this->owned_badge_text_.clear();
 			this->current_is_land_ = false;
 			this->current_owned_count_ = 0;
+			this->current_card_id_.clear();
 			this->wrapped_rules_.clear();
 			this->wrapped_flavor_.clear();
 			return;
@@ -450,8 +668,26 @@ namespace manaclub::game
 
 		const world::PackData& pack = this->session_->pack;
 		const world::CampaignSave& save = this->session_->save;
+		if (this->filtered_pos_ >= this->filtered_indices_.size())
+		{
+			this->filtered_pos_ = this->filtered_indices_.size() - 1u;
+		}
 		const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+		if (card_idx >= pack.cards.size())
+		{
+			this->counter_line_ = (this->view_mode_ == ViewMode::list)
+				? "Page 0 / 0 (0 cards)"
+				: "0 / 0";
+			this->owned_badge_text_.clear();
+			this->current_is_land_ = false;
+			this->current_owned_count_ = 0;
+			this->current_card_id_.clear();
+			this->wrapped_rules_.clear();
+			this->wrapped_flavor_.clear();
+			return;
+		}
 		const rules::CardDef& card = pack.cards[card_idx];
+		this->current_card_id_ = card.id;
 
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
 		this->wrapped_rules_ = wrap_utf8_text(
@@ -505,15 +741,25 @@ namespace manaclub::game
 	{
 		this->toast_text_ = std::move(text);
 		this->toast_timer_ = duration;
+		if (this->session_ != nullptr && !this->toast_text_.empty())
+		{
+			this->session_->announce_accessibility(this->toast_text_, false);
+		}
 	}
 
 	void CardGalleryState::craft_current_card()
 	{
-		if (this->session_ == nullptr || this->filtered_indices_.empty())
+		if (this->session_ == nullptr ||
+			this->filtered_indices_.empty() ||
+			this->filtered_pos_ >= this->filtered_indices_.size())
 		{
 			return;
 		}
 		const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+		if (card_idx >= this->session_->pack.cards.size())
+		{
+			return;
+		}
 		const rules::CardDef& card = this->session_->pack.cards[card_idx];
 		const std::string target_id = card.id;
 		const std::string target_name = card.name;
@@ -553,34 +799,52 @@ namespace manaclub::game
 		}
 		this->session_->persist_save();
 		const std::size_t prev_pos = this->filtered_pos_;
+		const std::size_t prev_zone = this->focus_zone_;
+		const std::size_t prev_col = this->focus_col_;
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
+		bool found = false;
 		for (std::size_t i = 0; i < this->filtered_indices_.size(); ++i)
 		{
-			if (this->session_->pack.cards[this->filtered_indices_[i]].id == target_id)
+			const std::size_t idx = this->filtered_indices_[i];
+			if (idx < this->session_->pack.cards.size() &&
+				this->session_->pack.cards[idx].id == target_id)
 			{
 				this->filtered_pos_ = i;
+				found = true;
 				break;
 			}
 		}
-		if (this->filtered_pos_ >= this->filtered_indices_.size() && !this->filtered_indices_.empty())
+		if (!found && !this->filtered_indices_.empty())
 		{
 			this->filtered_pos_ = std::min(prev_pos, this->filtered_indices_.size() - 1u);
 		}
 		this->sync_list_focus_from_pos();
 		this->update_cached_card_text();
+		if (found && prev_zone == 3u && this->has_detail_actions())
+		{
+			this->focus_zone_ = prev_zone;
+			this->focus_col_ = prev_col;
+		}
+		this->clamp_focus_zone();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->show_toast("Crafted " + target_name + " (-" + std::to_string(*spent) + " SH)", 2.2f);
 	}
 
 	void CardGalleryState::request_salvage_current_card()
 	{
-		if (this->session_ == nullptr || this->filtered_indices_.empty())
+		if (this->session_ == nullptr ||
+			this->filtered_indices_.empty() ||
+			this->filtered_pos_ >= this->filtered_indices_.size())
 		{
 			return;
 		}
-		const rules::CardDef& card =
-			this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
+		const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+		if (card_idx >= this->session_->pack.cards.size())
+		{
+			return;
+		}
+		const rules::CardDef& card = this->session_->pack.cards[card_idx];
 		if (card.is_token || world::is_unlimited_land(card) ||
 			world::owned_card_count(this->session_->save, this->session_->pack, card.id) <= 0)
 		{
@@ -592,6 +856,8 @@ namespace manaclub::game
 		this->confirm_salvage_focus_ = 1; // default CANCEL
 		this->confirm_salvage_open_ = true;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Confirm salvage 1 copy of " + card.name + ". Cancel selected.", false);
 	}
 
 	void CardGalleryState::confirm_salvage_current_card()
@@ -615,12 +881,16 @@ namespace manaclub::game
 		}
 		this->session_->persist_save();
 		const std::size_t prev_pos = this->filtered_pos_;
+		const std::size_t prev_zone = this->focus_zone_;
+		const std::size_t prev_col = this->focus_col_;
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
 		bool found = false;
 		for (std::size_t i = 0; i < this->filtered_indices_.size(); ++i)
 		{
-			if (this->session_->pack.cards[this->filtered_indices_[i]].id == target_id)
+			const std::size_t idx = this->filtered_indices_[i];
+			if (idx < this->session_->pack.cards.size() &&
+				this->session_->pack.cards[idx].id == target_id)
 			{
 				this->filtered_pos_ = i;
 				found = true;
@@ -633,6 +903,12 @@ namespace manaclub::game
 		}
 		this->sync_list_focus_from_pos();
 		this->update_cached_card_text();
+		if (found && prev_zone == 3u && this->has_detail_actions())
+		{
+			this->focus_zone_ = prev_zone;
+			this->focus_col_ = prev_col;
+		}
+		this->clamp_focus_zone();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		std::string msg = "Salvaged " + name + ":";
 		if (res.currency_earned > 0)
@@ -679,7 +955,30 @@ namespace manaclub::game
 
 	void CardGalleryState::update(float dt)
 	{
+		if (this->session_ == nullptr || this->session_->app == nullptr)
+		{
+			return;
+		}
 		this->session_->poll_audio(dt);
+		if (this->session_->reload_generation() != this->last_reload_gen_)
+		{
+			this->sync_pack_reload();
+		}
+		else
+		{
+			const float prev_scale = this->camera_.scale;
+			const float prev_view_h = this->view_height_;
+			this->refresh_view();
+			const bool cur_large_text = large_text_mode();
+			if (std::fabs(this->camera_.scale - prev_scale) > 1e-4f ||
+				std::fabs(this->camera_.scale - this->last_wrap_scale_) > 1e-4f ||
+				std::fabs(this->view_height_ - prev_view_h) > 1e-4f ||
+				cur_large_text != this->last_large_text_mode_)
+			{
+				this->refresh_collection_summary();
+				this->update_cached_card_text();
+			}
+		}
 		this->focus_pulse_ += dt;
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -690,6 +989,8 @@ namespace manaclub::game
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
 		this->update_foil_tilt(dt, ptr);
+		const bool tap_rel =
+			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -703,6 +1004,7 @@ namespace manaclub::game
 			{
 				this->cancel_salvage_current_card();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility("Salvage cancelled", false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
@@ -710,6 +1012,11 @@ namespace manaclub::game
 			{
 				this->confirm_salvage_focus_ = 1 - this->confirm_salvage_focus_;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(
+					this->confirm_salvage_focus_ == 0
+						? "Focus: Salvage button"
+						: "Focus: Cancel button",
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
@@ -722,10 +1029,11 @@ namespace manaclub::game
 				{
 					this->cancel_salvage_current_card();
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility("Salvage cancelled", false);
 				}
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
 				if (contains(modal.confirm_btn, ptr.pos))
 				{
@@ -735,6 +1043,7 @@ namespace manaclub::game
 				{
 					this->cancel_salvage_current_card();
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility("Salvage cancelled", false);
 				}
 			}
 			return;
@@ -746,6 +1055,7 @@ namespace manaclub::game
 			{
 				this->filter_sheet_.close();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility("Filter sheet closed", false);
 				return;
 			}
 			if (ptr.wheel_delta != 0.0f)
@@ -759,14 +1069,18 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
 				this->refresh_collection_summary();
 				this->rebuild_filtered_list();
+				this->session_->announce_accessibility(
+					"Filters updated. " + std::to_string(this->filtered_indices_.size()) + " cards.",
+					false);
 				return;
 			}
 			if (nav_act == FilterSheetAction::closed)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility("Filter sheet closed", false);
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
 				const FilterSheetAction tap_act = this->filter_sheet_.handle_tap(
 					ptr.pos, this->view_height_, this->filter_, this->filter_sheet_options());
@@ -775,10 +1089,14 @@ namespace manaclub::game
 					this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
 					this->refresh_collection_summary();
 					this->rebuild_filtered_list();
+					this->session_->announce_accessibility(
+						"Filters updated. " + std::to_string(this->filtered_indices_.size()) + " cards.",
+						false);
 				}
 				else if (tap_act == FilterSheetAction::closed)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility("Filter sheet closed", false);
 				}
 			}
 			return;
@@ -814,6 +1132,10 @@ namespace manaclub::game
 				{
 					scrub_to(ptr.pos.x);
 					this->scrubbing_jump_bar_ = false;
+					this->session_->announce_accessibility(
+						"Page " + std::to_string(this->current_list_page() + 1u) +
+						" of " + std::to_string(this->list_page_count()),
+						false);
 					return;
 				}
 			}
@@ -865,10 +1187,8 @@ namespace manaclub::game
 			this->list_focus_row_ = list_vis > 0 ? (list_vis - 1) : 0;
 		}
 
-		const bool has_detail_actions =
-			this->view_mode_ == ViewMode::card &&
-			!this->filtered_indices_.empty() &&
-			!this->current_is_land_;
+		const bool detail_actions = this->has_detail_actions();
+		this->clamp_focus_zone();
 
 		if (ui.is_pressed(UiNavAction::up))
 		{
@@ -878,16 +1198,18 @@ namespace manaclub::game
 				{
 					--this->list_focus_row_;
 					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					this->announce_focus(false);
 					return;
 				}
 				if (this->current_list_page() > 0)
 				{
 					this->step_list_page(-1);
 					this->list_focus_row_ = gallery_rows_per_page - 1;
+					this->announce_focus(false);
 					return;
 				}
 			}
-			if (has_detail_actions)
+			if (detail_actions)
 			{
 				if (this->focus_zone_ == 2) this->focus_zone_ = 3;
 				else if (this->focus_zone_ == 3) this->focus_zone_ = 1;
@@ -898,19 +1220,9 @@ namespace manaclub::game
 			{
 				this->focus_zone_ = (this->focus_zone_ + 2) % 3;
 			}
-			if (this->focus_zone_ == 0 && this->focus_col_ > 4)
-			{
-				this->focus_col_ = static_cast<std::size_t>(this->filter_.ownership);
-			}
-			if (this->focus_zone_ == 2 && this->focus_col_ > 2)
-			{
-				this->focus_col_ = 2;
-			}
-			if (this->focus_zone_ == 3 && this->focus_col_ > 1)
-			{
-				this->focus_col_ = 0;
-			}
+			this->clamp_focus_zone();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
@@ -921,16 +1233,18 @@ namespace manaclub::game
 				{
 					++this->list_focus_row_;
 					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					this->announce_focus(false);
 					return;
 				}
 				if (this->current_list_page() + 1 < this->list_page_count())
 				{
 					this->step_list_page(1);
 					this->list_focus_row_ = 0;
+					this->announce_focus(false);
 					return;
 				}
 			}
-			if (has_detail_actions)
+			if (detail_actions)
 			{
 				if (this->focus_zone_ == 0) this->focus_zone_ = 1;
 				else if (this->focus_zone_ == 1) this->focus_zone_ = 3;
@@ -941,19 +1255,9 @@ namespace manaclub::game
 			{
 				this->focus_zone_ = (this->focus_zone_ + 1) % 3;
 			}
-			if (this->focus_zone_ == 0 && this->focus_col_ > 4)
-			{
-				this->focus_col_ = static_cast<std::size_t>(this->filter_.ownership);
-			}
-			if (this->focus_zone_ == 2 && this->focus_col_ > 2)
-			{
-				this->focus_col_ = 2;
-			}
-			if (this->focus_zone_ == 3 && this->focus_col_ > 1)
-			{
-				this->focus_col_ = 0;
-			}
+			this->clamp_focus_zone();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus(false);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
@@ -964,6 +1268,7 @@ namespace manaclub::game
 				this->focus_col_ = static_cast<std::size_t>(
 					(static_cast<int>(this->focus_col_) + lr + 5) % 5);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_focus(false);
 				return;
 			}
 			if (this->focus_zone_ == 2)
@@ -971,12 +1276,14 @@ namespace manaclub::game
 				this->focus_col_ = static_cast<std::size_t>(
 					(static_cast<int>(this->focus_col_) + lr + 3) % 3);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_focus(false);
 				return;
 			}
-			if (this->focus_zone_ == 3)
+			if (this->focus_zone_ == 3 && detail_actions)
 			{
 				this->focus_col_ = (this->focus_col_ == 0) ? 1 : 0;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_focus(false);
 				return;
 			}
 			delta += lr;
@@ -999,7 +1306,7 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (this->focus_zone_ == 3 && has_detail_actions)
+			if (this->focus_zone_ == 3 && detail_actions)
 			{
 				if (this->focus_col_ == 0) this->craft_current_card();
 				else this->request_salvage_current_card();
@@ -1026,7 +1333,7 @@ namespace manaclub::game
 			}
 		}
 
-		if (ptr.tap_released)
+		if (tap_rel)
 		{
 			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 			{
@@ -1083,12 +1390,12 @@ namespace manaclub::game
 					}
 				}
 			}
-			else if (has_detail_actions && contains(offset_rect_y(detail_craft_btn, eh), ptr.pos))
+			else if (detail_actions && contains(offset_rect_y(detail_craft_btn, eh), ptr.pos))
 			{
 				this->craft_current_card();
 				return;
 			}
-			else if (has_detail_actions && contains(offset_rect_y(detail_salvage_btn, eh), ptr.pos))
+			else if (detail_actions && contains(offset_rect_y(detail_salvage_btn, eh), ptr.pos))
 			{
 				this->request_salvage_current_card();
 				return;
@@ -1120,9 +1427,18 @@ namespace manaclub::game
 		}
 	}
 
-	void CardGalleryState::on_window_size_changed(int, int)
+	void CardGalleryState::on_window_size_changed(int width, int height)
 	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->on_window_size_changed(width, height);
+		}
 		this->refresh_view();
+		if (std::fabs(this->camera_.scale - this->last_wrap_scale_) > 1e-4f)
+		{
+			this->refresh_collection_summary();
+			this->update_cached_card_text();
+		}
 	}
 
 	void CardGalleryState::draw(labrador::Renderer& renderer) const
@@ -1139,10 +1455,22 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::FontHandle title_font = this->session_->title_font;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_title = route_accessible_font(title_font);
+		const labrador::FontHandle eff_mono = route_accessible_font(mono_font);
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float cam_scale = this->camera_.scale;
+		const bool reduce_motion = this->session_->save.reduce_motion;
+		const float ring_pulse = reduce_motion ? 0.0f : this->focus_pulse_;
+		const bool indices_fresh = (this->last_reload_gen_ == this->session_->reload_generation());
+		const bool has_valid_current_card =
+			indices_fresh &&
+			!this->filtered_indices_.empty() &&
+			this->filtered_pos_ < this->filtered_indices_.size() &&
+			this->filtered_indices_[this->filtered_pos_] < this->session_->pack.cards.size();
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
@@ -1157,20 +1485,21 @@ namespace manaclub::game
 
 		// Header: title, active pack name, and collection completion.
 		draw_panel(list, header_panel, palette.border, palette.panel);
-		draw_centered_text(list, resources, title_font, header_title_rect,
+		draw_centered_text(list, resources, eff_title, header_title_rect,
 			"CARD GALLERY", palette.accent);
 
 		draw_ui_text(
 			list,
-			small_font,
+			eff_small,
 			this->pack_name_line_,
 			labrador::Vector2F(std::floor(header_sub_rect.x), std::floor(header_sub_rect.y + 2.0f)),
 			palette.text_muted);
 
-		const float stats_w = resources.measure_text(small_font, this->collection_line_).x;
+		const float stats_w = measure_ui_text(
+			resources, eff_small, this->collection_line_, cam_scale).x;
 		draw_ui_text(
 			list,
-			small_font,
+			eff_small,
 			this->collection_line_,
 			labrador::Vector2F(
 				std::floor(header_sub_rect.x + header_sub_rect.width - stats_w),
@@ -1196,13 +1525,14 @@ namespace manaclub::game
 		if (this->view_mode_ == ViewMode::list)
 		{
 			draw_panel(list, list_panel_rect, palette.border, palette.panel_alt, 1.5f);
-			if (this->filtered_indices_.empty())
+			if (!indices_fresh || this->filtered_indices_.empty())
 			{
 				const char* msg = (extra_filters > 0)
 					? "No cards match filters."
 					: "No cards found.";
-				draw_centered_text(list, resources, mono_font, list_panel_rect,
-					msg, palette.text_muted);
+				draw_centered_text(list, resources, eff_mono, list_panel_rect,
+					truncate_text(resources, eff_mono, msg, list_panel_rect.width - 16.0f, cam_scale),
+					palette.text_muted);
 			}
 			else
 			{
@@ -1211,7 +1541,12 @@ namespace manaclub::game
 				const std::size_t end = std::min(start + gallery_rows_per_page, this->filtered_indices_.size());
 				for (std::size_t i = start; i < end; ++i)
 				{
-					const rules::CardDef& card = this->session_->pack.cards[this->filtered_indices_[i]];
+					const std::size_t card_idx = this->filtered_indices_[i];
+					if (card_idx >= this->session_->pack.cards.size())
+					{
+						continue;
+					}
+					const rules::CardDef& card = this->session_->pack.cards[card_idx];
 					const bool foiled = world::is_card_foiled(this->session_->save, card.id);
 					const labrador::RectangleF row = gallery_row_rect(i - start);
 					const bool is_current = (i == this->filtered_pos_);
@@ -1224,7 +1559,7 @@ namespace manaclub::game
 						draw_foil_shimmer(
 							list, row,
 							this->focus_pulse_ + static_cast<float>(i - start) * 0.35f,
-							this->session_->save.reduce_motion,
+							reduce_motion,
 							this->foil_tilt_);
 					}
 
@@ -1233,8 +1568,8 @@ namespace manaclub::game
 					list.draw_rect(labrador::RectangleF(row.x + 2.0f, row.y + 26.0f, 5.0f, 11.0f),
 						rarity_colour(card.rarity, palette));
 
-					draw_ui_text(list, mono_font,
-						truncate_text(resources, mono_font, card.name, foiled ? 148.0f : 178.0f),
+					draw_ui_text(list, eff_mono,
+						truncate_text(resources, eff_mono, card.name, foiled ? 148.0f : 178.0f, cam_scale),
 						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
 						is_current ? palette.accent : palette.text);
 					if (foiled)
@@ -1243,21 +1578,34 @@ namespace manaclub::game
 						draw_panel(list, foil_pill, palette.text, palette.accent, 1.0f);
 						draw_centered_text(list, resources, small_font, foil_pill, "FOIL", contrasting_ink(palette.accent));
 					}
-					draw_ui_text(list, small_font, compact_card_meta_text(card),
+					const std::string meta_text = compact_card_meta_text(card);
+					draw_ui_text(list, eff_small, meta_text,
 						labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 23.0f)),
 						palette.text_muted);
 
 					if (card.type != rules::CardType::land)
 					{
+						const float meta_w = measure_ui_text(resources, eff_small, meta_text, cam_scale).x;
+						const float mana_max_w = std::clamp(
+							(row.x + 188.0f) - (row.x + 11.0f + meta_w + 6.0f),
+							24.0f,
+							76.0f);
 						draw_mana_cost(list, resources, small_font,
-							row.x + 188.0f, row.y + 28.0f, card.cost, palette, 4.0f);
+							row.x + 188.0f, row.y + 28.0f, card.cost, palette,
+							4.0f, mana_max_w, card.has_x_cost);
 					}
 					else
 					{
 						const std::vector<rules::ManaColor> colors = rules::card_mana_colors(card);
+						const float meta_w = measure_ui_text(resources, eff_small, meta_text, cam_scale).x;
+						const float min_px = row.x + 11.0f + meta_w + 8.0f;
 						float px = row.x + 183.0f;
 						for (auto it = colors.rbegin(); it != colors.rend(); ++it)
 						{
+							if (px < min_px)
+							{
+								break;
+							}
 							draw_mana_pip(list, resources, small_font,
 								labrador::Vector2F(px, row.y + 28.0f),
 								palette.mana_colors[rules::color_index(*it)],
@@ -1271,7 +1619,9 @@ namespace manaclub::game
 					if (is_land)
 					{
 						draw_panel(list, pill, palette.accent, palette.bg, 1.0f);
-						draw_centered_text(list, resources, small_font, pill, "BASIC", palette.accent);
+						draw_centered_text(list, resources, eff_small, pill,
+							truncate_text(resources, eff_small, "BASIC", pill.width - 6.0f, cam_scale),
+							palette.accent);
 					}
 					else
 					{
@@ -1280,14 +1630,15 @@ namespace manaclub::game
 						if (owned > 0)
 						{
 							draw_panel(list, pill, palette.success, palette.success.premultiplied(0.22f), 1.0f);
-							draw_centered_text(list, resources, small_font, pill,
+							draw_centered_text(list, resources, eff_small, pill,
 								"x" + std::to_string(owned), palette.success);
 						}
 						else
 						{
 							draw_panel(list, pill, palette.border, palette.bg, 1.0f);
-							draw_centered_text(list, resources, small_font, pill,
-								"NONE", palette.text_muted);
+							draw_centered_text(list, resources, eff_small, pill,
+								truncate_text(resources, eff_small, "NONE", pill.width - 6.0f, cam_scale),
+								palette.text_muted);
 						}
 					}
 				}
@@ -1300,8 +1651,9 @@ namespace manaclub::game
 			draw_panel(list, offset_rect_y(jump_panel_rect, eh), palette.border, palette.panel, 1.5f);
 			draw_button(list, resources, small_font, offset_rect_y(jump_back5_btn, eh),
 				"-5 PG", palette, cur_page > 0);
-			draw_centered_text(list, resources, mono_font, offset_rect_y(jump_label_rect, eh),
-				jump_txt, palette.accent);
+			draw_centered_text(list, resources, eff_mono, offset_rect_y(jump_label_rect, eh),
+				truncate_text(resources, eff_mono, jump_txt, jump_label_rect.width - 4.0f, cam_scale),
+				palette.accent);
 			draw_button(list, resources, small_font, offset_rect_y(jump_fwd5_btn, eh),
 				"+5 PG", palette, cur_page + 1 < pages);
 
@@ -1336,7 +1688,7 @@ namespace manaclub::game
 				labrador::RectangleF(thumb_x, track.y + 3.0f, thumb_w, track.height - 6.0f),
 				palette.text, palette.accent, 1.0f);
 		}
-		else if (!this->filtered_indices_.empty())
+		else if (has_valid_current_card)
 		{
 			const rules::CardDef& card =
 				this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
@@ -1364,7 +1716,7 @@ namespace manaclub::game
 				true,
 				foiled,
 				this->focus_pulse_,
-				this->session_->save.reduce_motion,
+				reduce_motion,
 				this->foil_tilt_);
 
 			if (foiled)
@@ -1374,7 +1726,7 @@ namespace manaclub::game
 					list,
 					labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
 					this->focus_pulse_,
-					this->session_->save.reduce_motion,
+					reduce_motion,
 					this->foil_tilt_);
 				const labrador::RectangleF foil_badge(220.0f, frame_y + 306.0f, 44.0f, 14.0f);
 				draw_panel(list, foil_badge, palette.text, palette.accent, 1.0f);
@@ -1386,23 +1738,26 @@ namespace manaclub::game
 			{
 				const labrador::RectangleF badge_rect = offset_rect_y(owned_badge_rect, eh);
 				draw_panel(list, badge_rect, palette.accent, palette.panel_alt, 1.5f);
-				draw_centered_text(list, resources, mono_font, badge_rect,
-					this->owned_badge_text_, palette.accent);
+				draw_centered_text(list, resources, eff_mono, badge_rect,
+					truncate_text(resources, eff_mono, this->owned_badge_text_, badge_rect.width - 10.0f, cam_scale),
+					palette.accent);
 			}
 			else
 			{
 				const labrador::RectangleF badge_rect = offset_rect_y(owned_compact_rect, eh);
+				const std::string badge_lbl = truncate_text(
+					resources, eff_small, this->owned_badge_text_, badge_rect.width - 8.0f, cam_scale);
 				if (this->current_owned_count_ > 0)
 				{
 					draw_panel(list, badge_rect, palette.success, palette.success, 1.5f);
-					draw_centered_text(list, resources, small_font, badge_rect,
-						this->owned_badge_text_, contrasting_ink(palette.success));
+					draw_centered_text(list, resources, eff_small, badge_rect,
+						badge_lbl, contrasting_ink(palette.success));
 				}
 				else
 				{
 					draw_panel(list, badge_rect, palette.panel_alt, palette.bg, 1.5f);
-					draw_centered_text(list, resources, small_font, badge_rect,
-						this->owned_badge_text_, palette.text_muted);
+					draw_centered_text(list, resources, eff_small, badge_rect,
+						badge_lbl, palette.text_muted);
 				}
 
 				const int craft_cost = world::single_card_craft_cost(this->session_->pack, card);
@@ -1413,7 +1768,7 @@ namespace manaclub::game
 					: "CRAFT";
 				draw_button(list, resources, small_font,
 					offset_rect_y(detail_craft_btn, eh),
-					truncate_text(resources, small_font, craft_lbl, detail_craft_btn.width - 4.0f),
+					craft_lbl,
 					palette, can_craft, false, can_craft);
 
 				const bool can_salvage = this->current_owned_count_ > 0;
@@ -1424,7 +1779,7 @@ namespace manaclub::game
 					: "SALVAGE";
 				draw_button(list, resources, small_font,
 					offset_rect_y(detail_salvage_btn, eh),
-					truncate_text(resources, small_font, slvg_lbl, detail_salvage_btn.width - 4.0f),
+					slvg_lbl,
 					palette, can_salvage, false, false);
 			}
 		}
@@ -1456,22 +1811,24 @@ namespace manaclub::game
 				empty_sub = "Every card is collected!";
 			}
 
-			draw_centered_text(list, resources, mono_font,
+			draw_centered_text(list, resources, eff_mono,
 				labrador::RectangleF(empty_frame.x + 12.0f, empty_frame.y + 132.0f,
 					empty_frame.width - 24.0f, 24.0f),
-				empty_title,
+				truncate_text(resources, eff_mono, empty_title, empty_frame.width - 24.0f, cam_scale),
 				(extra_filters == 0 && this->filter_.ownership == OwnershipFilter::missing)
 					? palette.success
 					: palette.accent);
-			draw_centered_text(list, resources, small_font,
+			draw_centered_text(list, resources, eff_small,
 				labrador::RectangleF(empty_frame.x + 12.0f, empty_frame.y + 162.0f,
 					empty_frame.width - 24.0f, 18.0f),
-				empty_sub, palette.text_muted);
+				truncate_text(resources, eff_small, empty_sub, empty_frame.width - 24.0f, cam_scale),
+				palette.text_muted);
 		}
 
 		// Filtered counter line.
-		draw_centered_text(list, resources, mono_font, offset_rect_y(counter_rect, eh),
-			this->counter_line_, palette.accent);
+		draw_centered_text(list, resources, eff_mono, offset_rect_y(counter_rect, eh),
+			truncate_text(resources, eff_mono, this->counter_line_, counter_rect.width - 8.0f, cam_scale),
+			palette.accent);
 
 		// Generous bottom navigation buttons (>= 36px tall).
 		const bool can_step = (this->view_mode_ == ViewMode::list)
@@ -1494,12 +1851,16 @@ namespace manaclub::game
 				static_cast<int>(this->filtered_indices_.size()),
 				this->view_height_,
 				this->session_->last_ui_input().show_focus_ring(),
-				this->focus_pulse_);
+				ring_pulse);
 		}
 		else if (!this->confirm_salvage_open_ && this->session_->last_ui_input().show_focus_ring())
 		{
-			labrador::RectangleF target = (this->view_mode_ == ViewMode::list && !this->filtered_indices_.empty())
-				? gallery_row_rect(this->list_focus_row_)
+			const bool detail_actions = has_valid_current_card && this->has_detail_actions();
+			const std::size_t vis_focus_row = std::min(this->list_focus_row_, gallery_rows_per_page - 1u);
+			labrador::RectangleF target = (this->view_mode_ == ViewMode::list)
+				? ((!indices_fresh || this->filtered_indices_.empty())
+					? list_panel_rect
+					: gallery_row_rect(vis_focus_row))
 				: offset_rect_y(card_frame_rect, mid_eh);
 			if (this->focus_zone_ == 0)
 			{
@@ -1509,7 +1870,7 @@ namespace manaclub::game
 				else if (this->focus_col_ == 3) target = filter_sheet_btn;
 				else target = view_mode_btn;
 			}
-			else if (this->focus_zone_ == 3)
+			else if (this->focus_zone_ == 3 && detail_actions)
 			{
 				target = offset_rect_y(this->focus_col_ == 0 ? detail_craft_btn : detail_salvage_btn, eh);
 			}
@@ -1519,7 +1880,7 @@ namespace manaclub::game
 				else if (this->focus_col_ == 1) target = offset_rect_y(back_btn, eh);
 				else target = offset_rect_y(next_btn, eh);
 			}
-			draw_focus_ring(list, target, palette, this->focus_pulse_);
+			draw_focus_ring(list, target, palette, ring_pulse);
 		}
 
 		if (this->confirm_salvage_open_ && !this->salvage_card_id_.empty())
@@ -1536,27 +1897,29 @@ namespace manaclub::game
 					labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 					labrador::Colour::black.premultiplied(0.76f));
 				draw_panel(list, modal.panel, palette.danger, palette.panel, 2.0f);
-				draw_centered_text(list, resources, mono_font,
+				draw_centered_text(list, resources, eff_mono,
 					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 10.0f, modal.panel.width - 16.0f, 20.0f),
-					"SALVAGE 1 COPY?", palette.danger);
-				draw_centered_text(list, resources, small_font,
+					truncate_text(resources, eff_mono, "SALVAGE 1 COPY?", modal.panel.width - 16.0f, cam_scale),
+					palette.danger);
+				draw_centered_text(list, resources, eff_small,
 					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 34.0f, modal.panel.width - 16.0f, 16.0f),
-					truncate_text(resources, small_font, card->name, modal.panel.width - 20.0f),
+					truncate_text(resources, eff_small, card->name, modal.panel.width - 20.0f, cam_scale),
 					palette.text);
 				const std::string owned_line = owned <= 1
 					? "Owned: 1 -> 0 (Last copy!)"
 					: ("Owned: " + std::to_string(owned) + " -> " + std::to_string(owned - 1));
-				draw_centered_text(list, resources, small_font,
+				draw_centered_text(list, resources, eff_small,
 					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 54.0f, modal.panel.width - 16.0f, 16.0f),
-					owned_line, owned <= 1 ? palette.danger : palette.text_muted);
+					truncate_text(resources, eff_small, owned_line, modal.panel.width - 18.0f, cam_scale),
+					owned <= 1 ? palette.danger : palette.text_muted);
 				std::string refund_line = "+" + std::to_string(coins) + " " + this->session_->pack.currency_name;
 				if (shards > 0)
 				{
 					refund_line += "  +" + std::to_string(shards) + " Crafting Shards";
 				}
-				draw_centered_text(list, resources, small_font,
+				draw_centered_text(list, resources, eff_small,
 					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 74.0f, modal.panel.width - 16.0f, 16.0f),
-					truncate_text(resources, small_font, refund_line, modal.panel.width - 18.0f),
+					truncate_text(resources, eff_small, refund_line, modal.panel.width - 18.0f, cam_scale),
 					palette.success);
 				draw_button(list, resources, mono_font, modal.confirm_btn, "SALVAGE", palette, true, false, false);
 				draw_button(list, resources, mono_font, modal.cancel_btn, "CANCEL", palette, true, false, true);
@@ -1566,7 +1929,7 @@ namespace manaclub::game
 						list,
 						this->confirm_salvage_focus_ == 0 ? modal.confirm_btn : modal.cancel_btn,
 						palette,
-						this->focus_pulse_);
+						ring_pulse);
 				}
 			}
 		}
@@ -1575,9 +1938,11 @@ namespace manaclub::game
 		{
 			const labrador::RectangleF toast(14.0f, 52.0f, 260.0f, 22.0f);
 			draw_panel(list, toast, palette.accent, palette.bg, 1.5f);
-			draw_centered_text(list, resources, small_font, toast,
-				truncate_text(resources, small_font, this->toast_text_, toast.width - 12.0f),
+			draw_centered_text(list, resources, eff_small, toast,
+				truncate_text(resources, eff_small, this->toast_text_, toast.width - 12.0f, cam_scale),
 				palette.accent);
 		}
+
+		this->session_->draw_status_banner(list, resources, this->view_height_);
 	}
 }

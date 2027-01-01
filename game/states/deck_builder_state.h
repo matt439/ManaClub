@@ -225,11 +225,13 @@ namespace manaclub::game
 		};
 
 		void refresh_view();
+		void on_pack_reloaded();
 		void rebuild_basic_lands();
 		void rebuild_rename_keys();
 		void rebuild_deck_stats();
 		void rebuild_filtered_cards();
 		void clamp_page();
+		void clamp_list_focus_after_removal(std::size_t prev_vis_rows) noexcept;
 		std::size_t total_pages() const noexcept;
 
 		void select_slot(std::size_t slot_index);
@@ -256,6 +258,7 @@ namespace manaclub::game
 
 		void open_stats_modal(int initial_tab = 0);
 		void reset_goldfish_state();
+		void sync_goldfish_after_deck_change();
 		void goldfish_deal_new_hand(bool advance_seed = true);
 		void goldfish_mulligan();
 		void goldfish_toggle_bottom_index(std::size_t hand_index);
@@ -284,6 +287,8 @@ namespace manaclub::game
 		void confirm_pending_action();
 		void cancel_pending_action();
 		void show_toast(const std::string& text, float duration = 1.8f);
+		std::string describe_current_focus() const;
+		void announce_focus_if_changed(bool show_focus_ring) noexcept;
 
 		void handle_tap(const labrador::Vector2F& pos);
 		void handle_long_press(const labrador::Vector2F& pos);
@@ -395,11 +400,15 @@ namespace manaclub::game
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
-		int focus_zone_ = 2; // 0 = curve bars (0..6), 1 = FILTER btn, 2 = list/BACK
+		int focus_zone_ = 2; // 0 = curve bars (0..6) + actions (7..9), 1 = bar (0=UPG, 1=FILTER), 2 = list/BACK, 3 = header (0..3)
 		std::size_t curve_focus_ = 0;
-		std::size_t list_focus_ = 0; // 0..vis_rows-1 = card rows, vis_rows = BACK
-		int stats_modal_focus_ = 3;  // 0=AUTO-LANDS, 1=AUTO-BUILD, 2=RESET STARTER, 3=CLOSE, 4..10=MV 0..6+
+		std::size_t header_focus_ = 0; // 0=RENAME, 1=USE DECK, 2=EXPORT CODE, 3=IMPORT CODE
+		std::size_t bar_focus_ = 1;    // 0=UPG, 1=FILTER
+		std::size_t list_focus_ = 0;   // 0..vis_rows-1 = card rows, vis_rows = BACK
+		int stats_modal_focus_ = 3;    // 0=AUTO-LANDS, 1=AUTO-BUILD, 2=RESET STARTER, 3=CLOSE, 4..10=MV 0..6+
 		std::size_t rename_focus_ = 0; // 0..keys-1 = keys, keys = CANCEL, keys+1 = SAVE
 		float focus_pulse_ = 0.0f;
+		std::uint64_t seen_reload_generation_ = 0;
+		std::string last_aria_focus_;
 	};
 }

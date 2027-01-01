@@ -40,6 +40,11 @@ namespace manaclub::game
 		CardFilterSheetOptions filter_sheet_options() const noexcept;
 		void rebuild_filtered_list();
 		void refresh_collection_summary();
+		void sync_pack_reload();
+		bool has_detail_actions() const noexcept;
+		void clamp_focus_zone() noexcept;
+		std::string describe_focus() const;
+		void announce_focus(bool assertive = false);
 		void step_card(int delta);
 		void step_list_page(int delta);
 		void jump_list_to_page(std::size_t page);
@@ -68,6 +73,10 @@ namespace manaclub::game
 		std::size_t list_page_ = 0;
 		std::size_t list_focus_row_ = 0;
 		bool scrubbing_jump_bar_ = false;
+		std::string current_card_id_;
+		std::uint64_t last_reload_gen_ = 0;
+		bool last_large_text_mode_ = false;
+		float last_wrap_scale_ = 1.0f;
 
 		std::string pack_name_line_;
 		std::string collection_line_;

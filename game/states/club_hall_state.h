@@ -8,6 +8,7 @@
 #include "game/ui_theme.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -26,6 +27,8 @@ namespace manaclub::game
 
 		void init() override;
 		void on_resume() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
@@ -58,6 +61,7 @@ namespace manaclub::game
 			std::size_t source_npc_index = 0;
 			bool unlocked = false;
 			bool defeated = false;
+			bool has_rematch_deck = false;
 			bool is_secret = false;
 			bool pulse_alert = false;
 			std::string resolved_greeting;
@@ -65,8 +69,16 @@ namespace manaclub::game
 		};
 
 		void refresh_view();
+		void sync_pack_bounds(bool force_rewrap = false);
+		void rewrap_modal_greeting(const std::vector<RosterEntry>& roster);
 		void request_current_club_bgm();
 		void sync_secret_unlocks(bool notify);
+		void announce_current_focus(
+			const std::vector<RosterEntry>& roster,
+			bool assertive = false) const;
+		void announce_modal_focus(
+			const std::vector<RosterEntry>& roster,
+			bool assertive = false) const;
 		void cycle_club(int delta);
 		void warp_to_current_room();
 		void change_npc_page(int delta);
@@ -94,6 +106,9 @@ namespace manaclub::game
 		int modal_focus_ = 0; // 0 = DUEL, 1 = BACK, 2 = REMATCH
 		std::size_t focus_index_ = 0;
 		std::string modal_wrapped_greeting_;
+		bool modal_wrapped_large_text_ = false;
+		float modal_wrapped_scale_ = 1.0f;
+		std::uint64_t seen_reload_generation_ = 0;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

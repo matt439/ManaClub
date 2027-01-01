@@ -31,6 +31,8 @@ namespace manaclub::game
 
 		void init() override;
 		void on_resume() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
@@ -116,10 +118,16 @@ namespace manaclub::game
 		void launch_current_round();
 		void open_prize_pack();
 		int total_run_currency_earned() const noexcept;
+		int gauntlet_focus_count() const noexcept;
+		void clamp_gauntlet_focus() noexcept;
 
-		// Inspector & export helpers
+		// Inspector, reload & export helpers
 		void open_inspector(const std::string& card_id);
 		void close_inspector();
+		void rewrap_inspector_text();
+		void handle_pack_reload_or_font_change();
+		std::string describe_current_focus() const;
+		void announce_focus_if_changed(bool show_focus_ring) noexcept;
 		void open_export_modal();
 		void close_export_modal();
 		void step_export_slot(int delta);
@@ -237,7 +245,8 @@ namespace manaclub::game
 
 		// Unified nav focus cursors
 		int launcher_focus_ = 0; // 0=sealed, 1=draft, 2=back, 3=phantom, 4=keeper, 5=cube
-		int deck_focus_zone_ = 2; // 0=curve bars(0..6), 1=SORT/FILT(0..1), 2=list rows
+		int deck_focus_zone_ = 2; // 0=curve bars(0..6)+STATS(7)+AUTO-BUILD(8), 1=SORT/FILT(0..1), 2=list rows, 3=header EXPORT/DROP/BACK(0..2)
+		int deck_header_focus_ = 0; // 0=EXPORT, 1=DROP, 2=BACK
 		std::size_t deck_curve_focus_ = 0;
 		int deck_bar_focus_ = 0; // 0=SORT, 1=FILT
 		std::size_t deck_cursor_row_ = 0;
@@ -245,5 +254,8 @@ namespace manaclub::game
 		int stats_modal_focus_ = 0; // 0=auto-build, 1=close, 2..8=MV bars 0..6+
 		int abandon_modal_focus_ = 0; // 0=keep, 1=drop
 		int export_modal_focus_ = 0; // 0=slot picker, 1=save slot, 2=copy mc2, 3=close
+		std::uint64_t seen_reload_generation_ = 0;
+		bool last_large_text_mode_ = false;
+		std::string last_aria_focus_;
 	};
 }

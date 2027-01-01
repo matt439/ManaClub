@@ -28,6 +28,8 @@ namespace manaclub::game
 		void init() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void on_window_size_changed(int width, int height) override;
 
 	private:
@@ -71,6 +73,9 @@ namespace manaclub::game
 		void open_inspector(std::size_t index);
 		void close_inspector();
 		void cache_reveal_rules_text();
+		void rewrap_cached_text();
+		std::string describe_summary_focus() const;
+		void announce_stage_entry() const;
 		std::size_t summary_page_count() const noexcept;
 		void step_summary_page(int delta);
 		std::size_t mini_strip_start() const noexcept;
@@ -121,5 +126,7 @@ namespace manaclub::game
 		std::size_t summary_focus_ = 0; // 0..page_items-1 = cards, then prev/next/done
 		int reveal_focus_ = 0; // 0 = NEXT/SUMMARY, 1 = REVEAL ALL
 		labrador::Vector2F foil_tilt_ = labrador::Vector2F::zero;
+		std::uint64_t last_reload_gen_ = 0;
+		bool last_large_text_mode_ = false;
 	};
 }

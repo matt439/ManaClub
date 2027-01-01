@@ -135,18 +135,20 @@ namespace manaclub::game
 			labrador::FontHandle font,
 			int reward_currency,
 			const std::string& currency_name,
-			float max_width)
+			float max_width,
+			float camera_scale)
 		{
 			if (reward_currency <= 0)
 			{
 				return "PRACTICE";
 			}
 			const std::string full = "+" + std::to_string(reward_currency) + " " + currency_name;
-			if (resources.measure_text(font, full).x <= max_width)
+			if (measure_ui_text(resources, font, full, camera_scale).x <= max_width)
 			{
 				return full;
 			}
-			return truncate_text(resources, font, "+" + std::to_string(reward_currency), max_width);
+			return truncate_text(
+				resources, font, "+" + std::to_string(reward_currency), max_width, camera_scale);
 		}
 
 		void draw_checkmark(
@@ -183,7 +185,8 @@ namespace manaclub::game
 				resources,
 				font,
 				rect,
-				truncate_text(resources, font, label, std::max(4.0f, rect.width - 4.0f)),
+				truncate_text(
+					resources, font, label, std::max(4.0f, rect.width - 4.0f), list.camera().scale),
 				ink);
 		}
 
@@ -192,9 +195,9 @@ namespace manaclub::game
 			const std::string& puzzle_id) noexcept
 		{
 			const auto it = save.puzzle_best_actions.find(puzzle_id);
-			if (it == save.puzzle_best_actions.end() || it->second <= 0)
+			if (it == save.puzzle_best_actions.end() || it->second < 0)
 			{
-				return 0;
+				return -1;
 			}
 			return it->second;
 		}
@@ -221,6 +224,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->rebuild_filtered_puzzles();
+		this->last_reload_gen_ = this->session_->reload_generation();
 		this->session_->audio.request_bgm(BgmTrack::puzzle);
 		const int solved = this->count_solved_total();
 		const int total = static_cast<int>(this->session_->pack.puzzles.size());
@@ -236,6 +240,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->rebuild_filtered_puzzles();
+		this->last_reload_gen_ = this->session_->reload_generation();
 		this->session_->audio.request_bgm(BgmTrack::puzzle);
 		const int solved = this->count_solved_total();
 		const int total = static_cast<int>(this->session_->pack.puzzles.size());
@@ -246,13 +251,31 @@ namespace manaclub::game
 			prefix + "Duel Puzzles. " + std::to_string(solved) + " of " +
 			std::to_string(total) + " solved.",
 			false);
+		if (this->toast_timer_ <= 0.0f)
+		{
+			this->announce_puzzle_selection();
+		}
+	}
+
+	void PuzzleState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void PuzzleState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void PuzzleState::refresh_view()
 	{
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
@@ -457,13 +480,34 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const world::PuzzleDef& puzzle =
-			this->session_->pack.puzzles[this->filtered_indices_[list_idx]];
+		const std::size_t pack_idx = this->filtered_indices_[list_idx];
+		if (pack_idx >= this->session_->pack.puzzles.size())
+		{
+			return;
+		}
+		const world::PuzzleDef& puzzle = this->session_->pack.puzzles[pack_idx];
 		const bool solved = world::is_puzzle_solved(this->session_->save, puzzle.id);
-		const std::string status = solved ? "Solved. " : "Unsolved. ";
+		const int best_actions = best_puzzle_actions(this->session_->save, puzzle.id);
+		const bool par_achieved =
+			world::is_puzzle_par_achieved(this->session_->save, this->session_->pack, puzzle.id);
+		std::string details = solved ? "Solved. " : "Unsolved. ";
+		if (puzzle.par_actions > 0 && best_actions >= 0)
+		{
+			details += "Best " + std::to_string(best_actions) + " of par " +
+				std::to_string(puzzle.par_actions) +
+				(par_achieved ? ". Par achieved. " : ". ");
+		}
+		else if (puzzle.par_actions > 0)
+		{
+			details += "Par " + std::to_string(puzzle.par_actions) + ". ";
+		}
+		else if (best_actions >= 0)
+		{
+			details += "Best " + std::to_string(best_actions) + ". ";
+		}
 		this->session_->announce_accessibility(
 			puzzle.title + ". " + format_goal_line(puzzle) + ". " +
-			std::string(difficulty_short_label(puzzle.difficulty)) + ". " + status,
+			std::string(difficulty_short_label(puzzle.difficulty)) + ". " + details,
 			false);
 	}
 
@@ -542,7 +586,8 @@ namespace manaclub::game
 				this->session_->persist_save();
 				reward.currency_earned = earned;
 				reward.first_npc_win = !already_solved;
-				const bool met_par = (par_actions > 0 && action_count <= par_actions);
+				const bool met_par =
+					(par_actions > 0 && action_count >= 0 && action_count <= par_actions);
 				if (!already_solved && earned > 0)
 				{
 					this->show_toast(
@@ -571,6 +616,13 @@ namespace manaclub::game
 	void PuzzleState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		const std::uint64_t reload_gen = this->session_->reload_generation();
+		if (reload_gen != this->last_reload_gen_)
+		{
+			this->last_reload_gen_ = reload_gen;
+			this->refresh_view();
+			this->rebuild_filtered_puzzles();
+		}
 		this->anim_time_ += dt;
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -624,29 +676,34 @@ namespace manaclub::game
 		{
 			filter_delta -= 1;
 		}
-		if (kb.pressed(labrador::Key::digit_1))
+		if (kb.focused())
 		{
-			this->set_filter(PuzzleFilter::all);
-			return;
-		}
-		if (kb.pressed(labrador::Key::digit_2))
-		{
-			this->set_filter(PuzzleFilter::easy);
-			return;
-		}
-		if (kb.pressed(labrador::Key::digit_3))
-		{
-			this->set_filter(PuzzleFilter::medium);
-			return;
-		}
-		if (kb.pressed(labrador::Key::digit_4))
-		{
-			this->set_filter(PuzzleFilter::hard);
-			return;
+			if (kb.pressed(labrador::Key::digit_1))
+			{
+				this->set_filter(PuzzleFilter::all);
+				return;
+			}
+			if (kb.pressed(labrador::Key::digit_2))
+			{
+				this->set_filter(PuzzleFilter::easy);
+				return;
+			}
+			if (kb.pressed(labrador::Key::digit_3))
+			{
+				this->set_filter(PuzzleFilter::medium);
+				return;
+			}
+			if (kb.pressed(labrador::Key::digit_4))
+			{
+				this->set_filter(PuzzleFilter::hard);
+				return;
+			}
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (ptr.tap_released)
+		const bool tap_rel =
+			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
+		if (tap_rel)
 		{
 			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 			{
@@ -682,8 +739,12 @@ namespace manaclub::game
 					}
 					if (contains(puzzle_card_rect(slot), ptr.pos))
 					{
-						this->selected_slot_ = slot;
-						this->launch_puzzle(this->filtered_indices_[list_idx]);
+						const std::size_t pack_idx = this->filtered_indices_[list_idx];
+						if (pack_idx < this->session_->pack.puzzles.size())
+						{
+							this->selected_slot_ = slot;
+							this->launch_puzzle(pack_idx);
+						}
 						return;
 					}
 				}
@@ -717,13 +778,18 @@ namespace manaclub::game
 			const std::size_t list_idx = this->page_ * this->items_per_page() + this->selected_slot_;
 			if (list_idx < this->filtered_indices_.size())
 			{
-				this->launch_puzzle(this->filtered_indices_[list_idx]);
+				const std::size_t pack_idx = this->filtered_indices_[list_idx];
+				if (pack_idx < this->session_->pack.puzzles.size())
+				{
+					this->launch_puzzle(pack_idx);
+				}
 			}
 		}
 	}
 
-	void PuzzleState::on_window_size_changed(int, int)
+	void PuzzleState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
 	}
 
@@ -737,16 +803,20 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& pal = this->session_->palette;
+		const PaletteColours pal = this->session_->effective_palette();
 		const world::PackData& pack = this->session_->pack;
 		const world::CampaignSave& save = this->session_->save;
 		const labrador::FontHandle title_font = this->session_->title_font;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
+		const labrador::FontHandle eff_mono = route_accessible_font(mono_font);
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		const float focus_pulse = save.reduce_motion ? 0.0f : this->anim_time_;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 
 		list.set_viewport(this->viewport_);
 		list.set_camera(this->camera_);
+		const float cam_scale = list.camera().scale;
 		list.set_filter(labrador::TextureFilter::point);
 		list.draw_rect(
 			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
@@ -779,9 +849,9 @@ namespace manaclub::game
 		draw_centered_text(
 			list,
 			resources,
-			small_font,
+			eff_small,
 			labrador::RectangleF(20.0f, 35.0f, 248.0f, 14.0f),
-			truncate_text(resources, small_font, progress_text, 246.0f),
+			truncate_text(resources, eff_small, progress_text, 246.0f, cam_scale),
 			all_solved ? pal.accent : pal.text);
 
 		draw_panel(list, progress_bar_rect, pal.border, pal.panel_alt, 1.0f);
@@ -839,7 +909,7 @@ namespace manaclub::game
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				eff_small,
 				tab,
 				tab_labels[i],
 				active ? tab_accents[i] : pal.text_muted);
@@ -853,26 +923,26 @@ namespace manaclub::game
 			draw_centered_text(
 				list,
 				resources,
-				mono_font,
+				eff_mono,
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 82.0f, panel.width - 24.0f, 22.0f),
 				"NO PUZZLES AVAILABLE",
 				pal.accent);
 			const std::string wrapped = wrap_utf8_text(
 				resources,
-				route_accessible_font(small_font),
+				eff_small,
 				"This pack does not define any duel puzzles yet (puzzles.json).",
 				panel.width - 36.0f,
-				this->camera_.scale);
+				cam_scale);
 			draw_ui_text(
 				list,
-				small_font,
+				eff_small,
 				wrapped,
 				labrador::Vector2F(panel.x + 18.0f, panel.y + 114.0f),
 				pal.text);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				eff_small,
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 168.0f, panel.width - 24.0f, 16.0f),
 				"Try another pack or come back later.",
 				pal.text_muted);
@@ -886,14 +956,14 @@ namespace manaclub::game
 			draw_centered_text(
 				list,
 				resources,
-				mono_font,
+				eff_mono,
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 98.0f, panel.width - 24.0f, 22.0f),
 				empty_title,
 				pal.accent);
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				eff_small,
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 128.0f, panel.width - 24.0f, 18.0f),
 				"Try another difficulty tab.",
 				pal.text_muted);
@@ -909,11 +979,16 @@ namespace manaclub::game
 				{
 					break;
 				}
-				const world::PuzzleDef& puzzle = pack.puzzles[this->filtered_indices_[list_idx]];
+				const std::size_t pack_idx = this->filtered_indices_[list_idx];
+				if (pack_idx >= pack.puzzles.size())
+				{
+					continue;
+				}
+				const world::PuzzleDef& puzzle = pack.puzzles[pack_idx];
 				const bool solved = world::is_puzzle_solved(save, puzzle.id);
 				const bool has_par = (puzzle.par_actions > 0);
 				const int best_actions = best_puzzle_actions(save, puzzle.id);
-				const bool has_best = (best_actions > 0);
+				const bool has_best = (best_actions >= 0);
 				const bool par_achieved = world::is_puzzle_par_achieved(save, pack, puzzle.id);
 				const bool selected = (slot == this->selected_slot_);
 				const labrador::RectangleF card = puzzle_card_rect(slot);
@@ -939,14 +1014,14 @@ namespace manaclub::game
 				draw_ui_text(
 					list,
 					mono_font,
-					truncate_text(resources, mono_font, puzzle.title, title_max_w),
+					truncate_text(resources, mono_font, puzzle.title, title_max_w, cam_scale),
 					labrador::Vector2F(title_x, card.y + 3.0f),
 					solved ? (par_achieved ? pal.accent : pal.success) : (selected ? pal.accent : pal.text));
 
 				if (solved && par_achieved)
 				{
 					const labrador::RectangleF par_badge(card.x + card.width - 96.0f, card.y + 3.0f, 34.0f, 15.0f);
-					draw_pill(list, resources, small_font, par_badge, "PAR", pal.accent, pal.panel_alt, pal.accent);
+					draw_pill(list, resources, eff_small, par_badge, "PAR", pal.accent, pal.panel_alt, pal.accent);
 
 					const labrador::RectangleF badge(card.x + card.width - 58.0f, card.y + 3.0f, 50.0f, 15.0f);
 					draw_panel(list, badge, pal.success, pal.panel_alt, 1.0f);
@@ -958,7 +1033,7 @@ namespace manaclub::game
 					draw_centered_text(
 						list,
 						resources,
-						small_font,
+						eff_small,
 						labrador::RectangleF(badge.x + 12.0f, badge.y, badge.width - 14.0f, badge.height),
 						"DONE",
 						pal.success);
@@ -975,7 +1050,7 @@ namespace manaclub::game
 					draw_centered_text(
 						list,
 						resources,
-						small_font,
+						eff_small,
 						labrador::RectangleF(badge.x + 14.0f, badge.y, badge.width - 16.0f, badge.height),
 						"DONE",
 						pal.success);
@@ -984,16 +1059,16 @@ namespace manaclub::game
 				// Row 2: Explicit goal line tinted by goal kind (SURVIVE vs LETHAL).
 				draw_ui_text(
 					list,
-					small_font,
-					truncate_text(resources, small_font, format_goal_line(puzzle), 244.0f),
+					eff_small,
+					truncate_text(resources, eff_small, format_goal_line(puzzle), 244.0f, cam_scale),
 					labrador::Vector2F(title_x, card.y + 19.0f),
 					mode_col);
 
 				// Row 3: Short description.
 				draw_ui_text(
 					list,
-					small_font,
-					truncate_text(resources, small_font, puzzle.description, 244.0f),
+					eff_small,
+					truncate_text(resources, eff_small, puzzle.description, 244.0f, cam_scale),
 					labrador::Vector2F(title_x, card.y + 32.0f),
 					pal.text_muted);
 
@@ -1001,8 +1076,8 @@ namespace manaclub::game
 				const bool show_action_pill = (has_par || has_best);
 				const float pill_gap = show_action_pill ? 3.0f : 4.0f;
 				const char* mode_label = goal_badge_label(puzzle.goal);
-				const float mode_text_w = resources.measure_text(small_font, mode_label).x;
-				const float mode_w = std::clamp(std::ceil(mode_text_w) + 16.0f, 44.0f, 64.0f);
+				const float mode_text_w = measure_ui_text(resources, eff_small, mode_label, cam_scale).x;
+				const float mode_w = std::clamp(std::ceil(mode_text_w) + 16.0f, 44.0f, 70.0f);
 				const labrador::RectangleF mode_pill(title_x, card.y + 46.0f, mode_w, 16.0f);
 				draw_panel(list, mode_pill, mode_col, pal.bg, 1.0f);
 				draw_goal_glyph(
@@ -1013,10 +1088,15 @@ namespace manaclub::game
 				draw_centered_text(
 					list,
 					resources,
-					small_font,
+					eff_small,
 					labrador::RectangleF(
 						mode_pill.x + 10.0f, mode_pill.y, mode_pill.width - 12.0f, mode_pill.height),
-					truncate_text(resources, small_font, mode_label, std::max(12.0f, mode_pill.width - 12.0f)),
+					truncate_text(
+						resources,
+						eff_small,
+						mode_label,
+						std::max(12.0f, mode_pill.width - 12.0f),
+						cam_scale),
 					mode_col);
 
 				const float tier_w = show_action_pill ? 34.0f : 40.0f;
@@ -1024,24 +1104,25 @@ namespace manaclub::game
 				draw_pill(
 					list,
 					resources,
-					small_font,
+					eff_small,
 					tier_pill,
 					difficulty_short_label(puzzle.difficulty),
 					tier_col,
 					pal.bg,
 					tier_col);
 
+				const float card_right = card.x + card.width - 8.0f;
 				float reward_left_x = tier_pill.x + tier_pill.width + pill_gap;
 				if (show_action_pill)
 				{
 					std::string action_text;
-					float action_w = 50.0f;
+					float min_action_w = 50.0f;
 					labrador::Colour action_col = pal.text;
 					labrador::Colour action_border = pal.border;
 					if (has_par && has_best)
 					{
 						action_text = "BEST " + std::to_string(best_actions) + "/" + std::to_string(puzzle.par_actions);
-						action_w = 64.0f;
+						min_action_w = 64.0f;
 						if (par_achieved)
 						{
 							action_col = pal.accent;
@@ -1051,20 +1132,26 @@ namespace manaclub::game
 					else if (has_par)
 					{
 						action_text = "PAR " + std::to_string(puzzle.par_actions);
-						action_w = 46.0f;
+						min_action_w = 46.0f;
 						action_col = pal.accent;
 						action_border = pal.accent;
 					}
 					else
 					{
 						action_text = "BEST " + std::to_string(best_actions);
-						action_w = 50.0f;
+						min_action_w = 50.0f;
 					}
+					const float action_text_w =
+						std::ceil(measure_ui_text(resources, eff_small, action_text, cam_scale).x) + 8.0f;
+					const float max_action_w =
+						std::max(36.0f, (card_right - reward_left_x) - pill_gap - 44.0f);
+					const float eff_min_action_w = std::min(min_action_w, max_action_w);
+					const float action_w = std::clamp(action_text_w, eff_min_action_w, max_action_w);
 					const labrador::RectangleF action_pill(reward_left_x, card.y + 46.0f, action_w, 16.0f);
 					draw_pill(
 						list,
 						resources,
-						small_font,
+						eff_small,
 						action_pill,
 						action_text,
 						action_border,
@@ -1073,7 +1160,6 @@ namespace manaclub::game
 					reward_left_x = action_pill.x + action_pill.width + pill_gap;
 				}
 
-				const float card_right = card.x + card.width - 8.0f;
 				const float reward_w = show_action_pill
 					? std::max(40.0f, card_right - reward_left_x)
 					: std::min(120.0f, std::max(40.0f, card_right - reward_left_x));
@@ -1087,7 +1173,7 @@ namespace manaclub::game
 					draw_pill(
 						list,
 						resources,
-						small_font,
+						eff_small,
 						reward_pill,
 						"CLAIMED",
 						pal.success,
@@ -1098,16 +1184,17 @@ namespace manaclub::game
 				{
 					const std::string reward_text = format_reward_label(
 						resources,
-						small_font,
+						eff_small,
 						puzzle.reward_currency,
 						pack.currency_name,
-						reward_pill.width - 8.0f);
+						reward_pill.width - 8.0f,
+						cam_scale);
 					const labrador::Colour r_col =
 						(puzzle.reward_currency > 0) ? pal.accent : pal.text_muted;
 					draw_pill(
 						list,
 						resources,
-						small_font,
+						eff_small,
 						reward_pill,
 						reward_text,
 						r_col,
@@ -1117,7 +1204,7 @@ namespace manaclub::game
 
 				if (selected && this->session_->last_ui_input().show_focus_ring())
 				{
-					draw_focus_ring(list, card, pal, this->anim_time_);
+					draw_focus_ring(list, card, pal, focus_pulse);
 				}
 			}
 		}
@@ -1131,9 +1218,9 @@ namespace manaclub::game
 			draw_centered_text(
 				list,
 				resources,
-				small_font,
+				eff_small,
 				toast,
-				truncate_text(resources, small_font, this->toast_text_, toast.width - 12.0f),
+				truncate_text(resources, eff_small, this->toast_text_, toast.width - 12.0f, cam_scale),
 				toast_col);
 		}
 
@@ -1143,7 +1230,7 @@ namespace manaclub::game
 		draw_button(
 			list,
 			resources,
-			mono_font,
+			eff_mono,
 			offset_rect_y(prev_page_btn, eh),
 			"<",
 			pal,
@@ -1151,14 +1238,14 @@ namespace manaclub::game
 		draw_centered_text(
 			list,
 			resources,
-			mono_font,
+			eff_mono,
 			offset_rect_y(page_label_rect, eh),
 			std::to_string(this->page_ + 1) + " / " + std::to_string(pages),
 			pal.text);
 		draw_button(
 			list,
 			resources,
-			mono_font,
+			eff_mono,
 			offset_rect_y(next_page_btn, eh),
 			">",
 			pal,
@@ -1166,9 +1253,10 @@ namespace manaclub::game
 		draw_button(
 			list,
 			resources,
-			mono_font,
+			eff_mono,
 			offset_rect_y(back_btn, eh),
 			"BACK",
 			pal);
+		this->session_->draw_status_banner(list, resources, this->view_height_);
 	}
 }

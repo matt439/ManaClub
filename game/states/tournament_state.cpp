@@ -413,6 +413,7 @@ namespace manaclub::game
 		{
 			throw std::invalid_argument("TournamentState requires a non-null GameSession.");
 		}
+		this->last_reload_generation_ = this->session_->reload_generation();
 	}
 
 	TournamentState::TournamentState(
@@ -432,6 +433,8 @@ namespace manaclub::game
 		{
 			throw std::invalid_argument("TournamentState requires a non-null GameSession.");
 		}
+		this->owns_resume_checkpoint_ = this->has_active_cup_;
+		this->last_reload_generation_ = this->session_->reload_generation();
 
 		const bool challenge =
 			this->bracket_.format == world::TournamentFormat::daily_cup ||
@@ -473,6 +476,7 @@ namespace manaclub::game
 		this->pending_resume_sync_ = false;
 		this->scout_open_ = false;
 		this->confirm_switch_open_ = false;
+		this->last_reload_generation_ = this->session_->reload_generation();
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::cup);
@@ -501,10 +505,27 @@ namespace manaclub::game
 			false);
 	}
 
+	void TournamentState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void TournamentState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
+	}
+
 	void TournamentState::on_resume()
 	{
 		this->session_->stop_rumble();
 		this->refresh_view();
+		this->sync_reload_generation();
 		this->session_->audio.request_bgm(BgmTrack::cup);
 		if (this->pending_resume_sync_)
 		{
@@ -528,7 +549,7 @@ namespace manaclub::game
 		this->clamp_focus();
 	}
 
-	void TournamentState::save_tournament_resume() const
+	void TournamentState::save_tournament_resume()
 	{
 		if (this->session_ == nullptr || !this->session_->enable_saves ||
 			!this->has_active_cup_ || this->bracket_.finished)
@@ -538,13 +559,23 @@ namespace manaclub::game
 		try
 		{
 			const rules::ModifierFlags mods = this->active_cup_modifiers();
+			world::TournamentBracket saved_bracket = this->bracket_;
+			if (this->is_challenge_cup() && !this->use_loaner_deck_)
+			{
+				saved_bracket.loaner_deck_id.clear();
+				if (!saved_bracket.entrants.empty() && saved_bracket.entrants.front().is_player)
+				{
+					saved_bracket.entrants.front().deck_id.clear();
+				}
+			}
 			ResumeSnapshot snap;
 			snap.schema_version = current_resume_schema_version;
 			snap.pack_id = this->session_->pack.id;
-			snap.tournament = this->bracket_;
+			snap.tournament = std::move(saved_bracket);
 			snap.cup_modifier = single_legacy_modifier(mods);
 			snap.cup_modifiers = mods;
 			this->session_->model.save_resume(snap);
+			this->owns_resume_checkpoint_ = true;
 		}
 		catch (const std::exception&)
 		{
@@ -552,15 +583,34 @@ namespace manaclub::game
 		}
 	}
 
-	void TournamentState::clear_tournament_resume() const
+	void TournamentState::clear_tournament_resume()
 	{
-		if (this->session_ == nullptr || !this->session_->enable_saves)
+		if (this->session_ == nullptr || !this->session_->enable_saves ||
+			!this->owns_resume_checkpoint_)
 		{
 			return;
 		}
 		try
 		{
-			this->session_->model.clear_resume();
+			if (resume_snapshot_exists(this->session_->pack.id))
+			{
+				const std::optional<ResumeSnapshot> snap = this->session_->model.load_resume();
+				if (snap.has_value())
+				{
+					const bool is_tournament =
+						snap->tournament.has_value() &&
+						!snap->limited_run.has_value() &&
+						(!snap->duel_context.has_value() ||
+							snap->duel_context->kind == DuelResumeKind::tournament);
+					if (!is_tournament)
+					{
+						this->owns_resume_checkpoint_ = false;
+						return;
+					}
+					this->session_->model.clear_resume();
+				}
+			}
+			this->owns_resume_checkpoint_ = false;
 		}
 		catch (const std::exception&)
 		{
@@ -587,11 +637,64 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const PortraitView view = compute_portrait_view(
-			this->session_->app->resolution_manager()->resolution_vec());
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
+	}
+
+	void TournamentState::sync_reload_generation()
+	{
+		if (this->session_ == nullptr)
+		{
+			return;
+		}
+		const std::uint64_t gen = this->session_->reload_generation();
+		if (gen == this->last_reload_generation_)
+		{
+			return;
+		}
+		this->last_reload_generation_ = gen;
+		if (!this->bracket_.loaner_deck_id.empty() &&
+			world::find_deck(this->session_->pack, this->bracket_.loaner_deck_id) == nullptr)
+		{
+			this->bracket_.loaner_deck_id.clear();
+			this->use_loaner_deck_ = false;
+		}
+		if (this->scout_open_)
+		{
+			if (this->scout_is_legacy_)
+			{
+				if (this->scout_legacy_index_ >= this->bracket_.rounds.size())
+				{
+					this->scout_open_ = false;
+				}
+				else
+				{
+					this->scout_entrant_ = legacy_entrant_from_matchup(
+						this->bracket_.rounds[this->scout_legacy_index_],
+						static_cast<int>(this->scout_legacy_index_));
+					this->scout_report_ = this->build_scout_report_for_entrant(
+						this->scout_entrant_, &this->scout_deck_name_);
+				}
+			}
+			else if (const world::TournamentEntrant* e =
+				world::find_tournament_entrant(this->bracket_, this->scout_entrant_.seat))
+			{
+				this->scout_entrant_ = *e;
+				this->scout_report_ = this->build_scout_report_for_entrant(
+					this->scout_entrant_, &this->scout_deck_name_);
+			}
+			else
+			{
+				this->scout_open_ = false;
+			}
+		}
+		this->swiss_round_view_ = std::clamp(
+			this->swiss_round_view_,
+			0,
+			std::max(0, this->bracket_.total_rounds - 1));
+		this->clamp_focus();
 	}
 
 	bool TournamentState::is_format_locked() const noexcept
@@ -779,7 +882,12 @@ namespace manaclub::game
 		if (save.active_deck_slot >= 0 &&
 			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
 		{
-			return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].entries;
+			const world::CustomDeck& custom =
+				save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)];
+			if (world::validate_custom_deck(custom, save, this->session_->pack).valid)
+			{
+				return custom.entries;
+			}
 		}
 		return entries_from_card_list(
 			world::resolve_active_player_deck(save, this->session_->pack));
@@ -1085,6 +1193,7 @@ namespace manaclub::game
 
 	void TournamentState::cycle_scout_entrant(int delta)
 	{
+		const int saved_focus = std::clamp(this->scout_focus_, 0, 2);
 		if (this->scout_is_legacy_)
 		{
 			const int n = static_cast<int>(this->bracket_.rounds.size());
@@ -1095,6 +1204,7 @@ namespace manaclub::game
 			int next = (static_cast<int>(this->scout_legacy_index_) + delta) % n;
 			if (next < 0) next += n;
 			this->open_scout_for_legacy_round(static_cast<std::size_t>(next));
+			this->scout_focus_ = saved_focus;
 			return;
 		}
 		const int n = static_cast<int>(this->bracket_.entrants.size());
@@ -1114,6 +1224,7 @@ namespace manaclub::game
 		int next = (cur + delta) % n;
 		if (next < 0) next += n;
 		this->open_scout_for_seat(this->bracket_.entrants[static_cast<std::size_t>(next)].seat);
+		this->scout_focus_ = saved_focus;
 	}
 
 	void TournamentState::close_scout_modal()
@@ -1570,9 +1681,18 @@ namespace manaclub::game
 		ctx.player_deck_name = player_deck_name;
 		ctx.player_deck_cards = player_cards;
 		ctx.opp_deck_cards = opp_cards;
+		world::TournamentBracket saved_bracket = this->bracket_;
+		if (this->is_challenge_cup() && !this->use_loaner_deck_)
+		{
+			saved_bracket.loaner_deck_id.clear();
+			if (!saved_bracket.entrants.empty() && saved_bracket.entrants.front().is_player)
+			{
+				saved_bracket.entrants.front().deck_id.clear();
+			}
+		}
 		snap.duel_context = std::move(ctx);
 		snap.match_state = std::move(match);
-		snap.tournament = this->bracket_;
+		snap.tournament = std::move(saved_bracket);
 		snap.cup_modifier = compat_mod;
 		snap.cup_modifiers = active_mods;
 
@@ -1581,6 +1701,7 @@ namespace manaclub::game
 			try
 			{
 				this->session_->model.save_resume(snap);
+				this->owns_resume_checkpoint_ = true;
 			}
 			catch (const std::exception&)
 			{
@@ -1592,10 +1713,11 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 
+		auto finished_challenge_win = std::make_shared<bool>(false);
 		auto duel = DuelState::create_resumed(
 			this->session_,
 			std::move(snap),
-			[this, active_mods](int outcome) -> world::DuelRewardSummary
+			[this, active_mods, finished_challenge_win](int outcome) -> world::DuelRewardSummary
 			{
 				const bool is_legacy =
 					this->bracket_.format == world::TournamentFormat::legacy_4;
@@ -1611,6 +1733,8 @@ namespace manaclub::game
 				{
 					this->session_->save.modifier_cups_won += 1;
 				}
+				*finished_challenge_win =
+					this->bracket_.finished && this->bracket_.won && this->is_challenge_cup();
 				this->session_->persist_save();
 				this->pending_resume_sync_ = true;
 				if (this->bracket_.finished)
@@ -1652,9 +1776,21 @@ namespace manaclub::game
 			},
 			/*show_resumed_toast=*/false);
 		duel->set_resume_context(DuelResumeKind::tournament, this->bracket_.current_round);
-		duel->set_modifier(compat_mod);
-		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
+		duel->set_modifiers(active_mods);
+		duel->set_telemetry_callback([this, finished_challenge_win](const world::DuelTelemetry& tel)
 		{
+			if (*finished_challenge_win)
+			{
+				*finished_challenge_win = false;
+				this->bracket_.challenge_score = world::compute_challenge_cup_score(
+					this->bracket_, std::max(0, tel.final_player_life));
+				if (this->bracket_.format == world::TournamentFormat::daily_cup)
+				{
+					this->session_->save.daily_cup_best_score = std::max(
+						this->session_->save.daily_cup_best_score,
+						this->bracket_.challenge_score);
+				}
+			}
 			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
 			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
 			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
@@ -1692,6 +1828,7 @@ namespace manaclub::game
 	void TournamentState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		this->sync_reload_generation();
 		this->anim_time_ += dt;
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -1716,9 +1853,11 @@ namespace manaclub::game
 			{
 				this->confirm_switch_open_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->announce("Format switch cancelled.", false);
 				return;
 			}
-			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
 			{
 				this->confirm_switch_focus_ = 1 - this->confirm_switch_focus_;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -1729,14 +1868,17 @@ namespace manaclub::game
 			{
 				if (this->confirm_switch_focus_ == 1)
 				{
+					const world::TournamentFormat target = this->pending_format_;
 					this->clear_tournament_resume();
-					this->start_cup_for_format(this->pending_format_);
+					this->start_cup_for_format(target);
 					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->announce(std::string(format_tab_label(target)) + " selected.", false);
 				}
 				else
 				{
 					this->confirm_switch_open_ = false;
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->announce("Format switch cancelled.", false);
 				}
 				return;
 			}
@@ -1744,15 +1886,18 @@ namespace manaclub::game
 			{
 				if (contains(offset_rect_y(confirm_switch_btn_base, mid_eh), ptr.pos))
 				{
+					const world::TournamentFormat target = this->pending_format_;
 					this->clear_tournament_resume();
-					this->start_cup_for_format(this->pending_format_);
+					this->start_cup_for_format(target);
 					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->announce(std::string(format_tab_label(target)) + " selected.", false);
 				}
 				else if (contains(offset_rect_y(confirm_cancel_btn_base, mid_eh), ptr.pos) ||
 					!contains(offset_rect_y(confirm_modal_base, mid_eh), ptr.pos))
 				{
 					this->confirm_switch_open_ = false;
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->announce("Format switch cancelled.", false);
 				}
 			}
 			return;
@@ -1780,12 +1925,20 @@ namespace manaclub::game
 			{
 				this->scout_focus_ = (this->scout_focus_ + 2) % 3;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce(
+					this->scout_focus_ == 0 ? "Previous entrant."
+						: (this->scout_focus_ == 1 ? "Close." : "Next entrant."),
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::right))
 			{
 				this->scout_focus_ = (this->scout_focus_ + 1) % 3;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce(
+					this->scout_focus_ == 0 ? "Previous entrant."
+						: (this->scout_focus_ == 1 ? "Close." : "Next entrant."),
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
@@ -1827,18 +1980,21 @@ namespace manaclub::game
 			this->open_scout_for_next_opponent();
 			return;
 		}
-		if (kb.pressed(labrador::Key::m))
+		if (kb.pressed(labrador::Key::m) || ui.is_pressed(UiNavAction::alt_x))
 		{
 			if (this->is_challenge_cup() || this->bracket_.format == world::TournamentFormat::legacy_4)
 			{
-				this->show_toast(
-					world::format_modifiers_label(this->active_cup_modifiers()), 2.2f);
+				const std::string mods_label =
+					world::format_modifiers_label(this->active_cup_modifiers());
+				this->show_toast(mods_label, 2.2f);
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->announce("Active modifiers: " + mods_label + ".", false);
 			}
 			else if (this->is_format_locked())
 			{
 				this->show_toast("Finish cup to change mods!", 2.0f);
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->announce("Modifiers are locked while a cup is in progress.", true);
 			}
 			else if (this->focus_zone_ == FocusZone::modifiers)
 			{
@@ -2088,12 +2244,13 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& pal = this->session_->palette;
-		const labrador::FontHandle title_font = this->session_->title_font;
-		const labrador::FontHandle mono_font = this->session_->mono_font;
-		const labrador::FontHandle small_font = this->session_->small_font;
+		const PaletteColours pal = this->session_->effective_palette();
+		const labrador::FontHandle title_font = route_accessible_font(this->session_->title_font);
+		const labrador::FontHandle mono_font = route_accessible_font(this->session_->mono_font);
+		const labrador::FontHandle small_font = route_accessible_font(this->session_->small_font);
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float mid_eh = std::floor(eh * 0.5f);
+		const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const rules::ModifierFlags active_mods = this->active_cup_modifiers();
 		const bool mod_on = !active_mods.empty();
 		const bool locked = this->is_format_locked();
@@ -2149,11 +2306,14 @@ namespace manaclub::game
 		}
 		else
 		{
+			const int total_rounds = std::max(1, this->bracket_.total_rounds);
+			const int best_round_display =
+				std::min(std::max(0, this->session_->save.best_tournament_round), total_rounds);
 			stats_line =
 				"CUPS: " + std::to_string(this->session_->save.tournaments_won) +
 				"  |  MOD: " + std::to_string(this->session_->save.modifier_cups_won) +
-				"  |  BEST: R" + std::to_string(this->session_->save.best_tournament_round) +
-				"/" + std::to_string(std::max(1, this->bracket_.total_rounds));
+				"  |  BEST: R" + std::to_string(best_round_display) +
+				"/" + std::to_string(total_rounds);
 		}
 		draw_centered_text(
 			list, resources, small_font,
@@ -2172,7 +2332,7 @@ namespace manaclub::game
 				pal, true, is_sel, is_sel);
 			if (show_ring && this->focus_zone_ == FocusZone::format_tabs && this->focus_index_ == i)
 			{
-				draw_focus_ring(list, tab, pal, this->anim_time_);
+				draw_focus_ring(list, tab, pal, focus_pulse);
 			}
 		}
 
@@ -2207,7 +2367,7 @@ namespace manaclub::game
 				pal, can_swap, this->using_loaner_deck(), false);
 			if (show_ring && this->focus_zone_ == FocusZone::modifiers)
 			{
-				draw_focus_ring(list, challenge_loaner_btn, pal, this->anim_time_);
+				draw_focus_ring(list, challenge_loaner_btn, pal, focus_pulse);
 			}
 		}
 		else if (this->bracket_.format == world::TournamentFormat::legacy_4)
@@ -2231,7 +2391,7 @@ namespace manaclub::game
 					info.short_tag, pal, !locked, active, active);
 				if (show_ring && this->focus_zone_ == FocusZone::modifiers && this->focus_index_ == i)
 				{
-					draw_focus_ring(list, chip, pal, this->anim_time_);
+					draw_focus_ring(list, chip, pal, focus_pulse);
 				}
 			}
 		}
@@ -2280,7 +2440,7 @@ namespace manaclub::game
 					cleared ? pal.success : pal.accent);
 				if (show_ring && this->focus_zone_ == FocusZone::entrants && this->focus_index_ == i)
 				{
-					draw_focus_ring(list, card, pal, this->anim_time_);
+					draw_focus_ring(list, card, pal, focus_pulse);
 				}
 			}
 		}
@@ -2297,8 +2457,8 @@ namespace manaclub::game
 				this->swiss_sub_tab_ == SwissSubTab::pairings);
 			if (show_ring && this->focus_zone_ == FocusZone::content_sub)
 			{
-				if (this->focus_index_ == 0u) draw_focus_ring(list, swiss_tab_standings, pal, this->anim_time_);
-				else if (this->focus_index_ == 1u) draw_focus_ring(list, swiss_tab_pairings, pal, this->anim_time_);
+				if (this->focus_index_ == 0u) draw_focus_ring(list, swiss_tab_standings, pal, focus_pulse);
+				else if (this->focus_index_ == 1u) draw_focus_ring(list, swiss_tab_pairings, pal, focus_pulse);
 			}
 
 			if (this->swiss_sub_tab_ == SwissSubTab::standings)
@@ -2349,7 +2509,7 @@ namespace manaclub::game
 						pal.text_muted);
 					if (show_ring && this->focus_zone_ == FocusZone::entrants && this->focus_index_ == i)
 					{
-						draw_focus_ring(list, row, pal, this->anim_time_);
+						draw_focus_ring(list, row, pal, focus_pulse);
 					}
 				}
 
@@ -2409,8 +2569,8 @@ namespace manaclub::game
 				draw_button(list, resources, small_font, swiss_round_next_btn, ">", pal);
 				if (show_ring && this->focus_zone_ == FocusZone::content_sub)
 				{
-					if (this->focus_index_ == 2u) draw_focus_ring(list, swiss_round_prev_btn, pal, this->anim_time_);
-					else if (this->focus_index_ == 3u) draw_focus_ring(list, swiss_round_next_btn, pal, this->anim_time_);
+					if (this->focus_index_ == 2u) draw_focus_ring(list, swiss_round_prev_btn, pal, focus_pulse);
+					else if (this->focus_index_ == 3u) draw_focus_ring(list, swiss_round_next_btn, pal, focus_pulse);
 				}
 
 				std::size_t vis = 0;
@@ -2458,7 +2618,7 @@ namespace manaclub::game
 					{
 						if (show_ring && this->focus_zone_ == FocusZone::entrants && this->focus_index_ == hit_cursor)
 						{
-							draw_focus_ring(list, box_a, pal, this->anim_time_);
+							draw_focus_ring(list, box_a, pal, focus_pulse);
 						}
 						++hit_cursor;
 					}
@@ -2466,7 +2626,7 @@ namespace manaclub::game
 					{
 						if (show_ring && this->focus_zone_ == FocusZone::entrants && this->focus_index_ == hit_cursor)
 						{
-							draw_focus_ring(list, box_b, pal, this->anim_time_);
+							draw_focus_ring(list, box_b, pal, focus_pulse);
 						}
 						++hit_cursor;
 					}
@@ -2598,7 +2758,7 @@ namespace manaclub::game
 					{
 						if (show_ring && this->focus_zone_ == FocusZone::entrants && this->focus_index_ == hit_cursor)
 						{
-							draw_focus_ring(list, sr, pal, this->anim_time_);
+							draw_focus_ring(list, sr, pal, focus_pulse);
 						}
 						++hit_cursor;
 					}
@@ -2690,7 +2850,7 @@ namespace manaclub::game
 				pal, true, false, true);
 			if (show_ring && this->focus_zone_ == FocusZone::banner)
 			{
-				draw_focus_ring(list, banner, pal, this->anim_time_);
+				draw_focus_ring(list, banner, pal, focus_pulse);
 			}
 		}
 		else
@@ -2745,9 +2905,9 @@ namespace manaclub::game
 
 		if (show_ring && this->focus_zone_ == FocusZone::bottom_bar)
 		{
-			if (this->focus_index_ == 0u) draw_focus_ring(list, back_r, pal, this->anim_time_);
-			else if (this->focus_index_ == 1u) draw_focus_ring(list, scout_r, pal, this->anim_time_);
-			else draw_focus_ring(list, act_r, pal, this->anim_time_);
+			if (this->focus_index_ == 0u) draw_focus_ring(list, back_r, pal, focus_pulse);
+			else if (this->focus_index_ == 1u) draw_focus_ring(list, scout_r, pal, focus_pulse);
+			else draw_focus_ring(list, act_r, pal, focus_pulse);
 		}
 
 		// 7. Opponent Scouting Modal overlay.
@@ -2965,9 +3125,9 @@ namespace manaclub::game
 			draw_button(list, resources, mono_font, next_r, "NEXT", pal);
 			if (this->session_->last_ui_input().show_focus_ring())
 			{
-				if (this->scout_focus_ == 0) draw_focus_ring(list, prev_r, pal, this->anim_time_);
-				else if (this->scout_focus_ == 1) draw_focus_ring(list, close_r, pal, this->anim_time_);
-				else draw_focus_ring(list, next_r, pal, this->anim_time_);
+				if (this->scout_focus_ == 0) draw_focus_ring(list, prev_r, pal, focus_pulse);
+				else if (this->scout_focus_ == 1) draw_focus_ring(list, close_r, pal, focus_pulse);
+				else draw_focus_ring(list, next_r, pal, focus_pulse);
 			}
 		}
 
@@ -2996,7 +3156,7 @@ namespace manaclub::game
 				draw_focus_ring(
 					list,
 					this->confirm_switch_focus_ == 0 ? cancel_r : switch_r,
-					pal, this->anim_time_);
+					pal, focus_pulse);
 			}
 		}
 

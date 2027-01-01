@@ -490,14 +490,86 @@ namespace manaclub::game
 			labrador::FontHandle font,
 			int price,
 			const std::string& currency_name,
-			float max_width)
+			float max_width,
+			float camera_scale = 1.0f)
 		{
 			const std::string with_name = std::to_string(price) + " " + currency_name;
-			if (resources.measure_text(font, with_name).x <= max_width)
+			if (measure_ui_text(resources, font, with_name, camera_scale).x <= max_width)
 			{
 				return with_name;
 			}
 			return std::to_string(price);
+		}
+
+		std::optional<std::size_t> find_cosmetic_foil_card_index(
+			const world::PackData& pack,
+			world::CosmeticKind kind,
+			std::string_view target_card_id) noexcept
+		{
+			if (kind != world::CosmeticKind::foil_upgrade || target_card_id.empty())
+			{
+				return std::nullopt;
+			}
+			for (std::size_t ci = 0; ci < pack.cards.size(); ++ci)
+			{
+				if (pack.cards[ci].id == target_card_id)
+				{
+					return ci;
+				}
+			}
+			return std::nullopt;
+		}
+
+		struct ShopNavLayout
+		{
+			bool has_deals = false;
+			bool has_deal_pager = false;
+			std::size_t deal_start = 0;
+			std::size_t vis_deals = 0;
+			std::size_t deal_pager_slots = 0;
+			std::size_t deal_nav_slots = 0;
+			bool has_banner = false;
+			std::size_t bonus_count = 0;
+			std::size_t bonus_nav_slots = 0;
+			std::size_t singles_top_slots = 0;
+			std::size_t start_idx = 0;
+			std::size_t vis_count = 0;
+			std::size_t nav_slots = 1;
+		};
+
+		ShopNavLayout build_shop_nav_layout(
+			bool is_packs_tab,
+			bool is_singles_tab,
+			std::size_t deal_count,
+			std::size_t deal_page,
+			std::size_t deal_pages,
+			std::size_t bonus_count,
+			std::size_t total_items,
+			std::size_t active_page,
+			std::size_t per_page) noexcept
+		{
+			ShopNavLayout layout;
+			layout.has_deals = is_packs_tab && (deal_count > 0u);
+			layout.has_deal_pager = layout.has_deals && (deal_pages > 1u);
+			layout.deal_start = deal_page * deals_per_row;
+			layout.vis_deals = (layout.has_deals && deal_count > layout.deal_start)
+				? std::min(deals_per_row, deal_count - layout.deal_start)
+				: 0u;
+			layout.deal_pager_slots = layout.has_deal_pager ? 2u : 0u;
+			layout.deal_nav_slots = layout.has_deals
+				? (layout.deal_pager_slots + 1u + layout.vis_deals)
+				: 0u;
+			layout.bonus_count = bonus_count;
+			layout.has_banner = is_packs_tab && (bonus_count > 0u);
+			layout.bonus_nav_slots = layout.has_banner ? (bonus_count > 1u ? 2u : 1u) : 0u;
+			layout.singles_top_slots = is_singles_tab ? 2u : 0u;
+			layout.start_idx = active_page * per_page;
+			layout.vis_count = (total_items > layout.start_idx)
+				? std::min(per_page, total_items - layout.start_idx)
+				: 0u;
+			layout.nav_slots = layout.deal_nav_slots + layout.bonus_nav_slots +
+				layout.singles_top_slots + layout.vis_count + 1u;
+			return layout;
 		}
 
 		labrador::Colour parse_cosmetic_hex(
@@ -677,31 +749,288 @@ namespace manaclub::game
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
 		this->toast_is_success_ = false;
+		this->seen_reload_generation_ = this->session_->reload_generation();
 		this->session_->stop_rumble();
 		this->rebuild_deals();
 		this->rebuild_filtered_singles();
 		this->rebuild_cosmetic_items();
+		this->clamp_all_pages();
 		this->refresh_view();
+		this->session_->announce_accessibility(
+			"Booster shop. " + std::to_string(this->session_->save.currency) + " " +
+			this->session_->pack.currency_name + ", " +
+			std::to_string(this->session_->save.crafting_shards) + " Crafting Shards. Focus: " +
+			this->describe_focus_item(),
+			false);
+	}
+
+	void ShopState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void ShopState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void ShopState::on_resume()
 	{
 		this->session_->stop_rumble();
-		this->rebuild_deals();
-		this->rebuild_filtered_singles();
-		this->rebuild_cosmetic_items();
-		this->clamp_page();
-		this->refresh_view();
+		this->sync_hot_reload();
+		this->session_->announce_accessibility(
+			"Shop resumed. Focus: " + this->describe_focus_item(),
+			false);
 	}
 
 	void ShopState::refresh_view()
 	{
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
+	}
+
+	void ShopState::sync_hot_reload()
+	{
+		this->seen_reload_generation_ = this->session_->reload_generation();
+		this->rebuild_deals();
+		this->rebuild_filtered_singles();
+		this->rebuild_cosmetic_items();
+		this->clamp_all_pages();
+		this->refresh_view();
+		const world::PackData& pack = this->session_->pack;
+		if (this->inspected_card_index_.has_value())
+		{
+			if (*this->inspected_card_index_ >= pack.cards.size())
+			{
+				this->close_inspector();
+			}
+			else if (const labrador::RenderResources* resources = this->session_->app->render_resources())
+			{
+				const rules::CardDef& card = pack.cards[*this->inspected_card_index_];
+				this->inspected_wrapped_rules_ = wrap_utf8_text(
+					*resources, route_accessible_font(this->session_->mono_font),
+					card.rules_text, 218.0f, this->camera_.scale);
+				this->inspected_wrapped_flavor_ = wrap_utf8_text(
+					*resources, route_accessible_font(this->session_->small_font),
+					card.flavor_text, 218.0f, this->camera_.scale);
+			}
+		}
+		if (this->pending_salvage_card_index_.has_value() &&
+			*this->pending_salvage_card_index_ >= pack.cards.size())
+		{
+			this->cancel_salvage_single();
+		}
+	}
+
+	void ShopState::clamp_all_pages() noexcept
+	{
+		this->clamp_deal_page();
+		const std::size_t pack_per_page =
+			(this->deals_.empty() && this->session_->save.pending_bonus_boosters.empty())
+				? packs_per_page_full
+				: packs_per_page_compact;
+		const std::size_t pack_pages = this->session_->pack.boosters.empty()
+			? 1u
+			: (this->session_->pack.boosters.size() + pack_per_page - 1u) / pack_per_page;
+		if (this->packs_page_ >= pack_pages)
+		{
+			this->packs_page_ = pack_pages - 1u;
+		}
+		const std::size_t single_pages = this->filtered_singles_.empty()
+			? 1u
+			: (this->filtered_singles_.size() + singles_per_page - 1u) / singles_per_page;
+		if (this->singles_page_ >= single_pages)
+		{
+			this->singles_page_ = single_pages - 1u;
+		}
+		const std::size_t cosmetic_pages = this->cosmetic_items_.empty()
+			? 1u
+			: (this->cosmetic_items_.size() + cosmetics_per_page - 1u) / cosmetics_per_page;
+		if (this->cosmetics_page_ >= cosmetic_pages)
+		{
+			this->cosmetics_page_ = cosmetic_pages - 1u;
+		}
+	}
+
+	std::string ShopState::describe_focus_item() const
+	{
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		std::size_t total_items = 0;
+		switch (this->tab_)
+		{
+		case ShopTab::packs: total_items = pack.boosters.size(); break;
+		case ShopTab::singles: total_items = this->filtered_singles_.size(); break;
+		case ShopTab::cosmetics: total_items = this->cosmetic_items_.size(); break;
+		}
+		const ShopNavLayout nav = build_shop_nav_layout(
+			this->tab_ == ShopTab::packs,
+			this->tab_ == ShopTab::singles,
+			this->deals_.size(),
+			this->deal_page_,
+			this->deal_page_count(),
+			save.pending_bonus_boosters.size(),
+			total_items,
+			this->active_page(),
+			this->items_per_page());
+
+		if (this->tab_ == ShopTab::packs)
+		{
+			if (nav.has_deals && nav.has_deal_pager && this->focus_index_ == 0u)
+			{
+				return "Previous deals page (" + std::to_string(this->deal_page_ + 1u) +
+					" of " + std::to_string(this->deal_page_count()) + ")";
+			}
+			if (nav.has_deals && nav.has_deal_pager && this->focus_index_ == 1u)
+			{
+				return "Next deals page (" + std::to_string(this->deal_page_ + 1u) +
+					" of " + std::to_string(this->deal_page_count()) + ")";
+			}
+			if (nav.has_deals && this->focus_index_ == nav.deal_pager_slots)
+			{
+				const int fee = std::max(0, pack.shop_deals.reroll_cost);
+				return fee > 0
+					? ("Reroll deals, " + std::to_string(fee) + " " + pack.currency_name)
+					: "Reroll deals, free";
+			}
+			if (nav.has_deals && this->focus_index_ < nav.deal_nav_slots)
+			{
+				const std::size_t deal_idx = nav.deal_start + (this->focus_index_ - nav.deal_pager_slots - 1u);
+				if (deal_idx < this->deals_.size())
+				{
+					const world::ShopDeal& deal = this->deals_[deal_idx];
+					const bool sold_out = deal.sold_out || world::is_shop_deal_purchased(save, deal);
+					return sold_out
+						? (deal.label + ", sold out")
+						: (deal.label + ", " + std::to_string(deal.discount_percent) + "% off, " +
+							std::to_string(deal.sale_price) + " " + pack.currency_name);
+				}
+			}
+			const std::size_t after_deals = (this->focus_index_ >= nav.deal_nav_slots)
+				? (this->focus_index_ - nav.deal_nav_slots)
+				: 0u;
+			if (nav.has_banner && after_deals == 0u)
+			{
+				return nav.bonus_count > 1u ? "Open 1 free bonus booster" : "Open free bonus booster";
+			}
+			if (nav.has_banner && nav.bonus_count > 1u && after_deals == 1u)
+			{
+				return "Open all " + std::to_string(nav.bonus_count) + " bonus boosters";
+			}
+			if (after_deals >= nav.bonus_nav_slots)
+			{
+				const std::size_t item_i = after_deals - nav.bonus_nav_slots;
+				if (item_i < nav.vis_count && (nav.start_idx + item_i) < pack.boosters.size())
+				{
+					const world::BoosterDef& booster = pack.boosters[nav.start_idx + item_i];
+					if (!world::is_booster_unlocked(save, pack, booster))
+					{
+						return booster.name + ", locked, " + format_badge_requirement(booster.required_badges);
+					}
+					const int price = world::booster_bulk_price(booster, this->booster_qty_);
+					return booster.name + ", " + std::to_string(this->booster_qty_) + "x, " +
+						std::to_string(price) + " " + pack.currency_name;
+				}
+			}
+			return "Back";
+		}
+
+		if (this->tab_ == ShopTab::singles)
+		{
+			if (this->focus_index_ == 0u)
+			{
+				return this->missing_only_ ? "Missing filter on" : "Missing filter off";
+			}
+			if (this->focus_index_ == 1u)
+			{
+				const int surplus = count_surplus_copies(save, pack);
+				return surplus > 0
+					? ("Salvage " + std::to_string(surplus) + " extra copies")
+					: "No extra copies to salvage";
+			}
+			const std::size_t row_i = this->focus_index_ - nav.singles_top_slots;
+			if (row_i < nav.vis_count && (nav.start_idx + row_i) < this->filtered_singles_.size())
+			{
+				const std::size_t card_idx = this->filtered_singles_[nav.start_idx + row_i];
+				if (card_idx < pack.cards.size())
+				{
+					const rules::CardDef& card = pack.cards[card_idx];
+					const int owned = world::owned_card_count(save, pack, card.id);
+					const int max_copies = std::max(1, pack.max_copies_per_card);
+					const int price = world::single_card_price(pack, card);
+					const int craft_cost = world::single_card_craft_cost(pack, card);
+					return card.name + ", owned " + std::to_string(owned) + " of " +
+						std::to_string(max_copies) + ", buy " + std::to_string(price) + " " +
+						pack.currency_name + ", craft " + std::to_string(craft_cost) + " Crafting Shards";
+				}
+			}
+			return "Back";
+		}
+
+		if (this->focus_index_ < nav.vis_count &&
+			(nav.start_idx + this->focus_index_) < this->cosmetic_items_.size())
+		{
+			const CosmeticShopItem item = this->cosmetic_items_[nav.start_idx + this->focus_index_];
+			if (item.kind == CosmeticShopItemKind::late_booster && item.source_index < pack.boosters.size())
+			{
+				const world::BoosterDef& booster = pack.boosters[item.source_index];
+				if (!world::is_booster_unlocked(save, pack, booster))
+				{
+					return booster.name + ", locked, " + format_badge_requirement(booster.required_badges);
+				}
+				return booster.name + ", " + std::to_string(booster.price) + " " + pack.currency_name;
+			}
+			if (item.kind == CosmeticShopItemKind::foil_upgrade && item.source_index < pack.cards.size())
+			{
+				const rules::CardDef& card = pack.cards[item.source_index];
+				const bool foiled = world::is_card_foiled(save, card.id);
+				return foiled
+					? (card.name + ", foil owned")
+					: (card.name + ", foil upgrade, " +
+						std::to_string(world::foil_upgrade_price(pack, card)) + " " + pack.currency_name);
+			}
+			if (item.kind == CosmeticShopItemKind::cosmetic_def && item.source_index < pack.cosmetics.size())
+			{
+				const world::CosmeticDef& def = pack.cosmetics[item.source_index];
+				const bool unlocked = world::is_cosmetic_unlocked(save, pack, def.id);
+				const bool equipped =
+					(def.kind == world::CosmeticKind::playmat && save.equipped_playmat_id == def.id) ||
+					(def.kind == world::CosmeticKind::card_back && save.equipped_card_back_id == def.id) ||
+					(def.kind == world::CosmeticKind::avatar && save.equipped_avatar_id == def.id);
+				std::string desc = def.name + ", " + cosmetic_kind_label(def.kind);
+				if (equipped)
+				{
+					desc += ", equipped";
+				}
+				else if (unlocked)
+				{
+					desc += ", unlocked";
+				}
+				else if (world::earned_regular_badge_count(save, pack) < def.required_badges)
+				{
+					desc += ", locked, " + format_badge_requirement(def.required_badges);
+				}
+				else
+				{
+					desc += ", " + std::to_string(def.price) + " " + pack.currency_name;
+				}
+				return desc;
+			}
+		}
+		return "Back";
+	}
+
+	void ShopState::announce_focus() const
+	{
+		this->session_->announce_accessibility(this->describe_focus_item(), false);
 	}
 
 	void ShopState::set_tab(ShopTab tab)
@@ -728,6 +1057,12 @@ namespace manaclub::game
 		}
 		this->clamp_page();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		const char* tab_name = (tab == ShopTab::packs)
+			? "Packs tab"
+			: ((tab == ShopTab::singles) ? "Singles tab" : "Cosmetics tab");
+		this->session_->announce_accessibility(
+			std::string(tab_name) + ". Focus: " + this->describe_focus_item(),
+			false);
 	}
 
 	void ShopState::cycle_tab(int delta)
@@ -767,6 +1102,9 @@ namespace manaclub::game
 		}
 		this->booster_qty_ = qty;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Booster quantity " + std::to_string(qty) + "x",
+			false);
 	}
 
 	void ShopState::set_color_filter(std::optional<rules::ManaColor> color)
@@ -780,6 +1118,11 @@ namespace manaclub::game
 		this->close_inspector();
 		this->rebuild_filtered_singles();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			color.has_value()
+				? ("Color filter " + std::string(1, rules::to_char(*color)))
+				: "Color filter all",
+			false);
 	}
 
 	void ShopState::toggle_missing_filter()
@@ -789,6 +1132,9 @@ namespace manaclub::game
 		this->close_inspector();
 		this->rebuild_filtered_singles();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			this->missing_only_ ? "Missing filter on" : "Missing filter off",
+			false);
 	}
 
 	void ShopState::set_cosmetic_filter(CosmeticFilter filter)
@@ -803,6 +1149,18 @@ namespace manaclub::game
 		this->close_inspector();
 		this->rebuild_cosmetic_items();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		constexpr std::array<const char*, 6> names = {{
+			"All cosmetics",
+			"Playmats",
+			"Card backs",
+			"Avatars",
+			"Foils",
+			"Late boosters",
+		}};
+		const std::size_t idx = std::min<std::size_t>(
+			static_cast<std::size_t>(filter),
+			names.size() - 1u);
+		this->session_->announce_accessibility(names[idx], false);
 	}
 
 	void ShopState::rebuild_deals()
@@ -844,6 +1202,10 @@ namespace manaclub::game
 		}
 		this->deal_page_ = static_cast<std::size_t>(next);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Deals page " + std::to_string(this->deal_page_ + 1u) +
+			" of " + std::to_string(pages),
+			false);
 	}
 
 	void ShopState::rebuild_filtered_singles()
@@ -1068,6 +1430,9 @@ namespace manaclub::game
 		}
 		page = static_cast<std::size_t>(next);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Page " + std::to_string(page + 1u) + " of " + std::to_string(pages),
+			false);
 	}
 
 	void ShopState::show_toast(std::string message, bool is_success)
@@ -1075,6 +1440,7 @@ namespace manaclub::game
 		this->toast_text_ = std::move(message);
 		this->toast_timer_ = toast_duration_sec;
 		this->toast_is_success_ = is_success;
+		this->session_->announce_accessibility(this->toast_text_, !is_success);
 	}
 
 	void ShopState::open_inspector(std::size_t pack_card_index)
@@ -1094,6 +1460,9 @@ namespace manaclub::game
 			*resources, route_accessible_font(this->session_->small_font),
 			card.flavor_text, 218.0f, this->camera_.scale);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Inspecting " + card.name + ". Focus: Close.",
+			false);
 	}
 
 	void ShopState::close_inspector() noexcept
@@ -1452,6 +1821,9 @@ namespace manaclub::game
 		this->pending_salvage_card_index_ = pack_card_index;
 		this->salvage_confirm_focus_ = 1; // default CANCEL
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->session_->announce_accessibility(
+			"Salvage 1 copy of " + card.name + "? Focus: Cancel.",
+			true);
 	}
 
 	void ShopState::confirm_salvage_single()
@@ -1643,6 +2015,10 @@ namespace manaclub::game
 	void ShopState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
+		if (this->seen_reload_generation_ != this->session_->reload_generation())
+		{
+			this->sync_hot_reload();
+		}
 		this->pulse_time_ += dt;
 		if (this->toast_timer_ > 0.0f)
 		{
@@ -1674,6 +2050,7 @@ namespace manaclub::game
 			{
 				this->cancel_salvage_single();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility("Salvage cancelled", false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
@@ -1681,6 +2058,9 @@ namespace manaclub::game
 			{
 				this->salvage_confirm_focus_ = 1 - this->salvage_confirm_focus_;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(
+					this->salvage_confirm_focus_ == 0 ? "Salvage" : "Cancel",
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
@@ -1693,6 +2073,7 @@ namespace manaclub::game
 				{
 					this->cancel_salvage_single();
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility("Salvage cancelled", false);
 				}
 				return;
 			}
@@ -1706,6 +2087,7 @@ namespace manaclub::game
 				{
 					this->cancel_salvage_single();
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility("Salvage cancelled", false);
 				}
 			}
 			return;
@@ -1715,22 +2097,35 @@ namespace manaclub::game
 		{
 			const std::size_t card_idx = *this->inspected_card_index_;
 			const InspectorBarLayout bar = shop_inspector_bar_layout(this->view_height_);
+			auto announce_inspector_focus = [this]()
+			{
+				const char* lbl = "Close";
+				if (this->inspector_action_focus_ == 0) lbl = "Buy";
+				else if (this->inspector_action_focus_ == 1) lbl = "Craft";
+				else if (this->inspector_action_focus_ == 2) lbl = "Salvage";
+				this->session_->announce_accessibility(lbl, false);
+			};
 			if (back_requested)
 			{
 				this->close_inspector();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility(
+					"Inspector closed. Focus: " + this->describe_focus_item(),
+					false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::left))
 			{
 				this->inspector_action_focus_ = (this->inspector_action_focus_ + 3) % 4;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				announce_inspector_focus();
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::right))
 			{
 				this->inspector_action_focus_ = (this->inspector_action_focus_ + 1) % 4;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				announce_inspector_focus();
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
@@ -1743,6 +2138,9 @@ namespace manaclub::game
 				default:
 					this->close_inspector();
 					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->session_->announce_accessibility(
+						"Inspector closed. Focus: " + this->describe_focus_item(),
+						false);
 					return;
 				}
 			}
@@ -1765,6 +2163,9 @@ namespace manaclub::game
 				}
 				this->close_inspector();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->session_->announce_accessibility(
+					"Inspector closed. Focus: " + this->describe_focus_item(),
+					false);
 			}
 			return;
 		}
@@ -1781,18 +2182,6 @@ namespace manaclub::game
 		}
 
 		int page_delta = 0;
-		const bool has_deals = (this->tab_ == ShopTab::packs) && !this->deals_.empty();
-		const std::size_t deal_start = this->deal_page_ * deals_per_row;
-		const std::size_t vis_deals = (has_deals && this->deals_.size() > deal_start)
-			? std::min(deals_per_row, this->deals_.size() - deal_start)
-			: 0u;
-		const std::size_t deal_nav_slots = has_deals ? (vis_deals + 1u) : 0u; // visible deals + REROLL
-
-		const std::size_t bonus_count = this->session_->save.pending_bonus_boosters.size();
-		const bool has_banner = (this->tab_ == ShopTab::packs) && (bonus_count > 0);
-		const std::size_t bonus_nav_slots = has_banner ? (bonus_count > 1u ? 2u : 1u) : 0u;
-		const std::size_t singles_salvage_slots = (this->tab_ == ShopTab::singles) ? 1u : 0u;
-
 		const std::size_t per_page = this->items_per_page();
 		std::size_t total_items = 0;
 		switch (this->tab_)
@@ -1801,13 +2190,25 @@ namespace manaclub::game
 		case ShopTab::singles: total_items = this->filtered_singles_.size(); break;
 		case ShopTab::cosmetics: total_items = this->cosmetic_items_.size(); break;
 		}
-		const std::size_t start_idx = this->active_page() * per_page;
-		const std::size_t vis_count = (total_items > start_idx)
-			? std::min(per_page, total_items - start_idx)
-			: 0u;
+		const ShopNavLayout nav = build_shop_nav_layout(
+			this->tab_ == ShopTab::packs,
+			this->tab_ == ShopTab::singles,
+			this->deals_.size(),
+			this->deal_page_,
+			this->deal_page_count(),
+			this->session_->save.pending_bonus_boosters.size(),
+			total_items,
+			this->active_page(),
+			per_page);
+		const bool has_deals = nav.has_deals;
+		const bool has_banner = nav.has_banner;
+		const std::size_t bonus_count = nav.bonus_count;
+		const std::size_t vis_deals = nav.vis_deals;
+		const std::size_t deal_start = nav.deal_start;
+		const std::size_t start_idx = nav.start_idx;
+		const std::size_t vis_count = nav.vis_count;
+		const std::size_t nav_slots = nav.nav_slots;
 
-		const std::size_t nav_slots =
-			deal_nav_slots + bonus_nav_slots + singles_salvage_slots + vis_count + 1u; // +1 BACK
 		if (this->focus_index_ >= nav_slots)
 		{
 			this->focus_index_ = 0;
@@ -1817,12 +2218,14 @@ namespace manaclub::game
 		{
 			this->focus_index_ = (this->focus_index_ + nav_slots - 1u) % nav_slots;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus();
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
 			this->focus_index_ = (this->focus_index_ + 1u) % nav_slots;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus();
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::left))
@@ -1833,12 +2236,26 @@ namespace manaclub::game
 		{
 			page_delta += 1;
 		}
+		if (page_delta != 0 && nav.has_deal_pager && this->focus_index_ < nav.deal_nav_slots)
+		{
+			this->step_deal_page(page_delta);
+			const std::size_t new_deal_start = this->deal_page_ * deals_per_row;
+			const std::size_t new_vis_deals = (this->deals_.size() > new_deal_start)
+				? std::min(deals_per_row, this->deals_.size() - new_deal_start)
+				: 0u;
+			const std::size_t max_deal_focus = nav.deal_pager_slots + new_vis_deals;
+			if (this->focus_index_ > max_deal_focus)
+			{
+				this->focus_index_ = max_deal_focus;
+			}
+			return;
+		}
 		if (ui.is_pressed(UiNavAction::alt_x))
 		{
-			if (this->tab_ == ShopTab::singles && this->focus_index_ >= 1u)
+			if (this->tab_ == ShopTab::singles && this->focus_index_ >= nav.singles_top_slots)
 			{
-				const std::size_t row_i = this->focus_index_ - 1u;
-				if (row_i < vis_count)
+				const std::size_t row_i = this->focus_index_ - nav.singles_top_slots;
+				if (row_i < vis_count && (start_idx + row_i) < this->filtered_singles_.size())
 				{
 					this->open_inspector(this->filtered_singles_[start_idx + row_i]);
 					return;
@@ -1846,11 +2263,29 @@ namespace manaclub::game
 			}
 			else if (this->tab_ == ShopTab::cosmetics && this->focus_index_ < vis_count)
 			{
-				const CosmeticShopItem& item = this->cosmetic_items_[start_idx + this->focus_index_];
-				if (item.kind == CosmeticShopItemKind::foil_upgrade)
+				const std::size_t item_idx = start_idx + this->focus_index_;
+				if (item_idx < this->cosmetic_items_.size())
 				{
-					this->open_inspector(item.source_index);
-					return;
+					const CosmeticShopItem& item = this->cosmetic_items_[item_idx];
+					if (item.kind == CosmeticShopItemKind::foil_upgrade &&
+						item.source_index < this->session_->pack.cards.size())
+					{
+						this->open_inspector(item.source_index);
+						return;
+					}
+					if (item.kind == CosmeticShopItemKind::cosmetic_def &&
+						item.source_index < this->session_->pack.cosmetics.size())
+					{
+						const world::CosmeticDef& def =
+							this->session_->pack.cosmetics[item.source_index];
+						if (const auto card_idx = find_cosmetic_foil_card_index(
+								this->session_->pack, def.kind, def.target_card_id);
+							card_idx.has_value())
+						{
+							this->open_inspector(*card_idx);
+							return;
+						}
+					}
 				}
 			}
 		}
@@ -1892,17 +2327,30 @@ namespace manaclub::game
 		{
 			if (this->tab_ == ShopTab::packs)
 			{
-				if (this->focus_index_ < vis_deals)
+				if (has_deals && nav.has_deal_pager && this->focus_index_ == 0u)
 				{
-					this->buy_deal(deal_start + this->focus_index_);
+					this->step_deal_page(-1);
 					return;
 				}
-				if (has_deals && this->focus_index_ == vis_deals)
+				if (has_deals && nav.has_deal_pager && this->focus_index_ == 1u)
+				{
+					this->step_deal_page(1);
+					return;
+				}
+				if (has_deals && this->focus_index_ == nav.deal_pager_slots)
 				{
 					this->reroll_deals();
+					this->focus_index_ = (!this->deals_.empty() && this->deal_page_count() > 1u)
+						? 2u
+						: 0u;
 					return;
 				}
-				const std::size_t after_deals = this->focus_index_ - deal_nav_slots;
+				if (has_deals && this->focus_index_ < nav.deal_nav_slots)
+				{
+					this->buy_deal(deal_start + (this->focus_index_ - nav.deal_pager_slots - 1u));
+					return;
+				}
+				const std::size_t after_deals = this->focus_index_ - nav.deal_nav_slots;
 				if (has_banner && after_deals == 0u)
 				{
 					this->open_free_bonus_booster();
@@ -1913,7 +2361,7 @@ namespace manaclub::game
 					this->open_all_bonus_boosters();
 					return;
 				}
-				const std::size_t item_i = after_deals - bonus_nav_slots;
+				const std::size_t item_i = after_deals - nav.bonus_nav_slots;
 				if (item_i < vis_count)
 				{
 					this->buy_booster(start_idx + item_i);
@@ -1925,10 +2373,15 @@ namespace manaclub::game
 			{
 				if (this->focus_index_ == 0u)
 				{
+					this->toggle_missing_filter();
+					return;
+				}
+				if (this->focus_index_ == 1u)
+				{
 					this->salvage_surplus();
 					return;
 				}
-				const std::size_t row_i = this->focus_index_ - 1u;
+				const std::size_t row_i = this->focus_index_ - nav.singles_top_slots;
 				if (row_i < vis_count)
 				{
 					this->buy_single(this->filtered_singles_[start_idx + row_i]);
@@ -2126,26 +2579,24 @@ namespace manaclub::game
 						return;
 					}
 					if (this->cosmetic_items_[item_idx].kind == CosmeticShopItemKind::foil_upgrade &&
+						this->cosmetic_items_[item_idx].source_index < this->session_->pack.cards.size() &&
 						contains(cosmetic_inspect_rect(row), ptr.pos))
 					{
 						this->open_inspector(this->cosmetic_items_[item_idx].source_index);
 						return;
 					}
 					if (this->cosmetic_items_[item_idx].kind == CosmeticShopItemKind::cosmetic_def &&
+						this->cosmetic_items_[item_idx].source_index < this->session_->pack.cosmetics.size() &&
 						contains(cosmetic_inspect_rect(row), ptr.pos))
 					{
 						const world::CosmeticDef& def =
 							this->session_->pack.cosmetics[this->cosmetic_items_[item_idx].source_index];
-						if (def.kind == world::CosmeticKind::foil_upgrade && !def.target_card_id.empty())
+						if (const auto card_idx = find_cosmetic_foil_card_index(
+								this->session_->pack, def.kind, def.target_card_id);
+							card_idx.has_value())
 						{
-							for (std::size_t ci = 0; ci < this->session_->pack.cards.size(); ++ci)
-							{
-								if (this->session_->pack.cards[ci].id == def.target_card_id)
-								{
-									this->open_inspector(ci);
-									return;
-								}
-							}
+							this->open_inspector(*card_idx);
+							return;
 						}
 					}
 				}
@@ -2166,8 +2617,9 @@ namespace manaclub::game
 		}
 	}
 
-	void ShopState::on_window_size_changed(int, int)
+	void ShopState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
 	}
 
@@ -2288,7 +2740,7 @@ namespace manaclub::game
 				const std::string price_str = is_sold_out
 					? "SOLD OUT"
 					: format_single_price(
-						resources, small_font, deal.sale_price, pack.currency_name, d_rect.width - 6.0f);
+						resources, small_font, deal.sale_price, pack.currency_name, d_rect.width - 6.0f, this->camera_.scale);
 				const labrador::RectangleF price_box(d_rect.x + 2.0f, d_rect.y + 33.0f, d_rect.width - 4.0f, 14.0f);
 				list.draw_rect(
 					price_box,
@@ -2309,7 +2761,9 @@ namespace manaclub::game
 		if (has_banner)
 		{
 			const labrador::RectangleF banner = bonus_banner_rect(has_deals);
-			const float glow = 0.08f + 0.05f * std::sin(this->pulse_time_ * 4.0f);
+			const float glow = save.reduce_motion
+				? 0.10f
+				: (0.08f + 0.05f * std::sin(this->pulse_time_ * 4.0f));
 			draw_panel(list, banner, palette.accent, palette.panel_alt, 2.0f);
 			list.draw_rect(
 				labrador::RectangleF(banner.x + 2.0f, banner.y + 2.0f, banner.width - 4.0f, banner.height - 4.0f),
@@ -2590,7 +3044,12 @@ namespace manaclub::game
 			{
 				break;
 			}
-			const rules::CardDef& card = pack.cards[this->filtered_singles_[list_idx]];
+			const std::size_t card_idx = this->filtered_singles_[list_idx];
+			if (card_idx >= pack.cards.size())
+			{
+				continue;
+			}
+			const rules::CardDef& card = pack.cards[card_idx];
 			const int owned = world::owned_card_count(save, pack, card.id);
 			const bool maxed = owned >= max_copies;
 			const int price = world::single_card_price(pack, card);
@@ -2753,6 +3212,10 @@ namespace manaclub::game
 
 			if (item.kind == CosmeticShopItemKind::late_booster)
 			{
+				if (item.source_index >= pack.boosters.size())
+				{
+					continue;
+				}
 				const world::BoosterDef& booster = pack.boosters[item.source_index];
 				const bool unlocked = world::is_booster_unlocked(save, pack, booster);
 				const bool can_buy = unlocked && save.currency >= booster.price;
@@ -2784,7 +3247,7 @@ namespace manaclub::game
 
 				draw_centered_text(
 					list, resources, small_font, price_rect,
-					format_single_price(resources, small_font, booster.price, pack.currency_name, price_rect.width),
+					format_single_price(resources, small_font, booster.price, pack.currency_name, price_rect.width, this->camera_.scale),
 					unlocked ? (can_buy ? palette.accent : palette.danger) : palette.text_muted);
 				draw_button(
 					list, resources, small_font, action_btn,
@@ -2795,6 +3258,10 @@ namespace manaclub::game
 
 			if (item.kind == CosmeticShopItemKind::foil_upgrade)
 			{
+				if (item.source_index >= pack.cards.size())
+				{
+					continue;
+				}
 				const rules::CardDef& card = pack.cards[item.source_index];
 				const bool foiled = world::is_card_foiled(save, card.id);
 				const int price = world::foil_upgrade_price(pack, card);
@@ -2827,7 +3294,7 @@ namespace manaclub::game
 					list, resources, small_font, price_rect,
 					foiled
 						? "OWNED"
-						: format_single_price(resources, small_font, price, pack.currency_name, price_rect.width),
+						: format_single_price(resources, small_font, price, pack.currency_name, price_rect.width, this->camera_.scale),
 					foiled ? palette.success : (can_buy ? palette.accent : palette.danger));
 				draw_button(
 					list, resources, small_font, action_btn,
@@ -2837,6 +3304,10 @@ namespace manaclub::game
 			}
 
 			// Pack CosmeticDef item.
+			if (item.source_index >= pack.cosmetics.size())
+			{
+				continue;
+			}
 			const world::CosmeticDef& def = pack.cosmetics[item.source_index];
 			const bool unlocked = world::is_cosmetic_unlocked(save, pack, def.id);
 			const bool badges_ok = earned_badges >= def.required_badges;
@@ -2922,7 +3393,7 @@ namespace manaclub::game
 				draw_centered_text(
 					list, resources, small_font, price_rect,
 					badges_ok
-						? format_single_price(resources, small_font, def.price, pack.currency_name, price_rect.width)
+						? format_single_price(resources, small_font, def.price, pack.currency_name, price_rect.width, this->camera_.scale)
 						: "LOCKED",
 					badges_ok ? (can_afford ? palette.accent : palette.danger) : palette.text_muted);
 				draw_button(
@@ -3018,7 +3489,7 @@ namespace manaclub::game
 		const int total_badges = total_regular_badge_count(pack);
 		const std::string badge_line =
 			std::to_string(earned_badges) + "/" + std::to_string(total_badges) + " Badges";
-		const float badge_w = resources.measure_text(small_font, badge_line).x;
+		const float badge_w = measure_ui_text(resources, small_font, badge_line, this->camera_.scale).x;
 		draw_ui_text(
 			list,
 			small_font,
@@ -3091,27 +3562,21 @@ namespace manaclub::game
 				border.premultiplied(alpha),
 				palette.panel.premultiplied(0.92f * alpha),
 				1.0f);
+			const labrador::FontHandle toast_font = route_accessible_font(small_font);
 			draw_centered_text(
-				list, resources, small_font,
+				list, resources, toast_font,
 				t_rect,
-				truncate_text(resources, small_font, this->toast_text_, t_rect.width - 12.0f),
+				truncate_text(resources, toast_font, this->toast_text_, t_rect.width - 12.0f, this->camera_.scale),
 				palette.text.premultiplied(alpha));
 		}
 
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true);
 
+		const float focus_pulse = save.reduce_motion ? 0.0f : this->pulse_time_;
 		if (this->session_->last_ui_input().show_focus_ring() &&
-			!this->inspected_card_index_.has_value())
+			!this->inspected_card_index_.has_value() &&
+			!this->pending_salvage_card_index_.has_value())
 		{
-			const bool has_deals = (this->tab_ == ShopTab::packs) && !this->deals_.empty();
-			const std::size_t deal_start = this->deal_page_ * deals_per_row;
-			const std::size_t vis_deals = (has_deals && this->deals_.size() > deal_start)
-				? std::min(deals_per_row, this->deals_.size() - deal_start)
-				: 0u;
-			const std::size_t deal_nav_slots = has_deals ? (vis_deals + 1u) : 0u;
-			const bool has_banner = (this->tab_ == ShopTab::packs) && (bonus_count > 0);
-			const std::size_t bonus_nav_slots = has_banner ? (bonus_count > 1u ? 2u : 1u) : 0u;
-			const std::size_t per_page = this->items_per_page();
 			std::size_t total_items = 0;
 			switch (this->tab_)
 			{
@@ -3119,39 +3584,55 @@ namespace manaclub::game
 			case ShopTab::singles: total_items = this->filtered_singles_.size(); break;
 			case ShopTab::cosmetics: total_items = this->cosmetic_items_.size(); break;
 			}
-			const std::size_t start_idx = safe_page * per_page;
-			const std::size_t vis_count = (total_items > start_idx)
-				? std::min(per_page, total_items - start_idx)
-				: 0u;
+			const ShopNavLayout nav = build_shop_nav_layout(
+				this->tab_ == ShopTab::packs,
+				this->tab_ == ShopTab::singles,
+				this->deals_.size(),
+				this->deal_page_,
+				this->deal_page_count(),
+				bonus_count,
+				total_items,
+				safe_page,
+				this->items_per_page());
 
 			labrador::RectangleF target = offset_rect_y(back_btn, eh);
 			if (this->tab_ == ShopTab::packs)
 			{
-				if (this->focus_index_ < vis_deals)
+				if (nav.has_deals && nav.has_deal_pager && this->focus_index_ == 0u)
 				{
-					target = deal_card_rect(this->focus_index_, vis_deals);
+					target = deals_prev_btn;
 				}
-				else if (has_deals && this->focus_index_ == vis_deals)
+				else if (nav.has_deals && nav.has_deal_pager && this->focus_index_ == 1u)
+				{
+					target = deals_next_btn;
+				}
+				else if (nav.has_deals && this->focus_index_ == nav.deal_pager_slots)
 				{
 					target = deals_reroll_btn;
 				}
+				else if (nav.has_deals && this->focus_index_ < nav.deal_nav_slots)
+				{
+					target = deal_card_rect(this->focus_index_ - nav.deal_pager_slots - 1u, nav.vis_deals);
+				}
 				else
 				{
-					const std::size_t after_deals = this->focus_index_ - deal_nav_slots;
-					if (has_banner && after_deals == 0u)
+					const std::size_t after_deals = (this->focus_index_ >= nav.deal_nav_slots)
+						? (this->focus_index_ - nav.deal_nav_slots)
+						: 0u;
+					if (nav.has_banner && after_deals == 0u)
 					{
-						target = open_free_button_rect(has_deals, bonus_count > 1u);
+						target = open_free_button_rect(nav.has_deals, bonus_count > 1u);
 					}
-					else if (has_banner && bonus_count > 1u && after_deals == 1u)
+					else if (nav.has_banner && bonus_count > 1u && after_deals == 1u)
 					{
-						target = open_all_bonus_button_rect(has_deals);
+						target = open_all_bonus_button_rect(nav.has_deals);
 					}
-					else
+					else if (after_deals >= nav.bonus_nav_slots)
 					{
-						const std::size_t item_i = after_deals - bonus_nav_slots;
-						if (item_i < vis_count)
+						const std::size_t item_i = after_deals - nav.bonus_nav_slots;
+						if (item_i < nav.vis_count)
 						{
-							target = booster_card_rect(item_i, has_deals, has_banner);
+							target = booster_card_rect(item_i, nav.has_deals, nav.has_banner);
 						}
 					}
 				}
@@ -3160,18 +3641,22 @@ namespace manaclub::game
 			{
 				if (this->focus_index_ == 0u)
 				{
+					target = missing_filter_btn;
+				}
+				else if (this->focus_index_ == 1u)
+				{
 					target = salvage_btn;
 				}
-				else if (this->focus_index_ - 1u < vis_count)
+				else if (this->focus_index_ - nav.singles_top_slots < nav.vis_count)
 				{
-					target = single_row_rect(this->focus_index_ - 1u);
+					target = single_row_rect(this->focus_index_ - nav.singles_top_slots);
 				}
 			}
-			else if (this->focus_index_ < vis_count)
+			else if (this->focus_index_ < nav.vis_count)
 			{
 				target = cosmetic_row_rect(this->focus_index_);
 			}
-			draw_focus_ring(list, target, palette, this->pulse_time_);
+			draw_focus_ring(list, target, palette, focus_pulse);
 		}
 
 		// Card inspector overlay on top of everything.
@@ -3204,20 +3689,12 @@ namespace manaclub::game
 				nullptr,
 				nullptr,
 				{},
-				this->view_height_);
-
-			if (foiled)
-			{
-				const float frame_y = 76.0f + std::floor(eh * 0.5f);
-				draw_foil_shimmer(
-					list,
-					labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
-					this->pulse_time_,
-					save.reduce_motion);
-				const labrador::RectangleF foil_badge(220.0f, frame_y + 306.0f, 44.0f, 14.0f);
-				draw_panel(list, foil_badge, palette.text, palette.accent, 1.0f);
-				draw_centered_text(list, resources, small_font, foil_badge, "FOIL", contrasting_ink(palette.accent));
-			}
+				this->view_height_,
+				0.0f,
+				true,
+				foiled,
+				this->pulse_time_,
+				save.reduce_motion);
 
 			const InspectorBarLayout bar = shop_inspector_bar_layout(this->view_height_);
 			const std::string buy_lbl = (price > 0 && owned < max_copies)
@@ -3241,7 +3718,7 @@ namespace manaclub::game
 				if (this->inspector_action_focus_ == 0) f_rect = bar.buy_btn;
 				else if (this->inspector_action_focus_ == 1) f_rect = bar.craft_btn;
 				else if (this->inspector_action_focus_ == 2) f_rect = bar.salvage_btn;
-				draw_focus_ring(list, f_rect, palette, this->pulse_time_);
+				draw_focus_ring(list, f_rect, palette, focus_pulse);
 			}
 		}
 
@@ -3290,7 +3767,7 @@ namespace manaclub::game
 					list,
 					this->salvage_confirm_focus_ == 0 ? modal.confirm_btn : modal.cancel_btn,
 					palette,
-					this->pulse_time_);
+					focus_pulse);
 			}
 		}
 	}

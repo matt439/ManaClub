@@ -24,6 +24,8 @@ namespace manaclub::game
 		explicit ShopState(std::shared_ptr<GameSession> session);
 
 		void init() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void on_resume() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
@@ -61,6 +63,10 @@ namespace manaclub::game
 		};
 
 		void refresh_view();
+		void sync_hot_reload();
+		void clamp_all_pages() noexcept;
+		std::string describe_focus_item() const;
+		void announce_focus() const;
 		void set_tab(ShopTab tab);
 		void cycle_tab(int delta);
 		void set_booster_qty(int qty);
@@ -142,6 +148,7 @@ namespace manaclub::game
 
 		float pulse_time_ = 0.0f;
 		std::size_t focus_index_ = 0;
+		std::uint64_t seen_reload_generation_ = 0;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		bool toast_is_success_ = false;

@@ -8,6 +8,7 @@
 #include "world/campaign.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +24,8 @@ namespace manaclub::game
 		void init() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void on_window_size_changed(int width, int height) override;
 
 	private:
@@ -33,6 +36,10 @@ namespace manaclub::game
 		};
 
 		void refresh_view();
+		void handle_pack_reloaded();
+		std::size_t main_focus_item_count() const noexcept;
+		std::size_t full_deck_visible_count() const noexcept;
+		void clamp_full_deck_focus() noexcept;
 		void step_deck(int delta);
 		void rebuild_preview();
 		void open_full_deck();
@@ -40,9 +47,13 @@ namespace manaclub::game
 		void step_full_deck_page(int delta);
 		std::size_t full_deck_total_pages() const noexcept;
 		void open_inspector(const std::string& card_id);
+		void rewrap_inspector_text();
 		void clamp_inspector_scroll();
 		void toggle_casual_assist();
 		void start_adventure();
+		std::string describe_main_focus() const;
+		std::string describe_full_deck_focus() const;
+		void announce_deck_summary() const;
 		void draw_full_deck_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources,
@@ -80,5 +91,7 @@ namespace manaclub::game
 		// 2+key_count = CASUAL ASSIST, 3+key_count = START, 4+key_count = BACK (optional).
 		std::size_t focus_index_ = 0;
 		float focus_pulse_ = 0.0f;
+		std::uint64_t seen_reload_generation_ = 0;
+		bool pending_casual_assist_ = false;
 	};
 }

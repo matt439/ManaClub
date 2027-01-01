@@ -10,6 +10,7 @@
 #include "game/tutorial_script.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -36,6 +37,7 @@ namespace manaclub::game
 		{
 			world::TournamentBracket bracket;
 			rules::DuelModifier cup_modifier = rules::DuelModifier::none;
+			rules::ModifierFlags cup_modifiers{};
 		};
 
 		void refresh_view();
@@ -78,9 +80,12 @@ namespace manaclub::game
 		std::size_t focus_index_ = 0;
 		std::string overwrite_message_;
 		std::string discard_resume_message_;
+		std::string last_resume_error_;
 		std::optional<ResumeSnapshot> resume_snapshot_;
 		std::optional<world::LimitedRunState> pending_limited_return_;
 		std::optional<PendingTournamentReturn> pending_tournament_return_;
+		bool pending_victory_screen_ = false;
+		std::uint64_t seen_reload_generation_ = 0;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;

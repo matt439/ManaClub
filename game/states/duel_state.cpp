@@ -45,6 +45,21 @@ namespace manaclub::game
 		constexpr int ai_sims_per_tick = 2;
 		constexpr std::size_t max_puzzle_undo_steps = 24u;
 
+		rules::DuelModifier single_legacy_duel_modifier(rules::ModifierFlags flags) noexcept
+		{
+			if (flags.count() != 1)
+			{
+				return rules::DuelModifier::none;
+			}
+			if (flags.has(rules::ModifierFlag::pauper)) return rules::DuelModifier::pauper;
+			if (flags.has(rules::ModifierFlag::singleton)) return rules::DuelModifier::singleton;
+			if (flags.has(rules::ModifierFlag::turbo_mana)) return rules::DuelModifier::turbo_mana;
+			if (flags.has(rules::ModifierFlag::fast_start)) return rules::DuelModifier::fast_start;
+			if (flags.has(rules::ModifierFlag::emblem_power)) return rules::DuelModifier::emblem_power;
+			if (flags.has(rules::ModifierFlag::emblem_draw)) return rules::DuelModifier::emblem_draw;
+			return rules::DuelModifier::none;
+		}
+
 		void draw_duel_avatar_chip(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources,
@@ -1161,6 +1176,19 @@ namespace manaclub::game
 		this->mark_view_cache_dirty();
 	}
 
+	void DuelState::set_modifiers(rules::ModifierFlags modifiers) noexcept
+	{
+		this->modifiers_ = modifiers;
+		this->modifier_ = single_legacy_duel_modifier(modifiers);
+		this->mark_view_cache_dirty();
+	}
+
+	void DuelState::set_rule_overrides(rules::MatchRuleOverrides overrides) noexcept
+	{
+		this->rule_overrides_ = std::move(overrides);
+		this->mark_view_cache_dirty();
+	}
+
 	void DuelState::set_seat_is_ai(int seat, bool is_ai) noexcept
 	{
 		if (seat < 0 || seat > 1)
@@ -2133,7 +2161,9 @@ namespace manaclub::game
 			this->auto_pass_timer_ = this->current_auto_pass_delay();
 			this->sync_feedback_snapshots();
 			this->show_toast(
-				this->show_resumed_toast_ ? "Duel resumed" : "Keep or Mulligan",
+				this->is_spectator_mode()
+					? "Spectating AI vs AI"
+					: (this->show_resumed_toast_ ? "Duel resumed" : "Keep or Mulligan"),
 				1.8f);
 			this->check_match_finished();
 		}

@@ -196,26 +196,6 @@ namespace manaclub::game
 				 npc.unlock_condition->hidden_until_unlocked);
 		}
 
-		rules::DuelModifier primary_legacy_modifier(rules::ModifierFlags flags) noexcept
-		{
-			constexpr std::array<rules::DuelModifier, 6> order = {{
-				rules::DuelModifier::turbo_mana,
-				rules::DuelModifier::fast_start,
-				rules::DuelModifier::emblem_power,
-				rules::DuelModifier::emblem_draw,
-				rules::DuelModifier::pauper,
-				rules::DuelModifier::singleton,
-			}};
-			for (const rules::DuelModifier mod : order)
-			{
-				if (flags.has(mod))
-				{
-					return mod;
-				}
-			}
-			return rules::DuelModifier::none;
-		}
-
 		int effective_npc_reward(
 			int base_reward,
 			bool rematch_mode,
@@ -678,7 +658,6 @@ namespace manaclub::game
 		const std::string opp_id = entry.id;
 		const bool is_rival = entry.is_rival;
 		const bool is_secret = entry.is_secret;
-		const rules::DuelModifier club_mod = primary_legacy_modifier(effective_mods);
 		const rules::AiDifficulty ai_tier = world::effective_npc_ai_tier(
 			this->club_index_, npc, rematch_mode, this->session_->save.casual_assist, master_tier);
 		const bool boss_bgm =
@@ -735,8 +714,9 @@ namespace manaclub::game
 			false,
 			ai_tier,
 			boss_bgm,
-			rematch_mode,
-			club_mod);
+			rematch_mode);
+		duel->set_modifiers(effective_mods);
+		duel->set_rule_overrides(npc.rule_overrides);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
 		{
 			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);

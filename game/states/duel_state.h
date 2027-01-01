@@ -259,6 +259,8 @@ namespace manaclub::game
 
 		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
 		void set_modifier(rules::DuelModifier modifier) noexcept;
+		void set_modifiers(rules::ModifierFlags modifiers) noexcept;
+		void set_rule_overrides(rules::MatchRuleOverrides overrides) noexcept;
 		void set_skirmish_mode(bool skirmish) noexcept { this->skirmish_mode_ = skirmish; }
 		void set_seat_is_ai(int seat, bool is_ai) noexcept;
 		bool seat_is_ai(int seat) const noexcept;

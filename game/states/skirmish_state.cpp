@@ -1169,7 +1169,9 @@ namespace manaclub::game
 
 		if (this->playtest_mode_ == PlaytestMode::spectate)
 		{
-			this->show_toast("Spectate Seat 0 AI pending DuelState", 2.4f);
+			duel->set_spectator_mode(true);
+			duel->set_seat_ai_tier(0, this->seat0_ai_tier_);
+			duel->set_seat_ai_tier(1, this->ai_tier_);
 		}
 
 		this->session_->stop_rumble();
@@ -1789,7 +1791,6 @@ namespace manaclub::game
 		{
 			this->playtest_mode_ = PlaytestMode::spectate;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->show_toast("Spectate: Seat 0 AI pending DuelState", 2.0f);
 			return;
 		}
 		if (contains(seed_toggle_btn, ptr.pos))
@@ -2261,7 +2262,7 @@ namespace manaclub::game
 			const std::string s0_title = slot_prefix + this->active_deck_name_;
 			const std::string s0_meta = std::to_string(this->active_deck_card_count_) + " cards" +
 				(this->active_deck_sideboard_count_ > 0 ? (" | SB:" + std::to_string(this->active_deck_sideboard_count_)) : "") +
-				(s0_spec ? " | AI pending" : " | YOU");
+				(s0_spec ? " | AI" : " | YOU");
 			draw_ui_text(list, mono_font, truncate_text(resources, mono_font, s0_title, s0_card_rect.width - 12.0f),
 				labrador::Vector2F(s0_card_rect.x + 6.0f, s0_card_rect.y + 4.0f), pal.text);
 			draw_ui_text(list, small_font, truncate_text(resources, small_font, s0_meta, s0_card_rect.width - 12.0f),
@@ -2276,7 +2277,7 @@ namespace manaclub::game
 			const std::string meta = entry.club_name + " (" +
 				std::to_string(this->seat0_npc_index_ + 1) + "/" +
 				std::to_string(this->npc_opponents_.size()) + ")" +
-				(s0_spec ? " | AI pending" : " | YOU");
+				(s0_spec ? " | AI" : " | YOU");
 			draw_ui_text(list, small_font, truncate_text(resources, small_font, meta, s0_card_rect.width - 12.0f),
 				labrador::Vector2F(s0_card_rect.x + 6.0f, s0_card_rect.y + 23.0f), pal.accent);
 		}
@@ -2415,7 +2416,7 @@ namespace manaclub::game
 			sandbox_panel.x + 8.0f, sandbox_panel.y + 37.0f, 12.0f, 4,
 			this->legality_is_error_ ? pal.danger : pal.success);
 		const std::string foot_note = (this->playtest_mode_ == PlaytestMode::spectate)
-			? "Spectate: Seat 0 AI pending DuelState wiring"
+			? "Spectate: AI vs AI (no rewards)"
 			: (this->session_swaps_made_ > 0
 				? ("Temp swaps: " + std::to_string(this->session_swaps_made_) + " (saved unchanged)")
 				: "Bounties & Achievements advance | 0 base reward");

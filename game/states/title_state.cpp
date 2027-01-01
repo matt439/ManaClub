@@ -7,6 +7,7 @@
 #include "game/states/club_overworld_state.h"
 #include "game/states/duel_state.h"
 #include "game/states/limited_state.h"
+#include "game/states/pack_select_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/starter_picker_state.h"
 #include "game/states/tournament_state.h"
@@ -53,16 +54,12 @@ namespace manaclub::game
 		};
 
 		std::vector<TitleFocusItem> build_title_focus_items(
-			bool has_pack_switch,
 			bool has_resume,
 			bool has_save)
 		{
 			std::vector<TitleFocusItem> items;
 			items.reserve(8);
-			if (has_pack_switch)
-			{
-				items.push_back(TitleFocusItem::pack_switch);
-			}
+			items.push_back(TitleFocusItem::pack_switch);
 			if (has_resume)
 			{
 				items.push_back(TitleFocusItem::resume);
@@ -109,6 +106,7 @@ namespace manaclub::game
 		: app_(app)
 		, enable_saves_(enable_saves)
 		, session_(std::make_shared<GameSession>())
+		, allow_auto_resume_(enable_saves)
 	{
 		if (this->app_ == nullptr)
 		{
@@ -120,6 +118,7 @@ namespace manaclub::game
 		: app_(session != nullptr ? session->app : nullptr)
 		, enable_saves_(session != nullptr ? session->enable_saves : true)
 		, session_(std::move(session))
+		, allow_auto_resume_(false)
 	{
 		if (this->session_ == nullptr)
 		{
@@ -152,17 +151,7 @@ namespace manaclub::game
 		this->refresh_resume_state();
 		this->surface_session_warning();
 		// Default focus to primary action (Resume > Continue > New Game).
-		const bool has_pack_switch_init = [&]() noexcept
-		{
-			std::size_t count = 0;
-			for (const StagedPackInfo& info : this->session_->available_packs)
-			{
-				if (info.valid) ++count;
-			}
-			return count >= 2;
-		}();
 		const auto items = build_title_focus_items(
-			has_pack_switch_init,
 			this->resume_snapshot_.has_value(),
 			this->session_->has_existing_save);
 		for (std::size_t i = 0; i < items.size(); ++i)
@@ -174,6 +163,43 @@ namespace manaclub::game
 				this->focus_index_ = i;
 				break;
 			}
+		}
+
+		// Honor auto_resume_on_launch once on initial application launch only;
+		// returning to TitleState later via TitleState(session) or on_resume() never loops.
+		if (this->allow_auto_resume_)
+		{
+			this->allow_auto_resume_ = false;
+			if (this->session_->enable_saves &&
+				this->session_->save.auto_resume_on_launch &&
+				this->resume_snapshot_.has_value())
+			{
+				try
+				{
+					this->resume_saved_session();
+				}
+				catch (const std::exception& err)
+				{
+					this->show_toast(
+						std::string("Auto-resume failed: ") + err.what(), 3.2f);
+				}
+			}
+		}
+	}
+
+	void TitleState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void TitleState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
 		}
 	}
 
@@ -498,79 +524,27 @@ namespace manaclub::game
 		this->show_toast("Saved session discarded", 1.8f);
 	}
 
-	void TitleState::cycle_pack()
+	void TitleState::open_pack_select()
 	{
-		const auto& packs = this->session_->available_packs;
-		std::size_t valid_count = 0;
-		for (const StagedPackInfo& info : packs)
-		{
-			if (info.valid) ++valid_count;
-		}
-		if (valid_count < 2)
-		{
-			return;
-		}
-		std::size_t current_idx = 0;
-		for (std::size_t i = 0; i < packs.size(); ++i)
-		{
-			if (packs[i].id == this->session_->active_pack_id)
+		this->session_->stop_rumble();
+		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
+		this->context()->push(std::make_unique<PackSelectState>(
+			this->session_,
+			[this](bool /*pack_changed*/)
 			{
-				current_idx = i;
-				break;
-			}
-		}
-		std::size_t next_idx = packs.size();
-		for (std::size_t step = 1; step < packs.size(); ++step)
-		{
-			const std::size_t candidate = (current_idx + step) % packs.size();
-			if (packs[candidate].valid)
-			{
-				next_idx = candidate;
-				break;
-			}
-		}
-		if (next_idx >= packs.size())
-		{
-			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->show_toast("No other valid pack available", 2.4f);
-			return;
-		}
-		try
-		{
-			this->session_->switch_pack(packs[next_idx].id);
-			this->confirm_overwrite_ = false;
-			this->confirm_discard_resume_ = false;
-			this->refresh_view();
-			this->refresh_resume_state();
-			const std::string warning = this->session_->take_warning();
-			if (!warning.empty())
-			{
-				this->show_toast(warning, 3.6f);
-			}
-			else
-			{
-				this->show_toast("Pack: " + this->session_->pack.display_name, 2.0f);
-			}
-		}
-		catch (const std::exception& err)
-		{
-			const std::string warning = this->session_->take_warning();
-			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->show_toast(
-				warning.empty() ? std::string(err.what()) : warning,
-				3.4f);
-		}
+				this->confirm_overwrite_ = false;
+				this->confirm_discard_resume_ = false;
+			}));
 	}
 
 	void TitleState::refresh_view()
 	{
-		if (this->app_ == nullptr)
+		if (this->app_ == nullptr && this->session_->app == nullptr)
 		{
 			return;
 		}
-		const labrador::Vector2F resolution =
-			this->app_->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
@@ -681,19 +655,9 @@ namespace manaclub::game
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		const auto valid_pack_count = [&]() noexcept -> std::size_t
-		{
-			std::size_t count = 0;
-			for (const StagedPackInfo& info : this->session_->available_packs)
-			{
-				if (info.valid) ++count;
-			}
-			return count;
-		};
-		const bool has_pack_switch = valid_pack_count() >= 2;
 		const bool has_resume = this->resume_snapshot_.has_value();
 		const auto items = build_title_focus_items(
-			has_pack_switch, has_resume, this->session_->has_existing_save);
+			has_resume, this->session_->has_existing_save);
 		if (this->focus_index_ >= items.size())
 		{
 			this->focus_index_ = items.empty() ? 0 : items.size() - 1;
@@ -813,12 +777,6 @@ namespace manaclub::game
 		if ((ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right)) && !items.empty())
 		{
 			const TitleFocusItem cur = items[this->focus_index_];
-			if (cur == TitleFocusItem::pack_switch && has_pack_switch)
-			{
-				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->cycle_pack();
-				return;
-			}
 			if (cur == TitleFocusItem::resume && this->focus_index_ + 1 < items.size())
 			{
 				this->focus_index_ += 1;
@@ -838,7 +796,7 @@ namespace manaclub::game
 			{
 			case TitleFocusItem::pack_switch:
 				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->cycle_pack();
+				this->open_pack_select();
 				return;
 			case TitleFocusItem::resume:
 				this->session_->stop_rumble();
@@ -887,16 +845,10 @@ namespace manaclub::game
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float mid_eh = std::floor(eh * 0.4f);
-		std::size_t valid_count = 0;
-		for (const StagedPackInfo& info : this->session_->available_packs)
-		{
-			if (info.valid) ++valid_count;
-		}
-		if (valid_count >= 2 &&
-			contains(pack_switch_btn, ptr.pos))
+		if (contains(pack_switch_btn, ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->cycle_pack();
+			this->open_pack_select();
 			return;
 		}
 		if (this->resume_snapshot_.has_value())
@@ -952,10 +904,10 @@ namespace manaclub::game
 		}
 	}
 
-	void TitleState::on_window_size_changed(int, int)
+	void TitleState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
-		this->session_->sync_post_fx();
 	}
 
 	void TitleState::draw(labrador::Renderer& renderer) const
@@ -968,7 +920,7 @@ namespace manaclub::game
 		}
 
 		const GameSession& session = *this->session_;
-		const PaletteColours& palette = session.palette;
+		const PaletteColours palette = session.effective_palette();
 		const labrador::RenderResources& resources = *this->app_->render_resources();
 
 		list.set_viewport(this->viewport_);
@@ -991,7 +943,6 @@ namespace manaclub::game
 		// Stylized crest banner
 		std::size_t valid_pack_count = 0;
 		std::size_t quarantined_pack_count = 0;
-		std::string first_quarantined_error;
 		for (const StagedPackInfo& info : session.available_packs)
 		{
 			if (info.valid)
@@ -1001,15 +952,8 @@ namespace manaclub::game
 			else
 			{
 				++quarantined_pack_count;
-				if (first_quarantined_error.empty())
-				{
-					first_quarantined_error = !info.error_summary.empty()
-						? (info.id + ": " + info.error_summary)
-						: info.id;
-				}
 			}
 		}
-		const bool has_pack_switcher = valid_pack_count >= 2;
 		const labrador::RectangleF banner(16.0f, 12.0f, 256.0f, 86.0f);
 		draw_panel(list, banner, palette.accent, palette.panel, 2.5f);
 		draw_foil_shimmer(list, banner, this->anim_time_, session.save.reduce_motion);
@@ -1043,32 +987,34 @@ namespace manaclub::game
 			labrador::RectangleF(banner.x, 79.0f, banner.width, 13.0f),
 			"CLUB CARD RPG", palette.text_muted);
 
-		// Compact In-App Pack Switcher when 2+ valid staged packs exist.
-		if (has_pack_switcher)
+		// Dedicated Pack Select button (always reachable, even with a single pack).
+		const std::string pack_suffix = (quarantined_pack_count > 0)
+			? ("  !" + std::to_string(quarantined_pack_count) + " >")
+			: (" [" + std::to_string(valid_pack_count) + "] >");
+		const float suffix_w = measure_ui_text(
+			resources, session.small_font, pack_suffix, this->camera_.scale).x;
+		const std::string pack_label =
+			"PACKS: " + truncate_text(
+				resources, session.small_font, session.pack.display_name,
+				std::max(60.0f, pack_switch_btn.width - 52.0f - suffix_w),
+				this->camera_.scale) +
+			pack_suffix;
+		if (quarantined_pack_count > 0)
 		{
-			const std::string pack_label =
-				"PACK: " + truncate_text(resources, session.small_font,
-					session.pack.display_name, 168.0f) + "  >";
+			draw_panel(list, pack_switch_btn, palette.danger, palette.panel, 1.5f);
+			draw_centered_text(
+				list, resources, session.small_font, pack_switch_btn,
+				pack_label, palette.danger);
+		}
+		else
+		{
 			draw_button(
 				list, resources, session.small_font, pack_switch_btn,
 				pack_label, palette, true, false, false);
 		}
-		else if (quarantined_pack_count > 0)
-		{
-			const std::string q_text =
-				std::to_string(quarantined_pack_count) + " pack quarantined: " +
-				first_quarantined_error;
-			draw_centered_text(
-				list, resources, session.small_font,
-				labrador::RectangleF(16.0f, 102.0f, 256.0f, 14.0f),
-				truncate_text(resources, session.small_font, q_text, 252.0f),
-				palette.danger);
-		}
 
 		// Badge preview strip
-		const labrador::RectangleF badge_panel = has_pack_switcher
-			? labrador::RectangleF(16.0f, 130.0f + mid_eh, 256.0f, 66.0f)
-			: labrador::RectangleF(16.0f, 108.0f + mid_eh, 256.0f, 76.0f);
+		const labrador::RectangleF badge_panel(16.0f, 130.0f + mid_eh, 256.0f, 66.0f);
 		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
 		const std::string badge_header = session.has_existing_save
 			? ("CLUB BADGES  " +
@@ -1087,7 +1033,7 @@ namespace manaclub::game
 			const float gap = club_count <= 4 ? 12.0f : (club_count <= 6 ? 6.0f : 4.0f);
 			const float count_f = static_cast<float>(club_count);
 			const float raw_size = (max_row_w - gap * (count_f - 1.0f)) / count_f;
-			const float max_badge = has_pack_switcher ? 34.0f : 38.0f;
+			const float max_badge = 34.0f;
 			const float badge_size = std::clamp(raw_size, 20.0f, max_badge);
 			const float total_w = badge_size * count_f + gap * (count_f - 1.0f);
 			float bx = std::floor(badge_panel.x + (badge_panel.width - total_w) * 0.5f);
@@ -1116,9 +1062,7 @@ namespace manaclub::game
 		}
 
 		// Save summary or tagline
-		const labrador::RectangleF summary_panel = has_pack_switcher
-			? labrador::RectangleF(16.0f, 200.0f + mid_eh, 256.0f, 42.0f)
-			: labrador::RectangleF(16.0f, 192.0f + mid_eh, 256.0f, 46.0f);
+		const labrador::RectangleF summary_panel(16.0f, 200.0f + mid_eh, 256.0f, 42.0f);
 		draw_panel(list, summary_panel, palette.border, palette.panel, 1.5f);
 		if (session.has_existing_save)
 		{
@@ -1169,16 +1113,73 @@ namespace manaclub::game
 		// Resume checkpoint banner (mid-duel, mid-Cup, or mid-Limited run)
 		if (this->resume_snapshot_.has_value())
 		{
+			const ResumeSnapshot& snap = *this->resume_snapshot_;
 			const bool has_duel =
-				this->resume_snapshot_->duel_context.has_value() &&
-				this->resume_snapshot_->match_state.has_value();
-			const bool has_tournament = this->resume_snapshot_->tournament.has_value();
+				snap.duel_context.has_value() && snap.match_state.has_value();
+			const bool has_tournament = snap.tournament.has_value();
 			const std::string resume_label = has_duel
 				? "RESUME DUEL"
 				: (has_tournament ? "RESUME CUP" : "RESUME RUN");
-			draw_button(
-				list, resources, session.mono_font, offset_rect_y(resume_btn, mid_eh),
-				resume_label, palette, true, false, true);
+			const labrador::RectangleF r_rect = offset_rect_y(resume_btn, mid_eh);
+			std::string resume_detail;
+			if (has_duel)
+			{
+				const DuelResumeContext& ctx = *snap.duel_context;
+				const rules::MatchState& ms = *snap.match_state;
+				const std::string stats =
+					" T" + std::to_string(ms.turn_number) +
+					" " + std::to_string(ms.players[0].life) +
+					"-" + std::to_string(ms.players[1].life);
+				const float max_w = r_rect.width - 10.0f;
+				const float stats_w = measure_ui_text(
+					resources, session.small_font, stats, this->camera_.scale).x;
+				const std::string opp_raw = !ctx.npc.name.empty()
+					? ("vs " + ctx.npc.name)
+					: std::string("Duel");
+				const float opp_budget = std::max(28.0f, max_w - stats_w);
+				const std::string opp_fit = truncate_text(
+					resources, session.small_font, opp_raw, opp_budget, this->camera_.scale);
+				resume_detail = opp_fit + stats;
+			}
+			else if (has_tournament)
+			{
+				const world::TournamentBracket& br = *snap.tournament;
+				resume_detail =
+					"Round " + std::to_string(br.current_round + 1) +
+					"/" + std::to_string(std::max<std::size_t>(1u, br.rounds.size()));
+			}
+			else if (snap.limited_run.has_value())
+			{
+				const world::LimitedRunState& run = *snap.limited_run;
+				const char* stage =
+					run.stage == world::LimitedStage::drafting ? "Draft"
+					: (run.stage == world::LimitedStage::deck_building ? "Build" : "Run");
+				resume_detail =
+					std::to_string(run.wins) + "-" + std::to_string(run.losses) + " " + stage;
+			}
+
+			draw_panel(list, r_rect, palette.text, palette.accent, 2.0f);
+			const labrador::Colour ink = contrasting_ink(palette.accent);
+			if (!resume_detail.empty())
+			{
+				draw_centered_text(
+					list, resources, session.mono_font,
+					labrador::RectangleF(r_rect.x + 4.0f, r_rect.y + 3.0f,
+						r_rect.width - 8.0f, 16.0f),
+					resume_label, ink);
+				draw_centered_text(
+					list, resources, session.small_font,
+					labrador::RectangleF(r_rect.x + 4.0f, r_rect.y + 20.0f,
+						r_rect.width - 8.0f, 14.0f),
+					truncate_text(resources, session.small_font, resume_detail,
+						r_rect.width - 10.0f, this->camera_.scale),
+					ink);
+			}
+			else
+			{
+				draw_centered_text(list, resources, session.mono_font, r_rect, resume_label, ink);
+			}
+
 			const labrador::RectangleF discard_rect = offset_rect_y(resume_discard_btn, mid_eh);
 			draw_panel(list, discard_rect, palette.danger, palette.panel, 1.5f);
 			draw_centered_text(
@@ -1235,7 +1236,6 @@ namespace manaclub::game
 		if (show_focus && !this->confirm_overwrite_ && !this->confirm_discard_resume_)
 		{
 			const auto items = build_title_focus_items(
-				has_pack_switcher,
 				this->resume_snapshot_.has_value(),
 				session.has_existing_save);
 			if (!items.empty())
@@ -1331,5 +1331,7 @@ namespace manaclub::game
 					this->anim_time_);
 			}
 		}
+
+		session.draw_status_banner(list, resources, this->view_height_);
 	}
 }

@@ -6,6 +6,7 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -16,11 +17,20 @@ namespace manaclub::game
 	class SettingsState final : public labrador::State
 	{
 	public:
+		enum class Category : std::uint8_t
+		{
+			audio,
+			display,
+			accessibility,
+			data,
+		};
+
 		SettingsState(
 			std::shared_ptr<GameSession> session,
 			bool allow_reset_save = true,
 			std::function<void()> on_reset_save = {},
-			bool allow_pack_switch = true);
+			bool allow_pack_switch = true,
+			std::function<void()> on_open_pack_select = {});
 
 		void init() override;
 		void update(float dt) override;
@@ -28,16 +38,49 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
+		enum class SliderTarget : std::uint8_t
+		{
+			none,
+			sfx,
+			music,
+		};
+
 		void refresh_view();
 		void surface_session_warning();
+		void select_category(Category next);
+		void cycle_category(int delta);
+		void clamp_scroll() noexcept;
+		void ensure_focus_visible();
+
 		void adjust_sfx_volume(int step_delta);
 		void adjust_music_volume(int step_delta);
+		void set_sfx_volume_snapped(float volume);
+		void set_music_volume_snapped(float volume);
+		void toggle_sfx_muted();
+		void toggle_music_muted();
 		void toggle_muted();
-		void cycle_display_filter();
-		void toggle_reduce_motion();
-		void toggle_colorblind_mode();
-		void toggle_rumble();
+
+		void set_display_filter(world::DisplayFilter filter);
+		void cycle_display_filter(int delta);
+		void set_scaling_mode(ScalingMode mode);
+		void set_fullscreen(bool fullscreen);
+		void set_window_scale_preset(int scale);
+		void toggle_vsync();
 		void toggle_ai_speed();
+
+		void toggle_colorblind_mode();
+		void toggle_high_contrast();
+		void toggle_large_text();
+		void toggle_tap_only_mode();
+		void toggle_left_handed_hud();
+		void toggle_reduce_motion();
+		void toggle_rumble();
+		void toggle_casual_assist();
+		void toggle_auto_resume();
+
+		void activate_packs_button();
+		void refresh_packs();
+		void reload_pack();
 		void cycle_pack();
 		void export_save();
 		void request_import_save();
@@ -61,10 +104,17 @@ namespace manaclub::game
 		bool allow_reset_save_ = true;
 		std::function<void()> on_reset_save_;
 		bool allow_pack_switch_ = true;
+		std::function<void()> on_open_pack_select_;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
+
+		Category category_ = Category::audio;
+		float scroll_offset_ = 0.0f;
+		SliderTarget active_slider_ = SliderTarget::none;
+		bool scrolling_drag_ = false;
+		float scroll_drag_start_offset_ = 0.0f;
 
 		bool confirm_reset_ = false;
 		int modal_focus_ = 1; // 0 = RESET NOW, 1 = CANCEL

@@ -53,6 +53,7 @@ labrador_add_game(ManaClub
         post_fx.cpp
         game_session.cpp
         states/title_state.cpp
+        states/pack_select_state.cpp
         states/starter_picker_state.cpp
         states/club_hall_state.cpp
         states/club_overworld_state.cpp

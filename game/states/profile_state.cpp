@@ -3,10 +3,12 @@
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
 #include "engine/render/render_resources.h"
+#include "game/card_renderer.h"
 #include "world/achievements.h"
 #include "world/campaign.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -17,10 +19,12 @@ namespace manaclub::game
 	namespace
 	{
 		constexpr std::size_t ach_per_page = 5;
+		constexpr std::size_t style_per_page = 5;
 
 		const labrador::RectangleF header_rect(12.0f, 8.0f, 264.0f, 36.0f);
-		const labrador::RectangleF tab_stats_btn(12.0f, 48.0f, 129.0f, 24.0f);
-		const labrador::RectangleF tab_ach_btn(147.0f, 48.0f, 129.0f, 24.0f);
+		const labrador::RectangleF tab_stats_btn(12.0f, 48.0f, 84.0f, 24.0f);
+		const labrador::RectangleF tab_ach_btn(100.0f, 48.0f, 88.0f, 24.0f);
+		const labrador::RectangleF tab_style_btn(192.0f, 48.0f, 84.0f, 24.0f);
 
 		const labrador::RectangleF stats_box(12.0f, 78.0f, 264.0f, 232.0f);
 		const labrador::RectangleF col_box(12.0f, 316.0f, 264.0f, 38.0f);
@@ -31,7 +35,13 @@ namespace manaclub::game
 		const labrador::RectangleF ach_page_rect(82.0f, 414.0f, 124.0f, 34.0f);
 		const labrador::RectangleF ach_next_btn(214.0f, 414.0f, 62.0f, 34.0f);
 
+		const labrador::RectangleF style_preview_panel(12.0f, 104.0f, 264.0f, 96.0f);
+		const labrador::RectangleF style_preview_art_rect(20.0f, 112.0f, 86.0f, 80.0f);
+		const labrador::RectangleF style_action_btn(114.0f, 173.0f, 154.0f, 21.0f);
+		const labrador::RectangleF style_list_panel(12.0f, 204.0f, 264.0f, 204.0f);
+
 		const labrador::RectangleF back_btn(12.0f, 456.0f, 264.0f, 42.0f);
+		const labrador::RectangleF inspector_rem_btn(174.0f, 10.0f, 102.0f, 20.0f);
 
 		labrador::RectangleF ach_card_rect(std::size_t slot) noexcept
 		{
@@ -42,6 +52,24 @@ namespace manaclub::game
 				54.0f);
 		}
 
+		labrador::RectangleF style_subtab_rect(std::size_t index) noexcept
+		{
+			return labrador::RectangleF(
+				12.0f + static_cast<float>(index) * 67.0f,
+				78.0f,
+				63.0f,
+				22.0f);
+		}
+
+		labrador::RectangleF style_row_rect(std::size_t slot) noexcept
+		{
+			return labrador::RectangleF(
+				18.0f,
+				210.0f + static_cast<float>(slot) * 39.0f,
+				252.0f,
+				36.0f);
+		}
+
 		bool is_achievement_unlocked(
 			const world::CampaignSave& save,
 			const std::string& id) noexcept
@@ -50,6 +78,21 @@ namespace manaclub::game
 				save.unlocked_achievement_ids.begin(),
 				save.unlocked_achievement_ids.end(),
 				id) != save.unlocked_achievement_ids.end();
+		}
+
+		labrador::Colour parse_optional_hex(
+			std::string_view hex,
+			const labrador::Colour& fallback) noexcept
+		{
+			if (hex.empty())
+			{
+				return fallback;
+			}
+			if (hex.front() == '#')
+			{
+				hex.remove_prefix(1);
+			}
+			return labrador::colour_from_hex(hex).value_or(fallback);
 		}
 
 		void draw_checkmark(
@@ -67,6 +110,70 @@ namespace manaclub::game
 			list.draw_rect(labrador::RectangleF(x + 5.0f, y + 1.0f, 1.0f, 2.0f), colour);
 			list.draw_rect(labrador::RectangleF(x + 6.0f, y + 0.0f, 1.0f, 2.0f), colour);
 		}
+
+		void draw_playmat_swatch(
+			labrador::DrawList& list,
+			const labrador::RectangleF& rect,
+			const labrador::Colour& primary,
+			const labrador::Colour& secondary,
+			const labrador::Colour& accent)
+		{
+			draw_panel(list, rect, accent, secondary, 1.5f);
+			const float inset = std::max(2.0f, std::min(rect.width, rect.height) * 0.12f);
+			const labrador::RectangleF felt(
+				rect.x + inset,
+				rect.y + inset,
+				rect.width - inset * 2.0f,
+				rect.height - inset * 2.0f);
+			list.draw_rect(felt, primary);
+			if (rect.width >= 40.0f)
+			{
+				const float mid_y = std::floor(felt.y + felt.height * 0.5f);
+				list.draw_rect(labrador::RectangleF(felt.x + 2.0f, mid_y, felt.width - 4.0f, 1.0f), accent);
+				// Miniature card zone markers.
+				for (int i = 0; i < 3; ++i)
+				{
+					const float zx = felt.x + 6.0f + static_cast<float>(i) * 18.0f;
+					draw_panel(list, labrador::RectangleF(zx, felt.y + 6.0f, 12.0f, 16.0f), accent, secondary, 1.0f);
+					draw_panel(list, labrador::RectangleF(zx, mid_y + 6.0f, 12.0f, 16.0f), accent, secondary, 1.0f);
+				}
+			}
+		}
+
+		void draw_custom_card_back_swatch(
+			labrador::DrawList& list,
+			const labrador::RectangleF& rect,
+			const labrador::Colour& primary,
+			const labrador::Colour& secondary,
+			const labrador::Colour& accent)
+		{
+			draw_panel(list, rect, accent, secondary, 1.5f);
+			const float inset = std::max(2.0f, std::min(rect.width, rect.height) * 0.12f);
+			const labrador::RectangleF inner(
+				rect.x + inset,
+				rect.y + inset,
+				rect.width - inset * 2.0f,
+				rect.height - inset * 2.0f);
+			draw_panel(list, inner, accent, primary, 1.0f);
+			const float cx = inner.x + inner.width * 0.5f;
+			const float cy = inner.y + inner.height * 0.5f;
+			const float rx = std::max(2.0f, inner.width * 0.30f);
+			const float ry = std::max(2.0f, inner.height * 0.28f);
+			const std::array<labrador::Vector2F, 4> diamond = {{
+				labrador::Vector2F(cx, cy - ry),
+				labrador::Vector2F(cx + rx, cy),
+				labrador::Vector2F(cx, cy + ry),
+				labrador::Vector2F(cx - rx, cy),
+			}};
+			list.draw_polygon(diamond, accent);
+			const std::array<labrador::Vector2F, 4> core = {{
+				labrador::Vector2F(cx, cy - ry * 0.5f),
+				labrador::Vector2F(cx + rx * 0.5f, cy),
+				labrador::Vector2F(cx, cy + ry * 0.5f),
+				labrador::Vector2F(cx - rx * 0.5f, cy),
+			}};
+			list.draw_polygon(core, secondary);
+		}
 	}
 
 	ProfileState::ProfileState(std::shared_ptr<GameSession> session)
@@ -82,9 +189,16 @@ namespace manaclub::game
 	{
 		this->active_tab_ = Tab::stats;
 		this->ach_page_ = 0;
+		this->style_category_ = StyleCategory::playmats;
+		this->style_page_ = 0;
+		this->style_preview_id_.clear();
 		this->played_ach_fanfare_ = false;
+		this->inspected_card_id_.reset();
+		this->inspector_scroll_ = 0.0f;
+		this->inspector_show_reminders_ = true;
 		this->focus_index_ = 0;
 		this->session_->stop_rumble();
+		this->sync_style_preview_selection(true);
 		this->refresh_view();
 	}
 
@@ -103,12 +217,158 @@ namespace manaclub::game
 
 	std::size_t ProfileState::ach_total_pages() const noexcept
 	{
-		const std::size_t count = world::all_achievements().size();
+		const std::size_t count =
+			world::merged_achievements(this->session_->pack.pack_achievements).size();
 		if (count == 0)
 		{
 			return 1;
 		}
 		return (count + ach_per_page - 1) / ach_per_page;
+	}
+
+	std::size_t ProfileState::style_total_pages(std::size_t item_count) const noexcept
+	{
+		if (item_count == 0)
+		{
+			return 1;
+		}
+		return (item_count + style_per_page - 1) / style_per_page;
+	}
+
+	std::vector<ProfileState::StyleItem> ProfileState::build_style_items() const
+	{
+		std::vector<StyleItem> items;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+
+		if (this->style_category_ == StyleCategory::foils)
+		{
+			items.reserve(save.foil_card_ids.size());
+			for (const std::string& card_id : save.foil_card_ids)
+			{
+				const rules::CardDef* card = world::find_card(pack, card_id);
+				if (card == nullptr)
+				{
+					continue;
+				}
+				items.push_back(StyleItem{
+					card->id,
+					card->name,
+					std::string(rules::to_string(card->type)) + " foil upgrade",
+					card->art,
+					{},
+					{},
+					{},
+					false,
+					false,
+					true,
+				});
+			}
+			return items;
+		}
+
+		world::CosmeticKind kind = world::CosmeticKind::playmat;
+		const std::string* equipped_id = &save.equipped_playmat_id;
+		const char* default_name = "Default Playmat";
+		const char* default_desc = "Classic club tabletop felt.";
+		if (this->style_category_ == StyleCategory::card_backs)
+		{
+			kind = world::CosmeticKind::card_back;
+			equipped_id = &save.equipped_card_back_id;
+			default_name = "Default Card Back";
+			default_desc = "Standard club sleeve design.";
+		}
+		else if (this->style_category_ == StyleCategory::avatars)
+		{
+			kind = world::CosmeticKind::avatar;
+			equipped_id = &save.equipped_avatar_id;
+			default_name = "Default Avatar";
+			default_desc = "Standard duelist silhouette.";
+		}
+
+		items.push_back(StyleItem{
+			{},
+			default_name,
+			default_desc,
+			{},
+			{},
+			{},
+			{},
+			true,
+			equipped_id->empty(),
+			false,
+		});
+
+		for (const world::CosmeticDef& def : pack.cosmetics)
+		{
+			if (def.kind != kind)
+			{
+				continue;
+			}
+			if (!world::is_cosmetic_unlocked(save, pack, def.id))
+			{
+				continue;
+			}
+			items.push_back(StyleItem{
+				def.id,
+				def.name,
+				def.description,
+				def.art_key,
+				def.primary_hex,
+				def.secondary_hex,
+				def.accent_hex,
+				false,
+				(*equipped_id == def.id),
+				false,
+			});
+		}
+		return items;
+	}
+
+	void ProfileState::sync_style_preview_selection(bool reset_to_equipped)
+	{
+		const std::vector<StyleItem> items = this->build_style_items();
+		if (items.empty())
+		{
+			this->style_preview_id_.clear();
+			this->style_page_ = 0;
+			return;
+		}
+
+		std::size_t selected = 0;
+		bool found = false;
+		if (!reset_to_equipped)
+		{
+			for (std::size_t i = 0; i < items.size(); ++i)
+			{
+				if (items[i].id == this->style_preview_id_)
+				{
+					selected = i;
+					found = true;
+					break;
+				}
+			}
+		}
+		if (!found)
+		{
+			for (std::size_t i = 0; i < items.size(); ++i)
+			{
+				if (items[i].is_equipped)
+				{
+					selected = i;
+					found = true;
+					break;
+				}
+			}
+		}
+		if (!found)
+		{
+			selected = 0;
+		}
+
+		this->style_preview_id_ = items[selected].id;
+		const std::size_t pages = this->style_total_pages(items.size());
+		this->style_page_ = std::min(selected / style_per_page, pages - 1);
 	}
 
 	void ProfileState::set_tab(Tab tab)
@@ -118,6 +378,11 @@ namespace manaclub::game
 			return;
 		}
 		this->active_tab_ = tab;
+		this->inspected_card_id_.reset();
+		if (tab == Tab::style)
+		{
+			this->sync_style_preview_selection(true);
+		}
 		if (tab == Tab::achievements && !this->played_ach_fanfare_ &&
 			!this->session_->save.unlocked_achievement_ids.empty())
 		{
@@ -128,6 +393,40 @@ namespace manaclub::game
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
+	}
+
+	void ProfileState::step_tab(int delta)
+	{
+		int next = (static_cast<int>(this->active_tab_) + delta) % 3;
+		if (next < 0)
+		{
+			next += 3;
+		}
+		this->set_tab(static_cast<Tab>(next));
+		this->focus_index_ = static_cast<std::size_t>(next);
+	}
+
+	void ProfileState::set_style_category(StyleCategory category)
+	{
+		if (this->style_category_ == category)
+		{
+			return;
+		}
+		this->style_category_ = category;
+		this->style_page_ = 0;
+		this->sync_style_preview_selection(true);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ProfileState::step_style_category(int delta)
+	{
+		int next = (static_cast<int>(this->style_category_) + delta) % 4;
+		if (next < 0)
+		{
+			next += 4;
+		}
+		this->set_style_category(static_cast<StyleCategory>(next));
+		this->focus_index_ = 3u + static_cast<std::size_t>(next);
 	}
 
 	void ProfileState::step_ach_page(int delta)
@@ -147,6 +446,130 @@ namespace manaclub::game
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
+	void ProfileState::step_style_page(int delta)
+	{
+		const std::vector<StyleItem> items = this->build_style_items();
+		const std::size_t pages = this->style_total_pages(items.size());
+		if (pages <= 1 || delta == 0)
+		{
+			return;
+		}
+		const int n = static_cast<int>(pages);
+		int next = (static_cast<int>(this->style_page_) + delta) % n;
+		if (next < 0)
+		{
+			next += n;
+		}
+		this->style_page_ = static_cast<std::size_t>(next);
+		const std::size_t first = this->style_page_ * style_per_page;
+		if (first < items.size())
+		{
+			this->style_preview_id_ = items[first].id;
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ProfileState::equip_style_item(const StyleItem& item)
+	{
+		if (item.is_foil)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->open_foil_inspector(item.id);
+			return;
+		}
+		if (item.is_equipped)
+		{
+			return;
+		}
+		if (item.is_default)
+		{
+			world::CosmeticKind kind = world::CosmeticKind::playmat;
+			if (this->style_category_ == StyleCategory::card_backs)
+			{
+				kind = world::CosmeticKind::card_back;
+			}
+			else if (this->style_category_ == StyleCategory::avatars)
+			{
+				kind = world::CosmeticKind::avatar;
+			}
+			world::unequip_cosmetic(this->session_->save, kind);
+			this->session_->persist_save();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (world::equip_cosmetic(this->session_->save, this->session_->pack, item.id))
+		{
+			this->session_->persist_save();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+	}
+
+	void ProfileState::activate_style_preview_action()
+	{
+		const std::vector<StyleItem> items = this->build_style_items();
+		if (items.empty())
+		{
+			return;
+		}
+		for (const StyleItem& item : items)
+		{
+			if (item.id == this->style_preview_id_)
+			{
+				this->equip_style_item(item);
+				return;
+			}
+		}
+		this->equip_style_item(items.front());
+	}
+
+	void ProfileState::open_foil_inspector(const std::string& card_id)
+	{
+		const rules::CardDef* card = world::find_card(this->session_->pack, card_id);
+		if (card == nullptr)
+		{
+			return;
+		}
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		this->inspected_card_id_ = card_id;
+		this->inspector_scroll_ = 0.0f;
+		this->inspector_show_reminders_ = true;
+		this->wrapped_rules_ = wrap_utf8_text(
+			resources, this->session_->mono_font, card->rules_text, 218.0f, this->camera_.scale);
+		this->wrapped_flavor_ = wrap_utf8_text(
+			resources, this->session_->small_font, card->flavor_text, 218.0f, this->camera_.scale);
+	}
+
+	void ProfileState::clamp_inspector_scroll()
+	{
+		if (!this->inspected_card_id_.has_value())
+		{
+			this->inspector_scroll_ = 0.0f;
+			return;
+		}
+		const rules::CardDef* card =
+			world::find_card(this->session_->pack, *this->inspected_card_id_);
+		if (card == nullptr)
+		{
+			this->inspector_scroll_ = 0.0f;
+			return;
+		}
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const float max_scroll = compute_inspector_rules_max_scroll(
+			resources,
+			this->session_->mono_font,
+			this->session_->small_font,
+			*card,
+			nullptr,
+			this->wrapped_rules_,
+			this->wrapped_flavor_,
+			nullptr,
+			nullptr,
+			this->inspector_show_reminders_,
+			this->camera_.scale,
+			this->view_height_);
+		this->inspector_scroll_ = std::clamp(this->inspector_scroll_, 0.0f, max_scroll);
+	}
+
 	void ProfileState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
@@ -159,8 +582,62 @@ namespace manaclub::game
 			this->viewport_);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
-
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
+
+		if (this->inspected_card_id_.has_value())
+		{
+			if (ui.is_pressed(UiNavAction::cancel))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->inspected_card_id_.reset();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::alt_y) || kb.pressed(labrador::Key::r))
+			{
+				this->inspector_show_reminders_ = !this->inspector_show_reminders_;
+				this->clamp_inspector_scroll();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				this->inspector_scroll_ -= 24.0f;
+				this->clamp_inspector_scroll();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				this->inspector_scroll_ += 24.0f;
+				this->clamp_inspector_scroll();
+				return;
+			}
+			if (std::abs(ptr.wheel_delta) > 0.001f)
+			{
+				this->inspector_scroll_ -= ptr.wheel_delta * 20.0f;
+				this->clamp_inspector_scroll();
+				return;
+			}
+			if (ptr.dragging && std::abs(ptr.drag_delta.y) > 0.001f)
+			{
+				this->inspector_scroll_ -= ptr.drag_delta.y;
+				this->clamp_inspector_scroll();
+				return;
+			}
+			if (ptr.tap_released && contains(inspector_rem_btn, ptr.pos))
+			{
+				this->inspector_show_reminders_ = !this->inspector_show_reminders_;
+				this->clamp_inspector_scroll();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm) || ptr.tap_released)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->inspected_card_id_.reset();
+			}
+			return;
+		}
+
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			this->session_->stop_rumble();
@@ -180,18 +657,229 @@ namespace manaclub::game
 			this->focus_index_ = 1;
 			return;
 		}
-		if (ui.is_pressed(UiNavAction::tab_prev) || ui.is_pressed(UiNavAction::tab_next))
+		if (kb.pressed(labrador::Key::digit_3))
 		{
-			this->set_tab(this->active_tab_ == Tab::stats ? Tab::achievements : Tab::stats);
-			this->focus_index_ = (this->active_tab_ == Tab::stats) ? 0u : 1u;
+			this->set_tab(Tab::style);
+			this->focus_index_ = 2;
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::tab_prev))
+		{
+			this->step_tab(-1);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::tab_next))
+		{
+			this->step_tab(1);
 			return;
 		}
 
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		if (this->active_tab_ == Tab::style)
+		{
+			const std::vector<StyleItem> items = this->build_style_items();
+			const std::size_t pages = this->style_total_pages(items.size());
+			const std::size_t safe_page = std::min(this->style_page_, pages - 1);
+			const std::size_t start = safe_page * style_per_page;
+			const std::size_t visible = std::min(
+				style_per_page,
+				items.size() > start ? (items.size() - start) : std::size_t{ 0 });
+			const bool has_pages = pages > 1;
+			// Focus order:
+			// 0..2 = main tabs, 3..6 = subtabs, 7 = preview action,
+			// 8..8+visible-1 = list rows, optional prev/next, last = BACK.
+			const std::size_t action_idx = 7;
+			const std::size_t row_start_idx = 8;
+			const std::size_t prev_idx = row_start_idx + visible;
+			const std::size_t next_idx = prev_idx + 1;
+			const std::size_t back_idx = has_pages ? (next_idx + 1) : (row_start_idx + visible);
+			const std::size_t item_count = back_idx + 1;
+			if (this->focus_index_ >= item_count)
+			{
+				this->focus_index_ = back_idx;
+			}
+
+			auto sync_row_preview = [&]()
+			{
+				if (this->focus_index_ >= row_start_idx && this->focus_index_ < row_start_idx + visible)
+				{
+					const std::size_t item_idx = start + (this->focus_index_ - row_start_idx);
+					if (item_idx < items.size())
+					{
+						this->style_preview_id_ = items[item_idx].id;
+					}
+				}
+			};
+
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				this->focus_index_ = (this->focus_index_ + item_count - 1) % item_count;
+				sync_row_preview();
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				this->focus_index_ = (this->focus_index_ + 1) % item_count;
+				sync_row_preview();
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+				if (this->focus_index_ <= 2)
+				{
+					this->step_tab(lr);
+					return;
+				}
+				if (this->focus_index_ >= 3 && this->focus_index_ <= 6)
+				{
+					this->step_style_category(lr);
+					return;
+				}
+				if (has_pages)
+				{
+					this->step_style_page(lr);
+					return;
+				}
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->focus_index_ == 0)
+				{
+					this->set_tab(Tab::stats);
+				}
+				else if (this->focus_index_ == 1)
+				{
+					this->set_tab(Tab::achievements);
+				}
+				else if (this->focus_index_ == 2)
+				{
+					this->set_tab(Tab::style);
+				}
+				else if (this->focus_index_ >= 3 && this->focus_index_ <= 6)
+				{
+					this->set_style_category(static_cast<StyleCategory>(this->focus_index_ - 3));
+				}
+				else if (this->focus_index_ == action_idx)
+				{
+					this->activate_style_preview_action();
+				}
+				else if (this->focus_index_ >= row_start_idx && this->focus_index_ < row_start_idx + visible)
+				{
+					const StyleItem& item = items[start + (this->focus_index_ - row_start_idx)];
+					this->style_preview_id_ = item.id;
+					this->equip_style_item(item);
+				}
+				else if (has_pages && this->focus_index_ == prev_idx)
+				{
+					this->step_style_page(-1);
+				}
+				else if (has_pages && this->focus_index_ == next_idx)
+				{
+					this->step_style_page(1);
+				}
+				else
+				{
+					this->session_->stop_rumble();
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->context()->pop();
+				}
+				return;
+			}
+
+			if (!ptr.tap_released)
+			{
+				return;
+			}
+			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+				return;
+			}
+			if (contains(tab_stats_btn, ptr.pos))
+			{
+				this->set_tab(Tab::stats);
+				this->focus_index_ = 0;
+				return;
+			}
+			if (contains(tab_ach_btn, ptr.pos))
+			{
+				this->set_tab(Tab::achievements);
+				this->focus_index_ = 1;
+				return;
+			}
+			if (contains(tab_style_btn, ptr.pos))
+			{
+				this->set_tab(Tab::style);
+				this->focus_index_ = 2;
+				return;
+			}
+			for (std::size_t i = 0; i < 4; ++i)
+			{
+				if (contains(style_subtab_rect(i), ptr.pos))
+				{
+					this->focus_index_ = 3 + i;
+					this->set_style_category(static_cast<StyleCategory>(i));
+					return;
+				}
+			}
+			if (!items.empty() && contains(style_action_btn, ptr.pos))
+			{
+				this->activate_style_preview_action();
+				return;
+			}
+			if (this->style_category_ == StyleCategory::foils &&
+				!items.empty() &&
+				contains(style_preview_art_rect, ptr.pos))
+			{
+				this->activate_style_preview_action();
+				return;
+			}
+			for (std::size_t slot = 0; slot < visible; ++slot)
+			{
+				if (contains(style_row_rect(slot), ptr.pos))
+				{
+					const StyleItem& item = items[start + slot];
+					this->focus_index_ = row_start_idx + slot;
+					if (this->style_preview_id_ == item.id)
+					{
+						this->equip_style_item(item);
+					}
+					else
+					{
+						this->style_preview_id_ = item.id;
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+					}
+					return;
+				}
+			}
+			if (has_pages)
+			{
+				if (contains(offset_rect_y(ach_prev_btn, eh), ptr.pos))
+				{
+					this->step_style_page(-1);
+					return;
+				}
+				if (contains(offset_rect_y(ach_next_btn, eh), ptr.pos))
+				{
+					this->step_style_page(1);
+					return;
+				}
+			}
+			return;
+		}
+
+		// STATS / ACHIEVEMENTS tabs
 		const bool has_ach_pages =
 			(this->active_tab_ == Tab::achievements) && (this->ach_total_pages() > 1);
-		const std::size_t prev_idx = 2;
-		const std::size_t next_idx = 3;
-		const std::size_t back_idx = has_ach_pages ? 4 : 2;
+		const std::size_t prev_idx = 3;
+		const std::size_t next_idx = 4;
+		const std::size_t back_idx = has_ach_pages ? 5 : 3;
 		const std::size_t item_count = back_idx + 1;
 		if (this->focus_index_ >= item_count)
 		{
@@ -213,10 +901,9 @@ namespace manaclub::game
 		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 		{
 			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
-			if (this->focus_index_ == 0 || this->focus_index_ == 1)
+			if (this->focus_index_ <= 2)
 			{
-				this->set_tab(this->active_tab_ == Tab::stats ? Tab::achievements : Tab::stats);
-				this->focus_index_ = (this->active_tab_ == Tab::stats) ? 0u : 1u;
+				this->step_tab(lr);
 				return;
 			}
 			if (this->active_tab_ == Tab::achievements)
@@ -234,6 +921,10 @@ namespace manaclub::game
 			else if (this->focus_index_ == 1)
 			{
 				this->set_tab(Tab::achievements);
+			}
+			else if (this->focus_index_ == 2)
+			{
+				this->set_tab(Tab::style);
 			}
 			else if (has_ach_pages && this->focus_index_ == prev_idx)
 			{
@@ -256,7 +947,6 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 		{
 			this->session_->stop_rumble();
@@ -267,11 +957,19 @@ namespace manaclub::game
 		if (contains(tab_stats_btn, ptr.pos))
 		{
 			this->set_tab(Tab::stats);
+			this->focus_index_ = 0;
 			return;
 		}
 		if (contains(tab_ach_btn, ptr.pos))
 		{
 			this->set_tab(Tab::achievements);
+			this->focus_index_ = 1;
+			return;
+		}
+		if (contains(tab_style_btn, ptr.pos))
+		{
+			this->set_tab(Tab::style);
+			this->focus_index_ = 2;
 			return;
 		}
 		if (this->active_tab_ == Tab::achievements && this->ach_total_pages() > 1)
@@ -292,6 +990,270 @@ namespace manaclub::game
 	void ProfileState::on_window_size_changed(int, int)
 	{
 		this->refresh_view();
+	}
+
+	void ProfileState::draw_style_tab(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		float eh) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		constexpr std::array<const char*, 4> subtab_labels = {{ "MATS", "BACKS", "AVATAR", "FOILS" }};
+		for (std::size_t i = 0; i < subtab_labels.size(); ++i)
+		{
+			draw_button(
+				list, resources, small_font,
+				style_subtab_rect(i),
+				subtab_labels[i],
+				pal,
+				true,
+				static_cast<std::size_t>(this->style_category_) == i,
+				false);
+		}
+
+		const std::vector<StyleItem> items = this->build_style_items();
+		const StyleItem* preview = nullptr;
+		for (const StyleItem& item : items)
+		{
+			if (item.id == this->style_preview_id_)
+			{
+				preview = &item;
+				break;
+			}
+		}
+		if (preview == nullptr && !items.empty())
+		{
+			preview = &items.front();
+		}
+
+		// Preview panel
+		draw_panel(list, style_preview_panel, pal.accent, pal.panel, 1.5f);
+		if (preview == nullptr)
+		{
+			draw_centered_text(
+				list, resources, mono_font,
+				labrador::RectangleF(20.0f, 114.0f, 248.0f, 26.0f),
+				"NO FOIL UPGRADES", pal.text_muted);
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(20.0f, 142.0f, 248.0f, 28.0f),
+				"Unlock foil upgrades in the Shop.", pal.text_muted);
+			draw_button(
+				list, resources, small_font, style_action_btn,
+				"NONE UNLOCKED", pal, false, false, false);
+		}
+		else
+		{
+			const labrador::Colour primary = parse_optional_hex(preview->primary_hex, pal.panel_alt);
+			const labrador::Colour secondary = parse_optional_hex(preview->secondary_hex, pal.bg);
+			const labrador::Colour accent = parse_optional_hex(preview->accent_hex, pal.accent);
+
+			if (this->style_category_ == StyleCategory::playmats)
+			{
+				draw_panel(list, style_preview_art_rect, accent, pal.bg, 1.5f);
+				const labrador::RectangleF art_inner(
+					style_preview_art_rect.x + 2.0f,
+					style_preview_art_rect.y + 2.0f,
+					style_preview_art_rect.width - 4.0f,
+					style_preview_art_rect.height - 4.0f);
+				const bool drew_art = (!preview->art_key.empty() &&
+					this->session_->assets.draw_overworld_sprite(
+						list, resources, preview->art_key, art_inner));
+				if (!drew_art)
+				{
+					draw_playmat_swatch(list, style_preview_art_rect, primary, secondary, accent);
+				}
+			}
+			else if (this->style_category_ == StyleCategory::card_backs)
+			{
+				const labrador::RectangleF card_rect(35.0f, 112.0f, 56.0f, 80.0f);
+				const bool has_custom_sheet =
+					(!preview->art_key.empty() && this->session_->assets.has_card_back(preview->art_key)) ||
+					(!preview->id.empty() && this->session_->assets.has_card_back(preview->id));
+				if (has_custom_sheet || preview->is_default)
+				{
+					draw_card_back(
+						list, resources, card_rect, pal,
+						preview->is_default ? std::string_view("default") : std::string_view(preview->id),
+						&this->session_->assets);
+				}
+				else
+				{
+					draw_custom_card_back_swatch(list, card_rect, primary, secondary, accent);
+				}
+			}
+			else if (this->style_category_ == StyleCategory::avatars)
+			{
+				const labrador::RectangleF portrait_rect(27.0f, 116.0f, 72.0f, 72.0f);
+				draw_portrait_box(
+					list, resources, small_font, &this->session_->assets,
+					preview->art_key, preview->name, portrait_rect, pal,
+					preview->is_equipped ? pal.success : accent);
+			}
+			else
+			{
+				const rules::CardDef* card = world::find_card(pack, preview->id);
+				if (card != nullptr)
+				{
+					const labrador::RectangleF foil_rect(28.0f, 112.0f, 70.0f, 80.0f);
+					draw_hand_card_tile(
+						list, resources, small_font, foil_rect, *card, pal,
+						true, false, &this->session_->assets);
+					draw_foil_shimmer(list, foil_rect, this->anim_time_, save.reduce_motion);
+				}
+			}
+
+			draw_ui_text(
+				list, mono_font,
+				truncate_text(resources, mono_font, preview->name, 152.0f),
+				labrador::Vector2F(114.0f, 111.0f),
+				preview->is_equipped ? pal.success : pal.accent);
+
+			const char* status_text = preview->is_foil
+				? "FOIL UNLOCKED"
+				: (preview->is_equipped ? "EQUIPPED" : (preview->is_default ? "DEFAULT" : "UNLOCKED"));
+			const labrador::Colour status_col = preview->is_foil
+				? pal.accent
+				: (preview->is_equipped ? pal.success : pal.text_muted);
+			draw_ui_text(
+				list, small_font, status_text,
+				labrador::Vector2F(114.0f, 128.0f), status_col);
+
+			const std::string wrapped_desc = wrap_utf8_text(
+				resources, small_font, preview->description, 152.0f, this->camera_.scale);
+			draw_ui_text(
+				list, small_font, wrapped_desc,
+				labrador::Vector2F(114.0f, 141.0f),
+				pal.text);
+
+			const char* action_label = "EQUIP";
+			bool action_enabled = true;
+			bool action_active = false;
+			if (preview->is_foil)
+			{
+				action_label = "INSPECT CARD";
+			}
+			else if (preview->is_equipped)
+			{
+				action_label = "EQUIPPED";
+				action_enabled = false;
+				action_active = true;
+			}
+			else if (preview->is_default)
+			{
+				action_label = "USE DEFAULT";
+			}
+			draw_button(
+				list, resources, small_font, style_action_btn,
+				action_label, pal, action_enabled, action_active,
+				action_enabled && !preview->is_equipped);
+		}
+
+		// Unlocked item list
+		draw_panel(list, style_list_panel, pal.border, pal.panel_alt, 1.5f);
+		const std::size_t pages = this->style_total_pages(items.size());
+		const std::size_t safe_page = std::min(this->style_page_, pages - 1);
+		const std::size_t start = safe_page * style_per_page;
+		const std::size_t visible = std::min(
+			style_per_page,
+			items.size() > start ? (items.size() - start) : std::size_t{ 0 });
+
+		if (items.empty())
+		{
+			draw_centered_text(
+				list, resources, small_font, style_list_panel,
+				"No items in this category yet.", pal.text_muted);
+		}
+		else
+		{
+			for (std::size_t slot = 0; slot < visible; ++slot)
+			{
+				const StyleItem& item = items[start + slot];
+				const labrador::RectangleF row = style_row_rect(slot);
+				const bool selected = (preview != nullptr && item.id == preview->id);
+				const labrador::Colour border = item.is_equipped
+					? pal.success
+					: (selected ? pal.accent : pal.border);
+				const labrador::Colour fill = selected ? pal.panel : pal.bg;
+				draw_panel(list, row, border, fill, selected ? 1.5f : 1.0f);
+
+				const labrador::RectangleF chip(row.x + 6.0f, row.y + 6.0f, 24.0f, 24.0f);
+				const labrador::Colour c1 = parse_optional_hex(item.primary_hex, pal.panel_alt);
+				const labrador::Colour c2 = parse_optional_hex(item.secondary_hex, pal.bg);
+				const labrador::Colour ca = parse_optional_hex(item.accent_hex, pal.accent);
+				if (this->style_category_ == StyleCategory::playmats)
+				{
+					draw_playmat_swatch(list, chip, c1, c2, ca);
+				}
+				else if (this->style_category_ == StyleCategory::card_backs)
+				{
+					draw_custom_card_back_swatch(list, chip, c1, c2, ca);
+				}
+				else if (this->style_category_ == StyleCategory::avatars)
+				{
+					draw_portrait_box(
+						list, resources, small_font, &this->session_->assets,
+						item.art_key, item.name, chip, pal, border);
+				}
+				else
+				{
+					const rules::CardDef* card = world::find_card(pack, item.id);
+					const labrador::Colour fc = (card != nullptr)
+						? card_accent_colour(*card, pal)
+						: pal.accent;
+					draw_panel(list, chip, pal.accent, fc.premultiplied(0.55f), 1.0f);
+					draw_foil_shimmer(list, chip, this->anim_time_, save.reduce_motion);
+				}
+
+				draw_ui_text(
+					list, small_font,
+					truncate_text(resources, small_font, item.name, 162.0f),
+					labrador::Vector2F(row.x + 36.0f, row.y + 6.0f),
+					item.is_equipped ? pal.success : (selected ? pal.accent : pal.text));
+
+				const char* sub_label = item.is_foil
+					? "Tap to inspect foil"
+					: (selected ? "Tap again to equip" : "Tap to preview");
+				if (item.is_equipped)
+				{
+					sub_label = "Active loadout";
+				}
+				draw_ui_text(
+					list, small_font, sub_label,
+					labrador::Vector2F(row.x + 36.0f, row.y + 19.0f),
+					pal.text_muted);
+
+				const labrador::RectangleF badge(row.x + row.width - 42.0f, row.y + 10.0f, 36.0f, 16.0f);
+				if (item.is_equipped)
+				{
+					draw_panel(list, badge, pal.success, pal.bg, 1.0f);
+					draw_centered_text(list, resources, small_font, badge, "EQP", pal.success);
+				}
+				else if (item.is_foil)
+				{
+					draw_panel(list, badge, pal.accent, pal.bg, 1.0f);
+					draw_centered_text(list, resources, small_font, badge, "FOIL", pal.accent);
+				}
+				else if (selected)
+				{
+					draw_panel(list, badge, pal.accent, pal.bg, 1.0f);
+					draw_centered_text(list, resources, small_font, badge, "USE", pal.accent);
+				}
+			}
+		}
+
+		const bool multi = pages > 1;
+		draw_button(list, resources, mono_font, offset_rect_y(ach_prev_btn, eh), "<", pal, multi);
+		draw_centered_text(
+			list, resources, small_font, offset_rect_y(ach_page_rect, eh),
+			"PAGE " + std::to_string(safe_page + 1) + " / " + std::to_string(pages),
+			pal.text);
+		draw_button(list, resources, mono_font, offset_rect_y(ach_next_btn, eh), ">", pal, multi);
 	}
 
 	void ProfileState::draw(labrador::Renderer& renderer) const
@@ -322,11 +1284,13 @@ namespace manaclub::game
 			labrador::RectangleF(16.0f, 11.0f, 256.0f, 30.0f),
 			"DUELIST PROFILE", pal.accent);
 
-		// Tab bar: STATS / ACHIEVEMENTS
+		// Tab bar: STATS / MEDALS / STYLE
 		draw_button(list, resources, small_font, tab_stats_btn, "STATS", pal,
 			true, this->active_tab_ == Tab::stats, false);
-		draw_button(list, resources, small_font, tab_ach_btn, "ACHIEVEMENTS", pal,
+		draw_button(list, resources, small_font, tab_ach_btn, "MEDALS", pal,
 			true, this->active_tab_ == Tab::achievements, false);
+		draw_button(list, resources, small_font, tab_style_btn, "STYLE", pal,
+			true, this->active_tab_ == Tab::style, false);
 
 		if (this->active_tab_ == Tab::stats)
 		{
@@ -411,9 +1375,10 @@ namespace manaclub::game
 					earned ? pal.success : pal.text_muted);
 			}
 		}
-		else
+		else if (this->active_tab_ == Tab::achievements)
 		{
-			const std::vector<world::AchievementDef>& catalog = world::all_achievements();
+			const std::vector<world::AchievementDef> catalog =
+				world::merged_achievements(pack.pack_achievements);
 			int unlocked_count = 0;
 			for (const world::AchievementDef& def : catalog)
 			{
@@ -490,8 +1455,8 @@ namespace manaclub::game
 					unlocked ? pal.success : pal.accent);
 
 				// Row 2: wrapped description (up to 2 lines)
-				const std::string wrapped = resources.wrap_text(
-					small_font, def.description, card.width - 20.0f);
+				const std::string wrapped = wrap_utf8_text(
+					resources, small_font, def.description, card.width - 20.0f, this->camera_.scale);
 				draw_ui_text(list, small_font, wrapped,
 					labrador::Vector2F(card.x + 10.0f, card.y + 25.0f),
 					unlocked ? pal.text : pal.text_muted);
@@ -504,14 +1469,15 @@ namespace manaclub::game
 				pal.text);
 			draw_button(list, resources, mono_font, offset_rect_y(ach_next_btn, eh), ">", pal, multi);
 		}
+		else
+		{
+			this->draw_style_tab(list, resources, eh);
+		}
 
 		draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", pal);
 
-		if (this->session_->last_ui_input().show_focus_ring())
+		if (this->session_->last_ui_input().show_focus_ring() && !this->inspected_card_id_.has_value())
 		{
-			const bool has_ach_pages =
-				(this->active_tab_ == Tab::achievements) && (this->ach_total_pages() > 1);
-			const std::size_t back_idx = has_ach_pages ? 4 : 2;
 			labrador::RectangleF target = offset_rect_y(back_btn, eh);
 			if (this->focus_index_ == 0)
 			{
@@ -521,19 +1487,109 @@ namespace manaclub::game
 			{
 				target = tab_ach_btn;
 			}
-			else if (has_ach_pages && this->focus_index_ == 2)
+			else if (this->focus_index_ == 2)
 			{
-				target = offset_rect_y(ach_prev_btn, eh);
+				target = tab_style_btn;
 			}
-			else if (has_ach_pages && this->focus_index_ == 3)
+			else if (this->active_tab_ == Tab::style)
 			{
-				target = offset_rect_y(ach_next_btn, eh);
+				const std::vector<StyleItem> items = this->build_style_items();
+				const std::size_t pages = this->style_total_pages(items.size());
+				const std::size_t safe_page = std::min(this->style_page_, pages - 1);
+				const std::size_t start = safe_page * style_per_page;
+				const std::size_t visible = std::min(
+					style_per_page,
+					items.size() > start ? (items.size() - start) : std::size_t{ 0 });
+				const bool has_pages = pages > 1;
+				const std::size_t row_start_idx = 8;
+				const std::size_t prev_idx = row_start_idx + visible;
+				const std::size_t next_idx = prev_idx + 1;
+				const std::size_t back_idx = has_pages ? (next_idx + 1) : (row_start_idx + visible);
+
+				if (this->focus_index_ >= 3 && this->focus_index_ <= 6)
+				{
+					target = style_subtab_rect(this->focus_index_ - 3);
+				}
+				else if (this->focus_index_ == 7)
+				{
+					target = style_action_btn;
+				}
+				else if (this->focus_index_ >= row_start_idx && this->focus_index_ < row_start_idx + visible)
+				{
+					target = style_row_rect(this->focus_index_ - row_start_idx);
+				}
+				else if (has_pages && this->focus_index_ == prev_idx)
+				{
+					target = offset_rect_y(ach_prev_btn, eh);
+				}
+				else if (has_pages && this->focus_index_ == next_idx)
+				{
+					target = offset_rect_y(ach_next_btn, eh);
+				}
+				else if (this->focus_index_ >= back_idx)
+				{
+					target = offset_rect_y(back_btn, eh);
+				}
 			}
-			else if (this->focus_index_ >= back_idx)
+			else
 			{
-				target = offset_rect_y(back_btn, eh);
+				const bool has_ach_pages =
+					(this->active_tab_ == Tab::achievements) && (this->ach_total_pages() > 1);
+				const std::size_t back_idx = has_ach_pages ? 5 : 3;
+				if (has_ach_pages && this->focus_index_ == 3)
+				{
+					target = offset_rect_y(ach_prev_btn, eh);
+				}
+				else if (has_ach_pages && this->focus_index_ == 4)
+				{
+					target = offset_rect_y(ach_next_btn, eh);
+				}
+				else if (this->focus_index_ >= back_idx)
+				{
+					target = offset_rect_y(back_btn, eh);
+				}
 			}
 			draw_focus_ring(list, target, pal, this->anim_time_);
+		}
+
+		// Foil card inspector overlay
+		if (this->inspected_card_id_.has_value())
+		{
+			const rules::CardDef* card = world::find_card(pack, *this->inspected_card_id_);
+			if (card != nullptr)
+			{
+				draw_card_inspector_overlay(
+					list,
+					resources,
+					title_font,
+					mono_font,
+					small_font,
+					*card,
+					nullptr,
+					this->wrapped_rules_,
+					this->wrapped_flavor_,
+					pal,
+					true,
+					"Drag/Up-Down scroll | R/Y tips | Tap close",
+					&this->session_->assets,
+					{},
+					nullptr,
+					nullptr,
+					{},
+					this->view_height_,
+					this->inspector_scroll_,
+					this->inspector_show_reminders_);
+				const float frame_y = 76.0f + std::floor(eh * 0.5f);
+				draw_foil_shimmer(
+					list,
+					labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
+					this->anim_time_,
+					save.reduce_motion);
+				draw_button(
+					list, resources, small_font, inspector_rem_btn,
+					this->inspector_show_reminders_ ? "TIPS: ON" : "TIPS: OFF",
+					pal, true, this->inspector_show_reminders_, false);
+			}
 		}
 	}
 }

@@ -39,8 +39,9 @@ The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 37
 decks, 6 clubs (18 NPCs: 16 regular + 2 secret challengers, 13 `ClubProp` lore
 props, 1 Champion `EmblemDef`), 9 boosters, 32 verified Duel Puzzles (10 easy,
 11 medium, 11 hard; 29 lethal, 3 survive), 5 quests, 5 bounties, 5 pack
-achievements, 1 recurring rival arc (3 stages), 11 cosmetics, and 1 curated
-120-card singleton cube (`dusk_showcase_cube`)**.
+achievements, 1 recurring rival arc (3 stages), optional `tutorial.json` (14
+declarative hints, `tutorial_coach_rowan`, seed `1001`), 11 cosmetics, and 1
+curated 120-card singleton cube (`dusk_showcase_cube`)**.
 
 Confirm `ManaClub.js` only preloads files under `/packs/demo/`:
 
@@ -98,15 +99,57 @@ Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'
   dismissible non-standalone WebKit storage warning banner (`#mc-storage-banner`)
   plus a Settings indicator.
 
-## Automated Web E2E smoke test
+## Deterministic builds
+
+Root `CMakeLists.txt` and CMake staging/stamping scripts support reproducible
+ManaClub builds without modifying `external/labrador`:
+
+- **Source path prefix maps & reproducible link flags:** Clang/GCC/Emscripten
+  pass `-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.` when supported; MSVC Release
+  passes `/d1trimfile:${CMAKE_SOURCE_DIR}/`, `/Brepro`, and `/INCREMENTAL:NO`.
+- **`SOURCE_DATE_EPOCH`:** set to a non-negative integer timestamp to enable
+  deterministic staging/stamping checks in
+  [cmake/stage_content.cmake](../cmake/stage_content.cmake) and
+  [cmake/stamp_sw.cmake](../cmake/stamp_sw.cmake) (invalid values fail loudly).
+  Both scripts sort file lists case-sensitively before computing SHA-256 stamps.
+- **Optional caching & static analysis:** `-DMANACLUB_USE_CCACHE=ON` enables
+  `sccache`/`ccache` (switching MSVC Debug/RelWithDebInfo to `/Z7`);
+  `-DMANACLUB_ENABLE_CLANG_TIDY=ON` enables `.clang-tidy` (automatically turning
+  off `MANACLUB_ENABLE_PCH`); `manaclub_format_check` checks `.clang-format`.
+
+## Automated Web E2E smoke test & golden regression checks
 
 Run the zero-dependency Node 22+ CDP test against
 `out/build/wasm-release/web-dist/manaclub/`:
 
 ```powershell
 node tools/web_e2e_smoke.mjs            # fast smoke test
-node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, modal & rotate checks
+node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, modal, zip-import UI & rotate checks
+node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 TitleState against desktop golden PNG
 ```
+
+- **Desktop golden regression harness (`game/golden_capture.*`):** non-null
+  native builds register `ManaClubGoldenTests`, running
+  `ManaClub --golden-check --golden-dir tests/golden` via
+  `Renderer::read_back_buffer()` across 6 checked-in frames in
+  `tests/golden/manifest.json` (`title_288x512`, `duel_288x512`, `duel_288x640`,
+  `duel_colorblind_288x512`, `duel_lcd_288x512`, `duel_crt_288x512`).
+  Default tolerances: `max_channel_diff <= 4`, `diff_pixel_ratio <= 0.005`,
+  `mean_abs_error <= 1.0`. Flags: `--golden-check` (verify), `--golden-update`
+  (regenerate PNGs and `manifest.json`; mutually exclusive with
+  `--golden-check`), `--golden-dir <path>` (default `tests/golden`), and
+  `--golden-report <file>`.
+- **Cross-backend WebGL2 golden comparison:** `web_e2e_smoke.mjs --golden
+  [--golden-dir <path>]` downsamples both the WebGL2 `288x512` `TitleState`
+  capture and `title_288x512.png` to `36x64` RGB grids, requiring non-blank
+  output, `mae <= 18.0`, `lumaCorr >= 0.85`, and `rgbCorr >= 0.85`.
+- **Puzzle solvability CI gate (`ManaClubBalanceTool --mode puzzles`):**
+  ```powershell
+  out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --mode puzzles --puzzle-max-nodes 10000 --json --out out/puzzles.json
+  ```
+  Returns exit code `2` if any puzzle in `puzzles.json` cannot be solved within
+  `--puzzle-max-nodes` (default `10000`, max `10000000`). Also supports
+  `--mode limited` (`--limited-format`, `--pods`) and `--modifiers`.
 
 ## Desktop Release install bundles
 

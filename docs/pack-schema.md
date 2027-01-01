@@ -2,10 +2,10 @@
 
 Every pack is a directory containing five required JSON files plus optional
 `boosters.json`, `puzzles.json`, `achievements.json`, `bounties.json`,
-`quests.json`, `rivals.json`, `art/`, and `audio/` assets. The schema is
-**backward-compatible additive v1** (`"schema_version": 1`): existing packs that
-contain only the five core JSON files continue loading unchanged with safe
-defaults.
+`quests.json`, `rivals.json`, `tutorial.json`, `art/`, and `audio/` assets. The
+schema is **backward-compatible additive v1** (`"schema_version": 1`): existing
+packs that contain only the five core JSON files continue loading unchanged with
+safe defaults.
 
 `ManaClubPackLoader` uses the declarative C++20 codec (`game/json_codec.h`),
 enforces `reject_unknown_keys(...)` on every JSON object, bounds JSON file
@@ -42,6 +42,7 @@ see [docs/pack-quickstart.md](pack-quickstart.md).
 ├── bounties.json      # optional (pack-authored bounty templates merged with built-ins)
 ├── quests.json        # optional (club-linked side-missions)
 ├── rivals.json        # optional (multi-stage recurring rival arcs)
+├── tutorial.json      # optional (declarative practice tutorial & coaching hints)
 ├── art/               # optional (<=256-color PNG + Labrador SpriteSheet JSON)
 └── audio/             # optional (Ogg Vorbis .ogg music streams)
 ```
@@ -678,6 +679,62 @@ Stage object keys:
 | `defeat_line` | string | no | Default `""` |
 | `dialogue_variants` | object[] | no | Optional contextual lines (same format as NPCs) |
 | `duel_bgm` | slug string | no | Optional `audio/<stem>.ogg` override |
+
+## `tutorial.json` (optional)
+
+Defines a pack-authored practice tutorial board and declarative coaching hints
+loaded into `world::TutorialDef` (`pack.has_tutorial = true`). When omitted,
+ManaClub synthesizes a practice tutorial and uses built-in hints via
+`tutorial_hint_for_state()`. All objects enforce `reject_unknown_keys(...)`
+within the standard `<= 4 MiB` / depth `<= 32` pack JSON limits.
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `seed` | uint64 | no | Deterministic RNG seed (default `1001`) |
+| `tutor_npc` | object | yes | Tutor metadata object (see below) |
+| `player` | object | yes | Same `PuzzleSideSetup` format as `puzzles.json` (`life`, `hand`, `battlefield`, `graveyard`, `library`, `exile`) |
+| `opponent` | object | yes | Same `PuzzleSideSetup` format as `puzzles.json` |
+| `hints` | object[] | no | Ordered closed-predicate coaching hint rules (first match wins; falls back to built-in hints when empty or unmatched) |
+
+### `tutor_npc` object
+
+Allowed keys: `id` (required valid ASCII slug), `name` (required non-empty
+string), `title` (default `"Club Tutor"`), `role` (`"member"`, `"leader"`,
+`"champion"`, or `"rival"`), `portrait` (optional valid ASCII slug),
+`greeting`, `victory_line`, `defeat_line`, `ai_tier` (`"rookie"`, `"veteran"`,
+or `"master"`), and `duel_bgm` (optional valid ASCII slug). `reward_currency`
+is always fixed at `0`.
+
+### `hints` entry object
+
+Every predicate field is optional; all specified fields must match (logical
+AND). Rules are evaluated in order by `world::match_tutorial_hint(...)` and the
+first matching rule supplies `text`:
+
+| Key | Type | Contract |
+|---|---|---|
+| `phase` | string | Optional `Phase` enum name (same names accepted by `puzzles.json`, e.g. `"main_1"`, `"combat_attackers"`, `"combat_blockers"`, `"main_2"`) |
+| `min_turn` | integer | Optional minimum turn number (`>= 1`) |
+| `max_turn` | integer | Optional maximum turn number (`>= 1`; must satisfy `min_turn <= max_turn` when both are set) |
+| `targeting` | boolean | Whether player is currently selecting a target |
+| `has_selected_hand` | boolean | Whether a hand card is currently selected |
+| `stack_nonempty` | boolean | Whether the LIFO stack currently has at least one item |
+| `has_playable_land` | boolean | Whether player can play a land from hand |
+| `has_castable_spell` | boolean | Whether player can legally cast a spell now |
+| `has_attackers` | boolean | Whether player has legal ready attackers |
+| `text` | string | **Required.** Non-empty portrait hint text, **<= 46 chars** (`world::max_tutorial_hint_length`) |
+
+Validation & soft-lint rules (`world::lint_pack` / `world::validate_pack`):
+- `tutor_npc.id` must be a valid ASCII slug; `tutor_npc.name` must be non-empty.
+- `tutor_npc.portrait` and `tutor_npc.duel_bgm` must be valid ASCII slugs when
+  non-empty (and referenced assets are cross-checked against pack inventory).
+- `player` and `opponent` are validated through `validate_puzzle(...)` (as a
+  synthetic `main_1` board named `"tutorial"`), enforcing card IDs, token
+  rules, attachment indices, and positive life totals.
+- Every `hints[i].text` must be non-empty and `<= 46` characters; `min_turn` and
+  `max_turn` must be `>= 1` with `min_turn <= max_turn`.
+- Soft-lint warnings fire when `hints` is empty (built-in hints will be used)
+  or when `player` has both an empty `hand` and empty `library`.
 
 ## Optional `art/` and `audio/` assets
 

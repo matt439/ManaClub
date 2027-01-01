@@ -20,7 +20,9 @@ Cloudflare's official **`cf` CLI (v1.3+)** configured by
   cf --version
   cf auth login
   ```
-  For CI or unattended deploys, set `CLOUDFLARE_API_TOKEN` instead.
+  For CI or unattended deploys, set both `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID` instead (`cloudflare.config.ts` does not pin an
+  `accountId`, and CI skips deploy jobs if either secret is missing).
 - **Emscripten (`EMSDK`) and `VCPKG_ROOT`** configured when building locally.
 
 ## Build the public-safe `demo` bundle
@@ -43,7 +45,9 @@ achievements, 1 recurring rival arc (3 stages), optional `tutorial.json` (14
 declarative hints, `tutorial_coach_rowan`, seed `1001`), 11 cosmetics, and 1
 curated 120-card singleton cube (`dusk_showcase_cube`)**.
 
-Confirm `ManaClub.js` only preloads files under `/packs/demo/`:
+Confirm `ManaClub.js` only preloads `/manifest.json`, `/active_pack.json`,
+`/fonts/*`, and `/packs/demo/*` under `/packs/` (with no other pack IDs and
+none of the 5 lazy mode BGM `.ogg` files):
 
 ```powershell
 $js = Get-Content out/build/wasm-release/web-dist/manaclub/ManaClub.js -Raw
@@ -203,9 +207,18 @@ Useful flags: `-Build`, `-Preset <name>`, `-AssetsDir <path>`, `-DryRun`,
 
 ## Automated CI & tagged releases
 
-- **`.github/workflows/ci.yml`** runs headless, native Release/materials, and
-  `wasm-release` builds, executes CDP `--full-e2e`, and validates
-  `deploy_web.ps1 -DryRun` on pushes to `master` and pull requests.
+- **`.github/workflows/ci.yml`** runs on pushes to `master` and pull requests
+  with `headless-build-and-test`, `native-release-and-materials`,
+  `wasm-build-and-e2e` (including CDP `--full-e2e`), and the
+  `sanitizers-asan-ubsan` matrix (Linux, macOS, Windows; Linux also builds and
+  runs `ManaClubParserFuzzer` under libFuzzer + ASan/UBSan). On same-repo pull
+  requests, `deploy-web-preview` validates the bundle via
+  `deploy_web.ps1 -DryRun -SkipE2E`, uploads a non-production Worker Version
+  tagged/aliased `pr-<number>` via `cf workers versions create`, and comments
+  the preview URL on the PR. On pushes to `master` (after all four build/test
+  jobs pass), `deploy-web-prod` deploys live via `deploy_web.ps1`. Both deploy
+  jobs skip cleanly if either `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ACCOUNT_ID`
+  is unset.
 - **`.github/workflows/release.yml`** runs on `v*.*.*` tags (or manual
   `workflow_dispatch`), runs `tools/audit_public_repo.py`, builds and tests
   desktop Release bundles (`ManaClub-windows-x64.zip`,

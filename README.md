@@ -24,7 +24,7 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
   bounties, quests, achievements, optional `casual_assist`, **6-Lesson
   Interactive Academy**, and **Lethal + Survival Duel Puzzles** with progressive
   hints & 24-step undo.
-- **Data-driven content packs (v4.0 schema):** this repository ships only the
+- **Data-driven content packs (additive v1 schema, v4.0 mechanics):** this repository ships only the
   original `demo` pack (**192 cards [188 collectible, 4 tokens], 37 decks, 6
   clubs / 18 NPCs [16 regular + 2 secret challengers, 13 `ClubProp` lore props,
   1 Champion `EmblemDef`], 9 boosters, 32 verified Duel Puzzles [29 lethal, 3

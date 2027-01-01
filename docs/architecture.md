@@ -313,8 +313,9 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   Deck Builder and Gauntlet views (including finished runs).
 - **`PuzzleState`:** `DUEL PUZZLES` grouped by Easy/Medium/Hard, `SURVIVE`
   (blue + shield glyph + left accent bar) vs `LETHAL` (crimson + crosshair
-  glyph) badges and dedicated `GOAL:` lines, `PAR` & best-action badges, header
-  PAR progress counter, progressive `CLUE k/N` hints, and 24-step puzzle `UNDO`.
+  glyph) badges and dedicated `GOAL:` lines, `PAR` & best-action badges, and
+  header PAR progress counter (progressive `CLUE k/N` hints and 24-step puzzle
+  `UNDO` run inside `DuelState`).
 - **`BountyBoardState`:** `BOUNTIES | MISSIONS` tabs (3 active rotating bounty
   slots with claimable rewards + 3/6/10 streak meter, plus pack-authored
   `QuestDef` side-missions with live progress and reward previews).
@@ -449,6 +450,7 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   edge-swipe/gesture guards, `visibilitychange`/`pagehide`/`freeze` audio pause
   and IDBFS flush, atomic precaching, and asynchronous lazy-BGM warming.
 - **Demo asset pipeline (`tools/demo_assets/`):** modular Python package
-  (`palette`, `canvas`, `sheets`, `audio`, `card_art_v1..v4`, `validate`)
+  (`palette`, `canvas`, `sheets`, `audio`, `card_art_v1`, `card_art_v2`,
+  `card_art_v25`, `card_art_v3`, `card_art_v4`, `card_art_v45`, `validate`)
   exporting 8-bit paletted mode `'P'` PNGs with `tRNS` transparency; legacy
   scripts in `tools/` delegate as thin compatibility shims.

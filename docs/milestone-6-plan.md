@@ -1,5 +1,17 @@
 # ManaClub — Milestone 6 Plan
 
+> **Archived / Historical (Milestone 6 complete):** This document preserves
+> the completed Milestone 6 plan as a historical record and is **not** the
+> active specification. Current contracts have moved forward (for example:
+> `demo` pack now ships 192 cards, 37 decks, and 32 puzzles; Save schema `v9`;
+> Resume schema `v4` split across `resume_io.cpp`, `resume_io_match.cpp`, and
+> `resume_io_context.cpp`; `MC2:` share codes; 9 Hub stations; refactored
+> `rules/internal/` sources; cross-platform clipboard support in
+> `platform_transfer.cpp`; and strict-CSP externalization of `shell.js` and
+> `shell.css` in `game/web/shell.html` with lazy BGM `.ogg` staging). See
+> [architecture.md](architecture.md), [pack-schema.md](pack-schema.md), and
+> [deployment.md](deployment.md) for current contracts.
+
 ## 1. Milestone 6 Goal & Definition of Done
 
 **Theme:** Offline-first, franchise-neutral **MTG v2.5 Rules, Limited Gauntlet &

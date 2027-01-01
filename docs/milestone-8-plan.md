@@ -1,5 +1,14 @@
 # ManaClub — Milestone 8 Plan
 
+> **Archived / Historical (Milestone 8 complete):** This document preserves
+> the completed Milestone 8 baseline and is **not** the active specification.
+> Current details have moved forward (for example: `.github/workflows/ci.yml`
+> triggers on `[ master ]`, there are now 18 portrait UI states including
+> `PackSelectState`, Save schema is `v9`, and `tools/demo_m8_audio.py` /
+> `tools/generate_demo_assets.py` are shims delegating to `tools/demo_assets/`).
+> See [architecture.md](architecture.md), [pack-schema.md](pack-schema.md), and
+> [deployment.md](deployment.md) for current contracts.
+
 ## 1. Milestone 8 Goal & Definition of Done
 
 **Theme:** Offline-first **Game Feel, Audio Atmosphere, Accessibility, Universal

@@ -356,6 +356,19 @@ the tracked `CMakePresets.json`):
         "MANACLUB_ACTIVE_PACK": "my_pack"
       }
     }
+  ],
+  "buildPresets": [
+    {
+      "name": "x64-debug-packs",
+      "configurePreset": "x64-debug-packs"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "x64-debug-packs",
+      "configurePreset": "x64-debug-packs",
+      "output": { "outputOnFailure": true }
+    }
   ]
 }
 ```
@@ -376,10 +389,11 @@ ctest --preset x64-debug-packs --output-on-failure
 out/build/x64-debug-packs/game/ManaClub.exe
 ```
 
-Use **`PackSelectState`** (accessible from `Title` and `Settings`) to switch
-and rescan packs at runtime (selection persists in `active_pack.json`, and each
-pack keeps isolated `save_<pack_id>.json` [v9] and `resume_<pack_id>.json` [v4]
-files). Press **`F5`** on desktop to transactionally hot-reload the active pack
+Use **`PackSelectState`** (accessible from `Title`; `Settings` -> `DATA`
+provides pack cycling, refresh, and desktop reload) to switch, rescan, delete,
+and `.zip`-import packs at runtime (selection persists in `active_pack.json`, and
+each pack keeps isolated `save_<pack_id>.json` [v9] and `resume_<pack_id>.json`
+[v4] files). Press **`F5`** on desktop to transactionally hot-reload the active pack
 while iterating on JSON, PNG, or Ogg files. `ManaClubPackLoaderTests`
 automatically validates every pack under `MANACLUB_EXTRA_PACKS_DIR`.
 

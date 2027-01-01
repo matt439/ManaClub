@@ -1,5 +1,17 @@
 # ManaClub — Milestone 7 Plan
 
+> **Archived / Historical (Milestone 7 complete):** This document preserves
+> the completed Milestone 7 plan as a historical record and is **not** the
+> active specification. Current contracts have moved forward (for example:
+> Save schema `v9`; Resume schema `v4`; 192 cards and 32 verified puzzles in
+> `demo`; 6 headless CTest entries including `ManaClubLayerIncludeWall` and
+> `ManaClubAdversarialFuzzTests`; 12 deck slots; `MC2:` share codes; 3-tab
+> Profile screen; `-1/-1` and stun counters added in Milestone 11A; refactored
+> `rules/internal/` sources; and `tools/demo_assets/` replacing legacy shim
+> scripts). See [architecture.md](architecture.md),
+> [pack-schema.md](pack-schema.md), and [deployment.md](deployment.md) for
+> current contracts.
+
 ## 1. Milestone 7 Goal & Definition of Done
 
 **Theme:** Offline-first, franchise-neutral **MTG v3.0 Rules (Modal, Cycling,
@@ -42,7 +54,7 @@ matching Milestones 5 & 6 scale).
    Modifier). Zero base currency (no farm exploit), zero Club badge/NPC
    progress, **does** advance active Bounties & eligible Achievements.
 4. **Special Duel Modifiers** (`none`, `pauper`, `singleton`, `turbo_mana`,
-   `fast_start`, `starting_emblem_power`, `starting_emblem_draw`) are
+   `fast_start`, `emblem_power`, `emblem_draw`) are
    selectable in Skirmish, available as an opt-in **Modifier Cup** toggle in
    `TournamentState`, and optionally declarable on pack clubs (`clubs.json`
    optional `modifier` field; existing clubs remain vanilla).
@@ -97,7 +109,7 @@ without edits (`schema_version: 1`):
 
 1. **`cards.json` (optional additive fields)**
    - `has_x_cost`: `boolean` (default `false`). Allows paying chosen generic `X >= 0`
-     before resolution; `effect.use_x_amount` (or `amount` scale flag) consumes
+     before resolution; `effect.use_x` (or `amount` scale flag) consumes
      the chosen `X` at resolution time.
    - `cycling_cost`: `string` (mana cost, default `""`). Empty disables Cycling.
    - `flashback_cost`: `string` (mana cost, default `""`). Empty disables

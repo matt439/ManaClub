@@ -1,5 +1,15 @@
 # ManaClub — MVP Plan
 
+> **Archived / Superseded (Milestone 3 complete):** This document preserves
+> the historical Milestone 3 MVP plan for reference only; it is **not** the
+> current specification. Most items listed under "Deferred to Post-MVP" have
+> since shipped, and counts, architecture layers, Save schema version (`v2` ->
+> `v9`), canvas sizing (`288x512` baseline -> adaptive `288x512`–`288x640`),
+> deck slot count (`4` -> `12`), `rules/` file layout, and `shell.html` notes
+> have been superseded. For current contracts, see
+> [../README.md](../README.md), [architecture.md](architecture.md),
+> [pack-schema.md](pack-schema.md), and [deployment.md](deployment.md).
+
 ## 1. MVP Goal & Definition of Done
 
 Deliver a complete, playable, franchise-neutral **MTG-style Club RPG** loop on
@@ -9,7 +19,7 @@ Audio)** inside the exact **`288x512` portrait** virtual canvas.
 ### End-to-End Player Loop
 
 1. Open ManaClub to a polished **Title Screen** (`Continue` / `New Game` / `Settings`).
-2. Start a **New Game** by choosing **1 starter deck** to seed the personal card collection and Deck Slot 1.
+2. Start a **New Game** by choosing **1 starter deck** to seed the personal card collection and Deck Slot 0.
 3. Navigate the upgraded **Club Hall** to inspect unlocked clubs, badge progress, NPC portraits, and dialogue.
 4. Duel club members to earn currency, first-win bonus boosters, and unlock each club's **Leader**.
 5. Defeat each club's **Leader** to earn its **Badge** and unlock higher-tier clubs.

@@ -153,5 +153,7 @@ items across Milestones 11A+11B):
 
 ## Next Up
 
-- [ ] **Upstream Labrador P2 item `(4,0)`:** upstream Labrador seams remain tracked externally in Labrador (never modify `external/labrador` inside this repo)
+- [ ] **Upstream Labrador P2 item `(4,0)`:** upstream Labrador seams remain tracked externally in Labrador (never modify `external/labrador` inside this repo), including:
+  - `external/labrador/engine/assets/json_writer.cpp`: call OS `fsync()` / `FlushFileBuffers()` before `rename()` in `write_json_file()` for crash-durable atomic saves.
+  - `external/labrador/cmake/settings.cmake`: add `-Wshadow` to `labrador_strict_warnings` on Clang/GCC (and evaluate MSVC shadowing warnings) once upstream sources are clean.
 - [ ] Execute the real-device iOS Safari + Android Chrome QA checklist in [docs/deployment.md](docs/deployment.md)

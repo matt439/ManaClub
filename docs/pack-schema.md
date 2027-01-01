@@ -255,7 +255,7 @@ Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v4.0**.
 | `power` | integer | creature | Must be `>= 0` (default `0`) |
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
 | `ward_cost` | integer | no | Additional generic mana cost paid by an *opponent* when targeting this permanent (default `0`, `>= 0`) |
-| `protection_colors` | string[] | no | v4.0 protection colors (`"W"`, `"U"`, `"B"`, `"R"`, `"G"`, limit `16`, default `[]`) |
+| `protection_colors` | string[] | no | v4.0 protection colors (`"W"`, `"U"`, `"B"`, `"R"`, `"G"`, limit `16`, default `[]`; permanent-only, forbidden on `instant` and `sorcery`) |
 | `grants_protection_colors` | string[] | no | v4.0 protection colors granted by Equipment/Aura (`is_equipment || is_aura`, limit `16`, default `[]`) |
 | `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"double_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"`, `"menace"`, `"hexproof"`, `"indestructible"`, `"defender"`, `"flash"`, `"prowess"`, `"cant_attack"`, `"cant_block"` |
 | `effect` | object | no | Composable spell effect (mutually exclusive with non-empty `effects` and `modal_options`) |
@@ -269,7 +269,7 @@ Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v4.0**.
 | `static_buffs` | object[] | no | Continuous anthem/lord bonuses (creatures or non-aura/non-equipment supports only) |
 | `cost_modifiers` | object[] | no | Continuous spell/ability cost modifiers (v3.5+; creatures or non-aura/non-equipment supports only) |
 | `static_rules` | object[] | no | Continuous enters-tapped / lifegain-prevention rules (v3.5+; creatures or non-aura/non-equipment supports only) |
-| `replacements` | object[] | no | v4.0 replacement effects (see below; default `[]`, limit `4096`) |
+| `replacements` | object[] | no | v4.0 replacement effects (see below; permanent-only, forbidden on `instant` and `sorcery`; default `[]`, limit `4096`) |
 | `activated_abilities` | object[] | no | Activated abilities on battlefield permanents (forbidden on lands) |
 | `triggers` | object[] | no | Triggered abilities (supports `effect` or `effects`) |
 | `rules_text` | string | no | Short player-facing card text (default `""`; `lint_pack` warns if empty on non-vanilla cards) |
@@ -296,11 +296,11 @@ Used for spell `effect`/`effects`, `modal_options`, `saga_chapters`,
 | `enters_tapped` | boolean | no | Spawned tokens enter tapped (default `false`; `create_tokens` / `create_token_copy` only) |
 | `haste` | boolean | no | Spawned tokens gain haste (default `false`; `create_tokens` / `create_token_copy` only) |
 | `sacrifice_at_end_step` | boolean | no | Spawned tokens are sacrificed at end step (default `false`; `create_tokens` / `create_token_copy` only) |
-| `grants_keywords` | string[] | no | Temporary keywords granted by `buff_until_eot` (default `[]`; `buff_until_eot` only) |
+| `grants_keywords` | string[] | no | Keywords granted by `buff_until_eot` (temporary) or `add_keyword_counter` (persistent keyword counters; required non-empty for `add_keyword_counter`; default `[]`) |
 
 Key validation rules (`world::validate_pack` / `world::lint_pack`):
 - `add_plus_counters` requires `amount >= 1` (or `>= 0` with `use_x: true`) and forbids `target: "any"`.
-- v4.0 counter & fog effects: `prevent_combat_damage` prevents all combat damage for the turn; `add_shield_counters`, `add_minus_counters`, `add_stun_counters`, and `add_charge_counters` place their respective counters (`amount >= 1` or `>= 0` with `use_x: true`); `add_keyword_counter` grants persistent keyword counters via `grants_keywords`.
+- v4.0 counter & fog effects: `prevent_combat_damage` prevents all combat damage for the turn and requires `target: "default_target"`; `add_shield_counters`, `add_minus_counters`, `add_stun_counters`, and `add_charge_counters` place their respective counters (`amount >= 1` or `>= 0` with `use_x: true`) and forbid `target: "any"`; `add_keyword_counter` grants persistent keyword counters via non-empty `grants_keywords` and forbids `target: "any"`.
 - `deal_damage`, `deal_damage_all`, `draw_cards`, `gain_life`, `mill`, `discard_opponent`, and `drain_life` require `amount >= 1` (or `>= 0` with `use_x: true`).
 - `scry` requires `amount` in `[1, 5]` (or `>= 0` with `use_x: true`).
 - `create_tokens` requires `amount` in `[1, 20]` (or `[0, 20]` with `use_x: true`; `world::max_tokens_per_effect = 20`), `target: "default_target"`, and a `token_id` referencing an `is_token: true` creature, artifact, or non-aura enchantment.
@@ -309,13 +309,13 @@ Key validation rules (`world::validate_pack` / `world::lint_pack`):
 - `exile_creature`, `bounce_creature`, `destroy_support`, and `fight` forbid `target: "any"` and `target: "self"`. `fight` uses 1-target selection on creature triggers/abilities and 2-step friendly → enemy targeting on spells.
 - `counter_spell`, `destroy_all_creatures`, `reanimate_creature`, `return_from_graveyard`, `opponent_sacrifices`, and `fetch_basic_land` require `target: "default_target"`.
 - `opponent_sacrifices` requires `amount >= 0`.
-- `target: "self"` is only allowed on non-`when_dies` triggers.
+- `target: "self"` is only allowed on card triggers other than `when_dies` and `when_leaves_battlefield` (disallowed on spells, activated abilities, and all emblem triggers).
 - Single `effect` is mutually exclusive with non-empty `effects` on cards, `modal_options`, `saga_chapters`, `activated_abilities`, and `triggers`.
 - Each `effects` list allows **at most one targeted sub-effect**.
 
 ### `static_buffs` entry object (optional, v2.0 / v3.5+)
 
-At least one of `power_delta`, `toughness_delta`, `keywords`, or `ward_delta`
+At least one of `power_delta`, `toughness_delta`, `keywords`, `ward_delta`, or `protection_colors`
 must be non-zero / non-empty. Only valid on creatures or non-aura, non-equipment
 supports.
 
@@ -336,7 +336,7 @@ Only valid on creatures or non-aura, non-equipment supports.
 | Key | Type | Required | Contract |
 |---|---|---|---|
 | `scope` | string | no | `"controller_spells"` (default), `"opponent_spells"`, `"all_spells"`, or `"controller_abilities"` |
-| `generic_delta` | integer | yes | Generic mana delta (negative discounts, positive taxes) |
+| `generic_delta` | integer | yes | Non-zero generic mana delta (negative discounts, positive taxes) |
 | `card_type` | string | no | Optional `CardType` filter |
 | `subtype` | string | no | Optional case-sensitive subtype filter (default `""`) |
 | `noncreature_only` | boolean | no | Default `false` |
@@ -347,7 +347,9 @@ Only valid on creatures or non-aura, non-equipment supports.
 
 ### `static_rules` entry object (optional, v3.5+)
 
-Only valid on creatures or non-aura, non-equipment supports.
+Only valid on creatures or non-aura, non-equipment supports. Each entry must set
+`enters_tapped_scope` to a value other than `"none"` or set
+`prevent_opponent_lifegain: true`.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
@@ -357,11 +359,12 @@ Only valid on creatures or non-aura, non-equipment supports.
 ### `replacements` entry object (optional, v4.0)
 
 Each entry is parsed with strict `reject_unknown_keys(...)` (array limit `4096`).
+Permanent-only (forbidden on `instant` and `sorcery` cards).
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"enters_with_plus_counters"`, `"exile_instead_of_graveyard"`, `"prevent_next_damage"`, or `"double_tokens"` |
-| `amount` | integer | no | Numeric parameter used by `enters_with_plus_counters` / `prevent_next_damage` (default `0`) |
+| `kind` | string | yes | `"enters_with_plus_counters"`, `"exile_instead_of_graveyard"`, `"prevent_next_damage"`, or `"double_tokens"` (`"none"` is rejected) |
+| `amount` | integer | no | Numeric parameter used by `enters_with_plus_counters` / `prevent_next_damage` (default `0`; must be `>= 1` for `enters_with_plus_counters` and `prevent_next_damage`, `>= 0` otherwise) |
 | `controller_only` | boolean | no | Limit replacement scope to controller's permanents/events (default `true`) |
 | `self_only` | boolean | no | Limit replacement scope to the source permanent itself (default `true`) |
 
@@ -453,7 +456,7 @@ entries per JSON array:
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `id` | identifier string | yes | Unique prop ID within the club |
+| `id` | slug string | yes | Unique non-empty ASCII slug within the club |
 | `kind` | string | yes | `"bookshelf"`, `"chalkboard"`, `"brazier"`, `"banner"`, `"trophy_case"`, `"desk"`, `"plant"`, or `"sign"` |
 | `x` | integer | yes | Grid column (`0..8`) |
 | `y` | integer | yes | Grid row (`0..7`) |
@@ -520,7 +523,7 @@ index `0` = player, index `1` = opponent).
 
 - Side object keys: `starting_life` (optional int `>= 1`), `starting_hand_size`
   (optional int `0..20`), `emblems` (optional array, max `64`).
-- `EmblemDef` keys: `id` (string), `label` (string), `static_buffs` (optional
+- `EmblemDef` keys: `id` (optional string, default `""`; must be a valid ASCII slug when non-empty), `label` (optional string, default `""`), `static_buffs` (optional
   array, max `64`), `triggers` (optional array, max `64`).
 
 ## `boosters.json` (optional)
@@ -618,7 +621,7 @@ pack-agnostic achievements (`world::merged_achievements()`).
 | `name` | string | yes | Non-empty medal name |
 | `description` | string | no | Default `""` |
 | `reward_currency` | integer | no | Default `25`, `>= 0` |
-| `predicate` | object | no | Optional `ProgressionPredicate` |
+| `predicate` | object | yes | Required `ProgressionPredicate` |
 
 ## `bounties.json` (optional)
 
@@ -763,7 +766,8 @@ Validation & soft-lint rules (`world::lint_pack` / `world::validate_pack`):
 - Global pack stems (`club_bgm`, `duel_bgm`, `boss_bgm`, `cup_bgm`,
   `puzzle_bgm`, `victory_bgm`) plus per-club `room_bgm`/`duel_bgm`, per-NPC
   `duel_bgm`, and per-rival-stage `duel_bgm` stream from `audio/<stem>.ogg`.
-- In Emscripten Release builds, non-hub mode BGMs (`duel_bgm.ogg`,
-  `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`, `victory_bgm.ogg`) are split
-  out of `ManaClub.data` as flat files warmed asynchronously by `sw.js`.
+- In Emscripten builds, non-hub mode BGMs (`duel_bgm.ogg`, `boss_bgm.ogg`,
+  `cup_bgm.ogg`, `puzzle_bgm.ogg`, `victory_bgm.ogg`) from `MANACLUB_ACTIVE_PACK`
+  are split out of `ManaClub.data` and staged as flat files warmed
+  asynchronously by `sw.js`.
 - Playback unlocks automatically on the first user tap/click in browsers.

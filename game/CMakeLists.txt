@@ -277,12 +277,10 @@ endif()
 if(EMSCRIPTEN)
     # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
     # and Labrador's IDBFS save sync (content_root.cpp) under release builds.
-    # Use -Oz and -sLZ4=1 for Release size wins; avoid --closure 1 because
+    # Use -Oz (applied to all ManaClub targets in root CMakeLists.txt and at
+    # link time below) and -sLZ4=1 for Release size wins; avoid --closure 1 because
     # Module.labradorAudio, FS.syncfs, and window.ManaClubBridge are shared
     # across shell.js, JS libraries, and EM_JS hooks.
-    target_compile_options(ManaClub PRIVATE
-        "$<$<CONFIG:Release>:-Oz>"
-    )
     target_link_options(ManaClub PRIVATE
         "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_manaclub_set_focus_muted"
         "$<$<CONFIG:Release>:-Oz>"

@@ -2629,6 +2629,8 @@ async function runFullE2eChecks({
     let copyOpenState = {};
     let copyClosedByEscape = false;
     let copyActiveAfterEscape = '';
+    const pastePayload = 'MC1:E2E_TEST_DECK_CODE';
+    const copyPayload = 'MC1:E2E_COPY_FALLBACK';
     try {
       const bridgeSetup = await cdp.send(
       'Runtime.evaluate',
@@ -2753,7 +2755,6 @@ async function runFullE2eChecks({
       modalActionIssues.push(`paste-mode visibility copy=${openState.copyVisible}, paste=${openState.pasteVisible}`);
     }
 
-    const pastePayload = 'MC1:E2E_TEST_DECK_CODE';
     await cdp.send('Input.insertText', { text: pastePayload.slice(0, -1) }, remainingMs());
     await dispatchKeyTap(cdp, { key: 'E', code: 'KeyE', text: 'E', vk: 69 }, remainingMs());
     await dispatchKeyTap(cdp, { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, remainingMs());
@@ -3074,7 +3075,6 @@ async function runFullE2eChecks({
     )).result?.value || {};
 
     // Exercise copyText fallback modal path (forcing clipboard rejection deterministically if configurable).
-    const copyPayload = 'MC1:E2E_COPY_FALLBACK';
     copyOpenState = (await cdp.send(
       'Runtime.evaluate',
       {

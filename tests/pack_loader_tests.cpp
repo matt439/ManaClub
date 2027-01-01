@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "game/json_codec.h"
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
@@ -8,6 +9,7 @@
 #include "rules/catalog.h"
 #include "rules/match.h"
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -730,7 +732,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":8,"pack_id":"demo"})", "bad_v8.json"),
+		game::parse_campaign_save(R"({"schema_version":9,"pack_id":"demo"})", "bad_v9.json"),
 		std::runtime_error);
 }
 
@@ -2294,7 +2296,7 @@ TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknow
 	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
 }
 
-TEST_CASE("resume_io v2 round-trips v3.0 fields and safely discards legacy v1 snapshot")
+TEST_CASE("resume_io v3 round-trips v3.0 and v3 fields and safely discards legacy v1 snapshot")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const std::string c_plains = "demo_plains";
@@ -2306,7 +2308,7 @@ TEST_CASE("resume_io v2 round-trips v3.0 fields and safely discards legacy v1 sn
 
 	game::ResumeSnapshot snap;
 	snap.schema_version = game::current_resume_schema_version;
-	REQUIRE(game::current_resume_schema_version == 2);
+	REQUIRE(game::current_resume_schema_version == 3);
 	snap.pack_id = pack.id;
 
 	rules::MatchState m;
@@ -2359,9 +2361,9 @@ TEST_CASE("resume_io v2 round-trips v3.0 fields and safely discards legacy v1 sn
 	snap.match_state = m;
 
 	const std::string json = game::serialize_resume_snapshot(snap);
-	const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "resume_v2_rt.json");
+	const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "resume_v3_rt.json");
 	CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
-	CHECK(rt.schema_version == 2);
+	CHECK(rt.schema_version == 3);
 	REQUIRE(rt.match_state.has_value());
 	const rules::MatchState& rm = *rt.match_state;
 	CHECK(rm.modifier == rules::DuelModifier::turbo_mana);
@@ -2680,12 +2682,12 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	save.reduce_motion = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	CHECK(json.find("\"schema_version\": 7") != std::string::npos);
+	CHECK(json.find("\"schema_version\": 8") != std::string::npos);
 	CHECK(json.find("\"colorblind_mode\": true") != std::string::npos);
 	CHECK(json.find("\"rumble_enabled\": false") != std::string::npos);
 
-	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v7_rt.json");
-	CHECK(rt.schema_version == 7);
+	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v8_rt.json");
+	CHECK(rt.schema_version == 8);
 	CHECK(rt.colorblind_mode);
 	CHECK_FALSE(rt.rumble_enabled);
 	CHECK(rt.reduce_motion);
@@ -2741,7 +2743,7 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v5, pack);
-	CHECK(v5.schema_version == 7);
+	CHECK(v5.schema_version == 8);
 	CHECK(v5.currency == 88);
 	CHECK(v5.reduce_motion);
 	CHECK_FALSE(v5.colorblind_mode);
@@ -2899,7 +2901,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 		R"({"schema_version":7)",
 		R"({"schema_version":0,"pack_id":"demo"})",
 		R"({"schema_version":-1,"pack_id":"demo"})",
-		R"({"schema_version":8,"pack_id":"demo"})",
+		R"({"schema_version":9,"pack_id":"demo"})",
 		R"({"schema_version":"7","pack_id":"demo"})",
 		std::string(game::max_save_json_nesting_depth + 2, '{') + std::string(game::max_save_json_nesting_depth + 2, '}'),
 	};
@@ -2917,8 +2919,8 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	valid.pity_uncommon = 3;
 	valid.pity_rare = 4;
 	const std::string v7_json = game::serialize_campaign_save(valid);
-	const world::CampaignSave v7_rt = game::parse_campaign_save(v7_json, "v7_rt.json");
-	CHECK(v7_rt.schema_version == 7);
+	const world::CampaignSave v7_rt = game::parse_campaign_save(v7_json, "v8_rt.json");
+	CHECK(v7_rt.schema_version == 8);
 	CHECK(v7_rt.bounty_streak == 7);
 	CHECK(v7_rt.pity_uncommon == 3);
 	CHECK(v7_rt.pity_rare == 4);
@@ -3018,7 +3020,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	world::CampaignSave v6 = game::parse_campaign_save(v6_json, "legacy_v6.json");
 	CHECK(v6.schema_version == 6);
 	world::sanitize_save(v6, synth);
-	CHECK(v6.schema_version == 7);
+	CHECK(v6.schema_version == 8);
 	CHECK(v6.currency == 123);
 	CHECK(v6.colorblind_mode);
 	CHECK_FALSE(v6.rumble_enabled);
@@ -3591,4 +3593,593 @@ TEST_CASE("discover_staged_packs quarantines malformed packs and loader parses W
   ]
 })");
 	CHECK_THROWS_AS(game::load_pack_from_directory(w2.path().string()), std::runtime_error);
+}
+
+TEST_CASE("Wave 2B save v7 -> v8 legacy mute migration, v8 full round-trip, and strict versioned keys")
+{
+	const std::string v7_muted_json = R"({
+  "schema_version": 7,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 210,
+  "wins": 5,
+  "losses": 1,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [
+    { "name": "Old Deck", "cards": [ { "card_id": "land_w", "count": 4 } ] }
+  ],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.7,
+  "music_volume": 0.5,
+  "muted": true,
+  "display_filter": "off",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 42,
+  "bounty_reroll_available": true,
+  "bounties_completed": 0,
+  "skirmishes_played": 0,
+  "modifier_cups_won": 0,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 2,
+  "pity_uncommon": 1,
+  "pity_rare": 3
+})";
+	world::CampaignSave v7 = game::parse_campaign_save(v7_muted_json, "legacy_v7.json");
+	CHECK(v7.schema_version == 7);
+	CHECK(v7.muted);
+	CHECK(v7.sfx_muted);
+	CHECK(v7.music_muted);
+	CHECK(v7.bounty_streak == 2);
+	REQUIRE(v7.custom_decks.size() == 1);
+	CHECK(v7.custom_decks[0].sideboard.empty());
+
+	// v7 rejects v8-only keys.
+	std::string v7_with_v8_key = v7_muted_json;
+	const std::size_t pos = v7_with_v8_key.find("\"pity_rare\": 3");
+	REQUIRE(pos != std::string::npos);
+	v7_with_v8_key.replace(pos, 14, "\"pity_rare\": 3, \"crafting_shards\": 10");
+	CHECK_THROWS_AS(game::parse_campaign_save(v7_with_v8_key, "bad_v7_v8key.json"), std::runtime_error);
+
+	// Full v8 round-trip of all Wave 2A fields, sideboard, predicate bounty, and RivalProgress.
+	world::CampaignSave s8;
+	s8.schema_version = world::current_save_schema_version;
+	s8.pack_id = "demo";
+	s8.selected_deck_id = "ember_vanguard";
+	s8.crafting_shards = 345;
+	s8.shop_rotation_seed = 0xCAFEBABE12345678ULL;
+	s8.duels_since_shop_refresh = 2;
+	s8.completed_quest_ids = { "q_one" };
+	s8.quest_progress = { { "q_two", 3 } };
+	s8.unlocked_cosmetic_ids = { "mat_1" };
+	s8.foil_card_ids = { "demo_ward_guard" };
+	s8.equipped_playmat_id = "mat_1";
+	s8.equipped_card_back_id = "back_1";
+	s8.equipped_avatar_id = "av_1";
+	s8.rival_stage_progress["rival_1"] = { 1, 2, 1, 0, true };
+	s8.puzzle_best_actions = { { "puz_1", 4 } };
+	s8.sfx_muted = true;
+	s8.music_muted = false;
+	s8.muted = false;
+	s8.high_contrast = true;
+	s8.large_text = true;
+	s8.tap_only_mode = true;
+	s8.left_handed_hud = true;
+	s8.casual_assist = true;
+	s8.auto_resume_on_launch = true;
+
+	world::CustomDeck cd;
+	cd.name = "Sideboarded";
+	cd.entries = { { "demo_plains", 4 } };
+	cd.sideboard = { { "demo_ward_guard", 2 } };
+	s8.custom_decks = { cd };
+
+	world::ActiveBounty pb;
+	pb.id = "pb_1";
+	pb.kind = world::BountyKind::win_duels;
+	pb.label = "Custom";
+	pb.target_value = 2;
+	pb.progress = 1;
+	pb.reward_currency = 80;
+	pb.completed = false;
+	pb.template_id = "tpl_custom";
+	pb.predicate = world::ProgressionPredicate{
+		world::PredicateMetric::win_with_color, 1, std::nullopt, rules::ManaColor::red, "Knight", "c1", "n1", "p1"
+	};
+	s8.active_bounties = { pb };
+
+	const std::string json8 = game::serialize_campaign_save(s8);
+	const world::CampaignSave rt8 = game::parse_campaign_save(json8, "v8_full.json");
+	CHECK(rt8.schema_version == 8);
+	CHECK(rt8.crafting_shards == 345);
+	CHECK(rt8.shop_rotation_seed == 0xCAFEBABE12345678ULL);
+	CHECK(rt8.duels_since_shop_refresh == 2);
+	CHECK(rt8.completed_quest_ids == std::vector<std::string>{ "q_one" });
+	CHECK(rt8.quest_progress.at("q_two") == 3);
+	CHECK(rt8.unlocked_cosmetic_ids == std::vector<std::string>{ "mat_1" });
+	CHECK(rt8.foil_card_ids == std::vector<std::string>{ "demo_ward_guard" });
+	CHECK(rt8.equipped_playmat_id == "mat_1");
+	CHECK(rt8.equipped_card_back_id == "back_1");
+	CHECK(rt8.equipped_avatar_id == "av_1");
+	REQUIRE(rt8.rival_stage_progress.count("rival_1") == 1);
+	CHECK(rt8.rival_stage_progress.at("rival_1").current_stage == 1);
+	CHECK(rt8.rival_stage_progress.at("rival_1").wins == 2);
+	CHECK(rt8.rival_stage_progress.at("rival_1").losses == 1);
+	CHECK(rt8.rival_stage_progress.at("rival_1").highest_stage_won == 0);
+	CHECK(rt8.rival_stage_progress.at("rival_1").last_match_lost);
+	CHECK(rt8.puzzle_best_actions.at("puz_1") == 4);
+	CHECK(rt8.sfx_muted);
+	CHECK_FALSE(rt8.music_muted);
+	CHECK(rt8.high_contrast);
+	CHECK(rt8.large_text);
+	CHECK(rt8.tap_only_mode);
+	CHECK(rt8.left_handed_hud);
+	CHECK(rt8.casual_assist);
+	CHECK(rt8.auto_resume_on_launch);
+	REQUIRE(rt8.custom_decks.size() == 1);
+	REQUIRE(rt8.custom_decks[0].sideboard.size() == 1);
+	CHECK(rt8.custom_decks[0].sideboard[0].card_id == "demo_ward_guard");
+	CHECK(rt8.custom_decks[0].sideboard[0].count == 2);
+	REQUIRE(rt8.active_bounties.size() == 1);
+	CHECK(rt8.active_bounties[0].template_id == "tpl_custom");
+	REQUIRE(rt8.active_bounties[0].predicate.has_value());
+	CHECK(rt8.active_bounties[0].predicate->color == rules::ManaColor::red);
+	CHECK(rt8.active_bounties[0].predicate->subtype == "Knight");
+}
+
+namespace
+{
+	struct MiniCodecDto
+	{
+		int schema_version = 2;
+		std::string name;
+		std::vector<int> tags;
+	};
+
+	struct MiniCodecSchema
+	{
+		static constexpr auto fields = std::make_tuple(
+			game::codec::Field<MiniCodecDto, &MiniCodecDto::schema_version, 1>{ "schema_version" },
+			game::codec::Field<MiniCodecDto, &MiniCodecDto::name, 1>{ "name" },
+			game::codec::Field<MiniCodecDto, &MiniCodecDto::tags, 2>{ "tags", game::codec::FieldPresence::optional_omit_default });
+	};
+}
+
+TEST_CASE("Wave 2B additive ResumeSnapshot v2 -> v3 migration, v3 combat/keeper/cube validation, and json_codec")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_guard = "demo_ward_guard";
+
+	// Minimal v2 snapshot additively migrates to v3 with defaults.
+	const std::string v2_json = R"({
+  "schema_version": 2,
+  "pack_id": "demo",
+  "cup_modifier": "pauper"
+})";
+	const game::ResumeSnapshot migrated = game::parse_resume_snapshot(v2_json, "resume_v2.json");
+	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.pack_id == "demo");
+	CHECK(migrated.cup_modifier == rules::DuelModifier::pauper);
+	CHECK(migrated.pending_attackers.empty());
+	CHECK(migrated.pending_blocks.empty());
+	CHECK_NOTHROW(game::validate_resume_snapshot(migrated, pack));
+
+	// v2 JSON must reject v3-only keys.
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot(R"({"schema_version":2,"pack_id":"demo","pending_attackers":[]})", "v2_with_v3key.json"),
+		std::runtime_error);
+
+	// v3 round-trip and negative validation of pending_attackers, pending_blocks, and cube_id.
+	game::ResumeSnapshot s3;
+	s3.schema_version = game::current_resume_schema_version;
+	s3.pack_id = pack.id;
+	s3.pending_attackers = { 1 };
+	CHECK_THROWS_AS(game::validate_resume_snapshot(s3, pack), std::runtime_error); // requires match_state
+
+	rules::MatchState m;
+	m.active_player = 0;
+	m.players[0].library = { c_plains };
+	m.players[1].library = { c_plains };
+	rules::Permanent p1;
+	p1.instance_id = 1;
+	p1.card_id = c_guard;
+	p1.controller = 0;
+	rules::Permanent p2;
+	p2.instance_id = 2;
+	p2.card_id = c_guard;
+	p2.controller = 1;
+	m.battlefield = { p1, p2 };
+	m.combat.attackers = { 1 };
+	m.next_instance_id = 3;
+	s3.match_state = m;
+	s3.pending_attackers = { 1 };
+	s3.pending_blocks = { { 2, 1 } };
+
+	world::LimitedRunState krun;
+	krun.format = world::LimitedFormat::sealed;
+	krun.stage = world::LimitedStage::deck_building;
+	krun.is_keeper = true;
+	krun.pool_granted_to_collection = true;
+	krun.player_pool = { c_guard };
+	s3.limited_run = krun;
+
+	const std::string j3 = game::serialize_resume_snapshot(s3);
+	const game::ResumeSnapshot rt3 = game::parse_resume_snapshot(j3, "v3_full.json");
+	CHECK_NOTHROW(game::validate_resume_snapshot(rt3, pack));
+	CHECK(rt3.pending_attackers == std::vector<int>{ 1 });
+	REQUIRE(rt3.pending_blocks.size() == 1);
+	CHECK(rt3.pending_blocks[0].blocker_id == 2);
+	CHECK(rt3.pending_blocks[0].attacker_id == 1);
+	REQUIRE(rt3.limited_run.has_value());
+	CHECK(rt3.limited_run->is_keeper);
+	CHECK(rt3.limited_run->pool_granted_to_collection);
+
+	// Negative checks on pending_attackers / pending_blocks / unknown cube_id.
+	auto bad = rt3;
+	bad.pending_attackers = { 2 }; // wrong controller
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	bad = rt3;
+	bad.pending_attackers = { 1, 1 }; // duplicate
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	bad = rt3;
+	bad.pending_attackers = { 999 }; // unknown permanent
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	bad = rt3;
+	bad.pending_blocks = { { 1, 1 } }; // self / wrong controller
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	bad = rt3;
+	bad.pending_blocks = { { 2, 2 } }; // non-attacker target
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	bad = rt3;
+	bad.limited_run->cube_id = "unknown_cube";
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+
+	// Direct json_codec.h Field<Struct, MemberPtr, MinVersion> round-trip & version gating.
+	constexpr auto v1_keys = game::codec::allowed_keys_for_version<1>(MiniCodecSchema::fields);
+	constexpr auto v2_keys = game::codec::allowed_keys_for_version<2>(MiniCodecSchema::fields);
+	CHECK(v1_keys.size() == 2);
+	CHECK(v2_keys.size() == 3);
+
+	MiniCodecDto src{ 2, "alpha", { 7, 9 } };
+	labrador::JsonWriter w(true);
+	w.begin_object();
+	game::codec::write_fields<MiniCodecSchema>(w, src, 2);
+	w.end_object();
+	const labrador::JsonDocument doc = labrador::parse_json(w.finish(), "mini.json");
+	CHECK_NOTHROW((game::codec::reject_unknown_keys_for_version<1, 2, MiniCodecSchema>(doc.root(), 2)));
+	CHECK_THROWS_AS((game::codec::reject_unknown_keys_for_version<1, 2, MiniCodecSchema>(doc.root(), 1)), std::runtime_error);
+	MiniCodecDto dst;
+	game::codec::read_fields<MiniCodecSchema>(doc.root(), dst, 2);
+	CHECK(dst.name == "alpha");
+	CHECK(dst.tags == std::vector<int>{ 7, 9 });
+}
+
+TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and multi-root discovery")
+{
+	SUBCASE("parses all Wave 2A catalogs, room layout, rival arcs, quests, and Wave 1A card fields")
+	{
+		TempPackDir dir("full_w2a");
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "full_w2a",
+  "display_name": "Full Wave 2A",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["s1"],
+  "author": "Test Author",
+  "version": "1.2.3",
+  "description": "Integration pack",
+  "icon": "pack_icon",
+  "art_sheets": { "card_back": "backs", "card_frames": "frames" },
+  "crafting_shards": { "refund_common": 6, "refund_uncommon": 16, "refund_rare": 45, "cost_common": 25, "cost_uncommon": 65, "cost_rare": 175 },
+  "shop_deals": { "deal_count": 2, "discount_percent": 20, "refresh_interval_duels": 2, "reroll_cost": 15 },
+  "foil_pricing": { "common": 80, "uncommon": 180, "rare": 400 },
+  "limited_entry_fees": { "keeper_draft_fee": 150, "keeper_sealed_fee": 200 },
+  "cosmetics": [
+    { "id": "mat_one", "name": "Mat One", "kind": "playmat", "price": 50, "default_unlocked": true, "primary_hex": "112233" }
+  ],
+  "limited_cubes": [
+    { "id": "cube_one", "name": "Cube One", "singleton": true, "pack_count": 2, "pack_size": 2, "sealed_pool_size": 2, "card_ids": ["unit_w", "copy_u"] }
+  ]
+})");
+		dir.write_file("palette.json", R"({
+  "name": "Pal", "max_colors": 16, "bg_hex": "101018", "panel_hex": "202030",
+  "border_hex": "404060", "accent_hex": "d0a040", "text_hex": "f0f0f8"
+})");
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Plains", "cost": "0", "type": "land", "produces": "W" },
+    {
+      "id": "unit_w", "name": "Lord", "cost": "1W", "type": "creature", "power": 2, "toughness": 2,
+      "static_buffs": [ { "scope": "friendly_creatures", "power_delta": 1, "ward_delta": 1 } ],
+      "cost_modifiers": [ { "scope": "controller_spells", "generic_delta": -1, "noncreature_only": true } ],
+      "static_rules": [ { "enters_tapped_scope": "opponent_creatures", "prevent_opponent_lifegain": true } ],
+      "triggers": [ { "event": "when_attacks", "effects": [ { "kind": "gain_life", "amount": 1 }, { "kind": "draw_cards", "amount": 1 } ] } ]
+    },
+    {
+      "id": "copy_u", "name": "Echo", "cost": "2U", "type": "instant",
+      "effect": { "kind": "create_token_copy", "amount": 1, "target": "creature", "enters_tapped": true, "haste": true, "sacrifice_at_end_step": true }
+    },
+    {
+      "id": "equip_w", "name": "Blade", "cost": "1", "type": "artifact", "is_equipment": true,
+      "equip_cost": "1", "grants_power": 1, "grants_toughness": 1, "grants_ward_cost": 2
+    },
+    {
+      "id": "buff_w", "name": "Shout", "cost": "W", "type": "instant",
+      "effect": { "kind": "buff_until_eot", "power_delta": 2, "toughness_delta": 0, "target": "creature", "grants_keywords": ["flying"] }
+    }
+  ]
+})");
+		dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "s1", "name": "Starter",
+      "archetype_tag": "aggro", "difficulty_tag": "easy", "summary": "Fast start",
+      "cards": [ { "card_id": "land_w", "count": 2 }, { "card_id": "unit_w", "count": 2 } ]
+    }
+  ]
+})");
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_1", "name": "Hall", "badge_name": "Crest",
+      "room_bgm": "room_theme", "duel_bgm": "duel_theme",
+      "room": {
+        "theme_hex": "112233", "carpet_hex": "223344", "felt_hex": "334455",
+        "floor_tile_key": "tile_floor", "table_tile_key": "tile_table",
+        "grid": [
+          "#########",
+          "#..N....#",
+          "#..C....#",
+          "#..C....#",
+          "#..C....#",
+          "#..C....#",
+          "#..C....#",
+          "####D####"
+        ],
+        "npc_slots": [ { "x": 3, "y": 1, "facing": "down" } ]
+      },
+      "npcs": [
+        {
+          "id": "npc_1", "name": "Riva", "title": "Rival", "role": "rival",
+          "deck_id": "s1", "greeting": "Hi", "reward_currency": 20, "duel_bgm": "riva_bgm",
+          "dialogue_variants": [ { "trigger": "after_loss", "line": "Rematch?" } ]
+        }
+      ]
+    }
+  ]
+})");
+		dir.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "puz_1", "title": "P1", "difficulty": "easy",
+      "hints": ["First clue", "Second clue"], "par_actions": 3,
+      "player": { "life": 10 }, "opponent": { "life": 10 }
+    }
+  ]
+})");
+		dir.write_file("achievements.json", R"({
+  "achievements": [
+    { "id": "ach_1", "name": "Custom", "reward_currency": 30, "predicate": { "metric": "defeat_npc", "min_value": 1, "npc_id": "npc_1" } }
+  ]
+})");
+		dir.write_file("bounties.json", R"({
+  "bounties": [
+    { "id": "bty_1", "kind": "win_duels", "label": "Win!", "target_value": 1, "reward_currency": 50, "predicate": { "metric": "win_with_color", "min_value": 1, "color": "W" } }
+  ]
+})");
+		dir.write_file("quests.json", R"({
+  "quests": [
+    {
+      "id": "q_1", "title": "Q1", "club_id": "hall_1", "reward_cosmetic_id": "mat_one", "unlocks_npc_id": "npc_1",
+      "objective": { "metric": "win_duel", "min_value": 1, "club_id": "hall_1" }
+    }
+  ]
+})");
+		dir.write_file("rivals.json", R"({
+  "rivals": [
+    {
+      "id": "rev_1", "name": "Vex", "title": "Rival",
+      "stages": [
+        { "id": "rev_s0", "club_id": "hall_1", "deck_id": "s1", "greeting": "Let's go!", "duel_bgm": "rev_bgm" }
+      ]
+    }
+  ]
+})");
+
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		CHECK(pack.author == "Test Author");
+		CHECK(pack.version == "1.2.3");
+		CHECK(pack.icon == "pack_icon");
+		CHECK(pack.art_sheets.card_back == "backs");
+		CHECK(pack.art_sheets.card_frames == "frames");
+		CHECK(pack.crafting_shards.cost_rare == 175);
+		CHECK(pack.shop_deals.reroll_cost == 15);
+		CHECK(pack.foil_pricing.rare == 400);
+		CHECK(pack.limited_entry_fees.keeper_draft_fee == 150);
+		REQUIRE(pack.cosmetics.size() == 1);
+		REQUIRE(pack.limited_cubes.size() == 1);
+		CHECK(pack.decks[0].archetype_tag == "aggro");
+		CHECK(pack.decks[0].difficulty_tag == "easy");
+		CHECK(pack.decks[0].summary == "Fast start");
+		REQUIRE(pack.clubs[0].room.has_value());
+		CHECK(pack.clubs[0].room_bgm == "room_theme");
+		CHECK(pack.clubs[0].npcs[0].role == world::NpcRole::rival);
+		CHECK(pack.clubs[0].npcs[0].dialogue_variants.size() == 1);
+		CHECK(pack.puzzles[0].hints.size() == 2);
+		CHECK(pack.puzzles[0].par_actions == 3);
+		CHECK(pack.pack_achievements.size() == 1);
+		CHECK(pack.pack_bounties.size() == 1);
+		CHECK(pack.quests.size() == 1);
+		CHECK(pack.rival_arcs.size() == 1);
+		const auto* unit = world::find_card(pack, "unit_w");
+		REQUIRE(unit != nullptr);
+		CHECK(unit->static_buffs[0].ward_delta == 1);
+		CHECK(unit->cost_modifiers[0].generic_delta == -1);
+		CHECK(unit->static_rules[0].prevent_opponent_lifegain);
+		CHECK(unit->triggers[0].effects.size() == 2);
+		const auto* copy = world::find_card(pack, "copy_u");
+		REQUIRE(copy != nullptr);
+		CHECK(copy->effect.kind == rules::EffectKind::create_token_copy);
+		CHECK(copy->effect.sacrifice_at_end_step);
+		const auto* equip = world::find_card(pack, "equip_w");
+		REQUIRE(equip != nullptr);
+		CHECK(equip->grants_ward_cost == 2);
+	}
+
+	SUBCASE("negative load_pack_from_directory rejects bad files, multi-error aggregation, and bad Wave 2A keys")
+	{
+		TempPackDir missing("missing_dir");
+		CHECK_THROWS_AS(game::load_pack_from_directory((missing.path() / "nope").string()), std::runtime_error);
+
+		TempPackDir bad("bad_w2a");
+		write_base_v1_pack(bad);
+		bad.write_file("achievements.json", R"({"achievements":[{"id":"a1","name":"A","extra":1,"predicate":{"metric":"wins","min_value":1}}]})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad.path().string()), std::runtime_error);
+
+		bad.write_file("achievements.json", R"({"achievements":[{"id":"a1","name":"A","predicate":{"metric":"wins","min_value":1}}]})");
+		bad.write_file("pack.json", R"({
+  "schema_version": 1, "id": "synth_v1", "display_name": "Bad", "currency_name": "T",
+  "min_deck_size": 4, "max_copies_per_card": 4, "starter_decks": ["starter_one"],
+  "shop_deals": { "deal_count": 99, "bogus": 1 }
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad.path().string()), std::runtime_error);
+
+		// Multi-error aggregation lists multiple diagnostics when unvalidated loads cleanly.
+		TempPackDir multi("multi_err");
+		write_base_v1_pack(multi);
+		multi.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "P", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "G", "cost": "W", "type": "creature", "power": -1, "toughness": 0 }
+  ]
+})");
+		multi.write_file("quests.json", R"({
+  "quests": [
+    { "id": "q_bad", "title": "Bad", "club_id": "missing_club", "objective": { "metric": "wins", "min_value": 0 } }
+  ]
+})");
+		CHECK_NOTHROW(game::load_pack_from_directory_unvalidated(multi.path().string()));
+		bool threw_multi = false;
+		try
+		{
+			(void)game::load_pack_from_directory(multi.path().string());
+		}
+		catch (const std::runtime_error& ex)
+		{
+			const std::string msg = ex.what();
+			threw_multi = (msg.find("validation errors") != std::string::npos);
+		}
+		CHECK(threw_multi);
+	}
+
+	SUBCASE("multi-root discover_staged_packs source tags, canonical dedup, duplicate quarantine, and persisted active pack")
+	{
+		TempPackDir bundled("mr_bundled");
+		TempPackDir extra("mr_extra");
+
+		const auto write_manifest = [](const TempPackDir& root, std::string_view rel, std::string_view id)
+		{
+			root.write_file(rel, std::string("{\"schema_version\":1,\"id\":\"") + std::string(id) +
+				"\",\"display_name\":\"" + std::string(id) +
+				"\",\"currency_name\":\"C\",\"min_deck_size\":4,\"max_copies_per_card\":4,\"starter_decks\":[\"s\"]}");
+		};
+		write_manifest(bundled, "packs/alpha_pack/pack.json", "alpha_pack");
+		write_manifest(bundled, "packs/shared_id/pack.json", "shared_id");
+		write_manifest(extra, "shared_id/pack.json", "shared_id");
+		write_manifest(extra, "extra_only/pack.json", "extra_only");
+
+		// Canonical dedup: passing bundled/packs as extra_packs_dir does not duplicate alpha_pack.
+		const auto deduped = game::discover_staged_packs(
+			bundled.path().string(), (bundled.path() / "packs").string(), false);
+		CHECK(deduped.size() == 2);
+
+		// Cross-root discovery tags source and quarantines duplicate ID.
+		const auto merged = game::discover_staged_packs(
+			bundled.path().string(), extra.path().string(), false);
+		REQUIRE(merged.size() == 4);
+		int shared_valid = 0;
+		int shared_invalid = 0;
+		for (const auto& info : merged)
+		{
+			if (info.id == "alpha_pack")
+			{
+				CHECK(info.valid);
+				CHECK(info.source == "bundled");
+			}
+			else if (info.id == "extra_only")
+			{
+				CHECK(info.valid);
+				CHECK(info.source == "extra");
+			}
+			else if (info.id == "shared_id")
+			{
+				if (info.valid) ++shared_valid;
+				else
+				{
+					++shared_invalid;
+					CHECK(info.source == "extra");
+					CHECK(info.error_summary.find("duplicate") != std::string::npos);
+				}
+			}
+		}
+		CHECK(shared_valid == 1);
+		CHECK(shared_invalid == 1);
+
+		// Persisted active_pack.json round-trip with restore guard.
+		const std::string active_path = game::persisted_active_pack_path();
+		std::error_code ec;
+		const bool had_existing = std::filesystem::exists(active_path, ec) && !ec;
+		std::string backup_bytes;
+		if (had_existing)
+		{
+			std::ifstream in(active_path, std::ios::binary);
+			backup_bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+		}
+		struct RestoreGuard
+		{
+			std::string path;
+			bool had;
+			std::string data;
+			~RestoreGuard()
+			{
+				std::error_code rm_ec;
+				if (had)
+				{
+					std::ofstream out(path, std::ios::binary | std::ios::trunc);
+					out << data;
+				}
+				else
+				{
+					std::filesystem::remove(path, rm_ec);
+				}
+			}
+		} guard{ active_path, had_existing, backup_bytes };
+
+		CHECK_THROWS_AS(game::write_persisted_active_pack_id("../escape"), std::runtime_error);
+		game::write_persisted_active_pack_id("demo");
+		CHECK(game::read_persisted_active_pack_id() == "demo");
+	}
 }

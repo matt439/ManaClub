@@ -3,638 +3,374 @@
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
+#include "game/json_codec.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
-#include <fstream>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace manaclub::game
 {
 	namespace
 	{
-		constexpr std::size_t k_read_chunk_size = 64u * 1024u;
-		constexpr std::size_t k_max_collection_entries = 10000u;
-		constexpr std::size_t k_max_custom_decks = 64u;
-		constexpr std::size_t k_max_deck_entries = 1024u;
-		constexpr std::size_t k_max_string_array_items = 4096u;
-		constexpr std::size_t k_max_active_bounties = 32u;
-
-		void check_json_depth_and_size(
-			std::string_view text,
-			std::string_view source_name,
-			std::size_t max_bytes,
-			std::size_t max_depth)
-		{
-			if (text.size() > max_bytes)
-			{
-				throw std::runtime_error(
-					"'" + std::string(source_name) + "': JSON size " +
-					std::to_string(text.size()) + " bytes exceeds limit of " +
-					std::to_string(max_bytes) + " bytes.");
-			}
-
-			std::size_t depth = 0;
-			bool in_string = false;
-			bool escaped = false;
-			for (const char ch : text)
-			{
-				if (in_string)
-				{
-					if (escaped)
-					{
-						escaped = false;
-					}
-					else if (ch == '\\')
-					{
-						escaped = true;
-					}
-					else if (ch == '"')
-					{
-						in_string = false;
-					}
-					continue;
-				}
-				if (ch == '"')
-				{
-					in_string = true;
-				}
-				else if (ch == '{' || ch == '[')
-				{
-					++depth;
-					if (depth > max_depth)
-					{
-						throw std::runtime_error(
-							"'" + std::string(source_name) +
-							"': JSON nesting depth exceeds limit of " +
-							std::to_string(max_depth) + ".");
-					}
-				}
-				else if (ch == '}' || ch == ']')
-				{
-					if (depth > 0)
-					{
-						--depth;
-					}
-				}
-			}
-		}
-
-		void require_element_limit(
-			const labrador::JsonValue& node,
-			std::size_t count,
-			std::size_t limit,
-			std::string_view label)
-		{
-			if (count > limit)
-			{
-				throw std::runtime_error(
-					node.where() + ": " + std::string(label) + " count " +
-					std::to_string(count) + " exceeds limit of " +
-					std::to_string(limit) + ".");
-			}
-		}
-
-		labrador::JsonDocument read_json_file_bounded(
-			const std::string& path,
-			std::size_t max_bytes,
-			std::size_t max_depth,
-			std::string* out_raw = nullptr)
-		{
-			const std::filesystem::path native = labrador::path_from_utf8(path);
-			std::error_code status_ec;
-			const std::filesystem::file_status sym_status =
-				std::filesystem::symlink_status(native, status_ec);
-			if (!status_ec && sym_status.type() == std::filesystem::file_type::symlink)
-			{
-				throw std::runtime_error("read_json_file - symlink is not permitted: '" + path + "'");
-			}
-			if (!status_ec && sym_status.type() == std::filesystem::file_type::directory)
-			{
-				throw std::runtime_error("read_json_file - '" + path + "' is a directory");
-			}
-			if (!status_ec &&
-				sym_status.type() != std::filesystem::file_type::not_found &&
-				sym_status.type() != std::filesystem::file_type::regular)
-			{
-				throw std::runtime_error(
-					"read_json_file - '" + path + "' is not a regular file");
-			}
-
-			std::ifstream file(native, std::ios::binary);
-			if (!file)
-			{
-				throw std::runtime_error("read_json_file - cannot open '" + path + "'");
-			}
-
-			std::string text;
-			std::vector<char> chunk(k_read_chunk_size);
-			while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
-				file.gcount() > 0)
-			{
-				const std::size_t got = static_cast<std::size_t>(file.gcount());
-				if (got > max_bytes || text.size() > max_bytes - got)
-				{
-					throw std::runtime_error(
-						"'" + path + "': JSON size exceeds limit of " +
-						std::to_string(max_bytes) + " bytes.");
-				}
-				text.append(chunk.data(), got);
-			}
-			if (file.bad() || !file.eof())
-			{
-				throw std::runtime_error("read_json_file - read error in '" + path + "'");
-			}
-
-			check_json_depth_and_size(text, path, max_bytes, max_depth);
-			labrador::JsonDocument doc = labrador::parse_json(text, path);
-			if (out_raw != nullptr)
-			{
-				*out_raw = std::move(text);
-			}
-			return doc;
-		}
-
-		std::string backup_path_for(const std::string& path)
-		{
-			return path + ".bak";
-		}
-
-		void write_string_array(
+		void write_display_filter(
 			labrador::JsonWriter& writer,
-			std::string_view key_name,
-			const std::vector<std::string>& items)
+			std::string_view key,
+			const world::DisplayFilter& filter)
 		{
-			writer.key(key_name);
-			writer.begin_array();
-			for (const std::string& item : items)
+			writer.key(key);
+			writer.string(world::to_string(filter));
+		}
+
+		void read_display_filter(
+			const labrador::JsonValue& node,
+			const char* key,
+			world::DisplayFilter& out,
+			int /*version*/)
+		{
+			out = codec::parse_enum_field(node, key, world::parse_display_filter);
+		}
+
+		void write_ai_speed(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const world::AiSpeed& speed)
+		{
+			writer.key(key);
+			writer.string(world::to_string(speed));
+		}
+
+		void read_ai_speed(
+			const labrador::JsonValue& node,
+			const char* key,
+			world::AiSpeed& out,
+			int /*version*/)
+		{
+			out = codec::parse_enum_field(node, key, world::parse_ai_speed);
+		}
+
+		void write_bounty_kind(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const world::BountyKind& kind)
+		{
+			writer.key(key);
+			writer.string(world::to_string(kind));
+		}
+
+		void read_bounty_kind(
+			const labrador::JsonValue& node,
+			const char* key,
+			world::BountyKind& out,
+			int /*version*/)
+		{
+			out = codec::parse_enum_field(node, key, world::parse_bounty_kind);
+		}
+
+		void write_opt_predicate(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const std::optional<world::ProgressionPredicate>& pred)
+		{
+			if (pred.has_value())
 			{
-				writer.string(item);
+				writer.key(key);
+				codec::write_progression_predicate(writer, *pred);
+			}
+		}
+
+		void read_opt_predicate(
+			const labrador::JsonValue& node,
+			const char* key,
+			std::optional<world::ProgressionPredicate>& out,
+			int /*version*/)
+		{
+			out = codec::read_progression_predicate(node.object(key));
+		}
+
+		void read_collection_map(
+			const labrador::JsonValue& node,
+			const char* key,
+			std::map<std::string, int>& out,
+			int /*version*/)
+		{
+			out = codec::read_string_int_map(node, key, codec::k_max_collection_entries);
+		}
+
+		struct CustomDeckSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				codec::Field<world::CustomDeck, &world::CustomDeck::name, 2>{ "name" },
+				codec::Field<world::CustomDeck, &world::CustomDeck::entries, 2>{ "cards" },
+				codec::Field<world::CustomDeck, &world::CustomDeck::sideboard, 8>{
+					"sideboard", codec::FieldPresence::optional });
+		};
+
+		void write_custom_decks(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const std::vector<world::CustomDeck>& decks)
+		{
+			writer.key(key);
+			writer.begin_array();
+			for (const world::CustomDeck& deck : decks)
+			{
+				writer.begin_object();
+				codec::write_fields<CustomDeckSchema>(
+					writer, deck, world::current_save_schema_version);
+				writer.end_object();
 			}
 			writer.end_array();
 		}
 
-		std::vector<std::string> read_string_array(
+		void read_custom_decks(
 			const labrador::JsonValue& node,
-			const char* key_name)
+			const char* key,
+			std::vector<world::CustomDeck>& out,
+			int version)
 		{
-			std::vector<std::string> result;
-			const labrador::JsonValue arr = node.array(key_name);
-			require_element_limit(arr, arr.size(), k_max_string_array_items, key_name);
-			result.reserve(arr.size());
-			for (std::size_t i = 0; i < arr.size(); ++i)
-			{
-				result.push_back(arr.at(i).as_string());
-			}
-			return result;
-		}
-
-		std::map<std::string, int> read_collection(const labrador::JsonValue& node)
-		{
-			std::map<std::string, int> collection;
-			const std::vector<std::string> keys = node.keys();
-			require_element_limit(node, keys.size(), k_max_collection_entries, "collection");
-			for (const std::string& key : keys)
-			{
-				if (key.empty() || key.find('\0') != std::string::npos)
-				{
-					throw std::runtime_error(
-						node.where() + ": collection card id must be non-empty without NUL bytes.");
-				}
-				collection[key] = node.integer(key.c_str());
-			}
-			return collection;
-		}
-
-		std::vector<world::CustomDeck> read_custom_decks(const labrador::JsonValue& arr)
-		{
-			constexpr std::array<std::string_view, 2> deck_allowed = {
-				"name",
-				"cards",
-			};
-			constexpr std::array<std::string_view, 2> entry_allowed = {
-				"card_id",
-				"count",
-			};
-
-			require_element_limit(arr, arr.size(), k_max_custom_decks, "custom_decks");
-			std::vector<world::CustomDeck> decks;
-			decks.reserve(arr.size());
+			const labrador::JsonValue arr = node.array(key);
+			codec::require_element_limit(arr, arr.size(), codec::k_max_custom_decks, "custom_decks");
+			out.clear();
+			out.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
 			{
 				const labrador::JsonValue deck_node = arr.at(i);
-				deck_node.reject_unknown_keys(deck_allowed);
-
+				codec::reject_unknown_keys_for_version<2, world::current_save_schema_version, CustomDeckSchema>(
+					deck_node, version);
 				world::CustomDeck deck;
-				deck.name = deck_node.string("name");
-				const labrador::JsonValue entries_node = deck_node.array("cards");
-				require_element_limit(
-					entries_node, entries_node.size(), k_max_deck_entries, "custom_decks.cards");
-				deck.entries.reserve(entries_node.size());
-				for (std::size_t j = 0; j < entries_node.size(); ++j)
-				{
-					const labrador::JsonValue entry_node = entries_node.at(j);
-					entry_node.reject_unknown_keys(entry_allowed);
-
-					world::DeckEntry entry;
-					entry.card_id = entry_node.identifier("card_id");
-					entry.count = entry_node.integer("count");
-					deck.entries.push_back(std::move(entry));
-				}
-				decks.push_back(std::move(deck));
+				codec::read_fields<CustomDeckSchema>(deck_node, deck, version);
+				out.push_back(std::move(deck));
 			}
-			return decks;
 		}
 
-		std::vector<world::ActiveBounty> read_active_bounties(const labrador::JsonValue& arr)
+		struct ActiveBountySchema
 		{
-			constexpr std::array<std::string_view, 7> allowed = {
-				"id",
-				"kind",
-				"label",
-				"target_value",
-				"progress",
-				"reward_currency",
-				"completed",
-			};
+			static constexpr auto fields = std::make_tuple(
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::id, 5>{ "id" },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::kind, 5>{
+					"kind", codec::FieldPresence::required, write_bounty_kind, read_bounty_kind },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::label, 5>{
+					"label", codec::FieldPresence::optional },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::target_value, 5>{ "target_value" },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::progress, 5>{ "progress" },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::reward_currency, 5>{ "reward_currency" },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::completed, 5>{ "completed" },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::template_id, 8>{
+					"template_id", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::ActiveBounty, &world::ActiveBounty::predicate, 8>{
+					"predicate", codec::FieldPresence::optional_omit_default,
+					write_opt_predicate, read_opt_predicate });
+		};
 
-			require_element_limit(arr, arr.size(), k_max_active_bounties, "active_bounties");
+		void write_active_bounties(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const std::vector<world::ActiveBounty>& bounties)
+		{
+			writer.key(key);
+			writer.begin_array();
+			for (const world::ActiveBounty& bounty : bounties)
+			{
+				writer.begin_object();
+				codec::write_fields<ActiveBountySchema>(
+					writer, bounty, world::current_save_schema_version);
+				writer.end_object();
+			}
+			writer.end_array();
+		}
 
-			std::vector<world::ActiveBounty> bounties;
-			bounties.reserve(arr.size());
+		void read_active_bounties(
+			const labrador::JsonValue& node,
+			const char* key,
+			std::vector<world::ActiveBounty>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = node.array(key);
+			codec::require_element_limit(
+				arr, arr.size(), codec::k_max_active_bounties, "active_bounties");
+			out.clear();
+			out.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
 			{
-				const labrador::JsonValue node = arr.at(i);
-				node.reject_unknown_keys(allowed);
-
+				const labrador::JsonValue bnode = arr.at(i);
+				codec::reject_unknown_keys_for_version<5, world::current_save_schema_version, ActiveBountySchema>(
+					bnode, version);
 				world::ActiveBounty bounty;
-				bounty.id = node.string("id");
-				try
-				{
-					bounty.kind = world::parse_bounty_kind(node.string("kind"));
-				}
-				catch (const std::invalid_argument& err)
+				codec::read_fields<ActiveBountySchema>(bnode, bounty, version);
+				out.push_back(std::move(bounty));
+			}
+		}
+
+		struct RivalProgressSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				codec::Field<world::RivalProgress, &world::RivalProgress::current_stage, 8>{ "current_stage" },
+				codec::Field<world::RivalProgress, &world::RivalProgress::wins, 8>{ "wins" },
+				codec::Field<world::RivalProgress, &world::RivalProgress::losses, 8>{ "losses" },
+				codec::Field<world::RivalProgress, &world::RivalProgress::highest_stage_won, 8>{ "highest_stage_won" },
+				codec::Field<world::RivalProgress, &world::RivalProgress::last_match_lost, 8>{ "last_match_lost" });
+		};
+
+		void write_rival_progress_map(
+			labrador::JsonWriter& writer,
+			std::string_view key,
+			const std::map<std::string, world::RivalProgress>& items)
+		{
+			writer.key(key);
+			writer.begin_object();
+			for (const auto& [rival_id, prog] : items)
+			{
+				writer.key(rival_id);
+				writer.begin_object();
+				codec::write_fields<RivalProgressSchema>(
+					writer, prog, world::current_save_schema_version);
+				writer.end_object();
+			}
+			writer.end_object();
+		}
+
+		void read_rival_progress_map(
+			const labrador::JsonValue& node,
+			const char* key,
+			std::map<std::string, world::RivalProgress>& out,
+			int version)
+		{
+			const labrador::JsonValue obj = node.object(key);
+			const std::vector<std::string> keys = obj.keys();
+			codec::require_element_limit(obj, keys.size(), codec::k_max_map_entries, key);
+			out.clear();
+			for (const std::string& rival_id : keys)
+			{
+				if (rival_id.empty() || rival_id.find('\0') != std::string::npos)
 				{
 					throw std::runtime_error(
-						node.where() + " bounty '" + bounty.id + "' field 'kind': " + err.what());
+						obj.where() + ": rival_stage_progress key must be non-empty without NUL bytes.");
 				}
-				bounty.label = node.string_or("label", "");
-				bounty.target_value = node.integer("target_value");
-				bounty.progress = node.integer("progress");
-				bounty.reward_currency = node.integer("reward_currency");
-				bounty.completed = node.boolean("completed");
-				bounties.push_back(std::move(bounty));
+				const labrador::JsonValue pnode = obj.object(rival_id.c_str());
+				codec::reject_unknown_keys_for_version<8, world::current_save_schema_version, RivalProgressSchema>(
+					pnode, version);
+				world::RivalProgress prog;
+				codec::read_fields<RivalProgressSchema>(pnode, prog, version);
+				out[rival_id] = prog;
 			}
-			return bounties;
 		}
+
+		struct CampaignSaveSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				// v1 (9 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::schema_version, 1>{ "schema_version" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::pack_id, 1>{ "pack_id" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::selected_deck_id, 1>{ "selected_deck_id" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::currency, 1>{ "currency" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::wins, 1>{ "wins" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::losses, 1>{ "losses" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::draws, 1>{ "draws" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::defeated_npc_ids, 1>{ "defeated_npc_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::earned_badge_club_ids, 1>{ "earned_badge_club_ids" },
+				// v2 (+8 = 17 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::collection, 2>{
+					"collection", codec::FieldPresence::required, nullptr, read_collection_map },
+				codec::Field<world::CampaignSave, &world::CampaignSave::custom_decks, 2>{
+					"custom_decks", codec::FieldPresence::required, write_custom_decks, read_custom_decks },
+				codec::Field<world::CampaignSave, &world::CampaignSave::active_deck_slot, 2>{ "active_deck_slot" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::pending_bonus_boosters, 2>{ "pending_bonus_boosters" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::champion_defeated, 2>{ "champion_defeated" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::sfx_volume, 2>{ "sfx_volume" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::music_volume, 2>{ "music_volume" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::muted, 2>{ "muted" },
+				// v3 (+10 = 27 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::display_filter, 3>{
+					"display_filter", codec::FieldPresence::required, write_display_filter, read_display_filter },
+				codec::Field<world::CampaignSave, &world::CampaignSave::reduce_motion, 3>{ "reduce_motion" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::tournaments_won, 3>{ "tournaments_won" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::best_tournament_round, 3>{ "best_tournament_round" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::current_win_streak, 3>{ "current_win_streak" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::best_win_streak, 3>{ "best_win_streak" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::total_damage_dealt, 3>{ "total_damage_dealt" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::total_spells_cast, 3>{ "total_spells_cast" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::total_creatures_summoned, 3>{ "total_creatures_summoned" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::rematch_defeated_npc_ids, 3>{ "rematch_defeated_npc_ids" },
+				// v4 (+5 = 32 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::ai_speed, 4>{
+					"ai_speed", codec::FieldPresence::required, write_ai_speed, read_ai_speed },
+				codec::Field<world::CampaignSave, &world::CampaignSave::solved_puzzle_ids, 4>{ "solved_puzzle_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::limited_runs_completed, 4>{ "limited_runs_completed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::limited_trophies, 4>{ "limited_trophies" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::best_limited_wins, 4>{ "best_limited_wins" },
+				// v5 (+7 = 39 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::unlocked_achievement_ids, 5>{ "unlocked_achievement_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::active_bounties, 5>{
+					"active_bounties", codec::FieldPresence::required, write_active_bounties, read_active_bounties },
+				codec::Field<world::CampaignSave, &world::CampaignSave::bounty_rotation_seed, 5>{ "bounty_rotation_seed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::bounty_reroll_available, 5>{ "bounty_reroll_available" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::bounties_completed, 5>{ "bounties_completed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::skirmishes_played, 5>{ "skirmishes_played" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::modifier_cups_won, 5>{ "modifier_cups_won" },
+				// v6 (+2 = 41 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::colorblind_mode, 6>{ "colorblind_mode" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::rumble_enabled, 6>{ "rumble_enabled" },
+				// v7 (+3 = 44 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::bounty_streak, 7>{ "bounty_streak" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::pity_uncommon, 7>{ "pity_uncommon" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::pity_rare, 7>{ "pity_rare" },
+				// v8 (+20 = 64 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::crafting_shards, 8>{ "crafting_shards" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::shop_rotation_seed, 8>{ "shop_rotation_seed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::duels_since_shop_refresh, 8>{ "duels_since_shop_refresh" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::completed_quest_ids, 8>{ "completed_quest_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::quest_progress, 8>{ "quest_progress" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::unlocked_cosmetic_ids, 8>{ "unlocked_cosmetic_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::foil_card_ids, 8>{ "foil_card_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::equipped_playmat_id, 8>{ "equipped_playmat_id" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::equipped_card_back_id, 8>{ "equipped_card_back_id" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::equipped_avatar_id, 8>{ "equipped_avatar_id" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::rival_stage_progress, 8>{
+					"rival_stage_progress", codec::FieldPresence::required,
+					write_rival_progress_map, read_rival_progress_map },
+				codec::Field<world::CampaignSave, &world::CampaignSave::puzzle_best_actions, 8>{ "puzzle_best_actions" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::sfx_muted, 8>{ "sfx_muted" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::music_muted, 8>{ "music_muted" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::high_contrast, 8>{ "high_contrast" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::large_text, 8>{ "large_text" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::tap_only_mode, 8>{ "tap_only_mode" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::left_handed_hud, 8>{ "left_handed_hud" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::casual_assist, 8>{ "casual_assist" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::auto_resume_on_launch, 8>{ "auto_resume_on_launch" });
+		};
 
 		world::CampaignSave parse_save_root(const labrador::JsonValue& root)
 		{
 			world::CampaignSave save;
-			save.schema_version = root.integer("schema_version");
-
-			if (save.schema_version == 1)
-			{
-				constexpr std::array<std::string_view, 9> allowed_v1 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-				};
-				root.reject_unknown_keys(allowed_v1);
-			}
-			else if (save.schema_version == 2)
-			{
-				constexpr std::array<std::string_view, 17> allowed_v2 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-					"collection",
-					"custom_decks",
-					"active_deck_slot",
-					"pending_bonus_boosters",
-					"champion_defeated",
-					"sfx_volume",
-					"music_volume",
-					"muted",
-				};
-				root.reject_unknown_keys(allowed_v2);
-			}
-			else if (save.schema_version == 3)
-			{
-				constexpr std::array<std::string_view, 27> allowed_v3 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-					"collection",
-					"custom_decks",
-					"active_deck_slot",
-					"pending_bonus_boosters",
-					"champion_defeated",
-					"sfx_volume",
-					"music_volume",
-					"muted",
-					"display_filter",
-					"reduce_motion",
-					"tournaments_won",
-					"best_tournament_round",
-					"current_win_streak",
-					"best_win_streak",
-					"total_damage_dealt",
-					"total_spells_cast",
-					"total_creatures_summoned",
-					"rematch_defeated_npc_ids",
-				};
-				root.reject_unknown_keys(allowed_v3);
-			}
-			else if (save.schema_version == 4)
-			{
-				constexpr std::array<std::string_view, 32> allowed_v4 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-					"collection",
-					"custom_decks",
-					"active_deck_slot",
-					"pending_bonus_boosters",
-					"champion_defeated",
-					"sfx_volume",
-					"music_volume",
-					"muted",
-					"display_filter",
-					"reduce_motion",
-					"tournaments_won",
-					"best_tournament_round",
-					"current_win_streak",
-					"best_win_streak",
-					"total_damage_dealt",
-					"total_spells_cast",
-					"total_creatures_summoned",
-					"rematch_defeated_npc_ids",
-					"ai_speed",
-					"solved_puzzle_ids",
-					"limited_runs_completed",
-					"limited_trophies",
-					"best_limited_wins",
-				};
-				root.reject_unknown_keys(allowed_v4);
-			}
-			else if (save.schema_version == 5)
-			{
-				constexpr std::array<std::string_view, 39> allowed_v5 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-					"collection",
-					"custom_decks",
-					"active_deck_slot",
-					"pending_bonus_boosters",
-					"champion_defeated",
-					"sfx_volume",
-					"music_volume",
-					"muted",
-					"display_filter",
-					"reduce_motion",
-					"tournaments_won",
-					"best_tournament_round",
-					"current_win_streak",
-					"best_win_streak",
-					"total_damage_dealt",
-					"total_spells_cast",
-					"total_creatures_summoned",
-					"rematch_defeated_npc_ids",
-					"ai_speed",
-					"solved_puzzle_ids",
-					"limited_runs_completed",
-					"limited_trophies",
-					"best_limited_wins",
-					"unlocked_achievement_ids",
-					"active_bounties",
-					"bounty_rotation_seed",
-					"bounty_reroll_available",
-					"bounties_completed",
-					"skirmishes_played",
-					"modifier_cups_won",
-				};
-				root.reject_unknown_keys(allowed_v5);
-			}
-			else if (save.schema_version == 6)
-			{
-				constexpr std::array<std::string_view, 41> allowed_v6 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-					"collection",
-					"custom_decks",
-					"active_deck_slot",
-					"pending_bonus_boosters",
-					"champion_defeated",
-					"sfx_volume",
-					"music_volume",
-					"muted",
-					"display_filter",
-					"reduce_motion",
-					"tournaments_won",
-					"best_tournament_round",
-					"current_win_streak",
-					"best_win_streak",
-					"total_damage_dealt",
-					"total_spells_cast",
-					"total_creatures_summoned",
-					"rematch_defeated_npc_ids",
-					"ai_speed",
-					"solved_puzzle_ids",
-					"limited_runs_completed",
-					"limited_trophies",
-					"best_limited_wins",
-					"unlocked_achievement_ids",
-					"active_bounties",
-					"bounty_rotation_seed",
-					"bounty_reroll_available",
-					"bounties_completed",
-					"skirmishes_played",
-					"modifier_cups_won",
-					"colorblind_mode",
-					"rumble_enabled",
-				};
-				root.reject_unknown_keys(allowed_v6);
-			}
-			else if (save.schema_version == world::current_save_schema_version)
-			{
-				constexpr std::array<std::string_view, 44> allowed_v7 = {
-					"schema_version",
-					"pack_id",
-					"selected_deck_id",
-					"currency",
-					"wins",
-					"losses",
-					"draws",
-					"defeated_npc_ids",
-					"earned_badge_club_ids",
-					"collection",
-					"custom_decks",
-					"active_deck_slot",
-					"pending_bonus_boosters",
-					"champion_defeated",
-					"sfx_volume",
-					"music_volume",
-					"muted",
-					"display_filter",
-					"reduce_motion",
-					"tournaments_won",
-					"best_tournament_round",
-					"current_win_streak",
-					"best_win_streak",
-					"total_damage_dealt",
-					"total_spells_cast",
-					"total_creatures_summoned",
-					"rematch_defeated_npc_ids",
-					"ai_speed",
-					"solved_puzzle_ids",
-					"limited_runs_completed",
-					"limited_trophies",
-					"best_limited_wins",
-					"unlocked_achievement_ids",
-					"active_bounties",
-					"bounty_rotation_seed",
-					"bounty_reroll_available",
-					"bounties_completed",
-					"skirmishes_played",
-					"modifier_cups_won",
-					"colorblind_mode",
-					"rumble_enabled",
-					"bounty_streak",
-					"pity_uncommon",
-					"pity_rare",
-				};
-				root.reject_unknown_keys(allowed_v7);
-			}
-			else
+			const int version = root.integer("schema_version");
+			if (version < 1 || version > world::current_save_schema_version)
 			{
 				throw std::runtime_error(
 					root.where() + ": unsupported save schema_version " +
-					std::to_string(save.schema_version) +
-					" (expected 1, 2, 3, 4, 5, 6, or 7).");
+					std::to_string(version) +
+					" (expected 1.." + std::to_string(world::current_save_schema_version) + ").");
 			}
+			codec::reject_unknown_keys_for_version<1, world::current_save_schema_version, CampaignSaveSchema>(
+				root, version);
+			codec::read_fields<CampaignSaveSchema>(root, save, version);
+			save.schema_version = version;
 
-			save.pack_id = root.string("pack_id");
-			save.selected_deck_id = root.string("selected_deck_id");
-			save.currency = root.integer("currency");
-			save.wins = root.integer("wins");
-			save.losses = root.integer("losses");
-			save.draws = root.integer("draws");
-			save.defeated_npc_ids = read_string_array(root, "defeated_npc_ids");
-			save.earned_badge_club_ids = read_string_array(root, "earned_badge_club_ids");
-
-			if (save.schema_version >= 2)
+			// Migrate legacy combined mute flag for pre-v8 saves immediately on parse.
+			if (version < 8 && save.muted)
 			{
-				save.collection = read_collection(root.object("collection"));
-				save.custom_decks = read_custom_decks(root.array("custom_decks"));
-				save.active_deck_slot = root.integer("active_deck_slot");
-				save.pending_bonus_boosters = read_string_array(root, "pending_bonus_boosters");
-				save.champion_defeated = root.boolean("champion_defeated");
-				save.sfx_volume = root.number("sfx_volume");
-				save.music_volume = root.number("music_volume");
-				save.muted = root.boolean("muted");
+				save.sfx_muted = true;
+				save.music_muted = true;
 			}
-			if (save.schema_version >= 3)
-			{
-				try
-				{
-					save.display_filter = world::parse_display_filter(root.string("display_filter"));
-				}
-				catch (const std::invalid_argument& err)
-				{
-					throw std::runtime_error(root.where() + " field 'display_filter': " + err.what());
-				}
-				save.reduce_motion = root.boolean("reduce_motion");
-				save.tournaments_won = root.integer("tournaments_won");
-				save.best_tournament_round = root.integer("best_tournament_round");
-				save.current_win_streak = root.integer("current_win_streak");
-				save.best_win_streak = root.integer("best_win_streak");
-				save.total_damage_dealt = root.integer("total_damage_dealt");
-				save.total_spells_cast = root.integer("total_spells_cast");
-				save.total_creatures_summoned = root.integer("total_creatures_summoned");
-				save.rematch_defeated_npc_ids = read_string_array(root, "rematch_defeated_npc_ids");
-			}
-			if (save.schema_version >= 4)
-			{
-				try
-				{
-					save.ai_speed = world::parse_ai_speed(root.string("ai_speed"));
-				}
-				catch (const std::invalid_argument& err)
-				{
-					throw std::runtime_error(root.where() + " field 'ai_speed': " + err.what());
-				}
-				save.solved_puzzle_ids = read_string_array(root, "solved_puzzle_ids");
-				save.limited_runs_completed = root.integer("limited_runs_completed");
-				save.limited_trophies = root.integer("limited_trophies");
-				save.best_limited_wins = root.integer("best_limited_wins");
-			}
-			if (save.schema_version >= 5)
-			{
-				save.unlocked_achievement_ids = read_string_array(root, "unlocked_achievement_ids");
-				save.active_bounties = read_active_bounties(root.array("active_bounties"));
-				save.bounty_rotation_seed = root.uinteger64("bounty_rotation_seed");
-				save.bounty_reroll_available = root.boolean("bounty_reroll_available");
-				save.bounties_completed = root.integer("bounties_completed");
-				save.skirmishes_played = root.integer("skirmishes_played");
-				save.modifier_cups_won = root.integer("modifier_cups_won");
-			}
-			if (save.schema_version >= 6)
-			{
-				save.colorblind_mode = root.boolean("colorblind_mode");
-				save.rumble_enabled = root.boolean("rumble_enabled");
-			}
-			if (save.schema_version >= 7)
-			{
-				save.bounty_streak = root.integer("bounty_streak");
-				save.pity_uncommon = root.integer("pity_uncommon");
-				save.pity_rare = root.integer("pity_rare");
-			}
-
 			return save;
 		}
 
@@ -642,7 +378,7 @@ namespace manaclub::game
 			const std::string& candidate_path,
 			const world::PackData& pack)
 		{
-			const labrador::JsonDocument doc = read_json_file_bounded(
+			const labrador::JsonDocument doc = codec::read_json_file_bounded(
 				candidate_path, max_save_json_bytes, max_save_json_nesting_depth);
 			world::CampaignSave save = parse_save_root(doc.root());
 			if (save.pack_id != pack.id)
@@ -670,14 +406,14 @@ namespace manaclub::game
 			try
 			{
 				std::string existing_text;
-				const labrador::JsonDocument existing_doc = read_json_file_bounded(
-					path, max_save_json_bytes, max_save_json_nesting_depth, &existing_text);
+				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
+					path, max_save_json_bytes, max_save_json_nesting_depth, true, &existing_text);
 				const world::CampaignSave existing_save = parse_save_root(existing_doc.root());
 				if (existing_save.pack_id != expected_pack_id)
 				{
 					return;
 				}
-				const std::string bak_path = backup_path_for(path);
+				const std::string bak_path = codec::backup_path_for(path);
 				labrador::write_json_file(bak_path.c_str(), existing_text);
 			}
 			catch (const std::exception&)
@@ -691,137 +427,11 @@ namespace manaclub::game
 	{
 		labrador::JsonWriter writer(true);
 		writer.begin_object();
-		writer.key("schema_version");
-		writer.integer(static_cast<std::int64_t>(world::current_save_schema_version));
-		writer.key("pack_id");
-		writer.string(save.pack_id);
-		writer.key("selected_deck_id");
-		writer.string(save.selected_deck_id);
-		writer.key("currency");
-		writer.integer(static_cast<std::int64_t>(save.currency));
-		writer.key("wins");
-		writer.integer(static_cast<std::int64_t>(save.wins));
-		writer.key("losses");
-		writer.integer(static_cast<std::int64_t>(save.losses));
-		writer.key("draws");
-		writer.integer(static_cast<std::int64_t>(save.draws));
-		write_string_array(writer, "defeated_npc_ids", save.defeated_npc_ids);
-		write_string_array(writer, "earned_badge_club_ids", save.earned_badge_club_ids);
-
-		writer.key("collection");
-		writer.begin_object();
-		for (const auto& [card_id, count] : save.collection)
-		{
-			writer.key(card_id);
-			writer.integer(static_cast<std::int64_t>(count));
-		}
-		writer.end_object();
-
-		writer.key("custom_decks");
-		writer.begin_array();
-		for (const world::CustomDeck& deck : save.custom_decks)
-		{
-			writer.begin_object();
-			writer.key("name");
-			writer.string(deck.name);
-			writer.key("cards");
-			writer.begin_array();
-			for (const world::DeckEntry& entry : deck.entries)
-			{
-				writer.begin_object();
-				writer.key("card_id");
-				writer.string(entry.card_id);
-				writer.key("count");
-				writer.integer(static_cast<std::int64_t>(entry.count));
-				writer.end_object();
-			}
-			writer.end_array();
-			writer.end_object();
-		}
-		writer.end_array();
-
-		writer.key("active_deck_slot");
-		writer.integer(static_cast<std::int64_t>(save.active_deck_slot));
-		write_string_array(writer, "pending_bonus_boosters", save.pending_bonus_boosters);
-		writer.key("champion_defeated");
-		writer.boolean(save.champion_defeated);
-		writer.key("sfx_volume");
-		writer.number(static_cast<double>(save.sfx_volume));
-		writer.key("music_volume");
-		writer.number(static_cast<double>(save.music_volume));
-		writer.key("muted");
-		writer.boolean(save.muted);
-		writer.key("display_filter");
-		writer.string(world::to_string(save.display_filter));
-		writer.key("reduce_motion");
-		writer.boolean(save.reduce_motion);
-		writer.key("tournaments_won");
-		writer.integer(static_cast<std::int64_t>(save.tournaments_won));
-		writer.key("best_tournament_round");
-		writer.integer(static_cast<std::int64_t>(save.best_tournament_round));
-		writer.key("current_win_streak");
-		writer.integer(static_cast<std::int64_t>(save.current_win_streak));
-		writer.key("best_win_streak");
-		writer.integer(static_cast<std::int64_t>(save.best_win_streak));
-		writer.key("total_damage_dealt");
-		writer.integer(static_cast<std::int64_t>(save.total_damage_dealt));
-		writer.key("total_spells_cast");
-		writer.integer(static_cast<std::int64_t>(save.total_spells_cast));
-		writer.key("total_creatures_summoned");
-		writer.integer(static_cast<std::int64_t>(save.total_creatures_summoned));
-		write_string_array(writer, "rematch_defeated_npc_ids", save.rematch_defeated_npc_ids);
-		writer.key("ai_speed");
-		writer.string(world::to_string(save.ai_speed));
-		write_string_array(writer, "solved_puzzle_ids", save.solved_puzzle_ids);
-		writer.key("limited_runs_completed");
-		writer.integer(static_cast<std::int64_t>(save.limited_runs_completed));
-		writer.key("limited_trophies");
-		writer.integer(static_cast<std::int64_t>(save.limited_trophies));
-		writer.key("best_limited_wins");
-		writer.integer(static_cast<std::int64_t>(save.best_limited_wins));
-		write_string_array(writer, "unlocked_achievement_ids", save.unlocked_achievement_ids);
-		writer.key("active_bounties");
-		writer.begin_array();
-		for (const world::ActiveBounty& bounty : save.active_bounties)
-		{
-			writer.begin_object();
-			writer.key("id");
-			writer.string(bounty.id);
-			writer.key("kind");
-			writer.string(world::to_string(bounty.kind));
-			writer.key("label");
-			writer.string(bounty.label);
-			writer.key("target_value");
-			writer.integer(static_cast<std::int64_t>(bounty.target_value));
-			writer.key("progress");
-			writer.integer(static_cast<std::int64_t>(bounty.progress));
-			writer.key("reward_currency");
-			writer.integer(static_cast<std::int64_t>(bounty.reward_currency));
-			writer.key("completed");
-			writer.boolean(bounty.completed);
-			writer.end_object();
-		}
-		writer.end_array();
-		writer.key("bounty_rotation_seed");
-		writer.uinteger(save.bounty_rotation_seed);
-		writer.key("bounty_reroll_available");
-		writer.boolean(save.bounty_reroll_available);
-		writer.key("bounties_completed");
-		writer.integer(static_cast<std::int64_t>(save.bounties_completed));
-		writer.key("skirmishes_played");
-		writer.integer(static_cast<std::int64_t>(save.skirmishes_played));
-		writer.key("modifier_cups_won");
-		writer.integer(static_cast<std::int64_t>(save.modifier_cups_won));
-		writer.key("colorblind_mode");
-		writer.boolean(save.colorblind_mode);
-		writer.key("rumble_enabled");
-		writer.boolean(save.rumble_enabled);
-		writer.key("bounty_streak");
-		writer.integer(static_cast<std::int64_t>(save.bounty_streak));
-		writer.key("pity_uncommon");
-		writer.integer(static_cast<std::int64_t>(save.pity_uncommon));
-		writer.key("pity_rare");
-		writer.integer(static_cast<std::int64_t>(save.pity_rare));
+		codec::write_fields<CampaignSaveSchema>(
+			writer,
+			save,
+			world::current_save_schema_version,
+			world::current_save_schema_version);
 		writer.end_object();
 		return writer.finish();
 	}
@@ -830,7 +440,7 @@ namespace manaclub::game
 		std::string_view json,
 		std::string_view source_name)
 	{
-		check_json_depth_and_size(
+		codec::check_json_depth_and_size(
 			json, source_name, max_save_json_bytes, max_save_json_nesting_depth);
 		const labrador::JsonDocument doc =
 			labrador::parse_json(json, std::string(source_name));
@@ -853,7 +463,7 @@ namespace manaclub::game
 	bool campaign_save_exists(std::string_view pack_id)
 	{
 		const std::string path = campaign_save_path(pack_id);
-		const std::string bak_path = backup_path_for(path);
+		const std::string bak_path = codec::backup_path_for(path);
 		std::error_code ec;
 		const bool has_primary =
 			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
@@ -866,7 +476,7 @@ namespace manaclub::game
 	void delete_campaign_save(std::string_view pack_id)
 	{
 		const std::string path = campaign_save_path(pack_id);
-		const std::string bak_path = backup_path_for(path);
+		const std::string bak_path = codec::backup_path_for(path);
 		std::error_code ec;
 		std::filesystem::remove(labrador::path_from_utf8(path), ec);
 		if (ec)
@@ -894,7 +504,7 @@ namespace manaclub::game
 		}
 
 		const std::string path = campaign_save_path(pack.id);
-		const std::string bak_path = backup_path_for(path);
+		const std::string bak_path = codec::backup_path_for(path);
 		std::error_code ec;
 		const bool has_primary =
 			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;

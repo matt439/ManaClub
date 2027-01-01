@@ -16,6 +16,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -2016,21 +2018,35 @@ TEST_CASE("pack validation enforces v3.0 card fields")
 	}
 }
 
-TEST_CASE("Save v7 defaults and v1 through v6 migration in sanitize_save")
+TEST_CASE("Save v8 defaults and v1 through v7 migration in sanitize_save")
 {
 	const world::PackData pack = make_progression_pack();
-	CHECK(world::current_save_schema_version == 7);
+	CHECK(world::current_save_schema_version == 8);
+	CHECK(world::max_custom_deck_slots == 12);
+	CHECK(world::max_sideboard_cards == 15);
 
 	const world::CampaignSave fresh = world::make_default_save(pack);
-	CHECK(fresh.schema_version == 7);
+	CHECK(fresh.schema_version == 8);
 	CHECK_FALSE(fresh.colorblind_mode);
 	CHECK(fresh.rumble_enabled);
 	CHECK_FALSE(fresh.reduce_motion);
 	CHECK(fresh.bounty_streak == 0);
 	CHECK(fresh.pity_uncommon == 0);
 	CHECK(fresh.pity_rare == 0);
+	CHECK(fresh.crafting_shards == 0);
+	CHECK(fresh.duels_since_shop_refresh == 0);
+	CHECK_FALSE(fresh.sfx_muted);
+	CHECK_FALSE(fresh.music_muted);
+	CHECK_FALSE(fresh.muted);
+	CHECK_FALSE(fresh.high_contrast);
+	CHECK_FALSE(fresh.large_text);
+	CHECK_FALSE(fresh.tap_only_mode);
+	CHECK_FALSE(fresh.left_handed_hud);
+	CHECK_FALSE(fresh.casual_assist);
+	CHECK_FALSE(fresh.auto_resume_on_launch);
+	CHECK(fresh.custom_decks.size() == world::max_custom_deck_slots);
 
-	for (int ver = 1; ver <= 6; ++ver)
+	for (int ver = 1; ver <= 7; ++ver)
 	{
 		world::CampaignSave legacy;
 		legacy.schema_version = ver;
@@ -2038,8 +2054,9 @@ TEST_CASE("Save v7 defaults and v1 through v6 migration in sanitize_save")
 		legacy.selected_deck_id = "starter_w";
 		legacy.currency = ver * 15;
 		legacy.wins = ver;
+		legacy.muted = (ver % 2 == 1);
 		world::sanitize_save(legacy, pack);
-		CHECK(legacy.schema_version == 7);
+		CHECK(legacy.schema_version == 8);
 		CHECK(legacy.currency == ver * 15);
 		CHECK(legacy.wins == ver);
 		CHECK_FALSE(legacy.colorblind_mode);
@@ -2047,18 +2064,48 @@ TEST_CASE("Save v7 defaults and v1 through v6 migration in sanitize_save")
 		CHECK(legacy.bounty_streak == 0);
 		CHECK(legacy.pity_uncommon == 0);
 		CHECK(legacy.pity_rare == 0);
+		CHECK(legacy.sfx_muted == (ver % 2 == 1));
+		CHECK(legacy.music_muted == (ver % 2 == 1));
+		CHECK(legacy.muted == (ver % 2 == 1));
 		CHECK(legacy.active_bounties.size() == world::active_bounty_count);
 		CHECK(legacy.custom_decks.size() == world::max_custom_deck_slots);
 	}
+
+	// On v8 saves, muted is derived strictly from (sfx_muted && music_muted).
+	world::CampaignSave split_mute = world::make_default_save(pack);
+	split_mute.sfx_muted = true;
+	split_mute.music_muted = false;
+	split_mute.muted = true;
+	world::sanitize_save(split_mute, pack);
+	CHECK(split_mute.sfx_muted);
+	CHECK_FALSE(split_mute.music_muted);
+	CHECK_FALSE(split_mute.muted);
+
+	split_mute.music_muted = true;
+	split_mute.muted = false;
+	world::sanitize_save(split_mute, pack);
+	CHECK(split_mute.muted);
 
 	world::CampaignSave explicit_prefs = world::make_default_save(pack);
 	explicit_prefs.colorblind_mode = true;
 	explicit_prefs.rumble_enabled = false;
 	explicit_prefs.reduce_motion = true;
+	explicit_prefs.high_contrast = true;
+	explicit_prefs.large_text = true;
+	explicit_prefs.tap_only_mode = true;
+	explicit_prefs.left_handed_hud = true;
+	explicit_prefs.casual_assist = true;
+	explicit_prefs.auto_resume_on_launch = true;
 	world::sanitize_save(explicit_prefs, pack);
 	CHECK(explicit_prefs.colorblind_mode);
 	CHECK_FALSE(explicit_prefs.rumble_enabled);
 	CHECK(explicit_prefs.reduce_motion);
+	CHECK(explicit_prefs.high_contrast);
+	CHECK(explicit_prefs.large_text);
+	CHECK(explicit_prefs.tap_only_mode);
+	CHECK(explicit_prefs.left_handed_hud);
+	CHECK(explicit_prefs.casual_assist);
+	CHECK(explicit_prefs.auto_resume_on_launch);
 }
 
 namespace
@@ -2469,6 +2516,8 @@ TEST_CASE("adversarial sanitize_save clamping and preference survival across pac
 		{ "done1", world::BountyKind::win_duels, "Win 1 duel", 1, 1, 45, true },
 	};
 	// Preferences to preserve
+	save.sfx_muted = true;
+	save.music_muted = true;
 	save.muted = true;
 	save.display_filter = world::DisplayFilter::crt;
 	save.reduce_motion = true;
@@ -2549,7 +2598,7 @@ TEST_CASE("table-driven adversarial MC1 deck code fuzz tests and clamped land ca
 	std::vector<BadCodeCase> bad_cases;
 	bad_cases.push_back({ "exceeds_max_length",
 		"MC1:wave2_test:" + std::string(world::max_deck_code_length + 1, 'A') + ":00000000" });
-	bad_cases.push_back({ "bad_prefix", sign_mc1("MC2", pack.id, "") });
+	bad_cases.push_back({ "bad_prefix", sign_mc1("MC3", pack.id, "") });
 	bad_cases.push_back({ "too_few_colons", "MC1:wave2_test:00000000" });
 	bad_cases.push_back({ "too_many_colons", "MC1:wave2_test::extra:00000000" });
 	bad_cases.push_back({ "empty_pack_id", sign_mc1("MC1", "", "") });
@@ -2882,4 +2931,1351 @@ TEST_CASE("booster slot filters, pity timers, singles_pricing, and open_boosters
 	CHECK(save.pity_uncommon <= world::pity_uncommon_threshold);
 	CHECK(save.pity_rare >= 0);
 	CHECK(save.pity_rare <= world::pity_rare_threshold);
+}
+
+TEST_CASE("P1 Limited boundaries: L/R/L rotation, tie-break, rejections, loss paths, tiny-pool")
+{
+	const world::PackData pack = make_wave2_pack();
+
+	SUBCASE("L/R/L pack rotation across pack_index 0, 1, and 2")
+	{
+		world::LimitedRunState run = world::start_draft_run(pack, 9001ULL);
+		REQUIRE(run.stage == world::LimitedStage::drafting);
+		const int total_packs = world::draft_pack_count;
+		const int pack_size = world::draft_pack_size;
+
+		for (int p = 0; p < total_packs; ++p)
+		{
+			REQUIRE(run.pack_index == p);
+			REQUIRE(run.pick_index == 0);
+			// Snapshot each seat's starting pack multiset before pick 0.
+			std::array<std::vector<std::string>, world::limited_seat_count> before = run.current_packs;
+			// Determine expected packs left after seat 0 picks index 0; verify seat routing direction.
+			REQUIRE(world::make_draft_pick(run, pack, 0));
+			REQUIRE(run.pack_index == p);
+			REQUIRE(run.pick_index == 1);
+
+			const bool pass_left = (p % 2) == 0;
+			const std::size_t source_for_seat0 = pass_left ? 3u : 1u;
+			// Every card remaining in seat 0's new pack must come from source_for_seat0's pack before pick 0.
+			std::vector<std::string> remaining_src = before[source_for_seat0];
+			REQUIRE(run.current_packs[0].size() == static_cast<std::size_t>(pack_size - 1));
+			for (const std::string& cid : run.current_packs[0])
+			{
+				const auto it = std::find(remaining_src.begin(), remaining_src.end(), cid);
+				CAPTURE(p);
+				CAPTURE(cid);
+				REQUIRE(it != remaining_src.end());
+				remaining_src.erase(it);
+			}
+			// Exactly 1 card was drafted by source_for_seat0.
+			CHECK(remaining_src.size() == 1);
+
+			// Finish remaining picks of this pack to advance pack_index.
+			while (run.pack_index == p && run.stage == world::LimitedStage::drafting)
+			{
+				REQUIRE(world::make_draft_pick(run, pack, 0));
+			}
+		}
+		CHECK(run.stage == world::LimitedStage::deck_building);
+		CHECK(run.player_pool.size() == static_cast<std::size_t>(total_packs * pack_size));
+	}
+
+	SUBCASE("deterministic seed-perturbed AI draft tie-breaking")
+	{
+		world::PackData tie_pack = make_valid_pack();
+		for (int i = 0; i < 4; ++i)
+		{
+			rules::CardDef clone;
+			clone.id = "tie_" + std::to_string(i);
+			clone.name = "Identical Unit";
+			clone.cost = rules::parse_mana_cost("1R");
+			clone.type = rules::CardType::creature;
+			clone.rarity = rules::CardRarity::common;
+			clone.power = 2;
+			clone.toughness = 2;
+			tie_pack.cards.push_back(clone);
+		}
+		const std::vector<std::string> choices = { "tie_0", "tie_1", "tie_2", "tie_3" };
+		const std::size_t rep1 = world::choose_ai_draft_pick(tie_pack, choices, {}, 12345ULL);
+		const std::size_t rep2 = world::choose_ai_draft_pick(tie_pack, choices, {}, 12345ULL);
+		CHECK(rep1 == rep2);
+		CHECK(rep1 < choices.size());
+
+		std::set<std::size_t> seen;
+		for (std::uint64_t s = 1; s <= 64; ++s)
+		{
+			seen.insert(world::choose_ai_draft_pick(tie_pack, choices, {}, s * 2654435761ULL));
+		}
+		CHECK(seen.size() >= 2);
+	}
+
+	SUBCASE("rejection of bad draft picks, pool overages (creature & dual land), and premature confirms")
+	{
+		world::PackData dual_pack = pack;
+		rules::CardDef dual;
+		dual.id = "dual_wu";
+		dual.name = "Azor Verge";
+		dual.type = rules::CardType::land;
+		dual.rarity = rules::CardRarity::common;
+		dual.produces_colors = { rules::ManaColor::white, rules::ManaColor::blue };
+		dual_pack.cards.push_back(dual);
+
+		world::LimitedRunState draft = world::start_draft_run(dual_pack, 55ULL);
+		CHECK_FALSE(world::make_draft_pick(draft, dual_pack, 999)); // out of range
+		std::string err;
+		CHECK_FALSE(world::confirm_limited_deck(draft, dual_pack, { { "plains", 12 } }, &err));
+		CHECK_FALSE(err.empty());
+		CHECK(draft.stage == world::LimitedStage::drafting);
+
+		world::LimitedRunState sealed = world::start_sealed_run(dual_pack, 55ULL);
+		CHECK_FALSE(world::make_draft_pick(sealed, dual_pack, 0)); // wrong format/stage
+
+		// Explicit pool with 1 creature and 1 dual land.
+		sealed.player_pool = { "w_0", "dual_wu" };
+		// Creature overage rejected.
+		err.clear();
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, { { "w_0", 2 }, { "plains", 10 } }, &err));
+		CHECK(err.find("copies") != std::string::npos);
+		// Dual land overage rejected.
+		err.clear();
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, { { "dual_wu", 2 }, { "plains", 10 } }, &err));
+		CHECK(err.find("copies") != std::string::npos);
+		// Under min_deck_size rejected.
+		err.clear();
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, { { "w_0", 1 }, { "plains", 5 } }, &err));
+		CHECK(err.find("minimum") != std::string::npos);
+		// Zero count, unknown card, token card rejected.
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, { { "w_0", 0 }, { "plains", 12 } }, &err));
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, { { "ghost", 1 }, { "plains", 12 } }, &err));
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, { { "tok_w", 1 }, { "plains", 12 } }, &err));
+		// Unlimited basic lands allowed alongside exact pool copies.
+		sealed.player_deck = { { "w_0", 1 }, { "dual_wu", 1 }, { "plains", 10 } };
+		CHECK(world::validate_limited_deck(sealed, dual_pack).valid);
+		REQUIRE(world::confirm_limited_deck(sealed, dual_pack, sealed.player_deck, &err));
+		// Confirming again during gauntlet rejected.
+		CHECK_FALSE(world::confirm_limited_deck(sealed, dual_pack, sealed.player_deck, &err));
+		CHECK(sealed.stage == world::LimitedStage::gauntlet);
+	}
+
+	SUBCASE("1-2 and 2-1 loss-path progression tracks best_limited_wins without trophy/booster")
+	{
+		world::CampaignSave save = world::make_default_save(pack);
+
+		// Run 1: 1-2 (W, L, L)
+		world::LimitedRunState r1 = world::start_sealed_run(pack, 101ULL);
+		REQUIRE(world::confirm_limited_deck(r1, pack, world::auto_build_limited_deck(r1, pack)));
+		const auto a1 = world::apply_limited_round_result(save, pack, r1, 1);
+		CHECK(a1.currency_earned > 0);
+		CHECK_FALSE(a1.run_finished);
+		const auto a2 = world::apply_limited_round_result(save, pack, r1, -1);
+		CHECK(a2.currency_earned == 0);
+		CHECK_FALSE(a2.run_finished);
+		const auto a3 = world::apply_limited_round_result(save, pack, r1, -1);
+		CHECK(a3.run_finished);
+		CHECK_FALSE(a3.run_won_now);
+		CHECK_FALSE(a3.bonus_booster_id.has_value());
+		CHECK(save.limited_runs_completed == 1);
+		CHECK(save.limited_trophies == 0);
+		CHECK(save.best_limited_wins == 1);
+		CHECK(save.pending_bonus_boosters.empty());
+
+		// Post-finish call is a no-op.
+		const int prev_wins = save.wins;
+		const auto post = world::apply_limited_round_result(save, pack, r1, 1);
+		CHECK_FALSE(post.run_finished);
+		CHECK(post.currency_earned == 0);
+		CHECK(save.wins == prev_wins);
+
+		// Run 2: 2-1 (W, W, L)
+		world::LimitedRunState r2 = world::start_sealed_run(pack, 202ULL);
+		REQUIRE(world::confirm_limited_deck(r2, pack, world::auto_build_limited_deck(r2, pack)));
+		(void)world::apply_limited_round_result(save, pack, r2, 1);
+		(void)world::apply_limited_round_result(save, pack, r2, 1);
+		const auto b3 = world::apply_limited_round_result(save, pack, r2, -1);
+		CHECK(b3.run_finished);
+		CHECK_FALSE(b3.run_won_now);
+		CHECK_FALSE(b3.bonus_booster_id.has_value());
+		CHECK(save.limited_runs_completed == 2);
+		CHECK(save.limited_trophies == 0);
+		CHECK(save.best_limited_wins == 2);
+		CHECK(save.pending_bonus_boosters.empty());
+
+		// Run 3: 0-3 does not lower best_limited_wins.
+		world::LimitedRunState r3 = world::start_sealed_run(pack, 303ULL);
+		REQUIRE(world::confirm_limited_deck(r3, pack, world::auto_build_limited_deck(r3, pack)));
+		(void)world::apply_limited_round_result(save, pack, r3, -1);
+		(void)world::apply_limited_round_result(save, pack, r3, -1);
+		const auto c3 = world::apply_limited_round_result(save, pack, r3, -1);
+		CHECK(c3.run_finished);
+		CHECK(save.limited_runs_completed == 3);
+		CHECK(save.best_limited_wins == 2);
+	}
+
+	SUBCASE("tiny-pool duplicate fallback never emits tokens or basic lands")
+	{
+		world::PackData tiny = make_valid_pack();
+		rules::CardDef tok;
+		tok.id = "tiny_tok";
+		tok.name = "Token";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		tiny.cards.push_back(tok);
+
+		rules::CardDef second;
+		second.id = "imp_2";
+		second.name = "Imp 2";
+		second.cost = rules::parse_mana_cost("R");
+		second.type = rules::CardType::creature;
+		second.rarity = rules::CardRarity::uncommon;
+		second.power = 1;
+		second.toughness = 1;
+		tiny.cards.push_back(second);
+
+		const std::vector<std::string> packed = world::generate_limited_pack(tiny, 77ULL, 10);
+		REQUIRE(packed.size() == 10);
+		std::set<std::string> unique_ids(packed.begin(), packed.end());
+		CHECK(unique_ids.size() <= 2); // duplicates forced across tiny pool
+		for (const std::string& cid : packed)
+		{
+			CHECK(cid != "land_r");
+			CHECK(cid != "tiny_tok");
+		}
+		CHECK(world::generate_limited_pack(tiny, 77ULL, 0).empty());
+	}
+}
+
+TEST_CASE("P1 Booster zero-mutation failures, mid-pack rollover, cost.colored filtering, synthesize branches")
+{
+	SUBCASE("nullopt zero-mutation failure on unknown ID, slot.count < 1, empty pool, locked, broke")
+	{
+		world::PackData pack = make_progression_pack();
+		world::BoosterDef zero_slot;
+		zero_slot.id = "zero_slot";
+		zero_slot.name = "Zero";
+		zero_slot.price = 10;
+		zero_slot.slots = { { rules::CardRarity::common, 0, {} } };
+		pack.boosters.push_back(zero_slot);
+
+		world::BoosterDef empty_pool;
+		empty_pool.id = "empty_pool";
+		empty_pool.name = "Empty";
+		empty_pool.price = 10;
+		empty_pool.slots = { { rules::CardRarity::rare, 1, { rules::ManaColor::green } } };
+		pack.boosters.push_back(empty_pool);
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 50;
+		save.crafting_shards = 12;
+		save.pity_rare = 2;
+		save.pity_uncommon = 1;
+		const auto snapshot_coll = save.collection;
+
+		CHECK_FALSE(world::open_booster(save, pack, "no_such_booster", 1ULL, false).has_value());
+		CHECK_FALSE(world::open_booster(save, pack, "zero_slot", 1ULL, true).has_value());
+		CHECK_FALSE(world::open_booster(save, pack, "empty_pool", 1ULL, true).has_value());
+		CHECK_FALSE(world::open_booster(save, pack, "tide_pack", 1ULL, true).has_value()); // badge locked
+		CHECK_FALSE(world::open_booster(save, pack, "ember_pack", 1ULL, true).has_value()); // insufficient funds
+		CHECK_FALSE(world::open_boosters_bulk(save, pack, "zero_slot", 2, 1ULL, true).has_value());
+		CHECK_FALSE(world::open_boosters_bulk(save, pack, "empty_pool", 2, 1ULL, true).has_value());
+
+		CHECK(save.currency == 50);
+		CHECK(save.crafting_shards == 12);
+		CHECK(save.pity_rare == 2);
+		CHECK(save.pity_uncommon == 1);
+		CHECK(save.collection == snapshot_coll);
+	}
+
+	SUBCASE("mid-pack max_copies_per_card rollover converts excess pulls to currency and shards")
+	{
+		world::PackData pack = make_progression_pack();
+		pack.max_copies_per_card = 2;
+		pack.duplicate_refund = { 10, 25, 50 };
+		pack.crafting_shards.refund_common = 7;
+
+		world::BoosterDef single_red;
+		single_red.id = "red_only";
+		single_red.name = "Red Only";
+		single_red.price = 60;
+		single_red.slots = { { rules::CardRarity::common, 3, { rules::ManaColor::red } } };
+		pack.boosters.push_back(single_red);
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 100;
+		save.crafting_shards = 0;
+		save.collection["r_c"] = 1; // 1 copy owned; pull 1 hits cap (2), pulls 2 & 3 refund!
+
+		const auto res = world::open_booster(save, pack, "red_only", 42ULL, true);
+		REQUIRE(res.has_value());
+		REQUIRE(res->pulls.size() == 3);
+		CHECK_FALSE(res->pulls[0].converted_to_currency);
+		CHECK(res->pulls[0].refund_currency == 0);
+		CHECK(res->pulls[0].refund_shards == 0);
+		CHECK(res->pulls[1].converted_to_currency);
+		CHECK(res->pulls[1].refund_currency == 10);
+		CHECK(res->pulls[1].refund_shards == 7);
+		CHECK(res->pulls[2].converted_to_currency);
+		CHECK(res->pulls[2].refund_currency == 10);
+		CHECK(res->pulls[2].refund_shards == 7);
+		CHECK(res->total_refund == 20);
+		CHECK(res->total_refund_shards == 14);
+		CHECK(save.collection.at("r_c") == 2);
+		CHECK(save.currency == 60); // 100 - 60 + 20
+		CHECK(save.crafting_shards == 14);
+	}
+
+	SUBCASE("card_matches_booster_slot checks cost.colored rather than card.color")
+	{
+		rules::CardDef colorless_tinted;
+		colorless_tinted.id = "tinted_artifact";
+		colorless_tinted.name = "Tinted Construct";
+		colorless_tinted.cost = rules::parse_mana_cost("2");
+		colorless_tinted.color = rules::ManaColor::red; // indicator/theme color only
+		colorless_tinted.type = rules::CardType::artifact;
+		colorless_tinted.rarity = rules::CardRarity::common;
+
+		rules::CardDef red_cost_blue_tag;
+		red_cost_blue_tag.id = "rc_bt";
+		red_cost_blue_tag.name = "Steam Sprite";
+		red_cost_blue_tag.cost = rules::parse_mana_cost("1R");
+		red_cost_blue_tag.color = rules::ManaColor::blue;
+		red_cost_blue_tag.type = rules::CardType::creature;
+		red_cost_blue_tag.rarity = rules::CardRarity::common;
+
+		const world::BoosterSlot red_strict{ rules::CardRarity::common, 1, { rules::ManaColor::red }, false, false };
+		const world::BoosterSlot red_colorless{ rules::CardRarity::common, 1, { rules::ManaColor::red }, true, false };
+		CHECK_FALSE(world::card_matches_booster_slot(colorless_tinted, red_strict));
+		CHECK(world::card_matches_booster_slot(colorless_tinted, red_colorless));
+		CHECK(world::card_matches_booster_slot(red_cost_blue_tag, red_strict));
+	}
+
+	SUBCASE("synthesize_default_boosters land-only and partial-rarity branches")
+	{
+		// Land-only (plus token) creates no booster.
+		world::PackData land_only = make_valid_pack();
+		land_only.boosters.clear();
+		land_only.cards.resize(1); // only land_r
+		rules::CardDef tok;
+		tok.id = "t";
+		tok.name = "Tok";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		land_only.cards.push_back(tok);
+		world::synthesize_default_boosters(land_only);
+		CHECK(land_only.boosters.empty());
+
+		// Common-only creates 1 slot of 5 commons.
+		world::PackData common_only = make_valid_pack();
+		common_only.boosters.clear();
+		world::synthesize_default_boosters(common_only);
+		REQUIRE(common_only.boosters.size() == 1);
+		REQUIRE(common_only.boosters[0].slots.size() == 1);
+		CHECK(common_only.boosters[0].slots[0].rarity == rules::CardRarity::common);
+		CHECK(common_only.boosters[0].slots[0].count == 5);
+
+		// Common + uncommon (no rare) creates 2 slots (3 commons + 1 uncommon).
+		world::PackData partial = common_only;
+		partial.boosters.clear();
+		rules::CardDef unc;
+		unc.id = "u1";
+		unc.name = "Unc";
+		unc.cost = rules::parse_mana_cost("R");
+		unc.type = rules::CardType::creature;
+		unc.rarity = rules::CardRarity::uncommon;
+		unc.power = 2;
+		unc.toughness = 2;
+		partial.cards.push_back(unc);
+		world::synthesize_default_boosters(partial);
+		REQUIRE(partial.boosters.size() == 1);
+		REQUIRE(partial.boosters[0].slots.size() == 2);
+		CHECK(partial.boosters[0].slots[0].rarity == rules::CardRarity::common);
+		CHECK(partial.boosters[0].slots[0].count == 3);
+		CHECK(partial.boosters[0].slots[1].rarity == rules::CardRarity::uncommon);
+		CHECK(partial.boosters[0].slots[1].count == 1);
+	}
+}
+
+TEST_CASE("P1 10-kind BountyKind matrix, negative clamping, and isolated Achievement gates")
+{
+	SUBCASE("full 10-kind BountyKind matrix, negative clamping, pre-completed skip, and OOB reroll")
+	{
+		std::uint64_t seed = 4242ULL;
+		bool reroll = true;
+		auto run_single = [&](world::BountyKind kind, int target, const world::BountyMatchReport& rep)
+		{
+			std::vector<world::ActiveBounty> active;
+			world::ActiveBounty slot;
+			slot.id = "target";
+			slot.kind = kind;
+			slot.target_value = target;
+			slot.reward_currency = 40;
+			active.push_back(slot);
+			world::evaluate_bounties_after_duel(active, seed, reroll, rep);
+			return active[0].progress;
+		};
+
+		// 1. win_duels
+		world::BountyMatchReport r;
+		r.won = false;
+		CHECK(run_single(world::BountyKind::win_duels, 2, r) == 0);
+		r.won = true;
+		CHECK(run_single(world::BountyKind::win_duels, 2, r) == 1);
+
+		// 2. mono_color_win
+		r = {};
+		r.won = false;
+		r.mono_color_deck = true;
+		CHECK(run_single(world::BountyKind::mono_color_win, 2, r) == 0);
+		r.won = true;
+		CHECK(run_single(world::BountyKind::mono_color_win, 2, r) == 1);
+
+		// 3. high_life_win (14 vs 15 boundary + loss block)
+		r = {};
+		r.won = true;
+		r.final_player_life = 14;
+		CHECK(run_single(world::BountyKind::high_life_win, 2, r) == 0);
+		r.final_player_life = 15;
+		CHECK(run_single(world::BountyKind::high_life_win, 2, r) == 1);
+		r.won = false;
+		r.final_player_life = 20;
+		CHECK(run_single(world::BountyKind::high_life_win, 2, r) == 0);
+
+		// 4. cast_spells (+ negative clamp)
+		r = {};
+		r.spells_cast = -5;
+		CHECK(run_single(world::BountyKind::cast_spells, 10, r) == 0);
+		r.spells_cast = 4;
+		CHECK(run_single(world::BountyKind::cast_spells, 10, r) == 4);
+
+		// 5. summon_creatures (+ negative clamp)
+		r = {};
+		r.creatures_summoned = -2;
+		CHECK(run_single(world::BountyKind::summon_creatures, 10, r) == 0);
+		r.creatures_summoned = 3;
+		CHECK(run_single(world::BountyKind::summon_creatures, 10, r) == 3);
+
+		// 6. deal_damage (+ negative clamp)
+		r = {};
+		r.damage_dealt = -99;
+		CHECK(run_single(world::BountyKind::deal_damage, 50, r) == 0);
+		r.damage_dealt = 17;
+		CHECK(run_single(world::BountyKind::deal_damage, 50, r) == 17);
+
+		// 7. win_with_modifier
+		r = {};
+		r.won = true;
+		r.modifier = rules::DuelModifier::none;
+		CHECK(run_single(world::BountyKind::win_with_modifier, 2, r) == 0);
+		r.won = false;
+		r.modifier = rules::DuelModifier::pauper;
+		CHECK(run_single(world::BountyKind::win_with_modifier, 2, r) == 0);
+		r.won = true;
+		CHECK(run_single(world::BountyKind::win_with_modifier, 2, r) == 1);
+
+		// 8. solve_puzzle
+		r = {};
+		r.won = false;
+		r.is_puzzle = true;
+		CHECK(run_single(world::BountyKind::solve_puzzle, 2, r) == 0);
+		r.won = true;
+		r.is_puzzle = false;
+		CHECK(run_single(world::BountyKind::solve_puzzle, 2, r) == 0);
+		r.is_puzzle = true;
+		CHECK(run_single(world::BountyKind::solve_puzzle, 2, r) == 1);
+
+		// 9. play_skirmish (loss-allowed)
+		r = {};
+		r.won = false;
+		r.is_skirmish = true;
+		CHECK(run_single(world::BountyKind::play_skirmish, 2, r) == 1);
+
+		// 10. use_cycling_or_flashback (cycling + flashback + saga summing + negative clamp)
+		r = {};
+		r.cyclings = 2;
+		r.flashbacks = 1;
+		r.saga_chapters = 3;
+		CHECK(run_single(world::BountyKind::use_cycling_or_flashback, 10, r) == 6);
+		r.cyclings = -5;
+		r.flashbacks = 2;
+		r.saga_chapters = -3;
+		CHECK(run_single(world::BountyKind::use_cycling_or_flashback, 10, r) == 2);
+
+		// Pre-completed slot does not double-count reward; OOB reroll preserves reroll_available.
+		world::ActiveBounty done;
+		done.id = "already_done";
+		done.kind = world::BountyKind::win_duels;
+		done.target_value = 1;
+		done.progress = 1;
+		done.reward_currency = 90;
+		done.completed = true;
+		std::vector<world::ActiveBounty> board = { done };
+		world::ensure_active_bounties(board, seed);
+		reroll = true;
+		CHECK_FALSE(world::reroll_bounty(board, 99, seed, reroll));
+		CHECK(reroll);
+		world::BountyMatchReport win_rep;
+		win_rep.won = true;
+		const auto upd = world::evaluate_bounties_after_duel(board, seed, reroll, win_rep);
+		CHECK(upd.completed_count == 0);
+		CHECK(upd.total_reward_currency == 0);
+		CHECK(board[0].id == "already_done");
+	}
+
+	SUBCASE("isolated Achievement negative win-gating, flashback/saga tactician, odd collector_50, streak fallback")
+	{
+		// Negative win-gating: loss with meeting metrics must unlock NONE of the duel-win medals.
+		world::AchievementEvalContext loss_ctx;
+		loss_ctx.has_duel_report = true;
+		loss_ctx.won_last_duel = false;
+		loss_ctx.last_mono_color = true;
+		loss_ctx.last_final_life = 25;
+		loss_ctx.last_spells_cast = 10;
+		loss_ctx.last_cyclings = 3;
+		loss_ctx.last_flashbacks = 2;
+		loss_ctx.last_saga_chapters = 1;
+		std::vector<std::string> unlocked;
+		CHECK(world::evaluate_achievements(loss_ctx, unlocked).newly_unlocked_ids.empty());
+
+		// v3_tactician flashback-only path.
+		world::AchievementEvalContext fb_ctx;
+		fb_ctx.has_duel_report = true;
+		fb_ctx.won_last_duel = true;
+		fb_ctx.last_flashbacks = 1;
+		unlocked.clear();
+		(void)world::evaluate_achievements(fb_ctx, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "v3_tactician") != unlocked.end());
+
+		// v3_tactician saga-only path.
+		world::AchievementEvalContext saga_ctx;
+		saga_ctx.has_duel_report = true;
+		saga_ctx.won_last_duel = true;
+		saga_ctx.last_saga_chapters = 1;
+		unlocked.clear();
+		(void)world::evaluate_achievements(saga_ctx, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "v3_tactician") != unlocked.end());
+
+		// flawless_win 19 vs 20 & spellslinger 4 vs 5.
+		world::AchievementEvalContext near_ctx;
+		near_ctx.has_duel_report = true;
+		near_ctx.won_last_duel = true;
+		near_ctx.last_final_life = 19;
+		near_ctx.last_spells_cast = 4;
+		unlocked.clear();
+		(void)world::evaluate_achievements(near_ctx, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "flawless_win") == unlocked.end());
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "spellslinger") == unlocked.end());
+
+		// collector_50 odd rounding (total=5: 2/5 fails, 3/5 passes).
+		world::AchievementEvalContext odd_low;
+		odd_low.collection_owned = 2;
+		odd_low.collection_total = 5;
+		unlocked.clear();
+		(void)world::evaluate_achievements(odd_low, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "collector_50") == unlocked.end());
+
+		world::AchievementEvalContext odd_hi;
+		odd_hi.collection_owned = 3;
+		odd_hi.collection_total = 5;
+		unlocked.clear();
+		(void)world::evaluate_achievements(odd_hi, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "collector_50") != unlocked.end());
+
+		// streak_3 and streak_5 via best_win_streak fallback (current_win_streak == 0).
+		world::AchievementEvalContext s3;
+		s3.current_win_streak = 0;
+		s3.best_win_streak = 3;
+		unlocked.clear();
+		(void)world::evaluate_achievements(s3, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "streak_3") != unlocked.end());
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "streak_5") == unlocked.end());
+
+		world::AchievementEvalContext s5;
+		s5.current_win_streak = 0;
+		s5.best_win_streak = 5;
+		unlocked.clear();
+		(void)world::evaluate_achievements(s5, unlocked);
+		CHECK(std::find(unlocked.begin(), unlocked.end(), "streak_5") != unlocked.end());
+	}
+}
+
+TEST_CASE("P1 negative validate_pack and exhaustive validate_puzzle invariants")
+{
+	SUBCASE("negative validate_pack rules, abilities, modal/saga, bad hex, duplicates, and Wave 2A catalogs")
+	{
+		// Multi-target >1 cap in effects, modal_options, saga_chapters, triggers.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef c;
+			c.id = "multi_t";
+			c.name = "Multi";
+			c.type = rules::CardType::sorcery;
+			c.effects = {
+				{ rules::EffectKind::deal_damage, 1, 0, 0, rules::EffectTarget::any },
+				{ rules::EffectKind::bounce_creature, 0, 0, 0, rules::EffectTarget::creature },
+			};
+			p.cards.push_back(c);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// modal_options > 4, empty label, both/neither effect+effects.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef m;
+			m.id = "bad_modal";
+			m.name = "Modal";
+			m.type = rules::CardType::instant;
+			for (int i = 0; i < 5; ++i)
+			{
+				m.modal_options.push_back({ "Opt", { rules::EffectKind::gain_life, 1 }, {} });
+			}
+			p.cards.push_back(m);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			m.modal_options.resize(2);
+			m.modal_options[0].label.clear();
+			p.cards.back() = m;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			m.modal_options[0].label = "A";
+			m.modal_options[0].effects = { { rules::EffectKind::draw_cards, 1 } };
+			p.cards.back() = m;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			m.modal_options[0].effect = {};
+			m.modal_options[0].effects.clear();
+			p.cards.back() = m;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// saga empty label & effect+effects & neither.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef s;
+			s.id = "bad_saga";
+			s.name = "Saga";
+			s.type = rules::CardType::enchantment;
+			s.saga_chapters = { { 1, "", { rules::EffectKind::gain_life, 1 }, {} } };
+			p.cards.push_back(s);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			s.saga_chapters[0].label = "I";
+			s.saga_chapters[0].effects = { { rules::EffectKind::draw_cards, 1 } };
+			p.cards.back() = s;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			s.saga_chapters[0].effect = {};
+			s.saga_chapters[0].effects.clear();
+			p.cards.back() = s;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// activated_abilities on land, negative generic/colored cost, empty label.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::ActivatedAbilityDef ab;
+			ab.label = "Tap";
+			ab.effect = { rules::EffectKind::gain_life, 1 };
+			p.cards[0].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			ab.label.clear();
+			p.cards[5].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			ab.label = "NegGen";
+			ab.mana_cost.generic = -1;
+			p.cards[5].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			ab.mana_cost.generic = 0;
+			ab.mana_cost.colored[0] = -1;
+			p.cards[5].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// static_buffs, cost_modifiers, static_rules restrictions.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::StaticBuffDef buff;
+			buff.power_delta = 1;
+			p.cards[0].static_buffs.push_back(buff); // land
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			rules::CardDef aura = *world::find_card(p, "pacify");
+			aura.static_buffs.push_back(buff);
+			p.cards.push_back(aura);
+			p.cards.back().id = "aura_buff";
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			rules::CostModifierDef cm;
+			cm.generic_delta = 0;
+			p.cards[5].cost_modifiers.push_back(cm);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			cm.generic_delta = -1;
+			cm.scale_per_matching_permanent = false;
+			cm.scale_subtype = "Knight";
+			p.cards[5].cost_modifiers.push_back(cm);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			p.cards[5].static_rules.push_back(rules::StaticRuleDef{}); // empty rule
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// missing mana_color, toughness < 1, duplicate IDs, bad hex.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef mana_sp;
+			mana_sp.id = "no_col";
+			mana_sp.name = "NoCol";
+			mana_sp.type = rules::CardType::instant;
+			mana_sp.effect = { rules::EffectKind::add_mana, 1 };
+			p.cards.push_back(mana_sp);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			p.cards[5].toughness = 0;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			p.cards.push_back(p.cards[5]); // duplicate card ID
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			for (const char* bad_hex : { "#112233", "12345", "zzzzzz" })
+			{
+				p = make_wave2_pack();
+				p.palette.bg_hex = bad_hex;
+				CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+			}
+		}
+		// Wave 2A room reachability, economy bounds, and catalog rejections.
+		{
+			world::PackData p = make_progression_pack();
+			world::RoomLayoutDef room;
+			room.theme_hex = "badhex";
+			p.clubs[0].room = room;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			room = {};
+			room.grid = {
+				"#########",
+				"#...#..N#",
+				"#...#...#",
+				"#...#...#",
+				"#...#...#",
+				"#...#...#",
+				"#...#...#",
+				"####D####",
+			};
+			p.clubs[0].room = room; // N is walled off from D
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.crafting_shards.cost_common = -1;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.shop_deals.deal_count = 9;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.shop_deals.discount_percent = 91;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.shop_deals.refresh_interval_duels = 0;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			world::AchievementDef built_in_collision;
+			built_in_collision.id = "first_win";
+			built_in_collision.name = "Dup";
+			built_in_collision.predicate = world::ProgressionPredicate{ world::PredicateMetric::wins, 1 };
+			p.pack_achievements.push_back(built_in_collision);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			world::AchievementDef no_pred;
+			no_pred.id = "custom_no_pred";
+			no_pred.name = "No Pred";
+			p.pack_achievements.push_back(no_pred);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			world::LimitedCubeDef bad_cube;
+			bad_cube.id = "dup_cube";
+			bad_cube.name = "Dup Cube";
+			bad_cube.singleton = true;
+			bad_cube.card_ids = { "w_c", "w_c" };
+			p.limited_cubes.push_back(bad_cube);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+	}
+
+	SUBCASE("exhaustive negative world::validate_puzzle battlefield/token/attachment invariants")
+	{
+		std::vector<rules::CardDef> cards;
+		rules::CardDef land;
+		land.id = "p_land";
+		land.name = "Land";
+		land.type = rules::CardType::land;
+		land.produces = rules::ManaColor::white;
+		cards.push_back(land);
+
+		rules::CardDef creature;
+		creature.id = "p_crit";
+		creature.name = "Crit";
+		creature.type = rules::CardType::creature;
+		creature.power = 2;
+		creature.toughness = 2;
+		cards.push_back(creature);
+
+		rules::CardDef instant;
+		instant.id = "p_inst";
+		instant.name = "Inst";
+		instant.type = rules::CardType::instant;
+		cards.push_back(instant);
+
+		rules::CardDef tok;
+		tok.id = "p_tok";
+		tok.name = "Tok";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		cards.push_back(tok);
+
+		rules::CardDef aura;
+		aura.id = "p_aura";
+		aura.name = "Aura";
+		aura.type = rules::CardType::enchantment;
+		aura.is_aura = true;
+		cards.push_back(aura);
+
+		rules::CardDef equip;
+		equip.id = "p_equip";
+		equip.name = "Equip";
+		equip.type = rules::CardType::artifact;
+		equip.is_equipment = true;
+		cards.push_back(equip);
+
+		auto base = []()
+		{
+			world::PuzzleDef p;
+			p.id = "puz_ok";
+			p.title = "Valid";
+			p.reward_currency = 25;
+			p.turn_limit = 1;
+			p.starting_phase = rules::Phase::main_1;
+			p.player.life = 10;
+			p.opponent.life = 10;
+			return p;
+		};
+		CHECK_NOTHROW(world::validate_puzzle(base(), cards));
+
+		auto expect_bad = [&](std::string_view label, auto mutator)
+		{
+			CAPTURE(label);
+			world::PuzzleDef p = base();
+			mutator(p);
+			CHECK_THROWS_AS(world::validate_puzzle(p, cards), std::runtime_error);
+		};
+
+		expect_bad("empty_id", [](world::PuzzleDef& p) { p.id.clear(); });
+		expect_bad("empty_title", [](world::PuzzleDef& p) { p.title.clear(); });
+		expect_bad("neg_reward", [](world::PuzzleDef& p) { p.reward_currency = -1; });
+		expect_bad("zero_turn_limit", [](world::PuzzleDef& p) { p.turn_limit = 0; });
+		expect_bad("neg_par_actions", [](world::PuzzleDef& p) { p.par_actions = -1; });
+		expect_bad("empty_hint_entry", [](world::PuzzleDef& p) { p.hints = { "ok", "" }; });
+		expect_bad("mulligan_phase", [](world::PuzzleDef& p) { p.starting_phase = rules::Phase::mulligan; });
+		expect_bad("player_life_zero", [](world::PuzzleDef& p) { p.player.life = 0; });
+		expect_bad("opp_life_neg", [](world::PuzzleDef& p) { p.opponent.life = -3; });
+		expect_bad("token_in_hand", [](world::PuzzleDef& p) { p.player.hand = { "p_tok" }; });
+		expect_bad("token_in_graveyard", [](world::PuzzleDef& p) { p.opponent.graveyard = { "p_tok" }; });
+		expect_bad("token_in_library", [](world::PuzzleDef& p) { p.player.library = { "p_tok" }; });
+		expect_bad("unknown_in_hand", [](world::PuzzleDef& p) { p.player.hand = { "missing" }; });
+		expect_bad("empty_in_hand", [](world::PuzzleDef& p) { p.player.hand = { "" }; });
+		expect_bad("empty_bf_id", [](world::PuzzleDef& p) { p.player.battlefield.push_back({ "" }); });
+		expect_bad("unknown_bf_id", [](world::PuzzleDef& p) { p.player.battlefield.push_back({ "missing" }); });
+		expect_bad("instant_on_bf", [](world::PuzzleDef& p) { p.player.battlefield.push_back({ "p_inst" }); });
+		expect_bad("neg_counters", [](world::PuzzleDef& p) {
+			world::PuzzlePermanentSetup s; s.card_id = "p_crit"; s.plus_one_counters = -1;
+			p.player.battlefield = { s };
+		});
+		expect_bad("neg_damage", [](world::PuzzleDef& p) {
+			world::PuzzlePermanentSetup s; s.card_id = "p_crit"; s.damage = -1;
+			p.player.battlefield = { s };
+		});
+		expect_bad("attach_lt_neg1", [](world::PuzzleDef& p) {
+			world::PuzzlePermanentSetup s; s.card_id = "p_aura"; s.attached_to_index = -2;
+			p.player.battlefield = { s };
+		});
+		expect_bad("attach_oob", [](world::PuzzleDef& p) {
+			world::PuzzlePermanentSetup s; s.card_id = "p_aura"; s.attached_to_index = 1;
+			p.player.battlefield = { s };
+		});
+		expect_bad("attach_self", [](world::PuzzleDef& p) {
+			world::PuzzlePermanentSetup s; s.card_id = "p_aura"; s.attached_to_index = 0;
+			p.player.battlefield = { s };
+		});
+		expect_bad("attach_non_aura_equip", [](world::PuzzleDef& p) {
+			p.player.battlefield = { { "p_crit" }, { "p_crit", false, false, 0, 0, 0, false } };
+		});
+		expect_bad("attach_to_attached", [](world::PuzzleDef& p) {
+			p.player.battlefield = {
+				{ "p_crit" },
+				{ "p_aura", false, false, 0, 0, 0, false },
+				{ "p_equip", false, false, 0, 0, 1, false },
+			};
+		});
+		expect_bad("attach_to_land", [](world::PuzzleDef& p) {
+			p.player.battlefield = {
+				{ "p_land" },
+				{ "p_equip", false, false, 0, 0, 0, false },
+			};
+		});
+
+		// Valid aura + equip attached to creature passes and folds cleanly in to_rules_puzzle_spec.
+		world::PuzzleDef good = base();
+		good.player.battlefield = {
+			{ "p_crit" },
+			{ "p_aura", false, false, 0, 0, 0, false },
+			{ "p_equip", false, false, 0, 0, 0, false },
+			{ "p_tok", false, false, 0, 0, -1, true },
+		};
+		CHECK_NOTHROW(world::validate_puzzle(good, cards));
+		const rules::PuzzleSpec spec = world::to_rules_puzzle_spec(good);
+		REQUIRE(spec.player.battlefield.size() == 2);
+		CHECK(spec.player.battlefield[0].attached_card_ids == std::vector<std::string>{ "p_aura", "p_equip" });
+		CHECK(spec.player.battlefield[1].is_token);
+	}
+}
+
+TEST_CASE("Wave 2 MC2 deck codes, 15-card sideboards, joint clamping, and 12 deck slots")
+{
+	const world::PackData pack = make_wave2_pack();
+	world::CampaignSave save = world::make_new_game_save(pack, "starter_w");
+	save.collection["w_0"] = 4;
+	REQUIRE(save.custom_decks.size() == world::max_custom_deck_slots);
+	CHECK(save.custom_decks.size() == 12);
+
+	world::CustomDeck custom;
+	custom.name = "Boros Side";
+	custom.entries = {
+		{ "plains", 8 },
+		{ "w_0", 2 },
+		{ "w_1", 2 },
+	};
+	custom.sideboard = {
+		{ "w_0", 2 },
+		{ "w_2", 2 },
+	};
+	const auto valid_res = world::validate_custom_deck(custom, save, pack);
+	CHECK(valid_res.valid);
+	CHECK(valid_res.total_cards == 12);
+	CHECK(valid_res.sideboard_cards == 4);
+	CHECK(world::compute_deck_stats(custom, pack).sideboard_cards == 4);
+
+	// Joint copy cap (main 3 + sb 2 = 5 > max_copies 4) rejected.
+	world::CustomDeck over_joint = custom;
+	over_joint.entries = { { "plains", 7 }, { "w_0", 3 }, { "w_1", 2 } };
+	over_joint.sideboard = { { "w_0", 2 } };
+	CHECK_FALSE(world::validate_custom_deck(over_joint, save, pack).valid);
+
+	// Sideboard > 15 rejected; sanitize_save trims sideboard to 15.
+	world::CustomDeck over_sb = custom;
+	over_sb.sideboard = { { "plains", 16 } };
+	CHECK_FALSE(world::validate_custom_deck(over_sb, save, pack).valid);
+	save.custom_decks[11] = over_sb;
+	world::sanitize_save(save, pack);
+	CHECK(save.custom_decks[11].sideboard.size() == 1);
+	CHECK(save.custom_decks[11].sideboard[0].count == static_cast<int>(world::max_sideboard_cards));
+
+	// MC2 round-trip via encode_deck_code(pack, custom) and metadata sanitization.
+	custom.name = "Deck\n\tWith\x7F" "CtrlName_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+	const std::string mc2 = world::encode_deck_code(pack, custom);
+	CHECK(mc2.rfind("MC2:wave2_test:", 0) == 0);
+	const auto dec = world::decode_deck_code(mc2, pack);
+	REQUIRE(dec.ok);
+	CHECK(dec.version == 2);
+	CHECK(dec.entries.size() == 3);
+	CHECK(dec.sideboard.size() == 2);
+	CHECK(dec.metadata.name.size() == world::max_deck_code_name_bytes);
+	CHECK(dec.metadata.name.find('\n') == std::string::npos);
+
+	// Joint maindeck+sideboard ownership clamping in import_deck_code_clamped.
+	save.collection["w_0"] = 3; // own 3 total; main wants 2, sb wants 2 -> sb clamped to 1
+	save.collection.erase("w_2");
+	const auto imp = world::import_deck_code_clamped(mc2, save, pack);
+	REQUIRE(imp.ok);
+	CHECK(imp.total_imported == 12);
+	CHECK(imp.sideboard_imported == 1);
+	CHECK(imp.clamped_copies == 3); // w_0 sb (2->1) + w_2 sb (2->0)
+	CHECK(imp.missing_cards == 1);  // w_2
+
+	// MC1 backward compatibility still reports version == 1 and empty sideboard.
+	const std::string mc1 = world::encode_deck_code(pack, custom.entries);
+	const auto dec1 = world::decode_deck_code(mc1, pack);
+	REQUIRE(dec1.ok);
+	CHECK(dec1.version == 1);
+	CHECK(dec1.sideboard.empty());
+
+	// Adversarial MC2 payload checks.
+	auto sign_mc2 = [&](const std::vector<std::uint8_t>& bytes)
+	{
+		return sign_mc1("MC2", pack.id, test_base64url_encode(bytes));
+	};
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({}), pack).ok); // truncated main count
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({ 0, 16 }), pack).ok); // sb count > 15
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({ 0, 0 }), pack).ok); // truncated flags
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({ 0, 0, 2 }), pack).ok); // unknown flag bit
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({ 0, 0, 1, 2, 'A' }), pack).ok); // truncated name
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({ 0, 0, 1, 1, 0x0A }), pack).ok); // ctrl char in name
+	CHECK_FALSE(world::decode_deck_code(sign_mc2({ 0, 0, 0, 99 }), pack).ok); // trailing byte
+}
+
+TEST_CASE("Wave 2 crafting shards, salvage, rotating deals, cosmetics, foils, keeper limited, and cubes")
+{
+	world::PackData pack = make_wave2_pack();
+	pack.crafting_shards = { 5, 15, 40, 20, 60, 160 };
+	pack.shop_deals = { 3, 25, 2, 30 };
+	pack.foil_pricing = { 100, 250, 500 };
+	pack.limited_entry_fees = { 200, 250 };
+
+	world::CosmeticDef mat_default;
+	mat_default.id = "mat_base";
+	mat_default.name = "Base Mat";
+	mat_default.kind = world::CosmeticKind::playmat;
+	mat_default.default_unlocked = true;
+	pack.cosmetics.push_back(mat_default);
+
+	world::CosmeticDef mat_gold;
+	mat_gold.id = "mat_gold";
+	mat_gold.name = "Gold Mat";
+	mat_gold.kind = world::CosmeticKind::playmat;
+	mat_gold.price = 120;
+	mat_gold.required_badges = 0;
+	pack.cosmetics.push_back(mat_gold);
+
+	world::CosmeticDef back_locked;
+	back_locked.id = "back_pro";
+	back_locked.name = "Pro Back";
+	back_locked.kind = world::CosmeticKind::card_back;
+	back_locked.price = 80;
+	back_locked.required_badges = 1;
+	pack.cosmetics.push_back(back_locked);
+
+	world::LimitedCubeDef cube;
+	cube.id = "mini_cube";
+	cube.name = "Mini Cube";
+	cube.singleton = true;
+	cube.pack_count = 2;
+	cube.pack_size = 4;
+	cube.sealed_pool_size = 6;
+	cube.card_ids = { "w_0", "u_0", "b_0", "r_0", "g_0" };
+	pack.limited_cubes.push_back(cube);
+
+	world::CampaignSave save = world::make_default_save(pack);
+
+	// Crafting shards & salvage.
+	CHECK(world::shard_refund_for_rarity(pack, rules::CardRarity::rare) == 40);
+	save.crafting_shards = 159;
+	CHECK_FALSE(world::can_craft_single_card(save, pack, "u_0")); // rare costs 160
+	CHECK_FALSE(world::craft_single_card(save, pack, "u_0").has_value());
+	save.crafting_shards = 160;
+	const auto crafted = world::craft_single_card(save, pack, "u_0");
+	REQUIRE(crafted.has_value());
+	CHECK(*crafted == 160);
+	CHECK(save.crafting_shards == 0);
+	CHECK(world::owned_card_count(save, pack, "u_0") == 1);
+
+	CHECK_FALSE(world::salvage_card_copies(save, pack, "plains", 1).ok);
+	CHECK_FALSE(world::salvage_card_copies(save, pack, "tok_w", 1).ok);
+	CHECK_FALSE(world::salvage_card_copies(save, pack, "u_0", 0).ok);
+	const auto salv = world::salvage_card_copies(save, pack, "u_0", 3); // clamps to 1 owned
+	CHECK(salv.ok);
+	CHECK(salv.cards_salvaged == 1);
+	CHECK(salv.shards_earned == 40);
+	CHECK(world::owned_card_count(save, pack, "u_0") == 0);
+
+	save.collection["w_3"] = 6; // surplus = 2 over max_copies 4
+	const auto surp = world::salvage_surplus_collection(save, pack);
+	CHECK(surp.ok);
+	CHECK(surp.cards_salvaged == 2);
+	CHECK(save.collection.at("w_3") == 4);
+
+	// Rotating shop deals.
+	const auto deals_a = world::current_shop_deals(save, pack);
+	const auto deals_b = world::current_shop_deals(save, pack);
+	REQUIRE(deals_a.size() == 3);
+	CHECK(deals_a[0].item_id == deals_b[0].item_id);
+	CHECK(deals_a[2].kind == world::ShopDealKind::booster);
+	CHECK(deals_a[2].sale_price < deals_a[2].base_price);
+
+	save.currency = 1000;
+	CHECK_FALSE(world::buy_shop_deal(save, pack, 99));
+	world::ShopDeal bought;
+	REQUIRE(world::buy_shop_deal(save, pack, 2, &bought));
+	CHECK(bought.kind == world::ShopDealKind::booster);
+	CHECK(save.pending_bonus_boosters.size() == 1);
+	REQUIRE(world::buy_shop_deal(save, pack, 0, &bought));
+	CHECK(bought.kind == world::ShopDealKind::single_card);
+
+	const std::uint64_t seed_before = save.shop_rotation_seed;
+	world::advance_shop_rotation_after_duel(save, pack);
+	CHECK(save.duels_since_shop_refresh == 1);
+	CHECK(save.shop_rotation_seed == seed_before);
+	world::advance_shop_rotation_after_duel(save, pack);
+	CHECK(save.duels_since_shop_refresh == 0);
+	CHECK(save.shop_rotation_seed != seed_before);
+	REQUIRE(world::reroll_shop_deals(save, pack, true));
+
+	// Cosmetics & foil upgrades + sanitize_save enforcement.
+	CHECK(world::parse_cosmetic_kind("card_back") == world::CosmeticKind::card_back);
+	CHECK(world::to_string(world::CosmeticKind::foil_upgrade) == "foil_upgrade");
+	CHECK(world::is_cosmetic_unlocked(save, pack, "mat_base"));
+	CHECK_FALSE(world::buy_cosmetic(save, pack, "mat_base"));
+	CHECK_FALSE(world::buy_cosmetic(save, pack, "back_pro")); // badge locked
+	REQUIRE(world::buy_cosmetic(save, pack, "mat_gold"));
+	REQUIRE(world::equip_cosmetic(save, pack, "mat_gold"));
+	CHECK(save.equipped_playmat_id == "mat_gold");
+	world::unequip_cosmetic(save, world::CosmeticKind::playmat);
+	CHECK(save.equipped_playmat_id.empty());
+
+	save.equipped_playmat_id = "back_pro"; // wrong kind + locked
+	save.equipped_card_back_id = "back_pro"; // locked
+	save.unlocked_cosmetic_ids.push_back("ghost_cosmetic");
+	save.foil_card_ids = { "plains", "tok_w", "w_0", "w_0" };
+	world::sanitize_save(save, pack);
+	CHECK(save.equipped_playmat_id.empty());
+	CHECK(save.equipped_card_back_id.empty());
+	CHECK(save.unlocked_cosmetic_ids == std::vector<std::string>{ "mat_gold" });
+	CHECK(save.foil_card_ids == std::vector<std::string>{ "w_0" });
+
+	CHECK_FALSE(world::buy_foil_upgrade(save, pack, "w_0")); // already foiled
+	CHECK_FALSE(world::buy_foil_upgrade(save, pack, "plains"));
+	CHECK_FALSE(world::buy_foil_upgrade(save, pack, "u_0")); // unowned
+	save.collection["u_0"] = 1;
+	REQUIRE(world::buy_foil_upgrade(save, pack, "u_0"));
+	CHECK(world::is_card_foiled(save, "u_0"));
+
+	// Keeper Limited, Cube wrap, and deck export.
+	CHECK(world::limited_keeper_entry_fee(pack, world::LimitedFormat::sealed) == 250);
+	save.currency = 249;
+	CHECK_FALSE(world::can_start_keeper_limited(save, pack, world::LimitedFormat::sealed));
+	CHECK_FALSE(world::start_limited_run_with_entry(save, pack, world::LimitedFormat::sealed, 7ULL, true, "mini_cube").has_value());
+	CHECK(save.currency == 249);
+
+	save.currency = 500;
+	auto ksealed = world::start_limited_run_with_entry(save, pack, world::LimitedFormat::sealed, 7ULL, true, "mini_cube");
+	REQUIRE(ksealed.has_value());
+	CHECK(save.currency == 250);
+	CHECK(ksealed->cube_id == "mini_cube");
+	CHECK(ksealed->player_pool.size() == 6); // wraps 5-card cube deterministically
+	CHECK(ksealed->pool_granted_to_collection);
+	const auto idempotent = world::grant_keeper_limited_pool(save, pack, *ksealed);
+	CHECK(idempotent.cards_added == 0);
+	CHECK(idempotent.duplicates_converted == 0);
+
+	auto kdraft = world::start_limited_run_with_entry(save, pack, world::LimitedFormat::draft, 8ULL, true, "mini_cube");
+	REQUIRE(kdraft.has_value());
+	CHECK_FALSE(kdraft->pool_granted_to_collection);
+	while (kdraft->stage == world::LimitedStage::drafting)
+	{
+		REQUIRE(world::make_draft_pick(*kdraft, pack, 0));
+	}
+	CHECK(kdraft->player_pool.size() == 8); // 2 packs * 4 cards
+	const auto granted = world::grant_keeper_limited_pool(save, pack, *kdraft);
+	CHECK(granted.cards_added + granted.duplicates_converted == 8);
+	CHECK(kdraft->pool_granted_to_collection);
+
+	CHECK_FALSE(world::export_limited_deck_to_slot(save, pack, *kdraft, world::max_custom_deck_slots).ok);
+	kdraft->player_deck = { { "plains", 10 }, { "g_0", 2 } };
+	save.collection.erase("g_0");
+	const auto exp = world::export_limited_deck_to_slot(save, pack, *kdraft, 3, "Cube Export");
+	CHECK(exp.ok);
+	CHECK(exp.slot_index == 3);
+	CHECK(exp.total_cards == 12);
+	CHECK(exp.missing_cards == 2);
+}
+
+TEST_CASE("Wave 2 rivals, dialogue precedence, quests, pack achievements/bounties, puzzle hints/par, auto-build")
+{
+	world::PackData pack = make_progression_pack();
+
+	// Add rival NPC + rival arc + quest + pack achievement + pack bounty + puzzle.
+	world::NpcDef secret;
+	secret.id = "secret_ace";
+	secret.name = "Secret";
+	secret.title = "Ace";
+	secret.deck_id = "starter_w";
+	secret.greeting = "Base greet";
+	secret.rematch_greeting = "Rematch fallback";
+	secret.reward_currency = 90;
+	secret.role = world::NpcRole::rival;
+	secret.dialogue_variants = {
+		{ world::DialogueTrigger::first_meet, "First meet" },
+		{ world::DialogueTrigger::after_win, "After win" },
+		{ world::DialogueTrigger::after_loss, "After loss" },
+		{ world::DialogueTrigger::after_badge, "After badge" },
+		{ world::DialogueTrigger::after_champion, "After champ" },
+		{ world::DialogueTrigger::active_quest, "Quest active" },
+		{ world::DialogueTrigger::rematch, "Rematch variant" },
+	};
+	pack.clubs[0].npcs.push_back(secret);
+
+	CHECK(world::parse_npc_role("rival") == world::NpcRole::rival);
+	CHECK(world::to_string(world::NpcRole::rival) == "rival");
+	CHECK(world::parse_facing_direction("left") == world::FacingDirection::left);
+	CHECK(world::to_string(world::FacingDirection::right) == "right");
+	CHECK(world::parse_dialogue_trigger("active_quest") == world::DialogueTrigger::active_quest);
+	CHECK(world::effective_npc_ai_tier(0, secret, false) == rules::AiDifficulty::veteran);
+	CHECK(world::effective_npc_ai_tier(2, secret, false) == rules::AiDifficulty::master);
+
+	// Dialogue variant precedence.
+	world::DialogueContext dctx;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "First meet");
+	dctx.defeated_once = true;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "After win");
+	dctx.lost_last_match = true;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "After loss");
+	dctx.club_badge_earned = true;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "After badge");
+	dctx.champion_defeated = true;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "After champ");
+	dctx.has_active_quest = true;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "Quest active");
+	dctx.rematch_mode = true;
+	CHECK(world::resolve_npc_greeting(secret, dctx) == "Rematch variant");
+
+	world::RivalArcDef arc;
+	arc.id = "kora";
+	arc.name = "Kora";
+	arc.title = "Challenger";
+	arc.stages = {
+		{ "kora_s0", 0, 0, false, "club_1", "starter_w", std::nullopt, 50, "ember_pack", "Hi 0", "", "", {}, "" },
+		{ "kora_s1", 1, 1, true, "citadel", "starter_w", std::nullopt, 100, "", "Hi 1", "", "", {}, "" },
+	};
+	pack.rival_arcs.push_back(arc);
+
+	world::CosmeticDef q_cos;
+	q_cos.id = "q_mat";
+	q_cos.name = "Quest Mat";
+	q_cos.kind = world::CosmeticKind::playmat;
+	pack.cosmetics.push_back(q_cos);
+
+	world::QuestDef quest;
+	quest.id = "q_club1";
+	quest.title = "Club 1 Quest";
+	quest.club_id = "club_1";
+	quest.required_badges = 0;
+	quest.objective = { world::PredicateMetric::win_duel, 1, std::nullopt, std::nullopt, "", "club_1", "c1_m1", "" };
+	quest.reward_currency = 75;
+	quest.reward_booster_id = "ember_pack";
+	quest.reward_cosmetic_id = "q_mat";
+	quest.unlocks_npc_id = "secret_ace";
+	pack.quests.push_back(quest);
+
+	world::AchievementDef pack_ach;
+	pack_ach.id = "pack_win_1";
+	pack_ach.name = "Pack Win";
+	pack_ach.reward_currency = 40;
+	pack_ach.predicate = world::ProgressionPredicate{ world::PredicateMetric::defeat_npc, 1, std::nullopt, std::nullopt, "", "", "c1_m1", "" };
+	pack.pack_achievements.push_back(pack_ach);
+
+	world::BountyTemplateDef pack_tpl;
+	pack_tpl.id = "tpl_white_win";
+	pack_tpl.kind = world::BountyKind::win_duels;
+	pack_tpl.label = "Win with White";
+	pack_tpl.target_value = 1;
+	pack_tpl.reward_currency = 65;
+	pack_tpl.predicate = world::ProgressionPredicate{ world::PredicateMetric::win_with_color, 1, std::nullopt, rules::ManaColor::white, "", "", "", "" };
+	pack.pack_bounties.push_back(pack_tpl);
+
+	world::PuzzleDef puz;
+	puz.id = "puz_par";
+	puz.title = "Par Test";
+	puz.hint = "Legacy hint";
+	puz.reward_currency = 30;
+	puz.par_actions = 3;
+	puz.player.life = 10;
+	puz.opponent.life = 10;
+	pack.puzzles.push_back(puz);
+
+	CHECK_NOTHROW(world::validate_pack(pack));
+	CHECK(world::resolved_puzzle_hints(puz) == std::vector<std::string>{ "Legacy hint" });
+	pack.puzzles[0].hints = { "Hint 1", "Hint 2" };
+	CHECK(world::resolved_puzzle_hints(pack.puzzles[0]) == std::vector<std::string>{ "Hint 1", "Hint 2" });
+
+	world::CampaignSave save = world::make_default_save(pack);
+	CHECK_FALSE(world::is_npc_unlocked(save, pack, "club_1", "secret_ace")); // quest gate
+	CHECK(world::build_dialogue_context(save, pack, "club_1", "c1_m1").has_active_quest);
+
+	// Rival progression.
+	REQUIRE(world::active_rival_stages_in_club(save, pack, "club_1").size() == 1);
+	(void)world::apply_rival_duel_result(save, pack, "kora", -1);
+	CHECK(save.rival_stage_progress.at("kora").last_match_lost);
+	CHECK(save.rival_stage_progress.at("kora").current_stage == 0);
+	const auto rwin = world::apply_rival_duel_result(save, pack, "kora", 1);
+	CHECK(rwin.first_npc_win);
+	CHECK(rwin.bonus_booster_id == "ember_pack");
+	CHECK(save.rival_stage_progress.at("kora").current_stage == 1);
+	CHECK(world::active_rival_stages_in_club(save, pack, "citadel").empty()); // needs 1 badge
+	save.earned_badge_club_ids.push_back("club_1");
+	CHECK(world::active_rival_stages_in_club(save, pack, "citadel").size() == 1);
+
+	// Post-duel progression completes quest, pack achievement, and predicate bounty.
+	world::ActiveBounty pred_bounty;
+	pred_bounty.id = "pb_0";
+	pred_bounty.template_id = "tpl_white_win";
+	pred_bounty.kind = world::BountyKind::win_duels;
+	pred_bounty.label = "Win with White";
+	pred_bounty.target_value = 1;
+	pred_bounty.reward_currency = 65;
+	pred_bounty.predicate = pack_tpl.predicate;
+	save.active_bounties[0] = pred_bounty;
+
+	world::BountyMatchReport rep;
+	rep.won = true;
+	rep.club_id = "club_1";
+	rep.npc_id = "c1_m1";
+	rep.deck_colors[rules::color_index(rules::ManaColor::white)] = true;
+	const auto prog = world::apply_post_duel_progression(save, pack, rep, true);
+	CHECK(prog.quests.newly_completed_ids == std::vector<std::string>{ "q_club1" });
+	CHECK(prog.quests.unlocked_cosmetic_ids == std::vector<std::string>{ "q_mat" });
+	CHECK(world::is_npc_unlocked(save, pack, "club_1", "secret_ace"));
+	CHECK(world::merged_achievements(pack.pack_achievements).size() == 19);
+	CHECK(world::find_achievement("pack_win_1", pack.pack_achievements) != nullptr);
+	CHECK(std::find(save.unlocked_achievement_ids.begin(), save.unlocked_achievement_ids.end(), "pack_win_1") != save.unlocked_achievement_ids.end());
+	CHECK(save.active_bounties[0].completed);
+
+	// Puzzle par tracking.
+	CHECK(world::mark_puzzle_solved(save, pack, "puz_par", 5) == 30);
+	CHECK_FALSE(world::is_puzzle_par_achieved(save, pack, "puz_par"));
+	CHECK(world::mark_puzzle_solved(save, pack, "puz_par", 3) == 0); // no double currency
+	CHECK(save.puzzle_best_actions.at("puz_par") == 3);
+	CHECK(world::is_puzzle_par_achieved(save, pack, "puz_par"));
+	CHECK(world::mark_puzzle_solved(save, pack, "puz_par", 6) == 0);
+	CHECK(save.puzzle_best_actions.at("puz_par") == 3); // never worsens
+
+	// auto_build_constructed_deck & suggest_deck_upgrades.
+	save.collection["w_c"] = 2;
+	save.collection["r_c"] = 2;
+	save.collection["u_u"] = 2;
+	save.collection["wr_r"] = 2;
+	const world::CustomDeck auto_deck = world::auto_build_constructed_deck(
+		save, pack, { rules::ManaColor::white }, "Mono Auto");
+	CHECK(auto_deck.name == "Mono Auto");
+	CHECK(world::validate_custom_deck(auto_deck, save, pack).valid);
+
+	world::CustomDeck starter_like;
+	starter_like.entries = { { "plains", 2 }, { "w_c", 1 } };
+	const auto suggestions = world::suggest_deck_upgrades(starter_like, save, pack, 5);
+	CHECK_FALSE(suggestions.empty());
 }

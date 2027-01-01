@@ -259,6 +259,19 @@ namespace manaclub::world
 			"Unknown puzzle difficulty '" + std::string(text) + "'.");
 	}
 
+	std::vector<std::string> resolved_puzzle_hints(const PuzzleDef& puzzle)
+	{
+		if (!puzzle.hints.empty())
+		{
+			return puzzle.hints;
+		}
+		if (!puzzle.hint.empty())
+		{
+			return { puzzle.hint };
+		}
+		return {};
+	}
+
 	rules::PuzzleSpec to_rules_puzzle_spec(const PuzzleDef& puzzle)
 	{
 		rules::PuzzleSpec spec;
@@ -292,6 +305,21 @@ namespace manaclub::world
 			throw std::runtime_error(
 				"Puzzle '" + puzzle.id + "' field 'turn_limit' must be >= 1 (got " +
 				std::to_string(puzzle.turn_limit) + ").");
+		}
+		if (puzzle.par_actions < 0)
+		{
+			throw std::runtime_error(
+				"Puzzle '" + puzzle.id + "' field 'par_actions' must be >= 0 (got " +
+				std::to_string(puzzle.par_actions) + ").");
+		}
+		for (std::size_t i = 0; i < puzzle.hints.size(); ++i)
+		{
+			if (puzzle.hints[i].empty())
+			{
+				throw std::runtime_error(
+					"Puzzle '" + puzzle.id + "' field 'hints[" +
+					std::to_string(i) + "]' must not be empty.");
+			}
 		}
 		if (puzzle.starting_phase == rules::Phase::mulligan)
 		{

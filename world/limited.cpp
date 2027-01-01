@@ -151,6 +151,7 @@ namespace manaclub::world
 				return 0.95;
 			case rules::EffectKind::draw_cards:
 			case rules::EffectKind::create_tokens:
+			case rules::EffectKind::create_token_copy:
 			case rules::EffectKind::reanimate_creature:
 			case rules::EffectKind::return_from_graveyard:
 				return 0.85;
@@ -194,7 +195,10 @@ namespace manaclub::world
 			}
 			for (const rules::TriggerDef& t : card.triggers)
 			{
-				if (effect_is_lifegain(t.effect)) return true;
+				for (const rules::SpellEffect& eff : rules::resolved_effects(t.effect, t.effects))
+				{
+					if (effect_is_lifegain(eff)) return true;
+				}
 			}
 			return false;
 		}
@@ -239,7 +243,10 @@ namespace manaclub::world
 			}
 			for (const rules::TriggerDef& t : card.triggers)
 			{
-				if (t.effect.kind == rules::EffectKind::add_plus_counters) return true;
+				for (const rules::SpellEffect& eff : rules::resolved_effects(t.effect, t.effects))
+				{
+					if (eff.kind == rules::EffectKind::add_plus_counters) return true;
+				}
 			}
 			return false;
 		}
@@ -283,7 +290,11 @@ namespace manaclub::world
 			}
 			for (const rules::TriggerDef& trig : card.triggers)
 			{
-				score += 0.45 + effect_bonus(trig.effect) * 0.65;
+				score += 0.45;
+				for (const rules::SpellEffect& eff : rules::resolved_effects(trig.effect, trig.effects))
+				{
+					score += effect_bonus(eff) * 0.65;
+				}
 			}
 			for (const rules::ActivatedAbilityDef& ab : card.activated_abilities)
 			{
@@ -485,22 +496,63 @@ namespace manaclub::world
 			return basics;
 		}
 
-		std::vector<std::string> generate_sealed_pool(const PackData& pack, std::uint64_t seed)
+		std::vector<std::string> build_shuffled_cube_deck(
+			const PackData& pack,
+			const LimitedCubeDef& cube,
+			std::uint64_t seed)
 		{
-			std::vector<std::string> pool;
-			pool.reserve(static_cast<std::size_t>(sealed_pool_size));
-			// 3 packs of 12 cards (3 rares, 9 uncommons, 24 commons = 36 cards).
-			constexpr int sealed_subpack_count = 3;
-			constexpr int sealed_subpack_size = sealed_pool_size / sealed_subpack_count;
-			for (int i = 0; i < sealed_subpack_count; ++i)
+			std::vector<std::string> deck;
+			deck.reserve(cube.card_ids.size());
+			for (const std::string& id : cube.card_ids)
 			{
-				std::vector<std::string> sub = generate_limited_pack(
-					pack,
-					mix_seed(seed, static_cast<std::uint64_t>(i)),
-					sealed_subpack_size);
-				pool.insert(pool.end(), sub.begin(), sub.end());
+				const rules::CardDef* card = find_card(pack, id);
+				if (card != nullptr && !card->is_token)
+				{
+					deck.push_back(id);
+				}
 			}
-			return pool;
+			std::uint64_t rng = mix_seed(seed, 0xC0BE123456789ABCULL);
+			shuffle_vec(deck, rng);
+			return deck;
+		}
+
+		std::vector<std::string> deal_cube_slice(
+			const PackData& pack,
+			const LimitedCubeDef& cube,
+			std::uint64_t seed,
+			std::size_t offset,
+			std::size_t count)
+		{
+			std::vector<std::string> out;
+			if (count == 0)
+			{
+				return out;
+			}
+			const std::vector<std::string> base = build_shuffled_cube_deck(pack, cube, seed);
+			if (base.empty())
+			{
+				return out;
+			}
+			out.reserve(count);
+			std::size_t cursor = offset;
+			std::size_t current_cycle = cursor / base.size();
+			std::vector<std::string> cycle_deck = (current_cycle == 0)
+				? base
+				: build_shuffled_cube_deck(
+					pack, cube, mix_seed(seed, static_cast<std::uint64_t>(current_cycle)));
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const std::size_t cycle = cursor / base.size();
+				if (cycle != current_cycle)
+				{
+					current_cycle = cycle;
+					cycle_deck = build_shuffled_cube_deck(
+						pack, cube, mix_seed(seed, static_cast<std::uint64_t>(current_cycle)));
+				}
+				out.push_back(cycle_deck[cursor % cycle_deck.size()]);
+				++cursor;
+			}
+			return out;
 		}
 
 		std::string limited_opponent_name(LimitedFormat format, int round_index)
@@ -554,12 +606,22 @@ namespace manaclub::world
 	std::vector<std::string> generate_limited_pack(
 		const PackData& pack,
 		std::uint64_t seed,
-		int pack_size)
+		int pack_size,
+		std::string_view cube_id)
 	{
 		std::vector<std::string> result;
 		if (pack_size <= 0)
 		{
 			return result;
+		}
+
+		if (!cube_id.empty())
+		{
+			if (const LimitedCubeDef* cube = find_limited_cube(pack, cube_id))
+			{
+				return deal_cube_slice(
+					pack, *cube, seed, 0, static_cast<std::size_t>(pack_size));
+			}
 		}
 
 		std::vector<const rules::CardDef*> all_eligible;
@@ -1231,17 +1293,61 @@ namespace manaclub::world
 		return deck;
 	}
 
-	LimitedRunState start_sealed_run(const PackData& pack, std::uint64_t seed)
+	std::vector<std::string> generate_sealed_pool(
+		const PackData& pack,
+		std::uint64_t seed,
+		std::string_view cube_id)
+	{
+		if (!cube_id.empty())
+		{
+			if (const LimitedCubeDef* cube = find_limited_cube(pack, cube_id))
+			{
+				const int size = std::max(1, cube->sealed_pool_size);
+				return deal_cube_slice(
+					pack, *cube, seed, 0, static_cast<std::size_t>(size));
+			}
+		}
+
+		std::vector<std::string> pool;
+		pool.reserve(static_cast<std::size_t>(sealed_pool_size));
+		// 3 packs of 12 cards (3 rares, 9 uncommons, 24 commons = 36 cards).
+		constexpr int sealed_subpack_count = 3;
+		constexpr int sealed_subpack_size = sealed_pool_size / sealed_subpack_count;
+		for (int i = 0; i < sealed_subpack_count; ++i)
+		{
+			std::vector<std::string> sub = generate_limited_pack(
+				pack,
+				mix_seed(seed, static_cast<std::uint64_t>(i)),
+				sealed_subpack_size);
+			pool.insert(pool.end(), sub.begin(), sub.end());
+		}
+		return pool;
+	}
+
+	LimitedRunState start_sealed_run(
+		const PackData& pack,
+		std::uint64_t seed,
+		bool is_keeper,
+		std::string_view cube_id)
 	{
 		LimitedRunState run;
 		run.format = LimitedFormat::sealed;
 		run.stage = LimitedStage::deck_building;
 		run.seed = seed;
-		run.player_pool = generate_sealed_pool(pack, seed);
+		run.is_keeper = is_keeper;
+		if (!cube_id.empty() && find_limited_cube(pack, cube_id) != nullptr)
+		{
+			run.cube_id = std::string(cube_id);
+		}
+		run.player_pool = generate_sealed_pool(pack, seed, run.cube_id);
 		return run;
 	}
 
-	LimitedRunState start_draft_run(const PackData& pack, std::uint64_t seed)
+	LimitedRunState start_draft_run(
+		const PackData& pack,
+		std::uint64_t seed,
+		bool is_keeper,
+		std::string_view cube_id)
 	{
 		LimitedRunState run;
 		run.format = LimitedFormat::draft;
@@ -1249,14 +1355,31 @@ namespace manaclub::world
 		run.seed = seed;
 		run.pack_index = 0;
 		run.pick_index = 0;
+		run.is_keeper = is_keeper;
+
+		const LimitedCubeDef* cube = cube_id.empty() ? nullptr : find_limited_cube(pack, cube_id);
+		if (cube != nullptr)
+		{
+			run.cube_id = cube->id;
+		}
+		const int active_pack_size = cube ? std::max(1, cube->pack_size) : draft_pack_size;
 
 		bool any_card = false;
 		for (std::size_t s = 0; s < limited_seat_count; ++s)
 		{
-			run.current_packs[s] = generate_limited_pack(
-				pack,
-				mix_seed(seed, s),
-				draft_pack_size);
+			if (cube != nullptr)
+			{
+				const std::size_t offset = s * static_cast<std::size_t>(active_pack_size);
+				run.current_packs[s] = deal_cube_slice(
+					pack, *cube, seed, offset, static_cast<std::size_t>(active_pack_size));
+			}
+			else
+			{
+				run.current_packs[s] = generate_limited_pack(
+					pack,
+					mix_seed(seed, s),
+					active_pack_size);
+			}
 			if (!run.current_packs[s].empty())
 			{
 				any_card = true;
@@ -1282,6 +1405,12 @@ namespace manaclub::world
 		{
 			return false;
 		}
+
+		const LimitedCubeDef* cube = run.cube_id.empty()
+			? nullptr
+			: find_limited_cube(pack, run.cube_id);
+		const int active_pack_count = cube ? std::max(1, cube->pack_count) : draft_pack_count;
+		const int active_pack_size = cube ? std::max(1, cube->pack_size) : draft_pack_size;
 
 		// Seat 0 (human player) picks.
 		std::string player_pick = std::move(run.current_packs[0][card_index]);
@@ -1312,11 +1441,11 @@ namespace manaclub::world
 
 		++run.pick_index;
 
-		if (run.current_packs[0].empty() || run.pick_index >= draft_pack_size)
+		if (run.current_packs[0].empty() || run.pick_index >= active_pack_size)
 		{
 			++run.pack_index;
 			run.pick_index = 0;
-			if (run.pack_index >= draft_pack_count)
+			if (run.pack_index >= active_pack_count)
 			{
 				for (auto& p : run.current_packs)
 				{
@@ -1329,10 +1458,23 @@ namespace manaclub::world
 			{
 				for (std::size_t s = 0; s < limited_seat_count; ++s)
 				{
-					const std::uint64_t pack_seed = mix_seed(
-						run.seed,
-						static_cast<std::uint64_t>(run.pack_index * 16) + s);
-					run.current_packs[s] = generate_limited_pack(pack, pack_seed, draft_pack_size);
+					if (cube != nullptr)
+					{
+						const std::size_t offset =
+							(static_cast<std::size_t>(run.pack_index) * limited_seat_count + s) *
+							static_cast<std::size_t>(active_pack_size);
+						run.current_packs[s] = deal_cube_slice(
+							pack, *cube, run.seed, offset,
+							static_cast<std::size_t>(active_pack_size));
+					}
+					else
+					{
+						const std::uint64_t pack_seed = mix_seed(
+							run.seed,
+							static_cast<std::uint64_t>(run.pack_index * 16) + s);
+						run.current_packs[s] = generate_limited_pack(
+							pack, pack_seed, active_pack_size);
+					}
 				}
 			}
 		}
@@ -1409,7 +1551,8 @@ namespace manaclub::world
 			{
 				opp_pool = generate_sealed_pool(
 					pack,
-					mix_seed(run.seed, static_cast<std::uint64_t>(1000 + r)));
+					mix_seed(run.seed, static_cast<std::uint64_t>(1000 + r)),
+					run.cube_id);
 			}
 
 			const std::vector<DeckEntry> opp_entries = build_ai_limited_deck(pack, opp_pool);

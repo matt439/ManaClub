@@ -282,7 +282,7 @@ namespace manaclub::game
 
 		std::string format_land_colors_tag(const rules::CardDef& def)
 		{
-			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(def);
+			const rules::ManaColorList colors = rules::card_mana_colors(def);
 			std::string tag;
 			for (std::size_t i = 0; i < colors.size(); ++i)
 			{
@@ -391,14 +391,27 @@ namespace manaclub::game
 			const PaletteColours& palette)
 		{
 			const int count = prot.count();
-			if (count <= 0 || box.width < 6.0f)
+			if (count <= 0 || box.width < 6.0f || box.height < 4.0f)
 			{
 				return;
 			}
-			const float dot_w = std::min(3.0f, std::max(1.5f, (box.width - 2.0f) / static_cast<float>(count) - 0.5f));
-			const float total_w = static_cast<float>(count) * dot_w + static_cast<float>(count - 1) * 0.5f;
-			float dx = std::floor(box.x + (box.width - total_w) * 0.5f);
-			const float dy = box.y + box.height - 1.5f;
+			const bool cb = colorblind_mode();
+			// Inset strictly inside the 1px badge border on left, right, and bottom.
+			const float inner_w = box.width - 2.0f;
+			const float gap = (count > 1)
+				? std::min(0.5f, std::max(0.0f, (inner_w - static_cast<float>(count)) / static_cast<float>(count - 1)))
+				: 0.0f;
+			const float max_dot_w = cb ? 3.5f : 3.0f;
+			const float raw_dot_w = (inner_w - static_cast<float>(count - 1) * gap) / static_cast<float>(count);
+			const float dot_w = std::min(max_dot_w, raw_dot_w);
+			if (dot_w <= 0.0f)
+			{
+				return;
+			}
+			const float dot_h = cb ? std::min(2.0f, box.height - 2.0f) : 1.5f;
+			const float total_w = static_cast<float>(count) * dot_w + static_cast<float>(count - 1) * gap;
+			float dx = std::max(box.x + 1.0f, std::floor(box.x + 1.0f + (inner_w - total_w) * 0.5f));
+			const float dy = std::max(box.y + 1.0f, box.y + box.height - 1.0f - dot_h);
 			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
 			{
 				const auto mc = static_cast<rules::ManaColor>(i);
@@ -406,8 +419,79 @@ namespace manaclub::game
 				{
 					continue;
 				}
-				list.draw_rect(labrador::RectangleF(dx, dy, dot_w, 1.5f), palette.mana_colors[i]);
-				dx += dot_w + 0.5f;
+				const labrador::Colour col = palette.mana_colors[i];
+				if (!cb)
+				{
+					list.draw_rect(labrador::RectangleF(dx, dy, dot_w, dot_h), col);
+				}
+				else
+				{
+					const float cx = dx + dot_w * 0.5f;
+					const float cy = dy + dot_h * 0.5f;
+					switch (mc)
+					{
+					case rules::ManaColor::white:
+					{
+						// W = Sun / cross glyph.
+						const float arm_w = std::min(dot_w, 1.0f);
+						const float arm_h = std::min(dot_h, 1.0f);
+						list.draw_rect(labrador::RectangleF(dx, cy - arm_h * 0.5f, dot_w, arm_h), col);
+						list.draw_rect(labrador::RectangleF(cx - arm_w * 0.5f, dy, arm_w, dot_h), col);
+						break;
+					}
+					case rules::ManaColor::blue:
+					{
+						// U = Water drop glyph.
+						const std::array<labrador::Vector2F, 4> drop = {{
+							labrador::Vector2F(cx, dy),
+							labrador::Vector2F(dx + dot_w, dy + dot_h * 0.72f),
+							labrador::Vector2F(cx, dy + dot_h),
+							labrador::Vector2F(dx, dy + dot_h * 0.72f),
+						}};
+						list.draw_polygon(drop, col);
+						break;
+					}
+					case rules::ManaColor::black:
+					{
+						// B = Diamond glyph.
+						const std::array<labrador::Vector2F, 4> diamond = {{
+							labrador::Vector2F(cx, dy),
+							labrador::Vector2F(dx + dot_w, cy),
+							labrador::Vector2F(cx, dy + dot_h),
+							labrador::Vector2F(dx, cy),
+						}};
+						list.draw_polygon(diamond, col);
+						break;
+					}
+					case rules::ManaColor::red:
+					{
+						// R = Upward flame triangle glyph.
+						const std::array<labrador::Vector2F, 3> tri = {{
+							labrador::Vector2F(cx, dy),
+							labrador::Vector2F(dx + dot_w, dy + dot_h),
+							labrador::Vector2F(dx, dy + dot_h),
+						}};
+						list.draw_polygon(tri, col);
+						break;
+					}
+					case rules::ManaColor::green:
+					{
+						// G = Flat-top hexagon / leaf glyph.
+						const float inset_x = dot_w * 0.24f;
+						const std::array<labrador::Vector2F, 6> hex = {{
+							labrador::Vector2F(dx + inset_x, dy),
+							labrador::Vector2F(dx + dot_w - inset_x, dy),
+							labrador::Vector2F(dx + dot_w, cy),
+							labrador::Vector2F(dx + dot_w - inset_x, dy + dot_h),
+							labrador::Vector2F(dx + inset_x, dy + dot_h),
+							labrador::Vector2F(dx, cy),
+						}};
+						list.draw_polygon(hex, col);
+						break;
+					}
+					}
+				}
+				dx += dot_w + gap;
 			}
 		}
 
@@ -811,7 +895,7 @@ namespace manaclub::game
 			labrador::FontHandle small_font,
 			float right_x,
 			float center_y,
-			const std::vector<rules::ManaColor>& colors,
+			const rules::ManaColorList& colors,
 			const PaletteColours& palette,
 			float radius,
 			float max_width,
@@ -835,15 +919,16 @@ namespace manaclub::game
 			float px = right_x - radius;
 			if (colors.size() <= max_fit)
 			{
-				for (auto it = colors.rbegin(); it != colors.rend(); ++it)
+				for (std::size_t i = colors.size(); i > 0; --i)
 				{
+					const rules::ManaColor mc = colors[i - 1u];
 					draw_mana_pip(
 						list, resources, small_font,
 						labrador::Vector2F(px, center_y),
-						palette.mana_colors[rules::color_index(*it)],
-						std::string(1, rules::to_char(*it)),
+						palette.mana_colors[rules::color_index(mc)],
+						std::string(1, rules::to_char(mc)),
 						radius,
-						*it,
+						mc,
 						text_sink);
 					px -= step;
 				}
@@ -1117,6 +1202,9 @@ namespace manaclub::game
 			float camera_scale,
 			float view_height)
 		{
+			const labrador::FontHandle eff_mono = route_accessible_font(mono_font);
+			const labrador::FontHandle eff_small = route_accessible_font(small_font);
+
 			InspectorRulesLayout layout;
 			layout.frame_y = 76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
 			const labrador::RectangleF frame(16.0f, layout.frame_y, 256.0f, 326.0f);
@@ -1144,7 +1232,7 @@ namespace manaclub::game
 			layout.split_flavor = has_main && has_flavor;
 			const float divider_gap = layout.split_flavor ? 2.0f : 0.0f;
 			const float flavor_h = has_flavor
-				? measure_ui_text(resources, small_font, wrapped_flavor, camera_scale).y
+				? measure_ui_text(resources, eff_small, wrapped_flavor, camera_scale).y
 				: 0.0f;
 			const float flavor_reserve = !has_flavor
 				? 0.0f
@@ -1169,14 +1257,14 @@ namespace manaclub::game
 			auto measure_layout_for = [&](labrador::FontHandle r_font, const std::string& r_text, float wrap_w)
 			{
 				const std::string rem_wrapped = has_reminders
-					? wrap_utf8_text(resources, small_font, raw_reminders, wrap_w, camera_scale)
+					? wrap_utf8_text(resources, eff_small, raw_reminders, wrap_w, camera_scale)
 					: std::string{};
 				const float r_h = r_text.empty()
 					? 0.0f
 					: measure_ui_text(resources, r_font, r_text, camera_scale).y;
 				const float rem_h = rem_wrapped.empty()
 					? 0.0f
-					: measure_ui_text(resources, small_font, rem_wrapped, camera_scale).y;
+					: measure_ui_text(resources, eff_small, rem_wrapped, camera_scale).y;
 				float total = pad_top + r_h;
 				if (!r_text.empty() && !rem_wrapped.empty())
 				{
@@ -1193,27 +1281,26 @@ namespace manaclub::game
 			};
 
 			const float full_w = std::max(1.0f, layout.rules_box.width - 12.0f);
-			measure_layout_for(mono_font, std::string(wrapped_rules), full_w);
+			measure_layout_for(eff_mono, std::string(wrapped_rules), full_w);
 
 			if (has_main && layout.content_h > layout.rules_area.height + 0.5f &&
-				small_font.valid() && small_font != mono_font)
+				eff_small.valid() && eff_small != eff_mono)
 			{
-				// Step down from mono_font to small_font before enabling scrolling.
+				// Step down from eff_mono to eff_small before enabling scrolling.
 				const std::string_view rewrap_src = !def.rules_text.empty()
 					? std::string_view(def.rules_text)
 					: wrapped_rules;
 				const std::string small_rules = has_rules
-					? wrap_utf8_text(resources, small_font, rewrap_src, full_w, camera_scale)
+					? wrap_utf8_text(resources, eff_small, rewrap_src, full_w, camera_scale)
 					: std::string{};
-				measure_layout_for(small_font, small_rules, full_w);
+				measure_layout_for(eff_small, small_rules, full_w);
 			}
 
 			if (has_main && layout.content_h > layout.rules_area.height + 0.5f)
 			{
 				// Reserve narrow right scrollbar width and re-wrap once at final width.
 				const float scroll_w = std::max(1.0f, layout.rules_box.width - 17.0f);
-				const bool stepped = (layout.rules_font == small_font && mono_font != small_font);
-				const std::string_view rewrap_src = (stepped && !def.rules_text.empty())
+				const std::string_view rewrap_src = !def.rules_text.empty()
 					? std::string_view(def.rules_text)
 					: wrapped_rules;
 				const std::string refit_rules = has_rules
@@ -1423,8 +1510,15 @@ namespace manaclub::game
 		case rules::EffectKind::tap_creature:
 			return "TAP";
 		case rules::EffectKind::buff_until_eot:
-			return "+" + std::to_string(eff.power_delta) + "/+" +
-				std::to_string(eff.toughness_delta);
+		{
+			std::string out;
+			if (eff.power_delta >= 0) out.push_back('+');
+			out += std::to_string(eff.power_delta);
+			out.push_back('/');
+			if (eff.toughness_delta >= 0) out.push_back('+');
+			out += std::to_string(eff.toughness_delta);
+			return out;
+		}
 		case rules::EffectKind::draw_cards:
 			return "DRAW " + amount_text();
 		case rules::EffectKind::gain_life:
@@ -1581,9 +1675,19 @@ namespace manaclub::game
 			out.append(line);
 		};
 
-		const rules::KeywordFlags kw = (perm != nullptr && match != nullptr && catalog != nullptr)
-			? rules::effective_keywords(*match, *perm, *catalog)
-			: def.keywords;
+		const rules::KeywordFlags kw = [&]() noexcept
+		{
+			if (perm != nullptr && match != nullptr && catalog != nullptr)
+			{
+				return rules::effective_keywords(*match, *perm, *catalog);
+			}
+			rules::KeywordFlags flags = def.keywords;
+			if (perm != nullptr)
+			{
+				flags.bits |= perm->keyword_counters.bits;
+			}
+			return flags;
+		}();
 
 		if (kw.has(rules::Keyword::flying)) add("Flying: blocked only by flying or reach.");
 		if (kw.has(rules::Keyword::haste)) add("Haste: attacks and taps right away.");
@@ -1876,7 +1980,9 @@ namespace manaclub::game
 			float anim_time,
 			bool reduce_motion,
 			const labrador::Vector2F& tilt,
-			std::vector<DeferredUiText>& deferred_text)
+			std::vector<DeferredUiText>& deferred_text,
+			int precomputed_equip_count = -1,
+			int precomputed_aura_count = -1)
 		{
 			const float cam_scale = list.camera().scale;
 			const labrador::Colour dark(8, 10, 14);
@@ -2085,26 +2191,34 @@ namespace manaclub::game
 
 			int equip_count = 0;
 			int aura_count = 0;
-			if (match != nullptr && catalog != nullptr)
+			if (stack == nullptr)
 			{
-				for (const rules::Permanent& other : match->battlefield)
+				if (precomputed_equip_count >= 0 && precomputed_aura_count >= 0)
 				{
-					if (other.attached_to != perm.instance_id)
+					equip_count = precomputed_equip_count;
+					aura_count = precomputed_aura_count;
+				}
+				else if (match != nullptr && catalog != nullptr)
+				{
+					for (const rules::Permanent& other : match->battlefield)
 					{
-						continue;
-					}
-					const rules::CardDef* odef = catalog->find(other.card_id);
-					if (odef == nullptr)
-					{
-						continue;
-					}
-					if (odef->type == rules::CardType::artifact && odef->is_equipment)
-					{
-						++equip_count;
-					}
-					else if (odef->type == rules::CardType::enchantment && odef->is_aura)
-					{
-						++aura_count;
+						if (other.attached_to != perm.instance_id)
+						{
+							continue;
+						}
+						const rules::CardDef* odef = catalog->find(other.card_id);
+						if (odef == nullptr)
+						{
+							continue;
+						}
+						if (odef->type == rules::CardType::artifact && odef->is_equipment)
+						{
+							++equip_count;
+						}
+						else if (odef->type == rules::CardType::enchantment && odef->is_aura)
+						{
+							++aura_count;
+						}
 					}
 				}
 			}
@@ -2684,6 +2798,53 @@ namespace manaclub::game
 				true,
 			});
 		}
+
+		void draw_compact_creature_tile_impl(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			const labrador::RectangleF& rect,
+			const rules::Permanent& perm,
+			const rules::CardDef& def,
+			const PaletteColours& palette,
+			TileHighlight highlight,
+			float flash_alpha,
+			const PackAssets* assets,
+			const TokenStackVisual* stack,
+			const rules::MatchState* match,
+			const rules::CardCatalog* catalog,
+			int attached_count,
+			bool show_act_badge,
+			bool foiled,
+			float anim_time,
+			bool reduce_motion,
+			const labrador::Vector2F& tilt,
+			std::vector<DeferredUiText>& deferred_text,
+			int precomputed_equip_count,
+			int precomputed_aura_count)
+		{
+			const CompactCreatureTileLayout layout = draw_compact_creature_tile_backdrop(
+				list, resources, rect, perm, def, palette, highlight, stack);
+			const bool drew_art = draw_compact_creature_tile_art(
+				list, resources, def, layout, assets);
+			deferred_text.clear();
+			draw_compact_creature_tile_overlays(
+				list, resources, small_font, layout, drew_art, perm, def, palette, highlight,
+				stack, match, catalog, attached_count, show_act_badge, foiled, anim_time,
+				reduce_motion, tilt, deferred_text, precomputed_equip_count, precomputed_aura_count);
+			flush_deferred_ui_text(list, resources, deferred_text);
+			if (flash_alpha > 0.01f)
+			{
+				list.draw_rect(layout.tile_rect, labrador::Colour::white.premultiplied(flash_alpha));
+			}
+		}
+
+		struct AttachmentTally
+		{
+			int perm_id = 0;
+			int equip_count = 0;
+			int aura_count = 0;
+		};
 	}
 
 	void draw_compact_creature_tile(
@@ -2707,21 +2868,13 @@ namespace manaclub::game
 		bool reduce_motion,
 		const labrador::Vector2F& tilt)
 	{
-		const CompactCreatureTileLayout layout = draw_compact_creature_tile_backdrop(
-			list, resources, rect, perm, def, palette, highlight, stack);
-		const bool drew_art = draw_compact_creature_tile_art(
-			list, resources, def, layout, assets);
 		std::vector<DeferredUiText> deferred_text;
 		deferred_text.reserve(12);
-		draw_compact_creature_tile_overlays(
-			list, resources, small_font, layout, drew_art, perm, def, palette, highlight,
-			stack, match, catalog, attached_count, show_act_badge, foiled, anim_time,
-			reduce_motion, tilt, deferred_text);
-		flush_deferred_ui_text(list, resources, deferred_text);
-		if (flash_alpha > 0.01f)
-		{
-			list.draw_rect(layout.tile_rect, labrador::Colour::white.premultiplied(flash_alpha));
-		}
+		draw_compact_creature_tile_impl(
+			list, resources, small_font, rect, perm, def, palette, highlight,
+			flash_alpha, assets, stack, match, catalog, attached_count,
+			show_act_badge, foiled, anim_time, reduce_motion, tilt,
+			deferred_text, -1, -1);
 	}
 
 	void draw_compact_creature_tiles_batched(
@@ -2740,17 +2893,98 @@ namespace manaclub::game
 	{
 		std::vector<std::size_t> valid;
 		valid.reserve(items.size());
+		bool needs_tally = false;
 		for (std::size_t i = 0; i < items.size(); ++i)
 		{
 			if (items[i].perm != nullptr && items[i].def != nullptr)
 			{
 				valid.push_back(i);
+				if (items[i].stack == nullptr &&
+					(items[i].equip_count < 0 || items[i].aura_count < 0))
+				{
+					needs_tally = true;
+				}
 			}
 		}
 		if (valid.empty())
 		{
 			return;
 		}
+
+		// Precompute equipment/aura counts in a single O(B) pass over the battlefield
+		// whenever any non-stacked item lacks caller-supplied counts.
+		std::vector<AttachmentTally> tallies;
+		const bool have_tally = (needs_tally && match != nullptr && catalog != nullptr);
+		if (have_tally)
+		{
+			for (const rules::Permanent& other : match->battlefield)
+			{
+				if (other.attached_to == 0)
+				{
+					continue;
+				}
+				const rules::CardDef* odef = catalog->find(other.card_id);
+				if (odef == nullptr)
+				{
+					continue;
+				}
+				const bool is_eq = (odef->type == rules::CardType::artifact && odef->is_equipment);
+				const bool is_au = (odef->type == rules::CardType::enchantment && odef->is_aura);
+				if (!is_eq && !is_au)
+				{
+					continue;
+				}
+				AttachmentTally* found = nullptr;
+				for (AttachmentTally& entry : tallies)
+				{
+					if (entry.perm_id == other.attached_to)
+					{
+						found = &entry;
+						break;
+					}
+				}
+				if (found == nullptr)
+				{
+					tallies.push_back(AttachmentTally{ other.attached_to, 0, 0 });
+					found = &tallies.back();
+				}
+				if (is_eq) ++found->equip_count;
+				if (is_au) ++found->aura_count;
+			}
+		}
+
+		auto resolve_attach_counts = [&](const CompactCreatureTileItem& item, int& eq_out, int& au_out) noexcept
+		{
+			if (item.stack != nullptr)
+			{
+				eq_out = 0;
+				au_out = 0;
+				return;
+			}
+			if (item.equip_count >= 0 && item.aura_count >= 0)
+			{
+				eq_out = item.equip_count;
+				au_out = item.aura_count;
+				return;
+			}
+			if (have_tally)
+			{
+				eq_out = 0;
+				au_out = 0;
+				for (const AttachmentTally& entry : tallies)
+				{
+					if (entry.perm_id == item.perm->instance_id)
+					{
+						eq_out = entry.equip_count;
+						au_out = entry.aura_count;
+						return;
+					}
+				}
+				return;
+			}
+			eq_out = -1;
+			au_out = -1;
+		};
 
 		auto effective_tilt = [&tilt](const labrador::Vector2F& item_tilt) noexcept -> labrador::Vector2F
 		{
@@ -2769,16 +3003,27 @@ namespace manaclub::game
 				}
 			}
 		}
-		if (has_overlap && external_text == nullptr)
+		if (has_overlap)
 		{
+			if (external_text != nullptr && !external_text->empty())
+			{
+				flush_deferred_ui_text(list, resources, *external_text);
+				external_text->clear();
+			}
+			std::vector<DeferredUiText> painter_text;
+			painter_text.reserve(12);
 			for (const std::size_t idx : valid)
 			{
 				const CompactCreatureTileItem& item = items[idx];
-				draw_compact_creature_tile(
+				int eq_cnt = -1;
+				int au_cnt = -1;
+				resolve_attach_counts(item, eq_cnt, au_cnt);
+				draw_compact_creature_tile_impl(
 					list, resources, small_font, item.rect, *item.perm, *item.def,
 					palette, item.highlight, item.flash_alpha, assets, item.stack,
 					match, catalog, item.attached_count, item.show_act_badge,
-					item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt));
+					item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt),
+					painter_text, eq_cnt, au_cnt);
 			}
 			return;
 		}
@@ -2813,11 +3058,15 @@ namespace manaclub::game
 		for (std::size_t i = 0; i < valid.size(); ++i)
 		{
 			const CompactCreatureTileItem& item = items[valid[i]];
+			int eq_cnt = -1;
+			int au_cnt = -1;
+			resolve_attach_counts(item, eq_cnt, au_cnt);
 			draw_compact_creature_tile_overlays(
 				list, resources, small_font, layouts[i], drew_art[i],
 				*item.perm, *item.def, palette, item.highlight, item.stack,
 				match, catalog, item.attached_count, item.show_act_badge,
-				item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt), *text_sink);
+				item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt), *text_sink,
+				eq_cnt, au_cnt);
 		}
 
 		// Pass 4: all tile labels together (single font atlas batch).
@@ -2894,46 +3143,53 @@ namespace manaclub::game
 			}
 		}
 
+		if (unselected.empty() && selected.empty())
+		{
+			return;
+		}
+
 		auto effective_tilt = [&tilt](const labrador::Vector2F& item_tilt) noexcept -> labrador::Vector2F
 		{
 			return (item_tilt.x != 0.0f || item_tilt.y != 0.0f) ? item_tilt : tilt;
 		};
 
-		auto draw_group = [&](const std::vector<std::size_t>& group)
+		// Shared scratch buffers avoid per-card heap allocations across runs and groups.
+		std::vector<std::size_t> run;
+		std::vector<HandCardTileLayout> layouts;
+		std::vector<bool> drew_art;
+		std::vector<DeferredUiText> deferred_text;
+		run.reserve(items.size());
+		layouts.reserve(items.size());
+		drew_art.reserve(items.size());
+		deferred_text.reserve(items.size() * 12);
+
+		auto flush_run = [&]()
 		{
-			if (group.empty())
+			if (run.empty())
 			{
 				return;
 			}
-			bool has_overlap = false;
-			for (std::size_t i = 0; i < group.size() && !has_overlap; ++i)
+			deferred_text.clear();
+			if (run.size() == 1u)
 			{
-				for (std::size_t j = i + 1; j < group.size(); ++j)
-				{
-					if (rects_overlap(items[group[i]].rect, items[group[j]].rect))
-					{
-						has_overlap = true;
-						break;
-					}
-				}
-			}
-			if (has_overlap || group.size() == 1u)
-			{
-				for (const std::size_t idx : group)
-				{
-					const HandCardTileItem& item = items[idx];
-					draw_hand_card_tile(
-						list, resources, small_font, item.rect, *item.def,
-						palette, item.playable, item.selected, assets,
-						item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt));
-				}
+				const HandCardTileItem& item = items[run[0]];
+				const HandCardTileLayout layout = draw_hand_card_tile_backdrop(
+					list, resources, item.rect, *item.def, palette,
+					item.playable, item.selected);
+				const bool did_draw_art = draw_hand_card_tile_art(
+					list, resources, *item.def, layout, assets);
+				draw_hand_card_tile_overlays(
+					list, resources, small_font, item.rect, layout, did_draw_art,
+					*item.def, palette, item.playable, item.foiled, anim_time,
+					reduce_motion, effective_tilt(item.tilt), deferred_text);
+				flush_deferred_ui_text(list, resources, deferred_text);
+				run.clear();
 				return;
 			}
 
-			std::vector<HandCardTileLayout> layouts;
-			layouts.reserve(group.size());
+			layouts.clear();
 			// Pass 1: backdrop/frame/header/art-bg quads (single white-texture batch).
-			for (const std::size_t idx : group)
+			for (const std::size_t idx : run)
 			{
 				const HandCardTileItem& item = items[idx];
 				layouts.push_back(draw_hand_card_tile_backdrop(
@@ -2942,20 +3198,17 @@ namespace manaclub::game
 			}
 
 			// Pass 2: card art sprites (single card-art atlas batch).
-			std::vector<bool> drew_art;
-			drew_art.reserve(group.size());
-			for (std::size_t i = 0; i < group.size(); ++i)
+			drew_art.clear();
+			for (std::size_t i = 0; i < run.size(); ++i)
 			{
 				drew_art.push_back(draw_hand_card_tile_art(
-					list, resources, *items[group[i]].def, layouts[i], assets));
+					list, resources, *items[run[i]].def, layouts[i], assets));
 			}
 
 			// Pass 3: overlays, foil shimmer, mana pips, rarity gems & badges.
-			std::vector<DeferredUiText> deferred_text;
-			deferred_text.reserve(group.size() * 12);
-			for (std::size_t i = 0; i < group.size(); ++i)
+			for (std::size_t i = 0; i < run.size(); ++i)
 			{
-				const HandCardTileItem& item = items[group[i]];
+				const HandCardTileItem& item = items[run[i]];
 				draw_hand_card_tile_overlays(
 					list, resources, small_font, item.rect, layouts[i], drew_art[i],
 					*item.def, palette, item.playable, item.foiled, anim_time,
@@ -2964,6 +3217,36 @@ namespace manaclub::game
 
 			// Pass 4: all small_font text together (single font atlas batch).
 			flush_deferred_ui_text(list, resources, deferred_text);
+			run.clear();
+		};
+
+		auto draw_group = [&](const std::vector<std::size_t>& group)
+		{
+			if (group.empty())
+			{
+				return;
+			}
+			// Partition into maximal contiguous non-overlapping painter's-order runs
+			// so non-overlapping cards batch while overlapping cards preserve exact z-order.
+			run.clear();
+			for (const std::size_t idx : group)
+			{
+				bool overlaps_run = false;
+				for (const std::size_t existing : run)
+				{
+					if (rects_overlap(items[existing].rect, items[idx].rect))
+					{
+						overlaps_run = true;
+						break;
+					}
+				}
+				if (overlaps_run)
+				{
+					flush_run();
+				}
+				run.push_back(idx);
+			}
+			flush_run();
 		};
 
 		draw_group(unselected);
@@ -2978,11 +3261,11 @@ namespace manaclub::game
 		labrador::FontHandle small_font,
 		const rules::CardDef& def,
 		const rules::Permanent* perm,
-		const std::string& wrapped_rules,
-		const std::string& wrapped_flavor,
+		std::string_view wrapped_rules,
+		std::string_view wrapped_flavor,
 		const PaletteColours& palette,
 		bool draw_backdrop,
-		const std::string& footer_hint,
+		std::string_view footer_hint,
 		const PackAssets* assets,
 		std::string_view stack_summary,
 		const rules::MatchState* match,
@@ -2997,6 +3280,9 @@ namespace manaclub::game
 		const labrador::Vector2F& tilt)
 	{
 		const float cam_scale = list.camera().scale;
+		const labrador::FontHandle eff_mono = route_accessible_font(mono_font);
+		const labrador::FontHandle eff_small = route_accessible_font(small_font);
+		// Pass unrouted fonts: build_inspector_rules_layout routes them once internally.
 		const InspectorRulesLayout rlayout = build_inspector_rules_layout(
 			resources, mono_font, small_font, def, perm,
 			wrapped_rules, wrapped_flavor, match, catalog,
@@ -3063,18 +3349,18 @@ namespace manaclub::game
 		}
 
 		const bool split_hdr = (frame_desc.color_count >= 2);
-		const std::string insp_name = truncate_text(resources, mono_font, def.name, 168.0f, cam_scale);
+		const std::string insp_name = truncate_text(resources, eff_mono, def.name, 168.0f, cam_scale);
 		if (split_hdr)
 		{
 			const float plate_w = std::min(
 				174.0f,
-				std::max(32.0f, measure_ui_text(resources, mono_font, insp_name, cam_scale).x + 8.0f));
+				std::max(32.0f, measure_ui_text(resources, eff_mono, insp_name, cam_scale).x + 8.0f));
 			list.draw_rect(
 				labrador::RectangleF(header.x + 3.0f, header.y + 4.0f, plate_w, header.height - 8.0f),
 				palette.bg.premultiplied(0.76f));
 		}
 		deferred_text.push_back(DeferredUiText{
-			mono_font,
+			eff_mono,
 			insp_name,
 			labrador::Vector2F(std::floor(header.x + 6.0f), std::floor(header.y + 7.0f)),
 			{},
@@ -3100,8 +3386,8 @@ namespace manaclub::game
 
 		const labrador::Colour rar_colour = rarity_colour(def.rarity, palette);
 		deferred_text.push_back(DeferredUiText{
-			mono_font,
-			truncate_text(resources, mono_font, format_card_meta(def), frame.width - 54.0f, cam_scale),
+			eff_mono,
+			truncate_text(resources, eff_mono, format_card_meta(def), frame.width - 54.0f, cam_scale),
 			labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 150.0f)),
 			{},
 			palette.accent,
@@ -3237,8 +3523,8 @@ namespace manaclub::game
 		if (!equip_info.empty())
 		{
 			deferred_text.push_back(DeferredUiText{
-				small_font,
-				truncate_text(resources, small_font, equip_info, frame.width - 24.0f, cam_scale),
+				eff_small,
+				truncate_text(resources, eff_small, equip_info, frame.width - 24.0f, cam_scale),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(text_y)),
 				{},
 				palette.accent,
@@ -3283,8 +3569,8 @@ namespace manaclub::game
 			if (!v3_info.empty())
 			{
 				deferred_text.push_back(DeferredUiText{
-					small_font,
-					truncate_text(resources, small_font, v3_info, frame.width - 24.0f, cam_scale),
+					eff_small,
+					truncate_text(resources, eff_small, v3_info, frame.width - 24.0f, cam_scale),
 					labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(text_y)),
 					{},
 					palette.accent,
@@ -3336,15 +3622,15 @@ namespace manaclub::game
 				draw_pt_state_carets(list, pt_box, buffed, hurt);
 			}
 			deferred_text.push_back(DeferredUiText{
-				mono_font, stat_text, labrador::Vector2F::zero, pt_box, palette.accent, true });
+				eff_mono, stat_text, labrador::Vector2F::zero, pt_box, palette.accent, true });
 		}
 
 		if (!stack_summary.empty())
 		{
 			const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
 			deferred_text.push_back(DeferredUiText{
-				small_font,
-				truncate_text(resources, small_font, stack_summary, max_sum_w, cam_scale),
+				eff_small,
+				truncate_text(resources, eff_small, stack_summary, max_sum_w, cam_scale),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
 				{},
 				palette.accent,
@@ -3355,8 +3641,8 @@ namespace manaclub::game
 		{
 			const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
 			deferred_text.push_back(DeferredUiText{
-				small_font,
-				truncate_text(resources, small_font, attached_summary, max_sum_w, cam_scale),
+				eff_small,
+				truncate_text(resources, eff_small, attached_summary, max_sum_w, cam_scale),
 				labrador::Vector2F(std::floor(frame.x + 12.0f), std::floor(frame.y + 284.0f)),
 				{},
 				palette.accent,
@@ -3377,13 +3663,13 @@ namespace manaclub::game
 					return;
 				}
 				const float pw = std::min(avail, std::max(24.0f,
-					measure_ui_text(resources, small_font, lbl, cam_scale).x + 6.0f));
+					measure_ui_text(resources, eff_small, lbl, cam_scale).x + 6.0f));
 				const labrador::RectangleF box(status_x, frame.y + 281.0f, pw, 16.0f);
 				if (colorblind_mode()) draw_panel(list, box, dark, bg, 1.0f);
 				else list.draw_rect(box, bg);
 				deferred_text.push_back(DeferredUiText{
-					small_font,
-					truncate_text(resources, small_font, lbl, pw - 2.0f, cam_scale),
+					eff_small,
+					truncate_text(resources, eff_small, lbl, pw - 2.0f, cam_scale),
 					labrador::Vector2F::zero, box, contrasting_ink(bg), true });
 				status_x += pw + 4.0f;
 			};
@@ -3418,8 +3704,8 @@ namespace manaclub::game
 			if (!status.empty() && status_limit - status_x >= 16.0f)
 			{
 				deferred_text.push_back(DeferredUiText{
-					small_font,
-					truncate_text(resources, small_font, status, status_limit - status_x, cam_scale),
+					eff_small,
+					truncate_text(resources, eff_small, status, status_limit - status_x, cam_scale),
 					labrador::Vector2F(std::floor(status_x), std::floor(frame.y + 284.0f)),
 					{},
 					palette.text_muted,
@@ -3431,8 +3717,8 @@ namespace manaclub::game
 		if (!footer_hint.empty())
 		{
 			deferred_text.push_back(DeferredUiText{
-				small_font,
-				footer_hint,
+				eff_small,
+				std::string(footer_hint),
 				labrador::Vector2F::zero,
 				labrador::RectangleF(frame.x, frame.y + frame.height - 20.0f, frame.width, 16.0f),
 				palette.text_muted,
@@ -3503,7 +3789,7 @@ namespace manaclub::game
 			{
 				draw_ui_text(
 					list,
-					small_font,
+					eff_small,
 					rlayout.reminders_text,
 					labrador::Vector2F(std::floor(rlayout.rules_box.x + 6.0f), std::floor(draw_y)),
 					palette.text_muted);
@@ -3561,7 +3847,7 @@ namespace manaclub::game
 				: (rlayout.flavor_area.y + 2.0f);
 			draw_ui_text(
 				list,
-				small_font, wrapped_flavor,
+				eff_small, wrapped_flavor,
 				labrador::Vector2F(std::floor(rlayout.rules_box.x + 6.0f), std::floor(flavor_draw_y)),
 				palette.text_muted);
 		}

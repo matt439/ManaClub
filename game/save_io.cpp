@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -404,6 +405,270 @@ namespace manaclub::game
 			return save;
 		}
 
+		struct PathProbeResult
+		{
+			bool exists = false;
+			std::string error;
+		};
+
+		struct QuarantineResult
+		{
+			bool quarantined = false;
+			std::string path;
+			std::string error;
+		};
+
+		std::string corrupt_path_for(const std::string& path)
+		{
+			return path + ".corrupt";
+		}
+
+		void append_warning_detail(std::string& out, std::string_view detail)
+		{
+			if (detail.empty())
+			{
+				return;
+			}
+			if (!out.empty())
+			{
+				out += " | ";
+			}
+			out.append(detail);
+		}
+
+		bool is_not_found_error(const std::error_code& ec) noexcept
+		{
+			return ec == std::errc::no_such_file_or_directory;
+		}
+
+		PathProbeResult probe_save_path(const std::string& path)
+		{
+			PathProbeResult result;
+			std::error_code ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(labrador::path_from_utf8(path), ec);
+			if (ec)
+			{
+				if (!is_not_found_error(ec))
+				{
+					result.error = ec.message();
+				}
+				return result;
+			}
+			result.exists = (st.type() != std::filesystem::file_type::not_found);
+			return result;
+		}
+
+		std::string combine_probe_errors(
+			const std::string& primary_path,
+			const PathProbeResult& primary,
+			const std::string& bak_path,
+			const PathProbeResult& backup)
+		{
+			std::string combined;
+			if (!primary.error.empty())
+			{
+				append_warning_detail(
+					combined,
+					"Failed to inspect save file '" + primary_path + "': " + primary.error);
+			}
+			if (!backup.error.empty())
+			{
+				append_warning_detail(
+					combined,
+					"Failed to inspect save backup '" + bak_path + "': " + backup.error);
+			}
+			return combined;
+		}
+
+		QuarantineResult quarantine_corrupt_file(const std::string& path)
+		{
+			QuarantineResult result;
+			const std::filesystem::path native = labrador::path_from_utf8(path);
+			std::error_code st_ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, st_ec);
+			if (st_ec)
+			{
+				if (!is_not_found_error(st_ec))
+				{
+					result.error =
+						"failed to inspect '" + path + "': " + st_ec.message();
+				}
+				return result;
+			}
+			if (st.type() == std::filesystem::file_type::not_found)
+			{
+				return result;
+			}
+			if (st.type() != std::filesystem::file_type::regular)
+			{
+				result.error = "'" + path + "' is not a regular file";
+				return result;
+			}
+
+			const std::string dst_path = corrupt_path_for(path);
+			const std::filesystem::path dst_native = labrador::path_from_utf8(dst_path);
+			std::error_code dst_ec;
+			const std::filesystem::file_status dst_st =
+				std::filesystem::symlink_status(dst_native, dst_ec);
+			if (dst_ec && !is_not_found_error(dst_ec))
+			{
+				result.error =
+					"failed to inspect quarantine path '" + dst_path + "': " + dst_ec.message();
+				return result;
+			}
+			if (!dst_ec &&
+				dst_st.type() != std::filesystem::file_type::not_found &&
+				dst_st.type() != std::filesystem::file_type::regular)
+			{
+				result.error =
+					"quarantine path '" + dst_path + "' is not a regular file";
+				return result;
+			}
+
+			std::error_code size_ec;
+			const std::uintmax_t file_bytes = std::filesystem::file_size(native, size_ec);
+			std::error_code op_ec;
+			if (!size_ec && file_bytes <= static_cast<std::uintmax_t>(max_save_json_bytes))
+			{
+				std::filesystem::copy_file(
+					native,
+					dst_native,
+					std::filesystem::copy_options::overwrite_existing,
+					op_ec);
+				if (op_ec)
+				{
+					result.error =
+						"failed to copy '" + path + "' to '" + dst_path + "': " + op_ec.message();
+					return result;
+				}
+			}
+			else
+			{
+				// Avoid doubling disk usage when quarantining oversized or unsized corrupt files.
+				std::filesystem::rename(native, dst_native, op_ec);
+				if (op_ec)
+				{
+					result.error =
+						"failed to move '" + path + "' to '" + dst_path + "': " + op_ec.message();
+					return result;
+				}
+			}
+
+			result.quarantined = true;
+			result.path = dst_path;
+			return result;
+		}
+
+		std::string format_quarantine_clause(
+			const QuarantineResult& primary_q,
+			const QuarantineResult* backup_q = nullptr)
+		{
+			std::string preserved;
+			std::string failed;
+			const auto record = [&](const QuarantineResult& q)
+			{
+				if (q.quarantined)
+				{
+					append_warning_detail(preserved, q.path);
+				}
+				else if (!q.error.empty())
+				{
+					append_warning_detail(failed, q.error);
+				}
+			};
+			record(primary_q);
+			if (backup_q != nullptr)
+			{
+				record(*backup_q);
+			}
+			std::string clause;
+			if (!preserved.empty())
+			{
+				clause += "preserved copy at '" + preserved + "'";
+			}
+			if (!failed.empty())
+			{
+				if (!clause.empty())
+				{
+					clause += "; ";
+				}
+				clause += "failed to preserve copy (" + failed + ")";
+			}
+			if (!clause.empty())
+			{
+				clause += "; ";
+			}
+			return clause;
+		}
+
+		void require_write_limit(
+			std::string_view source,
+			std::size_t count,
+			std::size_t limit,
+			std::string_view label)
+		{
+			if (count > limit)
+			{
+				throw std::runtime_error(
+					"'" + std::string(source) + "': " + std::string(label) + " count " +
+					std::to_string(count) + " exceeds limit of " +
+					std::to_string(limit) + ".");
+			}
+		}
+
+		template <typename Map>
+		void require_valid_map_keys(
+			std::string_view source,
+			const Map& items,
+			std::size_t limit,
+			std::string_view label)
+		{
+			require_write_limit(source, items.size(), limit, label);
+			for (const auto& [k, v] : items)
+			{
+				(void)v;
+				if (k.empty() || k.find('\0') != std::string::npos)
+				{
+					throw std::runtime_error(
+						"'" + std::string(source) + "': " + std::string(label) +
+						" key must be non-empty without NUL bytes.");
+				}
+			}
+		}
+
+		void validate_save_write_limits(
+			const world::CampaignSave& save,
+			std::string_view source)
+		{
+			require_write_limit(source, save.defeated_npc_ids.size(), codec::k_max_array_items, "defeated_npc_ids");
+			require_write_limit(source, save.earned_badge_club_ids.size(), codec::k_max_array_items, "earned_badge_club_ids");
+			require_valid_map_keys(source, save.collection, codec::k_max_collection_entries, "collection");
+			require_write_limit(source, save.custom_decks.size(), codec::k_max_custom_decks, "custom_decks");
+			for (std::size_t i = 0; i < save.custom_decks.size(); ++i)
+			{
+				const std::string deck_label = "custom_decks[" + std::to_string(i) + "]";
+				require_write_limit(source, save.custom_decks[i].entries.size(), codec::k_max_deck_entries, deck_label + ".cards");
+				require_write_limit(source, save.custom_decks[i].sideboard.size(), codec::k_max_deck_entries, deck_label + ".sideboard");
+			}
+			require_write_limit(source, save.pending_bonus_boosters.size(), codec::k_max_array_items, "pending_bonus_boosters");
+			require_write_limit(source, save.rematch_defeated_npc_ids.size(), codec::k_max_array_items, "rematch_defeated_npc_ids");
+			require_write_limit(source, save.solved_puzzle_ids.size(), codec::k_max_array_items, "solved_puzzle_ids");
+			require_write_limit(source, save.unlocked_achievement_ids.size(), codec::k_max_array_items, "unlocked_achievement_ids");
+			require_write_limit(source, save.active_bounties.size(), codec::k_max_active_bounties, "active_bounties");
+			require_write_limit(source, save.purchased_shop_deals.size(), codec::k_max_array_items, "purchased_shop_deals");
+			require_write_limit(source, save.completed_quest_ids.size(), codec::k_max_array_items, "completed_quest_ids");
+			require_valid_map_keys(source, save.quest_progress, codec::k_max_map_entries, "quest_progress");
+			require_write_limit(source, save.unlocked_cosmetic_ids.size(), codec::k_max_array_items, "unlocked_cosmetic_ids");
+			require_write_limit(source, save.foil_card_ids.size(), codec::k_max_array_items, "foil_card_ids");
+			require_valid_map_keys(source, save.rival_stage_progress, codec::k_max_map_entries, "rival_stage_progress");
+			require_valid_map_keys(source, save.puzzle_best_actions, codec::k_max_map_entries, "puzzle_best_actions");
+			require_write_limit(source, save.ng_plus_badge_club_ids.size(), codec::k_max_array_items, "ng_plus_badge_club_ids");
+			require_write_limit(source, save.completed_lesson_ids.size(), codec::k_max_array_items, "completed_lesson_ids");
+			require_write_limit(source, save.unlocked_secret_npc_ids.size(), codec::k_max_array_items, "unlocked_secret_npc_ids");
+		}
+
 		void rotate_verified_save_backup(
 			const std::string& path,
 			std::string_view expected_pack_id)
@@ -412,27 +677,59 @@ namespace manaclub::game
 			std::error_code ec;
 			const std::filesystem::file_status st =
 				std::filesystem::symlink_status(native, ec);
-			if (ec || st.type() != std::filesystem::file_type::regular)
+			if (ec)
 			{
-				return;
-			}
-			try
-			{
-				std::string existing_text;
-				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
-					path, max_save_json_bytes, max_save_json_nesting_depth, true, &existing_text);
-				const world::CampaignSave existing_save = parse_save_root(existing_doc.root());
-				if (existing_save.pack_id != expected_pack_id)
+				if (is_not_found_error(ec))
 				{
 					return;
 				}
-				const std::string bak_path = codec::backup_path_for(path);
-				labrador::write_json_file(bak_path.c_str(), existing_text);
+				throw std::runtime_error(
+					"Failed to inspect existing save file '" + path + "': " + ec.message());
+			}
+			if (st.type() == std::filesystem::file_type::not_found)
+			{
+				return;
+			}
+			if (st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					"Existing save path '" + path + "' is not a regular file.");
+			}
+
+			std::string existing_text;
+			bool existing_valid = false;
+			try
+			{
+				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
+					path, max_save_json_bytes, max_save_json_nesting_depth, true, &existing_text);
+				const world::CampaignSave existing_save = parse_save_root(existing_doc.root());
+				existing_valid = (existing_save.pack_id == expected_pack_id);
 			}
 			catch (const std::exception&)
 			{
-				// Never overwrite a valid .bak with an unreadable or corrupt primary.
+				existing_valid = false;
 			}
+
+			if (!existing_valid)
+			{
+				// Never overwrite a valid .bak with an unreadable, corrupt, or mismatched primary;
+				// preserve a quarantined copy before the primary file is overwritten.
+				const QuarantineResult quarantine = quarantine_corrupt_file(path);
+				if (quarantine.quarantined)
+				{
+					labrador::sync_user_save_directory();
+				}
+				if (!quarantine.error.empty())
+				{
+					throw std::runtime_error(
+						"Failed to quarantine unreadable save file '" + path + "': " +
+						quarantine.error);
+				}
+				return;
+			}
+
+			const std::string bak_path = codec::backup_path_for(path);
+			labrador::write_json_file(bak_path.c_str(), existing_text);
 		}
 	}
 
@@ -477,34 +774,52 @@ namespace manaclub::game
 	{
 		const std::string path = campaign_save_path(pack_id);
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		const bool has_primary =
-			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
-		ec.clear();
-		const bool has_backup =
-			std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
-		return has_primary || has_backup;
+		const PathProbeResult primary = probe_save_path(path);
+		const PathProbeResult backup = probe_save_path(bak_path);
+		if (primary.exists || backup.exists)
+		{
+			return true;
+		}
+		const std::string probe_errors = combine_probe_errors(path, primary, bak_path, backup);
+		if (!probe_errors.empty())
+		{
+			throw std::runtime_error(probe_errors);
+		}
+		return false;
 	}
 
 	void delete_campaign_save(std::string_view pack_id)
 	{
 		const std::string path = campaign_save_path(pack_id);
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		std::filesystem::remove(labrador::path_from_utf8(path), ec);
-		if (ec)
-		{
-			throw std::runtime_error(
-				"Failed to delete save file '" + path + "': " + ec.message());
-		}
+
+		// Remove backup first so a partial failure cannot resurrect an older .bak snapshot.
 		std::error_code bak_ec;
-		std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
-		if (bak_ec)
+		const bool bak_removed =
+			std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
+		if (bak_ec && !is_not_found_error(bak_ec))
 		{
 			throw std::runtime_error(
 				"Failed to delete save backup '" + bak_path + "': " + bak_ec.message());
 		}
-		labrador::sync_user_save_directory();
+
+		std::error_code ec;
+		const bool primary_removed =
+			std::filesystem::remove(labrador::path_from_utf8(path), ec);
+		if (ec && !is_not_found_error(ec))
+		{
+			if (bak_removed)
+			{
+				labrador::sync_user_save_directory();
+			}
+			throw std::runtime_error(
+				"Failed to delete save file '" + path + "': " + ec.message());
+		}
+
+		if (bak_removed || primary_removed)
+		{
+			labrador::sync_user_save_directory();
+		}
 	}
 
 	world::CampaignSave load_campaign_save(
@@ -518,22 +833,30 @@ namespace manaclub::game
 
 		const std::string path = campaign_save_path(pack.id);
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		const bool has_primary =
-			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
-		ec.clear();
-		const bool has_backup =
-			std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
+		const PathProbeResult primary = probe_save_path(path);
+		const PathProbeResult backup = probe_save_path(bak_path);
+		const std::string primary_probe_error = primary.error.empty()
+			? std::string{}
+			: ("Failed to inspect save file '" + path + "': " + primary.error);
+		const std::string backup_probe_error = backup.error.empty()
+			? std::string{}
+			: ("Failed to inspect save backup '" + bak_path + "': " + backup.error);
+		const std::string probe_errors = combine_probe_errors(path, primary, bak_path, backup);
 
-		if (has_primary)
+		if (primary.exists)
 		{
 			try
 			{
-				return load_and_verify_save_file(path, pack);
+				world::CampaignSave loaded = load_and_verify_save_file(path, pack);
+				if (!backup_probe_error.empty() && out_warning != nullptr)
+				{
+					*out_warning = "Save backup could not be inspected. (" + backup_probe_error + ")";
+				}
+				return loaded;
 			}
 			catch (const std::exception& primary_err)
 			{
-				if (has_backup)
+				if (backup.exists)
 				{
 					try
 					{
@@ -548,55 +871,101 @@ namespace manaclub::game
 					}
 					catch (const std::exception& bak_err)
 					{
+						const QuarantineResult primary_q = quarantine_corrupt_file(path);
+						const QuarantineResult backup_q = quarantine_corrupt_file(bak_path);
+						if (primary_q.quarantined || backup_q.quarantined)
+						{
+							labrador::sync_user_save_directory();
+						}
 						if (out_warning != nullptr)
 						{
 							*out_warning =
-								"Save file and backup were unreadable; starting fresh. (" +
+								"Save file and backup were unreadable; " +
+								format_quarantine_clause(primary_q, &backup_q) +
+								"starting fresh. (" +
 								std::string(primary_err.what()) + " | " + bak_err.what() + ")";
 						}
 						return world::make_default_save(pack);
 					}
 				}
+				const QuarantineResult primary_q = quarantine_corrupt_file(path);
+				if (primary_q.quarantined)
+				{
+					labrador::sync_user_save_directory();
+				}
 				if (out_warning != nullptr)
 				{
+					std::string details = primary_err.what();
+					append_warning_detail(details, backup_probe_error);
+					const std::string header = backup_probe_error.empty()
+						? "Save file was unreadable; "
+						: "Save file was unreadable and backup could not be inspected; ";
 					*out_warning =
-						"Save file was unreadable; starting fresh. (" +
-						std::string(primary_err.what()) + ")";
+						header + format_quarantine_clause(primary_q) +
+						"starting fresh. (" + details + ")";
 				}
 				return world::make_default_save(pack);
 			}
 		}
 
-		if (has_backup)
+		if (backup.exists)
 		{
 			try
 			{
 				world::CampaignSave recovered = load_and_verify_save_file(bak_path, pack);
 				if (out_warning != nullptr)
 				{
-					*out_warning = "Primary save missing; restored backup.";
+					if (!primary_probe_error.empty())
+					{
+						*out_warning =
+							"Primary save could not be inspected; restored backup. (" +
+							primary_probe_error + ")";
+					}
+					else
+					{
+						*out_warning = "Primary save missing; restored backup.";
+					}
 				}
 				return recovered;
 			}
 			catch (const std::exception& bak_err)
 			{
+				const QuarantineResult backup_q = quarantine_corrupt_file(bak_path);
+				if (backup_q.quarantined)
+				{
+					labrador::sync_user_save_directory();
+				}
 				if (out_warning != nullptr)
 				{
+					std::string details;
+					append_warning_detail(details, primary_probe_error);
+					append_warning_detail(details, bak_err.what());
+					const std::string header = primary_probe_error.empty()
+						? "Primary save missing and backup unreadable; "
+						: "Primary save could not be inspected and backup was unreadable; ";
 					*out_warning =
-						"Primary save missing and backup unreadable; starting fresh. (" +
-						std::string(bak_err.what()) + ")";
+						header + format_quarantine_clause(backup_q) +
+						"starting fresh. (" + details + ")";
 				}
 				return world::make_default_save(pack);
 			}
 		}
 
+		if (!probe_errors.empty() && out_warning != nullptr)
+		{
+			*out_warning =
+				"Save files could not be inspected; starting fresh. (" + probe_errors + ")";
+		}
 		return world::make_default_save(pack);
 	}
 
 	void save_campaign_save(const world::CampaignSave& save)
 	{
 		const std::string path = campaign_save_path(save.pack_id);
+		validate_save_write_limits(save, path);
 		const std::string json = serialize_campaign_save(save);
+		codec::check_json_depth_and_size(
+			json, path, max_save_json_bytes, max_save_json_nesting_depth);
 		rotate_verified_save_backup(path, save.pack_id);
 		labrador::write_json_file(path.c_str(), json);
 		labrador::sync_user_save_directory();

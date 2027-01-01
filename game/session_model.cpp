@@ -3,9 +3,12 @@
 #include "engine/core/file_path.h"
 #include "engine/input/keyboard.h"
 #include "game/save_io.h"
+#include "world/puzzle.h"
 
+#include <algorithm>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -239,25 +242,26 @@ namespace manaclub::game
 
 		if (this->persist_active_pack && this->enable_saves)
 		{
-			std::error_code ec;
-			const std::string persisted_path = persisted_active_pack_path();
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(labrador::path_from_utf8(persisted_path), ec);
-			if (!ec && st.type() != std::filesystem::file_type::not_found)
+			try
 			{
-				read_persisted_attempted = true;
-				try
+				std::error_code ec;
+				const std::string persisted_path = persisted_active_pack_path();
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(labrador::path_from_utf8(persisted_path), ec);
+				if (!ec && st.type() != std::filesystem::file_type::not_found)
 				{
+					read_persisted_attempted = true;
 					requested_pack_id = read_persisted_active_pack_id();
 				}
-				catch (const std::exception& err)
-				{
-					read_persisted_failed = true;
-					append_detail(
-						failure_reasons,
-						"Failed to read persisted active_pack.json (" +
-							std::string(err.what()) + ")");
-				}
+			}
+			catch (const std::exception& err)
+			{
+				read_persisted_attempted = true;
+				read_persisted_failed = true;
+				append_detail(
+					failure_reasons,
+					"Failed to read persisted active_pack.json (" +
+						std::string(err.what()) + ")");
 			}
 		}
 
@@ -454,16 +458,48 @@ namespace manaclub::game
 		bool next_has_save = this->has_existing_save;
 		if (this->enable_saves)
 		{
-			next_has_save = campaign_save_exists(next_pack.id);
+			try
+			{
+				next_has_save = campaign_save_exists(next_pack.id);
+			}
+			catch (const std::exception& err)
+			{
+				this->set_warning("Reload save check failed: " + std::string(err.what()));
+				return false;
+			}
 		}
 		const bool next_has_resume =
 			probe_resume_for_pack(next_pack, this->enable_saves, warnings);
+
+		bool rescan_ok = false;
+		std::vector<StagedPackInfo> next_available_packs;
+		if (!this->content_root.empty() || !this->extra_packs_dir.empty())
+		{
+			try
+			{
+				next_available_packs = discover_staged_packs(
+					this->content_root,
+					this->extra_packs_dir,
+					this->include_default_pack_roots);
+				rescan_ok = true;
+			}
+			catch (const std::exception& err)
+			{
+				append_detail(
+					warnings,
+					"Failed to rescan pack roots: " + std::string(err.what()));
+			}
+		}
 
 		this->active_pack_id = next_pack.id;
 		this->pack = std::move(next_pack);
 		this->save = std::move(next_save);
 		this->has_existing_save = next_has_save;
 		this->has_resume_snapshot = next_has_resume;
+		if (rescan_ok)
+		{
+			this->available_packs = std::move(next_available_packs);
+		}
 		this->set_warning(std::move(warnings));
 		return true;
 	}
@@ -586,9 +622,31 @@ namespace manaclub::game
 		{
 			this->has_resume_snapshot = resume_snapshot_exists(this->pack.id);
 		}
+		catch (const std::exception& err)
+		{
+			this->has_resume_snapshot = false;
+			try
+			{
+				this->set_warning(
+					"Failed to inspect resume snapshot for pack '" +
+					this->pack.id + "': " + err.what());
+			}
+			catch (...)
+			{
+			}
+		}
 		catch (...)
 		{
 			this->has_resume_snapshot = false;
+			try
+			{
+				this->set_warning(
+					"Failed to inspect resume snapshot for pack '" +
+					this->pack.id + "': unknown error");
+			}
+			catch (...)
+			{
+			}
 		}
 	}
 
@@ -640,11 +698,55 @@ namespace manaclub::game
 	void SessionModel::start_new_game_with_starter(const std::string& starter_deck_id)
 	{
 		const UserPrefs prefs = capture_user_prefs(this->save);
+		std::vector<std::string> completed_lessons;
+		int lesson_reward_total = 0;
+		for (const std::string& lesson_id : this->save.completed_lesson_ids)
+		{
+			const world::LessonDef* lesson = world::find_lesson(lesson_id);
+			if (lesson == nullptr ||
+				std::find(completed_lessons.begin(), completed_lessons.end(), lesson->id) !=
+					completed_lessons.end())
+			{
+				continue;
+			}
+			completed_lessons.push_back(lesson->id);
+			const int reward = std::max(0, lesson->reward_currency);
+			if (lesson_reward_total > std::numeric_limits<int>::max() - reward)
+			{
+				lesson_reward_total = std::numeric_limits<int>::max();
+			}
+			else
+			{
+				lesson_reward_total += reward;
+			}
+		}
+
 		this->save = world::make_new_game_save(this->pack, starter_deck_id);
 		restore_user_prefs(this->save, prefs);
+		this->save.completed_lesson_ids = std::move(completed_lessons);
+		if (lesson_reward_total > 0)
+		{
+			if (this->save.currency > std::numeric_limits<int>::max() - lesson_reward_total)
+			{
+				this->save.currency = std::numeric_limits<int>::max();
+			}
+			else
+			{
+				this->save.currency += lesson_reward_total;
+			}
+		}
 		this->victory_shown_this_session = false;
 		this->last_lost_npc_id.clear();
 		this->persist_save();
+		try
+		{
+			this->clear_resume();
+		}
+		catch (const std::exception& err)
+		{
+			this->append_warning(
+				"Failed to clear previous resume snapshot: " + std::string(err.what()));
+		}
 	}
 
 	void SessionModel::reset_save()
@@ -653,14 +755,17 @@ namespace manaclub::game
 		if (this->enable_saves)
 		{
 			delete_campaign_save(this->pack.id);
-			clear_resume_snapshot(this->pack.id);
 		}
 		this->save = world::make_default_save(this->pack);
 		restore_user_prefs(this->save, prefs);
 		this->has_existing_save = false;
-		this->has_resume_snapshot = false;
 		this->victory_shown_this_session = false;
 		this->last_lost_npc_id.clear();
+		if (this->enable_saves)
+		{
+			clear_resume_snapshot(this->pack.id);
+		}
+		this->has_resume_snapshot = false;
 	}
 
 	UiInputSnapshot SessionModel::poll_ui_input(

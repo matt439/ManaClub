@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -390,7 +391,11 @@ namespace manaclub::world
 				{
 					if (existing.card_id == entry.card_id)
 					{
-						existing.count += entry.count;
+						const std::int64_t sum =
+							static_cast<std::int64_t>(existing.count) +
+							static_cast<std::int64_t>(entry.count);
+						existing.count = static_cast<int>(
+							std::min<std::int64_t>(sum, std::numeric_limits<int>::max()));
 						found = true;
 						break;
 					}
@@ -406,15 +411,18 @@ namespace manaclub::world
 		std::vector<std::string> expand_deck_entries(const std::vector<DeckEntry>& entries)
 		{
 			std::vector<std::string> expanded;
+			constexpr std::size_t max_expanded =
+				static_cast<std::size_t>(max_total_deck_cards_cap);
 			for (const DeckEntry& entry : entries)
 			{
-				if (entry.count > 0)
+				if (entry.count <= 0 || expanded.size() >= max_expanded)
 				{
-					expanded.insert(
-						expanded.end(),
-						static_cast<std::size_t>(entry.count),
-						entry.card_id);
+					continue;
 				}
+				const std::size_t remaining = max_expanded - expanded.size();
+				const std::size_t to_add =
+					std::min(static_cast<std::size_t>(entry.count), remaining);
+				expanded.insert(expanded.end(), to_add, entry.card_id);
 			}
 			return expanded;
 		}
@@ -425,41 +433,56 @@ namespace manaclub::world
 			const PackData& pack)
 		{
 			LimitedDeckValidationResult result;
-			std::map<std::string, int> pool_counts;
+			const int max_cards = max_total_deck_cards(pack);
+			const std::int64_t max_cards_i64 = static_cast<std::int64_t>(max_cards);
+			std::map<std::string, std::int64_t> pool_counts;
 			for (const std::string& id : pool)
 			{
 				++pool_counts[id];
 			}
 
-			std::map<std::string, int> deck_counts;
-			int total_cards = 0;
+			std::map<std::string, std::int64_t> deck_counts;
+			std::int64_t total_cards = 0;
 
 			for (const DeckEntry& entry : entries)
 			{
 				if (entry.count < 1)
 				{
-					result.total_cards = total_cards;
+					result.total_cards = static_cast<int>(
+						std::min<std::int64_t>(total_cards, max_cards_i64));
 					result.error = "Card '" + entry.card_id + "' count must be at least 1.";
 					return result;
 				}
 				const rules::CardDef* card = find_card(pack, entry.card_id);
 				if (card == nullptr)
 				{
-					result.total_cards = total_cards;
+					result.total_cards = static_cast<int>(
+						std::min<std::int64_t>(total_cards, max_cards_i64));
 					result.error = "Unknown card '" + entry.card_id + "'.";
 					return result;
 				}
 				if (card->is_token)
 				{
-					result.total_cards = total_cards;
+					result.total_cards = static_cast<int>(
+						std::min<std::int64_t>(total_cards, max_cards_i64));
 					result.error = "Token card '" + card->name + "' cannot be added to a deck.";
 					return result;
 				}
-				deck_counts[entry.card_id] += entry.count;
-				total_cards += entry.count;
+				const std::int64_t entry_count = static_cast<std::int64_t>(entry.count);
+				if (entry_count > max_cards_i64 || total_cards > max_cards_i64 - entry_count)
+				{
+					const std::int64_t overflowed_total = total_cards + entry_count;
+					result.total_cards = static_cast<int>(
+						std::min<std::int64_t>(overflowed_total, std::numeric_limits<int>::max()));
+					result.error = "Deck exceeds maximum size of " +
+						std::to_string(max_cards) + " cards.";
+					return result;
+				}
+				deck_counts[entry.card_id] += entry_count;
+				total_cards += entry_count;
 			}
 
-			result.total_cards = total_cards;
+			result.total_cards = static_cast<int>(total_cards);
 			for (const auto& [card_id, count] : deck_counts)
 			{
 				const rules::CardDef* card = find_card(pack, card_id);
@@ -468,7 +491,7 @@ namespace manaclub::world
 					continue;
 				}
 				const auto found = pool_counts.find(card_id);
-				const int available = (found != pool_counts.end()) ? found->second : 0;
+				const std::int64_t available = (found != pool_counts.end()) ? found->second : 0;
 				if (count > available)
 				{
 					result.error = "Deck needs " + std::to_string(count) + " copies of '" +
@@ -477,7 +500,7 @@ namespace manaclub::world
 				}
 			}
 
-			if (total_cards < pack.min_deck_size)
+			if (total_cards < static_cast<std::int64_t>(pack.min_deck_size))
 			{
 				result.error = "Deck has " + std::to_string(total_cards) +
 					" cards (minimum " + std::to_string(pack.min_deck_size) + ").";
@@ -537,6 +560,44 @@ namespace manaclub::world
 			return deck;
 		}
 
+		void enforce_singleton_boundary_gap(
+			std::vector<std::string>& cycle_deck,
+			const std::vector<std::string>& prev_cycle,
+			std::size_t min_distance)
+		{
+			const std::size_t n = cycle_deck.size();
+			if (n <= 1 || prev_cycle.size() != n || min_distance <= 1)
+			{
+				return;
+			}
+			const std::size_t gap = std::min(min_distance, n);
+			std::map<std::string, std::size_t> prev_pos;
+			for (std::size_t i = 0; i < n; ++i)
+			{
+				prev_pos.emplace(prev_cycle[i], i);
+			}
+			// Keep every card from prev_cycle at least `gap` positions away from its
+			// next occurrence so slices of length <= gap spanning a cycle boundary
+			// contain no duplicate cards while preserving full-epoch uniqueness.
+			for (std::size_t j = 0; j < gap - 1; ++j)
+			{
+				const std::size_t min_allowed_dist = gap - j;
+				for (std::size_t k = j; k < n; ++k)
+				{
+					const auto it = prev_pos.find(cycle_deck[k]);
+					const std::size_t prev_i = (it != prev_pos.end()) ? it->second : 0;
+					if ((n - prev_i) >= min_allowed_dist)
+					{
+						if (k != j)
+						{
+							std::swap(cycle_deck[j], cycle_deck[k]);
+						}
+						break;
+					}
+				}
+			}
+		}
+
 		std::vector<std::string> deal_cube_slice(
 			const PackData& pack,
 			const LimitedCubeDef& cube,
@@ -549,57 +610,77 @@ namespace manaclub::world
 			{
 				return out;
 			}
-			const std::vector<std::string> base = build_shuffled_cube_deck(pack, cube, seed);
+			std::vector<std::string> base = build_shuffled_cube_deck(pack, cube, seed);
 			if (base.empty())
 			{
 				return out;
 			}
+			const std::size_t deck_size = base.size();
+			if (offset > std::numeric_limits<std::size_t>::max() - count)
+			{
+				return out;
+			}
+			const std::size_t end_index = offset + count;
+			const std::size_t first_cycle = offset / deck_size;
+			const std::size_t last_cycle = (end_index - 1) / deck_size;
+
 			out.reserve(count);
-			std::size_t cursor = offset;
-			std::size_t current_cycle = cursor / base.size();
-			std::vector<std::string> cycle_deck = (current_cycle == 0)
-				? base
-				: build_shuffled_cube_deck(
-					pack, cube, mix_seed(seed, static_cast<std::uint64_t>(current_cycle)));
-			const auto load_cycle = [&](std::size_t cycle)
+			if (!cube.singleton)
 			{
-				if (cycle != current_cycle)
+				for (std::size_t cycle = first_cycle; cycle <= last_cycle; ++cycle)
 				{
-					current_cycle = cycle;
-					cycle_deck = build_shuffled_cube_deck(
-						pack, cube, mix_seed(seed, static_cast<std::uint64_t>(current_cycle)));
-				}
-			};
-			if (cube.singleton)
-			{
-				// Keep each epoch of up to base.size() dealt cards strictly duplicate-free,
-				// even across cycle boundaries; clear only once all unique cube cards appear.
-				std::set<std::string> seen_in_epoch;
-				for (std::size_t i = 0; i < count; ++i)
-				{
-					if (seen_in_epoch.size() >= base.size())
+					const std::vector<std::string> cycle_deck = (cycle == 0)
+						? base
+						: build_shuffled_cube_deck(
+							pack, cube, mix_seed(seed, static_cast<std::uint64_t>(cycle)));
+					const std::size_t cycle_start = cycle * deck_size;
+					const std::size_t copy_begin = (offset > cycle_start)
+						? (offset - cycle_start)
+						: 0;
+					const std::size_t copy_end = std::min(deck_size, end_index - cycle_start);
+					for (std::size_t i = copy_begin; i < copy_end; ++i)
 					{
-						seen_in_epoch.clear();
-					}
-					while (true)
-					{
-						load_cycle(cursor / base.size());
-						const std::string& candidate = cycle_deck[cursor % base.size()];
-						++cursor;
-						if (seen_in_epoch.insert(candidate).second)
-						{
-							out.push_back(candidate);
-							break;
-						}
+						out.push_back(cycle_deck[i]);
 					}
 				}
 				return out;
 			}
-			for (std::size_t i = 0; i < count; ++i)
+
+			// Generate one continuous sequence of unique-per-epoch cycles from cycle 0 so
+			// independent seat/pack slices never collide or skip cards across boundaries.
+			// Separate consecutive cycles by cube.pack_size when smaller than the cube so
+			// draft packs crossing a cycle boundary remain duplicate-free as well.
+			const std::size_t min_distance =
+				(cube.pack_size > 0 && static_cast<std::size_t>(cube.pack_size) < deck_size)
+					? static_cast<std::size_t>(cube.pack_size)
+					: 1;
+			std::vector<std::string> prev_cycle;
+			std::vector<std::string> cycle_deck;
+			for (std::size_t cycle = 0; cycle <= last_cycle; ++cycle)
 			{
-				load_cycle(cursor / base.size());
-				out.push_back(cycle_deck[cursor % base.size()]);
-				++cursor;
+				if (cycle == 0)
+				{
+					cycle_deck = std::move(base);
+				}
+				else
+				{
+					cycle_deck = build_shuffled_cube_deck(
+						pack, cube, mix_seed(seed, static_cast<std::uint64_t>(cycle)));
+					enforce_singleton_boundary_gap(cycle_deck, prev_cycle, min_distance);
+				}
+				if (cycle >= first_cycle)
+				{
+					const std::size_t cycle_start = cycle * deck_size;
+					const std::size_t copy_begin = (offset > cycle_start)
+						? (offset - cycle_start)
+						: 0;
+					const std::size_t copy_end = std::min(deck_size, end_index - cycle_start);
+					for (std::size_t i = copy_begin; i < copy_end; ++i)
+					{
+						out.push_back(cycle_deck[i]);
+					}
+				}
+				prev_cycle = std::move(cycle_deck);
 			}
 			return out;
 		}

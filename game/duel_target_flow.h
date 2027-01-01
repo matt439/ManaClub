@@ -288,7 +288,7 @@ namespace manaclub::game
 			int player,
 			const rules::CardDef& def,
 			const rules::Target& primary,
-			const rules::Target& secondary) const noexcept;
+			const rules::Target& secondary) const;
 
 		PendingCastState state_{};
 	};

@@ -10,6 +10,7 @@
 #include <Windows.h>
 #endif
 
+#include <cstddef>
 #include <exception>
 #include <memory>
 #include <string>
@@ -17,6 +18,127 @@
 
 namespace
 {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+	bool has_headless_flag(std::wstring_view command_line) noexcept
+	{
+		std::size_t i = 0;
+		const std::size_t n = command_line.size();
+		bool skip_next_value = false;
+		while (i < n)
+		{
+			while (i < n && (command_line[i] == L' ' || command_line[i] == L'\t' ||
+				command_line[i] == L'\r' || command_line[i] == L'\n'))
+			{
+				++i;
+			}
+			if (i >= n)
+			{
+				break;
+			}
+			const std::size_t start = i;
+			bool in_quotes = false;
+			while (i < n)
+			{
+				const wchar_t ch = command_line[i];
+				if (ch == L'\\')
+				{
+					std::size_t backslashes = 0;
+					while (i < n && command_line[i] == L'\\')
+					{
+						++backslashes;
+						++i;
+					}
+					if (i < n && command_line[i] == L'"')
+					{
+						if ((backslashes % 2u) == 0u)
+						{
+							in_quotes = !in_quotes;
+						}
+						++i;
+					}
+					continue;
+				}
+				if (ch == L'"')
+				{
+					if (in_quotes && i + 1 < n && command_line[i + 1] == L'"')
+					{
+						i += 2;
+					}
+					else
+					{
+						in_quotes = !in_quotes;
+						++i;
+					}
+					continue;
+				}
+				if (!in_quotes && (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n'))
+				{
+					break;
+				}
+				++i;
+			}
+			std::wstring_view token = command_line.substr(start, i - start);
+			if (skip_next_value)
+			{
+				skip_next_value = false;
+				continue;
+			}
+			if (token.size() >= 2u && token.front() == L'"' && token.back() == L'"')
+			{
+				token = token.substr(1u, token.size() - 2u);
+			}
+			if (token == L"--packs-dir" || token == L"--golden-dir" || token == L"--golden-report")
+			{
+				skip_next_value = true;
+				continue;
+			}
+			if (token == L"--smoke-test" || token == L"--golden-check" || token == L"--golden-update")
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+#else
+	bool has_headless_flag(int argc, const char* const* argv) noexcept
+	{
+		if (argv == nullptr)
+		{
+			return false;
+		}
+		bool skip_next_value = false;
+		for (int i = 1; i < argc; ++i)
+		{
+			if (argv[i] == nullptr)
+			{
+				continue;
+			}
+			if (skip_next_value)
+			{
+				skip_next_value = false;
+				continue;
+			}
+			const std::string_view token(argv[i]);
+			if (token == "--packs-dir" || token == "--golden-dir" || token == "--golden-report")
+			{
+				skip_next_value = true;
+				continue;
+			}
+			if (token == "--smoke-test")
+			{
+				return true;
+			}
+#if !defined(__EMSCRIPTEN__)
+			if (token == "--golden-check" || token == "--golden-update")
+			{
+				return true;
+			}
+#endif
+		}
+		return false;
+	}
+#endif
+
 	int run_manaclub(const manaclub::game::StartupArgs& args)
 	{
 		const bool smoke_test = args.smoke_test;
@@ -42,6 +164,10 @@ namespace
 			std::string prefs_warning;
 			const manaclub::game::DesktopPrefs prefs =
 				manaclub::game::load_desktop_prefs(&prefs_warning);
+			if (!prefs_warning.empty())
+			{
+				manaclub::game::record_diagnostics_line(prefs_warning);
+			}
 			options.client_size = labrador::Vector2I(prefs.client_width, prefs.client_height);
 			options.fullscreen = prefs.fullscreen;
 			options.vsync = prefs.vsync;
@@ -119,18 +245,20 @@ namespace
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
 	_In_ LPWSTR command_line, _In_ int)
 {
+	const std::wstring_view raw_command_line = (command_line != nullptr) ? command_line : L"";
+	const bool show_dialog = !has_headless_flag(raw_command_line);
 	manaclub::game::init_diagnostics_log();
 	try
 	{
-		const manaclub::game::StartupArgs args = manaclub::game::parse_startup_args(
-			command_line != nullptr ? command_line : L"");
+		const manaclub::game::StartupArgs args =
+			manaclub::game::parse_startup_args(raw_command_line);
 		return run_manaclub(args);
 	}
 	catch (const std::exception& err)
 	{
 		manaclub::game::record_fatal_error(
 			err.what(), manaclub::game::diagnostics_active_pack());
-		labrador::report_startup_error("Startup error", err.what(), true);
+		labrador::report_startup_error("Startup error", err.what(), show_dialog);
 		manaclub::game::shutdown_diagnostics_log();
 		return 1;
 	}
@@ -139,7 +267,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
 		constexpr std::string_view unknown_message = "unknown non-standard exception";
 		manaclub::game::record_fatal_error(
 			unknown_message, manaclub::game::diagnostics_active_pack());
-		labrador::report_startup_error("Startup error", unknown_message, true);
+		labrador::report_startup_error("Startup error", unknown_message, show_dialog);
 		manaclub::game::shutdown_diagnostics_log();
 		return 1;
 	}
@@ -147,6 +275,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
 #else
 int main(int argc, char** argv)
 {
+	const bool show_dialog = !has_headless_flag(argc, argv);
 	manaclub::game::init_diagnostics_log();
 	try
 	{
@@ -156,7 +285,7 @@ int main(int argc, char** argv)
 	{
 		manaclub::game::record_fatal_error(
 			err.what(), manaclub::game::diagnostics_active_pack());
-		labrador::report_startup_error("Startup error", err.what(), true);
+		labrador::report_startup_error("Startup error", err.what(), show_dialog);
 #if !defined(__EMSCRIPTEN__)
 		manaclub::game::shutdown_diagnostics_log();
 #endif
@@ -167,7 +296,7 @@ int main(int argc, char** argv)
 		constexpr std::string_view unknown_message = "unknown non-standard exception";
 		manaclub::game::record_fatal_error(
 			unknown_message, manaclub::game::diagnostics_active_pack());
-		labrador::report_startup_error("Startup error", unknown_message, true);
+		labrador::report_startup_error("Startup error", unknown_message, show_dialog);
 #if !defined(__EMSCRIPTEN__)
 		manaclub::game::shutdown_diagnostics_log();
 #endif

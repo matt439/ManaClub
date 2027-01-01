@@ -13,8 +13,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <exception>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -362,6 +364,40 @@ namespace manaclub::game
 			return session->assets.draw_card_frame(list, resources, "default", dst);
 		}
 
+		std::uint64_t splitmix64(std::uint64_t x) noexcept
+		{
+			x += 0x9E3779B97F4A7C15ULL;
+			x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+			x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
+			return x ^ (x >> 31U);
+		}
+
+		std::uint64_t sample_startup_entropy_seed() noexcept
+		{
+			std::uint64_t seed = 0xD1B54A32D192ED03ULL;
+			const auto now_sys = std::chrono::system_clock::now().time_since_epoch();
+			const auto now_steady = std::chrono::steady_clock::now().time_since_epoch();
+			seed ^= splitmix64(static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(now_sys).count()));
+			seed ^= splitmix64(static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(now_steady).count()) +
+				0x9E3779B97F4A7C15ULL);
+			try
+			{
+				std::random_device rd;
+				const std::uint64_t r0 = static_cast<std::uint64_t>(rd());
+				const std::uint64_t r1 = static_cast<std::uint64_t>(rd());
+				seed ^= splitmix64((r0 << 32U) ^ r1);
+			}
+			catch (...)
+			{
+				// Fall back to clock-based entropy if random_device is unavailable.
+			}
+			seed = splitmix64(seed);
+			return (seed != 0ULL) ? seed : 1001ULL;
+		}
+
+#if !defined(__EMSCRIPTEN__)
 		bool detect_user_gesture(const labrador::Application& app) noexcept
 		{
 			if (const labrador::Keyboard* keyboard = app.keyboard(); keyboard != nullptr)
@@ -412,6 +448,7 @@ namespace manaclub::game
 
 			return false;
 		}
+#endif
 	}
 
 	void set_startup_extra_packs_dir(std::string dir)
@@ -496,6 +533,10 @@ namespace manaclub::game
 			labrador::executable_directory(),
 			saves_enabled,
 			labrador::prefers_reduced_motion());
+		if (saves_enabled)
+		{
+			this->model.next_seed = sample_startup_entropy_seed();
+		}
 		set_diagnostics_active_pack(this->model.active_pack_id);
 		if (!prefs_warning.empty())
 		{
@@ -607,6 +648,10 @@ namespace manaclub::game
 			{
 				this->model.clear_warning();
 			}
+			else
+			{
+				this->model.set_warning(prev_warning);
+			}
 			throw;
 		}
 
@@ -651,6 +696,7 @@ namespace manaclub::game
 		const world::CampaignSave prev_save = this->model.save;
 		const bool prev_has_save = this->model.has_existing_save;
 		const bool prev_has_resume = this->model.has_resume_snapshot;
+		const std::vector<StagedPackInfo> prev_available_packs = this->model.available_packs;
 		const PaletteColours prev_palette = this->palette;
 		const bool prev_colorblind = colorblind_mode();
 		const bool prev_high_contrast = high_contrast_mode();
@@ -671,6 +717,7 @@ namespace manaclub::game
 		}
 
 		std::string rescan_warning = this->model.last_warning();
+		this->audio.reset_bgm_state();
 		try
 		{
 			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
@@ -683,6 +730,7 @@ namespace manaclub::game
 			this->model.save = prev_save;
 			this->model.has_existing_save = prev_has_save;
 			this->model.has_resume_snapshot = prev_has_resume;
+			this->model.available_packs = prev_available_packs;
 			this->palette = prev_palette;
 			set_colorblind_mode(prev_colorblind);
 			set_high_contrast_mode(prev_high_contrast);
@@ -706,19 +754,6 @@ namespace manaclub::game
 			this->audio.play_sfx(SfxId::ui_back);
 			this->app->reset_elapsed_time();
 			return false;
-		}
-
-		try
-		{
-			this->model.refresh_available_packs();
-		}
-		catch (const std::exception& err)
-		{
-			if (!rescan_warning.empty())
-			{
-				rescan_warning += " | ";
-			}
-			rescan_warning += "Failed to rescan pack roots: " + std::string(err.what());
 		}
 
 		this->apply_accessibility_settings();
@@ -820,6 +855,10 @@ namespace manaclub::game
 		else if (this->model.save.high_contrast)
 		{
 			this->palette = apply_high_contrast(this->palette);
+		}
+		else
+		{
+			this->palette = PaletteColours{};
 		}
 		if (this->app != nullptr)
 		{
@@ -1105,9 +1144,20 @@ namespace manaclub::game
 #if defined(__EMSCRIPTEN__)
 		this->set_focus_muted(g_web_focus_muted.load(std::memory_order_relaxed));
 #endif
-		if (this->app != nullptr && !this->audio.unlocked() && detect_user_gesture(*this->app))
+		if (this->app != nullptr && !this->audio.unlocked())
 		{
-			this->audio.notify_user_gesture();
+#if defined(__EMSCRIPTEN__)
+			const labrador::AudioDevice* device = this->app->audio_device();
+			if (device != nullptr && device->unlocked())
+			{
+				this->audio.notify_user_gesture();
+			}
+#else
+			if (detect_user_gesture(*this->app))
+			{
+				this->audio.notify_user_gesture();
+			}
+#endif
 		}
 #if defined(__EMSCRIPTEN__)
 		if (this->app != nullptr &&
@@ -1281,6 +1331,7 @@ namespace manaclub::game
 				this->desktop_prefs_.client_width = w;
 				this->desktop_prefs_.client_height = h;
 				this->mark_desktop_prefs_dirty();
+				this->sync_post_fx();
 			}
 		}
 

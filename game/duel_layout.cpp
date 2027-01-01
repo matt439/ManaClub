@@ -171,11 +171,17 @@ namespace manaclub::game
 		}
 		else
 		{
-			gap = 3.0f;
-			tile_w = std::max(
-				28.0f,
-				std::floor((276.0f - static_cast<float>(max_slots - 1) * gap) /
-					static_cast<float>(max_slots)));
+			constexpr float max_row_width = 276.0f;
+			gap = (max_slots <= 9) ? 3.0f : ((max_slots <= 18) ? 2.0f : 1.0f);
+			if (static_cast<float>(max_slots) + static_cast<float>(max_slots - 1) * gap > max_row_width)
+			{
+				gap = 0.0f;
+			}
+			const float avail_w = max_row_width - static_cast<float>(max_slots - 1) * gap;
+			const float fitted_w = std::floor(avail_w / static_cast<float>(max_slots));
+			tile_w = (fitted_w >= 1.0f)
+				? fitted_w
+				: (max_row_width / static_cast<float>(max_slots));
 		}
 
 		const float total_w =
@@ -352,7 +358,19 @@ namespace manaclub::game
 		constexpr float card_h = duel_hand_card_height;
 		const float min_y = layout.hand_area.y;
 		const float max_y = std::max(min_y, layout.bottom_bar.y - card_h - 2.0f);
-		const float raise_px = (layout.hand_area.height < 148.0f) ? 14.0f : 18.0f;
+		const float slack_y = std::max(0.0f, max_y - min_y);
+		float raise_px = 18.0f;
+		if (layout.hand_area.height < 136.0f)
+		{
+			raise_px = std::clamp(std::floor(slack_y * 0.5f), 0.0f, 14.0f);
+		}
+		else if (layout.hand_area.height < 148.0f)
+		{
+			raise_px = 14.0f;
+		}
+		const float top_offset = (layout.hand_area.height < 136.0f)
+			? std::clamp(std::floor(slack_y * 0.2f), 0.0f, 4.0f)
+			: 4.0f;
 
 		const std::optional<std::size_t> valid_sel =
 			(selected_index.has_value() && *selected_index < hand_size)
@@ -371,9 +389,10 @@ namespace manaclub::game
 			layout_hand_row_x(n, sel_in_row, row_xs);
 
 			// Keep unselected base low enough that raised cards clear tutorial/puzzle banners on 288x512.
+			const float lo = std::min(min_y + raise_px, max_y);
 			const float base_y = std::clamp(
 				layout.bottom_bar.y - 108.0f,
-				min_y + raise_px,
+				lo,
 				max_y);
 			for (int i = 0; i < n; ++i)
 			{
@@ -395,7 +414,7 @@ namespace manaclub::game
 		const int n = static_cast<int>(hand_size);
 		const int top_count = (n + 1) / 2;
 		const int bot_count = n - top_count;
-		const float top_y = std::clamp(min_y + 4.0f, min_y, max_y);
+		const float top_y = std::clamp(min_y + top_offset, min_y, max_y);
 		const float bot_y = max_y;
 
 		const std::optional<int> sel_top =
@@ -406,7 +425,7 @@ namespace manaclub::game
 		for (int i = 0; i < top_count; ++i)
 		{
 			const bool is_selected = sel_top.has_value() && *sel_top == i;
-			const float y = std::clamp(is_selected ? (top_y - 4.0f) : top_y, min_y, max_y);
+			const float y = std::clamp(is_selected ? (top_y - top_offset) : top_y, min_y, max_y);
 			rects.emplace_back(row_xs[static_cast<std::size_t>(i)], y, card_w, card_h);
 		}
 

@@ -28,6 +28,9 @@ namespace manaclub::game
 	{
 		if (reduce_motion)
 		{
+			this->lunges_.clear();
+			this->projectiles_.clear();
+			this->particles_.clear();
 			this->card_flights_.clear();
 			this->clash_rings_.clear();
 			this->saga_flips_.clear();
@@ -54,24 +57,24 @@ namespace manaclub::game
 			}
 		};
 
-		decay_vec(this->lunges_);
-		for (std::size_t i = this->projectiles_.size(); i > 0; --i)
-		{
-			DuelProjectile& pr = this->projectiles_[i - 1];
-			if (pr.delay > 0.0f)
-			{
-				pr.delay = std::max(0.0f, pr.delay - dt);
-				continue;
-			}
-			pr.timer -= dt;
-			if (pr.timer <= 0.0f)
-			{
-				this->projectiles_.erase(this->projectiles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
-			}
-		}
 		decay_vec(this->floating_texts_);
 		if (!reduce_motion)
 		{
+			decay_vec(this->lunges_);
+			for (std::size_t i = this->projectiles_.size(); i > 0; --i)
+			{
+				DuelProjectile& pr = this->projectiles_[i - 1];
+				if (pr.delay > 0.0f)
+				{
+					pr.delay = std::max(0.0f, pr.delay - dt);
+					continue;
+				}
+				pr.timer -= dt;
+				if (pr.timer <= 0.0f)
+				{
+					this->projectiles_.erase(this->projectiles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+				}
+			}
 			decay_vec(this->card_flights_);
 			decay_vec(this->clash_rings_);
 			decay_vec(this->exile_implosions_);
@@ -89,24 +92,24 @@ namespace manaclub::game
 				if (progress >= 0.5f && !sf.burst_spawned)
 				{
 					sf.burst_spawned = true;
-					this->spawn_burst(sf.center, sf.sparkle_colour, 10, 48.0f);
+					this->spawn_burst(sf.center, sf.sparkle_colour, 10, 48.0f, false);
 				}
 			}
-		}
 
-		for (std::size_t i = this->particles_.size(); i > 0; --i)
-		{
-			DuelParticle& p = this->particles_[i - 1];
-			p.timer -= dt;
-			if (p.timer <= 0.0f)
+			for (std::size_t i = this->particles_.size(); i > 0; --i)
 			{
-				this->particles_.erase(this->particles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
-				continue;
+				DuelParticle& p = this->particles_[i - 1];
+				p.timer -= dt;
+				if (p.timer <= 0.0f)
+				{
+					this->particles_.erase(this->particles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					continue;
+				}
+				p.pos.x += p.vel.x * dt;
+				p.pos.y += p.vel.y * dt;
+				p.vel.x *= std::max(0.0f, 1.0f - 3.2f * dt);
+				p.vel.y *= std::max(0.0f, 1.0f - 3.2f * dt);
 			}
-			p.pos.x += p.vel.x * dt;
-			p.pos.y += p.vel.y * dt;
-			p.vel.x *= std::max(0.0f, 1.0f - 3.2f * dt);
-			p.vel.y *= std::max(0.0f, 1.0f - 3.2f * dt);
 		}
 
 		if (this->banner_timer_ > 0.0f)
@@ -117,26 +120,32 @@ namespace manaclub::game
 		if (!reduce_motion && this->shake_timer_ > 0.0f)
 		{
 			this->shake_timer_ = std::max(0.0f, this->shake_timer_ - dt);
+			if (this->shake_timer_ <= 0.0f)
+			{
+				this->shake_intensity_ = 0.0f;
+			}
 		}
 	}
 
 	void DuelVfxState::trigger_shake(float intensity, float duration, bool reduce_motion) noexcept
 	{
-		if (reduce_motion || intensity <= 0.0f || duration <= 0.0f)
+		if (reduce_motion || !std::isfinite(intensity) || !std::isfinite(duration) ||
+			intensity <= 0.0f || duration <= 0.0f)
 		{
 			return;
 		}
 		this->shake_intensity_ = std::max(this->shake_intensity_, std::min(6.0f, intensity));
-		this->shake_duration_ = std::max(0.05f, duration);
 		this->shake_timer_ = std::max(this->shake_timer_, duration);
+		this->shake_duration_ = std::max(0.05f, this->shake_timer_);
 	}
 
 	void DuelVfxState::trigger_lunge(
 		int instance_id,
 		const labrador::Vector2F& offset,
-		float duration)
+		float duration,
+		bool reduce_motion)
 	{
-		if (duration <= 0.0f)
+		if (reduce_motion || duration <= 0.0f)
 		{
 			return;
 		}
@@ -158,9 +167,10 @@ namespace manaclub::game
 		const labrador::Vector2F& to,
 		const labrador::Colour& colour,
 		float duration,
-		float size)
+		float size,
+		bool reduce_motion)
 	{
-		if (duration <= 0.0f)
+		if (reduce_motion || duration <= 0.0f)
 		{
 			return;
 		}
@@ -185,8 +195,13 @@ namespace manaclub::game
 		const labrador::Vector2F& center,
 		const labrador::Colour& colour,
 		int count,
-		float speed)
+		float speed,
+		bool reduce_motion)
 	{
+		if (reduce_motion)
+		{
+			return;
+		}
 		constexpr float two_pi = 6.2831853f;
 		const int safe_count = std::clamp(count, 1, 24);
 		for (int i = 0; i < safe_count; ++i)
@@ -451,7 +466,7 @@ namespace manaclub::game
 		{
 			return labrador::Vector2F::zero;
 		}
-		const float ratio = this->shake_timer_ / this->shake_duration_;
+		const float ratio = std::clamp(this->shake_timer_ / this->shake_duration_, 0.0f, 1.0f);
 		const float amp = this->shake_intensity_ * ratio;
 		return labrador::Vector2F(
 			std::round(std::sin(this->elapsed_ * 62.0f) * amp),

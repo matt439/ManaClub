@@ -134,6 +134,8 @@ namespace manaclub::game
 		bool show_act_badge = false;
 		bool foiled = false;
 		labrador::Vector2F tilt = labrador::Vector2F::zero;
+		int equip_count = -1;
+		int aura_count = -1;
 	};
 
 	struct HandCardTileItem
@@ -201,7 +203,9 @@ namespace manaclub::game
 
 	// Texture-grouped batch pass across hand cards (backdrops -> art ->
 	// overlays -> text) drawing unselected cards before selected cards.
-	// Falls back to painter's order within any overlapping subset.
+	// Batches maximal contiguous non-overlapping painter's-order runs with
+	// shared scratch buffers so overlapping cards keep exact z-order matching
+	// hit-testing.
 	void draw_hand_card_tiles_batched(
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources,
@@ -221,11 +225,11 @@ namespace manaclub::game
 		labrador::FontHandle small_font,
 		const rules::CardDef& def,
 		const rules::Permanent* perm,
-		const std::string& wrapped_rules,
-		const std::string& wrapped_flavor,
+		std::string_view wrapped_rules,
+		std::string_view wrapped_flavor,
 		const PaletteColours& palette,
 		bool draw_backdrop = true,
-		const std::string& footer_hint = "Tap anywhere / Esc to close",
+		std::string_view footer_hint = "Tap anywhere / Esc to close",
 		const PackAssets* assets = nullptr,
 		std::string_view stack_summary = {},
 		const rules::MatchState* match = nullptr,

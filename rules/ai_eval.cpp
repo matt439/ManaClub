@@ -15,6 +15,39 @@ namespace manaclub::rules
 			return def.type == CardType::artifact ||
 				(def.type == CardType::enchantment && !def.is_aura);
 		}
+
+		int prevent_next_damage_amount(
+			const Permanent& holder,
+			int target_controller,
+			bool allow_self_only,
+			int max_needed) noexcept
+		{
+			if (max_needed <= 0 || holder.replacements.empty())
+			{
+				return 0;
+			}
+			int prevented = 0;
+			for (const ReplacementDef& rep : holder.replacements)
+			{
+				if (rep.kind != ReplacementKind::prevent_next_damage || rep.amount <= 0)
+				{
+					continue;
+				}
+				const bool scope_ok = allow_self_only
+					? true
+					: (!rep.self_only && (!rep.controller_only || holder.controller == target_controller));
+				if (!scope_ok)
+				{
+					continue;
+				}
+				if (rep.amount >= max_needed - prevented)
+				{
+					return max_needed;
+				}
+				prevented += rep.amount;
+			}
+			return prevented;
+		}
 	}
 
 	namespace internal
@@ -200,12 +233,22 @@ namespace manaclub::rules
 			{
 				return false;
 			}
+			const int existing_damage = (target.perm != nullptr) ? target.perm->damage : 0;
+			const bool dealt_dt = (target.perm != nullptr) ? target.perm->dealt_deathtouch_damage : false;
 			const int needed = lethal_damage_needed(
 				source.keywords.has(Keyword::deathtouch),
 				target.toughness,
-				target.perm->damage,
-				target.perm->dealt_deathtouch_damage);
-			return needed == 0 || source.power >= needed;
+				existing_damage,
+				dealt_dt);
+			if (needed == 0)
+			{
+				return true;
+			}
+			const int prevented = (target.perm != nullptr)
+				? prevent_next_damage_amount(*target.perm, target.perm->controller, true, source.power)
+				: 0;
+			const int effective_damage = source.power - prevented;
+			return effective_damage > 0 && effective_damage >= needed;
 		}
 
 		bool creature_kills(
@@ -232,7 +275,29 @@ namespace manaclub::rules
 				tgt.toughness,
 				target.damage,
 				target.dealt_deathtouch_damage);
-			return needed == 0 || src.power >= needed;
+			if (needed == 0)
+			{
+				return true;
+			}
+			int prevented = prevent_next_damage_amount(target, target.controller, true, src.power);
+			if (prevented < src.power)
+			{
+				for (const Permanent& other : state.battlefield)
+				{
+					if (other.instance_id == target.instance_id)
+					{
+						continue;
+					}
+					prevented += prevent_next_damage_amount(
+						other, target.controller, false, src.power - prevented);
+					if (prevented >= src.power)
+					{
+						break;
+					}
+				}
+			}
+			const int effective_damage = src.power - prevented;
+			return effective_damage > 0 && effective_damage >= needed;
 		}
 
 		int trigger_effect_score(

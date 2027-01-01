@@ -8,7 +8,7 @@
 #include <utility>
 
 #if defined(__EMSCRIPTEN__)
-#include <cstdlib>
+#include <array>
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #else
@@ -16,19 +16,17 @@
 #include "engine/core/file_path.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
-#include <fstream>
+#include <random>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <vector>
-
-#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__))
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -41,7 +39,16 @@
 #include <commdlg.h>
 
 #include <cstring>
-#elif defined(__has_include)
+#elif defined(__unix__) || defined(__APPLE__)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <cstdio>
+#endif
+
+#if !defined(_WIN32) && defined(__has_include)
 #if __has_include(<SDL3/SDL_clipboard.h>) && \
     __has_include(<SDL3/SDL_error.h>) && \
     __has_include(<SDL3/SDL_init.h>) && \
@@ -110,6 +117,27 @@ namespace
 			return;
 		}
 		pending_paste_slot() = std::string(utf8_text, size);
+	}
+
+	bool is_valid_web_staged_pack_dir(std::string_view path) noexcept
+	{
+		constexpr std::string_view prefix = "/save/ManaClub/packs/.incoming_";
+		if (path.size() <= prefix.size() || path.substr(0u, prefix.size()) != prefix)
+		{
+			return false;
+		}
+		for (const char ch : path.substr(prefix.size()))
+		{
+			const bool ok = (ch >= '0' && ch <= '9') ||
+				(ch >= 'A' && ch <= 'Z') ||
+				(ch >= 'a' && ch <= 'z') ||
+				ch == '_' || ch == '-';
+			if (!ok)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 #endif
 }
@@ -226,6 +254,36 @@ EM_JS(int, manaclub_download_text_file, (const char* filename, const char* text)
 		}
 		if (!name || name === "." || name === "..") {
 			name = "manaclub_diagnostics.txt";
+		}
+		// Match shell.js sanitizeDownloadFilename(): prefix Windows reserved
+		// device names (trimming trailing spaces before '.') and cap at 120 chars.
+		const dotIdx = name.indexOf(".");
+		const rawStem = (dotIdx >= 0 ? name.slice(0, dotIdx) : name).trim().toUpperCase();
+		if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(rawStem)) {
+			name = "diag_" + name;
+		}
+		const endsWithTxt = name.length >= 4 && name.slice(-4).toLowerCase() === ".txt";
+		if (name.length > 120) {
+			const ext = endsWithTxt ? name.slice(-4) : "";
+			let base = name.slice(0, 120 - ext.length);
+			while (base.length > 0 &&
+				(base.charAt(base.length - 1) === "." || base.charAt(base.length - 1) === " ")) {
+				base = base.slice(0, -1);
+			}
+			name = (base || "manaclub_diagnostics") + ext;
+		}
+		if (!endsWithTxt) {
+			if (name.length > 116) {
+				name = name.slice(0, 116);
+				while (name.length > 0 &&
+					(name.charAt(name.length - 1) === "." || name.charAt(name.length - 1) === " ")) {
+					name = name.slice(0, -1);
+				}
+				if (!name) {
+					name = "manaclub_diagnostics";
+				}
+			}
+			name += ".txt";
 		}
 		const blob = new Blob([UTF8ToString(text)], { type: "text/plain;charset=utf-8" });
 		const url = URL.createObjectURL(blob);
@@ -365,7 +423,10 @@ EM_JS(int, manaclub_bridge_request_import_pack_zip, (), {
 	}
 });
 
-EM_JS(char*, manaclub_bridge_poll_pack_zip, (), {
+EM_JS(int, manaclub_bridge_poll_pack_zip, (char* out_buf, int out_cap), {
+	if (!out_buf || out_cap <= 1) {
+		return 0;
+	}
 	if (typeof window === "undefined" || !window.ManaClubBridge ||
 		typeof window.ManaClubBridge.pollPackZipImport !== "function") {
 		return 0;
@@ -380,17 +441,63 @@ EM_JS(char*, manaclub_bridge_poll_pack_zip, (), {
 	if (!evt || typeof evt !== "object") {
 		return 0;
 	}
-	const payload = evt.ok
-		? ("D" + String(evt.stagedDir || ""))
-		: ("E" + String(evt.error || "Pack ZIP import failed."));
-	const utf8Bytes = lengthBytesUTF8(payload);
-	const allocBytes = utf8Bytes + 1;
-	const ptr = _malloc(allocBytes);
-	if (!ptr) {
-		return 0;
+	const isValidStagedDir = function (raw) {
+		const prefix = "/save/ManaClub/packs/.incoming_";
+		if (typeof raw !== "string" || raw.length <= prefix.length ||
+			raw.slice(0, prefix.length) !== prefix) {
+			return false;
+		}
+		for (let i = prefix.length; i < raw.length; i += 1) {
+			const code = raw.charCodeAt(i);
+			const ok = (code >= 0x30 && code <= 0x39) ||
+				(code >= 0x41 && code <= 0x5A) ||
+				(code >= 0x61 && code <= 0x7A) ||
+				code === 0x5F || code === 0x2D;
+			if (!ok) {
+				return false;
+			}
+		}
+		return true;
+	};
+	let body = "";
+	if (evt.ok) {
+		if (!isValidStagedDir(evt.stagedDir)) {
+			body = "EInvalid staged pack directory path.";
+		} else {
+			body = "D" + evt.stagedDir;
+			if (lengthBytesUTF8(body) >= out_cap) {
+				body = "EStaged pack directory path exceeds buffer limit.";
+			}
+		}
+	} else {
+		const rawErr = String(evt.error || "Pack ZIP import failed.");
+		let cleanErr = "";
+		for (let i = 0; i < rawErr.length; i += 1) {
+			const code = rawErr.charCodeAt(i);
+			cleanErr += (code < 0x20 || code === 0x7f) ? " " : rawErr.charAt(i);
+		}
+		body = "E" + cleanErr;
 	}
-	stringToUTF8(payload, ptr, allocBytes);
-	return ptr;
+	const maxBytes = out_cap - 1;
+	if (lengthBytesUTF8(body) > maxBytes) {
+		let acc = 0;
+		let cut = 0;
+		while (cut < body.length) {
+			const cp = body.codePointAt(cut);
+			const step = cp > 0xFFFF ? 2 : 1;
+			const charBytes = cp <= 0x7F ? 1 : (cp <= 0x7FF ? 2 : (cp <= 0xFFFF ? 3 : 4));
+			if (acc + charBytes > maxBytes) {
+				break;
+			}
+			acc += charBytes;
+			cut += step;
+		}
+		body = body.slice(0, cut);
+	}
+	// Write directly into caller-owned memory so heap OOM cannot drop dequeued events.
+	const written = lengthBytesUTF8(body);
+	stringToUTF8(body, out_buf, out_cap);
+	return written;
 });
 #else
 namespace
@@ -489,11 +596,556 @@ namespace
 		}
 	}
 
-	bool is_symlink_path(const std::filesystem::path& path) noexcept
+	bool is_not_found_error(const std::error_code& ec) noexcept
+	{
+		if (!ec)
+		{
+			return false;
+		}
+		if (ec == std::errc::no_such_file_or_directory)
+		{
+			return true;
+		}
+#if defined(_WIN32)
+		if (ec.category() == std::system_category() &&
+			(ec.value() == ERROR_FILE_NOT_FOUND || ec.value() == ERROR_PATH_NOT_FOUND))
+		{
+			return true;
+		}
+#endif
+		return false;
+	}
+
+#if defined(_WIN32)
+	std::string win32_error_message(DWORD error_code)
+	{
+		return std::error_code(static_cast<int>(error_code), std::system_category()).message();
+	}
+
+	struct WinHandleGuard
+	{
+		HANDLE handle = INVALID_HANDLE_VALUE;
+
+		WinHandleGuard() = default;
+
+		~WinHandleGuard()
+		{
+			this->reset();
+		}
+
+		WinHandleGuard(const WinHandleGuard&) = delete;
+		WinHandleGuard& operator=(const WinHandleGuard&) = delete;
+
+		void reset() noexcept
+		{
+			if (this->handle != INVALID_HANDLE_VALUE)
+			{
+				CloseHandle(this->handle);
+				this->handle = INVALID_HANDLE_VALUE;
+			}
+		}
+	};
+#elif defined(__unix__) || defined(__APPLE__)
+	struct PosixFdGuard
+	{
+		int fd = -1;
+
+		PosixFdGuard() = default;
+
+		~PosixFdGuard()
+		{
+			this->reset();
+		}
+
+		PosixFdGuard(const PosixFdGuard&) = delete;
+		PosixFdGuard& operator=(const PosixFdGuard&) = delete;
+
+		void reset() noexcept
+		{
+			if (this->fd >= 0)
+			{
+				::close(this->fd);
+				this->fd = -1;
+			}
+		}
+	};
+#endif
+
+	struct TempFileGuard
+	{
+		std::filesystem::path path;
+		bool active = false;
+
+		TempFileGuard() = default;
+
+		~TempFileGuard()
+		{
+			if (this->active && !this->path.empty())
+			{
+				std::error_code remove_ec;
+				std::filesystem::remove(this->path, remove_ec);
+			}
+		}
+
+		TempFileGuard(const TempFileGuard&) = delete;
+		TempFileGuard& operator=(const TempFileGuard&) = delete;
+
+		void dismiss() noexcept
+		{
+			this->active = false;
+		}
+	};
+
+	enum class DirCheckStatus
+	{
+		ok,
+		not_found,
+		error,
+	};
+
+	DirCheckStatus inspect_directory_nofollow(
+		const std::filesystem::path& dir,
+		std::string_view label,
+		std::string& out_error)
+	{
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(dir, ec);
+		if (ec)
+		{
+			if (is_not_found_error(ec))
+			{
+				return DirCheckStatus::not_found;
+			}
+			out_error = "Failed to access " + std::string(label) + " directory: " + ec.message();
+			return DirCheckStatus::error;
+		}
+		if (st.type() == std::filesystem::file_type::not_found)
+		{
+			return DirCheckStatus::not_found;
+		}
+		if (st.type() == std::filesystem::file_type::symlink)
+		{
+			out_error = std::string(label) + " directory must not be a symlink.";
+			return DirCheckStatus::error;
+		}
+#if defined(_WIN32)
+		const DWORD attrs = GetFileAttributesW(dir.c_str());
+		if (attrs == INVALID_FILE_ATTRIBUTES)
+		{
+			const DWORD err = GetLastError();
+			if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+			{
+				return DirCheckStatus::not_found;
+			}
+			out_error = "Failed to inspect " + std::string(label) + " directory: " +
+				win32_error_message(err);
+			return DirCheckStatus::error;
+		}
+		if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+		{
+			out_error = std::string(label) + " directory must not be a symlink or junction.";
+			return DirCheckStatus::error;
+		}
+#endif
+		if (st.type() != std::filesystem::file_type::directory)
+		{
+			out_error = std::string(label) + " path is not a directory.";
+			return DirCheckStatus::error;
+		}
+		return DirCheckStatus::ok;
+	}
+
+	enum class TargetCheckStatus
+	{
+		ok,
+		not_found,
+		error,
+	};
+
+	TargetCheckStatus inspect_target_file_nofollow(
+		const std::filesystem::path& path,
+		std::string_view dir_label,
+		std::string& out_error)
 	{
 		std::error_code ec;
 		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
-		return !ec && st.type() == std::filesystem::file_type::symlink;
+		if (ec)
+		{
+			if (is_not_found_error(ec))
+			{
+				return TargetCheckStatus::not_found;
+			}
+			out_error = "Failed to inspect " + std::string(dir_label) + " target: " + ec.message();
+			return TargetCheckStatus::error;
+		}
+		if (st.type() == std::filesystem::file_type::not_found)
+		{
+			return TargetCheckStatus::not_found;
+		}
+		if (st.type() == std::filesystem::file_type::symlink)
+		{
+			out_error = std::string(dir_label) + " target must not be a symlink.";
+			return TargetCheckStatus::error;
+		}
+#if defined(_WIN32)
+		const DWORD attrs = GetFileAttributesW(path.c_str());
+		if (attrs == INVALID_FILE_ATTRIBUTES)
+		{
+			const DWORD err = GetLastError();
+			if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+			{
+				return TargetCheckStatus::not_found;
+			}
+			out_error = "Failed to inspect " + std::string(dir_label) + " target: " +
+				win32_error_message(err);
+			return TargetCheckStatus::error;
+		}
+		if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+		{
+			out_error = std::string(dir_label) + " target must not be a symlink or junction.";
+			return TargetCheckStatus::error;
+		}
+#endif
+		if (st.type() != std::filesystem::file_type::regular)
+		{
+			out_error = std::string(dir_label) + " target is not a regular file.";
+			return TargetCheckStatus::error;
+		}
+		return TargetCheckStatus::ok;
+	}
+
+	struct FileTimestamp
+	{
+		std::int64_t hi = 0;
+		std::int64_t lo = 0;
+
+		bool operator<(const FileTimestamp& other) const noexcept
+		{
+			if (this->hi != other.hi)
+			{
+				return this->hi < other.hi;
+			}
+			return this->lo < other.lo;
+		}
+
+		bool operator!=(const FileTimestamp& other) const noexcept
+		{
+			return this->hi != other.hi || this->lo != other.lo;
+		}
+	};
+
+	bool get_regular_file_mtime_nofollow(
+		const std::filesystem::path& path,
+		FileTimestamp& out_mtime,
+		std::error_code& out_ec) noexcept
+	{
+		out_ec.clear();
+#if defined(_WIN32)
+		WinHandleGuard fh;
+		fh.handle = CreateFileW(
+			path.c_str(),
+			FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_FLAG_OPEN_REPARSE_POINT,
+			nullptr);
+		if (fh.handle == INVALID_HANDLE_VALUE)
+		{
+			const DWORD err = GetLastError();
+			out_ec = std::error_code(static_cast<int>(err), std::system_category());
+			return false;
+		}
+		if (GetFileType(fh.handle) != FILE_TYPE_DISK)
+		{
+			return false;
+		}
+		FILE_BASIC_INFO info{};
+		if (!GetFileInformationByHandleEx(fh.handle, FileBasicInfo, &info, sizeof(info)))
+		{
+			const DWORD err = GetLastError();
+			out_ec = std::error_code(static_cast<int>(err), std::system_category());
+			return false;
+		}
+		if ((info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0u)
+		{
+			return false;
+		}
+		out_mtime = FileTimestamp{ static_cast<std::int64_t>(info.LastWriteTime.QuadPart), 0 };
+		return true;
+#elif defined(__unix__) || defined(__APPLE__)
+		struct stat st{};
+		if (::lstat(path.c_str(), &st) != 0)
+		{
+			out_ec = std::error_code(errno, std::generic_category());
+			return false;
+		}
+		if (!S_ISREG(st.st_mode))
+		{
+			return false;
+		}
+#if defined(__APPLE__)
+		out_mtime = FileTimestamp{
+			static_cast<std::int64_t>(st.st_mtimespec.tv_sec),
+			static_cast<std::int64_t>(st.st_mtimespec.tv_nsec),
+		};
+#else
+		out_mtime = FileTimestamp{
+			static_cast<std::int64_t>(st.st_mtim.tv_sec),
+			static_cast<std::int64_t>(st.st_mtim.tv_nsec),
+		};
+#endif
+		return true;
+#else
+		std::filesystem::file_status st = std::filesystem::symlink_status(path, out_ec);
+		if (out_ec || st.type() != std::filesystem::file_type::regular)
+		{
+			return false;
+		}
+		const std::filesystem::file_time_type ft = std::filesystem::last_write_time(path, out_ec);
+		if (out_ec)
+		{
+			return false;
+		}
+		out_mtime = FileTimestamp{ static_cast<std::int64_t>(ft.time_since_epoch().count()), 0 };
+		return true;
+#endif
+	}
+
+	bool read_regular_file_bounded_nofollow(
+		const std::filesystem::path& path,
+		std::size_t max_bytes,
+		std::string& out_data,
+		bool& out_too_large,
+		std::string& out_error)
+	{
+		out_data.clear();
+		out_too_large = false;
+		out_error.clear();
+		const std::string path_utf8 = path_to_utf8(path);
+#if defined(_WIN32)
+		WinHandleGuard fh;
+		fh.handle = CreateFileW(
+			path.c_str(),
+			GENERIC_READ,
+			FILE_SHARE_READ,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_FLAG_OPEN_REPARSE_POINT,
+			nullptr);
+		if (fh.handle == INVALID_HANDLE_VALUE)
+		{
+			out_error = "Could not open backup: " + path_utf8 + " (" +
+				win32_error_message(GetLastError()) + ")";
+			return false;
+		}
+		if (GetFileType(fh.handle) != FILE_TYPE_DISK)
+		{
+			out_error = "Could not open backup (not a regular file): " + path_utf8;
+			return false;
+		}
+		FILE_BASIC_INFO info{};
+		if (!GetFileInformationByHandleEx(fh.handle, FileBasicInfo, &info, sizeof(info)))
+		{
+			out_error = "Could not inspect backup: " + path_utf8 + " (" +
+				win32_error_message(GetLastError()) + ")";
+			return false;
+		}
+		if ((info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0u)
+		{
+			out_error = "Could not open backup (must be a regular file): " + path_utf8;
+			return false;
+		}
+		LARGE_INTEGER file_size{};
+		if (!GetFileSizeEx(fh.handle, &file_size) || file_size.QuadPart < 0)
+		{
+			out_error = "Could not inspect backup size: " + path_utf8;
+			return false;
+		}
+		if (static_cast<std::uint64_t>(file_size.QuadPart) >
+			static_cast<std::uint64_t>(max_bytes))
+		{
+			out_too_large = true;
+			return false;
+		}
+		std::vector<char> chunk(64u * 1024u);
+		for (;;)
+		{
+			const std::size_t allowance = (max_bytes - out_data.size()) + 1u;
+			const DWORD to_read = static_cast<DWORD>(std::min<std::size_t>(chunk.size(), allowance));
+			DWORD bytes_read = 0u;
+			if (!ReadFile(fh.handle, chunk.data(), to_read, &bytes_read, nullptr))
+			{
+				out_error = "Failed to read backup: " + path_utf8 + " (" +
+					win32_error_message(GetLastError()) + ")";
+				return false;
+			}
+			if (bytes_read == 0u)
+			{
+				break;
+			}
+			const std::size_t got = static_cast<std::size_t>(bytes_read);
+			if (got > max_bytes || out_data.size() > max_bytes - got)
+			{
+				out_too_large = true;
+				return false;
+			}
+			out_data.append(chunk.data(), got);
+		}
+		return true;
+#elif defined(__unix__) || defined(__APPLE__)
+		int flags = O_RDONLY | O_NOFOLLOW;
+#if defined(O_CLOEXEC)
+		flags |= O_CLOEXEC;
+#endif
+#if defined(O_NONBLOCK)
+		flags |= O_NONBLOCK;
+#endif
+		PosixFdGuard guard;
+		guard.fd = ::open(path.c_str(), flags);
+		if (guard.fd < 0)
+		{
+			const std::error_code open_ec(errno, std::generic_category());
+			out_error = "Could not open backup: " + path_utf8 + " (" + open_ec.message() + ")";
+			return false;
+		}
+		struct stat st{};
+		if (::fstat(guard.fd, &st) != 0)
+		{
+			const std::error_code stat_ec(errno, std::generic_category());
+			out_error = "Could not inspect backup: " + path_utf8 + " (" + stat_ec.message() + ")";
+			return false;
+		}
+		if (!S_ISREG(st.st_mode))
+		{
+			out_error = "Could not open backup (must be a regular file): " + path_utf8;
+			return false;
+		}
+		if (st.st_size > 0 && static_cast<std::uintmax_t>(st.st_size) > max_bytes)
+		{
+			out_too_large = true;
+			return false;
+		}
+		std::vector<char> chunk(64u * 1024u);
+		for (;;)
+		{
+			const std::size_t allowance = (max_bytes - out_data.size()) + 1u;
+			const std::size_t to_read = std::min<std::size_t>(chunk.size(), allowance);
+			const ssize_t got_signed = ::read(guard.fd, chunk.data(), to_read);
+			if (got_signed < 0)
+			{
+				if (errno == EINTR)
+				{
+					continue;
+				}
+				const std::error_code read_ec(errno, std::generic_category());
+				out_error = "Failed to read backup: " + path_utf8 + " (" + read_ec.message() + ")";
+				return false;
+			}
+			if (got_signed == 0)
+			{
+				break;
+			}
+			const std::size_t got = static_cast<std::size_t>(got_signed);
+			if (got > max_bytes || out_data.size() > max_bytes - got)
+			{
+				out_too_large = true;
+				return false;
+			}
+			out_data.append(chunk.data(), got);
+		}
+		return true;
+#else
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+		if (ec || st.type() != std::filesystem::file_type::regular)
+		{
+			out_error = "Could not open backup: " + path_utf8;
+			return false;
+		}
+		std::FILE* fp = std::fopen(path.c_str(), "rb");
+		if (fp == nullptr)
+		{
+			out_error = "Could not open backup: " + path_utf8;
+			return false;
+		}
+		struct FileCloser
+		{
+			std::FILE* handle = nullptr;
+			~FileCloser()
+			{
+				if (this->handle != nullptr)
+				{
+					std::fclose(this->handle);
+				}
+			}
+		} closer{ fp };
+		std::vector<char> chunk(64u * 1024u);
+		for (;;)
+		{
+			const std::size_t allowance = (max_bytes - out_data.size()) + 1u;
+			const std::size_t to_read = std::min<std::size_t>(chunk.size(), allowance);
+			const std::size_t got = std::fread(chunk.data(), 1u, to_read, fp);
+			if (got > 0u)
+			{
+				if (got > max_bytes || out_data.size() > max_bytes - got)
+				{
+					out_too_large = true;
+					return false;
+				}
+				out_data.append(chunk.data(), got);
+			}
+			if (got < to_read)
+			{
+				if (std::ferror(fp) != 0)
+				{
+					out_error = "Failed to read backup: " + path_utf8;
+					return false;
+				}
+				break;
+			}
+		}
+		return true;
+#endif
+	}
+
+	std::string to_hex_u64(std::uint64_t value)
+	{
+		static constexpr char hex_digits[] = "0123456789abcdef";
+		std::string out(16u, '0');
+		for (std::size_t idx = 16u; idx > 0u; --idx)
+		{
+			out[idx - 1u] = hex_digits[value & 0xFu];
+			value >>= 4u;
+		}
+		return out;
+	}
+
+	std::uint64_t current_process_id_u64() noexcept
+	{
+#if defined(_WIN32)
+		return static_cast<std::uint64_t>(GetCurrentProcessId());
+#elif defined(__unix__) || defined(__APPLE__)
+		return static_cast<std::uint64_t>(::getpid());
+#else
+		return 0u;
+#endif
+	}
+
+	std::uint64_t make_temp_salt(std::uint64_t stamp, std::uint64_t seq) noexcept
+	{
+		try
+		{
+			std::random_device rd;
+			return (static_cast<std::uint64_t>(rd()) << 32u) ^
+				static_cast<std::uint64_t>(rd());
+		}
+		catch (...)
+		{
+			const std::uint64_t tid = static_cast<std::uint64_t>(
+				std::hash<std::thread::id>{}(std::this_thread::get_id()));
+			return stamp ^ (seq * 0x9e3779b97f4a7c15ULL) ^ tid;
+		}
 	}
 
 	bool is_safe_backup_filename(std::string_view filename)
@@ -536,22 +1188,26 @@ namespace
 		return true;
 	}
 
-	bool has_json_extension(const std::filesystem::path& path)
+	bool has_extension_ci(const std::filesystem::path& path, std::string_view expected_ext)
 	{
 		std::string ext = path_to_utf8(path.extension());
 		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) {
 			return static_cast<char>(std::tolower(ch));
 		});
-		return ext == ".json";
+		return ext == expected_ext;
 	}
 
-	bool has_zip_extension(const std::filesystem::path& path)
+	bool is_txt_filename(std::string_view name)
 	{
-		std::string ext = path_to_utf8(path.extension());
+		if (name.size() <= 4u)
+		{
+			return false;
+		}
+		std::string ext(name.substr(name.size() - 4u));
 		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) {
 			return static_cast<char>(std::tolower(ch));
 		});
-		return ext == ".zip";
+		return ext == ".txt";
 	}
 
 	std::optional<std::string> sanitize_diagnostics_basename(std::string_view raw)
@@ -587,10 +1243,16 @@ namespace
 			set_status(out_status, "Could not convert save directory path.");
 			return std::nullopt;
 		}
-		const std::filesystem::path target_dir = *save_dir / subdir_name;
-		if (is_symlink_path(target_dir))
+		std::string dir_err;
+		if (inspect_directory_nofollow(*save_dir, "Save", dir_err) == DirCheckStatus::error)
 		{
-			set_status(out_status, std::string(label) + " directory must not be a symlink.");
+			set_status(out_status, dir_err);
+			return std::nullopt;
+		}
+		const std::filesystem::path target_dir = *save_dir / subdir_name;
+		if (inspect_directory_nofollow(target_dir, label, dir_err) == DirCheckStatus::error)
+		{
+			set_status(out_status, dir_err);
 			return std::nullopt;
 		}
 		return target_dir;
@@ -601,52 +1263,78 @@ namespace
 		return resolve_save_subdir("backups", "Backups", out_status);
 	}
 
-	bool find_newest_zip_in_imports(
+	bool find_newest_file_with_extension(
+		const std::filesystem::path& dir,
+		std::string_view dir_label_title,
+		std::string_view dir_label_lower,
+		std::string_view expected_ext,
+		std::string_view not_found_prefix,
+		std::string_view empty_prefix,
 		std::filesystem::path& out_path,
 		std::string* out_status)
 	{
-		const std::optional<std::filesystem::path> imports_dir =
-			resolve_save_subdir("imports", "Imports", out_status);
-		if (!imports_dir.has_value())
+		std::string dir_err;
+		const DirCheckStatus dir_status =
+			inspect_directory_nofollow(dir, dir_label_title, dir_err);
+		if (dir_status == DirCheckStatus::not_found)
 		{
+			set_status(out_status, std::string(not_found_prefix) + path_to_utf8(dir));
 			return false;
 		}
-		std::error_code ec;
-		const std::filesystem::file_status dir_st =
-			std::filesystem::symlink_status(*imports_dir, ec);
-		if (ec || dir_st.type() != std::filesystem::file_type::directory)
+		if (dir_status == DirCheckStatus::error)
 		{
-			set_status(out_status, "No .zip packs found in " + path_to_utf8(*imports_dir));
+			set_status(out_status, dir_err);
 			return false;
 		}
 
 		struct Candidate
 		{
 			std::filesystem::path path;
-			std::filesystem::file_time_type mtime{};
+			FileTimestamp mtime{};
 			std::string name;
 		};
 		std::vector<Candidate> candidates;
-		for (std::filesystem::directory_iterator it(*imports_dir, ec), end;
-			!ec && it != end;
-			it.increment(ec))
+		std::error_code ec;
+		std::filesystem::directory_iterator it(dir, ec);
+		if (ec)
+		{
+			set_status(
+				out_status,
+				"Failed to read " + std::string(dir_label_lower) + " directory (" +
+					path_to_utf8(dir) + "): " + ec.message());
+			return false;
+		}
+
+		std::error_code first_entry_ec;
+		for (std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
 		{
 			const std::filesystem::path entry_path = it->path();
 			std::error_code entry_ec;
 			const std::filesystem::file_status entry_st =
 				std::filesystem::symlink_status(entry_path, entry_ec);
-			if (entry_ec || entry_st.type() != std::filesystem::file_type::regular)
-			{
-				continue;
-			}
-			if (!has_zip_extension(entry_path))
-			{
-				continue;
-			}
-			const std::filesystem::file_time_type mtime =
-				std::filesystem::last_write_time(entry_path, entry_ec);
 			if (entry_ec)
 			{
+				if (!is_not_found_error(entry_ec) && !first_entry_ec)
+				{
+					first_entry_ec = entry_ec;
+				}
+				continue;
+			}
+			if (entry_st.type() != std::filesystem::file_type::regular)
+			{
+				continue;
+			}
+			if (!has_extension_ci(entry_path, expected_ext))
+			{
+				continue;
+			}
+			FileTimestamp mtime{};
+			if (!get_regular_file_mtime_nofollow(entry_path, mtime, entry_ec))
+			{
+				if (entry_ec && !is_not_found_error(entry_ec) && !first_entry_ec)
+				{
+					first_entry_ec = entry_ec;
+				}
 				continue;
 			}
 			candidates.push_back(Candidate{
@@ -655,10 +1343,26 @@ namespace
 				path_to_utf8(entry_path.filename()),
 			});
 		}
+		if (ec)
+		{
+			set_status(
+				out_status,
+				"Failed to read " + std::string(dir_label_lower) + " directory (" +
+					path_to_utf8(dir) + "): " + ec.message());
+			return false;
+		}
 
 		if (candidates.empty())
 		{
-			set_status(out_status, "No .zip packs found in " + path_to_utf8(*imports_dir));
+			if (first_entry_ec)
+			{
+				set_status(
+					out_status,
+					"Failed to inspect " + std::string(dir_label_lower) + " directory (" +
+						path_to_utf8(dir) + "): " + first_entry_ec.message());
+				return false;
+			}
+			set_status(out_status, std::string(empty_prefix) + path_to_utf8(dir));
 			return false;
 		}
 
@@ -674,6 +1378,27 @@ namespace
 			});
 		out_path = newest_it->path;
 		return true;
+	}
+
+	bool find_newest_zip_in_imports(
+		std::filesystem::path& out_path,
+		std::string* out_status)
+	{
+		const std::optional<std::filesystem::path> imports_dir =
+			resolve_save_subdir("imports", "Imports", out_status);
+		if (!imports_dir.has_value())
+		{
+			return false;
+		}
+		return find_newest_file_with_extension(
+			*imports_dir,
+			"Imports",
+			"imports",
+			".zip",
+			"No .zip packs found in ",
+			"No .zip packs found in ",
+			out_path,
+			out_status);
 	}
 
 #if defined(_WIN32)
@@ -704,21 +1429,21 @@ namespace
 		std::string_view saved_prefix,
 		std::string* out_status)
 	{
+		std::string dir_err;
+		const std::filesystem::path parent_dir = target_dir.parent_path();
+		if (!parent_dir.empty() &&
+			inspect_directory_nofollow(parent_dir, "Save", dir_err) == DirCheckStatus::error)
+		{
+			set_status(out_status, dir_err);
+			return false;
+		}
+		if (inspect_directory_nofollow(target_dir, dir_label, dir_err) == DirCheckStatus::error)
+		{
+			set_status(out_status, dir_err);
+			return false;
+		}
+
 		std::error_code ec;
-		const std::filesystem::file_status dir_st =
-			std::filesystem::symlink_status(target_dir, ec);
-		if (!ec && dir_st.type() == std::filesystem::file_type::symlink)
-		{
-			set_status(out_status, std::string(dir_label) + " directory must not be a symlink.");
-			return false;
-		}
-		if (!ec && dir_st.type() != std::filesystem::file_type::not_found &&
-			dir_st.type() != std::filesystem::file_type::directory)
-		{
-			set_status(out_status, std::string(dir_label) + " path is not a directory.");
-			return false;
-		}
-		ec.clear();
 		std::filesystem::create_directories(target_dir, ec);
 		if (ec)
 		{
@@ -727,11 +1452,24 @@ namespace
 				"Could not create " + std::string(file_label) + " directory: " + ec.message());
 			return false;
 		}
-		if (is_symlink_path(target_dir))
+		if (!parent_dir.empty() &&
+			inspect_directory_nofollow(parent_dir, "Save", dir_err) != DirCheckStatus::ok)
 		{
-			set_status(out_status, std::string(dir_label) + " directory must not be a symlink.");
+			set_status(
+				out_status,
+				dir_err.empty() ? "Save directory is unavailable." : dir_err);
 			return false;
 		}
+		if (inspect_directory_nofollow(target_dir, dir_label, dir_err) != DirCheckStatus::ok)
+		{
+			set_status(
+				out_status,
+				dir_err.empty()
+					? (std::string(dir_label) + " directory is unavailable.")
+					: dir_err);
+			return false;
+		}
+
 		const std::optional<std::filesystem::path> entry_name = utf8_to_path(filename);
 		if (!entry_name.has_value())
 		{
@@ -740,110 +1478,319 @@ namespace
 		}
 
 		const std::filesystem::path target_path = target_dir / *entry_name;
-		static std::uint64_t temp_counter = 0;
-		const std::uint64_t stamp = static_cast<std::uint64_t>(
-			std::chrono::steady_clock::now().time_since_epoch().count());
-		std::filesystem::path temp_path = target_path;
-		temp_path += "." + std::to_string(stamp) + "." +
-			std::to_string(++temp_counter) + ".tmp";
-
-		std::error_code status_ec;
-		const std::filesystem::file_status target_st =
-			std::filesystem::symlink_status(target_path, status_ec);
-		if (!status_ec && target_st.type() == std::filesystem::file_type::symlink)
+		std::string target_err;
+		if (inspect_target_file_nofollow(target_path, dir_label, target_err) ==
+			TargetCheckStatus::error)
 		{
-			set_status(out_status, std::string(dir_label) + " target must not be a symlink.");
-			return false;
-		}
-		if (!status_ec && target_st.type() == std::filesystem::file_type::directory)
-		{
-			set_status(out_status, std::string(dir_label) + " target is a directory.");
-			return false;
-		}
-		status_ec.clear();
-		const std::filesystem::file_status temp_st =
-			std::filesystem::symlink_status(temp_path, status_ec);
-		if (!status_ec && temp_st.type() == std::filesystem::file_type::symlink)
-		{
-			set_status(out_status, "Temporary " + std::string(file_label) + " file must not be a symlink.");
-			return false;
-		}
-		if (!status_ec && temp_st.type() == std::filesystem::file_type::directory)
-		{
-			set_status(out_status, "Temporary " + std::string(file_label) + " path is a directory.");
+			set_status(out_status, target_err);
 			return false;
 		}
 
-		{
-			std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-			if (!out.is_open())
-			{
-				set_status(out_status, "Failed to open " + std::string(file_label) + " file: " + path_to_utf8(target_path));
-				return false;
-			}
-			if (!content.empty())
-			{
-				out.write(content.data(), static_cast<std::streamsize>(content.size()));
-			}
-			out.flush();
-			out.close();
-			if (!out.good())
-			{
-				std::error_code remove_ec;
-				std::filesystem::remove(temp_path, remove_ec);
-				set_status(out_status, "Failed to write " + std::string(file_label) + " file: " + path_to_utf8(target_path));
-				return false;
-			}
-		}
+		static std::atomic<std::uint64_t> temp_counter{ 0u };
+		const std::uint64_t pid = current_process_id_u64();
+		std::filesystem::path temp_path;
+		TempFileGuard temp_guard;
+
+		constexpr int max_create_attempts = 16;
+		bool opened = false;
 #if defined(_WIN32)
+		WinHandleGuard fh;
+		for (int attempt = 0; attempt < max_create_attempts; ++attempt)
 		{
-			HANDLE fh = CreateFileW(
+			const std::uint64_t stamp = static_cast<std::uint64_t>(
+				std::chrono::steady_clock::now().time_since_epoch().count());
+			const std::uint64_t seq = temp_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+			const std::uint64_t salt = make_temp_salt(stamp, seq);
+			temp_path = target_path;
+			temp_path += "." + to_hex_u64(pid) + "." + to_hex_u64(stamp) + "." +
+				to_hex_u64(seq) + "." + to_hex_u64(salt) + ".tmp";
+
+			fh.handle = CreateFileW(
 				temp_path.c_str(),
 				GENERIC_WRITE,
-				FILE_SHARE_READ | FILE_SHARE_WRITE,
+				0u,
 				nullptr,
-				OPEN_EXISTING,
-				FILE_ATTRIBUTE_NORMAL,
+				CREATE_NEW,
+				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
 				nullptr);
-			if (fh != INVALID_HANDLE_VALUE)
+			if (fh.handle != INVALID_HANDLE_VALUE)
 			{
-				FlushFileBuffers(fh);
-				CloseHandle(fh);
+				opened = true;
+				temp_guard.path = temp_path;
+				temp_guard.active = true;
+				break;
 			}
+			const DWORD create_err = GetLastError();
+			if (create_err == ERROR_FILE_EXISTS || create_err == ERROR_ALREADY_EXISTS)
+			{
+				continue;
+			}
+			set_status(
+				out_status,
+				"Failed to create temporary " + std::string(file_label) + " file: " +
+					win32_error_message(create_err));
+			return false;
 		}
-#elif defined(__unix__) || defined(__APPLE__)
+		if (!opened)
 		{
-			const int fd = ::open(temp_path.c_str(), O_RDONLY);
-			if (fd >= 0)
-			{
-				static_cast<void>(::fsync(fd));
-				::close(fd);
-			}
+			set_status(out_status, "Failed to allocate unique temporary " + std::string(file_label) + " file.");
+			return false;
 		}
-#endif
+		if (GetFileType(fh.handle) != FILE_TYPE_DISK)
+		{
+			set_status(out_status, "Temporary " + std::string(file_label) + " path is not a disk file.");
+			return false;
+		}
+		FILE_BASIC_INFO temp_info{};
+		if (!GetFileInformationByHandleEx(fh.handle, FileBasicInfo, &temp_info, sizeof(temp_info)) ||
+			(temp_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+		{
+			set_status(out_status, "Temporary " + std::string(file_label) + " file must not be a symlink or junction.");
+			return false;
+		}
+		std::size_t offset = 0u;
+		while (offset < content.size())
+		{
+			const DWORD chunk_len = static_cast<DWORD>(
+				std::min<std::size_t>(content.size() - offset, 1024u * 1024u));
+			DWORD bytes_written = 0u;
+			if (!WriteFile(fh.handle, content.data() + offset, chunk_len, &bytes_written, nullptr) ||
+				bytes_written == 0u)
+			{
+				set_status(
+					out_status,
+					"Failed to write " + std::string(file_label) + " file: " +
+						path_to_utf8(target_path) + " (" + win32_error_message(GetLastError()) + ")");
+				return false;
+			}
+			offset += static_cast<std::size_t>(bytes_written);
+		}
+		if (!FlushFileBuffers(fh.handle))
+		{
+			set_status(
+				out_status,
+				"Failed to flush " + std::string(file_label) + " file: " +
+					win32_error_message(GetLastError()));
+			return false;
+		}
+		fh.reset();
 
-		std::filesystem::rename(temp_path, target_path, ec);
-#if defined(_WIN32)
-		if (ec)
+		// Atomic same-volume replace without deleting target_path on failure.
+		bool moved = false;
+		DWORD move_err = ERROR_SUCCESS;
+		for (int attempt = 0; attempt < 5; ++attempt)
 		{
-			std::error_code remove_ec;
-			if (!is_symlink_path(target_path))
+			if (inspect_target_file_nofollow(target_path, dir_label, target_err) ==
+				TargetCheckStatus::error)
 			{
-				std::filesystem::remove(target_path, remove_ec);
+				set_status(out_status, target_err);
+				return false;
 			}
-			ec.clear();
-			std::filesystem::rename(temp_path, target_path, ec);
+			if (MoveFileExW(
+					temp_path.c_str(),
+					target_path.c_str(),
+					MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			{
+				moved = true;
+				break;
+			}
+			move_err = GetLastError();
+			if (move_err != ERROR_SHARING_VIOLATION && move_err != ERROR_LOCK_VIOLATION)
+			{
+				break;
+			}
+			Sleep(static_cast<DWORD>(10 * (attempt + 1)));
 		}
+		if (!moved)
+		{
+			set_status(
+				out_status,
+				"Failed to finalize " + std::string(file_label) + " file: " +
+					win32_error_message(move_err));
+			return false;
+		}
+		temp_guard.dismiss();
+#elif defined(__unix__) || defined(__APPLE__)
+		int open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#if defined(O_CLOEXEC)
+		open_flags |= O_CLOEXEC;
 #endif
+		PosixFdGuard fd_guard;
+		for (int attempt = 0; attempt < max_create_attempts; ++attempt)
+		{
+			const std::uint64_t stamp = static_cast<std::uint64_t>(
+				std::chrono::steady_clock::now().time_since_epoch().count());
+			const std::uint64_t seq = temp_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+			const std::uint64_t salt = make_temp_salt(stamp, seq);
+			temp_path = target_path;
+			temp_path += "." + to_hex_u64(pid) + "." + to_hex_u64(stamp) + "." +
+				to_hex_u64(seq) + "." + to_hex_u64(salt) + ".tmp";
+
+			fd_guard.fd = ::open(temp_path.c_str(), open_flags, 0600);
+			if (fd_guard.fd >= 0)
+			{
+				opened = true;
+				temp_guard.path = temp_path;
+				temp_guard.active = true;
+				break;
+			}
+			if (errno == EEXIST)
+			{
+				continue;
+			}
+			const std::error_code open_ec(errno, std::generic_category());
+			set_status(
+				out_status,
+				"Failed to create temporary " + std::string(file_label) + " file: " +
+					open_ec.message());
+			return false;
+		}
+		if (!opened)
+		{
+			set_status(out_status, "Failed to allocate unique temporary " + std::string(file_label) + " file.");
+			return false;
+		}
+		struct stat temp_st{};
+		if (::fstat(fd_guard.fd, &temp_st) != 0 || !S_ISREG(temp_st.st_mode))
+		{
+			set_status(out_status, "Temporary " + std::string(file_label) + " path is not a regular file.");
+			return false;
+		}
+		std::size_t offset = 0u;
+		while (offset < content.size())
+		{
+			const ssize_t written = ::write(
+				fd_guard.fd, content.data() + offset, content.size() - offset);
+			if (written < 0)
+			{
+				if (errno == EINTR)
+				{
+					continue;
+				}
+				const std::error_code write_ec(errno, std::generic_category());
+				set_status(
+					out_status,
+					"Failed to write " + std::string(file_label) + " file: " +
+						path_to_utf8(target_path) + " (" + write_ec.message() + ")");
+				return false;
+			}
+			if (written == 0)
+			{
+				set_status(
+					out_status,
+					"Failed to write " + std::string(file_label) + " file: " +
+						path_to_utf8(target_path));
+				return false;
+			}
+			offset += static_cast<std::size_t>(written);
+		}
+		while (::fsync(fd_guard.fd) != 0)
+		{
+			if (errno == EINTR)
+			{
+				continue;
+			}
+			const std::error_code sync_ec(errno, std::generic_category());
+			set_status(
+				out_status,
+				"Failed to flush " + std::string(file_label) + " file: " + sync_ec.message());
+			return false;
+		}
+		const int close_fd = fd_guard.fd;
+		fd_guard.fd = -1;
+		if (::close(close_fd) != 0)
+		{
+			const std::error_code close_ec(errno, std::generic_category());
+			set_status(
+				out_status,
+				"Failed to close " + std::string(file_label) + " file: " + close_ec.message());
+			return false;
+		}
+		if (inspect_target_file_nofollow(target_path, dir_label, target_err) ==
+			TargetCheckStatus::error)
+		{
+			set_status(out_status, target_err);
+			return false;
+		}
+		std::filesystem::rename(temp_path, target_path, ec);
 		if (ec)
 		{
-			std::error_code remove_ec;
-			std::filesystem::remove(temp_path, remove_ec);
 			set_status(
 				out_status,
 				"Failed to finalize " + std::string(file_label) + " file: " + ec.message());
 			return false;
 		}
+		temp_guard.dismiss();
+
+		int dir_flags = O_RDONLY | O_NOFOLLOW;
+#if defined(O_DIRECTORY)
+		dir_flags |= O_DIRECTORY;
+#endif
+#if defined(O_CLOEXEC)
+		dir_flags |= O_CLOEXEC;
+#endif
+		PosixFdGuard dir_guard;
+		dir_guard.fd = ::open(target_dir.c_str(), dir_flags);
+		if (dir_guard.fd >= 0)
+		{
+			while (::fsync(dir_guard.fd) != 0 && errno == EINTR)
+			{
+			}
+		}
+#else
+		std::FILE* fp = nullptr;
+		for (int attempt = 0; attempt < max_create_attempts; ++attempt)
+		{
+			const std::uint64_t stamp = static_cast<std::uint64_t>(
+				std::chrono::steady_clock::now().time_since_epoch().count());
+			const std::uint64_t seq = temp_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+			const std::uint64_t salt = make_temp_salt(stamp, seq);
+			temp_path = target_path;
+			temp_path += "." + to_hex_u64(pid) + "." + to_hex_u64(stamp) + "." +
+				to_hex_u64(seq) + "." + to_hex_u64(salt) + ".tmp";
+
+			fp = std::fopen(temp_path.c_str(), "wbx");
+			if (fp != nullptr)
+			{
+				opened = true;
+				temp_guard.path = temp_path;
+				temp_guard.active = true;
+				break;
+			}
+		}
+		if (!opened)
+		{
+			set_status(out_status, "Failed to create temporary " + std::string(file_label) + " file.");
+			return false;
+		}
+		const bool write_ok = content.empty() ||
+			std::fwrite(content.data(), 1u, content.size(), fp) == content.size();
+		const bool flush_ok = std::fflush(fp) == 0;
+		const bool close_ok = std::fclose(fp) == 0;
+		if (!write_ok || !flush_ok || !close_ok)
+		{
+			set_status(
+				out_status,
+				"Failed to write " + std::string(file_label) + " file: " +
+					path_to_utf8(target_path));
+			return false;
+		}
+		if (inspect_target_file_nofollow(target_path, dir_label, target_err) ==
+			TargetCheckStatus::error)
+		{
+			set_status(out_status, target_err);
+			return false;
+		}
+		std::filesystem::rename(temp_path, target_path, ec);
+		if (ec)
+		{
+			set_status(
+				out_status,
+				"Failed to finalize " + std::string(file_label) + " file: " + ec.message());
+			return false;
+		}
+		temp_guard.dismiss();
+#endif
 
 		set_status(out_status, std::string(saved_prefix) + path_to_utf8(target_path));
 		return true;
@@ -881,7 +1828,31 @@ namespace
 		}
 
 		const std::size_t max_wchars = byte_size / sizeof(wchar_t);
-		const std::optional<std::string> converted = utf16_to_utf8(wide, max_wchars);
+		const std::size_t max_bytes = manaclub::game::max_transfer_deck_code_bytes;
+		// Each UTF-16 code unit maps to at least 1 UTF-8 byte, so scanning at
+		// most max_bytes + 1 code units avoids huge transient allocations.
+		const std::size_t scan_limit = std::min(max_wchars, max_bytes + 1u);
+		std::size_t len = 0u;
+		while (len < scan_limit && wide[len] != L'\0')
+		{
+			++len;
+		}
+		if (len == 0u)
+		{
+			GlobalUnlock(data);
+			CloseClipboard();
+			set_status(out_status, "Clipboard does not contain text.");
+			return false;
+		}
+		if (len > max_bytes)
+		{
+			GlobalUnlock(data);
+			CloseClipboard();
+			set_status(out_status, "Clipboard text exceeds 64 KB limit.");
+			return false;
+		}
+
+		const std::optional<std::string> converted = utf16_to_utf8(wide, len);
 		GlobalUnlock(data);
 		CloseClipboard();
 
@@ -890,7 +1861,7 @@ namespace
 			set_status(out_status, "Could not decode clipboard text as UTF-8.");
 			return false;
 		}
-		if (converted->size() > manaclub::game::max_transfer_deck_code_bytes)
+		if (converted->size() > max_bytes)
 		{
 			set_status(out_status, "Clipboard text exceeds 64 KB limit.");
 			return false;
@@ -1044,6 +2015,12 @@ namespace manaclub::game
 			set_status(out_status, "Invalid diagnostics filename.");
 			return false;
 		}
+		// Require a .txt extension so exports cannot overwrite manaclub.log or manaclub.log.1.
+		if (!is_txt_filename(*safe_name))
+		{
+			set_status(out_status, "Diagnostics filename must end with .txt.");
+			return false;
+		}
 		const std::optional<std::filesystem::path> logs_dir =
 			resolve_save_subdir("logs", "Logs", out_status);
 		if (!logs_dir.has_value())
@@ -1088,105 +2065,47 @@ namespace manaclub::game
 		{
 			return false;
 		}
-		std::error_code ec;
-		const std::filesystem::file_status dir_st =
-			std::filesystem::symlink_status(*backups_dir, ec);
-		if (ec || dir_st.type() != std::filesystem::file_type::directory)
+		std::filesystem::path newest_backup;
+		if (!find_newest_file_with_extension(
+				*backups_dir,
+				"Backups",
+				"backups",
+				".json",
+				"No backups found in ",
+				"No .json backups found in ",
+				newest_backup,
+				out_status))
 		{
-			set_status(out_status, "No backups found in " + path_to_utf8(*backups_dir));
 			return false;
 		}
 
-		struct Candidate
-		{
-			std::filesystem::path path;
-			std::filesystem::file_time_type mtime{};
-			std::string name;
-		};
-		std::vector<Candidate> candidates;
-		for (std::filesystem::directory_iterator it(*backups_dir, ec), end;
-			!ec && it != end;
-			it.increment(ec))
-		{
-			const std::filesystem::path entry_path = it->path();
-			std::error_code entry_ec;
-			const std::filesystem::file_status entry_st =
-				std::filesystem::symlink_status(entry_path, entry_ec);
-			if (entry_ec || entry_st.type() != std::filesystem::file_type::regular)
-			{
-				continue;
-			}
-			if (!has_json_extension(entry_path))
-			{
-				continue;
-			}
-			const std::filesystem::file_time_type mtime =
-				std::filesystem::last_write_time(entry_path, entry_ec);
-			if (entry_ec)
-			{
-				continue;
-			}
-			candidates.push_back(Candidate{
-				entry_path,
-				mtime,
-				path_to_utf8(entry_path.filename()),
-			});
-		}
-
-		if (candidates.empty())
-		{
-			set_status(out_status, "No .json backups found in " + path_to_utf8(*backups_dir));
-			return false;
-		}
-
-		const auto newest_it = std::max_element(
-			candidates.begin(),
-			candidates.end(),
-			[](const Candidate& a, const Candidate& b) {
-				if (a.mtime != b.mtime)
-				{
-					return a.mtime < b.mtime;
-				}
-				return a.name < b.name;
-			});
-
-		std::error_code selected_ec;
-		const std::filesystem::file_status selected_st =
-			std::filesystem::symlink_status(newest_it->path, selected_ec);
-		if (selected_ec || selected_st.type() != std::filesystem::file_type::regular)
-		{
-			set_status(out_status, "Could not open backup: " + path_to_utf8(newest_it->path));
-			return false;
-		}
-
-		std::ifstream in(newest_it->path, std::ios::binary);
-		if (!in.is_open())
-		{
-			set_status(out_status, "Could not open backup: " + path_to_utf8(newest_it->path));
-			return false;
-		}
 		std::string json;
-		std::vector<char> chunk(64u * 1024u);
-		while (in.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
-			in.gcount() > 0)
+		bool too_large = false;
+		std::string read_err;
+		if (!read_regular_file_bounded_nofollow(
+				newest_backup,
+				max_transfer_save_json_bytes,
+				json,
+				too_large,
+				read_err))
 		{
-			const std::size_t got = static_cast<std::size_t>(in.gcount());
-			if (got > max_transfer_save_json_bytes ||
-				json.size() > max_transfer_save_json_bytes - got)
+			if (too_large)
 			{
-				set_status(out_status, "Backup exceeds 1 MB limit: " + path_to_utf8(newest_it->path));
-				return false;
+				set_status(out_status, "Backup exceeds 1 MB limit: " + path_to_utf8(newest_backup));
 			}
-			json.append(chunk.data(), got);
-		}
-		if (in.bad())
-		{
-			set_status(out_status, "Failed to read backup: " + path_to_utf8(newest_it->path));
+			else
+			{
+				set_status(
+					out_status,
+					read_err.empty()
+						? ("Could not open backup: " + path_to_utf8(newest_backup))
+						: read_err);
+			}
 			return false;
 		}
 
 		pending_import_slot() = std::move(json);
-		set_status(out_status, "Loaded backup: " + path_to_utf8(newest_it->path));
+		set_status(out_status, "Loaded backup: " + path_to_utf8(newest_backup));
 		return true;
 #endif
 	}
@@ -1200,6 +2119,16 @@ namespace manaclub::game
 		const std::string& text,
 		std::string* out_status)
 	{
+		if (text.size() > max_transfer_deck_code_bytes)
+		{
+			set_status(out_status, "Text exceeds 64 KB limit.");
+			return false;
+		}
+		if (text.find('\0') != std::string::npos)
+		{
+			set_status(out_status, "Text contains an embedded NUL byte.");
+			return false;
+		}
 #if defined(__EMSCRIPTEN__)
 		const int result = manaclub_bridge_copy_text(text.c_str());
 		if (result < 0)
@@ -1271,11 +2200,6 @@ namespace manaclub::game
 		set_status(out_status, "Copied to clipboard.");
 		return true;
 #elif defined(MANACLUB_PLATFORM_TRANSFER_HAS_SDL3)
-		if (text.find('\0') != std::string::npos)
-		{
-			set_status(out_status, "Text contains an embedded NUL byte.");
-			return false;
-		}
 		if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0u)
 		{
 			set_status(out_status, "Clipboard unavailable (video subsystem is not initialized).");
@@ -1389,8 +2313,9 @@ namespace manaclub::game
 				resolve_save_subdir("imports", "Imports", &ignored_status);
 			if (imports_dir.has_value())
 			{
-				std::error_code ec;
-				if (std::filesystem::is_directory(*imports_dir, ec) && !ec)
+				std::string dir_err;
+				if (inspect_directory_nofollow(*imports_dir, "Imports", dir_err) ==
+					DirCheckStatus::ok)
 				{
 					initial_dir_wide = imports_dir->wstring();
 				}
@@ -1398,7 +2323,7 @@ namespace manaclub::game
 
 			OPENFILENAMEW ofn{};
 			ofn.lStructSize = sizeof(ofn);
-			ofn.hwndOwner = GetForegroundWindow();
+			ofn.hwndOwner = GetActiveWindow();
 			ofn.lpstrFilter = L"ManaClub Pack ZIP (*.zip)\0*.zip\0All Files (*.*)\0*.*\0";
 			ofn.lpstrFile = file_buf.data();
 			ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
@@ -1469,23 +2394,28 @@ namespace manaclub::game
 	std::optional<PackZipImportEvent> poll_imported_pack_zip()
 	{
 #if defined(__EMSCRIPTEN__)
-		char* raw = manaclub_bridge_poll_pack_zip();
-		if (raw == nullptr)
+		std::array<char, 4096> buf{};
+		const int written = manaclub_bridge_poll_pack_zip(
+			buf.data(), static_cast<int>(buf.size()));
+		if (written <= 0 || static_cast<std::size_t>(written) >= buf.size())
 		{
 			return std::nullopt;
 		}
-		std::string payload(raw);
-		std::free(raw);
-		if (payload.empty())
-		{
-			return std::nullopt;
-		}
+		const std::string payload(buf.data(), static_cast<std::size_t>(written));
 		PackZipImportEvent evt;
 		if (payload[0] == 'D')
 		{
+			const std::string_view staged = std::string_view(payload).substr(1u);
+			if (!is_valid_web_staged_pack_dir(staged))
+			{
+				evt.ok = false;
+				evt.is_staged_dir = false;
+				evt.error = "Invalid staged pack directory path.";
+				return evt;
+			}
 			evt.ok = true;
 			evt.is_staged_dir = true;
-			evt.path = payload.substr(1u);
+			evt.path.assign(staged);
 		}
 		else
 		{

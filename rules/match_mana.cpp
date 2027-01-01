@@ -21,7 +21,49 @@ namespace manaclub::rules
 			int demand_conflict = 0;
 			std::size_t color_count = 0;
 			int instance_id = 0;
+			std::uint8_t color_mask = 0;
 		};
+
+		bool match_deficit_color_dfs(
+			std::size_t color_idx,
+			const std::vector<MultiColorLandOption>& lands,
+			std::vector<int>& matched_color_for_land,
+			std::vector<bool>& visited_land) noexcept
+		{
+			const ManaColor target_color = static_cast<ManaColor>(color_idx);
+			for (std::size_t i = 0; i < lands.size(); ++i)
+			{
+				if (visited_land[i])
+				{
+					continue;
+				}
+				bool produces = false;
+				for (const ManaColor mc : lands[i].colors)
+				{
+					if (mc == target_color)
+					{
+						produces = true;
+						break;
+					}
+				}
+				if (!produces)
+				{
+					continue;
+				}
+				visited_land[i] = true;
+				if (matched_color_for_land[i] < 0 ||
+					match_deficit_color_dfs(
+						static_cast<std::size_t>(matched_color_for_land[i]),
+						lands,
+						matched_color_for_land,
+						visited_land))
+				{
+					matched_color_for_land[i] = static_cast<int>(color_idx);
+					return true;
+				}
+			}
+			return false;
+		}
 
 		void add_cost_demand(
 			std::array<int, mana_color_count>& demand,
@@ -282,7 +324,8 @@ namespace manaclub::rules
 					scarce_conflict,
 					demand_conflict,
 					lands[i].colors.size(),
-					lands[i].instance_id
+					lands[i].instance_id,
+					seen_mask
 				});
 			}
 			std::sort(candidates.begin(), candidates.end(),
@@ -307,8 +350,16 @@ namespace manaclub::rules
 					return a.instance_id < b.instance_id;
 				});
 
+			static_assert(mana_color_count <= 5, "tried_masks bitset assumes <= 5 mana colors");
+			std::uint32_t tried_masks = 0;
 			for (const CandidateLandScore& cand : candidates)
 			{
+				const std::uint32_t mask_bit = std::uint32_t{ 1 } << cand.color_mask;
+				if ((tried_masks & mask_bit) != 0)
+				{
+					continue;
+				}
+				tried_masks |= mask_bit;
 				const std::size_t idx = cand.index;
 				lands[idx].used = true;
 				--deficits[tc];
@@ -407,7 +458,40 @@ namespace manaclub::rules
 			if (!assign_colored_deficits(
 				lands, deficits, future_demand, has_utility_ability, chosen, nodes_remaining))
 			{
-				return std::nullopt;
+				if (nodes_remaining > 0)
+				{
+					return std::nullopt;
+				}
+				// Backtracking budget exhausted: fall back to exact bipartite matching
+				// so affordability always agrees with compute_mana_shortfall().
+				chosen.clear();
+				for (MultiColorLandOption& land : lands)
+				{
+					land.used = false;
+				}
+				std::vector<int> matched_color_for_land(lands.size(), -1);
+				std::vector<bool> visited(lands.size(), false);
+				for (std::size_t c = 0; c < mana_color_count; ++c)
+				{
+					for (int p = 0; p < deficits[c]; ++p)
+					{
+						std::fill(visited.begin(), visited.end(), false);
+						if (!match_deficit_color_dfs(c, lands, matched_color_for_land, visited))
+						{
+							return std::nullopt;
+						}
+					}
+				}
+				for (std::size_t i = 0; i < lands.size(); ++i)
+				{
+					if (matched_color_for_land[i] >= 0)
+					{
+						lands[i].used = true;
+						chosen.push_back(PlannedLandTap{
+							lands[i].instance_id,
+							static_cast<ManaColor>(matched_color_for_land[i]) });
+					}
+				}
 			}
 
 			for (const PlannedLandTap& tap : chosen)
@@ -731,17 +815,14 @@ namespace manaclub::rules
 			return delta;
 		}
 
-		std::int64_t spell_raw_generic_with_modifiers(
+		std::int64_t spell_ward_total(
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int player,
-			const ManaCost& base_cost,
 			const Target& target,
-			const Target& secondary_target,
-			int chosen_x,
-			const CardDef* card) noexcept
+			const Target& secondary_target) noexcept
 		{
-			std::int64_t generic = static_cast<std::int64_t>(base_cost.generic);
+			std::int64_t ward = 0;
 			auto add_ward_for = [&](const Target& t) noexcept
 			{
 				if (t.kind != TargetKind::permanent)
@@ -753,19 +834,35 @@ namespace manaclub::rules
 				{
 					return;
 				}
-				generic += static_cast<std::int64_t>(effective_ward_cost(state, *perm, catalog));
+				ward += static_cast<std::int64_t>(effective_ward_cost(state, *perm, catalog));
 			};
 			add_ward_for(target);
 			if (secondary_target != target)
 			{
 				add_ward_for(secondary_target);
 			}
+			return ward;
+		}
+
+		std::int64_t spell_raw_generic_with_modifiers(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& base_cost,
+			const Target& target,
+			const Target& secondary_target,
+			int chosen_x,
+			const CardDef* card) noexcept
+		{
+			std::int64_t non_ward = static_cast<std::int64_t>(base_cost.generic);
 			if (chosen_x > 0)
 			{
-				generic += static_cast<std::int64_t>(chosen_x);
+				non_ward += static_cast<std::int64_t>(chosen_x);
 			}
-			generic += cost_modifier_delta_for_spell(state, catalog, player, card);
-			return generic;
+			non_ward += cost_modifier_delta_for_spell(state, catalog, player, card);
+			const std::int64_t ward =
+				spell_ward_total(state, catalog, player, target, secondary_target);
+			return std::max<std::int64_t>(0, non_ward) + ward;
 		}
 
 		ManaCost effective_cast_cost_with_base(
@@ -806,7 +903,9 @@ namespace manaclub::rules
 		const CardDef* source_card) noexcept
 	{
 		ManaCost total = ability.mana_cost;
-		std::int64_t generic = static_cast<std::int64_t>(total.generic);
+		std::int64_t non_ward = static_cast<std::int64_t>(total.generic) +
+			cost_modifier_delta_for_ability(state, catalog, player, source_card);
+		std::int64_t generic = std::max<std::int64_t>(0, non_ward);
 		if (target.kind == TargetKind::permanent)
 		{
 			const Permanent* perm = find_permanent(state, target.id);
@@ -815,7 +914,6 @@ namespace manaclub::rules
 				generic += static_cast<std::int64_t>(effective_ward_cost(state, *perm, catalog));
 			}
 		}
-		generic += cost_modifier_delta_for_ability(state, catalog, player, source_card);
 		total.generic = clamp_to_nonneg_int(generic);
 		return total;
 	}
@@ -828,7 +926,9 @@ namespace manaclub::rules
 		const Target& target) noexcept
 	{
 		ManaCost total = equipment.equip_cost;
-		std::int64_t generic = static_cast<std::int64_t>(total.generic);
+		std::int64_t non_ward = static_cast<std::int64_t>(total.generic) +
+			cost_modifier_delta_for_ability(state, catalog, player, &equipment);
+		std::int64_t generic = std::max<std::int64_t>(0, non_ward);
 		if (target.kind == TargetKind::permanent)
 		{
 			const Permanent* perm = find_permanent(state, target.id);
@@ -837,7 +937,6 @@ namespace manaclub::rules
 				generic += static_cast<std::int64_t>(effective_ward_cost(state, *perm, catalog));
 			}
 		}
-		generic += cost_modifier_delta_for_ability(state, catalog, player, &equipment);
 		total.generic = clamp_to_nonneg_int(generic);
 		return total;
 	}
@@ -867,17 +966,10 @@ namespace manaclub::rules
 			int player,
 			const UndoAction& action) noexcept
 		{
-			if (match_over(state) ||
+			if (!is_in_priority_window(state) ||
 				state.phase == Phase::mulligan ||
-				state.phase == Phase::cleanup)
-			{
-				return false;
-			}
-			if (needs_trigger_target(state) ||
-				needs_scry_choice(state) ||
-				needs_forced_discard(state) ||
-				needs_forced_sacrifice(state) ||
-				needs_land_fetch(state))
+				state.phase == Phase::cleanup ||
+				state.priority_player != player)
 			{
 				return false;
 			}
@@ -1067,45 +1159,41 @@ namespace manaclub::rules
 			return false;
 		}
 
-		bool match_deficit_color_dfs(
-			std::size_t color_idx,
-			const std::vector<MultiColorLandOption>& lands,
-			std::vector<int>& matched_color_for_land,
-			std::vector<bool>& visited_land) noexcept
+		bool execute_undo_action_with_catalog(
+			MatchState& state,
+			const CardCatalog& catalog,
+			PlayerState& ps,
+			int player,
+			const UndoAction& action) noexcept
 		{
-			const ManaColor target_color = static_cast<ManaColor>(color_idx);
-			for (std::size_t i = 0; i < lands.size(); ++i)
+			const bool was_mana_ability = (action.kind == UndoActionKind::mana_ability);
+			const int perm_id = action.permanent_id;
+			const int ability_index = action.ability_index;
+			if (!execute_undo_action(state, ps, player, action))
 			{
-				if (visited_land[i])
+				return false;
+			}
+			if (was_mana_ability && ability_index >= 0)
+			{
+				if (Permanent* perm = find_permanent(state, perm_id))
 				{
-					continue;
-				}
-				bool produces = false;
-				for (const ManaColor mc : lands[i].colors)
-				{
-					if (mc == target_color)
+					const CardDef* def = catalog.find(perm->card_id);
+					if (def != nullptr &&
+						static_cast<std::size_t>(ability_index) < def->activated_abilities.size())
 					{
-						produces = true;
-						break;
+						const int charge_cost =
+							def->activated_abilities[static_cast<std::size_t>(ability_index)].charge_cost;
+						if (charge_cost > 0)
+						{
+							const std::int64_t restored =
+								static_cast<std::int64_t>(perm->charge_counters) +
+								static_cast<std::int64_t>(charge_cost);
+							perm->charge_counters = clamp_to_nonneg_int(restored);
+						}
 					}
 				}
-				if (!produces)
-				{
-					continue;
-				}
-				visited_land[i] = true;
-				if (matched_color_for_land[i] < 0 ||
-					match_deficit_color_dfs(
-						static_cast<std::size_t>(matched_color_for_land[i]),
-						lands,
-						matched_color_for_land,
-						visited_land))
-				{
-					matched_color_for_land[i] = static_cast<int>(color_idx);
-					return true;
-				}
 			}
-			return false;
+			return true;
 		}
 	}
 
@@ -1128,7 +1216,7 @@ namespace manaclub::rules
 				if (top.kind == UndoActionKind::tap_land ||
 					top.kind == UndoActionKind::mana_ability)
 				{
-					if (!execute_undo_action(state, current, player, top))
+					if (!execute_undo_action_with_catalog(state, catalog, current, player, top))
 					{
 						return false;
 					}
@@ -1148,6 +1236,13 @@ namespace manaclub::rules
 
 			// Legacy fallback when state was constructed directly or restored from
 			// a pre-undo_stack save containing only manual_tapped_lands/colors.
+			if (!is_in_priority_window(state) ||
+				state.phase == Phase::mulligan ||
+				state.phase == Phase::cleanup ||
+				state.priority_player != player)
+			{
+				return false;
+			}
 			if (current.manual_tapped_lands.empty())
 			{
 				return false;
@@ -1161,19 +1256,16 @@ namespace manaclub::rules
 			Permanent* perm = find_permanent(state, land_id);
 			if (perm == nullptr || perm->controller != player || !perm->tapped)
 			{
-				pop_matching_manual_tap(current, land_id, true);
 				return false;
 			}
 			const CardDef* def = catalog.find(perm->card_id);
 			if (def == nullptr || def->type != CardType::land)
 			{
-				pop_matching_manual_tap(current, land_id, true);
 				return false;
 			}
 			const auto colors = card_mana_colors(*def);
 			if (colors.empty())
 			{
-				pop_matching_manual_tap(current, land_id, true);
 				return false;
 			}
 			ManaColor undo_color = recorded_color.value_or(colors.front());
@@ -1207,7 +1299,10 @@ namespace manaclub::rules
 		std::optional<ManaColor> chosen_color)
 	{
 		validate_player_index(player);
-		if (match_over(state) || state.phase == Phase::mulligan || state.phase == Phase::cleanup)
+		if (!is_in_priority_window(state) ||
+			state.phase == Phase::mulligan ||
+			state.phase == Phase::cleanup ||
+			state.priority_player != player)
 		{
 			return false;
 		}
@@ -1304,7 +1399,7 @@ namespace manaclub::rules
 
 	bool undo_last_action(
 		MatchState& state,
-		const CardCatalog&,
+		const CardCatalog& catalog,
 		int player)
 	{
 		validate_player_index(player);
@@ -1315,7 +1410,7 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (!execute_undo_action(state, current, player, current.undo_stack.back()))
+		if (!execute_undo_action_with_catalog(state, catalog, current, player, current.undo_stack.back()))
 		{
 			return false;
 		}
@@ -1437,9 +1532,10 @@ namespace manaclub::rules
 
 				bool has_excl = false;
 				std::size_t excl_ability_index = 0;
-				bool excl_all_require_sac = true;
+				bool excl_selected_requires_sac = true;
 				int excl_best_amount = 0;
-				int excl_best_colorless = 0;
+				int excl_selected_colorless = 0;
+				int excl_max_colorless = 0;
 				ManaColorList excl_colors{};
 				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32; ++ab_idx)
 				{
@@ -1512,14 +1608,15 @@ namespace manaclub::rules
 					if (ab.tap || ab.sacrifice_self)
 					{
 						if (!has_excl || ab_amount > excl_best_amount ||
-							(ab_amount == excl_best_amount && excl_all_require_sac && !ab.sacrifice_self))
+							(ab_amount == excl_best_amount && excl_selected_requires_sac && !ab.sacrifice_self))
 						{
 							excl_ability_index = ab_idx;
+							excl_selected_requires_sac = ab.sacrifice_self;
+							excl_selected_colorless = ab_colorless;
 						}
 						has_excl = true;
-						excl_all_require_sac = excl_all_require_sac && ab.sacrifice_self;
 						excl_best_amount = std::max(excl_best_amount, ab_amount);
-						excl_best_colorless = std::max(excl_best_colorless, ab_colorless);
+						excl_max_colorless = std::max(excl_max_colorless, ab_colorless);
 						for (const ManaColor mc : ab_colors)
 						{
 							if (!excl_colors.contains(mc))
@@ -1565,7 +1662,7 @@ namespace manaclub::rules
 					{
 						out.non_land_mana += excl_best_amount;
 					}
-					out.colorless_sources += excl_best_colorless;
+					out.colorless_sources += excl_max_colorless;
 					for (const ManaColor mc : excl_colors)
 					{
 						++out.colored_sources[color_index(mc)];
@@ -1575,9 +1672,9 @@ namespace manaclub::rules
 						excl_ability_index,
 						is_land,
 						true,
-						excl_all_require_sac,
+						excl_selected_requires_sac,
 						excl_best_amount,
-						excl_best_colorless,
+						excl_selected_colorless,
 						excl_colors });
 				}
 			}
@@ -1604,12 +1701,13 @@ namespace manaclub::rules
 			{
 				result.affordable = false;
 				result.generic_short = std::max(0, cost.generic);
+				std::int64_t total_short_64 = static_cast<std::int64_t>(result.generic_short);
 				for (std::size_t c = 0; c < mana_color_count; ++c)
 				{
 					result.colored_short[c] = std::max(0, cost.colored[c]);
-					result.total_short += result.colored_short[c];
+					total_short_64 += static_cast<std::int64_t>(result.colored_short[c]);
 				}
-				result.total_short += result.generic_short;
+				result.total_short = clamp_to_nonneg_int(total_short_64);
 				return result;
 			}
 
@@ -1623,13 +1721,15 @@ namespace manaclub::rules
 			const ManaPool& pool = current.mana_pool;
 
 			std::array<int, mana_color_count> deficits{};
-			int spare_pool = pool.colorless;
+			std::int64_t spare_pool = static_cast<std::int64_t>(pool.colorless);
 			for (std::size_t c = 0; c < mana_color_count; ++c)
 			{
 				const int req = std::max(0, cost.colored[c]);
 				if (pool.colored[c] >= req)
 				{
-					spare_pool += (pool.colored[c] - req);
+					spare_pool +=
+						static_cast<std::int64_t>(pool.colored[c]) -
+						static_cast<std::int64_t>(req);
 				}
 				else
 				{
@@ -1664,7 +1764,7 @@ namespace manaclub::rules
 			std::vector<int> matched_color_for_land(lands.size(), -1);
 			std::vector<bool> visited(lands.size(), false);
 			int matched_colored = 0;
-			int colored_short_total = 0;
+			std::int64_t colored_short_total = 0;
 
 			for (std::size_t c = 0; c < mana_color_count; ++c)
 			{
@@ -1672,8 +1772,11 @@ namespace manaclub::rules
 				{
 					if (static_cast<std::size_t>(matched_colored) >= lands.size())
 					{
-						result.colored_short[c] += (deficits[c] - p);
-						colored_short_total += (deficits[c] - p);
+						const int rem_def = deficits[c] - p;
+						result.colored_short[c] = clamp_to_nonneg_int(
+							static_cast<std::int64_t>(result.colored_short[c]) +
+							static_cast<std::int64_t>(rem_def));
+						colored_short_total += static_cast<std::int64_t>(rem_def);
 						break;
 					}
 					std::fill(visited.begin(), visited.end(), false);
@@ -1689,11 +1792,13 @@ namespace manaclub::rules
 				}
 			}
 
-			const int remaining_lands = static_cast<int>(lands.size()) - matched_colored;
-			const int generic_req = std::max(0, cost.generic);
-			const int generic_avail = spare_pool + std::max(0, remaining_lands);
-			result.generic_short = std::max(0, generic_req - generic_avail);
-			result.total_short = colored_short_total + result.generic_short;
+			const std::int64_t remaining_lands =
+				std::max<std::int64_t>(0, static_cast<std::int64_t>(lands.size()) - matched_colored);
+			const std::int64_t generic_req = static_cast<std::int64_t>(std::max(0, cost.generic));
+			const std::int64_t generic_avail = spare_pool + remaining_lands;
+			result.generic_short = clamp_to_nonneg_int(generic_req - generic_avail);
+			result.total_short = clamp_to_nonneg_int(
+				colored_short_total + static_cast<std::int64_t>(result.generic_short));
 			result.affordable = (result.total_short == 0);
 			return result;
 		}
@@ -1912,8 +2017,13 @@ namespace manaclub::rules
 		}
 
 		const ManaCost& raw_base_cost = is_flashback ? *def->flashback_cost : def->cost;
-		const std::int64_t raw_generic_at_zero = spell_raw_generic_with_modifiers(
-			state, catalog, player, raw_base_cost, target, secondary_target, 0, def);
+		const std::int64_t non_ward_at_zero =
+			static_cast<std::int64_t>(raw_base_cost.generic) +
+			cost_modifier_delta_for_spell(state, catalog, player, def);
+		const std::int64_t ward_total =
+			spell_ward_total(state, catalog, player, target, secondary_target);
+		const std::int64_t generic_at_zero =
+			std::max<std::int64_t>(0, non_ward_at_zero) + ward_total;
 		std::int64_t colored_total = 0;
 		for (std::size_t c = 0; c < mana_color_count; ++c)
 		{
@@ -1934,17 +2044,20 @@ namespace manaclub::rules
 			}
 		}
 		const std::int64_t avail_after_colored = static_cast<std::int64_t>(total_avail) - colored_total;
-		if (avail_after_colored < 0 || avail_after_colored < raw_generic_at_zero)
+		if (avail_after_colored < 0 || avail_after_colored < generic_at_zero)
 		{
 			return 0;
 		}
-		const std::int64_t upper_64 = avail_after_colored - raw_generic_at_zero;
+		const std::int64_t free_x = (non_ward_at_zero < 0) ? -non_ward_at_zero : 0;
+		const std::int64_t upper_64 = (avail_after_colored - generic_at_zero) + free_x;
 		const int upper = static_cast<int>(std::min<std::int64_t>(
 			upper_64, static_cast<std::int64_t>(std::numeric_limits<int>::max())));
 		for (int x = upper; x >= 0; --x)
 		{
 			ManaCost trial = raw_base_cost;
-			trial.generic = clamp_to_nonneg_int(raw_generic_at_zero + static_cast<std::int64_t>(x));
+			trial.generic = clamp_to_nonneg_int(
+				std::max<std::int64_t>(0, non_ward_at_zero + static_cast<std::int64_t>(x)) +
+				ward_total);
 			if (plan_auto_tap_detailed(state, catalog, player, trial).has_value())
 			{
 				return x;

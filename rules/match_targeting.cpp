@@ -24,6 +24,57 @@ namespace manaclub::rules
 			}
 			return false;
 		}
+
+		bool has_targetable_opposing_creature(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const CardDef* source_def) noexcept
+		{
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller == controller ||
+					!is_targetable_permanent_by(state, catalog, controller, perm, source_def))
+				{
+					continue;
+				}
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef != nullptr && pdef->type == CardType::creature)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool is_targetable_creature_for_side(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			bool want_friendly,
+			const Target& target,
+			const CardDef* source_def,
+			int exclude_perm_id = 0) noexcept
+		{
+			if (target.kind != TargetKind::permanent ||
+				(exclude_perm_id != 0 && target.id == exclude_perm_id))
+			{
+				return false;
+			}
+			const Permanent* perm = find_permanent(state, target.id);
+			if (perm == nullptr)
+			{
+				return false;
+			}
+			const bool is_friendly = (perm->controller == controller);
+			if (is_friendly != want_friendly ||
+				!is_targetable_permanent_by(state, catalog, controller, *perm, source_def))
+			{
+				return false;
+			}
+			const CardDef* perm_def = catalog.find(perm->card_id);
+			return perm_def != nullptr && perm_def->type == CardType::creature;
+		}
 	}
 
 	namespace internal
@@ -124,18 +175,6 @@ namespace manaclub::rules
 						continue;
 					}
 					if (snap.is_targetable_by(entry, controller, source_def))
-					{
-						return true;
-					}
-				}
-				return false;
-			}
-			if (effect.kind == EffectKind::fight)
-			{
-				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
-				for (const SnapshotEntry& entry : snap.entries())
-				{
-					if (entry.is_creature && snap.is_targetable_by(entry, controller, source_def))
 					{
 						return true;
 					}
@@ -689,25 +728,66 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (card_effects_contain_fight(card))
+		if (!card.modal_options.empty())
 		{
-			return true;
+			return false;
 		}
-		for (const ModalOption& opt : card.modal_options)
+		return card_effects_contain_fight(card);
+	}
+
+	bool mode_requires_secondary_target(const CardDef& card, int mode_index) noexcept
+	{
+		if ((card.type != CardType::sorcery && card.type != CardType::instant) ||
+			mode_index < 0 ||
+			static_cast<std::size_t>(mode_index) >= card.modal_options.size())
 		{
-			if (opt.effect.kind == EffectKind::fight)
+			return false;
+		}
+		const ModalOption& opt = card.modal_options[static_cast<std::size_t>(mode_index)];
+		if (!opt.effects.empty())
+		{
+			for (const SpellEffect& eff : opt.effects)
 			{
-				return true;
-			}
-			for (const SpellEffect& e : opt.effects)
-			{
-				if (e.kind == EffectKind::fight)
+				if (eff.kind == EffectKind::fight)
 				{
 					return true;
 				}
 			}
+			return false;
 		}
-		return false;
+		return opt.effect.kind == EffectKind::fight;
+	}
+
+	bool is_valid_target_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		int mode_index,
+		const Target& target) noexcept
+	{
+		if ((controller != 0 && controller != 1) ||
+			mode_index < 0 ||
+			static_cast<std::size_t>(mode_index) >= card.modal_options.size())
+		{
+			return false;
+		}
+		if (mode_requires_secondary_target(card, mode_index))
+		{
+			if (!has_targetable_opposing_creature(state, catalog, controller, &card))
+			{
+				return false;
+			}
+			return is_targetable_creature_for_side(
+				state, catalog, controller, true, target, &card);
+		}
+		const ModalOption& opt = card.modal_options[static_cast<std::size_t>(mode_index)];
+		const SpellEffect* primary = primary_targeted_effect(opt.effect, opt.effects);
+		if (primary == nullptr)
+		{
+			return target.kind == TargetKind::none;
+		}
+		return is_valid_effect_target(state, catalog, controller, *primary, target, &card);
 	}
 
 	bool is_valid_secondary_target(
@@ -726,21 +806,29 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (secondary_target.kind != TargetKind::permanent || secondary_target.id == primary_target.id)
+		return is_targetable_creature_for_side(
+			state, catalog, controller, false, secondary_target, &card, primary_target.id);
+	}
+
+	bool is_valid_secondary_target_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		int mode_index,
+		const Target& primary_target,
+		const Target& secondary_target) noexcept
+	{
+		if (!mode_requires_secondary_target(card, mode_index))
+		{
+			return secondary_target.kind == TargetKind::none;
+		}
+		if (!is_valid_target_for_mode(state, catalog, controller, card, mode_index, primary_target))
 		{
 			return false;
 		}
-		const Permanent* perm = find_permanent(state, secondary_target.id);
-		if (perm == nullptr || perm->controller == controller)
-		{
-			return false;
-		}
-		if (!is_targetable_permanent_by(state, catalog, controller, *perm, &card))
-		{
-			return false;
-		}
-		const CardDef* perm_def = catalog.find(perm->card_id);
-		return perm_def != nullptr && perm_def->type == CardType::creature;
+		return is_targetable_creature_for_side(
+			state, catalog, controller, false, secondary_target, &card, primary_target.id);
 	}
 
 	std::vector<Target> legal_secondary_targets_for_card(
@@ -756,6 +844,42 @@ namespace manaclub::rules
 			return targets;
 		}
 		if (!is_valid_target(state, catalog, controller, card, primary_target))
+		{
+			return targets;
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller == controller || perm.instance_id == primary_target.id)
+			{
+				continue;
+			}
+			if (!is_targetable_permanent_by(state, catalog, controller, perm, &card))
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(perm.card_id);
+			if (def != nullptr && def->type == CardType::creature)
+			{
+				targets.push_back(Target{ TargetKind::permanent, perm.instance_id });
+			}
+		}
+		return targets;
+	}
+
+	std::vector<Target> legal_secondary_targets_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		int mode_index,
+		const Target& primary_target)
+	{
+		std::vector<Target> targets;
+		if (!mode_requires_secondary_target(card, mode_index))
+		{
+			return targets;
+		}
+		if (!is_valid_target_for_mode(state, catalog, controller, card, mode_index, primary_target))
 		{
 			return targets;
 		}
@@ -993,6 +1117,10 @@ namespace manaclub::rules
 		const std::vector<SpellEffect> eff_list = mode_effects(def, mode_index);
 		if (effects_contain_fight(eff_list))
 		{
+			if (!has_targetable_opposing_creature(state, catalog, player, &def))
+			{
+				return {};
+			}
 			std::vector<Target> targets;
 			for (const Permanent& perm : state.battlefield)
 			{

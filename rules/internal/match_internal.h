@@ -95,15 +95,16 @@ namespace manaclub::rules::internal
 	};
 
 	// Shared combat/damage lethal-assignment helper: returns 0 if the surviving
-	// blocker already has deathtouch damage marked or damage >= toughness
-	// (even when indestructible).
+	// blocker already has damage >= toughness. Prior deathtouch damage is not
+	// treated as permanently lethal on surviving (e.g., indestructible) blockers
+	// per MTG CR 704.5h / 702.2c / 702.19b.
 	constexpr int lethal_damage_needed(
 		bool attacker_has_deathtouch,
 		int blocker_toughness,
 		int blocker_damage,
-		bool blocker_dt_marked) noexcept
+		bool /*blocker_dt_marked*/) noexcept
 	{
-		if (blocker_dt_marked || blocker_damage >= blocker_toughness)
+		if (blocker_damage >= blocker_toughness)
 		{
 			return 0;
 		}

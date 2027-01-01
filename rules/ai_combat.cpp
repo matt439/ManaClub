@@ -14,6 +14,9 @@ namespace manaclub::rules
 	{
 		constexpr std::size_t max_blocker_beam_width = 6;
 		constexpr std::size_t max_distinct_blockers = 8;
+		constexpr std::size_t max_attacker_search_candidates = 12;
+		constexpr std::size_t max_solo_eval_attackers = 16;
+		constexpr std::size_t max_attacker_preview_evals = 24000;
 
 		int life_utility(int life) noexcept
 		{
@@ -29,6 +32,40 @@ namespace manaclub::rules
 			return score;
 		}
 
+		struct PreventDamageSummary
+		{
+			int self_only = 0;
+			int shared_controller = 0;
+			int shared_any = 0;
+
+			bool operator==(const PreventDamageSummary& other) const = default;
+		};
+
+		PreventDamageSummary summarize_prevent_next_damage(const Permanent& perm) noexcept
+		{
+			PreventDamageSummary summary;
+			for (const ReplacementDef& rep : perm.replacements)
+			{
+				if (rep.kind != ReplacementKind::prevent_next_damage || rep.amount <= 0)
+				{
+					continue;
+				}
+				if (rep.self_only)
+				{
+					summary.self_only += rep.amount;
+				}
+				else if (rep.controller_only)
+				{
+					summary.shared_controller += rep.amount;
+				}
+				else
+				{
+					summary.shared_any += rep.amount;
+				}
+			}
+			return summary;
+		}
+
 		bool same_blocker_signature(const SnapshotEntry& a, const SnapshotEntry& b) noexcept
 		{
 			return a.perm->card_id == b.perm->card_id &&
@@ -38,8 +75,12 @@ namespace manaclub::rules
 				a.perm->damage == b.perm->damage &&
 				a.perm->dealt_deathtouch_damage == b.perm->dealt_deathtouch_damage &&
 				a.perm->shield_counters == b.perm->shield_counters &&
+				a.perm->stun_counters == b.perm->stun_counters &&
+				a.perm->charge_counters == b.perm->charge_counters &&
+				a.ward_cost == b.ward_cost &&
 				a.keywords == b.keywords &&
-				a.protection_colors == b.protection_colors;
+				a.protection_colors == b.protection_colors &&
+				summarize_prevent_next_damage(*a.perm) == summarize_prevent_next_damage(*b.perm);
 		}
 
 		bool blocker_order_matters(
@@ -63,9 +104,356 @@ namespace manaclub::rules
 			return b1.toughness != b2.toughness ||
 				b1.perm->damage != b2.perm->damage ||
 				b1.perm->shield_counters != b2.perm->shield_counters ||
+				summarize_prevent_next_damage(*b1.perm) != summarize_prevent_next_damage(*b2.perm) ||
 				b1.keywords != b2.keywords ||
 				b1.protection_colors != b2.protection_colors ||
 				creature_value(b1) != creature_value(b2);
+		}
+
+		struct FirstStrikeTotals
+		{
+			int def_damage = 0;
+			int def_lifelink = 0;
+		};
+
+		bool has_first_strike_or_double_strike(const SnapshotEntry& entry) noexcept
+		{
+			return entry.keywords.has(Keyword::first_strike) ||
+				entry.keywords.has(Keyword::double_strike);
+		}
+
+		bool can_have_first_strike_step(const MatchState& state) noexcept
+		{
+			if (state.combat.prevent_combat_damage)
+			{
+				return false;
+			}
+			const bool fs_already_resolved =
+				(state.phase == Phase::combat_first_strike_damage) ||
+				!state.combat.dealt_first_strike.empty();
+			return !fs_already_resolved;
+		}
+
+		FirstStrikeTotals compute_first_strike_totals(
+			const MatchState& state,
+			const BattlefieldSnapshot& snap,
+			int attacking_player,
+			std::span<const CombatOutcomePreview> previews)
+		{
+			FirstStrikeTotals totals;
+			if (!can_have_first_strike_step(state))
+			{
+				return totals;
+			}
+
+			bool any_fs = false;
+			bool any_fs_blk_ll = false;
+			for (const CombatOutcomePreview& preview : previews)
+			{
+				const SnapshotEntry* atk_entry = snap.find(preview.attacker_id);
+				if (atk_entry == nullptr || !atk_entry->is_creature)
+				{
+					continue;
+				}
+				if (has_first_strike_or_double_strike(*atk_entry))
+				{
+					any_fs = true;
+				}
+				for (const int blk_id : preview.blocker_ids)
+				{
+					const SnapshotEntry* blk_entry = snap.find(blk_id);
+					if (blk_entry != nullptr && blk_entry->is_creature &&
+						has_first_strike_or_double_strike(*blk_entry))
+					{
+						any_fs = true;
+						if (blk_entry->power > 0 &&
+							blk_entry->keywords.has(Keyword::lifelink) &&
+							blk_entry->perm->controller == 1 - attacking_player)
+						{
+							any_fs_blk_ll = true;
+						}
+					}
+				}
+			}
+			if (!any_fs)
+			{
+				return totals;
+			}
+
+			const int defending_player = 1 - attacking_player;
+			bool def_lg_prevented = false;
+			if (any_fs_blk_ll)
+			{
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					if (entry.def == nullptr || entry.perm == nullptr ||
+						entry.perm->controller != attacking_player)
+					{
+						continue;
+					}
+					for (const StaticRuleDef& rule : entry.def->static_rules)
+					{
+						if (rule.prevent_opponent_lifegain)
+						{
+							def_lg_prevented = true;
+							break;
+						}
+					}
+					if (def_lg_prevented)
+					{
+						break;
+					}
+				}
+			}
+
+			const bool need_fs_lifelink = any_fs_blk_ll && !def_lg_prevented;
+
+			struct FsPreventionPool
+			{
+				int holder_id = 0;
+				int controller = 0;
+				int amount = 0;
+				bool self_only = false;
+				bool controller_only = false;
+			};
+			std::vector<FsPreventionPool> prevention_pools;
+			if (need_fs_lifelink)
+			{
+				for (const Permanent& perm : state.battlefield)
+				{
+					for (const ReplacementDef& rep : perm.replacements)
+					{
+						if (rep.kind == ReplacementKind::prevent_next_damage && rep.amount > 0)
+						{
+							prevention_pools.push_back(FsPreventionPool{
+								perm.instance_id,
+								perm.controller,
+								rep.amount,
+								rep.self_only,
+								rep.controller_only });
+						}
+					}
+				}
+			}
+
+			auto consume_prevention = [&prevention_pools](
+				int target_perm_id,
+				int target_controller,
+				int amount) noexcept
+			{
+				if (amount <= 0 || prevention_pools.empty())
+				{
+					return amount;
+				}
+				int remaining_dmg = amount;
+				for (FsPreventionPool& pool : prevention_pools)
+				{
+					if (remaining_dmg <= 0)
+					{
+						break;
+					}
+					if (pool.holder_id != target_perm_id || pool.amount <= 0)
+					{
+						continue;
+					}
+					const int absorbed = std::min(remaining_dmg, pool.amount);
+					remaining_dmg -= absorbed;
+					pool.amount -= absorbed;
+				}
+				if (remaining_dmg > 0)
+				{
+					for (FsPreventionPool& pool : prevention_pools)
+					{
+						if (remaining_dmg <= 0)
+						{
+							break;
+						}
+						if (pool.holder_id == target_perm_id || pool.amount <= 0 || pool.self_only)
+						{
+							continue;
+						}
+						if (pool.controller_only && pool.controller != target_controller)
+						{
+							continue;
+						}
+						const int absorbed = std::min(remaining_dmg, pool.amount);
+						remaining_dmg -= absorbed;
+						pool.amount -= absorbed;
+					}
+				}
+				return remaining_dmg;
+			};
+
+			// Attacker first-strike damage pass (mirrors match_combat_sba.cpp run_step(true)).
+			for (const CombatOutcomePreview& preview : previews)
+			{
+				const SnapshotEntry* atk_entry = snap.find(preview.attacker_id);
+				if (atk_entry == nullptr || !atk_entry->is_creature ||
+					!has_first_strike_or_double_strike(*atk_entry) ||
+					atk_entry->power <= 0)
+				{
+					continue;
+				}
+
+				std::vector<const SnapshotEntry*> live_blockers;
+				live_blockers.reserve(preview.blocker_ids.size());
+				for (const int blk_id : preview.blocker_ids)
+				{
+					const SnapshotEntry* blk_entry = snap.find(blk_id);
+					if (blk_entry != nullptr && blk_entry->is_creature)
+					{
+						live_blockers.push_back(blk_entry);
+					}
+				}
+				if (live_blockers.empty())
+				{
+					totals.def_damage += atk_entry->power;
+					continue;
+				}
+
+				const bool has_dt = atk_entry->keywords.has(Keyword::deathtouch);
+				const bool has_trample = atk_entry->keywords.has(Keyword::trample);
+				int remaining = atk_entry->power;
+				for (std::size_t bi = 0; bi < live_blockers.size() && remaining > 0; ++bi)
+				{
+					const SnapshotEntry* blk_entry = live_blockers[bi];
+					const bool is_last = (bi + 1 == live_blockers.size());
+					const int lethal = lethal_damage_needed(
+						has_dt,
+						blk_entry->toughness,
+						blk_entry->perm->damage,
+						blk_entry->perm->dealt_deathtouch_damage);
+					const int assign = (has_trample || !is_last)
+						? std::min(remaining, lethal)
+						: remaining;
+					if (assign > 0 && !prevention_pools.empty())
+					{
+						const bool prot = source_matches_protection(
+							blk_entry->protection_colors, atk_entry->def);
+						if (!prot)
+						{
+							(void)consume_prevention(
+								blk_entry->perm->instance_id,
+								blk_entry->perm->controller,
+								assign);
+						}
+					}
+					remaining -= assign;
+				}
+				if (has_trample && remaining > 0)
+				{
+					totals.def_damage += remaining;
+				}
+			}
+
+			if (!need_fs_lifelink)
+			{
+				return totals;
+			}
+
+			// Blocker first-strike lifelink pass so first-strike lifelink can offset
+			// first-strike lethal while regular-step lifelink cannot.
+			struct PendingAtkDamage
+			{
+				int instance_id = 0;
+				int toughness = 0;
+				int damage = 0;
+				int shield_counters = 0;
+				int pending_damage = 0;
+				bool pending_dt = false;
+			};
+			struct PendingBlkLifelink
+			{
+				int target_id = 0;
+				int amount = 0;
+			};
+			std::vector<PendingAtkDamage> atk_damages;
+			std::vector<PendingBlkLifelink> pending_ll;
+
+			auto ensure_atk_damage = [&atk_damages](const SnapshotEntry& entry) -> PendingAtkDamage&
+			{
+				for (PendingAtkDamage& rec : atk_damages)
+				{
+					if (rec.instance_id == entry.perm->instance_id)
+					{
+						return rec;
+					}
+				}
+				atk_damages.push_back(PendingAtkDamage{
+					entry.perm->instance_id,
+					entry.toughness,
+					entry.perm->damage,
+					entry.perm->shield_counters,
+					0,
+					false });
+				return atk_damages.back();
+			};
+
+			for (const CombatOutcomePreview& preview : previews)
+			{
+				const SnapshotEntry* atk_entry = snap.find(preview.attacker_id);
+				if (atk_entry == nullptr || !atk_entry->is_creature)
+				{
+					continue;
+				}
+				for (const int blk_id : preview.blocker_ids)
+				{
+					const SnapshotEntry* blk_entry = snap.find(blk_id);
+					if (blk_entry == nullptr || !blk_entry->is_creature ||
+						!has_first_strike_or_double_strike(*blk_entry) ||
+						blk_entry->power <= 0)
+					{
+						continue;
+					}
+					const bool prot = source_matches_protection(
+						atk_entry->protection_colors, blk_entry->def);
+					int dealt = prot ? 0 : blk_entry->power;
+					if (dealt > 0 && !prevention_pools.empty())
+					{
+						dealt = consume_prevention(
+							atk_entry->perm->instance_id,
+							atk_entry->perm->controller,
+							dealt);
+					}
+					if (dealt > 0)
+					{
+						PendingAtkDamage& rec = ensure_atk_damage(*atk_entry);
+						rec.pending_damage += dealt;
+						if (blk_entry->keywords.has(Keyword::deathtouch))
+						{
+							rec.pending_dt = true;
+						}
+						if (blk_entry->keywords.has(Keyword::lifelink) &&
+							blk_entry->perm->controller == defending_player)
+						{
+							pending_ll.push_back(PendingBlkLifelink{
+								atk_entry->perm->instance_id,
+								dealt });
+						}
+					}
+				}
+			}
+
+			for (const PendingBlkLifelink& pl : pending_ll)
+			{
+				bool absorbed = false;
+				for (const PendingAtkDamage& rec : atk_damages)
+				{
+					if (rec.instance_id == pl.target_id)
+					{
+						const bool would_be_lethal = rec.pending_dt ||
+							(rec.damage + rec.pending_damage >= rec.toughness);
+						absorbed = (rec.shield_counters > 0 && would_be_lethal);
+						break;
+					}
+				}
+				if (!absorbed)
+				{
+					totals.def_lifelink += pl.amount;
+				}
+			}
+
+			return totals;
 		}
 
 		struct CombatScoreSummary
@@ -125,8 +513,21 @@ namespace manaclub::rules
 			s.atk_life_after = atk_life + s.atk_lifelink;
 			s.def_life_after = def_life - s.def_damage_taken + s.def_lifelink;
 
+			bool def_dies_in_first_strike = false;
+			if (s.def_life_after > 0 && def_life - s.def_damage_taken <= 0 && s.def_lifelink > 0)
+			{
+				const FirstStrikeTotals fs =
+					compute_first_strike_totals(state, snap, attacking_player, previews);
+				const int fs_def_life = def_life - fs.def_damage + fs.def_lifelink;
+				if (fs_def_life <= 0)
+				{
+					def_dies_in_first_strike = true;
+					s.def_life_after = fs_def_life;
+				}
+			}
+
 			const int board_delta = s.def_loss_value - s.atk_loss_value;
-			if (s.def_life_after <= 0)
+			if (s.def_life_after <= 0 || def_dies_in_first_strike)
 			{
 				// Lethal attack: strongly dominates non-lethal lines while breaking ties cleanly.
 				s.attacker_score = 100000 + board_delta + (s.atk_life_after - s.def_life_after);
@@ -252,7 +653,8 @@ namespace manaclub::rules
 			int defending_player,
 			std::span<const SnapshotEntry* const> attackers_in,
 			std::span<const SnapshotEntry* const> available_blockers,
-			CombatPreviewScratch& combat_scratch)
+			CombatPreviewScratch& combat_scratch,
+			std::size_t* preview_eval_count = nullptr)
 		{
 			if (attackers_in.empty() || available_blockers.empty())
 			{
@@ -310,17 +712,36 @@ namespace manaclub::rules
 				int board_delta_for_atk = 0; // def_loss - atk_loss
 				int damage_so_far = 0;
 				int def_gain_so_far = 0;
+				int fs_damage_so_far = 0;
+				int fs_def_gain_so_far = 0;
 				int atk_gain_so_far = 0;
 				int atk_triggers_so_far = 0;
 				int beam_def_score = 0;
 			};
 
+			auto count_preview_eval = [preview_eval_count]() noexcept
+			{
+				if (preview_eval_count != nullptr)
+				{
+					++(*preview_eval_count);
+				}
+			};
+			const bool has_fs_step = can_have_first_strike_step(state);
+
 			auto compute_beam_def_score = [&](const BeamState& bs, std::size_t next_atk_idx) noexcept
 			{
+				const int board_delta_for_def = -bs.board_delta_for_atk;
+				const int fs_est_def_life =
+					def_life - bs.fs_damage_so_far + bs.fs_def_gain_so_far;
+				if (fs_est_def_life <= 0)
+				{
+					// Strictly worse than surviving first strike while minimizing overkill
+					// so later first-strike lifelink blockers in the beam can save us.
+					return -200000 + fs_est_def_life * 100 + board_delta_for_def;
+				}
 				const int est_def_life =
 					def_life - bs.damage_so_far + bs.def_gain_so_far - suffix_damage[next_atk_idx];
 				const int est_atk_life = atk_life + bs.atk_gain_so_far;
-				const int board_delta_for_def = -bs.board_delta_for_atk;
 				if (est_def_life <= 0)
 				{
 					// Prefer minimizing overkill so lifelink blockers later in the beam can save us.
@@ -361,16 +782,17 @@ namespace manaclub::rules
 				std::vector<BeamState> next_beam;
 				next_beam.reserve(beam.size() * 8);
 
-				auto push_option = [&](
+				auto make_option = [&](
 					const BeamState& base,
 					std::span<const std::size_t> chosen_bi,
-					std::span<const BlockAssignment> opt_blocks)
+					std::span<const BlockAssignment> opt_blocks) -> std::optional<BeamState>
 				{
+					count_preview_eval();
 					preview_combat_outcomes_with_snapshot(
 						state, snap, catalog, single_atk_id, opt_blocks, preview_scratch, combat_scratch);
 					if (preview_scratch.empty())
 					{
-						return;
+						return std::nullopt;
 					}
 					const CombatOutcomePreview& p = preview_scratch.front();
 					const int face_dmg = p.unblocked_damage_to_player + p.trample_damage_to_player;
@@ -389,6 +811,28 @@ namespace manaclub::rules
 						trigs += trigger_combat_damage_bonus(*atk->def, catalog);
 					}
 
+					FirstStrikeTotals fs{};
+					if (has_fs_step)
+					{
+						bool check_fs = has_first_strike_or_double_strike(*atk);
+						if (!check_fs && p.blocker_lifelink_gain > 0)
+						{
+							for (const std::size_t bi : chosen_bi)
+							{
+								if (has_first_strike_or_double_strike(*blockers[bi]))
+								{
+									check_fs = true;
+									break;
+								}
+							}
+						}
+						if (check_fs)
+						{
+							fs = compute_first_strike_totals(
+								state, snap, attacking_player, preview_scratch);
+						}
+					}
+
 					BeamState ns = base;
 					for (const std::size_t bi : chosen_bi)
 					{
@@ -401,10 +845,23 @@ namespace manaclub::rules
 					ns.board_delta_for_atk += (def_loss - atk_loss);
 					ns.damage_so_far += face_dmg;
 					ns.def_gain_so_far += p.blocker_lifelink_gain;
+					ns.fs_damage_so_far += fs.def_damage;
+					ns.fs_def_gain_so_far += fs.def_lifelink;
 					ns.atk_gain_so_far += p.attacker_lifelink_gain;
 					ns.atk_triggers_so_far += trigs;
 					ns.beam_def_score = compute_beam_def_score(ns, ai + 1);
-					next_beam.push_back(std::move(ns));
+					return ns;
+				};
+
+				auto push_option = [&](
+					const BeamState& base,
+					std::span<const std::size_t> chosen_bi,
+					std::span<const BlockAssignment> opt_blocks)
+				{
+					if (std::optional<BeamState> ns = make_option(base, chosen_bi, opt_blocks))
+					{
+						next_beam.push_back(std::move(*ns));
+					}
 				};
 
 				for (const BeamState& bs : beam)
@@ -449,7 +906,8 @@ namespace manaclub::rules
 					}
 
 					// Option 2: 2-blocker assignments (including identical-signature pairs,
-					// deathtouch + first_strike pairs, and both blocker orderings when order matters).
+					// deathtouch + first_strike pairs, and attacker-favorable blocker order
+					// when order matters since the attacking player declares blocker order).
 					for (std::size_t i = 0; i < candidates.size(); ++i)
 					{
 						const std::size_t b1 = candidates[i].primary_idx;
@@ -471,7 +929,8 @@ namespace manaclub::rules
 								blockers[b1]->perm->instance_id, atk->perm->instance_id };
 							pair_blocks[1] = BlockAssignment{
 								blockers[b2]->perm->instance_id, atk->perm->instance_id };
-							push_option(bs, idx_arr, pair_blocks);
+							std::optional<BeamState> chosen_opt =
+								make_option(bs, idx_arr, pair_blocks);
 
 							if (blocker_order_matters(*atk, *blockers[b1], *blockers[b2]))
 							{
@@ -479,7 +938,18 @@ namespace manaclub::rules
 									blockers[b2]->perm->instance_id, atk->perm->instance_id };
 								pair_blocks[1] = BlockAssignment{
 									blockers[b1]->perm->instance_id, atk->perm->instance_id };
-								push_option(bs, idx_arr, pair_blocks);
+								std::optional<BeamState> rev_opt =
+									make_option(bs, idx_arr, pair_blocks);
+								if (rev_opt.has_value() &&
+									(!chosen_opt.has_value() ||
+										rev_opt->beam_def_score < chosen_opt->beam_def_score))
+								{
+									chosen_opt = std::move(rev_opt);
+								}
+							}
+							if (chosen_opt.has_value())
+							{
+								next_beam.push_back(std::move(*chosen_opt));
 							}
 						}
 					}
@@ -507,8 +977,9 @@ namespace manaclub::rules
 			std::size_t best_blocks_size = 0;
 			std::vector<BlockAssignment> best_blocks;
 
-			auto consider_final = [&](const std::vector<BlockAssignment>& cand_blocks)
+			auto eval_final_def_score = [&](const std::vector<BlockAssignment>& cand_blocks)
 			{
+				count_preview_eval();
 				preview_combat_outcomes_with_snapshot(
 					state, snap, catalog, all_attacker_ids, cand_blocks, preview_scratch, combat_scratch);
 				const CombatScoreSummary summary =
@@ -519,18 +990,74 @@ namespace manaclub::rules
 					def_score = -100000 + summary.def_life_after * 100 +
 						(summary.atk_loss_value - summary.def_loss_value);
 				}
-				if (best_blocks.empty() && cand_blocks.empty())
+				return def_score;
+			};
+
+			auto consider_final = [&](const std::vector<BlockAssignment>& cand_blocks)
+			{
+				std::vector<BlockAssignment> effective_blocks = cand_blocks;
+				int def_score = eval_final_def_score(effective_blocks);
+				if (!effective_blocks.empty())
+				{
+					// Verify no attacker-favorable reorder improves the attacker's outcome
+					// once cross-attacker effects (lord deaths, lifelink) are resolved together.
+					for (const SnapshotEntry* atk_entry : attackers)
+					{
+						std::size_t first_slot = effective_blocks.size();
+						std::size_t second_slot = effective_blocks.size();
+						std::size_t count = 0;
+						for (std::size_t bi = 0; bi < effective_blocks.size(); ++bi)
+						{
+							if (effective_blocks[bi].attacker_id == atk_entry->perm->instance_id)
+							{
+								if (count == 0)
+								{
+									first_slot = bi;
+								}
+								else if (count == 1)
+								{
+									second_slot = bi;
+								}
+								++count;
+							}
+						}
+						if (count != 2)
+						{
+							continue;
+						}
+						const SnapshotEntry* b1_entry =
+							snap.find(effective_blocks[first_slot].blocker_id);
+						const SnapshotEntry* b2_entry =
+							snap.find(effective_blocks[second_slot].blocker_id);
+						if (b1_entry == nullptr || b2_entry == nullptr ||
+							!blocker_order_matters(*atk_entry, *b1_entry, *b2_entry))
+						{
+							continue;
+						}
+						std::swap(effective_blocks[first_slot], effective_blocks[second_slot]);
+						const int swapped_score = eval_final_def_score(effective_blocks);
+						if (swapped_score < def_score)
+						{
+							def_score = swapped_score;
+						}
+						else
+						{
+							std::swap(effective_blocks[first_slot], effective_blocks[second_slot]);
+						}
+					}
+				}
+				if (best_blocks.empty() && effective_blocks.empty())
 				{
 					best_def_score = def_score;
 					best_blocks_size = 0;
 					return;
 				}
 				if (def_score > best_def_score ||
-					(def_score == best_def_score && cand_blocks.size() < best_blocks_size))
+					(def_score == best_def_score && effective_blocks.size() < best_blocks_size))
 				{
 					best_def_score = def_score;
-					best_blocks_size = cand_blocks.size();
-					best_blocks = cand_blocks;
+					best_blocks_size = effective_blocks.size();
+					best_blocks = std::move(effective_blocks);
 				}
 			};
 
@@ -630,6 +1157,7 @@ namespace manaclub::rules
 
 			std::vector<CombatOutcomePreview> eval_previews_scratch;
 			CombatPreviewScratch combat_scratch;
+			std::size_t preview_eval_count = 0;
 			auto eval_attack_mask = [&](const std::vector<std::uint8_t>& mask) -> int
 			{
 				std::vector<const SnapshotEntry*> atk_entries;
@@ -649,7 +1177,15 @@ namespace manaclub::rules
 
 				const std::vector<BlockAssignment> best_opp_blocks =
 					choose_blockers_with_snapshot(
-						state, snap, catalog, opp, atk_entries, opp_blockers, combat_scratch);
+						state,
+						snap,
+						catalog,
+						opp,
+						atk_entries,
+						opp_blockers,
+						combat_scratch,
+						&preview_eval_count);
+				++preview_eval_count;
 				preview_combat_outcomes_with_snapshot(
 					state, snap, catalog, atk_ids, best_opp_blocks, eval_previews_scratch, combat_scratch);
 				const CombatScoreSummary summary =
@@ -694,23 +1230,29 @@ namespace manaclub::rules
 					surviving_opp_power += opp_e->power * hits;
 				}
 
-				if (surviving_opp_power > 0 && tapped_attackers > 0)
+				const int prior_defenders = static_cast<int>(all_ai_untapped_blockers.size());
+				const bool lost_or_tapped_blocker =
+					tapped_attackers > 0 || prior_defenders > remaining_defenders;
+
+				if (surviving_opp_power > 0 && lost_or_tapped_blocker)
 				{
-					const int tap_cost = (summary.atk_life_after <= 8) ? 4 : 2;
-					score -= tapped_attackers * tap_cost;
+					if (tapped_attackers > 0)
+					{
+						const int tap_cost = (summary.atk_life_after <= 8) ? 4 : 2;
+						score -= tapped_attackers * tap_cost;
+					}
 
 					// Penalize dropping below lethal crackback defense when we had blockers available.
 					if (surviving_opp_power >= summary.atk_life_after &&
-						remaining_defenders < static_cast<int>(opp_next_turn_attackers.size()))
+						remaining_defenders < static_cast<int>(opp_next_turn_attackers.size()) &&
+						prior_defenders > remaining_defenders)
 					{
-						const int prior_defenders = static_cast<int>(all_ai_untapped_blockers.size());
-						if (prior_defenders > remaining_defenders)
-						{
-							score -= 80 + (surviving_opp_power - summary.atk_life_after) * 12;
-						}
+						score -= 80 + (surviving_opp_power - summary.atk_life_after) * 12;
 					}
 				}
-				else if (summary.def_loss_value >= summary.atk_loss_value && tapped_attackers == 0)
+				else if (summary.def_loss_value >= summary.atk_loss_value &&
+					tapped_attackers == 0 &&
+					prior_defenders == remaining_defenders)
 				{
 					// Mild tie-breaker favoring vigilance/free attacks when board stays favorable.
 					score += 1;
@@ -740,21 +1282,63 @@ namespace manaclub::rules
 			// Candidate 2: attackers that are solo non-negative against worst-case single/double block.
 			if (eligible.size() > 1)
 			{
+				struct SoloCacheEntry
+				{
+					const SnapshotEntry* entry = nullptr;
+					CombatScoreSummary summary{};
+				};
+				std::vector<SoloCacheEntry> solo_cache;
+				std::size_t distinct_solo_evals = 0;
 				std::vector<std::uint8_t> safe_mask(eligible.size(), 0);
 				std::vector<std::uint8_t> vig_or_safe_mask(eligible.size(), 0);
 				std::array<int, 1> solo_id{};
 				for (std::size_t i = 0; i < eligible.size(); ++i)
 				{
 					const SnapshotEntry* atk = eligible[i];
-					solo_id[0] = atk->perm->instance_id;
-					const std::array<const SnapshotEntry*, 1> solo_arr = { atk };
-					const std::vector<BlockAssignment> solo_blk =
-						choose_blockers_with_snapshot(
-							state, snap, catalog, opp, solo_arr, opp_blockers, combat_scratch);
-					preview_combat_outcomes_with_snapshot(
-						state, snap, catalog, solo_id, solo_blk, eval_previews_scratch, combat_scratch);
-					const CombatScoreSummary solo_sum =
-						score_combat_previews(state, snap, catalog, ai_player, eval_previews_scratch);
+					const CombatScoreSummary* cached_sum = nullptr;
+					for (const SoloCacheEntry& cached : solo_cache)
+					{
+						if (same_blocker_signature(*atk, *cached.entry))
+						{
+							cached_sum = &cached.summary;
+							break;
+						}
+					}
+
+					CombatScoreSummary solo_sum{};
+					if (cached_sum != nullptr)
+					{
+						solo_sum = *cached_sum;
+					}
+					else
+					{
+						if (!opp_blockers.empty() &&
+							(distinct_solo_evals >= max_solo_eval_attackers ||
+								preview_eval_count >= max_attacker_preview_evals))
+						{
+							continue;
+						}
+						solo_id[0] = atk->perm->instance_id;
+						const std::array<const SnapshotEntry*, 1> solo_arr = { atk };
+						const std::vector<BlockAssignment> solo_blk =
+							choose_blockers_with_snapshot(
+								state,
+								snap,
+								catalog,
+								opp,
+								solo_arr,
+								opp_blockers,
+								combat_scratch,
+								&preview_eval_count);
+						++preview_eval_count;
+						preview_combat_outcomes_with_snapshot(
+							state, snap, catalog, solo_id, solo_blk, eval_previews_scratch, combat_scratch);
+						solo_sum =
+							score_combat_previews(state, snap, catalog, ai_player, eval_previews_scratch);
+						solo_cache.push_back(SoloCacheEntry{ atk, solo_sum });
+						++distinct_solo_evals;
+					}
+
 					if (solo_sum.attacker_score >= 0)
 					{
 						safe_mask[i] = 1;
@@ -765,32 +1349,70 @@ namespace manaclub::rules
 						vig_or_safe_mask[i] = 1;
 					}
 				}
-				if (safe_mask != all_mask)
+				if (safe_mask != all_mask && preview_eval_count < max_attacker_preview_evals)
 				{
 					consider_mask(safe_mask);
 				}
-				if (vig_or_safe_mask != safe_mask && vig_or_safe_mask != all_mask)
+				if (vig_or_safe_mask != safe_mask &&
+					vig_or_safe_mask != all_mask &&
+					preview_eval_count < max_attacker_preview_evals)
 				{
 					consider_mask(vig_or_safe_mask);
 				}
 			}
 
 			// Candidate 3: single greedy improvement pass over best mask so far.
-			if (eligible.size() > 1 && best_score < 50000)
+			if (eligible.size() > 1 &&
+				best_score < 50000 &&
+				preview_eval_count < max_attacker_preview_evals)
 			{
+				struct FailedToggle
+				{
+					const SnapshotEntry* entry = nullptr;
+					std::uint8_t old_bit = 0;
+				};
+				std::vector<FailedToggle> failed_toggles;
+				std::size_t toggles_evaluated = 0;
 				std::vector<std::uint8_t> trial = best_mask;
 				for (std::size_t i = 0; i < eligible.size(); ++i)
 				{
-					trial[i] = (trial[i] == 0) ? 1 : 0;
+					if (preview_eval_count >= max_attacker_preview_evals)
+					{
+						break;
+					}
+					if (!opp_blockers.empty() &&
+						toggles_evaluated >= max_attacker_search_candidates)
+					{
+						break;
+					}
+					const std::uint8_t old_bit = trial[i];
+					bool skip_redundant = false;
+					for (const FailedToggle& ft : failed_toggles)
+					{
+						if (ft.old_bit == old_bit &&
+							same_blocker_signature(*eligible[i], *ft.entry))
+						{
+							skip_redundant = true;
+							break;
+						}
+					}
+					if (skip_redundant)
+					{
+						continue;
+					}
+					trial[i] = (old_bit == 0) ? 1 : 0;
+					++toggles_evaluated;
 					const int s = eval_attack_mask(trial);
 					if (s > best_score)
 					{
 						best_score = s;
 						best_mask = trial;
+						failed_toggles.clear();
 					}
 					else
 					{
-						trial[i] = best_mask[i];
+						trial[i] = old_bit;
+						failed_toggles.push_back(FailedToggle{ eligible[i], old_bit });
 					}
 				}
 			}

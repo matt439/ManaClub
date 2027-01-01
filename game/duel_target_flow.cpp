@@ -1,8 +1,11 @@
 #include "game/duel_target_flow.h"
 
+#include "game/duel_hud.h"
 #include "game/ui_theme.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <string>
 
 namespace manaclub::game
@@ -17,6 +20,100 @@ namespace manaclub::game
 		bool contains_target(const std::vector<rules::Target>& targets, const rules::Target& target) noexcept
 		{
 			return std::find(targets.begin(), targets.end(), target) != targets.end();
+		}
+
+		bool is_valid_modal_index(const rules::CardDef& def, int chosen_mode) noexcept
+		{
+			return !def.modal_options.empty() &&
+				chosen_mode >= 0 &&
+				static_cast<std::size_t>(chosen_mode) < def.modal_options.size();
+		}
+
+		bool spell_or_mode_needs_secondary_target(
+			const rules::CardDef& def,
+			int chosen_mode) noexcept
+		{
+			if (is_valid_modal_index(def, chosen_mode))
+			{
+				return rules::mode_requires_secondary_target(def, chosen_mode);
+			}
+			return rules::spell_requires_secondary_target(def);
+		}
+
+		std::vector<rules::Target> legal_secondary_targets_for_active(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int player,
+			const rules::CardDef& def,
+			int chosen_mode,
+			const rules::Target& primary)
+		{
+			if (is_valid_modal_index(def, chosen_mode))
+			{
+				return rules::legal_secondary_targets_for_mode(
+					match, catalog, player, def, chosen_mode, primary);
+			}
+			return rules::legal_secondary_targets_for_card(
+				match, catalog, player, def, primary);
+		}
+
+		const rules::SpellEffect* pending_trigger_effect(
+			const rules::PendingTrigger& trigger) noexcept
+		{
+			if (rules::effect_requires_target(trigger.effect))
+			{
+				return &trigger.effect;
+			}
+			for (const rules::SpellEffect& extra : trigger.extra_effects)
+			{
+				if (rules::effect_requires_target(extra))
+				{
+					return &extra;
+				}
+			}
+			return nullptr;
+		}
+
+		bool is_support_permanent(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int perm_id,
+			int expected_controller = -1) noexcept
+		{
+			const rules::Permanent* perm = rules::find_permanent(match, perm_id);
+			if (perm == nullptr ||
+				(expected_controller >= 0 && perm->controller != expected_controller))
+			{
+				return false;
+			}
+			const rules::CardDef* pdef = catalog.find(perm->card_id);
+			return pdef != nullptr &&
+				(pdef->type == rules::CardType::artifact ||
+					pdef->type == rules::CardType::enchantment);
+		}
+
+		bool match_has_modifier_badge(const rules::MatchState& match) noexcept
+		{
+			return !match.config.effective_modifiers().empty() ||
+				!match.config.overrides.sides[0].emblems.empty() ||
+				!match.config.overrides.sides[1].emblems.empty();
+		}
+
+		std::optional<rules::Target> single_target_of_kind(
+			const std::vector<rules::Target>& legal,
+			rules::TargetKind kind) noexcept
+		{
+			std::optional<rules::Target> found;
+			for (const rules::Target& t : legal)
+			{
+				if (t.kind != kind) continue;
+				if (found.has_value())
+				{
+					return std::nullopt;
+				}
+				found = t;
+			}
+			return found;
 		}
 
 		StackPickerMode picker_mode_for(TargetingMode mode) noexcept
@@ -214,10 +311,14 @@ namespace manaclub::game
 			const rules::CardDef* def = this->active_card_def(match, catalog, player);
 			if (def != nullptr)
 			{
-				if (!def->modal_options.empty() &&
-					this->state_.chosen_mode >= 0 &&
-					static_cast<std::size_t>(this->state_.chosen_mode) < def->modal_options.size())
+				if (is_valid_modal_index(*def, this->state_.chosen_mode))
 				{
+					if (this->state_.primary_target.kind != rules::TargetKind::none &&
+						rules::mode_requires_secondary_target(*def, this->state_.chosen_mode))
+					{
+						return rules::legal_secondary_targets_for_mode(
+							match, catalog, player, *def, this->state_.chosen_mode, this->state_.primary_target);
+					}
 					return rules::legal_targets_for_mode(
 						match, catalog, player, *def, this->state_.chosen_mode);
 				}
@@ -256,6 +357,22 @@ namespace manaclub::game
 			const auto& front = match.pending_triggers.front();
 			const rules::CardDef* sdef = catalog.find(front.source_card_id);
 			const std::string src_name = sdef != nullptr ? sdef->name : front.source_card_id;
+			if (const rules::SpellEffect* eff = pending_trigger_effect(front))
+			{
+				if (eff->kind == rules::EffectKind::counter_spell)
+				{
+					return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap stack spell", false, true };
+				}
+				if (eff->kind == rules::EffectKind::reanimate_creature ||
+					eff->kind == rules::EffectKind::return_from_graveyard)
+				{
+					return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap graveyard card", false, true };
+				}
+				if (eff->kind == rules::EffectKind::destroy_support)
+				{
+					return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap support", false, true };
+				}
+			}
 			return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap target", false, true };
 		}
 		if (mode == TargetingMode::forced_sacrifice)
@@ -285,10 +402,6 @@ namespace manaclub::game
 		{
 			return TargetPromptInfo{ "Tap a creature to equip", false, true };
 		}
-		if (this->state_.mode == TargetingMode::activated_ability)
-		{
-			return TargetPromptInfo{ "Tap target for ability", false, true };
-		}
 		if (this->state_.awaiting_target)
 		{
 			if (this->state_.counter_target_mode)
@@ -303,6 +416,10 @@ namespace manaclub::game
 			{
 				return TargetPromptInfo{ "Tap support to destroy", false, true };
 			}
+			if (this->state_.mode == TargetingMode::activated_ability)
+			{
+				return TargetPromptInfo{ "Tap target for ability", false, true };
+			}
 			const rules::CardDef* def = this->active_card_def(match, catalog, player);
 			if (def != nullptr)
 			{
@@ -311,8 +428,7 @@ namespace manaclub::game
 				{
 					return TargetPromptInfo{ "Tap creature to enchant", false, true };
 				}
-				const bool is_modal = !def->modal_options.empty() && this->state_.chosen_mode >= 0;
-				if (!is_modal && rules::spell_requires_secondary_target(*def))
+				if (spell_or_mode_needs_secondary_target(*def, this->state_.chosen_mode))
 				{
 					return TargetPromptInfo{
 						this->state_.primary_target.kind != rules::TargetKind::none
@@ -368,22 +484,29 @@ namespace manaclub::game
 		int player,
 		const rules::CardDef& def,
 		const rules::Target& primary,
-		const rules::Target& secondary) const noexcept
+		const rules::Target& secondary) const
 	{
-		rules::ManaCost total =
-			(this->state_.from_graveyard && def.flashback_cost.has_value())
-				? *def.flashback_cost
-				: def.cost;
-		if (this->state_.chosen_x > 0)
+		const bool use_flashback = this->state_.from_graveyard && def.flashback_cost.has_value();
+		const int extra_x = std::max(0, this->state_.chosen_x);
+		if (!use_flashback && extra_x == 0)
 		{
-			total.generic += this->state_.chosen_x;
+			return rules::effective_cast_cost(match, catalog, player, def, primary, secondary);
 		}
-		total.generic += this->ward_cost_for_target(match, catalog, player, primary);
-		if (secondary != primary)
+		rules::CardDef effective_def = def;
+		if (use_flashback)
 		{
-			total.generic += this->ward_cost_for_target(match, catalog, player, secondary);
+			effective_def.cost = *def.flashback_cost;
 		}
-		return total;
+		if (extra_x > 0)
+		{
+			const std::int64_t generic_sum =
+				static_cast<std::int64_t>(effective_def.cost.generic) +
+				static_cast<std::int64_t>(extra_x);
+			effective_def.cost.generic = static_cast<int>(
+				std::min<std::int64_t>(generic_sum, std::numeric_limits<int>::max()));
+		}
+		return rules::effective_cast_cost(
+			match, catalog, player, effective_def, primary, secondary);
 	}
 
 	std::vector<int> DuelTargetFlow::auto_tap_preview(
@@ -401,26 +524,27 @@ namespace manaclub::game
 			{
 				return {};
 			}
-			rules::ManaCost preview_cost =
-				(this->state_.from_graveyard && def->flashback_cost.has_value())
-					? *def->flashback_cost
-					: def->cost;
-			preview_cost.generic += std::max(0, this->state_.chosen_x);
+			rules::ManaCost preview_cost = this->compute_total_cast_cost(
+				match, catalog, player, *def,
+				this->state_.primary_target, this->state_.secondary_target);
 			if (this->state_.awaiting_target && !this->state_.awaiting_x)
 			{
 				if (this->state_.primary_target.kind != rules::TargetKind::none &&
-					rules::spell_requires_secondary_target(*def))
+					spell_or_mode_needs_secondary_target(*def, this->state_.chosen_mode))
 				{
-					const auto sec_targets = rules::legal_secondary_targets_for_card(
-						match, catalog, player, *def, this->state_.primary_target);
-					int best_total = 1000000;
+					const auto sec_targets = legal_secondary_targets_for_active(
+						match, catalog, player, *def,
+						this->state_.chosen_mode, this->state_.primary_target);
+					bool found_best = false;
+					int best_total = 0;
 					for (const rules::Target& t2 : sec_targets)
 					{
 						const rules::ManaCost c = this->compute_total_cast_cost(
 							match, catalog, player, *def, this->state_.primary_target, t2);
 						if (rules::plan_auto_tap(match, catalog, player, c).has_value() &&
-							c.total() < best_total)
+							(!found_best || c.total() < best_total))
 						{
+							found_best = true;
 							best_total = c.total();
 							preview_cost = c;
 						}
@@ -429,14 +553,16 @@ namespace manaclub::game
 				else
 				{
 					const auto legal = this->legal_targets(match, catalog, player);
-					int best_total = 1000000;
+					bool found_best = false;
+					int best_total = 0;
 					for (const rules::Target& t : legal)
 					{
 						const rules::ManaCost c = this->compute_total_cast_cost(
 							match, catalog, player, *def, t, {});
 						if (rules::plan_auto_tap(match, catalog, player, c).has_value() &&
-							c.total() < best_total)
+							(!found_best || c.total() < best_total))
 						{
+							found_best = true;
 							best_total = c.total();
 							preview_cost = c;
 						}
@@ -466,18 +592,21 @@ namespace manaclub::game
 			return {};
 		}
 
-		rules::ManaCost preview_cost = def->cost;
+		rules::ManaCost preview_cost = rules::effective_cast_cost(
+			match, catalog, player, *def, {}, {});
 		if (!rules::spell_requires_secondary_target(*def))
 		{
 			const auto legal = rules::legal_targets_for_card(match, catalog, player, *def);
-			int best_total = 1000000;
+			bool found_best = false;
+			int best_total = 0;
 			for (const rules::Target& t : legal)
 			{
 				const rules::ManaCost c = rules::effective_cast_cost(
 					match, catalog, player, *def, t);
 				if (rules::plan_auto_tap(match, catalog, player, c).has_value() &&
-					c.total() < best_total)
+					(!found_best || c.total() < best_total))
 				{
+					found_best = true;
 					best_total = c.total();
 					preview_cost = c;
 				}
@@ -516,6 +645,53 @@ namespace manaclub::game
 		};
 		const bool first_atk = contains_id(match.combat.attackers, first->instance_id);
 		const bool first_blk = is_blocking(first->instance_id);
+		auto count_attachments = [&](int perm_id) noexcept -> int
+		{
+			int count = 0;
+			for (const rules::Permanent& att : match.battlefield)
+			{
+				if (att.attached_to == perm_id)
+				{
+					++count;
+				}
+			}
+			return count;
+		};
+		auto attachments_match = [&](int a_id, int b_id) noexcept -> bool
+		{
+			if (a_id == b_id)
+			{
+				return true;
+			}
+			const int a_count = count_attachments(a_id);
+			if (a_count != count_attachments(b_id))
+			{
+				return false;
+			}
+			if (a_count == 0)
+			{
+				return true;
+			}
+			for (const rules::Permanent& att : match.battlefield)
+			{
+				if (att.attached_to != a_id) continue;
+				int ca = 0;
+				int cb = 0;
+				for (const rules::Permanent& other : match.battlefield)
+				{
+					if (other.card_id == att.card_id)
+					{
+						if (other.attached_to == a_id) ++ca;
+						else if (other.attached_to == b_id) ++cb;
+					}
+				}
+				if (ca != cb)
+				{
+					return false;
+				}
+			}
+			return true;
+		};
 
 		for (std::size_t i = 1; i < ids.size(); ++i)
 		{
@@ -535,7 +711,12 @@ namespace manaclub::game
 				p->charge_counters != first->charge_counters ||
 				p->temp_power != first->temp_power ||
 				p->temp_toughness != first->temp_toughness ||
+				p->temp_keywords != first->temp_keywords ||
+				p->sacrifice_at_end_step != first->sacrifice_at_end_step ||
+				p->activated_mask_this_turn != first->activated_mask_this_turn ||
+				p->attached_to != first->attached_to ||
 				p->dealt_deathtouch_damage != first->dealt_deathtouch_damage ||
+				!attachments_match(p->instance_id, first->instance_id) ||
 				contains_id(match.combat.attackers, p->instance_id) != first_atk ||
 				is_blocking(p->instance_id) != first_blk)
 			{
@@ -644,17 +825,17 @@ namespace manaclub::game
 
 		const rules::ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
 		const std::vector<rules::SpellEffect> effs = rules::resolved_effects(ab.effect, ab.effects);
-		bool requires_target = false;
+		const rules::SpellEffect* primary_eff = nullptr;
 		for (const rules::SpellEffect& eff : effs)
 		{
 			if (rules::effect_requires_target(eff))
 			{
-				requires_target = true;
+				primary_eff = &eff;
 				break;
 			}
 		}
 
-		if (!requires_target)
+		if (primary_eff == nullptr)
 		{
 			if (rules::activate_ability(match, catalog, player, perm_id, ability_index, {}))
 			{
@@ -693,6 +874,13 @@ namespace manaclub::game
 			this->state_.ability_index = ability_index;
 			this->state_.awaiting_target = true;
 			TargetFlowResult res = this->resolve_target_choice(match, catalog, player, targets.front());
+			if (res.status == TargetFlowStatus::ward_mana_shortfall ||
+				res.status == TargetFlowStatus::invalid_target ||
+				res.status == TargetFlowStatus::failed ||
+				res.status == TargetFlowStatus::noop)
+			{
+				this->state_ = {};
+			}
 			res.close_support_modal = true;
 			return res;
 		}
@@ -705,11 +893,33 @@ namespace manaclub::game
 		this->state_.awaiting_target = true;
 
 		TargetFlowResult res;
-		res.status = TargetFlowStatus::advanced;
-		res.toast = "Tap target for ability";
-		res.toast_duration = 3.0f;
 		res.clear_hand_selection = true;
 		res.close_support_modal = true;
+		res.toast_duration = 3.0f;
+		if (primary_eff->kind == rules::EffectKind::counter_spell)
+		{
+			this->state_.counter_target_mode = true;
+			res.status = TargetFlowStatus::open_stack_popup;
+			res.toast = "Tap a spell to counter";
+			return res;
+		}
+		if (primary_eff->kind == rules::EffectKind::reanimate_creature ||
+			primary_eff->kind == rules::EffectKind::return_from_graveyard)
+		{
+			this->state_.graveyard_target_mode = true;
+			res.status = TargetFlowStatus::open_graveyard_picker;
+			res.toast = "Tap a card in graveyard";
+			return res;
+		}
+		if (primary_eff->kind == rules::EffectKind::destroy_support)
+		{
+			this->state_.support_target_mode = true;
+			res.status = TargetFlowStatus::open_support_picker;
+			res.toast = "Tap a support to destroy";
+			return res;
+		}
+		res.status = TargetFlowStatus::advanced;
+		res.toast = "Tap target for ability";
 		return res;
 	}
 
@@ -872,7 +1082,7 @@ namespace manaclub::game
 				res.toast_duration = 3.0f;
 				return res;
 			}
-			else if (def->modal_options.empty() && rules::spell_requires_secondary_target(*def))
+			else if (spell_or_mode_needs_secondary_target(*def, this->state_.chosen_mode))
 			{
 				this->state_.awaiting_target = true;
 				TargetFlowResult res;
@@ -894,6 +1104,16 @@ namespace manaclub::game
 				res.toast_duration = 3.0f;
 				return res;
 			}
+		}
+		else if (spell_or_mode_needs_secondary_target(*def, this->state_.chosen_mode) &&
+			this->state_.secondary_target.kind == rules::TargetKind::none)
+		{
+			this->state_.awaiting_target = true;
+			TargetFlowResult res;
+			res.status = TargetFlowStatus::advanced;
+			res.toast = "Fight 2/2: tap enemy creature";
+			res.toast_duration = 3.0f;
+			return res;
 		}
 
 		// Step 4: X-cost stepper modal (now prices Ward taxes from chosen targets).
@@ -936,12 +1156,29 @@ namespace manaclub::game
 		{
 			if (rules::effect_requires_target(e)) needs_tgt = true;
 		}
-		if (needs_tgt && rules::legal_targets_for_mode(match, catalog, player, *def, mode_index).empty())
+		if (needs_tgt)
 		{
-			TargetFlowResult res;
-			res.status = TargetFlowStatus::invalid_target;
-			res.toast = "No legal target for mode";
-			return res;
+			const std::vector<rules::Target> legal =
+				rules::legal_targets_for_mode(match, catalog, player, *def, mode_index);
+			bool has_legal_mode_target = !legal.empty();
+			if (has_legal_mode_target && rules::mode_requires_secondary_target(*def, mode_index))
+			{
+				has_legal_mode_target = std::any_of(
+					legal.begin(),
+					legal.end(),
+					[&](const rules::Target& primary)
+					{
+						return !rules::legal_secondary_targets_for_mode(
+							match, catalog, player, *def, mode_index, primary).empty();
+					});
+			}
+			if (!has_legal_mode_target)
+			{
+				TargetFlowResult res;
+				res.status = TargetFlowStatus::invalid_target;
+				res.toast = "No legal target for mode";
+				return res;
+			}
 		}
 		this->state_.chosen_mode = mode_index;
 		this->state_.awaiting_mode = false;
@@ -1119,10 +1356,8 @@ namespace manaclub::game
 					else
 					{
 						const rules::CardDef* def = this->active_card_def(match, catalog, player);
-						const bool is_modal = def != nullptr && !def->modal_options.empty() &&
-							this->state_.chosen_mode >= 0;
-						const bool picking_second = def != nullptr && !is_modal &&
-							rules::spell_requires_secondary_target(*def) &&
+						const bool picking_second = def != nullptr &&
+							spell_or_mode_needs_secondary_target(*def, this->state_.chosen_mode) &&
 							this->state_.primary_target.kind != rules::TargetKind::none;
 						res.toast = picking_second ? "Pick an enemy creature" : "Invalid target";
 					}
@@ -1140,6 +1375,103 @@ namespace manaclub::game
 					return res;
 				}
 				chosen = rules::Target{ rules::TargetKind::permanent, legal_ids.front() };
+			}
+			else if (mode == TargetingMode::trigger_target)
+			{
+				if (contains(layout.stack_badge_rect, pos))
+				{
+					std::vector<rules::Target> stack_targets;
+					for (const rules::Target& t : legal)
+					{
+						if (t.kind == rules::TargetKind::stack_item)
+						{
+							stack_targets.push_back(t);
+						}
+					}
+					if (stack_targets.size() == 1)
+					{
+						return this->resolve_target_choice(match, catalog, player, stack_targets.front());
+					}
+					if (stack_targets.size() > 1)
+					{
+						TargetFlowResult res;
+						res.status = TargetFlowStatus::open_stack_popup;
+						res.toast = "Tap a spell to counter";
+						res.toast_duration = 3.0f;
+						return res;
+					}
+				}
+				else if (contains(layout.player_gy_btn_rect, pos))
+				{
+					std::vector<rules::Target> gy_targets;
+					for (const rules::Target& t : legal)
+					{
+						if (t.kind == rules::TargetKind::graveyard_card)
+						{
+							gy_targets.push_back(t);
+						}
+					}
+					if (gy_targets.size() == 1)
+					{
+						return this->resolve_target_choice(match, catalog, player, gy_targets.front());
+					}
+					if (gy_targets.size() > 1)
+					{
+						TargetFlowResult res;
+						res.status = TargetFlowStatus::open_graveyard_picker;
+						res.toast = "Tap a card in graveyard";
+						res.toast_duration = 3.0f;
+						return res;
+					}
+				}
+				else if (contains(duel_opp_sup_rect(layout, match_has_modifier_badge(match)), pos))
+				{
+					std::vector<rules::Target> opp_sup_targets;
+					for (const rules::Target& t : legal)
+					{
+						if (t.kind == rules::TargetKind::permanent &&
+							is_support_permanent(match, catalog, t.id, opp_player))
+						{
+							opp_sup_targets.push_back(t);
+						}
+					}
+					if (opp_sup_targets.size() == 1)
+					{
+						return this->resolve_target_choice(match, catalog, player, opp_sup_targets.front());
+					}
+					if (opp_sup_targets.size() > 1)
+					{
+						TargetFlowResult res;
+						res.status = TargetFlowStatus::open_support_picker;
+						res.toast = "Tap a support to destroy";
+						res.toast_duration = 3.0f;
+						return res;
+					}
+				}
+				else if (contains(layout.player_sup_btn_rect, pos))
+				{
+					std::vector<rules::Target> plr_sup_targets;
+					for (const rules::Target& t : legal)
+					{
+						if (t.kind == rules::TargetKind::permanent &&
+							is_support_permanent(match, catalog, t.id, player))
+						{
+							plr_sup_targets.push_back(t);
+						}
+					}
+					if (plr_sup_targets.size() == 1)
+					{
+						return this->resolve_target_choice(match, catalog, player, plr_sup_targets.front());
+					}
+					if (plr_sup_targets.size() > 1)
+					{
+						TargetFlowResult res;
+						res.status = TargetFlowStatus::open_support_picker;
+						res.toast = "Tap a support to destroy";
+						res.toast_duration = 3.0f;
+						return res;
+					}
+				}
 			}
 		}
 
@@ -1209,6 +1541,8 @@ namespace manaclub::game
 
 		if (mode == TargetingMode::trigger_target)
 		{
+			const bool is_sup = target.kind == rules::TargetKind::permanent &&
+				is_support_permanent(match, catalog, target.id);
 			if (!rules::choose_trigger_target(match, catalog, player, target))
 			{
 				TargetFlowResult res;
@@ -1223,6 +1557,9 @@ namespace manaclub::game
 			res.trigger_ai_delay = true;
 			res.checkpoint_needed = true;
 			res.check_match_over = true;
+			res.close_stack_popup = (target.kind == rules::TargetKind::stack_item);
+			res.close_graveyard_modal = (target.kind == rules::TargetKind::graveyard_card);
+			res.close_support_modal = is_sup;
 			return res;
 		}
 
@@ -1265,7 +1602,7 @@ namespace manaclub::game
 			if (ward_tax > 0 && src_def != nullptr && ab_idx < src_def->activated_abilities.size())
 			{
 				const rules::ManaCost total_cost = rules::effective_ability_cost(
-					match, catalog, player, src_def->activated_abilities[ab_idx], target);
+					match, catalog, player, src_def->activated_abilities[ab_idx], target, src_def);
 				if (!rules::plan_auto_tap(match, catalog, player, total_cost).has_value())
 				{
 					TargetFlowResult res;
@@ -1275,6 +1612,9 @@ namespace manaclub::game
 					return res;
 				}
 			}
+			const bool had_counter = this->state_.counter_target_mode;
+			const bool had_gy = this->state_.graveyard_target_mode;
+			const bool had_sup = this->state_.support_target_mode;
 			if (rules::activate_ability(match, catalog, player, perm_id, ab_idx, target))
 			{
 				this->state_ = {};
@@ -1285,12 +1625,18 @@ namespace manaclub::game
 				res.trigger_ai_delay = true;
 				res.checkpoint_needed = true;
 				res.check_match_over = true;
+				res.close_stack_popup = had_counter;
+				res.close_graveyard_modal = had_gy;
+				res.close_support_modal = had_sup;
 				return res;
 			}
 			this->state_ = {};
 			TargetFlowResult res;
 			res.status = TargetFlowStatus::failed;
 			res.toast = "Can't activate";
+			res.close_stack_popup = had_counter;
+			res.close_graveyard_modal = had_gy;
+			res.close_support_modal = had_sup;
 			return res;
 		}
 
@@ -1305,8 +1651,8 @@ namespace manaclub::game
 			return this->cancel();
 		}
 
-		const bool is_modal = !def->modal_options.empty() && this->state_.chosen_mode >= 0;
-		const bool needs_second = !is_modal && rules::spell_requires_secondary_target(*def);
+		const bool needs_second =
+			spell_or_mode_needs_secondary_target(*def, this->state_.chosen_mode);
 		const bool picking_second = needs_second &&
 			this->state_.primary_target.kind != rules::TargetKind::none;
 
@@ -1462,6 +1808,20 @@ namespace manaclub::game
 			{
 				const rules::Target cand{ rules::TargetKind::permanent, id };
 				if (contains_target(legal, cand)) return cand;
+			}
+		}
+		if (contains(layout.stack_badge_rect, pos))
+		{
+			if (const auto stack_tgt = single_target_of_kind(legal, rules::TargetKind::stack_item))
+			{
+				return stack_tgt;
+			}
+		}
+		if (contains(layout.player_gy_btn_rect, pos))
+		{
+			if (const auto gy_tgt = single_target_of_kind(legal, rules::TargetKind::graveyard_card))
+			{
+				return gy_tgt;
 			}
 		}
 		return std::nullopt;

@@ -255,9 +255,9 @@ namespace manaclub::world
 			ctx.last_is_cup = report.is_cup;
 			ctx.last_is_limited = report.is_limited;
 			ctx.last_is_rematch = report.is_rematch;
-			ctx.defeated_npc_ids = report.defeated_npc_ids;
-			ctx.earned_badge_club_ids = report.earned_badge_club_ids;
-			ctx.solved_puzzle_ids = report.solved_puzzle_ids;
+			// Intentionally omit campaign-history lists (defeated_npc_ids,
+			// earned_badge_club_ids, solved_puzzle_ids) so per-duel bounty
+			// deltas never auto-complete from prior campaign history.
 			return ctx;
 		}
 
@@ -267,8 +267,29 @@ namespace manaclub::world
 		{
 			if (bounty.predicate.has_value())
 			{
+				const ProgressionPredicate& pred = *bounty.predicate;
+				switch (pred.metric)
+				{
+				case PredicateMetric::solve_puzzle:
+					return (report.won && report.is_puzzle &&
+						(pred.puzzle_id.empty() || report.puzzle_id == pred.puzzle_id))
+						? 1
+						: 0;
+				case PredicateMetric::defeat_npc:
+					return (report.won && !report.npc_id.empty() &&
+						(pred.npc_id.empty() || report.npc_id == pred.npc_id))
+						? 1
+						: 0;
+				case PredicateMetric::defeat_club:
+				case PredicateMetric::defeat_club_with_modifier:
+					// BountyMatchReport has no per-duel badge/leader-defeat flag;
+					// do not fall back to lifetime earned_badge_club_ids.
+					return 0;
+				default:
+					break;
+				}
 				const AchievementEvalContext ctx = report_to_eval_context(report);
-				return std::max(0, evaluate_predicate_value(*bounty.predicate, ctx));
+				return std::max(0, evaluate_predicate_value(pred, ctx));
 			}
 
 			switch (bounty.kind)

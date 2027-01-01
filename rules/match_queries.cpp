@@ -136,6 +136,20 @@ namespace manaclub::rules
 			{
 				return true;
 			}
+			if (const PendingDiscard* discard = state.pending_discard();
+				discard != nullptr &&
+				discard->after_source_permanent_id == permanent_id &&
+				!discard->after_effects.empty())
+			{
+				return true;
+			}
+			if (const PendingSacrifice* sacrifice = state.pending_sacrifice();
+				sacrifice != nullptr &&
+				sacrifice->after_source_permanent_id == permanent_id &&
+				!sacrifice->after_effects.empty())
+			{
+				return true;
+			}
 			if (const PendingLandFetch* fetch = state.pending_land_fetch();
 				fetch != nullptr &&
 				fetch->after_source_permanent_id == permanent_id &&
@@ -484,6 +498,13 @@ namespace manaclub::rules
 
 		// Record indices of attachments and static-buff sources so passes 2 and 3
 		// touch only active modifiers instead of scanning all B^2 pairs.
+		// Accumulate ward_cost in int64_t across all modifiers and clamp once at the end.
+		std::array<std::int64_t, inline_capacity> inline_ward{};
+		std::vector<std::int64_t> overflow_ward;
+		if (use_overflow)
+		{
+			overflow_ward.reserve(bf_size);
+		}
 		std::array<std::size_t, inline_capacity> inline_attachments{};
 		std::array<std::size_t, inline_capacity> inline_lords{};
 		std::size_t attachment_count = 0;
@@ -527,18 +548,22 @@ namespace manaclub::rules
 			entry.keywords.bits |= perm.keyword_counters.bits;
 			entry.keywords.bits |= perm.temp_keywords.bits;
 			entry.protection_colors = def->protection_colors;
-			entry.ward_cost = (def->ward_cost > 0) ? def->ward_cost : 0;
+			const std::int64_t base_ward =
+				(def->ward_cost > 0) ? static_cast<std::int64_t>(def->ward_cost) : 0;
+			entry.ward_cost = 0;
 
 			std::size_t idx = 0;
 			if (use_overflow)
 			{
 				idx = snap.overflow_entries.size();
 				snap.overflow_entries.push_back(entry);
+				overflow_ward.push_back(base_ward);
 			}
 			else
 			{
 				idx = snap.entry_count++;
 				snap.inline_entries[idx] = entry;
+				inline_ward[idx] = base_ward;
 			}
 
 			if (perm.attached_to != 0 && (entry.is_equipment || entry.is_aura))
@@ -566,22 +591,24 @@ namespace manaclub::rules
 		}
 
 		std::span<SnapshotEntry> entries = snap.mutable_entries();
+		std::span<std::int64_t> ward_totals = use_overflow
+			? std::span<std::int64_t>(overflow_ward)
+			: std::span<std::int64_t>(inline_ward.data(), snap.entry_count);
 
-		auto apply_attachment = [&entries](std::size_t att_idx) noexcept
+		auto apply_attachment = [&entries, &ward_totals](std::size_t att_idx) noexcept
 		{
 			const SnapshotEntry& att = entries[att_idx];
 			const int host_id = att.perm->attached_to;
-			for (SnapshotEntry& target : entries)
+			for (std::size_t ti = 0; ti < entries.size(); ++ti)
 			{
+				SnapshotEntry& target = entries[ti];
 				if (target.perm->instance_id == host_id)
 				{
 					target.power += att.def->grants_power;
 					target.toughness += att.def->grants_toughness;
 					target.keywords.bits |= att.def->grants_keywords.bits;
 					target.protection_colors.bits |= att.def->grants_protection_colors.bits;
-					target.ward_cost = clamp_ward_total(
-						static_cast<std::int64_t>(target.ward_cost) +
-						static_cast<std::int64_t>(att.def->grants_ward_cost));
+					ward_totals[ti] += static_cast<std::int64_t>(att.def->grants_ward_cost);
 					break;
 				}
 			}
@@ -596,13 +623,14 @@ namespace manaclub::rules
 			apply_attachment(idx);
 		}
 
-		auto apply_lord = [&entries](std::size_t lord_idx) noexcept
+		auto apply_lord = [&entries, &ward_totals](std::size_t lord_idx) noexcept
 		{
 			const SnapshotEntry& lord = entries[lord_idx];
 			for (const StaticBuffDef& buff : lord.def->static_buffs)
 			{
-				for (SnapshotEntry& target : entries)
+				for (std::size_t ti = 0; ti < entries.size(); ++ti)
 				{
+					SnapshotEntry& target = entries[ti];
 					if (!target.is_creature)
 					{
 						continue;
@@ -618,9 +646,7 @@ namespace manaclub::rules
 						target.toughness += buff.toughness_delta;
 						target.keywords.bits |= buff.keywords.bits;
 						target.protection_colors.bits |= buff.protection_colors.bits;
-						target.ward_cost = clamp_ward_total(
-							static_cast<std::int64_t>(target.ward_cost) +
-							static_cast<std::int64_t>(buff.ward_delta));
+						ward_totals[ti] += static_cast<std::int64_t>(buff.ward_delta);
 					}
 				}
 			}
@@ -642,8 +668,9 @@ namespace manaclub::rules
 			{
 				for (const StaticBuffDef& buff : emblem.static_buffs)
 				{
-					for (SnapshotEntry& target : entries)
+					for (std::size_t ti = 0; ti < entries.size(); ++ti)
 					{
+						SnapshotEntry& target = entries[ti];
 						if (!target.is_creature)
 						{
 							continue;
@@ -654,19 +681,17 @@ namespace manaclub::rules
 							target.toughness += buff.toughness_delta;
 							target.keywords.bits |= buff.keywords.bits;
 							target.protection_colors.bits |= buff.protection_colors.bits;
-							target.ward_cost = clamp_ward_total(
-								static_cast<std::int64_t>(target.ward_cost) +
-								static_cast<std::int64_t>(buff.ward_delta));
+							ward_totals[ti] += static_cast<std::int64_t>(buff.ward_delta);
 						}
 					}
 				}
 			}
 		}
 
-		for (SnapshotEntry& entry : entries)
+		for (std::size_t i = 0; i < entries.size(); ++i)
 		{
-			entry.power = std::max(0, entry.power);
-			entry.ward_cost = std::max(0, entry.ward_cost);
+			entries[i].power = std::max(0, entries[i].power);
+			entries[i].ward_cost = clamp_ward_total(ward_totals[i]);
 		}
 
 		return snap;
@@ -1208,6 +1233,35 @@ namespace manaclub::rules
 		for (const Permanent& perm : state.battlefield)
 		{
 			if (perm.controller == p)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool needs_forced_sacrifice(
+		const MatchState& state,
+		const CardCatalog& catalog) noexcept
+	{
+		const PendingSacrifice* sacrifice = state.pending_sacrifice();
+		if (match_over(state) || sacrifice == nullptr)
+		{
+			return false;
+		}
+		const int p = sacrifice->player;
+		if (sacrifice->remaining <= 0 || (p != 0 && p != 1))
+		{
+			return false;
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != p)
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(perm.card_id);
+			if (def != nullptr && def->type == CardType::creature)
 			{
 				return true;
 			}

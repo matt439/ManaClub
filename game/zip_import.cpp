@@ -6,7 +6,18 @@
 
 #include <lodepng.h>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -23,7 +34,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -39,8 +49,11 @@ namespace manaclub::game
 		constexpr std::size_t k_max_relative_path_bytes = 240u;
 		constexpr std::size_t k_max_path_segments = 16u;
 		constexpr std::size_t k_max_png_icc_bytes = 262144u;
-		constexpr unsigned k_max_png_dimension = 16384u;
-		constexpr std::uint64_t k_max_png_pixels = 16u * 1024u * 1024u;
+		constexpr unsigned k_max_png_dimension = 4096u;
+		constexpr std::uint64_t k_max_png_pixels = 4u * 1024u * 1024u;
+		constexpr std::uint64_t k_max_total_png_pixels = 32u * 1024u * 1024u;
+		constexpr std::uint64_t k_max_zip_compression_ratio = 200u;
+		constexpr std::uint64_t k_ratio_check_min_uncompressed_bytes = 64u * 1024u;
 
 		constexpr std::uint32_t k_sig_local_header = 0x04034b50u;
 		constexpr std::uint32_t k_sig_central_dir = 0x02014b50u;
@@ -63,6 +76,59 @@ namespace manaclub::game
 			void operator()(unsigned char* ptr) const noexcept
 			{
 				std::free(ptr);
+			}
+		};
+
+		struct LodePngStateGuard
+		{
+			LodePNGState state{};
+
+			LodePngStateGuard() noexcept
+			{
+				lodepng_state_init(&this->state);
+			}
+
+			~LodePngStateGuard() noexcept
+			{
+				lodepng_state_cleanup(&this->state);
+			}
+
+			LodePngStateGuard(const LodePngStateGuard&) = delete;
+			LodePngStateGuard& operator=(const LodePngStateGuard&) = delete;
+		};
+
+		// Bounded O(1) unique RGBA color tracker (<=256 entries, zero heap allocation).
+		struct UniqueColorSet256
+		{
+			std::array<std::uint32_t, 512u> keys{};
+			std::array<std::uint8_t, 512u> used{};
+			std::size_t count = 0u;
+
+			bool insert(std::uint32_t rgba) noexcept
+			{
+				std::uint32_t h = rgba;
+				h ^= h >> 16u;
+				h *= 0x7feb352du;
+				h ^= h >> 15u;
+				h *= 0x846ca68bu;
+				h ^= h >> 16u;
+				std::size_t idx = static_cast<std::size_t>(h & 511u);
+				while (this->used[idx] != 0u)
+				{
+					if (this->keys[idx] == rgba)
+					{
+						return true;
+					}
+					idx = (idx + 1u) & 511u;
+				}
+				if (this->count >= 256u)
+				{
+					return false;
+				}
+				this->used[idx] = 1u;
+				this->keys[idx] = rgba;
+				++this->count;
+				return true;
 			}
 		};
 
@@ -160,12 +226,60 @@ namespace manaclub::game
 			}
 		}
 
-		bool is_symlink_entry(const std::filesystem::path& path) noexcept
+		bool is_not_found_error(
+			const std::error_code& ec,
+			const std::filesystem::file_status& st) noexcept
 		{
-			std::error_code ec;
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(path, ec);
-			return !ec && st.type() == std::filesystem::file_type::symlink;
+			if (!ec)
+			{
+				return st.type() == std::filesystem::file_type::not_found;
+			}
+			return ec == std::errc::no_such_file_or_directory;
+		}
+
+		bool is_symlink_or_junction_type(std::filesystem::file_type type) noexcept
+		{
+			if (type == std::filesystem::file_type::symlink)
+			{
+				return true;
+			}
+#if defined(_WIN32) && defined(_MSVC_STL_VERSION)
+			if (type == std::filesystem::file_type::junction)
+			{
+				return true;
+			}
+#endif
+			return false;
+		}
+
+		bool is_windows_reparse_link(const std::filesystem::path& path) noexcept
+		{
+#if defined(_WIN32)
+			WIN32_FIND_DATAW data{};
+			HANDLE handle = FindFirstFileW(path.c_str(), &data);
+			if (handle == INVALID_HANDLE_VALUE)
+			{
+				return false;
+			}
+			FindClose(handle);
+			if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u)
+			{
+				return false;
+			}
+			return data.dwReserved0 == IO_REPARSE_TAG_SYMLINK ||
+				data.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT;
+#else
+			(void)path;
+			return false;
+#endif
+		}
+
+		bool is_symlink_or_junction(
+			const std::filesystem::path& path,
+			const std::filesystem::file_status& st) noexcept
+		{
+			return is_symlink_or_junction_type(st.type()) ||
+				is_windows_reparse_link(path);
 		}
 
 		std::filesystem::path resolve_canonical_like(
@@ -227,11 +341,17 @@ namespace manaclub::game
 		bool is_windows_reserved_name(std::string_view segment)
 		{
 			const std::size_t dot_pos = segment.find('.');
-			std::string stem(segment.substr(0u, dot_pos));
+			std::string_view stem_view = segment.substr(0u, dot_pos);
+			while (!stem_view.empty() && stem_view.back() == ' ')
+			{
+				stem_view.remove_suffix(1u);
+			}
+			std::string stem(stem_view);
 			std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char ch) {
 				return static_cast<char>(std::toupper(ch));
 			});
-			if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL")
+			if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+				stem == "CONIN$" || stem == "CONOUT$")
 			{
 				return true;
 			}
@@ -324,6 +444,25 @@ namespace manaclub::game
 			return (slash == std::string_view::npos) ? rel_path : rel_path.substr(slash + 1u);
 		}
 
+		bool has_noncanonical_asset_dir(
+			std::string_view rel_path,
+			std::string& out_error)
+		{
+			const std::size_t slash = rel_path.find('/');
+			const std::string_view top =
+				(slash == std::string_view::npos) ? rel_path : rel_path.substr(0u, slash);
+			const std::string top_lower = to_lower_ascii(top);
+			if ((top_lower == "art" && top != "art") ||
+				(top_lower == "audio" && top != "audio"))
+			{
+				out_error = "Asset directory '" + std::string(top) + "' in '" +
+					std::string(rel_path) + "' must be exact lowercase '" +
+					top_lower + "/'.";
+				return true;
+			}
+			return false;
+		}
+
 		std::string trim_trailing_separators(std::string_view raw)
 		{
 			while (raw.size() > 1u && (raw.back() == '/' || raw.back() == '\\'))
@@ -396,14 +535,21 @@ namespace manaclub::game
 			std::error_code ec;
 			const std::filesystem::file_status st =
 				std::filesystem::symlink_status(path, ec);
-			if (ec || st.type() == std::filesystem::file_type::not_found)
+			if (ec && ec != std::errc::no_such_file_or_directory)
+			{
+				out_error = "Failed to inspect " + std::string(label) + " '" +
+					path_to_utf8_safe(path) + "': " + ec.message();
+				return false;
+			}
+			if (is_not_found_error(ec, st))
 			{
 				out_error = std::string(label) + " not found: " + path_to_utf8_safe(path);
 				return false;
 			}
-			if (st.type() == std::filesystem::file_type::symlink)
+			if (is_symlink_or_junction(path, st))
 			{
-				out_error = std::string(label) + " must not be a symlink: " + path_to_utf8_safe(path);
+				out_error = std::string(label) + " must not be a symlink or junction: " +
+					path_to_utf8_safe(path);
 				return false;
 			}
 			if (st.type() != std::filesystem::file_type::regular)
@@ -435,7 +581,7 @@ namespace manaclub::game
 				const auto* begin = reinterpret_cast<const std::uint8_t*>(chunk.data());
 				out_bytes.insert(out_bytes.end(), begin, begin + got);
 			}
-			if (in.bad())
+			if (in.bad() || !in.eof())
 			{
 				out_error = "Failed to read " + std::string(label) + ": " + path_to_utf8_safe(path);
 				out_bytes.clear();
@@ -444,9 +590,74 @@ namespace manaclub::game
 			return true;
 		}
 
+		bool is_allowed_png_color_format(const LodePNGColorMode& color) noexcept
+		{
+			const unsigned bd = color.bitdepth;
+			if (bd == 0u || bd > 8u)
+			{
+				return false;
+			}
+			switch (color.colortype)
+			{
+			case LCT_GREY:
+			case LCT_PALETTE:
+				return bd == 1u || bd == 2u || bd == 4u || bd == 8u;
+			case LCT_RGB:
+			case LCT_GREY_ALPHA:
+			case LCT_RGBA:
+				return bd == 8u;
+			default:
+				return false;
+			}
+		}
+
+		std::size_t max_png_inflated_size(
+			unsigned width,
+			unsigned height,
+			const LodePNGColorMode& color,
+			unsigned interlace_method) noexcept
+		{
+			const unsigned bpp = lodepng_get_bpp(&color);
+			const std::uint64_t bits_per_pixel =
+				bpp > 0u ? static_cast<std::uint64_t>(bpp) : 64u;
+			std::uint64_t total = 0u;
+			if (interlace_method == 1u)
+			{
+				static constexpr unsigned start_x[7] = { 0u, 4u, 0u, 2u, 0u, 1u, 0u };
+				static constexpr unsigned start_y[7] = { 0u, 0u, 4u, 0u, 2u, 0u, 1u };
+				static constexpr unsigned step_x[7] = { 8u, 8u, 4u, 4u, 2u, 2u, 1u };
+				static constexpr unsigned step_y[7] = { 8u, 8u, 8u, 4u, 4u, 2u, 2u };
+				for (std::size_t pass = 0u; pass < 7u; ++pass)
+				{
+					if (width <= start_x[pass] || height <= start_y[pass])
+					{
+						continue;
+					}
+					const std::uint64_t pass_w =
+						(static_cast<std::uint64_t>(width) - start_x[pass] + step_x[pass] - 1u) /
+						step_x[pass];
+					const std::uint64_t pass_h =
+						(static_cast<std::uint64_t>(height) - start_y[pass] + step_y[pass] - 1u) /
+						step_y[pass];
+					const std::uint64_t row_bytes = (pass_w * bits_per_pixel + 7u) / 8u;
+					total += pass_h * (row_bytes + 1u);
+				}
+			}
+			else
+			{
+				const std::uint64_t row_bytes =
+					(static_cast<std::uint64_t>(width) * bits_per_pixel + 7u) / 8u;
+				total = static_cast<std::uint64_t>(height) * (row_bytes + 1u);
+			}
+			return total > (std::numeric_limits<std::size_t>::max)()
+				? (std::numeric_limits<std::size_t>::max)()
+				: static_cast<std::size_t>(total);
+		}
+
 		bool verify_png_file(
 			const std::filesystem::path& png_path,
 			std::string_view rel_path,
+			std::uint64_t& cumulative_pixels,
 			std::string& out_error)
 		{
 			std::vector<std::uint8_t> bytes;
@@ -464,43 +675,77 @@ namespace manaclub::game
 
 			unsigned width = 0u;
 			unsigned height = 0u;
-			LodePNGState inspect_state;
-			lodepng_state_init(&inspect_state);
-			inspect_state.decoder.read_text_chunks = 0u;
-			inspect_state.decoder.remember_unknown_chunks = 0u;
-			inspect_state.decoder.max_icc_size = k_max_png_icc_bytes;
-			const unsigned inspect_err = lodepng_inspect(
-				&width, &height, &inspect_state, bytes.data(), bytes.size());
-			lodepng_state_cleanup(&inspect_state);
-			if (inspect_err != 0u)
+			std::size_t max_inflated = 0u;
 			{
-				out_error = "PNG '" + std::string(rel_path) + "' is invalid: " +
-					lodepng_error_text(inspect_err);
-				return false;
+				LodePngStateGuard inspect_guard;
+				inspect_guard.state.decoder.read_text_chunks = 0u;
+				inspect_guard.state.decoder.remember_unknown_chunks = 0u;
+				inspect_guard.state.decoder.max_icc_size = k_max_png_icc_bytes;
+				const unsigned inspect_err = lodepng_inspect(
+					&width, &height, &inspect_guard.state, bytes.data(), bytes.size());
+				if (inspect_err != 0u)
+				{
+					out_error = "PNG '" + std::string(rel_path) + "' is invalid: " +
+						lodepng_error_text(inspect_err);
+					return false;
+				}
+				if (width == 0u || height == 0u ||
+					width > k_max_png_dimension || height > k_max_png_dimension)
+				{
+					out_error = "PNG '" + std::string(rel_path) + "' dimensions " +
+						std::to_string(width) + "x" + std::to_string(height) +
+						" are out of range (max " + std::to_string(k_max_png_dimension) + ").";
+					return false;
+				}
+				if (!is_allowed_png_color_format(inspect_guard.state.info_png.color))
+				{
+					out_error = "PNG '" + std::string(rel_path) +
+						"' uses unsupported color format (bit depth " +
+						std::to_string(inspect_guard.state.info_png.color.bitdepth) +
+						", color type " +
+						std::to_string(static_cast<unsigned>(
+							inspect_guard.state.info_png.color.colortype)) +
+						"; maximum 8 bits per channel).";
+					return false;
+				}
+				const std::uint64_t pixel_count_u64 =
+					static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+				if (pixel_count_u64 > k_max_png_pixels)
+				{
+					out_error = "PNG '" + std::string(rel_path) +
+						"' exceeds maximum decoded pixel count (4 MP).";
+					return false;
+				}
+				if (pixel_count_u64 > k_max_total_png_pixels - cumulative_pixels)
+				{
+					out_error = "Staged pack exceeds cumulative decoded PNG pixel budget (32 MP).";
+					return false;
+				}
+				cumulative_pixels += pixel_count_u64;
+				max_inflated = max_png_inflated_size(
+					width,
+					height,
+					inspect_guard.state.info_png.color,
+					inspect_guard.state.info_png.interlace_method);
 			}
-			if (width == 0u || height == 0u ||
-				width > k_max_png_dimension || height > k_max_png_dimension)
-			{
-				out_error = "PNG '" + std::string(rel_path) + "' dimensions " +
-					std::to_string(width) + "x" + std::to_string(height) +
-					" are out of range.";
-				return false;
-			}
-			const std::uint64_t pixel_count_u64 =
-				static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
-			if (pixel_count_u64 > k_max_png_pixels)
-			{
-				out_error = "PNG '" + std::string(rel_path) +
-					"' exceeds maximum decoded pixel count (16 MP).";
-				return false;
-			}
+
+			LodePngStateGuard decode_guard;
+			decode_guard.state.decoder.read_text_chunks = 0u;
+			decode_guard.state.decoder.remember_unknown_chunks = 0u;
+			decode_guard.state.decoder.max_icc_size = k_max_png_icc_bytes;
+			decode_guard.state.decoder.zlibsettings.max_output_size = max_inflated;
+			decode_guard.state.info_raw.colortype = LCT_RGBA;
+			decode_guard.state.info_raw.bitdepth = 8u;
 
 			unsigned char* raw_rgba = nullptr;
 			unsigned decoded_w = 0u;
 			unsigned decoded_h = 0u;
-			const unsigned decode_err = lodepng_decode32(
-				&raw_rgba, &decoded_w, &decoded_h, bytes.data(), bytes.size());
+			const unsigned decode_err = lodepng_decode(
+				&raw_rgba, &decoded_w, &decoded_h, &decode_guard.state,
+				bytes.data(), bytes.size());
 			const std::unique_ptr<unsigned char, FreeDeleter> owned_rgba(raw_rgba);
+			bytes.clear();
+			bytes.shrink_to_fit();
 			if (decode_err != 0u)
 			{
 				out_error = "PNG '" + std::string(rel_path) + "' failed to decode: " +
@@ -516,8 +761,9 @@ namespace manaclub::game
 
 			const std::size_t pixel_count =
 				static_cast<std::size_t>(decoded_w) * static_cast<std::size_t>(decoded_h);
-			std::unordered_set<std::uint32_t> unique_colors;
-			unique_colors.reserve(258u);
+			UniqueColorSet256 unique_colors;
+			std::uint32_t last_rgba = 0u;
+			bool has_last = false;
 			for (std::size_t i = 0u; i < pixel_count; ++i)
 			{
 				const std::size_t offset = i * 4u;
@@ -526,8 +772,13 @@ namespace manaclub::game
 					(static_cast<std::uint32_t>(raw_rgba[offset + 1u]) << 16u) |
 					(static_cast<std::uint32_t>(raw_rgba[offset + 2u]) << 8u) |
 					static_cast<std::uint32_t>(raw_rgba[offset + 3u]);
-				unique_colors.insert(rgba);
-				if (unique_colors.size() > 256u)
+				if (has_last && rgba == last_rgba)
+				{
+					continue;
+				}
+				has_last = true;
+				last_rgba = rgba;
+				if (!unique_colors.insert(rgba))
 				{
 					out_error = "PNG '" + std::string(rel_path) +
 						"' exceeds the 256-color palette limit (>256 unique RGBA colors).";
@@ -545,7 +796,14 @@ namespace manaclub::game
 			for (const std::filesystem::path& part : rel_path)
 			{
 				current /= part;
-				if (is_symlink_entry(current))
+				std::error_code ec;
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(current, ec);
+				if (ec && ec != std::errc::no_such_file_or_directory)
+				{
+					return false;
+				}
+				if (!is_not_found_error(ec, st) && is_symlink_or_junction(current, st))
 				{
 					return false;
 				}
@@ -597,8 +855,39 @@ namespace manaclub::game
 			}
 			else if (entry.method == k_method_deflate)
 			{
+				const std::size_t expected_size = static_cast<std::size_t>(entry.uncomp_size);
+				if (expected_size > max_zip_entry_uncompressed_bytes)
+				{
+					out_error = "ZIP entry '" + entry.stripped_path +
+						"' exceeds 8 MiB per-file limit.";
+					return false;
+				}
+				const std::size_t remaining_budget =
+					max_zip_total_uncompressed_bytes - total_actual_uncomp;
+				if (expected_size > remaining_budget)
+				{
+					out_error = "ZIP archive exceeds 32 MiB total uncompressed limit.";
+					return false;
+				}
+				if (static_cast<std::uint64_t>(entry.uncomp_size) >
+					k_ratio_check_min_uncompressed_bytes)
+				{
+					if (entry.comp_size == 0u ||
+						static_cast<std::uint64_t>(entry.uncomp_size) >
+							static_cast<std::uint64_t>(entry.comp_size) *
+								k_max_zip_compression_ratio)
+					{
+						out_error = "ZIP entry '" + entry.stripped_path +
+							"' exceeds maximum allowed compression ratio (" +
+							std::to_string(k_max_zip_compression_ratio) + ":1).";
+						return false;
+					}
+				}
 				LodePNGDecompressSettings settings = lodepng_default_decompress_settings;
-				settings.max_output_size = max_zip_entry_uncompressed_bytes;
+				// LodePNG treats max_output_size == 0 as unlimited, so use 1 for empty entries.
+				settings.max_output_size = expected_size == 0u
+					? 1u
+					: std::min<std::size_t>(expected_size, remaining_budget);
 				unsigned char* inflated = nullptr;
 				std::size_t inflated_size = 0u;
 				const unsigned err = lodepng_inflate(
@@ -620,14 +909,14 @@ namespace manaclub::game
 						"' exceeds 8 MiB per-file limit.";
 					return false;
 				}
-				if (inflated_size != static_cast<std::size_t>(entry.uncomp_size))
+				if (inflated_size != expected_size)
 				{
 					out_error = "ZIP entry '" + entry.stripped_path +
 						"' inflated size (" + std::to_string(inflated_size) +
 						") does not match header (" + std::to_string(entry.uncomp_size) + ").";
 					return false;
 				}
-				if (inflated_size > max_zip_total_uncompressed_bytes - total_actual_uncomp)
+				if (inflated_size > remaining_budget)
 				{
 					out_error = "ZIP archive exceeds 32 MiB total uncompressed limit.";
 					return false;
@@ -755,8 +1044,382 @@ namespace manaclub::game
 		{
 			return false;
 		}
-		const std::string ext = to_lower_ascii(base.substr(dot_pos));
+		const std::string_view ext = base.substr(dot_pos);
 		return ext == ".json" || ext == ".png" || ext == ".ogg";
+	}
+
+	namespace
+	{
+		ZipImportResult validate_and_commit_staged_pack_impl(
+			const std::string& staging_dir,
+			const std::string& packs_root,
+			const std::vector<std::string>& builtin_pack_ids,
+			bool* out_took_ownership)
+		{
+			if (out_took_ownership != nullptr)
+			{
+				*out_took_ownership = false;
+			}
+			if (packs_root.empty() || staging_dir.empty())
+			{
+				return fail_result("Staging directory and packs root must not be empty.");
+			}
+
+			std::filesystem::path root_path;
+			std::filesystem::path stage_path;
+			try
+			{
+				root_path = labrador::path_from_utf8(trim_trailing_separators(packs_root));
+				stage_path = labrador::path_from_utf8(trim_trailing_separators(staging_dir));
+			}
+			catch (const std::exception& err)
+			{
+				return fail_result(std::string("Invalid pack import path: ") + err.what());
+			}
+
+			std::error_code ec;
+			const std::filesystem::file_status root_st =
+				std::filesystem::symlink_status(root_path, ec);
+			if (ec && ec != std::errc::no_such_file_or_directory)
+			{
+				return fail_result(
+					"Failed to inspect packs root directory '" + packs_root +
+					"': " + ec.message());
+			}
+			if (is_not_found_error(ec, root_st))
+			{
+				return fail_result("Packs root directory does not exist: " + packs_root);
+			}
+			if (is_symlink_or_junction(root_path, root_st))
+			{
+				return fail_result("Packs root directory must not be a symlink or junction.");
+			}
+			if (root_st.type() != std::filesystem::file_type::directory)
+			{
+				return fail_result("Packs root path is not a directory: " + packs_root);
+			}
+
+			ec.clear();
+			const std::filesystem::file_status stage_st =
+				std::filesystem::symlink_status(stage_path, ec);
+			if (ec && ec != std::errc::no_such_file_or_directory)
+			{
+				return fail_result(
+					"Failed to inspect staged pack directory '" + staging_dir +
+					"': " + ec.message());
+			}
+			if (is_not_found_error(ec, stage_st))
+			{
+				return fail_result("Staged pack directory not found: " + staging_dir);
+			}
+			if (is_symlink_or_junction(stage_path, stage_st))
+			{
+				return fail_result("Staged pack directory must not be a symlink or junction.");
+			}
+			if (stage_st.type() != std::filesystem::file_type::directory)
+			{
+				return fail_result("Staged pack path is not a directory: " + staging_dir);
+			}
+			const std::string stage_name = path_to_utf8_safe(stage_path.filename());
+			if (stage_name.empty() || stage_name.front() != '.' ||
+				!is_path_contained_in(root_path, stage_path, true))
+			{
+				return fail_result(
+					"Staged pack directory must be a dot-prefixed direct child of packs root.");
+			}
+
+			DirCleanupGuard stage_guard{ stage_path, true };
+			if (out_took_ownership != nullptr)
+			{
+				*out_took_ownership = true;
+			}
+
+			std::size_t file_count = 0u;
+			std::size_t total_bytes = 0u;
+			std::size_t root_pack_json_count = 0u;
+			std::vector<std::pair<std::filesystem::path, std::string>> png_files;
+
+			ec.clear();
+			std::filesystem::recursive_directory_iterator it(
+				stage_path, std::filesystem::directory_options::none, ec);
+			std::filesystem::recursive_directory_iterator end;
+			if (ec)
+			{
+				return fail_result("Failed to scan staged pack directory: " + ec.message());
+			}
+			for (; !ec && it != end; it.increment(ec))
+			{
+				const std::filesystem::path entry_path = it->path();
+				std::error_code st_ec;
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(entry_path, st_ec);
+				if (st_ec)
+				{
+					return fail_result(
+						"Failed to inspect staged entry '" + path_to_utf8_safe(entry_path) +
+						"': " + st_ec.message());
+				}
+				if (is_symlink_or_junction(entry_path, st))
+				{
+					return fail_result(
+						"Symlinks and junctions are not permitted inside imported pack: " +
+						path_to_utf8_safe(entry_path));
+				}
+
+				std::error_code rel_ec;
+				const std::filesystem::path rel_fs =
+					std::filesystem::relative(entry_path, stage_path, rel_ec);
+				if (rel_ec || rel_fs.empty())
+				{
+					return fail_result("Failed to resolve relative path in staged pack.");
+				}
+				const std::string rel_raw = path_to_utf8_safe(rel_fs);
+				std::string rel_norm;
+				if (!is_safe_pack_relative_path(rel_raw, &rel_norm))
+				{
+					return fail_result("Unsafe relative path in staged pack: '" + rel_raw + "'.");
+				}
+				std::string dir_error;
+				if (has_noncanonical_asset_dir(rel_norm, dir_error))
+				{
+					return fail_result(std::move(dir_error));
+				}
+
+				if (st.type() == std::filesystem::file_type::directory)
+				{
+					continue;
+				}
+				if (st.type() != std::filesystem::file_type::regular)
+				{
+					return fail_result(
+						"Unsupported non-regular file in staged pack: '" + rel_norm + "'.");
+				}
+				if (!is_allowed_pack_extension(rel_norm))
+				{
+					return fail_result(
+						"Disallowed file extension in pack archive: '" + rel_norm +
+						"' (allowed: lowercase .json, .png, .ogg).");
+				}
+
+				++file_count;
+				if (file_count > max_zip_entries)
+				{
+					return fail_result("Staged pack exceeds maximum entry limit (1024).");
+				}
+
+				std::error_code sz_ec;
+				const std::uintmax_t file_size_u = std::filesystem::file_size(entry_path, sz_ec);
+				if (sz_ec)
+				{
+					return fail_result(
+						"Failed to read file size for '" + rel_norm + "': " + sz_ec.message());
+				}
+				if (file_size_u > max_zip_entry_uncompressed_bytes)
+				{
+					return fail_result(
+						"File '" + rel_norm + "' exceeds 8 MiB per-file limit.");
+				}
+				const std::size_t file_size = static_cast<std::size_t>(file_size_u);
+				if (file_size > max_zip_total_uncompressed_bytes - total_bytes)
+				{
+					return fail_result("Imported pack exceeds 32 MiB total uncompressed limit.");
+				}
+				total_bytes += file_size;
+
+				const std::string_view base = basename_of(rel_norm);
+				if (to_lower_ascii(base) == "pack.json")
+				{
+					if (base != "pack.json")
+					{
+						return fail_result(
+							"Pack manifest must be exact lowercase 'pack.json' (found '" +
+							rel_norm + "').");
+					}
+					if (rel_norm != "pack.json")
+					{
+						return fail_result(
+							"Found nested 'pack.json' at '" + rel_norm +
+							"'; pack.json must appear once at the pack root.");
+					}
+					++root_pack_json_count;
+				}
+
+				const std::size_t dot_pos = base.rfind('.');
+				if (dot_pos != std::string_view::npos && base.substr(dot_pos) == ".png")
+				{
+					png_files.emplace_back(entry_path, rel_norm);
+				}
+			}
+			if (ec)
+			{
+				return fail_result("Error walking staged pack directory: " + ec.message());
+			}
+
+			if (root_pack_json_count != 1u)
+			{
+				return fail_result(
+					root_pack_json_count == 0u
+						? "Pack archive is missing pack.json."
+						: "Pack archive contains multiple pack.json files.");
+			}
+
+			std::uint64_t cumulative_png_pixels = 0u;
+			for (const auto& [png_path, rel_norm] : png_files)
+			{
+				std::string png_error;
+				if (!verify_png_file(png_path, rel_norm, cumulative_png_pixels, png_error))
+				{
+					return fail_result(std::move(png_error));
+				}
+			}
+
+			world::PackData pack;
+			try
+			{
+				pack = load_pack_from_directory(path_to_utf8_safe(stage_path));
+				world::validate_pack(pack);
+			}
+			catch (const std::exception& err)
+			{
+				return fail_result(err.what());
+			}
+
+			const std::vector<world::PackDiagnostic> diags = world::lint_pack(pack);
+			std::vector<std::string> warnings;
+			std::vector<std::string> errors;
+			for (const world::PackDiagnostic& diag : diags)
+			{
+				if (diag.severity == world::PackDiagnosticSeverity::error)
+				{
+					errors.push_back(diag.message);
+				}
+				else
+				{
+					warnings.push_back(diag.message);
+				}
+			}
+			if (!errors.empty())
+			{
+				std::ostringstream oss;
+				if (errors.size() == 1u)
+				{
+					oss << errors.front();
+				}
+				else
+				{
+					oss << "Pack '" << pack.id << "' has " << errors.size()
+						<< " validation errors:";
+					for (const std::string& msg : errors)
+					{
+						oss << "\n- " << msg;
+					}
+				}
+				return fail_result(oss.str());
+			}
+
+			if (!world::is_valid_slug(pack.id))
+			{
+				return fail_result(
+					"Invalid pack ID '" + pack.id +
+					"': must match [a-z0-9_-]+ (1.." +
+					std::to_string(world::max_slug_length) + " chars).");
+			}
+			if (is_windows_reserved_name(pack.id))
+			{
+				return fail_result(
+					"Pack ID '" + pack.id +
+					"' is a Windows reserved device name and cannot be imported.");
+			}
+			if (is_reserved_or_builtin_id(pack.id, builtin_pack_ids))
+			{
+				return fail_result(
+					"Pack ID '" + pack.id +
+					"' collides with a reserved or built-in pack and cannot be imported.");
+			}
+
+			const std::filesystem::path target_dir = root_path / pack.id;
+			if (!is_path_contained_in(root_path, target_dir, true))
+			{
+				return fail_result("Target pack directory escapes packs root.");
+			}
+
+			std::filesystem::path backup_dir;
+			bool moved_existing = false;
+			ec.clear();
+			const std::filesystem::file_status target_st =
+				std::filesystem::symlink_status(target_dir, ec);
+			if (ec && ec != std::errc::no_such_file_or_directory)
+			{
+				return fail_result(
+					"Failed to inspect target pack directory '" +
+					path_to_utf8_safe(target_dir) + "': " + ec.message());
+			}
+			if (!is_not_found_error(ec, target_st))
+			{
+				if (is_symlink_or_junction(target_dir, target_st))
+				{
+					return fail_result(
+						"Refusing to replace symlinked or junctioned target pack directory: " +
+						path_to_utf8_safe(target_dir));
+				}
+				if (target_st.type() != std::filesystem::file_type::directory)
+				{
+					return fail_result(
+						"Existing target path is not a directory: " +
+						path_to_utf8_safe(target_dir));
+				}
+				backup_dir = root_path / (".old_" + make_nonce());
+				ec.clear();
+				std::filesystem::rename(target_dir, backup_dir, ec);
+				if (ec)
+				{
+					return fail_result(
+						"Failed to back up existing pack '" + pack.id + "': " + ec.message());
+				}
+				moved_existing = true;
+			}
+
+			ec.clear();
+			std::filesystem::rename(stage_path, target_dir, ec);
+			if (ec)
+			{
+				const std::string rename_err = ec.message();
+				if (moved_existing)
+				{
+					std::error_code rollback_ec;
+					std::filesystem::rename(backup_dir, target_dir, rollback_ec);
+					if (rollback_ec)
+					{
+						return fail_result(
+							"Failed to commit pack '" + pack.id + "': " + rename_err +
+							" (rollback failed: " + rollback_ec.message() + ")");
+					}
+				}
+				return fail_result(
+					"Failed to commit pack '" + pack.id + "': " + rename_err);
+			}
+
+			stage_guard.dismiss();
+
+			if (moved_existing)
+			{
+				std::error_code rm_ec;
+				std::filesystem::remove_all(backup_dir, rm_ec);
+				if (rm_ec)
+				{
+					warnings.push_back(
+						"Could not remove previous pack backup '" +
+						path_to_utf8_safe(backup_dir.filename()) + "': " + rm_ec.message());
+				}
+			}
+
+			ZipImportResult ok_result;
+			ok_result.ok = true;
+			ok_result.pack_id = pack.id;
+			ok_result.warnings = std::move(warnings);
+			ok_result.file_count = file_count;
+			return ok_result;
+		}
 	}
 
 	ZipImportResult validate_and_commit_staged_pack(
@@ -764,316 +1427,8 @@ namespace manaclub::game
 		const std::string& packs_root,
 		const std::vector<std::string>& builtin_pack_ids)
 	{
-		if (packs_root.empty() || staging_dir.empty())
-		{
-			return fail_result("Staging directory and packs root must not be empty.");
-		}
-
-		std::filesystem::path root_path;
-		std::filesystem::path stage_path;
-		try
-		{
-			root_path = labrador::path_from_utf8(trim_trailing_separators(packs_root));
-			stage_path = labrador::path_from_utf8(trim_trailing_separators(staging_dir));
-		}
-		catch (const std::exception& err)
-		{
-			return fail_result(std::string("Invalid pack import path: ") + err.what());
-		}
-
-		if (is_symlink_entry(root_path))
-		{
-			return fail_result("Packs root directory must not be a symlink.");
-		}
-		std::error_code ec;
-		const std::filesystem::file_status root_st =
-			std::filesystem::symlink_status(root_path, ec);
-		if (ec || root_st.type() != std::filesystem::file_type::directory)
-		{
-			return fail_result("Packs root directory does not exist: " + packs_root);
-		}
-
-		if (is_symlink_entry(stage_path))
-		{
-			return fail_result("Staged pack directory must not be a symlink.");
-		}
-		const std::string stage_name = path_to_utf8_safe(stage_path.filename());
-		if (stage_name.empty() || stage_name.front() != '.' ||
-			!is_path_contained_in(root_path, stage_path, true))
-		{
-			return fail_result(
-				"Staged pack directory must be a dot-prefixed direct child of packs root.");
-		}
-
-		ec.clear();
-		const std::filesystem::file_status stage_st =
-			std::filesystem::symlink_status(stage_path, ec);
-		if (ec || stage_st.type() != std::filesystem::file_type::directory)
-		{
-			return fail_result("Staged pack directory not found: " + staging_dir);
-		}
-
-		DirCleanupGuard stage_guard{ stage_path, true };
-
-		std::size_t file_count = 0u;
-		std::size_t total_bytes = 0u;
-		std::size_t root_pack_json_count = 0u;
-		std::vector<std::pair<std::filesystem::path, std::string>> png_files;
-
-		std::filesystem::recursive_directory_iterator it(
-			stage_path, std::filesystem::directory_options::none, ec);
-		std::filesystem::recursive_directory_iterator end;
-		if (ec)
-		{
-			return fail_result("Failed to scan staged pack directory: " + ec.message());
-		}
-		for (; !ec && it != end; it.increment(ec))
-		{
-			const std::filesystem::path entry_path = it->path();
-			std::error_code st_ec;
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(entry_path, st_ec);
-			if (st_ec)
-			{
-				return fail_result(
-					"Failed to inspect staged entry '" + path_to_utf8_safe(entry_path) +
-					"': " + st_ec.message());
-			}
-			if (st.type() == std::filesystem::file_type::symlink)
-			{
-				return fail_result(
-					"Symlinks are not permitted inside imported pack: " +
-					path_to_utf8_safe(entry_path));
-			}
-
-			std::error_code rel_ec;
-			const std::filesystem::path rel_fs =
-				std::filesystem::relative(entry_path, stage_path, rel_ec);
-			if (rel_ec || rel_fs.empty())
-			{
-				return fail_result("Failed to resolve relative path in staged pack.");
-			}
-			const std::string rel_raw = path_to_utf8_safe(rel_fs);
-			std::string rel_norm;
-			if (!is_safe_pack_relative_path(rel_raw, &rel_norm))
-			{
-				return fail_result("Unsafe relative path in staged pack: '" + rel_raw + "'.");
-			}
-
-			if (st.type() == std::filesystem::file_type::directory)
-			{
-				continue;
-			}
-			if (st.type() != std::filesystem::file_type::regular)
-			{
-				return fail_result(
-					"Unsupported non-regular file in staged pack: '" + rel_norm + "'.");
-			}
-			if (!is_allowed_pack_extension(rel_norm))
-			{
-				return fail_result(
-					"Disallowed file extension in pack archive: '" + rel_norm +
-					"' (allowed: .json, .png, .ogg).");
-			}
-
-			++file_count;
-			if (file_count > max_zip_entries)
-			{
-				return fail_result("Staged pack exceeds maximum entry limit (1024).");
-			}
-
-			std::error_code sz_ec;
-			const std::uintmax_t file_size_u = std::filesystem::file_size(entry_path, sz_ec);
-			if (sz_ec)
-			{
-				return fail_result(
-					"Failed to read file size for '" + rel_norm + "': " + sz_ec.message());
-			}
-			if (file_size_u > max_zip_entry_uncompressed_bytes)
-			{
-				return fail_result(
-					"File '" + rel_norm + "' exceeds 8 MiB per-file limit.");
-			}
-			const std::size_t file_size = static_cast<std::size_t>(file_size_u);
-			if (file_size > max_zip_total_uncompressed_bytes - total_bytes)
-			{
-				return fail_result("Imported pack exceeds 32 MiB total uncompressed limit.");
-			}
-			total_bytes += file_size;
-
-			const std::string base_lower = to_lower_ascii(basename_of(rel_norm));
-			if (base_lower == "pack.json")
-			{
-				if (to_lower_ascii(rel_norm) != "pack.json")
-				{
-					return fail_result(
-						"Found nested 'pack.json' at '" + rel_norm +
-						"'; pack.json must appear once at the pack root.");
-				}
-				++root_pack_json_count;
-			}
-
-			const std::size_t dot_pos = base_lower.rfind('.');
-			if (dot_pos != std::string::npos && base_lower.substr(dot_pos) == ".png")
-			{
-				png_files.emplace_back(entry_path, rel_norm);
-			}
-		}
-		if (ec)
-		{
-			return fail_result("Error walking staged pack directory: " + ec.message());
-		}
-
-		if (root_pack_json_count != 1u)
-		{
-			return fail_result(
-				root_pack_json_count == 0u
-					? "Pack archive is missing pack.json."
-					: "Pack archive contains multiple pack.json files.");
-		}
-
-		for (const auto& [png_path, rel_norm] : png_files)
-		{
-			std::string png_error;
-			if (!verify_png_file(png_path, rel_norm, png_error))
-			{
-				return fail_result(std::move(png_error));
-			}
-		}
-
-		world::PackData pack;
-		try
-		{
-			pack = load_pack_from_directory(path_to_utf8_safe(stage_path));
-			world::validate_pack(pack);
-		}
-		catch (const std::exception& err)
-		{
-			return fail_result(err.what());
-		}
-
-		const std::vector<world::PackDiagnostic> diags = world::lint_pack(pack);
-		std::vector<std::string> warnings;
-		std::vector<std::string> errors;
-		for (const world::PackDiagnostic& diag : diags)
-		{
-			if (diag.severity == world::PackDiagnosticSeverity::error)
-			{
-				errors.push_back(diag.message);
-			}
-			else
-			{
-				warnings.push_back(diag.message);
-			}
-		}
-		if (!errors.empty())
-		{
-			std::ostringstream oss;
-			if (errors.size() == 1u)
-			{
-				oss << errors.front();
-			}
-			else
-			{
-				oss << "Pack '" << pack.id << "' has " << errors.size()
-					<< " validation errors:";
-				for (const std::string& msg : errors)
-				{
-					oss << "\n- " << msg;
-				}
-			}
-			return fail_result(oss.str());
-		}
-
-		if (!world::is_valid_slug(pack.id))
-		{
-			return fail_result(
-				"Invalid pack ID '" + pack.id +
-				"': must match [a-z0-9_-]+ (1.." +
-				std::to_string(world::max_slug_length) + " chars).");
-		}
-		if (is_reserved_or_builtin_id(pack.id, builtin_pack_ids))
-		{
-			return fail_result(
-				"Pack ID '" + pack.id +
-				"' collides with a reserved or built-in pack and cannot be imported.");
-		}
-
-		const std::filesystem::path target_dir = root_path / pack.id;
-		if (!is_path_contained_in(root_path, target_dir, true))
-		{
-			return fail_result("Target pack directory escapes packs root.");
-		}
-		if (is_symlink_entry(target_dir))
-		{
-			return fail_result(
-				"Refusing to replace symlinked target pack directory: " +
-				path_to_utf8_safe(target_dir));
-		}
-
-		std::filesystem::path backup_dir;
-		bool moved_existing = false;
-		ec.clear();
-		const std::filesystem::file_status target_st =
-			std::filesystem::symlink_status(target_dir, ec);
-		if (!ec && target_st.type() != std::filesystem::file_type::not_found)
-		{
-			if (target_st.type() != std::filesystem::file_type::directory)
-			{
-				return fail_result(
-					"Existing target path is not a directory: " +
-					path_to_utf8_safe(target_dir));
-			}
-			backup_dir = root_path / (".old_" + make_nonce());
-			std::filesystem::rename(target_dir, backup_dir, ec);
-			if (ec)
-			{
-				return fail_result(
-					"Failed to back up existing pack '" + pack.id + "': " + ec.message());
-			}
-			moved_existing = true;
-		}
-
-		ec.clear();
-		std::filesystem::rename(stage_path, target_dir, ec);
-		if (ec)
-		{
-			const std::string rename_err = ec.message();
-			if (moved_existing)
-			{
-				std::error_code rollback_ec;
-				std::filesystem::rename(backup_dir, target_dir, rollback_ec);
-				if (rollback_ec)
-				{
-					return fail_result(
-						"Failed to commit pack '" + pack.id + "': " + rename_err +
-						" (rollback failed: " + rollback_ec.message() + ")");
-				}
-			}
-			return fail_result(
-				"Failed to commit pack '" + pack.id + "': " + rename_err);
-		}
-
-		stage_guard.dismiss();
-
-		if (moved_existing)
-		{
-			std::error_code rm_ec;
-			std::filesystem::remove_all(backup_dir, rm_ec);
-			if (rm_ec)
-			{
-				warnings.push_back(
-					"Could not remove previous pack backup '" +
-					path_to_utf8_safe(backup_dir.filename()) + "': " + rm_ec.message());
-			}
-		}
-
-		ZipImportResult ok_result;
-		ok_result.ok = true;
-		ok_result.pack_id = pack.id;
-		ok_result.warnings = std::move(warnings);
-		ok_result.file_count = file_count;
-		return ok_result;
+		return validate_and_commit_staged_pack_impl(
+			staging_dir, packs_root, builtin_pack_ids, nullptr);
 	}
 
 	ZipImportResult import_pack_zip_bytes(
@@ -1274,7 +1629,7 @@ namespace manaclub::game
 			{
 				return fail_result(
 					"Disallowed file extension in ZIP archive: '" + normalized +
-					"' (allowed: .json, .png, .ogg).");
+					"' (allowed: lowercase .json, .png, .ogg).");
 			}
 			if (method != k_method_store && method != k_method_deflate)
 			{
@@ -1387,6 +1742,12 @@ namespace manaclub::game
 		}
 
 		const std::string& manifest_path = file_entries[manifest_indices.front()].normalized_path;
+		if (basename_of(manifest_path) != "pack.json")
+		{
+			return fail_result(
+				"Pack manifest must be exact lowercase 'pack.json' (found '" +
+				manifest_path + "').");
+		}
 		std::string wrapper_prefix;
 		const std::size_t first_slash = manifest_path.find('/');
 		if (first_slash != std::string::npos)
@@ -1424,6 +1785,11 @@ namespace manaclub::game
 					"Unsafe stripped entry path in ZIP archive: '" +
 					entry.stripped_path + "'.");
 			}
+			std::string dir_error;
+			if (has_noncanonical_asset_dir(entry.stripped_path, dir_error))
+			{
+				return fail_result(std::move(dir_error));
+			}
 			const std::string lower_path = to_lower_ascii(entry.stripped_path);
 			if (!seen_paths_lower.insert(lower_path).second)
 			{
@@ -1433,41 +1799,76 @@ namespace manaclub::game
 			}
 		}
 
+		intervals.clear();
+		intervals.shrink_to_fit();
+		manifest_indices.clear();
+		manifest_indices.shrink_to_fit();
+		seen_paths_lower.clear();
+
 		// Create staging directory under packs_root.
+		const std::string trimmed_packs_root = trim_trailing_separators(packs_root);
 		std::filesystem::path root_path;
 		try
 		{
-			root_path = labrador::path_from_utf8(packs_root);
+			root_path = labrador::path_from_utf8(trimmed_packs_root);
 		}
 		catch (const std::exception& err)
 		{
 			return fail_result(std::string("Invalid packs root path: ") + err.what());
 		}
-		if (is_symlink_entry(root_path))
-		{
-			return fail_result("Packs root directory must not be a symlink.");
-		}
 		std::error_code ec;
 		const std::filesystem::file_status root_st =
 			std::filesystem::symlink_status(root_path, ec);
-		if (!ec && root_st.type() != std::filesystem::file_type::not_found &&
-			root_st.type() != std::filesystem::file_type::directory)
+		if (ec && ec != std::errc::no_such_file_or_directory)
 		{
-			return fail_result("Packs root path is not a directory: " + packs_root);
+			return fail_result(
+				"Failed to inspect packs root directory '" + packs_root +
+				"': " + ec.message());
+		}
+		if (!is_not_found_error(ec, root_st))
+		{
+			if (is_symlink_or_junction(root_path, root_st))
+			{
+				return fail_result("Packs root directory must not be a symlink or junction.");
+			}
+			if (root_st.type() != std::filesystem::file_type::directory)
+			{
+				return fail_result("Packs root path is not a directory: " + packs_root);
+			}
 		}
 		ec.clear();
 		std::filesystem::create_directories(root_path, ec);
-		if (ec || is_symlink_entry(root_path))
+		if (ec)
 		{
 			return fail_result(
 				"Failed to create packs root directory '" + packs_root + "': " +
-				(ec ? ec.message() : "symlink rejected"));
+				ec.message());
+		}
+		ec.clear();
+		const std::filesystem::file_status root_post_st =
+			std::filesystem::symlink_status(root_path, ec);
+		if (ec || is_symlink_or_junction(root_path, root_post_st) ||
+			root_post_st.type() != std::filesystem::file_type::directory)
+		{
+			return fail_result(
+				"Failed to verify packs root directory '" + packs_root + "': " +
+				(ec ? ec.message() : "symlink, junction, or non-directory rejected"));
 		}
 
 		const std::filesystem::path staging_path = root_path / (".staging_" + make_nonce());
-		if (is_symlink_entry(staging_path))
+		ec.clear();
+		const std::filesystem::file_status stage_st =
+			std::filesystem::symlink_status(staging_path, ec);
+		if (ec && ec != std::errc::no_such_file_or_directory)
 		{
-			return fail_result("Staging directory path unexpectedly refers to a symlink.");
+			return fail_result(
+				"Failed to inspect staging directory path: " + ec.message());
+		}
+		if (!is_not_found_error(ec, stage_st) &&
+			is_symlink_or_junction(staging_path, stage_st))
+		{
+			return fail_result(
+				"Staging directory path unexpectedly refers to a symlink or junction.");
 		}
 		ec.clear();
 		if (!std::filesystem::create_directory(staging_path, ec) || ec)
@@ -1501,7 +1902,8 @@ namespace manaclub::game
 			if (!ensure_no_symlink_ancestors_within(staging_path, rel_fs))
 			{
 				return fail_result(
-					"Symlink detected while staging entry '" + entry.stripped_path + "'.");
+					"Symlink or junction detected while staging entry '" +
+					entry.stripped_path + "'.");
 			}
 
 			const std::filesystem::path dst_path = staging_path / rel_fs;
@@ -1517,10 +1919,32 @@ namespace manaclub::game
 						"': " + ec.message());
 				}
 			}
-			if (is_symlink_entry(parent_dir) || is_symlink_entry(dst_path))
+			ec.clear();
+			const std::filesystem::file_status parent_st =
+				std::filesystem::symlink_status(parent_dir, ec);
+			if (ec || is_symlink_or_junction(parent_dir, parent_st) ||
+				parent_st.type() != std::filesystem::file_type::directory)
 			{
 				return fail_result(
-					"Symlink detected while writing entry '" + entry.stripped_path + "'.");
+					"Invalid parent directory while writing entry '" +
+					entry.stripped_path + "'.");
+			}
+			ec.clear();
+			const std::filesystem::file_status dst_st =
+				std::filesystem::symlink_status(dst_path, ec);
+			if (ec && ec != std::errc::no_such_file_or_directory)
+			{
+				return fail_result(
+					"Failed to inspect destination entry '" + entry.stripped_path +
+					"': " + ec.message());
+			}
+			if (!is_not_found_error(ec, dst_st) &&
+				(is_symlink_or_junction(dst_path, dst_st) ||
+					dst_st.type() != std::filesystem::file_type::regular))
+			{
+				return fail_result(
+					"Symlink, junction, or non-regular file detected while writing entry '" +
+					entry.stripped_path + "'.");
 			}
 			if (!is_path_contained_in(staging_path, dst_path, false))
 			{
@@ -1549,10 +1973,25 @@ namespace manaclub::game
 			}
 		}
 
-		// Hand ownership of cleanup to validate_and_commit_staged_pack().
-		stage_guard.dismiss();
-		return validate_and_commit_staged_pack(
-			path_to_utf8_safe(staging_path), packs_root, builtin_pack_ids);
+		// Release temporary staging buffers before PNG decode and pack validation.
+		extracted.clear();
+		extracted.shrink_to_fit();
+		file_entries.clear();
+		file_entries.shrink_to_fit();
+
+		// Keep stage_guard active until validate_and_commit_staged_pack_impl()
+		// explicitly takes ownership or reports success.
+		bool took_ownership = false;
+		ZipImportResult result = validate_and_commit_staged_pack_impl(
+			path_to_utf8_safe(staging_path),
+			trimmed_packs_root,
+			builtin_pack_ids,
+			&took_ownership);
+		if (took_ownership || result.ok)
+		{
+			stage_guard.dismiss();
+		}
+		return result;
 	}
 
 	ZipImportResult import_pack_zip_file(

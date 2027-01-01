@@ -114,13 +114,18 @@ namespace manaclub::game
 		void update(float dt, bool reduce_motion);
 
 		void trigger_shake(float intensity, float duration = 0.18f, bool reduce_motion = false) noexcept;
-		void trigger_lunge(int instance_id, const labrador::Vector2F& offset, float duration = 0.22f);
+		void trigger_lunge(
+			int instance_id,
+			const labrador::Vector2F& offset,
+			float duration = 0.22f,
+			bool reduce_motion = false);
 		void spawn_projectile(
 			const labrador::Vector2F& from,
 			const labrador::Vector2F& to,
 			const labrador::Colour& colour,
 			float duration = 0.26f,
-			float size = 6.0f);
+			float size = 6.0f,
+			bool reduce_motion = false);
 		void spawn_floating_text(
 			const labrador::Vector2F& pos,
 			std::string text,
@@ -130,7 +135,8 @@ namespace manaclub::game
 			const labrador::Vector2F& center,
 			const labrador::Colour& colour,
 			int count = 8,
-			float speed = 58.0f);
+			float speed = 58.0f,
+			bool reduce_motion = false);
 		void spawn_card_flight(
 			const labrador::Vector2F& from,
 			const labrador::Vector2F& to,

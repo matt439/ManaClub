@@ -6232,8 +6232,10 @@ TEST_CASE("zip_import path safety and extension allowlist helpers")
 	CHECK_FALSE(game::is_safe_pack_relative_path(std::string("bad\x01.json", 9)));
 
 	CHECK(game::is_allowed_pack_extension("pack.json"));
-	CHECK(game::is_allowed_pack_extension("art/ICON.PNG"));
-	CHECK(game::is_allowed_pack_extension("audio/Theme.Ogg"));
+	CHECK(game::is_allowed_pack_extension("art/icon.png"));
+	CHECK(game::is_allowed_pack_extension("audio/theme.ogg"));
+	CHECK_FALSE(game::is_allowed_pack_extension("art/ICON.PNG"));
+	CHECK_FALSE(game::is_allowed_pack_extension("audio/Theme.Ogg"));
 	CHECK_FALSE(game::is_allowed_pack_extension("tool.exe"));
 	CHECK_FALSE(game::is_allowed_pack_extension("script.js"));
 	CHECK_FALSE(game::is_allowed_pack_extension("page.html"));

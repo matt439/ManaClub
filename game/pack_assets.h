@@ -13,6 +13,8 @@
 #include "world/club.h"
 #include "world/pack.h"
 
+#include <cstdint>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -37,10 +39,21 @@ namespace manaclub::game
 			}
 		};
 
+		PackAssets() = default;
+		~PackAssets() noexcept;
+		PackAssets(const PackAssets&) = delete;
+		PackAssets& operator=(const PackAssets&) = delete;
+		PackAssets(PackAssets&&) = delete;
+		PackAssets& operator=(PackAssets&&) = delete;
+
 		void load(
 			labrador::Application& app,
 			const std::string& pack_dir,
 			const world::PackData& pack);
+
+		// Releases all loaded sprite-sheet, texture, and music handles and clears
+		// all cached tables and active device-restore entries. Idempotent.
+		void release_all() noexcept;
 
 		// On Emscripten, lazily fetches missing mode-specific Ogg BGM tracks from
 		// HTTP/Service-Worker Cache Storage into MEMFS and registers them once
@@ -108,6 +121,7 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle puzzle_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle victory_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle music_for_stem(std::string_view stem) const noexcept;
+		std::string_view stem_for_music(labrador::AudioResources::MusicHandle handle) const noexcept;
 		labrador::AudioResources::MusicHandle club_room_bgm(const world::ClubDef& club) const noexcept;
 		labrador::AudioResources::MusicHandle club_duel_bgm(const world::ClubDef& club) const noexcept;
 		labrador::AudioResources::MusicHandle npc_duel_bgm(
@@ -149,6 +163,7 @@ namespace manaclub::game
 			void emplace(std::string stem, labrador::AudioResources::MusicHandle handle);
 			void finalize();
 			labrador::AudioResources::MusicHandle find(std::string_view stem) const noexcept;
+			std::string_view find_stem(labrador::AudioResources::MusicHandle handle) const noexcept;
 
 		private:
 			struct Entry
@@ -159,6 +174,8 @@ namespace manaclub::game
 
 			std::vector<Entry> entries_;
 		};
+
+		struct DeviceRestoreState;
 
 		static bool draw_frame(
 			labrador::DrawList& list,
@@ -203,5 +220,13 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle cup_bgm_;
 		labrador::AudioResources::MusicHandle puzzle_bgm_;
 		labrador::AudioResources::MusicHandle victory_bgm_;
+		std::uint64_t instance_id_ = 0;
+		std::uint64_t load_generation_ = 0;
+		int active_slot_parity_ = 0;
+		bool allow_lazy_http_fetch_ = false;
+		labrador::RenderResources* render_resources_ = nullptr;
+		labrador::AudioResources* audio_resources_ = nullptr;
+		labrador::ResourceLoader* sync_registered_loader_ = nullptr;
+		std::shared_ptr<DeviceRestoreState> device_restore_state_;
 	};
 }

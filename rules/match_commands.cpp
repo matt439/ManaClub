@@ -84,6 +84,11 @@ namespace manaclub::rules
 				set_invariant_error(out_error, "starting_player must be 0 or 1.");
 				return false;
 			}
+			if (!is_valid_phase(state.phase))
+			{
+				set_invariant_error(out_error, "Invalid phase value.");
+				return false;
+			}
 			if (state.turn_number < 1)
 			{
 				set_invariant_error(out_error, "turn_number must be >= 1.");
@@ -350,7 +355,37 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "Player exceeds max_creature_slots.");
 					return false;
 				}
-				if (occupied_support_slots(state, catalog, p) > state.config.max_support_slots)
+				// Detached Equipment may legally overflow max_support_slots when a
+				// host dies or gains protection after the player equipped it to free
+				// a slot; enforce the cap on non-equipment unattached supports.
+				int non_equip_support_slots = 0;
+				std::vector<std::string_view> seen_support_tokens;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != p || perm.attached_to != 0)
+					{
+						continue;
+					}
+					const CardDef* def = catalog.find(perm.card_id);
+					if (def == nullptr || !is_support_card(*def) || is_equipment_card(*def))
+					{
+						continue;
+					}
+					if (!perm.is_token)
+					{
+						++non_equip_support_slots;
+						continue;
+					}
+					if (std::find(
+						seen_support_tokens.begin(),
+						seen_support_tokens.end(),
+						perm.card_id) == seen_support_tokens.end())
+					{
+						seen_support_tokens.push_back(perm.card_id);
+						++non_equip_support_slots;
+					}
+				}
+				if (non_equip_support_slots > state.config.max_support_slots)
 				{
 					set_invariant_error(out_error, "Player exceeds max_support_slots.");
 					return false;
@@ -372,6 +407,13 @@ namespace manaclub::rules
 				const Permanent* host = find_permanent(state, perm.attached_to);
 				if (host == nullptr)
 				{
+					if (match_over(state))
+					{
+						// check_state_based_actions() returns early once the match ends,
+						// so a host removed mid-effect-sequence before a game-ending draw
+						// can leave the attachment uncleaned.
+						continue;
+					}
 					set_invariant_error(out_error, "Attached permanent references missing host instance_id.");
 					return false;
 				}
@@ -495,6 +537,13 @@ namespace manaclub::rules
 							{
 								set_invariant_error(out_error, "PendingDiscard player/remaining invalid.");
 								choice_ok = false;
+								return;
+							}
+							if (!choice.after_target_card_id.empty() &&
+								catalog.find(choice.after_target_card_id) == nullptr)
+							{
+								set_invariant_error(out_error, "PendingDiscard contains unknown after_target_card_id.");
+								choice_ok = false;
 							}
 						}
 						else if constexpr (std::is_same_v<T, PendingSacrifice>)
@@ -502,6 +551,13 @@ namespace manaclub::rules
 							if (!is_valid_player_id(choice.player) || choice.remaining < 0)
 							{
 								set_invariant_error(out_error, "PendingSacrifice player/remaining invalid.");
+								choice_ok = false;
+								return;
+							}
+							if (!choice.after_target_card_id.empty() &&
+								catalog.find(choice.after_target_card_id) == nullptr)
+							{
+								set_invariant_error(out_error, "PendingSacrifice contains unknown after_target_card_id.");
 								choice_ok = false;
 							}
 						}
@@ -781,10 +837,6 @@ namespace manaclub::rules
 		case CommandKind::undo_last_land_tap:
 			return undo_last_land_tap(state, catalog, cmd.player);
 		case CommandKind::undo_all_manual_land_taps:
-			if (!is_in_priority_window(state) || state.priority_player != cmd.player)
-			{
-				return false;
-			}
 			return undo_all_manual_land_taps_impl(state, catalog, cmd.player);
 		case CommandKind::undo_last_action:
 			return undo_last_action(state, catalog, cmd.player);

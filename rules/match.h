@@ -311,12 +311,24 @@ namespace manaclub::rules
 	{
 		int player = 0;
 		int remaining = 0;
+		std::vector<SpellEffect> after_effects{};
+		Target after_target{};
+		Target after_secondary_target{};
+		int after_source_permanent_id = 0;
+		std::string after_source_label{};
+		std::string after_target_card_id{};
 	};
 
 	struct PendingSacrifice
 	{
 		int player = 0;
 		int remaining = 0;
+		std::vector<SpellEffect> after_effects{};
+		Target after_target{};
+		Target after_secondary_target{};
+		int after_source_permanent_id = 0;
+		std::string after_source_label{};
+		std::string after_target_card_id{};
 	};
 
 	struct PendingLandFetch
@@ -987,6 +999,9 @@ namespace manaclub::rules
 	bool needs_scry_choice(const MatchState& state) noexcept;
 	bool needs_forced_discard(const MatchState& state) noexcept;
 	bool needs_forced_sacrifice(const MatchState& state) noexcept;
+	bool needs_forced_sacrifice(
+		const MatchState& state,
+		const CardCatalog& catalog) noexcept;
 	bool needs_land_fetch(const MatchState& state) noexcept;
 
 	bool resolve_scry_choice(
@@ -1056,6 +1071,14 @@ namespace manaclub::rules
 		int controller,
 		const CardDef& card);
 	bool spell_requires_secondary_target(const CardDef& card) noexcept;
+	bool mode_requires_secondary_target(const CardDef& card, int mode_index) noexcept;
+	bool is_valid_target_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		int mode_index,
+		const Target& target) noexcept;
 	bool is_valid_secondary_target(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -1063,11 +1086,26 @@ namespace manaclub::rules
 		const CardDef& card,
 		const Target& primary_target,
 		const Target& secondary_target) noexcept;
+	bool is_valid_secondary_target_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		int mode_index,
+		const Target& primary_target,
+		const Target& secondary_target) noexcept;
 	std::vector<Target> legal_secondary_targets_for_card(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int controller,
 		const CardDef& card,
+		const Target& primary_target);
+	std::vector<Target> legal_secondary_targets_for_mode(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& card,
+		int mode_index,
 		const Target& primary_target);
 	std::vector<Target> legal_targets_for_pending_trigger(
 		const MatchState& state,

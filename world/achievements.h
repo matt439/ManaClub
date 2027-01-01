@@ -140,6 +140,7 @@ namespace manaclub::world
 		int last_flashbacks = 0;
 		int last_saga_chapters = 0;
 		rules::DuelModifier last_modifier = rules::DuelModifier::none;
+		rules::ModifierFlags last_modifiers{};
 
 		// Wave 2A predicate context (all defaulted for compatibility).
 		std::vector<std::string> defeated_npc_ids;

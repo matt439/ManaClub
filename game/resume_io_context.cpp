@@ -15,6 +15,20 @@
 
 namespace manaclub::game::codec
 {
+	void write_rule_overrides(
+		labrador::JsonWriter& w,
+		std::string_view k,
+		const rules::MatchRuleOverrides& ov);
+	void read_rule_overrides(
+		const labrador::JsonValue& n,
+		const char* k,
+		rules::MatchRuleOverrides& out,
+		int version);
+	void validate_rule_overrides(
+		const rules::MatchRuleOverrides& ov,
+		const world::PackData& pack,
+		std::string_view prefix);
+
 	namespace
 	{
 		void write_npc_role(labrador::JsonWriter& w, std::string_view k, const world::NpcRole& role)
@@ -141,6 +155,151 @@ namespace manaclub::game::codec
 			}
 		}
 
+		struct NpcUnlockConditionSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<world::NpcUnlockCondition, &world::NpcUnlockCondition::min_badges, 4>{
+					"min_badges", FieldPresence::optional },
+				Field<world::NpcUnlockCondition, &world::NpcUnlockCondition::require_champion, 4>{
+					"require_champion", FieldPresence::optional },
+				Field<world::NpcUnlockCondition, &world::NpcUnlockCondition::min_tournaments_won, 4>{
+					"min_tournaments_won", FieldPresence::optional },
+				Field<world::NpcUnlockCondition, &world::NpcUnlockCondition::min_win_streak, 4>{
+					"min_win_streak", FieldPresence::optional },
+				Field<world::NpcUnlockCondition, &world::NpcUnlockCondition::min_collection_pct, 4>{
+					"min_collection_pct", FieldPresence::optional },
+				Field<world::NpcUnlockCondition, &world::NpcUnlockCondition::hidden_until_unlocked, 4>{
+					"hidden_until_unlocked", FieldPresence::optional });
+		};
+
+		void write_opt_unlock_condition(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::optional<world::NpcUnlockCondition>& cond)
+		{
+			if (!cond.has_value())
+			{
+				return;
+			}
+			w.key(k);
+			w.begin_object();
+			write_fields<NpcUnlockConditionSchema>(w, *cond, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_opt_unlock_condition(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::optional<world::NpcUnlockCondition>& out,
+			int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<4, current_resume_schema_version, NpcUnlockConditionSchema>(
+				obj, version);
+			world::NpcUnlockCondition cond;
+			read_fields<NpcUnlockConditionSchema>(obj, cond, version);
+			out = cond;
+		}
+
+		void write_facing_direction(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const world::FacingDirection& dir)
+		{
+			w.key(k);
+			w.string(world::to_string(dir));
+		}
+		void read_facing_direction(
+			const labrador::JsonValue& n,
+			const char* k,
+			world::FacingDirection& out,
+			int)
+		{
+			out = parse_enum_field(n, k, world::parse_facing_direction);
+		}
+
+		struct RoomNpcSlotDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<world::RoomNpcSlotDef, &world::RoomNpcSlotDef::x, 4>{ "x" },
+				Field<world::RoomNpcSlotDef, &world::RoomNpcSlotDef::y, 4>{ "y" },
+				Field<world::RoomNpcSlotDef, &world::RoomNpcSlotDef::facing, 4>{
+					"facing", FieldPresence::optional,
+					write_facing_direction, read_facing_direction });
+		};
+
+		void write_opt_room_npc_slot(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::optional<world::RoomNpcSlotDef>& slot)
+		{
+			if (!slot.has_value())
+			{
+				return;
+			}
+			w.key(k);
+			w.begin_object();
+			write_fields<RoomNpcSlotDefSchema>(w, *slot, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_opt_room_npc_slot(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::optional<world::RoomNpcSlotDef>& out,
+			int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<4, current_resume_schema_version, RoomNpcSlotDefSchema>(
+				obj, version);
+			world::RoomNpcSlotDef slot;
+			read_fields<RoomNpcSlotDefSchema>(obj, slot, version);
+			out = slot;
+		}
+
+		void validate_limited_player_deck_entries(
+			const std::vector<world::DeckEntry>& entries,
+			std::string_view context_prefix)
+		{
+			std::size_t total_cards = 0;
+			for (std::size_t i = 0; i < entries.size(); ++i)
+			{
+				const int count = entries[i].count;
+				if (count < 1 || static_cast<std::size_t>(count) > k_max_array_items)
+				{
+					throw std::runtime_error(
+						std::string(context_prefix) + "[" + std::to_string(i) +
+						"].count must be in [1, " +
+						std::to_string(k_max_array_items) + "] (got " +
+						std::to_string(count) + ").");
+				}
+				const std::size_t ucount = static_cast<std::size_t>(count);
+				if (total_cards > k_max_array_items - ucount)
+				{
+					throw std::runtime_error(
+						std::string(context_prefix) +
+						" total expanded card count exceeds limit of " +
+						std::to_string(k_max_array_items) + ".");
+				}
+				total_cards += ucount;
+			}
+		}
+
+		void write_limited_player_deck(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<world::DeckEntry>& entries)
+		{
+			write_deck_entries(w, k, entries);
+		}
+		void read_limited_player_deck(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<world::DeckEntry>& out,
+			int)
+		{
+			out = read_deck_entries(n, k, k);
+			validate_limited_player_deck_entries(out, n.where() + " field '" + k + "'");
+		}
+
 		struct NpcDefSchema
 		{
 			static constexpr auto fields = std::make_tuple(
@@ -165,7 +324,25 @@ namespace manaclub::game::codec
 					"dialogue_variants", FieldPresence::optional_omit_default,
 					write_dialogue_field, read_dialogue_field },
 				Field<world::NpcDef, &world::NpcDef::duel_bgm, 3>{
-					"duel_bgm", FieldPresence::optional_omit_default });
+					"duel_bgm", FieldPresence::optional_omit_default },
+				Field<world::NpcDef, &world::NpcDef::post_defeat_greeting, 4>{
+					"post_defeat_greeting", FieldPresence::optional_omit_default },
+				Field<world::NpcDef, &world::NpcDef::ambient_lines, 4>{
+					"ambient_lines", FieldPresence::optional_omit_default },
+				Field<world::NpcDef, &world::NpcDef::unlock_condition, 4>{
+					"unlock_condition", FieldPresence::optional_omit_default,
+					write_opt_unlock_condition, read_opt_unlock_condition },
+				Field<world::NpcDef, &world::NpcDef::rule_overrides, 4>{
+					"rule_overrides", FieldPresence::optional,
+					write_rule_overrides, read_rule_overrides },
+				Field<world::NpcDef, &world::NpcDef::secret_slot, 4>{
+					"secret_slot", FieldPresence::optional_omit_default,
+					write_opt_room_npc_slot, read_opt_room_npc_slot },
+				Field<world::NpcDef, &world::NpcDef::master_deck_id, 4>{
+					"master_deck_id", FieldPresence::optional_omit_default },
+				Field<world::NpcDef, &world::NpcDef::master_ai_tier, 4>{
+					"master_ai_tier", FieldPresence::optional_omit_default,
+					write_opt_ai_tier, read_opt_ai_tier });
 		};
 
 		void write_npc(labrador::JsonWriter& w, std::string_view k, const world::NpcDef& npc)
@@ -265,7 +442,9 @@ namespace manaclub::game::codec
 					"seat_pools", FieldPresence::required, write_seat_card_arrays, read_seat_card_arrays },
 				Field<world::LimitedRunState, &world::LimitedRunState::current_packs, 2>{
 					"current_packs", FieldPresence::required, write_seat_card_arrays, read_seat_card_arrays },
-				Field<world::LimitedRunState, &world::LimitedRunState::player_deck, 2>{ "player_deck" },
+				Field<world::LimitedRunState, &world::LimitedRunState::player_deck, 2>{
+					"player_deck", FieldPresence::required,
+					write_limited_player_deck, read_limited_player_deck },
 				Field<world::LimitedRunState, &world::LimitedRunState::rounds, 2>{
 					"rounds", FieldPresence::required, write_limited_rounds, read_limited_rounds },
 				Field<world::LimitedRunState, &world::LimitedRunState::current_round, 2>{ "current_round" },
@@ -534,6 +713,13 @@ namespace manaclub::game::codec
 			throw std::runtime_error(
 				"Resume snapshot field 'duel_context.ai_tier' has invalid value.");
 		}
+		if (ctx.npc.master_ai_tier.has_value() &&
+			!is_valid_ai_difficulty(*ctx.npc.master_ai_tier))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'duel_context.npc.master_ai_tier' has invalid value.");
+		}
+		validate_rule_overrides(ctx.npc.rule_overrides, pack, "duel_context.npc.rule_overrides");
 		if (!ctx.club_id.empty())
 		{
 			const world::ClubDef* club = world::find_club(pack, ctx.club_id);
@@ -552,6 +738,20 @@ namespace manaclub::game::codec
 					{
 						found_npc = true;
 						break;
+					}
+				}
+				if (!found_npc && ctx.npc.role == world::NpcRole::rival)
+				{
+					if (const world::RivalArcDef* arc = world::find_rival_arc(pack, ctx.npc.id))
+					{
+						for (const world::RivalStageDef& stage : arc->stages)
+						{
+							if (stage.club_id == ctx.club_id)
+							{
+								found_npc = true;
+								break;
+							}
+						}
 					}
 				}
 				if (!found_npc)
@@ -617,6 +817,8 @@ namespace manaclub::game::codec
 			validate_card_list(
 				pack, run.current_packs[s], "limited_run.current_packs[" + s_idx + "]");
 		}
+		validate_limited_player_deck_entries(
+			run.player_deck, "Resume snapshot field 'limited_run.player_deck'");
 		for (std::size_t i = 0; i < run.player_deck.size(); ++i)
 		{
 			require_card(
@@ -794,6 +996,13 @@ namespace manaclub::game::codec
 				std::to_string(bracket.current_round) + " (expected [0, " +
 				std::to_string(bracket.rounds.size()) + ")).");
 		}
+		if (!bracket.finished && bracket.current_round >= bracket.total_rounds)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.current_round' is " +
+				std::to_string(bracket.current_round) + " (expected [0, " +
+				std::to_string(bracket.total_rounds) + ")).");
+		}
 		if (bracket.finished &&
 			static_cast<std::size_t>(bracket.current_round) > bracket.rounds.size())
 		{
@@ -801,6 +1010,66 @@ namespace manaclub::game::codec
 				"Resume snapshot field 'tournament.current_round' is " +
 				std::to_string(bracket.current_round) + " (exceeds rounds size " +
 				std::to_string(bracket.rounds.size()) + ").");
+		}
+		if (bracket.finished && bracket.current_round > bracket.total_rounds)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.current_round' is " +
+				std::to_string(bracket.current_round) + " (exceeds total_rounds " +
+				std::to_string(bracket.total_rounds) + ").");
+		}
+		const bool is_knockout_format =
+			bracket.format == world::TournamentFormat::knockout_8 ||
+			bracket.format == world::TournamentFormat::daily_cup ||
+			bracket.format == world::TournamentFormat::weekly_cup;
+		if (is_knockout_format)
+		{
+			if (bracket.total_rounds > 3)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.total_rounds' must be in [1, 3] for knockout format (got " +
+					std::to_string(bracket.total_rounds) + ").");
+			}
+			if (bracket.entrants.size() != static_cast<std::size_t>(world::tournament_entrant_count))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.entrants' must have size " +
+					std::to_string(world::tournament_entrant_count) + " for knockout format (got " +
+					std::to_string(bracket.entrants.size()) + ").");
+			}
+			if (!bracket.entrants[0].is_player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.entrants[0].is_player' must be true for knockout format.");
+			}
+			if (bracket.bracket_matches.size() != 7u)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.bracket_matches' must have size 7 for knockout format (got " +
+					std::to_string(bracket.bracket_matches.size()) + ").");
+			}
+		}
+		else if (bracket.format == world::TournamentFormat::swiss_4)
+		{
+			if (bracket.total_rounds > world::swiss_round_count)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.total_rounds' must be in [1, " +
+					std::to_string(world::swiss_round_count) + "] for swiss_4 format (got " +
+					std::to_string(bracket.total_rounds) + ").");
+			}
+			if (bracket.entrants.size() != static_cast<std::size_t>(world::tournament_entrant_count))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.entrants' must have size " +
+					std::to_string(world::tournament_entrant_count) + " for swiss_4 format (got " +
+					std::to_string(bracket.entrants.size()) + ").");
+			}
+			if (!bracket.entrants[0].is_player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.entrants[0].is_player' must be true for swiss_4 format.");
+			}
 		}
 		for (std::size_t r = 0; r < bracket.rounds.size(); ++r)
 		{
@@ -920,6 +1189,20 @@ namespace manaclub::game::codec
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + "' has seat index out of range.");
 			}
+			if (bracket.format == world::TournamentFormat::swiss_4 &&
+				(node.seat_a < 0 || node.seat_b < 0))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					"' must have non-negative seat_a and seat_b for swiss_4 format.");
+			}
+			if (is_knockout_format && node.round_index == 0 &&
+				(node.seat_a < 0 || node.seat_b < 0))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					"' must have non-negative seat_a and seat_b in round 0 for knockout format.");
+			}
 			if (node.seat_a >= 0 && node.seat_b >= 0 && node.seat_a == node.seat_b)
 			{
 				throw std::runtime_error(
@@ -932,15 +1215,21 @@ namespace manaclub::game::codec
 			}
 		}
 		if (duel_context.has_value() &&
-			duel_context->kind == DuelResumeKind::tournament &&
-			!bracket.finished &&
-			duel_context->round_index != bracket.current_round)
+			duel_context->kind == DuelResumeKind::tournament)
 		{
-			throw std::runtime_error(
-				"Resume snapshot field 'duel_context.round_index' (" +
-				std::to_string(duel_context->round_index) +
-				") does not match tournament.current_round (" +
-				std::to_string(bracket.current_round) + ").");
+			if (bracket.finished)
+			{
+				throw std::runtime_error(
+					"Resume snapshot cannot have an active tournament 'duel_context' when 'tournament.finished' is true.");
+			}
+			if (duel_context->round_index != bracket.current_round)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'duel_context.round_index' (" +
+					std::to_string(duel_context->round_index) +
+					") does not match tournament.current_round (" +
+					std::to_string(bracket.current_round) + ").");
+			}
 		}
 	}
 }

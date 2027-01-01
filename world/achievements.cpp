@@ -226,6 +226,7 @@ namespace manaclub::world
 		case PredicateMetric::win_with_modifier:
 		case PredicateMetric::win_with_color:
 		case PredicateMetric::defeat_club_with_modifier:
+		case PredicateMetric::solve_puzzle:
 		case PredicateMetric::win_cup_round:
 		case PredicateMetric::play_limited_match:
 		case PredicateMetric::win_rematch:
@@ -420,9 +421,22 @@ namespace manaclub::world
 			}
 			return contains_string(ctx.earned_badge_club_ids, pred.club_id) ? 1 : 0;
 		case PredicateMetric::defeat_club_with_modifier:
-			return (ctx.has_duel_report && ctx.won_last_duel &&
-				(pred.club_id.empty() || ctx.last_club_id == pred.club_id) &&
-				matches_modifier(pred, ctx.last_modifier)) ? 1 : 0;
+			if (!ctx.has_duel_report || !ctx.won_last_duel ||
+				!matches_modifier(pred, ctx.last_modifier))
+			{
+				return 0;
+			}
+			if (pred.club_id.empty())
+			{
+				return (!ctx.last_club_id.empty() &&
+					contains_string(ctx.earned_badge_club_ids, ctx.last_club_id))
+					? 1
+					: 0;
+			}
+			return (ctx.last_club_id == pred.club_id &&
+				contains_string(ctx.earned_badge_club_ids, pred.club_id))
+				? 1
+				: 0;
 		case PredicateMetric::solve_puzzle:
 			if (pred.puzzle_id.empty())
 			{

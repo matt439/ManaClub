@@ -12,16 +12,39 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace manaclub::game
 {
@@ -53,22 +76,902 @@ namespace manaclub::game
 			"limited_cubes",
 		};
 
-		std::string read_env_var(const char* name)
+		std::filesystem::path read_env_packs_dir()
 		{
 #if defined(_WIN32)
-			char* raw = nullptr;
-			std::size_t len = 0;
-			if (_dupenv_s(&raw, &len, name) != 0 || raw == nullptr)
+			struct FreeDeleter
+			{
+				void operator()(void* ptr) const noexcept
+				{
+					std::free(ptr);
+				}
+			};
+			wchar_t* raw = nullptr;
+			std::size_t len = 0u;
+			if (_wdupenv_s(&raw, &len, L"MANACLUB_PACKS_DIR") != 0 || raw == nullptr)
 			{
 				return {};
 			}
-			std::string value(raw);
-			std::free(raw);
-			return value;
+			const std::unique_ptr<wchar_t, FreeDeleter> guard(raw);
+			return std::filesystem::path(guard.get());
 #else
-			const char* raw = std::getenv(name);
-			return raw != nullptr ? std::string(raw) : std::string();
+			const char* raw = std::getenv("MANACLUB_PACKS_DIR");
+			if (raw == nullptr || *raw == '\0')
+			{
+				return {};
+			}
+			return labrador::path_from_utf8(raw);
 #endif
+		}
+
+		// Strips trailing separators and "." components without collapsing "..",
+		// preventing POSIX lstat() / symlink_status() from dereferencing a
+		// symlink path ending in "/" or "/.".
+		std::filesystem::path normalize_for_symlink_check(const std::filesystem::path& path)
+		{
+			if (path.empty())
+			{
+				return path;
+			}
+			const auto is_sep = [](std::filesystem::path::value_type ch) noexcept
+			{
+#if defined(_WIN32)
+				return ch == L'/' || ch == L'\\';
+#else
+				return ch == '/';
+#endif
+			};
+			std::filesystem::path::string_type text = path.native();
+			const std::filesystem::path root = path.root_path();
+			const std::size_t min_len = root.empty() ? 0u : root.native().size();
+			for (;;)
+			{
+				while (text.size() > min_len && is_sep(text.back()))
+				{
+					text.pop_back();
+				}
+				if (text.size() >= min_len + 2u &&
+					text.back() == static_cast<std::filesystem::path::value_type>('.') &&
+					is_sep(text[text.size() - 2u]))
+				{
+					text.pop_back();
+					continue;
+				}
+				if (!root.empty() && text.size() == min_len + 1u &&
+					text.back() == static_cast<std::filesystem::path::value_type>('.') &&
+					min_len > 0u && is_sep(text[min_len - 1u]))
+				{
+					text.pop_back();
+					continue;
+				}
+				break;
+			}
+			if (text.empty())
+			{
+				return path;
+			}
+			return std::filesystem::path(std::move(text));
+		}
+
+		enum class EntryKind
+		{
+			not_found,
+			regular,
+			directory,
+			link_or_reparse,
+			other,
+			error,
+		};
+
+		struct EntryStatus
+		{
+			EntryKind kind = EntryKind::error;
+			std::string error_message;
+		};
+
+		EntryStatus inspect_entry_nofollow(const std::filesystem::path& raw_path)
+		{
+			const std::filesystem::path path = normalize_for_symlink_check(raw_path);
+			if (path.empty())
+			{
+				return { EntryKind::not_found, {} };
+			}
+#if defined(_WIN32)
+			const DWORD attrs = GetFileAttributesW(path.c_str());
+			if (attrs == INVALID_FILE_ATTRIBUTES)
+			{
+				const DWORD win_err = GetLastError();
+				if (win_err == ERROR_FILE_NOT_FOUND || win_err == ERROR_PATH_NOT_FOUND)
+				{
+					return { EntryKind::not_found, {} };
+				}
+				return { EntryKind::error,
+					std::system_category().message(static_cast<int>(win_err)) };
+			}
+			if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+			{
+				return { EntryKind::link_or_reparse, {} };
+			}
+			if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+			{
+				return { EntryKind::directory, {} };
+			}
+			if ((attrs & FILE_ATTRIBUTE_DEVICE) != 0u)
+			{
+				return { EntryKind::other, {} };
+			}
+			return { EntryKind::regular, {} };
+#else
+			std::error_code status_ec;
+			const std::filesystem::file_status status =
+				std::filesystem::symlink_status(path, status_ec);
+			if (status_ec)
+			{
+				if (status_ec == std::errc::no_such_file_or_directory)
+				{
+					return { EntryKind::not_found, {} };
+				}
+				return { EntryKind::error, status_ec.message() };
+			}
+			switch (status.type())
+			{
+			case std::filesystem::file_type::not_found:
+				return { EntryKind::not_found, {} };
+			case std::filesystem::file_type::regular:
+				return { EntryKind::regular, {} };
+			case std::filesystem::file_type::directory:
+				return { EntryKind::directory, {} };
+			case std::filesystem::file_type::symlink:
+				return { EntryKind::link_or_reparse, {} };
+			default:
+				return { EntryKind::other, {} };
+			}
+#endif
+		}
+
+#if defined(_WIN32)
+		class HandleGuard
+		{
+		public:
+			explicit HandleGuard(HANDLE handle = INVALID_HANDLE_VALUE) noexcept
+				: handle_(handle)
+			{
+			}
+
+			~HandleGuard() noexcept
+			{
+				static_cast<void>(this->close());
+			}
+
+			HandleGuard(const HandleGuard&) = delete;
+			HandleGuard& operator=(const HandleGuard&) = delete;
+
+			HANDLE get() const noexcept { return this->handle_; }
+			bool valid() const noexcept { return this->handle_ != INVALID_HANDLE_VALUE; }
+
+			void reset(HANDLE handle = INVALID_HANDLE_VALUE) noexcept
+			{
+				static_cast<void>(this->close());
+				this->handle_ = handle;
+			}
+
+			bool close() noexcept
+			{
+				if (this->handle_ == INVALID_HANDLE_VALUE)
+				{
+					return true;
+				}
+				const bool ok = CloseHandle(this->handle_) != 0;
+				this->handle_ = INVALID_HANDLE_VALUE;
+				return ok;
+			}
+
+		private:
+			HANDLE handle_ = INVALID_HANDLE_VALUE;
+		};
+
+		std::string read_handle_bounded(
+			HANDLE handle,
+			const std::string& display_path,
+			std::size_t max_bytes)
+		{
+			BY_HANDLE_FILE_INFORMATION file_info{};
+			if (!GetFileInformationByHandle(handle, &file_info))
+			{
+				throw std::runtime_error(
+					"read_json_file - unable to inspect '" + display_path + "'");
+			}
+			if ((file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+			{
+				throw std::runtime_error(
+					"read_json_file - symlink is not permitted: '" + display_path + "'");
+			}
+			if ((file_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + display_path + "' is a directory");
+			}
+			if (GetFileType(handle) != FILE_TYPE_DISK)
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + display_path + "' is not a regular file");
+			}
+
+			std::string text;
+			std::vector<char> chunk(codec::k_read_chunk_size);
+			for (;;)
+			{
+				DWORD bytes_read = 0u;
+				if (!ReadFile(
+						handle,
+						chunk.data(),
+						static_cast<DWORD>(chunk.size()),
+						&bytes_read,
+						nullptr))
+				{
+					throw std::runtime_error(
+						"read_json_file - read error in '" + display_path + "'");
+				}
+				if (bytes_read == 0u)
+				{
+					break;
+				}
+				const std::size_t got = static_cast<std::size_t>(bytes_read);
+				if (got > max_bytes || text.size() > max_bytes - got)
+				{
+					throw std::runtime_error(
+						"'" + display_path + "': JSON size exceeds limit of " +
+						std::to_string(max_bytes) + " bytes.");
+				}
+				text.append(chunk.data(), got);
+			}
+			return text;
+		}
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+		class FdGuard
+		{
+		public:
+			explicit FdGuard(int fd = -1) noexcept
+				: fd_(fd)
+			{
+			}
+
+			~FdGuard() noexcept
+			{
+				static_cast<void>(this->close());
+			}
+
+			FdGuard(const FdGuard&) = delete;
+			FdGuard& operator=(const FdGuard&) = delete;
+
+			int get() const noexcept { return this->fd_; }
+			bool valid() const noexcept { return this->fd_ >= 0; }
+
+			void reset(int fd = -1) noexcept
+			{
+				static_cast<void>(this->close());
+				this->fd_ = fd;
+			}
+
+			int close() noexcept
+			{
+				if (this->fd_ < 0)
+				{
+					return 0;
+				}
+				const int rc = ::close(this->fd_);
+				this->fd_ = -1;
+				return rc;
+			}
+
+		private:
+			int fd_ = -1;
+		};
+
+		std::string read_fd_bounded(
+			int fd,
+			const std::string& display_path,
+			std::size_t max_bytes)
+		{
+			struct stat file_stat{};
+			if (::fstat(fd, &file_stat) != 0)
+			{
+				throw std::runtime_error(
+					"read_json_file - unable to inspect '" + display_path + "'");
+			}
+			if (S_ISLNK(file_stat.st_mode))
+			{
+				throw std::runtime_error(
+					"read_json_file - symlink is not permitted: '" + display_path + "'");
+			}
+			if (S_ISDIR(file_stat.st_mode))
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + display_path + "' is a directory");
+			}
+			if (!S_ISREG(file_stat.st_mode))
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + display_path + "' is not a regular file");
+			}
+
+			std::string text;
+			std::vector<char> chunk(codec::k_read_chunk_size);
+			for (;;)
+			{
+				const ssize_t bytes_read = ::read(fd, chunk.data(), chunk.size());
+				if (bytes_read < 0)
+				{
+					if (errno == EINTR)
+					{
+						continue;
+					}
+					throw std::runtime_error(
+						"read_json_file - read error in '" + display_path + "'");
+				}
+				if (bytes_read == 0)
+				{
+					break;
+				}
+				const std::size_t got = static_cast<std::size_t>(bytes_read);
+				if (got > max_bytes || text.size() > max_bytes - got)
+				{
+					throw std::runtime_error(
+						"'" + display_path + "': JSON size exceeds limit of " +
+						std::to_string(max_bytes) + " bytes.");
+				}
+				text.append(chunk.data(), got);
+			}
+			return text;
+		}
+#endif
+
+		void require_real_directory(
+			const std::filesystem::path& dir_path,
+			const std::string& label,
+			const std::string& kind_label)
+		{
+			const EntryStatus status = inspect_entry_nofollow(dir_path);
+			if (status.kind == EntryKind::error)
+			{
+				throw std::runtime_error(
+					label + ": unable to inspect " + kind_label + " (" +
+					status.error_message + ").");
+			}
+			if (status.kind == EntryKind::link_or_reparse)
+			{
+				throw std::runtime_error(
+					label + ": symlinked " + kind_label + " is not permitted.");
+			}
+			if (status.kind != EntryKind::directory)
+			{
+				throw std::runtime_error(
+					label + ": " + kind_label + " is not a directory.");
+			}
+		}
+
+		class PinnedDirectory
+		{
+		public:
+			PinnedDirectory(
+				const std::filesystem::path& raw_dir,
+				const std::string& label,
+				const std::string& kind_label)
+				: dir_(normalize_for_symlink_check(raw_dir))
+			{
+				require_real_directory(this->dir_, label, kind_label);
+#if defined(_WIN32)
+				this->handle_.reset(CreateFileW(
+					this->dir_.c_str(),
+					FILE_LIST_DIRECTORY,
+					FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+					nullptr,
+					OPEN_EXISTING,
+					FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+					nullptr));
+				if (!this->handle_.valid())
+				{
+					const DWORD win_err = GetLastError();
+					if (win_err == ERROR_FILE_NOT_FOUND || win_err == ERROR_PATH_NOT_FOUND)
+					{
+						throw std::runtime_error(
+							label + ": " + kind_label + " is not a directory.");
+					}
+					throw std::runtime_error(
+						label + ": unable to open " + kind_label + " (" +
+						std::system_category().message(static_cast<int>(win_err)) + ").");
+				}
+				BY_HANDLE_FILE_INFORMATION dir_info{};
+				if (!GetFileInformationByHandle(this->handle_.get(), &dir_info))
+				{
+					throw std::runtime_error(
+						label + ": unable to inspect " + kind_label + ".");
+				}
+				if ((dir_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+				{
+					throw std::runtime_error(
+						label + ": symlinked " + kind_label + " is not permitted.");
+				}
+				if ((dir_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u)
+				{
+					throw std::runtime_error(
+						label + ": " + kind_label + " is not a directory.");
+				}
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+				int open_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_DIRECTORY
+				open_flags |= O_DIRECTORY;
+#endif
+#ifdef O_CLOEXEC
+				open_flags |= O_CLOEXEC;
+#endif
+				this->fd_.reset(::open(this->dir_.c_str(), open_flags));
+				if (!this->fd_.valid())
+				{
+					const int open_err = errno;
+					if (open_err == ELOOP)
+					{
+						throw std::runtime_error(
+							label + ": symlinked " + kind_label + " is not permitted.");
+					}
+					if (open_err == ENOENT || open_err == ENOTDIR)
+					{
+						throw std::runtime_error(
+							label + ": " + kind_label + " is not a directory.");
+					}
+					throw std::runtime_error(
+						label + ": unable to open " + kind_label + " (" +
+						std::error_code(open_err, std::generic_category()).message() + ").");
+				}
+				struct stat dir_stat{};
+				if (::fstat(this->fd_.get(), &dir_stat) != 0)
+				{
+					const int stat_err = errno;
+					throw std::runtime_error(
+						label + ": unable to inspect " + kind_label + " (" +
+						std::error_code(stat_err, std::generic_category()).message() + ").");
+				}
+				if (!S_ISDIR(dir_stat.st_mode))
+				{
+					throw std::runtime_error(
+						label + ": " + kind_label + " is not a directory.");
+				}
+#endif
+			}
+
+			PinnedDirectory(const PinnedDirectory&) = delete;
+			PinnedDirectory& operator=(const PinnedDirectory&) = delete;
+
+			const std::filesystem::path& path() const noexcept { return this->dir_; }
+#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__))
+			int fd() const noexcept { return this->fd_.get(); }
+#endif
+
+		private:
+			std::filesystem::path dir_;
+#if defined(_WIN32)
+			HandleGuard handle_;
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+			FdGuard fd_;
+#endif
+		};
+
+		std::optional<labrador::JsonDocument> read_json_file_bounded_nofollow(
+			const std::filesystem::path& raw_path,
+			const std::string& display_path,
+			std::size_t max_bytes,
+			std::size_t max_depth,
+			bool required)
+		{
+			const std::filesystem::path normalized = normalize_for_symlink_check(raw_path);
+			std::string text;
+#if defined(_WIN32)
+			const HandleGuard file_guard(CreateFileW(
+				normalized.c_str(),
+				GENERIC_READ,
+				FILE_SHARE_READ,
+				nullptr,
+				OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+				nullptr));
+			if (!file_guard.valid())
+			{
+				const DWORD win_err = GetLastError();
+				if (!required && win_err == ERROR_FILE_NOT_FOUND)
+				{
+					return std::nullopt;
+				}
+				throw std::runtime_error(
+					"read_json_file - cannot open '" + display_path + "': " +
+					std::system_category().message(static_cast<int>(win_err)));
+			}
+			text = read_handle_bounded(file_guard.get(), display_path, max_bytes);
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+			int open_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+			open_flags |= O_CLOEXEC;
+#endif
+#ifdef O_NONBLOCK
+			open_flags |= O_NONBLOCK;
+#endif
+			const FdGuard fd_guard(::open(normalized.c_str(), open_flags));
+			if (!fd_guard.valid())
+			{
+				const int open_err = errno;
+				if (!required && open_err == ENOENT)
+				{
+					return std::nullopt;
+				}
+				if (open_err == ELOOP)
+				{
+					throw std::runtime_error(
+						"read_json_file - symlink is not permitted: '" + display_path + "'");
+				}
+				throw std::runtime_error(
+					"read_json_file - cannot open '" + display_path + "': " +
+					std::error_code(open_err, std::generic_category()).message());
+			}
+			text = read_fd_bounded(fd_guard.get(), display_path, max_bytes);
+#else
+			const EntryStatus status = inspect_entry_nofollow(normalized);
+			if (status.kind == EntryKind::not_found && !required)
+			{
+				return std::nullopt;
+			}
+			if (status.kind == EntryKind::link_or_reparse)
+			{
+				throw std::runtime_error(
+					"read_json_file - symlink is not permitted: '" + display_path + "'");
+			}
+			if (status.kind == EntryKind::directory)
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + display_path + "' is a directory");
+			}
+			if (status.kind != EntryKind::regular)
+			{
+				throw std::runtime_error(
+					"read_json_file - cannot open '" + display_path + "'");
+			}
+			labrador::JsonDocument fallback_doc = codec::read_json_file_bounded(
+				display_path, max_bytes, max_depth, true, nullptr);
+			return fallback_doc;
+#endif
+			codec::check_json_depth_and_size(text, display_path, max_bytes, max_depth);
+			return labrador::parse_json(text, display_path);
+		}
+
+		std::optional<labrador::JsonDocument> read_json_file_bounded_from_dir(
+			const PinnedDirectory& pinned_dir,
+			std::string_view leaf,
+			const std::string& display_path,
+			std::size_t max_bytes,
+			std::size_t max_depth,
+			bool required)
+		{
+			if (leaf.empty() || leaf == "." || leaf == ".." ||
+				leaf.find('/') != std::string_view::npos ||
+				leaf.find('\\') != std::string_view::npos ||
+				leaf.find('\0') != std::string_view::npos)
+			{
+				throw std::runtime_error(
+					display_path + ": invalid pack file leaf name.");
+			}
+#if defined(_WIN32)
+			const std::filesystem::path full_path =
+				pinned_dir.path() / labrador::path_from_utf8(leaf);
+			return read_json_file_bounded_nofollow(
+				full_path, display_path, max_bytes, max_depth, required);
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+			const std::string leaf_name(leaf);
+			int open_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+			open_flags |= O_CLOEXEC;
+#endif
+#ifdef O_NONBLOCK
+			open_flags |= O_NONBLOCK;
+#endif
+			const FdGuard fd_guard(::openat(pinned_dir.fd(), leaf_name.c_str(), open_flags));
+			if (!fd_guard.valid())
+			{
+				const int open_err = errno;
+				if (!required && open_err == ENOENT)
+				{
+					return std::nullopt;
+				}
+				if (open_err == ELOOP)
+				{
+					throw std::runtime_error(
+						"read_json_file - symlink is not permitted: '" + display_path + "'");
+				}
+				throw std::runtime_error(
+					"read_json_file - cannot open '" + display_path + "': " +
+					std::error_code(open_err, std::generic_category()).message());
+			}
+			const std::string text = read_fd_bounded(fd_guard.get(), display_path, max_bytes);
+			codec::check_json_depth_and_size(text, display_path, max_bytes, max_depth);
+			return labrador::parse_json(text, display_path);
+#else
+			const std::filesystem::path full_path =
+				pinned_dir.path() / labrador::path_from_utf8(leaf);
+			return read_json_file_bounded_nofollow(
+				full_path, display_path, max_bytes, max_depth, required);
+#endif
+		}
+
+		std::string generate_temp_suffix(std::atomic<std::uint64_t>& counter)
+		{
+			static const std::string process_salt = []()
+			{
+				std::random_device device;
+				std::uint64_t value =
+					(static_cast<std::uint64_t>(device()) << 32u) ^
+					static_cast<std::uint64_t>(device());
+				value ^= static_cast<std::uint64_t>(
+					std::chrono::steady_clock::now().time_since_epoch().count());
+				constexpr char hex[] = "0123456789abcdef";
+				std::string text(16u, '0');
+				for (std::size_t i = 0u; i < 16u; ++i)
+				{
+					text[15u - i] = hex[(value >> (i * 4u)) & 0xFu];
+				}
+				return text;
+			}();
+			const std::uint64_t token = counter.fetch_add(1u, std::memory_order_relaxed);
+			return ".tmp." + process_salt + "." + std::to_string(token);
+		}
+
+		void require_writable_json_target(
+			const std::filesystem::path& target,
+			const std::string& path)
+		{
+			const EntryStatus target_status = inspect_entry_nofollow(target);
+			if (target_status.kind == EntryKind::error)
+			{
+				throw std::runtime_error(
+					"write_json_file - unable to inspect '" + path + "': " +
+					target_status.error_message);
+			}
+			if (target_status.kind == EntryKind::link_or_reparse)
+			{
+				throw std::runtime_error(
+					"write_json_file - symlink target is not permitted: '" + path + "'");
+			}
+			if (target_status.kind != EntryKind::not_found &&
+				target_status.kind != EntryKind::regular)
+			{
+				throw std::runtime_error(
+					"write_json_file - target is not a regular file: '" + path + "'");
+			}
+		}
+
+		void write_json_file_atomic_hardened(const std::string& path, std::string_view json)
+		{
+			if (path.empty())
+			{
+				throw std::invalid_argument("write_json_file - path must not be empty.");
+			}
+			const std::filesystem::path target = labrador::path_from_utf8(path);
+			const std::filesystem::path filename = target.filename();
+			if (filename.empty() || filename == "." || filename == "..")
+			{
+				throw std::invalid_argument(
+					"write_json_file - path '" + path + "' has no valid filename.");
+			}
+			const std::filesystem::path parent = target.parent_path();
+			if (!parent.empty())
+			{
+				const EntryStatus parent_status = inspect_entry_nofollow(parent);
+				if (parent_status.kind == EntryKind::not_found)
+				{
+					std::error_code mkdir_ec;
+					std::filesystem::create_directories(parent, mkdir_ec);
+					if (mkdir_ec)
+					{
+						throw std::runtime_error(
+							"write_json_file - could not create directory for '" + path +
+							"': " + mkdir_ec.message());
+					}
+					require_real_directory(parent, path, "parent directory");
+				}
+				else
+				{
+					require_real_directory(parent, path, "parent directory");
+				}
+			}
+			require_writable_json_target(target, path);
+
+			struct TempFileGuard
+			{
+				std::filesystem::path temp_path;
+				bool active = true;
+
+				~TempFileGuard() noexcept
+				{
+					if (this->active)
+					{
+						std::error_code ignored;
+						std::filesystem::remove(this->temp_path, ignored);
+					}
+				}
+			};
+
+			static std::atomic<std::uint64_t> temp_counter{ 0u };
+			constexpr int k_max_temp_attempts = 16;
+			for (int attempt = 0; attempt < k_max_temp_attempts; ++attempt)
+			{
+				const std::filesystem::path temp = parent / (
+					filename.native() +
+					labrador::path_from_utf8(generate_temp_suffix(temp_counter)).native());
+#if defined(_WIN32)
+				HANDLE raw_handle = CreateFileW(
+					temp.c_str(),
+					GENERIC_WRITE,
+					0,
+					nullptr,
+					CREATE_NEW,
+					FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+					nullptr);
+				if (raw_handle == INVALID_HANDLE_VALUE)
+				{
+					const DWORD win_err = GetLastError();
+					if (win_err == ERROR_FILE_EXISTS || win_err == ERROR_ALREADY_EXISTS)
+					{
+						continue;
+					}
+					throw std::runtime_error(
+						"write_json_file - could not create temporary file for '" + path +
+						"': " + std::system_category().message(static_cast<int>(win_err)));
+				}
+				TempFileGuard temp_guard{ temp, true };
+				HandleGuard file_guard(raw_handle);
+				BY_HANDLE_FILE_INFORMATION temp_info{};
+				if (!GetFileInformationByHandle(file_guard.get(), &temp_info) ||
+					(temp_info.dwFileAttributes &
+						(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0u ||
+					GetFileType(file_guard.get()) != FILE_TYPE_DISK)
+				{
+					throw std::runtime_error(
+						"write_json_file - temporary file validation failed for '" + path + "'.");
+				}
+				std::size_t written_total = 0u;
+				while (written_total < json.size())
+				{
+					const std::size_t remaining = json.size() - written_total;
+					const DWORD to_write = static_cast<DWORD>(std::min<std::size_t>(
+						remaining, static_cast<std::size_t>(std::numeric_limits<DWORD>::max())));
+					DWORD written_now = 0u;
+					if (!WriteFile(
+							file_guard.get(),
+							json.data() + written_total,
+							to_write,
+							&written_now,
+							nullptr) ||
+						written_now == 0u)
+					{
+						throw std::runtime_error(
+							"write_json_file - failed while writing '" + path + "'.");
+					}
+					written_total += static_cast<std::size_t>(written_now);
+				}
+				if (!FlushFileBuffers(file_guard.get()))
+				{
+					throw std::runtime_error(
+						"write_json_file - failed to flush '" + path + "'.");
+				}
+				if (!file_guard.close())
+				{
+					throw std::runtime_error(
+						"write_json_file - failed to close temporary file for '" + path + "'.");
+				}
+				require_writable_json_target(target, path);
+				if (!MoveFileExW(
+						temp.c_str(),
+						target.c_str(),
+						MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+				{
+					const DWORD move_err = GetLastError();
+					throw std::runtime_error(
+						"write_json_file - could not replace '" + path + "': " +
+						std::system_category().message(static_cast<int>(move_err)));
+				}
+				temp_guard.active = false;
+				return;
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+				int open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+				open_flags |= O_CLOEXEC;
+#endif
+				const int raw_fd = ::open(temp.c_str(), open_flags, 0600);
+				if (raw_fd < 0)
+				{
+					const int open_err = errno;
+					if (open_err == EEXIST)
+					{
+						continue;
+					}
+					throw std::runtime_error(
+						"write_json_file - could not create temporary file for '" + path +
+						"': " + std::error_code(open_err, std::generic_category()).message());
+				}
+				TempFileGuard temp_guard{ temp, true };
+				FdGuard fd_guard(raw_fd);
+				struct stat temp_stat{};
+				if (::fstat(fd_guard.get(), &temp_stat) != 0 || !S_ISREG(temp_stat.st_mode))
+				{
+					throw std::runtime_error(
+						"write_json_file - temporary file validation failed for '" + path + "'.");
+				}
+				std::size_t written_total = 0u;
+				while (written_total < json.size())
+				{
+					const std::size_t remaining = json.size() - written_total;
+					const ssize_t written_now =
+						::write(fd_guard.get(), json.data() + written_total, remaining);
+					if (written_now < 0)
+					{
+						if (errno == EINTR)
+						{
+							continue;
+						}
+						throw std::runtime_error(
+							"write_json_file - failed while writing '" + path + "'.");
+					}
+					if (written_now == 0)
+					{
+						throw std::runtime_error(
+							"write_json_file - short write while writing '" + path + "'.");
+					}
+					written_total += static_cast<std::size_t>(written_now);
+				}
+				if (::fsync(fd_guard.get()) != 0)
+				{
+					const int sync_err = errno;
+					if (sync_err != EINVAL && sync_err != ENOSYS && sync_err != ENOTSUP)
+					{
+						throw std::runtime_error(
+							"write_json_file - failed to fsync '" + path + "': " +
+							std::error_code(sync_err, std::generic_category()).message());
+					}
+				}
+				if (fd_guard.close() != 0)
+				{
+					throw std::runtime_error(
+						"write_json_file - failed to close temporary file for '" + path + "'.");
+				}
+				require_writable_json_target(target, path);
+				std::error_code rename_ec;
+				std::filesystem::rename(temp, target, rename_ec);
+				if (rename_ec)
+				{
+					throw std::runtime_error(
+						"write_json_file - could not replace '" + path + "': " +
+						rename_ec.message());
+				}
+				temp_guard.active = false;
+				const std::filesystem::path sync_dir =
+					parent.empty() ? std::filesystem::path(".") : parent;
+				int dir_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_DIRECTORY
+				dir_flags |= O_DIRECTORY;
+#endif
+#ifdef O_CLOEXEC
+				dir_flags |= O_CLOEXEC;
+#endif
+				const int dir_fd = ::open(sync_dir.c_str(), dir_flags);
+				if (dir_fd >= 0)
+				{
+					static_cast<void>(::fsync(dir_fd));
+					static_cast<void>(::close(dir_fd));
+				}
+				return;
+#else
+				labrador::write_json_file(path.c_str(), json);
+				return;
+#endif
+			}
+			throw std::runtime_error(
+				"write_json_file - exhausted unique temporary filenames for '" + path + "'.");
 		}
 
 		std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
@@ -126,20 +1029,23 @@ namespace manaclub::game
 			const std::filesystem::path& file_path,
 			const std::string& label)
 		{
-			if (codec::is_symlink_entry(file_path))
+			const EntryStatus status = inspect_entry_nofollow(file_path);
+			if (status.kind == EntryKind::error)
+			{
+				throw std::runtime_error(
+					label + ": unable to inspect file (" + status.error_message + ").");
+			}
+			if (status.kind == EntryKind::link_or_reparse)
 			{
 				throw std::runtime_error(label + ": symlinked file is not permitted.");
+			}
+			if (status.kind != EntryKind::not_found && status.kind != EntryKind::regular)
+			{
+				throw std::runtime_error(label + ": path is not a regular file.");
 			}
 			if (!is_path_contained(root_dir, file_path))
 			{
 				throw std::runtime_error(label + ": file path escapes pack directory.");
-			}
-			std::error_code ec;
-			const std::filesystem::file_status st = std::filesystem::symlink_status(file_path, ec);
-			if (!ec && st.type() != std::filesystem::file_type::not_found &&
-				st.type() != std::filesystem::file_type::regular)
-			{
-				throw std::runtime_error(label + ": path is not a regular file.");
 			}
 		}
 
@@ -179,9 +1085,13 @@ namespace manaclub::game
 
 		std::string read_active_pack_file(const std::string& path)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth, true);
-			const labrador::JsonValue root = doc.root();
+			const std::optional<labrador::JsonDocument> doc_opt = read_json_file_bounded_nofollow(
+				labrador::path_from_utf8(path),
+				path,
+				max_pack_json_bytes,
+				max_json_nesting_depth,
+				true);
+			const labrador::JsonValue root = doc_opt->root();
 			constexpr std::array<std::string_view, 1> allowed = { "active_pack" };
 			root.reject_unknown_keys(allowed);
 
@@ -419,10 +1329,8 @@ namespace manaclub::game
 			return cubes;
 		}
 
-		world::PaletteInfo load_palette(const std::string& path)
+		world::PaletteInfo load_palette(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 7> allowed = {
 				"name",
@@ -725,10 +1633,8 @@ namespace manaclub::game
 			return trigger;
 		}
 
-		std::vector<rules::CardDef> load_cards(const std::string& path)
+		std::vector<rules::CardDef> load_cards(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "cards" };
 			root.reject_unknown_keys(root_allowed);
@@ -1020,10 +1926,8 @@ namespace manaclub::game
 			return cards;
 		}
 
-		std::vector<world::DeckDef> load_decks(const std::string& path)
+		std::vector<world::DeckDef> load_decks(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "decks" };
 			root.reject_unknown_keys(root_allowed);
@@ -1057,10 +1961,8 @@ namespace manaclub::game
 			return decks;
 		}
 
-		std::vector<world::BoosterDef> load_boosters(const std::string& path)
+		std::vector<world::BoosterDef> load_boosters(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "boosters" };
 			root.reject_unknown_keys(root_allowed);
@@ -1308,10 +2210,8 @@ namespace manaclub::game
 			return ov;
 		}
 
-		std::vector<world::ClubDef> load_clubs(const std::string& path)
+		std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "clubs" };
 			root.reject_unknown_keys(root_allowed);
@@ -1608,10 +2508,8 @@ namespace manaclub::game
 			return side;
 		}
 
-		std::vector<world::PuzzleDef> load_puzzles(const std::string& path)
+		std::vector<world::PuzzleDef> load_puzzles(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "puzzles" };
 			root.reject_unknown_keys(root_allowed);
@@ -1706,10 +2604,8 @@ namespace manaclub::game
 			return puzzles;
 		}
 
-		std::vector<world::AchievementDef> load_achievements(const std::string& path)
+		std::vector<world::AchievementDef> load_achievements(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "achievements" };
 			root.reject_unknown_keys(root_allowed);
@@ -1745,10 +2641,8 @@ namespace manaclub::game
 			return items;
 		}
 
-		std::vector<world::BountyTemplateDef> load_bounties(const std::string& path)
+		std::vector<world::BountyTemplateDef> load_bounties(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "bounties" };
 			root.reject_unknown_keys(root_allowed);
@@ -1786,10 +2680,8 @@ namespace manaclub::game
 			return items;
 		}
 
-		std::vector<world::QuestDef> load_quests(const std::string& path)
+		std::vector<world::QuestDef> load_quests(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "quests" };
 			root.reject_unknown_keys(root_allowed);
@@ -1832,10 +2724,8 @@ namespace manaclub::game
 			return items;
 		}
 
-		std::vector<world::RivalArcDef> load_rivals(const std::string& path)
+		std::vector<world::RivalArcDef> load_rivals(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "rivals" };
 			root.reject_unknown_keys(root_allowed);
@@ -2016,10 +2906,8 @@ namespace manaclub::game
 			return rule;
 		}
 
-		world::TutorialDef load_tutorial(const std::string& path)
+		world::TutorialDef load_tutorial(const labrador::JsonDocument& doc)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 5> allowed = {
 				"seed",
@@ -2061,18 +2949,31 @@ namespace manaclub::game
 		void append_scan_root(
 			std::vector<PackScanRoot>& roots,
 			std::set<std::string>& seen_root_paths,
-			const std::filesystem::path& candidate,
-			std::string source)
+			const std::filesystem::path& raw_candidate,
+			std::string source,
+			bool reject_symlink_root)
 		{
-			if (candidate.empty())
+			if (raw_candidate.empty())
 			{
 				return;
 			}
-			std::error_code ec;
-			if (!std::filesystem::exists(candidate, ec) || ec ||
-				!std::filesystem::is_directory(candidate, ec) || ec)
+			const std::filesystem::path candidate = normalize_for_symlink_check(raw_candidate);
+			if (reject_symlink_root)
 			{
-				return;
+				const EntryStatus status = inspect_entry_nofollow(candidate);
+				if (status.kind != EntryKind::directory)
+				{
+					return;
+				}
+			}
+			else
+			{
+				std::error_code ec;
+				if (!std::filesystem::exists(candidate, ec) || ec ||
+					!std::filesystem::is_directory(candidate, ec) || ec)
+				{
+					return;
+				}
 			}
 			const std::string key = labrador::path_to_utf8(resolve_canonical_like(candidate));
 			if (seen_root_paths.insert(key).second)
@@ -2087,26 +2988,41 @@ namespace manaclub::game
 			std::vector<StagedPackInfo>& out_packs)
 		{
 			const std::filesystem::path& packs_dir = root_entry.dir;
-			for (const std::filesystem::directory_entry& entry :
-				std::filesystem::directory_iterator(packs_dir))
+			std::error_code dir_ec;
+			std::filesystem::directory_iterator it(
+				packs_dir,
+				std::filesystem::directory_options::skip_permission_denied,
+				dir_ec);
+			if (dir_ec)
 			{
-				std::error_code entry_ec;
-				if (!entry.is_directory(entry_ec) || entry_ec)
-				{
-					continue;
-				}
-				const std::filesystem::path filename_path = entry.path().filename();
+				return;
+			}
+			const std::filesystem::directory_iterator end;
+			for (; !dir_ec && it != end; it.increment(dir_ec))
+			{
+				const std::filesystem::path entry_path = normalize_for_symlink_check(it->path());
+				const std::filesystem::path filename_path = entry_path.filename();
 				const auto& native_name = filename_path.native();
 				if (!native_name.empty() &&
 					native_name[0] == static_cast<std::filesystem::path::value_type>('.'))
 				{
 					continue;
 				}
-				const std::filesystem::path manifest_path = entry.path() / "pack.json";
-				std::error_code manifest_ec;
-				if (!std::filesystem::exists(manifest_path, manifest_ec) || manifest_ec)
+				const EntryStatus entry_status = inspect_entry_nofollow(entry_path);
+				if (entry_status.kind == EntryKind::not_found ||
+					entry_status.kind == EntryKind::regular ||
+					entry_status.kind == EntryKind::other)
 				{
 					continue;
+				}
+				const std::filesystem::path manifest_path = entry_path / "pack.json";
+				if (entry_status.kind == EntryKind::directory)
+				{
+					const EntryStatus manifest_status = inspect_entry_nofollow(manifest_path);
+					if (manifest_status.kind == EntryKind::not_found)
+					{
+						continue;
+					}
 				}
 
 				std::string folder_name;
@@ -2114,34 +3030,38 @@ namespace manaclub::game
 				std::string parsed_display;
 				try
 				{
-					entry_dir_str = labrador::path_to_utf8(entry.path());
-					folder_name = entry.path().filename().string();
+					entry_dir_str = labrador::path_to_utf8(entry_path);
+					folder_name = labrador::path_to_utf8(filename_path);
 					const std::string manifest_str = labrador::path_to_utf8(manifest_path);
-					if (codec::is_symlink_entry(entry.path()))
+					if (entry_status.kind == EntryKind::link_or_reparse)
 					{
 						throw std::runtime_error(
 							manifest_str + ": symlinked pack directory is not permitted.");
 					}
-					if (!is_path_contained(packs_dir, entry.path()))
+					if (entry_status.kind == EntryKind::error)
+					{
+						throw std::runtime_error(
+							manifest_str + ": unable to inspect pack directory (" +
+							entry_status.error_message + ").");
+					}
+					const PinnedDirectory pinned_pack(entry_path, manifest_str, "pack directory");
+					if (!is_path_contained(packs_dir, entry_path))
 					{
 						throw std::runtime_error(
 							manifest_str + ": pack directory escapes packs root.");
 					}
-					if (codec::is_symlink_entry(manifest_path))
-					{
-						throw std::runtime_error(
-							manifest_str + ": symlinked pack manifest is not permitted.");
-					}
-					if (!is_path_contained(entry.path(), manifest_path))
-					{
-						throw std::runtime_error(
-							manifest_str + ": pack manifest escapes pack directory.");
-					}
+					require_contained_regular_file(entry_path, manifest_path, manifest_str);
 					require_valid_slug(folder_name, manifest_str, "directory");
 
-					const labrador::JsonDocument doc = codec::read_json_file_bounded(
-						manifest_str, max_pack_json_bytes, max_json_nesting_depth);
-					const labrador::JsonValue root = doc.root();
+					const std::optional<labrador::JsonDocument> doc_opt =
+						read_json_file_bounded_from_dir(
+							pinned_pack,
+							"pack.json",
+							manifest_str,
+							max_pack_json_bytes,
+							max_json_nesting_depth,
+							true);
+					const labrador::JsonValue root = doc_opt->root();
 					root.reject_unknown_keys(k_pack_manifest_allowed);
 
 					StagedPackInfo info;
@@ -2202,7 +3122,7 @@ namespace manaclub::game
 						}
 						if (safe_dir.empty())
 						{
-							safe_dir = labrador::path_to_utf8(entry.path());
+							safe_dir = labrador::path_to_utf8(entry_path);
 						}
 					}
 					catch (const std::exception&)
@@ -2254,7 +3174,7 @@ namespace manaclub::game
 		writer.string(pack_id);
 		writer.end_object();
 		const std::string path = persisted_active_pack_path();
-		labrador::write_json_file(path.c_str(), writer.finish());
+		write_json_file_atomic_hardened(path, writer.finish());
 		labrador::sync_user_save_directory();
 	}
 
@@ -2272,7 +3192,8 @@ namespace manaclub::game
 				roots,
 				seen_root_paths,
 				labrador::path_from_utf8(content_root) / "packs",
-				"bundled");
+				"bundled",
+				false);
 		}
 
 		if (include_default_roots)
@@ -2286,7 +3207,8 @@ namespace manaclub::game
 						roots,
 						seen_root_paths,
 						labrador::path_from_utf8(exe_dir) / "packs",
-						"executable");
+						"executable",
+						false);
 				}
 			}
 			catch (const std::exception&)
@@ -2302,21 +3224,23 @@ namespace manaclub::game
 						roots,
 						seen_root_paths,
 						labrador::path_from_utf8(save_dir) / "packs",
-						"user");
+						"user",
+						true);
 				}
 			}
 			catch (const std::exception&)
 			{
 			}
 
-			const std::string env_dir = read_env_var("MANACLUB_PACKS_DIR");
+			const std::filesystem::path env_dir = read_env_packs_dir();
 			if (!env_dir.empty())
 			{
 				append_scan_root(
 					roots,
 					seen_root_paths,
-					labrador::path_from_utf8(env_dir),
-					"env");
+					env_dir,
+					"env",
+					false);
 			}
 		}
 
@@ -2326,7 +3250,8 @@ namespace manaclub::game
 				roots,
 				seen_root_paths,
 				labrador::path_from_utf8(extra_packs_dir),
-				"extra");
+				"extra",
+				false);
 		}
 
 		std::vector<StagedPackInfo> packs;
@@ -2358,24 +3283,26 @@ namespace manaclub::game
 
 	world::PackData load_pack_from_directory_unvalidated(const std::string& pack_dir)
 	{
-		const std::filesystem::path pack_root = labrador::path_from_utf8(pack_dir);
-		if (codec::is_symlink_entry(pack_root))
+		const std::filesystem::path pack_root =
+			normalize_for_symlink_check(labrador::path_from_utf8(pack_dir));
+		const PinnedDirectory pinned_root(pack_root, pack_dir, "pack directory");
+		auto read_pack_json =
+			[&](std::string_view leaf, bool required) -> std::optional<labrador::JsonDocument>
 		{
-			throw std::runtime_error(
-				pack_dir + ": symlinked pack directory is not permitted.");
-		}
-		auto checked_subfile = [&](std::string_view leaf) -> std::string
-		{
-			const std::filesystem::path sub = pack_root / leaf;
+			const std::filesystem::path sub = pack_root / labrador::path_from_utf8(leaf);
 			const std::string sub_str = labrador::path_to_utf8(sub);
 			require_contained_regular_file(pack_root, sub, sub_str);
-			return sub_str;
+			return read_json_file_bounded_from_dir(
+				pinned_root,
+				leaf,
+				sub_str,
+				max_pack_json_bytes,
+				max_json_nesting_depth,
+				required);
 		};
 
-		const std::string pack_path = checked_subfile("pack.json");
-		const labrador::JsonDocument doc = codec::read_json_file_bounded(
-			pack_path, max_pack_json_bytes, max_json_nesting_depth);
-		const labrador::JsonValue root = doc.root();
+		const std::optional<labrador::JsonDocument> pack_doc = read_pack_json("pack.json", true);
+		const labrador::JsonValue root = pack_doc->root();
 		root.reject_unknown_keys(k_pack_manifest_allowed);
 
 		world::PackData pack;
@@ -2454,17 +3381,30 @@ namespace manaclub::game
 			}
 		};
 
-		try_load_section([&]() { pack.palette = load_palette(checked_subfile("palette.json")); });
-		try_load_section([&]() { pack.cards = load_cards(checked_subfile("cards.json")); });
-		try_load_section([&]() { pack.decks = load_decks(checked_subfile("decks.json")); });
-		try_load_section([&]() { pack.clubs = load_clubs(checked_subfile("clubs.json")); });
+		try_load_section([&]()
+		{
+			pack.palette = load_palette(*read_pack_json("palette.json", true));
+		});
+		try_load_section([&]()
+		{
+			pack.cards = load_cards(*read_pack_json("cards.json", true));
+		});
+		try_load_section([&]()
+		{
+			pack.decks = load_decks(*read_pack_json("decks.json", true));
+		});
+		try_load_section([&]()
+		{
+			pack.clubs = load_clubs(*read_pack_json("clubs.json", true));
+		});
 
 		try_load_section([&]()
 		{
-			const std::string boosters_path = checked_subfile("boosters.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(boosters_path)))
+			const std::optional<labrador::JsonDocument> boosters_doc =
+				read_pack_json("boosters.json", false);
+			if (boosters_doc.has_value())
 			{
-				pack.boosters = load_boosters(boosters_path);
+				pack.boosters = load_boosters(*boosters_doc);
 			}
 			else if (!pack.cards.empty())
 			{
@@ -2474,55 +3414,61 @@ namespace manaclub::game
 
 		try_load_section([&]()
 		{
-			const std::string puzzles_path = checked_subfile("puzzles.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(puzzles_path)))
+			const std::optional<labrador::JsonDocument> puzzles_doc =
+				read_pack_json("puzzles.json", false);
+			if (puzzles_doc.has_value())
 			{
-				pack.puzzles = load_puzzles(puzzles_path);
+				pack.puzzles = load_puzzles(*puzzles_doc);
 			}
 		});
 
 		try_load_section([&]()
 		{
-			const std::string achievements_path = checked_subfile("achievements.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(achievements_path)))
+			const std::optional<labrador::JsonDocument> achievements_doc =
+				read_pack_json("achievements.json", false);
+			if (achievements_doc.has_value())
 			{
-				pack.pack_achievements = load_achievements(achievements_path);
+				pack.pack_achievements = load_achievements(*achievements_doc);
 			}
 		});
 
 		try_load_section([&]()
 		{
-			const std::string bounties_path = checked_subfile("bounties.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(bounties_path)))
+			const std::optional<labrador::JsonDocument> bounties_doc =
+				read_pack_json("bounties.json", false);
+			if (bounties_doc.has_value())
 			{
-				pack.pack_bounties = load_bounties(bounties_path);
+				pack.pack_bounties = load_bounties(*bounties_doc);
 			}
 		});
 
 		try_load_section([&]()
 		{
-			const std::string quests_path = checked_subfile("quests.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(quests_path)))
+			const std::optional<labrador::JsonDocument> quests_doc =
+				read_pack_json("quests.json", false);
+			if (quests_doc.has_value())
 			{
-				pack.quests = load_quests(quests_path);
+				pack.quests = load_quests(*quests_doc);
 			}
 		});
 
 		try_load_section([&]()
 		{
-			const std::string rivals_path = checked_subfile("rivals.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(rivals_path)))
+			const std::optional<labrador::JsonDocument> rivals_doc =
+				read_pack_json("rivals.json", false);
+			if (rivals_doc.has_value())
 			{
-				pack.rival_arcs = load_rivals(rivals_path);
+				pack.rival_arcs = load_rivals(*rivals_doc);
 			}
 		});
 
 		try_load_section([&]()
 		{
-			const std::string tutorial_path = checked_subfile("tutorial.json");
-			if (std::filesystem::exists(labrador::path_from_utf8(tutorial_path)))
+			const std::optional<labrador::JsonDocument> tutorial_doc =
+				read_pack_json("tutorial.json", false);
+			if (tutorial_doc.has_value())
 			{
-				pack.tutorial = load_tutorial(tutorial_path);
+				pack.tutorial = load_tutorial(*tutorial_doc);
 				pack.has_tutorial = true;
 			}
 		});

@@ -1135,8 +1135,10 @@ namespace manaclub::game
 		{
 			return std::nullopt;
 		}
-		// Already orthogonally adjacent?
-		if (manhattan_dist(target, from) == 1)
+		// Already orthogonally adjacent on a valid walkable tile?
+		if (manhattan_dist(target, from) == 1 &&
+			in_room_bounds(from) &&
+			is_walkable(room, from))
 		{
 			return from;
 		}
@@ -1312,7 +1314,7 @@ namespace manaclub::game
 			while (explicit_cursor < explicit_slots.size())
 			{
 				const CandidateSlot slot = explicit_slots[explicit_cursor++];
-				if (!is_core_reserved(room, slot.pos) && is_walkable(room, slot.pos))
+				if (can_place_actor_preserving_reachability(room, slot.pos))
 				{
 					return slot;
 				}
@@ -1320,7 +1322,7 @@ namespace manaclub::game
 			if (prefer_dais && !room.has_custom_layout)
 			{
 				const GridPos dais{ 4, 2 };
-				if (!is_core_reserved(room, dais) && is_walkable(room, dais))
+				if (can_place_actor_preserving_reachability(room, dais))
 				{
 					return CandidateSlot{ dais, FacingDir::down };
 				}
@@ -1328,7 +1330,8 @@ namespace manaclub::game
 			while (member_cursor < member_slots.size())
 			{
 				const CandidateSlot slot = member_slots[member_cursor++];
-				if (!is_slot_reserved(room, slot.pos) && is_walkable(room, slot.pos))
+				if (!is_slot_reserved(room, slot.pos) &&
+					can_place_actor_preserving_reachability(room, slot.pos))
 				{
 					return slot;
 				}
@@ -1338,7 +1341,25 @@ namespace manaclub::game
 				for (int x = 1; x < overworld_room_width - 1; ++x)
 				{
 					const GridPos pos{ x, y };
-					if (!is_slot_reserved(room, pos) && is_walkable(room, pos))
+					if (!is_slot_reserved(room, pos) &&
+						can_place_actor_preserving_reachability(room, pos))
+					{
+						return CandidateSlot{ pos, FacingDir::down };
+					}
+				}
+			}
+			for (int y = 0; y < overworld_room_height; ++y)
+			{
+				for (int x = 0; x < overworld_room_width; ++x)
+				{
+					if (y > 0 && y < overworld_room_height - 1 &&
+						x > 0 && x < overworld_room_width - 1)
+					{
+						continue;
+					}
+					const GridPos pos{ x, y };
+					if (!is_slot_reserved(room, pos) &&
+						can_place_actor_preserving_reachability(room, pos))
 					{
 						return CandidateSlot{ pos, FacingDir::down };
 					}
@@ -1349,7 +1370,8 @@ namespace manaclub::game
 				for (int x = 0; x < overworld_room_width; ++x)
 				{
 					const GridPos pos{ x, y };
-					if (!is_core_reserved(room, pos) && is_walkable(room, pos))
+					if (is_slot_reserved(room, pos) &&
+						can_place_actor_preserving_reachability(room, pos))
 					{
 						return CandidateSlot{ pos, FacingDir::down };
 					}
@@ -1451,14 +1473,14 @@ namespace manaclub::game
 		// 1. Regulation duel tables overlay every RoomTile::table cell.
 		add_duel_table_props(room);
 
-		// 2. Wall-mounted club banners flanking the badge plinth.
-		const std::string banner_title = club.badge_name.empty() ? club.name : club.badge_name;
-		add_wall_banner_props(room, banner_title, club.name + " banner.");
-
-		// 2b. Additive pack-authored ClubDef::props lore props.
+		// 2. Additive pack-authored ClubDef::props lore props (take precedence over auto banners).
 		bool has_authored_sign = false;
 		bool has_authored_bookshelf = false;
 		add_authored_club_props(room, club, has_authored_sign, has_authored_bookshelf);
+
+		// 2b. Wall-mounted club banners flanking the badge plinth where unoccupied.
+		const std::string banner_title = club.badge_name.empty() ? club.name : club.badge_name;
+		add_wall_banner_props(room, banner_title, club.name + " banner.");
 
 		// 3. Auto-place inspectable rule board in modifier clubs (including Master League overrides).
 		const rules::ModifierFlags effective_mods =

@@ -25,6 +25,9 @@ namespace manaclub::game
 			const PortraitView& view,
 			const labrador::Vector2F& back_buffer_size);
 
+		// Maps a screen-space pointer coordinate back through the active CRT
+		// barrel warp. Returns a finite out-of-viewport sentinel when CRT is
+		// active and the point falls in the black past_tube bezel (or is non-finite).
 		labrador::Vector2F unwarp_screen_point(const labrador::Vector2F& screen_px) const noexcept;
 
 		world::DisplayFilter active_filter() const noexcept { return this->active_filter_; }
@@ -34,6 +37,8 @@ namespace manaclub::game
 
 		labrador::MaterialHandle lcd_material_;
 		bool lcd_attempted_ = false;
+		bool has_synced_ = false;
+		world::DisplayFilter requested_filter_ = world::DisplayFilter::off;
 		world::DisplayFilter active_filter_ = world::DisplayFilter::off;
 		std::optional<labrador::CrtSettings> active_crt_;
 		labrador::Viewport last_viewport_;

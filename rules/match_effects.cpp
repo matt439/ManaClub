@@ -8,6 +8,423 @@ namespace manaclub::rules
 {
 	using namespace internal;
 
+	namespace
+	{
+		bool perm_has_self_exile_instead(const CardDef* pdef) noexcept
+		{
+			if (pdef == nullptr)
+			{
+				return false;
+			}
+			for (const ReplacementDef& rep : pdef->replacements)
+			{
+				if (rep.kind == ReplacementKind::exile_instead_of_graveyard && rep.self_only)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		std::array<bool, 2> snapshot_non_self_exile_instead(
+			const MatchState& state,
+			const CardCatalog& catalog) noexcept
+		{
+			std::array<bool, 2> exiled{ false, false };
+			for (const Permanent& perm : state.battlefield)
+			{
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef == nullptr)
+				{
+					continue;
+				}
+				for (const ReplacementDef& rep : pdef->replacements)
+				{
+					if (rep.kind != ReplacementKind::exile_instead_of_graveyard || rep.self_only)
+					{
+						continue;
+					}
+					if (!rep.controller_only)
+					{
+						exiled[0] = true;
+						exiled[1] = true;
+						return exiled;
+					}
+					if (perm.controller == 0 || perm.controller == 1)
+					{
+						exiled[static_cast<std::size_t>(perm.controller)] = true;
+					}
+				}
+			}
+			return exiled;
+		}
+
+		int apply_token_replacements_impl(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			int base_amount,
+			int source_permanent_id) noexcept
+		{
+			int amount = base_amount;
+			if (amount <= 0)
+			{
+				return 0;
+			}
+			for (const Permanent& perm : state.battlefield)
+			{
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef == nullptr)
+				{
+					continue;
+				}
+				for (const ReplacementDef& rep : pdef->replacements)
+				{
+					if (rep.kind != ReplacementKind::double_tokens)
+					{
+						continue;
+					}
+					if (rep.self_only &&
+						(source_permanent_id <= 0 || perm.instance_id != source_permanent_id))
+					{
+						continue;
+					}
+					if (rep.controller_only && perm.controller != controller)
+					{
+						continue;
+					}
+					const int mult = (rep.amount >= 2) ? rep.amount : 2;
+					const long long scaled = static_cast<long long>(amount) * static_cast<long long>(mult);
+					amount = static_cast<int>(std::min<long long>(scaled, max_tokens_per_effect));
+				}
+			}
+			return amount;
+		}
+
+		int compute_non_self_enters_with_plus_counters(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const CardDef& def) noexcept
+		{
+			if (def.type != CardType::creature)
+			{
+				return 0;
+			}
+			int bonus = 0;
+			for (const Permanent& other : state.battlefield)
+			{
+				const CardDef* odef = catalog.find(other.card_id);
+				if (odef == nullptr)
+				{
+					continue;
+				}
+				for (const ReplacementDef& rep : odef->replacements)
+				{
+					if (rep.kind != ReplacementKind::enters_with_plus_counters ||
+						rep.self_only || rep.amount <= 0)
+					{
+						continue;
+					}
+					if (!rep.controller_only || other.controller == controller)
+					{
+						bonus += rep.amount;
+					}
+				}
+			}
+			return bonus;
+		}
+
+		void consume_prevent_next_damage_from(
+			Permanent& holder,
+			int target_controller,
+			bool allow_self_only,
+			int& remaining)
+		{
+			for (std::size_t i = 0; i < holder.replacements.size() && remaining > 0; )
+			{
+				ReplacementDef& rep = holder.replacements[i];
+				if (rep.kind != ReplacementKind::prevent_next_damage || rep.amount <= 0)
+				{
+					++i;
+					continue;
+				}
+				const bool scope_ok = allow_self_only
+					? true
+					: (!rep.self_only && (!rep.controller_only || holder.controller == target_controller));
+				if (!scope_ok)
+				{
+					++i;
+					continue;
+				}
+				const int absorbed = std::min(remaining, rep.amount);
+				remaining -= absorbed;
+				rep.amount -= absorbed;
+				if (rep.amount <= 0)
+				{
+					holder.replacements.erase(
+						holder.replacements.begin() + static_cast<std::ptrdiff_t>(i));
+				}
+				else
+				{
+					++i;
+				}
+			}
+		}
+
+		Permanent* enter_battlefield_impl(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const CardDef& def,
+			const EnterBattlefieldOptions& opts,
+			std::vector<TriggerSource>& out_triggers,
+			const bool* precomputed_enters_tapped,
+			const int* precomputed_other_plus_counters)
+		{
+			Permanent perm;
+			perm.instance_id = state.next_instance_id++;
+			perm.card_id = def.id;
+			perm.controller = controller;
+			perm.tapped = (precomputed_enters_tapped != nullptr)
+				? *precomputed_enters_tapped
+				: (opts.tapped || permanent_enters_tapped(state, catalog, controller, def));
+			perm.summoning_sick = opts.summoning_sick;
+			perm.is_token = opts.is_token;
+			perm.attached_to = opts.attached_to;
+			perm.sacrifice_at_end_step = opts.sacrifice_at_end_step;
+			if (opts.grant_haste)
+			{
+				perm.temp_keywords.add(Keyword::haste);
+			}
+			if (opts.is_saga_entry)
+			{
+				perm.saga_lore_counters = 1;
+				perm.saga_final_chapter_queued = false;
+			}
+			populate_replacement_state(perm, &def);
+
+			// Evaluate enters_with_plus_counters BEFORE pushing/running SBAs so 0/0s survive.
+			for (const ReplacementDef& rep : def.replacements)
+			{
+				if (rep.kind == ReplacementKind::enters_with_plus_counters &&
+					rep.self_only && rep.amount > 0)
+				{
+					perm.plus_one_counters += rep.amount;
+				}
+			}
+			perm.plus_one_counters += (precomputed_other_plus_counters != nullptr)
+				? *precomputed_other_plus_counters
+				: compute_non_self_enters_with_plus_counters(state, catalog, controller, def);
+
+			const int entered_id = perm.instance_id;
+			const std::string entered_card_id = perm.card_id;
+			state.battlefield.push_back(std::move(perm));
+			if (opts.count_summon)
+			{
+				++state.stats.total_creatures_summoned[static_cast<std::size_t>(controller)];
+			}
+			if (opts.emit_triggers)
+			{
+				if (def.type == CardType::land)
+				{
+					collect_land_enters_triggers(
+						state, catalog, controller, entered_card_id, entered_id, out_triggers);
+				}
+				else
+				{
+					out_triggers.push_back(TriggerSource{
+						controller,
+						entered_card_id,
+						entered_id,
+						TriggerEvent::when_enters });
+					if (def.type == CardType::creature)
+					{
+						collect_other_creature_enters_triggers(
+							state, catalog, controller, entered_id, out_triggers);
+					}
+				}
+			}
+			return &state.battlefield.back();
+		}
+
+		bool remove_permanent_from_battlefield_impl(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int perm_id,
+			LeaveReason reason,
+			std::vector<TriggerSource>& out_triggers,
+			const char* log_suffix,
+			const std::vector<TriggerSource>* precomputed_watchers,
+			const std::array<bool, 2>* precomputed_exile_instead)
+		{
+			auto it = std::find_if(
+				state.battlefield.begin(),
+				state.battlefield.end(),
+				[perm_id](const Permanent& p) noexcept { return p.instance_id == perm_id; });
+			if (it == state.battlefield.end())
+			{
+				return false;
+			}
+			const CardDef* pdef = catalog.find(it->card_id);
+			const std::string name = (pdef != nullptr) ? pdef->name : it->card_id;
+			const bool is_creature = (pdef != nullptr && pdef->type == CardType::creature);
+			if (reason == LeaveReason::destroy)
+			{
+				if (effective_keywords(state, *it, catalog).has(Keyword::indestructible))
+				{
+					append_log(state, name + " is indestructible");
+					return false;
+				}
+				if (it->shield_counters > 0)
+				{
+					--it->shield_counters;
+					append_log(state, name + " shield absorbs destruction");
+					return false;
+				}
+			}
+
+			const int controller = it->controller;
+			const int instance_id = it->instance_id;
+			const bool is_token = it->is_token;
+			const bool goes_to_gy =
+				reason == LeaveReason::destroy ||
+				reason == LeaveReason::sacrifice ||
+				reason == LeaveReason::sba_toughness ||
+				reason == LeaveReason::sba_saga ||
+				reason == LeaveReason::sba_aura;
+			const bool is_death_reason =
+				reason == LeaveReason::destroy ||
+				reason == LeaveReason::sacrifice ||
+				reason == LeaveReason::sba_toughness;
+			const bool exiled_instead = goes_to_gy && (
+				(precomputed_exile_instead != nullptr)
+					? ((*precomputed_exile_instead)[static_cast<std::size_t>(controller)] ||
+						perm_has_self_exile_instead(pdef))
+					: should_exile_instead_of_graveyard(state, catalog, controller, instance_id));
+
+			std::vector<TriggerSource> local_watchers;
+			if (is_creature && is_death_reason && !exiled_instead && precomputed_watchers == nullptr)
+			{
+				collect_any_creature_dies_triggers(state, catalog, local_watchers);
+			}
+
+			if (log_suffix != nullptr && *log_suffix != '\0')
+			{
+				append_log(state, name + " " + log_suffix);
+			}
+
+			std::string card_id = std::move(it->card_id);
+			if (!is_token)
+			{
+				if (reason == LeaveReason::bounce)
+				{
+					state.players[static_cast<std::size_t>(controller)].hand.push_back(card_id);
+				}
+				else if (reason == LeaveReason::exile)
+				{
+					state.players[static_cast<std::size_t>(controller)].exile.push_back(card_id);
+				}
+				else if (goes_to_gy)
+				{
+					if (exiled_instead)
+					{
+						append_log(state, card_label(catalog, card_id) + " exiled instead of graveyard");
+						state.players[static_cast<std::size_t>(controller)].exile.push_back(card_id);
+					}
+					else
+					{
+						push_graveyard_card(state, controller, card_id);
+					}
+				}
+			}
+			state.battlefield.erase(it);
+
+			// Always emit when_leaves_battlefield for the departing permanent.
+			out_triggers.push_back(TriggerSource{
+				controller,
+				card_id,
+				instance_id,
+				TriggerEvent::when_leaves_battlefield });
+
+			// Emit when_dies and when_any_creature_dies only if not redirected to exile.
+			if (is_creature && is_death_reason && !exiled_instead)
+			{
+				out_triggers.push_back(TriggerSource{
+					controller,
+					std::move(card_id),
+					instance_id,
+					TriggerEvent::when_dies });
+				const auto& watchers =
+					(precomputed_watchers != nullptr) ? *precomputed_watchers : local_watchers;
+				for (const TriggerSource& w : watchers)
+				{
+					out_triggers.push_back(w);
+				}
+			}
+			return true;
+		}
+
+		template <typename Choice>
+		void attach_choice_continuation(
+			Choice& choice,
+			const std::vector<SpellEffect>& eff_list,
+			std::size_t next_index,
+			const EffectResolutionContext& ctx)
+		{
+			choice.after_effects.assign(
+				eff_list.begin() + static_cast<std::ptrdiff_t>(next_index),
+				eff_list.end());
+			choice.after_target = ctx.target;
+			choice.after_secondary_target = ctx.secondary_target;
+			choice.after_source_permanent_id = ctx.source_permanent_id;
+			choice.after_source_label = ctx.source_label;
+			choice.after_target_card_id = ctx.target_card_id;
+		}
+
+		template <typename Choice>
+		EffectResolutionContext make_resumed_context(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const Choice& completed)
+		{
+			EffectResolutionContext ctx;
+			ctx.controller = controller;
+			ctx.target = completed.after_target;
+			ctx.secondary_target = completed.after_secondary_target;
+			ctx.source_permanent_id = completed.after_source_permanent_id;
+			ctx.source_label = completed.after_source_label;
+			ctx.target_card_id = completed.after_target_card_id;
+			ctx.is_spell = (completed.after_source_permanent_id == 0);
+			ctx.skip_initial_target_check = true;
+			if (ctx.source_permanent_id > 0)
+			{
+				if (const Permanent* src_perm = find_permanent(state, ctx.source_permanent_id))
+				{
+					ctx.source_def = catalog.find(src_perm->card_id);
+				}
+			}
+			return ctx;
+		}
+
+		KeywordFlags resolve_source_keywords(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int source_permanent_id,
+			const CardDef* source_def) noexcept
+		{
+			if (source_permanent_id > 0)
+			{
+				if (const Permanent* src_perm = find_permanent(state, source_permanent_id))
+				{
+					return effective_keywords(state, *src_perm, catalog);
+				}
+			}
+			return (source_def != nullptr) ? source_def->keywords : KeywordFlags{};
+		}
+	}
+
 	namespace internal
 	{
 		void collect_emblem_triggers_for_player(
@@ -70,33 +487,28 @@ namespace manaclub::rules
 			for (const Permanent& perm : state.battlefield)
 			{
 				const bool is_self = (departing_perm_id > 0 && perm.instance_id == departing_perm_id);
-				auto matches = [owner, is_self, ctrl = perm.controller](const ReplacementDef& rep) noexcept
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef == nullptr)
+				{
+					continue;
+				}
+				for (const ReplacementDef& rep : pdef->replacements)
 				{
 					if (rep.kind != ReplacementKind::exile_instead_of_graveyard)
 					{
-						return false;
+						continue;
 					}
 					if (rep.self_only)
 					{
-						return is_self;
-					}
-					return !rep.controller_only || ctrl == owner;
-				};
-				for (const ReplacementDef& rep : perm.replacements)
-				{
-					if (matches(rep))
-					{
-						return true;
-					}
-				}
-				if (const CardDef* pdef = catalog.find(perm.card_id))
-				{
-					for (const ReplacementDef& rep : pdef->replacements)
-					{
-						if (matches(rep))
+						if (is_self)
 						{
 							return true;
 						}
+						continue;
+					}
+					if (!rep.controller_only || perm.controller == owner)
+					{
+						return true;
 					}
 				}
 			}
@@ -126,40 +538,7 @@ namespace manaclub::rules
 			int controller,
 			int base_amount) noexcept
 		{
-			int amount = base_amount;
-			if (amount <= 0)
-			{
-				return 0;
-			}
-			for (const Permanent& perm : state.battlefield)
-			{
-				auto apply_rep = [&](const ReplacementDef& rep) noexcept
-				{
-					if (rep.kind != ReplacementKind::double_tokens)
-					{
-						return;
-					}
-					if (rep.controller_only && perm.controller != controller)
-					{
-						return;
-					}
-					const int mult = (rep.amount >= 2) ? rep.amount : 2;
-					const long long scaled = static_cast<long long>(amount) * static_cast<long long>(mult);
-					amount = static_cast<int>(std::min<long long>(scaled, max_tokens_per_effect));
-				};
-				for (const ReplacementDef& rep : perm.replacements)
-				{
-					apply_rep(rep);
-				}
-				if (const CardDef* pdef = catalog.find(perm.card_id))
-				{
-					for (const ReplacementDef& rep : pdef->replacements)
-					{
-						apply_rep(rep);
-					}
-				}
-			}
-			return amount;
+			return apply_token_replacements_impl(state, catalog, controller, base_amount, 0);
 		}
 
 		Permanent* enter_battlefield(
@@ -170,94 +549,8 @@ namespace manaclub::rules
 			const EnterBattlefieldOptions& opts,
 			std::vector<TriggerSource>& out_triggers)
 		{
-			Permanent perm;
-			perm.instance_id = state.next_instance_id++;
-			perm.card_id = def.id;
-			perm.controller = controller;
-			perm.tapped = opts.tapped || permanent_enters_tapped(state, catalog, controller, def);
-			perm.summoning_sick = opts.summoning_sick;
-			perm.is_token = opts.is_token;
-			perm.attached_to = opts.attached_to;
-			perm.sacrifice_at_end_step = opts.sacrifice_at_end_step;
-			if (opts.grant_haste)
-			{
-				perm.temp_keywords.add(Keyword::haste);
-			}
-			if (opts.is_saga_entry)
-			{
-				perm.saga_lore_counters = 1;
-				perm.saga_final_chapter_queued = false;
-			}
-			populate_replacement_state(perm, &def);
-
-			// Evaluate enters_with_plus_counters BEFORE pushing/running SBAs so 0/0s survive.
-			for (const ReplacementDef& rep : def.replacements)
-			{
-				if (rep.kind == ReplacementKind::enters_with_plus_counters &&
-					rep.self_only && rep.amount > 0)
-				{
-					perm.plus_one_counters += rep.amount;
-				}
-			}
-			if (def.type == CardType::creature)
-			{
-				for (const Permanent& other : state.battlefield)
-				{
-					auto apply_other = [&](const ReplacementDef& rep) noexcept
-					{
-						if (rep.kind != ReplacementKind::enters_with_plus_counters ||
-							rep.self_only || rep.amount <= 0)
-						{
-							return;
-						}
-						if (!rep.controller_only || other.controller == controller)
-						{
-							perm.plus_one_counters += rep.amount;
-						}
-					};
-					for (const ReplacementDef& rep : other.replacements)
-					{
-						apply_other(rep);
-					}
-					if (const CardDef* odef = catalog.find(other.card_id))
-					{
-						for (const ReplacementDef& rep : odef->replacements)
-						{
-							apply_other(rep);
-						}
-					}
-				}
-			}
-
-			const int entered_id = perm.instance_id;
-			const std::string entered_card_id = perm.card_id;
-			state.battlefield.push_back(std::move(perm));
-			if (opts.count_summon)
-			{
-				++state.stats.total_creatures_summoned[static_cast<std::size_t>(controller)];
-			}
-			if (opts.emit_triggers)
-			{
-				if (def.type == CardType::land)
-				{
-					collect_land_enters_triggers(
-						state, catalog, controller, entered_card_id, entered_id, out_triggers);
-				}
-				else
-				{
-					out_triggers.push_back(TriggerSource{
-						controller,
-						entered_card_id,
-						entered_id,
-						TriggerEvent::when_enters });
-					if (def.type == CardType::creature)
-					{
-						collect_other_creature_enters_triggers(
-							state, catalog, controller, entered_id, out_triggers);
-					}
-				}
-			}
-			return &state.battlefield.back();
+			return enter_battlefield_impl(
+				state, catalog, controller, def, opts, out_triggers, nullptr, nullptr);
 		}
 
 		int apply_non_shield_damage_prevention(
@@ -290,40 +583,7 @@ namespace manaclub::rules
 
 			int remaining = amount;
 			const int target_controller = perm->controller;
-			auto consume_from = [&](Permanent& holder, bool allow_self_only)
-			{
-				for (std::size_t i = 0; i < holder.replacements.size() && remaining > 0; )
-				{
-					ReplacementDef& rep = holder.replacements[i];
-					if (rep.kind != ReplacementKind::prevent_next_damage || rep.amount <= 0)
-					{
-						++i;
-						continue;
-					}
-					const bool scope_ok = allow_self_only
-						? true
-						: (!rep.self_only && (!rep.controller_only || holder.controller == target_controller));
-					if (!scope_ok)
-					{
-						++i;
-						continue;
-					}
-					const int absorbed = std::min(remaining, rep.amount);
-					remaining -= absorbed;
-					rep.amount -= absorbed;
-					if (rep.amount <= 0)
-					{
-						holder.replacements.erase(
-							holder.replacements.begin() + static_cast<std::ptrdiff_t>(i));
-					}
-					else
-					{
-						++i;
-					}
-				}
-			};
-
-			consume_from(*perm, true);
+			consume_prevent_next_damage_from(*perm, target_controller, true, remaining);
 			if (remaining > 0)
 			{
 				for (Permanent& other : state.battlefield)
@@ -332,7 +592,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					consume_from(other, false);
+					consume_prevent_next_damage_from(other, target_controller, false, remaining);
 					if (remaining <= 0)
 					{
 						break;
@@ -357,12 +617,21 @@ namespace manaclub::rules
 			{
 				return DamageResult{ 0, true, false };
 			}
-			state.players[static_cast<std::size_t>(target_player)].life -= amount;
+			int remaining = amount;
+			for (Permanent& holder : state.battlefield)
+			{
+				consume_prevent_next_damage_from(holder, target_player, false, remaining);
+				if (remaining <= 0)
+				{
+					return DamageResult{ 0, true, false };
+				}
+			}
+			state.players[static_cast<std::size_t>(target_player)].life -= remaining;
 			if (dealer_player == 0 || dealer_player == 1)
 			{
-				state.stats.total_damage_dealt[static_cast<std::size_t>(dealer_player)] += amount;
+				state.stats.total_damage_dealt[static_cast<std::size_t>(dealer_player)] += remaining;
 			}
-			return DamageResult{ amount, false, false };
+			return DamageResult{ remaining, false, false };
 		}
 
 		DamageResult apply_damage_to_permanent(
@@ -423,100 +692,8 @@ namespace manaclub::rules
 			const char* log_suffix,
 			const std::vector<TriggerSource>* precomputed_watchers)
 		{
-			auto it = std::find_if(
-				state.battlefield.begin(),
-				state.battlefield.end(),
-				[perm_id](const Permanent& p) noexcept { return p.instance_id == perm_id; });
-			if (it == state.battlefield.end())
-			{
-				return false;
-			}
-			const CardDef* pdef = catalog.find(it->card_id);
-			const std::string name = (pdef != nullptr) ? pdef->name : it->card_id;
-			const bool is_creature = (pdef != nullptr && pdef->type == CardType::creature);
-			if (reason == LeaveReason::destroy)
-			{
-				if (effective_keywords(state, *it, catalog).has(Keyword::indestructible))
-				{
-					append_log(state, name + " is indestructible");
-					return false;
-				}
-				if (it->shield_counters > 0)
-				{
-					--it->shield_counters;
-					append_log(state, name + " shield absorbs destruction");
-					return false;
-				}
-			}
-
-			const int controller = it->controller;
-			const int instance_id = it->instance_id;
-			const bool is_token = it->is_token;
-			const bool goes_to_gy =
-				reason == LeaveReason::destroy ||
-				reason == LeaveReason::sacrifice ||
-				reason == LeaveReason::sba_toughness ||
-				reason == LeaveReason::sba_saga ||
-				reason == LeaveReason::sba_aura;
-			const bool is_death_reason =
-				reason == LeaveReason::destroy ||
-				reason == LeaveReason::sacrifice ||
-				reason == LeaveReason::sba_toughness;
-			const bool exiled_instead =
-				goes_to_gy && should_exile_instead_of_graveyard(state, catalog, controller, instance_id);
-
-			std::vector<TriggerSource> local_watchers;
-			if (is_creature && is_death_reason && !exiled_instead && precomputed_watchers == nullptr)
-			{
-				collect_any_creature_dies_triggers(state, catalog, local_watchers);
-			}
-
-			if (log_suffix != nullptr && *log_suffix != '\0')
-			{
-				append_log(state, name + " " + log_suffix);
-			}
-
-			std::string card_id = std::move(it->card_id);
-			if (!is_token)
-			{
-				if (reason == LeaveReason::bounce)
-				{
-					state.players[static_cast<std::size_t>(controller)].hand.push_back(card_id);
-				}
-				else if (reason == LeaveReason::exile)
-				{
-					state.players[static_cast<std::size_t>(controller)].exile.push_back(card_id);
-				}
-				else if (goes_to_gy)
-				{
-					(void)move_card_to_graveyard(state, catalog, controller, card_id, instance_id);
-				}
-			}
-			state.battlefield.erase(it);
-
-			// Always emit when_leaves_battlefield for the departing permanent.
-			out_triggers.push_back(TriggerSource{
-				controller,
-				card_id,
-				instance_id,
-				TriggerEvent::when_leaves_battlefield });
-
-			// Emit when_dies and when_any_creature_dies only if not redirected to exile.
-			if (is_creature && is_death_reason && !exiled_instead)
-			{
-				out_triggers.push_back(TriggerSource{
-					controller,
-					std::move(card_id),
-					instance_id,
-					TriggerEvent::when_dies });
-				const auto& watchers =
-					(precomputed_watchers != nullptr) ? *precomputed_watchers : local_watchers;
-				for (const TriggerSource& w : watchers)
-				{
-					out_triggers.push_back(w);
-				}
-			}
-			return true;
+			return remove_permanent_from_battlefield_impl(
+				state, catalog, perm_id, reason, out_triggers, log_suffix, precomputed_watchers, nullptr);
 		}
 
 		void collect_event_triggers_for_player(
@@ -865,10 +1042,6 @@ namespace manaclub::rules
 			if (state.pending_triggers.empty() && pushed_any && !match_over(state))
 			{
 				state.consecutive_passes = 0;
-				if (is_priority_phase(state))
-				{
-					state.priority_player = state.active_player;
-				}
 			}
 		}
 
@@ -901,13 +1074,26 @@ namespace manaclub::rules
 				append_log(state, source_label + " prevents all combat damage this turn");
 				break;
 			case EffectKind::deal_damage:
+			{
+				const KeywordFlags src_kw = resolve_source_keywords(
+					state, catalog, source_permanent_id, source_def);
+				const bool has_deathtouch = src_kw.has(Keyword::deathtouch);
+				const bool has_lifelink = src_kw.has(Keyword::lifelink);
 				if (target.kind == TargetKind::player &&
 					(target.id == 0 || target.id == 1))
 				{
-					(void)apply_damage_to_player(state, target.id, controller, effect.amount, false);
-					append_log(state,
-						source_label + " deals " + std::to_string(effect.amount) +
-						" to " + player_label(target.id));
+					const DamageResult res = apply_damage_to_player(
+						state, target.id, controller, effect.amount, false);
+					if (res.dealt > 0 && has_lifelink)
+					{
+						grant_life(state, catalog, controller, res.dealt, out_triggers);
+					}
+					if (!res.prevented)
+					{
+						append_log(state,
+							source_label + " deals " + std::to_string(res.dealt) +
+							" to " + player_label(target.id));
+					}
 				}
 				else if (target.kind == TargetKind::permanent)
 				{
@@ -915,7 +1101,12 @@ namespace manaclub::rules
 					{
 						const std::string tname = card_label(catalog, perm->card_id);
 						const DamageResult res = apply_damage_to_permanent(
-							state, catalog, target.id, controller, effect.amount, source_def, false, false);
+							state, catalog, target.id, controller, effect.amount, source_def,
+							has_deathtouch, false);
+						if (res.dealt > 0 && has_lifelink)
+						{
+							grant_life(state, catalog, controller, res.dealt, out_triggers);
+						}
 						if (!res.prevented)
 						{
 							append_log(state,
@@ -925,9 +1116,14 @@ namespace manaclub::rules
 					}
 				}
 				break;
+			}
 			case EffectKind::deal_damage_all:
 				if (effect.amount > 0)
 				{
+					const KeywordFlags src_kw = resolve_source_keywords(
+						state, catalog, source_permanent_id, source_def);
+					const bool has_deathtouch = src_kw.has(Keyword::deathtouch);
+					const bool has_lifelink = src_kw.has(Keyword::lifelink);
 					std::vector<int> creature_ids;
 					for (const Permanent& perm : state.battlefield)
 					{
@@ -937,15 +1133,24 @@ namespace manaclub::rules
 							creature_ids.push_back(perm.instance_id);
 						}
 					}
+					int total_dealt = 0;
 					for (const int cid : creature_ids)
 					{
-						(void)apply_damage_to_permanent(
-							state, catalog, cid, controller, effect.amount, source_def, false, false);
+						const DamageResult res = apply_damage_to_permanent(
+							state, catalog, cid, controller, effect.amount, source_def,
+							has_deathtouch, false);
+						total_dealt += res.dealt;
 					}
 					if (effect.target == EffectTarget::any)
 					{
-						(void)apply_damage_to_player(state, 0, controller, effect.amount, false);
-						(void)apply_damage_to_player(state, 1, controller, effect.amount, false);
+						total_dealt += apply_damage_to_player(
+							state, 0, controller, effect.amount, false).dealt;
+						total_dealt += apply_damage_to_player(
+							state, 1, controller, effect.amount, false).dealt;
+					}
+					if (total_dealt > 0 && has_lifelink)
+					{
+						grant_life(state, catalog, controller, total_dealt, out_triggers);
 					}
 					append_log(state,
 						source_label + " deals " + std::to_string(effect.amount) +
@@ -963,6 +1168,8 @@ namespace manaclub::rules
 			{
 				std::vector<TriggerSource> watchers;
 				collect_any_creature_dies_triggers(state, catalog, watchers);
+				const std::array<bool, 2> exile_snapshot =
+					snapshot_non_self_exile_instead(state, catalog);
 				std::vector<int> victim_ids;
 				for (const Permanent& perm : state.battlefield)
 				{
@@ -975,8 +1182,9 @@ namespace manaclub::rules
 				int destroyed = 0;
 				for (std::size_t vi = victim_ids.size(); vi > 0; --vi)
 				{
-					if (remove_permanent_from_battlefield(
-						state, catalog, victim_ids[vi - 1], LeaveReason::destroy, out_triggers, nullptr, &watchers))
+					if (remove_permanent_from_battlefield_impl(
+						state, catalog, victim_ids[vi - 1], LeaveReason::destroy,
+						out_triggers, nullptr, &watchers, &exile_snapshot))
 					{
 						++destroyed;
 					}
@@ -1190,13 +1398,16 @@ namespace manaclub::rules
 				{
 					std::vector<TriggerSource> watchers;
 					collect_any_creature_dies_triggers(state, catalog, watchers);
+					const std::array<bool, 2> exile_snapshot =
+						snapshot_non_self_exile_instead(state, catalog);
 					for (const int id : opp_creatures)
 					{
 						if (const Permanent* perm = find_permanent(state, id))
 						{
 							const std::string cname = card_label(catalog, perm->card_id);
-							if (remove_permanent_from_battlefield(
-								state, catalog, id, LeaveReason::sacrifice, out_triggers, nullptr, &watchers))
+							if (remove_permanent_from_battlefield_impl(
+								state, catalog, id, LeaveReason::sacrifice,
+								out_triggers, nullptr, &watchers, &exile_snapshot))
 							{
 								append_log(state, player_label(opp) + " sacrifices " + cname);
 							}
@@ -1496,7 +1707,8 @@ namespace manaclub::rules
 					break;
 				}
 				const int adjusted_amount =
-					apply_token_replacements(state, catalog, controller, effect.amount);
+					apply_token_replacements_impl(
+						state, catalog, controller, effect.amount, source_permanent_id);
 				const int remaining_board = std::max(
 					0, max_battlefield_permanents - static_cast<int>(state.battlefield.size()));
 				const int spawn_count = std::min(
@@ -1515,12 +1727,17 @@ namespace manaclub::rules
 				enter_opts.grant_haste = effect.haste;
 				enter_opts.count_summon = is_creature;
 				enter_opts.emit_triggers = false;
+				const bool batch_enters_tapped =
+					enter_opts.tapped || permanent_enters_tapped(state, catalog, controller, *token_def);
+				const int batch_other_plus_counters =
+					compute_non_self_enters_with_plus_counters(state, catalog, controller, *token_def);
 				std::vector<int> entered_ids;
 				entered_ids.reserve(static_cast<std::size_t>(spawn_count));
 				for (int i = 0; i < spawn_count; ++i)
 				{
-					const Permanent* spawned =
-						enter_battlefield(state, catalog, controller, *token_def, enter_opts, out_triggers);
+					const Permanent* spawned = enter_battlefield_impl(
+						state, catalog, controller, *token_def, enter_opts, out_triggers,
+						&batch_enters_tapped, &batch_other_plus_counters);
 					if (spawned != nullptr)
 					{
 						entered_ids.push_back(spawned->instance_id);
@@ -1570,7 +1787,8 @@ namespace manaclub::rules
 					break;
 				}
 				const int requested =
-					apply_token_replacements(state, catalog, controller, std::max(1, effect.amount));
+					apply_token_replacements_impl(
+						state, catalog, controller, std::max(1, effect.amount), source_permanent_id);
 				const int remaining_board = std::max(
 					0, max_battlefield_permanents - static_cast<int>(state.battlefield.size()));
 				const int spawn_count = std::min(
@@ -1590,12 +1808,17 @@ namespace manaclub::rules
 				enter_opts.grant_haste = effect.haste;
 				enter_opts.count_summon = is_creature;
 				enter_opts.emit_triggers = false;
+				const bool batch_enters_tapped =
+					enter_opts.tapped || permanent_enters_tapped(state, catalog, controller, *orig_def);
+				const int batch_other_plus_counters =
+					compute_non_self_enters_with_plus_counters(state, catalog, controller, *orig_def);
 				std::vector<int> entered_ids;
 				entered_ids.reserve(static_cast<std::size_t>(spawn_count));
 				for (int i = 0; i < spawn_count; ++i)
 				{
-					const Permanent* spawned =
-						enter_battlefield(state, catalog, controller, *orig_def, enter_opts, out_triggers);
+					const Permanent* spawned = enter_battlefield_impl(
+						state, catalog, controller, *orig_def, enter_opts, out_triggers,
+						&batch_enters_tapped, &batch_other_plus_counters);
 					if (spawned != nullptr)
 					{
 						entered_ids.push_back(spawned->instance_id);
@@ -1669,6 +1892,7 @@ namespace manaclub::rules
 								: nullptr;
 							const CardDef* d1 = (p1 != nullptr) ? catalog.find(p1->card_id) : nullptr;
 							if (p1 != nullptr && p1->controller == ctx.controller &&
+								is_targetable_permanent_by(state, catalog, ctx.controller, *p1, ctx.source_def) &&
 								d1 != nullptr && d1->type == CardType::creature)
 							{
 								primary_legal = true;
@@ -1736,6 +1960,7 @@ namespace manaclub::rules
 						p1 != nullptr && p2 != nullptr &&
 						p1->controller == ctx.controller &&
 						p2->controller != ctx.controller &&
+						is_targetable_permanent_by(state, catalog, ctx.controller, *p1, ctx.source_def) &&
 						is_targetable_permanent_by(state, catalog, ctx.controller, *p2, ctx.source_def) &&
 						d1 != nullptr && d1->type == CardType::creature &&
 						d2 != nullptr && d2->type == CardType::creature;
@@ -1775,28 +2000,22 @@ namespace manaclub::rules
 				{
 					if (needs_scry_choice(state))
 					{
-						PendingScry* scry = state.pending_scry();
-						scry->after_effects.assign(
-							eff_list.begin() + static_cast<std::ptrdiff_t>(eidx + 1),
-							eff_list.end());
-						scry->after_target = ctx.target;
-						scry->after_secondary_target = ctx.secondary_target;
-						scry->after_source_permanent_id = ctx.source_permanent_id;
-						scry->after_source_label = ctx.source_label;
-						scry->after_target_card_id = ctx.target_card_id;
+						attach_choice_continuation(*state.pending_scry(), eff_list, eidx + 1, ctx);
 						break;
 					}
 					if (needs_land_fetch(state))
 					{
-						PendingLandFetch* fetch = state.pending_land_fetch();
-						fetch->after_effects.assign(
-							eff_list.begin() + static_cast<std::ptrdiff_t>(eidx + 1),
-							eff_list.end());
-						fetch->after_target = ctx.target;
-						fetch->after_secondary_target = ctx.secondary_target;
-						fetch->after_source_permanent_id = ctx.source_permanent_id;
-						fetch->after_source_label = ctx.source_label;
-						fetch->after_target_card_id = ctx.target_card_id;
+						attach_choice_continuation(*state.pending_land_fetch(), eff_list, eidx + 1, ctx);
+						break;
+					}
+					if (needs_forced_discard(state))
+					{
+						attach_choice_continuation(*state.pending_discard(), eff_list, eidx + 1, ctx);
+						break;
+					}
+					if (needs_forced_sacrifice(state, catalog))
+					{
+						attach_choice_continuation(*state.pending_sacrifice(), eff_list, eidx + 1, ctx);
 						break;
 					}
 				}
@@ -1842,21 +2061,17 @@ namespace manaclub::rules
 		{
 			PendingScry completed = std::move(*scry);
 			state.clear_pending_choice();
-			if (!completed.after_effects.empty())
+			if (!match_over(state) && !completed.after_effects.empty())
 			{
-				EffectResolutionContext ctx;
-				ctx.controller = player;
-				ctx.target = completed.after_target;
-				ctx.secondary_target = completed.after_secondary_target;
-				ctx.source_permanent_id = completed.after_source_permanent_id;
-				ctx.source_label = completed.after_source_label;
-				ctx.target_card_id = completed.after_target_card_id;
-				ctx.is_spell = (completed.after_source_permanent_id == 0);
-				ctx.skip_initial_target_check = true;
+				const EffectResolutionContext ctx =
+					make_resumed_context(state, catalog, player, completed);
 				std::vector<TriggerSource> triggers;
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 				enqueue_triggers(state, catalog, triggers);
 				check_state_based_actions(state, catalog);
+			}
+			if (!match_over(state) && !state.pending_triggers.empty())
+			{
 				flush_pending_triggers(state, catalog);
 			}
 		}
@@ -1896,7 +2111,22 @@ namespace manaclub::rules
 		--discard->remaining;
 		if (discard->remaining <= 0 || current.hand.empty())
 		{
+			PendingDiscard completed = std::move(*discard);
 			state.clear_pending_choice();
+			if (!match_over(state) && !completed.after_effects.empty())
+			{
+				// PendingDiscard is created by discard_opponent, so the effect controller is 1 - player.
+				const EffectResolutionContext ctx =
+					make_resumed_context(state, catalog, 1 - player, completed);
+				std::vector<TriggerSource> triggers;
+				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
+				enqueue_triggers(state, catalog, triggers);
+				check_state_based_actions(state, catalog);
+			}
+			if (!match_over(state) && !state.pending_triggers.empty())
+			{
+				flush_pending_triggers(state, catalog);
+			}
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -1916,7 +2146,7 @@ namespace manaclub::rules
 	{
 		validate_player_index(player);
 		PendingSacrifice* sacrifice = state.pending_sacrifice();
-		if (!needs_forced_sacrifice(state) || sacrifice == nullptr || sacrifice->player != player)
+		if (!needs_forced_sacrifice(state, catalog) || sacrifice == nullptr || sacrifice->player != player)
 		{
 			return false;
 		}
@@ -1946,27 +2176,33 @@ namespace manaclub::rules
 			state, catalog, permanent_id, LeaveReason::sacrifice, triggers);
 
 		--sacrifice->remaining;
-		bool has_more_creatures = false;
-		for (const Permanent& perm : state.battlefield)
-		{
-			if (perm.controller == player)
-			{
-				const CardDef* cdef = catalog.find(perm.card_id);
-				if (cdef != nullptr && cdef->type == CardType::creature)
-				{
-					has_more_creatures = true;
-					break;
-				}
-			}
-		}
-		if (sacrifice->remaining <= 0 || !has_more_creatures)
-		{
-			state.clear_pending_choice();
-		}
-
+		// Keep PendingSacrifice active while enqueuing triggers and running SBAs so
+		// targeted triggers cannot clobber it, then clear if remaining hit 0 or if
+		// SBAs (e.g., losing a toughness lord) killed all remaining creatures.
 		enqueue_triggers(state, catalog, triggers);
 		check_state_based_actions(state, catalog);
-		flush_pending_triggers(state, catalog);
+		PendingSacrifice* post_sac = state.pending_sacrifice();
+		if (post_sac != nullptr &&
+			(match_over(state) || post_sac->remaining <= 0 || !needs_forced_sacrifice(state, catalog)))
+		{
+			PendingSacrifice completed = std::move(*post_sac);
+			state.clear_pending_choice();
+			if (!match_over(state) && !completed.after_effects.empty())
+			{
+				// PendingSacrifice is created by opponent_sacrifices, so the effect controller is 1 - player.
+				const EffectResolutionContext ctx =
+					make_resumed_context(state, catalog, 1 - player, completed);
+				std::vector<TriggerSource> after_triggers;
+				(void)resolve_effect_sequence(
+					state, catalog, completed.after_effects, ctx, after_triggers);
+				enqueue_triggers(state, catalog, after_triggers);
+				check_state_based_actions(state, catalog);
+			}
+		}
+		if (!match_over(state) && !state.pending_triggers.empty())
+		{
+			flush_pending_triggers(state, catalog);
+		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
 		cmd.phase = pre_phase;
@@ -2015,23 +2251,19 @@ namespace manaclub::rules
 				(void)enter_battlefield(state, catalog, player, *ldef, enter_opts, triggers);
 				shuffle_deck(ps.library, state.rng_state);
 				append_log(state, player_label(player) + " fetches " + lname + " (tapped)");
-				if (!completed.after_effects.empty())
+				if (!completed.after_effects.empty() && !match_over(state))
 				{
-					EffectResolutionContext ctx;
-					ctx.controller = player;
-					ctx.target = completed.after_target;
-					ctx.secondary_target = completed.after_secondary_target;
-					ctx.source_permanent_id = completed.after_source_permanent_id;
-					ctx.source_label = completed.after_source_label;
-					ctx.target_card_id = completed.after_target_card_id;
-					ctx.is_spell = (completed.after_source_permanent_id == 0);
-					ctx.skip_initial_target_check = true;
+					const EffectResolutionContext ctx =
+						make_resumed_context(state, catalog, player, completed);
 					(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 				}
 				if (!triggers.empty() || !completed.after_effects.empty())
 				{
 					enqueue_triggers(state, catalog, triggers);
 					check_state_based_actions(state, catalog);
+				}
+				if (!match_over(state) && !state.pending_triggers.empty())
+				{
 					flush_pending_triggers(state, catalog);
 				}
 				MatchCommand cmd;

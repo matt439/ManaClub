@@ -8,6 +8,26 @@ namespace manaclub::rules
 {
 	using namespace internal;
 
+	namespace
+	{
+		void validate_rule_overrides(const MatchRuleOverrides& overrides)
+		{
+			for (std::size_t p = 0; p < 2; ++p)
+			{
+				if (overrides.sides[p].starting_life.has_value() &&
+					*overrides.sides[p].starting_life < 1)
+				{
+					throw std::invalid_argument("starting_life override must be >= 1.");
+				}
+				if (overrides.sides[p].starting_hand_size.has_value() &&
+					*overrides.sides[p].starting_hand_size < 0)
+				{
+					throw std::invalid_argument("starting_hand_size override must be >= 0.");
+				}
+			}
+		}
+	}
+
 	namespace internal
 	{
 		int max_lands_per_turn(const MatchState& state) noexcept
@@ -518,19 +538,7 @@ namespace manaclub::rules
 		{
 			throw std::invalid_argument("max_support_slots must be >= 1.");
 		}
-		for (std::size_t p = 0; p < 2; ++p)
-		{
-			if (overrides.sides[p].starting_life.has_value() &&
-				*overrides.sides[p].starting_life < 1)
-			{
-				throw std::invalid_argument("starting_life override must be >= 1.");
-			}
-			if (overrides.sides[p].starting_hand_size.has_value() &&
-				*overrides.sides[p].starting_hand_size < 0)
-			{
-				throw std::invalid_argument("starting_hand_size override must be >= 0.");
-			}
-		}
+		validate_rule_overrides(overrides);
 
 		MatchState match;
 		match.initial_seed = seed;
@@ -599,13 +607,18 @@ namespace manaclub::rules
 		{
 			throw std::invalid_argument("starting_lands must be >= 0.");
 		}
+		validate_rule_overrides(config.overrides);
 
 		MatchRuleOverrides eff_overrides = config.overrides;
+		const int base_life =
+			(config.modifiers.has(ModifierFlag::fast_start) && config.starting_life == 20)
+				? 15
+				: config.starting_life;
 		for (std::size_t p = 0; p < 2; ++p)
 		{
 			if (!eff_overrides.sides[p].starting_life.has_value())
 			{
-				eff_overrides.sides[p].starting_life = config.starting_life;
+				eff_overrides.sides[p].starting_life = base_life;
 			}
 			if (!eff_overrides.sides[p].starting_hand_size.has_value())
 			{
@@ -715,6 +728,7 @@ namespace manaclub::rules
 		{
 			throw std::invalid_argument("max_support_slots must be >= 1.");
 		}
+		validate_rule_overrides(spec.overrides);
 
 		MatchState match;
 		match.initial_seed = spec.seed;
@@ -827,7 +841,9 @@ namespace manaclub::rules
 			return false;
 		}
 		PlayerState& current = state.players[static_cast<std::size_t>(player)];
-		if (current.mulligan_kept || current.mulligans_taken >= static_cast<int>(opening_hand_size))
+		if (current.mulligan_kept ||
+			current.mulligans_taken < 0 ||
+			static_cast<std::size_t>(current.mulligans_taken) >= effective_opening_hand_size(state, player))
 		{
 			return false;
 		}
@@ -945,6 +961,7 @@ namespace manaclub::rules
 		validate_player_index(player);
 		for (Permanent& permanent : state.battlefield)
 		{
+			permanent.activated_mask_this_turn = 0;
 			if (permanent.controller == player)
 			{
 				if (permanent.tapped && permanent.stun_counters > 0)
@@ -956,7 +973,6 @@ namespace manaclub::rules
 					permanent.tapped = false;
 				}
 				permanent.summoning_sick = false;
-				permanent.activated_mask_this_turn = 0;
 			}
 		}
 		state.players[static_cast<std::size_t>(player)].lands_played_this_turn = 0;

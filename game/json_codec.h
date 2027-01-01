@@ -671,7 +671,15 @@ namespace manaclub::game::codec
 					obj.where() + ": " + std::string(key_name) +
 					" key must be non-empty without NUL bytes.");
 			}
-			result[k] = obj.integer(k.c_str());
+			const std::pair<std::map<std::string, int>::iterator, bool> inserted =
+				result.try_emplace(k, 0);
+			if (!inserted.second)
+			{
+				throw std::runtime_error(
+					obj.where() + ": " + std::string(key_name) +
+					" contains duplicate key '" + k + "'.");
+			}
+			inserted.first->second = obj.integer(k.c_str());
 		}
 		return result;
 	}
@@ -737,7 +745,7 @@ namespace manaclub::game::codec
 	template <typename Struct, typename Value>
 	struct MemberPointerTraits<Value Struct::*>
 	{
-		using struct_type = Struct;
+		using StructType = Struct;
 		using value_type = Value;
 	};
 
@@ -794,18 +802,18 @@ namespace manaclub::game::codec
 	template <typename Struct, auto MemberPtr, int MinVersion = 1>
 	struct Field
 	{
-		using struct_type = Struct;
+		using StructType = Struct;
 		using value_type = typename MemberPointerTraits<decltype(MemberPtr)>::value_type;
-		using write_fn_t = void(*)(labrador::JsonWriter&, std::string_view, const value_type&);
-		using read_fn_t = void(*)(const labrador::JsonValue&, const char*, value_type&, int);
+		using WriteFn = void(*)(labrador::JsonWriter&, std::string_view, const value_type&);
+		using ReadFn = void(*)(const labrador::JsonValue&, const char*, value_type&, int);
 
 		static constexpr auto member = MemberPtr;
 		static constexpr int min_version = MinVersion;
 
 		const char* key = "";
 		FieldPresence presence = FieldPresence::required;
-		write_fn_t custom_write = nullptr;
-		read_fn_t custom_read = nullptr;
+		WriteFn custom_write = nullptr;
+		ReadFn custom_read = nullptr;
 	};
 
 	template <int Version, typename... Fields>
@@ -1124,7 +1132,7 @@ namespace manaclub::game::codec
 		{
 			field.custom_write(writer, std::string_view(field.key), value);
 		}
-		else if constexpr (HasDefaultJsonCodec<decltype(value)>::value)
+		else if constexpr (HasDefaultJsonCodec<std::decay_t<decltype(value)>>::value)
 		{
 			write_default_value(writer, std::string_view(field.key), value);
 		}
@@ -1155,7 +1163,7 @@ namespace manaclub::game::codec
 		{
 			field.custom_read(node, field.key, value, version);
 		}
-		else if constexpr (HasDefaultJsonCodec<decltype(value)>::value)
+		else if constexpr (HasDefaultJsonCodec<std::decay_t<decltype(value)>>::value)
 		{
 			read_default_value(node, field.key, value);
 		}

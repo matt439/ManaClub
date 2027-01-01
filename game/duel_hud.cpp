@@ -792,14 +792,37 @@ namespace manaclub::game
 			labrador::Vector2F(layout.opp_counts_rect.x, layout.opp_counts_rect.y + 2.0f),
 			pal.text_muted);
 
+		const bool cb = colorblind_mode();
 		for (const DuelLandBadge& badge : model.opponent_lands)
 		{
 			const labrador::Colour col = badge.is_colorless
 				? pal.mana_generic
 				: pal.mana_colors[rules::color_index(badge.color)];
+			const std::string count_lbl =
+				std::to_string(badge.untapped) + "/" + std::to_string(badge.total);
 			draw_panel(list, badge.rect, col, pal.bg, 1.0f);
-			draw_centered_text(list, resources, small_font, badge.rect,
-				std::to_string(badge.untapped) + "/" + std::to_string(badge.total), col);
+			if (cb)
+			{
+				const std::string badge_lbl = badge.is_colorless
+					? std::string("C")
+					: std::string(1, rules::to_char(badge.color));
+				const std::optional<rules::ManaColor> color_hint = badge.is_colorless
+					? std::nullopt
+					: std::optional<rules::ManaColor>(badge.color);
+				draw_mana_pip(
+					list, resources, small_font,
+					labrador::Vector2F(badge.rect.x + badge.rect.width * 0.5f, badge.rect.y + 5.0f),
+					col, badge_lbl, 3.0f, color_hint);
+				draw_centered_text(list, resources, small_font,
+					labrador::RectangleF(
+						badge.rect.x, badge.rect.y + 10.0f,
+						badge.rect.width, std::max(0.0f, badge.rect.height - 10.0f)),
+					count_lbl, pal.text);
+			}
+			else
+			{
+				draw_centered_text(list, resources, small_font, badge.rect, count_lbl, col);
+			}
 			if (badge.has_dual)
 			{
 				list.draw_rect(
@@ -829,9 +852,11 @@ namespace manaclub::game
 			pal.panel_alt, 1.5f);
 
 		const bool compressed = (layout.center_bar.height < 32.0f);
+		const char* owner_lbl = model.spectator_mode
+			? (model.player_active ? "S0" : "S1")
+			: (model.player_active ? "YOU" : "OPP");
 		const std::string turn_hdr =
-			"T" + std::to_string(model.turn_number) + " " +
-			(model.player_active ? "YOU" : "OPP");
+			"T" + std::to_string(model.turn_number) + " " + owner_lbl;
 		const labrador::RectangleF turn_rect = mirror_rect_x(
 			labrador::RectangleF(8.0f, layout.center_bar.y + (compressed ? 2.0f : 3.0f), 58.0f, 13.0f),
 			layout.left_handed);

@@ -309,30 +309,103 @@ namespace manaclub::game
 			return true;
 		}
 
+		bool augment_opening_land_match(
+			std::size_t pip_idx,
+			const std::vector<std::size_t>& required_colors,
+			const std::vector<unsigned>& multi_masks,
+			std::vector<std::optional<std::size_t>>& match_land,
+			std::vector<std::uint8_t>& visited)
+		{
+			const unsigned bit = 1u << static_cast<unsigned>(required_colors[pip_idx]);
+			for (std::size_t land_idx = 0; land_idx < multi_masks.size(); ++land_idx)
+			{
+				if (visited[land_idx] != 0 || (multi_masks[land_idx] & bit) == 0u)
+				{
+					continue;
+				}
+				visited[land_idx] = 1;
+				if (!match_land[land_idx].has_value() ||
+					augment_opening_land_match(
+						*match_land[land_idx], required_colors, multi_masks, match_land, visited))
+				{
+					match_land[land_idx] = pip_idx;
+					return true;
+				}
+			}
+			return false;
+		}
+
 		bool card_castable_with_opening_lands(
 			const rules::CardDef& card,
-			const std::vector<const rules::CardDef*>& opening_lands) noexcept
+			const std::vector<const rules::CardDef*>& opening_lands)
 		{
 			if (opening_lands.empty())
 			{
 				return card.cost.empty();
 			}
-			std::array<int, rules::mana_color_count> color_supply{};
+			if (card.cost.total() > static_cast<int>(opening_lands.size()))
+			{
+				return false;
+			}
+			std::array<int, rules::mana_color_count> remaining = card.cost.colored;
+			std::vector<unsigned> multi_masks;
+			multi_masks.reserve(opening_lands.size());
 			for (const rules::CardDef* land : opening_lands)
 			{
+				unsigned mask = 0u;
+				int unique_count = 0;
+				std::size_t single_idx = 0;
 				for (const rules::ManaColor mc : rules::card_mana_colors(*land))
 				{
-					++color_supply[rules::color_index(mc)];
+					const std::size_t idx = rules::color_index(mc);
+					const unsigned bit = 1u << static_cast<unsigned>(idx);
+					if ((mask & bit) == 0u)
+					{
+						mask |= bit;
+						single_idx = idx;
+						++unique_count;
+					}
+				}
+				if (unique_count == 1)
+				{
+					if (remaining[single_idx] > 0)
+					{
+						--remaining[single_idx];
+					}
+				}
+				else if (unique_count > 1)
+				{
+					multi_masks.push_back(mask);
 				}
 			}
-			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+			std::vector<std::size_t> required_colors;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 			{
-				if (card.cost.colored[i] > color_supply[i])
+				for (int count = 0; count < remaining[c]; ++count)
+				{
+					required_colors.push_back(c);
+				}
+			}
+			if (required_colors.empty())
+			{
+				return true;
+			}
+			if (required_colors.size() > multi_masks.size())
+			{
+				return false;
+			}
+			std::vector<std::optional<std::size_t>> match_land(multi_masks.size());
+			std::vector<std::uint8_t> visited(multi_masks.size(), 0);
+			for (std::size_t pip_idx = 0; pip_idx < required_colors.size(); ++pip_idx)
+			{
+				std::fill(visited.begin(), visited.end(), static_cast<std::uint8_t>(0));
+				if (!augment_opening_land_match(
+						pip_idx, required_colors, multi_masks, match_land, visited))
 				{
 					return false;
 				}
 			}
-			return card.cost.total() <= static_cast<int>(opening_lands.size());
+			return true;
 		}
 
 		std::pair<std::optional<rules::ManaColor>, std::optional<rules::ManaColor>>
@@ -404,13 +477,26 @@ namespace manaclub::game
 				if (low_instants >= 1) score += 4;
 				if (low_instants >= 2) score += 2;
 				if (!pool.ability_permanents.empty()) score += 2;
-				// Slight preference for a cohesive 2-color pair when both colors contribute.
-				if (b.has_value())
-				{
-					score += 1;
-				}
 				return score;
 			};
+
+			std::array<int, rules::mana_color_count> solo_scores{};
+			solo_scores.fill(-1);
+			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+			{
+				if (!has_land[i])
+				{
+					continue;
+				}
+				const auto c1 = static_cast<rules::ManaColor>(i);
+				solo_scores[i] = score_pair(c1, std::nullopt);
+				if (solo_scores[i] > best_score)
+				{
+					best_score = solo_scores[i];
+					best_a = c1;
+					best_b = std::nullopt;
+				}
+			}
 
 			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
 			{
@@ -419,13 +505,6 @@ namespace manaclub::game
 					continue;
 				}
 				const auto c1 = static_cast<rules::ManaColor>(i);
-				const int solo_score = score_pair(c1, std::nullopt);
-				if (solo_score > best_score)
-				{
-					best_score = solo_score;
-					best_a = c1;
-					best_b = std::nullopt;
-				}
 				for (std::size_t j = i + 1; j < rules::mana_color_count; ++j)
 				{
 					if (!has_land[j])
@@ -433,7 +512,14 @@ namespace manaclub::game
 						continue;
 					}
 					const auto c2 = static_cast<rules::ManaColor>(j);
-					const int pair_score = score_pair(c1, c2);
+					int pair_score = score_pair(c1, c2);
+					// Prefer a 2-color pair only when the second color contributes beyond either solo score.
+					if (pair_score >= 0 &&
+						pair_score > solo_scores[i] &&
+						pair_score > solo_scores[j])
+					{
+						pair_score += 1;
+					}
 					if (pair_score > best_score)
 					{
 						best_score = pair_score;
@@ -1982,7 +2068,7 @@ namespace manaclub::game
 			preset.puzzle_def.player.battlefield.push_back(
 				world::PuzzlePermanentSetup{ attacker->id });
 			push_featured_unique(preset.featured_card_ids, attacker);
-			int target_life = std::max(2, attacker->power);
+			int target_life = std::max(1, attacker->power);
 
 			if (modal != nullptr || cycler != nullptr)
 			{
@@ -2014,11 +2100,11 @@ namespace manaclub::game
 					{
 						draw_reward = attacker;
 					}
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, draw_reward->cost, 0,
+						first_card_color(draw_reward));
 					if (modal == nullptr)
 					{
-						add_lands_for_mana_cost(
-							preset.puzzle_def.player, cards, draw_reward->cost, 0,
-							first_card_color(draw_reward));
 						target_life = std::max(target_life, attacker->power + finisher_bonus);
 					}
 					preset.puzzle_def.player.library.push_back(draw_reward->id);
@@ -2293,12 +2379,25 @@ namespace manaclub::game
 		bool targeting,
 		bool has_selected_hand)
 	{
-		if (rules::match_over(match) || targeting || match.phase == rules::Phase::mulligan ||
-			match.priority_player != 0)
+		if (rules::match_over(match) ||
+			targeting ||
+			match.phase == rules::Phase::mulligan ||
+			match.priority_player != 0 ||
+			match.has_pending_choice() ||
+			rules::needs_trigger_target(match) ||
+			rules::needs_scry_choice(match) ||
+			rules::needs_forced_discard(match) ||
+			rules::needs_forced_sacrifice(match) ||
+			rules::needs_land_fetch(match) ||
+			rules::needs_cleanup_discard(match) ||
+			rules::needs_blocker_order(match) ||
+			rules::needs_blocker_declaration(match) ||
+			rules::needs_attacker_declaration(match))
 		{
 			return tutorial_hint_for_state(match, catalog, targeting, has_selected_hand);
 		}
 
+		const int turn_limit = std::max(1, preset.turn_limit);
 		const auto& hand = match.players[0].hand;
 		switch (id)
 		{
@@ -2314,7 +2413,12 @@ namespace manaclub::game
 				}
 				return "Last spell acts first - tap RESOLVE";
 			}
-			if (preset.goal == rules::PuzzleGoal::survive)
+			if (!preset.used_fallback &&
+				preset.goal == rules::PuzzleGoal::survive &&
+				match.turn_number <= turn_limit &&
+				(match.phase == rules::Phase::main_1 ||
+				 match.phase == rules::Phase::main_2 ||
+				 match.phase == rules::Phase::end))
 			{
 				return "Spell resolved! Tap PASS to survive";
 			}
@@ -2390,26 +2494,38 @@ namespace manaclub::game
 			break;
 
 		case AcademyLessonId::sagas_triggers:
-			for (std::size_t i = 0; i < hand.size(); ++i)
+			if (match.stack.empty() &&
+				(match.phase == rules::Phase::main_1 || match.phase == rules::Phase::main_2))
 			{
-				const rules::CardDef* def = catalog.find(hand[i]);
-				if (def != nullptr && rules::is_saga(*def) &&
-					rules::can_cast_card(match, catalog, 0, i))
+				for (std::size_t i = 0; i < hand.size(); ++i)
 				{
-					return "Cast Saga to trigger chapter 1!";
+					const rules::CardDef* def = catalog.find(hand[i]);
+					if (def != nullptr && rules::is_saga(*def) &&
+						rules::can_cast_card(match, catalog, 0, i))
+					{
+						return "Cast Saga to trigger chapter 1!";
+					}
 				}
 			}
-			for (const rules::Permanent& perm : match.battlefield)
+			if (!preset.used_fallback &&
+				match.stack.empty() &&
+				match.turn_number < turn_limit &&
+				(match.phase == rules::Phase::main_1 ||
+				 match.phase == rules::Phase::main_2 ||
+				 match.phase == rules::Phase::end))
 			{
-				if (perm.controller != 0)
+				for (const rules::Permanent& perm : match.battlefield)
 				{
-					continue;
-				}
-				const rules::CardDef* def = catalog.find(perm.card_id);
-				if (def != nullptr && rules::is_saga(*def) &&
-					perm.saga_lore_counters < static_cast<int>(def->saga_chapters.size()))
-				{
-					return "Advance turn to trigger next chapter!";
+					if (perm.controller != 0)
+					{
+						continue;
+					}
+					const rules::CardDef* def = catalog.find(perm.card_id);
+					if (def != nullptr && rules::is_saga(*def) &&
+						perm.saga_lore_counters < static_cast<int>(def->saga_chapters.size()))
+					{
+						return "Advance turn to trigger next chapter!";
+					}
 				}
 			}
 			break;
@@ -2626,11 +2742,29 @@ namespace manaclub::game
 	{
 		if (pack.has_tutorial && !rules::match_over(match))
 		{
+			const bool has_pending_or_special_prompt =
+				match.has_pending_choice() ||
+				rules::needs_trigger_target(match) ||
+				rules::needs_scry_choice(match) ||
+				rules::needs_forced_discard(match) ||
+				rules::needs_forced_sacrifice(match) ||
+				rules::needs_land_fetch(match) ||
+				rules::needs_cleanup_discard(match) ||
+				rules::needs_blocker_order(match);
+
+			const bool post_declaration_combat =
+				(match.phase == rules::Phase::combat_attackers &&
+					match.combat.attackers_declared) ||
+				(match.phase == rules::Phase::combat_blockers &&
+					match.combat.blockers_declared);
+
+			const bool wrong_combat_role =
+				(match.phase == rules::Phase::combat_attackers &&
+					match.active_player != 0) ||
+				(match.phase == rules::Phase::combat_blockers &&
+					(match.active_player != 1 || !rules::needs_blocker_declaration(match)));
+
 			const bool opponent_acting =
-				(rules::needs_trigger_target(match) &&
-					!match.pending_triggers.empty() &&
-					match.pending_triggers.front().controller != 0) ||
-				(rules::needs_blocker_order(match) && match.active_player != 0) ||
 				(rules::needs_attacker_declaration(match) && match.active_player != 0) ||
 				(rules::needs_blocker_declaration(match) && match.active_player != 1) ||
 				(!rules::needs_attacker_declaration(match) &&
@@ -2639,7 +2773,10 @@ namespace manaclub::game
 					match.phase != rules::Phase::mulligan &&
 					match.priority_player != 0);
 
-			if (!opponent_acting)
+			if (!has_pending_or_special_prompt &&
+				!post_declaration_combat &&
+				!wrong_combat_role &&
+				!opponent_acting)
 			{
 				const bool stack_nonempty = !match.stack.empty();
 				const bool has_playable_land = player_has_playable_land(match, catalog, 0);
@@ -2707,45 +2844,65 @@ namespace manaclub::game
 
 		if (rules::needs_trigger_target(match))
 		{
-			if (!match.pending_triggers.empty() &&
-				match.pending_triggers.front().controller == 0)
+			const rules::PendingTriggerTarget* trig = match.pending_trigger_target();
+			const bool player_owns = trig != nullptr
+				? trig->player == 0
+				: (!match.pending_triggers.empty() &&
+					match.pending_triggers.front().controller == 0);
+			if (player_owns)
 			{
 				return "Tap a glowing target to pick its effect";
 			}
 			return "Opponent is picking a target...";
 		}
 
-		if (rules::needs_scry_choice(match) &&
-			match.pending_scry() != nullptr &&
-			match.pending_scry()->player == 0)
+		if (rules::needs_scry_choice(match))
 		{
-			return "Keep card on top or send under deck";
+			if (match.pending_scry() != nullptr &&
+				match.pending_scry()->player == 0)
+			{
+				return "Keep card on top or send under deck";
+			}
+			return "Opponent is scrying...";
 		}
 
-		if (rules::needs_forced_discard(match) &&
-			match.pending_discard() != nullptr &&
-			match.pending_discard()->player == 0)
+		if (rules::needs_forced_discard(match))
 		{
-			return "Tap a card in hand to discard it";
+			if (match.pending_discard() != nullptr &&
+				match.pending_discard()->player == 0)
+			{
+				return "Tap a card in hand to discard it";
+			}
+			return "Opponent is discarding a card...";
 		}
 
-		if (rules::needs_forced_sacrifice(match) &&
-			match.pending_sacrifice() != nullptr &&
-			match.pending_sacrifice()->player == 0)
+		if (rules::needs_forced_sacrifice(match))
 		{
-			return "Tap one of your units to sacrifice";
+			if (match.pending_sacrifice() != nullptr &&
+				match.pending_sacrifice()->player == 0)
+			{
+				return "Tap one of your units to sacrifice";
+			}
+			return "Opponent is sacrificing a unit...";
 		}
 
-		if (rules::needs_land_fetch(match) &&
-			match.pending_land_fetch() != nullptr &&
-			match.pending_land_fetch()->player == 0)
+		if (rules::needs_land_fetch(match))
 		{
-			return "Pick a mana color to add a land";
+			if (match.pending_land_fetch() != nullptr &&
+				match.pending_land_fetch()->player == 0)
+			{
+				return "Pick a mana color to add a land";
+			}
+			return "Opponent is picking a land...";
 		}
 
-		if (rules::needs_cleanup_discard(match) && match.active_player == 0)
+		if (rules::needs_cleanup_discard(match))
 		{
-			return "Hand full: pick extra card & DISCARD";
+			if (match.active_player == 0)
+			{
+				return "Hand full: pick extra card & DISCARD";
+			}
+			return "Opponent is discarding to hand size...";
 		}
 
 		if (rules::needs_blocker_order(match))

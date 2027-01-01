@@ -31,15 +31,16 @@ namespace manaclub::game
 		std::string_view raw_path,
 		std::string* out_normalized = nullptr);
 
-	// Case-insensitive extension allowlist: permits only .json, .png, and .ogg
-	// files with a non-empty stem.
+	// Case-sensitive lowercase extension allowlist: permits only .json, .png,
+	// and .ogg files with a non-empty stem.
 	bool is_allowed_pack_extension(std::string_view rel_path);
 
 	// Validates a staged pack directory (direct dot-prefixed child of
-	// `packs_root`) against path safety, extension allowlist, size/entry caps,
-	// single root pack.json, <=256-color PNG decode via lodepng_decode32,
-	// load_pack_from_directory(), world::validate_pack(), world::lint_pack(),
-	// slug rules, and reserved/built-in pack ID collisions ("demo" is always
+	// `packs_root`) against path safety, lowercase extension/manifest/asset-dir
+	// allowlist, size/entry/pixel caps, single root pack.json, <=256-color PNG
+	// decode via hardened lodepng_decode, load_pack_from_directory(),
+	// world::validate_pack(), world::lint_pack(), slug rules, Windows reserved
+	// device names, and reserved/built-in pack ID collisions ("demo" is always
 	// rejected). On success, atomically replaces `<packs_root>/<pack_id>/`.
 	// On any error, removes the staging directory (when safely inside
 	// `packs_root` and dot-prefixed) and leaves any existing pack intact.

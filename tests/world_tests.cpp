@@ -2391,7 +2391,10 @@ TEST_CASE("negative validate_pack checks for slugs, slots, fight targeting, saga
 		huge.id = "huge";
 		huge.name = "Huge";
 		huge.entries = { { "land_r", 9999 } };
-		CHECK(world::expand_deck(huge).size() == 4096);
+		CHECK(world::expand_deck(huge).size() == 9999);
+		huge.entries = { { "land_r", world::max_total_deck_cards_cap + 1 } };
+		CHECK(world::expand_deck(huge).size() ==
+			static_cast<std::size_t>(world::max_total_deck_cards_cap));
 	}
 }
 
@@ -2468,13 +2471,14 @@ TEST_CASE("lint_pack reports soft authoring warnings and asset inventory diagnos
 	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "b_0", "empty rules_text"));
 	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "cards_sheet", "not found"));
 	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::warning, pack.id, "club_theme"));
+	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::error, pack.id, "club_theme"));
 
-	// Populated empty inventory emits missing sheet & missing audio warnings.
+	// Populated empty inventory emits missing sheet warning & fatal audio error.
 	world::PackAssetInventory missing_inv;
 	missing_inv.populated = true;
 	const auto missing_diags = world::lint_pack(pack, missing_inv);
 	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::warning, "cards_sheet", "not found"));
-	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::warning, pack.id, "club_theme"));
+	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::error, pack.id, "club_theme"));
 
 	// Populated inventory with missing frame, unused frame, PNG >256 (error), PNG >palette (warning).
 	world::PackAssetInventory inv;
@@ -4012,11 +4016,15 @@ TEST_CASE("Wave 2 crafting shards, salvage, rotating deals, cosmetics, foils, ke
 	CHECK_FALSE(world::salvage_card_copies(save, pack, "plains", 1).ok);
 	CHECK_FALSE(world::salvage_card_copies(save, pack, "tok_w", 1).ok);
 	CHECK_FALSE(world::salvage_card_copies(save, pack, "u_0", 0).ok);
-	const auto salv = world::salvage_card_copies(save, pack, "u_0", 3); // clamps to 1 owned
+	CHECK_FALSE(world::salvage_card_copies(save, pack, "u_0", 3).ok); // keep last copy
+	CHECK(world::owned_card_count(save, pack, "u_0") == 1);
+	save.collection["u_0"] = 2;
+	const auto salv = world::salvage_card_copies(save, pack, "u_0", 3); // clamps to leave 1 owned
 	CHECK(salv.ok);
 	CHECK(salv.cards_salvaged == 1);
 	CHECK(salv.shards_earned == 40);
-	CHECK(world::owned_card_count(save, pack, "u_0") == 0);
+	CHECK(world::owned_card_count(save, pack, "u_0") == 1);
+	save.collection.erase("u_0"); // restore unowned state for later foil upgrade test
 
 	save.collection["w_3"] = 6; // surplus = 2 over max_copies 4
 	const auto surp = world::salvage_surplus_collection(save, pack);
@@ -4092,6 +4100,14 @@ TEST_CASE("Wave 2 crafting shards, salvage, rotating deals, cosmetics, foils, ke
 	CHECK(save.currency == 250);
 	CHECK(ksealed->cube_id == "mini_cube");
 	CHECK(ksealed->player_pool.size() == 6); // wraps 5-card cube deterministically
+	CHECK_FALSE(ksealed->pool_granted_to_collection);
+	const auto pre_finish_sealed = world::grant_keeper_limited_pool(save, pack, *ksealed);
+	CHECK(pre_finish_sealed.cards_added == 0);
+	CHECK(pre_finish_sealed.duplicates_converted == 0);
+	CHECK_FALSE(ksealed->pool_granted_to_collection);
+	ksealed->finished = true;
+	const auto granted_sealed = world::grant_keeper_limited_pool(save, pack, *ksealed);
+	CHECK(granted_sealed.cards_added + granted_sealed.duplicates_converted == 6);
 	CHECK(ksealed->pool_granted_to_collection);
 	const auto idempotent = world::grant_keeper_limited_pool(save, pack, *ksealed);
 	CHECK(idempotent.cards_added == 0);
@@ -4105,6 +4121,11 @@ TEST_CASE("Wave 2 crafting shards, salvage, rotating deals, cosmetics, foils, ke
 		REQUIRE(world::make_draft_pick(*kdraft, pack, 0));
 	}
 	CHECK(kdraft->player_pool.size() == 8); // 2 packs * 4 cards
+	const auto pre_finish_draft = world::grant_keeper_limited_pool(save, pack, *kdraft);
+	CHECK(pre_finish_draft.cards_added == 0);
+	CHECK(pre_finish_draft.duplicates_converted == 0);
+	CHECK_FALSE(kdraft->pool_granted_to_collection);
+	kdraft->finished = true;
 	const auto granted = world::grant_keeper_limited_pool(save, pack, *kdraft);
 	CHECK(granted.cards_added + granted.duplicates_converted == 8);
 	CHECK(kdraft->pool_granted_to_collection);
@@ -4428,15 +4449,26 @@ TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosme
 		CHECK(one.shards_earned == pack.crafting_shards.refund_rare);
 		CHECK(save.collection.at("wr_r") == 1);
 
-		// Asking for more than owned clamps to remaining copy and erases key at 0.
+		// Cannot salvage the last remaining owned copy.
+		const auto last = world::salvage_card_copies(save, pack, "wr_r", 99);
+		CHECK_FALSE(last.ok);
+		CHECK(last.cards_salvaged == 0);
+		CHECK(last.currency_earned == 0);
+		CHECK(last.shards_earned == 0);
+		CHECK(save.collection.at("wr_r") == 1);
+		CHECK(save.currency == pack.duplicate_refund.rare);
+		CHECK(save.crafting_shards == pack.crafting_shards.refund_rare);
+
+		// Asking for more than owned clamps to leave 1 copy in collection.
+		save.collection["wr_r"] = 3;
 		const auto rest = world::salvage_card_copies(save, pack, "wr_r", 99);
 		REQUIRE(rest.ok);
-		CHECK(rest.cards_salvaged == 1);
-		CHECK(rest.currency_earned == pack.duplicate_refund.rare);
-		CHECK(rest.shards_earned == pack.crafting_shards.refund_rare);
-		CHECK(save.collection.find("wr_r") == save.collection.end());
-		CHECK(save.currency == pack.duplicate_refund.rare * 2);
-		CHECK(save.crafting_shards == pack.crafting_shards.refund_rare * 2);
+		CHECK(rest.cards_salvaged == 2);
+		CHECK(rest.currency_earned == pack.duplicate_refund.rare * 2);
+		CHECK(rest.shards_earned == pack.crafting_shards.refund_rare * 2);
+		CHECK(save.collection.at("wr_r") == 1);
+		CHECK(save.currency == pack.duplicate_refund.rare * 3);
+		CHECK(save.crafting_shards == pack.crafting_shards.refund_rare * 3);
 	}
 
 	SUBCASE("CosmeticDef target_card_id validation, buy/equip/quest/sanitize foil syncing")
@@ -4662,17 +4694,24 @@ TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosme
 		CHECK(save.currency == 0);
 
 		save.casual_assist = true;
-		// Campaign defeat awards consolation Coins for both regular NPC and rival.
-		const auto npc_loss = world::apply_duel_result(save, pack, "club_1", "c1_m1", -1, false, {});
+		// Zero-activity Turn-1 concede suppresses consolation Coins.
+		CHECK(world::apply_duel_result(save, pack, "club_1", "c1_m1", -1, false, {}).currency_earned == 0);
+		CHECK(world::apply_rival_duel_result(save, pack, "r_assist", -1, {}).currency_earned == 0);
+		CHECK(save.currency == 0);
+
+		// Substantive campaign defeat awards consolation Coins for both regular NPC and rival.
+		world::DuelTelemetry played;
+		played.spells_cast = 1;
+		const auto npc_loss = world::apply_duel_result(save, pack, "club_1", "c1_m1", -1, false, played);
 		CHECK(npc_loss.currency_earned == world::casual_assist_consolation_currency);
-		const auto rival_loss = world::apply_rival_duel_result(save, pack, "r_assist", -1, {});
+		const auto rival_loss = world::apply_rival_duel_result(save, pack, "r_assist", -1, played);
 		CHECK(rival_loss.currency_earned == world::casual_assist_consolation_currency);
 		CHECK(save.currency == world::casual_assist_consolation_currency * 2);
 
-		// Non-campaign telemetry flags suppress consolation Coins.
+		// Non-campaign telemetry flags suppress consolation Coins even with activity.
 		for (int flag = 0; flag < 4; ++flag)
 		{
-			world::DuelTelemetry t;
+			world::DuelTelemetry t = played;
 			t.is_puzzle = (flag == 0);
 			t.is_skirmish = (flag == 1);
 			t.is_cup = (flag == 2);
@@ -5196,10 +5235,20 @@ TEST_CASE("Wave 2C Master League escalation, NG+ badges, and Title Defense chall
 	(void)world::apply_duel_result(save, pack, club0.id, leader0.id, 1, false, {});
 	CHECK(world::has_ng_plus_badge(save, club0.id));
 
+	// Cannot advance to tier 2 until all eligible clubs' NG+ badges are earned.
+	CHECK_FALSE(world::enter_master_league(save, pack));
+	CHECK(save.master_league_tier == 1);
+
+	const world::ClubDef& club1 = pack.clubs[1];
+	const world::NpcDef& champ1 = club1.npcs[1];
+	(void)world::apply_duel_result(save, pack, club1.id, champ1.id, 1, false, {});
+	CHECK(world::has_ng_plus_badge(save, club1.id));
+
 	// Entering tier 2 clears NG+ badges for the new cycle.
 	REQUIRE(world::enter_master_league(save, pack));
 	CHECK(save.master_league_tier == 2);
 	CHECK_FALSE(world::has_ng_plus_badge(save, club0.id));
+	CHECK_FALSE(world::has_ng_plus_badge(save, club1.id));
 
 	// Title Defense challenger scaling and result tracking.
 	const world::TitleDefenseChallenger c0 = world::current_title_defense_challenger(save, pack);

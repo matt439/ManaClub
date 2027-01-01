@@ -952,18 +952,35 @@ namespace manaclub::game
 		labrador::AudioResources::MusicHandle puzzle_bgm,
 		labrador::AudioResources::MusicHandle victory_bgm)
 	{
-		const bool changing =
-			(this->club_bgm_ != club_bgm) ||
-			(this->duel_bgm_ != duel_bgm) ||
-			(this->boss_bgm_ != boss_bgm) ||
-			(this->cup_bgm_ != cup_bgm) ||
-			(this->puzzle_bgm_ != puzzle_bgm) ||
-			(this->victory_bgm_ != victory_bgm);
-		if (changing)
+		const auto replacing_or_clearing_slot = [](
+			labrador::AudioResources::MusicHandle prev,
+			labrador::AudioResources::MusicHandle next) noexcept
+		{
+			return prev.valid() && prev != next;
+		};
+		// Only hard-stop and drop per-club/NPC overrides when a previously-valid
+		// slot is replaced or cleared (pack switch). Lazy population of invalid
+		// handles keeps unchanged tracks and custom overrides playing seamlessly.
+		const bool replacing_handles =
+			replacing_or_clearing_slot(this->club_bgm_, club_bgm) ||
+			replacing_or_clearing_slot(this->duel_bgm_, duel_bgm) ||
+			replacing_or_clearing_slot(this->boss_bgm_, boss_bgm) ||
+			replacing_or_clearing_slot(this->cup_bgm_, cup_bgm) ||
+			replacing_or_clearing_slot(this->puzzle_bgm_, puzzle_bgm) ||
+			replacing_or_clearing_slot(this->victory_bgm_, victory_bgm);
+
+		labrador::AudioResources::MusicHandle prev_active_handle;
+		labrador::AudioResources::MusicHandle prev_fade_handle;
+		if (replacing_handles)
 		{
 			this->stop_bgm_tracks();
 			// Avoid holding a stale per-club/NPC handle from a prior pack.
 			this->desired_.override_handle = {};
+		}
+		else
+		{
+			prev_active_handle = this->resolve_selection_handle(this->active_);
+			prev_fade_handle = this->resolve_selection_handle(this->fading_out_);
 		}
 
 		this->club_bgm_ = club_bgm;
@@ -980,18 +997,34 @@ namespace manaclub::game
 		this->assign_music_group(this->puzzle_bgm_);
 		this->assign_music_group(this->victory_bgm_);
 
+		if (!replacing_handles)
+		{
+			// Preserve the exact stream identity of active/fading selections when a
+			// newly populated handle changes how their fallback BgmTrack resolves.
+			if (!this->active_.is_empty() && prev_active_handle.valid() &&
+				this->resolve_selection_handle(this->active_) != prev_active_handle)
+			{
+				this->active_.override_handle = prev_active_handle;
+			}
+			if (!this->fading_out_.is_empty() && prev_fade_handle.valid() &&
+				this->resolve_selection_handle(this->fading_out_) != prev_fade_handle)
+			{
+				this->fading_out_.override_handle = prev_fade_handle;
+			}
+		}
+
 		if (this->unlocked_ && !this->desired_.is_empty())
 		{
 			const labrador::AudioResources::MusicHandle next_handle =
 				this->resolve_selection_handle(this->desired_);
-			const labrador::AudioResources::MusicHandle current_handle =
-				this->resolve_selection_handle(this->active_);
 			if (this->active_.is_empty() ||
-				(next_handle.valid() && next_handle != current_handle))
+				(next_handle.valid() && next_handle != prev_active_handle))
 			{
-				if (this->active_ == this->desired_)
+				if (!prev_active_handle.valid() && this->active_ == this->desired_)
 				{
 					this->active_ = {};
+					this->active_progress_ = 0.0f;
+					this->active_gain_ = 0.0f;
 				}
 				this->apply_desired_bgm();
 			}
@@ -1482,21 +1515,39 @@ namespace manaclub::game
 		{
 			labrador::MusicStream* old_fade = this->selection_stream(this->fading_out_);
 			if (old_fade != nullptr && old_fade != current_stream &&
-				old_fade != next_stream && old_fade->audible())
+				old_fade != next_stream)
 			{
-				old_fade->stop();
+				try
+				{
+					if (old_fade->audible())
+					{
+						old_fade->stop();
+					}
+				}
+				catch (...)
+				{
+				}
 			}
 			this->fading_out_ = {};
 			this->fade_out_progress_ = 0.0f;
 			this->fade_out_gain_ = 0.0f;
 		}
 
-		if (!this->active_.is_empty() &&
-			current_stream != nullptr && current_stream->audible())
+		try
 		{
-			this->fading_out_ = this->active_;
-			this->fade_out_progress_ = this->active_progress_;
-			this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
+			if (!this->active_.is_empty() &&
+				current_stream != nullptr && current_stream->audible())
+			{
+				this->fading_out_ = this->active_;
+				this->fade_out_progress_ = this->active_progress_;
+				this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
+			}
+		}
+		catch (...)
+		{
+			this->fading_out_ = {};
+			this->fade_out_progress_ = 0.0f;
+			this->fade_out_gain_ = 0.0f;
 		}
 
 		this->active_ = this->desired_;
@@ -1507,9 +1558,18 @@ namespace manaclub::game
 			return;
 		}
 
-		if (next_stream != nullptr && next_stream->audible())
+		try
 		{
-			next_stream->play(true, 0.0f);
+			if (next_stream != nullptr && next_stream->audible())
+			{
+				next_stream->play(true, 0.0f);
+			}
+		}
+		catch (...)
+		{
+			this->active_ = {};
+			this->active_progress_ = 0.0f;
+			this->active_gain_ = 0.0f;
 		}
 	}
 }

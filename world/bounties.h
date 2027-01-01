@@ -43,6 +43,7 @@ namespace manaclub::world
 		std::string id;
 		BountyKind kind = BountyKind::win_duels;
 		std::string label;
+		// Authoritative completion target; must match predicate->min_value when predicate is set.
 		int target_value = 1;
 		int reward_currency = 40;
 		std::optional<ProgressionPredicate> predicate{};
@@ -53,6 +54,7 @@ namespace manaclub::world
 		std::string id;
 		BountyKind kind = BountyKind::win_duels;
 		std::string label;
+		// Authoritative completion target (progress >= target_value).
 		int target_value = 1;
 		int progress = 0;
 		int reward_currency = 40;

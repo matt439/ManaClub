@@ -20,6 +20,20 @@
 
 namespace manaclub::game::codec
 {
+	void write_rule_overrides(
+		labrador::JsonWriter& w,
+		std::string_view k,
+		const rules::MatchRuleOverrides& ov);
+	void read_rule_overrides(
+		const labrador::JsonValue& n,
+		const char* k,
+		rules::MatchRuleOverrides& out,
+		int version);
+	void validate_rule_overrides(
+		const rules::MatchRuleOverrides& ov,
+		const world::PackData& pack,
+		std::string_view prefix);
+
 	namespace
 	{
 		std::string_view to_string_stack_item_kind(rules::StackItemKind kind) noexcept
@@ -1121,55 +1135,6 @@ namespace manaclub::game::codec
 			return true;
 		}
 
-		void write_rule_overrides(
-			labrador::JsonWriter& w,
-			std::string_view k,
-			const rules::MatchRuleOverrides& ov)
-		{
-			if (is_default_rule_overrides(ov))
-			{
-				return;
-			}
-			w.key(k);
-			w.begin_object();
-			w.key("sides");
-			w.begin_array();
-			for (const rules::MatchSideOverrides& side : ov.sides)
-			{
-				w.begin_object();
-				write_fields<MatchSideOverridesSchema>(w, side, current_resume_schema_version);
-				w.end_object();
-			}
-			w.end_array();
-			w.end_object();
-		}
-		void read_rule_overrides(
-			const labrador::JsonValue& n,
-			const char* k,
-			rules::MatchRuleOverrides& out,
-			int version)
-		{
-			constexpr std::array<std::string_view, 1> allowed = { "sides" };
-			const labrador::JsonValue obj = n.object(k);
-			obj.reject_unknown_keys(allowed);
-			const labrador::JsonValue sides = obj.array("sides");
-			if (sides.size() != 2u)
-			{
-				throw std::runtime_error(
-					sides.where() + ": expected array of size 2, got " +
-					std::to_string(sides.size()) + ".");
-			}
-			for (std::size_t i = 0; i < 2u; ++i)
-			{
-				const labrador::JsonValue snode = sides.at(i);
-				reject_unknown_keys_for_version<4, current_resume_schema_version, MatchSideOverridesSchema>(
-					snode, version);
-				rules::MatchSideOverrides side;
-				read_fields<MatchSideOverridesSchema>(snode, side, version);
-				out.sides[i] = std::move(side);
-			}
-		}
-
 		struct MatchRulesConfigSchema
 		{
 			static constexpr auto fields = std::make_tuple(
@@ -1284,7 +1249,9 @@ namespace manaclub::game::codec
 					"record_commands", FieldPresence::optional },
 				Field<rules::MatchState, &rules::MatchState::command_log, 3>{
 					"command_log", FieldPresence::optional_omit_default,
-					write_command_log, read_command_log });
+					write_command_log, read_command_log },
+				Field<rules::MatchState, &rules::MatchState::record_log, 4>{
+					"record_log", FieldPresence::optional });
 		};
 
 		template <int Version>
@@ -1313,6 +1280,98 @@ namespace manaclub::game::codec
 					"pending_land_fetch",
 				};
 				return concat_key_arrays(base, cfg, st, choice_keys);
+			}
+		}
+	}
+
+	void write_rule_overrides(
+		labrador::JsonWriter& w,
+		std::string_view k,
+		const rules::MatchRuleOverrides& ov)
+	{
+		if (is_default_rule_overrides(ov))
+		{
+			return;
+		}
+		w.key(k);
+		w.begin_object();
+		w.key("sides");
+		w.begin_array();
+		for (const rules::MatchSideOverrides& side : ov.sides)
+		{
+			w.begin_object();
+			write_fields<MatchSideOverridesSchema>(w, side, current_resume_schema_version);
+			w.end_object();
+		}
+		w.end_array();
+		w.end_object();
+	}
+
+	void read_rule_overrides(
+		const labrador::JsonValue& n,
+		const char* k,
+		rules::MatchRuleOverrides& out,
+		int version)
+	{
+		constexpr std::array<std::string_view, 1> allowed = { "sides" };
+		const labrador::JsonValue obj = n.object(k);
+		obj.reject_unknown_keys(allowed);
+		const labrador::JsonValue sides = obj.array("sides");
+		if (sides.size() != 2u)
+		{
+			throw std::runtime_error(
+				sides.where() + ": expected array of size 2, got " +
+				std::to_string(sides.size()) + ".");
+		}
+		for (std::size_t i = 0; i < 2u; ++i)
+		{
+			const labrador::JsonValue snode = sides.at(i);
+			reject_unknown_keys_for_version<4, current_resume_schema_version, MatchSideOverridesSchema>(
+				snode, version);
+			rules::MatchSideOverrides side;
+			read_fields<MatchSideOverridesSchema>(snode, side, version);
+			out.sides[i] = std::move(side);
+		}
+	}
+
+	void validate_rule_overrides(
+		const rules::MatchRuleOverrides& ov,
+		const world::PackData& pack,
+		std::string_view prefix)
+	{
+		for (std::size_t p = 0; p < 2u; ++p)
+		{
+			const rules::MatchSideOverrides& side = ov.sides[p];
+			const std::string side_prefix =
+				std::string(prefix) + ".sides[" + std::to_string(p) + "]";
+			if (side.starting_life.has_value() && *side.starting_life < 1)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + side_prefix + ".starting_life' must be >= 1.");
+			}
+			if (side.starting_hand_size.has_value() && *side.starting_hand_size < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + side_prefix + ".starting_hand_size' must be >= 0.");
+			}
+			for (std::size_t ei = 0; ei < side.emblems.size(); ++ei)
+			{
+				const rules::EmblemDef& emb = side.emblems[ei];
+				const std::string emb_prefix = side_prefix + ".emblems[" + std::to_string(ei) + "]";
+				for (std::size_t ti = 0; ti < emb.triggers.size(); ++ti)
+				{
+					const rules::TriggerDef& trig = emb.triggers[ti];
+					const std::string tprefix = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
+					require_optional_card(
+						pack, trig.effect.token_card_id, tprefix + ".effect.token_card_id");
+					for (std::size_t ej = 0; ej < trig.effects.size(); ++ej)
+					{
+						require_optional_card(
+							pack,
+							trig.effects[ej].token_card_id,
+							tprefix + ".effects[" + std::to_string(ej) + "].token_card_id");
+					}
+				}
 			}
 		}
 	}
@@ -1536,41 +1595,7 @@ namespace manaclub::game::codec
 					"Resume snapshot field 'match_state.modifiers' conflicts: " + conflict_reason);
 			}
 		}
-		for (std::size_t p = 0; p < 2u; ++p)
-		{
-			const rules::MatchSideOverrides& ov = state.config.overrides.sides[p];
-			const std::string side_prefix =
-				"match_state.overrides.sides[" + std::to_string(p) + "]";
-			if (ov.starting_life.has_value() && *ov.starting_life < 1)
-			{
-				throw std::runtime_error(
-					"Resume snapshot field '" + side_prefix + ".starting_life' must be >= 1.");
-			}
-			if (ov.starting_hand_size.has_value() && *ov.starting_hand_size < 0)
-			{
-				throw std::runtime_error(
-					"Resume snapshot field '" + side_prefix + ".starting_hand_size' must be >= 0.");
-			}
-			for (std::size_t ei = 0; ei < ov.emblems.size(); ++ei)
-			{
-				const rules::EmblemDef& emb = ov.emblems[ei];
-				const std::string emb_prefix = side_prefix + ".emblems[" + std::to_string(ei) + "]";
-				for (std::size_t ti = 0; ti < emb.triggers.size(); ++ti)
-				{
-					const rules::TriggerDef& trig = emb.triggers[ti];
-					const std::string tprefix = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
-					require_optional_card(
-						pack, trig.effect.token_card_id, tprefix + ".effect.token_card_id");
-					for (std::size_t ej = 0; ej < trig.effects.size(); ++ej)
-					{
-						require_optional_card(
-							pack,
-							trig.effects[ej].token_card_id,
-							tprefix + ".effects[" + std::to_string(ej) + "].token_card_id");
-					}
-				}
-			}
-		}
+		validate_rule_overrides(state.config.overrides, pack, "match_state.overrides");
 		if (state.next_command_seq < 1)
 		{
 			throw std::runtime_error(
@@ -1781,14 +1806,14 @@ namespace manaclub::game::codec
 		for (std::size_t i = 0; i < state.combat.attackers.size(); ++i)
 		{
 			const int id = state.combat.attackers[i];
-			const rules::Permanent* atk = rules::find_permanent(state, id);
-			if (atk == nullptr)
+			if (id <= 0 || id >= state.next_instance_id)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
-					"]' references unknown permanent id " + std::to_string(id) + ".");
+					"]' has out-of-bounds permanent id " + std::to_string(id) + ".");
 			}
-			if (atk->controller != state.active_player)
+			const rules::Permanent* atk = rules::find_permanent(state, id);
+			if (atk != nullptr && atk->controller != state.active_player)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
@@ -1801,26 +1826,33 @@ namespace manaclub::game::codec
 					"]' duplicates permanent id " + std::to_string(id) + ".");
 			}
 		}
+		std::set<int> blocked_ids;
 		for (std::size_t i = 0; i < state.combat.blocked_attackers.size(); ++i)
 		{
 			const int id = state.combat.blocked_attackers[i];
-			if (!perm_ids.contains(id) || !attacker_ids.contains(id))
+			if (!attacker_ids.contains(id))
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.combat.blocked_attackers[" +
 					std::to_string(i) + "]' references non-attacker permanent id " +
 					std::to_string(id) + ".");
 			}
+			if (!blocked_ids.insert(id).second)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.blocked_attackers[" +
+					std::to_string(i) + "]' duplicates permanent id " + std::to_string(id) + ".");
+			}
 		}
 		std::set<int> unordered_ids;
 		for (std::size_t i = 0; i < state.combat.unordered_attackers.size(); ++i)
 		{
 			const int id = state.combat.unordered_attackers[i];
-			if (!perm_ids.contains(id) || !attacker_ids.contains(id))
+			if (!blocked_ids.contains(id))
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.combat.unordered_attackers[" +
-					std::to_string(i) + "]' references non-attacker permanent id " +
+					std::to_string(i) + "]' references non-blocked attacker permanent id " +
 					std::to_string(id) + ".");
 			}
 			if (!unordered_ids.insert(id).second)
@@ -1833,11 +1865,11 @@ namespace manaclub::game::codec
 		for (std::size_t i = 0; i < state.combat.dealt_first_strike.size(); ++i)
 		{
 			const int id = state.combat.dealt_first_strike[i];
-			if (!perm_ids.contains(id))
+			if (id <= 0 || id >= state.next_instance_id)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.combat.dealt_first_strike[" +
-					std::to_string(i) + "]' references unknown permanent id " +
+					std::to_string(i) + "]' has out-of-bounds permanent id " +
 					std::to_string(id) + ".");
 			}
 		}
@@ -1846,14 +1878,15 @@ namespace manaclub::game::codec
 		{
 			const rules::BlockAssignment& block = state.combat.blocks[i];
 			const std::string prefix = "match_state.combat.blocks[" + std::to_string(i) + "]";
-			const rules::Permanent* blk = rules::find_permanent(state, block.blocker_id);
-			if (blk == nullptr)
+			if (block.blocker_id <= 0 || block.blocker_id >= state.next_instance_id)
 			{
 				throw std::runtime_error(
-					"Resume snapshot field '" + prefix + ".blocker_id' references unknown permanent id " +
+					"Resume snapshot field '" + prefix +
+					".blocker_id' has out-of-bounds permanent id " +
 					std::to_string(block.blocker_id) + ".");
 			}
-			if (blk->controller != 1 - state.active_player)
+			const rules::Permanent* blk = rules::find_permanent(state, block.blocker_id);
+			if (blk != nullptr && blk->controller != 1 - state.active_player)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix +
@@ -1865,11 +1898,12 @@ namespace manaclub::game::codec
 					"Resume snapshot field '" + prefix + ".blocker_id' duplicates blocker id " +
 					std::to_string(block.blocker_id) + ".");
 			}
-			if (!perm_ids.contains(block.attacker_id) || !attacker_ids.contains(block.attacker_id))
+			if (!blocked_ids.contains(block.attacker_id))
 			{
 				throw std::runtime_error(
-					"Resume snapshot field '" + prefix + ".attacker_id' references non-attacker permanent id " +
-					std::to_string(block.attacker_id) + ".");
+					"Resume snapshot field '" + prefix +
+					".attacker_id' references attacker permanent id " +
+					std::to_string(block.attacker_id) + " missing from blocked_attackers.");
 			}
 			if (block.blocker_id == block.attacker_id)
 			{
@@ -1878,6 +1912,24 @@ namespace manaclub::game::codec
 					std::to_string(block.blocker_id) + " as blocker and attacker.");
 			}
 		}
+
+		auto has_emblem_id = [&state](int controller, std::string_view emblem_id) noexcept
+		{
+			if (controller < 0 || controller > 1)
+			{
+				return false;
+			}
+			const auto& emblems =
+				state.config.overrides.sides[static_cast<std::size_t>(controller)].emblems;
+			for (const rules::EmblemDef& emblem : emblems)
+			{
+				if (emblem.id == emblem_id || (emblem.id.empty() && emblem_id == "emblem"))
+				{
+					return true;
+				}
+			}
+			return false;
+		};
 
 		std::set<int> stack_ids;
 		for (std::size_t i = 0; i < state.stack.size(); ++i)
@@ -1905,7 +1957,14 @@ namespace manaclub::game::codec
 			max_stack_id_used = std::max(max_stack_id_used, item.stack_id);
 			validate_target(item.target, prefix + ".target");
 			validate_target(item.secondary_target, prefix + ".secondary_target");
-			require_optional_card(pack, item.card_id, prefix + ".card_id");
+			const bool is_emblem_stack_trigger =
+				item.kind == rules::StackItemKind::triggered_ability &&
+				item.source_permanent_id == 0 &&
+				has_emblem_id(item.controller, item.card_id);
+			if (!is_emblem_stack_trigger)
+			{
+				require_optional_card(pack, item.card_id, prefix + ".card_id");
+			}
 			require_optional_card(pack, item.target_card_id, prefix + ".target_card_id");
 			require_optional_card(
 				pack, item.trigger_effect.token_card_id, prefix + ".trigger_effect.token_card_id");
@@ -1935,7 +1994,13 @@ namespace manaclub::game::codec
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
 			}
-			require_optional_card(pack, trig.source_card_id, prefix + ".source_card_id");
+			const bool is_emblem_pending_trigger =
+				trig.source_permanent_id == 0 &&
+				has_emblem_id(trig.controller, trig.source_card_id);
+			if (!is_emblem_pending_trigger)
+			{
+				require_optional_card(pack, trig.source_card_id, prefix + ".source_card_id");
+			}
 			require_optional_card(pack, trig.effect.token_card_id, prefix + ".effect.token_card_id");
 			for (std::size_t j = 0; j < trig.extra_effects.size(); ++j)
 			{

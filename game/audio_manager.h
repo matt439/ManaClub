@@ -86,6 +86,10 @@ namespace manaclub::game
 		void play_sfx(SfxId id, float volume = 1.0f, float pitch = 0.0f);
 		void request_bgm(BgmTrack track);
 		BgmTrack desired_track() const noexcept { return this->desired_.track; }
+		labrador::AudioResources::MusicHandle desired_override_handle() const noexcept
+		{
+			return this->desired_.override_handle;
+		}
 		void request_music(
 			labrador::AudioResources::MusicHandle handle,
 			BgmTrack fallback_track = BgmTrack::club);

@@ -10,6 +10,13 @@ namespace manaclub::rules
 
 	namespace internal
 	{
+		// Defined in rules/match_combat_sba.cpp; forward-declared locally to keep
+		// edits scoped to match_stack.cpp and match_combat_sba.cpp.
+		void run_state_based_actions_collect_triggers(
+			MatchState& state,
+			const CardCatalog& catalog,
+			std::vector<TriggerSource>& out_triggers);
+
 		void move_spell_to_post_stack_zone(
 			MatchState& state,
 			const CardCatalog& catalog,
@@ -100,8 +107,8 @@ namespace manaclub::rules
 				(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
 
 				// Do NOT move triggered abilities to any graveyard.
+				run_state_based_actions_collect_triggers(state, catalog, triggers);
 				enqueue_triggers(state, catalog, triggers);
-				check_state_based_actions(state, catalog);
 				flush_pending_triggers(state, catalog);
 				if (!match_over(state))
 				{
@@ -135,8 +142,8 @@ namespace manaclub::rules
 					ctx.is_spell = false;
 					ctx.source_def = src_def;
 					(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+					run_state_based_actions_collect_triggers(state, catalog, triggers);
 					enqueue_triggers(state, catalog, triggers);
-					check_state_based_actions(state, catalog);
 					flush_pending_triggers(state, catalog);
 					return;
 				}
@@ -196,8 +203,8 @@ namespace manaclub::rules
 				enter_opts.summoning_sick = true;
 				enter_opts.count_summon = true;
 				(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+				run_state_based_actions_collect_triggers(state, catalog, entered);
 				enqueue_triggers(state, catalog, entered);
-				check_state_based_actions(state, catalog);
 				flush_pending_triggers(state, catalog);
 				return;
 			}
@@ -212,10 +219,9 @@ namespace manaclub::rules
 				}
 				std::vector<TriggerSource> entered;
 				EnterBattlefieldOptions enter_opts;
-				enter_opts.count_summon = true;
 				(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+				run_state_based_actions_collect_triggers(state, catalog, entered);
 				enqueue_triggers(state, catalog, entered);
-				check_state_based_actions(state, catalog);
 				flush_pending_triggers(state, catalog);
 				return;
 			}
@@ -235,8 +241,8 @@ namespace manaclub::rules
 					EnterBattlefieldOptions enter_opts;
 					enter_opts.attached_to = item.target.id;
 					(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+					run_state_based_actions_collect_triggers(state, catalog, entered);
 					enqueue_triggers(state, catalog, entered);
-					check_state_based_actions(state, catalog);
 					flush_pending_triggers(state, catalog);
 					return;
 				}
@@ -252,11 +258,12 @@ namespace manaclub::rules
 				std::vector<TriggerSource> entered;
 				EnterBattlefieldOptions enter_opts;
 				enter_opts.is_saga_entry = entering_is_saga;
-				enter_opts.count_summon = true;
 				const Permanent* entered_perm =
 					enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
 				const int entered_id = (entered_perm != nullptr) ? entered_perm->instance_id : 0;
 				const Permanent perm_copy = (entered_perm != nullptr) ? *entered_perm : Permanent{};
+				const std::size_t pending_before = state.pending_triggers.size();
+				run_state_based_actions_collect_triggers(state, catalog, entered);
 				enqueue_triggers(state, catalog, entered);
 				if (entering_is_saga && entered_id > 0)
 				{
@@ -283,8 +290,24 @@ namespace manaclub::rules
 						}
 					}
 				}
+				if (entering_is_saga && state.pending_triggers.size() > pending_before)
+				{
+					const int active = state.active_player;
+					std::stable_sort(
+						state.pending_triggers.begin() + static_cast<std::ptrdiff_t>(pending_before),
+						state.pending_triggers.end(),
+						[active](const PendingTrigger& a, const PendingTrigger& b) noexcept
+						{
+							const int group_a = (a.controller == active) ? 0 : 1;
+							const int group_b = (b.controller == active) ? 0 : 1;
+							if (group_a != group_b)
+							{
+								return group_a < group_b;
+							}
+							return a.source_permanent_id < b.source_permanent_id;
+						});
+				}
 				flush_pending_triggers(state, catalog);
-				check_state_based_actions(state, catalog);
 				return;
 			}
 
@@ -312,8 +335,8 @@ namespace manaclub::rules
 			move_spell_to_post_stack_zone(state, catalog, item);
 			if (!seq_result.fizzled)
 			{
+				run_state_based_actions_collect_triggers(state, catalog, triggers);
 				enqueue_triggers(state, catalog, triggers);
-				check_state_based_actions(state, catalog);
 				flush_pending_triggers(state, catalog);
 			}
 		}
@@ -406,6 +429,16 @@ namespace manaclub::rules
 			check_state_based_actions(state, catalog);
 			if (match_over(state))
 			{
+				return;
+			}
+			// If cleanup SBAs queued triggers or a pending choice, pause turn transition
+			// in Turn N's Phase::end (a valid priority window while match_setup.cpp blocks
+			// priority in Phase::cleanup) so cleanup triggers resolve before Turn N+1 starts.
+			if (!state.stack.empty() || !state.pending_triggers.empty() || state.has_pending_choice())
+			{
+				state.phase = Phase::end;
+				state.priority_player = state.active_player;
+				state.consecutive_passes = 0;
 				return;
 			}
 
@@ -534,13 +567,64 @@ namespace manaclub::rules
 			return false;
 		}
 
+		bool is_self_graveyard_target(
+			const PlayerState& ps,
+			std::size_t zone_index,
+			const Target& target) noexcept
+		{
+			if (target.kind != TargetKind::graveyard_card)
+			{
+				return false;
+			}
+			const std::optional<std::size_t> gy_idx =
+				find_graveyard_index_by_target(ps, target.id);
+			return gy_idx.has_value() && *gy_idx == zone_index;
+		}
+
+		std::optional<std::vector<PlannedLandTap>> plan_auto_tap_excluding_perm(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& cost,
+			int exclude_perm_id)
+		{
+			if (exclude_perm_id <= 0)
+			{
+				return plan_auto_tap_detailed(state, catalog, player, cost);
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			if (current.mana_pool.can_pay(cost))
+			{
+				return std::vector<PlannedLandTap>{};
+			}
+			const Permanent* excl = find_permanent(state, exclude_perm_id);
+			if (excl == nullptr || excl->controller != player || excl->tapped)
+			{
+				return plan_auto_tap_detailed(state, catalog, player, cost);
+			}
+			const CardDef* excl_def = catalog.find(excl->card_id);
+			if (excl_def == nullptr || excl_def->type != CardType::land ||
+				card_mana_colors(*excl_def).empty())
+			{
+				return plan_auto_tap_detailed(state, catalog, player, cost);
+			}
+			MatchState temp_state;
+			copy_for_sim(state, temp_state);
+			if (Permanent* temp_perm = find_permanent(temp_state, exclude_perm_id))
+			{
+				temp_perm->tapped = true;
+			}
+			return plan_auto_tap_detailed(temp_state, catalog, player, cost);
+		}
+
 		CastBlockReason diagnose_effect_list_with_base(
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int player,
 			const ManaCost& base_cost,
 			const std::vector<SpellEffect>& eff_list,
-			const CardDef* card)
+			const CardDef* card,
+			std::optional<std::size_t> excluded_gy_index = std::nullopt)
 		{
 			for (const SpellEffect& eff : eff_list)
 			{
@@ -607,8 +691,19 @@ namespace manaclub::rules
 				{
 					return CastBlockReason::no_legal_target;
 				}
-				const std::vector<Target> targets =
+				std::vector<Target> targets =
 					legal_targets_for_effect(state, catalog, player, *primary, card);
+				if (excluded_gy_index.has_value())
+				{
+					const PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+					targets.erase(
+						std::remove_if(targets.begin(), targets.end(),
+							[&ps, gy_idx = *excluded_gy_index](const Target& t) noexcept
+							{
+								return is_self_graveyard_target(ps, gy_idx, t);
+							}),
+						targets.end());
+				}
 				if (targets.empty())
 				{
 					return CastBlockReason::no_legal_target;
@@ -736,6 +831,9 @@ namespace manaclub::rules
 
 				if (def->type == CardType::sorcery || def->type == CardType::instant)
 				{
+					const std::optional<std::size_t> excluded_gy_index = is_flashback
+						? std::optional<std::size_t>(zone_index)
+						: std::nullopt;
 					if (!def->modal_options.empty())
 					{
 						bool any_token_ok = false;
@@ -745,7 +843,8 @@ namespace manaclub::rules
 							const std::vector<SpellEffect> eff_list =
 								mode_effects(*def, static_cast<int>(m));
 							const CastBlockReason r =
-								diagnose_effect_list_with_base(state, catalog, player, base_cost, eff_list, def);
+								diagnose_effect_list_with_base(
+									state, catalog, player, base_cost, eff_list, def, excluded_gy_index);
 							if (r == CastBlockReason::none)
 							{
 								return CastBlockReason::none;
@@ -768,7 +867,8 @@ namespace manaclub::rules
 							: CastBlockReason::no_legal_target;
 					}
 					const std::vector<SpellEffect> eff_list = resolved_effects(def->effect, def->effects);
-					return diagnose_effect_list_with_base(state, catalog, player, base_cost, eff_list, def);
+					return diagnose_effect_list_with_base(
+						state, catalog, player, base_cost, eff_list, def, excluded_gy_index);
 				}
 
 				const ManaCost total =
@@ -867,6 +967,7 @@ namespace manaclub::rules
 					if (primary != nullptr && effect_requires_target(*primary))
 					{
 						if (!is_valid_effect_target(state, catalog, player, *primary, options.target, def) ||
+							(is_flashback && is_self_graveyard_target(current, zone_index, options.target)) ||
 							options.secondary_target.kind != TargetKind::none)
 						{
 							return false;
@@ -896,6 +997,7 @@ namespace manaclub::rules
 				else
 				{
 					if (!is_valid_target(state, catalog, player, *def, options.target) ||
+						(is_flashback && is_self_graveyard_target(current, zone_index, options.target)) ||
 						options.secondary_target.kind != TargetKind::none)
 					{
 						return false;
@@ -946,7 +1048,7 @@ namespace manaclub::rules
 			{
 				const std::optional<std::size_t> gy_idx =
 					find_graveyard_index_by_target(current, resolved_target.id);
-				if (!gy_idx.has_value())
+				if (!gy_idx.has_value() || (is_flashback && *gy_idx == zone_index))
 				{
 					return false;
 				}
@@ -1092,11 +1194,6 @@ namespace manaclub::rules
 			append_log(state,
 				player_label(player) + (is_flashback ? " flashbacks " : " casts ") + spell_name);
 
-			if (!cost_death_triggers.empty())
-			{
-				enqueue_triggers(state, catalog, cost_death_triggers);
-			}
-
 			std::vector<TriggerSource> cast_triggers;
 			if (def != nullptr)
 			{
@@ -1143,17 +1240,27 @@ namespace manaclub::rules
 					}
 				}
 			}
-			if (!cast_triggers.empty())
+			std::vector<TriggerSource> combined_triggers;
+			combined_triggers.reserve(cost_death_triggers.size() + cast_triggers.size());
+			for (TriggerSource& src : cost_death_triggers)
 			{
-				enqueue_triggers(state, catalog, cast_triggers);
+				combined_triggers.push_back(std::move(src));
 			}
-			if (!state.pending_triggers.empty())
+			for (TriggerSource& src : cast_triggers)
+			{
+				combined_triggers.push_back(std::move(src));
+			}
+			if (add_cost.kind == AdditionalCostKind::sacrifice_creature || !combined_triggers.empty())
+			{
+				run_state_based_actions_collect_triggers(state, catalog, combined_triggers);
+			}
+			if (!match_over(state) && !combined_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, combined_triggers);
+			}
+			if (!match_over(state) && !state.pending_triggers.empty())
 			{
 				flush_pending_triggers(state, catalog);
-			}
-			if (!cost_death_triggers.empty())
-			{
-				check_state_based_actions(state, catalog);
 			}
 			MatchCommand cmd;
 			cmd.turn_number = pre_turn;
@@ -1538,31 +1645,39 @@ namespace manaclub::rules
 				return false;
 			}
 		}
-		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
-		if (primary != nullptr && effect_requires_target(*primary))
+		try
 		{
-			if (!has_legal_effect_target(state, catalog, player, *primary, def))
+			const int exclude_perm_id = ab.tap ? perm_id : 0;
+			const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+			if (primary != nullptr && effect_requires_target(*primary))
+			{
+				if (!has_legal_effect_target(state, catalog, player, *primary, def))
+				{
+					return false;
+				}
+				const std::vector<Target> targets =
+					legal_targets_for_ability(state, catalog, player, perm_id, ability_index);
+				for (const Target& t : targets)
+				{
+					const ManaCost total = effective_ability_cost(state, catalog, player, ab, t, def);
+					if (plan_auto_tap_excluding_perm(state, catalog, player, total, exclude_perm_id).has_value())
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			const ManaCost total = effective_ability_cost(state, catalog, player, ab, {}, def);
+			if (!plan_auto_tap_excluding_perm(state, catalog, player, total, exclude_perm_id).has_value())
 			{
 				return false;
 			}
-			const std::vector<Target> targets =
-				legal_targets_for_ability(state, catalog, player, perm_id, ability_index);
-			for (const Target& t : targets)
-			{
-				const ManaCost total = effective_ability_cost(state, catalog, player, ab, t, def);
-				if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
-				{
-					return true;
-				}
-			}
-			return false;
+			return true;
 		}
-		const ManaCost total = effective_ability_cost(state, catalog, player, ab, {}, def);
-		if (!plan_auto_tap_detailed(state, catalog, player, total).has_value())
+		catch (...)
 		{
 			return false;
 		}
-		return true;
 	}
 
 	std::vector<Target> legal_targets_for_ability(
@@ -1645,7 +1760,9 @@ namespace manaclub::rules
 		}
 
 		const ManaCost total_cost = effective_ability_cost(state, catalog, player, ab, target, def);
-		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, total_cost);
+		const int exclude_perm_id = ab.tap ? perm_id : 0;
+		const auto tap_plan =
+			plan_auto_tap_excluding_perm(state, catalog, player, total_cost, exclude_perm_id);
 		if (!tap_plan.has_value())
 		{
 			return false;
@@ -1654,6 +1771,10 @@ namespace manaclub::rules
 		ManaPool sim_pool = current.mana_pool;
 		for (const PlannedLandTap& tap : *tap_plan)
 		{
+			if (ab.tap && tap.instance_id == perm_id)
+			{
+				return false;
+			}
 			const Permanent* land = find_permanent(state, tap.instance_id);
 			if (land != nullptr && !land->tapped)
 			{
@@ -1706,7 +1827,7 @@ namespace manaclub::rules
 		}
 
 		perm = find_permanent(state, perm_id);
-		if (perm == nullptr)
+		if (perm == nullptr || (ab.tap && perm->tapped))
 		{
 			return false;
 		}
@@ -1750,30 +1871,45 @@ namespace manaclub::rules
 		{
 			const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
 			std::vector<ManaColor> colors_added;
+			int colorless_added = 0;
 			for (const SpellEffect& eff : eff_list)
 			{
-				if (eff.kind == EffectKind::add_mana && eff.mana_color.has_value() && eff.amount > 0)
+				if (eff.kind == EffectKind::add_mana && eff.amount > 0)
 				{
-					current.mana_pool.add(*eff.mana_color, eff.amount);
-					for (int k = 0; k < eff.amount; ++k)
+					if (eff.mana_color.has_value())
 					{
-						colors_added.push_back(*eff.mana_color);
+						current.mana_pool.add(*eff.mana_color, eff.amount);
+						for (int k = 0; k < eff.amount; ++k)
+						{
+							colors_added.push_back(*eff.mana_color);
+						}
+					}
+					else
+					{
+						current.mana_pool.add_colorless(eff.amount);
+						colorless_added += eff.amount;
 					}
 				}
 			}
 			append_log(state, player_label(player) + " taps " + src_name + " for mana");
-			if (!death_triggers.empty())
+			if (!death_triggers.empty() || ab.sacrifice_self)
 			{
-				enqueue_triggers(state, catalog, death_triggers);
-				check_state_based_actions(state, catalog);
-				flush_pending_triggers(state, catalog);
+				run_state_based_actions_collect_triggers(state, catalog, death_triggers);
+				if (!match_over(state) && !death_triggers.empty())
+				{
+					enqueue_triggers(state, catalog, death_triggers);
+				}
+				if (!match_over(state) && !state.pending_triggers.empty())
+				{
+					flush_pending_triggers(state, catalog);
+				}
 			}
 			else if (undoable_mana_ability && state.rng_state == prev_rng)
 			{
 				current.manual_mana_taps.push_back(ManualManaTap{
 					perm_id,
 					colors_added,
-					0,
+					colorless_added,
 					false,
 					static_cast<int>(ability_index) });
 
@@ -1786,6 +1922,7 @@ namespace manaclub::rules
 				undo.prev_activated_mask = prev_activated_mask;
 				undo.auto_tapped_perm_ids = std::move(auto_tapped_perm_ids);
 				undo.colors_added = std::move(colors_added);
+				undo.colorless_added = colorless_added;
 				undo.prev_mana_pool = prev_mana_pool;
 				undo.prev_consecutive_passes = prev_passes;
 				undo.rng_state_snapshot = state.rng_state;
@@ -1819,11 +1956,17 @@ namespace manaclub::rules
 		state.consecutive_passes = 0;
 		state.priority_player = player;
 		append_log(state, player_label(player) + " activates " + src_name + " (" + ab.label + ")");
-		if (!death_triggers.empty())
+		if (!death_triggers.empty() || ab.sacrifice_self)
 		{
-			enqueue_triggers(state, catalog, death_triggers);
-			check_state_based_actions(state, catalog);
-			flush_pending_triggers(state, catalog);
+			run_state_based_actions_collect_triggers(state, catalog, death_triggers);
+			if (!match_over(state) && !death_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, death_triggers);
+			}
+			if (!match_over(state) && !state.pending_triggers.empty())
+			{
+				flush_pending_triggers(state, catalog);
+			}
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -1918,7 +2061,7 @@ namespace manaclub::rules
 		if (!state.stack.empty())
 		{
 			resolve_top_stack_item(state, catalog);
-			if (!match_over(state) && !needs_trigger_target(state))
+			if (!match_over(state))
 			{
 				state.priority_player = state.active_player;
 			}
@@ -1972,6 +2115,12 @@ namespace manaclub::rules
 				state.phase = Phase::combat_blockers;
 				state.combat.blockers_declared = false;
 				state.priority_player = 1 - state.active_player;
+			}
+			else if (any_phase_stop_armed(state, Phase::combat_blockers))
+			{
+				state.phase = Phase::combat_blockers;
+				state.combat.blockers_declared = true;
+				state.priority_player = state.active_player;
 			}
 			else
 			{
@@ -2045,13 +2194,13 @@ namespace manaclub::rules
 						"sacrificed (end step)", &watchers);
 				}
 			}
-			if (!end_triggers.empty())
-			{
-				enqueue_triggers(state, catalog, end_triggers);
-			}
 			if (!sac_ids.empty() && !match_over(state))
 			{
-				check_state_based_actions(state, catalog);
+				run_state_based_actions_collect_triggers(state, catalog, end_triggers);
+			}
+			if (!end_triggers.empty() && !match_over(state))
+			{
+				enqueue_triggers(state, catalog, end_triggers);
 			}
 			if (!state.pending_triggers.empty() && !match_over(state))
 			{

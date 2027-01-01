@@ -110,6 +110,7 @@ namespace manaclub::rules
 		int priority_player = 0;
 		std::uint64_t command_seq = 0;
 		std::size_t stack_size = 0;
+		std::uint64_t state_fingerprint = 0;
 		int sims_executed = 0;
 		int instant_sims_executed = 0;
 		std::size_t candidate_count = 0;
@@ -149,6 +150,7 @@ namespace manaclub::rules
 			this->priority_player = 0;
 			this->command_seq = 0;
 			this->stack_size = 0;
+			this->state_fingerprint = 0;
 			this->sims_executed = 0;
 			this->instant_sims_executed = 0;
 			this->candidate_count = 0;
@@ -176,6 +178,9 @@ namespace manaclub::rules
 		int ai_player,
 		AiDifficulty difficulty = AiDifficulty::veteran) noexcept;
 
+	// Advances `job` by up to `max_sims_per_tick` lookahead simulations.
+	// Automatically restarts `job` if `state` mutated since begin_ai_think()
+	// (including mid-phase changes when state.record_commands is false).
 	bool step_ai_think(
 		AiThinkJob& job,
 		const MatchState& state,

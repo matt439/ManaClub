@@ -22,6 +22,7 @@ namespace manaclub::world
 	inline constexpr std::size_t max_deck_code_payload_bytes = 4096;
 	inline constexpr std::size_t max_slug_length = 64;
 	inline constexpr std::size_t max_tutorial_hint_length = 46;
+	inline constexpr int max_total_deck_cards_cap = 10000;
 
 	enum class PackDiagnosticSeverity : std::uint8_t
 	{
@@ -176,9 +177,9 @@ namespace manaclub::world
 
 	struct DuplicateRefundConfig
 	{
-		int common = 10;
-		int uncommon = 25;
-		int rare = 50;
+		int common = 8;
+		int uncommon = 20;
+		int rare = 40;
 	};
 
 	struct SinglesPricing
@@ -255,11 +256,12 @@ namespace manaclub::world
 	// Validates a strict ASCII slug ([a-z0-9_-]+, length 1..64; rejects '.', '..', '/', '\', ':').
 	bool is_valid_slug(std::string_view slug) noexcept;
 
-	// True for basic lands (land type producing at most one color with consistent
-	// produces / produces_colors fields).
+	// True for basic lands (non-token, non-enters_tapped land without the
+	// "Nonbasic" subtype producing exactly one mana color).
 	bool is_basic_land(const rules::CardDef& card) noexcept;
 
-	// Returns the maximum total cards permitted in a deck (max(250, min_deck_size * 4)).
+	// Returns the maximum total cards permitted in a deck
+	// (clamp(min_deck_size * 4, 250, max_total_deck_cards_cap)).
 	int max_total_deck_cards(const PackData& pack) noexcept;
 
 	const rules::CardDef* find_card(const PackData& pack, std::string_view card_id) noexcept;

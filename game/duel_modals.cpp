@@ -470,22 +470,20 @@ namespace manaclub::game
 			return act;
 		}
 
-		if (spec.has_tabs && (tab_prev || (back && shift_held)))
+		if (spec.has_tabs && (tab_prev || tab_next || back))
 		{
-			state.owner = 0;
+			const int next_owner = (tab_prev || (back && shift_held))
+				? 0
+				: (tab_next ? 1 : ((state.owner == 0) ? 1 : 0));
+			state.owner = next_owner;
 			state.page = 0;
 			state.cursor = 0;
+			if (state.focus == PagedListFocus::tab_you || state.focus == PagedListFocus::tab_opp)
+			{
+				state.focus = (next_owner == 0) ? PagedListFocus::tab_you : PagedListFocus::tab_opp;
+			}
 			act.kind = PagedListActionKind::tab_changed;
-			act.owner = 0;
-			return act;
-		}
-		if (spec.has_tabs && (tab_next || back))
-		{
-			state.owner = 1;
-			state.page = 0;
-			state.cursor = 0;
-			act.kind = PagedListActionKind::tab_changed;
-			act.owner = 1;
+			act.owner = next_owner;
 			return act;
 		}
 

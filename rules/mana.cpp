@@ -14,6 +14,13 @@ namespace manaclub::rules
 			'W', 'U', 'B', 'R', 'G'
 		};
 
+		int clamp_int64_to_int(std::int64_t value) noexcept
+		{
+			constexpr std::int64_t min_int = std::numeric_limits<int>::min();
+			constexpr std::int64_t max_int = std::numeric_limits<int>::max();
+			return static_cast<int>(std::clamp(value, min_int, max_int));
+		}
+
 		int parse_symbol_index(char ch)
 		{
 			switch (ch)
@@ -53,17 +60,28 @@ namespace manaclub::rules
 
 	int ManaCost::total() const noexcept
 	{
-		int sum = this->generic;
+		std::int64_t sum = static_cast<std::int64_t>(this->generic);
 		for (const int count : this->colored)
 		{
-			sum += count;
+			sum += static_cast<std::int64_t>(count);
 		}
-		return sum;
+		return clamp_int64_to_int(sum);
 	}
 
 	bool ManaCost::empty() const noexcept
 	{
-		return this->total() == 0;
+		if (this->generic != 0)
+		{
+			return false;
+		}
+		for (const int count : this->colored)
+		{
+			if (count != 0)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	ManaCost parse_mana_cost(std::string_view text)
@@ -88,6 +106,7 @@ namespace manaclub::rules
 			cost.generic = value;
 		}
 
+		std::int64_t total_mana = static_cast<std::int64_t>(cost.generic);
 		while (index < text.size())
 		{
 			const int symbol_index = parse_symbol_index(text[index]);
@@ -103,7 +122,13 @@ namespace manaclub::rules
 				throw std::invalid_argument(
 					"Mana cost '" + std::string(text) + "' overflows colored mana.");
 			}
+			if (total_mana >= std::numeric_limits<int>::max())
+			{
+				throw std::invalid_argument(
+					"Mana cost '" + std::string(text) + "' overflows total mana.");
+			}
 			++slot;
+			++total_mana;
 			++index;
 		}
 
@@ -124,7 +149,10 @@ namespace manaclub::rules
 		}
 		for (std::size_t i = 0; i < mana_color_count; ++i)
 		{
-			result.append(static_cast<std::size_t>(cost.colored[i]), color_chars[i]);
+			if (cost.colored[i] > 0)
+			{
+				result.append(static_cast<std::size_t>(cost.colored[i]), color_chars[i]);
+			}
 		}
 		return result;
 	}
@@ -135,7 +163,9 @@ namespace manaclub::rules
 		{
 			throw std::invalid_argument("ManaPool::add amount must be non-negative.");
 		}
-		this->colored[color_index(color)] += amount;
+		int& slot = this->colored[color_index(color)];
+		slot = clamp_int64_to_int(
+			static_cast<std::int64_t>(slot) + static_cast<std::int64_t>(amount));
 	}
 
 	void ManaPool::add_colorless(int amount)
@@ -145,7 +175,8 @@ namespace manaclub::rules
 			throw std::invalid_argument(
 				"ManaPool::add_colorless amount must be non-negative.");
 		}
-		this->colorless += amount;
+		this->colorless = clamp_int64_to_int(
+			static_cast<std::int64_t>(this->colorless) + static_cast<std::int64_t>(amount));
 	}
 
 	void ManaPool::clear() noexcept
@@ -156,12 +187,12 @@ namespace manaclub::rules
 
 	int ManaPool::total() const noexcept
 	{
-		int sum = this->colorless;
+		std::int64_t sum = static_cast<std::int64_t>(this->colorless);
 		for (const int count : this->colored)
 		{
-			sum += count;
+			sum += static_cast<std::int64_t>(count);
 		}
-		return sum;
+		return clamp_int64_to_int(sum);
 	}
 
 	bool ManaPool::can_pay(const ManaCost& cost) const noexcept
@@ -171,16 +202,18 @@ namespace manaclub::rules
 			return false;
 		}
 
-		int remaining = this->colorless;
+		std::int64_t remaining = static_cast<std::int64_t>(this->colorless);
 		for (std::size_t i = 0; i < mana_color_count; ++i)
 		{
 			if (cost.colored[i] < 0 || this->colored[i] < cost.colored[i])
 			{
 				return false;
 			}
-			remaining += (this->colored[i] - cost.colored[i]);
+			remaining +=
+				static_cast<std::int64_t>(this->colored[i]) -
+				static_cast<std::int64_t>(cost.colored[i]);
 		}
-		return remaining >= cost.generic;
+		return remaining >= static_cast<std::int64_t>(cost.generic);
 	}
 
 	bool ManaPool::pay(const ManaCost& cost) noexcept
@@ -234,9 +267,11 @@ namespace manaclub::rules
 
 		while (generic_left > 0)
 		{
-			int best = -1;
-			std::int64_t best_surplus = 0;
+			std::array<std::size_t, mana_color_count> tied{};
+			std::size_t tied_count = 0;
+			std::int64_t best_surplus = std::numeric_limits<std::int64_t>::min();
 			std::int64_t second_surplus = std::numeric_limits<std::int64_t>::min();
+			int min_colored = std::numeric_limits<int>::max();
 			for (std::size_t i = 0; i < mana_color_count; ++i)
 			{
 				if (this->colored[i] <= 0)
@@ -246,39 +281,57 @@ namespace manaclub::rules
 				const std::int64_t surplus =
 					static_cast<std::int64_t>(this->colored[i]) -
 					static_cast<std::int64_t>(preserve_demand[i]);
-				if (best < 0 || surplus > best_surplus)
+				if (tied_count == 0 || surplus > best_surplus)
 				{
-					if (best >= 0)
+					if (tied_count > 0)
 					{
 						second_surplus = best_surplus;
 					}
-					best = static_cast<int>(i);
 					best_surplus = surplus;
+					tied[0] = i;
+					tied_count = 1;
+					min_colored = this->colored[i];
+				}
+				else if (surplus == best_surplus)
+				{
+					tied[tied_count++] = i;
+					min_colored = std::min(min_colored, this->colored[i]);
 				}
 				else if (surplus > second_surplus)
 				{
 					second_surplus = surplus;
 				}
 			}
-			if (best < 0)
+			if (tied_count == 0)
 			{
 				break;
 			}
-			const auto bi = static_cast<std::size_t>(best);
-			int take = 1;
-			if (second_surplus == std::numeric_limits<std::int64_t>::min())
+			const std::int64_t k = static_cast<std::int64_t>(tied_count);
+			const std::int64_t gap =
+				(second_surplus == std::numeric_limits<std::int64_t>::min())
+					? static_cast<std::int64_t>(min_colored)
+					: (best_surplus - second_surplus);
+			const std::int64_t rounds_cap =
+				std::min(gap, static_cast<std::int64_t>(min_colored));
+			const std::int64_t full_rounds =
+				std::min(rounds_cap, static_cast<std::int64_t>(generic_left) / k);
+			if (full_rounds > 0)
 			{
-				take = std::min(this->colored[bi], generic_left);
+				const int take = static_cast<int>(full_rounds);
+				for (std::size_t t = 0; t < tied_count; ++t)
+				{
+					this->colored[tied[t]] -= take;
+				}
+				generic_left -= static_cast<int>(full_rounds * k);
 			}
-			else if (best_surplus > second_surplus)
+			if (generic_left > 0 && full_rounds < rounds_cap)
 			{
-				const std::int64_t gap = best_surplus - second_surplus;
-				take = static_cast<int>(std::min<std::int64_t>(
-					gap,
-					std::min<std::int64_t>(this->colored[bi], generic_left)));
+				for (std::size_t t = 0; t < tied_count && generic_left > 0; ++t)
+				{
+					--this->colored[tied[t]];
+					--generic_left;
+				}
 			}
-			this->colored[bi] -= take;
-			generic_left -= take;
 		}
 
 		return true;

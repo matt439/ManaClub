@@ -205,7 +205,7 @@ namespace
     {
       "id": "starter_pack",
       "name": "Starter Pack",
-      "price": 90,
+      "price": 130,
       "required_badges": 0,
       "slots": [
         { "rarity": "common", "count": 2, "colors": ["W"] },
@@ -416,9 +416,9 @@ TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core boos
 	CHECK(pack.audio.club_bgm.empty());
 	CHECK(pack.audio.duel_bgm.empty());
 	CHECK(pack.art_sheets.card_art.empty());
-	CHECK(pack.duplicate_refund.common == 10);
-	CHECK(pack.duplicate_refund.uncommon == 25);
-	CHECK(pack.duplicate_refund.rare == 50);
+	CHECK(pack.duplicate_refund.common == 8);
+	CHECK(pack.duplicate_refund.uncommon == 20);
+	CHECK(pack.duplicate_refund.rare == 40);
 	REQUIRE(pack.boosters.size() == 1);
 	CHECK(pack.boosters[0].id == "core_booster");
 	CHECK(pack.clubs[0].required_badges == 0);
@@ -466,7 +466,7 @@ TEST_CASE("synthetic v2 pack loads all additive fields and boosters.json")
 
 	REQUIRE(pack.boosters.size() == 1);
 	CHECK(pack.boosters[0].id == "starter_pack");
-	CHECK(pack.boosters[0].price == 90);
+	CHECK(pack.boosters[0].price == 130);
 	REQUIRE(pack.boosters[0].slots.size() == 3);
 	CHECK(pack.boosters[0].slots[0].colors.size() == 1);
 	CHECK(pack.boosters[0].slots[0].colors[0] == rules::ManaColor::white);

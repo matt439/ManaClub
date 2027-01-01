@@ -86,6 +86,7 @@ namespace manaclub::game
 		float camera_scale = 1.0f;
 		bool player_has_priority = true;
 		rules::PhaseStopMask phase_stops{};
+		bool spectator_mode = false;
 	};
 
 	struct DuelHudLandStripModel

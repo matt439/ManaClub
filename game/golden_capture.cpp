@@ -36,6 +36,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -53,6 +54,8 @@ namespace manaclub::game
 		constexpr int duel_warmup_ticks = 120; // Clears 1.8s toast + 0.15s fade-in deterministically.
 		constexpr float fixed_dt = 1.0f / 60.0f;
 		constexpr int manifest_schema_version = 1;
+		constexpr std::string_view golden_pack_id = "demo";
+		constexpr std::size_t max_golden_png_bytes = 16u * 1024u * 1024u;
 		constexpr double min_variant_diff_pixel_ratio = 0.001;
 		constexpr double min_variant_mean_abs_error = 0.05;
 
@@ -110,6 +113,63 @@ namespace manaclub::game
 			bool passed = true;
 			std::string detail;
 		};
+
+		struct PendingGoldenWrite
+		{
+			std::filesystem::path path;
+			std::vector<unsigned char> bytes;
+		};
+
+		struct ValidatedManifest
+		{
+			int max_channel_diff = 0;
+			double max_diff_pixel_ratio = 0.0;
+			double max_mean_abs_error = 0.0;
+			std::array<std::optional<FrameImage>, golden_frames.size()> reference_frames{};
+		};
+
+		struct StartupExtraPacksDirGuard
+		{
+			std::string previous;
+
+			StartupExtraPacksDirGuard()
+				: previous(startup_extra_packs_dir())
+			{
+				set_startup_extra_packs_dir({});
+			}
+
+			~StartupExtraPacksDirGuard() noexcept
+			{
+				try
+				{
+					set_startup_extra_packs_dir(std::move(this->previous));
+				}
+				catch (...)
+				{
+				}
+			}
+
+			StartupExtraPacksDirGuard(const StartupExtraPacksDirGuard&) = delete;
+			StartupExtraPacksDirGuard& operator=(const StartupExtraPacksDirGuard&) = delete;
+		};
+
+		bool is_lowercase_sha256_hex(std::string_view text) noexcept
+		{
+			if (text.size() != 64u)
+			{
+				return false;
+			}
+			for (const char ch : text)
+			{
+				const bool is_digit = (ch >= '0' && ch <= '9');
+				const bool is_lower_hex = (ch >= 'a' && ch <= 'f');
+				if (!is_digit && !is_lower_hex)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
 
 		// Minimal FIPS 180-4 SHA-256 helper so manifest checksums require zero extra deps.
 		constexpr std::uint32_t rotr32(std::uint32_t x, unsigned n) noexcept
@@ -390,28 +450,73 @@ namespace manaclub::game
 			}
 		}
 
-		FrameImage load_png_rgba(const std::filesystem::path& path)
+		std::vector<unsigned char> read_binary_file_checked(
+			const std::filesystem::path& path,
+			std::size_t max_bytes = max_golden_png_bytes)
 		{
-			std::ifstream in(path, std::ios::binary | std::ios::ate);
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+			const std::string utf8 = labrador::path_to_utf8(path);
+			if (ec)
+			{
+				throw std::runtime_error(
+					"Failed to inspect golden PNG '" + utf8 + "': " + ec.message());
+			}
+			if (st.type() == std::filesystem::file_type::not_found)
+			{
+				throw std::runtime_error(
+					"Golden PNG '" + utf8 + "' is missing.");
+			}
+			if (st.type() == std::filesystem::file_type::symlink)
+			{
+				throw std::runtime_error(
+					"Golden PNG '" + utf8 + "' must not be a symlink.");
+			}
+			if (st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					"Golden PNG '" + utf8 + "' is not a regular file.");
+			}
+
+			std::ifstream in(path, std::ios::binary);
 			if (!in.is_open())
 			{
 				throw std::runtime_error(
-					"Failed to read golden PNG '" + path.string() + "'.");
+					"Failed to read golden PNG '" + utf8 + "'.");
 			}
-			const std::streamsize size = in.tellg();
-			if (size <= 0)
+
+			std::vector<unsigned char> file_bytes;
+			std::vector<char> chunk(64u * 1024u);
+			while (in.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
+				in.gcount() > 0)
+			{
+				const std::size_t got = static_cast<std::size_t>(in.gcount());
+				if (got > max_bytes || file_bytes.size() > max_bytes - got)
+				{
+					throw std::runtime_error(
+						"Golden PNG '" + utf8 + "' exceeds maximum size of " +
+						std::to_string(max_bytes) + " bytes.");
+				}
+				const unsigned char* raw = reinterpret_cast<const unsigned char*>(chunk.data());
+				file_bytes.insert(file_bytes.end(), raw, raw + got);
+			}
+			if (in.bad() || !in.eof())
 			{
 				throw std::runtime_error(
-					"Golden PNG '" + path.string() + "' is empty or unreadable.");
+					"Failed to read bytes from golden PNG '" + utf8 + "'.");
 			}
-			std::vector<unsigned char> file_bytes(static_cast<std::size_t>(size));
-			in.seekg(0, std::ios::beg);
-			in.read(reinterpret_cast<char*>(file_bytes.data()), size);
-			if (!in.good())
+			if (file_bytes.empty())
 			{
 				throw std::runtime_error(
-					"Failed to read bytes from golden PNG '" + path.string() + "'.");
+					"Golden PNG '" + utf8 + "' is empty or unreadable.");
 			}
+			return file_bytes;
+		}
+
+		FrameImage decode_png_rgba(
+			const std::vector<unsigned char>& file_bytes,
+			const std::filesystem::path& path)
+		{
 			FrameImage img;
 			unsigned w = 0u;
 			unsigned h = 0u;
@@ -419,8 +524,24 @@ namespace manaclub::game
 			if (decode_err != 0u)
 			{
 				throw std::runtime_error(
-					"Failed to decode golden PNG '" + path.string() + "': " +
+					"Failed to decode golden PNG '" + labrador::path_to_utf8(path) + "': " +
 					lodepng_error_text(decode_err));
+			}
+			if (w == 0u || h == 0u ||
+				w > static_cast<unsigned>(std::numeric_limits<int>::max()) ||
+				h > static_cast<unsigned>(std::numeric_limits<int>::max()))
+			{
+				throw std::runtime_error(
+					"Golden PNG '" + labrador::path_to_utf8(path) + "' has invalid dimensions.");
+			}
+			const std::size_t max_pixels = std::numeric_limits<std::size_t>::max() / 4u;
+			const std::size_t w_sz = static_cast<std::size_t>(w);
+			const std::size_t h_sz = static_cast<std::size_t>(h);
+			if (w_sz > max_pixels / h_sz || img.rgba.size() != w_sz * h_sz * 4u)
+			{
+				throw std::runtime_error(
+					"Golden PNG '" + labrador::path_to_utf8(path) +
+					"' decoded to an unexpected RGBA buffer size.");
 			}
 			img.width = static_cast<int>(w);
 			img.height = static_cast<int>(h);
@@ -442,15 +563,38 @@ namespace manaclub::game
 			return std::filesystem::current_path() / "out" / "golden_diffs";
 		}
 
-		void validate_manifest_json(const std::filesystem::path& manifest_path)
+		ValidatedManifest validate_manifest_json(
+			const std::filesystem::path& manifest_path,
+			const std::filesystem::path& golden_dir,
+			std::string_view expected_pack_id,
+			const GoldenCaptureConfig& default_config)
 		{
 			std::error_code ec;
-			if (!std::filesystem::exists(manifest_path, ec) || ec)
+			const std::filesystem::file_status st = std::filesystem::symlink_status(manifest_path, ec);
+			const std::string manifest_utf8 = labrador::path_to_utf8(manifest_path);
+			if (ec)
 			{
-				return;
+				throw std::runtime_error(
+					"manifest.json: failed to inspect '" + manifest_utf8 + "': " + ec.message());
 			}
+			if (st.type() == std::filesystem::file_type::not_found)
+			{
+				throw std::runtime_error(
+					"manifest.json is missing at '" + manifest_utf8 + "'.");
+			}
+			if (st.type() == std::filesystem::file_type::symlink)
+			{
+				throw std::runtime_error(
+					"manifest.json must not be a symlink: '" + manifest_utf8 + "'.");
+			}
+			if (st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					"manifest.json is not a regular file: '" + manifest_utf8 + "'.");
+			}
+
 			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				labrador::path_to_utf8(manifest_path), 256u * 1024u, 12u, true);
+				manifest_utf8, 256u * 1024u, 12u, true);
 			const labrador::JsonValue root = doc.root();
 			static constexpr std::array<std::string_view, 4> root_keys = {
 				"schema_version", "pack_id", "tolerance", "frames"
@@ -462,6 +606,20 @@ namespace manaclub::game
 					"manifest.json: field 'schema_version' must equal " +
 					std::to_string(manifest_schema_version) + ".");
 			}
+
+			const std::string manifest_pack_id = root.identifier("pack_id");
+			if (manifest_pack_id != expected_pack_id)
+			{
+				throw std::runtime_error(
+					"manifest.json: field 'pack_id' ('" + manifest_pack_id +
+					"') does not match active pack '" + std::string(expected_pack_id) + "'.");
+			}
+
+			ValidatedManifest result;
+			result.max_channel_diff = default_config.max_channel_diff;
+			result.max_diff_pixel_ratio = default_config.max_diff_pixel_ratio;
+			result.max_mean_abs_error = default_config.max_mean_abs_error;
+
 			if (root.has("tolerance"))
 			{
 				const labrador::JsonValue tol = root.object("tolerance");
@@ -469,16 +627,164 @@ namespace manaclub::game
 					"max_channel_diff", "diff_pixel_ratio", "mean_abs_error"
 				};
 				tol.reject_unknown_keys(tol_keys);
+
+				result.max_channel_diff = tol.integer("max_channel_diff");
+				result.max_diff_pixel_ratio = tol.number_double("diff_pixel_ratio");
+				result.max_mean_abs_error = tol.number_double("mean_abs_error");
+				if (result.max_channel_diff < 0 || result.max_channel_diff > 255)
+				{
+					throw std::runtime_error(
+						"manifest.json: 'tolerance.max_channel_diff' must be in [0, 255].");
+				}
+				if (!std::isfinite(result.max_diff_pixel_ratio) ||
+					result.max_diff_pixel_ratio < 0.0 ||
+					result.max_diff_pixel_ratio > 1.0)
+				{
+					throw std::runtime_error(
+						"manifest.json: 'tolerance.diff_pixel_ratio' must be finite and in [0, 1].");
+				}
+				if (!std::isfinite(result.max_mean_abs_error) ||
+					result.max_mean_abs_error < 0.0 ||
+					result.max_mean_abs_error > 255.0)
+				{
+					throw std::runtime_error(
+						"manifest.json: 'tolerance.mean_abs_error' must be finite and in [0, 255].");
+				}
 			}
+
 			const labrador::JsonValue frames = root.array("frames");
+			if (frames.size() != golden_frames.size())
+			{
+				throw std::runtime_error(
+					"manifest.json: 'frames' count (" + std::to_string(frames.size()) +
+					") does not match expected frame count (" +
+					std::to_string(golden_frames.size()) + ").");
+			}
+
 			static constexpr std::array<std::string_view, 6> frame_keys = {
 				"name", "file", "width", "height", "sha256", "unique_colors"
 			};
+			std::unordered_set<std::string> seen_names;
+			std::unordered_set<std::string> seen_files;
+			std::array<bool, golden_frames.size()> matched{};
+
 			for (std::size_t i = 0; i < frames.size(); ++i)
 			{
-				const labrador::JsonValue entry = frames.at(i);
-				entry.reject_unknown_keys(frame_keys);
+				const labrador::JsonValue frame_node = frames.at(i);
+				frame_node.reject_unknown_keys(frame_keys);
+
+				const std::string frame_name = frame_node.identifier("name");
+				if (!seen_names.insert(frame_name).second)
+				{
+					throw std::runtime_error(
+						"manifest.json: duplicate frame name '" + frame_name + "'.");
+				}
+
+				std::size_t spec_idx = golden_frames.size();
+				for (std::size_t j = 0; j < golden_frames.size(); ++j)
+				{
+					if (golden_frames[j].name == frame_name)
+					{
+						spec_idx = j;
+						break;
+					}
+				}
+				if (spec_idx == golden_frames.size())
+				{
+					throw std::runtime_error(
+						"manifest.json: unknown frame name '" + frame_name + "'.");
+				}
+
+				const GoldenFrameSpec& expected = golden_frames[spec_idx];
+				const std::string frame_file = frame_node.identifier("file");
+				if (!seen_files.insert(frame_file).second)
+				{
+					throw std::runtime_error(
+						"manifest.json: duplicate frame file '" + frame_file + "'.");
+				}
+				if (frame_file != expected.file)
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name + "' field 'file' ('" +
+						frame_file + "') does not match expected '" +
+						std::string(expected.file) + "'.");
+				}
+
+				const int frame_w = frame_node.integer("width");
+				const int frame_h = frame_node.integer("height");
+				if (frame_w != expected.width || frame_h != expected.height)
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name + "' dimensions (" +
+						std::to_string(frame_w) + "x" + std::to_string(frame_h) +
+						") do not match expected (" + std::to_string(expected.width) +
+						"x" + std::to_string(expected.height) + ").");
+				}
+
+				const std::string expected_sha256 = frame_node.identifier("sha256");
+				if (!is_lowercase_sha256_hex(expected_sha256))
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name +
+						"' field 'sha256' must be 64 lowercase hex characters.");
+				}
+
+				const std::uint64_t colors_u64 = frame_node.uinteger64("unique_colors");
+				if (colors_u64 < min_unique_colors ||
+					colors_u64 > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()))
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name +
+						"' field 'unique_colors' is out of range.");
+				}
+				const std::uint32_t expected_colors = static_cast<std::uint32_t>(colors_u64);
+
+				const std::filesystem::path ref_path = golden_dir / frame_file;
+				const std::vector<unsigned char> ref_bytes = read_binary_file_checked(ref_path);
+				const std::string actual_sha256 = sha256_hex(ref_bytes);
+				if (actual_sha256 != expected_sha256)
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name + "' ('" + frame_file +
+						"') sha256 mismatch (manifest=" + expected_sha256 +
+						", file=" + actual_sha256 + ").");
+				}
+
+				FrameImage ref_img = decode_png_rgba(ref_bytes, ref_path);
+				if (ref_img.width != frame_w || ref_img.height != frame_h)
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name + "' ('" + frame_file +
+						"') PNG dimensions (" + std::to_string(ref_img.width) + "x" +
+						std::to_string(ref_img.height) + ") do not match manifest (" +
+						std::to_string(frame_w) + "x" + std::to_string(frame_h) + ").");
+				}
+
+				const std::uint32_t actual_colors = count_unique_colors(ref_img);
+				if (actual_colors != expected_colors)
+				{
+					throw std::runtime_error(
+						"manifest.json: frame '" + frame_name + "' ('" + frame_file +
+						"') unique_colors mismatch (manifest=" +
+						std::to_string(expected_colors) + ", file=" +
+						std::to_string(actual_colors) + ").");
+				}
+
+				matched[spec_idx] = true;
+				result.reference_frames[spec_idx] = std::move(ref_img);
 			}
+
+			for (std::size_t j = 0; j < golden_frames.size(); ++j)
+			{
+				if (!matched[j])
+				{
+					throw std::runtime_error(
+						"manifest.json: missing expected frame '" +
+						std::string(golden_frames[j].name) + "'.");
+				}
+			}
+
+			return result;
 		}
 
 		std::string serialize_manifest(
@@ -915,18 +1221,40 @@ namespace manaclub::game
 			void init() override
 			{
 				ensure_stderr_attached();
-				this->session_ = std::make_shared<GameSession>();
-				this->session_->init(this->app_, false);
-				this->force_deterministic_session(false, world::DisplayFilter::off);
-
-				if (!this->config_.update)
+				try
 				{
-					const std::filesystem::path manifest_path =
-						labrador::path_from_utf8(this->config_.golden_dir) / "manifest.json";
-					validate_manifest_json(manifest_path);
-				}
+					this->session_ = std::make_shared<GameSession>();
+					this->session_->model.include_default_pack_roots = false;
+					this->session_->model.extra_packs_dir.clear();
+					{
+						const StartupExtraPacksDirGuard guard;
+						this->session_->init(this->app_, false);
+					}
+					this->isolate_demo_pack();
+					this->force_deterministic_session(false, world::DisplayFilter::off);
 
-				this->prepare_current_shot();
+					if (!this->config_.update)
+					{
+						const std::filesystem::path golden_dir =
+							labrador::path_from_utf8(this->config_.golden_dir);
+						const std::filesystem::path manifest_path = golden_dir / "manifest.json";
+						ValidatedManifest manifest = validate_manifest_json(
+							manifest_path,
+							golden_dir,
+							this->session_->pack.id,
+							this->config_);
+						this->config_.max_channel_diff = manifest.max_channel_diff;
+						this->config_.max_diff_pixel_ratio = manifest.max_diff_pixel_ratio;
+						this->config_.max_mean_abs_error = manifest.max_mean_abs_error;
+						this->reference_frames_ = std::move(manifest.reference_frames);
+					}
+
+					this->prepare_current_shot();
+				}
+				catch (const std::exception& err)
+				{
+					this->abort_with_error(err.what());
+				}
 			}
 
 			void update(float /*dt*/) override
@@ -1036,7 +1364,7 @@ namespace manaclub::game
 
 			void on_window_size_changed(int width, int height) override
 			{
-				if (this->needs_prepare_)
+				if (this->finished_ || this->needs_prepare_)
 				{
 					return;
 				}
@@ -1051,6 +1379,53 @@ namespace manaclub::game
 			}
 
 		private:
+			void isolate_demo_pack()
+			{
+				if (this->session_->pack.id != golden_pack_id)
+				{
+					const auto demo_it = std::find_if(
+						this->session_->model.available_packs.begin(),
+						this->session_->model.available_packs.end(),
+						[](const StagedPackInfo& info)
+						{
+							return info.id == golden_pack_id && info.valid;
+						});
+					if (demo_it == this->session_->model.available_packs.end())
+					{
+						throw std::runtime_error(
+							"Golden capture requires valid bundled pack 'demo', but loaded '" +
+							this->session_->pack.id + "' and no valid 'demo' pack was found.");
+					}
+					this->session_->switch_pack(std::string(golden_pack_id));
+				}
+
+				if (this->session_->pack.id != golden_pack_id ||
+					this->session_->active_pack_id != golden_pack_id)
+				{
+					throw std::runtime_error(
+						"Golden capture must run with pack 'demo', got '" +
+						this->session_->pack.id + "'.");
+				}
+
+				std::erase_if(
+					this->session_->model.available_packs,
+					[this](const StagedPackInfo& info)
+					{
+						return info.id != golden_pack_id ||
+							!info.valid ||
+							info.dir != this->session_->pack_dir;
+					});
+				if (this->session_->model.available_packs.size() != 1u)
+				{
+					throw std::runtime_error(
+						"Golden capture expected exactly 1 staged 'demo' pack entry, found " +
+						std::to_string(this->session_->model.available_packs.size()) + ".");
+				}
+
+				this->session_->clear_warning();
+				this->session_->clear_status_banner();
+			}
+
 			void force_deterministic_session(bool colorblind, world::DisplayFilter filter)
 			{
 				this->session_->save.reduce_motion = true;
@@ -1140,7 +1515,7 @@ namespace manaclub::game
 					}
 				}
 
-				const std::vector<unsigned char> png_bytes = encode_png_rgba(captured);
+				std::vector<unsigned char> png_bytes = encode_png_rgba(captured);
 				entry.sha256 = sha256_hex(png_bytes);
 
 				const std::filesystem::path golden_dir = labrador::path_from_utf8(this->config_.golden_dir);
@@ -1150,9 +1525,11 @@ namespace manaclub::game
 				{
 					if (problems.empty())
 					{
-						write_binary_file(ref_path, png_bytes);
+						const std::size_t png_size = png_bytes.size();
+						this->pending_writes_.push_back(
+							PendingGoldenWrite{ ref_path, std::move(png_bytes) });
 						std::ostringstream oss;
-						oss << "wrote " << png_bytes.size() << "B, unique_colors="
+						oss << png_size << "B, unique_colors="
 							<< unique_colors << ", sha256=" << entry.sha256.substr(0, 12);
 						entry.detail = oss.str();
 					}
@@ -1165,7 +1542,14 @@ namespace manaclub::game
 				}
 				else
 				{
-					const FrameImage ref = load_png_rgba(ref_path);
+					const std::optional<FrameImage>& cached_ref =
+						this->reference_frames_[this->step_index_];
+					if (!cached_ref.has_value())
+					{
+						throw std::runtime_error(
+							"Missing validated golden reference frame for '" + entry.name + "'.");
+					}
+					const FrameImage& ref = *cached_ref;
 					FrameImage diff_img;
 					const FrameMetrics cmp = compare_images(
 						captured, ref, this->config_.max_channel_diff, &diff_img);
@@ -1248,13 +1632,42 @@ namespace manaclub::game
 			void finalize_and_quit()
 			{
 				this->finished_ = true;
-				if (this->config_.update && this->all_passed_)
+				if (this->config_.update)
 				{
-					const std::filesystem::path manifest_path =
-						labrador::path_from_utf8(this->config_.golden_dir) / "manifest.json";
-					write_text_file(
-						manifest_path,
-						serialize_manifest(this->session_->pack.id, this->config_, this->entries_));
+					if (this->all_passed_)
+					{
+						if (this->pending_writes_.size() != golden_frames.size())
+						{
+							throw std::runtime_error(
+								"Golden update buffered " +
+								std::to_string(this->pending_writes_.size()) +
+								" PNG(s), expected " + std::to_string(golden_frames.size()) + ".");
+						}
+						const std::filesystem::path manifest_path =
+							labrador::path_from_utf8(this->config_.golden_dir) / "manifest.json";
+						const std::string manifest_text =
+							serialize_manifest(this->session_->pack.id, this->config_, this->entries_);
+						for (const PendingGoldenWrite& pending : this->pending_writes_)
+						{
+							write_binary_file(pending.path, pending.bytes);
+						}
+						write_text_file(manifest_path, manifest_text);
+						for (FrameReportEntry& entry : this->entries_)
+						{
+							entry.detail = "wrote " + entry.detail;
+						}
+					}
+					else
+					{
+						for (FrameReportEntry& entry : this->entries_)
+						{
+							if (entry.passed)
+							{
+								entry.detail = "skipped (batch failed), " + entry.detail;
+							}
+						}
+					}
+					this->pending_writes_.clear();
 				}
 
 				const std::string report =
@@ -1309,6 +1722,8 @@ namespace manaclub::game
 			bool needs_prepare_ = false;
 			std::uint64_t last_capture_frame_ = 0;
 			std::vector<FrameReportEntry> entries_;
+			std::vector<PendingGoldenWrite> pending_writes_;
+			std::array<std::optional<FrameImage>, golden_frames.size()> reference_frames_{};
 		};
 	}
 

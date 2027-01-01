@@ -4793,8 +4793,8 @@ TEST_CASE("wave1c combat lethality, draw SBA, and preview_combat_outcomes parity
 		run_and_verify({ "big_55" }, 5, false, 1);
 		// vs two 2/4s: FS deals 1 DT each + tramples 1 (both die); Reg tramples 3 -> total 4.
 		run_and_verify({ "wall_24", "wall_24" }, 4, false, 2);
-		// vs 2/5 indestructible: FS deals 1 DT + tramples 2; Reg sees DT already marked (lethal=0) & tramples 3 -> total 5.
-		run_and_verify({ "ind_25" }, 5, false, 0);
+		// vs 2/5 indestructible: FS deals 1 DT + tramples 2; SBA clears DT flag while keeping 1 marked damage, so Reg assigns 1 DT + tramples 2 -> total 4 (CR 704.5h / 702.2c / 702.19b).
+		run_and_verify({ "ind_25" }, 4, false, 0);
 	}
 
 	SUBCASE("preview_combat_outcomes cascades lord death between first strike and regular steps")
@@ -5970,7 +5970,9 @@ TEST_CASE("wave8 audit regressions: draw-SBA, graveyard identity, mana/ward, mod
 		modal_fight.modal_options = { opt1, opt2 };
 		catalog.add(modal_fight);
 
-		CHECK(spell_requires_secondary_target(modal_fight));
+		CHECK_FALSE(spell_requires_secondary_target(modal_fight));
+		CHECK_FALSE(mode_requires_secondary_target(modal_fight, 0));
+		CHECK(mode_requires_secondary_target(modal_fight, 1));
 
 		MatchState m;
 		const int own = add_perm(m, 0, "bear");
@@ -10208,9 +10210,7 @@ TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechani
 	CHECK(observed_boundaries > 0);
 }
 
-// TODO(wave2): Remove doctest::may_fail() once rules/match_effects.cpp:478 stops
-// moving it->card_id before move_card_to_graveyard() calls should_exile_instead_of_graveyard().
-TEST_CASE("wave1c: exile_instead_of_graveyard self_only" * doctest::may_fail())
+TEST_CASE("wave1c: exile_instead_of_graveyard self_only")
 {
 	CardCatalog catalog = make_test_catalog();
 	CardDef self_exiler = make_creature("self_exiler", "Rift Martyr", "B", 1, 1);

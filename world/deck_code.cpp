@@ -71,6 +71,78 @@ namespace manaclub::world
 			return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 		}
 
+		std::size_t utf8_sequence_length(std::uint8_t lead) noexcept
+		{
+			if (lead < 0x80u)
+			{
+				return 1u;
+			}
+			if (lead >= 0xC2u && lead <= 0xDFu)
+			{
+				return 2u;
+			}
+			if (lead >= 0xE0u && lead <= 0xEFu)
+			{
+				return 3u;
+			}
+			if (lead >= 0xF0u && lead <= 0xF4u)
+			{
+				return 4u;
+			}
+			return 0u;
+		}
+
+		bool utf8_valid_second(std::uint8_t lead, std::uint8_t byte) noexcept
+		{
+			switch (lead)
+			{
+			case 0xE0u: return byte >= 0xA0u && byte <= 0xBFu;
+			case 0xEDu: return byte >= 0x80u && byte <= 0x9Fu;
+			case 0xF0u: return byte >= 0x90u && byte <= 0xBFu;
+			case 0xF4u: return byte >= 0x80u && byte <= 0x8Fu;
+			default:    return byte >= 0x80u && byte <= 0xBFu;
+			}
+		}
+
+		bool is_valid_utf8_char_at(
+			std::string_view text,
+			std::size_t pos,
+			std::size_t& out_len) noexcept
+		{
+			if (pos >= text.size())
+			{
+				return false;
+			}
+			const std::uint8_t lead = static_cast<std::uint8_t>(static_cast<unsigned char>(text[pos]));
+			const std::size_t len = utf8_sequence_length(lead);
+			if (len == 0u || len > text.size() - pos)
+			{
+				return false;
+			}
+			if (len == 1u)
+			{
+				out_len = 1u;
+				return true;
+			}
+			const std::uint8_t second =
+				static_cast<std::uint8_t>(static_cast<unsigned char>(text[pos + 1u]));
+			if (!utf8_valid_second(lead, second))
+			{
+				return false;
+			}
+			for (std::size_t i = 2u; i < len; ++i)
+			{
+				const std::uint8_t cont =
+					static_cast<std::uint8_t>(static_cast<unsigned char>(text[pos + i]));
+				if ((cont & 0xC0u) != 0x80u)
+				{
+					return false;
+				}
+			}
+			out_len = len;
+			return true;
+		}
+
 		std::string_view trim_ascii_whitespace(std::string_view text) noexcept
 		{
 			while (!text.empty() && is_ascii_whitespace(text.front()))
@@ -436,18 +508,28 @@ namespace manaclub::world
 		const std::map<std::size_t, std::uint64_t> sb_merged = collect_merged_indices(pack, sideboard);
 
 		std::string clean_name;
-		for (const char ch : metadata.name)
+		std::size_t name_pos = 0u;
+		while (name_pos < metadata.name.size())
 		{
-			const unsigned char uch = static_cast<unsigned char>(ch);
+			const std::uint8_t uch =
+				static_cast<std::uint8_t>(static_cast<unsigned char>(metadata.name[name_pos]));
 			if (uch < 0x20u || uch == 0x7Fu)
 			{
+				++name_pos;
 				continue;
 			}
-			clean_name.push_back(ch);
-			if (clean_name.size() >= max_deck_code_name_bytes)
+			std::size_t seq_len = 0u;
+			if (!is_valid_utf8_char_at(metadata.name, name_pos, seq_len))
+			{
+				++name_pos;
+				continue;
+			}
+			if (clean_name.size() + seq_len > max_deck_code_name_bytes)
 			{
 				break;
 			}
+			clean_name.append(metadata.name, name_pos, seq_len);
+			name_pos += seq_len;
 		}
 
 		std::vector<std::uint8_t> payload_bytes;
@@ -647,7 +729,7 @@ namespace manaclub::world
 			std::uint64_t name_len = 0;
 			if (!read_varint(payload_bytes, offset, name_len) ||
 				name_len > max_deck_code_name_bytes ||
-				offset + static_cast<std::size_t>(name_len) > payload_bytes.size())
+				static_cast<std::size_t>(name_len) > payload_bytes.size() - offset)
 			{
 				result.error = "Invalid MC2 deck name length.";
 				return result;
@@ -663,6 +745,17 @@ namespace manaclub::world
 					return result;
 				}
 				name.push_back(static_cast<char>(byte));
+			}
+			std::size_t utf8_pos = 0u;
+			while (utf8_pos < name.size())
+			{
+				std::size_t seq_len = 0u;
+				if (!is_valid_utf8_char_at(name, utf8_pos, seq_len))
+				{
+					result.error = "Invalid UTF-8 sequence in MC2 deck name.";
+					return result;
+				}
+				utf8_pos += seq_len;
 			}
 			result.metadata.name = std::move(name);
 		}

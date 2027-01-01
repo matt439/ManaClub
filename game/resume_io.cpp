@@ -222,6 +222,32 @@ namespace manaclub::game
 				// Never overwrite a valid .bak with corrupt or outdated resume data.
 			}
 		}
+
+		bool is_legacy_v1_resume(const labrador::JsonValue& root)
+		{
+			return root.is_object() &&
+				root.has("schema_version") &&
+				root.integer("schema_version") == 1;
+		}
+
+		void discard_legacy_v1_resume(
+			const std::string& path,
+			const std::string& bak_path,
+			std::string* out_error)
+		{
+			// Legacy v1 resume snapshot: breaking structural change; safely discard
+			// (and sibling .bak) without touching campaign save.
+			std::error_code rm_ec;
+			std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
+			rm_ec.clear();
+			std::filesystem::remove(labrador::path_from_utf8(bak_path), rm_ec);
+			labrador::sync_user_save_directory();
+			if (out_error != nullptr)
+			{
+				*out_error =
+					"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
+			}
+		}
 	}
 
 	std::string_view to_string(DuelResumeKind kind) noexcept
@@ -460,22 +486,9 @@ namespace manaclub::game
 				const labrador::JsonDocument doc = codec::read_json_file_bounded(
 					path, max_resume_json_bytes, max_resume_json_nesting_depth);
 				const labrador::JsonValue root = doc.root();
-				if (root.is_object() &&
-					root.has("schema_version") &&
-					root.integer("schema_version") == 1)
+				if (is_legacy_v1_resume(root))
 				{
-					// Legacy v1 resume snapshot: breaking structural change; safely discard
-					// (and sibling .bak) without touching campaign save.
-					std::error_code rm_ec;
-					std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
-					rm_ec.clear();
-					std::filesystem::remove(labrador::path_from_utf8(bak_path), rm_ec);
-					labrador::sync_user_save_directory();
-					if (out_error != nullptr)
-					{
-						*out_error =
-							"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
-					}
+					discard_legacy_v1_resume(path, bak_path, out_error);
 					return std::nullopt;
 				}
 				ResumeSnapshot snapshot = parse_resume_root(root);
@@ -494,7 +507,13 @@ namespace manaclub::game
 			{
 				const labrador::JsonDocument doc = codec::read_json_file_bounded(
 					bak_path, max_resume_json_bytes, max_resume_json_nesting_depth);
-				ResumeSnapshot snapshot = parse_resume_root(doc.root());
+				const labrador::JsonValue root = doc.root();
+				if (is_legacy_v1_resume(root))
+				{
+					discard_legacy_v1_resume(path, bak_path, out_error);
+					return std::nullopt;
+				}
+				ResumeSnapshot snapshot = parse_resume_root(root);
 				validate_resume_snapshot(snapshot, pack);
 				if (out_error != nullptr)
 				{

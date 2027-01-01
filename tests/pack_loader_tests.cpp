@@ -5248,42 +5248,15 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 		active_root.write_file("active_pack.json", R"({"active_pack":"custom_alpha"})");
 		CHECK(game::read_active_pack_id(active_root.path().string()) == "custom_alpha");
 
-		// Persisted active_pack.json round-trip with UTF-8 path conversion and restore guard.
-		const std::string active_path = game::persisted_active_pack_path();
-		const std::filesystem::path active_fs_path = labrador::path_from_utf8(active_path);
-		std::error_code ec;
-		const bool had_existing = std::filesystem::exists(active_fs_path, ec) && !ec;
-		std::string backup_bytes;
-		if (had_existing)
-		{
-			std::ifstream in(active_fs_path, std::ios::binary);
-			backup_bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-		}
-		struct RestoreGuard
-		{
-			std::filesystem::path path;
-			bool had;
-			std::string data;
-			~RestoreGuard()
-			{
-				std::error_code rm_ec;
-				if (had)
-				{
-					std::ofstream out(path, std::ios::binary | std::ios::trunc);
-					out << data;
-				}
-				else
-				{
-					std::filesystem::remove(path, rm_ec);
-				}
-			}
-		} guard{ active_fs_path, had_existing, backup_bytes };
-
-		CHECK_THROWS_AS(game::write_persisted_active_pack_id("../escape"), std::runtime_error);
-		game::write_persisted_active_pack_id("test_pack_alpha");
-		CHECK(game::read_persisted_active_pack_id() == "test_pack_alpha");
-		game::write_persisted_active_pack_id("test_pack_beta");
-		CHECK(game::read_persisted_active_pack_id() == "test_pack_beta");
+		// Persisted active_pack.json round-trip in an isolated temp directory.
+		TempPackDir persisted_dir("persisted_active_pack_isolated");
+		const std::string dir_utf8 = labrador::path_to_utf8(persisted_dir.path());
+		CHECK(game::persisted_active_pack_path(dir_utf8).find("active_pack.json") != std::string::npos);
+		CHECK_THROWS_AS(game::write_persisted_active_pack_id("../escape", dir_utf8), std::runtime_error);
+		game::write_persisted_active_pack_id("test_pack_alpha", dir_utf8);
+		CHECK(game::read_persisted_active_pack_id(dir_utf8) == "test_pack_alpha");
+		game::write_persisted_active_pack_id("test_pack_beta", dir_utf8);
+		CHECK(game::read_persisted_active_pack_id(dir_utf8) == "test_pack_beta");
 	}
 }
 
@@ -6547,5 +6520,135 @@ TEST_CASE("codec path normalization and nofollow bounded JSON helpers")
 			CHECK_FALSE(game::codec::is_real_directory_nofollow(
 				labrador::path_from_utf8(sym_dir_utf8 + "/.")));
 		}
+	}
+}
+
+TEST_CASE("F022 resume_io v4 round-trips and validates source_card_id and is_spell on all 4 pending choices")
+{
+	TempPackDir dir("f022_pending_sources");
+	write_base_v2_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	const std::string card_id = pack.cards.front().id;
+	const std::string basic_land_id = [&]() -> std::string
+	{
+		for (const auto& c : pack.cards)
+		{
+			if (c.type == rules::CardType::land && !c.enters_tapped &&
+				!rules::card_has_subtype(c, "Nonbasic") &&
+				rules::card_mana_colors(c).size() == 1)
+			{
+				return c.id;
+			}
+		}
+		return card_id;
+	}();
+
+	auto make_base_snap = [&]() -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		game::DuelResumeContext ctx;
+		ctx.kind = game::DuelResumeKind::campaign;
+		ctx.club_id = pack.clubs.front().id;
+		ctx.npc = pack.clubs.front().npcs.front();
+		ctx.player_deck_cards = { basic_land_id };
+		ctx.opp_deck_cards = { basic_land_id };
+		snap.duel_context = ctx;
+
+		rules::MatchState m;
+		m.turn_number = 1;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = { basic_land_id };
+		m.players[1].library = { basic_land_id };
+		m.players[0].hand = { basic_land_id };
+		m.players[1].hand = { basic_land_id };
+		rules::EmblemDef emb;
+		emb.id = "emblem_test_source";
+		emb.label = "Test Emblem";
+		m.config.overrides.sides[0].emblems.push_back(emb);
+		snap.match_state = m;
+		return snap;
+	};
+
+	SUBCASE("PendingScry round-trips card source_card_id and is_spell")
+	{
+		game::ResumeSnapshot snap = make_base_snap();
+		rules::PendingScry scry;
+		scry.player = 0;
+		scry.cards = { basic_land_id };
+		scry.source_card_id = card_id;
+		scry.is_spell = true;
+		snap.match_state->set_pending_choice(std::move(scry));
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "f022_scry.json");
+		game::validate_resume_snapshot(rt, pack);
+		REQUIRE(rt.match_state->pending_scry() != nullptr);
+		CHECK(rt.match_state->pending_scry()->source_card_id == card_id);
+		CHECK(rt.match_state->pending_scry()->is_spell);
+	}
+
+	SUBCASE("PendingDiscard round-trips card source_card_id and is_spell")
+	{
+		game::ResumeSnapshot snap = make_base_snap();
+		rules::PendingDiscard disc;
+		disc.player = 1;
+		disc.remaining = 1;
+		disc.source_card_id = card_id;
+		disc.is_spell = true;
+		snap.match_state->set_pending_choice(std::move(disc));
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "f022_discard.json");
+		game::validate_resume_snapshot(rt, pack);
+		REQUIRE(rt.match_state->pending_discard() != nullptr);
+		CHECK(rt.match_state->pending_discard()->source_card_id == card_id);
+		CHECK(rt.match_state->pending_discard()->is_spell);
+	}
+
+	SUBCASE("PendingSacrifice round-trips emblem source_card_id with is_spell=false")
+	{
+		game::ResumeSnapshot snap = make_base_snap();
+		rules::PendingSacrifice sac;
+		sac.player = 1;
+		sac.remaining = 1;
+		sac.after_source_permanent_id = 0;
+		sac.source_card_id = "emblem_test_source";
+		sac.is_spell = false;
+		snap.match_state->set_pending_choice(std::move(sac));
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "f022_sac.json");
+		game::validate_resume_snapshot(rt, pack);
+		REQUIRE(rt.match_state->pending_sacrifice() != nullptr);
+		CHECK(rt.match_state->pending_sacrifice()->source_card_id == "emblem_test_source");
+		CHECK_FALSE(rt.match_state->pending_sacrifice()->is_spell);
+	}
+
+	SUBCASE("PendingLandFetch round-trips card source_card_id and rejects unknown card")
+	{
+		const auto colors = rules::card_mana_colors(*world::find_card(pack, basic_land_id));
+		REQUIRE_FALSE(colors.empty());
+		game::ResumeSnapshot snap = make_base_snap();
+		rules::PendingLandFetch fetch;
+		fetch.player = 0;
+		fetch.available_colors = { colors.front() };
+		fetch.source_card_id = card_id;
+		fetch.is_spell = false;
+		snap.match_state->set_pending_choice(fetch);
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "f022_fetch.json");
+		game::validate_resume_snapshot(rt, pack);
+		REQUIRE(rt.match_state->pending_land_fetch() != nullptr);
+		CHECK(rt.match_state->pending_land_fetch()->source_card_id == card_id);
+		CHECK_FALSE(rt.match_state->pending_land_fetch()->is_spell);
+
+		fetch.source_card_id = "nonexistent_card_xyz";
+		snap.match_state->set_pending_choice(fetch);
+		const std::string bad_json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot bad_rt = game::parse_resume_snapshot(bad_json, "f022_bad.json");
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad_rt, pack), std::runtime_error);
 	}
 }

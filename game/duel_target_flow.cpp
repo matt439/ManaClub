@@ -1895,4 +1895,30 @@ namespace manaclub::game
 
 		return this->cancel("Can't pay cost");
 	}
+
+	bool apply_puzzle_turn_limit(
+		rules::MatchState& match,
+		rules::PuzzleGoal goal,
+		int turn_limit,
+		int human_seat) noexcept
+	{
+		if (rules::match_over(match) || match.turn_number <= turn_limit)
+		{
+			return false;
+		}
+		const int human_idx = (human_seat == 1) ? 1 : 0;
+		const int opp_seat = 1 - human_idx;
+		if (goal == rules::PuzzleGoal::survive)
+		{
+			match.winner =
+				(match.players[static_cast<std::size_t>(human_idx)].life > 0)
+					? human_idx
+					: opp_seat;
+		}
+		else
+		{
+			match.winner = opp_seat;
+		}
+		return true;
+	}
 }

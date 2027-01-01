@@ -2935,23 +2935,16 @@ namespace manaclub::game
 
 	void DuelState::enforce_puzzle_turn_limit()
 	{
-		if (!this->puzzle_mode_ || rules::match_over(this->match_))
+		if (!this->puzzle_mode_)
 		{
 			return;
 		}
-		if (this->match_.turn_number > this->puzzle_.turn_limit)
+		if (apply_puzzle_turn_limit(
+				this->match_,
+				this->puzzle_.goal,
+				this->puzzle_.turn_limit,
+				this->human_seat()))
 		{
-			if (this->puzzle_.goal == rules::PuzzleGoal::survive)
-			{
-				this->match_.winner =
-					(this->match_.players[this->human_seat_idx()].life > 0)
-						? this->human_seat()
-						: this->opp_seat();
-			}
-			else
-			{
-				this->match_.winner = this->opp_seat();
-			}
 			this->check_match_finished();
 		}
 	}

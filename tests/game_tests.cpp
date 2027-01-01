@@ -4254,113 +4254,37 @@ namespace
 		ScopedAllAccessibilityFlags& operator=(const ScopedAllAccessibilityFlags&) = delete;
 	};
 
-	struct ScopedDesktopPrefsBackup
+	struct ScopedTempDesktopPrefsDir
 	{
+		std::filesystem::path dir;
+		std::string dir_utf8;
 		std::filesystem::path primary;
 		std::filesystem::path backup;
-		bool had_primary = false;
-		bool had_backup = false;
-		std::string primary_bytes;
-		std::string backup_bytes;
 
-		ScopedDesktopPrefsBackup()
-			: primary(labrador::path_from_utf8(game::desktop_prefs_path()))
-			, backup(labrador::path_from_utf8(game::desktop_prefs_path() + ".bak"))
+		ScopedTempDesktopPrefsDir()
 		{
-			this->capture(this->primary, this->had_primary, this->primary_bytes);
-			this->capture(this->backup, this->had_backup, this->backup_bytes);
-			this->remove_both();
+			static std::uint64_t counter = 0;
+			const std::uint64_t tick = static_cast<std::uint64_t>(
+				std::chrono::steady_clock::now().time_since_epoch().count());
+			const std::string name =
+				"manaclub_test_prefs_" + std::to_string(tick) + "_" + std::to_string(++counter);
+			this->dir = std::filesystem::temp_directory_path() / name;
+			std::error_code ec;
+			std::filesystem::remove_all(this->dir, ec);
+			std::filesystem::create_directories(this->dir, ec);
+			this->dir_utf8 = labrador::path_to_utf8(this->dir);
+			this->primary = labrador::path_from_utf8(game::desktop_prefs_path(this->dir_utf8));
+			this->backup = labrador::path_from_utf8(game::desktop_prefs_path(this->dir_utf8) + ".bak");
 		}
 
-		~ScopedDesktopPrefsBackup()
-		{
-			this->restore(this->primary, this->had_primary, this->primary_bytes);
-			this->restore(this->backup, this->had_backup, this->backup_bytes);
-		}
-
-		void remove_both() const noexcept
+		~ScopedTempDesktopPrefsDir()
 		{
 			std::error_code ec;
-			std::filesystem::remove(this->primary, ec);
-			std::filesystem::remove(this->backup, ec);
+			std::filesystem::remove_all(this->dir, ec);
 		}
 
-		ScopedDesktopPrefsBackup(const ScopedDesktopPrefsBackup&) = delete;
-		ScopedDesktopPrefsBackup& operator=(const ScopedDesktopPrefsBackup&) = delete;
-
-	private:
-		static void capture(
-			const std::filesystem::path& p,
-			bool& out_exists,
-			std::string& out_bytes)
-		{
-			std::error_code ec;
-			if (!std::filesystem::exists(p, ec) || ec)
-			{
-				out_exists = false;
-				return;
-			}
-			out_exists = true;
-			std::ifstream in(p, std::ios::binary);
-			std::ostringstream ss;
-			ss << in.rdbuf();
-			out_bytes = ss.str();
-		}
-
-		static void restore(
-			const std::filesystem::path& p,
-			bool existed,
-			std::string_view bytes) noexcept
-		{
-			try
-			{
-				std::error_code ec;
-				if (!existed)
-				{
-					std::filesystem::remove(p, ec);
-					if (ec && ec != std::errc::no_such_file_or_directory)
-					{
-						std::fprintf(stderr, "ScopedDesktopPrefsBackup failed to remove '%s': %s\n",
-							p.string().c_str(), ec.message().c_str());
-					}
-					return;
-				}
-				std::filesystem::create_directories(p.parent_path(), ec);
-				const std::string p_utf8 = labrador::path_to_utf8(p);
-				const std::filesystem::path tmp_path = labrador::path_from_utf8(p_utf8 + ".restore_tmp");
-				{
-					std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-					out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-					out.flush();
-					if (!out.good())
-					{
-						out.close();
-						std::filesystem::remove(tmp_path, ec);
-						std::fprintf(stderr, "ScopedDesktopPrefsBackup failed to write restore temp file for '%s'\n",
-							p_utf8.c_str());
-						return;
-					}
-				}
-				std::filesystem::rename(tmp_path, p, ec);
-				if (ec)
-				{
-					std::error_code rm_ec;
-					std::filesystem::remove(tmp_path, rm_ec);
-					std::fprintf(stderr, "ScopedDesktopPrefsBackup failed to rename restored prefs to '%s': %s\n",
-						p_utf8.c_str(), ec.message().c_str());
-				}
-			}
-			catch (const std::exception& err)
-			{
-				std::fprintf(stderr, "ScopedDesktopPrefsBackup restore exception for '%s': %s\n",
-					p.string().c_str(), err.what());
-			}
-			catch (...)
-			{
-				std::fprintf(stderr, "ScopedDesktopPrefsBackup restore failed for '%s'\n",
-					p.string().c_str());
-			}
-		}
+		ScopedTempDesktopPrefsDir(const ScopedTempDesktopPrefsDir&) = delete;
+		ScopedTempDesktopPrefsDir& operator=(const ScopedTempDesktopPrefsDir&) = delete;
 	};
 
 	std::unique_ptr<labrador::Font> make_drawable_test_font(
@@ -4469,12 +4393,12 @@ TEST_CASE("DesktopPrefs json_codec round-trip, depth guard, backup rotation, and
 		CHECK_THROWS_AS(game::parse_desktop_prefs(nested, "deep.json"), std::runtime_error);
 	}
 
-	ScopedDesktopPrefsBackup backup_guard;
+	ScopedTempDesktopPrefsDir temp_prefs;
 	std::string warning;
 
 	// Missing primary and backup yield defaults with no warning.
-	CHECK_FALSE(game::desktop_prefs_exists());
-	const game::DesktopPrefs initial = game::load_desktop_prefs(&warning);
+	CHECK_FALSE(game::desktop_prefs_exists(temp_prefs.dir_utf8));
+	const game::DesktopPrefs initial = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.empty());
 	CHECK(initial.client_width == game::default_desktop_client_width);
 	CHECK(initial.client_height == game::default_desktop_client_height);
@@ -4489,10 +4413,10 @@ TEST_CASE("DesktopPrefs json_codec round-trip, depth guard, backup rotation, and
 	first.fullscreen = true;
 	first.vsync = false;
 	first.scaling_mode = game::ScalingMode::aspect_fit;
-	game::save_desktop_prefs(first);
-	CHECK(game::desktop_prefs_exists());
+	game::save_desktop_prefs(first, temp_prefs.dir_utf8);
+	CHECK(game::desktop_prefs_exists(temp_prefs.dir_utf8));
 
-	const game::DesktopPrefs loaded_first = game::load_desktop_prefs(&warning);
+	const game::DesktopPrefs loaded_first = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.empty());
 	CHECK(loaded_first.client_width == 864);
 	CHECK(loaded_first.client_height == 1536);
@@ -4506,17 +4430,17 @@ TEST_CASE("DesktopPrefs json_codec round-trip, depth guard, backup rotation, and
 	second.fullscreen = false;
 	second.vsync = true;
 	second.scaling_mode = game::ScalingMode::integer_pixel;
-	game::save_desktop_prefs(second);
-	CHECK(std::filesystem::exists(backup_guard.backup));
+	game::save_desktop_prefs(second, temp_prefs.dir_utf8);
+	CHECK(std::filesystem::exists(temp_prefs.backup));
 
-	const game::DesktopPrefs loaded_second = game::load_desktop_prefs(&warning);
+	const game::DesktopPrefs loaded_second = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.empty());
 	CHECK(loaded_second.client_width == 576);
 	CHECK(loaded_second.scaling_mode == game::ScalingMode::integer_pixel);
 
 	// Corrupt primary -> recovers first from .bak with warning.
-	write_text_file(backup_guard.primary, "{not valid json");
-	const game::DesktopPrefs recovered_corrupt = game::load_desktop_prefs(&warning);
+	write_text_file(temp_prefs.primary, "{not valid json");
+	const game::DesktopPrefs recovered_corrupt = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.find("restored backup") != std::string::npos);
 	CHECK(recovered_corrupt.client_width == 864);
 	CHECK(recovered_corrupt.client_height == 1536);
@@ -4529,27 +4453,27 @@ TEST_CASE("DesktopPrefs json_codec round-trip, depth guard, backup rotation, and
 	third.client_width = 288;
 	third.client_height = 512;
 	third.scaling_mode = game::ScalingMode::aspect_fit;
-	game::save_desktop_prefs(third);
-	write_text_file(backup_guard.primary, R"({"scaling_mode":"aspect_fit","bogus_key":1})");
-	const game::DesktopPrefs recovered_unknown_key = game::load_desktop_prefs(&warning);
+	game::save_desktop_prefs(third, temp_prefs.dir_utf8);
+	write_text_file(temp_prefs.primary, R"({"scaling_mode":"aspect_fit","bogus_key":1})");
+	const game::DesktopPrefs recovered_unknown_key = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.find("restored backup") != std::string::npos);
 	CHECK(recovered_unknown_key.client_width == 864);
 	CHECK(recovered_unknown_key.fullscreen);
 
 	// Missing primary with valid .bak restores backup with missing-file warning.
 	std::error_code rm_ec;
-	std::filesystem::remove(backup_guard.primary, rm_ec);
-	CHECK(game::desktop_prefs_exists());
-	const game::DesktopPrefs recovered_missing = game::load_desktop_prefs(&warning);
+	std::filesystem::remove(temp_prefs.primary, rm_ec);
+	CHECK(game::desktop_prefs_exists(temp_prefs.dir_utf8));
+	const game::DesktopPrefs recovered_missing = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.find("missing") != std::string::npos);
 	CHECK(warning.find("restored backup") != std::string::npos);
 	CHECK(recovered_missing.client_width == 864);
 	CHECK(recovered_missing.scaling_mode == game::ScalingMode::aspect_fit);
 
 	// Both primary and .bak unreadable -> returns defaults with warning.
-	write_text_file(backup_guard.primary, "{bad primary");
-	write_text_file(backup_guard.backup, "{bad backup");
-	const game::DesktopPrefs fallback_defaults = game::load_desktop_prefs(&warning);
+	write_text_file(temp_prefs.primary, "{bad primary");
+	write_text_file(temp_prefs.backup, "{bad backup");
+	const game::DesktopPrefs fallback_defaults = game::load_desktop_prefs(temp_prefs.dir_utf8, &warning);
 	CHECK(warning.find("defaults") != std::string::npos);
 	CHECK(fallback_defaults.client_width == game::default_desktop_client_width);
 	CHECK(fallback_defaults.client_height == game::default_desktop_client_height);
@@ -8120,4 +8044,86 @@ TEST_CASE("zip_import deterministic adversarial fuzz corpus never throws, leaks 
 	const world::PackData reloaded =
 		game::load_pack_from_directory(labrador::path_to_utf8(fuzz_root / "sentinel_pack"));
 	CHECK(reloaded.id == "sentinel_pack");
+}
+
+TEST_CASE("apply_puzzle_turn_limit enforces lethal timeout and survive victory including empty library")
+{
+	SUBCASE("turn within limit leaves match active")
+	{
+		rules::MatchState m;
+		m.turn_number = 2;
+		m.players[0].life = 10;
+		m.players[1].life = 10;
+		CHECK_FALSE(game::apply_puzzle_turn_limit(m, rules::PuzzleGoal::lethal, 2, 0));
+		CHECK_FALSE(rules::match_over(m));
+		CHECK_FALSE(game::apply_puzzle_turn_limit(m, rules::PuzzleGoal::survive, 2, 0));
+		CHECK_FALSE(rules::match_over(m));
+	}
+
+	SUBCASE("already decided match is not overwritten")
+	{
+		rules::MatchState m;
+		m.turn_number = 5;
+		m.winner = 0;
+		m.players[0].life = 0;
+		m.players[1].life = 10;
+		CHECK_FALSE(game::apply_puzzle_turn_limit(m, rules::PuzzleGoal::lethal, 2, 0));
+		CHECK(m.winner == 0);
+	}
+
+	SUBCASE("lethal timeout awards win to opponent")
+	{
+		rules::MatchState m;
+		m.turn_number = 3;
+		m.players[0].life = 20;
+		m.players[1].life = 1;
+		CHECK(game::apply_puzzle_turn_limit(m, rules::PuzzleGoal::lethal, 2, 0));
+		CHECK(m.winner == 1);
+	}
+
+	SUBCASE("survive timeout awards win to human iff life > 0 (respecting human_seat)")
+	{
+		rules::MatchState alive;
+		alive.turn_number = 3;
+		alive.players[0].life = 5;
+		alive.players[1].life = 20;
+		CHECK(game::apply_puzzle_turn_limit(alive, rules::PuzzleGoal::survive, 2, 0));
+		CHECK(alive.winner == 0);
+
+		rules::MatchState dead;
+		dead.turn_number = 3;
+		dead.players[0].life = 0;
+		dead.players[1].life = 20;
+		CHECK(game::apply_puzzle_turn_limit(dead, rules::PuzzleGoal::survive, 2, 0));
+		CHECK(dead.winner == 1);
+
+		rules::MatchState seat1;
+		seat1.turn_number = 3;
+		seat1.players[0].life = 20;
+		seat1.players[1].life = 1;
+		CHECK(game::apply_puzzle_turn_limit(seat1, rules::PuzzleGoal::survive, 2, 1));
+		CHECK(seat1.winner == 1);
+	}
+
+	SUBCASE("survive puzzle with empty library avoids draw-loss past turn_limit and wins")
+	{
+		rules::CardCatalog catalog;
+		rules::PuzzleSpec spec;
+		spec.goal = rules::PuzzleGoal::survive;
+		spec.turn_limit = 1;
+		spec.starting_phase = rules::Phase::end;
+		spec.active_player = 1;
+		spec.player.life = 1;
+		spec.opponent.life = 20;
+		// Empty libraries on both sides: advancing past turn 1 must NOT trigger empty-draw loss.
+		rules::MatchState m = rules::create_puzzle_match(spec, catalog);
+		for (int step = 0; step < 12 && m.turn_number <= spec.turn_limit && !rules::match_over(m); ++step)
+		{
+			rules::pass_priority(m, catalog, m.priority_player);
+		}
+		CHECK_FALSE(rules::match_over(m));
+		CHECK(m.turn_number > spec.turn_limit);
+		CHECK(game::apply_puzzle_turn_limit(m, spec.goal, spec.turn_limit, 0));
+		CHECK(m.winner == 0);
+	}
 }

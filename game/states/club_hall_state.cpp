@@ -1154,7 +1154,15 @@ namespace manaclub::game
 			club_id,
 			npc,
 			seed,
-			[this, club_id, opp_id, is_rival, is_secret, rematch_mode](int outcome) -> world::DuelRewardSummary
+			DuelState::MatchCompleteCallback{},
+			false,
+			ai_tier,
+			boss_bgm,
+			rematch_mode);
+		duel->set_match_complete_with_telemetry_callback(
+			[this, club_id, opp_id, is_rival, is_secret, rematch_mode](
+				int outcome,
+				const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 			{
 				const world::DuelRewardSummary reward = is_rival
 					? world::apply_rival_duel_result(
@@ -1162,7 +1170,7 @@ namespace manaclub::game
 						this->session_->pack,
 						opp_id,
 						outcome,
-						world::DuelTelemetry{})
+						tel)
 					: world::apply_duel_result(
 						this->session_->save,
 						this->session_->pack,
@@ -1170,7 +1178,7 @@ namespace manaclub::game
 						opp_id,
 						outcome,
 						rematch_mode,
-						world::DuelTelemetry{});
+						tel);
 				const std::vector<std::string> newly_unlocked =
 					world::refresh_unlocked_secret_npcs(this->session_->save, this->session_->pack);
 				this->session_->persist_save();
@@ -1190,20 +1198,9 @@ namespace manaclub::game
 					this->pending_toast_text_ = "Secret challenger defeated!";
 				}
 				return reward;
-			},
-			false,
-			ai_tier,
-			boss_bgm,
-			rematch_mode);
+			});
 		duel->set_modifiers(effective_mods);
 		duel->set_rule_overrides(npc.rule_overrides);
-		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
-		{
-			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
-			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
-			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
-			this->session_->persist_save();
-		});
 		this->context()->push(std::move(duel));
 	}
 

@@ -292,4 +292,12 @@ namespace manaclub::game
 
 		PendingCastState state_{};
 	};
+
+	// Applies puzzle turn-limit resolution to `match`. Returns true if the
+	// match outcome was newly assigned (caller should run post-match handling).
+	bool apply_puzzle_turn_limit(
+		rules::MatchState& match,
+		rules::PuzzleGoal goal,
+		int turn_limit,
+		int human_seat = 0) noexcept;
 }

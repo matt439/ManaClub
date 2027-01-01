@@ -7,10 +7,13 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 #include "game/resume_io.h"
+#include "game/tutorial_script.h"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -37,6 +40,7 @@ namespace manaclub::game
 
 		void refresh_view();
 		void refresh_resume_state();
+		void refresh_academy_lessons();
 		void surface_session_warning();
 		void show_toast(const std::string& text, float duration = 2.4f);
 		void resume_saved_session();
@@ -44,10 +48,16 @@ namespace manaclub::game
 		void open_pack_select();
 		void open_overwrite_modal();
 		void open_discard_resume_modal();
+		void open_academy_picker();
+		void close_academy_picker();
+		void launch_academy_lesson(std::size_t index);
 		void enter_starter_picker();
 		void enter_club_hall();
 		void enter_tutorial();
 		void open_settings();
+		void announce_title_focus() const;
+		void announce_academy_focus() const;
+		int count_completed_lessons() const noexcept;
 
 		labrador::Application* app_ = nullptr;
 		bool enable_saves_ = true;
@@ -61,6 +71,9 @@ namespace manaclub::game
 		int modal_focus_ = 1; // 0 = START NEW, 1 = CANCEL
 		bool confirm_discard_resume_ = false;
 		int discard_modal_focus_ = 1; // 0 = DISCARD, 1 = CANCEL
+		bool academy_picker_open_ = false;
+		std::size_t academy_focus_ = 0;
+		std::vector<AcademyLessonPreset> academy_lessons_;
 		bool allow_auto_resume_ = false;
 		std::size_t focus_index_ = 0;
 		std::string overwrite_message_;

@@ -64,6 +64,7 @@ namespace manaclub::game
 			const labrador::Colour& secondary);
 		void trigger_flash(const labrador::Colour& colour, float alpha) noexcept;
 		void update_effects(float dt);
+		void update_foil_tilt(float dt, const PointerSnapshot& ptr);
 		void tear_pack();
 		void reveal_next();
 		void reveal_all();
@@ -119,5 +120,6 @@ namespace manaclub::game
 		std::string inspected_flavor_;
 		std::size_t summary_focus_ = 0; // 0..page_items-1 = cards, then prev/next/done
 		int reveal_focus_ = 0; // 0 = NEXT/SUMMARY, 1 = REVEAL ALL
+		labrador::Vector2F foil_tilt_ = labrador::Vector2F::zero;
 	};
 }

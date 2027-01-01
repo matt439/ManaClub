@@ -52,6 +52,7 @@ namespace manaclub::game
 		void confirm_salvage_current_card();
 		void cancel_salvage_current_card() noexcept;
 		void show_toast(std::string text, float duration = 2.0f);
+		void update_foil_tilt(float dt, const PointerSnapshot& ptr);
 
 		std::shared_ptr<GameSession> session_;
 		labrador::Viewport viewport_;
@@ -88,5 +89,6 @@ namespace manaclub::game
 		std::size_t focus_zone_ = 1; // 0 = filter/mode bar, 1 = card/list, 2 = bottom bar, 3 = craft/salvage bar
 		std::size_t focus_col_ = 2;  // bar: 0=ALL,1=OWN,2=MISS,3=FILT,4=LIST/CARD; bottom: 0=PREV,1=BACK,2=NEXT; act: 0=CRAFT,1=SALVAGE
 		float focus_pulse_ = 0.0f;
+		labrador::Vector2F foil_tilt_ = labrador::Vector2F::zero;
 	};
 }

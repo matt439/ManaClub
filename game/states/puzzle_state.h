@@ -47,6 +47,7 @@ namespace manaclub::game
 		void step_selection(int delta);
 		void launch_puzzle(std::size_t pack_puzzle_index);
 		void show_toast(std::string message, bool is_success);
+		void announce_puzzle_selection() const;
 		int count_solved_total() const noexcept;
 		int count_par_achieved() const noexcept;
 		int count_par_total() const noexcept;

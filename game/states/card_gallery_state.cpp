@@ -98,6 +98,63 @@ namespace manaclub::game
 			}
 			return "FILT(" + std::to_string(extra_active) + ")";
 		}
+
+		labrador::Vector2F compute_foil_tilt_target(
+			const labrador::Mouse& mouse,
+			const labrador::Gamepads* gamepads,
+			const PointerSnapshot& ptr,
+			const labrador::Camera& camera,
+			const labrador::Viewport& viewport,
+			const labrador::RectangleF& focal_rect) noexcept
+		{
+			if (gamepads != nullptr)
+			{
+				for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+				{
+					if (!gamepads->connected(slot))
+					{
+						continue;
+					}
+					const labrador::GamepadState& st = gamepads->state(slot);
+					const float rx = st.right_stick.x;
+					const float ry = st.right_stick.y;
+					if (std::isfinite(rx) && std::isfinite(ry) &&
+						(rx * rx + ry * ry) >= (0.08f * 0.08f))
+					{
+						return labrador::Vector2F(
+							std::clamp(rx, -1.0f, 1.0f),
+							std::clamp(ry, -1.0f, 1.0f));
+					}
+				}
+			}
+
+			const bool ptr_down = ptr.pressed || ptr.held || ptr.released;
+			const labrador::Vector2I raw_mouse = mouse.position();
+			if (!ptr_down && raw_mouse.x == 0 && raw_mouse.y == 0)
+			{
+				return labrador::Vector2F::zero;
+			}
+			const labrador::Vector2F world_pos = ptr_down
+				? ptr.pos
+				: camera.world_position(raw_mouse, viewport);
+			if (!std::isfinite(world_pos.x) || !std::isfinite(world_pos.y))
+			{
+				return labrador::Vector2F::zero;
+			}
+			const float cx = focal_rect.x + focal_rect.width * 0.5f;
+			const float cy = focal_rect.y + focal_rect.height * 0.5f;
+			const float half_w = std::max(1.0f, focal_rect.width * 0.5f);
+			const float half_h = std::max(1.0f, focal_rect.height * 0.5f);
+			const float nx = (world_pos.x - cx) / half_w;
+			const float ny = (world_pos.y - cy) / half_h;
+			if (std::fabs(nx) > 1.8f || std::fabs(ny) > 1.8f)
+			{
+				return labrador::Vector2F::zero;
+			}
+			return labrador::Vector2F(
+				std::clamp(nx, -1.0f, 1.0f),
+				std::clamp(ny, -1.0f, 1.0f));
+		}
 	}
 
 	CardGalleryState::CardGalleryState(std::shared_ptr<GameSession> session)
@@ -126,6 +183,7 @@ namespace manaclub::game
 		this->focus_zone_ = 1;
 		this->focus_col_ = 2;
 		this->focus_pulse_ = 0.0f;
+		this->foil_tilt_ = labrador::Vector2F::zero;
 		this->session_->stop_rumble();
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
@@ -595,6 +653,30 @@ namespace manaclub::game
 		this->salvage_card_id_.clear();
 	}
 
+	void CardGalleryState::update_foil_tilt(float dt, const PointerSnapshot& ptr)
+	{
+		if (this->session_ == nullptr || this->session_->app == nullptr ||
+			this->session_->save.reduce_motion)
+		{
+			this->foil_tilt_ = labrador::Vector2F::zero;
+			return;
+		}
+		const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+		const labrador::RectangleF focal = (this->view_mode_ == ViewMode::list)
+			? list_panel_rect
+			: offset_rect_y(card_frame_rect, mid_eh);
+		const labrador::Vector2F target = compute_foil_tilt_target(
+			*this->session_->app->mouse(),
+			this->session_->app->gamepads(),
+			ptr,
+			this->camera_,
+			this->viewport_,
+			focal);
+		const float alpha = 1.0f - std::exp(-12.0f * std::clamp(dt, 0.0f, 0.1f));
+		this->foil_tilt_.x += (target.x - this->foil_tilt_.x) * alpha;
+		this->foil_tilt_.y += (target.y - this->foil_tilt_.y) * alpha;
+	}
+
 	void CardGalleryState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
@@ -607,6 +689,7 @@ namespace manaclub::game
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
+		this->update_foil_tilt(dt, ptr);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -1141,7 +1224,8 @@ namespace manaclub::game
 						draw_foil_shimmer(
 							list, row,
 							this->focus_pulse_ + static_cast<float>(i - start) * 0.35f,
-							this->session_->save.reduce_motion);
+							this->session_->save.reduce_motion,
+							this->foil_tilt_);
 					}
 
 					const labrador::Colour accent = card_accent_colour(card, palette);
@@ -1275,7 +1359,13 @@ namespace manaclub::game
 				nullptr,
 				nullptr,
 				{},
-				this->view_height_);
+				this->view_height_,
+				0.0f,
+				true,
+				foiled,
+				this->focus_pulse_,
+				this->session_->save.reduce_motion,
+				this->foil_tilt_);
 
 			if (foiled)
 			{
@@ -1284,7 +1374,8 @@ namespace manaclub::game
 					list,
 					labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
 					this->focus_pulse_,
-					this->session_->save.reduce_motion);
+					this->session_->save.reduce_motion,
+					this->foil_tilt_);
 				const labrador::RectangleF foil_badge(220.0f, frame_y + 306.0f, 44.0f, 14.0f);
 				draw_panel(list, foil_badge, palette.text, palette.accent, 1.0f);
 				draw_centered_text(list, resources, small_font, foil_badge, "FOIL", contrasting_ink(palette.accent));

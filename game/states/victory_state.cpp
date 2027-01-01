@@ -4,6 +4,7 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "world/campaign.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,8 @@ namespace manaclub::game
 {
 	namespace
 	{
+		const labrador::RectangleF master_league_btn(20.0f, 418.0f, 248.0f, 36.0f);
+		const labrador::RectangleF continue_split_btn(20.0f, 460.0f, 248.0f, 36.0f);
 		const labrador::RectangleF continue_btn(20.0f, 444.0f, 248.0f, 44.0f);
 
 		const world::ClubDef* find_champion_club(const world::PackData& pack) noexcept
@@ -65,6 +68,7 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->session_->victory_shown_this_session = true;
+		this->focus_index_ = world::can_enter_master_league(this->session_->save) ? 0 : 1;
 		this->session_->audio.request_bgm(BgmTrack::victory);
 		this->session_->audio.play_sfx(SfxId::victory_fanfare);
 		this->refresh_view();
@@ -95,6 +99,23 @@ namespace manaclub::game
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
+		const bool can_master = world::can_enter_master_league(this->session_->save);
+		auto enter_master_and_pop = [this]()
+		{
+			if (world::enter_master_league(this->session_->save, this->session_->pack))
+			{
+				(void)world::refresh_unlocked_secret_npcs(this->session_->save, this->session_->pack);
+				this->session_->persist_save();
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+				const std::string msg =
+					"Master League Tier " + std::to_string(this->session_->save.master_league_tier) + " active!";
+				this->session_->show_status_banner(msg, 3.2f, false);
+				this->session_->announce_accessibility(msg, true);
+				this->context()->pop();
+			}
+		};
+
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			this->session_->stop_rumble();
@@ -102,20 +123,53 @@ namespace manaclub::game
 			this->context()->pop();
 			return;
 		}
+		if (can_master &&
+			(ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down) ||
+			 ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right)))
+		{
+			this->focus_index_ = (this->focus_index_ == 0) ? 1 : 0;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
 		if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
 		{
-			this->session_->stop_rumble();
-			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->context()->pop();
+			if (can_master && this->focus_index_ == 0)
+			{
+				enter_master_and_pop();
+			}
+			else
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->pop();
+			}
 			return;
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (ptr.tap_released && contains(offset_rect_y(continue_btn, eh), ptr.pos))
+		if (ptr.tap_released)
 		{
-			this->session_->stop_rumble();
-			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->context()->pop();
+			if (can_master)
+			{
+				if (contains(offset_rect_y(master_league_btn, eh), ptr.pos))
+				{
+					enter_master_and_pop();
+					return;
+				}
+				if (contains(offset_rect_y(continue_split_btn, eh), ptr.pos))
+				{
+					this->session_->stop_rumble();
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->context()->pop();
+					return;
+				}
+			}
+			else if (contains(offset_rect_y(continue_btn, eh), ptr.pos))
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->pop();
+			}
 		}
 	}
 
@@ -154,19 +208,22 @@ namespace manaclub::game
 			2.0f);
 
 		// Hall of Fame header
-		const labrador::RectangleF header(16.0f, 18.0f, 256.0f, 58.0f);
+		const labrador::RectangleF header(16.0f, 16.0f, 256.0f, 54.0f);
 		draw_panel(list, header, palette.accent, palette.panel, 2.5f);
 		draw_centered_text(
 			list, resources, session.title_font,
-			labrador::RectangleF(header.x, header.y + 8.0f, header.width, 26.0f),
+			labrador::RectangleF(header.x, header.y + 6.0f, header.width, 26.0f),
 			"HALL OF FAME", palette.accent);
+		const std::string crown_subtitle = (session.save.master_league_tier > 0)
+			? ("MASTER TIER " + std::to_string(session.save.master_league_tier))
+			: "CHAMPION!";
 		draw_centered_text(
 			list, resources, session.mono_font,
-			labrador::RectangleF(header.x, header.y + 34.0f, header.width, 18.0f),
-			"CHAMPION!", palette.success);
+			labrador::RectangleF(header.x, header.y + 32.0f, header.width, 16.0f),
+			crown_subtitle, session.save.master_league_tier > 0 ? palette.accent : palette.success);
 
 		// Champion badge showcase
-		const labrador::RectangleF badge_panel(16.0f, 86.0f, 256.0f, 134.0f);
+		const labrador::RectangleF badge_panel(16.0f, 78.0f, 256.0f, 124.0f);
 		draw_panel(list, badge_panel, palette.border, palette.panel_alt, 1.5f);
 		draw_foil_shimmer(list, badge_panel, this->anim_time_, session.save.reduce_motion);
 
@@ -179,12 +236,12 @@ namespace manaclub::game
 			std::size_t color_slot;
 		};
 		constexpr std::array<ConfettiDot, 12> dots = {{
-			{ 36.0f, 108.0f, 4.0f, 0 }, { 58.0f, 132.0f, 3.0f, 1 },
-			{ 42.0f, 160.0f, 4.0f, 3 }, { 78.0f, 104.0f, 3.0f, 4 },
-			{ 82.0f, 152.0f, 3.0f, 0 }, { 64.0f, 174.0f, 3.0f, 2 },
-			{ 204.0f, 104.0f, 3.0f, 1 }, { 226.0f, 124.0f, 4.0f, 0 },
-			{ 246.0f, 108.0f, 3.0f, 3 }, { 202.0f, 152.0f, 3.0f, 4 },
-			{ 238.0f, 162.0f, 4.0f, 2 }, { 220.0f, 174.0f, 3.0f, 0 },
+			{ 36.0f, 96.0f, 4.0f, 0 }, { 58.0f, 120.0f, 3.0f, 1 },
+			{ 42.0f, 148.0f, 4.0f, 3 }, { 78.0f, 92.0f, 3.0f, 4 },
+			{ 82.0f, 140.0f, 3.0f, 0 }, { 64.0f, 162.0f, 3.0f, 2 },
+			{ 204.0f, 92.0f, 3.0f, 1 }, { 226.0f, 112.0f, 4.0f, 0 },
+			{ 246.0f, 96.0f, 3.0f, 3 }, { 202.0f, 140.0f, 3.0f, 4 },
+			{ 238.0f, 150.0f, 4.0f, 2 }, { 220.0f, 162.0f, 3.0f, 0 },
 		}};
 		for (const ConfettiDot& dot : dots)
 		{
@@ -205,7 +262,7 @@ namespace manaclub::game
 			session.small_font,
 			&session.assets,
 			badge_key,
-			labrador::RectangleF(108.0f, 100.0f, 72.0f, 72.0f),
+			labrador::RectangleF(110.0f, 88.0f, 68.0f, 68.0f),
 			palette,
 			true,
 			false);
@@ -215,24 +272,24 @@ namespace manaclub::game
 			: "Grand Crown";
 		draw_centered_text(
 			list, resources, session.mono_font,
-			labrador::RectangleF(badge_panel.x + 12.0f, 178.0f, badge_panel.width - 24.0f, 18.0f),
+			labrador::RectangleF(badge_panel.x + 12.0f, 162.0f, badge_panel.width - 24.0f, 18.0f),
 			truncate_text(resources, session.mono_font, badge_title, badge_panel.width - 28.0f),
 			palette.accent);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(badge_panel.x + 12.0f, 198.0f, badge_panel.width - 24.0f, 14.0f),
+			labrador::RectangleF(badge_panel.x + 12.0f, 181.0f, badge_panel.width - 24.0f, 14.0f),
 			session.pack.display_name, palette.text_muted);
 
 		// Stats summary panel
-		const labrador::RectangleF stats_panel(16.0f, 232.0f, 256.0f, 174.0f);
+		const labrador::RectangleF stats_panel(16.0f, 210.0f, 256.0f, 178.0f);
 		draw_panel(list, stats_panel, palette.border, palette.panel, 1.5f);
 
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(stats_panel.x, stats_panel.y + 8.0f, stats_panel.width, 14.0f),
+			labrador::RectangleF(stats_panel.x, stats_panel.y + 7.0f, stats_panel.width, 14.0f),
 			"CAMPAIGN SUMMARY", palette.text_muted);
 		list.draw_rect(
-			labrador::RectangleF(28.0f, 258.0f, 232.0f, 1.0f),
+			labrador::RectangleF(28.0f, 234.0f, 232.0f, 1.0f),
 			palette.border.premultiplied(0.6f));
 
 		const std::string record_text =
@@ -240,18 +297,18 @@ namespace manaclub::game
 			std::to_string(session.save.losses) + "L-" +
 			std::to_string(session.save.draws) + "D";
 		draw_stat_row(
-			list, resources, session.mono_font, 268.0f,
+			list, resources, session.mono_font, 242.0f,
 			"RECORD", record_text, palette, palette.text);
 
 		const std::string badges_text =
 			std::to_string(session.save.earned_badge_club_ids.size()) + "/" +
 			std::to_string(session.pack.clubs.size());
 		draw_stat_row(
-			list, resources, session.mono_font, 294.0f,
+			list, resources, session.mono_font, 266.0f,
 			"BADGES", badges_text, palette, palette.accent);
 
 		draw_stat_row(
-			list, resources, session.mono_font, 320.0f,
+			list, resources, session.mono_font, 290.0f,
 			truncate_text(resources, session.mono_font, session.pack.currency_name, 120.0f),
 			std::to_string(session.save.currency), palette, palette.success);
 
@@ -268,11 +325,11 @@ namespace manaclub::game
 			std::to_string(owned_unique) + "/" + std::to_string(total_unique) +
 			" (" + std::to_string(pct) + "%)";
 		draw_stat_row(
-			list, resources, session.mono_font, 346.0f,
+			list, resources, session.mono_font, 314.0f,
 			"COLLECTION", collection_text, palette, palette.text);
 
 		// Collection progress bar
-		const labrador::RectangleF bar(28.0f, 376.0f, 232.0f, 16.0f);
+		const labrador::RectangleF bar(28.0f, 342.0f, 232.0f, 16.0f);
 		draw_panel(list, bar, palette.border, palette.bg, 1.5f);
 		if (total_unique > 0 && owned_unique > 0)
 		{
@@ -288,19 +345,62 @@ namespace manaclub::game
 			}
 		}
 
-		// Footer hint + button
+		// Master League / NG+ summary line inside stats panel
+		const std::string ng_line = (session.save.master_league_tier > 0)
+			? ("MASTER TIER " + std::to_string(session.save.master_league_tier) +
+				"  |  DEF: " + std::to_string(session.save.title_defenses) +
+				"  |  NG+: " + std::to_string(session.save.ng_plus_badge_club_ids.size()) +
+				"/" + std::to_string(session.pack.clubs.size()))
+			: "Master League (NG+) unlocked!";
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(16.0f, 418.0f + eh, 256.0f, 16.0f),
-			"Rematches, boosters & decks remain open!", palette.text_muted);
+			labrador::RectangleF(24.0f, 364.0f, 240.0f, 16.0f),
+			truncate_text(resources, session.small_font, ng_line, 236.0f),
+			palette.accent);
 
-		draw_button(
-			list, resources, session.mono_font, offset_rect_y(continue_btn, eh),
-			"CONTINUE POST-GAME", palette, true, false, true);
+		// Footer hint + buttons
+		const bool can_master = world::can_enter_master_league(session.save);
+		draw_centered_text(
+			list, resources, session.small_font,
+			labrador::RectangleF(16.0f, 396.0f + eh, 256.0f, 16.0f),
+			can_master
+				? "Harder decks, 1.5x rewards & Title Defense!"
+				: "Rematches, boosters & decks remain open!",
+			palette.text_muted);
 
-		if (session.last_ui_input().show_focus_ring())
+		if (can_master)
 		{
-			draw_focus_ring(list, offset_rect_y(continue_btn, eh), palette, this->anim_time_);
+			const std::string master_label = (session.save.master_league_tier == 0)
+				? "ENTER MASTER LEAGUE (NG+)"
+				: ("NEXT MASTER TIER (" + std::to_string(session.save.master_league_tier + 1) + ")");
+			const labrador::RectangleF m_rect = offset_rect_y(master_league_btn, eh);
+			const labrador::RectangleF c_rect = offset_rect_y(continue_split_btn, eh);
+			draw_button(
+				list, resources, session.small_font, m_rect,
+				master_label, palette, true, false, true);
+			draw_button(
+				list, resources, session.mono_font, c_rect,
+				"CONTINUE POST-GAME", palette, true, false, false);
+
+			if (session.last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(
+					list,
+					(this->focus_index_ == 0) ? m_rect : c_rect,
+					palette,
+					this->anim_time_);
+			}
+		}
+		else
+		{
+			draw_button(
+				list, resources, session.mono_font, offset_rect_y(continue_btn, eh),
+				"CONTINUE POST-GAME", palette, true, false, true);
+
+			if (session.last_ui_input().show_focus_ring())
+			{
+				draw_focus_ring(list, offset_rect_y(continue_btn, eh), palette, this->anim_time_);
+			}
 		}
 	}
 }

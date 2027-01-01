@@ -29,5 +29,6 @@ namespace manaclub::game
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
 		float anim_time_ = 0.0f;
+		int focus_index_ = 0; // 0 = ENTER MASTER LEAGUE (when available), 1 = CONTINUE
 	};
 }

@@ -20,6 +20,7 @@
 #include "world/pack.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -188,6 +189,69 @@ namespace manaclub::game
 			draw_centered_text(list, resources, small_font, rect, role_label(role), ink);
 		}
 
+		bool npc_has_secret_gate(const world::NpcDef& npc) noexcept
+		{
+			return npc.unlock_condition.has_value() &&
+				(npc.unlock_condition->has_requirements() ||
+				 npc.unlock_condition->hidden_until_unlocked);
+		}
+
+		rules::DuelModifier primary_legacy_modifier(rules::ModifierFlags flags) noexcept
+		{
+			constexpr std::array<rules::DuelModifier, 6> order = {{
+				rules::DuelModifier::turbo_mana,
+				rules::DuelModifier::fast_start,
+				rules::DuelModifier::emblem_power,
+				rules::DuelModifier::emblem_draw,
+				rules::DuelModifier::pauper,
+				rules::DuelModifier::singleton,
+			}};
+			for (const rules::DuelModifier mod : order)
+			{
+				if (flags.has(mod))
+				{
+					return mod;
+				}
+			}
+			return rules::DuelModifier::none;
+		}
+
+		int effective_npc_reward(
+			int base_reward,
+			bool rematch_mode,
+			int master_league_tier) noexcept
+		{
+			const int safe = std::max(0, base_reward);
+			if (rematch_mode)
+			{
+				return (safe * 5) / 4;
+			}
+			if (master_league_tier > 0)
+			{
+				return (safe * 3) / 2;
+			}
+			return safe;
+		}
+
+		void draw_secret_alert_pip(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			float x,
+			float y,
+			const PaletteColours& palette,
+			float anim_time,
+			bool reduce_motion)
+		{
+			const float bob = reduce_motion ? 0.0f : (std::sin(anim_time * 6.0f) * 1.5f);
+			const bool flash = !reduce_motion && (std::sin(anim_time * 8.0f) > 0.0f);
+			const labrador::Colour fill = flash ? palette.danger : palette.accent;
+			const labrador::Colour border = flash ? palette.accent : palette.danger;
+			const labrador::RectangleF pip(x, std::floor(y + bob), 12.0f, 12.0f);
+			draw_panel(list, pip, border, fill, 1.0f);
+			draw_centered_text(list, resources, small_font, pip, "!", contrasting_ink(fill));
+		}
+
 		std::string badge_unlock_toast(int required_badges)
 		{
 			return "Earn " + std::to_string(required_badges) +
@@ -242,9 +306,11 @@ namespace manaclub::game
 		this->focus_index_ = 0;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
+		this->pending_toast_text_.clear();
 		this->pending_victory_screen_ = false;
 		this->pending_return_to_title_ = false;
 		this->session_->stop_rumble();
+		this->sync_secret_unlocks(false);
 		this->refresh_view();
 		this->request_current_club_bgm();
 	}
@@ -253,11 +319,34 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->refresh_view();
+		this->sync_secret_unlocks(true);
 		if (this->handle_pending_transitions())
 		{
 			return;
 		}
+		if (!this->pending_toast_text_.empty())
+		{
+			this->show_toast(this->pending_toast_text_, 2.4f);
+			this->pending_toast_text_.clear();
+		}
 		this->request_current_club_bgm();
+	}
+
+	void ClubHallState::sync_secret_unlocks(bool notify)
+	{
+		const std::vector<std::string> unlocked =
+			world::refresh_unlocked_secret_npcs(this->session_->save, this->session_->pack);
+		if (unlocked.empty())
+		{
+			return;
+		}
+		this->session_->persist_save();
+		if (notify && this->pending_toast_text_.empty())
+		{
+			this->pending_toast_text_ = (unlocked.size() == 1)
+				? "Secret challenger appeared!"
+				: (std::to_string(unlocked.size()) + " secret challengers appeared!");
+		}
 	}
 
 	void ClubHallState::refresh_view()
@@ -350,9 +439,16 @@ namespace manaclub::game
 		for (std::size_t i = 0; i < club.npcs.size(); ++i)
 		{
 			const auto& npc = club.npcs[i];
+			if (!world::is_npc_visible(save, pack, club.id, npc.id))
+			{
+				continue;
+			}
 			const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
 			const world::DialogueContext ctx =
 				world::build_dialogue_context(save, pack, club.id, npc.id, false, lost_last);
+			const bool is_secret = npc_has_secret_gate(npc);
+			const bool unlocked = club_unlocked && world::is_npc_unlocked(save, pack, club.id, npc.id);
+			const bool defeated = world::is_npc_defeated(save, npc.id);
 
 			RosterEntry entry;
 			entry.is_rival = false;
@@ -360,18 +456,27 @@ namespace manaclub::game
 			entry.name = npc.name;
 			entry.title = npc.title;
 			entry.portrait = npc.portrait;
-			entry.deck_id = npc.deck_id;
+			entry.deck_id = std::string(world::effective_npc_deck_id(npc, false, save.master_league_tier));
 			entry.reward_booster_id = npc.reward_booster_id;
 			entry.duel_bgm = npc.duel_bgm;
 			entry.victory_line = npc.victory_line;
 			entry.defeat_line = npc.defeat_line;
-			entry.reward_currency = npc.reward_currency;
+			entry.reward_currency = effective_npc_reward(npc.reward_currency, false, save.master_league_tier);
 			entry.role = npc.role;
-			entry.ai_tier = npc.ai_tier;
+			entry.ai_tier = world::effective_npc_ai_tier(
+				this->club_index_, npc, false, save.casual_assist, save.master_league_tier);
 			entry.source_npc_index = i;
-			entry.unlocked = club_unlocked && world::is_npc_unlocked(save, pack, club.id, npc.id);
-			entry.defeated = world::is_npc_defeated(save, npc.id);
+			entry.unlocked = unlocked;
+			entry.defeated = defeated;
+			entry.is_secret = is_secret;
+			entry.pulse_alert = is_secret && unlocked && !defeated;
 			entry.resolved_greeting = std::string(world::resolve_npc_greeting(npc, ctx));
+			if (!npc.ambient_lines.empty())
+			{
+				const std::uint64_t seed =
+					static_cast<std::uint64_t>(std::max(0, save.wins) + std::max(0, save.losses) + i);
+				entry.ambient_line = std::string(world::pick_npc_ambient_line(npc, seed));
+			}
 			roster.push_back(std::move(entry));
 		}
 
@@ -523,18 +628,20 @@ namespace manaclub::game
 		}
 
 		const auto& club = this->session_->pack.clubs[this->club_index_];
-		if (club.modifier == rules::DuelModifier::pauper ||
-			club.modifier == rules::DuelModifier::singleton)
+		const int master_tier = this->session_->save.master_league_tier;
+		const rules::ModifierFlags effective_mods =
+			world::effective_club_modifiers(club, master_tier);
+		if (!effective_mods.empty())
 		{
-			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
+			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
 				active_deck_entries(this->session_->save, this->session_->pack),
 				this->session_->pack,
-				club.modifier);
+				effective_mods);
 			if (!mod_check.legal)
 			{
-				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				const std::string mod_label = world::format_modifiers_label(effective_mods);
 				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->show_toast("Deck illegal for " + minfo.label + "!", 2.4f);
+				this->show_toast("Deck illegal for " + mod_label + "!", 2.4f);
 				return;
 			}
 		}
@@ -548,10 +655,7 @@ namespace manaclub::game
 			rematch_mode = this->modal_rematch_mode_ &&
 				entry.defeated &&
 				(npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion);
-			if (rematch_mode && !npc.rematch_deck_id.empty())
-			{
-				npc.deck_id = npc.rematch_deck_id;
-			}
+			npc.deck_id = std::string(world::effective_npc_deck_id(npc, rematch_mode, master_tier));
 		}
 		else
 		{
@@ -573,7 +677,12 @@ namespace manaclub::game
 		const std::string club_id = club.id;
 		const std::string opp_id = entry.id;
 		const bool is_rival = entry.is_rival;
-		const rules::DuelModifier club_mod = club.modifier;
+		const bool is_secret = entry.is_secret;
+		const rules::DuelModifier club_mod = primary_legacy_modifier(effective_mods);
+		const rules::AiDifficulty ai_tier = world::effective_npc_ai_tier(
+			this->club_index_, npc, rematch_mode, this->session_->save.casual_assist, master_tier);
+		const bool boss_bgm =
+			rematch_mode || npc.role == world::NpcRole::champion || is_rival || is_secret;
 		this->modal_npc_index_.reset();
 		this->modal_rematch_mode_ = false;
 
@@ -586,7 +695,7 @@ namespace manaclub::game
 			club_id,
 			npc,
 			seed,
-			[this, club_id, opp_id, is_rival, rematch_mode](int outcome) -> world::DuelRewardSummary
+			[this, club_id, opp_id, is_rival, is_secret, rematch_mode](int outcome) -> world::DuelRewardSummary
 			{
 				const world::DuelRewardSummary reward = is_rival
 					? world::apply_rival_duel_result(
@@ -603,18 +712,29 @@ namespace manaclub::game
 						outcome,
 						rematch_mode,
 						world::DuelTelemetry{});
+				const std::vector<std::string> newly_unlocked =
+					world::refresh_unlocked_secret_npcs(this->session_->save, this->session_->pack);
 				this->session_->persist_save();
 				if (reward.champion_defeated_now &&
 					!this->session_->victory_shown_this_session)
 				{
 					this->pending_victory_screen_ = true;
 				}
+				else if (!newly_unlocked.empty())
+				{
+					this->pending_toast_text_ = (newly_unlocked.size() == 1)
+						? "Secret challenger appeared!"
+						: (std::to_string(newly_unlocked.size()) + " secret challengers appeared!");
+				}
+				else if (is_secret && reward.first_npc_win)
+				{
+					this->pending_toast_text_ = "Secret challenger defeated!";
+				}
 				return reward;
 			},
 			false,
-			world::effective_npc_ai_tier(
-				this->club_index_, npc, rematch_mode, this->session_->save.casual_assist),
-			rematch_mode || npc.role == world::NpcRole::champion || is_rival,
+			ai_tier,
+			boss_bgm,
 			rematch_mode,
 			club_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
@@ -1153,10 +1273,12 @@ namespace manaclub::game
 			truncate_text(resources, small_font, currency_text, 108.0f),
 			labrador::Vector2F(44.0f, 45.0f), palette.success);
 
-		const std::string badge_summary = save.champion_defeated
-			? "CROWNED"
-			: (std::to_string(save.earned_badge_club_ids.size()) + "/" +
-				std::to_string(pack.clubs.size()) + " BADGES");
+		const std::string badge_summary = (save.master_league_tier > 0)
+			? ("MASTER T" + std::to_string(save.master_league_tier))
+			: (save.champion_defeated
+				? "CROWNED"
+				: (std::to_string(save.earned_badge_club_ids.size()) + "/" +
+					std::to_string(pack.clubs.size()) + " BADGES"));
 		const labrador::Vector2F badge_label_size =
 			resources.measure_text(small_font, badge_summary);
 		draw_ui_text(list, small_font, badge_summary,
@@ -1291,19 +1413,23 @@ namespace manaclub::game
 				: (club.is_champion
 					? palette.accent
 					: (has_badge ? palette.success : palette.text));
-			const bool has_club_mod = (club.modifier != rules::DuelModifier::none);
+			const rules::ModifierFlags effective_mods =
+				world::effective_club_modifiers(club, save.master_league_tier);
+			const bool has_ng_plus = save.master_league_tier > 0 &&
+				world::has_ng_plus_badge(save, club.id);
+			const bool has_club_mod = !effective_mods.empty();
 			const float club_name_max_w = has_club_mod ? 130.0f : 132.0f;
 			draw_ui_text(list, mono_font,
 				truncate_text(resources, mono_font, club.name, club_name_max_w),
 				labrador::Vector2F(72.0f, 116.0f), name_colour);
 			if (has_club_mod)
 			{
-				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				const std::string mod_short = world::format_modifiers_short(effective_mods);
 				const labrador::RectangleF mod_pill(206.0f, 116.0f, 40.0f, 14.0f);
 				draw_panel(list, mod_pill, unlocked ? palette.accent : palette.border,
 					unlocked ? palette.panel : palette.bg, 1.0f);
 				draw_centered_text(list, resources, small_font, mod_pill,
-					truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 4.0f),
+					truncate_text(resources, small_font, mod_short, mod_pill.width - 4.0f),
 					unlocked ? palette.accent : palette.text_muted);
 			}
 			draw_button(list, resources, small_font, club_room_btn, "ROOM", palette, true, false, false);
@@ -1315,6 +1441,16 @@ namespace manaclub::game
 				draw_ui_text(list, small_font,
 					truncate_text(resources, small_font, lock_label, 128.0f),
 					labrador::Vector2F(72.0f, 132.0f), palette.accent);
+			}
+			else if (has_ng_plus)
+			{
+				const labrador::RectangleF pill(72.0f, 132.0f, 40.0f, 13.0f);
+				list.draw_rect(pill, palette.accent);
+				draw_centered_text(list, resources, small_font, pill, "NG+",
+					contrasting_ink(palette.accent));
+				draw_ui_text(list, small_font,
+					truncate_text(resources, small_font, club.badge_name, 86.0f),
+					labrador::Vector2F(116.0f, 132.0f), palette.accent);
 			}
 			else if (has_badge)
 			{
@@ -1368,6 +1504,14 @@ namespace manaclub::game
 				const labrador::RectangleF portrait_rect(card.x + 6.0f, card.y + 7.0f, 48.0f, 48.0f);
 				draw_portrait_box(list, resources, small_font, &this->session_->assets,
 					entry.portrait, entry.name, portrait_rect, palette, card_border);
+				if (entry.pulse_alert)
+				{
+					draw_secret_alert_pip(
+						list, resources, small_font,
+						portrait_rect.x + portrait_rect.width - 10.0f,
+						portrait_rect.y - 3.0f,
+						palette, this->anim_time_, save.reduce_motion);
+				}
 				if (!entry.unlocked)
 				{
 					list.draw_rect(
@@ -1407,9 +1551,21 @@ namespace manaclub::game
 						entry.unlocked ? palette.accent : palette.text_muted);
 				}
 
-				draw_role_pill(list, resources, small_font,
-					labrador::RectangleF(card.x + 200.0f, card.y + 8.0f, 66.0f, 15.0f),
-					entry.role, palette, !entry.unlocked);
+				if (entry.is_secret)
+				{
+					const labrador::RectangleF secret_pill(card.x + 200.0f, card.y + 8.0f, 66.0f, 15.0f);
+					draw_panel(list, secret_pill,
+						entry.unlocked ? palette.danger : palette.border,
+						entry.unlocked ? palette.accent : palette.panel_alt, 1.0f);
+					draw_centered_text(list, resources, small_font, secret_pill, "SECRET",
+						entry.unlocked ? contrasting_ink(palette.accent) : palette.text_muted);
+				}
+				else
+				{
+					draw_role_pill(list, resources, small_font,
+						labrador::RectangleF(card.x + 200.0f, card.y + 8.0f, 66.0f, 15.0f),
+						entry.role, palette, !entry.unlocked);
+				}
 
 				const char* status_text = entry.defeated
 					? "BEATEN"
@@ -1453,7 +1609,21 @@ namespace manaclub::game
 		{
 			const auto& club = pack.clubs[this->club_index_];
 			const RosterEntry& entry = roster[*this->modal_npc_index_];
-			const world::DeckDef* npc_deck = world::find_deck(pack, entry.deck_id);
+			const bool preview_rematch = !entry.is_rival &&
+				this->modal_rematch_mode_ && entry.unlocked && entry.defeated &&
+				(entry.role == world::NpcRole::leader || entry.role == world::NpcRole::champion);
+			const std::string display_deck_id = (!entry.is_rival && entry.source_npc_index < club.npcs.size())
+				? std::string(world::effective_npc_deck_id(
+					club.npcs[entry.source_npc_index], preview_rematch, save.master_league_tier))
+				: entry.deck_id;
+			const int display_reward = (!entry.is_rival && entry.source_npc_index < club.npcs.size())
+				? effective_npc_reward(
+					club.npcs[entry.source_npc_index].reward_currency,
+					preview_rematch, save.master_league_tier)
+				: entry.reward_currency;
+			const world::DeckDef* npc_deck = world::find_deck(pack, display_deck_id);
+			const rules::ModifierFlags effective_mods =
+				world::effective_club_modifiers(club, save.master_league_tier);
 
 			list.draw_rect(
 				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
@@ -1463,16 +1633,26 @@ namespace manaclub::game
 			draw_portrait_box(list, resources, small_font, &this->session_->assets,
 				entry.portrait, entry.name, modal_portrait_rect, palette, palette.accent);
 
-			draw_role_pill(list, resources, small_font,
-				labrador::RectangleF(110.0f, 108.0f, 70.0f, 16.0f),
-				entry.role, palette, false);
-			if (club.modifier != rules::DuelModifier::none)
+			if (entry.is_secret)
 			{
-				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+				const labrador::RectangleF secret_pill(110.0f, 108.0f, 70.0f, 16.0f);
+				draw_panel(list, secret_pill, palette.danger, palette.accent, 1.0f);
+				draw_centered_text(list, resources, small_font, secret_pill,
+					"SECRET", contrasting_ink(palette.accent));
+			}
+			else
+			{
+				draw_role_pill(list, resources, small_font,
+					labrador::RectangleF(110.0f, 108.0f, 70.0f, 16.0f),
+					entry.role, palette, false);
+			}
+			if (!effective_mods.empty())
+			{
+				const std::string mod_short = world::format_modifiers_short(effective_mods);
 				const labrador::RectangleF mod_pill(184.0f, 108.0f, 74.0f, 16.0f);
 				draw_panel(list, mod_pill, palette.accent, palette.bg, 1.0f);
 				draw_centered_text(list, resources, small_font, mod_pill,
-					truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 6.0f),
+					truncate_text(resources, small_font, mod_short, mod_pill.width - 6.0f),
 					palette.accent);
 			}
 
@@ -1484,7 +1664,7 @@ namespace manaclub::game
 				labrador::Vector2F(110.0f, 147.0f), palette.text_muted);
 			draw_ui_text(list, small_font,
 				truncate_text(resources, small_font,
-					"Deck: " + (npc_deck != nullptr ? npc_deck->name : entry.deck_id), 148.0f),
+					"Deck: " + (npc_deck != nullptr ? npc_deck->name : display_deck_id), 148.0f),
 				labrador::Vector2F(110.0f, 162.0f), palette.text);
 
 			draw_panel(list, labrador::RectangleF(30.0f, 188.0f, 228.0f, 96.0f),
@@ -1494,7 +1674,7 @@ namespace manaclub::game
 
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(24.0f, 292.0f, 240.0f, 18.0f),
-				"Reward: " + std::to_string(entry.reward_currency) + " " + pack.currency_name,
+				"Reward: " + std::to_string(display_reward) + " " + pack.currency_name,
 				palette.success);
 
 			if (!entry.reward_booster_id.empty())
@@ -1527,18 +1707,17 @@ namespace manaclub::game
 					"Active deck invalid - fix in DECKS",
 					palette.danger);
 			}
-			else if (club.modifier == rules::DuelModifier::pauper ||
-				club.modifier == rules::DuelModifier::singleton)
+			else if (!effective_mods.empty())
 			{
-				const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifier(
-					active_deck_entries(save, pack), pack, club.modifier);
+				const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
+					active_deck_entries(save, pack), pack, effective_mods);
 				if (!mod_check.legal)
 				{
-					const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
+					const std::string mod_label = world::format_modifiers_label(effective_mods);
 					draw_centered_text(list, resources, small_font,
 						labrador::RectangleF(24.0f, 329.0f, 240.0f, 16.0f),
 						truncate_text(resources, small_font,
-							"Illegal for " + minfo.label + " - fix in DECKS", 232.0f),
+							"Illegal for " + mod_label + " - fix in DECKS", 232.0f),
 						palette.danger);
 				}
 			}

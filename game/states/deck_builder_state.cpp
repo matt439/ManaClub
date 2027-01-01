@@ -145,10 +145,91 @@ namespace manaclub::game
 		const labrador::RectangleF land_panel(6.0f, 120.0f, 276.0f, 30.0f);
 
 		const labrador::RectangleF stats_modal_rect(10.0f, 24.0f, 268.0f, 464.0f);
+		const labrador::RectangleF stats_tab_stats_btn(18.0f, 47.0f, 122.0f, 19.0f);
+		const labrador::RectangleF stats_tab_goldfish_btn(148.0f, 47.0f, 122.0f, 19.0f);
 		const labrador::RectangleF stats_auto_btn(18.0f, 416.0f, 122.0f, 28.0f);
 		const labrador::RectangleF stats_auto_build_btn(148.0f, 416.0f, 122.0f, 28.0f);
 		const labrador::RectangleF stats_reset_btn(18.0f, 448.0f, 122.0f, 28.0f);
 		const labrador::RectangleF stats_close_btn(148.0f, 448.0f, 122.0f, 28.0f);
+		const labrador::RectangleF gf_play_draw_btn(18.0f, 70.0f, 74.0f, 20.0f);
+
+		constexpr std::array<rules::ModifierFlag, 4> k_deck_format_flags = {{
+			rules::ModifierFlag::pauper,
+			rules::ModifierFlag::singleton,
+			rules::ModifierFlag::peasant,
+			rules::ModifierFlag::tribal,
+		}};
+
+		constexpr std::array<const char*, 4> k_deck_format_short = {{
+			"PA", "1X", "PE", "TR",
+		}};
+
+		constexpr std::array<const char*, 4> k_deck_format_desc = {{
+			"Commons only",
+			"Max 1 non-basic",
+			"0 rare, <=5 unc",
+			"12+ / 50% tribe",
+		}};
+
+		labrador::RectangleF header_mod_chip_rect(std::size_t index) noexcept
+		{
+			return labrador::RectangleF(
+				48.0f + static_cast<float>(index) * 21.0f,
+				65.0f,
+				20.0f,
+				13.0f);
+		}
+
+		labrador::RectangleF stats_mod_chip_rect(std::size_t index) noexcept
+		{
+			const std::size_t col = index % 2;
+			const std::size_t row = index / 2;
+			return labrador::RectangleF(
+				18.0f + static_cast<float>(col) * 130.0f,
+				335.0f + static_cast<float>(row) * 38.0f,
+				122.0f,
+				34.0f);
+		}
+
+		labrador::RectangleF gf_hand_row_rect(std::size_t index) noexcept
+		{
+			return labrador::RectangleF(
+				22.0f,
+				143.0f + static_cast<float>(index) * 23.0f,
+				244.0f,
+				21.0f);
+		}
+
+		std::uint64_t splitmix64_next(std::uint64_t& state) noexcept
+		{
+			std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+			z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+			z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+			return z ^ (z >> 31);
+		}
+
+		void shuffle_ids_det(std::vector<std::string>& cards, std::uint64_t seed) noexcept
+		{
+			std::uint64_t rng = seed ^ 0xA5A5A5A5A5A5A5A5ULL;
+			for (std::size_t i = cards.size(); i > 1; --i)
+			{
+				const std::size_t j = static_cast<std::size_t>(splitmix64_next(rng) % i);
+				std::swap(cards[i - 1], cards[j]);
+			}
+		}
+
+		std::vector<std::string> expand_custom_deck_cards(const world::CustomDeck& deck)
+		{
+			std::vector<std::string> out;
+			for (const world::DeckEntry& e : deck.entries)
+			{
+				for (int i = 0; i < e.count; ++i)
+				{
+					out.push_back(e.card_id);
+				}
+			}
+			return out;
+		}
 
 		const labrador::RectangleF deck_tab_btn(6.0f, 153.0f, 90.0f, 21.0f);
 		const labrador::RectangleF collection_tab_btn(99.0f, 153.0f, 90.0f, 21.0f);
@@ -226,9 +307,9 @@ namespace manaclub::game
 		{
 			return labrador::RectangleF(
 				30.0f + static_cast<float>(bucket) * 33.0f,
-				98.0f,
+				112.0f,
 				24.0f,
-				76.0f);
+				67.0f);
 		}
 
 		labrador::RectangleF preset_pill_rect(std::size_t index) noexcept
@@ -1361,9 +1442,11 @@ namespace manaclub::game
 		this->focus_zone_ = 2;
 		this->curve_focus_ = 0;
 		this->list_focus_ = 0;
+		this->stats_modal_tab_ = 0;
 		this->stats_modal_focus_ = 3;
 		this->rename_focus_ = 0;
 		this->focus_pulse_ = 0.0f;
+		this->reset_goldfish_state();
 		this->session_->stop_rumble();
 		this->refresh_view();
 	}
@@ -1561,6 +1644,8 @@ namespace manaclub::game
 		if (deck == nullptr)
 		{
 			this->validation_ = world::DeckValidationResult{ false, 0, "No deck slot", 0 };
+			this->format_legalities_ = {};
+			this->combined_modifier_legality_ = world::ModifierLegalityResult{};
 			this->pauper_legality_ = world::ModifierLegalityResult{};
 			this->singleton_legality_ = world::ModifierLegalityResult{};
 			this->deck_stats_ = world::DeckStats{};
@@ -1569,10 +1654,19 @@ namespace manaclub::game
 
 		this->validation_ = world::validate_custom_deck(
 			*deck, this->session_->save, this->session_->pack);
-		this->pauper_legality_ = world::validate_deck_for_modifier(
-			deck->entries, this->session_->pack, rules::DuelModifier::pauper);
-		this->singleton_legality_ = world::validate_deck_for_modifier(
-			deck->entries, this->session_->pack, rules::DuelModifier::singleton);
+		for (std::size_t i = 0; i < k_deck_format_flags.size(); ++i)
+		{
+			this->format_legalities_[i] = world::validate_deck_for_modifiers(
+				deck->entries,
+				this->session_->pack,
+				rules::ModifierFlags{ rules::ModifierFlags::mask(k_deck_format_flags[i]) });
+		}
+		this->pauper_legality_ = this->format_legalities_[0];
+		this->singleton_legality_ = this->format_legalities_[1];
+		this->combined_modifier_legality_ = this->active_modifier_flags_.empty()
+			? world::ModifierLegalityResult{}
+			: world::validate_deck_for_modifiers(
+				deck->entries, this->session_->pack, this->active_modifier_flags_);
 		this->deck_stats_ = world::compute_deck_stats(*deck, this->session_->pack);
 		this->upgrade_suggestions_ = world::suggest_deck_upgrades(
 			*deck,
@@ -1585,6 +1679,443 @@ namespace manaclub::game
 		this->land_count_ = this->deck_stats_.lands;
 		this->creature_count_ = this->deck_stats_.creatures;
 		this->spell_count_ = this->deck_stats_.spells + this->deck_stats_.supports;
+		if (this->stats_modal_open_ && this->stats_modal_tab_ == 1)
+		{
+			this->rebuild_goldfish_odds();
+		}
+	}
+
+	void DeckBuilderState::toggle_modifier_flag(rules::ModifierFlag flag)
+	{
+		const bool had_pauper = this->active_modifier_flags_.has(rules::ModifierFlag::pauper);
+		const bool had_peasant = this->active_modifier_flags_.has(rules::ModifierFlag::peasant);
+		this->active_modifier_flags_ = world::toggle_modifier_flag(this->active_modifier_flags_, flag);
+		this->rebuild_deck_stats();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+
+		const world::ModifierInfo& info = world::modifier_flag_info(flag);
+		const bool now_on = this->active_modifier_flags_.has(flag);
+		if (!now_on)
+		{
+			this->show_toast("Cleared " + info.label, 1.4f);
+			return;
+		}
+		if (flag == rules::ModifierFlag::pauper && had_peasant)
+		{
+			this->show_toast("Pauper ON (Peasant cleared)", 1.9f);
+			return;
+		}
+		if (flag == rules::ModifierFlag::peasant && had_pauper)
+		{
+			this->show_toast("Peasant ON (Pauper cleared)", 1.9f);
+			return;
+		}
+		const world::ModifierLegalityResult& check = this->combined_modifier_legality_;
+		if (check.legal)
+		{
+			this->show_toast(world::format_modifiers_short(this->active_modifier_flags_) + ": OK", 1.5f);
+		}
+		else
+		{
+			this->show_toast(info.label + ": NO (" + std::to_string(check.offending_count) + " issue)", 2.0f);
+		}
+	}
+
+	void DeckBuilderState::open_stats_modal(int initial_tab)
+	{
+		this->stats_modal_tab_ = std::clamp(initial_tab, 0, 1);
+		this->stats_modal_focus_ = 3;
+		this->stats_modal_open_ = true;
+		if (this->stats_modal_tab_ == 1)
+		{
+			this->rebuild_goldfish_odds();
+			if (this->goldfish_hand_.empty())
+			{
+				this->goldfish_deal_new_hand(false);
+			}
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void DeckBuilderState::reset_goldfish_state()
+	{
+		this->goldfish_hand_num_ = 0;
+		this->goldfish_mulligans_ = 0;
+		this->goldfish_kept_ = false;
+		this->goldfish_turn_ = 0;
+		this->goldfish_library_.clear();
+		this->goldfish_hand_.clear();
+		this->goldfish_bottom_marks_.clear();
+		this->goldfish_lands_in_play_ = 0;
+		this->goldfish_creatures_played_ = 0;
+		this->goldfish_spells_played_ = 0;
+		this->goldfish_turn_logs_ = {};
+		this->goldfish_odds_keep_pct_ = 0;
+		this->goldfish_odds_screw_pct_ = 0;
+		this->goldfish_odds_flood_pct_ = 0;
+		this->goldfish_odds_t3_3lands_pct_ = 0;
+		this->goldfish_odds_t3_lands_tenths_ = 0;
+	}
+
+	void DeckBuilderState::rebuild_goldfish_odds()
+	{
+		this->goldfish_odds_keep_pct_ = 0;
+		this->goldfish_odds_screw_pct_ = 0;
+		this->goldfish_odds_flood_pct_ = 0;
+		this->goldfish_odds_t3_3lands_pct_ = 0;
+		this->goldfish_odds_t3_lands_tenths_ = 0;
+
+		const world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr)
+		{
+			return;
+		}
+		std::vector<std::string> base = expand_custom_deck_cards(*deck);
+		if (base.size() < 7u)
+		{
+			return;
+		}
+
+		const int trials = 100;
+		int keep_count = 0;
+		int screw_count = 0;
+		int flood_count = 0;
+		int t3_3plus = 0;
+		int t3_lands_sum = 0;
+
+		for (int t = 0; t < trials; ++t)
+		{
+			std::vector<std::string> sim = base;
+			shuffle_ids_det(sim, this->goldfish_seed_ + static_cast<std::uint64_t>(t) * 131ULL + 17ULL);
+			int opening_lands = 0;
+			for (std::size_t i = 0; i < 7u; ++i)
+			{
+				const rules::CardDef* def = world::find_card(this->session_->pack, sim[i]);
+				if (def != nullptr && def->type == rules::CardType::land)
+				{
+					++opening_lands;
+				}
+			}
+			if (opening_lands <= 1) ++screw_count;
+			else if (opening_lands >= 6) ++flood_count;
+			else ++keep_count;
+
+			// On the play draws 2 extra cards by Turn 3 (total 9 cards seen); on draw sees 10.
+			const std::size_t seen = std::min(sim.size(), static_cast<std::size_t>(this->goldfish_on_draw_ ? 10 : 9));
+			int lands_seen = 0;
+			for (std::size_t i = 0; i < seen; ++i)
+			{
+				const rules::CardDef* def = world::find_card(this->session_->pack, sim[i]);
+				if (def != nullptr && def->type == rules::CardType::land)
+				{
+					++lands_seen;
+				}
+			}
+			const int t3_lands = std::min(3, lands_seen);
+			t3_lands_sum += t3_lands;
+			if (t3_lands >= 3)
+			{
+				++t3_3plus;
+			}
+		}
+
+		this->goldfish_odds_keep_pct_ = keep_count;
+		this->goldfish_odds_screw_pct_ = screw_count;
+		this->goldfish_odds_flood_pct_ = flood_count;
+		this->goldfish_odds_t3_3lands_pct_ = t3_3plus;
+		this->goldfish_odds_t3_lands_tenths_ = (t3_lands_sum * 10) / trials;
+	}
+
+	void DeckBuilderState::goldfish_deal_new_hand(bool advance_seed)
+	{
+		const world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr)
+		{
+			this->reset_goldfish_state();
+			return;
+		}
+		std::vector<std::string> cards = expand_custom_deck_cards(*deck);
+		if (cards.size() < 7u)
+		{
+			this->reset_goldfish_state();
+			this->rebuild_goldfish_odds();
+			return;
+		}
+		if (advance_seed)
+		{
+			this->goldfish_seed_ += 0x9E37ULL;
+		}
+		this->goldfish_hand_num_ += 1;
+		this->goldfish_mulligans_ = 0;
+		this->goldfish_kept_ = false;
+		this->goldfish_turn_ = 0;
+		this->goldfish_lands_in_play_ = 0;
+		this->goldfish_creatures_played_ = 0;
+		this->goldfish_spells_played_ = 0;
+		this->goldfish_turn_logs_ = {};
+
+		shuffle_ids_det(cards, this->goldfish_seed_);
+		this->goldfish_hand_.assign(cards.begin(), cards.begin() + 7);
+		this->goldfish_library_.assign(cards.begin() + 7, cards.end());
+		this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
+		this->rebuild_goldfish_odds();
+	}
+
+	void DeckBuilderState::goldfish_mulligan()
+	{
+		const world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr)
+		{
+			return;
+		}
+		std::vector<std::string> cards = expand_custom_deck_cards(*deck);
+		if (cards.size() < 7u)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Need 7+ cards to mulligan", 1.6f);
+			return;
+		}
+		if (this->goldfish_kept_)
+		{
+			this->goldfish_deal_new_hand(true);
+			this->session_->audio.play_sfx(SfxId::card_flip);
+			return;
+		}
+		this->goldfish_mulligans_ = std::min(6, this->goldfish_mulligans_ + 1);
+		this->goldfish_turn_ = 0;
+		this->goldfish_turn_logs_ = {};
+		const std::uint64_t mull_seed =
+			this->goldfish_seed_ + static_cast<std::uint64_t>(this->goldfish_mulligans_) * 0x517CC1B7ULL;
+		shuffle_ids_det(cards, mull_seed);
+		this->goldfish_hand_.assign(cards.begin(), cards.begin() + 7);
+		this->goldfish_library_.assign(cards.begin() + 7, cards.end());
+		this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
+		this->session_->audio.play_sfx(SfxId::card_flip);
+	}
+
+	void DeckBuilderState::goldfish_toggle_bottom_index(std::size_t hand_index)
+	{
+		if (this->goldfish_kept_ || this->goldfish_mulligans_ <= 0 ||
+			hand_index >= this->goldfish_hand_.size())
+		{
+			return;
+		}
+		if (this->goldfish_bottom_marks_.size() != this->goldfish_hand_.size())
+		{
+			this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
+		}
+		if (this->goldfish_bottom_marks_[hand_index])
+		{
+			this->goldfish_bottom_marks_[hand_index] = false;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.5f);
+			return;
+		}
+		int marked = 0;
+		for (const bool b : this->goldfish_bottom_marks_)
+		{
+			if (b) ++marked;
+		}
+		if (marked >= this->goldfish_mulligans_)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("Already marked " + std::to_string(this->goldfish_mulligans_) + " to bottom", 1.4f);
+			return;
+		}
+		this->goldfish_bottom_marks_[hand_index] = true;
+		this->session_->audio.play_sfx(SfxId::ui_tap, 0.65f);
+	}
+
+	void DeckBuilderState::goldfish_keep_hand()
+	{
+		if (this->goldfish_kept_ || this->goldfish_hand_.empty())
+		{
+			return;
+		}
+		if (this->goldfish_bottom_marks_.size() != this->goldfish_hand_.size())
+		{
+			this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
+		}
+		int need = std::min(this->goldfish_mulligans_, static_cast<int>(this->goldfish_hand_.size()));
+		int marked = 0;
+		for (const bool b : this->goldfish_bottom_marks_)
+		{
+			if (b) ++marked;
+		}
+
+		// Auto-select remaining bottom picks (London Mulligan heuristic: trim >3 lands or highest MV).
+		while (marked < need)
+		{
+			int land_kept = 0;
+			for (std::size_t i = 0; i < this->goldfish_hand_.size(); ++i)
+			{
+				if (this->goldfish_bottom_marks_[i]) continue;
+				const rules::CardDef* def = world::find_card(this->session_->pack, this->goldfish_hand_[i]);
+				if (def != nullptr && def->type == rules::CardType::land) ++land_kept;
+			}
+			std::size_t pick = this->goldfish_hand_.size();
+			int worst_score = -1000;
+			for (std::size_t i = 0; i < this->goldfish_hand_.size(); ++i)
+			{
+				if (this->goldfish_bottom_marks_[i]) continue;
+				const rules::CardDef* def = world::find_card(this->session_->pack, this->goldfish_hand_[i]);
+				int score = 0;
+				if (def != nullptr && def->type == rules::CardType::land)
+				{
+					score = (land_kept > 3) ? 90 : ((land_kept <= 2) ? -50 : 10);
+				}
+				else if (def != nullptr)
+				{
+					score = def->cost.total() * 10 + (def->type == rules::CardType::creature ? 0 : 2);
+				}
+				if (score > worst_score)
+				{
+					worst_score = score;
+					pick = i;
+				}
+			}
+			if (pick >= this->goldfish_hand_.size())
+			{
+				break;
+			}
+			this->goldfish_bottom_marks_[pick] = true;
+			++marked;
+		}
+
+		std::vector<std::string> kept_hand;
+		for (std::size_t i = 0; i < this->goldfish_hand_.size(); ++i)
+		{
+			if (this->goldfish_bottom_marks_[i])
+			{
+				this->goldfish_library_.push_back(this->goldfish_hand_[i]);
+			}
+			else
+			{
+				kept_hand.push_back(this->goldfish_hand_[i]);
+			}
+		}
+		this->goldfish_hand_ = std::move(kept_hand);
+		this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
+		this->goldfish_kept_ = true;
+		this->goldfish_turn_ = 0;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void DeckBuilderState::goldfish_step_turn()
+	{
+		if (!this->goldfish_kept_)
+		{
+			this->goldfish_keep_hand();
+			return;
+		}
+		if (this->goldfish_turn_ >= 3)
+		{
+			this->goldfish_deal_new_hand(true);
+			this->session_->audio.play_sfx(SfxId::card_flip);
+			return;
+		}
+
+		this->goldfish_turn_ += 1;
+		const int t = this->goldfish_turn_;
+		std::string drawn_name;
+		if ((t > 1 || this->goldfish_on_draw_) && !this->goldfish_library_.empty())
+		{
+			std::string drawn = std::move(this->goldfish_library_.front());
+			this->goldfish_library_.erase(this->goldfish_library_.begin());
+			const rules::CardDef* ddef = world::find_card(this->session_->pack, drawn);
+			drawn_name = (ddef != nullptr) ? ddef->name : drawn;
+			this->goldfish_hand_.push_back(std::move(drawn));
+		}
+
+		// Play 1 land if available (prefer basic lands or any land).
+		std::string played_land_name;
+		for (std::size_t i = 0; i < this->goldfish_hand_.size(); ++i)
+		{
+			const rules::CardDef* def = world::find_card(this->session_->pack, this->goldfish_hand_[i]);
+			if (def != nullptr && def->type == rules::CardType::land)
+			{
+				played_land_name = def->name;
+				this->goldfish_hand_.erase(this->goldfish_hand_.begin() + static_cast<std::ptrdiff_t>(i));
+				this->goldfish_lands_in_play_ += 1;
+				break;
+			}
+		}
+
+		// Greedily cast curve-fitting non-land spells within total mana available.
+		int avail_mana = this->goldfish_lands_in_play_;
+		std::vector<std::string> casts;
+		while (avail_mana >= 0)
+		{
+			std::size_t best_idx = this->goldfish_hand_.size();
+			int best_score = -1;
+			int best_cost = 0;
+			for (std::size_t i = 0; i < this->goldfish_hand_.size(); ++i)
+			{
+				const rules::CardDef* def = world::find_card(this->session_->pack, this->goldfish_hand_[i]);
+				if (def == nullptr || def->type == rules::CardType::land)
+				{
+					continue;
+				}
+				const int mv = def->cost.total();
+				if (mv > avail_mana)
+				{
+					continue;
+				}
+				const int score = mv * 10 + (def->type == rules::CardType::creature ? 5 : 1);
+				if (score > best_score)
+				{
+					best_score = score;
+					best_idx = i;
+					best_cost = mv;
+				}
+			}
+			if (best_idx >= this->goldfish_hand_.size())
+			{
+				break;
+			}
+			const rules::CardDef* chosen = world::find_card(this->session_->pack, this->goldfish_hand_[best_idx]);
+			if (chosen != nullptr)
+			{
+				if (chosen->type == rules::CardType::creature) this->goldfish_creatures_played_ += 1;
+				else this->goldfish_spells_played_ += 1;
+				casts.push_back(chosen->name);
+			}
+			this->goldfish_hand_.erase(this->goldfish_hand_.begin() + static_cast<std::ptrdiff_t>(best_idx));
+			avail_mana -= best_cost;
+			if (avail_mana <= 0)
+			{
+				break;
+			}
+		}
+
+		this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
+
+		std::string line = "T" + std::to_string(t) + ": ";
+		if (!played_land_name.empty())
+		{
+			line += "L" + std::to_string(this->goldfish_lands_in_play_);
+		}
+		else
+		{
+			line += "Miss(L" + std::to_string(this->goldfish_lands_in_play_) + ")";
+		}
+		if (!casts.empty())
+		{
+			line += " | " + casts.front();
+			if (casts.size() > 1u)
+			{
+				line += " +" + std::to_string(casts.size() - 1u);
+			}
+		}
+		else
+		{
+			line += " | Pass";
+		}
+		if (!drawn_name.empty() && casts.empty() && played_land_name.empty())
+		{
+			line += " (drw " + drawn_name + ")";
+		}
+		this->goldfish_turn_logs_[static_cast<std::size_t>(t - 1)] = std::move(line);
+		this->session_->audio.play_sfx(SfxId::card_flip);
 	}
 
 	void DeckBuilderState::rebuild_filtered_cards()
@@ -2900,31 +3431,102 @@ namespace manaclub::game
 		if (this->stats_modal_open_)
 		{
 			const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
-			for (std::size_t i = 0; i < 7; ++i)
+			if (contains(offset_rect_y(stats_tab_stats_btn, mid_eh), pos))
 			{
-				if (contains(offset_rect_y(stats_curve_bar_hit_rect(i), mid_eh), pos))
+				this->stats_modal_tab_ = 0;
+				this->stats_modal_focus_ = 3;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (contains(offset_rect_y(stats_tab_goldfish_btn, mid_eh), pos))
+			{
+				this->stats_modal_tab_ = 1;
+				this->stats_modal_focus_ = 3;
+				this->rebuild_goldfish_odds();
+				if (this->goldfish_hand_.empty())
 				{
-					this->toggle_mv_bucket(static_cast<int>(i));
-					return;
+					this->goldfish_deal_new_hand(false);
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				return;
+			}
+			if (this->stats_modal_tab_ == 0)
+			{
+				for (std::size_t i = 0; i < 7; ++i)
+				{
+					if (contains(offset_rect_y(stats_curve_bar_hit_rect(i), mid_eh), pos))
+					{
+						this->toggle_mv_bucket(static_cast<int>(i));
+						return;
+					}
+				}
+				for (std::size_t i = 0; i < k_deck_format_flags.size(); ++i)
+				{
+					if (contains(offset_rect_y(stats_mod_chip_rect(i), mid_eh), pos))
+					{
+						this->toggle_modifier_flag(k_deck_format_flags[i]);
+						return;
+					}
+				}
+				if (contains(offset_rect_y(stats_auto_btn, mid_eh), pos))
+				{
+					this->apply_auto_lands();
+				}
+				else if (contains(offset_rect_y(stats_auto_build_btn, mid_eh), pos))
+				{
+					this->request_auto_build();
+				}
+				else if (contains(offset_rect_y(stats_reset_btn, mid_eh), pos))
+				{
+					this->request_reset_starter();
+				}
+				else if (contains(offset_rect_y(stats_close_btn, mid_eh), pos) ||
+					!contains(offset_rect_y(stats_modal_rect, mid_eh), pos))
+				{
+					this->stats_modal_open_ = false;
+					this->session_->audio.play_sfx(SfxId::ui_back);
 				}
 			}
-			if (contains(offset_rect_y(stats_auto_btn, mid_eh), pos))
+			else
 			{
-				this->apply_auto_lands();
-			}
-			else if (contains(offset_rect_y(stats_auto_build_btn, mid_eh), pos))
-			{
-				this->request_auto_build();
-			}
-			else if (contains(offset_rect_y(stats_reset_btn, mid_eh), pos))
-			{
-				this->request_reset_starter();
-			}
-			else if (contains(offset_rect_y(stats_close_btn, mid_eh), pos) ||
-				!contains(offset_rect_y(stats_modal_rect, mid_eh), pos))
-			{
-				this->stats_modal_open_ = false;
-				this->session_->audio.play_sfx(SfxId::ui_back);
+				if (contains(offset_rect_y(gf_play_draw_btn, mid_eh), pos))
+				{
+					this->goldfish_on_draw_ = !this->goldfish_on_draw_;
+					this->rebuild_goldfish_odds();
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					return;
+				}
+				if (!this->goldfish_kept_ && this->goldfish_mulligans_ > 0)
+				{
+					const std::size_t vis = std::min<std::size_t>(7u, this->goldfish_hand_.size());
+					for (std::size_t i = 0; i < vis; ++i)
+					{
+						if (contains(offset_rect_y(gf_hand_row_rect(i), mid_eh), pos))
+						{
+							this->goldfish_toggle_bottom_index(i);
+							return;
+						}
+					}
+				}
+				if (contains(offset_rect_y(stats_auto_btn, mid_eh), pos))
+				{
+					this->goldfish_deal_new_hand(true);
+					this->session_->audio.play_sfx(SfxId::card_flip);
+				}
+				else if (contains(offset_rect_y(stats_auto_build_btn, mid_eh), pos))
+				{
+					this->goldfish_mulligan();
+				}
+				else if (contains(offset_rect_y(stats_reset_btn, mid_eh), pos))
+				{
+					this->goldfish_step_turn();
+				}
+				else if (contains(offset_rect_y(stats_close_btn, mid_eh), pos) ||
+					!contains(offset_rect_y(stats_modal_rect, mid_eh), pos))
+				{
+					this->stats_modal_open_ = false;
+					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
 			}
 			return;
 		}
@@ -2978,6 +3580,17 @@ namespace manaclub::game
 			this->request_import_deck_code();
 			return;
 		}
+		if (this->validation_.valid)
+		{
+			for (std::size_t i = 0; i < k_deck_format_flags.size(); ++i)
+			{
+				if (contains(header_mod_chip_rect(i), pos))
+				{
+					this->toggle_modifier_flag(k_deck_format_flags[i]);
+					return;
+				}
+			}
+		}
 
 		// Curve panel bars (clickable MV 0..6+ filters) + buttons (STATS / AUTO-LANDS).
 		for (std::size_t i = 0; i < 7; ++i)
@@ -2990,9 +3603,7 @@ namespace manaclub::game
 		}
 		if (contains(stats_open_btn, pos))
 		{
-			this->stats_modal_focus_ = 3;
-			this->stats_modal_open_ = true;
-			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->open_stats_modal(this->stats_modal_tab_);
 			return;
 		}
 		if (contains(auto_lands_btn, pos))
@@ -3306,71 +3917,192 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				return;
 			}
-			if (ui.is_pressed(UiNavAction::alt_y))
+			if (ui.is_pressed(UiNavAction::tab_prev) || ui.is_pressed(UiNavAction::tab_next))
 			{
-				this->apply_auto_lands();
-				return;
-			}
-			// Focus indices: 0=AUTO-LANDS, 1=AUTO-BUILD, 2=RESET STARTER, 3=CLOSE, 4..10=MV 0..6+
-			if (ui.is_pressed(UiNavAction::up))
-			{
-				if (this->stats_modal_focus_ >= 4) this->stats_modal_focus_ = 2;
-				else if (this->stats_modal_focus_ >= 2) this->stats_modal_focus_ -= 2;
-				else this->stats_modal_focus_ = 4;
-				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
-				return;
-			}
-			if (ui.is_pressed(UiNavAction::down))
-			{
-				if (this->stats_modal_focus_ >= 4) this->stats_modal_focus_ = 0;
-				else if (this->stats_modal_focus_ < 2) this->stats_modal_focus_ += 2;
-				else this->stats_modal_focus_ = 4;
-				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
-				return;
-			}
-			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
-			{
-				const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
-				if (this->stats_modal_focus_ < 2)
+				this->stats_modal_tab_ = 1 - this->stats_modal_tab_;
+				if (this->stats_modal_tab_ == 1)
 				{
-					this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+					this->rebuild_goldfish_odds();
+					if (this->goldfish_hand_.empty())
+					{
+						this->goldfish_deal_new_hand(false);
+					}
 				}
-				else if (this->stats_modal_focus_ < 4)
-				{
-					this->stats_modal_focus_ = 2 + (1 - (this->stats_modal_focus_ - 2));
-				}
-				else
-				{
-					const int idx = ((this->stats_modal_focus_ - 4) + lr + 7) % 7;
-					this->stats_modal_focus_ = 4 + idx;
-				}
-				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->stats_modal_focus_ = 3;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.6f);
 				return;
 			}
-			if (ui.is_pressed(UiNavAction::confirm))
+			if (this->stats_modal_tab_ == 0)
 			{
-				if (this->stats_modal_focus_ == 0)
+				if (ui.is_pressed(UiNavAction::alt_y))
 				{
 					this->apply_auto_lands();
+					return;
 				}
-				else if (this->stats_modal_focus_ == 1)
+				// Focus: 0=AUTO-LANDS, 1=AUTO-BUILD, 2=RESET STARTER, 3=CLOSE,
+				//        4..10=MV 0..6+, 11..14=format chips, 15=STATS tab, 16=GOLDFISH tab
+				if (ui.is_pressed(UiNavAction::up))
 				{
-					this->request_auto_build();
+					if (this->stats_modal_focus_ >= 15) this->stats_modal_focus_ = 2;
+					else if (this->stats_modal_focus_ >= 13) this->stats_modal_focus_ -= 2;
+					else if (this->stats_modal_focus_ >= 11) this->stats_modal_focus_ = 4;
+					else if (this->stats_modal_focus_ >= 4) this->stats_modal_focus_ = 15;
+					else if (this->stats_modal_focus_ >= 2) this->stats_modal_focus_ -= 2;
+					else this->stats_modal_focus_ = 13;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					return;
 				}
-				else if (this->stats_modal_focus_ == 2)
+				if (ui.is_pressed(UiNavAction::down))
 				{
-					this->request_reset_starter();
+					if (this->stats_modal_focus_ >= 15) this->stats_modal_focus_ = 4;
+					else if (this->stats_modal_focus_ >= 4 && this->stats_modal_focus_ <= 10) this->stats_modal_focus_ = 11;
+					else if (this->stats_modal_focus_ == 11 || this->stats_modal_focus_ == 12) this->stats_modal_focus_ += 2;
+					else if (this->stats_modal_focus_ == 13 || this->stats_modal_focus_ == 14) this->stats_modal_focus_ = 0;
+					else if (this->stats_modal_focus_ < 2) this->stats_modal_focus_ += 2;
+					else this->stats_modal_focus_ = 15;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					return;
 				}
-				else if (this->stats_modal_focus_ == 3)
+				if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 				{
-					this->stats_modal_open_ = false;
-					this->session_->audio.play_sfx(SfxId::ui_back);
+					const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+					if (this->stats_modal_focus_ < 2)
+					{
+						this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+					}
+					else if (this->stats_modal_focus_ < 4)
+					{
+						this->stats_modal_focus_ = 2 + (1 - (this->stats_modal_focus_ - 2));
+					}
+					else if (this->stats_modal_focus_ <= 10)
+					{
+						const int idx = ((this->stats_modal_focus_ - 4) + lr + 7) % 7;
+						this->stats_modal_focus_ = 4 + idx;
+					}
+					else if (this->stats_modal_focus_ <= 12)
+					{
+						this->stats_modal_focus_ = 11 + (1 - (this->stats_modal_focus_ - 11));
+					}
+					else if (this->stats_modal_focus_ <= 14)
+					{
+						this->stats_modal_focus_ = 13 + (1 - (this->stats_modal_focus_ - 13));
+					}
+					else
+					{
+						this->stats_modal_focus_ = 15 + (1 - (this->stats_modal_focus_ - 15));
+					}
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					return;
 				}
-				else
+				if (ui.is_pressed(UiNavAction::confirm))
 				{
-					this->toggle_mv_bucket(this->stats_modal_focus_ - 4);
+					if (this->stats_modal_focus_ == 0) this->apply_auto_lands();
+					else if (this->stats_modal_focus_ == 1) this->request_auto_build();
+					else if (this->stats_modal_focus_ == 2) this->request_reset_starter();
+					else if (this->stats_modal_focus_ == 3)
+					{
+						this->stats_modal_open_ = false;
+						this->session_->audio.play_sfx(SfxId::ui_back);
+					}
+					else if (this->stats_modal_focus_ <= 10)
+					{
+						this->toggle_mv_bucket(this->stats_modal_focus_ - 4);
+					}
+					else if (this->stats_modal_focus_ <= 14)
+					{
+						this->toggle_modifier_flag(
+							k_deck_format_flags[static_cast<std::size_t>(this->stats_modal_focus_ - 11)]);
+					}
+					else if (this->stats_modal_focus_ == 16)
+					{
+						this->stats_modal_tab_ = 1;
+						this->rebuild_goldfish_odds();
+						if (this->goldfish_hand_.empty())
+						{
+							this->goldfish_deal_new_hand(false);
+						}
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+					}
+					return;
 				}
-				return;
+			}
+			else
+			{
+				// Goldfish focus: 0=NEW 7, 1=MULL, 2=KEEP/SIM, 3=CLOSE,
+				//                 4=PLAY/DRAW, 5..11=hand rows, 15=STATS tab, 16=GOLDFISH tab
+				if (ui.is_pressed(UiNavAction::alt_y))
+				{
+					this->goldfish_deal_new_hand(true);
+					this->session_->audio.play_sfx(SfxId::card_flip);
+					return;
+				}
+				const int max_hand_focus = 5 + std::max(0, static_cast<int>(std::min<std::size_t>(7u, this->goldfish_hand_.size())) - 1);
+				const bool can_pick_btm = !this->goldfish_kept_ && this->goldfish_mulligans_ > 0 && !this->goldfish_hand_.empty();
+				if (ui.is_pressed(UiNavAction::up))
+				{
+					if (this->stats_modal_focus_ >= 15) this->stats_modal_focus_ = 2;
+					else if (this->stats_modal_focus_ == 4) this->stats_modal_focus_ = 16;
+					else if (this->stats_modal_focus_ >= 5 && this->stats_modal_focus_ <= 11)
+					{
+						this->stats_modal_focus_ = (this->stats_modal_focus_ > 5) ? (this->stats_modal_focus_ - 1) : 4;
+					}
+					else if (this->stats_modal_focus_ >= 2) this->stats_modal_focus_ -= 2;
+					else this->stats_modal_focus_ = can_pick_btm ? max_hand_focus : 4;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					return;
+				}
+				if (ui.is_pressed(UiNavAction::down))
+				{
+					if (this->stats_modal_focus_ >= 15) this->stats_modal_focus_ = 4;
+					else if (this->stats_modal_focus_ == 4) this->stats_modal_focus_ = can_pick_btm ? 5 : 0;
+					else if (this->stats_modal_focus_ >= 5 && this->stats_modal_focus_ <= 11)
+					{
+						this->stats_modal_focus_ = (this->stats_modal_focus_ < max_hand_focus) ? (this->stats_modal_focus_ + 1) : 0;
+					}
+					else if (this->stats_modal_focus_ < 2) this->stats_modal_focus_ += 2;
+					else this->stats_modal_focus_ = 15;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					return;
+				}
+				if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+				{
+					if (this->stats_modal_focus_ < 2) this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+					else if (this->stats_modal_focus_ < 4) this->stats_modal_focus_ = 2 + (1 - (this->stats_modal_focus_ - 2));
+					else if (this->stats_modal_focus_ >= 15) this->stats_modal_focus_ = 15 + (1 - (this->stats_modal_focus_ - 15));
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					return;
+				}
+				if (ui.is_pressed(UiNavAction::confirm))
+				{
+					if (this->stats_modal_focus_ == 0)
+					{
+						this->goldfish_deal_new_hand(true);
+						this->session_->audio.play_sfx(SfxId::card_flip);
+					}
+					else if (this->stats_modal_focus_ == 1) this->goldfish_mulligan();
+					else if (this->stats_modal_focus_ == 2) this->goldfish_step_turn();
+					else if (this->stats_modal_focus_ == 3)
+					{
+						this->stats_modal_open_ = false;
+						this->session_->audio.play_sfx(SfxId::ui_back);
+					}
+					else if (this->stats_modal_focus_ == 4)
+					{
+						this->goldfish_on_draw_ = !this->goldfish_on_draw_;
+						this->rebuild_goldfish_odds();
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+					}
+					else if (this->stats_modal_focus_ >= 5 && this->stats_modal_focus_ <= 11)
+					{
+						this->goldfish_toggle_bottom_index(static_cast<std::size_t>(this->stats_modal_focus_ - 5));
+					}
+					else if (this->stats_modal_focus_ == 15)
+					{
+						this->stats_modal_tab_ = 0;
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+					}
+					return;
+				}
 			}
 			if (ptr.tap_released)
 			{
@@ -3480,9 +4212,7 @@ namespace manaclub::game
 		// X opens Stats modal, Y runs Auto-Lands, Start activates current deck slot.
 		if (ui.is_pressed(UiNavAction::alt_x))
 		{
-			this->stats_modal_focus_ = 3;
-			this->stats_modal_open_ = true;
-			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->open_stats_modal(this->stats_modal_tab_);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::alt_y))
@@ -3757,13 +4487,12 @@ namespace manaclub::game
 			"IMPORT CODE",
 			pal);
 
-		// Live legality line + compact modifier legality chips.
-		const labrador::RectangleF status_area(12.0f, 65.0f, 120.0f, 14.0f);
+		// Live legality line + dynamic combinable modifier legality chips.
+		const labrador::RectangleF status_area(10.0f, 65.0f, 122.0f, 14.0f);
 		if (this->validation_.valid)
 		{
 			const std::string legal_line =
-				std::to_string(this->validation_.total_cards) + "/" +
-				std::to_string(this->session_->pack.min_deck_size) + " OK";
+				std::to_string(this->validation_.total_cards) + " OK";
 			draw_ui_text(
 				list,
 				this->session_->small_font,
@@ -3771,18 +4500,24 @@ namespace manaclub::game
 				labrador::Vector2F(status_area.x, status_area.y + 1.0f),
 				pal.success);
 
-			const bool p_ok = this->pauper_legality_.legal;
-			const bool s_ok = this->singleton_legality_.legal;
-			const labrador::RectangleF p_chip(74.0f, 65.0f, 32.0f, 13.0f);
-			const labrador::RectangleF s_chip(108.0f, 65.0f, 24.0f, 13.0f);
-			draw_panel(list, p_chip, p_ok ? pal.success : pal.border,
-				p_ok ? pal.panel_alt : pal.bg, 1.0f);
-			draw_centered_text(list, resources, this->session_->small_font,
-				p_chip, "PAUP", p_ok ? pal.success : pal.text_muted);
-			draw_panel(list, s_chip, s_ok ? pal.success : pal.border,
-				s_ok ? pal.panel_alt : pal.bg, 1.0f);
-			draw_centered_text(list, resources, this->session_->small_font,
-				s_chip, "1X", s_ok ? pal.success : pal.text_muted);
+			for (std::size_t i = 0; i < k_deck_format_flags.size(); ++i)
+			{
+				const bool ok = this->format_legalities_[i].legal;
+				const bool active = this->active_modifier_flags_.has(k_deck_format_flags[i]);
+				const labrador::RectangleF chip = header_mod_chip_rect(i);
+				const labrador::Colour border = active
+					? (ok ? pal.success : pal.danger)
+					: (ok ? pal.success : pal.border);
+				const labrador::Colour fill = active
+					? (ok ? pal.success : pal.danger)
+					: (ok ? pal.panel_alt : pal.bg);
+				const labrador::Colour ink = active
+					? contrasting_ink(fill)
+					: (ok ? pal.success : pal.text_muted);
+				draw_panel(list, chip, border, fill, active ? 1.5f : 1.0f);
+				draw_centered_text(list, resources, this->session_->small_font,
+					chip, k_deck_format_short[i], ink);
+			}
 		}
 		else
 		{
@@ -4330,11 +5065,168 @@ namespace manaclub::game
 			labrador::Colour::black.premultiplied(0.76f));
 		draw_panel(list, offset_rect_y(stats_modal_rect, mid_eh), pal.accent, pal.panel, 2.0f);
 		draw_centered_text(list, resources, mono,
-			labrador::RectangleF(stats_modal_rect.x, 30.0f + mid_eh, stats_modal_rect.width, 18.0f),
-			"DECK STATS & HEALTH", pal.accent);
+			labrador::RectangleF(stats_modal_rect.x, 28.0f + mid_eh, stats_modal_rect.width, 17.0f),
+			"DECK STATS & LAB", pal.accent);
+
+		// Tab bar: STATS | GOLDFISH
+		draw_button(list, resources, small, offset_rect_y(stats_tab_stats_btn, mid_eh),
+			"STATS", pal, true, this->stats_modal_tab_ == 0, this->stats_modal_tab_ == 0);
+		draw_button(list, resources, small, offset_rect_y(stats_tab_goldfish_btn, mid_eh),
+			"GOLDFISH", pal, true, this->stats_modal_tab_ == 1, this->stats_modal_tab_ == 1);
+
+		if (this->stats_modal_tab_ == 1)
+		{
+			// Play/Draw toggle + status pill
+			draw_button(list, resources, small, offset_rect_y(gf_play_draw_btn, mid_eh),
+				this->goldfish_on_draw_ ? "ON DRAW" : "ON PLAY", pal, true, this->goldfish_on_draw_, false);
+			const labrador::RectangleF status_box(96.0f, 70.0f + mid_eh, 174.0f, 20.0f);
+			draw_panel(list, status_box, pal.border, pal.panel_alt, 1.0f);
+			const std::string st_txt = this->goldfish_hand_num_ == 0
+				? "NEED 7+ CARDS"
+				: ("H#" + std::to_string(this->goldfish_hand_num_) +
+					" | M" + std::to_string(this->goldfish_mulligans_) +
+					" | T" + std::to_string(this->goldfish_turn_) +
+					(this->goldfish_kept_ ? " KEPT" : " OPEN"));
+			draw_centered_text(list, resources, small, status_box, st_txt, pal.accent);
+
+			// 100-hand Monte Carlo odds summary
+			const labrador::RectangleF odds_box(18.0f, 94.0f + mid_eh, 252.0f, 28.0f);
+			draw_panel(list, odds_box, pal.border, pal.panel_alt, 1.0f);
+			if (this->total_count_ < 7)
+			{
+				draw_centered_text(list, resources, small, odds_box,
+					"Add at least 7 cards to goldfish.", pal.text_muted);
+			}
+			else
+			{
+				const std::string odds_line1 =
+					"Keep: " + std::to_string(this->goldfish_odds_keep_pct_) +
+					"% | Screw: " + std::to_string(this->goldfish_odds_screw_pct_) +
+					"% | Flood: " + std::to_string(this->goldfish_odds_flood_pct_) + "%";
+				const std::string odds_line2 =
+					"T3 avg L: " + std::to_string(this->goldfish_odds_t3_lands_tenths_ / 10) +
+					"." + std::to_string(this->goldfish_odds_t3_lands_tenths_ % 10) +
+					" | 3+ lands: " + std::to_string(this->goldfish_odds_t3_3lands_pct_) + "%";
+				draw_centered_text(list, resources, small,
+					labrador::RectangleF(odds_box.x + 4.0f, odds_box.y + 2.0f, odds_box.width - 8.0f, 12.0f),
+					odds_line1, pal.text);
+				draw_centered_text(list, resources, small,
+					labrador::RectangleF(odds_box.x + 4.0f, odds_box.y + 14.0f, odds_box.width - 8.0f, 12.0f),
+					odds_line2, pal.accent);
+			}
+
+			// Hand list (7 slots max, tap to toggle bottom marks during London Mulligan)
+			const labrador::RectangleF hand_box(18.0f, 125.0f + mid_eh, 252.0f, 185.0f);
+			draw_panel(list, hand_box, pal.border, pal.panel_alt, 1.0f);
+			int marked_btm = 0;
+			for (const bool b : this->goldfish_bottom_marks_) if (b) ++marked_btm;
+			std::string hand_hdr;
+			if (!this->goldfish_kept_ && this->goldfish_mulligans_ > 0)
+			{
+				hand_hdr = "LONDON MULL: tap " + std::to_string(marked_btm) + "/" +
+					std::to_string(this->goldfish_mulligans_) + " to bottom";
+			}
+			else if (this->goldfish_kept_)
+			{
+				hand_hdr = "HAND (" + std::to_string(this->goldfish_hand_.size()) +
+					") | LIB: " + std::to_string(this->goldfish_library_.size());
+			}
+			else
+			{
+				hand_hdr = "OPENING 7 | LIB: " + std::to_string(this->goldfish_library_.size());
+			}
+			draw_ui_text(list, small, hand_hdr,
+				labrador::Vector2F(24.0f, 129.0f + mid_eh),
+				(!this->goldfish_kept_ && this->goldfish_mulligans_ > 0) ? pal.accent : pal.text_muted);
+
+			const std::size_t vis = std::min<std::size_t>(7u, this->goldfish_hand_.size());
+			for (std::size_t i = 0; i < vis; ++i)
+			{
+				const std::string& cid = this->goldfish_hand_[i];
+				const rules::CardDef* def = world::find_card(this->session_->pack, cid);
+				const bool btm = (i < this->goldfish_bottom_marks_.size() && this->goldfish_bottom_marks_[i]);
+				const labrador::RectangleF row = offset_rect_y(gf_hand_row_rect(i), mid_eh);
+				draw_panel(list, row, btm ? pal.danger : pal.border,
+					btm ? pal.bg : pal.panel, btm ? 1.5f : 1.0f);
+				if (def != nullptr)
+				{
+					list.draw_rect(labrador::RectangleF(row.x + 2.0f, row.y + 2.0f, 4.0f, row.height - 4.0f),
+						card_accent_colour(*def, pal));
+					draw_ui_text(list, small,
+						truncate_text(resources, small, def->name, btm ? 142.0f : 162.0f),
+						labrador::Vector2F(row.x + 9.0f, row.y + 5.0f),
+						btm ? pal.text_muted : pal.text);
+					if (btm)
+					{
+						draw_ui_text(list, small, "BTM",
+							labrador::Vector2F(row.x + row.width - 28.0f, row.y + 5.0f), pal.danger);
+					}
+					else if (def->type == rules::CardType::land)
+					{
+						draw_ui_text(list, small, "LAND",
+							labrador::Vector2F(row.x + row.width - 34.0f, row.y + 5.0f), pal.success);
+					}
+					else
+					{
+						draw_mana_cost(list, resources, small,
+							row.x + row.width - 4.0f, row.y + row.height * 0.5f,
+							def->cost, pal, 4.0f);
+					}
+				}
+				else
+				{
+					draw_ui_text(list, small, cid,
+						labrador::Vector2F(row.x + 8.0f, row.y + 5.0f), pal.text_muted);
+				}
+			}
+
+			// Turn 1-3 Log box
+			const labrador::RectangleF log_box(18.0f, 314.0f + mid_eh, 252.0f, 94.0f);
+			draw_panel(list, log_box, pal.border, pal.panel_alt, 1.0f);
+			draw_ui_text(list, small, "TURN 1-3 SIM LOG",
+				labrador::Vector2F(24.0f, 318.0f + mid_eh), pal.accent);
+			const std::string totals = "L:" + std::to_string(this->goldfish_lands_in_play_) +
+				" C:" + std::to_string(this->goldfish_creatures_played_) +
+				" S:" + std::to_string(this->goldfish_spells_played_);
+			draw_ui_text(list, small, totals,
+				labrador::Vector2F(186.0f, 318.0f + mid_eh), pal.text_muted);
+			for (std::size_t t = 0; t < 3u; ++t)
+			{
+				const labrador::RectangleF lrow(24.0f, 334.0f + mid_eh + static_cast<float>(t) * 23.0f, 240.0f, 20.0f);
+				draw_panel(list, lrow, pal.border, pal.bg, 1.0f);
+				const std::string& line = this->goldfish_turn_logs_[t];
+				const std::string fallback = "T" + std::to_string(t + 1) + ": -";
+				draw_ui_text(list, small,
+					truncate_text(resources, small, line.empty() ? fallback : line, lrow.width - 10.0f),
+					labrador::Vector2F(lrow.x + 5.0f, lrow.y + 4.0f),
+					line.empty() ? pal.text_muted : pal.text);
+			}
+
+			// 2x2 Goldfish actions
+			const bool can_gf = (this->total_count_ >= 7);
+			std::string step_label = "RESET T0";
+			if (!this->goldfish_kept_)
+			{
+				const int keep_n = std::max(1, 7 - this->goldfish_mulligans_);
+				step_label = "KEEP (" + std::to_string(keep_n) + ")";
+			}
+			else if (this->goldfish_turn_ < 3)
+			{
+				step_label = "SIM T" + std::to_string(this->goldfish_turn_ + 1);
+			}
+			draw_button(list, resources, small, offset_rect_y(stats_auto_btn, mid_eh),
+				"NEW 7", pal, can_gf, false, false);
+			draw_button(list, resources, small, offset_rect_y(stats_auto_build_btn, mid_eh),
+				"MULLIGAN", pal, can_gf && (this->goldfish_kept_ || this->goldfish_mulligans_ < 6), false, false);
+			draw_button(list, resources, small, offset_rect_y(stats_reset_btn, mid_eh),
+				step_label, pal, can_gf, false, true);
+			draw_button(list, resources, mono, offset_rect_y(stats_close_btn, mid_eh),
+				"CLOSE", pal);
+			return;
+		}
 
 		// Card type breakdown row
-		const labrador::RectangleF type_box(18.0f, 50.0f + mid_eh, 252.0f, 22.0f);
+		const labrador::RectangleF type_box(18.0f, 70.0f + mid_eh, 252.0f, 20.0f);
 		draw_panel(list, type_box, pal.border, pal.panel_alt, 1.0f);
 		const std::string type_line =
 			"TOT:" + std::to_string(this->deck_stats_.total_cards) +
@@ -4346,7 +5238,7 @@ namespace manaclub::game
 		draw_centered_text(list, resources, small, type_box, type_line, pal.text);
 
 		// Mana curve bar chart (0..6+, clickable MV filters)
-		const labrador::RectangleF curve_box(18.0f, 76.0f + mid_eh, 252.0f, 102.0f);
+		const labrador::RectangleF curve_box(18.0f, 93.0f + mid_eh, 252.0f, 90.0f);
 		draw_panel(list, curve_box, pal.border, pal.panel_alt, 1.0f);
 		int nonland = 0;
 		int mv_sum = 0;
@@ -4361,13 +5253,13 @@ namespace manaclub::game
 		const int avg_tenths = nonland > 0 ? ((mv_sum * 10) / nonland) : 0;
 		const std::string avg_str = "AVG MV: " + std::to_string(avg_tenths / 10) + "." + std::to_string(avg_tenths % 10);
 		draw_ui_text(list, small, "MANA CURVE",
-			labrador::Vector2F(26.0f, 82.0f + mid_eh), pal.text_muted);
+			labrador::Vector2F(26.0f, 97.0f + mid_eh), pal.text_muted);
 		draw_ui_text(list, small, avg_str,
-			labrador::Vector2F(188.0f, 82.0f + mid_eh), pal.accent);
+			labrador::Vector2F(188.0f, 97.0f + mid_eh), pal.accent);
 
 		constexpr std::array<const char*, 7> mv_labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
-		const float bar_base = 158.0f + mid_eh;
-		const float bar_max_h = 44.0f;
+		const float bar_base = 165.0f + mid_eh;
+		const float bar_max_h = 38.0f;
 		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
 		{
 			const int c = this->deck_stats_.mana_curve[i];
@@ -4379,7 +5271,7 @@ namespace manaclub::game
 					pal.accent, pal.panel, 1.0f);
 			}
 			draw_centered_text(list, resources, small,
-				labrador::RectangleF(bx, 98.0f + mid_eh, 24.0f, 13.0f),
+				labrador::RectangleF(bx, 111.0f + mid_eh, 24.0f, 12.0f),
 				std::to_string(c), active ? pal.accent : (c > 0 ? pal.text : pal.text_muted));
 			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f),
 				active ? pal.accent : pal.border);
@@ -4390,15 +5282,15 @@ namespace manaclub::game
 					active ? pal.success : pal.accent);
 			}
 			draw_centered_text(list, resources, small,
-				labrador::RectangleF(bx, 160.0f + mid_eh, 24.0f, 13.0f),
+				labrador::RectangleF(bx, 167.0f + mid_eh, 24.0f, 12.0f),
 				mv_labels[i], active ? pal.accent : pal.text_muted);
 		}
 
 		// Color pip breakdown bars
-		const labrador::RectangleF pip_box(18.0f, 182.0f + mid_eh, 252.0f, 98.0f);
+		const labrador::RectangleF pip_box(18.0f, 186.0f + mid_eh, 252.0f, 82.0f);
 		draw_panel(list, pip_box, pal.border, pal.panel_alt, 1.0f);
 		draw_ui_text(list, small, "COLOR PIP BREAKDOWN",
-			labrador::Vector2F(26.0f, 186.0f + mid_eh), pal.text_muted);
+			labrador::Vector2F(26.0f, 189.0f + mid_eh), pal.text_muted);
 		int max_pip = 1;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
@@ -4408,11 +5300,11 @@ namespace manaclub::game
 		{
 			const auto mc = static_cast<rules::ManaColor>(c);
 			const int pips = this->deck_stats_.color_pips[c];
-			const float py = 200.0f + mid_eh + static_cast<float>(c) * 15.5f;
+			const float py = 200.0f + mid_eh + static_cast<float>(c) * 13.0f;
 			draw_mana_pip(list, resources, small,
-				labrador::Vector2F(34.0f, py + 6.0f),
-				pal.mana_colors[c], std::string(1, rules::to_char(mc)), 5.0f);
-			const labrador::RectangleF track(48.0f, py + 1.0f, 178.0f, 10.0f);
+				labrador::Vector2F(34.0f, py + 5.0f),
+				pal.mana_colors[c], std::string(1, rules::to_char(mc)), 4.5f);
+			const labrador::RectangleF track(48.0f, py + 1.0f, 178.0f, 8.0f);
 			draw_panel(list, track, pal.border, pal.bg, 1.0f);
 			if (pips > 0)
 			{
@@ -4421,14 +5313,17 @@ namespace manaclub::game
 					pal.mana_colors[c]);
 			}
 			draw_ui_text(list, small, std::to_string(pips),
-				labrador::Vector2F(234.0f, py), pips > 0 ? pal.text : pal.text_muted);
+				labrador::Vector2F(234.0f, py - 1.0f), pips > 0 ? pal.text : pal.text_muted);
 		}
 
 		// Plain-language deck health diagnostics
-		const labrador::RectangleF health_box(18.0f, 284.0f + mid_eh, 252.0f, 70.0f);
+		const labrador::RectangleF health_box(18.0f, 271.0f + mid_eh, 252.0f, 60.0f);
 		draw_panel(list, health_box, pal.border, pal.panel_alt, 1.0f);
-		draw_ui_text(list, small, "DECK HEALTH",
-			labrador::Vector2F(26.0f, 288.0f + mid_eh), pal.accent);
+		const std::string health_hdr = this->active_modifier_flags_.empty()
+			? "DECK HEALTH"
+			: ("HEALTH [" + world::format_modifiers_short(this->active_modifier_flags_) + "]");
+		draw_ui_text(list, small, health_hdr,
+			labrador::Vector2F(26.0f, 274.0f + mid_eh), pal.accent);
 
 		struct HealthTip
 		{
@@ -4441,11 +5336,14 @@ namespace manaclub::game
 		const int creatures = this->deck_stats_.creatures;
 		const int early = this->deck_stats_.mana_curve[0] +
 			this->deck_stats_.mana_curve[1] + this->deck_stats_.mana_curve[2];
-		const int late = this->deck_stats_.mana_curve[5] + this->deck_stats_.mana_curve[6];
 
 		if (!this->validation_.valid && !this->validation_.error.empty())
 		{
 			tips.push_back(HealthTip{ this->validation_.error, pal.danger });
+		}
+		if (!this->active_modifier_flags_.empty() && !this->combined_modifier_legality_.legal)
+		{
+			tips.push_back(HealthTip{ this->combined_modifier_legality_.error, pal.danger });
 		}
 		if (total == 0)
 		{
@@ -4477,107 +5375,83 @@ namespace manaclub::game
 					", " + std::to_string(land_pct) + "%).",
 					pal.success });
 			}
-
 			if (nonland > 0 && creatures < std::max(6, nonland / 3))
 			{
 				tips.push_back(HealthTip{
 					"Creatures: Light (" + std::to_string(creatures) + "). Add blockers.",
 					pal.accent });
 			}
-			else if (nonland > 0 && creatures > (nonland * 4) / 5)
-			{
-				tips.push_back(HealthTip{
-					"Creatures: Heavy (" + std::to_string(creatures) + "). Add removal.",
-					pal.accent });
-			}
 			else
 			{
 				tips.push_back(HealthTip{
-					"Creatures: Balanced (" + std::to_string(creatures) + ").",
-					pal.success });
-			}
-
-			const std::string avg_num = std::to_string(avg_tenths / 10) + "." + std::to_string(avg_tenths % 10);
-			if (avg_tenths >= 38)
-			{
-				tips.push_back(HealthTip{
-					"Curve: Heavy (avg " + avg_num + "). Add 1-2 drops.",
-					pal.accent });
-			}
-			else if (nonland >= 10 && early < 4)
-			{
-				tips.push_back(HealthTip{
-					"Curve: Slow start. Add more 1-2 drops.",
-					pal.accent });
-			}
-			else if (nonland >= 10 && late == 0 && avg_tenths <= 22)
-			{
-				tips.push_back(HealthTip{
-					"Curve: Fast aggro curve (avg " + avg_num + ").",
-					pal.success });
-			}
-			else
-			{
-				tips.push_back(HealthTip{
-					"Curve: Smooth (" + std::to_string(early) + " early plays).",
+					"Curve: " + std::to_string(early) + " early plays (0-2 MV).",
 					pal.success });
 			}
 		}
-		if (!this->upgrade_suggestions_.empty())
-		{
-			tips.push_back(HealthTip{
-				"Upgrades: " + std::to_string(this->upgrade_suggestions_.size()) +
-				" owned on-color swap(s) (UPG).",
-				pal.success });
-		}
-		for (std::size_t i = 0; i < std::min<std::size_t>(tips.size(), 4u); ++i)
+		for (std::size_t i = 0; i < std::min<std::size_t>(tips.size(), 3u); ++i)
 		{
 			draw_ui_text(list, small,
-				truncate_text(resources, small, tips[i].text, health_box.width - 16.0f),
-				labrador::Vector2F(26.0f, 302.0f + mid_eh + static_cast<float>(i) * 12.5f),
+				truncate_text(resources, small, tips[i].text, health_box.width - 14.0f),
+				labrador::Vector2F(25.0f, 289.0f + mid_eh + static_cast<float>(i) * 13.0f),
 				tips[i].colour);
 		}
 
-		// Modifier legality legends (PAUPER / SINGLETON)
-		const bool p_ok = this->validation_.valid && this->pauper_legality_.legal;
-		const bool s_ok = this->validation_.valid && this->singleton_legality_.legal;
-		const labrador::RectangleF pauper_chip(18.0f, 360.0f + mid_eh, 122.0f, 48.0f);
-		const labrador::RectangleF singleton_chip(148.0f, 360.0f + mid_eh, 122.0f, 48.0f);
-		draw_panel(list, pauper_chip, p_ok ? pal.success : pal.border,
-			p_ok ? pal.panel_alt : pal.bg, 1.0f);
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(pauper_chip.x + 4.0f, pauper_chip.y + 4.0f, pauper_chip.width - 8.0f, 13.0f),
-			p_ok ? "PAUPER: OK" : "PAUPER: NO",
-			p_ok ? pal.success : pal.danger);
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(pauper_chip.x + 4.0f, pauper_chip.y + 18.0f, pauper_chip.width - 8.0f, 12.0f),
-			"Commons only", pal.text_muted);
-		const std::string p_note = p_ok
-			? std::string("Legal for Pauper")
-			: (this->pauper_legality_.offending_count > 0
-				? (std::to_string(this->pauper_legality_.offending_count) + " non-common")
-				: std::string("Fix deck size/caps"));
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(pauper_chip.x + 4.0f, pauper_chip.y + 31.0f, pauper_chip.width - 8.0f, 12.0f),
-			p_note, p_ok ? pal.success : pal.text_muted);
+		// Combinable 2x2 ModifierFlags legality chips (PAUPER / SINGLETON / PEASANT / TRIBAL)
+		for (std::size_t i = 0; i < k_deck_format_flags.size(); ++i)
+		{
+			const rules::ModifierFlag flag = k_deck_format_flags[i];
+			const world::ModifierInfo& info = world::modifier_flag_info(flag);
+			const world::ModifierLegalityResult& res = this->format_legalities_[i];
+			const bool ok = this->validation_.valid && res.legal;
+			const bool active = this->active_modifier_flags_.has(flag);
+			const labrador::RectangleF chip = offset_rect_y(stats_mod_chip_rect(i), mid_eh);
 
-		draw_panel(list, singleton_chip, s_ok ? pal.success : pal.border,
-			s_ok ? pal.panel_alt : pal.bg, 1.0f);
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(singleton_chip.x + 4.0f, singleton_chip.y + 4.0f, singleton_chip.width - 8.0f, 13.0f),
-			s_ok ? "SINGLETON: OK" : "SINGLETON: NO",
-			s_ok ? pal.success : pal.danger);
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(singleton_chip.x + 4.0f, singleton_chip.y + 18.0f, singleton_chip.width - 8.0f, 12.0f),
-			"Max 1 non-basic", pal.text_muted);
-		const std::string s_note = s_ok
-			? std::string("Legal for 1x")
-			: (this->singleton_legality_.offending_count > 0
-				? (std::to_string(this->singleton_legality_.offending_count) + " extra copy(s)")
-				: std::string("Fix deck size/caps"));
-		draw_centered_text(list, resources, small,
-			labrador::RectangleF(singleton_chip.x + 4.0f, singleton_chip.y + 31.0f, singleton_chip.width - 8.0f, 12.0f),
-			s_note, s_ok ? pal.success : pal.text_muted);
+			const labrador::Colour border = active
+				? (ok ? pal.success : pal.danger)
+				: (ok ? pal.success : pal.border);
+			const labrador::Colour fill = active
+				? pal.panel_alt
+				: pal.bg;
+			draw_panel(list, chip, border, fill, active ? 2.0f : 1.0f);
+
+			std::string title = std::string(info.label);
+			for (char& ch : title)
+			{
+				if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+			}
+			title += ok ? ": OK" : ": NO";
+			if (active) title = "* " + title;
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(chip.x + 3.0f, chip.y + 3.0f, chip.width - 6.0f, 13.0f),
+				truncate_text(resources, small, title, chip.width - 6.0f),
+				ok ? pal.success : pal.danger);
+
+			std::string note;
+			if (!this->validation_.valid)
+			{
+				note = "Fix deck caps";
+			}
+			else if (ok)
+			{
+				note = k_deck_format_desc[i];
+			}
+			else if (flag == rules::ModifierFlag::tribal)
+			{
+				note = "Needs 12+ / 50%";
+			}
+			else if (res.offending_count > 0)
+			{
+				note = std::to_string(res.offending_count) + " issue(s)";
+			}
+			else
+			{
+				note = k_deck_format_desc[i];
+			}
+			draw_centered_text(list, resources, small,
+				labrador::RectangleF(chip.x + 3.0f, chip.y + 17.0f, chip.width - 6.0f, 12.0f),
+				truncate_text(resources, small, note, chip.width - 6.0f),
+				ok ? pal.text_muted : pal.text);
+		}
 
 		// 2x2 Action buttons
 		draw_button(list, resources, small, offset_rect_y(stats_auto_btn, mid_eh),
@@ -4663,10 +5537,31 @@ namespace manaclub::game
 				if (this->stats_modal_focus_ == 0) target = stats_auto_btn;
 				else if (this->stats_modal_focus_ == 1) target = stats_auto_build_btn;
 				else if (this->stats_modal_focus_ == 2) target = stats_reset_btn;
-				else if (this->stats_modal_focus_ >= 4)
+				else if (this->stats_modal_tab_ == 0 && this->stats_modal_focus_ >= 4 && this->stats_modal_focus_ <= 10)
 				{
 					target = stats_curve_bar_hit_rect(
 						static_cast<std::size_t>(this->stats_modal_focus_ - 4));
+				}
+				else if (this->stats_modal_tab_ == 0 && this->stats_modal_focus_ >= 11 && this->stats_modal_focus_ <= 14)
+				{
+					target = stats_mod_chip_rect(
+						static_cast<std::size_t>(this->stats_modal_focus_ - 11));
+				}
+				else if (this->stats_modal_tab_ == 1 && this->stats_modal_focus_ == 4)
+				{
+					target = gf_play_draw_btn;
+				}
+				else if (this->stats_modal_tab_ == 1 && this->stats_modal_focus_ >= 5 && this->stats_modal_focus_ <= 11)
+				{
+					target = gf_hand_row_rect(static_cast<std::size_t>(this->stats_modal_focus_ - 5));
+				}
+				else if (this->stats_modal_focus_ == 15)
+				{
+					target = stats_tab_stats_btn;
+				}
+				else if (this->stats_modal_focus_ == 16)
+				{
+					target = stats_tab_goldfish_btn;
 				}
 				draw_focus_ring(
 					list,

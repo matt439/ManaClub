@@ -59,11 +59,18 @@ namespace manaclub::game
 			std::optional<rules::AiDifficulty> ai_tier;
 			bool unlocked = false;
 			bool defeated = false;
+			bool is_secret = false;
+			bool pulse_alert = false;
+			bool has_post_defeat_greeting = false;
+			std::string ambient_line;
+			std::string active_deck_id;
+			int effective_reward = 0;
 		};
 
 		struct PropInspection
 		{
 			RoomPropKind kind = RoomPropKind::signpost;
+			std::optional<world::ClubPropKind> club_prop_kind{};
 			std::string title;
 			std::string wrapped_text;
 		};
@@ -71,6 +78,7 @@ namespace manaclub::game
 		void refresh_view();
 		void rebuild_room();
 		void request_current_room_bgm();
+		void sync_secret_unlocks(bool notify);
 		void cycle_club(int delta, std::optional<GridPos> spawn_override = std::nullopt,
 			FacingDir facing_override = FacingDir::up);
 		void warp_to_hub();
@@ -88,6 +96,13 @@ namespace manaclub::game
 		void handle_cancel();
 		void open_npc_dialogue(std::size_t npc_index);
 		void close_dialogue();
+		void open_visitor_dialogue(std::size_t visitor_index);
+		void close_visitor_dialogue();
+		void execute_visitor_trade();
+		void open_master_league_panel();
+		void close_master_league_panel();
+		void enter_or_advance_master_league();
+		void launch_title_defense_duel();
 		void open_prop_inspection(const RoomProp& prop);
 		void close_prop_inspection();
 		void launch_selected_duel();
@@ -101,6 +116,7 @@ namespace manaclub::game
 		std::string interact_prompt_label() const;
 		std::size_t total_map_pages() const noexcept;
 		std::optional<std::size_t> faced_npc_index() const noexcept;
+		std::optional<std::size_t> faced_visitor_index() const noexcept;
 		std::optional<FacingDir> read_held_direction(
 			const PointerSnapshot& ptr,
 			bool has_pointer_hold) const noexcept;
@@ -115,6 +131,12 @@ namespace manaclub::game
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_dialogue_panel(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_visitor_panel(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_master_league_panel(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_prop_panel(
@@ -143,6 +165,7 @@ namespace manaclub::game
 		float move_progress_ = 0.0f;
 		std::vector<GridPos> path_;
 		std::optional<std::size_t> pending_talk_npc_index_;
+		std::optional<std::size_t> pending_visitor_index_;
 		std::optional<RoomStationKind> pending_station_kind_;
 		std::optional<GridPos> pending_prop_pos_;
 		std::optional<FacingDir> active_dpad_dir_;
@@ -152,6 +175,15 @@ namespace manaclub::game
 		bool dialogue_npc_unlocked_ = false;
 		bool dialogue_rematch_mode_ = false;
 		int dialogue_focus_ = 0; // 0 = DUEL, 1 = CLOSE, 2 = REMATCH
+
+		std::optional<std::size_t> dialogue_visitor_index_;
+		std::string visitor_wrapped_greeting_;
+		std::string visitor_wrapped_tip_;
+		int visitor_focus_ = 0; // 0 = TRADE, 1 = CLOSE
+
+		bool master_league_open_ = false;
+		bool master_confirm_next_tier_ = false;
+		int master_focus_ = 0; // 0 = ENTER/DEFEND, 1 = CLOSE, 2 = NEXT TIER
 
 		std::optional<PropInspection> prop_inspection_;
 

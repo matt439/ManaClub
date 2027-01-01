@@ -58,11 +58,15 @@ namespace manaclub::game
 			std::size_t source_npc_index = 0;
 			bool unlocked = false;
 			bool defeated = false;
+			bool is_secret = false;
+			bool pulse_alert = false;
 			std::string resolved_greeting;
+			std::string ambient_line;
 		};
 
 		void refresh_view();
 		void request_current_club_bgm();
+		void sync_secret_unlocks(bool notify);
 		void cycle_club(int delta);
 		void warp_to_current_room();
 		void change_npc_page(int delta);
@@ -93,6 +97,7 @@ namespace manaclub::game
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
+		std::string pending_toast_text_;
 		float anim_time_ = 0.0f;
 
 		bool pending_victory_screen_ = false;

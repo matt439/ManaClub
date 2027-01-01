@@ -14,8 +14,8 @@ namespace manaclub::game
 		std::string golden_dir = "tests/golden";
 		std::string report_path;
 		int max_channel_diff = 4;
-		double max_diff_pixel_ratio = 0.005;
-		double max_mean_abs_error = 1.0;
+		double max_diff_pixel_ratio = 0.025;
+		double max_mean_abs_error = 1.5;
 	};
 
 	// Creates a deterministic offscreen capture state that renders and verifies

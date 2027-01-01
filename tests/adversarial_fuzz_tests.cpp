@@ -32,9 +32,11 @@ namespace
 {
 	using namespace manaclub;
 
+#if !defined(MANACLUB_LIBFUZZER_HARNESS)
 	inline constexpr std::string_view k_b64url_alphabet =
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 	inline constexpr std::string_view k_hex_digits = "0123456789abcdef";
+#endif
 
 	class TempPackDir
 	{
@@ -90,6 +92,7 @@ namespace
 		std::filesystem::path path_;
 	};
 
+#if !defined(MANACLUB_LIBFUZZER_HARNESS)
 	struct DeterministicRng
 	{
 		std::uint64_t state = 0xD1B54A32D192ED03ULL;
@@ -207,6 +210,7 @@ namespace
 		body.append(format_crc32_hex(crc));
 		return body;
 	}
+#endif
 
 	void write_minimal_valid_pack(const TempPackDir& dir, std::string_view pack_id = "adv_pack")
 	{
@@ -279,6 +283,7 @@ namespace
 })");
 	}
 
+#if !defined(MANACLUB_LIBFUZZER_HARNESS)
 	std::string mutate_string(const std::string& seed, DeterministicRng& rng)
 	{
 		if (seed.empty())
@@ -318,6 +323,7 @@ namespace
 		}
 		return out;
 	}
+#endif
 
 	bool try_parse_and_sanitize_save(
 		std::string_view input,
@@ -400,6 +406,7 @@ namespace
 		}
 	}
 
+#if !defined(MANACLUB_LIBFUZZER_HARNESS)
 	game::ResumeSnapshot make_valid_resume_snapshot(const world::PackData& pack)
 	{
 		game::ResumeSnapshot snap;
@@ -430,6 +437,7 @@ namespace
 			pack.max_support_slots);
 		return snap;
 	}
+#endif
 
 	std::vector<std::string> expand_pack_deck(
 		const world::PackData& pack,
@@ -687,8 +695,8 @@ TEST_CASE("Adversarial deck codes reject corrupted, truncated, NUL, traversal, a
 
 	// Valid-CRC32 adversarial inner payloads that reach varint/flags/index/count parsing.
 	std::vector<std::uint8_t> truncated_varint{ 0x80u, 0x80u, 0x80u };
-	std::vector<std::uint8_t> overflow_varint(12u, 0xFFu);
-	overflow_varint.push_back(0x01u);
+	std::vector<std::uint8_t> overflow_varint(13u, 0xFFu);
+	overflow_varint.back() = 0x01u;
 
 	std::vector<std::uint8_t> oob_index;
 	append_varint(oob_index, 999999999ULL);

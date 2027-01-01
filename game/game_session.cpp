@@ -24,7 +24,31 @@ EM_JS(void, manaclub_sync_web_bg, (int r, int g, int b), {
 	const hex = "#" + [r, g, b].map((c) =>
 		Math.max(0, Math.min(255, c | 0)).toString(16).padStart(2, "0")
 	).join("");
-	document.documentElement.style.setProperty("--mc-bg", hex);
+	const sheets = document.styleSheets;
+	for (let i = 0; i < sheets.length; i += 1) {
+		let rules = null;
+		try {
+			rules = sheets[i].cssRules;
+		} catch (err) {
+			continue;
+		}
+		if (!rules) {
+			continue;
+		}
+		let updated = false;
+		for (let j = 0; j < rules.length; j += 1) {
+			const rule = rules[j];
+			if (rule.selectorText === ":root" && rule.style &&
+				rule.style.getPropertyValue("--mc-bg").trim()) {
+				rule.style.setProperty("--mc-bg", hex);
+				updated = true;
+				break;
+			}
+		}
+		if (updated) {
+			break;
+		}
+	}
 	const meta = document.querySelector('meta[name="theme-color"]');
 	if (meta) {
 		meta.setAttribute("content", hex);

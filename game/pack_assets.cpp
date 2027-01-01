@@ -508,7 +508,13 @@ namespace manaclub::game
 		};
 
 		maybe_add_music(pack.audio.club_bgm, false);
+#if defined(__EMSCRIPTEN__)
+		// Mode-specific BGMs are split out of ManaClub.data on web builds and
+		// warmed asynchronously by sw.js for offline lazy streaming.
+		maybe_add_music(pack.audio.duel_bgm, true);
+#else
 		maybe_add_music(pack.audio.duel_bgm, false);
+#endif
 		maybe_add_music(pack.audio.boss_bgm, true);
 		maybe_add_music(pack.audio.cup_bgm, true);
 		maybe_add_music(pack.audio.puzzle_bgm, true);

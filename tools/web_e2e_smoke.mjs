@@ -7,10 +7,11 @@
  * launch headless Chromium/Edge with SwiftShader WebGL2, and verify runtime,
  * PWA, rendering, and basic input survival at mobile portrait 390x844.
  *
- * Pass --full-e2e to additionally walk the campaign loop into DuelState,
- * verify IndexedDB save/resume persistence across Page.reload, test offline
- * PWA reload via sw.js, dispatch mobile touch-drag gestures, and exercise
- * window.ManaClubBridge clipboard/modal flows.
+ * Pass --full-e2e to additionally verify strict CSP compliance, the portrait
+ * boot splash lifecycle, campaign flow into DuelState, IndexedDB save/resume
+ * persistence across Page.reload, offline PWA reload via sw.js, mobile
+ * touch-drag gestures, window.ManaClubBridge clipboard/modal Copy/Paste buttons
+ * and keyboard isolation, and the 844x390 landscape #mc-rotate-overlay guard.
  *
  * Usage:
  *   node tools/web_e2e_smoke.mjs [--dir <path>] [--timeout <ms>] [--screenshot <png_path>] [--full-e2e]
@@ -54,6 +55,8 @@ const DUEL_MULL_KEEP_BTN = { x: 30, y: 388, w: 108, h: 38 };
 const REQUIRED_SW_CACHE_PATHS = [
   '/',
   '/index.html',
+  '/shell.css',
+  '/shell.js',
   '/ManaClub.js',
   '/ManaClub.wasm',
   '/ManaClub.data',
@@ -62,6 +65,22 @@ const REQUIRED_SW_CACHE_PATHS = [
   '/icon-512.png',
   '/apple-touch-icon.png',
 ];
+
+const LANDSCAPE_VIEWPORT = {
+  width: 844,
+  height: 390,
+  deviceScaleFactor: 2,
+  mobile: true,
+  screenOrientation: { angle: 90, type: 'landscapePrimary' },
+};
+
+const PORTRAIT_ORIENTATION = { angle: 0, type: 'portraitPrimary' };
+
+const CSP_TEXT_PATTERN = /content security policy|securitypolicyviolation|refused to (?:execute|apply|load|connect|frame|eval|run|display|create)/i;
+const APPLIED_HEADERS_ALLOWLIST = new Set([
+  'content-security-policy',
+  'x-content-type-options',
+]);
 
 const MIME_TYPES = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -238,11 +257,65 @@ function locateBrowser() {
   );
 }
 
+function loadHeadersRules(rootDir) {
+  const headersPath = path.join(rootDir, '_headers');
+  const rules = new Map();
+  let hasHeadersCsp = false;
+  if (!fs.existsSync(headersPath)) {
+    return { rules, hasHeadersCsp };
+  }
+  const lines = fs.readFileSync(headersPath, 'utf8').split(/\r?\n/);
+  let currentPath = null;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    if (!/^\s/.test(rawLine)) {
+      currentPath = trimmed;
+      if (!rules.has(currentPath)) {
+        rules.set(currentPath, {});
+      }
+      continue;
+    }
+    if (!currentPath) {
+      continue;
+    }
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) {
+      continue;
+    }
+    const name = trimmed.slice(0, colonIdx).trim();
+    const value = trimmed.slice(colonIdx + 1).trim();
+    const lowerName = name.toLowerCase();
+    if (APPLIED_HEADERS_ALLOWLIST.has(lowerName) && value) {
+      rules.get(currentPath)[name] = value;
+      if (lowerName === 'content-security-policy' &&
+          (currentPath === '/' || currentPath === '/index.html')) {
+        hasHeadersCsp = true;
+      }
+    }
+  }
+  return { rules, hasHeadersCsp };
+}
+
+function getHeadersForPath(headerRules, rawPath, resolvedPath) {
+  const merged = {};
+  for (const candidate of [rawPath, resolvedPath]) {
+    const entry = headerRules.get(candidate);
+    if (entry) {
+      Object.assign(merged, entry);
+    }
+  }
+  return merged;
+}
+
 function startStaticServer(rootDir) {
   const normalizedRoot = path.resolve(rootDir);
   const rootPrefix = normalizedRoot.endsWith(path.sep)
     ? normalizedRoot
     : normalizedRoot + path.sep;
+  const { rules: headerRules, hasHeadersCsp } = loadHeadersRules(normalizedRoot);
 
   const server = http.createServer((req, res) => {
     if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) {
@@ -261,6 +334,7 @@ function startStaticServer(rootDir) {
       return;
     }
 
+    const rawRequestPath = requestPath === '' ? '/' : requestPath;
     if (requestPath === '/' || requestPath === '') {
       requestPath = '/index.html';
     }
@@ -295,10 +369,12 @@ function startStaticServer(rootDir) {
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES.get(ext) || 'application/octet-stream';
+    const extraHeaders = getHeadersForPath(headerRules, rawRequestPath, requestPath);
     res.writeHead(200, {
       'Content-Type': contentType,
       'Content-Length': stat.size,
       'Cache-Control': 'no-cache',
+      ...extraHeaders,
     });
 
     if (req.method === 'HEAD') {
@@ -325,7 +401,12 @@ function startStaticServer(rootDir) {
         reject(new Error('Failed to obtain local HTTP server address'));
         return;
       }
-      resolve({ server, port: addr.port, baseUrl: `http://127.0.0.1:${addr.port}` });
+      resolve({
+        server,
+        port: addr.port,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        hasHeadersCsp,
+      });
     });
   });
 }
@@ -1545,6 +1626,215 @@ async function waitForSwState(cdp, requireActivatedAndCached, stepDeadline, rema
   return swInfo;
 }
 
+const FULL_E2E_BOOTSTRAP_SCRIPT = `(() => {
+  if (window.__mcE2eObserverInstalled) return;
+  window.__mcE2eObserverInstalled = true;
+  window.__mcE2eCspViolations = [];
+  window.addEventListener('securitypolicyviolation', (event) => {
+    const item = {
+      effectiveDirective: event.effectiveDirective || '',
+      violatedDirective: event.violatedDirective || '',
+      blockedURI: event.blockedURI || '',
+      sourceFile: event.sourceFile || '',
+      lineNumber: event.lineNumber || 0,
+      columnNumber: event.columnNumber || 0,
+      sample: event.sample || '',
+      disposition: event.disposition || ''
+    };
+    window.__mcE2eCspViolations.push(item);
+    if (typeof window.__mcE2eReportCsp === 'function') {
+      try {
+        window.__mcE2eReportCsp(JSON.stringify(item));
+      } catch (_err) {}
+    }
+  }, true);
+
+  const splash = {
+    sawStatus: false,
+    sawFrame: false,
+    sawVisiblePortrait: false,
+    frameRect: null,
+    sawProgressBar: false,
+    progressAttrs: null,
+    progressValues: [],
+    sawOfflineBadgeVisible: false,
+    statusHiddenAtDomReady: false
+  };
+  window.__mcE2eSplash = splash;
+
+  const recordProgress = (prog) => {
+    if (!prog) return;
+    const val = Number(prog.value);
+    if (Number.isFinite(val) && (splash.progressValues.length === 0 || splash.progressValues[splash.progressValues.length - 1] !== val)) {
+      if (splash.progressValues.length < 32) {
+        splash.progressValues.push(val);
+      }
+    }
+  };
+
+  const inspectSplash = () => {
+    const status = document.getElementById('status');
+    const frame = status ? status.querySelector('.mc-splash-frame') : null;
+    const prog = document.getElementById('status-progress');
+    const badge = document.getElementById('status-offline-badge');
+    if (status) {
+      splash.sawStatus = true;
+    }
+    if (frame) {
+      splash.sawFrame = true;
+      const r = frame.getBoundingClientRect();
+      if (status && !status.hidden && r.width > 0 && r.height > 0) {
+        splash.frameRect = { width: Math.round(r.width), height: Math.round(r.height) };
+        if (r.height > r.width) {
+          splash.sawVisiblePortrait = true;
+        }
+      }
+    }
+    if (prog) {
+      splash.sawProgressBar = true;
+      splash.progressAttrs = {
+        role: prog.getAttribute('role') || '',
+        max: Number(prog.getAttribute('max')),
+        ariaValueMin: prog.getAttribute('aria-valuemin') || '',
+        ariaValueMax: prog.getAttribute('aria-valuemax') || '',
+        ariaValueNow: prog.getAttribute('aria-valuenow') || ''
+      };
+      recordProgress(prog);
+    }
+    if (badge && !badge.hidden) {
+      splash.sawOfflineBadgeVisible = true;
+    }
+  };
+
+  const attachObservers = () => {
+    const status = document.getElementById('status');
+    if (status) {
+      splash.statusHiddenAtDomReady = status.hidden === true;
+    }
+    inspectSplash();
+    const observer = new MutationObserver(() => {
+      inspectSplash();
+    });
+    if (status) {
+      observer.observe(status, { attributes: true, attributeFilter: ['hidden', 'class'] });
+    }
+    const prog = document.getElementById('status-progress');
+    if (prog) {
+      observer.observe(prog, { attributes: true, attributeFilter: ['value', 'aria-valuenow', 'aria-valuetext'] });
+    }
+    const badge = document.getElementById('status-offline-badge');
+    if (badge) {
+      observer.observe(badge, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    window.__mcE2eSplashObserver = observer;
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', attachObservers, { once: true });
+  } else {
+    attachObservers();
+  }
+})();`;
+
+function validateCspDirectives(csp, { requireFrameAncestors, forbidFrameAncestors }) {
+  const issues = [];
+  if (!csp || !csp.trim()) {
+    issues.push('missing CSP value');
+    return issues;
+  }
+  const normalized = csp.toLowerCase();
+  if (!/default-src[^;]*'self'/.test(normalized)) {
+    issues.push("missing default-src 'self'");
+  }
+  if (!/script-src[^;]*'self'/.test(normalized) || !/script-src[^;]*'wasm-unsafe-eval'/.test(normalized)) {
+    issues.push("missing script-src 'self' 'wasm-unsafe-eval'");
+  }
+  if (!/style-src[^;]*'self'/.test(normalized)) {
+    issues.push("missing style-src 'self'");
+  }
+  if (normalized.includes("'unsafe-inline'")) {
+    issues.push("contains forbidden 'unsafe-inline'");
+  }
+  if (normalized.includes("'unsafe-eval'")) {
+    issues.push("contains forbidden 'unsafe-eval'");
+  }
+  if (requireFrameAncestors && !/frame-ancestors[^;]*'none'/.test(normalized)) {
+    issues.push("missing frame-ancestors 'none'");
+  }
+  if (forbidFrameAncestors && normalized.includes('frame-ancestors')) {
+    issues.push('meta CSP should not contain frame-ancestors');
+  }
+  return issues;
+}
+
+async function harvestPageCspViolations(cdp, collector, timeoutMs) {
+  try {
+    const res = await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const list = Array.isArray(window.__mcE2eCspViolations) ? window.__mcE2eCspViolations.splice(0) : [];
+          return {
+            installed: Boolean(window.__mcE2eObserverInstalled),
+            items: list
+          };
+        })()`,
+        returnByValue: true,
+      },
+      timeoutMs
+    );
+    const val = res.result?.value;
+    if (val && Array.isArray(val.items)) {
+      for (const item of val.items) {
+        collector(item);
+      }
+    }
+    return Boolean(val?.installed);
+  } catch {
+    return false;
+  }
+}
+
+async function inspectInitialCspAndDom(cdp, timeoutMs) {
+  const res = await cdp.send(
+    'Runtime.evaluate',
+    {
+      expression: `(() => {
+        const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+        const inlineStyles = document.querySelectorAll('style').length;
+        const inlineScripts = document.querySelectorAll('script:not([src])').length;
+        const styleAttrs = document.querySelectorAll('[style]').length;
+        const inlineHandlers = [];
+        for (const el of document.querySelectorAll('*')) {
+          for (const attr of el.attributes) {
+            if (/^on/i.test(attr.name)) {
+              inlineHandlers.push(el.tagName.toLowerCase() + '[' + attr.name + ']');
+            }
+          }
+        }
+        return {
+          observerInstalled: Boolean(window.__mcE2eObserverInstalled),
+          metaCsp: meta ? (meta.getAttribute('content') || '') : '',
+          inlineStyles,
+          inlineScripts,
+          styleAttrs,
+          inlineHandlers: inlineHandlers.slice(0, 8)
+        };
+      })()`,
+      returnByValue: true,
+    },
+    timeoutMs
+  );
+  return res.result?.value || {
+    observerInstalled: false,
+    metaCsp: '',
+    inlineStyles: -1,
+    inlineScripts: -1,
+    styleAttrs: -1,
+    inlineHandlers: [],
+  };
+}
+
 async function runFullE2eChecks({
   cdp,
   cleanTitlePng,
@@ -1553,11 +1843,99 @@ async function runFullE2eChecks({
   remainingMs,
   runtimeExceptions,
   isCrashed,
+  hasHeadersCsp,
+  getDocumentCspHeader,
+  getCspViolations,
+  getCspConsoleIssues,
+  recordCspViolation,
   setOfflinePhase,
   getOfflineStats,
   record,
 }) {
   const stepBudget = (ms) => Math.min(deadline, Date.now() + ms);
+
+  // Capture initial CSP meta/DOM hygiene before any modal CSSOM styling runs.
+  const initialCspDom = await inspectInitialCspAndDom(cdp, remainingMs());
+
+  // 0. Portrait boot splash progress bar & clean hide once WASM initializes.
+  try {
+    const splashEval = await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const observed = window.__mcE2eSplash || null;
+          const status = document.getElementById('status');
+          const prog = document.getElementById('status-progress');
+          const pct = document.getElementById('status-pct');
+          const text = document.getElementById('status-text');
+          const retry = document.getElementById('status-retry');
+          const progRect = prog ? prog.getBoundingClientRect() : null;
+          const frame = status ? status.querySelector('.mc-splash-frame') : null;
+          const frameAspect = frame ? getComputedStyle(frame).aspectRatio : '';
+          return {
+            observed,
+            hasStatus: Boolean(status),
+            statusHidden: Boolean(status && status.hidden),
+            statusDisplay: status ? getComputedStyle(status).display : '',
+            statusError: Boolean(status && status.classList.contains('error')),
+            hasProgress: Boolean(prog),
+            progressRole: prog ? (prog.getAttribute('role') || '') : '',
+            progressMax: prog ? Number(prog.getAttribute('max')) : NaN,
+            progressValue: prog ? Number(prog.value) : NaN,
+            progressValueMin: prog ? (prog.getAttribute('aria-valuemin') || '') : '',
+            progressValueMax: prog ? (prog.getAttribute('aria-valuemax') || '') : '',
+            progressValueNow: prog ? (prog.getAttribute('aria-valuenow') || '') : '',
+            progressWidth: progRect ? Math.round(progRect.width) : -1,
+            progressHeight: progRect ? Math.round(progRect.height) : -1,
+            pctText: pct ? (pct.textContent || '').trim() : '',
+            statusText: text ? (text.textContent || '').trim() : '',
+            retryHidden: Boolean(retry && retry.hidden),
+            frameAspect,
+            activeId: document.activeElement ? document.activeElement.id : ''
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    );
+    const s = splashEval.result?.value || {};
+    const obs = s.observed || {};
+    const issues = [];
+    if (!s.hasStatus || !s.hasProgress) issues.push('missing #status or #status-progress');
+    if (s.progressRole !== 'progressbar') issues.push(`role="${s.progressRole}"`);
+    if (s.progressMax !== 100) issues.push(`max=${s.progressMax}`);
+    if (s.progressValueMin !== '0' || s.progressValueMax !== '100') {
+      issues.push(`aria range=${s.progressValueMin}..${s.progressValueMax}`);
+    }
+    if (s.progressValue !== 100 || s.progressValueNow !== '100') {
+      issues.push(`final progress=${s.progressValue} (aria-valuenow="${s.progressValueNow}")`);
+    }
+    if (s.pctText !== '100%') issues.push(`pctText="${s.pctText}"`);
+    if (!s.statusHidden || s.statusDisplay !== 'none') {
+      issues.push(`status not hidden (hidden=${s.statusHidden}, display="${s.statusDisplay}")`);
+    }
+    if (s.statusError) issues.push('status has error class');
+    if (s.progressWidth !== 0 || s.progressHeight !== 0) {
+      issues.push(`progress rect=${s.progressWidth}x${s.progressHeight} (expected 0x0)`);
+    }
+    if (s.statusText !== '') issues.push(`statusText="${s.statusText}"`);
+    if (!s.retryHidden) issues.push('#status-retry not hidden');
+    if (!obs.sawFrame) issues.push('missing .mc-splash-frame');
+    if (!obs.sawVisiblePortrait && !/9\s*\/\s*16/.test(s.frameAspect || '')) {
+      issues.push(`splash not portrait (rect=${JSON.stringify(obs.frameRect)}, aspect="${s.frameAspect}")`);
+    }
+    const rectInfo = obs.frameRect ? `${obs.frameRect.width}x${obs.frameRect.height}` : `aspect=${s.frameAspect || '?'}`;
+    const valuesInfo = Array.isArray(obs.progressValues) ? obs.progressValues.join('->') : '';
+    record(
+      'Portrait boot splash',
+      issues.length === 0,
+      issues.length === 0
+        ? `frame=${rectInfo}, role=progressbar (${valuesInfo || '100'}), hidden display=none, rect=0x0`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('Portrait boot splash', false, err?.message || String(err));
+  }
 
   // 1. Campaign flow: TitleState -> StarterPickerState -> ClubOverworldState -> DuelState (mulligan keep + turn 1 checkpoint).
   let inDuelTurn1 = false;
@@ -1858,6 +2236,7 @@ async function runFullE2eChecks({
       );
     }
 
+    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
     await waitForPageLoad(
       cdp,
       () => cdp.send('Page.reload', { ignoreCache: false }, remainingMs()),
@@ -1933,6 +2312,7 @@ async function runFullE2eChecks({
     offlineEmulationEnabled = true;
     await delay(100);
 
+    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
     await waitForPageLoad(
       cdp,
       () => cdp.send('Page.reload', { ignoreCache: false }, remainingMs()),
@@ -1944,6 +2324,14 @@ async function runFullE2eChecks({
     await delay(250);
     const offlinePng = await capturePng(cdp, remainingMs());
     const offlineStats = analyzePngBuffer(offlinePng.buffer);
+    const offlineBadge = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: 'Boolean(window.__mcE2eSplash && window.__mcE2eSplash.sawOfflineBadgeVisible)',
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value === true;
     const offErrs = getOfflineStats();
 
     const offlineOk = !isCrashed() &&
@@ -1959,7 +2347,7 @@ async function runFullE2eChecks({
     record(
       'Offline PWA reload (sw.js)',
       offlineOk,
-      `cache="${swReady.cacheName}" (${swReady.cachedPaths.length} entries), swServed=${offErrs.swResponses}, statusHidden=${offlineStatus.hidden}, ${offlineStats.width}x${offlineStats.height}, uniqueColors=${offlineStats.uniqueColors}, offlineExc=${offErrs.runtimeExceptions.length}, offlineConsoleErr=${offErrs.consoleErrors.length}`
+      `cache="${swReady.cacheName}" (${swReady.cachedPaths.length} entries), swServed=${offErrs.swResponses}, statusHidden=${offlineStatus.hidden}, offlineBadge=${offlineBadge}, ${offlineStats.width}x${offlineStats.height}, uniqueColors=${offlineStats.uniqueColors}, offlineExc=${offErrs.runtimeExceptions.length}, offlineConsoleErr=${offErrs.consoleErrors.length}`
     );
   } catch (err) {
     record('Offline PWA reload (sw.js)', false, err?.message || String(err));
@@ -1979,7 +2367,8 @@ async function runFullE2eChecks({
     setOfflinePhase(false);
   }
 
-  // 5. Bridge modal (window.ManaClubBridge.requestPasteText / copyText) and focus return to #canvas.
+  // 5. Bridge modal (window.ManaClubBridge.requestPasteText / copyText), Copy/Paste buttons, keyboard isolation, and focus return.
+  const modalActionIssues = [];
   try {
     const bridgeSetup = await cdp.send(
       'Runtime.evaluate',
@@ -1987,6 +2376,9 @@ async function runFullE2eChecks({
         expression: `(() => {
           const bridge = window.ManaClubBridge;
           const backdrop = document.getElementById('mc-modal-backdrop');
+          const actions = document.getElementById('mc-modal-actions');
+          const copyBtn = document.getElementById('mc-modal-copy');
+          const pasteBtn = document.getElementById('mc-modal-paste');
           const textarea = document.getElementById('mc-modal-textarea');
           const submit = document.getElementById('mc-modal-submit');
           const cancel = document.getElementById('mc-modal-cancel');
@@ -1994,47 +2386,117 @@ async function runFullE2eChecks({
           if (!bridge || typeof bridge.requestPasteText !== 'function' || typeof bridge.copyText !== 'function') {
             return { ok: false, reason: 'window.ManaClubBridge missing paste/copy methods' };
           }
-          if (!backdrop || !textarea || !submit || !cancel || !canvas) {
-            return { ok: false, reason: 'Required modal or canvas DOM elements missing' };
+          if (!backdrop || !actions || !copyBtn || !pasteBtn || !textarea || !submit || !cancel || !canvas) {
+            return { ok: false, reason: 'Required modal, action button, or canvas DOM elements missing' };
           }
-          window.__mcE2eCanvasKeys = [];
-          window.__mcE2eKeyListener = (event) => {
-            window.__mcE2eCanvasKeys.push({ key: event.key, targetId: event.target && event.target.id });
+          window.__mcE2eStubClipboard = (methodName, impl) => {
+            const clip = navigator.clipboard;
+            if (!clip) return null;
+            const ownDesc = Object.getOwnPropertyDescriptor(clip, methodName);
+            const proto = Object.getPrototypeOf(clip);
+            const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, methodName) : undefined;
+            try {
+              Object.defineProperty(clip, methodName, {
+                configurable: true,
+                writable: true,
+                value: impl
+              });
+              return () => {
+                try {
+                  if (ownDesc) Object.defineProperty(clip, methodName, ownDesc);
+                  else delete clip[methodName];
+                } catch (_e) {}
+              };
+            } catch (_e) {
+              if (proto && protoDesc && protoDesc.configurable) {
+                Object.defineProperty(proto, methodName, {
+                  configurable: true,
+                  writable: true,
+                  value: impl
+                });
+                return () => {
+                  try {
+                    Object.defineProperty(proto, methodName, protoDesc);
+                  } catch (_e2) {}
+                };
+              }
+              return null;
+            }
           };
-          canvas.addEventListener('keydown', window.__mcE2eKeyListener);
+          window.__mcE2eCanvasKeys = [];
+          window.__mcE2eWindowKeys = [];
+          window.__mcE2eCanvasKeyListener = (event) => {
+            window.__mcE2eCanvasKeys.push({ type: event.type, key: event.key, targetId: event.target && event.target.id });
+          };
+          window.__mcE2eWindowKeyListener = (event) => {
+            window.__mcE2eWindowKeys.push({ type: event.type, key: event.key, targetId: event.target && event.target.id });
+          };
+          for (const evtName of ['keydown', 'keyup', 'keypress']) {
+            canvas.addEventListener(evtName, window.__mcE2eCanvasKeyListener);
+            window.addEventListener(evtName, window.__mcE2eWindowKeyListener);
+          }
           window.__mcE2ePasteSubmitted = null;
           window.__mcE2ePasteCanceledFired = false;
           bridge.requestPasteText('Import Deck Code', '', (text) => {
             window.__mcE2ePasteSubmitted = text;
           });
-          return { ok: true };
+          return {
+            ok: true,
+            copyInsideActions: actions.contains(copyBtn),
+            pasteInsideActions: actions.contains(pasteBtn),
+            copyType: copyBtn.type,
+            pasteType: pasteBtn.type,
+            copyLabel: (copyBtn.textContent || '').trim(),
+            pasteLabel: (pasteBtn.textContent || '').trim()
+          };
         })()`,
         returnByValue: true,
       },
       remainingMs()
     );
-    if (!bridgeSetup.result?.value?.ok) {
-      throw new Error(bridgeSetup.result?.value?.reason || 'Bridge setup failed');
+    const setupVal = bridgeSetup.result?.value || {};
+    if (!setupVal.ok) {
+      throw new Error(setupVal.reason || 'Bridge setup failed');
+    }
+    if (!setupVal.copyInsideActions || !setupVal.pasteInsideActions) {
+      modalActionIssues.push('Copy/Paste buttons not inside #mc-modal-actions');
+    }
+    if (setupVal.copyType !== 'button' || setupVal.pasteType !== 'button') {
+      modalActionIssues.push(`button types copy="${setupVal.copyType}", paste="${setupVal.pasteType}"`);
+    }
+    if (setupVal.copyLabel !== 'Copy' || setupVal.pasteLabel !== 'Paste') {
+      modalActionIssues.push(`button labels copy="${setupVal.copyLabel}", paste="${setupVal.pasteLabel}"`);
     }
 
     await delay(80);
     const openState = (await cdp.send(
       'Runtime.evaluate',
       {
-        expression: `(() => ({
-          hidden: document.getElementById('mc-modal-backdrop').hidden,
-          activeId: document.activeElement ? document.activeElement.id : '',
-          maxLength: document.getElementById('mc-modal-textarea').maxLength,
-          keysBefore: (window.__mcE2eCanvasKeys || []).length
-        }))()`,
+        expression: `(() => {
+          const copyBtn = document.getElementById('mc-modal-copy');
+          const pasteBtn = document.getElementById('mc-modal-paste');
+          const copyRect = copyBtn.getBoundingClientRect();
+          const pasteRect = pasteBtn.getBoundingClientRect();
+          return {
+            hidden: document.getElementById('mc-modal-backdrop').hidden,
+            activeId: document.activeElement ? document.activeElement.id : '',
+            maxLength: document.getElementById('mc-modal-textarea').maxLength,
+            copyVisible: !copyBtn.hidden && getComputedStyle(copyBtn).display !== 'none' && copyRect.width > 0 && copyRect.height > 0,
+            pasteVisible: !pasteBtn.hidden && getComputedStyle(pasteBtn).display !== 'none' && pasteRect.width > 0 && pasteRect.height > 0
+          };
+        })()`,
         returnByValue: true,
       },
       remainingMs()
     )).result?.value || {};
+    if (!openState.copyVisible || !openState.pasteVisible) {
+      modalActionIssues.push(`paste-mode visibility copy=${openState.copyVisible}, paste=${openState.pasteVisible}`);
+    }
 
     const pastePayload = 'MC1:E2E_TEST_DECK_CODE';
     await cdp.send('Input.insertText', { text: pastePayload.slice(0, -1) }, remainingMs());
     await dispatchKeyTap(cdp, { key: 'E', code: 'KeyE', text: 'E', vk: 69 }, remainingMs());
+    await dispatchKeyTap(cdp, { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, remainingMs());
     await delay(40);
 
     const typedState = (await cdp.send(
@@ -2042,11 +2504,13 @@ async function runFullE2eChecks({
       {
         expression: `(() => {
           const val = document.getElementById('mc-modal-textarea').value;
-          const leakedKeys = (window.__mcE2eCanvasKeys || []).length;
+          const leakedCanvasKeys = (window.__mcE2eCanvasKeys || []).length;
+          const leakedWindowKeys = (window.__mcE2eWindowKeys || []).length;
           document.getElementById('mc-modal-submit').click();
           return {
             val,
-            leakedKeys,
+            leakedCanvasKeys,
+            leakedWindowKeys,
             hiddenAfterSubmit: document.getElementById('mc-modal-backdrop').hidden,
             activeAfterSubmit: document.activeElement ? document.activeElement.id : '',
             submitted: window.__mcE2ePasteSubmitted
@@ -2056,8 +2520,11 @@ async function runFullE2eChecks({
       },
       remainingMs()
     )).result?.value || {};
+    if (typedState.leakedCanvasKeys !== 0 || typedState.leakedWindowKeys !== 0) {
+      modalActionIssues.push(`textarea focus leaked keys (canvas=${typedState.leakedCanvasKeys}, window=${typedState.leakedWindowKeys})`);
+    }
 
-    // Test Cancel button click on requestPasteText (save import/export payload check).
+    // Exercise synchronous DOM Copy/Paste buttons inside #mc-modal-actions + focus-on-button keyboard isolation.
     const saveExportPayload = '{"schema_version":7,"pack_id":"demo"}';
     await cdp.send(
       'Runtime.evaluate',
@@ -2072,7 +2539,207 @@ async function runFullE2eChecks({
       },
       remainingMs()
     );
-    await delay(80);
+    await waitFrames(cdp, 2, remainingMs());
+    await delay(60);
+
+    const btnCoords = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const copyBtn = document.getElementById('mc-modal-copy');
+          const pasteBtn = document.getElementById('mc-modal-paste');
+          copyBtn.scrollIntoView({ block: 'center' });
+          pasteBtn.scrollIntoView({ block: 'center' });
+          const cr = copyBtn.getBoundingClientRect();
+          const pr = pasteBtn.getBoundingClientRect();
+          return {
+            copy: { x: cr.left + cr.width * 0.5, y: cr.top + cr.height * 0.5 },
+            paste: { x: pr.left + pr.width * 0.5, y: pr.top + pr.height * 0.5 }
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+
+    // Paste success via real tap on #mc-modal-paste.
+    const pasteTargetText = 'MC1:CLIPBOARD_PASTE_OK';
+    const pasteStubOk = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          if (typeof window.__mcE2eRestoreClip === 'function') window.__mcE2eRestoreClip();
+          window.__mcE2eRestoreClip = window.__mcE2eStubClipboard('readText', () => Promise.resolve(${JSON.stringify(pasteTargetText)}));
+          return Boolean(window.__mcE2eRestoreClip);
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value === true;
+    if (pasteStubOk) {
+      await dispatchMouseTap(cdp, btnCoords.paste.x, btnCoords.paste.y, remainingMs());
+      await delay(50);
+    }
+    const pasteOkState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          if (typeof window.__mcE2eRestoreClip === 'function') { window.__mcE2eRestoreClip(); window.__mcE2eRestoreClip = null; }
+          const toast = document.getElementById('mc-transfer-toast');
+          return {
+            val: document.getElementById('mc-modal-textarea').value,
+            toastVisible: Boolean(toast && !toast.hidden),
+            toastOk: Boolean(toast && toast.classList.contains('ok')),
+            toastText: toast ? (toast.textContent || '').trim() : ''
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (!pasteStubOk) {
+      modalActionIssues.push('could not stub navigator.clipboard.readText');
+    } else if (pasteOkState.val !== pasteTargetText || !pasteOkState.toastVisible || !pasteOkState.toastOk) {
+      modalActionIssues.push(`#mc-modal-paste success failed (${JSON.stringify(pasteOkState)})`);
+    }
+
+    // Paste oversize rejection (>8192 bytes) and blocked fallback.
+    const pasteEdgeState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(async () => {
+          const pasteBtn = document.getElementById('mc-modal-paste');
+          const textarea = document.getElementById('mc-modal-textarea');
+          const toast = document.getElementById('mc-transfer-toast');
+          const hint = document.getElementById('mc-modal-hint');
+          const beforeVal = textarea.value;
+          let restore = window.__mcE2eStubClipboard('readText', () => Promise.resolve('A'.repeat(8193)));
+          try {
+            pasteBtn.click();
+            await new Promise((r) => setTimeout(r, 30));
+          } finally {
+            if (restore) restore();
+          }
+          const oversizeKept = textarea.value === beforeVal;
+          const oversizeToast = toast && !toast.hidden && !toast.classList.contains('ok') ? (toast.textContent || '').trim() : '';
+
+          restore = window.__mcE2eStubClipboard('readText', () => Promise.reject(new Error('E2E paste blocked')));
+          try {
+            pasteBtn.click();
+            await new Promise((r) => setTimeout(r, 30));
+          } finally {
+            if (restore) restore();
+          }
+          const fallbackHint = hint && !hint.hidden ? (hint.textContent || '').trim() : '';
+          return { oversizeKept, oversizeToast, fallbackHint };
+        })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (!pasteEdgeState.oversizeKept || !/too large/i.test(pasteEdgeState.oversizeToast || '')) {
+      modalActionIssues.push(`#mc-modal-paste oversize check failed (${JSON.stringify(pasteEdgeState)})`);
+    }
+    if (!/clipboard blocked/i.test(pasteEdgeState.fallbackHint || '')) {
+      modalActionIssues.push(`#mc-modal-paste fallback hint missing ("${pasteEdgeState.fallbackHint}")`);
+    }
+
+    // Copy success via real tap on #mc-modal-copy.
+    const copyStubOk = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          window.__mcE2eCopiedText = null;
+          window.__mcE2eRestoreClip = window.__mcE2eStubClipboard('writeText', (t) => {
+            window.__mcE2eCopiedText = t;
+            return Promise.resolve();
+          });
+          return Boolean(window.__mcE2eRestoreClip);
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value === true;
+    if (copyStubOk) {
+      await dispatchMouseTap(cdp, btnCoords.copy.x, btnCoords.copy.y, remainingMs());
+      await delay(50);
+    }
+    const copyBtnOkState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          if (typeof window.__mcE2eRestoreClip === 'function') { window.__mcE2eRestoreClip(); window.__mcE2eRestoreClip = null; }
+          const toast = document.getElementById('mc-transfer-toast');
+          return {
+            copied: window.__mcE2eCopiedText,
+            expected: document.getElementById('mc-modal-textarea').value,
+            toastVisible: Boolean(toast && !toast.hidden),
+            toastOk: Boolean(toast && toast.classList.contains('ok'))
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (!copyStubOk) {
+      modalActionIssues.push('could not stub navigator.clipboard.writeText');
+    } else if (copyBtnOkState.copied !== copyBtnOkState.expected || !copyBtnOkState.toastVisible || !copyBtnOkState.toastOk) {
+      modalActionIssues.push(`#mc-modal-copy success failed (${JSON.stringify(copyBtnOkState)})`);
+    }
+
+    // Copy blocked fallback + button-focus keyboard isolation (ArrowDown, KeyW must not reach canvas/window).
+    const copyFallbackAndFocus = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(async () => {
+          const copyBtn = document.getElementById('mc-modal-copy');
+          const textarea = document.getElementById('mc-modal-textarea');
+          const hint = document.getElementById('mc-modal-hint');
+          const restore = window.__mcE2eStubClipboard('writeText', () => Promise.reject(new Error('E2E copy blocked')));
+          try {
+            copyBtn.click();
+            await new Promise((r) => setTimeout(r, 30));
+          } finally {
+            if (restore) restore();
+          }
+          const selAll = textarea.selectionStart === 0 && textarea.selectionEnd === textarea.value.length;
+          const fallbackHint = hint && !hint.hidden ? (hint.textContent || '').trim() : '';
+          copyBtn.focus();
+          window.__mcE2eCanvasKeys = [];
+          window.__mcE2eWindowKeys = [];
+          return {
+            selAll,
+            fallbackHint,
+            focusedId: document.activeElement ? document.activeElement.id : ''
+          };
+        })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (!copyFallbackAndFocus.selAll || !/clipboard blocked/i.test(copyFallbackAndFocus.fallbackHint || '')) {
+      modalActionIssues.push(`#mc-modal-copy fallback failed (${JSON.stringify(copyFallbackAndFocus)})`);
+    }
+    await dispatchKeyTap(cdp, { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, remainingMs());
+    await dispatchKeyTap(cdp, { key: 'w', code: 'KeyW', text: 'w', vk: 87 }, remainingMs());
+    await delay(40);
+    const btnKeyIsolation = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => ({
+          canvasKeys: (window.__mcE2eCanvasKeys || []).length,
+          windowKeys: (window.__mcE2eWindowKeys || []).length
+        }))()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+    if (btnKeyIsolation.canvasKeys !== 0 || btnKeyIsolation.windowKeys !== 0) {
+      modalActionIssues.push(`action-button focus leaked keys (canvas=${btnKeyIsolation.canvasKeys}, window=${btnKeyIsolation.windowKeys})`);
+    }
+
     const cancelBtnState = (await cdp.send(
       'Runtime.evaluate',
       {
@@ -2117,6 +2784,7 @@ async function runFullE2eChecks({
             document.getElementById('mc-modal-cancel').click();
           }
           window.__mcE2eCanvasKeys = [];
+          window.__mcE2eWindowKeys = [];
           return {
             closedByEscape,
             activeAfterEscape,
@@ -2137,7 +2805,7 @@ async function runFullE2eChecks({
       {
         expression: `(() => ({
           activeId: document.activeElement ? document.activeElement.id : '',
-          arrowKeys: (window.__mcE2eCanvasKeys || []).filter((k) => k.key === 'ArrowDown' && k.targetId === 'canvas').length
+          arrowKeys: (window.__mcE2eCanvasKeys || []).filter((k) => k.type === 'keydown' && k.key === 'ArrowDown' && k.targetId === 'canvas').length
         }))()`,
         returnByValue: true,
       },
@@ -2150,47 +2818,24 @@ async function runFullE2eChecks({
       'Runtime.evaluate',
       {
         expression: `(async () => {
-          let restore = null;
+          const restore = window.__mcE2eStubClipboard('writeText', () => Promise.reject(new Error('E2E forced fallback')));
           try {
-            const clip = navigator.clipboard;
-            if (clip && typeof clip.writeText === 'function') {
-              const desc = Object.getOwnPropertyDescriptor(clip, 'writeText');
-              const protoDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(clip), 'writeText');
-              try {
-                Object.defineProperty(clip, 'writeText', {
-                  configurable: true,
-                  writable: true,
-                  value: () => Promise.reject(new Error('E2E forced fallback'))
-                });
-                restore = () => {
-                  if (desc) Object.defineProperty(clip, 'writeText', desc);
-                  else delete clip.writeText;
-                };
-              } catch (_e) {
-                if (protoDesc && protoDesc.configurable) {
-                  Object.defineProperty(Object.getPrototypeOf(clip), 'writeText', {
-                    configurable: true,
-                    writable: true,
-                    value: () => Promise.reject(new Error('E2E forced fallback'))
-                  });
-                  restore = () => Object.defineProperty(Object.getPrototypeOf(clip), 'writeText', protoDesc);
-                }
-              }
-            }
             window.ManaClubBridge.copyText(${JSON.stringify(copyPayload)});
             await new Promise((r) => setTimeout(r, 100));
             const backdrop = document.getElementById('mc-modal-backdrop');
             const textarea = document.getElementById('mc-modal-textarea');
+            const copyBtn = document.getElementById('mc-modal-copy');
+            const pasteBtn = document.getElementById('mc-modal-paste');
             return {
               opened: backdrop.hidden === false,
               readOnly: textarea.readOnly === true,
               val: textarea.value,
+              copyVisible: !copyBtn.hidden && getComputedStyle(copyBtn).display !== 'none',
+              pasteHidden: pasteBtn.hidden === true && getComputedStyle(pasteBtn).display === 'none',
               forcedFallback: Boolean(restore)
             };
           } finally {
-            if (restore) {
-              try { restore(); } catch (_e) {}
-            }
+            if (restore) restore();
           }
         })()`,
         awaitPromise: true,
@@ -2198,6 +2843,9 @@ async function runFullE2eChecks({
       },
       remainingMs()
     )).result?.value || {};
+    if (copyOpenState.opened && (!copyOpenState.copyVisible || !copyOpenState.pasteHidden)) {
+      modalActionIssues.push(`read-only copy-modal button state wrong (copyVisible=${copyOpenState.copyVisible}, pasteHidden=${copyOpenState.pasteHidden})`);
+    }
 
     let copyClosedByEscape = false;
     let copyActiveAfterEscape = '';
@@ -2229,11 +2877,23 @@ async function runFullE2eChecks({
       {
         expression: `(() => {
           const canvas = document.getElementById('canvas');
-          if (canvas && window.__mcE2eKeyListener) {
-            canvas.removeEventListener('keydown', window.__mcE2eKeyListener);
+          for (const evtName of ['keydown', 'keyup', 'keypress']) {
+            if (canvas && window.__mcE2eCanvasKeyListener) {
+              canvas.removeEventListener(evtName, window.__mcE2eCanvasKeyListener);
+            }
+            if (window.__mcE2eWindowKeyListener) {
+              window.removeEventListener(evtName, window.__mcE2eWindowKeyListener);
+            }
           }
-          delete window.__mcE2eKeyListener;
+          const toast = document.getElementById('mc-transfer-toast');
+          if (toast && !toast.hidden) toast.click();
+          delete window.__mcE2eCanvasKeyListener;
+          delete window.__mcE2eWindowKeyListener;
           delete window.__mcE2eCanvasKeys;
+          delete window.__mcE2eWindowKeys;
+          delete window.__mcE2eStubClipboard;
+          delete window.__mcE2eRestoreClip;
+          delete window.__mcE2eCopiedText;
         })()`,
         returnByValue: true,
       },
@@ -2245,7 +2905,8 @@ async function runFullE2eChecks({
     if (openState.maxLength !== 8192) issues.push(`textarea maxLength=${openState.maxLength} (expected 8192)`);
     if (openState.activeId !== 'mc-modal-textarea') issues.push(`open focus="${openState.activeId}"`);
     if (typedState.val !== pastePayload) issues.push(`textarea mismatch="${typedState.val}"`);
-    if (typedState.leakedKeys !== 0) issues.push(`keys leaked to canvas while open=${typedState.leakedKeys}`);
+    if (typedState.leakedCanvasKeys !== 0) issues.push(`keys leaked to canvas while open=${typedState.leakedCanvasKeys}`);
+    if (typedState.leakedWindowKeys !== 0) issues.push(`keys leaked to window while open=${typedState.leakedWindowKeys}`);
     if (!typedState.hiddenAfterSubmit) issues.push('submit did not close modal');
     if (typedState.submitted !== pastePayload) issues.push(`callback got="${typedState.submitted}"`);
     if (typedState.activeAfterSubmit !== 'canvas') issues.push(`submit focus="${typedState.activeAfterSubmit}"`);
@@ -2269,9 +2930,216 @@ async function runFullE2eChecks({
         ? `submit MC1 ok, Escape closed paste+copy, focus->canvas, ArrowDown->canvas (${postCloseKeyState.arrowKeys})`
         : issues.join('; ')
     );
+    record(
+      'Modal Copy/Paste & key isolation',
+      modalActionIssues.length === 0,
+      modalActionIssues.length === 0
+        ? '#mc-modal-actions Copy/Paste ok (paste+oversize+fallback, copy+fallback), 0 leaked keys (textarea+btn)'
+        : modalActionIssues.join('; ')
+    );
   } catch (err) {
     record('Bridge modal (paste/copy/focus)', false, err?.message || String(err));
+    record('Modal Copy/Paste & key isolation', false, err?.message || String(err));
   }
+
+  // 6. Landscape 844x390 #mc-rotate-overlay appearance & "Continue Anyway" dismissal.
+  let landscapeApplied = false;
+  try {
+    const portraitOverlay = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          try { window.sessionStorage.removeItem('manaclub_rotate_dismissed'); } catch (_e) {}
+          const el = document.getElementById('mc-rotate-overlay');
+          if (!el) return { exists: false, display: '' };
+          el.classList.remove('dismissed');
+          el.hidden = false;
+          return { exists: true, display: getComputedStyle(el).display };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { exists: false, display: '' };
+
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, remainingMs());
+    await cdp.send('Emulation.setDeviceMetricsOverride', LANDSCAPE_VIEWPORT, remainingMs());
+    landscapeApplied = true;
+    await waitFrames(cdp, 3, remainingMs());
+    await delay(100);
+
+    const landscapeState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const el = document.getElementById('mc-rotate-overlay');
+          const btn = document.getElementById('mc-rotate-dismiss');
+          const canvas = document.getElementById('canvas');
+          const elRect = el ? el.getBoundingClientRect() : null;
+          const btnRect = btn ? btn.getBoundingClientRect() : null;
+          window.__mcE2eRotateKeys = 0;
+          window.__mcE2eRotateKeyListener = () => { window.__mcE2eRotateKeys += 1; };
+          if (canvas) canvas.addEventListener('keydown', window.__mcE2eRotateKeyListener);
+          window.addEventListener('keydown', window.__mcE2eRotateKeyListener);
+          if (btn) btn.focus();
+          return {
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            isLandscape: matchMedia('(orientation: landscape)').matches,
+            isCoarse: matchMedia('(pointer: coarse)').matches,
+            exists: Boolean(el),
+            hidden: Boolean(el && el.hidden),
+            dismissed: Boolean(el && el.classList.contains('dismissed')),
+            display: el ? getComputedStyle(el).display : '',
+            rect: elRect ? { w: Math.round(elRect.width), h: Math.round(elRect.height) } : null,
+            btnExists: Boolean(btn),
+            btnLabel: btn ? (btn.textContent || '').trim() : '',
+            btnRect: btnRect ? {
+              x: btnRect.left + btnRect.width * 0.5,
+              y: btnRect.top + btnRect.height * 0.5,
+              w: Math.round(btnRect.width),
+              h: Math.round(btnRect.height)
+            } : null
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+
+    await dispatchKeyTap(cdp, { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, remainingMs());
+    await delay(30);
+    const rotateLeakedKeys = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const count = window.__mcE2eRotateKeys || 0;
+          const canvas = document.getElementById('canvas');
+          if (canvas && window.__mcE2eRotateKeyListener) canvas.removeEventListener('keydown', window.__mcE2eRotateKeyListener);
+          if (window.__mcE2eRotateKeyListener) window.removeEventListener('keydown', window.__mcE2eRotateKeyListener);
+          delete window.__mcE2eRotateKeyListener;
+          delete window.__mcE2eRotateKeys;
+          return count;
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value ?? -1;
+
+    let afterDismiss = { hidden: false, dismissed: false, display: '', sessionFlag: '', activeId: '' };
+    if (landscapeState.btnExists && landscapeState.btnRect && landscapeState.btnRect.w > 0 && landscapeState.btnRect.h > 0) {
+      await dispatchMouseTap(cdp, landscapeState.btnRect.x, landscapeState.btnRect.y, remainingMs());
+      await waitFrames(cdp, 2, remainingMs());
+      await delay(60);
+      afterDismiss = (await cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            const el = document.getElementById('mc-rotate-overlay');
+            let sessionFlag = '';
+            try { sessionFlag = window.sessionStorage.getItem('manaclub_rotate_dismissed') || ''; } catch (_e) {}
+            return {
+              hidden: Boolean(el && el.hidden),
+              dismissed: Boolean(el && el.classList.contains('dismissed')),
+              display: el ? getComputedStyle(el).display : '',
+              sessionFlag,
+              activeId: document.activeElement ? document.activeElement.id : ''
+            };
+          })()`,
+          returnByValue: true,
+        },
+        remainingMs()
+      )).result?.value || afterDismiss;
+    }
+
+    const issues = [];
+    if (!portraitOverlay.exists) issues.push('#mc-rotate-overlay missing');
+    else if (portraitOverlay.display !== 'none') issues.push(`visible in portrait (display="${portraitOverlay.display}")`);
+    if (!landscapeState.isLandscape || !landscapeState.isCoarse) {
+      issues.push(`media query mismatch (landscape=${landscapeState.isLandscape}, coarse=${landscapeState.isCoarse})`);
+    }
+    if (landscapeState.hidden || landscapeState.dismissed || landscapeState.display !== 'flex') {
+      issues.push(`overlay not shown at 844x390 (hidden=${landscapeState.hidden}, dismissed=${landscapeState.dismissed}, display="${landscapeState.display}")`);
+    }
+    if (!landscapeState.rect || landscapeState.rect.w < 800 || landscapeState.rect.h < 350) {
+      issues.push(`overlay rect=${JSON.stringify(landscapeState.rect)}`);
+    }
+    if (landscapeState.btnLabel !== 'Continue Anyway') {
+      issues.push(`dismiss button label="${landscapeState.btnLabel}"`);
+    }
+    if (rotateLeakedKeys !== 0) {
+      issues.push(`overlay leaked keydown=${rotateLeakedKeys}`);
+    }
+    if (!afterDismiss.hidden || !afterDismiss.dismissed || afterDismiss.display !== 'none') {
+      issues.push(`Continue Anyway did not dismiss (hidden=${afterDismiss.hidden}, dismissed=${afterDismiss.dismissed}, display="${afterDismiss.display}")`);
+    }
+    if (afterDismiss.sessionFlag !== '1') {
+      issues.push(`sessionStorage flag="${afterDismiss.sessionFlag}"`);
+    }
+    if (afterDismiss.activeId !== 'canvas') {
+      issues.push(`post-dismiss focus="${afterDismiss.activeId}"`);
+    }
+
+    record(
+      'Landscape rotate overlay (844x390)',
+      issues.length === 0,
+      issues.length === 0
+        ? `portrait=none, 844x390=${landscapeState.display} (${landscapeState.rect.w}x${landscapeState.rect.h}), "Continue Anyway" dismissed, sessionStorage=1, focus->canvas`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('Landscape rotate overlay (844x390)', false, err?.message || String(err));
+  } finally {
+    if (landscapeApplied) {
+      try {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          ...VIEWPORT,
+          screenOrientation: PORTRAIT_ORIENTATION,
+        }, Math.min(5000, remainingMs()));
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false }, Math.min(5000, remainingMs()));
+        await waitFrames(cdp, 2, Math.min(5000, remainingMs()));
+      } catch {
+        // Ignore viewport teardown errors.
+      }
+    }
+  }
+
+  // 7. Strict CSP zero violations across initial boot, campaign, reloads, offline PWA, modal, and landscape checks.
+  await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+  const cspViolations = getCspViolations();
+  const cspConsoleIssues = getCspConsoleIssues();
+  const docCspHeader = getDocumentCspHeader();
+  const cspIssues = [];
+  if (!initialCspDom.observerInstalled) {
+    cspIssues.push('securitypolicyviolation listener did not install on boot');
+  }
+  for (const problem of validateCspDirectives(initialCspDom.metaCsp, { requireFrameAncestors: false, forbidFrameAncestors: true })) {
+    cspIssues.push(`meta CSP ${problem}`);
+  }
+  if (hasHeadersCsp) {
+    for (const problem of validateCspDirectives(docCspHeader, { requireFrameAncestors: true, forbidFrameAncestors: false })) {
+      cspIssues.push(`header CSP ${problem}`);
+    }
+  }
+  if (initialCspDom.inlineStyles !== 0) cspIssues.push(`inline <style> count=${initialCspDom.inlineStyles}`);
+  if (initialCspDom.inlineScripts !== 0) cspIssues.push(`inline <script> count=${initialCspDom.inlineScripts}`);
+  if (initialCspDom.styleAttrs !== 0) cspIssues.push(`inline style="" attrs=${initialCspDom.styleAttrs}`);
+  if ((initialCspDom.inlineHandlers || []).length > 0) {
+    cspIssues.push(`inline on* handlers=[${initialCspDom.inlineHandlers.join(', ')}]`);
+  }
+  if (cspViolations.length > 0) {
+    const sample = cspViolations.slice(0, 2).map((v) => `${v.effectiveDirective || v.violatedDirective} (${v.blockedURI || v.sample || 'inline'})`).join('; ');
+    cspIssues.push(`securitypolicyviolation=${cspViolations.length} [${sample}]`);
+  }
+  if (cspConsoleIssues.length > 0) {
+    cspIssues.push(`cspConsole=${cspConsoleIssues.length} [${cspConsoleIssues.slice(0, 2).join('; ')}]`);
+  }
+  record(
+    'Strict CSP (0 violations)',
+    cspIssues.length === 0,
+    cspIssues.length === 0
+      ? `meta+header(${hasHeadersCsp ? 'frame-ancestors none' : 'meta-only'}), 0 inline styles/scripts/handlers, 0 violations, 0 CSP console issues`
+      : cspIssues.join('; ')
+  );
 }
 
 async function run() {
@@ -2311,9 +3179,26 @@ async function run() {
   const failedEssentialRequests = [];
   const offlineRuntimeExceptions = [];
   const offlineConsoleErrors = [];
+  const cspViolations = [];
+  const cspViolationSeen = new Set();
+  const cspConsoleIssues = [];
+  let documentCspHeader = '';
+  let hasHeadersCsp = false;
   let offlineSwResponses = 0;
   const requestUrlById = new Map();
   let targetCrashed = false;
+
+  const recordCspViolation = (item) => {
+    if (!item || typeof item !== 'object') {
+      return;
+    }
+    const key = JSON.stringify(item);
+    if (cspViolationSeen.has(key)) {
+      return;
+    }
+    cspViolationSeen.add(key);
+    cspViolations.push(item);
+  };
 
   const cleanup = async () => {
     if (cleaningUp) {
@@ -2336,6 +3221,7 @@ async function run() {
     const startedServer = await startStaticServer(options.dir);
     server = startedServer.server;
     const baseUrl = startedServer.baseUrl;
+    hasHeadersCsp = startedServer.hasHeadersCsp;
 
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'manaclub-e2e-'));
     const chromeArgs = [
@@ -2384,8 +3270,11 @@ async function run() {
     });
 
     cdp.on('Runtime.consoleAPICalled', (params) => {
+      const text = (params.args || []).map(formatRemoteObject).join(' ');
+      if ((params.type === 'error' || params.type === 'warning') && CSP_TEXT_PATTERN.test(text)) {
+        cspConsoleIssues.push(`${params.type}: ${text}`);
+      }
       if (params.type === 'error') {
-        const text = (params.args || []).map(formatRemoteObject).join(' ');
         if (offlinePhase) {
           offlineConsoleErrors.push(text || 'console.error');
         } else {
@@ -2396,11 +3285,26 @@ async function run() {
 
     cdp.on('Log.entryAdded', (params) => {
       const entry = params.entry || {};
+      const entryText = `${entry.source || 'log'}: ${entry.text || ''}${entry.url ? ` (${entry.url})` : ''}`;
+      if ((entry.level === 'error' || entry.level === 'warning') &&
+          !isBenignFaviconFailure(entry.url, 404) &&
+          (entry.source === 'security' || CSP_TEXT_PATTERN.test(entry.text || ''))) {
+        cspConsoleIssues.push(entryText);
+      }
       if (entry.level === 'error') {
         if (isBenignFaviconFailure(entry.url, 404) || offlinePhase) {
           return;
         }
-        logErrors.push(`${entry.source || 'log'}: ${entry.text || ''}${entry.url ? ` (${entry.url})` : ''}`);
+        logErrors.push(entryText);
+      }
+    });
+
+    cdp.on('Runtime.bindingCalled', (params) => {
+      if (params.name === '__mcE2eReportCsp' && typeof params.payload === 'string') {
+        const parsed = parseJsonSafe(params.payload);
+        if (parsed) {
+          recordCspViolation(parsed);
+        }
       }
     });
 
@@ -2414,6 +3318,24 @@ async function run() {
       const response = params.response || {};
       const url = response.url || requestUrlById.get(params.requestId) || '';
       const status = response.status;
+      if (!documentCspHeader && url && status >= 200 && status < 300) {
+        try {
+          const parsedUrl = new URL(url);
+          const baseOrigin = new URL(baseUrl).origin;
+          if (parsedUrl.origin === baseOrigin &&
+              (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html') &&
+              response.headers && typeof response.headers === 'object') {
+            for (const [k, v] of Object.entries(response.headers)) {
+              if (k.toLowerCase() === 'content-security-policy' && typeof v === 'string') {
+                documentCspHeader = v;
+                break;
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed response URLs.
+        }
+      }
       if (offlinePhase && response.fromServiceWorker === true && status >= 200 && status < 400) {
         offlineSwResponses += 1;
       }
@@ -2442,6 +3364,11 @@ async function run() {
     await cdp.send('Runtime.enable', {}, remainingMs());
     await cdp.send('Log.enable', {}, remainingMs());
     await cdp.send('Network.enable', {}, remainingMs());
+
+    if (options.fullE2e) {
+      await cdp.send('Runtime.addBinding', { name: '__mcE2eReportCsp' }, remainingMs());
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: FULL_E2E_BOOTSTRAP_SCRIPT }, remainingMs());
+    }
 
     await cdp.send('Emulation.setDeviceMetricsOverride', VIEWPORT, remainingMs());
 
@@ -2554,6 +3481,11 @@ async function run() {
         remainingMs,
         runtimeExceptions,
         isCrashed: () => targetCrashed,
+        hasHeadersCsp,
+        getDocumentCspHeader: () => documentCspHeader,
+        getCspViolations: () => cspViolations,
+        getCspConsoleIssues: () => cspConsoleIssues,
+        recordCspViolation,
         setOfflinePhase: (active) => {
           offlinePhase = active;
           if (active) offlineSwResponses = 0;

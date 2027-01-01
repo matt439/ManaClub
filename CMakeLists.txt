@@ -7,8 +7,17 @@ set(MANACLUB_EXTRA_PACKS_DIR "" CACHE PATH
     "Optional sibling directory containing external franchise packs (each with pack.json)")
 set(MANACLUB_ACTIVE_PACK "demo" CACHE STRING
     "Pack id loaded by default on startup")
-set(MANACLUB_BUNDLE_ONLY_ACTIVE OFF CACHE BOOL
+set(manaclub_bundle_only_default OFF)
+if(EMSCRIPTEN)
+    set(manaclub_bundle_only_default ON)
+endif()
+set(MANACLUB_BUNDLE_ONLY_ACTIVE ${manaclub_bundle_only_default} CACHE BOOL
     "When ON, stage only MANACLUB_ACTIVE_PACK (ideal for single-pack web bundles)")
+if(EMSCRIPTEN AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT MANACLUB_BUNDLE_ONLY_ACTIVE)
+    message(WARNING
+        "ManaClub: enforcing MANACLUB_BUNDLE_ONLY_ACTIVE=ON for Emscripten Release single-pack web deployment.")
+    set(MANACLUB_BUNDLE_ONLY_ACTIVE ON)
+endif()
 
 add_subdirectory(external/labrador)
 include("${CMAKE_CURRENT_SOURCE_DIR}/external/labrador/cmake/add_game.cmake")

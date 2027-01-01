@@ -74,6 +74,7 @@ namespace manaclub::world
 					members.push_back(cand);
 					break;
 				case NpcRole::leader:
+				case NpcRole::rival:
 					leaders.push_back(cand);
 					break;
 				case NpcRole::champion:

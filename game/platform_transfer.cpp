@@ -9,9 +9,19 @@
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
-#elif defined(_WIN32)
+#else
 #include "engine/app/content_root.h"
+#include "engine/core/file_path.h"
 
+#include <algorithm>
+#include <cctype>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <string_view>
+#include <vector>
+
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -20,14 +30,19 @@
 #endif
 #include <Windows.h>
 
-#include <algorithm>
-#include <cctype>
 #include <cstring>
-#include <exception>
-#include <filesystem>
-#include <fstream>
-#include <string_view>
-#include <vector>
+#elif defined(__has_include)
+#if __has_include(<SDL3/SDL_clipboard.h>) && \
+    __has_include(<SDL3/SDL_error.h>) && \
+    __has_include(<SDL3/SDL_init.h>) && \
+    __has_include(<SDL3/SDL_stdinc.h>)
+#include <SDL3/SDL_clipboard.h>
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_init.h>
+#include <SDL3/SDL_stdinc.h>
+#define MANACLUB_PLATFORM_TRANSFER_HAS_SDL3 1
+#endif
+#endif
 #endif
 
 namespace
@@ -250,9 +265,10 @@ EM_JS(int, manaclub_bridge_request_paste_text,
 		return 0;
 	}
 });
-#elif defined(_WIN32)
+#else
 namespace
 {
+#if defined(_WIN32)
 	std::optional<std::wstring> utf8_to_utf16(std::string_view utf8)
 	{
 		if (utf8.empty())
@@ -311,25 +327,46 @@ namespace
 		}
 		return utf8;
 	}
+#endif
 
 	std::string path_to_utf8(const std::filesystem::path& path)
 	{
+#if defined(_WIN32)
 		const std::wstring wide = path.wstring();
 		if (const std::optional<std::string> utf8 = utf16_to_utf8(wide.data(), wide.size()))
 		{
 			return *utf8;
 		}
 		return path.string();
+#else
+		try
+		{
+			return labrador::path_to_utf8(path);
+		}
+		catch (const std::exception&)
+		{
+			return path.string();
+		}
+#endif
 	}
 
 	std::optional<std::filesystem::path> utf8_to_path(std::string_view utf8)
 	{
-		const std::optional<std::wstring> wide = utf8_to_utf16(utf8);
-		if (!wide.has_value())
+		try
+		{
+			return labrador::path_from_utf8(utf8);
+		}
+		catch (const std::exception&)
 		{
 			return std::nullopt;
 		}
-		return std::filesystem::path(*wide);
+	}
+
+	bool is_symlink_path(const std::filesystem::path& path) noexcept
+	{
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+		return !ec && st.type() == std::filesystem::file_type::symlink;
 	}
 
 	bool is_safe_backup_filename(std::string_view filename)
@@ -345,14 +382,15 @@ namespace
 		for (const char ch : filename)
 		{
 			const unsigned char uch = static_cast<unsigned char>(ch);
-			if (uch < 0x20 || ch == '/' || ch == '\\' ||
+			if (uch < 0x20u || uch == 0x7Fu || ch == '/' || ch == '\\' ||
 				ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
 				ch == '|' || ch == '?' || ch == '*')
 			{
 				return false;
 			}
 		}
-		// Reject Windows reserved device names (with or without extension, case-insensitive).
+		// Reject Windows reserved device names (with or without extension, case-insensitive)
+		// across all desktop platforms so backups remain portable.
 		const std::size_t dot_pos = filename.find('.');
 		std::string stem(filename.substr(0, dot_pos));
 		std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char ch) {
@@ -398,9 +436,16 @@ namespace
 			set_status(out_status, "Could not convert save directory path.");
 			return std::nullopt;
 		}
-		return *save_dir / L"backups";
+		const std::filesystem::path backups_dir = *save_dir / "backups";
+		if (is_symlink_path(backups_dir))
+		{
+			set_status(out_status, "Backups directory must not be a symlink.");
+			return std::nullopt;
+		}
+		return backups_dir;
 	}
 
+#if defined(_WIN32)
 	bool read_win32_clipboard_text(std::string& out_text, std::string* out_status)
 	{
 		if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
@@ -449,6 +494,74 @@ namespace
 		out_text = *converted;
 		return true;
 	}
+#elif defined(MANACLUB_PLATFORM_TRANSFER_HAS_SDL3)
+	bool read_sdl_clipboard_text(std::string& out_text, std::string* out_status)
+	{
+		if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0u)
+		{
+			set_status(out_status, "Clipboard unavailable (video subsystem is not initialized).");
+			return false;
+		}
+		SDL_ClearError();
+		if (!SDL_HasClipboardText())
+		{
+			const char* err = SDL_GetError();
+			set_status(
+				out_status,
+				(err != nullptr && *err != '\0')
+					? std::string("Could not read clipboard text: ") + err
+					: "Clipboard does not contain text.");
+			return false;
+		}
+		SDL_ClearError();
+		char* raw = SDL_GetClipboardText();
+		struct SdlFreeGuard
+		{
+			char* ptr = nullptr;
+			~SdlFreeGuard()
+			{
+				if (this->ptr != nullptr)
+				{
+					SDL_free(this->ptr);
+				}
+			}
+		} guard{ raw };
+		if (raw == nullptr)
+		{
+			const char* err = SDL_GetError();
+			set_status(
+				out_status,
+				(err != nullptr && *err != '\0')
+					? std::string("Could not read clipboard text: ") + err
+					: "Could not read clipboard text.");
+			return false;
+		}
+		const std::size_t max_len = manaclub::game::max_transfer_deck_code_bytes;
+		std::size_t len = 0u;
+		while (len <= max_len && raw[len] != '\0')
+		{
+			++len;
+		}
+		if (len == 0u)
+		{
+			const char* err = SDL_GetError();
+			if (err != nullptr && *err != '\0')
+			{
+				set_status(out_status, std::string("Could not read clipboard text: ") + err);
+				return false;
+			}
+			set_status(out_status, "Clipboard does not contain text.");
+			return false;
+		}
+		if (len > max_len)
+		{
+			set_status(out_status, "Clipboard text exceeds 64 KB limit.");
+			return false;
+		}
+		out_text.assign(raw, len);
+		return true;
+	}
+#endif
 }
 #endif
 
@@ -478,7 +591,7 @@ namespace manaclub::game
 		}
 		set_status(out_status, "Exported " + filename + ".");
 		return true;
-#elif defined(_WIN32)
+#else
 		if (!is_safe_backup_filename(filename))
 		{
 			set_status(out_status, "Invalid backup filename.");
@@ -491,6 +604,20 @@ namespace manaclub::game
 			return false;
 		}
 		std::error_code ec;
+		const std::filesystem::file_status dir_st =
+			std::filesystem::symlink_status(*backups_dir, ec);
+		if (!ec && dir_st.type() == std::filesystem::file_type::symlink)
+		{
+			set_status(out_status, "Backups directory must not be a symlink.");
+			return false;
+		}
+		if (!ec && dir_st.type() != std::filesystem::file_type::not_found &&
+			dir_st.type() != std::filesystem::file_type::directory)
+		{
+			set_status(out_status, "Backups path is not a directory.");
+			return false;
+		}
+		ec.clear();
 		std::filesystem::create_directories(*backups_dir, ec);
 		if (ec)
 		{
@@ -499,16 +626,48 @@ namespace manaclub::game
 				"Could not create backups directory: " + ec.message());
 			return false;
 		}
-		const std::optional<std::filesystem::path> wide_name = utf8_to_path(filename);
-		if (!wide_name.has_value())
+		if (is_symlink_path(*backups_dir))
+		{
+			set_status(out_status, "Backups directory must not be a symlink.");
+			return false;
+		}
+		const std::optional<std::filesystem::path> entry_name = utf8_to_path(filename);
+		if (!entry_name.has_value())
 		{
 			set_status(out_status, "Could not convert backup filename.");
 			return false;
 		}
 
-		const std::filesystem::path target_path = *backups_dir / *wide_name;
+		const std::filesystem::path target_path = *backups_dir / *entry_name;
 		std::filesystem::path temp_path = target_path;
-		temp_path += L".tmp";
+		temp_path += ".tmp";
+
+		std::error_code status_ec;
+		const std::filesystem::file_status target_st =
+			std::filesystem::symlink_status(target_path, status_ec);
+		if (!status_ec && target_st.type() == std::filesystem::file_type::symlink)
+		{
+			set_status(out_status, "Backup target must not be a symlink.");
+			return false;
+		}
+		if (!status_ec && target_st.type() == std::filesystem::file_type::directory)
+		{
+			set_status(out_status, "Backup target is a directory.");
+			return false;
+		}
+		status_ec.clear();
+		const std::filesystem::file_status temp_st =
+			std::filesystem::symlink_status(temp_path, status_ec);
+		if (!status_ec && temp_st.type() == std::filesystem::file_type::symlink)
+		{
+			set_status(out_status, "Temporary backup file must not be a symlink.");
+			return false;
+		}
+		if (!status_ec && temp_st.type() == std::filesystem::file_type::directory)
+		{
+			set_status(out_status, "Temporary backup path is a directory.");
+			return false;
+		}
 
 		{
 			std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
@@ -522,39 +681,41 @@ namespace manaclub::game
 				out.write(json.data(), static_cast<std::streamsize>(json.size()));
 			}
 			out.flush();
+			out.close();
 			if (!out.good())
 			{
-				out.close();
-				std::filesystem::remove(temp_path, ec);
+				std::error_code remove_ec;
+				std::filesystem::remove(temp_path, remove_ec);
 				set_status(out_status, "Failed to write backup file: " + path_to_utf8(target_path));
 				return false;
 			}
 		}
 
 		std::filesystem::rename(temp_path, target_path, ec);
+#if defined(_WIN32)
 		if (ec)
 		{
 			std::error_code remove_ec;
-			std::filesystem::remove(target_path, remove_ec);
+			if (!is_symlink_path(target_path))
+			{
+				std::filesystem::remove(target_path, remove_ec);
+			}
 			ec.clear();
 			std::filesystem::rename(temp_path, target_path, ec);
-			if (ec)
-			{
-				std::filesystem::remove(temp_path, remove_ec);
-				set_status(
-					out_status,
-					"Failed to finalize backup file: " + ec.message());
-				return false;
-			}
+		}
+#endif
+		if (ec)
+		{
+			std::error_code remove_ec;
+			std::filesystem::remove(temp_path, remove_ec);
+			set_status(
+				out_status,
+				"Failed to finalize backup file: " + ec.message());
+			return false;
 		}
 
 		set_status(out_status, "Saved backup: " + path_to_utf8(target_path));
 		return true;
-#else
-		static_cast<void>(filename);
-		static_cast<void>(json);
-		set_status(out_status, "Save export is not supported on this platform.");
-		return false;
 #endif
 	}
 
@@ -578,7 +739,7 @@ namespace manaclub::game
 		}
 		set_status(out_status, "Choose a save JSON file.");
 		return true;
-#elif defined(_WIN32)
+#else
 		const std::optional<std::filesystem::path> backups_dir =
 			resolve_backups_directory(out_status);
 		if (!backups_dir.has_value())
@@ -586,8 +747,9 @@ namespace manaclub::game
 			return false;
 		}
 		std::error_code ec;
-		if (!std::filesystem::exists(*backups_dir, ec) || ec ||
-			!std::filesystem::is_directory(*backups_dir, ec) || ec)
+		const std::filesystem::file_status dir_st =
+			std::filesystem::symlink_status(*backups_dir, ec);
+		if (ec || dir_st.type() != std::filesystem::file_type::directory)
 		{
 			set_status(out_status, "No backups found in " + path_to_utf8(*backups_dir));
 			return false;
@@ -604,17 +766,20 @@ namespace manaclub::game
 			!ec && it != end;
 			it.increment(ec))
 		{
+			const std::filesystem::path entry_path = it->path();
 			std::error_code entry_ec;
-			if (!it->is_regular_file(entry_ec) || entry_ec)
+			const std::filesystem::file_status entry_st =
+				std::filesystem::symlink_status(entry_path, entry_ec);
+			if (entry_ec || entry_st.type() != std::filesystem::file_type::regular)
 			{
 				continue;
 			}
-			const std::filesystem::path entry_path = it->path();
 			if (!has_json_extension(entry_path))
 			{
 				continue;
 			}
-			const std::filesystem::file_time_type mtime = it->last_write_time(entry_ec);
+			const std::filesystem::file_time_type mtime =
+				std::filesystem::last_write_time(entry_path, entry_ec);
 			if (entry_ec)
 			{
 				continue;
@@ -642,6 +807,15 @@ namespace manaclub::game
 				}
 				return a.name < b.name;
 			});
+
+		std::error_code selected_ec;
+		const std::filesystem::file_status selected_st =
+			std::filesystem::symlink_status(newest_it->path, selected_ec);
+		if (selected_ec || selected_st.type() != std::filesystem::file_type::regular)
+		{
+			set_status(out_status, "Could not open backup: " + path_to_utf8(newest_it->path));
+			return false;
+		}
 
 		std::ifstream in(newest_it->path, std::ios::binary);
 		if (!in.is_open())
@@ -672,9 +846,6 @@ namespace manaclub::game
 		pending_import_slot() = std::move(json);
 		set_status(out_status, "Loaded backup: " + path_to_utf8(newest_it->path));
 		return true;
-#else
-		set_status(out_status, "Save import is not supported on this platform.");
-		return false;
 #endif
 	}
 
@@ -757,9 +928,33 @@ namespace manaclub::game
 		CloseClipboard();
 		set_status(out_status, "Copied to clipboard.");
 		return true;
+#elif defined(MANACLUB_PLATFORM_TRANSFER_HAS_SDL3)
+		if (text.find('\0') != std::string::npos)
+		{
+			set_status(out_status, "Text contains an embedded NUL byte.");
+			return false;
+		}
+		if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0u)
+		{
+			set_status(out_status, "Clipboard unavailable (video subsystem is not initialized).");
+			return false;
+		}
+		SDL_ClearError();
+		if (!SDL_SetClipboardText(text.c_str()))
+		{
+			const char* err = SDL_GetError();
+			set_status(
+				out_status,
+				(err != nullptr && *err != '\0')
+					? std::string("Could not copy text to clipboard: ") + err
+					: "Could not copy text to clipboard.");
+			return false;
+		}
+		set_status(out_status, "Copied to clipboard.");
+		return true;
 #else
 		static_cast<void>(text);
-		set_status(out_status, "Clipboard copy is not supported on this platform.");
+		set_status(out_status, "Clipboard copy is unavailable in this build.");
 		return false;
 #endif
 	}
@@ -800,10 +995,21 @@ namespace manaclub::game
 		pending_paste_slot() = std::move(pasted);
 		set_status(out_status, "Pasted text from clipboard.");
 		return true;
+#elif defined(MANACLUB_PLATFORM_TRANSFER_HAS_SDL3)
+		static_cast<void>(title);
+		static_cast<void>(initial_text);
+		std::string pasted;
+		if (!read_sdl_clipboard_text(pasted, out_status))
+		{
+			return false;
+		}
+		pending_paste_slot() = std::move(pasted);
+		set_status(out_status, "Pasted text from clipboard.");
+		return true;
 #else
 		static_cast<void>(title);
 		static_cast<void>(initial_text);
-		set_status(out_status, "Clipboard paste is not supported on this platform.");
+		set_status(out_status, "Clipboard paste is unavailable in this build.");
 		return false;
 #endif
 	}

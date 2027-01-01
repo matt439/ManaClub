@@ -65,7 +65,7 @@ namespace manaclub::rules
 			return false;
 		}
 
-		std::array<int, mana_color_count> compute_future_demand(
+		std::array<int, mana_color_count> compute_future_demand_impl(
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int player) noexcept
@@ -100,6 +100,7 @@ namespace manaclub::rules
 				add_cost_demand(demand, *def->flashback_cost);
 			}
 
+			std::optional<BattlefieldSnapshot> snap;
 			for (const Permanent& perm : state.battlefield)
 			{
 				if (perm.controller != player)
@@ -125,11 +126,17 @@ namespace manaclub::rules
 						{
 							continue;
 						}
-						if (def->type == CardType::creature &&
-							perm.summoning_sick &&
-							!effective_keywords(state, perm, catalog).has(Keyword::haste))
+						if (def->type == CardType::creature && perm.summoning_sick)
 						{
-							continue;
+							if (!snap.has_value())
+							{
+								snap = BattlefieldSnapshot::build(state, catalog);
+							}
+							const SnapshotEntry* entry = snap->find(perm.instance_id);
+							if (entry == nullptr || !entry->keywords.has(Keyword::haste))
+							{
+								continue;
+							}
 						}
 					}
 					add_cost_demand(demand, ab.mana_cost);
@@ -142,6 +149,13 @@ namespace manaclub::rules
 
 	namespace internal
 	{
+		std::array<int, mana_color_count> compute_future_demand(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player) noexcept
+		{
+			return compute_future_demand_impl(state, catalog, player);
+		}
 		bool assign_colored_deficits(
 			std::vector<MultiColorLandOption>& lands,
 			std::array<int, mana_color_count>& deficits,
@@ -511,7 +525,25 @@ namespace manaclub::rules
 				}
 				MultiColorLandOption& pick = lands[static_cast<std::size_t>(best_index)];
 				pick.used = true;
-				chosen.push_back(PlannedLandTap{ pick.instance_id, pick.colors.front() });
+				ManaColor chosen_color = pick.colors.front();
+				if (pick.colors.size() > 1)
+				{
+					int best_c_demand = std::numeric_limits<int>::max();
+					int best_c_avail = -1;
+					for (const ManaColor mc : pick.colors)
+					{
+						const std::size_t c = color_index(mc);
+						const int d = future_demand[c];
+						const int av = available_color_counts[c];
+						if (d < best_c_demand || (d == best_c_demand && av > best_c_avail))
+						{
+							best_c_demand = d;
+							best_c_avail = av;
+							chosen_color = mc;
+						}
+					}
+				}
+				chosen.push_back(PlannedLandTap{ pick.instance_id, chosen_color });
 				for (const ManaColor mc : pick.colors)
 				{
 					--available_color_counts[color_index(mc)];
@@ -531,6 +563,18 @@ namespace manaclub::rules
 			const Target& secondary_target,
 			int chosen_x) noexcept
 		{
+			auto sat_add = [](int a, int b) noexcept -> int
+			{
+				if (b <= 0)
+				{
+					return a;
+				}
+				if (a >= std::numeric_limits<int>::max() - b)
+				{
+					return std::numeric_limits<int>::max();
+				}
+				return a + b;
+			};
 			ManaCost total = base_cost;
 			auto add_ward_for = [&](const Target& t) noexcept
 			{
@@ -543,7 +587,7 @@ namespace manaclub::rules
 				{
 					return;
 				}
-				total.generic += effective_ward_cost(state, *perm, catalog);
+				total.generic = sat_add(total.generic, effective_ward_cost(state, *perm, catalog));
 			};
 			add_ward_for(target);
 			if (secondary_target != target)
@@ -552,7 +596,7 @@ namespace manaclub::rules
 			}
 			if (chosen_x > 0)
 			{
-				total.generic += chosen_x;
+				total.generic = sat_add(total.generic, chosen_x);
 			}
 			return total;
 		}
@@ -583,7 +627,13 @@ namespace manaclub::rules
 			const Permanent* perm = find_permanent(state, target.id);
 			if (perm != nullptr && perm->controller != player)
 			{
-				total.generic += effective_ward_cost(state, *perm, catalog);
+				const int ward = effective_ward_cost(state, *perm, catalog);
+				if (ward > 0)
+				{
+					total.generic = (total.generic >= std::numeric_limits<int>::max() - ward)
+						? std::numeric_limits<int>::max()
+						: total.generic + ward;
+				}
 			}
 		}
 		return total;

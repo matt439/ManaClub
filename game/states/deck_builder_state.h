@@ -9,6 +9,7 @@
 #include "game/ui_theme.h"
 #include "rules/card.h"
 #include "world/campaign.h"
+#include "world/deck_code.h"
 #include "world/modifiers.h"
 
 #include <array>
@@ -282,6 +283,11 @@ namespace manaclub::game
 		void draw_stats_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
+		void confirm_import_deck_code();
+		void cancel_import_deck_code();
+		void draw_import_confirm_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
 		void draw_toast(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
@@ -312,6 +318,9 @@ namespace manaclub::game
 
 		bool stats_modal_open_ = false;
 		bool rename_open_ = false;
+		bool import_confirm_open_ = false;
+		int import_confirm_focus_ = 1; // 0 = IMPORT, 1 = CANCEL
+		std::optional<world::DeckCodeImportSummary> pending_import_summary_;
 		std::string rename_draft_;
 		float cursor_timer_ = 0.0f;
 		std::vector<RenameKey> rename_keys_;

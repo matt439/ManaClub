@@ -376,7 +376,7 @@ namespace manaclub::rules
 								cand_t, cand_t2, s, &def))
 							{
 								const int max_x_t = max_affordable_x(
-									state, catalog, ai_player, zone_index, cand_t, is_flashback);
+									state, catalog, ai_player, zone_index, cand_t, is_flashback, cand_t2);
 								int x = std::min(chosen_x, max_x_t);
 								if (x > 0)
 								{
@@ -1012,7 +1012,17 @@ namespace manaclub::rules
 						ManaPool after_pool = current.mana_pool;
 						if (!ab.mana_cost.empty())
 						{
-							after_pool.pay(ab.mana_cost);
+							std::array<int, mana_color_count> preserve =
+								compute_future_demand(state, catalog, ai_player);
+							for (std::size_t c = 0; c < mana_color_count; ++c)
+							{
+								const int pips = ab.mana_cost.colored[c];
+								if (pips > 0)
+								{
+									preserve[c] = (preserve[c] > pips) ? (preserve[c] - pips) : 0;
+								}
+							}
+							after_pool.pay(ab.mana_cost, preserve);
 						}
 						const auto eff_list = resolved_effects(ab.effect, ab.effects);
 						for (const SpellEffect& eff : eff_list)
@@ -1165,22 +1175,23 @@ namespace manaclub::rules
 			state.stack.empty() &&
 			(state.phase == Phase::main_1 || state.phase == Phase::main_2))
 		{
-			auto base_creature_value = [&catalog](const Permanent& perm) noexcept
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			auto base_creature_value = [](const SnapshotEntry& entry) noexcept
 			{
-				const CardDef* def = catalog.find(perm.card_id);
+				const CardDef* def = entry.def;
 				if (def == nullptr)
 				{
 					return 0;
 				}
-				int score = effective_power(perm, *def) * 3 + effective_toughness(perm, *def) * 2;
-				if (def->keywords.has(Keyword::flying)) score += 4;
-				if (def->keywords.has(Keyword::deathtouch)) score += 5;
-				if (def->keywords.has(Keyword::first_strike)) score += 3;
-				if (def->keywords.has(Keyword::vigilance)) score += 2;
-				if (def->keywords.has(Keyword::trample)) score += 3;
-				if (def->keywords.has(Keyword::lifelink)) score += 4;
-				if (def->keywords.has(Keyword::reach)) score += 2;
-				if (def->keywords.has(Keyword::haste)) score += 1;
+				int score = entry.power * 3 + entry.toughness * 2;
+				if (entry.keywords.has(Keyword::flying)) score += 4;
+				if (entry.keywords.has(Keyword::deathtouch)) score += 5;
+				if (entry.keywords.has(Keyword::first_strike)) score += 3;
+				if (entry.keywords.has(Keyword::vigilance)) score += 2;
+				if (entry.keywords.has(Keyword::trample)) score += 3;
+				if (entry.keywords.has(Keyword::lifelink)) score += 4;
+				if (entry.keywords.has(Keyword::reach)) score += 2;
+				if (entry.keywords.has(Keyword::haste)) score += 1;
 				return score;
 			};
 
@@ -1188,37 +1199,35 @@ namespace manaclub::rules
 			int best_target_id = -1;
 			int best_gain = 0;
 			std::string best_equip_name;
-			for (const Permanent& equip : state.battlefield)
+			for (const SnapshotEntry& equip_entry : snap.entries())
 			{
-				if (equip.controller != ai_player)
+				const Permanent& equip = *equip_entry.perm;
+				if (equip.controller != ai_player || !equip_entry.is_equipment || equip_entry.def == nullptr)
 				{
 					continue;
 				}
-				const CardDef* edef = catalog.find(equip.card_id);
-				if (edef == nullptr || edef->type != CardType::artifact || !edef->is_equipment)
+				if (!plan_auto_tap_detailed(state, catalog, ai_player, equip_entry.def->equip_cost).has_value())
 				{
 					continue;
 				}
 				int current_host_val = -1000000;
 				if (equip.attached_to != 0)
 				{
-					const Permanent* host = find_permanent(state, equip.attached_to);
-					if (host != nullptr && host->controller == ai_player)
+					const SnapshotEntry* host = snap.find(equip.attached_to);
+					if (host != nullptr && host->perm->controller == ai_player)
 					{
 						current_host_val = base_creature_value(*host);
 					}
 				}
-				for (const Permanent& target : state.battlefield)
+				for (const SnapshotEntry& target_entry : snap.entries())
 				{
-					if (target.controller != ai_player || target.instance_id == equip.attached_to)
+					const Permanent& target = *target_entry.perm;
+					if (target.controller != ai_player || !target_entry.is_creature ||
+						target.instance_id == equip.attached_to)
 					{
 						continue;
 					}
-					if (!can_activate_equip(state, catalog, ai_player, equip.instance_id, target.instance_id))
-					{
-						continue;
-					}
-					const int tval = base_creature_value(target);
+					const int tval = base_creature_value(target_entry);
 					const int gain = (equip.attached_to == 0)
 						? (100 + tval)
 						: (tval - current_host_val - 2);
@@ -1227,7 +1236,7 @@ namespace manaclub::rules
 						best_gain = gain;
 						best_equip_id = equip.instance_id;
 						best_target_id = target.instance_id;
-						best_equip_name = edef->name;
+						best_equip_name = equip_entry.def->name;
 					}
 				}
 			}

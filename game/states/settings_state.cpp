@@ -330,7 +330,12 @@ namespace manaclub::game
 	void SettingsState::cycle_pack()
 	{
 		const auto& packs = this->session_->available_packs;
-		if (!this->allow_pack_switch_ || packs.size() < 2)
+		std::size_t valid_count = 0;
+		for (const StagedPackInfo& info : packs)
+		{
+			if (info.valid) ++valid_count;
+		}
+		if (!this->allow_pack_switch_ || valid_count < 2)
 		{
 			return;
 		}
@@ -496,12 +501,53 @@ namespace manaclub::game
 		this->pending_import_save_.reset();
 		this->confirm_import_ = false;
 		set_colorblind_mode(this->session_->save.colorblind_mode);
+		if (this->session_->enable_saves)
+		{
+			try
+			{
+				this->session_->model.clear_resume();
+			}
+			catch (const std::exception&)
+			{
+				// Best-effort removal of stale resume checkpoint after save import.
+			}
+		}
 		this->session_->persist_save();
 		this->allow_reset_save_ = this->session_->has_existing_save;
 		this->session_->apply_audio_settings();
 		this->session_->sync_post_fx();
-		this->session_->audio.play_sfx(SfxId::ui_tap);
-		this->show_toast("Save imported successfully!", false, 2.8f);
+
+		auto sync_state = std::make_shared<ImportSyncState>();
+		this->pending_import_sync_ = sync_state;
+		labrador::sync_user_save_directory(
+			[sync_state](bool succeeded, std::string_view error)
+			{
+				sync_state->succeeded = succeeded;
+				sync_state->error = std::string(error);
+				sync_state->done = true;
+			});
+		if (sync_state->done)
+		{
+			this->pending_import_sync_.reset();
+			if (sync_state->succeeded)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->show_toast("Save imported successfully!", false, 2.8f);
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(
+					sync_state->error.empty()
+						? "Save import sync failed!"
+						: ("Sync failed: " + sync_state->error),
+					true, 3.6f);
+			}
+		}
+		else
+		{
+			this->show_toast("Saving imported save...", false, 4.0f);
+		}
 	}
 
 	void SettingsState::cancel_import_save()
@@ -545,6 +591,24 @@ namespace manaclub::game
 		{
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
 		}
+		if (this->pending_import_sync_ != nullptr && this->pending_import_sync_->done)
+		{
+			const bool ok = this->pending_import_sync_->succeeded;
+			const std::string err = this->pending_import_sync_->error;
+			this->pending_import_sync_.reset();
+			if (ok)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->show_toast("Save imported successfully!", false, 2.8f);
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(
+					err.empty() ? "Save import sync failed!" : ("Sync failed: " + err),
+					true, 3.6f);
+			}
+		}
 		if (const std::optional<std::string> imported = poll_imported_save_json())
 		{
 			this->apply_imported_save_json(*imported);
@@ -556,8 +620,13 @@ namespace manaclub::game
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
+		std::size_t valid_pack_count = 0;
+		for (const StagedPackInfo& info : this->session_->available_packs)
+		{
+			if (info.valid) ++valid_pack_count;
+		}
 		const bool has_pack_switcher =
-			this->allow_pack_switch_ && this->session_->available_packs.size() >= 2;
+			this->allow_pack_switch_ && valid_pack_count >= 2;
 		const bool show_rumble_note =
 			this->session_->save.rumble_enabled && this->session_->save.reduce_motion;
 		const std::vector<SettingsFocusItem> items =
@@ -924,8 +993,28 @@ namespace manaclub::game
 			audio_status_colour);
 
 		// Display, Accessibility, AI Speed & Pack panel
+		std::size_t valid_pack_count = 0;
+		std::size_t quarantined_pack_count = 0;
+		std::string first_quarantined_error;
+		for (const StagedPackInfo& info : session.available_packs)
+		{
+			if (info.valid)
+			{
+				++valid_pack_count;
+			}
+			else
+			{
+				++quarantined_pack_count;
+				if (first_quarantined_error.empty())
+				{
+					first_quarantined_error = !info.error_summary.empty()
+						? (info.id + ": " + info.error_summary)
+						: info.id;
+				}
+			}
+		}
 		const bool has_pack_switcher =
-			this->allow_pack_switch_ && session.available_packs.size() >= 2;
+			this->allow_pack_switch_ && valid_pack_count >= 2;
 		const bool show_rumble_note =
 			session.save.rumble_enabled && session.save.reduce_motion;
 		const float display_panel_h =
@@ -968,6 +1057,17 @@ namespace manaclub::game
 			draw_button(
 				list, resources, session.small_font, pack_switch_btn,
 				pack_label, palette, true, false, false);
+		}
+		else if (this->allow_pack_switch_ && quarantined_pack_count > 0)
+		{
+			const std::string q_text =
+				std::to_string(quarantined_pack_count) + " quarantined: " +
+				first_quarantined_error;
+			draw_centered_text(
+				list, resources, session.small_font,
+				labrador::RectangleF(18.0f, 303.0f, 252.0f, 12.0f),
+				truncate_text(resources, session.small_font, q_text, 248.0f),
+				palette.danger);
 		}
 		if (show_rumble_note)
 		{

@@ -20,41 +20,58 @@ namespace manaclub::game
 
 		const float usable_h = r.view_height - r.safe_top - r.safe_bottom;
 		r.extra_h = std::max(0.0f, usable_h - logical_height);
+		const float compress = std::max(0.0f, logical_height - usable_h);
 
 		const float top_y = std::min(r.safe_top, std::max(0.0f, r.view_height - 58.0f));
 		constexpr float opp_bar_h = 58.0f;
-		constexpr float center_bar_h = 34.0f;
-		constexpr float land_bar_h = 34.0f;
-		constexpr float player_bar_h = 32.0f;
+		const float center_bar_h = (compress > 0.0f) ? 30.0f : 34.0f;
+		const float land_bar_h = (compress > 0.0f) ? 32.0f : 34.0f;
+		const float player_bar_h = 32.0f;
 		constexpr float banner_h = 24.0f;
 		constexpr float bottom_bar_h = 58.0f;
 
-		r.slot_height = 58.0f + std::min(4.0f, std::floor(r.extra_h * 0.125f));
+		const float tight_gap = (compress > 0.0f) ? 1.0f : 3.0f;
+		const float shrink_slot = (compress > 0.0f)
+			? std::min(10.0f, std::ceil(compress * 0.25f))
+			: 0.0f;
+		r.slot_height = 58.0f + std::min(4.0f, std::floor(r.extra_h * 0.125f)) - shrink_slot;
 
 		r.opp_bar = labrador::RectangleF(0.0f, top_y, logical_width, opp_bar_h);
 		r.opp_land_y = top_y + 33.0f;
-		r.opp_creature_y = top_y + 61.0f + std::floor(r.extra_h * 0.05f);
+		r.opp_creature_y = (compress > 0.0f)
+			? (r.opp_bar.y + r.opp_bar.height + tight_gap)
+			: (top_y + 61.0f + std::floor(r.extra_h * 0.05f));
 		r.center_bar = labrador::RectangleF(
 			0.0f,
-			top_y + 123.0f + std::floor(r.extra_h * 0.22f),
+			(compress > 0.0f)
+				? (r.opp_creature_y + r.slot_height + tight_gap)
+				: (top_y + 123.0f + std::floor(r.extra_h * 0.22f)),
 			logical_width,
 			center_bar_h);
 		r.drag_attack_threshold_y = r.center_bar.y + r.center_bar.height * 0.5f;
-		r.player_creature_y = top_y + 161.0f + std::floor(r.extra_h * 0.36f);
+		r.player_creature_y = (compress > 0.0f)
+			? (r.center_bar.y + r.center_bar.height + tight_gap)
+			: (top_y + 161.0f + std::floor(r.extra_h * 0.36f));
 		r.player_land_bar = labrador::RectangleF(
 			0.0f,
-			top_y + 222.0f + std::floor(r.extra_h * 0.56f),
+			(compress > 0.0f)
+				? (r.player_creature_y + r.slot_height + tight_gap)
+				: (top_y + 222.0f + std::floor(r.extra_h * 0.56f)),
 			logical_width,
 			land_bar_h);
-		r.player_land_y = r.player_land_bar.y + 4.0f;
+		r.player_land_y = r.player_land_bar.y + ((compress > 0.0f) ? 3.0f : 4.0f);
 		r.player_bar = labrador::RectangleF(
 			0.0f,
-			top_y + 258.0f + std::floor(r.extra_h * 0.68f),
+			(compress > 0.0f)
+				? (r.player_land_bar.y + r.player_land_bar.height + tight_gap)
+				: (top_y + 258.0f + std::floor(r.extra_h * 0.68f)),
 			logical_width,
 			player_bar_h);
 		r.banner_strip = labrador::RectangleF(
 			0.0f,
-			top_y + 292.0f + std::floor(r.extra_h * 0.78f),
+			(compress > 0.0f)
+				? (r.player_bar.y + r.player_bar.height + tight_gap)
+				: (top_y + 292.0f + std::floor(r.extra_h * 0.78f)),
 			logical_width,
 			banner_h);
 
@@ -98,14 +115,14 @@ namespace manaclub::game
 		r.undo_tap_rect = m(labrador::RectangleF(234.0f, r.player_land_bar.y + 4.0f, 48.0f, 26.0f));
 		r.floating_mana_area = m(labrador::RectangleF(190.0f, r.player_land_bar.y, 41.0f, r.player_land_bar.height));
 
-		// Player status strip (all utility targets >= 24px tall with >= 4px gaps).
+		// Player status strip (all utility targets >= 24px tall with >= 4px gaps, zero overlap).
 		const float plr_row_y = r.player_bar.y + 4.0f;
 		r.player_life_rect = m(labrador::RectangleF(4.0f, plr_row_y, 34.0f, min_touch_target_height));
-		r.player_counts_rect = m(labrador::RectangleF(42.0f, plr_row_y, 98.0f, min_touch_target_height));
-		r.player_sup_btn_rect = m(labrador::RectangleF(146.0f, plr_row_y, 46.0f, min_touch_target_height));
-		r.player_exile_rect = m(labrador::RectangleF(196.0f, plr_row_y, 38.0f, min_touch_target_height));
-		r.player_gy_btn_rect = m(labrador::RectangleF(238.0f, plr_row_y, 46.0f, min_touch_target_height));
-		r.player_fb_pill_rect = m(labrador::RectangleF(264.0f, plr_row_y - 6.0f, 20.0f, 10.0f));
+		r.player_counts_rect = m(labrador::RectangleF(42.0f, plr_row_y, 74.0f, min_touch_target_height));
+		r.player_sup_btn_rect = m(labrador::RectangleF(120.0f, plr_row_y, 46.0f, min_touch_target_height));
+		r.player_exile_rect = m(labrador::RectangleF(170.0f, plr_row_y, 34.0f, min_touch_target_height));
+		r.player_gy_btn_rect = m(labrador::RectangleF(208.0f, plr_row_y, 46.0f, min_touch_target_height));
+		r.player_fb_pill_rect = m(labrador::RectangleF(258.0f, plr_row_y, 26.0f, min_touch_target_height));
 
 		// Tutorial / puzzle strip (all buttons >= 24px tall with >= 4px gaps).
 		const float ban_y = r.banner_strip.y;

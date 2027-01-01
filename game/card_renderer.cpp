@@ -819,13 +819,14 @@ namespace manaclub::game
 
 			if (draw_tapped)
 			{
+				const float tap_x = top_left_x;
 				const float tap_w = std::min(
-					std::max(0.0f, top_right_limit - (art_rect.x + 1.0f)),
+					std::max(0.0f, top_right_limit - tap_x),
 					std::max(16.0f, measure_ui_text(resources, small_font, "TAP", cam_scale).x + 4.0f));
 				if (tap_w >= 12.0f)
 				{
 					const labrador::RectangleF tap_box(
-						art_rect.x + 1.0f, art_rect.y + 1.0f, tap_w, 9.0f);
+						tap_x, art_rect.y + 1.0f, tap_w, 9.0f);
 					draw_panel(list, tap_box, labrador::Colour(8, 10, 14), palette.accent, 1.0f);
 					draw_centered_text(
 						list, resources, small_font, tap_box,
@@ -1012,10 +1013,13 @@ namespace manaclub::game
 		// Damage marker badge if damaged.
 		if (shown_damage > 0)
 		{
+			const std::string dmg_text = "-" + std::to_string(shown_damage);
 			const float max_dmg_w = std::max(0.0f, pt_box.x - 1.5f - (tile_rect.x + 3.0f));
 			if (max_dmg_w >= 10.0f)
 			{
-				const float dmg_w = std::min(max_dmg_w, 16.0f);
+				const float measured_w =
+					measure_ui_text(resources, small_font, dmg_text, cam_scale).x + 4.0f;
+				const float dmg_w = std::min(max_dmg_w, std::max(14.0f, measured_w));
 				const labrador::RectangleF dmg_box(
 					tile_rect.x + 3.0f, tile_rect.y + tile_rect.height - 14.0f, dmg_w, 11.0f);
 				if (colorblind_mode())
@@ -1027,7 +1031,7 @@ namespace manaclub::game
 					list.draw_rect(dmg_box, palette.danger);
 				}
 				draw_centered_text(list, resources, small_font, dmg_box,
-					"-" + std::to_string(shown_damage), labrador::Colour::white);
+					dmg_text, labrador::Colour::white);
 			}
 		}
 

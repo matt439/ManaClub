@@ -44,6 +44,7 @@ namespace manaclub::game
 		bool show_opp_graveyard = false;
 		std::string_view modifier_short_tag;
 		std::span<const DuelLandBadge> opponent_lands;
+		float camera_scale = 1.0f;
 	};
 
 	struct DuelHudCenterBarModel
@@ -55,6 +56,7 @@ namespace manaclub::game
 		bool highlight_accent = false;
 		bool status_is_danger = false;
 		std::size_t stack_size = 0;
+		float camera_scale = 1.0f;
 	};
 
 	struct DuelHudLandStripModel
@@ -88,6 +90,7 @@ namespace manaclub::game
 		std::string_view puzzle_difficulty_label;
 		bool show_tutorial_banner = false;
 		std::string_view tutorial_hint;
+		float camera_scale = 1.0f;
 	};
 
 	struct DuelHudBottomBarModel

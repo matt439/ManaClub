@@ -197,6 +197,7 @@ namespace manaclub::rules
 		std::vector<std::string> library;
 		std::vector<std::string> hand;
 		std::vector<std::string> graveyard;
+		std::vector<int> graveyard_ids;
 		std::vector<std::string> exile;
 		ManaPool mana_pool;
 		int lands_played_this_turn = 0;
@@ -330,6 +331,10 @@ namespace manaclub::rules
 	bool match_over(const MatchState& state) noexcept;
 	const Permanent* find_permanent(const MatchState& state, int instance_id) noexcept;
 	Permanent* find_permanent(MatchState& state, int instance_id) noexcept;
+	std::optional<std::size_t> find_graveyard_target_index(
+		const MatchState& state,
+		int player,
+		int target_id) noexcept;
 	struct EffectiveStats
 	{
 		int power = 0;

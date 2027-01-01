@@ -153,12 +153,36 @@ namespace manaclub::game
 			return labrador::parse_json(text, path);
 		}
 
+		bool is_symlink_entry(const std::filesystem::path& path) noexcept
+		{
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+			return !ec && st.type() == std::filesystem::file_type::symlink;
+		}
+
+		std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
+		{
+			std::error_code ec;
+			std::filesystem::path canon = std::filesystem::canonical(path, ec);
+			if (!ec && !canon.empty())
+			{
+				return canon;
+			}
+			ec.clear();
+			std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
+			if (!ec && !weak.empty())
+			{
+				return weak;
+			}
+			return std::filesystem::absolute(path).lexically_normal();
+		}
+
 		bool is_path_contained(
 			const std::filesystem::path& root,
 			const std::filesystem::path& candidate)
 		{
-			const std::filesystem::path root_norm = std::filesystem::absolute(root).lexically_normal();
-			const std::filesystem::path cand_norm = std::filesystem::absolute(candidate).lexically_normal();
+			const std::filesystem::path root_norm = resolve_canonical_like(root);
+			const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
 			auto r_it = root_norm.begin();
 			auto c_it = cand_norm.begin();
 			for (; r_it != root_norm.end(); ++r_it)
@@ -178,6 +202,28 @@ namespace manaclub::game
 				++c_it;
 			}
 			return c_it != cand_norm.end();
+		}
+
+		void require_contained_regular_file(
+			const std::filesystem::path& root_dir,
+			const std::filesystem::path& file_path,
+			const std::string& label)
+		{
+			if (is_symlink_entry(file_path))
+			{
+				throw std::runtime_error(label + ": symlinked file is not permitted.");
+			}
+			if (!is_path_contained(root_dir, file_path))
+			{
+				throw std::runtime_error(label + ": file path escapes pack directory.");
+			}
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(file_path, ec);
+			if (!ec && st.type() != std::filesystem::file_type::not_found &&
+				st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(label + ": path is not a regular file.");
+			}
 		}
 
 		void require_valid_slug(
@@ -1333,27 +1379,25 @@ namespace manaclub::game
 			std::string parsed_display;
 			try
 			{
+				if (is_symlink_entry(entry.path()))
+				{
+					throw std::runtime_error(
+						manifest_str + ": symlinked pack directory is not permitted.");
+				}
 				if (!is_path_contained(packs_dir, entry.path()))
 				{
 					throw std::runtime_error(
 						manifest_str + ": pack directory escapes packs root.");
 				}
+				if (is_symlink_entry(manifest_path))
+				{
+					throw std::runtime_error(
+						manifest_str + ": symlinked pack manifest is not permitted.");
+				}
 				if (!is_path_contained(entry.path(), manifest_path))
 				{
 					throw std::runtime_error(
 						manifest_str + ": pack manifest escapes pack directory.");
-				}
-				std::error_code sym_ec;
-				if (std::filesystem::is_symlink(entry.path(), sym_ec) && !sym_ec)
-				{
-					throw std::runtime_error(
-						manifest_str + ": symlinked pack directory is not permitted.");
-				}
-				sym_ec.clear();
-				if (std::filesystem::is_symlink(manifest_path, sym_ec) && !sym_ec)
-				{
-					throw std::runtime_error(
-						manifest_str + ": symlinked pack manifest is not permitted.");
 				}
 				require_valid_slug(folder_name, manifest_str, "directory");
 
@@ -1429,9 +1473,23 @@ namespace manaclub::game
 		return packs;
 	}
 
-	world::PackData load_pack_from_directory(const std::string& pack_dir)
+	world::PackData load_pack_from_directory_unvalidated(const std::string& pack_dir)
 	{
-		const std::string pack_path = join_path(pack_dir, "pack.json");
+		const std::filesystem::path pack_root = labrador::path_from_utf8(pack_dir);
+		if (is_symlink_entry(pack_root))
+		{
+			throw std::runtime_error(
+				pack_dir + ": symlinked pack directory is not permitted.");
+		}
+		auto checked_subfile = [&](std::string_view leaf) -> std::string
+		{
+			const std::filesystem::path sub = pack_root / leaf;
+			const std::string sub_str = labrador::path_to_utf8(sub);
+			require_contained_regular_file(pack_root, sub, sub_str);
+			return sub_str;
+		};
+
+		const std::string pack_path = checked_subfile("pack.json");
 		const labrador::JsonDocument doc = read_json_file_bounded(
 			pack_path, max_pack_json_bytes, max_json_nesting_depth);
 		const labrador::JsonValue root = doc.root();
@@ -1472,13 +1530,13 @@ namespace manaclub::game
 			pack.singles_pricing = load_singles_pricing(root.object("singles_pricing"));
 		}
 
-		pack.palette = load_palette(join_path(pack_dir, "palette.json"));
-		pack.cards = load_cards(join_path(pack_dir, "cards.json"));
-		pack.decks = load_decks(join_path(pack_dir, "decks.json"));
-		pack.clubs = load_clubs(join_path(pack_dir, "clubs.json"));
+		pack.palette = load_palette(checked_subfile("palette.json"));
+		pack.cards = load_cards(checked_subfile("cards.json"));
+		pack.decks = load_decks(checked_subfile("decks.json"));
+		pack.clubs = load_clubs(checked_subfile("clubs.json"));
 
-		const std::string boosters_path = join_path(pack_dir, "boosters.json");
-		if (std::filesystem::exists(boosters_path))
+		const std::string boosters_path = checked_subfile("boosters.json");
+		if (std::filesystem::exists(labrador::path_from_utf8(boosters_path)))
 		{
 			pack.boosters = load_boosters(boosters_path);
 		}
@@ -1487,13 +1545,47 @@ namespace manaclub::game
 			world::synthesize_default_boosters(pack);
 		}
 
-		const std::string puzzles_path = join_path(pack_dir, "puzzles.json");
-		if (std::filesystem::exists(puzzles_path))
+		const std::string puzzles_path = checked_subfile("puzzles.json");
+		if (std::filesystem::exists(labrador::path_from_utf8(puzzles_path)))
 		{
 			pack.puzzles = load_puzzles(puzzles_path);
 		}
 
-		world::validate_pack(pack);
+		return pack;
+	}
+
+	world::PackData load_pack_from_directory(const std::string& pack_dir)
+	{
+		world::PackData pack = load_pack_from_directory_unvalidated(pack_dir);
+		const std::vector<world::PackDiagnostic> diags = world::lint_pack(pack);
+		std::string combined_errors;
+		std::size_t error_count = 0;
+		for (const world::PackDiagnostic& diag : diags)
+		{
+			if (diag.severity != world::PackDiagnosticSeverity::error)
+			{
+				continue;
+			}
+			if (error_count == 0)
+			{
+				combined_errors = diag.message;
+			}
+			else
+			{
+				combined_errors += "\n- " + diag.message;
+			}
+			++error_count;
+		}
+		if (error_count > 0)
+		{
+			if (error_count > 1)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' has " + std::to_string(error_count) +
+					" validation errors:\n- " + combined_errors);
+			}
+			throw std::runtime_error(combined_errors);
+		}
 		return pack;
 	}
 }

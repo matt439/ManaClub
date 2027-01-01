@@ -993,8 +993,7 @@ namespace manaclub::rules
 					}
 					if (!perm.is_token)
 					{
-						state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
-							std::move(perm.card_id));
+						push_graveyard_card(state, perm.controller, std::move(perm.card_id));
 					}
 					state.battlefield.erase(state.battlefield.begin() + idx);
 					changed = true;
@@ -1028,8 +1027,7 @@ namespace manaclub::rules
 					}
 					if (!perm.is_token)
 					{
-						state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
-							std::move(perm.card_id));
+						push_graveyard_card(state, perm.controller, std::move(perm.card_id));
 					}
 					state.battlefield.erase(
 						state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));
@@ -1072,8 +1070,7 @@ namespace manaclub::rules
 						}
 						if (!perm.is_token)
 						{
-							state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
-								std::move(perm.card_id));
+							push_graveyard_card(state, perm.controller, std::move(perm.card_id));
 						}
 						state.battlefield.erase(
 							state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));

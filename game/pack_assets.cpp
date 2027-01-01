@@ -420,12 +420,21 @@ namespace manaclub::game
 		}
 
 		const labrador::AudioResources* audio_resources = app.audio_resources();
-		this->club_bgm_ = try_resolve_music(audio_resources, pack.audio.club_bgm);
-		this->duel_bgm_ = try_resolve_music(audio_resources, pack.audio.duel_bgm);
-		this->boss_bgm_ = try_resolve_music(audio_resources, pack.audio.boss_bgm);
-		this->cup_bgm_ = try_resolve_music(audio_resources, pack.audio.cup_bgm);
-		this->puzzle_bgm_ = try_resolve_music(audio_resources, pack.audio.puzzle_bgm);
-		this->victory_bgm_ = try_resolve_music(audio_resources, pack.audio.victory_bgm);
+		auto resolve_queued_music = [&](const std::string& stem) noexcept
+			-> labrador::AudioResources::MusicHandle
+		{
+			if (!queued_music.contains(stem))
+			{
+				return {};
+			}
+			return try_resolve_music(audio_resources, stem);
+		};
+		this->club_bgm_ = resolve_queued_music(pack.audio.club_bgm);
+		this->duel_bgm_ = resolve_queued_music(pack.audio.duel_bgm);
+		this->boss_bgm_ = resolve_queued_music(pack.audio.boss_bgm);
+		this->cup_bgm_ = resolve_queued_music(pack.audio.cup_bgm);
+		this->puzzle_bgm_ = resolve_queued_music(pack.audio.puzzle_bgm);
+		this->victory_bgm_ = resolve_queued_music(pack.audio.victory_bgm);
 	}
 
 	bool PackAssets::draw_frame(

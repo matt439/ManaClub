@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -30,7 +31,182 @@ namespace
 	constexpr std::size_t k_read_chunk_size = 64u * 1024u;
 	constexpr std::size_t k_max_png_file_bytes = 64u * 1024u * 1024u;
 	constexpr std::size_t k_max_png_icc_bytes = 262144u;
+	constexpr std::size_t k_max_ogg_header_read_bytes = 4096u;
 	constexpr unsigned k_max_png_dimension = 16384u;
+
+	struct PngInspectionResult
+	{
+		manaclub::world::PackPngInfo info;
+		unsigned width = 0;
+		unsigned height = 0;
+	};
+
+	bool is_symlink_path(const std::filesystem::path& path) noexcept
+	{
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+		return !ec && st.type() == std::filesystem::file_type::symlink;
+	}
+
+	std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
+	{
+		std::error_code ec;
+		std::filesystem::path canon = std::filesystem::canonical(path, ec);
+		if (!ec && !canon.empty())
+		{
+			return canon;
+		}
+		ec.clear();
+		std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
+		if (!ec && !weak.empty())
+		{
+			return weak;
+		}
+		return std::filesystem::absolute(path).lexically_normal();
+	}
+
+	bool is_path_contained(
+		const std::filesystem::path& root,
+		const std::filesystem::path& candidate)
+	{
+		const std::filesystem::path root_norm = resolve_canonical_like(root);
+		const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
+		auto r_it = root_norm.begin();
+		auto c_it = cand_norm.begin();
+		for (; r_it != root_norm.end(); ++r_it)
+		{
+			if (r_it->empty())
+			{
+				continue;
+			}
+			if (c_it == cand_norm.end() || *c_it != *r_it)
+			{
+				return false;
+			}
+			++c_it;
+		}
+		while (c_it != cand_norm.end() && c_it->empty())
+		{
+			++c_it;
+		}
+		return c_it != cand_norm.end();
+	}
+
+	void check_json_depth_and_size(
+		std::string_view text,
+		std::string_view source_name,
+		std::size_t max_bytes,
+		std::size_t max_depth)
+	{
+		if (text.size() > max_bytes)
+		{
+			throw std::runtime_error(
+				"'" + std::string(source_name) + "': JSON size " +
+				std::to_string(text.size()) + " bytes exceeds limit of " +
+				std::to_string(max_bytes) + " bytes.");
+		}
+		std::size_t depth = 0;
+		bool in_string = false;
+		bool escaped = false;
+		for (const char ch : text)
+		{
+			if (in_string)
+			{
+				if (escaped)
+				{
+					escaped = false;
+				}
+				else if (ch == '\\')
+				{
+					escaped = true;
+				}
+				else if (ch == '"')
+				{
+					in_string = false;
+				}
+				continue;
+			}
+			if (ch == '"')
+			{
+				in_string = true;
+			}
+			else if (ch == '{' || ch == '[')
+			{
+				++depth;
+				if (depth > max_depth)
+				{
+					throw std::runtime_error(
+						"'" + std::string(source_name) +
+						"': JSON nesting depth exceeds limit of " +
+						std::to_string(max_depth) + ".");
+				}
+			}
+			else if (ch == '}' || ch == ']')
+			{
+				if (depth > 0)
+				{
+					--depth;
+				}
+			}
+		}
+	}
+
+	void validate_ogg_vorbis_file(const std::filesystem::path& ogg_path)
+	{
+		const std::vector<unsigned char> bytes =
+			[&]()
+			{
+				std::ifstream file(ogg_path, std::ios::binary);
+				if (!file)
+				{
+					throw std::runtime_error(
+						"cannot open '" + labrador::path_to_utf8(ogg_path) + "'");
+				}
+				std::vector<unsigned char> buf;
+				buf.resize(k_max_ogg_header_read_bytes);
+				file.read(reinterpret_cast<char*>(buf.data()),
+					static_cast<std::streamsize>(buf.size()));
+				const std::streamsize got = file.gcount();
+				if (file.bad())
+				{
+					throw std::runtime_error(
+						"read error in '" + labrador::path_to_utf8(ogg_path) + "'");
+				}
+				buf.resize(static_cast<std::size_t>(std::max<std::streamsize>(0, got)));
+				return buf;
+			}();
+
+		if (bytes.empty())
+		{
+			throw std::runtime_error("Ogg Vorbis audio file is empty.");
+		}
+		if (bytes.size() < 35u ||
+			bytes[0] != 'O' || bytes[1] != 'g' || bytes[2] != 'g' || bytes[3] != 'S')
+		{
+			throw std::runtime_error("Audio file is missing OggS container header.");
+		}
+		if (bytes[4] != 0u)
+		{
+			throw std::runtime_error(
+				"Unsupported Ogg stream version " + std::to_string(bytes[4]) + ".");
+		}
+		const std::size_t seg_count = bytes[26];
+		const std::size_t payload_offset = 27u + seg_count;
+		if (bytes.size() < payload_offset + 7u)
+		{
+			throw std::runtime_error("Ogg page header is truncated.");
+		}
+		if (bytes[payload_offset] != 0x01u ||
+			bytes[payload_offset + 1u] != 'v' ||
+			bytes[payload_offset + 2u] != 'o' ||
+			bytes[payload_offset + 3u] != 'r' ||
+			bytes[payload_offset + 4u] != 'b' ||
+			bytes[payload_offset + 5u] != 'i' ||
+			bytes[payload_offset + 6u] != 's')
+		{
+			throw std::runtime_error("Ogg file does not start with a Vorbis identification header.");
+		}
+	}
 
 	struct CliOptions
 	{
@@ -218,7 +394,7 @@ namespace
 			: static_cast<std::size_t>(total);
 	}
 
-	manaclub::world::PackPngInfo inspect_png_colors(
+	PngInspectionResult inspect_png_colors(
 		const std::filesystem::path& png_path,
 		const std::string& stem)
 	{
@@ -296,20 +472,32 @@ namespace
 			}
 		}
 
-		manaclub::world::PackPngInfo info;
-		info.stem = stem;
-		info.exceeds_256_colors = exceeds;
-		info.color_count = exceeds ? 0 : static_cast<int>(unique_colors.size());
-		return info;
+		PngInspectionResult res;
+		res.info.stem = stem;
+		res.info.exceeds_256_colors = exceeds;
+		res.info.color_count = exceeds ? 0 : static_cast<int>(unique_colors.size());
+		res.width = width;
+		res.height = height;
+		return res;
 	}
 
-	std::set<std::string> read_sprite_sheet_frames(const std::filesystem::path& json_path)
+	std::set<std::string> read_sprite_sheet_frames(
+		const std::filesystem::path& json_path,
+		bool has_png_dims,
+		unsigned png_width,
+		unsigned png_height,
+		const std::string& rel_file,
+		const std::string& stem,
+		std::vector<manaclub::world::PackDiagnostic>& diags)
 	{
 		const std::string path_str = labrador::path_to_utf8(json_path);
 		const std::vector<unsigned char> bytes =
 			read_file_bytes_bounded(json_path, manaclub::game::max_pack_json_bytes);
 		const std::string_view text(
 			reinterpret_cast<const char*>(bytes.data()), bytes.size());
+		check_json_depth_and_size(
+			text, path_str, manaclub::game::max_pack_json_bytes,
+			manaclub::game::max_json_nesting_depth);
 		const labrador::JsonDocument doc = labrador::parse_json(text, path_str);
 		const labrador::JsonValue root = doc.root();
 		constexpr std::array<std::string_view, 2> root_allowed = {
@@ -318,15 +506,173 @@ namespace
 		};
 		root.reject_unknown_keys(root_allowed);
 
-		std::set<std::string> frames;
-		const labrador::JsonValue frames_arr = root.array("sprite_frames");
-		for (std::size_t i = 0; i < frames_arr.size(); ++i)
+		constexpr std::array<std::string_view, 5> frame_allowed = {
+			"name", "position", "size", "origin", "rotated"
+		};
+		constexpr std::array<std::string_view, 2> xy_allowed = { "x", "y" };
+		constexpr std::array<std::string_view, 2> wh_allowed = { "w", "h" };
+		constexpr std::array<std::string_view, 5> strip_allowed = {
+			"name", "first_frame", "frame_count", "frame_time", "looping"
+		};
+		constexpr std::array<std::string_view, 4> rect_allowed = { "x", "y", "w", "h" };
+
+		auto check_rect_in_bounds = [&](std::int64_t x, std::int64_t y, std::int64_t w, std::int64_t h,
+			const std::string& entity, const char* field)
 		{
-			const labrador::JsonValue frame = frames_arr.at(i);
-			const std::string name = frame.identifier("name");
-			if (!name.empty())
+			if (w <= 0 || h <= 0)
 			{
-				frames.insert(name);
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					entity,
+					field,
+					"Sprite rectangle '" + entity + "' has non-positive size (" +
+						std::to_string(w) + "x" + std::to_string(h) + ").");
+				return;
+			}
+			if (x < 0 || y < 0 ||
+				(has_png_dims && (x + w > static_cast<std::int64_t>(png_width) ||
+					y + h > static_cast<std::int64_t>(png_height))))
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					entity,
+					field,
+					"Sprite rectangle '" + entity + "' (" + std::to_string(x) + "," +
+						std::to_string(y) + "," + std::to_string(w) + "x" +
+						std::to_string(h) + ") exceeds atlas bounds (" +
+						std::to_string(png_width) + "x" + std::to_string(png_height) + ").");
+			}
+		};
+
+		std::set<std::string> frames;
+		if (root.has("sprite_frames"))
+		{
+			const labrador::JsonValue frames_arr = root.array("sprite_frames");
+			for (std::size_t i = 0; i < frames_arr.size(); ++i)
+			{
+				const labrador::JsonValue frame = frames_arr.at(i);
+				frame.reject_unknown_keys(frame_allowed);
+				const std::string name = frame.identifier("name");
+				if (name.empty())
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"sprite_frames",
+						"Sprite frame at index " + std::to_string(i) + " has empty name.");
+					continue;
+				}
+				if (!frames.insert(name).second)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						name,
+						"sprite_frames",
+						"Duplicate sprite frame '" + name + "' in '" + rel_file + "'.");
+				}
+				const labrador::JsonValue pos = frame.object("position");
+				pos.reject_unknown_keys(xy_allowed);
+				const labrador::JsonValue sz = frame.object("size");
+				sz.reject_unknown_keys(wh_allowed);
+				if (frame.has("origin"))
+				{
+					const labrador::JsonValue orig = frame.object("origin");
+					orig.reject_unknown_keys(xy_allowed);
+					(void)orig.number("x");
+					(void)orig.number("y");
+				}
+				if (frame.has("rotated") && frame.boolean("rotated"))
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						name,
+						"rotated",
+						"Sprite frame '" + name + "' sets 'rotated: true', which is unsupported.");
+				}
+				check_rect_in_bounds(
+					pos.integer("x"), pos.integer("y"),
+					sz.integer("w"), sz.integer("h"),
+					name, "sprite_frames");
+			}
+		}
+
+		if (root.has("animation_strips"))
+		{
+			std::set<std::string> strip_names;
+			const labrador::JsonValue strips_arr = root.array("animation_strips");
+			for (std::size_t i = 0; i < strips_arr.size(); ++i)
+			{
+				const labrador::JsonValue strip = strips_arr.at(i);
+				strip.reject_unknown_keys(strip_allowed);
+				const std::string name = strip.identifier("name");
+				if (name.empty())
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"animation_strips",
+						"Animation strip at index " + std::to_string(i) + " has empty name.");
+					continue;
+				}
+				if (!strip_names.insert(name).second)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						name,
+						"animation_strips",
+						"Duplicate animation strip '" + name + "' in '" + rel_file + "'.");
+				}
+				const labrador::JsonValue first = strip.object("first_frame");
+				first.reject_unknown_keys(rect_allowed);
+				const std::int64_t x = first.integer("x");
+				const std::int64_t y = first.integer("y");
+				const std::int64_t w = first.integer("w");
+				const std::int64_t h = first.integer("h");
+				const int frame_count = strip.integer("frame_count");
+				const float frame_time = strip.number("frame_time");
+				(void)strip.boolean("looping");
+				if (frame_count < 0 || frame_count > static_cast<int>(k_max_png_dimension))
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						name,
+						"frame_count",
+						"Animation strip '" + name + "' frame_count " +
+							std::to_string(frame_count) + " is out of valid range.");
+				}
+				else if (frame_count > 0)
+				{
+					check_rect_in_bounds(x, y, w, h, name, "animation_strips");
+					const std::int64_t last_x =
+						x + static_cast<std::int64_t>(frame_count - 1) * w;
+					check_rect_in_bounds(last_x, y, w, h, name, "animation_strips");
+				}
+				if (!(frame_time > 0.0f))
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						name,
+						"frame_time",
+						"Animation strip '" + name + "' has non-positive frame_time.");
+				}
 			}
 		}
 		return frames;
@@ -342,52 +688,55 @@ namespace
 		const std::filesystem::path art_dir = pack_dir / "art";
 		std::error_code ec;
 		if (std::filesystem::exists(art_dir, ec) && !ec &&
+			!is_symlink_path(art_dir) &&
+			is_path_contained(pack_dir, art_dir) &&
 			std::filesystem::is_directory(art_dir, ec) && !ec)
 		{
 			std::vector<std::filesystem::path> entries;
 			for (const std::filesystem::directory_entry& entry :
 				std::filesystem::directory_iterator(art_dir, ec))
 			{
+				const std::string rel_file = "art/" + labrador::path_to_utf8(entry.path().filename());
+				if (is_symlink_path(entry.path()) || !is_path_contained(art_dir, entry.path()))
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						labrador::path_to_utf8(entry.path().stem()),
+						"path",
+						"Symlinked or escaping art entry is not permitted.");
+					continue;
+				}
 				std::error_code file_ec;
-				if (entry.is_regular_file(file_ec) && !file_ec)
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(entry.path(), file_ec);
+				if (!file_ec && st.type() == std::filesystem::file_type::regular)
 				{
 					entries.push_back(entry.path());
 				}
 			}
 			std::sort(entries.begin(), entries.end());
 
+			std::map<std::string, std::pair<unsigned, unsigned>> png_dims;
 			std::set<std::string> png_stems;
 			std::set<std::string> json_stems;
+			std::vector<std::pair<std::string, std::filesystem::path>> json_paths;
+
 			for (const std::filesystem::path& path : entries)
 			{
 				const std::string ext = to_lower_ascii(labrador::path_to_utf8(path.extension()));
 				const std::string stem = labrador::path_to_utf8(path.stem());
 				const std::string rel_file = "art/" + labrador::path_to_utf8(path.filename());
 
-				if (ext == ".json")
-				{
-					json_stems.insert(stem);
-					try
-					{
-						inventory.sprite_frames[stem] = read_sprite_sheet_frames(path);
-					}
-					catch (const std::exception& err)
-					{
-						add_diag(
-							diags,
-							manaclub::world::PackDiagnosticSeverity::error,
-							rel_file,
-							stem,
-							"sprite_frames",
-							err.what());
-					}
-				}
-				else if (ext == ".png")
+				if (ext == ".png")
 				{
 					png_stems.insert(stem);
 					try
 					{
-						inventory.png_files.push_back(inspect_png_colors(path, stem));
+						PngInspectionResult inspected = inspect_png_colors(path, stem);
+						png_dims[stem] = { inspected.width, inspected.height };
+						inventory.png_files.push_back(std::move(inspected.info));
 					}
 					catch (const std::exception& err)
 					{
@@ -399,6 +748,35 @@ namespace
 							"png",
 							err.what());
 					}
+				}
+				else if (ext == ".json")
+				{
+					json_stems.insert(stem);
+					json_paths.emplace_back(stem, path);
+				}
+			}
+
+			for (const auto& [stem, path] : json_paths)
+			{
+				const std::string rel_file = "art/" + labrador::path_to_utf8(path.filename());
+				const auto dim_it = png_dims.find(stem);
+				const bool has_dims = (dim_it != png_dims.end());
+				const unsigned pw = has_dims ? dim_it->second.first : 0u;
+				const unsigned ph = has_dims ? dim_it->second.second : 0u;
+				try
+				{
+					inventory.sprite_frames[stem] = read_sprite_sheet_frames(
+						path, has_dims, pw, ph, rel_file, stem, diags);
+				}
+				catch (const std::exception& err)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"sprite_frames",
+						err.what());
 				}
 			}
 
@@ -416,18 +794,49 @@ namespace
 							".json' is missing matching PNG 'art/" + stem + ".png'.");
 				}
 			}
+
+			for (const std::string& stem : png_stems)
+			{
+				if (!json_stems.contains(stem))
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::warning,
+						"art/" + stem + ".png",
+						stem,
+						"orphan_png",
+						"Orphan PNG 'art/" + stem +
+							".png' has no matching sprite sheet metadata 'art/" + stem + ".json'.");
+				}
+			}
 		}
 
 		const std::filesystem::path audio_dir = pack_dir / "audio";
 		ec.clear();
 		if (std::filesystem::exists(audio_dir, ec) && !ec &&
+			!is_symlink_path(audio_dir) &&
+			is_path_contained(pack_dir, audio_dir) &&
 			std::filesystem::is_directory(audio_dir, ec) && !ec)
 		{
 			for (const std::filesystem::directory_entry& entry :
 				std::filesystem::directory_iterator(audio_dir, ec))
 			{
+				const std::string rel_file = "audio/" + labrador::path_to_utf8(entry.path().filename());
+				if (is_symlink_path(entry.path()) || !is_path_contained(audio_dir, entry.path()))
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						labrador::path_to_utf8(entry.path().stem()),
+						"path",
+						"Symlinked or escaping audio entry is not permitted.");
+					continue;
+				}
 				std::error_code file_ec;
-				if (!entry.is_regular_file(file_ec) || file_ec)
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(entry.path(), file_ec);
+				if (file_ec || st.type() != std::filesystem::file_type::regular)
 				{
 					continue;
 				}
@@ -435,8 +844,22 @@ namespace
 					to_lower_ascii(labrador::path_to_utf8(entry.path().extension()));
 				if (ext == ".ogg")
 				{
-					inventory.audio_stems.insert(
-						labrador::path_to_utf8(entry.path().stem()));
+					const std::string stem = labrador::path_to_utf8(entry.path().stem());
+					inventory.audio_stems.insert(stem);
+					try
+					{
+						validate_ogg_vorbis_file(entry.path());
+					}
+					catch (const std::exception& err)
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"audio",
+							err.what());
+					}
 				}
 			}
 		}
@@ -453,7 +876,17 @@ namespace
 		result.id = labrador::path_to_utf8(pack_dir.filename());
 
 		std::error_code ec;
-		if (!std::filesystem::exists(pack_dir, ec) || ec ||
+		if (is_symlink_path(pack_dir))
+		{
+			add_diag(
+				result.diagnostics,
+				manaclub::world::PackDiagnosticSeverity::error,
+				"pack.json",
+				result.id,
+				"dir",
+				"Symlinked pack directory '" + result.dir + "' is not permitted.");
+		}
+		else if (!std::filesystem::exists(pack_dir, ec) || ec ||
 			!std::filesystem::is_directory(pack_dir, ec) || ec)
 		{
 			add_diag(
@@ -472,7 +905,7 @@ namespace
 			try
 			{
 				const manaclub::world::PackData pack =
-					manaclub::game::load_pack_from_directory(result.dir);
+					manaclub::game::load_pack_from_directory_unvalidated(result.dir);
 				result.id = pack.id;
 				std::vector<manaclub::world::PackDiagnostic> lint_diags =
 					manaclub::world::lint_pack(pack, inventory);

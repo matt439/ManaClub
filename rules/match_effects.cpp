@@ -306,8 +306,7 @@ namespace manaclub::rules
 						append_log(state, card_label(catalog, it->card_id) + " dies");
 						if (!it->is_token)
 						{
-							state.players[static_cast<std::size_t>(it->controller)].graveyard.push_back(
-								std::move(it->card_id));
+							push_graveyard_card(state, it->controller, std::move(it->card_id));
 						}
 						state.battlefield.erase(it);
 						out_triggers.push_back(std::move(died));
@@ -318,31 +317,39 @@ namespace manaclub::rules
 			{
 				std::vector<TriggerSource> watchers;
 				collect_any_creature_dies_triggers(state, catalog, watchers);
-				int destroyed = 0;
-				for (std::size_t i = state.battlefield.size(); i > 0; --i)
+				std::vector<int> victim_ids;
 				{
-					Permanent& perm = state.battlefield[i - 1];
-					const CardDef* pdef = catalog.find(perm.card_id);
-					if (pdef == nullptr || pdef->type != CardType::creature)
+					const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+					for (const SnapshotEntry& entry : snap.entries())
 					{
-						continue;
+						if (entry.is_creature && !entry.keywords.has(Keyword::indestructible))
+						{
+							victim_ids.push_back(entry.perm->instance_id);
+						}
 					}
-					if (effective_keywords(state, perm, catalog).has(Keyword::indestructible))
+				}
+				int destroyed = 0;
+				for (std::size_t vi = victim_ids.size(); vi > 0; --vi)
+				{
+					const int vid = victim_ids[vi - 1];
+					auto it = std::find_if(
+						state.battlefield.begin(),
+						state.battlefield.end(),
+						[vid](const Permanent& perm) { return perm.instance_id == vid; });
+					if (it == state.battlefield.end())
 					{
 						continue;
 					}
 					TriggerSource died;
-					died.controller = perm.controller;
-					died.card_id = perm.card_id;
-					died.instance_id = perm.instance_id;
+					died.controller = it->controller;
+					died.card_id = it->card_id;
+					died.instance_id = it->instance_id;
 					died.event = TriggerEvent::when_dies;
-					if (!perm.is_token)
+					if (!it->is_token)
 					{
-						state.players[static_cast<std::size_t>(perm.controller)].graveyard.push_back(
-							std::move(perm.card_id));
+						push_graveyard_card(state, it->controller, std::move(it->card_id));
 					}
-					state.battlefield.erase(
-						state.battlefield.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					state.battlefield.erase(it);
 					out_triggers.push_back(std::move(died));
 					for (const TriggerSource& w : watchers)
 					{
@@ -401,8 +408,7 @@ namespace manaclub::rules
 							append_log(state, source_label + " destroys " + sdef->name);
 							if (!it->is_token)
 							{
-								state.players[static_cast<std::size_t>(it->controller)].graveyard.push_back(
-									std::move(it->card_id));
+								push_graveyard_card(state, it->controller, std::move(it->card_id));
 							}
 							state.battlefield.erase(it);
 						}
@@ -619,8 +625,7 @@ namespace manaclub::rules
 						append_log(state, player_label(opp) + " sacrifices " + card_label(catalog, it->card_id));
 						if (!it->is_token)
 						{
-							state.players[static_cast<std::size_t>(it->controller)].graveyard.push_back(
-								std::move(it->card_id));
+							push_graveyard_card(state, it->controller, std::move(it->card_id));
 						}
 						state.battlefield.erase(it);
 						out_triggers.push_back(std::move(died));
@@ -730,8 +735,9 @@ namespace manaclub::rules
 				const int count = std::min(effect.amount, static_cast<int>(target_ps.library.size()));
 				for (int i = 0; i < count; ++i)
 				{
-					target_ps.graveyard.push_back(std::move(target_ps.library.back()));
+					std::string milled = std::move(target_ps.library.back());
 					target_ps.library.pop_back();
+					push_graveyard_card(state, mill_player, std::move(milled));
 				}
 				append_log(state,
 					source_label + " mills " + std::to_string(count) +
@@ -755,13 +761,17 @@ namespace manaclub::rules
 			case EffectKind::return_from_graveyard:
 			{
 				PlayerState& ps = state.players[static_cast<std::size_t>(controller)];
-				if (target.kind != TargetKind::graveyard_card ||
-					target.id < 0 ||
-					static_cast<std::size_t>(target.id) >= ps.graveyard.size())
+				if (target.kind != TargetKind::graveyard_card)
 				{
 					break;
 				}
-				const std::size_t gy_index = static_cast<std::size_t>(target.id);
+				const std::optional<std::size_t> gy_index_opt =
+					find_graveyard_index_by_target(ps, target.id);
+				if (!gy_index_opt.has_value())
+				{
+					break;
+				}
+				const std::size_t gy_index = *gy_index_opt;
 				if (!target_card_id.empty() && ps.graveyard[gy_index] != target_card_id)
 				{
 					break;
@@ -773,15 +783,12 @@ namespace manaclub::rules
 					{
 						break;
 					}
-				}
-				std::string card_id = std::move(ps.graveyard[gy_index]);
-				ps.graveyard.erase(ps.graveyard.begin() + static_cast<std::ptrdiff_t>(gy_index));
-				const CardDef* rdef = catalog.find(card_id);
-				if (effect.kind == EffectKind::reanimate_creature &&
-					rdef != nullptr &&
-					rdef->type == CardType::creature &&
-					has_slot_for_creature(state, catalog, controller))
-				{
+					if (!has_slot_for_creature(state, catalog, controller))
+					{
+						append_log(state, source_label + " fizzles (no open creature slot)");
+						break;
+					}
+					std::string card_id = erase_graveyard_card(state, controller, gy_index);
 					Permanent perm;
 					perm.instance_id = state.next_instance_id++;
 					perm.card_id = card_id;
@@ -796,13 +803,15 @@ namespace manaclub::rules
 						card_id,
 						entered_id,
 						TriggerEvent::when_enters });
-					append_log(state, source_label + " reanimates " + rdef->name);
+					append_log(state, source_label + " reanimates " + check_def->name);
 				}
 				else
 				{
+					std::string card_id = erase_graveyard_card(state, controller, gy_index);
 					append_log(state,
 						source_label + " returns " + card_label(catalog, card_id) + " to hand");
-					ps.hand.push_back(std::move(card_id));
+					state.players[static_cast<std::size_t>(controller)].hand.push_back(
+						std::move(card_id));
 				}
 				break;
 			}
@@ -1126,8 +1135,9 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		current.graveyard.push_back(std::move(current.hand[hand_index]));
+		std::string discarded = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+		push_graveyard_card(state, player, std::move(discarded));
 		--state.pending_discard->remaining;
 		if (state.pending_discard->remaining <= 0 || current.hand.empty())
 		{
@@ -1174,8 +1184,7 @@ namespace manaclub::rules
 		append_log(state, player_label(player) + " sacrifices " + pdef->name);
 		if (!it->is_token)
 		{
-			state.players[static_cast<std::size_t>(player)].graveyard.push_back(
-				std::move(it->card_id));
+			push_graveyard_card(state, player, std::move(it->card_id));
 		}
 		state.battlefield.erase(it);
 		triggers.push_back(std::move(died));

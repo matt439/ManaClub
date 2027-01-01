@@ -112,6 +112,94 @@ jobs:
       - name: Balance simulator smoke check
         run: ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${{ matrix.exe_ext }} --pack content/packs/demo --games 2 --tier veteran
 
+  native-release-and-materials:
+    name: release/materials (${{ matrix.preset }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            preset: x64-release
+            cache_key: x64-release
+          - os: ubuntu-latest
+            preset: linux-release-materials
+            cache_key: linux-release-materials
+          - os: macos-latest
+            preset: macos-release-materials
+            cache_key: macos-release-materials
+    env:
+      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies (ALSA/Vulkan/SDL3)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libvulkan-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            xvfb
+
+      - name: Ensure Ninja is installed on macOS
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Set up MSVC Developer Prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Prepare vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cache_key }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cache_key }}-
+
+      - name: Configure ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Run tests (headless/smoke)
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
+          else
+            ctest --preset ${{ matrix.preset }} --output-on-failure
+          fi
+        shell: bash
+
   wasm-build-and-e2e:
     name: wasm-release and CDP E2E
     runs-on: ubuntu-latest
@@ -171,10 +259,10 @@ jobs:
       - name: Run Emscripten Node tests
         run: ctest --preset wasm-release --output-on-failure
 
-      - name: Run CDP WebGL2 smoke test
+      - name: Run CDP WebGL2 full E2E test
         run: |
           mkdir -p out
-          node tools/web_e2e_smoke.mjs --dir out/build/wasm-release/web-dist/manaclub --screenshot out/web_smoke.png
+          node tools/web_e2e_smoke.mjs --full-e2e --dir out/build/wasm-release/web-dist/manaclub --screenshot out/web_smoke.png
 
       - name: Validate web deploy bundle (dry run)
         run: pwsh ./scripts/deploy_web.ps1 -DryRun -AssetsDir out/build/wasm-release/web-dist/manaclub

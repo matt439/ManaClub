@@ -26,7 +26,9 @@ set(manaclub_stage_args
 )
 
 # Stage once at configure time so Emscripten preload packaging and tests see the
-# directory immediately, and keep a custom target so every build refreshes it.
+# directory immediately, and use an OUTPUT custom command producing .stage.stamp
+# so Ninja refreshes staged_content (and relinks ManaClub.data) on the first
+# build after any pack/content file changes.
 execute_process(
     COMMAND "${CMAKE_COMMAND}" ${manaclub_stage_args}
     RESULT_VARIABLE manaclub_stage_result
@@ -36,10 +38,30 @@ if(NOT manaclub_stage_result EQUAL 0)
         "ManaClub: initial content staging failed (exit ${manaclub_stage_result}).")
 endif()
 
-add_custom_target(manaclub_stage_content ALL
+file(GLOB_RECURSE manaclub_content_inputs CONFIGURE_DEPENDS
+    "${MANACLUB_SOURCE_CONTENT_DIR}/*"
+)
+if(NOT "${MANACLUB_EXTRA_PACKS_DIR}" STREQUAL "" AND
+   EXISTS "${MANACLUB_EXTRA_PACKS_DIR}" AND
+   IS_DIRECTORY "${MANACLUB_EXTRA_PACKS_DIR}")
+    file(GLOB_RECURSE manaclub_extra_content_inputs CONFIGURE_DEPENDS
+        "${MANACLUB_EXTRA_PACKS_DIR}/*"
+    )
+    list(APPEND manaclub_content_inputs ${manaclub_extra_content_inputs})
+endif()
+
+add_custom_command(
+    OUTPUT "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp"
     COMMAND "${CMAKE_COMMAND}" ${manaclub_stage_args}
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_content.cmake"
+        ${manaclub_content_inputs}
     COMMENT "Staging ManaClub content and packs into ${MANACLUB_STAGED_CONTENT_DIR}"
     VERBATIM
+)
+
+add_custom_target(manaclub_stage_content ALL
+    DEPENDS "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp"
 )
 
 add_subdirectory(rules)

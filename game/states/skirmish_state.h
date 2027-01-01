@@ -92,6 +92,7 @@ namespace manaclub::game
 		bool awaiting_duel_return_ = false;
 		std::vector<std::string> pre_duel_achievement_ids_;
 		int pre_duel_bounties_completed_ = 0;
+		int pre_duel_claimable_bounties_ = 0;
 		int pre_duel_currency_ = 0;
 
 		std::string toast_text_;

@@ -2324,9 +2324,11 @@ TEST_CASE("resume_io v2 round-trips v3.0 fields and safely discards legacy v1 sn
 	saga_perm.saga_lore_counters = 2;
 	saga_perm.saga_final_chapter_queued = true;
 	m.battlefield.push_back(saga_perm);
+	m.next_instance_id = 12;
 
 	rules::StackItem item;
 	item.stack_id = 7;
+	m.next_stack_id = 8;
 	item.card_id = c_bolt;
 	item.controller = 0;
 	item.kind = rules::StackItemKind::spell;
@@ -3138,6 +3140,7 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 		p2.card_id = c_guard;
 		p2.controller = 1;
 		m.battlefield = { p1, p2 };
+		m.next_instance_id = 3;
 		s.match_state = m;
 		return s;
 	};

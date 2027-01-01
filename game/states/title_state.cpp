@@ -152,8 +152,17 @@ namespace manaclub::game
 		this->refresh_resume_state();
 		this->surface_session_warning();
 		// Default focus to primary action (Resume > Continue > New Game).
+		const bool has_pack_switch_init = [&]() noexcept
+		{
+			std::size_t count = 0;
+			for (const StagedPackInfo& info : this->session_->available_packs)
+			{
+				if (info.valid) ++count;
+			}
+			return count >= 2;
+		}();
 		const auto items = build_title_focus_items(
-			this->session_->available_packs.size() >= 2,
+			has_pack_switch_init,
 			this->resume_snapshot_.has_value(),
 			this->session_->has_existing_save);
 		for (std::size_t i = 0; i < items.size(); ++i)
@@ -492,7 +501,12 @@ namespace manaclub::game
 	void TitleState::cycle_pack()
 	{
 		const auto& packs = this->session_->available_packs;
-		if (packs.size() < 2)
+		std::size_t valid_count = 0;
+		for (const StagedPackInfo& info : packs)
+		{
+			if (info.valid) ++valid_count;
+		}
+		if (valid_count < 2)
 		{
 			return;
 		}
@@ -667,7 +681,16 @@ namespace manaclub::game
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		const bool has_pack_switch = this->session_->available_packs.size() >= 2;
+		const auto valid_pack_count = [&]() noexcept -> std::size_t
+		{
+			std::size_t count = 0;
+			for (const StagedPackInfo& info : this->session_->available_packs)
+			{
+				if (info.valid) ++count;
+			}
+			return count;
+		};
+		const bool has_pack_switch = valid_pack_count() >= 2;
 		const bool has_resume = this->resume_snapshot_.has_value();
 		const auto items = build_title_focus_items(
 			has_pack_switch, has_resume, this->session_->has_existing_save);
@@ -864,7 +887,12 @@ namespace manaclub::game
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float mid_eh = std::floor(eh * 0.4f);
-		if (this->session_->available_packs.size() >= 2 &&
+		std::size_t valid_count = 0;
+		for (const StagedPackInfo& info : this->session_->available_packs)
+		{
+			if (info.valid) ++valid_count;
+		}
+		if (valid_count >= 2 &&
 			contains(pack_switch_btn, ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -961,7 +989,27 @@ namespace manaclub::game
 			1.5f);
 
 		// Stylized crest banner
-		const bool has_pack_switcher = session.available_packs.size() >= 2;
+		std::size_t valid_pack_count = 0;
+		std::size_t quarantined_pack_count = 0;
+		std::string first_quarantined_error;
+		for (const StagedPackInfo& info : session.available_packs)
+		{
+			if (info.valid)
+			{
+				++valid_pack_count;
+			}
+			else
+			{
+				++quarantined_pack_count;
+				if (first_quarantined_error.empty())
+				{
+					first_quarantined_error = !info.error_summary.empty()
+						? (info.id + ": " + info.error_summary)
+						: info.id;
+				}
+			}
+		}
+		const bool has_pack_switcher = valid_pack_count >= 2;
 		const labrador::RectangleF banner(16.0f, 12.0f, 256.0f, 86.0f);
 		draw_panel(list, banner, palette.accent, palette.panel, 2.5f);
 		draw_foil_shimmer(list, banner, this->anim_time_, session.save.reduce_motion);
@@ -995,7 +1043,7 @@ namespace manaclub::game
 			labrador::RectangleF(banner.x, 79.0f, banner.width, 13.0f),
 			"CLUB CARD RPG", palette.text_muted);
 
-		// Compact In-App Pack Switcher when 2+ staged packs exist.
+		// Compact In-App Pack Switcher when 2+ valid staged packs exist.
 		if (has_pack_switcher)
 		{
 			const std::string pack_label =
@@ -1004,6 +1052,17 @@ namespace manaclub::game
 			draw_button(
 				list, resources, session.small_font, pack_switch_btn,
 				pack_label, palette, true, false, false);
+		}
+		else if (quarantined_pack_count > 0)
+		{
+			const std::string q_text =
+				std::to_string(quarantined_pack_count) + " pack quarantined: " +
+				first_quarantined_error;
+			draw_centered_text(
+				list, resources, session.small_font,
+				labrador::RectangleF(16.0f, 102.0f, 256.0f, 14.0f),
+				truncate_text(resources, session.small_font, q_text, 252.0f),
+				palette.danger);
 		}
 
 		// Badge preview strip

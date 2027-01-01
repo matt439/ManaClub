@@ -2006,6 +2006,7 @@ namespace manaclub::game
 		if (contains(draft_drop_btn, pos))
 		{
 			this->abandon_modal_open_ = true;
+			this->abandon_modal_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
 		}
@@ -2071,6 +2072,7 @@ namespace manaclub::game
 		if (contains(deck_drop_btn, pos))
 		{
 			this->abandon_modal_open_ = true;
+			this->abandon_modal_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
 		}
@@ -2209,6 +2211,7 @@ namespace manaclub::game
 		if (!this->run_.finished && contains(gauntlet_drop_btn, pos))
 		{
 			this->abandon_modal_open_ = true;
+			this->abandon_modal_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
 		}

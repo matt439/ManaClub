@@ -184,6 +184,19 @@ namespace manaclub::game
 			const std::vector<int>& ids,
 			const std::vector<rules::BlockAssignment>& pending_blocks = {}) noexcept;
 
+		bool hand_card_needs_drag_target(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int player,
+			std::size_t hand_index) const noexcept;
+
+		static std::optional<rules::Target> hit_test_legal_target(
+			const labrador::Vector2F& pos,
+			const DuelLayoutRects& layout,
+			const std::vector<BoardSlotHit>& opp_slots,
+			const std::vector<BoardSlotHit>& plr_slots,
+			const std::vector<rules::Target>& legal);
+
 		TargetFlowResult begin_cast_from_hand(
 			rules::MatchState& match,
 			const rules::CardCatalog& catalog,

@@ -145,6 +145,15 @@ namespace manaclub::rules::internal
 			return nullptr;
 		}
 
+		bool is_targetable_by(const SnapshotEntry& entry, int controller) const noexcept
+		{
+			if (entry.perm->controller == controller)
+			{
+				return true;
+			}
+			return !entry.keywords.has(Keyword::hexproof);
+		}
+
 		bool can_attack(const MatchState& state, const SnapshotEntry& entry) const noexcept
 		{
 			if (entry.perm->controller != state.active_player ||
@@ -198,6 +207,12 @@ namespace manaclub::rules::internal
 	std::string player_label(int player);
 	std::string card_label(const CardCatalog& catalog, const std::string& card_id);
 	void append_log(MatchState& state, std::string entry);
+	void ensure_graveyard_ids(MatchState& state, int player);
+	int push_graveyard_card(MatchState& state, int player, std::string card_id);
+	std::string erase_graveyard_card(MatchState& state, int player, std::size_t index);
+	std::optional<std::size_t> find_graveyard_index_by_target(
+		const PlayerState& player,
+		int target_id) noexcept;
 	void clear_mana_pools(MatchState& state) noexcept;
 	void clear_combat(MatchState& state) noexcept;
 	bool contains_id(const std::vector<int>& ids, int id) noexcept;
@@ -243,6 +258,10 @@ namespace manaclub::rules::internal
 	SpellEffect aura_target_effect(const CardDef& card) noexcept;
 
 	// match_mana.cpp
+	std::array<int, mana_color_count> compute_future_demand(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
 	bool assign_colored_deficits(
 		std::vector<MultiColorLandOption>& lands,
 		std::array<int, mana_color_count>& deficits,

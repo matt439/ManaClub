@@ -50,6 +50,13 @@ namespace manaclub::game
 		void open_reset_modal();
 		void confirm_reset_save();
 
+		struct ImportSyncState
+		{
+			bool done = false;
+			bool succeeded = false;
+			std::string error;
+		};
+
 		std::shared_ptr<GameSession> session_;
 		bool allow_reset_save_ = true;
 		std::function<void()> on_reset_save_;
@@ -64,6 +71,7 @@ namespace manaclub::game
 		bool confirm_import_ = false;
 		int import_modal_focus_ = 1; // 0 = IMPORT, 1 = CANCEL
 		std::optional<world::CampaignSave> pending_import_save_;
+		std::shared_ptr<ImportSyncState> pending_import_sync_;
 		std::size_t focus_index_ = 0;
 		float focus_pulse_ = 0.0f;
 		std::string reset_message_;

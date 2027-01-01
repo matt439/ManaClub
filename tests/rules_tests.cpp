@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -4836,7 +4837,7 @@ TEST_CASE("wave1c 4-slot full-board edge cases")
 {
 	CardCatalog catalog = make_test_catalog();
 
-	SUBCASE("reanimate_creature falls back to hand return at 4/4 creature slots")
+	SUBCASE("reanimate_creature fizzles at 4/4 creature slots")
 	{
 		catalog.add(make_spell("reanimate", "Rise", "1B", CardType::sorcery, EffectKind::reanimate_creature));
 
@@ -4859,8 +4860,8 @@ TEST_CASE("wave1c 4-slot full-board edge cases")
 		pass_both(match, catalog);
 		CHECK(occupied_creature_slots(match, catalog, 0) == 4);
 		CHECK(find_perm_id_by_card(match, "courier", 0) < 0);
-		CHECK(match.players[0].graveyard == std::vector<std::string>{ "reanimate" });
-		CHECK(match.players[0].hand == std::vector<std::string>{ "courier" });
+		CHECK(match.players[0].graveyard == std::vector<std::string>{ "courier", "reanimate" });
+		CHECK(match.players[0].hand.empty());
 		// ETB draw must NOT have fired.
 		CHECK(match.players[0].library == std::vector<std::string>{ "plains" });
 	}
@@ -5025,10 +5026,11 @@ TEST_CASE("wave1c Rule 608.2b fizzle, graveyard identity, mana heuristics, and t
 		REQUIRE(cast_flashback(m, catalog, 0, 0, opts));
 		CHECK(m.stack.back().target_card_id == "bear");
 		pass_both(m, catalog);
-		// Must NOT silently reanimate giant from shifted index 1.
+		// With unique graveyard object IDs, erasing fb_reanim does NOT break bear's identity
+		// and must NOT touch giant.
+		CHECK(find_perm_id_by_card(m, "bear", 0) >= 0);
 		CHECK(find_perm_id_by_card(m, "giant", 0) < 0);
-		CHECK(find_perm_id_by_card(m, "bear", 0) < 0);
-		CHECK(m.players[0].graveyard == std::vector<std::string>{ "bear", "giant" });
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "giant" });
 		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_reanim" });
 	}
 
@@ -5842,5 +5844,134 @@ TEST_CASE("wave1c supplementary P0 gaps: dual opponent Ward, Flashback X+Ward, F
 			BlockAssignment{ b1, shy_id } }));
 		CHECK(declare_blockers(m, catalog, 1, std::array<BlockAssignment, 2>{
 			BlockAssignment{ b1, menace_id }, BlockAssignment{ b2, menace_id } }));
+	}
+}
+
+TEST_CASE("wave8 audit regressions: draw-SBA, graveyard identity, mana/ward, modal fight, overflow")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("Draw-SBA edge cases: 0-life + empty-library, dual empty draw, multi-card draw")
+	{
+		// (a) Simultaneous 0 life and empty-library draw loss.
+		MatchState m1;
+		m1.players[0].life = 0;
+		m1.players[1].life = 20;
+		m1.players[0].library.clear();
+		CHECK_FALSE(draw_card(m1, 0));
+		CHECK(m1.players[0].lost_by_empty_draw);
+		check_state_based_actions(m1, catalog);
+		CHECK(match_over(m1));
+		CHECK(m1.winner.has_value());
+		CHECK(*m1.winner == 1);
+		CHECK_FALSE(m1.is_draw);
+
+		// (b) Both players hit empty-library draw simultaneously -> draw on SBA.
+		MatchState m2;
+		m2.players[0].library.clear();
+		m2.players[1].library.clear();
+		m2.players[0].lost_by_empty_draw = true;
+		m2.players[1].lost_by_empty_draw = true;
+		check_state_based_actions(m2, catalog);
+		CHECK(match_over(m2));
+		CHECK(m2.is_draw);
+
+		// (c) Multi-card draw hitting empty library mid-resolution.
+		catalog.add(make_spell("draw3", "Tome", "U", CardType::sorcery, EffectKind::draw_cards, 3));
+		MatchState m3;
+		m3.phase = Phase::main_1;
+		m3.active_player = 0;
+		m3.priority_player = 0;
+		add_perm(m3, 0, "island");
+		m3.players[0].hand = { "draw3" };
+		m3.players[0].library = { "plains", "mountain" };
+		REQUIRE(cast_spell(m3, catalog, 0, 0));
+		pass_both(m3, catalog);
+		CHECK(m3.players[0].library.empty());
+		CHECK(m3.players[0].hand.size() == 2u);
+		CHECK(m3.players[0].lost_by_empty_draw);
+		CHECK(match_over(m3));
+		CHECK(m3.winner.has_value());
+		CHECK(*m3.winner == 1);
+	}
+
+	SUBCASE("graveyard object IDs prevent duplicate-card_id shift and Rule 400.7 re-target")
+	{
+		CardDef reanim = make_spell("rise_one", "Rise One", "B", CardType::sorcery, EffectKind::reanimate_creature);
+		catalog.add(reanim);
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "swamp");
+		m.players[0].graveyard = { "bear", "bear" };
+		m.players[0].graveyard_ids = { 101, 102 };
+		m.next_instance_id = 103;
+		m.players[0].hand = { "rise_one" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::graveyard_card, 102 }));
+		// Simulate first copy leaving graveyard before resolution.
+		m.players[0].graveyard.erase(m.players[0].graveyard.begin());
+		m.players[0].graveyard_ids.erase(m.players[0].graveyard_ids.begin());
+		pass_both(m, catalog);
+		CHECK(find_perm_id_by_card(m, "bear", 0) >= 0);
+
+		// Rule 400.7: replacing the card with a new object ID invalidates the old target ID.
+		MatchState m400;
+		m400.phase = Phase::main_1;
+		m400.active_player = 0;
+		m400.priority_player = 0;
+		add_perm(m400, 0, "swamp");
+		m400.players[0].graveyard = { "bear" };
+		m400.players[0].graveyard_ids = { 201 };
+		m400.next_instance_id = 202;
+		m400.players[0].hand = { "rise_one" };
+		REQUIRE(cast_spell(m400, catalog, 0, 0, Target{ TargetKind::graveyard_card, 201 }));
+		m400.players[0].graveyard_ids = { 301 };
+		pass_both(m400, catalog);
+		CHECK(find_perm_id_by_card(m400, "bear", 0) < 0);
+		CHECK(m400.players[0].graveyard == std::vector<std::string>{ "bear", "rise_one" });
+	}
+
+	SUBCASE("effective_cast_cost saturates extreme ward values without overflow")
+	{
+		CardDef ward_king = make_creature("ward_king", "Ward King", "1W", 2, 2);
+		ward_king.ward_cost = std::numeric_limits<int>::max();
+		catalog.add(ward_king);
+		CardDef ping = make_spell("ping_1", "Ping", "1R", CardType::instant, EffectKind::deal_damage, 1);
+		catalog.add(ping);
+
+		MatchState m;
+		const int wk = add_perm(m, 1, "ward_king");
+		const ManaCost cost = effective_cast_cost(
+			m, catalog, 0, *catalog.find("ping_1"), Target{ TargetKind::permanent, wk });
+		CHECK(cost.generic >= 1);
+		CHECK(cost.generic == std::numeric_limits<int>::max());
+	}
+
+	SUBCASE("modal fight requires secondary target and choose_trigger_target rejects self-fight")
+	{
+		CardDef modal_fight = make_spell("modal_fight", "Modal Clash", "1G", CardType::sorcery, EffectKind::none);
+		ModalOption opt1;
+		opt1.label = "Draw";
+		opt1.effect = SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::self, {} };
+		ModalOption opt2;
+		opt2.label = "Fight";
+		opt2.effect = SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::default_target, {} };
+		modal_fight.modal_options = { opt1, opt2 };
+		catalog.add(modal_fight);
+
+		CHECK(spell_requires_secondary_target(modal_fight));
+
+		MatchState m;
+		const int own = add_perm(m, 0, "bear");
+		const int foe = add_perm(m, 1, "bear");
+		PendingTrigger trig;
+		trig.source_permanent_id = own;
+		trig.controller = 0;
+		trig.effect = SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::default_target, {} };
+		m.pending_triggers.push_back(trig);
+		CHECK_FALSE(choose_trigger_target(m, catalog, 0, Target{ TargetKind::permanent, own }));
+		CHECK(choose_trigger_target(m, catalog, 0, Target{ TargetKind::permanent, foe }));
 	}
 }

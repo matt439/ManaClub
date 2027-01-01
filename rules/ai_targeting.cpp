@@ -103,14 +103,17 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_target(state, catalog, ai_player, *source_card, candidate) ||
-						!can_afford_targets(candidate))
+					if (!entry.is_creature)
 					{
 						continue;
 					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
 					if (is_buff && perm.controller == ai_player)
 					{
+						if (!can_afford_targets(candidate))
+						{
+							continue;
+						}
 						const int val = creature_value(entry);
 						if (val > best_val)
 						{
@@ -118,8 +121,13 @@ namespace manaclub::rules
 							best_id = perm.instance_id;
 						}
 					}
-					else if (!is_buff && perm.controller == opp)
+					else if (!is_buff && perm.controller == opp &&
+						snap.is_targetable_by(entry, ai_player))
 					{
+						if (!can_afford_targets(candidate))
+						{
+							continue;
+						}
 						const int val = creature_value(entry);
 						if (val > best_val)
 						{
@@ -261,13 +269,13 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					if (perm.controller != opp)
+					if (perm.controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player))
 					{
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
-						!can_afford_targets(candidate))
+					if (!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -295,13 +303,13 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					if (perm.controller != opp)
+					if (perm.controller != opp || entry.def == nullptr || !is_support_card(*entry.def) ||
+						!snap.is_targetable_by(entry, ai_player))
 					{
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
-						!can_afford_targets(candidate))
+					if (!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -329,17 +337,22 @@ namespace manaclub::rules
 			case EffectKind::return_from_graveyard:
 			{
 				const auto legal = legal_targets_for_effect(state, catalog, ai_player, primary_eff);
-				const auto& gy = state.players[static_cast<std::size_t>(ai_player)].graveyard;
-				int best_gy_idx = -1;
+				const PlayerState& ps = state.players[static_cast<std::size_t>(ai_player)];
+				int best_gy_id = -1;
 				int best_val = -1;
 				for (const Target& t : legal)
 				{
-					if (t.kind != TargetKind::graveyard_card || t.id < 0 ||
-						static_cast<std::size_t>(t.id) >= gy.size())
+					if (t.kind != TargetKind::graveyard_card)
 					{
 						continue;
 					}
-					const CardDef* gdef = catalog.find(gy[static_cast<std::size_t>(t.id)]);
+					const std::optional<std::size_t> gy_idx =
+						find_graveyard_index_by_target(ps, t.id);
+					if (!gy_idx.has_value())
+					{
+						continue;
+					}
+					const CardDef* gdef = catalog.find(ps.graveyard[*gy_idx]);
 					if (gdef == nullptr)
 					{
 						continue;
@@ -356,12 +369,12 @@ namespace manaclub::rules
 					if (val > best_val)
 					{
 						best_val = val;
-						best_gy_idx = t.id;
+						best_gy_id = t.id;
 					}
 				}
-				if (best_gy_idx >= 0)
+				if (best_gy_id >= 0)
 				{
-					out_target = Target{ TargetKind::graveyard_card, best_gy_idx };
+					out_target = Target{ TargetKind::graveyard_card, best_gy_id };
 					out_score = (primary_eff.kind == EffectKind::reanimate_creature ? 64 : 48) + best_val;
 					return true;
 				}
@@ -485,10 +498,10 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					if (perm.controller != opp) continue;
+					if (perm.controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player)) continue;
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
-						!can_afford_targets(candidate))
+					if (!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -522,13 +535,13 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					if (perm.controller != opp || !entry.is_creature)
+					if (perm.controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player))
 					{
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
-						!can_afford_targets(candidate))
+					if (!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -572,13 +585,13 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					if (perm.controller != opp || !entry.is_creature)
+					if (perm.controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player))
 					{
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
-						!can_afford_targets(candidate))
+					if (!can_afford_targets(candidate))
 					{
 						continue;
 					}
@@ -645,13 +658,13 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					const Permanent& perm = *entry.perm;
-					if (perm.controller != opp || perm.tapped || !entry.is_creature)
+					if (perm.controller != opp || perm.tapped || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player))
 					{
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate) ||
-						!can_afford_targets(candidate))
+					if (!can_afford_targets(candidate))
 					{
 						continue;
 					}

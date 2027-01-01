@@ -450,7 +450,8 @@ namespace manaclub::game
 				reward.currency_earned = res.currency_earned;
 				reward.bonus_booster_id = res.bonus_booster_id;
 				return reward;
-			});
+			},
+			/*show_resumed_toast=*/false);
 		duel->set_resume_context(DuelResumeKind::tournament, this->bracket_.current_round);
 		duel->set_modifier(cup_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)

@@ -1865,7 +1865,10 @@ TEST_CASE("save v4 -> v5 migration, is_deck_mono_color, and apply_post_duel_prog
 	CHECK(claimed.claimed_count == 2);
 	CHECK(claimed.base_reward_currency == 90);
 	CHECK(save.bounties_completed == 2);
-	CHECK(save.currency == prog.total_bonus_currency + claimed.total_reward_currency);
+	// Claiming bounties also evaluates achievements (unlocks bounty_hunter: +30).
+	CHECK(std::find(save.unlocked_achievement_ids.begin(), save.unlocked_achievement_ids.end(), "bounty_hunter") !=
+		save.unlocked_achievement_ids.end());
+	CHECK(save.currency == prog.total_bonus_currency + claimed.total_reward_currency + 30);
 }
 
 TEST_CASE("pack validation enforces v3.0 card fields")
@@ -2740,7 +2743,8 @@ TEST_CASE("bounty new kinds, claimable lifecycle, and 3/6/10 streak milestones")
 	CHECK(c1.milestone_bonus_currency == 50);
 	CHECK(c1.hit_milestone == 3);
 	CHECK(save.bounty_streak == 3);
-	CHECK(save.currency == 95);
+	// 45 base + 50 milestone + 30 first_bounty achievement unlocked on claim.
+	CHECK(save.currency == 125);
 	CHECK(save.bounties_completed == 1);
 	CHECK_FALSE(world::claim_bounty(save, 0).claimed);
 	CHECK_FALSE(world::claim_bounty(save, 99).claimed);
@@ -2754,7 +2758,7 @@ TEST_CASE("bounty new kinds, claimable lifecycle, and 3/6/10 streak milestones")
 	CHECK(c_all.milestone_bonus_currency == 100);
 	CHECK(c_all.hit_milestone == 6);
 	CHECK(save.bounty_streak == 7);
-	CHECK(save.currency == 285);
+	CHECK(save.currency == 315);
 	CHECK(save.bounties_completed == 3);
 
 	// Reaching milestone 10 awards +200.

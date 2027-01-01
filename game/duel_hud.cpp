@@ -74,9 +74,9 @@ namespace manaclub::game
 		}
 
 		std::vector<DuelLandBadge> badges;
-		const float badge_w = is_human ? 34.0f : 24.0f;
+		const float badge_w = is_human ? 32.0f : 24.0f;
 		const float badge_h = is_human ? 26.0f : 20.0f;
-		const float gap = is_human ? 3.0f : 1.0f;
+		const float gap = is_human ? min_touch_target_gap : 1.0f;
 		const float y = is_human ? layout.player_land_y : layout.opp_land_y;
 		float x = is_human ? 6.0f : 156.0f;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
@@ -133,7 +133,7 @@ namespace manaclub::game
 			layout.opp_portrait_rect, pal, pal.border);
 
 		draw_ui_text(list, mono_font,
-			truncate_text(resources, mono_font, model.opponent_name, layout.opp_name_rect.width),
+			truncate_text(resources, mono_font, model.opponent_name, layout.opp_name_rect.width, model.camera_scale),
 			labrador::Vector2F(layout.opp_name_rect.x, layout.opp_name_rect.y + 1.0f),
 			pal.text);
 
@@ -141,7 +141,7 @@ namespace manaclub::game
 		{
 			draw_panel(list, layout.modifier_badge_rect, pal.accent, pal.bg, 1.0f);
 			draw_centered_text(list, resources, small_font, layout.modifier_badge_rect,
-				truncate_text(resources, small_font, model.modifier_short_tag, layout.modifier_badge_rect.width - 4.0f),
+				truncate_text(resources, small_font, model.modifier_short_tag, layout.modifier_badge_rect.width - 4.0f, model.camera_scale),
 				pal.accent);
 		}
 
@@ -190,7 +190,7 @@ namespace manaclub::game
 			? pal.danger
 			: (model.highlight_accent ? pal.accent : pal.text);
 		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, model.status_line, layout.center_text_rect.width),
+			truncate_text(resources, small_font, model.status_line, layout.center_text_rect.width, model.camera_scale),
 			labrador::Vector2F(layout.center_text_rect.x, layout.center_text_rect.y + 15.0f),
 			status_col);
 
@@ -413,7 +413,7 @@ namespace manaclub::game
 		{
 			draw_panel(list, layout.tutorial_banner_rect, pal.accent, pal.bg, 1.0f);
 			draw_centered_text(list, resources, small_font, layout.tutorial_banner_rect,
-				truncate_text(resources, small_font, model.tutorial_hint, layout.tutorial_banner_rect.width - 8.0f),
+				truncate_text(resources, small_font, model.tutorial_hint, layout.tutorial_banner_rect.width - 8.0f, model.camera_scale),
 				pal.accent);
 		}
 	}

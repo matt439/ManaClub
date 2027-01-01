@@ -109,15 +109,19 @@ namespace manaclub::game
 		{
 			const std::filesystem::path native = labrador::path_from_utf8(path);
 			std::error_code status_ec;
-			const std::filesystem::file_status status =
-				std::filesystem::status(native, status_ec);
-			if (!status_ec && status.type() == std::filesystem::file_type::directory)
+			const std::filesystem::file_status sym_status =
+				std::filesystem::symlink_status(native, status_ec);
+			if (!status_ec && sym_status.type() == std::filesystem::file_type::symlink)
+			{
+				throw std::runtime_error("read_json_file - symlink is not permitted: '" + path + "'");
+			}
+			if (!status_ec && sym_status.type() == std::filesystem::file_type::directory)
 			{
 				throw std::runtime_error("read_json_file - '" + path + "' is a directory");
 			}
 			if (!status_ec &&
-				status.type() != std::filesystem::file_type::not_found &&
-				status.type() != std::filesystem::file_type::regular)
+				sym_status.type() != std::filesystem::file_type::not_found &&
+				sym_status.type() != std::filesystem::file_type::regular)
 			{
 				throw std::runtime_error(
 					"read_json_file - '" + path + "' is not a regular file");
@@ -651,12 +655,15 @@ namespace manaclub::game
 			return save;
 		}
 
-		void rotate_verified_save_backup(const std::string& path)
+		void rotate_verified_save_backup(
+			const std::string& path,
+			std::string_view expected_pack_id)
 		{
 			const std::filesystem::path native = labrador::path_from_utf8(path);
 			std::error_code ec;
-			if (!std::filesystem::exists(native, ec) || ec ||
-				!std::filesystem::is_regular_file(native, ec) || ec)
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec || st.type() != std::filesystem::file_type::regular)
 			{
 				return;
 			}
@@ -665,7 +672,11 @@ namespace manaclub::game
 				std::string existing_text;
 				const labrador::JsonDocument existing_doc = read_json_file_bounded(
 					path, max_save_json_bytes, max_save_json_nesting_depth, &existing_text);
-				(void)parse_save_root(existing_doc.root());
+				const world::CampaignSave existing_save = parse_save_root(existing_doc.root());
+				if (existing_save.pack_id != expected_pack_id)
+				{
+					return;
+				}
 				const std::string bak_path = backup_path_for(path);
 				labrador::write_json_file(bak_path.c_str(), existing_text);
 			}
@@ -963,7 +974,7 @@ namespace manaclub::game
 	{
 		const std::string path = campaign_save_path(save.pack_id);
 		const std::string json = serialize_campaign_save(save);
-		rotate_verified_save_backup(path);
+		rotate_verified_save_backup(path, save.pack_id);
 		labrador::write_json_file(path.c_str(), json);
 		labrador::sync_user_save_directory();
 	}

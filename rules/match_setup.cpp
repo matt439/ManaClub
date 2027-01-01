@@ -43,11 +43,77 @@ namespace manaclub::rules
 
 		void append_log(MatchState& state, std::string entry)
 		{
+			if (!state.record_log)
+			{
+				return;
+			}
 			if (state.action_log.size() >= max_action_log_entries)
 			{
 				state.action_log.erase(state.action_log.begin());
 			}
 			state.action_log.push_back(std::move(entry));
+		}
+
+		void ensure_graveyard_ids(MatchState& state, int player)
+		{
+			PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+			if (ps.graveyard_ids.size() > ps.graveyard.size())
+			{
+				ps.graveyard_ids.resize(ps.graveyard.size());
+			}
+			while (ps.graveyard_ids.size() < ps.graveyard.size())
+			{
+				ps.graveyard_ids.push_back(state.next_instance_id++);
+			}
+		}
+
+		int push_graveyard_card(MatchState& state, int player, std::string card_id)
+		{
+			ensure_graveyard_ids(state, player);
+			PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+			const int gy_id = state.next_instance_id++;
+			ps.graveyard.push_back(std::move(card_id));
+			ps.graveyard_ids.push_back(gy_id);
+			return gy_id;
+		}
+
+		std::string erase_graveyard_card(MatchState& state, int player, std::size_t index)
+		{
+			PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+			std::string removed = std::move(ps.graveyard[index]);
+			ps.graveyard.erase(ps.graveyard.begin() + static_cast<std::ptrdiff_t>(index));
+			if (index < ps.graveyard_ids.size())
+			{
+				ps.graveyard_ids.erase(
+					ps.graveyard_ids.begin() + static_cast<std::ptrdiff_t>(index));
+			}
+			return removed;
+		}
+
+		std::optional<std::size_t> find_graveyard_index_by_target(
+			const PlayerState& player,
+			int target_id) noexcept
+		{
+			if (target_id < 0)
+			{
+				return std::nullopt;
+			}
+			if (player.graveyard_ids.size() == player.graveyard.size())
+			{
+				for (std::size_t i = 0; i < player.graveyard_ids.size(); ++i)
+				{
+					if (player.graveyard_ids[i] == target_id)
+					{
+						return i;
+					}
+				}
+				return std::nullopt;
+			}
+			if (static_cast<std::size_t>(target_id) < player.graveyard.size())
+			{
+				return static_cast<std::size_t>(target_id);
+			}
+			return std::nullopt;
 		}
 
 		std::uint64_t next_random(std::uint64_t& state) noexcept;
@@ -307,6 +373,12 @@ namespace manaclub::rules
 			ps.life = side.life;
 			ps.hand = side.hand;
 			ps.graveyard = side.graveyard;
+			ps.graveyard_ids.clear();
+			ps.graveyard_ids.reserve(side.graveyard.size());
+			for (std::size_t i = 0; i < side.graveyard.size(); ++i)
+			{
+				ps.graveyard_ids.push_back(match.next_instance_id++);
+			}
 			ps.library = side.library;
 			ps.mulligan_kept = true;
 			ps.bottom_cards_needed = 0;

@@ -112,15 +112,19 @@ namespace manaclub::game
 		{
 			const std::filesystem::path native = labrador::path_from_utf8(path);
 			std::error_code status_ec;
-			const std::filesystem::file_status status =
-				std::filesystem::status(native, status_ec);
-			if (!status_ec && status.type() == std::filesystem::file_type::directory)
+			const std::filesystem::file_status sym_status =
+				std::filesystem::symlink_status(native, status_ec);
+			if (!status_ec && sym_status.type() == std::filesystem::file_type::symlink)
+			{
+				throw std::runtime_error("read_json_file - symlink is not permitted: '" + path + "'");
+			}
+			if (!status_ec && sym_status.type() == std::filesystem::file_type::directory)
 			{
 				throw std::runtime_error("read_json_file - '" + path + "' is a directory");
 			}
 			if (!status_ec &&
-				status.type() != std::filesystem::file_type::not_found &&
-				status.type() != std::filesystem::file_type::regular)
+				sym_status.type() != std::filesystem::file_type::not_found &&
+				sym_status.type() != std::filesystem::file_type::regular)
 			{
 				throw std::runtime_error(
 					"read_json_file - '" + path + "' is not a regular file");
@@ -811,20 +815,61 @@ namespace manaclub::game
 			writer.key("player");
 			writer.integer(static_cast<std::int64_t>(fetch.player));
 			write_color_array(writer, "available_colors", fetch.available_colors);
+			write_effect_array(writer, "after_effects", fetch.after_effects);
+			writer.key("after_target");
+			write_target(writer, fetch.after_target);
+			writer.key("after_secondary_target");
+			write_target(writer, fetch.after_secondary_target);
+			writer.key("after_source_permanent_id");
+			writer.integer(static_cast<std::int64_t>(fetch.after_source_permanent_id));
+			writer.key("after_source_label");
+			writer.string(fetch.after_source_label);
+			writer.key("after_target_card_id");
+			writer.string(fetch.after_target_card_id);
 			writer.end_object();
 		}
 
 		rules::PendingLandFetch read_pending_land_fetch(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 2> allowed = {
+			constexpr std::array<std::string_view, 8> allowed = {
 				"player",
 				"available_colors",
+				"after_effects",
+				"after_target",
+				"after_secondary_target",
+				"after_source_permanent_id",
+				"after_source_label",
+				"after_target_card_id",
 			};
 			node.reject_unknown_keys(allowed);
 
 			rules::PendingLandFetch fetch;
 			fetch.player = node.integer("player");
 			fetch.available_colors = read_color_array(node, "available_colors");
+			if (node.has("after_effects"))
+			{
+				fetch.after_effects = read_effect_array(node, "after_effects");
+			}
+			if (node.has("after_target"))
+			{
+				fetch.after_target = read_target(node.object("after_target"));
+			}
+			if (node.has("after_secondary_target"))
+			{
+				fetch.after_secondary_target = read_target(node.object("after_secondary_target"));
+			}
+			if (node.has("after_source_permanent_id"))
+			{
+				fetch.after_source_permanent_id = node.integer("after_source_permanent_id");
+			}
+			if (node.has("after_source_label"))
+			{
+				fetch.after_source_label = node.string("after_source_label");
+			}
+			if (node.has("after_target_card_id"))
+			{
+				fetch.after_target_card_id = node.string("after_target_card_id");
+			}
 			return fetch;
 		}
 
@@ -974,6 +1019,10 @@ namespace manaclub::game
 			write_string_array(writer, "library", player.library);
 			write_string_array(writer, "hand", player.hand);
 			write_string_array(writer, "graveyard", player.graveyard);
+			if (!player.graveyard_ids.empty())
+			{
+				write_int_array(writer, "graveyard_ids", player.graveyard_ids);
+			}
 			write_string_array(writer, "exile", player.exile);
 			writer.key("mana_pool");
 			write_mana_pool(writer, player.mana_pool);
@@ -994,11 +1043,12 @@ namespace manaclub::game
 
 		rules::PlayerState read_player_state(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 13> allowed = {
+			constexpr std::array<std::string_view, 14> allowed = {
 				"life",
 				"library",
 				"hand",
 				"graveyard",
+				"graveyard_ids",
 				"exile",
 				"mana_pool",
 				"lands_played_this_turn",
@@ -1016,6 +1066,10 @@ namespace manaclub::game
 			player.library = read_string_array(node, "library");
 			player.hand = read_string_array(node, "hand");
 			player.graveyard = read_string_array(node, "graveyard");
+			if (node.has("graveyard_ids"))
+			{
+				player.graveyard_ids = read_int_array(node, "graveyard_ids");
+			}
 			player.exile = read_string_array(node, "exile");
 			player.mana_pool = read_mana_pool(node.object("mana_pool"));
 			player.lands_played_this_turn = node.integer("lands_played_this_turn");
@@ -1715,12 +1769,15 @@ namespace manaclub::game
 			return snapshot;
 		}
 
-		void rotate_verified_resume_backup(const std::string& path)
+		void rotate_verified_resume_backup(
+			const std::string& path,
+			std::string_view expected_pack_id)
 		{
 			const std::filesystem::path native = labrador::path_from_utf8(path);
 			std::error_code ec;
-			if (!std::filesystem::exists(native, ec) || ec ||
-				!std::filesystem::is_regular_file(native, ec) || ec)
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec || st.type() != std::filesystem::file_type::regular)
 			{
 				return;
 			}
@@ -1729,7 +1786,12 @@ namespace manaclub::game
 				std::string existing_text;
 				const labrador::JsonDocument existing_doc = read_json_file_bounded(
 					path, max_resume_json_bytes, max_resume_json_nesting_depth, &existing_text);
-				(void)parse_resume_root(existing_doc.root());
+				const ResumeSnapshot existing = parse_resume_root(existing_doc.root());
+				if (existing.schema_version != current_resume_schema_version ||
+					existing.pack_id != expected_pack_id)
+				{
+					return;
+				}
 				const std::string bak_path = backup_path_for(path);
 				labrador::write_json_file(bak_path.c_str(), existing_text);
 			}
@@ -1902,6 +1964,34 @@ namespace manaclub::game
 				throw std::runtime_error(
 					"Resume snapshot field 'duel_context.ai_tier' has invalid value.");
 			}
+			if (!ctx.club_id.empty())
+			{
+				const world::ClubDef* club = world::find_club(pack, ctx.club_id);
+				if (club == nullptr)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'duel_context.club_id' references unknown club_id '" +
+						ctx.club_id + "' for pack '" + pack.id + "'.");
+				}
+				if (!ctx.npc.id.empty() && ctx.kind == DuelResumeKind::campaign)
+				{
+					bool found_npc = false;
+					for (const world::NpcDef& npc : club->npcs)
+					{
+						if (npc.id == ctx.npc.id)
+						{
+							found_npc = true;
+							break;
+						}
+					}
+					if (!found_npc)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field 'duel_context.npc.id' references unknown npc_id '" +
+							ctx.npc.id + "' in club '" + ctx.club_id + "'.");
+					}
+				}
+			}
 			validate_card_list(pack, ctx.player_deck_cards, "duel_context.player_deck_cards");
 			validate_card_list(pack, ctx.opp_deck_cards, "duel_context.opp_deck_cards");
 		}
@@ -1947,14 +2037,104 @@ namespace manaclub::game
 					"Resume snapshot field 'match_state.modifier' has invalid modifier value.");
 			}
 
+			int max_instance_id_used = 0;
+			int max_stack_id_used = 0;
+			auto validate_target = [](const rules::Target& t, const std::string& field)
+			{
+				switch (t.kind)
+				{
+				case rules::TargetKind::none:
+					break;
+				case rules::TargetKind::player:
+					if (t.id != 0 && t.id != 1)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + field + "' player id must be 0 or 1 (got " +
+							std::to_string(t.id) + ").");
+					}
+					break;
+				case rules::TargetKind::permanent:
+				case rules::TargetKind::stack_item:
+					if (t.id <= 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + field + "' id must be > 0 (got " +
+							std::to_string(t.id) + ").");
+					}
+					break;
+				case rules::TargetKind::graveyard_card:
+					if (t.id < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + field + "' graveyard id must be >= 0 (got " +
+							std::to_string(t.id) + ").");
+					}
+					break;
+				}
+			};
+
 			for (std::size_t p = 0; p < state.players.size(); ++p)
 			{
 				const std::string prefix = "match_state.players[" + std::to_string(p) + "]";
 				const rules::PlayerState& player = state.players[p];
+				if (player.life < -10000 || player.life > 10000)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".life' is out of valid range (got " +
+						std::to_string(player.life) + ").");
+				}
+				if (player.lands_played_this_turn < 0 ||
+					player.mulligans_taken < 0 ||
+					player.bottom_cards_needed < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + "' has negative turn/mulligan counter.");
+				}
+				if (player.mana_pool.colorless < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".mana_pool.colorless' must be >= 0.");
+				}
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if (player.mana_pool.colored[c] < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + prefix + ".mana_pool.colored[" +
+							std::to_string(c) + "]' must be >= 0.");
+					}
+				}
 				validate_card_list(pack, player.library, prefix + ".library");
 				validate_card_list(pack, player.hand, prefix + ".hand");
 				validate_card_list(pack, player.graveyard, prefix + ".graveyard");
 				validate_card_list(pack, player.exile, prefix + ".exile");
+				if (!player.graveyard_ids.empty())
+				{
+					if (player.graveyard_ids.size() != player.graveyard.size())
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + prefix +
+							".graveyard_ids' length does not match graveyard length.");
+					}
+					std::set<int> gy_id_set;
+					for (std::size_t gi = 0; gi < player.graveyard_ids.size(); ++gi)
+					{
+						const int gid = player.graveyard_ids[gi];
+						if (gid <= 0)
+						{
+							throw std::runtime_error(
+								"Resume snapshot field '" + prefix + ".graveyard_ids[" +
+								std::to_string(gi) + "]' must be > 0.");
+						}
+						if (!gy_id_set.insert(gid).second)
+						{
+							throw std::runtime_error(
+								"Resume snapshot field '" + prefix + ".graveyard_ids[" +
+								std::to_string(gi) + "]' duplicates id " + std::to_string(gid) + ".");
+						}
+						max_instance_id_used = std::max(max_instance_id_used, gid);
+					}
+				}
 			}
 
 			std::set<int> perm_ids;
@@ -1970,12 +2150,25 @@ namespace manaclub::game
 						"Resume snapshot field '" + prefix + ".instance_id' must be > 0 (got " +
 						std::to_string(perm.instance_id) + ").");
 				}
+				if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + "' has negative damage or counter value.");
+				}
 				if (!perm_ids.insert(perm.instance_id).second)
 				{
 					throw std::runtime_error(
 						"Resume snapshot field '" + prefix + ".instance_id' duplicates instance_id " +
 						std::to_string(perm.instance_id) + ".");
 				}
+				max_instance_id_used = std::max(max_instance_id_used, perm.instance_id);
+			}
+			if (state.next_instance_id <= max_instance_id_used)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.next_instance_id' (" +
+					std::to_string(state.next_instance_id) + ") must be > max used id (" +
+					std::to_string(max_instance_id_used) + ").");
 			}
 
 			for (std::size_t i = 0; i < state.battlefield.size(); ++i)
@@ -2016,11 +2209,18 @@ namespace manaclub::game
 			for (std::size_t i = 0; i < state.combat.attackers.size(); ++i)
 			{
 				const int id = state.combat.attackers[i];
-				if (!perm_ids.contains(id))
+				const rules::Permanent* atk = rules::find_permanent(state, id);
+				if (atk == nullptr)
 				{
 					throw std::runtime_error(
 						"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
 						"]' references unknown permanent id " + std::to_string(id) + ".");
+				}
+				if (atk->controller != state.active_player)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+						"]' references permanent not controlled by active player.");
 				}
 				if (!attacker_ids.insert(id).second)
 				{
@@ -2051,14 +2251,28 @@ namespace manaclub::game
 						std::to_string(id) + ".");
 				}
 			}
+			std::set<int> blocker_ids;
 			for (std::size_t i = 0; i < state.combat.blocks.size(); ++i)
 			{
 				const rules::BlockAssignment& block = state.combat.blocks[i];
 				const std::string prefix = "match_state.combat.blocks[" + std::to_string(i) + "]";
-				if (!perm_ids.contains(block.blocker_id))
+				const rules::Permanent* blk = rules::find_permanent(state, block.blocker_id);
+				if (blk == nullptr)
 				{
 					throw std::runtime_error(
 						"Resume snapshot field '" + prefix + ".blocker_id' references unknown permanent id " +
+						std::to_string(block.blocker_id) + ".");
+				}
+				if (blk->controller != 1 - state.active_player)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix +
+						".blocker_id' references permanent not controlled by defending player.");
+				}
+				if (!blocker_ids.insert(block.blocker_id).second)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".blocker_id' duplicates blocker id " +
 						std::to_string(block.blocker_id) + ".");
 				}
 				if (!perm_ids.contains(block.attacker_id) || !attacker_ids.contains(block.attacker_id))
@@ -2087,12 +2301,20 @@ namespace manaclub::game
 						"Resume snapshot field '" + prefix + ".stack_id' must be > 0 (got " +
 						std::to_string(item.stack_id) + ").");
 				}
+				if (item.source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+				}
 				if (!stack_ids.insert(item.stack_id).second)
 				{
 					throw std::runtime_error(
 						"Resume snapshot field '" + prefix + ".stack_id' duplicates stack_id " +
 						std::to_string(item.stack_id) + ".");
 				}
+				max_stack_id_used = std::max(max_stack_id_used, item.stack_id);
+				validate_target(item.target, prefix + ".target");
+				validate_target(item.secondary_target, prefix + ".secondary_target");
 				require_optional_card(pack, item.card_id, prefix + ".card_id");
 				require_optional_card(pack, item.target_card_id, prefix + ".target_card_id");
 				require_optional_card(
@@ -2107,12 +2329,24 @@ namespace manaclub::game
 						prefix + ".extra_effects[" + std::to_string(j) + "].token_card_id");
 				}
 			}
+			if (state.next_stack_id <= max_stack_id_used)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.next_stack_id' (" +
+					std::to_string(state.next_stack_id) + ") must be > max used stack_id (" +
+					std::to_string(max_stack_id_used) + ").");
+			}
 
 			for (std::size_t i = 0; i < state.pending_triggers.size(); ++i)
 			{
 				const std::string prefix = "match_state.pending_triggers[" + std::to_string(i) + "]";
 				const rules::PendingTrigger& trig = state.pending_triggers[i];
 				require_player_index(trig.controller, prefix + ".controller");
+				if (trig.source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+				}
 				require_optional_card(pack, trig.source_card_id, prefix + ".source_card_id");
 				require_optional_card(
 					pack,
@@ -2131,6 +2365,13 @@ namespace manaclub::game
 			{
 				const rules::PendingScry& scry = *state.pending_scry;
 				require_player_index(scry.player, "match_state.pending_scry.player");
+				if (scry.after_source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_scry.after_source_permanent_id' must be >= 0.");
+				}
+				validate_target(scry.after_target, "match_state.pending_scry.after_target");
+				validate_target(scry.after_secondary_target, "match_state.pending_scry.after_secondary_target");
 				validate_card_list(pack, scry.cards, "match_state.pending_scry.cards");
 				require_optional_card(
 					pack,
@@ -2174,17 +2415,37 @@ namespace manaclub::game
 
 			if (state.pending_land_fetch.has_value())
 			{
+				const rules::PendingLandFetch& fetch = *state.pending_land_fetch;
 				require_player_index(
-					state.pending_land_fetch->player,
+					fetch.player,
 					"match_state.pending_land_fetch.player");
-				if (state.pending_land_fetch->available_colors.empty())
+				if (fetch.after_source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_land_fetch.after_source_permanent_id' must be >= 0.");
+				}
+				validate_target(fetch.after_target, "match_state.pending_land_fetch.after_target");
+				validate_target(fetch.after_secondary_target, "match_state.pending_land_fetch.after_secondary_target");
+				require_optional_card(
+					pack,
+					fetch.after_target_card_id,
+					"match_state.pending_land_fetch.after_target_card_id");
+				for (std::size_t j = 0; j < fetch.after_effects.size(); ++j)
+				{
+					require_optional_card(
+						pack,
+						fetch.after_effects[j].token_card_id,
+						"match_state.pending_land_fetch.after_effects[" + std::to_string(j) +
+							"].token_card_id");
+				}
+				if (fetch.available_colors.empty())
 				{
 					throw std::runtime_error(
 						"Resume snapshot field 'match_state.pending_land_fetch.available_colors' must not be empty.");
 				}
 				const auto& lib =
-					state.players[static_cast<std::size_t>(state.pending_land_fetch->player)].library;
-				for (const rules::ManaColor color : state.pending_land_fetch->available_colors)
+					state.players[static_cast<std::size_t>(fetch.player)].library;
+				for (const rules::ManaColor color : fetch.available_colors)
 				{
 					bool has_match = false;
 					for (const std::string& cid : lib)
@@ -2241,6 +2502,27 @@ namespace manaclub::game
 					pack,
 					run.rounds[r].deck,
 					"limited_run.rounds[" + std::to_string(r) + "].deck");
+			}
+			if (run.wins < 0 || run.losses < 0 ||
+				static_cast<std::size_t>(run.wins) > run.rounds.size() ||
+				static_cast<std::size_t>(run.losses) > run.rounds.size() ||
+				static_cast<std::size_t>(run.wins + run.losses) > run.rounds.size())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'limited_run' has invalid wins/losses (" +
+					std::to_string(run.wins) + "/" + std::to_string(run.losses) +
+					" for " + std::to_string(run.rounds.size()) + " rounds).");
+			}
+			if (run.stage == world::LimitedStage::deck_building)
+			{
+				if (run.current_round < 0 ||
+					static_cast<std::size_t>(run.current_round) > run.rounds.size())
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.current_round' is " +
+						std::to_string(run.current_round) + " (out of range for " +
+						std::to_string(run.rounds.size()) + " rounds).");
+				}
 			}
 			if (run.stage == world::LimitedStage::drafting)
 			{
@@ -2431,9 +2713,11 @@ namespace manaclub::game
 					root.has("schema_version") &&
 					root.integer("schema_version") == 1)
 				{
-					// Legacy v1 resume snapshot: safely discard without touching campaign save.
+					// Legacy v1 resume snapshot: safely discard (and sibling .bak) without touching campaign save.
 					std::error_code rm_ec;
 					std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
+					rm_ec.clear();
+					std::filesystem::remove(labrador::path_from_utf8(bak_path), rm_ec);
 					labrador::sync_user_save_directory();
 					if (out_error != nullptr)
 					{
@@ -2492,7 +2776,7 @@ namespace manaclub::game
 	{
 		const std::string path = resume_snapshot_path(snapshot.pack_id);
 		const std::string json = serialize_resume_snapshot(snapshot);
-		rotate_verified_resume_backup(path);
+		rotate_verified_resume_backup(path, snapshot.pack_id);
 		labrador::write_json_file(path.c_str(), json);
 		labrador::sync_user_save_directory();
 	}

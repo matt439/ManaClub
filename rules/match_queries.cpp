@@ -306,6 +306,19 @@ namespace manaclub::rules
 		return nullptr;
 	}
 
+	std::optional<std::size_t> find_graveyard_target_index(
+		const MatchState& state,
+		int player,
+		int target_id) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return std::nullopt;
+		}
+		return find_graveyard_index_by_target(
+			state.players[static_cast<std::size_t>(player)], target_id);
+	}
+
 	int effective_power(const Permanent& perm, const CardDef& def) noexcept
 	{
 		return std::max(0, def.power + perm.plus_one_counters + perm.temp_power);
@@ -507,6 +520,7 @@ namespace manaclub::rules
 			dp.library = sp.library;
 			dp.hand = sp.hand;
 			dp.graveyard = sp.graveyard;
+			dp.graveyard_ids = sp.graveyard_ids;
 			dp.exile = sp.exile;
 			dp.mana_pool = sp.mana_pool;
 			dp.lands_played_this_turn = sp.lands_played_this_turn;

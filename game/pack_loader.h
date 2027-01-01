@@ -31,9 +31,18 @@ namespace manaclub::game
 	// details in `error_summary` rather than throwing.
 	std::vector<StagedPackInfo> discover_staged_packs(const std::string& content_root);
 
+	// Loads pack JSON files (`pack.json`, `palette.json`, `cards.json`,
+	// `decks.json`, `clubs.json`, optional `boosters.json`, and optional
+	// `puzzles.json`) from `pack_dir` without running validate_pack() so
+	// callers such as ManaClubPackValidator can run multi-error lint_pack()
+	// across schema, cross-reference, PNG, audio, and sprite checks.
+	world::PackData load_pack_from_directory_unvalidated(const std::string& pack_dir);
+
 	// Loads and validates pack JSON files (`pack.json`, `palette.json`,
 	// `cards.json`, `decks.json`, `clubs.json`, optional `boosters.json`, and
 	// optional `puzzles.json`) from `pack_dir`. When `boosters.json` is absent,
 	// synthesizes a default core booster from non-land cards before validation.
+	// Runs multi-error lint_pack() and throws std::runtime_error listing all
+	// error diagnostics if any are found.
 	world::PackData load_pack_from_directory(const std::string& pack_dir);
 }

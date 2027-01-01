@@ -41,8 +41,22 @@ try {
         }
     }
 
+    # 1. Public-repo IP boundary & PNG palette gate.
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($null -eq $pyCmd) {
+        $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue
+    }
+    if ($null -eq $pyCmd) {
+        throw "Python interpreter ('python' or 'python3') was not found on PATH; required to run tools/audit_public_repo.py."
+    }
+    Write-Host "Running public-repo audit (tools/audit_public_repo.py)..."
+    & $pyCmd.Source (Join-Path $repoRoot "tools/audit_public_repo.py")
+    if ($LASTEXITCODE -ne 0) {
+        throw "tools/audit_public_repo.py failed with exit code $LASTEXITCODE."
+    }
+
     # All 9 PRECACHE_URLS assets ("./" and "./index.html" both map to index.html),
-    # plus sw.js, Cloudflare _headers, and bundle metadata BUILD.json.
+    # plus sw.js, Cloudflare _headers, NOTICE.txt, and bundle metadata BUILD.json.
     $requiredFiles = @(
         "index.html",
         "ManaClub.js",
@@ -54,6 +68,7 @@ try {
         "apple-touch-icon.png",
         "sw.js",
         "_headers",
+        "NOTICE.txt",
         "BUILD.json"
     )
     foreach ($file in $requiredFiles) {
@@ -63,33 +78,152 @@ try {
         }
     }
 
+    # 2. Verify Cloudflare _headers directives for cache invalidation and MIME safety.
+    $headersPath = Join-Path $AssetsDir "_headers"
+    $headersRaw = Get-Content -LiteralPath $headersPath -Raw -Encoding UTF8
+    $headerSections = @{}
+    $currentSection = ""
+    foreach ($rawLine in ($headersRaw -split "`r?`n")) {
+        $trimmed = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) {
+            continue
+        }
+        if ($trimmed.StartsWith("/")) {
+            $currentSection = $trimmed
+            if (-not $headerSections.ContainsKey($currentSection)) {
+                $headerSections[$currentSection] = @()
+            }
+        } elseif ($currentSection -ne "") {
+            $headerSections[$currentSection] += $trimmed
+        }
+    }
+    $requiredHeaderRoutes = @(
+        "/",
+        "/index.html",
+        "/sw.js",
+        "/manifest.webmanifest",
+        "/ManaClub.wasm",
+        "/ManaClub.data",
+        "/ManaClub.js"
+    )
+    foreach ($route in $requiredHeaderRoutes) {
+        if (-not $headerSections.ContainsKey($route)) {
+            throw "_headers is missing required route section '$route': $headersPath"
+        }
+        $lines = $headerSections[$route]
+        if (-not ($lines | Where-Object { $_ -match '^Cache-Control:\s*.*must-revalidate' })) {
+            throw "_headers route '$route' must specify Cache-Control with must-revalidate."
+        }
+        if (-not ($lines | Where-Object { $_ -match '^X-Content-Type-Options:\s*nosniff$' })) {
+            throw "_headers route '$route' must specify 'X-Content-Type-Options: nosniff'."
+        }
+    }
+    if (-not ($headerSections["/manifest.webmanifest"] | Where-Object { $_ -match '^Content-Type:\s*application/manifest\+json$' })) {
+        throw "_headers route '/manifest.webmanifest' must specify 'Content-Type: application/manifest+json'."
+    }
+    foreach ($noCacheRoute in @("/", "/index.html", "/sw.js")) {
+        if (-not ($headerSections[$noCacheRoute] | Where-Object { $_ -match '^Cache-Control:\s*no-cache,\s*must-revalidate$' })) {
+            throw "_headers route '$noCacheRoute' must specify 'Cache-Control: no-cache, must-revalidate'."
+        }
+    }
+
+    # 3. Verify exact sw.js content hash matching cmake/stamp_sw.cmake.
     $swPath = Join-Path $AssetsDir "sw.js"
     $swContent = Get-Content -LiteralPath $swPath -Raw -Encoding UTF8
     if ($swContent.Contains('CACHE_PREFIX + "v1"')) {
         throw "Service worker '$swPath' is unstamped (still contains 'CACHE_PREFIX + ""v1""'). Rebuild target 'ManaClub_web_dist' so ManaClub_stamp_sw runs."
     }
+    $swHashInputs = @(
+        (Join-Path $repoRoot "game/web/sw.js"),
+        (Join-Path $AssetsDir "index.html"),
+        (Join-Path $AssetsDir "ManaClub.js"),
+        (Join-Path $AssetsDir "ManaClub.wasm"),
+        (Join-Path $AssetsDir "ManaClub.data"),
+        (Join-Path $AssetsDir "manifest.webmanifest"),
+        (Join-Path $AssetsDir "icon-192.png"),
+        (Join-Path $AssetsDir "icon-512.png"),
+        (Join-Path $AssetsDir "apple-touch-icon.png")
+    )
+    $combinedHashes = ""
+    foreach ($hashFile in $swHashInputs) {
+        if (-not (Test-Path -LiteralPath $hashFile -PathType Leaf)) {
+            throw "Missing sw.js hash input file: $hashFile"
+        }
+        $fileHash = (Get-FileHash -LiteralPath $hashFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        $combinedHashes += "$fileHash`n"
+    }
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $combinedBytes = [System.Text.Encoding]::UTF8.GetBytes($combinedHashes)
+        $digestBytes = $sha256.ComputeHash($combinedBytes)
+        $expectedShortHash = ([System.BitConverter]::ToString($digestBytes) -replace "-", "").ToLowerInvariant().Substring(0, 12)
+    } finally {
+        $sha256.Dispose()
+    }
+    $expectedCacheLine = "const CACHE_NAME = CACHE_PREFIX + `"$expectedShortHash`";"
+    if (-not $swContent.Contains($expectedCacheLine)) {
+        throw "Service worker hash mismatch in '$swPath': expected '$expectedCacheLine'. Rebuild target 'ManaClub_web_dist' so ManaClub_stamp_sw matches bundle artifacts."
+    }
 
+    # 4. Validate BUILD.json metadata, commit, exact file list, bytes, and SHA-256 hashes.
     $buildJsonPath = Join-Path $AssetsDir "BUILD.json"
     $buildInfo = Get-Content -LiteralPath $buildJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    foreach ($requiredKey in @("build_type", "dirty", "files")) {
+    foreach ($requiredKey in @("commit", "build_type", "dirty", "files")) {
         if (-not ($buildInfo.PSObject.Properties.Name -contains $requiredKey)) {
             throw "BUILD.json is missing required field '$requiredKey': $buildJsonPath"
         }
     }
 
+    $commitStr = [string]$buildInfo.commit
+    $isValidCommit = $commitStr -match '^[0-9a-f]{40}$'
     $isClean = ($buildInfo.dirty -is [bool]) -and (-not $buildInfo.dirty)
     if (-not $DryRun) {
+        if (-not $isValidCommit) {
+            throw "Refusing non-DryRun deploy: BUILD.json commit='$commitStr' is not a 40-char git SHA."
+        }
+        $headCommit = (& git rev-parse --verify HEAD).Trim().ToLowerInvariant()
+        if ($LASTEXITCODE -ne 0 -or $commitStr.ToLowerInvariant() -ne $headCommit) {
+            throw "Refusing non-DryRun deploy: BUILD.json commit='$commitStr' does not match HEAD '$headCommit'."
+        }
         if ($buildInfo.build_type -ne "Release") {
             throw "Refusing non-DryRun deploy: BUILD.json reports build_type='$($buildInfo.build_type)' (expected 'Release')."
         }
         if (-not $isClean) {
             throw "Refusing non-DryRun deploy: BUILD.json reports dirty='$($buildInfo.dirty)' (expected false)."
         }
-    } elseif ($buildInfo.build_type -ne "Release" -or -not $isClean) {
-        Write-Warning "BUILD.json reports build_type='$($buildInfo.build_type)', dirty='$($buildInfo.dirty)'. Non-DryRun deploys require build_type='Release' and dirty=false."
+    } elseif (-not $isValidCommit -or $buildInfo.build_type -ne "Release" -or -not $isClean) {
+        Write-Warning "BUILD.json reports commit='$commitStr', build_type='$($buildInfo.build_type)', dirty='$($buildInfo.dirty)'. Non-DryRun deploys require a clean HEAD Release build."
     }
 
-    # Brotli bundle size budgets (quality 11 values recorded in BUILD.json).
+    $actualFiles = @(Get-ChildItem -LiteralPath $AssetsDir -File | Where-Object { $_.Name -ne "BUILD.json" } | ForEach-Object { $_.Name } | Sort-Object)
+    $recordedFiles = @($buildInfo.files.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    $actualDirs = @(Get-ChildItem -LiteralPath $AssetsDir -Directory)
+    if ($actualDirs.Count -gt 0) {
+        throw "Unexpected subdirectories inside bundle '$AssetsDir': $($actualDirs.Name -join ', ')"
+    }
+    if (($actualFiles -join "`n") -ne ($recordedFiles -join "`n")) {
+        throw "BUILD.json file list mismatch.`n  On disk:  $($actualFiles -join ', ')`n  Recorded: $($recordedFiles -join ', ')"
+    }
+    foreach ($prop in ($buildInfo.files.PSObject.Properties | Sort-Object Name)) {
+        $fileName = $prop.Name
+        $record = $prop.Value
+        foreach ($field in @("bytes", "brotli", "sha256")) {
+            if (-not ($record.PSObject.Properties.Name -contains $field)) {
+                throw "BUILD.json entry '$fileName' is missing required field '$field'."
+            }
+        }
+        $diskPath = Join-Path $AssetsDir $fileName
+        $diskItem = Get-Item -LiteralPath $diskPath
+        if ([int64]$diskItem.Length -ne [int64]$record.bytes) {
+            throw "BUILD.json byte size mismatch for '$fileName': disk=$($diskItem.Length), recorded=$($record.bytes)."
+        }
+        $diskHash = (Get-FileHash -LiteralPath $diskPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($diskHash -ne ([string]$record.sha256).ToLowerInvariant()) {
+            throw "BUILD.json sha256 mismatch for '$fileName': disk=$diskHash, recorded=$($record.sha256)."
+        }
+    }
+
+    # 5. Brotli bundle size budgets (quality 11 values recorded in BUILD.json).
     $brotliBudgets = [ordered]@{
         "ManaClub.wasm" = [int64](1024 * 1024)   # 1024 KiB (1 MiB)
         "ManaClub.data" = [int64](2048 * 1024)   # 2048 KiB (2 MiB)
@@ -132,6 +266,17 @@ try {
     }
     if ($budgetViolations.Count -gt 0) {
         throw ("Brotli bundle size budget exceeded:`n  - " + ($budgetViolations -join "`n  - "))
+    }
+
+    # 6. Full Web E2E CDP verification gate.
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($null -eq $nodeCmd) {
+        throw "Node.js 22+ ('node') was not found on PATH; required to run tools/web_e2e_smoke.mjs."
+    }
+    Write-Host "Running Web E2E gate (tools/web_e2e_smoke.mjs --full-e2e)..."
+    & $nodeCmd.Source (Join-Path $repoRoot "tools/web_e2e_smoke.mjs") --dir $AssetsDir --full-e2e
+    if ($LASTEXITCODE -ne 0) {
+        throw "tools/web_e2e_smoke.mjs --full-e2e failed with exit code $LASTEXITCODE."
     }
 
     $cfCommand = Get-Command cf -ErrorAction SilentlyContinue

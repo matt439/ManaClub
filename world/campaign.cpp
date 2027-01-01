@@ -714,7 +714,54 @@ namespace manaclub::world
 		return result;
 	}
 
-	BountyClaimResult claim_bounty(CampaignSave& save, std::size_t slot_index)
+	namespace
+	{
+		AchievementEvalContext build_achievement_context(
+			const CampaignSave& save,
+			const PackData* pack) noexcept
+		{
+			AchievementEvalContext ctx;
+			ctx.wins = save.wins;
+			ctx.losses = save.losses;
+			ctx.draws = save.draws;
+			if (pack != nullptr)
+			{
+				int total_regular_badges = 0;
+				for (const ClubDef& club : pack->clubs)
+				{
+					if (!club.is_champion)
+					{
+						++total_regular_badges;
+					}
+				}
+				ctx.badges_earned = earned_regular_badge_count(save, *pack);
+				ctx.total_badges = total_regular_badges;
+				ctx.collection_owned = collection_unique_owned(save, *pack);
+				ctx.collection_total = collection_total_unique(*pack);
+				ctx.total_puzzles = static_cast<int>(pack->puzzles.size());
+			}
+			ctx.champion_defeated = save.champion_defeated;
+			ctx.rematch_wins = static_cast<int>(save.rematch_defeated_npc_ids.size());
+			ctx.current_win_streak = save.current_win_streak;
+			ctx.best_win_streak = save.best_win_streak;
+			ctx.tournaments_won = save.tournaments_won;
+			ctx.modifier_cups_won = save.modifier_cups_won;
+			ctx.limited_runs_completed = save.limited_runs_completed;
+			ctx.limited_trophies = save.limited_trophies;
+			ctx.puzzles_solved = static_cast<int>(save.solved_puzzle_ids.size());
+			ctx.bounties_completed = save.bounties_completed;
+			ctx.skirmishes_played = save.skirmishes_played;
+			ctx.total_damage_dealt = save.total_damage_dealt;
+			ctx.total_spells_cast = save.total_spells_cast;
+			ctx.total_creatures_summoned = save.total_creatures_summoned;
+			return ctx;
+		}
+	}
+
+	BountyClaimResult claim_bounty(
+		CampaignSave& save,
+		std::size_t slot_index,
+		const PackData* pack)
 	{
 		const BountyClaimResult res = claim_bounty(
 			save.active_bounties,
@@ -725,11 +772,20 @@ namespace manaclub::world
 		{
 			save.currency += std::max(0, res.total_reward_currency);
 			save.bounties_completed += res.claimed_count;
+			const AchievementEvalContext ctx = build_achievement_context(save, pack);
+			const AchievementUnlockSummary ach =
+				evaluate_achievements(ctx, save.unlocked_achievement_ids);
+			if (ach.total_reward_currency > 0)
+			{
+				save.currency += ach.total_reward_currency;
+			}
 		}
 		return res;
 	}
 
-	BountyClaimResult claim_completed_bounties(CampaignSave& save)
+	BountyClaimResult claim_completed_bounties(
+		CampaignSave& save,
+		const PackData* pack)
 	{
 		const BountyClaimResult res = claim_completed_bounties(
 			save.active_bounties,
@@ -739,6 +795,13 @@ namespace manaclub::world
 		{
 			save.currency += std::max(0, res.total_reward_currency);
 			save.bounties_completed += res.claimed_count;
+			const AchievementEvalContext ctx = build_achievement_context(save, pack);
+			const AchievementUnlockSummary ach =
+				evaluate_achievements(ctx, save.unlocked_achievement_ids);
+			if (ach.total_reward_currency > 0)
+			{
+				save.currency += ach.total_reward_currency;
+			}
 		}
 		return res;
 	}

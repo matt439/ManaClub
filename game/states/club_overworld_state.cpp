@@ -2340,9 +2340,19 @@ namespace manaclub::game
 			draw_button(list, resources, small_font,
 				offset_rect_y(hub_puzzles_pill, ctrl_eh), "PUZZLES",
 				palette, true, false, false);
+			bool has_claimable_bounty = false;
+			for (const world::ActiveBounty& slot : save.active_bounties)
+			{
+				if (slot.completed)
+				{
+					has_claimable_bounty = true;
+					break;
+				}
+			}
 			draw_button(list, resources, small_font,
-				offset_rect_y(hub_bounties_pill, ctrl_eh), "BOUNTIES",
-				palette, true, false, false);
+				offset_rect_y(hub_bounties_pill, ctrl_eh),
+				has_claimable_bounty ? "BOUNTIES!" : "BOUNTIES",
+				palette, true, has_claimable_bounty, has_claimable_bounty);
 			draw_button(list, resources, small_font,
 				offset_rect_y(hub_skirmish_pill, ctrl_eh), "SKIRMISH",
 				palette, true, false, false);

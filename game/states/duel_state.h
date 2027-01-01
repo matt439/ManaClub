@@ -71,7 +71,8 @@ namespace manaclub::game
 		static std::unique_ptr<DuelState> create_resumed(
 			std::shared_ptr<GameSession> session,
 			ResumeSnapshot snapshot,
-			MatchCompleteCallback on_complete = {});
+			MatchCompleteCallback on_complete = {},
+			bool show_resumed_toast = true);
 
 		void set_resume_context(
 			DuelResumeKind kind,
@@ -143,6 +144,7 @@ namespace manaclub::game
 			none,
 			restart,
 			concede,
+			puzzle_reset,
 		};
 
 		struct CombatTradeBadge
@@ -184,6 +186,16 @@ namespace manaclub::game
 			std::vector<int> ids);
 		void close_stack_picker();
 		void close_top_modal();
+		bool is_bracket_or_limited_mode() const noexcept;
+		labrador::RectangleF result_exit_btn_rect() const noexcept;
+		std::optional<std::size_t> first_activatable_ability(int perm_id) const noexcept;
+		float modal_offset_y() const noexcept;
+		bool primary_action_has_playable_land() const noexcept;
+		int incoming_unblocked_damage() const noexcept;
+		bool has_instant_priority_play() const noexcept;
+		float clamped_modal_dy(const labrador::RectangleF& frame) const noexcept;
+		void clear_self_target_confirm() noexcept;
+		bool needs_self_target_confirm(const rules::Target& target) const noexcept;
 		void clear_primary_confirm() noexcept;
 		bool primary_action_needs_confirm() const noexcept;
 		bool primary_confirm_active() const noexcept;
@@ -276,6 +288,7 @@ namespace manaclub::game
 		bool show_puzzle_hint_ = false;
 		std::string puzzle_wrapped_hint_;
 		bool resumed_from_snapshot_ = false;
+		bool show_resumed_toast_ = true;
 		std::optional<rules::MatchState> resumed_match_state_;
 		DuelResumeKind resume_kind_ = DuelResumeKind::campaign;
 		int resume_round_index_ = 0;
@@ -340,6 +353,9 @@ namespace manaclub::game
 		std::size_t primary_confirm_stack_size_ = 0;
 		std::size_t primary_confirm_pending_attackers_ = 0;
 		int primary_confirm_priority_player_ = 0;
+		bool self_target_confirm_armed_ = false;
+		float self_target_confirm_timer_ = 0.0f;
+		rules::Target self_target_confirm_target_{};
 
 		std::optional<std::string> inspected_card_id_;
 		int inspected_perm_id_ = -1;

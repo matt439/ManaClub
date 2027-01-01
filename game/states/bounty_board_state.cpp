@@ -235,7 +235,8 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const world::BountyClaimResult res = world::claim_bounty(save, slot_index);
+		const world::BountyClaimResult res =
+			world::claim_bounty(save, slot_index, &this->session_->pack);
 		if (!res.claimed)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -258,7 +259,8 @@ namespace manaclub::game
 	void BountyBoardState::claim_all()
 	{
 		world::CampaignSave& save = this->session_->save;
-		const world::BountyClaimResult res = world::claim_completed_bounties(save);
+		const world::BountyClaimResult res =
+			world::claim_completed_bounties(save, &this->session_->pack);
 		if (!res.claimed)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);

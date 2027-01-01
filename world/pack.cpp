@@ -1770,10 +1770,11 @@ namespace manaclub::world
 				std::vector<std::pair<std::string, std::string>> card_entity_refs;
 				for (const rules::CardDef& card : pack.cards)
 				{
-					if (!card.art.empty())
+					const std::string& key = !card.art.empty() ? card.art : card.id;
+					if (!key.empty())
 					{
-						card_art_refs.insert(card.art);
-						card_entity_refs.emplace_back(card.id, card.art);
+						card_art_refs.insert(key);
+						card_entity_refs.emplace_back(card.id, key);
 					}
 				}
 				check_sprite_sheet_usage(
@@ -1786,17 +1787,19 @@ namespace manaclub::world
 				std::vector<std::pair<std::string, std::string>> club_entity_refs;
 				for (const ClubDef& club : pack.clubs)
 				{
-					if (!club.badge_art.empty())
+					const std::string& badge_key = !club.badge_art.empty() ? club.badge_art : club.id;
+					if (!badge_key.empty())
 					{
-						badge_refs.insert(club.badge_art);
-						club_entity_refs.emplace_back(club.id, club.badge_art);
+						badge_refs.insert(badge_key);
+						club_entity_refs.emplace_back(club.id, badge_key);
 					}
 					for (const NpcDef& npc : club.npcs)
 					{
-						if (!npc.portrait.empty())
+						const std::string& portrait_key = !npc.portrait.empty() ? npc.portrait : npc.id;
+						if (!portrait_key.empty())
 						{
-							portrait_refs.insert(npc.portrait);
-							npc_entity_refs.emplace_back(npc.id, npc.portrait);
+							portrait_refs.insert(portrait_key);
+							npc_entity_refs.emplace_back(npc.id, portrait_key);
 						}
 					}
 				}
@@ -1806,9 +1809,42 @@ namespace manaclub::world
 				check_sprite_sheet_usage(
 					out, *inventory, pack.art_sheets.badges, "badges",
 					badge_refs, club_entity_refs, true);
+
+				std::set<std::string> overworld_refs;
+				std::vector<std::pair<std::string, std::string>> overworld_entity_refs;
+				if (!pack.art_sheets.overworld.empty())
+				{
+					constexpr const char* archetypes[] = {
+						"player", "npc_member", "npc_leader", "npc_champion"
+					};
+					constexpr const char* dirs[] = { "down", "up", "left", "right" };
+					for (const char* arch : archetypes)
+					{
+						for (const char* dir : dirs)
+						{
+							for (int step = 0; step < 2; ++step)
+							{
+								std::string key =
+									std::string(arch) + "_" + dir + "_" + std::to_string(step);
+								overworld_refs.insert(key);
+								overworld_entity_refs.emplace_back(arch, std::move(key));
+							}
+						}
+					}
+					constexpr const char* stations[] = {
+						"station_shop", "station_deck", "station_tournament",
+						"station_trophy", "station_directory", "station_limited",
+						"station_puzzles", "station_bounties", "station_skirmish"
+					};
+					for (const char* st : stations)
+					{
+						overworld_refs.insert(st);
+						overworld_entity_refs.emplace_back(st, st);
+					}
+				}
 				check_sprite_sheet_usage(
 					out, *inventory, pack.art_sheets.overworld, "overworld",
-					{}, {}, false);
+					overworld_refs, overworld_entity_refs, true);
 			}
 
 			if (inventory->populated || !inventory->audio_stems.empty())

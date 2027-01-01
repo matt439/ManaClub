@@ -48,11 +48,11 @@ namespace manaclub::rules
 			}
 			if (effect.kind == EffectKind::destroy_support)
 			{
-				for (const Permanent& perm : state.battlefield)
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					const CardDef* def = catalog.find(perm.card_id);
-					if (def != nullptr && is_support_card(*def) &&
-						is_targetable_permanent_by(state, catalog, controller, perm))
+					if (entry.def != nullptr && is_support_card(*entry.def) &&
+						snap.is_targetable_by(entry, controller))
 					{
 						return true;
 					}
@@ -61,21 +61,15 @@ namespace manaclub::rules
 			}
 			if (effect.kind == EffectKind::fight)
 			{
-				bool has_target = false;
-				for (const Permanent& perm : state.battlefield)
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (!is_targetable_permanent_by(state, catalog, controller, perm))
+					if (entry.is_creature && snap.is_targetable_by(entry, controller))
 					{
-						continue;
-					}
-					const CardDef* def = catalog.find(perm.card_id);
-					if (def != nullptr && def->type == CardType::creature)
-					{
-						has_target = true;
-						break;
+						return true;
 					}
 				}
-				return has_target;
+				return false;
 			}
 			const EffectTarget resolved = resolve_effect_target(effect);
 			if (resolved == EffectTarget::any)
@@ -84,18 +78,15 @@ namespace manaclub::rules
 			}
 			if (resolved == EffectTarget::creature || resolved == EffectTarget::friendly_creature)
 			{
-				for (const Permanent& perm : state.battlefield)
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (resolved == EffectTarget::friendly_creature && perm.controller != controller)
+					if (resolved == EffectTarget::friendly_creature &&
+						entry.perm->controller != controller)
 					{
 						continue;
 					}
-					if (!is_targetable_permanent_by(state, catalog, controller, perm))
-					{
-						continue;
-					}
-					const CardDef* def = catalog.find(perm.card_id);
-					if (def != nullptr && def->type == CardType::creature)
+					if (entry.is_creature && snap.is_targetable_by(entry, controller))
 					{
 						return true;
 					}
@@ -136,23 +127,24 @@ namespace manaclub::rules
 			if (effect.kind == EffectKind::reanimate_creature ||
 				effect.kind == EffectKind::return_from_graveyard)
 			{
-				if (target.kind != TargetKind::graveyard_card || target.id < 0)
+				if (target.kind != TargetKind::graveyard_card)
 				{
 					return false;
 				}
-				const auto& gy = state.players[static_cast<std::size_t>(controller)].graveyard;
-				if (static_cast<std::size_t>(target.id) >= gy.size())
+				const PlayerState& ps = state.players[static_cast<std::size_t>(controller)];
+				const std::optional<std::size_t> gy_idx =
+					find_graveyard_index_by_target(ps, target.id);
+				if (!gy_idx.has_value())
 				{
 					return false;
 				}
-				if (!expected_target_card_id.empty() &&
-					gy[static_cast<std::size_t>(target.id)] != expected_target_card_id)
+				if (!expected_target_card_id.empty() && ps.graveyard[*gy_idx] != expected_target_card_id)
 				{
 					return false;
 				}
 				if (effect.kind == EffectKind::reanimate_creature)
 				{
-					const CardDef* def = catalog.find(gy[static_cast<std::size_t>(target.id)]);
+					const CardDef* def = catalog.find(ps.graveyard[*gy_idx]);
 					return def != nullptr && def->type == CardType::creature;
 				}
 				return true;
@@ -310,34 +302,33 @@ namespace manaclub::rules
 		if (effect.kind == EffectKind::reanimate_creature ||
 			effect.kind == EffectKind::return_from_graveyard)
 		{
-			const auto& gy = state.players[static_cast<std::size_t>(controller)].graveyard;
-			for (std::size_t i = 0; i < gy.size(); ++i)
+			const PlayerState& ps = state.players[static_cast<std::size_t>(controller)];
+			const bool use_ids = (ps.graveyard_ids.size() == ps.graveyard.size());
+			for (std::size_t i = 0; i < ps.graveyard.size(); ++i)
 			{
 				if (effect.kind == EffectKind::reanimate_creature)
 				{
-					const CardDef* def = catalog.find(gy[i]);
+					const CardDef* def = catalog.find(ps.graveyard[i]);
 					if (def == nullptr || def->type != CardType::creature)
 					{
 						continue;
 					}
 				}
-				targets.push_back(Target{ TargetKind::graveyard_card, static_cast<int>(i) });
+				const int id = use_ids ? ps.graveyard_ids[i] : static_cast<int>(i);
+				targets.push_back(Target{ TargetKind::graveyard_card, id });
 			}
 			return targets;
 		}
 
 		if (effect.kind == EffectKind::destroy_support)
 		{
-			for (const Permanent& perm : state.battlefield)
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			for (const SnapshotEntry& entry : snap.entries())
 			{
-				if (!is_targetable_permanent_by(state, catalog, controller, perm))
+				if (entry.def != nullptr && is_support_card(*entry.def) &&
+					snap.is_targetable_by(entry, controller))
 				{
-					continue;
-				}
-				const CardDef* def = catalog.find(perm.card_id);
-				if (def != nullptr && is_support_card(*def))
-				{
-					targets.push_back(Target{ TargetKind::permanent, perm.instance_id });
+					targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
 				}
 			}
 			return targets;
@@ -349,20 +340,17 @@ namespace manaclub::rules
 			targets.push_back(Target{ TargetKind::player, 0 });
 			targets.push_back(Target{ TargetKind::player, 1 });
 		}
-		for (const Permanent& perm : state.battlefield)
+		const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+		for (const SnapshotEntry& entry : snap.entries())
 		{
-			if (resolved == EffectTarget::friendly_creature && perm.controller != controller)
+			if (resolved == EffectTarget::friendly_creature &&
+				entry.perm->controller != controller)
 			{
 				continue;
 			}
-			if (!is_targetable_permanent_by(state, catalog, controller, perm))
+			if (entry.is_creature && snap.is_targetable_by(entry, controller))
 			{
-				continue;
-			}
-			const CardDef* def = catalog.find(perm.card_id);
-			if (def != nullptr && def->type == CardType::creature)
-			{
-				targets.push_back(Target{ TargetKind::permanent, perm.instance_id });
+				targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
 			}
 		}
 		return targets;
@@ -457,8 +445,29 @@ namespace manaclub::rules
 
 	bool spell_requires_secondary_target(const CardDef& card) noexcept
 	{
-		return (card.type == CardType::sorcery || card.type == CardType::instant) &&
-			card_effects_contain_fight(card);
+		if (card.type != CardType::sorcery && card.type != CardType::instant)
+		{
+			return false;
+		}
+		if (card_effects_contain_fight(card))
+		{
+			return true;
+		}
+		for (const ModalOption& opt : card.modal_options)
+		{
+			if (opt.effect.kind == EffectKind::fight)
+			{
+				return true;
+			}
+			for (const SpellEffect& e : opt.effects)
+			{
+				if (e.kind == EffectKind::fight)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	bool is_valid_secondary_target(
@@ -569,6 +578,11 @@ namespace manaclub::rules
 		{
 			return false;
 		}
+		if (front.effect.kind == EffectKind::fight && front.source_permanent_id > 0 &&
+			target.kind == TargetKind::permanent && target.id == front.source_permanent_id)
+		{
+			return false;
+		}
 
 		StackItem item;
 		item.stack_id = state.next_stack_id++;
@@ -581,12 +595,16 @@ namespace manaclub::rules
 		item.source_permanent_id = front.source_permanent_id;
 		item.saga_chapter = front.saga_chapter;
 		item.extra_effects = front.extra_effects;
-		if (target.kind == TargetKind::graveyard_card && target.id >= 0)
+		if (target.kind == TargetKind::graveyard_card)
 		{
-			const auto& gy = state.players[static_cast<std::size_t>(front.controller)].graveyard;
-			if (static_cast<std::size_t>(target.id) < gy.size())
+			const PlayerState& ps = state.players[static_cast<std::size_t>(front.controller)];
+			const std::optional<std::size_t> gy_idx =
+				find_graveyard_index_by_target(ps, target.id);
+			if (gy_idx.has_value())
 			{
-				item.target_card_id = gy[static_cast<std::size_t>(target.id)];
+				ensure_graveyard_ids(state, front.controller);
+				item.target_card_id = ps.graveyard[*gy_idx];
+				item.target.id = ps.graveyard_ids[*gy_idx];
 			}
 		}
 		if (item.saga_chapter > 0)

@@ -187,8 +187,13 @@ namespace manaclub::world
 		const BountyMatchReport& report,
 		bool won_last_duel);
 
-	BountyClaimResult claim_bounty(CampaignSave& save, std::size_t slot_index);
-	BountyClaimResult claim_completed_bounties(CampaignSave& save);
+	BountyClaimResult claim_bounty(
+		CampaignSave& save,
+		std::size_t slot_index,
+		const PackData* pack = nullptr);
+	BountyClaimResult claim_completed_bounties(
+		CampaignSave& save,
+		const PackData* pack = nullptr);
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept;
 	int owned_card_count(const CampaignSave& save, const PackData& pack, std::string_view card_id) noexcept;

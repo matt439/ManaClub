@@ -58,6 +58,9 @@ const REQUIRED_SW_CACHE_PATHS = [
   '/ManaClub.wasm',
   '/ManaClub.data',
   '/manifest.webmanifest',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/apple-touch-icon.png',
 ];
 
 const MIME_TYPES = new Map([
@@ -1669,9 +1672,10 @@ async function runFullE2eChecks({
     }
 
     await delay(250);
+    const mullDy = Math.floor(metrics.eh * 0.5);
     const mullKeepPt = metrics.logicalToCss(
       DUEL_MULL_KEEP_BTN.x + DUEL_MULL_KEEP_BTN.w * 0.5,
-      DUEL_MULL_KEEP_BTN.y + DUEL_MULL_KEEP_BTN.h * 0.5
+      DUEL_MULL_KEEP_BTN.y + DUEL_MULL_KEEP_BTN.h * 0.5 + mullDy
     );
     await dispatchMouseTap(cdp, mullKeepPt.x, mullKeepPt.y, remainingMs());
 
@@ -1714,9 +1718,13 @@ async function runFullE2eChecks({
     record('Campaign flow -> DuelState', false, err?.message || String(err));
   }
 
-  // 2. Touch-drag gesture validation (touch-action: none + Input.dispatchTouchEvent).
+  // 2. Touch-drag gesture validation (touch-action: none + Input.dispatchTouchEvent) inside DuelState.
   try {
+    if (!inDuelTurn1) {
+      throw new Error('Cannot validate touch-drag: campaign flow did not reach active turn-1 DuelState');
+    }
     const preExceptions = runtimeExceptions.length;
+    const preDragPng = await capturePng(cdp, remainingMs());
     await cdp.send(
       'Runtime.evaluate',
       {
@@ -1763,7 +1771,27 @@ async function runFullE2eChecks({
       metrics.duelDragTargetLogical.x,
       metrics.duelDragTargetLogical.y
     );
-    await dispatchTouchDrag(cdp, dragStart, dragEnd, 8, remainingMs());
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: dragStart.x, y: dragStart.y, id: 1 }],
+    }, remainingMs());
+    const dragSteps = 8;
+    for (let i = 1; i <= dragSteps; i += 1) {
+      const f = i / dragSteps;
+      const mx = dragStart.x + (dragEnd.x - dragStart.x) * f;
+      const my = dragStart.y + (dragEnd.y - dragStart.y) * f;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: mx, y: my, id: 1 }],
+      }, remainingMs());
+      await delay(20);
+    }
+    await waitFrames(cdp, 2, remainingMs());
+    const midDragPng = await capturePng(cdp, remainingMs());
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    }, remainingMs());
     await waitFrames(cdp, 3, remainingMs());
 
     const touchEval = await cdp.send(
@@ -1787,8 +1815,12 @@ async function runFullE2eChecks({
     const t = touchEval.result?.value || {};
     const postDragPng = await capturePng(cdp, remainingMs());
     const postDragStats = analyzePngBuffer(postDragPng.buffer);
+    const midDragDiff = comparePngRegions(preDragPng.decoded, midDragPng.decoded, null);
+    const postDragDiff = comparePngRegions(preDragPng.decoded, postDragPng.decoded, null);
     const newExceptions = runtimeExceptions.length - preExceptions;
+    const touchChanged = midDragDiff.diffRatio >= 0.01 || postDragDiff.diffRatio >= 0.01;
     const touchOk = !isCrashed() &&
+      inDuelTurn1 &&
       t.touchAction === 'none' &&
       t.start >= 1 &&
       t.move >= 3 &&
@@ -1797,12 +1829,12 @@ async function runFullE2eChecks({
       t.scrollAfterY === t.scrollBeforeY &&
       t.docScrollAfterTop === t.docScrollBeforeTop &&
       !postDragStats.isSolidOrBlank &&
+      touchChanged &&
       newExceptions === 0;
     record(
       'Touch-drag & touch-action',
       touchOk,
-      `touchAction="${t.touchAction}", events(start=${t.start},move=${t.move},end=${t.end},cancel=${t.cancel}), scrollDelta=(${(t.scrollAfterX || 0) - (t.scrollBeforeX || 0)},${(t.scrollAfterY || 0) - (t.scrollBeforeY || 0)}), blank=${postDragStats.isSolidOrBlank}, newExc=${newExceptions}` +
-      (inDuelTurn1 ? '' : ' (fallback outside DuelState)')
+      `touchAction="${t.touchAction}", events(start=${t.start},move=${t.move},end=${t.end},cancel=${t.cancel}), diff(mid=${(midDragDiff.diffRatio * 100).toFixed(1)}%,post=${(postDragDiff.diffRatio * 100).toFixed(1)}%), scrollDelta=(${(t.scrollAfterX || 0) - (t.scrollBeforeX || 0)},${(t.scrollAfterY || 0) - (t.scrollBeforeY || 0)}), blank=${postDragStats.isSolidOrBlank}, newExc=${newExceptions}`
     );
   } catch (err) {
     record('Touch-drag & touch-action', false, err?.message || String(err));
@@ -1856,14 +1888,26 @@ async function runFullE2eChecks({
       metrics.logicalRectToCss(TITLE_CONTINUE_BTN, metrics.eh)
     );
 
+    const resumeBtnPt = metrics.logicalToCss(
+      TITLE_RESUME_BTN.x + TITLE_RESUME_BTN.w * 0.5,
+      TITLE_RESUME_BTN.y + TITLE_RESUME_BTN.h * 0.5 + metrics.midEh
+    );
+    await dispatchMouseTap(cdp, resumeBtnPt.x, resumeBtnPt.y, remainingMs());
+    const resumedDuelTransition = await waitForRegionChange(
+      cdp, reloadedPng.decoded, null, stepBudget(8000), remainingMs, 0.15
+    );
+    const resumedStats = analyzePngBuffer(resumedDuelTransition.png.buffer);
+
     const dbOk = !reloadedStats.isSolidOrBlank &&
       resumeDiff.diffRatio >= 0.12 &&
       discardDiff.diffRatio >= 0.08 &&
-      continueDiff.diffRatio >= 0.08;
+      continueDiff.diffRatio >= 0.08 &&
+      resumedDuelTransition.changed &&
+      !resumedStats.isSolidOrBlank;
     record(
       'IDBFS reload Resume/Continue',
       dbOk,
-      `db="${dbState.dbName}" [save v${saveJson.schema_version}, resume v${resumeJson.schema_version} ${resumeJson.match_state?.phase || '?'}], diff(resume=${(resumeDiff.diffRatio * 100).toFixed(1)}%, discard=${(discardDiff.diffRatio * 100).toFixed(1)}%, continue=${(continueDiff.diffRatio * 100).toFixed(1)}%), uniqueColors=${reloadedStats.uniqueColors}`
+      `db="${dbState.dbName}" [save v${saveJson.schema_version}, resume v${resumeJson.schema_version} ${resumeJson.match_state?.phase || '?'}], diff(resume=${(resumeDiff.diffRatio * 100).toFixed(1)}%, discard=${(discardDiff.diffRatio * 100).toFixed(1)}%, continue=${(continueDiff.diffRatio * 100).toFixed(1)}%, resumedDuel=${(resumedDuelTransition.diff.diffRatio * 100).toFixed(1)}%), uniqueColors=${reloadedStats.uniqueColors}`
     );
   } catch (err) {
     record('IDBFS reload Resume/Continue', false, err?.message || String(err));
@@ -1909,12 +1953,13 @@ async function runFullE2eChecks({
       offlineCanvas.width > 0 &&
       offlineCanvas.height > 0 &&
       !offlineStats.isSolidOrBlank &&
-      offErrs.runtimeExceptions.length === 0;
+      offErrs.runtimeExceptions.length === 0 &&
+      offErrs.consoleErrors.length === 0 &&
+      offErrs.swResponses >= 3;
     record(
       'Offline PWA reload (sw.js)',
       offlineOk,
-      `cache="${swReady.cacheName}" (${swReady.cachedPaths.length} entries), statusHidden=${offlineStatus.hidden}, ${offlineStats.width}x${offlineStats.height}, uniqueColors=${offlineStats.uniqueColors}, offlineExc=${offErrs.runtimeExceptions.length}` +
-      (offErrs.consoleErrors.length > 0 ? `, offlineConsoleErr=${offErrs.consoleErrors.length}` : '')
+      `cache="${swReady.cacheName}" (${swReady.cachedPaths.length} entries), swServed=${offErrs.swResponses}, statusHidden=${offlineStatus.hidden}, ${offlineStats.width}x${offlineStats.height}, uniqueColors=${offlineStats.uniqueColors}, offlineExc=${offErrs.runtimeExceptions.length}, offlineConsoleErr=${offErrs.consoleErrors.length}`
     );
   } catch (err) {
     record('Offline PWA reload (sw.js)', false, err?.message || String(err));
@@ -1979,6 +2024,7 @@ async function runFullE2eChecks({
         expression: `(() => ({
           hidden: document.getElementById('mc-modal-backdrop').hidden,
           activeId: document.activeElement ? document.activeElement.id : '',
+          maxLength: document.getElementById('mc-modal-textarea').maxLength,
           keysBefore: (window.__mcE2eCanvasKeys || []).length
         }))()`,
         returnByValue: true,
@@ -2004,6 +2050,38 @@ async function runFullE2eChecks({
             hiddenAfterSubmit: document.getElementById('mc-modal-backdrop').hidden,
             activeAfterSubmit: document.activeElement ? document.activeElement.id : '',
             submitted: window.__mcE2ePasteSubmitted
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+
+    // Test Cancel button click on requestPasteText (save import/export payload check).
+    const saveExportPayload = '{"schema_version":7,"pack_id":"demo"}';
+    await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          window.__mcE2ePasteCanceledFired = false;
+          window.ManaClubBridge.requestPasteText('Import Save Backup', ${JSON.stringify(saveExportPayload)}, () => {
+            window.__mcE2ePasteCanceledFired = true;
+          });
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    );
+    await delay(80);
+    const cancelBtnState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          document.getElementById('mc-modal-cancel').click();
+          return {
+            closedByCancelBtn: document.getElementById('mc-modal-backdrop').hidden === true,
+            activeAfterCancelBtn: document.activeElement ? document.activeElement.id : '',
+            cancelBtnFiredSubmit: Boolean(window.__mcE2ePasteCanceledFired)
           };
         })()`,
         returnByValue: true,
@@ -2164,12 +2242,16 @@ async function runFullE2eChecks({
 
     const issues = [];
     if (openState.hidden !== false) issues.push('paste modal did not open');
+    if (openState.maxLength !== 8192) issues.push(`textarea maxLength=${openState.maxLength} (expected 8192)`);
     if (openState.activeId !== 'mc-modal-textarea') issues.push(`open focus="${openState.activeId}"`);
     if (typedState.val !== pastePayload) issues.push(`textarea mismatch="${typedState.val}"`);
     if (typedState.leakedKeys !== 0) issues.push(`keys leaked to canvas while open=${typedState.leakedKeys}`);
     if (!typedState.hiddenAfterSubmit) issues.push('submit did not close modal');
     if (typedState.submitted !== pastePayload) issues.push(`callback got="${typedState.submitted}"`);
     if (typedState.activeAfterSubmit !== 'canvas') issues.push(`submit focus="${typedState.activeAfterSubmit}"`);
+    if (!cancelBtnState.closedByCancelBtn || cancelBtnState.cancelBtnFiredSubmit || cancelBtnState.activeAfterCancelBtn !== 'canvas') {
+      issues.push(`cancel button check failed (${JSON.stringify(cancelBtnState)})`);
+    }
     if (!escPasteState.closedByEscape) issues.push('Escape did not close paste modal');
     if (escPasteState.cancelCallbackFired) issues.push('Escape fired submit callback');
     if (escPasteState.activeAfterEscape !== 'canvas') issues.push(`paste Escape focus="${escPasteState.activeAfterEscape}"`);
@@ -2229,6 +2311,7 @@ async function run() {
   const failedEssentialRequests = [];
   const offlineRuntimeExceptions = [];
   const offlineConsoleErrors = [];
+  let offlineSwResponses = 0;
   const requestUrlById = new Map();
   let targetCrashed = false;
 
@@ -2331,6 +2414,9 @@ async function run() {
       const response = params.response || {};
       const url = response.url || requestUrlById.get(params.requestId) || '';
       const status = response.status;
+      if (offlinePhase && response.fromServiceWorker === true && status >= 200 && status < 400) {
+        offlineSwResponses += 1;
+      }
       if (status >= 400 && !isBenignFaviconFailure(url, status) && !offlinePhase) {
         const info = `HTTP ${status} ${url}`;
         failedRequests.push(info);
@@ -2468,10 +2554,14 @@ async function run() {
         remainingMs,
         runtimeExceptions,
         isCrashed: () => targetCrashed,
-        setOfflinePhase: (active) => { offlinePhase = active; },
+        setOfflinePhase: (active) => {
+          offlinePhase = active;
+          if (active) offlineSwResponses = 0;
+        },
         getOfflineStats: () => ({
           runtimeExceptions: offlineRuntimeExceptions,
           consoleErrors: offlineConsoleErrors,
+          swResponses: offlineSwResponses,
         }),
         record,
       });

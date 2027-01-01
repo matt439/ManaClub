@@ -718,21 +718,7 @@ namespace manaclub::game
 			return res;
 		}
 
-		// Step 2: X-cost stepper modal.
-		if (def->has_x_cost && !this->state_.x_confirmed)
-		{
-			this->state_.max_x = rules::max_affordable_x(
-				match, catalog, player,
-				this->state_.zone_index, rules::Target{},
-				this->state_.from_graveyard);
-			this->state_.chosen_x = std::clamp(this->state_.chosen_x, 0, this->state_.max_x);
-			this->state_.awaiting_x = true;
-			TargetFlowResult res;
-			res.status = TargetFlowStatus::advanced;
-			return res;
-		}
-
-		// Step 3: Additional Cost (creature sacrifice or hand discard).
+		// Step 2: Additional Cost (creature sacrifice or hand discard).
 		if (def->additional_cost.kind == rules::AdditionalCostKind::sacrifice_creature &&
 			this->state_.additional_cost_perm_id == 0)
 		{
@@ -784,7 +770,8 @@ namespace manaclub::game
 			return res;
 		}
 
-		// Step 4: Targeting.
+		// Step 3: Targeting BEFORE X-cost stepper so Ward taxes on chosen
+		// targets are priced into max_affordable_x().
 		if (!this->state_.from_graveyard &&
 			def->type == rules::CardType::enchantment && def->is_aura &&
 			this->state_.primary_target.kind == rules::TargetKind::none)
@@ -841,10 +828,15 @@ namespace manaclub::game
 				int best_mv = -1;
 				for (const rules::Target& t : legal)
 				{
-					if (t.kind == rules::TargetKind::graveyard_card && t.id >= 0 &&
-						static_cast<std::size_t>(t.id) < gy.size())
+					if (t.kind == rules::TargetKind::graveyard_card)
 					{
-						const rules::CardDef* gdef = catalog.find(gy[static_cast<std::size_t>(t.id)]);
+						const std::optional<std::size_t> gy_idx =
+							rules::find_graveyard_target_index(match, player, t.id);
+						if (!gy_idx.has_value() || *gy_idx >= gy.size())
+						{
+							continue;
+						}
+						const rules::CardDef* gdef = catalog.find(gy[*gy_idx]);
 						const int mv = gdef != nullptr ? gdef->cost.total() : 0;
 						if (mv >= best_mv)
 						{
@@ -898,6 +890,20 @@ namespace manaclub::game
 				res.toast_duration = 3.0f;
 				return res;
 			}
+		}
+
+		// Step 4: X-cost stepper modal (now prices Ward taxes from chosen targets).
+		if (def->has_x_cost && !this->state_.x_confirmed)
+		{
+			this->state_.max_x = rules::max_affordable_x(
+				match, catalog, player,
+				this->state_.zone_index, this->state_.primary_target,
+				this->state_.from_graveyard, this->state_.secondary_target);
+			this->state_.chosen_x = std::clamp(this->state_.chosen_x, 0, this->state_.max_x);
+			this->state_.awaiting_x = true;
+			TargetFlowResult res;
+			res.status = TargetFlowStatus::advanced;
+			return res;
 		}
 
 		// Step 5: All choices gathered -> commit cast.
@@ -1354,7 +1360,105 @@ namespace manaclub::game
 			this->state_.primary_target = target;
 		}
 		this->state_.awaiting_target = false;
+		if (def->has_x_cost && !this->state_.x_confirmed)
+		{
+			return this->advance_pending_cast(match, catalog, player);
+		}
 		return this->commit_pending_cast(match, catalog, player);
+	}
+
+	bool DuelTargetFlow::hand_card_needs_drag_target(
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		int player,
+		std::size_t hand_index) const noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		const auto& hand = match.players[static_cast<std::size_t>(player)].hand;
+		if (hand_index >= hand.size())
+		{
+			return false;
+		}
+		const rules::CardDef* def = catalog.find(hand[hand_index]);
+		if (def == nullptr || def->type == rules::CardType::land)
+		{
+			return false;
+		}
+		if (!rules::can_cast_card(match, catalog, player, hand_index))
+		{
+			return false;
+		}
+		const bool uses_v3_pipeline =
+			!def->modal_options.empty() ||
+			def->has_x_cost ||
+			def->additional_cost.kind != rules::AdditionalCostKind::none;
+		if (uses_v3_pipeline)
+		{
+			return false;
+		}
+		if (def->type == rules::CardType::enchantment && def->is_aura)
+		{
+			return true;
+		}
+		const rules::SpellEffect* primary_eff = def->effects.empty() ? &def->effect : &def->effects.front();
+		for (const rules::SpellEffect& e : def->effects)
+		{
+			if (rules::effect_requires_target(e))
+			{
+				primary_eff = &e;
+				break;
+			}
+		}
+		if (primary_eff->kind == rules::EffectKind::counter_spell ||
+			primary_eff->kind == rules::EffectKind::reanimate_creature ||
+			primary_eff->kind == rules::EffectKind::return_from_graveyard ||
+			primary_eff->kind == rules::EffectKind::destroy_support)
+		{
+			return false;
+		}
+		return rules::spell_requires_secondary_target(*def) ||
+			rules::effect_requires_target(*primary_eff);
+	}
+
+	std::optional<rules::Target> DuelTargetFlow::hit_test_legal_target(
+		const labrador::Vector2F& pos,
+		const DuelLayoutRects& layout,
+		const std::vector<BoardSlotHit>& opp_slots,
+		const std::vector<BoardSlotHit>& plr_slots,
+		const std::vector<rules::Target>& legal)
+	{
+		if (contains(layout.opp_life_rect, pos))
+		{
+			const rules::Target cand{ rules::TargetKind::player, 1 };
+			if (contains_target(legal, cand)) return cand;
+		}
+		if (contains(layout.player_life_rect, pos))
+		{
+			const rules::Target cand{ rules::TargetKind::player, 0 };
+			if (contains_target(legal, cand)) return cand;
+		}
+		for (const BoardSlotHit& slot : opp_slots)
+		{
+			if (!contains(slot.rect, pos)) continue;
+			for (const int id : slot.instance_ids)
+			{
+				const rules::Target cand{ rules::TargetKind::permanent, id };
+				if (contains_target(legal, cand)) return cand;
+			}
+		}
+		for (const BoardSlotHit& slot : plr_slots)
+		{
+			if (!contains(slot.rect, pos)) continue;
+			for (const int id : slot.instance_ids)
+			{
+				const rules::Target cand{ rules::TargetKind::permanent, id };
+				if (contains_target(legal, cand)) return cand;
+			}
+		}
+		return std::nullopt;
 	}
 
 	TargetFlowResult DuelTargetFlow::commit_pending_cast(

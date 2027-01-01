@@ -2029,6 +2029,25 @@ namespace manaclub::game
 				3.0f);
 			return;
 		}
+		this->pending_import_summary_ = summary;
+		this->import_confirm_focus_ = 1; // default CANCEL
+		this->import_confirm_open_ = true;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void DeckBuilderState::confirm_import_deck_code()
+	{
+		world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr || !this->pending_import_summary_.has_value())
+		{
+			this->pending_import_summary_.reset();
+			this->import_confirm_open_ = false;
+			return;
+		}
+		const world::DeckCodeImportSummary summary = std::move(*this->pending_import_summary_);
+		this->pending_import_summary_.reset();
+		this->import_confirm_open_ = false;
+
 		deck->entries = summary.entries;
 		this->page_ = 0;
 		this->rebuild_deck_stats();
@@ -2046,6 +2065,64 @@ namespace manaclub::game
 			msg += ", " + std::to_string(summary.missing_cards) + " missing";
 		}
 		this->show_toast(msg, 3.2f);
+	}
+
+	void DeckBuilderState::cancel_import_deck_code()
+	{
+		this->pending_import_summary_.reset();
+		this->import_confirm_open_ = false;
+		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->show_toast("Deck import cancelled", 2.0f);
+	}
+
+	void DeckBuilderState::draw_import_confirm_modal(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		if (!this->import_confirm_open_ || !this->pending_import_summary_.has_value())
+		{
+			return;
+		}
+		const PaletteColours& pal = this->session_->palette;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float my = 172.0f + std::floor(eh * 0.5f);
+		const labrador::RectangleF panel(22.0f, my, 244.0f, 152.0f);
+		const labrador::RectangleF yes_btn(34.0f, my + 102.0f, 106.0f, 36.0f);
+		const labrador::RectangleF cancel_btn(148.0f, my + 102.0f, 106.0f, 36.0f);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			labrador::Colour::black.premultiplied(0.62f));
+		draw_panel(list, panel, pal.accent, pal.panel, 2.0f);
+		draw_centered_text(list, resources, this->session_->mono_font,
+			labrador::RectangleF(panel.x + 8.0f, panel.y + 10.0f, panel.width - 16.0f, 20.0f),
+			"IMPORT DECK?", pal.accent);
+		const auto& sum = *this->pending_import_summary_;
+		std::string info = "Replace current deck with " +
+			std::to_string(sum.total_imported) + " cards?";
+		if (sum.clamped_copies > 0)
+		{
+			info += "\nClamped: " + std::to_string(sum.clamped_copies);
+		}
+		if (sum.missing_cards > 0)
+		{
+			info += "\nMissing: " + std::to_string(sum.missing_cards);
+		}
+		const std::string wrapped = resources.wrap_text(
+			this->session_->small_font, info, panel.width - 24.0f);
+		draw_ui_text(list, this->session_->small_font, wrapped,
+			labrador::Vector2F(panel.x + 12.0f, panel.y + 38.0f), pal.text);
+		draw_button(list, resources, this->session_->mono_font, yes_btn, "IMPORT", pal);
+		draw_button(list, resources, this->session_->mono_font, cancel_btn,
+			"CANCEL", pal, true, false, true);
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(
+				list,
+				this->import_confirm_focus_ == 0 ? yes_btn : cancel_btn,
+				pal,
+				this->focus_pulse_);
+		}
 	}
 
 	void DeckBuilderState::handle_tap(const labrador::Vector2F& pos)
@@ -2088,6 +2165,23 @@ namespace manaclub::game
 			{
 				this->stats_modal_open_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+		if (this->import_confirm_open_)
+		{
+			const float eh = std::max(0.0f, this->view_height_ - logical_height);
+			const float my = 172.0f + std::floor(eh * 0.5f);
+			const labrador::RectangleF panel(22.0f, my, 244.0f, 152.0f);
+			const labrador::RectangleF yes_btn(34.0f, my + 102.0f, 106.0f, 36.0f);
+			const labrador::RectangleF cancel_btn(148.0f, my + 102.0f, 106.0f, 36.0f);
+			if (contains(yes_btn, pos))
+			{
+				this->confirm_import_deck_code();
+			}
+			else if (contains(cancel_btn, pos) || !contains(panel, pos))
+			{
+				this->cancel_import_deck_code();
 			}
 			return;
 		}
@@ -2418,6 +2512,35 @@ namespace manaclub::game
 			return;
 		}
 
+		if (this->import_confirm_open_)
+		{
+			if (ui.is_pressed(UiNavAction::cancel) || ptr.right_pressed)
+			{
+				this->cancel_import_deck_code();
+			}
+			else if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->import_confirm_focus_ = 1 - this->import_confirm_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
+			{
+				if (this->import_confirm_focus_ == 0)
+				{
+					this->confirm_import_deck_code();
+				}
+				else
+				{
+					this->cancel_import_deck_code();
+				}
+			}
+			else if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
 		if (this->rename_open_)
 		{
 			if (ptr.right_pressed)
@@ -3462,6 +3585,10 @@ namespace manaclub::game
 					this->focus_pulse_);
 			}
 		}
+		if (this->import_confirm_open_)
+		{
+			this->draw_import_confirm_modal(list, resources);
+		}
 		if (this->filter_sheet_.is_open())
 		{
 			this->filter_sheet_.draw(
@@ -3478,6 +3605,7 @@ namespace manaclub::game
 				this->focus_pulse_);
 		}
 		if (!this->rename_open_ && !this->stats_modal_open_ &&
+			!this->import_confirm_open_ &&
 			!this->filter_sheet_.is_open() &&
 			!this->inspected_card_id_.has_value() &&
 			this->session_->last_ui_input().show_focus_ring())

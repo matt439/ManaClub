@@ -352,6 +352,22 @@ namespace
 				return false;
 			}
 		}
+		// Reject Windows reserved device names (with or without extension, case-insensitive).
+		const std::size_t dot_pos = filename.find('.');
+		std::string stem(filename.substr(0, dot_pos));
+		std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char ch) {
+			return static_cast<char>(std::toupper(ch));
+		});
+		if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL")
+		{
+			return false;
+		}
+		if (stem.size() == 4 &&
+			(stem.rfind("COM", 0) == 0 || stem.rfind("LPT", 0) == 0) &&
+			stem[3] >= '1' && stem[3] <= '9')
+		{
+			return false;
+		}
 		return true;
 	}
 

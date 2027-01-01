@@ -97,7 +97,9 @@ Run from Visual Studio's x64 Native Tools Command Prompt (`vcvars64.bat`) with
 
 **`CMakePresets.json` (tracked)** contains only public `demo`-pack presets
 (`x64-debug-null`, `x64-debug`, `x64-release`, `linux-*`, `macos-*`,
-`wasm-debug`, `wasm-release`). **`CMakeUserPresets.json` (gitignored)** defines
+`wasm-debug`, `wasm-release`, plus shader-tool presets `linux-debug-materials`,
+`linux-release-materials`, `macos-debug-materials`, `macos-release-materials`,
+`wasm-debug-materials`, `wasm-release-materials`). **`CMakeUserPresets.json` (gitignored)** defines
 optional local presets that attach external packs (such as
 `x64-debug-null-packs` and `x64-debug-packs`).
 
@@ -149,6 +151,6 @@ external pack directory containing `pack.json`.
   2. `.gitmodules` only references `external/labrador`.
   3. `content/packs/` contains only `demo/`.
   4. Zero tracked files reference private pack paths/IDs or match any optional
-     repository-level `IP_BOUNDARY_REGEX` CI variable.
+     repository-level `IP_BOUNDARY_REGEX` CI secret.
   5. Every tracked PNG under `content/packs/demo/art/` and `game/web/icons/`
      contains `<= 256` unique colors.

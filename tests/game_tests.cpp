@@ -14,6 +14,7 @@
 #include "engine/render/render_resources.h"
 #include "game/audio_manager.h"
 #include "game/card_renderer.h"
+#include "game/duel_hud.h"
 #include "game/duel_layout.h"
 #include "game/duel_target_flow.h"
 #include "game/duel_vfx.h"
@@ -1964,6 +1965,14 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		game::DuelTargetFlow flow;
 		const auto began = flow.begin_cast_from_hand(match, catalog, 0, 0);
 		CHECK(began.status == game::TargetFlowStatus::advanced);
+		// Targeting now runs before X-stepper so Ward taxes are priced into max_x.
+		CHECK(flow.awaiting_target());
+		CHECK_FALSE(flow.awaiting_x());
+
+		const auto targeted = flow.resolve_target_choice(
+			match, catalog, 0, rules::Target{ rules::TargetKind::player, 1 });
+		CHECK(targeted.status == game::TargetFlowStatus::advanced);
+		CHECK_FALSE(flow.awaiting_target());
 		CHECK(flow.awaiting_x());
 		CHECK(flow.awaits_modal_overlay());
 		CHECK(flow.state().max_x == 3);
@@ -1979,18 +1988,13 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		CHECK(flow.state().chosen_x == 2);
 		flow.set_x_to_max();
 		CHECK(flow.state().chosen_x == 3);
-
-		const auto confirmed = flow.confirm_x(match, catalog, 0);
-		CHECK(confirmed.status == game::TargetFlowStatus::advanced);
-		CHECK_FALSE(flow.awaiting_x());
-		CHECK(flow.awaiting_target());
 		CHECK(flow.auto_tap_preview(match, catalog, 0, 0).size() == 4);
 
-		const auto committed = flow.resolve_target_choice(
-			match, catalog, 0, rules::Target{ rules::TargetKind::player, 1 });
+		const auto committed = flow.confirm_x(match, catalog, 0);
 		CHECK(committed.status == game::TargetFlowStatus::committed_spell);
 		REQUIRE(match.stack.size() == 1);
 		CHECK(match.stack.front().chosen_x == 3);
+		CHECK(match.stack.front().target == (rules::Target{ rules::TargetKind::player, 1 }));
 	}
 
 	SUBCASE("additional-cost sacrifice and discard cancel cleanly without spending mana or cards")
@@ -2623,5 +2627,268 @@ TEST_CASE("ui_theme truncate_text respects UTF-8 codepoint boundaries and measur
 				CHECK(game::measure_ui_text(resources, base, out, scale).x <= w + 0.001f);
 			}
 		}
+	}
+}
+
+TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-before-X, Resume v2 invariants, transfer reserved names")
+{
+	auto rects_overlap = [](const labrador::RectangleF& a, const labrador::RectangleF& b) noexcept
+	{
+		return a.x < b.x + b.width && b.x < a.x + a.width &&
+			a.y < b.y + b.height && b.y < a.y + a.height;
+	};
+
+	SUBCASE("512px nonzero safe area keeps hand above bottom_bar, player_bar non-overlapping, left_handed mirrored")
+	{
+		const game::DuelLayoutRects safe = game::compute_duel_layout_rects(512.0f, 24.0f, 24.0f, false);
+		CHECK(safe.hand_area.y + safe.hand_area.height <= safe.bottom_bar.y + 0.01f);
+		CHECK_FALSE(rects_overlap(safe.player_gy_btn_rect, safe.player_fb_pill_rect));
+		CHECK(safe.player_fb_pill_rect.x - (safe.player_gy_btn_rect.x + safe.player_gy_btn_rect.width) >= 3.9f);
+		CHECK_FALSE(rects_overlap(safe.player_sup_btn_rect, safe.player_exile_rect));
+		CHECK_FALSE(rects_overlap(safe.player_exile_rect, safe.player_gy_btn_rect));
+
+		const game::DuelLayoutRects lh = game::compute_duel_layout_rects(512.0f, 0.0f, 0.0f, true);
+		const game::DuelLayoutRects rh = game::compute_duel_layout_rects(512.0f, 0.0f, 0.0f, false);
+		CHECK(lh.player_life_rect.x == doctest::Approx(game::logical_width - rh.player_life_rect.x - rh.player_life_rect.width));
+		CHECK(lh.opp_life_rect.x == doctest::Approx(game::logical_width - rh.opp_life_rect.x - rh.opp_life_rect.width));
+	}
+
+	auto make_perm = [](int id, const std::string& cid, int ctrl, bool sick = false)
+	{
+		rules::Permanent p;
+		p.instance_id = id;
+		p.card_id = cid;
+		p.controller = ctrl;
+		p.summoning_sick = sick;
+		return p;
+	};
+
+	SUBCASE("DuelHud compute_duel_land_badges keeps >=4px gap between human land badges")
+	{
+		rules::CardCatalog catalog;
+		rules::CardDef plains;
+		plains.id = "plains"; plains.name = "Plains"; plains.type = rules::CardType::land;
+		plains.produces = rules::ManaColor::white;
+		catalog.add(plains);
+		rules::CardDef island = plains;
+		island.id = "island"; island.name = "Island";
+		island.produces = rules::ManaColor::blue;
+		catalog.add(island);
+		rules::CardDef swamp = plains;
+		swamp.id = "swamp"; swamp.name = "Swamp";
+		swamp.produces = rules::ManaColor::black;
+		catalog.add(swamp);
+
+		rules::MatchState match;
+		match.battlefield.push_back(make_perm(1, "plains", 0));
+		match.battlefield.push_back(make_perm(2, "island", 0));
+		match.battlefield.push_back(make_perm(3, "swamp", 0));
+
+		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(512.0f);
+		const auto badges = game::compute_duel_land_badges(match, catalog, 0, 0, layout);
+		REQUIRE(badges.size() == 3u);
+		for (std::size_t i = 1; i < badges.size(); ++i)
+		{
+			const float gap = badges[i].rect.x - (badges[i - 1].rect.x + badges[i - 1].rect.width);
+			CHECK(gap >= game::min_touch_target_gap - 0.01f);
+		}
+	}
+
+	SUBCASE("DuelTargetFlow picks Ward target before finalizing X and handles drag hit-test/cancel")
+	{
+		rules::CardCatalog catalog;
+		rules::CardDef mountain;
+		mountain.id = "mountain"; mountain.name = "Mountain"; mountain.type = rules::CardType::land;
+		mountain.produces = rules::ManaColor::red;
+		catalog.add(mountain);
+
+		rules::CardDef ward_bear;
+		ward_bear.id = "ward_bear"; ward_bear.name = "Ward Bear"; ward_bear.type = rules::CardType::creature;
+		ward_bear.power = 2; ward_bear.toughness = 2; ward_bear.ward_cost = 2;
+		catalog.add(ward_bear);
+
+		rules::CardDef x_burn;
+		x_burn.id = "x_burn"; x_burn.name = "X Burn"; x_burn.type = rules::CardType::instant;
+		x_burn.cost = rules::parse_mana_cost("R");
+		x_burn.has_x_cost = true;
+		x_burn.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 0, 0, 0, rules::EffectTarget::creature, {} };
+		catalog.add(x_burn);
+
+		rules::CardDef bolt;
+		bolt.id = "bolt"; bolt.name = "Bolt"; bolt.type = rules::CardType::instant;
+		bolt.cost = rules::parse_mana_cost("R");
+		bolt.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 3, 0, 0, rules::EffectTarget::any, {} };
+		catalog.add(bolt);
+
+		rules::MatchState match;
+		match.phase = rules::Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		for (int i = 0; i < 4; ++i)
+		{
+			match.battlefield.push_back(make_perm(i + 1, "mountain", 0));
+		}
+		match.battlefield.push_back(make_perm(10, "ward_bear", 1));
+		match.next_instance_id = 11;
+		match.players[0].hand = { "x_burn", "bolt" };
+
+		game::DuelTargetFlow flow;
+		// Ward-before-X: cast X burn first awaits target, then after choosing ward_bear, max_x = 4 - 1(R) - 2(ward) = 1.
+		const game::TargetFlowResult start = flow.begin_cast_from_hand(match, catalog, 0, 0);
+		CHECK(start.status == game::TargetFlowStatus::advanced);
+		CHECK(flow.awaiting_target());
+		CHECK_FALSE(flow.awaiting_x());
+
+		const game::TargetFlowResult picked = flow.resolve_target_choice(
+			match, catalog, 0, rules::Target{ rules::TargetKind::permanent, 10 });
+		CHECK(picked.status == game::TargetFlowStatus::advanced);
+		CHECK(flow.awaiting_x());
+		CHECK(flow.state().max_x == 1);
+
+		const game::TargetFlowResult cancelled = flow.cancel("Cancelled drag");
+		CHECK(cancelled.status == game::TargetFlowStatus::cancelled);
+		CHECK_FALSE(flow.state().active);
+
+		// Drag target detection + hit test.
+		CHECK(flow.hand_card_needs_drag_target(match, catalog, 0, 1));
+		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(512.0f);
+		const std::vector<game::BoardSlotHit> opp_hits = {{
+			false, "ward_bear", { 10 }, labrador::RectangleF(20.0f, layout.opp_creature_y, 60.0f, 58.0f)
+		}};
+		const auto legal = rules::legal_targets_for_card(match, catalog, 0, *catalog.find("bolt"));
+		const auto hit = game::DuelTargetFlow::hit_test_legal_target(
+			labrador::Vector2F(50.0f, layout.opp_creature_y + 20.0f), layout, opp_hits, {}, legal);
+		REQUIRE(hit.has_value());
+		CHECK(hit->kind == rules::TargetKind::permanent);
+		CHECK(hit->id == 10);
+		const auto miss = game::DuelTargetFlow::hit_test_legal_target(
+			labrador::Vector2F(200.0f, 200.0f), layout, opp_hits, {}, legal);
+		CHECK_FALSE(miss.has_value());
+	}
+
+	SUBCASE("ResumeSnapshot v2 rejects corrupted next_instance_id, duplicate blockers, absurd life, and bad limited_run")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		game::DuelResumeContext& ctx = snap.duel_context.emplace();
+		ctx.kind = game::DuelResumeKind::campaign;
+		if (!pack.clubs.empty())
+		{
+			ctx.club_id = pack.clubs.front().id;
+			if (!pack.clubs.front().npcs.empty())
+			{
+				ctx.npc = pack.clubs.front().npcs.front();
+			}
+		}
+		rules::MatchState& ms = snap.match_state.emplace();
+		ms.phase = rules::Phase::main_1;
+		ms.turn_number = 1;
+		ms.active_player = 0;
+		ms.priority_player = 0;
+		ms.players[0].life = 20;
+		ms.players[1].life = 20;
+		ms.battlefield.push_back(make_perm(5, pack.cards.front().id, 0));
+		ms.next_instance_id = 6;
+		CHECK_NOTHROW(game::validate_resume_snapshot(snap, pack));
+
+		// next_instance_id <= max perm ID must fail.
+		game::ResumeSnapshot bad_id = snap;
+		bad_id.match_state->next_instance_id = 5;
+		CHECK_THROWS(game::validate_resume_snapshot(bad_id, pack));
+
+		// Absurd player life must fail.
+		game::ResumeSnapshot bad_life = snap;
+		bad_life.match_state->players[0].life = -99999;
+		CHECK_THROWS(game::validate_resume_snapshot(bad_life, pack));
+
+		// Duplicate blocker ID must fail.
+		game::ResumeSnapshot bad_blk = snap;
+		bad_blk.match_state->battlefield.push_back(make_perm(6, pack.cards.front().id, 1));
+		bad_blk.match_state->next_instance_id = 7;
+		bad_blk.match_state->combat.attackers = { 5 };
+		bad_blk.match_state->combat.blocks = { rules::BlockAssignment{ 6, 5 }, rules::BlockAssignment{ 6, 5 } };
+		CHECK_THROWS(game::validate_resume_snapshot(bad_blk, pack));
+
+		// Invalid limited_run wins must fail.
+		game::ResumeSnapshot bad_lim = snap;
+		bad_lim.duel_context->kind = game::DuelResumeKind::limited;
+		world::LimitedRunState run;
+		run.stage = world::LimitedStage::gauntlet;
+		run.wins = 99;
+		bad_lim.limited_run = run;
+		CHECK_THROWS(game::validate_resume_snapshot(bad_lim, pack));
+	}
+
+	SUBCASE("ResumeSnapshot v2 round-trips PendingLandFetch continuation fields and graveyard_ids")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		game::DuelResumeContext& ctx = snap.duel_context.emplace();
+		ctx.kind = game::DuelResumeKind::campaign;
+		if (!pack.clubs.empty())
+		{
+			ctx.club_id = pack.clubs.front().id;
+			if (!pack.clubs.front().npcs.empty())
+			{
+				ctx.npc = pack.clubs.front().npcs.front();
+			}
+		}
+		rules::MatchState& ms = snap.match_state.emplace();
+		ms.phase = rules::Phase::main_1;
+		ms.turn_number = 2;
+		ms.active_player = 0;
+		ms.priority_player = 0;
+		ms.players[0].life = 18;
+		ms.players[1].life = 20;
+		ms.players[0].library = { "demo_plains" };
+		ms.players[0].graveyard = { pack.cards.front().id };
+		ms.players[0].graveyard_ids = { 12 };
+		ms.next_instance_id = 13;
+		rules::PendingLandFetch fetch;
+		fetch.player = 0;
+		fetch.available_colors = { rules::ManaColor::white };
+		fetch.after_effects = { rules::SpellEffect{ rules::EffectKind::draw_cards, 1, 0, 0, rules::EffectTarget::self, {} } };
+		fetch.after_target = rules::Target{ rules::TargetKind::player, 0 };
+		fetch.after_source_permanent_id = 0;
+		fetch.after_source_label = "Scout";
+		fetch.after_target_card_id = pack.cards.front().id;
+		ms.pending_land_fetch = fetch;
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot parsed = game::parse_resume_snapshot(json, "test_resume.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(parsed, pack));
+		REQUIRE(parsed.match_state.has_value());
+		REQUIRE(parsed.match_state->players[0].graveyard_ids == std::vector<int>{ 12 });
+		REQUIRE(parsed.match_state->pending_land_fetch.has_value());
+		CHECK(parsed.match_state->pending_land_fetch->after_effects.size() == 1u);
+		CHECK(parsed.match_state->pending_land_fetch->after_target.kind == rules::TargetKind::player);
+		CHECK(parsed.match_state->pending_land_fetch->after_source_label == "Scout");
+		CHECK(parsed.match_state->pending_land_fetch->after_target_card_id == pack.cards.front().id);
+	}
+
+	SUBCASE("world::claim_bounty triggers evaluate_achievements when passed pack")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		world::CampaignSave save;
+		save.active_bounties.resize(1);
+		save.active_bounties[0].id = "b_test";
+		save.active_bounties[0].kind = world::BountyKind::win_duels;
+		save.active_bounties[0].label = "Win 1 duel";
+		save.active_bounties[0].target_value = 1;
+		save.active_bounties[0].progress = 1;
+		save.active_bounties[0].reward_currency = 40;
+		save.active_bounties[0].completed = true;
+		save.bounties_completed = 0;
+
+		const world::BountyClaimResult res = world::claim_bounty(save, 0, &pack);
+		CHECK(res.claimed);
+		CHECK(save.bounties_completed == 1);
+		CHECK(save.currency >= 40);
+		CHECK(std::find(save.unlocked_achievement_ids.begin(), save.unlocked_achievement_ids.end(), "bounty_hunter") !=
+			save.unlocked_achievement_ids.end());
 	}
 }

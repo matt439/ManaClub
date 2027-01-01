@@ -303,7 +303,7 @@
   <div id="mc-modal" role="dialog" aria-modal="true" aria-labelledby="mc-modal-title">
     <h2 id="mc-modal-title">Deck Code</h2>
     <p id="mc-modal-hint" hidden></p>
-    <textarea id="mc-modal-textarea" rows="5" maxlength="16384" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="mc-modal-title"></textarea>
+    <textarea id="mc-modal-textarea" rows="5" maxlength="8192" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="mc-modal-title"></textarea>
     <div id="mc-modal-actions">
       <button id="mc-modal-cancel" class="mc-modal-btn" type="button">Cancel</button>
       <button id="mc-modal-submit" class="mc-modal-btn primary" type="button">Import</button>
@@ -391,7 +391,7 @@
 
   (function () {
     var MAX_SAVE_JSON_BYTES = 1024 * 1024;
-    var MAX_DECK_CODE_BYTES = 64 * 1024;
+    var MAX_DECK_CODE_BYTES = 8192;
     var EXPORT_REVOKE_DELAY_MS = 30000;
     var IDBFS_SYNC_TIMEOUT_MS = 2500;
     var SW_UPDATE_THROTTLE_MS = 60 * 1000;
@@ -420,6 +420,7 @@
     var storageBannerDismissed = false;
     var storagePersistAttempted = false;
     var storagePersisted = null;
+    var storageLowQuota = false;
     var shellIdbfsFlush = null;
 
     function stopPropagation(event) {
@@ -541,11 +542,39 @@
     }
 
     function updateStorageBanner() {
-      if (storageBannerDismissed || storagePersisted === true || !isNonStandaloneWebKit()) {
+      var nonStandaloneWebKit = isNonStandaloneWebKit();
+      var shouldWarn = (nonStandaloneWebKit && storagePersisted !== true) ||
+        storagePersisted === false ||
+        storageLowQuota;
+      if (storageBannerDismissed || !shouldWarn) {
         storageBanner.hidden = true;
         return;
       }
+      var textEl = document.getElementById("mc-storage-banner-text");
+      if (textEl) {
+        if (storageLowQuota) {
+          textEl.textContent = "Low browser storage space. Export a save backup from Settings to avoid losing progress.";
+        } else if (nonStandaloneWebKit) {
+          textEl.textContent = "Safari may clear saves after 7 days. Add to Home Screen or export a backup.";
+        } else {
+          textEl.textContent = "Browser storage is not persistent. Export a save backup from Settings regularly.";
+        }
+      }
       storageBanner.hidden = false;
+    }
+
+    function checkStorageEstimate() {
+      if (!navigator.storage || typeof navigator.storage.estimate !== "function") {
+        return Promise.resolve();
+      }
+      return navigator.storage.estimate().then(function (est) {
+        if (est && typeof est.quota === "number" && est.quota > 0) {
+          var usage = typeof est.usage === "number" ? est.usage : 0;
+          var remaining = est.quota - usage;
+          storageLowQuota = (est.quota < 20 * 1024 * 1024) || (remaining < 5 * 1024 * 1024);
+          updateStorageBanner();
+        }
+      }).catch(function () {});
     }
 
     storageDismiss.addEventListener("click", function () {
@@ -564,6 +593,7 @@
         updateStorageBanner();
         return Promise.resolve(false);
       }
+      checkStorageEstimate();
       if (storagePersisted === true) {
         return Promise.resolve(true);
       }
@@ -779,6 +809,9 @@
       var needsResume = false;
       for (var i = 0; i < devices.length; i += 1) {
         var dev = devices[i];
+        if (dev.suspended) {
+          continue;
+        }
         var state = dev.context.state;
         if (state === "interrupted" || state === "suspended") {
           if (dev.resume_pending && typeof dev.resume_pending.then === "function") {
@@ -792,7 +825,22 @@
       audioToast.hidden = !needsResume;
     }
 
+    function hookAudioUnlockApi() {
+      var audioApi = Module && Module.labradorAudio;
+      if (!audioApi || typeof audioApi.unlock !== "function" || audioApi.__mcUnlockHooked) {
+        return;
+      }
+      var origUnlock = audioApi.unlock;
+      audioApi.__mcUnlockHooked = true;
+      audioApi.unlock = function () {
+        var result = origUnlock.apply(this, arguments);
+        syncAudioMonitors();
+        return result;
+      };
+    }
+
     function syncAudioMonitors() {
+      hookAudioUnlockApi();
       var devices = getLiveAudioDevices();
       for (var i = 0; i < devices.length; i += 1) {
         var ctx = devices[i].context;
@@ -812,6 +860,7 @@
     }
 
     function unlockPausedAudioDevices() {
+      hookAudioUnlockApi();
       var audioApi = Module && Module.labradorAudio;
       if (!audioApi || typeof audioApi.unlock !== "function") {
         return;
@@ -819,6 +868,9 @@
       var devices = getLiveAudioDevices();
       for (var i = 0; i < devices.length; i += 1) {
         var dev = devices[i];
+        if (dev.suspended) {
+          continue;
+        }
         var state = dev.context.state;
         if (state === "interrupted" || state === "suspended") {
           try {
@@ -843,6 +895,8 @@
     });
     window.addEventListener("touchend", unlockPausedAudioDevices, { passive: true });
     window.addEventListener("pointerup", unlockPausedAudioDevices, { passive: true });
+    window.addEventListener("pointerdown", syncAudioMonitors, { passive: true });
+    window.addEventListener("keydown", syncAudioMonitors, { passive: true });
     document.addEventListener("visibilitychange", function () {
       syncAudioMonitors();
     });
@@ -909,7 +963,7 @@
       }
       var value = modalTextarea.value;
       if (value.length > MAX_DECK_CODE_BYTES || utf8ByteLength(value) > MAX_DECK_CODE_BYTES) {
-        showTransferToast("Pasted text is too large (max 64 KB).");
+        showTransferToast("Pasted text is too large (max 8 KB).");
         return;
       }
       var cb = activeModalSubmit;

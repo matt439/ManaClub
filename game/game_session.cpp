@@ -182,19 +182,67 @@ namespace manaclub::game
 			return;
 		}
 
+		// Preserve outgoing session state so pack switch is atomic if assets.load() fails.
+		const std::string prev_pack_id = this->model.active_pack_id;
+		const std::string prev_pack_dir = this->model.pack_dir;
+		const world::PackData prev_pack = this->model.pack;
+		const world::CampaignSave prev_save = this->model.save;
+		const bool prev_has_save = this->model.has_existing_save;
+		const bool prev_has_resume = this->model.has_resume_snapshot;
+		const bool prev_victory_shown = this->model.victory_shown_this_session;
+		const PaletteColours prev_palette = this->palette;
+		const bool prev_colorblind = colorblind_mode();
+		const std::string prev_warning = this->model.last_warning();
+
 		// Validate and load target pack, save, and resume snapshot before
 		// mutating active session state, audio, or GPU resources.
 		this->model.switch_pack(pack_id, labrador::prefers_reduced_motion());
+		this->audio.reset_bgm_state();
+		try
+		{
+			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+		}
+		catch (...)
+		{
+			this->model.active_pack_id = prev_pack_id;
+			this->model.pack_dir = prev_pack_dir;
+			this->model.pack = prev_pack;
+			this->model.save = prev_save;
+			this->model.has_existing_save = prev_has_save;
+			this->model.has_resume_snapshot = prev_has_resume;
+			this->model.victory_shown_this_session = prev_victory_shown;
+			this->palette = prev_palette;
+			set_colorblind_mode(prev_colorblind);
+			sync_clear_colour(*this->app, this->palette);
+			try
+			{
+				this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+			}
+			catch (...)
+			{
+				// Best-effort rollback of outgoing pack assets.
+			}
+			this->audio.bind_music(
+				this->assets.club_bgm(),
+				this->assets.duel_bgm(),
+				this->assets.boss_bgm(),
+				this->assets.cup_bgm(),
+				this->assets.puzzle_bgm(),
+				this->assets.victory_bgm());
+			this->apply_audio_settings();
+			this->sync_post_fx();
+			this->audio.request_bgm(BgmTrack::club);
+			if (prev_warning.empty())
+			{
+				this->model.clear_warning();
+			}
+			throw;
+		}
+
 		this->palette = build_palette(this->model.pack.palette);
 		set_colorblind_mode(this->model.save.colorblind_mode);
 		this->stop_rumble();
 		sync_clear_colour(*this->app, this->palette);
-
-		// Stop the outgoing pack's active/fading stream while still live and
-		// clear desired_track_/active_track_ before reloading assets and
-		// re-binding handles (two packs may share the same slot handle name).
-		this->audio.reset_bgm_state();
-		this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
 		this->audio.bind_music(
 			this->assets.club_bgm(),
 			this->assets.duel_bgm(),

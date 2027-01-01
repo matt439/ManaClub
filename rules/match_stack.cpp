@@ -12,28 +12,47 @@ namespace manaclub::rules
 	{
 		void move_spell_to_post_stack_zone(MatchState& state, const StackItem& item)
 		{
-			PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
 			if (item.from_flashback)
 			{
+				PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
 				ps.exile.push_back(item.card_id);
 			}
 			else
 			{
-				ps.graveyard.push_back(item.card_id);
+				push_graveyard_card(state, item.controller, item.card_id);
 			}
 		}
 
 		void move_spell_to_post_stack_zone_move(MatchState& state, StackItem& item)
 		{
-			PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
 			if (item.from_flashback)
 			{
+				PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
 				ps.exile.push_back(std::move(item.card_id));
 			}
 			else
 			{
-				ps.graveyard.push_back(std::move(item.card_id));
+				push_graveyard_card(state, item.controller, std::move(item.card_id));
 			}
+		}
+
+		std::array<int, mana_color_count> preserve_demand_for_payment(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& paying_cost) noexcept
+		{
+			std::array<int, mana_color_count> demand =
+				compute_future_demand(state, catalog, player);
+			for (std::size_t c = 0; c < mana_color_count; ++c)
+			{
+				const int pips = paying_cost.colored[c];
+				if (pips > 0)
+				{
+					demand[c] = (demand[c] > pips) ? (demand[c] - pips) : 0;
+				}
+			}
+			return demand;
 		}
 
 		void resolve_top_stack_item(MatchState& state, const CardCatalog& catalog)
@@ -883,13 +902,21 @@ namespace manaclub::rules
 				return false;
 			}
 
-			// Capture target_card_id BEFORE moving/erasing from graveyard.
+			// Resolve graveyard target to a stable unique object ID and capture
+			// target_card_id BEFORE moving/erasing from graveyard.
+			Target resolved_target = options.target;
 			std::string target_card_id;
-			if (options.target.kind == TargetKind::graveyard_card &&
-				options.target.id >= 0 &&
-				static_cast<std::size_t>(options.target.id) < current.graveyard.size())
+			if (resolved_target.kind == TargetKind::graveyard_card)
 			{
-				target_card_id = current.graveyard[static_cast<std::size_t>(options.target.id)];
+				const std::optional<std::size_t> gy_idx =
+					find_graveyard_index_by_target(current, resolved_target.id);
+				if (!gy_idx.has_value())
+				{
+					return false;
+				}
+				ensure_graveyard_ids(state, player);
+				target_card_id = current.graveyard[*gy_idx];
+				resolved_target.id = current.graveyard_ids[*gy_idx];
 			}
 
 			// Capture spell card id before mutating hand/graveyard.
@@ -897,6 +924,8 @@ namespace manaclub::rules
 			const std::string spell_name = def->name;
 			const CardType spell_type = def->type;
 			const AdditionalCostDef add_cost = def->additional_cost;
+			const std::array<int, mana_color_count> preserve_demand =
+				preserve_demand_for_payment(state, catalog, player, total_cost);
 
 			// Now commit mana taps and payment.
 			for (const PlannedLandTap& tap : *tap_plan)
@@ -912,15 +941,14 @@ namespace manaclub::rules
 					}
 				}
 			}
-			(void)current.mana_pool.pay(total_cost);
+			(void)current.mana_pool.pay(total_cost, preserve_demand);
 			current.manual_tapped_lands.clear();
 			current.manual_tapped_colors.clear();
 
 			// Remove spell from its source zone and pay additional discard cost if required.
 			if (is_flashback)
 			{
-				current.graveyard.erase(
-					current.graveyard.begin() + static_cast<std::ptrdiff_t>(zone_index));
+				(void)erase_graveyard_card(state, player, zone_index);
 			}
 			if (add_cost.kind == AdditionalCostKind::discard_card)
 			{
@@ -953,7 +981,7 @@ namespace manaclub::rules
 						append_log(state,
 							player_label(player) + " discards " + card_label(catalog, current.hand[idx]) +
 							" (cost)");
-						current.graveyard.push_back(std::move(current.hand[idx]));
+						push_graveyard_card(state, player, std::move(current.hand[idx]));
 					}
 					current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(idx));
 				}
@@ -1008,7 +1036,7 @@ namespace manaclub::rules
 						" (cost)");
 					if (!it->is_token)
 					{
-						current.graveyard.push_back(std::move(it->card_id));
+						push_graveyard_card(state, player, std::move(it->card_id));
 					}
 					state.battlefield.erase(it);
 					cost_death_triggers.push_back(std::move(died));
@@ -1023,7 +1051,7 @@ namespace manaclub::rules
 			item.stack_id = state.next_stack_id++;
 			item.card_id = std::move(spell_card_id);
 			item.controller = player;
-			item.target = options.target;
+			item.target = resolved_target;
 			item.secondary_target = options.secondary_target;
 			item.target_card_id = std::move(target_card_id);
 			item.chosen_x = options.chosen_x;
@@ -1051,13 +1079,15 @@ namespace manaclub::rules
 				std::vector<TriggerSource> cast_triggers;
 				collect_event_triggers_for_player(
 					state, catalog, player, TriggerEvent::when_cast_noncreature, cast_triggers);
-				for (const Permanent& perm : state.battlefield)
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				for (const SnapshotEntry& entry : snap.entries())
 				{
+					const Permanent& perm = *entry.perm;
 					if (perm.controller != player)
 					{
 						continue;
 					}
-					if (effective_keywords(state, perm, catalog).has(Keyword::prowess))
+					if (entry.keywords.has(Keyword::prowess))
 					{
 						if (state.triggers_queued_this_turn >= max_triggers_per_turn)
 						{
@@ -1194,6 +1224,8 @@ namespace manaclub::rules
 			return false;
 		}
 
+		const std::array<int, mana_color_count> preserve_demand =
+			preserve_demand_for_payment(state, catalog, player, *def->cycling_cost);
 		for (const PlannedLandTap& tap : *tap_plan)
 		{
 			Permanent* land = find_permanent(state, tap.instance_id);
@@ -1207,13 +1239,14 @@ namespace manaclub::rules
 				}
 			}
 		}
-		(void)current.mana_pool.pay(*def->cycling_cost);
+		(void)current.mana_pool.pay(*def->cycling_cost, preserve_demand);
 		current.manual_tapped_lands.clear();
 		current.manual_tapped_colors.clear();
 
 		const std::string name = def->name;
-		current.graveyard.push_back(std::move(current.hand[hand_index]));
+		std::string cycled = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+		push_graveyard_card(state, player, std::move(cycled));
 		draw_card(state, player);
 		++state.total_cyclings[static_cast<std::size_t>(player)];
 		state.consecutive_passes = 0;
@@ -1310,6 +1343,25 @@ namespace manaclub::rules
 			return false;
 		}
 		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		ManaPool sim_pool = current.mana_pool;
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			const Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					sim_pool.add(tap.color, 1);
+				}
+			}
+		}
+		if (!sim_pool.can_pay(equip_def->equip_cost))
+		{
+			return false;
+		}
+		const std::array<int, mana_color_count> preserve_demand =
+			preserve_demand_for_payment(state, catalog, player, equip_def->equip_cost);
 		for (const PlannedLandTap& tap : *tap_plan)
 		{
 			Permanent* land = find_permanent(state, tap.instance_id);
@@ -1323,7 +1375,7 @@ namespace manaclub::rules
 				}
 			}
 		}
-		if (!current.mana_pool.pay(equip_def->equip_cost))
+		if (!current.mana_pool.pay(equip_def->equip_cost, preserve_demand))
 		{
 			return false;
 		}
@@ -1509,6 +1561,25 @@ namespace manaclub::rules
 			return false;
 		}
 		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		ManaPool sim_pool = current.mana_pool;
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			const Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					sim_pool.add(tap.color, 1);
+				}
+			}
+		}
+		if (!sim_pool.can_pay(total_cost))
+		{
+			return false;
+		}
+		const std::array<int, mana_color_count> preserve_demand =
+			preserve_demand_for_payment(state, catalog, player, total_cost);
 		for (const PlannedLandTap& tap : *tap_plan)
 		{
 			Permanent* land = find_permanent(state, tap.instance_id);
@@ -1522,7 +1593,7 @@ namespace manaclub::rules
 				}
 			}
 		}
-		if (!current.mana_pool.pay(total_cost))
+		if (!current.mana_pool.pay(total_cost, preserve_demand))
 		{
 			return false;
 		}
@@ -1547,11 +1618,16 @@ namespace manaclub::rules
 		}
 
 		std::string target_card_id;
-		if (target.kind == TargetKind::graveyard_card &&
-			target.id >= 0 &&
-			static_cast<std::size_t>(target.id) < current.graveyard.size())
+		if (target.kind == TargetKind::graveyard_card)
 		{
-			target_card_id = current.graveyard[static_cast<std::size_t>(target.id)];
+			const std::optional<std::size_t> gy_idx =
+				find_graveyard_index_by_target(current, target.id);
+			if (gy_idx.has_value())
+			{
+				ensure_graveyard_ids(state, player);
+				target_card_id = current.graveyard[*gy_idx];
+				target.id = current.graveyard_ids[*gy_idx];
+			}
 		}
 
 		std::vector<TriggerSource> death_triggers;
@@ -1576,7 +1652,7 @@ namespace manaclub::rules
 				}
 				if (!it->is_token)
 				{
-					current.graveyard.push_back(std::move(it->card_id));
+					push_graveyard_card(state, player, std::move(it->card_id));
 				}
 				state.battlefield.erase(it);
 			}
@@ -1641,8 +1717,9 @@ namespace manaclub::rules
 			return false;
 		}
 
-		current.graveyard.push_back(std::move(current.hand[hand_index]));
+		std::string discarded = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+		push_graveyard_card(state, player, std::move(discarded));
 
 		if (current.hand.size() <= max_hand_size)
 		{

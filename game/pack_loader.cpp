@@ -3229,9 +3229,46 @@ namespace manaclub::game
 		return read_active_pack_file(join_path(content_root, "active_pack.json"));
 	}
 
+	namespace
+	{
+		void write_persisted_active_pack_to_path(
+			std::string_view pack_id,
+			const std::string& path,
+			bool sync_user_dir)
+		{
+			if (!world::is_valid_slug(pack_id))
+			{
+				throw std::runtime_error(
+					"Invalid active_pack id '" + std::string(pack_id) +
+					"': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+					std::to_string(world::max_slug_length) + " chars).");
+			}
+			labrador::JsonWriter writer(true);
+			writer.begin_object();
+			writer.key("active_pack");
+			writer.string(pack_id);
+			writer.end_object();
+			write_json_file_atomic_hardened(path, writer.finish());
+			if (sync_user_dir)
+			{
+				labrador::sync_user_save_directory();
+			}
+		}
+	}
+
 	std::string persisted_active_pack_path()
 	{
-		return labrador::user_save_directory("ManaClub") + "active_pack.json";
+		return persisted_active_pack_path(labrador::user_save_directory("ManaClub"));
+	}
+
+	std::string persisted_active_pack_path(std::string_view dir)
+	{
+		if (dir.empty() || dir.find('\0') != std::string_view::npos)
+		{
+			throw std::invalid_argument(
+				"persisted_active_pack directory must be non-empty without NUL bytes.");
+		}
+		return join_path(std::string(dir), "active_pack.json");
 	}
 
 	std::string read_persisted_active_pack_id()
@@ -3239,23 +3276,23 @@ namespace manaclub::game
 		return read_active_pack_file(persisted_active_pack_path());
 	}
 
+	std::string read_persisted_active_pack_id(std::string_view dir)
+	{
+		return read_active_pack_file(persisted_active_pack_path(dir));
+	}
+
 	void write_persisted_active_pack_id(std::string_view pack_id)
 	{
-		if (!world::is_valid_slug(pack_id))
-		{
-			throw std::runtime_error(
-				"Invalid active_pack id '" + std::string(pack_id) +
-				"': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
-				std::to_string(world::max_slug_length) + " chars).");
-		}
-		labrador::JsonWriter writer(true);
-		writer.begin_object();
-		writer.key("active_pack");
-		writer.string(pack_id);
-		writer.end_object();
-		const std::string path = persisted_active_pack_path();
-		write_json_file_atomic_hardened(path, writer.finish());
-		labrador::sync_user_save_directory();
+		write_persisted_active_pack_to_path(
+			pack_id, persisted_active_pack_path(), true);
+	}
+
+	void write_persisted_active_pack_id(
+		std::string_view pack_id,
+		std::string_view dir)
+	{
+		write_persisted_active_pack_to_path(
+			pack_id, persisted_active_pack_path(dir), false);
 	}
 
 	std::vector<StagedPackInfo> discover_staged_packs(

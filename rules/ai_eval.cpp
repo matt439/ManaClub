@@ -1071,7 +1071,9 @@ namespace manaclub::rules
 			bool is_flashback,
 			int spell_score,
 			int& out_sac_perm_id,
-			std::optional<std::size_t>& out_disc_hand_index) noexcept
+			std::optional<std::size_t>& out_disc_hand_index,
+			const Target& exclude_target,
+			const Target& exclude_secondary_target) noexcept
 		{
 			out_sac_perm_id = 0;
 			out_disc_hand_index.reset();
@@ -1082,7 +1084,13 @@ namespace manaclub::rules
 			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
 			if (def.additional_cost.kind == AdditionalCostKind::sacrifice_creature)
 			{
+				const int exclude_perm_id_1 =
+					(exclude_target.kind == TargetKind::permanent) ? exclude_target.id : 0;
+				const int exclude_perm_id_2 =
+					(exclude_secondary_target.kind == TargetKind::permanent) ? exclude_secondary_target.id : 0;
+				const int req = std::max(1, def.additional_cost.count);
 				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				int non_excluded_count = 0;
 				int best_id = -1;
 				int lowest_val = 1000000;
 				for (const SnapshotEntry& entry : snap.entries())
@@ -1091,6 +1099,12 @@ namespace manaclub::rules
 					{
 						continue;
 					}
+					if ((exclude_perm_id_1 > 0 && entry.perm->instance_id == exclude_perm_id_1) ||
+						(exclude_perm_id_2 > 0 && entry.perm->instance_id == exclude_perm_id_2))
+					{
+						continue;
+					}
+					++non_excluded_count;
 					int val = creature_value(entry);
 					if (entry.perm->is_token)
 					{
@@ -1102,7 +1116,7 @@ namespace manaclub::rules
 						best_id = entry.perm->instance_id;
 					}
 				}
-				if (best_id <= 0)
+				if (best_id <= 0 || non_excluded_count < req)
 				{
 					return false;
 				}
@@ -1167,6 +1181,22 @@ namespace manaclub::rules
 				return true;
 			}
 			return false;
+		}
+
+		bool choose_additional_cost_options(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			const CardDef& def,
+			std::size_t zone_index,
+			bool is_flashback,
+			int spell_score,
+			int& out_sac_perm_id,
+			std::optional<std::size_t>& out_disc_hand_index) noexcept
+		{
+			return choose_additional_cost_options(
+				state, catalog, ai_player, def, zone_index, is_flashback, spell_score,
+				out_sac_perm_id, out_disc_hand_index, Target{}, Target{});
 		}
 	}
 

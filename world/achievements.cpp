@@ -22,13 +22,16 @@ namespace manaclub::world
 
 		bool matches_modifier(
 			const ProgressionPredicate& pred,
-			rules::DuelModifier actual) noexcept
+			rules::DuelModifier actual,
+			rules::ModifierFlags actual_flags) noexcept
 		{
+			rules::ModifierFlags combined = actual_flags;
+			combined.add(actual);
 			if (pred.modifier.has_value())
 			{
-				return actual == *pred.modifier;
+				return combined.has(*pred.modifier);
 			}
-			return actual != rules::DuelModifier::none;
+			return !combined.empty();
 		}
 
 		bool is_builtin_achievement_satisfied(
@@ -398,7 +401,7 @@ namespace manaclub::world
 				: 0;
 		case PredicateMetric::win_with_modifier:
 			return (ctx.has_duel_report && ctx.won_last_duel &&
-				matches_modifier(pred, ctx.last_modifier)) ? 1 : 0;
+				matches_modifier(pred, ctx.last_modifier, ctx.last_modifiers)) ? 1 : 0;
 		case PredicateMetric::win_with_color:
 			if (!ctx.has_duel_report || !ctx.won_last_duel || !pred.color.has_value())
 			{
@@ -422,7 +425,7 @@ namespace manaclub::world
 			return contains_string(ctx.earned_badge_club_ids, pred.club_id) ? 1 : 0;
 		case PredicateMetric::defeat_club_with_modifier:
 			if (!ctx.has_duel_report || !ctx.won_last_duel ||
-				!matches_modifier(pred, ctx.last_modifier))
+				!matches_modifier(pred, ctx.last_modifier, ctx.last_modifiers))
 			{
 				return 0;
 			}

@@ -188,6 +188,8 @@ namespace manaclub::game
 		explicit DeckBuilderState(std::shared_ptr<GameSession> session);
 
 		void init() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;

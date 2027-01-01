@@ -5,6 +5,7 @@
 #include "engine/math/rectanglef.h"
 #include "engine/math/rectanglei.h"
 #include "engine/math/vector2f.h"
+#include "engine/math/vector2i.h"
 #include "engine/render/camera.h"
 #include "engine/render/colour.h"
 #include "engine/render/render_resources.h"
@@ -109,6 +110,16 @@ namespace manaclub::game
 
 	using PointerUnwarpFn = labrador::Vector2F(*)(const labrador::Vector2F&, const void*);
 	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
+
+	labrador::Vector2F screen_to_world(
+		const labrador::Vector2F& raw_screen,
+		const labrador::Camera& camera,
+		const labrador::Viewport& viewport) noexcept;
+
+	labrador::Vector2F screen_to_world(
+		const labrador::Vector2I& raw_screen,
+		const labrador::Camera& camera,
+		const labrador::Viewport& viewport) noexcept;
 
 	void draw_foil_shimmer(
 		labrador::DrawList& list,

@@ -1530,6 +1530,22 @@ namespace manaclub::game
 		}
 	}
 
+	void DeckBuilderState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void DeckBuilderState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
+	}
+
 	void DeckBuilderState::refresh_view()
 	{
 		const PortraitView view = this->session_->portrait_view();
@@ -2505,6 +2521,15 @@ namespace manaclub::game
 		const rules::CardDef* card = world::find_card(this->session_->pack, card_id);
 		if (deck == nullptr || card == nullptr)
 		{
+			return;
+		}
+		const int max_deck_cards = world::max_total_deck_cards(this->session_->pack);
+		if (this->total_count_ >= max_deck_cards)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				"Deck full (" + std::to_string(max_deck_cards) + "/" +
+				std::to_string(max_deck_cards) + ")");
 			return;
 		}
 
@@ -5122,6 +5147,7 @@ namespace manaclub::game
 		const labrador::RenderResources& resources) const
 	{
 		const PaletteColours pal = this->session_->effective_palette();
+		const int max_deck_cards = world::max_total_deck_cards(this->session_->pack);
 		const bool sb_mode = (this->mode_ == ListMode::sideboard);
 		for (const LandTileLayout& tile : this->land_tiles_)
 		{
@@ -5137,7 +5163,7 @@ namespace manaclub::game
 			const bool can_add = sb_mode
 				? (this->sideboard_count_ < static_cast<int>(world::max_sideboard_cards) &&
 					count < max_basic_land_copies)
-				: (count < max_basic_land_copies);
+				: (this->total_count_ < max_deck_cards && count < max_basic_land_copies);
 			const labrador::Colour accent = card_accent_colour(*card, pal);
 			draw_panel(list, tile.tile_rect, sb_mode ? pal.accent : pal.border, pal.panel, 1.5f);
 
@@ -5293,6 +5319,7 @@ namespace manaclub::game
 			const std::size_t start = this->page_ * rows_per_page;
 			const std::size_t end = std::min(start + rows_per_page, this->filtered_card_ids_.size());
 			const int max_copies = std::max(1, this->session_->pack.max_copies_per_card);
+			const int max_deck_cards = world::max_total_deck_cards(this->session_->pack);
 
 			for (std::size_t i = start; i < end; ++i)
 			{
@@ -5386,10 +5413,13 @@ namespace manaclub::game
 
 				if (card->type != rules::CardType::land)
 				{
+					const float meta_w = measure_ui_text(
+						resources, this->session_->small_font, meta_text, list.camera().scale).x;
+					const float mana_max_w = std::max(12.0f, 156.0f - meta_w);
 					draw_mana_cost(
 						list, resources, this->session_->small_font,
 						row.x + 171.0f, row.y + 28.0f,
-						card->cost, pal, 4.0f);
+						card->cost, pal, 4.0f, mana_max_w, card->has_x_cost);
 				}
 				else
 				{
@@ -5430,11 +5460,12 @@ namespace manaclub::game
 				}
 				else
 				{
-					const bool sb_space = !sb_mode ||
-						(this->sideboard_count_ < static_cast<int>(world::max_sideboard_cards));
+					const bool deck_space = sb_mode
+						? (this->sideboard_count_ < static_cast<int>(world::max_sideboard_cards))
+						: (this->total_count_ < max_deck_cards);
 					const bool can_add = is_land
-						? (sb_space && shown_count < max_basic_land_copies)
-						: (!unowned && sb_space && (in_deck + in_sb) < std::min(owned, max_copies));
+						? (deck_space && shown_count < max_basic_land_copies)
+						: (!unowned && deck_space && (in_deck + in_sb) < std::min(owned, max_copies));
 					const std::string count_label = is_land
 						? (std::to_string(shown_count) + "/INF")
 						: (std::to_string(shown_count) + "/" + std::to_string(owned));
@@ -5688,7 +5719,7 @@ namespace manaclub::game
 					{
 						draw_mana_cost(list, resources, small,
 							row.x + row.width - 4.0f, row.y + row.height * 0.5f,
-							def->cost, pal, 4.0f);
+							def->cost, pal, 4.0f, 64.0f, def->has_x_cost);
 					}
 				}
 				else

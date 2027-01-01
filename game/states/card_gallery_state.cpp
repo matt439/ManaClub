@@ -103,8 +103,6 @@ namespace manaclub::game
 			const labrador::Mouse& mouse,
 			const labrador::Gamepads* gamepads,
 			const PointerSnapshot& ptr,
-			const labrador::Camera& camera,
-			const labrador::Viewport& viewport,
 			const labrador::RectangleF& focal_rect) noexcept
 		{
 			if (gamepads != nullptr)
@@ -130,13 +128,15 @@ namespace manaclub::game
 
 			const bool ptr_down = ptr.pressed || ptr.held || ptr.released;
 			const labrador::Vector2I raw_mouse = mouse.position();
-			if (!ptr_down && raw_mouse.x == 0 && raw_mouse.y == 0)
+			if (!ptr_down &&
+				((raw_mouse.x == 0 && raw_mouse.y == 0) ||
+					(ptr.pos.x == 0.0f && ptr.pos.y == 0.0f)))
 			{
 				return labrador::Vector2F::zero;
 			}
-			const labrador::Vector2F world_pos = ptr_down
-				? ptr.pos
-				: camera.world_position(raw_mouse, viewport);
+			// PointerTracker::update() transforms both active and hover positions
+			// through screen_to_world() (including post-FX pointer unwarping).
+			const labrador::Vector2F world_pos = ptr.pos;
 			if (!std::isfinite(world_pos.x) || !std::isfinite(world_pos.y))
 			{
 				return labrador::Vector2F::zero;
@@ -193,6 +193,22 @@ namespace manaclub::game
 		this->refresh_collection_summary();
 		this->rebuild_filtered_list();
 		this->session_->announce_accessibility("Card Gallery. " + this->collection_line_, false);
+	}
+
+	void CardGalleryState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void CardGalleryState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void CardGalleryState::refresh_view()
@@ -945,8 +961,6 @@ namespace manaclub::game
 			*this->session_->app->mouse(),
 			this->session_->app->gamepads(),
 			ptr,
-			this->camera_,
-			this->viewport_,
 			focal);
 		const float alpha = 1.0f - std::exp(-12.0f * std::clamp(dt, 0.0f, 0.1f));
 		this->foil_tilt_.x += (target.x - this->foil_tilt_.x) * alpha;
@@ -1718,20 +1732,6 @@ namespace manaclub::game
 				this->focus_pulse_,
 				reduce_motion,
 				this->foil_tilt_);
-
-			if (foiled)
-			{
-				const float frame_y = 76.0f + mid_eh;
-				draw_foil_shimmer(
-					list,
-					labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
-					this->focus_pulse_,
-					reduce_motion,
-					this->foil_tilt_);
-				const labrador::RectangleF foil_badge(220.0f, frame_y + 306.0f, 44.0f, 14.0f);
-				draw_panel(list, foil_badge, palette.text, palette.accent, 1.0f);
-				draw_centered_text(list, resources, small_font, foil_badge, "FOIL", contrasting_ink(palette.accent));
-			}
 
 			// Prominent owned status badge pill + quick CRAFT / SALVAGE bar.
 			if (this->current_is_land_)

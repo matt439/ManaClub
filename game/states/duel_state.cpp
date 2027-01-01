@@ -16,6 +16,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -2072,8 +2074,9 @@ namespace manaclub::game
 		else if (this->session_->app != nullptr && this->session_->app->mouse() != nullptr &&
 			this->camera_.scale > 0.0f && std::isfinite(this->camera_.scale))
 		{
-			const labrador::Vector2F mouse_world = this->camera_.world_position(
+			const labrador::Vector2F mouse_world = screen_to_world(
 				this->session_->app->mouse()->position(),
+				this->camera_,
 				this->viewport_);
 			if (std::isfinite(mouse_world.x) && std::isfinite(mouse_world.y) &&
 				mouse_world.x >= 0.0f && mouse_world.x <= logical_width &&
@@ -2169,22 +2172,25 @@ namespace manaclub::game
 		}
 		auto describe_paged_focus = [](std::string_view prefix, const PagedListModalState& ls, int per_page, std::size_t item_count, auto&& describe_row) -> std::string
 		{
+			const PagedListVisibleRange range = compute_paged_list_range(item_count, per_page, ls.page);
+			const std::string page_suffix = (range.pages > 1)
+				? (", page " + std::to_string(range.page + 1) + " of " + std::to_string(range.pages))
+				: std::string{};
 			switch (ls.focus)
 			{
-			case PagedListFocus::tab_you: return std::string(prefix) + ": Your tab";
-			case PagedListFocus::tab_opp: return std::string(prefix) + ": Opponent tab";
-			case PagedListFocus::prev: return std::string(prefix) + ": Previous page";
-			case PagedListFocus::next: return std::string(prefix) + ": Next page";
+			case PagedListFocus::tab_you: return std::string(prefix) + ": Your tab" + page_suffix;
+			case PagedListFocus::tab_opp: return std::string(prefix) + ": Opponent tab" + page_suffix;
+			case PagedListFocus::prev: return std::string(prefix) + ": Previous page" + page_suffix;
+			case PagedListFocus::next: return std::string(prefix) + ": Next page" + page_suffix;
 			case PagedListFocus::close: return std::string(prefix) + ": Close";
 			case PagedListFocus::row:
 			{
-				const PagedListVisibleRange range = compute_paged_list_range(item_count, per_page, ls.page);
 				if (range.count <= 0)
 				{
 					return std::string(prefix) + ": Empty";
 				}
 				const std::size_t offset = range.start + static_cast<std::size_t>(std::clamp(ls.cursor, 0, range.count - 1));
-				return describe_row(offset);
+				return describe_row(offset) + page_suffix;
 			}
 			}
 			return std::string(prefix);
@@ -3062,6 +3068,22 @@ namespace manaclub::game
 		this->request_duel_bgm();
 		this->mark_view_cache_dirty();
 		this->refresh_view_cache();
+	}
+
+	void DuelState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void DuelState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
 	}
 
 	void DuelState::on_resume()
@@ -4073,7 +4095,7 @@ namespace manaclub::game
 				play_hit = true;
 				any_combat_hit = true;
 				this->vfx_.trigger_shake(std::min(5.0f, 1.5f + static_cast<float>(-delta) * 0.5f), 0.22f, reduce_motion);
-				this->vfx_.spawn_burst(plr_life_fx, pal.danger, 8, 52.0f);
+				this->vfx_.spawn_burst(plr_life_fx, pal.danger, 8, 52.0f, reduce_motion);
 				this->vfx_.spawn_clash_ring(plr_life_fx, pal.danger, 0.24f, 24.0f, reduce_motion);
 				if (!combat_dmg_transition)
 				{
@@ -4091,7 +4113,7 @@ namespace manaclub::game
 			}
 			else
 			{
-				this->vfx_.spawn_burst(plr_life_fx, pal.success, 6, 40.0f);
+				this->vfx_.spawn_burst(plr_life_fx, pal.success, 6, 40.0f, reduce_motion);
 				if (new_log_has_lifelink)
 				{
 					this->vfx_.spawn_lifelink_stream(
@@ -4130,7 +4152,7 @@ namespace manaclub::game
 				play_hit = true;
 				any_combat_hit = true;
 				this->vfx_.trigger_shake(std::min(5.0f, 1.5f + static_cast<float>(-delta) * 0.5f), 0.22f, reduce_motion);
-				this->vfx_.spawn_burst(opp_life_fx, pal.danger, 8, 52.0f);
+				this->vfx_.spawn_burst(opp_life_fx, pal.danger, 8, 52.0f, reduce_motion);
 				this->vfx_.spawn_clash_ring(opp_life_fx, pal.danger, 0.24f, 24.0f, reduce_motion);
 				if (!combat_dmg_transition)
 				{
@@ -4148,7 +4170,7 @@ namespace manaclub::game
 			}
 			else
 			{
-				this->vfx_.spawn_burst(opp_life_fx, pal.success, 6, 40.0f);
+				this->vfx_.spawn_burst(opp_life_fx, pal.success, 6, 40.0f, reduce_motion);
 				if (new_log_has_lifelink)
 				{
 					this->vfx_.spawn_lifelink_stream(
@@ -10452,11 +10474,26 @@ namespace manaclub::game
 			{
 				vc.x_preview_land_count = this->target_flow_.auto_tap_preview(
 					this->match_, this->catalog_, this->human_seat(), this->selected_hand_index_).size();
-				rules::ManaCost base = (pc.from_graveyard && def->flashback_cost.has_value())
-					? *def->flashback_cost
-					: def->cost;
-				base.generic += pc.chosen_x;
-				vc.x_cost_line = "Cost: " + rules::format_mana_cost(base) +
+				// Matches DuelTargetFlow::compute_total_cast_cost() (private in duel_target_flow.h):
+				// apply flashback base cost, overflow-safe X addition, cost modifiers, and Ward taxes.
+				rules::CardDef effective_def = *def;
+				if (pc.from_graveyard && def->flashback_cost.has_value())
+				{
+					effective_def.cost = *def->flashback_cost;
+				}
+				const int extra_x = std::max(0, pc.chosen_x);
+				if (extra_x > 0)
+				{
+					const std::int64_t generic_sum =
+						static_cast<std::int64_t>(effective_def.cost.generic) +
+						static_cast<std::int64_t>(extra_x);
+					effective_def.cost.generic = static_cast<int>(
+						std::min<std::int64_t>(generic_sum, std::numeric_limits<int>::max()));
+				}
+				const rules::ManaCost total_cost = rules::effective_cast_cost(
+					this->match_, this->catalog_, this->human_seat(), effective_def,
+					pc.primary_target, pc.secondary_target);
+				vc.x_cost_line = "Cost: " + rules::format_mana_cost(total_cost) +
 					" | Auto-tap: " + std::to_string(vc.x_preview_land_count) + " land(s)";
 			}
 		}
@@ -11785,6 +11822,7 @@ namespace manaclub::game
 				cam_scale,
 				this->match_.priority_player == this->human_seat(),
 				p0.phase_stops,
+				this->is_spectator_mode(),
 			});
 
 		auto draw_slot_overlays = [&](int controller, std::size_t begin_idx, std::size_t end_idx)
@@ -11921,6 +11959,8 @@ namespace manaclub::game
 				vc.undo_refund_color,
 				this->focus_pulse_,
 				this->session_->save.reduce_motion,
+				vc.opp_emblem_count,
+				this->is_spectator_mode(),
 			});
 
 		// === Player Status Strip ===

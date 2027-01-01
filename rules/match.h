@@ -305,6 +305,8 @@ namespace manaclub::rules
 		int after_source_permanent_id = 0;
 		std::string after_source_label;
 		std::string after_target_card_id;
+		std::string source_card_id{};
+		bool is_spell = false;
 	};
 
 	struct PendingDiscard
@@ -317,6 +319,8 @@ namespace manaclub::rules
 		int after_source_permanent_id = 0;
 		std::string after_source_label{};
 		std::string after_target_card_id{};
+		std::string source_card_id{};
+		bool is_spell = false;
 	};
 
 	struct PendingSacrifice
@@ -329,6 +333,8 @@ namespace manaclub::rules
 		int after_source_permanent_id = 0;
 		std::string after_source_label{};
 		std::string after_target_card_id{};
+		std::string source_card_id{};
+		bool is_spell = false;
 	};
 
 	struct PendingLandFetch
@@ -341,6 +347,8 @@ namespace manaclub::rules
 		int after_source_permanent_id = 0;
 		std::string after_source_label{};
 		std::string after_target_card_id{};
+		std::string source_card_id{};
+		bool is_spell = false;
 	};
 
 	struct PendingTrigger

@@ -4335,11 +4335,17 @@ namespace manaclub::world
 						}
 					}
 				}
-				if (pack.has_tutorial && !pack.tutorial.tutor_npc.portrait.empty())
+				if (pack.has_tutorial)
 				{
-					portrait_refs.insert(pack.tutorial.tutor_npc.portrait);
-					npc_entity_refs.emplace_back(
-						pack.tutorial.tutor_npc.id, pack.tutorial.tutor_npc.portrait);
+					const std::string& tutor_portrait = !pack.tutorial.tutor_npc.portrait.empty()
+						? pack.tutorial.tutor_npc.portrait
+						: pack.tutorial.tutor_npc.id;
+					if (!tutor_portrait.empty())
+					{
+						portrait_refs.insert(tutor_portrait);
+						npc_entity_refs.emplace_back(
+							pack.tutorial.tutor_npc.id, tutor_portrait);
+					}
 				}
 				for (const RivalArcDef& arc : pack.rival_arcs)
 				{
@@ -4410,6 +4416,14 @@ namespace manaclub::world
 						overworld_refs.insert(st);
 						overworld_entity_refs.emplace_back(st, st);
 					}
+					// Optional Hub visitor frames (fallback to NPC frames if absent).
+					constexpr const char* visitor_frames[] = {
+						"visitor_club_scout", "visitor_card_trader"
+					};
+					for (const char* vis : visitor_frames)
+					{
+						overworld_refs.insert(vis);
+					}
 					for (const ClubDef& club : pack.clubs)
 					{
 						if (club.room.has_value())
@@ -4433,6 +4447,18 @@ namespace manaclub::world
 								overworld_entity_refs.emplace_back(prop.id, prop.sprite_key);
 							}
 						}
+					}
+					for (const CosmeticDef& cosmetic : pack.cosmetics)
+					{
+						if (cosmetic.kind == CosmeticKind::playmat && !cosmetic.art_key.empty())
+						{
+							overworld_refs.insert(cosmetic.art_key);
+							overworld_entity_refs.emplace_back(cosmetic.id, cosmetic.art_key);
+						}
+					}
+					if (!pack.icon.empty())
+					{
+						overworld_refs.insert(pack.icon);
 					}
 				}
 				check_sprite_sheet_usage(

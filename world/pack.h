@@ -23,6 +23,7 @@ namespace manaclub::world
 	inline constexpr std::size_t max_slug_length = 64;
 	inline constexpr std::size_t max_tutorial_hint_length = 46;
 	inline constexpr int max_total_deck_cards_cap = 10000;
+	inline constexpr std::size_t max_pending_bonus_boosters = 4096;
 
 	enum class PackDiagnosticSeverity : std::uint8_t
 	{

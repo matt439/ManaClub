@@ -69,15 +69,13 @@ namespace manaclub::world
 			case rules::Phase::upkeep:
 			case rules::Phase::main_1:
 			case rules::Phase::combat_attackers:
-			// Demo puzzle pz_easy_blockers_tempo migrated to main_2; keep combat_blockers
-			// accepted so custom packs can still start in Declare Blockers.
-			case rules::Phase::combat_blockers:
 			case rules::Phase::main_2:
 			case rules::Phase::end:
 				return true;
 			case rules::Phase::mulligan:
 			case rules::Phase::untap:
 			case rules::Phase::draw:
+			case rules::Phase::combat_blockers:
 			case rules::Phase::combat_first_strike_damage:
 			case rules::Phase::combat_damage:
 			case rules::Phase::cleanup:

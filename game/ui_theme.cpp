@@ -333,38 +333,6 @@ namespace manaclub::game
 			list.draw_polygon(std::span<const labrador::Vector2F>(pts.data(), n), colour);
 		}
 
-		labrador::Vector2F screen_to_world(
-			const labrador::Vector2F& raw_screen,
-			const labrador::Camera& camera,
-			const labrador::Viewport& viewport) noexcept
-		{
-			const labrador::Vector2F unwarped =
-				(g_pointer_unwarp_fn != nullptr)
-					? g_pointer_unwarp_fn(raw_screen, g_pointer_unwarp_ctx)
-					: raw_screen;
-			const labrador::Vector2I px(
-				static_cast<int>(std::lround(unwarped.x)),
-				static_cast<int>(std::lround(unwarped.y)));
-			return camera.world_position(px, viewport);
-		}
-
-		labrador::Vector2F screen_to_world(
-			const labrador::Vector2I& raw_screen,
-			const labrador::Camera& camera,
-			const labrador::Viewport& viewport) noexcept
-		{
-			if (g_pointer_unwarp_fn == nullptr)
-			{
-				return camera.world_position(raw_screen, viewport);
-			}
-			return screen_to_world(
-				labrador::Vector2F(
-					static_cast<float>(raw_screen.x),
-					static_cast<float>(raw_screen.y)),
-				camera,
-				viewport);
-		}
-
 		float snap_to_device_pixel(float coord, float camera_scale) noexcept
 		{
 			if (camera_scale > 0.0f && std::isfinite(camera_scale))
@@ -725,6 +693,38 @@ namespace manaclub::game
 	{
 		g_pointer_unwarp_fn = fn;
 		g_pointer_unwarp_ctx = ctx;
+	}
+
+	labrador::Vector2F screen_to_world(
+		const labrador::Vector2F& raw_screen,
+		const labrador::Camera& camera,
+		const labrador::Viewport& viewport) noexcept
+	{
+		const labrador::Vector2F unwarped =
+			(g_pointer_unwarp_fn != nullptr)
+				? g_pointer_unwarp_fn(raw_screen, g_pointer_unwarp_ctx)
+				: raw_screen;
+		const labrador::Vector2I px(
+			static_cast<int>(std::lround(unwarped.x)),
+			static_cast<int>(std::lround(unwarped.y)));
+		return camera.world_position(px, viewport);
+	}
+
+	labrador::Vector2F screen_to_world(
+		const labrador::Vector2I& raw_screen,
+		const labrador::Camera& camera,
+		const labrador::Viewport& viewport) noexcept
+	{
+		if (g_pointer_unwarp_fn == nullptr)
+		{
+			return camera.world_position(raw_screen, viewport);
+		}
+		return screen_to_world(
+			labrador::Vector2F(
+				static_cast<float>(raw_screen.x),
+				static_cast<float>(raw_screen.y)),
+			camera,
+			viewport);
 	}
 
 	void draw_foil_shimmer(

@@ -708,7 +708,7 @@ namespace manaclub::game::codec
 	struct MemberPointerTraits<Value Struct::*>
 	{
 		using StructType = Struct;
-		using value_type = Value;
+		using ValueType = Value;
 	};
 
 	template <typename T>
@@ -765,9 +765,9 @@ namespace manaclub::game::codec
 	struct Field
 	{
 		using StructType = Struct;
-		using value_type = typename MemberPointerTraits<decltype(MemberPtr)>::value_type;
-		using WriteFn = void(*)(labrador::JsonWriter&, std::string_view, const value_type&);
-		using ReadFn = void(*)(const labrador::JsonValue&, const char*, value_type&, int);
+		using ValueType = typename MemberPointerTraits<decltype(MemberPtr)>::ValueType;
+		using WriteFn = void(*)(labrador::JsonWriter&, std::string_view, const ValueType&);
+		using ReadFn = void(*)(const labrador::JsonValue&, const char*, ValueType&, int);
 
 		static constexpr auto member = MemberPtr;
 		static constexpr int min_version = MinVersion;

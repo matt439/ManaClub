@@ -1024,6 +1024,22 @@ namespace manaclub::game
 		this->surface_session_warning();
 	}
 
+	void SettingsState::on_activated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(false);
+		}
+	}
+
+	void SettingsState::on_deactivated()
+	{
+		if (this->session_ != nullptr)
+		{
+			this->session_->set_focus_muted(true);
+		}
+	}
+
 	void SettingsState::surface_session_warning()
 	{
 		const std::string warning = this->session_->take_warning();

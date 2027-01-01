@@ -1535,7 +1535,6 @@ namespace manaclub::rules
 				bool excl_selected_requires_sac = true;
 				int excl_best_amount = 0;
 				int excl_selected_colorless = 0;
-				int excl_max_colorless = 0;
 				ManaColorList excl_colors{};
 				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32; ++ab_idx)
 				{
@@ -1607,21 +1606,27 @@ namespace manaclub::rules
 
 					if (ab.tap || ab.sacrifice_self)
 					{
-						if (!has_excl || ab_amount > excl_best_amount ||
-							(ab_amount == excl_best_amount && excl_selected_requires_sac && !ab.sacrifice_self))
+						const bool strictly_better =
+							!has_excl ||
+							ab_amount > excl_best_amount ||
+							(ab_amount == excl_best_amount && excl_selected_requires_sac && !ab.sacrifice_self);
+						if (strictly_better)
 						{
+							has_excl = true;
 							excl_ability_index = ab_idx;
 							excl_selected_requires_sac = ab.sacrifice_self;
+							excl_best_amount = ab_amount;
 							excl_selected_colorless = ab_colorless;
+							excl_colors = ab_colors;
 						}
-						has_excl = true;
-						excl_best_amount = std::max(excl_best_amount, ab_amount);
-						excl_max_colorless = std::max(excl_max_colorless, ab_colorless);
-						for (const ManaColor mc : ab_colors)
+						else if (ab_amount == excl_best_amount && ab.sacrifice_self == excl_selected_requires_sac)
 						{
-							if (!excl_colors.contains(mc))
+							for (const ManaColor mc : ab_colors)
 							{
-								excl_colors.push_back(mc);
+								if (!excl_colors.contains(mc))
+								{
+									excl_colors.push_back(mc);
+								}
 							}
 						}
 					}
@@ -1662,7 +1667,7 @@ namespace manaclub::rules
 					{
 						out.non_land_mana += excl_best_amount;
 					}
-					out.colorless_sources += excl_max_colorless;
+					out.colorless_sources += excl_selected_colorless;
 					for (const ManaColor mc : excl_colors)
 					{
 						++out.colored_sources[color_index(mc)];

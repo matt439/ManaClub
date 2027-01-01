@@ -7798,3 +7798,326 @@ TEST_CASE("zip_import replaces existing user pack atomically and preserves it on
 	CHECK(std::filesystem::exists(packs_root / "trailing_pack" / "pack.json"));
 	CHECK_FALSE(has_dot_temp_dirs(packs_root));
 }
+
+TEST_CASE("create_tutorial_match and tutorial_hint_for_pack integrate demo tutorial.json and fallbacks")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(pack.has_tutorial);
+	const rules::CardCatalog catalog(pack.cards);
+
+	game::TutorialDuelSetup setup;
+	rules::MatchState tut_match = game::create_tutorial_match(pack, setup);
+	CHECK(setup.lesson == game::TutorialLesson::basics);
+	CHECK(tut_match.phase == rules::Phase::main_1);
+	CHECK(tut_match.active_player == 0);
+	CHECK(tut_match.priority_player == 0);
+	CHECK(tut_match.turn_number == 1);
+	CHECK(tut_match.config.max_creature_slots == std::max(1, pack.max_creature_slots));
+	CHECK(tut_match.config.max_support_slots == std::max(1, pack.max_support_slots));
+	CHECK(tut_match.players[0].life == pack.tutorial.player.life);
+	CHECK(tut_match.players[1].life == pack.tutorial.opponent.life);
+	CHECK(tut_match.players[0].hand == pack.tutorial.player.hand);
+
+	std::string inv_err;
+	CHECK(rules::check_match_invariants(tut_match, catalog, &inv_err));
+
+	std::vector<std::string> p0_board;
+	std::vector<std::string> p1_board;
+	for (const rules::Permanent& perm : tut_match.battlefield)
+	{
+		if (perm.controller == 0)
+		{
+			p0_board.push_back(perm.card_id);
+		}
+		else if (perm.controller == 1)
+		{
+			p1_board.push_back(perm.card_id);
+		}
+	}
+	std::vector<std::string> expected_p0_board;
+	std::vector<std::string> expected_p1_board;
+	for (const world::PuzzlePermanentSetup& ps : pack.tutorial.player.battlefield)
+	{
+		expected_p0_board.push_back(ps.card_id);
+	}
+	for (const world::PuzzlePermanentSetup& os : pack.tutorial.opponent.battlefield)
+	{
+		expected_p1_board.push_back(os.card_id);
+	}
+	CHECK(p0_board == expected_p0_board);
+	CHECK(p1_board == expected_p1_board);
+
+	// Declarative targeting and Main 1 land hints take precedence in turn 1.
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, true, false) ==
+		"Tap a glowing target to finish your spell.");
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Tap a land twice to build your mana.");
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, true) ==
+		"Tap PLAY for a land, or CAST a spell.");
+
+	// Play demo_mountain so Main 1 advances to castable-spell hints.
+	const auto find_hand_slot = [](const rules::MatchState& state, std::string_view card_id) -> std::size_t
+	{
+		const auto& hand = state.players[0].hand;
+		for (std::size_t idx = 0u; idx < hand.size(); ++idx)
+		{
+			if (hand[idx] == card_id)
+			{
+				return idx;
+			}
+		}
+		return hand.size();
+	};
+
+	const std::size_t mountain_idx = find_hand_slot(tut_match, "demo_mountain");
+	const rules::CardDef* mountain_def = world::find_card(pack, "demo_mountain");
+	REQUIRE(mountain_idx < tut_match.players[0].hand.size());
+	REQUIRE(mountain_def != nullptr);
+	REQUIRE(rules::play_land(tut_match, catalog, 0, mountain_idx, *mountain_def));
+	CHECK(rules::check_match_invariants(tut_match, catalog, &inv_err));
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Tap a glowing card to cast with mana.");
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, true) ==
+		"Tap CAST to spend mana and play it.");
+
+	// Cast demo_cinder_bolt onto opponent; caster retains priority until passing (CR 117.3c).
+	const std::size_t bolt_idx = find_hand_slot(tut_match, "demo_cinder_bolt");
+	REQUIRE(bolt_idx < tut_match.players[0].hand.size());
+	REQUIRE(rules::cast_spell(
+		tut_match, catalog, 0, bolt_idx, rules::Target{ rules::TargetKind::player, 1 }));
+	CHECK(tut_match.stack.size() == 1u);
+	CHECK(tut_match.priority_player == 0);
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Respond with an instant, or tap RESOLVE.");
+
+	// Respond while retaining priority by spending remaining W mana on demo_rally_guard,
+	// so no castable instant remains while the stack has 2 spells.
+	int ward_guard_id = -1;
+	for (const rules::Permanent& perm : tut_match.battlefield)
+	{
+		if (perm.controller == 0 && perm.card_id == "demo_ward_guard")
+		{
+			ward_guard_id = perm.instance_id;
+			break;
+		}
+	}
+	REQUIRE(ward_guard_id >= 0);
+	const std::size_t rally_idx = find_hand_slot(tut_match, "demo_rally_guard");
+	REQUIRE(rally_idx < tut_match.players[0].hand.size());
+	REQUIRE(rules::cast_spell(
+		tut_match, catalog, 0, rally_idx, rules::Target{ rules::TargetKind::permanent, ward_guard_id }));
+	CHECK(tut_match.stack.size() == 2u);
+	CHECK(tut_match.priority_player == 0);
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Last spell resolves first. Tap RESOLVE.");
+
+	// Pass priority to opponent so opponent-priority hint is verified before resolving.
+	REQUIRE(rules::pass_priority(tut_match, catalog, 0));
+	REQUIRE(tut_match.priority_player == 1);
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Opponent is taking their turn...");
+
+	// Resolve stack and advance to combat_attackers to verify attacker hints.
+	int advance_guard = 0;
+	while (!rules::match_over(tut_match) &&
+		tut_match.phase != rules::Phase::combat_attackers &&
+		advance_guard < 32)
+	{
+		REQUIRE(rules::pass_priority(tut_match, catalog, tut_match.priority_player));
+		++advance_guard;
+	}
+	REQUIRE(tut_match.phase == rules::Phase::combat_attackers);
+	CHECK(rules::check_match_invariants(tut_match, catalog, &inv_err));
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Tap ready units, then hit ATTACK.");
+
+	for (rules::Permanent& perm : tut_match.battlefield)
+	{
+		if (perm.controller == 0 && perm.card_id == "demo_ward_guard")
+		{
+			perm.tapped = true;
+		}
+	}
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"No attackers ready. Tap NO ATK to continue.");
+
+	// Pending choices, opponent priority, unmatched states, and match_over fall back cleanly.
+	tut_match.phase = rules::Phase::main_1;
+	tut_match.active_player = 0;
+	tut_match.priority_player = 0;
+	rules::PendingScry scry_prompt;
+	scry_prompt.player = 0;
+	scry_prompt.cards = { "demo_plains" };
+	tut_match.set_pending_choice(scry_prompt);
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Keep card on top or send under deck");
+
+	tut_match.clear_pending_choice();
+	tut_match.priority_player = 1;
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Opponent is taking their turn...");
+
+	tut_match.priority_player = 0;
+	tut_match.phase = rules::Phase::main_2;
+	tut_match.players[0].hand.clear();
+	tut_match.players[0].mana_pool = {};
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"Tap PASS to move to the next step");
+
+	tut_match.winner = 0;
+	CHECK(game::tutorial_hint_for_pack(pack, tut_match, catalog, false, false) ==
+		"You won! Tap CONTINUE to return.");
+
+	// Pack without tutorial.json falls back to mulligan practice duel and default hints.
+	world::PackData no_tut_pack = pack;
+	no_tut_pack.has_tutorial = false;
+	no_tut_pack.tutorial = {};
+	game::TutorialDuelSetup no_tut_setup;
+	const rules::MatchState no_tut_match = game::create_tutorial_match(no_tut_pack, no_tut_setup);
+	CHECK(no_tut_setup.lesson == game::TutorialLesson::basics);
+	CHECK(no_tut_match.phase == rules::Phase::mulligan);
+	CHECK(no_tut_match.players[0].hand.size() == 7u);
+	CHECK(no_tut_match.players[1].hand.size() == 7u);
+	CHECK(game::tutorial_hint_for_pack(no_tut_pack, no_tut_match, catalog, false, false) ==
+		"KEEP to start, or MULL to redraw hand");
+
+	// Lesson 2 ignores Lesson 1 tutorial.json board and starts in mulligan.
+	game::TutorialDuelSetup lesson2_setup;
+	const rules::MatchState lesson2_match =
+		game::create_tutorial_match(pack, game::TutorialLesson::keywords_and_blocking, lesson2_setup);
+	CHECK(lesson2_setup.lesson == game::TutorialLesson::keywords_and_blocking);
+	CHECK(lesson2_match.phase == rules::Phase::mulligan);
+	CHECK(lesson2_match.players[0].hand.size() == 7u);
+	CHECK(lesson2_match.players[1].hand.size() == 7u);
+}
+
+TEST_CASE("zip_import deterministic adversarial fuzz corpus never throws, leaks temp dirs, or corrupts packs")
+{
+	TempDirGuard fuzz_tmp("manaclub_zip_fuzz_test");
+	const std::filesystem::path fuzz_root = fuzz_tmp.dir / "packs";
+	const std::string fuzz_root_utf8 = labrador::path_to_utf8(fuzz_root);
+
+	const auto sentinel_entries = make_minimal_pack_entries("sentinel_pack", "Sentinel One");
+	const game::ZipImportResult sentinel_res =
+		game::import_pack_zip_bytes(build_zip_archive(sentinel_entries), fuzz_root_utf8);
+	INFO(sentinel_res.error);
+	REQUIRE(sentinel_res.ok);
+
+	const std::vector<std::uint8_t> valid_store =
+		build_zip_archive(make_minimal_pack_entries("fuzz_pack", "Fuzz Store"));
+	const std::vector<std::uint8_t> valid_deflate =
+		build_zip_archive(make_minimal_pack_entries("fuzz_pack", "Fuzz Deflate", "wrap/", true));
+
+	// Sampled prefix truncations of both STORE and DEFLATE archives.
+	for (const std::vector<std::uint8_t>* base_zip : { &valid_store, &valid_deflate })
+	{
+		for (std::size_t len = 0u; len < base_zip->size(); len += 17u)
+		{
+			const std::vector<std::uint8_t> truncated(
+				base_zip->begin(), base_zip->begin() + static_cast<std::ptrdiff_t>(len));
+			game::ZipImportResult res;
+			REQUIRE_NOTHROW(res = game::import_pack_zip_bytes(truncated, fuzz_root_utf8));
+			CHECK_FALSE(res.ok);
+		}
+	}
+
+	// Deterministic xorshift64 mutated ZIP corpus (mirrors libFuzzer selector-5 coverage).
+	std::uint64_t rng_state = 0x5A17C0DE20270102ULL;
+	auto next_u64 = [&rng_state]() noexcept -> std::uint64_t
+	{
+		std::uint64_t x = rng_state;
+		x ^= x << 13u;
+		x ^= x >> 7u;
+		x ^= x << 17u;
+		rng_state = x;
+		return x;
+	};
+
+	for (std::size_t iter = 0u; iter < 128u; ++iter)
+	{
+		std::vector<std::uint8_t> mutated =
+			((iter & 1u) == 0u) ? valid_store : valid_deflate;
+		const std::uint64_t mode = next_u64() % 5u;
+		if (mode == 0u)
+		{
+			const std::size_t raw_len = static_cast<std::size_t>(next_u64() % 256u);
+			mutated.resize(raw_len);
+			for (std::size_t byte_idx = 0u; byte_idx < raw_len; ++byte_idx)
+			{
+				mutated[byte_idx] = static_cast<std::uint8_t>(next_u64() & 0xFFu);
+			}
+		}
+		else if (!mutated.empty())
+		{
+			if (mode == 1u)
+			{
+				const std::size_t pos = static_cast<std::size_t>(next_u64() % mutated.size());
+				mutated[pos] ^= static_cast<std::uint8_t>((next_u64() % 255u) + 1u);
+			}
+			else if (mode == 2u)
+			{
+				const std::size_t pos = static_cast<std::size_t>(next_u64() % mutated.size());
+				mutated.erase(mutated.begin() + static_cast<std::ptrdiff_t>(pos));
+			}
+			else if (mode == 3u)
+			{
+				const std::size_t pos = static_cast<std::size_t>(next_u64() % mutated.size());
+				mutated.insert(
+					mutated.begin() + static_cast<std::ptrdiff_t>(pos),
+					static_cast<std::uint8_t>(next_u64() & 0xFFu));
+			}
+			else
+			{
+				const std::size_t flips = 1u + static_cast<std::size_t>(next_u64() % 8u);
+				for (std::size_t flip = 0u; flip < flips; ++flip)
+				{
+					const std::size_t pos = static_cast<std::size_t>(next_u64() % mutated.size());
+					mutated[pos] = static_cast<std::uint8_t>(next_u64() & 0xFFu);
+				}
+			}
+		}
+
+		game::ZipImportResult res;
+		REQUIRE_NOTHROW(res = game::import_pack_zip_bytes(mutated, fuzz_root_utf8));
+		if (res.ok)
+		{
+			CHECK(res.pack_id != "demo");
+			CHECK(res.pack_id != "sentinel_pack");
+		}
+	}
+
+	// Adversarial relative path / extension fuzzing.
+	const std::array<std::string_view, 12> bad_paths = {{
+		"",
+		"/",
+		"../pack.json",
+		"art/../../secret.png",
+		"C:/pack.json",
+		"CON.json",
+		"pack.JSON",
+		"art/img.bmp",
+		"audio/clip.wav",
+		"pack.json ",
+		".hidden",
+		"dir\\..\\pack.json",
+	}};
+	for (const std::string_view bad_rel : bad_paths)
+	{
+		std::string normalized;
+		const bool safe = game::is_safe_pack_relative_path(bad_rel, &normalized);
+		if (safe)
+		{
+			CHECK_FALSE(game::is_allowed_pack_extension(normalized));
+		}
+	}
+	CHECK_FALSE(game::is_safe_pack_relative_path(std::string("pack\0.json", 10u)));
+
+	// Sentinel pack must stay intact, demo must never exist, and zero temp dirs remain.
+	CHECK_FALSE(has_dot_temp_dirs(fuzz_root));
+	CHECK_FALSE(std::filesystem::exists(fuzz_root / "demo"));
+	CHECK(read_text_file(fuzz_root / "sentinel_pack" / "pack.json").find("Sentinel One") !=
+		std::string::npos);
+	const world::PackData reloaded =
+		game::load_pack_from_directory(labrador::path_to_utf8(fuzz_root / "sentinel_pack"));
+	CHECK(reloaded.id == "sentinel_pack");
+}

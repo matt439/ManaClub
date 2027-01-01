@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -192,33 +193,235 @@ namespace manaclub::game
 			return snapshot;
 		}
 
+		struct PathProbeResult
+		{
+			bool exists = false;
+			std::string error;
+		};
+
+		struct QuarantineResult
+		{
+			bool quarantined = false;
+			std::string path;
+			std::string error;
+		};
+
+		std::string corrupt_path_for(const std::string& path)
+		{
+			return path + ".corrupt";
+		}
+
+		void append_error_detail(std::string& out, std::string_view detail)
+		{
+			if (detail.empty())
+			{
+				return;
+			}
+			if (!out.empty())
+			{
+				out += " | ";
+			}
+			out.append(detail);
+		}
+
+		bool is_not_found_error(const std::error_code& ec) noexcept
+		{
+			return ec == std::errc::no_such_file_or_directory;
+		}
+
+		PathProbeResult probe_resume_path(const std::string& path)
+		{
+			PathProbeResult result;
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
+			std::error_code ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec)
+			{
+				if (!is_not_found_error(ec))
+				{
+					result.error = ec.message();
+				}
+				return result;
+			}
+			result.exists = (st.type() != std::filesystem::file_type::not_found) ||
+				codec::is_symlink_entry(native);
+			return result;
+		}
+
+		std::string combine_probe_errors(
+			const std::string& primary_path,
+			const PathProbeResult& primary,
+			const std::string& bak_path,
+			const PathProbeResult& backup)
+		{
+			std::string combined;
+			if (!primary.error.empty())
+			{
+				append_error_detail(
+					combined,
+					"Failed to inspect resume snapshot '" + primary_path + "': " + primary.error);
+			}
+			if (!backup.error.empty())
+			{
+				append_error_detail(
+					combined,
+					"Failed to inspect resume snapshot backup '" + bak_path + "': " + backup.error);
+			}
+			return combined;
+		}
+
+		QuarantineResult quarantine_corrupt_file(const std::string& path)
+		{
+			QuarantineResult result;
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
+			std::error_code st_ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, st_ec);
+			if (st_ec)
+			{
+				if (!is_not_found_error(st_ec))
+				{
+					result.error =
+						"failed to inspect '" + path + "': " + st_ec.message();
+				}
+				return result;
+			}
+			if (st.type() == std::filesystem::file_type::not_found &&
+				!codec::is_symlink_entry(native))
+			{
+				return result;
+			}
+			if (codec::is_symlink_entry(native) ||
+				st.type() != std::filesystem::file_type::regular)
+			{
+				result.error = "'" + path + "' is not a regular file";
+				return result;
+			}
+
+			const std::string dst_path = corrupt_path_for(path);
+			const std::filesystem::path dst_native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(dst_path)));
+			std::error_code dst_ec;
+			const std::filesystem::file_status dst_st =
+				std::filesystem::symlink_status(dst_native, dst_ec);
+			if (dst_ec && !is_not_found_error(dst_ec))
+			{
+				result.error =
+					"failed to inspect quarantine path '" + dst_path + "': " + dst_ec.message();
+				return result;
+			}
+			if (codec::is_symlink_entry(dst_native) ||
+				(!dst_ec &&
+					dst_st.type() != std::filesystem::file_type::not_found &&
+					dst_st.type() != std::filesystem::file_type::regular))
+			{
+				result.error =
+					"quarantine path '" + dst_path + "' is not a regular file";
+				return result;
+			}
+
+			std::error_code size_ec;
+			const std::uintmax_t file_bytes = std::filesystem::file_size(native, size_ec);
+			std::error_code op_ec;
+			if (!size_ec && file_bytes <= static_cast<std::uintmax_t>(max_resume_json_bytes))
+			{
+				std::filesystem::copy_file(
+					native,
+					dst_native,
+					std::filesystem::copy_options::overwrite_existing,
+					op_ec);
+				if (op_ec)
+				{
+					result.error =
+						"failed to copy '" + path + "' to '" + dst_path + "': " + op_ec.message();
+					return result;
+				}
+			}
+			else
+			{
+				// Avoid doubling disk usage when quarantining oversized or unsized corrupt files.
+				std::filesystem::rename(native, dst_native, op_ec);
+				if (op_ec)
+				{
+					result.error =
+						"failed to move '" + path + "' to '" + dst_path + "': " + op_ec.message();
+					return result;
+				}
+			}
+
+			result.quarantined = true;
+			result.path = dst_path;
+			return result;
+		}
+
 		void rotate_verified_resume_backup(
 			const std::string& path,
 			std::string_view expected_pack_id)
 		{
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
+			std::error_code ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec)
+			{
+				if (is_not_found_error(ec))
+				{
+					return;
+				}
+				throw std::runtime_error(
+					"Failed to inspect existing resume snapshot '" + path + "': " + ec.message());
+			}
+			if (st.type() == std::filesystem::file_type::not_found &&
+				!codec::is_symlink_entry(native))
+			{
+				return;
+			}
+			if (codec::is_symlink_entry(native) ||
+				st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					"Existing resume snapshot path '" + path + "' is not a regular file.");
+			}
+
+			std::string existing_text;
+			bool existing_valid = false;
 			try
 			{
-				std::string existing_text;
-				const std::optional<labrador::JsonDocument> existing_doc =
-					codec::read_optional_json_file_bounded(
-						path, max_resume_json_bytes, max_resume_json_nesting_depth, true,
-						&existing_text);
-				if (!existing_doc.has_value())
-				{
-					return;
-				}
-				const ResumeSnapshot existing = parse_resume_root(existing_doc->root());
-				if (existing.pack_id != expected_pack_id)
-				{
-					return;
-				}
-				const std::string bak_path = codec::backup_path_for(path);
-				labrador::write_json_file(bak_path.c_str(), existing_text);
+				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
+					path, max_resume_json_bytes, max_resume_json_nesting_depth, true,
+					&existing_text);
+				const ResumeSnapshot existing = parse_resume_root(existing_doc.root());
+				existing_valid = (existing.pack_id == expected_pack_id);
 			}
 			catch (const std::exception&)
 			{
-				// Never overwrite a valid .bak with corrupt or outdated resume data.
+				existing_valid = false;
 			}
+
+			if (!existing_valid)
+			{
+				// Never overwrite a valid .bak with unreadable, corrupt, or outdated resume data;
+				// preserve a quarantined copy before the primary snapshot is overwritten.
+				const QuarantineResult quarantine = quarantine_corrupt_file(path);
+				if (quarantine.quarantined)
+				{
+					labrador::sync_user_save_directory();
+				}
+				if (!quarantine.error.empty())
+				{
+					throw std::runtime_error(
+						"Failed to quarantine unreadable resume snapshot '" + path + "': " +
+						quarantine.error);
+				}
+				return;
+			}
+
+			const std::string bak_path = codec::backup_path_for(path);
+			labrador::write_json_file(bak_path.c_str(), existing_text);
 		}
 
 		bool is_legacy_v1_resume(const labrador::JsonValue& root)
@@ -234,16 +437,44 @@ namespace manaclub::game
 			std::string* out_error)
 		{
 			// Legacy v1 resume snapshot: breaking structural change; safely discard
-			// (and sibling .bak) without touching campaign save.
+			// backup first (so a partial failure cannot resurrect an older v1 .bak)
+			// without touching campaign save.
+			std::string rm_errors;
+			std::error_code bak_ec;
+			const bool bak_removed =
+				std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
+			if (bak_ec && !is_not_found_error(bak_ec))
+			{
+				append_error_detail(
+					rm_errors,
+					"failed to remove '" + bak_path + "': " + bak_ec.message());
+			}
 			std::error_code rm_ec;
-			std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
-			rm_ec.clear();
-			std::filesystem::remove(labrador::path_from_utf8(bak_path), rm_ec);
-			labrador::sync_user_save_directory();
+			const bool primary_removed =
+				std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
+			if (rm_ec && !is_not_found_error(rm_ec))
+			{
+				append_error_detail(
+					rm_errors,
+					"failed to remove '" + path + "': " + rm_ec.message());
+			}
+			if (bak_removed || primary_removed)
+			{
+				labrador::sync_user_save_directory();
+			}
 			if (out_error != nullptr)
 			{
-				*out_error =
-					"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
+				if (rm_errors.empty())
+				{
+					*out_error =
+						"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
+				}
+				else
+				{
+					*out_error =
+						"Previous mid-duel snapshot (v1) was outdated and could not be fully discarded. (" +
+						rm_errors + ")";
+				}
 			}
 		}
 	}
@@ -444,13 +675,18 @@ namespace manaclub::game
 	{
 		const std::string path = resume_snapshot_path(pack_id);
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		const bool has_primary =
-			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
-		ec.clear();
-		const bool has_backup =
-			std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
-		return has_primary || has_backup;
+		const PathProbeResult primary = probe_resume_path(path);
+		const PathProbeResult backup = probe_resume_path(bak_path);
+		if (primary.exists || backup.exists)
+		{
+			return true;
+		}
+		const std::string probe_errors = combine_probe_errors(path, primary, bak_path, backup);
+		if (!probe_errors.empty())
+		{
+			throw std::runtime_error(probe_errors);
+		}
+		return false;
 	}
 
 	std::optional<ResumeSnapshot> load_resume_snapshot(

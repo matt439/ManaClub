@@ -316,6 +316,8 @@ namespace manaclub::game
 			std::optional<world::LimitedRunState> limited_run = std::nullopt);
 
 		void init() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void on_resume() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;

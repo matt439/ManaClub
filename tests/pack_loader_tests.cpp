@@ -1851,9 +1851,13 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			else if (rules::needs_land_fetch(m) && m.pending_land_fetch()->player == 0)
 			{
 				REQUIRE(rules::resolve_land_fetch(m, catalog, 0, m.pending_land_fetch()->available_colors.front()));
-				// Note: demo/puzzles.json par_actions (e.g. pz_hard_fetch_prowess and
-				// pz_hard_landfall_cascade, both par=6) excludes the sub-choice of
-				// resolve_land_fetch after casting a fetch spell.
+				// Matches DuelState::handle_land_fetch_tap(), which calls
+				// record_puzzle_action_snapshot() after resolve_land_fetch().
+				// Note: pz_hard_fetch_prowess and pz_hard_landfall_cascade only
+				// hold one basic land (demo_plains) in player.library, so
+				// rules/match_effects.cpp auto-fetches it without opening a
+				// PendingLandFetch prompt.
+				record_action(m);
 			}
 			else if (!m.stack.empty() && m.priority_player == 0)
 			{

@@ -245,6 +245,7 @@ namespace manaclub::world
 			ctx.last_flashbacks = report.flashbacks;
 			ctx.last_saga_chapters = report.saga_chapters;
 			ctx.last_modifier = report.modifier;
+			ctx.last_modifiers = rules::ModifierFlags::from_modifier(report.modifier);
 			ctx.last_deck_colors = report.deck_colors;
 			ctx.last_deck_subtypes = report.deck_subtypes;
 			ctx.last_club_id = report.club_id;

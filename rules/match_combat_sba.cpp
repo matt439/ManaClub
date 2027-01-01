@@ -10,6 +10,22 @@ namespace manaclub::rules
 
 	namespace internal
 	{
+		// Defined in rules/match_effects.cpp; forward-declared locally while
+		// match_internal.h is outside this unit's edit allowlist.
+		std::array<bool, 2> snapshot_non_self_exile_instead(
+			const MatchState& state,
+			const CardCatalog& catalog) noexcept;
+
+		bool remove_permanent_from_battlefield(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int perm_id,
+			LeaveReason reason,
+			std::vector<TriggerSource>& out_triggers,
+			const char* log_suffix,
+			const std::vector<TriggerSource>* precomputed_watchers,
+			const std::array<bool, 2>* precomputed_exile_instead);
+
 		void run_state_based_actions_collect_triggers(
 			MatchState& state,
 			const CardCatalog& catalog,
@@ -1451,6 +1467,22 @@ namespace manaclub::rules
 
 	namespace internal
 	{
+		// Defined in rules/match_effects.cpp; forward-declared locally while
+		// match_internal.h is outside this unit's edit allowlist.
+		std::array<bool, 2> snapshot_non_self_exile_instead(
+			const MatchState& state,
+			const CardCatalog& catalog) noexcept;
+
+		bool remove_permanent_from_battlefield(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int perm_id,
+			LeaveReason reason,
+			std::vector<TriggerSource>& out_triggers,
+			const char* log_suffix,
+			const std::vector<TriggerSource>* precomputed_watchers,
+			const std::array<bool, 2>* precomputed_exile_instead);
+
 		void run_state_based_actions_collect_triggers(
 			MatchState& state,
 			const CardCatalog& catalog,
@@ -1485,6 +1517,8 @@ namespace manaclub::rules
 
 				std::vector<TriggerSource> sweep_watchers;
 				collect_any_creature_dies_triggers(state, catalog, sweep_watchers);
+				const std::array<bool, 2> exile_snapshot =
+					snapshot_non_self_exile_instead(state, catalog);
 
 				{
 					const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
@@ -1534,7 +1568,8 @@ namespace manaclub::rules
 					for (const int did : dead_ids)
 					{
 						if (remove_permanent_from_battlefield(
-							state, catalog, did, LeaveReason::sba_toughness, out_triggers, "dies", &sweep_watchers))
+							state, catalog, did, LeaveReason::sba_toughness, out_triggers, "dies",
+							&sweep_watchers, &exile_snapshot))
 						{
 							changed = true;
 							any_changed = true;
@@ -1558,7 +1593,7 @@ namespace manaclub::rules
 					{
 						if (remove_permanent_from_battlefield(
 							state, catalog, perm.instance_id, LeaveReason::sba_saga, out_triggers,
-							"sacrificed (final chapter)"))
+							"sacrificed (final chapter)", nullptr, &exile_snapshot))
 						{
 							changed = true;
 							any_changed = true;
@@ -1614,7 +1649,8 @@ namespace manaclub::rules
 				for (const int aid : drop_aura_ids)
 				{
 					if (remove_permanent_from_battlefield(
-						state, catalog, aid, LeaveReason::sba_aura, out_triggers, "goes to graveyard"))
+						state, catalog, aid, LeaveReason::sba_aura, out_triggers, "goes to graveyard",
+						nullptr, &exile_snapshot))
 					{
 						changed = true;
 						any_changed = true;

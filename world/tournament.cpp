@@ -162,8 +162,11 @@ namespace manaclub::world
 		{
 			if (const BoosterDef* booster = pick_tournament_reward_booster(save, pack))
 			{
-				save.pending_bonus_boosters.push_back(booster->id);
-				summary.bonus_booster_id = booster->id;
+				if (save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
+				{
+					save.pending_bonus_boosters.push_back(booster->id);
+					summary.bonus_booster_id = booster->id;
+				}
 			}
 		}
 

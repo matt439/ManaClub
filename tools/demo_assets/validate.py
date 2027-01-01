@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,7 +41,9 @@ _OVERWORLD_STEPS = (0, 1)
 # Matches world/pack.cpp: npc_rival walk sprites are optional (fall back to standard NPC sprites).
 _OPTIONAL_ARCHETYPES = frozenset({"npc_rival"})
 _MAX_PNG_DIMENSION = 16384
-_MAX_OGG_HEADER_READ_BYTES = 4096
+_MAX_VORBIS_HEADER_BYTES = 4 * 1024 * 1024
+_MAX_VORBIS_COMMENT_STRING_BYTES = 1024 * 1024
+_MAX_VORBIS_COMMENT_COUNT = 65536
 
 
 @dataclass
@@ -104,24 +107,149 @@ def _parse_pack_assets_visitors(pack_assets_cpp: Path) -> set[str]:
 
 
 def _validate_ogg_vorbis_header(ogg_path: Path) -> str | None:
-    """Validate OggS container header and Vorbis identification packet (mirrors pack_validator.cpp)."""
+    """Validate OggS framing and all 3 Vorbis header packets (mirrors pack_validator.cpp)."""
+    try:
+        file_size = ogg_path.stat().st_size
+    except OSError as exc:
+        return f"cannot stat {ogg_path}: {exc}"
+    if file_size == 0:
+        return f"{ogg_path.name}: Ogg Vorbis audio file is empty"
+
     try:
         with ogg_path.open("rb") as fh:
-            data = fh.read(_MAX_OGG_HEADER_READ_BYTES)
+            total_read = 0
+            stream_serial: int | None = None
+            in_packet = False
+            packets: list[bytes] = []
+            current_packet = bytearray()
+
+            def read_exact(count: int) -> bytes | None:
+                nonlocal total_read
+                if (
+                    count > _MAX_VORBIS_HEADER_BYTES
+                    or total_read > file_size
+                    or count > file_size - total_read
+                    or total_read > _MAX_VORBIS_HEADER_BYTES - count
+                ):
+                    return None
+                if count == 0:
+                    return b""
+                chunk = fh.read(count)
+                if len(chunk) != count:
+                    return None
+                total_read += count
+                return chunk
+
+            while len(packets) < 3:
+                header = read_exact(27)
+                if header is None:
+                    return f"{ogg_path.name}: truncated or oversized Ogg page header"
+                if header[:4] != b"OggS":
+                    return f"{ogg_path.name}: missing OggS container header"
+                if header[4] != 0:
+                    return f"{ogg_path.name}: unsupported Ogg stream version {header[4]}"
+                header_type = header[5]
+                is_continuation = (header_type & 0x01) != 0
+                is_bos = (header_type & 0x02) != 0
+                (serial,) = struct.unpack_from("<I", header, 14)
+                if stream_serial is None:
+                    if not is_bos or is_continuation:
+                        return f"{ogg_path.name}: first Ogg page must be BOS and non-continuation"
+                    stream_serial = serial
+                else:
+                    if serial != stream_serial:
+                        return (
+                            f"{ogg_path.name}: unexpected logical bitstream serial "
+                            "in Ogg Vorbis header"
+                        )
+                    if is_continuation != in_packet:
+                        return (
+                            f"{ogg_path.name}: Ogg continuation flag does not match "
+                            "packet boundary"
+                        )
+
+                segment_count = header[26]
+                if segment_count == 0:
+                    return f"{ogg_path.name}: Ogg Vorbis header page has empty segment table"
+                lacing = read_exact(segment_count)
+                if lacing is None:
+                    return f"{ogg_path.name}: truncated Ogg segment table"
+
+                for seg in lacing:
+                    if len(packets) >= 3:
+                        break
+                    if len(current_packet) > _MAX_VORBIS_HEADER_BYTES - seg:
+                        return f"{ogg_path.name}: Vorbis header packet exceeds size limit"
+                    part = read_exact(seg)
+                    if part is None:
+                        return f"{ogg_path.name}: truncated Ogg page body"
+                    current_packet.extend(part)
+                    in_packet = seg == 255
+                    if not in_packet:
+                        packets.append(bytes(current_packet))
+                        current_packet.clear()
     except OSError as exc:
         return f"cannot read {ogg_path}: {exc}"
-    if not data:
-        return f"{ogg_path.name}: Ogg Vorbis audio file is empty"
-    if len(data) < 35 or data[:4] != b"OggS":
-        return f"{ogg_path.name}: missing OggS container header"
-    if data[4] != 0:
-        return f"{ogg_path.name}: unsupported Ogg stream version {data[4]}"
-    seg_count = data[26]
-    payload_offset = 27 + seg_count
-    if len(data) < payload_offset + 7:
-        return f"{ogg_path.name}: Ogg page header is truncated"
-    if data[payload_offset:payload_offset + 7] != b"\x01vorbis":
-        return f"{ogg_path.name}: does not start with a Vorbis identification header"
+
+    # Packet 0: identification header (30 bytes).
+    id_packet = packets[0]
+    if len(id_packet) != 30 or id_packet[:7] != b"\x01vorbis":
+        return f"{ogg_path.name}: malformed Vorbis identification header"
+    (vorbis_version,) = struct.unpack_from("<I", id_packet, 7)
+    if vorbis_version != 0:
+        return f"{ogg_path.name}: unsupported Vorbis version {vorbis_version}"
+    channels = id_packet[11]
+    if channels < 1 or channels > 2:
+        return (
+            f"{ogg_path.name}: only mono (1) and stereo (2) Vorbis channels "
+            f"are supported (got {channels})"
+        )
+    (sample_rate,) = struct.unpack_from("<I", id_packet, 12)
+    if sample_rate < 8000 or sample_rate > 96000:
+        return (
+            f"{ogg_path.name}: Vorbis sample rate {sample_rate} Hz "
+            "outside supported range 8000..96000 Hz"
+        )
+    bs0 = id_packet[28] & 0x0F
+    bs1 = (id_packet[28] >> 4) & 0x0F
+    if bs0 < 6 or bs0 > 13 or bs1 < 6 or bs1 > 13 or bs0 > bs1 or (id_packet[29] & 0x01) == 0:
+        return f"{ogg_path.name}: invalid Vorbis blocksize or framing bit"
+
+    # Packet 1: comment header.
+    comment = packets[1]
+    if len(comment) < 16 or comment[:7] != b"\x03vorbis":
+        return f"{ogg_path.name}: malformed Vorbis comment header"
+    pos = 7
+    (vendor_len,) = struct.unpack_from("<I", comment, pos)
+    pos += 4
+    if vendor_len > _MAX_VORBIS_COMMENT_STRING_BYTES or vendor_len > len(comment) - pos:
+        return f"{ogg_path.name}: Vorbis vendor string length exceeds packet bounds or limit"
+    pos += vendor_len
+    if len(comment) - pos < 4:
+        return f"{ogg_path.name}: truncated Vorbis comment count"
+    (comment_count,) = struct.unpack_from("<I", comment, pos)
+    pos += 4
+    if comment_count > _MAX_VORBIS_COMMENT_COUNT or comment_count * 4 > len(comment) - pos:
+        return f"{ogg_path.name}: Vorbis comment list length exceeds packet bounds or limit"
+    total_alloc = vendor_len + 1 + comment_count * 8
+    for _ in range(comment_count):
+        if len(comment) - pos < 4:
+            return f"{ogg_path.name}: truncated Vorbis comment length"
+        (comment_len,) = struct.unpack_from("<I", comment, pos)
+        pos += 4
+        if comment_len > _MAX_VORBIS_COMMENT_STRING_BYTES or comment_len > len(comment) - pos:
+            return f"{ogg_path.name}: Vorbis comment string length exceeds packet bounds or limit"
+        pos += comment_len
+        total_alloc += comment_len + 1
+        if total_alloc > _MAX_VORBIS_HEADER_BYTES:
+            return f"{ogg_path.name}: Vorbis comment header exceeds memory safety limit"
+    if pos >= len(comment) or (comment[pos] & 0x01) == 0:
+        return f"{ogg_path.name}: missing Vorbis comment framing bit"
+
+    # Packet 2: setup header.
+    setup = packets[2]
+    if len(setup) < 7 or setup[:7] != b"\x05vorbis":
+        return f"{ogg_path.name}: malformed Vorbis setup header"
     return None
 
 
@@ -210,71 +338,81 @@ def _load_sheet_frames(json_path: Path, img_w: int, img_h: int) -> tuple[list[st
                 f"out of bounds for {img_w}x{img_h}"
             )
 
-    if "animation_strips" in data:
-        strips = data["animation_strips"]
-        if not isinstance(strips, list):
-            errors.append(f"{json_path.name}: 'animation_strips' must be a list")
-        else:
-            strip_names: set[str] = set()
-            allowed_strip_keys = {"name", "first_frame", "frame_count", "frame_time", "looping"}
-            for idx, strip in enumerate(strips):
-                if not isinstance(strip, dict):
-                    errors.append(f"{json_path.name}: animation_strips[{idx}] is not an object")
-                    continue
-                unknown_strip = sorted(set(strip) - allowed_strip_keys)
-                if unknown_strip:
-                    errors.append(
-                        f"{json_path.name}: animation_strips[{idx}] has unknown keys {unknown_strip}"
-                    )
-                s_name = strip.get("name")
-                if not isinstance(s_name, str) or not s_name:
-                    errors.append(f"{json_path.name}: animation_strips[{idx}] missing valid 'name'")
-                    continue
-                if s_name in strip_names:
-                    errors.append(f"{json_path.name}: duplicate animation strip {s_name!r}")
-                strip_names.add(s_name)
+    strips = data.get("animation_strips")
+    if not isinstance(strips, list):
+        errors.append(f"{json_path.name}: missing or non-list 'animation_strips'")
+    else:
+        strip_names: set[str] = set()
+        allowed_strip_keys = {"name", "first_frame", "frame_count", "frame_time", "looping"}
+        allowed_rect_keys = {"x", "y", "w", "h"}
+        for idx, strip in enumerate(strips):
+            if not isinstance(strip, dict):
+                errors.append(f"{json_path.name}: animation_strips[{idx}] is not an object")
+                continue
+            unknown_strip = sorted(set(strip) - allowed_strip_keys)
+            if unknown_strip:
+                errors.append(
+                    f"{json_path.name}: animation_strips[{idx}] has unknown keys {unknown_strip}"
+                )
+            s_name = strip.get("name")
+            if not isinstance(s_name, str) or not s_name:
+                errors.append(f"{json_path.name}: animation_strips[{idx}] missing valid 'name'")
+                continue
+            if s_name in strip_names:
+                errors.append(f"{json_path.name}: duplicate animation strip {s_name!r}")
+            strip_names.add(s_name)
 
-                first = strip.get("first_frame")
-                frame_count = strip.get("frame_count")
-                frame_time = strip.get("frame_time")
-                looping = strip.get("looping")
-                if not isinstance(first, dict):
+            first = strip.get("first_frame")
+            frame_count = strip.get("frame_count")
+            frame_time = strip.get("frame_time")
+            looping = strip.get("looping")
+            valid_first_ints = False
+            sx = sy = sw = sh = 0
+            if not isinstance(first, dict):
+                errors.append(
+                    f"{json_path.name}: animation strip {s_name!r} missing 'first_frame' object"
+                )
+            else:
+                unknown_first = sorted(set(first) - allowed_rect_keys)
+                if unknown_first:
                     errors.append(
-                        f"{json_path.name}: animation strip {s_name!r} missing 'first_frame' object"
+                        f"{json_path.name}: animation strip {s_name!r} first_frame "
+                        f"has unknown keys {unknown_first}"
                     )
-                    continue
                 sx, sy, sw, sh = first.get("x"), first.get("y"), first.get("w"), first.get("h")
                 if not all(_is_json_int(v) for v in (sx, sy, sw, sh)):
                     errors.append(
                         f"{json_path.name}: animation strip {s_name!r} has non-integer first_frame"
                     )
-                if not _is_json_int(frame_count) or frame_count < 0 or frame_count > _MAX_PNG_DIMENSION:
+                else:
+                    valid_first_ints = True
+            if not _is_json_int(frame_count) or frame_count < 0 or frame_count > _MAX_PNG_DIMENSION:
+                errors.append(
+                    f"{json_path.name}: animation strip {s_name!r} has invalid frame_count"
+                )
+            elif frame_count > 0 and valid_first_ints:
+                last_x = sx + (frame_count - 1) * sw
+                if (
+                    sx < 0
+                    or sy < 0
+                    or sw <= 0
+                    or sh <= 0
+                    or sx + sw > img_w
+                    or sy + sh > img_h
+                    or last_x + sw > img_w
+                ):
                     errors.append(
-                        f"{json_path.name}: animation strip {s_name!r} has invalid frame_count"
+                        f"{json_path.name}: animation strip {s_name!r} "
+                        f"({sx},{sy},{sw},{sh} x {frame_count}) out of bounds for {img_w}x{img_h}"
                     )
-                elif frame_count > 0 and all(_is_json_int(v) for v in (sx, sy, sw, sh)):
-                    last_x = sx + (frame_count - 1) * sw
-                    if (
-                        sx < 0
-                        or sy < 0
-                        or sw <= 0
-                        or sh <= 0
-                        or sx + sw > img_w
-                        or sy + sh > img_h
-                        or last_x + sw > img_w
-                    ):
-                        errors.append(
-                            f"{json_path.name}: animation strip {s_name!r} "
-                            f"({sx},{sy},{sw},{sh} x {frame_count}) out of bounds for {img_w}x{img_h}"
-                        )
-                if not _is_json_finite_number(frame_time) or float(frame_time) <= 0.0:
-                    errors.append(
-                        f"{json_path.name}: animation strip {s_name!r} has non-positive frame_time"
-                    )
-                if not isinstance(looping, bool):
-                    errors.append(
-                        f"{json_path.name}: animation strip {s_name!r} has non-boolean looping"
-                    )
+            if not _is_json_finite_number(frame_time) or float(frame_time) <= 0.0:
+                errors.append(
+                    f"{json_path.name}: animation strip {s_name!r} has non-positive frame_time"
+                )
+            if not isinstance(looping, bool):
+                errors.append(
+                    f"{json_path.name}: animation strip {s_name!r} has non-boolean looping"
+                )
 
     return names, errors
 

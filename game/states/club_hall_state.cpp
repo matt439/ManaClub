@@ -335,6 +335,88 @@ namespace manaclub::game
 				(required_badges == 1 ? " badge" : " badges") + " to unlock";
 		}
 
+		// Mirrors ClubOverworldState::npc_lock_reason(..., /*short_label=*/true).
+		std::string npc_lock_reason(
+			const world::CampaignSave& save,
+			const world::PackData& pack,
+			const world::ClubDef& club,
+			const world::NpcDef& npc,
+			bool club_unlocked)
+		{
+			if (!club_unlocked)
+			{
+				return badge_unlock_toast(club.required_badges);
+			}
+
+			for (const world::QuestDef& quest : pack.quests)
+			{
+				if (quest.unlocks_npc_id.empty() || quest.unlocks_npc_id != npc.id)
+				{
+					continue;
+				}
+				const bool done = std::find(
+					save.completed_quest_ids.begin(),
+					save.completed_quest_ids.end(),
+					quest.id) != save.completed_quest_ids.end();
+				if (!done)
+				{
+					const std::string& qname = quest.title.empty() ? quest.id : quest.title;
+					return "Quest: " + qname;
+				}
+			}
+
+			if (npc.unlock_condition.has_value() &&
+				npc.unlock_condition->has_requirements() &&
+				!world::check_npc_unlock_condition(save, pack, *npc.unlock_condition))
+			{
+				const world::NpcUnlockCondition& cond = *npc.unlock_condition;
+				std::string req;
+				auto append_req = [&req](const std::string& part)
+				{
+					if (!req.empty())
+					{
+						req += ", ";
+					}
+					req += part;
+				};
+				if (world::earned_regular_badge_count(save, pack) < cond.min_badges)
+				{
+					append_req(std::to_string(cond.min_badges) +
+						(cond.min_badges == 1 ? " badge" : " badges"));
+				}
+				if (cond.require_champion && !save.champion_defeated)
+				{
+					append_req("Champion");
+				}
+				if (save.tournaments_won < cond.min_tournaments_won)
+				{
+					append_req(std::to_string(cond.min_tournaments_won) +
+						(cond.min_tournaments_won == 1 ? " cup" : " cups"));
+				}
+				if (save.best_win_streak < cond.min_win_streak)
+				{
+					append_req(std::to_string(cond.min_win_streak) + "-win streak");
+				}
+				if (cond.min_collection_pct > 0)
+				{
+					const int total = world::collection_total_unique(pack);
+					const int pct = (total > 0)
+						? (world::collection_unique_owned(save, pack) * 100) / total
+						: 0;
+					if (pct < cond.min_collection_pct)
+					{
+						append_req(std::to_string(cond.min_collection_pct) + "% cards");
+					}
+				}
+				if (!req.empty())
+				{
+					return "Req: " + req;
+				}
+			}
+
+			return "Beat club regulars to unlock this duel";
+		}
+
 		std::vector<world::DeckEntry> active_deck_entries(
 			const world::CampaignSave& save,
 			const world::PackData& pack)
@@ -1467,15 +1549,22 @@ namespace manaclub::game
 					{
 						const bool club_unlocked =
 							world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
-						if (!club_unlocked)
+						if (!club_unlocked || !roster[r_idx].unlocked)
 						{
 							this->session_->audio.play_sfx(SfxId::ui_back);
-							this->show_toast(badge_unlock_toast(club.required_badges));
-						}
-						else if (!roster[r_idx].unlocked)
-						{
-							this->session_->audio.play_sfx(SfxId::ui_back);
-							this->show_toast("Beat club members first");
+							const RosterEntry& entry = roster[r_idx];
+							const std::string reason =
+								(!entry.is_rival && entry.source_npc_index < club.npcs.size())
+									? npc_lock_reason(
+										this->session_->save,
+										this->session_->pack,
+										club,
+										club.npcs[entry.source_npc_index],
+										club_unlocked)
+									: (club_unlocked
+										? std::string("Beat club regulars to unlock this duel")
+										: badge_unlock_toast(club.required_badges));
+							this->show_toast(reason);
 						}
 						else
 						{
@@ -1645,16 +1734,22 @@ namespace manaclub::game
 				if (idx >= roster.size()) break;
 				if (!contains(npc_card_rect(slot), ptr.pos)) continue;
 
-				if (!club_unlocked)
+				if (!club_unlocked || !roster[idx].unlocked)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_back);
-					this->show_toast(badge_unlock_toast(club.required_badges));
-					return;
-				}
-				if (!roster[idx].unlocked)
-				{
-					this->session_->audio.play_sfx(SfxId::ui_back);
-					this->show_toast("Beat club members first");
+					const RosterEntry& entry = roster[idx];
+					const std::string reason =
+						(!entry.is_rival && entry.source_npc_index < club.npcs.size())
+							? npc_lock_reason(
+								this->session_->save,
+								this->session_->pack,
+								club,
+								club.npcs[entry.source_npc_index],
+								club_unlocked)
+							: (club_unlocked
+								? std::string("Beat club regulars to unlock this duel")
+								: badge_unlock_toast(club.required_badges));
+					this->show_toast(reason);
 					return;
 				}
 				this->open_npc_modal(idx);

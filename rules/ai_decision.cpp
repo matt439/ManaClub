@@ -9,6 +9,24 @@ namespace manaclub::rules
 {
 	using namespace internal;
 
+	namespace internal
+	{
+		// Defined in rules/ai_eval.cpp; forward-declared locally while
+		// ai_internal.h is outside this unit's edit allowlist.
+		bool choose_additional_cost_options(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int ai_player,
+			const CardDef& def,
+			std::size_t zone_index,
+			bool is_flashback,
+			int spell_score,
+			int& out_sac_perm_id,
+			std::optional<std::size_t>& out_disc_hand_index,
+			const Target& exclude_target,
+			const Target& exclude_secondary_target) noexcept;
+	}
+
 	namespace
 	{
 		void hash_mix_u64(std::uint64_t& h, std::uint64_t v) noexcept
@@ -1233,7 +1251,8 @@ namespace manaclub::rules
 
 			if (!choose_additional_cost_options(
 				state, catalog, ai_player, def, zone_index, is_flashback, out_score,
-				out_opts.additional_cost_perm_id, out_opts.additional_cost_hand_index))
+				out_opts.additional_cost_perm_id, out_opts.additional_cost_hand_index,
+				out_opts.target, out_opts.secondary_target))
 			{
 				return false;
 			}

@@ -10904,6 +10904,44 @@ TEST_CASE("wave11b: survive puzzle skips turn_limit+1 draw and saga steps (F015)
 	CHECK(m2.players[0].lost_by_empty_draw);
 }
 
+TEST_CASE("wave11b: survive_turn_limit guards opponent empty library and stays 0 for lethal puzzles (F567)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	PuzzleSpec opp_empty_spec;
+	opp_empty_spec.goal = PuzzleGoal::survive;
+	opp_empty_spec.turn_limit = 1;
+	opp_empty_spec.starting_active_player = 0;
+	opp_empty_spec.starting_phase = Phase::main_1;
+	opp_empty_spec.player.life = 5;
+	opp_empty_spec.opponent.life = 10;
+	opp_empty_spec.opponent.library = {};
+
+	MatchState opp_empty = create_puzzle_match(opp_empty_spec, catalog);
+	CHECK(opp_empty.config.survive_turn_limit == 1);
+	for (int step = 0; step < 32 && !match_over(opp_empty) && opp_empty.turn_number <= opp_empty_spec.turn_limit; ++step)
+	{
+		REQUIRE(pass_priority(opp_empty, catalog, opp_empty.priority_player));
+	}
+	CHECK(opp_empty.turn_number == 2);
+	CHECK_FALSE(match_over(opp_empty));
+	CHECK_FALSE(opp_empty.winner.has_value());
+	CHECK_FALSE(opp_empty.players[1].lost_by_empty_draw);
+	CHECK(opp_empty.players[0].life == 5);
+
+	PuzzleSpec lethal_spec = opp_empty_spec;
+	lethal_spec.goal = PuzzleGoal::lethal;
+	MatchState lethal_match = create_puzzle_match(lethal_spec, catalog);
+	CHECK(lethal_match.config.survive_turn_limit == 0);
+	for (int step = 0; step < 32 && !match_over(lethal_match) && lethal_match.turn_number <= lethal_spec.turn_limit; ++step)
+	{
+		REQUIRE(pass_priority(lethal_match, catalog, lethal_match.priority_player));
+	}
+	CHECK(match_over(lethal_match));
+	CHECK(lethal_match.winner == 0);
+	CHECK(lethal_match.players[1].lost_by_empty_draw);
+}
+
 TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechanics")
 {
 	static_assert(std::is_same_v<std::variant_alternative_t<0, PendingChoice>, PendingScry>);

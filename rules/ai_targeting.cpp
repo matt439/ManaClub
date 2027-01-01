@@ -1045,16 +1045,16 @@ namespace manaclub::rules
 					for (const Target& t1 : primaries)
 					{
 						const SnapshotEntry* mine = snap.find(t1.id);
-						if (mine == nullptr) continue;
+						if (mine == nullptr || mine->perm == nullptr) continue;
 						const std::vector<Target> secondaries =
 							legal_secondary_targets_for_card(state, catalog, ai_player, *source_card, t1);
 						for (const Target& t2 : secondaries)
 						{
 							if (!can_afford_targets(t1, t2)) continue;
 							const SnapshotEntry* theirs = snap.find(t2.id);
-							if (theirs == nullptr) continue;
-							const bool i_kill = creature_kills(*mine, *theirs);
-							const bool they_kill = creature_kills(*theirs, *mine);
+							if (theirs == nullptr || theirs->perm == nullptr) continue;
+							const bool i_kill = creature_kills(state, *mine->perm, *theirs->perm, catalog);
+							const bool they_kill = creature_kills(state, *theirs->perm, *mine->perm, catalog);
 							if (!i_kill) continue;
 							const int my_val = creature_value(*mine);
 							const int their_val = creature_value(*theirs);
@@ -1086,7 +1086,7 @@ namespace manaclub::rules
 				}
 				const SnapshotEntry* src =
 					find_source_ability_entry(snap, ai_player, source_card, source_ability);
-				if (src == nullptr || !src->is_creature)
+				if (src == nullptr || src->perm == nullptr || !src->is_creature)
 				{
 					break;
 				}
@@ -1105,8 +1105,8 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					const bool i_kill = creature_kills(*src, entry);
-					const bool they_kill = creature_kills(entry, *src);
+					const bool i_kill = creature_kills(state, *src->perm, perm, catalog);
+					const bool they_kill = creature_kills(state, perm, *src->perm, catalog);
 					if (!i_kill)
 					{
 						continue;
@@ -2461,13 +2461,13 @@ namespace manaclub::rules
 					const SnapshotEntry* entry = snap.find(legal[i].id);
 					if (entry == nullptr || entry->perm->controller != opp) continue;
 					int s = creature_value(*entry);
-					if (src != nullptr)
+					if (src != nullptr && src->perm != nullptr && entry->perm != nullptr)
 					{
-						if (creature_kills(*src, *entry))
+						if (creature_kills(state, *src->perm, *entry->perm, catalog))
 						{
 							s += 50;
 						}
-						if (creature_kills(*entry, *src))
+						if (creature_kills(state, *entry->perm, *src->perm, catalog))
 						{
 							s -= 50 + creature_value(*src);
 						}
@@ -2493,13 +2493,13 @@ namespace manaclub::rules
 						continue;
 					}
 					int s = -creature_value(*entry);
-					if (src != nullptr)
+					if (src != nullptr && src->perm != nullptr && entry->perm != nullptr)
 					{
-						if (creature_kills(*src, *entry))
+						if (creature_kills(state, *src->perm, *entry->perm, catalog))
 						{
 							s -= 100 + creature_value(*entry);
 						}
-						if (creature_kills(*entry, *src))
+						if (creature_kills(state, *entry->perm, *src->perm, catalog))
 						{
 							s -= 100 + creature_value(*src);
 						}

@@ -257,12 +257,20 @@ namespace manaclub::game
 					throw std::runtime_error(
 						obj.where() + ": rival_stage_progress key must be non-empty without NUL bytes.");
 				}
+				const std::pair<std::map<std::string, world::RivalProgress>::iterator, bool> inserted =
+					out.try_emplace(rival_id);
+				if (!inserted.second)
+				{
+					throw std::runtime_error(
+						obj.where() + ": " + std::string(key) +
+						" contains duplicate key '" + rival_id + "'.");
+				}
 				const labrador::JsonValue pnode = obj.object(rival_id.c_str());
 				codec::reject_unknown_keys_for_version<8, world::current_save_schema_version, RivalProgressSchema>(
 					pnode, version);
 				world::RivalProgress prog;
 				codec::read_fields<RivalProgressSchema>(pnode, prog, version);
-				out[rival_id] = prog;
+				inserted.first->second = prog;
 			}
 		}
 

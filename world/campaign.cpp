@@ -808,10 +808,15 @@ namespace manaclub::world
 		}
 		save.earned_badge_club_ids = std::move(valid_badges);
 
-		// Filter pending bonus boosters to IDs known by this pack (duplicates allowed).
+		// Filter pending bonus boosters to IDs known by this pack (duplicates allowed),
+		// capped to max_pending_bonus_boosters to match save array bounds.
 		std::vector<std::string> valid_boosters;
 		for (const std::string& id : save.pending_bonus_boosters)
 		{
+			if (valid_boosters.size() >= max_pending_bonus_boosters)
+			{
+				break;
+			}
 			if (find_booster(pack, id) != nullptr)
 			{
 				valid_boosters.push_back(id);
@@ -1136,6 +1141,7 @@ namespace manaclub::world
 		ctx.last_flashbacks = report.flashbacks;
 		ctx.last_saga_chapters = report.saga_chapters;
 		ctx.last_modifier = report.modifier;
+		ctx.last_modifiers = rules::ModifierFlags::from_modifier(report.modifier);
 		ctx.defeated_npc_ids = save.defeated_npc_ids;
 		ctx.earned_badge_club_ids = save.earned_badge_club_ids;
 		ctx.solved_puzzle_ids = save.solved_puzzle_ids;
@@ -1198,7 +1204,8 @@ namespace manaclub::world
 				add_saturated(result.quests.total_reward_currency, reward);
 				add_saturated(save.currency, reward);
 				if (!quest.reward_booster_id.empty() &&
-					find_booster(pack, quest.reward_booster_id) != nullptr)
+					find_booster(pack, quest.reward_booster_id) != nullptr &&
+					save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
 				{
 					save.pending_bonus_boosters.push_back(quest.reward_booster_id);
 					result.quests.granted_booster_ids.push_back(quest.reward_booster_id);
@@ -1782,7 +1789,8 @@ namespace manaclub::world
 		else
 		{
 			const BoosterDef* booster = find_booster(pack, deal.item_id);
-			if (booster == nullptr || !is_booster_unlocked(save, pack, *booster))
+			if (booster == nullptr || !is_booster_unlocked(save, pack, *booster) ||
+				save.pending_bonus_boosters.size() >= max_pending_bonus_boosters)
 			{
 				return false;
 			}
@@ -2206,7 +2214,8 @@ namespace manaclub::world
 			{
 				summary.first_npc_win = true;
 				prog.highest_stage_won = prog.current_stage;
-				if (!stage.reward_booster_id.empty())
+				if (!stage.reward_booster_id.empty() &&
+					save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
 				{
 					save.pending_bonus_boosters.push_back(stage.reward_booster_id);
 					summary.bonus_booster_id = stage.reward_booster_id;
@@ -3234,7 +3243,8 @@ namespace manaclub::world
 
 		summary.currency_earned = std::max(0, challenger.reward_currency);
 		add_saturated(save.currency, summary.currency_earned);
-		if (!challenger.reward_booster_id.empty())
+		if (!challenger.reward_booster_id.empty() &&
+			save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
 		{
 			save.pending_bonus_boosters.push_back(challenger.reward_booster_id);
 			summary.bonus_booster_id = challenger.reward_booster_id;
@@ -3715,7 +3725,8 @@ namespace manaclub::world
 		{
 			save.defeated_npc_ids.emplace_back(npc_id);
 			summary.first_npc_win = true;
-			if (!npc->reward_booster_id.empty())
+			if (!npc->reward_booster_id.empty() &&
+				save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
 			{
 				save.pending_bonus_boosters.push_back(npc->reward_booster_id);
 				summary.bonus_booster_id = npc->reward_booster_id;
@@ -3848,12 +3859,21 @@ namespace manaclub::world
 				if (reward_booster != nullptr)
 				{
 					const int prize_count = run.is_keeper ? 2 : 1;
+					int pushed = 0;
 					for (int i = 0; i < prize_count; ++i)
 					{
+						if (save.pending_bonus_boosters.size() >= max_pending_bonus_boosters)
+						{
+							break;
+						}
 						save.pending_bonus_boosters.push_back(reward_booster->id);
+						++pushed;
 					}
-					summary.bonus_booster_id = reward_booster->id;
-					summary.bonus_booster_count = prize_count;
+					if (pushed > 0)
+					{
+						summary.bonus_booster_id = reward_booster->id;
+						summary.bonus_booster_count = pushed;
+					}
 				}
 			}
 		}

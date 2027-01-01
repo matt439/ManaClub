@@ -28,18 +28,26 @@ namespace manaclub::game
 	// size/depth limit violations, or invalid ASCII slug id.
 	std::string read_active_pack_id(const std::string& content_root);
 
-	// Returns `<user_save_directory("ManaClub")>/active_pack.json`.
+	// Returns `<user_save_directory("ManaClub")>/active_pack.json`, or
+	// `<dir>/active_pack.json` when an explicit directory is provided.
 	std::string persisted_active_pack_path();
+	std::string persisted_active_pack_path(std::string_view dir);
 
-	// Reads `<user_save_directory("ManaClub")>/active_pack.json` and returns
-	// the persisted active pack id. Throws std::runtime_error on missing file,
-	// symlink, unknown keys, size/depth limit violations, or invalid ASCII slug.
+	// Reads `<user_save_directory("ManaClub")>/active_pack.json` (or
+	// `<dir>/active_pack.json`) and returns the persisted active pack id.
+	// Throws std::runtime_error on missing file, symlink, unknown keys,
+	// size/depth limit violations, or invalid ASCII slug.
 	std::string read_persisted_active_pack_id();
+	std::string read_persisted_active_pack_id(std::string_view dir);
 
 	// Atomically persists `{ "active_pack": "<pack_id>" }` to
-	// `<user_save_directory("ManaClub")>/active_pack.json` and syncs IDBFS.
+	// `<user_save_directory("ManaClub")>/active_pack.json` (syncing IDBFS) or
+	// `<dir>/active_pack.json` (without syncing the global user save dir).
 	// Throws std::runtime_error if `pack_id` is not a valid ASCII slug.
 	void write_persisted_active_pack_id(std::string_view pack_id);
+	void write_persisted_active_pack_id(
+		std::string_view pack_id,
+		std::string_view dir);
 
 	// Scans `<content_root>/packs/*` and (when `include_default_roots` is true)
 	// merges `<executable_directory>/packs/*`, `<user_save_directory("ManaClub")>/packs/*`,

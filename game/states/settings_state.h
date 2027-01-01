@@ -33,6 +33,8 @@ namespace manaclub::game
 			std::function<void()> on_open_pack_select = {});
 
 		void init() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;

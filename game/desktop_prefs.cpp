@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -412,50 +413,83 @@ namespace manaclub::game
 		return parse_desktop_prefs_root(doc.root());
 	}
 
-	std::string desktop_prefs_path()
+	namespace
 	{
-		return labrador::user_save_directory("ManaClub") + "prefs.json";
-	}
-
-	bool desktop_prefs_exists()
-	{
-		const std::string path = desktop_prefs_path();
-		const std::string bak_path = codec::backup_path_for(path);
-		const auto path_present_or_error = [](const std::string& candidate)
+		bool desktop_prefs_exists_at(const std::string& path)
 		{
-			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
-				labrador::path_from_utf8(codec::trim_trailing_separators(candidate)));
-			std::error_code ec;
-			const std::filesystem::file_status st = std::filesystem::symlink_status(native, ec);
-			if (ec)
+			const std::string bak_path = codec::backup_path_for(path);
+			const auto path_present_or_error = [](const std::string& candidate)
 			{
-				return ec != std::errc::no_such_file_or_directory;
-			}
-			return st.type() != std::filesystem::file_type::not_found;
-		};
-		return path_present_or_error(path) || path_present_or_error(bak_path);
-	}
-
-	DesktopPrefs load_desktop_prefs(std::string* out_warning)
-	{
-		if (out_warning != nullptr)
-		{
-			out_warning->clear();
+				const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+					labrador::path_from_utf8(codec::trim_trailing_separators(candidate)));
+				std::error_code ec;
+				const std::filesystem::file_status st = std::filesystem::symlink_status(native, ec);
+				if (ec)
+				{
+					return ec != std::errc::no_such_file_or_directory;
+				}
+				return st.type() != std::filesystem::file_type::not_found;
+			};
+			return path_present_or_error(path) || path_present_or_error(bak_path);
 		}
-		const std::string path = desktop_prefs_path();
-		const std::string bak_path = codec::backup_path_for(path);
 
-		try
+		DesktopPrefs load_desktop_prefs_at(
+			const std::string& path,
+			std::string* out_warning)
 		{
-			const std::optional<DesktopPrefs> primary =
-				load_and_verify_desktop_prefs_file(path);
-			if (primary.has_value())
+			if (out_warning != nullptr)
 			{
-				return *primary;
+				out_warning->clear();
 			}
-		}
-		catch (const std::exception& primary_err)
-		{
+			const std::string bak_path = codec::backup_path_for(path);
+
+			try
+			{
+				const std::optional<DesktopPrefs> primary =
+					load_and_verify_desktop_prefs_file(path);
+				if (primary.has_value())
+				{
+					return *primary;
+				}
+			}
+			catch (const std::exception& primary_err)
+			{
+				try
+				{
+					const std::optional<DesktopPrefs> recovered =
+						load_and_verify_desktop_prefs_file(bak_path);
+					if (recovered.has_value())
+					{
+						if (out_warning != nullptr)
+						{
+							*out_warning =
+								"Desktop prefs file '" + path +
+								"' was unreadable; restored backup. (" +
+								primary_err.what() + ")";
+						}
+						return *recovered;
+					}
+				}
+				catch (const std::exception& bak_err)
+				{
+					if (out_warning != nullptr)
+					{
+						*out_warning =
+							"Desktop prefs file '" + path +
+							"' and backup were unreadable; using defaults. (" +
+							primary_err.what() + " | " + bak_err.what() + ")";
+					}
+					return DesktopPrefs{};
+				}
+				if (out_warning != nullptr)
+				{
+					*out_warning =
+						"Desktop prefs file '" + path +
+						"' was unreadable; using defaults. (" + primary_err.what() + ")";
+				}
+				return DesktopPrefs{};
+			}
+
 			try
 			{
 				const std::optional<DesktopPrefs> recovered =
@@ -465,9 +499,7 @@ namespace manaclub::game
 					if (out_warning != nullptr)
 					{
 						*out_warning =
-							"Desktop prefs file '" + path +
-							"' was unreadable; restored backup. (" +
-							primary_err.what() + ")";
+							"Desktop prefs file '" + path + "' was missing; restored backup.";
 					}
 					return *recovered;
 				}
@@ -478,56 +510,83 @@ namespace manaclub::game
 				{
 					*out_warning =
 						"Desktop prefs file '" + path +
-						"' and backup were unreadable; using defaults. (" +
-						primary_err.what() + " | " + bak_err.what() + ")";
+						"' was missing and backup unreadable; using defaults. (" +
+						bak_err.what() + ")";
 				}
 				return DesktopPrefs{};
 			}
-			if (out_warning != nullptr)
-			{
-				*out_warning =
-					"Desktop prefs file '" + path +
-					"' was unreadable; using defaults. (" + primary_err.what() + ")";
-			}
+
 			return DesktopPrefs{};
 		}
 
-		try
+		void save_desktop_prefs_at(
+			const DesktopPrefs& prefs,
+			const std::string& path,
+			bool sync_user_dir)
 		{
-			const std::optional<DesktopPrefs> recovered =
-				load_and_verify_desktop_prefs_file(bak_path);
-			if (recovered.has_value())
+			const std::string json = serialize_desktop_prefs(prefs);
+			rotate_verified_desktop_prefs_backup(path);
+			labrador::write_json_file(path.c_str(), json);
+			if (sync_user_dir)
 			{
-				if (out_warning != nullptr)
-				{
-					*out_warning =
-						"Desktop prefs file '" + path + "' was missing; restored backup.";
-				}
-				return *recovered;
+				labrador::sync_user_save_directory();
 			}
 		}
-		catch (const std::exception& bak_err)
-		{
-			if (out_warning != nullptr)
-			{
-				*out_warning =
-					"Desktop prefs file '" + path +
-					"' was missing and backup unreadable; using defaults. (" +
-					bak_err.what() + ")";
-			}
-			return DesktopPrefs{};
-		}
+	}
 
-		return DesktopPrefs{};
+	std::string desktop_prefs_path()
+	{
+		return desktop_prefs_path(labrador::user_save_directory("ManaClub"));
+	}
+
+	std::string desktop_prefs_path(std::string_view dir)
+	{
+		if (dir.empty() || dir.find('\0') != std::string_view::npos)
+		{
+			throw std::invalid_argument(
+				"desktop_prefs directory must be non-empty without NUL bytes.");
+		}
+		std::string path(dir);
+		if (path.back() != '/' && path.back() != '\\')
+		{
+			path.push_back('/');
+		}
+		path += "prefs.json";
+		return path;
+	}
+
+	bool desktop_prefs_exists()
+	{
+		return desktop_prefs_exists_at(desktop_prefs_path());
+	}
+
+	bool desktop_prefs_exists(std::string_view dir)
+	{
+		return desktop_prefs_exists_at(desktop_prefs_path(dir));
+	}
+
+	DesktopPrefs load_desktop_prefs(std::string* out_warning)
+	{
+		return load_desktop_prefs_at(desktop_prefs_path(), out_warning);
+	}
+
+	DesktopPrefs load_desktop_prefs(
+		std::string_view dir,
+		std::string* out_warning)
+	{
+		return load_desktop_prefs_at(desktop_prefs_path(dir), out_warning);
 	}
 
 	void save_desktop_prefs(const DesktopPrefs& prefs)
 	{
-		const std::string path = desktop_prefs_path();
-		const std::string json = serialize_desktop_prefs(prefs);
-		rotate_verified_desktop_prefs_backup(path);
-		labrador::write_json_file(path.c_str(), json);
-		labrador::sync_user_save_directory();
+		save_desktop_prefs_at(prefs, desktop_prefs_path(), true);
+	}
+
+	void save_desktop_prefs(
+		const DesktopPrefs& prefs,
+		std::string_view dir)
+	{
+		save_desktop_prefs_at(prefs, desktop_prefs_path(dir), false);
 	}
 
 	StartupArgs parse_startup_args(int argc, const char* const* argv)

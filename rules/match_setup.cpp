@@ -754,7 +754,20 @@ namespace manaclub::rules
 		auto populate_side = [&match](int controller, const PuzzleSideSpec& side)
 		{
 			PlayerState& ps = match.players[static_cast<std::size_t>(controller)];
-			ps.life = side.life;
+			const auto& side_ov =
+				match.config.overrides.sides[static_cast<std::size_t>(controller)];
+			if (side_ov.starting_life.has_value() && side.life == 20)
+			{
+				ps.life = *side_ov.starting_life;
+			}
+			else if (match.config.has_modifier(ModifierFlag::fast_start) && side.life == 20)
+			{
+				ps.life = 15;
+			}
+			else
+			{
+				ps.life = side.life;
+			}
 			ps.hand = side.hand;
 			ps.graveyard = side.graveyard;
 			ps.graveyard_ids.clear();
@@ -764,6 +777,16 @@ namespace manaclub::rules
 				ps.graveyard_ids.push_back(match.next_instance_id++);
 			}
 			ps.library = side.library;
+			if (side_ov.starting_hand_size.has_value())
+			{
+				const std::size_t target_hand =
+					static_cast<std::size_t>(std::max(0, *side_ov.starting_hand_size));
+				while (ps.hand.size() < target_hand && !ps.library.empty())
+				{
+					ps.hand.push_back(std::move(ps.library.back()));
+					ps.library.pop_back();
+				}
+			}
 			ps.exile = side.exile;
 			ps.mulligan_kept = true;
 			ps.bottom_cards_needed = 0;
@@ -825,6 +848,12 @@ namespace manaclub::rules
 		if (spec.starting_phase == Phase::combat_attackers)
 		{
 			match.combat.attackers_declared = false;
+		}
+		else if (spec.starting_phase == Phase::combat_blockers)
+		{
+			match.combat.attackers_declared = true;
+			match.combat.blockers_declared = false;
+			match.priority_player = 1 - active;
 		}
 		return match;
 	}

@@ -51,9 +51,17 @@ namespace manaclub::game
 		std::string_view source_name = "prefs.json");
 
 	std::string desktop_prefs_path();
+	std::string desktop_prefs_path(std::string_view dir);
 	bool desktop_prefs_exists();
+	bool desktop_prefs_exists(std::string_view dir);
 	DesktopPrefs load_desktop_prefs(std::string* out_warning = nullptr);
+	DesktopPrefs load_desktop_prefs(
+		std::string_view dir,
+		std::string* out_warning = nullptr);
 	void save_desktop_prefs(const DesktopPrefs& prefs);
+	void save_desktop_prefs(
+		const DesktopPrefs& prefs,
+		std::string_view dir);
 
 	StartupArgs parse_startup_args(int argc, const char* const* argv);
 	StartupArgs parse_startup_args(std::wstring_view command_line);

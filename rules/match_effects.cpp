@@ -26,39 +26,6 @@ namespace manaclub::rules
 			return false;
 		}
 
-		std::array<bool, 2> snapshot_non_self_exile_instead(
-			const MatchState& state,
-			const CardCatalog& catalog) noexcept
-		{
-			std::array<bool, 2> exiled{ false, false };
-			for (const Permanent& perm : state.battlefield)
-			{
-				const CardDef* pdef = catalog.find(perm.card_id);
-				if (pdef == nullptr)
-				{
-					continue;
-				}
-				for (const ReplacementDef& rep : pdef->replacements)
-				{
-					if (rep.kind != ReplacementKind::exile_instead_of_graveyard || rep.self_only)
-					{
-						continue;
-					}
-					if (!rep.controller_only)
-					{
-						exiled[0] = true;
-						exiled[1] = true;
-						return exiled;
-					}
-					if (perm.controller == 0 || perm.controller == 1)
-					{
-						exiled[static_cast<std::size_t>(perm.controller)] = true;
-					}
-				}
-			}
-			return exiled;
-		}
-
 		int apply_token_replacements_impl(
 			const MatchState& state,
 			const CardCatalog& catalog,
@@ -380,6 +347,8 @@ namespace manaclub::rules
 			choice.after_source_permanent_id = ctx.source_permanent_id;
 			choice.after_source_label = ctx.source_label;
 			choice.after_target_card_id = ctx.target_card_id;
+			choice.source_card_id = (ctx.source_def != nullptr) ? ctx.source_def->id : std::string{};
+			choice.is_spell = ctx.is_spell;
 		}
 
 		template <typename Choice>
@@ -396,9 +365,13 @@ namespace manaclub::rules
 			ctx.source_permanent_id = completed.after_source_permanent_id;
 			ctx.source_label = completed.after_source_label;
 			ctx.target_card_id = completed.after_target_card_id;
-			ctx.is_spell = (completed.after_source_permanent_id == 0);
+			ctx.is_spell = completed.is_spell;
 			ctx.skip_initial_target_check = true;
-			if (ctx.source_permanent_id > 0)
+			if (!completed.source_card_id.empty())
+			{
+				ctx.source_def = catalog.find(completed.source_card_id);
+			}
+			else if (ctx.source_permanent_id > 0)
 			{
 				if (const Permanent* src_perm = find_permanent(state, ctx.source_permanent_id))
 				{
@@ -683,6 +656,39 @@ namespace manaclub::rules
 			return DamageResult{ after_prev, false, false };
 		}
 
+		std::array<bool, 2> snapshot_non_self_exile_instead(
+			const MatchState& state,
+			const CardCatalog& catalog) noexcept
+		{
+			std::array<bool, 2> exiled{ false, false };
+			for (const Permanent& perm : state.battlefield)
+			{
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef == nullptr)
+				{
+					continue;
+				}
+				for (const ReplacementDef& rep : pdef->replacements)
+				{
+					if (rep.kind != ReplacementKind::exile_instead_of_graveyard || rep.self_only)
+					{
+						continue;
+					}
+					if (!rep.controller_only)
+					{
+						exiled[0] = true;
+						exiled[1] = true;
+						return exiled;
+					}
+					if (perm.controller == 0 || perm.controller == 1)
+					{
+						exiled[static_cast<std::size_t>(perm.controller)] = true;
+					}
+				}
+			}
+			return exiled;
+		}
+
 		bool remove_permanent_from_battlefield(
 			MatchState& state,
 			const CardCatalog& catalog,
@@ -694,6 +700,21 @@ namespace manaclub::rules
 		{
 			return remove_permanent_from_battlefield_impl(
 				state, catalog, perm_id, reason, out_triggers, log_suffix, precomputed_watchers, nullptr);
+		}
+
+		bool remove_permanent_from_battlefield(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int perm_id,
+			LeaveReason reason,
+			std::vector<TriggerSource>& out_triggers,
+			const char* log_suffix,
+			const std::vector<TriggerSource>* precomputed_watchers,
+			const std::array<bool, 2>* precomputed_exile_instead)
+		{
+			return remove_permanent_from_battlefield_impl(
+				state, catalog, perm_id, reason, out_triggers, log_suffix,
+				precomputed_watchers, precomputed_exile_instead);
 		}
 
 		void collect_event_triggers_for_player(

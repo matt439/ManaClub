@@ -268,8 +268,6 @@ namespace manaclub::game
 			const labrador::Mouse& mouse,
 			const labrador::Gamepads* gamepads,
 			const PointerSnapshot& ptr,
-			const labrador::Camera& camera,
-			const labrador::Viewport& viewport,
 			const labrador::RectangleF& focal_rect) noexcept
 		{
 			if (gamepads != nullptr)
@@ -299,9 +297,9 @@ namespace manaclub::game
 			{
 				return labrador::Vector2F::zero;
 			}
-			const labrador::Vector2F world_pos = ptr_down
-				? ptr.pos
-				: camera.world_position(raw_mouse, viewport);
+			// PointerTracker::update() converts active pointer and idle hover
+			// positions via screen_to_world() (including post-FX unwarp).
+			const labrador::Vector2F world_pos = ptr.pos;
 			if (!std::isfinite(world_pos.x) || !std::isfinite(world_pos.y))
 			{
 				return labrador::Vector2F::zero;
@@ -871,8 +869,6 @@ namespace manaclub::game
 			*this->session_->app->mouse(),
 			this->session_->app->gamepads(),
 			ptr,
-			this->camera_,
-			this->viewport_,
 			focal);
 		const float alpha = 1.0f - std::exp(-12.0f * std::clamp(dt, 0.0f, 0.1f));
 		this->foil_tilt_.x += (target.x - this->foil_tilt_.x) * alpha;
@@ -2093,16 +2089,6 @@ namespace manaclub::game
 					this->elapsed_time_,
 					this->session_->save.reduce_motion,
 					this->foil_tilt_);
-				if (is_foiled)
-				{
-					const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
-					draw_foil_shimmer(
-						list,
-						labrador::RectangleF(16.0f, 76.0f + mid_eh, 256.0f, 326.0f),
-						this->elapsed_time_,
-						this->session_->save.reduce_motion,
-						this->foil_tilt_);
-				}
 			}
 		}
 

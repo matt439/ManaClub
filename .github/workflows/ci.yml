@@ -337,6 +337,9 @@ jobs:
           mkdir -p out
           node tools/web_e2e_smoke.mjs --full-e2e --dir out/build/wasm-release/web-dist/manaclub --screenshot out/web_smoke.png
 
+      - name: Run CDP WebGL2 golden comparison
+        run: node tools/web_e2e_smoke.mjs --golden --dir out/build/wasm-release/web-dist/manaclub --golden-dir tests/golden
+
       - name: Validate web deploy bundle (dry run)
         run: pwsh ./scripts/deploy_web.ps1 -DryRun -AssetsDir out/build/wasm-release/web-dist/manaclub
 

@@ -1,6 +1,7 @@
 #include "rules/internal/match_internal.h"
 #include "rules/match.h"
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <utility>
 
@@ -16,6 +17,22 @@ namespace manaclub::rules
 			MatchState& state,
 			const CardCatalog& catalog,
 			std::vector<TriggerSource>& out_triggers);
+
+		// Defined in rules/match_effects.cpp; forward-declared locally while
+		// match_internal.h is outside this unit's edit allowlist.
+		std::array<bool, 2> snapshot_non_self_exile_instead(
+			const MatchState& state,
+			const CardCatalog& catalog) noexcept;
+
+		bool remove_permanent_from_battlefield(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int perm_id,
+			LeaveReason reason,
+			std::vector<TriggerSource>& out_triggers,
+			const char* log_suffix,
+			const std::vector<TriggerSource>* precomputed_watchers,
+			const std::array<bool, 2>* precomputed_exile_instead);
 
 		void move_spell_to_post_stack_zone(
 			MatchState& state,
@@ -1164,13 +1181,16 @@ namespace manaclub::rules
 				}
 				std::vector<TriggerSource> watchers;
 				collect_any_creature_dies_triggers(state, catalog, watchers);
+				const std::array<bool, 2> exile_snapshot =
+					snapshot_non_self_exile_instead(state, catalog);
 				for (const int sac_id : sac_ids)
 				{
 					if (const Permanent* perm = find_permanent(state, sac_id))
 					{
 						const std::string cname = card_label(catalog, perm->card_id);
 						if (remove_permanent_from_battlefield(
-							state, catalog, sac_id, LeaveReason::sacrifice, cost_death_triggers, nullptr, &watchers))
+							state, catalog, sac_id, LeaveReason::sacrifice, cost_death_triggers, nullptr,
+							&watchers, &exile_snapshot))
 						{
 							append_log(state,
 								player_label(player) + " sacrifices " + cname + " (cost)");
@@ -2200,11 +2220,13 @@ namespace manaclub::rules
 			{
 				std::vector<TriggerSource> watchers;
 				collect_any_creature_dies_triggers(state, catalog, watchers);
+				const std::array<bool, 2> exile_snapshot =
+					snapshot_non_self_exile_instead(state, catalog);
 				for (const int sid : sac_ids)
 				{
 					(void)remove_permanent_from_battlefield(
 						state, catalog, sid, LeaveReason::sacrifice, end_triggers,
-						"sacrificed (end step)", &watchers);
+						"sacrificed (end step)", &watchers, &exile_snapshot);
 				}
 			}
 			if (!sac_ids.empty() && !match_over(state))

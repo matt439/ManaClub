@@ -5,6 +5,9 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/card_renderer.h"
+#include "game/duel_hud.h"
+#include "game/duel_layout.h"
+#include "game/duel_target_flow.h"
 #include "game/duel_vfx.h"
 #include "game/game_session.h"
 #include "game/resume_io.h"
@@ -51,6 +54,10 @@ namespace manaclub::game
 		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
 		void set_modifier(rules::DuelModifier modifier) noexcept { this->modifier_ = modifier; }
 		void set_skirmish_mode(bool skirmish) noexcept { this->skirmish_mode_ = skirmish; }
+		void set_safe_area_insets(float safe_top, float safe_bottom) noexcept;
+		void set_left_handed(bool left_handed) noexcept { this->left_handed_ = left_handed; }
+		bool left_handed() const noexcept { return this->left_handed_; }
+		DuelLayoutRects current_layout() const noexcept;
 		const world::PostDuelProgressionResult& last_progression() const noexcept { return this->last_progression_; }
 
 		static std::unique_ptr<DuelState> create_tutorial(
@@ -131,33 +138,11 @@ namespace manaclub::game
 			controls,
 		};
 
-		enum class StackPickerMode : std::uint8_t
+		enum class MenuConfirmAction : std::uint8_t
 		{
 			none,
-			spell_target,
-			trigger_target,
-			equip_target,
-			sacrifice_target,
-		};
-
-		struct PendingCastState
-		{
-			bool active = false;
-			bool from_graveyard = false;
-			std::size_t zone_index = 0;
-			int chosen_mode = -1;
-			int chosen_x = 0;
-			bool x_confirmed = false;
-			int max_x = 0;
-			int additional_cost_perm_id = 0;
-			std::optional<std::size_t> additional_cost_hand_index;
-			bool awaiting_mode = false;
-			bool awaiting_x = false;
-			bool awaiting_sac_perm = false;
-			bool awaiting_discard_hand = false;
-			bool awaiting_target = false;
-			rules::Target primary_target{};
-			rules::Target secondary_target{};
+			restart,
+			concede,
 		};
 
 		struct CombatTradeBadge
@@ -168,15 +153,6 @@ namespace manaclub::game
 			bool is_trade = false;
 			bool is_good = false;
 			bool is_trample = false;
-		};
-
-		struct LandBadgeLayout
-		{
-			rules::ManaColor color = rules::ManaColor::white;
-			labrador::RectangleF rect;
-			int total = 0;
-			int untapped = 0;
-			int preview_tap = 0;
 		};
 
 		void refresh_view();
@@ -200,32 +176,34 @@ namespace manaclub::game
 		void open_graveyard_modal(int owner);
 		void open_support_modal(int owner);
 		void open_log_modal();
+		void toggle_rules_help();
+		bool can_toggle_utility_modal() const noexcept;
 		void open_stack_picker(
 			StackPickerMode mode,
 			const std::string& card_id,
 			std::vector<int> ids);
 		void close_stack_picker();
 		void close_top_modal();
+		void clear_primary_confirm() noexcept;
+		bool primary_action_needs_confirm() const noexcept;
+		bool primary_confirm_active() const noexcept;
 		void trigger_primary_action();
 		void try_play_or_begin_targeting(std::size_t hand_index);
-		void begin_cast_from_hand(std::size_t hand_index);
-		void begin_flashback_from_graveyard(std::size_t gy_index);
-		void advance_pending_cast();
-		void commit_pending_cast();
-		void cancel_pending_cast(std::string_view toast_msg = "Cast cancelled");
-		const rules::CardDef* pending_cast_card_def() const noexcept;
-		std::vector<rules::SpellEffect> pending_cast_effects(const rules::CardDef& def) const;
+		void apply_target_flow_result(const TargetFlowResult& res);
+		void dispatch_target_tap(const labrador::Vector2F& pos);
+		void dispatch_target_choice(const rules::Target& target);
 		void handle_modal_picker_tap(const labrador::Vector2F& pos);
 		void handle_x_stepper_tap(const labrador::Vector2F& pos);
 		void handle_additional_cost_sac_tap(const labrador::Vector2F& pos);
 		void handle_additional_cost_discard_tap(const labrador::Vector2F& pos);
 		bool has_flashback_in_graveyard() const noexcept;
 		void try_cycle_selected_card();
-		void handle_target_tap(const labrador::Vector2F& pos);
-		void handle_equip_target_tap(const labrador::Vector2F& pos);
-		void handle_trigger_target_tap(const labrador::Vector2F& pos);
 		void handle_board_tap(const labrador::Vector2F& pos);
 		void handle_hand_tap(const labrador::Vector2F& pos);
+		bool inspect_card_at(const labrador::Vector2F& pos);
+		bool inspect_focused_target();
+		bool handle_digit_hotkey(int digit);
+		void handle_right_click(const labrador::Vector2F& pos);
 		void handle_long_press(const labrador::Vector2F& pos);
 		void handle_ui_nav(const UiInputSnapshot& ui);
 		void draw_nav_focus_ring(labrador::DrawList& list) const;
@@ -263,7 +241,6 @@ namespace manaclub::game
 
 		bool human_needs_trigger_target() const noexcept;
 		bool ai_needs_trigger_target() const noexcept;
-		std::vector<rules::Target> current_legal_targets() const;
 		std::vector<int> support_perm_ids_for(int controller) const;
 		int attached_count_for(int perm_id) const noexcept;
 		std::string format_attached_summary(int perm_id) const;
@@ -272,15 +249,13 @@ namespace manaclub::game
 		std::vector<CardLayoutItem> compute_hand_layout() const;
 		std::vector<labrador::RectangleF> compute_slot_frames(float y) const;
 		std::vector<BoardSlotItem> compute_board_slots(int controller, float y) const;
+		std::vector<BoardSlotHit> to_slot_hits(const std::vector<BoardSlotItem>& slots) const;
 		TokenStackVisual summarize_token_stack(const BoardSlotItem& slot) const;
-		bool tokens_have_mixed_state(const std::vector<int>& ids) const;
 		int representative_perm_id(const BoardSlotItem& slot) const noexcept;
 		std::string format_token_stack_summary(const BoardSlotItem& slot) const;
 		std::vector<int> eligible_stack_attackers(const std::string& card_id) const;
 		void adjust_attacker_stack(const std::string& card_id, int delta, bool toggle_all);
-		std::vector<LandBadgeLayout> compute_land_badges(int controller, float y) const;
-		std::vector<int> current_auto_tap_preview() const;
-		int active_ward_cost_for_target(const rules::Target& target) const noexcept;
+		std::vector<DuelLandBadge> compute_land_badges(int controller, const DuelLayoutRects& layout) const;
 		std::vector<CombatTradeBadge> compute_combat_trade_badges(
 			const std::vector<rules::BlockAssignment>& active_blocks) const;
 		std::string primary_button_label() const;
@@ -305,6 +280,8 @@ namespace manaclub::game
 		DuelResumeKind resume_kind_ = DuelResumeKind::campaign;
 		int resume_round_index_ = 0;
 		std::optional<world::LimitedRunState> resumed_limited_run_;
+		std::optional<world::TournamentBracket> resumed_tournament_;
+		rules::DuelModifier resumed_cup_modifier_ = rules::DuelModifier::none;
 		std::vector<std::string> player_deck_cards_;
 		std::vector<std::string> opp_deck_cards_;
 		rules::AiDifficulty ai_tier_ = rules::AiDifficulty::veteran;
@@ -314,6 +291,9 @@ namespace manaclub::game
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
+		float safe_top_ = 0.0f;
+		float safe_bottom_ = 0.0f;
+		bool left_handed_ = false;
 		PointerTracker pointer_;
 
 		rules::CardCatalog catalog_;
@@ -321,12 +301,7 @@ namespace manaclub::game
 
 		bool full_control_ = false;
 		std::optional<std::size_t> selected_hand_index_;
-		std::optional<std::size_t> targeting_hand_index_;
-		std::optional<rules::Target> pending_primary_target_;
-		std::optional<int> equipping_perm_id_;
-		std::optional<std::pair<int, std::size_t>> activating_ability_;
-		PendingCastState pending_cast_;
-		bool counter_target_mode_ = false;
+		DuelTargetFlow target_flow_;
 		std::vector<int> pending_attackers_;
 		std::vector<rules::BlockAssignment> pending_blocks_;
 		int selected_blocker_id_ = -1;
@@ -356,6 +331,15 @@ namespace manaclub::game
 		int log_page_ = 0;
 		bool show_rules_help_ = false;
 		bool show_menu_overlay_ = false;
+		MenuConfirmAction menu_confirm_action_ = MenuConfirmAction::none;
+		int menu_confirm_cursor_ = 1;
+		bool primary_confirm_armed_ = false;
+		float primary_confirm_timer_ = 0.0f;
+		rules::Phase primary_confirm_phase_ = rules::Phase::main_1;
+		int primary_confirm_turn_ = 0;
+		std::size_t primary_confirm_stack_size_ = 0;
+		std::size_t primary_confirm_pending_attackers_ = 0;
+		int primary_confirm_priority_player_ = 0;
 
 		std::optional<std::string> inspected_card_id_;
 		int inspected_perm_id_ = -1;
@@ -369,10 +353,8 @@ namespace manaclub::game
 		bool human_needs_forced_sacrifice() const noexcept;
 		bool human_needs_land_fetch() const noexcept;
 		void handle_scry_tap(const labrador::Vector2F& pos);
-		void handle_forced_sacrifice_tap(const labrador::Vector2F& pos);
 		void handle_land_fetch_tap(const labrador::Vector2F& pos);
 		bool try_activate_human_ability(int perm_id, std::size_t ab_idx);
-		void handle_ability_target_tap(const labrador::Vector2F& pos);
 
 		float ai_timer_ = 0.0f;
 		float auto_pass_timer_ = 0.0f;

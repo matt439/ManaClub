@@ -26,6 +26,8 @@ add_library(ManaClubCore STATIC
     overworld_map.cpp
     duel_vfx.cpp
     duel_layout.cpp
+    duel_hud.cpp
+    duel_target_flow.cpp
     screen_transition.cpp
 )
 target_include_directories(ManaClubCore PUBLIC

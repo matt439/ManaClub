@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 
 namespace manaclub::game
 {
+	inline constexpr std::size_t max_transfer_save_json_bytes = 1u * 1024u * 1024u;
+	inline constexpr std::size_t max_transfer_deck_code_bytes = 64u * 1024u;
+
 	// Exports save JSON text as a downloadable file (Web) or under
 	// <user_save_directory("ManaClub")>/backups/<filename> (Windows).
 	bool export_save_json_file(
@@ -38,4 +42,8 @@ namespace manaclub::game
 	// True when the active platform delivers imported/pasted text asynchronously
 	// through an external modal UI (browser builds with window.ManaClubBridge).
 	bool supports_async_modal_transfer() noexcept;
+
+	// True on WebKit browsers (Safari / iOS) not running in standalone PWA mode,
+	// where ITP may evict IndexedDB saves after inactivity.
+	bool is_non_standalone_webkit() noexcept;
 }

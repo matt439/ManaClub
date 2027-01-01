@@ -1,5 +1,7 @@
 #include "game/platform_transfer.h"
 
+#include <cstddef>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -20,13 +22,10 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstddef>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <limits>
 #include <string_view>
 #include <vector>
 #endif
@@ -54,35 +53,85 @@ namespace
 	}
 
 #if defined(__EMSCRIPTEN__)
-	void on_web_save_imported(const char* utf8_json)
+	void on_web_save_imported(const char* utf8_json, int byte_len)
 	{
-		if (utf8_json != nullptr)
+		if (utf8_json == nullptr || byte_len < 0)
 		{
-			pending_import_slot() = std::string(utf8_json);
+			return;
 		}
+		const std::size_t size = static_cast<std::size_t>(byte_len);
+		if (size > manaclub::game::max_transfer_save_json_bytes)
+		{
+			return;
+		}
+		pending_import_slot() = std::string(utf8_json, size);
 	}
 
-	void on_web_text_pasted(const char* utf8_text)
+	void on_web_text_pasted(const char* utf8_text, int byte_len)
 	{
-		if (utf8_text != nullptr)
+		if (utf8_text == nullptr || byte_len < 0)
 		{
-			pending_paste_slot() = std::string(utf8_text);
+			return;
 		}
+		const std::size_t size = static_cast<std::size_t>(byte_len);
+		if (size > manaclub::game::max_transfer_deck_code_bytes)
+		{
+			return;
+		}
+		pending_paste_slot() = std::string(utf8_text, size);
 	}
 #endif
 }
 
 #if defined(__EMSCRIPTEN__)
+static_assert(manaclub::game::max_transfer_save_json_bytes <=
+	static_cast<std::size_t>(std::numeric_limits<int>::max()));
+static_assert(manaclub::game::max_transfer_deck_code_bytes <=
+	static_cast<std::size_t>(std::numeric_limits<int>::max()));
+
 // Global scope because EM_JS declares C-linkage functions.
 EM_JS_DEPS(manaclub_platform_transfer,
 	"$getWasmTableEntry,$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
 
-using ManaclubTransferResultFn = void (*)(const char* utf8_text);
+using ManaclubTransferResultFn = void (*)(const char* utf8_text, int byte_len);
 
 EM_JS(int, manaclub_bridge_has_modal_transfer, (), {
 	return (typeof window !== 'undefined' &&
 		window.ManaClubBridge &&
 		typeof window.ManaClubBridge === 'object') ? 1 : 0;
+});
+
+EM_JS(int, manaclub_bridge_is_non_standalone_webkit, (), {
+	if (typeof window !== 'undefined' &&
+		window.ManaClubBridge &&
+		typeof window.ManaClubBridge.isNonStandaloneWebKit === 'function') {
+		try {
+			return window.ManaClubBridge.isNonStandaloneWebKit() ? 1 : 0;
+		} catch (_err) {
+			return 0;
+		}
+	}
+	if (typeof navigator === 'undefined' || typeof window === 'undefined') {
+		return 0;
+	}
+	const ua = navigator.userAgent || "";
+	const isAppleVendor = navigator.vendor === "Apple Computer, Inc.";
+	const isIOS = /iP(hone|ad|od)/.test(ua) ||
+		(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+	const isSafari = /Safari/.test(ua) &&
+		!/Chrome|Chromium|CriOS|FxiOS|EdgiOS|OPiOS|Android/.test(ua);
+	if (!(isIOS || isAppleVendor || isSafari)) {
+		return 0;
+	}
+	let standaloneMedia = false;
+	try {
+		standaloneMedia = Boolean(window.matchMedia &&
+			window.matchMedia("(display-mode: standalone)").matches);
+	} catch (_err) {
+		standaloneMedia = false;
+	}
+	const iosStandalone = navigator.standalone === true;
+	return (!standaloneMedia && !iosStandalone) ? 1 : 0;
 });
 
 EM_JS(int, manaclub_bridge_export_save_json, (const char* filename, const char* json), {
@@ -101,26 +150,38 @@ EM_JS(int, manaclub_bridge_export_save_json, (const char* filename, const char* 
 	}
 });
 
-EM_JS(int, manaclub_bridge_request_import_save_json, (ManaclubTransferResultFn on_done), {
+EM_JS(int, manaclub_bridge_request_import_save_json,
+	(ManaclubTransferResultFn on_done, int max_bytes), {
 	if (typeof window === 'undefined' || !window.ManaClubBridge ||
 		typeof window.ManaClubBridge.requestImportSaveJson !== 'function') {
 		return -1;
 	}
+	const limit = max_bytes > 0 ? max_bytes : 0;
 	const deliver = function (text) {
 		if (typeof text !== 'string' || !on_done) {
-			return;
+			return false;
 		}
-		const bytes = lengthBytesUTF8(text) + 1;
-		const ptr = _malloc(bytes);
+		if (text.length > limit) {
+			console.error('Imported save JSON exceeds byte limit:', text.length, '>', limit);
+			return false;
+		}
+		const utf8Bytes = lengthBytesUTF8(text);
+		if (utf8Bytes > limit) {
+			console.error('Imported save JSON exceeds byte limit:', utf8Bytes, '>', limit);
+			return false;
+		}
+		const allocBytes = utf8Bytes + 1;
+		const ptr = _malloc(allocBytes);
 		if (!ptr) {
-			return;
+			return false;
 		}
-		stringToUTF8(text, ptr, bytes);
+		stringToUTF8(text, ptr, allocBytes);
 		try {
-			getWasmTableEntry(on_done)(ptr);
+			getWasmTableEntry(on_done)(ptr, utf8Bytes);
 		} finally {
 			_free(ptr);
 		}
+		return true;
 	};
 	try {
 		const res = window.ManaClubBridge.requestImportSaveJson(deliver);
@@ -146,26 +207,37 @@ EM_JS(int, manaclub_bridge_copy_text, (const char* text), {
 });
 
 EM_JS(int, manaclub_bridge_request_paste_text,
-	(const char* title, const char* initial_text, ManaclubTransferResultFn on_done), {
+	(const char* title, const char* initial_text, ManaclubTransferResultFn on_done, int max_bytes), {
 	if (typeof window === 'undefined' || !window.ManaClubBridge ||
 		typeof window.ManaClubBridge.requestPasteText !== 'function') {
 		return -1;
 	}
+	const limit = max_bytes > 0 ? max_bytes : 0;
 	const deliver = function (text) {
 		if (typeof text !== 'string' || !on_done) {
-			return;
+			return false;
 		}
-		const bytes = lengthBytesUTF8(text) + 1;
-		const ptr = _malloc(bytes);
+		if (text.length > limit) {
+			console.error('Pasted text exceeds byte limit:', text.length, '>', limit);
+			return false;
+		}
+		const utf8Bytes = lengthBytesUTF8(text);
+		if (utf8Bytes > limit) {
+			console.error('Pasted text exceeds byte limit:', utf8Bytes, '>', limit);
+			return false;
+		}
+		const allocBytes = utf8Bytes + 1;
+		const ptr = _malloc(allocBytes);
 		if (!ptr) {
-			return;
+			return false;
 		}
-		stringToUTF8(text, ptr, bytes);
+		stringToUTF8(text, ptr, allocBytes);
 		try {
-			getWasmTableEntry(on_done)(ptr);
+			getWasmTableEntry(on_done)(ptr, utf8Bytes);
 		} finally {
 			_free(ptr);
 		}
+		return true;
 	};
 	try {
 		const res = window.ManaClubBridge.requestPasteText(
@@ -353,6 +425,11 @@ namespace
 			set_status(out_status, "Could not decode clipboard text as UTF-8.");
 			return false;
 		}
+		if (converted->size() > manaclub::game::max_transfer_deck_code_bytes)
+		{
+			set_status(out_status, "Clipboard text exceeds 64 KB limit.");
+			return false;
+		}
 		out_text = *converted;
 		return true;
 	}
@@ -366,6 +443,11 @@ namespace manaclub::game
 		const std::string& json,
 		std::string* out_status)
 	{
+		if (json.size() > max_transfer_save_json_bytes)
+		{
+			set_status(out_status, "Save JSON exceeds 1 MB limit.");
+			return false;
+		}
 #if defined(__EMSCRIPTEN__)
 		const int result = manaclub_bridge_export_save_json(filename.c_str(), json.c_str());
 		if (result < 0)
@@ -465,7 +547,9 @@ namespace manaclub::game
 		pending_import_slot().reset();
 
 #if defined(__EMSCRIPTEN__)
-		const int result = manaclub_bridge_request_import_save_json(&on_web_save_imported);
+		const int result = manaclub_bridge_request_import_save_json(
+			&on_web_save_imported,
+			static_cast<int>(max_transfer_save_json_bytes));
 		if (result < 0)
 		{
 			set_status(out_status, "Web import bridge unavailable.");
@@ -549,9 +633,20 @@ namespace manaclub::game
 			set_status(out_status, "Could not open backup: " + path_to_utf8(newest_it->path));
 			return false;
 		}
-		std::string json(
-			(std::istreambuf_iterator<char>(in)),
-			std::istreambuf_iterator<char>());
+		std::string json;
+		std::vector<char> chunk(64u * 1024u);
+		while (in.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
+			in.gcount() > 0)
+		{
+			const std::size_t got = static_cast<std::size_t>(in.gcount());
+			if (got > max_transfer_save_json_bytes ||
+				json.size() > max_transfer_save_json_bytes - got)
+			{
+				set_status(out_status, "Backup exceeds 1 MB limit: " + path_to_utf8(newest_it->path));
+				return false;
+			}
+			json.append(chunk.data(), got);
+		}
 		if (in.bad())
 		{
 			set_status(out_status, "Failed to read backup: " + path_to_utf8(newest_it->path));
@@ -664,7 +759,8 @@ namespace manaclub::game
 		const int result = manaclub_bridge_request_paste_text(
 			title.c_str(),
 			initial_text.c_str(),
-			&on_web_text_pasted);
+			&on_web_text_pasted,
+			static_cast<int>(max_transfer_deck_code_bytes));
 		if (result < 0)
 		{
 			set_status(out_status, "Web paste bridge unavailable.");
@@ -705,6 +801,15 @@ namespace manaclub::game
 	{
 #if defined(__EMSCRIPTEN__)
 		return manaclub_bridge_has_modal_transfer() != 0;
+#else
+		return false;
+#endif
+	}
+
+	bool is_non_standalone_webkit() noexcept
+	{
+#if defined(__EMSCRIPTEN__)
+		return manaclub_bridge_is_non_standalone_webkit() != 0;
 #else
 		return false;
 #endif

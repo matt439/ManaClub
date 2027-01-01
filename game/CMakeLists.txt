@@ -71,6 +71,7 @@ labrador_add_game(ManaClub
     ICON_FILE icons/manaclub.ico
     DPI_MANIFEST dpi_aware.manifest
     WEB_PRELOAD_DIR "${MANACLUB_STAGED_CONTENT_DIR}"
+    CONTENT_DEPENDS "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp"
     LIBRARIES
         ManaClubCore
         ManaClubPackLoader
@@ -82,6 +83,14 @@ labrador_add_game(ManaClub
     SMOKE_TEST
     INSTALL_RELEASE
 )
+
+if(EMSCRIPTEN)
+    # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
+    # and Labrador's IDBFS save sync (content_root.cpp) under release builds.
+    target_link_options(ManaClub PRIVATE
+        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free"
+    )
+endif()
 
 labrador_add_material(ManaClub handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
 
@@ -114,6 +123,7 @@ labrador_bundle_web(ManaClub
     EXTRA_FILES
         "manifest.webmanifest=${CMAKE_CURRENT_SOURCE_DIR}/web/manifest.webmanifest"
         "sw.js=${MANACLUB_SW_FILE}"
+        "_headers=${CMAKE_CURRENT_SOURCE_DIR}/web/_headers"
         "icon-192.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/icon-192.png"
         "icon-512.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/icon-512.png"
         "apple-touch-icon.png=${CMAKE_CURRENT_SOURCE_DIR}/web/icons/apple-touch-icon.png"

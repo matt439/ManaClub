@@ -1,5 +1,6 @@
 #include "game/states/settings_state.h"
 
+#include "engine/app/content_root.h"
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
@@ -198,6 +199,20 @@ namespace manaclub::game
 		if (!warning.empty())
 		{
 			this->show_toast(warning, false, 3.6f);
+			return;
+		}
+		const labrador::SaveSyncStatus sync = labrador::save_sync_status();
+		if (sync.state == labrador::SaveSyncState::failed)
+		{
+			this->show_toast("Save sync failed! Export a backup.", true, 4.0f);
+		}
+		else if (sync.state == labrador::SaveSyncState::unavailable)
+		{
+			this->show_toast("Browser storage unavailable. Export backups.", true, 4.0f);
+		}
+		else if (is_non_standalone_webkit())
+		{
+			this->show_toast("Safari tip: Add to Home Screen or export backup.", false, 4.0f);
 		}
 	}
 
@@ -887,11 +902,26 @@ namespace manaclub::game
 			session.save.muted ? "MUTED: ON" : "MUTED: OFF",
 			palette, true, session.save.muted, false);
 
+		const bool device_audio_unlocked =
+			(session.app != nullptr && session.app->audio_device() != nullptr)
+				? session.app->audio_device()->unlocked()
+				: true;
+		const char* audio_status_text = "Audio active";
+		labrador::Colour audio_status_colour = palette.text_muted;
+		if (!session.audio.unlocked())
+		{
+			audio_status_text = "Tap to unlock browser audio";
+		}
+		else if (!device_audio_unlocked)
+		{
+			audio_status_text = "Audio paused - tap to resume";
+			audio_status_colour = palette.accent;
+		}
 		draw_centered_text(
 			list, resources, session.small_font,
 			labrador::RectangleF(20.0f, 142.0f, 248.0f, 12.0f),
-			session.audio.unlocked() ? "Audio active" : "Tap to unlock browser audio",
-			palette.text_muted);
+			audio_status_text,
+			audio_status_colour);
 
 		// Display, Accessibility, AI Speed & Pack panel
 		const bool has_pack_switcher =
@@ -951,12 +981,31 @@ namespace manaclub::game
 
 		// Save backup transfer panel
 		const float backup_y = backup_panel_y(has_pack_switcher, show_rumble_note);
+		const labrador::SaveSyncStatus sync = labrador::save_sync_status();
+		std::string backup_header = "SAVE BACKUP";
+		labrador::Colour backup_header_colour = palette.text_muted;
+		if (sync.state == labrador::SaveSyncState::failed)
+		{
+			backup_header = "SAVE SYNC FAILED - EXPORT BACKUP";
+			backup_header_colour = palette.danger;
+		}
+		else if (sync.state == labrador::SaveSyncState::unavailable)
+		{
+			backup_header = "STORAGE UNAVAILABLE - EXPORT";
+			backup_header_colour = palette.danger;
+		}
+		else if (is_non_standalone_webkit())
+		{
+			backup_header = "SAVE BACKUP (ADD TO HOME / EXPORT)";
+			backup_header_colour = palette.accent;
+		}
 		draw_panel(list, labrador::RectangleF(12.0f, backup_y, 264.0f, 46.0f),
 			palette.border, palette.panel, 1.5f);
 		draw_centered_text(
 			list, resources, session.small_font,
 			labrador::RectangleF(20.0f, backup_y + 3.0f, 248.0f, 11.0f),
-			"SAVE BACKUP", palette.text_muted);
+			truncate_text(resources, session.small_font, backup_header, 244.0f),
+			backup_header_colour);
 		draw_button(
 			list, resources, session.small_font,
 			export_save_rect(has_pack_switcher, show_rumble_note),

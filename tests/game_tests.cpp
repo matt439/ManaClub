@@ -562,22 +562,22 @@ TEST_CASE("resume_io rejects invalid pending_sacrifice and pending_land_fetch pa
 	sac_snap.schema_version = game::current_resume_schema_version;
 	sac_snap.pack_id = pack.id;
 	sac_snap.match_state.emplace();
-	sac_snap.match_state->pending_sacrifice = rules::PendingSacrifice{ 0, 0 };
+	sac_snap.match_state->set_pending_choice(rules::PendingSacrifice{ 0, 0 });
 	CHECK_THROWS_AS(game::validate_resume_snapshot(sac_snap, pack), std::runtime_error);
 
 	game::ResumeSnapshot empty_fetch;
 	empty_fetch.schema_version = game::current_resume_schema_version;
 	empty_fetch.pack_id = pack.id;
 	empty_fetch.match_state.emplace();
-	empty_fetch.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, {} };
+	empty_fetch.match_state->set_pending_choice(rules::PendingLandFetch{ 0, {} });
 	CHECK_THROWS_AS(game::validate_resume_snapshot(empty_fetch, pack), std::runtime_error);
 
 	game::ResumeSnapshot unmatched_fetch;
 	unmatched_fetch.schema_version = game::current_resume_schema_version;
 	unmatched_fetch.pack_id = pack.id;
 	unmatched_fetch.match_state.emplace();
-	unmatched_fetch.match_state->pending_land_fetch =
-		rules::PendingLandFetch{ 0, { rules::ManaColor::white } };
+	unmatched_fetch.match_state->set_pending_choice(
+		rules::PendingLandFetch{ 0, { rules::ManaColor::white } });
 	CHECK_THROWS_AS(game::validate_resume_snapshot(unmatched_fetch, pack), std::runtime_error);
 }
 
@@ -2919,18 +2919,19 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		fetch.after_source_permanent_id = 0;
 		fetch.after_source_label = "Scout";
 		fetch.after_target_card_id = pack.cards.front().id;
-		ms.pending_land_fetch = fetch;
+		ms.set_pending_choice(fetch);
 
 		const std::string json = game::serialize_resume_snapshot(snap);
 		const game::ResumeSnapshot parsed = game::parse_resume_snapshot(json, "test_resume.json");
 		CHECK_NOTHROW(game::validate_resume_snapshot(parsed, pack));
 		REQUIRE(parsed.match_state.has_value());
 		REQUIRE(parsed.match_state->players[0].graveyard_ids == std::vector<int>{ 12 });
-		REQUIRE(parsed.match_state->pending_land_fetch.has_value());
-		CHECK(parsed.match_state->pending_land_fetch->after_effects.size() == 1u);
-		CHECK(parsed.match_state->pending_land_fetch->after_target.kind == rules::TargetKind::player);
-		CHECK(parsed.match_state->pending_land_fetch->after_source_label == "Scout");
-		CHECK(parsed.match_state->pending_land_fetch->after_target_card_id == pack.cards.front().id);
+		const rules::PendingLandFetch* rt_fetch = parsed.match_state->pending_land_fetch();
+		REQUIRE(rt_fetch != nullptr);
+		CHECK(rt_fetch->after_effects.size() == 1u);
+		CHECK(rt_fetch->after_target.kind == rules::TargetKind::player);
+		CHECK(rt_fetch->after_source_label == "Scout");
+		CHECK(rt_fetch->after_target_card_id == pack.cards.front().id);
 	}
 
 	SUBCASE("world::claim_bounty triggers evaluate_achievements when passed pack")
@@ -3055,21 +3056,9 @@ namespace
 		{
 			return match.players[0].mulligan_kept ? 1 : 0;
 		}
-		if (match.pending_scry.has_value())
+		if (const std::optional<int> cp = match.pending_choice_player(); cp.has_value())
 		{
-			return match.pending_scry->player;
-		}
-		if (match.pending_discard.has_value())
-		{
-			return match.pending_discard->player;
-		}
-		if (match.pending_sacrifice.has_value())
-		{
-			return match.pending_sacrifice->player;
-		}
-		if (match.pending_land_fetch.has_value())
-		{
-			return match.pending_land_fetch->player;
+			return *cp;
 		}
 		if (!match.pending_triggers.empty())
 		{

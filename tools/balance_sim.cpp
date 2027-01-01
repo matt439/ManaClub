@@ -613,19 +613,19 @@ namespace
 		}
 		if (manaclub::rules::needs_scry_choice(match))
 		{
-			return match.pending_scry->player;
+			return match.pending_scry()->player;
 		}
 		if (manaclub::rules::needs_forced_discard(match))
 		{
-			return match.pending_discard->player;
+			return match.pending_discard()->player;
 		}
 		if (manaclub::rules::needs_forced_sacrifice(match))
 		{
-			return match.pending_sacrifice->player;
+			return match.pending_sacrifice()->player;
 		}
 		if (manaclub::rules::needs_land_fetch(match))
 		{
-			return match.pending_land_fetch->player;
+			return match.pending_land_fetch()->player;
 		}
 		if (manaclub::rules::needs_trigger_target(match))
 		{

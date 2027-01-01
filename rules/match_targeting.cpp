@@ -32,7 +32,8 @@ namespace manaclub::rules
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int controller,
-			const SpellEffect& effect) noexcept
+			const SpellEffect& effect,
+			const CardDef* source_def) noexcept
 		{
 			if (!effect_requires_target(effect))
 			{
@@ -72,7 +73,21 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					if (entry.def != nullptr && is_support_card(*entry.def) &&
-						snap.is_targetable_by(entry, controller))
+						snap.is_targetable_by(entry, controller, source_def))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			if (effect.kind == EffectKind::add_charge_counters &&
+				effect.target == EffectTarget::default_target)
+			{
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					if (entry.def != nullptr &&
+						snap.is_targetable_by(entry, controller, source_def))
 					{
 						return true;
 					}
@@ -108,7 +123,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					if (snap.is_targetable_by(entry, controller))
+					if (snap.is_targetable_by(entry, controller, source_def))
 					{
 						return true;
 					}
@@ -120,7 +135,7 @@ namespace manaclub::rules
 				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (entry.is_creature && snap.is_targetable_by(entry, controller))
+					if (entry.is_creature && snap.is_targetable_by(entry, controller, source_def))
 					{
 						return true;
 					}
@@ -155,7 +170,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					if (entry.is_creature && snap.is_targetable_by(entry, controller))
+					if (entry.is_creature && snap.is_targetable_by(entry, controller, source_def))
 					{
 						return true;
 					}
@@ -170,7 +185,8 @@ namespace manaclub::rules
 			int controller,
 			const SpellEffect& effect,
 			const Target& target,
-			std::string_view expected_target_card_id) noexcept
+			std::string_view expected_target_card_id,
+			const CardDef* source_def) noexcept
 		{
 			if (!effect_requires_target(effect))
 			{
@@ -226,12 +242,24 @@ namespace manaclub::rules
 					return false;
 				}
 				const Permanent* perm = find_permanent(state, target.id);
-				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
+				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm, source_def))
 				{
 					return false;
 				}
 				const CardDef* perm_def = catalog.find(perm->card_id);
 				return perm_def != nullptr && is_support_card(*perm_def);
+			}
+
+			if (effect.kind == EffectKind::add_charge_counters &&
+				effect.target == EffectTarget::default_target)
+			{
+				if (target.kind != TargetKind::permanent)
+				{
+					return false;
+				}
+				const Permanent* perm = find_permanent(state, target.id);
+				return perm != nullptr &&
+					is_targetable_permanent_by(state, catalog, controller, *perm, source_def);
 			}
 
 			if (effect.kind == EffectKind::create_token_copy)
@@ -241,7 +269,7 @@ namespace manaclub::rules
 					return false;
 				}
 				const Permanent* perm = find_permanent(state, target.id);
-				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
+				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm, source_def))
 				{
 					return false;
 				}
@@ -282,7 +310,7 @@ namespace manaclub::rules
 				if (target.kind == TargetKind::permanent)
 				{
 					const Permanent* perm = find_permanent(state, target.id);
-					if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
+					if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm, source_def))
 					{
 						return false;
 					}
@@ -297,7 +325,7 @@ namespace manaclub::rules
 				}
 				{
 					const Permanent* perm = find_permanent(state, target.id);
-					if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
+					if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm, source_def))
 					{
 						return false;
 					}
@@ -311,7 +339,8 @@ namespace manaclub::rules
 				}
 				{
 					const Permanent* perm = find_permanent(state, target.id);
-					if (perm == nullptr || perm->controller != controller)
+					if (perm == nullptr || perm->controller != controller ||
+						!is_targetable_permanent_by(state, catalog, controller, *perm, source_def))
 					{
 						return false;
 					}
@@ -326,7 +355,7 @@ namespace manaclub::rules
 				{
 					const Permanent* perm = find_permanent(state, target.id);
 					if (perm == nullptr ||
-						!is_targetable_permanent_by(state, catalog, controller, *perm) ||
+						!is_targetable_permanent_by(state, catalog, controller, *perm, source_def) ||
 						!is_attacking_creature(state, perm->instance_id))
 					{
 						return false;
@@ -342,7 +371,7 @@ namespace manaclub::rules
 				{
 					const Permanent* perm = find_permanent(state, target.id);
 					if (perm == nullptr ||
-						!is_targetable_permanent_by(state, catalog, controller, *perm) ||
+						!is_targetable_permanent_by(state, catalog, controller, *perm, source_def) ||
 						!is_blocking_creature(state, perm->instance_id))
 					{
 						return false;
@@ -367,6 +396,11 @@ namespace manaclub::rules
 		case EffectKind::tap_creature:
 		case EffectKind::buff_until_eot:
 		case EffectKind::add_plus_counters:
+		case EffectKind::add_shield_counters:
+		case EffectKind::add_minus_counters:
+		case EffectKind::add_keyword_counter:
+		case EffectKind::add_stun_counters:
+		case EffectKind::add_charge_counters:
 		case EffectKind::exile_creature:
 		case EffectKind::counter_spell:
 		case EffectKind::bounce_creature:
@@ -389,6 +423,7 @@ namespace manaclub::rules
 		case EffectKind::opponent_sacrifices:
 		case EffectKind::drain_life:
 		case EffectKind::fetch_basic_land:
+		case EffectKind::prevent_combat_damage:
 			return false;
 		}
 		return false;
@@ -408,17 +443,19 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int controller,
 		const SpellEffect& effect,
-		const Target& target) noexcept
+		const Target& target,
+		const CardDef* source_def) noexcept
 	{
 		return is_valid_effect_target_for_resolution(
-			state, catalog, controller, effect, target, {});
+			state, catalog, controller, effect, target, {}, source_def);
 	}
 
 	std::vector<Target> legal_targets_for_effect(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int controller,
-		const SpellEffect& effect)
+		const SpellEffect& effect,
+		const CardDef* source_def)
 	{
 		std::vector<Target> targets;
 		if (!effect_requires_target(effect))
@@ -465,7 +502,22 @@ namespace manaclub::rules
 			for (const SnapshotEntry& entry : snap.entries())
 			{
 				if (entry.def != nullptr && is_support_card(*entry.def) &&
-					snap.is_targetable_by(entry, controller))
+					snap.is_targetable_by(entry, controller, source_def))
+				{
+					targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
+				}
+			}
+			return targets;
+		}
+
+		if (effect.kind == EffectKind::add_charge_counters &&
+			effect.target == EffectTarget::default_target)
+		{
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			for (const SnapshotEntry& entry : snap.entries())
+			{
+				if (entry.def != nullptr &&
+					snap.is_targetable_by(entry, controller, source_def))
 				{
 					targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
 				}
@@ -502,7 +554,7 @@ namespace manaclub::rules
 				{
 					continue;
 				}
-				if (snap.is_targetable_by(entry, controller))
+				if (snap.is_targetable_by(entry, controller, source_def))
 				{
 					targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
 				}
@@ -534,7 +586,7 @@ namespace manaclub::rules
 			{
 				continue;
 			}
-			if (entry.is_creature && snap.is_targetable_by(entry, controller))
+			if (entry.is_creature && snap.is_targetable_by(entry, controller, source_def))
 			{
 				targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
 			}
@@ -561,7 +613,7 @@ namespace manaclub::rules
 		if (is_aura_card(card))
 		{
 			return is_valid_effect_target(
-				state, catalog, controller, aura_target_effect(card), target);
+				state, catalog, controller, aura_target_effect(card), target, &card);
 		}
 		if (spell_requires_secondary_target(card))
 		{
@@ -570,7 +622,8 @@ namespace manaclub::rules
 				return false;
 			}
 			const Permanent* perm = find_permanent(state, target.id);
-			if (perm == nullptr || perm->controller != controller)
+			if (perm == nullptr || perm->controller != controller ||
+				!is_targetable_permanent_by(state, catalog, controller, *perm, &card))
 			{
 				return false;
 			}
@@ -582,7 +635,7 @@ namespace manaclub::rules
 		{
 			return target.kind == TargetKind::none;
 		}
-		return is_valid_effect_target(state, catalog, controller, *primary, target);
+		return is_valid_effect_target(state, catalog, controller, *primary, target, &card);
 	}
 
 	std::vector<Target> legal_targets_for_card(
@@ -602,14 +655,15 @@ namespace manaclub::rules
 		if (is_aura_card(card))
 		{
 			return legal_targets_for_effect(
-				state, catalog, controller, aura_target_effect(card));
+				state, catalog, controller, aura_target_effect(card), &card);
 		}
 		if (spell_requires_secondary_target(card))
 		{
 			std::vector<Target> targets;
 			for (const Permanent& perm : state.battlefield)
 			{
-				if (perm.controller != controller)
+				if (perm.controller != controller ||
+					!is_targetable_permanent_by(state, catalog, controller, perm, &card))
 				{
 					continue;
 				}
@@ -626,7 +680,7 @@ namespace manaclub::rules
 		{
 			return {};
 		}
-		return legal_targets_for_effect(state, catalog, controller, *primary);
+		return legal_targets_for_effect(state, catalog, controller, *primary, &card);
 	}
 
 	bool spell_requires_secondary_target(const CardDef& card) noexcept
@@ -681,7 +735,7 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (!is_targetable_permanent_by(state, catalog, controller, *perm))
+		if (!is_targetable_permanent_by(state, catalog, controller, *perm, &card))
 		{
 			return false;
 		}
@@ -711,7 +765,7 @@ namespace manaclub::rules
 			{
 				continue;
 			}
-			if (!is_targetable_permanent_by(state, catalog, controller, perm))
+			if (!is_targetable_permanent_by(state, catalog, controller, perm, &card))
 			{
 				continue;
 			}
@@ -734,8 +788,9 @@ namespace manaclub::rules
 		{
 			return {};
 		}
+		const CardDef* source_def = catalog.find(trigger.source_card_id);
 		std::vector<Target> targets =
-			legal_targets_for_effect(state, catalog, trigger.controller, *target_eff);
+			legal_targets_for_effect(state, catalog, trigger.controller, *target_eff, source_def);
 		if (target_eff->kind == EffectKind::fight && trigger.source_permanent_id > 0)
 		{
 			targets.erase(
@@ -795,7 +850,8 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (!is_valid_effect_target(state, catalog, front.controller, *target_eff, target))
+		const CardDef* source_def = catalog.find(front.source_card_id);
+		if (!is_valid_effect_target(state, catalog, front.controller, *target_eff, target, source_def))
 		{
 			return false;
 		}
@@ -897,10 +953,14 @@ namespace manaclub::rules
 		}
 		if (item.saga_chapter > 0)
 		{
-			++state.total_saga_chapters[static_cast<std::size_t>(item.controller)];
+			++state.stats.total_saga_chapters[static_cast<std::size_t>(item.controller)];
 		}
 		state.stack.push_back(std::move(item));
 		state.pending_triggers.erase(state.pending_triggers.begin());
+		if (state.pending_trigger_target() != nullptr)
+		{
+			state.clear_pending_choice();
+		}
 
 		flush_pending_triggers(state, catalog, true);
 		if (!match_over(state))
@@ -936,7 +996,8 @@ namespace manaclub::rules
 			std::vector<Target> targets;
 			for (const Permanent& perm : state.battlefield)
 			{
-				if (perm.controller != player)
+				if (perm.controller != player ||
+					!is_targetable_permanent_by(state, catalog, player, perm, &def))
 				{
 					continue;
 				}
@@ -953,6 +1014,6 @@ namespace manaclub::rules
 		{
 			return {};
 		}
-		return legal_targets_for_effect(state, catalog, player, *primary);
+		return legal_targets_for_effect(state, catalog, player, *primary, &def);
 	}
 }

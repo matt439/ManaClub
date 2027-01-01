@@ -216,11 +216,11 @@ namespace manaclub::game
 				}
 				return "Extra cost unmet";
 			case rules::CastBlockReason::no_creature_slot:
-				return "Board full (" + std::to_string(match.max_creature_slots) + "/" +
-					std::to_string(match.max_creature_slots) + ")";
+				return "Board full (" + std::to_string(match.config.max_creature_slots) + "/" +
+					std::to_string(match.config.max_creature_slots) + ")";
 			case rules::CastBlockReason::no_support_slot:
-				return "Supports full (" + std::to_string(match.max_support_slots) + "/" +
-					std::to_string(match.max_support_slots) + ")";
+				return "Supports full (" + std::to_string(match.config.max_support_slots) + "/" +
+					std::to_string(match.config.max_support_slots) + ")";
 			case rules::CastBlockReason::no_token_slot:
 				return "No slot for tokens";
 			case rules::CastBlockReason::no_legal_target:
@@ -981,7 +981,7 @@ namespace manaclub::game
 			ctx.ai_tier,
 			ctx.boss_bgm,
 			ctx.rematch_mode,
-			snapshot.match_state->modifier);
+			snapshot.match_state->config.modifier);
 		state->resumed_from_snapshot_ = true;
 		state->show_resumed_toast_ = show_resumed_toast;
 		state->resumed_match_state_ = std::move(snapshot.match_state);
@@ -1273,26 +1273,26 @@ namespace manaclub::game
 
 	bool DuelState::human_needs_scry() const noexcept
 	{
-		return rules::needs_scry_choice(this->match_) &&
-			this->match_.pending_scry->player == human_player;
+		const rules::PendingScry* scry = this->match_.pending_scry();
+		return rules::needs_scry_choice(this->match_) && scry != nullptr && scry->player == human_player;
 	}
 
 	bool DuelState::human_needs_forced_discard() const noexcept
 	{
-		return rules::needs_forced_discard(this->match_) &&
-			this->match_.pending_discard->player == human_player;
+		const rules::PendingDiscard* discard = this->match_.pending_discard();
+		return rules::needs_forced_discard(this->match_) && discard != nullptr && discard->player == human_player;
 	}
 
 	bool DuelState::human_needs_forced_sacrifice() const noexcept
 	{
-		return rules::needs_forced_sacrifice(this->match_) &&
-			this->match_.pending_sacrifice->player == human_player;
+		const rules::PendingSacrifice* sacrifice = this->match_.pending_sacrifice();
+		return rules::needs_forced_sacrifice(this->match_) && sacrifice != nullptr && sacrifice->player == human_player;
 	}
 
 	bool DuelState::human_needs_land_fetch() const noexcept
 	{
-		return rules::needs_land_fetch(this->match_) &&
-			this->match_.pending_land_fetch->player == human_player;
+		const rules::PendingLandFetch* fetch = this->match_.pending_land_fetch();
+		return rules::needs_land_fetch(this->match_) && fetch != nullptr && fetch->player == human_player;
 	}
 
 	ChoiceOverlayKind DuelState::active_choice_overlay() const noexcept
@@ -1697,11 +1697,12 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const auto& colors = this->match_.pending_land_fetch->available_colors;
-		if (colors.empty())
+		const rules::PendingLandFetch* fetch = this->match_.pending_land_fetch();
+		if (fetch == nullptr || fetch->available_colors.empty())
 		{
 			return;
 		}
+		const auto& colors = fetch->available_colors;
 		const LandFetchLayout fl =
 			compute_land_fetch_layout(this->view_height_, this->safe_top_, this->safe_bottom_);
 		const int n = static_cast<int>(colors.size());
@@ -1869,8 +1870,8 @@ namespace manaclub::game
 		this->last_opp_exile_size_ = this->match_.players[ai_player].exile.size();
 		this->was_mulligan_phase_ = (this->match_.phase == rules::Phase::mulligan);
 		this->last_pending_trigger_count_ = this->match_.pending_triggers.size();
-		this->last_player_saga_chapters_ = this->match_.total_saga_chapters[human_player];
-		this->last_opp_saga_chapters_ = this->match_.total_saga_chapters[ai_player];
+		this->last_player_saga_chapters_ = this->match_.stats.total_saga_chapters[human_player];
+		this->last_opp_saga_chapters_ = this->match_.stats.total_saga_chapters[ai_player];
 
 		this->last_stack_ids_.clear();
 		this->last_seen_trigger_stack_id_ = 0;
@@ -2320,11 +2321,11 @@ namespace manaclub::game
 		}
 		this->last_pending_trigger_count_ = cur_pending;
 
-		if (this->match_.total_saga_chapters[human_player] > this->last_player_saga_chapters_ ||
-			this->match_.total_saga_chapters[ai_player] > this->last_opp_saga_chapters_)
+		if (this->match_.stats.total_saga_chapters[human_player] > this->last_player_saga_chapters_ ||
+			this->match_.stats.total_saga_chapters[ai_player] > this->last_opp_saga_chapters_)
 		{
-			this->last_player_saga_chapters_ = this->match_.total_saga_chapters[human_player];
-			this->last_opp_saga_chapters_ = this->match_.total_saga_chapters[ai_player];
+			this->last_player_saga_chapters_ = this->match_.stats.total_saga_chapters[human_player];
+			this->last_opp_saga_chapters_ = this->match_.stats.total_saga_chapters[ai_player];
 			int latest_chapter = 0;
 			for (auto it = this->match_.stack.rbegin(); it != this->match_.stack.rend(); ++it)
 			{
@@ -2536,16 +2537,16 @@ namespace manaclub::game
 		{
 			this->telemetry_reported_ = true;
 			world::DuelTelemetry tel;
-			tel.damage_dealt = this->match_.total_damage_dealt[human_player];
-			tel.spells_cast = this->match_.total_spells_cast[human_player];
-			tel.creatures_summoned = this->match_.total_creatures_summoned[human_player];
+			tel.damage_dealt = this->match_.stats.total_damage_dealt[human_player];
+			tel.spells_cast = this->match_.stats.total_spells_cast[human_player];
+			tel.creatures_summoned = this->match_.stats.total_creatures_summoned[human_player];
 			tel.final_player_life = this->match_.players[human_player].life;
 			tel.mono_color_deck = !this->puzzle_mode_ &&
 				world::is_deck_mono_color(this->player_deck_cards_, this->session_->pack);
-			tel.cyclings = this->match_.total_cyclings[human_player];
-			tel.flashbacks = this->match_.total_flashbacks[human_player];
-			tel.saga_chapters = this->match_.total_saga_chapters[human_player];
-			tel.modifier = this->match_.modifier;
+			tel.cyclings = this->match_.stats.total_cyclings[human_player];
+			tel.flashbacks = this->match_.stats.total_flashbacks[human_player];
+			tel.saga_chapters = this->match_.stats.total_saga_chapters[human_player];
+			tel.modifier = this->match_.config.modifier;
 
 			if (this->on_telemetry_)
 			{
@@ -3495,7 +3496,7 @@ namespace manaclub::game
 	{
 		return compute_duel_slot_frames(
 			y,
-			this->match_.max_creature_slots,
+			this->match_.config.max_creature_slots,
 			this->current_layout().slot_height);
 	}
 
@@ -5167,7 +5168,12 @@ namespace manaclub::game
 		}
 		if (this->human_needs_land_fetch() && !this->modals_.peek_active())
 		{
-			const auto& colors = this->match_.pending_land_fetch->available_colors;
+			const rules::PendingLandFetch* fetch = this->match_.pending_land_fetch();
+			if (fetch == nullptr)
+			{
+				return false;
+			}
+			const auto& colors = fetch->available_colors;
 			if (idx < colors.size())
 			{
 				const LandFetchLayout fl =
@@ -6496,9 +6502,9 @@ namespace manaclub::game
 		hash_bool(h, this->match_.winner.has_value());
 		if (this->match_.winner.has_value()) hash_int(h, *this->match_.winner);
 		hash_bool(h, this->match_.is_draw);
-		hash_int(h, static_cast<int>(this->match_.modifier));
-		hash_int(h, this->match_.max_creature_slots);
-		hash_int(h, this->match_.max_support_slots);
+		hash_int(h, static_cast<int>(this->match_.config.modifier));
+		hash_int(h, this->match_.config.max_creature_slots);
+		hash_int(h, this->match_.config.max_support_slots);
 
 		for (int p = 0; p < 2; ++p)
 		{
@@ -6579,17 +6585,35 @@ namespace manaclub::game
 			hash_int(h, s.target.id);
 		}
 		hash_u64(h, static_cast<std::uint64_t>(this->match_.pending_triggers.size()));
-		hash_bool(h, this->match_.pending_scry.has_value());
-		if (this->match_.pending_scry.has_value() && !this->match_.pending_scry->cards.empty())
+		hash_bool(h, this->match_.has_pending_choice());
+		if (const rules::PendingScry* scry = this->match_.pending_scry())
 		{
-			hash_string(h, this->match_.pending_scry->cards.front());
-			hash_u64(h, static_cast<std::uint64_t>(this->match_.pending_scry->cards.size()));
+			hash_int(h, 1);
+			if (!scry->cards.empty())
+			{
+				hash_string(h, scry->cards.front());
+				hash_u64(h, static_cast<std::uint64_t>(scry->cards.size()));
+			}
 		}
-		hash_bool(h, this->match_.pending_discard.has_value());
-		if (this->match_.pending_discard.has_value()) hash_int(h, this->match_.pending_discard->remaining);
-		hash_bool(h, this->match_.pending_sacrifice.has_value());
-		if (this->match_.pending_sacrifice.has_value()) hash_int(h, this->match_.pending_sacrifice->remaining);
-		hash_bool(h, this->match_.pending_land_fetch.has_value());
+		else if (const rules::PendingDiscard* discard = this->match_.pending_discard())
+		{
+			hash_int(h, 2);
+			hash_int(h, discard->remaining);
+		}
+		else if (const rules::PendingSacrifice* sacrifice = this->match_.pending_sacrifice())
+		{
+			hash_int(h, 3);
+			hash_int(h, sacrifice->remaining);
+		}
+		else if (this->match_.pending_land_fetch() != nullptr)
+		{
+			hash_int(h, 4);
+		}
+		else if (const rules::PendingTriggerTarget* trig_tgt = this->match_.pending_trigger_target())
+		{
+			hash_int(h, 5);
+			hash_u64(h, static_cast<std::uint64_t>(trig_tgt->trigger_index));
+		}
 		hash_u64(h, static_cast<std::uint64_t>(this->match_.action_log.size()));
 
 		hash_bool(h, this->selected_hand_index_.has_value());
@@ -6770,8 +6794,8 @@ namespace manaclub::game
 		vc.primary_confirm_active = this->primary_confirm_active();
 		vc.support_targeting_equip =
 			(this->target_flow_.active_mode(this->match_, human_player) == TargetingMode::equip_ability);
-		vc.modifier_short_tag = (this->match_.modifier != rules::DuelModifier::none)
-			? std::string(world::modifier_info(this->match_.modifier).short_tag)
+		vc.modifier_short_tag = (this->match_.config.modifier != rules::DuelModifier::none)
+			? std::string(world::modifier_info(this->match_.config.modifier).short_tag)
 			: std::string{};
 
 		const std::optional<std::size_t> drag_hand_idx =
@@ -7385,9 +7409,10 @@ namespace manaclub::game
 		}
 
 		// Scry wrapped rules text cache.
-		if (vc.human_needs_scry && !this->match_.pending_scry->cards.empty())
+		if (const rules::PendingScry* scry = this->match_.pending_scry();
+			vc.human_needs_scry && scry != nullptr && !scry->cards.empty())
 		{
-			const std::string& cid = this->match_.pending_scry->cards.front();
+			const std::string& cid = scry->cards.front();
 			if (cid != vc.scry_card_id || std::abs(vc.scry_camera_scale - this->camera_.scale) > 0.001f)
 			{
 				vc.scry_card_id = cid;
@@ -8108,7 +8133,7 @@ namespace manaclub::game
 				{
 					this->open_exile_modal(ai_player);
 				}
-				else if (contains(duel_opp_sup_rect(layout, this->match_.modifier != rules::DuelModifier::none), ptr.pos))
+				else if (contains(duel_opp_sup_rect(layout, this->match_.config.modifier != rules::DuelModifier::none), ptr.pos))
 				{
 					this->open_support_modal(ai_player);
 				}
@@ -8263,18 +8288,22 @@ namespace manaclub::game
 				this->match_.phase == rules::Phase::mulligan &&
 				(!this->match_.players[ai_player].mulligan_kept ||
 					this->match_.players[ai_player].bottom_cards_needed > 0);
+			const auto* ai_scry = this->match_.pending_scry();
 			const bool ai_needs_scry =
 				rules::needs_scry_choice(this->match_) &&
-				this->match_.pending_scry->player == ai_player;
+				ai_scry != nullptr && ai_scry->player == ai_player;
+			const auto* ai_disc = this->match_.pending_discard();
 			const bool ai_needs_fdisc =
 				rules::needs_forced_discard(this->match_) &&
-				this->match_.pending_discard->player == ai_player;
+				ai_disc != nullptr && ai_disc->player == ai_player;
+			const auto* ai_sac = this->match_.pending_sacrifice();
 			const bool ai_needs_fsac =
 				rules::needs_forced_sacrifice(this->match_) &&
-				this->match_.pending_sacrifice->player == ai_player;
+				ai_sac != nullptr && ai_sac->player == ai_player;
+			const auto* ai_fetch = this->match_.pending_land_fetch();
 			const bool ai_needs_fetch =
 				rules::needs_land_fetch(this->match_) &&
-				this->match_.pending_land_fetch->player == ai_player;
+				ai_fetch != nullptr && ai_fetch->player == ai_player;
 			const bool ai_needs_trig = this->ai_needs_trigger_target();
 			const bool ai_needs_action =
 				ai_needs_mull ||
@@ -9544,7 +9573,7 @@ namespace manaclub::game
 			{
 				const ScryOverlayLayout sl =
 					compute_scry_overlay_layout(this->view_height_, this->safe_top_, this->safe_bottom_);
-				const auto& scry = *this->match_.pending_scry;
+				const auto& scry = *this->match_.pending_scry();
 				const std::string& cid = scry.cards.front();
 				list.draw_rect(labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 					labrador::Colour::black.premultiplied(0.70f));
@@ -9568,7 +9597,7 @@ namespace manaclub::game
 
 		if (vc.human_needs_discard)
 		{
-			const int rem = this->match_.pending_discard->remaining;
+			const int rem = this->match_.pending_discard()->remaining;
 			const labrador::RectangleF banner(24.0f, layout.hand_area.y + 38.0f, 240.0f, 26.0f);
 			draw_panel(list, banner, pal.danger, pal.bg, 1.5f);
 			draw_centered_text(list, resources, mono_font, banner,
@@ -9577,7 +9606,7 @@ namespace manaclub::game
 
 		if (vc.human_needs_sac)
 		{
-			const int rem = this->match_.pending_sacrifice->remaining;
+			const int rem = this->match_.pending_sacrifice()->remaining;
 			const labrador::RectangleF banner(18.0f, layout.hand_area.y + 38.0f, 252.0f, 26.0f);
 			draw_panel(list, banner, pal.danger, pal.bg, 1.5f);
 			draw_centered_text(list, resources, mono_font, banner,
@@ -9604,7 +9633,7 @@ namespace manaclub::game
 				draw_centered_text(list, resources, small_font, fl.subtitle_rect,
 					"Enters tapped onto battlefield", pal.text_muted);
 
-				const auto& colors = this->match_.pending_land_fetch->available_colors;
+				const auto& colors = this->match_.pending_land_fetch()->available_colors;
 				const int n = static_cast<int>(colors.size());
 				for (int i = 0; i < n; ++i)
 				{
@@ -10017,7 +10046,7 @@ namespace manaclub::game
 		// 5. Land fetch modal
 		if (active_choice == ChoiceOverlayKind::land_fetch)
 		{
-			const auto& colors = this->match_.pending_land_fetch->available_colors;
+			const auto& colors = this->match_.pending_land_fetch()->available_colors;
 			const int n = static_cast<int>(colors.size());
 			if (n <= 0) return;
 			const int total = n + 1; // last = PEEK
@@ -10701,7 +10730,7 @@ namespace manaclub::game
 		}
 		if (active_choice == ChoiceOverlayKind::land_fetch)
 		{
-			const auto& colors = this->match_.pending_land_fetch->available_colors;
+			const auto& colors = this->match_.pending_land_fetch()->available_colors;
 			if (!colors.empty())
 			{
 				const LandFetchLayout fl =

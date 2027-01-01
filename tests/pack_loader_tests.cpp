@@ -1443,9 +1443,9 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 				if (def != nullptr && !def->is_token) ++total;
 			}
 		}
-		if (m.pending_scry.has_value())
+		if (const rules::PendingScry* scry = m.pending_scry(); scry != nullptr)
 		{
-			for (const auto& cid : m.pending_scry->cards)
+			for (const auto& cid : scry->cards)
 			{
 				const auto* def = catalog.find(cid);
 				if (def != nullptr && !def->is_token) ++total;
@@ -1477,19 +1477,19 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 			}
 			else if (rules::needs_scry_choice(match))
 			{
-				actor = match.pending_scry->player;
+				actor = match.pending_scry()->player;
 			}
 			else if (rules::needs_forced_discard(match))
 			{
-				actor = match.pending_discard->player;
+				actor = match.pending_discard()->player;
 			}
 			else if (rules::needs_forced_sacrifice(match))
 			{
-				actor = match.pending_sacrifice->player;
+				actor = match.pending_sacrifice()->player;
 			}
 			else if (rules::needs_land_fetch(match))
 			{
-				actor = match.pending_land_fetch->player;
+				actor = match.pending_land_fetch()->player;
 			}
 			else if (rules::needs_trigger_target(match))
 			{
@@ -1649,7 +1649,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 		{
 			if (rules::needs_scry_choice(m))
 			{
-				if (m.pending_scry->player == 1)
+				if (m.pending_scry()->player == 1)
 				{
 					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
 					++guard;
@@ -1659,7 +1659,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 			}
 			if (rules::needs_forced_discard(m))
 			{
-				if (m.pending_discard->player == 1)
+				if (m.pending_discard()->player == 1)
 				{
 					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
 					++guard;
@@ -1669,7 +1669,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 			}
 			if (rules::needs_forced_sacrifice(m))
 			{
-				if (m.pending_sacrifice->player == 1)
+				if (m.pending_sacrifice()->player == 1)
 				{
 					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
 					++guard;
@@ -1679,7 +1679,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 			}
 			if (rules::needs_land_fetch(m))
 			{
-				if (m.pending_land_fetch->player == 1)
+				if (m.pending_land_fetch()->player == 1)
 				{
 					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
 					++guard;
@@ -1746,13 +1746,13 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 				}
 				FAIL("Unexpected player trigger target choice in resolve_stack");
 			}
-			if (rules::needs_scry_choice(m) && m.pending_scry->player == 0)
+			if (rules::needs_scry_choice(m) && m.pending_scry()->player == 0)
 			{
 				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, false));
 			}
-			else if (rules::needs_land_fetch(m) && m.pending_land_fetch->player == 0)
+			else if (rules::needs_land_fetch(m) && m.pending_land_fetch()->player == 0)
 			{
-				REQUIRE(rules::resolve_land_fetch(m, catalog, 0, m.pending_land_fetch->available_colors.front()));
+				REQUIRE(rules::resolve_land_fetch(m, catalog, 0, m.pending_land_fetch()->available_colors.front()));
 			}
 			else if (!m.stack.empty() && m.priority_player == 0)
 			{
@@ -2113,10 +2113,10 @@ TEST_CASE("demo pack covers all v2.5, v3.0, and M10 showcase mechanics and all 2
 			REQUIRE(rules::needs_scry_choice(m));
 			// Scry Island to bottom (true), keep Tome Erosion on top (false).
 			bool kept_mill = false;
-			while (rules::needs_scry_choice(m) && m.pending_scry->player == 0)
+			while (rules::needs_scry_choice(m) && m.pending_scry()->player == 0)
 			{
-				const bool is_mill = (!m.pending_scry->cards.empty() &&
-					m.pending_scry->cards.back() == "demo_chronicle_mill");
+				const bool is_mill = (!m.pending_scry()->cards.empty() &&
+					m.pending_scry()->cards.back() == "demo_chronicle_mill");
 				if (is_mill) kept_mill = true;
 				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, !is_mill));
 			}
@@ -2610,16 +2610,12 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 	item.kind = rules::StackItemKind::spell;
 	m.stack.push_back(item);
 
-	m.pending_sacrifice = rules::PendingSacrifice{ 1, 2 };
-	m.pending_land_fetch = rules::PendingLandFetch{
-		0, { rules::ManaColor::white, rules::ManaColor::blue }
-	};
 	rules::PendingScry scry;
 	scry.player = 0;
 	scry.cards = { c_plains };
 	scry.after_target = rules::Target{ rules::TargetKind::permanent, 1 };
 	scry.after_secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
-	m.pending_scry = scry;
+	m.set_pending_choice(scry);
 	m.action_log = { "T4 combat" };
 	snap.match_state = m;
 
@@ -2676,14 +2672,62 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 	REQUIRE(lm.stack.size() == 1);
 	CHECK(lm.stack[0].target == rules::Target{ rules::TargetKind::permanent, 1 });
 	CHECK(lm.stack[0].secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
-	REQUIRE(lm.pending_sacrifice.has_value());
-	CHECK(lm.pending_sacrifice->player == 1);
-	CHECK(lm.pending_sacrifice->remaining == 2);
-	REQUIRE(lm.pending_land_fetch.has_value());
-	CHECK(lm.pending_land_fetch->player == 0);
-	CHECK(lm.pending_land_fetch->available_colors.size() == 2);
-	REQUIRE(lm.pending_scry.has_value());
-	CHECK(lm.pending_scry->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+	const rules::PendingScry* rt_scry = lm.pending_scry();
+	REQUIRE(rt_scry != nullptr);
+	CHECK(rt_scry->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+
+	// Round-trip each remaining PendingChoice variant individually (exclusive std::variant).
+	{
+		game::ResumeSnapshot sac_snap = snap;
+		sac_snap.match_state->set_pending_choice(rules::PendingSacrifice{ 1, 2 });
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
+			game::serialize_resume_snapshot(sac_snap), "test_resume_sac.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		const rules::PendingSacrifice* rt_sac = rt.match_state->pending_sacrifice();
+		REQUIRE(rt_sac != nullptr);
+		CHECK(rt_sac->player == 1);
+		CHECK(rt_sac->remaining == 2);
+	}
+	{
+		game::ResumeSnapshot fetch_snap = snap;
+		fetch_snap.match_state->set_pending_choice(rules::PendingLandFetch{
+			0, { rules::ManaColor::white, rules::ManaColor::blue }
+		});
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
+			game::serialize_resume_snapshot(fetch_snap), "test_resume_fetch.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		const rules::PendingLandFetch* rt_fetch = rt.match_state->pending_land_fetch();
+		REQUIRE(rt_fetch != nullptr);
+		CHECK(rt_fetch->player == 0);
+		CHECK(rt_fetch->available_colors.size() == 2);
+	}
+	{
+		game::ResumeSnapshot trig_snap = snap;
+		rules::PendingTrigger pt;
+		pt.controller = 0;
+		pt.source_card_id = c_guard;
+		pt.source_permanent_id = 1;
+		trig_snap.match_state->pending_triggers = { pt };
+		trig_snap.match_state->set_pending_choice(rules::PendingTriggerTarget{ 0, 0 });
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
+			game::serialize_resume_snapshot(trig_snap), "test_resume_trig.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		const rules::PendingTriggerTarget* rt_trig = rt.match_state->pending_trigger_target();
+		REQUIRE(rt_trig != nullptr);
+		CHECK(rt_trig->player == 0);
+		CHECK(rt_trig->trigger_index == 0u);
+	}
+	// Conflicting simultaneous pending_* JSON keys must be rejected on parse.
+	{
+		std::string bad_json = json;
+		const std::string needle = "\"pending_scry\":";
+		const std::size_t pos = bad_json.find(needle);
+		REQUIRE(pos != std::string::npos);
+		bad_json.insert(pos, "\"pending_discard\":{\"player\":0,\"remaining\":1},");
+		CHECK_THROWS_AS(
+			game::parse_resume_snapshot(bad_json, "test_resume_conflict.json"),
+			std::runtime_error);
+	}
 
 	REQUIRE(loaded.limited_run.has_value());
 	CHECK(loaded.limited_run->format == world::LimitedFormat::draft);
@@ -2754,10 +2798,10 @@ TEST_CASE("resume_io v3 round-trips v3.0 and v3 fields and safely discards legac
 	snap.pack_id = pack.id;
 
 	rules::MatchState m;
-	m.modifier = rules::DuelModifier::turbo_mana;
-	m.total_cyclings = { 3, 1 };
-	m.total_flashbacks = { 2, 0 };
-	m.total_saga_chapters = { 4, 2 };
+	m.config.modifier = rules::DuelModifier::turbo_mana;
+	m.stats.total_cyclings = { 3, 1 };
+	m.stats.total_flashbacks = { 2, 0 };
+	m.stats.total_saga_chapters = { 4, 2 };
 	m.players[0].library = { c_plains };
 	m.players[1].library = { c_plains };
 
@@ -2808,10 +2852,10 @@ TEST_CASE("resume_io v3 round-trips v3.0 and v3 fields and safely discards legac
 	CHECK(rt.schema_version == 3);
 	REQUIRE(rt.match_state.has_value());
 	const rules::MatchState& rm = *rt.match_state;
-	CHECK(rm.modifier == rules::DuelModifier::turbo_mana);
-	CHECK(rm.total_cyclings == std::array<int, 2>{ 3, 1 });
-	CHECK(rm.total_flashbacks == std::array<int, 2>{ 2, 0 });
-	CHECK(rm.total_saga_chapters == std::array<int, 2>{ 4, 2 });
+	CHECK(rm.config.modifier == rules::DuelModifier::turbo_mana);
+	CHECK(rm.stats.total_cyclings == std::array<int, 2>{ 3, 1 });
+	CHECK(rm.stats.total_flashbacks == std::array<int, 2>{ 2, 0 });
+	CHECK(rm.stats.total_saga_chapters == std::array<int, 2>{ 4, 2 });
 	REQUIRE(rm.battlefield.size() == 1);
 	CHECK(rm.battlefield[0].saga_lore_counters == 2);
 	CHECK(rm.battlefield[0].saga_final_chapter_queued);
@@ -3632,15 +3676,15 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 	expect_reject("starting_player_oob", [](game::ResumeSnapshot& s) { s.match_state->starting_player = 3; });
 	expect_reject("winner_oob", [](game::ResumeSnapshot& s) { s.match_state->winner = 2; });
 	expect_reject("turn_number_zero", [](game::ResumeSnapshot& s) { s.match_state->turn_number = 0; });
-	expect_reject("max_creature_slots_zero", [](game::ResumeSnapshot& s) { s.match_state->max_creature_slots = 0; });
-	expect_reject("max_support_slots_zero", [](game::ResumeSnapshot& s) { s.match_state->max_support_slots = 0; });
+	expect_reject("max_creature_slots_zero", [](game::ResumeSnapshot& s) { s.match_state->config.max_creature_slots = 0; });
+	expect_reject("max_support_slots_zero", [](game::ResumeSnapshot& s) { s.match_state->config.max_support_slots = 0; });
 	expect_reject("perm_controller_oob", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].controller = 2; });
 	expect_reject("perm_instance_id_zero", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].instance_id = 0; });
 	expect_reject("perm_duplicate_id", [](game::ResumeSnapshot& s) { s.match_state->battlefield[1].instance_id = 1; });
 	expect_reject("perm_attached_self", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].attached_to = 1; });
 	expect_reject("perm_attached_missing", [](game::ResumeSnapshot& s) { s.match_state->battlefield[0].attached_to = 999; });
 	expect_reject("creature_slots_overflow", [](game::ResumeSnapshot& s) {
-		s.match_state->max_creature_slots = 1;
+		s.match_state->config.max_creature_slots = 1;
 		rules::Permanent extra = s.match_state->battlefield[0];
 		extra.instance_id = 3;
 		s.match_state->battlefield.push_back(extra);
@@ -3678,33 +3722,36 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 	});
 	expect_reject("scry_player_oob", [&](game::ResumeSnapshot& s) {
 		rules::PendingScry sc; sc.player = 2; sc.cards = { c_plains };
-		s.match_state->pending_scry = sc;
+		s.match_state->set_pending_choice(sc);
 	});
 	expect_reject("scry_unknown_card", [&](game::ResumeSnapshot& s) {
 		rules::PendingScry sc; sc.player = 0; sc.cards = { "ghost_card" };
-		s.match_state->pending_scry = sc;
+		s.match_state->set_pending_choice(sc);
 	});
 	expect_reject("discard_remaining_zero", [](game::ResumeSnapshot& s) {
-		s.match_state->pending_discard = rules::PendingDiscard{ 0, 0 };
+		s.match_state->set_pending_choice(rules::PendingDiscard{ 0, 0 });
 	});
 	expect_reject("discard_player_oob", [](game::ResumeSnapshot& s) {
-		s.match_state->pending_discard = rules::PendingDiscard{ 2, 1 };
+		s.match_state->set_pending_choice(rules::PendingDiscard{ 2, 1 });
 	});
 	expect_reject("sacrifice_remaining_zero", [](game::ResumeSnapshot& s) {
-		s.match_state->pending_sacrifice = rules::PendingSacrifice{ 0, 0 };
+		s.match_state->set_pending_choice(rules::PendingSacrifice{ 0, 0 });
 	});
 	expect_reject("sacrifice_player_oob", [](game::ResumeSnapshot& s) {
-		s.match_state->pending_sacrifice = rules::PendingSacrifice{ -1, 1 };
+		s.match_state->set_pending_choice(rules::PendingSacrifice{ -1, 1 });
 	});
 	expect_reject("land_fetch_empty_colors", [](game::ResumeSnapshot& s) {
-		s.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, {} };
+		s.match_state->set_pending_choice(rules::PendingLandFetch{ 0, {} });
 	});
 	expect_reject("land_fetch_missing_basic_in_lib", [&](game::ResumeSnapshot& s) {
 		s.match_state->players[0].library = { c_dual }; // nonbasic dual must NOT satisfy basic fetch
-		s.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, { rules::ManaColor::white } };
+		s.match_state->set_pending_choice(rules::PendingLandFetch{ 0, { rules::ManaColor::white } });
 	});
 	expect_reject("land_fetch_color_not_in_lib", [](game::ResumeSnapshot& s) {
-		s.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, { rules::ManaColor::blue } };
+		s.match_state->set_pending_choice(rules::PendingLandFetch{ 0, { rules::ManaColor::blue } });
+	});
+	expect_reject("trigger_target_oob", [](game::ResumeSnapshot& s) {
+		s.match_state->set_pending_choice(rules::PendingTriggerTarget{ 0, 0 });
 	});
 	expect_reject("limited_unknown_pool_card", [](game::ResumeSnapshot& s) {
 		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;
@@ -3785,7 +3832,7 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 		}
 	});
 	expect_reject("match_modifier_invalid", [](game::ResumeSnapshot& s) {
-		s.match_state->modifier = static_cast<rules::DuelModifier>(255);
+		s.match_state->config.modifier = static_cast<rules::DuelModifier>(255);
 	});
 	expect_reject("support_slots_overflow", [&](game::ResumeSnapshot& s) {
 		std::string c_support;
@@ -3799,7 +3846,7 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 			}
 		}
 		REQUIRE_FALSE(c_support.empty());
-		s.match_state->max_support_slots = 1;
+		s.match_state->config.max_support_slots = 1;
 		rules::Permanent a; a.instance_id = 10; a.card_id = c_support; a.controller = 0;
 		rules::Permanent b; b.instance_id = 11; b.card_id = c_support; b.controller = 0;
 		s.match_state->battlefield = { a, b };
@@ -3842,13 +3889,13 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 	});
 	expect_reject("scry_unknown_after_target_card", [&](game::ResumeSnapshot& s) {
 		rules::PendingScry sc; sc.player = 0; sc.cards = { c_plains }; sc.after_target_card_id = "ghost_card";
-		s.match_state->pending_scry = sc;
+		s.match_state->set_pending_choice(sc);
 	});
 	expect_reject("scry_unknown_after_extra_token", [&](game::ResumeSnapshot& s) {
 		rules::PendingScry sc; sc.player = 0; sc.cards = { c_plains };
 		rules::SpellEffect eff; eff.token_card_id = "ghost_tok";
 		sc.after_effects.push_back(eff);
-		s.match_state->pending_scry = sc;
+		s.match_state->set_pending_choice(sc);
 	});
 	expect_reject("limited_unknown_seat_pool", [](game::ResumeSnapshot& s) {
 		world::LimitedRunState run; run.stage = world::LimitedStage::deck_building;

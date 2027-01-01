@@ -129,15 +129,17 @@ namespace manaclub::rules
 					return true;
 				}
 			}
-			if (state.pending_scry.has_value() &&
-				state.pending_scry->after_source_permanent_id == permanent_id &&
-				!state.pending_scry->after_effects.empty())
+			if (const PendingScry* scry = state.pending_scry();
+				scry != nullptr &&
+				scry->after_source_permanent_id == permanent_id &&
+				!scry->after_effects.empty())
 			{
 				return true;
 			}
-			if (state.pending_land_fetch.has_value() &&
-				state.pending_land_fetch->after_source_permanent_id == permanent_id &&
-				!state.pending_land_fetch->after_effects.empty())
+			if (const PendingLandFetch* fetch = state.pending_land_fetch();
+				fetch != nullptr &&
+				fetch->after_source_permanent_id == permanent_id &&
+				!fetch->after_effects.empty())
 			{
 				return true;
 			}
@@ -286,13 +288,60 @@ namespace manaclub::rules
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int controller,
-			const Permanent& perm) noexcept
+			const Permanent& perm,
+			const CardDef* source_def) noexcept
 		{
+			const EffectiveStats stats = effective_stats(state, perm, catalog);
+			if (source_matches_protection(stats.protection_colors, source_def))
+			{
+				return false;
+			}
 			if (perm.controller == controller)
 			{
 				return true;
 			}
-			return !effective_keywords(state, perm, catalog).has(Keyword::hexproof);
+			return !stats.keywords.has(Keyword::hexproof);
+		}
+
+		const EmblemDef* find_emblem(
+			const MatchState& state,
+			int player,
+			std::string_view emblem_id) noexcept
+		{
+			if (player < 0 || player > 1)
+			{
+				return nullptr;
+			}
+			for (const EmblemDef& emblem :
+				state.config.overrides.sides[static_cast<std::size_t>(player)].emblems)
+			{
+				if (emblem.id == emblem_id || (emblem.id.empty() && emblem_id == "emblem"))
+				{
+					return &emblem;
+				}
+			}
+			return nullptr;
+		}
+
+		std::string trigger_source_label(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const std::string& source_card_id)
+		{
+			if (const EmblemDef* emblem = find_emblem(state, controller, source_card_id))
+			{
+				if (!emblem->label.empty())
+				{
+					return emblem->label;
+				}
+				if (!emblem->id.empty())
+				{
+					return emblem->id;
+				}
+				return "Emblem";
+			}
+			return card_label(catalog, source_card_id);
 		}
 
 		bool static_buff_applies(
@@ -398,12 +447,14 @@ namespace manaclub::rules
 
 	int effective_power(const Permanent& perm, const CardDef& def) noexcept
 	{
-		return std::max(0, def.power + perm.plus_one_counters + perm.temp_power);
+		return std::max(
+			0,
+			def.power + perm.plus_one_counters - perm.minus_one_counters + perm.temp_power);
 	}
 
 	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept
 	{
-		return def.toughness + perm.plus_one_counters + perm.temp_toughness;
+		return def.toughness + perm.plus_one_counters - perm.minus_one_counters + perm.temp_toughness;
 	}
 
 	BattlefieldSnapshot BattlefieldSnapshot::build_excluding(
@@ -465,15 +516,17 @@ namespace manaclub::rules
 			entry.is_land = (def->type == CardType::land);
 			entry.is_equipment = is_equipment_card(*def);
 			entry.is_aura = aura;
-			entry.power = def->power + perm.plus_one_counters + perm.temp_power;
-			entry.toughness = def->toughness + perm.plus_one_counters + perm.temp_toughness;
-			if (state.modifier == DuelModifier::emblem_power && entry.is_creature)
+			entry.power = def->power + perm.plus_one_counters - perm.minus_one_counters + perm.temp_power;
+			entry.toughness = def->toughness + perm.plus_one_counters - perm.minus_one_counters + perm.temp_toughness;
+			if (state.config.has_modifier(ModifierFlag::emblem_power) && entry.is_creature)
 			{
 				entry.power += 1;
 				entry.toughness += 1;
 			}
 			entry.keywords = def->keywords;
+			entry.keywords.bits |= perm.keyword_counters.bits;
 			entry.keywords.bits |= perm.temp_keywords.bits;
+			entry.protection_colors = def->protection_colors;
 			entry.ward_cost = (def->ward_cost > 0) ? def->ward_cost : 0;
 
 			std::size_t idx = 0;
@@ -525,6 +578,7 @@ namespace manaclub::rules
 					target.power += att.def->grants_power;
 					target.toughness += att.def->grants_toughness;
 					target.keywords.bits |= att.def->grants_keywords.bits;
+					target.protection_colors.bits |= att.def->grants_protection_colors.bits;
 					target.ward_cost = clamp_ward_total(
 						static_cast<std::int64_t>(target.ward_cost) +
 						static_cast<std::int64_t>(att.def->grants_ward_cost));
@@ -563,6 +617,7 @@ namespace manaclub::rules
 						target.power += buff.power_delta;
 						target.toughness += buff.toughness_delta;
 						target.keywords.bits |= buff.keywords.bits;
+						target.protection_colors.bits |= buff.protection_colors.bits;
 						target.ward_cost = clamp_ward_total(
 							static_cast<std::int64_t>(target.ward_cost) +
 							static_cast<std::int64_t>(buff.ward_delta));
@@ -578,6 +633,34 @@ namespace manaclub::rules
 		for (const std::size_t idx : overflow_lords)
 		{
 			apply_lord(idx);
+		}
+
+		for (int side = 0; side < 2; ++side)
+		{
+			const auto& emblems = state.config.overrides.sides[static_cast<std::size_t>(side)].emblems;
+			for (const EmblemDef& emblem : emblems)
+			{
+				for (const StaticBuffDef& buff : emblem.static_buffs)
+				{
+					for (SnapshotEntry& target : entries)
+					{
+						if (!target.is_creature)
+						{
+							continue;
+						}
+						if (static_buff_applies(buff, side, 0, *target.perm, *target.def))
+						{
+							target.power += buff.power_delta;
+							target.toughness += buff.toughness_delta;
+							target.keywords.bits |= buff.keywords.bits;
+							target.protection_colors.bits |= buff.protection_colors.bits;
+							target.ward_cost = clamp_ward_total(
+								static_cast<std::int64_t>(target.ward_cost) +
+								static_cast<std::int64_t>(buff.ward_delta));
+						}
+					}
+				}
+			}
 		}
 
 		for (SnapshotEntry& entry : entries)
@@ -627,10 +710,7 @@ namespace manaclub::rules
 		dst.battlefield = src.battlefield;
 		dst.stack = src.stack;
 		dst.pending_triggers = src.pending_triggers;
-		dst.pending_scry = src.pending_scry;
-		dst.pending_discard = src.pending_discard;
-		dst.pending_sacrifice = src.pending_sacrifice;
-		dst.pending_land_fetch = src.pending_land_fetch;
+		dst.pending_choice = src.pending_choice;
 		dst.combat.attackers = src.combat.attackers;
 		dst.combat.blocks = src.combat.blocks;
 		dst.combat.blocked_attackers = src.combat.blocked_attackers;
@@ -639,6 +719,7 @@ namespace manaclub::rules
 		dst.combat.blockers_declared = src.combat.blockers_declared;
 		dst.combat.blocker_order_declared = src.combat.blocker_order_declared;
 		dst.combat.unordered_attackers = src.combat.unordered_attackers;
+		dst.combat.prevent_combat_damage = src.combat.prevent_combat_damage;
 		dst.active_player = src.active_player;
 		dst.priority_player = src.priority_player;
 		dst.consecutive_passes = src.consecutive_passes;
@@ -651,15 +732,8 @@ namespace manaclub::rules
 		dst.next_instance_id = src.next_instance_id;
 		dst.next_stack_id = src.next_stack_id;
 		dst.triggers_queued_this_turn = src.triggers_queued_this_turn;
-		dst.max_creature_slots = src.max_creature_slots;
-		dst.max_support_slots = src.max_support_slots;
-		dst.modifier = src.modifier;
-		dst.total_damage_dealt = src.total_damage_dealt;
-		dst.total_spells_cast = src.total_spells_cast;
-		dst.total_creatures_summoned = src.total_creatures_summoned;
-		dst.total_cyclings = src.total_cyclings;
-		dst.total_flashbacks = src.total_flashbacks;
-		dst.total_saga_chapters = src.total_saga_chapters;
+		dst.config = src.config;
+		dst.stats = src.stats;
 		dst.record_log = false;
 		dst.action_log.clear();
 		dst.initial_seed = src.initial_seed;
@@ -679,15 +753,17 @@ namespace manaclub::rules
 		{
 			return stats;
 		}
-		int power = def->power + perm.plus_one_counters + perm.temp_power;
-		int toughness = def->toughness + perm.plus_one_counters + perm.temp_toughness;
-		if (state.modifier == DuelModifier::emblem_power && def->type == CardType::creature)
+		int power = def->power + perm.plus_one_counters - perm.minus_one_counters + perm.temp_power;
+		int toughness = def->toughness + perm.plus_one_counters - perm.minus_one_counters + perm.temp_toughness;
+		if (state.config.has_modifier(ModifierFlag::emblem_power) && def->type == CardType::creature)
 		{
 			power += 1;
 			toughness += 1;
 		}
 		KeywordFlags keywords = def->keywords;
+		keywords.bits |= perm.keyword_counters.bits;
 		keywords.bits |= perm.temp_keywords.bits;
+		ManaColorFlags protection = def->protection_colors;
 		for (const Permanent& other : state.battlefield)
 		{
 			const CardDef* odef = catalog.find(other.card_id);
@@ -701,6 +777,7 @@ namespace manaclub::rules
 				power += odef->grants_power;
 				toughness += odef->grants_toughness;
 				keywords.bits |= odef->grants_keywords.bits;
+				protection.bits |= odef->grants_protection_colors.bits;
 			}
 			for (const StaticBuffDef& buff : odef->static_buffs)
 			{
@@ -709,12 +786,31 @@ namespace manaclub::rules
 					power += buff.power_delta;
 					toughness += buff.toughness_delta;
 					keywords.bits |= buff.keywords.bits;
+					protection.bits |= buff.protection_colors.bits;
+				}
+			}
+		}
+		for (int side = 0; side < 2; ++side)
+		{
+			const auto& emblems = state.config.overrides.sides[static_cast<std::size_t>(side)].emblems;
+			for (const EmblemDef& emblem : emblems)
+			{
+				for (const StaticBuffDef& buff : emblem.static_buffs)
+				{
+					if (static_buff_applies(buff, side, 0, perm, *def))
+					{
+						power += buff.power_delta;
+						toughness += buff.toughness_delta;
+						keywords.bits |= buff.keywords.bits;
+						protection.bits |= buff.protection_colors.bits;
+					}
 				}
 			}
 		}
 		stats.power = std::max(0, power);
 		stats.toughness = toughness;
 		stats.keywords = keywords;
+		stats.protection_colors = protection;
 		return stats;
 	}
 
@@ -771,6 +867,21 @@ namespace manaclub::rules
 					static_buff_applies(buff, other.controller, other.instance_id, perm, *def))
 				{
 					ward += static_cast<std::int64_t>(buff.ward_delta);
+				}
+			}
+		}
+		for (int side = 0; side < 2; ++side)
+		{
+			const auto& emblems = state.config.overrides.sides[static_cast<std::size_t>(side)].emblems;
+			for (const EmblemDef& emblem : emblems)
+			{
+				for (const StaticBuffDef& buff : emblem.static_buffs)
+				{
+					if (buff.ward_delta != 0 &&
+						static_buff_applies(buff, side, 0, perm, *def))
+					{
+						ward += static_cast<std::int64_t>(buff.ward_delta);
+					}
 				}
 			}
 		}
@@ -986,7 +1097,7 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		return occupied_creature_slots(state, catalog, player) < state.max_creature_slots;
+		return occupied_creature_slots(state, catalog, player) < state.config.max_creature_slots;
 	}
 
 	bool has_slot_for_support(
@@ -998,7 +1109,7 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		return occupied_support_slots(state, catalog, player) < state.max_support_slots;
+		return occupied_support_slots(state, catalog, player) < state.config.max_support_slots;
 	}
 
 	bool has_slot_for_token(
@@ -1019,10 +1130,10 @@ namespace manaclub::rules
 		if (def != nullptr && is_support_card(*def))
 		{
 			return has_token_stack(state, catalog, player, token_card_id) ||
-				occupied_support_slots(state, catalog, player) < state.max_support_slots;
+				occupied_support_slots(state, catalog, player) < state.config.max_support_slots;
 		}
 		return has_token_stack(state, catalog, player, token_card_id) ||
-			occupied_creature_slots(state, catalog, player) < state.max_creature_slots;
+			occupied_creature_slots(state, catalog, player) < state.config.max_creature_slots;
 	}
 
 	bool needs_attacker_declaration(const MatchState& state) noexcept
@@ -1056,36 +1167,41 @@ namespace manaclub::rules
 
 	bool needs_trigger_target(const MatchState& state) noexcept
 	{
-		return !match_over(state) && !state.pending_triggers.empty();
+		if (match_over(state) || state.pending_triggers.empty())
+		{
+			return false;
+		}
+		return !state.has_pending_choice() || state.pending_trigger_target() != nullptr;
 	}
 
 	bool needs_scry_choice(const MatchState& state) noexcept
 	{
-		return !match_over(state) &&
-			state.pending_scry.has_value() &&
-			!state.pending_scry->cards.empty();
+		const PendingScry* scry = state.pending_scry();
+		return !match_over(state) && scry != nullptr && !scry->cards.empty();
 	}
 
 	bool needs_forced_discard(const MatchState& state) noexcept
 	{
-		if (match_over(state) || !state.pending_discard.has_value())
+		const PendingDiscard* discard = state.pending_discard();
+		if (match_over(state) || discard == nullptr)
 		{
 			return false;
 		}
-		const int p = state.pending_discard->player;
-		return state.pending_discard->remaining > 0 &&
+		const int p = discard->player;
+		return discard->remaining > 0 &&
 			(p == 0 || p == 1) &&
 			!state.players[static_cast<std::size_t>(p)].hand.empty();
 	}
 
 	bool needs_forced_sacrifice(const MatchState& state) noexcept
 	{
-		if (match_over(state) || !state.pending_sacrifice.has_value())
+		const PendingSacrifice* sacrifice = state.pending_sacrifice();
+		if (match_over(state) || sacrifice == nullptr)
 		{
 			return false;
 		}
-		const int p = state.pending_sacrifice->player;
-		if (state.pending_sacrifice->remaining <= 0 || (p != 0 && p != 1))
+		const int p = sacrifice->player;
+		if (sacrifice->remaining <= 0 || (p != 0 && p != 1))
 		{
 			return false;
 		}
@@ -1101,12 +1217,13 @@ namespace manaclub::rules
 
 	bool needs_land_fetch(const MatchState& state) noexcept
 	{
-		if (match_over(state) || !state.pending_land_fetch.has_value())
+		const PendingLandFetch* fetch = state.pending_land_fetch();
+		if (match_over(state) || fetch == nullptr)
 		{
 			return false;
 		}
-		const int p = state.pending_land_fetch->player;
-		return (p == 0 || p == 1) && !state.pending_land_fetch->available_colors.empty();
+		const int p = fetch->player;
+		return (p == 0 || p == 1) && !fetch->available_colors.empty();
 	}
 
 	bool can_attack(
@@ -1157,15 +1274,19 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		const KeywordFlags atk_kw = effective_keywords(state, attacker, catalog);
-		const KeywordFlags blk_kw = effective_keywords(state, blocker, catalog);
-		if (blk_kw.has(Keyword::cant_block))
+		const EffectiveStats atk_stats = effective_stats(state, attacker, catalog);
+		const EffectiveStats blk_stats = effective_stats(state, blocker, catalog);
+		if (blk_stats.keywords.has(Keyword::cant_block))
 		{
 			return false;
 		}
-		if (atk_kw.has(Keyword::flying) &&
-			!blk_kw.has(Keyword::flying) &&
-			!blk_kw.has(Keyword::reach))
+		if (source_matches_protection(atk_stats.protection_colors, blocker_def))
+		{
+			return false;
+		}
+		if (atk_stats.keywords.has(Keyword::flying) &&
+			!blk_stats.keywords.has(Keyword::flying) &&
+			!blk_stats.keywords.has(Keyword::reach))
 		{
 			return false;
 		}

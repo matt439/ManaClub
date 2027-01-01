@@ -98,6 +98,39 @@ namespace manaclub::rules
 		return colors;
 	}
 
+	ManaColorFlags card_color_flags(const CardDef& def) noexcept
+	{
+		ManaColorFlags mask;
+		if (def.color.has_value())
+		{
+			mask.add(*def.color);
+			return mask;
+		}
+		if (def.type != CardType::land)
+		{
+			for (std::size_t c = 0; c < mana_color_count; ++c)
+			{
+				if (def.cost.colored[c] > 0)
+				{
+					mask.add(static_cast<ManaColor>(c));
+				}
+			}
+		}
+		return mask;
+	}
+
+	bool source_matches_protection(
+		ManaColorFlags target_protection,
+		const CardDef* source_def) noexcept
+	{
+		if (target_protection.empty() || source_def == nullptr)
+		{
+			return false;
+		}
+		const ManaColorFlags src = card_color_flags(*source_def);
+		return (target_protection.bits & src.bits) != 0;
+	}
+
 	std::string_view to_string(CardType type) noexcept
 	{
 		switch (type)
@@ -178,6 +211,12 @@ namespace manaclub::rules
 		case EffectKind::drain_life: return "drain_life";
 		case EffectKind::fetch_basic_land: return "fetch_basic_land";
 		case EffectKind::create_token_copy: return "create_token_copy";
+		case EffectKind::prevent_combat_damage: return "prevent_combat_damage";
+		case EffectKind::add_shield_counters: return "add_shield_counters";
+		case EffectKind::add_minus_counters: return "add_minus_counters";
+		case EffectKind::add_keyword_counter: return "add_keyword_counter";
+		case EffectKind::add_stun_counters: return "add_stun_counters";
+		case EffectKind::add_charge_counters: return "add_charge_counters";
 		}
 		return "unknown";
 	}
@@ -199,6 +238,9 @@ namespace manaclub::rules
 		case TriggerEvent::when_other_creature_enters: return "when_other_creature_enters";
 		case TriggerEvent::when_blocks: return "when_blocks";
 		case TriggerEvent::when_becomes_blocked: return "when_becomes_blocked";
+		case TriggerEvent::when_cast_self: return "when_cast_self";
+		case TriggerEvent::when_cast_creature: return "when_cast_creature";
+		case TriggerEvent::when_leaves_battlefield: return "when_leaves_battlefield";
 		}
 		return "unknown";
 	}
@@ -266,6 +308,19 @@ namespace manaclub::rules
 		case AdditionalCostKind::none: return "none";
 		case AdditionalCostKind::sacrifice_creature: return "sacrifice_creature";
 		case AdditionalCostKind::discard_card: return "discard_card";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(ReplacementKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case ReplacementKind::none: return "none";
+		case ReplacementKind::enters_with_plus_counters: return "enters_with_plus_counters";
+		case ReplacementKind::exile_instead_of_graveyard: return "exile_instead_of_graveyard";
+		case ReplacementKind::prevent_next_damage: return "prevent_next_damage";
+		case ReplacementKind::double_tokens: return "double_tokens";
 		}
 		return "unknown";
 	}
@@ -342,6 +397,12 @@ namespace manaclub::rules
 		if (text == "drain_life") return EffectKind::drain_life;
 		if (text == "fetch_basic_land") return EffectKind::fetch_basic_land;
 		if (text == "create_token_copy") return EffectKind::create_token_copy;
+		if (text == "prevent_combat_damage") return EffectKind::prevent_combat_damage;
+		if (text == "add_shield_counters") return EffectKind::add_shield_counters;
+		if (text == "add_minus_counters") return EffectKind::add_minus_counters;
+		if (text == "add_keyword_counter") return EffectKind::add_keyword_counter;
+		if (text == "add_stun_counters") return EffectKind::add_stun_counters;
+		if (text == "add_charge_counters") return EffectKind::add_charge_counters;
 		throw std::invalid_argument(
 			"Unknown effect kind '" + std::string(text) + "'.");
 	}
@@ -361,6 +422,9 @@ namespace manaclub::rules
 		if (text == "when_other_creature_enters") return TriggerEvent::when_other_creature_enters;
 		if (text == "when_blocks") return TriggerEvent::when_blocks;
 		if (text == "when_becomes_blocked") return TriggerEvent::when_becomes_blocked;
+		if (text == "when_cast_self") return TriggerEvent::when_cast_self;
+		if (text == "when_cast_creature") return TriggerEvent::when_cast_creature;
+		if (text == "when_leaves_battlefield") return TriggerEvent::when_leaves_battlefield;
 		throw std::invalid_argument(
 			"Unknown trigger event '" + std::string(text) + "'.");
 	}
@@ -420,5 +484,16 @@ namespace manaclub::rules
 		if (text == "discard_card") return AdditionalCostKind::discard_card;
 		throw std::invalid_argument(
 			"Unknown additional cost kind '" + std::string(text) + "'.");
+	}
+
+	ReplacementKind parse_replacement_kind(std::string_view text)
+	{
+		if (text == "none") return ReplacementKind::none;
+		if (text == "enters_with_plus_counters") return ReplacementKind::enters_with_plus_counters;
+		if (text == "exile_instead_of_graveyard") return ReplacementKind::exile_instead_of_graveyard;
+		if (text == "prevent_next_damage") return ReplacementKind::prevent_next_damage;
+		if (text == "double_tokens") return ReplacementKind::double_tokens;
+		throw std::invalid_argument(
+			"Unknown replacement kind '" + std::string(text) + "'.");
 	}
 }

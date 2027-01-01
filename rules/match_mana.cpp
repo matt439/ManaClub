@@ -60,6 +60,10 @@ namespace manaclub::rules
 				{
 					continue;
 				}
+				if (ab.charge_cost > 0 && perm.charge_counters < ab.charge_cost)
+				{
+					continue;
+				}
 				return true;
 			}
 			return false;
@@ -117,6 +121,10 @@ namespace manaclub::rules
 					const ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
 					if (ab.once_per_turn &&
 						(perm.activated_mask_this_turn & (std::uint32_t{ 1 } << ab_idx)) != 0)
+					{
+						continue;
+					}
+					if (ab.charge_cost > 0 && perm.charge_counters < ab.charge_cost)
 					{
 						continue;
 					}
@@ -1445,6 +1453,10 @@ namespace manaclub::rules
 					{
 						continue;
 					}
+					if (ab.charge_cost > 0 && perm.charge_counters < ab.charge_cost)
+					{
+						continue;
+					}
 					if (ab.sorcery_speed && !sorcery_window)
 					{
 						continue;
@@ -1806,25 +1818,20 @@ namespace manaclub::rules
 		const std::size_t prev_pending_sz = state.pending_triggers.size();
 		const int prev_triggers_queued = state.triggers_queued_this_turn;
 
-		Permanent land;
-		land.instance_id = state.next_instance_id++;
-		land.card_id = current.hand[hand_index];
-		land.controller = player;
-		land.tapped = permanent_enters_tapped(state, catalog, player, def);
-		land.summoning_sick = false;
-		const int land_id = land.instance_id;
-		const std::string land_card_id = land.card_id;
-		const bool entered_tapped = land.tapped;
-		state.battlefield.push_back(std::move(land));
+		std::vector<TriggerSource> land_triggers;
+		EnterBattlefieldOptions enter_opts;
+		enter_opts.summoning_sick = false;
+		const Permanent* entered_land =
+			enter_battlefield(state, catalog, player, def, enter_opts, land_triggers);
+		const int land_id = (entered_land != nullptr) ? entered_land->instance_id : 0;
+		const std::string land_card_id = def.id;
+		const bool entered_tapped = (entered_land != nullptr) && entered_land->tapped;
 
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
 		++current.lands_played_this_turn;
 		state.consecutive_passes = 0;
 		append_log(state, player_label(player) + " plays " + def.name);
 
-		std::vector<TriggerSource> land_triggers;
-		collect_land_enters_triggers(
-			state, catalog, player, land_card_id, land_id, land_triggers);
 		const bool fired_trigger = !land_triggers.empty();
 		if (fired_trigger)
 		{

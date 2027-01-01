@@ -1272,8 +1272,8 @@ namespace manaclub::game
 		out_setup = build_tutorial_setup(pack, lesson);
 
 		rules::MatchState match;
-		match.max_creature_slots = std::max(1, pack.max_creature_slots);
-		match.max_support_slots = std::max(1, pack.max_support_slots);
+		match.config.max_creature_slots = std::max(1, pack.max_creature_slots);
+		match.config.max_support_slots = std::max(1, pack.max_support_slots);
 		match.players[0].library = out_setup.player_deck;
 		match.players[1].library = out_setup.opp_deck;
 		match.rng_state = out_setup.seed;
@@ -1343,29 +1343,29 @@ namespace manaclub::game
 		}
 
 		if (rules::needs_scry_choice(match) &&
-			match.pending_scry.has_value() &&
-			match.pending_scry->player == 0)
+			match.pending_scry() != nullptr &&
+			match.pending_scry()->player == 0)
 		{
 			return "Keep card on top or send under deck";
 		}
 
 		if (rules::needs_forced_discard(match) &&
-			match.pending_discard.has_value() &&
-			match.pending_discard->player == 0)
+			match.pending_discard() != nullptr &&
+			match.pending_discard()->player == 0)
 		{
 			return "Tap a card in hand to discard it";
 		}
 
 		if (rules::needs_forced_sacrifice(match) &&
-			match.pending_sacrifice.has_value() &&
-			match.pending_sacrifice->player == 0)
+			match.pending_sacrifice() != nullptr &&
+			match.pending_sacrifice()->player == 0)
 		{
 			return "Tap one of your units to sacrifice";
 		}
 
 		if (rules::needs_land_fetch(match) &&
-			match.pending_land_fetch.has_value() &&
-			match.pending_land_fetch->player == 0)
+			match.pending_land_fetch() != nullptr &&
+			match.pending_land_fetch()->player == 0)
 		{
 			return "Pick a mana color to add a land";
 		}
@@ -1460,7 +1460,7 @@ namespace manaclub::game
 			if (!rules::has_slot_for_creature(match, catalog, 0) &&
 				player_has_nontoken_creature_in_hand(match, catalog, 0))
 			{
-				const std::string cap = std::to_string(std::max(1, match.max_creature_slots));
+				const std::string cap = std::to_string(std::max(1, match.config.max_creature_slots));
 				return "Board full (" + cap + "/" + cap + "): tokens can stack";
 			}
 			if (player_has_castable_spell(match, catalog, 0))

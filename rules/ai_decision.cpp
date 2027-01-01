@@ -107,6 +107,10 @@ namespace manaclub::rules
 					case EffectKind::tap_creature:
 					case EffectKind::buff_until_eot:
 					case EffectKind::add_plus_counters:
+					case EffectKind::add_shield_counters:
+					case EffectKind::add_minus_counters:
+					case EffectKind::add_keyword_counter:
+					case EffectKind::add_stun_counters:
 					case EffectKind::fight:
 					case EffectKind::deal_damage_all:
 					case EffectKind::destroy_all_creatures:
@@ -129,6 +133,8 @@ namespace manaclub::rules
 					case EffectKind::add_mana:
 					case EffectKind::drain_life:
 					case EffectKind::fetch_basic_land:
+					case EffectKind::prevent_combat_damage:
+					case EffectKind::add_charge_counters:
 						break;
 					}
 				}
@@ -228,10 +234,18 @@ namespace manaclub::rules
 						break;
 					case EffectKind::buff_until_eot:
 					case EffectKind::add_plus_counters:
+					case EffectKind::add_shield_counters:
+					case EffectKind::add_keyword_counter:
 						if (difficulty == AiDifficulty::master &&
 							posture.my_creatures > 0 && posture.combat_non_trivial)
 						{
 							best = std::max(best, 65);
+						}
+						break;
+					case EffectKind::prevent_combat_damage:
+						if (posture.opp_creatures > 0)
+						{
+							best = std::max(best, 75);
 						}
 						break;
 					default:
@@ -339,7 +353,7 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					if (entry.perm->controller != opp || entry.def == nullptr ||
-						!is_support_card(*entry.def) || !snap.is_targetable_by(entry, ai_player))
+						!is_support_card(*entry.def) || !snap.is_targetable_by(entry, ai_player, &def))
 					{
 						continue;
 					}
@@ -357,7 +371,7 @@ namespace manaclub::rules
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					if (entry.perm->controller != opp || !entry.is_creature ||
-						!snap.is_targetable_by(entry, ai_player))
+						!snap.is_targetable_by(entry, ai_player, &def))
 					{
 						continue;
 					}
@@ -595,7 +609,7 @@ namespace manaclub::rules
 								const Permanent& perm = *entry.perm;
 								if (perm.controller != opp) continue;
 								const Target cand{ TargetKind::permanent, perm.instance_id };
-								if (!is_valid_effect_target(state, catalog, ai_player, raw_eff_list.front(), cand))
+								if (!is_valid_effect_target(state, catalog, ai_player, raw_eff_list.front(), cand, &def))
 								{
 									continue;
 								}
@@ -741,7 +755,8 @@ namespace manaclub::rules
 					bool has_when_dies = false;
 					for (const TriggerDef& trig : def.triggers)
 					{
-						if (trig.event == TriggerEvent::when_dies)
+						if (trig.event == TriggerEvent::when_dies ||
+							trig.event == TriggerEvent::when_leaves_battlefield)
 						{
 							has_when_dies = true;
 							break;
@@ -1094,7 +1109,8 @@ namespace manaclub::rules
 				{
 					return OrderKey{ 1, 0, 0, 0, bid };
 				}
-				const bool ind = blk->keywords.has(Keyword::indestructible);
+				const bool ind = blk->keywords.has(Keyword::indestructible) ||
+					blk->perm->shield_counters > 0;
 				const int rem_t = blk->perm->dealt_deathtouch_damage
 					? 0
 					: (atk_deathtouch ? 1 : std::max(0, blk->toughness - blk->perm->damage));
@@ -1270,13 +1286,13 @@ namespace manaclub::rules
 			{
 				if (needs_scry_choice(sim_scratch))
 				{
-					if (sim_scratch.pending_scry->player != ai_player ||
-						sim_scratch.pending_scry->cards.empty())
+					const PendingScry* scry = sim_scratch.pending_scry();
+					if (scry == nullptr || scry->player != ai_player || scry->cards.empty())
 					{
 						break;
 					}
 					const bool put_bottom = choose_scry_put_on_bottom(
-						sim_scratch, catalog, ai_player, sim_scratch.pending_scry->cards.front());
+						sim_scratch, catalog, ai_player, scry->cards.front());
 					if (!resolve_scry_choice(sim_scratch, catalog, ai_player, put_bottom))
 					{
 						break;
@@ -1286,7 +1302,12 @@ namespace manaclub::rules
 				}
 				if (needs_forced_discard(sim_scratch))
 				{
-					const int dp = sim_scratch.pending_discard->player;
+					const PendingDiscard* discard = sim_scratch.pending_discard();
+					if (discard == nullptr)
+					{
+						break;
+					}
+					const int dp = discard->player;
 					if (sim_scratch.players[static_cast<std::size_t>(dp)].hand.empty())
 					{
 						break;
@@ -1301,7 +1322,12 @@ namespace manaclub::rules
 				}
 				if (needs_forced_sacrifice(sim_scratch))
 				{
-					const int sp = sim_scratch.pending_sacrifice->player;
+					const PendingSacrifice* sacrifice = sim_scratch.pending_sacrifice();
+					if (sacrifice == nullptr)
+					{
+						break;
+					}
+					const int sp = sacrifice->player;
 					const BattlefieldSnapshot snap = BattlefieldSnapshot::build(sim_scratch, catalog);
 					int best_id = -1;
 					int lowest_val = 1000000;
@@ -1325,14 +1351,13 @@ namespace manaclub::rules
 				}
 				if (needs_land_fetch(sim_scratch))
 				{
-					if (sim_scratch.pending_land_fetch->player != ai_player ||
-						sim_scratch.pending_land_fetch->available_colors.empty())
+					const PendingLandFetch* fetch = sim_scratch.pending_land_fetch();
+					if (fetch == nullptr || fetch->player != ai_player || fetch->available_colors.empty())
 					{
 						break;
 					}
 					const ManaColor mc = choose_land_fetch_color(
-						sim_scratch, catalog, ai_player,
-						sim_scratch.pending_land_fetch->available_colors);
+						sim_scratch, catalog, ai_player, fetch->available_colors);
 					if (!resolve_land_fetch(sim_scratch, catalog, ai_player, mc))
 					{
 						break;
@@ -1413,7 +1438,7 @@ namespace manaclub::rules
 			{
 				const SpellEffect aura_eff = aura_target_effect(def);
 				const std::vector<Target> targets =
-					legal_targets_for_effect(state, catalog, ai_player, aura_eff);
+					legal_targets_for_effect(state, catalog, ai_player, aura_eff, &def);
 				for (const Target& t : targets)
 				{
 					const ManaCost total = effective_cast_cost_with_base(
@@ -1478,7 +1503,7 @@ namespace manaclub::rules
 					return can_pay_cost_with_pool_and_lands(pool, base_lands, excluded_land_id, total);
 				}
 				const std::vector<Target> targets =
-					legal_targets_for_effect(state, catalog, ai_player, *primary);
+					legal_targets_for_effect(state, catalog, ai_player, *primary, &def);
 				for (const Target& t : targets)
 				{
 					const ManaCost total = effective_cast_cost_with_base(
@@ -1574,6 +1599,127 @@ namespace manaclub::rules
 
 			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
 
+			if (state.config.goldfish_mode && ai_player == 1)
+			{
+				AiDecision d;
+				if (state.phase == Phase::mulligan)
+				{
+					if (!current.mulligan_kept)
+					{
+						d.kind = AiActionKind::keep;
+						d.summary = "Goldfish keeps hand";
+					}
+					else if (current.bottom_cards_needed > 0 && !current.hand.empty())
+					{
+						d.kind = AiActionKind::bottom_card;
+						d.hand_index = 0;
+						d.summary = "Goldfish bottoms a card";
+					}
+					else
+					{
+						d.summary = "Goldfish waits";
+					}
+					return finish_with(std::move(d));
+				}
+				if (needs_scry_choice(state))
+				{
+					if (const PendingScry* scry = state.pending_scry();
+						scry != nullptr && scry->player == ai_player)
+					{
+						d.kind = AiActionKind::scry_choice;
+						d.scry_put_on_bottom = false;
+						d.summary = "Goldfish keeps top card";
+					}
+					return finish_with(std::move(d));
+				}
+				if (needs_forced_discard(state))
+				{
+					if (const PendingDiscard* discard = state.pending_discard();
+						discard != nullptr && discard->player == ai_player && !current.hand.empty())
+					{
+						d.kind = AiActionKind::forced_discard;
+						d.hand_index = 0;
+						d.summary = "Goldfish discards a card";
+					}
+					return finish_with(std::move(d));
+				}
+				if (needs_forced_sacrifice(state))
+				{
+					if (const PendingSacrifice* sacrifice = state.pending_sacrifice();
+						sacrifice != nullptr && sacrifice->player == ai_player)
+					{
+						for (const Permanent& perm : state.battlefield)
+						{
+							if (perm.controller != ai_player) continue;
+							const CardDef* pdef = catalog.find(perm.card_id);
+							if (pdef != nullptr && pdef->type == CardType::creature)
+							{
+								d.kind = AiActionKind::forced_sacrifice;
+								d.perm_id = perm.instance_id;
+								d.summary = "Goldfish sacrifices a creature";
+								break;
+							}
+						}
+					}
+					return finish_with(std::move(d));
+				}
+				if (needs_land_fetch(state))
+				{
+					if (const PendingLandFetch* fetch = state.pending_land_fetch();
+						fetch != nullptr && fetch->player == ai_player && !fetch->available_colors.empty())
+					{
+						d.kind = AiActionKind::land_fetch;
+						d.land_fetch_color = fetch->available_colors.front();
+						d.summary = "Goldfish fetches a land";
+					}
+					return finish_with(std::move(d));
+				}
+				if (needs_trigger_target(state))
+				{
+					const PendingTrigger& trig = state.pending_triggers.front();
+					if (trig.controller == ai_player)
+					{
+						const auto legal = legal_targets_for_pending_trigger(state, catalog, trig);
+						if (!legal.empty())
+						{
+							d.kind = AiActionKind::choose_trigger_target;
+							d.target = legal.front();
+							d.summary = "Goldfish picks trigger target";
+						}
+					}
+					return finish_with(std::move(d));
+				}
+				if (needs_attacker_declaration(state) && state.active_player == ai_player)
+				{
+					d.kind = AiActionKind::declare_attackers;
+					d.summary = "Goldfish declares no attackers";
+					return finish_with(std::move(d));
+				}
+				if (needs_blocker_declaration(state) && (1 - state.active_player) == ai_player)
+				{
+					d.kind = AiActionKind::declare_blockers;
+					d.summary = "Goldfish declares no blockers";
+					return finish_with(std::move(d));
+				}
+				if (needs_blocker_order(state) && state.active_player == ai_player)
+				{
+					d.kind = AiActionKind::order_blockers;
+					d.blocks = state.combat.blocks;
+					d.summary = "Goldfish keeps blocker order";
+					return finish_with(std::move(d));
+				}
+				if (needs_cleanup_discard(state) && state.active_player == ai_player && !current.hand.empty())
+				{
+					d.kind = AiActionKind::discard_card;
+					d.hand_index = 0;
+					d.summary = "Goldfish discards a card";
+					return finish_with(std::move(d));
+				}
+				d.kind = AiActionKind::pass;
+				d.summary = "Goldfish passes";
+				return finish_with(std::move(d));
+			}
+
 			if (state.phase == Phase::mulligan)
 			{
 				AiDecision d;
@@ -1598,11 +1744,12 @@ namespace manaclub::rules
 			if (needs_scry_choice(state))
 			{
 				AiDecision d;
-				if (state.pending_scry->player == ai_player)
+				const PendingScry* scry = state.pending_scry();
+				if (scry != nullptr && scry->player == ai_player)
 				{
 					d.kind = AiActionKind::scry_choice;
 					d.scry_put_on_bottom = choose_scry_put_on_bottom(
-						state, catalog, ai_player, state.pending_scry->cards.front());
+						state, catalog, ai_player, scry->cards.front());
 					d.summary = d.scry_put_on_bottom
 						? "AI scries to bottom"
 						: "AI keeps card on top";
@@ -1617,7 +1764,8 @@ namespace manaclub::rules
 			if (needs_forced_discard(state))
 			{
 				AiDecision d;
-				if (state.pending_discard->player == ai_player)
+				const PendingDiscard* discard = state.pending_discard();
+				if (discard != nullptr && discard->player == ai_player)
 				{
 					d.kind = AiActionKind::forced_discard;
 					d.hand_index = choose_discard_or_bottom_index(state, catalog, ai_player, 4);
@@ -1633,7 +1781,8 @@ namespace manaclub::rules
 			if (needs_forced_sacrifice(state))
 			{
 				AiDecision d;
-				if (state.pending_sacrifice->player == ai_player)
+				const PendingSacrifice* sacrifice = state.pending_sacrifice();
+				if (sacrifice != nullptr && sacrifice->player == ai_player)
 				{
 					const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 					int best_id = -1;
@@ -1664,11 +1813,12 @@ namespace manaclub::rules
 			if (needs_land_fetch(state))
 			{
 				AiDecision d;
-				if (state.pending_land_fetch->player == ai_player)
+				const PendingLandFetch* fetch = state.pending_land_fetch();
+				if (fetch != nullptr && fetch->player == ai_player)
 				{
 					d.kind = AiActionKind::land_fetch;
 					d.land_fetch_color = choose_land_fetch_color(
-						state, catalog, ai_player, state.pending_land_fetch->available_colors);
+						state, catalog, ai_player, fetch->available_colors);
 					d.summary = "AI fetches basic land";
 				}
 				else

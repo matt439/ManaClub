@@ -1339,11 +1339,6 @@ namespace manaclub::game
 			}
 
 			const std::filesystem::path target_dir = root_path / pack.id;
-			if (!is_path_contained_in(root_path, target_dir, true))
-			{
-				return fail_result("Target pack directory escapes packs root.");
-			}
-
 			std::filesystem::path backup_dir;
 			bool moved_existing = false;
 			ec.clear();
@@ -1355,7 +1350,8 @@ namespace manaclub::game
 					"Failed to inspect target pack directory '" +
 					path_to_utf8_safe(target_dir) + "': " + ec.message());
 			}
-			if (!is_not_found_error(ec, target_st))
+			const bool target_exists = !is_not_found_error(ec, target_st);
+			if (target_exists)
 			{
 				if (is_symlink_or_junction(target_dir, target_st))
 				{
@@ -1369,6 +1365,13 @@ namespace manaclub::game
 						"Existing target path is not a directory: " +
 						path_to_utf8_safe(target_dir));
 				}
+			}
+			if (!is_path_contained_in(root_path, target_dir, true))
+			{
+				return fail_result("Target pack directory escapes packs root.");
+			}
+			if (target_exists)
+			{
 				backup_dir = root_path / (".old_" + make_nonce());
 				ec.clear();
 				std::filesystem::rename(target_dir, backup_dir, ec);

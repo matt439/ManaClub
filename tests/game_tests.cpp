@@ -6766,24 +6766,24 @@ namespace
 		std::uint16_t flags = 0u;
 		std::uint16_t version_made_by = 0x0314u;
 		std::uint32_t external_attr = (0x8000u << 16u);
-		std::optional<std::uint32_t> crc_override;
-		std::vector<std::uint8_t> cd_extra;
-		std::optional<std::uint32_t> comp_size_override;
-		std::optional<std::uint32_t> uncomp_size_override;
-		std::optional<std::uint16_t> lh_flags_override;
-		std::optional<std::uint16_t> lh_method_override;
-		std::optional<std::uint32_t> local_offset_override;
-		std::optional<std::uint16_t> disk_start_override;
-		std::optional<std::vector<std::uint8_t>> raw_payload_override;
+		std::optional<std::uint32_t> crc_override{};
+		std::vector<std::uint8_t> cd_extra{};
+		std::optional<std::uint32_t> comp_size_override{};
+		std::optional<std::uint32_t> uncomp_size_override{};
+		std::optional<std::uint16_t> lh_flags_override{};
+		std::optional<std::uint16_t> lh_method_override{};
+		std::optional<std::uint32_t> local_offset_override{};
+		std::optional<std::uint16_t> disk_start_override{};
+		std::optional<std::vector<std::uint8_t>> raw_payload_override{};
 	};
 
 	struct ZipArchiveOptions
 	{
 		std::uint16_t disk_num = 0u;
 		std::uint16_t cd_disk = 0u;
-		std::optional<std::uint16_t> total_entries_override;
-		std::optional<std::uint32_t> cd_size_override;
-		std::optional<std::uint32_t> cd_offset_override;
+		std::optional<std::uint16_t> total_entries_override{};
+		std::optional<std::uint32_t> cd_size_override{};
+		std::optional<std::uint32_t> cd_offset_override{};
 		bool prepend_zip64_locator = false;
 	};
 

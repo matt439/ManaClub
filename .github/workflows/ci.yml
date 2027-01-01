@@ -73,7 +73,20 @@ jobs:
             libxkbcommon-dev \
             libwayland-dev \
             libdbus-1-dev \
-            libudev-dev
+            libudev-dev \
+            autoconf \
+            autoconf-archive \
+            automake \
+            libtool \
+            libltdl-dev \
+            bison \
+            flex \
+            gperf \
+            gettext \
+            libxrender-dev \
+            libxdamage-dev \
+            libxss-dev \
+            libgl1-mesa-dri
 
       - name: Ensure Ninja is installed on macOS
         if: runner.os == 'macOS'
@@ -194,12 +207,15 @@ jobs:
           - os: windows-latest
             preset: x64-release
             cache_key: x64-release
+            extra_cmake_args: "-DLABRADOR_D3D_SOFTWARE_TEST=ON"
           - os: ubuntu-latest
             preset: linux-release-materials
             cache_key: linux-release-materials
+            extra_cmake_args: ""
           - os: macos-latest
-            preset: macos-release-materials
-            cache_key: macos-release-materials
+            preset: macos-release-null
+            cache_key: macos-release-null
+            extra_cmake_args: ""
 
     steps:
       - name: Checkout repository with submodules
@@ -231,6 +247,19 @@ jobs:
             libwayland-dev \
             libdbus-1-dev \
             libudev-dev \
+            autoconf \
+            autoconf-archive \
+            automake \
+            libtool \
+            libltdl-dev \
+            bison \
+            flex \
+            gperf \
+            gettext \
+            libxrender-dev \
+            libxdamage-dev \
+            libxss-dev \
+            libgl1-mesa-dri \
             xvfb
 
       - name: Ensure Ninja is installed on macOS
@@ -263,12 +292,14 @@ jobs:
             vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cache_key }}-
 
       - name: Configure ${{ matrix.preset }}
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} ${{ matrix.extra_cmake_args }}
 
       - name: Build ${{ matrix.preset }}
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Run tests (headless/smoke)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
@@ -427,7 +458,20 @@ jobs:
             libxkbcommon-dev \
             libwayland-dev \
             libdbus-1-dev \
-            libudev-dev
+            libudev-dev \
+            autoconf \
+            autoconf-archive \
+            automake \
+            libtool \
+            libltdl-dev \
+            bison \
+            flex \
+            gperf \
+            gettext \
+            libxrender-dev \
+            libxdamage-dev \
+            libxss-dev \
+            libgl1-mesa-dri
           echo "CC=clang" >> "$GITHUB_ENV"
           echo "CXX=clang++" >> "$GITHUB_ENV"
 

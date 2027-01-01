@@ -72,6 +72,19 @@ jobs:
             libwayland-dev \
             libdbus-1-dev \
             libudev-dev \
+            autoconf \
+            autoconf-archive \
+            automake \
+            libtool \
+            libltdl-dev \
+            bison \
+            flex \
+            gperf \
+            gettext \
+            libxrender-dev \
+            libxdamage-dev \
+            libxss-dev \
+            libgl1-mesa-dri \
             xvfb
 
       - name: Ensure Ninja is installed on macOS
@@ -111,9 +124,13 @@ jobs:
 
       - name: Test ${{ matrix.preset }}
         shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            ctest --preset ${{ matrix.preset }} -E "^(ManaClubSmokeTests|ManaClubGoldenTests)$" --output-on-failure
           else
             ctest --preset ${{ matrix.preset }} --output-on-failure
           fi

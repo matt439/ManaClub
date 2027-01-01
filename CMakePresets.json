@@ -166,6 +166,15 @@
       }
     },
     {
+      "name": "macos-release-null",
+      "inherits": "macos-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "LABRADOR_RENDER_BACKEND": "null",
+        "LABRADOR_AUDIO_BACKEND": "null"
+      }
+    },
+    {
       "name": "macos-debug-null-asan",
       "displayName": "macOS Debug Null ASan/UBSan (headless, demo pack)",
       "inherits": "macos-debug-null",
@@ -260,6 +269,7 @@
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "macos-release", "configurePreset": "macos-release" },
     { "name": "macos-debug-null", "configurePreset": "macos-debug-null" },
+    { "name": "macos-release-null", "configurePreset": "macos-release-null" },
     { "name": "macos-debug-null-asan", "configurePreset": "macos-debug-null-asan" },
     { "name": "macos-debug-materials", "configurePreset": "macos-debug-materials" },
     { "name": "macos-release-materials", "configurePreset": "macos-release-materials" },
@@ -337,6 +347,11 @@
     {
       "name": "macos-debug-null",
       "configurePreset": "macos-debug-null",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-release-null",
+      "configurePreset": "macos-release-null",
       "output": { "outputOnFailure": true }
     },
     {

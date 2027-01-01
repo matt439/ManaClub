@@ -275,17 +275,17 @@ namespace manaclub::rules
 
 	struct ModalOption
 	{
-		std::string label;
-		SpellEffect effect;
-		std::vector<SpellEffect> effects;
+		std::string label{};
+		SpellEffect effect{};
+		std::vector<SpellEffect> effects{};
 	};
 
 	struct SagaChapterDef
 	{
 		int chapter = 1;
-		std::string label;
-		SpellEffect effect;
-		std::vector<SpellEffect> effects;
+		std::string label{};
+		SpellEffect effect{};
+		std::vector<SpellEffect> effects{};
 	};
 
 	struct StaticBuffDef
@@ -322,22 +322,22 @@ namespace manaclub::rules
 
 	struct ActivatedAbilityDef
 	{
-		std::string label;
+		std::string label{};
 		ManaCost mana_cost{};
 		bool tap = false;
 		bool sacrifice_self = false;
 		bool sorcery_speed = false;
 		bool once_per_turn = false;
-		SpellEffect effect;
-		std::vector<SpellEffect> effects;
+		SpellEffect effect{};
+		std::vector<SpellEffect> effects{};
 		int charge_cost = 0;
 	};
 
 	struct TriggerDef
 	{
 		TriggerEvent event = TriggerEvent::when_enters;
-		SpellEffect effect;
-		std::vector<SpellEffect> effects;
+		SpellEffect effect{};
+		std::vector<SpellEffect> effects{};
 
 		bool operator==(const TriggerDef& other) const = default;
 	};

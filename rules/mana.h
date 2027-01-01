@@ -62,5 +62,12 @@ namespace manaclub::rules
 		// drawing from remaining colored mana. Returns false without mutation
 		// if the pool cannot cover the cost.
 		bool pay(const ManaCost& cost) noexcept;
+		// Pays colored requirements first, then generic from colorless before
+		// drawing from remaining colored mana in descending surplus order
+		// (colored[c] - preserve_demand[c], WUBRG order on ties).
+		// Returns false without mutation if the pool cannot cover the cost.
+		bool pay(
+			const ManaCost& cost,
+			const std::array<int, mana_color_count>& preserve_demand) noexcept;
 	};
 }

@@ -17,8 +17,12 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 6;
+	inline constexpr int current_save_schema_version = 7;
 	inline constexpr std::size_t max_custom_deck_slots = 4;
+	inline constexpr int pity_uncommon_threshold = 4;
+	inline constexpr int pity_rare_threshold = 5;
+	inline constexpr int bulk_booster_discount_count = 5;
+	inline constexpr int bulk_booster_discount_percent = 10;
 
 	enum class DisplayFilter : std::uint8_t
 	{
@@ -136,6 +140,9 @@ namespace manaclub::world
 		int bounties_completed = 0;
 		int skirmishes_played = 0;
 		int modifier_cups_won = 0;
+		int bounty_streak = 0;
+		int pity_uncommon = 0;
+		int pity_rare = 0;
 	};
 
 	struct PostDuelProgressionResult
@@ -165,8 +172,9 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Transparently migrates v1/v2/v3/v4/v5 saves to v6, normalizes schema/slot counts/volumes,
-	// strips unknown card, NPC, club, booster, puzzle, and achievement IDs, and ensures 3 active bounties.
+	// Transparently migrates v1..v6 saves to v7, normalizes schema/slot counts/volumes/pity/streak,
+	// strips unknown card, NPC, club, booster, puzzle, and achievement IDs, preserves claimable
+	// completed bounties, and ensures 3 active bounties.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
 
 	bool is_deck_mono_color(
@@ -178,6 +186,14 @@ namespace manaclub::world
 		const PackData& pack,
 		const BountyMatchReport& report,
 		bool won_last_duel);
+
+	BountyClaimResult claim_bounty(
+		CampaignSave& save,
+		std::size_t slot_index,
+		const PackData* pack = nullptr);
+	BountyClaimResult claim_completed_bounties(
+		CampaignSave& save,
+		const PackData* pack = nullptr);
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept;
 	int owned_card_count(const CampaignSave& save, const PackData& pack, std::string_view card_id) noexcept;
@@ -230,10 +246,23 @@ namespace manaclub::world
 		const PackData& pack,
 		const BoosterDef& booster) noexcept;
 
+	int booster_bulk_price(const BoosterDef& booster, int count) noexcept;
+
 	std::optional<BoosterOpenResult> open_booster(
 		CampaignSave& save,
 		const PackData& pack,
 		std::string_view booster_id,
+		std::uint64_t seed,
+		bool spend_currency);
+
+	// Opens `count` copies of `booster_id` sequentially, merging all pulls and refunds
+	// into one BoosterOpenResult. Applies bulk_booster_discount_percent at
+	// count >= bulk_booster_discount_count when spend_currency is true.
+	std::optional<BoosterOpenResult> open_boosters_bulk(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view booster_id,
+		int count,
 		std::uint64_t seed,
 		bool spend_currency);
 

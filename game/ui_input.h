@@ -39,6 +39,7 @@ namespace manaclub::game
 		static_cast<std::size_t>(UiNavAction::count);
 
 	inline constexpr float ui_input_stick_deadzone = 0.35f;
+	inline constexpr float ui_input_trigger_threshold = 0.5f;
 	inline constexpr float ui_input_repeat_initial_delay = 0.36f;
 	inline constexpr float ui_input_repeat_interval = 0.11f;
 
@@ -91,6 +92,8 @@ namespace manaclub::game
 	private:
 		std::array<bool, ui_nav_action_count> prev_held_{};
 		std::array<float, 4> dir_repeat_timer_{};
+		std::array<std::uint8_t, 4> stick_dominant_axis_{};
+		bool enter_used_as_start_ = false;
 		InputVisualMode visual_mode_ = InputVisualMode::pointer;
 		int last_active_gamepad_slot_ = -1;
 	};

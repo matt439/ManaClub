@@ -129,6 +129,12 @@ namespace manaclub::rules
 	{
 		int player = 0;
 		std::vector<ManaColor> available_colors;
+		std::vector<SpellEffect> after_effects{};
+		Target after_target{};
+		Target after_secondary_target{};
+		int after_source_permanent_id = 0;
+		std::string after_source_label{};
+		std::string after_target_card_id{};
 	};
 
 	struct PendingTrigger
@@ -143,6 +149,8 @@ namespace manaclub::rules
 	};
 
 	inline constexpr int max_triggers_per_turn = 64;
+	inline constexpr int max_tokens_per_effect = 20;
+	inline constexpr int max_battlefield_permanents = 128;
 	inline constexpr int default_max_creature_slots = 4;
 	inline constexpr int default_max_support_slots = 4;
 
@@ -189,6 +197,7 @@ namespace manaclub::rules
 		std::vector<std::string> library;
 		std::vector<std::string> hand;
 		std::vector<std::string> graveyard;
+		std::vector<int> graveyard_ids;
 		std::vector<std::string> exile;
 		ManaPool mana_pool;
 		int lands_played_this_turn = 0;
@@ -232,8 +241,13 @@ namespace manaclub::rules
 		std::array<int, 2> total_cyclings{ 0, 0 };
 		std::array<int, 2> total_flashbacks{ 0, 0 };
 		std::array<int, 2> total_saga_chapters{ 0, 0 };
+		bool record_log = true;
 		std::vector<std::string> action_log;
 	};
+
+	// Copies simulation state from `src` into `dst` without copying action_log,
+	// sets dst.record_log = false, and preserves vector capacities on `dst`.
+	void copy_for_sim(const MatchState& src, MatchState& dst);
 
 	// Starts a deterministic match: shuffles both decks with `seed`, deals
 	// opening hands of 7 cards, and starts player 0 at turn 1 main_1 (skipping
@@ -317,8 +331,23 @@ namespace manaclub::rules
 	bool match_over(const MatchState& state) noexcept;
 	const Permanent* find_permanent(const MatchState& state, int instance_id) noexcept;
 	Permanent* find_permanent(MatchState& state, int instance_id) noexcept;
+	std::optional<std::size_t> find_graveyard_target_index(
+		const MatchState& state,
+		int player,
+		int target_id) noexcept;
+	struct EffectiveStats
+	{
+		int power = 0;
+		int toughness = 0;
+		KeywordFlags keywords{};
+	};
+
 	int effective_power(const Permanent& perm, const CardDef& def) noexcept;
 	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept;
+	EffectiveStats effective_stats(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept;
 	int effective_power(
 		const MatchState& state,
 		const Permanent& perm,
@@ -526,7 +555,8 @@ namespace manaclub::rules
 		int player,
 		std::size_t hand_index,
 		const Target& target = {},
-		bool is_flashback = false) noexcept;
+		bool is_flashback = false,
+		const Target& secondary_target = {}) noexcept;
 	bool can_cast_card(
 		const MatchState& state,
 		const CardCatalog& catalog,

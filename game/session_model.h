@@ -1,0 +1,101 @@
+#pragma once
+
+#include "game/pack_loader.h"
+#include "game/resume_io.h"
+#include "game/ui_input.h"
+#include "world/campaign.h"
+#include "world/pack.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace labrador
+{
+	class Gamepads;
+	class Keyboard;
+}
+
+namespace manaclub::game
+{
+	// Headless, engine-light session state owned by GameSession and directly
+	// unit-testable in ManaClubCore without a window, renderer, or audio device.
+	struct SessionModel
+	{
+		bool enable_saves = true;
+		std::string content_root;
+		std::vector<StagedPackInfo> available_packs;
+		std::string active_pack_id;
+		std::string pack_dir;
+		world::PackData pack;
+		world::CampaignSave save;
+		bool has_existing_save = false;
+		bool has_resume_snapshot = false;
+		std::uint64_t next_seed = 1001;
+		bool victory_shown_this_session = false;
+
+		// Discovers staged packs under `<content_root>/packs`, reads
+		// `active_pack.json`, and loads the requested pack. If `active_pack.json`
+		// is missing/invalid or the requested pack is quarantined or fails to
+		// load, falls back cleanly to "demo" (or the first valid discovered pack)
+		// and records the exact diagnostic in `last_warning()`. Also loads the
+		// campaign save and probes the resume snapshot with warning capture.
+		void init(
+			std::string content_root_path,
+			bool saves_enabled,
+			bool default_reduce_motion = false);
+
+		// Loads a single pack directory directly (e.g. headless unit tests
+		// without an `active_pack.json`). Loads its save and probes any resume
+		// snapshot with warning capture.
+		void load_direct(
+			const std::string& target_pack_dir,
+			bool saves_enabled,
+			bool default_reduce_motion = false);
+
+		// Validates and switches to `pack_id` from `available_packs`, refusing
+		// quarantined (`valid == false`) entries. Loads target pack, save, and
+		// resume snapshot into temporaries before mutating active state. On
+		// failure, preserves the active session, records the exact diagnostic in
+		// `last_warning()`, and throws std::runtime_error.
+		void switch_pack(
+			const std::string& pack_id,
+			bool default_reduce_motion = false);
+
+		void refresh_resume_availability() noexcept;
+		std::optional<ResumeSnapshot> load_resume(std::string* out_warning = nullptr);
+		void save_resume(const ResumeSnapshot& snapshot);
+		void clear_resume();
+
+		void persist_save();
+		void start_new_game_with_starter(const std::string& starter_deck_id);
+		void reset_save();
+
+		UiInputSnapshot poll_ui_input(
+			float dt,
+			const labrador::Keyboard* keyboard,
+			const labrador::Gamepads* gamepads,
+			bool pointer_active);
+		const UiInputSnapshot& last_ui_input() const noexcept { return this->last_ui_input_; }
+		void reset_ui_input() noexcept;
+		int last_active_gamepad_slot() const noexcept
+		{
+			return this->ui_input_.last_active_gamepad_slot();
+		}
+
+		std::uint64_t next_rng_seed() noexcept;
+
+		bool has_warning() const noexcept { return !this->last_warning_.empty(); }
+		const std::string& last_warning() const noexcept { return this->last_warning_; }
+		std::string take_warning() noexcept;
+		void set_warning(std::string warning);
+		void append_warning(std::string warning);
+		void clear_warning() noexcept { this->last_warning_.clear(); }
+
+	private:
+		UiInput ui_input_;
+		UiInputSnapshot last_ui_input_;
+		std::string last_warning_;
+	};
+}

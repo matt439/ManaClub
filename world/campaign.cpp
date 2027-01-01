@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace manaclub::world
@@ -128,10 +129,12 @@ namespace manaclub::world
 			const std::vector<DeckEntry>& entries,
 			const PackData& pack)
 		{
+			const int deck_cap = max_total_deck_cards(pack);
+			int total_count = 0;
 			std::vector<DeckEntry> result;
 			for (const DeckEntry& entry : entries)
 			{
-				if (entry.count <= 0)
+				if (entry.count <= 0 || total_count >= deck_cap)
 				{
 					continue;
 				}
@@ -140,35 +143,202 @@ namespace manaclub::world
 				{
 					continue;
 				}
+				const int remaining = deck_cap - total_count;
+				const int bounded_count = std::min(entry.count, remaining);
+				if (bounded_count <= 0)
+				{
+					continue;
+				}
 				bool merged = false;
 				for (DeckEntry& existing : result)
 				{
 					if (existing.card_id == entry.card_id)
 					{
-						existing.count += entry.count;
+						const int can_add = std::min(bounded_count, deck_cap - existing.count);
+						existing.count += std::max(0, can_add);
+						total_count += std::max(0, can_add);
 						merged = true;
 						break;
 					}
 				}
 				if (!merged)
 				{
-					result.push_back(entry);
+					result.push_back(DeckEntry{ entry.card_id, bounded_count });
+					total_count += bounded_count;
 				}
 			}
 			return result;
 		}
 
-		std::vector<std::string> expand_entries(const std::vector<DeckEntry>& entries)
+		std::vector<std::string> expand_entries(
+			const std::vector<DeckEntry>& entries,
+			std::size_t max_total)
 		{
 			std::vector<std::string> expanded;
 			for (const DeckEntry& entry : entries)
 			{
-				if (entry.count > 0)
+				if (entry.count <= 0 || expanded.size() >= max_total)
 				{
-					expanded.insert(expanded.end(), static_cast<std::size_t>(entry.count), entry.card_id);
+					continue;
 				}
+				const std::size_t remaining = max_total - expanded.size();
+				const std::size_t take = std::min(static_cast<std::size_t>(entry.count), remaining);
+				expanded.insert(expanded.end(), take, entry.card_id);
 			}
 			return expanded;
+		}
+
+		constexpr int k_max_bulk_open_count = 100;
+
+		bool build_booster_pools(
+			const PackData& pack,
+			const BoosterDef& booster,
+			std::vector<std::vector<const rules::CardDef*>>& out_pools)
+		{
+			out_pools.clear();
+			out_pools.reserve(booster.slots.size());
+			for (const BoosterSlot& slot : booster.slots)
+			{
+				if (slot.count < 1)
+				{
+					return false;
+				}
+				std::vector<const rules::CardDef*> pool;
+				for (const rules::CardDef& card : pack.cards)
+				{
+					if (card_matches_booster_slot(card, slot))
+					{
+						pool.push_back(&card);
+					}
+				}
+				if (pool.empty())
+				{
+					return false;
+				}
+				out_pools.push_back(std::move(pool));
+			}
+			return true;
+		}
+
+		const rules::CardDef* pick_booster_card_with_pity(
+			const CampaignSave& save,
+			const std::vector<const rules::CardDef*>& pool,
+			rules::CardRarity rarity,
+			int max_copies,
+			std::uint64_t& rng)
+		{
+			const bool pity_triggered =
+				(rarity == rules::CardRarity::rare && save.pity_rare >= pity_rare_threshold) ||
+				(rarity == rules::CardRarity::uncommon && save.pity_uncommon >= pity_uncommon_threshold);
+
+			if (pity_triggered)
+			{
+				std::vector<const rules::CardDef*> unowned;
+				std::vector<const rules::CardDef*> under_max;
+				for (const rules::CardDef* card : pool)
+				{
+					const int owned = collection_entry_value(save.collection, card->id);
+					if (owned == 0)
+					{
+						unowned.push_back(card);
+					}
+					if (owned < max_copies)
+					{
+						under_max.push_back(card);
+					}
+				}
+				if (!unowned.empty())
+				{
+					return unowned[static_cast<std::size_t>(next_rand(rng) % unowned.size())];
+				}
+				if (!under_max.empty())
+				{
+					return under_max[static_cast<std::size_t>(next_rand(rng) % under_max.size())];
+				}
+			}
+
+			// Duplicate-aware weighting: unowned (3x), under playset max (2x), full playset (1x).
+			std::uint64_t total_weight = 0;
+			for (const rules::CardDef* card : pool)
+			{
+				const int owned = collection_entry_value(save.collection, card->id);
+				total_weight += (owned == 0) ? 3ULL : ((owned < max_copies) ? 2ULL : 1ULL);
+			}
+			if (total_weight == 0)
+			{
+				return pool[static_cast<std::size_t>(next_rand(rng) % pool.size())];
+			}
+			std::uint64_t pick = next_rand(rng) % total_weight;
+			for (const rules::CardDef* card : pool)
+			{
+				const int owned = collection_entry_value(save.collection, card->id);
+				const std::uint64_t weight = (owned == 0) ? 3ULL : ((owned < max_copies) ? 2ULL : 1ULL);
+				if (pick < weight)
+				{
+					return card;
+				}
+				pick -= weight;
+			}
+			return pool.back();
+		}
+
+		void open_booster_into(
+			CampaignSave& save,
+			const PackData& pack,
+			const BoosterDef& booster,
+			const std::vector<std::vector<const rules::CardDef*>>& pools,
+			std::uint64_t seed,
+			BoosterOpenResult& result)
+		{
+			std::uint64_t rng = seed;
+			const int max_copies = std::max(1, pack.max_copies_per_card);
+
+			for (std::size_t s = 0; s < booster.slots.size(); ++s)
+			{
+				const BoosterSlot& slot = booster.slots[s];
+				const std::vector<const rules::CardDef*>& pool = pools[s];
+				for (int i = 0; i < slot.count; ++i)
+				{
+					const rules::CardDef* card = pick_booster_card_with_pity(
+						save, pool, slot.rarity, max_copies, rng);
+					BoosterPull pull;
+					pull.card_id = card->id;
+					pull.rarity = card->rarity;
+
+					const int owned = collection_entry_value(save.collection, card->id);
+					if (owned == 0)
+					{
+						pull.is_new = true;
+						save.collection[card->id] = 1;
+					}
+					else if (owned < max_copies)
+					{
+						save.collection[card->id] = owned + 1;
+					}
+					else
+					{
+						pull.converted_to_currency = true;
+						pull.refund_currency = duplicate_refund_amount(pack, card->rarity);
+						save.currency += pull.refund_currency;
+						result.total_refund += pull.refund_currency;
+					}
+
+					if (slot.rarity == rules::CardRarity::rare)
+					{
+						save.pity_rare = pull.is_new
+							? 0
+							: std::min(pity_rare_threshold, save.pity_rare + 1);
+					}
+					else if (slot.rarity == rules::CardRarity::uncommon)
+					{
+						save.pity_uncommon = pull.is_new
+							? 0
+							: std::min(pity_uncommon_threshold, save.pity_uncommon + 1);
+					}
+
+					result.pulls.push_back(std::move(pull));
+				}
+			}
 		}
 	}
 
@@ -270,6 +440,9 @@ namespace manaclub::world
 		if (save.bounties_completed < 0) save.bounties_completed = 0;
 		if (save.skirmishes_played < 0) save.skirmishes_played = 0;
 		if (save.modifier_cups_won < 0) save.modifier_cups_won = 0;
+		if (save.bounty_streak < 0) save.bounty_streak = 0;
+		save.pity_uncommon = std::clamp(save.pity_uncommon, 0, pity_uncommon_threshold);
+		save.pity_rare = std::clamp(save.pity_rare, 0, pity_rare_threshold);
 
 		const bool valid_selected =
 			find_deck(pack, save.selected_deck_id) != nullptr &&
@@ -490,7 +663,6 @@ namespace manaclub::world
 			save.bounty_rotation_seed,
 			save.bounty_reroll_available,
 			report);
-		save.bounties_completed += result.bounties.completed_count;
 
 		int total_regular_badges = 0;
 		for (const ClubDef& club : pack.clubs)
@@ -535,11 +707,103 @@ namespace manaclub::world
 		ctx.last_modifier = report.modifier;
 
 		result.achievements = evaluate_achievements(ctx, save.unlocked_achievement_ids);
-		result.total_bonus_currency =
-			std::max(0, result.bounties.total_reward_currency) +
-			std::max(0, result.achievements.total_reward_currency);
+		// Bounty rewards are pending claim via claim_bounty() / claim_completed_bounties()
+		// so only achievement rewards are credited immediately here.
+		result.total_bonus_currency = std::max(0, result.achievements.total_reward_currency);
 		save.currency += result.total_bonus_currency;
 		return result;
+	}
+
+	namespace
+	{
+		AchievementEvalContext build_achievement_context(
+			const CampaignSave& save,
+			const PackData* pack) noexcept
+		{
+			AchievementEvalContext ctx;
+			ctx.wins = save.wins;
+			ctx.losses = save.losses;
+			ctx.draws = save.draws;
+			if (pack != nullptr)
+			{
+				int total_regular_badges = 0;
+				for (const ClubDef& club : pack->clubs)
+				{
+					if (!club.is_champion)
+					{
+						++total_regular_badges;
+					}
+				}
+				ctx.badges_earned = earned_regular_badge_count(save, *pack);
+				ctx.total_badges = total_regular_badges;
+				ctx.collection_owned = collection_unique_owned(save, *pack);
+				ctx.collection_total = collection_total_unique(*pack);
+				ctx.total_puzzles = static_cast<int>(pack->puzzles.size());
+			}
+			ctx.champion_defeated = save.champion_defeated;
+			ctx.rematch_wins = static_cast<int>(save.rematch_defeated_npc_ids.size());
+			ctx.current_win_streak = save.current_win_streak;
+			ctx.best_win_streak = save.best_win_streak;
+			ctx.tournaments_won = save.tournaments_won;
+			ctx.modifier_cups_won = save.modifier_cups_won;
+			ctx.limited_runs_completed = save.limited_runs_completed;
+			ctx.limited_trophies = save.limited_trophies;
+			ctx.puzzles_solved = static_cast<int>(save.solved_puzzle_ids.size());
+			ctx.bounties_completed = save.bounties_completed;
+			ctx.skirmishes_played = save.skirmishes_played;
+			ctx.total_damage_dealt = save.total_damage_dealt;
+			ctx.total_spells_cast = save.total_spells_cast;
+			ctx.total_creatures_summoned = save.total_creatures_summoned;
+			return ctx;
+		}
+	}
+
+	BountyClaimResult claim_bounty(
+		CampaignSave& save,
+		std::size_t slot_index,
+		const PackData* pack)
+	{
+		const BountyClaimResult res = claim_bounty(
+			save.active_bounties,
+			slot_index,
+			save.bounty_rotation_seed,
+			save.bounty_streak);
+		if (res.claimed)
+		{
+			save.currency += std::max(0, res.total_reward_currency);
+			save.bounties_completed += res.claimed_count;
+			const AchievementEvalContext ctx = build_achievement_context(save, pack);
+			const AchievementUnlockSummary ach =
+				evaluate_achievements(ctx, save.unlocked_achievement_ids);
+			if (ach.total_reward_currency > 0)
+			{
+				save.currency += ach.total_reward_currency;
+			}
+		}
+		return res;
+	}
+
+	BountyClaimResult claim_completed_bounties(
+		CampaignSave& save,
+		const PackData* pack)
+	{
+		const BountyClaimResult res = claim_completed_bounties(
+			save.active_bounties,
+			save.bounty_rotation_seed,
+			save.bounty_streak);
+		if (res.claimed)
+		{
+			save.currency += std::max(0, res.total_reward_currency);
+			save.bounties_completed += res.claimed_count;
+			const AchievementEvalContext ctx = build_achievement_context(save, pack);
+			const AchievementUnlockSummary ach =
+				evaluate_achievements(ctx, save.unlocked_achievement_ids);
+			if (ach.total_reward_currency > 0)
+			{
+				save.currency += ach.total_reward_currency;
+			}
+		}
+		return res;
 	}
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept
@@ -591,17 +855,21 @@ namespace manaclub::world
 		return total;
 	}
 
-	int single_card_price(const PackData& /*pack*/, const rules::CardDef& card) noexcept
+	int single_card_price(const PackData& pack, const rules::CardDef& card) noexcept
 	{
-		if (is_unlimited_land(card) || card.is_token)
+		if (is_unlimited_land(card) || card.is_token || !card.purchasable_single)
 		{
 			return 0;
 		}
+		if (card.single_price >= 0)
+		{
+			return card.single_price;
+		}
 		switch (card.rarity)
 		{
-		case rules::CardRarity::common: return 40;
-		case rules::CardRarity::uncommon: return 100;
-		case rules::CardRarity::rare: return 220;
+		case rules::CardRarity::common: return std::max(0, pack.singles_pricing.common);
+		case rules::CardRarity::uncommon: return std::max(0, pack.singles_pricing.uncommon);
+		case rules::CardRarity::rare: return std::max(0, pack.singles_pricing.rare);
 		}
 		return 0;
 	}
@@ -612,7 +880,8 @@ namespace manaclub::world
 		std::string_view card_id) noexcept
 	{
 		const rules::CardDef* card = find_card(pack, card_id);
-		if (card == nullptr || is_unlimited_land(*card) || card->is_token)
+		if (card == nullptr || is_unlimited_land(*card) || card->is_token ||
+			!card->purchasable_single)
 		{
 			return false;
 		}
@@ -930,7 +1199,9 @@ namespace manaclub::world
 				{
 					*out_name = custom.name;
 				}
-				return expand_entries(custom.entries);
+				return expand_entries(
+					custom.entries,
+					static_cast<std::size_t>(max_total_deck_cards(pack)));
 			}
 		}
 
@@ -1070,6 +1341,21 @@ namespace manaclub::world
 		return earned_regular_badge_count(save, pack) >= booster.required_badges;
 	}
 
+	int booster_bulk_price(const BoosterDef& booster, int count) noexcept
+	{
+		if (count <= 0 || booster.price <= 0)
+		{
+			return 0;
+		}
+		std::int64_t total = static_cast<std::int64_t>(booster.price) * static_cast<std::int64_t>(count);
+		if (count >= bulk_booster_discount_count)
+		{
+			total = (total * static_cast<std::int64_t>(100 - bulk_booster_discount_percent) + 50) / 100;
+		}
+		const std::int64_t max_int = static_cast<std::int64_t>(std::numeric_limits<int>::max());
+		return static_cast<int>(std::clamp<std::int64_t>(total, 0, max_int));
+	}
+
 	std::optional<BoosterOpenResult> open_booster(
 		CampaignSave& save,
 		const PackData& pack,
@@ -1092,26 +1378,9 @@ namespace manaclub::world
 
 		// Precompute pools for all slots before mutating save.
 		std::vector<std::vector<const rules::CardDef*>> pools;
-		pools.reserve(booster->slots.size());
-		for (const BoosterSlot& slot : booster->slots)
+		if (!build_booster_pools(pack, *booster, pools))
 		{
-			if (slot.count < 1)
-			{
-				return std::nullopt;
-			}
-			std::vector<const rules::CardDef*> pool;
-			for (const rules::CardDef& card : pack.cards)
-			{
-				if (card_matches_booster_slot(card, slot))
-				{
-					pool.push_back(&card);
-				}
-			}
-			if (pool.empty())
-			{
-				return std::nullopt;
-			}
-			pools.push_back(std::move(pool));
+			return std::nullopt;
 		}
 
 		if (spend_currency)
@@ -1122,44 +1391,61 @@ namespace manaclub::world
 		BoosterOpenResult result;
 		result.booster_id = booster->id;
 		result.booster_name = booster->name;
+		open_booster_into(save, pack, *booster, pools, seed, result);
+		return result;
+	}
 
-		std::uint64_t rng = seed;
-		const int max_copies = std::max(1, pack.max_copies_per_card);
-
-		for (std::size_t s = 0; s < booster->slots.size(); ++s)
+	std::optional<BoosterOpenResult> open_boosters_bulk(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view booster_id,
+		int count,
+		std::uint64_t seed,
+		bool spend_currency)
+	{
+		if (count < 1 || count > k_max_bulk_open_count)
 		{
-			const BoosterSlot& slot = booster->slots[s];
-			const std::vector<const rules::CardDef*>& pool = pools[s];
-			for (int i = 0; i < slot.count; ++i)
+			return std::nullopt;
+		}
+		const BoosterDef* booster = find_booster(pack, booster_id);
+		if (booster == nullptr || booster->slots.empty())
+		{
+			return std::nullopt;
+		}
+
+		const int total_cost = spend_currency ? booster_bulk_price(*booster, count) : 0;
+		if (spend_currency)
+		{
+			if (!is_booster_unlocked(save, pack, *booster) || save.currency < total_cost)
 			{
-				const rules::CardDef* card = pool[next_rand(rng) % pool.size()];
-				BoosterPull pull;
-				pull.card_id = card->id;
-				pull.rarity = card->rarity;
-
-				const int owned = collection_entry_value(save.collection, card->id);
-				if (owned == 0)
-				{
-					pull.is_new = true;
-					save.collection[card->id] = 1;
-				}
-				else if (owned < max_copies)
-				{
-					save.collection[card->id] = owned + 1;
-				}
-				else
-				{
-					pull.converted_to_currency = true;
-					pull.refund_currency = duplicate_refund_amount(pack, card->rarity);
-					save.currency += pull.refund_currency;
-					result.total_refund += pull.refund_currency;
-				}
-
-				result.pulls.push_back(std::move(pull));
+				return std::nullopt;
 			}
 		}
 
-		return result;
+		std::vector<std::vector<const rules::CardDef*>> pools;
+		if (!build_booster_pools(pack, *booster, pools))
+		{
+			return std::nullopt;
+		}
+
+		if (spend_currency)
+		{
+			save.currency -= total_cost;
+		}
+
+		BoosterOpenResult combined;
+		combined.booster_id = booster->id;
+		combined.booster_name = (count == 1)
+			? booster->name
+			: (booster->name + " x" + std::to_string(count));
+
+		std::uint64_t seed_state = seed;
+		for (int i = 0; i < count; ++i)
+		{
+			const std::uint64_t pack_seed = (i == 0 && count == 1) ? seed : next_rand(seed_state);
+			open_booster_into(save, pack, *booster, pools, pack_seed, combined);
+		}
+		return combined;
 	}
 
 	DuelRewardSummary apply_duel_result(

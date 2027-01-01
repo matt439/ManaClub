@@ -6,9 +6,9 @@
       "price": 100,
       "required_badges": 0,
       "slots": [
-        { "rarity": "common", "count": 3, "colors": ["W", "R"] },
-        { "rarity": "uncommon", "count": 1, "colors": ["W", "R"] },
-        { "rarity": "rare", "count": 1, "colors": ["W", "R"] }
+        { "rarity": "common", "count": 3, "colors": ["W", "R"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["W", "R"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["W", "R"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     },
     {
@@ -17,9 +17,9 @@
       "price": 120,
       "required_badges": 1,
       "slots": [
-        { "rarity": "common", "count": 3, "colors": ["U", "W"] },
-        { "rarity": "uncommon", "count": 1, "colors": ["U", "W"] },
-        { "rarity": "rare", "count": 1, "colors": ["U", "W"] }
+        { "rarity": "common", "count": 3, "colors": ["U", "W"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["U", "W"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["U", "W"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     },
     {
@@ -28,9 +28,9 @@
       "price": 140,
       "required_badges": 2,
       "slots": [
-        { "rarity": "common", "count": 3, "colors": ["B", "G"] },
-        { "rarity": "uncommon", "count": 1, "colors": ["B", "G"] },
-        { "rarity": "rare", "count": 1, "colors": ["B", "G"] }
+        { "rarity": "common", "count": 3, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     },
     {
@@ -39,9 +39,9 @@
       "price": 160,
       "required_badges": 3,
       "slots": [
-        { "rarity": "common", "count": 3, "colors": ["B", "U"] },
-        { "rarity": "uncommon", "count": 1, "colors": ["B", "U"] },
-        { "rarity": "rare", "count": 1, "colors": ["B", "U"] }
+        { "rarity": "common", "count": 3, "colors": ["B", "U"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["B", "U"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["B", "U"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     },
     {
@@ -50,9 +50,9 @@
       "price": 180,
       "required_badges": 4,
       "slots": [
-        { "rarity": "common", "count": 3, "colors": ["R", "W", "G"] },
-        { "rarity": "uncommon", "count": 1, "colors": ["R", "W", "G"] },
-        { "rarity": "rare", "count": 1, "colors": ["R", "W", "G"] }
+        { "rarity": "common", "count": 3, "colors": ["R", "W", "G"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["R", "W", "G"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["R", "W", "G"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     }
   ]

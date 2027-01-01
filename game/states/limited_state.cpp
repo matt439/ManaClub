@@ -62,11 +62,12 @@ namespace manaclub::game
 		const labrador::RectangleF deck_back_btn(222.0f, 4.0f, 60.0f, 32.0f);
 		const labrador::RectangleF deck_header_panel(6.0f, 38.0f, 276.0f, 36.0f);
 		const labrador::RectangleF deck_curve_panel(6.0f, 76.0f, 276.0f, 34.0f);
-		const labrador::RectangleF deck_stats_btn(152.0f, 80.0f, 46.0f, 26.0f);
-		const labrador::RectangleF deck_auto_btn(202.0f, 80.0f, 74.0f, 26.0f);
+		const labrador::RectangleF deck_stats_btn(158.0f, 80.0f, 44.0f, 26.0f);
+		const labrador::RectangleF deck_auto_btn(205.0f, 80.0f, 72.0f, 26.0f);
 		const labrador::RectangleF deck_tab_btn(6.0f, 150.0f, 136.0f, 22.0f);
 		const labrador::RectangleF deck_pool_tab_btn(146.0f, 150.0f, 136.0f, 22.0f);
-		const labrador::RectangleF deck_type_filter_btn(184.0f, 175.0f, 98.0f, 20.0f);
+		const labrador::RectangleF deck_sort_btn(175.0f, 175.0f, 51.0f, 20.0f);
+		const labrador::RectangleF deck_filter_sheet_btn(228.0f, 175.0f, 54.0f, 20.0f);
 		const labrador::RectangleF deck_list_panel(6.0f, 198.0f, 276.0f, 254.0f);
 		const labrador::RectangleF deck_list_clip(8.0f, 200.0f, 272.0f, 250.0f);
 		const labrador::RectangleF deck_prev_btn(6.0f, 460.0f, 66.0f, 42.0f);
@@ -82,6 +83,7 @@ namespace manaclub::game
 		// Gauntlet layout
 		const labrador::RectangleF gauntlet_header(8.0f, 8.0f, 272.0f, 78.0f);
 		const labrador::RectangleF gauntlet_summary_panel(10.0f, 332.0f, 268.0f, 74.0f);
+		const labrador::RectangleF gauntlet_edit_btn(120.0f, 338.0f, 74.0f, 22.0f);
 		const labrador::RectangleF gauntlet_drop_btn(198.0f, 338.0f, 72.0f, 22.0f);
 		const labrador::RectangleF gauntlet_prize_btn(14.0f, 412.0f, 260.0f, 38.0f);
 		const labrador::RectangleF gauntlet_back_btn(10.0f, 462.0f, 104.0f, 40.0f);
@@ -105,17 +107,39 @@ namespace manaclub::game
 			return labrador::RectangleF(x, y, col_w, row_h);
 		}
 
+		// 0 = ALL, 1..5 = W/U/B/R/G, 6 = C, 7 = M
 		labrador::RectangleF deck_color_filter_rect(std::size_t index) noexcept
 		{
 			if (index == 0)
 			{
-				return labrador::RectangleF(6.0f, 175.0f, 32.0f, 20.0f);
+				return labrador::RectangleF(6.0f, 175.0f, 25.0f, 20.0f);
 			}
 			return labrador::RectangleF(
-				40.0f + static_cast<float>(index - 1) * 28.0f,
+				33.0f + static_cast<float>(index - 1) * 20.0f,
 				175.0f,
-				26.0f,
+				19.0f,
 				20.0f);
+		}
+
+		labrador::RectangleF deck_curve_bar_hit_rect(std::size_t bucket) noexcept
+		{
+			constexpr float base_x = 10.0f;
+			constexpr float col_w = 19.0f;
+			constexpr float col_gap = 2.0f;
+			return labrador::RectangleF(
+				base_x + static_cast<float>(bucket) * (col_w + col_gap),
+				deck_curve_panel.y,
+				col_w,
+				deck_curve_panel.height);
+		}
+
+		labrador::RectangleF limited_stats_curve_bar_hit_rect(std::size_t bucket) noexcept
+		{
+			return labrador::RectangleF(
+				34.0f + static_cast<float>(bucket) * 32.0f,
+				158.0f,
+				24.0f,
+				90.0f);
 		}
 
 		labrador::RectangleF deck_row_rect(std::size_t visual_index) noexcept
@@ -153,78 +177,6 @@ namespace manaclub::game
 				70.0f);
 		}
 
-		int card_primary_color_sort(const rules::CardDef& card) noexcept
-		{
-			if (card.type == rules::CardType::land)
-			{
-				if (card.produces.has_value())
-				{
-					return static_cast<int>(rules::color_index(*card.produces));
-				}
-				if (!card.produces_colors.empty())
-				{
-					return static_cast<int>(rules::color_index(card.produces_colors.front()));
-				}
-				return 5;
-			}
-			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
-			{
-				if (card.cost.colored[i] > 0)
-				{
-					return static_cast<int>(i);
-				}
-			}
-			return 5;
-		}
-
-		bool card_matches_color(
-			const rules::CardDef& card,
-			std::optional<rules::ManaColor> filter) noexcept
-		{
-			if (!filter.has_value())
-			{
-				return true;
-			}
-			if (card.type == rules::CardType::land)
-			{
-				return rules::card_produces_color(card, *filter);
-			}
-			return card.cost.colored[rules::color_index(*filter)] > 0;
-		}
-
-		std::string compact_card_meta(const rules::CardDef& card)
-		{
-			switch (card.type)
-			{
-			case rules::CardType::land:
-			{
-				const std::vector<rules::ManaColor> colors = rules::card_mana_colors(card);
-				if (colors.empty())
-				{
-					return "LND";
-				}
-				std::string out = "LND +";
-				for (std::size_t i = 0; i < colors.size(); ++i)
-				{
-					if (i > 0) out.push_back('/');
-					out.push_back(rules::to_char(colors[i]));
-				}
-				return out;
-			}
-			case rules::CardType::creature:
-				return "CRT " + std::to_string(card.power) + "/" + std::to_string(card.toughness);
-			case rules::CardType::sorcery:
-				return "SORC";
-			case rules::CardType::instant:
-				return "INST";
-			case rules::CardType::artifact:
-				return card.is_equipment ? "EQP" : "ART";
-			case rules::CardType::enchantment:
-				return card.is_aura ? "AURA" : "ENCH";
-			}
-			return "";
-		}
-
 		const char* rarity_letter(rules::CardRarity rarity) noexcept
 		{
 			switch (rarity)
@@ -236,12 +188,13 @@ namespace manaclub::game
 			return "C";
 		}
 
-		const char* type_filter_label(bool is_all, bool is_creature, bool is_spell) noexcept
+		std::string limited_filter_label(int active_count)
 		{
-			if (is_all) return "TYPE: ALL";
-			if (is_creature) return "TYPE: CRTR";
-			if (is_spell) return "TYPE: SPL";
-			return "TYPE: LND";
+			if (active_count <= 0)
+			{
+				return "FILT";
+			}
+			return "FILT(" + std::to_string(active_count) + ")";
 		}
 
 		std::string ai_tier_label(rules::AiDifficulty tier)
@@ -298,10 +251,16 @@ namespace manaclub::game
 	void LimitedState::init()
 	{
 		this->launcher_focus_ = 0;
+		this->deck_focus_zone_ = 2;
+		this->deck_curve_focus_ = 0;
+		this->deck_bar_focus_ = 0;
 		this->deck_cursor_row_ = 0;
 		this->gauntlet_focus_ = 0;
 		this->stats_modal_focus_ = 0;
 		this->abandon_modal_focus_ = 0;
+		this->filter_.reset(OwnershipFilter::all);
+		this->sort_mode_ = DeckSortMode::mana_cost;
+		this->filter_sheet_.close();
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::cup);
@@ -417,9 +376,13 @@ namespace manaclub::game
 		this->draft_selected_index_.reset();
 		this->deck_entries_.clear();
 		this->deck_mode_ = DeckListMode::pool;
-		this->color_filter_.reset();
-		this->type_filter_ = TypeFilter::all;
+		this->sort_mode_ = DeckSortMode::mana_cost;
+		this->filter_.reset(OwnershipFilter::all);
+		this->filter_sheet_.close();
 		this->deck_page_ = 0;
+		this->deck_focus_zone_ = 2;
+		this->deck_curve_focus_ = 0;
+		this->deck_bar_focus_ = 0;
 		this->stats_modal_open_ = false;
 		this->abandon_modal_open_ = false;
 		this->close_inspector();
@@ -438,6 +401,7 @@ namespace manaclub::game
 	{
 		this->abandon_modal_open_ = false;
 		this->stats_modal_open_ = false;
+		this->filter_sheet_.close();
 		this->close_inspector();
 		this->has_active_run_ = false;
 		this->run_ = world::LimitedRunState{};
@@ -575,9 +539,13 @@ namespace manaclub::game
 			this->view_ = View::deck_building;
 			this->deck_entries_.clear();
 			this->deck_mode_ = DeckListMode::pool;
-			this->color_filter_.reset();
-			this->type_filter_ = TypeFilter::all;
+			this->sort_mode_ = DeckSortMode::mana_cost;
+			this->filter_.reset(OwnershipFilter::all);
+			this->filter_sheet_.close();
 			this->deck_page_ = 0;
+			this->deck_focus_zone_ = 2;
+			this->deck_curve_focus_ = 0;
+			this->deck_bar_focus_ = 0;
 			this->rebuild_pool_counts();
 			this->rebuild_deck_stats();
 			this->rebuild_filtered_cards();
@@ -665,8 +633,8 @@ namespace manaclub::game
 			basics.end(),
 			[](const rules::CardDef* a, const rules::CardDef* b)
 			{
-				const int ca = card_primary_color_sort(*a);
-				const int cb = card_primary_color_sort(*b);
+				const int ca = card_primary_color_index(*a);
+				const int cb = card_primary_color_index(*b);
 				if (ca != cb) return ca < cb;
 				return a->id < b->id;
 			});
@@ -715,12 +683,6 @@ namespace manaclub::game
 		temp.entries = this->deck_entries_;
 		this->deck_stats_ = world::compute_deck_stats(temp, this->session_->pack);
 		this->total_deck_cards_ = this->deck_stats_.total_cards;
-		this->curve_buckets_.fill(0);
-		for (std::size_t i = 0; i < 5; ++i)
-		{
-			this->curve_buckets_[i] = this->deck_stats_.mana_curve[i];
-		}
-		this->curve_buckets_[5] = this->deck_stats_.mana_curve[5] + this->deck_stats_.mana_curve[6];
 	}
 
 	void LimitedState::rebuild_filtered_cards()
@@ -773,22 +735,7 @@ namespace manaclub::game
 
 		for (const rules::CardDef* def : candidates)
 		{
-			if (!card_matches_color(*def, this->color_filter_))
-			{
-				continue;
-			}
-			if (this->type_filter_ == TypeFilter::creature &&
-				def->type != rules::CardType::creature)
-			{
-				continue;
-			}
-			if (this->type_filter_ == TypeFilter::land &&
-				def->type != rules::CardType::land)
-			{
-				continue;
-			}
-			if (this->type_filter_ == TypeFilter::spell &&
-				(def->type == rules::CardType::creature || def->type == rules::CardType::land))
+			if (!card_matches_facets(*def, this->filter_))
 			{
 				continue;
 			}
@@ -814,15 +761,28 @@ namespace manaclub::game
 				}
 				const int a_mv = a->cost.total();
 				const int b_mv = b->cost.total();
-				if (a_mv != b_mv)
+				const int a_col = card_primary_color_index(*a);
+				const int b_col = card_primary_color_index(*b);
+				const int a_rar = card_rarity_sort_rank(a->rarity);
+				const int b_rar = card_rarity_sort_rank(b->rarity);
+
+				switch (this->sort_mode_)
 				{
-					return a_mv < b_mv;
-				}
-				const int a_col = card_primary_color_sort(*a);
-				const int b_col = card_primary_color_sort(*b);
-				if (a_col != b_col)
-				{
-					return a_col < b_col;
+				case DeckSortMode::color:
+					if (a_col != b_col) return a_col < b_col;
+					if (a_mv != b_mv) return a_mv < b_mv;
+					if (a_rar != b_rar) return a_rar < b_rar;
+					break;
+				case DeckSortMode::rarity:
+					if (a_rar != b_rar) return a_rar < b_rar;
+					if (a_mv != b_mv) return a_mv < b_mv;
+					if (a_col != b_col) return a_col < b_col;
+					break;
+				case DeckSortMode::mana_cost:
+					if (a_mv != b_mv) return a_mv < b_mv;
+					if (a_col != b_col) return a_col < b_col;
+					if (a_rar != b_rar) return a_rar < b_rar;
+					break;
 				}
 				return a->name < b->name;
 			});
@@ -971,6 +931,31 @@ namespace manaclub::game
 
 	void LimitedState::confirm_deck_and_enter_gauntlet()
 	{
+		// Between-round sideboarding: preserve existing run_.rounds, wins, losses, and current_round.
+		if (!this->run_.rounds.empty() && !this->run_.finished)
+		{
+			const std::vector<world::DeckEntry> prev_deck = this->run_.player_deck;
+			this->run_.player_deck = this->deck_entries_;
+			const world::LimitedDeckValidationResult val =
+				world::validate_limited_deck(this->run_, this->session_->pack);
+			if (!val.valid)
+			{
+				this->run_.player_deck = prev_deck;
+				this->show_toast(val.error.empty() ? "Invalid deck!" : val.error, 2.2f);
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			this->run_.stage = world::LimitedStage::gauntlet;
+			this->stats_modal_open_ = false;
+			this->filter_sheet_.close();
+			this->close_inspector();
+			this->view_ = View::gauntlet;
+			this->save_limited_resume();
+			this->show_toast("Deck updated! Ready for round.", 1.8f);
+			this->session_->audio.play_sfx(SfxId::card_flip);
+			return;
+		}
+
 		std::string err;
 		if (!world::confirm_limited_deck(
 			this->run_, this->session_->pack, this->deck_entries_, &err))
@@ -980,11 +965,37 @@ namespace manaclub::game
 			return;
 		}
 		this->stats_modal_open_ = false;
+		this->filter_sheet_.close();
 		this->close_inspector();
 		this->view_ = View::gauntlet;
 		this->save_limited_resume();
 		this->show_toast("Gauntlet ready! Good luck!", 1.8f);
 		this->session_->audio.play_sfx(SfxId::card_flip);
+	}
+
+	void LimitedState::enter_between_round_edit_deck()
+	{
+		if (!this->has_active_run_ || this->run_.finished)
+		{
+			return;
+		}
+		this->run_.stage = world::LimitedStage::deck_building;
+		this->deck_entries_ = this->run_.player_deck;
+		this->deck_mode_ = DeckListMode::deck;
+		this->deck_page_ = 0;
+		this->deck_focus_zone_ = 2;
+		this->deck_cursor_row_ = 0;
+		this->stats_modal_open_ = false;
+		this->abandon_modal_open_ = false;
+		this->filter_sheet_.close();
+		this->close_inspector();
+		this->view_ = View::deck_building;
+		this->rebuild_pool_counts();
+		this->rebuild_deck_stats();
+		this->rebuild_filtered_cards();
+		this->save_limited_resume();
+		this->show_toast("Sideboard from your pool", 1.8f);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
 	void LimitedState::set_deck_list_mode(DeckListMode mode)
@@ -999,29 +1010,59 @@ namespace manaclub::game
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
-	void LimitedState::set_color_filter(std::optional<rules::ManaColor> color)
+	void LimitedState::clear_color_filter()
 	{
-		if (this->color_filter_ == color)
+		if (this->filter_.color_mask == 0u)
 		{
 			return;
 		}
-		this->color_filter_ = color;
+		this->filter_.color_mask = 0u;
 		this->deck_page_ = 0;
 		this->rebuild_filtered_cards();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
-	void LimitedState::cycle_type_filter()
+	void LimitedState::toggle_color_bit(std::uint8_t bit)
 	{
-		switch (this->type_filter_)
+		this->filter_.color_mask ^= bit;
+		this->deck_page_ = 0;
+		this->rebuild_filtered_cards();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::toggle_mv_bucket(int bucket)
+	{
+		this->filter_.toggle_mv(bucket);
+		this->deck_page_ = 0;
+		this->rebuild_filtered_cards();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::cycle_sort_mode()
+	{
+		switch (this->sort_mode_)
 		{
-		case TypeFilter::all: this->type_filter_ = TypeFilter::creature; break;
-		case TypeFilter::creature: this->type_filter_ = TypeFilter::spell; break;
-		case TypeFilter::spell: this->type_filter_ = TypeFilter::land; break;
-		case TypeFilter::land: this->type_filter_ = TypeFilter::all; break;
+		case DeckSortMode::mana_cost: this->sort_mode_ = DeckSortMode::color; break;
+		case DeckSortMode::color: this->sort_mode_ = DeckSortMode::rarity; break;
+		case DeckSortMode::rarity: this->sort_mode_ = DeckSortMode::mana_cost; break;
 		}
 		this->deck_page_ = 0;
 		this->rebuild_filtered_cards();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	CardFilterSheetOptions LimitedState::filter_sheet_options() const noexcept
+	{
+		return CardFilterSheetOptions{
+			false,
+			OwnershipFilter::all,
+			this->deck_mode_ == DeckListMode::deck ? "FILTER DECK" : "FILTER POOL",
+		};
+	}
+
+	void LimitedState::open_filter_sheet()
+	{
+		this->filter_sheet_.open(this->session_->pack, this->filter_sheet_options());
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
@@ -1287,8 +1328,77 @@ namespace manaclub::game
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
-		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+
+		if (this->filter_sheet_.is_open())
+		{
+			if (ptr.right_pressed)
+			{
+				this->filter_sheet_.close();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (ptr.wheel_delta != 0.0f)
+			{
+				this->filter_sheet_.handle_wheel(ptr.wheel_delta);
+			}
+			const FilterSheetAction nav_action = this->filter_sheet_.handle_nav(
+				ui, this->filter_, this->filter_sheet_options());
+			if (nav_action == FilterSheetAction::changed)
+			{
+				this->deck_page_ = 0;
+				this->rebuild_filtered_cards();
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
+				return;
+			}
+			if (nav_action == FilterSheetAction::closed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
+
+		if (ptr.right_pressed)
+		{
+			if (this->inspected_card_id_.has_value())
+			{
+				this->close_inspector();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (this->abandon_modal_open_)
+			{
+				this->abandon_modal_open_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (this->stats_modal_open_)
+			{
+				this->stats_modal_open_ = false;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+		}
+
+		if (!this->inspected_card_id_.has_value() && !this->abandon_modal_open_ &&
+			!this->stats_modal_open_ && ptr.wheel_delta != 0.0f)
+		{
+			const int page_step = (ptr.wheel_delta > 0.0f) ? -1 : 1;
+			if (this->view_ == View::drafting)
+			{
+				this->step_draft_page(page_step);
+			}
+			else if (this->view_ == View::deck_building)
+			{
+				this->step_deck_page(page_step);
+			}
+		}
 
 		this->handle_keyboard(ui);
 
@@ -1370,22 +1480,44 @@ namespace manaclub::game
 		}
 		if (this->stats_modal_open_)
 		{
-			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
-				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			if (ui.is_pressed(UiNavAction::up))
 			{
-				this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+				this->stats_modal_focus_ = (this->stats_modal_focus_ < 2) ? 2 : 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::down))
+			{
+				this->stats_modal_focus_ = (this->stats_modal_focus_ >= 2) ? 1 : 2;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+				if (this->stats_modal_focus_ < 2)
+				{
+					this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+				}
+				else
+				{
+					this->stats_modal_focus_ = 2 + (((this->stats_modal_focus_ - 2) + lr + 7) % 7);
+				}
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 			}
 			else if (ui.is_pressed(UiNavAction::confirm))
 			{
-				this->stats_modal_open_ = false;
 				if (this->stats_modal_focus_ == 0)
 				{
+					this->stats_modal_open_ = false;
 					this->apply_auto_build();
+				}
+				else if (this->stats_modal_focus_ == 1)
+				{
+					this->stats_modal_open_ = false;
+					this->session_->audio.play_sfx(SfxId::ui_back);
 				}
 				else
 				{
-					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->toggle_mv_bucket(this->stats_modal_focus_ - 2);
 				}
 			}
 			return;
@@ -1497,39 +1629,79 @@ namespace manaclub::game
 			{
 				this->set_deck_list_mode(DeckListMode::pool);
 			}
+			else if (ui.is_pressed(UiNavAction::back))
+			{
+				this->cycle_sort_mode();
+			}
 			else if (ui.is_pressed(UiNavAction::alt_y))
 			{
-				this->cycle_type_filter();
+				this->open_filter_sheet();
 			}
-			else if (ui.is_pressed(UiNavAction::up) && visible > 0)
+			else if (ui.is_pressed(UiNavAction::up))
 			{
-				if (this->deck_cursor_row_ > 0)
+				if (this->deck_focus_zone_ == 0)
+				{
+					this->deck_focus_zone_ = 2;
+					if (visible > 0) this->deck_cursor_row_ = visible - 1;
+				}
+				else if (this->deck_focus_zone_ == 1)
+				{
+					this->deck_focus_zone_ = 0;
+				}
+				else if (visible > 0 && this->deck_cursor_row_ > 0)
 				{
 					--this->deck_cursor_row_;
-					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
 				else if (this->deck_page_ > 0)
 				{
 					this->step_deck_page(-1);
 					this->deck_cursor_row_ = deck_rows_per_page - 1;
 				}
+				else
+				{
+					this->deck_focus_zone_ = 1;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap);
 			}
-			else if (ui.is_pressed(UiNavAction::down) && visible > 0)
+			else if (ui.is_pressed(UiNavAction::down))
 			{
-				if (this->deck_cursor_row_ + 1 < visible)
+				if (this->deck_focus_zone_ == 0)
+				{
+					this->deck_focus_zone_ = 1;
+				}
+				else if (this->deck_focus_zone_ == 1)
+				{
+					this->deck_focus_zone_ = 2;
+					this->deck_cursor_row_ = 0;
+				}
+				else if (visible > 0 && this->deck_cursor_row_ + 1 < visible)
 				{
 					++this->deck_cursor_row_;
-					this->session_->audio.play_sfx(SfxId::ui_tap);
 				}
 				else if (this->deck_page_ + 1 < this->deck_page_count())
 				{
 					this->step_deck_page(1);
 					this->deck_cursor_row_ = 0;
 				}
+				else
+				{
+					this->deck_focus_zone_ = 0;
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap);
 			}
 			else if (ui.is_pressed(UiNavAction::left))
 			{
-				if (visible > 0)
+				if (this->deck_focus_zone_ == 0)
+				{
+					this->deck_curve_focus_ = (this->deck_curve_focus_ + 6) % 7;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->deck_focus_zone_ == 1)
+				{
+					this->deck_bar_focus_ = 1 - this->deck_bar_focus_;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (visible > 0)
 				{
 					this->remove_card_from_deck(this->filtered_card_ids_[start + this->deck_cursor_row_]);
 				}
@@ -1540,7 +1712,17 @@ namespace manaclub::game
 			}
 			else if (ui.is_pressed(UiNavAction::right))
 			{
-				if (visible > 0)
+				if (this->deck_focus_zone_ == 0)
+				{
+					this->deck_curve_focus_ = (this->deck_curve_focus_ + 1) % 7;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (this->deck_focus_zone_ == 1)
+				{
+					this->deck_bar_focus_ = 1 - this->deck_bar_focus_;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (visible > 0)
 				{
 					this->add_card_to_deck(this->filtered_card_ids_[start + this->deck_cursor_row_]);
 				}
@@ -1566,7 +1748,16 @@ namespace manaclub::game
 			}
 			else if (ui.is_pressed(UiNavAction::confirm))
 			{
-				if (visible > 0)
+				if (this->deck_focus_zone_ == 0)
+				{
+					this->toggle_mv_bucket(static_cast<int>(this->deck_curve_focus_));
+				}
+				else if (this->deck_focus_zone_ == 1)
+				{
+					if (this->deck_bar_focus_ == 0) this->cycle_sort_mode();
+					else this->open_filter_sheet();
+				}
+				else if (visible > 0)
 				{
 					const std::string& cid = this->filtered_card_ids_[start + this->deck_cursor_row_];
 					if (this->deck_mode_ == DeckListMode::deck)
@@ -1587,9 +1778,7 @@ namespace manaclub::game
 		else if (this->view_ == View::gauntlet)
 		{
 			const bool has_prize = this->run_.finished && !this->session_->save.pending_bonus_boosters.empty();
-			const bool can_drop = !this->run_.finished;
-			const bool has_middle = has_prize || can_drop;
-			const int count = has_middle ? 3 : 2;
+			const int count = this->run_.finished ? (has_prize ? 3 : 2) : 4;
 			if (this->gauntlet_focus_ >= count)
 			{
 				this->gauntlet_focus_ = 0;
@@ -1621,7 +1810,6 @@ namespace manaclub::game
 			}
 			else if (ui.is_pressed(UiNavAction::confirm))
 			{
-				const int back_idx = has_middle ? 2 : 1;
 				if (this->gauntlet_focus_ == 0)
 				{
 					if (this->run_.finished)
@@ -1636,29 +1824,33 @@ namespace manaclub::game
 						this->launch_current_round();
 					}
 				}
-				else if (has_middle && this->gauntlet_focus_ == 1)
+				else if (!this->run_.finished)
 				{
-					if (has_prize)
+					if (this->gauntlet_focus_ == 1)
 					{
-						this->open_prize_pack();
+						this->enter_between_round_edit_deck();
 					}
-					else
+					else if (this->gauntlet_focus_ == 2)
 					{
 						this->abandon_modal_focus_ = 0;
 						this->abandon_modal_open_ = true;
 						this->session_->audio.play_sfx(SfxId::ui_tap);
 					}
-				}
-				else if (this->gauntlet_focus_ == back_idx)
-				{
-					if (!this->run_.finished)
-					{
-						this->save_limited_resume();
-					}
 					else
 					{
-						this->clear_limited_resume();
+						this->save_limited_resume();
+						this->session_->stop_rumble();
+						this->session_->audio.play_sfx(SfxId::ui_back);
+						this->context()->pop();
 					}
+				}
+				else if (has_prize && this->gauntlet_focus_ == 1)
+				{
+					this->open_prize_pack();
+				}
+				else
+				{
+					this->clear_limited_resume();
 					this->session_->stop_rumble();
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->context()->pop();
@@ -1705,8 +1897,32 @@ namespace manaclub::game
 			this->handle_abandon_tap(pos);
 			return;
 		}
+		if (this->filter_sheet_.is_open())
+		{
+			const FilterSheetAction act = this->filter_sheet_.handle_tap(
+				pos, this->view_height_, this->filter_, this->filter_sheet_options());
+			if (act == FilterSheetAction::changed)
+			{
+				this->deck_page_ = 0;
+				this->rebuild_filtered_cards();
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
+			}
+			else if (act == FilterSheetAction::closed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
 		if (this->stats_modal_open_)
 		{
+			for (std::size_t i = 0; i < 7; ++i)
+			{
+				if (contains(limited_stats_curve_bar_hit_rect(i), pos))
+				{
+					this->toggle_mv_bucket(static_cast<int>(i));
+					return;
+				}
+			}
 			if (contains(stats_auto_btn, pos))
 			{
 				this->stats_modal_open_ = false;
@@ -1790,6 +2006,7 @@ namespace manaclub::game
 		if (contains(draft_drop_btn, pos))
 		{
 			this->abandon_modal_open_ = true;
+			this->abandon_modal_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
 		}
@@ -1855,6 +2072,7 @@ namespace manaclub::game
 		if (contains(deck_drop_btn, pos))
 		{
 			this->abandon_modal_open_ = true;
+			this->abandon_modal_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
 		}
@@ -1868,6 +2086,14 @@ namespace manaclub::game
 		{
 			this->apply_auto_build();
 			return;
+		}
+		for (std::size_t i = 0; i < 7; ++i)
+		{
+			if (contains(deck_curve_bar_hit_rect(i), pos))
+			{
+				this->toggle_mv_bucket(static_cast<int>(i));
+				return;
+			}
 		}
 		for (const LandTileLayout& tile : this->land_tiles_)
 		{
@@ -1894,20 +2120,25 @@ namespace manaclub::game
 		}
 		if (contains(deck_color_filter_rect(0), pos))
 		{
-			this->set_color_filter(std::nullopt);
+			this->clear_color_filter();
 			return;
 		}
-		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		for (std::size_t c = 0; c < 7; ++c)
 		{
 			if (contains(deck_color_filter_rect(c + 1), pos))
 			{
-				this->set_color_filter(static_cast<rules::ManaColor>(c));
+				this->toggle_color_bit(static_cast<std::uint8_t>(1u << c));
 				return;
 			}
 		}
-		if (contains(deck_type_filter_btn, pos))
+		if (contains(deck_sort_btn, pos))
 		{
-			this->cycle_type_filter();
+			this->cycle_sort_mode();
+			return;
+		}
+		if (contains(deck_filter_sheet_btn, pos))
+		{
+			this->open_filter_sheet();
 			return;
 		}
 		if (contains(offset_rect_y(deck_prev_btn, eh), pos))
@@ -1972,9 +2203,15 @@ namespace manaclub::game
 			this->context()->pop();
 			return;
 		}
+		if (!this->run_.finished && contains(gauntlet_edit_btn, pos))
+		{
+			this->enter_between_round_edit_deck();
+			return;
+		}
 		if (!this->run_.finished && contains(gauntlet_drop_btn, pos))
 		{
 			this->abandon_modal_open_ = true;
+			this->abandon_modal_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
 		}
@@ -2038,6 +2275,21 @@ namespace manaclub::game
 		if (this->stats_modal_open_)
 		{
 			this->draw_stats_modal(list, resources);
+		}
+		if (this->filter_sheet_.is_open())
+		{
+			this->filter_sheet_.draw(
+				list,
+				resources,
+				this->session_->mono_font,
+				this->session_->small_font,
+				pal,
+				this->filter_,
+				this->filter_sheet_options(),
+				static_cast<int>(this->filtered_card_ids_.size()),
+				this->view_height_,
+				this->session_->last_ui_input().show_focus_ring(),
+				this->anim_time_);
 		}
 		if (this->abandon_modal_open_)
 		{
@@ -2263,12 +2515,12 @@ namespace manaclub::game
 				if (!drew_art)
 				{
 					draw_centered_text(list, resources, small, art_box,
-						compact_card_meta(*def), accent);
+						compact_card_meta_text(*def), accent);
 				}
 
 				// Meta & rarity strip
 				const float meta_y = rect.y + 24.0f + art_h;
-				draw_ui_text(list, small, compact_card_meta(*def),
+				draw_ui_text(list, small, compact_card_meta_text(*def),
 					labrador::Vector2F(rect.x + 5.0f, meta_y), pal.text);
 				const std::string r_tag = rarity_letter(def->rarity);
 				draw_centered_text(list, resources, small,
@@ -2403,8 +2655,10 @@ namespace manaclub::game
 			std::to_string(this->deck_page_ + 1) + "/" + std::to_string(pages), pal.accent);
 		draw_button(list, resources, small, offset_rect_y(deck_next_btn, eh),
 			"NEXT >", pal, this->deck_page_ + 1 < pages);
+		const bool sideboarding = !this->run_.rounds.empty() && !this->run_.finished;
 		draw_button(list, resources, mono, offset_rect_y(deck_play_btn, eh),
-			"PLAY", pal, this->validation_.valid, false, this->validation_.valid);
+			sideboarding ? "SAVE" : "PLAY",
+			pal, this->validation_.valid, false, this->validation_.valid);
 	}
 
 	void LimitedState::draw_deck_header(
@@ -2448,37 +2702,53 @@ namespace manaclub::game
 		draw_panel(list, deck_curve_panel, pal.border, pal.panel_alt, 1.5f);
 
 		int max_bucket = 1;
-		for (const int count : this->curve_buckets_)
+		for (const int count : this->deck_stats_.mana_curve)
 		{
 			max_bucket = std::max(max_bucket, count);
 		}
-		constexpr std::array<const char*, 6> labels = {{ "0", "1", "2", "3", "4", "5+" }};
-		constexpr float col_w = 20.0f;
-		constexpr float col_gap = 2.0f;
+		constexpr std::array<const char*, 7> labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
 		constexpr float bar_bottom = 97.0f;
 		constexpr float bar_max_h = 11.0f;
-		for (std::size_t i = 0; i < this->curve_buckets_.size(); ++i)
+		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
 		{
-			const float x = 12.0f + static_cast<float>(i) * (col_w + col_gap);
-			const int count = this->curve_buckets_[i];
+			const labrador::RectangleF hit = deck_curve_bar_hit_rect(i);
+			const bool active = this->filter_.has_mv(static_cast<int>(i));
+			if (active)
+			{
+				draw_panel(
+					list,
+					labrador::RectangleF(hit.x, hit.y + 2.0f, hit.width, hit.height - 4.0f),
+					pal.accent, pal.panel, 1.0f);
+			}
+			const int count = this->deck_stats_.mana_curve[i];
 			draw_centered_text(list, resources, small,
-				labrador::RectangleF(x, 77.0f, col_w, 9.0f),
-				std::to_string(count), count > 0 ? pal.text : pal.text_muted);
-			list.draw_rect(labrador::RectangleF(x + 2.0f, bar_bottom - 1.0f, col_w - 4.0f, 1.0f),
-				pal.border);
+				labrador::RectangleF(hit.x, 77.0f, hit.width, 9.0f),
+				std::to_string(count),
+				active ? pal.accent : (count > 0 ? pal.text : pal.text_muted));
+			list.draw_rect(labrador::RectangleF(hit.x + 2.0f, bar_bottom - 1.0f, hit.width - 4.0f, 1.0f),
+				active ? pal.accent : pal.border);
 			if (count > 0)
 			{
 				const float h = std::max(2.0f, std::round(
 					(static_cast<float>(count) / static_cast<float>(max_bucket)) * bar_max_h));
-				list.draw_rect(labrador::RectangleF(x + 3.0f, bar_bottom - h, col_w - 6.0f, h),
-					pal.accent);
+				list.draw_rect(labrador::RectangleF(hit.x + 3.0f, bar_bottom - h, hit.width - 6.0f, h),
+					active ? pal.success : pal.accent);
 			}
 			draw_centered_text(list, resources, small,
-				labrador::RectangleF(x, 98.0f, col_w, 9.0f), labels[i], pal.text_muted);
+				labrador::RectangleF(hit.x, 98.0f, hit.width, 9.0f),
+				labels[i], active ? pal.accent : pal.text_muted);
 		}
 
 		draw_button(list, resources, small, deck_stats_btn, "STATS", pal);
 		draw_button(list, resources, small, deck_auto_btn, "AUTO-BUILD", pal, true, false, true);
+
+		if (this->deck_focus_zone_ == 0 && !this->filter_sheet_.is_open() &&
+			!this->stats_modal_open_ && !this->abandon_modal_open_ &&
+			!this->inspected_card_id_.has_value() &&
+			this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(list, deck_curve_bar_hit_rect(this->deck_curve_focus_), pal, this->anim_time_);
+		}
 	}
 
 	void LimitedState::draw_deck_land_strip(
@@ -2526,26 +2796,50 @@ namespace manaclub::game
 			true, this->deck_mode_ == DeckListMode::pool);
 
 		draw_button(list, resources, small, deck_color_filter_rect(0), "ALL", pal,
-			true, !this->color_filter_.has_value());
-		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			true, this->filter_.color_mask == 0u);
+		constexpr std::array<const char*, 7> chip_chars = {{ "W", "U", "B", "R", "G", "C", "M" }};
+		for (std::size_t c = 0; c < chip_chars.size(); ++c)
 		{
-			const auto mc = static_cast<rules::ManaColor>(c);
 			const labrador::RectangleF rect = deck_color_filter_rect(c + 1);
-			const bool selected = this->color_filter_.has_value() && (*this->color_filter_ == mc);
-			const labrador::Colour swatch = pal.mana_colors[c];
-			draw_panel(list, rect, selected ? pal.accent : pal.border,
+			const std::uint8_t bit = static_cast<std::uint8_t>(1u << c);
+			const bool selected = (this->filter_.color_mask & bit) != 0u;
+			labrador::Colour swatch = pal.accent;
+			if (c < rules::mana_color_count)
+			{
+				swatch = pal.mana_colors[c];
+			}
+			else if (c == 5)
+			{
+				swatch = pal.mana_generic;
+			}
+			draw_panel(list, rect, selected ? pal.text : pal.border,
 				selected ? swatch : pal.panel, selected ? 2.0f : 1.0f);
 			draw_centered_text(list, resources, small, rect,
-				std::string(1, rules::to_char(mc)),
-				selected ? contrasting_ink(swatch) : swatch);
+				chip_chars[c], selected ? contrasting_ink(swatch) : swatch);
 		}
 
-		draw_button(list, resources, small, deck_type_filter_btn,
-			type_filter_label(
-				this->type_filter_ == TypeFilter::all,
-				this->type_filter_ == TypeFilter::creature,
-				this->type_filter_ == TypeFilter::spell),
-			pal, true, this->type_filter_ != TypeFilter::all);
+		const char* sort_lbl = "S:MC";
+		if (this->sort_mode_ == DeckSortMode::color) sort_lbl = "S:CLR";
+		else if (this->sort_mode_ == DeckSortMode::rarity) sort_lbl = "S:RAR";
+		draw_button(list, resources, small, deck_sort_btn, sort_lbl, pal,
+			true, this->sort_mode_ != DeckSortMode::mana_cost);
+
+		const int active_filters = this->filter_.active_count(OwnershipFilter::all, false);
+		draw_button(list, resources, small, deck_filter_sheet_btn,
+			limited_filter_label(active_filters), pal,
+			true, active_filters > 0);
+
+		if (this->deck_focus_zone_ == 1 && !this->filter_sheet_.is_open() &&
+			!this->stats_modal_open_ && !this->abandon_modal_open_ &&
+			!this->inspected_card_id_.has_value() &&
+			this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(
+				list,
+				this->deck_bar_focus_ == 0 ? deck_sort_btn : deck_filter_sheet_btn,
+				pal,
+				this->anim_time_);
+		}
 	}
 
 	void LimitedState::draw_deck_card_list(
@@ -2576,9 +2870,12 @@ namespace manaclub::game
 
 		if (this->filtered_card_ids_.empty())
 		{
-			const std::string empty_msg = (this->deck_mode_ == DeckListMode::deck)
-				? "Deck is empty - tap AUTO-BUILD or POOL"
-				: "No matching cards in pool";
+			const int active_filters = this->filter_.active_count(OwnershipFilter::all, false);
+			const std::string empty_msg = (active_filters > 0)
+				? "No cards match filters"
+				: ((this->deck_mode_ == DeckListMode::deck)
+					? "Deck is empty - tap AUTO-BUILD or POOL"
+					: "No matching cards in pool");
 			draw_centered_text(list, resources, small, clip_world, empty_msg, pal.text_muted);
 		}
 		else
@@ -2605,7 +2902,7 @@ namespace manaclub::game
 					truncate_text(resources, mono, def->name, 160.0f),
 					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
 					pal.text);
-				draw_ui_text(list, small, compact_card_meta(*def),
+				draw_ui_text(list, small, compact_card_meta_text(*def),
 					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 23.0f)),
 					pal.text_muted);
 
@@ -2643,7 +2940,10 @@ namespace manaclub::game
 					count_label, in_deck > 0 ? pal.accent : pal.text_muted);
 				draw_button(list, resources, mono, row_plus_rect(row), "+", pal, can_add);
 
-				if ((i - start) == this->deck_cursor_row_ &&
+				if (this->deck_focus_zone_ == 2 && !this->filter_sheet_.is_open() &&
+					!this->stats_modal_open_ && !this->abandon_modal_open_ &&
+					!this->inspected_card_id_.has_value() &&
+					(i - start) == this->deck_cursor_row_ &&
 					this->session_->last_ui_input().show_focus_ring())
 				{
 					draw_focus_ring(list, row, pal, this->anim_time_);
@@ -2780,6 +3080,7 @@ namespace manaclub::game
 			this->run_.won ? pal.success : pal.accent);
 		if (!this->run_.finished)
 		{
+			draw_button(list, resources, small, gauntlet_edit_btn, "EDIT DECK", pal, true, false, true);
 			draw_button(list, resources, small, gauntlet_drop_btn, "DROP RUN", pal);
 		}
 		const std::string earned_line =
@@ -2813,22 +3114,30 @@ namespace manaclub::game
 		if (this->session_->last_ui_input().show_focus_ring())
 		{
 			const bool has_prize = this->run_.finished && !this->session_->save.pending_bonus_boosters.empty();
-			const bool can_drop = !this->run_.finished;
-			const bool has_middle = has_prize || can_drop;
-			const int back_idx = has_middle ? 2 : 1;
 			if (this->gauntlet_focus_ == 0)
 			{
 				draw_focus_ring(list, offset_rect_y(gauntlet_action_btn, eh), pal, this->anim_time_);
 			}
-			else if (has_middle && this->gauntlet_focus_ == 1)
+			else if (!this->run_.finished)
 			{
-				draw_focus_ring(
-					list,
-					has_prize ? offset_rect_y(gauntlet_prize_btn, eh) : gauntlet_drop_btn,
-					pal,
-					this->anim_time_);
+				if (this->gauntlet_focus_ == 1)
+				{
+					draw_focus_ring(list, gauntlet_edit_btn, pal, this->anim_time_);
+				}
+				else if (this->gauntlet_focus_ == 2)
+				{
+					draw_focus_ring(list, gauntlet_drop_btn, pal, this->anim_time_);
+				}
+				else
+				{
+					draw_focus_ring(list, offset_rect_y(gauntlet_back_btn, eh), pal, this->anim_time_);
+				}
 			}
-			else if (this->gauntlet_focus_ == back_idx)
+			else if (has_prize && this->gauntlet_focus_ == 1)
+			{
+				draw_focus_ring(list, offset_rect_y(gauntlet_prize_btn, eh), pal, this->anim_time_);
+			}
+			else
 			{
 				draw_focus_ring(list, offset_rect_y(gauntlet_back_btn, eh), pal, this->anim_time_);
 			}
@@ -2889,19 +3198,26 @@ namespace manaclub::game
 		{
 			const int c = this->deck_stats_.mana_curve[i];
 			const float bx = 34.0f + static_cast<float>(i) * 32.0f;
+			const bool active = this->filter_.has_mv(static_cast<int>(i));
+			if (active)
+			{
+				draw_panel(list, limited_stats_curve_bar_hit_rect(i), pal.accent, pal.panel, 1.0f);
+			}
 			draw_centered_text(list, resources, small,
 				labrador::RectangleF(bx, 158.0f, 24.0f, 14.0f),
-				std::to_string(c), c > 0 ? pal.text : pal.text_muted);
-			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f), pal.border);
+				std::to_string(c), active ? pal.accent : (c > 0 ? pal.text : pal.text_muted));
+			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f),
+				active ? pal.accent : pal.border);
 			if (c > 0)
 			{
 				const float h = std::max(3.0f, std::round(
 					(static_cast<float>(c) / static_cast<float>(max_bucket)) * bar_max_h));
-				list.draw_rect(labrador::RectangleF(bx + 3.0f, bar_base - h, 18.0f, h), pal.accent);
+				list.draw_rect(labrador::RectangleF(bx + 3.0f, bar_base - h, 18.0f, h),
+					active ? pal.success : pal.accent);
 			}
 			draw_centered_text(list, resources, small,
 				labrador::RectangleF(bx, 234.0f, 24.0f, 14.0f),
-				mv_labels[i], pal.text_muted);
+				mv_labels[i], active ? pal.accent : pal.text_muted);
 		}
 
 		const labrador::RectangleF pip_box(24.0f, 262.0f, 240.0f, 126.0f);
@@ -2939,9 +3255,16 @@ namespace manaclub::game
 		draw_button(list, resources, mono, stats_close_btn, "CLOSE", pal);
 		if (this->session_->last_ui_input().show_focus_ring())
 		{
+			labrador::RectangleF target = stats_close_btn;
+			if (this->stats_modal_focus_ == 0) target = stats_auto_btn;
+			else if (this->stats_modal_focus_ >= 2)
+			{
+				target = limited_stats_curve_bar_hit_rect(
+					static_cast<std::size_t>(this->stats_modal_focus_ - 2));
+			}
 			draw_focus_ring(
 				list,
-				this->stats_modal_focus_ == 0 ? stats_auto_btn : stats_close_btn,
+				target,
 				pal,
 				this->anim_time_);
 		}

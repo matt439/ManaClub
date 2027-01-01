@@ -29,6 +29,8 @@ namespace manaclub::game
 		void ensure_bounties_ready();
 		void clamp_selection() noexcept;
 		void step_selection(int delta);
+		void claim_slot(std::size_t slot_index);
+		void claim_all();
 		void reroll_slot(std::size_t slot_index);
 		void show_toast(std::string message, bool is_success);
 

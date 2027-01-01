@@ -5,7 +5,9 @@
 #include "world/club.h"
 #include "world/limited.h"
 #include "world/pack.h"
+#include "world/tournament.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -15,6 +17,8 @@
 namespace manaclub::game
 {
 	inline constexpr int current_resume_schema_version = 2;
+	inline constexpr std::size_t max_resume_json_bytes = 1u * 1024u * 1024u;
+	inline constexpr std::size_t max_resume_json_nesting_depth = 32u;
 
 	enum class DuelResumeKind : std::uint8_t
 	{
@@ -48,6 +52,8 @@ namespace manaclub::game
 		std::optional<DuelResumeContext> duel_context;
 		std::optional<rules::MatchState> match_state;
 		std::optional<world::LimitedRunState> limited_run;
+		std::optional<world::TournamentBracket> tournament;
+		rules::DuelModifier cup_modifier = rules::DuelModifier::none;
 	};
 
 	// Isolated checkpoint path: user_save_directory("ManaClub") + "resume_<pack_id>.json".
@@ -59,18 +65,21 @@ namespace manaclub::game
 		std::string_view json,
 		std::string_view source_name = "resume.json");
 
-	// Verifies schema_version, pack_id match, player/seat index bounds, and that
-	// every card ID referenced in duel_context, match_state, or limited_run
-	// exists in `pack`. Throws std::runtime_error naming the field and ID.
+	// Verifies schema_version, pack_id match, player/seat index bounds, deep
+	// MatchState/LimitedRunState/TournamentBracket invariants, cup_modifier
+	// validity, and that every card/deck/club ID referenced exists in `pack`.
+	// Throws std::runtime_error naming the field and offending ID.
 	void validate_resume_snapshot(
 		const ResumeSnapshot& snapshot,
 		const world::PackData& pack);
 
 	bool resume_snapshot_exists(std::string_view pack_id);
 
-	// Loads and validates resume_<pack_id>.json. Returns std::nullopt if the file
-	// is missing, corrupt, or incompatible with `pack`. When non-null, `out_error`
-	// receives the failure reason (empty if the file simply does not exist).
+	// Loads and validates resume_<pack_id>.json, falling back to
+	// resume_<pack_id>.json.bak if the primary is missing, corrupt, or
+	// incompatible. Returns std::nullopt if neither yields a valid snapshot.
+	// When non-null, `out_error` receives the failure or backup-recovery reason
+	// (empty on a clean load or when no snapshot exists).
 	std::optional<ResumeSnapshot> load_resume_snapshot(
 		const world::PackData& pack,
 		std::string* out_error = nullptr);

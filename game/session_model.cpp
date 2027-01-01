@@ -1,0 +1,534 @@
+#include "game/session_model.h"
+
+#include "game/save_io.h"
+
+#include <exception>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace manaclub::game
+{
+	namespace
+	{
+		struct UserPrefs
+		{
+			float sfx_volume = 0.8f;
+			float music_volume = 0.6f;
+			bool muted = false;
+			world::DisplayFilter display_filter = world::DisplayFilter::off;
+			bool reduce_motion = false;
+			bool colorblind_mode = false;
+			bool rumble_enabled = true;
+		};
+
+		UserPrefs capture_user_prefs(const world::CampaignSave& save) noexcept
+		{
+			return UserPrefs{
+				save.sfx_volume,
+				save.music_volume,
+				save.muted,
+				save.display_filter,
+				save.reduce_motion,
+				save.colorblind_mode,
+				save.rumble_enabled,
+			};
+		}
+
+		void restore_user_prefs(world::CampaignSave& save, const UserPrefs& prefs) noexcept
+		{
+			save.sfx_volume = prefs.sfx_volume;
+			save.music_volume = prefs.music_volume;
+			save.muted = prefs.muted;
+			save.display_filter = prefs.display_filter;
+			save.reduce_motion = prefs.reduce_motion;
+			save.colorblind_mode = prefs.colorblind_mode;
+			save.rumble_enabled = prefs.rumble_enabled;
+		}
+
+		std::string trim_trailing_period(std::string text)
+		{
+			while (!text.empty() && text.back() == '.')
+			{
+				text.pop_back();
+			}
+			return text;
+		}
+
+		void append_detail(std::string& target, const std::string& detail)
+		{
+			if (detail.empty())
+			{
+				return;
+			}
+			if (!target.empty())
+			{
+				target += " | ";
+			}
+			target += detail;
+		}
+
+		const StagedPackInfo* find_staged_pack(
+			const std::vector<StagedPackInfo>& packs,
+			const std::string& pack_id,
+			bool require_valid) noexcept
+		{
+			const StagedPackInfo* first_invalid = nullptr;
+			for (const StagedPackInfo& info : packs)
+			{
+				if (info.id != pack_id)
+				{
+					continue;
+				}
+				if (info.valid)
+				{
+					return &info;
+				}
+				if (first_invalid == nullptr)
+				{
+					first_invalid = &info;
+				}
+			}
+			return require_valid ? nullptr : first_invalid;
+		}
+
+		world::CampaignSave load_save_for_pack(
+			const world::PackData& target_pack,
+			bool saves_enabled,
+			bool default_reduce_motion,
+			bool& out_has_save,
+			std::string& out_warning)
+		{
+			out_has_save = false;
+			world::CampaignSave loaded = world::make_default_save(target_pack);
+			if (saves_enabled)
+			{
+				try
+				{
+					if (campaign_save_exists(target_pack.id))
+					{
+						std::string save_warning;
+						loaded = load_campaign_save(target_pack, &save_warning);
+						if (!save_warning.empty())
+						{
+							append_detail(out_warning, save_warning);
+							out_has_save =
+								save_warning.find("starting fresh") == std::string::npos;
+						}
+						else
+						{
+							out_has_save = true;
+						}
+					}
+				}
+				catch (const std::exception& err)
+				{
+					append_detail(
+						out_warning,
+						"Failed to load save for pack '" + target_pack.id + "': " + err.what());
+					loaded = world::make_default_save(target_pack);
+					out_has_save = false;
+				}
+			}
+			if (!out_has_save)
+			{
+				loaded.reduce_motion = default_reduce_motion;
+			}
+			return loaded;
+		}
+
+		bool probe_resume_for_pack(
+			const world::PackData& target_pack,
+			bool saves_enabled,
+			std::string& out_warning)
+		{
+			if (!saves_enabled)
+			{
+				return false;
+			}
+			try
+			{
+				std::string resume_warning;
+				const std::optional<ResumeSnapshot> snapshot =
+					load_resume_snapshot(target_pack, &resume_warning);
+				if (!resume_warning.empty())
+				{
+					append_detail(out_warning, resume_warning);
+				}
+				return snapshot.has_value();
+			}
+			catch (const std::exception& err)
+			{
+				append_detail(
+					out_warning,
+					"Failed to inspect resume snapshot for pack '" +
+						target_pack.id + "': " + err.what());
+				return false;
+			}
+		}
+
+		void append_unique_candidate(
+			std::vector<const StagedPackInfo*>& candidates,
+			const StagedPackInfo* info)
+		{
+			if (info == nullptr || !info->valid)
+			{
+				return;
+			}
+			for (const StagedPackInfo* existing : candidates)
+			{
+				if (existing->dir == info->dir)
+				{
+					return;
+				}
+			}
+			candidates.push_back(info);
+		}
+	}
+
+	void SessionModel::init(
+		std::string content_root_path,
+		bool saves_enabled,
+		bool default_reduce_motion)
+	{
+		this->content_root = std::move(content_root_path);
+		this->enable_saves = saves_enabled;
+		this->clear_warning();
+		this->available_packs = discover_staged_packs(this->content_root);
+
+		std::string requested_pack_id;
+		std::string failure_reasons;
+		bool read_id_failed = false;
+		try
+		{
+			requested_pack_id = read_active_pack_id(this->content_root);
+		}
+		catch (const std::exception& err)
+		{
+			read_id_failed = true;
+			append_detail(
+				failure_reasons,
+				"Failed to read active_pack.json (" + std::string(err.what()) + ")");
+		}
+
+		std::vector<const StagedPackInfo*> candidates;
+		if (!read_id_failed)
+		{
+			if (const StagedPackInfo* requested =
+				find_staged_pack(this->available_packs, requested_pack_id, false);
+				requested != nullptr)
+			{
+				if (requested->valid)
+				{
+					append_unique_candidate(candidates, requested);
+				}
+				else
+				{
+					append_detail(
+						failure_reasons,
+						"Active pack '" + requested_pack_id + "' is quarantined: " +
+							requested->error_summary);
+				}
+			}
+			else
+			{
+				append_detail(
+					failure_reasons,
+					"Active pack '" + requested_pack_id +
+						"' was not found among staged packs");
+			}
+		}
+
+		append_unique_candidate(
+			candidates,
+			find_staged_pack(this->available_packs, "demo", true));
+		for (const StagedPackInfo& info : this->available_packs)
+		{
+			append_unique_candidate(candidates, &info);
+		}
+
+		world::PackData next_pack;
+		std::string loaded_dir;
+		bool loaded_ok = false;
+		for (const StagedPackInfo* candidate : candidates)
+		{
+			try
+			{
+				next_pack = load_pack_from_directory(candidate->dir);
+				loaded_dir = candidate->dir;
+				loaded_ok = true;
+				break;
+			}
+			catch (const std::exception& err)
+			{
+				const bool is_requested =
+					!read_id_failed && candidate->id == requested_pack_id;
+				append_detail(
+					failure_reasons,
+					(is_requested ? "Failed to load active pack '" : "Failed to load pack '") +
+						candidate->id + "': " + err.what());
+			}
+		}
+
+		if (!loaded_ok)
+		{
+			std::string message =
+				"No valid content packs found under '" + this->content_root + "/packs'";
+			if (!failure_reasons.empty())
+			{
+				message += ": " + failure_reasons;
+			}
+			this->set_warning(message);
+			throw std::runtime_error(message);
+		}
+
+		std::string warnings;
+		if (read_id_failed || next_pack.id != requested_pack_id)
+		{
+			std::string fallback_msg = trim_trailing_period(failure_reasons);
+			if (!fallback_msg.empty())
+			{
+				fallback_msg += "; ";
+			}
+			fallback_msg += "fell back to pack '" + next_pack.id + "'.";
+			append_detail(warnings, fallback_msg);
+		}
+
+		bool next_has_save = false;
+		world::CampaignSave next_save = load_save_for_pack(
+			next_pack, this->enable_saves, default_reduce_motion, next_has_save, warnings);
+		const bool next_has_resume =
+			probe_resume_for_pack(next_pack, this->enable_saves, warnings);
+
+		this->reset_ui_input();
+		this->active_pack_id = next_pack.id;
+		this->pack_dir = std::move(loaded_dir);
+		this->pack = std::move(next_pack);
+		this->save = std::move(next_save);
+		this->has_existing_save = next_has_save;
+		this->has_resume_snapshot = next_has_resume;
+		this->victory_shown_this_session = false;
+		this->set_warning(std::move(warnings));
+	}
+
+	void SessionModel::load_direct(
+		const std::string& target_pack_dir,
+		bool saves_enabled,
+		bool default_reduce_motion)
+	{
+		world::PackData next_pack = load_pack_from_directory(target_pack_dir);
+		std::string warnings;
+		bool next_has_save = false;
+		world::CampaignSave next_save = load_save_for_pack(
+			next_pack, saves_enabled, default_reduce_motion, next_has_save, warnings);
+		const bool next_has_resume =
+			probe_resume_for_pack(next_pack, saves_enabled, warnings);
+
+		this->enable_saves = saves_enabled;
+		this->content_root.clear();
+		this->available_packs.clear();
+		this->available_packs.push_back(StagedPackInfo{
+			next_pack.id,
+			next_pack.display_name,
+			target_pack_dir,
+			true,
+			{},
+		});
+		this->reset_ui_input();
+		this->active_pack_id = next_pack.id;
+		this->pack_dir = target_pack_dir;
+		this->pack = std::move(next_pack);
+		this->save = std::move(next_save);
+		this->has_existing_save = next_has_save;
+		this->has_resume_snapshot = next_has_resume;
+		this->victory_shown_this_session = false;
+		this->set_warning(std::move(warnings));
+	}
+
+	void SessionModel::switch_pack(
+		const std::string& pack_id,
+		bool default_reduce_motion)
+	{
+		if (pack_id == this->active_pack_id && !this->pack.id.empty())
+		{
+			return;
+		}
+
+		const StagedPackInfo* target =
+			find_staged_pack(this->available_packs, pack_id, false);
+		if (target == nullptr)
+		{
+			const std::string msg = "Unknown staged pack id: " + pack_id;
+			this->set_warning(msg);
+			throw std::runtime_error(msg);
+		}
+		if (!target->valid)
+		{
+			const std::string msg =
+				"Staged pack '" + pack_id + "' is invalid and quarantined: " +
+				target->error_summary;
+			this->set_warning(msg);
+			throw std::runtime_error(msg);
+		}
+
+		std::string target_dir = target->dir;
+		world::PackData next_pack;
+		try
+		{
+			next_pack = load_pack_from_directory(target_dir);
+		}
+		catch (const std::exception& err)
+		{
+			const std::string msg =
+				"Failed to load pack '" + pack_id + "': " + err.what();
+			this->set_warning(msg);
+			throw std::runtime_error(msg);
+		}
+
+		std::string warnings;
+		bool next_has_save = false;
+		world::CampaignSave next_save = load_save_for_pack(
+			next_pack, this->enable_saves, default_reduce_motion, next_has_save, warnings);
+		const bool next_has_resume =
+			probe_resume_for_pack(next_pack, this->enable_saves, warnings);
+
+		this->reset_ui_input();
+		this->active_pack_id = next_pack.id;
+		this->pack_dir = std::move(target_dir);
+		this->pack = std::move(next_pack);
+		this->save = std::move(next_save);
+		this->has_existing_save = next_has_save;
+		this->has_resume_snapshot = next_has_resume;
+		this->victory_shown_this_session = false;
+		this->set_warning(std::move(warnings));
+	}
+
+	void SessionModel::refresh_resume_availability() noexcept
+	{
+		if (!this->enable_saves)
+		{
+			this->has_resume_snapshot = false;
+			return;
+		}
+		try
+		{
+			this->has_resume_snapshot = resume_snapshot_exists(this->pack.id);
+		}
+		catch (...)
+		{
+			this->has_resume_snapshot = false;
+		}
+	}
+
+	std::optional<ResumeSnapshot> SessionModel::load_resume(std::string* out_warning)
+	{
+		if (out_warning != nullptr)
+		{
+			out_warning->clear();
+		}
+		if (!this->enable_saves)
+		{
+			this->has_resume_snapshot = false;
+			return std::nullopt;
+		}
+		std::optional<ResumeSnapshot> snapshot =
+			load_resume_snapshot(this->pack, out_warning);
+		this->has_resume_snapshot = snapshot.has_value();
+		return snapshot;
+	}
+
+	void SessionModel::save_resume(const ResumeSnapshot& snapshot)
+	{
+		if (!this->enable_saves)
+		{
+			return;
+		}
+		save_resume_snapshot(snapshot);
+		this->has_resume_snapshot = true;
+	}
+
+	void SessionModel::clear_resume()
+	{
+		if (this->enable_saves)
+		{
+			clear_resume_snapshot(this->pack.id);
+		}
+		this->has_resume_snapshot = false;
+	}
+
+	void SessionModel::persist_save()
+	{
+		if (this->enable_saves)
+		{
+			save_campaign_save(this->save);
+			this->has_existing_save = true;
+		}
+	}
+
+	void SessionModel::start_new_game_with_starter(const std::string& starter_deck_id)
+	{
+		const UserPrefs prefs = capture_user_prefs(this->save);
+		this->save = world::make_new_game_save(this->pack, starter_deck_id);
+		restore_user_prefs(this->save, prefs);
+		this->victory_shown_this_session = false;
+		this->persist_save();
+	}
+
+	void SessionModel::reset_save()
+	{
+		const UserPrefs prefs = capture_user_prefs(this->save);
+		if (this->enable_saves)
+		{
+			delete_campaign_save(this->pack.id);
+			clear_resume_snapshot(this->pack.id);
+		}
+		this->save = world::make_default_save(this->pack);
+		restore_user_prefs(this->save, prefs);
+		this->has_existing_save = false;
+		this->has_resume_snapshot = false;
+		this->victory_shown_this_session = false;
+	}
+
+	UiInputSnapshot SessionModel::poll_ui_input(
+		float dt,
+		const labrador::Keyboard* keyboard,
+		const labrador::Gamepads* gamepads,
+		bool pointer_active)
+	{
+		this->last_ui_input_ =
+			this->ui_input_.update(dt, keyboard, gamepads, pointer_active);
+		return this->last_ui_input_;
+	}
+
+	void SessionModel::reset_ui_input() noexcept
+	{
+		this->ui_input_.reset();
+		this->last_ui_input_ = UiInputSnapshot{};
+	}
+
+	std::uint64_t SessionModel::next_rng_seed() noexcept
+	{
+		std::uint64_t z = (this->next_seed += 0x9E3779B97F4A7C15ULL);
+		z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+		z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+		return z ^ (z >> 31U);
+	}
+
+	std::string SessionModel::take_warning() noexcept
+	{
+		std::string taken = std::move(this->last_warning_);
+		this->last_warning_.clear();
+		return taken;
+	}
+
+	void SessionModel::set_warning(std::string warning)
+	{
+		this->last_warning_ = std::move(warning);
+	}
+
+	void SessionModel::append_warning(std::string warning)
+	{
+		append_detail(this->last_warning_, warning);
+	}
+}

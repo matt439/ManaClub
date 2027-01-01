@@ -381,6 +381,8 @@ namespace manaclub::game
 		if (this->revealed_count_ >= this->result_.pulls.size())
 		{
 			this->stage_ = Stage::summary;
+			this->summary_page_ = 0;
+			this->summary_focus_ = 0;
 			return;
 		}
 
@@ -1159,6 +1161,20 @@ namespace manaclub::game
 		// Mini card progress strip.
 		const std::size_t strip_start = this->mini_strip_start();
 		const std::size_t strip_count = this->mini_strip_count();
+		if (strip_start > 0)
+		{
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(2.0f, 362.0f, 14.0f, 46.0f),
+				"<", palette.text_muted);
+		}
+		if (strip_start + strip_count < this->result_.pulls.size())
+		{
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(logical_width - 16.0f, 362.0f, 14.0f, 46.0f),
+				">", palette.text_muted);
+		}
 		for (std::size_t i = 0; i < strip_count; ++i)
 		{
 			const std::size_t pull_idx = strip_start + i;
@@ -1432,7 +1448,20 @@ namespace manaclub::game
 		}
 		else
 		{
-			subline = "PACK SUMMARY (" + std::to_string(this->result_.pulls.size()) + " CARDS)";
+			std::size_t new_count = 0;
+			for (const world::BoosterPull& pull : this->result_.pulls)
+			{
+				if (pull.is_new)
+				{
+					++new_count;
+				}
+			}
+			subline = "PACK SUMMARY (" + std::to_string(this->result_.pulls.size()) + " CARDS";
+			if (new_count > 0)
+			{
+				subline += ", " + std::to_string(new_count) + " NEW";
+			}
+			subline += ")";
 		}
 		draw_centered_text(
 			list, resources, small_font,

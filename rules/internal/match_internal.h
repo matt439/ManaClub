@@ -1,0 +1,449 @@
+#pragma once
+
+#include "rules/internal/effect_helpers.h"
+#include "rules/match.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace manaclub::rules::internal
+{
+	inline constexpr std::size_t opening_hand_size = 7;
+	inline constexpr std::size_t max_hand_size = 7;
+	inline constexpr std::size_t max_action_log_entries = 64;
+
+	struct TriggerSource
+	{
+		int controller = 0;
+		std::string card_id;
+		int instance_id = 0;
+		TriggerEvent event = TriggerEvent::when_enters;
+	};
+
+	struct PlannedLandTap
+	{
+		int instance_id = 0;
+		ManaColor color = ManaColor::white;
+	};
+
+	struct MultiColorLandOption
+	{
+		int instance_id = 0;
+		std::vector<ManaColor> colors;
+		bool used = false;
+	};
+
+	struct EffectResolutionContext
+	{
+		int controller = 0;
+		Target target{};
+		Target secondary_target{};
+		int source_permanent_id = 0;
+		std::string source_label;
+		std::string target_card_id;
+		bool is_spell = false;
+		bool log_resolve = false;
+		bool skip_initial_target_check = false;
+	};
+
+	struct EffectSequenceResult
+	{
+		bool fizzled = false;
+		bool any_ran = false;
+	};
+
+	// Shared combat/damage lethal-assignment helper: returns 0 if the surviving
+	// blocker already has deathtouch damage marked or damage >= toughness
+	// (even when indestructible).
+	constexpr int lethal_damage_needed(
+		bool attacker_has_deathtouch,
+		int blocker_toughness,
+		int blocker_damage,
+		bool blocker_dt_marked) noexcept
+	{
+		if (blocker_dt_marked || blocker_damage >= blocker_toughness)
+		{
+			return 0;
+		}
+		if (attacker_has_deathtouch)
+		{
+			return 1;
+		}
+		return std::max(0, blocker_toughness - blocker_damage);
+	}
+
+	struct SnapshotEntry
+	{
+		const Permanent* perm = nullptr;
+		const CardDef* def = nullptr;
+		int power = 0;
+		int toughness = 0;
+		KeywordFlags keywords{};
+		int ward_cost = 0;
+		bool is_creature = false;
+		bool is_land = false;
+		bool is_equipment = false;
+		bool is_aura = false;
+	};
+
+	// Stack-scoped battlefield cache eliminating O(B^2 log C) catalog lookups
+	// and repeated static/attachment scans during SBA, combat, and AI evaluation.
+	struct BattlefieldSnapshot
+	{
+		static constexpr std::size_t inline_capacity = 32;
+
+		std::array<SnapshotEntry, inline_capacity> inline_entries{};
+		std::vector<SnapshotEntry> overflow_entries{};
+		std::size_t entry_count = 0;
+
+		static BattlefieldSnapshot build(
+			const MatchState& state,
+			const CardCatalog& catalog)
+		{
+			return build_excluding(state, catalog, {});
+		}
+
+		static BattlefieldSnapshot build_excluding(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			std::span<const int> excluded_ids);
+
+		std::span<const SnapshotEntry> entries() const noexcept
+		{
+			if (!this->overflow_entries.empty())
+			{
+				return this->overflow_entries;
+			}
+			return { this->inline_entries.data(), this->entry_count };
+		}
+
+		std::span<SnapshotEntry> mutable_entries() noexcept
+		{
+			if (!this->overflow_entries.empty())
+			{
+				return this->overflow_entries;
+			}
+			return { this->inline_entries.data(), this->entry_count };
+		}
+
+		const SnapshotEntry* find(int instance_id) const noexcept
+		{
+			for (const SnapshotEntry& entry : this->entries())
+			{
+				if (entry.perm->instance_id == instance_id)
+				{
+					return &entry;
+				}
+			}
+			return nullptr;
+		}
+
+		bool is_targetable_by(const SnapshotEntry& entry, int controller) const noexcept
+		{
+			if (entry.perm->controller == controller)
+			{
+				return true;
+			}
+			return !entry.keywords.has(Keyword::hexproof);
+		}
+
+		bool can_attack(const MatchState& state, const SnapshotEntry& entry) const noexcept
+		{
+			if (entry.perm->controller != state.active_player ||
+				entry.perm->tapped ||
+				!entry.is_creature)
+			{
+				return false;
+			}
+			if (entry.keywords.has(Keyword::defender) || entry.keywords.has(Keyword::cant_attack))
+			{
+				return false;
+			}
+			if (entry.perm->summoning_sick && !entry.keywords.has(Keyword::haste))
+			{
+				return false;
+			}
+			return true;
+		}
+
+		bool can_block_pair(
+			const SnapshotEntry& blocker,
+			const SnapshotEntry& attacker) const noexcept
+		{
+			if (blocker.perm->controller == attacker.perm->controller ||
+				blocker.perm->tapped ||
+				!blocker.is_creature ||
+				!attacker.is_creature)
+			{
+				return false;
+			}
+			if (blocker.keywords.has(Keyword::cant_block))
+			{
+				return false;
+			}
+			if (attacker.keywords.has(Keyword::flying) &&
+				!blocker.keywords.has(Keyword::flying) &&
+				!blocker.keywords.has(Keyword::reach))
+			{
+				return false;
+			}
+			return true;
+		}
+	};
+
+	// match_setup.cpp
+	int max_lands_per_turn(const MatchState& state) noexcept;
+	void perform_draw_step(MatchState& state, int player);
+	std::uint64_t next_random(std::uint64_t& state) noexcept;
+	void shuffle_deck(std::vector<std::string>& library, std::uint64_t& rng);
+	void validate_player_index(int player);
+	std::string player_label(int player);
+	std::string card_label(const CardCatalog& catalog, const std::string& card_id);
+	void append_log(MatchState& state, std::string entry);
+	void ensure_graveyard_ids(MatchState& state, int player);
+	int push_graveyard_card(MatchState& state, int player, std::string card_id);
+	std::string erase_graveyard_card(MatchState& state, int player, std::size_t index);
+	std::optional<std::size_t> find_graveyard_index_by_target(
+		const PlayerState& player,
+		int target_id) noexcept;
+	void clear_mana_pools(MatchState& state) noexcept;
+	void clear_combat(MatchState& state) noexcept;
+	bool contains_id(const std::vector<int>& ids, int id) noexcept;
+	bool is_priority_phase(const MatchState& state) noexcept;
+	bool is_in_priority_window(const MatchState& state) noexcept;
+	void try_finish_mulligan(MatchState& state) noexcept;
+
+	// match_queries.cpp
+	int saga_max_chapter(const CardDef& def) noexcept;
+	const SagaChapterDef* find_saga_chapter(const CardDef& def, int chapter) noexcept;
+	bool has_pending_saga_chapter(const MatchState& state, int permanent_id) noexcept;
+	PendingTrigger make_saga_pending_trigger(
+		const Permanent& perm,
+		const SagaChapterDef& ch);
+	std::vector<SpellEffect> mode_effects(const CardDef& def, int chosen_mode);
+	bool effects_contain_fight(const std::vector<SpellEffect>& eff_list) noexcept;
+	const SpellEffect* primary_targeted_effect_in_list(
+		const std::vector<SpellEffect>& eff_list) noexcept;
+	int count_friendly_creatures(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	bool is_basic_land_card(const CardDef& def) noexcept;
+	bool card_effects_contain_fight(const CardDef& card) noexcept;
+	EffectTarget resolve_effect_target(const SpellEffect& effect) noexcept;
+	bool is_aura_card(const CardDef& card) noexcept;
+	bool is_equipment_card(const CardDef& card) noexcept;
+	bool is_support_card(const CardDef& card) noexcept;
+	bool is_targetable_permanent_by(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const Permanent& perm) noexcept;
+	bool static_buff_applies(
+		const StaticBuffDef& buff,
+		int source_controller,
+		int source_instance_id,
+		const Permanent& target,
+		const CardDef& target_def) noexcept;
+	const SpellEffect* primary_targeted_effect(
+		const SpellEffect& single,
+		const std::vector<SpellEffect>& multi) noexcept;
+	SpellEffect aura_target_effect(const CardDef& card) noexcept;
+
+	// match_mana.cpp
+	std::array<int, mana_color_count> compute_future_demand(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	bool assign_colored_deficits(
+		std::vector<MultiColorLandOption>& lands,
+		std::array<int, mana_color_count>& deficits,
+		std::vector<PlannedLandTap>& out_chosen,
+		int& nodes_remaining);
+	std::optional<std::vector<PlannedLandTap>> plan_auto_tap_detailed(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const ManaCost& cost);
+	ManaCost effective_cast_cost_with_base(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const ManaCost& base_cost,
+		const Target& target,
+		const Target& secondary_target,
+		int chosen_x) noexcept;
+
+	// match_targeting.cpp
+	bool is_valid_effect_target_for_resolution(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const SpellEffect& effect,
+		const Target& target,
+		std::string_view expected_target_card_id) noexcept;
+	bool has_legal_effect_target(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const SpellEffect& effect) noexcept;
+
+	// match_effects.cpp
+	void collect_event_triggers_for_player(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		TriggerEvent event,
+		std::vector<TriggerSource>& out_triggers);
+	void collect_any_creature_dies_triggers(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		std::vector<TriggerSource>& out_triggers);
+	void grant_life(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int amount,
+		std::vector<TriggerSource>& out_triggers);
+	void enqueue_triggers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		const std::vector<TriggerSource>& sources);
+	void flush_pending_triggers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		bool pushed_any = false);
+	void execute_effect(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const SpellEffect& effect,
+		const Target& target,
+		int source_permanent_id,
+		const std::string& source_label,
+		std::vector<TriggerSource>& out_triggers,
+		const std::string& target_card_id = {},
+		const Target& secondary_target = {});
+	EffectSequenceResult resolve_effect_sequence(
+		MatchState& state,
+		const CardCatalog& catalog,
+		const std::vector<SpellEffect>& eff_list,
+		const EffectResolutionContext& ctx,
+		std::vector<TriggerSource>& out_triggers);
+
+	// match_stack.cpp
+	void move_spell_to_post_stack_zone(MatchState& state, const StackItem& item);
+	void move_spell_to_post_stack_zone_move(MatchState& state, StackItem& item);
+	void resolve_top_stack_item(MatchState& state, const CardCatalog& catalog);
+	void advance_active_player_sagas(MatchState& state, const CardCatalog& catalog);
+	void finish_cleanup_and_start_next_turn(MatchState& state, const CardCatalog& catalog);
+
+	// Reusable scratch storage for preview_combat_outcomes_with_snapshot() to avoid
+	// per-candidate heap allocations during AI combat search.
+	struct CombatPreviewScratch
+	{
+		struct SimCreature
+		{
+			int instance_id = 0;
+			int power = 0;
+			int toughness = 0;
+			int damage = 0;
+			bool dt_marked = false;
+			KeywordFlags keywords{};
+			bool dealt_fs = false;
+			bool dead = false;
+			int pending_damage = 0;
+			bool pending_dt = false;
+		};
+
+		struct AttackerGroup
+		{
+			std::size_t result_index = 0;
+			int attacker_id = 0;
+			bool was_blocked = false;
+			std::array<int, 2> inline_blockers{};
+			std::size_t inline_blocker_count = 0;
+			std::vector<int> overflow_blockers{};
+
+			void add_blocker(int id)
+			{
+				if (!this->overflow_blockers.empty())
+				{
+					this->overflow_blockers.push_back(id);
+					return;
+				}
+				if (this->inline_blocker_count < this->inline_blockers.size())
+				{
+					this->inline_blockers[this->inline_blocker_count++] = id;
+					return;
+				}
+				this->overflow_blockers.assign(
+					this->inline_blockers.begin(),
+					this->inline_blockers.end());
+				this->overflow_blockers.push_back(id);
+			}
+
+			std::span<const int> blocker_ids() const noexcept
+			{
+				if (!this->overflow_blockers.empty())
+				{
+					return this->overflow_blockers;
+				}
+				return { this->inline_blockers.data(), this->inline_blocker_count };
+			}
+		};
+
+		std::vector<SimCreature> sim_creatures;
+		std::vector<AttackerGroup> groups;
+		std::vector<int> dead_ids;
+		std::vector<SimCreature*> alive_blks;
+		BattlefieldSnapshot rebuilt_snap;
+
+		void reset() noexcept
+		{
+			this->sim_creatures.clear();
+			this->groups.clear();
+			this->dead_ids.clear();
+			this->alive_blks.clear();
+			this->rebuilt_snap.overflow_entries.clear();
+			this->rebuilt_snap.entry_count = 0;
+		}
+	};
+
+	// match_combat_sba.cpp
+	void preview_combat_outcomes_with_snapshot(
+		const MatchState& state,
+		const BattlefieldSnapshot& initial_snap,
+		const CardCatalog& catalog,
+		std::span<const int> attackers,
+		std::span<const BlockAssignment> blocks,
+		std::vector<CombatOutcomePreview>& out_results,
+		CombatPreviewScratch& scratch);
+	void preview_combat_outcomes_with_snapshot(
+		const MatchState& state,
+		const BattlefieldSnapshot& initial_snap,
+		const CardCatalog& catalog,
+		std::span<const int> attackers,
+		std::span<const BlockAssignment> blocks,
+		std::vector<CombatOutcomePreview>& out_results);
+	void resolve_combat_damage_step(
+		MatchState& state,
+		const CardCatalog& catalog,
+		bool first_strike_step);
+	bool any_combat_creature_has_first_strike(
+		const MatchState& state,
+		const CardCatalog& catalog) noexcept;
+	bool active_player_has_attacker(
+		const MatchState& state,
+		const CardCatalog& catalog) noexcept;
+	bool defender_has_legal_blocker(
+		const MatchState& state,
+		const CardCatalog& catalog) noexcept;
+}

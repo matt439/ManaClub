@@ -10,6 +10,7 @@ endforeach()
 
 set(_hash_files
     "${SW_INPUT}"
+    "${BUILD_DIR}/ManaClub.html"
     "${BUILD_DIR}/ManaClub.js"
     "${BUILD_DIR}/ManaClub.wasm"
     "${BUILD_DIR}/ManaClub.data"

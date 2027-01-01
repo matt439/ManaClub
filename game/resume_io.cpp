@@ -2,13 +2,17 @@
 
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
+#include "engine/core/file_path.h"
+#include "rules/catalog.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,6 +23,180 @@ namespace manaclub::game
 {
 	namespace
 	{
+		constexpr std::size_t k_read_chunk_size = 64u * 1024u;
+		constexpr std::size_t k_max_array_items = 4096u;
+		constexpr std::size_t k_max_battlefield_parse_items = 1024u;
+		constexpr std::size_t k_max_rounds = 64u;
+		constexpr std::size_t k_max_deck_entries = 1024u;
+
+		void check_json_depth_and_size(
+			std::string_view text,
+			std::string_view source_name,
+			std::size_t max_bytes,
+			std::size_t max_depth)
+		{
+			if (text.size() > max_bytes)
+			{
+				throw std::runtime_error(
+					"'" + std::string(source_name) + "': JSON size " +
+					std::to_string(text.size()) + " bytes exceeds limit of " +
+					std::to_string(max_bytes) + " bytes.");
+			}
+
+			std::size_t depth = 0;
+			bool in_string = false;
+			bool escaped = false;
+			for (const char ch : text)
+			{
+				if (in_string)
+				{
+					if (escaped)
+					{
+						escaped = false;
+					}
+					else if (ch == '\\')
+					{
+						escaped = true;
+					}
+					else if (ch == '"')
+					{
+						in_string = false;
+					}
+					continue;
+				}
+				if (ch == '"')
+				{
+					in_string = true;
+				}
+				else if (ch == '{' || ch == '[')
+				{
+					++depth;
+					if (depth > max_depth)
+					{
+						throw std::runtime_error(
+							"'" + std::string(source_name) +
+							"': JSON nesting depth exceeds limit of " +
+							std::to_string(max_depth) + ".");
+					}
+				}
+				else if (ch == '}' || ch == ']')
+				{
+					if (depth > 0)
+					{
+						--depth;
+					}
+				}
+			}
+		}
+
+		void require_element_limit(
+			const labrador::JsonValue& node,
+			std::size_t count,
+			std::size_t limit,
+			std::string_view label)
+		{
+			if (count > limit)
+			{
+				throw std::runtime_error(
+					node.where() + ": " + std::string(label) + " count " +
+					std::to_string(count) + " exceeds limit of " +
+					std::to_string(limit) + ".");
+			}
+		}
+
+		labrador::JsonDocument read_json_file_bounded(
+			const std::string& path,
+			std::size_t max_bytes,
+			std::size_t max_depth,
+			std::string* out_raw = nullptr)
+		{
+			const std::filesystem::path native = labrador::path_from_utf8(path);
+			std::error_code status_ec;
+			const std::filesystem::file_status sym_status =
+				std::filesystem::symlink_status(native, status_ec);
+			if (!status_ec && sym_status.type() == std::filesystem::file_type::symlink)
+			{
+				throw std::runtime_error("read_json_file - symlink is not permitted: '" + path + "'");
+			}
+			if (!status_ec && sym_status.type() == std::filesystem::file_type::directory)
+			{
+				throw std::runtime_error("read_json_file - '" + path + "' is a directory");
+			}
+			if (!status_ec &&
+				sym_status.type() != std::filesystem::file_type::not_found &&
+				sym_status.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + path + "' is not a regular file");
+			}
+
+			std::ifstream file(native, std::ios::binary);
+			if (!file)
+			{
+				throw std::runtime_error("read_json_file - cannot open '" + path + "'");
+			}
+
+			std::string text;
+			std::vector<char> chunk(k_read_chunk_size);
+			while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
+				file.gcount() > 0)
+			{
+				const std::size_t got = static_cast<std::size_t>(file.gcount());
+				if (got > max_bytes || text.size() > max_bytes - got)
+				{
+					throw std::runtime_error(
+						"'" + path + "': JSON size exceeds limit of " +
+						std::to_string(max_bytes) + " bytes.");
+				}
+				text.append(chunk.data(), got);
+			}
+			if (file.bad() || !file.eof())
+			{
+				throw std::runtime_error("read_json_file - read error in '" + path + "'");
+			}
+
+			check_json_depth_and_size(text, path, max_bytes, max_depth);
+			labrador::JsonDocument doc = labrador::parse_json(text, path);
+			if (out_raw != nullptr)
+			{
+				*out_raw = std::move(text);
+			}
+			return doc;
+		}
+
+		std::string backup_path_for(const std::string& path)
+		{
+			return path + ".bak";
+		}
+
+		bool is_valid_duel_modifier(rules::DuelModifier modifier) noexcept
+		{
+			switch (modifier)
+			{
+			case rules::DuelModifier::none:
+			case rules::DuelModifier::pauper:
+			case rules::DuelModifier::singleton:
+			case rules::DuelModifier::turbo_mana:
+			case rules::DuelModifier::fast_start:
+			case rules::DuelModifier::emblem_power:
+			case rules::DuelModifier::emblem_draw:
+				return true;
+			}
+			return false;
+		}
+
+		bool is_valid_ai_difficulty(rules::AiDifficulty difficulty) noexcept
+		{
+			switch (difficulty)
+			{
+			case rules::AiDifficulty::rookie:
+			case rules::AiDifficulty::veteran:
+			case rules::AiDifficulty::master:
+				return true;
+			}
+			return false;
+		}
+
 		std::string_view to_string(rules::TargetKind kind) noexcept
 		{
 			switch (kind)
@@ -153,6 +331,7 @@ namespace manaclub::game
 			const char* key_name)
 		{
 			const labrador::JsonValue arr = node.array(key_name);
+			require_element_limit(arr, arr.size(), k_max_array_items, key_name);
 			std::vector<std::string> result;
 			result.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
@@ -164,6 +343,7 @@ namespace manaclub::game
 
 		std::vector<std::string> read_string_array_node(const labrador::JsonValue& arr)
 		{
+			require_element_limit(arr, arr.size(), k_max_array_items, "card_array");
 			std::vector<std::string> result;
 			result.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
@@ -192,6 +372,7 @@ namespace manaclub::game
 			const char* key_name)
 		{
 			const labrador::JsonValue arr = node.array(key_name);
+			require_element_limit(arr, arr.size(), k_max_array_items, key_name);
 			std::vector<int> result;
 			result.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
@@ -255,6 +436,7 @@ namespace manaclub::game
 			const char* key_name)
 		{
 			const labrador::JsonValue arr = node.array(key_name);
+			require_element_limit(arr, arr.size(), k_max_array_items, key_name);
 			std::vector<rules::ManaColor> result;
 			result.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
@@ -390,6 +572,7 @@ namespace manaclub::game
 			const char* key_name)
 		{
 			const labrador::JsonValue arr = node.array(key_name);
+			require_element_limit(arr, arr.size(), k_max_array_items, key_name);
 			std::vector<rules::SpellEffect> result;
 			result.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
@@ -632,20 +815,61 @@ namespace manaclub::game
 			writer.key("player");
 			writer.integer(static_cast<std::int64_t>(fetch.player));
 			write_color_array(writer, "available_colors", fetch.available_colors);
+			write_effect_array(writer, "after_effects", fetch.after_effects);
+			writer.key("after_target");
+			write_target(writer, fetch.after_target);
+			writer.key("after_secondary_target");
+			write_target(writer, fetch.after_secondary_target);
+			writer.key("after_source_permanent_id");
+			writer.integer(static_cast<std::int64_t>(fetch.after_source_permanent_id));
+			writer.key("after_source_label");
+			writer.string(fetch.after_source_label);
+			writer.key("after_target_card_id");
+			writer.string(fetch.after_target_card_id);
 			writer.end_object();
 		}
 
 		rules::PendingLandFetch read_pending_land_fetch(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 2> allowed = {
+			constexpr std::array<std::string_view, 8> allowed = {
 				"player",
 				"available_colors",
+				"after_effects",
+				"after_target",
+				"after_secondary_target",
+				"after_source_permanent_id",
+				"after_source_label",
+				"after_target_card_id",
 			};
 			node.reject_unknown_keys(allowed);
 
 			rules::PendingLandFetch fetch;
 			fetch.player = node.integer("player");
 			fetch.available_colors = read_color_array(node, "available_colors");
+			if (node.has("after_effects"))
+			{
+				fetch.after_effects = read_effect_array(node, "after_effects");
+			}
+			if (node.has("after_target"))
+			{
+				fetch.after_target = read_target(node.object("after_target"));
+			}
+			if (node.has("after_secondary_target"))
+			{
+				fetch.after_secondary_target = read_target(node.object("after_secondary_target"));
+			}
+			if (node.has("after_source_permanent_id"))
+			{
+				fetch.after_source_permanent_id = node.integer("after_source_permanent_id");
+			}
+			if (node.has("after_source_label"))
+			{
+				fetch.after_source_label = node.string("after_source_label");
+			}
+			if (node.has("after_target_card_id"))
+			{
+				fetch.after_target_card_id = node.string("after_target_card_id");
+			}
 			return fetch;
 		}
 
@@ -693,6 +917,7 @@ namespace manaclub::game
 			rules::CombatState combat;
 			combat.attackers = read_int_array(node, "attackers");
 			const labrador::JsonValue blocks_arr = node.array("blocks");
+			require_element_limit(blocks_arr, blocks_arr.size(), k_max_array_items, "blocks");
 			combat.blocks.reserve(blocks_arr.size());
 			for (std::size_t i = 0; i < blocks_arr.size(); ++i)
 			{
@@ -794,6 +1019,10 @@ namespace manaclub::game
 			write_string_array(writer, "library", player.library);
 			write_string_array(writer, "hand", player.hand);
 			write_string_array(writer, "graveyard", player.graveyard);
+			if (!player.graveyard_ids.empty())
+			{
+				write_int_array(writer, "graveyard_ids", player.graveyard_ids);
+			}
 			write_string_array(writer, "exile", player.exile);
 			writer.key("mana_pool");
 			write_mana_pool(writer, player.mana_pool);
@@ -814,11 +1043,12 @@ namespace manaclub::game
 
 		rules::PlayerState read_player_state(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 13> allowed = {
+			constexpr std::array<std::string_view, 14> allowed = {
 				"life",
 				"library",
 				"hand",
 				"graveyard",
+				"graveyard_ids",
 				"exile",
 				"mana_pool",
 				"lands_played_this_turn",
@@ -836,6 +1066,10 @@ namespace manaclub::game
 			player.library = read_string_array(node, "library");
 			player.hand = read_string_array(node, "hand");
 			player.graveyard = read_string_array(node, "graveyard");
+			if (node.has("graveyard_ids"))
+			{
+				player.graveyard_ids = read_int_array(node, "graveyard_ids");
+			}
 			player.exile = read_string_array(node, "exile");
 			player.mana_pool = read_mana_pool(node.object("mana_pool"));
 			player.lands_played_this_turn = node.integer("lands_played_this_turn");
@@ -1000,6 +1234,7 @@ namespace manaclub::game
 			}
 
 			const labrador::JsonValue bf_arr = node.array("battlefield");
+			require_element_limit(bf_arr, bf_arr.size(), k_max_battlefield_parse_items, "battlefield");
 			state.battlefield.reserve(bf_arr.size());
 			for (std::size_t i = 0; i < bf_arr.size(); ++i)
 			{
@@ -1007,6 +1242,7 @@ namespace manaclub::game
 			}
 
 			const labrador::JsonValue stack_arr = node.array("stack");
+			require_element_limit(stack_arr, stack_arr.size(), k_max_array_items, "stack");
 			state.stack.reserve(stack_arr.size());
 			for (std::size_t i = 0; i < stack_arr.size(); ++i)
 			{
@@ -1014,6 +1250,7 @@ namespace manaclub::game
 			}
 
 			const labrador::JsonValue trig_arr = node.array("pending_triggers");
+			require_element_limit(trig_arr, trig_arr.size(), k_max_array_items, "pending_triggers");
 			state.pending_triggers.reserve(trig_arr.size());
 			for (std::size_t i = 0; i < trig_arr.size(); ++i)
 			{
@@ -1351,6 +1588,7 @@ namespace manaclub::game
 			run.current_packs = read_seat_card_arrays(node, "current_packs");
 
 			const labrador::JsonValue deck_arr = node.array("player_deck");
+			require_element_limit(deck_arr, deck_arr.size(), k_max_deck_entries, "player_deck");
 			run.player_deck.reserve(deck_arr.size());
 			for (std::size_t i = 0; i < deck_arr.size(); ++i)
 			{
@@ -1363,6 +1601,7 @@ namespace manaclub::game
 			}
 
 			const labrador::JsonValue rounds_arr = node.array("rounds");
+			require_element_limit(rounds_arr, rounds_arr.size(), k_max_rounds, "rounds");
 			run.rounds.reserve(rounds_arr.size());
 			for (std::size_t i = 0; i < rounds_arr.size(); ++i)
 			{
@@ -1387,14 +1626,111 @@ namespace manaclub::game
 			return run;
 		}
 
-		ResumeSnapshot parse_resume_root(const labrador::JsonValue& root)
+		void write_tournament_bracket(
+			labrador::JsonWriter& writer,
+			const world::TournamentBracket& bracket)
+		{
+			writer.begin_object();
+			writer.key("seed");
+			writer.uinteger(bracket.seed);
+			writer.key("rounds");
+			writer.begin_array();
+			for (const world::TournamentMatchup& round : bracket.rounds)
+			{
+				writer.begin_object();
+				writer.key("round_index");
+				writer.integer(static_cast<std::int64_t>(round.round_index));
+				writer.key("club_id");
+				writer.string(round.club_id);
+				writer.key("npc_id");
+				writer.string(round.npc_id);
+				writer.key("npc_name");
+				writer.string(round.npc_name);
+				writer.key("npc_title");
+				writer.string(round.npc_title);
+				writer.key("portrait");
+				writer.string(round.portrait);
+				writer.key("deck_id");
+				writer.string(round.deck_id);
+				writer.key("ai_tier");
+				writer.string(rules::to_string(round.ai_tier));
+				writer.key("reward_currency");
+				writer.integer(static_cast<std::int64_t>(round.reward_currency));
+				writer.key("is_final");
+				writer.boolean(round.is_final);
+				writer.end_object();
+			}
+			writer.end_array();
+			writer.key("current_round");
+			writer.integer(static_cast<std::int64_t>(bracket.current_round));
+			writer.key("finished");
+			writer.boolean(bracket.finished);
+			writer.key("won");
+			writer.boolean(bracket.won);
+			writer.end_object();
+		}
+
+		world::TournamentBracket read_tournament_bracket(const labrador::JsonValue& node)
 		{
 			constexpr std::array<std::string_view, 5> allowed = {
+				"seed",
+				"rounds",
+				"current_round",
+				"finished",
+				"won",
+			};
+			constexpr std::array<std::string_view, 10> round_allowed = {
+				"round_index",
+				"club_id",
+				"npc_id",
+				"npc_name",
+				"npc_title",
+				"portrait",
+				"deck_id",
+				"ai_tier",
+				"reward_currency",
+				"is_final",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::TournamentBracket bracket;
+			bracket.seed = node.uinteger64("seed");
+			const labrador::JsonValue rounds_arr = node.array("rounds");
+			require_element_limit(rounds_arr, rounds_arr.size(), k_max_rounds, "tournament.rounds");
+			bracket.rounds.reserve(rounds_arr.size());
+			for (std::size_t i = 0; i < rounds_arr.size(); ++i)
+			{
+				const labrador::JsonValue rnode = rounds_arr.at(i);
+				rnode.reject_unknown_keys(round_allowed);
+				world::TournamentMatchup round;
+				round.round_index = rnode.integer("round_index");
+				round.club_id = rnode.string("club_id");
+				round.npc_id = rnode.string("npc_id");
+				round.npc_name = rnode.string("npc_name");
+				round.npc_title = rnode.string("npc_title");
+				round.portrait = rnode.string("portrait");
+				round.deck_id = rnode.string("deck_id");
+				round.ai_tier = parse_enum_field(rnode, "ai_tier", rules::parse_ai_difficulty);
+				round.reward_currency = rnode.integer("reward_currency");
+				round.is_final = rnode.boolean("is_final");
+				bracket.rounds.push_back(std::move(round));
+			}
+			bracket.current_round = node.integer("current_round");
+			bracket.finished = node.boolean("finished");
+			bracket.won = node.boolean("won");
+			return bracket;
+		}
+
+		ResumeSnapshot parse_resume_root(const labrador::JsonValue& root)
+		{
+			constexpr std::array<std::string_view, 7> allowed = {
 				"schema_version",
 				"pack_id",
 				"duel_context",
 				"match_state",
 				"limited_run",
+				"tournament",
+				"cup_modifier",
 			};
 
 			ResumeSnapshot snapshot;
@@ -1421,7 +1757,48 @@ namespace manaclub::game
 			{
 				snapshot.limited_run = read_limited_run(root.object("limited_run"));
 			}
+			if (root.has("tournament"))
+			{
+				snapshot.tournament = read_tournament_bracket(root.object("tournament"));
+			}
+			if (root.has("cup_modifier"))
+			{
+				snapshot.cup_modifier =
+					parse_enum_field(root, "cup_modifier", rules::parse_duel_modifier);
+			}
 			return snapshot;
+		}
+
+		void rotate_verified_resume_backup(
+			const std::string& path,
+			std::string_view expected_pack_id)
+		{
+			const std::filesystem::path native = labrador::path_from_utf8(path);
+			std::error_code ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec || st.type() != std::filesystem::file_type::regular)
+			{
+				return;
+			}
+			try
+			{
+				std::string existing_text;
+				const labrador::JsonDocument existing_doc = read_json_file_bounded(
+					path, max_resume_json_bytes, max_resume_json_nesting_depth, &existing_text);
+				const ResumeSnapshot existing = parse_resume_root(existing_doc.root());
+				if (existing.schema_version != current_resume_schema_version ||
+					existing.pack_id != expected_pack_id)
+				{
+					return;
+				}
+				const std::string bak_path = backup_path_for(path);
+				labrador::write_json_file(bak_path.c_str(), existing_text);
+			}
+			catch (const std::exception&)
+			{
+				// Never overwrite a valid .bak with corrupt or outdated resume data.
+			}
 		}
 
 		void require_card(
@@ -1495,6 +1872,13 @@ namespace manaclub::game
 
 	std::string resume_snapshot_path(std::string_view pack_id)
 	{
+		if (!world::is_valid_slug(pack_id))
+		{
+			throw std::runtime_error(
+				"Invalid resume pack_id '" + std::string(pack_id) +
+				"': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+				std::to_string(world::max_slug_length) + " chars).");
+		}
 		const std::string dir = labrador::user_save_directory("ManaClub");
 		return dir + "resume_" + std::string(pack_id) + ".json";
 	}
@@ -1522,6 +1906,17 @@ namespace manaclub::game
 			writer.key("limited_run");
 			write_limited_run(writer, *snapshot.limited_run);
 		}
+		if (snapshot.tournament.has_value())
+		{
+			writer.key("tournament");
+			write_tournament_bracket(writer, *snapshot.tournament);
+		}
+		if (snapshot.cup_modifier != rules::DuelModifier::none ||
+			snapshot.tournament.has_value())
+		{
+			writer.key("cup_modifier");
+			writer.string(rules::to_string(snapshot.cup_modifier));
+		}
 		writer.end_object();
 		return writer.finish();
 	}
@@ -1530,6 +1925,8 @@ namespace manaclub::game
 		std::string_view json,
 		std::string_view source_name)
 	{
+		check_json_depth_and_size(
+			json, source_name, max_resume_json_bytes, max_resume_json_nesting_depth);
 		const labrador::JsonDocument doc =
 			labrador::parse_json(json, std::string(source_name));
 		return parse_resume_root(doc.root());
@@ -1552,10 +1949,49 @@ namespace manaclub::game
 				"Resume snapshot field 'pack_id' is '" + snapshot.pack_id +
 				"', which does not match active pack '" + pack.id + "'.");
 		}
+		if (!is_valid_duel_modifier(snapshot.cup_modifier))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'cup_modifier' has invalid modifier value " +
+				std::to_string(static_cast<int>(snapshot.cup_modifier)) + ".");
+		}
 
 		if (snapshot.duel_context.has_value())
 		{
 			const DuelResumeContext& ctx = *snapshot.duel_context;
+			if (!is_valid_ai_difficulty(ctx.ai_tier))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'duel_context.ai_tier' has invalid value.");
+			}
+			if (!ctx.club_id.empty())
+			{
+				const world::ClubDef* club = world::find_club(pack, ctx.club_id);
+				if (club == nullptr)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'duel_context.club_id' references unknown club_id '" +
+						ctx.club_id + "' for pack '" + pack.id + "'.");
+				}
+				if (!ctx.npc.id.empty() && ctx.kind == DuelResumeKind::campaign)
+				{
+					bool found_npc = false;
+					for (const world::NpcDef& npc : club->npcs)
+					{
+						if (npc.id == ctx.npc.id)
+						{
+							found_npc = true;
+							break;
+						}
+					}
+					if (!found_npc)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field 'duel_context.npc.id' references unknown npc_id '" +
+							ctx.npc.id + "' in club '" + ctx.club_id + "'.");
+					}
+				}
+			}
 			validate_card_list(pack, ctx.player_deck_cards, "duel_context.player_deck_cards");
 			validate_card_list(pack, ctx.opp_deck_cards, "duel_context.opp_deck_cards");
 		}
@@ -1570,30 +2006,315 @@ namespace manaclub::game
 			{
 				require_player_index(*state.winner, "match_state.winner");
 			}
+			if (state.turn_number < 1)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.turn_number' must be >= 1 (got " +
+					std::to_string(state.turn_number) + ").");
+			}
+			if (state.max_creature_slots < 1)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.max_creature_slots' must be >= 1 (got " +
+					std::to_string(state.max_creature_slots) + ").");
+			}
+			if (state.max_support_slots < 1)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.max_support_slots' must be >= 1 (got " +
+					std::to_string(state.max_support_slots) + ").");
+			}
+			if (static_cast<int>(state.battlefield.size()) > rules::max_battlefield_permanents)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.battlefield' size " +
+					std::to_string(state.battlefield.size()) + " exceeds limit of " +
+					std::to_string(rules::max_battlefield_permanents) + ".");
+			}
+			if (!is_valid_duel_modifier(state.modifier))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.modifier' has invalid modifier value.");
+			}
+
+			int max_instance_id_used = 0;
+			int max_stack_id_used = 0;
+			auto validate_target = [](const rules::Target& t, const std::string& field)
+			{
+				switch (t.kind)
+				{
+				case rules::TargetKind::none:
+					break;
+				case rules::TargetKind::player:
+					if (t.id != 0 && t.id != 1)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + field + "' player id must be 0 or 1 (got " +
+							std::to_string(t.id) + ").");
+					}
+					break;
+				case rules::TargetKind::permanent:
+				case rules::TargetKind::stack_item:
+					if (t.id <= 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + field + "' id must be > 0 (got " +
+							std::to_string(t.id) + ").");
+					}
+					break;
+				case rules::TargetKind::graveyard_card:
+					if (t.id < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + field + "' graveyard id must be >= 0 (got " +
+							std::to_string(t.id) + ").");
+					}
+					break;
+				}
+			};
 
 			for (std::size_t p = 0; p < state.players.size(); ++p)
 			{
 				const std::string prefix = "match_state.players[" + std::to_string(p) + "]";
 				const rules::PlayerState& player = state.players[p];
+				if (player.life < -10000 || player.life > 10000)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".life' is out of valid range (got " +
+						std::to_string(player.life) + ").");
+				}
+				if (player.lands_played_this_turn < 0 ||
+					player.mulligans_taken < 0 ||
+					player.bottom_cards_needed < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + "' has negative turn/mulligan counter.");
+				}
+				if (player.mana_pool.colorless < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".mana_pool.colorless' must be >= 0.");
+				}
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if (player.mana_pool.colored[c] < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + prefix + ".mana_pool.colored[" +
+							std::to_string(c) + "]' must be >= 0.");
+					}
+				}
 				validate_card_list(pack, player.library, prefix + ".library");
 				validate_card_list(pack, player.hand, prefix + ".hand");
 				validate_card_list(pack, player.graveyard, prefix + ".graveyard");
 				validate_card_list(pack, player.exile, prefix + ".exile");
+				if (!player.graveyard_ids.empty())
+				{
+					if (player.graveyard_ids.size() != player.graveyard.size())
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + prefix +
+							".graveyard_ids' length does not match graveyard length.");
+					}
+					std::set<int> gy_id_set;
+					for (std::size_t gi = 0; gi < player.graveyard_ids.size(); ++gi)
+					{
+						const int gid = player.graveyard_ids[gi];
+						if (gid <= 0)
+						{
+							throw std::runtime_error(
+								"Resume snapshot field '" + prefix + ".graveyard_ids[" +
+								std::to_string(gi) + "]' must be > 0.");
+						}
+						if (!gy_id_set.insert(gid).second)
+						{
+							throw std::runtime_error(
+								"Resume snapshot field '" + prefix + ".graveyard_ids[" +
+								std::to_string(gi) + "]' duplicates id " + std::to_string(gid) + ".");
+						}
+						max_instance_id_used = std::max(max_instance_id_used, gid);
+					}
+				}
 			}
 
+			std::set<int> perm_ids;
 			for (std::size_t i = 0; i < state.battlefield.size(); ++i)
 			{
 				const std::string prefix = "match_state.battlefield[" + std::to_string(i) + "]";
 				const rules::Permanent& perm = state.battlefield[i];
 				require_player_index(perm.controller, prefix + ".controller");
 				require_card(pack, perm.card_id, prefix + ".card_id");
+				if (perm.instance_id <= 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".instance_id' must be > 0 (got " +
+						std::to_string(perm.instance_id) + ").");
+				}
+				if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + "' has negative damage or counter value.");
+				}
+				if (!perm_ids.insert(perm.instance_id).second)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".instance_id' duplicates instance_id " +
+						std::to_string(perm.instance_id) + ".");
+				}
+				max_instance_id_used = std::max(max_instance_id_used, perm.instance_id);
+			}
+			if (state.next_instance_id <= max_instance_id_used)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.next_instance_id' (" +
+					std::to_string(state.next_instance_id) + ") must be > max used id (" +
+					std::to_string(max_instance_id_used) + ").");
 			}
 
+			for (std::size_t i = 0; i < state.battlefield.size(); ++i)
+			{
+				const rules::Permanent& perm = state.battlefield[i];
+				if (perm.attached_to != 0 &&
+					(perm.attached_to == perm.instance_id || !perm_ids.contains(perm.attached_to)))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.battlefield[" + std::to_string(i) +
+						"].attached_to' references invalid permanent id " +
+						std::to_string(perm.attached_to) + ".");
+				}
+			}
+
+			const rules::CardCatalog catalog(pack.cards);
+			for (int p = 0; p < 2; ++p)
+			{
+				const int creature_slots = rules::occupied_creature_slots(state, catalog, p);
+				if (creature_slots > state.max_creature_slots)
+				{
+					throw std::runtime_error(
+						"Resume snapshot player " + std::to_string(p) + " occupies " +
+						std::to_string(creature_slots) + " creature slots (limit " +
+						std::to_string(state.max_creature_slots) + ").");
+				}
+				const int support_slots = rules::occupied_support_slots(state, catalog, p);
+				if (support_slots > state.max_support_slots)
+				{
+					throw std::runtime_error(
+						"Resume snapshot player " + std::to_string(p) + " occupies " +
+						std::to_string(support_slots) + " support slots (limit " +
+						std::to_string(state.max_support_slots) + ").");
+				}
+			}
+
+			std::set<int> attacker_ids;
+			for (std::size_t i = 0; i < state.combat.attackers.size(); ++i)
+			{
+				const int id = state.combat.attackers[i];
+				const rules::Permanent* atk = rules::find_permanent(state, id);
+				if (atk == nullptr)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+						"]' references unknown permanent id " + std::to_string(id) + ".");
+				}
+				if (atk->controller != state.active_player)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+						"]' references permanent not controlled by active player.");
+				}
+				if (!attacker_ids.insert(id).second)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+						"]' duplicates permanent id " + std::to_string(id) + ".");
+				}
+			}
+			for (std::size_t i = 0; i < state.combat.blocked_attackers.size(); ++i)
+			{
+				const int id = state.combat.blocked_attackers[i];
+				if (!perm_ids.contains(id) || !attacker_ids.contains(id))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.combat.blocked_attackers[" +
+						std::to_string(i) + "]' references non-attacker permanent id " +
+						std::to_string(id) + ".");
+				}
+			}
+			for (std::size_t i = 0; i < state.combat.dealt_first_strike.size(); ++i)
+			{
+				const int id = state.combat.dealt_first_strike[i];
+				if (!perm_ids.contains(id))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.combat.dealt_first_strike[" +
+						std::to_string(i) + "]' references unknown permanent id " +
+						std::to_string(id) + ".");
+				}
+			}
+			std::set<int> blocker_ids;
+			for (std::size_t i = 0; i < state.combat.blocks.size(); ++i)
+			{
+				const rules::BlockAssignment& block = state.combat.blocks[i];
+				const std::string prefix = "match_state.combat.blocks[" + std::to_string(i) + "]";
+				const rules::Permanent* blk = rules::find_permanent(state, block.blocker_id);
+				if (blk == nullptr)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".blocker_id' references unknown permanent id " +
+						std::to_string(block.blocker_id) + ".");
+				}
+				if (blk->controller != 1 - state.active_player)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix +
+						".blocker_id' references permanent not controlled by defending player.");
+				}
+				if (!blocker_ids.insert(block.blocker_id).second)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".blocker_id' duplicates blocker id " +
+						std::to_string(block.blocker_id) + ".");
+				}
+				if (!perm_ids.contains(block.attacker_id) || !attacker_ids.contains(block.attacker_id))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".attacker_id' references non-attacker permanent id " +
+						std::to_string(block.attacker_id) + ".");
+				}
+				if (block.blocker_id == block.attacker_id)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + "' references the same permanent " +
+						std::to_string(block.blocker_id) + " as blocker and attacker.");
+				}
+			}
+
+			std::set<int> stack_ids;
 			for (std::size_t i = 0; i < state.stack.size(); ++i)
 			{
 				const std::string prefix = "match_state.stack[" + std::to_string(i) + "]";
 				const rules::StackItem& item = state.stack[i];
 				require_player_index(item.controller, prefix + ".controller");
+				if (item.stack_id <= 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".stack_id' must be > 0 (got " +
+						std::to_string(item.stack_id) + ").");
+				}
+				if (item.source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+				}
+				if (!stack_ids.insert(item.stack_id).second)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".stack_id' duplicates stack_id " +
+						std::to_string(item.stack_id) + ".");
+				}
+				max_stack_id_used = std::max(max_stack_id_used, item.stack_id);
+				validate_target(item.target, prefix + ".target");
+				validate_target(item.secondary_target, prefix + ".secondary_target");
 				require_optional_card(pack, item.card_id, prefix + ".card_id");
 				require_optional_card(pack, item.target_card_id, prefix + ".target_card_id");
 				require_optional_card(
@@ -1608,12 +2329,24 @@ namespace manaclub::game
 						prefix + ".extra_effects[" + std::to_string(j) + "].token_card_id");
 				}
 			}
+			if (state.next_stack_id <= max_stack_id_used)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.next_stack_id' (" +
+					std::to_string(state.next_stack_id) + ") must be > max used stack_id (" +
+					std::to_string(max_stack_id_used) + ").");
+			}
 
 			for (std::size_t i = 0; i < state.pending_triggers.size(); ++i)
 			{
 				const std::string prefix = "match_state.pending_triggers[" + std::to_string(i) + "]";
 				const rules::PendingTrigger& trig = state.pending_triggers[i];
 				require_player_index(trig.controller, prefix + ".controller");
+				if (trig.source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+				}
 				require_optional_card(pack, trig.source_card_id, prefix + ".source_card_id");
 				require_optional_card(
 					pack,
@@ -1632,6 +2365,13 @@ namespace manaclub::game
 			{
 				const rules::PendingScry& scry = *state.pending_scry;
 				require_player_index(scry.player, "match_state.pending_scry.player");
+				if (scry.after_source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_scry.after_source_permanent_id' must be >= 0.");
+				}
+				validate_target(scry.after_target, "match_state.pending_scry.after_target");
+				validate_target(scry.after_secondary_target, "match_state.pending_scry.after_secondary_target");
 				validate_card_list(pack, scry.cards, "match_state.pending_scry.cards");
 				require_optional_card(
 					pack,
@@ -1652,6 +2392,12 @@ namespace manaclub::game
 				require_player_index(
 					state.pending_discard->player,
 					"match_state.pending_discard.player");
+				if (state.pending_discard->remaining <= 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_discard.remaining' must be > 0 (got " +
+						std::to_string(state.pending_discard->remaining) + ").");
+				}
 			}
 
 			if (state.pending_sacrifice.has_value())
@@ -1669,17 +2415,37 @@ namespace manaclub::game
 
 			if (state.pending_land_fetch.has_value())
 			{
+				const rules::PendingLandFetch& fetch = *state.pending_land_fetch;
 				require_player_index(
-					state.pending_land_fetch->player,
+					fetch.player,
 					"match_state.pending_land_fetch.player");
-				if (state.pending_land_fetch->available_colors.empty())
+				if (fetch.after_source_permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_land_fetch.after_source_permanent_id' must be >= 0.");
+				}
+				validate_target(fetch.after_target, "match_state.pending_land_fetch.after_target");
+				validate_target(fetch.after_secondary_target, "match_state.pending_land_fetch.after_secondary_target");
+				require_optional_card(
+					pack,
+					fetch.after_target_card_id,
+					"match_state.pending_land_fetch.after_target_card_id");
+				for (std::size_t j = 0; j < fetch.after_effects.size(); ++j)
+				{
+					require_optional_card(
+						pack,
+						fetch.after_effects[j].token_card_id,
+						"match_state.pending_land_fetch.after_effects[" + std::to_string(j) +
+							"].token_card_id");
+				}
+				if (fetch.available_colors.empty())
 				{
 					throw std::runtime_error(
 						"Resume snapshot field 'match_state.pending_land_fetch.available_colors' must not be empty.");
 				}
 				const auto& lib =
-					state.players[static_cast<std::size_t>(state.pending_land_fetch->player)].library;
-				for (const rules::ManaColor color : state.pending_land_fetch->available_colors)
+					state.players[static_cast<std::size_t>(fetch.player)].library;
+				for (const rules::ManaColor color : fetch.available_colors)
 				{
 					bool has_match = false;
 					for (const std::string& cid : lib)
@@ -1737,13 +2503,179 @@ namespace manaclub::game
 					run.rounds[r].deck,
 					"limited_run.rounds[" + std::to_string(r) + "].deck");
 			}
+			if (run.wins < 0 || run.losses < 0 ||
+				static_cast<std::size_t>(run.wins) > run.rounds.size() ||
+				static_cast<std::size_t>(run.losses) > run.rounds.size() ||
+				static_cast<std::size_t>(run.wins + run.losses) > run.rounds.size())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'limited_run' has invalid wins/losses (" +
+					std::to_string(run.wins) + "/" + std::to_string(run.losses) +
+					" for " + std::to_string(run.rounds.size()) + " rounds).");
+			}
+			if (run.stage == world::LimitedStage::deck_building)
+			{
+				if (run.current_round < 0 ||
+					static_cast<std::size_t>(run.current_round) > run.rounds.size())
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.current_round' is " +
+						std::to_string(run.current_round) + " (out of range for " +
+						std::to_string(run.rounds.size()) + " rounds).");
+				}
+			}
+			if (run.stage == world::LimitedStage::drafting)
+			{
+				if (run.pack_index < 0 || run.pack_index >= world::draft_pack_count)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.pack_index' is " +
+						std::to_string(run.pack_index) + " (expected [0, " +
+						std::to_string(world::draft_pack_count - 1) + "]).");
+				}
+				if (run.pick_index < 0 || run.pick_index >= world::draft_pack_size)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.pick_index' is " +
+						std::to_string(run.pick_index) + " (expected [0, " +
+						std::to_string(world::draft_pack_size - 1) + "]).");
+				}
+				const std::size_t expected_pack_size = run.current_packs[0].size();
+				if (expected_pack_size == 0 ||
+					expected_pack_size > static_cast<std::size_t>(world::draft_pack_size))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.current_packs[0]' must have size in [1, " +
+						std::to_string(world::draft_pack_size) + "] while drafting (got " +
+						std::to_string(expected_pack_size) + ").");
+				}
+				for (std::size_t s = 1; s < world::limited_seat_count; ++s)
+				{
+					if (run.current_packs[s].size() != expected_pack_size)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field 'limited_run.current_packs[" +
+							std::to_string(s) + "]' size " +
+							std::to_string(run.current_packs[s].size()) +
+							" does not match seat 0 size " +
+							std::to_string(expected_pack_size) + ".");
+					}
+				}
+			}
+			else if (run.stage == world::LimitedStage::gauntlet)
+			{
+				if (run.rounds.empty() || run.current_round < 0 ||
+					static_cast<std::size_t>(run.current_round) >= run.rounds.size())
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.current_round' is " +
+						std::to_string(run.current_round) + " (expected [0, " +
+						std::to_string(run.rounds.size()) + ")) during gauntlet.");
+				}
+			}
+			else if (run.stage == world::LimitedStage::finished)
+			{
+				if (run.current_round < 0 ||
+					static_cast<std::size_t>(run.current_round) > run.rounds.size())
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'limited_run.current_round' is " +
+						std::to_string(run.current_round) + " (out of range for " +
+						std::to_string(run.rounds.size()) + " rounds).");
+				}
+			}
+		}
+
+		if (snapshot.tournament.has_value())
+		{
+			const world::TournamentBracket& bracket = *snapshot.tournament;
+			if (bracket.rounds.empty())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.rounds' must not be empty.");
+			}
+			if (bracket.current_round < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.current_round' must be >= 0 (got " +
+					std::to_string(bracket.current_round) + ").");
+			}
+			if (!bracket.finished &&
+				static_cast<std::size_t>(bracket.current_round) >= bracket.rounds.size())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.current_round' is " +
+					std::to_string(bracket.current_round) + " (expected [0, " +
+					std::to_string(bracket.rounds.size()) + ")).");
+			}
+			if (bracket.finished &&
+				static_cast<std::size_t>(bracket.current_round) > bracket.rounds.size())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.current_round' is " +
+					std::to_string(bracket.current_round) + " (exceeds rounds size " +
+					std::to_string(bracket.rounds.size()) + ").");
+			}
+			for (std::size_t r = 0; r < bracket.rounds.size(); ++r)
+			{
+				const world::TournamentMatchup& round = bracket.rounds[r];
+				const std::string prefix = "tournament.rounds[" + std::to_string(r) + "]";
+				if (round.round_index != static_cast<int>(r))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".round_index' is " +
+						std::to_string(round.round_index) + " (expected " +
+						std::to_string(r) + ").");
+				}
+				if (round.reward_currency < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".reward_currency' must be >= 0 (got " +
+						std::to_string(round.reward_currency) + ").");
+				}
+				if (!is_valid_ai_difficulty(round.ai_tier))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".ai_tier' has invalid value.");
+				}
+				if (round.deck_id.empty() || world::find_deck(pack, round.deck_id) == nullptr)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".deck_id' references unknown deck_id '" +
+						round.deck_id + "' for pack '" + pack.id + "'.");
+				}
+				if (!round.club_id.empty() && world::find_club(pack, round.club_id) == nullptr)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".club_id' references unknown club_id '" +
+						round.club_id + "' for pack '" + pack.id + "'.");
+				}
+			}
+			if (snapshot.duel_context.has_value() &&
+				snapshot.duel_context->kind == DuelResumeKind::tournament &&
+				!bracket.finished &&
+				snapshot.duel_context->round_index != bracket.current_round)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'duel_context.round_index' (" +
+					std::to_string(snapshot.duel_context->round_index) +
+					") does not match tournament.current_round (" +
+					std::to_string(bracket.current_round) + ").");
+			}
 		}
 	}
 
 	bool resume_snapshot_exists(std::string_view pack_id)
 	{
 		const std::string path = resume_snapshot_path(pack_id);
-		return std::filesystem::exists(path);
+		const std::string bak_path = backup_path_for(path);
+		std::error_code ec;
+		const bool has_primary =
+			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
+		ec.clear();
+		const bool has_backup =
+			std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
+		return has_primary || has_backup;
 	}
 
 	std::optional<ResumeSnapshot> load_resume_snapshot(
@@ -1756,46 +2688,95 @@ namespace manaclub::game
 		}
 
 		const std::string path = resume_snapshot_path(pack.id);
-		if (!std::filesystem::exists(path))
+		const std::string bak_path = backup_path_for(path);
+		std::error_code ec;
+		const bool has_primary =
+			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
+		ec.clear();
+		const bool has_backup =
+			std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
+
+		if (!has_primary && !has_backup)
 		{
 			return std::nullopt;
 		}
 
-		try
+		std::string primary_error;
+		if (has_primary)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
-			const labrador::JsonValue root = doc.root();
-			if (root.has("schema_version") && root.integer("schema_version") == 1)
+			try
 			{
-				// Legacy v1 resume snapshot: safely discard without touching campaign save.
-				std::error_code ec;
-				std::filesystem::remove(path, ec);
-				labrador::sync_user_save_directory();
+				const labrador::JsonDocument doc = read_json_file_bounded(
+					path, max_resume_json_bytes, max_resume_json_nesting_depth);
+				const labrador::JsonValue root = doc.root();
+				if (root.is_object() &&
+					root.has("schema_version") &&
+					root.integer("schema_version") == 1)
+				{
+					// Legacy v1 resume snapshot: safely discard (and sibling .bak) without touching campaign save.
+					std::error_code rm_ec;
+					std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
+					rm_ec.clear();
+					std::filesystem::remove(labrador::path_from_utf8(bak_path), rm_ec);
+					labrador::sync_user_save_directory();
+					if (out_error != nullptr)
+					{
+						*out_error =
+							"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
+					}
+					return std::nullopt;
+				}
+				ResumeSnapshot snapshot = parse_resume_root(root);
+				validate_resume_snapshot(snapshot, pack);
+				return snapshot;
+			}
+			catch (const std::exception& err)
+			{
+				primary_error = path + ": " + err.what();
+			}
+		}
+
+		if (has_backup)
+		{
+			try
+			{
+				const labrador::JsonDocument doc = read_json_file_bounded(
+					bak_path, max_resume_json_bytes, max_resume_json_nesting_depth);
+				ResumeSnapshot snapshot = parse_resume_root(doc.root());
+				validate_resume_snapshot(snapshot, pack);
 				if (out_error != nullptr)
 				{
-					*out_error =
-						"Previous mid-duel snapshot (v1) was outdated and safely discarded.";
+					*out_error = has_primary
+						? ("Primary resume snapshot was unreadable; restored backup. (" +
+							primary_error + ")")
+						: "Primary resume snapshot missing; restored backup.";
+				}
+				return snapshot;
+			}
+			catch (const std::exception& bak_err)
+			{
+				if (out_error != nullptr)
+				{
+					*out_error = has_primary
+						? (primary_error + " | backup: " + bak_path + ": " + bak_err.what())
+						: (bak_path + ": " + bak_err.what());
 				}
 				return std::nullopt;
 			}
-			ResumeSnapshot snapshot = parse_resume_root(root);
-			validate_resume_snapshot(snapshot, pack);
-			return snapshot;
 		}
-		catch (const std::exception& err)
+
+		if (out_error != nullptr)
 		{
-			if (out_error != nullptr)
-			{
-				*out_error = path + ": " + err.what();
-			}
-			return std::nullopt;
+			*out_error = primary_error;
 		}
+		return std::nullopt;
 	}
 
 	void save_resume_snapshot(const ResumeSnapshot& snapshot)
 	{
 		const std::string path = resume_snapshot_path(snapshot.pack_id);
 		const std::string json = serialize_resume_snapshot(snapshot);
+		rotate_verified_resume_backup(path, snapshot.pack_id);
 		labrador::write_json_file(path.c_str(), json);
 		labrador::sync_user_save_directory();
 	}
@@ -1803,12 +2784,20 @@ namespace manaclub::game
 	void clear_resume_snapshot(std::string_view pack_id)
 	{
 		const std::string path = resume_snapshot_path(pack_id);
+		const std::string bak_path = backup_path_for(path);
 		std::error_code ec;
-		std::filesystem::remove(path, ec);
+		std::filesystem::remove(labrador::path_from_utf8(path), ec);
 		if (ec)
 		{
 			throw std::runtime_error(
 				"Failed to delete resume snapshot '" + path + "': " + ec.message());
+		}
+		std::error_code bak_ec;
+		std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
+		if (bak_ec)
+		{
+			throw std::runtime_error(
+				"Failed to delete resume snapshot backup '" + bak_path + "': " + bak_ec.message());
 		}
 		labrador::sync_user_save_directory();
 	}

@@ -20,6 +20,10 @@ namespace manaclub::game
 	{
 	public:
 		explicit TournamentState(std::shared_ptr<GameSession> session);
+		TournamentState(
+			std::shared_ptr<GameSession> session,
+			world::TournamentBracket resumed_bracket,
+			rules::DuelModifier cup_modifier = rules::DuelModifier::none);
 
 		void init() override;
 		void on_resume() override;
@@ -29,6 +33,9 @@ namespace manaclub::game
 
 	private:
 		void refresh_view();
+		void save_tournament_resume() const;
+		void clear_tournament_resume() const;
+		void show_toast(const std::string& text, float duration = 2.0f);
 		void start_new_cup();
 		void toggle_modifier_cup();
 		void cycle_modifier(int delta);
@@ -44,6 +51,8 @@ namespace manaclub::game
 		PointerTracker pointer_;
 
 		bool has_active_cup_ = false;
+		bool resumed_init_ = false;
+		bool pending_resume_sync_ = false;
 		bool modifier_cup_enabled_ = false;
 		rules::DuelModifier selected_modifier_ = rules::DuelModifier::pauper;
 		world::TournamentBracket bracket_;

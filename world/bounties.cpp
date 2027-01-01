@@ -22,7 +22,7 @@ namespace manaclub::world
 			int reward_currency;
 		};
 
-		constexpr std::array<BountyKind, 10> k_all_bounty_kinds = {
+		constexpr std::array<BountyKind, 13> k_all_bounty_kinds = {
 			BountyKind::win_duels,
 			BountyKind::mono_color_win,
 			BountyKind::high_life_win,
@@ -33,9 +33,12 @@ namespace manaclub::world
 			BountyKind::solve_puzzle,
 			BountyKind::play_skirmish,
 			BountyKind::use_cycling_or_flashback,
+			BountyKind::win_cup_round,
+			BountyKind::play_limited_match,
+			BountyKind::win_rematch,
 		};
 
-		constexpr std::array<BountyTemplate, 24> k_bounty_templates = { {
+		constexpr std::array<BountyTemplate, 30> k_bounty_templates = { {
 			{ BountyKind::win_duels, 1, 35 },
 			{ BountyKind::win_duels, 2, 60 },
 			{ BountyKind::win_duels, 3, 85 },
@@ -60,6 +63,12 @@ namespace manaclub::world
 			{ BountyKind::use_cycling_or_flashback, 2, 40 },
 			{ BountyKind::use_cycling_or_flashback, 3, 55 },
 			{ BountyKind::use_cycling_or_flashback, 5, 75 },
+			{ BountyKind::win_cup_round, 1, 45 },
+			{ BountyKind::win_cup_round, 2, 80 },
+			{ BountyKind::play_limited_match, 1, 45 },
+			{ BountyKind::play_limited_match, 2, 75 },
+			{ BountyKind::win_rematch, 1, 50 },
+			{ BountyKind::win_rematch, 2, 85 },
 		} };
 
 		std::uint64_t splitmix64_next(std::uint64_t& state) noexcept
@@ -168,6 +177,12 @@ namespace manaclub::world
 				return std::max(0, report.cyclings)
 					+ std::max(0, report.flashbacks)
 					+ std::max(0, report.saga_chapters);
+			case BountyKind::win_cup_round:
+				return (report.won && report.is_cup) ? 1 : 0;
+			case BountyKind::play_limited_match:
+				return report.is_limited ? 1 : 0;
+			case BountyKind::win_rematch:
+				return (report.won && report.is_rematch) ? 1 : 0;
 			}
 			return 0;
 		}
@@ -198,6 +213,9 @@ namespace manaclub::world
 		case BountyKind::solve_puzzle: return "solve_puzzle";
 		case BountyKind::play_skirmish: return "play_skirmish";
 		case BountyKind::use_cycling_or_flashback: return "use_cycling_or_flashback";
+		case BountyKind::win_cup_round: return "win_cup_round";
+		case BountyKind::play_limited_match: return "play_limited_match";
+		case BountyKind::win_rematch: return "win_rematch";
 		}
 		return "win_duels";
 	}
@@ -244,6 +262,18 @@ namespace manaclub::world
 		{
 			return BountyKind::use_cycling_or_flashback;
 		}
+		if (text == "win_cup_round")
+		{
+			return BountyKind::win_cup_round;
+		}
+		if (text == "play_limited_match")
+		{
+			return BountyKind::play_limited_match;
+		}
+		if (text == "win_rematch")
+		{
+			return BountyKind::win_rematch;
+		}
 		throw std::invalid_argument("Unknown BountyKind: " + std::string(text));
 	}
 
@@ -275,8 +305,55 @@ namespace manaclub::world
 			return t == 1 ? "Play 1 skirmish" : "Play " + n + " skirmishes";
 		case BountyKind::use_cycling_or_flashback:
 			return "Cycle/FB/Saga " + n + "x";
+		case BountyKind::win_cup_round:
+			return t == 1 ? "Win 1 Cup round" : "Win " + n + " Cup rounds";
+		case BountyKind::play_limited_match:
+			return t == 1 ? "Play 1 Limited match" : "Play " + n + " Limited matches";
+		case BountyKind::win_rematch:
+			return t == 1 ? "Win 1 rematch" : "Win " + n + " rematches";
 		}
 		return "Win " + n + " duels";
+	}
+
+	int bounty_streak_milestone_bonus(int streak) noexcept
+	{
+		if (streak <= 0)
+		{
+			return 0;
+		}
+		const int step = ((streak - 1) % 10) + 1;
+		for (std::size_t i = 0; i < bounty_streak_milestones.size(); ++i)
+		{
+			if (step == bounty_streak_milestones[i])
+			{
+				return bounty_streak_milestone_rewards[i];
+			}
+		}
+		return 0;
+	}
+
+	int bounty_streak_meter_value(int streak) noexcept
+	{
+		if (streak <= 0)
+		{
+			return 0;
+		}
+		const int rem = streak % 10;
+		return rem == 0 ? 10 : rem;
+	}
+
+	int claimable_bounty_count(const std::vector<ActiveBounty>& active) noexcept
+	{
+		int count = 0;
+		for (const ActiveBounty& bounty : active)
+		{
+			const int target = std::max(1, bounty.target_value);
+			if (bounty.completed || bounty.progress >= target)
+			{
+				++count;
+			}
+		}
+		return count;
 	}
 
 	void ensure_active_bounties(std::vector<ActiveBounty>& active, std::uint64_t& rotation_seed)
@@ -343,14 +420,12 @@ namespace manaclub::world
 		ensure_active_bounties(active, rotation_seed);
 
 		BountyUpdateResult result;
-		std::vector<std::size_t> slots_to_replace;
 
-		for (std::size_t i = 0; i < active.size(); ++i)
+		for (ActiveBounty& bounty : active)
 		{
-			ActiveBounty& bounty = active[i];
 			if (bounty.completed)
 			{
-				slots_to_replace.push_back(i);
+				// Keep completed slots visible and claimable until claimed in BountyBoardState.
 				continue;
 			}
 
@@ -371,20 +446,93 @@ namespace manaclub::world
 				result.completed_labels.push_back(label);
 				result.total_reward_currency += std::max(0, bounty.reward_currency);
 				++result.completed_count;
-				slots_to_replace.push_back(i);
 			}
-		}
-
-		for (const std::size_t slot_index : slots_to_replace)
-		{
-			// Exclude all active kinds (including the just-completed slot) so
-			// replacements are always distinct from both neighbors and the prior slot.
-			const std::vector<BountyKind> excluded = collect_kinds(active);
-			active[slot_index] = roll_bounty(excluded, rotation_seed);
 		}
 
 		reroll_available = true;
 		return result;
+	}
+
+	BountyClaimResult claim_bounty(
+		std::vector<ActiveBounty>& active,
+		std::size_t slot_index,
+		std::uint64_t& rotation_seed,
+		int& bounty_streak)
+	{
+		BountyClaimResult result;
+		ensure_active_bounties(active, rotation_seed);
+		if (slot_index >= active.size())
+		{
+			return result;
+		}
+
+		ActiveBounty& slot = active[slot_index];
+		if (!slot.completed && slot.progress < std::max(1, slot.target_value))
+		{
+			return result;
+		}
+
+		const std::string label = slot.label.empty()
+			? bounty_label(slot.kind, slot.target_value)
+			: slot.label;
+		const int base_reward = std::max(0, slot.reward_currency);
+		bounty_streak = std::max(0, bounty_streak) + 1;
+		const int milestone_bonus = bounty_streak_milestone_bonus(bounty_streak);
+
+		result.claimed = true;
+		result.claimed_count = 1;
+		result.claimed_labels.push_back(label);
+		result.base_reward_currency = base_reward;
+		result.milestone_bonus_currency = milestone_bonus;
+		result.total_reward_currency = base_reward + milestone_bonus;
+		if (milestone_bonus > 0)
+		{
+			result.hit_milestone = ((bounty_streak - 1) % 10) + 1;
+		}
+
+		// Exclude all active kinds (including the just-claimed slot) so the
+		// replacement is distinct from both neighbors and the prior slot.
+		const std::vector<BountyKind> excluded = collect_kinds(active);
+		active[slot_index] = roll_bounty(excluded, rotation_seed);
+		return result;
+	}
+
+	BountyClaimResult claim_completed_bounties(
+		std::vector<ActiveBounty>& active,
+		std::uint64_t& rotation_seed,
+		int& bounty_streak)
+	{
+		BountyClaimResult combined;
+		ensure_active_bounties(active, rotation_seed);
+
+		for (std::size_t i = 0; i < active.size(); ++i)
+		{
+			const ActiveBounty& slot = active[i];
+			if (!slot.completed && slot.progress < std::max(1, slot.target_value))
+			{
+				continue;
+			}
+			const BountyClaimResult single = claim_bounty(active, i, rotation_seed, bounty_streak);
+			if (!single.claimed)
+			{
+				continue;
+			}
+			combined.claimed = true;
+			combined.claimed_count += single.claimed_count;
+			combined.base_reward_currency += single.base_reward_currency;
+			combined.milestone_bonus_currency += single.milestone_bonus_currency;
+			combined.total_reward_currency += single.total_reward_currency;
+			if (single.hit_milestone > combined.hit_milestone)
+			{
+				combined.hit_milestone = single.hit_milestone;
+			}
+			for (const std::string& lbl : single.claimed_labels)
+			{
+				combined.claimed_labels.push_back(lbl);
+			}
+		}
+
+		return combined;
 	}
 
 	bool reroll_bounty(
@@ -400,6 +548,12 @@ namespace manaclub::world
 		ensure_active_bounties(active, rotation_seed);
 		if (slot_index >= active.size())
 		{
+			return false;
+		}
+		if (active[slot_index].completed ||
+			active[slot_index].progress >= std::max(1, active[slot_index].target_value))
+		{
+			// Do not discard completed claimable bounties via reroll.
 			return false;
 		}
 

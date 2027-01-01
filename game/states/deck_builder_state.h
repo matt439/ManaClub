@@ -7,7 +7,9 @@
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
 #include "game/ui_theme.h"
+#include "rules/card.h"
 #include "world/campaign.h"
+#include "world/deck_code.h"
 #include "world/modifiers.h"
 
 #include <array>
@@ -20,6 +22,166 @@
 
 namespace manaclub::game
 {
+	enum class OwnershipFilter : std::uint8_t
+	{
+		all,
+		owned,
+		missing,
+	};
+
+	enum class CardColorFilterBit : std::uint8_t
+	{
+		white = 1u << 0,
+		blue = 1u << 1,
+		black = 1u << 2,
+		red = 1u << 3,
+		green = 1u << 4,
+		colorless = 1u << 5,
+		multicolor = 1u << 6,
+	};
+
+	enum class CardTypeFilterBit : std::uint8_t
+	{
+		creature = 1u << 0,
+		instant = 1u << 1,
+		sorcery = 1u << 2,
+		artifact = 1u << 3,
+		enchantment = 1u << 4,
+		land = 1u << 5,
+	};
+
+	struct CardFilterState
+	{
+		std::uint8_t color_mask = 0;    // CardColorFilterBit (W/U/B/R/G/C/M); 0 = any
+		std::uint8_t mv_mask = 0;       // bits 0..6 for MV 0,1,2,3,4,5,6+; 0 = any
+		std::uint8_t rarity_mask = 0;   // bits 0..2 for C/U/R; 0 = any
+		std::uint8_t type_mask = 0;     // CardTypeFilterBit; 0 = any
+		OwnershipFilter ownership = OwnershipFilter::all;
+		std::uint32_t keyword_mask = 0; // rules::KeywordFlags::bits; 0 = any
+
+		void reset(OwnershipFilter default_ownership = OwnershipFilter::all) noexcept;
+		int active_count(
+			OwnershipFilter default_ownership = OwnershipFilter::all,
+			bool count_ownership = true) const noexcept;
+		bool has_mv(int bucket) const noexcept;
+		void toggle_mv(int bucket) noexcept;
+	};
+
+	struct CardFilterSheetOptions
+	{
+		bool show_ownership = true;
+		OwnershipFilter default_ownership = OwnershipFilter::all;
+		const char* title = "FILTER CARDS";
+	};
+
+	enum class FilterSheetAction : std::uint8_t
+	{
+		none,
+		changed,
+		closed,
+	};
+
+	bool card_is_colorless(const rules::CardDef& card) noexcept;
+	bool card_is_multicolor(const rules::CardDef& card) noexcept;
+	bool card_matches_color_mask(
+		const rules::CardDef& card,
+		std::uint8_t color_mask) noexcept;
+	std::uint8_t card_type_filter_bit(rules::CardType type) noexcept;
+	std::uint32_t card_effective_keyword_bits(const rules::CardDef& card) noexcept;
+	bool card_matches_facets(
+		const rules::CardDef& card,
+		const CardFilterState& filter) noexcept;
+	std::vector<rules::Keyword> collect_pack_keywords(const world::PackData& pack);
+	const char* short_keyword_label(rules::Keyword keyword) noexcept;
+	int card_primary_color_index(const rules::CardDef& card) noexcept;
+	int card_rarity_sort_rank(rules::CardRarity rarity) noexcept;
+	std::string compact_card_meta_text(const rules::CardDef& card);
+
+	class CardFilterSheet
+	{
+	public:
+		bool is_open() const noexcept { return this->open_; }
+		void open(
+			const world::PackData& pack,
+			const CardFilterSheetOptions& options);
+		void close() noexcept { this->open_ = false; }
+
+		FilterSheetAction handle_tap(
+			const labrador::Vector2F& pos,
+			float view_height,
+			CardFilterState& filter,
+			const CardFilterSheetOptions& options);
+		FilterSheetAction handle_wheel(float wheel_delta) noexcept;
+		FilterSheetAction handle_nav(
+			const UiInputSnapshot& ui,
+			CardFilterState& filter,
+			const CardFilterSheetOptions& options);
+
+		void draw(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle mono_font,
+			labrador::FontHandle small_font,
+			const PaletteColours& palette,
+			const CardFilterState& filter,
+			const CardFilterSheetOptions& options,
+			int match_count,
+			float view_height,
+			bool show_focus,
+			float pulse_time) const;
+
+	private:
+		enum class ChipKind : std::uint8_t
+		{
+			mv,
+			color,
+			rarity,
+			type,
+			ownership,
+			keyword,
+			kw_up,
+			kw_down,
+			reset,
+			close,
+		};
+
+		struct Chip
+		{
+			ChipKind kind = ChipKind::mv;
+			std::uint32_t value = 0;
+			std::string label;
+			labrador::RectangleF rect;
+			std::size_t row = 0;
+			std::size_t kw_row = 0; // relative row inside keyword viewport (for scroll)
+			bool is_keyword_cell = false;
+		};
+
+		void rebuild_layout(const CardFilterSheetOptions& options);
+		FilterSheetAction activate_chip(
+			const Chip& chip,
+			CardFilterState& filter,
+			const CardFilterSheetOptions& options);
+		bool is_chip_selected(
+			const Chip& chip,
+			const CardFilterState& filter) const noexcept;
+		bool is_chip_visible(const Chip& chip) const noexcept;
+		labrador::RectangleF visual_chip_rect(
+			const Chip& chip,
+			float mid_eh) const noexcept;
+		void clamp_scroll() noexcept;
+		void ensure_focus_visible() noexcept;
+		void move_focus_horizontal(int dir) noexcept;
+		void move_focus_vertical(int dir) noexcept;
+
+		bool open_ = false;
+		std::vector<rules::Keyword> pack_keywords_;
+		std::vector<Chip> chips_;
+		std::size_t focus_index_ = 0;
+		std::size_t keyword_scroll_row_ = 0;
+		std::size_t keyword_total_rows_ = 0;
+		float kw_section_top_ = 282.0f;
+	};
+
 	class DeckBuilderState final : public labrador::State
 	{
 	public:
@@ -35,14 +197,6 @@ namespace manaclub::game
 		{
 			deck,
 			collection,
-		};
-
-		enum class TypeFilter : std::uint8_t
-		{
-			all,
-			creature,
-			spell,
-			land,
 		};
 
 		struct LandTileLayout
@@ -74,8 +228,12 @@ namespace manaclub::game
 		void add_card(const std::string& card_id);
 		void remove_card(const std::string& card_id);
 		void set_mode(ListMode mode);
-		void set_color_filter(std::optional<rules::ManaColor> color);
-		void cycle_type_filter();
+		void clear_color_filter();
+		void toggle_color_bit(std::uint8_t bit);
+		void toggle_mv_bucket(int bucket);
+		void open_filter_sheet();
+		CardFilterSheetOptions filter_sheet_options() const noexcept;
+		void on_filter_changed();
 		void step_page(int delta);
 
 		void open_rename_modal();
@@ -125,6 +283,11 @@ namespace manaclub::game
 		void draw_stats_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
+		void confirm_import_deck_code();
+		void cancel_import_deck_code();
+		void draw_import_confirm_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
 		void draw_toast(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
@@ -137,8 +300,8 @@ namespace manaclub::game
 
 		std::size_t selected_slot_ = 0;
 		ListMode mode_ = ListMode::deck;
-		std::optional<rules::ManaColor> color_filter_;
-		TypeFilter type_filter_ = TypeFilter::all;
+		CardFilterState filter_{};
+		CardFilterSheet filter_sheet_;
 		std::size_t page_ = 0;
 
 		std::vector<LandTileLayout> land_tiles_;
@@ -148,7 +311,6 @@ namespace manaclub::game
 		world::ModifierLegalityResult pauper_legality_;
 		world::ModifierLegalityResult singleton_legality_;
 		world::DeckStats deck_stats_;
-		std::array<int, 6> curve_buckets_{};
 		int land_count_ = 0;
 		int creature_count_ = 0;
 		int spell_count_ = 0;
@@ -156,6 +318,9 @@ namespace manaclub::game
 
 		bool stats_modal_open_ = false;
 		bool rename_open_ = false;
+		bool import_confirm_open_ = false;
+		int import_confirm_focus_ = 1; // 0 = IMPORT, 1 = CANCEL
+		std::optional<world::DeckCodeImportSummary> pending_import_summary_;
 		std::string rename_draft_;
 		float cursor_timer_ = 0.0f;
 		std::vector<RenameKey> rename_keys_;
@@ -166,8 +331,10 @@ namespace manaclub::game
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
+		int focus_zone_ = 2; // 0 = curve bars (0..6), 1 = FILTER btn, 2 = list/BACK
+		std::size_t curve_focus_ = 0;
 		std::size_t list_focus_ = 0; // 0..vis_rows-1 = card rows, vis_rows = BACK
-		int stats_modal_focus_ = 1;  // 0 = AUTO-LANDS, 1 = CLOSE
+		int stats_modal_focus_ = 1;  // 0 = AUTO-LANDS, 1 = CLOSE, 2..8 = MV bars 0..6+
 		std::size_t rename_focus_ = 0; // 0..keys-1 = keys, keys = CANCEL, keys+1 = SAVE
 		float focus_pulse_ = 0.0f;
 	};

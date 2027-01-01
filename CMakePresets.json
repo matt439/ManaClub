@@ -52,12 +52,18 @@
     {
       "name": "linux-debug",
       "inherits": "linux-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
     },
     {
       "name": "linux-release",
       "inherits": "linux-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
     },
     {
       "name": "linux-debug-null",
@@ -66,6 +72,22 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "LABRADOR_RENDER_BACKEND": "null",
         "LABRADOR_AUDIO_BACKEND": "null"
+      }
+    },
+    {
+      "name": "linux-debug-materials",
+      "displayName": "Linux Debug (GL + host shader tools)",
+      "inherits": "linux-debug",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
+    },
+    {
+      "name": "linux-release-materials",
+      "displayName": "Linux Release (GL + host shader tools)",
+      "inherits": "linux-release",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "materials"
       }
     },
     {
@@ -83,12 +105,18 @@
     {
       "name": "macos-debug",
       "inherits": "macos-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
     },
     {
       "name": "macos-release",
       "inherits": "macos-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
     },
     {
       "name": "macos-debug-null",
@@ -97,6 +125,22 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "LABRADOR_RENDER_BACKEND": "null",
         "LABRADOR_AUDIO_BACKEND": "null"
+      }
+    },
+    {
+      "name": "macos-debug-materials",
+      "displayName": "macOS Debug (GL + host shader tools)",
+      "inherits": "macos-debug",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
+    },
+    {
+      "name": "macos-release-materials",
+      "displayName": "macOS Release (GL + host shader tools)",
+      "inherits": "macos-release",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "materials"
       }
     },
     {
@@ -119,13 +163,35 @@
       "name": "wasm-debug",
       "displayName": "WebAssembly Debug (WebGL2, demo pack)",
       "inherits": "wasm-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
     },
     {
       "name": "wasm-release",
       "displayName": "WebAssembly Release (WebGL2, demo pack)",
       "inherits": "wasm-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
+    },
+    {
+      "name": "wasm-debug-materials",
+      "displayName": "WebAssembly Debug (WebGL2, demo pack + host shader tools)",
+      "inherits": "wasm-debug",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
+    },
+    {
+      "name": "wasm-release-materials",
+      "displayName": "WebAssembly Release (WebGL2, demo pack + host shader tools)",
+      "inherits": "wasm-release",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "materials"
+      }
     }
   ],
   "buildPresets": [
@@ -135,11 +201,17 @@
     { "name": "linux-debug", "configurePreset": "linux-debug" },
     { "name": "linux-release", "configurePreset": "linux-release" },
     { "name": "linux-debug-null", "configurePreset": "linux-debug-null" },
+    { "name": "linux-debug-materials", "configurePreset": "linux-debug-materials" },
+    { "name": "linux-release-materials", "configurePreset": "linux-release-materials" },
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "macos-release", "configurePreset": "macos-release" },
     { "name": "macos-debug-null", "configurePreset": "macos-debug-null" },
+    { "name": "macos-debug-materials", "configurePreset": "macos-debug-materials" },
+    { "name": "macos-release-materials", "configurePreset": "macos-release-materials" },
     { "name": "wasm-debug", "configurePreset": "wasm-debug" },
-    { "name": "wasm-release", "configurePreset": "wasm-release" }
+    { "name": "wasm-release", "configurePreset": "wasm-release" },
+    { "name": "wasm-debug-materials", "configurePreset": "wasm-debug-materials" },
+    { "name": "wasm-release-materials", "configurePreset": "wasm-release-materials" }
   ],
   "testPresets": [
     {
@@ -173,6 +245,16 @@
       "output": { "outputOnFailure": true }
     },
     {
+      "name": "linux-debug-materials",
+      "configurePreset": "linux-debug-materials",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-release-materials",
+      "configurePreset": "linux-release-materials",
+      "output": { "outputOnFailure": true }
+    },
+    {
       "name": "macos-debug",
       "configurePreset": "macos-debug",
       "output": { "outputOnFailure": true }
@@ -188,6 +270,16 @@
       "output": { "outputOnFailure": true }
     },
     {
+      "name": "macos-debug-materials",
+      "configurePreset": "macos-debug-materials",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-release-materials",
+      "configurePreset": "macos-release-materials",
+      "output": { "outputOnFailure": true }
+    },
+    {
       "name": "wasm-debug",
       "configurePreset": "wasm-debug",
       "output": { "outputOnFailure": true }
@@ -195,6 +287,16 @@
     {
       "name": "wasm-release",
       "configurePreset": "wasm-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "wasm-debug-materials",
+      "configurePreset": "wasm-debug-materials",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "wasm-release-materials",
+      "configurePreset": "wasm-release-materials",
       "output": { "outputOnFailure": true }
     }
   ]

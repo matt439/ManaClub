@@ -27,6 +27,76 @@ namespace manaclub::game
 		constexpr float row_width = 268.0f;
 		constexpr float list_start_y = 201.0f;
 
+		constexpr std::size_t kw_cols = 5;
+		constexpr float kw_chip_w = 49.0f;
+		constexpr float kw_chip_h = 26.0f;
+		constexpr float kw_gap_x = 3.0f;
+		constexpr float kw_gap_y = 4.0f;
+		constexpr std::size_t kw_visible_rows_with_own = 4;
+		constexpr std::size_t kw_visible_rows_no_own = 5;
+
+		const labrador::RectangleF filter_sheet_rect(8.0f, 18.0f, 272.0f, 476.0f);
+		const labrador::RectangleF filter_sheet_reset_btn(16.0f, 442.0f, 124.0f, 42.0f);
+		const labrador::RectangleF filter_sheet_done_btn(148.0f, 442.0f, 124.0f, 42.0f);
+
+		struct KeywordLabelEntry
+		{
+			rules::Keyword keyword;
+			const char* label;
+		};
+
+		constexpr std::array<KeywordLabelEntry, 17> k_keyword_labels = {{
+			{ rules::Keyword::flying, "FLY" },
+			{ rules::Keyword::haste, "HST" },
+			{ rules::Keyword::first_strike, "1ST" },
+			{ rules::Keyword::vigilance, "VIG" },
+			{ rules::Keyword::deathtouch, "DTH" },
+			{ rules::Keyword::trample, "TRM" },
+			{ rules::Keyword::lifelink, "LFK" },
+			{ rules::Keyword::reach, "RCH" },
+			{ rules::Keyword::menace, "MEN" },
+			{ rules::Keyword::hexproof, "HEX" },
+			{ rules::Keyword::indestructible, "IND" },
+			{ rules::Keyword::defender, "DEF" },
+			{ rules::Keyword::flash, "FLS" },
+			{ rules::Keyword::double_strike, "2ST" },
+			{ rules::Keyword::prowess, "PRW" },
+			{ rules::Keyword::cant_attack, "!ATK" },
+			{ rules::Keyword::cant_block, "!BLK" },
+		}};
+
+		int count_bits_u32(std::uint32_t value) noexcept
+		{
+			int count = 0;
+			while (value != 0u)
+			{
+				value &= (value - 1u);
+				++count;
+			}
+			return count;
+		}
+
+		std::size_t card_colored_pip_kinds(const rules::CardDef& card) noexcept
+		{
+			if (card.type == rules::CardType::land)
+			{
+				return rules::card_mana_colors(card).size();
+			}
+			std::size_t count = 0;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (card.cost.colored[c] > 0)
+				{
+					++count;
+				}
+			}
+			if (count == 0 && card.color.has_value())
+			{
+				return 1;
+			}
+			return count;
+		}
+
 		const labrador::RectangleF top_back_btn(200.0f, 4.0f, 82.0f, 32.0f);
 
 		const labrador::RectangleF header_panel(6.0f, 38.0f, 276.0f, 46.0f);
@@ -46,7 +116,7 @@ namespace manaclub::game
 
 		const labrador::RectangleF deck_tab_btn(6.0f, 153.0f, 136.0f, 21.0f);
 		const labrador::RectangleF collection_tab_btn(146.0f, 153.0f, 136.0f, 21.0f);
-		const labrador::RectangleF type_filter_btn(184.0f, 176.0f, 98.0f, 19.0f);
+		const labrador::RectangleF filter_sheet_btn(190.0f, 176.0f, 92.0f, 19.0f);
 
 		const labrador::RectangleF list_panel(6.0f, 198.0f, 276.0f, 254.0f);
 		const labrador::RectangleF list_clip_world(8.0f, 200.0f, 272.0f, 250.0f);
@@ -79,17 +149,39 @@ namespace manaclub::game
 				32.0f);
 		}
 
+		// 0 = ALL, 1..5 = W/U/B/R/G, 6 = C (colorless), 7 = M (multicolor)
 		labrador::RectangleF color_filter_rect(std::size_t index) noexcept
 		{
 			if (index == 0)
 			{
-				return labrador::RectangleF(6.0f, 176.0f, 32.0f, 19.0f);
+				return labrador::RectangleF(6.0f, 176.0f, 26.0f, 19.0f);
 			}
 			return labrador::RectangleF(
-				40.0f + static_cast<float>(index - 1) * 28.0f,
+				34.0f + static_cast<float>(index - 1) * 22.0f,
 				176.0f,
-				26.0f,
+				20.0f,
 				19.0f);
+		}
+
+		labrador::RectangleF curve_bar_hit_rect(std::size_t bucket) noexcept
+		{
+			constexpr float base_x = 10.0f;
+			constexpr float col_w = 19.0f;
+			constexpr float col_gap = 2.0f;
+			return labrador::RectangleF(
+				base_x + static_cast<float>(bucket) * (col_w + col_gap),
+				curve_panel.y,
+				col_w,
+				curve_panel.height);
+		}
+
+		labrador::RectangleF stats_curve_bar_hit_rect(std::size_t bucket) noexcept
+		{
+			return labrador::RectangleF(
+				34.0f + static_cast<float>(bucket) * 32.0f,
+				146.0f,
+				24.0f,
+				86.0f);
 		}
 
 		labrador::RectangleF preset_pill_rect(std::size_t index) noexcept
@@ -127,6 +219,11 @@ namespace manaclub::game
 			return labrador::RectangleF(row.x + 240.0f, row.y + 6.0f, 26.0f, 27.0f);
 		}
 
+		labrador::RectangleF row_unowned_price_rect(const labrador::RectangleF& row) noexcept
+		{
+			return labrador::RectangleF(row.x + 176.0f, row.y + 6.0f, 90.0f, 27.0f);
+		}
+
 		std::string trim_copy(std::string_view input)
 		{
 			std::size_t first = 0;
@@ -144,84 +241,971 @@ namespace manaclub::game
 			return std::string(input.substr(first, last - first));
 		}
 
-		int card_primary_color_sort(const rules::CardDef& card) noexcept
+		std::string unowned_inspector_footer(
+			const world::PackData& pack,
+			const rules::CardDef& card)
 		{
-			if (card.type == rules::CardType::land)
+			const int price = world::single_card_price(pack, card);
+			if (price > 0)
 			{
-				if (card.produces.has_value())
-				{
-					return static_cast<int>(rules::color_index(*card.produces));
-				}
-				if (!card.produces_colors.empty())
-				{
-					return static_cast<int>(rules::color_index(card.produces_colors.front()));
-				}
-				return 5;
+				return "Unowned | Single: " + std::to_string(price) + " " + pack.currency_name;
 			}
-			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
-			{
-				if (card.cost.colored[i] > 0)
-				{
-					return static_cast<int>(i);
-				}
-			}
-			return 5;
+			return "Unowned | Not sold as single";
 		}
 
-		bool card_matches_color(
-			const rules::CardDef& card,
-			std::optional<rules::ManaColor> filter) noexcept
+		std::string filter_button_label(int active_count)
 		{
-			if (!filter.has_value())
+			if (active_count <= 0)
+			{
+				return "FILTER";
+			}
+			return "FILT (" + std::to_string(active_count) + ")";
+		}
+	}
+
+	void CardFilterState::reset(OwnershipFilter default_ownership) noexcept
+	{
+		this->color_mask = 0;
+		this->mv_mask = 0;
+		this->rarity_mask = 0;
+		this->type_mask = 0;
+		this->ownership = default_ownership;
+		this->keyword_mask = 0;
+	}
+
+	int CardFilterState::active_count(
+		OwnershipFilter default_ownership,
+		bool count_ownership) const noexcept
+	{
+		int count = count_bits_u32(this->color_mask)
+			+ count_bits_u32(this->mv_mask)
+			+ count_bits_u32(this->rarity_mask)
+			+ count_bits_u32(this->type_mask)
+			+ count_bits_u32(this->keyword_mask);
+		if (count_ownership && this->ownership != default_ownership)
+		{
+			++count;
+		}
+		return count;
+	}
+
+	bool CardFilterState::has_mv(int bucket) const noexcept
+	{
+		if (bucket < 0 || bucket > 6)
+		{
+			return false;
+		}
+		return (this->mv_mask & static_cast<std::uint8_t>(1u << bucket)) != 0u;
+	}
+
+	void CardFilterState::toggle_mv(int bucket) noexcept
+	{
+		if (bucket < 0 || bucket > 6)
+		{
+			return;
+		}
+		this->mv_mask ^= static_cast<std::uint8_t>(1u << bucket);
+	}
+
+	bool card_is_colorless(const rules::CardDef& card) noexcept
+	{
+		return card_colored_pip_kinds(card) == 0;
+	}
+
+	bool card_is_multicolor(const rules::CardDef& card) noexcept
+	{
+		return card_colored_pip_kinds(card) >= 2;
+	}
+
+	bool card_matches_color_mask(
+		const rules::CardDef& card,
+		std::uint8_t color_mask) noexcept
+	{
+		if (color_mask == 0u)
+		{
+			return true;
+		}
+
+		const bool is_land = (card.type == rules::CardType::land);
+		bool has_any_cost_color = false;
+		if (!is_land)
+		{
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (card.cost.colored[c] > 0)
+				{
+					has_any_cost_color = true;
+					break;
+				}
+			}
+		}
+
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			const std::uint8_t bit = static_cast<std::uint8_t>(1u << c);
+			if ((color_mask & bit) == 0u)
+			{
+				continue;
+			}
+			const auto mc = static_cast<rules::ManaColor>(c);
+			if (is_land)
+			{
+				if (rules::card_produces_color(card, mc))
+				{
+					return true;
+				}
+			}
+			else if (card.cost.colored[c] > 0 ||
+				(!has_any_cost_color && card.color.has_value() && *card.color == mc))
 			{
 				return true;
 			}
+		}
+
+		if ((color_mask & static_cast<std::uint8_t>(CardColorFilterBit::colorless)) != 0u &&
+			card_is_colorless(card))
+		{
+			return true;
+		}
+		if ((color_mask & static_cast<std::uint8_t>(CardColorFilterBit::multicolor)) != 0u &&
+			card_is_multicolor(card))
+		{
+			return true;
+		}
+		return false;
+	}
+
+	std::uint8_t card_type_filter_bit(rules::CardType type) noexcept
+	{
+		switch (type)
+		{
+		case rules::CardType::creature: return static_cast<std::uint8_t>(CardTypeFilterBit::creature);
+		case rules::CardType::instant: return static_cast<std::uint8_t>(CardTypeFilterBit::instant);
+		case rules::CardType::sorcery: return static_cast<std::uint8_t>(CardTypeFilterBit::sorcery);
+		case rules::CardType::artifact: return static_cast<std::uint8_t>(CardTypeFilterBit::artifact);
+		case rules::CardType::enchantment: return static_cast<std::uint8_t>(CardTypeFilterBit::enchantment);
+		case rules::CardType::land: return static_cast<std::uint8_t>(CardTypeFilterBit::land);
+		}
+		return 0u;
+	}
+
+	std::uint32_t card_effective_keyword_bits(const rules::CardDef& card) noexcept
+	{
+		std::uint32_t bits = card.keywords.bits | card.grants_keywords.bits;
+		for (const rules::StaticBuffDef& buff : card.static_buffs)
+		{
+			bits |= buff.keywords.bits;
+		}
+		return bits;
+	}
+
+	bool card_matches_facets(
+		const rules::CardDef& card,
+		const CardFilterState& filter) noexcept
+	{
+		if (!card_matches_color_mask(card, filter.color_mask))
+		{
+			return false;
+		}
+		if (filter.mv_mask != 0u)
+		{
 			if (card.type == rules::CardType::land)
 			{
-				return rules::card_produces_color(card, *filter);
+				return false;
 			}
-			return card.cost.colored[rules::color_index(*filter)] > 0;
+			const int bucket = std::clamp(card.cost.total(), 0, 6);
+			if (!filter.has_mv(bucket))
+			{
+				return false;
+			}
+		}
+		if (filter.rarity_mask != 0u)
+		{
+			const std::uint8_t rbit = static_cast<std::uint8_t>(
+				1u << static_cast<std::uint8_t>(card.rarity));
+			if ((filter.rarity_mask & rbit) == 0u)
+			{
+				return false;
+			}
+		}
+		if (filter.type_mask != 0u)
+		{
+			if ((filter.type_mask & card_type_filter_bit(card.type)) == 0u)
+			{
+				return false;
+			}
+		}
+		if (filter.keyword_mask != 0u)
+		{
+			if ((card_effective_keyword_bits(card) & filter.keyword_mask) == 0u)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	std::vector<rules::Keyword> collect_pack_keywords(const world::PackData& pack)
+	{
+		std::uint32_t present = 0u;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.is_token)
+			{
+				continue;
+			}
+			present |= card_effective_keyword_bits(card);
+		}
+		std::vector<rules::Keyword> out;
+		for (const KeywordLabelEntry& entry : k_keyword_labels)
+		{
+			if ((present & rules::KeywordFlags::mask(entry.keyword)) != 0u)
+			{
+				out.push_back(entry.keyword);
+			}
+		}
+		return out;
+	}
+
+	const char* short_keyword_label(rules::Keyword keyword) noexcept
+	{
+		for (const KeywordLabelEntry& entry : k_keyword_labels)
+		{
+			if (entry.keyword == keyword)
+			{
+				return entry.label;
+			}
+		}
+		return "KW";
+	}
+
+	// Canonical color sort bucket: W=0, U=1, B=2, R=3, G=4, Multi=5, Colorless=6.
+	int card_primary_color_index(const rules::CardDef& card) noexcept
+	{
+		if (card.type == rules::CardType::land)
+		{
+			const auto colors = rules::card_mana_colors(card);
+			if (colors.empty()) return 6;
+			if (colors.size() >= 2) return 5;
+			return static_cast<int>(rules::color_index(colors.front()));
+		}
+		std::size_t color_count = 0;
+		int first_color = 6;
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			if (card.cost.colored[c] > 0)
+			{
+				if (color_count == 0)
+				{
+					first_color = static_cast<int>(c);
+				}
+				++color_count;
+			}
+		}
+		if (color_count >= 2) return 5;
+		if (color_count == 1) return first_color;
+		if (card.color.has_value())
+		{
+			return static_cast<int>(rules::color_index(*card.color));
+		}
+		return 6;
+	}
+
+	int card_rarity_sort_rank(rules::CardRarity rarity) noexcept
+	{
+		switch (rarity)
+		{
+		case rules::CardRarity::rare: return 0;
+		case rules::CardRarity::uncommon: return 1;
+		case rules::CardRarity::common: return 2;
+		}
+		return 2;
+	}
+
+	std::string compact_card_meta_text(const rules::CardDef& card)
+	{
+		switch (card.type)
+		{
+		case rules::CardType::land:
+		{
+			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(card);
+			if (colors.empty())
+			{
+				return "LND";
+			}
+			std::string out = "LND +";
+			for (std::size_t i = 0; i < colors.size(); ++i)
+			{
+				if (i > 0) out.push_back('/');
+				out.push_back(rules::to_char(colors[i]));
+			}
+			return out;
+		}
+		case rules::CardType::creature:
+			return "CRT " + std::to_string(card.power) + "/" + std::to_string(card.toughness);
+		case rules::CardType::sorcery:
+			return "SORC";
+		case rules::CardType::instant:
+			return "INST";
+		case rules::CardType::artifact:
+			return card.is_equipment ? "EQP" : "ART";
+		case rules::CardType::enchantment:
+			return card.is_aura ? "AURA" : "ENCH";
+		}
+		return "";
+	}
+
+	void CardFilterSheet::open(
+		const world::PackData& pack,
+		const CardFilterSheetOptions& options)
+	{
+		this->pack_keywords_ = collect_pack_keywords(pack);
+		this->keyword_scroll_row_ = 0;
+		this->rebuild_layout(options);
+		this->focus_index_ = this->chips_.empty() ? 0 : (this->chips_.size() - 1);
+		this->open_ = true;
+	}
+
+	void CardFilterSheet::rebuild_layout(const CardFilterSheetOptions& options)
+	{
+		this->chips_.clear();
+		std::size_t row = 0;
+
+		// Row 0: Color (W, U, B, R, G, C, M)
+		constexpr std::array<const char*, 7> color_labels = {{ "W", "U", "B", "R", "G", "C", "M" }};
+		for (std::size_t i = 0; i < color_labels.size(); ++i)
+		{
+			this->chips_.push_back(Chip{
+				ChipKind::color,
+				static_cast<std::uint32_t>(1u << i),
+				color_labels[i],
+				labrador::RectangleF(16.0f + static_cast<float>(i) * 37.0f, 60.0f, 34.0f, 24.0f),
+				row,
+				0,
+				false,
+			});
+		}
+		++row;
+
+		// Row 1: Mana Value (0..6+)
+		constexpr std::array<const char*, 7> mv_labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
+		for (std::size_t i = 0; i < mv_labels.size(); ++i)
+		{
+			this->chips_.push_back(Chip{
+				ChipKind::mv,
+				static_cast<std::uint32_t>(i),
+				mv_labels[i],
+				labrador::RectangleF(16.0f + static_cast<float>(i) * 37.0f, 102.0f, 34.0f, 24.0f),
+				row,
+				0,
+				false,
+			});
+		}
+		++row;
+
+		// Row 2: Rarity (C, U, R)
+		constexpr std::array<const char*, 3> rarity_labels = {{ "COMMON", "UNCOM", "RARE" }};
+		for (std::size_t i = 0; i < rarity_labels.size(); ++i)
+		{
+			this->chips_.push_back(Chip{
+				ChipKind::rarity,
+				static_cast<std::uint32_t>(1u << i),
+				rarity_labels[i],
+				labrador::RectangleF(16.0f + static_cast<float>(i) * 86.0f, 144.0f, 83.0f, 24.0f),
+				row,
+				0,
+				false,
+			});
+		}
+		++row;
+
+		// Rows 3-4: Granular CardType (CRT/INST/SORC, ART/ENCH/LND)
+		struct TypeChipDef
+		{
+			const char* label;
+			CardTypeFilterBit bit;
+		};
+		constexpr std::array<TypeChipDef, 6> type_defs = {{
+			{ "CRT", CardTypeFilterBit::creature },
+			{ "INST", CardTypeFilterBit::instant },
+			{ "SORC", CardTypeFilterBit::sorcery },
+			{ "ART", CardTypeFilterBit::artifact },
+			{ "ENCH", CardTypeFilterBit::enchantment },
+			{ "LND", CardTypeFilterBit::land },
+		}};
+		for (std::size_t i = 0; i < type_defs.size(); ++i)
+		{
+			const std::size_t col = i % 3;
+			const std::size_t tr = i / 3;
+			this->chips_.push_back(Chip{
+				ChipKind::type,
+				static_cast<std::uint32_t>(type_defs[i].bit),
+				type_defs[i].label,
+				labrador::RectangleF(
+					16.0f + static_cast<float>(col) * 86.0f,
+					186.0f + static_cast<float>(tr) * 25.0f,
+					83.0f,
+					22.0f),
+				row + tr,
+				0,
+				false,
+			});
+		}
+		row += 2;
+
+		// Optional Ownership row
+		if (options.show_ownership)
+		{
+			constexpr std::array<const char*, 3> own_labels = {{ "ALL", "OWNED", "MISSING" }};
+			for (std::size_t i = 0; i < own_labels.size(); ++i)
+			{
+				this->chips_.push_back(Chip{
+					ChipKind::ownership,
+					static_cast<std::uint32_t>(i),
+					own_labels[i],
+					labrador::RectangleF(16.0f + static_cast<float>(i) * 86.0f, 252.0f, 83.0f, 24.0f),
+					row,
+					0,
+					false,
+				});
+			}
+			++row;
+			this->kw_section_top_ = 284.0f;
+		}
+		else
+		{
+			this->kw_section_top_ = 244.0f;
 		}
 
-		std::string compact_card_meta(const rules::CardDef& card)
+		// Pack Keywords grid
+		const std::size_t visible_kw_rows = options.show_ownership
+			? kw_visible_rows_with_own
+			: kw_visible_rows_no_own;
+		this->keyword_total_rows_ = this->pack_keywords_.empty()
+			? 0
+			: ((this->pack_keywords_.size() + kw_cols - 1) / kw_cols);
+		if (this->keyword_total_rows_ > visible_kw_rows)
 		{
-			switch (card.type)
-			{
-			case rules::CardType::land:
-			{
-				const std::vector<rules::ManaColor> colors = rules::card_mana_colors(card);
-				if (colors.empty())
-				{
-					return "LND";
-				}
-				std::string out = "LND +";
-				for (std::size_t i = 0; i < colors.size(); ++i)
-				{
-					if (i > 0) out.push_back('/');
-					out.push_back(rules::to_char(colors[i]));
-				}
-				return out;
-			}
-			case rules::CardType::creature:
-				return "CRT " + std::to_string(card.power) + "/" + std::to_string(card.toughness);
-			case rules::CardType::sorcery:
-				return "SORC";
-			case rules::CardType::instant:
-				return "INST";
-			case rules::CardType::artifact:
-				return card.is_equipment ? "EQP" : "ART";
-			case rules::CardType::enchantment:
-				return card.is_aura ? "AURA" : "ENCH";
-			}
-			return "";
+			this->chips_.push_back(Chip{
+				ChipKind::kw_up,
+				0,
+				"UP",
+				labrador::RectangleF(204.0f, this->kw_section_top_ - 2.0f, 32.0f, 16.0f),
+				row,
+				0,
+				false,
+			});
+			this->chips_.push_back(Chip{
+				ChipKind::kw_down,
+				0,
+				"DN",
+				labrador::RectangleF(239.0f, this->kw_section_top_ - 2.0f, 32.0f, 16.0f),
+				row,
+				0,
+				false,
+			});
+			++row;
 		}
 
-		const char* type_filter_label(bool is_all, bool is_creature, bool is_spell) noexcept
+		const float kw_grid_y = this->kw_section_top_ + 18.0f;
+		for (std::size_t i = 0; i < this->pack_keywords_.size(); ++i)
 		{
-			if (is_all) return "TYPE: ALL";
-			if (is_creature) return "TYPE: CRTR";
-			if (is_spell) return "TYPE: SPL";
-			return "TYPE: LND";
+			const rules::Keyword kw = this->pack_keywords_[i];
+			const std::size_t kr = i / kw_cols;
+			const std::size_t kc = i % kw_cols;
+			this->chips_.push_back(Chip{
+				ChipKind::keyword,
+				rules::KeywordFlags::mask(kw),
+				short_keyword_label(kw),
+				labrador::RectangleF(
+					16.0f + static_cast<float>(kc) * (kw_chip_w + kw_gap_x),
+					kw_grid_y + static_cast<float>(kr) * (kw_chip_h + kw_gap_y),
+					kw_chip_w,
+					kw_chip_h),
+				row + kr,
+				kr,
+				true,
+			});
+		}
+		row += this->keyword_total_rows_;
+
+		// Bottom action buttons (RESET / DONE)
+		this->chips_.push_back(Chip{
+			ChipKind::reset,
+			0,
+			"RESET",
+			filter_sheet_reset_btn,
+			row,
+			0,
+			false,
+		});
+		this->chips_.push_back(Chip{
+			ChipKind::close,
+			0,
+			"DONE",
+			filter_sheet_done_btn,
+			row,
+			0,
+			false,
+		});
+		this->clamp_scroll();
+	}
+
+	bool CardFilterSheet::is_chip_selected(
+		const Chip& chip,
+		const CardFilterState& filter) const noexcept
+	{
+		switch (chip.kind)
+		{
+		case ChipKind::color:
+			return (filter.color_mask & static_cast<std::uint8_t>(chip.value)) != 0u;
+		case ChipKind::mv:
+			return filter.has_mv(static_cast<int>(chip.value));
+		case ChipKind::rarity:
+			return (filter.rarity_mask & static_cast<std::uint8_t>(chip.value)) != 0u;
+		case ChipKind::type:
+			return (filter.type_mask & static_cast<std::uint8_t>(chip.value)) != 0u;
+		case ChipKind::ownership:
+			return static_cast<std::uint32_t>(filter.ownership) == chip.value;
+		case ChipKind::keyword:
+			return (filter.keyword_mask & chip.value) != 0u;
+		case ChipKind::kw_up:
+		case ChipKind::kw_down:
+		case ChipKind::reset:
+		case ChipKind::close:
+			return false;
+		}
+		return false;
+	}
+
+	bool CardFilterSheet::is_chip_visible(const Chip& chip) const noexcept
+	{
+		if (!chip.is_keyword_cell)
+		{
+			return true;
+		}
+		const std::size_t vis_rows = (this->kw_section_top_ > 260.0f)
+			? kw_visible_rows_with_own
+			: kw_visible_rows_no_own;
+		return chip.kw_row >= this->keyword_scroll_row_ &&
+			chip.kw_row < this->keyword_scroll_row_ + vis_rows;
+	}
+
+	labrador::RectangleF CardFilterSheet::visual_chip_rect(
+		const Chip& chip,
+		float mid_eh) const noexcept
+	{
+		float dy = mid_eh;
+		if (chip.is_keyword_cell)
+		{
+			dy -= static_cast<float>(this->keyword_scroll_row_) * (kw_chip_h + kw_gap_y);
+		}
+		return offset_rect_y(chip.rect, dy);
+	}
+
+	void CardFilterSheet::clamp_scroll() noexcept
+	{
+		const std::size_t vis_rows = (this->kw_section_top_ > 260.0f)
+			? kw_visible_rows_with_own
+			: kw_visible_rows_no_own;
+		if (this->keyword_total_rows_ <= vis_rows)
+		{
+			this->keyword_scroll_row_ = 0;
+			return;
+		}
+		const std::size_t max_scroll = this->keyword_total_rows_ - vis_rows;
+		if (this->keyword_scroll_row_ > max_scroll)
+		{
+			this->keyword_scroll_row_ = max_scroll;
+		}
+	}
+
+	void CardFilterSheet::ensure_focus_visible() noexcept
+	{
+		if (this->focus_index_ >= this->chips_.size())
+		{
+			return;
+		}
+		const Chip& chip = this->chips_[this->focus_index_];
+		if (!chip.is_keyword_cell)
+		{
+			return;
+		}
+		const std::size_t vis_rows = (this->kw_section_top_ > 260.0f)
+			? kw_visible_rows_with_own
+			: kw_visible_rows_no_own;
+		if (chip.kw_row < this->keyword_scroll_row_)
+		{
+			this->keyword_scroll_row_ = chip.kw_row;
+		}
+		else if (chip.kw_row >= this->keyword_scroll_row_ + vis_rows)
+		{
+			this->keyword_scroll_row_ = chip.kw_row + 1 - vis_rows;
+		}
+		this->clamp_scroll();
+	}
+
+	void CardFilterSheet::move_focus_horizontal(int dir) noexcept
+	{
+		if (this->chips_.empty())
+		{
+			return;
+		}
+		const std::size_t cur_row = this->chips_[this->focus_index_].row;
+		std::vector<std::size_t> row_indices;
+		std::size_t pos_in_row = 0;
+		for (std::size_t i = 0; i < this->chips_.size(); ++i)
+		{
+			if (this->chips_[i].row == cur_row)
+			{
+				if (i == this->focus_index_)
+				{
+					pos_in_row = row_indices.size();
+				}
+				row_indices.push_back(i);
+			}
+		}
+		if (row_indices.size() <= 1)
+		{
+			return;
+		}
+		const int n = static_cast<int>(row_indices.size());
+		const int next_pos = (static_cast<int>(pos_in_row) + dir + n) % n;
+		this->focus_index_ = row_indices[static_cast<std::size_t>(next_pos)];
+		this->ensure_focus_visible();
+	}
+
+	void CardFilterSheet::move_focus_vertical(int dir) noexcept
+	{
+		if (this->chips_.empty())
+		{
+			return;
+		}
+		const Chip& cur = this->chips_[this->focus_index_];
+		const float cur_cx = cur.rect.x + cur.rect.width * 0.5f;
+		std::size_t max_row = 0;
+		for (const Chip& c : this->chips_)
+		{
+			max_row = std::max(max_row, c.row);
+		}
+		const std::size_t row_count = max_row + 1;
+		const std::size_t target_row = static_cast<std::size_t>(
+			(static_cast<int>(cur.row) + dir + static_cast<int>(row_count)) %
+			static_cast<int>(row_count));
+
+		std::size_t best_idx = this->focus_index_;
+		float best_dist = 1e9f;
+		for (std::size_t i = 0; i < this->chips_.size(); ++i)
+		{
+			if (this->chips_[i].row != target_row)
+			{
+				continue;
+			}
+			const float cx = this->chips_[i].rect.x + this->chips_[i].rect.width * 0.5f;
+			const float dist = std::fabs(cx - cur_cx);
+			if (dist < best_dist)
+			{
+				best_dist = dist;
+				best_idx = i;
+			}
+		}
+		this->focus_index_ = best_idx;
+		this->ensure_focus_visible();
+	}
+
+	FilterSheetAction CardFilterSheet::activate_chip(
+		const Chip& chip,
+		CardFilterState& filter,
+		const CardFilterSheetOptions& options)
+	{
+		switch (chip.kind)
+		{
+		case ChipKind::color:
+			filter.color_mask ^= static_cast<std::uint8_t>(chip.value);
+			return FilterSheetAction::changed;
+		case ChipKind::mv:
+			filter.toggle_mv(static_cast<int>(chip.value));
+			return FilterSheetAction::changed;
+		case ChipKind::rarity:
+			filter.rarity_mask ^= static_cast<std::uint8_t>(chip.value);
+			return FilterSheetAction::changed;
+		case ChipKind::type:
+			filter.type_mask ^= static_cast<std::uint8_t>(chip.value);
+			return FilterSheetAction::changed;
+		case ChipKind::ownership:
+			filter.ownership = static_cast<OwnershipFilter>(chip.value);
+			return FilterSheetAction::changed;
+		case ChipKind::keyword:
+			filter.keyword_mask ^= chip.value;
+			return FilterSheetAction::changed;
+		case ChipKind::kw_up:
+			if (this->keyword_scroll_row_ > 0)
+			{
+				--this->keyword_scroll_row_;
+			}
+			return FilterSheetAction::none;
+		case ChipKind::kw_down:
+			++this->keyword_scroll_row_;
+			this->clamp_scroll();
+			return FilterSheetAction::none;
+		case ChipKind::reset:
+			filter.reset(options.default_ownership);
+			return FilterSheetAction::changed;
+		case ChipKind::close:
+			this->open_ = false;
+			return FilterSheetAction::closed;
+		}
+		return FilterSheetAction::none;
+	}
+
+	FilterSheetAction CardFilterSheet::handle_tap(
+		const labrador::Vector2F& pos,
+		float view_height,
+		CardFilterState& filter,
+		const CardFilterSheetOptions& options)
+	{
+		if (!this->open_)
+		{
+			return FilterSheetAction::none;
+		}
+		const float mid_eh = std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+		const labrador::RectangleF sheet = offset_rect_y(filter_sheet_rect, mid_eh);
+		if (!contains(sheet, pos))
+		{
+			this->open_ = false;
+			return FilterSheetAction::closed;
+		}
+
+		for (std::size_t i = 0; i < this->chips_.size(); ++i)
+		{
+			const Chip& chip = this->chips_[i];
+			if (!this->is_chip_visible(chip))
+			{
+				continue;
+			}
+			if (contains(this->visual_chip_rect(chip, mid_eh), pos))
+			{
+				this->focus_index_ = i;
+				return this->activate_chip(chip, filter, options);
+			}
+		}
+		return FilterSheetAction::none;
+	}
+
+	FilterSheetAction CardFilterSheet::handle_wheel(float wheel_delta) noexcept
+	{
+		if (!this->open_ || wheel_delta == 0.0f)
+		{
+			return FilterSheetAction::none;
+		}
+		if (wheel_delta > 0.0f && this->keyword_scroll_row_ > 0)
+		{
+			--this->keyword_scroll_row_;
+		}
+		else if (wheel_delta < 0.0f)
+		{
+			++this->keyword_scroll_row_;
+			this->clamp_scroll();
+		}
+		return FilterSheetAction::none;
+	}
+
+	FilterSheetAction CardFilterSheet::handle_nav(
+		const UiInputSnapshot& ui,
+		CardFilterState& filter,
+		const CardFilterSheetOptions& options)
+	{
+		if (!this->open_)
+		{
+			return FilterSheetAction::none;
+		}
+		if (ui.is_pressed(UiNavAction::cancel) || ui.is_pressed(UiNavAction::alt_x))
+		{
+			this->open_ = false;
+			return FilterSheetAction::closed;
+		}
+		if (ui.is_pressed(UiNavAction::alt_y))
+		{
+			filter.reset(options.default_ownership);
+			return FilterSheetAction::changed;
+		}
+		if (ui.is_pressed(UiNavAction::left))
+		{
+			this->move_focus_horizontal(-1);
+			return FilterSheetAction::none;
+		}
+		if (ui.is_pressed(UiNavAction::right))
+		{
+			this->move_focus_horizontal(1);
+			return FilterSheetAction::none;
+		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->move_focus_vertical(-1);
+			return FilterSheetAction::none;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->move_focus_vertical(1);
+			return FilterSheetAction::none;
+		}
+		if (ui.is_pressed(UiNavAction::confirm) && this->focus_index_ < this->chips_.size())
+		{
+			return this->activate_chip(this->chips_[this->focus_index_], filter, options);
+		}
+		return FilterSheetAction::none;
+	}
+
+	void CardFilterSheet::draw(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		labrador::FontHandle mono_font,
+		labrador::FontHandle small_font,
+		const PaletteColours& palette,
+		const CardFilterState& filter,
+		const CardFilterSheetOptions& options,
+		int match_count,
+		float view_height,
+		bool show_focus,
+		float pulse_time) const
+	{
+		if (!this->open_)
+		{
+			return;
+		}
+		const float mid_eh = std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, view_height),
+			labrador::Colour::black.premultiplied(0.78f));
+		draw_panel(list, offset_rect_y(filter_sheet_rect, mid_eh), palette.accent, palette.panel, 2.0f);
+
+		// Title + live match count
+		draw_ui_text(list, mono_font, options.title != nullptr ? options.title : "FILTER CARDS",
+			labrador::Vector2F(18.0f, 26.0f + mid_eh), palette.accent);
+		const std::string count_lbl = std::to_string(match_count) + " CARDS";
+		const float count_w = measure_ui_text(resources, small_font, count_lbl, list.camera().scale).x;
+		draw_ui_text(list, small_font, count_lbl,
+			labrador::Vector2F(std::floor(270.0f - count_w), 29.0f + mid_eh),
+			match_count > 0 ? palette.success : palette.danger);
+
+		// Section labels
+		draw_ui_text(list, small_font, "COLOR / COLORLESS / MULTI",
+			labrador::Vector2F(16.0f, 46.0f + mid_eh), palette.text_muted);
+		draw_ui_text(list, small_font, "MANA VALUE",
+			labrador::Vector2F(16.0f, 88.0f + mid_eh), palette.text_muted);
+		draw_ui_text(list, small_font, "RARITY",
+			labrador::Vector2F(16.0f, 130.0f + mid_eh), palette.text_muted);
+		draw_ui_text(list, small_font, "CARD TYPE",
+			labrador::Vector2F(16.0f, 172.0f + mid_eh), palette.text_muted);
+		if (options.show_ownership)
+		{
+			draw_ui_text(list, small_font, "OWNERSHIP",
+				labrador::Vector2F(16.0f, 238.0f + mid_eh), palette.text_muted);
+		}
+		draw_ui_text(list, small_font, "KEYWORDS",
+			labrador::Vector2F(16.0f, this->kw_section_top_ + mid_eh), palette.text_muted);
+
+		if (this->pack_keywords_.empty())
+		{
+			draw_centered_text(list, resources, small_font,
+				labrador::RectangleF(16.0f, this->kw_section_top_ + 20.0f + mid_eh, 256.0f, 64.0f),
+				"No keywords in this pack", palette.text_muted);
+		}
+
+		const int active = filter.active_count(options.default_ownership, true);
+		const std::size_t vis_kw_rows = (this->kw_section_top_ > 260.0f)
+			? kw_visible_rows_with_own
+			: kw_visible_rows_no_own;
+		const std::size_t max_scroll = (this->keyword_total_rows_ > vis_kw_rows)
+			? (this->keyword_total_rows_ - vis_kw_rows)
+			: 0u;
+
+		for (const Chip& chip : this->chips_)
+		{
+			if (!this->is_chip_visible(chip))
+			{
+				continue;
+			}
+			const labrador::RectangleF r = this->visual_chip_rect(chip, mid_eh);
+			const bool selected = this->is_chip_selected(chip, filter);
+
+			if (chip.kind == ChipKind::color)
+			{
+				labrador::Colour swatch = palette.accent;
+				if (chip.value < (1u << 5))
+				{
+					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+					{
+						if (chip.value == (1u << c))
+						{
+							swatch = palette.mana_colors[c];
+							break;
+						}
+					}
+				}
+				else if (chip.value == static_cast<std::uint32_t>(CardColorFilterBit::colorless))
+				{
+					swatch = palette.mana_generic;
+				}
+				draw_panel(
+					list, r,
+					selected ? palette.text : palette.border,
+					selected ? swatch : palette.panel_alt,
+					selected ? 2.0f : 1.0f);
+				draw_centered_text(
+					list, resources, small_font, r, chip.label,
+					selected ? contrasting_ink(swatch) : swatch);
+			}
+			else if (chip.kind == ChipKind::rarity)
+			{
+				rules::CardRarity rar = rules::CardRarity::common;
+				if (chip.value == (1u << 1)) rar = rules::CardRarity::uncommon;
+				else if (chip.value == (1u << 2)) rar = rules::CardRarity::rare;
+				const labrador::Colour rcol = rarity_colour(rar, palette);
+				draw_panel(
+					list, r,
+					selected ? palette.text : rcol,
+					selected ? rcol : palette.panel_alt,
+					selected ? 2.0f : 1.0f);
+				draw_centered_text(
+					list, resources, small_font, r, chip.label,
+					selected ? contrasting_ink(rcol) : palette.text);
+			}
+			else if (chip.kind == ChipKind::reset)
+			{
+				draw_button(list, resources, mono_font, r, chip.label, palette, active > 0);
+			}
+			else if (chip.kind == ChipKind::close)
+			{
+				draw_button(list, resources, mono_font, r, chip.label, palette, true, false, true);
+			}
+			else if (chip.kind == ChipKind::kw_up)
+			{
+				draw_button(list, resources, small_font, r, chip.label, palette,
+					this->keyword_scroll_row_ > 0);
+			}
+			else if (chip.kind == ChipKind::kw_down)
+			{
+				draw_button(list, resources, small_font, r, chip.label, palette,
+					this->keyword_scroll_row_ < max_scroll);
+			}
+			else
+			{
+				draw_button(
+					list, resources, small_font, r, chip.label, palette,
+					true, selected, selected);
+			}
+		}
+
+		if (show_focus && this->focus_index_ < this->chips_.size())
+		{
+			const Chip& focused = this->chips_[this->focus_index_];
+			if (this->is_chip_visible(focused))
+			{
+				draw_focus_ring(
+					list, this->visual_chip_rect(focused, mid_eh), palette, pulse_time);
+			}
 		}
 	}
 
@@ -251,10 +1235,14 @@ namespace manaclub::game
 			this->selected_slot_ = 0;
 		}
 
+		this->filter_.reset(OwnershipFilter::owned);
+		this->filter_sheet_.close();
 		this->rebuild_basic_lands();
 		this->rebuild_rename_keys();
 		this->rebuild_deck_stats();
 		this->rebuild_filtered_cards();
+		this->focus_zone_ = 2;
+		this->curve_focus_ = 0;
 		this->list_focus_ = 0;
 		this->stats_modal_focus_ = 1;
 		this->rename_focus_ = 0;
@@ -289,8 +1277,8 @@ namespace manaclub::game
 		std::sort(lands.begin(), lands.end(),
 			[](const rules::CardDef* a, const rules::CardDef* b)
 			{
-				const int ca = card_primary_color_sort(*a);
-				const int cb = card_primary_color_sort(*b);
+				const int ca = card_primary_color_index(*a);
+				const int cb = card_primary_color_index(*b);
 				if (ca != cb) return ca < cb;
 				return a->name < b->name;
 			});
@@ -414,7 +1402,6 @@ namespace manaclub::game
 
 	void DeckBuilderState::rebuild_deck_stats()
 	{
-		this->curve_buckets_.fill(0);
 		this->land_count_ = 0;
 		this->creature_count_ = 0;
 		this->spell_count_ = 0;
@@ -426,6 +1413,7 @@ namespace manaclub::game
 			this->validation_ = world::DeckValidationResult{ false, 0, "No deck slot" };
 			this->pauper_legality_ = world::ModifierLegalityResult{};
 			this->singleton_legality_ = world::ModifierLegalityResult{};
+			this->deck_stats_ = world::DeckStats{};
 			return;
 		}
 
@@ -437,34 +1425,10 @@ namespace manaclub::game
 			deck->entries, this->session_->pack, rules::DuelModifier::singleton);
 		this->deck_stats_ = world::compute_deck_stats(*deck, this->session_->pack);
 
-		for (const world::DeckEntry& entry : deck->entries)
-		{
-			if (entry.count <= 0)
-			{
-				continue;
-			}
-			const rules::CardDef* card = world::find_card(this->session_->pack, entry.card_id);
-			if (card == nullptr)
-			{
-				continue;
-			}
-			this->total_count_ += entry.count;
-			if (card->type == rules::CardType::land)
-			{
-				this->land_count_ += entry.count;
-				continue;
-			}
-			if (card->type == rules::CardType::creature)
-			{
-				this->creature_count_ += entry.count;
-			}
-			else
-			{
-				this->spell_count_ += entry.count;
-			}
-			const int bucket = std::clamp(card->cost.total(), 0, 5);
-			this->curve_buckets_[static_cast<std::size_t>(bucket)] += entry.count;
-		}
+		this->total_count_ = this->deck_stats_.total_cards;
+		this->land_count_ = this->deck_stats_.lands;
+		this->creature_count_ = this->deck_stats_.creatures;
+		this->spell_count_ = this->deck_stats_.spells + this->deck_stats_.supports;
 	}
 
 	void DeckBuilderState::rebuild_filtered_cards()
@@ -489,38 +1453,23 @@ namespace manaclub::game
 			}
 			else
 			{
-				if (!world::is_unlimited_land(card) &&
-					world::owned_card_count(save, pack, card.id) <= 0)
+				const bool is_land = world::is_unlimited_land(card);
+				const int owned = is_land
+					? 0
+					: world::owned_card_count(save, pack, card.id);
+				if (this->filter_.ownership == OwnershipFilter::owned &&
+					!is_land && owned <= 0)
+				{
+					continue;
+				}
+				if (this->filter_.ownership == OwnershipFilter::missing &&
+					(is_land || owned > 0))
 				{
 					continue;
 				}
 			}
 
-			if (!card_matches_color(card, this->color_filter_))
-			{
-				continue;
-			}
-
-			bool type_ok = true;
-			switch (this->type_filter_)
-			{
-			case TypeFilter::all:
-				type_ok = true;
-				break;
-			case TypeFilter::creature:
-				type_ok = (card.type == rules::CardType::creature);
-				break;
-			case TypeFilter::spell:
-				type_ok = (card.type == rules::CardType::sorcery ||
-					card.type == rules::CardType::instant ||
-					card.type == rules::CardType::artifact ||
-					card.type == rules::CardType::enchantment);
-				break;
-			case TypeFilter::land:
-				type_ok = (card.type == rules::CardType::land);
-				break;
-			}
-			if (!type_ok)
+			if (!card_matches_facets(card, this->filter_))
 			{
 				continue;
 			}
@@ -543,8 +1492,8 @@ namespace manaclub::game
 					const int cb = b->cost.total();
 					if (ca != cb) return ca < cb;
 				}
-				const int col_a = card_primary_color_sort(*a);
-				const int col_b = card_primary_color_sort(*b);
+				const int col_a = card_primary_color_index(*a);
+				const int col_b = card_primary_color_index(*b);
 				if (col_a != col_b) return col_a < col_b;
 				return a->name < b->name;
 			});
@@ -642,7 +1591,22 @@ namespace manaclub::game
 			if (in_deck >= limit)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
-				if (owned < max_copies)
+				if (owned == 0)
+				{
+					const int price = world::single_card_price(this->session_->pack, *card);
+					if (price > 0)
+					{
+						this->show_toast(
+							"Unowned (" + std::to_string(price) + " " +
+							this->session_->pack.currency_name + " in Shop)",
+							2.2f);
+					}
+					else
+					{
+						this->show_toast("Unowned (not sold as single)", 2.0f);
+					}
+				}
+				else if (owned < max_copies)
 				{
 					this->show_toast("Own only " + std::to_string(owned));
 				}
@@ -720,29 +1684,57 @@ namespace manaclub::game
 		this->rebuild_filtered_cards();
 	}
 
-	void DeckBuilderState::set_color_filter(std::optional<rules::ManaColor> color)
+	void DeckBuilderState::clear_color_filter()
 	{
-		if (this->color_filter_ == color)
+		if (this->filter_.color_mask == 0u)
 		{
 			return;
 		}
-		this->color_filter_ = color;
+		this->filter_.color_mask = 0u;
 		this->page_ = 0;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->rebuild_filtered_cards();
 	}
 
-	void DeckBuilderState::cycle_type_filter()
+	void DeckBuilderState::toggle_color_bit(std::uint8_t bit)
 	{
-		switch (this->type_filter_)
-		{
-		case TypeFilter::all: this->type_filter_ = TypeFilter::creature; break;
-		case TypeFilter::creature: this->type_filter_ = TypeFilter::spell; break;
-		case TypeFilter::spell: this->type_filter_ = TypeFilter::land; break;
-		case TypeFilter::land: this->type_filter_ = TypeFilter::all; break;
-		}
+		this->filter_.color_mask ^= bit;
 		this->page_ = 0;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->rebuild_filtered_cards();
+	}
+
+	void DeckBuilderState::toggle_mv_bucket(int bucket)
+	{
+		this->filter_.toggle_mv(bucket);
+		this->page_ = 0;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->rebuild_filtered_cards();
+	}
+
+	CardFilterSheetOptions DeckBuilderState::filter_sheet_options() const noexcept
+	{
+		return CardFilterSheetOptions{
+			true,
+			OwnershipFilter::owned,
+			"FILTER CARDS",
+		};
+	}
+
+	void DeckBuilderState::open_filter_sheet()
+	{
+		this->filter_sheet_.open(this->session_->pack, this->filter_sheet_options());
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void DeckBuilderState::on_filter_changed()
+	{
+		if (this->mode_ == ListMode::deck && this->filter_.ownership != OwnershipFilter::owned)
+		{
+			this->mode_ = ListMode::collection;
+		}
+		this->page_ = 0;
+		this->list_focus_ = 0;
 		this->rebuild_filtered_cards();
 	}
 
@@ -1037,6 +2029,25 @@ namespace manaclub::game
 				3.0f);
 			return;
 		}
+		this->pending_import_summary_ = summary;
+		this->import_confirm_focus_ = 1; // default CANCEL
+		this->import_confirm_open_ = true;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void DeckBuilderState::confirm_import_deck_code()
+	{
+		world::CustomDeck* deck = this->current_deck();
+		if (deck == nullptr || !this->pending_import_summary_.has_value())
+		{
+			this->pending_import_summary_.reset();
+			this->import_confirm_open_ = false;
+			return;
+		}
+		const world::DeckCodeImportSummary summary = std::move(*this->pending_import_summary_);
+		this->pending_import_summary_.reset();
+		this->import_confirm_open_ = false;
+
 		deck->entries = summary.entries;
 		this->page_ = 0;
 		this->rebuild_deck_stats();
@@ -1056,6 +2067,64 @@ namespace manaclub::game
 		this->show_toast(msg, 3.2f);
 	}
 
+	void DeckBuilderState::cancel_import_deck_code()
+	{
+		this->pending_import_summary_.reset();
+		this->import_confirm_open_ = false;
+		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->show_toast("Deck import cancelled", 2.0f);
+	}
+
+	void DeckBuilderState::draw_import_confirm_modal(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		if (!this->import_confirm_open_ || !this->pending_import_summary_.has_value())
+		{
+			return;
+		}
+		const PaletteColours& pal = this->session_->palette;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float my = 172.0f + std::floor(eh * 0.5f);
+		const labrador::RectangleF panel(22.0f, my, 244.0f, 152.0f);
+		const labrador::RectangleF yes_btn(34.0f, my + 102.0f, 106.0f, 36.0f);
+		const labrador::RectangleF cancel_btn(148.0f, my + 102.0f, 106.0f, 36.0f);
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			labrador::Colour::black.premultiplied(0.62f));
+		draw_panel(list, panel, pal.accent, pal.panel, 2.0f);
+		draw_centered_text(list, resources, this->session_->mono_font,
+			labrador::RectangleF(panel.x + 8.0f, panel.y + 10.0f, panel.width - 16.0f, 20.0f),
+			"IMPORT DECK?", pal.accent);
+		const auto& sum = *this->pending_import_summary_;
+		std::string info = "Replace current deck with " +
+			std::to_string(sum.total_imported) + " cards?";
+		if (sum.clamped_copies > 0)
+		{
+			info += "\nClamped: " + std::to_string(sum.clamped_copies);
+		}
+		if (sum.missing_cards > 0)
+		{
+			info += "\nMissing: " + std::to_string(sum.missing_cards);
+		}
+		const std::string wrapped = resources.wrap_text(
+			this->session_->small_font, info, panel.width - 24.0f);
+		draw_ui_text(list, this->session_->small_font, wrapped,
+			labrador::Vector2F(panel.x + 12.0f, panel.y + 38.0f), pal.text);
+		draw_button(list, resources, this->session_->mono_font, yes_btn, "IMPORT", pal);
+		draw_button(list, resources, this->session_->mono_font, cancel_btn,
+			"CANCEL", pal, true, false, true);
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			draw_focus_ring(
+				list,
+				this->import_confirm_focus_ == 0 ? yes_btn : cancel_btn,
+				pal,
+				this->focus_pulse_);
+		}
+	}
+
 	void DeckBuilderState::handle_tap(const labrador::Vector2F& pos)
 	{
 		if (this->inspected_card_id_.has_value())
@@ -1063,8 +2132,31 @@ namespace manaclub::game
 			this->close_inspector();
 			return;
 		}
+		if (this->filter_sheet_.is_open())
+		{
+			const FilterSheetAction action = this->filter_sheet_.handle_tap(
+				pos, this->view_height_, this->filter_, this->filter_sheet_options());
+			if (action == FilterSheetAction::changed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
+				this->on_filter_changed();
+			}
+			else if (action == FilterSheetAction::closed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back, 0.75f);
+			}
+			return;
+		}
 		if (this->stats_modal_open_)
 		{
+			for (std::size_t i = 0; i < 7; ++i)
+			{
+				if (contains(stats_curve_bar_hit_rect(i), pos))
+				{
+					this->toggle_mv_bucket(static_cast<int>(i));
+					return;
+				}
+			}
 			if (contains(stats_auto_btn, pos))
 			{
 				this->apply_auto_lands();
@@ -1073,6 +2165,23 @@ namespace manaclub::game
 			{
 				this->stats_modal_open_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+		if (this->import_confirm_open_)
+		{
+			const float eh = std::max(0.0f, this->view_height_ - logical_height);
+			const float my = 172.0f + std::floor(eh * 0.5f);
+			const labrador::RectangleF panel(22.0f, my, 244.0f, 152.0f);
+			const labrador::RectangleF yes_btn(34.0f, my + 102.0f, 106.0f, 36.0f);
+			const labrador::RectangleF cancel_btn(148.0f, my + 102.0f, 106.0f, 36.0f);
+			if (contains(yes_btn, pos))
+			{
+				this->confirm_import_deck_code();
+			}
+			else if (contains(cancel_btn, pos) || !contains(panel, pos))
+			{
+				this->cancel_import_deck_code();
 			}
 			return;
 		}
@@ -1125,7 +2234,15 @@ namespace manaclub::game
 			return;
 		}
 
-		// Curve panel buttons (STATS / AUTO-LANDS).
+		// Curve panel bars (clickable MV 0..6+ filters) + buttons (STATS / AUTO-LANDS).
+		for (std::size_t i = 0; i < 7; ++i)
+		{
+			if (contains(curve_bar_hit_rect(i), pos))
+			{
+				this->toggle_mv_bucket(static_cast<int>(i));
+				return;
+			}
+		}
 		if (contains(stats_open_btn, pos))
 		{
 			this->stats_modal_open_ = true;
@@ -1172,20 +2289,20 @@ namespace manaclub::game
 		}
 		if (contains(color_filter_rect(0), pos))
 		{
-			this->set_color_filter(std::nullopt);
+			this->clear_color_filter();
 			return;
 		}
-		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		for (std::size_t c = 0; c < 7; ++c)
 		{
 			if (contains(color_filter_rect(c + 1), pos))
 			{
-				this->set_color_filter(static_cast<rules::ManaColor>(c));
+				this->toggle_color_bit(static_cast<std::uint8_t>(1u << c));
 				return;
 			}
 		}
-		if (contains(type_filter_btn, pos))
+		if (contains(filter_sheet_btn, pos))
 		{
-			this->cycle_type_filter();
+			this->open_filter_sheet();
 			return;
 		}
 
@@ -1202,15 +2319,22 @@ namespace manaclub::game
 					continue;
 				}
 				const std::string card_id = this->filtered_card_ids_[i];
-				if (contains(row_minus_rect(row), pos))
+				const rules::CardDef* def = world::find_card(this->session_->pack, card_id);
+				const bool unowned = def != nullptr &&
+					!world::is_unlimited_land(*def) &&
+					world::owned_card_count(this->session_->save, this->session_->pack, card_id) == 0;
+				if (!unowned)
 				{
-					this->remove_card(card_id);
-					return;
-				}
-				if (contains(row_plus_rect(row), pos))
-				{
-					this->add_card(card_id);
-					return;
+					if (contains(row_minus_rect(row), pos))
+					{
+						this->remove_card(card_id);
+						return;
+					}
+					if (contains(row_plus_rect(row), pos))
+					{
+						this->add_card(card_id);
+						return;
+					}
 				}
 				this->open_inspector(card_id);
 				return;
@@ -1254,16 +2378,59 @@ namespace manaclub::game
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
-		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const bool pointer_active = ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
+
+		if (this->inspected_card_id_.has_value())
+		{
+			if (ui.is_pressed(UiNavAction::cancel) || ui.is_pressed(UiNavAction::confirm) ||
+				ptr.right_pressed)
+			{
+				this->close_inspector();
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
+
+		if (this->filter_sheet_.is_open())
+		{
+			if (ptr.right_pressed)
+			{
+				this->filter_sheet_.close();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (ptr.wheel_delta != 0.0f)
+			{
+				this->filter_sheet_.handle_wheel(ptr.wheel_delta);
+			}
+			const FilterSheetAction nav_action = this->filter_sheet_.handle_nav(
+				ui, this->filter_, this->filter_sheet_options());
+			if (nav_action == FilterSheetAction::changed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
+				this->on_filter_changed();
+				return;
+			}
+			if (nav_action == FilterSheetAction::closed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
 
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
-			if (this->inspected_card_id_.has_value())
-			{
-				this->close_inspector();
-			}
-			else if (this->stats_modal_open_)
+			if (this->stats_modal_open_)
 			{
 				this->stats_modal_open_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1281,23 +2448,9 @@ namespace manaclub::game
 			return;
 		}
 
-		if (this->inspected_card_id_.has_value())
-		{
-			if (ui.is_pressed(UiNavAction::confirm))
-			{
-				this->close_inspector();
-				return;
-			}
-			if (ptr.tap_released)
-			{
-				this->handle_tap(ptr.pos);
-			}
-			return;
-		}
-
 		if (this->stats_modal_open_)
 		{
-			if (ui.is_pressed(UiNavAction::alt_x))
+			if (ptr.right_pressed || ui.is_pressed(UiNavAction::alt_x))
 			{
 				this->stats_modal_open_ = false;
 				this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1308,9 +2461,30 @@ namespace manaclub::game
 				this->apply_auto_lands();
 				return;
 			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				this->stats_modal_focus_ = (this->stats_modal_focus_ < 2) ? 2 : 0;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				this->stats_modal_focus_ = (this->stats_modal_focus_ >= 2) ? 1 : 2;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
 			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 			{
-				this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+				const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+				if (this->stats_modal_focus_ < 2)
+				{
+					this->stats_modal_focus_ = 1 - this->stats_modal_focus_;
+				}
+				else
+				{
+					const int idx = ((this->stats_modal_focus_ - 2) + lr + 7) % 7;
+					this->stats_modal_focus_ = 2 + idx;
+				}
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				return;
 			}
@@ -1320,10 +2494,14 @@ namespace manaclub::game
 				{
 					this->apply_auto_lands();
 				}
-				else
+				else if (this->stats_modal_focus_ == 1)
 				{
 					this->stats_modal_open_ = false;
 					this->session_->audio.play_sfx(SfxId::ui_back);
+				}
+				else
+				{
+					this->toggle_mv_bucket(this->stats_modal_focus_ - 2);
 				}
 				return;
 			}
@@ -1334,8 +2512,42 @@ namespace manaclub::game
 			return;
 		}
 
+		if (this->import_confirm_open_)
+		{
+			if (ui.is_pressed(UiNavAction::cancel) || ptr.right_pressed)
+			{
+				this->cancel_import_deck_code();
+			}
+			else if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->import_confirm_focus_ = 1 - this->import_confirm_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
+			{
+				if (this->import_confirm_focus_ == 0)
+				{
+					this->confirm_import_deck_code();
+				}
+				else
+				{
+					this->cancel_import_deck_code();
+				}
+			}
+			else if (ptr.tap_released)
+			{
+				this->handle_tap(ptr.pos);
+			}
+			return;
+		}
 		if (this->rename_open_)
 		{
+			if (ptr.right_pressed)
+			{
+				this->close_rename_modal();
+				return;
+			}
 			const std::size_t key_count = this->rename_keys_.size();
 			const std::size_t total_focus = key_count + 2u; // + CANCEL, SAVE
 			if (this->rename_focus_ >= total_focus)
@@ -1390,6 +2602,16 @@ namespace manaclub::game
 				this->handle_tap(ptr.pos);
 			}
 			return;
+		}
+
+		// Mouse wheel paging.
+		if (ptr.wheel_delta > 0.0f)
+		{
+			this->step_page(-1);
+		}
+		else if (ptr.wheel_delta < 0.0f)
+		{
+			this->step_page(1);
 		}
 
 		// LB / RB cycles deck slots 0..3.
@@ -1449,7 +2671,16 @@ namespace manaclub::game
 
 		if (ui.is_pressed(UiNavAction::up))
 		{
-			if (this->list_focus_ > 0)
+			if (this->focus_zone_ == 0)
+			{
+				this->focus_zone_ = 2;
+				this->list_focus_ = nav_count - 1;
+			}
+			else if (this->focus_zone_ == 1)
+			{
+				this->focus_zone_ = 0;
+			}
+			else if (this->list_focus_ > 0)
 			{
 				this->list_focus_ -= 1;
 			}
@@ -1460,14 +2691,23 @@ namespace manaclub::game
 			}
 			else
 			{
-				this->list_focus_ = nav_count - 1;
+				this->focus_zone_ = 1;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
-			if (this->list_focus_ + 1 < nav_count)
+			if (this->focus_zone_ == 0)
+			{
+				this->focus_zone_ = 1;
+			}
+			else if (this->focus_zone_ == 1)
+			{
+				this->focus_zone_ = 2;
+				this->list_focus_ = 0;
+			}
+			else if (this->list_focus_ + 1 < nav_count)
 			{
 				this->list_focus_ += 1;
 			}
@@ -1478,7 +2718,7 @@ namespace manaclub::game
 			}
 			else
 			{
-				this->list_focus_ = 0;
+				this->focus_zone_ = 0;
 			}
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
 			return;
@@ -1487,7 +2727,17 @@ namespace manaclub::game
 		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 		{
 			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
-			if (this->list_focus_ < vis_rows)
+			if (this->focus_zone_ == 0)
+			{
+				this->curve_focus_ = static_cast<std::size_t>(
+					(static_cast<int>(this->curve_focus_) + lr + 7) % 7);
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+			}
+			else if (this->focus_zone_ == 1)
+			{
+				this->step_page(lr);
+			}
+			else if (this->list_focus_ < vis_rows)
 			{
 				const std::string card_id = this->filtered_card_ids_[start + this->list_focus_];
 				if (lr < 0) this->remove_card(card_id);
@@ -1502,10 +2752,26 @@ namespace manaclub::game
 
 		if (ui.is_pressed(UiNavAction::confirm))
 		{
-			if (this->list_focus_ < vis_rows)
+			if (this->focus_zone_ == 0)
+			{
+				this->toggle_mv_bucket(static_cast<int>(this->curve_focus_));
+			}
+			else if (this->focus_zone_ == 1)
+			{
+				this->open_filter_sheet();
+			}
+			else if (this->list_focus_ < vis_rows)
 			{
 				const std::string card_id = this->filtered_card_ids_[start + this->list_focus_];
-				if (this->mode_ == ListMode::collection)
+				const rules::CardDef* def = world::find_card(this->session_->pack, card_id);
+				const bool unowned = def != nullptr &&
+					!world::is_unlimited_land(*def) &&
+					world::owned_card_count(this->session_->save, this->session_->pack, card_id) == 0;
+				if (unowned)
+				{
+					this->open_inspector(card_id);
+				}
+				else if (this->mode_ == ListMode::collection)
 				{
 					this->add_card(card_id);
 				}
@@ -1690,48 +2956,55 @@ namespace manaclub::game
 		draw_panel(list, curve_panel, pal.border, pal.panel_alt, 1.5f);
 
 		int max_bucket = 1;
-		for (const int count : this->curve_buckets_)
+		for (const int count : this->deck_stats_.mana_curve)
 		{
 			max_bucket = std::max(max_bucket, count);
 		}
 
-		constexpr std::array<const char*, 6> labels = {{ "0", "1", "2", "3", "4", "5+" }};
-		constexpr float col_w = 21.0f;
-		constexpr float col_gap = 2.0f;
-		constexpr float base_x = 12.0f;
+		constexpr std::array<const char*, 7> labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
 		constexpr float bar_bottom = 107.0f;
 		constexpr float bar_max_h = 11.0f;
 
-		for (std::size_t i = 0; i < this->curve_buckets_.size(); ++i)
+		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
 		{
-			const float x = base_x + static_cast<float>(i) * (col_w + col_gap);
-			const int count = this->curve_buckets_[i];
-			const labrador::RectangleF count_box(x, 87.0f, col_w, 9.0f);
+			const labrador::RectangleF hit = curve_bar_hit_rect(i);
+			const bool active = this->filter_.has_mv(static_cast<int>(i));
+			if (active)
+			{
+				draw_panel(
+					list,
+					labrador::RectangleF(hit.x, hit.y + 2.0f, hit.width, hit.height - 4.0f),
+					pal.accent,
+					pal.panel,
+					1.0f);
+			}
+			const int count = this->deck_stats_.mana_curve[i];
+			const labrador::RectangleF count_box(hit.x, 87.0f, hit.width, 9.0f);
 			draw_centered_text(
 				list,
 				resources,
 				this->session_->small_font,
 				count_box,
 				std::to_string(count),
-				count > 0 ? pal.text : pal.text_muted);
+				active ? pal.accent : (count > 0 ? pal.text : pal.text_muted));
 
 			list.draw_rect(
-				labrador::RectangleF(x + 2.0f, bar_bottom - 1.0f, col_w - 4.0f, 1.0f),
-				pal.border);
+				labrador::RectangleF(hit.x + 2.0f, bar_bottom - 1.0f, hit.width - 4.0f, 1.0f),
+				active ? pal.accent : pal.border);
 			if (count > 0)
 			{
 				const float h = std::max(
 					2.0f,
 					std::round((static_cast<float>(count) / static_cast<float>(max_bucket)) * bar_max_h));
 				list.draw_rect(
-					labrador::RectangleF(x + 3.0f, bar_bottom - h, col_w - 6.0f, h),
-					pal.accent);
+					labrador::RectangleF(hit.x + 3.0f, bar_bottom - h, hit.width - 6.0f, h),
+					active ? pal.success : pal.accent);
 			}
 
-			const labrador::RectangleF lbl_box(x, 108.0f, col_w, 9.0f);
+			const labrador::RectangleF lbl_box(hit.x, 108.0f, hit.width, 9.0f);
 			draw_centered_text(
 				list, resources, this->session_->small_font,
-				lbl_box, labels[i], pal.text_muted);
+				lbl_box, labels[i], active ? pal.accent : pal.text_muted);
 		}
 
 		draw_button(list, resources, this->session_->small_font,
@@ -1800,19 +3073,27 @@ namespace manaclub::game
 		draw_button(
 			list, resources, this->session_->small_font,
 			color_filter_rect(0), "ALL", pal,
-			true, !this->color_filter_.has_value());
+			true, this->filter_.color_mask == 0u);
 
-		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		constexpr std::array<const char*, 7> chip_chars = {{ "W", "U", "B", "R", "G", "C", "M" }};
+		for (std::size_t c = 0; c < chip_chars.size(); ++c)
 		{
-			const auto mana_color = static_cast<rules::ManaColor>(c);
 			const labrador::RectangleF rect = color_filter_rect(c + 1);
-			const bool selected = this->color_filter_.has_value() &&
-				(*this->color_filter_ == mana_color);
-			const labrador::Colour swatch = pal.mana_colors[c];
+			const std::uint8_t bit = static_cast<std::uint8_t>(1u << c);
+			const bool selected = (this->filter_.color_mask & bit) != 0u;
+			labrador::Colour swatch = pal.accent;
+			if (c < rules::mana_color_count)
+			{
+				swatch = pal.mana_colors[c];
+			}
+			else if (c == 5)
+			{
+				swatch = pal.mana_generic;
+			}
 			draw_panel(
 				list,
 				rect,
-				selected ? pal.accent : pal.border,
+				selected ? pal.text : pal.border,
 				selected ? swatch : pal.panel,
 				selected ? 2.0f : 1.0f);
 			draw_centered_text(
@@ -1820,22 +3101,20 @@ namespace manaclub::game
 				resources,
 				this->session_->small_font,
 				rect,
-				std::string(1, rules::to_char(mana_color)),
+				chip_chars[c],
 				selected ? contrasting_ink(swatch) : swatch);
 		}
 
+		const int active_filters = this->filter_.active_count(OwnershipFilter::owned, true);
 		draw_button(
 			list,
 			resources,
 			this->session_->small_font,
-			type_filter_btn,
-			type_filter_label(
-				this->type_filter_ == TypeFilter::all,
-				this->type_filter_ == TypeFilter::creature,
-				this->type_filter_ == TypeFilter::spell),
+			filter_sheet_btn,
+			filter_button_label(active_filters),
 			pal,
 			true,
-			this->type_filter_ != TypeFilter::all);
+			active_filters > 0);
 	}
 
 	void DeckBuilderState::draw_card_list(
@@ -1864,9 +3143,12 @@ namespace manaclub::game
 
 		if (this->filtered_card_ids_.empty())
 		{
-			const std::string empty_msg = this->mode_ == ListMode::deck
-				? "No matching cards in deck"
-				: "No matching cards owned";
+			const int active_filters = this->filter_.active_count(OwnershipFilter::owned, true);
+			const std::string empty_msg = (active_filters > 0)
+				? "No cards match filters"
+				: (this->mode_ == ListMode::deck
+					? "No matching cards in deck"
+					: "No matching cards owned");
 			draw_centered_text(
 				list, resources, this->session_->small_font,
 				clip_world, empty_msg, pal.text_muted);
@@ -1885,14 +3167,20 @@ namespace manaclub::game
 				{
 					continue;
 				}
+				const int in_deck = this->count_in_deck(card_id);
+				const bool is_land = world::is_unlimited_land(*card);
+				const int owned = world::owned_card_count(
+					this->session_->save, this->session_->pack, card_id);
+				const bool unowned = (!is_land && owned == 0);
+
 				const labrador::RectangleF row = list_row_rect(i - start);
-				draw_panel(list, row, pal.border, pal.panel, 1.0f);
+				draw_panel(list, row, pal.border, unowned ? pal.panel_alt : pal.panel, 1.0f);
 
 				// Left color + rarity pip bar.
 				const labrador::Colour accent = card_accent_colour(*card, pal);
 				list.draw_rect(
 					labrador::RectangleF(row.x + 2.0f, row.y + 2.0f, 5.0f, 24.0f),
-					accent);
+					unowned ? accent.premultiplied(0.55f) : accent);
 				list.draw_rect(
 					labrador::RectangleF(row.x + 2.0f, row.y + 26.0f, 5.0f, 11.0f),
 					rarity_colour(card->rarity, pal));
@@ -1905,12 +3193,12 @@ namespace manaclub::game
 					this->session_->mono_font,
 					name_text,
 					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 4.0f)),
-					pal.text);
+					unowned ? pal.text_muted : pal.text);
 
 				draw_ui_text(
 					list,
 					this->session_->small_font,
-					compact_card_meta(*card),
+					compact_card_meta_text(*card),
 					labrador::Vector2F(std::floor(row.x + 11.0f), std::floor(row.y + 23.0f)),
 					pal.text_muted);
 
@@ -1937,28 +3225,46 @@ namespace manaclub::game
 					}
 				}
 
-				const int in_deck = this->count_in_deck(card_id);
-				const bool is_land = world::is_unlimited_land(*card);
-				const int owned = world::owned_card_count(
-					this->session_->save, this->session_->pack, card_id);
-				const bool can_add = is_land
-					? (in_deck < max_basic_land_copies)
-					: (in_deck < std::min(owned, max_copies));
+				if (unowned)
+				{
+					const labrador::RectangleF price_box = row_unowned_price_rect(row);
+					const int price = world::single_card_price(this->session_->pack, *card);
+					draw_panel(list, price_box,
+						price > 0 ? pal.accent.premultiplied(0.75f) : pal.border,
+						pal.bg, 1.0f);
+					draw_centered_text(list, resources, this->session_->small_font,
+						labrador::RectangleF(price_box.x + 2.0f, price_box.y + 2.0f, price_box.width - 4.0f, 11.0f),
+						"UNOWNED", pal.text_muted);
+					const std::string price_label = (price > 0)
+						? truncate_text(
+							resources, this->session_->small_font,
+							std::to_string(price) + " " + this->session_->pack.currency_name,
+							price_box.width - 6.0f)
+						: std::string("NOT SOLD");
+					draw_centered_text(list, resources, this->session_->small_font,
+						labrador::RectangleF(price_box.x + 2.0f, price_box.y + 13.0f, price_box.width - 4.0f, 12.0f),
+						price_label, price > 0 ? pal.accent : pal.text_muted);
+				}
+				else
+				{
+					const bool can_add = is_land
+						? (in_deck < max_basic_land_copies)
+						: (in_deck < std::min(owned, max_copies));
+					const std::string count_label = is_land
+						? (std::to_string(in_deck) + "/INF")
+						: (std::to_string(in_deck) + "/" + std::to_string(owned));
 
-				const std::string count_label = is_land
-					? (std::to_string(in_deck) + "/INF")
-					: (std::to_string(in_deck) + "/" + std::to_string(owned));
-
-				draw_button(
-					list, resources, this->session_->mono_font,
-					row_minus_rect(row), "-", pal, in_deck > 0);
-				draw_centered_text(
-					list, resources, this->session_->small_font,
-					row_count_rect(row), count_label,
-					in_deck > 0 ? pal.accent : pal.text_muted);
-				draw_button(
-					list, resources, this->session_->mono_font,
-					row_plus_rect(row), "+", pal, can_add);
+					draw_button(
+						list, resources, this->session_->mono_font,
+						row_minus_rect(row), "-", pal, in_deck > 0);
+					draw_centered_text(
+						list, resources, this->session_->small_font,
+						row_count_rect(row), count_label,
+						in_deck > 0 ? pal.accent : pal.text_muted);
+					draw_button(
+						list, resources, this->session_->mono_font,
+						row_plus_rect(row), "+", pal, can_add);
+				}
 			}
 		}
 
@@ -2127,18 +3433,25 @@ namespace manaclub::game
 		{
 			const int c = this->deck_stats_.mana_curve[i];
 			const float bx = 34.0f + static_cast<float>(i) * 32.0f;
+			const bool active = this->filter_.has_mv(static_cast<int>(i));
+			if (active)
+			{
+				draw_panel(list, stats_curve_bar_hit_rect(i), pal.accent, pal.panel, 1.0f);
+			}
 			draw_centered_text(list, resources, small,
 				labrador::RectangleF(bx, 146.0f, 24.0f, 14.0f),
-				std::to_string(c), c > 0 ? pal.text : pal.text_muted);
-			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f), pal.border);
+				std::to_string(c), active ? pal.accent : (c > 0 ? pal.text : pal.text_muted));
+			list.draw_rect(labrador::RectangleF(bx + 1.0f, bar_base, 22.0f, 1.0f),
+				active ? pal.accent : pal.border);
 			if (c > 0)
 			{
 				const float h = std::max(3.0f, std::round((static_cast<float>(c) / static_cast<float>(max_bucket)) * bar_max_h));
-				list.draw_rect(labrador::RectangleF(bx + 3.0f, bar_base - h, 18.0f, h), pal.accent);
+				list.draw_rect(labrador::RectangleF(bx + 3.0f, bar_base - h, 18.0f, h),
+					active ? pal.success : pal.accent);
 			}
 			draw_centered_text(list, resources, small,
 				labrador::RectangleF(bx, 218.0f, 24.0f, 14.0f),
-				mv_labels[i], pal.text_muted);
+				mv_labels[i], active ? pal.accent : pal.text_muted);
 		}
 
 		// Color pip breakdown bars
@@ -2258,14 +3571,42 @@ namespace manaclub::game
 			this->draw_stats_modal(list, resources);
 			if (this->session_->last_ui_input().show_focus_ring())
 			{
+				labrador::RectangleF target = stats_close_btn;
+				if (this->stats_modal_focus_ == 0) target = stats_auto_btn;
+				else if (this->stats_modal_focus_ >= 2)
+				{
+					target = stats_curve_bar_hit_rect(
+						static_cast<std::size_t>(this->stats_modal_focus_ - 2));
+				}
 				draw_focus_ring(
 					list,
-					this->stats_modal_focus_ == 0 ? stats_auto_btn : stats_close_btn,
+					target,
 					this->session_->palette,
 					this->focus_pulse_);
 			}
 		}
+		if (this->import_confirm_open_)
+		{
+			this->draw_import_confirm_modal(list, resources);
+		}
+		if (this->filter_sheet_.is_open())
+		{
+			this->filter_sheet_.draw(
+				list,
+				resources,
+				this->session_->mono_font,
+				this->session_->small_font,
+				this->session_->palette,
+				this->filter_,
+				this->filter_sheet_options(),
+				static_cast<int>(this->filtered_card_ids_.size()),
+				this->view_height_,
+				this->session_->last_ui_input().show_focus_ring(),
+				this->focus_pulse_);
+		}
 		if (!this->rename_open_ && !this->stats_modal_open_ &&
+			!this->import_confirm_open_ &&
+			!this->filter_sheet_.is_open() &&
 			!this->inspected_card_id_.has_value() &&
 			this->session_->last_ui_input().show_focus_ring())
 		{
@@ -2274,9 +3615,19 @@ namespace manaclub::game
 			const std::size_t vis_rows = (this->filtered_card_ids_.size() > start)
 				? std::min(rows_per_page, this->filtered_card_ids_.size() - start)
 				: 0;
-			const labrador::RectangleF target = (this->list_focus_ < vis_rows)
-				? list_row_rect(this->list_focus_)
-				: offset_rect_y(bottom_back_btn, eh);
+			labrador::RectangleF target = offset_rect_y(bottom_back_btn, eh);
+			if (this->focus_zone_ == 0)
+			{
+				target = curve_bar_hit_rect(this->curve_focus_);
+			}
+			else if (this->focus_zone_ == 1)
+			{
+				target = filter_sheet_btn;
+			}
+			else if (this->list_focus_ < vis_rows)
+			{
+				target = list_row_rect(this->list_focus_);
+			}
 			draw_focus_ring(list, target, this->session_->palette, this->focus_pulse_);
 		}
 		if (this->inspected_card_id_.has_value())
@@ -2284,6 +3635,12 @@ namespace manaclub::game
 			if (const rules::CardDef* card =
 				world::find_card(this->session_->pack, *this->inspected_card_id_))
 			{
+				const bool unowned = !world::is_unlimited_land(*card) &&
+					world::owned_card_count(
+						this->session_->save, this->session_->pack, card->id) == 0;
+				const std::string footer = unowned
+					? unowned_inspector_footer(this->session_->pack, *card)
+					: std::string("Tap anywhere / Esc to close");
 				draw_card_inspector_overlay(
 					list,
 					resources,
@@ -2296,7 +3653,7 @@ namespace manaclub::game
 					this->inspected_wrapped_flavor_,
 					this->session_->palette,
 					true,
-					"Tap anywhere / Esc to close",
+					footer,
 					&this->session_->assets,
 					{},
 					nullptr,

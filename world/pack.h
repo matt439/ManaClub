@@ -4,12 +4,53 @@
 #include "world/club.h"
 #include "world/puzzle.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace manaclub::world
 {
+	inline constexpr int max_tokens_per_effect = 20;
+	inline constexpr std::size_t max_deck_code_length = 8192;
+	inline constexpr std::size_t max_deck_code_payload_bytes = 4096;
+	inline constexpr std::size_t max_slug_length = 64;
+
+	enum class PackDiagnosticSeverity : std::uint8_t
+	{
+		warning,
+		error,
+	};
+
+	std::string_view to_string(PackDiagnosticSeverity severity) noexcept;
+
+	struct PackDiagnostic
+	{
+		PackDiagnosticSeverity severity = PackDiagnosticSeverity::error;
+		std::string file;
+		std::string entity_id;
+		std::string field;
+		std::string message;
+	};
+
+	struct PackPngInfo
+	{
+		std::string stem;
+		int color_count = 0; // Measured unique colors (0 if unknown).
+		bool exceeds_256_colors = false; // True when header/scan confirms >256 colors.
+	};
+
+	struct PackAssetInventory
+	{
+		bool populated = false; // Set true when caller scanned pack art/audio directories.
+		std::map<std::string, std::set<std::string>> sprite_frames; // sheet stem -> frame names from art/<stem>.json
+		std::set<std::string> audio_stems; // stems present as audio/<stem>.ogg
+		std::vector<PackPngInfo> png_files; // PNG metadata for art/*.png
+	};
+
 	struct PaletteInfo
 	{
 		std::string name;
@@ -26,6 +67,8 @@ namespace manaclub::world
 		rules::CardRarity rarity = rules::CardRarity::common;
 		int count = 1;
 		std::vector<rules::ManaColor> colors;
+		bool allow_colorless = false;
+		bool allow_dual_lands = false;
 	};
 
 	struct BoosterDef
@@ -62,6 +105,13 @@ namespace manaclub::world
 		int rare = 50;
 	};
 
+	struct SinglesPricing
+	{
+		int common = 40;
+		int uncommon = 100;
+		int rare = 220;
+	};
+
 	struct PackData
 	{
 		std::string id;
@@ -76,6 +126,7 @@ namespace manaclub::world
 		PackAudioConfig audio;
 		PackArtSheets art_sheets;
 		DuplicateRefundConfig duplicate_refund;
+		SinglesPricing singles_pricing;
 		std::vector<rules::CardDef> cards;
 		std::vector<DeckDef> decks;
 		std::vector<std::string> starter_deck_ids;
@@ -83,6 +134,12 @@ namespace manaclub::world
 		std::vector<ClubDef> clubs;
 		std::vector<PuzzleDef> puzzles;
 	};
+
+	// Validates a strict ASCII slug ([a-z0-9_-]+, length 1..64; rejects '.', '..', '/', '\', ':').
+	bool is_valid_slug(std::string_view slug) noexcept;
+
+	// Returns the maximum total cards permitted in a deck (max(250, min_deck_size * 4)).
+	int max_total_deck_cards(const PackData& pack) noexcept;
 
 	const rules::CardDef* find_card(const PackData& pack, std::string_view card_id) noexcept;
 	const DeckDef* find_deck(const PackData& pack, std::string_view deck_id) noexcept;
@@ -96,9 +153,15 @@ namespace manaclub::world
 	// empty and at least one non-land card exists.
 	void synthesize_default_boosters(PackData& pack);
 
-	// Validates schema version, palette constraints, unique IDs, card legality,
-	// effect/trigger constraints, duplicate refund config, deck sizes/copy limits,
-	// starter deck references, boosters, and club NPC references.
+	// Collects all schema/cross-reference errors and soft authoring warnings in a
+	// single non-throwing pass, optionally cross-checking art/audio inventory.
+	std::vector<PackDiagnostic> lint_pack(
+		const PackData& pack,
+		const PackAssetInventory& inventory = {});
+
+	// Validates schema version, slug IDs/asset stems, palette constraints, unique IDs,
+	// card legality, effect/trigger constraints, duplicate refund & singles pricing,
+	// deck sizes/copy limits, starter deck references, boosters, and club NPC references.
 	// Throws std::runtime_error naming the offending entity on failure.
 	void validate_pack(const PackData& pack);
 }

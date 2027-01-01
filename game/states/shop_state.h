@@ -37,6 +37,7 @@ namespace manaclub::game
 
 		void refresh_view();
 		void set_tab(ShopTab tab);
+		void set_booster_qty(int qty);
 		void set_color_filter(std::optional<rules::ManaColor> color);
 		void rebuild_filtered_singles();
 		std::size_t items_per_page() const noexcept;
@@ -46,6 +47,7 @@ namespace manaclub::game
 		void clamp_page() noexcept;
 		void step_page(int delta);
 		void open_free_bonus_booster();
+		void open_all_bonus_boosters();
 		void buy_booster(std::size_t booster_index);
 		void buy_single(std::size_t pack_card_index);
 		void open_inspector(std::size_t pack_card_index);
@@ -59,6 +61,7 @@ namespace manaclub::game
 		PointerTracker pointer_;
 
 		ShopTab tab_ = ShopTab::packs;
+		int booster_qty_ = 1;
 		std::optional<rules::ManaColor> color_filter_;
 		std::vector<std::size_t> filtered_singles_;
 

@@ -2,8 +2,11 @@
 
 #include "rules/mana.h"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -238,9 +241,98 @@ namespace manaclub::rules
 		std::string rules_text;
 		std::string flavor_text;
 		std::string art;
+		int single_price = -1;
+		bool purchasable_single = true;
 	};
 
-	std::vector<SpellEffect> resolved_effects(
+	struct ManaColorList
+	{
+		std::array<ManaColor, mana_color_count> items{};
+		std::size_t count = 0;
+
+		constexpr std::size_t size() const noexcept { return this->count; }
+		constexpr bool empty() const noexcept { return this->count == 0; }
+		constexpr const ManaColor* data() const noexcept { return this->items.data(); }
+		constexpr const ManaColor* begin() const noexcept { return this->items.data(); }
+		constexpr const ManaColor* end() const noexcept { return this->items.data() + this->count; }
+		constexpr const ManaColor& operator[](std::size_t index) const noexcept { return this->items[index]; }
+		constexpr const ManaColor& front() const noexcept { return this->items[0]; }
+		constexpr const ManaColor& back() const noexcept { return this->items[this->count - 1]; }
+
+		constexpr void push_back(ManaColor color) noexcept
+		{
+			if (this->count < this->items.size())
+			{
+				this->items[this->count++] = color;
+			}
+		}
+
+		constexpr bool contains(ManaColor color) const noexcept
+		{
+			for (std::size_t i = 0; i < this->count; ++i)
+			{
+				if (this->items[i] == color)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// Compatibility conversion for callers outside rules/ binding to std::vector<ManaColor>.
+		operator std::vector<ManaColor>() const
+		{
+			return std::vector<ManaColor>(this->begin(), this->end());
+		}
+
+		bool operator==(const ManaColorList& other) const noexcept
+		{
+			if (this->count != other.count)
+			{
+				return false;
+			}
+			for (std::size_t i = 0; i < this->count; ++i)
+			{
+				if (this->items[i] != other.items[i])
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	};
+
+	struct ResolvedEffectList
+	{
+		std::span<const SpellEffect> multi_view{};
+		std::array<SpellEffect, 1> inline_single{};
+		std::size_t inline_count = 0;
+
+		const SpellEffect* data() const noexcept
+		{
+			return !this->multi_view.empty() ? this->multi_view.data() : this->inline_single.data();
+		}
+
+		std::size_t size() const noexcept
+		{
+			return !this->multi_view.empty() ? this->multi_view.size() : this->inline_count;
+		}
+
+		bool empty() const noexcept { return this->size() == 0; }
+		const SpellEffect* begin() const noexcept { return this->data(); }
+		const SpellEffect* end() const noexcept { return this->data() + this->size(); }
+		const SpellEffect& operator[](std::size_t index) const noexcept { return this->data()[index]; }
+		const SpellEffect& front() const noexcept { return this->data()[0]; }
+		const SpellEffect& back() const noexcept { return this->data()[this->size() - 1]; }
+
+		// Compatibility conversion for callers outside rules/ binding to std::vector<SpellEffect>.
+		operator std::vector<SpellEffect>() const
+		{
+			return std::vector<SpellEffect>(this->begin(), this->end());
+		}
+	};
+
+	ResolvedEffectList resolved_effects(
 		const SpellEffect& single,
 		const std::vector<SpellEffect>& multi);
 	bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept;
@@ -248,7 +340,7 @@ namespace manaclub::rules
 	bool is_saga(const CardDef& def) noexcept;
 
 	bool card_produces_color(const CardDef& def, ManaColor color) noexcept;
-	std::vector<ManaColor> card_mana_colors(const CardDef& def);
+	ManaColorList card_mana_colors(const CardDef& def) noexcept;
 
 	std::string_view to_string(CardType type) noexcept;
 	std::string_view to_string(CardRarity rarity) noexcept;

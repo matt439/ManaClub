@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace manaclub::game
@@ -28,6 +29,7 @@ namespace manaclub::game
 
 	private:
 		void refresh_view();
+		void surface_session_warning();
 		void adjust_sfx_volume(int step_delta);
 		void adjust_music_volume(int step_delta);
 		void toggle_muted();
@@ -40,10 +42,20 @@ namespace manaclub::game
 		void export_save();
 		void request_import_save();
 		void apply_imported_save_json(const std::string& json);
+		void open_import_confirm_modal(world::CampaignSave imported);
+		void confirm_import_save();
+		void cancel_import_save();
 		void show_toast(const std::string& text, bool is_error = false, float duration = 2.6f);
 		void persist_if_saved();
 		void open_reset_modal();
 		void confirm_reset_save();
+
+		struct ImportSyncState
+		{
+			bool done = false;
+			bool succeeded = false;
+			std::string error;
+		};
 
 		std::shared_ptr<GameSession> session_;
 		bool allow_reset_save_ = true;
@@ -56,9 +68,14 @@ namespace manaclub::game
 
 		bool confirm_reset_ = false;
 		int modal_focus_ = 1; // 0 = RESET NOW, 1 = CANCEL
+		bool confirm_import_ = false;
+		int import_modal_focus_ = 1; // 0 = IMPORT, 1 = CANCEL
+		std::optional<world::CampaignSave> pending_import_save_;
+		std::shared_ptr<ImportSyncState> pending_import_sync_;
 		std::size_t focus_index_ = 0;
 		float focus_pulse_ = 0.0f;
 		std::string reset_message_;
+		std::string import_message_;
 		std::string toast_text_;
 		bool toast_is_error_ = false;
 		float toast_timer_ = 0.0f;

@@ -15,12 +15,13 @@ const PRECACHE_URLS = [
   "./apple-touch-icon.png"
 ];
 
-function getPrecacheUrlSet() {
-  return new Set(
-    PRECACHE_URLS.map(function (entry) {
-      return new URL(entry, self.registration.scope).href;
-    })
-  );
+function getPrecachePathMap() {
+  const map = new Map();
+  PRECACHE_URLS.forEach(function (entry) {
+    const url = new URL(entry, self.registration.scope);
+    map.set(url.origin + url.pathname, url.href);
+  });
+  return map;
 }
 
 function normalizeResponse(response) {
@@ -40,24 +41,33 @@ function normalizeResponse(response) {
 // validate all responses are OK, and only then commit them into the versioned
 // cache so a stale .wasm can never be paired with a newer .js or .data.
 async function atomicPrecache() {
-  const fetched = await Promise.all(
-    PRECACHE_URLS.map(async function (entry) {
-      const request = new Request(entry, { cache: "reload" });
-      const response = await fetch(request);
-      if (!response.ok) {
-        throw new Error("Precache failed for " + entry + " (HTTP " + response.status + ")");
-      }
-      const clean = await normalizeResponse(response);
-      return [new URL(entry, self.registration.scope).href, clean];
-    })
-  );
+  try {
+    const fetched = await Promise.all(
+      PRECACHE_URLS.map(async function (entry) {
+        const request = new Request(entry, { cache: "reload" });
+        const response = await fetch(request);
+        if (!response.ok) {
+          throw new Error("Precache failed for " + entry + " (HTTP " + response.status + ")");
+        }
+        const clean = await normalizeResponse(response);
+        return [new URL(entry, self.registration.scope).href, clean];
+      })
+    );
 
-  const cache = await caches.open(CACHE_NAME);
-  await Promise.all(
-    fetched.map(function (pair) {
-      return cache.put(pair[0], pair[1]);
-    })
-  );
+    const cache = await caches.open(CACHE_NAME);
+    await Promise.all(
+      fetched.map(function (pair) {
+        return cache.put(pair[0], pair[1]);
+      })
+    );
+  } catch (err) {
+    try {
+      await caches.delete(CACHE_NAME);
+    } catch (_deleteErr) {
+      // Preserve the original precache error.
+    }
+    throw err;
+  }
 }
 
 self.addEventListener("install", function (event) {
@@ -99,15 +109,15 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  const precacheSet = getPrecacheUrlSet();
-  const isPrecachedAsset = precacheSet.has(requestUrl.href);
+  const precacheMap = getPrecachePathMap();
+  const reqPathKey = requestUrl.origin + requestUrl.pathname;
+  const canonicalUrl = precacheMap.get(reqPathKey);
 
   if (request.mode === "navigate") {
     const scopeUrl = new URL("./", self.registration.scope);
     const indexUrlObj = new URL("./index.html", self.registration.scope);
     const scopeRoot = scopeUrl.href;
     const indexUrl = indexUrlObj.href;
-    const reqPathKey = requestUrl.origin + requestUrl.pathname;
     const scopePathKey = scopeUrl.origin + scopeUrl.pathname;
     const indexPathKey = indexUrlObj.origin + indexUrlObj.pathname;
     if (reqPathKey !== scopePathKey && reqPathKey !== indexPathKey) {
@@ -116,7 +126,7 @@ self.addEventListener("fetch", function (event) {
 
     event.respondWith(
       caches.open(CACHE_NAME).then(async function (cache) {
-        const cached = (await cache.match(requestUrl.href))
+        const cached = (await cache.match(canonicalUrl || requestUrl.href))
           || (await cache.match(indexUrl))
           || (await cache.match(scopeRoot));
         if (cached) {
@@ -128,13 +138,14 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  if (!isPrecachedAsset) {
+  // Normalize query strings only for known precached paths.
+  if (!canonicalUrl) {
     return;
   }
 
   event.respondWith(
     caches.open(CACHE_NAME).then(async function (cache) {
-      const cached = await cache.match(requestUrl.href);
+      const cached = await cache.match(canonicalUrl);
       if (cached) {
         return cached;
       }

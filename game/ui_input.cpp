@@ -21,18 +21,30 @@ namespace manaclub::game
 			return action_index(action) < 4u;
 		}
 
+		static_assert(labrador::Gamepads::max_count == 4,
+			"UiInput per-slot state arrays assume 4 gamepad slots.");
+
 		// Threshold applied to the already deadzone-filtered left stick vector
-		// to convert radial deflection into discrete cardinal/diagonal nav bits.
+		// to convert radial deflection into a single cardinal nav bit.
 		// Not a second deadzone call: apply_deadzone() is invoked exactly once
 		// per connected slot.
 		constexpr float stick_axis_threshold = 0.20f;
+		// Extra dominance margin required to switch between horizontal and
+		// vertical while the stick stays deflected past stick_axis_threshold.
+		constexpr float stick_axis_hysteresis = 0.12f;
+
+		constexpr std::uint8_t stick_axis_none = 0;
+		constexpr std::uint8_t stick_axis_horizontal = 1;
+		constexpr std::uint8_t stick_axis_vertical = 2;
 
 		void merge_keyboard_held(
 			const labrador::Keyboard& keyboard,
-			std::array<bool, ui_nav_action_count>& held) noexcept
+			std::array<bool, ui_nav_action_count>& held,
+			bool& enter_used_as_start) noexcept
 		{
 			if (!keyboard.focused())
 			{
+				enter_used_as_start = false;
 				return;
 			}
 
@@ -57,7 +69,21 @@ namespace manaclub::game
 			{
 				held[action_index(UiNavAction::right)] = true;
 			}
-			if (down(labrador::Key::enter) || down(labrador::Key::space))
+
+			// Plain Enter triggers confirm only; Ctrl+Enter latches start until
+			// Enter is released so releasing Ctrl first cannot emit confirm.
+			const bool ctrl = down(labrador::Key::control);
+			const bool enter = down(labrador::Key::enter);
+			if (!enter)
+			{
+				enter_used_as_start = false;
+			}
+			else if (ctrl)
+			{
+				enter_used_as_start = true;
+			}
+
+			if ((enter && !enter_used_as_start) || down(labrador::Key::space))
 			{
 				held[action_index(UiNavAction::confirm)] = true;
 			}
@@ -74,21 +100,19 @@ namespace manaclub::game
 				held[action_index(UiNavAction::alt_y)] = true;
 			}
 
-			const bool shift = down(labrador::Key::shift);
-			const bool tab = down(labrador::Key::tab);
-			if (down(labrador::Key::q) || down(labrador::Key::page_up) || (shift && tab))
+			if (down(labrador::Key::q) || down(labrador::Key::page_up) || down(labrador::Key::left_bracket))
 			{
 				held[action_index(UiNavAction::tab_prev)] = true;
 			}
-			if (down(labrador::Key::e) || down(labrador::Key::page_down) || (!shift && tab))
+			if (down(labrador::Key::e) || down(labrador::Key::page_down) || down(labrador::Key::right_bracket))
 			{
 				held[action_index(UiNavAction::tab_next)] = true;
 			}
-			if (down(labrador::Key::p) || down(labrador::Key::enter))
+			if (down(labrador::Key::p) || (ctrl && enter))
 			{
 				held[action_index(UiNavAction::start)] = true;
 			}
-			if (tab)
+			if (down(labrador::Key::tab))
 			{
 				held[action_index(UiNavAction::back)] = true;
 			}
@@ -96,10 +120,12 @@ namespace manaclub::game
 
 		bool sample_gamepad_slot(
 			const labrador::GamepadState& state,
-			std::array<bool, ui_nav_action_count>& held) noexcept
+			std::array<bool, ui_nav_action_count>& held,
+			std::uint8_t& dominant_axis) noexcept
 		{
 			if (!state.connected)
 			{
+				dominant_axis = stick_axis_none;
 				return false;
 			}
 
@@ -113,26 +139,87 @@ namespace manaclub::game
 			const labrador::Vector2F stick =
 				labrador::apply_deadzone(state.left_stick, ui_input_stick_deadzone);
 
-			if (state.is_down(labrador::GamepadButton::dpad_up) ||
-				stick.y < -stick_axis_threshold)
+			const bool finite_stick = std::isfinite(stick.x) && std::isfinite(stick.y);
+			const float abs_x = finite_stick ? std::fabs(stick.x) : 0.0f;
+			const float abs_y = finite_stick ? std::fabs(stick.y) : 0.0f;
+
+			// Dominant-axis gating with hysteresis prevents slight diagonal
+			// drift from emitting two cardinal directions or chattering near 45 deg.
+			if (abs_x <= stick_axis_threshold && abs_y <= stick_axis_threshold)
 			{
-				set(UiNavAction::up);
+				dominant_axis = stick_axis_none;
 			}
-			if (state.is_down(labrador::GamepadButton::dpad_down) ||
-				stick.y > stick_axis_threshold)
+			else if (dominant_axis == stick_axis_none)
 			{
-				set(UiNavAction::down);
+				dominant_axis = (abs_x >= abs_y)
+					? stick_axis_horizontal
+					: stick_axis_vertical;
 			}
-			if (state.is_down(labrador::GamepadButton::dpad_left) ||
-				stick.x < -stick_axis_threshold)
+			else if (dominant_axis == stick_axis_horizontal)
 			{
-				set(UiNavAction::left);
+				if (abs_y > stick_axis_threshold &&
+					(abs_x <= stick_axis_threshold || abs_y > abs_x + stick_axis_hysteresis))
+				{
+					dominant_axis = stick_axis_vertical;
+				}
 			}
-			if (state.is_down(labrador::GamepadButton::dpad_right) ||
-				stick.x > stick_axis_threshold)
+			else
 			{
-				set(UiNavAction::right);
+				if (abs_x > stick_axis_threshold &&
+					(abs_y <= stick_axis_threshold || abs_x > abs_y + stick_axis_hysteresis))
+				{
+					dominant_axis = stick_axis_horizontal;
+				}
 			}
+
+			const bool dpad_up = state.is_down(labrador::GamepadButton::dpad_up);
+			const bool dpad_down = state.is_down(labrador::GamepadButton::dpad_down);
+			const bool dpad_left = state.is_down(labrador::GamepadButton::dpad_left);
+			const bool dpad_right = state.is_down(labrador::GamepadButton::dpad_right);
+			const bool any_dpad = dpad_up || dpad_down || dpad_left || dpad_right;
+
+			if (any_dpad)
+			{
+				if (dpad_up)
+				{
+					set(UiNavAction::up);
+				}
+				if (dpad_down)
+				{
+					set(UiNavAction::down);
+				}
+				if (dpad_left)
+				{
+					set(UiNavAction::left);
+				}
+				if (dpad_right)
+				{
+					set(UiNavAction::right);
+				}
+			}
+			else if (dominant_axis == stick_axis_horizontal)
+			{
+				if (stick.x < -stick_axis_threshold)
+				{
+					set(UiNavAction::left);
+				}
+				else if (stick.x > stick_axis_threshold)
+				{
+					set(UiNavAction::right);
+				}
+			}
+			else if (dominant_axis == stick_axis_vertical)
+			{
+				if (stick.y < -stick_axis_threshold)
+				{
+					set(UiNavAction::up);
+				}
+				else if (stick.y > stick_axis_threshold)
+				{
+					set(UiNavAction::down);
+				}
+			}
+
 			if (state.is_down(labrador::GamepadButton::a))
 			{
 				set(UiNavAction::confirm);
@@ -149,11 +236,16 @@ namespace manaclub::game
 			{
 				set(UiNavAction::alt_y);
 			}
-			if (state.is_down(labrador::GamepadButton::left_shoulder))
+
+			const float left_trigger = state.trigger(labrador::GamepadTrigger::left);
+			const float right_trigger = state.trigger(labrador::GamepadTrigger::right);
+			if (state.is_down(labrador::GamepadButton::left_shoulder) ||
+				(std::isfinite(left_trigger) && left_trigger >= ui_input_trigger_threshold))
 			{
 				set(UiNavAction::tab_prev);
 			}
-			if (state.is_down(labrador::GamepadButton::right_shoulder))
+			if (state.is_down(labrador::GamepadButton::right_shoulder) ||
+				(std::isfinite(right_trigger) && right_trigger >= ui_input_trigger_threshold))
 			{
 				set(UiNavAction::tab_next);
 			}
@@ -174,6 +266,8 @@ namespace manaclub::game
 	{
 		this->prev_held_.fill(false);
 		this->dir_repeat_timer_.fill(0.0f);
+		this->stick_dominant_axis_.fill(stick_axis_none);
+		this->enter_used_as_start_ = false;
 		this->visual_mode_ = InputVisualMode::pointer;
 		this->last_active_gamepad_slot_ = -1;
 	}
@@ -191,7 +285,11 @@ namespace manaclub::game
 
 		if (keyboard != nullptr)
 		{
-			merge_keyboard_held(*keyboard, snapshot.held);
+			merge_keyboard_held(*keyboard, snapshot.held, this->enter_used_as_start_);
+		}
+		else
+		{
+			this->enter_used_as_start_ = false;
 		}
 
 		if (gamepads != nullptr)
@@ -206,7 +304,10 @@ namespace manaclub::game
 			for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
 			{
 				const labrador::GamepadState& state = gamepads->state(slot);
-				if (sample_gamepad_slot(state, snapshot.held))
+				if (sample_gamepad_slot(
+						state,
+						snapshot.held,
+						this->stick_dominant_axis_[static_cast<std::size_t>(slot)]))
 				{
 					this->last_active_gamepad_slot_ = slot;
 				}
@@ -214,6 +315,7 @@ namespace manaclub::game
 		}
 		else
 		{
+			this->stick_dominant_axis_.fill(stick_axis_none);
 			this->last_active_gamepad_slot_ = -1;
 		}
 

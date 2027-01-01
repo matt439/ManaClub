@@ -5,6 +5,7 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
+#include "game/states/deck_builder_state.h"
 #include "game/ui_theme.h"
 
 #include <cstddef>
@@ -26,18 +27,25 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
-		enum class GalleryFilter : std::uint8_t
+		enum class ViewMode : std::uint8_t
 		{
-			all,
-			owned,
-			missing,
+			card,
+			list,
 		};
 
 		void refresh_view();
-		void set_filter(GalleryFilter filter);
+		void set_ownership_filter(OwnershipFilter ownership);
+		void set_view_mode(ViewMode mode);
+		void open_filter_sheet();
+		CardFilterSheetOptions filter_sheet_options() const noexcept;
 		void rebuild_filtered_list();
 		void refresh_collection_summary();
 		void step_card(int delta);
+		void step_list_page(int delta);
+		void jump_list_to_page(std::size_t page);
+		std::size_t list_page_count() const noexcept;
+		std::size_t current_list_page() const noexcept;
+		void sync_list_focus_from_pos() noexcept;
 		void update_cached_card_text();
 
 		std::shared_ptr<GameSession> session_;
@@ -46,9 +54,14 @@ namespace manaclub::game
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
 
-		GalleryFilter filter_ = GalleryFilter::all;
+		ViewMode view_mode_ = ViewMode::card;
+		CardFilterState filter_{};
+		CardFilterSheet filter_sheet_;
 		std::vector<std::size_t> filtered_indices_;
 		std::size_t filtered_pos_ = 0;
+		std::size_t list_page_ = 0;
+		std::size_t list_focus_row_ = 0;
+		bool scrubbing_jump_bar_ = false;
 
 		std::string pack_name_line_;
 		std::string collection_line_;
@@ -60,8 +73,8 @@ namespace manaclub::game
 		int current_owned_count_ = 0;
 		std::string wrapped_rules_;
 		std::string wrapped_flavor_;
-		std::size_t focus_zone_ = 2; // 0 = filter, 1 = card browse, 2 = bottom bar
-		std::size_t focus_col_ = 2;  // filter: 0..2, bottom: 0=prev,1=back,2=next
+		std::size_t focus_zone_ = 1; // 0 = filter/mode bar, 1 = card/list, 2 = bottom bar
+		std::size_t focus_col_ = 2;  // bar: 0=ALL,1=OWN,2=MISS,3=FILT,4=LIST/CARD; bottom: 0=PREV,1=BACK,2=NEXT
 		float focus_pulse_ = 0.0f;
 	};
 }

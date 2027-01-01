@@ -1,0 +1,1018 @@
+#include "rules/internal/match_internal.h"
+#include "rules/match.h"
+#include <algorithm>
+
+namespace manaclub::rules
+{
+	using namespace internal;
+
+	namespace internal
+	{
+		int saga_max_chapter(const CardDef& def) noexcept
+		{
+			int max_ch = 0;
+			for (const SagaChapterDef& ch : def.saga_chapters)
+			{
+				if (ch.chapter > max_ch)
+				{
+					max_ch = ch.chapter;
+				}
+			}
+			return max_ch;
+		}
+
+		const SagaChapterDef* find_saga_chapter(const CardDef& def, int chapter) noexcept
+		{
+			for (const SagaChapterDef& ch : def.saga_chapters)
+			{
+				if (ch.chapter == chapter)
+				{
+					return &ch;
+				}
+			}
+			return nullptr;
+		}
+
+		bool has_pending_saga_chapter(const MatchState& state, int permanent_id) noexcept
+		{
+			for (const StackItem& item : state.stack)
+			{
+				if (item.kind == StackItemKind::triggered_ability &&
+					item.saga_chapter > 0 &&
+					item.source_permanent_id == permanent_id)
+				{
+					return true;
+				}
+			}
+			for (const PendingTrigger& trig : state.pending_triggers)
+			{
+				if (trig.saga_chapter > 0 &&
+					trig.source_permanent_id == permanent_id)
+				{
+					return true;
+				}
+			}
+			if (state.pending_scry.has_value() &&
+				state.pending_scry->after_source_permanent_id == permanent_id &&
+				!state.pending_scry->after_effects.empty())
+			{
+				return true;
+			}
+			if (state.pending_land_fetch.has_value() &&
+				state.pending_land_fetch->after_source_permanent_id == permanent_id &&
+				!state.pending_land_fetch->after_effects.empty())
+			{
+				return true;
+			}
+			return false;
+		}
+
+		PendingTrigger make_saga_pending_trigger(
+			const Permanent& perm,
+			const SagaChapterDef& ch)
+		{
+			PendingTrigger pending;
+			pending.controller = perm.controller;
+			pending.source_card_id = perm.card_id;
+			pending.source_permanent_id = perm.instance_id;
+			pending.event = TriggerEvent::when_enters;
+			pending.saga_chapter = ch.chapter;
+			const auto eff_list = resolved_effects(ch.effect, ch.effects);
+			if (!eff_list.empty())
+			{
+				pending.effect = eff_list.front();
+				if (eff_list.size() > 1)
+				{
+					pending.extra_effects.assign(eff_list.begin() + 1, eff_list.end());
+				}
+			}
+			return pending;
+		}
+
+		std::vector<SpellEffect> mode_effects(const CardDef& def, int chosen_mode)
+		{
+			if (!def.modal_options.empty() &&
+				chosen_mode >= 0 &&
+				static_cast<std::size_t>(chosen_mode) < def.modal_options.size())
+			{
+				const ModalOption& mode = def.modal_options[static_cast<std::size_t>(chosen_mode)];
+				return resolved_effects(mode.effect, mode.effects);
+			}
+			return resolved_effects(def.effect, def.effects);
+		}
+
+		bool effects_contain_fight(const std::vector<SpellEffect>& eff_list) noexcept
+		{
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (eff.kind == EffectKind::fight)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		const SpellEffect* primary_targeted_effect_in_list(
+			const std::vector<SpellEffect>& eff_list) noexcept
+		{
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (effect_requires_target(eff))
+				{
+					return &eff;
+				}
+			}
+			return eff_list.empty() ? nullptr : &eff_list.front();
+		}
+
+		int count_friendly_creatures(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player) noexcept
+		{
+			int count = 0;
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.controller != player)
+				{
+					continue;
+				}
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef != nullptr && pdef->type == CardType::creature)
+				{
+					++count;
+				}
+			}
+			return count;
+		}
+
+		bool is_basic_land_card(const CardDef& def) noexcept
+		{
+			if (def.type != CardType::land || def.enters_tapped)
+			{
+				return false;
+			}
+			const auto colors = card_mana_colors(def);
+			if (colors.size() != 1)
+			{
+				return false;
+			}
+			return !card_has_subtype(def, "Nonbasic");
+		}
+
+		bool card_effects_contain_fight(const CardDef& card) noexcept
+		{
+			if (!card.effects.empty())
+			{
+				for (const SpellEffect& eff : card.effects)
+				{
+					if (eff.kind == EffectKind::fight)
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			return card.effect.kind == EffectKind::fight;
+		}
+
+		EffectTarget resolve_effect_target(const SpellEffect& effect) noexcept
+		{
+			if (effect.target != EffectTarget::default_target)
+			{
+				return effect.target;
+			}
+			if (effect.kind == EffectKind::deal_damage)
+			{
+				return EffectTarget::any;
+			}
+			return EffectTarget::creature;
+		}
+
+		bool is_aura_card(const CardDef& card) noexcept
+		{
+			return card.type == CardType::enchantment && card.is_aura;
+		}
+
+		bool is_equipment_card(const CardDef& card) noexcept
+		{
+			return card.type == CardType::artifact && card.is_equipment;
+		}
+
+		bool is_support_card(const CardDef& card) noexcept
+		{
+			return card.type == CardType::artifact || card.type == CardType::enchantment;
+		}
+
+		bool is_targetable_permanent_by(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const Permanent& perm) noexcept
+		{
+			if (perm.controller == controller)
+			{
+				return true;
+			}
+			return !effective_keywords(state, perm, catalog).has(Keyword::hexproof);
+		}
+
+		bool static_buff_applies(
+			const StaticBuffDef& buff,
+			int source_controller,
+			int source_instance_id,
+			const Permanent& target,
+			const CardDef& target_def) noexcept
+		{
+			if (target_def.type != CardType::creature)
+			{
+				return false;
+			}
+			if (!card_has_subtype(target_def, buff.subtype))
+			{
+				return false;
+			}
+			switch (buff.scope)
+			{
+			case StaticBuffScope::friendly_creatures:
+				return target.controller == source_controller;
+			case StaticBuffScope::other_friendly_creatures:
+				return target.controller == source_controller &&
+					target.instance_id != source_instance_id;
+			case StaticBuffScope::all_creatures:
+				return true;
+			case StaticBuffScope::opponent_creatures:
+				return target.controller != source_controller;
+			}
+			return false;
+		}
+
+		const SpellEffect* primary_targeted_effect(
+			const SpellEffect& single,
+			const std::vector<SpellEffect>& multi) noexcept
+		{
+			if (!multi.empty())
+			{
+				for (const SpellEffect& eff : multi)
+				{
+					if (effect_requires_target(eff))
+					{
+						return &eff;
+					}
+				}
+				return &multi.front();
+			}
+			return &single;
+		}
+
+		SpellEffect aura_target_effect(const CardDef& card) noexcept
+		{
+			SpellEffect eff;
+			eff.kind = EffectKind::buff_until_eot;
+			eff.target = (card.effect.target == EffectTarget::friendly_creature)
+				? EffectTarget::friendly_creature
+				: EffectTarget::creature;
+			return eff;
+		}
+	}
+
+	bool match_over(const MatchState& state) noexcept
+	{
+		return state.winner.has_value() || state.is_draw;
+	}
+
+	const Permanent* find_permanent(const MatchState& state, int instance_id) noexcept
+	{
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.instance_id == instance_id)
+			{
+				return &perm;
+			}
+		}
+		return nullptr;
+	}
+
+	Permanent* find_permanent(MatchState& state, int instance_id) noexcept
+	{
+		for (Permanent& perm : state.battlefield)
+		{
+			if (perm.instance_id == instance_id)
+			{
+				return &perm;
+			}
+		}
+		return nullptr;
+	}
+
+	std::optional<std::size_t> find_graveyard_target_index(
+		const MatchState& state,
+		int player,
+		int target_id) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return std::nullopt;
+		}
+		return find_graveyard_index_by_target(
+			state.players[static_cast<std::size_t>(player)], target_id);
+	}
+
+	int effective_power(const Permanent& perm, const CardDef& def) noexcept
+	{
+		return std::max(0, def.power + perm.plus_one_counters + perm.temp_power);
+	}
+
+	int effective_toughness(const Permanent& perm, const CardDef& def) noexcept
+	{
+		return def.toughness + perm.plus_one_counters + perm.temp_toughness;
+	}
+
+	BattlefieldSnapshot BattlefieldSnapshot::build_excluding(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		std::span<const int> excluded_ids)
+	{
+		BattlefieldSnapshot snap;
+		auto is_excluded = [excluded_ids](int id) noexcept
+		{
+			for (const int ex : excluded_ids)
+			{
+				if (ex == id)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
+		const std::size_t bf_size = state.battlefield.size();
+		const bool use_overflow = (bf_size > inline_capacity);
+		if (use_overflow)
+		{
+			snap.overflow_entries.reserve(bf_size);
+		}
+
+		// Record indices of attachments and static-buff sources so passes 2 and 3
+		// touch only active modifiers instead of scanning all B^2 pairs.
+		std::array<std::size_t, inline_capacity> inline_attachments{};
+		std::array<std::size_t, inline_capacity> inline_lords{};
+		std::size_t attachment_count = 0;
+		std::size_t lord_count = 0;
+		std::vector<std::size_t> overflow_attachments;
+		std::vector<std::size_t> overflow_lords;
+
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (!excluded_ids.empty() && is_excluded(perm.instance_id))
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(perm.card_id);
+			if (def == nullptr)
+			{
+				continue;
+			}
+			const bool aura = is_aura_card(*def);
+			// Attached auras whose host left combat/battlefield drop off in SBA.
+			if (!excluded_ids.empty() && aura && perm.attached_to != 0 && is_excluded(perm.attached_to))
+			{
+				continue;
+			}
+
+			SnapshotEntry entry;
+			entry.perm = &perm;
+			entry.def = def;
+			entry.is_creature = (def->type == CardType::creature);
+			entry.is_land = (def->type == CardType::land);
+			entry.is_equipment = is_equipment_card(*def);
+			entry.is_aura = aura;
+			entry.power = def->power + perm.plus_one_counters + perm.temp_power;
+			entry.toughness = def->toughness + perm.plus_one_counters + perm.temp_toughness;
+			if (state.modifier == DuelModifier::emblem_power && entry.is_creature)
+			{
+				entry.power += 1;
+				entry.toughness += 1;
+			}
+			entry.keywords = def->keywords;
+			entry.ward_cost = (def->ward_cost > 0) ? def->ward_cost : 0;
+
+			std::size_t idx = 0;
+			if (use_overflow)
+			{
+				idx = snap.overflow_entries.size();
+				snap.overflow_entries.push_back(entry);
+			}
+			else
+			{
+				idx = snap.entry_count++;
+				snap.inline_entries[idx] = entry;
+			}
+
+			if (perm.attached_to != 0 && (entry.is_equipment || entry.is_aura))
+			{
+				if (attachment_count < inline_capacity)
+				{
+					inline_attachments[attachment_count++] = idx;
+				}
+				else
+				{
+					overflow_attachments.push_back(idx);
+				}
+			}
+			if (!def->static_buffs.empty())
+			{
+				if (lord_count < inline_capacity)
+				{
+					inline_lords[lord_count++] = idx;
+				}
+				else
+				{
+					overflow_lords.push_back(idx);
+				}
+			}
+		}
+
+		std::span<SnapshotEntry> entries = snap.mutable_entries();
+
+		auto apply_attachment = [&entries](std::size_t att_idx) noexcept
+		{
+			const SnapshotEntry& att = entries[att_idx];
+			const int host_id = att.perm->attached_to;
+			for (SnapshotEntry& target : entries)
+			{
+				if (target.perm->instance_id == host_id)
+				{
+					target.power += att.def->grants_power;
+					target.toughness += att.def->grants_toughness;
+					target.keywords.bits |= att.def->grants_keywords.bits;
+					break;
+				}
+			}
+		};
+
+		for (std::size_t i = 0; i < attachment_count; ++i)
+		{
+			apply_attachment(inline_attachments[i]);
+		}
+		for (const std::size_t idx : overflow_attachments)
+		{
+			apply_attachment(idx);
+		}
+
+		auto apply_lord = [&entries](std::size_t lord_idx) noexcept
+		{
+			const SnapshotEntry& lord = entries[lord_idx];
+			for (const StaticBuffDef& buff : lord.def->static_buffs)
+			{
+				for (SnapshotEntry& target : entries)
+				{
+					if (!target.is_creature)
+					{
+						continue;
+					}
+					if (static_buff_applies(
+						buff,
+						lord.perm->controller,
+						lord.perm->instance_id,
+						*target.perm,
+						*target.def))
+					{
+						target.power += buff.power_delta;
+						target.toughness += buff.toughness_delta;
+						target.keywords.bits |= buff.keywords.bits;
+					}
+				}
+			}
+		};
+
+		for (std::size_t i = 0; i < lord_count; ++i)
+		{
+			apply_lord(inline_lords[i]);
+		}
+		for (const std::size_t idx : overflow_lords)
+		{
+			apply_lord(idx);
+		}
+
+		for (SnapshotEntry& entry : entries)
+		{
+			entry.power = std::max(0, entry.power);
+		}
+
+		return snap;
+	}
+
+	void copy_for_sim(const MatchState& src, MatchState& dst)
+	{
+		if (&src == &dst)
+		{
+			dst.record_log = false;
+			dst.action_log.clear();
+			return;
+		}
+		for (std::size_t p = 0; p < 2; ++p)
+		{
+			const PlayerState& sp = src.players[p];
+			PlayerState& dp = dst.players[p];
+			dp.life = sp.life;
+			dp.library = sp.library;
+			dp.hand = sp.hand;
+			dp.graveyard = sp.graveyard;
+			dp.graveyard_ids = sp.graveyard_ids;
+			dp.exile = sp.exile;
+			dp.mana_pool = sp.mana_pool;
+			dp.lands_played_this_turn = sp.lands_played_this_turn;
+			dp.lost_by_empty_draw = sp.lost_by_empty_draw;
+			dp.mulligans_taken = sp.mulligans_taken;
+			dp.mulligan_kept = sp.mulligan_kept;
+			dp.bottom_cards_needed = sp.bottom_cards_needed;
+			dp.manual_tapped_lands = sp.manual_tapped_lands;
+			dp.manual_tapped_colors = sp.manual_tapped_colors;
+		}
+		dst.battlefield = src.battlefield;
+		dst.stack = src.stack;
+		dst.pending_triggers = src.pending_triggers;
+		dst.pending_scry = src.pending_scry;
+		dst.pending_discard = src.pending_discard;
+		dst.pending_sacrifice = src.pending_sacrifice;
+		dst.pending_land_fetch = src.pending_land_fetch;
+		dst.combat.attackers = src.combat.attackers;
+		dst.combat.blocks = src.combat.blocks;
+		dst.combat.blocked_attackers = src.combat.blocked_attackers;
+		dst.combat.dealt_first_strike = src.combat.dealt_first_strike;
+		dst.combat.attackers_declared = src.combat.attackers_declared;
+		dst.combat.blockers_declared = src.combat.blockers_declared;
+		dst.active_player = src.active_player;
+		dst.priority_player = src.priority_player;
+		dst.consecutive_passes = src.consecutive_passes;
+		dst.starting_player = src.starting_player;
+		dst.turn_number = src.turn_number;
+		dst.phase = src.phase;
+		dst.winner = src.winner;
+		dst.is_draw = src.is_draw;
+		dst.rng_state = src.rng_state;
+		dst.next_instance_id = src.next_instance_id;
+		dst.next_stack_id = src.next_stack_id;
+		dst.triggers_queued_this_turn = src.triggers_queued_this_turn;
+		dst.max_creature_slots = src.max_creature_slots;
+		dst.max_support_slots = src.max_support_slots;
+		dst.modifier = src.modifier;
+		dst.total_damage_dealt = src.total_damage_dealt;
+		dst.total_spells_cast = src.total_spells_cast;
+		dst.total_creatures_summoned = src.total_creatures_summoned;
+		dst.total_cyclings = src.total_cyclings;
+		dst.total_flashbacks = src.total_flashbacks;
+		dst.total_saga_chapters = src.total_saga_chapters;
+		dst.record_log = false;
+		dst.action_log.clear();
+	}
+
+	EffectiveStats effective_stats(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept
+	{
+		EffectiveStats stats;
+		const CardDef* def = catalog.find(perm.card_id);
+		if (def == nullptr)
+		{
+			return stats;
+		}
+		int power = def->power + perm.plus_one_counters + perm.temp_power;
+		int toughness = def->toughness + perm.plus_one_counters + perm.temp_toughness;
+		if (state.modifier == DuelModifier::emblem_power && def->type == CardType::creature)
+		{
+			power += 1;
+			toughness += 1;
+		}
+		KeywordFlags keywords = def->keywords;
+		for (const Permanent& other : state.battlefield)
+		{
+			const CardDef* odef = catalog.find(other.card_id);
+			if (odef == nullptr)
+			{
+				continue;
+			}
+			if (other.attached_to == perm.instance_id &&
+				(is_equipment_card(*odef) || is_aura_card(*odef)))
+			{
+				power += odef->grants_power;
+				toughness += odef->grants_toughness;
+				keywords.bits |= odef->grants_keywords.bits;
+			}
+			for (const StaticBuffDef& buff : odef->static_buffs)
+			{
+				if (static_buff_applies(buff, other.controller, other.instance_id, perm, *def))
+				{
+					power += buff.power_delta;
+					toughness += buff.toughness_delta;
+					keywords.bits |= buff.keywords.bits;
+				}
+			}
+		}
+		stats.power = std::max(0, power);
+		stats.toughness = toughness;
+		stats.keywords = keywords;
+		return stats;
+	}
+
+	int effective_power(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept
+	{
+		return effective_stats(state, perm, catalog).power;
+	}
+
+	int effective_toughness(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept
+	{
+		return effective_stats(state, perm, catalog).toughness;
+	}
+
+	KeywordFlags effective_keywords(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept
+	{
+		return effective_stats(state, perm, catalog).keywords;
+	}
+
+	int effective_ward_cost(
+		const MatchState&,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept
+	{
+		const CardDef* def = catalog.find(perm.card_id);
+		if (def == nullptr || def->ward_cost <= 0)
+		{
+			return 0;
+		}
+		return def->ward_cost;
+	}
+
+	int occupied_creature_slots(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return 0;
+		}
+		int slots = 0;
+		std::vector<std::string_view> seen_tokens;
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player)
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(perm.card_id);
+			if (def == nullptr || def->type != CardType::creature)
+			{
+				continue;
+			}
+			if (!perm.is_token)
+			{
+				++slots;
+				continue;
+			}
+			if (std::find(seen_tokens.begin(), seen_tokens.end(), perm.card_id) == seen_tokens.end())
+			{
+				seen_tokens.push_back(perm.card_id);
+				++slots;
+			}
+		}
+		return slots;
+	}
+
+	int occupied_support_slots(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return 0;
+		}
+		int slots = 0;
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player || perm.attached_to != 0)
+			{
+				continue;
+			}
+			const CardDef* def = catalog.find(perm.card_id);
+			if (def != nullptr && is_support_card(*def))
+			{
+				++slots;
+			}
+		}
+		return slots;
+	}
+
+	bool has_token_stack(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id) noexcept
+	{
+		if (player < 0 || player > 1 || token_card_id.empty())
+		{
+			return false;
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller == player && perm.is_token && perm.card_id == token_card_id)
+			{
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def != nullptr && def->type == CardType::creature)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool has_slot_for_creature(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		return occupied_creature_slots(state, catalog, player) < state.max_creature_slots;
+	}
+
+	bool has_slot_for_support(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		return occupied_support_slots(state, catalog, player) < state.max_support_slots;
+	}
+
+	bool has_slot_for_token(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		return has_token_stack(state, catalog, player, token_card_id) ||
+			occupied_creature_slots(state, catalog, player) < state.max_creature_slots;
+	}
+
+	bool needs_attacker_declaration(const MatchState& state) noexcept
+	{
+		return !match_over(state) &&
+			state.phase == Phase::combat_attackers &&
+			!state.combat.attackers_declared;
+	}
+
+	bool needs_blocker_declaration(const MatchState& state) noexcept
+	{
+		return !match_over(state) &&
+			state.phase == Phase::combat_blockers &&
+			!state.combat.blockers_declared;
+	}
+
+	bool needs_cleanup_discard(const MatchState& state) noexcept
+	{
+		return !match_over(state) &&
+			state.phase == Phase::cleanup &&
+			state.players[static_cast<std::size_t>(state.active_player)].hand.size() > max_hand_size;
+	}
+
+	bool needs_trigger_target(const MatchState& state) noexcept
+	{
+		return !match_over(state) && !state.pending_triggers.empty();
+	}
+
+	bool needs_scry_choice(const MatchState& state) noexcept
+	{
+		return !match_over(state) &&
+			state.pending_scry.has_value() &&
+			!state.pending_scry->cards.empty();
+	}
+
+	bool needs_forced_discard(const MatchState& state) noexcept
+	{
+		if (match_over(state) || !state.pending_discard.has_value())
+		{
+			return false;
+		}
+		const int p = state.pending_discard->player;
+		return state.pending_discard->remaining > 0 &&
+			(p == 0 || p == 1) &&
+			!state.players[static_cast<std::size_t>(p)].hand.empty();
+	}
+
+	bool needs_forced_sacrifice(const MatchState& state) noexcept
+	{
+		if (match_over(state) || !state.pending_sacrifice.has_value())
+		{
+			return false;
+		}
+		const int p = state.pending_sacrifice->player;
+		if (state.pending_sacrifice->remaining <= 0 || (p != 0 && p != 1))
+		{
+			return false;
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller == p)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool needs_land_fetch(const MatchState& state) noexcept
+	{
+		if (match_over(state) || !state.pending_land_fetch.has_value())
+		{
+			return false;
+		}
+		const int p = state.pending_land_fetch->player;
+		return (p == 0 || p == 1) && !state.pending_land_fetch->available_colors.empty();
+	}
+
+	bool can_attack(
+		const MatchState& state,
+		const Permanent& perm,
+		const CardCatalog& catalog) noexcept
+	{
+		if (perm.controller != state.active_player || perm.tapped)
+		{
+			return false;
+		}
+		const CardDef* def = catalog.find(perm.card_id);
+		if (def == nullptr || def->type != CardType::creature)
+		{
+			return false;
+		}
+		const KeywordFlags kw = effective_keywords(state, perm, catalog);
+		if (kw.has(Keyword::defender) || kw.has(Keyword::cant_attack))
+		{
+			return false;
+		}
+		if (perm.summoning_sick && !kw.has(Keyword::haste))
+		{
+			return false;
+		}
+		return true;
+	}
+
+	bool can_block(
+		const MatchState& state,
+		const Permanent& blocker,
+		const Permanent& attacker,
+		const CardCatalog& catalog) noexcept
+	{
+		if (blocker.controller != (1 - state.active_player) || blocker.tapped)
+		{
+			return false;
+		}
+		if (!contains_id(state.combat.attackers, attacker.instance_id))
+		{
+			return false;
+		}
+		const CardDef* blocker_def = catalog.find(blocker.card_id);
+		const CardDef* attacker_def = catalog.find(attacker.card_id);
+		if (blocker_def == nullptr || attacker_def == nullptr ||
+			blocker_def->type != CardType::creature ||
+			attacker_def->type != CardType::creature)
+		{
+			return false;
+		}
+		const KeywordFlags atk_kw = effective_keywords(state, attacker, catalog);
+		const KeywordFlags blk_kw = effective_keywords(state, blocker, catalog);
+		if (blk_kw.has(Keyword::cant_block))
+		{
+			return false;
+		}
+		if (atk_kw.has(Keyword::flying) &&
+			!blk_kw.has(Keyword::flying) &&
+			!blk_kw.has(Keyword::reach))
+		{
+			return false;
+		}
+		return true;
+	}
+
+	bool has_any_legal_priority_action(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player)
+	{
+		if (!is_in_priority_window(state) || state.priority_player != player)
+		{
+			return false;
+		}
+		const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		for (std::size_t i = 0; i < current.hand.size(); ++i)
+		{
+			if (can_play_land(state, catalog, player, i) ||
+				can_cast_card(state, catalog, player, i) ||
+				can_cycle_card(state, catalog, player, i))
+			{
+				return true;
+			}
+		}
+		for (std::size_t i = 0; i < current.graveyard.size(); ++i)
+		{
+			if (can_cast_flashback(state, catalog, player, i))
+			{
+				return true;
+			}
+		}
+		if (state.active_player == player &&
+			state.stack.empty() &&
+			(state.phase == Phase::main_1 || state.phase == Phase::main_2))
+		{
+			for (const Permanent& equip : state.battlefield)
+			{
+				if (equip.controller != player || equip.attached_to != 0)
+				{
+					continue;
+				}
+				const CardDef* edef = catalog.find(equip.card_id);
+				if (edef == nullptr || !is_equipment_card(*edef))
+				{
+					continue;
+				}
+				for (const Permanent& target : state.battlefield)
+				{
+					if (can_activate_equip(state, catalog, player, equip.instance_id, target.instance_id))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player)
+			{
+				continue;
+			}
+			const CardDef* pdef = catalog.find(perm.card_id);
+			if (pdef == nullptr)
+			{
+				continue;
+			}
+			for (std::size_t ab_idx = 0; ab_idx < pdef->activated_abilities.size(); ++ab_idx)
+			{
+				if (is_pure_mana_ability(pdef->activated_abilities[ab_idx]))
+				{
+					continue;
+				}
+				if (can_activate_ability(state, catalog, player, perm.instance_id, ab_idx))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool should_auto_pass(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		bool full_control)
+	{
+		if (full_control || !is_in_priority_window(state) || state.priority_player != player)
+		{
+			return false;
+		}
+		if (!has_any_legal_priority_action(state, catalog, player))
+		{
+			return true;
+		}
+		if (!state.stack.empty() &&
+			state.stack.back().controller == player &&
+			state.consecutive_passes == 0)
+		{
+			return true;
+		}
+		return false;
+	}
+}

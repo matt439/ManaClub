@@ -1,6 +1,7 @@
 #include "game/pack_loader.h"
 
 #include "engine/assets/json.h"
+#include "engine/core/file_path.h"
 #include "rules/ai.h"
 #include "rules/card.h"
 #include "rules/mana.h"
@@ -9,17 +10,24 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <exception>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace manaclub::game
 {
 	namespace
 	{
-		constexpr std::array<std::string_view, 12> k_pack_manifest_allowed = {
+		constexpr std::size_t k_read_chunk_size = 64u * 1024u;
+
+		constexpr std::array<std::string_view, 13> k_pack_manifest_allowed = {
 			"schema_version",
 			"id",
 			"display_name",
@@ -32,7 +40,216 @@ namespace manaclub::game
 			"audio",
 			"art_sheets",
 			"duplicate_refund",
+			"singles_pricing",
 		};
+
+		void check_json_depth_and_size(
+			std::string_view text,
+			std::string_view source_name,
+			std::size_t max_bytes,
+			std::size_t max_depth)
+		{
+			if (text.size() > max_bytes)
+			{
+				throw std::runtime_error(
+					"'" + std::string(source_name) + "': JSON size " +
+					std::to_string(text.size()) + " bytes exceeds limit of " +
+					std::to_string(max_bytes) + " bytes.");
+			}
+
+			std::size_t depth = 0;
+			bool in_string = false;
+			bool escaped = false;
+			for (const char ch : text)
+			{
+				if (in_string)
+				{
+					if (escaped)
+					{
+						escaped = false;
+					}
+					else if (ch == '\\')
+					{
+						escaped = true;
+					}
+					else if (ch == '"')
+					{
+						in_string = false;
+					}
+					continue;
+				}
+				if (ch == '"')
+				{
+					in_string = true;
+				}
+				else if (ch == '{' || ch == '[')
+				{
+					++depth;
+					if (depth > max_depth)
+					{
+						throw std::runtime_error(
+							"'" + std::string(source_name) +
+							"': JSON nesting depth exceeds limit of " +
+							std::to_string(max_depth) + ".");
+					}
+				}
+				else if (ch == '}' || ch == ']')
+				{
+					if (depth > 0)
+					{
+						--depth;
+					}
+				}
+			}
+		}
+
+		labrador::JsonDocument read_json_file_bounded(
+			const std::string& path,
+			std::size_t max_bytes,
+			std::size_t max_depth)
+		{
+			const std::filesystem::path native = labrador::path_from_utf8(path);
+			std::error_code status_ec;
+			const std::filesystem::file_status status =
+				std::filesystem::status(native, status_ec);
+			if (!status_ec && status.type() == std::filesystem::file_type::directory)
+			{
+				throw std::runtime_error("read_json_file - '" + path + "' is a directory");
+			}
+			if (!status_ec &&
+				status.type() != std::filesystem::file_type::not_found &&
+				status.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					"read_json_file - '" + path + "' is not a regular file");
+			}
+
+			std::ifstream file(native, std::ios::binary);
+			if (!file)
+			{
+				throw std::runtime_error("read_json_file - cannot open '" + path + "'");
+			}
+
+			std::string text;
+			std::vector<char> chunk(k_read_chunk_size);
+			while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
+				file.gcount() > 0)
+			{
+				const std::size_t got = static_cast<std::size_t>(file.gcount());
+				if (got > max_bytes || text.size() > max_bytes - got)
+				{
+					throw std::runtime_error(
+						"'" + path + "': JSON size exceeds limit of " +
+						std::to_string(max_bytes) + " bytes.");
+				}
+				text.append(chunk.data(), got);
+			}
+			if (file.bad() || !file.eof())
+			{
+				throw std::runtime_error("read_json_file - read error in '" + path + "'");
+			}
+
+			check_json_depth_and_size(text, path, max_bytes, max_depth);
+			return labrador::parse_json(text, path);
+		}
+
+		bool is_symlink_entry(const std::filesystem::path& path) noexcept
+		{
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+			return !ec && st.type() == std::filesystem::file_type::symlink;
+		}
+
+		std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
+		{
+			std::error_code ec;
+			std::filesystem::path canon = std::filesystem::canonical(path, ec);
+			if (!ec && !canon.empty())
+			{
+				return canon;
+			}
+			ec.clear();
+			std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
+			if (!ec && !weak.empty())
+			{
+				return weak;
+			}
+			return std::filesystem::absolute(path).lexically_normal();
+		}
+
+		bool is_path_contained(
+			const std::filesystem::path& root,
+			const std::filesystem::path& candidate)
+		{
+			const std::filesystem::path root_norm = resolve_canonical_like(root);
+			const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
+			auto r_it = root_norm.begin();
+			auto c_it = cand_norm.begin();
+			for (; r_it != root_norm.end(); ++r_it)
+			{
+				if (r_it->empty())
+				{
+					continue;
+				}
+				if (c_it == cand_norm.end() || *c_it != *r_it)
+				{
+					return false;
+				}
+				++c_it;
+			}
+			while (c_it != cand_norm.end() && c_it->empty())
+			{
+				++c_it;
+			}
+			return c_it != cand_norm.end();
+		}
+
+		void require_contained_regular_file(
+			const std::filesystem::path& root_dir,
+			const std::filesystem::path& file_path,
+			const std::string& label)
+		{
+			if (is_symlink_entry(file_path))
+			{
+				throw std::runtime_error(label + ": symlinked file is not permitted.");
+			}
+			if (!is_path_contained(root_dir, file_path))
+			{
+				throw std::runtime_error(label + ": file path escapes pack directory.");
+			}
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(file_path, ec);
+			if (!ec && st.type() != std::filesystem::file_type::not_found &&
+				st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(label + ": path is not a regular file.");
+			}
+		}
+
+		void require_valid_slug(
+			std::string_view value,
+			const std::string& where,
+			std::string_view field_name)
+		{
+			if (!world::is_valid_slug(value))
+			{
+				throw std::runtime_error(
+					where + " field '" + std::string(field_name) + "' value '" +
+					std::string(value) + "' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+					std::to_string(world::max_slug_length) + " chars).");
+			}
+		}
+
+		void validate_optional_asset_slug(
+			std::string_view value,
+			const std::string& where,
+			std::string_view field_name)
+		{
+			if (!value.empty())
+			{
+				require_valid_slug(value, where, field_name);
+			}
+		}
 
 		rules::Phase parse_phase(std::string_view text)
 		{
@@ -116,9 +333,26 @@ namespace manaclub::game
 			return refund;
 		}
 
+		world::SinglesPricing load_singles_pricing(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 3> allowed = {
+				"common",
+				"uncommon",
+				"rare",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::SinglesPricing pricing;
+			pricing.common = node.integer_or("common", pricing.common);
+			pricing.uncommon = node.integer_or("uncommon", pricing.uncommon);
+			pricing.rare = node.integer_or("rare", pricing.rare);
+			return pricing;
+		}
+
 		world::PaletteInfo load_palette(const std::string& path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonDocument doc = read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 7> allowed = {
 				"name",
@@ -390,13 +624,14 @@ namespace manaclub::game
 
 		std::vector<rules::CardDef> load_cards(const std::string& path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonDocument doc = read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "cards" };
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 35> card_allowed = {
+			constexpr std::array<std::string_view, 37> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -432,6 +667,8 @@ namespace manaclub::game
 				"rules_text",
 				"flavor_text",
 				"art",
+				"single_price",
+				"purchasable_single",
 			};
 
 			std::vector<rules::CardDef> cards;
@@ -683,6 +920,19 @@ namespace manaclub::game
 				card.rules_text = node.string_or("rules_text", "");
 				card.flavor_text = node.string_or("flavor_text", "");
 				card.art = node.string_or("art", "");
+				if (node.has("single_price"))
+				{
+					const int price = node.integer("single_price");
+					if (price < 0)
+					{
+						throw std::runtime_error(
+							node.where() + ": card '" + card.id +
+							"' field 'single_price' must be >= 0 (got " +
+							std::to_string(price) + ").");
+					}
+					card.single_price = price;
+				}
+				card.purchasable_single = node.boolean_or("purchasable_single", true);
 				cards.push_back(std::move(card));
 			}
 
@@ -691,7 +941,8 @@ namespace manaclub::game
 
 		std::vector<world::DeckDef> load_decks(const std::string& path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonDocument doc = read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "decks" };
 			root.reject_unknown_keys(root_allowed);
@@ -735,7 +986,8 @@ namespace manaclub::game
 
 		std::vector<world::BoosterDef> load_boosters(const std::string& path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonDocument doc = read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "boosters" };
 			root.reject_unknown_keys(root_allowed);
@@ -748,10 +1000,12 @@ namespace manaclub::game
 				"required_badges",
 				"slots",
 			};
-			constexpr std::array<std::string_view, 3> slot_allowed = {
+			constexpr std::array<std::string_view, 5> slot_allowed = {
 				"rarity",
 				"count",
 				"colors",
+				"allow_colorless",
+				"allow_dual_lands",
 			};
 
 			std::vector<world::BoosterDef> boosters;
@@ -802,6 +1056,8 @@ namespace manaclub::game
 							}
 						}
 					}
+					slot.allow_colorless = slot_node.boolean_or("allow_colorless", false);
+					slot.allow_dual_lands = slot_node.boolean_or("allow_dual_lands", false);
 					booster.slots.push_back(std::move(slot));
 				}
 				boosters.push_back(std::move(booster));
@@ -811,7 +1067,8 @@ namespace manaclub::game
 
 		std::vector<world::ClubDef> load_clubs(const std::string& path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonDocument doc = read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "clubs" };
 			root.reject_unknown_keys(root_allowed);
@@ -992,7 +1249,8 @@ namespace manaclub::game
 
 		std::vector<world::PuzzleDef> load_puzzles(const std::string& path)
 		{
-			const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+			const labrador::JsonDocument doc = read_json_file_bounded(
+				path, max_pack_json_bytes, max_json_nesting_depth);
 			const labrador::JsonValue root = doc.root();
 			constexpr std::array<std::string_view, 1> root_allowed = { "puzzles" };
 			root.reject_unknown_keys(root_allowed);
@@ -1074,16 +1332,14 @@ namespace manaclub::game
 	std::string read_active_pack_id(const std::string& content_root)
 	{
 		const std::string path = join_path(content_root, "active_pack.json");
-		const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
+		const labrador::JsonDocument doc = read_json_file_bounded(
+			path, max_pack_json_bytes, max_json_nesting_depth);
 		const labrador::JsonValue root = doc.root();
 		constexpr std::array<std::string_view, 1> allowed = { "active_pack" };
 		root.reject_unknown_keys(allowed);
 
 		const std::string active_pack = root.identifier("active_pack");
-		if (active_pack.empty())
-		{
-			throw std::runtime_error(root.where() + " 'active_pack' must not be empty.");
-		}
+		require_valid_slug(active_pack, root.where(), "active_pack");
 		return active_pack;
 	}
 
@@ -1091,7 +1347,9 @@ namespace manaclub::game
 	{
 		std::vector<StagedPackInfo> packs;
 		const std::filesystem::path packs_dir = std::filesystem::path(content_root) / "packs";
-		if (!std::filesystem::exists(packs_dir) || !std::filesystem::is_directory(packs_dir))
+		std::error_code dir_ec;
+		if (!std::filesystem::exists(packs_dir, dir_ec) || dir_ec ||
+			!std::filesystem::is_directory(packs_dir, dir_ec) || dir_ec)
 		{
 			return packs;
 		}
@@ -1100,7 +1358,8 @@ namespace manaclub::game
 		for (const std::filesystem::directory_entry& entry :
 			std::filesystem::directory_iterator(packs_dir))
 		{
-			if (!entry.is_directory())
+			std::error_code entry_ec;
+			if (!entry.is_directory(entry_ec) || entry_ec)
 			{
 				continue;
 			}
@@ -1110,50 +1369,136 @@ namespace manaclub::game
 				continue;
 			}
 			const std::filesystem::path manifest_path = entry.path() / "pack.json";
-			if (!std::filesystem::exists(manifest_path))
+			std::error_code manifest_ec;
+			if (!std::filesystem::exists(manifest_path, manifest_ec) || manifest_ec)
 			{
 				continue;
 			}
 
 			const std::string manifest_str = manifest_path.string();
-			const labrador::JsonDocument doc = labrador::read_json_file(manifest_str.c_str());
-			const labrador::JsonValue root = doc.root();
-			root.reject_unknown_keys(k_pack_manifest_allowed);
+			std::string parsed_display;
+			try
+			{
+				if (is_symlink_entry(entry.path()))
+				{
+					throw std::runtime_error(
+						manifest_str + ": symlinked pack directory is not permitted.");
+				}
+				if (!is_path_contained(packs_dir, entry.path()))
+				{
+					throw std::runtime_error(
+						manifest_str + ": pack directory escapes packs root.");
+				}
+				if (is_symlink_entry(manifest_path))
+				{
+					throw std::runtime_error(
+						manifest_str + ": symlinked pack manifest is not permitted.");
+				}
+				if (!is_path_contained(entry.path(), manifest_path))
+				{
+					throw std::runtime_error(
+						manifest_str + ": pack manifest escapes pack directory.");
+				}
+				require_valid_slug(folder_name, manifest_str, "directory");
 
-			StagedPackInfo info;
-			info.id = root.identifier("id");
-			info.display_name = root.string("display_name");
-			info.dir = entry.path().string();
-			if (info.id.empty())
-			{
-				throw std::runtime_error(root.where() + ": pack 'id' must not be empty.");
+				const labrador::JsonDocument doc = read_json_file_bounded(
+					manifest_str, max_pack_json_bytes, max_json_nesting_depth);
+				const labrador::JsonValue root = doc.root();
+				root.reject_unknown_keys(k_pack_manifest_allowed);
+
+				StagedPackInfo info;
+				info.id = root.identifier("id");
+				info.display_name = root.string("display_name");
+				parsed_display = info.display_name;
+				info.dir = entry.path().string();
+
+				require_valid_slug(info.id, root.where(), "id");
+				if (info.id != folder_name)
+				{
+					throw std::runtime_error(
+						root.where() + " field 'id' value '" + info.id +
+						"' does not match folder name '" + folder_name + "'.");
+				}
+				if (root.has("audio"))
+				{
+					const world::PackAudioConfig audio = load_audio_config(root.object("audio"));
+					validate_optional_asset_slug(audio.club_bgm, root.where(), "audio.club_bgm");
+					validate_optional_asset_slug(audio.duel_bgm, root.where(), "audio.duel_bgm");
+					validate_optional_asset_slug(audio.boss_bgm, root.where(), "audio.boss_bgm");
+					validate_optional_asset_slug(audio.cup_bgm, root.where(), "audio.cup_bgm");
+					validate_optional_asset_slug(audio.puzzle_bgm, root.where(), "audio.puzzle_bgm");
+					validate_optional_asset_slug(audio.victory_bgm, root.where(), "audio.victory_bgm");
+				}
+				if (root.has("art_sheets"))
+				{
+					const world::PackArtSheets sheets = load_art_sheets(root.object("art_sheets"));
+					validate_optional_asset_slug(sheets.card_art, root.where(), "art_sheets.card_art");
+					validate_optional_asset_slug(sheets.portraits, root.where(), "art_sheets.portraits");
+					validate_optional_asset_slug(sheets.badges, root.where(), "art_sheets.badges");
+					validate_optional_asset_slug(sheets.overworld, root.where(), "art_sheets.overworld");
+				}
+				if (!seen_ids.insert(info.id).second)
+				{
+					info.valid = false;
+					info.error_summary =
+						manifest_str + ": duplicate staged pack id '" + info.id + "'.";
+				}
+				packs.push_back(std::move(info));
 			}
-			if (!seen_ids.insert(info.id).second)
+			catch (const std::exception& err)
 			{
-				throw std::runtime_error(
-					manifest_str + ": duplicate staged pack id '" + info.id + "'.");
+				StagedPackInfo quarantined;
+				quarantined.id = folder_name;
+				quarantined.display_name = !parsed_display.empty() ? parsed_display : folder_name;
+				quarantined.dir = entry.path().string();
+				quarantined.valid = false;
+				quarantined.error_summary = err.what();
+				packs.push_back(std::move(quarantined));
 			}
-			packs.push_back(std::move(info));
 		}
 
 		std::sort(packs.begin(), packs.end(),
 			[](const StagedPackInfo& a, const StagedPackInfo& b)
 			{
-				return a.id < b.id;
+				if (a.id != b.id)
+				{
+					return a.id < b.id;
+				}
+				if (a.valid != b.valid)
+				{
+					return a.valid;
+				}
+				return a.dir < b.dir;
 			});
 		return packs;
 	}
 
-	world::PackData load_pack_from_directory(const std::string& pack_dir)
+	world::PackData load_pack_from_directory_unvalidated(const std::string& pack_dir)
 	{
-		const std::string pack_path = join_path(pack_dir, "pack.json");
-		const labrador::JsonDocument doc = labrador::read_json_file(pack_path.c_str());
+		const std::filesystem::path pack_root = labrador::path_from_utf8(pack_dir);
+		if (is_symlink_entry(pack_root))
+		{
+			throw std::runtime_error(
+				pack_dir + ": symlinked pack directory is not permitted.");
+		}
+		auto checked_subfile = [&](std::string_view leaf) -> std::string
+		{
+			const std::filesystem::path sub = pack_root / leaf;
+			const std::string sub_str = labrador::path_to_utf8(sub);
+			require_contained_regular_file(pack_root, sub, sub_str);
+			return sub_str;
+		};
+
+		const std::string pack_path = checked_subfile("pack.json");
+		const labrador::JsonDocument doc = read_json_file_bounded(
+			pack_path, max_pack_json_bytes, max_json_nesting_depth);
 		const labrador::JsonValue root = doc.root();
 		root.reject_unknown_keys(k_pack_manifest_allowed);
 
 		world::PackData pack;
 		pack.schema_version = root.integer("schema_version");
 		pack.id = root.identifier("id");
+		require_valid_slug(pack.id, root.where(), "id");
 		pack.display_name = root.string("display_name");
 		pack.currency_name = root.string("currency_name");
 		pack.min_deck_size = root.integer("min_deck_size");
@@ -1180,14 +1525,18 @@ namespace manaclub::game
 		{
 			pack.duplicate_refund = load_duplicate_refund(root.object("duplicate_refund"));
 		}
+		if (root.has("singles_pricing"))
+		{
+			pack.singles_pricing = load_singles_pricing(root.object("singles_pricing"));
+		}
 
-		pack.palette = load_palette(join_path(pack_dir, "palette.json"));
-		pack.cards = load_cards(join_path(pack_dir, "cards.json"));
-		pack.decks = load_decks(join_path(pack_dir, "decks.json"));
-		pack.clubs = load_clubs(join_path(pack_dir, "clubs.json"));
+		pack.palette = load_palette(checked_subfile("palette.json"));
+		pack.cards = load_cards(checked_subfile("cards.json"));
+		pack.decks = load_decks(checked_subfile("decks.json"));
+		pack.clubs = load_clubs(checked_subfile("clubs.json"));
 
-		const std::string boosters_path = join_path(pack_dir, "boosters.json");
-		if (std::filesystem::exists(boosters_path))
+		const std::string boosters_path = checked_subfile("boosters.json");
+		if (std::filesystem::exists(labrador::path_from_utf8(boosters_path)))
 		{
 			pack.boosters = load_boosters(boosters_path);
 		}
@@ -1196,13 +1545,47 @@ namespace manaclub::game
 			world::synthesize_default_boosters(pack);
 		}
 
-		const std::string puzzles_path = join_path(pack_dir, "puzzles.json");
-		if (std::filesystem::exists(puzzles_path))
+		const std::string puzzles_path = checked_subfile("puzzles.json");
+		if (std::filesystem::exists(labrador::path_from_utf8(puzzles_path)))
 		{
 			pack.puzzles = load_puzzles(puzzles_path);
 		}
 
-		world::validate_pack(pack);
+		return pack;
+	}
+
+	world::PackData load_pack_from_directory(const std::string& pack_dir)
+	{
+		world::PackData pack = load_pack_from_directory_unvalidated(pack_dir);
+		const std::vector<world::PackDiagnostic> diags = world::lint_pack(pack);
+		std::string combined_errors;
+		std::size_t error_count = 0;
+		for (const world::PackDiagnostic& diag : diags)
+		{
+			if (diag.severity != world::PackDiagnosticSeverity::error)
+			{
+				continue;
+			}
+			if (error_count == 0)
+			{
+				combined_errors = diag.message;
+			}
+			else
+			{
+				combined_errors += "\n- " + diag.message;
+			}
+			++error_count;
+		}
+		if (error_count > 0)
+		{
+			if (error_count > 1)
+			{
+				throw std::runtime_error(
+					"Pack '" + pack.id + "' has " + std::to_string(error_count) +
+					" validation errors:\n- " + combined_errors);
+			}
+			throw std::runtime_error(combined_errors);
+		}
 		return pack;
 	}
 }

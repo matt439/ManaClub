@@ -1,7 +1,6 @@
 #include "game/states/club_overworld_state.h"
 
 #include "engine/core/state_context.h"
-#include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/states/booster_open_state.h"
@@ -1175,10 +1174,13 @@ namespace manaclub::game
 			this->close_dialogue();
 			return;
 		}
-		if (!this->path_.empty() || this->pending_talk_npc_index_.has_value())
+		if (!this->path_.empty() ||
+			this->pending_talk_npc_index_.has_value() ||
+			this->pending_station_kind_.has_value())
 		{
 			this->path_.clear();
 			this->pending_talk_npc_index_.reset();
+			this->pending_station_kind_.reset();
 			this->session_->audio.play_sfx(SfxId::ui_back, 0.6f);
 			return;
 		}
@@ -1545,14 +1547,14 @@ namespace manaclub::game
 			return;
 		}
 
-		const labrador::Keyboard& keyboard = *this->session_->app->keyboard();
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt,
 			*this->session_->app->mouse(),
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
-		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const bool pointer_active =
+			ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
 		// Advance current tile-to-tile interpolation.
@@ -1574,6 +1576,26 @@ namespace manaclub::game
 		{
 			this->handle_cancel();
 			return;
+		}
+		// Quick right-click cancel closes dialogue or cancels a queued walk/action
+		// without unexpectedly opening Settings when idle in the room.
+		if (ptr.right_pressed)
+		{
+			if (this->dialogue_npc_index_.has_value())
+			{
+				this->close_dialogue();
+				return;
+			}
+			if (!this->path_.empty() ||
+				this->pending_talk_npc_index_.has_value() ||
+				this->pending_station_kind_.has_value())
+			{
+				this->path_.clear();
+				this->pending_talk_npc_index_.reset();
+				this->pending_station_kind_.reset();
+				this->session_->audio.play_sfx(SfxId::ui_back, 0.6f);
+				return;
+			}
 		}
 		if (this->dialogue_npc_index_.has_value())
 		{
@@ -1646,12 +1668,12 @@ namespace manaclub::game
 				this->handle_interact();
 				return;
 			}
-			if (ui.is_pressed(UiNavAction::tab_prev) || keyboard.pressed(labrador::Key::left_bracket))
+			if (ui.is_pressed(UiNavAction::tab_prev))
 			{
 				this->cycle_club(-1);
 				return;
 			}
-			else if (ui.is_pressed(UiNavAction::tab_next) || keyboard.pressed(labrador::Key::right_bracket))
+			else if (ui.is_pressed(UiNavAction::tab_next))
 			{
 				this->cycle_club(1);
 				return;
@@ -2318,9 +2340,19 @@ namespace manaclub::game
 			draw_button(list, resources, small_font,
 				offset_rect_y(hub_puzzles_pill, ctrl_eh), "PUZZLES",
 				palette, true, false, false);
+			bool has_claimable_bounty = false;
+			for (const world::ActiveBounty& slot : save.active_bounties)
+			{
+				if (slot.completed)
+				{
+					has_claimable_bounty = true;
+					break;
+				}
+			}
 			draw_button(list, resources, small_font,
-				offset_rect_y(hub_bounties_pill, ctrl_eh), "BOUNTIES",
-				palette, true, false, false);
+				offset_rect_y(hub_bounties_pill, ctrl_eh),
+				has_claimable_bounty ? "BOUNTIES!" : "BOUNTIES",
+				palette, true, has_claimable_bounty, has_claimable_bounty);
 			draw_button(list, resources, small_font,
 				offset_rect_y(hub_skirmish_pill, ctrl_eh), "SKIRMISH",
 				palette, true, false, false);

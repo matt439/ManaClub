@@ -457,6 +457,15 @@ namespace manaclub::game
 			}
 		}
 
+		int claimable_now = 0;
+		for (const world::ActiveBounty& slot : save.active_bounties)
+		{
+			if (slot.completed)
+			{
+				++claimable_now;
+			}
+		}
+		const int claimable_delta = claimable_now - this->pre_duel_claimable_bounties_;
 		const int bounty_delta = save.bounties_completed - this->pre_duel_bounties_completed_;
 		const int currency_delta = save.currency - this->pre_duel_currency_;
 
@@ -466,6 +475,11 @@ namespace manaclub::game
 			const std::string label = def != nullptr ? def->name : newly_unlocked_id;
 			this->session_->audio.play_sfx(SfxId::achievement_fanfare);
 			this->show_toast("Achievement: " + label, 3.2f);
+		}
+		else if (claimable_delta > 0)
+		{
+			this->session_->audio.play_sfx(SfxId::bounty_complete);
+			this->show_toast("Bounty ready! Claim at Bounty Board", 3.4f);
 		}
 		else if (bounty_delta > 0)
 		{
@@ -557,6 +571,14 @@ namespace manaclub::game
 		this->awaiting_duel_return_ = true;
 		this->pre_duel_achievement_ids_ = save.unlocked_achievement_ids;
 		this->pre_duel_bounties_completed_ = save.bounties_completed;
+		this->pre_duel_claimable_bounties_ = 0;
+		for (const world::ActiveBounty& slot : save.active_bounties)
+		{
+			if (slot.completed)
+			{
+				++this->pre_duel_claimable_bounties_;
+			}
+		}
 		this->pre_duel_currency_ = save.currency;
 
 		const std::uint64_t seed = this->session_->next_rng_seed();

@@ -6,19 +6,22 @@
 
 namespace manaclub::rules
 {
-	std::vector<SpellEffect> resolved_effects(
+	ResolvedEffectList resolved_effects(
 		const SpellEffect& single,
 		const std::vector<SpellEffect>& multi)
 	{
+		ResolvedEffectList result;
 		if (!multi.empty())
 		{
-			return multi;
+			result.multi_view = multi;
+			return result;
 		}
 		if (single.kind != EffectKind::none)
 		{
-			return { single };
+			result.inline_single[0] = single;
+			result.inline_count = 1;
 		}
-		return {};
+		return result;
 	}
 
 	bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept
@@ -74,12 +77,12 @@ namespace manaclub::rules
 		return false;
 	}
 
-	std::vector<ManaColor> card_mana_colors(const CardDef& def)
+	ManaColorList card_mana_colors(const CardDef& def) noexcept
 	{
-		std::vector<ManaColor> colors;
-		auto push_unique = [&colors](ManaColor c)
+		ManaColorList colors;
+		auto push_unique = [&colors](ManaColor c) noexcept
 		{
-			if (std::find(colors.begin(), colors.end(), c) == colors.end())
+			if (!colors.contains(c))
 			{
 				colors.push_back(c);
 			}

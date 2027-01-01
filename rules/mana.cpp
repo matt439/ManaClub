@@ -1,5 +1,7 @@
 #include "rules/mana.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -204,6 +206,78 @@ namespace manaclub::rules
 			const int take =
 				this->colored[i] < generic_left ? this->colored[i] : generic_left;
 			this->colored[i] -= take;
+			generic_left -= take;
+		}
+
+		return true;
+	}
+
+	bool ManaPool::pay(
+		const ManaCost& cost,
+		const std::array<int, mana_color_count>& preserve_demand) noexcept
+	{
+		if (!this->can_pay(cost))
+		{
+			return false;
+		}
+
+		for (std::size_t i = 0; i < mana_color_count; ++i)
+		{
+			this->colored[i] -= cost.colored[i];
+		}
+
+		int generic_left = cost.generic;
+		const int from_colorless =
+			this->colorless < generic_left ? this->colorless : generic_left;
+		this->colorless -= from_colorless;
+		generic_left -= from_colorless;
+
+		while (generic_left > 0)
+		{
+			int best = -1;
+			std::int64_t best_surplus = 0;
+			std::int64_t second_surplus = std::numeric_limits<std::int64_t>::min();
+			for (std::size_t i = 0; i < mana_color_count; ++i)
+			{
+				if (this->colored[i] <= 0)
+				{
+					continue;
+				}
+				const std::int64_t surplus =
+					static_cast<std::int64_t>(this->colored[i]) -
+					static_cast<std::int64_t>(preserve_demand[i]);
+				if (best < 0 || surplus > best_surplus)
+				{
+					if (best >= 0)
+					{
+						second_surplus = best_surplus;
+					}
+					best = static_cast<int>(i);
+					best_surplus = surplus;
+				}
+				else if (surplus > second_surplus)
+				{
+					second_surplus = surplus;
+				}
+			}
+			if (best < 0)
+			{
+				break;
+			}
+			const auto bi = static_cast<std::size_t>(best);
+			int take = 1;
+			if (second_surplus == std::numeric_limits<std::int64_t>::min())
+			{
+				take = std::min(this->colored[bi], generic_left);
+			}
+			else if (best_surplus > second_surplus)
+			{
+				const std::int64_t gap = best_surplus - second_surplus;
+				take = static_cast<int>(std::min<std::int64_t>(
+					gap,
+					std::min<std::int64_t>(this->colored[bi], generic_left)));
+			}
+			this->colored[bi] -= take;
 			generic_left -= take;
 		}
 

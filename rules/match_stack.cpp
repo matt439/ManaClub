@@ -1,0 +1,1790 @@
+#include "rules/internal/match_internal.h"
+#include "rules/match.h"
+#include <algorithm>
+#include <functional>
+#include <utility>
+
+namespace manaclub::rules
+{
+	using namespace internal;
+
+	namespace internal
+	{
+		void move_spell_to_post_stack_zone(MatchState& state, const StackItem& item)
+		{
+			PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
+			if (item.from_flashback)
+			{
+				ps.exile.push_back(item.card_id);
+			}
+			else
+			{
+				ps.graveyard.push_back(item.card_id);
+			}
+		}
+
+		void move_spell_to_post_stack_zone_move(MatchState& state, StackItem& item)
+		{
+			PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
+			if (item.from_flashback)
+			{
+				ps.exile.push_back(std::move(item.card_id));
+			}
+			else
+			{
+				ps.graveyard.push_back(std::move(item.card_id));
+			}
+		}
+
+		void resolve_top_stack_item(MatchState& state, const CardCatalog& catalog)
+		{
+			if (state.stack.empty())
+			{
+				return;
+			}
+
+			const StackItem item = std::move(state.stack.back());
+			state.stack.pop_back();
+
+			if (item.kind == StackItemKind::triggered_ability)
+			{
+				const std::string label = item.saga_chapter > 0
+					? (card_label(catalog, item.card_id) + " Ch." + std::to_string(item.saga_chapter))
+					: (card_label(catalog, item.card_id) + " trigger");
+				std::vector<SpellEffect> eff_list;
+				if (item.trigger_effect.kind != EffectKind::none)
+				{
+					eff_list.push_back(item.trigger_effect);
+				}
+				for (const SpellEffect& extra : item.extra_effects)
+				{
+					eff_list.push_back(extra);
+				}
+
+				std::vector<TriggerSource> triggers;
+				EffectResolutionContext ctx;
+				ctx.controller = item.controller;
+				ctx.target = item.target;
+				ctx.secondary_target = item.secondary_target;
+				ctx.source_permanent_id = item.source_permanent_id;
+				ctx.source_label = label;
+				ctx.target_card_id = item.target_card_id;
+				ctx.is_spell = false;
+				ctx.log_resolve = true;
+				(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+
+				// Do NOT move triggered abilities to any graveyard.
+				enqueue_triggers(state, catalog, triggers);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+				if (!match_over(state))
+				{
+					check_state_based_actions(state, catalog);
+				}
+				return;
+			}
+
+			if (item.kind == StackItemKind::activated_ability)
+			{
+				if (item.ability_index >= 0)
+				{
+					const CardDef* src_def = catalog.find(item.card_id);
+					if (src_def == nullptr ||
+						static_cast<std::size_t>(item.ability_index) >= src_def->activated_abilities.size())
+					{
+						return;
+					}
+					const ActivatedAbilityDef& ab =
+						src_def->activated_abilities[static_cast<std::size_t>(item.ability_index)];
+					const std::string label = src_def->name + " (" + ab.label + ")";
+					const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
+					std::vector<TriggerSource> triggers;
+					EffectResolutionContext ctx;
+					ctx.controller = item.controller;
+					ctx.target = item.target;
+					ctx.secondary_target = item.secondary_target;
+					ctx.source_permanent_id = item.source_permanent_id;
+					ctx.source_label = label;
+					ctx.target_card_id = item.target_card_id;
+					ctx.is_spell = false;
+					(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+					enqueue_triggers(state, catalog, triggers);
+					check_state_based_actions(state, catalog);
+					flush_pending_triggers(state, catalog);
+					return;
+				}
+
+				const std::string label = card_label(catalog, item.card_id) + " equip";
+				Permanent* equip = find_permanent(state, item.source_permanent_id);
+				Permanent* target_perm = (item.target.kind == TargetKind::permanent)
+					? find_permanent(state, item.target.id)
+					: nullptr;
+				const CardDef* equip_def = (equip != nullptr) ? catalog.find(equip->card_id) : nullptr;
+				const CardDef* target_def = (target_perm != nullptr) ? catalog.find(target_perm->card_id) : nullptr;
+				const bool ok =
+					equip != nullptr &&
+					equip->controller == item.controller &&
+					equip_def != nullptr &&
+					is_equipment_card(*equip_def) &&
+					target_perm != nullptr &&
+					target_perm->controller == item.controller &&
+					target_def != nullptr &&
+					target_def->type == CardType::creature;
+				if (ok)
+				{
+					equip->attached_to = target_perm->instance_id;
+					append_log(state,
+						player_label(item.controller) + " equips " + equip_def->name +
+						" to " + target_def->name);
+				}
+				else
+				{
+					append_log(state, label + " fizzles");
+				}
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+				return;
+			}
+
+			const CardDef* def = catalog.find(item.card_id);
+			if (def == nullptr)
+			{
+				move_spell_to_post_stack_zone(state, item);
+				return;
+			}
+
+			if (def->type == CardType::creature)
+			{
+				if (!has_slot_for_creature(state, catalog, item.controller))
+				{
+					append_log(state, def->name + " fizzles (board full)");
+					move_spell_to_post_stack_zone(state, item);
+					return;
+				}
+				Permanent perm;
+				perm.instance_id = state.next_instance_id++;
+				perm.card_id = item.card_id;
+				perm.controller = item.controller;
+				perm.tapped = false;
+				perm.summoning_sick = true;
+
+				const int entered_id = perm.instance_id;
+				const std::string entered_card_id = perm.card_id;
+				const int entered_controller = perm.controller;
+				state.battlefield.push_back(std::move(perm));
+				++state.total_creatures_summoned[static_cast<std::size_t>(entered_controller)];
+
+				std::vector<TriggerSource> entered;
+				entered.push_back(TriggerSource{
+					entered_controller,
+					entered_card_id,
+					entered_id,
+					TriggerEvent::when_enters });
+				enqueue_triggers(state, catalog, entered);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+				return;
+			}
+
+			if (def->type == CardType::artifact)
+			{
+				if (!has_slot_for_support(state, catalog, item.controller))
+				{
+					append_log(state, def->name + " fizzles (support slots full)");
+					move_spell_to_post_stack_zone(state, item);
+					return;
+				}
+				Permanent perm;
+				perm.instance_id = state.next_instance_id++;
+				perm.card_id = item.card_id;
+				perm.controller = item.controller;
+				perm.tapped = def->enters_tapped;
+				perm.summoning_sick = false;
+				perm.attached_to = 0;
+
+				const int entered_id = perm.instance_id;
+				const std::string entered_card_id = perm.card_id;
+				const int entered_controller = perm.controller;
+				state.battlefield.push_back(std::move(perm));
+				++state.total_creatures_summoned[static_cast<std::size_t>(entered_controller)];
+
+				std::vector<TriggerSource> entered;
+				entered.push_back(TriggerSource{
+					entered_controller,
+					entered_card_id,
+					entered_id,
+					TriggerEvent::when_enters });
+				enqueue_triggers(state, catalog, entered);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+				return;
+			}
+
+			if (def->type == CardType::enchantment)
+			{
+				if (def->is_aura)
+				{
+					const SpellEffect target_eff = aura_target_effect(*def);
+					if (!is_valid_effect_target(state, catalog, item.controller, target_eff, item.target))
+					{
+						append_log(state, def->name + " fizzles (invalid target)");
+						move_spell_to_post_stack_zone(state, item);
+						return;
+					}
+					Permanent perm;
+					perm.instance_id = state.next_instance_id++;
+					perm.card_id = item.card_id;
+					perm.controller = item.controller;
+					perm.tapped = false;
+					perm.summoning_sick = false;
+					perm.attached_to = item.target.id;
+
+					const int entered_id = perm.instance_id;
+					const std::string entered_card_id = perm.card_id;
+					const int entered_controller = perm.controller;
+					state.battlefield.push_back(std::move(perm));
+
+					std::vector<TriggerSource> entered;
+					entered.push_back(TriggerSource{
+						entered_controller,
+						entered_card_id,
+						entered_id,
+						TriggerEvent::when_enters });
+					enqueue_triggers(state, catalog, entered);
+					check_state_based_actions(state, catalog);
+					flush_pending_triggers(state, catalog);
+					return;
+				}
+
+				if (!has_slot_for_support(state, catalog, item.controller))
+				{
+					append_log(state, def->name + " fizzles (support slots full)");
+					move_spell_to_post_stack_zone(state, item);
+					return;
+				}
+				Permanent perm;
+				perm.instance_id = state.next_instance_id++;
+				perm.card_id = item.card_id;
+				perm.controller = item.controller;
+				perm.tapped = def->enters_tapped;
+				perm.summoning_sick = false;
+				perm.attached_to = 0;
+
+				const bool entering_is_saga = is_saga(*def);
+				const int entered_max_ch = entering_is_saga ? saga_max_chapter(*def) : 0;
+				if (entering_is_saga)
+				{
+					perm.saga_lore_counters = 1;
+					perm.saga_final_chapter_queued = false;
+				}
+
+				const int entered_id = perm.instance_id;
+				const std::string entered_card_id = perm.card_id;
+				const int entered_controller = perm.controller;
+				const Permanent perm_copy = perm;
+				state.battlefield.push_back(std::move(perm));
+				++state.total_creatures_summoned[static_cast<std::size_t>(entered_controller)];
+
+				std::vector<TriggerSource> entered;
+				entered.push_back(TriggerSource{
+					entered_controller,
+					entered_card_id,
+					entered_id,
+					TriggerEvent::when_enters });
+				enqueue_triggers(state, catalog, entered);
+				if (entering_is_saga)
+				{
+					if (const SagaChapterDef* ch1 = find_saga_chapter(*def, 1))
+					{
+						if (state.triggers_queued_this_turn < max_triggers_per_turn)
+						{
+							++state.triggers_queued_this_turn;
+							append_log(state,
+								player_label(entered_controller) + " saga chapter 1: " + def->name);
+							state.pending_triggers.push_back(make_saga_pending_trigger(perm_copy, *ch1));
+							if (1 >= entered_max_ch)
+							{
+								if (Permanent* live = find_permanent(state, entered_id))
+								{
+									live->saga_final_chapter_queued = true;
+								}
+							}
+						}
+						else if (Permanent* live = find_permanent(state, entered_id))
+						{
+							live->saga_lore_counters = 0;
+							live->saga_final_chapter_queued = false;
+						}
+					}
+				}
+				flush_pending_triggers(state, catalog);
+				check_state_based_actions(state, catalog);
+				return;
+			}
+
+			// Sorcery / Instant resolution
+			const std::vector<SpellEffect> raw_eff_list = mode_effects(*def, item.chosen_mode);
+			std::vector<SpellEffect> eff_list;
+			eff_list.reserve(raw_eff_list.size());
+			for (const SpellEffect& raw_eff : raw_eff_list)
+			{
+				eff_list.push_back(apply_x_to_effect(raw_eff, item.chosen_x));
+			}
+			std::vector<TriggerSource> triggers;
+			EffectResolutionContext ctx;
+			ctx.controller = item.controller;
+			ctx.target = item.target;
+			ctx.secondary_target = item.secondary_target;
+			ctx.source_permanent_id = 0;
+			ctx.source_label = def->name;
+			ctx.target_card_id = item.target_card_id;
+			ctx.is_spell = true;
+			const EffectSequenceResult seq_result =
+				resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+
+			move_spell_to_post_stack_zone(state, item);
+			if (!seq_result.fizzled)
+			{
+				enqueue_triggers(state, catalog, triggers);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+			}
+		}
+
+		void advance_active_player_sagas(MatchState& state, const CardCatalog& catalog)
+		{
+			if (match_over(state))
+			{
+				return;
+			}
+			std::vector<PendingTrigger> saga_triggers;
+			for (Permanent& perm : state.battlefield)
+			{
+				if (perm.controller != state.active_player)
+				{
+					continue;
+				}
+				const CardDef* def = catalog.find(perm.card_id);
+				if (def == nullptr || !is_saga(*def))
+				{
+					continue;
+				}
+				const int max_ch = saga_max_chapter(*def);
+				if (perm.saga_lore_counters >= max_ch)
+				{
+					continue;
+				}
+				if (state.triggers_queued_this_turn + static_cast<int>(saga_triggers.size()) >=
+					max_triggers_per_turn)
+				{
+					append_log(state, "Trigger cap reached for turn");
+					break;
+				}
+				++perm.saga_lore_counters;
+				if (const SagaChapterDef* ch = find_saga_chapter(*def, perm.saga_lore_counters))
+				{
+					saga_triggers.push_back(make_saga_pending_trigger(perm, *ch));
+					if (perm.saga_lore_counters >= max_ch)
+					{
+						perm.saga_final_chapter_queued = true;
+					}
+				}
+			}
+			if (saga_triggers.empty())
+			{
+				return;
+			}
+			std::stable_sort(saga_triggers.begin(), saga_triggers.end(),
+				[](const PendingTrigger& a, const PendingTrigger& b) noexcept
+				{
+					return a.source_permanent_id < b.source_permanent_id;
+				});
+			for (PendingTrigger& pending : saga_triggers)
+			{
+				++state.triggers_queued_this_turn;
+				append_log(state,
+					player_label(pending.controller) + " saga chapter " +
+					std::to_string(pending.saga_chapter) + ": " +
+					card_label(catalog, pending.source_card_id));
+				state.pending_triggers.push_back(std::move(pending));
+			}
+			flush_pending_triggers(state, catalog, true);
+			check_state_based_actions(state, catalog);
+		}
+
+		void finish_cleanup_and_start_next_turn(MatchState& state, const CardCatalog& catalog)
+		{
+			for (Permanent& perm : state.battlefield)
+			{
+				perm.damage = 0;
+				perm.temp_power = 0;
+				perm.temp_toughness = 0;
+				perm.dealt_deathtouch_damage = false;
+			}
+			clear_combat(state);
+			clear_mana_pools(state);
+
+			// Check SBAs in case losing a toughness buff kills a creature? Usually damage clears
+			// simultaneously with EOT buffs, so damage is already 0, but keep consistent for
+			// negative temp buffs if any existed.
+			check_state_based_actions(state, catalog);
+			if (match_over(state))
+			{
+				return;
+			}
+
+			state.active_player = 1 - state.active_player;
+			++state.turn_number;
+			state.triggers_queued_this_turn = 0;
+			append_log(state,
+				"Turn " + std::to_string(state.turn_number) + ": " +
+				player_label(state.active_player));
+			state.phase = Phase::untap;
+			untap_step(state, state.active_player);
+
+			std::vector<TriggerSource> upkeep_triggers;
+			collect_event_triggers_for_player(
+				state, catalog, state.active_player, TriggerEvent::at_upkeep, upkeep_triggers);
+			if (!upkeep_triggers.empty())
+			{
+				state.phase = Phase::upkeep;
+				state.priority_player = state.active_player;
+				state.consecutive_passes = 0;
+				enqueue_triggers(state, catalog, upkeep_triggers);
+				flush_pending_triggers(state, catalog);
+				return;
+			}
+
+			state.phase = Phase::draw;
+			perform_draw_step(state, state.active_player);
+			if (match_over(state))
+			{
+				return;
+			}
+
+			state.phase = Phase::main_1;
+			state.priority_player = state.active_player;
+			state.consecutive_passes = 0;
+			advance_active_player_sagas(state, catalog);
+		}
+	}
+
+	namespace
+	{
+		bool can_pay_additional_cost(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const CardDef& def,
+			bool is_flashback) noexcept
+		{
+			if (def.additional_cost.kind == AdditionalCostKind::none)
+			{
+				return true;
+			}
+			const int req = std::max(1, def.additional_cost.count);
+			if (def.additional_cost.kind == AdditionalCostKind::sacrifice_creature)
+			{
+				return count_friendly_creatures(state, catalog, player) >= req;
+			}
+			if (def.additional_cost.kind == AdditionalCostKind::discard_card)
+			{
+				const std::size_t hand_sz =
+					state.players[static_cast<std::size_t>(player)].hand.size();
+				return is_flashback
+					? (hand_sz >= static_cast<std::size_t>(req))
+					: (hand_sz > static_cast<std::size_t>(req));
+			}
+			return false;
+		}
+
+		bool validate_additional_cost_options(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const CardDef& def,
+			std::size_t zone_index,
+			bool is_flashback,
+			const CastOptions& options) noexcept
+		{
+			if (def.additional_cost.kind == AdditionalCostKind::none)
+			{
+				return true;
+			}
+			const int req = std::max(1, def.additional_cost.count);
+			if (def.additional_cost.kind == AdditionalCostKind::sacrifice_creature)
+			{
+				if (options.additional_cost_perm_id <= 0)
+				{
+					return false;
+				}
+				if (count_friendly_creatures(state, catalog, player) < req)
+				{
+					return false;
+				}
+				const Permanent* perm = find_permanent(state, options.additional_cost_perm_id);
+				if (perm == nullptr || perm->controller != player)
+				{
+					return false;
+				}
+				const CardDef* pdef = catalog.find(perm->card_id);
+				return pdef != nullptr && pdef->type == CardType::creature;
+			}
+			if (def.additional_cost.kind == AdditionalCostKind::discard_card)
+			{
+				if (!options.additional_cost_hand_index.has_value())
+				{
+					return false;
+				}
+				const std::size_t disc_idx = *options.additional_cost_hand_index;
+				const std::size_t hand_sz =
+					state.players[static_cast<std::size_t>(player)].hand.size();
+				if (disc_idx >= hand_sz)
+				{
+					return false;
+				}
+				if (!is_flashback && disc_idx == zone_index)
+				{
+					return false;
+				}
+				return is_flashback
+					? (hand_sz >= static_cast<std::size_t>(req))
+					: (hand_sz > static_cast<std::size_t>(req));
+			}
+			return false;
+		}
+
+		bool can_cast_effect_list_with_base(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& base_cost,
+			const std::vector<SpellEffect>& eff_list) noexcept
+		{
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (eff.kind == EffectKind::create_tokens &&
+					!has_slot_for_token(state, catalog, player, eff.token_card_id))
+				{
+					return false;
+				}
+			}
+
+			if (effects_contain_fight(eff_list))
+			{
+				std::vector<Target> primaries;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != player)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && pdef->type == CardType::creature)
+					{
+						primaries.push_back(Target{ TargetKind::permanent, perm.instance_id });
+					}
+				}
+				for (const Target& t1 : primaries)
+				{
+					for (const Permanent& perm : state.battlefield)
+					{
+						if (perm.controller == player || perm.instance_id == t1.id)
+						{
+							continue;
+						}
+						if (!is_targetable_permanent_by(state, catalog, player, perm))
+						{
+							continue;
+						}
+						const CardDef* pdef = catalog.find(perm.card_id);
+						if (pdef == nullptr || pdef->type != CardType::creature)
+						{
+							continue;
+						}
+						const Target t2{ TargetKind::permanent, perm.instance_id };
+						const ManaCost total =
+							effective_cast_cost_with_base(state, catalog, player, base_cost, t1, t2, 0);
+						if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+						{
+							return true;
+						}
+					}
+				}
+				return false;
+			}
+
+			const SpellEffect* primary = primary_targeted_effect_in_list(eff_list);
+			if (primary != nullptr && effect_requires_target(*primary))
+			{
+				if (!has_legal_effect_target(state, catalog, player, *primary))
+				{
+					return false;
+				}
+				const std::vector<Target> targets =
+					legal_targets_for_effect(state, catalog, player, *primary);
+				for (const Target& t : targets)
+				{
+					const ManaCost total =
+						effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0);
+					if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			return plan_auto_tap_detailed(state, catalog, player, base_cost).has_value();
+		}
+
+		bool can_cast_card_from_zone(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			std::size_t zone_index,
+			bool is_flashback) noexcept
+		{
+			if (player < 0 || player > 1)
+			{
+				return false;
+			}
+			if (!is_in_priority_window(state) || state.priority_player != player)
+			{
+				return false;
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			const auto& zone = is_flashback ? current.graveyard : current.hand;
+			if (zone_index >= zone.size())
+			{
+				return false;
+			}
+			const CardDef* def = catalog.find(zone[zone_index]);
+			if (def == nullptr || def->type == CardType::land)
+			{
+				return false;
+			}
+			if (is_flashback && !def->flashback_cost.has_value())
+			{
+				return false;
+			}
+			const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
+
+			const bool is_instant_speed =
+				def->type == CardType::instant || def->keywords.has(Keyword::flash);
+			if (!is_instant_speed)
+			{
+				if (state.active_player != player ||
+					!state.stack.empty() ||
+					(state.phase != Phase::main_1 && state.phase != Phase::main_2))
+				{
+					return false;
+				}
+			}
+
+			if (!can_pay_additional_cost(state, catalog, player, *def, is_flashback))
+			{
+				return false;
+			}
+
+			if (def->type == CardType::creature && !has_slot_for_creature(state, catalog, player))
+			{
+				return false;
+			}
+			if ((def->type == CardType::artifact ||
+				(def->type == CardType::enchantment && !def->is_aura)) &&
+				!has_slot_for_support(state, catalog, player))
+			{
+				return false;
+			}
+
+			if (is_aura_card(*def))
+			{
+				const SpellEffect aura_eff = aura_target_effect(*def);
+				if (!has_legal_effect_target(state, catalog, player, aura_eff))
+				{
+					return false;
+				}
+				const std::vector<Target> targets =
+					legal_targets_for_effect(state, catalog, player, aura_eff);
+				for (const Target& t : targets)
+				{
+					const ManaCost total =
+						effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0);
+					if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+
+			if (def->type == CardType::sorcery || def->type == CardType::instant)
+			{
+				if (!def->modal_options.empty())
+				{
+					for (std::size_t m = 0; m < def->modal_options.size(); ++m)
+					{
+						const std::vector<SpellEffect> eff_list =
+							mode_effects(*def, static_cast<int>(m));
+						if (can_cast_effect_list_with_base(state, catalog, player, base_cost, eff_list))
+						{
+							return true;
+						}
+					}
+					return false;
+				}
+				const std::vector<SpellEffect> eff_list = resolved_effects(def->effect, def->effects);
+				return can_cast_effect_list_with_base(state, catalog, player, base_cost, eff_list);
+			}
+
+			return plan_auto_tap_detailed(state, catalog, player, base_cost).has_value();
+		}
+
+		bool cast_spell_from_zone(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			std::size_t zone_index,
+			bool is_flashback,
+			const CastOptions& options)
+		{
+			validate_player_index(player);
+			if (!can_cast_card_from_zone(state, catalog, player, zone_index, is_flashback))
+			{
+				return false;
+			}
+
+			PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			const auto& zone = is_flashback ? current.graveyard : current.hand;
+			const CardDef* def = catalog.find(zone[zone_index]);
+			if (def == nullptr)
+			{
+				return false;
+			}
+
+			// Validate X cost choice.
+			if (options.chosen_x < 0 || (options.chosen_x > 0 && !def->has_x_cost))
+			{
+				return false;
+			}
+
+			// Validate modal choice & targets.
+			if (!def->modal_options.empty())
+			{
+				if (options.chosen_mode < 0 ||
+					static_cast<std::size_t>(options.chosen_mode) >= def->modal_options.size())
+				{
+					return false;
+				}
+				const std::vector<SpellEffect> eff_list = mode_effects(*def, options.chosen_mode);
+				for (const SpellEffect& eff : eff_list)
+				{
+					if (eff.kind == EffectKind::create_tokens &&
+						!has_slot_for_token(state, catalog, player, eff.token_card_id))
+					{
+						return false;
+					}
+				}
+				if (effects_contain_fight(eff_list))
+				{
+					if (options.target.kind != TargetKind::permanent ||
+						options.secondary_target.kind != TargetKind::permanent ||
+						options.target.id == options.secondary_target.id)
+					{
+						return false;
+					}
+					const Permanent* p1 = find_permanent(state, options.target.id);
+					const Permanent* p2 = find_permanent(state, options.secondary_target.id);
+					const CardDef* d1 = (p1 != nullptr) ? catalog.find(p1->card_id) : nullptr;
+					const CardDef* d2 = (p2 != nullptr) ? catalog.find(p2->card_id) : nullptr;
+					if (p1 == nullptr || p2 == nullptr ||
+						p1->controller != player || p2->controller == player ||
+						!is_targetable_permanent_by(state, catalog, player, *p2) ||
+						d1 == nullptr || d1->type != CardType::creature ||
+						d2 == nullptr || d2->type != CardType::creature)
+					{
+						return false;
+					}
+				}
+				else
+				{
+					const SpellEffect* primary = primary_targeted_effect_in_list(eff_list);
+					if (primary != nullptr && effect_requires_target(*primary))
+					{
+						if (!is_valid_effect_target(state, catalog, player, *primary, options.target) ||
+							options.secondary_target.kind != TargetKind::none)
+						{
+							return false;
+						}
+					}
+					else if (options.target.kind != TargetKind::none ||
+						options.secondary_target.kind != TargetKind::none)
+					{
+						return false;
+					}
+				}
+			}
+			else
+			{
+				if (options.chosen_mode != -1)
+				{
+					return false;
+				}
+				if (spell_requires_secondary_target(*def))
+				{
+					if (!is_valid_secondary_target(
+						state, catalog, player, *def, options.target, options.secondary_target))
+					{
+						return false;
+					}
+				}
+				else
+				{
+					if (!is_valid_target(state, catalog, player, *def, options.target) ||
+						options.secondary_target.kind != TargetKind::none)
+					{
+						return false;
+					}
+				}
+			}
+
+			// Validate additional cost BEFORE mutating anything.
+			if (!validate_additional_cost_options(
+				state, catalog, player, *def, zone_index, is_flashback, options))
+			{
+				return false;
+			}
+
+			// Compute total mana cost and verify auto-tap + pool payment BEFORE mutating anything.
+			const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
+			const ManaCost total_cost = effective_cast_cost_with_base(
+				state, catalog, player, base_cost, options.target, options.secondary_target, options.chosen_x);
+			const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, total_cost);
+			if (!tap_plan.has_value())
+			{
+				return false;
+			}
+
+			ManaPool sim_pool = current.mana_pool;
+			for (const PlannedLandTap& tap : *tap_plan)
+			{
+				const Permanent* land = find_permanent(state, tap.instance_id);
+				if (land != nullptr && !land->tapped)
+				{
+					const CardDef* land_def = catalog.find(land->card_id);
+					if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+					{
+						sim_pool.add(tap.color, 1);
+					}
+				}
+			}
+			if (!sim_pool.can_pay(total_cost))
+			{
+				return false;
+			}
+
+			// Capture target_card_id BEFORE moving/erasing from graveyard.
+			std::string target_card_id;
+			if (options.target.kind == TargetKind::graveyard_card &&
+				options.target.id >= 0 &&
+				static_cast<std::size_t>(options.target.id) < current.graveyard.size())
+			{
+				target_card_id = current.graveyard[static_cast<std::size_t>(options.target.id)];
+			}
+
+			// Capture spell card id before mutating hand/graveyard.
+			std::string spell_card_id = zone[zone_index];
+			const std::string spell_name = def->name;
+			const CardType spell_type = def->type;
+			const AdditionalCostDef add_cost = def->additional_cost;
+
+			// Now commit mana taps and payment.
+			for (const PlannedLandTap& tap : *tap_plan)
+			{
+				Permanent* land = find_permanent(state, tap.instance_id);
+				if (land != nullptr && !land->tapped)
+				{
+					const CardDef* land_def = catalog.find(land->card_id);
+					if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+					{
+						land->tapped = true;
+						current.mana_pool.add(tap.color, 1);
+					}
+				}
+			}
+			(void)current.mana_pool.pay(total_cost);
+			current.manual_tapped_lands.clear();
+			current.manual_tapped_colors.clear();
+
+			// Remove spell from its source zone and pay additional discard cost if required.
+			if (is_flashback)
+			{
+				current.graveyard.erase(
+					current.graveyard.begin() + static_cast<std::ptrdiff_t>(zone_index));
+			}
+			if (add_cost.kind == AdditionalCostKind::discard_card)
+			{
+				const int req = std::max(1, add_cost.count);
+				std::vector<std::size_t> discard_indices;
+				discard_indices.push_back(*options.additional_cost_hand_index);
+				for (std::size_t i = 0;
+					i < current.hand.size() && static_cast<int>(discard_indices.size()) < req;
+					++i)
+				{
+					if ((!is_flashback && i == zone_index) ||
+						i == *options.additional_cost_hand_index)
+					{
+						continue;
+					}
+					discard_indices.push_back(i);
+				}
+				std::vector<std::size_t> to_erase = discard_indices;
+				if (!is_flashback)
+				{
+					to_erase.push_back(zone_index);
+				}
+				std::sort(to_erase.begin(), to_erase.end(), std::greater<std::size_t>());
+				for (const std::size_t idx : to_erase)
+				{
+					const bool is_discard =
+						std::find(discard_indices.begin(), discard_indices.end(), idx) != discard_indices.end();
+					if (is_discard)
+					{
+						append_log(state,
+							player_label(player) + " discards " + card_label(catalog, current.hand[idx]) +
+							" (cost)");
+						current.graveyard.push_back(std::move(current.hand[idx]));
+					}
+					current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(idx));
+				}
+			}
+			else if (!is_flashback)
+			{
+				current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(zone_index));
+			}
+
+			// Pay additional creature sacrifice cost if required.
+			std::vector<TriggerSource> cost_death_triggers;
+			if (add_cost.kind == AdditionalCostKind::sacrifice_creature)
+			{
+				const int req = std::max(1, add_cost.count);
+				std::vector<int> sac_ids;
+				sac_ids.push_back(options.additional_cost_perm_id);
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (static_cast<int>(sac_ids.size()) >= req)
+					{
+						break;
+					}
+					if (perm.controller != player || perm.instance_id == options.additional_cost_perm_id)
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && pdef->type == CardType::creature)
+					{
+						sac_ids.push_back(perm.instance_id);
+					}
+				}
+				std::vector<TriggerSource> watchers;
+				collect_any_creature_dies_triggers(state, catalog, watchers);
+				for (const int sac_id : sac_ids)
+				{
+					auto it = std::find_if(
+						state.battlefield.begin(),
+						state.battlefield.end(),
+						[sac_id](const Permanent& p) { return p.instance_id == sac_id; });
+					if (it == state.battlefield.end())
+					{
+						continue;
+					}
+					TriggerSource died;
+					died.controller = it->controller;
+					died.card_id = it->card_id;
+					died.instance_id = it->instance_id;
+					died.event = TriggerEvent::when_dies;
+					append_log(state,
+						player_label(player) + " sacrifices " + card_label(catalog, it->card_id) +
+						" (cost)");
+					if (!it->is_token)
+					{
+						current.graveyard.push_back(std::move(it->card_id));
+					}
+					state.battlefield.erase(it);
+					cost_death_triggers.push_back(std::move(died));
+					for (const TriggerSource& w : watchers)
+					{
+						cost_death_triggers.push_back(w);
+					}
+				}
+			}
+
+			StackItem item;
+			item.stack_id = state.next_stack_id++;
+			item.card_id = std::move(spell_card_id);
+			item.controller = player;
+			item.target = options.target;
+			item.secondary_target = options.secondary_target;
+			item.target_card_id = std::move(target_card_id);
+			item.chosen_x = options.chosen_x;
+			item.chosen_mode = options.chosen_mode;
+			item.from_flashback = is_flashback;
+
+			state.stack.push_back(std::move(item));
+			++state.total_spells_cast[static_cast<std::size_t>(player)];
+			if (is_flashback)
+			{
+				++state.total_flashbacks[static_cast<std::size_t>(player)];
+			}
+			state.consecutive_passes = 0;
+			state.priority_player = player;
+			append_log(state,
+				player_label(player) + (is_flashback ? " flashbacks " : " casts ") + spell_name);
+
+			if (!cost_death_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, cost_death_triggers);
+			}
+
+			if (spell_type != CardType::creature && spell_type != CardType::land)
+			{
+				std::vector<TriggerSource> cast_triggers;
+				collect_event_triggers_for_player(
+					state, catalog, player, TriggerEvent::when_cast_noncreature, cast_triggers);
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != player)
+					{
+						continue;
+					}
+					if (effective_keywords(state, perm, catalog).has(Keyword::prowess))
+					{
+						if (state.triggers_queued_this_turn >= max_triggers_per_turn)
+						{
+							append_log(state, "Trigger cap reached for turn");
+							break;
+						}
+						++state.triggers_queued_this_turn;
+						StackItem prowess_item;
+						prowess_item.stack_id = state.next_stack_id++;
+						prowess_item.card_id = perm.card_id;
+						prowess_item.controller = player;
+						prowess_item.kind = StackItemKind::triggered_ability;
+						prowess_item.trigger_event = TriggerEvent::when_cast_noncreature;
+						prowess_item.trigger_effect = SpellEffect{
+							EffectKind::buff_until_eot, 0, 1, 1, EffectTarget::self };
+						prowess_item.source_permanent_id = perm.instance_id;
+						state.stack.push_back(std::move(prowess_item));
+					}
+				}
+				if (!cast_triggers.empty())
+				{
+					enqueue_triggers(state, catalog, cast_triggers);
+				}
+			}
+			if (!state.pending_triggers.empty())
+			{
+				flush_pending_triggers(state, catalog);
+			}
+			if (!cost_death_triggers.empty())
+			{
+				check_state_based_actions(state, catalog);
+			}
+			return true;
+		}
+	}
+
+	bool can_cast_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index) noexcept
+	{
+		return can_cast_card_from_zone(state, catalog, player, hand_index, false);
+	}
+
+	bool cast_spell(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index,
+		const CastOptions& options)
+	{
+		return cast_spell_from_zone(state, catalog, player, hand_index, false, options);
+	}
+
+	bool cast_spell(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index,
+		Target target,
+		Target secondary_target)
+	{
+		CastOptions options;
+		options.target = target;
+		options.secondary_target = secondary_target;
+		return cast_spell_from_zone(state, catalog, player, hand_index, false, options);
+	}
+
+	bool can_cycle_card(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		if (!is_in_priority_window(state) || state.priority_player != player)
+		{
+			return false;
+		}
+		const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		if (hand_index >= current.hand.size())
+		{
+			return false;
+		}
+		const CardDef* def = catalog.find(current.hand[hand_index]);
+		if (def == nullptr || !def->cycling_cost.has_value())
+		{
+			return false;
+		}
+		return plan_auto_tap_detailed(state, catalog, player, *def->cycling_cost).has_value();
+	}
+
+	bool cycle_card(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index)
+	{
+		validate_player_index(player);
+		if (!can_cycle_card(state, catalog, player, hand_index))
+		{
+			return false;
+		}
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		const CardDef* def = catalog.find(current.hand[hand_index]);
+		if (def == nullptr || !def->cycling_cost.has_value())
+		{
+			return false;
+		}
+		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, *def->cycling_cost);
+		if (!tap_plan.has_value())
+		{
+			return false;
+		}
+		ManaPool sim_pool = current.mana_pool;
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			const Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					sim_pool.add(tap.color, 1);
+				}
+			}
+		}
+		if (!sim_pool.can_pay(*def->cycling_cost))
+		{
+			return false;
+		}
+
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					land->tapped = true;
+					current.mana_pool.add(tap.color, 1);
+				}
+			}
+		}
+		(void)current.mana_pool.pay(*def->cycling_cost);
+		current.manual_tapped_lands.clear();
+		current.manual_tapped_colors.clear();
+
+		const std::string name = def->name;
+		current.graveyard.push_back(std::move(current.hand[hand_index]));
+		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+		draw_card(state, player);
+		++state.total_cyclings[static_cast<std::size_t>(player)];
+		state.consecutive_passes = 0;
+		append_log(state, player_label(player) + " cycles " + name);
+		return true;
+	}
+
+	bool can_cast_flashback(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t graveyard_index) noexcept
+	{
+		return can_cast_card_from_zone(state, catalog, player, graveyard_index, true);
+	}
+
+	bool cast_flashback(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t graveyard_index,
+		const CastOptions& options)
+	{
+		return cast_spell_from_zone(state, catalog, player, graveyard_index, true, options);
+	}
+
+	bool can_activate_equip(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int equipment_perm_id,
+		int target_perm_id) noexcept
+	{
+		if (player < 0 || player > 1)
+		{
+			return false;
+		}
+		if (!is_in_priority_window(state) ||
+			state.active_player != player ||
+			state.priority_player != player ||
+			!state.stack.empty())
+		{
+			return false;
+		}
+		if (state.phase != Phase::main_1 && state.phase != Phase::main_2)
+		{
+			return false;
+		}
+		const Permanent* equip = find_permanent(state, equipment_perm_id);
+		if (equip == nullptr || equip->controller != player)
+		{
+			return false;
+		}
+		const CardDef* equip_def = catalog.find(equip->card_id);
+		if (equip_def == nullptr || !is_equipment_card(*equip_def))
+		{
+			return false;
+		}
+		const Permanent* target = find_permanent(state, target_perm_id);
+		if (target == nullptr || target->controller != player)
+		{
+			return false;
+		}
+		const CardDef* target_def = catalog.find(target->card_id);
+		if (target_def == nullptr || target_def->type != CardType::creature)
+		{
+			return false;
+		}
+		return plan_auto_tap_detailed(state, catalog, player, equip_def->equip_cost).has_value();
+	}
+
+	bool activate_equip(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int equipment_perm_id,
+		int target_perm_id)
+	{
+		validate_player_index(player);
+		if (!can_activate_equip(state, catalog, player, equipment_perm_id, target_perm_id))
+		{
+			return false;
+		}
+		const Permanent* equip = find_permanent(state, equipment_perm_id);
+		const CardDef* equip_def = (equip != nullptr) ? catalog.find(equip->card_id) : nullptr;
+		if (equip == nullptr || equip_def == nullptr)
+		{
+			return false;
+		}
+
+		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, equip_def->equip_cost);
+		if (!tap_plan.has_value())
+		{
+			return false;
+		}
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					land->tapped = true;
+					current.mana_pool.add(tap.color, 1);
+				}
+			}
+		}
+		if (!current.mana_pool.pay(equip_def->equip_cost))
+		{
+			return false;
+		}
+		current.manual_tapped_lands.clear();
+		current.manual_tapped_colors.clear();
+
+		StackItem item;
+		item.stack_id = state.next_stack_id++;
+		item.card_id = equip->card_id;
+		item.controller = player;
+		item.target = Target{ TargetKind::permanent, target_perm_id };
+		item.kind = StackItemKind::activated_ability;
+		item.source_permanent_id = equipment_perm_id;
+		state.stack.push_back(std::move(item));
+		state.consecutive_passes = 0;
+		state.priority_player = player;
+		append_log(state, player_label(player) + " activates Equip on " + equip_def->name);
+		return true;
+	}
+
+	bool can_activate_ability(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index) noexcept
+	{
+		if (player < 0 || player > 1 || ability_index >= 32)
+		{
+			return false;
+		}
+		if (!is_in_priority_window(state) || state.priority_player != player)
+		{
+			return false;
+		}
+		const Permanent* perm = find_permanent(state, perm_id);
+		if (perm == nullptr || perm->controller != player)
+		{
+			return false;
+		}
+		const CardDef* def = catalog.find(perm->card_id);
+		if (def == nullptr || ability_index >= def->activated_abilities.size())
+		{
+			return false;
+		}
+		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
+		if (ab.sorcery_speed)
+		{
+			if (state.active_player != player ||
+				!state.stack.empty() ||
+				(state.phase != Phase::main_1 && state.phase != Phase::main_2))
+			{
+				return false;
+			}
+		}
+		if (ab.once_per_turn &&
+			(perm->activated_mask_this_turn & (std::uint32_t{ 1 } << ability_index)) != 0)
+		{
+			return false;
+		}
+		if (ab.tap)
+		{
+			if (perm->tapped)
+			{
+				return false;
+			}
+			if (def->type == CardType::creature &&
+				perm->summoning_sick &&
+				!effective_keywords(state, *perm, catalog).has(Keyword::haste))
+			{
+				return false;
+			}
+		}
+		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		if (primary != nullptr && effect_requires_target(*primary))
+		{
+			if (!has_legal_effect_target(state, catalog, player, *primary))
+			{
+				return false;
+			}
+			const std::vector<Target> targets =
+				legal_targets_for_ability(state, catalog, player, perm_id, ability_index);
+			for (const Target& t : targets)
+			{
+				const ManaCost total = effective_ability_cost(state, catalog, player, ab, t);
+				if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		if (!plan_auto_tap_detailed(state, catalog, player, ab.mana_cost).has_value())
+		{
+			return false;
+		}
+		return true;
+	}
+
+	std::vector<Target> legal_targets_for_ability(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index)
+	{
+		if (player < 0 || player > 1)
+		{
+			return {};
+		}
+		const Permanent* perm = find_permanent(state, perm_id);
+		if (perm == nullptr || perm->controller != player)
+		{
+			return {};
+		}
+		const CardDef* def = catalog.find(perm->card_id);
+		if (def == nullptr || ability_index >= def->activated_abilities.size())
+		{
+			return {};
+		}
+		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
+		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		if (primary == nullptr)
+		{
+			return {};
+		}
+		std::vector<Target> targets = legal_targets_for_effect(state, catalog, player, *primary);
+		if (primary->kind == EffectKind::fight)
+		{
+			targets.erase(
+				std::remove_if(targets.begin(), targets.end(),
+					[perm_id](const Target& t) noexcept
+					{
+						return t.kind == TargetKind::permanent && t.id == perm_id;
+					}),
+				targets.end());
+		}
+		return targets;
+	}
+
+	bool activate_ability(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		int perm_id,
+		std::size_t ability_index,
+		Target target)
+	{
+		validate_player_index(player);
+		if (!can_activate_ability(state, catalog, player, perm_id, ability_index))
+		{
+			return false;
+		}
+		Permanent* perm = find_permanent(state, perm_id);
+		const CardDef* def = (perm != nullptr) ? catalog.find(perm->card_id) : nullptr;
+		if (perm == nullptr || def == nullptr)
+		{
+			return false;
+		}
+		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
+		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		if (primary != nullptr && effect_requires_target(*primary))
+		{
+			if (!is_valid_effect_target(state, catalog, player, *primary, target))
+			{
+				return false;
+			}
+			if (primary->kind == EffectKind::fight &&
+				target.kind == TargetKind::permanent && target.id == perm_id)
+			{
+				return false;
+			}
+		}
+		else if (target.kind != TargetKind::none)
+		{
+			return false;
+		}
+
+		const ManaCost total_cost = effective_ability_cost(state, catalog, player, ab, target);
+		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, total_cost);
+		if (!tap_plan.has_value())
+		{
+			return false;
+		}
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		for (const PlannedLandTap& tap : *tap_plan)
+		{
+			Permanent* land = find_permanent(state, tap.instance_id);
+			if (land != nullptr && !land->tapped)
+			{
+				const CardDef* land_def = catalog.find(land->card_id);
+				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+				{
+					land->tapped = true;
+					current.mana_pool.add(tap.color, 1);
+				}
+			}
+		}
+		if (!current.mana_pool.pay(total_cost))
+		{
+			return false;
+		}
+		current.manual_tapped_lands.clear();
+		current.manual_tapped_colors.clear();
+
+		perm = find_permanent(state, perm_id);
+		if (perm == nullptr)
+		{
+			return false;
+		}
+
+		const std::string src_card_id = perm->card_id;
+		const std::string src_name = def->name;
+		if (ab.tap)
+		{
+			perm->tapped = true;
+		}
+		if (ab.once_per_turn)
+		{
+			perm->activated_mask_this_turn |= (std::uint32_t{ 1 } << ability_index);
+		}
+
+		std::string target_card_id;
+		if (target.kind == TargetKind::graveyard_card &&
+			target.id >= 0 &&
+			static_cast<std::size_t>(target.id) < current.graveyard.size())
+		{
+			target_card_id = current.graveyard[static_cast<std::size_t>(target.id)];
+		}
+
+		std::vector<TriggerSource> death_triggers;
+		if (ab.sacrifice_self)
+		{
+			auto it = std::find_if(
+				state.battlefield.begin(),
+				state.battlefield.end(),
+				[perm_id](const Permanent& p)
+				{
+					return p.instance_id == perm_id;
+				});
+			if (it != state.battlefield.end())
+			{
+				if (def->type == CardType::creature)
+				{
+					death_triggers.push_back(TriggerSource{
+						it->controller,
+						it->card_id,
+						it->instance_id,
+						TriggerEvent::when_dies });
+				}
+				if (!it->is_token)
+				{
+					current.graveyard.push_back(std::move(it->card_id));
+				}
+				state.battlefield.erase(it);
+			}
+		}
+
+		if (is_pure_mana_ability(ab))
+		{
+			const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (eff.kind == EffectKind::add_mana && eff.mana_color.has_value() && eff.amount > 0)
+				{
+					current.mana_pool.add(*eff.mana_color, eff.amount);
+				}
+			}
+			append_log(state, player_label(player) + " taps " + src_name + " for mana");
+			if (!death_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, death_triggers);
+				check_state_based_actions(state, catalog);
+				flush_pending_triggers(state, catalog);
+			}
+			return true;
+		}
+
+		StackItem item;
+		item.stack_id = state.next_stack_id++;
+		item.card_id = src_card_id;
+		item.controller = player;
+		item.target = target;
+		item.kind = StackItemKind::activated_ability;
+		item.source_permanent_id = perm_id;
+		item.ability_index = static_cast<int>(ability_index);
+		item.target_card_id = std::move(target_card_id);
+		state.stack.push_back(std::move(item));
+		state.consecutive_passes = 0;
+		state.priority_player = player;
+		append_log(state, player_label(player) + " activates " + src_name + " (" + ab.label + ")");
+		if (!death_triggers.empty())
+		{
+			enqueue_triggers(state, catalog, death_triggers);
+			check_state_based_actions(state, catalog);
+			flush_pending_triggers(state, catalog);
+		}
+		return true;
+	}
+
+	bool discard_card(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t hand_index)
+	{
+		validate_player_index(player);
+		if (!needs_cleanup_discard(state) || player != state.active_player)
+		{
+			return false;
+		}
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		if (hand_index >= current.hand.size())
+		{
+			return false;
+		}
+
+		current.graveyard.push_back(std::move(current.hand[hand_index]));
+		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
+
+		if (current.hand.size() <= max_hand_size)
+		{
+			finish_cleanup_and_start_next_turn(state, catalog);
+		}
+		return true;
+	}
+
+	bool pass_priority(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int player)
+	{
+		validate_player_index(player);
+		if (!is_in_priority_window(state) || state.priority_player != player)
+		{
+			return false;
+		}
+
+		++state.consecutive_passes;
+		if (state.consecutive_passes < 2)
+		{
+			state.priority_player = 1 - player;
+			return true;
+		}
+
+		state.consecutive_passes = 0;
+		if (!state.stack.empty())
+		{
+			resolve_top_stack_item(state, catalog);
+			if (!match_over(state) && !needs_trigger_target(state))
+			{
+				state.priority_player = state.active_player;
+			}
+			return true;
+		}
+
+		// Stack is empty and both players passed: advance the phase.
+		clear_mana_pools(state);
+		switch (state.phase)
+		{
+		case Phase::upkeep:
+			state.phase = Phase::draw;
+			perform_draw_step(state, state.active_player);
+			if (match_over(state))
+			{
+				return true;
+			}
+			state.phase = Phase::main_1;
+			state.priority_player = state.active_player;
+			advance_active_player_sagas(state, catalog);
+			break;
+		case Phase::main_1:
+			if (active_player_has_attacker(state, catalog))
+			{
+				clear_combat(state);
+				state.phase = Phase::combat_attackers;
+			}
+			else
+			{
+				clear_combat(state);
+				state.phase = Phase::main_2;
+			}
+			state.priority_player = state.active_player;
+			break;
+		case Phase::combat_attackers:
+			if (defender_has_legal_blocker(state, catalog))
+			{
+				state.phase = Phase::combat_blockers;
+				state.combat.blockers_declared = false;
+				state.priority_player = 1 - state.active_player;
+			}
+			else
+			{
+				state.combat.blockers_declared = true;
+				if (any_combat_creature_has_first_strike(state, catalog))
+				{
+					state.phase = Phase::combat_first_strike_damage;
+					resolve_combat_damage_step(state, catalog, true);
+				}
+				else
+				{
+					state.phase = Phase::combat_damage;
+					resolve_combat_damage_step(state, catalog, false);
+				}
+				state.priority_player = state.active_player;
+			}
+			break;
+		case Phase::combat_blockers:
+			if (any_combat_creature_has_first_strike(state, catalog))
+			{
+				state.phase = Phase::combat_first_strike_damage;
+				resolve_combat_damage_step(state, catalog, true);
+			}
+			else
+			{
+				state.phase = Phase::combat_damage;
+				resolve_combat_damage_step(state, catalog, false);
+			}
+			state.priority_player = state.active_player;
+			break;
+		case Phase::combat_first_strike_damage:
+			state.phase = Phase::combat_damage;
+			resolve_combat_damage_step(state, catalog, false);
+			state.priority_player = state.active_player;
+			break;
+		case Phase::combat_damage:
+			clear_combat(state);
+			state.phase = Phase::main_2;
+			state.priority_player = state.active_player;
+			break;
+		case Phase::main_2:
+		{
+			state.phase = Phase::end;
+			state.priority_player = state.active_player;
+			std::vector<TriggerSource> end_triggers;
+			collect_event_triggers_for_player(
+				state, catalog, state.active_player, TriggerEvent::at_end_step, end_triggers);
+			if (!end_triggers.empty())
+			{
+				enqueue_triggers(state, catalog, end_triggers);
+				flush_pending_triggers(state, catalog);
+			}
+			break;
+		}
+		case Phase::end:
+			state.phase = Phase::cleanup;
+			if (!needs_cleanup_discard(state))
+			{
+				finish_cleanup_and_start_next_turn(state, catalog);
+			}
+			else
+			{
+				state.priority_player = state.active_player;
+			}
+			break;
+		case Phase::mulligan:
+		case Phase::untap:
+		case Phase::draw:
+		case Phase::cleanup:
+			return false;
+		}
+		return true;
+	}
+}

@@ -2,8 +2,17 @@ add_library(ManaClubRules STATIC
     mana.cpp
     card.cpp
     catalog.cpp
-    match.cpp
-    ai.cpp
+    match_setup.cpp
+    match_queries.cpp
+    match_mana.cpp
+    match_targeting.cpp
+    match_effects.cpp
+    match_stack.cpp
+    match_combat_sba.cpp
+    ai_eval.cpp
+    ai_combat.cpp
+    ai_targeting.cpp
+    ai_decision.cpp
 )
 target_include_directories(ManaClubRules PUBLIC
     "${CMAKE_SOURCE_DIR}"

@@ -7,6 +7,7 @@
 #include "rules/mana.h"
 #include "rules/match.h"
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
@@ -3687,5 +3688,1462 @@ TEST_CASE("v3.0 AI soak test with Modal, Cycling, Flashback, Sagas, X-cost, Addi
 		}
 		CHECK(match_over(match));
 		CHECK(match.turn_number <= 200);
+	}
+}
+
+namespace
+{
+	int count_permanents_by_id(const MatchState& match, const char* card_id, int controller = -1) noexcept
+	{
+		int count = 0;
+		for (const Permanent& perm : match.battlefield)
+		{
+			if (perm.card_id == card_id && (controller < 0 || perm.controller == controller))
+			{
+				++count;
+			}
+		}
+		return count;
+	}
+
+	int count_cards_in_zone(const std::vector<std::string>& zone, const char* card_id) noexcept
+	{
+		return static_cast<int>(std::count(zone.begin(), zone.end(), std::string(card_id)));
+	}
+
+	int find_perm_id_by_card(const MatchState& match, const char* card_id, int controller = -1) noexcept
+	{
+		for (const Permanent& perm : match.battlefield)
+		{
+			if (perm.card_id == card_id && (controller < 0 || perm.controller == controller))
+			{
+				return perm.instance_id;
+			}
+		}
+		return -1;
+	}
+
+	void advance_to_next_turn_of(MatchState& match, const CardCatalog& catalog, int player)
+	{
+		const int start_turn = match.turn_number;
+		int guard = 0;
+		while (!match_over(match) &&
+			(match.turn_number == start_turn || match.active_player != player || match.phase != Phase::main_1))
+		{
+			REQUIRE(++guard < 256);
+			if (needs_scry_choice(match))
+			{
+				REQUIRE(resolve_scry_choice(match, catalog, match.pending_scry->player, false));
+			}
+			else if (needs_land_fetch(match))
+			{
+				REQUIRE(resolve_land_fetch(
+					match,
+					catalog,
+					match.pending_land_fetch->player,
+					match.pending_land_fetch->available_colors.front()));
+			}
+			else if (needs_forced_discard(match))
+			{
+				REQUIRE(resolve_forced_discard(match, catalog, match.pending_discard->player, 0));
+			}
+			else if (needs_forced_sacrifice(match))
+			{
+				const int p = match.pending_sacrifice->player;
+				int victim = -1;
+				for (const Permanent& perm : match.battlefield)
+				{
+					const CardDef* d = catalog.find(perm.card_id);
+					if (perm.controller == p && d != nullptr && d->type == CardType::creature)
+					{
+						victim = perm.instance_id;
+						break;
+					}
+				}
+				REQUIRE(victim > 0);
+				REQUIRE(resolve_forced_sacrifice(match, catalog, p, victim));
+			}
+			else if (needs_trigger_target(match))
+			{
+				const PendingTrigger& front = match.pending_triggers.front();
+				const auto legal = legal_targets_for_pending_trigger(match, catalog, front);
+				REQUIRE(!legal.empty());
+				REQUIRE(choose_trigger_target(match, catalog, front.controller, legal.front()));
+			}
+			else if (needs_attacker_declaration(match))
+			{
+				REQUIRE(declare_attackers(match, catalog, match.active_player, {}));
+			}
+			else if (needs_blocker_declaration(match))
+			{
+				REQUIRE(declare_blockers(match, catalog, 1 - match.active_player, {}));
+			}
+			else if (needs_cleanup_discard(match))
+			{
+				REQUIRE(discard_card(match, catalog, match.active_player, 0));
+			}
+			else
+			{
+				REQUIRE(pass_priority(match, catalog, match.priority_player));
+			}
+		}
+	}
+
+	void drain_stack_and_pending(MatchState& match, const CardCatalog& catalog, int max_steps = 256)
+	{
+		int steps = 0;
+		while (!match_over(match) &&
+			(!match.stack.empty() || needs_trigger_target(match) || needs_scry_choice(match) || needs_land_fetch(match)))
+		{
+			REQUIRE(++steps <= max_steps);
+			if (needs_scry_choice(match))
+			{
+				REQUIRE(resolve_scry_choice(match, catalog, match.pending_scry->player, false));
+			}
+			else if (needs_land_fetch(match))
+			{
+				REQUIRE(resolve_land_fetch(
+					match,
+					catalog,
+					match.pending_land_fetch->player,
+					match.pending_land_fetch->available_colors.front()));
+			}
+			else if (needs_trigger_target(match))
+			{
+				const PendingTrigger& front = match.pending_triggers.front();
+				const auto legal = legal_targets_for_pending_trigger(match, catalog, front);
+				REQUIRE(!legal.empty());
+				REQUIRE(choose_trigger_target(match, catalog, front.controller, legal.front()));
+			}
+			else
+			{
+				pass_both(match, catalog);
+			}
+		}
+	}
+}
+
+TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset next turn")
+{
+	SUBCASE("when_gains_life -> gain_life loop caps at 64 and resets next turn")
+	{
+		CardCatalog catalog = make_test_catalog();
+		CardDef life_loop;
+		life_loop.id = "life_loop";
+		life_loop.name = "Vitality Mirror";
+		life_loop.cost = parse_mana_cost("1W");
+		life_loop.type = CardType::enchantment;
+		life_loop.triggers.push_back(TriggerDef{
+			TriggerEvent::when_gains_life,
+			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		catalog.add(life_loop);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].life = 20;
+		match.players[0].library = { "plains", "plains", "plains" };
+		match.players[1].library = { "plains", "plains", "plains" };
+		add_perm(match, 0, "life_loop");
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		match.players[0].hand = { "heal" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		drain_stack_and_pending(match, catalog);
+		CHECK(match.triggers_queued_this_turn == max_triggers_per_turn);
+		CHECK(match.players[0].life == 20 + 4 + max_triggers_per_turn);
+		CHECK_FALSE(match_over(match));
+
+		advance_to_next_turn_of(match, catalog, 0);
+		CHECK(match.triggers_queued_this_turn == 0);
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		match.players[0].hand.push_back("heal");
+		const int life_before = match.players[0].life;
+		REQUIRE(cast_spell(match, catalog, 0, match.players[0].hand.size() - 1));
+		drain_stack_and_pending(match, catalog);
+		CHECK(match.triggers_queued_this_turn == max_triggers_per_turn);
+		CHECK(match.players[0].life == life_before + 4 + max_triggers_per_turn);
+	}
+
+	SUBCASE("when_gains_life -> drain_life loop caps at 64 without overflow or hang")
+	{
+		CardCatalog catalog = make_test_catalog();
+		CardDef drain_loop;
+		drain_loop.id = "drain_loop";
+		drain_loop.name = "Siphon Loop";
+		drain_loop.cost = parse_mana_cost("1B");
+		drain_loop.type = CardType::enchantment;
+		drain_loop.triggers.push_back(TriggerDef{
+			TriggerEvent::when_gains_life,
+			SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } });
+		catalog.add(drain_loop);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].life = 20;
+		match.players[1].life = 200;
+		match.players[0].library = { "plains", "plains", "plains" };
+		match.players[1].library = { "plains", "plains", "plains" };
+		add_perm(match, 0, "drain_loop");
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		match.players[0].hand = { "heal" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		drain_stack_and_pending(match, catalog);
+		CHECK(match.triggers_queued_this_turn == max_triggers_per_turn);
+		CHECK(match.players[0].life == 20 + 4 + max_triggers_per_turn);
+		CHECK(match.players[1].life == 200 - max_triggers_per_turn);
+		CHECK_FALSE(match_over(match));
+
+		advance_to_next_turn_of(match, catalog, 0);
+		CHECK(match.triggers_queued_this_turn == 0);
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		match.players[0].hand.push_back("heal");
+		REQUIRE(cast_spell(match, catalog, 0, match.players[0].hand.size() - 1));
+		drain_stack_and_pending(match, catalog);
+		CHECK(match.triggers_queued_this_turn == max_triggers_per_turn);
+		CHECK(match.players[1].life == 200 - (2 * max_triggers_per_turn));
+	}
+
+	SUBCASE("when_enters -> create_tokens infinite loop caps at 64 and resets next turn")
+	{
+		CardCatalog catalog = make_test_catalog();
+		CardDef tok_loop = make_creature("tok_loop", "Echo Token", "", 1, 1);
+		tok_loop.is_token = true;
+		tok_loop.color = ManaColor::white;
+		tok_loop.triggers.push_back(TriggerDef{
+			TriggerEvent::when_enters,
+			SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_loop" } });
+		catalog.add(tok_loop);
+
+		CardDef seed_tok = make_spell("seed_tok", "Seed Echo", "W", CardType::sorcery, EffectKind::create_tokens, 1);
+		seed_tok.effect.token_card_id = "tok_loop";
+		catalog.add(seed_tok);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "plains", "plains" };
+		match.players[1].library = { "plains", "plains", "plains" };
+		add_perm(match, 0, "plains");
+		match.players[0].hand = { "seed_tok" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		drain_stack_and_pending(match, catalog);
+		CHECK(match.triggers_queued_this_turn == max_triggers_per_turn);
+		// 1 initial token + 64 triggered spawns (all stacking in 1 creature slot).
+		CHECK(count_permanents_by_id(match, "tok_loop", 0) == 1 + max_triggers_per_turn);
+		CHECK(occupied_creature_slots(match, catalog, 0) == 1);
+		CHECK(static_cast<int>(match.battlefield.size()) <= max_battlefield_permanents);
+
+		advance_to_next_turn_of(match, catalog, 0);
+		CHECK(match.triggers_queued_this_turn == 0);
+		add_perm(match, 0, "plains");
+		match.players[0].hand.push_back("seed_tok");
+		REQUIRE(cast_spell(match, catalog, 0, match.players[0].hand.size() - 1));
+		drain_stack_and_pending(match, catalog);
+		// Trigger cap reset allows spawning again until the 128-permanent cap is hit (61 triggers).
+		CHECK(match.triggers_queued_this_turn > 0);
+		CHECK(match.triggers_queued_this_turn <= max_triggers_per_turn);
+		CHECK(static_cast<int>(match.battlefield.size()) == max_battlefield_permanents);
+	}
+
+	SUBCASE("casting a Saga at trigger cap rolls back lore counters and defers Ch.1")
+	{
+		CardCatalog catalog = make_test_catalog();
+		CardDef saga_cap;
+		saga_cap.id = "saga_cap";
+		saga_cap.name = "Capped Saga";
+		saga_cap.cost = parse_mana_cost("1W");
+		saga_cap.type = CardType::enchantment;
+		saga_cap.saga_chapters.push_back(SagaChapterDef{
+			1, "Gain 2", SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target }, {} });
+		saga_cap.saga_chapters.push_back(SagaChapterDef{
+			2, "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} });
+		catalog.add(saga_cap);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "plains", "plains", "plains" };
+		match.players[1].library = { "plains", "plains", "plains", "plains" };
+		match.triggers_queued_this_turn = max_triggers_per_turn;
+		add_perm(match, 0, "plains");
+		add_perm(match, 0, "plains");
+		match.players[0].hand = { "saga_cap" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		pass_both(match, catalog);
+		const int saga_id = find_perm_id_by_card(match, "saga_cap", 0);
+		REQUIRE(saga_id > 0);
+		CHECK(find_permanent(match, saga_id)->saga_lore_counters == 0);
+		CHECK_FALSE(find_permanent(match, saga_id)->saga_final_chapter_queued);
+		CHECK(match.stack.empty());
+		CHECK(match.pending_triggers.empty());
+		CHECK(match.total_saga_chapters[0] == 0);
+
+		advance_to_next_turn_of(match, catalog, 0);
+		REQUIRE(find_permanent(match, saga_id) != nullptr);
+		CHECK(find_permanent(match, saga_id)->saga_lore_counters == 1);
+		REQUIRE(match.stack.size() == 1);
+		CHECK(match.stack.back().saga_chapter == 1);
+		CHECK(match.total_saga_chapters[0] == 1);
+		pass_both(match, catalog);
+		CHECK(match.players[0].life == 22);
+	}
+
+	SUBCASE("advancing an existing Saga when upkeep triggers hit cap defers advance")
+	{
+		CardCatalog catalog = make_test_catalog();
+		CardDef saga_adv;
+		saga_adv.id = "saga_adv";
+		saga_adv.name = "Patient Saga";
+		saga_adv.cost = parse_mana_cost("1W");
+		saga_adv.type = CardType::enchantment;
+		saga_adv.saga_chapters.push_back(SagaChapterDef{
+			1, "Gain 1", SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target }, {} });
+		saga_adv.saga_chapters.push_back(SagaChapterDef{
+			2, "Gain 5", SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target }, {} });
+		catalog.add(saga_adv);
+
+		CardDef upkeep_spark;
+		upkeep_spark.id = "upkeep_spark";
+		upkeep_spark.name = "Dawn Fountain";
+		upkeep_spark.cost = parse_mana_cost("1W");
+		upkeep_spark.type = CardType::enchantment;
+		upkeep_spark.triggers.push_back(TriggerDef{
+			TriggerEvent::at_upkeep,
+			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		catalog.add(upkeep_spark);
+
+		CardDef life_loop;
+		life_loop.id = "life_loop";
+		life_loop.name = "Vitality Mirror";
+		life_loop.cost = parse_mana_cost("1W");
+		life_loop.type = CardType::enchantment;
+		life_loop.triggers.push_back(TriggerDef{
+			TriggerEvent::when_gains_life,
+			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		catalog.add(life_loop);
+
+		catalog.add(make_spell("disenchant", "Disenchant", "W", CardType::instant, EffectKind::destroy_support));
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "plains", "plains", "plains", "plains", "plains" };
+		match.players[1].library = { "plains", "plains", "plains", "plains", "plains", "plains" };
+		const int saga_id = add_perm(match, 0, "saga_adv");
+		find_permanent(match, saga_id)->saga_lore_counters = 1;
+		add_perm(match, 0, "upkeep_spark");
+		const int mirror_id = add_perm(match, 0, "life_loop");
+		add_perm(match, 0, "plains");
+
+		// Advance through opponent's turn to P0's turn: upkeep loop hits cap 64,
+		// so main_1 saga advance must be deferred with lore counter still 1.
+		advance_to_next_turn_of(match, catalog, 0);
+		REQUIRE(find_permanent(match, saga_id) != nullptr);
+		CHECK(match.triggers_queued_this_turn == max_triggers_per_turn);
+		CHECK(find_permanent(match, saga_id)->saga_lore_counters == 1);
+		CHECK_FALSE(find_permanent(match, saga_id)->saga_final_chapter_queued);
+		CHECK(match.stack.empty());
+
+		// Remove the loop source, then next turn the deferred Ch.2 advances cleanly.
+		match.players[0].hand.push_back("disenchant");
+		REQUIRE(cast_spell(
+			match,
+			catalog,
+			0,
+			match.players[0].hand.size() - 1,
+			Target{ TargetKind::permanent, mirror_id }));
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, mirror_id) == nullptr);
+
+		advance_to_next_turn_of(match, catalog, 0);
+		REQUIRE(find_permanent(match, saga_id) != nullptr);
+		CHECK(find_permanent(match, saga_id)->saga_lore_counters == 2);
+		CHECK(find_permanent(match, saga_id)->saga_final_chapter_queued);
+		REQUIRE(match.stack.size() == 1);
+		CHECK(match.stack.back().saga_chapter == 2);
+		pass_both(match, catalog);
+		CHECK(find_permanent(match, saga_id) == nullptr);
+	}
+}
+
+TEST_CASE("wave1c Saga removal, final-chapter continuations, recast reset, and 4/4 support fizzle")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_spell("naturalize", "Naturalize", "G", CardType::instant, EffectKind::destroy_support));
+	catalog.add(make_spell("reclaim", "Reclaim", "1G", CardType::sorcery, EffectKind::return_from_graveyard));
+
+	CardDef saga_tgt;
+	saga_tgt.id = "saga_tgt";
+	saga_tgt.name = "Targeted Tale";
+	saga_tgt.cost = parse_mana_cost("1R");
+	saga_tgt.type = CardType::enchantment;
+	saga_tgt.saga_chapters.push_back(SagaChapterDef{
+		1, "Ping 2", SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any }, {} });
+	saga_tgt.saga_chapters.push_back(SagaChapterDef{
+		2, "Gain 2", SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target }, {} });
+	saga_tgt.saga_chapters.push_back(SagaChapterDef{
+		3, "Bolt 4", SpellEffect{ EffectKind::deal_damage, 4, 0, 0, EffectTarget::any }, {} });
+	catalog.add(saga_tgt);
+
+	SUBCASE("instant destroy_support while Ch.1 is on stack leaves exactly one graveyard copy")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		add_perm(match, 0, "mountain");
+		add_perm(match, 0, "mountain");
+		add_perm(match, 1, "forest");
+		match.players[0].hand = { "saga_tgt" };
+		match.players[1].hand = { "naturalize" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		pass_both(match, catalog);
+		const int saga_id = find_perm_id_by_card(match, "saga_tgt", 0);
+		REQUIRE(saga_id > 0);
+		REQUIRE(needs_trigger_target(match));
+		// Priority spells cannot be cast while a pending trigger awaits its target.
+		CHECK_FALSE(cast_spell(match, catalog, 1, 0, Target{ TargetKind::permanent, saga_id }));
+		REQUIRE(choose_trigger_target(match, catalog, 0, Target{ TargetKind::player, 1 }));
+		REQUIRE(match.stack.size() == 1);
+		CHECK(match.stack.back().saga_chapter == 1);
+
+		REQUIRE(pass_priority(match, catalog, 0));
+		REQUIRE(cast_spell(match, catalog, 1, 0, Target{ TargetKind::permanent, saga_id }));
+		pass_both(match, catalog); // naturalize destroys Saga
+		CHECK(find_permanent(match, saga_id) == nullptr);
+		CHECK(count_cards_in_zone(match.players[0].graveyard, "saga_tgt") == 1);
+
+		pass_both(match, catalog); // Ch.1 still resolves without duplicating graveyard copy
+		CHECK(match.players[1].life == 18);
+		CHECK(count_cards_in_zone(match.players[0].graveyard, "saga_tgt") == 1);
+	}
+
+	SUBCASE("Ch.3 in pending_triggers retains Saga; destroy_support on stack leaves no duplicate")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "plains", "plains" };
+		match.players[1].library = { "plains", "plains", "plains" };
+		const int saga_id = add_perm(match, 0, "saga_tgt");
+		find_permanent(match, saga_id)->saga_lore_counters = 2;
+		add_perm(match, 1, "forest");
+		match.players[1].hand = { "naturalize" };
+
+		advance_to_next_turn_of(match, catalog, 0);
+		REQUIRE(find_permanent(match, saga_id) != nullptr);
+		CHECK(find_permanent(match, saga_id)->saga_lore_counters == 3);
+		CHECK(find_permanent(match, saga_id)->saga_final_chapter_queued);
+		REQUIRE(needs_trigger_target(match));
+		check_state_based_actions(match, catalog);
+		CHECK(find_permanent(match, saga_id) != nullptr);
+		CHECK_FALSE(cast_spell(match, catalog, 1, 0, Target{ TargetKind::permanent, saga_id }));
+
+		REQUIRE(choose_trigger_target(match, catalog, 0, Target{ TargetKind::player, 1 }));
+		REQUIRE(match.stack.size() == 1);
+		CHECK(match.stack.back().saga_chapter == 3);
+		CHECK(find_permanent(match, saga_id) != nullptr);
+
+		REQUIRE(pass_priority(match, catalog, 0));
+		REQUIRE(cast_spell(match, catalog, 1, 0, Target{ TargetKind::permanent, saga_id }));
+		pass_both(match, catalog); // naturalize destroys Saga
+		CHECK(find_permanent(match, saga_id) == nullptr);
+		CHECK(count_cards_in_zone(match.players[0].graveyard, "saga_tgt") == 1);
+
+		pass_both(match, catalog); // Ch.3 resolves; SBA must not duplicate graveyard entry
+		CHECK(match.players[1].life == 16);
+		CHECK(count_cards_in_zone(match.players[0].graveyard, "saga_tgt") == 1);
+	}
+
+	SUBCASE("final chapter deferred while PendingScry holds after_effects")
+	{
+		CardDef saga_scry;
+		saga_scry.id = "saga_scry";
+		saga_scry.name = "Oracle Saga";
+		saga_scry.cost = parse_mana_cost("1U");
+		saga_scry.type = CardType::enchantment;
+		saga_scry.saga_chapters.push_back(SagaChapterDef{
+			1,
+			"Scry 1, Draw 1",
+			SpellEffect{},
+			{
+				SpellEffect{ EffectKind::scry, 1, 0, 0, EffectTarget::default_target },
+				SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target },
+			} });
+		catalog.add(saga_scry);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "island" }; // island on top
+		add_perm(match, 0, "island");
+		add_perm(match, 0, "island");
+		match.players[0].hand = { "saga_scry" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		pass_both(match, catalog); // Saga enters, Ch.1 on stack
+		const int saga_id = find_perm_id_by_card(match, "saga_scry", 0);
+		REQUIRE(saga_id > 0);
+		CHECK(find_permanent(match, saga_id)->saga_final_chapter_queued);
+
+		pass_both(match, catalog); // Ch.1 starts resolving -> PendingScry with after_effects
+		REQUIRE(needs_scry_choice(match));
+		CHECK(match.pending_scry->after_source_permanent_id == saga_id);
+		REQUIRE(match.pending_scry->after_effects.size() == 1);
+		// Saga must remain alive until scry continuation completes.
+		check_state_based_actions(match, catalog);
+		CHECK(find_permanent(match, saga_id) != nullptr);
+
+		REQUIRE(resolve_scry_choice(match, catalog, 0, false));
+		CHECK_FALSE(needs_scry_choice(match));
+		CHECK(match.players[0].hand == std::vector<std::string>{ "island" });
+		CHECK(find_permanent(match, saga_id) == nullptr);
+		CHECK(count_cards_in_zone(match.players[0].graveyard, "saga_scry") == 1);
+	}
+
+	SUBCASE("final chapter deferred while PendingLandFetch holds after_effects")
+	{
+		CardDef saga_ramp;
+		saga_ramp.id = "saga_ramp";
+		saga_ramp.name = "Frontier Saga";
+		saga_ramp.cost = parse_mana_cost("1G");
+		saga_ramp.type = CardType::enchantment;
+		saga_ramp.saga_chapters.push_back(SagaChapterDef{
+			1,
+			"Fetch, Gain 3",
+			SpellEffect{},
+			{
+				SpellEffect{ EffectKind::fetch_basic_land, 1, 0, 0, EffectTarget::default_target },
+				SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target },
+			} });
+		catalog.add(saga_ramp);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].library = { "plains", "mountain" };
+		add_perm(match, 0, "forest");
+		add_perm(match, 0, "forest");
+		match.players[0].hand = { "saga_ramp" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		pass_both(match, catalog);
+		const int saga_id = find_perm_id_by_card(match, "saga_ramp", 0);
+		REQUIRE(saga_id > 0);
+
+		pass_both(match, catalog);
+		REQUIRE(needs_land_fetch(match));
+		CHECK(match.pending_land_fetch->after_source_permanent_id == saga_id);
+		REQUIRE(match.pending_land_fetch->after_effects.size() == 1);
+		check_state_based_actions(match, catalog);
+		CHECK(find_permanent(match, saga_id) != nullptr);
+
+		REQUIRE(resolve_land_fetch(match, catalog, 0, ManaColor::red));
+		CHECK_FALSE(needs_land_fetch(match));
+		CHECK(match.players[0].life == 23);
+		CHECK(find_permanent(match, saga_id) == nullptr);
+		CHECK(count_cards_in_zone(match.players[0].graveyard, "saga_ramp") == 1);
+	}
+
+	SUBCASE("graveyard return and recast resets Saga lore counters to 1")
+	{
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(match, 0, (i < 2) ? "forest" : "mountain");
+		}
+		match.players[0].graveyard = { "saga_tgt" };
+		match.players[0].hand = { "reclaim" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::graveyard_card, 0 }));
+		pass_both(match, catalog);
+		CHECK(match.players[0].graveyard == std::vector<std::string>{ "reclaim" });
+		CHECK(match.players[0].hand == std::vector<std::string>{ "saga_tgt" });
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		pass_both(match, catalog);
+		const int saga_id = find_perm_id_by_card(match, "saga_tgt", 0);
+		REQUIRE(saga_id > 0);
+		CHECK(find_permanent(match, saga_id)->saga_lore_counters == 1);
+		REQUIRE(needs_trigger_target(match));
+		REQUIRE(choose_trigger_target(match, catalog, 0, Target{ TargetKind::player, 1 }));
+		pass_both(match, catalog);
+		CHECK(match.players[1].life == 18);
+	}
+
+	SUBCASE("4/4 support-slot stack fizzle sends Saga and artifact to graveyard")
+	{
+		CardDef flash_totem;
+		flash_totem.id = "flash_totem";
+		flash_totem.name = "Flash Totem";
+		flash_totem.cost = parse_mana_cost("1");
+		flash_totem.type = CardType::artifact;
+		flash_totem.keywords.add(Keyword::flash);
+		catalog.add(flash_totem);
+
+		MatchState m_saga;
+		m_saga.phase = Phase::main_1;
+		m_saga.active_player = 0;
+		m_saga.priority_player = 0;
+		add_perm(m_saga, 0, "totem");
+		add_perm(m_saga, 0, "totem");
+		add_perm(m_saga, 0, "totem");
+		add_perm(m_saga, 0, "mountain");
+		add_perm(m_saga, 0, "mountain");
+		add_perm(m_saga, 0, "plains");
+		m_saga.players[0].hand = { "saga_tgt", "flash_totem" };
+
+		REQUIRE(cast_spell(m_saga, catalog, 0, 0)); // saga_tgt on stack (3/4 supports)
+		REQUIRE(cast_spell(m_saga, catalog, 0, 0)); // flash_totem on top
+		pass_both(m_saga, catalog); // flash_totem enters -> 4/4 supports
+		CHECK(occupied_support_slots(m_saga, catalog, 0) == 4);
+		pass_both(m_saga, catalog); // saga_tgt fizzles
+		CHECK(find_perm_id_by_card(m_saga, "saga_tgt", 0) < 0);
+		CHECK(count_cards_in_zone(m_saga.players[0].graveyard, "saga_tgt") == 1);
+		CHECK(m_saga.total_saga_chapters[0] == 0);
+
+		MatchState m_art;
+		m_art.phase = Phase::main_1;
+		m_art.active_player = 0;
+		m_art.priority_player = 0;
+		add_perm(m_art, 0, "totem");
+		add_perm(m_art, 0, "totem");
+		add_perm(m_art, 0, "totem");
+		add_perm(m_art, 0, "plains");
+		add_perm(m_art, 0, "plains");
+		m_art.players[0].hand = { "totem", "flash_totem" };
+
+		REQUIRE(cast_spell(m_art, catalog, 0, 0)); // totem on stack (3/4 supports)
+		REQUIRE(cast_spell(m_art, catalog, 0, 0)); // flash_totem on top
+		pass_both(m_art, catalog); // flash_totem enters -> 4/4
+		CHECK(occupied_support_slots(m_art, catalog, 0) == 4);
+		pass_both(m_art, catalog); // totem fizzles
+		CHECK(count_permanents_by_id(m_art, "totem", 0) == 3);
+		CHECK(count_cards_in_zone(m_art.players[0].graveyard, "totem") == 1);
+	}
+}
+
+TEST_CASE("wave1c Flashback with X, additional costs, counterspell, and modal choices")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("Flashback max_affordable_x works at X=0 and X=max and exiles on resolve")
+	{
+		CardDef fb_x = make_spell("fb_x", "Echo Blaze", "R", CardType::sorcery, EffectKind::deal_damage, 0);
+		fb_x.has_x_cost = true;
+		fb_x.effect.use_x = true;
+		fb_x.flashback_cost = parse_mana_cost("1R");
+		catalog.add(fb_x);
+
+		MatchState m0;
+		m0.phase = Phase::main_1;
+		m0.active_player = 0;
+		m0.priority_player = 0;
+		add_perm(m0, 0, "mountain");
+		add_perm(m0, 0, "plains");
+		m0.players[0].graveyard = { "fb_x" };
+		CHECK(max_affordable_x(m0, catalog, 0, 0, Target{ TargetKind::player, 1 }, true) == 0);
+		CastOptions opts0;
+		opts0.target = Target{ TargetKind::player, 1 };
+		opts0.chosen_x = 0;
+		REQUIRE(cast_flashback(m0, catalog, 0, 0, opts0));
+		pass_both(m0, catalog);
+		CHECK(m0.players[1].life == 20);
+		CHECK(m0.players[0].graveyard.empty());
+		CHECK(m0.players[0].exile == std::vector<std::string>{ "fb_x" });
+
+		MatchState mmax;
+		mmax.phase = Phase::main_1;
+		mmax.active_player = 0;
+		mmax.priority_player = 0;
+		add_perm(mmax, 0, "mountain");
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(mmax, 0, "plains");
+		}
+		mmax.players[0].graveyard = { "fb_x" };
+		const int max_x = max_affordable_x(mmax, catalog, 0, 0, Target{ TargetKind::player, 1 }, true);
+		CHECK(max_x == 3);
+		CastOptions too_high;
+		too_high.target = Target{ TargetKind::player, 1 };
+		too_high.chosen_x = max_x + 1;
+		CHECK_FALSE(cast_flashback(mmax, catalog, 0, 0, too_high));
+		CHECK(mmax.players[0].graveyard == std::vector<std::string>{ "fb_x" });
+		CastOptions ok;
+		ok.target = Target{ TargetKind::player, 1 };
+		ok.chosen_x = max_x;
+		REQUIRE(cast_flashback(mmax, catalog, 0, 0, ok));
+		pass_both(mmax, catalog);
+		CHECK(mmax.players[1].life == 17);
+		CHECK(mmax.players[0].exile == std::vector<std::string>{ "fb_x" });
+	}
+
+	SUBCASE("Flashback discard_card accepts 1 card in hand and rejects 0")
+	{
+		CardDef fb_disc = make_spell("fb_disc", "Recall Discard Bolt", "R", CardType::instant, EffectKind::deal_damage, 3);
+		fb_disc.flashback_cost = parse_mana_cost("R");
+		fb_disc.additional_cost = AdditionalCostDef{ AdditionalCostKind::discard_card, 1 };
+		catalog.add(fb_disc);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "mountain");
+		m.players[0].graveyard = { "fb_disc" };
+		CHECK_FALSE(can_cast_flashback(m, catalog, 0, 0));
+		CastOptions opts;
+		opts.target = Target{ TargetKind::player, 1 };
+		opts.additional_cost_hand_index = std::size_t{ 0 };
+		CHECK_FALSE(cast_flashback(m, catalog, 0, 0, opts));
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "fb_disc" });
+
+		m.players[0].hand = { "plains" };
+		CHECK(can_cast_flashback(m, catalog, 0, 0));
+		REQUIRE(cast_flashback(m, catalog, 0, 0, opts));
+		CHECK(m.players[0].hand.empty());
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "plains" });
+		pass_both(m, catalog);
+		CHECK(m.players[1].life == 17);
+		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_disc" });
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "plains" });
+	}
+
+	SUBCASE("Flashback sacrifice_creature countered leaves creature in graveyard and exiles spell")
+	{
+		CardDef fb_sac = make_spell("fb_sac", "Dark Recall", "B", CardType::sorcery, EffectKind::draw_cards, 2);
+		fb_sac.flashback_cost = parse_mana_cost("1B");
+		fb_sac.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
+		catalog.add(fb_sac);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "plains", "plains" };
+		const int bear_id = add_perm(m, 0, "bear");
+		add_perm(m, 0, "swamp");
+		add_perm(m, 0, "swamp");
+		add_perm(m, 1, "island");
+		add_perm(m, 1, "island");
+		m.players[0].graveyard = { "fb_sac" };
+		m.players[1].hand = { "negate" };
+
+		CastOptions opts;
+		opts.additional_cost_perm_id = bear_id;
+		REQUIRE(cast_flashback(m, catalog, 0, 0, opts));
+		CHECK(find_permanent(m, bear_id) == nullptr);
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "bear" });
+		const int stack_id = m.stack.back().stack_id;
+
+		REQUIRE(pass_priority(m, catalog, 0));
+		REQUIRE(cast_spell(m, catalog, 1, 0, Target{ TargetKind::stack_item, stack_id }));
+		pass_both(m, catalog);
+		CHECK(m.stack.empty());
+		CHECK(m.players[0].hand.empty());
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "bear" });
+		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_sac" });
+	}
+
+	SUBCASE("modal Flashback validates and resolves chosen_mode then exiles")
+	{
+		CardDef fb_modal;
+		fb_modal.id = "fb_modal";
+		fb_modal.name = "Echo Charm";
+		fb_modal.cost = parse_mana_cost("1R");
+		fb_modal.flashback_cost = parse_mana_cost("2R");
+		fb_modal.type = CardType::instant;
+		fb_modal.modal_options = {
+			ModalOption{ "Bolt 3", SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any }, {} },
+			ModalOption{ "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} },
+		};
+		catalog.add(fb_modal);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "plains" };
+		const int m1 = add_perm(m, 0, "mountain");
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "plains");
+		m.players[0].graveyard = { "fb_modal" };
+
+		CHECK_FALSE(cast_flashback(m, catalog, 0, 0, CastOptions{ {}, {}, 0, -1 }));
+		CHECK_FALSE(cast_flashback(m, catalog, 0, 0, CastOptions{ {}, {}, 0, 9 }));
+		CHECK_FALSE(find_permanent(m, m1)->tapped);
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "fb_modal" });
+
+		CastOptions opts;
+		opts.chosen_mode = 1;
+		REQUIRE(cast_flashback(m, catalog, 0, 0, opts));
+		pass_both(m, catalog);
+		CHECK(m.players[0].hand == std::vector<std::string>{ "plains" });
+		CHECK(m.players[0].graveyard.empty());
+		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_modal" });
+	}
+}
+
+TEST_CASE("wave1c X-cost + Ward + AdditionalCostDef atomicity and secondary_target pricing")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef ward_bear = make_creature("ward_bear", "Ward Bear", "1G", 2, 2);
+	ward_bear.ward_cost = 2;
+	catalog.add(ward_bear);
+
+	CardDef x_ward_sac = make_spell("x_ward_sac", "X Sac Bolt", "R", CardType::sorcery, EffectKind::deal_damage, 0);
+	x_ward_sac.has_x_cost = true;
+	x_ward_sac.effect.use_x = true;
+	x_ward_sac.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
+	catalog.add(x_ward_sac);
+
+	CardDef x_ward_disc = make_spell("x_ward_disc", "X Disc Bolt", "R", CardType::instant, EffectKind::deal_damage, 0);
+	x_ward_disc.has_x_cost = true;
+	x_ward_disc.effect.use_x = true;
+	x_ward_disc.additional_cost = AdditionalCostDef{ AdditionalCostKind::discard_card, 1 };
+	catalog.add(x_ward_disc);
+
+	CardDef x_fight = make_spell("x_fight", "Dual X Fight", "G", CardType::sorcery, EffectKind::fight, 0);
+	x_fight.has_x_cost = true;
+	x_fight.effect.use_x = true;
+	catalog.add(x_fight);
+
+	SUBCASE("max_affordable_x deducts opponent Ward only and secondary_target Ward")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int own_ward = add_perm(m, 0, "ward_bear");
+		const int opp_ward = add_perm(m, 1, "ward_bear");
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "forest");
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(m, 0, "plains");
+		}
+		m.players[0].hand = { "x_ward_sac", "x_fight" };
+
+		// 6 total mana, base cost R (1): own Ward and player do not deduct; opp Ward=2 deducts 2.
+		CHECK(max_affordable_x(m, catalog, 0, 0, Target{ TargetKind::permanent, own_ward }) == 5);
+		CHECK(max_affordable_x(m, catalog, 0, 0, Target{ TargetKind::player, 1 }) == 5);
+		CHECK(max_affordable_x(m, catalog, 0, 0, Target{ TargetKind::permanent, opp_ward }) == 3);
+
+		// Dual-target X fight: base G (1) + secondary opponent Ward (2) -> max X = 3.
+		CHECK(max_affordable_x(
+			m,
+			catalog,
+			0,
+			1,
+			Target{ TargetKind::permanent, own_ward },
+			false,
+			Target{ TargetKind::permanent, opp_ward }) == 3);
+		// Passing the same target twice does not double-charge Ward.
+		CHECK(max_affordable_x(
+			m,
+			catalog,
+			0,
+			1,
+			Target{ TargetKind::permanent, opp_ward },
+			false,
+			Target{ TargetKind::permanent, opp_ward }) == 3);
+		CHECK(effective_cast_cost(
+			m,
+			catalog,
+			0,
+			catalog.require("x_fight"),
+			Target{ TargetKind::permanent, own_ward },
+			Target{ TargetKind::permanent, opp_ward }).total() == 3);
+	}
+
+	SUBCASE("failed X + Ward + AdditionalCost casts leave lands, pool, creatures, and hand untouched")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int own_bear = add_perm(m, 0, "bear");
+		const int opp_ward = add_perm(m, 1, "ward_bear");
+		const int m1 = add_perm(m, 0, "mountain");
+		const int p1 = add_perm(m, 0, "plains");
+		const int p2 = add_perm(m, 0, "plains");
+		m.players[0].mana_pool.add(ManaColor::red, 1); // floating pool must stay untouched on failure
+		m.players[0].hand = { "x_ward_sac", "x_ward_disc", "plains" };
+
+		// Floating R (1) + 3 lands (3) = 4 mana; base R (1) + Ward (2) => max X = 1.
+		CHECK(max_affordable_x(m, catalog, 0, 0, Target{ TargetKind::permanent, opp_ward }) == 1);
+
+		// Failure 1: X too high (X=2) with valid sacrifice cost.
+		CastOptions fail_x;
+		fail_x.target = Target{ TargetKind::permanent, opp_ward };
+		fail_x.chosen_x = 2;
+		fail_x.additional_cost_perm_id = own_bear;
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, fail_x));
+
+		// Failure 2: missing sacrifice permanent ID with valid X=1.
+		CastOptions fail_sac;
+		fail_sac.target = Target{ TargetKind::permanent, opp_ward };
+		fail_sac.chosen_x = 1;
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, fail_sac));
+
+		// Failure 3: discard_card attempting to discard self.
+		CastOptions fail_disc;
+		fail_disc.target = Target{ TargetKind::permanent, opp_ward };
+		fail_disc.chosen_x = 1;
+		fail_disc.additional_cost_hand_index = std::size_t{ 1 };
+		CHECK_FALSE(cast_spell(m, catalog, 0, 1, fail_disc));
+
+		// Verify complete atomicity across all three failures.
+		CHECK_FALSE(find_permanent(m, m1)->tapped);
+		CHECK_FALSE(find_permanent(m, p1)->tapped);
+		CHECK_FALSE(find_permanent(m, p2)->tapped);
+		CHECK(m.players[0].mana_pool.colored[color_index(ManaColor::red)] == 1);
+		CHECK(m.players[0].mana_pool.total() == 1);
+		CHECK(find_permanent(m, own_bear) != nullptr);
+		CHECK(m.players[0].hand == std::vector<std::string>{ "x_ward_sac", "x_ward_disc", "plains" });
+		CHECK(m.stack.empty());
+
+		// Valid X=1 + Ward=2 + sacrifice succeeds.
+		CastOptions ok;
+		ok.target = Target{ TargetKind::permanent, opp_ward };
+		ok.chosen_x = 1;
+		ok.additional_cost_perm_id = own_bear;
+		REQUIRE(cast_spell(m, catalog, 0, 0, ok));
+		CHECK(find_permanent(m, own_bear) == nullptr);
+		CHECK(m.players[0].mana_pool.total() == 0);
+		pass_both(m, catalog);
+		REQUIRE(find_permanent(m, opp_ward) != nullptr);
+		CHECK(find_permanent(m, opp_ward)->damage == 1);
+	}
+}
+
+TEST_CASE("wave1c combat lethality, draw SBA, and preview_combat_outcomes parity")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("defender at 2 life blocking 5/5 trample with 3/3 lifelink survives at 3 life")
+	{
+		catalog.add(make_creature("trmp_55", "Stampeder", "3G", 5, 5, { Keyword::trample }));
+		catalog.add(make_creature("ll_33", "Lifelinker", "2W", 3, 3, { Keyword::lifelink }));
+
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[1].life = 2;
+		const int atk = add_perm(match, 0, "trmp_55");
+		const int blk = add_perm(match, 1, "ll_33");
+
+		const std::array<int, 1> atks = { atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ blk, atk } };
+		const auto preview = preview_combat_outcomes(match, catalog, atks, blks);
+		REQUIRE(preview.size() == 1);
+		CHECK(preview[0].trample_damage_to_player == 2);
+		CHECK(preview[0].blocker_lifelink_gain == 3);
+		CHECK_FALSE(preview[0].attacker_dies);
+		CHECK(preview[0].dead_blocker_ids == std::vector<int>{ blk });
+
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		REQUIRE(declare_blockers(match, catalog, 1, blks));
+		pass_both(match, catalog);
+		CHECK(match.players[1].life == 3);
+		CHECK_FALSE(match_over(match));
+		CHECK(find_permanent(match, atk) != nullptr);
+		CHECK(find_permanent(match, blk) == nullptr);
+	}
+
+	SUBCASE("first-strike trample lethal kills defender before regular-step lifelink fires")
+	{
+		catalog.add(make_creature("fs_trmp_55", "Swift Trampler", "4R", 5, 5,
+			{ Keyword::first_strike, Keyword::trample }));
+		catalog.add(make_creature("ll_33", "Lifelinker", "2W", 3, 3, { Keyword::lifelink }));
+
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[1].life = 2;
+		const int atk = add_perm(match, 0, "fs_trmp_55");
+		const int blk = add_perm(match, 1, "ll_33");
+
+		const std::array<int, 1> atks = { atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ blk, atk } };
+		const auto preview = preview_combat_outcomes(match, catalog, atks, blks);
+		REQUIRE(preview.size() == 1);
+		CHECK(preview[0].trample_damage_to_player == 2);
+		CHECK(preview[0].blocker_lifelink_gain == 0);
+		CHECK_FALSE(preview[0].attacker_dies);
+		CHECK(preview[0].dead_blocker_ids == std::vector<int>{ blk });
+
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		REQUIRE(declare_blockers(match, catalog, 1, blks));
+		pass_both(match, catalog);
+		CHECK(match.players[1].life == 0);
+		CHECK(match_over(match));
+		REQUIRE(match.winner.has_value());
+		CHECK(*match.winner == 0);
+		CHECK_FALSE(match.is_draw);
+	}
+
+	SUBCASE("deal_damage_all dropping both players to <= 0 sets is_draw with no winner")
+	{
+		CardDef quake = make_spell("quake", "Quake", "2R", CardType::sorcery, EffectKind::deal_damage_all, 4);
+		quake.effect.target = EffectTarget::any;
+		catalog.add(quake);
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.players[0].life = 3;
+		match.players[1].life = 4;
+		add_perm(match, 0, "mountain");
+		add_perm(match, 0, "mountain");
+		add_perm(match, 0, "mountain");
+		match.players[0].hand = { "quake" };
+
+		REQUIRE(cast_spell(match, catalog, 0, 0));
+		pass_both(match, catalog);
+		CHECK(match.players[0].life == -1);
+		CHECK(match.players[1].life == 0);
+		CHECK(match_over(match));
+		CHECK(match.is_draw);
+		CHECK_FALSE(match.winner.has_value());
+	}
+
+	SUBCASE("double_strike + deathtouch + trample matches preview across 5/5, multi-block, and indestructible")
+	{
+		catalog.add(make_creature("ds_dt_trmp", "Apex Viper", "4BG", 3, 3,
+			{ Keyword::double_strike, Keyword::deathtouch, Keyword::trample }));
+		catalog.add(make_creature("big_55", "Goliath", "4G", 5, 5));
+		catalog.add(make_creature("wall_24", "Bulwark", "2W", 2, 4));
+		catalog.add(make_creature("ind_25", "Eternal Guard", "4W", 2, 5, { Keyword::indestructible }));
+
+		auto run_and_verify = [&](const std::vector<const char*>& blocker_cards,
+			int expected_trample,
+			bool expected_atk_dies,
+			std::size_t expected_dead_blockers)
+		{
+			MatchState match;
+			match.phase = Phase::combat_attackers;
+			match.active_player = 0;
+			match.priority_player = 0;
+			const int atk = add_perm(match, 0, "ds_dt_trmp");
+			std::vector<BlockAssignment> blks;
+			for (const char* cid : blocker_cards)
+			{
+				blks.push_back(BlockAssignment{ add_perm(match, 1, cid), atk });
+			}
+			const std::array<int, 1> atks = { atk };
+			const auto preview = preview_combat_outcomes(match, catalog, atks, blks);
+			REQUIRE(preview.size() == 1);
+			CHECK(preview[0].trample_damage_to_player == expected_trample);
+			CHECK(preview[0].attacker_dies == expected_atk_dies);
+			CHECK(preview[0].dead_blocker_ids.size() == expected_dead_blockers);
+
+			REQUIRE(declare_attackers(match, catalog, 0, atks));
+			pass_both(match, catalog);
+			REQUIRE(declare_blockers(match, catalog, 1, blks));
+			pass_both(match, catalog); // first strike damage
+			if (!match_over(match) && match.phase == Phase::combat_first_strike_damage)
+			{
+				pass_both(match, catalog); // regular damage
+			}
+			CHECK(20 - match.players[1].life == preview[0].trample_damage_to_player);
+			CHECK((find_permanent(match, atk) == nullptr) == preview[0].attacker_dies);
+			for (const BlockAssignment& b : blks)
+			{
+				const bool expected_dead =
+					std::find(preview[0].dead_blocker_ids.begin(), preview[0].dead_blocker_ids.end(), b.blocker_id)
+					!= preview[0].dead_blocker_ids.end();
+				CHECK((find_permanent(match, b.blocker_id) == nullptr) == expected_dead);
+			}
+		};
+
+		// vs 5/5: FS deals 1 DT + tramples 2 (5/5 dies); Reg tramples 3 -> total 5.
+		run_and_verify({ "big_55" }, 5, false, 1);
+		// vs two 2/4s: FS deals 1 DT each + tramples 1 (both die); Reg tramples 3 -> total 4.
+		run_and_verify({ "wall_24", "wall_24" }, 4, false, 2);
+		// vs 2/5 indestructible: FS deals 1 DT + tramples 2; Reg sees DT already marked (lethal=0) & tramples 3 -> total 5.
+		run_and_verify({ "ind_25" }, 5, false, 0);
+	}
+
+	SUBCASE("preview_combat_outcomes cascades lord death between first strike and regular steps")
+	{
+		CardDef lord = make_creature("fs_lord", "War Lord", "2W", 2, 2);
+		lord.static_buffs.push_back(StaticBuffDef{
+			StaticBuffScope::other_friendly_creatures, "", 0, 1, {} });
+		catalog.add(lord);
+		catalog.add(make_creature("ally_21", "Squire", "1W", 2, 1));
+		catalog.add(make_creature("fs_22", "Duelist", "1R", 2, 2, { Keyword::first_strike }));
+
+		MatchState match;
+		match.phase = Phase::combat_attackers;
+		match.active_player = 0;
+		match.priority_player = 0;
+		const int atk_lord = add_perm(match, 0, "fs_lord");
+		const int atk_squire = add_perm(match, 0, "ally_21");
+		const int blk_fs = add_perm(match, 1, "fs_22");
+		const int blk_bear = add_perm(match, 1, "bear");
+		find_permanent(match, atk_squire)->damage = 1; // survives only with lord's +0/+1
+
+		const std::array<int, 2> atks = { atk_lord, atk_squire };
+		const std::array<BlockAssignment, 2> blks = {
+			BlockAssignment{ blk_fs, atk_lord },
+			BlockAssignment{ blk_bear, atk_squire },
+		};
+		const auto preview = preview_combat_outcomes(match, catalog, atks, blks);
+		REQUIRE(preview.size() == 2);
+		CHECK(preview[0].attacker_dies); // fs_22 kills lord in FS
+		CHECK(preview[1].attacker_dies); // lord death removes +0/+1 -> squire dies to 1 marked dmg before reg step
+		CHECK(preview[1].dead_blocker_ids.empty()); // squire died before dealing regular damage
+
+		REQUIRE(declare_attackers(match, catalog, 0, atks));
+		pass_both(match, catalog);
+		REQUIRE(declare_blockers(match, catalog, 1, blks));
+		pass_both(match, catalog); // FS step kills lord and cascades to squire
+		CHECK(find_permanent(match, atk_lord) == nullptr);
+		CHECK(find_permanent(match, atk_squire) == nullptr);
+		pass_both(match, catalog); // regular step
+		CHECK(find_permanent(match, blk_bear) != nullptr);
+	}
+}
+
+TEST_CASE("wave1c 4-slot full-board edge cases")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("reanimate_creature falls back to hand return at 4/4 creature slots")
+	{
+		catalog.add(make_spell("reanimate", "Rise", "1B", CardType::sorcery, EffectKind::reanimate_creature));
+
+		MatchState match;
+		match.phase = Phase::main_1;
+		match.active_player = 0;
+		match.priority_player = 0;
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(match, 0, "bear");
+		}
+		add_perm(match, 0, "swamp");
+		add_perm(match, 0, "swamp");
+		match.players[0].graveyard = { "courier" }; // has when_enters draw
+		match.players[0].hand = { "reanimate" };
+		match.players[0].library = { "plains" };
+
+		REQUIRE(occupied_creature_slots(match, catalog, 0) == 4);
+		REQUIRE(cast_spell(match, catalog, 0, 0, Target{ TargetKind::graveyard_card, 0 }));
+		pass_both(match, catalog);
+		CHECK(occupied_creature_slots(match, catalog, 0) == 4);
+		CHECK(find_perm_id_by_card(match, "courier", 0) < 0);
+		CHECK(match.players[0].graveyard == std::vector<std::string>{ "reanimate" });
+		CHECK(match.players[0].hand == std::vector<std::string>{ "courier" });
+		// ETB draw must NOT have fired.
+		CHECK(match.players[0].library == std::vector<std::string>{ "plains" });
+	}
+
+	SUBCASE("when_enters create_tokens at 4/4 stacks same token and blocks new token")
+	{
+		CardDef etb_same = make_creature("etb_same", "Recruiter", "1W", 1, 1);
+		etb_same.triggers.push_back(TriggerDef{
+			TriggerEvent::when_enters,
+			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } });
+		catalog.add(etb_same);
+
+		CardDef etb_new = make_creature("etb_new", "Medium", "1U", 1, 1);
+		etb_new.triggers.push_back(TriggerDef{
+			TriggerEvent::when_enters,
+			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_spirit" } });
+		catalog.add(etb_new);
+
+		// 3/4 slots occupied (2 bears + 1 tok_soldier); casting etb_same fills 4/4, then ETB stacks!
+		MatchState m_same;
+		m_same.phase = Phase::main_1;
+		m_same.active_player = 0;
+		m_same.priority_player = 0;
+		add_perm(m_same, 0, "bear");
+		add_perm(m_same, 0, "bear");
+		const int s_tok = add_perm(m_same, 0, "tok_soldier");
+		find_permanent(m_same, s_tok)->is_token = true;
+		add_perm(m_same, 0, "plains");
+		add_perm(m_same, 0, "plains");
+		m_same.players[0].hand = { "etb_same" };
+		REQUIRE(cast_spell(m_same, catalog, 0, 0));
+		drain_stack_and_pending(m_same, catalog);
+		CHECK(occupied_creature_slots(m_same, catalog, 0) == 4);
+		CHECK(count_permanents_by_id(m_same, "tok_soldier", 0) == 3);
+
+		// 3/4 slots occupied; casting etb_new fills 4/4, then ETB tok_spirit is blocked!
+		MatchState m_new;
+		m_new.phase = Phase::main_1;
+		m_new.active_player = 0;
+		m_new.priority_player = 0;
+		add_perm(m_new, 0, "bear");
+		add_perm(m_new, 0, "bear");
+		const int n_tok = add_perm(m_new, 0, "tok_soldier");
+		find_permanent(m_new, n_tok)->is_token = true;
+		add_perm(m_new, 0, "island");
+		add_perm(m_new, 0, "island");
+		m_new.players[0].hand = { "etb_new" };
+		REQUIRE(cast_spell(m_new, catalog, 0, 0));
+		drain_stack_and_pending(m_new, catalog);
+		CHECK(occupied_creature_slots(m_new, catalog, 0) == 4);
+		CHECK(count_permanents_by_id(m_new, "tok_spirit", 0) == 0);
+	}
+
+	SUBCASE("when_dies create_tokens at 4/4 stacks same token and blocks new token")
+	{
+		CardDef tok_same = make_creature("tok_same", "Cell", "", 1, 1);
+		tok_same.is_token = true;
+		tok_same.triggers.push_back(TriggerDef{
+			TriggerEvent::when_dies,
+			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_same" } });
+		catalog.add(tok_same);
+
+		CardDef tok_diff = make_creature("tok_diff", "Husk", "", 1, 1);
+		tok_diff.is_token = true;
+		tok_diff.triggers.push_back(TriggerDef{
+			TriggerEvent::when_dies,
+			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_spirit" } });
+		catalog.add(tok_diff);
+
+		auto setup_stack_kill = [&](const char* tok_id)
+		{
+			MatchState m;
+			m.phase = Phase::main_1;
+			m.active_player = 0;
+			m.priority_player = 0;
+			add_perm(m, 0, "bear");
+			add_perm(m, 0, "bear");
+			add_perm(m, 0, "bear");
+			const int t1 = add_perm(m, 0, tok_id);
+			const int t2 = add_perm(m, 0, tok_id);
+			find_permanent(m, t1)->is_token = true;
+			find_permanent(m, t2)->is_token = true;
+			add_perm(m, 0, "mountain");
+			m.players[0].hand = { "bolt" };
+			REQUIRE(occupied_creature_slots(m, catalog, 0) == 4);
+			REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, t1 }));
+			drain_stack_and_pending(m, catalog);
+			return m;
+		};
+
+		const MatchState m_same = setup_stack_kill("tok_same");
+		CHECK(occupied_creature_slots(m_same, catalog, 0) == 4);
+		CHECK(count_permanents_by_id(m_same, "tok_same", 0) == 3); // 2 - 1 + 2
+
+		const MatchState m_diff = setup_stack_kill("tok_diff");
+		CHECK(occupied_creature_slots(m_diff, catalog, 0) == 4);
+		CHECK(count_permanents_by_id(m_diff, "tok_diff", 0) == 1);
+		CHECK(count_permanents_by_id(m_diff, "tok_spirit", 0) == 0);
+	}
+}
+
+TEST_CASE("wave1c Rule 608.2b fizzle, graveyard identity, mana heuristics, and token caps")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("Rule 608.2b full fizzle skips untargeted trailing effects")
+	{
+		CardDef bolt_draw;
+		bolt_draw.id = "bolt_draw";
+		bolt_draw.name = "Searing Cantrip";
+		bolt_draw.cost = parse_mana_cost("1R");
+		bolt_draw.type = CardType::instant;
+		bolt_draw.effects = {
+			SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature },
+			SpellEffect{ EffectKind::draw_cards, 2, 0, 0, EffectTarget::default_target },
+			SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target },
+		};
+		bolt_draw.flashback_cost = parse_mana_cost("2R");
+		catalog.add(bolt_draw);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "plains", "plains" };
+		const int bear_id = add_perm(m, 1, "bear");
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "mountain");
+		m.players[0].hand = { "bolt_draw", "bolt" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, bear_id }));
+		// Kill target before bolt_draw resolves.
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, bear_id }));
+		pass_both(m, catalog); // bolt kills bear
+		CHECK(find_permanent(m, bear_id) == nullptr);
+		pass_both(m, catalog); // bolt_draw fizzles completely
+		CHECK(m.players[0].hand.empty());
+		CHECK(m.players[0].life == 20);
+		CHECK(m.players[0].library.size() == 3);
+		CHECK(count_cards_in_zone(m.players[0].graveyard, "bolt_draw") == 1);
+	}
+
+	SUBCASE("graveyard target identity check rejects shifted graveyard indices")
+	{
+		CardDef fb_reanim = make_spell("fb_reanim", "Echo Rise", "1B", CardType::instant, EffectKind::reanimate_creature);
+		fb_reanim.flashback_cost = parse_mana_cost("1B");
+		catalog.add(fb_reanim);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "swamp");
+		add_perm(m, 0, "swamp");
+		// Index 0 is fb_reanim, index 1 is bear, index 2 is giant.
+		// Erasing index 0 on flashback shifts giant into index 1.
+		m.players[0].graveyard = { "fb_reanim", "bear", "giant" };
+
+		CastOptions opts;
+		opts.target = Target{ TargetKind::graveyard_card, 1 };
+		REQUIRE(cast_flashback(m, catalog, 0, 0, opts));
+		CHECK(m.stack.back().target_card_id == "bear");
+		pass_both(m, catalog);
+		// Must NOT silently reanimate giant from shifted index 1.
+		CHECK(find_perm_id_by_card(m, "giant", 0) < 0);
+		CHECK(find_perm_id_by_card(m, "bear", 0) < 0);
+		CHECK(m.players[0].graveyard == std::vector<std::string>{ "bear", "giant" });
+		CHECK(m.players[0].exile == std::vector<std::string>{ "fb_reanim" });
+	}
+
+	SUBCASE("ManaPool::pay preserves demanded colors and equalizes surpluses fairly")
+	{
+		ManaPool p;
+		p.add(ManaColor::white, 1);
+		p.add(ManaColor::blue, 2);
+		p.add(ManaColor::red, 2);
+		const std::array<int, mana_color_count> demand1 = { 1, 1, 0, 0, 0 };
+		CHECK(p.pay(parse_mana_cost("1"), demand1));
+		CHECK(p.colored[color_index(ManaColor::white)] == 1);
+		CHECK(p.colored[color_index(ManaColor::blue)] == 2);
+		CHECK(p.colored[color_index(ManaColor::red)] == 1);
+
+		ManaPool eq;
+		eq.add(ManaColor::blue, 3);
+		eq.add(ManaColor::red, 3);
+		const std::array<int, mana_color_count> demand2 = { 0, 1, 0, 0, 0 };
+		// Surpluses: U=2, R=3 -> spend 1 R (U=2, R=2), tie-break U, then R.
+		CHECK(eq.pay(parse_mana_cost("3"), demand2));
+		CHECK(eq.colored[color_index(ManaColor::blue)] == 2);
+		CHECK(eq.colored[color_index(ManaColor::red)] == 1);
+
+		// Insufficient mana fails without mutation.
+		const ManaPool before = eq;
+		CHECK_FALSE(eq.pay(parse_mana_cost("5"), demand2));
+		CHECK(eq.colored == before.colored);
+		CHECK(eq.colorless == before.colorless);
+	}
+
+	SUBCASE("plan_auto_tap preserves demanded colors and avoids utility lands")
+	{
+		CardDef dual_wu_untapped;
+		dual_wu_untapped.id = "dual_wu_u";
+		dual_wu_untapped.name = "Bright Harbor";
+		dual_wu_untapped.type = CardType::land;
+		dual_wu_untapped.produces_colors = { ManaColor::white, ManaColor::blue };
+		catalog.add(dual_wu_untapped);
+
+		CardDef util_forest;
+		util_forest.id = "util_forest";
+		util_forest.name = "Sage Grove";
+		util_forest.type = CardType::land;
+		util_forest.produces = ManaColor::green;
+		ActivatedAbilityDef ab;
+		ab.label = "Draw";
+		ab.tap = true;
+		ab.once_per_turn = true;
+		ab.effect = SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target };
+		util_forest.activated_abilities.push_back(ab);
+		catalog.add(util_forest);
+
+		// Give dual_wu_u a lower instance_id so instance_id tie-break would pick it without demand awareness.
+		MatchState m_demand;
+		m_demand.phase = Phase::main_1;
+		m_demand.active_player = 0;
+		m_demand.priority_player = 0;
+		const int dual_id = add_perm(m_demand, 0, "dual_wu_u");
+		const int plains_id = add_perm(m_demand, 0, "plains");
+		m_demand.players[0].hand = { "freeze" }; // demands U=1
+		const auto d_plan = plan_auto_tap(m_demand, catalog, 0, parse_mana_cost("1"));
+		REQUIRE(d_plan.has_value());
+		REQUIRE(d_plan->size() == 1);
+		CHECK((*d_plan)[0] == plains_id);
+		CHECK((*d_plan)[0] != dual_id);
+
+		// Give util_forest a lower instance_id so tie-break would pick it without utility awareness.
+		MatchState m_util;
+		m_util.phase = Phase::main_1;
+		m_util.active_player = 0;
+		m_util.priority_player = 0;
+		const int util_id = add_perm(m_util, 0, "util_forest");
+		const int forest_id = add_perm(m_util, 0, "forest");
+		const auto u_plan = plan_auto_tap(m_util, catalog, 0, parse_mana_cost("G"));
+		REQUIRE(u_plan.has_value());
+		REQUIRE(u_plan->size() == 1);
+		CHECK((*u_plan)[0] == forest_id);
+		CHECK((*u_plan)[0] != util_id);
+	}
+
+	SUBCASE("create_tokens enforces max_tokens_per_effect and max_battlefield_permanents")
+	{
+		CardDef flood = make_spell("flood", "Token Flood", "W", CardType::sorcery, EffectKind::create_tokens, 50);
+		flood.effect.token_card_id = "tok_soldier";
+		catalog.add(flood);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "plains");
+		m.players[0].hand = { "flood" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		CHECK(count_permanents_by_id(m, "tok_soldier", 0) == max_tokens_per_effect);
+
+		// Fill battlefield to max_battlefield_permanents - 5 (123 total), then cast flood again.
+		while (static_cast<int>(m.battlefield.size()) < max_battlefield_permanents - 5)
+		{
+			const int extra_id = add_perm(m, 0, "tok_soldier");
+			find_permanent(m, extra_id)->is_token = true;
+		}
+		m.battlefield[0].tapped = false;
+		m.players[0].hand = { "flood" };
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		CHECK(static_cast<int>(m.battlefield.size()) == max_battlefield_permanents);
+
+		// Another flood at the global cap creates 0 additional tokens.
+		m.battlefield[0].tapped = false;
+		m.players[0].hand = { "flood" };
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		CHECK(static_cast<int>(m.battlefield.size()) == max_battlefield_permanents);
 	}
 }

@@ -17,7 +17,7 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 8;
+	inline constexpr int current_save_schema_version = 9;
 	inline constexpr std::size_t max_custom_deck_slots = 12;
 	inline constexpr std::size_t max_sideboard_cards = 15;
 	inline constexpr int pity_uncommon_threshold = 4;
@@ -244,6 +244,32 @@ namespace manaclub::world
 		bool left_handed_hud = false;
 		bool casual_assist = false;
 		bool auto_resume_on_launch = false;
+
+		// Save schema v9 fields (Milestone 11A):
+		int master_league_tier = 0;
+		int title_defenses = 0;
+		std::vector<std::string> ng_plus_badge_club_ids;
+		std::vector<std::string> completed_lesson_ids;
+		std::uint64_t completed_daily_seed = 0;
+		std::uint64_t completed_weekly_seed = 0;
+		int daily_cup_best_score = 0;
+		int swiss_leagues_won = 0;
+		std::vector<std::string> unlocked_secret_npc_ids;
+		std::uint64_t trader_last_swap_seed = 0;
+	};
+
+	struct TitleDefenseChallenger
+	{
+		std::string club_id;
+		std::string npc_id;
+		std::string name;
+		std::string title;
+		std::string portrait;
+		std::string deck_id;
+		rules::AiDifficulty ai_tier = rules::AiDifficulty::master;
+		rules::ModifierFlags modifiers{};
+		int reward_currency = 250;
+		std::string reward_booster_id;
 	};
 
 	struct PostDuelProgressionResult
@@ -275,10 +301,9 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Transparently migrates v1..v7 saves to v8, normalizes schema/slot counts/volumes/
-	// mutes/pity/streak/shards/sideboards, strips unknown card/NPC/club/booster/puzzle/
-	// achievement/quest/cosmetic/rival IDs, preserves claimable completed bounties,
-	// and ensures 3 active bounties.
+	// Transparently migrates v1..v8 saves to v9, normalizes schema/slot counts/volumes/
+	// mutes/pity/streak/shards/sideboards/v9 progression fields, strips unknown IDs,
+	// preserves claimable completed bounties, and ensures 3 active bounties.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
 
 	bool is_deck_mono_color(
@@ -474,6 +499,47 @@ namespace manaclub::world
 		const PackData& pack,
 		std::string_view club_id,
 		std::string_view npc_id) noexcept;
+	bool is_npc_visible(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id) noexcept;
+	bool check_npc_unlock_condition(
+		const CampaignSave& save,
+		const PackData& pack,
+		const NpcUnlockCondition& cond) noexcept;
+	std::vector<std::string> refresh_unlocked_secret_npcs(
+		CampaignSave& save,
+		const PackData& pack);
+
+	// Master League / New Game+ progression helpers.
+	bool can_enter_master_league(const CampaignSave& save) noexcept;
+	bool enter_master_league(CampaignSave& save, const PackData& pack);
+	bool has_ng_plus_badge(const CampaignSave& save, std::string_view club_id) noexcept;
+	TitleDefenseChallenger current_title_defense_challenger(
+		const CampaignSave& save,
+		const PackData& pack);
+	DuelRewardSummary apply_title_defense_result(
+		CampaignSave& save,
+		const PackData& pack,
+		int outcome,
+		const DuelTelemetry& telemetry = {});
+
+	// Interactive 6-lesson Academy completion tracking.
+	bool is_lesson_completed(const CampaignSave& save, std::string_view lesson_id) noexcept;
+	int mark_lesson_completed(CampaignSave& save, std::string_view lesson_id);
+
+	// Deterministic Hub visitors (Club Scout & Rotating Card Trader).
+	std::uint64_t current_trader_rotation_seed(const CampaignSave& save) noexcept;
+	std::vector<HubVisitorDef> build_hub_visitors(
+		const CampaignSave& save,
+		const PackData& pack);
+	HubTraderOffer current_hub_trader_offer(
+		const CampaignSave& save,
+		const PackData& pack);
+	bool execute_hub_trader_swap(
+		CampaignSave& save,
+		const PackData& pack);
 	bool is_champion_unlocked(const CampaignSave& save, const PackData& pack) noexcept;
 	bool is_booster_unlocked(
 		const CampaignSave& save,

@@ -163,15 +163,86 @@ namespace manaclub::world
 			"Unknown dialogue trigger '" + std::string(text) + "'.");
 	}
 
+	std::string_view to_string(ClubPropKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case ClubPropKind::bookshelf: return "bookshelf";
+		case ClubPropKind::chalkboard: return "chalkboard";
+		case ClubPropKind::brazier: return "brazier";
+		case ClubPropKind::banner: return "banner";
+		case ClubPropKind::trophy_case: return "trophy_case";
+		case ClubPropKind::desk: return "desk";
+		case ClubPropKind::plant: return "plant";
+		case ClubPropKind::sign: return "sign";
+		}
+		return "bookshelf";
+	}
+
+	ClubPropKind parse_club_prop_kind(std::string_view text)
+	{
+		if (text == "bookshelf") return ClubPropKind::bookshelf;
+		if (text == "chalkboard") return ClubPropKind::chalkboard;
+		if (text == "brazier") return ClubPropKind::brazier;
+		if (text == "banner") return ClubPropKind::banner;
+		if (text == "trophy_case") return ClubPropKind::trophy_case;
+		if (text == "desk") return ClubPropKind::desk;
+		if (text == "plant") return ClubPropKind::plant;
+		if (text == "sign") return ClubPropKind::sign;
+		throw std::invalid_argument(
+			"Unknown club prop kind '" + std::string(text) + "'.");
+	}
+
+	std::string_view to_string(HubVisitorKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case HubVisitorKind::club_scout: return "club_scout";
+		case HubVisitorKind::card_trader: return "card_trader";
+		}
+		return "club_scout";
+	}
+
+	HubVisitorKind parse_hub_visitor_kind(std::string_view text)
+	{
+		if (text == "club_scout") return HubVisitorKind::club_scout;
+		if (text == "card_trader") return HubVisitorKind::card_trader;
+		throw std::invalid_argument(
+			"Unknown hub visitor kind '" + std::string(text) + "'.");
+	}
+
 	std::string_view resolve_npc_greeting(
 		const NpcDef& npc,
 		const DialogueContext& ctx) noexcept
 	{
+		const std::string_view base =
+			(ctx.defeated_once && !ctx.rematch_mode && !npc.post_defeat_greeting.empty())
+				? std::string_view(npc.post_defeat_greeting)
+				: std::string_view(npc.greeting);
 		return resolve_variant_line(
 			npc.dialogue_variants,
 			ctx,
 			npc.rematch_greeting,
-			npc.greeting);
+			base);
+	}
+
+	std::string_view pick_npc_ambient_line(
+		const NpcDef& npc,
+		std::uint64_t seed) noexcept
+	{
+		if (!npc.ambient_lines.empty())
+		{
+			const std::size_t idx = static_cast<std::size_t>(seed % npc.ambient_lines.size());
+			if (!npc.ambient_lines[idx].empty())
+			{
+				return npc.ambient_lines[idx];
+			}
+		}
+		if (!npc.post_defeat_greeting.empty())
+		{
+			return npc.post_defeat_greeting;
+		}
+		return npc.greeting;
 	}
 
 	std::string_view resolve_rival_stage_greeting(
@@ -205,8 +276,24 @@ namespace manaclub::world
 		bool rematch_mode,
 		bool casual_assist) noexcept
 	{
+		return effective_npc_ai_tier(club_index, npc, rematch_mode, casual_assist, 0);
+	}
+
+	rules::AiDifficulty effective_npc_ai_tier(
+		std::size_t club_index,
+		const NpcDef& npc,
+		bool rematch_mode,
+		bool casual_assist,
+		int master_league_tier) noexcept
+	{
 		rules::AiDifficulty tier = rules::AiDifficulty::veteran;
-		if (rematch_mode)
+		if (master_league_tier > 0)
+		{
+			tier = npc.master_ai_tier.has_value()
+				? *npc.master_ai_tier
+				: rules::AiDifficulty::master;
+		}
+		else if (rematch_mode)
 		{
 			tier = rules::AiDifficulty::master;
 		}
@@ -233,5 +320,36 @@ namespace manaclub::world
 			}
 		}
 		return casual_assist ? step_down_ai_tier(tier) : tier;
+	}
+
+	std::string_view effective_npc_deck_id(
+		const NpcDef& npc,
+		bool rematch_mode,
+		int master_league_tier) noexcept
+	{
+		if (master_league_tier > 0 && !npc.master_deck_id.empty())
+		{
+			return npc.master_deck_id;
+		}
+		if ((rematch_mode || master_league_tier > 0) && !npc.rematch_deck_id.empty())
+		{
+			return npc.rematch_deck_id;
+		}
+		return npc.deck_id;
+	}
+
+	rules::ModifierFlags effective_club_modifiers(
+		const ClubDef& club,
+		int master_league_tier) noexcept
+	{
+		if (master_league_tier > 0)
+		{
+			const rules::ModifierFlags master = club.effective_master_modifiers();
+			if (!master.empty())
+			{
+				return master;
+			}
+		}
+		return club.effective_modifiers();
 	}
 }

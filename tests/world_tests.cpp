@@ -2018,15 +2018,15 @@ TEST_CASE("pack validation enforces v3.0 card fields")
 	}
 }
 
-TEST_CASE("Save v8 defaults and v1 through v7 migration in sanitize_save")
+TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 {
 	const world::PackData pack = make_progression_pack();
-	CHECK(world::current_save_schema_version == 8);
+	CHECK(world::current_save_schema_version == 9);
 	CHECK(world::max_custom_deck_slots == 12);
 	CHECK(world::max_sideboard_cards == 15);
 
 	const world::CampaignSave fresh = world::make_default_save(pack);
-	CHECK(fresh.schema_version == 8);
+	CHECK(fresh.schema_version == 9);
 	CHECK_FALSE(fresh.colorblind_mode);
 	CHECK(fresh.rumble_enabled);
 	CHECK_FALSE(fresh.reduce_motion);
@@ -2044,9 +2044,19 @@ TEST_CASE("Save v8 defaults and v1 through v7 migration in sanitize_save")
 	CHECK_FALSE(fresh.left_handed_hud);
 	CHECK_FALSE(fresh.casual_assist);
 	CHECK_FALSE(fresh.auto_resume_on_launch);
+	CHECK(fresh.master_league_tier == 0);
+	CHECK(fresh.title_defenses == 0);
+	CHECK(fresh.ng_plus_badge_club_ids.empty());
+	CHECK(fresh.completed_lesson_ids.empty());
+	CHECK(fresh.completed_daily_seed == 0);
+	CHECK(fresh.completed_weekly_seed == 0);
+	CHECK(fresh.daily_cup_best_score == 0);
+	CHECK(fresh.swiss_leagues_won == 0);
+	CHECK(fresh.unlocked_secret_npc_ids.empty());
+	CHECK(fresh.trader_last_swap_seed == 0);
 	CHECK(fresh.custom_decks.size() == world::max_custom_deck_slots);
 
-	for (int ver = 1; ver <= 7; ++ver)
+	for (int ver = 1; ver <= 8; ++ver)
 	{
 		world::CampaignSave legacy;
 		legacy.schema_version = ver;
@@ -2056,7 +2066,7 @@ TEST_CASE("Save v8 defaults and v1 through v7 migration in sanitize_save")
 		legacy.wins = ver;
 		legacy.muted = (ver % 2 == 1);
 		world::sanitize_save(legacy, pack);
-		CHECK(legacy.schema_version == 8);
+		CHECK(legacy.schema_version == 9);
 		CHECK(legacy.currency == ver * 15);
 		CHECK(legacy.wins == ver);
 		CHECK_FALSE(legacy.colorblind_mode);
@@ -2064,6 +2074,10 @@ TEST_CASE("Save v8 defaults and v1 through v7 migration in sanitize_save")
 		CHECK(legacy.bounty_streak == 0);
 		CHECK(legacy.pity_uncommon == 0);
 		CHECK(legacy.pity_rare == 0);
+		CHECK(legacy.master_league_tier == 0);
+		CHECK(legacy.title_defenses == 0);
+		CHECK(legacy.daily_cup_best_score == 0);
+		CHECK(legacy.swiss_leagues_won == 0);
 		CHECK(legacy.sfx_muted == (ver % 2 == 1));
 		CHECK(legacy.music_muted == (ver % 2 == 1));
 		CHECK(legacy.muted == (ver % 2 == 1));
@@ -4668,4 +4682,971 @@ TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosme
 		}
 		CHECK(save.currency == world::casual_assist_consolation_currency * 2);
 	}
+}
+
+namespace
+{
+	world::PackData make_v4_test_pack()
+	{
+		world::PackData pack = make_progression_pack();
+		pack.max_copies_per_card = 4;
+
+		rules::CardDef island;
+		island.id = "island";
+		island.name = "Island";
+		island.type = rules::CardType::land;
+		island.rarity = rules::CardRarity::common;
+		island.produces = rules::ManaColor::blue;
+		pack.cards.push_back(island);
+
+		rules::CardDef mountain;
+		mountain.id = "mountain";
+		mountain.name = "Mountain";
+		mountain.type = rules::CardType::land;
+		mountain.rarity = rules::CardRarity::common;
+		mountain.produces = rules::ManaColor::red;
+		pack.cards.push_back(mountain);
+
+		rules::CardDef dual;
+		dual.id = "dual_wr";
+		dual.name = "Sunridge";
+		dual.type = rules::CardType::land;
+		dual.rarity = rules::CardRarity::rare;
+		dual.produces_colors = { rules::ManaColor::white, rules::ManaColor::red };
+		dual.enters_tapped = true;
+		pack.cards.push_back(dual);
+
+		rules::CardDef knight_a;
+		knight_a.id = "knight_a";
+		knight_a.name = "Knight Alpha";
+		knight_a.cost = rules::parse_mana_cost("1W");
+		knight_a.type = rules::CardType::creature;
+		knight_a.rarity = rules::CardRarity::common;
+		knight_a.subtypes = { "Knight" };
+		knight_a.power = 2;
+		knight_a.toughness = 2;
+		pack.cards.push_back(knight_a);
+
+		rules::CardDef knight_b;
+		knight_b.id = "knight_b";
+		knight_b.name = "Knight Beta";
+		knight_b.cost = rules::parse_mana_cost("2W");
+		knight_b.type = rules::CardType::creature;
+		knight_b.rarity = rules::CardRarity::uncommon;
+		knight_b.subtypes = { "knight" };
+		knight_b.power = 3;
+		knight_b.toughness = 2;
+		pack.cards.push_back(knight_b);
+
+		rules::CardDef knight_c;
+		knight_c.id = "knight_c";
+		knight_c.name = "Knight Gamma";
+		knight_c.cost = rules::parse_mana_cost("1W");
+		knight_c.type = rules::CardType::creature;
+		knight_c.rarity = rules::CardRarity::common;
+		knight_c.subtypes = { "KNIGHT" };
+		knight_c.power = 2;
+		knight_c.toughness = 3;
+		pack.cards.push_back(knight_c);
+
+		rules::CardDef extra_common;
+		extra_common.id = "w_c2";
+		extra_common.name = "Watchman";
+		extra_common.cost = rules::parse_mana_cost("W");
+		extra_common.type = rules::CardType::creature;
+		extra_common.rarity = rules::CardRarity::common;
+		extra_common.power = 1;
+		extra_common.toughness = 2;
+		pack.cards.push_back(extra_common);
+
+		rules::CardDef extra_uncommon;
+		extra_uncommon.id = "u_u2";
+		extra_uncommon.name = "Sage";
+		extra_uncommon.cost = rules::parse_mana_cost("1U");
+		extra_uncommon.type = rules::CardType::creature;
+		extra_uncommon.rarity = rules::CardRarity::uncommon;
+		extra_uncommon.power = 1;
+		extra_uncommon.toughness = 3;
+		pack.cards.push_back(extra_uncommon);
+
+		rules::CardDef extra_rare;
+		extra_rare.id = "r_rare2";
+		extra_rare.name = "Sovereign";
+		extra_rare.cost = rules::parse_mana_cost("2R");
+		extra_rare.type = rules::CardType::creature;
+		extra_rare.rarity = rules::CardRarity::rare;
+		extra_rare.power = 4;
+		extra_rare.toughness = 3;
+		pack.cards.push_back(extra_rare);
+
+		rules::CardDef tok;
+		tok.id = "tok_guard";
+		tok.name = "Guard Token";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.color = rules::ManaColor::white;
+		tok.power = 1;
+		tok.toughness = 1;
+		pack.cards.push_back(tok);
+
+		rules::CardDef heal_inst;
+		heal_inst.id = "heal_inst";
+		heal_inst.name = "Mend";
+		heal_inst.cost = rules::parse_mana_cost("W");
+		heal_inst.type = rules::CardType::instant;
+		heal_inst.effect = { rules::EffectKind::gain_life, 4 };
+		pack.cards.push_back(heal_inst);
+
+		rules::CardDef burn_inst;
+		burn_inst.id = "burn_inst";
+		burn_inst.name = "Bolt";
+		burn_inst.cost = rules::parse_mana_cost("R");
+		burn_inst.type = rules::CardType::instant;
+		burn_inst.effect.kind = rules::EffectKind::deal_damage;
+		burn_inst.effect.amount = 3;
+		burn_inst.effect.target = rules::EffectTarget::any;
+		burn_inst.flashback_cost = rules::parse_mana_cost("2R");
+		pack.cards.push_back(burn_inst);
+
+		rules::CardDef equip;
+		equip.id = "shield_eq";
+		equip.name = "Aegis";
+		equip.cost = rules::parse_mana_cost("1");
+		equip.type = rules::CardType::artifact;
+		equip.is_equipment = true;
+		equip.equip_cost = rules::parse_mana_cost("1");
+		equip.grants_power = 1;
+		equip.grants_toughness = 1;
+		equip.grants_protection_colors.add(rules::ManaColor::red);
+		pack.cards.push_back(equip);
+
+		rules::CardDef aura;
+		aura.id = "valor_aura";
+		aura.name = "Valor";
+		aura.cost = rules::parse_mana_cost("W");
+		aura.type = rules::CardType::enchantment;
+		aura.is_aura = true;
+		aura.grants_power = 2;
+		aura.grants_toughness = 1;
+		pack.cards.push_back(aura);
+
+		rules::CardDef modal;
+		modal.id = "choice_sp";
+		modal.name = "Choice";
+		modal.cost = rules::parse_mana_cost("1W");
+		modal.type = rules::CardType::instant;
+		modal.cycling_cost = rules::parse_mana_cost("1");
+		modal.modal_options = {
+			{ "Heal", { rules::EffectKind::gain_life, 2 }, {} },
+			{ "Draw", { rules::EffectKind::draw_cards, 1 }, {} },
+		};
+		pack.cards.push_back(modal);
+
+		rules::CardDef saga;
+		saga.id = "tale_saga";
+		saga.name = "Tale";
+		saga.cost = rules::parse_mana_cost("1W");
+		saga.type = rules::CardType::enchantment;
+		saga.saga_chapters = {
+			{ 1, "I", { rules::EffectKind::gain_life, 2 }, {} },
+			{ 2, "II", { rules::EffectKind::draw_cards, 1 }, {} },
+		};
+		pack.cards.push_back(saga);
+
+		world::DeckDef deck_master;
+		deck_master.id = "master_w";
+		deck_master.name = "Master Deck";
+		deck_master.entries = { { "plains", 4 }, { "knight_a", 2 }, { "wr_r", 2 } };
+		pack.decks.push_back(deck_master);
+
+		world::ClubProp sign_prop;
+		sign_prop.id = "club_sign";
+		sign_prop.kind = world::ClubPropKind::sign;
+		sign_prop.x = 1;
+		sign_prop.y = 1;
+		sign_prop.label = "Rules";
+		sign_prop.tip_line = "Play fair!";
+		sign_prop.sprite_key = "prop_sign";
+		sign_prop.solid = true;
+		pack.clubs[0].props.push_back(sign_prop);
+
+		world::RoomLayoutDef room;
+		room.grid = {
+			"#########",
+			"#..N....#",
+			"#..C....#",
+			"#..C....#",
+			"#..C....#",
+			"#..C....#",
+			"#..C....#",
+			"####D####",
+		};
+		room.npc_slots = { { 3, 1, world::FacingDirection::down } };
+		pack.clubs[0].room = room;
+
+		pack.clubs[0].npcs[0].post_defeat_greeting = "Rematch anytime.";
+		pack.clubs[0].npcs[0].ambient_lines = { "Line A", "Line B" };
+		pack.clubs[0].npcs[0].master_deck_id = "master_w";
+		pack.clubs[0].npcs[0].master_ai_tier = rules::AiDifficulty::master;
+		pack.clubs[0].master_modifier = rules::DuelModifier::turbo_mana;
+		pack.clubs[0].master_modifiers.add(rules::ModifierFlag::fast_start);
+
+		return pack;
+	}
+}
+
+TEST_CASE("Wave 2C ModifierFlags bitmask, conflicts, peasant/tribal legality, and error aggregation")
+{
+	const auto& flags = world::all_modifier_flags();
+	REQUIRE(flags.size() == 8);
+	for (const auto& info : flags)
+	{
+		REQUIRE(info.flag.has_value());
+		CHECK(world::modifier_flag_info(*info.flag).id == info.id);
+		CHECK_FALSE(info.short_tag.empty());
+	}
+
+	// Conflict mask symmetry: pauper <-> peasant only.
+	CHECK(world::modifier_conflicts_mask(rules::ModifierFlag::pauper) ==
+		rules::ModifierFlags::mask(rules::ModifierFlag::peasant));
+	CHECK(world::modifier_conflicts_mask(rules::ModifierFlag::peasant) ==
+		rules::ModifierFlags::mask(rules::ModifierFlag::pauper));
+	CHECK(world::modifier_conflicts_mask(rules::ModifierFlag::tribal) == 0u);
+
+	rules::ModifierFlags both;
+	both.add(rules::ModifierFlag::pauper);
+	both.add(rules::ModifierFlag::peasant);
+	std::string reason;
+	CHECK(world::modifiers_conflict(both, &reason));
+	CHECK_FALSE(reason.empty());
+
+	// toggle_modifier_flag clears conflicting flag and keeps unrelated flags.
+	rules::ModifierFlags active;
+	active = world::toggle_modifier_flag(active, rules::ModifierFlag::singleton);
+	active = world::toggle_modifier_flag(active, rules::ModifierFlag::pauper);
+	CHECK(active.has(rules::ModifierFlag::singleton));
+	CHECK(active.has(rules::ModifierFlag::pauper));
+	active = world::toggle_modifier_flag(active, rules::ModifierFlag::peasant);
+	CHECK(active.has(rules::ModifierFlag::singleton));
+	CHECK(active.has(rules::ModifierFlag::peasant));
+	CHECK_FALSE(active.has(rules::ModifierFlag::pauper));
+	active = world::toggle_modifier_flag(active, rules::ModifierFlag::peasant);
+	CHECK_FALSE(active.has(rules::ModifierFlag::peasant));
+
+	CHECK(world::format_modifiers_label(rules::ModifierFlags{}) == "Standard");
+	CHECK(world::format_modifiers_short(rules::ModifierFlags{}) == "STD");
+	CHECK(world::format_modifiers_label(active).find("Singleton") != std::string::npos);
+	CHECK(world::format_modifiers_short(active).find("1X") != std::string::npos);
+
+	const world::PackData pack = make_v4_test_pack();
+
+	// Conflicting flags rejected directly by validate_deck_for_modifiers.
+	const auto conflict_res = world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "w_c", 4 } }, pack, both);
+	CHECK_FALSE(conflict_res.legal);
+	CHECK_FALSE(conflict_res.errors.empty());
+
+	// Peasant: <= 5 non-land uncommons and 0 rares (of any type, including rare dual lands).
+	rules::ModifierFlags peasant;
+	peasant.add(rules::ModifierFlag::peasant);
+	CHECK(world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "u_u", 3 }, { "u_u2", 2 }, { "w_c", 4 } }, pack, peasant).legal);
+	const auto peasant_6u = world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "u_u", 3 }, { "u_u2", 3 }, { "w_c", 4 } }, pack, peasant);
+	CHECK_FALSE(peasant_6u.legal);
+	CHECK(peasant_6u.offending_count == 1); // 6 - peasant_max_uncommons (5) excess copies
+	const auto peasant_rare = world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "dual_wr", 1 }, { "w_c", 4 } }, pack, peasant);
+	CHECK_FALSE(peasant_rare.legal);
+	CHECK(peasant_rare.offending_count == 1);
+
+	// Tribal: >= 12 non-lands sharing 1 subtype (case-insensitive) OR >= 50% creatures sharing 1 subtype.
+	rules::ModifierFlags tribal;
+	tribal.add(rules::ModifierFlag::tribal);
+	CHECK(world::validate_deck_for_modifiers(
+		{
+			{ "plains", 10 },
+			{ "knight_a", 4 },
+			{ "knight_b", 4 },
+			{ "knight_c", 4 },
+			{ "heal_inst", 4 },
+			{ "burn_inst", 4 },
+		},
+		pack, tribal).legal);
+	CHECK(world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "knight_a", 2 }, { "w_c", 1 }, { "r_c", 1 } },
+		pack, tribal).legal); // 2/4 creatures = 50%
+	const auto tribal_bad = world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "knight_a", 1 }, { "w_c", 2 }, { "r_c", 2 } },
+		pack, tribal);
+	CHECK_FALSE(tribal_bad.legal);
+	CHECK(tribal_bad.errors.size() == 1);
+
+	// Aggregated errors across multiple flags (singleton + pauper).
+	rules::ModifierFlags multi;
+	multi.add(rules::ModifierFlag::singleton);
+	multi.add(rules::ModifierFlag::pauper);
+	const auto agg = world::validate_deck_for_modifiers(
+		{ { "plains", 10 }, { "wr_r", 2 } }, pack, multi);
+	CHECK_FALSE(agg.legal);
+	CHECK(agg.errors.size() == 2);
+	CHECK(agg.offending_count == 2); // 1 pauper + 1 singleton distinct offending card
+	CHECK(agg.error.find(agg.errors[0]) != std::string::npos);
+	CHECK(agg.error.find(agg.errors[1]) != std::string::npos);
+}
+
+TEST_CASE("Wave 2C 8-entrant Knockout, Scouting, 4-Round Swiss OMW%, and UTC Challenge Cups")
+{
+	CHECK(world::to_string(world::TournamentFormat::knockout_8) == "knockout_8");
+	CHECK(world::to_string(world::TournamentFormat::swiss_4) == "swiss_4");
+	CHECK(world::to_string(world::TournamentFormat::daily_cup) == "daily_cup");
+	CHECK(world::to_string(world::TournamentFormat::weekly_cup) == "weekly_cup");
+	CHECK(world::parse_tournament_format("swiss_4") == world::TournamentFormat::swiss_4);
+	CHECK_THROWS_AS(world::parse_tournament_format("round_robin"), std::invalid_argument);
+
+	// UTC seed helpers are deterministic within a day/week and advance across boundaries.
+	const std::int64_t day_0_start = 19670LL * 86400LL; // day index divisible by 7 (start of UTC week)
+	CHECK(world::compute_utc_day_seed(day_0_start) == world::compute_utc_day_seed(day_0_start + 86399LL));
+	CHECK(world::compute_utc_day_seed(day_0_start) != world::compute_utc_day_seed(day_0_start + 86400LL));
+	CHECK(world::compute_utc_week_seed(day_0_start) == world::compute_utc_week_seed(day_0_start + 86400LL));
+	CHECK(world::compute_utc_week_seed(day_0_start) != world::compute_utc_week_seed(day_0_start + 7LL * 86400LL));
+	CHECK(world::compute_utc_day_seed(-100LL) == world::compute_utc_day_seed(0LL));
+
+	const world::PackData pack = make_v4_test_pack();
+
+	// 8-entrant Knockout QF -> SF -> F + deterministic AI simulation + Scouting report.
+	rules::ModifierFlags ko_mods;
+	ko_mods.add(rules::ModifierFlag::fast_start);
+	world::TournamentBracket ko_a = world::generate_knockout_cup(pack, 202701ULL, ko_mods);
+	world::TournamentBracket ko_b = world::generate_knockout_cup(pack, 202701ULL, ko_mods);
+	REQUIRE(ko_a.entrants.size() == world::tournament_entrant_count);
+	REQUIRE(ko_a.bracket_matches.size() == 7);
+	CHECK(ko_a.format == world::TournamentFormat::knockout_8);
+	CHECK(ko_a.total_rounds == 3);
+	CHECK(ko_a.entrants[0].is_player);
+	REQUIRE(ko_a.entrants.size() == ko_b.entrants.size());
+	for (std::size_t i = 0; i < ko_a.entrants.size(); ++i)
+	{
+		CHECK(ko_a.entrants[i].npc_id == ko_b.entrants[i].npc_id);
+	}
+
+	const world::TournamentEntrant* opp_ent = world::find_tournament_entrant(ko_a, 1);
+	REQUIRE(opp_ent != nullptr);
+	CHECK(world::find_tournament_entrant(ko_a, 99) == nullptr);
+	const world::EntrantScoutReport scout = world::scout_tournament_entrant(pack, *opp_ent);
+	CHECK(scout.ai_tier == opp_ent->ai_tier);
+	CHECK(scout.stats.total_cards > 0);
+	CHECK(scout.signature_card_ids.size() <= 3);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.pending_bonus_boosters.clear();
+	for (int r = 0; r < 3; ++r)
+	{
+		const auto sum = world::apply_tournament_round_result(save, pack, ko_a, 1);
+		CHECK(sum.currency_earned > 0);
+		if (r == 2)
+		{
+			CHECK(sum.tournament_won_now);
+			CHECK(sum.bonus_booster_id.has_value());
+		}
+	}
+	CHECK(ko_a.finished);
+	CHECK(ko_a.won);
+	CHECK(save.tournaments_won == 1);
+	CHECK(save.modifier_cups_won == 1);
+	for (const auto& node : ko_a.bracket_matches)
+	{
+		CHECK(node.completed);
+		CHECK(node.winner_seat >= 0);
+	}
+
+	// Early knockout loss finishes remaining AI matches to crown a champion.
+	world::TournamentBracket ko_loss = world::generate_knockout_cup(pack, 202702ULL);
+	world::CampaignSave loss_save = world::make_default_save(pack);
+	(void)world::apply_tournament_round_result(loss_save, pack, ko_loss, -1);
+	CHECK(ko_loss.finished);
+	CHECK_FALSE(ko_loss.won);
+	for (const auto& node : ko_loss.bracket_matches)
+	{
+		CHECK(node.completed);
+		CHECK(node.winner_seat >= 0);
+	}
+
+	// 4-round Swiss League: W=3/D=1/L=0, OMW% >= 0.33, rematch-free pairings, standings sort.
+	rules::ModifierFlags sw_mods;
+	sw_mods.add(rules::ModifierFlag::turbo_mana);
+	world::TournamentBracket sw = world::generate_swiss_league(pack, 9911ULL, sw_mods);
+	REQUIRE(sw.entrants.size() == 8);
+	CHECK(sw.format == world::TournamentFormat::swiss_4);
+	CHECK(sw.total_rounds == 4);
+	world::CampaignSave sw_save = world::make_default_save(pack);
+	for (int r = 0; r < 4; ++r)
+	{
+		const int out = (r == 1) ? 0 : 1; // 3 wins, 1 draw => 10 pts
+		(void)world::apply_tournament_round_result(sw_save, pack, sw, out);
+	}
+	CHECK(sw.finished);
+	CHECK(sw.entrants[0].match_wins == 3);
+	CHECK(sw.entrants[0].match_draws == 1);
+	CHECK(sw.entrants[0].match_losses == 0);
+	CHECK(sw.entrants[0].match_points == 10);
+	CHECK(sw.entrants[0].omw_pct >= 0.33);
+	CHECK(sw.entrants[0].opponent_seats.size() == 4);
+	std::set<int> unique_opps(sw.entrants[0].opponent_seats.begin(), sw.entrants[0].opponent_seats.end());
+	CHECK(unique_opps.size() == 4);
+
+	const auto standings = world::compute_tournament_standings(sw);
+	REQUIRE(standings.size() == 8);
+	for (std::size_t i = 0; i < standings.size(); ++i)
+	{
+		CHECK(standings[i].rank == static_cast<int>(i) + 1);
+		if (i > 0)
+		{
+			const auto& prev = standings[i - 1];
+			const auto& cur = standings[i];
+			const bool ordered =
+				(prev.match_points > cur.match_points) ||
+				(prev.match_points == cur.match_points && prev.omw_pct >= cur.omw_pct);
+			CHECK(ordered);
+		}
+	}
+	if (standings.front().is_player)
+	{
+		CHECK(sw.won);
+		CHECK(sw_save.swiss_leagues_won == 1);
+		CHECK(sw_save.modifier_cups_won == 1);
+	}
+
+	// Verify OMW% tiebreaker ordering directly.
+	world::TournamentBracket tb;
+	tb.entrants.resize(3);
+	tb.entrants[0].seat = 0; tb.entrants[0].name = "LowOMW"; tb.entrants[0].match_points = 6; tb.entrants[0].omw_pct = 0.40;
+	tb.entrants[1].seat = 1; tb.entrants[1].name = "HighOMW"; tb.entrants[1].match_points = 6; tb.entrants[1].omw_pct = 0.75;
+	tb.entrants[2].seat = 2; tb.entrants[2].name = "Third"; tb.entrants[2].match_points = 3; tb.entrants[2].omw_pct = 0.90;
+	const auto tb_standings = world::compute_tournament_standings(tb);
+	REQUIRE(tb_standings.size() == 3);
+	CHECK(tb_standings[0].seat == 1);
+	CHECK(tb_standings[1].seat == 0);
+	CHECK(tb_standings[2].seat == 2);
+
+	// Daily & Weekly UTC Challenge Cups.
+	const std::uint64_t day_seed = world::compute_utc_day_seed(day_0_start);
+	const std::uint64_t week_seed = world::compute_utc_week_seed(day_0_start);
+	world::TournamentBracket daily = world::generate_daily_cup(pack, day_seed);
+	world::TournamentBracket weekly = world::generate_weekly_cup(pack, week_seed);
+	CHECK(daily.format == world::TournamentFormat::daily_cup);
+	CHECK(daily.challenge_seed == day_seed);
+	CHECK(daily.locked_modifiers.count() == 1);
+	CHECK(world::find_deck(pack, daily.loaner_deck_id) != nullptr);
+	CHECK(weekly.format == world::TournamentFormat::weekly_cup);
+	CHECK(weekly.challenge_seed == week_seed);
+	CHECK(weekly.locked_modifiers.count() >= 1);
+	CHECK_FALSE(world::modifiers_conflict(weekly.locked_modifiers));
+	CHECK(world::find_deck(pack, weekly.loaner_deck_id) != nullptr);
+
+	world::CampaignSave cup_save = world::make_default_save(pack);
+	world::DuelTelemetry dt;
+	dt.final_player_life = 14;
+	for (int r = 0; r < 3; ++r)
+	{
+		(void)world::apply_tournament_round_result(cup_save, pack, daily, 1, dt);
+		(void)world::apply_tournament_round_result(cup_save, pack, weekly, 1, dt);
+	}
+	CHECK(cup_save.completed_daily_seed == day_seed);
+	CHECK(cup_save.completed_weekly_seed == week_seed);
+	CHECK(daily.challenge_score == world::compute_challenge_cup_score(daily, 14));
+	CHECK(cup_save.daily_cup_best_score == daily.challenge_score);
+}
+
+TEST_CASE("Wave 2C Master League escalation, NG+ badges, and Title Defense challengers")
+{
+	const world::PackData pack = make_v4_test_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+
+	CHECK_FALSE(world::can_enter_master_league(save));
+	CHECK_FALSE(world::enter_master_league(save, pack));
+	CHECK(save.master_league_tier == 0);
+
+	// Defeat champion -> Master League unlocks.
+	save.champion_defeated = true;
+	CHECK(world::can_enter_master_league(save));
+	REQUIRE(world::enter_master_league(save, pack));
+	CHECK(save.master_league_tier == 1);
+	CHECK(save.ng_plus_badge_club_ids.empty());
+
+	// Escalation helpers: deck, AI tier, club modifiers.
+	const world::ClubDef& club0 = pack.clubs[0];
+	const world::NpcDef& member0 = club0.npcs[0];
+	CHECK(world::effective_npc_deck_id(member0, false, 0) == member0.deck_id);
+	CHECK(world::effective_npc_deck_id(member0, false, 1) == "master_w");
+	CHECK(world::effective_npc_ai_tier(0, member0, false, false, 1) == rules::AiDifficulty::master);
+	CHECK(world::effective_npc_ai_tier(0, member0, false, true, 1) == rules::AiDifficulty::veteran);
+
+	const auto base_mods = world::effective_club_modifiers(club0, 0);
+	const auto ng_mods = world::effective_club_modifiers(club0, 1);
+	CHECK(base_mods.empty());
+	CHECK(ng_mods.has(rules::ModifierFlag::turbo_mana));
+	CHECK(ng_mods.has(rules::ModifierFlag::fast_start));
+
+	// Master League win grants 1.5x reward and records NG+ badge for leader/champion.
+	const int base_reward = member0.reward_currency;
+	const auto ng_win = world::apply_duel_result(save, pack, club0.id, member0.id, 1, false, {});
+	CHECK(ng_win.currency_earned == (base_reward * 3) / 2);
+	const world::NpcDef& leader0 = club0.npcs[2];
+	(void)world::apply_duel_result(save, pack, club0.id, leader0.id, 1, false, {});
+	CHECK(world::has_ng_plus_badge(save, club0.id));
+
+	// Entering tier 2 clears NG+ badges for the new cycle.
+	REQUIRE(world::enter_master_league(save, pack));
+	CHECK(save.master_league_tier == 2);
+	CHECK_FALSE(world::has_ng_plus_badge(save, club0.id));
+
+	// Title Defense challenger scaling and result tracking.
+	const world::TitleDefenseChallenger c0 = world::current_title_defense_challenger(save, pack);
+	CHECK(c0.reward_currency == 250 + 2 * 50);
+	CHECK_FALSE(c0.deck_id.empty());
+	CHECK_FALSE(c0.reward_booster_id.empty());
+
+	const auto td_draw = world::apply_title_defense_result(save, pack, 0);
+	CHECK(td_draw.currency_earned == 0);
+	CHECK(save.title_defenses == 0);
+
+	const auto td_win = world::apply_title_defense_result(save, pack, 1);
+	CHECK(td_win.currency_earned == c0.reward_currency);
+	CHECK(td_win.bonus_booster_id == c0.reward_booster_id);
+	CHECK(save.title_defenses == 1);
+
+	(void)world::apply_title_defense_result(save, pack, -1);
+	CHECK(save.current_win_streak == 0);
+	CHECK(save.title_defenses == 1);
+}
+
+TEST_CASE("Wave 2C PuzzleDef v4.0 validation/conversion and 6-lesson Academy catalog")
+{
+	const world::PackData pack = make_v4_test_pack();
+
+	// Valid v4.0 survive puzzle with exile, starting_stack, all new counters, modifiers, overrides.
+	world::PuzzleDef p;
+	p.id = "pz_v4_survive";
+	p.title = "Survive Drill";
+	p.difficulty = world::PuzzleDifficulty::hard;
+	p.goal = rules::PuzzleGoal::survive;
+	p.starting_active_player = 1;
+	p.is_lesson = true;
+	p.modifiers.add(rules::ModifierFlag::fast_start);
+	p.overrides.sides[0].starting_life = 5;
+	p.overrides.sides[0].starting_hand_size = 3;
+	p.player.life = 5;
+	p.player.exile = { "heal_inst" };
+	p.player.hand = { "heal_inst" };
+	world::PuzzlePermanentSetup perm;
+	perm.card_id = "knight_a";
+	perm.minus_one_counters = 1;
+	perm.shield_counters = 2;
+	perm.stun_counters = 1;
+	perm.charge_counters = 3;
+	perm.keyword_counters.add(rules::Keyword::flying);
+	p.player.battlefield.push_back(perm);
+	world::PuzzlePermanentSetup saga_perm;
+	saga_perm.card_id = "tale_saga";
+	saga_perm.saga_lore_counters = 1;
+	p.player.battlefield.push_back(saga_perm);
+	p.opponent.life = 10;
+	world::PuzzleStackItemSetup si;
+	si.card_id = "burn_inst";
+	si.controller = 1;
+	si.target = { rules::TargetKind::player, 0 };
+	si.from_flashback = true;
+	p.starting_stack.push_back(si);
+
+	CHECK_NOTHROW(world::validate_puzzle(p, pack.cards));
+	const rules::PuzzleSpec spec = world::to_rules_puzzle_spec(p);
+	CHECK(spec.goal == rules::PuzzleGoal::survive);
+	CHECK(spec.active_player == 1);
+	CHECK(spec.player.exile == std::vector<std::string>{ "heal_inst" });
+	REQUIRE(spec.player.battlefield.size() == 2);
+	CHECK(spec.player.battlefield[0].minus_one_counters == 1);
+	CHECK(spec.player.battlefield[0].shield_counters == 2);
+	CHECK(spec.player.battlefield[0].stun_counters == 1);
+	CHECK(spec.player.battlefield[0].charge_counters == 3);
+	CHECK(spec.player.battlefield[0].keyword_counters.has(rules::Keyword::flying));
+	CHECK(spec.player.battlefield[1].saga_lore_counters == 1);
+	REQUIRE(spec.starting_stack.size() == 1);
+	CHECK(spec.starting_stack[0].from_flashback);
+	CHECK(spec.modifiers.has(rules::ModifierFlag::fast_start));
+	CHECK(spec.overrides.sides[0].starting_life == 5);
+
+	// Negative puzzle checks.
+	auto bad_puzzle = [&](auto mutator)
+	{
+		world::PuzzleDef copy = p;
+		mutator(copy);
+		CHECK_THROWS_AS(world::validate_puzzle(copy, pack.cards), std::runtime_error);
+	};
+	bad_puzzle([](world::PuzzleDef& d) { d.player.exile = { "tok_guard" }; });
+	bad_puzzle([](world::PuzzleDef& d) { d.player.battlefield[0].minus_one_counters = -1; });
+	bad_puzzle([](world::PuzzleDef& d) { d.player.battlefield[0].shield_counters = -1; });
+	bad_puzzle([](world::PuzzleDef& d) { d.player.battlefield[0].stun_counters = -1; });
+	bad_puzzle([](world::PuzzleDef& d) { d.player.battlefield[0].charge_counters = -1; });
+	bad_puzzle([](world::PuzzleDef& d) { d.player.battlefield[0].saga_lore_counters = 1; }); // non-saga
+	bad_puzzle([](world::PuzzleDef& d) { d.player.battlefield[1].saga_lore_counters = 5; }); // > chapters
+	bad_puzzle([](world::PuzzleDef& d) { d.starting_active_player = 2; });
+	bad_puzzle([](world::PuzzleDef& d) {
+		d.modifiers.add(rules::ModifierFlag::pauper);
+		d.modifiers.add(rules::ModifierFlag::peasant);
+	});
+	bad_puzzle([](world::PuzzleDef& d) { d.starting_stack[0].card_id = "plains"; });
+	bad_puzzle([](world::PuzzleDef& d) { d.starting_stack[0].card_id = "tok_guard"; });
+	bad_puzzle([](world::PuzzleDef& d) { d.starting_stack[0].controller = 2; });
+	bad_puzzle([](world::PuzzleDef& d) { d.starting_stack[0].chosen_mode = 0; });
+	bad_puzzle([](world::PuzzleDef& d) { d.starting_stack[0].card_id = "heal_inst"; d.starting_stack[0].from_flashback = true; });
+	bad_puzzle([](world::PuzzleDef& d) { d.overrides.sides[0].starting_life = 0; });
+	bad_puzzle([](world::PuzzleDef& d) { d.overrides.sides[0].starting_hand_size = 21; });
+
+	// 6-lesson pack-agnostic Academy catalog and completion rewards.
+	const auto& lessons = world::all_lessons();
+	REQUIRE(lessons.size() == 6);
+	CHECK(world::find_lesson("nonexistent_lesson") == nullptr);
+	CHECK_FALSE(world::build_lesson_puzzle_spec("nonexistent_lesson", pack.cards).has_value());
+	CHECK_FALSE(world::build_lesson_puzzle_spec(lessons[0].id, {}).has_value());
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 0;
+	for (const world::LessonDef& lesson : lessons)
+	{
+		REQUIRE(world::find_lesson(lesson.id) != nullptr);
+		CHECK_FALSE(lesson.coaching_steps.empty());
+		const auto lspec = world::build_lesson_puzzle_spec(lesson.id, pack.cards);
+		REQUIRE(lspec.has_value());
+		CHECK(lspec->goal == lesson.goal);
+		const int reward = world::mark_lesson_completed(save, lesson.id);
+		CHECK(reward == lesson.reward_currency);
+		CHECK(world::is_lesson_completed(save, lesson.id));
+		CHECK(world::mark_lesson_completed(save, lesson.id) == 0); // no double grant
+	}
+	CHECK(save.completed_lesson_ids.size() == 6);
+}
+
+TEST_CASE("Wave 2C secret NPC unlock_condition, ClubProp, ambient/post-defeat lines, and Hub Trader")
+{
+	CHECK(world::to_string(world::ClubPropKind::trophy_case) == "trophy_case");
+	CHECK(world::parse_club_prop_kind("bookshelf") == world::ClubPropKind::bookshelf);
+	CHECK_THROWS_AS(world::parse_club_prop_kind("couch"), std::invalid_argument);
+	CHECK(world::to_string(world::HubVisitorKind::card_trader) == "card_trader");
+	CHECK(world::parse_hub_visitor_kind("club_scout") == world::HubVisitorKind::club_scout);
+	CHECK_THROWS_AS(world::parse_hub_visitor_kind("wizard"), std::invalid_argument);
+
+	world::PackData pack = make_v4_test_pack();
+	world::NpcDef secret = make_npc("hidden_ace", "Nyx", "Ace", "starter_w", "Found me.", 100, world::NpcRole::rival);
+	world::NpcUnlockCondition cond;
+	cond.min_badges = 1;
+	cond.require_champion = true;
+	cond.min_tournaments_won = 1;
+	cond.min_win_streak = 2;
+	cond.min_collection_pct = 20;
+	cond.hidden_until_unlocked = true;
+	secret.unlock_condition = cond;
+	pack.clubs[0].npcs.push_back(secret);
+
+	// Ambient lines and post_defeat_greeting fallback.
+	const world::NpcDef& host = pack.clubs[0].npcs[0];
+	CHECK(world::pick_npc_ambient_line(host, 0) == "Line A");
+	CHECK(world::pick_npc_ambient_line(host, 1) == "Line B");
+	CHECK(world::pick_npc_ambient_line(host, 2) == "Line A");
+	world::DialogueContext dctx;
+	dctx.defeated_once = true;
+	dctx.rematch_mode = false;
+	CHECK(world::resolve_npc_greeting(host, dctx) == "Rematch anytime.");
+
+	// Secret NPC visibility and unlock_condition enforcement.
+	world::CampaignSave save = world::make_default_save(pack);
+	CHECK_FALSE(world::check_npc_unlock_condition(save, pack, cond));
+	CHECK_FALSE(world::is_npc_unlocked(save, pack, pack.clubs[0].id, "hidden_ace"));
+	CHECK_FALSE(world::is_npc_visible(save, pack, pack.clubs[0].id, "hidden_ace"));
+	CHECK(world::refresh_unlocked_secret_npcs(save, pack).empty());
+
+	save.earned_badge_club_ids.push_back(pack.clubs[0].id);
+	save.champion_defeated = true;
+	save.tournaments_won = 1;
+	save.best_win_streak = 2;
+	save.collection["w_c"] = 2;
+	save.collection["r_c"] = 2;
+	save.collection["u_u"] = 2;
+	save.collection["knight_a"] = 2;
+	CHECK(world::check_npc_unlock_condition(save, pack, cond));
+	CHECK(world::is_npc_unlocked(save, pack, pack.clubs[0].id, "hidden_ace"));
+	CHECK(world::is_npc_visible(save, pack, pack.clubs[0].id, "hidden_ace"));
+	const auto newly = world::refresh_unlocked_secret_npcs(save, pack);
+	REQUIRE(newly.size() == 1);
+	CHECK(newly[0] == "hidden_ace");
+	CHECK(world::refresh_unlocked_secret_npcs(save, pack).empty());
+
+	// Hub Trader rotation seed and swap lifecycle.
+	const std::uint64_t seed0 = world::current_trader_rotation_seed(save);
+	save.wins = 1;
+	CHECK(world::current_trader_rotation_seed(save) == seed0);
+	save.wins = 2;
+	CHECK(world::current_trader_rotation_seed(save) != seed0);
+
+	save.currency = 100;
+	const world::HubTraderOffer offer = world::current_hub_trader_offer(save, pack);
+	REQUIRE(offer.available);
+	CHECK_FALSE(offer.give_card_id.empty());
+	CHECK_FALSE(offer.receive_card_id.empty());
+	CHECK(offer.give_card_id != offer.receive_card_id);
+	const int prev_give = save.collection.at(offer.give_card_id);
+	const int prev_recv = world::owned_card_count(save, pack, offer.receive_card_id);
+	const int prev_coins = save.currency;
+
+	REQUIRE(world::execute_hub_trader_swap(save, pack));
+	CHECK(save.currency == prev_coins - offer.coin_fee);
+	CHECK(save.collection.at(offer.give_card_id) == prev_give - offer.give_count);
+	CHECK(save.collection.at(offer.receive_card_id) == prev_recv + offer.receive_count);
+	CHECK(save.trader_last_swap_seed == offer.seed);
+	CHECK_FALSE(world::execute_hub_trader_swap(save, pack)); // locked until next rotation
+
+	const auto visitors = world::build_hub_visitors(save, pack);
+	REQUIRE(visitors.size() == 2);
+	CHECK(visitors[0].kind == world::HubVisitorKind::club_scout);
+	CHECK(visitors[1].kind == world::HubVisitorKind::card_trader);
+	CHECK(visitors[1].tip_line.find("already traded") != std::string::npos);
+
+	// Next rotation with no duplicates or insufficient coins cannot swap.
+	save.wins = 4;
+	save.currency = 0;
+	CHECK_FALSE(world::current_hub_trader_offer(save, pack).available);
+	CHECK_FALSE(world::execute_hub_trader_swap(save, pack));
+}
+
+TEST_CASE("Wave 2C negative validate_pack checks for v4.0 cards, clubs, props, NPCs, and rule_overrides")
+{
+	SUBCASE("v4.0 effects, protection, replacements, charge_cost, and static_buffs")
+	{
+		world::PackData ok = make_v4_test_pack();
+		rules::CardDef shield_sp;
+		shield_sp.id = "shield_sp";
+		shield_sp.name = "Aegis Burst";
+		shield_sp.type = rules::CardType::instant;
+		shield_sp.effect.kind = rules::EffectKind::add_shield_counters;
+		shield_sp.effect.amount = 1;
+		shield_sp.effect.target = rules::EffectTarget::friendly_creature;
+		ok.cards.push_back(shield_sp);
+
+		rules::CardDef kw_sp;
+		kw_sp.id = "kw_sp";
+		kw_sp.name = "Grant Flight";
+		kw_sp.type = rules::CardType::sorcery;
+		kw_sp.effect.kind = rules::EffectKind::add_keyword_counter;
+		kw_sp.effect.target = rules::EffectTarget::friendly_creature;
+		kw_sp.effect.grants_keywords.add(rules::Keyword::flying);
+		ok.cards.push_back(kw_sp);
+
+		rules::CardDef fog;
+		fog.id = "fog_sp";
+		fog.name = "Fog";
+		fog.type = rules::CardType::instant;
+		fog.effect.kind = rules::EffectKind::prevent_combat_damage;
+		ok.cards.push_back(fog);
+
+		rules::CardDef prot_lord;
+		prot_lord.id = "prot_lord";
+		prot_lord.name = "Ward Lord";
+		prot_lord.type = rules::CardType::creature;
+		prot_lord.power = 2;
+		prot_lord.toughness = 2;
+		prot_lord.protection_colors.add(rules::ManaColor::black);
+		rules::StaticBuffDef pbuff;
+		pbuff.protection_colors.add(rules::ManaColor::red);
+		prot_lord.static_buffs.push_back(pbuff);
+		prot_lord.replacements.push_back({ rules::ReplacementKind::enters_with_plus_counters, 1, true, true });
+		rules::ActivatedAbilityDef ab;
+		ab.label = "Charge Ping";
+		ab.charge_cost = 1;
+		ab.effect = { rules::EffectKind::gain_life, 1 };
+		prot_lord.activated_abilities.push_back(ab);
+		ok.cards.push_back(prot_lord);
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		// protection_colors rejected on instant/sorcery.
+		world::PackData p = make_v4_test_pack();
+		p.cards[0].protection_colors.clear();
+		rules::CardDef bad_inst;
+		bad_inst.id = "bad_prot_sp";
+		bad_inst.name = "Bad";
+		bad_inst.type = rules::CardType::instant;
+		bad_inst.protection_colors.add(rules::ManaColor::white);
+		p.cards.push_back(bad_inst);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// grants_protection_colors rejected on non-aura/non-equipment.
+		p = make_v4_test_pack();
+		p.cards[1].grants_protection_colors.add(rules::ManaColor::red);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// replacements rejected on instant, ReplacementKind::none rejected, amount checks.
+		p = make_v4_test_pack();
+		rules::CardDef bad_rep_sp;
+		bad_rep_sp.id = "bad_rep_sp";
+		bad_rep_sp.name = "Bad";
+		bad_rep_sp.type = rules::CardType::sorcery;
+		bad_rep_sp.replacements.push_back({ rules::ReplacementKind::double_tokens, 0, true, false });
+		p.cards.push_back(bad_rep_sp);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].replacements.push_back({ rules::ReplacementKind::none, 0, true, true });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].replacements.push_back({ rules::ReplacementKind::enters_with_plus_counters, 0, true, true });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].replacements.push_back({ rules::ReplacementKind::prevent_next_damage, 0, true, true });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// charge_cost < 0 rejected.
+		p = make_v4_test_pack();
+		rules::ActivatedAbilityDef bad_ab;
+		bad_ab.label = "Neg Charge";
+		bad_ab.charge_cost = -1;
+		bad_ab.effect = { rules::EffectKind::gain_life, 1 };
+		p.cards[1].activated_abilities.push_back(bad_ab);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// EffectTarget::self rejected on when_leaves_battlefield and when_dies; when_cast_self rejected on land.
+		p = make_v4_test_pack();
+		p.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_leaves_battlefield,
+			{ rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self },
+			{} });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].triggers.push_back({
+			rules::TriggerEvent::when_dies,
+			{ rules::EffectKind::add_shield_counters, 1, 0, 0, rules::EffectTarget::self },
+			{} });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[0].triggers.push_back({
+			rules::TriggerEvent::when_cast_self,
+			{ rules::EffectKind::gain_life, 1 },
+			{} });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+	}
+
+	SUBCASE("ClubDef modifiers/props and NpcDef master/ambient/unlock/secret_slot/rule_overrides")
+	{
+		// Conflicting club modifiers and master_modifiers.
+		world::PackData p = make_v4_test_pack();
+		p.clubs[0].modifier = rules::DuelModifier::pauper;
+		p.clubs[0].modifiers.add(rules::ModifierFlag::peasant);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].master_modifier = rules::DuelModifier::pauper;
+		p.clubs[0].master_modifiers.add(rules::ModifierFlag::peasant);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// Prop checks: bad slug, dup id, dup coord, oob, blocks 'D', solid overlaps npc_slot, bad sprite_key.
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].id = "Bad/Prop";
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props.push_back({ "club_sign", world::ClubPropKind::desk, 2, 2, "", "", "", true });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props.push_back({ "other_sign", world::ClubPropKind::desk, 1, 1, "", "", "", true });
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].x = 9;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].x = 4;
+		p.clubs[0].props[0].y = 7; // 'D' door tile
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].x = 3;
+		p.clubs[0].props[0].y = 1; // overlaps npc_slots[0]
+		p.clubs[0].props[0].solid = true;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		p.clubs[0].props[0].solid = false;
+		CHECK_NOTHROW(world::validate_pack(p));
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].sprite_key = "../escape";
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// NPC checks: unknown master_deck_id, empty ambient line, unlock_condition bounds, secret_slot, rule_overrides.
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].master_deck_id = "missing_master_deck";
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].ambient_lines.push_back("");
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].unlock_condition = world::NpcUnlockCondition{ 0, false, 0, 0, 101, false };
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].secret_slot = world::RoomNpcSlotDef{ 0, 0, world::FacingDirection::down }; // '#' wall
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].rule_overrides.sides[0].starting_life = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].rule_overrides.sides[0].starting_hand_size = 21;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		rules::EmblemDef bad_emb;
+		bad_emb.id = "Bad Emblem";
+		p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(bad_emb);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		rules::EmblemDef self_emb;
+		self_emb.id = "self_emb";
+		self_emb.triggers.push_back({
+			rules::TriggerEvent::at_upkeep,
+			{ rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self },
+			{} });
+		p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(self_emb);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+	}
+}
+
+TEST_CASE("Wave 2C sanitize_save clamps and filters v9 progression fields")
+{
+	const world::PackData pack = make_v4_test_pack();
+	world::CampaignSave dirty = world::make_default_save(pack);
+	dirty.schema_version = 8;
+	dirty.master_league_tier = -2;
+	dirty.title_defenses = -5;
+	dirty.daily_cup_best_score = -10;
+	dirty.swiss_leagues_won = -3;
+	dirty.ng_plus_badge_club_ids = { pack.clubs[0].id, pack.clubs[0].id, "ghost_club" };
+	dirty.completed_lesson_ids = { "lesson_basics_combat", "lesson_basics_combat", "fake_lesson" };
+	dirty.unlocked_secret_npc_ids = { pack.clubs[0].npcs[0].id, pack.clubs[0].npcs[0].id, "ghost_npc" };
+
+	world::sanitize_save(dirty, pack);
+	CHECK(dirty.schema_version == 9);
+	CHECK(dirty.master_league_tier == 0);
+	CHECK(dirty.title_defenses == 0);
+	CHECK(dirty.daily_cup_best_score == 0);
+	CHECK(dirty.swiss_leagues_won == 0);
+	CHECK(dirty.ng_plus_badge_club_ids == std::vector<std::string>{ pack.clubs[0].id });
+	CHECK(dirty.completed_lesson_ids == std::vector<std::string>{ "lesson_basics_combat" });
+	CHECK(dirty.unlocked_secret_npc_ids == std::vector<std::string>{ pack.clubs[0].npcs[0].id });
 }

@@ -47,12 +47,6 @@ namespace manaclub::world
 			}
 		}
 
-		// Matches world/campaign.cpp is_unlimited_land without creating a header dependency.
-		bool is_basic_land(const rules::CardDef& card) noexcept
-		{
-			return card.type == rules::CardType::land && card.produces_colors.size() <= 1;
-		}
-
 		bool is_pack_eligible(const rules::CardDef& card) noexcept
 		{
 			return !card.is_token && !is_basic_land(card);
@@ -161,6 +155,18 @@ namespace manaclub::world
 			case rules::EffectKind::scry:
 			case rules::EffectKind::discard_opponent:
 				return 0.55;
+			case rules::EffectKind::add_shield_counters:
+				return 0.75 + std::min(0.8, static_cast<double>(std::max(0, effect.amount)) * 0.35);
+			case rules::EffectKind::add_minus_counters:
+				return 1.0 + std::min(0.8, static_cast<double>(std::max(0, effect.amount)) * 0.30);
+			case rules::EffectKind::add_keyword_counter:
+				return 0.65 + keyword_bonus(effect.grants_keywords) * 0.75;
+			case rules::EffectKind::add_stun_counters:
+				return 0.60 + std::min(0.6, static_cast<double>(std::max(0, effect.amount)) * 0.25);
+			case rules::EffectKind::add_charge_counters:
+				return 0.50 + std::min(0.5, static_cast<double>(std::max(0, effect.amount)) * 0.15);
+			case rules::EffectKind::prevent_combat_damage:
+				return 0.45;
 			case rules::EffectKind::gain_life:
 			case rules::EffectKind::mill:
 			case rules::EffectKind::add_mana:
@@ -232,19 +238,26 @@ namespace manaclub::world
 
 		bool card_adds_counters(const rules::CardDef& card) noexcept
 		{
-			if (card.effect.kind == rules::EffectKind::add_plus_counters)
+			const auto is_counter_eff = [](rules::EffectKind kind) noexcept
+			{
+				return kind == rules::EffectKind::add_plus_counters ||
+					kind == rules::EffectKind::add_shield_counters ||
+					kind == rules::EffectKind::add_keyword_counter ||
+					kind == rules::EffectKind::add_charge_counters;
+			};
+			if (is_counter_eff(card.effect.kind))
 			{
 				return true;
 			}
 			for (const rules::SpellEffect& e : card.effects)
 			{
-				if (e.kind == rules::EffectKind::add_plus_counters) return true;
+				if (is_counter_eff(e.kind)) return true;
 			}
 			for (const rules::TriggerDef& t : card.triggers)
 			{
 				for (const rules::SpellEffect& eff : rules::resolved_effects(t.effect, t.effects))
 				{
-					if (eff.kind == rules::EffectKind::add_plus_counters) return true;
+					if (is_counter_eff(eff.kind)) return true;
 				}
 			}
 			return false;
@@ -304,6 +317,9 @@ namespace manaclub::world
 				}
 			}
 			score += static_cast<double>(card.static_buffs.size()) * 0.55;
+			score += static_cast<double>(card.protection_colors.count()) * 0.45;
+			score += static_cast<double>(card.grants_protection_colors.count()) * 0.40;
+			score += static_cast<double>(card.replacements.size()) * 0.35;
 			score += std::min(1.4, static_cast<double>(std::max(0, card.ward_cost)) * 0.35);
 
 			if (mv >= 2 && mv <= 4)

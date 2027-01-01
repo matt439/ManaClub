@@ -1,5 +1,7 @@
 #include "world/pack.h"
 
+#include "world/modifiers.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -58,11 +60,6 @@ namespace manaclub::world
 			return true;
 		}
 
-		bool is_basic_land(const rules::CardDef& card) noexcept
-		{
-			return card.type == rules::CardType::land && card.produces_colors.size() <= 1;
-		}
-
 		bool is_token_allowed_type(const rules::CardDef& card) noexcept
 		{
 			return card.type == rules::CardType::creature ||
@@ -88,6 +85,11 @@ namespace manaclub::world
 			case rules::EffectKind::tap_creature:
 			case rules::EffectKind::buff_until_eot:
 			case rules::EffectKind::add_plus_counters:
+			case rules::EffectKind::add_shield_counters:
+			case rules::EffectKind::add_minus_counters:
+			case rules::EffectKind::add_keyword_counter:
+			case rules::EffectKind::add_stun_counters:
+			case rules::EffectKind::add_charge_counters:
 			case rules::EffectKind::create_token_copy:
 			case rules::EffectKind::exile_creature:
 			case rules::EffectKind::counter_spell:
@@ -124,6 +126,9 @@ namespace manaclub::world
 				!card.triggers.empty() ||
 				card.ward_cost > 0 ||
 				card.grants_ward_cost > 0 ||
+				!card.protection_colors.empty() ||
+				!card.grants_protection_colors.empty() ||
+				!card.replacements.empty() ||
 				card.is_equipment ||
 				card.is_aura;
 		}
@@ -218,7 +223,9 @@ namespace manaclub::world
 			{
 				err(field + ".target", context + " non-trigger spell cannot use target 'self'.");
 			}
-			if (is_trigger && trigger_event == rules::TriggerEvent::when_dies &&
+			if (is_trigger &&
+				(trigger_event == rules::TriggerEvent::when_dies ||
+					trigger_event == rules::TriggerEvent::when_leaves_battlefield) &&
 				effect.target == rules::EffectTarget::self)
 			{
 				err(field + ".target", context + " cannot use target 'self'.");
@@ -250,27 +257,64 @@ namespace manaclub::world
 					context + " cannot specify 'enters_tapped', 'haste', or 'sacrifice_at_end_step' "
 						"unless kind is 'create_tokens' or 'create_token_copy'.");
 			}
-			if (effect.kind != rules::EffectKind::buff_until_eot && !effect.grants_keywords.empty())
+			if (effect.kind != rules::EffectKind::buff_until_eot &&
+				effect.kind != rules::EffectKind::add_keyword_counter &&
+				!effect.grants_keywords.empty())
 			{
 				err(
 					field + ".grants_keywords",
-					context + " cannot specify 'grants_keywords' unless kind is 'buff_until_eot'.");
+					context + " cannot specify 'grants_keywords' unless kind is 'buff_until_eot' or 'add_keyword_counter'.");
 			}
 
 			switch (effect.kind)
 			{
 			case rules::EffectKind::add_plus_counters:
+			case rules::EffectKind::add_shield_counters:
+			case rules::EffectKind::add_minus_counters:
+			case rules::EffectKind::add_stun_counters:
+			case rules::EffectKind::add_charge_counters:
 				if (!effect.use_x && effect.amount < 1)
 				{
-					err(field + ".amount", context + " 'add_plus_counters' requires amount >= 1.");
+					err(
+						field + ".amount",
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+							"' requires amount >= 1.");
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(field + ".amount", context + " 'add_plus_counters' requires amount >= 0.");
+					err(
+						field + ".amount",
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+							"' requires amount >= 0.");
 				}
 				if (effect.target == rules::EffectTarget::any)
 				{
-					err(field + ".target", context + " 'add_plus_counters' cannot use target 'any'.");
+					err(
+						field + ".target",
+						context + " '" + std::string(rules::to_string(effect.kind)) +
+							"' cannot use target 'any'.");
+				}
+				break;
+			case rules::EffectKind::add_keyword_counter:
+				if (effect.grants_keywords.empty())
+				{
+					err(
+						field + ".grants_keywords",
+						context + " 'add_keyword_counter' requires non-empty 'grants_keywords'.");
+				}
+				if (effect.target == rules::EffectTarget::any)
+				{
+					err(
+						field + ".target",
+						context + " 'add_keyword_counter' cannot use target 'any'.");
+				}
+				break;
+			case rules::EffectKind::prevent_combat_damage:
+				if (effect.target != rules::EffectTarget::default_target)
+				{
+					err(
+						field + ".target",
+						context + " 'prevent_combat_damage' must use default target.");
 				}
 				break;
 			case rules::EffectKind::deal_damage:
@@ -1256,7 +1300,8 @@ namespace manaclub::world
 							"' 'grants_ward_cost' must be >= 0.");
 				}
 				if ((card.grants_power != 0 || card.grants_toughness != 0 ||
-						!card.grants_keywords.empty() || card.grants_ward_cost > 0) &&
+						!card.grants_keywords.empty() || card.grants_ward_cost > 0 ||
+						!card.grants_protection_colors.empty()) &&
 					!card.is_equipment && !card.is_aura)
 				{
 					add_diag(
@@ -1266,7 +1311,74 @@ namespace manaclub::world
 						card.id,
 						"grants",
 						"Pack '" + pack.id + "' card '" + card.id +
-							"' cannot specify 'grants_power', 'grants_toughness', 'grants_keywords', or 'grants_ward_cost' unless 'is_equipment=true' or 'is_aura=true'.");
+							"' cannot specify 'grants_power', 'grants_toughness', 'grants_keywords', 'grants_ward_cost', or 'grants_protection_colors' unless 'is_equipment=true' or 'is_aura=true'.");
+				}
+				if (!card.protection_colors.empty() &&
+					(card.type == rules::CardType::instant ||
+						card.type == rules::CardType::sorcery))
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::error,
+						"cards.json",
+						card.id,
+						"protection_colors",
+						"Pack '" + pack.id + "' non-permanent card '" + card.id +
+							"' cannot specify 'protection_colors'.");
+				}
+				if (!card.replacements.empty() &&
+					(card.type == rules::CardType::instant ||
+						card.type == rules::CardType::sorcery))
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::error,
+						"cards.json",
+						card.id,
+						"replacements",
+						"Pack '" + pack.id + "' non-permanent card '" + card.id +
+							"' cannot specify 'replacements'.");
+				}
+				for (std::size_t ri = 0; ri < card.replacements.size(); ++ri)
+				{
+					const rules::ReplacementDef& rep = card.replacements[ri];
+					const std::string rep_field = "replacements[" + std::to_string(ri) + "]";
+					if (rep.kind == rules::ReplacementKind::none)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"cards.json",
+							card.id,
+							rep_field + ".kind",
+							"Pack '" + pack.id + "' card '" + card.id + "' " +
+								rep_field + ".kind must not be 'none'.");
+					}
+					else if ((rep.kind == rules::ReplacementKind::enters_with_plus_counters ||
+							rep.kind == rules::ReplacementKind::prevent_next_damage) &&
+						rep.amount < 1)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"cards.json",
+							card.id,
+							rep_field + ".amount",
+							"Pack '" + pack.id + "' card '" + card.id + "' " +
+								rep_field + " '" + std::string(rules::to_string(rep.kind)) +
+								"' requires amount >= 1.");
+					}
+					else if (rep.amount < 0)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"cards.json",
+							card.id,
+							rep_field + ".amount",
+							"Pack '" + pack.id + "' card '" + card.id + "' " +
+								rep_field + ".amount must be >= 0.");
+					}
 				}
 				if (card.cycling_cost.has_value())
 				{
@@ -1543,6 +1655,17 @@ namespace manaclub::world
 							break;
 						}
 					}
+					if (ab.charge_cost < 0)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"cards.json",
+							card.id,
+							ab_field + ".charge_cost",
+							"Pack '" + pack.id + "' card '" + card.id + "' " +
+								ab_field + ".charge_cost must be >= 0.");
+					}
 					if (ab.effect.kind != rules::EffectKind::none && !ab.effects.empty())
 					{
 						add_diag(
@@ -1591,7 +1714,8 @@ namespace manaclub::world
 					{
 						const rules::StaticBuffDef& buff = card.static_buffs[bi];
 						if (buff.power_delta == 0 && buff.toughness_delta == 0 &&
-							buff.keywords.empty() && buff.ward_delta == 0)
+							buff.keywords.empty() && buff.ward_delta == 0 &&
+							buff.protection_colors.empty())
 						{
 							add_diag(
 								out,
@@ -1601,7 +1725,7 @@ namespace manaclub::world
 								"static_buffs[" + std::to_string(bi) + "]",
 								"Pack '" + pack.id + "' card '" + card.id +
 									"' static_buffs[" + std::to_string(bi) +
-									"] must modify power, toughness, keywords, or ward_delta.");
+									"] must modify power, toughness, keywords, ward_delta, or protection_colors.");
 						}
 					}
 				}
@@ -1685,6 +1809,18 @@ namespace manaclub::world
 				{
 					const rules::TriggerDef& trigger = card.triggers[ti];
 					const std::string trig_field = "triggers[" + std::to_string(ti) + "]";
+					if (trigger.event == rules::TriggerEvent::when_cast_self &&
+						card.type == rules::CardType::land)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"cards.json",
+							card.id,
+							trig_field + ".event",
+							"Pack '" + pack.id + "' land card '" + card.id + "' " +
+								trig_field + " cannot use 'when_cast_self'.");
+					}
 					if (trigger.effect.kind != rules::EffectKind::none && !trigger.effects.empty())
 					{
 						add_diag(
@@ -2026,7 +2162,128 @@ namespace manaclub::world
 				validate_asset_slug(out, pack.id, "clubs.json", club.id, "badge_art", club.badge_art);
 				validate_asset_slug(out, pack.id, "clubs.json", club.id, "room_bgm", club.room_bgm);
 				validate_asset_slug(out, pack.id, "clubs.json", club.id, "duel_bgm", club.duel_bgm);
+				{
+					std::string mod_conflict;
+					if (modifiers_conflict(club.effective_modifiers(), &mod_conflict))
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"clubs.json",
+							club.id,
+							"modifiers",
+							"Pack '" + pack.id + "' club '" + club.id + "' modifiers conflict: " +
+								mod_conflict);
+					}
+					mod_conflict.clear();
+					if (modifiers_conflict(club.effective_master_modifiers(), &mod_conflict))
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"clubs.json",
+							club.id,
+							"master_modifiers",
+							"Pack '" + pack.id + "' club '" + club.id +
+								"' master_modifiers conflict: " + mod_conflict);
+					}
+				}
 				validate_room_layout(out, pack.id, club);
+				{
+					std::set<std::string> prop_ids;
+					std::set<std::pair<int, int>> prop_coords;
+					for (std::size_t pi = 0; pi < club.props.size(); ++pi)
+					{
+						const ClubProp& prop = club.props[pi];
+						const std::string pfield = "props[" + std::to_string(pi) + "]";
+						if (prop.id.empty() || !is_valid_slug(prop.id))
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								club.id,
+								pfield + ".id",
+								"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
+									".id '" + prop.id + "' must be a non-empty ASCII slug.");
+						}
+						else if (!prop_ids.insert(prop.id).second)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								club.id,
+								pfield + ".id",
+								"Pack '" + pack.id + "' club '" + club.id +
+									"' has duplicate prop id '" + prop.id + "'.");
+						}
+						validate_asset_slug(
+							out, pack.id, "clubs.json", club.id, "props.sprite_key", prop.sprite_key);
+						if (prop.x < 0 || prop.x >= room_grid_width ||
+							prop.y < 0 || prop.y >= room_grid_height)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								club.id,
+								pfield,
+								"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
+									" (" + std::to_string(prop.x) + "," + std::to_string(prop.y) +
+									") is out of 9x8 bounds.");
+						}
+						else
+						{
+							if (!prop_coords.emplace(prop.x, prop.y).second)
+							{
+								add_diag(
+									out,
+									PackDiagnosticSeverity::error,
+									"clubs.json",
+									club.id,
+									pfield,
+									"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
+										" duplicates coordinate (" + std::to_string(prop.x) + "," +
+										std::to_string(prop.y) + ").");
+							}
+							if (club.room.has_value() &&
+								static_cast<int>(club.room->grid.size()) == room_grid_height &&
+								static_cast<int>(club.room->grid[static_cast<std::size_t>(prop.y)].size()) == room_grid_width &&
+								club.room->grid[static_cast<std::size_t>(prop.y)][static_cast<std::size_t>(prop.x)] == 'D')
+							{
+								add_diag(
+									out,
+									PackDiagnosticSeverity::error,
+									"clubs.json",
+									club.id,
+									pfield,
+									"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
+										" cannot block door tile 'D' at (" +
+										std::to_string(prop.x) + "," + std::to_string(prop.y) + ").");
+							}
+							if (prop.solid && club.room.has_value())
+							{
+								for (std::size_t si = 0; si < club.room->npc_slots.size(); ++si)
+								{
+									const RoomNpcSlotDef& slot = club.room->npc_slots[si];
+									if (slot.x == prop.x && slot.y == prop.y)
+									{
+										add_diag(
+											out,
+											PackDiagnosticSeverity::error,
+											"clubs.json",
+											club.id,
+											pfield,
+											"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
+												" solid prop cannot overlap npc_slots[" + std::to_string(si) +
+												"] at (" + std::to_string(prop.x) + "," + std::to_string(prop.y) + ").");
+									}
+								}
+							}
+						}
+					}
+				}
 				if (!club.is_champion && !club.npcs.empty())
 				{
 					++earnable_regular_badges;
@@ -2151,6 +2408,201 @@ namespace manaclub::world
 								"Pack '" + pack.id + "' NPC '" + npc.id +
 									"' references unknown rematch_deck_id '" +
 									npc.rematch_deck_id + "'.");
+						}
+					}
+					if (!npc.master_deck_id.empty())
+					{
+						referenced_decks.insert(npc.master_deck_id);
+						if (!deck_ids.contains(npc.master_deck_id))
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								npc.id,
+								"master_deck_id",
+								"Pack '" + pack.id + "' NPC '" + npc.id +
+									"' references unknown master_deck_id '" +
+									npc.master_deck_id + "'.");
+						}
+					}
+					for (std::size_t ai = 0; ai < npc.ambient_lines.size(); ++ai)
+					{
+						if (npc.ambient_lines[ai].empty())
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								npc.id,
+								"ambient_lines[" + std::to_string(ai) + "]",
+								"Pack '" + pack.id + "' NPC '" + npc.id +
+									"' ambient_lines[" + std::to_string(ai) +
+									"] must not be empty.");
+						}
+					}
+					if (npc.unlock_condition.has_value())
+					{
+						const NpcUnlockCondition& cond = *npc.unlock_condition;
+						if (cond.min_badges < 0 || cond.min_tournaments_won < 0 ||
+							cond.min_win_streak < 0 || cond.min_collection_pct < 0 ||
+							cond.min_collection_pct > 100)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								npc.id,
+								"unlock_condition",
+								"Pack '" + pack.id + "' NPC '" + npc.id +
+									"' unlock_condition requires non-negative counts and min_collection_pct in [0, 100].");
+						}
+					}
+					if (npc.secret_slot.has_value())
+					{
+						const RoomNpcSlotDef& slot = *npc.secret_slot;
+						if (slot.x < 0 || slot.x >= room_grid_width ||
+							slot.y < 0 || slot.y >= room_grid_height)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								npc.id,
+								"secret_slot",
+								"Pack '" + pack.id + "' NPC '" + npc.id +
+									"' secret_slot (" + std::to_string(slot.x) + "," +
+									std::to_string(slot.y) + ") is out of 9x8 bounds.");
+						}
+						else if (club.room.has_value() &&
+							static_cast<int>(club.room->grid.size()) == room_grid_height &&
+							static_cast<int>(club.room->grid[static_cast<std::size_t>(slot.y)].size()) == room_grid_width)
+						{
+							const char ch =
+								club.room->grid[static_cast<std::size_t>(slot.y)][static_cast<std::size_t>(slot.x)];
+							if (ch == '#' || ch == 'T' || ch == 'P')
+							{
+								add_diag(
+									out,
+									PackDiagnosticSeverity::error,
+									"clubs.json",
+									npc.id,
+									"secret_slot",
+									"Pack '" + pack.id + "' NPC '" + npc.id +
+										"' secret_slot (" + std::to_string(slot.x) + "," +
+										std::to_string(slot.y) + ") lands on non-walkable tile '" +
+										std::string(1, ch) + "'.");
+							}
+						}
+					}
+					for (std::size_t side = 0; side < 2; ++side)
+					{
+						const rules::MatchSideOverrides& ov = npc.rule_overrides.sides[side];
+						const std::string side_prefix = "rule_overrides.sides[" + std::to_string(side) + "]";
+						if (ov.starting_life.has_value() && *ov.starting_life < 1)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								npc.id,
+								side_prefix + ".starting_life",
+								"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+									side_prefix + ".starting_life must be >= 1.");
+						}
+						if (ov.starting_hand_size.has_value() &&
+							(*ov.starting_hand_size < 0 || *ov.starting_hand_size > 20))
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::error,
+								"clubs.json",
+								npc.id,
+								side_prefix + ".starting_hand_size",
+								"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+									side_prefix + ".starting_hand_size must be in [0, 20].");
+						}
+						for (std::size_t ei = 0; ei < ov.emblems.size(); ++ei)
+						{
+							const rules::EmblemDef& emb = ov.emblems[ei];
+							const std::string emb_prefix = side_prefix + ".emblems[" + std::to_string(ei) + "]";
+							validate_asset_slug(out, pack.id, "clubs.json", npc.id, "rule_overrides.emblem.id", emb.id);
+							for (std::size_t bi = 0; bi < emb.static_buffs.size(); ++bi)
+							{
+								const rules::StaticBuffDef& b = emb.static_buffs[bi];
+								if (b.power_delta == 0 && b.toughness_delta == 0 &&
+									b.keywords.empty() && b.ward_delta == 0 &&
+									b.protection_colors.empty())
+								{
+									add_diag(
+										out,
+										PackDiagnosticSeverity::error,
+										"clubs.json",
+										npc.id,
+										emb_prefix + ".static_buffs[" + std::to_string(bi) + "]",
+										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+											emb_prefix + ".static_buffs[" + std::to_string(bi) +
+											"] must modify power, toughness, keywords, ward_delta, or protection_colors.");
+								}
+							}
+							for (std::size_t ti = 0; ti < emb.triggers.size(); ++ti)
+							{
+								const rules::TriggerDef& tr = emb.triggers[ti];
+								const std::string tf = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
+								if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())
+								{
+									add_diag(
+										out,
+										PackDiagnosticSeverity::error,
+										"clubs.json",
+										npc.id,
+										tf,
+										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+											tf + " cannot specify both 'effect' and 'effects'.");
+								}
+								if (tr.effect.kind == rules::EffectKind::none && tr.effects.empty())
+								{
+									add_diag(
+										out,
+										PackDiagnosticSeverity::error,
+										"clubs.json",
+										npc.id,
+										tf,
+										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+											tf + " must define an effect.");
+								}
+								if (tr.effect.target == rules::EffectTarget::self)
+								{
+									add_diag(
+										out,
+										PackDiagnosticSeverity::error,
+										"clubs.json",
+										npc.id,
+										tf + ".effect.target",
+										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+											tf + " emblem trigger cannot target 'self'.");
+								}
+								for (std::size_t efi = 0; efi < tr.effects.size(); ++efi)
+								{
+									if (tr.effects[efi].target == rules::EffectTarget::self)
+									{
+										add_diag(
+											out,
+											PackDiagnosticSeverity::error,
+											"clubs.json",
+											npc.id,
+											tf + "[" + std::to_string(efi) + "].target",
+											"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
+												tf + " emblem trigger cannot target 'self'.");
+									}
+								}
+								collect_effect_diagnostics(
+									out, referenced_tokens, pack.id, npc.id, tf + ".effect",
+									tr.effect, true, tr.event, card_map, false);
+								validate_effect_list(
+									out, referenced_tokens, pack.id, npc.id, tf,
+									tr.effects, card_map, false, true, tr.event);
+							}
 						}
 					}
 				}
@@ -3225,6 +3677,29 @@ namespace manaclub::world
 			if (!lower && !digit && ch != '_' && ch != '-')
 			{
 				return false;
+			}
+		}
+		return true;
+	}
+
+	bool is_basic_land(const rules::CardDef& card) noexcept
+	{
+		if (card.type != rules::CardType::land)
+		{
+			return false;
+		}
+		if (card.produces_colors.size() > 1)
+		{
+			return false;
+		}
+		if (card.produces.has_value() && !card.produces_colors.empty())
+		{
+			for (const rules::ManaColor color : card.produces_colors)
+			{
+				if (color != *card.produces)
+				{
+					return false;
+				}
 			}
 		}
 		return true;

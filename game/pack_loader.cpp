@@ -566,7 +566,7 @@ namespace manaclub::game
 
 		rules::ActivatedAbilityDef load_activated_ability(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 8> allowed = {
+			constexpr std::array<std::string_view, 9> allowed = {
 				"label",
 				"mana_cost",
 				"tap",
@@ -575,6 +575,7 @@ namespace manaclub::game
 				"once_per_turn",
 				"effect",
 				"effects",
+				"charge_cost",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -588,6 +589,7 @@ namespace manaclub::game
 			ab.sacrifice_self = node.boolean_or("sacrifice_self", false);
 			ab.sorcery_speed = node.boolean_or("sorcery_speed", false);
 			ab.once_per_turn = node.boolean_or("once_per_turn", false);
+			ab.charge_cost = node.integer_or("charge_cost", 0);
 			if (node.has("effect"))
 			{
 				ab.effect = load_effect(node.object("effect"));
@@ -595,6 +597,7 @@ namespace manaclub::game
 			if (node.has("effects"))
 			{
 				const labrador::JsonValue effs = node.array("effects");
+				codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
 				ab.effects.reserve(effs.size());
 				for (std::size_t i = 0; i < effs.size(); ++i)
 				{
@@ -606,13 +609,14 @@ namespace manaclub::game
 
 		rules::StaticBuffDef load_static_buff(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 6> allowed = {
+			constexpr std::array<std::string_view, 7> allowed = {
 				"scope",
 				"subtype",
 				"power_delta",
 				"toughness_delta",
 				"keywords",
 				"ward_delta",
+				"protection_colors",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -628,6 +632,11 @@ namespace manaclub::game
 			if (node.has("keywords"))
 			{
 				buff.keywords = codec::read_keyword_array(node.array("keywords"), "keywords");
+			}
+			if (node.has("protection_colors"))
+			{
+				buff.protection_colors = codec::read_mana_color_flags(
+					node.array("protection_colors"), "protection_colors");
 			}
 			return buff;
 		}
@@ -725,7 +734,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue cards_node = root.array("cards");
-			constexpr std::array<std::string_view, 40> card_allowed = {
+			constexpr std::array<std::string_view, 43> card_allowed = {
 				"id",
 				"name",
 				"cost",
@@ -744,9 +753,11 @@ namespace manaclub::game
 				"grants_toughness",
 				"grants_keywords",
 				"grants_ward_cost",
+				"grants_protection_colors",
 				"power",
 				"toughness",
 				"ward_cost",
+				"protection_colors",
 				"keywords",
 				"effect",
 				"effects",
@@ -760,6 +771,7 @@ namespace manaclub::game
 				"static_buffs",
 				"cost_modifiers",
 				"static_rules",
+				"replacements",
 				"triggers",
 				"rules_text",
 				"flavor_text",
@@ -823,6 +835,11 @@ namespace manaclub::game
 					card.grants_keywords = codec::read_keyword_array(
 						node.array("grants_keywords"), "grants_keywords");
 				}
+				if (node.has("grants_protection_colors"))
+				{
+					card.grants_protection_colors = codec::read_mana_color_flags(
+						node.array("grants_protection_colors"), "grants_protection_colors");
+				}
 				card.grants_ward_cost = node.integer_or("grants_ward_cost", 0);
 				if (card.grants_ward_cost < 0)
 				{
@@ -840,6 +857,11 @@ namespace manaclub::game
 						node.where() + ": card '" + card.id +
 						"' field 'ward_cost' must be >= 0 (got " +
 						std::to_string(card.ward_cost) + ").");
+				}
+				if (node.has("protection_colors"))
+				{
+					card.protection_colors = codec::read_mana_color_flags(
+						node.array("protection_colors"), "protection_colors");
 				}
 
 				if (node.has("keywords"))
@@ -958,6 +980,12 @@ namespace manaclub::game
 					{
 						card.static_rules.push_back(load_static_rule(srules.at(j)));
 					}
+				}
+
+				if (node.has("replacements"))
+				{
+					card.replacements = codec::read_replacement_defs(
+						node.array("replacements"), "replacements");
 				}
 
 				if (node.has("triggers"))
@@ -1090,6 +1118,25 @@ namespace manaclub::game
 			return boosters;
 		}
 
+		world::RoomNpcSlotDef load_room_npc_slot(const labrador::JsonValue& snode)
+		{
+			constexpr std::array<std::string_view, 3> slot_allowed = {
+				"x",
+				"y",
+				"facing",
+			};
+			snode.reject_unknown_keys(slot_allowed);
+			world::RoomNpcSlotDef slot;
+			slot.x = snode.integer("x");
+			slot.y = snode.integer("y");
+			if (snode.has("facing"))
+			{
+				slot.facing = codec::parse_enum_field(
+					snode, "facing", world::parse_facing_direction);
+			}
+			return slot;
+		}
+
 		world::RoomLayoutDef load_room_layout(const labrador::JsonValue& node)
 		{
 			constexpr std::array<std::string_view, 7> allowed = {
@@ -1100,11 +1147,6 @@ namespace manaclub::game
 				"table_tile_key",
 				"grid",
 				"npc_slots",
-			};
-			constexpr std::array<std::string_view, 3> slot_allowed = {
-				"x",
-				"y",
-				"facing",
 			};
 			node.reject_unknown_keys(allowed);
 
@@ -1125,20 +1167,145 @@ namespace manaclub::game
 				room.npc_slots.reserve(slots.size());
 				for (std::size_t i = 0; i < slots.size(); ++i)
 				{
-					const labrador::JsonValue snode = slots.at(i);
-					snode.reject_unknown_keys(slot_allowed);
-					world::RoomNpcSlotDef slot;
-					slot.x = snode.integer("x");
-					slot.y = snode.integer("y");
-					if (snode.has("facing"))
-					{
-						slot.facing = codec::parse_enum_field(
-							snode, "facing", world::parse_facing_direction);
-					}
-					room.npc_slots.push_back(slot);
+					room.npc_slots.push_back(load_room_npc_slot(slots.at(i)));
 				}
 			}
 			return room;
+		}
+
+		world::ClubProp load_club_prop(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 8> allowed = {
+				"id",
+				"kind",
+				"x",
+				"y",
+				"label",
+				"tip_line",
+				"sprite_key",
+				"solid",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::ClubProp prop;
+			prop.id = node.identifier("id");
+			prop.kind = codec::parse_enum_field(node, "kind", world::parse_club_prop_kind);
+			prop.x = node.integer("x");
+			prop.y = node.integer("y");
+			prop.label = node.string_or("label", "");
+			prop.tip_line = node.string_or("tip_line", "");
+			prop.sprite_key = node.string_or("sprite_key", "");
+			prop.solid = node.boolean_or("solid", true);
+			return prop;
+		}
+
+		world::NpcUnlockCondition load_unlock_condition(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 6> allowed = {
+				"min_badges",
+				"require_champion",
+				"min_tournaments_won",
+				"min_win_streak",
+				"min_collection_pct",
+				"hidden_until_unlocked",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::NpcUnlockCondition cond;
+			cond.min_badges = node.integer_or("min_badges", 0);
+			cond.require_champion = node.boolean_or("require_champion", false);
+			cond.min_tournaments_won = node.integer_or("min_tournaments_won", 0);
+			cond.min_win_streak = node.integer_or("min_win_streak", 0);
+			cond.min_collection_pct = node.integer_or("min_collection_pct", 0);
+			cond.hidden_until_unlocked = node.boolean_or("hidden_until_unlocked", false);
+			return cond;
+		}
+
+		rules::EmblemDef load_emblem(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 4> allowed = {
+				"id",
+				"label",
+				"static_buffs",
+				"triggers",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::EmblemDef emb;
+			emb.id = node.string_or("id", "");
+			emb.label = node.string_or("label", "");
+			if (node.has("static_buffs"))
+			{
+				const labrador::JsonValue buffs = node.array("static_buffs");
+				codec::require_element_limit(buffs, buffs.size(), 64u, "static_buffs");
+				emb.static_buffs.reserve(buffs.size());
+				for (std::size_t i = 0; i < buffs.size(); ++i)
+				{
+					emb.static_buffs.push_back(load_static_buff(buffs.at(i)));
+				}
+			}
+			if (node.has("triggers"))
+			{
+				const labrador::JsonValue triggers = node.array("triggers");
+				codec::require_element_limit(triggers, triggers.size(), 64u, "triggers");
+				emb.triggers.reserve(triggers.size());
+				for (std::size_t i = 0; i < triggers.size(); ++i)
+				{
+					emb.triggers.push_back(load_trigger(triggers.at(i)));
+				}
+			}
+			return emb;
+		}
+
+		rules::MatchSideOverrides load_match_side_overrides(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 3> allowed = {
+				"starting_life",
+				"starting_hand_size",
+				"emblems",
+			};
+			node.reject_unknown_keys(allowed);
+
+			rules::MatchSideOverrides side;
+			if (node.has("starting_life"))
+			{
+				side.starting_life = node.integer("starting_life");
+			}
+			if (node.has("starting_hand_size"))
+			{
+				side.starting_hand_size = node.integer("starting_hand_size");
+			}
+			if (node.has("emblems"))
+			{
+				const labrador::JsonValue emblems = node.array("emblems");
+				codec::require_element_limit(emblems, emblems.size(), 64u, "emblems");
+				side.emblems.reserve(emblems.size());
+				for (std::size_t i = 0; i < emblems.size(); ++i)
+				{
+					side.emblems.push_back(load_emblem(emblems.at(i)));
+				}
+			}
+			return side;
+		}
+
+		rules::MatchRuleOverrides load_match_rule_overrides(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 1> allowed = { "sides" };
+			node.reject_unknown_keys(allowed);
+
+			rules::MatchRuleOverrides ov;
+			const labrador::JsonValue sides = node.array("sides");
+			if (sides.size() != 2u)
+			{
+				throw std::runtime_error(
+					sides.where() + ": field 'sides' must be an array of size 2 (got " +
+					std::to_string(sides.size()) + ").");
+			}
+			for (std::size_t i = 0; i < 2u; ++i)
+			{
+				ov.sides[i] = load_match_side_overrides(sides.at(i));
+			}
+			return ov;
 		}
 
 		std::vector<world::ClubDef> load_clubs(const std::string& path)
@@ -1150,7 +1317,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue clubs_node = root.array("clubs");
-			constexpr std::array<std::string_view, 11> club_allowed = {
+			constexpr std::array<std::string_view, 15> club_allowed = {
 				"id",
 				"name",
 				"badge_name",
@@ -1158,12 +1325,16 @@ namespace manaclub::game
 				"is_champion",
 				"badge_art",
 				"modifier",
+				"modifiers",
+				"master_modifier",
+				"master_modifiers",
 				"room",
+				"props",
 				"room_bgm",
 				"duel_bgm",
 				"npcs",
 			};
-			constexpr std::array<std::string_view, 16> npc_allowed = {
+			constexpr std::array<std::string_view, 23> npc_allowed = {
 				"id",
 				"name",
 				"title",
@@ -1180,6 +1351,13 @@ namespace manaclub::game
 				"rematch_greeting",
 				"dialogue_variants",
 				"duel_bgm",
+				"post_defeat_greeting",
+				"ambient_lines",
+				"unlock_condition",
+				"rule_overrides",
+				"secret_slot",
+				"master_deck_id",
+				"master_ai_tier",
 			};
 
 			std::vector<world::ClubDef> clubs;
@@ -1201,9 +1379,34 @@ namespace manaclub::game
 					club.modifier = codec::parse_enum_field(
 						node, "modifier", rules::parse_duel_modifier);
 				}
+				if (node.has("modifiers"))
+				{
+					club.modifiers = codec::read_modifier_flags(
+						node.array("modifiers"), "modifiers");
+				}
+				if (node.has("master_modifier"))
+				{
+					club.master_modifier = codec::parse_enum_field(
+						node, "master_modifier", rules::parse_duel_modifier);
+				}
+				if (node.has("master_modifiers"))
+				{
+					club.master_modifiers = codec::read_modifier_flags(
+						node.array("master_modifiers"), "master_modifiers");
+				}
 				if (node.has("room"))
 				{
 					club.room = load_room_layout(node.object("room"));
+				}
+				if (node.has("props"))
+				{
+					const labrador::JsonValue props_node = node.array("props");
+					codec::require_element_limit(props_node, props_node.size(), 64u, "props");
+					club.props.reserve(props_node.size());
+					for (std::size_t p = 0; p < props_node.size(); ++p)
+					{
+						club.props.push_back(load_club_prop(props_node.at(p)));
+					}
 				}
 				club.room_bgm = node.string_or("room_bgm", "");
 				club.duel_bgm = node.string_or("duel_bgm", "");
@@ -1243,6 +1446,31 @@ namespace manaclub::game
 							npc_node.array("dialogue_variants"));
 					}
 					npc.duel_bgm = npc_node.string_or("duel_bgm", "");
+					npc.post_defeat_greeting = npc_node.string_or("post_defeat_greeting", "");
+					if (npc_node.has("ambient_lines"))
+					{
+						npc.ambient_lines = codec::read_string_array(npc_node, "ambient_lines");
+					}
+					if (npc_node.has("unlock_condition"))
+					{
+						npc.unlock_condition = load_unlock_condition(
+							npc_node.object("unlock_condition"));
+					}
+					if (npc_node.has("rule_overrides"))
+					{
+						npc.rule_overrides = load_match_rule_overrides(
+							npc_node.object("rule_overrides"));
+					}
+					if (npc_node.has("secret_slot"))
+					{
+						npc.secret_slot = load_room_npc_slot(npc_node.object("secret_slot"));
+					}
+					npc.master_deck_id = npc_node.string_or("master_deck_id", "");
+					if (npc_node.has("master_ai_tier"))
+					{
+						npc.master_ai_tier = codec::parse_enum_field(
+							npc_node, "master_ai_tier", rules::parse_ai_difficulty);
+					}
 					club.npcs.push_back(std::move(npc));
 				}
 				clubs.push_back(std::move(club));
@@ -1268,9 +1496,50 @@ namespace manaclub::game
 			return result;
 		}
 
+		rules::Target load_puzzle_target(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 2> allowed = { "kind", "id" };
+			node.reject_unknown_keys(allowed);
+
+			rules::Target target;
+			target.kind = codec::parse_enum_field(node, "kind", codec::parse_target_kind);
+			target.id = node.integer_or("id", -1);
+			return target;
+		}
+
+		world::PuzzleStackItemSetup load_puzzle_stack_item(const labrador::JsonValue& node)
+		{
+			constexpr std::array<std::string_view, 7> allowed = {
+				"card_id",
+				"controller",
+				"target",
+				"secondary_target",
+				"chosen_x",
+				"chosen_mode",
+				"from_flashback",
+			};
+			node.reject_unknown_keys(allowed);
+
+			world::PuzzleStackItemSetup item;
+			item.card_id = node.identifier("card_id");
+			item.controller = node.integer_or("controller", 0);
+			if (node.has("target"))
+			{
+				item.target = load_puzzle_target(node.object("target"));
+			}
+			if (node.has("secondary_target"))
+			{
+				item.secondary_target = load_puzzle_target(node.object("secondary_target"));
+			}
+			item.chosen_x = node.integer_or("chosen_x", 0);
+			item.chosen_mode = node.integer_or("chosen_mode", -1);
+			item.from_flashback = node.boolean_or("from_flashback", false);
+			return item;
+		}
+
 		world::PuzzlePermanentSetup load_puzzle_permanent(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 7> perm_allowed = {
+			constexpr std::array<std::string_view, 13> perm_allowed = {
 				"card_id",
 				"tapped",
 				"summoning_sick",
@@ -1278,6 +1547,12 @@ namespace manaclub::game
 				"damage",
 				"attached_to_index",
 				"is_token",
+				"minus_one_counters",
+				"saga_lore_counters",
+				"shield_counters",
+				"keyword_counters",
+				"stun_counters",
+				"charge_counters",
 			};
 			node.reject_unknown_keys(perm_allowed);
 
@@ -1289,17 +1564,28 @@ namespace manaclub::game
 			perm.damage = node.integer_or("damage", 0);
 			perm.attached_to_index = node.integer_or("attached_to_index", -1);
 			perm.is_token = node.boolean_or("is_token", false);
+			perm.minus_one_counters = node.integer_or("minus_one_counters", 0);
+			perm.saga_lore_counters = node.integer_or("saga_lore_counters", 0);
+			perm.shield_counters = node.integer_or("shield_counters", 0);
+			if (node.has("keyword_counters"))
+			{
+				perm.keyword_counters = codec::read_keyword_array(
+					node.array("keyword_counters"), "keyword_counters");
+			}
+			perm.stun_counters = node.integer_or("stun_counters", 0);
+			perm.charge_counters = node.integer_or("charge_counters", 0);
 			return perm;
 		}
 
 		world::PuzzleSideSetup load_puzzle_side(const labrador::JsonValue& node)
 		{
-			constexpr std::array<std::string_view, 5> side_allowed = {
+			constexpr std::array<std::string_view, 6> side_allowed = {
 				"life",
 				"hand",
 				"battlefield",
 				"graveyard",
 				"library",
+				"exile",
 			};
 			node.reject_unknown_keys(side_allowed);
 
@@ -1308,9 +1594,11 @@ namespace manaclub::game
 			side.hand = load_card_id_array_or_empty(node, "hand");
 			side.graveyard = load_card_id_array_or_empty(node, "graveyard");
 			side.library = load_card_id_array_or_empty(node, "library");
+			side.exile = load_card_id_array_or_empty(node, "exile");
 			if (node.has("battlefield"))
 			{
 				const labrador::JsonValue bf = node.array("battlefield");
+				codec::require_element_limit(bf, bf.size(), codec::k_max_battlefield_parse_items, "battlefield");
 				side.battlefield.reserve(bf.size());
 				for (std::size_t i = 0; i < bf.size(); ++i)
 				{
@@ -1329,7 +1617,7 @@ namespace manaclub::game
 			root.reject_unknown_keys(root_allowed);
 
 			const labrador::JsonValue puzzles_node = root.array("puzzles");
-			constexpr std::array<std::string_view, 13> puzzle_allowed = {
+			constexpr std::array<std::string_view, 19> puzzle_allowed = {
 				"id",
 				"title",
 				"difficulty",
@@ -1341,6 +1629,12 @@ namespace manaclub::game
 				"turn_limit",
 				"starting_phase",
 				"opponent_ai_tier",
+				"goal",
+				"starting_active_player",
+				"starting_stack",
+				"modifiers",
+				"overrides",
+				"is_lesson",
 				"player",
 				"opponent",
 			};
@@ -1376,6 +1670,35 @@ namespace manaclub::game
 					puzzle.opponent_ai_tier = codec::parse_enum_field(
 						node, "opponent_ai_tier", rules::parse_ai_difficulty);
 				}
+				if (node.has("goal"))
+				{
+					puzzle.goal = codec::parse_enum_field(
+						node, "goal", rules::parse_puzzle_goal);
+				}
+				if (node.has("starting_active_player"))
+				{
+					puzzle.starting_active_player = node.integer("starting_active_player");
+				}
+				if (node.has("starting_stack"))
+				{
+					const labrador::JsonValue stack_node = node.array("starting_stack");
+					codec::require_element_limit(stack_node, stack_node.size(), 64u, "starting_stack");
+					puzzle.starting_stack.reserve(stack_node.size());
+					for (std::size_t s = 0; s < stack_node.size(); ++s)
+					{
+						puzzle.starting_stack.push_back(load_puzzle_stack_item(stack_node.at(s)));
+					}
+				}
+				if (node.has("modifiers"))
+				{
+					puzzle.modifiers = codec::read_modifier_flags(
+						node.array("modifiers"), "modifiers");
+				}
+				if (node.has("overrides"))
+				{
+					puzzle.overrides = load_match_rule_overrides(node.object("overrides"));
+				}
+				puzzle.is_lesson = node.boolean_or("is_lesson", false);
 				puzzle.player = load_puzzle_side(node.object("player"));
 				puzzle.opponent = load_puzzle_side(node.object("opponent"));
 				puzzles.push_back(std::move(puzzle));

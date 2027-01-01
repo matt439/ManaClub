@@ -1,6 +1,7 @@
 #include "game/json_codec.h"
 #include "game/resume_io.h"
 #include "rules/catalog.h"
+#include "world/modifiers.h"
 
 #include <algorithm>
 #include <array>
@@ -21,29 +22,6 @@ namespace manaclub::game::codec
 {
 	namespace
 	{
-		std::string_view to_string_target_kind(rules::TargetKind kind) noexcept
-		{
-			switch (kind)
-			{
-			case rules::TargetKind::none: return "none";
-			case rules::TargetKind::player: return "player";
-			case rules::TargetKind::permanent: return "permanent";
-			case rules::TargetKind::stack_item: return "stack_item";
-			case rules::TargetKind::graveyard_card: return "graveyard_card";
-			}
-			return "unknown";
-		}
-
-		rules::TargetKind parse_target_kind(std::string_view text)
-		{
-			if (text == "none") return rules::TargetKind::none;
-			if (text == "player") return rules::TargetKind::player;
-			if (text == "permanent") return rules::TargetKind::permanent;
-			if (text == "stack_item") return rules::TargetKind::stack_item;
-			if (text == "graveyard_card") return rules::TargetKind::graveyard_card;
-			throw std::invalid_argument("Unknown target kind '" + std::string(text) + "'.");
-		}
-
 		std::string_view to_string_stack_item_kind(rules::StackItemKind kind) noexcept
 		{
 			switch (kind)
@@ -80,6 +58,32 @@ namespace manaclub::game::codec
 		void read_target_kind(const labrador::JsonValue& n, const char* k, rules::TargetKind& out, int)
 		{
 			out = parse_enum_field(n, k, parse_target_kind);
+		}
+
+		void write_static_buff_scope(labrador::JsonWriter& w, std::string_view k, const rules::StaticBuffScope& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_static_buff_scope(const labrador::JsonValue& n, const char* k, rules::StaticBuffScope& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_static_buff_scope);
+		}
+
+		void write_replacements_field(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::ReplacementDef>& reps)
+		{
+			write_replacement_defs(w, k, reps);
+		}
+		void read_replacements_field(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::ReplacementDef>& out,
+			int)
+		{
+			out = read_replacement_defs(n.array(k), k);
 		}
 
 		void write_stack_item_kind(labrador::JsonWriter& w, std::string_view k, const rules::StackItemKind& v)
@@ -431,7 +435,9 @@ namespace manaclub::game::codec
 				Field<rules::CombatState, &rules::CombatState::blocker_order_declared, 3>{
 					"blocker_order_declared", FieldPresence::optional },
 				Field<rules::CombatState, &rules::CombatState::unordered_attackers, 3>{
-					"unordered_attackers", FieldPresence::optional_omit_default });
+					"unordered_attackers", FieldPresence::optional_omit_default },
+				Field<rules::CombatState, &rules::CombatState::prevent_combat_damage, 4>{
+					"prevent_combat_damage", FieldPresence::optional_omit_default });
 		};
 
 		void write_combat(labrador::JsonWriter& w, std::string_view k, const rules::CombatState& combat)
@@ -469,7 +475,20 @@ namespace manaclub::game::codec
 				Field<rules::Permanent, &rules::Permanent::temp_keywords, 3>{
 					"temp_keywords", FieldPresence::optional_omit_default },
 				Field<rules::Permanent, &rules::Permanent::sacrifice_at_end_step, 3>{
-					"sacrifice_at_end_step", FieldPresence::optional_omit_default });
+					"sacrifice_at_end_step", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::shield_counters, 4>{
+					"shield_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::minus_one_counters, 4>{
+					"minus_one_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::keyword_counters, 4>{
+					"keyword_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::stun_counters, 4>{
+					"stun_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::charge_counters, 4>{
+					"charge_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::replacements, 4>{
+					"replacements", FieldPresence::optional_omit_default,
+					write_replacements_field, read_replacements_field });
 		};
 
 		struct PhaseStopMaskSchema
@@ -930,13 +949,241 @@ namespace manaclub::game::codec
 				Field<rules::PendingTriggerTarget, &rules::PendingTriggerTarget::trigger_index, 3>{ "trigger_index" });
 		};
 
+		struct StaticBuffDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::scope, 4>{
+					"scope", FieldPresence::required, write_static_buff_scope, read_static_buff_scope },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::subtype, 4>{ "subtype" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::power_delta, 4>{ "power_delta" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::toughness_delta, 4>{ "toughness_delta" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::keywords, 4>{ "keywords" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::ward_delta, 4>{ "ward_delta" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::protection_colors, 4>{
+					"protection_colors", FieldPresence::optional_omit_default });
+		};
+
+		void write_static_buffs(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::StaticBuffDef>& buffs)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::StaticBuffDef& buff : buffs)
+			{
+				w.begin_object();
+				write_fields<StaticBuffDefSchema>(w, buff, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_static_buffs(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::StaticBuffDef>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, StaticBuffDefSchema>(
+					node, version);
+				rules::StaticBuffDef buff;
+				read_fields<StaticBuffDefSchema>(node, buff, version);
+				out.push_back(std::move(buff));
+			}
+		}
+
+		struct TriggerDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::TriggerDef, &rules::TriggerDef::event, 4>{
+					"event", FieldPresence::required, write_trigger_event, read_trigger_event },
+				Field<rules::TriggerDef, &rules::TriggerDef::effect, 4>{
+					"effect", FieldPresence::required, write_spell_effect, read_spell_effect },
+				Field<rules::TriggerDef, &rules::TriggerDef::effects, 4>{
+					"effects", FieldPresence::required, write_effect_array, read_effect_array });
+		};
+
+		void write_triggers(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::TriggerDef>& triggers)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::TriggerDef& trig : triggers)
+			{
+				w.begin_object();
+				write_fields<TriggerDefSchema>(w, trig, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_triggers(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::TriggerDef>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, TriggerDefSchema>(
+					node, version);
+				rules::TriggerDef trig;
+				read_fields<TriggerDefSchema>(node, trig, version);
+				out.push_back(std::move(trig));
+			}
+		}
+
+		struct EmblemDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::EmblemDef, &rules::EmblemDef::id, 4>{ "id" },
+				Field<rules::EmblemDef, &rules::EmblemDef::label, 4>{ "label" },
+				Field<rules::EmblemDef, &rules::EmblemDef::static_buffs, 4>{
+					"static_buffs", FieldPresence::optional_omit_default,
+					write_static_buffs, read_static_buffs },
+				Field<rules::EmblemDef, &rules::EmblemDef::triggers, 4>{
+					"triggers", FieldPresence::optional_omit_default,
+					write_triggers, read_triggers });
+		};
+
+		void write_emblems(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::EmblemDef>& emblems)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::EmblemDef& emb : emblems)
+			{
+				w.begin_object();
+				write_fields<EmblemDefSchema>(w, emb, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_emblems(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::EmblemDef>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), 64u, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, EmblemDefSchema>(
+					node, version);
+				rules::EmblemDef emb;
+				read_fields<EmblemDefSchema>(node, emb, version);
+				out.push_back(std::move(emb));
+			}
+		}
+
+		struct MatchSideOverridesSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::MatchSideOverrides, &rules::MatchSideOverrides::starting_life, 4>{
+					"starting_life", FieldPresence::optional_omit_default },
+				Field<rules::MatchSideOverrides, &rules::MatchSideOverrides::starting_hand_size, 4>{
+					"starting_hand_size", FieldPresence::optional_omit_default },
+				Field<rules::MatchSideOverrides, &rules::MatchSideOverrides::emblems, 4>{
+					"emblems", FieldPresence::optional_omit_default,
+					write_emblems, read_emblems });
+		};
+
+		bool is_default_rule_overrides(const rules::MatchRuleOverrides& ov) noexcept
+		{
+			for (const rules::MatchSideOverrides& side : ov.sides)
+			{
+				if (side.starting_life.has_value() ||
+					side.starting_hand_size.has_value() ||
+					!side.emblems.empty())
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		void write_rule_overrides(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const rules::MatchRuleOverrides& ov)
+		{
+			if (is_default_rule_overrides(ov))
+			{
+				return;
+			}
+			w.key(k);
+			w.begin_object();
+			w.key("sides");
+			w.begin_array();
+			for (const rules::MatchSideOverrides& side : ov.sides)
+			{
+				w.begin_object();
+				write_fields<MatchSideOverridesSchema>(w, side, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+			w.end_object();
+		}
+		void read_rule_overrides(
+			const labrador::JsonValue& n,
+			const char* k,
+			rules::MatchRuleOverrides& out,
+			int version)
+		{
+			constexpr std::array<std::string_view, 1> allowed = { "sides" };
+			const labrador::JsonValue obj = n.object(k);
+			obj.reject_unknown_keys(allowed);
+			const labrador::JsonValue sides = obj.array("sides");
+			if (sides.size() != 2u)
+			{
+				throw std::runtime_error(
+					sides.where() + ": expected array of size 2, got " +
+					std::to_string(sides.size()) + ".");
+			}
+			for (std::size_t i = 0; i < 2u; ++i)
+			{
+				const labrador::JsonValue snode = sides.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, MatchSideOverridesSchema>(
+					snode, version);
+				rules::MatchSideOverrides side;
+				read_fields<MatchSideOverridesSchema>(snode, side, version);
+				out.sides[i] = std::move(side);
+			}
+		}
+
 		struct MatchRulesConfigSchema
 		{
 			static constexpr auto fields = std::make_tuple(
 				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::max_creature_slots, 2>{ "max_creature_slots" },
 				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::max_support_slots, 2>{ "max_support_slots" },
 				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::modifier, 2>{
-					"modifier", FieldPresence::required, write_modifier_field, read_modifier_field });
+					"modifier", FieldPresence::required, write_modifier_field, read_modifier_field },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::modifiers, 4>{
+					"modifiers", FieldPresence::optional_omit_default },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::overrides, 4>{
+					"overrides", FieldPresence::optional,
+					write_rule_overrides, read_rule_overrides },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::goldfish_mode, 4>{
+					"goldfish_mode", FieldPresence::optional_omit_default });
 		};
 
 		struct MatchStatsSchema
@@ -1209,6 +1456,11 @@ namespace manaclub::game::codec
 			static constexpr auto keys = match_state_allowed_keys<3>();
 			node.reject_unknown_keys(keys);
 		}
+		else if (version == 4)
+		{
+			static constexpr auto keys = match_state_allowed_keys<4>();
+			node.reject_unknown_keys(keys);
+		}
 		else
 		{
 			throw std::runtime_error(
@@ -1270,6 +1522,54 @@ namespace manaclub::game::codec
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.modifier' has invalid modifier value.");
+		}
+		if (!is_valid_modifier_flags(state.config.modifiers))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.modifiers' contains unsupported flag bits.");
+		}
+		{
+			std::string conflict_reason;
+			if (world::modifiers_conflict(state.config.effective_modifiers(), &conflict_reason))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.modifiers' conflicts: " + conflict_reason);
+			}
+		}
+		for (std::size_t p = 0; p < 2u; ++p)
+		{
+			const rules::MatchSideOverrides& ov = state.config.overrides.sides[p];
+			const std::string side_prefix =
+				"match_state.overrides.sides[" + std::to_string(p) + "]";
+			if (ov.starting_life.has_value() && *ov.starting_life < 1)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + side_prefix + ".starting_life' must be >= 1.");
+			}
+			if (ov.starting_hand_size.has_value() && *ov.starting_hand_size < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + side_prefix + ".starting_hand_size' must be >= 0.");
+			}
+			for (std::size_t ei = 0; ei < ov.emblems.size(); ++ei)
+			{
+				const rules::EmblemDef& emb = ov.emblems[ei];
+				const std::string emb_prefix = side_prefix + ".emblems[" + std::to_string(ei) + "]";
+				for (std::size_t ti = 0; ti < emb.triggers.size(); ++ti)
+				{
+					const rules::TriggerDef& trig = emb.triggers[ti];
+					const std::string tprefix = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
+					require_optional_card(
+						pack, trig.effect.token_card_id, tprefix + ".effect.token_card_id");
+					for (std::size_t ej = 0; ej < trig.effects.size(); ++ej)
+					{
+						require_optional_card(
+							pack,
+							trig.effects[ej].token_card_id,
+							tprefix + ".effects[" + std::to_string(ej) + "].token_card_id");
+					}
+				}
+			}
 		}
 		if (state.next_command_seq < 1)
 		{
@@ -1411,10 +1711,21 @@ namespace manaclub::game::codec
 					"Resume snapshot field '" + prefix + ".instance_id' must be > 0 (got " +
 					std::to_string(perm.instance_id) + ").");
 			}
-			if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+			if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0 ||
+				perm.shield_counters < 0 || perm.minus_one_counters < 0 ||
+				perm.stun_counters < 0 || perm.charge_counters < 0)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + "' has negative damage or counter value.");
+			}
+			for (std::size_t ri = 0; ri < perm.replacements.size(); ++ri)
+			{
+				if (perm.replacements[ri].amount < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".replacements[" +
+						std::to_string(ri) + "].amount' must be >= 0.");
+				}
 			}
 			if (!perm_ids.insert(perm.instance_id).second)
 			{

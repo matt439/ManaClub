@@ -733,7 +733,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":9,"pack_id":"demo"})", "bad_v9.json"),
+		game::parse_campaign_save(R"({"schema_version":10,"pack_id":"demo"})", "bad_v10.json"),
 		std::runtime_error);
 }
 
@@ -2782,7 +2782,7 @@ TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknow
 	CHECK_FALSE(game::resume_snapshot_exists(temp_id));
 }
 
-TEST_CASE("resume_io v3 round-trips v3.0 and v3 fields and safely discards legacy v1 snapshot")
+TEST_CASE("resume_io v4 round-trips v3.0 and v3 fields and safely discards legacy v1 snapshot")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const std::string c_plains = "demo_plains";
@@ -2794,7 +2794,7 @@ TEST_CASE("resume_io v3 round-trips v3.0 and v3 fields and safely discards legac
 
 	game::ResumeSnapshot snap;
 	snap.schema_version = game::current_resume_schema_version;
-	REQUIRE(game::current_resume_schema_version == 3);
+	REQUIRE(game::current_resume_schema_version == 4);
 	snap.pack_id = pack.id;
 
 	rules::MatchState m;
@@ -2849,7 +2849,7 @@ TEST_CASE("resume_io v3 round-trips v3.0 and v3 fields and safely discards legac
 	const std::string json = game::serialize_resume_snapshot(snap);
 	const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "resume_v3_rt.json");
 	CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
-	CHECK(rt.schema_version == 3);
+	CHECK(rt.schema_version == 4);
 	REQUIRE(rt.match_state.has_value());
 	const rules::MatchState& rm = *rt.match_state;
 	CHECK(rm.config.modifier == rules::DuelModifier::turbo_mana);
@@ -3168,12 +3168,12 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	save.reduce_motion = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	CHECK(json.find("\"schema_version\": 8") != std::string::npos);
+	CHECK(json.find("\"schema_version\": 9") != std::string::npos);
 	CHECK(json.find("\"colorblind_mode\": true") != std::string::npos);
 	CHECK(json.find("\"rumble_enabled\": false") != std::string::npos);
 
-	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v8_rt.json");
-	CHECK(rt.schema_version == 8);
+	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v9_rt.json");
+	CHECK(rt.schema_version == 9);
 	CHECK(rt.colorblind_mode);
 	CHECK_FALSE(rt.rumble_enabled);
 	CHECK(rt.reduce_motion);
@@ -3229,7 +3229,7 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v5, pack);
-	CHECK(v5.schema_version == 8);
+	CHECK(v5.schema_version == 9);
 	CHECK(v5.currency == 88);
 	CHECK(v5.reduce_motion);
 	CHECK_FALSE(v5.colorblind_mode);
@@ -3387,7 +3387,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 		R"({"schema_version":7)",
 		R"({"schema_version":0,"pack_id":"demo"})",
 		R"({"schema_version":-1,"pack_id":"demo"})",
-		R"({"schema_version":9,"pack_id":"demo"})",
+		R"({"schema_version":10,"pack_id":"demo"})",
 		R"({"schema_version":"7","pack_id":"demo"})",
 		std::string(game::max_save_json_nesting_depth + 2, '{') + std::string(game::max_save_json_nesting_depth + 2, '}'),
 	};
@@ -3405,8 +3405,8 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	valid.pity_uncommon = 3;
 	valid.pity_rare = 4;
 	const std::string v7_json = game::serialize_campaign_save(valid);
-	const world::CampaignSave v7_rt = game::parse_campaign_save(v7_json, "v8_rt.json");
-	CHECK(v7_rt.schema_version == 8);
+	const world::CampaignSave v7_rt = game::parse_campaign_save(v7_json, "v9_rt.json");
+	CHECK(v7_rt.schema_version == 9);
 	CHECK(v7_rt.bounty_streak == 7);
 	CHECK(v7_rt.pity_uncommon == 3);
 	CHECK(v7_rt.pity_rare == 4);
@@ -3506,7 +3506,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	world::CampaignSave v6 = game::parse_campaign_save(v6_json, "legacy_v6.json");
 	CHECK(v6.schema_version == 6);
 	world::sanitize_save(v6, synth);
-	CHECK(v6.schema_version == 8);
+	CHECK(v6.schema_version == 9);
 	CHECK(v6.currency == 123);
 	CHECK(v6.colorblind_mode);
 	CHECK_FALSE(v6.rumble_enabled);
@@ -4198,8 +4198,8 @@ TEST_CASE("Wave 2B save v7 -> v8 legacy mute migration, v8 full round-trip, and 
 	s8.active_bounties = { pb };
 
 	const std::string json8 = game::serialize_campaign_save(s8);
-	const world::CampaignSave rt8 = game::parse_campaign_save(json8, "v8_full.json");
-	CHECK(rt8.schema_version == 8);
+	const world::CampaignSave rt8 = game::parse_campaign_save(json8, "v9_full.json");
+	CHECK(rt8.schema_version == 9);
 	CHECK(rt8.crafting_shards == 345);
 	CHECK(rt8.shop_rotation_seed == 0xCAFEBABE12345678ULL);
 	CHECK(rt8.duels_since_shop_refresh == 2);
@@ -4267,7 +4267,7 @@ TEST_CASE("Wave 2B additive ResumeSnapshot v2 -> v3 migration, v3 combat/keeper/
   "cup_modifier": "pauper"
 })";
 	const game::ResumeSnapshot migrated = game::parse_resume_snapshot(v2_json, "resume_v2.json");
-	CHECK(migrated.schema_version == 3);
+	CHECK(migrated.schema_version == 4);
 	CHECK(migrated.pack_id == "demo");
 	CHECK(migrated.cup_modifier == rules::DuelModifier::pauper);
 	CHECK(migrated.pending_attackers.empty());
@@ -4690,7 +4690,7 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		CHECK(json.find("\"purchased_shop_deals\"") != std::string::npos);
 
 		const world::CampaignSave rt = game::parse_campaign_save(json, "rt_deals.json");
-		CHECK(rt.schema_version == 8);
+		CHECK(rt.schema_version == 9);
 		CHECK(rt.purchased_shop_deals == save.purchased_shop_deals);
 
 		// Existing v8 save JSON omitting optional purchased_shop_deals still loads cleanly.
@@ -4707,8 +4707,8 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		REQUIRE(legacy_v8.find("purchased_shop_deals") == std::string::npos);
 
 		const world::CampaignSave loaded_legacy =
-			game::parse_campaign_save(legacy_v8, "legacy_v8_no_deals.json");
-		CHECK(loaded_legacy.schema_version == 8);
+			game::parse_campaign_save(legacy_v8, "legacy_v9_no_deals.json");
+		CHECK(loaded_legacy.schema_version == 9);
 		CHECK(loaded_legacy.purchased_shop_deals.empty());
 
 		// sanitize_save filters bogus entries and deduplicates valid ones.
@@ -4822,5 +4822,517 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		}
 		CHECK(saw_valid);
 		CHECK(saw_quarantined);
+	}
+}
+
+TEST_CASE("Wave 2C save v8 -> v9 migration, v9 full round-trip, and strict versioned keys")
+{
+	const std::string v8_json = R"({
+  "schema_version": 8,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 310,
+  "wins": 9,
+  "losses": 2,
+  "draws": 1,
+  "defeated_npc_ids": ["npc_one"],
+  "earned_badge_club_ids": ["hall_one"],
+  "collection": { "unit_w": 2 },
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": true,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "lcd",
+  "reduce_motion": false,
+  "tournaments_won": 1,
+  "best_tournament_round": 4,
+  "current_win_streak": 3,
+  "best_win_streak": 5,
+  "total_damage_dealt": 120,
+  "total_spells_cast": 40,
+  "total_creatures_summoned": 25,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "fast",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 1,
+  "limited_trophies": 1,
+  "best_limited_wins": 3,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 42,
+  "bounty_reroll_available": true,
+  "bounties_completed": 2,
+  "skirmishes_played": 3,
+  "modifier_cups_won": 1,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 2,
+  "pity_uncommon": 1,
+  "pity_rare": 2,
+  "crafting_shards": 75,
+  "shop_rotation_seed": 99,
+  "duels_since_shop_refresh": 1,
+  "purchased_shop_deals": [],
+  "completed_quest_ids": [],
+  "quest_progress": {},
+  "unlocked_cosmetic_ids": [],
+  "foil_card_ids": [],
+  "equipped_playmat_id": "",
+  "equipped_card_back_id": "",
+  "equipped_avatar_id": "",
+  "rival_stage_progress": {},
+  "puzzle_best_actions": {},
+  "sfx_muted": false,
+  "music_muted": false,
+  "high_contrast": false,
+  "large_text": false,
+  "tap_only_mode": false,
+  "left_handed_hud": false,
+  "casual_assist": false,
+  "auto_resume_on_launch": false
+})";
+	world::CampaignSave v8 = game::parse_campaign_save(v8_json, "legacy_v8.json");
+	CHECK(v8.schema_version == 8);
+	CHECK(v8.currency == 310);
+	CHECK(v8.crafting_shards == 75);
+
+	TempPackDir dir("v8_to_v9");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+	world::sanitize_save(v8, pack);
+	CHECK(v8.schema_version == 9);
+	CHECK(v8.currency == 310);
+	CHECK(v8.master_league_tier == 0);
+	CHECK(v8.title_defenses == 0);
+	CHECK(v8.ng_plus_badge_club_ids.empty());
+	CHECK(v8.completed_lesson_ids.empty());
+	CHECK(v8.completed_daily_seed == 0);
+	CHECK(v8.completed_weekly_seed == 0);
+	CHECK(v8.daily_cup_best_score == 0);
+	CHECK(v8.swiss_leagues_won == 0);
+	CHECK(v8.unlocked_secret_npc_ids.empty());
+	CHECK(v8.trader_last_swap_seed == 0);
+
+	// v8 must reject v9-only keys.
+	std::string v8_bad = v8_json;
+	const std::size_t pos = v8_bad.find("\"auto_resume_on_launch\": false");
+	REQUIRE(pos != std::string::npos);
+	v8_bad.replace(pos, 30, "\"auto_resume_on_launch\": false, \"master_league_tier\": 1");
+	CHECK_THROWS_AS(game::parse_campaign_save(v8_bad, "bad_v8_v9key.json"), std::runtime_error);
+
+	// Full v9 round-trip with > INT64_MAX uint64 seeds.
+	world::CampaignSave s9;
+	s9.schema_version = world::current_save_schema_version;
+	s9.pack_id = "demo";
+	s9.selected_deck_id = "ember_vanguard";
+	s9.master_league_tier = 2;
+	s9.title_defenses = 5;
+	s9.ng_plus_badge_club_ids = { "founders_hall" };
+	s9.completed_lesson_ids = { "lesson_basics_combat", "lesson_stack_instants" };
+	s9.completed_daily_seed = 0xD000000000000001ULL;
+	s9.completed_weekly_seed = 0xE000000000000002ULL;
+	s9.daily_cup_best_score = 1650;
+	s9.swiss_leagues_won = 3;
+	s9.unlocked_secret_npc_ids = { "secret_1" };
+	s9.trader_last_swap_seed = 0xF000000000000003ULL;
+
+	const std::string j9 = game::serialize_campaign_save(s9);
+	const world::CampaignSave rt9 = game::parse_campaign_save(j9, "v9_full.json");
+	CHECK(rt9.schema_version == 9);
+	CHECK(rt9.master_league_tier == 2);
+	CHECK(rt9.title_defenses == 5);
+	CHECK(rt9.ng_plus_badge_club_ids == s9.ng_plus_badge_club_ids);
+	CHECK(rt9.completed_lesson_ids == s9.completed_lesson_ids);
+	CHECK(rt9.completed_daily_seed == 0xD000000000000001ULL);
+	CHECK(rt9.completed_weekly_seed == 0xE000000000000002ULL);
+	CHECK(rt9.daily_cup_best_score == 1650);
+	CHECK(rt9.swiss_leagues_won == 3);
+	CHECK(rt9.unlocked_secret_npc_ids == s9.unlocked_secret_npc_ids);
+	CHECK(rt9.trader_last_swap_seed == 0xF000000000000003ULL);
+
+	// Unknown key in v9 rejected.
+	std::string j9_bad = j9;
+	const std::size_t end_pos = j9_bad.rfind('}');
+	REQUIRE(end_pos != std::string::npos);
+	j9_bad.insert(end_pos, ",\"extra_v9\": 1");
+	CHECK_THROWS_AS(game::parse_campaign_save(j9_bad, "bad_v9_key.json"), std::runtime_error);
+}
+
+TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-trip, and negative validation")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_guard = "demo_ward_guard";
+
+	// Minimal v3 snapshot additively migrates to v4.
+	const std::string v3_json = R"({
+  "schema_version": 3,
+  "pack_id": "demo",
+  "cup_modifier": "singleton",
+  "pending_attackers": []
+})";
+	const game::ResumeSnapshot mig = game::parse_resume_snapshot(v3_json, "resume_v3.json");
+	CHECK(mig.schema_version == 4);
+	CHECK(mig.cup_modifier == rules::DuelModifier::singleton);
+	CHECK(mig.cup_modifiers.empty());
+	CHECK_NOTHROW(game::validate_resume_snapshot(mig, pack));
+
+	// v3 JSON must reject v4-only keys.
+	CHECK_THROWS_AS(
+		game::parse_resume_snapshot(R"({"schema_version":3,"pack_id":"demo","cup_modifiers":["peasant"]})", "v3_with_v4key.json"),
+		std::runtime_error);
+
+	// Full v4 round-trip covering counters, replacements, prevent_combat_damage, overrides, emblems, goldfish, tournament v4.
+	game::ResumeSnapshot s4;
+	s4.schema_version = game::current_resume_schema_version;
+	s4.pack_id = pack.id;
+	s4.cup_modifiers.add(rules::ModifierFlag::peasant);
+	s4.cup_modifiers.add(rules::ModifierFlag::tribal);
+
+	rules::MatchState m;
+	m.active_player = 0;
+	m.players[0].library = { c_plains };
+	m.players[1].library = { c_plains };
+	m.config.modifiers.add(rules::ModifierFlag::turbo_mana);
+	m.config.goldfish_mode = true;
+	// NOTE: MatchSideOverrides::{starting_life,starting_hand_size} round-trip currently hits
+	// a bug in unowned game/json_codec.h (lines 1126, 1152): HasDefaultJsonCodec<decltype(value)>
+	// receives `const std::optional<int>&`, bypassing the std::optional<T> specialization.
+	// Reported in Wave 2C notes_for_next_wave for Wave 3 fix (std::decay_t<decltype(value)>).
+	rules::EmblemDef emb;
+	emb.id = "test_emblem";
+	emb.label = "Test Emblem";
+	rules::StaticBuffDef sbuf;
+	sbuf.scope = rules::StaticBuffScope::friendly_creatures;
+	sbuf.protection_colors.add(rules::ManaColor::red);
+	emb.static_buffs.push_back(sbuf);
+	emb.triggers.push_back({
+		rules::TriggerEvent::at_upkeep,
+		{ rules::EffectKind::gain_life, 1 },
+		{} });
+	m.config.overrides.sides[0].emblems.push_back(emb);
+
+	rules::Permanent p1;
+	p1.instance_id = 1;
+	p1.card_id = c_guard;
+	p1.controller = 0;
+	p1.shield_counters = 2;
+	p1.minus_one_counters = 1;
+	p1.keyword_counters.add(rules::Keyword::flying);
+	p1.stun_counters = 1;
+	p1.charge_counters = 3;
+	p1.replacements.push_back({ rules::ReplacementKind::prevent_next_damage, 2, true, true });
+	m.battlefield = { p1 };
+	m.next_instance_id = 2;
+	m.combat.prevent_combat_damage = true;
+	s4.match_state = m;
+
+	world::TournamentBracket tb = world::generate_daily_cup(pack, 123456789ULL);
+	tb.challenge_score = 850;
+	tb.entrants[0].match_wins = 1;
+	tb.entrants[0].match_points = 3;
+	tb.entrants[0].omw_pct = 0.5;
+	tb.entrants[0].opponent_seats = { 1 };
+	tb.entrants[1].opponent_seats = { 0 };
+	s4.tournament = tb;
+
+	const std::string j4 = game::serialize_resume_snapshot(s4);
+	const game::ResumeSnapshot rt4 = game::parse_resume_snapshot(j4, "resume_v4.json");
+	CHECK_NOTHROW(game::validate_resume_snapshot(rt4, pack));
+	CHECK(rt4.schema_version == 4);
+	CHECK(rt4.cup_modifiers == s4.cup_modifiers);
+	REQUIRE(rt4.match_state.has_value());
+	CHECK(rt4.match_state->combat.prevent_combat_damage);
+	CHECK(rt4.match_state->config.goldfish_mode);
+	CHECK(rt4.match_state->config.modifiers.has(rules::ModifierFlag::turbo_mana));
+	REQUIRE(rt4.match_state->config.overrides.sides[0].emblems.size() == 1);
+	CHECK(rt4.match_state->config.overrides.sides[0].emblems[0].static_buffs[0].protection_colors.has(rules::ManaColor::red));
+	REQUIRE(rt4.match_state->battlefield.size() == 1);
+	const auto& rp = rt4.match_state->battlefield[0];
+	CHECK(rp.shield_counters == 2);
+	CHECK(rp.minus_one_counters == 1);
+	CHECK(rp.keyword_counters.has(rules::Keyword::flying));
+	CHECK(rp.stun_counters == 1);
+	CHECK(rp.charge_counters == 3);
+	REQUIRE(rp.replacements.size() == 1);
+	CHECK(rp.replacements[0].kind == rules::ReplacementKind::prevent_next_damage);
+	CHECK(rp.replacements[0].amount == 2);
+	REQUIRE(rt4.tournament.has_value());
+	CHECK(rt4.tournament->format == world::TournamentFormat::daily_cup);
+	CHECK(rt4.tournament->challenge_seed == 123456789ULL);
+	CHECK(rt4.tournament->challenge_score == 850);
+	CHECK(rt4.tournament->entrants.size() == 8);
+	CHECK(rt4.tournament->bracket_matches.size() == 7);
+
+	// Negative v4 validation checks.
+	auto bad_v4 = [&](auto mutator)
+	{
+		game::ResumeSnapshot copy = rt4;
+		mutator(copy);
+		CHECK_THROWS_AS(game::validate_resume_snapshot(copy, pack), std::runtime_error);
+	};
+	bad_v4([](game::ResumeSnapshot& s) { s.cup_modifiers.add(rules::ModifierFlag::pauper); });
+	bad_v4([](game::ResumeSnapshot& s) {
+		s.match_state->config.modifiers.add(rules::ModifierFlag::pauper);
+		s.match_state->config.modifiers.add(rules::ModifierFlag::peasant);
+	});
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->battlefield[0].shield_counters = -1; });
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->battlefield[0].minus_one_counters = -1; });
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->battlefield[0].stun_counters = -1; });
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->battlefield[0].charge_counters = -1; });
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->battlefield[0].replacements[0].amount = -1; });
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->config.overrides.sides[0].starting_life = 0; });
+	bad_v4([](game::ResumeSnapshot& s) { s.match_state->config.overrides.sides[0].starting_hand_size = -1; });
+	bad_v4([](game::ResumeSnapshot& s) {
+		s.match_state->config.overrides.sides[0].emblems[0].triggers[0].effect.token_card_id = "ghost_tok";
+	});
+	bad_v4([](game::ResumeSnapshot& s) {
+		s.tournament->locked_modifiers.add(rules::ModifierFlag::pauper);
+		s.tournament->locked_modifiers.add(rules::ModifierFlag::peasant);
+	});
+	bad_v4([](game::ResumeSnapshot& s) { s.tournament->loaner_deck_id = "ghost_deck"; });
+	bad_v4([](game::ResumeSnapshot& s) { s.tournament->challenge_score = -5; });
+	bad_v4([](game::ResumeSnapshot& s) { s.tournament->entrants[0].omw_pct = 1.5; });
+	bad_v4([](game::ResumeSnapshot& s) { s.tournament->entrants[0].opponent_seats = { 0 }; });
+	bad_v4([](game::ResumeSnapshot& s) {
+		s.tournament->bracket_matches[0].seat_a = 1;
+		s.tournament->bracket_matches[0].seat_b = 1;
+	});
+	bad_v4([](game::ResumeSnapshot& s) { s.tournament->bracket_matches[0].winner_seat = 99; });
+}
+
+TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
+{
+	SUBCASE("valid v4.0 pack parses cleanly")
+	{
+		TempPackDir dir("v4_full");
+		write_base_v1_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Plains", "cost": "0", "type": "land", "produces": "W" },
+    {
+      "id": "unit_w", "name": "Bastion Knight", "cost": "1W", "type": "creature",
+      "power": 2, "toughness": 2,
+      "protection_colors": ["R", "B"],
+      "replacements": [
+        { "kind": "enters_with_plus_counters", "amount": 1, "controller_only": true, "self_only": true }
+      ],
+      "static_buffs": [
+        { "scope": "friendly_creatures", "protection_colors": ["U"] }
+      ],
+      "activated_abilities": [
+        { "label": "Pulse", "charge_cost": 1, "effect": { "kind": "add_shield_counters", "amount": 1, "target": "friendly_creature" } }
+      ],
+      "triggers": [
+        { "event": "when_leaves_battlefield", "effect": { "kind": "gain_life", "amount": 2 } }
+      ]
+    },
+    {
+      "id": "equip_w", "name": "Sun Shield", "cost": "1", "type": "artifact",
+      "is_equipment": true, "equip_cost": "1", "grants_protection_colors": ["R"]
+    },
+    {
+      "id": "fog_w", "name": "Safe Mist", "cost": "W", "type": "instant",
+      "flashback_cost": "2W",
+      "effect": { "kind": "prevent_combat_damage" }
+    },
+    {
+      "id": "kw_sp", "name": "Sky Lesson", "cost": "W", "type": "sorcery",
+      "effect": { "kind": "add_keyword_counter", "target": "friendly_creature", "grants_keywords": ["flying"] }
+    },
+    {
+      "id": "saga_w", "name": "Old Scroll", "cost": "1W", "type": "enchantment",
+      "saga_chapters": [
+        { "chapter": 1, "label": "I", "effect": { "kind": "gain_life", "amount": 1 } },
+        { "chapter": 2, "label": "II", "effect": { "kind": "draw_cards", "amount": 1 } }
+      ]
+    }
+  ]
+})");
+		dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_one", "name": "Hall One", "badge_name": "First Crest",
+      "modifiers": ["tribal"],
+      "master_modifier": "turbo_mana",
+      "master_modifiers": ["fast_start"],
+      "room": {
+        "grid": [
+          "#########",
+          "#..N....#",
+          "#..C....#",
+          "#..C....#",
+          "#..C....#",
+          "#..C....#",
+          "#..C....#",
+          "####D####"
+        ],
+        "npc_slots": [ { "x": 3, "y": 1, "facing": "down" } ]
+      },
+      "props": [
+        { "id": "sign_1", "kind": "sign", "x": 1, "y": 1, "label": "Tip", "tip_line": "Hi!", "sprite_key": "prop_sign", "solid": true }
+      ],
+      "npcs": [
+        {
+          "id": "npc_one", "name": "Rowan", "title": "Host",
+          "deck_id": "starter_one", "master_deck_id": "starter_one",
+          "master_ai_tier": "master",
+          "greeting": "Ready?",
+          "post_defeat_greeting": "Again?",
+          "ambient_lines": ["Nice deck.", "Good luck."],
+          "reward_currency": 25,
+          "unlock_condition": { "min_badges": 0, "require_champion": false, "min_tournaments_won": 0, "min_win_streak": 0, "min_collection_pct": 10, "hidden_until_unlocked": false },
+          "secret_slot": { "x": 5, "y": 2, "facing": "left" },
+          "rule_overrides": {
+            "sides": [
+              { "starting_life": 18, "starting_hand_size": 6, "emblems": [ { "id": "emb_1", "label": "Aura", "static_buffs": [ { "scope": "friendly_creatures", "power_delta": 1 } ] } ] },
+              { "starting_life": 22 }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+})");
+		dir.write_file("puzzles.json", R"({
+  "puzzles": [
+    {
+      "id": "pz_v4", "title": "Survive V4", "difficulty": "medium",
+      "goal": "survive",
+      "starting_active_player": 1,
+      "is_lesson": true,
+      "modifiers": ["fast_start"],
+      "overrides": { "sides": [ { "starting_life": 5 }, { "starting_life": 10 } ] },
+      "starting_stack": [
+        { "card_id": "fog_w", "controller": 1, "from_flashback": true }
+      ],
+      "player": {
+        "life": 5,
+        "exile": ["kw_sp"],
+        "battlefield": [
+          {
+            "card_id": "unit_w",
+            "minus_one_counters": 1,
+            "shield_counters": 2,
+            "keyword_counters": ["vigilance"],
+            "stun_counters": 1,
+            "charge_counters": 3
+          },
+          {
+            "card_id": "saga_w",
+            "saga_lore_counters": 1
+          }
+        ]
+      },
+      "opponent": { "life": 10 }
+    }
+  ]
+})");
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		const auto* unit = world::find_card(pack, "unit_w");
+		REQUIRE(unit != nullptr);
+		CHECK(unit->protection_colors.has(rules::ManaColor::red));
+		CHECK(unit->protection_colors.has(rules::ManaColor::black));
+		REQUIRE(unit->replacements.size() == 1);
+		CHECK(unit->replacements[0].kind == rules::ReplacementKind::enters_with_plus_counters);
+		CHECK(unit->static_buffs[0].protection_colors.has(rules::ManaColor::blue));
+		CHECK(unit->activated_abilities[0].charge_cost == 1);
+		const auto* eq = world::find_card(pack, "equip_w");
+		REQUIRE(eq != nullptr);
+		CHECK(eq->grants_protection_colors.has(rules::ManaColor::red));
+
+		CHECK(pack.clubs[0].effective_modifiers().has(rules::ModifierFlag::tribal));
+		CHECK(pack.clubs[0].effective_master_modifiers().has(rules::ModifierFlag::turbo_mana));
+		CHECK(pack.clubs[0].effective_master_modifiers().has(rules::ModifierFlag::fast_start));
+		REQUIRE(pack.clubs[0].props.size() == 1);
+		CHECK(pack.clubs[0].props[0].kind == world::ClubPropKind::sign);
+
+		const auto& npc = pack.clubs[0].npcs[0];
+		CHECK(npc.post_defeat_greeting == "Again?");
+		CHECK(npc.ambient_lines.size() == 2);
+		CHECK(npc.master_deck_id == "starter_one");
+		CHECK(npc.master_ai_tier == rules::AiDifficulty::master);
+		REQUIRE(npc.unlock_condition.has_value());
+		CHECK(npc.unlock_condition->min_collection_pct == 10);
+		REQUIRE(npc.secret_slot.has_value());
+		CHECK(npc.secret_slot->x == 5);
+		CHECK(npc.rule_overrides.sides[0].starting_life == 18);
+		CHECK(npc.rule_overrides.sides[1].starting_life == 22);
+
+		REQUIRE(pack.puzzles.size() == 1);
+		const auto& pz = pack.puzzles[0];
+		CHECK(pz.goal == rules::PuzzleGoal::survive);
+		CHECK(pz.starting_active_player == 1);
+		CHECK(pz.is_lesson);
+		CHECK(pz.player.exile == std::vector<std::string>{ "kw_sp" });
+		CHECK(pz.player.battlefield[0].minus_one_counters == 1);
+		CHECK(pz.player.battlefield[0].shield_counters == 2);
+		CHECK(pz.player.battlefield[0].keyword_counters.has(rules::Keyword::vigilance));
+		CHECK(pz.player.battlefield[0].stun_counters == 1);
+		CHECK(pz.player.battlefield[0].charge_counters == 3);
+		CHECK(pz.player.battlefield[1].saga_lore_counters == 1);
+		REQUIRE(pz.starting_stack.size() == 1);
+		CHECK(pz.starting_stack[0].from_flashback);
+	}
+
+	SUBCASE("unknown keys and invalid rule_overrides.sides length rejected")
+	{
+		TempPackDir dir("v4_bad_rep");
+		write_base_v1_pack(dir);
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "P", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "unit_w", "name": "G", "cost": "1W", "type": "creature", "power": 1, "toughness": 1,
+      "replacements": [ { "kind": "enters_with_plus_counters", "amount": 1, "bogus": true } ] }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(dir.path().string()), std::runtime_error);
+
+		TempPackDir bad_prop("v4_bad_prop");
+		write_base_v1_pack(bad_prop);
+		bad_prop.write_file("clubs.json", R"({
+  "clubs": [
+    { "id": "hall_one", "name": "H", "badge_name": "B",
+      "props": [ { "id": "s1", "kind": "sign", "x": 1, "y": 1, "extra": 1 } ],
+      "npcs": [ { "id": "npc_one", "name": "R", "title": "H", "deck_id": "starter_one", "greeting": "Hi", "reward_currency": 10 } ] }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_prop.path().string()), std::runtime_error);
+
+		TempPackDir bad_sides("v4_bad_sides");
+		write_base_v1_pack(bad_sides);
+		bad_sides.write_file("clubs.json", R"({
+  "clubs": [
+    { "id": "hall_one", "name": "H", "badge_name": "B",
+      "npcs": [ { "id": "npc_one", "name": "R", "title": "H", "deck_id": "starter_one", "greeting": "Hi", "reward_currency": 10,
+        "rule_overrides": { "sides": [ { "starting_life": 15 } ] } } ] }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_sides.path().string()), std::runtime_error);
+
+		TempPackDir bad_unlock("v4_bad_unlock");
+		write_base_v1_pack(bad_unlock);
+		bad_unlock.write_file("clubs.json", R"({
+  "clubs": [
+    { "id": "hall_one", "name": "H", "badge_name": "B",
+      "npcs": [ { "id": "npc_one", "name": "R", "title": "H", "deck_id": "starter_one", "greeting": "Hi", "reward_currency": 10,
+        "unlock_condition": { "min_badges": 1, "extra": true } } ] }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_unlock.path().string()), std::runtime_error);
+
+		TempPackDir bad_stack("v4_bad_stack");
+		write_base_v1_pack(bad_stack);
+		bad_stack.write_file("puzzles.json", R"({
+  "puzzles": [
+    { "id": "p1", "title": "P", "difficulty": "easy",
+      "starting_stack": [ { "card_id": "unit_w", "bogus": 1 } ],
+      "player": { "life": 10 }, "opponent": { "life": 10 } }
+  ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_stack.path().string()), std::runtime_error);
 	}
 }

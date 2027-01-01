@@ -1111,6 +1111,454 @@ namespace manaclub::game
 			}
 			return false;
 		}
+
+		// =====================================================================
+		// Pack-agnostic helpers for the 6-Lesson Interactive Academy
+		// =====================================================================
+
+		bool is_clean_attacker(const rules::CardDef& card) noexcept
+		{
+			return card.type == rules::CardType::creature &&
+				!card.is_token &&
+				card.power >= 1 &&
+				!card.keywords.has(rules::Keyword::defender) &&
+				!card.keywords.has(rules::Keyword::cant_attack);
+		}
+
+		bool has_simple_cast_profile(const rules::CardDef& card) noexcept
+		{
+			return !card.is_token &&
+				!card.has_x_cost &&
+				card.additional_cost.kind == rules::AdditionalCostKind::none;
+		}
+
+		const rules::CardDef* find_academy_land(
+			const std::vector<rules::CardDef>& cards,
+			std::optional<rules::ManaColor> preferred = std::nullopt) noexcept
+		{
+			const rules::CardDef* best_preferred = nullptr;
+			const rules::CardDef* best_any = nullptr;
+
+			auto better_land = [](const rules::CardDef* candidate, const rules::CardDef* current) noexcept -> bool
+			{
+				if (current == nullptr)
+				{
+					return true;
+				}
+				if (candidate->enters_tapped != current->enters_tapped)
+				{
+					return !candidate->enters_tapped;
+				}
+				const bool cand_basic = candidate->produces_colors.size() <= 1;
+				const bool curr_basic = current->produces_colors.size() <= 1;
+				if (cand_basic != curr_basic)
+				{
+					return cand_basic;
+				}
+				return candidate->name < current->name;
+			};
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (card.type != rules::CardType::land || card.is_token)
+				{
+					continue;
+				}
+				if (preferred.has_value() && rules::card_produces_color(card, *preferred))
+				{
+					if (better_land(&card, best_preferred))
+					{
+						best_preferred = &card;
+					}
+				}
+				if (better_land(&card, best_any))
+				{
+					best_any = &card;
+				}
+			}
+			return best_preferred != nullptr ? best_preferred : best_any;
+		}
+
+		std::optional<rules::ManaColor> first_card_color(const rules::CardDef* card) noexcept
+		{
+			if (card == nullptr)
+			{
+				return std::nullopt;
+			}
+			const auto colors = rules::card_mana_colors(*card);
+			return colors.empty() ? std::nullopt : std::optional<rules::ManaColor>(colors.front());
+		}
+
+		void add_lands_for_mana_cost(
+			world::PuzzleSideSetup& side,
+			const std::vector<rules::CardDef>& cards,
+			const rules::ManaCost& cost,
+			int extra_generic = 0,
+			std::optional<rules::ManaColor> generic_hint = std::nullopt)
+		{
+			std::optional<rules::ManaColor> fallback_color = generic_hint;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				const auto mc = static_cast<rules::ManaColor>(c);
+				if (cost.colored[c] > 0 && !fallback_color.has_value())
+				{
+					fallback_color = mc;
+				}
+				for (int i = 0; i < cost.colored[c]; ++i)
+				{
+					if (const rules::CardDef* land = find_academy_land(cards, mc))
+					{
+						side.battlefield.push_back(world::PuzzlePermanentSetup{ land->id });
+					}
+				}
+			}
+			const int total_generic = std::max(0, cost.generic + extra_generic);
+			if (total_generic > 0)
+			{
+				if (const rules::CardDef* land = find_academy_land(cards, fallback_color))
+				{
+					for (int i = 0; i < total_generic; ++i)
+					{
+						side.battlefield.push_back(world::PuzzlePermanentSetup{ land->id });
+					}
+				}
+			}
+		}
+
+		void pad_puzzle_libraries(
+			world::PuzzleDef& def,
+			const std::vector<rules::CardDef>& cards,
+			std::size_t min_cards = 4)
+		{
+			const rules::CardDef* filler = find_academy_land(cards);
+			if (filler == nullptr)
+			{
+				for (const rules::CardDef& card : cards)
+				{
+					if (!card.is_token)
+					{
+						filler = &card;
+						break;
+					}
+				}
+			}
+			if (filler == nullptr)
+			{
+				return;
+			}
+			while (def.player.library.size() < min_cards)
+			{
+				def.player.library.insert(def.player.library.begin(), filler->id);
+			}
+			while (def.opponent.library.size() < min_cards)
+			{
+				def.opponent.library.push_back(filler->id);
+			}
+		}
+
+		void push_featured_unique(
+			std::vector<std::string>& out,
+			const rules::CardDef* card)
+		{
+			if (card == nullptr || card->id.empty() || card->type == rules::CardType::land)
+			{
+				return;
+			}
+			if (std::find(out.begin(), out.end(), card->id) == out.end())
+			{
+				out.push_back(card->id);
+			}
+		}
+
+		const rules::CardDef* find_academy_attacker(
+			const std::vector<rules::CardDef>& cards,
+			int min_power,
+			int max_mv,
+			bool avoid_double_strike = false,
+			std::string_view avoid_id = {}) noexcept
+		{
+			const rules::CardDef* best_clean = nullptr;
+			const rules::CardDef* best_any = nullptr;
+
+			auto better_creature = [](const rules::CardDef* cand, const rules::CardDef* curr) noexcept -> bool
+			{
+				if (curr == nullptr)
+				{
+					return true;
+				}
+				const int cmv = cand->cost.total();
+				const int bmv = curr->cost.total();
+				if (cmv != bmv)
+				{
+					return cmv < bmv;
+				}
+				if (cand->power != curr->power)
+				{
+					return cand->power < curr->power;
+				}
+				return cand->name < curr->name;
+			};
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (card.type != rules::CardType::creature || card.is_token)
+				{
+					continue;
+				}
+				if (!avoid_id.empty() && card.id == avoid_id)
+				{
+					continue;
+				}
+				if (!card.keywords.has(rules::Keyword::defender) &&
+					!card.keywords.has(rules::Keyword::cant_attack) &&
+					card.power >= 1 &&
+					better_creature(&card, best_any))
+				{
+					best_any = &card;
+				}
+				if (!is_clean_attacker(card) || card.power < min_power || card.cost.total() > max_mv)
+				{
+					continue;
+				}
+				if (avoid_double_strike && card.keywords.has(rules::Keyword::double_strike))
+				{
+					continue;
+				}
+				if (better_creature(&card, best_clean))
+				{
+					best_clean = &card;
+				}
+			}
+
+			if (best_clean != nullptr)
+			{
+				return best_clean;
+			}
+			if (best_any != nullptr)
+			{
+				return best_any;
+			}
+			for (const rules::CardDef& card : cards)
+			{
+				if (card.type == rules::CardType::creature && !card.is_token &&
+					(avoid_id.empty() || card.id != avoid_id))
+				{
+					return &card;
+				}
+			}
+			return nullptr;
+		}
+
+		int effect_list_direct_player_damage(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi) noexcept
+		{
+			int dmg = 0;
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (eff.use_x)
+				{
+					continue;
+				}
+				if (eff.kind == rules::EffectKind::deal_damage &&
+					(eff.target == rules::EffectTarget::default_target ||
+					 eff.target == rules::EffectTarget::any))
+				{
+					dmg += std::max(0, eff.amount);
+				}
+				else if (eff.kind == rules::EffectKind::drain_life)
+				{
+					dmg += std::max(0, eff.amount);
+				}
+			}
+			return dmg;
+		}
+
+		int effect_list_life_gain(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi) noexcept
+		{
+			int gain = 0;
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (eff.use_x)
+				{
+					continue;
+				}
+				if (eff.kind == rules::EffectKind::gain_life ||
+					eff.kind == rules::EffectKind::drain_life)
+				{
+					gain += std::max(0, eff.amount);
+				}
+			}
+			return gain;
+		}
+
+		int effect_list_power_boost(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi) noexcept
+		{
+			int boost = 0;
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (eff.use_x)
+				{
+					continue;
+				}
+				if (eff.kind == rules::EffectKind::buff_until_eot &&
+					(eff.target == rules::EffectTarget::friendly_creature ||
+					 eff.target == rules::EffectTarget::creature ||
+					 eff.target == rules::EffectTarget::default_target))
+				{
+					boost += std::max(0, eff.power_delta);
+				}
+				else if (eff.kind == rules::EffectKind::add_plus_counters &&
+					(eff.target == rules::EffectTarget::friendly_creature ||
+					 eff.target == rules::EffectTarget::creature ||
+					 eff.target == rules::EffectTarget::default_target))
+				{
+					boost += std::max(0, eff.amount);
+				}
+			}
+			return boost;
+		}
+
+		bool effect_list_has_kind(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi,
+			rules::EffectKind kind) noexcept
+		{
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (eff.kind == kind)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		const rules::CardDef* find_pump_spell(
+			const std::vector<rules::CardDef>& cards,
+			int& out_power_boost) noexcept
+		{
+			out_power_boost = 0;
+			const rules::CardDef* best = nullptr;
+			int best_boost = 0;
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card) ||
+					(card.type != rules::CardType::instant && card.type != rules::CardType::sorcery) ||
+					!card.modal_options.empty())
+				{
+					continue;
+				}
+				const int boost = effect_list_power_boost(card.effect, card.effects);
+				if (boost <= 0)
+				{
+					continue;
+				}
+				if (best == nullptr ||
+					card.cost.total() < best->cost.total() ||
+					(card.cost.total() == best->cost.total() && boost > best_boost))
+				{
+					best = &card;
+					best_boost = boost;
+				}
+			}
+			out_power_boost = best_boost;
+			return best;
+		}
+
+		const rules::CardDef* find_direct_burn_spell(
+			const std::vector<rules::CardDef>& cards,
+			int min_damage,
+			int& out_damage) noexcept
+		{
+			out_damage = 0;
+			const rules::CardDef* best = nullptr;
+			int best_dmg = 0;
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card) ||
+					(card.type != rules::CardType::instant && card.type != rules::CardType::sorcery) ||
+					!card.modal_options.empty())
+				{
+					continue;
+				}
+				const int dmg = effect_list_direct_player_damage(card.effect, card.effects);
+				if (dmg < min_damage)
+				{
+					continue;
+				}
+				if (best == nullptr ||
+					card.cost.total() < best->cost.total() ||
+					(card.cost.total() == best->cost.total() && dmg < best_dmg))
+				{
+					best = &card;
+					best_dmg = dmg;
+				}
+			}
+			out_damage = best_dmg;
+			return best;
+		}
+
+		std::uint64_t seed_for_academy_lesson(AcademyLessonId id) noexcept
+		{
+			switch (id)
+			{
+			case AcademyLessonId::basics_combat: return 3001;
+			case AcademyLessonId::stack_instants: return 3002;
+			case AcademyLessonId::equipment_auras: return 3003;
+			case AcademyLessonId::modal_cycling: return 3004;
+			case AcademyLessonId::graveyard_flashback: return 3005;
+			case AcademyLessonId::sagas_triggers: return 3006;
+			}
+			return 3001;
+		}
+
+		const char* fallback_title_for_lesson(AcademyLessonId id) noexcept
+		{
+			switch (id)
+			{
+			case AcademyLessonId::basics_combat: return "Basics & Combat";
+			case AcademyLessonId::stack_instants: return "Stack & Instants";
+			case AcademyLessonId::equipment_auras: return "Equipment & Auras";
+			case AcademyLessonId::modal_cycling: return "Modal & Cycling";
+			case AcademyLessonId::graveyard_flashback: return "Graveyard & Flashback";
+			case AcademyLessonId::sagas_triggers: return "Sagas & Triggers";
+			}
+			return "Academy Lesson";
+		}
+
+		void sync_preset_spec(const world::PackData& pack, AcademyLessonPreset& preset)
+		{
+			preset.puzzle_def.id = preset.lesson_id;
+			preset.puzzle_def.title = preset.title;
+			preset.puzzle_def.difficulty = world::PuzzleDifficulty::easy;
+			preset.puzzle_def.description = preset.summary;
+			preset.puzzle_def.hint = preset.coaching_steps.empty()
+				? preset.summary
+				: preset.coaching_steps.front();
+			preset.puzzle_def.hints = preset.coaching_steps;
+			preset.puzzle_def.reward_currency = preset.reward_currency;
+			preset.puzzle_def.turn_limit = std::max(1, preset.turn_limit);
+			preset.puzzle_def.starting_phase = rules::Phase::main_1;
+			preset.puzzle_def.opponent_ai_tier = rules::AiDifficulty::rookie;
+			preset.puzzle_def.goal = preset.goal;
+			preset.puzzle_def.starting_active_player = 0;
+			preset.puzzle_def.is_lesson = true;
+
+			preset.puzzle_def.player.life = std::max(1, preset.puzzle_def.player.life);
+			preset.puzzle_def.opponent.life = std::max(1, preset.puzzle_def.opponent.life);
+
+			pad_puzzle_libraries(preset.puzzle_def, pack.cards);
+
+			preset.spec = world::to_rules_puzzle_spec(preset.puzzle_def);
+			preset.spec.max_creature_slots = std::max(1, pack.max_creature_slots);
+			preset.spec.max_support_slots = std::max(1, pack.max_support_slots);
+			preset.spec.seed = preset.seed;
+		}
 	}
 
 	std::string_view to_string(TutorialLesson lesson) noexcept
@@ -1125,7 +1573,849 @@ namespace manaclub::game
 
 	bool is_tutorial_npc_id(std::string_view npc_id) noexcept
 	{
-		return npc_id == tutorial_npc_id || npc_id == tutorial_lesson_2_npc_id;
+		return npc_id == tutorial_npc_id ||
+			npc_id == tutorial_lesson_2_npc_id ||
+			npc_id.starts_with(academy_lesson_npc_prefix);
+	}
+
+	const std::vector<AcademyLessonId>& all_academy_lesson_ids() noexcept
+	{
+		static const std::vector<AcademyLessonId> ids = {
+			AcademyLessonId::basics_combat,
+			AcademyLessonId::stack_instants,
+			AcademyLessonId::equipment_auras,
+			AcademyLessonId::modal_cycling,
+			AcademyLessonId::graveyard_flashback,
+			AcademyLessonId::sagas_triggers,
+		};
+		return ids;
+	}
+
+	std::string_view to_string(AcademyLessonId id) noexcept
+	{
+		switch (id)
+		{
+		case AcademyLessonId::basics_combat: return "lesson_basics_combat";
+		case AcademyLessonId::stack_instants: return "lesson_stack_instants";
+		case AcademyLessonId::equipment_auras: return "lesson_equipment_auras";
+		case AcademyLessonId::modal_cycling: return "lesson_modal_cycling";
+		case AcademyLessonId::graveyard_flashback: return "lesson_graveyard_flashback";
+		case AcademyLessonId::sagas_triggers: return "lesson_sagas_triggers";
+		}
+		return "lesson_basics_combat";
+	}
+
+	std::optional<AcademyLessonId> parse_academy_lesson_id(std::string_view lesson_id) noexcept
+	{
+		for (const AcademyLessonId id : all_academy_lesson_ids())
+		{
+			if (to_string(id) == lesson_id)
+			{
+				return id;
+			}
+		}
+		return std::nullopt;
+	}
+
+	std::string academy_lesson_npc_id(AcademyLessonId id)
+	{
+		switch (id)
+		{
+		case AcademyLessonId::basics_combat: return "__academy_lesson_basics_combat__";
+		case AcademyLessonId::stack_instants: return "__academy_lesson_stack_instants__";
+		case AcademyLessonId::equipment_auras: return "__academy_lesson_equipment_auras__";
+		case AcademyLessonId::modal_cycling: return "__academy_lesson_modal_cycling__";
+		case AcademyLessonId::graveyard_flashback: return "__academy_lesson_graveyard_flashback__";
+		case AcademyLessonId::sagas_triggers: return "__academy_lesson_sagas_triggers__";
+		}
+		return "__academy_lesson_basics_combat__";
+	}
+
+	AcademyLessonPreset build_academy_lesson(
+		const world::PackData& pack,
+		AcademyLessonId id)
+	{
+		AcademyLessonPreset preset;
+		preset.id = id;
+		preset.lesson_id = std::string(to_string(id));
+		preset.seed = seed_for_academy_lesson(id);
+
+		if (const world::LessonDef* meta = world::find_lesson(preset.lesson_id);
+			meta != nullptr)
+		{
+			preset.title = meta->title;
+			preset.summary = meta->summary;
+			preset.focus_topic = meta->focus_topic;
+			preset.coaching_steps = meta->coaching_steps;
+			preset.reward_currency = meta->reward_currency;
+			preset.turn_limit = meta->turn_limit;
+			preset.goal = meta->goal;
+		}
+		else
+		{
+			preset.title = fallback_title_for_lesson(id);
+			preset.summary = "Practice core duel mechanics.";
+		}
+
+		preset.puzzle_def.player.life = 10;
+		preset.puzzle_def.opponent.life = 4;
+
+		const auto& cards = pack.cards;
+		const rules::CardDef* attacker = find_academy_attacker(cards, 2, 4, true);
+		if (attacker == nullptr)
+		{
+			preset.used_fallback = true;
+			preset.fallback_note = "Pack lacks a playable creature for this lesson.";
+			sync_preset_spec(pack, preset);
+			return preset;
+		}
+
+		switch (id)
+		{
+		case AcademyLessonId::basics_combat:
+		{
+			const rules::CardDef* hand_creature =
+				find_academy_attacker(cards, 1, 3, false, attacker->id);
+			preset.puzzle_def.player.battlefield.push_back(
+				world::PuzzlePermanentSetup{ attacker->id });
+			push_featured_unique(preset.featured_card_ids, attacker);
+
+			if (hand_creature != nullptr)
+			{
+				preset.puzzle_def.player.hand.push_back(hand_creature->id);
+				push_featured_unique(preset.featured_card_ids, hand_creature);
+				if (const rules::CardDef* hand_land =
+					find_academy_land(cards, first_card_color(hand_creature)))
+				{
+					preset.puzzle_def.player.hand.push_back(hand_land->id);
+				}
+				add_lands_for_mana_cost(
+					preset.puzzle_def.player, cards, hand_creature->cost, 0,
+					first_card_color(hand_creature));
+			}
+			else
+			{
+				preset.puzzle_def.player.hand.push_back(attacker->id);
+				add_lands_for_mana_cost(
+					preset.puzzle_def.player, cards, attacker->cost, 0,
+					first_card_color(attacker));
+			}
+			preset.puzzle_def.opponent.life = std::max(1, attacker->power);
+			break;
+		}
+
+		case AcademyLessonId::stack_instants:
+		{
+			preset.goal = rules::PuzzleGoal::survive;
+			preset.puzzle_def.opponent.life = 10;
+
+			// Prefer gain_life instant, then counter_spell, then drain_life, then any instant.
+			const rules::CardDef* gain_instant = nullptr;
+			int gain_amount = 0;
+			const rules::CardDef* counter_instant = nullptr;
+			const rules::CardDef* drain_instant = nullptr;
+			const rules::CardDef* any_instant = nullptr;
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card) ||
+					card.type != rules::CardType::instant ||
+					!card.modal_options.empty())
+				{
+					continue;
+				}
+				if (any_instant == nullptr || card.cost.total() < any_instant->cost.total())
+				{
+					any_instant = &card;
+				}
+				if (effect_list_has_kind(card.effect, card.effects, rules::EffectKind::counter_spell))
+				{
+					if (counter_instant == nullptr ||
+						card.cost.total() < counter_instant->cost.total())
+					{
+						counter_instant = &card;
+					}
+				}
+				const int lg = effect_list_life_gain(card.effect, card.effects);
+				if (lg >= 2 &&
+					!effect_list_has_kind(card.effect, card.effects, rules::EffectKind::drain_life))
+				{
+					if (gain_instant == nullptr ||
+						card.cost.total() < gain_instant->cost.total() ||
+						(card.cost.total() == gain_instant->cost.total() && lg > gain_amount))
+					{
+						gain_instant = &card;
+						gain_amount = lg;
+					}
+				}
+				else if (lg >= 1 &&
+					effect_list_has_kind(card.effect, card.effects, rules::EffectKind::drain_life))
+				{
+					if (drain_instant == nullptr ||
+						card.cost.total() < drain_instant->cost.total())
+					{
+						drain_instant = &card;
+					}
+				}
+			}
+
+			int burn_dmg = 0;
+			const rules::CardDef* opp_burn = find_direct_burn_spell(cards, 2, burn_dmg);
+			if (opp_burn == nullptr)
+			{
+				opp_burn = find_direct_burn_spell(cards, 1, burn_dmg);
+			}
+
+			const rules::CardDef* defense = gain_instant != nullptr
+				? gain_instant
+				: (counter_instant != nullptr
+					? counter_instant
+					: (drain_instant != nullptr ? drain_instant : any_instant));
+			const bool has_stack_answer =
+				(gain_instant != nullptr || counter_instant != nullptr || drain_instant != nullptr);
+
+			preset.puzzle_def.player.battlefield.push_back(
+				world::PuzzlePermanentSetup{ attacker->id });
+			push_featured_unique(preset.featured_card_ids, attacker);
+
+			if (defense != nullptr && opp_burn != nullptr && has_stack_answer)
+			{
+				preset.puzzle_def.player.life = std::max(1, burn_dmg);
+				preset.puzzle_def.player.hand.push_back(defense->id);
+				add_lands_for_mana_cost(
+					preset.puzzle_def.player, cards, defense->cost, 0,
+					first_card_color(defense));
+
+				world::PuzzleStackItemSetup stack_item;
+				stack_item.card_id = opp_burn->id;
+				stack_item.controller = 1;
+				stack_item.target = { rules::TargetKind::player, 0 };
+				preset.puzzle_def.starting_stack.push_back(std::move(stack_item));
+
+				push_featured_unique(preset.featured_card_ids, defense);
+				push_featured_unique(preset.featured_card_ids, opp_burn);
+			}
+			else
+			{
+				preset.used_fallback = true;
+				preset.fallback_note = (opp_burn == nullptr)
+					? "Pack lacks a direct-damage spell for the stack drill; practicing survival posture."
+					: "Pack lacks a defensive instant (life gain or counter); practicing survival posture.";
+				preset.puzzle_def.player.life = 4;
+				if (defense != nullptr)
+				{
+					preset.puzzle_def.player.hand.push_back(defense->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, defense->cost, 0,
+						first_card_color(defense));
+					push_featured_unique(preset.featured_card_ids, defense);
+				}
+				else
+				{
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, attacker->cost, 0,
+						first_card_color(attacker));
+				}
+			}
+			break;
+		}
+
+		case AcademyLessonId::equipment_auras:
+		{
+			const rules::CardDef* equip = nullptr;
+			const rules::CardDef* aura = nullptr;
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card))
+				{
+					continue;
+				}
+				if (card.type == rules::CardType::artifact &&
+					card.is_equipment && card.grants_power > 0)
+				{
+					if (equip == nullptr ||
+						card.equip_cost.total() < equip->equip_cost.total() ||
+						(card.equip_cost.total() == equip->equip_cost.total() &&
+						 card.grants_power > equip->grants_power))
+					{
+						equip = &card;
+					}
+				}
+				if (card.type == rules::CardType::enchantment &&
+					card.is_aura && card.grants_power > 0)
+				{
+					if (aura == nullptr ||
+						card.cost.total() < aura->cost.total() ||
+						(card.cost.total() == aura->cost.total() &&
+						 card.grants_power > aura->grants_power))
+					{
+						aura = &card;
+					}
+				}
+			}
+
+			preset.puzzle_def.player.battlefield.push_back(
+				world::PuzzlePermanentSetup{ attacker->id });
+			push_featured_unique(preset.featured_card_ids, attacker);
+			int target_life = std::max(1, attacker->power);
+
+			if (equip != nullptr || aura != nullptr)
+			{
+				if (equip != nullptr)
+				{
+					preset.puzzle_def.player.battlefield.push_back(
+						world::PuzzlePermanentSetup{ equip->id });
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, equip->equip_cost, 0,
+						first_card_color(equip));
+					target_life += equip->grants_power;
+					push_featured_unique(preset.featured_card_ids, equip);
+				}
+				if (aura != nullptr)
+				{
+					preset.puzzle_def.player.hand.push_back(aura->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, aura->cost, 0,
+						first_card_color(aura));
+					target_life += aura->grants_power;
+					push_featured_unique(preset.featured_card_ids, aura);
+				}
+			}
+			else
+			{
+				preset.used_fallback = true;
+				int pump_boost = 0;
+				if (const rules::CardDef* pump = find_pump_spell(cards, pump_boost);
+					pump != nullptr)
+				{
+					preset.fallback_note =
+						"Pack lacks Equipment and Aura cards; practicing stat-boost lethal instead.";
+					preset.puzzle_def.player.hand.push_back(pump->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, pump->cost, 0,
+						first_card_color(pump));
+					target_life += pump_boost;
+					push_featured_unique(preset.featured_card_ids, pump);
+				}
+				else
+				{
+					preset.fallback_note =
+						"Pack lacks Equipment, Auras, and buff spells; practicing basic combat instead.";
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, attacker->cost, 0,
+						first_card_color(attacker));
+				}
+			}
+
+			preset.puzzle_def.opponent.life = std::max(1, target_life);
+			break;
+		}
+
+		case AcademyLessonId::modal_cycling:
+		{
+			const rules::CardDef* modal = nullptr;
+			int modal_bonus = 0;
+			const rules::CardDef* cycler = nullptr;
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card))
+				{
+					continue;
+				}
+				if (card.modal_options.size() >= 2 &&
+					(card.type == rules::CardType::instant ||
+					 card.type == rules::CardType::sorcery))
+				{
+					int best_opt = 0;
+					for (const rules::ModalOption& opt : card.modal_options)
+					{
+						best_opt = std::max(
+							best_opt,
+							effect_list_direct_player_damage(opt.effect, opt.effects));
+						best_opt = std::max(
+							best_opt,
+							effect_list_power_boost(opt.effect, opt.effects));
+					}
+					const bool better =
+						modal == nullptr ||
+						((best_opt > 0) && (modal_bonus == 0)) ||
+						(((best_opt > 0) == (modal_bonus > 0)) &&
+						 card.cost.total() < modal->cost.total());
+					if (better)
+					{
+						modal = &card;
+						modal_bonus = best_opt;
+					}
+				}
+			}
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (card.is_token || !card.cycling_cost.has_value())
+				{
+					continue;
+				}
+				if (modal != nullptr && card.id == modal->id)
+				{
+					continue;
+				}
+				if (cycler == nullptr ||
+					card.cycling_cost->total() < cycler->cycling_cost->total())
+				{
+					cycler = &card;
+				}
+			}
+			if (cycler == nullptr)
+			{
+				for (const rules::CardDef& card : cards)
+				{
+					if (!card.is_token && card.cycling_cost.has_value())
+					{
+						cycler = &card;
+						break;
+					}
+				}
+			}
+
+			preset.puzzle_def.player.battlefield.push_back(
+				world::PuzzlePermanentSetup{ attacker->id });
+			push_featured_unique(preset.featured_card_ids, attacker);
+			int target_life = std::max(2, attacker->power);
+
+			if (modal != nullptr || cycler != nullptr)
+			{
+				if (modal != nullptr)
+				{
+					preset.puzzle_def.player.hand.push_back(modal->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, modal->cost, 0,
+						first_card_color(modal));
+					target_life = std::max(target_life, attacker->power + modal_bonus);
+					push_featured_unique(preset.featured_card_ids, modal);
+				}
+				if (cycler != nullptr)
+				{
+					preset.puzzle_def.player.hand.push_back(cycler->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, *cycler->cycling_cost, 0,
+						first_card_color(cycler));
+					push_featured_unique(preset.featured_card_ids, cycler);
+
+					// Stack a rewarding top card (library.back()) for the cycling draw.
+					int finisher_bonus = 0;
+					const rules::CardDef* draw_reward = find_direct_burn_spell(cards, 1, finisher_bonus);
+					if (draw_reward == nullptr)
+					{
+						draw_reward = find_pump_spell(cards, finisher_bonus);
+					}
+					if (draw_reward == nullptr)
+					{
+						draw_reward = attacker;
+					}
+					if (modal == nullptr)
+					{
+						add_lands_for_mana_cost(
+							preset.puzzle_def.player, cards, draw_reward->cost, 0,
+							first_card_color(draw_reward));
+						target_life = std::max(target_life, attacker->power + finisher_bonus);
+					}
+					preset.puzzle_def.player.library.push_back(draw_reward->id);
+				}
+			}
+			else
+			{
+				preset.used_fallback = true;
+				const rules::CardDef* draw_spell = nullptr;
+				for (const rules::CardDef& card : cards)
+				{
+					if (has_simple_cast_profile(card) &&
+						(card.type == rules::CardType::instant ||
+						 card.type == rules::CardType::sorcery) &&
+						effect_list_has_kind(card.effect, card.effects, rules::EffectKind::draw_cards))
+					{
+						if (draw_spell == nullptr || card.cost.total() < draw_spell->cost.total())
+						{
+							draw_spell = &card;
+						}
+					}
+				}
+				if (draw_spell != nullptr)
+				{
+					preset.fallback_note =
+						"Pack lacks modal and cycling cards; practicing card-draw combat instead.";
+					preset.puzzle_def.player.hand.push_back(draw_spell->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, draw_spell->cost, 0,
+						first_card_color(draw_spell));
+					push_featured_unique(preset.featured_card_ids, draw_spell);
+				}
+				else
+				{
+					preset.fallback_note =
+						"Pack lacks modal, cycling, and draw spells; practicing basic combat instead.";
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, attacker->cost, 0,
+						first_card_color(attacker));
+				}
+			}
+
+			preset.puzzle_def.opponent.life = std::max(1, target_life);
+			break;
+		}
+
+		case AcademyLessonId::graveyard_flashback:
+		{
+			const rules::CardDef* fb = nullptr;
+			int fb_rank = -1;
+			int fb_bonus = 0;
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card) || !card.flashback_cost.has_value())
+				{
+					continue;
+				}
+				const int dmg = effect_list_direct_player_damage(card.effect, card.effects);
+				const int boost = effect_list_power_boost(card.effect, card.effects);
+				const bool reanim = effect_list_has_kind(
+					card.effect, card.effects, rules::EffectKind::reanimate_creature);
+
+				int rank = 0;
+				int bonus = 0;
+				if (dmg > 0)
+				{
+					rank = 3;
+					bonus = dmg;
+				}
+				else if (boost > 0)
+				{
+					rank = 2;
+					bonus = boost;
+				}
+				else if (reanim)
+				{
+					rank = 1;
+				}
+
+				if (fb == nullptr ||
+					rank > fb_rank ||
+					(rank == fb_rank && card.flashback_cost->total() < fb->flashback_cost->total()))
+				{
+					fb = &card;
+					fb_rank = rank;
+					fb_bonus = bonus;
+				}
+			}
+
+			preset.puzzle_def.player.battlefield.push_back(
+				world::PuzzlePermanentSetup{ attacker->id });
+			push_featured_unique(preset.featured_card_ids, attacker);
+			int target_life = std::max(1, attacker->power);
+
+			if (fb != nullptr)
+			{
+				preset.puzzle_def.player.graveyard.push_back(fb->id);
+				if (effect_list_has_kind(fb->effect, fb->effects, rules::EffectKind::reanimate_creature))
+				{
+					preset.puzzle_def.player.graveyard.push_back(attacker->id);
+				}
+				add_lands_for_mana_cost(
+					preset.puzzle_def.player, cards, *fb->flashback_cost, 0,
+					first_card_color(fb));
+				target_life += fb_bonus;
+				push_featured_unique(preset.featured_card_ids, fb);
+			}
+			else
+			{
+				preset.used_fallback = true;
+				const rules::CardDef* recursion = nullptr;
+				for (const rules::CardDef& card : cards)
+				{
+					if (has_simple_cast_profile(card) &&
+						(card.type == rules::CardType::instant ||
+						 card.type == rules::CardType::sorcery) &&
+						(effect_list_has_kind(card.effect, card.effects, rules::EffectKind::reanimate_creature) ||
+						 effect_list_has_kind(card.effect, card.effects, rules::EffectKind::return_from_graveyard)))
+					{
+						if (recursion == nullptr || card.cost.total() < recursion->cost.total())
+						{
+							recursion = &card;
+						}
+					}
+				}
+				if (recursion != nullptr)
+				{
+					preset.fallback_note =
+						"Pack lacks Flashback cards; practicing graveyard recursion instead.";
+					preset.puzzle_def.player.graveyard.push_back(attacker->id);
+					preset.puzzle_def.player.hand.push_back(recursion->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, recursion->cost, 0,
+						first_card_color(recursion));
+					push_featured_unique(preset.featured_card_ids, recursion);
+				}
+				else
+				{
+					preset.fallback_note =
+						"Pack lacks Flashback and recursion cards; practicing basic combat instead.";
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, attacker->cost, 0,
+						first_card_color(attacker));
+				}
+			}
+
+			preset.puzzle_def.opponent.life = std::max(1, target_life);
+			break;
+		}
+
+		case AcademyLessonId::sagas_triggers:
+		{
+			const rules::CardDef* saga = nullptr;
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card) || !rules::is_saga(card))
+				{
+					continue;
+				}
+				const bool multi_ch = card.saga_chapters.size() >= 2;
+				const bool curr_multi = saga != nullptr && saga->saga_chapters.size() >= 2;
+				if (saga == nullptr ||
+					(multi_ch && !curr_multi) ||
+					(multi_ch == curr_multi && card.cost.total() < saga->cost.total()))
+				{
+					saga = &card;
+				}
+			}
+
+			const rules::CardDef* trig_creature = nullptr;
+			for (const rules::CardDef& card : cards)
+			{
+				if (!is_clean_attacker(card) || card.triggers.empty())
+				{
+					continue;
+				}
+				if (trig_creature == nullptr || card.cost.total() < trig_creature->cost.total())
+				{
+					trig_creature = &card;
+				}
+			}
+
+			const rules::CardDef* body = (trig_creature != nullptr) ? trig_creature : attacker;
+			preset.puzzle_def.player.battlefield.push_back(
+				world::PuzzlePermanentSetup{ body->id });
+			push_featured_unique(preset.featured_card_ids, body);
+
+			if (saga != nullptr)
+			{
+				world::PuzzlePermanentSetup saga_perm;
+				saga_perm.card_id = saga->id;
+				saga_perm.saga_lore_counters = 1;
+				preset.puzzle_def.player.battlefield.push_back(std::move(saga_perm));
+				preset.puzzle_def.player.hand.push_back(saga->id);
+				add_lands_for_mana_cost(
+					preset.puzzle_def.player, cards, saga->cost, 0,
+					first_card_color(saga));
+				push_featured_unique(preset.featured_card_ids, saga);
+			}
+			else
+			{
+				preset.used_fallback = true;
+				if (trig_creature != nullptr)
+				{
+					preset.fallback_note =
+						"Pack lacks Saga cards; practicing triggered-ability combat instead.";
+					preset.puzzle_def.player.hand.push_back(trig_creature->id);
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, trig_creature->cost, 0,
+						first_card_color(trig_creature));
+				}
+				else
+				{
+					preset.fallback_note =
+						"Pack lacks Saga and triggered cards; practicing basic combat instead.";
+					add_lands_for_mana_cost(
+						preset.puzzle_def.player, cards, attacker->cost, 0,
+						first_card_color(attacker));
+				}
+			}
+
+			preset.puzzle_def.opponent.life = std::max(2, body->power);
+			break;
+		}
+		}
+
+		sync_preset_spec(pack, preset);
+		return preset;
+	}
+
+	std::optional<AcademyLessonPreset> build_academy_lesson(
+		const world::PackData& pack,
+		std::string_view lesson_id)
+	{
+		const std::optional<AcademyLessonId> id = parse_academy_lesson_id(lesson_id);
+		if (!id.has_value())
+		{
+			return std::nullopt;
+		}
+		return build_academy_lesson(pack, *id);
+	}
+
+	std::vector<AcademyLessonPreset> build_all_academy_lessons(
+		const world::PackData& pack)
+	{
+		std::vector<AcademyLessonPreset> out;
+		const auto& ids = all_academy_lesson_ids();
+		out.reserve(ids.size());
+		for (const AcademyLessonId id : ids)
+		{
+			out.push_back(build_academy_lesson(pack, id));
+		}
+		return out;
+	}
+
+	rules::MatchState create_academy_lesson_match(
+		const world::PackData& pack,
+		AcademyLessonId id,
+		AcademyLessonPreset& out_preset)
+	{
+		out_preset = build_academy_lesson(pack, id);
+		const rules::CardCatalog catalog(pack.cards);
+		return rules::create_puzzle_match(out_preset.spec, catalog);
+	}
+
+	std::string academy_lesson_hint_for_state(
+		AcademyLessonId id,
+		const AcademyLessonPreset& preset,
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		bool targeting,
+		bool has_selected_hand)
+	{
+		if (rules::match_over(match) || targeting || match.phase == rules::Phase::mulligan ||
+			match.priority_player != 0)
+		{
+			return tutorial_hint_for_state(match, catalog, targeting, has_selected_hand);
+		}
+
+		const auto& hand = match.players[0].hand;
+		switch (id)
+		{
+		case AcademyLessonId::basics_combat:
+			break;
+
+		case AcademyLessonId::stack_instants:
+			if (!match.stack.empty())
+			{
+				if (player_has_castable_spell(match, catalog, 0, true))
+				{
+					return "Cast your instant before RESOLVE!";
+				}
+				return "Last spell acts first - tap RESOLVE";
+			}
+			if (preset.goal == rules::PuzzleGoal::survive)
+			{
+				return "Spell resolved! Tap PASS to survive";
+			}
+			break;
+
+		case AcademyLessonId::equipment_auras:
+			for (std::size_t i = 0; i < hand.size(); ++i)
+			{
+				const rules::CardDef* def = catalog.find(hand[i]);
+				if (def != nullptr && def->is_aura &&
+					rules::can_cast_card(match, catalog, 0, i))
+				{
+					return "Cast your Aura onto your creature!";
+				}
+			}
+			for (const rules::Permanent& equip : match.battlefield)
+			{
+				if (equip.controller != 0 || equip.attached_to != 0)
+				{
+					continue;
+				}
+				const rules::CardDef* equip_def = catalog.find(equip.card_id);
+				if (equip_def == nullptr || !equip_def->is_equipment)
+				{
+					continue;
+				}
+				for (const rules::Permanent& target : match.battlefield)
+				{
+					if (target.controller != 0)
+					{
+						continue;
+					}
+					if (rules::can_activate_equip(
+							match, catalog, 0, equip.instance_id, target.instance_id))
+					{
+						return "Tap Equipment to Equip your creature!";
+					}
+				}
+			}
+			break;
+
+		case AcademyLessonId::modal_cycling:
+			for (std::size_t i = 0; i < hand.size(); ++i)
+			{
+				const rules::CardDef* def = catalog.find(hand[i]);
+				if (def != nullptr && def->modal_options.size() >= 2 &&
+					rules::can_cast_card(match, catalog, 0, i))
+				{
+					return "Cast modal spell & pick lethal mode!";
+				}
+			}
+			for (std::size_t i = 0; i < hand.size(); ++i)
+			{
+				const rules::CardDef* def = catalog.find(hand[i]);
+				if (def != nullptr && def->cycling_cost.has_value() &&
+					rules::can_cycle_card(match, catalog, 0, i))
+				{
+					return "Cycle card for a fresh draw!";
+				}
+			}
+			break;
+
+		case AcademyLessonId::graveyard_flashback:
+			for (std::size_t i = 0; i < match.players[0].graveyard.size(); ++i)
+			{
+				const rules::CardDef* def = catalog.find(match.players[0].graveyard[i]);
+				if (def != nullptr && def->flashback_cost.has_value() &&
+					rules::can_cast_flashback(match, catalog, 0, i))
+				{
+					return "Open Graveyard to cast Flashback!";
+				}
+			}
+			break;
+
+		case AcademyLessonId::sagas_triggers:
+			for (std::size_t i = 0; i < hand.size(); ++i)
+			{
+				const rules::CardDef* def = catalog.find(hand[i]);
+				if (def != nullptr && rules::is_saga(*def) &&
+					rules::can_cast_card(match, catalog, 0, i))
+				{
+					return "Cast Saga to trigger chapter 1!";
+				}
+			}
+			for (const rules::Permanent& perm : match.battlefield)
+			{
+				if (perm.controller != 0)
+				{
+					continue;
+				}
+				const rules::CardDef* def = catalog.find(perm.card_id);
+				if (def != nullptr && rules::is_saga(*def) &&
+					perm.saga_lore_counters < static_cast<int>(def->saga_chapters.size()))
+				{
+					return "Advance turn to trigger next chapter!";
+				}
+			}
+			break;
+		}
+
+		return tutorial_hint_for_state(match, catalog, targeting, has_selected_hand);
 	}
 
 	TutorialDuelSetup build_tutorial_setup(const world::PackData& pack)

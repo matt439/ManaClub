@@ -136,6 +136,24 @@ namespace manaclub::game
 			{ 7, 1 },
 		}};
 
+		constexpr std::array<GridPos, 6> hub_scout_slots = {{
+			{ 3, 3 },
+			{ 3, 6 },
+			{ 3, 2 },
+			{ 2, 3 },
+			{ 3, 5 },
+			{ 2, 2 },
+		}};
+
+		constexpr std::array<GridPos, 6> hub_trader_slots = {{
+			{ 5, 3 },
+			{ 5, 6 },
+			{ 5, 2 },
+			{ 6, 3 },
+			{ 5, 5 },
+			{ 6, 2 },
+		}};
+
 		constexpr std::array<GridPos, 4> bfs_dirs = {{
 			{ 0, -1 }, // up
 			{ 0, 1 },  // down
@@ -535,6 +553,20 @@ namespace manaclub::game
 					return false;
 				}
 			}
+			for (const RoomVisitorPlacement& visitor : room.visitors)
+			{
+				if (!has_visited_neighbor(visited, visitor.pos))
+				{
+					return false;
+				}
+			}
+			for (const RoomStation& station : room.stations)
+			{
+				if (!has_visited_neighbor(visited, station.pos))
+				{
+					return false;
+				}
+			}
 			if (in_room_bounds(room.plinth_pos) &&
 				!has_visited_neighbor(visited, room.plinth_pos))
 			{
@@ -554,6 +586,186 @@ namespace manaclub::game
 				}
 			}
 			return true;
+		}
+
+		bool can_place_actor_preserving_reachability(const ClubRoom& room, GridPos pos) noexcept
+		{
+			if (!in_room_bounds(pos) || is_core_reserved(room, pos))
+			{
+				return false;
+			}
+			if (!is_walkable(room, pos))
+			{
+				return false;
+			}
+			if (!in_room_bounds(room.spawn) || room.spawn == pos)
+			{
+				return false;
+			}
+
+			std::array<bool, tile_count> visited{};
+			std::queue<GridPos> frontier;
+			visited[cell_index(room.spawn)] = true;
+			frontier.push(room.spawn);
+
+			while (!frontier.empty())
+			{
+				const GridPos cur = frontier.front();
+				frontier.pop();
+				for (const GridPos delta : bfs_dirs)
+				{
+					const GridPos next{ cur.x + delta.x, cur.y + delta.y };
+					if (!in_room_bounds(next) || next == pos)
+					{
+						continue;
+					}
+					const std::size_t idx = cell_index(next);
+					if (visited[idx] || !is_walkable(room, next))
+					{
+						continue;
+					}
+					visited[idx] = true;
+					frontier.push(next);
+				}
+			}
+
+			if (!has_visited_neighbor(visited, pos))
+			{
+				return false;
+			}
+			for (const RoomNpcPlacement& npc : room.npcs)
+			{
+				if (!has_visited_neighbor(visited, npc.pos))
+				{
+					return false;
+				}
+			}
+			for (const RoomVisitorPlacement& visitor : room.visitors)
+			{
+				if (!has_visited_neighbor(visited, visitor.pos))
+				{
+					return false;
+				}
+			}
+			for (const RoomStation& station : room.stations)
+			{
+				if (!has_visited_neighbor(visited, station.pos))
+				{
+					return false;
+				}
+			}
+			if (in_room_bounds(room.plinth_pos) &&
+				!has_visited_neighbor(visited, room.plinth_pos))
+			{
+				return false;
+			}
+			for (int y = 0; y < overworld_room_height; ++y)
+			{
+				for (int x = 0; x < overworld_room_width; ++x)
+				{
+					const GridPos p{ x, y };
+					if (room.tiles[cell_index(p)] == RoomTile::door &&
+						!visited[cell_index(p)] &&
+						!has_visited_neighbor(visited, p))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
+		bool npc_has_secret_gate(const world::NpcDef& npc) noexcept
+		{
+			return npc.unlock_condition.has_value() &&
+				(npc.unlock_condition->has_requirements() ||
+				 npc.unlock_condition->hidden_until_unlocked);
+		}
+
+		const char* default_club_prop_title(world::ClubPropKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case world::ClubPropKind::bookshelf: return "Bookshelf";
+			case world::ClubPropKind::chalkboard: return "Chalkboard";
+			case world::ClubPropKind::brazier: return "Brazier";
+			case world::ClubPropKind::banner: return "Club Banner";
+			case world::ClubPropKind::trophy_case: return "Trophy Case";
+			case world::ClubPropKind::desk: return "Club Desk";
+			case world::ClubPropKind::plant: return "Potted Plant";
+			case world::ClubPropKind::sign: return "Club Sign";
+			}
+			return "Club Prop";
+		}
+
+		std::string build_modifiers_description(rules::ModifierFlags mods)
+		{
+			std::string out;
+			for (const world::ModifierInfo& info : world::all_modifier_flags())
+			{
+				if (!info.flag.has_value() || !mods.has(*info.flag))
+				{
+					continue;
+				}
+				if (!out.empty())
+				{
+					out += " | ";
+				}
+				out += info.description;
+			}
+			return out;
+		}
+
+		void add_authored_club_props(
+			ClubRoom& room,
+			const world::ClubDef& club,
+			bool& out_has_sign,
+			bool& out_has_bookshelf)
+		{
+			for (const world::ClubProp& prop : club.props)
+			{
+				const GridPos pos{ prop.x, prop.y };
+				if (!in_room_bounds(pos))
+				{
+					continue;
+				}
+				const RoomTile tile = tile_at(room, pos);
+				if (tile == RoomTile::door ||
+					npc_at(room, pos) != nullptr ||
+					visitor_at(room, pos) != nullptr ||
+					prop_at(room, pos) != nullptr)
+				{
+					continue;
+				}
+
+				const bool tile_open = is_tile_walkable(tile);
+				const bool blocks = prop.solid && tile_open && can_place_blocking_prop(room, pos);
+				const std::string title = prop.label.empty()
+					? std::string(default_club_prop_title(prop.kind))
+					: prop.label;
+				const bool inspectable = !prop.tip_line.empty() || !prop.label.empty();
+
+				RoomProp rp;
+				rp.kind = map_club_prop_kind(prop.kind);
+				rp.pos = pos;
+				rp.title = title;
+				rp.text = prop.tip_line;
+				rp.blocks_movement = blocks;
+				rp.inspectable = inspectable;
+				rp.id = prop.id;
+				rp.sprite_key = prop.sprite_key;
+				rp.club_prop_kind = prop.kind;
+				room.props.push_back(std::move(rp));
+
+				if (prop.kind == world::ClubPropKind::sign)
+				{
+					out_has_sign = true;
+				}
+				else if (prop.kind == world::ClubPropKind::bookshelf)
+				{
+					out_has_bookshelf = true;
+				}
+			}
 		}
 
 		bool has_prop_at(const ClubRoom& room, GridPos pos) noexcept
@@ -637,7 +849,9 @@ namespace manaclub::game
 			}
 		}
 
-		std::string build_club_signpost_text(const world::ClubDef& club)
+		std::string build_club_signpost_text(
+			const world::ClubDef& club,
+			int master_league_tier)
 		{
 			std::string text = club.name;
 			if (!club.badge_name.empty())
@@ -648,13 +862,34 @@ namespace manaclub::game
 			{
 				text += " (" + std::to_string(club.required_badges) + " badges req.)";
 			}
-			if (club.modifier != rules::DuelModifier::none)
+			const rules::ModifierFlags mods =
+				world::effective_club_modifiers(club, master_league_tier);
+			if (!mods.empty())
 			{
-				const world::ModifierInfo& mod = world::modifier_info(club.modifier);
-				text += " | Rules: " + mod.label;
+				text += " | Rules: " + world::format_modifiers_label(mods);
 			}
 			return text;
 		}
+	}
+
+	RoomPropKind map_club_prop_kind(world::ClubPropKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case world::ClubPropKind::bookshelf:
+		case world::ClubPropKind::trophy_case:
+			return RoomPropKind::bookshelf;
+		case world::ClubPropKind::chalkboard:
+			return RoomPropKind::rule_board;
+		case world::ClubPropKind::banner:
+			return RoomPropKind::banner;
+		case world::ClubPropKind::brazier:
+		case world::ClubPropKind::desk:
+		case world::ClubPropKind::plant:
+		case world::ClubPropKind::sign:
+			return RoomPropKind::signpost;
+		}
+		return RoomPropKind::signpost;
 	}
 
 	std::string_view to_string(RoomPropKind kind) noexcept
@@ -709,6 +944,18 @@ namespace manaclub::game
 			if (npc.pos == pos)
 			{
 				return &npc;
+			}
+		}
+		return nullptr;
+	}
+
+	const RoomVisitorPlacement* visitor_at(const ClubRoom& room, GridPos pos) noexcept
+	{
+		for (const RoomVisitorPlacement& visitor : room.visitors)
+		{
+			if (visitor.pos == pos)
+			{
+				return &visitor;
 			}
 		}
 		return nullptr;
@@ -770,6 +1017,10 @@ namespace manaclub::game
 			return false;
 		}
 		if (blocking_prop_at(room, pos) != nullptr)
+		{
+			return false;
+		}
+		if (visitor_at(room, pos) != nullptr)
 		{
 			return false;
 		}
@@ -982,31 +1233,58 @@ namespace manaclub::game
 		room.badge_earned = world::has_club_badge(save, club.id);
 		room.is_champion = club.is_champion;
 
-		// Identify the featured leader/champion NPC for the plinth dais (or first custom slot).
-		std::optional<std::size_t> boss_index;
-		for (std::size_t i = 0; i < club.npcs.size(); ++i)
-		{
-			if (club.npcs[i].role == world::NpcRole::champion)
-			{
-				boss_index = i;
-				break;
-			}
-		}
-		if (!boss_index.has_value())
+		// Identify the featured visible non-secret leader/champion NPC for the plinth dais.
+		// Hidden or gated secret challengers never displace the club's primary boss slot.
+		auto find_boss = [&](bool allow_secret) -> std::optional<std::size_t>
 		{
 			for (std::size_t i = 0; i < club.npcs.size(); ++i)
 			{
-				if (club.npcs[i].role == world::NpcRole::leader)
+				const world::NpcDef& npc = club.npcs[i];
+				if (!world::is_npc_visible(save, pack, club.id, npc.id))
 				{
-					boss_index = i;
-					break;
+					continue;
+				}
+				if (!allow_secret && npc_has_secret_gate(npc))
+				{
+					continue;
+				}
+				if (npc.role == world::NpcRole::champion)
+				{
+					return i;
 				}
 			}
+			for (std::size_t i = 0; i < club.npcs.size(); ++i)
+			{
+				const world::NpcDef& npc = club.npcs[i];
+				if (!world::is_npc_visible(save, pack, club.id, npc.id))
+				{
+					continue;
+				}
+				if (!allow_secret && npc_has_secret_gate(npc))
+				{
+					continue;
+				}
+				if (npc.role == world::NpcRole::leader)
+				{
+					return i;
+				}
+			}
+			return std::nullopt;
+		};
+		std::optional<std::size_t> boss_index = find_boss(false);
+		if (!boss_index.has_value())
+		{
+			boss_index = find_boss(true);
 		}
+
+		const std::uint64_t ambient_base_seed =
+			static_cast<std::uint64_t>(std::max(0, save.wins) +
+				std::max(0, save.losses) + std::max(0, save.draws));
 
 		auto make_placement = [&](std::size_t idx, GridPos pos, FacingDir facing) -> RoomNpcPlacement
 		{
 			const world::NpcDef& npc = club.npcs[idx];
+			const bool is_secret = npc_has_secret_gate(npc);
 			RoomNpcPlacement p;
 			p.npc_index = idx;
 			p.pos = pos;
@@ -1015,6 +1293,14 @@ namespace manaclub::game
 			p.unlocked = room.club_unlocked &&
 				world::is_npc_unlocked(save, pack, club.id, npc.id);
 			p.defeated = world::is_npc_defeated(save, npc.id);
+			p.is_secret = is_secret;
+			p.pulse_alert = is_secret && p.unlocked && !p.defeated;
+			if (!npc.ambient_lines.empty())
+			{
+				const std::uint64_t seed =
+					ambient_base_seed ^ static_cast<std::uint64_t>(fnv1a_hash(npc.id));
+				p.ambient_line = std::string(world::pick_npc_ambient_line(npc, seed));
+			}
 			return p;
 		};
 
@@ -1081,14 +1367,51 @@ namespace manaclub::game
 			}
 		}
 
+		// Place non-secret visible club members first so secret NPCs use secret_slot cleanly.
 		for (std::size_t i = 0; i < club.npcs.size(); ++i)
 		{
 			if (boss_index.has_value() && i == *boss_index)
 			{
 				continue;
 			}
+			const world::NpcDef& npc = club.npcs[i];
+			if (!world::is_npc_visible(save, pack, club.id, npc.id) || npc_has_secret_gate(npc))
+			{
+				continue;
+			}
 			if (const std::optional<CandidateSlot> slot = claim_next_slot(false);
 				slot.has_value())
+			{
+				room.npcs.push_back(make_placement(i, slot->pos, slot->facing));
+			}
+		}
+
+		// Place visible secret challengers (preferring authored secret_slot when reachable).
+		for (std::size_t i = 0; i < club.npcs.size(); ++i)
+		{
+			if (boss_index.has_value() && i == *boss_index)
+			{
+				continue;
+			}
+			const world::NpcDef& npc = club.npcs[i];
+			if (!world::is_npc_visible(save, pack, club.id, npc.id) || !npc_has_secret_gate(npc))
+			{
+				continue;
+			}
+			std::optional<CandidateSlot> slot;
+			if (npc.secret_slot.has_value())
+			{
+				const GridPos candidate{ npc.secret_slot->x, npc.secret_slot->y };
+				if (can_place_actor_preserving_reachability(room, candidate))
+				{
+					slot = CandidateSlot{ candidate, to_game_facing(npc.secret_slot->facing) };
+				}
+			}
+			if (!slot.has_value())
+			{
+				slot = claim_next_slot(false);
+			}
+			if (slot.has_value())
 			{
 				room.npcs.push_back(make_placement(i, slot->pos, slot->facing));
 			}
@@ -1132,12 +1455,19 @@ namespace manaclub::game
 		const std::string banner_title = club.badge_name.empty() ? club.name : club.badge_name;
 		add_wall_banner_props(room, banner_title, club.name + " banner.");
 
-		// 3. Auto-place inspectable rule board in modifier clubs.
-		if (club.modifier != rules::DuelModifier::none)
+		// 2b. Additive pack-authored ClubDef::props lore props.
+		bool has_authored_sign = false;
+		bool has_authored_bookshelf = false;
+		add_authored_club_props(room, club, has_authored_sign, has_authored_bookshelf);
+
+		// 3. Auto-place inspectable rule board in modifier clubs (including Master League overrides).
+		const rules::ModifierFlags effective_mods =
+			world::effective_club_modifiers(club, save.master_league_tier);
+		if (!effective_mods.empty())
 		{
-			const world::ModifierInfo& mod = world::modifier_info(club.modifier);
-			const std::string title = mod.label + " Rules";
-			const std::string text = "[" + mod.short_tag + "] " + mod.description;
+			const std::string title = world::format_modifiers_label(effective_mods) + " Rules";
+			const std::string desc = build_modifiers_description(effective_mods);
+			const std::string text = "[" + world::format_modifiers_short(effective_mods) + "] " + desc;
 
 			if (const std::optional<GridPos> pos =
 				pick_blocking_prop_spot(room, rule_board_slots.data(), rule_board_slots.size());
@@ -1182,7 +1512,7 @@ namespace manaclub::game
 		}
 
 		// 4. Signpost props on custom 'S' tiles, or a single entrance signpost.
-		const std::string sign_text = build_club_signpost_text(club);
+		const std::string sign_text = build_club_signpost_text(club, save.master_league_tier);
 		if (!custom_station_markers.empty())
 		{
 			for (const GridPos marker : custom_station_markers)
@@ -1202,7 +1532,7 @@ namespace manaclub::game
 				});
 			}
 		}
-		else
+		else if (!has_authored_sign)
 		{
 			for (const GridPos pos : signpost_slots)
 			{
@@ -1222,39 +1552,42 @@ namespace manaclub::game
 		}
 
 		// 5. Bookshelf prop on a spare back corner (or wall-recessed fallback).
-		bool shelf_placed = false;
-		for (const GridPos pos : bookshelf_slots)
+		if (!has_authored_bookshelf)
 		{
-			if (tile_at(room, pos) == RoomTile::floor && can_place_blocking_prop(room, pos))
+			bool shelf_placed = false;
+			for (const GridPos pos : bookshelf_slots)
 			{
-				room.props.push_back(RoomProp{
-					RoomPropKind::bookshelf,
-					pos,
-					"Club Archive",
-					"Rulebooks, strategy notes, and match logs.",
-					true,
-					true,
-				});
-				shelf_placed = true;
-				break;
-			}
-		}
-		if (!shelf_placed)
-		{
-			const std::array<GridPos, 2> wall_shelves = {{ { 1, 0 }, { 7, 0 } }};
-			for (const GridPos pos : wall_shelves)
-			{
-				if (tile_at(room, pos) == RoomTile::wall && !has_prop_at(room, pos))
+				if (tile_at(room, pos) == RoomTile::floor && can_place_blocking_prop(room, pos))
 				{
 					room.props.push_back(RoomProp{
 						RoomPropKind::bookshelf,
 						pos,
 						"Club Archive",
 						"Rulebooks, strategy notes, and match logs.",
-						false,
+						true,
 						true,
 					});
+					shelf_placed = true;
 					break;
+				}
+			}
+			if (!shelf_placed)
+			{
+				const std::array<GridPos, 2> wall_shelves = {{ { 1, 0 }, { 7, 0 } }};
+				for (const GridPos pos : wall_shelves)
+				{
+					if (tile_at(room, pos) == RoomTile::wall && !has_prop_at(room, pos))
+					{
+						room.props.push_back(RoomProp{
+							RoomPropKind::bookshelf,
+							pos,
+							"Club Archive",
+							"Rulebooks, strategy notes, and match logs.",
+							false,
+							true,
+						});
+						break;
+					}
 				}
 			}
 		}
@@ -1339,7 +1672,73 @@ namespace manaclub::game
 			true,
 		});
 
-		(void)pack;
+		// Place deterministic Hub visitors (Club Scout & Rotating Card Trader) on
+		// clean reachable floor tiles that avoid overlapping stations or doors.
+		const std::vector<world::HubVisitorDef> visitors = world::build_hub_visitors(save, pack);
+		const world::HubTraderOffer trader_offer = world::current_hub_trader_offer(save, pack);
+		const int claimable_bounties = world::claimable_bounty_count(save.active_bounties);
+
+		auto pick_visitor_pos = [&](const world::HubVisitorDef& v) -> std::optional<GridPos>
+		{
+			const GridPos authored{ v.x, v.y };
+			if (can_place_actor_preserving_reachability(room, authored))
+			{
+				return authored;
+			}
+			const auto& preferred = (v.kind == world::HubVisitorKind::club_scout)
+				? hub_scout_slots
+				: hub_trader_slots;
+			for (const GridPos candidate : preferred)
+			{
+				if (can_place_actor_preserving_reachability(room, candidate))
+				{
+					return candidate;
+				}
+			}
+			for (int y = 1; y < overworld_room_height - 1; ++y)
+			{
+				for (int x = 1; x < overworld_room_width - 1; ++x)
+				{
+					const GridPos candidate{ x, y };
+					if (can_place_actor_preserving_reachability(room, candidate))
+					{
+						return candidate;
+					}
+				}
+			}
+			return std::nullopt;
+		};
+
+		for (const world::HubVisitorDef& v : visitors)
+		{
+			const std::optional<GridPos> pos = pick_visitor_pos(v);
+			if (!pos.has_value())
+			{
+				continue;
+			}
+			RoomVisitorPlacement placed;
+			placed.id = v.id;
+			placed.kind = v.kind;
+			placed.name = v.name;
+			placed.title = v.title;
+			placed.portrait = v.portrait;
+			placed.pos = *pos;
+			placed.facing = to_game_facing(v.facing);
+			placed.greeting = v.greeting;
+			placed.tip_line = v.tip_line;
+			if (v.kind == world::HubVisitorKind::card_trader)
+			{
+				placed.trader_offer = trader_offer;
+				placed.pulse_alert = trader_offer.available;
+			}
+			else if (v.kind == world::HubVisitorKind::club_scout)
+			{
+				placed.pulse_alert = (claimable_bounties > 0) ||
+					(save.champion_defeated && save.master_league_tier == 0);
+			}
+			room.visitors.push_back(std::move(placed));
+		}
+
 		return room;
 	}
 

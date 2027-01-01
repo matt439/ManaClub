@@ -11,7 +11,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -91,7 +90,6 @@ namespace manaclub::game
 		int modal_focus_ = 0; // 0 = DUEL, 1 = BACK, 2 = REMATCH
 		std::size_t focus_index_ = 0;
 		std::string modal_wrapped_greeting_;
-		std::set<std::string> last_lost_opponent_ids_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

@@ -1192,8 +1192,7 @@ namespace manaclub::game
 			{
 				return actor;
 			}
-			bool lost_last =
-				this->last_lost_opponent_ids_.find(arc->id) != this->last_lost_opponent_ids_.end();
+			bool lost_last = (this->session_->get_last_lost_npc_id() == arc->id);
 			if (const auto it = save.rival_stage_progress.find(arc->id);
 				it != save.rival_stage_progress.end())
 			{
@@ -1231,8 +1230,7 @@ namespace manaclub::game
 			return actor;
 		}
 		const auto& npc = club.npcs[placement.npc_index];
-		const bool lost_last =
-			this->last_lost_opponent_ids_.find(npc.id) != this->last_lost_opponent_ids_.end();
+		const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
 		const world::DialogueContext ctx =
 			world::build_dialogue_context(save, pack, club.id, npc.id, false, lost_last);
 
@@ -1977,14 +1975,6 @@ namespace manaclub::game
 			seed,
 			[this, club_id, opp_id, is_rival, rematch_mode](int outcome) -> world::DuelRewardSummary
 			{
-				if (outcome < 0)
-				{
-					this->last_lost_opponent_ids_.insert(opp_id);
-				}
-				else if (outcome > 0)
-				{
-					this->last_lost_opponent_ids_.erase(opp_id);
-				}
 				const world::DuelRewardSummary reward = is_rival
 					? world::apply_rival_duel_result(
 						this->session_->save,
@@ -2492,8 +2482,7 @@ namespace manaclub::game
 				const auto& club = this->session_->pack.clubs[this->club_index_];
 				const auto& npc = club.npcs[*this->dialogue_npc_index_];
 				this->dialogue_rematch_mode_ = !this->dialogue_rematch_mode_;
-				const bool lost_last =
-					this->last_lost_opponent_ids_.find(npc.id) != this->last_lost_opponent_ids_.end();
+				const bool lost_last = (this->session_->get_last_lost_npc_id() == npc.id);
 				const world::DialogueContext ctx = world::build_dialogue_context(
 					this->session_->save,
 					this->session_->pack,

@@ -1675,7 +1675,7 @@ namespace manaclub::game
 				}
 				if (lines == 2)
 				{
-					const std::string_view line = wrapped.substr(pos, nl - pos);
+					const std::string_view line = std::string_view(wrapped).substr(pos, nl - pos);
 					const std::string trimmed = trim_utf8(line);
 					const bool has_more = (nl + 1u < wrapped.size());
 					const bool ends_dots = trimmed.size() >= 2u &&

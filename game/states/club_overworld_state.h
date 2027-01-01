@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -160,7 +159,6 @@ namespace manaclub::game
 		std::size_t map_page_ = 0;
 		std::size_t map_focus_ = 0; // 0 = Hub, 1..vis_clubs = clubs on current page
 		std::optional<std::size_t> pending_sync_club_index_;
-		std::set<std::string> last_lost_opponent_ids_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

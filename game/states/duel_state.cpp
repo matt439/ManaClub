@@ -9046,8 +9046,18 @@ namespace manaclub::game
 		}
 		else if (this->tutorial_mode_ && this->match_.phase != rules::Phase::mulligan)
 		{
-			vc.tutorial_hint = tutorial_hint_for_state(
-				this->match_, this->catalog_, vc.is_targeting, this->selected_hand_index_.has_value());
+			vc.tutorial_hint = this->session_
+				? tutorial_hint_for_pack(
+					this->session_->pack,
+					this->match_,
+					this->catalog_,
+					vc.is_targeting,
+					this->selected_hand_index_.has_value())
+				: tutorial_hint_for_state(
+					this->match_,
+					this->catalog_,
+					vc.is_targeting,
+					this->selected_hand_index_.has_value());
 		}
 		else if (this->session_ && this->session_->save.casual_assist &&
 			this->match_.phase != rules::Phase::mulligan)
@@ -10446,8 +10456,18 @@ namespace manaclub::game
 
 			if (this->tutorial_mode_)
 			{
-				const std::string hint = tutorial_hint_for_state(
-					this->match_, this->catalog_, false, false);
+				const std::string hint = this->session_
+					? tutorial_hint_for_pack(
+						this->session_->pack,
+						this->match_,
+						this->catalog_,
+						false,
+						false)
+					: tutorial_hint_for_state(
+						this->match_,
+						this->catalog_,
+						false,
+						false);
 				draw_panel(list, ml.hint_rect, pal.accent, pal.bg, 1.0f);
 				draw_centered_text(list, resources, small_font, ml.hint_rect,
 					truncate_text(resources, small_font, hint, ml.hint_rect.width - 10.0f, cam_scale),

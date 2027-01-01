@@ -9,12 +9,21 @@ namespace manaclub::game
 {
 	inline constexpr std::size_t max_transfer_save_json_bytes = 1u * 1024u * 1024u;
 	inline constexpr std::size_t max_transfer_deck_code_bytes = 64u * 1024u;
+	inline constexpr std::size_t max_transfer_diagnostics_bytes = 2u * 1024u * 1024u;
 
 	// Exports save JSON text as a downloadable file (Web) or under
 	// <user_save_directory("ManaClub")>/backups/<filename> (Windows).
 	bool export_save_json_file(
 		const std::string& filename,
 		const std::string& json,
+		std::string* out_status = nullptr);
+
+	// Exports a plain-text diagnostics report as a downloadable file (Web,
+	// text/plain;charset=utf-8) or under <user_save_directory("ManaClub")>/logs/<filename>
+	// (desktop, sanitizing filename to a safe basename).
+	bool export_diagnostics_text_file(
+		const std::string& filename,
+		const std::string& text,
 		std::string* out_status = nullptr);
 
 	// Begins an import flow (Web file/modal picker) or immediately loads the

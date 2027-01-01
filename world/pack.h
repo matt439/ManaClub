@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@ namespace manaclub::world
 	inline constexpr std::size_t max_deck_code_length = 8192;
 	inline constexpr std::size_t max_deck_code_payload_bytes = 4096;
 	inline constexpr std::size_t max_slug_length = 64;
+	inline constexpr std::size_t max_tutorial_hint_length = 46;
 
 	enum class PackDiagnosticSeverity : std::uint8_t
 	{
@@ -186,6 +188,29 @@ namespace manaclub::world
 		int rare = 220;
 	};
 
+	struct TutorialHintRule
+	{
+		std::optional<rules::Phase> phase;
+		std::optional<int> min_turn;
+		std::optional<int> max_turn;
+		std::optional<bool> targeting;
+		std::optional<bool> has_selected_hand;
+		std::optional<bool> stack_nonempty;
+		std::optional<bool> has_playable_land;
+		std::optional<bool> has_castable_spell;
+		std::optional<bool> has_attackers;
+		std::string text; // max 46 chars for portrait canvas readability
+	};
+
+	struct TutorialDef
+	{
+		std::uint64_t seed = 1001;
+		NpcDef tutor_npc;
+		PuzzleSideSetup player;
+		PuzzleSideSetup opponent;
+		std::vector<TutorialHintRule> hints;
+	};
+
 	struct PackData
 	{
 		std::string id;
@@ -219,6 +244,8 @@ namespace manaclub::world
 		std::vector<BountyTemplateDef> pack_bounties;
 		std::vector<QuestDef> quests;
 		std::vector<RivalArcDef> rival_arcs;
+		bool has_tutorial = false;
+		TutorialDef tutorial;
 		std::string author;
 		std::string version;
 		std::string description;
@@ -244,6 +271,18 @@ namespace manaclub::world
 	const LimitedCubeDef* find_limited_cube(const PackData& pack, std::string_view cube_id) noexcept;
 	const QuestDef* find_quest(const PackData& pack, std::string_view quest_id) noexcept;
 	const RivalArcDef* find_rival_arc(const PackData& pack, std::string_view rival_id) noexcept;
+	// Returns the first matching declarative hint rule text from `tutorial.hints`,
+	// or std::nullopt when no rule matches.
+	std::optional<std::string_view> match_tutorial_hint(
+		const TutorialDef& tutorial,
+		rules::Phase phase,
+		int turn_number,
+		bool targeting,
+		bool has_selected_hand,
+		bool stack_nonempty,
+		bool has_playable_land,
+		bool has_castable_spell,
+		bool has_attackers) noexcept;
 	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept;
 	std::vector<std::string> expand_deck(const DeckDef& deck);
 

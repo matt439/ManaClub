@@ -1,0 +1,152 @@
+{
+  "seed": 1001,
+  "tutor_npc": {
+    "id": "tutorial_coach_rowan",
+    "name": "Coach Rowan",
+    "title": "Club Tutor",
+    "role": "member",
+    "portrait": "npc_rowan",
+    "ai_tier": "rookie",
+    "greeting": "Welcome! Let's practice lands, spells, and combat.",
+    "victory_line": "Sharp duel! You're ready for Founders Hall.",
+    "defeat_line": "Nice try! Replay the tutorial anytime."
+  },
+  "player": {
+    "life": 20,
+    "hand": [
+      "demo_mountain",
+      "demo_spark_runner",
+      "demo_rally_guard",
+      "demo_cinder_bolt",
+      "demo_muster_banner"
+    ],
+    "battlefield": [
+      {
+        "card_id": "demo_plains"
+      },
+      {
+        "card_id": "demo_ward_guard"
+      }
+    ],
+    "graveyard": [],
+    "library": [
+      "demo_plains",
+      "demo_mountain",
+      "demo_ward_guard",
+      "demo_spark_runner",
+      "demo_plains",
+      "demo_cinder_bolt",
+      "demo_mountain",
+      "demo_muster_banner",
+      "demo_rally_guard",
+      "demo_plains",
+      "demo_spark_runner",
+      "demo_mountain"
+    ]
+  },
+  "opponent": {
+    "life": 10,
+    "hand": [
+      "demo_forest",
+      "demo_sapling_tender",
+      "demo_briar_surge"
+    ],
+    "battlefield": [
+      {
+        "card_id": "demo_forest"
+      },
+      {
+        "card_id": "demo_sapling_tender"
+      }
+    ],
+    "graveyard": [],
+    "library": [
+      "demo_forest",
+      "demo_grove_stag",
+      "demo_sapling_tender",
+      "demo_forest",
+      "demo_briar_surge",
+      "demo_forest",
+      "demo_grove_stag",
+      "demo_sapling_tender",
+      "demo_forest",
+      "demo_briar_surge",
+      "demo_forest",
+      "demo_sapling_tender"
+    ]
+  },
+  "hints": [
+    {
+      "targeting": true,
+      "text": "Tap a glowing target to finish your spell."
+    },
+    {
+      "stack_nonempty": true,
+      "has_castable_spell": true,
+      "text": "Respond with an instant, or tap RESOLVE."
+    },
+    {
+      "stack_nonempty": true,
+      "has_castable_spell": false,
+      "text": "Last spell resolves first. Tap RESOLVE."
+    },
+    {
+      "phase": "main_1",
+      "max_turn": 1,
+      "has_playable_land": true,
+      "has_selected_hand": false,
+      "text": "Tap a land twice to build your mana."
+    },
+    {
+      "phase": "main_1",
+      "has_playable_land": true,
+      "has_selected_hand": true,
+      "text": "Tap PLAY to place this land on board."
+    },
+    {
+      "phase": "main_1",
+      "has_playable_land": true,
+      "text": "Play one land per turn for extra mana."
+    },
+    {
+      "phase": "main_1",
+      "has_castable_spell": true,
+      "has_selected_hand": true,
+      "text": "Tap CAST to spend mana and play it."
+    },
+    {
+      "phase": "main_1",
+      "has_castable_spell": true,
+      "text": "Tap a glowing card to cast with mana."
+    },
+    {
+      "phase": "combat_attackers",
+      "has_attackers": true,
+      "text": "Tap ready units, then hit ATTACK."
+    },
+    {
+      "phase": "combat_attackers",
+      "has_attackers": false,
+      "text": "No attackers ready. Tap PASS to continue."
+    },
+    {
+      "phase": "combat_blockers",
+      "has_castable_spell": true,
+      "text": "Assign blockers or cast an instant now."
+    },
+    {
+      "phase": "combat_blockers",
+      "text": "Tap your blocker, then the attacker."
+    },
+    {
+      "phase": "main_2",
+      "has_playable_land": true,
+      "text": "Play a land before ending your turn."
+    },
+    {
+      "phase": "main_2",
+      "has_castable_spell": true,
+      "text": "Spend leftover mana to cast a spell."
+    }
+  ]
+}

@@ -5,7 +5,10 @@
 #include "rules/catalog.h"
 #include "rules/mana.h"
 #include "rules/match.h"
+#include "world/limited.h"
+#include "world/modifiers.h"
 #include "world/pack.h"
+#include "world/puzzle.h"
 
 #include <algorithm>
 #include <array>
@@ -19,17 +22,20 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <optional>
+#include <queue>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,13 +44,35 @@ namespace
 	constexpr int k_max_steps_per_game = 4000;
 	constexpr int k_max_games_per_pair = 1000000;
 	constexpr int k_max_threads = 1024;
+	constexpr int k_max_pods = 10000;
+	constexpr std::size_t k_default_puzzle_max_nodes = 10000;
+	constexpr std::size_t k_max_puzzle_max_nodes = 10000000;
+	constexpr int k_max_puzzle_opp_steps = 128;
 	constexpr std::size_t k_job_window_size = 8192;
 	constexpr double k_deck_outlier_low = 0.25;
 	constexpr double k_deck_outlier_high = 0.75;
+	constexpr double k_limited_color_dev_threshold = 0.06;
+	constexpr double k_limited_rarity_dev_threshold = 0.05;
+	constexpr std::int64_t k_limited_color_min_sample = 100;
+	constexpr std::int64_t k_limited_archetype_min_sample = 10;
 	constexpr std::int64_t k_card_min_sample = 10;
 	constexpr double k_card_iwd_outlier_threshold = 0.12;
 	constexpr double k_card_stranded_play_rate_threshold = 0.20;
 	constexpr std::size_t k_mana_curve_bins = 7; // 0, 1, 2, 3, 4, 5, 6+
+
+	enum class ToolMode : std::uint8_t
+	{
+		constructed,
+		limited,
+		puzzles,
+	};
+
+	enum class LimitedModeFormat : std::uint8_t
+	{
+		draft,
+		sealed,
+		both,
+	};
 
 	constexpr std::uint8_t k_card_flag_in_deck = 1u << 0;
 	constexpr std::uint8_t k_card_flag_opening_hand = 1u << 1;
@@ -62,6 +90,7 @@ namespace
 	struct CliOptions
 	{
 		std::string pack_dir;
+		ToolMode mode = ToolMode::constructed;
 		int games_per_pair = 4;
 		std::uint64_t seed = 1;
 		manaclub::rules::AiDifficulty tier = manaclub::rules::AiDifficulty::veteran;
@@ -74,6 +103,11 @@ namespace
 		std::optional<std::int64_t> max_timeouts;
 		std::optional<double> min_win_rate_pct;
 		std::optional<double> max_win_rate_pct;
+		LimitedModeFormat limited_format = LimitedModeFormat::both;
+		int pods = 4;
+		bool modifiers_requested = false;
+		std::vector<manaclub::rules::DuelModifier> modifiers;
+		std::size_t puzzle_max_nodes = k_default_puzzle_max_nodes;
 	};
 
 	struct CardIndex
@@ -382,10 +416,110 @@ namespace
 	{
 		std::cerr
 			<< "Usage: " << argv0
-			<< " --pack <dir> [--games N] [--seed S] [--tier rookie|veteran|master]"
+			<< " --pack <dir> [--mode constructed|limited|puzzles]"
+			<< " [--games N] [--seed S] [--tier rookie|veteran|master]"
 			<< " [--threads N] [--json] [--out <path>] [--html <path>]"
 			<< " [--baseline <prev.json>] [--max-timeouts N] [--fail-on-outlier]"
-			<< " [--min-win-rate <pct>] [--max-win-rate <pct>]\n";
+			<< " [--min-win-rate <pct>] [--max-win-rate <pct>]"
+			<< " [--modifiers <comma-list|all>]"
+			<< " [--limited-format draft|sealed|both] [--pods N]"
+			<< " [--puzzle-max-nodes N]\n";
+	}
+
+	ToolMode parse_tool_mode(std::string_view text)
+	{
+		if (text == "constructed") return ToolMode::constructed;
+		if (text == "limited") return ToolMode::limited;
+		if (text == "puzzles") return ToolMode::puzzles;
+		throw std::runtime_error(
+			"Invalid value for --mode: '" + std::string(text) +
+			"' (expected constructed, limited, or puzzles).");
+	}
+
+	LimitedModeFormat parse_limited_mode_format(std::string_view text)
+	{
+		if (text == "draft") return LimitedModeFormat::draft;
+		if (text == "sealed") return LimitedModeFormat::sealed;
+		if (text == "both") return LimitedModeFormat::both;
+		throw std::runtime_error(
+			"Invalid value for --limited-format: '" + std::string(text) +
+			"' (expected draft, sealed, or both).");
+	}
+
+	std::string_view to_string(LimitedModeFormat fmt) noexcept
+	{
+		switch (fmt)
+		{
+		case LimitedModeFormat::draft: return "draft";
+		case LimitedModeFormat::sealed: return "sealed";
+		case LimitedModeFormat::both: return "both";
+		}
+		return "both";
+	}
+
+	std::vector<manaclub::rules::DuelModifier> parse_modifiers_list(std::string_view text)
+	{
+		if (text.empty())
+		{
+			throw std::runtime_error("Option --modifiers requires a comma-separated list or 'all'.");
+		}
+		const auto& all = manaclub::world::all_modifiers();
+		std::vector<manaclub::rules::DuelModifier> out;
+		if (text == "all")
+		{
+			for (const manaclub::world::ModifierInfo& info : all)
+			{
+				if (info.modifier != manaclub::rules::DuelModifier::none)
+				{
+					out.push_back(info.modifier);
+				}
+			}
+			return out;
+		}
+
+		std::set<manaclub::rules::DuelModifier> seen;
+		std::size_t pos = 0;
+		while (pos <= text.size())
+		{
+			const std::size_t comma = text.find(',', pos);
+			const std::string_view raw = (comma == std::string_view::npos)
+				? text.substr(pos)
+				: text.substr(pos, comma - pos);
+			std::size_t start = 0;
+			std::size_t end = raw.size();
+			while (start < end && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+			while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+			const std::string_view token = raw.substr(start, end - start);
+			if (token.empty())
+			{
+				throw std::runtime_error(
+					"Empty modifier entry in --modifiers: '" + std::string(text) + "'.");
+			}
+			bool matched = false;
+			for (const manaclub::world::ModifierInfo& info : all)
+			{
+				if (info.id == token)
+				{
+					if (seen.insert(info.modifier).second)
+					{
+						out.push_back(info.modifier);
+					}
+					matched = true;
+					break;
+				}
+			}
+			if (!matched)
+			{
+				throw std::runtime_error(
+					"Unknown modifier '" + std::string(token) + "' in --modifiers.");
+			}
+			if (comma == std::string_view::npos)
+			{
+				break;
+			}
+			pos = comma + 1;
+		}
+		return out;
 	}
 
 	bool all_ascii_digits(std::string_view text) noexcept
@@ -513,6 +647,10 @@ namespace
 			{
 				opts.pack_dir = std::string(require_next("--pack"));
 			}
+			else if (arg == "--mode")
+			{
+				opts.mode = parse_tool_mode(require_next("--mode"));
+			}
 			else if (arg == "--games")
 			{
 				opts.games_per_pair = parse_positive_int(
@@ -578,6 +716,31 @@ namespace
 				opts.max_win_rate_pct = parse_percentage(
 					require_next("--max-win-rate"), "--max-win-rate");
 			}
+			else if (arg == "--limited-format")
+			{
+				opts.limited_format = parse_limited_mode_format(require_next("--limited-format"));
+			}
+			else if (arg == "--pods")
+			{
+				opts.pods = parse_positive_int(require_next("--pods"), "--pods", k_max_pods);
+			}
+			else if (arg == "--modifiers")
+			{
+				opts.modifiers_requested = true;
+				opts.modifiers = parse_modifiers_list(require_next("--modifiers"));
+			}
+			else if (arg == "--puzzle-max-nodes")
+			{
+				const std::uint64_t val = parse_u64(
+					require_next("--puzzle-max-nodes"), "--puzzle-max-nodes");
+				if (val == 0 || val > static_cast<std::uint64_t>(k_max_puzzle_max_nodes))
+				{
+					throw std::runtime_error(
+						"Value for --puzzle-max-nodes must be in [1, " +
+						std::to_string(k_max_puzzle_max_nodes) + "].");
+				}
+				opts.puzzle_max_nodes = static_cast<std::size_t>(val);
+			}
 			else if (arg == "--help" || arg == "-h")
 			{
 				print_usage(argv[0]);
@@ -592,6 +755,10 @@ namespace
 		if (opts.pack_dir.empty())
 		{
 			throw std::runtime_error("Required option --pack <dir> was not provided.");
+		}
+		if (opts.modifiers_requested && opts.mode != ToolMode::constructed)
+		{
+			throw std::runtime_error("--modifiers is only supported in --mode constructed.");
 		}
 		if (opts.min_win_rate_pct.has_value() &&
 			opts.max_win_rate_pct.has_value() &&
@@ -611,21 +778,10 @@ namespace
 				? 0
 				: 1;
 		}
-		if (manaclub::rules::needs_scry_choice(match))
+		if (const std::optional<int> choice_player = match.pending_choice_player();
+			choice_player.has_value())
 		{
-			return match.pending_scry()->player;
-		}
-		if (manaclub::rules::needs_forced_discard(match))
-		{
-			return match.pending_discard()->player;
-		}
-		if (manaclub::rules::needs_forced_sacrifice(match))
-		{
-			return match.pending_sacrifice()->player;
-		}
-		if (manaclub::rules::needs_land_fetch(match))
-		{
-			return match.pending_land_fetch()->player;
+			return *choice_player;
 		}
 		if (manaclub::rules::needs_trigger_target(match))
 		{
@@ -638,6 +794,10 @@ namespace
 		if (manaclub::rules::needs_blocker_declaration(match))
 		{
 			return 1 - match.active_player;
+		}
+		if (manaclub::rules::needs_blocker_order(match))
+		{
+			return match.active_player;
 		}
 		if (manaclub::rules::needs_cleanup_discard(match))
 		{
@@ -895,7 +1055,8 @@ namespace
 		const std::vector<std::size_t>& unique_cards_0,
 		const std::vector<std::size_t>& unique_cards_1,
 		std::uint64_t seed,
-		manaclub::rules::AiDifficulty tier)
+		manaclub::rules::AiDifficulty tier,
+		manaclub::rules::DuelModifier modifier = manaclub::rules::DuelModifier::none)
 	{
 		manaclub::rules::MatchState match = manaclub::rules::create_match_with_mulligan(
 			deck_0,
@@ -903,7 +1064,8 @@ namespace
 			seed,
 			0,
 			pack.max_creature_slots,
-			pack.max_support_slots);
+			pack.max_support_slots,
+			modifier);
 		match.record_log = false;
 		match.record_commands = false;
 
@@ -1307,7 +1469,7 @@ namespace
 	{
 		const labrador::JsonDocument doc = labrador::read_json_file(path.c_str());
 		const labrador::JsonValue root = doc.root();
-		constexpr std::array<std::string_view, 14> k_root_keys{
+		constexpr std::array<std::string_view, 15> k_root_keys{
 			"pack_id",
 			"tier",
 			"seed",
@@ -1320,6 +1482,7 @@ namespace
 			"matrix",
 			"outliers",
 			"cards",
+			"modifiers",
 			"baseline_diff",
 			"gates",
 		};
@@ -3148,7 +3311,3142 @@ namespace
 			}
 		}
 	}
-}
+		// Reusable shared CSS & head for constructed, limited, and puzzle HTML reports.
+		void emit_shared_html_head(std::ostringstream& h, std::string_view title)
+		{
+			h << "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+				<< "<meta charset=\"utf-8\">\n"
+				<< "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+				<< "<title>" << escape_html(title) << "</title>\n"
+				<< "<style>\n"
+				<< ":root{--bg:#0f141b;--panel:#171e28;--panel2:#1d2633;--border:#2b3648;"
+				<< "--text:#e6edf5;--muted:#98a7bd;--teal:#36c2a0;--red:#f07178;--amber:#f2b84b;"
+				<< "--blue:#68a7f5;--pill:#232e3e;}\n"
+				<< "*{box-sizing:border-box}\n"
+				<< "body{margin:0;padding:24px;background:var(--bg);color:var(--text);"
+				<< "font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.4}\n"
+				<< "h1{margin:0 0 6px;font-size:22px}h2{margin:28px 0 10px;font-size:17px}h3{margin:18px 0 8px;font-size:14px}\n"
+				<< ".sub{color:var(--muted);font-size:13px;margin-bottom:18px}\n"
+				<< ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:20px}\n"
+				<< ".kpi{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px 14px}\n"
+				<< ".kpi .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}\n"
+				<< ".kpi .val{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:4px}\n"
+				<< ".kpi .dlt{font-size:12px;margin-top:2px;font-variant-numeric:tabular-nums}\n"
+				<< ".panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px;overflow-x:auto;margin-bottom:14px}\n"
+				<< "table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}\n"
+				<< "th,td{padding:7px 9px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}\n"
+				<< "th{background:var(--panel2);color:var(--muted);font-size:11px;text-transform:uppercase;"
+				<< "letter-spacing:.04em;position:sticky;top:0;z-index:1}\n"
+				<< "th.sortable{cursor:pointer;user-select:none}\n"
+				<< "th.sortable:hover{color:var(--text)}\n"
+				<< "td.num,th.num{text-align:right}\n"
+				<< "td.ctr,th.ctr{text-align:center}\n"
+				<< "td.wrap{white-space:normal;max-width:460px;word-break:break-word}\n"
+				<< ".badge{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;margin-right:3px}\n"
+				<< ".b-ok{background:#1c3d35;color:#62dfbe}.b-high{background:#472429;color:#ff9ba1}"
+				<< ".b-low{background:#42341b;color:#f7c96b}.b-strand{background:#2d294a;color:#c2b5ff}"
+				<< ".b-small{background:var(--pill);color:var(--muted)}\n"
+				<< ".pos{color:var(--teal)}.neg{color:var(--red)}.mut{color:var(--muted)}\n"
+				<< ".heat td.cell{text-align:center;font-weight:600;border:1px solid var(--bg);min-width:68px}\n"
+				<< ".heat td.diag{background:#121821;color:#556377;text-align:center}\n"
+				<< ".heat .cell-d{display:block;font-size:10px;font-weight:400;opacity:.92}\n"
+				<< ".curve{display:inline-flex;align-items:flex-end;gap:2px;height:26px;vertical-align:middle}\n"
+				<< ".curve .bar{width:8px;background:var(--blue);border-radius:2px 2px 0 0;min-height:2px}\n"
+				<< ".pip{display:inline-block;min-width:18px;text-align:center;padding:1px 4px;border-radius:4px;"
+				<< "font-size:10px;font-weight:700;margin-right:2px}\n"
+				<< ".pip-W{background:#f0ead2;color:#2b281c}.pip-U{background:#2f78c4;color:#eef6ff}"
+				<< ".pip-B{background:#342f3d;color:#e6e0f0;border:1px solid #595069}.pip-R{background:#c94a3f;color:#fff4f2}"
+				<< ".pip-G{background:#35854f;color:#effbf2}.pip-M{background:#b58c38;color:#1c1608}"
+				<< ".pip-C{background:#4e5a6b;color:#e9eef5}\n"
+				<< ".controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px}\n"
+				<< ".controls input[type=search],.controls select{background:var(--panel2);color:var(--text);"
+				<< "border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:13px}\n"
+				<< ".controls label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer}\n"
+				<< ".gate-fail{border-color:#8b333c;background:#26161a}.gate-pass{border-color:#245d50;background:#132420}\n"
+				<< "ul.compact{margin:6px 0 0 18px;padding:0;font-size:13px}\n"
+				<< "code{font-size:12px}\n"
+				<< "</style>\n</head>\n<body>\n";
+		}
+
+		// --- Shared Parallel Job Batch Runner ---
+		template <typename OutcomeFn>
+		std::vector<GameOutcome> run_jobs_parallel(
+			std::size_t total_jobs,
+			int threads,
+			OutcomeFn&& run_one)
+		{
+			std::vector<GameOutcome> results(total_jobs);
+			if (total_jobs == 0)
+			{
+				return results;
+			}
+			if (threads <= 1 || total_jobs <= 1)
+			{
+				for (std::size_t idx = 0; idx < total_jobs; ++idx)
+				{
+					results[idx] = run_one(idx);
+				}
+				return results;
+			}
+
+			for (std::size_t window_start = 0; window_start < total_jobs; window_start += k_job_window_size)
+			{
+				const std::size_t window_count = std::min(k_job_window_size, total_jobs - window_start);
+				const std::size_t worker_count = std::min(
+					static_cast<std::size_t>(threads),
+					window_count);
+
+				std::atomic<std::size_t> next_local{ 0 };
+				std::vector<std::vector<WorkerJobResult>> worker_results(worker_count);
+				std::vector<std::exception_ptr> worker_errors(worker_count);
+				std::vector<std::thread> workers;
+				workers.reserve(worker_count);
+
+				for (std::size_t w = 0; w < worker_count; ++w)
+				{
+					workers.emplace_back([&, w]()
+					{
+						try
+						{
+							auto& local_out = worker_results[w];
+							const std::size_t reserve_hint = (window_count + worker_count - 1) / worker_count;
+							local_out.reserve(reserve_hint);
+							while (true)
+							{
+								const std::size_t local_idx =
+									next_local.fetch_add(1, std::memory_order_relaxed);
+								if (local_idx >= window_count)
+								{
+									break;
+								}
+								GameOutcome outcome = run_one(window_start + local_idx);
+								local_out.push_back(WorkerJobResult{ local_idx, std::move(outcome) });
+							}
+						}
+						catch (...)
+						{
+							worker_errors[w] = std::current_exception();
+						}
+					});
+				}
+
+				for (std::thread& t : workers)
+				{
+					t.join();
+				}
+				for (const std::exception_ptr& err : worker_errors)
+				{
+					if (err != nullptr)
+					{
+						std::rethrow_exception(err);
+					}
+				}
+
+				for (auto& local_out : worker_results)
+				{
+					for (WorkerJobResult& res : local_out)
+					{
+						results[window_start + res.local_idx] = std::move(res.outcome);
+					}
+				}
+			}
+			return results;
+		}
+
+		// =========================================================================
+		// Modifier Matrix Mode (--modifiers <comma-list|all> in constructed mode)
+		// =========================================================================
+		struct ModifierExcludedDeck
+		{
+			std::string id;
+			std::string reason;
+		};
+
+		struct ModifierDeckResult
+		{
+			std::string id;
+			std::string name;
+			DeckStats stats;
+			double baseline_win_rate = 0.0;
+			bool has_baseline = false;
+			bool outlier = false;
+			bool jumped_from_balanced = false;
+			std::string flag = "ok";
+		};
+
+		struct ModifierAlert
+		{
+			std::string deck_id;
+			double win_rate = 0.0;
+			double baseline_win_rate = 0.0;
+			bool jumped_from_balanced = false;
+			std::string flag;
+			std::string message;
+		};
+
+		struct ModifierMatrixEntry
+		{
+			manaclub::rules::DuelModifier modifier = manaclub::rules::DuelModifier::none;
+			std::string id;
+			std::string label;
+			std::vector<std::string> eligible_deck_ids;
+			std::vector<ModifierExcludedDeck> excluded_decks;
+			std::int64_t total_games = 0;
+			std::uint64_t total_turns = 0;
+			std::int64_t total_timeouts = 0;
+			std::vector<ModifierDeckResult> decks;
+			std::vector<ModifierAlert> alerts;
+
+			double avg_turns() const noexcept
+			{
+				if (this->total_games <= 0)
+				{
+					return 0.0;
+				}
+				return static_cast<double>(this->total_turns) /
+					static_cast<double>(this->total_games);
+			}
+		};
+
+		std::vector<ModifierMatrixEntry> run_modifier_matrix(
+			const manaclub::world::PackData& pack,
+			const manaclub::rules::CardCatalog& catalog,
+			const CardIndex& card_index,
+			const CliOptions& opts,
+			const std::vector<std::vector<std::string>>& expanded_decks,
+			const std::vector<DeckProfile>& deck_profiles,
+			const std::vector<DeckStats>& base_deck_stats,
+			std::int64_t base_total_games,
+			std::uint64_t base_total_turns,
+			std::int64_t base_total_timeouts)
+		{
+			std::vector<ModifierMatrixEntry> entries;
+			entries.reserve(opts.modifiers.size());
+
+			for (const manaclub::rules::DuelModifier mod : opts.modifiers)
+			{
+				const manaclub::world::ModifierInfo& info = manaclub::world::modifier_info(mod);
+				ModifierMatrixEntry entry;
+				entry.modifier = mod;
+				entry.id = info.id;
+				entry.label = info.label;
+
+				if (mod == manaclub::rules::DuelModifier::none)
+				{
+					entry.total_games = base_total_games;
+					entry.total_turns = base_total_turns;
+					entry.total_timeouts = base_total_timeouts;
+					for (std::size_t i = 0; i < pack.decks.size(); ++i)
+					{
+						entry.eligible_deck_ids.push_back(pack.decks[i].id);
+						ModifierDeckResult dr;
+						dr.id = pack.decks[i].id;
+						dr.name = pack.decks[i].name;
+						dr.stats = base_deck_stats[i];
+						dr.baseline_win_rate = base_deck_stats[i].win_rate();
+						dr.has_baseline = base_deck_stats[i].games > 0;
+						dr.outlier = is_outlier(dr.stats);
+						dr.flag = dr.outlier
+							? (dr.stats.win_rate() > k_deck_outlier_high ? "outlier_high" : "outlier_low")
+							: "ok";
+						entry.decks.push_back(std::move(dr));
+					}
+					entries.push_back(std::move(entry));
+					continue;
+				}
+
+				std::vector<std::size_t> eligible;
+				for (std::size_t i = 0; i < pack.decks.size(); ++i)
+				{
+					const manaclub::world::ModifierLegalityResult leg =
+						manaclub::world::validate_deck_for_modifier(pack.decks[i].entries, pack, mod);
+					if (leg.legal)
+					{
+						eligible.push_back(i);
+						entry.eligible_deck_ids.push_back(pack.decks[i].id);
+					}
+					else
+					{
+						entry.excluded_decks.push_back(ModifierExcludedDeck{
+							pack.decks[i].id,
+							leg.error
+						});
+					}
+				}
+
+				const std::size_t m = eligible.size();
+				if (m < 2)
+				{
+					entries.push_back(std::move(entry));
+					continue;
+				}
+
+				std::vector<GameJob> mod_jobs;
+				mod_jobs.reserve((m * (m - 1) / 2) * static_cast<std::size_t>(opts.games_per_pair));
+				const std::uint64_t mod_seed =
+					mix_seed(opts.seed, 0x4D4F4400ULL + static_cast<std::uint64_t>(mod));
+				std::uint64_t game_counter = 0;
+				for (std::size_t a = 0; a < m; ++a)
+				{
+					for (std::size_t b = a + 1; b < m; ++b)
+					{
+						for (int g = 0; g < opts.games_per_pair; ++g)
+						{
+							const bool swap_seats = (g % 2) == 1;
+							const std::size_t p0 = swap_seats ? b : a;
+							const std::size_t p1 = swap_seats ? a : b;
+							const std::size_t job_id = static_cast<std::size_t>(game_counter);
+							mod_jobs.push_back(GameJob{
+								job_id, a, b, p0, p1, mix_seed(mod_seed, game_counter++)
+							});
+						}
+					}
+				}
+
+				const std::vector<GameOutcome> outcomes = run_jobs_parallel(
+					mod_jobs.size(),
+					opts.threads,
+					[&](std::size_t job_idx)
+					{
+						const GameJob& job = mod_jobs[job_idx];
+						const std::size_t orig0 = eligible[job.p0];
+						const std::size_t orig1 = eligible[job.p1];
+						return run_game(
+							pack,
+							catalog,
+							card_index,
+							expanded_decks[orig0],
+							expanded_decks[orig1],
+							deck_profiles[orig0].unique_card_indices,
+							deck_profiles[orig1].unique_card_indices,
+							job.seed,
+							opts.tier,
+							mod);
+					});
+
+				std::vector<std::vector<PairStats>> mod_matrix(m, std::vector<PairStats>(m));
+				std::vector<DeckStats> mod_deck_stats(m);
+				std::vector<CardStats> mod_card_stats(card_index.ids.size());
+				for (std::size_t job_idx = 0; job_idx < mod_jobs.size(); ++job_idx)
+				{
+					merge_job_outcome(
+						mod_jobs[job_idx],
+						outcomes[job_idx],
+						mod_matrix,
+						mod_deck_stats,
+						mod_card_stats,
+						entry.total_games,
+						entry.total_turns,
+						entry.total_timeouts);
+				}
+
+				for (std::size_t a = 0; a < m; ++a)
+				{
+					const std::size_t orig_idx = eligible[a];
+					ModifierDeckResult dr;
+					dr.id = pack.decks[orig_idx].id;
+					dr.name = pack.decks[orig_idx].name;
+					dr.stats = mod_deck_stats[a];
+					dr.has_baseline = base_deck_stats[orig_idx].games > 0;
+					dr.baseline_win_rate = base_deck_stats[orig_idx].win_rate();
+					dr.outlier = is_outlier(dr.stats);
+					const bool base_balanced =
+						dr.has_baseline &&
+						dr.baseline_win_rate >= k_deck_outlier_low &&
+						dr.baseline_win_rate <= k_deck_outlier_high;
+					dr.jumped_from_balanced = base_balanced && dr.outlier;
+
+					if (dr.outlier)
+					{
+						const bool high = dr.stats.win_rate() > k_deck_outlier_high;
+						if (dr.jumped_from_balanced)
+						{
+							dr.flag = high ? "jumped_high" : "dropped_low";
+						}
+						else
+						{
+							dr.flag = high ? "outlier_high" : "outlier_low";
+						}
+						std::ostringstream oss;
+						oss << "[" << entry.id << "] " << dr.id << " "
+							<< (dr.jumped_from_balanced
+								? (high ? "jumped from balanced to " : "dropped from balanced to ")
+								: "is outlier at ")
+							<< std::fixed << std::setprecision(1) << (dr.stats.win_rate() * 100.0) << "%";
+						if (dr.has_baseline)
+						{
+							oss << " (standard " << (dr.baseline_win_rate * 100.0) << "%)";
+						}
+						entry.alerts.push_back(ModifierAlert{
+							dr.id,
+							dr.stats.win_rate(),
+							dr.baseline_win_rate,
+							dr.jumped_from_balanced,
+							dr.flag,
+							oss.str()
+						});
+					}
+					entry.decks.push_back(std::move(dr));
+				}
+
+				entries.push_back(std::move(entry));
+			}
+			return entries;
+		}
+
+		// =========================================================================
+		// Limited Mode (--mode limited [--limited-format draft|sealed|both] [--pods N])
+		// =========================================================================
+		struct LimitedCardStats
+		{
+			std::int64_t draft_seen = 0;
+			std::int64_t draft_picked = 0;
+			std::int64_t draft_pick_order_sum = 0;
+			std::int64_t pool_copies = 0;
+			std::int64_t maindeck_copies = 0;
+			CardStats game_stats;
+
+			std::optional<double> draft_pick_rate() const noexcept
+			{
+				if (this->draft_seen <= 0) return std::nullopt;
+				return static_cast<double>(this->draft_picked) /
+					static_cast<double>(this->draft_seen);
+			}
+
+			std::optional<double> avg_pick_order() const noexcept
+			{
+				if (this->draft_picked <= 0) return std::nullopt;
+				return static_cast<double>(this->draft_pick_order_sum) /
+					static_cast<double>(this->draft_picked);
+			}
+
+			std::optional<double> maindeck_inclusion() const noexcept
+			{
+				if (this->pool_copies <= 0) return std::nullopt;
+				return static_cast<double>(this->maindeck_copies) /
+					static_cast<double>(this->pool_copies);
+			}
+		};
+
+		struct LimitedArchetypeStats
+		{
+			std::string archetype;
+			std::int64_t decks = 0;
+			DeckStats stats;
+
+			bool is_outlier() const noexcept
+			{
+				if (this->stats.games < k_limited_archetype_min_sample)
+				{
+					return false;
+				}
+				const double wr = this->stats.win_rate();
+				return wr < k_deck_outlier_low || wr > k_deck_outlier_high;
+			}
+		};
+
+		struct BoosterBalanceStats
+		{
+			std::string format;
+			std::int64_t packs_generated = 0;
+			std::int64_t total_cards = 0;
+			std::int64_t token_count = 0;
+			std::array<std::int64_t, manaclub::rules::mana_color_count> monocolor_counts{};
+			std::int64_t multicolor_count = 0;
+			std::int64_t colorless_count = 0;
+			std::int64_t common_count = 0;
+			std::int64_t uncommon_count = 0;
+			std::int64_t rare_count = 0;
+			std::vector<std::string> flags;
+
+			std::int64_t monocolor_total() const noexcept
+			{
+				std::int64_t total = 0;
+				for (const std::int64_t v : this->monocolor_counts) total += v;
+				return total;
+			}
+		};
+
+		struct LimitedGameJob
+		{
+			std::size_t deck_0 = 0;
+			std::size_t deck_1 = 0;
+			std::uint64_t seed = 0;
+		};
+
+		struct LimitedDeckInstance
+		{
+			std::string format;
+			std::string archetype;
+			std::vector<std::string> cards;
+			std::vector<std::size_t> unique_card_indices;
+		};
+
+		struct LimitedReport
+		{
+			std::string format;
+			int pods = 0;
+			std::int64_t total_decks = 0;
+			std::int64_t total_games = 0;
+			std::uint64_t total_turns = 0;
+			std::int64_t total_timeouts = 0;
+			std::int64_t short_decks = 0;
+			std::vector<BoosterBalanceStats> booster_balance;
+			std::vector<LimitedArchetypeStats> archetypes;
+			std::vector<LimitedCardStats> card_stats;
+
+			double avg_turns() const noexcept
+			{
+				if (this->total_games <= 0) return 0.0;
+				return static_cast<double>(this->total_turns) /
+					static_cast<double>(this->total_games);
+			}
+		};
+
+		std::string compute_deck_archetype_code(
+			const std::vector<manaclub::world::DeckEntry>& entries,
+			const manaclub::rules::CardCatalog& catalog)
+		{
+			std::array<std::int64_t, manaclub::rules::mana_color_count> pips{};
+			std::array<std::int64_t, manaclub::rules::mana_color_count> lands{};
+			for (const manaclub::world::DeckEntry& e : entries)
+			{
+				if (e.count <= 0) continue;
+				const manaclub::rules::CardDef* def = catalog.find(e.card_id);
+				if (def == nullptr) continue;
+				if (def->type == manaclub::rules::CardType::land)
+				{
+					const auto produced = manaclub::rules::card_mana_colors(*def);
+					for (const manaclub::rules::ManaColor c : produced)
+					{
+						lands[manaclub::rules::color_index(c)] += e.count;
+					}
+				}
+				else
+				{
+					bool has_pip = false;
+					for (std::size_t c = 0; c < manaclub::rules::mana_color_count; ++c)
+					{
+						if (def->cost.colored[c] > 0)
+						{
+							pips[c] += static_cast<std::int64_t>(def->cost.colored[c]) * e.count;
+							has_pip = true;
+						}
+					}
+					if (!has_pip && def->color.has_value())
+					{
+						pips[manaclub::rules::color_index(*def->color)] += e.count;
+					}
+				}
+			}
+
+			bool any_pip = false;
+			for (const std::int64_t v : pips)
+			{
+				if (v > 0) { any_pip = true; break; }
+			}
+			const auto& metric = any_pip ? pips : lands;
+
+			std::array<std::size_t, manaclub::rules::mana_color_count> ranked{ 0, 1, 2, 3, 4 };
+			std::stable_sort(
+				ranked.begin(),
+				ranked.end(),
+				[&](std::size_t a, std::size_t b)
+				{
+					return metric[a] > metric[b];
+				});
+
+			std::vector<std::size_t> chosen;
+			if (metric[ranked[0]] > 0) chosen.push_back(ranked[0]);
+			if (metric[ranked[1]] > 0) chosen.push_back(ranked[1]);
+			if (chosen.empty())
+			{
+				return "C";
+			}
+			std::sort(chosen.begin(), chosen.end());
+			std::string code;
+			for (const std::size_t c : chosen)
+			{
+				code += k_color_keys[c];
+			}
+			return code;
+		}
+
+		void record_booster_card(
+			BoosterBalanceStats& stats,
+			const manaclub::rules::CardDef* def) noexcept
+		{
+			++stats.total_cards;
+			if (def == nullptr)
+			{
+				++stats.colorless_count;
+				return;
+			}
+			if (def->is_token)
+			{
+				++stats.token_count;
+			}
+			switch (def->rarity)
+			{
+			case manaclub::rules::CardRarity::common: ++stats.common_count; break;
+			case manaclub::rules::CardRarity::uncommon: ++stats.uncommon_count; break;
+			case manaclub::rules::CardRarity::rare: ++stats.rare_count; break;
+			}
+			const std::string code = card_color_code(*def);
+			if (code == "M")
+			{
+				++stats.multicolor_count;
+			}
+			else if (code == "C")
+			{
+				++stats.colorless_count;
+			}
+			else if (code.size() == 1)
+			{
+				for (std::size_t c = 0; c < manaclub::rules::mana_color_count; ++c)
+				{
+					if (code[0] == k_color_keys[c][0])
+					{
+						++stats.monocolor_counts[c];
+						break;
+					}
+				}
+			}
+		}
+
+		void evaluate_booster_flags(BoosterBalanceStats& stats)
+		{
+			if (stats.token_count > 0)
+			{
+				stats.flags.push_back(
+					"token_leaked:" + std::to_string(stats.token_count));
+			}
+
+			const std::int64_t mono_total = stats.monocolor_total();
+			if (mono_total >= k_limited_color_min_sample)
+			{
+				for (std::size_t c = 0; c < manaclub::rules::mana_color_count; ++c)
+				{
+					const double share =
+						static_cast<double>(stats.monocolor_counts[c]) /
+						static_cast<double>(mono_total);
+					if (share < 0.20 - k_limited_color_dev_threshold)
+					{
+						std::ostringstream oss;
+						oss << "color_underrepresented:" << k_color_keys[c]
+							<< "(" << std::fixed << std::setprecision(1) << (share * 100.0) << "%)";
+						stats.flags.push_back(oss.str());
+					}
+					else if (share > 0.20 + k_limited_color_dev_threshold)
+					{
+						std::ostringstream oss;
+						oss << "color_overrepresented:" << k_color_keys[c]
+							<< "(" << std::fixed << std::setprecision(1) << (share * 100.0) << "%)";
+						stats.flags.push_back(oss.str());
+					}
+				}
+			}
+
+			if (stats.total_cards >= 30)
+			{
+				const bool is_sealed = (stats.format == "sealed");
+				const double exp_c = is_sealed ? (24.0 / 36.0) : 0.60;
+				const double exp_u = is_sealed ? (9.0 / 36.0) : 0.30;
+				const double exp_r = is_sealed ? (3.0 / 36.0) : 0.10;
+				auto check_rarity = [&](const char* name, std::int64_t count, double expected)
+				{
+					const double actual =
+						static_cast<double>(count) / static_cast<double>(stats.total_cards);
+					if (std::fabs(actual - expected) >= k_limited_rarity_dev_threshold)
+					{
+						std::ostringstream oss;
+						oss << "rarity_skew:" << name << "("
+							<< std::fixed << std::setprecision(1) << (actual * 100.0)
+							<< "% vs " << (expected * 100.0) << "%)";
+						stats.flags.push_back(oss.str());
+					}
+				};
+				check_rarity("common", stats.common_count, exp_c);
+				check_rarity("uncommon", stats.uncommon_count, exp_u);
+				check_rarity("rare", stats.rare_count, exp_r);
+			}
+		}
+
+		LimitedReport run_limited_mode(
+			const manaclub::world::PackData& pack,
+			const manaclub::rules::CardCatalog& catalog,
+			const CardIndex& card_index,
+			const CliOptions& opts)
+		{
+			LimitedReport rep;
+			rep.format = std::string(to_string(opts.limited_format));
+			rep.pods = opts.pods;
+			rep.card_stats.resize(card_index.ids.size());
+
+			const bool run_draft =
+				opts.limited_format == LimitedModeFormat::draft ||
+				opts.limited_format == LimitedModeFormat::both;
+			const bool run_sealed =
+				opts.limited_format == LimitedModeFormat::sealed ||
+				opts.limited_format == LimitedModeFormat::both;
+
+			std::vector<LimitedDeckInstance> deck_instances;
+			std::vector<LimitedGameJob> jobs;
+			std::uint64_t game_counter = 0;
+
+			auto register_seat_deck = [&](
+				std::string_view fmt,
+				const std::vector<std::string>& pool,
+				const std::vector<manaclub::world::DeckEntry>& deck_entries) -> std::size_t
+			{
+				for (const std::string& cid : pool)
+				{
+					if (const std::optional<std::size_t> idx = card_index.find(cid))
+					{
+						++rep.card_stats[*idx].pool_copies;
+					}
+				}
+
+				std::map<std::string, int> pool_counts;
+				for (const std::string& cid : pool) ++pool_counts[cid];
+
+				std::set<std::size_t> unique_set;
+				std::vector<std::string> expanded;
+				for (const manaclub::world::DeckEntry& e : deck_entries)
+				{
+					if (e.count <= 0) continue;
+					expanded.insert(expanded.end(), static_cast<std::size_t>(e.count), e.card_id);
+					if (const std::optional<std::size_t> idx = card_index.find(e.card_id))
+					{
+						unique_set.insert(*idx);
+						const manaclub::rules::CardDef* def = catalog.find(e.card_id);
+						if (def != nullptr && !manaclub::world::is_basic_land(*def))
+						{
+							const auto pit = pool_counts.find(e.card_id);
+							if (pit != pool_counts.end() && pit->second > 0)
+							{
+								const int used = std::min(e.count, pit->second);
+								rep.card_stats[*idx].maindeck_copies += used;
+								pit->second -= used;
+							}
+						}
+					}
+				}
+				if (static_cast<int>(expanded.size()) < pack.min_deck_size)
+				{
+					++rep.short_decks;
+				}
+				const std::size_t di = deck_instances.size();
+				LimitedDeckInstance inst;
+				inst.format = std::string(fmt);
+				inst.archetype = compute_deck_archetype_code(deck_entries, catalog);
+				inst.cards = std::move(expanded);
+				inst.unique_card_indices.assign(unique_set.begin(), unique_set.end());
+				deck_instances.push_back(std::move(inst));
+				++rep.total_decks;
+				return di;
+			};
+
+			auto enqueue_pod_matches = [&](const std::vector<std::size_t>& seat_decks, std::uint64_t pod_seed)
+			{
+				for (std::size_t a = 0; a < seat_decks.size(); ++a)
+				{
+					for (std::size_t b = a + 1; b < seat_decks.size(); ++b)
+					{
+						for (int g = 0; g < opts.games_per_pair; ++g)
+						{
+							const bool swap = (g % 2) == 1;
+							jobs.push_back(LimitedGameJob{
+								swap ? seat_decks[b] : seat_decks[a],
+								swap ? seat_decks[a] : seat_decks[b],
+								mix_seed(pod_seed, game_counter++)
+							});
+						}
+					}
+				}
+			};
+
+			if (run_draft)
+			{
+				BoosterBalanceStats draft_bal;
+				draft_bal.format = "draft";
+
+				for (int p = 0; p < opts.pods; ++p)
+				{
+					const std::uint64_t pod_seed =
+						mix_seed(opts.seed, 0xD8AF7000ULL + static_cast<std::uint64_t>(p));
+					manaclub::world::LimitedRunState run =
+						manaclub::world::start_draft_run(pack, pod_seed);
+
+					int guard = 0;
+					while (run.stage == manaclub::world::LimitedStage::drafting && guard < 200)
+					{
+						const int cur_pack = run.pack_index;
+						const int cur_pick = run.pick_index;
+						if (cur_pick == 0)
+						{
+							for (std::size_t s = 0; s < manaclub::world::limited_seat_count; ++s)
+							{
+								if (run.current_packs[s].empty()) continue;
+								++draft_bal.packs_generated;
+								for (const std::string& cid : run.current_packs[s])
+								{
+									record_booster_card(draft_bal, catalog.find(cid));
+								}
+							}
+						}
+
+						std::array<std::size_t, manaclub::world::limited_seat_count> prev_pool_sizes{};
+						for (std::size_t s = 0; s < manaclub::world::limited_seat_count; ++s)
+						{
+							prev_pool_sizes[s] = run.seat_pools[s].size();
+							for (const std::string& cid : run.current_packs[s])
+							{
+								if (const std::optional<std::size_t> idx = card_index.find(cid))
+								{
+									++rep.card_stats[*idx].draft_seen;
+								}
+							}
+						}
+
+						if (run.current_packs[0].empty())
+						{
+							break;
+						}
+						const std::uint64_t seat0_seed = mix_seed(
+							pod_seed,
+							static_cast<std::uint64_t>(cur_pack * 1000 + cur_pick * 16));
+						const std::size_t seat0_pick = manaclub::world::choose_ai_draft_pick(
+							pack,
+							run.current_packs[0],
+							run.seat_pools[0],
+							seat0_seed);
+						if (!manaclub::world::make_draft_pick(run, pack, seat0_pick))
+						{
+							break;
+						}
+
+						const std::int64_t pick_order = static_cast<std::int64_t>(cur_pick + 1);
+						for (std::size_t s = 0; s < manaclub::world::limited_seat_count; ++s)
+						{
+							if (run.seat_pools[s].size() > prev_pool_sizes[s])
+							{
+								const std::string& picked_id = run.seat_pools[s].back();
+								if (const std::optional<std::size_t> idx = card_index.find(picked_id))
+								{
+									++rep.card_stats[*idx].draft_picked;
+									rep.card_stats[*idx].draft_pick_order_sum += pick_order;
+								}
+							}
+						}
+						++guard;
+					}
+
+					std::vector<std::size_t> seat_decks;
+					seat_decks.reserve(manaclub::world::limited_seat_count);
+					for (std::size_t s = 0; s < manaclub::world::limited_seat_count; ++s)
+					{
+						if (run.seat_pools[s].empty()) continue;
+						const std::vector<manaclub::world::DeckEntry> built =
+							manaclub::world::build_ai_limited_deck(pack, run.seat_pools[s]);
+						if (!built.empty())
+						{
+							seat_decks.push_back(register_seat_deck("draft", run.seat_pools[s], built));
+						}
+					}
+					enqueue_pod_matches(seat_decks, pod_seed);
+				}
+
+				evaluate_booster_flags(draft_bal);
+				rep.booster_balance.push_back(std::move(draft_bal));
+			}
+
+			if (run_sealed)
+			{
+				BoosterBalanceStats sealed_bal;
+				sealed_bal.format = "sealed";
+
+				for (int p = 0; p < opts.pods; ++p)
+				{
+					const std::uint64_t pod_seed =
+						mix_seed(opts.seed, 0x5EA1ED00ULL + static_cast<std::uint64_t>(p));
+					std::vector<std::size_t> seat_decks;
+					seat_decks.reserve(manaclub::world::limited_seat_count);
+
+					for (std::size_t s = 0; s < manaclub::world::limited_seat_count; ++s)
+					{
+						const std::uint64_t seat_seed = mix_seed(pod_seed, s);
+						const manaclub::world::LimitedRunState run =
+							manaclub::world::start_sealed_run(pack, seat_seed);
+						if (!run.player_pool.empty())
+						{
+							sealed_bal.packs_generated += 3;
+							for (const std::string& cid : run.player_pool)
+							{
+								record_booster_card(sealed_bal, catalog.find(cid));
+							}
+							const std::vector<manaclub::world::DeckEntry> built =
+								manaclub::world::build_ai_limited_deck(pack, run.player_pool);
+							if (!built.empty())
+							{
+								seat_decks.push_back(register_seat_deck("sealed", run.player_pool, built));
+							}
+						}
+					}
+					enqueue_pod_matches(seat_decks, pod_seed);
+				}
+
+				evaluate_booster_flags(sealed_bal);
+				rep.booster_balance.push_back(std::move(sealed_bal));
+			}
+
+			std::map<std::string, LimitedArchetypeStats> arch_map;
+			for (const LimitedDeckInstance& di : deck_instances)
+			{
+				auto& as = arch_map[di.archetype];
+				as.archetype = di.archetype;
+				++as.decks;
+			}
+
+			const std::vector<GameOutcome> outcomes = run_jobs_parallel(
+				jobs.size(),
+				opts.threads,
+				[&](std::size_t job_idx)
+				{
+					const LimitedGameJob& job = jobs[job_idx];
+					const LimitedDeckInstance& d0 = deck_instances[job.deck_0];
+					const LimitedDeckInstance& d1 = deck_instances[job.deck_1];
+					return run_game(
+						pack,
+						catalog,
+						card_index,
+						d0.cards,
+						d1.cards,
+						d0.unique_card_indices,
+						d1.unique_card_indices,
+						job.seed,
+						opts.tier);
+				});
+
+			for (std::size_t job_idx = 0; job_idx < jobs.size(); ++job_idx)
+			{
+				const LimitedGameJob& job = jobs[job_idx];
+				const GameOutcome& outcome = outcomes[job_idx];
+				const LimitedDeckInstance& d0 = deck_instances[job.deck_0];
+				const LimitedDeckInstance& d1 = deck_instances[job.deck_1];
+				LimitedArchetypeStats& a0 = arch_map[d0.archetype];
+				LimitedArchetypeStats& a1 = arch_map[d1.archetype];
+
+				++rep.total_games;
+				rep.total_turns += static_cast<std::uint64_t>(outcome.turns);
+				++a0.stats.games;
+				++a1.stats.games;
+				a0.stats.total_turns += static_cast<std::uint64_t>(outcome.turns);
+				a1.stats.total_turns += static_cast<std::uint64_t>(outcome.turns);
+				if (outcome.timed_out)
+				{
+					++rep.total_timeouts;
+					++a0.stats.timeouts;
+					++a1.stats.timeouts;
+				}
+				if (outcome.winner < 0)
+				{
+					++a0.stats.draws;
+					++a1.stats.draws;
+				}
+				else if (outcome.winner == 0)
+				{
+					++a0.stats.wins;
+					++a1.stats.losses;
+				}
+				else
+				{
+					++a1.stats.wins;
+					++a0.stats.losses;
+				}
+
+				for (int s = 0; s < 2; ++s)
+				{
+					const bool seat_won = (outcome.winner == s);
+					for (const GameCardTelemetry& entry : outcome.seat_cards[static_cast<std::size_t>(s)])
+					{
+						CardStats& cs = rep.card_stats[static_cast<std::size_t>(entry.card_index)].game_stats;
+						const std::uint8_t f = entry.flags;
+						if ((f & k_card_flag_in_deck) != 0u) { ++cs.games_in_deck; if (seat_won) ++cs.wins_in_deck; }
+						if ((f & k_card_flag_opening_hand) != 0u) { ++cs.in_opening_hand; if (seat_won) ++cs.wins_opening_hand; }
+						if ((f & k_card_flag_drawn) != 0u) { ++cs.drawn_games; if (seat_won) ++cs.wins_when_drawn; }
+						if ((f & k_card_flag_played) != 0u) { ++cs.played_games; if (seat_won) ++cs.wins_when_played; }
+						if ((f & k_card_flag_played_from_hand) != 0u) { ++cs.played_from_hand_games; }
+						if ((f & k_card_flag_cycled) != 0u) { ++cs.cycled_games; }
+						if ((f & k_card_flag_flashback) != 0u) { ++cs.flashback_games; }
+						if ((f & k_card_flag_mulliganed) != 0u) { ++cs.mulliganed_away; }
+					}
+				}
+			}
+
+			for (auto& [_, as] : arch_map)
+			{
+				rep.archetypes.push_back(std::move(as));
+			}
+			std::sort(
+				rep.archetypes.begin(),
+				rep.archetypes.end(),
+				[](const LimitedArchetypeStats& a, const LimitedArchetypeStats& b)
+				{
+					if (a.stats.win_rate() != b.stats.win_rate())
+					{
+						return a.stats.win_rate() > b.stats.win_rate();
+					}
+					return a.archetype < b.archetype;
+				});
+			return rep;
+		}
+
+		GateEvaluation evaluate_limited_gates(const CliOptions& opts, const LimitedReport& rep)
+		{
+			GateEvaluation eval;
+			eval.enabled =
+				opts.fail_on_outlier ||
+				opts.max_timeouts.has_value() ||
+				opts.min_win_rate_pct.has_value() ||
+				opts.max_win_rate_pct.has_value();
+			if (!eval.enabled) return eval;
+
+			if (opts.max_timeouts.has_value() && rep.total_timeouts > *opts.max_timeouts)
+			{
+				eval.violations.push_back(
+					"Limited timeouts " + std::to_string(rep.total_timeouts) +
+					" exceeded --max-timeouts " + std::to_string(*opts.max_timeouts));
+			}
+			for (const LimitedArchetypeStats& as : rep.archetypes)
+			{
+				if (as.stats.games < k_limited_archetype_min_sample) continue;
+				const double pct = as.stats.win_rate() * 100.0;
+				if (opts.fail_on_outlier && as.is_outlier())
+				{
+					std::ostringstream oss;
+					oss << "Archetype '" << as.archetype << "' is an outlier at "
+						<< std::fixed << std::setprecision(1) << pct << "% win rate (<25% or >75%)";
+					eval.violations.push_back(oss.str());
+				}
+				if (opts.min_win_rate_pct.has_value() && pct < *opts.min_win_rate_pct)
+				{
+					std::ostringstream oss;
+					oss << "Archetype '" << as.archetype << "' win rate "
+						<< std::fixed << std::setprecision(1) << pct << "% is below --min-win-rate "
+						<< *opts.min_win_rate_pct << "%";
+					eval.violations.push_back(oss.str());
+				}
+				if (opts.max_win_rate_pct.has_value() && pct > *opts.max_win_rate_pct)
+				{
+					std::ostringstream oss;
+					oss << "Archetype '" << as.archetype << "' win rate "
+						<< std::fixed << std::setprecision(1) << pct << "% exceeds --max-win-rate "
+						<< *opts.max_win_rate_pct << "%";
+					eval.violations.push_back(oss.str());
+				}
+			}
+			if (opts.fail_on_outlier)
+			{
+				for (const BoosterBalanceStats& bb : rep.booster_balance)
+				{
+					if (bb.token_count > 0)
+					{
+						eval.violations.push_back(
+							"Booster format '" + bb.format + "' leaked " +
+							std::to_string(bb.token_count) + " token(s)");
+					}
+				}
+			}
+			eval.passed = eval.violations.empty();
+			return eval;
+		}
+
+		std::string build_limited_json_report(
+			const manaclub::world::PackData& pack,
+			const manaclub::rules::CardCatalog& catalog,
+			const CardIndex& card_index,
+			const CliOptions& opts,
+			const LimitedReport& rep,
+			const GateEvaluation& gates)
+		{
+			labrador::JsonWriter w(true);
+			w.begin_object();
+			w.key("mode"); w.string("limited");
+			w.key("pack_id"); w.string(pack.id);
+			w.key("format"); w.string(rep.format);
+			w.key("pods"); w.integer(static_cast<std::int64_t>(rep.pods));
+			w.key("games_per_pair"); w.integer(static_cast<std::int64_t>(opts.games_per_pair));
+			w.key("tier"); w.string(manaclub::rules::to_string(opts.tier));
+			w.key("seed"); w.uinteger(opts.seed);
+			w.key("threads"); w.integer(static_cast<std::int64_t>(opts.threads));
+			w.key("total_decks"); w.integer(rep.total_decks);
+			w.key("short_decks"); w.integer(rep.short_decks);
+			w.key("total_games"); w.integer(rep.total_games);
+			w.key("total_timeouts"); w.integer(rep.total_timeouts);
+			w.key("avg_turns"); w.number(rep.avg_turns());
+
+			w.key("booster_balance");
+			w.begin_array();
+			for (const BoosterBalanceStats& bb : rep.booster_balance)
+			{
+				w.begin_object();
+				w.key("format"); w.string(bb.format);
+				w.key("packs_generated"); w.integer(bb.packs_generated);
+				w.key("total_cards"); w.integer(bb.total_cards);
+				w.key("token_count"); w.integer(bb.token_count);
+				w.key("colors");
+				w.begin_object();
+				for (std::size_t c = 0; c < manaclub::rules::mana_color_count; ++c)
+				{
+					w.key(k_color_keys[c]); w.integer(bb.monocolor_counts[c]);
+				}
+				w.key("M"); w.integer(bb.multicolor_count);
+				w.key("C"); w.integer(bb.colorless_count);
+				w.end_object();
+				w.key("rarities");
+				w.begin_object();
+				w.key("common"); w.integer(bb.common_count);
+				w.key("uncommon"); w.integer(bb.uncommon_count);
+				w.key("rare"); w.integer(bb.rare_count);
+				w.end_object();
+				w.key("flags");
+				w.begin_array();
+				for (const std::string& flag : bb.flags) w.string(flag);
+				w.end_array();
+				w.end_object();
+			}
+			w.end_array();
+
+			w.key("archetypes");
+			w.begin_array();
+			for (const LimitedArchetypeStats& as : rep.archetypes)
+			{
+				w.begin_object();
+				w.key("archetype"); w.string(as.archetype);
+				w.key("decks"); w.integer(as.decks);
+				w.key("wins"); w.integer(as.stats.wins);
+				w.key("losses"); w.integer(as.stats.losses);
+				w.key("draws"); w.integer(as.stats.draws);
+				w.key("timeouts"); w.integer(as.stats.timeouts);
+				w.key("games"); w.integer(as.stats.games);
+				w.key("win_rate"); w.number(as.stats.win_rate());
+				w.key("avg_turns"); w.number(as.stats.avg_turns());
+				w.key("outlier"); w.boolean(as.is_outlier());
+				w.end_object();
+			}
+			w.end_array();
+
+			w.key("cards");
+			w.begin_array();
+			for (std::size_t idx = 0; idx < card_index.ids.size(); ++idx)
+			{
+				const LimitedCardStats& lcs = rep.card_stats[idx];
+				if (lcs.draft_seen == 0 && lcs.pool_copies == 0 && lcs.game_stats.games_in_deck == 0)
+				{
+					continue;
+				}
+				const std::string& cid = card_index.ids[idx];
+				const manaclub::rules::CardDef* def = catalog.find(cid);
+				w.begin_object();
+				w.key("id"); w.string(cid);
+				w.key("name"); w.string(def != nullptr ? def->name : cid);
+				w.key("type"); w.string(def != nullptr ? manaclub::rules::to_string(def->type) : std::string_view("unknown"));
+				w.key("color"); w.string(def != nullptr ? card_color_code(*def) : std::string("C"));
+				w.key("rarity"); w.string(def != nullptr ? manaclub::rules::to_string(def->rarity) : std::string_view("unknown"));
+				w.key("draft_seen"); w.integer(lcs.draft_seen);
+				w.key("draft_picked"); w.integer(lcs.draft_picked);
+				if (const auto v = lcs.draft_pick_rate()) { w.key("draft_pick_rate"); w.number(*v); }
+				if (const auto v = lcs.avg_pick_order()) { w.key("avg_pick_order"); w.number(*v); }
+				w.key("pool_copies"); w.integer(lcs.pool_copies);
+				w.key("maindeck_copies"); w.integer(lcs.maindeck_copies);
+				if (const auto v = lcs.maindeck_inclusion()) { w.key("maindeck_inclusion"); w.number(*v); }
+				w.key("drawn_games"); w.integer(lcs.game_stats.drawn_games);
+				w.key("played_games"); w.integer(lcs.game_stats.played_games);
+				if (const auto v = lcs.game_stats.wrwd()) { w.key("wrwd"); w.number(*v); }
+				if (const auto v = lcs.game_stats.wrwp()) { w.key("wrwp"); w.number(*v); }
+				if (const auto v = lcs.game_stats.iwd()) { w.key("iwd"); w.number(*v); }
+				if (const auto v = lcs.game_stats.play_rate()) { w.key("play_rate"); w.number(*v); }
+				w.end_object();
+			}
+			w.end_array();
+
+			w.key("gates");
+			w.begin_object();
+			w.key("enabled"); w.boolean(gates.enabled);
+			w.key("passed"); w.boolean(gates.passed);
+			w.key("violations");
+			w.begin_array();
+			for (const std::string& msg : gates.violations) w.string(msg);
+			w.end_array();
+			w.end_object();
+
+			w.end_object();
+			return w.finish() + "\n";
+		}
+
+		std::string build_limited_html_report(
+			const manaclub::world::PackData& pack,
+			const manaclub::rules::CardCatalog& catalog,
+			const CardIndex& card_index,
+			const CliOptions& opts,
+			const LimitedReport& rep,
+			const GateEvaluation& gates)
+		{
+			std::ostringstream h;
+			emit_shared_html_head(h, "ManaClub Limited Balance Report - " + pack.id);
+			h << "<h1>ManaClub Limited Balance Report &mdash; " << escape_html(pack.display_name)
+				<< " <span class=\"mut\">(" << escape_html(pack.id) << ")</span></h1>\n"
+				<< "<div class=\"sub\">Format: <strong>" << escape_html(rep.format)
+				<< "</strong> &middot; Pods: <strong>" << rep.pods
+				<< "</strong> &middot; Games/pair: <strong>" << opts.games_per_pair
+				<< "</strong> &middot; Tier: <strong>" << escape_html(manaclub::rules::to_string(opts.tier))
+				<< "</strong> &middot; Seed: <strong>" << opts.seed << "</strong></div>\n";
+
+			h << "<div class=\"kpis\">\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Decks Built</div><div class=\"val\">" << rep.total_decks << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Total Games</div><div class=\"val\">" << rep.total_games << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Avg Turns</div><div class=\"val\">" << fmt_fixed(rep.avg_turns(), 2) << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Timeouts</div><div class=\"val\">" << rep.total_timeouts << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Archetypes</div><div class=\"val\">" << rep.archetypes.size() << "</div></div>\n";
+			if (gates.enabled)
+			{
+				h << "<div class=\"kpi " << (gates.passed ? "gate-pass" : "gate-fail")
+					<< "\"><div class=\"lbl\">CI Gate</div><div class=\"val\">"
+					<< (gates.passed ? "PASS" : "FAIL") << "</div></div>\n";
+			}
+			h << "</div>\n";
+
+			h << "<h2>Booster Color &amp; Rarity Balance</h2>\n<div class=\"panel\"><table><thead><tr>"
+				<< "<th>Format</th><th class=\"num\">Packs</th><th class=\"num\">Cards</th>"
+				<< "<th class=\"num\">W</th><th class=\"num\">U</th><th class=\"num\">B</th>"
+				<< "<th class=\"num\">R</th><th class=\"num\">G</th><th class=\"num\">M</th><th class=\"num\">C</th>"
+				<< "<th class=\"num\">Common</th><th class=\"num\">Uncommon</th><th class=\"num\">Rare</th>"
+				<< "<th>Flags</th></tr></thead><tbody>\n";
+			for (const BoosterBalanceStats& bb : rep.booster_balance)
+			{
+				h << "<tr><td><strong>" << escape_html(bb.format) << "</strong></td>"
+					<< "<td class=\"num\">" << bb.packs_generated << "</td>"
+					<< "<td class=\"num\">" << bb.total_cards << "</td>";
+				for (std::size_t c = 0; c < manaclub::rules::mana_color_count; ++c)
+				{
+					h << "<td class=\"num\">" << bb.monocolor_counts[c] << "</td>";
+				}
+				h << "<td class=\"num\">" << bb.multicolor_count << "</td>"
+					<< "<td class=\"num\">" << bb.colorless_count << "</td>"
+					<< "<td class=\"num\">" << bb.common_count << "</td>"
+					<< "<td class=\"num\">" << bb.uncommon_count << "</td>"
+					<< "<td class=\"num\">" << bb.rare_count << "</td><td>";
+				if (bb.flags.empty())
+				{
+					h << "<span class=\"badge b-ok\">BALANCED</span>";
+				}
+				else
+				{
+					for (const std::string& f : bb.flags)
+					{
+						h << "<span class=\"badge b-low\">" << escape_html(f) << "</span>";
+					}
+				}
+				h << "</td></tr>\n";
+			}
+			h << "</tbody></table></div>\n";
+
+			h << "<h2>2-Color Archetype Win Rates</h2>\n<div class=\"panel\"><table><thead><tr>"
+				<< "<th>Archetype</th><th class=\"num\">Decks</th><th class=\"num\">W-L-D</th>"
+				<< "<th class=\"num\">Win%</th><th class=\"num\">TO</th><th class=\"num\">Avg Trn</th><th>Status</th>"
+				<< "</tr></thead><tbody>\n";
+			for (const LimitedArchetypeStats& as : rep.archetypes)
+			{
+				const std::string wld = std::to_string(as.stats.wins) + "-" +
+					std::to_string(as.stats.losses) + "-" + std::to_string(as.stats.draws);
+				h << "<tr><td><strong>" << escape_html(as.archetype) << "</strong></td>"
+					<< "<td class=\"num\">" << as.decks << "</td>"
+					<< "<td class=\"num\">" << wld << "</td>"
+					<< "<td class=\"num\">" << fmt_pct(as.stats.games > 0 ? std::optional<double>(as.stats.win_rate()) : std::nullopt, 1) << "</td>"
+					<< "<td class=\"num\">" << as.stats.timeouts << "</td>"
+					<< "<td class=\"num\">" << fmt_fixed(as.stats.avg_turns(), 2) << "</td><td>";
+				if (as.stats.games < k_limited_archetype_min_sample)
+				{
+					h << "<span class=\"badge b-small\">LOW N</span>";
+				}
+				else if (as.is_outlier())
+				{
+					h << "<span class=\"badge " << (as.stats.win_rate() > k_deck_outlier_high ? "b-high" : "b-low")
+						<< "\">" << (as.stats.win_rate() > k_deck_outlier_high ? "HIGH" : "LOW") << "</span>";
+				}
+				else
+				{
+					h << "<span class=\"badge b-ok\">OK</span>";
+				}
+				h << "</td></tr>\n";
+			}
+			h << "</tbody></table></div>\n";
+
+			h << "<h2>Card Draft &amp; Maindeck Metrics</h2>\n<div class=\"panel\"><table><thead><tr>"
+				<< "<th>Card ID</th><th>Name</th><th>Color</th><th>Rarity</th>"
+				<< "<th class=\"num\">Seen</th><th class=\"num\">Picked</th><th class=\"num\">Pick%</th>"
+				<< "<th class=\"num\">ATA</th><th class=\"num\">Pool</th><th class=\"num\">MD</th>"
+				<< "<th class=\"num\">MD%</th><th class=\"num\">WRWD</th><th class=\"num\">IWD</th>"
+				<< "</tr></thead><tbody>\n";
+			for (std::size_t idx = 0; idx < card_index.ids.size(); ++idx)
+			{
+				const LimitedCardStats& lcs = rep.card_stats[idx];
+				if (lcs.draft_seen == 0 && lcs.pool_copies == 0) continue;
+				const std::string& cid = card_index.ids[idx];
+				const manaclub::rules::CardDef* def = catalog.find(cid);
+				const std::string color = def != nullptr ? card_color_code(*def) : std::string("C");
+				h << "<tr><td><code>" << escape_html(cid) << "</code></td>"
+					<< "<td>" << escape_html(def != nullptr ? def->name : cid) << "</td>"
+					<< "<td><span class=\"pip pip-" << escape_html(color) << "\">" << escape_html(color) << "</span></td>"
+					<< "<td>" << escape_html(def != nullptr ? manaclub::rules::to_string(def->rarity) : std::string_view("unknown")) << "</td>"
+					<< "<td class=\"num\">" << lcs.draft_seen << "</td>"
+					<< "<td class=\"num\">" << lcs.draft_picked << "</td>"
+					<< "<td class=\"num\">" << fmt_pct(lcs.draft_pick_rate(), 1) << "</td>"
+					<< "<td class=\"num\">" << (lcs.avg_pick_order().has_value() ? fmt_fixed(*lcs.avg_pick_order(), 2) : "&mdash;") << "</td>"
+					<< "<td class=\"num\">" << lcs.pool_copies << "</td>"
+					<< "<td class=\"num\">" << lcs.maindeck_copies << "</td>"
+					<< "<td class=\"num\">" << fmt_pct(lcs.maindeck_inclusion(), 1) << "</td>"
+					<< "<td class=\"num\">" << fmt_pct(lcs.game_stats.wrwd(), 1) << "</td>"
+					<< "<td class=\"num\">" << fmt_signed_pp(lcs.game_stats.iwd(), 1) << "</td></tr>\n";
+			}
+			h << "</tbody></table></div>\n</body>\n</html>\n";
+			return h.str();
+		}
+
+		void write_limited_text_report(
+			const manaclub::world::PackData& pack,
+			const CardIndex& card_index,
+			const CliOptions& opts,
+			const LimitedReport& rep,
+			const GateEvaluation& gates)
+		{
+			std::cout << "ManaClub Limited Balance Simulation\n";
+			std::cout << "Pack: " << pack.id << " (" << pack.display_name << ")\n";
+			std::cout << "Format: " << rep.format
+				<< " | Pods: " << rep.pods
+				<< " | Decks: " << rep.total_decks
+				<< " | Games: " << rep.total_games
+				<< " | Tier: " << manaclub::rules::to_string(opts.tier)
+				<< " | Seed: " << opts.seed
+				<< " | Threads: " << opts.threads << "\n";
+			std::cout << std::fixed << std::setprecision(2)
+				<< "Average turns/game: " << rep.avg_turns()
+				<< " | Timeouts: " << rep.total_timeouts
+				<< " | Short decks: " << rep.short_decks << "\n\n";
+
+			std::cout << "Booster Balance:\n";
+			for (const BoosterBalanceStats& bb : rep.booster_balance)
+			{
+				std::cout << "  [" << bb.format << "] packs=" << bb.packs_generated
+					<< " cards=" << bb.total_cards
+					<< " W=" << bb.monocolor_counts[0]
+					<< " U=" << bb.monocolor_counts[1]
+					<< " B=" << bb.monocolor_counts[2]
+					<< " R=" << bb.monocolor_counts[3]
+					<< " G=" << bb.monocolor_counts[4]
+					<< " M=" << bb.multicolor_count
+					<< " C=" << bb.colorless_count
+					<< " | C/U/R=" << bb.common_count << "/" << bb.uncommon_count << "/" << bb.rare_count;
+				if (bb.flags.empty())
+				{
+					std::cout << " | OK\n";
+				}
+				else
+				{
+					std::cout << " | FLAGS:";
+					for (const std::string& f : bb.flags) std::cout << " " << f;
+					std::cout << "\n";
+				}
+			}
+
+			std::cout << "\n2-Color Archetypes:\n";
+			for (const LimitedArchetypeStats& as : rep.archetypes)
+			{
+				std::cout << "  " << std::left << std::setw(6) << as.archetype
+					<< std::right << std::setw(4) << as.decks << "d  "
+					<< std::setw(10) << (std::to_string(as.stats.wins) + "-" + std::to_string(as.stats.losses) + "-" + std::to_string(as.stats.draws))
+					<< std::fixed << std::setprecision(1)
+					<< std::setw(7) << (as.stats.win_rate() * 100.0) << "%"
+					<< (as.is_outlier() ? "  OUTLIER" : "") << "\n";
+			}
+
+			std::vector<std::size_t> order;
+			for (std::size_t idx = 0; idx < card_index.ids.size(); ++idx)
+			{
+				if (rep.card_stats[idx].draft_picked > 0 || rep.card_stats[idx].pool_copies > 0)
+				{
+					order.push_back(idx);
+				}
+			}
+			std::sort(
+				order.begin(),
+				order.end(),
+				[&](std::size_t a, std::size_t b)
+				{
+					const double pa = rep.card_stats[a].draft_pick_rate().value_or(0.0);
+					const double pb = rep.card_stats[b].draft_pick_rate().value_or(0.0);
+					if (pa != pb) return pa > pb;
+					return card_index.ids[a] < card_index.ids[b];
+				});
+
+			std::cout << "\nTop Limited Cards (tracked: " << order.size() << "):\n";
+			std::cout << "  " << std::left << std::setw(25) << "Card ID"
+				<< std::right << std::setw(7) << "Pick%"
+				<< std::setw(6) << "ATA"
+				<< std::setw(7) << "MD%"
+				<< std::setw(8) << "WRWD" << "\n";
+			const std::size_t limit = std::min<std::size_t>(10, order.size());
+			for (std::size_t i = 0; i < limit; ++i)
+			{
+				const std::size_t idx = order[i];
+				const LimitedCardStats& lcs = rep.card_stats[idx];
+				std::string id_short = card_index.ids[idx];
+				if (id_short.size() > 24) id_short.resize(24);
+				std::cout << "  " << std::left << std::setw(25) << id_short
+					<< std::right
+					<< std::setw(7) << (lcs.draft_pick_rate().has_value() ? fmt_fixed(*lcs.draft_pick_rate() * 100.0, 1) + "%" : "-")
+					<< std::setw(6) << (lcs.avg_pick_order().has_value() ? fmt_fixed(*lcs.avg_pick_order(), 2) : "-")
+					<< std::setw(7) << (lcs.maindeck_inclusion().has_value() ? fmt_fixed(*lcs.maindeck_inclusion() * 100.0, 1) + "%" : "-")
+					<< std::setw(8) << (lcs.game_stats.wrwd().has_value() ? fmt_fixed(*lcs.game_stats.wrwd() * 100.0, 1) + "%" : "-")
+					<< "\n";
+			}
+
+			if (gates.enabled)
+			{
+				std::cout << "\nCI Gates: " << (gates.passed ? "PASS" : "FAIL") << "\n";
+				for (const std::string& msg : gates.violations)
+				{
+					std::cout << "  - " << msg << "\n";
+				}
+			}
+		}
+
+		// =========================================================================
+		// Automated Puzzle Solver (--mode puzzles [--puzzle-max-nodes N])
+		// =========================================================================
+		enum class PuzzleSolveStatus : std::uint8_t
+		{
+			solved,
+			unsolvable,
+			timeout,
+		};
+
+		std::string_view to_string(PuzzleSolveStatus status) noexcept
+		{
+			switch (status)
+			{
+			case PuzzleSolveStatus::solved: return "SOLVED";
+			case PuzzleSolveStatus::unsolvable: return "UNSOLVABLE";
+			case PuzzleSolveStatus::timeout: return "TIMEOUT";
+			}
+			return "UNSOLVABLE";
+		}
+
+		struct PuzzleSolveResult
+		{
+			std::string id;
+			std::string title;
+			std::string difficulty;
+			std::string goal;
+			int turn_limit = 1;
+			std::string opponent_ai_tier;
+			int par_actions = 0;
+			PuzzleSolveStatus status = PuzzleSolveStatus::unsolvable;
+			std::size_t nodes_explored = 0;
+			std::vector<std::string> witness;
+			bool ambiguous = false;
+			std::vector<std::string> alt_witness;
+		};
+
+		struct StateHash
+		{
+			std::uint64_t a = 0;
+			std::uint64_t b = 0;
+			bool operator==(const StateHash& other) const = default;
+		};
+
+		struct StateHashFn
+		{
+			std::size_t operator()(const StateHash& h) const noexcept
+			{
+				return static_cast<std::size_t>(h.a ^ (h.b * 0x9e3779b97f4a7c15ULL));
+			}
+		};
+
+		struct HashBuilder
+		{
+			std::uint64_t a = 0xcbf29ce484222325ULL;
+			std::uint64_t b = 0x9e3779b97f4a7c15ULL;
+
+			void mix_u64(std::uint64_t v) noexcept
+			{
+				a ^= v;
+				a *= 0x100000001b3ULL;
+				b = mix_seed(b, v + 0x517cc1b727220a95ULL);
+			}
+
+			void mix_i64(std::int64_t v) noexcept
+			{
+				mix_u64(static_cast<std::uint64_t>(v));
+			}
+
+			void mix_str(std::string_view s) noexcept
+			{
+				mix_u64(static_cast<std::uint64_t>(s.size()));
+				for (const char ch : s)
+				{
+					mix_u64(static_cast<unsigned char>(ch));
+				}
+			}
+
+			StateHash finish() const noexcept { return StateHash{ a, b }; }
+		};
+
+		std::string permanent_sig(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::Permanent& p,
+			bool include_host = true)
+		{
+			std::ostringstream oss;
+			oss << p.controller << ":" << p.card_id
+				<< ":t" << (p.tapped ? 1 : 0)
+				<< ":s" << (p.summoning_sick ? 1 : 0)
+				<< ":k" << (p.is_token ? 1 : 0)
+				<< ":d" << p.damage
+				<< ":p" << p.plus_one_counters
+				<< ":m" << p.minus_one_counters
+				<< ":tp" << p.temp_power
+				<< ":tt" << p.temp_toughness
+				<< ":tk" << p.temp_keywords.bits
+				<< ":dt" << (p.dealt_deathtouch_damage ? 1 : 0)
+				<< ":sl" << p.saga_lore_counters
+				<< ":sf" << (p.saga_final_chapter_queued ? 1 : 0)
+				<< ":sh" << p.shield_counters
+				<< ":kc" << p.keyword_counters.bits
+				<< ":st" << p.stun_counters
+				<< ":ch" << p.charge_counters
+				<< ":se" << (p.sacrifice_at_end_step ? 1 : 0)
+				<< ":am" << p.activated_mask_this_turn;
+			if (include_host && p.attached_to > 0)
+			{
+				if (const manaclub::rules::Permanent* host =
+						manaclub::rules::find_permanent(state, p.attached_to))
+				{
+					oss << ":att[" << host->controller << ":" << host->card_id
+						<< ":d" << host->damage << ":p" << host->plus_one_counters << "]";
+				}
+			}
+			return oss.str();
+		}
+
+		std::string target_sig(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::Target& t)
+		{
+			if (t.kind == manaclub::rules::TargetKind::none) return "none";
+			if (t.kind == manaclub::rules::TargetKind::player) return "p" + std::to_string(t.id);
+			if (t.kind == manaclub::rules::TargetKind::permanent)
+			{
+				if (const manaclub::rules::Permanent* p =
+						manaclub::rules::find_permanent(state, t.id))
+				{
+					return "perm:" + permanent_sig(state, *p, false);
+				}
+				return "perm:missing";
+			}
+			if (t.kind == manaclub::rules::TargetKind::stack_item)
+			{
+				for (const manaclub::rules::StackItem& si : state.stack)
+				{
+					if (si.stack_id == t.id)
+					{
+						return "stk:" + std::to_string(si.controller) + ":" + si.card_id;
+					}
+				}
+				return "stk:missing";
+			}
+			return "gy:" + std::to_string(t.id);
+		}
+
+		StateHash hash_match_state(const manaclub::rules::MatchState& state)
+		{
+			HashBuilder hb;
+			hb.mix_u64(static_cast<std::uint64_t>(state.phase));
+			hb.mix_i64(state.active_player);
+			hb.mix_i64(state.priority_player);
+			hb.mix_i64(state.consecutive_passes);
+			hb.mix_i64(state.turn_number);
+			hb.mix_i64(state.winner.has_value() ? *state.winner : -2);
+			hb.mix_u64(state.is_draw ? 1ULL : 0ULL);
+			hb.mix_i64(state.triggers_queued_this_turn);
+
+			for (const manaclub::rules::PlayerState& ps : state.players)
+			{
+				hb.mix_i64(ps.life);
+				hb.mix_i64(ps.lands_played_this_turn);
+				hb.mix_u64(ps.lost_by_empty_draw ? 1ULL : 0ULL);
+				hb.mix_i64(ps.mana_pool.colorless);
+				for (std::size_t c = 0; c < manaclub::rules::mana_color_count; ++c)
+				{
+					hb.mix_i64(ps.mana_pool.colored[c]);
+				}
+				// Sort unordered zones (hand/graveyard/exile) for transposition deduplication.
+				std::vector<std::string> sorted_hand = ps.hand;
+				std::sort(sorted_hand.begin(), sorted_hand.end());
+				hb.mix_u64(static_cast<std::uint64_t>(sorted_hand.size()));
+				for (const std::string& cid : sorted_hand) hb.mix_str(cid);
+
+				std::vector<std::string> sorted_gy = ps.graveyard;
+				std::sort(sorted_gy.begin(), sorted_gy.end());
+				hb.mix_u64(static_cast<std::uint64_t>(sorted_gy.size()));
+				for (const std::string& cid : sorted_gy) hb.mix_str(cid);
+
+				std::vector<std::string> sorted_ex = ps.exile;
+				std::sort(sorted_ex.begin(), sorted_ex.end());
+				hb.mix_u64(static_cast<std::uint64_t>(sorted_ex.size()));
+				for (const std::string& cid : sorted_ex) hb.mix_str(cid);
+
+				// Preserve exact library order!
+				hb.mix_u64(static_cast<std::uint64_t>(ps.library.size()));
+				for (const std::string& cid : ps.library) hb.mix_str(cid);
+			}
+
+			std::vector<std::string> bf_sigs;
+			bf_sigs.reserve(state.battlefield.size());
+			for (const manaclub::rules::Permanent& p : state.battlefield)
+			{
+				bf_sigs.push_back(permanent_sig(state, p, true));
+			}
+			std::sort(bf_sigs.begin(), bf_sigs.end());
+			hb.mix_u64(static_cast<std::uint64_t>(bf_sigs.size()));
+			for (const std::string& s : bf_sigs) hb.mix_str(s);
+
+			hb.mix_u64(static_cast<std::uint64_t>(state.stack.size()));
+			for (const manaclub::rules::StackItem& si : state.stack)
+			{
+				hb.mix_u64(static_cast<std::uint64_t>(si.kind));
+				hb.mix_i64(si.controller);
+				hb.mix_str(si.card_id);
+				hb.mix_u64(static_cast<std::uint64_t>(si.trigger_event));
+				hb.mix_u64(static_cast<std::uint64_t>(si.trigger_effect.kind));
+				hb.mix_i64(si.trigger_effect.amount);
+				hb.mix_str(target_sig(state, si.target));
+				hb.mix_str(target_sig(state, si.secondary_target));
+				hb.mix_i64(si.chosen_x);
+				hb.mix_i64(si.chosen_mode);
+				hb.mix_u64(si.from_flashback ? 1ULL : 0ULL);
+				hb.mix_i64(si.saga_chapter);
+			}
+
+			hb.mix_u64(static_cast<std::uint64_t>(state.pending_triggers.size()));
+			for (const manaclub::rules::PendingTrigger& pt : state.pending_triggers)
+			{
+				hb.mix_i64(pt.controller);
+				hb.mix_str(pt.source_card_id);
+				hb.mix_u64(static_cast<std::uint64_t>(pt.event));
+				hb.mix_u64(static_cast<std::uint64_t>(pt.effect.kind));
+				hb.mix_i64(pt.effect.amount);
+				hb.mix_i64(pt.saga_chapter);
+			}
+
+			hb.mix_u64(state.has_pending_choice() ? 1ULL : 0ULL);
+			if (const auto* scry = state.pending_scry())
+			{
+				hb.mix_u64(1ULL); hb.mix_i64(scry->player);
+				for (const std::string& cid : scry->cards) hb.mix_str(cid);
+			}
+			else if (const auto* disc = state.pending_discard())
+			{
+				hb.mix_u64(2ULL); hb.mix_i64(disc->player); hb.mix_i64(disc->remaining);
+			}
+			else if (const auto* sac = state.pending_sacrifice())
+			{
+				hb.mix_u64(3ULL); hb.mix_i64(sac->player); hb.mix_i64(sac->remaining);
+			}
+			else if (const auto* lf = state.pending_land_fetch())
+			{
+				hb.mix_u64(4ULL); hb.mix_i64(lf->player);
+				for (const auto col : lf->available_colors) hb.mix_u64(static_cast<std::uint64_t>(col));
+			}
+			else if (const auto* tt = state.pending_trigger_target())
+			{
+				hb.mix_u64(5ULL); hb.mix_i64(tt->player); hb.mix_u64(static_cast<std::uint64_t>(tt->trigger_index));
+			}
+
+			hb.mix_u64(state.combat.attackers_declared ? 1ULL : 0ULL);
+			hb.mix_u64(state.combat.blockers_declared ? 1ULL : 0ULL);
+			hb.mix_u64(state.combat.blocker_order_declared ? 1ULL : 0ULL);
+			hb.mix_u64(state.combat.prevent_combat_damage ? 1ULL : 0ULL);
+			std::vector<std::string> atk_sigs;
+			for (const int id : state.combat.attackers)
+			{
+				if (const auto* p = manaclub::rules::find_permanent(state, id))
+				{
+					atk_sigs.push_back(permanent_sig(state, *p, true));
+				}
+			}
+			std::sort(atk_sigs.begin(), atk_sigs.end());
+			hb.mix_u64(static_cast<std::uint64_t>(atk_sigs.size()));
+			for (const std::string& s : atk_sigs) hb.mix_str(s);
+
+			std::vector<std::string> blk_sigs;
+			for (const auto& ba : state.combat.blocks)
+			{
+				const auto* bp = manaclub::rules::find_permanent(state, ba.blocker_id);
+				const auto* ap = manaclub::rules::find_permanent(state, ba.attacker_id);
+				blk_sigs.push_back(
+					(bp ? permanent_sig(state, *bp, true) : "missing") + "->" +
+					(ap ? permanent_sig(state, *ap, true) : "missing"));
+			}
+			std::sort(blk_sigs.begin(), blk_sigs.end());
+			hb.mix_u64(static_cast<std::uint64_t>(blk_sigs.size()));
+			for (const std::string& s : blk_sigs) hb.mix_str(s);
+
+			return hb.finish();
+		}
+
+		bool is_puzzle_win(
+			const manaclub::rules::MatchState& state,
+			const manaclub::world::PuzzleDef& puzzle) noexcept
+		{
+			if (puzzle.goal == manaclub::rules::PuzzleGoal::survive)
+			{
+				return !manaclub::rules::match_over(state) &&
+					state.turn_number > puzzle.turn_limit &&
+					state.players[0].life > 0;
+			}
+			return manaclub::rules::match_over(state) &&
+				state.winner.has_value() &&
+				*state.winner == 0 &&
+				state.turn_number <= puzzle.turn_limit;
+		}
+
+		bool is_puzzle_dead_end(
+			const manaclub::rules::MatchState& state,
+			const manaclub::world::PuzzleDef& puzzle) noexcept
+		{
+			if (is_puzzle_win(state, puzzle))
+			{
+				return false;
+			}
+			if (manaclub::rules::match_over(state))
+			{
+				return true;
+			}
+			if (state.turn_number > puzzle.turn_limit)
+			{
+				return true;
+			}
+			return false;
+		}
+
+		bool advance_opponent_and_forced(
+			manaclub::rules::MatchState& state,
+			const manaclub::rules::CardCatalog& catalog,
+			const manaclub::world::PuzzleDef& puzzle)
+		{
+			for (int step = 0; step < k_max_puzzle_opp_steps; ++step)
+			{
+				if (is_puzzle_win(state, puzzle) || is_puzzle_dead_end(state, puzzle))
+				{
+					return true;
+				}
+				const int actor = resolve_actor(state);
+				if (actor == 0)
+				{
+					return true;
+				}
+				const manaclub::rules::AiDecision dec =
+					manaclub::rules::choose_ai_action(state, catalog, 1, puzzle.opponent_ai_tier);
+				if (!manaclub::rules::apply_ai_decision(state, catalog, 1, dec))
+				{
+					return false;
+				}
+			}
+			return false;
+		}
+
+		std::string format_target_label(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::Target& t)
+		{
+			if (t.kind == manaclub::rules::TargetKind::none) return "";
+			if (t.kind == manaclub::rules::TargetKind::player) return "p" + std::to_string(t.id);
+			if (t.kind == manaclub::rules::TargetKind::permanent)
+			{
+				if (const auto* p = manaclub::rules::find_permanent(state, t.id))
+				{
+					return p->card_id + "#" + std::to_string(t.id);
+				}
+				return "perm#" + std::to_string(t.id);
+			}
+			if (t.kind == manaclub::rules::TargetKind::stack_item)
+			{
+				for (const auto& si : state.stack)
+				{
+					if (si.stack_id == t.id)
+					{
+						return "stack(" + si.card_id + ")";
+					}
+				}
+				return "stack#" + std::to_string(t.id);
+			}
+			if (const auto gy_idx = manaclub::rules::find_graveyard_target_index(state, 0, t.id))
+			{
+				return "gy(" + state.players[0].graveyard[*gy_idx] + ")";
+			}
+			return "gy#" + std::to_string(t.id);
+		}
+
+		std::string format_puzzle_action_label(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::AiDecision& d)
+		{
+			switch (d.kind)
+			{
+			case manaclub::rules::AiActionKind::pass:
+				return "pass";
+			case manaclub::rules::AiActionKind::play_land:
+				return "play " + (d.hand_index < state.players[0].hand.size()
+					? state.players[0].hand[d.hand_index]
+					: std::string("land"));
+			case manaclub::rules::AiActionKind::cast_spell:
+			case manaclub::rules::AiActionKind::cast_flashback:
+			{
+				const bool fb = (d.kind == manaclub::rules::AiActionKind::cast_flashback);
+				const std::string cid = fb
+					? (d.graveyard_index < state.players[0].graveyard.size() ? state.players[0].graveyard[d.graveyard_index] : std::string("spell"))
+					: (d.hand_index < state.players[0].hand.size() ? state.players[0].hand[d.hand_index] : std::string("spell"));
+				std::string out = (fb ? "flashback " : "cast ") + cid;
+				if (d.chosen_mode >= 0) out += "[m" + std::to_string(d.chosen_mode) + "]";
+				if (d.chosen_x > 0) out += "[X=" + std::to_string(d.chosen_x) + "]";
+				if (d.additional_cost_perm_id > 0)
+				{
+					if (const auto* p = manaclub::rules::find_permanent(state, d.additional_cost_perm_id))
+					{
+						out += "[sac:" + p->card_id + "]";
+					}
+				}
+				if (d.additional_cost_hand_index.has_value() &&
+					*d.additional_cost_hand_index < state.players[0].hand.size())
+				{
+					out += "[disc:" + state.players[0].hand[*d.additional_cost_hand_index] + "]";
+				}
+				if (d.target.kind != manaclub::rules::TargetKind::none)
+				{
+					out += "->" + format_target_label(state, d.target);
+				}
+				if (d.secondary_target.kind != manaclub::rules::TargetKind::none)
+				{
+					out += "," + format_target_label(state, d.secondary_target);
+				}
+				return out;
+			}
+			case manaclub::rules::AiActionKind::cycle_card:
+				return "cycle " + (d.hand_index < state.players[0].hand.size()
+					? state.players[0].hand[d.hand_index]
+					: std::string("card"));
+			case manaclub::rules::AiActionKind::activate_equip:
+			{
+				const auto* eq = manaclub::rules::find_permanent(state, d.perm_id);
+				return "equip " + (eq ? eq->card_id : std::string("eq")) +
+					"->" + format_target_label(state, d.target);
+			}
+			case manaclub::rules::AiActionKind::activate_ability:
+			{
+				const auto* perm = manaclub::rules::find_permanent(state, d.perm_id);
+				std::string out = "activate " + (perm ? perm->card_id : std::string("perm")) +
+					"[" + std::to_string(d.ability_index) + "]";
+				if (d.target.kind != manaclub::rules::TargetKind::none)
+				{
+					out += "->" + format_target_label(state, d.target);
+				}
+				return out;
+			}
+			case manaclub::rules::AiActionKind::declare_attackers:
+			{
+				std::string out = "attack[";
+				for (std::size_t i = 0; i < d.attackers.size(); ++i)
+				{
+					if (i > 0) out += ",";
+					if (const auto* p = manaclub::rules::find_permanent(state, d.attackers[i]))
+					{
+						out += p->card_id;
+					}
+					else
+					{
+						out += std::to_string(d.attackers[i]);
+					}
+				}
+				return out + "]";
+			}
+			case manaclub::rules::AiActionKind::declare_blockers:
+			{
+				std::string out = "block[";
+				for (std::size_t i = 0; i < d.blocks.size(); ++i)
+				{
+					if (i > 0) out += ",";
+					const auto* bp = manaclub::rules::find_permanent(state, d.blocks[i].blocker_id);
+					const auto* ap = manaclub::rules::find_permanent(state, d.blocks[i].attacker_id);
+					out += (bp ? bp->card_id : std::to_string(d.blocks[i].blocker_id)) + "->" +
+						(ap ? ap->card_id : std::to_string(d.blocks[i].attacker_id));
+				}
+				return out + "]";
+			}
+			case manaclub::rules::AiActionKind::order_blockers:
+				return "order_blockers";
+			case manaclub::rules::AiActionKind::choose_trigger_target:
+				return "trigger->" + format_target_label(state, d.target);
+			case manaclub::rules::AiActionKind::scry_choice:
+				return d.scry_put_on_bottom ? "scry_bottom" : "scry_keep";
+			case manaclub::rules::AiActionKind::forced_discard:
+			case manaclub::rules::AiActionKind::discard_card:
+				return "discard " + (d.hand_index < state.players[0].hand.size()
+					? state.players[0].hand[d.hand_index]
+					: std::string("card"));
+			case manaclub::rules::AiActionKind::forced_sacrifice:
+			{
+				const auto* perm = manaclub::rules::find_permanent(state, d.perm_id);
+				return "sacrifice " + (perm ? perm->card_id : std::to_string(d.perm_id));
+			}
+			case manaclub::rules::AiActionKind::land_fetch:
+				return std::string("fetch ") + manaclub::rules::to_char(d.land_fetch_color);
+			case manaclub::rules::AiActionKind::mulligan:
+				return "mulligan";
+			case manaclub::rules::AiActionKind::keep:
+				return "keep";
+			case manaclub::rules::AiActionKind::bottom_card:
+				return "bottom";
+			}
+			return "pass";
+		}
+
+		bool effects_require_any_target(
+			const manaclub::rules::SpellEffect& single,
+			const std::vector<manaclub::rules::SpellEffect>& multi) noexcept
+		{
+			const auto resolved = manaclub::rules::resolved_effects(single, multi);
+			for (const manaclub::rules::SpellEffect& eff : resolved)
+			{
+				if (manaclub::rules::effect_requires_target(eff))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		std::vector<int> build_x_candidates(int max_x)
+		{
+			std::vector<int> xs;
+			if (max_x <= 0)
+			{
+				xs.push_back(0);
+				return xs;
+			}
+			std::set<int> uniq;
+			if (max_x <= 5)
+			{
+				for (int x = max_x; x >= 1; --x)
+				{
+					if (uniq.insert(x).second) xs.push_back(x);
+				}
+			}
+			else
+			{
+				for (const int x : { max_x, max_x - 1, max_x - 2, max_x / 2, 1 })
+				{
+					if (x >= 1 && x <= max_x && uniq.insert(x).second)
+					{
+						xs.push_back(x);
+					}
+				}
+			}
+			return xs;
+		}
+
+		std::vector<manaclub::rules::AiDecision> enumerate_player_actions(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::CardCatalog& catalog,
+			manaclub::rules::MatchState& scratch)
+		{
+			std::vector<manaclub::rules::AiDecision> actions;
+
+			auto push_if_legal = [&](manaclub::rules::AiDecision dec)
+			{
+				manaclub::rules::copy_for_sim(state, scratch);
+				scratch.record_commands = false;
+				if (manaclub::rules::apply_ai_decision(scratch, catalog, 0, dec))
+				{
+					actions.push_back(std::move(dec));
+				}
+			};
+
+			// 1. Forced choices take priority over everything else.
+			if (manaclub::rules::needs_scry_choice(state))
+			{
+				manaclub::rules::AiDecision keep_d;
+				keep_d.kind = manaclub::rules::AiActionKind::scry_choice;
+				keep_d.scry_put_on_bottom = false;
+				actions.push_back(keep_d);
+
+				manaclub::rules::AiDecision bot_d;
+				bot_d.kind = manaclub::rules::AiActionKind::scry_choice;
+				bot_d.scry_put_on_bottom = true;
+				actions.push_back(bot_d);
+				return actions;
+			}
+			if (manaclub::rules::needs_forced_discard(state))
+			{
+				std::set<std::string> seen;
+				for (std::size_t i = 0; i < state.players[0].hand.size(); ++i)
+				{
+					if (seen.insert(state.players[0].hand[i]).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::forced_discard;
+						d.hand_index = i;
+						push_if_legal(std::move(d));
+					}
+				}
+				return actions;
+			}
+			if (manaclub::rules::needs_forced_sacrifice(state))
+			{
+				std::set<std::string> seen;
+				for (const auto& perm : state.battlefield)
+				{
+					if (perm.controller != 0) continue;
+					const auto* def = catalog.find(perm.card_id);
+					if (def == nullptr || def->type != manaclub::rules::CardType::creature) continue;
+					if (seen.insert(permanent_sig(state, perm, true)).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::forced_sacrifice;
+						d.perm_id = perm.instance_id;
+						push_if_legal(std::move(d));
+					}
+				}
+				return actions;
+			}
+			if (manaclub::rules::needs_land_fetch(state))
+			{
+				std::set<manaclub::rules::ManaColor> seen;
+				for (const auto col : state.pending_land_fetch()->available_colors)
+				{
+					if (seen.insert(col).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::land_fetch;
+						d.land_fetch_color = col;
+						push_if_legal(std::move(d));
+					}
+				}
+				return actions;
+			}
+			if (manaclub::rules::needs_trigger_target(state))
+			{
+				const auto targets = manaclub::rules::legal_targets_for_pending_trigger(
+					state, catalog, state.pending_triggers.front());
+				if (targets.empty())
+				{
+					manaclub::rules::AiDecision d;
+					d.kind = manaclub::rules::AiActionKind::choose_trigger_target;
+					push_if_legal(std::move(d));
+				}
+				else
+				{
+					std::set<std::string> seen;
+					for (const auto& t : targets)
+					{
+						if (seen.insert(target_sig(state, t)).second)
+						{
+							manaclub::rules::AiDecision d;
+							d.kind = manaclub::rules::AiActionKind::choose_trigger_target;
+							d.target = t;
+							push_if_legal(std::move(d));
+						}
+					}
+				}
+				return actions;
+			}
+			if (manaclub::rules::needs_cleanup_discard(state))
+			{
+				std::set<std::string> seen;
+				for (std::size_t i = 0; i < state.players[0].hand.size(); ++i)
+				{
+					if (seen.insert(state.players[0].hand[i]).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::discard_card;
+						d.hand_index = i;
+						push_if_legal(std::move(d));
+					}
+				}
+				return actions;
+			}
+			if (manaclub::rules::needs_blocker_order(state))
+			{
+				actions.push_back(manaclub::rules::choose_ai_action(
+					state, catalog, 0, manaclub::rules::AiDifficulty::master));
+				return actions;
+			}
+
+			// 2. Declare attackers (smart pruned subsets + empty + all-in).
+			if (manaclub::rules::needs_attacker_declaration(state))
+			{
+				struct AtkCand
+				{
+					int id = 0;
+					int damage_potential = 0;
+					bool evasive = false;
+					bool has_attack_trigger = false;
+				};
+				std::vector<AtkCand> cands;
+				for (const auto& perm : state.battlefield)
+				{
+					if (!manaclub::rules::can_attack(state, perm, catalog)) continue;
+					const auto es = manaclub::rules::effective_stats(state, perm, catalog);
+					const auto* def = catalog.find(perm.card_id);
+					const int mult = es.keywords.has(manaclub::rules::Keyword::double_strike) ? 2 : 1;
+					bool atk_trig = false;
+					if (def != nullptr)
+					{
+						for (const auto& tr : def->triggers)
+						{
+							if (tr.event == manaclub::rules::TriggerEvent::when_attacks ||
+								tr.event == manaclub::rules::TriggerEvent::when_deals_combat_damage)
+							{
+								atk_trig = true;
+								break;
+							}
+						}
+					}
+					const bool evasive =
+						es.keywords.has(manaclub::rules::Keyword::flying) ||
+						es.keywords.has(manaclub::rules::Keyword::menace) ||
+						es.keywords.has(manaclub::rules::Keyword::trample);
+					cands.push_back(AtkCand{ perm.instance_id, std::max(0, es.power) * mult, evasive, atk_trig });
+				}
+
+				std::set<std::vector<int>> seen_sets;
+				auto add_set = [&](std::vector<int> ids)
+				{
+					std::sort(ids.begin(), ids.end());
+					if (seen_sets.insert(ids).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::declare_attackers;
+						d.attackers = std::move(ids);
+						actions.push_back(std::move(d));
+					}
+				};
+
+				std::vector<int> all_ids;
+				std::vector<int> pos_ids;
+				std::vector<int> evasive_ids;
+				for (const AtkCand& c : cands)
+				{
+					all_ids.push_back(c.id);
+					if (c.damage_potential > 0 || c.has_attack_trigger) pos_ids.push_back(c.id);
+					if (c.evasive && (c.damage_potential > 0 || c.has_attack_trigger)) evasive_ids.push_back(c.id);
+				}
+				add_set(all_ids);
+				add_set({});
+				if (!pos_ids.empty()) add_set(pos_ids);
+				if (!evasive_ids.empty()) add_set(evasive_ids);
+
+				if (cands.size() <= 4)
+				{
+					// Exact power set up to 16 subsets for small boards.
+					const std::size_t masks = std::size_t{ 1 } << cands.size();
+					for (std::size_t mask = 0; mask < masks; ++mask)
+					{
+						std::vector<int> sub;
+						for (std::size_t b = 0; b < cands.size(); ++b)
+						{
+							if ((mask & (std::size_t{ 1 } << b)) != 0) sub.push_back(cands[b].id);
+						}
+						add_set(std::move(sub));
+					}
+				}
+				else
+				{
+					std::sort(
+						cands.begin(),
+						cands.end(),
+						[](const AtkCand& a, const AtkCand& b)
+						{
+							if (a.damage_potential != b.damage_potential) return a.damage_potential > b.damage_potential;
+							return a.id < b.id;
+						});
+					std::vector<int> prefix;
+					for (std::size_t i = 0; i < std::min<std::size_t>(4, cands.size()); ++i)
+					{
+						prefix.push_back(cands[i].id);
+						add_set(prefix);
+					}
+					for (std::size_t i = 0; i < std::min<std::size_t>(6, cands.size()); ++i)
+					{
+						add_set({ cands[i].id });
+						std::vector<int> drop_one;
+						for (std::size_t j = 0; j < cands.size(); ++j)
+						{
+							if (j != i) drop_one.push_back(cands[j].id);
+						}
+						add_set(std::move(drop_one));
+					}
+				}
+				return actions;
+			}
+
+			// 3. Declare blockers (empty, master AI, single chump/kill blocks, menace pairs).
+			if (manaclub::rules::needs_blocker_declaration(state))
+			{
+				std::set<std::vector<std::pair<int, int>>> seen_blocks;
+				auto add_blocks = [&](std::vector<manaclub::rules::BlockAssignment> blocks)
+				{
+					std::vector<std::pair<int, int>> key;
+					key.reserve(blocks.size());
+					for (const auto& ba : blocks) key.emplace_back(ba.blocker_id, ba.attacker_id);
+					std::sort(key.begin(), key.end());
+					if (!seen_blocks.insert(key).second) return;
+					manaclub::rules::AiDecision d;
+					d.kind = manaclub::rules::AiActionKind::declare_blockers;
+					d.blocks = std::move(blocks);
+					push_if_legal(std::move(d));
+				};
+
+				add_blocks({});
+				const auto master_blk = manaclub::rules::choose_ai_action(
+					state, catalog, 0, manaclub::rules::AiDifficulty::master);
+				if (master_blk.kind == manaclub::rules::AiActionKind::declare_blockers)
+				{
+					add_blocks(master_blk.blocks);
+				}
+
+				std::vector<const manaclub::rules::Permanent*> my_blockers;
+				for (const auto& perm : state.battlefield)
+				{
+					if (perm.controller == 0 && !perm.tapped) my_blockers.push_back(&perm);
+				}
+				for (const int atk_id : state.combat.attackers)
+				{
+					const auto* atk = manaclub::rules::find_permanent(state, atk_id);
+					if (atk == nullptr) continue;
+					const auto atk_es = manaclub::rules::effective_stats(state, *atk, catalog);
+					std::vector<int> legal_blks;
+					for (const auto* blk : my_blockers)
+					{
+						if (manaclub::rules::can_block(state, *blk, *atk, catalog))
+						{
+							legal_blks.push_back(blk->instance_id);
+						}
+					}
+					if (atk_es.keywords.has(manaclub::rules::Keyword::menace))
+					{
+						if (legal_blks.size() >= 2)
+						{
+							add_blocks({ { legal_blks[0], atk_id }, { legal_blks[1], atk_id } });
+						}
+					}
+					else
+					{
+						std::set<std::string> seen_blk_sig;
+						for (const int blk_id : legal_blks)
+						{
+							if (const auto* bp = manaclub::rules::find_permanent(state, blk_id))
+							{
+								if (seen_blk_sig.insert(permanent_sig(state, *bp, true)).second)
+								{
+									add_blocks({ { blk_id, atk_id } });
+								}
+							}
+						}
+					}
+				}
+				return actions;
+			}
+
+			// 4. Priority actions.
+			const auto& p0 = state.players[0];
+
+			// 4a. Play lands (deduplicated by card_id).
+			{
+				std::set<std::string> seen_lands;
+				for (std::size_t i = 0; i < p0.hand.size(); ++i)
+				{
+					if (!manaclub::rules::can_play_land(state, catalog, 0, i)) continue;
+					if (seen_lands.insert(p0.hand[i]).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::play_land;
+						d.hand_index = i;
+						push_if_legal(std::move(d));
+					}
+				}
+			}
+
+			// Helper for both cast_spell and cast_flashback.
+			auto emit_cast_variants = [&](bool is_flashback, std::size_t zone_idx, const std::string& card_id)
+			{
+				const manaclub::rules::CardDef* def = catalog.find(card_id);
+				if (def == nullptr) return;
+
+				struct AddCostOpt
+				{
+					int perm_id = 0;
+					std::optional<std::size_t> hand_idx;
+				};
+				std::vector<AddCostOpt> add_costs;
+				if (def->additional_cost.kind == manaclub::rules::AdditionalCostKind::sacrifice_creature)
+				{
+					std::set<std::string> seen_sac;
+					for (const auto& perm : state.battlefield)
+					{
+						if (perm.controller != 0) continue;
+						const auto* pdef = catalog.find(perm.card_id);
+						if (pdef == nullptr || pdef->type != manaclub::rules::CardType::creature) continue;
+						if (seen_sac.insert(permanent_sig(state, perm, true)).second)
+						{
+							add_costs.push_back(AddCostOpt{ perm.instance_id, std::nullopt });
+						}
+					}
+					if (add_costs.empty()) return;
+				}
+				else if (def->additional_cost.kind == manaclub::rules::AdditionalCostKind::discard_card)
+				{
+					std::set<std::string> seen_disc;
+					for (std::size_t h = 0; h < p0.hand.size(); ++h)
+					{
+						if (!is_flashback && h == zone_idx) continue;
+						if (seen_disc.insert(p0.hand[h]).second)
+						{
+							add_costs.push_back(AddCostOpt{ 0, h });
+						}
+					}
+					if (add_costs.empty()) return;
+				}
+				else
+				{
+					add_costs.push_back(AddCostOpt{});
+				}
+
+				const int mode_count = static_cast<int>(def->modal_options.size());
+				const int mode_start = mode_count > 0 ? 0 : -1;
+				const int mode_end = mode_count > 0 ? mode_count : 0;
+
+				for (int mode = mode_start; mode < mode_end; ++mode)
+				{
+					std::vector<manaclub::rules::Target> targets;
+					bool needs_target = false;
+					if (mode >= 0)
+					{
+						const auto& opt = def->modal_options[static_cast<std::size_t>(mode)];
+						targets = manaclub::rules::legal_targets_for_mode(state, catalog, 0, *def, mode);
+						needs_target = effects_require_any_target(opt.effect, opt.effects);
+					}
+					else
+					{
+						targets = manaclub::rules::legal_targets_for_card(state, catalog, 0, *def);
+						needs_target = def->is_aura || effects_require_any_target(def->effect, def->effects);
+					}
+					if (targets.empty())
+					{
+						if (needs_target) continue;
+						targets.push_back(manaclub::rules::Target{});
+					}
+
+					std::set<std::string> seen_prim;
+					for (const auto& prim : targets)
+					{
+						if (!seen_prim.insert(target_sig(state, prim)).second) continue;
+
+						std::vector<manaclub::rules::Target> secondaries;
+						if (manaclub::rules::spell_requires_secondary_target(*def))
+						{
+							secondaries = manaclub::rules::legal_secondary_targets_for_card(
+								state, catalog, 0, *def, prim);
+							if (secondaries.empty()) continue;
+						}
+						else
+						{
+							secondaries.push_back(manaclub::rules::Target{});
+						}
+
+						std::set<std::string> seen_sec;
+						for (const auto& sec : secondaries)
+						{
+							if (!seen_sec.insert(target_sig(state, sec)).second) continue;
+
+							const std::vector<int> xs = def->has_x_cost
+								? build_x_candidates(manaclub::rules::max_affordable_x(
+									state, catalog, 0, zone_idx, prim, is_flashback, sec))
+								: std::vector<int>{ 0 };
+
+							for (const int x_val : xs)
+							{
+								for (const AddCostOpt& ac : add_costs)
+								{
+									manaclub::rules::AiDecision d;
+									d.kind = is_flashback
+										? manaclub::rules::AiActionKind::cast_flashback
+										: manaclub::rules::AiActionKind::cast_spell;
+									if (is_flashback) d.graveyard_index = zone_idx;
+									else d.hand_index = zone_idx;
+									d.chosen_mode = mode;
+									d.chosen_x = x_val;
+									d.target = prim;
+									d.secondary_target = sec;
+									d.additional_cost_perm_id = ac.perm_id;
+									d.additional_cost_hand_index = ac.hand_idx;
+									push_if_legal(std::move(d));
+								}
+							}
+						}
+					}
+				}
+			};
+
+			// 4b. Cast spells from hand.
+			{
+				std::set<std::string> seen_cast;
+				for (std::size_t i = 0; i < p0.hand.size(); ++i)
+				{
+					if (!manaclub::rules::can_cast_card(state, catalog, 0, i)) continue;
+					if (seen_cast.insert(p0.hand[i]).second)
+					{
+						emit_cast_variants(false, i, p0.hand[i]);
+					}
+				}
+			}
+
+			// 4c. Cast flashback from graveyard.
+			{
+				std::set<std::string> seen_fb;
+				for (std::size_t i = 0; i < p0.graveyard.size(); ++i)
+				{
+					if (!manaclub::rules::can_cast_flashback(state, catalog, 0, i)) continue;
+					if (seen_fb.insert(p0.graveyard[i]).second)
+					{
+						emit_cast_variants(true, i, p0.graveyard[i]);
+					}
+				}
+			}
+
+			// 4d. Activate Equip.
+			{
+				std::set<std::string> seen_equip;
+				for (const auto& eq : state.battlefield)
+				{
+					if (eq.controller != 0) continue;
+					const auto* eq_def = catalog.find(eq.card_id);
+					if (eq_def == nullptr || !eq_def->is_equipment) continue;
+					for (const auto& host : state.battlefield)
+					{
+						if (host.controller != 0 || eq.attached_to == host.instance_id) continue;
+						if (!manaclub::rules::can_activate_equip(state, catalog, 0, eq.instance_id, host.instance_id))
+						{
+							continue;
+						}
+						const std::string key = eq.card_id + "->" + permanent_sig(state, host, true);
+						if (seen_equip.insert(key).second)
+						{
+							manaclub::rules::AiDecision d;
+							d.kind = manaclub::rules::AiActionKind::activate_equip;
+							d.perm_id = eq.instance_id;
+							d.target = manaclub::rules::Target{ manaclub::rules::TargetKind::permanent, host.instance_id };
+							push_if_legal(std::move(d));
+						}
+					}
+				}
+			}
+
+			// 4e. Activate non-pure-mana abilities.
+			{
+				for (const auto& perm : state.battlefield)
+				{
+					if (perm.controller != 0) continue;
+					const auto* def = catalog.find(perm.card_id);
+					if (def == nullptr) continue;
+					for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size(); ++ab_idx)
+					{
+						const auto& ab = def->activated_abilities[ab_idx];
+						if (manaclub::rules::is_pure_mana_ability(ab) && !ab.sacrifice_self)
+						{
+							continue;
+						}
+						if (!manaclub::rules::can_activate_ability(state, catalog, 0, perm.instance_id, ab_idx))
+						{
+							continue;
+						}
+						auto targets = manaclub::rules::legal_targets_for_ability(
+							state, catalog, 0, perm.instance_id, ab_idx);
+						if (targets.empty())
+						{
+							if (effects_require_any_target(ab.effect, ab.effects)) continue;
+							targets.push_back(manaclub::rules::Target{});
+						}
+						std::set<std::string> seen_tgt;
+						for (const auto& t : targets)
+						{
+							if (seen_tgt.insert(target_sig(state, t)).second)
+							{
+								manaclub::rules::AiDecision d;
+								d.kind = manaclub::rules::AiActionKind::activate_ability;
+								d.perm_id = perm.instance_id;
+								d.ability_index = ab_idx;
+								d.target = t;
+								push_if_legal(std::move(d));
+							}
+						}
+					}
+				}
+			}
+
+			// 4f. Cycle cards (deduplicated by card_id).
+			{
+				std::set<std::string> seen_cyc;
+				for (std::size_t i = 0; i < p0.hand.size(); ++i)
+				{
+					if (!manaclub::rules::can_cycle_card(state, catalog, 0, i)) continue;
+					if (seen_cyc.insert(p0.hand[i]).second)
+					{
+						manaclub::rules::AiDecision d;
+						d.kind = manaclub::rules::AiActionKind::cycle_card;
+						d.hand_index = i;
+						push_if_legal(std::move(d));
+					}
+				}
+			}
+
+			// 4g. Always allow pass_priority.
+			manaclub::rules::AiDecision pass_d;
+			pass_d.kind = manaclub::rules::AiActionKind::pass;
+			actions.push_back(std::move(pass_d));
+
+			return actions;
+		}
+
+		int score_puzzle_state(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::CardCatalog& catalog,
+			const manaclub::world::PuzzleDef& puzzle,
+			int start_opp_life,
+			std::size_t start_opp_lib,
+			int depth) noexcept
+		{
+			if (is_puzzle_win(state, puzzle))
+			{
+				return 1000000 - depth * 10;
+			}
+
+			int score = 0;
+			if (puzzle.goal == manaclub::rules::PuzzleGoal::survive)
+			{
+				score += state.players[0].life * 150;
+				score += (state.turn_number - 1) * 200;
+				if (state.combat.prevent_combat_damage)
+				{
+					score += 500;
+				}
+				for (const auto& si : state.stack)
+				{
+					if (si.controller == 1 &&
+						si.target.kind == manaclub::rules::TargetKind::player &&
+						si.target.id == 0)
+					{
+						score -= 300;
+					}
+				}
+				int opp_threat = 0;
+				for (const auto& perm : state.battlefield)
+				{
+					const auto es = manaclub::rules::effective_stats(state, perm, catalog);
+					const auto* def = catalog.find(perm.card_id);
+					if (def == nullptr || def->type != manaclub::rules::CardType::creature) continue;
+					if (perm.controller == 1)
+					{
+						const int mult = es.keywords.has(manaclub::rules::Keyword::double_strike) ? 2 : 1;
+						const int eff_p = std::max(0, es.power) * mult;
+						if (!state.combat.prevent_combat_damage && !perm.tapped)
+						{
+							opp_threat += eff_p;
+						}
+						score -= eff_p * 40;
+					}
+					else
+					{
+						score += perm.shield_counters * 60;
+						if (!perm.tapped) score += 40;
+						if (es.keywords.has(manaclub::rules::Keyword::indestructible)) score += 30;
+					}
+				}
+				score -= opp_threat * 80;
+				score += static_cast<int>(state.players[0].hand.size()) * 15;
+				score -= depth * 6;
+				return score;
+			}
+
+			// Lethal goal heuristic.
+			const int opp_life_drop = start_opp_life - state.players[1].life;
+			const int opp_milled = static_cast<int>(start_opp_lib) - static_cast<int>(state.players[1].library.size());
+			score += opp_life_drop * 120;
+			score += opp_milled * 90;
+			if (state.players[1].library.empty())
+			{
+				score += 15000;
+			}
+
+			int my_atk_power = 0;
+			int opp_blockers = 0;
+			int opp_blocker_tough = 0;
+			for (const auto& perm : state.battlefield)
+			{
+				if (perm.controller == 0)
+				{
+					if (perm.saga_lore_counters > 0) score += 120;
+					score += perm.plus_one_counters * 15;
+					score += perm.shield_counters * 10;
+					const auto* def = catalog.find(perm.card_id);
+					if (def != nullptr && def->type == manaclub::rules::CardType::creature)
+					{
+						const auto es = manaclub::rules::effective_stats(state, perm, catalog);
+						const int mult = es.keywords.has(manaclub::rules::Keyword::double_strike) ? 2 : 1;
+						if (manaclub::rules::can_attack(state, perm, catalog) ||
+							std::find(state.combat.attackers.begin(), state.combat.attackers.end(), perm.instance_id) != state.combat.attackers.end())
+						{
+							my_atk_power += std::max(0, es.power) * mult;
+							if (es.keywords.has(manaclub::rules::Keyword::flying) ||
+								es.keywords.has(manaclub::rules::Keyword::trample) ||
+								es.keywords.has(manaclub::rules::Keyword::menace))
+							{
+								my_atk_power += 1;
+							}
+						}
+					}
+				}
+				else
+				{
+					const auto* def = catalog.find(perm.card_id);
+					if (def != nullptr && def->type == manaclub::rules::CardType::creature)
+					{
+						const auto es = manaclub::rules::effective_stats(state, perm, catalog);
+						if (!perm.tapped && !es.keywords.has(manaclub::rules::Keyword::cant_block))
+						{
+							++opp_blockers;
+							opp_blocker_tough += std::max(0, es.toughness);
+						}
+					}
+				}
+			}
+			score += my_atk_power * 25;
+			score -= opp_blockers * 30;
+			score -= opp_blocker_tough * 6;
+			score += std::min(state.players[0].life, 20) * 5;
+			score += static_cast<int>(state.players[0].hand.size()) * 20;
+			if (!state.stack.empty() && state.stack.back().controller == 0)
+			{
+				score += 80;
+			}
+			score -= (state.turn_number - 1) * 40;
+			score += manaclub::rules::evaluate_board(state, catalog, 0) / 8;
+			score -= depth * 8;
+			return score;
+		}
+
+		std::vector<std::string> collapse_witness_passes(const std::vector<std::string>& raw)
+		{
+			std::vector<std::string> out;
+			std::size_t i = 0;
+			while (i < raw.size())
+			{
+				if (raw[i] == "pass")
+				{
+					std::size_t j = i + 1;
+					while (j < raw.size() && raw[j] == "pass") ++j;
+					const std::size_t count = j - i;
+					out.push_back(count > 1 ? ("pass x" + std::to_string(count)) : "pass");
+					i = j;
+				}
+				else
+				{
+					out.push_back(raw[i]);
+					++i;
+				}
+			}
+			return out;
+		}
+
+		PuzzleSolveResult solve_single_puzzle(
+			const manaclub::world::PuzzleDef& puzzle,
+			const manaclub::rules::CardCatalog& catalog,
+			std::size_t max_nodes)
+		{
+			PuzzleSolveResult res;
+			res.id = puzzle.id;
+			res.title = puzzle.title;
+			res.difficulty = std::string(manaclub::world::to_string(puzzle.difficulty));
+			res.goal = std::string(manaclub::rules::to_string(puzzle.goal));
+			res.turn_limit = puzzle.turn_limit;
+			res.opponent_ai_tier = std::string(manaclub::rules::to_string(puzzle.opponent_ai_tier));
+			res.par_actions = puzzle.par_actions;
+
+			manaclub::rules::MatchState root =
+				manaclub::rules::create_puzzle_match(manaclub::world::to_rules_puzzle_spec(puzzle), catalog);
+			root.record_log = false;
+			root.record_commands = false;
+
+			if (!advance_opponent_and_forced(root, catalog, puzzle))
+			{
+				res.status = PuzzleSolveStatus::unsolvable;
+				return res;
+			}
+			if (is_puzzle_win(root, puzzle))
+			{
+				res.status = PuzzleSolveStatus::solved;
+				res.nodes_explored = 1;
+				return res;
+			}
+			if (is_puzzle_dead_end(root, puzzle))
+			{
+				res.status = PuzzleSolveStatus::unsolvable;
+				res.nodes_explored = 1;
+				return res;
+			}
+
+			const int start_opp_life = root.players[1].life;
+			const std::size_t start_opp_lib = root.players[1].library.size();
+			const int max_depth = std::max(16, puzzle.turn_limit * 10 + 4);
+
+			struct SearchNode
+			{
+				manaclub::rules::MatchState state;
+				int score = 0;
+				int depth = 0;
+				int parent = -1;
+				int root_branch = -1;
+				std::string action_label;
+			};
+
+			struct QueueEntry
+			{
+				int score = 0;
+				int depth = 0;
+				std::size_t node_id = 0;
+			};
+			struct QueueCmp
+			{
+				bool operator()(const QueueEntry& lhs, const QueueEntry& rhs) const noexcept
+				{
+					if (lhs.score != rhs.score) return lhs.score < rhs.score;
+					if (lhs.depth != rhs.depth) return lhs.depth > rhs.depth;
+					return lhs.node_id > rhs.node_id;
+				}
+			};
+
+			auto reconstruct_witness = [](const std::vector<SearchNode>& nodes, std::size_t goal_idx)
+			{
+				std::vector<std::string> raw;
+				int cur = static_cast<int>(goal_idx);
+				while (cur >= 0 && nodes[static_cast<std::size_t>(cur)].parent >= 0)
+				{
+					raw.push_back(nodes[static_cast<std::size_t>(cur)].action_label);
+					cur = nodes[static_cast<std::size_t>(cur)].parent;
+				}
+				std::reverse(raw.begin(), raw.end());
+				return collapse_witness_passes(raw);
+			};
+
+			auto run_search = [&](
+				std::size_t budget,
+				int banned_root_branch,
+				std::size_t& out_explored,
+				int& out_win_branch,
+				std::vector<std::string>& out_witness,
+				bool& out_exhausted) -> bool
+			{
+				std::vector<SearchNode> nodes;
+				nodes.reserve(std::min<std::size_t>(budget, 4096));
+				std::priority_queue<QueueEntry, std::vector<QueueEntry>, QueueCmp> pq;
+				std::unordered_map<StateHash, int, StateHashFn> visited;
+				manaclub::rules::MatchState scratch;
+
+				SearchNode root_node;
+				root_node.state = root;
+				root_node.score = score_puzzle_state(root, catalog, puzzle, start_opp_life, start_opp_lib, 0);
+				root_node.depth = 0;
+				root_node.parent = -1;
+				root_node.root_branch = -1;
+				nodes.push_back(std::move(root_node));
+				visited.emplace(hash_match_state(nodes[0].state), 0);
+				pq.push(QueueEntry{ nodes[0].score, 0, 0 });
+
+				out_explored = 0;
+				out_win_branch = -1;
+				out_exhausted = false;
+
+				while (!pq.empty() && out_explored < budget)
+				{
+					const QueueEntry qe = pq.top();
+					pq.pop();
+					++out_explored;
+
+					const std::size_t cur_idx = qe.node_id;
+					const int cur_depth = nodes[cur_idx].depth;
+					if (cur_depth >= max_depth)
+					{
+						continue;
+					}
+
+					// Copy state locally before mutating `nodes` vector via push_back.
+					manaclub::rules::MatchState cur_state = nodes[cur_idx].state;
+					const int cur_root_branch = nodes[cur_idx].root_branch;
+					const auto legal = enumerate_player_actions(cur_state, catalog, scratch);
+
+					for (std::size_t ai = 0; ai < legal.size(); ++ai)
+					{
+						const int next_branch = (cur_depth == 0) ? static_cast<int>(ai) : cur_root_branch;
+						if (cur_depth == 0 && banned_root_branch >= 0 && next_branch == banned_root_branch)
+						{
+							continue;
+						}
+
+						manaclub::rules::MatchState next_state;
+						manaclub::rules::copy_for_sim(cur_state, next_state);
+						next_state.record_commands = false;
+						if (!manaclub::rules::apply_ai_decision(next_state, catalog, 0, legal[ai]))
+						{
+							continue;
+						}
+						if (!advance_opponent_and_forced(next_state, catalog, puzzle))
+						{
+							continue;
+						}
+
+						const std::string label = format_puzzle_action_label(cur_state, legal[ai]);
+						if (is_puzzle_win(next_state, puzzle))
+						{
+							const std::size_t win_idx = nodes.size();
+							nodes.push_back(SearchNode{
+								std::move(next_state),
+								1000000,
+								cur_depth + 1,
+								static_cast<int>(cur_idx),
+								next_branch,
+								label
+							});
+							out_win_branch = next_branch;
+							out_witness = reconstruct_witness(nodes, win_idx);
+							return true;
+						}
+						if (is_puzzle_dead_end(next_state, puzzle))
+						{
+							continue;
+						}
+
+						const StateHash h = hash_match_state(next_state);
+						const int next_depth = cur_depth + 1;
+						const auto vit = visited.find(h);
+						if (vit != visited.end() && vit->second <= next_depth)
+						{
+							continue;
+						}
+						visited[h] = next_depth;
+
+						const int next_score = score_puzzle_state(
+							next_state, catalog, puzzle, start_opp_life, start_opp_lib, next_depth);
+						const std::size_t new_idx = nodes.size();
+						nodes.push_back(SearchNode{
+							std::move(next_state),
+							next_score,
+							next_depth,
+							static_cast<int>(cur_idx),
+							next_branch,
+							label
+						});
+						pq.push(QueueEntry{ next_score, next_depth, new_idx });
+					}
+				}
+				out_exhausted = pq.empty();
+				return false;
+			};
+
+			std::size_t explored_1 = 0;
+			int win_branch = -1;
+			std::vector<std::string> witness_1;
+			bool exhausted_1 = false;
+			const bool solved = run_search(max_nodes, -1, explored_1, win_branch, witness_1, exhausted_1);
+			res.nodes_explored = explored_1;
+			if (!solved)
+			{
+				res.status = exhausted_1 ? PuzzleSolveStatus::unsolvable : PuzzleSolveStatus::timeout;
+				return res;
+			}
+
+			res.status = PuzzleSolveStatus::solved;
+			res.witness = std::move(witness_1);
+
+			// Bounded multi-solution ambiguity probe: ban the winning opening action and
+			// check if a distinct opening line also reaches a win within a small budget.
+			if (win_branch >= 0 && explored_1 < max_nodes)
+			{
+				const std::size_t probe_budget =
+					std::min<std::size_t>(max_nodes - explored_1, std::max<std::size_t>(200, max_nodes / 8));
+				std::size_t explored_2 = 0;
+				int alt_branch = -1;
+				std::vector<std::string> witness_2;
+				bool exhausted_2 = false;
+				if (run_search(probe_budget, win_branch, explored_2, alt_branch, witness_2, exhausted_2))
+				{
+					res.ambiguous = true;
+					res.alt_witness = std::move(witness_2);
+				}
+			}
+			return res;
+		}
+
+		std::string join_witness(const std::vector<std::string>& witness)
+		{
+			std::string out;
+			for (std::size_t i = 0; i < witness.size(); ++i)
+			{
+				if (i > 0) out += " -> ";
+				out += witness[i];
+			}
+			return out;
+		}
+
+		std::string build_puzzles_json_report(
+			const manaclub::world::PackData& pack,
+			const CliOptions& opts,
+			const std::vector<PuzzleSolveResult>& results)
+		{
+			std::size_t solved = 0;
+			std::size_t unsolvable = 0;
+			std::size_t timed_out = 0;
+			std::size_t ambiguous = 0;
+			for (const PuzzleSolveResult& r : results)
+			{
+				if (r.status == PuzzleSolveStatus::solved) ++solved;
+				else if (r.status == PuzzleSolveStatus::unsolvable) ++unsolvable;
+				else ++timed_out;
+				if (r.ambiguous) ++ambiguous;
+			}
+			const bool passed = (unsolvable == 0 && timed_out == 0);
+
+			labrador::JsonWriter w(true);
+			w.begin_object();
+			w.key("mode"); w.string("puzzles");
+			w.key("pack_id"); w.string(pack.id);
+			w.key("seed"); w.uinteger(opts.seed);
+			w.key("puzzle_max_nodes"); w.uinteger(static_cast<std::uint64_t>(opts.puzzle_max_nodes));
+			w.key("total_puzzles"); w.integer(static_cast<std::int64_t>(results.size()));
+			w.key("solved_count"); w.integer(static_cast<std::int64_t>(solved));
+			w.key("unsolvable_count"); w.integer(static_cast<std::int64_t>(unsolvable));
+			w.key("timeout_count"); w.integer(static_cast<std::int64_t>(timed_out));
+			w.key("ambiguous_count"); w.integer(static_cast<std::int64_t>(ambiguous));
+			w.key("passed"); w.boolean(passed);
+
+			w.key("puzzles");
+			w.begin_array();
+			for (const PuzzleSolveResult& r : results)
+			{
+				w.begin_object();
+				w.key("id"); w.string(r.id);
+				w.key("title"); w.string(r.title);
+				w.key("difficulty"); w.string(r.difficulty);
+				w.key("goal"); w.string(r.goal);
+				w.key("turn_limit"); w.integer(r.turn_limit);
+				w.key("opponent_ai_tier"); w.string(r.opponent_ai_tier);
+				w.key("par_actions"); w.integer(r.par_actions);
+				w.key("status"); w.string(to_string(r.status));
+				w.key("nodes_explored"); w.uinteger(static_cast<std::uint64_t>(r.nodes_explored));
+				w.key("actions_count"); w.integer(static_cast<std::int64_t>(r.witness.size()));
+				w.key("ambiguous"); w.boolean(r.ambiguous);
+				w.key("witness");
+				w.begin_array();
+				for (const std::string& step : r.witness) w.string(step);
+				w.end_array();
+				if (r.ambiguous)
+				{
+					w.key("alt_witness");
+					w.begin_array();
+					for (const std::string& step : r.alt_witness) w.string(step);
+					w.end_array();
+				}
+				w.end_object();
+			}
+			w.end_array();
+			w.end_object();
+			return w.finish() + "\n";
+		}
+
+		std::string build_puzzles_html_report(
+			const manaclub::world::PackData& pack,
+			const CliOptions& opts,
+			const std::vector<PuzzleSolveResult>& results)
+		{
+			std::size_t solved = 0;
+			std::size_t unsolvable = 0;
+			std::size_t timed_out = 0;
+			std::size_t ambiguous = 0;
+			for (const PuzzleSolveResult& r : results)
+			{
+				if (r.status == PuzzleSolveStatus::solved) ++solved;
+				else if (r.status == PuzzleSolveStatus::unsolvable) ++unsolvable;
+				else ++timed_out;
+				if (r.ambiguous) ++ambiguous;
+			}
+			const bool passed = (unsolvable == 0 && timed_out == 0);
+
+			std::ostringstream h;
+			emit_shared_html_head(h, "ManaClub Puzzle Solver Report - " + pack.id);
+			h << "<h1>ManaClub Puzzle Solver Report &mdash; " << escape_html(pack.display_name)
+				<< " <span class=\"mut\">(" << escape_html(pack.id) << ")</span></h1>\n"
+				<< "<div class=\"sub\">Max nodes/puzzle: <strong>" << opts.puzzle_max_nodes << "</strong></div>\n"
+				<< "<div class=\"kpis\">\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Total Puzzles</div><div class=\"val\">" << results.size() << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Solved</div><div class=\"val pos\">" << solved << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Unsolvable</div><div class=\"val" << (unsolvable > 0 ? " neg" : "") << "\">" << unsolvable << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Timeout</div><div class=\"val" << (timed_out > 0 ? " neg" : "") << "\">" << timed_out << "</div></div>\n"
+				<< "<div class=\"kpi\"><div class=\"lbl\">Multi-Solution</div><div class=\"val\">" << ambiguous << "</div></div>\n"
+				<< "<div class=\"kpi " << (passed ? "gate-pass" : "gate-fail") << "\"><div class=\"lbl\">CI Gate</div><div class=\"val\">"
+				<< (passed ? "PASS" : "FAIL") << "</div></div>\n</div>\n";
+
+			h << "<div class=\"panel\"><table><thead><tr>"
+				<< "<th>Puzzle ID</th><th>Goal</th><th>Diff</th><th class=\"num\">Turns</th>"
+				<< "<th>AI</th><th>Status</th><th class=\"num\">Nodes</th><th class=\"num\">Par</th>"
+				<< "<th>Witness Line</th></tr></thead><tbody>\n";
+			for (const PuzzleSolveResult& r : results)
+			{
+				const char* badge_cls = (r.status == PuzzleSolveStatus::solved) ? "b-ok" : "b-high";
+				h << "<tr><td><code>" << escape_html(r.id) << "</code><br><span class=\"mut\">"
+					<< escape_html(r.title) << "</span></td>"
+					<< "<td>" << escape_html(r.goal) << "</td>"
+					<< "<td>" << escape_html(r.difficulty) << "</td>"
+					<< "<td class=\"num\">" << r.turn_limit << "</td>"
+					<< "<td>" << escape_html(r.opponent_ai_tier) << "</td>"
+					<< "<td><span class=\"badge " << badge_cls << "\">" << escape_html(to_string(r.status)) << "</span>";
+				if (r.ambiguous)
+				{
+					h << "<span class=\"badge b-low\" title=\"Alternative: "
+						<< escape_html(join_witness(r.alt_witness)) << "\">MULTI-SOL</span>";
+				}
+				h << "</td><td class=\"num\">" << r.nodes_explored << "</td>"
+					<< "<td class=\"num\">" << r.par_actions << "</td>"
+					<< "<td class=\"wrap\"><code>" << escape_html(join_witness(r.witness)) << "</code></td></tr>\n";
+			}
+			h << "</tbody></table></div>\n</body>\n</html>\n";
+			return h.str();
+		}
+
+		void write_puzzles_text_report(
+			const manaclub::world::PackData& pack,
+			const CliOptions& opts,
+			const std::vector<PuzzleSolveResult>& results)
+		{
+			std::size_t solved = 0;
+			std::size_t unsolvable = 0;
+			std::size_t timed_out = 0;
+			std::size_t ambiguous = 0;
+			for (const PuzzleSolveResult& r : results)
+			{
+				if (r.status == PuzzleSolveStatus::solved) ++solved;
+				else if (r.status == PuzzleSolveStatus::unsolvable) ++unsolvable;
+				else ++timed_out;
+				if (r.ambiguous) ++ambiguous;
+			}
+
+			std::cout << "ManaClub Automated Puzzle Solver\n";
+			std::cout << "Pack: " << pack.id << " (" << pack.display_name << ")\n";
+			std::cout << "Puzzles: " << results.size()
+				<< " | Solved: " << solved
+				<< " | Unsolvable: " << unsolvable
+				<< " | Timeout: " << timed_out
+				<< " | Multi-solution warnings: " << ambiguous
+				<< " | Max nodes: " << opts.puzzle_max_nodes << "\n\n";
+
+			for (const PuzzleSolveResult& r : results)
+			{
+				std::cout << "[" << std::left << std::setw(10) << to_string(r.status) << "] "
+					<< std::setw(28) << r.id
+					<< " (" << r.goal << ", " << r.difficulty << ", nodes=" << r.nodes_explored << ")";
+				if (r.ambiguous)
+				{
+					std::cout << " [WARN: multiple winning lines]";
+				}
+				std::cout << "\n";
+				if (!r.witness.empty())
+				{
+					std::cout << "    witness: " << join_witness(r.witness) << "\n";
+				}
+				if (r.ambiguous && !r.alt_witness.empty())
+				{
+					std::cout << "    alt:     " << join_witness(r.alt_witness) << "\n";
+				}
+			}
+			std::cout << "\nPuzzle CI Gate: " << ((unsolvable == 0 && timed_out == 0) ? "PASS" : "FAIL") << "\n";
+		}
+
+		// Extend constructed gates with optional modifier matrix violations.
+		void apply_modifier_gates(
+			const CliOptions& opts,
+			const std::vector<ModifierMatrixEntry>& mod_entries,
+			GateEvaluation& eval)
+		{
+			if (mod_entries.empty()) return;
+			const bool active =
+				opts.fail_on_outlier ||
+				opts.max_timeouts.has_value() ||
+				opts.min_win_rate_pct.has_value() ||
+				opts.max_win_rate_pct.has_value();
+			if (!active) return;
+			eval.enabled = true;
+			for (const ModifierMatrixEntry& entry : mod_entries)
+			{
+				if (entry.modifier == manaclub::rules::DuelModifier::none) continue;
+				if (opts.max_timeouts.has_value() && entry.total_timeouts > *opts.max_timeouts)
+				{
+					eval.violations.push_back(
+						"Modifier '" + entry.id + "' timeouts " +
+						std::to_string(entry.total_timeouts) +
+						" exceeded --max-timeouts " + std::to_string(*opts.max_timeouts));
+				}
+				for (const ModifierDeckResult& dr : entry.decks)
+				{
+					if (dr.stats.games <= 0) continue;
+					const double pct = dr.stats.win_rate() * 100.0;
+					if (opts.fail_on_outlier && dr.outlier)
+					{
+						std::ostringstream oss;
+						oss << "Modifier '" << entry.id << "' deck '" << dr.id
+							<< "' is an outlier at " << std::fixed << std::setprecision(1)
+							<< pct << "% win rate (<25% or >75%)";
+						eval.violations.push_back(oss.str());
+					}
+					if (opts.min_win_rate_pct.has_value() && pct < *opts.min_win_rate_pct)
+					{
+						std::ostringstream oss;
+						oss << "Modifier '" << entry.id << "' deck '" << dr.id
+							<< "' win rate " << std::fixed << std::setprecision(1)
+							<< pct << "% is below --min-win-rate " << *opts.min_win_rate_pct << "%";
+						eval.violations.push_back(oss.str());
+					}
+					if (opts.max_win_rate_pct.has_value() && pct > *opts.max_win_rate_pct)
+					{
+						std::ostringstream oss;
+						oss << "Modifier '" << entry.id << "' deck '" << dr.id
+							<< "' win rate " << std::fixed << std::setprecision(1)
+							<< pct << "% exceeds --max-win-rate " << *opts.max_win_rate_pct << "%";
+						eval.violations.push_back(oss.str());
+					}
+				}
+			}
+			eval.passed = eval.violations.empty();
+		}
+	}
 
 int main(int argc, char** argv)
 {
@@ -3158,6 +6456,86 @@ int main(int argc, char** argv)
 		const manaclub::world::PackData pack = manaclub::game::load_pack_from_directory(opts.pack_dir);
 		const manaclub::rules::CardCatalog catalog(pack.cards);
 		const CardIndex card_index = build_card_index(pack);
+
+		if (opts.mode == ToolMode::limited)
+		{
+			const LimitedReport rep = run_limited_mode(pack, catalog, card_index, opts);
+			const GateEvaluation gates = evaluate_limited_gates(opts, rep);
+			std::string json_text;
+			if (opts.json_output || !opts.out_path.empty())
+			{
+				json_text = build_limited_json_report(pack, catalog, card_index, opts, rep, gates);
+			}
+			if (!opts.out_path.empty())
+			{
+				labrador::write_json_file(opts.out_path.c_str(), json_text);
+			}
+			if (!opts.html_path.empty())
+			{
+				write_text_file_atomic(
+					opts.html_path,
+					build_limited_html_report(pack, catalog, card_index, opts, rep, gates));
+			}
+			if (opts.json_output)
+			{
+				std::cout << json_text;
+			}
+			else
+			{
+				write_limited_text_report(pack, card_index, opts, rep, gates);
+			}
+			if (gates.enabled && !gates.passed)
+			{
+				for (const std::string& msg : gates.violations)
+				{
+					std::cerr << "CI gate failed: " << msg << "\n";
+				}
+				return 2;
+			}
+			return 0;
+		}
+
+		if (opts.mode == ToolMode::puzzles)
+		{
+			std::vector<PuzzleSolveResult> results;
+			results.reserve(pack.puzzles.size());
+			bool all_solved = true;
+			for (const manaclub::world::PuzzleDef& pz : pack.puzzles)
+			{
+				PuzzleSolveResult r = solve_single_puzzle(pz, catalog, opts.puzzle_max_nodes);
+				if (r.status != PuzzleSolveStatus::solved)
+				{
+					all_solved = false;
+				}
+				results.push_back(std::move(r));
+			}
+
+			std::string json_text;
+			if (opts.json_output || !opts.out_path.empty())
+			{
+				json_text = build_puzzles_json_report(pack, opts, results);
+			}
+			if (!opts.out_path.empty())
+			{
+				labrador::write_json_file(opts.out_path.c_str(), json_text);
+			}
+			if (!opts.html_path.empty())
+			{
+				write_text_file_atomic(
+					opts.html_path,
+					build_puzzles_html_report(pack, opts, results));
+			}
+			if (opts.json_output)
+			{
+				std::cout << json_text;
+			}
+			else
+			{
+				write_puzzles_text_report(pack, opts, results);
+			}
+			return all_solved ? 0 : 2;
+		}
+
 		const std::size_t n = pack.decks.size();
 
 		std::optional<BaselineReport> baseline_opt;
@@ -3217,11 +6595,13 @@ int main(int argc, char** argv)
 		std::uint64_t total_turns = 0;
 		std::int64_t total_timeouts = 0;
 
-		if (opts.threads <= 1 || jobs.size() <= 1)
-		{
-			for (const GameJob& job : jobs)
+		const std::vector<GameOutcome> outcomes = run_jobs_parallel(
+			jobs.size(),
+			opts.threads,
+			[&](std::size_t job_idx)
 			{
-				const GameOutcome outcome = run_game(
+				const GameJob& job = jobs[job_idx];
+				return run_game(
 					pack,
 					catalog,
 					card_index,
@@ -3231,111 +6611,34 @@ int main(int argc, char** argv)
 					deck_profiles[job.p1].unique_card_indices,
 					job.seed,
 					opts.tier);
-				merge_job_outcome(
-					job,
-					outcome,
-					matrix,
-					deck_stats,
-					card_stats,
-					total_games,
-					total_turns,
-					total_timeouts);
-			}
-		}
-		else
+			});
+		for (std::size_t job_idx = 0; job_idx < jobs.size(); ++job_idx)
 		{
-			const std::size_t total_jobs = jobs.size();
-			for (std::size_t window_start = 0; window_start < total_jobs; window_start += k_job_window_size)
-			{
-				const std::size_t window_count = std::min(k_job_window_size, total_jobs - window_start);
-				const std::size_t worker_count = std::min(
-					static_cast<std::size_t>(opts.threads),
-					window_count);
+			merge_job_outcome(
+				jobs[job_idx],
+				outcomes[job_idx],
+				matrix,
+				deck_stats,
+				card_stats,
+				total_games,
+				total_turns,
+				total_timeouts);
+		}
 
-				std::atomic<std::size_t> next_local{ 0 };
-				std::vector<std::vector<WorkerJobResult>> worker_results(worker_count);
-				std::vector<std::exception_ptr> worker_errors(worker_count);
-				std::vector<std::thread> workers;
-				workers.reserve(worker_count);
-
-				for (std::size_t w = 0; w < worker_count; ++w)
-				{
-					workers.emplace_back([&, w]()
-					{
-						try
-						{
-							auto& local_out = worker_results[w];
-							const std::size_t reserve_hint = (window_count + worker_count - 1) / worker_count;
-							local_out.reserve(reserve_hint);
-							while (true)
-							{
-								const std::size_t local_idx =
-									next_local.fetch_add(1, std::memory_order_relaxed);
-								if (local_idx >= window_count)
-								{
-									break;
-								}
-								const GameJob& job = jobs[window_start + local_idx];
-								GameOutcome outcome = run_game(
-									pack,
-									catalog,
-									card_index,
-									expanded_decks[job.p0],
-									expanded_decks[job.p1],
-									deck_profiles[job.p0].unique_card_indices,
-									deck_profiles[job.p1].unique_card_indices,
-									job.seed,
-									opts.tier);
-								local_out.push_back(WorkerJobResult{ local_idx, std::move(outcome) });
-							}
-						}
-						catch (...)
-						{
-							worker_errors[w] = std::current_exception();
-						}
-					});
-				}
-
-				for (std::thread& t : workers)
-				{
-					t.join();
-				}
-				for (const std::exception_ptr& err : worker_errors)
-				{
-					if (err != nullptr)
-					{
-						std::rethrow_exception(err);
-					}
-				}
-
-				std::vector<const GameOutcome*> ordered(window_count, nullptr);
-				for (const auto& local_out : worker_results)
-				{
-					for (const WorkerJobResult& res : local_out)
-					{
-						ordered[res.local_idx] = &res.outcome;
-					}
-				}
-
-				for (std::size_t local_idx = 0; local_idx < window_count; ++local_idx)
-				{
-					if (ordered[local_idx] == nullptr)
-					{
-						throw std::runtime_error(
-							"Internal error: missing result for job " +
-							std::to_string(window_start + local_idx));
-					}
-					merge_job_outcome(
-						jobs[window_start + local_idx],
-						*ordered[local_idx],
-						matrix,
-						deck_stats,
-						card_stats,
-						total_games,
-						total_turns,
-						total_timeouts);
-				}
-			}
+		std::vector<ModifierMatrixEntry> mod_entries;
+		if (opts.modifiers_requested && !opts.modifiers.empty())
+		{
+			mod_entries = run_modifier_matrix(
+				pack,
+				catalog,
+				card_index,
+				opts,
+				expanded_decks,
+				deck_profiles,
+				deck_stats,
+				total_games,
+				total_turns,
+				total_timeouts);
 		}
 
 		const double avg_turns = total_games > 0
@@ -3354,7 +6657,8 @@ int main(int argc, char** argv)
 				*baseline_opt);
 		}
 
-		const GateEvaluation gates = evaluate_gates(opts, pack, deck_stats, total_timeouts);
+		GateEvaluation gates = evaluate_gates(opts, pack, deck_stats, total_timeouts);
+		apply_modifier_gates(opts, mod_entries, gates);
 		const BaselineReport* baseline_ptr = baseline_opt.has_value() ? &(*baseline_opt) : nullptr;
 		const BaselineDiff* diff_ptr = diff_opt.has_value() ? &(*diff_opt) : nullptr;
 
@@ -3376,6 +6680,86 @@ int main(int argc, char** argv)
 				baseline_ptr,
 				diff_ptr,
 				gates);
+			if (!mod_entries.empty())
+			{
+				// Inject structured "modifiers" array right before the closing brace cleanly.
+				labrador::JsonWriter mw(true);
+				mw.begin_object();
+				mw.key("modifiers");
+				mw.begin_array();
+				for (const ModifierMatrixEntry& entry : mod_entries)
+				{
+					mw.begin_object();
+					mw.key("id"); mw.string(entry.id);
+					mw.key("label"); mw.string(entry.label);
+					mw.key("eligible_decks");
+					mw.begin_array();
+					for (const std::string& did : entry.eligible_deck_ids) mw.string(did);
+					mw.end_array();
+					mw.key("excluded_decks");
+					mw.begin_array();
+					for (const ModifierExcludedDeck& ex : entry.excluded_decks)
+					{
+						mw.begin_object();
+						mw.key("id"); mw.string(ex.id);
+						mw.key("reason"); mw.string(ex.reason);
+						mw.end_object();
+					}
+					mw.end_array();
+					mw.key("total_games"); mw.integer(entry.total_games);
+					mw.key("total_timeouts"); mw.integer(entry.total_timeouts);
+					mw.key("avg_turns"); mw.number(entry.avg_turns());
+					mw.key("decks");
+					mw.begin_array();
+					for (const ModifierDeckResult& dr : entry.decks)
+					{
+						mw.begin_object();
+						mw.key("id"); mw.string(dr.id);
+						mw.key("wins"); mw.integer(dr.stats.wins);
+						mw.key("losses"); mw.integer(dr.stats.losses);
+						mw.key("draws"); mw.integer(dr.stats.draws);
+						mw.key("timeouts"); mw.integer(dr.stats.timeouts);
+						mw.key("games"); mw.integer(dr.stats.games);
+						mw.key("win_rate"); mw.number(dr.stats.win_rate());
+						mw.key("avg_turns"); mw.number(dr.stats.avg_turns());
+						if (dr.has_baseline)
+						{
+							mw.key("baseline_win_rate"); mw.number(dr.baseline_win_rate);
+							mw.key("win_rate_delta"); mw.number(dr.stats.win_rate() - dr.baseline_win_rate);
+						}
+						mw.key("outlier"); mw.boolean(dr.outlier);
+						mw.key("jumped_from_balanced"); mw.boolean(dr.jumped_from_balanced);
+						mw.key("flag"); mw.string(dr.flag);
+						mw.end_object();
+					}
+					mw.end_array();
+					mw.key("alerts");
+					mw.begin_array();
+					for (const ModifierAlert& al : entry.alerts)
+					{
+						mw.begin_object();
+						mw.key("deck_id"); mw.string(al.deck_id);
+						mw.key("win_rate"); mw.number(al.win_rate);
+						mw.key("baseline_win_rate"); mw.number(al.baseline_win_rate);
+						mw.key("jumped_from_balanced"); mw.boolean(al.jumped_from_balanced);
+						mw.key("flag"); mw.string(al.flag);
+						mw.key("message"); mw.string(al.message);
+						mw.end_object();
+					}
+					mw.end_array();
+					mw.end_object();
+				}
+				mw.end_array();
+				mw.end_object();
+				const std::string frag = mw.finish();
+				const std::size_t open_pos = frag.find("\"modifiers\"");
+				const std::size_t close_pos = json_text.rfind('}');
+				if (open_pos != std::string::npos && close_pos != std::string::npos && frag.size() > 2)
+				{
+					std::string mod_kv = frag.substr(open_pos, frag.size() - open_pos - 1);
+					json_text.insert(close_pos, ",\n  " + mod_kv + "\n");
+				}
+			}
 		}
 
 		if (!opts.out_path.empty())
@@ -3385,7 +6769,7 @@ int main(int argc, char** argv)
 
 		if (!opts.html_path.empty())
 		{
-			const std::string html_text = build_html_report(
+			std::string html_text = build_html_report(
 				pack,
 				catalog,
 				card_index,
@@ -3400,6 +6784,85 @@ int main(int argc, char** argv)
 				baseline_ptr,
 				diff_ptr,
 				gates);
+			if (!mod_entries.empty())
+			{
+				std::ostringstream mh;
+				mh << "<h2>Duel Modifier Matrix</h2>\n<div class=\"panel\"><table><thead><tr>"
+					<< "<th>Modifier</th><th class=\"num\">Eligible</th><th class=\"num\">Excluded</th>"
+					<< "<th class=\"num\">Games</th><th class=\"num\">Avg Trn</th><th class=\"num\">TO</th>"
+					<< "<th>Alerts</th></tr></thead><tbody>\n";
+				for (const ModifierMatrixEntry& entry : mod_entries)
+				{
+					mh << "<tr><td><strong>" << escape_html(entry.label) << "</strong> <code>"
+						<< escape_html(entry.id) << "</code></td>"
+						<< "<td class=\"num\">" << entry.eligible_deck_ids.size() << "</td>"
+						<< "<td class=\"num\">" << entry.excluded_decks.size() << "</td>"
+						<< "<td class=\"num\">" << entry.total_games << "</td>"
+						<< "<td class=\"num\">" << fmt_fixed(entry.avg_turns(), 2) << "</td>"
+						<< "<td class=\"num\">" << entry.total_timeouts << "</td><td class=\"wrap\">";
+					if (entry.total_games == 0)
+					{
+						mh << "<span class=\"badge b-small\">SKIPPED (&lt;2 DECKS)</span>";
+					}
+					else if (entry.alerts.empty())
+					{
+						mh << "<span class=\"badge b-ok\">OK</span>";
+					}
+					else
+					{
+						for (const ModifierAlert& al : entry.alerts)
+						{
+							const char* cls = (al.flag == "jumped_high" || al.flag == "outlier_high")
+								? "b-high" : "b-low";
+							mh << "<span class=\"badge " << cls << "\">"
+								<< escape_html(al.message) << "</span> ";
+						}
+					}
+					mh << "</td></tr>\n";
+				}
+				mh << "</tbody></table>\n";
+				for (const ModifierMatrixEntry& entry : mod_entries)
+				{
+					mh << "<h3>" << escape_html(entry.label) << " (<code>" << escape_html(entry.id) << "</code>)</h3>";
+					if (!entry.excluded_decks.empty())
+					{
+						mh << "<div class=\"sub\">Excluded (" << entry.excluded_decks.size() << "): ";
+						for (std::size_t i = 0; i < entry.excluded_decks.size(); ++i)
+						{
+							if (i > 0) mh << ", ";
+							mh << "<code title=\"" << escape_html(entry.excluded_decks[i].reason) << "\">"
+								<< escape_html(entry.excluded_decks[i].id) << "</code>";
+						}
+						mh << "</div>";
+					}
+					if (!entry.decks.empty())
+					{
+						mh << "<table><thead><tr><th>Deck ID</th><th class=\"num\">W-L-D</th>"
+							<< "<th class=\"num\">Win%</th><th class=\"num\">Std Win%</th>"
+							<< "<th class=\"num\">&Delta;</th><th>Status</th></tr></thead><tbody>\n";
+						for (const ModifierDeckResult& dr : entry.decks)
+						{
+							const std::string wld = std::to_string(dr.stats.wins) + "-" +
+								std::to_string(dr.stats.losses) + "-" + std::to_string(dr.stats.draws);
+							mh << "<tr><td><code>" << escape_html(dr.id) << "</code></td>"
+								<< "<td class=\"num\">" << wld << "</td>"
+								<< "<td class=\"num\">" << fmt_pct(dr.stats.games > 0 ? std::optional<double>(dr.stats.win_rate()) : std::nullopt, 1) << "</td>"
+								<< "<td class=\"num\">" << fmt_pct(dr.has_baseline ? std::optional<double>(dr.baseline_win_rate) : std::nullopt, 1) << "</td>"
+								<< "<td class=\"num\">" << fmt_signed_pp(dr.has_baseline ? std::optional<double>(dr.stats.win_rate() - dr.baseline_win_rate) : std::nullopt, 1) << "</td>"
+								<< "<td><span class=\"badge "
+								<< (dr.flag == "ok" ? "b-ok" : ((dr.flag == "jumped_high" || dr.flag == "outlier_high") ? "b-high" : "b-low"))
+								<< "\">" << escape_html(dr.flag) << "</span></td></tr>\n";
+						}
+						mh << "</tbody></table>\n";
+					}
+				}
+				mh << "</div>\n";
+				const std::size_t script_pos = html_text.find("<script>");
+				if (script_pos != std::string::npos)
+				{
+					html_text.insert(script_pos, mh.str());
+				}
+			}
 			write_text_file_atomic(opts.html_path, html_text);
 		}
 
@@ -3423,6 +6886,47 @@ int main(int argc, char** argv)
 				baseline_ptr,
 				diff_ptr,
 				gates);
+			if (!mod_entries.empty())
+			{
+				std::cout << "\nDuel Modifier Matrix:\n";
+				for (const ModifierMatrixEntry& entry : mod_entries)
+				{
+					std::cout << "  [" << entry.id << "] " << entry.label
+						<< " | eligible=" << entry.eligible_deck_ids.size()
+						<< " excluded=" << entry.excluded_decks.size()
+						<< " games=" << entry.total_games
+						<< " TO=" << entry.total_timeouts
+						<< " avg_turns=" << fmt_fixed(entry.avg_turns(), 2) << "\n";
+					if (entry.total_games == 0)
+					{
+						std::cout << "    (skipped: fewer than 2 eligible decks)\n";
+						continue;
+					}
+					for (const ModifierDeckResult& dr : entry.decks)
+					{
+						std::cout << "    " << std::left << std::setw(24) << dr.id
+							<< std::right << std::setw(10)
+							<< (std::to_string(dr.stats.wins) + "-" + std::to_string(dr.stats.losses) + "-" + std::to_string(dr.stats.draws))
+							<< std::fixed << std::setprecision(1)
+							<< std::setw(7) << (dr.stats.win_rate() * 100.0) << "%";
+						if (dr.has_baseline)
+						{
+							const double dpp = (dr.stats.win_rate() - dr.baseline_win_rate) * 100.0;
+							std::cout << " (std " << (dr.baseline_win_rate * 100.0) << "%, "
+								<< (dpp >= 0.0 ? "+" : "") << dpp << "pp)";
+						}
+						if (dr.flag != "ok")
+						{
+							std::cout << "  ALERT:" << dr.flag;
+						}
+						std::cout << "\n";
+					}
+					for (const ModifierAlert& al : entry.alerts)
+					{
+						std::cout << "    ! " << al.message << "\n";
+					}
+				}
+			}
 		}
 
 		if (gates.enabled && !gates.passed)

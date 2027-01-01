@@ -17,9 +17,14 @@ target_link_libraries(ManaClubPackLoader
         labrador_strict_warnings
 )
 
+if(NOT TARGET lodepng)
+    find_package(lodepng CONFIG REQUIRED)
+endif()
+
 add_library(ManaClubCore STATIC
     audio_manager.cpp
     desktop_prefs.cpp
+    diagnostics_log.cpp
     pack_assets.cpp
     session_model.cpp
     ui_input.cpp
@@ -45,6 +50,7 @@ target_link_libraries(ManaClubCore
         LabradorEngine
         labrador_settings
     PRIVATE
+        lodepng
         labrador_strict_warnings
 )
 

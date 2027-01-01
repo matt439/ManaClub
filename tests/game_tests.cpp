@@ -9,6 +9,7 @@
 #include "engine/input/touch.h"
 #include "engine/audio/audio_resources.h"
 #include "engine/audio/music_stream.h"
+#include "engine/core/diagnostic.h"
 #include "engine/core/file_path.h"
 #include "engine/core/utf8.h"
 #include "engine/render/font.h"
@@ -18,6 +19,7 @@
 #include "game/audio_manager.h"
 #include "game/card_renderer.h"
 #include "game/desktop_prefs.h"
+#include "game/diagnostics_log.h"
 #include "game/duel_hud.h"
 #include "game/duel_layout.h"
 #include "game/duel_modals.h"
@@ -5633,5 +5635,130 @@ TEST_CASE("SandboxConfig creation invariants and Spectator HUD setup helpers")
 		const labrador::RenderFrameStats stats = renderer.frame_stats();
 		renderer.end_frame();
 		CHECK(stats.sprite_quads > 0u);
+	}
+}
+
+TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report formatting")
+{
+	const std::filesystem::path temp_dir =
+		std::filesystem::temp_directory_path() / "manaclub_diag_log_test";
+	std::error_code ec;
+	std::filesystem::remove_all(temp_dir, ec);
+
+	struct CleanupGuard
+	{
+		std::filesystem::path dir;
+		~CleanupGuard()
+		{
+			game::shutdown_diagnostics_log();
+			std::error_code rm_ec;
+			std::filesystem::remove_all(this->dir, rm_ec);
+		}
+	} guard{ temp_dir };
+
+	auto read_file = [](const std::filesystem::path& path) -> std::string
+	{
+		std::ifstream in(path, std::ios::binary);
+		std::ostringstream ss;
+		ss << in.rdbuf();
+		return ss.str();
+	};
+
+	const std::string temp_dir_utf8 = labrador::path_to_utf8(temp_dir);
+	const std::filesystem::path log_path = temp_dir / "manaclub.log";
+	const std::filesystem::path rotated_path = temp_dir / "manaclub.log.1";
+
+	SUBCASE("ring buffer caps at capacity and retains newest lines")
+	{
+		game::init_diagnostics_log(temp_dir_utf8);
+		constexpr std::size_t total_lines = game::diagnostics_ring_capacity + 17u;
+		for (std::size_t i = 0u; i < total_lines; ++i)
+		{
+			game::record_diagnostics_line("entry_" + std::to_string(i));
+		}
+		const std::vector<std::string> lines = game::recent_diagnostics_lines();
+		REQUIRE(lines.size() == game::diagnostics_ring_capacity);
+		CHECK(lines.front().find("entry_17") != std::string::npos);
+		CHECK(lines.back().find("entry_" + std::to_string(total_lines - 1u)) != std::string::npos);
+		CHECK(lines.front().find("entry_0") == std::string::npos);
+	}
+
+	SUBCASE("labrador::report_diagnostic writes to ring buffer and log file")
+	{
+		game::init_diagnostics_log(temp_dir_utf8);
+		CHECK(game::diagnostics_log_path() == labrador::path_to_utf8(log_path));
+		labrador::report_diagnostic("engine_warning_alpha\n");
+
+		const std::vector<std::string> lines = game::recent_diagnostics_lines();
+		REQUIRE(lines.size() == 1u);
+		CHECK(lines.front().find("engine_warning_alpha") != std::string::npos);
+
+		const std::string contents = read_file(log_path);
+		CHECK(contents.find("engine_warning_alpha") != std::string::npos);
+	}
+
+	SUBCASE("init rotates previous manaclub.log to manaclub.log.1")
+	{
+		game::init_diagnostics_log(temp_dir_utf8);
+		labrador::report_diagnostic("first_session_marker");
+
+		game::init_diagnostics_log(temp_dir_utf8);
+		REQUIRE(std::filesystem::exists(rotated_path));
+		REQUIRE(std::filesystem::exists(log_path));
+
+		const std::string old_log = read_file(rotated_path);
+		const std::string new_log = read_file(log_path);
+		CHECK(old_log.find("first_session_marker") != std::string::npos);
+		CHECK(new_log.find("first_session_marker") == std::string::npos);
+	}
+
+	SUBCASE("record_fatal_error logs fatal message and active pack id")
+	{
+		game::init_diagnostics_log(temp_dir_utf8);
+		game::set_diagnostics_active_pack("demo");
+		CHECK(game::diagnostics_active_pack() == "demo");
+		game::record_fatal_error("boom_startup_failure", game::diagnostics_active_pack());
+
+		const std::vector<std::string> lines = game::recent_diagnostics_lines();
+		REQUIRE(lines.size() == 1u);
+		CHECK(lines.front().find("FATAL") != std::string::npos);
+		CHECK(lines.front().find("pack=demo") != std::string::npos);
+		CHECK(lines.front().find("boom_startup_failure") != std::string::npos);
+
+		const std::string contents = read_file(log_path);
+		CHECK(contents.find("FATAL") != std::string::npos);
+		CHECK(contents.find("pack=demo") != std::string::npos);
+		CHECK(contents.find("boom_startup_failure") != std::string::npos);
+	}
+
+	SUBCASE("format_diagnostics_report includes metadata, timings, and log lines")
+	{
+		game::DiagnosticsSnapshot snap;
+		snap.active_pack_id = "demo";
+		snap.save_schema_version = world::current_save_schema_version;
+		snap.resume_schema_version = game::current_resume_schema_version;
+		snap.platform_label = "Windows";
+		snap.display_width = 576;
+		snap.display_height = 1024;
+		snap.content_scale = 1.5f;
+		snap.refresh_hz = 120;
+		snap.frame_time_ms = 16.67;
+		snap.update_time_ms = 1.25;
+		snap.draw_time_ms = 2.50;
+		snap.lines = { "[DIAG] sample_one", "[FATAL] sample_two" };
+
+		const std::string report = game::format_diagnostics_report(snap);
+		CHECK(report.find("demo") != std::string::npos);
+		CHECK(report.find("Windows") != std::string::npos);
+		CHECK(report.find("v9") != std::string::npos);
+		CHECK(report.find("v4") != std::string::npos);
+		CHECK(report.find("576x1024") != std::string::npos);
+		CHECK(report.find("1.50") != std::string::npos);
+		CHECK(report.find("120 Hz") != std::string::npos);
+		CHECK(report.find("16.67") != std::string::npos);
+		CHECK(report.find("1.25") != std::string::npos);
+		CHECK(report.find("2.50") != std::string::npos);
+		CHECK(report.find("[DIAG] sample_one") != std::string::npos);
+		CHECK(report.find("[FATAL] sample_two") != std::string::npos);
 	}
 }

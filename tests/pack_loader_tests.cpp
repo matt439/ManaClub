@@ -5621,3 +5621,195 @@ TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
 		CHECK_THROWS_AS(game::load_pack_from_directory(bad_stack.path().string()), std::runtime_error);
 	}
 }
+
+TEST_CASE("P2 (3,1) declarative tutorial.json loading, strict validation, and hint matching")
+{
+	SUBCASE("demo pack tutorial.json loads cleanly with valid <=46-char portrait hints")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		REQUIRE(pack.has_tutorial);
+		CHECK(pack.tutorial.seed == 1001u);
+		CHECK(pack.tutorial.tutor_npc.id == "tutorial_coach_rowan");
+		CHECK_FALSE(pack.tutorial.tutor_npc.name.empty());
+		CHECK_FALSE(pack.tutorial.player.hand.empty());
+		CHECK_FALSE(pack.tutorial.player.battlefield.empty());
+		CHECK_FALSE(pack.tutorial.opponent.battlefield.empty());
+		CHECK_FALSE(pack.tutorial.hints.empty());
+		for (const world::TutorialHintRule& rule : pack.tutorial.hints)
+		{
+			CHECK_FALSE(rule.text.empty());
+			CHECK(rule.text.size() <= world::max_tutorial_hint_length);
+		}
+		const auto diags = world::lint_pack(pack);
+		for (const world::PackDiagnostic& diag : diags)
+		{
+			CHECK(diag.file != "tutorial.json");
+		}
+	}
+
+	SUBCASE("pack without tutorial.json leaves has_tutorial false")
+	{
+		TempPackDir dir("no_tutorial");
+		write_base_v1_pack(dir);
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		CHECK_FALSE(pack.has_tutorial);
+	}
+
+	SUBCASE("unknown keys in tutorial.json objects are rejected with file and field name")
+	{
+		auto expect_error_contains = [](const TempPackDir& dir,
+			std::string_view expected_file,
+			std::string_view expected_field)
+		{
+			try
+			{
+				(void)game::load_pack_from_directory(dir.path().string());
+				FAIL("Expected std::runtime_error for invalid tutorial.json");
+			}
+			catch (const std::runtime_error& err)
+			{
+				const std::string msg = err.what();
+				CHECK(msg.find(expected_file) != std::string::npos);
+				CHECK(msg.find(expected_field) != std::string::npos);
+			}
+		};
+
+		TempPackDir bad_root("tut_bad_root");
+		write_base_v1_pack(bad_root);
+		bad_root.write_file("tutorial.json", R"({
+  "extra_root": true,
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20, "hand": ["land_w"] },
+  "opponent": { "life": 10 }
+})");
+		expect_error_contains(bad_root, "tutorial.json", "extra_root");
+
+		TempPackDir bad_npc("tut_bad_npc");
+		write_base_v1_pack(bad_npc);
+		bad_npc.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach", "extra_npc": 1 },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_error_contains(bad_npc, "tutorial.json", "extra_npc");
+
+		TempPackDir bad_player("tut_bad_player");
+		write_base_v1_pack(bad_player);
+		bad_player.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20, "extra_side": 1 },
+  "opponent": { "life": 10 }
+})");
+		expect_error_contains(bad_player, "tutorial.json", "extra_side");
+
+		TempPackDir bad_hint("tut_bad_hint");
+		write_base_v1_pack(bad_hint);
+		bad_hint.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 },
+  "hints": [ { "text": "Play a land.", "bogus_pred": true } ]
+})");
+		expect_error_contains(bad_hint, "tutorial.json", "bogus_pred");
+	}
+
+	SUBCASE("hint length > 46, empty text, invalid card IDs, and invalid turn ranges are rejected")
+	{
+		TempPackDir long_hint("tut_long_hint");
+		write_base_v1_pack(long_hint);
+		long_hint.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20, "hand": ["land_w"] },
+  "opponent": { "life": 10 },
+  "hints": [ { "text": "12345678901234567890123456789012345678901234567" } ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(long_hint.path().string()), std::runtime_error);
+
+		TempPackDir empty_hint("tut_empty_hint");
+		write_base_v1_pack(empty_hint);
+		empty_hint.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 },
+  "hints": [ { "text": "" } ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(empty_hint.path().string()), std::runtime_error);
+
+		TempPackDir bad_player_card("tut_bad_p_card");
+		write_base_v1_pack(bad_player_card);
+		bad_player_card.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20, "hand": ["nonexistent_card"] },
+  "opponent": { "life": 10 }
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_player_card.path().string()), std::runtime_error);
+
+		TempPackDir bad_opp_card("tut_bad_o_card");
+		write_base_v1_pack(bad_opp_card);
+		bad_opp_card.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10, "battlefield": [ { "card_id": "missing_opp" } ] }
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_opp_card.path().string()), std::runtime_error);
+
+		TempPackDir bad_turn_range("tut_bad_turn_range");
+		write_base_v1_pack(bad_turn_range);
+		bad_turn_range.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 },
+  "hints": [ { "min_turn": 3, "max_turn": 2, "text": "Bad range." } ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_turn_range.path().string()), std::runtime_error);
+
+		TempPackDir bad_min_turn("tut_bad_min_turn");
+		write_base_v1_pack(bad_min_turn);
+		bad_min_turn.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 },
+  "hints": [ { "min_turn": 0, "text": "Zero turn." } ]
+})");
+		CHECK_THROWS_AS(game::load_pack_from_directory(bad_min_turn.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("declarative hint matching selects first matching rule and returns nullopt when unmatched")
+	{
+		TempPackDir dir("tut_match");
+		write_base_v1_pack(dir);
+		dir.write_file("tutorial.json", R"({
+  "seed": 777,
+  "tutor_npc": { "id": "coach_one", "name": "Coach One" },
+  "player": { "life": 20, "hand": ["land_w", "unit_w"], "library": ["land_w", "unit_w"] },
+  "opponent": { "life": 10, "battlefield": [ { "card_id": "unit_w" } ] },
+  "hints": [
+    { "targeting": true, "text": "Pick a target." },
+    { "stack_nonempty": true, "has_castable_spell": false, "text": "Tap RESOLVE now." },
+    { "phase": "main_1", "min_turn": 1, "max_turn": 1, "has_playable_land": true, "has_selected_hand": false, "text": "Play your first land." },
+    { "phase": "combat_attackers", "has_attackers": true, "text": "Swing with attackers." }
+  ]
+})");
+		const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+		REQUIRE(pack.has_tutorial);
+		CHECK(pack.tutorial.seed == 777u);
+
+		// Targeting rule wins first.
+		CHECK(world::match_tutorial_hint(
+			pack.tutorial, rules::Phase::main_1, 1, true, false, false, true, true, true) == "Pick a target.");
+		// Stack rule matches when targeting is false.
+		CHECK(world::match_tutorial_hint(
+			pack.tutorial, rules::Phase::main_1, 2, false, false, true, false, false, false) == "Tap RESOLVE now.");
+		// Turn-bounded main_1 land rule matches turn 1 but not turn 2.
+		CHECK(world::match_tutorial_hint(
+			pack.tutorial, rules::Phase::main_1, 1, false, false, false, true, false, false) == "Play your first land.");
+		CHECK_FALSE(world::match_tutorial_hint(
+			pack.tutorial, rules::Phase::main_1, 2, false, false, false, true, false, false).has_value());
+		// Combat attacker rule matches when has_attackers is true.
+		CHECK(world::match_tutorial_hint(
+			pack.tutorial, rules::Phase::combat_attackers, 2, false, false, false, false, false, true) == "Swing with attackers.");
+		// Unmatched state returns nullopt so caller falls back to tutorial_hint_for_state().
+		CHECK_FALSE(world::match_tutorial_hint(
+			pack.tutorial, rules::Phase::end, 2, false, false, false, false, false, false).has_value());
+	}
+}

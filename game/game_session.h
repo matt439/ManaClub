@@ -3,6 +3,7 @@
 #include "engine/app/application.h"
 #include "engine/render/renderer.h"
 #include "game/audio_manager.h"
+#include "game/desktop_prefs.h"
 #include "game/pack_assets.h"
 #include "game/pack_loader.h"
 #include "game/post_fx.h"
@@ -18,12 +19,19 @@
 
 namespace manaclub::game
 {
+	// Configures an optional CLI `--packs-dir` root before GameSession::init().
+	void set_startup_extra_packs_dir(std::string dir);
+	const std::string& startup_extra_packs_dir() noexcept;
+
 	struct GameSession
 	{
 		SessionModel model;
 		labrador::Application* app = nullptr;
 		bool& enable_saves = model.enable_saves;
 		std::string& content_root = model.content_root;
+		std::string& extra_packs_dir = model.extra_packs_dir;
+		bool& include_default_pack_roots = model.include_default_pack_roots;
+		bool& persist_active_pack = model.persist_active_pack;
 		std::vector<StagedPackInfo>& available_packs = model.available_packs;
 		std::string& active_pack_id = model.active_pack_id;
 		std::string& pack_dir = model.pack_dir;
@@ -43,19 +51,50 @@ namespace manaclub::game
 		bool initialized = false;
 
 		GameSession() = default;
+		~GameSession();
 		GameSession(const GameSession&) = delete;
 		GameSession& operator=(const GameSession&) = delete;
 		GameSession(GameSession&&) = delete;
 		GameSession& operator=(GameSession&&) = delete;
 
 		void init(labrador::Application* app, bool enable_saves);
+		void set_extra_packs_dir(std::string dir);
+		void refresh_available_packs();
 		void switch_pack(const std::string& pack_id);
+
+		// Desktop-only transactional JSON & asset hot-reload (bound to F5).
+		// Returns true on success; on failure leaves the active session intact,
+		// stores the exact diagnostic in last_warning() and status_banner(), and
+		// returns false. Always returns false on Emscripten.
+		bool reload_active_pack();
+
 		void refresh_resume_availability() noexcept;
 		void persist_save();
 		void start_new_game_with_starter(const std::string& starter_deck_id);
 		void reset_save();
+
 		void apply_audio_settings();
+		void set_focus_muted(bool muted) noexcept;
+		void set_sfx_muted(bool muted);
+		void set_music_muted(bool muted);
+		void set_muted(bool muted);
+
+		void apply_accessibility_settings();
+		PaletteColours effective_palette() const noexcept;
+		PortraitView portrait_view() const noexcept;
 		void sync_post_fx();
+
+		const DesktopPrefs& desktop_prefs() const noexcept { return this->desktop_prefs_; }
+		ScalingMode scaling_mode() const noexcept { return this->desktop_prefs_.scaling_mode; }
+		void set_scaling_mode(ScalingMode mode);
+		void set_window_scale_preset(int scale);
+		void set_client_size(int width, int height);
+		void set_fullscreen(bool fullscreen);
+		void toggle_fullscreen();
+		void set_vsync(bool vsync);
+		void on_window_size_changed(int width, int height);
+		void flush_desktop_prefs() noexcept;
+
 		void poll_audio(float dt);
 		UiInputSnapshot poll_ui_input(float dt, bool pointer_active);
 		const UiInputSnapshot& last_ui_input() const noexcept { return this->model.last_ui_input(); }
@@ -68,5 +107,28 @@ namespace manaclub::game
 		const std::string& last_warning() const noexcept { return this->model.last_warning(); }
 		std::string take_warning() noexcept { return this->model.take_warning(); }
 		void clear_warning() noexcept { this->model.clear_warning(); }
+
+		void show_status_banner(std::string text, float duration = 3.0f, bool is_error = false);
+		void clear_status_banner() noexcept;
+		const std::string& status_banner() const noexcept { return this->status_banner_; }
+		bool status_banner_is_error() const noexcept { return this->status_banner_is_error_; }
+		float status_banner_timer() const noexcept { return this->status_banner_timer_; }
+		void draw_status_banner(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			float view_height = logical_height) const;
+
+	private:
+		void bind_pack_audio();
+		void register_card_visual_hooks() noexcept;
+		void mark_desktop_prefs_dirty() noexcept;
+		void poll_desktop_hotkeys(float dt);
+
+		DesktopPrefs desktop_prefs_;
+		bool desktop_prefs_dirty_ = false;
+		float desktop_prefs_flush_timer_ = 0.0f;
+		std::string status_banner_;
+		bool status_banner_is_error_ = false;
+		float status_banner_timer_ = 0.0f;
 	};
 }

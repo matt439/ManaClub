@@ -38,6 +38,6 @@ namespace manaclub::game
 		std::optional<labrador::CrtSettings> active_crt_;
 		labrador::Viewport last_viewport_;
 		labrador::Vector2F last_bb_size_{ 0.0f, 0.0f };
-		int last_integer_scale_ = 1;
+		float last_effective_scale_ = 1.0f;
 	};
 }

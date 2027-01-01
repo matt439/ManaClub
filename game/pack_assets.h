@@ -3,12 +3,15 @@
 #include "engine/app/application.h"
 #include "engine/audio/audio_resources.h"
 #include "engine/math/rectanglef.h"
+#include "engine/math/rectanglei.h"
+#include "engine/math/vector2f.h"
+#include "engine/render/colour.h"
 #include "engine/render/render_resources.h"
 #include "engine/render/renderer.h"
+#include "engine/render/sprite_sheet.h"
+#include "world/club.h"
 #include "world/pack.h"
 
-#include <functional>
-#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,10 +21,33 @@ namespace manaclub::game
 	class PackAssets
 	{
 	public:
+		struct CachedFrame
+		{
+			labrador::TextureHandle texture;
+			labrador::RectangleI source = labrador::RectangleI::zero;
+			labrador::Vector2F origin = labrador::Vector2F::zero;
+			labrador::RenderResources::SpriteSheetHandle sheet;
+			labrador::SpriteSheet::FrameHandle frame;
+
+			bool valid() const noexcept
+			{
+				return this->texture.valid() && this->sheet.valid() && this->frame.valid();
+			}
+		};
+
 		void load(
 			labrador::Application& app,
 			const std::string& pack_dir,
 			const world::PackData& pack);
+
+		static bool draw_cached_frame(
+			labrador::DrawList& list,
+			const CachedFrame& frame,
+			const labrador::RectangleF& dst,
+			const labrador::Colour& tint = labrador::Colour::white,
+			float rotation = 0.0f,
+			const labrador::Vector2F& origin = labrador::Vector2F::zero,
+			labrador::SpriteFlip flip = labrador::SpriteFlip::none);
 
 		bool draw_card_art(
 			labrador::DrawList& list,
@@ -47,36 +73,102 @@ namespace manaclub::game
 			std::string_view sprite_key,
 			const labrador::RectangleF& dst) const;
 
+		bool draw_card_back(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			std::string_view back_key,
+			const labrador::RectangleF& dst) const;
+
+		bool draw_card_frame(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			std::string_view frame_key,
+			const labrador::RectangleF& dst) const;
+
+		const CachedFrame* find_card_art(std::string_view art_key) const noexcept;
+		const CachedFrame* find_portrait(std::string_view portrait_key) const noexcept;
+		const CachedFrame* find_badge(std::string_view badge_key) const noexcept;
+		const CachedFrame* find_overworld_sprite(std::string_view sprite_key) const noexcept;
+		const CachedFrame* find_card_back(std::string_view back_key = "default") const noexcept;
+		const CachedFrame* find_card_frame(std::string_view frame_key) const noexcept;
+
 		labrador::AudioResources::MusicHandle club_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle duel_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle boss_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle cup_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle puzzle_bgm() const noexcept;
 		labrador::AudioResources::MusicHandle victory_bgm() const noexcept;
+		labrador::AudioResources::MusicHandle music_for_stem(std::string_view stem) const noexcept;
+		labrador::AudioResources::MusicHandle club_room_bgm(const world::ClubDef& club) const noexcept;
+		labrador::AudioResources::MusicHandle club_duel_bgm(const world::ClubDef& club) const noexcept;
+		labrador::AudioResources::MusicHandle npc_duel_bgm(
+			const world::ClubDef& club,
+			const world::NpcDef& npc) const noexcept;
+		labrador::AudioResources::MusicHandle rival_stage_duel_bgm(
+			const world::RivalStageDef& stage) const noexcept;
 
 		bool has_card_art(std::string_view art_key) const noexcept;
 		bool has_portrait(std::string_view portrait_key) const noexcept;
 		bool has_badge(std::string_view badge_key) const noexcept;
 		bool has_overworld_sprite(std::string_view sprite_key) const noexcept;
+		bool has_card_back(std::string_view back_key = "default") const noexcept;
+		bool has_card_frame(std::string_view frame_key) const noexcept;
 
 	private:
-		using FrameMap = std::map<std::string, labrador::RenderResources::SheetFrame, std::less<>>;
+		class FlatFrameCache
+		{
+		public:
+			void clear() noexcept;
+			void emplace(std::string key, const CachedFrame& frame);
+			void finalize();
+			const CachedFrame* find(std::string_view key) const noexcept;
+
+		private:
+			struct Entry
+			{
+				std::string key;
+				CachedFrame frame;
+			};
+
+			std::vector<Entry> entries_;
+		};
+
+		class FlatMusicCache
+		{
+		public:
+			void clear() noexcept;
+			void emplace(std::string stem, labrador::AudioResources::MusicHandle handle);
+			void finalize();
+			labrador::AudioResources::MusicHandle find(std::string_view stem) const noexcept;
+
+		private:
+			struct Entry
+			{
+				std::string stem;
+				labrador::AudioResources::MusicHandle handle;
+			};
+
+			std::vector<Entry> entries_;
+		};
 
 		static bool draw_frame(
 			labrador::DrawList& list,
-			const labrador::RenderResources& resources,
-			const FrameMap& frames,
+			const FlatFrameCache& frames,
 			std::string_view key,
 			const labrador::RectangleF& dst);
 
+		void clear_caches() noexcept;
 		void release_prior_resources(
 			labrador::RenderResources* render_resources,
 			labrador::AudioResources* audio_resources) noexcept;
 
-		FrameMap card_art_frames_;
-		FrameMap portrait_frames_;
-		FrameMap badge_frames_;
-		FrameMap overworld_frames_;
+		FlatFrameCache card_art_frames_;
+		FlatFrameCache portrait_frames_;
+		FlatFrameCache badge_frames_;
+		FlatFrameCache overworld_frames_;
+		FlatFrameCache card_back_frames_;
+		FlatFrameCache card_frames_;
+		FlatMusicCache music_by_stem_;
 		std::vector<labrador::RenderResources::SpriteSheetHandle> loaded_sprite_sheets_;
 		std::vector<labrador::TextureHandle> loaded_textures_;
 		std::vector<labrador::AudioResources::MusicHandle> loaded_music_;

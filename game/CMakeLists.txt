@@ -19,6 +19,7 @@ target_link_libraries(ManaClubPackLoader
 
 add_library(ManaClubCore STATIC
     audio_manager.cpp
+    desktop_prefs.cpp
     pack_assets.cpp
     session_model.cpp
     ui_input.cpp

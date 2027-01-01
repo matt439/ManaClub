@@ -71,21 +71,53 @@ namespace manaclub::game
 			labrador::AudioResources::MusicHandle victory_bgm = {});
 		labrador::AudioResources::MusicHandle resolve_music_handle(BgmTrack track) const noexcept;
 		void apply_settings(float sfx_volume, float music_volume, bool muted);
+		void apply_settings(
+			float sfx_volume,
+			float music_volume,
+			bool sfx_muted,
+			bool music_muted);
+		void set_focus_muted(bool muted) noexcept;
+		bool sfx_muted() const noexcept;
+		bool music_muted() const noexcept;
+		bool focus_muted() const noexcept;
+		float duck_gain() const noexcept;
 		void notify_user_gesture();
 		bool unlocked() const noexcept;
 		void play_sfx(SfxId id, float volume = 1.0f, float pitch = 0.0f);
 		void request_bgm(BgmTrack track);
+		void request_music(
+			labrador::AudioResources::MusicHandle handle,
+			BgmTrack fallback_track = BgmTrack::club);
 		void reset_bgm_state();
 		void update(float dt);
 
 	private:
+		struct TrackSelection
+		{
+			BgmTrack track = BgmTrack::none;
+			labrador::AudioResources::MusicHandle override_handle;
+
+			bool is_empty() const noexcept
+			{
+				return this->track == BgmTrack::none && !this->override_handle.valid();
+			}
+
+			bool operator==(const TrackSelection& other) const noexcept = default;
+		};
+
 		static constexpr std::size_t sfx_count = 30;
 		static_assert(static_cast<std::size_t>(SfxId::achievement_fanfare) + 1 == sfx_count);
 		static constexpr float crossfade_duration_sec = 0.35f;
 
 		labrador::AudioResources::SoundGroupHandle ensure_group(const char* name);
+		labrador::AudioResources::MusicHandle resolve_selection_handle(
+			const TrackSelection& selection) const noexcept;
 		labrador::MusicStream* music_stream(BgmTrack track) const noexcept;
+		labrador::MusicStream* selection_stream(
+			const TrackSelection& selection) const noexcept;
 		void assign_music_group(labrador::AudioResources::MusicHandle handle) noexcept;
+		void trigger_duck(float target_gain, float hold_sec, float release_sec) noexcept;
+		void reset_duck_state() noexcept;
 		void push_group_volumes() noexcept;
 		void stop_bgm_tracks() noexcept;
 		void apply_desired_bgm() noexcept;
@@ -107,12 +139,22 @@ namespace manaclub::game
 
 		float sfx_volume_ = 1.0f;
 		float music_volume_ = 1.0f;
-		bool muted_ = false;
+		bool sfx_muted_ = false;
+		bool music_muted_ = false;
+		bool focus_muted_ = false;
 		bool unlocked_ = false;
 
-		BgmTrack desired_track_ = BgmTrack::none;
-		BgmTrack active_track_ = BgmTrack::none;
-		BgmTrack fading_out_track_ = BgmTrack::none;
+		float duck_gain_ = 1.0f;
+		float duck_target_ = 1.0f;
+		float duck_timer_ = 0.0f;
+		float duck_hold_ = 0.0f;
+		float duck_release_ = 0.0f;
+
+		TrackSelection desired_;
+		TrackSelection active_;
+		TrackSelection fading_out_;
+		float active_progress_ = 0.0f;
+		float fade_out_progress_ = 0.0f;
 		float active_gain_ = 0.0f;
 		float fade_out_gain_ = 0.0f;
 	};

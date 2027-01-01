@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace manaclub::game
@@ -47,6 +48,27 @@ namespace manaclub::game
 		bool operator!=(const GridPos& other) const noexcept = default;
 	};
 
+	enum class RoomPropKind : std::uint8_t
+	{
+		signpost,
+		rule_board,
+		duel_table,
+		bookshelf,
+		banner,
+	};
+
+	std::string_view to_string(RoomPropKind kind) noexcept;
+
+	struct RoomProp
+	{
+		RoomPropKind kind = RoomPropKind::signpost;
+		GridPos pos{};
+		std::string title;
+		std::string text;
+		bool blocks_movement = true;
+		bool inspectable = true;
+	};
+
 	enum class RoomStationKind : std::uint8_t
 	{
 		shop,
@@ -76,6 +98,9 @@ namespace manaclub::game
 		world::NpcRole role = world::NpcRole::member;
 		bool unlocked = false;
 		bool defeated = false;
+		bool is_rival = false;
+		std::string rival_id;
+		int rival_stage_index = -1;
 	};
 
 	struct ClubRoomTheme
@@ -106,6 +131,10 @@ namespace manaclub::game
 		std::array<RoomTile, static_cast<std::size_t>(overworld_room_width * overworld_room_height)> tiles{};
 		std::vector<RoomNpcPlacement> npcs;
 		std::vector<RoomStation> stations;
+		std::vector<RoomProp> props;
+		std::string floor_tile_key;
+		std::string table_tile_key;
+		bool has_custom_layout = false;
 	};
 
 	bool in_room_bounds(GridPos pos) noexcept;
@@ -113,6 +142,8 @@ namespace manaclub::game
 	RoomTile tile_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomNpcPlacement* npc_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomStation* station_at(const ClubRoom& room, GridPos pos) noexcept;
+	const RoomProp* prop_at(const ClubRoom& room, GridPos pos) noexcept;
+	const RoomProp* blocking_prop_at(const ClubRoom& room, GridPos pos) noexcept;
 	bool is_walkable(const ClubRoom& room, GridPos pos) noexcept;
 
 	GridPos step_pos(GridPos pos, FacingDir dir) noexcept;

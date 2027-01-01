@@ -1,10 +1,12 @@
 #include "game/pack_assets.h"
 
 #include "engine/assets/asset_manifest.h"
+#include "engine/assets/json.h"
 #include "engine/assets/resource_loader.h"
 #include "engine/render/sprite_sheet.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
@@ -137,25 +139,32 @@ namespace manaclub::game
 			}
 		}
 
-		void try_resolve_frame(
-			const labrador::RenderResources& resources,
-			const std::string& sheet_name,
-			const std::string& frame_name,
-			std::map<std::string, labrador::RenderResources::SheetFrame, std::less<>>& out)
+		std::vector<std::string> collect_sprite_sheet_frame_names(const std::string& json_path)
 		{
-			if (sheet_name.empty() || frame_name.empty())
+			const labrador::JsonDocument doc = labrador::read_json_file(json_path.c_str());
+			const labrador::JsonValue root = doc.root();
+			constexpr std::array<std::string_view, 2> root_keys = {
+				"sprite_frames", "animation_strips"
+			};
+			root.reject_unknown_keys(root_keys);
+
+			const labrador::JsonValue frames = root.array("sprite_frames");
+			std::vector<std::string> names;
+			names.reserve(frames.size());
+			constexpr std::array<std::string_view, 5> frame_keys = {
+				"name", "position", "size", "origin", "rotated"
+			};
+			for (std::size_t i = 0; i < frames.size(); ++i)
 			{
-				return;
+				const labrador::JsonValue frame = frames.at(i);
+				frame.reject_unknown_keys(frame_keys);
+				const std::string name = frame.identifier("name");
+				if (!name.empty())
+				{
+					names.push_back(name);
+				}
 			}
-			try
-			{
-				const labrador::RenderResources::SheetFrame frame =
-					resources.resolve_sheet_frame(sheet_name, frame_name);
-				out.insert_or_assign(frame_name, frame);
-			}
-			catch (const std::out_of_range&)
-			{
-			}
+			return names;
 		}
 
 		labrador::AudioResources::MusicHandle try_resolve_music(
@@ -175,6 +184,157 @@ namespace manaclub::game
 				return {};
 			}
 		}
+	}
+
+	void PackAssets::FlatFrameCache::clear() noexcept
+	{
+		this->entries_.clear();
+	}
+
+	void PackAssets::FlatFrameCache::emplace(std::string key, const CachedFrame& frame)
+	{
+		if (key.empty() || !frame.valid())
+		{
+			return;
+		}
+		this->entries_.push_back(Entry{ std::move(key), frame });
+	}
+
+	void PackAssets::FlatFrameCache::finalize()
+	{
+		std::stable_sort(
+			this->entries_.begin(),
+			this->entries_.end(),
+			[](const Entry& a, const Entry& b) noexcept
+			{
+				return a.key < b.key;
+			});
+		if (this->entries_.size() <= 1)
+		{
+			return;
+		}
+		std::size_t write = 0;
+		for (std::size_t read = 0; read < this->entries_.size(); ++read)
+		{
+			if (read + 1 < this->entries_.size() &&
+				this->entries_[read].key == this->entries_[read + 1].key)
+			{
+				continue;
+			}
+			if (write != read)
+			{
+				this->entries_[write] = std::move(this->entries_[read]);
+			}
+			++write;
+		}
+		this->entries_.resize(write);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::FlatFrameCache::find(
+		std::string_view key) const noexcept
+	{
+		if (key.empty() || this->entries_.empty())
+		{
+			return nullptr;
+		}
+		const auto it = std::lower_bound(
+			this->entries_.begin(),
+			this->entries_.end(),
+			key,
+			[](const Entry& entry, std::string_view target) noexcept
+			{
+				return entry.key < target;
+			});
+		if (it == this->entries_.end() || it->key != key)
+		{
+			return nullptr;
+		}
+		return &it->frame;
+	}
+
+	void PackAssets::FlatMusicCache::clear() noexcept
+	{
+		this->entries_.clear();
+	}
+
+	void PackAssets::FlatMusicCache::emplace(
+		std::string stem,
+		labrador::AudioResources::MusicHandle handle)
+	{
+		if (stem.empty() || !handle.valid())
+		{
+			return;
+		}
+		this->entries_.push_back(Entry{ std::move(stem), handle });
+	}
+
+	void PackAssets::FlatMusicCache::finalize()
+	{
+		std::stable_sort(
+			this->entries_.begin(),
+			this->entries_.end(),
+			[](const Entry& a, const Entry& b) noexcept
+			{
+				return a.stem < b.stem;
+			});
+		if (this->entries_.size() <= 1)
+		{
+			return;
+		}
+		std::size_t write = 0;
+		for (std::size_t read = 0; read < this->entries_.size(); ++read)
+		{
+			if (read + 1 < this->entries_.size() &&
+				this->entries_[read].stem == this->entries_[read + 1].stem)
+			{
+				continue;
+			}
+			if (write != read)
+			{
+				this->entries_[write] = std::move(this->entries_[read]);
+			}
+			++write;
+		}
+		this->entries_.resize(write);
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::FlatMusicCache::find(
+		std::string_view stem) const noexcept
+	{
+		if (stem.empty() || this->entries_.empty())
+		{
+			return {};
+		}
+		const auto it = std::lower_bound(
+			this->entries_.begin(),
+			this->entries_.end(),
+			stem,
+			[](const Entry& entry, std::string_view target) noexcept
+			{
+				return entry.stem < target;
+			});
+		if (it == this->entries_.end() || it->stem != stem)
+		{
+			return {};
+		}
+		return it->handle;
+	}
+
+	void PackAssets::clear_caches() noexcept
+	{
+		this->card_art_frames_.clear();
+		this->portrait_frames_.clear();
+		this->badge_frames_.clear();
+		this->overworld_frames_.clear();
+		this->card_back_frames_.clear();
+		this->card_frames_.clear();
+		this->music_by_stem_.clear();
+		this->club_bgm_ = {};
+		this->duel_bgm_ = {};
+		this->boss_bgm_ = {};
+		this->cup_bgm_ = {};
+		this->puzzle_bgm_ = {};
+		this->victory_bgm_ = {};
 	}
 
 	void PackAssets::release_prior_resources(
@@ -242,10 +402,15 @@ namespace manaclub::game
 		const world::PackData& pack)
 	{
 		const std::string manifest_path = join_path(pack_dir, "pack.json");
+		const std::string clubs_path = join_path(pack_dir, "clubs.json");
+		const std::string rivals_path = join_path(pack_dir, "rivals.json");
+
 		validate_asset_stem(manifest_path, "art_sheets.card_art", pack.art_sheets.card_art);
 		validate_asset_stem(manifest_path, "art_sheets.portraits", pack.art_sheets.portraits);
 		validate_asset_stem(manifest_path, "art_sheets.badges", pack.art_sheets.badges);
 		validate_asset_stem(manifest_path, "art_sheets.overworld", pack.art_sheets.overworld);
+		validate_asset_stem(manifest_path, "art_sheets.card_back", pack.art_sheets.card_back);
+		validate_asset_stem(manifest_path, "art_sheets.card_frames", pack.art_sheets.card_frames);
 		validate_asset_stem(manifest_path, "audio.club_bgm", pack.audio.club_bgm);
 		validate_asset_stem(manifest_path, "audio.duel_bgm", pack.audio.duel_bgm);
 		validate_asset_stem(manifest_path, "audio.boss_bgm", pack.audio.boss_bgm);
@@ -253,17 +418,41 @@ namespace manaclub::game
 		validate_asset_stem(manifest_path, "audio.puzzle_bgm", pack.audio.puzzle_bgm);
 		validate_asset_stem(manifest_path, "audio.victory_bgm", pack.audio.victory_bgm);
 
-		this->card_art_frames_.clear();
-		this->portrait_frames_.clear();
-		this->badge_frames_.clear();
-		this->overworld_frames_.clear();
-		this->club_bgm_ = {};
-		this->duel_bgm_ = {};
-		this->boss_bgm_ = {};
-		this->cup_bgm_ = {};
-		this->puzzle_bgm_ = {};
-		this->victory_bgm_ = {};
+		for (const world::ClubDef& club : pack.clubs)
+		{
+			validate_asset_stem(clubs_path, "clubs[" + club.id + "].room_bgm", club.room_bgm);
+			validate_asset_stem(clubs_path, "clubs[" + club.id + "].duel_bgm", club.duel_bgm);
+			if (club.room.has_value())
+			{
+				validate_asset_stem(
+					clubs_path,
+					"clubs[" + club.id + "].room.floor_tile_key",
+					club.room->floor_tile_key);
+				validate_asset_stem(
+					clubs_path,
+					"clubs[" + club.id + "].room.table_tile_key",
+					club.room->table_tile_key);
+			}
+			for (const world::NpcDef& npc : club.npcs)
+			{
+				validate_asset_stem(
+					clubs_path,
+					"clubs[" + club.id + "].npcs[" + npc.id + "].duel_bgm",
+					npc.duel_bgm);
+			}
+		}
+		for (const world::RivalArcDef& arc : pack.rival_arcs)
+		{
+			for (const world::RivalStageDef& stage : arc.stages)
+			{
+				validate_asset_stem(
+					rivals_path,
+					"rivals[" + arc.id + "].stages[" + stage.id + "].duel_bgm",
+					stage.duel_bgm);
+			}
+		}
 
+		this->clear_caches();
 		this->release_prior_resources(app.render_resources(), app.audio_resources());
 
 		const std::string art_dir = join_path(pack_dir, "art");
@@ -295,6 +484,8 @@ namespace manaclub::game
 		maybe_add_sheet(pack.art_sheets.portraits);
 		maybe_add_sheet(pack.art_sheets.badges);
 		maybe_add_sheet(pack.art_sheets.overworld);
+		maybe_add_sheet(pack.art_sheets.card_back);
+		maybe_add_sheet(pack.art_sheets.card_frames);
 
 		std::set<std::string> queued_music;
 		const auto maybe_add_music = [&](const std::string& stem, bool require_exists)
@@ -322,6 +513,23 @@ namespace manaclub::game
 		maybe_add_music(pack.audio.cup_bgm, true);
 		maybe_add_music(pack.audio.puzzle_bgm, true);
 		maybe_add_music(pack.audio.victory_bgm, true);
+
+		for (const world::ClubDef& club : pack.clubs)
+		{
+			maybe_add_music(club.room_bgm, true);
+			maybe_add_music(club.duel_bgm, true);
+			for (const world::NpcDef& npc : club.npcs)
+			{
+				maybe_add_music(npc.duel_bgm, true);
+			}
+		}
+		for (const world::RivalArcDef& arc : pack.rival_arcs)
+		{
+			for (const world::RivalStageDef& stage : arc.stages)
+			{
+				maybe_add_music(stage.duel_bgm, true);
+			}
+		}
 
 		if (!manifest.entries.empty() && app.resource_loader() != nullptr)
 		{
@@ -352,6 +560,45 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources* render_resources = app.render_resources();
+		const auto try_resolve_frame = [&](
+			const std::string& sheet_name,
+			const std::string& frame_name,
+			FlatFrameCache& out)
+		{
+			if (render_resources == nullptr || sheet_name.empty() || frame_name.empty())
+			{
+				return;
+			}
+			try
+			{
+				const labrador::RenderResources::SheetFrame resolved =
+					render_resources->resolve_sheet_frame(sheet_name, frame_name);
+				const labrador::SpriteSheet* sheet =
+					render_resources->sprite_sheet(resolved.sheet());
+				if (sheet == nullptr)
+				{
+					return;
+				}
+				const labrador::TextureHandle texture = sheet->texture();
+				if (!texture.valid())
+				{
+					return;
+				}
+				const labrador::SpriteFrame& sprite_frame =
+					sheet->sprite_frame(resolved.frame());
+				out.emplace(frame_name, CachedFrame{
+					texture,
+					sprite_frame.source_rectangle(),
+					sprite_frame.origin(),
+					resolved.sheet(),
+					resolved.frame(),
+				});
+			}
+			catch (const std::out_of_range&)
+			{
+			}
+		};
+
 		if (render_resources != nullptr)
 		{
 			if (queued_sheets.contains(pack.art_sheets.card_art))
@@ -359,9 +606,9 @@ namespace manaclub::game
 				for (const rules::CardDef& card : pack.cards)
 				{
 					const std::string& key = !card.art.empty() ? card.art : card.id;
-					try_resolve_frame(*render_resources, pack.art_sheets.card_art, key,
-						this->card_art_frames_);
+					try_resolve_frame(pack.art_sheets.card_art, key, this->card_art_frames_);
 				}
+				this->card_art_frames_.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.portraits))
@@ -371,10 +618,23 @@ namespace manaclub::game
 					for (const world::NpcDef& npc : club.npcs)
 					{
 						const std::string& key = !npc.portrait.empty() ? npc.portrait : npc.id;
-						try_resolve_frame(*render_resources, pack.art_sheets.portraits, key,
-							this->portrait_frames_);
+						try_resolve_frame(pack.art_sheets.portraits, key, this->portrait_frames_);
 					}
 				}
+				for (const world::RivalArcDef& arc : pack.rival_arcs)
+				{
+					const std::string& key = !arc.portrait.empty() ? arc.portrait : arc.id;
+					try_resolve_frame(pack.art_sheets.portraits, key, this->portrait_frames_);
+				}
+				for (const world::CosmeticDef& cosmetic : pack.cosmetics)
+				{
+					if (cosmetic.kind == world::CosmeticKind::avatar && !cosmetic.art_key.empty())
+					{
+						try_resolve_frame(
+							pack.art_sheets.portraits, cosmetic.art_key, this->portrait_frames_);
+					}
+				}
+				this->portrait_frames_.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.badges))
@@ -382,15 +642,15 @@ namespace manaclub::game
 				for (const world::ClubDef& club : pack.clubs)
 				{
 					const std::string& key = !club.badge_art.empty() ? club.badge_art : club.id;
-					try_resolve_frame(*render_resources, pack.art_sheets.badges, key,
-						this->badge_frames_);
+					try_resolve_frame(pack.art_sheets.badges, key, this->badge_frames_);
 				}
+				this->badge_frames_.finalize();
 			}
 
 			if (queued_sheets.contains(pack.art_sheets.overworld))
 			{
 				constexpr const char* archetypes[] = {
-					"player", "npc_member", "npc_leader", "npc_champion"
+					"player", "npc_member", "npc_leader", "npc_champion", "npc_rival"
 				};
 				constexpr const char* dirs[] = { "down", "up", "left", "right" };
 				for (const char* arch : archetypes)
@@ -401,8 +661,8 @@ namespace manaclub::game
 						{
 							const std::string key =
 								std::string(arch) + "_" + dir + "_" + std::to_string(step);
-							try_resolve_frame(*render_resources, pack.art_sheets.overworld, key,
-								this->overworld_frames_);
+							try_resolve_frame(
+								pack.art_sheets.overworld, key, this->overworld_frames_);
 						}
 					}
 				}
@@ -413,60 +673,106 @@ namespace manaclub::game
 				};
 				for (const char* st : stations)
 				{
-					try_resolve_frame(*render_resources, pack.art_sheets.overworld, st,
-						this->overworld_frames_);
+					try_resolve_frame(pack.art_sheets.overworld, st, this->overworld_frames_);
 				}
+				for (const world::ClubDef& club : pack.clubs)
+				{
+					if (club.room.has_value())
+					{
+						try_resolve_frame(
+							pack.art_sheets.overworld,
+							club.room->floor_tile_key,
+							this->overworld_frames_);
+						try_resolve_frame(
+							pack.art_sheets.overworld,
+							club.room->table_tile_key,
+							this->overworld_frames_);
+					}
+				}
+				this->overworld_frames_.finalize();
+			}
+
+			if (queued_sheets.contains(pack.art_sheets.card_back))
+			{
+				const std::string json_path =
+					join_path(art_dir, pack.art_sheets.card_back + ".json");
+				for (const std::string& frame_name : collect_sprite_sheet_frame_names(json_path))
+				{
+					try_resolve_frame(
+						pack.art_sheets.card_back, frame_name, this->card_back_frames_);
+				}
+				this->card_back_frames_.finalize();
+			}
+
+			if (queued_sheets.contains(pack.art_sheets.card_frames))
+			{
+				const std::string json_path =
+					join_path(art_dir, pack.art_sheets.card_frames + ".json");
+				for (const std::string& frame_name : collect_sprite_sheet_frame_names(json_path))
+				{
+					try_resolve_frame(
+						pack.art_sheets.card_frames, frame_name, this->card_frames_);
+				}
+				this->card_frames_.finalize();
 			}
 		}
 
 		const labrador::AudioResources* audio_resources = app.audio_resources();
-		auto resolve_queued_music = [&](const std::string& stem) noexcept
-			-> labrador::AudioResources::MusicHandle
+		if (audio_resources != nullptr)
 		{
-			if (!queued_music.contains(stem))
+			for (const std::string& stem : queued_music)
 			{
-				return {};
+				const labrador::AudioResources::MusicHandle handle =
+					try_resolve_music(audio_resources, stem);
+				this->music_by_stem_.emplace(stem, handle);
 			}
-			return try_resolve_music(audio_resources, stem);
-		};
-		this->club_bgm_ = resolve_queued_music(pack.audio.club_bgm);
-		this->duel_bgm_ = resolve_queued_music(pack.audio.duel_bgm);
-		this->boss_bgm_ = resolve_queued_music(pack.audio.boss_bgm);
-		this->cup_bgm_ = resolve_queued_music(pack.audio.cup_bgm);
-		this->puzzle_bgm_ = resolve_queued_music(pack.audio.puzzle_bgm);
-		this->victory_bgm_ = resolve_queued_music(pack.audio.victory_bgm);
+			this->music_by_stem_.finalize();
+		}
+
+		this->club_bgm_ = this->music_by_stem_.find(pack.audio.club_bgm);
+		this->duel_bgm_ = this->music_by_stem_.find(pack.audio.duel_bgm);
+		this->boss_bgm_ = this->music_by_stem_.find(pack.audio.boss_bgm);
+		this->cup_bgm_ = this->music_by_stem_.find(pack.audio.cup_bgm);
+		this->puzzle_bgm_ = this->music_by_stem_.find(pack.audio.puzzle_bgm);
+		this->victory_bgm_ = this->music_by_stem_.find(pack.audio.victory_bgm);
+	}
+
+	bool PackAssets::draw_cached_frame(
+		labrador::DrawList& list,
+		const CachedFrame& frame,
+		const labrador::RectangleF& dst,
+		const labrador::Colour& tint,
+		float rotation,
+		const labrador::Vector2F& origin,
+		labrador::SpriteFlip flip)
+	{
+		if (!frame.valid())
+		{
+			return false;
+		}
+		list.draw_sprite(
+			frame.texture,
+			frame.source,
+			dst,
+			tint,
+			rotation,
+			frame.origin + origin,
+			flip);
+		return true;
 	}
 
 	bool PackAssets::draw_frame(
 		labrador::DrawList& list,
-		const labrador::RenderResources& resources,
-		const FrameMap& frames,
+		const FlatFrameCache& frames,
 		std::string_view key,
 		const labrador::RectangleF& dst)
 	{
-		if (key.empty())
+		const CachedFrame* entry = frames.find(key);
+		if (entry == nullptr || !entry->valid())
 		{
 			return false;
 		}
-		const auto it = frames.find(key);
-		if (it == frames.end() || !it->second.sheet().valid() || !it->second.frame().valid())
-		{
-			return false;
-		}
-		try
-		{
-			const labrador::SpriteSheet* sheet = resources.sprite_sheet(it->second.sheet());
-			if (sheet == nullptr)
-			{
-				return false;
-			}
-			sheet->draw(list, it->second.frame(), dst);
-			return true;
-		}
-		catch (const std::out_of_range&)
-		{
-			return false;
-		}
+		return draw_cached_frame(list, *entry, dst);
 	}
 
 	bool PackAssets::draw_card_art(
@@ -475,7 +781,8 @@ namespace manaclub::game
 		std::string_view art_key,
 		const labrador::RectangleF& dst) const
 	{
-		return draw_frame(list, resources, this->card_art_frames_, art_key, dst);
+		static_cast<void>(resources);
+		return draw_frame(list, this->card_art_frames_, art_key, dst);
 	}
 
 	bool PackAssets::draw_portrait(
@@ -484,7 +791,8 @@ namespace manaclub::game
 		std::string_view portrait_key,
 		const labrador::RectangleF& dst) const
 	{
-		return draw_frame(list, resources, this->portrait_frames_, portrait_key, dst);
+		static_cast<void>(resources);
+		return draw_frame(list, this->portrait_frames_, portrait_key, dst);
 	}
 
 	bool PackAssets::draw_badge(
@@ -493,7 +801,8 @@ namespace manaclub::game
 		std::string_view badge_key,
 		const labrador::RectangleF& dst) const
 	{
-		return draw_frame(list, resources, this->badge_frames_, badge_key, dst);
+		static_cast<void>(resources);
+		return draw_frame(list, this->badge_frames_, badge_key, dst);
 	}
 
 	bool PackAssets::draw_overworld_sprite(
@@ -502,7 +811,59 @@ namespace manaclub::game
 		std::string_view sprite_key,
 		const labrador::RectangleF& dst) const
 	{
-		return draw_frame(list, resources, this->overworld_frames_, sprite_key, dst);
+		static_cast<void>(resources);
+		return draw_frame(list, this->overworld_frames_, sprite_key, dst);
+	}
+
+	bool PackAssets::draw_card_back(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		std::string_view back_key,
+		const labrador::RectangleF& dst) const
+	{
+		static_cast<void>(resources);
+		const std::string_view resolved_key = back_key.empty() ? std::string_view("default") : back_key;
+		return draw_frame(list, this->card_back_frames_, resolved_key, dst);
+	}
+
+	bool PackAssets::draw_card_frame(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		std::string_view frame_key,
+		const labrador::RectangleF& dst) const
+	{
+		static_cast<void>(resources);
+		return draw_frame(list, this->card_frames_, frame_key, dst);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::find_card_art(std::string_view art_key) const noexcept
+	{
+		return this->card_art_frames_.find(art_key);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::find_portrait(std::string_view portrait_key) const noexcept
+	{
+		return this->portrait_frames_.find(portrait_key);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::find_badge(std::string_view badge_key) const noexcept
+	{
+		return this->badge_frames_.find(badge_key);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::find_overworld_sprite(std::string_view sprite_key) const noexcept
+	{
+		return this->overworld_frames_.find(sprite_key);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::find_card_back(std::string_view back_key) const noexcept
+	{
+		return this->card_back_frames_.find(back_key);
+	}
+
+	const PackAssets::CachedFrame* PackAssets::find_card_frame(std::string_view frame_key) const noexcept
+	{
+		return this->card_frames_.find(frame_key);
 	}
 
 	labrador::AudioResources::MusicHandle PackAssets::club_bgm() const noexcept
@@ -535,25 +896,88 @@ namespace manaclub::game
 		return this->victory_bgm_;
 	}
 
+	labrador::AudioResources::MusicHandle PackAssets::music_for_stem(
+		std::string_view stem) const noexcept
+	{
+		return this->music_by_stem_.find(stem);
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::club_room_bgm(
+		const world::ClubDef& club) const noexcept
+	{
+		const labrador::AudioResources::MusicHandle custom =
+			this->music_by_stem_.find(club.room_bgm);
+		return custom.valid() ? custom : this->club_bgm_;
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::club_duel_bgm(
+		const world::ClubDef& club) const noexcept
+	{
+		const labrador::AudioResources::MusicHandle custom =
+			this->music_by_stem_.find(club.duel_bgm);
+		return custom.valid() ? custom : this->duel_bgm_;
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::npc_duel_bgm(
+		const world::ClubDef& club,
+		const world::NpcDef& npc) const noexcept
+	{
+		const labrador::AudioResources::MusicHandle npc_custom =
+			this->music_by_stem_.find(npc.duel_bgm);
+		if (npc_custom.valid())
+		{
+			return npc_custom;
+		}
+		const labrador::AudioResources::MusicHandle club_custom =
+			this->music_by_stem_.find(club.duel_bgm);
+		if (club_custom.valid())
+		{
+			return club_custom;
+		}
+		const bool is_boss =
+			npc.role == world::NpcRole::leader || npc.role == world::NpcRole::champion;
+		if (is_boss && this->boss_bgm_.valid())
+		{
+			return this->boss_bgm_;
+		}
+		return this->duel_bgm_;
+	}
+
+	labrador::AudioResources::MusicHandle PackAssets::rival_stage_duel_bgm(
+		const world::RivalStageDef& stage) const noexcept
+	{
+		const labrador::AudioResources::MusicHandle custom =
+			this->music_by_stem_.find(stage.duel_bgm);
+		return custom.valid() ? custom : this->duel_bgm_;
+	}
+
 	bool PackAssets::has_card_art(std::string_view art_key) const noexcept
 	{
-		return !art_key.empty() && this->card_art_frames_.find(art_key) != this->card_art_frames_.end();
+		return this->card_art_frames_.find(art_key) != nullptr;
 	}
 
 	bool PackAssets::has_portrait(std::string_view portrait_key) const noexcept
 	{
-		return !portrait_key.empty() &&
-			this->portrait_frames_.find(portrait_key) != this->portrait_frames_.end();
+		return this->portrait_frames_.find(portrait_key) != nullptr;
 	}
 
 	bool PackAssets::has_badge(std::string_view badge_key) const noexcept
 	{
-		return !badge_key.empty() && this->badge_frames_.find(badge_key) != this->badge_frames_.end();
+		return this->badge_frames_.find(badge_key) != nullptr;
 	}
 
 	bool PackAssets::has_overworld_sprite(std::string_view sprite_key) const noexcept
 	{
-		return !sprite_key.empty() &&
-			this->overworld_frames_.find(sprite_key) != this->overworld_frames_.end();
+		return this->overworld_frames_.find(sprite_key) != nullptr;
+	}
+
+	bool PackAssets::has_card_back(std::string_view back_key) const noexcept
+	{
+		return this->card_back_frames_.find(back_key) != nullptr;
+	}
+
+	bool PackAssets::has_card_frame(std::string_view frame_key) const noexcept
+	{
+		return this->card_frames_.find(frame_key) != nullptr;
 	}
 }

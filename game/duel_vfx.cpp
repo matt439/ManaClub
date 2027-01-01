@@ -274,6 +274,11 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		bool reduce_motion) const
 	{
+		constexpr float pi = 3.14159265f;
+		constexpr float two_pi = 6.2831853f;
+		const bool has_banner = (this->banner_timer_ > 0.0f && !this->banner_text_.empty());
+
+		// Pass 1: all untextured backdrop/VFX quads (single engine:white batch).
 		if (!reduce_motion)
 		{
 			for (const DuelProjectile& pr : this->projectiles_)
@@ -298,9 +303,6 @@ namespace manaclub::game
 					labrador::RectangleF(p.pos.x - hs, p.pos.y - hs, p.size, p.size),
 					p.colour.premultiplied(alpha));
 			}
-
-			constexpr float pi = 3.14159265f;
-			constexpr float two_pi = 6.2831853f;
 
 			for (const ClashRing& cr : this->clash_rings_)
 			{
@@ -395,17 +397,6 @@ namespace manaclub::game
 				list.draw_rect(
 					labrador::RectangleF(left + 2.0f, top + 2.0f, std::max(1.0f, w - 4.0f), band_h),
 					fl.colour.premultiplied(band_alpha * alpha));
-
-				if (!fl.label.empty())
-				{
-					draw_centered_text(
-						list,
-						resources,
-						small_font,
-						card_rect,
-						fl.label,
-						palette.text.premultiplied(alpha));
-				}
 			}
 		}
 
@@ -421,21 +412,74 @@ namespace manaclub::game
 				sz.x + 6.0f,
 				13.0f);
 			list.draw_rect(bg, palette.bg.premultiplied(0.85f * alpha));
+		}
+
+		float banner_alpha = 0.0f;
+		labrador::RectangleF banner_rect{};
+		if (has_banner)
+		{
+			const float p = 1.0f - std::clamp(this->banner_timer_ / std::max(0.01f, this->banner_duration_), 0.0f, 1.0f);
+			banner_alpha = p < 0.15f ? (p / 0.15f) : (p > 0.78f ? (1.0f - (p - 0.78f) / 0.22f) : 1.0f);
+			const float slide_x = reduce_motion ? 0.0f : (p < 0.15f ? (1.0f - p / 0.15f) * -40.0f : 0.0f);
+			banner_rect = labrador::RectangleF(24.0f + slide_x, 198.0f, 240.0f, 24.0f);
+			draw_panel(list, banner_rect,
+				this->banner_colour_.premultiplied(banner_alpha),
+				palette.bg.premultiplied(0.92f * banner_alpha), 1.5f);
+		}
+
+		// Pass 2: all small_font labels together (single atlas batch).
+		if (!reduce_motion)
+		{
+			for (const CardFlight& fl : this->card_flights_)
+			{
+				if (fl.label.empty())
+				{
+					continue;
+				}
+				const float t = 1.0f - std::clamp(fl.timer / std::max(0.01f, fl.duration), 0.0f, 1.0f);
+				const float alpha = t > 0.82f ? (1.0f - (t - 0.82f) / 0.18f) : 1.0f;
+				const float lift = std::sin(t * pi);
+				const float cx = fl.from.x + (fl.to.x - fl.from.x) * t;
+				const float cy = fl.from.y + (fl.to.y - fl.from.y) * t - lift * fl.arc_height;
+				const labrador::Vector2F label_sz = resources.measure_text(small_font, fl.label);
+				const float w = std::max(std::round(fl.size.x * (1.0f + 0.14f * lift)),
+					std::floor(label_sz.x + 4.0f));
+				const float h = std::round(fl.size.y * (1.0f + 0.14f * lift));
+				const labrador::RectangleF card_rect(
+					std::floor(cx - w * 0.5f),
+					std::floor(cy - h * 0.5f),
+					w,
+					h);
+				draw_centered_text(
+					list,
+					resources,
+					small_font,
+					card_rect,
+					fl.label,
+					palette.text.premultiplied(alpha));
+			}
+		}
+
+		for (const FloatingTextPop& ft : this->floating_texts_)
+		{
+			const float progress = 1.0f - std::clamp(ft.timer / std::max(0.01f, ft.duration), 0.0f, 1.0f);
+			const float alpha = progress < 0.7f ? 1.0f : (1.0f - (progress - 0.7f) / 0.3f);
+			const float y = ft.pos.y - (reduce_motion ? 8.0f : progress * ft.rise_px);
+			const labrador::Vector2F sz = resources.measure_text(small_font, ft.text);
+			const labrador::RectangleF bg(
+				std::floor(ft.pos.x - sz.x * 0.5f - 3.0f),
+				std::floor(y - 2.0f),
+				sz.x + 6.0f,
+				13.0f);
 			draw_centered_text(list, resources, small_font, bg, ft.text,
 				ft.colour.premultiplied(alpha));
 		}
 
-		if (this->banner_timer_ > 0.0f && !this->banner_text_.empty())
+		// Pass 3: phase banner text (mono_font atlas batch).
+		if (has_banner)
 		{
-			const float p = 1.0f - std::clamp(this->banner_timer_ / std::max(0.01f, this->banner_duration_), 0.0f, 1.0f);
-			const float alpha = p < 0.15f ? (p / 0.15f) : (p > 0.78f ? (1.0f - (p - 0.78f) / 0.22f) : 1.0f);
-			const float slide_x = reduce_motion ? 0.0f : (p < 0.15f ? (1.0f - p / 0.15f) * -40.0f : 0.0f);
-			const labrador::RectangleF banner(24.0f + slide_x, 198.0f, 240.0f, 24.0f);
-			draw_panel(list, banner,
-				this->banner_colour_.premultiplied(alpha),
-				palette.bg.premultiplied(0.92f * alpha), 1.5f);
-			draw_centered_text(list, resources, mono_font, banner,
-				this->banner_text_, this->banner_colour_.premultiplied(alpha));
+			draw_centered_text(list, resources, mono_font, banner_rect,
+				this->banner_text_, this->banner_colour_.premultiplied(banner_alpha));
 		}
 	}
 }

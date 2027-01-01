@@ -197,6 +197,15 @@ namespace manaclub::game
 		{
 			deck,
 			collection,
+			sideboard,
+		};
+
+		enum class ConfirmAction : std::uint8_t
+		{
+			none,
+			import_deck,
+			reset_starter,
+			auto_build,
 		};
 
 		struct LandTileLayout
@@ -223,18 +232,25 @@ namespace manaclub::game
 		std::size_t total_pages() const noexcept;
 
 		void select_slot(std::size_t slot_index);
+		void step_slot(int delta);
 		void try_activate_selected_slot();
 		int count_in_deck(const std::string& card_id) const noexcept;
+		int count_in_sideboard(const std::string& card_id) const noexcept;
 		void add_card(const std::string& card_id);
 		void remove_card(const std::string& card_id);
+		void add_sideboard_card(const std::string& card_id);
+		void remove_sideboard_card(const std::string& card_id);
 		void set_mode(ListMode mode);
 		void clear_color_filter();
 		void toggle_color_bit(std::uint8_t bit);
 		void toggle_mv_bucket(int bucket);
+		void toggle_upgrade_sort();
 		void open_filter_sheet();
 		CardFilterSheetOptions filter_sheet_options() const noexcept;
 		void on_filter_changed();
 		void step_page(int delta);
+		const world::DeckUpgradeSuggestion* find_upgrade_suggestion(
+			const std::string& card_id) const noexcept;
 
 		void open_rename_modal();
 		void close_rename_modal();
@@ -244,9 +260,15 @@ namespace manaclub::game
 		void open_inspector(const std::string& card_id);
 		void close_inspector();
 		void apply_auto_lands();
+		void request_auto_build();
+		void execute_auto_build();
+		void request_reset_starter();
+		void execute_reset_starter();
 		void export_deck_code();
 		void request_import_deck_code();
 		void apply_imported_deck_code(const std::string& raw_text);
+		void confirm_pending_action();
+		void cancel_pending_action();
 		void show_toast(const std::string& text, float duration = 1.8f);
 
 		void handle_tap(const labrador::Vector2F& pos);
@@ -283,9 +305,7 @@ namespace manaclub::game
 		void draw_stats_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
-		void confirm_import_deck_code();
-		void cancel_import_deck_code();
-		void draw_import_confirm_modal(
+		void draw_confirm_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_toast(
@@ -302,10 +322,12 @@ namespace manaclub::game
 		ListMode mode_ = ListMode::deck;
 		CardFilterState filter_{};
 		CardFilterSheet filter_sheet_;
+		bool upgrade_sort_ = false;
 		std::size_t page_ = 0;
 
 		std::vector<LandTileLayout> land_tiles_;
 		std::vector<std::string> filtered_card_ids_;
+		std::vector<world::DeckUpgradeSuggestion> upgrade_suggestions_;
 
 		world::DeckValidationResult validation_;
 		world::ModifierLegalityResult pauper_legality_;
@@ -315,11 +337,15 @@ namespace manaclub::game
 		int creature_count_ = 0;
 		int spell_count_ = 0;
 		int total_count_ = 0;
+		int sideboard_count_ = 0;
 
 		bool stats_modal_open_ = false;
 		bool rename_open_ = false;
-		bool import_confirm_open_ = false;
-		int import_confirm_focus_ = 1; // 0 = IMPORT, 1 = CANCEL
+		ConfirmAction confirm_action_ = ConfirmAction::none;
+		int confirm_focus_ = 1; // 0 = confirm, 1 = CANCEL
+		std::string confirm_title_;
+		std::string confirm_body_;
+		std::string confirm_ok_label_;
 		std::optional<world::DeckCodeImportSummary> pending_import_summary_;
 		std::string rename_draft_;
 		float cursor_timer_ = 0.0f;
@@ -334,7 +360,7 @@ namespace manaclub::game
 		int focus_zone_ = 2; // 0 = curve bars (0..6), 1 = FILTER btn, 2 = list/BACK
 		std::size_t curve_focus_ = 0;
 		std::size_t list_focus_ = 0; // 0..vis_rows-1 = card rows, vis_rows = BACK
-		int stats_modal_focus_ = 1;  // 0 = AUTO-LANDS, 1 = CLOSE, 2..8 = MV bars 0..6+
+		int stats_modal_focus_ = 3;  // 0=AUTO-LANDS, 1=AUTO-BUILD, 2=RESET STARTER, 3=CLOSE, 4..10=MV 0..6+
 		std::size_t rename_focus_ = 0; // 0..keys-1 = keys, keys = CANCEL, keys+1 = SAVE
 		float focus_pulse_ = 0.0f;
 	};

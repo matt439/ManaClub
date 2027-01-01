@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -37,10 +38,48 @@ namespace manaclub::game
 			std::string error;
 		};
 
+		struct ResolvedRoomActor
+		{
+			bool valid = false;
+			bool is_rival = false;
+			std::string id;
+			std::string name;
+			std::string title;
+			std::string portrait;
+			std::string deck_id;
+			std::string rematch_deck_id;
+			std::string greeting;
+			std::string rematch_greeting;
+			std::string victory_line;
+			std::string defeat_line;
+			std::string reward_booster_id;
+			std::string duel_bgm;
+			int reward_currency = 0;
+			int rival_stage_index = -1;
+			world::NpcRole role = world::NpcRole::member;
+			std::optional<rules::AiDifficulty> ai_tier;
+			bool unlocked = false;
+			bool defeated = false;
+		};
+
+		struct PropInspection
+		{
+			RoomPropKind kind = RoomPropKind::signpost;
+			std::string title;
+			std::string wrapped_text;
+		};
+
 		void refresh_view();
 		void rebuild_room();
+		void request_current_room_bgm();
 		void cycle_club(int delta, std::optional<GridPos> spawn_override = std::nullopt,
 			FacingDir facing_override = FacingDir::up);
+		void warp_to_hub();
+		void warp_to_club(std::size_t club_index, std::optional<GridPos> spawn_override = std::nullopt,
+			FacingDir facing_override = FacingDir::up);
+		void open_fast_travel_map();
+		void close_fast_travel_map();
+		void change_map_page(int delta);
 		void try_start_step(FacingDir dir);
 		void finish_step();
 		void handle_door_arrival(GridPos door_pos);
@@ -50,13 +89,18 @@ namespace manaclub::game
 		void handle_cancel();
 		void open_npc_dialogue(std::size_t npc_index);
 		void close_dialogue();
+		void open_prop_inspection(const RoomProp& prop);
+		void close_prop_inspection();
 		void launch_selected_duel();
 		void open_bonus_booster();
 		void open_club_hall_list();
 		void show_toast(const std::string& text, float duration = 1.9f);
 		bool handle_pending_transitions();
 		ActiveDeckStatus active_deck_status() const;
+		ResolvedRoomActor resolve_room_npc(const RoomNpcPlacement& placement) const;
+		ResolvedRoomActor resolve_room_npc_by_index(std::size_t npc_index) const;
 		std::string interact_prompt_label() const;
+		std::size_t total_map_pages() const noexcept;
 		std::optional<std::size_t> faced_npc_index() const noexcept;
 		std::optional<FacingDir> read_held_direction(
 			const PointerSnapshot& ptr,
@@ -72,6 +116,12 @@ namespace manaclub::game
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_dialogue_panel(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_prop_panel(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_fast_travel_map(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 
@@ -94,6 +144,8 @@ namespace manaclub::game
 		float move_progress_ = 0.0f;
 		std::vector<GridPos> path_;
 		std::optional<std::size_t> pending_talk_npc_index_;
+		std::optional<RoomStationKind> pending_station_kind_;
+		std::optional<GridPos> pending_prop_pos_;
 		std::optional<FacingDir> active_dpad_dir_;
 
 		std::optional<std::size_t> dialogue_npc_index_;
@@ -101,7 +153,14 @@ namespace manaclub::game
 		bool dialogue_npc_unlocked_ = false;
 		bool dialogue_rematch_mode_ = false;
 		int dialogue_focus_ = 0; // 0 = DUEL, 1 = CLOSE, 2 = REMATCH
-		std::optional<RoomStationKind> pending_station_kind_;
+
+		std::optional<PropInspection> prop_inspection_;
+
+		bool map_open_ = false;
+		std::size_t map_page_ = 0;
+		std::size_t map_focus_ = 0; // 0 = Hub, 1..vis_clubs = clubs on current page
+		std::optional<std::size_t> pending_sync_club_index_;
+		std::set<std::string> last_lost_opponent_ids_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

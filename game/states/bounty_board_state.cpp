@@ -5,8 +5,10 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "world/achievements.h"
 #include "world/bounties.h"
 #include "world/campaign.h"
+#include "world/pack.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,17 +21,23 @@ namespace manaclub::game
 	namespace
 	{
 		constexpr float toast_duration_sec = 2.6f;
+		constexpr std::size_t quests_per_page = 3;
 
 		constexpr float card_x = 12.0f;
 		constexpr float card_w = 264.0f;
-		constexpr float card_h = 84.0f;
-		constexpr float card_gap = 6.0f;
-		constexpr float cards_top_y = 104.0f;
+		constexpr float card_h = 82.0f;
+		constexpr float card_gap = 5.0f;
+		constexpr float cards_top_y = 112.0f;
 
-		const labrador::RectangleF header_rect(10.0f, 8.0f, 268.0f, 54.0f);
-		const labrador::RectangleF reroll_banner_rect(12.0f, 68.0f, 264.0f, 30.0f);
-		const labrador::RectangleF claim_all_btn(186.0f, 71.0f, 86.0f, 24.0f);
+		const labrador::RectangleF header_rect(10.0f, 6.0f, 268.0f, 44.0f);
+		const labrador::RectangleF tab_bounties_btn(12.0f, 54.0f, 130.0f, 20.0f);
+		const labrador::RectangleF tab_missions_btn(146.0f, 54.0f, 130.0f, 20.0f);
+		const labrador::RectangleF reroll_banner_rect(12.0f, 78.0f, 264.0f, 28.0f);
+		const labrador::RectangleF claim_all_btn(186.0f, 81.0f, 86.0f, 22.0f);
+		const labrador::RectangleF mission_prev_btn(16.0f, 81.0f, 26.0f, 22.0f);
+		const labrador::RectangleF mission_next_btn(246.0f, 81.0f, 26.0f, 22.0f);
 		const labrador::RectangleF streak_meter_rect(12.0f, 374.0f, 264.0f, 40.0f);
+		const labrador::RectangleF empty_missions_rect(12.0f, 148.0f, 264.0f, 128.0f);
 		const labrador::RectangleF toast_rect(12.0f, 418.0f, 264.0f, 26.0f);
 		const labrador::RectangleF hint_rect(12.0f, 424.0f, 264.0f, 16.0f);
 		const labrador::RectangleF back_btn(12.0f, 456.0f, 264.0f, 42.0f);
@@ -38,6 +46,135 @@ namespace manaclub::game
 		{
 			const int target = std::max(1, bounty.target_value);
 			return bounty.completed || bounty.progress >= target;
+		}
+
+		bool is_quest_completed(
+			const world::CampaignSave& save,
+			const std::string& quest_id) noexcept
+		{
+			return std::find(
+				save.completed_quest_ids.begin(),
+				save.completed_quest_ids.end(),
+				quest_id) != save.completed_quest_ids.end();
+		}
+
+		int completed_quest_count(
+			const world::CampaignSave& save,
+			const world::PackData& pack) noexcept
+		{
+			int count = 0;
+			for (const world::QuestDef& quest : pack.quests)
+			{
+				if (is_quest_completed(save, quest.id))
+				{
+					++count;
+				}
+			}
+			return count;
+		}
+
+		world::AchievementEvalContext build_quest_eval_context(
+			const world::CampaignSave& save,
+			const world::PackData& pack)
+		{
+			world::AchievementEvalContext ctx;
+			ctx.wins = save.wins;
+			ctx.losses = save.losses;
+			ctx.draws = save.draws;
+			ctx.badges_earned = static_cast<int>(save.earned_badge_club_ids.size());
+			ctx.total_badges = static_cast<int>(pack.clubs.size());
+			ctx.champion_defeated = save.champion_defeated;
+			ctx.rematch_wins = static_cast<int>(save.rematch_defeated_npc_ids.size());
+			ctx.current_win_streak = save.current_win_streak;
+			ctx.best_win_streak = save.best_win_streak;
+			ctx.collection_owned = world::collection_unique_owned(save, pack);
+			ctx.collection_total = world::collection_total_unique(pack);
+			ctx.tournaments_won = save.tournaments_won;
+			ctx.modifier_cups_won = save.modifier_cups_won;
+			ctx.limited_runs_completed = save.limited_runs_completed;
+			ctx.limited_trophies = save.limited_trophies;
+			ctx.puzzles_solved = static_cast<int>(save.solved_puzzle_ids.size());
+			ctx.total_puzzles = static_cast<int>(pack.puzzles.size());
+			ctx.bounties_completed = save.bounties_completed;
+			ctx.skirmishes_played = save.skirmishes_played;
+			ctx.total_damage_dealt = save.total_damage_dealt;
+			ctx.total_spells_cast = save.total_spells_cast;
+			ctx.total_creatures_summoned = save.total_creatures_summoned;
+			ctx.defeated_npc_ids = save.defeated_npc_ids;
+			ctx.earned_badge_club_ids = save.earned_badge_club_ids;
+			ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+			return ctx;
+		}
+
+		int effective_quest_progress(
+			const world::QuestDef& quest,
+			const world::CampaignSave& save,
+			const world::AchievementEvalContext& ctx) noexcept
+		{
+			const int target = std::max(1, quest.objective.min_value);
+			if (is_quest_completed(save, quest.id))
+			{
+				return target;
+			}
+			int stored = 0;
+			if (const auto it = save.quest_progress.find(quest.id);
+				it != save.quest_progress.end())
+			{
+				stored = std::max(0, it->second);
+			}
+			if (!world::is_cumulative_predicate_metric(quest.objective.metric))
+			{
+				stored = std::max(stored, world::evaluate_predicate_value(quest.objective, ctx));
+			}
+			return std::clamp(stored, 0, target);
+		}
+
+		std::string find_npc_name(
+			const world::PackData& pack,
+			std::string_view npc_id)
+		{
+			for (const world::ClubDef& club : pack.clubs)
+			{
+				for (const world::NpcDef& npc : club.npcs)
+				{
+					if (npc.id == npc_id)
+					{
+						return npc.name;
+					}
+				}
+			}
+			return std::string(npc_id);
+		}
+
+		std::string format_quest_rewards(
+			const world::QuestDef& quest,
+			const world::PackData& pack)
+		{
+			std::string out;
+			if (quest.reward_currency > 0)
+			{
+				out += "+" + std::to_string(quest.reward_currency) + " " + pack.currency_name;
+			}
+			if (!quest.reward_booster_id.empty())
+			{
+				const world::BoosterDef* booster =
+					world::find_booster(pack, quest.reward_booster_id);
+				if (!out.empty()) out += " + ";
+				out += (booster != nullptr ? booster->name : quest.reward_booster_id);
+			}
+			if (!quest.reward_cosmetic_id.empty())
+			{
+				const world::CosmeticDef* cosmetic =
+					world::find_cosmetic(pack, quest.reward_cosmetic_id);
+				if (!out.empty()) out += " + ";
+				out += (cosmetic != nullptr ? cosmetic->name : quest.reward_cosmetic_id);
+			}
+			if (!quest.unlocks_npc_id.empty())
+			{
+				if (!out.empty()) out += " | ";
+				out += "Unlocks " + find_npc_name(pack, quest.unlocks_npc_id);
+			}
+			return out.empty() ? "Prestige reward" : out;
 		}
 
 		labrador::RectangleF bounty_card_rect(std::size_t slot) noexcept
@@ -51,7 +188,7 @@ namespace manaclub::game
 
 		labrador::RectangleF action_button_rect(const labrador::RectangleF& card) noexcept
 		{
-			return labrador::RectangleF(card.x + card.width - 112.0f, card.y + 48.0f, 102.0f, 28.0f);
+			return labrador::RectangleF(card.x + card.width - 112.0f, card.y + 47.0f, 102.0f, 27.0f);
 		}
 
 		labrador::Colour bounty_accent_colour(
@@ -136,7 +273,10 @@ namespace manaclub::game
 
 	void BountyBoardState::init()
 	{
+		this->tab_ = BoardTab::bounties;
 		this->selected_slot_ = 0;
+		this->selected_mission_ = 0;
+		this->mission_page_ = 0;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
 		this->toast_is_success_ = false;
@@ -147,7 +287,7 @@ namespace manaclub::game
 		this->session_->audio.request_bgm(BgmTrack::club);
 		for (const world::ActiveBounty& bounty : this->session_->save.active_bounties)
 		{
-			if (bounty.completed)
+			if (is_bounty_claimable(bounty))
 			{
 				this->session_->audio.play_sfx(SfxId::bounty_complete);
 				break;
@@ -163,7 +303,7 @@ namespace manaclub::game
 		this->session_->audio.request_bgm(BgmTrack::club);
 		for (const world::ActiveBounty& bounty : this->session_->save.active_bounties)
 		{
-			if (bounty.completed)
+			if (is_bounty_claimable(bounty))
 			{
 				this->session_->audio.play_sfx(SfxId::bounty_complete);
 				break;
@@ -186,12 +326,25 @@ namespace manaclub::game
 	{
 		world::CampaignSave& save = this->session_->save;
 		const std::size_t before = save.active_bounties.size();
-		world::ensure_active_bounties(save.active_bounties, save.bounty_rotation_seed);
+		world::ensure_active_bounties(
+			save.active_bounties,
+			save.bounty_rotation_seed,
+			this->session_->pack.pack_bounties);
 		if (before != save.active_bounties.size())
 		{
 			this->session_->persist_save();
 		}
 		this->clamp_selection();
+	}
+
+	std::size_t BountyBoardState::total_mission_pages() const noexcept
+	{
+		const std::size_t count = this->session_->pack.quests.size();
+		if (count == 0)
+		{
+			return 1;
+		}
+		return (count + quests_per_page - 1) / quests_per_page;
 	}
 
 	void BountyBoardState::clamp_selection() noexcept
@@ -207,14 +360,70 @@ namespace manaclub::game
 		{
 			this->selected_slot_ = count - 1;
 		}
+
+		const std::size_t pages = this->total_mission_pages();
+		if (this->mission_page_ >= pages)
+		{
+			this->mission_page_ = pages - 1;
+		}
+		const std::size_t quest_count = this->session_->pack.quests.size();
+		const std::size_t start = this->mission_page_ * quests_per_page;
+		const std::size_t vis_count = (quest_count > start)
+			? std::min(quests_per_page, quest_count - start)
+			: 0;
+		if (vis_count == 0)
+		{
+			this->selected_mission_ = 0;
+		}
+		else if (this->selected_mission_ >= vis_count)
+		{
+			this->selected_mission_ = vis_count - 1;
+		}
+	}
+
+	void BountyBoardState::set_tab(BoardTab tab)
+	{
+		if (this->tab_ == tab)
+		{
+			return;
+		}
+		this->tab_ = tab;
+		this->clamp_selection();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
 	void BountyBoardState::step_selection(int delta)
 	{
+		if (delta == 0)
+		{
+			return;
+		}
+		if (this->tab_ == BoardTab::missions)
+		{
+			const std::size_t quest_count = this->session_->pack.quests.size();
+			const std::size_t start = this->mission_page_ * quests_per_page;
+			const std::size_t vis_count = (quest_count > start)
+				? std::min(quests_per_page, quest_count - start)
+				: 0;
+			if (vis_count == 0)
+			{
+				return;
+			}
+			const int n = static_cast<int>(vis_count);
+			int next = (static_cast<int>(this->selected_mission_) + delta) % n;
+			if (next < 0)
+			{
+				next += n;
+			}
+			this->selected_mission_ = static_cast<std::size_t>(next);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+
 		const std::size_t count = std::min(
 			world::active_bounty_count,
 			this->session_->save.active_bounties.size());
-		if (count == 0 || delta == 0)
+		if (count == 0)
 		{
 			return;
 		}
@@ -225,6 +434,25 @@ namespace manaclub::game
 			next += n;
 		}
 		this->selected_slot_ = static_cast<std::size_t>(next);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void BountyBoardState::step_mission_page(int delta)
+	{
+		const std::size_t pages = this->total_mission_pages();
+		if (pages <= 1 || delta == 0)
+		{
+			return;
+		}
+		const int n = static_cast<int>(pages);
+		int next = (static_cast<int>(this->mission_page_) + delta) % n;
+		if (next < 0)
+		{
+			next += n;
+		}
+		this->mission_page_ = static_cast<std::size_t>(next);
+		this->selected_mission_ = 0;
+		this->clamp_selection();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
@@ -304,7 +532,8 @@ namespace manaclub::game
 			save.active_bounties,
 			slot_index,
 			save.bounty_rotation_seed,
-			save.bounty_reroll_available);
+			save.bounty_reroll_available,
+			this->session_->pack.pack_bounties);
 		if (!rerolled)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -350,6 +579,125 @@ namespace manaclub::game
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
 		bool back_requested = ui.is_pressed(UiNavAction::cancel);
+		if (back_requested)
+		{
+			this->session_->stop_rumble();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+
+		if (ui.is_pressed(UiNavAction::tab_prev) || ui.is_pressed(UiNavAction::tab_next) ||
+			kb.pressed(labrador::Key::tab))
+		{
+			this->set_tab(this->tab_ == BoardTab::bounties ? BoardTab::missions : BoardTab::bounties);
+			return;
+		}
+
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		if (ptr.tap_released)
+		{
+			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
+				return;
+			}
+			if (contains(tab_bounties_btn, ptr.pos))
+			{
+				this->set_tab(BoardTab::bounties);
+				return;
+			}
+			if (contains(tab_missions_btn, ptr.pos))
+			{
+				this->set_tab(BoardTab::missions);
+				return;
+			}
+		}
+
+		if (this->tab_ == BoardTab::missions)
+		{
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				this->step_selection(-1);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				this->step_selection(1);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left))
+			{
+				this->step_mission_page(-1);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::right))
+			{
+				this->step_mission_page(1);
+				return;
+			}
+			if (this->total_mission_pages() > 1 && std::abs(ptr.wheel_delta) > 0.001f)
+			{
+				this->step_mission_page(ptr.wheel_delta > 0.0f ? -1 : 1);
+				return;
+			}
+			if (ptr.tap_released)
+			{
+				if (this->total_mission_pages() > 1)
+				{
+					if (contains(mission_prev_btn, ptr.pos))
+					{
+						this->step_mission_page(-1);
+						return;
+					}
+					if (contains(mission_next_btn, ptr.pos))
+					{
+						this->step_mission_page(1);
+						return;
+					}
+				}
+				const std::size_t quest_count = this->session_->pack.quests.size();
+				const std::size_t start = this->mission_page_ * quests_per_page;
+				const std::size_t vis_count = (quest_count > start)
+					? std::min(quests_per_page, quest_count - start)
+					: 0;
+				for (std::size_t i = 0; i < vis_count; ++i)
+				{
+					const labrador::RectangleF card = bounty_card_rect(i);
+					if (contains(card, ptr.pos))
+					{
+						this->selected_mission_ = i;
+						const world::QuestDef& quest = this->session_->pack.quests[start + i];
+						const int badges = world::earned_regular_badge_count(
+							this->session_->save, this->session_->pack);
+						if (is_quest_completed(this->session_->save, quest.id))
+						{
+							this->show_toast("Mission complete!", true);
+						}
+						else if (badges < quest.required_badges)
+						{
+							this->show_toast(
+								"Need " + std::to_string(quest.required_badges) +
+								(quest.required_badges == 1 ? " badge" : " badges"),
+								false);
+						}
+						else
+						{
+							this->show_toast(
+								format_quest_rewards(quest, this->session_->pack),
+								true);
+						}
+						this->session_->audio.play_sfx(SfxId::ui_tap);
+						return;
+					}
+				}
+			}
+			return;
+		}
+
+		// Bounties tab input handling.
 		bool confirm_requested = ui.is_pressed(UiNavAction::confirm);
 		bool claim_all_requested = kb.pressed(labrador::Key::c) || ui.is_pressed(UiNavAction::alt_y);
 		bool reroll_requested = kb.pressed(labrador::Key::r) || ui.is_pressed(UiNavAction::alt_x);
@@ -383,60 +731,45 @@ namespace manaclub::game
 		}
 
 		const int claimable_count = world::claimable_bounty_count(this->session_->save.active_bounties);
-		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (ptr.tap_released)
 		{
-			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
-			{
-				back_requested = true;
-			}
-			else if (claimable_count >= 2 && contains(claim_all_btn, ptr.pos))
+			if (claimable_count >= 2 && contains(claim_all_btn, ptr.pos))
 			{
 				this->claim_all();
 				return;
 			}
-			else
+			const std::size_t visible_count = std::min(
+				world::active_bounty_count,
+				this->session_->save.active_bounties.size());
+			for (std::size_t i = 0; i < visible_count; ++i)
 			{
-				const std::size_t visible_count = std::min(
-					world::active_bounty_count,
-					this->session_->save.active_bounties.size());
-				for (std::size_t i = 0; i < visible_count; ++i)
+				const labrador::RectangleF card = bounty_card_rect(i);
+				const labrador::RectangleF action_rect = action_button_rect(card);
+				if (contains(action_rect, ptr.pos))
 				{
-					const labrador::RectangleF card = bounty_card_rect(i);
-					const labrador::RectangleF action_rect = action_button_rect(card);
-					if (contains(action_rect, ptr.pos))
+					this->selected_slot_ = i;
+					if (is_bounty_claimable(this->session_->save.active_bounties[i]))
+					{
+						this->claim_slot(i);
+					}
+					else
+					{
+						this->reroll_slot(i);
+					}
+					return;
+				}
+				if (contains(card, ptr.pos))
+				{
+					if (this->selected_slot_ != i)
 					{
 						this->selected_slot_ = i;
-						if (is_bounty_claimable(this->session_->save.active_bounties[i]))
-						{
-							this->claim_slot(i);
-						}
-						else
-						{
-							this->reroll_slot(i);
-						}
-						return;
+						this->session_->audio.play_sfx(SfxId::ui_tap);
 					}
-					if (contains(card, ptr.pos))
-					{
-						if (this->selected_slot_ != i)
-						{
-							this->selected_slot_ = i;
-							this->session_->audio.play_sfx(SfxId::ui_tap);
-						}
-						return;
-					}
+					return;
 				}
 			}
 		}
 
-		if (back_requested)
-		{
-			this->session_->stop_rumble();
-			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->context()->pop();
-			return;
-		}
 		if (sel_delta != 0)
 		{
 			this->step_selection(sel_delta);
@@ -471,48 +804,16 @@ namespace manaclub::game
 		this->refresh_view();
 	}
 
-	void BountyBoardState::draw(labrador::Renderer& renderer) const
+	void BountyBoardState::draw_bounties_tab(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		const PaletteColours& pal,
+		float eh) const
 	{
-		renderer.set_view_count(1);
-		labrador::DrawList list = renderer.view(0);
-		if (!list.valid())
-		{
-			return;
-		}
-
-		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& pal = this->session_->palette;
 		const world::PackData& pack = this->session_->pack;
 		const world::CampaignSave& save = this->session_->save;
-		const labrador::FontHandle title_font = this->session_->title_font;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
-		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-
-		list.set_viewport(this->viewport_);
-		list.set_camera(this->camera_);
-		list.set_filter(labrador::TextureFilter::point);
-		list.draw_rect(
-			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
-			pal.bg);
-
-		// Header panel with lifetime bounties completed counter.
-		draw_panel(list, header_rect, pal.accent, pal.panel, 2.0f);
-		draw_foil_shimmer(list, header_rect, this->anim_time_, save.reduce_motion);
-		draw_centered_text(
-			list,
-			resources,
-			title_font,
-			labrador::RectangleF(14.0f, 11.0f, 260.0f, 24.0f),
-			"CLUB BOUNTIES",
-			pal.accent);
-		draw_centered_text(
-			list,
-			resources,
-			small_font,
-			labrador::RectangleF(16.0f, 37.0f, 256.0f, 16.0f),
-			"LIFETIME COMPLETED: " + std::to_string(std::max(0, save.bounties_completed)),
-			save.bounties_completed > 0 ? pal.success : pal.text);
 
 		// Status banner: claim-all shortcut when 2+ bounties are ready, else reroll status.
 		const int claimable_count = world::claimable_bounty_count(save.active_bounties);
@@ -592,7 +893,6 @@ namespace manaclub::game
 				labrador::RectangleF(card.x + 2.0f, card.y + 2.0f, 3.0f, card.height - 4.0f),
 				completed ? pal.success : accent);
 
-			// Row 1: Slot index pill + bounty objective label + optional DONE badge.
 			const labrador::RectangleF slot_pill(card.x + 10.0f, card.y + 6.0f, 24.0f, 16.0f);
 			draw_panel(list, slot_pill, selected ? pal.accent : accent, pal.bg, 1.0f);
 			draw_centered_text(
@@ -640,8 +940,7 @@ namespace manaclub::game
 					pal.success);
 			}
 
-			// Row 2: Progress bar (progress / target_value) + numeric readout.
-			const labrador::RectangleF bar_bg(card.x + 10.0f, card.y + 29.0f, 174.0f, 12.0f);
+			const labrador::RectangleF bar_bg(card.x + 10.0f, card.y + 28.0f, 174.0f, 12.0f);
 			draw_panel(list, bar_bg, pal.border, pal.bg, 1.0f);
 			if (progress > 0)
 			{
@@ -669,12 +968,11 @@ namespace manaclub::game
 				list,
 				resources,
 				small_font,
-				labrador::RectangleF(card.x + 188.0f, card.y + 27.0f, 66.0f, 16.0f),
+				labrador::RectangleF(card.x + 188.0f, card.y + 26.0f, 66.0f, 16.0f),
 				prog_text,
 				completed ? pal.success : pal.text);
 
-			// Row 3: Reward currency badge + 1-tap CLAIM (when completed) or REROLL button.
-			const labrador::RectangleF reward_badge(card.x + 10.0f, card.y + 50.0f, 128.0f, 24.0f);
+			const labrador::RectangleF reward_badge(card.x + 10.0f, card.y + 49.0f, 128.0f, 24.0f);
 			const labrador::Colour reward_col = completed ? pal.success : pal.accent;
 			draw_panel(list, reward_badge, reward_col, pal.bg, 1.0f);
 			const std::string reward_text = format_reward_label(
@@ -704,94 +1002,395 @@ namespace manaclub::game
 		}
 
 		// Compact 3/6/10 Bounty Streak Milestone meter anchored above hint_rect.
-		{
-			const labrador::RectangleF meter_panel = offset_rect_y(streak_meter_rect, eh);
-			const int total_streak = std::max(0, save.bounty_streak);
-			const int meter = world::bounty_streak_meter_value(total_streak);
-			const bool at_cap = (meter >= 10);
-			draw_panel(
-				list,
-				meter_panel,
-				at_cap ? pal.success : pal.border,
-				pal.panel,
-				1.5f);
+		const labrador::RectangleF meter_panel = offset_rect_y(streak_meter_rect, eh);
+		const int total_streak = std::max(0, save.bounty_streak);
+		const int meter = world::bounty_streak_meter_value(total_streak);
+		const bool at_cap = (meter >= 10);
+		draw_panel(
+			list,
+			meter_panel,
+			at_cap ? pal.success : pal.border,
+			pal.panel,
+			1.5f);
 
-			const std::string streak_left =
-				"STREAK " + std::to_string(total_streak) +
-				" (" + std::to_string(meter) + "/10)";
+		const std::string streak_left =
+			"STREAK " + std::to_string(total_streak) +
+			" (" + std::to_string(meter) + "/10)";
+		draw_ui_text(
+			list,
+			small_font,
+			streak_left,
+			labrador::Vector2F(std::floor(meter_panel.x + 8.0f), std::floor(meter_panel.y + 4.0f)),
+			at_cap ? pal.success : pal.text);
+
+		std::string next_text = "10/10 HIT!";
+		labrador::Colour next_col = pal.success;
+		for (std::size_t m = 0; m < world::bounty_streak_milestones.size(); ++m)
+		{
+			if (meter < world::bounty_streak_milestones[m])
+			{
+				next_text = "NEXT " + std::to_string(world::bounty_streak_milestones[m]) +
+					": +" + std::to_string(world::bounty_streak_milestone_rewards[m]);
+				next_col = pal.accent;
+				break;
+			}
+		}
+		const float next_w = resources.measure_text(small_font, next_text).x;
+		draw_ui_text(
+			list,
+			small_font,
+			next_text,
+			labrador::Vector2F(
+				std::floor(meter_panel.x + meter_panel.width - 8.0f - next_w),
+				std::floor(meter_panel.y + 4.0f)),
+			next_col);
+
+		const labrador::RectangleF bar_rect(
+			meter_panel.x + 8.0f,
+			meter_panel.y + 17.0f,
+			meter_panel.width - 16.0f,
+			8.0f);
+		draw_panel(list, bar_rect, pal.border, pal.bg, 1.0f);
+		const float inner_w = bar_rect.width - 2.0f;
+		if (meter > 0)
+		{
+			const float fill_w = std::max(
+				2.0f,
+				std::round(inner_w * (static_cast<float>(meter) / 10.0f)));
+			list.draw_rect(
+				labrador::RectangleF(bar_rect.x + 1.0f, bar_rect.y + 1.0f, fill_w, bar_rect.height - 2.0f),
+				at_cap ? pal.success : pal.accent);
+			list.draw_rect(
+				labrador::RectangleF(bar_rect.x + 1.0f, bar_rect.y + 1.0f, fill_w, 2.0f),
+				labrador::Colour::white.premultiplied(0.25f));
+		}
+
+		for (std::size_t m = 0; m < world::bounty_streak_milestones.size(); ++m)
+		{
+			const int step = world::bounty_streak_milestones[m];
+			const int bonus = world::bounty_streak_milestone_rewards[m];
+			const bool reached = (meter >= step);
+			const float raw_mx = bar_rect.x + 1.0f + inner_w * (static_cast<float>(step) / 10.0f);
+			const float mx = std::clamp(std::floor(raw_mx), bar_rect.x + 1.0f, bar_rect.x + bar_rect.width - 2.0f);
+			list.draw_rect(
+				labrador::RectangleF(mx - 1.0f, bar_rect.y - 1.0f, 3.0f, bar_rect.height + 2.0f),
+				reached ? pal.success : pal.text_muted);
+
+			const std::string tick = std::to_string(step) + ":+" + std::to_string(bonus);
+			const float tick_w = resources.measure_text(small_font, tick).x;
+			const float lx = std::clamp(
+				std::floor(mx - tick_w * 0.5f),
+				meter_panel.x + 6.0f,
+				meter_panel.x + meter_panel.width - 6.0f - tick_w);
 			draw_ui_text(
 				list,
 				small_font,
-				streak_left,
-				labrador::Vector2F(std::floor(meter_panel.x + 8.0f), std::floor(meter_panel.y + 4.0f)),
-				at_cap ? pal.success : pal.text);
+				tick,
+				labrador::Vector2F(lx, std::floor(meter_panel.y + 27.0f)),
+				reached ? pal.success : pal.text_muted);
+		}
+	}
 
-			std::string next_text = "10/10 HIT!";
-			labrador::Colour next_col = pal.success;
-			for (std::size_t m = 0; m < world::bounty_streak_milestones.size(); ++m)
+	void BountyBoardState::draw_missions_tab(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		const PaletteColours& pal,
+		float eh) const
+	{
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+
+		const int total_quests = static_cast<int>(pack.quests.size());
+		const int done_quests = completed_quest_count(save, pack);
+		const std::size_t pages = this->total_mission_pages();
+
+		// Mission status / pager banner.
+		draw_panel(
+			list,
+			reroll_banner_rect,
+			(total_quests > 0 && done_quests == total_quests) ? pal.success : pal.border,
+			pal.panel_alt,
+			1.5f);
+		if (pages > 1)
+		{
+			draw_button(list, resources, mono_font, mission_prev_btn, "<", pal);
+			draw_button(list, resources, mono_font, mission_next_btn, ">", pal);
+		}
+		const std::string banner_text = total_quests == 0
+			? "NO SIDE-MISSIONS IN PACK"
+			: ("MISSIONS " + std::to_string(done_quests) + "/" + std::to_string(total_quests) +
+				(pages > 1
+					? ("  P" + std::to_string(this->mission_page_ + 1) + "/" + std::to_string(pages))
+					: ""));
+		draw_centered_text(
+			list,
+			resources,
+			small_font,
+			reroll_banner_rect,
+			banner_text,
+			(total_quests > 0 && done_quests == total_quests) ? pal.success : pal.accent);
+
+		if (pack.quests.empty())
+		{
+			draw_panel(list, empty_missions_rect, pal.border, pal.panel, 1.5f);
+			draw_centered_text(
+				list,
+				resources,
+				mono_font,
+				labrador::RectangleF(empty_missions_rect.x + 12.0f, empty_missions_rect.y + 24.0f,
+					empty_missions_rect.width - 24.0f, 22.0f),
+				"No Side-Missions",
+				pal.text);
+			const std::string wrapped = wrap_utf8_text(
+				resources,
+				small_font,
+				"This pack does not define quests.json side-missions. Complete rotating Club Bounties on the first tab for bonus rewards!",
+				empty_missions_rect.width - 28.0f);
+			draw_ui_text(
+				list,
+				small_font,
+				wrapped,
+				labrador::Vector2F(empty_missions_rect.x + 14.0f, empty_missions_rect.y + 56.0f),
+				pal.text_muted);
+			return;
+		}
+
+		const int earned_badges = world::earned_regular_badge_count(save, pack);
+		const world::AchievementEvalContext eval_ctx = build_quest_eval_context(save, pack);
+		const std::size_t start = this->mission_page_ * quests_per_page;
+		const std::size_t vis_count = (pack.quests.size() > start)
+			? std::min(quests_per_page, pack.quests.size() - start)
+			: 0;
+
+		for (std::size_t i = 0; i < vis_count; ++i)
+		{
+			const world::QuestDef& quest = pack.quests[start + i];
+			const bool selected = (i == this->selected_mission_);
+			const bool completed = is_quest_completed(save, quest.id);
+			const bool unlocked = completed || earned_badges >= quest.required_badges;
+			const int target = std::max(1, quest.objective.min_value);
+			const int progress = effective_quest_progress(quest, save, eval_ctx);
+
+			const labrador::RectangleF card = bounty_card_rect(i);
+			const labrador::Colour accent = completed
+				? pal.success
+				: (unlocked ? pal.accent : pal.border);
+			const labrador::Colour border = selected ? pal.accent : accent;
+			const labrador::Colour fill = selected
+				? pal.panel_alt
+				: (unlocked ? pal.panel : pal.bg);
+
+			draw_panel(list, card, border, fill, selected ? 2.0f : 1.5f);
+			list.draw_rect(
+				labrador::RectangleF(card.x + 2.0f, card.y + 2.0f, 3.0f, card.height - 4.0f),
+				accent);
+
+			// Row 1: Title + Status badge.
+			draw_ui_text(
+				list,
+				mono_font,
+				truncate_text(resources, mono_font, quest.title, 182.0f),
+				labrador::Vector2F(card.x + 10.0f, card.y + 6.0f),
+				completed ? pal.success : (unlocked ? pal.text : pal.text_muted));
+
+			const labrador::RectangleF status_badge(card.x + card.width - 62.0f, card.y + 6.0f, 52.0f, 16.0f);
+			if (completed)
 			{
-				if (meter < world::bounty_streak_milestones[m])
+				draw_panel(list, status_badge, pal.success, pal.panel_alt, 1.0f);
+				draw_checkmark(
+					list,
+					labrador::Vector2F(status_badge.x + 5.0f, status_badge.y + 5.0f),
+					1.0f,
+					pal.success);
+				draw_centered_text(
+					list,
+					resources,
+					small_font,
+					labrador::RectangleF(
+						status_badge.x + 14.0f,
+						status_badge.y,
+						status_badge.width - 16.0f,
+						status_badge.height),
+					"DONE",
+					pal.success);
+			}
+			else if (!unlocked)
+			{
+				draw_panel(list, status_badge, pal.border, pal.bg, 1.0f);
+				draw_centered_text(list, resources, small_font, status_badge, "LOCK", pal.text_muted);
+			}
+			else
+			{
+				draw_panel(list, status_badge, pal.accent, pal.bg, 1.0f);
+				draw_centered_text(list, resources, small_font, status_badge, "ACTIVE", pal.accent);
+			}
+
+			// Row 2: Description / club tag.
+			std::string desc = quest.description;
+			if (!unlocked)
+			{
+				desc = "Requires " + std::to_string(quest.required_badges) +
+					(quest.required_badges == 1 ? " badge" : " badges") + " to unlock.";
+			}
+			else if (desc.empty() && !quest.club_id.empty())
+			{
+				if (const world::ClubDef* club = world::find_club(pack, quest.club_id);
+					club != nullptr)
 				{
-					next_text = "NEXT " + std::to_string(world::bounty_streak_milestones[m]) +
-						": +" + std::to_string(world::bounty_streak_milestone_rewards[m]);
-					next_col = pal.accent;
-					break;
+					desc = "Club: " + club->name;
 				}
 			}
-			const float next_w = resources.measure_text(small_font, next_text).x;
 			draw_ui_text(
 				list,
 				small_font,
-				next_text,
-				labrador::Vector2F(
-					std::floor(meter_panel.x + meter_panel.width - 8.0f - next_w),
-					std::floor(meter_panel.y + 4.0f)),
-				next_col);
+				truncate_text(resources, small_font, desc, 244.0f),
+				labrador::Vector2F(card.x + 10.0f, card.y + 25.0f),
+				unlocked ? pal.text_muted : pal.accent);
 
-			const labrador::RectangleF bar_rect(
-				meter_panel.x + 8.0f,
-				meter_panel.y + 17.0f,
-				meter_panel.width - 16.0f,
-				8.0f);
-			draw_panel(list, bar_rect, pal.border, pal.bg, 1.0f);
-			const float inner_w = bar_rect.width - 2.0f;
-			if (meter > 0)
+			// Row 3: Progress bar + numeric readout.
+			const labrador::RectangleF bar_bg(card.x + 10.0f, card.y + 42.0f, 178.0f, 10.0f);
+			draw_panel(list, bar_bg, pal.border, pal.bg, 1.0f);
+			if (progress > 0 && unlocked)
 			{
-				const float fill_w = std::max(
-					2.0f,
-					std::round(inner_w * (static_cast<float>(meter) / 10.0f)));
+				const float ratio = std::clamp(
+					static_cast<float>(progress) / static_cast<float>(target),
+					0.0f,
+					1.0f);
+				const float fill_w = std::max(2.0f, std::round((bar_bg.width - 2.0f) * ratio));
 				list.draw_rect(
-					labrador::RectangleF(bar_rect.x + 1.0f, bar_rect.y + 1.0f, fill_w, bar_rect.height - 2.0f),
-					at_cap ? pal.success : pal.accent);
-				list.draw_rect(
-					labrador::RectangleF(bar_rect.x + 1.0f, bar_rect.y + 1.0f, fill_w, 2.0f),
-					labrador::Colour::white.premultiplied(0.25f));
+					labrador::RectangleF(bar_bg.x + 1.0f, bar_bg.y + 1.0f, fill_w, bar_bg.height - 2.0f),
+					completed ? pal.success : pal.accent);
 			}
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				labrador::RectangleF(card.x + 192.0f, card.y + 40.0f, 62.0f, 14.0f),
+				std::to_string(progress) + " / " + std::to_string(target),
+				completed ? pal.success : (unlocked ? pal.text : pal.text_muted));
 
-			for (std::size_t m = 0; m < world::bounty_streak_milestones.size(); ++m)
+			// Row 4: Rewards summary line.
+			const std::string rewards = format_quest_rewards(quest, pack);
+			draw_ui_text(
+				list,
+				small_font,
+				truncate_text(resources, small_font, rewards, 244.0f),
+				labrador::Vector2F(card.x + 10.0f, card.y + 60.0f),
+				completed ? pal.success : (unlocked ? pal.accent : pal.text_muted));
+
+			if (selected && this->session_->last_ui_input().show_focus_ring())
 			{
-				const int step = world::bounty_streak_milestones[m];
-				const int bonus = world::bounty_streak_milestone_rewards[m];
-				const bool reached = (meter >= step);
-				const float raw_mx = bar_rect.x + 1.0f + inner_w * (static_cast<float>(step) / 10.0f);
-				const float mx = std::clamp(std::floor(raw_mx), bar_rect.x + 1.0f, bar_rect.x + bar_rect.width - 2.0f);
-				list.draw_rect(
-					labrador::RectangleF(mx - 1.0f, bar_rect.y - 1.0f, 3.0f, bar_rect.height + 2.0f),
-					reached ? pal.success : pal.text_muted);
-
-				const std::string tick = std::to_string(step) + ":+" + std::to_string(bonus);
-				const float tick_w = resources.measure_text(small_font, tick).x;
-				const float lx = std::clamp(
-					std::floor(mx - tick_w * 0.5f),
-					meter_panel.x + 6.0f,
-					meter_panel.x + meter_panel.width - 6.0f - tick_w);
-				draw_ui_text(
-					list,
-					small_font,
-					tick,
-					labrador::Vector2F(lx, std::floor(meter_panel.y + 27.0f)),
-					reached ? pal.success : pal.text_muted);
+				draw_focus_ring(list, card, pal, this->anim_time_);
 			}
+		}
+
+		// Summary card anchored cleanly at the streak meter slot.
+		const labrador::RectangleF summary_panel = offset_rect_y(streak_meter_rect, eh);
+		draw_panel(list, summary_panel, pal.border, pal.panel, 1.5f);
+		draw_centered_text(
+			list,
+			resources,
+			small_font,
+			labrador::RectangleF(summary_panel.x + 8.0f, summary_panel.y + 4.0f,
+				summary_panel.width - 16.0f, 16.0f),
+			"COMPLETED: " + std::to_string(done_quests) + " / " + std::to_string(total_quests),
+			done_quests == total_quests ? pal.success : pal.text);
+		draw_centered_text(
+			list,
+			resources,
+			small_font,
+			labrador::RectangleF(summary_panel.x + 8.0f, summary_panel.y + 20.0f,
+				summary_panel.width - 16.0f, 16.0f),
+			"Missions auto-complete & grant rewards after duels",
+			pal.text_muted);
+	}
+
+	void BountyBoardState::draw(labrador::Renderer& renderer) const
+	{
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		if (!list.valid())
+		{
+			return;
+		}
+
+		const labrador::RenderResources& resources = *this->session_->app->render_resources();
+		const PaletteColours pal = this->session_->effective_palette();
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const labrador::FontHandle title_font = this->session_->title_font;
+		const labrador::FontHandle mono_font = this->session_->mono_font;
+		const labrador::FontHandle small_font = this->session_->small_font;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+
+		list.set_viewport(this->viewport_);
+		list.set_camera(this->camera_);
+		list.set_filter(labrador::TextureFilter::point);
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			pal.bg);
+
+		// Header panel.
+		draw_panel(list, header_rect, pal.accent, pal.panel, 2.0f);
+		draw_foil_shimmer(list, header_rect, this->anim_time_, save.reduce_motion);
+		draw_centered_text(
+			list,
+			resources,
+			title_font,
+			labrador::RectangleF(14.0f, 8.0f, 260.0f, 22.0f),
+			this->tab_ == BoardTab::bounties ? "CLUB BOUNTIES" : "SIDE-MISSIONS",
+			pal.accent);
+		const std::string sub = this->tab_ == BoardTab::bounties
+			? ("LIFETIME COMPLETED: " + std::to_string(std::max(0, save.bounties_completed)))
+			: ("BADGES EARNED: " + std::to_string(world::earned_regular_badge_count(save, pack)));
+		draw_centered_text(
+			list,
+			resources,
+			small_font,
+			labrador::RectangleF(16.0f, 31.0f, 256.0f, 15.0f),
+			sub,
+			save.bounties_completed > 0 ? pal.success : pal.text_muted);
+
+		// Tab bar: BOUNTIES | MISSIONS.
+		const int claimable_count = world::claimable_bounty_count(save.active_bounties);
+		const std::string bnt_tab_label = claimable_count > 0
+			? ("BOUNTIES (" + std::to_string(claimable_count) + "!)")
+			: "BOUNTIES";
+		const int total_quests = static_cast<int>(pack.quests.size());
+		const int done_quests = completed_quest_count(save, pack);
+		const std::string mis_tab_label = total_quests > 0
+			? ("MISSIONS (" + std::to_string(done_quests) + "/" + std::to_string(total_quests) + ")")
+			: "MISSIONS";
+		draw_button(
+			list,
+			resources,
+			small_font,
+			tab_bounties_btn,
+			bnt_tab_label,
+			pal,
+			true,
+			this->tab_ == BoardTab::bounties,
+			claimable_count > 0 && this->tab_ != BoardTab::bounties);
+		draw_button(
+			list,
+			resources,
+			small_font,
+			tab_missions_btn,
+			mis_tab_label,
+			pal,
+			true,
+			this->tab_ == BoardTab::missions,
+			false);
+
+		if (this->tab_ == BoardTab::bounties)
+		{
+			this->draw_bounties_tab(list, resources, pal, eh);
+		}
+		else
+		{
+			this->draw_missions_tab(list, resources, pal, eh);
 		}
 
 		// Optional toast feedback or compact key hint anchored to adaptive bottom.
@@ -810,9 +1409,11 @@ namespace manaclub::game
 		}
 		else
 		{
-			const char* hint_text = claimable_count > 0
-				? "ENTER: CLAIM  C: CLAIM ALL  ESC: BACK"
-				: "UP/DN: SELECT  R: REROLL  ESC: BACK";
+			const char* hint_text = (this->tab_ == BoardTab::missions)
+				? "TAB/LB/RB: SWITCH  L/R: PAGE  ESC: BACK"
+				: (claimable_count > 0
+					? "ENTER: CLAIM  C: CLAIM ALL  TAB: MISSIONS"
+					: "TAB: MISSIONS  R: REROLL  ESC: BACK");
 			draw_centered_text(
 				list,
 				resources,

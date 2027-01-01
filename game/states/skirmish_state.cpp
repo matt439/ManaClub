@@ -47,6 +47,9 @@ namespace manaclub::game
 
 		// Deck & Legality panel: y=366..444
 		const labrador::RectangleF deck_panel(8.0f, 366.0f, 272.0f, 78.0f);
+		const labrador::RectangleF deck_slot_prev_btn(14.0f, 371.0f, 22.0f, 20.0f);
+		const labrador::RectangleF deck_slot_box(38.0f, 371.0f, 76.0f, 20.0f);
+		const labrador::RectangleF deck_slot_next_btn(116.0f, 371.0f, 22.0f, 20.0f);
 
 		// Bottom action bar: y=462..502 (offset by extra height eh)
 		const labrador::RectangleF back_btn(12.0f, 462.0f, 102.0f, 40.0f);
@@ -141,6 +144,16 @@ namespace manaclub::game
 		this->focus_row_ = 0;
 		this->session_->stop_rumble();
 		this->refresh_view();
+		const auto& save = this->session_->save;
+		if (!save.custom_decks.empty() && save.active_deck_slot >= 0 &&
+			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+		{
+			this->player_slot_ = static_cast<std::size_t>(save.active_deck_slot);
+		}
+		else
+		{
+			this->player_slot_ = 0;
+		}
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->rebuild_opponents();
 		this->refresh_validation();
@@ -150,6 +163,14 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->refresh_view();
+		const auto& save = this->session_->save;
+		if (this->player_slot_ >= save.custom_decks.size())
+		{
+			this->player_slot_ = (!save.custom_decks.empty() && save.active_deck_slot >= 0 &&
+				static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+				? static_cast<std::size_t>(save.active_deck_slot)
+				: 0;
+		}
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->rebuild_opponents();
 		this->refresh_validation();
@@ -192,6 +213,7 @@ namespace manaclub::game
 				? ("Deck Slot " + std::to_string(i + 1))
 				: deck.name;
 			entry.card_count = check.total_cards;
+			entry.sideboard_count = check.sideboard_cards;
 			entry.valid = check.valid && check.total_cards > 0;
 			entry.error = check.error;
 			this->custom_deck_opponents_.push_back(std::move(entry));
@@ -235,6 +257,10 @@ namespace manaclub::game
 	std::vector<world::DeckEntry> SkirmishState::active_player_deck_entries() const
 	{
 		const auto& save = this->session_->save;
+		if (this->player_slot_ < save.custom_decks.size())
+		{
+			return save.custom_decks[this->player_slot_].entries;
+		}
 		if (save.active_deck_slot >= 0 &&
 			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
 		{
@@ -257,6 +283,20 @@ namespace manaclub::game
 		return entries;
 	}
 
+	void SkirmishState::step_player_slot(int delta)
+	{
+		const std::size_t slot_count = std::min(
+			this->session_->save.custom_decks.size(), world::max_custom_deck_slots);
+		if (slot_count <= 1)
+		{
+			return;
+		}
+		this->player_slot_ = static_cast<std::size_t>(
+			wrap_index(static_cast<int>(this->player_slot_), delta, static_cast<int>(slot_count)));
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->refresh_validation();
+	}
+
 	std::size_t SkirmishState::current_modifier_index() const noexcept
 	{
 		const std::vector<world::ModifierInfo>& all = world::all_modifiers();
@@ -276,41 +316,49 @@ namespace manaclub::game
 		const auto& pack = this->session_->pack;
 
 		this->active_deck_name_.clear();
-		const std::vector<std::string> resolved_cards =
-			world::resolve_active_player_deck(save, pack, &this->active_deck_name_);
-		if (this->active_deck_name_.empty())
-		{
-			this->active_deck_name_ = "Active Deck";
-		}
-		this->active_deck_card_count_ = static_cast<int>(resolved_cards.size());
+		this->active_deck_card_count_ = 0;
+		this->active_deck_sideboard_count_ = 0;
 
+		const bool has_custom_slot = (this->player_slot_ < save.custom_decks.size());
 		const std::vector<world::DeckEntry> player_entries = this->active_player_deck_entries();
 		const world::ModifierInfo& minfo = world::modifier_info(this->modifier_);
 
 		bool ok = true;
 		std::string error_msg;
 
-		// Check player's active deck validity.
-		if (save.active_deck_slot >= 0 &&
-			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+		// Check player's selected deck validity (including joint maindeck + sideboard caps).
+		if (has_custom_slot)
 		{
-			const world::DeckValidationResult deck_check = world::validate_custom_deck(
-				save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)],
-				save,
-				pack);
+			const world::CustomDeck& deck = save.custom_decks[this->player_slot_];
+			this->active_deck_name_ = deck.name.empty()
+				? ("Deck " + std::to_string(this->player_slot_ + 1))
+				: deck.name;
+			const world::DeckValidationResult deck_check =
+				world::validate_custom_deck(deck, save, pack);
 			this->active_deck_card_count_ = deck_check.total_cards;
+			this->active_deck_sideboard_count_ = deck_check.sideboard_cards;
 			if (!deck_check.valid)
 			{
 				ok = false;
 				error_msg = deck_check.error.empty()
-					? "Active deck is invalid. Fix it in DECK PC."
+					? "Selected deck is invalid. Fix it in DECK PC."
 					: deck_check.error;
 			}
 		}
-		else if (resolved_cards.empty())
+		else
 		{
-			ok = false;
-			error_msg = "Active deck is empty. Build a deck in DECK PC.";
+			const std::vector<std::string> resolved_cards =
+				world::resolve_active_player_deck(save, pack, &this->active_deck_name_);
+			if (this->active_deck_name_.empty())
+			{
+				this->active_deck_name_ = "Active Deck";
+			}
+			this->active_deck_card_count_ = static_cast<int>(resolved_cards.size());
+			if (resolved_cards.empty())
+			{
+				ok = false;
+				error_msg = "Active deck is empty. Build a deck in DECK PC.";
+			}
 		}
 
 		// Check player's deck legality against selected Duel Modifier (e.g. pauper / singleton).
@@ -513,8 +561,19 @@ namespace manaclub::game
 		const auto& pack = this->session_->pack;
 
 		std::string player_deck_name;
-		const std::vector<std::string> player_cards =
-			world::resolve_active_player_deck(save, pack, &player_deck_name);
+		std::vector<std::string> player_cards;
+		if (this->player_slot_ < save.custom_decks.size())
+		{
+			const world::CustomDeck& deck = save.custom_decks[this->player_slot_];
+			player_deck_name = deck.name.empty()
+				? ("Deck " + std::to_string(this->player_slot_ + 1))
+				: deck.name;
+			player_cards = expand_deck_entries(deck.entries);
+		}
+		else
+		{
+			player_cards = world::resolve_active_player_deck(save, pack, &player_deck_name);
+		}
 		if (player_deck_name.empty())
 		{
 			player_deck_name = "Active Deck";
@@ -665,12 +724,12 @@ namespace manaclub::game
 		}
 		if (ui.is_pressed(UiNavAction::up))
 		{
-			this->focus_row_ = wrap_index(this->focus_row_, -1, 6);
+			this->focus_row_ = wrap_index(this->focus_row_, -1, 7);
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 		else if (ui.is_pressed(UiNavAction::down))
 		{
-			this->focus_row_ = wrap_index(this->focus_row_, 1, 6);
+			this->focus_row_ = wrap_index(this->focus_row_, 1, 7);
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 		const int lr_delta = (ui.is_pressed(UiNavAction::right) ? 1 : 0) -
@@ -698,11 +757,14 @@ namespace manaclub::game
 				this->cycle_modifier(lr_delta);
 				break;
 			case 4:
-				this->focus_row_ = 5;
-				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->step_player_slot(lr_delta);
 				break;
 			case 5:
-				this->focus_row_ = 4;
+				this->focus_row_ = 6;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				break;
+			case 6:
+				this->focus_row_ = 5;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				break;
 			default:
@@ -719,11 +781,15 @@ namespace manaclub::game
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
 		{
-			if (this->focus_row_ == 5)
+			if (this->focus_row_ == 6)
 			{
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
+			}
+			else if (this->focus_row_ == 4)
+			{
+				this->step_player_slot(1);
 			}
 			else
 			{
@@ -822,6 +888,17 @@ namespace manaclub::game
 			this->cycle_modifier(1);
 			return;
 		}
+
+		if (contains(deck_slot_prev_btn, ptr.pos))
+		{
+			this->step_player_slot(-1);
+			return;
+		}
+		if (contains(deck_slot_next_btn, ptr.pos) || contains(deck_slot_box, ptr.pos))
+		{
+			this->step_player_slot(1);
+			return;
+		}
 	}
 
 	void SkirmishState::on_window_size_changed(int, int)
@@ -897,12 +974,14 @@ namespace manaclub::game
 			{
 				const CustomDeckOpponentEntry& entry = this->custom_deck_opponents_[this->custom_deck_index_];
 				opp_name = entry.name;
-				opp_subtitle = "Custom Slot " + std::to_string(entry.slot_index + 1) +
-					" (" + std::to_string(this->custom_deck_index_ + 1) + "/" +
-					std::to_string(this->custom_deck_opponents_.size()) + ")";
+				opp_subtitle = "Slot " + std::to_string(entry.slot_index + 1) +
+					"/" + std::to_string(this->custom_deck_opponents_.size());
+				const std::string sb_note = entry.sideboard_count > 0
+					? (" SB:" + std::to_string(entry.sideboard_count))
+					: std::string{};
 				opp_meta = entry.valid
-					? (std::to_string(entry.card_count) + " cards - AI piloted")
-					: (std::to_string(entry.card_count) + " cards - INVALID");
+					? (std::to_string(entry.card_count) + " cards" + sb_note)
+					: (std::to_string(entry.card_count) + " cards" + sb_note + " - INVALID");
 				opp_is_error = !entry.valid;
 				opp_border = entry.valid ? pal.accent : pal.danger;
 			}
@@ -1012,17 +1091,31 @@ namespace manaclub::game
 			}
 		}
 
-		// Deck & legality status panel
+		// Deck & legality status panel (with paged < Slot N/12 > switcher)
 		draw_panel(list, deck_panel,
 			this->legality_is_error_ ? pal.danger : pal.success,
 			pal.panel, 1.5f);
-		const std::string deck_line = "DECK: " + this->active_deck_name_ +
-			" (" + std::to_string(this->active_deck_card_count_) + ")";
+		const std::size_t slot_count = std::min(
+			this->session_->save.custom_decks.size(), world::max_custom_deck_slots);
+		const bool can_cycle_slot = slot_count > 1;
+		draw_button(list, resources, small_font, deck_slot_prev_btn, "<", pal, can_cycle_slot);
+		draw_panel(list, deck_slot_box, pal.border, pal.panel_alt, 1.0f);
+		const std::string slot_label = slot_count > 0
+			? ("Slot " + std::to_string(this->player_slot_ + 1) + "/" + std::to_string(slot_count))
+			: std::string("Slot -/-");
+		draw_centered_text(list, resources, small_font, deck_slot_box, slot_label, pal.accent);
+		draw_button(list, resources, small_font, deck_slot_next_btn, ">", pal, can_cycle_slot);
+
+		const std::string sb_tag = this->active_deck_sideboard_count_ > 0
+			? (" SB" + std::to_string(this->active_deck_sideboard_count_))
+			: std::string{};
+		const std::string deck_line = this->active_deck_name_ +
+			" (" + std::to_string(this->active_deck_card_count_) + sb_tag + ")";
 		draw_ui_text(list, small_font,
-			truncate_text(resources, small_font, deck_line, deck_panel.width - 16.0f),
-			labrador::Vector2F(deck_panel.x + 8.0f, deck_panel.y + 7.0f), pal.text);
+			truncate_text(resources, small_font, deck_line, 132.0f),
+			labrador::Vector2F(142.0f, deck_panel.y + 10.0f), pal.text);
 		draw_wrapped_lines(list, small_font, this->wrapped_legality_status_,
-			deck_panel.x + 8.0f, deck_panel.y + 21.0f, 12.0f, 3,
+			deck_panel.x + 8.0f, deck_panel.y + 30.0f, 12.0f, 2,
 			this->legality_is_error_ ? pal.danger : pal.success);
 		draw_ui_text(list, small_font,
 			"Bounties & Achievements advance",
@@ -1051,9 +1144,12 @@ namespace manaclub::game
 				draw_focus_ring(list, labrador::RectangleF(12.0f, 254.0f, 264.0f, 34.0f), pal, this->anim_time_);
 				break;
 			case 4:
-				draw_focus_ring(list, offset_rect_y(start_btn, eh), pal, this->anim_time_);
+				draw_focus_ring(list, labrador::RectangleF(12.0f, 369.0f, 128.0f, 24.0f), pal, this->anim_time_);
 				break;
 			case 5:
+				draw_focus_ring(list, offset_rect_y(start_btn, eh), pal, this->anim_time_);
+				break;
+			case 6:
 				draw_focus_ring(list, offset_rect_y(back_btn, eh), pal, this->anim_time_);
 				break;
 			default:

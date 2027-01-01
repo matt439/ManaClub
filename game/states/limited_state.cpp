@@ -4,10 +4,12 @@
 #include "engine/input/keyboard.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "game/platform_transfer.h"
 #include "game/resume_io.h"
 #include "game/states/booster_open_state.h"
 #include "game/states/duel_state.h"
 #include "world/club.h"
+#include "world/deck_code.h"
 #include "world/pack.h"
 
 #include <algorithm>
@@ -34,15 +36,28 @@ namespace manaclub::game
 		constexpr int max_basic_land_copies = 99;
 
 		// Launcher layout
-		const labrador::RectangleF launcher_header(8.0f, 8.0f, 272.0f, 76.0f);
-		const labrador::RectangleF launcher_sealed_card(10.0f, 94.0f, 268.0f, 124.0f);
-		const labrador::RectangleF launcher_sealed_cta(20.0f, 180.0f, 248.0f, 28.0f);
-		const labrador::RectangleF launcher_draft_card(10.0f, 228.0f, 268.0f, 124.0f);
-		const labrador::RectangleF launcher_draft_cta(20.0f, 314.0f, 248.0f, 28.0f);
-		const labrador::RectangleF launcher_reward_panel(10.0f, 364.0f, 268.0f, 84.0f);
+		const labrador::RectangleF launcher_header(8.0f, 8.0f, 272.0f, 68.0f);
+		const labrador::RectangleF launcher_cube_btn(166.0f, 80.0f, 112.0f, 24.0f);
+		const labrador::RectangleF launcher_sealed_card(10.0f, 108.0f, 268.0f, 122.0f);
+		const labrador::RectangleF launcher_sealed_cta(20.0f, 194.0f, 248.0f, 28.0f);
+		const labrador::RectangleF launcher_draft_card(10.0f, 236.0f, 268.0f, 122.0f);
+		const labrador::RectangleF launcher_draft_cta(20.0f, 322.0f, 248.0f, 28.0f);
+		const labrador::RectangleF launcher_reward_panel(10.0f, 366.0f, 268.0f, 84.0f);
 		const labrador::RectangleF launcher_back_btn(10.0f, 462.0f, 78.0f, 40.0f);
 		const labrador::RectangleF launcher_sealed_btn(96.0f, 462.0f, 90.0f, 40.0f);
 		const labrador::RectangleF launcher_draft_btn(194.0f, 462.0f, 84.0f, 40.0f);
+
+		labrador::RectangleF launcher_phantom_rect(bool has_cubes) noexcept
+		{
+			return labrador::RectangleF(10.0f, 80.0f, has_cubes ? 74.0f : 132.0f, 24.0f);
+		}
+
+		labrador::RectangleF launcher_keeper_rect(bool has_cubes) noexcept
+		{
+			return has_cubes
+				? labrador::RectangleF(88.0f, 80.0f, 74.0f, 24.0f)
+				: labrador::RectangleF(146.0f, 80.0f, 132.0f, 24.0f);
+		}
 
 		// Draft layout
 		const labrador::RectangleF draft_header_box(6.0f, 4.0f, 154.0f, 36.0f);
@@ -57,9 +72,10 @@ namespace manaclub::game
 		const labrador::RectangleF draft_pick_btn(198.0f, 458.0f, 84.0f, 44.0f);
 
 		// Limited deckbuilder layout
-		const labrador::RectangleF deck_title_box(6.0f, 4.0f, 150.0f, 32.0f);
-		const labrador::RectangleF deck_drop_btn(160.0f, 4.0f, 58.0f, 32.0f);
-		const labrador::RectangleF deck_back_btn(222.0f, 4.0f, 60.0f, 32.0f);
+		const labrador::RectangleF deck_title_box(6.0f, 4.0f, 108.0f, 32.0f);
+		const labrador::RectangleF deck_export_btn(117.0f, 4.0f, 48.0f, 32.0f);
+		const labrador::RectangleF deck_drop_btn(168.0f, 4.0f, 52.0f, 32.0f);
+		const labrador::RectangleF deck_back_btn(223.0f, 4.0f, 59.0f, 32.0f);
 		const labrador::RectangleF deck_header_panel(6.0f, 38.0f, 276.0f, 36.0f);
 		const labrador::RectangleF deck_curve_panel(6.0f, 76.0f, 276.0f, 34.0f);
 		const labrador::RectangleF deck_stats_btn(158.0f, 80.0f, 44.0f, 26.0f);
@@ -83,16 +99,32 @@ namespace manaclub::game
 		// Gauntlet layout
 		const labrador::RectangleF gauntlet_header(8.0f, 8.0f, 272.0f, 78.0f);
 		const labrador::RectangleF gauntlet_summary_panel(10.0f, 332.0f, 268.0f, 74.0f);
-		const labrador::RectangleF gauntlet_edit_btn(120.0f, 338.0f, 74.0f, 22.0f);
-		const labrador::RectangleF gauntlet_drop_btn(198.0f, 338.0f, 72.0f, 22.0f);
+		const labrador::RectangleF gauntlet_edit_btn(161.0f, 338.0f, 52.0f, 22.0f);
+		const labrador::RectangleF gauntlet_drop_btn(216.0f, 338.0f, 54.0f, 22.0f);
 		const labrador::RectangleF gauntlet_prize_btn(14.0f, 412.0f, 260.0f, 38.0f);
 		const labrador::RectangleF gauntlet_back_btn(10.0f, 462.0f, 104.0f, 40.0f);
 		const labrador::RectangleF gauntlet_action_btn(122.0f, 462.0f, 156.0f, 40.0f);
+
+		labrador::RectangleF gauntlet_export_rect(bool finished) noexcept
+		{
+			return finished
+				? labrador::RectangleF(196.0f, 338.0f, 74.0f, 22.0f)
+				: labrador::RectangleF(110.0f, 338.0f, 48.0f, 22.0f);
+		}
 
 		// Abandon modal
 		const labrador::RectangleF abandon_modal_rect(24.0f, 180.0f, 240.0f, 144.0f);
 		const labrador::RectangleF abandon_keep_btn(34.0f, 274.0f, 106.0f, 38.0f);
 		const labrador::RectangleF abandon_confirm_btn(148.0f, 274.0f, 106.0f, 38.0f);
+
+		// Export modal
+		const labrador::RectangleF export_modal_rect(18.0f, 92.0f, 252.0f, 324.0f);
+		const labrador::RectangleF export_slot_prev_btn(28.0f, 152.0f, 34.0f, 30.0f);
+		const labrador::RectangleF export_slot_box(66.0f, 152.0f, 156.0f, 30.0f);
+		const labrador::RectangleF export_slot_next_btn(226.0f, 152.0f, 34.0f, 30.0f);
+		const labrador::RectangleF export_save_slot_btn(28.0f, 212.0f, 232.0f, 36.0f);
+		const labrador::RectangleF export_copy_mc2_btn(28.0f, 294.0f, 232.0f, 36.0f);
+		const labrador::RectangleF export_close_btn(28.0f, 366.0f, 232.0f, 36.0f);
 
 		labrador::RectangleF draft_card_rect(std::size_t visual_idx, float eh) noexcept
 		{
@@ -258,6 +290,10 @@ namespace manaclub::game
 		this->gauntlet_focus_ = 0;
 		this->stats_modal_focus_ = 0;
 		this->abandon_modal_focus_ = 0;
+		this->export_modal_open_ = false;
+		this->export_modal_focus_ = 0;
+		this->keeper_mode_ = false;
+		this->selected_cube_id_.clear();
 		this->filter_.reset(OwnershipFilter::all);
 		this->sort_mode_ = DeckSortMode::mana_cost;
 		this->filter_sheet_.close();
@@ -357,18 +393,174 @@ namespace manaclub::game
 		}
 	}
 
-	void LimitedState::start_new_run(world::LimitedFormat format)
+	const world::LimitedCubeDef* LimitedState::selected_cube() const noexcept
 	{
-		const std::uint64_t seed = this->session_->next_rng_seed();
-		if (format == world::LimitedFormat::sealed)
+		if (this->selected_cube_id_.empty())
 		{
-			this->run_ = world::start_sealed_run(this->session_->pack, seed);
-			this->show_toast("Opened 36-card Sealed pool!", 1.8f);
+			return nullptr;
+		}
+		return world::find_limited_cube(this->session_->pack, this->selected_cube_id_);
+	}
+
+	const world::LimitedCubeDef* LimitedState::active_run_cube() const noexcept
+	{
+		if (this->run_.cube_id.empty())
+		{
+			return nullptr;
+		}
+		return world::find_limited_cube(this->session_->pack, this->run_.cube_id);
+	}
+
+	int LimitedState::active_launcher_sealed_size() const noexcept
+	{
+		if (const world::LimitedCubeDef* cube = this->selected_cube())
+		{
+			return std::max(1, cube->sealed_pool_size);
+		}
+		return world::sealed_pool_size;
+	}
+
+	int LimitedState::active_launcher_pack_count() const noexcept
+	{
+		if (const world::LimitedCubeDef* cube = this->selected_cube())
+		{
+			return std::max(1, cube->pack_count);
+		}
+		return world::draft_pack_count;
+	}
+
+	int LimitedState::active_launcher_pack_size() const noexcept
+	{
+		if (const world::LimitedCubeDef* cube = this->selected_cube())
+		{
+			return std::max(1, cube->pack_size);
+		}
+		return world::draft_pack_size;
+	}
+
+	int LimitedState::active_run_pack_count() const noexcept
+	{
+		if (const world::LimitedCubeDef* cube = this->active_run_cube())
+		{
+			return std::max(1, cube->pack_count);
+		}
+		return world::draft_pack_count;
+	}
+
+	int LimitedState::active_run_pack_size() const noexcept
+	{
+		if (const world::LimitedCubeDef* cube = this->active_run_cube())
+		{
+			return std::max(1, cube->pack_size);
+		}
+		return world::draft_pack_size;
+	}
+
+	void LimitedState::set_keeper_mode(bool keeper)
+	{
+		if (this->keeper_mode_ == keeper)
+		{
+			return;
+		}
+		this->keeper_mode_ = keeper;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::cycle_selected_cube(int delta)
+	{
+		const auto& cubes = this->session_->pack.limited_cubes;
+		if (cubes.empty() || delta == 0)
+		{
+			return;
+		}
+		const int total = static_cast<int>(cubes.size()) + 1; // 0 = standard pool, 1..N = cubes
+		int cur = 0;
+		if (!this->selected_cube_id_.empty())
+		{
+			for (std::size_t i = 0; i < cubes.size(); ++i)
+			{
+				if (cubes[i].id == this->selected_cube_id_)
+				{
+					cur = static_cast<int>(i) + 1;
+					break;
+				}
+			}
+		}
+		int next = (cur + delta) % total;
+		if (next < 0)
+		{
+			next += total;
+		}
+		if (next == 0)
+		{
+			this->selected_cube_id_.clear();
+			this->show_toast("Pool: Standard", 1.4f);
 		}
 		else
 		{
-			this->run_ = world::start_draft_run(this->session_->pack, seed);
-			this->show_toast("Draft Pack 1/3 started!", 1.8f);
+			const world::LimitedCubeDef& cube = cubes[static_cast<std::size_t>(next - 1)];
+			this->selected_cube_id_ = cube.id;
+			this->show_toast("Cube: " + cube.name, 1.6f);
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::start_new_run(world::LimitedFormat format)
+	{
+		const std::string cube_id = this->selected_cube() ? this->selected_cube_id_ : std::string{};
+		if (this->keeper_mode_ &&
+			!world::can_start_keeper_limited(this->session_->save, this->session_->pack, format))
+		{
+			const int fee = world::limited_keeper_entry_fee(this->session_->pack, format);
+			this->show_toast(
+				"Need " + std::to_string(fee) + " " + this->session_->pack.currency_name +
+				" for Keeper",
+				2.2f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+
+		const std::uint64_t seed = this->session_->next_rng_seed();
+		std::optional<world::LimitedRunState> started = world::start_limited_run_with_entry(
+			this->session_->save,
+			this->session_->pack,
+			format,
+			seed,
+			this->keeper_mode_,
+			cube_id);
+		if (!started.has_value())
+		{
+			this->show_toast("Unable to start Limited run", 2.0f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+
+		this->run_ = std::move(*started);
+		if (this->keeper_mode_)
+		{
+			this->session_->persist_save();
+		}
+
+		if (format == world::LimitedFormat::sealed)
+		{
+			if (this->keeper_mode_)
+			{
+				this->show_toast("Keeper pool added to collection!", 2.2f);
+			}
+			else
+			{
+				this->show_toast(
+					"Opened " + std::to_string(this->run_.player_pool.size()) +
+					"-card Sealed pool!",
+					1.8f);
+			}
+		}
+		else
+		{
+			this->show_toast(
+				"Draft Pack 1/" + std::to_string(this->active_run_pack_count()) +
+				(this->keeper_mode_ ? " (Keeper)!" : " started!"),
+				1.8f);
 		}
 
 		this->has_active_run_ = true;
@@ -385,6 +577,7 @@ namespace manaclub::game
 		this->deck_bar_focus_ = 0;
 		this->stats_modal_open_ = false;
 		this->abandon_modal_open_ = false;
+		this->export_modal_open_ = false;
 		this->close_inspector();
 
 		this->sync_view_from_run();
@@ -401,6 +594,7 @@ namespace manaclub::game
 	{
 		this->abandon_modal_open_ = false;
 		this->stats_modal_open_ = false;
+		this->export_modal_open_ = false;
 		this->filter_sheet_.close();
 		this->close_inspector();
 		this->has_active_run_ = false;
@@ -542,6 +736,7 @@ namespace manaclub::game
 			this->sort_mode_ = DeckSortMode::mana_cost;
 			this->filter_.reset(OwnershipFilter::all);
 			this->filter_sheet_.close();
+			this->export_modal_open_ = false;
 			this->deck_page_ = 0;
 			this->deck_focus_zone_ = 2;
 			this->deck_curve_focus_ = 0;
@@ -549,7 +744,24 @@ namespace manaclub::game
 			this->rebuild_pool_counts();
 			this->rebuild_deck_stats();
 			this->rebuild_filtered_cards();
-			this->show_toast("Draft complete! Build your deck.", 2.2f);
+			if (this->run_.is_keeper && !this->run_.pool_granted_to_collection)
+			{
+				const world::KeeperPoolGrantResult grant = world::grant_keeper_limited_pool(
+					this->session_->save,
+					this->session_->pack,
+					this->run_);
+				this->session_->persist_save();
+				std::string msg = "Kept " + std::to_string(grant.cards_added) + " cards!";
+				if (grant.shards_refunded > 0)
+				{
+					msg += " +" + std::to_string(grant.shards_refunded) + " shards";
+				}
+				this->show_toast(msg, 2.4f);
+			}
+			else
+			{
+				this->show_toast("Draft complete! Build your deck.", 2.2f);
+			}
 			this->session_->audio.play_sfx(SfxId::card_flip);
 		}
 		else
@@ -559,7 +771,7 @@ namespace manaclub::game
 			{
 				this->show_toast(
 					"Pack " + std::to_string(this->run_.pack_index + 1) +
-					"/" + std::to_string(world::draft_pack_count) + " opened!",
+					"/" + std::to_string(this->active_run_pack_count()) + " opened!",
 					1.6f);
 				this->session_->audio.play_sfx(SfxId::booster_tear);
 			}
@@ -947,6 +1159,7 @@ namespace manaclub::game
 			}
 			this->run_.stage = world::LimitedStage::gauntlet;
 			this->stats_modal_open_ = false;
+			this->export_modal_open_ = false;
 			this->filter_sheet_.close();
 			this->close_inspector();
 			this->view_ = View::gauntlet;
@@ -965,6 +1178,7 @@ namespace manaclub::game
 			return;
 		}
 		this->stats_modal_open_ = false;
+		this->export_modal_open_ = false;
 		this->filter_sheet_.close();
 		this->close_inspector();
 		this->view_ = View::gauntlet;
@@ -987,6 +1201,7 @@ namespace manaclub::game
 		this->deck_cursor_row_ = 0;
 		this->stats_modal_open_ = false;
 		this->abandon_modal_open_ = false;
+		this->export_modal_open_ = false;
 		this->filter_sheet_.close();
 		this->close_inspector();
 		this->view_ = View::deck_building;
@@ -1278,6 +1493,153 @@ namespace manaclub::game
 		this->inspected_wrapped_flavor_.clear();
 	}
 
+	std::vector<world::DeckEntry> LimitedState::current_export_entries() const
+	{
+		return (this->view_ == View::deck_building)
+			? this->deck_entries_
+			: this->run_.player_deck;
+	}
+
+	std::string LimitedState::export_deck_name() const
+	{
+		std::string name;
+		if (const world::LimitedCubeDef* cube = this->active_run_cube())
+		{
+			name = cube->name + ((this->run_.format == world::LimitedFormat::draft) ? " Draft" : " Sealed");
+		}
+		else
+		{
+			name = (this->run_.format == world::LimitedFormat::draft) ? "Limited Draft" : "Limited Sealed";
+		}
+		if (name.size() > world::max_deck_code_name_bytes)
+		{
+			name.resize(world::max_deck_code_name_bytes);
+			while (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0u) == 0x80u)
+			{
+				name.pop_back();
+			}
+		}
+		return name;
+	}
+
+	void LimitedState::open_export_modal()
+	{
+		if (this->current_export_entries().empty())
+		{
+			this->show_toast("Deck has no cards to export", 1.8f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		// Prefer first empty Constructed slot so existing decks are not accidentally overwritten.
+		std::size_t chosen = 0;
+		bool found_empty = false;
+		for (std::size_t i = 0; i < world::max_custom_deck_slots; ++i)
+		{
+			if (i >= this->session_->save.custom_decks.size() ||
+				(this->session_->save.custom_decks[i].entries.empty() &&
+				 this->session_->save.custom_decks[i].sideboard.empty()))
+			{
+				chosen = i;
+				found_empty = true;
+				break;
+			}
+		}
+		if (!found_empty)
+		{
+			chosen = static_cast<std::size_t>(std::clamp(
+				this->session_->save.active_deck_slot,
+				0,
+				static_cast<int>(world::max_custom_deck_slots - 1)));
+		}
+		this->export_slot_index_ = chosen;
+		this->export_modal_focus_ = 1;
+		this->export_modal_open_ = true;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::close_export_modal()
+	{
+		this->export_modal_open_ = false;
+		this->session_->audio.play_sfx(SfxId::ui_back);
+	}
+
+	void LimitedState::step_export_slot(int delta)
+	{
+		if (delta == 0)
+		{
+			return;
+		}
+		const int count = static_cast<int>(world::max_custom_deck_slots);
+		int next = (static_cast<int>(this->export_slot_index_) + delta) % count;
+		if (next < 0)
+		{
+			next += count;
+		}
+		this->export_slot_index_ = static_cast<std::size_t>(next);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void LimitedState::export_to_constructed_slot()
+	{
+		world::LimitedRunState export_run = this->run_;
+		export_run.player_deck = this->current_export_entries();
+		const world::LimitedExportResult res = world::export_limited_deck_to_slot(
+			this->session_->save,
+			this->session_->pack,
+			export_run,
+			this->export_slot_index_,
+			this->export_deck_name());
+		if (!res.ok)
+		{
+			this->show_toast(res.error.empty() ? "Export failed" : res.error, 2.2f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		this->session_->persist_save();
+		this->export_modal_open_ = false;
+		std::string msg = "Saved to Slot " + std::to_string(res.slot_index + 1);
+		if (res.missing_cards > 0)
+		{
+			msg += " (" + std::to_string(res.missing_cards) + " unowned)";
+		}
+		else
+		{
+			msg += "!";
+		}
+		this->show_toast(msg, 2.4f);
+		this->session_->audio.play_sfx(SfxId::card_flip);
+	}
+
+	void LimitedState::export_to_mc2_code()
+	{
+		const std::vector<world::DeckEntry> entries = this->current_export_entries();
+		world::DeckCodeMetadata meta;
+		meta.name = this->export_deck_name();
+		const std::string code = world::encode_deck_code_v2(
+			this->session_->pack,
+			entries,
+			{},
+			meta);
+		if (code.empty())
+		{
+			this->show_toast("Deck has no exportable cards", 2.2f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		std::string status;
+		if (copy_text_to_clipboard(code, &status))
+		{
+			this->export_modal_open_ = false;
+			this->show_toast("MC2 deck code copied!", 2.4f);
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		else
+		{
+			this->show_toast(status.empty() ? "Could not copy deck code" : status, 2.8f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+		}
+	}
+
 	std::string LimitedState::draft_card_id_at(const labrador::Vector2F& pos) const
 	{
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
@@ -1372,6 +1734,11 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				return;
 			}
+			if (this->export_modal_open_)
+			{
+				this->close_export_modal();
+				return;
+			}
 			if (this->abandon_modal_open_)
 			{
 				this->abandon_modal_open_ = false;
@@ -1387,7 +1754,7 @@ namespace manaclub::game
 		}
 
 		if (!this->inspected_card_id_.has_value() && !this->abandon_modal_open_ &&
-			!this->stats_modal_open_ && ptr.wheel_delta != 0.0f)
+			!this->export_modal_open_ && !this->stats_modal_open_ && ptr.wheel_delta != 0.0f)
 		{
 			const int page_step = (ptr.wheel_delta > 0.0f) ? -1 : 1;
 			if (this->view_ == View::drafting)
@@ -1423,6 +1790,11 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				return;
 			}
+			if (this->export_modal_open_)
+			{
+				this->close_export_modal();
+				return;
+			}
 			if (this->abandon_modal_open_)
 			{
 				this->abandon_modal_open_ = false;
@@ -1453,6 +1825,43 @@ namespace manaclub::game
 			{
 				this->close_inspector();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+		if (this->export_modal_open_)
+		{
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				this->export_modal_focus_ = (this->export_modal_focus_ + 3) % 4;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::down))
+			{
+				this->export_modal_focus_ = (this->export_modal_focus_ + 1) % 4;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+			}
+			else if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::tab_prev))
+			{
+				this->step_export_slot(-1);
+			}
+			else if (ui.is_pressed(UiNavAction::right) || ui.is_pressed(UiNavAction::tab_next))
+			{
+				this->step_export_slot(1);
+			}
+			else if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->export_modal_focus_ == 0 || this->export_modal_focus_ == 1)
+				{
+					this->export_to_constructed_slot();
+				}
+				else if (this->export_modal_focus_ == 2)
+				{
+					this->export_to_mc2_code();
+				}
+				else
+				{
+					this->close_export_modal();
+				}
 			}
 			return;
 		}
@@ -1525,14 +1934,28 @@ namespace manaclub::game
 
 		if (this->view_ == View::launcher)
 		{
-			if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::left))
+			const bool has_cubes = !this->session_->pack.limited_cubes.empty();
+			const int focus_count = has_cubes ? 6 : 5;
+			if (this->launcher_focus_ >= focus_count)
 			{
-				this->launcher_focus_ = (this->launcher_focus_ + 2) % 3;
+				this->launcher_focus_ = 0;
+			}
+			if (ui.is_pressed(UiNavAction::tab_prev))
+			{
+				this->set_keeper_mode(false);
+			}
+			else if (ui.is_pressed(UiNavAction::tab_next))
+			{
+				this->set_keeper_mode(true);
+			}
+			else if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::left))
+			{
+				this->launcher_focus_ = (this->launcher_focus_ + focus_count - 1) % focus_count;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 			}
 			else if (ui.is_pressed(UiNavAction::down) || ui.is_pressed(UiNavAction::right))
 			{
-				this->launcher_focus_ = (this->launcher_focus_ + 1) % 3;
+				this->launcher_focus_ = (this->launcher_focus_ + 1) % focus_count;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 			}
 			else if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
@@ -1545,11 +1968,23 @@ namespace manaclub::game
 				{
 					this->start_new_run(world::LimitedFormat::draft);
 				}
-				else
+				else if (this->launcher_focus_ == 2)
 				{
 					this->session_->stop_rumble();
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->context()->pop();
+				}
+				else if (this->launcher_focus_ == 3)
+				{
+					this->set_keeper_mode(false);
+				}
+				else if (this->launcher_focus_ == 4)
+				{
+					this->set_keeper_mode(true);
+				}
+				else if (has_cubes)
+				{
+					this->cycle_selected_cube(1);
 				}
 			}
 		}
@@ -1778,7 +2213,7 @@ namespace manaclub::game
 		else if (this->view_ == View::gauntlet)
 		{
 			const bool has_prize = this->run_.finished && !this->session_->save.pending_bonus_boosters.empty();
-			const int count = this->run_.finished ? (has_prize ? 3 : 2) : 4;
+			const int count = this->run_.finished ? (has_prize ? 4 : 3) : 5;
 			if (this->gauntlet_focus_ >= count)
 			{
 				this->gauntlet_focus_ = 0;
@@ -1824,13 +2259,17 @@ namespace manaclub::game
 						this->launch_current_round();
 					}
 				}
+				else if (this->gauntlet_focus_ == 1)
+				{
+					this->open_export_modal();
+				}
 				else if (!this->run_.finished)
 				{
-					if (this->gauntlet_focus_ == 1)
+					if (this->gauntlet_focus_ == 2)
 					{
 						this->enter_between_round_edit_deck();
 					}
-					else if (this->gauntlet_focus_ == 2)
+					else if (this->gauntlet_focus_ == 3)
 					{
 						this->abandon_modal_focus_ = 0;
 						this->abandon_modal_open_ = true;
@@ -1844,7 +2283,7 @@ namespace manaclub::game
 						this->context()->pop();
 					}
 				}
-				else if (has_prize && this->gauntlet_focus_ == 1)
+				else if (has_prize && this->gauntlet_focus_ == 2)
 				{
 					this->open_prize_pack();
 				}
@@ -1862,7 +2301,7 @@ namespace manaclub::game
 	void LimitedState::handle_long_press(const labrador::Vector2F& pos)
 	{
 		if (this->inspected_card_id_.has_value() || this->abandon_modal_open_ ||
-			this->stats_modal_open_)
+			this->export_modal_open_ || this->stats_modal_open_)
 		{
 			return;
 		}
@@ -1890,6 +2329,11 @@ namespace manaclub::game
 		{
 			this->close_inspector();
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+		if (this->export_modal_open_)
+		{
+			this->handle_export_tap(pos);
 			return;
 		}
 		if (this->abandon_modal_open_)
@@ -1969,14 +2413,58 @@ namespace manaclub::game
 		}
 	}
 
+	void LimitedState::handle_export_tap(const labrador::Vector2F& pos)
+	{
+		if (contains(export_slot_prev_btn, pos))
+		{
+			this->step_export_slot(-1);
+			return;
+		}
+		if (contains(export_slot_next_btn, pos))
+		{
+			this->step_export_slot(1);
+			return;
+		}
+		if (contains(export_save_slot_btn, pos))
+		{
+			this->export_to_constructed_slot();
+			return;
+		}
+		if (contains(export_copy_mc2_btn, pos))
+		{
+			this->export_to_mc2_code();
+			return;
+		}
+		if (contains(export_close_btn, pos) || !contains(export_modal_rect, pos))
+		{
+			this->close_export_modal();
+		}
+	}
+
 	void LimitedState::handle_launcher_tap(const labrador::Vector2F& pos)
 	{
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const bool has_cubes = !this->session_->pack.limited_cubes.empty();
 		if (contains(offset_rect_y(launcher_back_btn, eh), pos))
 		{
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
+			return;
+		}
+		if (contains(launcher_phantom_rect(has_cubes), pos))
+		{
+			this->set_keeper_mode(false);
+			return;
+		}
+		if (contains(launcher_keeper_rect(has_cubes), pos))
+		{
+			this->set_keeper_mode(true);
+			return;
+		}
+		if (has_cubes && contains(launcher_cube_btn, pos))
+		{
+			this->cycle_selected_cube(1);
 			return;
 		}
 		if (contains(offset_rect_y(launcher_sealed_btn, eh), pos) ||
@@ -2067,6 +2555,11 @@ namespace manaclub::game
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
+			return;
+		}
+		if (contains(deck_export_btn, pos))
+		{
+			this->open_export_modal();
 			return;
 		}
 		if (contains(deck_drop_btn, pos))
@@ -2203,6 +2696,11 @@ namespace manaclub::game
 			this->context()->pop();
 			return;
 		}
+		if (contains(gauntlet_export_rect(this->run_.finished), pos))
+		{
+			this->open_export_modal();
+			return;
+		}
 		if (!this->run_.finished && contains(gauntlet_edit_btn, pos))
 		{
 			this->enter_between_round_edit_deck();
@@ -2295,6 +2793,10 @@ namespace manaclub::game
 		{
 			this->draw_abandon_modal(list, resources);
 		}
+		if (this->export_modal_open_)
+		{
+			this->draw_export_modal(list, resources);
+		}
 		if (this->inspected_card_id_.has_value())
 		{
 			if (const rules::CardDef* def =
@@ -2334,86 +2836,156 @@ namespace manaclub::game
 		const labrador::FontHandle mono = this->session_->mono_font;
 		const labrador::FontHandle small = this->session_->small_font;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const world::PackData& pack = this->session_->pack;
+		const world::CampaignSave& save = this->session_->save;
+		const bool has_cubes = !pack.limited_cubes.empty();
+		const world::LimitedCubeDef* cube = this->selected_cube();
 
 		draw_panel(list, launcher_header, pal.accent, pal.panel, 2.0f);
-		draw_foil_shimmer(list, launcher_header, this->anim_time_,
-			this->session_->save.reduce_motion);
+		draw_foil_shimmer(list, launcher_header, this->anim_time_, save.reduce_motion);
 		draw_centered_text(list, resources, title,
-			labrador::RectangleF(12.0f, 15.0f, 264.0f, 24.0f),
+			labrador::RectangleF(12.0f, 12.0f, 264.0f, 22.0f),
 			"LIMITED GAUNTLET", pal.accent);
+		std::string subtitle = this->keeper_mode_
+			? "KEEPER POD  |  KEEP ALL CARDS"
+			: "FREE ENTRY  |  PHANTOM POD";
+		if (cube != nullptr)
+		{
+			subtitle = std::string(this->keeper_mode_ ? "KEEPER  |  CUBE: " : "PHANTOM  |  CUBE: ") +
+				cube->name;
+		}
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(12.0f, 41.0f, 264.0f, 14.0f),
-			"FREE ENTRY  |  PHANTOM POD", pal.text_muted);
+			labrador::RectangleF(12.0f, 35.0f, 264.0f, 14.0f),
+			truncate_text(resources, small, subtitle, 258.0f),
+			this->keeper_mode_ ? pal.success : pal.text_muted);
 		const std::string stats_line =
-			"TROPHIES: " + std::to_string(this->session_->save.limited_trophies) +
-			"  |  BEST: " + std::to_string(this->session_->save.best_limited_wins) + "/3" +
-			"  |  RUNS: " + std::to_string(this->session_->save.limited_runs_completed);
+			"TROPHIES: " + std::to_string(save.limited_trophies) +
+			"  |  BEST: " + std::to_string(save.best_limited_wins) + "/3" +
+			"  |  RUNS: " + std::to_string(save.limited_runs_completed);
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(12.0f, 59.0f, 264.0f, 16.0f),
+			labrador::RectangleF(12.0f, 52.0f, 264.0f, 16.0f),
 			truncate_text(resources, small, stats_line, 260.0f), pal.text);
 
+		// PHANTOM / KEEPER toggle + optional Cube selector pill
+		const labrador::RectangleF phantom_rect = launcher_phantom_rect(has_cubes);
+		const labrador::RectangleF keeper_rect = launcher_keeper_rect(has_cubes);
+		draw_button(list, resources, small, phantom_rect, "PHANTOM", pal,
+			true, !this->keeper_mode_, !this->keeper_mode_);
+		draw_button(list, resources, small, keeper_rect, "KEEPER", pal,
+			true, this->keeper_mode_, this->keeper_mode_);
+		if (has_cubes)
+		{
+			const std::string cube_lbl = (cube != nullptr) ? ("CUBE: " + cube->name) : "POOL: STD";
+			draw_button(list, resources, small, launcher_cube_btn,
+				truncate_text(resources, small, cube_lbl, launcher_cube_btn.width - 8.0f),
+				pal, true, cube != nullptr, false);
+		}
+
+		const int sealed_cards = this->active_launcher_sealed_size();
+		const int draft_packs = this->active_launcher_pack_count();
+		const int draft_size = this->active_launcher_pack_size();
+		const int sealed_fee = world::limited_keeper_entry_fee(pack, world::LimitedFormat::sealed);
+		const int draft_fee = world::limited_keeper_entry_fee(pack, world::LimitedFormat::draft);
+		const bool can_sealed = !this->keeper_mode_ ||
+			world::can_start_keeper_limited(save, pack, world::LimitedFormat::sealed);
+		const bool can_draft = !this->keeper_mode_ ||
+			world::can_start_keeper_limited(save, pack, world::LimitedFormat::draft);
+
 		// Sealed card
-		draw_panel(list, launcher_sealed_card, pal.accent, pal.panel, 2.0f);
+		draw_panel(list, launcher_sealed_card, this->keeper_mode_ ? pal.success : pal.accent, pal.panel, 2.0f);
 		draw_ui_text(list, mono, "SEALED POOL",
-			labrador::Vector2F(20.0f, 102.0f), pal.accent);
-		draw_panel(list, labrador::RectangleF(196.0f, 101.0f, 72.0f, 17.0f),
+			labrador::Vector2F(20.0f, 115.0f), this->keeper_mode_ ? pal.success : pal.accent);
+		draw_panel(list, labrador::RectangleF(196.0f, 114.0f, 72.0f, 17.0f),
 			pal.border, pal.panel_alt, 1.0f);
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(196.0f, 101.0f, 72.0f, 17.0f),
-			std::to_string(world::sealed_pool_size) + " CARDS", pal.text);
-		draw_ui_text(list, small, "Open a 36-card phantom pool.",
-			labrador::Vector2F(20.0f, 126.0f), pal.text);
+			labrador::RectangleF(196.0f, 114.0f, 72.0f, 17.0f),
+			std::to_string(sealed_cards) + " CARDS", pal.text);
+		const std::string sealed_line2 = this->keeper_mode_
+			? (sealed_fee > 0
+				? ("Keep all cards! Fee: " + std::to_string(sealed_fee) + " " + pack.currency_name)
+				: "Keep all cards! Free keeper pool.")
+			: ("Open a " + std::to_string(sealed_cards) + "-card phantom pool.");
 		draw_ui_text(list, small,
-			"Build a " + std::to_string(this->session_->pack.min_deck_size) +
-			"+ card deck with unlimited",
-			labrador::Vector2F(20.0f, 142.0f), pal.text_muted);
-		draw_ui_text(list, small, "basic lands. 3-round gauntlet.",
-			labrador::Vector2F(20.0f, 158.0f), pal.text_muted);
+			truncate_text(resources, small, sealed_line2, 248.0f),
+			labrador::Vector2F(20.0f, 139.0f), pal.text);
+		draw_ui_text(list, small,
+			"Build a " + std::to_string(pack.min_deck_size) + "+ card deck with unlimited",
+			labrador::Vector2F(20.0f, 155.0f), pal.text_muted);
+		draw_ui_text(list, small,
+			(cube != nullptr && cube->singleton)
+				? "basic lands. Singleton cube!"
+				: "basic lands. 3-round gauntlet.",
+			labrador::Vector2F(20.0f, 171.0f), pal.text_muted);
+		const std::string sealed_cta = this->keeper_mode_
+			? ("KEEPER SEALED (" + std::to_string(sealed_fee) + ")")
+			: "PLAY SEALED (FREE)";
 		draw_button(list, resources, mono, launcher_sealed_cta,
-			"PLAY SEALED", pal, true, false, true);
+			truncate_text(resources, mono, sealed_cta, launcher_sealed_cta.width - 10.0f),
+			pal, can_sealed, false, can_sealed);
 
 		// Draft card
 		draw_panel(list, launcher_draft_card, pal.border, pal.panel, 2.0f);
 		draw_ui_text(list, mono, "4-SEAT DRAFT",
-			labrador::Vector2F(20.0f, 236.0f), pal.text);
-		draw_panel(list, labrador::RectangleF(196.0f, 235.0f, 72.0f, 17.0f),
+			labrador::Vector2F(20.0f, 243.0f), pal.text);
+		draw_panel(list, labrador::RectangleF(196.0f, 242.0f, 72.0f, 17.0f),
 			pal.border, pal.panel_alt, 1.0f);
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(196.0f, 235.0f, 72.0f, 17.0f),
-			std::to_string(world::draft_pack_count) + "x" +
-			std::to_string(world::draft_pack_size) + " PACKS", pal.accent);
-		draw_ui_text(list, small, "Draft 3 packs of 10 cards vs",
-			labrador::Vector2F(20.0f, 260.0f), pal.text);
-		draw_ui_text(list, small, "3 color-aware AI seats (L/R/L).",
-			labrador::Vector2F(20.0f, 276.0f), pal.text_muted);
+			labrador::RectangleF(196.0f, 242.0f, 72.0f, 17.0f),
+			std::to_string(draft_packs) + "x" + std::to_string(draft_size) + " PACKS",
+			pal.accent);
+		const std::string draft_line2 = this->keeper_mode_
+			? (draft_fee > 0
+				? ("Keep drafted cards! Fee: " + std::to_string(draft_fee) + " " + pack.currency_name)
+				: "Keep drafted cards! Free entry.")
+			: ("Draft " + std::to_string(draft_packs) + " packs of " +
+				std::to_string(draft_size) + " vs 3 AI seats.");
+		draw_ui_text(list, small,
+			truncate_text(resources, small, draft_line2, 248.0f),
+			labrador::Vector2F(20.0f, 267.0f), pal.text);
+		const std::string draft_line3 = (cube != nullptr && !cube->description.empty())
+			? cube->description
+			: "3 color-aware AI seats (L/R/L).";
+		draw_ui_text(list, small,
+			truncate_text(resources, small, draft_line3, 248.0f),
+			labrador::Vector2F(20.0f, 283.0f), pal.text_muted);
 		draw_ui_text(list, small, "Battle your pod in 3 rounds.",
-			labrador::Vector2F(20.0f, 292.0f), pal.text_muted);
+			labrador::Vector2F(20.0f, 299.0f), pal.text_muted);
+		const std::string draft_cta = this->keeper_mode_
+			? ("KEEPER DRAFT (" + std::to_string(draft_fee) + ")")
+			: "PLAY DRAFT (FREE)";
 		draw_button(list, resources, mono, launcher_draft_cta,
-			"PLAY DRAFT", pal, true, false, true);
+			truncate_text(resources, mono, draft_cta, launcher_draft_cta.width - 10.0f),
+			pal, can_draft, false, can_draft);
 
 		// Rewards panel
 		draw_panel(list, launcher_reward_panel, pal.border, pal.panel_alt, 1.5f);
 		draw_centered_text(list, resources, mono,
-			labrador::RectangleF(16.0f, 370.0f, 256.0f, 18.0f),
-			"GAUNTLET REWARDS", pal.accent);
+			labrador::RectangleF(16.0f, 372.0f, 256.0f, 18.0f),
+			this->keeper_mode_ ? "KEEPER REWARDS" : "GAUNTLET REWARDS", pal.accent);
 		const std::string rwd_line =
-			"R1: +50   R2: +80   R3: +130 " + this->session_->pack.currency_name;
+			"R1: +50   R2: +80   R3: +130 " + pack.currency_name;
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(16.0f, 392.0f, 256.0f, 15.0f),
+			labrador::RectangleF(16.0f, 394.0f, 256.0f, 15.0f),
 			truncate_text(resources, small, rwd_line, 250.0f),
 			pal.text);
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(16.0f, 409.0f, 256.0f, 15.0f),
+			labrador::RectangleF(16.0f, 411.0f, 256.0f, 15.0f),
 			"3-0 SWEEP: TROPHY + PRIZE BOOSTER", pal.success);
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(16.0f, 426.0f, 256.0f, 14.0f),
-			"AUTO-SAVES BETWEEN PICKS & ROUNDS", pal.text_muted);
+			labrador::RectangleF(16.0f, 428.0f, 256.0f, 14.0f),
+			this->keeper_mode_
+				? "DUPLICATES REFUND COINS + SHARDS"
+				: "AUTO-SAVES BETWEEN PICKS & ROUNDS",
+			pal.text_muted);
 
 		draw_button(list, resources, mono, offset_rect_y(launcher_back_btn, eh), "BACK", pal);
-		draw_button(list, resources, mono, offset_rect_y(launcher_sealed_btn, eh), "SEALED", pal, true, false, true);
-		draw_button(list, resources, mono, offset_rect_y(launcher_draft_btn, eh), "DRAFT", pal, true, false, true);
+		draw_button(list, resources, mono, offset_rect_y(launcher_sealed_btn, eh),
+			"SEALED", pal, can_sealed, false, can_sealed);
+		draw_button(list, resources, mono, offset_rect_y(launcher_draft_btn, eh),
+			"DRAFT", pal, can_draft, false, can_draft);
 
-		if (this->session_->last_ui_input().show_focus_ring())
+		if (this->session_->last_ui_input().show_focus_ring() &&
+			!this->export_modal_open_ && !this->abandon_modal_open_)
 		{
 			if (this->launcher_focus_ == 0)
 			{
@@ -2423,9 +2995,21 @@ namespace manaclub::game
 			{
 				draw_focus_ring(list, launcher_draft_card, pal, this->anim_time_);
 			}
-			else
+			else if (this->launcher_focus_ == 2)
 			{
 				draw_focus_ring(list, offset_rect_y(launcher_back_btn, eh), pal, this->anim_time_);
+			}
+			else if (this->launcher_focus_ == 3)
+			{
+				draw_focus_ring(list, phantom_rect, pal, this->anim_time_);
+			}
+			else if (this->launcher_focus_ == 4)
+			{
+				draw_focus_ring(list, keeper_rect, pal, this->anim_time_);
+			}
+			else if (has_cubes)
+			{
+				draw_focus_ring(list, launcher_cube_btn, pal, this->anim_time_);
 			}
 		}
 	}
@@ -2443,18 +3027,24 @@ namespace manaclub::game
 		draw_panel(list, draft_header_box, pal.accent, pal.panel, 1.5f);
 		const std::string pack_label =
 			"Pack " + std::to_string(this->run_.pack_index + 1) + "/" +
-			std::to_string(world::draft_pack_count) +
+			std::to_string(this->active_run_pack_count()) +
 			" Pick " + std::to_string(this->run_.pick_index + 1) + "/" +
-			std::to_string(world::draft_pack_size);
+			std::to_string(this->active_run_pack_size());
 		draw_ui_text(list, mono,
 			truncate_text(resources, mono, pack_label, 142.0f),
 			labrador::Vector2F(12.0f, 8.0f), pal.accent);
 		const bool pass_left = (this->run_.pack_index % 2) == 0;
-		const std::string pass_line =
+		std::string pass_line =
 			std::string(pass_left ? "PASS L" : "PASS R") + "  |  " +
 			std::to_string(this->run_.current_packs[0].size()) + " LEFT";
-		draw_ui_text(list, small, pass_line,
-			labrador::Vector2F(12.0f, 25.0f), pal.text_muted);
+		if (this->run_.is_keeper)
+		{
+			pass_line += " | KEEP";
+		}
+		draw_ui_text(list, small,
+			truncate_text(resources, small, pass_line, 142.0f),
+			labrador::Vector2F(12.0f, 25.0f),
+			this->run_.is_keeper ? pal.success : pal.text_muted);
 
 		draw_button(list, resources, small, draft_drop_btn, "DROP", pal);
 		draw_button(list, resources, small, draft_back_btn, "BACK", pal);
@@ -2633,9 +3223,13 @@ namespace manaclub::game
 
 		// Top bar
 		draw_panel(list, deck_title_box, pal.accent, pal.panel, 1.5f);
-		const std::string title =
-			(this->run_.format == world::LimitedFormat::draft) ? "DRAFT DECK" : "SEALED DECK";
-		draw_centered_text(list, resources, mono, deck_title_box, title, pal.accent);
+		std::string title = (this->run_.format == world::LimitedFormat::draft)
+			? (this->run_.is_keeper ? "KEEPER DRAFT" : "DRAFT DECK")
+			: (this->run_.is_keeper ? "KEEPER SEALED" : "SEALED DECK");
+		draw_centered_text(list, resources, mono, deck_title_box,
+			truncate_text(resources, mono, title, deck_title_box.width - 8.0f), pal.accent);
+		draw_button(list, resources, small, deck_export_btn, "EXPORT", pal,
+			!this->deck_entries_.empty());
 		draw_button(list, resources, small, deck_drop_btn, "DROP", pal);
 		draw_button(list, resources, small, deck_back_btn, "BACK", pal);
 
@@ -2744,7 +3338,7 @@ namespace manaclub::game
 
 		if (this->deck_focus_zone_ == 0 && !this->filter_sheet_.is_open() &&
 			!this->stats_modal_open_ && !this->abandon_modal_open_ &&
-			!this->inspected_card_id_.has_value() &&
+			!this->export_modal_open_ && !this->inspected_card_id_.has_value() &&
 			this->session_->last_ui_input().show_focus_ring())
 		{
 			draw_focus_ring(list, deck_curve_bar_hit_rect(this->deck_curve_focus_), pal, this->anim_time_);
@@ -2831,7 +3425,7 @@ namespace manaclub::game
 
 		if (this->deck_focus_zone_ == 1 && !this->filter_sheet_.is_open() &&
 			!this->stats_modal_open_ && !this->abandon_modal_open_ &&
-			!this->inspected_card_id_.has_value() &&
+			!this->export_modal_open_ && !this->inspected_card_id_.has_value() &&
 			this->session_->last_ui_input().show_focus_ring())
 		{
 			draw_focus_ring(
@@ -2942,7 +3536,7 @@ namespace manaclub::game
 
 				if (this->deck_focus_zone_ == 2 && !this->filter_sheet_.is_open() &&
 					!this->stats_modal_open_ && !this->abandon_modal_open_ &&
-					!this->inspected_card_id_.has_value() &&
+					!this->export_modal_open_ && !this->inspected_card_id_.has_value() &&
 					(i - start) == this->deck_cursor_row_ &&
 					this->session_->last_ui_input().show_focus_ring())
 				{
@@ -2984,11 +3578,18 @@ namespace manaclub::game
 			labrador::RectangleF(12.0f, 15.0f, 264.0f, 24.0f),
 			hdr_title, this->run_.won ? pal.success : pal.accent);
 
-		const std::string stats_line =
+		std::string stats_line = this->run_.is_keeper ? "KEEPER  |  " : "PHANTOM  |  ";
+		if (const world::LimitedCubeDef* cube = this->active_run_cube())
+		{
+			stats_line += cube->name + "  |  ";
+		}
+		stats_line +=
 			"TROPHIES: " + std::to_string(this->session_->save.limited_trophies) +
 			"  |  BEST: " + std::to_string(this->session_->save.best_limited_wins) + "/3";
 		draw_centered_text(list, resources, small,
-			labrador::RectangleF(12.0f, 41.0f, 264.0f, 14.0f), stats_line, pal.text_muted);
+			labrador::RectangleF(12.0f, 41.0f, 264.0f, 14.0f),
+			truncate_text(resources, small, stats_line, 260.0f),
+			this->run_.is_keeper ? pal.success : pal.text_muted);
 
 		// Win / Loss pips row
 		for (int i = 0; i < world::limited_round_count; ++i)
@@ -3075,13 +3676,18 @@ namespace manaclub::game
 		draw_panel(list, gauntlet_summary_panel,
 			this->run_.won ? pal.success : pal.border, pal.panel_alt, 1.5f);
 		draw_ui_text(list, mono,
-			this->run_.won ? "CHAMPION!" : (this->run_.finished ? "RUN COMPLETE" : "REWARDS"),
+			truncate_text(resources, mono,
+				this->run_.won ? "CHAMPION!" : (this->run_.finished ? "RUN COMPLETE" : "REWARDS"),
+				88.0f),
 			labrador::Vector2F(18.0f, 340.0f),
 			this->run_.won ? pal.success : pal.accent);
+		const labrador::RectangleF export_btn = gauntlet_export_rect(this->run_.finished);
+		draw_button(list, resources, small, export_btn, "EXPORT", pal,
+			!this->run_.player_deck.empty());
 		if (!this->run_.finished)
 		{
-			draw_button(list, resources, small, gauntlet_edit_btn, "EDIT DECK", pal, true, false, true);
-			draw_button(list, resources, small, gauntlet_drop_btn, "DROP RUN", pal);
+			draw_button(list, resources, small, gauntlet_edit_btn, "EDIT", pal, true, false, true);
+			draw_button(list, resources, small, gauntlet_drop_btn, "DROP", pal);
 		}
 		const std::string earned_line =
 			"EARNED: +" + std::to_string(this->total_run_currency_earned()) + " " +
@@ -3093,7 +3699,8 @@ namespace manaclub::game
 			? "Trophy recorded! Claim prize booster."
 			: (this->run_.finished
 				? "Finished " + std::to_string(this->run_.wins) + "-" +
-					std::to_string(this->run_.losses) + ". Free re-entry!"
+					std::to_string(this->run_.losses) +
+					(this->run_.is_keeper ? ". Kept cards saved." : ". Free re-entry!")
 				: "3-0 sweep awards a Trophy & Prize Pack.");
 		draw_ui_text(list, small,
 			truncate_text(resources, small, note_line, 250.0f),
@@ -3111,20 +3718,25 @@ namespace manaclub::game
 			this->run_.finished ? "NEW RUN" : "PLAY MATCH",
 			pal, true, false, !this->run_.finished);
 
-		if (this->session_->last_ui_input().show_focus_ring())
+		if (this->session_->last_ui_input().show_focus_ring() &&
+			!this->export_modal_open_ && !this->abandon_modal_open_)
 		{
 			const bool has_prize = this->run_.finished && !this->session_->save.pending_bonus_boosters.empty();
 			if (this->gauntlet_focus_ == 0)
 			{
 				draw_focus_ring(list, offset_rect_y(gauntlet_action_btn, eh), pal, this->anim_time_);
 			}
+			else if (this->gauntlet_focus_ == 1)
+			{
+				draw_focus_ring(list, export_btn, pal, this->anim_time_);
+			}
 			else if (!this->run_.finished)
 			{
-				if (this->gauntlet_focus_ == 1)
+				if (this->gauntlet_focus_ == 2)
 				{
 					draw_focus_ring(list, gauntlet_edit_btn, pal, this->anim_time_);
 				}
-				else if (this->gauntlet_focus_ == 2)
+				else if (this->gauntlet_focus_ == 3)
 				{
 					draw_focus_ring(list, gauntlet_drop_btn, pal, this->anim_time_);
 				}
@@ -3133,7 +3745,7 @@ namespace manaclub::game
 					draw_focus_ring(list, offset_rect_y(gauntlet_back_btn, eh), pal, this->anim_time_);
 				}
 			}
-			else if (has_prize && this->gauntlet_focus_ == 1)
+			else if (has_prize && this->gauntlet_focus_ == 2)
 			{
 				draw_focus_ring(list, offset_rect_y(gauntlet_prize_btn, eh), pal, this->anim_time_);
 			}
@@ -3288,9 +3900,14 @@ namespace manaclub::game
 		draw_centered_text(list, resources, small,
 			labrador::RectangleF(32.0f, 224.0f, 224.0f, 16.0f),
 			"Current Limited progress", pal.text);
+		const char* drop_note = this->run_.is_keeper
+			? (this->run_.pool_granted_to_collection
+				? "Kept cards stay in collection."
+				: "Entry fee is not refunded.")
+			: "will be cleared.";
 		draw_centered_text(list, resources, small,
 			labrador::RectangleF(32.0f, 240.0f, 224.0f, 16.0f),
-			"will be cleared.", pal.text_muted);
+			drop_note, pal.text_muted);
 
 		draw_button(list, resources, mono, abandon_keep_btn, "KEEP", pal);
 		draw_panel(list, abandon_confirm_btn, pal.danger, pal.panel_alt, 2.0f);
@@ -3302,6 +3919,102 @@ namespace manaclub::game
 				this->abandon_modal_focus_ == 0 ? abandon_keep_btn : abandon_confirm_btn,
 				pal,
 				this->anim_time_);
+		}
+	}
+
+	void LimitedState::draw_export_modal(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources) const
+	{
+		const PaletteColours& pal = this->session_->palette;
+		const labrador::FontHandle mono = this->session_->mono_font;
+		const labrador::FontHandle small = this->session_->small_font;
+
+		int card_total = 0;
+		for (const world::DeckEntry& entry : this->current_export_entries())
+		{
+			if (entry.count > 0)
+			{
+				card_total += entry.count;
+			}
+		}
+
+		list.draw_rect(
+			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+			labrador::Colour::black.premultiplied(0.76f));
+		draw_panel(list, export_modal_rect, pal.accent, pal.panel, 2.0f);
+		draw_centered_text(list, resources, mono,
+			labrador::RectangleF(export_modal_rect.x, export_modal_rect.y + 10.0f,
+				export_modal_rect.width, 20.0f),
+			"EXPORT LIMITED DECK", pal.accent);
+
+		const std::string sub =
+			std::to_string(card_total) + " CARDS  |  " +
+			((this->run_.format == world::LimitedFormat::draft) ? "DRAFT" : "SEALED") +
+			(this->run_.is_keeper ? " KEEP" : "");
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(export_modal_rect.x + 8.0f, 122.0f,
+				export_modal_rect.width - 16.0f, 16.0f),
+			sub, pal.text_muted);
+
+		// Section 1: Save to Constructed deck slot
+		draw_ui_text(list, small, "CONSTRUCTED DECK SLOT",
+			labrador::Vector2F(28.0f, 138.0f), pal.text_muted);
+		draw_button(list, resources, mono, export_slot_prev_btn, "<", pal);
+		draw_button(list, resources, mono, export_slot_next_btn, ">", pal);
+		draw_panel(list, export_slot_box, pal.border, pal.panel_alt, 1.5f);
+
+		std::string slot_label = "SLOT " + std::to_string(this->export_slot_index_ + 1) + ": (EMPTY)";
+		std::string slot_note = "Empty slot - ready to save";
+		labrador::Colour slot_note_col = pal.success;
+		if (this->export_slot_index_ < this->session_->save.custom_decks.size())
+		{
+			const world::CustomDeck& existing =
+				this->session_->save.custom_decks[this->export_slot_index_];
+			if (!existing.entries.empty() || !existing.sideboard.empty())
+			{
+				const std::string existing_name = existing.name.empty() ? "Unnamed" : existing.name;
+				slot_label = "SLOT " + std::to_string(this->export_slot_index_ + 1) + ": " + existing_name;
+				int existing_count = 0;
+				for (const world::DeckEntry& e : existing.entries)
+				{
+					existing_count += std::max(0, e.count);
+				}
+				slot_note = "Overwrites " + std::to_string(existing_count) + "-card deck";
+				slot_note_col = pal.accent;
+			}
+		}
+		draw_centered_text(list, resources, small, export_slot_box,
+			truncate_text(resources, small, slot_label, export_slot_box.width - 8.0f), pal.text);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(28.0f, 188.0f, 232.0f, 16.0f),
+			truncate_text(resources, small, slot_note, 228.0f), slot_note_col);
+
+		draw_button(list, resources, mono, export_save_slot_btn,
+			"SAVE TO SLOT " + std::to_string(this->export_slot_index_ + 1),
+			pal, true, false, true);
+
+		// Divider
+		list.draw_rect(labrador::RectangleF(28.0f, 260.0f, 232.0f, 1.0f), pal.border);
+
+		// Section 2: Copy MC2 share code
+		draw_ui_text(list, small, "SHARE CODE (MC2)",
+			labrador::Vector2F(28.0f, 270.0f), pal.text_muted);
+		draw_button(list, resources, mono, export_copy_mc2_btn,
+			"COPY MC2 CODE", pal, true, false, true);
+		draw_centered_text(list, resources, small,
+			labrador::RectangleF(28.0f, 336.0f, 232.0f, 16.0f),
+			"Includes deck name & card list", pal.text_muted);
+
+		draw_button(list, resources, mono, export_close_btn, "CLOSE", pal);
+
+		if (this->session_->last_ui_input().show_focus_ring())
+		{
+			labrador::RectangleF target = export_close_btn;
+			if (this->export_modal_focus_ == 0) target = export_slot_box;
+			else if (this->export_modal_focus_ == 1) target = export_save_slot_btn;
+			else if (this->export_modal_focus_ == 2) target = export_copy_mc2_btn;
+			draw_focus_ring(list, target, pal, this->anim_time_);
 		}
 	}
 

@@ -6,12 +6,14 @@
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "engine/render/colour.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace manaclub::game
 {
@@ -75,6 +77,90 @@ namespace manaclub::game
 			case rules::CardRarity::rare: return "R";
 			}
 			return "C";
+		}
+
+		labrador::Colour parse_cosmetic_hex(
+			std::string_view hex,
+			const labrador::Colour& fallback) noexcept
+		{
+			if (hex.empty())
+			{
+				return fallback;
+			}
+			if (hex.front() == '#')
+			{
+				hex.remove_prefix(1);
+			}
+			return labrador::colour_from_hex(hex).value_or(fallback);
+		}
+
+		void draw_procedural_card_back(
+			labrador::DrawList& list,
+			const labrador::RectangleF& rect,
+			const labrador::Colour& primary,
+			const labrador::Colour& secondary,
+			const labrador::Colour& accent)
+		{
+			const float border_px = (rect.width >= 100.0f) ? 2.5f : 1.5f;
+			draw_panel(list, rect, accent, secondary, border_px);
+			const float inset = std::max(2.0f, std::min(rect.width, rect.height) * 0.09f);
+			if (rect.width <= inset * 2.0f + 2.0f || rect.height <= inset * 2.0f + 2.0f)
+			{
+				return;
+			}
+			const labrador::RectangleF inner(
+				rect.x + inset,
+				rect.y + inset,
+				rect.width - inset * 2.0f,
+				rect.height - inset * 2.0f);
+			draw_panel(list, inner, accent, primary, (rect.width >= 100.0f) ? 1.5f : 1.0f);
+
+			const float cx = inner.x + inner.width * 0.5f;
+			const float cy = inner.y + inner.height * 0.5f;
+			const float rx = std::max(2.0f, inner.width * 0.30f);
+			const float ry = std::max(2.0f, inner.height * 0.28f);
+			if (rect.width >= 100.0f)
+			{
+				// Subtle corner filigree pips on full-size card backs.
+				const float pip = 4.0f;
+				const float pad = 6.0f;
+				list.draw_rect(labrador::RectangleF(inner.x + pad, inner.y + pad, pip, pip), accent);
+				list.draw_rect(
+					labrador::RectangleF(inner.x + inner.width - pad - pip, inner.y + pad, pip, pip),
+					accent);
+				list.draw_rect(
+					labrador::RectangleF(inner.x + pad, inner.y + inner.height - pad - pip, pip, pip),
+					accent);
+				list.draw_rect(
+					labrador::RectangleF(
+						inner.x + inner.width - pad - pip,
+						inner.y + inner.height - pad - pip,
+						pip,
+						pip),
+					accent);
+
+				const std::array<labrador::Vector2F, 4> halo = {{
+					labrador::Vector2F(cx, cy - ry - 4.0f),
+					labrador::Vector2F(cx + rx + 4.0f, cy),
+					labrador::Vector2F(cx, cy + ry + 4.0f),
+					labrador::Vector2F(cx - rx - 4.0f, cy),
+				}};
+				list.draw_polygon(halo, secondary);
+			}
+			const std::array<labrador::Vector2F, 4> diamond = {{
+				labrador::Vector2F(cx, cy - ry),
+				labrador::Vector2F(cx + rx, cy),
+				labrador::Vector2F(cx, cy + ry),
+				labrador::Vector2F(cx - rx, cy),
+			}};
+			list.draw_polygon(diamond, accent);
+			const std::array<labrador::Vector2F, 4> core = {{
+				labrador::Vector2F(cx, cy - ry * 0.5f),
+				labrador::Vector2F(cx + rx * 0.5f, cy),
+				labrador::Vector2F(cx, cy + ry * 0.5f),
+				labrador::Vector2F(cx - rx * 0.5f, cy),
+			}};
+			list.draw_polygon(core, secondary);
 		}
 
 		const char* trigger_badge_label(const rules::CardDef& def) noexcept
@@ -779,11 +865,51 @@ namespace manaclub::game
 		this->refresh_view();
 	}
 
+	void BoosterOpenState::draw_equipped_card_back(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		const labrador::RectangleF& rect,
+		const PaletteColours& palette) const
+	{
+		const std::string& back_id = this->session_->save.equipped_card_back_id;
+		if (!back_id.empty())
+		{
+			const world::CosmeticDef* cosmetic = world::find_cosmetic(this->session_->pack, back_id);
+			if (cosmetic != nullptr && cosmetic->kind == world::CosmeticKind::card_back)
+			{
+				if (!cosmetic->art_key.empty() &&
+					this->session_->assets.draw_card_back(list, resources, cosmetic->art_key, rect))
+				{
+					return;
+				}
+				if (this->session_->assets.draw_card_back(list, resources, cosmetic->id, rect))
+				{
+					return;
+				}
+				const bool has_custom_palette =
+					!cosmetic->primary_hex.empty() ||
+					!cosmetic->secondary_hex.empty() ||
+					!cosmetic->accent_hex.empty();
+				if (has_custom_palette)
+				{
+					draw_procedural_card_back(
+						list,
+						rect,
+						parse_cosmetic_hex(cosmetic->primary_hex, palette.panel),
+						parse_cosmetic_hex(cosmetic->secondary_hex, palette.bg),
+						parse_cosmetic_hex(cosmetic->accent_hex, palette.accent));
+					return;
+				}
+			}
+		}
+		draw_card_back(list, resources, rect, palette, back_id, &this->session_->assets);
+	}
+
 	void BoosterOpenState::draw_sealed(
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources) const
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::Colour theme = this->pack_theme_colour();
 		const float bob = this->session_->save.reduce_motion
 			? 0.0f
@@ -885,11 +1011,14 @@ namespace manaclub::game
 		const world::BoosterPull& pull,
 		const rules::CardDef* def) const
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
+		const bool is_foiled = world::is_card_foiled(this->session_->save, pull.card_id);
+		const bool is_rare = (pull.rarity == rules::CardRarity::rare);
 		const labrador::Colour rar_colour = rarity_colour(pull.rarity, palette);
 		const labrador::Colour accent = (def != nullptr)
 			? card_accent_colour(*def, palette)
 			: rar_colour;
+		const labrador::Colour frame_border = is_foiled ? palette.accent : rar_colour;
 
 		const float t = std::clamp(this->reveal_anim_, 0.0f, 1.0f);
 		const float scale = (t < 1.0f) ? (0.76f + 0.24f * ease_out_back(t)) : 1.0f;
@@ -899,11 +1028,11 @@ namespace manaclub::game
 		const float h = spotlight_rect.height * scale;
 		const labrador::RectangleF card(cx - w * 0.5f, cy - h * 0.5f, w, h);
 
-		// Rarity aura halo.
-		if (pull.rarity == rules::CardRarity::rare || pull.rarity == rules::CardRarity::uncommon)
+		// Rarity / foil aura halo.
+		if (is_foiled || is_rare || pull.rarity == rules::CardRarity::uncommon)
 		{
-			const float halo_pad = (pull.rarity == rules::CardRarity::rare) ? 6.0f : 4.0f;
-			const float halo_alpha = (pull.rarity == rules::CardRarity::rare)
+			const float halo_pad = (is_foiled || is_rare) ? 6.0f : 4.0f;
+			const float halo_alpha = (is_foiled || is_rare)
 				? (this->session_->save.reduce_motion
 					? 0.34f
 					: (0.34f + 0.14f * std::sin(this->elapsed_time_ * 6.0f)))
@@ -912,13 +1041,17 @@ namespace manaclub::game
 				labrador::RectangleF(
 					card.x - halo_pad, card.y - halo_pad,
 					card.width + halo_pad * 2.0f, card.height + halo_pad * 2.0f),
-				rar_colour.premultiplied(halo_alpha));
+				frame_border.premultiplied(halo_alpha));
 		}
 
 		// During the earliest frames of pop-in, render clean expanding card shell.
 		if (t < 0.35f)
 		{
-			draw_panel(list, card, rar_colour, accent, 3.0f);
+			draw_panel(list, card, frame_border, accent, 3.0f);
+			if (is_foiled || is_rare)
+			{
+				draw_foil_shimmer(list, card, this->elapsed_time_, this->session_->save.reduce_motion);
+			}
 			const float flash = 1.0f - (t / 0.35f);
 			list.draw_rect(card, labrador::Colour::white.premultiplied(flash * 0.65f));
 			return;
@@ -927,7 +1060,7 @@ namespace manaclub::game
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
 
-		draw_panel(list, spotlight_rect, rar_colour, palette.panel, 2.5f);
+		draw_panel(list, spotlight_rect, frame_border, palette.panel, 2.5f);
 
 		if (def == nullptr)
 		{
@@ -1051,13 +1184,21 @@ namespace manaclub::game
 			}
 		}
 
-		// Footer: rarity label left, P/T right.
+		// Footer: rarity label left, optional FOIL pill, P/T right.
 		draw_ui_text(
 			list,
 			small_font,
 			rarity_label(def->rarity),
 			labrador::Vector2F(std::floor(spotlight_rect.x + 10.0f), std::floor(spotlight_rect.y + 206.0f)),
 			rar_colour);
+
+		if (is_foiled)
+		{
+			const labrador::RectangleF foil_pill(
+				spotlight_rect.x + 68.0f, spotlight_rect.y + 204.0f, 34.0f, 13.0f);
+			draw_panel(list, foil_pill, palette.accent, palette.bg, 1.0f);
+			draw_centered_text(list, resources, small_font, foil_pill, "FOIL", palette.accent);
+		}
 
 		if (def->type == rules::CardType::creature)
 		{
@@ -1070,10 +1211,24 @@ namespace manaclub::game
 				palette.accent);
 		}
 
-		// Brief white pop flash settling over the card + rare foil shimmer.
-		if (def->rarity == rules::CardRarity::rare)
+		// Brief white pop flash settling over the card + foil shimmer on reveals.
+		if (is_foiled)
 		{
 			draw_foil_shimmer(list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion);
+			if (!this->session_->save.reduce_motion)
+			{
+				draw_foil_shimmer(
+					list, spotlight_rect, this->elapsed_time_ + 1.6f, false);
+			}
+		}
+		else if (is_rare)
+		{
+			draw_foil_shimmer(list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion);
+		}
+		else if (t < 0.92f)
+		{
+			// Crisp one-shot foil sheen sweeping across newly revealed commons/uncommons.
+			draw_foil_shimmer(list, spotlight_rect, t * 3.0f, this->session_->save.reduce_motion);
 		}
 		if (t < 0.72f)
 		{
@@ -1086,34 +1241,24 @@ namespace manaclub::game
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources) const
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
 
 		if (this->revealed_count_ == 0)
 		{
-			// Ornate face-down card back before first flip.
+			// Equipped custom card back (sprite or hex-tinted procedural fallback) before first flip.
 			const float bob = this->session_->save.reduce_motion
 				? 0.0f
 				: std::round(std::sin(this->elapsed_time_ * 3.0f) * 3.0f);
 			const labrador::RectangleF back(
 				spotlight_rect.x, spotlight_rect.y + bob,
 				spotlight_rect.width, spotlight_rect.height);
-			draw_panel(list, back, palette.accent, palette.panel, 2.5f);
-			draw_panel(
-				list,
-				labrador::RectangleF(back.x + 10.0f, back.y + 10.0f, back.width - 20.0f, back.height - 20.0f),
-				palette.border, palette.bg, 1.5f);
-			const float cx = back.x + back.width * 0.5f;
-			const float cy = back.y + back.height * 0.5f;
-			const std::array<labrador::Vector2F, 4> diamond = {{
-				labrador::Vector2F(cx, cy - 36.0f),
-				labrador::Vector2F(cx + 30.0f, cy),
-				labrador::Vector2F(cx, cy + 36.0f),
-				labrador::Vector2F(cx - 30.0f, cy),
-			}};
-			list.draw_polygon(diamond, this->pack_theme_colour());
-			draw_centered_text(list, resources, mono_font, back, "?", palette.accent);
+			list.draw_rect(
+				labrador::RectangleF(back.x + 4.0f, back.y + 6.0f, back.width, back.height),
+				labrador::Colour::black.premultiplied(0.45f));
+			this->draw_equipped_card_back(list, resources, back, palette);
+			draw_foil_shimmer(list, back, this->elapsed_time_ * 0.7f, this->session_->save.reduce_motion);
 
 			draw_centered_text(
 				list, resources, mono_font, reveal_pill_rect,
@@ -1136,8 +1281,12 @@ namespace manaclub::game
 			}
 			else if (pull.converted_to_currency)
 			{
-				const std::string refund_text = "+" + std::to_string(pull.refund_currency) +
+				std::string refund_text = "+" + std::to_string(pull.refund_currency) +
 					" " + this->session_->pack.currency_name;
+				if (pull.refund_shards > 0)
+				{
+					refund_text += " +" + std::to_string(pull.refund_shards) + " Shards";
+				}
 				draw_panel(list, reveal_pill_rect, palette.text, palette.success, 1.5f);
 				draw_centered_text(
 					list, resources, small_font, reveal_pill_rect,
@@ -1181,14 +1330,14 @@ namespace manaclub::game
 			const labrador::RectangleF slot_rect = mini_slot_rect(i, strip_count);
 			if (pull_idx >= this->revealed_count_)
 			{
-				draw_panel(list, slot_rect, palette.panel_alt, palette.bg, 1.5f);
-				draw_centered_text(list, resources, small_font, slot_rect, "?", palette.text_muted);
+				this->draw_equipped_card_back(list, resources, slot_rect, palette);
 			}
 			else
 			{
 				const world::BoosterPull& pull = this->result_.pulls[pull_idx];
 				const rules::CardDef* def = this->find_pull_card(pull_idx);
 				const bool current = (pull_idx + 1 == this->revealed_count_);
+				const bool slot_foiled = world::is_card_foiled(this->session_->save, pull.card_id);
 				const labrador::Colour rar = rarity_colour(pull.rarity, palette);
 				const labrador::Colour strip_accent = (def != nullptr)
 					? card_accent_colour(*def, palette)
@@ -1196,7 +1345,7 @@ namespace manaclub::game
 
 				draw_panel(
 					list, slot_rect,
-					current ? palette.accent : rar,
+					(current || slot_foiled) ? palette.accent : rar,
 					palette.panel,
 					current ? 2.0f : 1.5f);
 				list.draw_rect(
@@ -1215,6 +1364,13 @@ namespace manaclub::game
 						labrador::RectangleF(slot_rect.x, slot_rect.y + 30.0f, slot_rect.width, 13.0f),
 						tag,
 						pull.is_new ? palette.accent : palette.success);
+				}
+				if (slot_foiled || pull.rarity == rules::CardRarity::rare)
+				{
+					draw_foil_shimmer(
+						list, slot_rect,
+						this->elapsed_time_ + static_cast<float>(i) * 0.35f,
+						this->session_->save.reduce_motion);
 				}
 			}
 		}
@@ -1258,7 +1414,7 @@ namespace manaclub::game
 		labrador::DrawList& list,
 		const labrador::RenderResources& resources) const
 	{
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;
 
@@ -1283,6 +1439,7 @@ namespace manaclub::game
 				const std::size_t pull_idx = start_idx + slot;
 				const world::BoosterPull& pull = this->result_.pulls[pull_idx];
 				const rules::CardDef* def = this->find_pull_card(pull_idx);
+				const bool is_foiled = world::is_card_foiled(this->session_->save, pull.card_id);
 				const labrador::RectangleF card = summary_card_rect(slot, page_items);
 
 				if (def != nullptr)
@@ -1290,13 +1447,20 @@ namespace manaclub::game
 					draw_hand_card_tile(
 						list, resources, small_font, card, *def, palette,
 						pull.rarity == rules::CardRarity::uncommon,
-						pull.rarity == rules::CardRarity::rare,
+						pull.rarity == rules::CardRarity::rare || is_foiled,
 						&this->session_->assets);
-					if (pull.rarity == rules::CardRarity::rare)
+					if (pull.rarity == rules::CardRarity::rare || is_foiled)
 					{
 						draw_foil_shimmer(list, card,
 							this->elapsed_time_ + static_cast<float>(slot) * 0.45f,
 							this->session_->save.reduce_motion);
+					}
+					if (is_foiled)
+					{
+						const labrador::RectangleF foil_tag(
+							card.x + card.width - 28.0f, card.y + card.height - 13.0f, 26.0f, 11.0f);
+						draw_panel(list, foil_tag, palette.accent, palette.bg, 1.0f);
+						draw_centered_text(list, resources, small_font, foil_tag, "FOIL", palette.accent);
 					}
 				}
 				else
@@ -1315,8 +1479,9 @@ namespace manaclub::game
 				}
 				else if (pull.converted_to_currency)
 				{
-					const std::string refund_text = "+" + std::to_string(pull.refund_currency) +
-						" " + this->session_->pack.currency_name;
+					const std::string refund_text = pull.refund_shards > 0
+						? ("+" + std::to_string(pull.refund_currency) + "/+" + std::to_string(pull.refund_shards) + "S")
+						: ("+" + std::to_string(pull.refund_currency) + " " + this->session_->pack.currency_name);
 					list.draw_rect(pill, palette.success);
 					draw_centered_text(
 						list, resources, small_font, pill,
@@ -1344,13 +1509,27 @@ namespace manaclub::game
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (this->result_.total_refund > 0)
+		if (this->result_.total_refund > 0 || this->result_.total_refund_shards > 0)
 		{
 			const labrador::RectangleF r_banner = offset_rect_y(refund_banner_rect, eh);
 			draw_panel(list, r_banner, palette.success, palette.panel_alt, 1.5f);
-			const std::string refund_line =
-				"Duplicates refunded: +" + std::to_string(this->result_.total_refund) +
-				" " + this->session_->pack.currency_name;
+			std::string refund_line;
+			if (this->result_.total_refund > 0 && this->result_.total_refund_shards > 0)
+			{
+				refund_line = "Refund: +" + std::to_string(this->result_.total_refund) +
+					" " + this->session_->pack.currency_name +
+					" +" + std::to_string(this->result_.total_refund_shards) + " Shards";
+			}
+			else if (this->result_.total_refund > 0)
+			{
+				refund_line = "Duplicates refunded: +" + std::to_string(this->result_.total_refund) +
+					" " + this->session_->pack.currency_name;
+			}
+			else
+			{
+				refund_line = "Duplicates refunded: +" + std::to_string(this->result_.total_refund_shards) +
+					" Shards";
+			}
 			draw_centered_text(
 				list, resources, small_font, r_banner,
 				truncate_text(resources, small_font, refund_line, r_banner.width - 12.0f),
@@ -1415,7 +1594,7 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const labrador::FontHandle title_font = this->session_->title_font;
 		const labrador::FontHandle mono_font = this->session_->mono_font;
 		const labrador::FontHandle small_font = this->session_->small_font;

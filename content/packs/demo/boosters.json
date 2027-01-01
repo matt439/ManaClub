@@ -23,10 +23,21 @@
       ]
     },
     {
+      "id": "spire_pack",
+      "name": "Aether Tempest Pack",
+      "price": 130,
+      "required_badges": 2,
+      "slots": [
+        { "rarity": "common", "count": 3, "colors": ["U", "R"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["U", "R"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["U", "R"], "allow_colorless": true, "allow_dual_lands": true }
+      ]
+    },
+    {
       "id": "dusk_pack",
       "name": "Dusk & Grove Pack",
       "price": 140,
-      "required_badges": 2,
+      "required_badges": 1,
       "slots": [
         { "rarity": "common", "count": 3, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
         { "rarity": "uncommon", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
@@ -53,6 +64,17 @@
         { "rarity": "common", "count": 3, "colors": ["R", "W", "G"], "allow_colorless": true, "allow_dual_lands": true },
         { "rarity": "uncommon", "count": 1, "colors": ["R", "W", "G"], "allow_colorless": true, "allow_dual_lands": true },
         { "rarity": "rare", "count": 1, "colors": ["R", "W", "G"], "allow_colorless": true, "allow_dual_lands": true }
+      ]
+    },
+    {
+      "id": "citadel_pack",
+      "name": "Citadel Crown Pack",
+      "price": 200,
+      "required_badges": 5,
+      "slots": [
+        { "rarity": "common", "count": 3, "colors": ["W", "U", "B"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["W", "U", "B"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["W", "U", "B"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     }
   ]

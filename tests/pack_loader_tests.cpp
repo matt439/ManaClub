@@ -1520,7 +1520,7 @@ TEST_CASE("All 22 demo decks complete headless veteran AI-vs-AI soak cleanly")
 	}
 }
 
-TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 18 lethal puzzles solve against master AI")
+TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 26 lethal puzzles solve against master AI")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const rules::CardCatalog catalog(pack.cards);
@@ -1593,8 +1593,8 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 18 lethal puzzle
 	CHECK(has_drain);
 	CHECK(has_fetch);
 
-	// 2) Verify exactly 12 puzzles (4 easy, 4 medium, 4 hard).
-	REQUIRE(pack.puzzles.size() == 18);
+	// 2) Verify all 26 demo puzzles (8 easy, 9 medium, 9 hard) with progressive hints and par_actions.
+	REQUIRE(pack.puzzles.size() == 26);
 	int easy_count = 0;
 	int medium_count = 0;
 	int hard_count = 0;
@@ -1609,10 +1609,12 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 18 lethal puzzle
 		CHECK(p.turn_limit <= 3);
 		CHECK_FALSE(p.description.empty());
 		CHECK_FALSE(p.hint.empty());
+		CHECK_FALSE(p.hints.empty());
+		CHECK(p.par_actions >= 1);
 	}
-	CHECK(easy_count == 6);
-	CHECK(medium_count == 6);
-	CHECK(hard_count == 6);
+	CHECK(easy_count == 8);
+	CHECK(medium_count == 9);
+	CHECK(hard_count == 9);
 
 	// Helper lambdas for replaying exact legal human moves vs master AI.
 	auto find_hand_idx = [](const rules::MatchState& m, int player, std::string_view card_id) -> std::size_t
@@ -2060,6 +2062,240 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 18 lethal puzzle
 			attack_with_all(m, tier);
 			finish_combat_and_settle(m, tier);
 		}
+		else if (p.id == "pz_easy_equip_swap")
+		{
+			const int guard_id = find_perm_id(m, 0, "demo_ward_guard");
+			const int blade_id = find_perm_id(m, 0, "demo_iron_blade");
+			const int cloak_id = find_perm_id(m, 0, "demo_wind_cloak");
+			REQUIRE(rules::can_activate_equip(m, catalog, 0, blade_id, guard_id));
+			REQUIRE(rules::activate_equip(m, catalog, 0, blade_id, guard_id));
+			resolve_stack(m, tier);
+			REQUIRE(rules::can_activate_equip(m, catalog, 0, cloak_id, guard_id));
+			REQUIRE(rules::activate_equip(m, catalog, 0, cloak_id, guard_id));
+			resolve_stack(m, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_easy_damaged_counters")
+		{
+			const int opp_guard = find_perm_id(m, 1, "demo_ward_guard");
+			const int stag = find_perm_id(m, 0, "demo_grove_stag");
+			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::permanent, opp_guard }, {}, tier);
+			cast_and_resolve(m, "demo_briar_surge", { rules::TargetKind::permanent, stag }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_anthem_math")
+		{
+			cast_and_resolve(m, "demo_radiant_anthem", {}, {}, tier);
+			cast_and_resolve(m, "demo_banner_knight", {}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_med_scry_mill_lethal")
+		{
+			const std::size_t opt_idx = find_hand_idx(m, 0, "demo_aether_opt");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, opt_idx));
+			REQUIRE(rules::cast_spell(m, catalog, 0, opt_idx));
+			int guard = 0;
+			while (!rules::needs_scry_choice(m) && !rules::match_over(m) && guard < 100)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::needs_scry_choice(m)) break;
+				if (!m.stack.empty() && m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(rules::needs_scry_choice(m));
+			// Scry Island to bottom (true), keep Tome Erosion on top (false).
+			bool kept_mill = false;
+			while (rules::needs_scry_choice(m) && m.pending_scry->player == 0)
+			{
+				const bool is_mill = (!m.pending_scry->cards.empty() &&
+					m.pending_scry->cards.back() == "demo_chronicle_mill");
+				if (is_mill) kept_mill = true;
+				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, !is_mill));
+			}
+			REQUIRE(kept_mill);
+			resolve_stack(m, tier);
+			cast_and_resolve(m, "demo_chronicle_mill", {}, {}, tier);
+			cast_and_resolve(m, "demo_chronicle_mill", {}, {}, tier);
+			CHECK(m.players[1].library.empty());
+			// Pass turn so opponent loses attempting to draw on Turn 2.
+			guard = 0;
+			while (!rules::match_over(m) && m.turn_number <= p.turn_limit && guard < 200)
+			{
+				drain_opponent_ai(m, tier);
+				if (rules::match_over(m)) break;
+				if (rules::needs_attacker_declaration(m) && m.active_player == 0)
+				{
+					REQUIRE(rules::declare_attackers(m, catalog, 0, {}));
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+		}
+		else if (p.id == "pz_med_support_tempo")
+		{
+			const int anthem = find_perm_id(m, 1, "demo_radiant_anthem");
+			const int opp_guard = find_perm_id(m, 1, "demo_ward_guard");
+			cast_and_resolve(m, "demo_slag_crush", { rules::TargetKind::permanent, anthem }, {}, tier);
+			cast_and_resolve(m, "demo_gale_return", { rules::TargetKind::permanent, opp_guard }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_graveyard_reclaim")
+		{
+			int banish_gy_id = -1;
+			for (std::size_t i = 0; i < m.players[0].graveyard.size(); ++i)
+			{
+				if (m.players[0].graveyard[i] == "demo_banish_light")
+				{
+					banish_gy_id = (i < m.players[0].graveyard_ids.size())
+						? m.players[0].graveyard_ids[i]
+						: static_cast<int>(i);
+					break;
+				}
+			}
+			REQUIRE(banish_gy_id >= 0);
+			cast_and_resolve(m, "demo_dusk_reclaim", { rules::TargetKind::graveyard_card, banish_gy_id }, {}, tier);
+			const int golem = find_perm_id(m, 1, "demo_iron_golem");
+			cast_and_resolve(m, "demo_banish_light", { rules::TargetKind::permanent, golem }, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_hard_counter_combat")
+		{
+			REQUIRE(m.phase == rules::Phase::combat_attackers);
+			std::vector<int> attackers;
+			for (const auto& perm : m.battlefield)
+			{
+				if (rules::can_attack(m, perm, catalog))
+				{
+					attackers.push_back(perm.instance_id);
+				}
+			}
+			REQUIRE(attackers.size() == 2);
+			REQUIRE(rules::declare_attackers(m, catalog, 0, attackers));
+			int guard = 0;
+			bool countered = false;
+			while (!rules::match_over(m) && guard < 200)
+			{
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				if (!countered && !m.stack.empty() && m.stack.back().controller == 1 &&
+					m.stack.back().kind == rules::StackItemKind::spell)
+				{
+					const int spell_id = m.stack.back().stack_id;
+					const std::size_t halt_idx = find_hand_idx(m, 0, "demo_arcane_halt");
+					REQUIRE(rules::can_cast_card(m, catalog, 0, halt_idx));
+					REQUIRE(rules::cast_spell(m, catalog, 0, halt_idx, rules::Target{ rules::TargetKind::stack_item, spell_id }));
+					countered = true;
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+			CHECK(countered);
+		}
+		else if (p.id == "pz_hard_main2_flashback")
+		{
+			REQUIRE(m.phase == rules::Phase::main_2);
+			const std::size_t cyc_idx = find_hand_idx(m, 0, "demo_spark_cyclist");
+			REQUIRE(rules::can_cycle_card(m, catalog, 0, cyc_idx));
+			REQUIRE(rules::cycle_card(m, catalog, 0, cyc_idx));
+			const rules::Target face{ rules::TargetKind::player, 1 };
+			const std::size_t bolt_idx = find_hand_idx(m, 0, "demo_cinder_bolt");
+			REQUIRE(rules::can_cast_card(m, catalog, 0, bolt_idx));
+			REQUIRE(rules::cast_spell(m, catalog, 0, bolt_idx, face));
+			bool countered = false;
+			int guard = 0;
+			while (!rules::match_over(m) && m.turn_number < 3 && guard < 200)
+			{
+				if (rules::needs_attacker_declaration(m) && m.active_player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				if (rules::needs_blocker_declaration(m))
+				{
+					REQUIRE(rules::declare_blockers(m, catalog, 0, {}));
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 1)
+				{
+					REQUIRE(rules::step_ai(m, catalog, 1, nullptr, tier));
+					++guard;
+					continue;
+				}
+				if (!countered && !m.stack.empty() && m.stack.back().controller == 1 &&
+					m.stack.back().kind == rules::StackItemKind::spell)
+				{
+					const int spell_id = m.stack.back().stack_id;
+					const std::size_t choice_idx = find_hand_idx(m, 0, "demo_tide_choice");
+					REQUIRE(rules::can_cast_card(m, catalog, 0, choice_idx));
+					rules::CastOptions opts;
+					opts.chosen_mode = 2; // Counter spell
+					opts.target = { rules::TargetKind::stack_item, spell_id };
+					REQUIRE(rules::cast_spell(m, catalog, 0, choice_idx, opts));
+					countered = true;
+					++guard;
+					continue;
+				}
+				if (m.priority_player == 0)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, 0));
+				}
+				++guard;
+			}
+			REQUIRE(guard < 200);
+			REQUIRE(m.turn_number == 3);
+			CHECK(countered);
+			CHECK(m.players[1].life == 2);
+			pass_to_phase(m, rules::Phase::main_1, tier);
+			std::size_t gy_idx = 0;
+			bool found = false;
+			for (std::size_t i = 0; i < m.players[0].graveyard.size(); ++i)
+			{
+				if (m.players[0].graveyard[i] == "demo_ember_reprise")
+				{
+					gy_idx = i;
+					found = true;
+					break;
+				}
+			}
+			REQUIRE(found);
+			REQUIRE(rules::can_cast_flashback(m, catalog, 0, gy_idx));
+			rules::CastOptions fb_opts;
+			fb_opts.target = face;
+			REQUIRE(rules::cast_flashback(m, catalog, 0, gy_idx, fb_opts));
+			resolve_stack(m, tier);
+		}
 		else
 		{
 			FAIL("Unhandled puzzle id: " << p.id);
@@ -2075,7 +2311,7 @@ TEST_CASE("demo pack covers all v2.5 and v3.0 mechanics and all 18 lethal puzzle
 		++solved_count;
 	}
 
-	CHECK(solved_count == 18);
+	CHECK(solved_count == 26);
 }
 
 TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, and LimitedRunState losslessly")
@@ -2791,7 +3027,7 @@ TEST_CASE("pack loader parses additive cup_bgm, puzzle_bgm, and victory_bgm audi
 	CHECK(omitted_pack.audio.victory_bgm.empty());
 }
 
-TEST_CASE("demo booster coverage covers all 8 colorless cards and 10 dual lands with no arbitrage")
+TEST_CASE("demo booster coverage covers all 11 colorless cards and 10 dual lands with no arbitrage")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.singles_pricing.common == 40);
@@ -2862,7 +3098,7 @@ TEST_CASE("demo booster coverage covers all 8 colorless cards and 10 dual lands 
 			}
 		}
 	}
-	CHECK(colorless_count == 8);
+	CHECK(colorless_count == 11);
 	CHECK(dual_count == 10);
 	CHECK(basic_count == 5);
 

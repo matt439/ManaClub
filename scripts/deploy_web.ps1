@@ -145,7 +145,8 @@ try {
         }
     }
     # Require explicit cache/MIME safety headers for any lazily staged BGM files.
-    foreach ($lazyBgm in @("duel_bgm.ogg", "boss_bgm.ogg", "cup_bgm.ogg", "puzzle_bgm.ogg", "victory_bgm.ogg")) {
+    $lazyBgmFiles = @("duel_bgm.ogg", "boss_bgm.ogg", "cup_bgm.ogg", "puzzle_bgm.ogg", "victory_bgm.ogg")
+    foreach ($lazyBgm in $lazyBgmFiles) {
         if (Test-Path -LiteralPath (Join-Path $AssetsDir $lazyBgm) -PathType Leaf) {
             $route = "/$lazyBgm"
             if (-not $headerSections.ContainsKey($route)) {
@@ -161,32 +162,43 @@ try {
         }
     }
 
-    # 3. Verify exact sw.js content hash matching cmake/stamp_sw.cmake.
+    # 3. Verify exact sw.js content hash matching cmake/stamp_sw.cmake
+    #    (sorted case-sensitively by label, formatted as "<label> <sha256>\n",
+    #    including any staged lazy BGM .ogg files).
     $swPath = Join-Path $AssetsDir "sw.js"
     $swContent = Get-Content -LiteralPath $swPath -Raw -Encoding UTF8
     if ($swContent.Contains('CACHE_PREFIX + "v1"')) {
         throw "Service worker '$swPath' is unstamped (still contains 'CACHE_PREFIX + ""v1""'). Rebuild target 'ManaClub_web_dist' so ManaClub_stamp_sw runs."
     }
-    $swHashInputs = @(
-        (Join-Path $repoRoot "game/web/sw.js"),
-        (Join-Path $AssetsDir "index.html"),
-        (Join-Path $AssetsDir "shell.css"),
-        (Join-Path $AssetsDir "shell.js"),
-        (Join-Path $AssetsDir "ManaClub.js"),
-        (Join-Path $AssetsDir "ManaClub.wasm"),
-        (Join-Path $AssetsDir "ManaClub.data"),
-        (Join-Path $AssetsDir "manifest.webmanifest"),
-        (Join-Path $AssetsDir "icon-192.png"),
-        (Join-Path $AssetsDir "icon-512.png"),
-        (Join-Path $AssetsDir "apple-touch-icon.png")
-    )
+    $swHashMap = @{
+        "sw.js"                = (Join-Path $repoRoot "game/web/sw.js")
+        "index.html"           = (Join-Path $AssetsDir "index.html")
+        "shell.css"            = (Join-Path $AssetsDir "shell.css")
+        "shell.js"             = (Join-Path $AssetsDir "shell.js")
+        "ManaClub.js"          = (Join-Path $AssetsDir "ManaClub.js")
+        "ManaClub.wasm"        = (Join-Path $AssetsDir "ManaClub.wasm")
+        "ManaClub.data"        = (Join-Path $AssetsDir "ManaClub.data")
+        "manifest.webmanifest" = (Join-Path $AssetsDir "manifest.webmanifest")
+        "icon-192.png"         = (Join-Path $AssetsDir "icon-192.png")
+        "icon-512.png"         = (Join-Path $AssetsDir "icon-512.png")
+        "apple-touch-icon.png" = (Join-Path $AssetsDir "apple-touch-icon.png")
+    }
+    foreach ($lazyBgm in $lazyBgmFiles) {
+        $lazyBgmPath = Join-Path $AssetsDir $lazyBgm
+        if (Test-Path -LiteralPath $lazyBgmPath -PathType Leaf) {
+            $swHashMap[$lazyBgm] = $lazyBgmPath
+        }
+    }
+    [string[]]$swLabels = @($swHashMap.Keys)
+    [System.Array]::Sort($swLabels, [System.StringComparer]::Ordinal)
     $combinedHashes = ""
-    foreach ($hashFile in $swHashInputs) {
+    foreach ($label in $swLabels) {
+        $hashFile = $swHashMap[$label]
         if (-not (Test-Path -LiteralPath $hashFile -PathType Leaf)) {
             throw "Missing sw.js hash input file: $hashFile"
         }
         $fileHash = (Get-FileHash -LiteralPath $hashFile -Algorithm SHA256).Hash.ToLowerInvariant()
-        $combinedHashes += "$fileHash`n"
+        $combinedHashes += "$label $fileHash`n"
     }
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
@@ -217,8 +229,12 @@ try {
         if (-not $isValidCommit) {
             throw "Refusing non-DryRun deploy: BUILD.json commit='$commitStr' is not a 40-char git SHA."
         }
-        $headCommit = (& git rev-parse --verify HEAD).Trim().ToLowerInvariant()
-        if ($LASTEXITCODE -ne 0 -or $commitStr.ToLowerInvariant() -ne $headCommit) {
+        $headCommitRaw = & git rev-parse --verify HEAD
+        if ($LASTEXITCODE -ne 0 -or $null -eq $headCommitRaw -or [string]::IsNullOrWhiteSpace([string]$headCommitRaw)) {
+            throw "Refusing non-DryRun deploy: failed to resolve git HEAD commit via 'git rev-parse --verify HEAD'."
+        }
+        $headCommit = ([string]$headCommitRaw).Trim().ToLowerInvariant()
+        if ($commitStr.ToLowerInvariant() -ne $headCommit) {
             throw "Refusing non-DryRun deploy: BUILD.json commit='$commitStr' does not match HEAD '$headCommit'."
         }
         if ($buildInfo.build_type -ne "Release") {
@@ -324,7 +340,7 @@ try {
         $cfCommand = Get-Command cloudflare -ErrorAction SilentlyContinue
     }
     if ($null -eq $cfCommand) {
-        throw "Cloudflare CLI ('cf') was not found on PATH. Install it with: npm install --global cf"
+        throw "Cloudflare CLI ('cf') was not found on PATH. Install it with: npm install --global cf@1.3.0"
     }
 
     $deployArgs = @("deploy", $AssetsDir)

@@ -19,6 +19,12 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 using namespace manaclub;
 
 namespace
@@ -266,6 +272,121 @@ namespace
 })");
 	}
 
+	std::string make_unique_test_pack_id(std::string_view label)
+	{
+		static std::atomic<int> counter{ 0 };
+		const int seq = counter.fetch_add(1);
+#if defined(_WIN32)
+		const long pid = static_cast<long>(_getpid());
+#else
+		const long pid = static_cast<long>(getpid());
+#endif
+		return "t_" + std::string(label) + "_" + std::to_string(pid) + "_" + std::to_string(seq);
+	}
+
+	void remove_file_and_sidecars(const std::string& primary_utf8)
+	{
+		std::error_code ec;
+		std::filesystem::remove(labrador::path_from_utf8(primary_utf8), ec);
+		std::filesystem::remove(labrador::path_from_utf8(primary_utf8 + ".bak"), ec);
+		std::filesystem::remove(labrador::path_from_utf8(primary_utf8 + ".corrupt"), ec);
+	}
+
+	class ScopedCampaignSaveCleanup
+	{
+	public:
+		explicit ScopedCampaignSaveCleanup(std::string pack_id)
+			: pack_id_(std::move(pack_id))
+			, primary_path_(game::campaign_save_path(pack_id_))
+		{
+			remove_file_and_sidecars(primary_path_);
+		}
+
+		~ScopedCampaignSaveCleanup()
+		{
+			remove_file_and_sidecars(primary_path_);
+		}
+
+		ScopedCampaignSaveCleanup(const ScopedCampaignSaveCleanup&) = delete;
+		ScopedCampaignSaveCleanup& operator=(const ScopedCampaignSaveCleanup&) = delete;
+
+		const std::string& primary_path() const noexcept { return primary_path_; }
+
+	private:
+		std::string pack_id_;
+		std::string primary_path_;
+	};
+
+	class ScopedResumeSnapshotCleanup
+	{
+	public:
+		explicit ScopedResumeSnapshotCleanup(std::string pack_id)
+			: pack_id_(std::move(pack_id))
+			, primary_path_(game::resume_snapshot_path(pack_id_))
+		{
+			remove_file_and_sidecars(primary_path_);
+		}
+
+		~ScopedResumeSnapshotCleanup()
+		{
+			remove_file_and_sidecars(primary_path_);
+		}
+
+		ScopedResumeSnapshotCleanup(const ScopedResumeSnapshotCleanup&) = delete;
+		ScopedResumeSnapshotCleanup& operator=(const ScopedResumeSnapshotCleanup&) = delete;
+
+		const std::string& primary_path() const noexcept { return primary_path_; }
+
+	private:
+		std::string pack_id_;
+		std::string primary_path_;
+	};
+
+	int pending_actor(const rules::MatchState& match) noexcept
+	{
+		if (match.phase == rules::Phase::mulligan)
+		{
+			return (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
+		}
+		if (rules::needs_scry_choice(match))
+		{
+			return match.pending_scry()->player;
+		}
+		if (rules::needs_forced_discard(match))
+		{
+			return match.pending_discard()->player;
+		}
+		if (rules::needs_forced_sacrifice(match))
+		{
+			return match.pending_sacrifice()->player;
+		}
+		if (rules::needs_land_fetch(match))
+		{
+			return match.pending_land_fetch()->player;
+		}
+		if (rules::needs_trigger_target(match))
+		{
+			return match.pending_triggers.front().controller;
+		}
+		if (rules::needs_attacker_declaration(match))
+		{
+			return match.active_player;
+		}
+		if (rules::needs_blocker_declaration(match))
+		{
+			return 1 - match.active_player;
+		}
+		if (rules::needs_blocker_order(match))
+		{
+			return match.active_player;
+		}
+		if (rules::needs_cleanup_discard(match))
+		{
+			return match.active_player;
+		}
+		return match.priority_player;
+	}
+
 	void check_pack_and_starters(const std::filesystem::path& pack_dir)
 	{
 		const world::PackData pack = game::load_pack_from_directory(pack_dir.string());
@@ -296,31 +417,7 @@ namespace
 		int steps = 0;
 		while (!rules::match_over(match) && steps < 4000 && match.turn_number <= 200)
 		{
-			int actor = 0;
-			if (match.phase == rules::Phase::mulligan)
-			{
-				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
-			}
-			else if (rules::needs_trigger_target(match))
-			{
-				actor = match.pending_triggers.front().controller;
-			}
-			else if (rules::needs_attacker_declaration(match))
-			{
-				actor = match.active_player;
-			}
-			else if (rules::needs_blocker_declaration(match))
-			{
-				actor = 1 - match.active_player;
-			}
-			else if (rules::needs_cleanup_discard(match))
-			{
-				actor = match.active_player;
-			}
-			else
-			{
-				actor = match.priority_player;
-			}
+			const int actor = pending_actor(match);
 			REQUIRE(rules::step_ai(match, catalog, actor));
 			++steps;
 		}
@@ -378,8 +475,30 @@ TEST_CASE("built-in demo pack covers all v1-v1.4 keywords and effects and finish
 		case rules::EffectKind::create_tokens: has_create_tokens = true; break;
 		case rules::EffectKind::exile_creature: has_exile = true; break;
 		case rules::EffectKind::counter_spell: has_counter = true; break;
-		case rules::EffectKind::add_plus_counters: break;
-		case rules::EffectKind::none: break;
+		case rules::EffectKind::add_plus_counters:
+		case rules::EffectKind::deal_damage_all:
+		case rules::EffectKind::destroy_all_creatures:
+		case rules::EffectKind::bounce_creature:
+		case rules::EffectKind::destroy_support:
+		case rules::EffectKind::scry:
+		case rules::EffectKind::mill:
+		case rules::EffectKind::discard_opponent:
+		case rules::EffectKind::reanimate_creature:
+		case rules::EffectKind::return_from_graveyard:
+		case rules::EffectKind::add_mana:
+		case rules::EffectKind::fight:
+		case rules::EffectKind::opponent_sacrifices:
+		case rules::EffectKind::drain_life:
+		case rules::EffectKind::fetch_basic_land:
+		case rules::EffectKind::create_token_copy:
+		case rules::EffectKind::prevent_combat_damage:
+		case rules::EffectKind::add_shield_counters:
+		case rules::EffectKind::add_minus_counters:
+		case rules::EffectKind::add_keyword_counter:
+		case rules::EffectKind::add_stun_counters:
+		case rules::EffectKind::add_charge_counters:
+		case rules::EffectKind::none:
+			break;
 		}
 	}
 	CHECK(seen_keywords.has(rules::Keyword::flying));
@@ -774,8 +893,8 @@ TEST_CASE("campaign save v1 parses and migrates cleanly to v2 via sanitize_save"
 
 TEST_CASE("campaign_save_exists and delete_campaign_save manage save file lifecycle")
 {
-	const std::string temp_pack_id = "manaclub_unit_test_save_io_temp";
-	game::delete_campaign_save(temp_pack_id);
+	const std::string temp_pack_id = make_unique_test_pack_id("save");
+	ScopedCampaignSaveCleanup cleanup(temp_pack_id);
 	CHECK_FALSE(game::campaign_save_exists(temp_pack_id));
 
 	world::CampaignSave save;
@@ -1388,7 +1507,7 @@ TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers st
 })");
 		root.write_file("packs/not_a_pack/readme.txt", "ignore me");
 
-		const auto packs = game::discover_staged_packs(root.path().string());
+		const auto packs = game::discover_staged_packs(root.path().string(), "", false);
 		REQUIRE(packs.size() == 2);
 		CHECK(packs[0].id == "alpha");
 		CHECK(packs[0].display_name == "Alpha Pack");
@@ -1400,7 +1519,7 @@ TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers st
 TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-	REQUIRE(pack.decks.size() >= 22);
+	REQUIRE(pack.decks.size() == 37);
 	const rules::CardCatalog catalog(pack.cards);
 
 	auto count_non_token_cards = [&catalog](const rules::MatchState& m) -> int
@@ -1470,47 +1589,7 @@ TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 		constexpr int max_steps = 4000;
 		while (!rules::match_over(match) && steps < max_steps)
 		{
-			int actor = -1;
-			if (match.phase == rules::Phase::mulligan)
-			{
-				actor = (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
-			}
-			else if (rules::needs_scry_choice(match))
-			{
-				actor = match.pending_scry()->player;
-			}
-			else if (rules::needs_forced_discard(match))
-			{
-				actor = match.pending_discard()->player;
-			}
-			else if (rules::needs_forced_sacrifice(match))
-			{
-				actor = match.pending_sacrifice()->player;
-			}
-			else if (rules::needs_land_fetch(match))
-			{
-				actor = match.pending_land_fetch()->player;
-			}
-			else if (rules::needs_trigger_target(match))
-			{
-				actor = match.pending_triggers.front().controller;
-			}
-			else if (rules::needs_attacker_declaration(match))
-			{
-				actor = match.active_player;
-			}
-			else if (rules::needs_blocker_declaration(match))
-			{
-				actor = 1 - match.active_player;
-			}
-			else if (rules::needs_cleanup_discard(match))
-			{
-				actor = match.active_player;
-			}
-			else
-			{
-				actor = match.priority_player;
-			}
+			const int actor = pending_actor(match);
 			REQUIRE(rules::step_ai(match, catalog, actor, nullptr, rules::AiDifficulty::veteran));
 			CHECK(count_non_token_cards(match) == expected_total);
 			++steps;
@@ -1731,6 +1810,16 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		REQUIRE(guard < 200);
 	};
 
+	int actions_taken = 0;
+	const rules::MatchState* tracked_puzzle_match = nullptr;
+	auto record_action = [&](const rules::MatchState& m)
+	{
+		if (&m == tracked_puzzle_match)
+		{
+			++actions_taken;
+		}
+	};
+
 	auto resolve_stack = [&](rules::MatchState& m, rules::AiDifficulty tier,
 		rules::Target default_player_trigger_target = {})
 	{
@@ -1748,6 +1837,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 				if (default_player_trigger_target.kind != rules::TargetKind::none)
 				{
 					REQUIRE(rules::choose_trigger_target(m, catalog, 0, default_player_trigger_target));
+					record_action(m);
 					++guard;
 					continue;
 				}
@@ -1756,10 +1846,14 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			if (rules::needs_scry_choice(m) && m.pending_scry()->player == 0)
 			{
 				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, false));
+				record_action(m);
 			}
 			else if (rules::needs_land_fetch(m) && m.pending_land_fetch()->player == 0)
 			{
 				REQUIRE(rules::resolve_land_fetch(m, catalog, 0, m.pending_land_fetch()->available_colors.front()));
+				// Note: demo/puzzles.json par_actions (e.g. pz_hard_fetch_prowess and
+				// pz_hard_landfall_cascade, both par=6) excludes the sub-choice of
+				// resolve_land_fetch after casting a fetch spell.
 			}
 			else if (!m.stack.empty() && m.priority_player == 0)
 			{
@@ -1798,6 +1892,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		}
 		REQUIRE_FALSE(attackers.empty());
 		REQUIRE(rules::declare_attackers(m, catalog, 0, attackers));
+		record_action(m);
 		drain_opponent_ai(m, tier);
 	};
 
@@ -1815,6 +1910,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		const std::size_t idx = find_hand_idx(m, 0, card_id);
 		REQUIRE(rules::can_cast_card(m, catalog, 0, idx));
 		REQUIRE(rules::cast_spell(m, catalog, 0, idx, primary, secondary));
+		record_action(m);
 		resolve_stack(m, tier, default_player_trigger_target);
 	};
 
@@ -1844,6 +1940,8 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 	{
 		INFO("Puzzle: " << p.id << " (" << p.title << ")");
 		rules::MatchState m = rules::create_puzzle_match(world::to_rules_puzzle_spec(p));
+		actions_taken = 0;
+		tracked_puzzle_match = &m;
 		const rules::AiDifficulty tier = p.opponent_ai_tier;
 
 		if (p.id == "pz_easy_double_strike")
@@ -1910,6 +2008,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			const std::size_t hunter_idx = find_hand_idx(m, 0, "demo_briar_hunter");
 			REQUIRE(rules::can_cast_card(m, catalog, 0, hunter_idx));
 			REQUIRE(rules::cast_spell(m, catalog, 0, hunter_idx));
+			record_action(m);
 			// Resolve hunter onto battlefield, then choose Ward Guard for its ETB fight trigger.
 			int guard = 0;
 			while (!rules::needs_trigger_target(m) && !rules::match_over(m) && guard < 100)
@@ -1921,6 +2020,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			}
 			REQUIRE(rules::needs_trigger_target(m));
 			REQUIRE(rules::choose_trigger_target(m, catalog, 0, { rules::TargetKind::permanent, ward_guard }));
+			record_action(m);
 			resolve_stack(m, tier);
 			cast_and_resolve(m, "demo_briar_surge", { rules::TargetKind::permanent, charger }, {}, tier);
 			attack_with_all(m, tier);
@@ -1972,6 +2072,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			opts.chosen_mode = 2; // Tap Threat
 			opts.target = { rules::TargetKind::permanent, wall };
 			REQUIRE(rules::cast_spell(m, catalog, 0, idx, opts));
+			record_action(m);
 			resolve_stack(m, tier);
 			attack_with_all(m, tier);
 			finish_combat_and_settle(m, tier);
@@ -1997,6 +2098,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			rules::CastOptions opts;
 			opts.target = face;
 			REQUIRE(rules::cast_flashback(m, catalog, 0, gy_idx, opts));
+			record_action(m);
 			resolve_stack(m, tier);
 			// Flashback invariant: card must be exiled, not left in graveyard.
 			CHECK(std::find(m.players[0].exile.begin(), m.players[0].exile.end(), "demo_ember_reprise") != m.players[0].exile.end());
@@ -2006,6 +2108,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			const std::size_t cyc_idx = find_hand_idx(m, 0, "demo_spark_cyclist");
 			REQUIRE(rules::can_cycle_card(m, catalog, 0, cyc_idx));
 			REQUIRE(rules::cycle_card(m, catalog, 0, cyc_idx));
+			record_action(m);
 			cast_and_resolve(m, "demo_cinder_bolt", { rules::TargetKind::player, 1 }, {}, tier);
 		}
 		else if (p.id == "pz_med_x_burn")
@@ -2019,6 +2122,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			opts.chosen_x = 3;
 			opts.target = face;
 			REQUIRE(rules::cast_spell(m, catalog, 0, burst_idx, opts));
+			record_action(m);
 			resolve_stack(m, tier, face);
 		}
 		else if (p.id == "pz_hard_sacrifice_chain")
@@ -2030,6 +2134,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			rules::CastOptions b_opts;
 			b_opts.additional_cost_perm_id = imp;
 			REQUIRE(rules::cast_spell(m, catalog, 0, bargain_idx, b_opts));
+			record_action(m);
 			resolve_stack(m, tier, face);
 			const std::size_t gamble_idx = find_hand_idx(m, 0, "demo_wild_gamble");
 			REQUIRE(rules::can_cast_card(m, catalog, 0, gamble_idx));
@@ -2038,6 +2143,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			g_opts.target = face;
 			g_opts.additional_cost_hand_index = disc_idx;
 			REQUIRE(rules::cast_spell(m, catalog, 0, gamble_idx, g_opts));
+			record_action(m);
 			resolve_stack(m, tier, face);
 		}
 		else if (p.id == "pz_hard_saga_finish")
@@ -2078,9 +2184,11 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			const int cloak_id = find_perm_id(m, 0, "demo_wind_cloak");
 			REQUIRE(rules::can_activate_equip(m, catalog, 0, blade_id, guard_id));
 			REQUIRE(rules::activate_equip(m, catalog, 0, blade_id, guard_id));
+			record_action(m);
 			resolve_stack(m, tier);
 			REQUIRE(rules::can_activate_equip(m, catalog, 0, cloak_id, guard_id));
 			REQUIRE(rules::activate_equip(m, catalog, 0, cloak_id, guard_id));
+			record_action(m);
 			resolve_stack(m, tier);
 			attack_with_all(m, tier);
 			finish_combat_and_settle(m, tier);
@@ -2106,6 +2214,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			const std::size_t opt_idx = find_hand_idx(m, 0, "demo_aether_opt");
 			REQUIRE(rules::can_cast_card(m, catalog, 0, opt_idx));
 			REQUIRE(rules::cast_spell(m, catalog, 0, opt_idx));
+			record_action(m);
 			int guard = 0;
 			while (!rules::needs_scry_choice(m) && !rules::match_over(m) && guard < 100)
 			{
@@ -2126,6 +2235,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 					m.pending_scry()->cards.back() == "demo_chronicle_mill");
 				if (is_mill) kept_mill = true;
 				REQUIRE(rules::resolve_scry_choice(m, catalog, 0, !is_mill));
+				record_action(m);
 			}
 			REQUIRE(kept_mill);
 			resolve_stack(m, tier);
@@ -2194,6 +2304,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			}
 			REQUIRE(attackers.size() == 2);
 			REQUIRE(rules::declare_attackers(m, catalog, 0, attackers));
+			record_action(m);
 			int guard = 0;
 			bool countered = false;
 			while (!rules::match_over(m) && guard < 200)
@@ -2217,6 +2328,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 					const std::size_t halt_idx = find_hand_idx(m, 0, "demo_arcane_halt");
 					REQUIRE(rules::can_cast_card(m, catalog, 0, halt_idx));
 					REQUIRE(rules::cast_spell(m, catalog, 0, halt_idx, rules::Target{ rules::TargetKind::stack_item, spell_id }));
+					record_action(m);
 					countered = true;
 					++guard;
 					continue;
@@ -2236,10 +2348,12 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			const std::size_t cyc_idx = find_hand_idx(m, 0, "demo_spark_cyclist");
 			REQUIRE(rules::can_cycle_card(m, catalog, 0, cyc_idx));
 			REQUIRE(rules::cycle_card(m, catalog, 0, cyc_idx));
+			record_action(m);
 			const rules::Target face{ rules::TargetKind::player, 1 };
 			const std::size_t bolt_idx = find_hand_idx(m, 0, "demo_cinder_bolt");
 			REQUIRE(rules::can_cast_card(m, catalog, 0, bolt_idx));
 			REQUIRE(rules::cast_spell(m, catalog, 0, bolt_idx, face));
+			record_action(m);
 			bool countered = false;
 			int guard = 0;
 			while (!rules::match_over(m) && m.turn_number < 3 && guard < 200)
@@ -2272,6 +2386,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 					opts.chosen_mode = 2; // Counter spell
 					opts.target = { rules::TargetKind::stack_item, spell_id };
 					REQUIRE(rules::cast_spell(m, catalog, 0, choice_idx, opts));
+					record_action(m);
 					countered = true;
 					++guard;
 					continue;
@@ -2303,6 +2418,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			rules::CastOptions fb_opts;
 			fb_opts.target = face;
 			REQUIRE(rules::cast_flashback(m, catalog, 0, gy_idx, fb_opts));
+			record_action(m);
 			resolve_stack(m, tier);
 		}
 		else if (p.id == "pz_easy_blockers_tempo")
@@ -2385,6 +2501,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			REQUIRE(mountain_def != nullptr);
 			REQUIRE(rules::can_play_land(m, catalog, 0, land_idx));
 			REQUIRE(rules::play_land(m, catalog, 0, land_idx, *mountain_def));
+			record_action(m);
 			resolve_stack(m, tier, face);
 			cast_and_resolve(m, "demo_wild_compass", {}, {}, tier, face);
 			cast_and_resolve(m, "demo_cinder_bolt", face, {}, tier, face);
@@ -2576,6 +2693,11 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			}
 			CHECK(m.turn_number <= p.turn_limit);
 		}
+		CAPTURE(actions_taken);
+		CAPTURE(p.par_actions);
+		CHECK(actions_taken > 0);
+		CHECK(actions_taken <= p.par_actions);
+		tracked_puzzle_match = nullptr;
 		++solved_count;
 	}
 
@@ -2960,6 +3082,17 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 
 	// Round-trip each remaining PendingChoice variant individually (exclusive std::variant).
 	{
+		game::ResumeSnapshot disc_snap = snap;
+		disc_snap.match_state->set_pending_choice(rules::PendingDiscard{ 1, 2 });
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
+			game::serialize_resume_snapshot(disc_snap), "test_resume_disc.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		const rules::PendingDiscard* rt_disc = rt.match_state->pending_discard();
+		REQUIRE(rt_disc != nullptr);
+		CHECK(rt_disc->player == 1);
+		CHECK(rt_disc->remaining == 2);
+	}
+	{
 		game::ResumeSnapshot sac_snap = snap;
 		sac_snap.match_state->set_pending_choice(rules::PendingSacrifice{ 1, 2 });
 		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
@@ -2972,16 +3105,35 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 	}
 	{
 		game::ResumeSnapshot fetch_snap = snap;
-		fetch_snap.match_state->set_pending_choice(rules::PendingLandFetch{
-			0, { rules::ManaColor::white, rules::ManaColor::blue }
-		});
+		rules::PendingLandFetch fetch;
+		fetch.player = 0;
+		fetch.available_colors = { rules::ManaColor::white, rules::ManaColor::blue };
+		rules::SpellEffect after_eff;
+		after_eff.kind = rules::EffectKind::draw_cards;
+		after_eff.amount = 1;
+		fetch.after_effects = { after_eff };
+		fetch.after_target = rules::Target{ rules::TargetKind::permanent, 1 };
+		fetch.after_secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+		fetch.after_source_permanent_id = 1;
+		fetch.after_source_label = "Test Fetch";
+		fetch.after_target_card_id = c_guard;
+		fetch_snap.match_state->set_pending_choice(fetch);
 		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
 			game::serialize_resume_snapshot(fetch_snap), "test_resume_fetch.json");
 		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
 		const rules::PendingLandFetch* rt_fetch = rt.match_state->pending_land_fetch();
 		REQUIRE(rt_fetch != nullptr);
 		CHECK(rt_fetch->player == 0);
-		CHECK(rt_fetch->available_colors.size() == 2);
+		CHECK(rt_fetch->available_colors ==
+			std::vector<rules::ManaColor>{ rules::ManaColor::white, rules::ManaColor::blue });
+		REQUIRE(rt_fetch->after_effects.size() == 1);
+		CHECK(rt_fetch->after_effects[0].kind == rules::EffectKind::draw_cards);
+		CHECK(rt_fetch->after_effects[0].amount == 1);
+		CHECK(rt_fetch->after_target == rules::Target{ rules::TargetKind::permanent, 1 });
+		CHECK(rt_fetch->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+		CHECK(rt_fetch->after_source_permanent_id == 1);
+		CHECK(rt_fetch->after_source_label == "Test Fetch");
+		CHECK(rt_fetch->after_target_card_id == c_guard);
 	}
 	{
 		game::ResumeSnapshot trig_snap = snap;
@@ -3046,11 +3198,11 @@ TEST_CASE("resume_io safely rejects corrupt JSON, mismatched pack_id, and unknow
 	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_card, pack), std::runtime_error);
 
 	// File-based safe discard via load_resume_snapshot on corrupt contents.
-	const std::string temp_id = "manaclub_unit_test_resume_corrupt";
-	game::clear_resume_snapshot(temp_id);
+	const std::string temp_id = make_unique_test_pack_id("rcor");
+	ScopedResumeSnapshotCleanup res_cleanup(temp_id);
 	{
-		const std::string path = game::resume_snapshot_path(temp_id);
-		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		std::ofstream out(labrador::path_from_utf8(res_cleanup.primary_path()),
+			std::ios::binary | std::ios::trunc);
 		REQUIRE(out.is_open());
 		out << "{ broken resume json !!!";
 	}
@@ -3153,8 +3305,10 @@ TEST_CASE("resume_io v4 round-trips v3.0 and v3 fields and safely discards legac
 	CHECK(rm.pending_triggers[0].extra_effects[0].use_x);
 
 	// Legacy v1 resume snapshot must be safely discarded without touching save_<pack_id>.json.
-	const std::string temp_id = "manaclub_unit_test_resume_v1_discard";
-	const std::string save_path = game::campaign_save_path(temp_id);
+	const std::string temp_id = make_unique_test_pack_id("rv1");
+	ScopedCampaignSaveCleanup save_cleanup(temp_id);
+	ScopedResumeSnapshotCleanup res_cleanup(temp_id);
+	const std::filesystem::path save_path = labrador::path_from_utf8(save_cleanup.primary_path());
 	const std::string sentinel = R"({"sentinel":"intact"})";
 	{
 		std::ofstream save_out(save_path, std::ios::binary | std::ios::trunc);
@@ -3162,10 +3316,10 @@ TEST_CASE("resume_io v4 round-trips v3.0 and v3 fields and safely discards legac
 		save_out << sentinel;
 	}
 	{
-		const std::string res_path = game::resume_snapshot_path(temp_id);
+		const std::filesystem::path res_path = labrador::path_from_utf8(res_cleanup.primary_path());
 		std::ofstream res_out(res_path, std::ios::binary | std::ios::trunc);
 		REQUIRE(res_out.is_open());
-		res_out << R"({"schema_version":1,"pack_id":"manaclub_unit_test_resume_v1_discard"})";
+		res_out << std::string(R"({"schema_version":1,"pack_id":")") + temp_id + R"("})";
 	}
 	REQUIRE(game::resume_snapshot_exists(temp_id));
 
@@ -3186,8 +3340,6 @@ TEST_CASE("resume_io v4 round-trips v3.0 and v3 fields and safely discards legac
 			std::istreambuf_iterator<char>());
 		CHECK(contents == sentinel);
 	}
-	std::error_code ec;
-	std::filesystem::remove(save_path, ec);
 }
 
 TEST_CASE("save v5 round-trips uint64 seed and bounties, migrates v4 -> v5, rejects unknown keys")
@@ -3797,12 +3949,12 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	CHECK(v6.pity_rare == 0);
 
 	// File lifecycle: pack_id mismatch & .bak recovery with out_warning.
-	const std::string temp_id = "manaclub_unit_test_save_bak_recovery";
-	game::delete_campaign_save(temp_id);
+	const std::string temp_id = make_unique_test_pack_id("sbak");
+	ScopedCampaignSaveCleanup save_cleanup(temp_id);
 	world::PackData temp_pack = synth;
 	temp_pack.id = temp_id;
-	const std::string primary_path = game::campaign_save_path(temp_id);
-	const std::string bak_path = primary_path + ".bak";
+	const std::filesystem::path primary_path = labrador::path_from_utf8(save_cleanup.primary_path());
+	const std::filesystem::path bak_path = labrador::path_from_utf8(save_cleanup.primary_path() + ".bak");
 
 	world::CampaignSave s1 = world::make_default_save(temp_pack);
 	s1.currency = 111;
@@ -3944,12 +4096,25 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 		CHECK(rt.tournament->rounds.size() == tsnap.tournament->rounds.size());
 	}
 
-	auto expect_reject = [&](std::string_view label, auto mutator)
+	auto expect_reject = [&](std::string_view label, auto mutator, std::string_view expected_substr = "")
 	{
 		CAPTURE(label);
 		game::ResumeSnapshot s = make_valid_snap();
 		mutator(s);
-		CHECK_THROWS_AS(game::validate_resume_snapshot(s, pack), std::runtime_error);
+		try
+		{
+			game::validate_resume_snapshot(s, pack);
+			FAIL("Expected std::runtime_error for " << label);
+		}
+		catch (const std::runtime_error& ex)
+		{
+			if (!expected_substr.empty())
+			{
+				const std::string msg = ex.what();
+				CAPTURE(msg);
+				CHECK(msg.find(expected_substr) != std::string::npos);
+			}
+		}
 	};
 
 	expect_reject("schema_version_bad", [](game::ResumeSnapshot& s) { s.schema_version = 1; });
@@ -3970,7 +4135,8 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 		rules::Permanent extra = s.match_state->battlefield[0];
 		extra.instance_id = 3;
 		s.match_state->battlefield.push_back(extra);
-	});
+		s.match_state->next_instance_id = 4;
+	}, "creature slots");
 	expect_reject("combat_unknown_attacker", [](game::ResumeSnapshot& s) { s.match_state->combat.attackers = { 999 }; });
 	expect_reject("combat_dup_attacker", [](game::ResumeSnapshot& s) { s.match_state->combat.attackers = { 1, 1 }; });
 	expect_reject("combat_blocked_non_attacker", [](game::ResumeSnapshot& s) {
@@ -3978,10 +4144,18 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 		s.match_state->combat.blocked_attackers = { 2 };
 	});
 	expect_reject("combat_first_strike_unknown", [](game::ResumeSnapshot& s) { s.match_state->combat.dealt_first_strike = { 999 }; });
-	expect_reject("combat_block_self", [](game::ResumeSnapshot& s) {
+	expect_reject("combat_block_wrong_controller", [](game::ResumeSnapshot& s) {
 		s.match_state->combat.attackers = { 1 };
+		s.match_state->combat.blocked_attackers = { 1 };
 		s.match_state->combat.blocks = { { 1, 1 } };
-	});
+	}, "not controlled by defending player");
+	expect_reject("combat_block_self", [](game::ResumeSnapshot& s) {
+		s.match_state->battlefield.clear();
+		s.match_state->next_instance_id = 3;
+		s.match_state->combat.attackers = { 1 };
+		s.match_state->combat.blocked_attackers = { 1 };
+		s.match_state->combat.blocks = { { 1, 1 } };
+	}, "as blocker and attacker");
 	expect_reject("stack_controller_oob", [&](game::ResumeSnapshot& s) {
 		rules::StackItem item; item.stack_id = 1; item.controller = 2; item.card_id = c_bolt;
 		s.match_state->stack.push_back(item);
@@ -4132,15 +4306,17 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 		rules::Permanent a; a.instance_id = 10; a.card_id = c_support; a.controller = 0;
 		rules::Permanent b; b.instance_id = 11; b.card_id = c_support; b.controller = 0;
 		s.match_state->battlefield = { a, b };
-	});
+		s.match_state->next_instance_id = 12;
+	}, "support slots");
 	expect_reject("combat_block_unknown_blocker", [](game::ResumeSnapshot& s) {
 		s.match_state->combat.attackers = { 1 };
 		s.match_state->combat.blocks = { { 999, 1 } };
 	});
 	expect_reject("combat_block_non_attacker", [](game::ResumeSnapshot& s) {
 		s.match_state->combat.attackers = { 1 };
-		s.match_state->combat.blocks = { { 1, 2 } };
-	});
+		s.match_state->combat.blocked_attackers = { 1 };
+		s.match_state->combat.blocks = { { 2, 2 } };
+	}, "missing from blocked_attackers");
 	expect_reject("stack_unknown_card_id", [](game::ResumeSnapshot& s) {
 		rules::StackItem item; item.stack_id = 1; item.controller = 0; item.card_id = "ghost_card";
 		s.match_state->stack.push_back(item);
@@ -4296,7 +4472,7 @@ TEST_CASE("discover_staged_packs quarantines malformed packs and loader parses W
   "audio": { "club_bgm": "../escape" }
 })");
 
-	const auto discovered = game::discover_staged_packs(root.path().string());
+	const auto discovered = game::discover_staged_packs(root.path().string(), "", false);
 	REQUIRE(discovered.size() == 5);
 	for (const auto& info : discovered)
 	{
@@ -4432,7 +4608,7 @@ TEST_CASE("Wave 2B save v7 -> v8 legacy mute migration, v8 full round-trip, and 
 	v7_with_v8_key.replace(pos, 14, "\"pity_rare\": 3, \"crafting_shards\": 10");
 	CHECK_THROWS_AS(game::parse_campaign_save(v7_with_v8_key, "bad_v7_v8key.json"), std::runtime_error);
 
-	// Full v8 round-trip of all Wave 2A fields, sideboard, predicate bounty, and RivalProgress.
+	// Full v9 round-trip of all Wave 2A/v8 fields, sideboard, predicate bounty, and RivalProgress.
 	world::CampaignSave s8;
 	s8.schema_version = world::current_save_schema_version;
 	s8.pack_id = "demo";
@@ -4501,6 +4677,7 @@ TEST_CASE("Wave 2B save v7 -> v8 legacy mute migration, v8 full round-trip, and 
 	CHECK(rt8.puzzle_best_actions.at("puz_1") == 4);
 	CHECK(rt8.sfx_muted);
 	CHECK_FALSE(rt8.music_muted);
+	CHECK_FALSE(rt8.muted);
 	CHECK(rt8.high_contrast);
 	CHECK(rt8.large_text);
 	CHECK(rt8.tap_only_mode);
@@ -4791,33 +4968,106 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 		CHECK(pack.foil_pricing.rare == 400);
 		CHECK(pack.limited_entry_fees.keeper_draft_fee == 150);
 		REQUIRE(pack.cosmetics.size() == 1);
+		CHECK(pack.cosmetics[0].id == "mat_one");
+		CHECK(pack.cosmetics[0].name == "Mat One");
+		CHECK(pack.cosmetics[0].kind == world::CosmeticKind::playmat);
+		CHECK(pack.cosmetics[0].price == 50);
+		CHECK(pack.cosmetics[0].default_unlocked);
+		CHECK(pack.cosmetics[0].primary_hex == "112233");
 		REQUIRE(pack.limited_cubes.size() == 1);
+		CHECK(pack.limited_cubes[0].id == "cube_one");
+		CHECK(pack.limited_cubes[0].name == "Cube One");
+		CHECK(pack.limited_cubes[0].singleton);
+		CHECK(pack.limited_cubes[0].pack_count == 2);
+		CHECK(pack.limited_cubes[0].pack_size == 2);
+		CHECK(pack.limited_cubes[0].sealed_pool_size == 2);
+		CHECK(pack.limited_cubes[0].card_ids == std::vector<std::string>{ "unit_w", "copy_u" });
 		CHECK(pack.decks[0].archetype_tag == "aggro");
 		CHECK(pack.decks[0].difficulty_tag == "easy");
 		CHECK(pack.decks[0].summary == "Fast start");
 		REQUIRE(pack.clubs[0].room.has_value());
+		CHECK(pack.clubs[0].room->theme_hex == "112233");
+		CHECK(pack.clubs[0].room->carpet_hex == "223344");
+		CHECK(pack.clubs[0].room->felt_hex == "334455");
+		CHECK(pack.clubs[0].room->floor_tile_key == "tile_floor");
+		CHECK(pack.clubs[0].room->table_tile_key == "tile_table");
+		REQUIRE(pack.clubs[0].room->npc_slots.size() == 1);
+		CHECK(pack.clubs[0].room->npc_slots[0].x == 3);
+		CHECK(pack.clubs[0].room->npc_slots[0].y == 1);
+		CHECK(pack.clubs[0].room->npc_slots[0].facing == world::FacingDirection::down);
 		CHECK(pack.clubs[0].room_bgm == "room_theme");
+		CHECK(pack.clubs[0].duel_bgm == "duel_theme");
 		CHECK(pack.clubs[0].npcs[0].role == world::NpcRole::rival);
-		CHECK(pack.clubs[0].npcs[0].dialogue_variants.size() == 1);
-		CHECK(pack.puzzles[0].hints.size() == 2);
+		CHECK(pack.clubs[0].npcs[0].duel_bgm == "riva_bgm");
+		REQUIRE(pack.clubs[0].npcs[0].dialogue_variants.size() == 1);
+		CHECK(pack.clubs[0].npcs[0].dialogue_variants[0].trigger == world::DialogueTrigger::after_loss);
+		CHECK(pack.clubs[0].npcs[0].dialogue_variants[0].line == "Rematch?");
+		REQUIRE(pack.puzzles[0].hints.size() == 2);
+		CHECK(pack.puzzles[0].hints[0] == "First clue");
+		CHECK(pack.puzzles[0].hints[1] == "Second clue");
 		CHECK(pack.puzzles[0].par_actions == 3);
-		CHECK(pack.pack_achievements.size() == 1);
-		CHECK(pack.pack_bounties.size() == 1);
-		CHECK(pack.quests.size() == 1);
-		CHECK(pack.rival_arcs.size() == 1);
+		REQUIRE(pack.pack_achievements.size() == 1);
+		CHECK(pack.pack_achievements[0].id == "ach_1");
+		CHECK(pack.pack_achievements[0].name == "Custom");
+		CHECK(pack.pack_achievements[0].reward_currency == 30);
+		REQUIRE(pack.pack_achievements[0].predicate.has_value());
+		CHECK(pack.pack_achievements[0].predicate->metric == world::PredicateMetric::defeat_npc);
+		CHECK(pack.pack_achievements[0].predicate->min_value == 1);
+		CHECK(pack.pack_achievements[0].predicate->npc_id == "npc_1");
+		REQUIRE(pack.pack_bounties.size() == 1);
+		CHECK(pack.pack_bounties[0].id == "bty_1");
+		CHECK(pack.pack_bounties[0].kind == world::BountyKind::win_duels);
+		CHECK(pack.pack_bounties[0].label == "Win!");
+		CHECK(pack.pack_bounties[0].target_value == 1);
+		CHECK(pack.pack_bounties[0].reward_currency == 50);
+		REQUIRE(pack.pack_bounties[0].predicate.has_value());
+		CHECK(pack.pack_bounties[0].predicate->metric == world::PredicateMetric::win_with_color);
+		CHECK(pack.pack_bounties[0].predicate->color == rules::ManaColor::white);
+		REQUIRE(pack.quests.size() == 1);
+		CHECK(pack.quests[0].id == "q_1");
+		CHECK(pack.quests[0].title == "Q1");
+		CHECK(pack.quests[0].club_id == "hall_1");
+		CHECK(pack.quests[0].reward_cosmetic_id == "mat_one");
+		CHECK(pack.quests[0].unlocks_npc_id == "npc_1");
+		CHECK(pack.quests[0].objective.metric == world::PredicateMetric::win_duel);
+		CHECK(pack.quests[0].objective.min_value == 1);
+		CHECK(pack.quests[0].objective.club_id == "hall_1");
+		REQUIRE(pack.rival_arcs.size() == 1);
+		CHECK(pack.rival_arcs[0].id == "rev_1");
+		CHECK(pack.rival_arcs[0].name == "Vex");
+		CHECK(pack.rival_arcs[0].title == "Rival");
+		REQUIRE(pack.rival_arcs[0].stages.size() == 1);
+		CHECK(pack.rival_arcs[0].stages[0].id == "rev_s0");
+		CHECK(pack.rival_arcs[0].stages[0].club_id == "hall_1");
+		CHECK(pack.rival_arcs[0].stages[0].deck_id == "s1");
+		CHECK(pack.rival_arcs[0].stages[0].greeting == "Let's go!");
+		CHECK(pack.rival_arcs[0].stages[0].duel_bgm == "rev_bgm");
 		const auto* unit = world::find_card(pack, "unit_w");
 		REQUIRE(unit != nullptr);
 		CHECK(unit->static_buffs[0].ward_delta == 1);
 		CHECK(unit->cost_modifiers[0].generic_delta == -1);
+		CHECK(unit->cost_modifiers[0].noncreature_only);
+		CHECK(unit->static_rules[0].enters_tapped_scope == rules::PermanentScope::opponent_creatures);
 		CHECK(unit->static_rules[0].prevent_opponent_lifegain);
 		CHECK(unit->triggers[0].effects.size() == 2);
 		const auto* copy = world::find_card(pack, "copy_u");
 		REQUIRE(copy != nullptr);
 		CHECK(copy->effect.kind == rules::EffectKind::create_token_copy);
+		CHECK(copy->effect.amount == 1);
+		CHECK(copy->effect.target == rules::EffectTarget::creature);
+		CHECK(copy->effect.enters_tapped);
+		CHECK(copy->effect.haste);
 		CHECK(copy->effect.sacrifice_at_end_step);
 		const auto* equip = world::find_card(pack, "equip_w");
 		REQUIRE(equip != nullptr);
 		CHECK(equip->grants_ward_cost == 2);
+		const auto* buff = world::find_card(pack, "buff_w");
+		REQUIRE(buff != nullptr);
+		CHECK(buff->effect.kind == rules::EffectKind::buff_until_eot);
+		CHECK(buff->effect.power_delta == 2);
+		CHECK(buff->effect.toughness_delta == 0);
+		CHECK(buff->effect.target == rules::EffectTarget::creature);
+		CHECK(buff->effect.grants_keywords.has(rules::Keyword::flying));
 	}
 
 	SUBCASE("negative load_pack_from_directory rejects bad files, multi-error aggregation, and bad Wave 2A keys")
@@ -4861,7 +5111,10 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 		catch (const std::runtime_error& ex)
 		{
 			const std::string msg = ex.what();
-			threw_multi = (msg.find("validation errors") != std::string::npos);
+			CAPTURE(msg);
+			threw_multi = (msg.find("validation errors") != std::string::npos) &&
+				(msg.find("unit_w") != std::string::npos) &&
+				(msg.find("q_bad") != std::string::npos);
 		}
 		CHECK(threw_multi);
 	}
@@ -4919,19 +5172,25 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 		CHECK(shared_valid == 1);
 		CHECK(shared_invalid == 1);
 
-		// Persisted active_pack.json round-trip with restore guard.
+		// Isolated read_active_pack_id check with a non-default slug.
+		TempPackDir active_root("active_pack_isolated");
+		active_root.write_file("active_pack.json", R"({"active_pack":"custom_alpha"})");
+		CHECK(game::read_active_pack_id(active_root.path().string()) == "custom_alpha");
+
+		// Persisted active_pack.json round-trip with UTF-8 path conversion and restore guard.
 		const std::string active_path = game::persisted_active_pack_path();
+		const std::filesystem::path active_fs_path = labrador::path_from_utf8(active_path);
 		std::error_code ec;
-		const bool had_existing = std::filesystem::exists(active_path, ec) && !ec;
+		const bool had_existing = std::filesystem::exists(active_fs_path, ec) && !ec;
 		std::string backup_bytes;
 		if (had_existing)
 		{
-			std::ifstream in(active_path, std::ios::binary);
+			std::ifstream in(active_fs_path, std::ios::binary);
 			backup_bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 		}
 		struct RestoreGuard
 		{
-			std::string path;
+			std::filesystem::path path;
 			bool had;
 			std::string data;
 			~RestoreGuard()
@@ -4947,17 +5206,19 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 					std::filesystem::remove(path, rm_ec);
 				}
 			}
-		} guard{ active_path, had_existing, backup_bytes };
+		} guard{ active_fs_path, had_existing, backup_bytes };
 
 		CHECK_THROWS_AS(game::write_persisted_active_pack_id("../escape"), std::runtime_error);
-		game::write_persisted_active_pack_id("demo");
-		CHECK(game::read_persisted_active_pack_id() == "demo");
+		game::write_persisted_active_pack_id("test_pack_alpha");
+		CHECK(game::read_persisted_active_pack_id() == "test_pack_alpha");
+		game::write_persisted_active_pack_id("test_pack_beta");
+		CHECK(game::read_persisted_active_pack_id() == "test_pack_beta");
 	}
 }
 
 TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id loading, and non-ASCII pack quarantine")
 {
-	SUBCASE("save_io v8 persists optional purchased_shop_deals and rejects it on v7")
+	SUBCASE("save_io v9 persists optional purchased_shop_deals, v8 omits it, and v7 rejects it")
 	{
 		TempPackDir dir("v8_deals");
 		write_base_v2_pack(dir);
@@ -4975,7 +5236,79 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		CHECK(rt.schema_version == 9);
 		CHECK(rt.purchased_shop_deals == save.purchased_shop_deals);
 
-		// Existing v8 save JSON omitting optional purchased_shop_deals still loads cleanly.
+		// Explicit v8 save JSON omitting optional purchased_shop_deals loads cleanly.
+		const std::string explicit_v8_no_deals = R"({
+  "schema_version": 8,
+  "pack_id": "synth_v2",
+  "selected_deck_id": "starter_v2",
+  "currency": 0,
+  "wins": 0,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "off",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 42,
+  "bounty_reroll_available": true,
+  "bounties_completed": 0,
+  "skirmishes_played": 0,
+  "modifier_cups_won": 0,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 0,
+  "pity_uncommon": 0,
+  "pity_rare": 0,
+  "crafting_shards": 0,
+  "shop_rotation_seed": 0,
+  "duels_since_shop_refresh": 0,
+  "completed_quest_ids": [],
+  "quest_progress": {},
+  "unlocked_cosmetic_ids": [],
+  "foil_card_ids": [],
+  "equipped_playmat_id": "",
+  "equipped_card_back_id": "",
+  "equipped_avatar_id": "",
+  "rival_stage_progress": {},
+  "puzzle_best_actions": {},
+  "sfx_muted": false,
+  "music_muted": false,
+  "high_contrast": false,
+  "large_text": false,
+  "tap_only_mode": false,
+  "left_handed_hud": false,
+  "casual_assist": false,
+  "auto_resume_on_launch": false
+})";
+		const world::CampaignSave loaded_v8 =
+			game::parse_campaign_save(explicit_v8_no_deals, "legacy_v8_no_deals.json");
+		CHECK(loaded_v8.schema_version == 8);
+		CHECK(loaded_v8.purchased_shop_deals.empty());
+
+		// Existing v9 save JSON omitting optional purchased_shop_deals still loads cleanly.
 		const std::size_t key_pos = json.find("\"purchased_shop_deals\"");
 		REQUIRE(key_pos != std::string::npos);
 		const std::size_t line_start = json.rfind('\n', key_pos);
@@ -4984,12 +5317,12 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		REQUIRE(line_start != std::string::npos);
 		REQUIRE(arr_end != std::string::npos);
 		REQUIRE(comma_pos != std::string::npos);
-		std::string legacy_v8 = json;
-		legacy_v8.erase(line_start, (comma_pos + 1u) - line_start);
-		REQUIRE(legacy_v8.find("purchased_shop_deals") == std::string::npos);
+		std::string legacy_v9 = json;
+		legacy_v9.erase(line_start, (comma_pos + 1u) - line_start);
+		REQUIRE(legacy_v9.find("purchased_shop_deals") == std::string::npos);
 
 		const world::CampaignSave loaded_legacy =
-			game::parse_campaign_save(legacy_v8, "legacy_v9_no_deals.json");
+			game::parse_campaign_save(legacy_v9, "legacy_v9_no_deals.json");
 		CHECK(loaded_legacy.schema_version == 9);
 		CHECK(loaded_legacy.purchased_shop_deals.empty());
 
@@ -5280,10 +5613,10 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	m.players[1].library = { c_plains };
 	m.config.modifiers.add(rules::ModifierFlag::turbo_mana);
 	m.config.goldfish_mode = true;
-	// NOTE: MatchSideOverrides::{starting_life,starting_hand_size} round-trip currently hits
-	// a bug in unowned game/json_codec.h (lines 1126, 1152): HasDefaultJsonCodec<decltype(value)>
-	// receives `const std::optional<int>&`, bypassing the std::optional<T> specialization.
-	// Reported in Wave 2C notes_for_next_wave for Wave 3 fix (std::decay_t<decltype(value)>).
+	m.config.overrides.sides[0].starting_life = 17;
+	m.config.overrides.sides[0].starting_hand_size = 0;
+	m.config.overrides.sides[1].starting_life = 25;
+	m.config.overrides.sides[1].starting_hand_size = 5;
 	rules::EmblemDef emb;
 	emb.id = "test_emblem";
 	emb.label = "Test Emblem";
@@ -5313,12 +5646,31 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	s4.match_state = m;
 
 	world::TournamentBracket tb = world::generate_daily_cup(pack, 123456789ULL);
+	tb.locked_modifiers = {};
+	tb.locked_modifiers.add(rules::ModifierFlag::fast_start);
+	tb.locked_modifiers.add(rules::ModifierFlag::tribal);
+	std::string alt_loaner_deck;
+	for (const world::DeckDef& deck : pack.decks)
+	{
+		if (deck.id != tb.loaner_deck_id)
+		{
+			alt_loaner_deck = deck.id;
+			break;
+		}
+	}
+	REQUIRE_FALSE(alt_loaner_deck.empty());
+	tb.loaner_deck_id = alt_loaner_deck;
 	tb.challenge_score = 850;
 	tb.entrants[0].match_wins = 1;
-	tb.entrants[0].match_points = 3;
+	tb.entrants[0].match_draws = 2;
+	tb.entrants[0].match_losses = 3;
+	tb.entrants[0].match_points = 5;
 	tb.entrants[0].omw_pct = 0.5;
 	tb.entrants[0].opponent_seats = { 1 };
 	tb.entrants[1].opponent_seats = { 0 };
+	tb.bracket_matches[0].winner_seat = tb.bracket_matches[0].seat_a;
+	tb.bracket_matches[0].completed = true;
+	tb.bracket_matches[0].reward_currency = 77;
 	s4.tournament = tb;
 
 	const std::string j4 = game::serialize_resume_snapshot(s4);
@@ -5330,6 +5682,10 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	CHECK(rt4.match_state->combat.prevent_combat_damage);
 	CHECK(rt4.match_state->config.goldfish_mode);
 	CHECK(rt4.match_state->config.modifiers.has(rules::ModifierFlag::turbo_mana));
+	CHECK(rt4.match_state->config.overrides.sides[0].starting_life == 17);
+	CHECK(rt4.match_state->config.overrides.sides[0].starting_hand_size == 0);
+	CHECK(rt4.match_state->config.overrides.sides[1].starting_life == 25);
+	CHECK(rt4.match_state->config.overrides.sides[1].starting_hand_size == 5);
 	REQUIRE(rt4.match_state->config.overrides.sides[0].emblems.size() == 1);
 	CHECK(rt4.match_state->config.overrides.sides[0].emblems[0].static_buffs[0].protection_colors.has(rules::ManaColor::red));
 	REQUIRE(rt4.match_state->battlefield.size() == 1);
@@ -5344,10 +5700,52 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	CHECK(rp.replacements[0].amount == 2);
 	REQUIRE(rt4.tournament.has_value());
 	CHECK(rt4.tournament->format == world::TournamentFormat::daily_cup);
+	CHECK(rt4.tournament->total_rounds == 3);
 	CHECK(rt4.tournament->challenge_seed == 123456789ULL);
 	CHECK(rt4.tournament->challenge_score == 850);
-	CHECK(rt4.tournament->entrants.size() == 8);
-	CHECK(rt4.tournament->bracket_matches.size() == 7);
+	CHECK(rt4.tournament->locked_modifiers == tb.locked_modifiers);
+	CHECK(rt4.tournament->loaner_deck_id == alt_loaner_deck);
+	REQUIRE(rt4.tournament->entrants.size() == 8);
+	CHECK(rt4.tournament->entrants[0].match_wins == 1);
+	CHECK(rt4.tournament->entrants[0].match_draws == 2);
+	CHECK(rt4.tournament->entrants[0].match_losses == 3);
+	CHECK(rt4.tournament->entrants[0].match_points == 5);
+	CHECK(rt4.tournament->entrants[0].omw_pct == doctest::Approx(0.5));
+	CHECK(rt4.tournament->entrants[0].opponent_seats == std::vector<int>{ 1 });
+	CHECK(rt4.tournament->entrants[1].opponent_seats == std::vector<int>{ 0 });
+	REQUIRE(rt4.tournament->bracket_matches.size() == 7);
+	CHECK(rt4.tournament->bracket_matches[0].match_index == tb.bracket_matches[0].match_index);
+	CHECK(rt4.tournament->bracket_matches[0].round_index == tb.bracket_matches[0].round_index);
+	CHECK(rt4.tournament->bracket_matches[0].slot_in_round == tb.bracket_matches[0].slot_in_round);
+	CHECK(rt4.tournament->bracket_matches[0].seat_a == tb.bracket_matches[0].seat_a);
+	CHECK(rt4.tournament->bracket_matches[0].seat_b == tb.bracket_matches[0].seat_b);
+	CHECK(rt4.tournament->bracket_matches[0].winner_seat == tb.bracket_matches[0].seat_a);
+	CHECK(rt4.tournament->bracket_matches[0].completed);
+	CHECK(rt4.tournament->bracket_matches[0].is_player_match == tb.bracket_matches[0].is_player_match);
+	CHECK(rt4.tournament->bracket_matches[0].reward_currency == 77);
+	CHECK(rt4.tournament->bracket_matches[0].is_final == tb.bracket_matches[0].is_final);
+
+	// Round-trip TournamentFormat::swiss_4 (4-round, 8-entrant Swiss league) with locked_modifiers and loaner_deck_id.
+	{
+		rules::ModifierFlags swiss_mods;
+		swiss_mods.add(rules::ModifierFlag::fast_start);
+		world::TournamentBracket tb_swiss = world::generate_swiss_league(pack, 98765ULL, swiss_mods);
+		tb_swiss.loaner_deck_id = alt_loaner_deck;
+		game::ResumeSnapshot swiss_snap;
+		swiss_snap.schema_version = game::current_resume_schema_version;
+		swiss_snap.pack_id = pack.id;
+		swiss_snap.tournament = tb_swiss;
+		const std::string j_swiss = game::serialize_resume_snapshot(swiss_snap);
+		const game::ResumeSnapshot rt_swiss = game::parse_resume_snapshot(j_swiss, "resume_v4_swiss.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt_swiss, pack));
+		REQUIRE(rt_swiss.tournament.has_value());
+		CHECK(rt_swiss.tournament->format == world::TournamentFormat::swiss_4);
+		CHECK(rt_swiss.tournament->total_rounds == world::swiss_round_count);
+		CHECK(rt_swiss.tournament->locked_modifiers == swiss_mods);
+		CHECK(rt_swiss.tournament->loaner_deck_id == alt_loaner_deck);
+		CHECK(rt_swiss.tournament->entrants.size() == 8);
+		CHECK(rt_swiss.tournament->bracket_matches.size() == tb_swiss.bracket_matches.size());
+	}
 
 	// Negative v4 validation checks.
 	auto bad_v4 = [&](auto mutator)
@@ -5520,11 +5918,48 @@ TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
 		CHECK(unit->protection_colors.has(rules::ManaColor::black));
 		REQUIRE(unit->replacements.size() == 1);
 		CHECK(unit->replacements[0].kind == rules::ReplacementKind::enters_with_plus_counters);
+		CHECK(unit->replacements[0].amount == 1);
+		CHECK(unit->replacements[0].controller_only);
+		CHECK(unit->replacements[0].self_only);
+		REQUIRE(unit->static_buffs.size() == 1);
+		CHECK(unit->static_buffs[0].scope == rules::StaticBuffScope::friendly_creatures);
 		CHECK(unit->static_buffs[0].protection_colors.has(rules::ManaColor::blue));
+		REQUIRE(unit->activated_abilities.size() == 1);
+		CHECK(unit->activated_abilities[0].label == "Pulse");
 		CHECK(unit->activated_abilities[0].charge_cost == 1);
+		CHECK(unit->activated_abilities[0].effect.kind == rules::EffectKind::add_shield_counters);
+		CHECK(unit->activated_abilities[0].effect.amount == 1);
+		CHECK(unit->activated_abilities[0].effect.target == rules::EffectTarget::friendly_creature);
+		REQUIRE(unit->triggers.size() == 1);
+		CHECK(unit->triggers[0].event == rules::TriggerEvent::when_leaves_battlefield);
+		CHECK(unit->triggers[0].effect.kind == rules::EffectKind::gain_life);
+		CHECK(unit->triggers[0].effect.amount == 2);
 		const auto* eq = world::find_card(pack, "equip_w");
 		REQUIRE(eq != nullptr);
+		CHECK(eq->is_equipment);
+		CHECK(rules::format_mana_cost(eq->equip_cost) == "1");
 		CHECK(eq->grants_protection_colors.has(rules::ManaColor::red));
+		const auto* fog = world::find_card(pack, "fog_w");
+		REQUIRE(fog != nullptr);
+		REQUIRE(fog->flashback_cost.has_value());
+		CHECK(rules::format_mana_cost(*fog->flashback_cost) == "2W");
+		CHECK(fog->effect.kind == rules::EffectKind::prevent_combat_damage);
+		const auto* kw_sp = world::find_card(pack, "kw_sp");
+		REQUIRE(kw_sp != nullptr);
+		CHECK(kw_sp->effect.kind == rules::EffectKind::add_keyword_counter);
+		CHECK(kw_sp->effect.target == rules::EffectTarget::friendly_creature);
+		CHECK(kw_sp->effect.grants_keywords.has(rules::Keyword::flying));
+		const auto* saga = world::find_card(pack, "saga_w");
+		REQUIRE(saga != nullptr);
+		REQUIRE(saga->saga_chapters.size() == 2);
+		CHECK(saga->saga_chapters[0].chapter == 1);
+		CHECK(saga->saga_chapters[0].label == "I");
+		CHECK(saga->saga_chapters[0].effect.kind == rules::EffectKind::gain_life);
+		CHECK(saga->saga_chapters[0].effect.amount == 1);
+		CHECK(saga->saga_chapters[1].chapter == 2);
+		CHECK(saga->saga_chapters[1].label == "II");
+		CHECK(saga->saga_chapters[1].effect.kind == rules::EffectKind::draw_cards);
+		CHECK(saga->saga_chapters[1].effect.amount == 1);
 
 		CHECK(pack.clubs[0].effective_modifiers().has(rules::ModifierFlag::tribal));
 		CHECK(pack.clubs[0].effective_master_modifiers().has(rules::ModifierFlag::turbo_mana));
@@ -5542,6 +5977,13 @@ TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
 		REQUIRE(npc.secret_slot.has_value());
 		CHECK(npc.secret_slot->x == 5);
 		CHECK(npc.rule_overrides.sides[0].starting_life == 18);
+		CHECK(npc.rule_overrides.sides[0].starting_hand_size == 6);
+		REQUIRE(npc.rule_overrides.sides[0].emblems.size() == 1);
+		CHECK(npc.rule_overrides.sides[0].emblems[0].id == "emb_1");
+		CHECK(npc.rule_overrides.sides[0].emblems[0].label == "Aura");
+		REQUIRE(npc.rule_overrides.sides[0].emblems[0].static_buffs.size() == 1);
+		CHECK(npc.rule_overrides.sides[0].emblems[0].static_buffs[0].scope == rules::StaticBuffScope::friendly_creatures);
+		CHECK(npc.rule_overrides.sides[0].emblems[0].static_buffs[0].power_delta == 1);
 		CHECK(npc.rule_overrides.sides[1].starting_life == 22);
 
 		REQUIRE(pack.puzzles.size() == 1);
@@ -5549,6 +5991,9 @@ TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
 		CHECK(pz.goal == rules::PuzzleGoal::survive);
 		CHECK(pz.starting_active_player == 1);
 		CHECK(pz.is_lesson);
+		CHECK(pz.modifiers.has(rules::ModifierFlag::fast_start));
+		CHECK(pz.overrides.sides[0].starting_life == 5);
+		CHECK(pz.overrides.sides[1].starting_life == 10);
 		CHECK(pz.player.exile == std::vector<std::string>{ "kw_sp" });
 		CHECK(pz.player.battlefield[0].minus_one_counters == 1);
 		CHECK(pz.player.battlefield[0].shield_counters == 2);
@@ -5769,6 +6214,120 @@ TEST_CASE("P2 (3,1) declarative tutorial.json loading, strict validation, and hi
   "hints": [ { "min_turn": 0, "text": "Zero turn." } ]
 })");
 		CHECK_THROWS_AS(game::load_pack_from_directory(bad_min_turn.path().string()), std::runtime_error);
+	}
+
+	SUBCASE("invalid enum values, lint errors, asset slug errors, and soft-lint warnings")
+	{
+		auto expect_load_error = [](const TempPackDir& dir, std::string_view expected_substr)
+		{
+			try
+			{
+				(void)game::load_pack_from_directory(dir.path().string());
+				FAIL("Expected std::runtime_error containing: " << expected_substr);
+			}
+			catch (const std::runtime_error& err)
+			{
+				const std::string msg = err.what();
+				CAPTURE(msg);
+				CHECK(msg.find(expected_substr) != std::string::npos);
+			}
+		};
+
+		TempPackDir bad_role("tut_bad_role");
+		write_base_v1_pack(bad_role);
+		bad_role.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach", "role": "wizard" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_load_error(bad_role, "role");
+
+		TempPackDir bad_ai("tut_bad_ai");
+		write_base_v1_pack(bad_ai);
+		bad_ai.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach", "ai_tier": "mythic" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_load_error(bad_ai, "ai_tier");
+
+		TempPackDir bad_phase("tut_bad_phase");
+		write_base_v1_pack(bad_phase);
+		bad_phase.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 },
+  "hints": [ { "phase": "bogus_phase", "text": "Wait." } ]
+})");
+		expect_load_error(bad_phase, "phase");
+
+		TempPackDir bad_npc_id("tut_bad_npc_id");
+		write_base_v1_pack(bad_npc_id);
+		bad_npc_id.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "Bad Slug!", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_load_error(bad_npc_id, "tutor_npc.id");
+
+		TempPackDir bad_npc_name("tut_bad_npc_name");
+		write_base_v1_pack(bad_npc_name);
+		bad_npc_name.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_load_error(bad_npc_name, "tutor_npc.name");
+
+		TempPackDir bad_portrait("tut_bad_portrait");
+		write_base_v1_pack(bad_portrait);
+		bad_portrait.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach", "portrait": "../escape" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_load_error(bad_portrait, "tutor_npc.portrait");
+
+		TempPackDir bad_bgm("tut_bad_bgm");
+		write_base_v1_pack(bad_bgm);
+		bad_bgm.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach", "duel_bgm": "../escape" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		expect_load_error(bad_bgm, "tutor_npc.duel_bgm");
+
+		TempPackDir bad_max_turn("tut_bad_max_turn");
+		write_base_v1_pack(bad_max_turn);
+		bad_max_turn.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 },
+  "hints": [ { "max_turn": 0, "text": "Zero max." } ]
+})");
+		expect_load_error(bad_max_turn, "max_turn");
+
+		TempPackDir warn_dir("tut_soft_lint");
+		write_base_v1_pack(warn_dir);
+		warn_dir.write_file("tutorial.json", R"({
+  "tutor_npc": { "id": "coach_one", "name": "Coach" },
+  "player": { "life": 20 },
+  "opponent": { "life": 10 }
+})");
+		const world::PackData warn_pack = game::load_pack_from_directory_unvalidated(warn_dir.path().string());
+		const auto diags = world::lint_pack(warn_pack);
+		bool saw_hints_warn = false;
+		bool saw_empty_player_warn = false;
+		for (const world::PackDiagnostic& d : diags)
+		{
+			if (d.file == "tutorial.json" && d.severity == world::PackDiagnosticSeverity::warning)
+			{
+				if (d.field == "hints") saw_hints_warn = true;
+				if (d.field == "player") saw_empty_player_warn = true;
+			}
+		}
+		CHECK(saw_hints_warn);
+		CHECK(saw_empty_player_warn);
 	}
 
 	SUBCASE("declarative hint matching selects first matching rule and returns nullopt when unmatched")

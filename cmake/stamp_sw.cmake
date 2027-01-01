@@ -1,6 +1,7 @@
 # Stamps game/web/sw.js with a deterministic content hash over all precached
-# web release artifacts and sw.js itself so every asset or worker update
-# produces a distinct CACHE_NAME and triggers atomic Service Worker updates.
+# web release artifacts, any staged lazy BGM .ogg tracks, and sw.js itself so
+# every asset or worker update produces a distinct CACHE_NAME and triggers
+# atomic Service Worker updates.
 
 foreach(_var IN ITEMS SW_INPUT SW_OUTPUT BUILD_DIR WEB_DIR)
     if(NOT DEFINED ${_var} OR "${${_var}}" STREQUAL "")
@@ -31,6 +32,15 @@ set(_hash_entries
     "icon-512.png|${WEB_DIR}/icons/icon-512.png"
     "apple-touch-icon.png|${WEB_DIR}/icons/apple-touch-icon.png"
 )
+if(DEFINED LAZY_BGM_DIR AND NOT "${LAZY_BGM_DIR}" STREQUAL "" AND
+   DEFINED LAZY_BGM_FILES AND NOT "${LAZY_BGM_FILES}" STREQUAL "")
+    string(REPLACE "," ";" _lazy_bgm_list "${LAZY_BGM_FILES}")
+    foreach(_bgm IN LISTS _lazy_bgm_list)
+        if(NOT "${_bgm}" STREQUAL "" AND EXISTS "${LAZY_BGM_DIR}/${_bgm}")
+            list(APPEND _hash_entries "${_bgm}|${LAZY_BGM_DIR}/${_bgm}")
+        endif()
+    endforeach()
+endif()
 list(SORT _hash_entries COMPARE STRING CASE SENSITIVE)
 
 set(_combined "")

@@ -6,6 +6,7 @@ All 6 tracks are 100% original compositions with zero third-party franchise IP:
 
 from __future__ import annotations
 
+import inspect
 import math
 import random
 import subprocess
@@ -17,6 +18,18 @@ from typing import Callable
 from .palette import AUDIO_DIR
 
 SAMPLE_RATE = 22050
+
+
+def _bind_sample_rate(fn: Callable, sample_rate: int) -> Callable:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn
+    if "sample_rate" in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ):
+        return lambda *args, **kwargs: fn(*args, sample_rate=sample_rate, **kwargs)
+    return fn
 
 
 def midi_freq(note: int) -> float:
@@ -33,13 +46,14 @@ def add_tone_wrapped(
     attack_s: float = 0.008,
     release_s: float = 0.04,
     duty: float = 0.5,
+    sample_rate: int = SAMPLE_RATE,
 ) -> None:
     total = len(buf)
-    start_i = int(round(start_s * SAMPLE_RATE))
-    length = max(1, int(round(dur_s * SAMPLE_RATE)))
-    att_n = max(1, int(attack_s * SAMPLE_RATE))
-    rel_n = max(1, int(release_s * SAMPLE_RATE))
-    phase_inc = freq / SAMPLE_RATE
+    start_i = int(round(start_s * sample_rate))
+    length = max(1, int(round(dur_s * sample_rate)))
+    att_n = max(1, int(attack_s * sample_rate))
+    rel_n = max(1, int(release_s * sample_rate))
+    phase_inc = freq / sample_rate
     phase = 0.0
 
     for i in range(length):
@@ -71,28 +85,29 @@ def add_drum_wrapped(
     kind: str,
     amp: float,
     rng: random.Random,
+    sample_rate: int = SAMPLE_RATE,
 ) -> None:
     total = len(buf)
-    start_i = int(round(start_s * SAMPLE_RATE))
+    start_i = int(round(start_s * sample_rate))
     if kind == "kick":
-        length = int(0.11 * SAMPLE_RATE)
+        length = int(0.11 * sample_rate)
         phase = 0.0
         for i in range(length):
             t = i / length
             f = 150.0 * (1.0 - t) + 42.0 * t
-            phase = (phase + f / SAMPLE_RATE) % 1.0
+            phase = (phase + f / sample_rate) % 1.0
             env = (1.0 - t) ** 2.2
             buf[(start_i + i) % total] += math.sin(2.0 * math.pi * phase) * amp * env
     elif kind == "snare":
-        length = int(0.095 * SAMPLE_RATE)
+        length = int(0.095 * sample_rate)
         for i in range(length):
             t = i / length
             env = (1.0 - t) ** 2.0
             noise = rng.uniform(-1.0, 1.0)
-            body = math.sin(2.0 * math.pi * 190.0 * i / SAMPLE_RATE) * 0.35
+            body = math.sin(2.0 * math.pi * 190.0 * i / sample_rate) * 0.35
             buf[(start_i + i) % total] += (noise * 0.75 + body) * amp * env
     elif kind == "hihat":
-        length = int(0.032 * SAMPLE_RATE)
+        length = int(0.032 * sample_rate)
         for i in range(length):
             t = i / length
             env = (1.0 - t) ** 2.6
@@ -116,6 +131,7 @@ def normalize_and_transcode_ogg(
     samples: list[float],
     out_ogg: Path,
     target_peak: float = 0.84,
+    sample_rate: int = SAMPLE_RATE,
 ) -> int:
     peak = max((abs(s) for s in samples), default=1.0)
     gain = target_peak / peak if peak > 1e-6 else 1.0
@@ -129,7 +145,7 @@ def normalize_and_transcode_ogg(
         with wave.open(str(tmp_wav), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
-            wf.setframerate(SAMPLE_RATE)
+            wf.setframerate(sample_rate)
             wf.writeframes(pcm)
         subprocess.run(
             [
@@ -139,6 +155,13 @@ def normalize_and_transcode_ogg(
                 "error",
                 "-i",
                 str(tmp_wav),
+                "-map_metadata",
+                "-1",
+                "-fflags",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-bitexact",
                 "-c:a",
                 "libvorbis",
                 "-q:a",
@@ -150,13 +173,13 @@ def normalize_and_transcode_ogg(
     return out_ogg.stat().st_size
 
 
-def synthesize_club_bgm() -> list[float]:
+def synthesize_club_bgm(sample_rate: int = SAMPLE_RATE) -> list[float]:
     """Warm, cozy sunset lounge loop: 80 BPM, 8 bars of 4/4 = exactly 24.0 s."""
     bpm = 80.0
     beat = 60.0 / bpm
     bar = beat * 4.0
     total_s = bar * 8.0
-    buf = [0.0] * int(round(total_s * SAMPLE_RATE))
+    buf = [0.0] * int(round(total_s * sample_rate))
 
     chords = [
         [53, 57, 60, 64],  # Fmaj7
@@ -173,18 +196,23 @@ def synthesize_club_bgm() -> list[float]:
     for b, chord in enumerate(chords):
         t0 = b * bar
         for note in chord:
-            add_tone_wrapped(buf, t0, bar * 0.96, midi_freq(note), 0.085, "triangle", 0.06, 0.25)
+            add_tone_wrapped(
+                buf, t0, bar * 0.96, midi_freq(note), 0.085, "triangle", 0.06, 0.25,
+                sample_rate=sample_rate,
+            )
         r = roots[b]
         bass_pat = [(0.0, r), (1.5, r + 7), (2.0, r + 5 if b % 2 == 0 else r + 3), (3.0, r + 7)]
         for offset_b, mn in bass_pat:
             add_tone_wrapped(
-                buf, t0 + offset_b * beat, beat * 0.90, midi_freq(mn), 0.22, "triangle", 0.015, 0.08
+                buf, t0 + offset_b * beat, beat * 0.90, midi_freq(mn), 0.22, "triangle", 0.015, 0.08,
+                sample_rate=sample_rate,
             )
         arp_order = [0, 1, 2, 3, 2, 1, 3, 2]
         for s_idx, ci in enumerate(arp_order):
             mn = chord[ci] + 12
             add_tone_wrapped(
-                buf, t0 + s_idx * (beat * 0.5), beat * 0.65, midi_freq(mn), 0.065, "sine", 0.01, 0.14
+                buf, t0 + s_idx * (beat * 0.5), beat * 0.65, midi_freq(mn), 0.065, "sine", 0.01, 0.14,
+                sample_rate=sample_rate,
             )
 
     melody: list[tuple[float, float, int]] = [
@@ -208,18 +236,19 @@ def synthesize_club_bgm() -> list[float]:
             0.015,
             0.10,
             duty=0.25,
+            sample_rate=sample_rate,
         )
 
     return smooth_lowpass(buf, 0.28)
 
 
-def synthesize_duel_bgm() -> list[float]:
+def synthesize_duel_bgm(sample_rate: int = SAMPLE_RATE) -> list[float]:
     """Upbeat tactical battle pulse: 160 BPM, 16 bars of 4/4 = exactly 24.0 s."""
     bpm = 160.0
     beat = 60.0 / bpm
     bar = beat * 4.0
     total_s = bar * 16.0
-    buf = [0.0] * int(round(total_s * SAMPLE_RATE))
+    buf = [0.0] * int(round(total_s * sample_rate))
     rng = random.Random(2026)
 
     prog = [
@@ -247,7 +276,8 @@ def synthesize_duel_bgm() -> list[float]:
             note = bass_root - 12 if e % 2 == 0 else bass_root
             amp = 0.24 if e % 2 == 0 else 0.16
             add_tone_wrapped(
-                buf, t0 + e * (beat * 0.5), beat * 0.42, midi_freq(note), amp, "triangle", 0.004, 0.025
+                buf, t0 + e * (beat * 0.5), beat * 0.42, midi_freq(note), amp, "triangle", 0.004, 0.025,
+                sample_rate=sample_rate,
             )
         arp_seq = [0, 1, 2, 1, 0, 2, 1, 2]
         for e, ti in enumerate(arp_seq):
@@ -262,14 +292,18 @@ def synthesize_duel_bgm() -> list[float]:
                 0.004,
                 0.03,
                 duty=0.125,
+                sample_rate=sample_rate,
             )
-        add_drum_wrapped(buf, t0 + 0.0 * beat, "kick", 0.34, rng)
-        add_drum_wrapped(buf, t0 + 1.0 * beat, "snare", 0.22, rng)
-        add_drum_wrapped(buf, t0 + 2.0 * beat, "kick", 0.30, rng)
-        add_drum_wrapped(buf, t0 + 2.5 * beat, "kick", 0.22 if b % 2 == 1 else 0.12, rng)
-        add_drum_wrapped(buf, t0 + 3.0 * beat, "snare", 0.24, rng)
+        add_drum_wrapped(buf, t0 + 0.0 * beat, "kick", 0.34, rng, sample_rate=sample_rate)
+        add_drum_wrapped(buf, t0 + 1.0 * beat, "snare", 0.22, rng, sample_rate=sample_rate)
+        add_drum_wrapped(buf, t0 + 2.0 * beat, "kick", 0.30, rng, sample_rate=sample_rate)
+        add_drum_wrapped(buf, t0 + 2.5 * beat, "kick", 0.22 if b % 2 == 1 else 0.12, rng, sample_rate=sample_rate)
+        add_drum_wrapped(buf, t0 + 3.0 * beat, "snare", 0.24, rng, sample_rate=sample_rate)
         for h in range(8):
-            add_drum_wrapped(buf, t0 + h * (beat * 0.5), "hihat", 0.09 if h % 2 == 0 else 0.055, rng)
+            add_drum_wrapped(
+                buf, t0 + h * (beat * 0.5), "hihat", 0.09 if h % 2 == 0 else 0.055, rng,
+                sample_rate=sample_rate,
+            )
 
     lead_bars: list[list[tuple[float, float, int]]] = [
         [(0, 1, 74), (1, 0.5, 77), (1.5, 0.5, 79), (2, 1.5, 81), (3.5, 0.5, 79)],
@@ -302,6 +336,7 @@ def synthesize_duel_bgm() -> list[float]:
                 0.006,
                 0.045,
                 duty=0.5,
+                sample_rate=sample_rate,
             )
 
     return smooth_lowpass(buf, 0.42)
@@ -314,6 +349,8 @@ def synthesize_boss_bgm(
     lowpass_fn: Callable[[list[float], float], list[float]] = smooth_lowpass,
     sample_rate: int = SAMPLE_RATE,
 ) -> list[float]:
+    tone_fn = _bind_sample_rate(tone_fn, sample_rate)
+    drum_fn = _bind_sample_rate(drum_fn, sample_rate)
     bpm = 148.0
     beat = 60.0 / bpm
     bar = beat * 4.0
@@ -395,6 +432,8 @@ def synthesize_cup_bgm(
     sample_rate: int = SAMPLE_RATE,
 ) -> list[float]:
     """Upbeat competitive tournament theme in G major: 140 BPM, 14 bars = 24.0 s exact."""
+    tone_fn = _bind_sample_rate(tone_fn, sample_rate)
+    drum_fn = _bind_sample_rate(drum_fn, sample_rate)
     bpm = 140.0
     beat = 60.0 / bpm
     bar = beat * 4.0
@@ -514,6 +553,8 @@ def synthesize_puzzle_bgm(
     sample_rate: int = SAMPLE_RATE,
 ) -> list[float]:
     """Crisp thoughtful puzzle/logic theme in D Dorian: 100 BPM, 10 bars = 24.0 s exact."""
+    tone_fn = _bind_sample_rate(tone_fn, sample_rate)
+    drum_fn = _bind_sample_rate(drum_fn, sample_rate)
     bpm = 100.0
     beat = 60.0 / bpm
     bar = beat * 4.0
@@ -592,6 +633,8 @@ def synthesize_victory_bgm(
     sample_rate: int = SAMPLE_RATE,
 ) -> list[float]:
     """Warm celebratory Hall-of-Fame loop in Bb major: 120 BPM, 12 bars = 24.0 s exact."""
+    tone_fn = _bind_sample_rate(tone_fn, sample_rate)
+    drum_fn = _bind_sample_rate(drum_fn, sample_rate)
     bpm = 120.0
     beat = 60.0 / bpm
     bar = beat * 4.0

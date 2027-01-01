@@ -137,13 +137,23 @@ else()
     target_compile_definitions(ManaClubGameTests PRIVATE
         MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
     )
-    if(NOT LABRADOR_RENDER_BACKEND STREQUAL "null")
+    if(NOT LABRADOR_RENDER_BACKEND STREQUAL "null" AND MANACLUB_ACTIVE_PACK STREQUAL "demo")
         add_test(
             NAME ManaClubGoldenTests
             COMMAND $<TARGET_FILE:ManaClub> --golden-check --golden-dir "${CMAKE_SOURCE_DIR}/tests/golden"
         )
     endif()
     if(MANACLUB_FUZZERS)
+        if(NOT MANACLUB_SANITIZERS)
+            message(FATAL_ERROR
+                "MANACLUB_FUZZERS requires MANACLUB_SANITIZERS=ON so all fuzzed "
+                "libraries receive ASan/UBSan and libFuzzer coverage instrumentation.")
+        endif()
+        foreach(fuzzed_lib IN ITEMS ManaClubRules ManaClubWorld ManaClubPackLoader LabradorEngine)
+            if(TARGET "${fuzzed_lib}")
+                target_compile_options("${fuzzed_lib}" PRIVATE -fsanitize=fuzzer-no-link)
+            endif()
+        endforeach()
         add_executable(ManaClubParserFuzzer
             adversarial_fuzz_tests.cpp
         )
@@ -161,19 +171,8 @@ else()
         if(COMMAND manaclub_enable_clang_tidy)
             manaclub_enable_clang_tidy(ManaClubParserFuzzer)
         endif()
-        if(MANACLUB_SANITIZERS)
-            target_compile_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
-            target_link_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
-        else()
-            target_compile_options(ManaClubParserFuzzer PRIVATE
-                -fsanitize=fuzzer,address,undefined
-                -fno-omit-frame-pointer
-                -fno-sanitize-recover=all
-            )
-            target_link_options(ManaClubParserFuzzer PRIVATE
-                -fsanitize=fuzzer,address,undefined
-            )
-        endif()
+        target_compile_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
+        target_link_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
         add_test(
             NAME ManaClubParserFuzzerSmoke
             COMMAND ManaClubParserFuzzer -runs=256 -max_total_time=15

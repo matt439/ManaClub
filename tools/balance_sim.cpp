@@ -760,6 +760,10 @@ namespace
 		{
 			throw std::runtime_error("--modifiers is only supported in --mode constructed.");
 		}
+		if (!opts.baseline_path.empty() && opts.mode != ToolMode::constructed)
+		{
+			throw std::runtime_error("--baseline is only supported in --mode constructed.");
+		}
 		if (opts.min_win_rate_pct.has_value() &&
 			opts.max_win_rate_pct.has_value() &&
 			*opts.min_win_rate_pct > *opts.max_win_rate_pct)
@@ -3592,7 +3596,8 @@ namespace
 					{
 						for (int g = 0; g < opts.games_per_pair; ++g)
 						{
-							const bool swap_seats = (g % 2) == 1;
+							const bool swap_seats =
+								(((a ^ b) ^ static_cast<std::size_t>(g)) & std::size_t{ 1 }) != 0;
 							const std::size_t p0 = swap_seats ? b : a;
 							const std::size_t p1 = swap_seats ? a : b;
 							const std::size_t job_id = static_cast<std::size_t>(game_counter);
@@ -4055,7 +4060,8 @@ namespace
 					{
 						for (int g = 0; g < opts.games_per_pair; ++g)
 						{
-							const bool swap = (g % 2) == 1;
+							const bool swap =
+								(((a ^ b) ^ static_cast<std::size_t>(g)) & std::size_t{ 1 }) != 0;
 							jobs.push_back(LimitedGameJob{
 								swap ? seat_decks[b] : seat_decks[a],
 								swap ? seat_decks[a] : seat_decks[b],
@@ -4828,21 +4834,86 @@ namespace
 				<< ":ch" << p.charge_counters
 				<< ":se" << (p.sacrifice_at_end_step ? 1 : 0)
 				<< ":am" << p.activated_mask_this_turn;
+			if (!p.replacements.empty())
+			{
+				oss << ":rp[";
+				for (std::size_t i = 0; i < p.replacements.size(); ++i)
+				{
+					if (i > 0) oss << ",";
+					const manaclub::rules::ReplacementDef& r = p.replacements[i];
+					oss << static_cast<unsigned>(r.kind)
+						<< ":" << r.amount
+						<< ":" << (r.controller_only ? 1 : 0)
+						<< ":" << (r.self_only ? 1 : 0);
+				}
+				oss << "]";
+			}
 			if (include_host && p.attached_to > 0)
 			{
-				if (const manaclub::rules::Permanent* host =
+				if (p.attached_to == p.instance_id)
+				{
+					oss << ":att[self]";
+				}
+				else if (const manaclub::rules::Permanent* host =
 						manaclub::rules::find_permanent(state, p.attached_to))
 				{
-					oss << ":att[" << host->controller << ":" << host->card_id
-						<< ":d" << host->damage << ":p" << host->plus_one_counters << "]";
+					oss << ":att[" << permanent_sig(state, *host, false) << "]";
+				}
+				else
+				{
+					oss << ":att[missing]";
 				}
 			}
 			return oss.str();
 		}
 
+		void mix_spell_effect(
+			HashBuilder& hb,
+			const manaclub::rules::SpellEffect& eff) noexcept
+		{
+			hb.mix_u64(static_cast<std::uint64_t>(eff.kind));
+			hb.mix_i64(eff.amount);
+			hb.mix_i64(eff.power_delta);
+			hb.mix_i64(eff.toughness_delta);
+			hb.mix_u64(static_cast<std::uint64_t>(eff.target));
+			hb.mix_str(eff.token_card_id);
+			hb.mix_u64(eff.mana_color.has_value() ? 1ULL : 0ULL);
+			if (eff.mana_color.has_value())
+			{
+				hb.mix_u64(static_cast<std::uint64_t>(*eff.mana_color));
+			}
+			hb.mix_u64(eff.use_x ? 1ULL : 0ULL);
+			hb.mix_u64(eff.enters_tapped ? 1ULL : 0ULL);
+			hb.mix_u64(eff.haste ? 1ULL : 0ULL);
+			hb.mix_u64(eff.sacrifice_at_end_step ? 1ULL : 0ULL);
+			hb.mix_u64(eff.grants_keywords.bits);
+		}
+
+		void mix_source_permanent(
+			HashBuilder& hb,
+			const manaclub::rules::MatchState& state,
+			int perm_id)
+		{
+			if (perm_id <= 0)
+			{
+				hb.mix_str("none");
+				return;
+			}
+			if (const manaclub::rules::Permanent* perm =
+					manaclub::rules::find_permanent(state, perm_id))
+			{
+				hb.mix_str(permanent_sig(state, *perm, true));
+			}
+			else
+			{
+				hb.mix_str("missing");
+			}
+		}
+
 		std::string target_sig(
 			const manaclub::rules::MatchState& state,
-			const manaclub::rules::Target& t)
+			const manaclub::rules::Target& t,
+			int controller_hint = -1)
 		{
 			if (t.kind == manaclub::rules::TargetKind::none) return "none";
 			if (t.kind == manaclub::rules::TargetKind::player) return "p" + std::to_string(t.id);
@@ -4851,7 +4922,7 @@ namespace
 				if (const manaclub::rules::Permanent* p =
 						manaclub::rules::find_permanent(state, t.id))
 				{
-					return "perm:" + permanent_sig(state, *p, false);
+					return "perm:" + permanent_sig(state, *p, true);
 				}
 				return "perm:missing";
 			}
@@ -4861,12 +4932,51 @@ namespace
 				{
 					if (si.stack_id == t.id)
 					{
-						return "stk:" + std::to_string(si.controller) + ":" + si.card_id;
+						return "stk:" + std::to_string(si.controller) + ":" +
+							std::to_string(static_cast<unsigned>(si.kind)) + ":" +
+							std::to_string(si.ability_index) + ":" + si.card_id;
 					}
 				}
 				return "stk:missing";
 			}
-			return "gy:" + std::to_string(t.id);
+			if (controller_hint == 0 || controller_hint == 1)
+			{
+				if (const auto gy_idx =
+						manaclub::rules::find_graveyard_target_index(state, controller_hint, t.id))
+				{
+					const auto& gy = state.players[static_cast<std::size_t>(controller_hint)].graveyard;
+					return "gy:" + std::to_string(controller_hint) + ":" + gy[*gy_idx];
+				}
+			}
+			for (int player_idx = 0; player_idx < 2; ++player_idx)
+			{
+				if (player_idx == controller_hint) continue;
+				if (const auto gy_idx =
+						manaclub::rules::find_graveyard_target_index(state, player_idx, t.id))
+				{
+					const auto& gy = state.players[static_cast<std::size_t>(player_idx)].graveyard;
+					return "gy:" + std::to_string(player_idx) + ":" + gy[*gy_idx];
+				}
+			}
+			return "gy:missing";
+		}
+
+		template <typename PendingT>
+		void mix_pending_continuation(
+			HashBuilder& hb,
+			const manaclub::rules::MatchState& state,
+			const PendingT& pending)
+		{
+			hb.mix_u64(static_cast<std::uint64_t>(pending.after_effects.size()));
+			for (const manaclub::rules::SpellEffect& eff : pending.after_effects)
+			{
+				mix_spell_effect(hb, eff);
+			}
+			hb.mix_str(target_sig(state, pending.after_target, pending.player));
+			hb.mix_str(target_sig(state, pending.after_secondary_target, pending.player));
+			mix_source_permanent(hb, state, pending.after_source_permanent_id);
+			hb.mix_str(pending.after_source_label);
+			hb.mix_str(pending.after_target_card_id);
 		}
 
 		StateHash hash_match_state(const manaclub::rules::MatchState& state)
@@ -4929,10 +5039,17 @@ namespace
 				hb.mix_i64(si.controller);
 				hb.mix_str(si.card_id);
 				hb.mix_u64(static_cast<std::uint64_t>(si.trigger_event));
-				hb.mix_u64(static_cast<std::uint64_t>(si.trigger_effect.kind));
-				hb.mix_i64(si.trigger_effect.amount);
-				hb.mix_str(target_sig(state, si.target));
-				hb.mix_str(target_sig(state, si.secondary_target));
+				mix_spell_effect(hb, si.trigger_effect);
+				mix_source_permanent(hb, state, si.source_permanent_id);
+				hb.mix_i64(si.ability_index);
+				hb.mix_str(si.target_card_id);
+				hb.mix_u64(static_cast<std::uint64_t>(si.extra_effects.size()));
+				for (const manaclub::rules::SpellEffect& eff : si.extra_effects)
+				{
+					mix_spell_effect(hb, eff);
+				}
+				hb.mix_str(target_sig(state, si.target, si.controller));
+				hb.mix_str(target_sig(state, si.secondary_target, si.controller));
 				hb.mix_i64(si.chosen_x);
 				hb.mix_i64(si.chosen_mode);
 				hb.mix_u64(si.from_flashback ? 1ULL : 0ULL);
@@ -4944,30 +5061,41 @@ namespace
 			{
 				hb.mix_i64(pt.controller);
 				hb.mix_str(pt.source_card_id);
+				mix_source_permanent(hb, state, pt.source_permanent_id);
 				hb.mix_u64(static_cast<std::uint64_t>(pt.event));
-				hb.mix_u64(static_cast<std::uint64_t>(pt.effect.kind));
-				hb.mix_i64(pt.effect.amount);
+				mix_spell_effect(hb, pt.effect);
 				hb.mix_i64(pt.saga_chapter);
+				hb.mix_u64(static_cast<std::uint64_t>(pt.extra_effects.size()));
+				for (const manaclub::rules::SpellEffect& eff : pt.extra_effects)
+				{
+					mix_spell_effect(hb, eff);
+				}
 			}
 
 			hb.mix_u64(state.has_pending_choice() ? 1ULL : 0ULL);
 			if (const auto* scry = state.pending_scry())
 			{
 				hb.mix_u64(1ULL); hb.mix_i64(scry->player);
+				hb.mix_u64(static_cast<std::uint64_t>(scry->cards.size()));
 				for (const std::string& cid : scry->cards) hb.mix_str(cid);
+				mix_pending_continuation(hb, state, *scry);
 			}
 			else if (const auto* disc = state.pending_discard())
 			{
 				hb.mix_u64(2ULL); hb.mix_i64(disc->player); hb.mix_i64(disc->remaining);
+				mix_pending_continuation(hb, state, *disc);
 			}
 			else if (const auto* sac = state.pending_sacrifice())
 			{
 				hb.mix_u64(3ULL); hb.mix_i64(sac->player); hb.mix_i64(sac->remaining);
+				mix_pending_continuation(hb, state, *sac);
 			}
 			else if (const auto* lf = state.pending_land_fetch())
 			{
 				hb.mix_u64(4ULL); hb.mix_i64(lf->player);
+				hb.mix_u64(static_cast<std::uint64_t>(lf->available_colors.size()));
 				for (const auto col : lf->available_colors) hb.mix_u64(static_cast<std::uint64_t>(col));
+				mix_pending_continuation(hb, state, *lf);
 			}
 			else if (const auto* tt = state.pending_trigger_target())
 			{
@@ -4978,17 +5106,29 @@ namespace
 			hb.mix_u64(state.combat.blockers_declared ? 1ULL : 0ULL);
 			hb.mix_u64(state.combat.blocker_order_declared ? 1ULL : 0ULL);
 			hb.mix_u64(state.combat.prevent_combat_damage ? 1ULL : 0ULL);
-			std::vector<std::string> atk_sigs;
-			for (const int id : state.combat.attackers)
+			auto mix_sorted_perm_ids = [&](const std::vector<int>& perm_ids)
 			{
-				if (const auto* p = manaclub::rules::find_permanent(state, id))
+				std::vector<std::string> perm_sigs;
+				perm_sigs.reserve(perm_ids.size());
+				for (const int perm_id : perm_ids)
 				{
-					atk_sigs.push_back(permanent_sig(state, *p, true));
+					if (const auto* perm = manaclub::rules::find_permanent(state, perm_id))
+					{
+						perm_sigs.push_back(permanent_sig(state, *perm, true));
+					}
+					else
+					{
+						perm_sigs.push_back("missing");
+					}
 				}
-			}
-			std::sort(atk_sigs.begin(), atk_sigs.end());
-			hb.mix_u64(static_cast<std::uint64_t>(atk_sigs.size()));
-			for (const std::string& s : atk_sigs) hb.mix_str(s);
+				std::sort(perm_sigs.begin(), perm_sigs.end());
+				hb.mix_u64(static_cast<std::uint64_t>(perm_sigs.size()));
+				for (const std::string& sig : perm_sigs) hb.mix_str(sig);
+			};
+			mix_sorted_perm_ids(state.combat.attackers);
+			mix_sorted_perm_ids(state.combat.blocked_attackers);
+			mix_sorted_perm_ids(state.combat.dealt_first_strike);
+			mix_sorted_perm_ids(state.combat.unordered_attackers);
 
 			std::vector<std::string> blk_sigs;
 			for (const auto& ba : state.combat.blocks)
@@ -5012,8 +5152,11 @@ namespace
 		{
 			if (puzzle.goal == manaclub::rules::PuzzleGoal::survive)
 			{
-				return !manaclub::rules::match_over(state) &&
-					state.turn_number > puzzle.turn_limit &&
+				if (manaclub::rules::match_over(state))
+				{
+					return state.winner.has_value() && *state.winner == 0;
+				}
+				return state.turn_number > puzzle.turn_limit &&
 					state.players[0].life > 0;
 			}
 			return manaclub::rules::match_over(state) &&
@@ -5222,6 +5365,36 @@ namespace
 			return "pass";
 		}
 
+		bool is_auto_tappable_mana_ability(
+			const manaclub::rules::CardDef& def,
+			const manaclub::rules::ActivatedAbilityDef& ab)
+		{
+			if (def.type != manaclub::rules::CardType::land ||
+				!manaclub::rules::is_pure_mana_ability(ab) ||
+				ab.sacrifice_self ||
+				!ab.tap ||
+				!ab.mana_cost.empty() ||
+				ab.charge_cost != 0 ||
+				ab.once_per_turn)
+			{
+				return false;
+			}
+			const auto effs = manaclub::rules::resolved_effects(ab.effect, ab.effects);
+			if (effs.size() != 1)
+			{
+				return false;
+			}
+			const manaclub::rules::SpellEffect& eff = effs[0];
+			if (eff.kind != manaclub::rules::EffectKind::add_mana ||
+				eff.amount != 1 ||
+				eff.use_x ||
+				!eff.mana_color.has_value())
+			{
+				return false;
+			}
+			return manaclub::rules::card_produces_color(def, *eff.mana_color);
+		}
+
 		bool effects_require_any_target(
 			const manaclub::rules::SpellEffect& single,
 			const std::vector<manaclub::rules::SpellEffect>& multi) noexcept
@@ -5360,7 +5533,7 @@ namespace
 					std::set<std::string> seen;
 					for (const auto& t : targets)
 					{
-						if (seen.insert(target_sig(state, t)).second)
+						if (seen.insert(target_sig(state, t, 0)).second)
 						{
 							manaclub::rules::AiDecision d;
 							d.kind = manaclub::rules::AiActionKind::choose_trigger_target;
@@ -5661,10 +5834,23 @@ namespace
 					std::set<std::string> seen_prim;
 					for (const auto& prim : targets)
 					{
-						if (!seen_prim.insert(target_sig(state, prim)).second) continue;
+						if (!seen_prim.insert(target_sig(state, prim, 0)).second) continue;
 
 						std::vector<manaclub::rules::Target> secondaries;
-						if (manaclub::rules::spell_requires_secondary_target(*def))
+						if (mode >= 0)
+						{
+							if (manaclub::rules::mode_requires_secondary_target(*def, mode))
+							{
+								secondaries = manaclub::rules::legal_secondary_targets_for_mode(
+									state, catalog, 0, *def, mode, prim);
+								if (secondaries.empty()) continue;
+							}
+							else
+							{
+								secondaries.push_back(manaclub::rules::Target{});
+							}
+						}
+						else if (manaclub::rules::spell_requires_secondary_target(*def))
 						{
 							secondaries = manaclub::rules::legal_secondary_targets_for_card(
 								state, catalog, 0, *def, prim);
@@ -5678,7 +5864,7 @@ namespace
 						std::set<std::string> seen_sec;
 						for (const auto& sec : secondaries)
 						{
-							if (!seen_sec.insert(target_sig(state, sec)).second) continue;
+							if (!seen_sec.insert(target_sig(state, sec, 0)).second) continue;
 
 							const std::vector<int> xs = def->has_x_cost
 								? build_x_candidates(manaclub::rules::max_affordable_x(
@@ -5750,7 +5936,8 @@ namespace
 						{
 							continue;
 						}
-						const std::string key = eq.card_id + "->" + permanent_sig(state, host, true);
+						const std::string key =
+							permanent_sig(state, eq, true) + "->" + permanent_sig(state, host, true);
 						if (seen_equip.insert(key).second)
 						{
 							manaclub::rules::AiDecision d;
@@ -5763,7 +5950,7 @@ namespace
 				}
 			}
 
-			// 4e. Activate non-pure-mana abilities.
+			// 4e. Activate abilities (skip only land tap mana abilities handled 1-for-1 by auto-tap).
 			{
 				for (const auto& perm : state.battlefield)
 				{
@@ -5773,7 +5960,7 @@ namespace
 					for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size(); ++ab_idx)
 					{
 						const auto& ab = def->activated_abilities[ab_idx];
-						if (manaclub::rules::is_pure_mana_ability(ab) && !ab.sacrifice_self)
+						if (is_auto_tappable_mana_ability(*def, ab))
 						{
 							continue;
 						}
@@ -5791,7 +5978,7 @@ namespace
 						std::set<std::string> seen_tgt;
 						for (const auto& t : targets)
 						{
-							if (seen_tgt.insert(target_sig(state, t)).second)
+							if (seen_tgt.insert(target_sig(state, t, 0)).second)
 							{
 								manaclub::rules::AiDecision d;
 								d.kind = manaclub::rules::AiActionKind::activate_ability;
@@ -6578,7 +6765,8 @@ int main(int argc, char** argv)
 			{
 				for (int g = 0; g < opts.games_per_pair; ++g)
 				{
-					const bool swap_seats = (g % 2) == 1;
+					const bool swap_seats =
+						(((i ^ j) ^ static_cast<std::size_t>(g)) & std::size_t{ 1 }) != 0;
 					const std::size_t p0 = swap_seats ? j : i;
 					const std::size_t p1 = swap_seats ? i : j;
 					const std::size_t job_id = static_cast<std::size_t>(game_counter);

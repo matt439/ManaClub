@@ -24,7 +24,7 @@ target_link_libraries(ManaClubRules
     PRIVATE
         labrador_strict_warnings
 )
-if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
     target_precompile_headers(ManaClubRules PRIVATE
         <algorithm>
         <array>

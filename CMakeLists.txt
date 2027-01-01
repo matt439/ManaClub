@@ -12,47 +12,6 @@ option(MANACLUB_USE_CCACHE
 option(MANACLUB_ENABLE_CLANG_TIDY
     "Run clang-tidy on ManaClub targets when clang-tidy is installed" OFF)
 
-set(manaclub_enable_pch_default ON)
-if(MANACLUB_ENABLE_CLANG_TIDY)
-    set(manaclub_enable_pch_default OFF)
-endif()
-option(MANACLUB_ENABLE_PCH
-    "Enable layered precompiled headers on ManaClub libraries"
-    ${manaclub_enable_pch_default})
-
-if(MANACLUB_ENABLE_PCH AND MANACLUB_ENABLE_CLANG_TIDY)
-    message(STATUS
-        "ManaClub: disabling PCH automatically while MANACLUB_ENABLE_CLANG_TIDY is ON.")
-endif()
-
-if(MANACLUB_USE_CCACHE)
-    find_program(MANACLUB_COMPILER_CACHE_PROGRAM NAMES sccache ccache)
-    if(MANACLUB_COMPILER_CACHE_PROGRAM)
-        set(CMAKE_CXX_COMPILER_LAUNCHER "${MANACLUB_COMPILER_CACHE_PROGRAM}")
-        message(STATUS
-            "ManaClub: compiler cache enabled via ${MANACLUB_COMPILER_CACHE_PROGRAM}")
-        if(MSVC)
-            if(CMAKE_CXX_FLAGS_DEBUG MATCHES "/Zi")
-                string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
-                set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}" CACHE STRING
-                    "Flags used by the CXX compiler during DEBUG builds." FORCE)
-            endif()
-            if(CMAKE_CXX_FLAGS_RELWITHDEBINFO MATCHES "/Zi")
-                string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_RELWITHDEBINFO
-                    "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-                set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}" CACHE STRING
-                    "Flags used by the CXX compiler during RELWITHDEBINFO builds." FORCE)
-            endif()
-            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT
-                "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
-        endif()
-    else()
-        message(WARNING
-            "ManaClub: MANACLUB_USE_CCACHE is ON, but neither sccache nor ccache "
-            "was found on PATH. Continuing without compiler cache.")
-    endif()
-endif()
-
 set(MANACLUB_CLANG_TIDY_CMD "")
 if(MANACLUB_ENABLE_CLANG_TIDY)
     find_program(MANACLUB_CLANG_TIDY_PROGRAM NAMES clang-tidy)
@@ -63,6 +22,56 @@ if(MANACLUB_ENABLE_CLANG_TIDY)
     else()
         message(WARNING
             "ManaClub: MANACLUB_ENABLE_CLANG_TIDY is ON, but clang-tidy was not found on PATH.")
+    endif()
+endif()
+
+set(manaclub_enable_pch_default ON)
+if(MANACLUB_CLANG_TIDY_CMD)
+    set(manaclub_enable_pch_default OFF)
+endif()
+option(MANACLUB_ENABLE_PCH
+    "Enable layered precompiled headers on ManaClub libraries"
+    ${manaclub_enable_pch_default})
+
+set(MANACLUB_USE_PCH ${MANACLUB_ENABLE_PCH})
+if(MANACLUB_USE_PCH AND MANACLUB_CLANG_TIDY_CMD)
+    message(STATUS
+        "ManaClub: disabling PCH automatically while clang-tidy is active "
+        "(cached MANACLUB_ENABLE_PCH remains ${MANACLUB_ENABLE_PCH}).")
+    set(MANACLUB_USE_PCH OFF)
+endif()
+
+if(MANACLUB_USE_CCACHE)
+    find_program(MANACLUB_COMPILER_CACHE_PROGRAM NAMES sccache ccache)
+    if(MANACLUB_COMPILER_CACHE_PROGRAM)
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${MANACLUB_COMPILER_CACHE_PROGRAM}")
+        message(STATUS
+            "ManaClub: compiler cache enabled via ${MANACLUB_COMPILER_CACHE_PROGRAM}")
+        if(MSVC)
+            # Replace /Zi and /ZI non-destructively (no CACHE ... FORCE) so
+            # toggling MANACLUB_USE_CCACHE back to OFF preserves cached flags.
+            foreach(msvc_flag_var IN ITEMS
+                    CMAKE_CXX_FLAGS
+                    CMAKE_CXX_FLAGS_DEBUG
+                    CMAKE_CXX_FLAGS_RELWITHDEBINFO)
+                if(DEFINED ${msvc_flag_var})
+                    set(manaclub_msvc_flags "${${msvc_flag_var}}")
+                    while(manaclub_msvc_flags MATCHES "(^|[ \t])/Z[iI]([ \t]|$)")
+                        string(REGEX REPLACE "(^|[ \t])/Z[iI]([ \t]|$)" "\\1/Z7\\2"
+                            manaclub_msvc_flags "${manaclub_msvc_flags}")
+                    endwhile()
+                    if(NOT manaclub_msvc_flags STREQUAL "${${msvc_flag_var}}")
+                        set(${msvc_flag_var} "${manaclub_msvc_flags}")
+                    endif()
+                endif()
+            endforeach()
+            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT
+                "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+        endif()
+    else()
+        message(WARNING
+            "ManaClub: MANACLUB_USE_CCACHE is ON, but neither sccache nor ccache "
+            "was found on PATH. Continuing without compiler cache.")
     endif()
 endif()
 
@@ -121,6 +130,11 @@ if(MANACLUB_FUZZERS)
         message(FATAL_ERROR
             "MANACLUB_FUZZERS requires a native Clang compiler with libFuzzer support.")
     endif()
+    if(NOT MANACLUB_SANITIZERS)
+        message(FATAL_ERROR
+            "MANACLUB_FUZZERS requires MANACLUB_SANITIZERS=ON so all fuzzed "
+            "libraries are built with ASan/UBSan alongside libFuzzer coverage.")
+    endif()
 endif()
 
 set(MANACLUB_EXTRA_PACKS_DIR "" CACHE PATH
@@ -142,8 +156,8 @@ endif()
 add_subdirectory(external/labrador)
 include("${CMAKE_CURRENT_SOURCE_DIR}/external/labrador/cmake/add_game.cmake")
 
-# Deterministic build flags scoped strictly to ManaClub targets (leaving
-# external/labrador untouched).
+# Deterministic build and cross-toolchain warning parity flags scoped
+# strictly to ManaClub targets (leaving external/labrador untouched).
 include(CheckCXXCompilerFlag)
 include(CMakePushCheckState)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" OR EMSCRIPTEN)
@@ -154,6 +168,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" OR EMSCRIPTEN)
     if(MANACLUB_HAS_FILE_PREFIX_MAP)
         add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
     endif()
+    add_compile_options(-Wshadow)
 elseif(MSVC)
     cmake_push_check_state(RESET)
     set(CMAKE_REQUIRED_FLAGS "/W4 /WX")
@@ -162,6 +177,7 @@ elseif(MSVC)
     if(MANACLUB_HAS_D1TRIMFILE)
         add_compile_options("$<$<CONFIG:Release>:/d1trimfile:${CMAKE_SOURCE_DIR}/>")
     endif()
+    add_compile_options(/we4062)
     add_link_options(
         "$<$<CONFIG:Release>:/Brepro>"
         "$<$<CONFIG:Release>:/INCREMENTAL:NO>"
@@ -170,6 +186,8 @@ endif()
 
 set(MANACLUB_SOURCE_CONTENT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/content")
 set(MANACLUB_STAGED_CONTENT_DIR "${CMAKE_BINARY_DIR}/staged_content")
+set(MANACLUB_STAGED_CONTENT_STAMP "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp")
+set(MANACLUB_STAGED_EXEC_STAMP "${CMAKE_BINARY_DIR}/staged_content.exec.stamp")
 
 set(manaclub_stage_args
     "-DSOURCE_CONTENT_DIR=${MANACLUB_SOURCE_CONTENT_DIR}"
@@ -177,13 +195,15 @@ set(manaclub_stage_args
     "-DACTIVE_PACK=${MANACLUB_ACTIVE_PACK}"
     "-DBUNDLE_ONLY_ACTIVE=${MANACLUB_BUNDLE_ONLY_ACTIVE}"
     "-DSTAGED_DIR=${MANACLUB_STAGED_CONTENT_DIR}"
+    "-DEXEC_STAMP_FILE=${MANACLUB_STAGED_EXEC_STAMP}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_content.cmake"
 )
 
 # Stage once at configure time so Emscripten preload packaging and tests see the
-# directory immediately, and use an OUTPUT custom command producing .stage.stamp
-# so Ninja refreshes staged_content (and relinks ManaClub.data) on the first
-# build after any pack/content file changes.
+# directory immediately. Use a two-stamp custom command: staged_content.exec.stamp
+# (OUTPUT) always updates so Ninja marks staging clean even when the hash is
+# unchanged, while .stage.stamp (BYPRODUCTS) only updates on content changes so
+# downstream preload/LINK_DEPENDS rules avoid unnecessary relinks.
 execute_process(
     COMMAND "${CMAKE_COMMAND}" ${manaclub_stage_args}
     RESULT_VARIABLE manaclub_stage_result
@@ -206,7 +226,8 @@ if(NOT "${MANACLUB_EXTRA_PACKS_DIR}" STREQUAL "" AND
 endif()
 
 add_custom_command(
-    OUTPUT "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp"
+    OUTPUT "${MANACLUB_STAGED_EXEC_STAMP}"
+    BYPRODUCTS "${MANACLUB_STAGED_CONTENT_STAMP}"
     COMMAND "${CMAKE_COMMAND}" ${manaclub_stage_args}
     DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_content.cmake"
@@ -216,7 +237,7 @@ add_custom_command(
 )
 
 add_custom_target(manaclub_stage_content ALL
-    DEPENDS "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp"
+    DEPENDS "${MANACLUB_STAGED_EXEC_STAMP}"
 )
 
 add_custom_target(manaclub_check_layer_includes ALL

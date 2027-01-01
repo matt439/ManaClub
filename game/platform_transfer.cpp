@@ -48,17 +48,12 @@
 #include <cstdio>
 #endif
 
-#if !defined(_WIN32) && defined(__has_include)
-#if __has_include(<SDL3/SDL_clipboard.h>) && \
-    __has_include(<SDL3/SDL_error.h>) && \
-    __has_include(<SDL3/SDL_init.h>) && \
-    __has_include(<SDL3/SDL_stdinc.h>)
+#if !defined(_WIN32) && defined(MANACLUB_HAS_SDL3_CLIPBOARD)
 #include <SDL3/SDL_clipboard.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_stdinc.h>
 #define MANACLUB_PLATFORM_TRANSFER_HAS_SDL3 1
-#endif
 #endif
 #endif
 

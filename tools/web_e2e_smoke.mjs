@@ -977,7 +977,18 @@ function analyzePngBuffer(pngBuffer) {
 
 function comparePngRegions(pngA, pngB, cssRect = null, viewportWidth = VIEWPORT.width, viewportHeight = VIEWPORT.height) {
   if (pngA.width !== pngB.width || pngA.height !== pngB.height) {
-    return { sampled: 0, changed: 0, diffRatio: 1, meanDelta: 255, maxDelta: 255 };
+    return {
+      sampled: 0,
+      changed: 0,
+      diffRatio: 0,
+      meanDelta: 0,
+      maxDelta: 0,
+      dimensionMismatch: true,
+      widthA: pngA.width,
+      heightA: pngA.height,
+      widthB: pngB.width,
+      heightB: pngB.height,
+    };
   }
 
   const scaleX = pngA.width / Math.max(1, viewportWidth);
@@ -990,7 +1001,7 @@ function comparePngRegions(pngA, pngB, cssRect = null, viewportWidth = VIEWPORT.
   const regionW = Math.max(0, x1 - x0);
   const regionH = Math.max(0, y1 - y0);
   if (regionW === 0 || regionH === 0) {
-    return { sampled: 0, changed: 0, diffRatio: 0, meanDelta: 0, maxDelta: 0 };
+    return { sampled: 0, changed: 0, diffRatio: 0, meanDelta: 0, maxDelta: 0, dimensionMismatch: false };
   }
 
   const sampleStep = Math.max(1, Math.floor(Math.sqrt((regionW * regionH) / 4000)));
@@ -1017,6 +1028,7 @@ function comparePngRegions(pngA, pngB, cssRect = null, viewportWidth = VIEWPORT.
     diffRatio: sampled > 0 ? changed / sampled : 0,
     meanDelta: sampled > 0 ? totalDelta / sampled : 0,
     maxDelta,
+    dimensionMismatch: false,
   };
 }
 
@@ -1098,6 +1110,13 @@ function compareWebglGolden(webglPngBuffer, refPngPath) {
   const actualDecoded = decodePngBuffer(webglPngBuffer);
   const refBuffer = fs.readFileSync(refPngPath);
   const refDecoded = decodePngBuffer(refBuffer);
+
+  if (actualDecoded.width !== refDecoded.width || actualDecoded.height !== refDecoded.height) {
+    return {
+      passed: false,
+      detail: `dimension mismatch: actual=${actualDecoded.width}x${actualDecoded.height}, ref=${refDecoded.width}x${refDecoded.height}`,
+    };
+  }
 
   const gridW = 36;
   const gridH = 64;
@@ -1365,8 +1384,16 @@ async function waitForPageLoad(cdp, triggerFn, timeoutMs) {
       cleanup();
       resolve();
     };
+    const effectiveTimeoutMs = Math.max(1000, timeoutMs);
     cdp.on('Page.loadEventFired', onLoad);
-    timer = setTimeout(onLoad, Math.max(1000, timeoutMs));
+    timer = setTimeout(() => {
+      if (done) {
+        return;
+      }
+      done = true;
+      cleanup();
+      reject(new Error(`Timed out after ${effectiveTimeoutMs}ms waiting for Page.loadEventFired`));
+    }, effectiveTimeoutMs);
     Promise.resolve(triggerFn()).catch((err) => {
       if (!done) {
         done = true;
@@ -1549,21 +1576,24 @@ async function dispatchTouchDrag(cdp, start, end, steps, timeoutMs) {
 
 async function waitForRegionChange(cdp, baselineDecoded, cssRect, stepDeadline, remainingMs, minDiffRatio) {
   let latest = null;
-  let lastDiff = { diffRatio: 0, meanDelta: 0, maxDelta: 0 };
+  let lastDiff = { diffRatio: 0, meanDelta: 0, maxDelta: 0, dimensionMismatch: false };
   while (Date.now() < stepDeadline) {
     await waitFrames(cdp, 2, remainingMs());
     latest = await capturePng(cdp, remainingMs());
     lastDiff = comparePngRegions(baselineDecoded, latest.decoded, cssRect);
+    if (lastDiff.dimensionMismatch) {
+      return { changed: false, dimensionMismatch: true, png: latest, diff: lastDiff };
+    }
     if (lastDiff.diffRatio >= minDiffRatio) {
-      return { changed: true, png: latest, diff: lastDiff };
+      return { changed: true, dimensionMismatch: false, png: latest, diff: lastDiff };
     }
     await delay(120);
   }
-  return { changed: false, png: latest, diff: lastDiff };
+  return { changed: false, dimensionMismatch: Boolean(lastDiff.dimensionMismatch), png: latest, diff: lastDiff };
 }
 
 async function awaitIdbfsSync(cdp, timeoutMs) {
-  await cdp.send(
+  const evalResult = await cdp.send(
     'Runtime.evaluate',
     {
       expression: `(async () => {
@@ -1572,11 +1602,26 @@ async function awaitIdbfsSync(cdp, timeoutMs) {
           const ref = globalThis.__labradorIdbfsSync;
           if (!ref) return true;
           if (typeof ref.then === 'function') {
-            await Promise.race([ref, new Promise((r) => setTimeout(r, Math.max(50, deadline - Date.now())))]);
-            return true;
+            let timerId = null;
+            const settled = await Promise.race([
+              Promise.resolve(ref).then(() => true, () => false),
+              new Promise((r) => {
+                timerId = setTimeout(() => r(false), Math.max(50, deadline - Date.now()));
+              })
+            ]);
+            if (timerId !== null) clearTimeout(timerId);
+            return settled === true;
           }
           if (ref.promise && typeof ref.promise.then === 'function') {
-            await Promise.race([ref.promise, new Promise((r) => setTimeout(r, Math.max(50, deadline - Date.now())))]);
+            let timerId = null;
+            const settled = await Promise.race([
+              Promise.resolve(ref.promise).then(() => true, () => false),
+              new Promise((r) => {
+                timerId = setTimeout(() => r(false), Math.max(50, deadline - Date.now()));
+              })
+            ]);
+            if (timerId !== null) clearTimeout(timerId);
+            if (!settled) return false;
             continue;
           }
           if (!ref.inFlight && !ref.pending) return true;
@@ -1589,6 +1634,10 @@ async function awaitIdbfsSync(cdp, timeoutMs) {
     },
     timeoutMs + 2000
   );
+  if (evalResult.exceptionDetails) {
+    return false;
+  }
+  return evalResult.result?.value === true;
 }
 
 async function readIdbfsState(cdp, timeoutMs) {
@@ -1926,15 +1975,22 @@ async function harvestPageCspViolations(cdp, collector, timeoutMs) {
       },
       timeoutMs
     );
+    if (res.exceptionDetails) {
+      const details = res.exceptionDetails;
+      const errMsg = details.exception
+        ? formatRemoteObject(details.exception)
+        : (details.text || 'CSP harvest evaluation exception');
+      return { ok: false, installed: false, error: errMsg };
+    }
     const val = res.result?.value;
     if (val && Array.isArray(val.items)) {
       for (const item of val.items) {
         collector(item);
       }
     }
-    return Boolean(val?.installed);
-  } catch {
-    return false;
+    return { ok: true, installed: Boolean(val?.installed), error: '' };
+  } catch (err) {
+    return { ok: false, installed: false, error: err?.message || String(err) };
   }
 }
 
@@ -2005,6 +2061,19 @@ async function runFullE2eChecks({
   record,
 }) {
   const stepBudget = (ms) => Math.min(deadline, Date.now() + ms);
+  const cspHarvestErrors = [];
+  const harvestCsp = async (label) => {
+    const harvest = await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    if (!harvest.ok) {
+      cspHarvestErrors.push(`${label}: ${harvest.error}`);
+    }
+    return harvest;
+  };
+  const formatTransitionFailureDiff = (transition) => (
+    transition.dimensionMismatch
+      ? `dimension mismatch ${transition.diff.widthA}x${transition.diff.heightA} vs ${transition.diff.widthB}x${transition.diff.heightB}`
+      : `diff=${(transition.diff.diffRatio * 100).toFixed(1)}%`
+  );
 
   // Capture initial CSP meta/DOM hygiene before any modal CSSOM styling runs.
   const initialCspDom = await inspectInitialCspAndDom(cdp, remainingMs());
@@ -2073,8 +2142,11 @@ async function runFullE2eChecks({
     if (s.statusText !== '') issues.push(`statusText="${s.statusText}"`);
     if (!s.retryHidden) issues.push('#status-retry not hidden');
     if (!obs.sawFrame) issues.push('missing .mc-splash-frame');
-    if (!obs.sawVisiblePortrait && !/9\s*\/\s*16/.test(s.frameAspect || '')) {
-      issues.push(`splash not portrait (rect=${JSON.stringify(obs.frameRect)}, aspect="${s.frameAspect}")`);
+    if (obs.statusHiddenAtDomReady) {
+      issues.push('#status was already hidden at DOMContentLoaded');
+    }
+    if (obs.sawVisiblePortrait !== true) {
+      issues.push(`splash not visibly rendered in portrait (sawVisiblePortrait=${Boolean(obs.sawVisiblePortrait)}, rect=${JSON.stringify(obs.frameRect)}, aspect="${s.frameAspect}")`);
     }
     const rectInfo = obs.frameRect ? `${obs.frameRect.width}x${obs.frameRect.height}` : `aspect=${s.frameAspect || '?'}`;
     const valuesInfo = Array.isArray(obs.progressValues) ? obs.progressValues.join('->') : '';
@@ -2107,7 +2179,7 @@ async function runFullE2eChecks({
     );
     if (!starterTransition.changed) {
       throw new Error(
-        `TitleState -> StarterPickerState tap(${Math.round(newGamePt.x)},${Math.round(newGamePt.y)}) did not change frame (diff=${(starterTransition.diff.diffRatio * 100).toFixed(1)}%)`
+        `TitleState -> StarterPickerState tap(${Math.round(newGamePt.x)},${Math.round(newGamePt.y)}) did not change frame (${formatTransitionFailureDiff(starterTransition)})`
       );
     }
 
@@ -2122,7 +2194,7 @@ async function runFullE2eChecks({
     );
     if (!hubTransition.changed) {
       throw new Error(
-        `StarterPickerState -> ClubOverworldState tap(${Math.round(startPt.x)},${Math.round(startPt.y)}) did not change frame (diff=${(hubTransition.diff.diffRatio * 100).toFixed(1)}%)`
+        `StarterPickerState -> ClubOverworldState tap(${Math.round(startPt.x)},${Math.round(startPt.y)}) did not change frame (${formatTransitionFailureDiff(hubTransition)})`
       );
     }
 
@@ -2152,7 +2224,7 @@ async function runFullE2eChecks({
     );
     if (!clubTransition.changed) {
       throw new Error(
-        `ClubOverworldState Hub -> Club 0 tap(${Math.round(nextClubPt.x)},${Math.round(nextClubPt.y)}) did not change frame`
+        `ClubOverworldState Hub -> Club 0 tap(${Math.round(nextClubPt.x)},${Math.round(nextClubPt.y)}) did not change frame (${formatTransitionFailureDiff(clubTransition)})`
       );
     }
 
@@ -2170,7 +2242,7 @@ async function runFullE2eChecks({
     );
     if (!dialogueTransition.changed) {
       throw new Error(
-        `Tapping NPC tile (2,3) at (${Math.round(npcTilePt.x)},${Math.round(npcTilePt.y)}) did not open dialogue panel (diff=${(dialogueTransition.diff.diffRatio * 100).toFixed(1)}%)`
+        `Tapping NPC tile (2,3) at (${Math.round(npcTilePt.x)},${Math.round(npcTilePt.y)}) did not open dialogue panel (${formatTransitionFailureDiff(dialogueTransition)})`
       );
     }
 
@@ -2186,7 +2258,7 @@ async function runFullE2eChecks({
     );
     if (!duelTransition.changed) {
       throw new Error(
-        `Dialogue DUEL button tap(${Math.round(duelBtnPt.x)},${Math.round(duelBtnPt.y)}) did not enter DuelState`
+        `Dialogue DUEL button tap(${Math.round(duelBtnPt.x)},${Math.round(duelBtnPt.y)}) did not enter DuelState (${formatTransitionFailureDiff(duelTransition)})`
       );
     }
 
@@ -2223,7 +2295,10 @@ async function runFullE2eChecks({
       stepBudget(9000),
       remainingMs
     );
-    await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
+    const turn1SyncOk = await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
+    if (!turn1SyncOk) {
+      throw new Error('IDBFS sync timed out after reaching turn-1 checkpoint');
+    }
 
     const finalState = turn1Poll.state || await readIdbfsState(cdp, remainingMs());
     resumeKey = finalState.keys.find((k) => /\/resume_[^/]+\.json$/.test(k)) || '';
@@ -2348,7 +2423,8 @@ async function runFullE2eChecks({
     const midDragDiff = comparePngRegions(preDragPng.decoded, midDragPng.decoded, null);
     const postDragDiff = comparePngRegions(preDragPng.decoded, postDragPng.decoded, null);
     const newExceptions = runtimeExceptions.length - preExceptions;
-    const touchChanged = midDragDiff.diffRatio >= 0.01 || postDragDiff.diffRatio >= 0.01;
+    const dragDimMismatch = Boolean(midDragDiff.dimensionMismatch || postDragDiff.dimensionMismatch);
+    const touchChanged = !dragDimMismatch && (midDragDiff.diffRatio >= 0.01 || postDragDiff.diffRatio >= 0.01);
     const touchOk = !isCrashed() &&
       inDuelTurn1 &&
       t.touchAction === 'none' &&
@@ -2364,7 +2440,7 @@ async function runFullE2eChecks({
     record(
       'Touch-drag & touch-action',
       touchOk,
-      `touchAction="${t.touchAction}", events(start=${t.start},move=${t.move},end=${t.end},cancel=${t.cancel}), diff(mid=${(midDragDiff.diffRatio * 100).toFixed(1)}%,post=${(postDragDiff.diffRatio * 100).toFixed(1)}%), scrollDelta=(${(t.scrollAfterX || 0) - (t.scrollBeforeX || 0)},${(t.scrollAfterY || 0) - (t.scrollBeforeY || 0)}), blank=${postDragStats.isSolidOrBlank}, newExc=${newExceptions}`
+      `touchAction="${t.touchAction}", events(start=${t.start},move=${t.move},end=${t.end},cancel=${t.cancel}), diff(mid=${(midDragDiff.diffRatio * 100).toFixed(1)}%,post=${(postDragDiff.diffRatio * 100).toFixed(1)}%${dragDimMismatch ? ',dimMismatch=true' : ''}), scrollDelta=(${(t.scrollAfterX || 0) - (t.scrollBeforeX || 0)},${(t.scrollAfterY || 0) - (t.scrollBeforeY || 0)}), blank=${postDragStats.isSolidOrBlank}, newExc=${newExceptions}`
     );
   } catch (err) {
     record('Touch-drag & touch-action', false, err?.message || String(err));
@@ -2372,7 +2448,10 @@ async function runFullE2eChecks({
 
   // 3. IndexedDB persistence & Page.reload Resume/Continue rendering.
   try {
-    await awaitIdbfsSync(cdp, Math.min(3500, remainingMs()));
+    const preReloadSyncOk = await awaitIdbfsSync(cdp, Math.min(3500, remainingMs()));
+    if (!preReloadSyncOk) {
+      throw new Error('IDBFS sync timed out before reload verification');
+    }
     const dbState = await readIdbfsState(cdp, remainingMs());
     const foundSaveKey = dbState.keys.find((k) => /\/save_[^/]+\.json$/.test(k)) || '';
     const foundResumeKey = dbState.keys.find((k) => /\/resume_[^/]+\.json$/.test(k)) || '';
@@ -2388,7 +2467,7 @@ async function runFullE2eChecks({
       );
     }
 
-    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    await harvestCsp('before IDBFS reload');
     await waitForPageLoad(
       cdp,
       () => cdp.send('Page.reload', { ignoreCache: false }, remainingMs()),
@@ -2427,9 +2506,18 @@ async function runFullE2eChecks({
     const resumedDuelTransition = await waitForRegionChange(
       cdp, reloadedPng.decoded, null, stepBudget(8000), remainingMs, 0.15
     );
-    const resumedStats = analyzePngBuffer(resumedDuelTransition.png.buffer);
+    const resumedStats = resumedDuelTransition.png
+      ? analyzePngBuffer(resumedDuelTransition.png.buffer)
+      : { isSolidOrBlank: true };
+    const reloadDimMismatch = Boolean(
+      resumeDiff.dimensionMismatch ||
+      discardDiff.dimensionMismatch ||
+      continueDiff.dimensionMismatch ||
+      resumedDuelTransition.dimensionMismatch
+    );
 
     const dbOk = !reloadedStats.isSolidOrBlank &&
+      !reloadDimMismatch &&
       resumeDiff.diffRatio >= 0.12 &&
       discardDiff.diffRatio >= 0.08 &&
       continueDiff.diffRatio >= 0.08 &&
@@ -2438,7 +2526,7 @@ async function runFullE2eChecks({
     record(
       'IDBFS reload Resume/Continue',
       dbOk,
-      `db="${dbState.dbName}" [save v${saveJson.schema_version}, resume v${resumeJson.schema_version} ${resumeJson.match_state?.phase || '?'}], diff(resume=${(resumeDiff.diffRatio * 100).toFixed(1)}%, discard=${(discardDiff.diffRatio * 100).toFixed(1)}%, continue=${(continueDiff.diffRatio * 100).toFixed(1)}%, resumedDuel=${(resumedDuelTransition.diff.diffRatio * 100).toFixed(1)}%), uniqueColors=${reloadedStats.uniqueColors}`
+      `db="${dbState.dbName}" [save v${saveJson.schema_version}, resume v${resumeJson.schema_version} ${resumeJson.match_state?.phase || '?'}], diff(resume=${(resumeDiff.diffRatio * 100).toFixed(1)}%, discard=${(discardDiff.diffRatio * 100).toFixed(1)}%, continue=${(continueDiff.diffRatio * 100).toFixed(1)}%, resumedDuel=${(resumedDuelTransition.diff.diffRatio * 100).toFixed(1)}%${reloadDimMismatch ? ', dimMismatch=true' : ''}), uniqueColors=${reloadedStats.uniqueColors}`
     );
   } catch (err) {
     record('IDBFS reload Resume/Continue', false, err?.message || String(err));
@@ -2464,7 +2552,7 @@ async function runFullE2eChecks({
     offlineEmulationEnabled = true;
     await delay(100);
 
-    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    await harvestCsp('before offline reload');
     await waitForPageLoad(
       cdp,
       () => cdp.send('Page.reload', { ignoreCache: false }, remainingMs()),
@@ -2495,11 +2583,21 @@ async function runFullE2eChecks({
       !offlineStats.isSolidOrBlank &&
       offErrs.runtimeExceptions.length === 0 &&
       offErrs.consoleErrors.length === 0 &&
+      offErrs.logErrors.length === 0 &&
+      offErrs.failedEssentialRequests.length === 0 &&
       offErrs.swResponses >= 3;
+    const offlineErrDetail = [
+      `offlineExc=${offErrs.runtimeExceptions.length}`,
+      `offlineConsoleErr=${offErrs.consoleErrors.length}`,
+      `offlineLogErr=${offErrs.logErrors.length}` +
+        (offErrs.logErrors.length > 0 ? ` [${offErrs.logErrors.slice(0, 2).join('; ')}]` : ''),
+      `offlineEssentialNet=${offErrs.failedEssentialRequests.length}` +
+        (offErrs.failedEssentialRequests.length > 0 ? ` [${offErrs.failedEssentialRequests.slice(0, 2).join('; ')}]` : ''),
+    ].join(', ');
     record(
       'Offline PWA reload (sw.js)',
       offlineOk,
-      `cache="${swReady.cacheName}" (${swReady.cachedPaths.length} entries), swServed=${offErrs.swResponses}, statusHidden=${offlineStatus.hidden}, offlineBadge=${offlineBadge}, ${offlineStats.width}x${offlineStats.height}, uniqueColors=${offlineStats.uniqueColors}, offlineExc=${offErrs.runtimeExceptions.length}, offlineConsoleErr=${offErrs.consoleErrors.length}`
+      `cache="${swReady.cacheName}" (${swReady.cachedPaths.length} entries), swServed=${offErrs.swResponses}, statusHidden=${offlineStatus.hidden}, offlineBadge=${offlineBadge}, ${offlineStats.width}x${offlineStats.height}, uniqueColors=${offlineStats.uniqueColors}, ${offlineErrDetail}`
     );
   } catch (err) {
     record('Offline PWA reload (sw.js)', false, err?.message || String(err));
@@ -2521,8 +2619,18 @@ async function runFullE2eChecks({
 
   // 5. Bridge modal (window.ManaClubBridge.requestPasteText / copyText), Copy/Paste buttons, keyboard isolation, and focus return.
   const modalActionIssues = [];
+  let step5CleanupError = null;
   try {
-    const bridgeSetup = await cdp.send(
+    let openState = {};
+    let typedState = {};
+    let cancelBtnState = {};
+    let escPasteState = {};
+    let postCloseKeyState = {};
+    let copyOpenState = {};
+    let copyClosedByEscape = false;
+    let copyActiveAfterEscape = '';
+    try {
+      const bridgeSetup = await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => {
@@ -2621,7 +2729,7 @@ async function runFullE2eChecks({
     }
 
     await delay(80);
-    const openState = (await cdp.send(
+    openState = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => {
@@ -2651,7 +2759,7 @@ async function runFullE2eChecks({
     await dispatchKeyTap(cdp, { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, remainingMs());
     await delay(40);
 
-    const typedState = (await cdp.send(
+    const typedStateVal = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => {
@@ -2672,6 +2780,7 @@ async function runFullE2eChecks({
       },
       remainingMs()
     )).result?.value || {};
+    typedState = typedStateVal;
     if (typedState.leakedCanvasKeys !== 0 || typedState.leakedWindowKeys !== 0) {
       modalActionIssues.push(`textarea focus leaked keys (canvas=${typedState.leakedCanvasKeys}, window=${typedState.leakedWindowKeys})`);
     }
@@ -2892,7 +3001,7 @@ async function runFullE2eChecks({
       modalActionIssues.push(`action-button focus leaked keys (canvas=${btnKeyIsolation.canvasKeys}, window=${btnKeyIsolation.windowKeys})`);
     }
 
-    const cancelBtnState = (await cdp.send(
+    cancelBtnState = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => {
@@ -2925,7 +3034,7 @@ async function runFullE2eChecks({
     await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
     await delay(80);
 
-    const escPasteState = (await cdp.send(
+    escPasteState = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => {
@@ -2952,7 +3061,7 @@ async function runFullE2eChecks({
     await delay(40);
     await dispatchKeyTap(cdp, { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, remainingMs());
     await delay(40);
-    const postCloseKeyState = (await cdp.send(
+    postCloseKeyState = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => ({
@@ -2966,7 +3075,7 @@ async function runFullE2eChecks({
 
     // Exercise copyText fallback modal path (forcing clipboard rejection deterministically if configurable).
     const copyPayload = 'MC1:E2E_COPY_FALLBACK';
-    const copyOpenState = (await cdp.send(
+    copyOpenState = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(async () => {
@@ -2999,8 +3108,6 @@ async function runFullE2eChecks({
       modalActionIssues.push(`read-only copy-modal button state wrong (copyVisible=${copyOpenState.copyVisible}, pasteHidden=${copyOpenState.pasteHidden})`);
     }
 
-    let copyClosedByEscape = false;
-    let copyActiveAfterEscape = '';
     if (copyOpenState.opened) {
       await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
       await delay(80);
@@ -3023,36 +3130,56 @@ async function runFullE2eChecks({
       copyClosedByEscape = copyAfter.closed === true;
       copyActiveAfterEscape = copyAfter.activeId || '';
     }
-
-    await cdp.send(
-      'Runtime.evaluate',
-      {
-        expression: `(() => {
-          const canvas = document.getElementById('canvas');
-          for (const evtName of ['keydown', 'keyup', 'keypress']) {
-            if (canvas && window.__mcE2eCanvasKeyListener) {
-              canvas.removeEventListener(evtName, window.__mcE2eCanvasKeyListener);
-            }
-            if (window.__mcE2eWindowKeyListener) {
-              window.removeEventListener(evtName, window.__mcE2eWindowKeyListener);
-            }
-          }
-          const toast = document.getElementById('mc-transfer-toast');
-          if (toast && !toast.hidden) toast.click();
-          delete window.__mcE2eCanvasKeyListener;
-          delete window.__mcE2eWindowKeyListener;
-          delete window.__mcE2eCanvasKeys;
-          delete window.__mcE2eWindowKeys;
-          delete window.__mcE2eStubClipboard;
-          delete window.__mcE2eRestoreClip;
-          delete window.__mcE2eCopiedText;
-        })()`,
-        returnByValue: true,
-      },
-      remainingMs()
-    );
+    } finally {
+      try {
+        await cdp.send(
+          'Runtime.evaluate',
+          {
+            expression: `(() => {
+              if (typeof window.__mcE2eRestoreClip === 'function') {
+                try { window.__mcE2eRestoreClip(); } catch (_e) {}
+                window.__mcE2eRestoreClip = null;
+              }
+              const backdrop = document.getElementById('mc-modal-backdrop');
+              const cancel = document.getElementById('mc-modal-cancel');
+              if (backdrop && !backdrop.hidden && cancel) {
+                cancel.click();
+              }
+              const canvas = document.getElementById('canvas');
+              for (const evtName of ['keydown', 'keyup', 'keypress']) {
+                if (canvas && window.__mcE2eCanvasKeyListener) {
+                  canvas.removeEventListener(evtName, window.__mcE2eCanvasKeyListener);
+                }
+                if (window.__mcE2eWindowKeyListener) {
+                  window.removeEventListener(evtName, window.__mcE2eWindowKeyListener);
+                }
+              }
+              const toast = document.getElementById('mc-transfer-toast');
+              if (toast && !toast.hidden) toast.click();
+              delete window.__mcE2eCanvasKeyListener;
+              delete window.__mcE2eWindowKeyListener;
+              delete window.__mcE2eCanvasKeys;
+              delete window.__mcE2eWindowKeys;
+              delete window.__mcE2eStubClipboard;
+              delete window.__mcE2eRestoreClip;
+              delete window.__mcE2eCopiedText;
+              delete window.__mcE2ePasteSubmitted;
+              delete window.__mcE2ePasteCanceledFired;
+            })()`,
+            returnByValue: true,
+          },
+          Math.min(5000, remainingMs())
+        );
+      } catch (cleanupErr) {
+        step5CleanupError = cleanupErr?.message || String(cleanupErr);
+      }
+    }
 
     const issues = [];
+    if (step5CleanupError) {
+      issues.push(`cleanup failed: ${step5CleanupError}`);
+      modalActionIssues.push(`cleanup failed: ${step5CleanupError}`);
+    }
     if (openState.hidden !== false) issues.push('paste modal did not open');
     if (openState.maxLength !== 8192) issues.push(`textarea maxLength=${openState.maxLength} (expected 8192)`);
     if (openState.activeId !== 'mc-modal-textarea') issues.push(`open focus="${openState.activeId}"`);
@@ -3068,7 +3195,7 @@ async function runFullE2eChecks({
     if (!escPasteState.closedByEscape) issues.push('Escape did not close paste modal');
     if (escPasteState.cancelCallbackFired) issues.push('Escape fired submit callback');
     if (escPasteState.activeAfterEscape !== 'canvas') issues.push(`paste Escape focus="${escPasteState.activeAfterEscape}"`);
-    if (postCloseKeyState.arrowKeys < 1) issues.push('ArrowDown did not reach #canvas after close');
+    if (!(postCloseKeyState.arrowKeys >= 1)) issues.push('ArrowDown did not reach #canvas after close');
     if (!copyOpenState.opened || !copyOpenState.readOnly || copyOpenState.val !== copyPayload) {
       issues.push(`copy fallback mismatch (opened=${copyOpenState.opened}, readOnly=${copyOpenState.readOnly}, val="${copyOpenState.val}")`);
     } else if (!copyClosedByEscape || copyActiveAfterEscape !== 'canvas') {
@@ -3090,8 +3217,10 @@ async function runFullE2eChecks({
         : modalActionIssues.join('; ')
     );
   } catch (err) {
-    record('Bridge modal (paste/copy/focus)', false, err?.message || String(err));
-    record('Modal Copy/Paste & key isolation', false, err?.message || String(err));
+    const errMsg = err?.message || String(err);
+    const detail = step5CleanupError ? `${errMsg}; cleanup failed: ${step5CleanupError}` : errMsg;
+    record('Bridge modal (paste/copy/focus)', false, detail);
+    record('Modal Copy/Paste & key isolation', false, detail);
   }
 
   // 5b. Visually hidden .sr-only ARIA live regions & ManaClubBridge.announce normalization/dedup.
@@ -3209,9 +3338,11 @@ async function runFullE2eChecks({
   }
 
   // 5c. #mc-modal keyboard focus trap (Tab / Shift+Tab wrap, focusin recovery, aria-hidden, Escape -> #canvas).
+  let trapCleanupError = null;
   try {
     const trapIssues = [];
-    const openPaste = (await cdp.send(
+    try {
+      const openPaste = (await cdp.send(
       'Runtime.evaluate',
       {
         expression: `(() => {
@@ -3467,34 +3598,52 @@ async function runFullE2eChecks({
     const leaked = (await cdp.send(
       'Runtime.evaluate',
       {
-        expression: `(() => {
-          const canvas = document.getElementById('canvas');
-          const leakedKeydowns = (window.__mcE2eTrapCanvasKeys || []).filter((k) => k.type === 'keydown').length +
-            (window.__mcE2eTrapWindowKeys || []).filter((k) => k.type === 'keydown').length;
-          for (const evtName of ['keydown', 'keyup', 'keypress']) {
-            if (canvas && window.__mcE2eTrapCanvasFn) {
-              canvas.removeEventListener(evtName, window.__mcE2eTrapCanvasFn);
-            }
-            if (window.__mcE2eTrapWindowFn) {
-              window.removeEventListener(evtName, window.__mcE2eTrapWindowFn);
-            }
-          }
-          delete window.__mcE2eTrapCanvasFn;
-          delete window.__mcE2eTrapWindowFn;
-          delete window.__mcE2eTrapCanvasKeys;
-          delete window.__mcE2eTrapWindowKeys;
-          const backdrop = document.getElementById('mc-modal-backdrop');
-          if (backdrop && !backdrop.hidden) {
-            document.getElementById('mc-modal-cancel').click();
-          }
-          return { leakedKeydowns };
-        })()`,
+        expression: `(() => ({
+          leakedKeydowns: (window.__mcE2eTrapCanvasKeys || []).filter((k) => k.type === 'keydown').length +
+            (window.__mcE2eTrapWindowKeys || []).filter((k) => k.type === 'keydown').length
+        }))()`,
         returnByValue: true,
       },
       remainingMs()
     )).result?.value || {};
     if (leaked.leakedKeydowns !== 0) {
       trapIssues.push(`focus-trap leaked keydowns=${leaked.leakedKeydowns}`);
+    }
+    } finally {
+      try {
+        await cdp.send(
+          'Runtime.evaluate',
+          {
+            expression: `(() => {
+              const canvas = document.getElementById('canvas');
+              for (const evtName of ['keydown', 'keyup', 'keypress']) {
+                if (canvas && window.__mcE2eTrapCanvasFn) {
+                  canvas.removeEventListener(evtName, window.__mcE2eTrapCanvasFn);
+                }
+                if (window.__mcE2eTrapWindowFn) {
+                  window.removeEventListener(evtName, window.__mcE2eTrapWindowFn);
+                }
+              }
+              delete window.__mcE2eTrapCanvasFn;
+              delete window.__mcE2eTrapWindowFn;
+              delete window.__mcE2eTrapCanvasKeys;
+              delete window.__mcE2eTrapWindowKeys;
+              const backdrop = document.getElementById('mc-modal-backdrop');
+              const cancel = document.getElementById('mc-modal-cancel');
+              if (backdrop && !backdrop.hidden && cancel) {
+                cancel.click();
+              }
+            })()`,
+            returnByValue: true,
+          },
+          Math.min(5000, remainingMs())
+        );
+      } catch (cleanupErr) {
+        trapCleanupError = cleanupErr?.message || String(cleanupErr);
+      }
+    }
+    if (trapCleanupError) {
+      trapIssues.push(`cleanup failed: ${trapCleanupError}`);
     }
 
     record(
@@ -3505,7 +3654,12 @@ async function runFullE2eChecks({
         : trapIssues.join('; ')
     );
   } catch (err) {
-    record('Modal focus trap (Tab/Shift+Tab)', false, err?.message || String(err));
+    const errMsg = err?.message || String(err);
+    record(
+      'Modal focus trap (Tab/Shift+Tab)',
+      false,
+      trapCleanupError ? `${errMsg}; cleanup failed: ${trapCleanupError}` : errMsg
+    );
   }
 
   // 6. Landscape 844x390 #mc-rotate-overlay appearance & "Continue Anyway" dismissal.
@@ -3783,7 +3937,7 @@ async function runFullE2eChecks({
 
   // 8. Lifecycle visibilitychange (hidden -> visible) & lightweight beforeunload checkpointing without console errors.
   try {
-    await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
+    const preSyncOk = await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
     const preExceptions = runtimeExceptions.length;
     const preConsoleErrors = consoleErrors.length;
     const preLogErrors = logErrors.length;
@@ -3913,7 +4067,7 @@ async function runFullE2eChecks({
       remainingMs()
     )).result?.value || {};
 
-    await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
+    const postSyncOk = await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
     const postDb = await readIdbfsState(cdp, remainingMs());
     const newExceptions = runtimeExceptions.length - preExceptions;
     const newConsoleErrors = consoleErrors.length - preConsoleErrors;
@@ -3926,13 +4080,17 @@ async function runFullE2eChecks({
 
     const issues = [];
     if (isCrashed()) issues.push('target crashed');
+    if (!preSyncOk) issues.push('pre-lifecycle IDBFS sync timed out');
+    if (!postSyncOk) issues.push('post-lifecycle IDBFS sync timed out');
     if (lifecycleResult.restoredVisibilityState !== 'visible') {
       issues.push(`visibilityState="${lifecycleResult.restoredVisibilityState}"`);
     }
     if (lifecycleResult.beforeUnloadPrevented) {
       issues.push('beforeunload called preventDefault()');
     }
-    if (lifecycleResult.hasIdbfs) {
+    if (!lifecycleResult.hasIdbfs) {
+      issues.push('IDBFS not mounted on /save or global FS/IDBFS unavailable');
+    } else {
       if (lifecycleResult.hiddenSyncCalls < 1 && !lifecycleResult.hiddenSetPending) {
         issues.push(`visibilitychange(hidden) did not trigger IDBFS flush (calls=${lifecycleResult.hiddenSyncCalls}, setPending=${lifecycleResult.hiddenSetPending})`);
       }
@@ -3966,7 +4124,8 @@ async function runFullE2eChecks({
     const preExceptions = runtimeExceptions.length;
     const preConsoleErrors = consoleErrors.length;
     const preLogErrors = logErrors.length;
-    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    const preCspHarvestErrors = cspHarvestErrors.length;
+    await harvestCsp('before zip import UI');
     const preCspViolations = getCspViolations().length;
     const preCspConsoleIssues = getCspConsoleIssues().length;
 
@@ -4045,12 +4204,13 @@ async function runFullE2eChecks({
       remainingMs()
     )).result?.value || { ok: false, reason: 'no evaluation result' };
 
-    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    await harvestCsp('after zip import UI');
     const newExceptions = runtimeExceptions.length - preExceptions;
     const newConsoleErrors = consoleErrors.length - preConsoleErrors;
     const newLogErrors = logErrors.length - preLogErrors;
     const newCspViolations = getCspViolations().length - preCspViolations;
     const newCspConsoleIssues = getCspConsoleIssues().length - preCspConsoleIssues;
+    const newCspHarvestErrors = cspHarvestErrors.length - preCspHarvestErrors;
 
     const issues = [];
     if (!zipUiState.ok) {
@@ -4097,6 +4257,7 @@ async function runFullE2eChecks({
     if (newLogErrors > 0) issues.push(`logErrors=${newLogErrors} [${logErrors.slice(preLogErrors, preLogErrors + 2).join('; ')}]`);
     if (newCspViolations > 0) issues.push(`cspViolations=${newCspViolations}`);
     if (newCspConsoleIssues > 0) issues.push(`cspConsoleIssues=${newCspConsoleIssues}`);
+    if (newCspHarvestErrors > 0) issues.push(`cspHarvestErrors=${newCspHarvestErrors} [${cspHarvestErrors.slice(preCspHarvestErrors, preCspHarvestErrors + 2).join('; ')}]`);
 
     record(
       'Pack ZIP import DOM & drag overlay',
@@ -4110,7 +4271,7 @@ async function runFullE2eChecks({
   }
 
   // 9. Strict CSP zero violations across initial boot, campaign, reloads, offline PWA, modal, landscape, toast, and lifecycle checks.
-  await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+  await harvestCsp('final CSP check');
   const cspViolations = getCspViolations();
   const cspConsoleIssues = getCspConsoleIssues();
   const docCspHeader = getDocumentCspHeader();
@@ -4138,6 +4299,9 @@ async function runFullE2eChecks({
   }
   if (cspConsoleIssues.length > 0) {
     cspIssues.push(`cspConsole=${cspConsoleIssues.length} [${cspConsoleIssues.slice(0, 2).join('; ')}]`);
+  }
+  if (cspHarvestErrors.length > 0) {
+    cspIssues.push(`cspHarvestErrors=${cspHarvestErrors.length} [${cspHarvestErrors.slice(0, 2).join('; ')}]`);
   }
   record(
     'Strict CSP (0 violations)',
@@ -4185,6 +4349,8 @@ async function run() {
   const failedEssentialRequests = [];
   const offlineRuntimeExceptions = [];
   const offlineConsoleErrors = [];
+  const offlineLogErrors = [];
+  const offlineFailedEssentialRequests = [];
   const cspViolations = [];
   const cspViolationSeen = new Set();
   const cspConsoleIssues = [];
@@ -4298,7 +4464,11 @@ async function run() {
         cspConsoleIssues.push(entryText);
       }
       if (entry.level === 'error') {
-        if (isBenignFaviconFailure(entry.url, 404) || offlinePhase) {
+        if (isBenignFaviconFailure(entry.url, 404)) {
+          return;
+        }
+        if (offlinePhase) {
+          offlineLogErrors.push(entryText);
           return;
         }
         logErrors.push(entryText);
@@ -4345,8 +4515,14 @@ async function run() {
       if (offlinePhase && response.fromServiceWorker === true && status >= 200 && status < 400) {
         offlineSwResponses += 1;
       }
-      if (status >= 400 && !isBenignFaviconFailure(url, status) && !offlinePhase) {
+      if (status >= 400 && !isBenignFaviconFailure(url, status)) {
         const info = `HTTP ${status} ${url}`;
+        if (offlinePhase) {
+          if (isEssentialRequestUrl(url, baseUrl)) {
+            offlineFailedEssentialRequests.push(info);
+          }
+          return;
+        }
         failedRequests.push(info);
         if (isEssentialRequestUrl(url, baseUrl)) {
           failedEssentialRequests.push(info);
@@ -4356,10 +4532,16 @@ async function run() {
 
     cdp.on('Network.loadingFailed', (params) => {
       const url = requestUrlById.get(params.requestId) || '';
-      if (isBenignFaviconFailure(url) || offlinePhase) {
+      if (isBenignFaviconFailure(url)) {
         return;
       }
       const info = `${params.errorText || 'load failed'} ${url}`.trim();
+      if (offlinePhase) {
+        if (isEssentialRequestUrl(url, baseUrl)) {
+          offlineFailedEssentialRequests.push(info);
+        }
+        return;
+      }
       failedRequests.push(info);
       if (isEssentialRequestUrl(url, baseUrl)) {
         failedEssentialRequests.push(info);
@@ -4479,8 +4661,10 @@ async function run() {
     );
 
     // Optional WebGL2 cross-driver golden comparison against D3D11 title_288x512.png.
+    let goldenRestoreFailed = false;
     if (options.golden) {
       const refPath = path.join(options.goldenDir, 'title_288x512.png');
+      let goldenRestoreError = null;
       try {
         await cdp.send(
           'Emulation.setEmulatedMedia',
@@ -4505,26 +4689,49 @@ async function run() {
       } catch (err) {
         record('WebGL2 golden (TitleState)', false, err?.message || String(err));
       } finally {
+        const restoreErrors = [];
         try {
           await cdp.send('Emulation.setEmulatedMedia', { features: [] }, remainingMs());
+        } catch (err) {
+          restoreErrors.push(`setEmulatedMedia: ${err?.message || String(err)}`);
+        }
+        try {
           await cdp.send('Emulation.setDeviceMetricsOverride', VIEWPORT, remainingMs());
-          if (options.fullE2e) {
+        } catch (err) {
+          restoreErrors.push(`setDeviceMetricsOverride: ${err?.message || String(err)}`);
+        }
+        if (options.fullE2e && restoreErrors.length === 0) {
+          try {
             await waitForPageLoad(
               cdp,
               () => cdp.send('Page.navigate', { url: `${baseUrl}/index.html` }, remainingMs()),
               Math.min(10000, remainingMs())
             );
-            await waitForStatusHidden(cdp, deadline, remainingMs, () => targetCrashed);
+            const restoreStatus = await waitForStatusHidden(cdp, deadline, remainingMs, () => targetCrashed);
+            if (!restoreStatus.exists || !restoreStatus.hidden) {
+              throw new Error(`Runtime did not initialize after --golden teardown (hidden=${restoreStatus.hidden}, class="${restoreStatus.className}")`);
+            }
             await waitFrames(cdp, 4, remainingMs());
             await delay(250);
+          } catch (err) {
+            restoreErrors.push(`reload: ${err?.message || String(err)}`);
           }
-        } catch {
-          // Best-effort restore after golden check failure.
         }
+        if (restoreErrors.length > 0) {
+          goldenRestoreError = restoreErrors.join('; ');
+        }
+      }
+      if (goldenRestoreError) {
+        goldenRestoreFailed = true;
+        record(
+          'WebGL2 golden teardown',
+          false,
+          `Failed to restore viewport/media after --golden: ${goldenRestoreError}`
+        );
       }
     }
 
-    if (options.fullE2e) {
+    if (options.fullE2e && !goldenRestoreFailed) {
       await runFullE2eChecks({
         cdp,
         cleanTitlePng: initialPng,
@@ -4542,16 +4749,24 @@ async function run() {
         recordCspViolation,
         setOfflinePhase: (active) => {
           offlinePhase = active;
-          if (active) offlineSwResponses = 0;
+          if (active) {
+            offlineSwResponses = 0;
+            offlineRuntimeExceptions.length = 0;
+            offlineConsoleErrors.length = 0;
+            offlineLogErrors.length = 0;
+            offlineFailedEssentialRequests.length = 0;
+          }
         },
         getOfflineStats: () => ({
           runtimeExceptions: offlineRuntimeExceptions,
           consoleErrors: offlineConsoleErrors,
+          logErrors: offlineLogErrors,
+          failedEssentialRequests: offlineFailedEssentialRequests,
           swResponses: offlineSwResponses,
         }),
         record,
       });
-    } else {
+    } else if (!goldenRestoreFailed) {
       // Check 7: Fast default input survival probe on TitleState.
       const tapX = canvasInfo.exists ? canvasInfo.centerX : VIEWPORT.width / 2;
       const tapY = canvasInfo.exists ? canvasInfo.centerY : VIEWPORT.height / 2;

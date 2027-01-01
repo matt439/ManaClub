@@ -7,6 +7,7 @@
 #include "engine/input/mouse.h"
 #include "engine/input/scripted_gamepad_source.h"
 #include "engine/input/touch.h"
+#include "engine/audio/audio_device.h"
 #include "engine/audio/audio_resources.h"
 #include "engine/audio/music_stream.h"
 #include "engine/core/diagnostic.h"
@@ -51,6 +52,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -191,7 +193,7 @@ TEST_CASE("DuelVfxState updates timers and suppresses shake with reduce_motion")
 
 	vfx.trigger_lunge(7, labrador::Vector2F(0.0f, -10.0f), 0.2f);
 	CHECK(vfx.lunge_offset(7, true).y == doctest::Approx(0.0f));
-	CHECK(std::abs(vfx.lunge_offset(7, false).y) >= 0.0f);
+	CHECK(vfx.lunge_offset(7, false).y == doctest::Approx(0.0f));
 
 	vfx.spawn_projectile(labrador::Vector2F(10.0f, 10.0f), labrador::Vector2F(100.0f, 100.0f), white, 0.2f);
 	vfx.spawn_floating_text(labrador::Vector2F(50.0f, 50.0f), "-3", white, 0.5f);
@@ -204,9 +206,13 @@ TEST_CASE("DuelVfxState updates timers and suppresses shake with reduce_motion")
 	CHECK(vfx.has_phase_banner());
 
 	vfx.update(0.1f, false);
+	CHECK(vfx.lunge_offset(7, true).y == doctest::Approx(0.0f));
+	CHECK(vfx.lunge_offset(7, false).y < -5.0f);
+	CHECK(vfx.lunge_offset(7, false).y == doctest::Approx(-10.0f));
 	CHECK(vfx.has_phase_banner());
 
 	vfx.update(1.0f, false);
+	CHECK(vfx.lunge_offset(7, false).y == doctest::Approx(0.0f));
 	CHECK(vfx.active_projectile_count() == 0);
 	CHECK(vfx.active_text_count() == 0);
 	CHECK(vfx.active_particle_count() == 0);
@@ -679,6 +685,16 @@ TEST_CASE("save_io exports v9 and migrates v1 through v8 backup JSONs cleanly")
 	base.bounty_streak = 3;
 	base.pity_uncommon = 2;
 	base.pity_rare = 4;
+	base.master_league_tier = 3;
+	base.title_defenses = 5;
+	base.ng_plus_badge_club_ids = { pack.clubs.front().id };
+	base.completed_lesson_ids = { "lesson_basics_combat" };
+	base.completed_daily_seed = 0x123456789ABCDEF0ULL;
+	base.completed_weekly_seed = 0x0FEDCBA987654321ULL;
+	base.daily_cup_best_score = 4;
+	base.swiss_leagues_won = 2;
+	base.unlocked_secret_npc_ids = { "secret_rival_1" };
+	base.trader_last_swap_seed = 0xCAFEBABE11223344ULL;
 	const std::string exported_v9 = game::serialize_campaign_save(base);
 	CHECK(exported_v9.find("\"schema_version\": 9") != std::string::npos);
 
@@ -692,6 +708,16 @@ TEST_CASE("save_io exports v9 and migrates v1 through v8 backup JSONs cleanly")
 	CHECK(roundtrip.bounty_streak == 3);
 	CHECK(roundtrip.pity_uncommon == 2);
 	CHECK(roundtrip.pity_rare == 4);
+	CHECK(roundtrip.master_league_tier == 3);
+	CHECK(roundtrip.title_defenses == 5);
+	CHECK(roundtrip.ng_plus_badge_club_ids == base.ng_plus_badge_club_ids);
+	CHECK(roundtrip.completed_lesson_ids == base.completed_lesson_ids);
+	CHECK(roundtrip.completed_daily_seed == 0x123456789ABCDEF0ULL);
+	CHECK(roundtrip.completed_weekly_seed == 0x0FEDCBA987654321ULL);
+	CHECK(roundtrip.daily_cup_best_score == 4);
+	CHECK(roundtrip.swiss_leagues_won == 2);
+	CHECK(roundtrip.unlocked_secret_npc_ids == base.unlocked_secret_npc_ids);
+	CHECK(roundtrip.trader_last_swap_seed == 0xCAFEBABE11223344ULL);
 
 	const std::array<std::string, 8> legacy_backups = {{
 		R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":11,"wins":1,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[]})",
@@ -718,9 +744,102 @@ TEST_CASE("save_io exports v9 and migrates v1 through v8 backup JSONs cleanly")
 		CHECK(migrated.bounty_streak == 0);
 		CHECK(migrated.pity_uncommon == 0);
 		CHECK(migrated.pity_rare == 0);
+		CHECK(migrated.master_league_tier == 0);
+		CHECK(migrated.title_defenses == 0);
+		CHECK(migrated.ng_plus_badge_club_ids.empty());
+		CHECK(migrated.completed_lesson_ids.empty());
+		CHECK(migrated.completed_daily_seed == 0u);
+		CHECK(migrated.completed_weekly_seed == 0u);
+		CHECK(migrated.daily_cup_best_score == 0);
+		CHECK(migrated.swiss_leagues_won == 0);
+		CHECK(migrated.unlocked_secret_npc_ids.empty());
+		CHECK(migrated.trader_last_swap_seed == 0u);
 		CHECK(migrated.active_bounties.size() == world::active_bounty_count);
 		CHECK(migrated.custom_decks.size() == world::max_custom_deck_slots);
 	}
+
+	// File-level legacy v8 .bak recovery and rotate_verified_save_backup refusal guards.
+	world::PackData bak_pack = pack;
+	bak_pack.id = "tst_v9_bak_rot";
+	const std::string bak_save_path = game::campaign_save_path(bak_pack.id);
+	struct V9SaveCleanup
+	{
+		std::string primary;
+		static void erase_all(const std::string& p) noexcept
+		{
+			std::error_code ec;
+			std::filesystem::remove(labrador::path_from_utf8(p), ec);
+			std::filesystem::remove(labrador::path_from_utf8(p + ".bak"), ec);
+			std::filesystem::remove(labrador::path_from_utf8(p + ".corrupt"), ec);
+		}
+		explicit V9SaveCleanup(std::string p) : primary(std::move(p)) { erase_all(this->primary); }
+		~V9SaveCleanup() { erase_all(this->primary); }
+	} v9_cleanup(bak_save_path);
+
+	auto write_raw_save = [](const std::string& path, const std::string& text)
+	{
+		const std::filesystem::path native = labrador::path_from_utf8(path);
+		std::filesystem::create_directories(native.parent_path());
+		std::ofstream out(native, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.good());
+		out.write(text.data(), static_cast<std::streamsize>(text.size()));
+		out.close();
+		REQUIRE(out.good());
+	};
+	auto read_raw_save = [](const std::string& path) -> std::string
+	{
+		std::ifstream in(labrador::path_from_utf8(path), std::ios::binary);
+		std::ostringstream ss;
+		ss << in.rdbuf();
+		return ss.str();
+	};
+
+	std::string v8_for_bak = legacy_backups[7];
+	const std::size_t demo_pos = v8_for_bak.find("\"pack_id\":\"demo\"");
+	REQUIRE(demo_pos != std::string::npos);
+	v8_for_bak.replace(demo_pos, std::string("\"pack_id\":\"demo\"").size(), "\"pack_id\":\"tst_v9_bak_rot\"");
+	write_raw_save(bak_save_path, "{corrupt primary");
+	write_raw_save(bak_save_path + ".bak", v8_for_bak);
+
+	std::string load_warn;
+	const world::CampaignSave recovered_v8 = game::load_campaign_save(bak_pack, &load_warn);
+	CHECK(load_warn.find("restored backup") != std::string::npos);
+	CHECK(recovered_v8.schema_version == 9);
+	CHECK(recovered_v8.currency == 88);
+	CHECK(recovered_v8.wins == 8);
+	CHECK(recovered_v8.master_league_tier == 0);
+
+	// Establish valid v9 primary (222) -> rotate to .bak on saving (333).
+	V9SaveCleanup::erase_all(bak_save_path);
+	world::CampaignSave v9_a = world::make_new_game_save(bak_pack, bak_pack.starter_deck_ids.front());
+	v9_a.currency = 222;
+	game::save_campaign_save(v9_a);
+	world::CampaignSave v9_b = v9_a;
+	v9_b.currency = 333;
+	game::save_campaign_save(v9_b);
+
+	// Corrupt primary must be quarantined and must NOT overwrite valid .bak (222).
+	write_raw_save(bak_save_path, "{not valid json");
+	world::CampaignSave v9_c = v9_a;
+	v9_c.currency = 444;
+	game::save_campaign_save(v9_c);
+	CHECK(std::filesystem::exists(labrador::path_from_utf8(bak_save_path + ".corrupt")));
+	const world::CampaignSave bak_after_corrupt =
+		game::parse_campaign_save(read_raw_save(bak_save_path + ".bak"), "bak_after_corrupt.json");
+	CHECK(bak_after_corrupt.currency == 222);
+
+	// Mismatched pack_id primary must NOT overwrite valid .bak (222).
+	world::CampaignSave wrong_pack = v9_a;
+	wrong_pack.pack_id = "other_pack";
+	wrong_pack.currency = 999;
+	write_raw_save(bak_save_path, game::serialize_campaign_save(wrong_pack));
+	world::CampaignSave v9_d = v9_a;
+	v9_d.currency = 555;
+	game::save_campaign_save(v9_d);
+	const world::CampaignSave bak_after_mismatch =
+		game::parse_campaign_save(read_raw_save(bak_save_path + ".bak"), "bak_after_mismatch.json");
+	CHECK(bak_after_mismatch.pack_id == bak_pack.id);
+	CHECK(bak_after_mismatch.currency == 222);
 }
 
 TEST_CASE("PointerTracker arbitrates drag (>= 12 px), stationary tap, and stationary long-press")
@@ -1076,43 +1195,107 @@ TEST_CASE("AudioManager handles null init safely and resolves BGM fallbacks clea
 
 TEST_CASE("AudioManager split mutes, focus mute, ducking, and lazy rebind crossfade")
 {
+	// Declare AudioDevice before AudioResources so streams/banks are destroyed before device.
+	const std::filesystem::path audio_dir =
+		std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	labrador::AudioDevice device;
 	labrador::AudioResources resources;
-	resources.add_music("club", labrador::MusicStream::silent());
-	resources.add_music("duel", labrador::MusicStream::silent());
+	const auto club_stream_h = device.open_music_stream(
+		labrador::path_to_utf8(audio_dir / "club_bgm.ogg"));
+	const auto duel_stream_h = device.open_music_stream(
+		labrador::path_to_utf8(audio_dir / "duel_bgm.ogg"));
+	resources.add_music("club", std::make_unique<labrador::MusicStream>(&device, club_stream_h));
+	resources.add_music("duel", std::make_unique<labrador::MusicStream>(&device, duel_stream_h));
 	const auto club = resources.resolve_music("club");
 	const auto duel = resources.resolve_music("duel");
+	labrador::MusicStream* club_ptr = resources.music(club);
+	labrador::MusicStream* duel_ptr = resources.music(duel);
+	REQUIRE(club_ptr != nullptr);
+	REQUIRE(duel_ptr != nullptr);
+	REQUIRE(club_ptr->audible());
+	REQUIRE(duel_ptr->audible());
 
 	game::AudioManager audio;
-	audio.init(nullptr, &resources);
+	audio.init(&device, &resources);
+	const auto sfx_grp = resources.resolve_sound_group("sfx");
+	const auto music_grp = resources.resolve_sound_group("music");
+
 	audio.apply_settings(0.8f, 0.6f, true, false);
 	CHECK(audio.sfx_muted());
 	CHECK_FALSE(audio.music_muted());
 	CHECK_FALSE(audio.focus_muted());
 	CHECK(audio.duck_gain() == doctest::Approx(1.0f));
+	CHECK(resources.group_volume(sfx_grp) == doctest::Approx(0.0f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.6f));
 
 	audio.apply_settings(0.8f, 0.6f, false, true);
 	CHECK_FALSE(audio.sfx_muted());
 	CHECK(audio.music_muted());
+	CHECK(resources.group_volume(sfx_grp) == doctest::Approx(0.8f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.0f));
 
 	audio.set_focus_muted(true);
 	CHECK(audio.focus_muted());
+	CHECK(resources.group_volume(sfx_grp) == doctest::Approx(0.0f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.0f));
 	audio.set_focus_muted(false);
 	CHECK_FALSE(audio.focus_muted());
+	CHECK(resources.group_volume(sfx_grp) == doctest::Approx(0.8f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.0f));
 
-	// Late-arriving duel BGM rebind keeps desired_track() intact.
+	// Muted SFX must not trigger music ducking.
+	audio.apply_settings(0.8f, 0.6f, true, false);
+	audio.notify_user_gesture();
+	audio.play_sfx(game::SfxId::victory_fanfare);
+	CHECK(audio.duck_gain() == doctest::Approx(1.0f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.6f));
+
+	// Active crossfade transitions both streams cleanly across 0.35s duration.
 	audio.apply_settings(0.8f, 0.6f, false, false);
+	audio.bind_music(club, duel);
+	audio.request_bgm(game::BgmTrack::club);
+	CHECK(club_ptr->state() == labrador::SoundState::playing);
+	CHECK(duel_ptr->state() == labrador::SoundState::stopped);
+	audio.update(0.40f);
+	audio.request_bgm(game::BgmTrack::duel);
+	CHECK(club_ptr->state() == labrador::SoundState::playing);
+	CHECK(duel_ptr->state() == labrador::SoundState::playing);
+	audio.update(0.18f);
+	CHECK(club_ptr->state() == labrador::SoundState::playing);
+	CHECK(duel_ptr->state() == labrador::SoundState::playing);
+	audio.update(0.25f);
+	CHECK(club_ptr->state() == labrador::SoundState::stopped);
+	CHECK(duel_ptr->state() == labrador::SoundState::playing);
+
+	// Late-arriving duel BGM rebind keeps desired_track() intact and starts streaming.
+	audio.reset_bgm_state();
+	CHECK(duel_ptr->state() == labrador::SoundState::stopped);
 	audio.bind_music(club, {});
 	audio.request_bgm(game::BgmTrack::duel);
-	audio.notify_user_gesture();
 	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	CHECK(duel_ptr->state() == labrador::SoundState::stopped);
 	audio.bind_music(club, duel);
 	CHECK(audio.resolve_music_handle(game::BgmTrack::duel) == duel);
-	audio.update(0.18f);
-	audio.update(0.25f);
+	CHECK(duel_ptr->state() == labrador::SoundState::playing);
+	audio.update(0.40f);
+
+	// victory_fanfare ducks music to 0.18 (hold 1.10s, release 0.45s) and recovers smoothly.
 	audio.play_sfx(game::SfxId::victory_fanfare);
-	audio.update(0.10f);
+	CHECK(audio.duck_gain() == doctest::Approx(0.18f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.6f * 0.18f));
+	audio.update(1.00f);
+	CHECK(audio.duck_gain() == doctest::Approx(0.18f));
+	audio.update(0.32f);
+	CHECK(audio.duck_gain() > 0.18f);
+	CHECK(audio.duck_gain() < 1.0f);
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.6f * audio.duck_gain()));
+	audio.update(0.30f);
+	CHECK(audio.duck_gain() == doctest::Approx(1.0f));
+	CHECK(resources.group_volume(music_grp) == doctest::Approx(0.6f));
+
 	audio.reset_bgm_state();
 	CHECK(audio.desired_track() == game::BgmTrack::none);
+	CHECK(duel_ptr->state() == labrador::SoundState::stopped);
 }
 
 TEST_CASE("DuelVfxState CardFlight and ClashRing lifecycle and reduce_motion suppression")
@@ -1745,7 +1928,7 @@ TEST_CASE("DuelLayoutRects enforces bounds, non-overlap, >=24px targets, and lef
 			check_pairwise_disjoint({ r.floating_mana_area, r.undo_tap_rect });
 			check_pairwise_disjoint({
 				r.player_life_rect, r.player_counts_rect, r.player_sup_btn_rect,
-				r.player_exile_rect, r.player_gy_btn_rect,
+				r.player_exile_rect, r.player_gy_btn_rect, r.player_fb_pill_rect,
 			});
 			check_pairwise_disjoint({
 				r.puzzle_turns_rect, r.puzzle_hint_btn, r.puzzle_reset_btn, r.puzzle_diff_rect,
@@ -1763,7 +1946,7 @@ TEST_CASE("DuelLayoutRects enforces bounds, non-overlap, >=24px targets, and lef
 				r.help_btn_rect, r.log_btn_rect, r.menu_btn_rect,
 				r.stack_badge_rect, r.undo_tap_rect,
 				r.player_life_rect, r.player_sup_btn_rect,
-				r.player_exile_rect, r.player_gy_btn_rect,
+				r.player_exile_rect, r.player_gy_btn_rect, r.player_fb_pill_rect,
 				r.puzzle_hint_btn, r.puzzle_reset_btn,
 				r.left_action_btn, r.mid_action_btn,
 				r.cycle_left_btn, r.cycle_mid_btn,
@@ -1774,7 +1957,7 @@ TEST_CASE("DuelLayoutRects enforces bounds, non-overlap, >=24px targets, and lef
 				CHECK(target.height >= game::min_touch_target_height);
 			}
 
-			// Minimum 4px gaps between adjacent buttons on shared rows.
+			// Minimum 4px gaps between adjacent buttons on shared rows (both handedness modes).
 			CHECK((r.opp_gy_btn_rect.y - (r.opp_life_rect.y + r.opp_life_rect.height)) >=
 				game::min_touch_target_gap - 0.01f);
 			if (!left_handed)
@@ -1789,6 +1972,8 @@ TEST_CASE("DuelLayoutRects enforces bounds, non-overlap, >=24px targets, and lef
 					game::min_touch_target_gap - 0.01f);
 				CHECK((r.player_gy_btn_rect.x - (r.player_exile_rect.x + r.player_exile_rect.width)) >=
 					game::min_touch_target_gap - 0.01f);
+				CHECK((r.player_fb_pill_rect.x - (r.player_gy_btn_rect.x + r.player_gy_btn_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
 				CHECK((r.puzzle_hint_btn.x - (r.puzzle_turns_rect.x + r.puzzle_turns_rect.width)) >=
 					game::min_touch_target_gap - 0.01f);
 				CHECK((r.puzzle_reset_btn.x - (r.puzzle_hint_btn.x + r.puzzle_hint_btn.width)) >=
@@ -1802,6 +1987,35 @@ TEST_CASE("DuelLayoutRects enforces bounds, non-overlap, >=24px targets, and lef
 				CHECK((r.pass_btn.x - (r.ctrl_btn.x + r.ctrl_btn.width)) >=
 					game::min_touch_target_gap - 0.01f);
 				CHECK((r.cycle_mid_btn.x - (r.cycle_left_btn.x + r.cycle_left_btn.width)) >=
+					game::min_touch_target_gap - 0.01f);
+			}
+			else
+			{
+				CHECK((r.opp_gy_btn_rect.x - (r.opp_exile_rect.x + r.opp_exile_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.help_btn_rect.x - (r.log_btn_rect.x + r.log_btn_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.log_btn_rect.x - (r.menu_btn_rect.x + r.menu_btn_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.player_sup_btn_rect.x - (r.player_exile_rect.x + r.player_exile_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.player_exile_rect.x - (r.player_gy_btn_rect.x + r.player_gy_btn_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.player_gy_btn_rect.x - (r.player_fb_pill_rect.x + r.player_fb_pill_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.puzzle_turns_rect.x - (r.puzzle_hint_btn.x + r.puzzle_hint_btn.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.puzzle_hint_btn.x - (r.puzzle_reset_btn.x + r.puzzle_reset_btn.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.puzzle_reset_btn.x - (r.puzzle_diff_rect.x + r.puzzle_diff_rect.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.left_action_btn.x - (r.mid_action_btn.x + r.mid_action_btn.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.mid_action_btn.x - (r.ctrl_btn.x + r.ctrl_btn.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.ctrl_btn.x - (r.pass_btn.x + r.pass_btn.width)) >=
+					game::min_touch_target_gap - 0.01f);
+				CHECK((r.cycle_left_btn.x - (r.cycle_mid_btn.x + r.cycle_mid_btn.width)) >=
 					game::min_touch_target_gap - 0.01f);
 			}
 
@@ -1829,15 +2043,29 @@ TEST_CASE("DuelLayoutRects enforces bounds, non-overlap, >=24px targets, and lef
 		const game::DuelLayoutRects lh =
 			game::compute_duel_layout_rects(tc.view_height, tc.safe_top, tc.safe_bottom, true);
 		check_mirrored_x(rh.opp_life_rect, lh.opp_life_rect);
+		check_mirrored_x(rh.opp_gy_btn_rect, lh.opp_gy_btn_rect);
+		check_mirrored_x(rh.opp_exile_rect, lh.opp_exile_rect);
+		check_mirrored_x(rh.opp_portrait_rect, lh.opp_portrait_rect);
+		check_mirrored_x(rh.opp_name_rect, lh.opp_name_rect);
+		check_mirrored_x(rh.modifier_badge_rect, lh.modifier_badge_rect);
+		check_mirrored_x(rh.opp_counts_rect, lh.opp_counts_rect);
 		check_mirrored_x(rh.help_btn_rect, lh.help_btn_rect);
 		check_mirrored_x(rh.log_btn_rect, lh.log_btn_rect);
 		check_mirrored_x(rh.menu_btn_rect, lh.menu_btn_rect);
+		check_mirrored_x(rh.center_text_rect, lh.center_text_rect);
 		check_mirrored_x(rh.stack_badge_rect, lh.stack_badge_rect);
+		check_mirrored_x(rh.floating_mana_area, lh.floating_mana_area);
 		check_mirrored_x(rh.undo_tap_rect, lh.undo_tap_rect);
 		check_mirrored_x(rh.player_life_rect, lh.player_life_rect);
+		check_mirrored_x(rh.player_counts_rect, lh.player_counts_rect);
+		check_mirrored_x(rh.player_sup_btn_rect, lh.player_sup_btn_rect);
+		check_mirrored_x(rh.player_exile_rect, lh.player_exile_rect);
 		check_mirrored_x(rh.player_gy_btn_rect, lh.player_gy_btn_rect);
+		check_mirrored_x(rh.player_fb_pill_rect, lh.player_fb_pill_rect);
+		check_mirrored_x(rh.puzzle_turns_rect, lh.puzzle_turns_rect);
 		check_mirrored_x(rh.puzzle_hint_btn, lh.puzzle_hint_btn);
 		check_mirrored_x(rh.puzzle_reset_btn, lh.puzzle_reset_btn);
+		check_mirrored_x(rh.puzzle_diff_rect, lh.puzzle_diff_rect);
 		check_mirrored_x(rh.left_action_btn, lh.left_action_btn);
 		check_mirrored_x(rh.mid_action_btn, lh.mid_action_btn);
 		check_mirrored_x(rh.cycle_left_btn, lh.cycle_left_btn);
@@ -2249,6 +2477,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 	{
 		write_text_file(root / "active_pack.json", R"({"active_pack":"tst_sm_a"})");
 		game::SessionModel s1;
+		s1.include_default_pack_roots = false;
 		s1.init(root.string(), true);
 		CHECK(s1.active_pack_id == pack_a);
 		CHECK_FALSE(s1.has_warning());
@@ -2256,6 +2485,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		CHECK_FALSE(s1.has_resume_snapshot);
 
 		game::SessionModel s2;
+		s2.include_default_pack_roots = false;
 		s2.init(root.string(), true);
 		const std::uint64_t r1a = s1.next_rng_seed();
 		const std::uint64_t r1b = s1.next_rng_seed();
@@ -2264,6 +2494,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		CHECK(r1b == s2.next_rng_seed());
 
 		game::SessionModel direct;
+		direct.include_default_pack_roots = false;
 		direct.load_direct((root / "packs" / pack_b).string(), true);
 		CHECK(direct.active_pack_id == pack_b);
 		CHECK(direct.content_root.empty());
@@ -2276,6 +2507,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		// Corrupt active_pack.json falls back to first valid pack (demo absent here -> tst_sm_a).
 		write_text_file(root / "active_pack.json", "{not valid json");
 		game::SessionModel s_corrupt;
+		s_corrupt.include_default_pack_roots = false;
 		s_corrupt.init(root.string(), false);
 		CHECK(s_corrupt.active_pack_id == pack_a);
 		REQUIRE(s_corrupt.has_warning());
@@ -2286,6 +2518,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		// Active pack pointing to quarantined pack skips it and warns.
 		write_text_file(root / "active_pack.json", R"({"active_pack":"tst_sm_q"})");
 		game::SessionModel s_q;
+		s_q.include_default_pack_roots = false;
 		s_q.init(root.string(), false);
 		CHECK(s_q.active_pack_id == pack_a);
 		const std::string w_q = s_q.take_warning();
@@ -2295,6 +2528,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		// Active pack pointing to manifest-valid pack with missing data files falls back and warns.
 		write_text_file(root / "active_pack.json", R"({"active_pack":"tst_sm_bad"})");
 		game::SessionModel s_bad;
+		s_bad.include_default_pack_roots = false;
 		s_bad.init(root.string(), false);
 		CHECK(s_bad.active_pack_id == pack_a);
 		const std::string w_bad = s_bad.take_warning();
@@ -2306,6 +2540,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		std::error_code rm_ec;
 		std::filesystem::remove(root / "active_pack.json", rm_ec);
 		game::SessionModel s_demo;
+		s_demo.include_default_pack_roots = false;
 		s_demo.init(root.string(), false);
 		CHECK(s_demo.active_pack_id == "demo");
 		CHECK(s_demo.has_warning());
@@ -2315,6 +2550,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 	{
 		write_text_file(root / "active_pack.json", R"({"active_pack":"tst_sm_a"})");
 		game::SessionModel s;
+		s.include_default_pack_roots = false;
 		s.init(root.string(), true);
 		s.save.currency = 777;
 		s.persist_save();
@@ -2344,6 +2580,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 	{
 		write_text_file(root / "active_pack.json", R"({"active_pack":"tst_sm_a"})");
 		game::SessionModel s;
+		s.include_default_pack_roots = false;
 		s.init(root.string(), true);
 
 		// Persist twice so primary=333 and .bak=222.
@@ -2372,6 +2609,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		write_text_file(resume_path, "{corrupt resume");
 
 		game::SessionModel recovered;
+		recovered.include_default_pack_roots = false;
 		recovered.init(root.string(), true, false);
 		CHECK(recovered.has_existing_save);
 		CHECK(recovered.save.currency == 222);
@@ -2387,6 +2625,7 @@ TEST_CASE("SessionModel handles pack discovery fallback, quarantine rejection, a
 		write_text_file(resume_path, R"({"schema_version":1,"pack_id":"tst_sm_a"})");
 
 		game::SessionModel reset_loaded;
+		reset_loaded.include_default_pack_roots = false;
 		reset_loaded.init(root.string(), true, true);
 		CHECK_FALSE(reset_loaded.has_existing_save);
 		CHECK(reset_loaded.save.reduce_motion);
@@ -2829,6 +3068,31 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		CHECK(cancelled.status == game::TargetFlowStatus::cancelled);
 		CHECK_FALSE(flow.state().active);
 
+		// Confirming X == 1 against the Ward 2 target must commit cleanly without double-taxation.
+		rules::MatchState confirm_match = match;
+		game::DuelTargetFlow confirm_flow;
+		CHECK(confirm_flow.begin_cast_from_hand(confirm_match, catalog, 0, 0).status ==
+			game::TargetFlowStatus::advanced);
+		CHECK(confirm_flow.resolve_target_choice(
+			confirm_match, catalog, 0, rules::Target{ rules::TargetKind::permanent, 10 }).status ==
+			game::TargetFlowStatus::advanced);
+		REQUIRE(confirm_flow.awaiting_x());
+		CHECK(confirm_flow.state().max_x == 1);
+		confirm_flow.adjust_x(1);
+		CHECK(confirm_flow.state().chosen_x == 1);
+		const game::TargetFlowResult committed = confirm_flow.confirm_x(confirm_match, catalog, 0);
+		CHECK(committed.status == game::TargetFlowStatus::committed_spell);
+		for (int land_id = 1; land_id <= 4; ++land_id)
+		{
+			const rules::Permanent* land_perm = rules::find_permanent(confirm_match, land_id);
+			REQUIRE(land_perm != nullptr);
+			CHECK(land_perm->tapped);
+		}
+		REQUIRE(confirm_match.stack.size() == 1u);
+		CHECK(confirm_match.stack.front().chosen_x == 1);
+		CHECK(confirm_match.stack.front().target.kind == rules::TargetKind::permanent);
+		CHECK(confirm_match.stack.front().target.id == 10);
+
 		// Drag target detection + hit test.
 		CHECK(flow.hand_card_needs_drag_target(match, catalog, 0, 1));
 		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(512.0f);
@@ -3071,7 +3335,7 @@ namespace
 	{
 		if (match.phase == rules::Phase::mulligan)
 		{
-			return match.players[0].mulligan_kept ? 1 : 0;
+			return (!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0) ? 0 : 1;
 		}
 		if (const std::optional<int> cp = match.pending_choice_player(); cp.has_value())
 		{
@@ -3648,6 +3912,48 @@ TEST_CASE("DesktopPrefs JSON round-trip, validation/clamping, parse_startup_args
 			L"ManaClub.exe --packs-dir=\"D:\\extra packs\"");
 		CHECK_FALSE(w2.smoke_test);
 		CHECK(w2.packs_dir == "D:\\extra packs");
+
+		const char* argv_gc[] = {
+			"ManaClub", "--golden-check", "--golden-dir", "tests/golden", "--golden-report", "out/report.json"
+		};
+		const game::StartupArgs agc = game::parse_startup_args(6, argv_gc);
+		CHECK(agc.golden_check);
+		CHECK_FALSE(agc.golden_update);
+		CHECK(agc.golden_dir == "tests/golden");
+		CHECK(agc.golden_report == "out/report.json");
+
+		const char* argv_gu_eq[] = {
+			"ManaClub", "--golden-update", "--golden-dir=/tmp/gold", "--golden-report=/tmp/rep.json"
+		};
+		const game::StartupArgs agu = game::parse_startup_args(4, argv_gu_eq);
+		CHECK_FALSE(agu.golden_check);
+		CHECK(agu.golden_update);
+		CHECK(agu.golden_dir == "/tmp/gold");
+		CHECK(agu.golden_report == "/tmp/rep.json");
+
+		const char* argv_gd_missing[] = { "ManaClub", "--golden-dir" };
+		CHECK_THROWS_AS(game::parse_startup_args(2, argv_gd_missing), std::invalid_argument);
+		const char* argv_gd_empty[] = { "ManaClub", "--golden-dir=" };
+		CHECK_THROWS_AS(game::parse_startup_args(2, argv_gd_empty), std::invalid_argument);
+		const char* argv_gd_empty_val[] = { "ManaClub", "--golden-dir", "" };
+		CHECK_THROWS_AS(game::parse_startup_args(3, argv_gd_empty_val), std::invalid_argument);
+
+		const char* argv_gr_missing[] = { "ManaClub", "--golden-report" };
+		CHECK_THROWS_AS(game::parse_startup_args(2, argv_gr_missing), std::invalid_argument);
+		const char* argv_gr_empty[] = { "ManaClub", "--golden-report=" };
+		CHECK_THROWS_AS(game::parse_startup_args(2, argv_gr_empty), std::invalid_argument);
+		const char* argv_gr_empty_val[] = { "ManaClub", "--golden-report", "" };
+		CHECK_THROWS_AS(game::parse_startup_args(3, argv_gr_empty_val), std::invalid_argument);
+
+		const char* argv_conflict[] = { "ManaClub", "--golden-check", "--golden-update" };
+		CHECK_THROWS_AS(game::parse_startup_args(3, argv_conflict), std::invalid_argument);
+
+		const game::StartupArgs w_gold = game::parse_startup_args(
+			L"ManaClub.exe --golden-check --golden-dir \"C:\\my goldens\" --golden-report=\"C:\\rep\\g.json\"");
+		CHECK(w_gold.golden_check);
+		CHECK_FALSE(w_gold.golden_update);
+		CHECK(w_gold.golden_dir == "C:\\my goldens");
+		CHECK(w_gold.golden_report == "C:\\rep\\g.json");
 	}
 
 	SUBCASE("compute_portrait_view ScalingMode::aspect_fit fills proportionally and adapts height up to 640")
@@ -3678,18 +3984,12 @@ TEST_CASE("DesktopPrefs JSON round-trip, validation/clamping, parse_startup_args
 		CHECK(v_tall.logical_h == doctest::Approx(640.0f));
 		CHECK(v_tall.viewport.pixel_rect() == labrador::RectangleI(0, 0, 360, 800));
 
-		// Extra-tall screen (< 9:20) caps logical height at 640 and keeps viewport inside bounds.
-		// Note: game/ui_theme.cpp currently chooses eff_scale = scale_h_max (900/640 = 1.40625)
-		// instead of scale_w (1.25), clamping vp_w to 360 and cropping right-edge logical pixels;
-		// reported in Wave 6C notes so a follow-up can switch it to scale_w for true letterbox fit.
+		// Extra-tall screen (< 9:20) caps logical height at 640 and letterboxes at scale_w (1.25x).
 		const auto v_ultra_tall = game::compute_portrait_view(labrador::Vector2F(360.0f, 900.0f), game::ScalingMode::aspect_fit);
 		CHECK(v_ultra_tall.logical_h == doctest::Approx(640.0f));
-		CHECK(v_ultra_tall.effective_scale == doctest::Approx(v_ultra_tall.camera.scale));
-		const labrador::RectangleI ultra_rect = v_ultra_tall.viewport.pixel_rect();
-		CHECK(ultra_rect.x >= 0);
-		CHECK(ultra_rect.y >= 0);
-		CHECK(ultra_rect.x + ultra_rect.width <= 360);
-		CHECK(ultra_rect.y + ultra_rect.height <= 900);
+		CHECK(v_ultra_tall.effective_scale == doctest::Approx(1.25f));
+		CHECK(v_ultra_tall.camera.scale == doctest::Approx(1.25f));
+		CHECK(v_ultra_tall.viewport.pixel_rect() == labrador::RectangleI(0, 50, 360, 800));
 
 		// Wide desktop screen scales to height and pillarboxes symmetrically.
 		const auto v_wide = game::compute_portrait_view(labrador::Vector2F(1920.0f, 1080.0f), game::ScalingMode::aspect_fit);
@@ -3853,7 +4153,12 @@ TEST_CASE("step_ai_budgeted parity sanity against choose_ai_action on demo pack"
 			deck_0, deck_1, 0x6C0DA1u, 0, pack.max_creature_slots, pack.max_support_slots);
 		rules::MatchState bud_state = ref_state;
 
-		for (int ply = 0; ply < 10 && !ref_state.winner.has_value() && !ref_state.is_draw; ++ply)
+		bool saw_post_mulligan = false;
+		bool saw_combat = false;
+		bool saw_multi_tick = false;
+		int max_turn_seen = ref_state.turn_number;
+
+		for (int ply = 0; ply < 80 && !ref_state.winner.has_value() && !ref_state.is_draw; ++ply)
 		{
 			const int actor = active_ai_actor(ref_state);
 			REQUIRE(active_ai_actor(bud_state) == actor);
@@ -3868,13 +4173,29 @@ TEST_CASE("step_ai_budgeted parity sanity against choose_ai_action on demo pack"
 			bool complete = false;
 			bool bud_acted = false;
 			int ticks = 0;
-			while (!complete && ticks < 256)
+			while (!complete && ticks < 2048)
 			{
 				bud_acted = rules::step_ai_budgeted(
 					bud_state, catalog, actor, job, 1, &bud_summary, diff, &complete);
 				++ticks;
 			}
 			REQUIRE(complete);
+			if (ticks > 1)
+			{
+				saw_multi_tick = true;
+			}
+			if (ref_state.phase != rules::Phase::mulligan)
+			{
+				saw_post_mulligan = true;
+			}
+			if (ref_state.phase == rules::Phase::combat_attackers ||
+				ref_state.phase == rules::Phase::combat_blockers ||
+				ref_state.phase == rules::Phase::combat_damage)
+			{
+				saw_combat = true;
+			}
+			max_turn_seen = std::max(max_turn_seen, ref_state.turn_number);
+
 			CHECK(bud_acted == ref_acted);
 			CHECK(bud_summary == expected.summary);
 			CHECK(bud_state.is_draw == ref_state.is_draw);
@@ -3891,6 +4212,18 @@ TEST_CASE("step_ai_budgeted parity sanity against choose_ai_action on demo pack"
 			CHECK(bud_state.players[1].library.size() == ref_state.players[1].library.size());
 			CHECK(bud_state.battlefield.size() == ref_state.battlefield.size());
 			CHECK(bud_state.stack.size() == ref_state.stack.size());
+
+			if (saw_post_mulligan && saw_combat && saw_multi_tick && max_turn_seen >= 2 && ply >= 20)
+			{
+				break;
+			}
+		}
+
+		CHECK(saw_post_mulligan);
+		CHECK(max_turn_seen >= 2);
+		if (diff != rules::AiDifficulty::rookie)
+		{
+			CHECK(saw_multi_tick);
 		}
 	}
 }
@@ -3985,14 +4318,47 @@ namespace
 				if (!existed)
 				{
 					std::filesystem::remove(p, ec);
+					if (ec && ec != std::errc::no_such_file_or_directory)
+					{
+						std::fprintf(stderr, "ScopedDesktopPrefsBackup failed to remove '%s': %s\n",
+							p.string().c_str(), ec.message().c_str());
+					}
 					return;
 				}
 				std::filesystem::create_directories(p.parent_path(), ec);
-				std::ofstream out(p, std::ios::binary | std::ios::trunc);
-				out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+				const std::string p_utf8 = labrador::path_to_utf8(p);
+				const std::filesystem::path tmp_path = labrador::path_from_utf8(p_utf8 + ".restore_tmp");
+				{
+					std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+					out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+					out.flush();
+					if (!out.good())
+					{
+						out.close();
+						std::filesystem::remove(tmp_path, ec);
+						std::fprintf(stderr, "ScopedDesktopPrefsBackup failed to write restore temp file for '%s'\n",
+							p_utf8.c_str());
+						return;
+					}
+				}
+				std::filesystem::rename(tmp_path, p, ec);
+				if (ec)
+				{
+					std::error_code rm_ec;
+					std::filesystem::remove(tmp_path, rm_ec);
+					std::fprintf(stderr, "ScopedDesktopPrefsBackup failed to rename restored prefs to '%s': %s\n",
+						p_utf8.c_str(), ec.message().c_str());
+				}
+			}
+			catch (const std::exception& err)
+			{
+				std::fprintf(stderr, "ScopedDesktopPrefsBackup restore exception for '%s': %s\n",
+					p.string().c_str(), err.what());
 			}
 			catch (...)
 			{
+				std::fprintf(stderr, "ScopedDesktopPrefsBackup restore failed for '%s'\n",
+					p.string().c_str());
 			}
 		}
 	};
@@ -4392,7 +4758,7 @@ TEST_CASE("DuelHud non-land mana producer totals respect summoning sickness, tap
 		labrador::FontHandle small_font;
 		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
 		{
-			MESSAGE("Skipping null-renderer draw geometry check on non-null backend");
+			MESSAGE("[SKIP-NON-NULL] Skipping null-renderer draw geometry check on non-null backend");
 			return;
 		}
 
@@ -4448,7 +4814,8 @@ TEST_CASE("DuelHud non-land mana producer totals respect summoning sickness, tap
 			CHECK(hc_stats.primitive_triangles > 0u);
 		}
 
-		// Rect-based colorblind pills (W/G/C) emit extra border/motif quads in high-contrast mode.
+		// Rect-based colorblind pills (W/G/C) emit extra border/motif quads under both
+		// colorblind_mode and high_contrast_mode.
 		for (const int kind : { 0, 1, 2 })
 		{
 			rules::ManaPool pool;
@@ -4463,8 +4830,16 @@ TEST_CASE("DuelHud non-land mana producer totals respect summoning sickness, tap
 			const auto normal_stats = render_land_strip(strip);
 			CHECK(normal_stats.primitive_triangles == 0u);
 
+			game::set_colorblind_mode(true);
+			game::set_high_contrast_mode(false);
+			const auto cb_stats = render_land_strip(strip);
+			CHECK(cb_stats.primitive_triangles == 0u);
+			CHECK(cb_stats.sprite_quads > normal_stats.sprite_quads);
+
+			game::set_colorblind_mode(false);
 			game::set_high_contrast_mode(true);
 			const auto hc_stats = render_land_strip(strip);
+			CHECK(hc_stats.primitive_triangles == 0u);
 			CHECK(hc_stats.sprite_quads > normal_stats.sprite_quads);
 		}
 
@@ -4862,7 +5237,7 @@ TEST_CASE("DuelVfxState new Wave 3A signatures and reduce_motion gating")
 		labrador::FontHandle small_font;
 		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
 		{
-			MESSAGE("Skipping null-renderer VFX draw check on non-null backend");
+			MESSAGE("[SKIP-NON-NULL] Skipping null-renderer VFX draw check on non-null backend");
 			return;
 		}
 		const game::PaletteColours pal;
@@ -4901,6 +5276,7 @@ TEST_CASE("DuelVfxState new Wave 3A signatures and reduce_motion gating")
 
 TEST_CASE("CardFrameDescriptor and CardFrameStyle grammar cover multicolor, dual, artifact, enchantment, Saga, and rarity")
 {
+	ScopedAllAccessibilityFlags scoped_a11y;
 	game::set_colorblind_mode(false);
 	game::set_high_contrast_mode(false);
 	const game::PaletteColours pal;
@@ -5024,7 +5400,7 @@ TEST_CASE("CardFrameDescriptor and CardFrameStyle grammar cover multicolor, dual
 		labrador::FontHandle small_font;
 		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
 		{
-			MESSAGE("Skipping null-renderer CardFrameStyle draw check on non-null backend");
+			MESSAGE("[SKIP-NON-NULL] Skipping null-renderer CardFrameStyle draw check on non-null backend");
 			return;
 		}
 
@@ -5133,12 +5509,16 @@ TEST_CASE("CardFrameDescriptor and CardFrameStyle grammar cover multicolor, dual
 		CHECK(insp_ench.sprite_quads > insp_c.sprite_quads);
 		CHECK(insp_saga.sprite_quads > insp_c.sprite_quads);
 
-		// Multicolor & dual-land split header bars emit cleanly across hand tiles too.
+		// Multicolor & dual-land split header bars emit extra quads compared to mono-color tiles.
+		rules::CardDef mono_land = make_card("mono_l", rules::CardType::land, rules::CardRarity::uncommon);
+		mono_land.name = dual_land.name;
+		mono_land.produces_colors = { rules::ManaColor::blue };
 		CHECK(draw_hand(multi_spell).sprite_quads > draw_hand(plain_common).sprite_quads);
-		CHECK(draw_hand(dual_land).sprite_quads > 0u);
+		CHECK(draw_hand(dual_land).sprite_quads > draw_hand(mono_land).sprite_quads);
 		CHECK(draw_hand(saga_card).sprite_quads > draw_hand(plain_common).sprite_quads);
 
-		// Reactive foil shimmer: reduce_motion emits static trim (0 triangles); normal emits 2-band polygons.
+		// Reactive foil shimmer: reduce_motion emits static trim (0 triangles); tilted & NaN/Inf inputs
+		// verify finite clamping and tilt-dependent band clipping.
 		auto draw_foil = [&](bool reduce_motion, const labrador::Vector2F& tilt)
 		{
 			renderer.begin_frame();
@@ -5160,9 +5540,13 @@ TEST_CASE("CardFrameDescriptor and CardFrameStyle grammar cover multicolor, dual
 			std::numeric_limits<float>::infinity()));
 		CHECK(foil_reduced.primitive_triangles == 0u);
 		CHECK(foil_reduced.sprite_quads == 2u);
-		CHECK(foil_normal.primitive_triangles > 0u);
-		CHECK(foil_tilted.primitive_triangles > 0u);
-		CHECK(foil_nan.primitive_triangles > 0u);
+		CHECK(foil_normal.primitive_triangles == 2u);
+		CHECK(foil_normal.sprite_quads == 2u);
+		CHECK(foil_tilted.primitive_triangles == 4u);
+		CHECK(foil_tilted.sprite_quads == 2u);
+		CHECK(foil_tilted.primitive_triangles != foil_normal.primitive_triangles);
+		CHECK(foil_nan.primitive_triangles == foil_normal.primitive_triangles);
+		CHECK(foil_nan.sprite_quads == foil_normal.sprite_quads);
 	}
 }
 
@@ -5248,6 +5632,233 @@ TEST_CASE("6-Lesson Interactive Academy presets are pack-agnostic, deterministic
 		CHECK(world::mark_lesson_completed(save, first_lesson) > 0);
 		CHECK(world::is_lesson_completed(save, first_lesson));
 		CHECK(world::mark_lesson_completed(save, first_lesson) == 0);
+
+		// Deterministic solvability and state-specific hint transitions for all 6 demo lessons.
+		auto resolve_stack = [&](rules::MatchState& m)
+		{
+			for (int step = 0; step < 32 && !m.stack.empty() && !rules::match_over(m); ++step)
+			{
+				REQUIRE(rules::pass_priority(m, catalog, m.priority_player));
+			}
+			CHECK(m.stack.empty());
+		};
+		auto find_owned_creature = [&](const rules::MatchState& m) -> int
+		{
+			for (const rules::Permanent& perm : m.battlefield)
+			{
+				const rules::CardDef* def = catalog.find(perm.card_id);
+				if (perm.controller == 0 && def != nullptr && def->type == rules::CardType::creature)
+				{
+					return perm.instance_id;
+				}
+			}
+			return 0;
+		};
+		auto swing_all_this_turn = [&](rules::MatchState& m)
+		{
+			const int start_turn = m.turn_number;
+			for (int step = 0; step < 64 && !rules::match_over(m) && m.turn_number == start_turn; ++step)
+			{
+				if (rules::needs_attacker_declaration(m) && m.active_player == 0)
+				{
+					std::vector<int> atk;
+					for (const rules::Permanent& perm : m.battlefield)
+					{
+						if (perm.controller == 0 && rules::can_attack(m, perm, catalog))
+						{
+							atk.push_back(perm.instance_id);
+						}
+					}
+					REQUIRE(rules::declare_attackers(m, catalog, 0, atk));
+					continue;
+				}
+				REQUIRE(rules::pass_priority(m, catalog, m.priority_player));
+			}
+		};
+
+		// 1. basics_combat: play/attack lethal within turn_limit (1).
+		{
+			game::AcademyLessonPreset bp;
+			rules::MatchState m = game::create_academy_lesson_match(pack, game::AcademyLessonId::basics_combat, bp);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("land") != std::string::npos);
+			swing_all_this_turn(m);
+			CHECK(rules::match_over(m));
+			CHECK(m.winner == 0);
+			CHECK(m.turn_number <= bp.turn_limit);
+		}
+
+		// 2. stack_instants: respond with instant, verify LIFO/RESOLVE/survive hints, survive turn 1.
+		{
+			game::AcademyLessonPreset bp;
+			rules::MatchState m = game::create_academy_lesson_match(pack, game::AcademyLessonId::stack_instants, bp);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Cast your instant") != std::string::npos);
+			const int creature_id = find_owned_creature(m);
+			REQUIRE(creature_id != 0);
+			REQUIRE_FALSE(m.players[0].hand.empty());
+			rules::CastOptions opts;
+			opts.target = rules::Target{ rules::TargetKind::permanent, creature_id };
+			REQUIRE(rules::cast_spell(m, catalog, 0, 0, opts));
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("RESOLVE") != std::string::npos);
+			resolve_stack(m);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("PASS to survive") != std::string::npos);
+			const std::vector<int> no_attackers;
+			for (int step = 0; step < 64 && !rules::match_over(m) && m.turn_number <= bp.turn_limit; ++step)
+			{
+				if (rules::needs_attacker_declaration(m) && m.active_player == 0)
+				{
+					REQUIRE(rules::declare_attackers(m, catalog, 0, no_attackers));
+					continue;
+				}
+				REQUIRE(rules::pass_priority(m, catalog, m.priority_player));
+			}
+			CHECK(m.turn_number > bp.turn_limit);
+			CHECK(m.players[0].life > 0);
+			CHECK_FALSE(m.winner.has_value());
+		}
+
+		// 3. equipment_auras: Aura -> Equip hints and lethal attack within turn_limit (1).
+		{
+			game::AcademyLessonPreset bp;
+			rules::MatchState m = game::create_academy_lesson_match(pack, game::AcademyLessonId::equipment_auras, bp);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Cast your Aura") != std::string::npos);
+			const int creature_id = find_owned_creature(m);
+			REQUIRE(creature_id != 0);
+			std::size_t aura_idx = 0u;
+			bool found_aura = false;
+			for (std::size_t idx = 0u; idx < m.players[0].hand.size(); ++idx)
+			{
+				const rules::CardDef* cd = catalog.find(m.players[0].hand[idx]);
+				if (cd != nullptr && cd->is_aura)
+				{
+					aura_idx = idx;
+					found_aura = true;
+					break;
+				}
+			}
+			REQUIRE(found_aura);
+			rules::CastOptions aura_opts;
+			aura_opts.target = rules::Target{ rules::TargetKind::permanent, creature_id };
+			REQUIRE(rules::cast_spell(m, catalog, 0, aura_idx, aura_opts));
+			resolve_stack(m);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Equip your creature") != std::string::npos);
+			int equip_id = 0;
+			for (const rules::Permanent& perm : m.battlefield)
+			{
+				const rules::CardDef* cd = catalog.find(perm.card_id);
+				if (perm.controller == 0 && cd != nullptr && cd->is_equipment)
+				{
+					equip_id = perm.instance_id;
+					break;
+				}
+			}
+			REQUIRE(equip_id != 0);
+			REQUIRE(rules::activate_equip(m, catalog, 0, equip_id, creature_id));
+			resolve_stack(m);
+			swing_all_this_turn(m);
+			CHECK(rules::match_over(m));
+			CHECK(m.winner == 0);
+			CHECK(m.turn_number <= bp.turn_limit);
+		}
+
+		// 4. modal_cycling: modal mode 0 -> cycle hint -> cycle -> lethal attack within turn_limit (2).
+		{
+			game::AcademyLessonPreset bp;
+			rules::MatchState m = game::create_academy_lesson_match(pack, game::AcademyLessonId::modal_cycling, bp);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("modal spell") != std::string::npos);
+			const int creature_id = find_owned_creature(m);
+			REQUIRE(creature_id != 0);
+			std::size_t modal_idx = 0u;
+			bool found_modal = false;
+			for (std::size_t idx = 0u; idx < m.players[0].hand.size(); ++idx)
+			{
+				const rules::CardDef* cd = catalog.find(m.players[0].hand[idx]);
+				if (cd != nullptr && cd->modal_options.size() >= 2u)
+				{
+					modal_idx = idx;
+					found_modal = true;
+					break;
+				}
+			}
+			REQUIRE(found_modal);
+			rules::CastOptions modal_opts;
+			modal_opts.chosen_mode = 0;
+			modal_opts.target = rules::Target{ rules::TargetKind::permanent, creature_id };
+			REQUIRE(rules::cast_spell(m, catalog, 0, modal_idx, modal_opts));
+			resolve_stack(m);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Cycle card") != std::string::npos);
+			std::size_t cycle_idx = 0u;
+			bool found_cycle = false;
+			for (std::size_t idx = 0u; idx < m.players[0].hand.size(); ++idx)
+			{
+				const rules::CardDef* cd = catalog.find(m.players[0].hand[idx]);
+				if (cd != nullptr && cd->cycling_cost.has_value() && rules::can_cycle_card(m, catalog, 0, idx))
+				{
+					cycle_idx = idx;
+					found_cycle = true;
+					break;
+				}
+			}
+			REQUIRE(found_cycle);
+			REQUIRE(rules::cycle_card(m, catalog, 0, cycle_idx));
+			swing_all_this_turn(m);
+			CHECK(rules::match_over(m));
+			CHECK(m.winner == 0);
+			CHECK(m.turn_number <= bp.turn_limit);
+		}
+
+		// 5. graveyard_flashback: Flashback hint -> cast from graveyard -> lethal attack within turn_limit (1).
+		{
+			game::AcademyLessonPreset bp;
+			rules::MatchState m = game::create_academy_lesson_match(pack, game::AcademyLessonId::graveyard_flashback, bp);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Flashback") != std::string::npos);
+			REQUIRE_FALSE(m.players[0].graveyard.empty());
+			rules::CastOptions fb_opts;
+			fb_opts.target = rules::Target{ rules::TargetKind::player, 1 };
+			REQUIRE(rules::cast_flashback(m, catalog, 0, 0, fb_opts));
+			resolve_stack(m);
+			swing_all_this_turn(m);
+			CHECK(rules::match_over(m));
+			CHECK(m.winner == 0);
+			CHECK(m.turn_number <= bp.turn_limit);
+		}
+
+		// 6. sagas_triggers: Cast Saga hint -> Advance turn hint -> win within turn_limit (3).
+		{
+			game::AcademyLessonPreset bp;
+			rules::MatchState m = game::create_academy_lesson_match(pack, game::AcademyLessonId::sagas_triggers, bp);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Cast Saga") != std::string::npos);
+			std::size_t saga_idx = 0u;
+			bool found_saga = false;
+			for (std::size_t idx = 0u; idx < m.players[0].hand.size(); ++idx)
+			{
+				const rules::CardDef* cd = catalog.find(m.players[0].hand[idx]);
+				if (cd != nullptr && rules::is_saga(*cd))
+				{
+					saga_idx = idx;
+					found_saga = true;
+					break;
+				}
+			}
+			REQUIRE(found_saga);
+			REQUIRE(rules::cast_spell(m, catalog, 0, saga_idx));
+			resolve_stack(m);
+			CHECK(game::academy_lesson_hint_for_state(bp.id, bp, m, catalog, false, false).find("Advance turn") != std::string::npos);
+			for (int turn_idx = 0; turn_idx < bp.turn_limit && !rules::match_over(m); ++turn_idx)
+			{
+				swing_all_this_turn(m);
+				for (int step = 0; step < 64 && !rules::match_over(m) && m.active_player != 0; ++step)
+				{
+					REQUIRE(rules::pass_priority(m, catalog, m.priority_player));
+				}
+				if (!rules::match_over(m) && !m.stack.empty())
+				{
+					resolve_stack(m);
+				}
+			}
+			CHECK(rules::match_over(m));
+			CHECK(m.winner == 0);
+			CHECK(m.turn_number <= bp.turn_limit);
+		}
 	}
 
 	SUBCASE("minimal synthetic pack triggers graceful fallbacks without throwing")
@@ -5273,6 +5884,7 @@ TEST_CASE("6-Lesson Interactive Academy presets are pack-agnostic, deterministic
 		creature.toughness = 2;
 		mini.cards.push_back(creature);
 
+		const rules::CardCatalog mini_catalog(mini.cards);
 		const auto presets = game::build_all_academy_lessons(mini);
 		REQUIRE(presets.size() == 6u);
 		for (const game::AcademyLessonPreset& p : presets)
@@ -5283,8 +5895,46 @@ TEST_CASE("6-Lesson Interactive Academy presets are pack-agnostic, deterministic
 				CHECK_FALSE(p.fallback_note.empty());
 			}
 			game::AcademyLessonPreset built;
-			const rules::MatchState match = game::create_academy_lesson_match(mini, p.id, built);
+			rules::MatchState match = game::create_academy_lesson_match(mini, p.id, built);
 			CHECK_FALSE(rules::match_over(match));
+			if (p.goal == rules::PuzzleGoal::survive)
+			{
+				const std::vector<int> no_attackers;
+				for (int step = 0; step < 64 && !rules::match_over(match) && match.turn_number <= built.turn_limit; ++step)
+				{
+					if (rules::needs_attacker_declaration(match) && match.active_player == 0)
+					{
+						REQUIRE(rules::declare_attackers(match, mini_catalog, 0, no_attackers));
+						continue;
+					}
+					REQUIRE(rules::pass_priority(match, mini_catalog, match.priority_player));
+				}
+				CHECK(match.turn_number > built.turn_limit);
+				CHECK(match.players[0].life > 0);
+			}
+			else
+			{
+				for (int step = 0; step < 64 && !rules::match_over(match) && match.turn_number <= built.turn_limit; ++step)
+				{
+					if (rules::needs_attacker_declaration(match) && match.active_player == 0)
+					{
+						std::vector<int> atk;
+						for (const rules::Permanent& perm : match.battlefield)
+						{
+							if (perm.controller == 0 && rules::can_attack(match, perm, mini_catalog))
+							{
+								atk.push_back(perm.instance_id);
+							}
+						}
+						REQUIRE(rules::declare_attackers(match, mini_catalog, 0, atk));
+						continue;
+					}
+					REQUIRE(rules::pass_priority(match, mini_catalog, match.priority_player));
+				}
+				CHECK(rules::match_over(match));
+				CHECK(match.winner == 0);
+				CHECK(match.turn_number <= built.turn_limit);
+			}
 		}
 	}
 }
@@ -5582,69 +6232,184 @@ TEST_CASE("SandboxConfig creation invariants and Spectator HUD setup helpers")
 		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
 	}
 
-	SUBCASE("Spectator HUD models and Survive banner render cleanly on null renderer")
+	SUBCASE("Spectator HUD models and Survive banner emit distinct geometry across flag toggles")
 	{
+		// Pure helper checks run on all backends (not skipped on non-null renderers).
+		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(game::logical_height);
+		CHECK(game::duel_puzzle_undo_rect(layout, true).width > 0.0f);
+		CHECK(game::duel_player_avatar_rect(layout).width > 0.0f);
+
 		labrador::RenderResources resources;
 		labrador::Renderer renderer;
 		labrador::FontHandle mono_font;
 		labrador::FontHandle small_font;
 		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
 		{
-			MESSAGE("Skipping null-renderer spectator HUD check on non-null backend");
+			MESSAGE("[SKIP-NON-NULL] Skipping null-renderer spectator HUD check on non-null backend");
 			return;
 		}
 		const game::PaletteColours pal;
-		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(game::logical_height);
 
+		auto render_top = [&](const game::DuelHudTopBarModel& m)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_top_bar(list, resources, mono_font, small_font, nullptr, layout, pal, m);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+		auto render_center = [&](const game::DuelHudCenterBarModel& m)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_center_bar(list, resources, mono_font, small_font, layout, pal, m);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+		auto render_plr = [&](const game::DuelHudPlayerBarModel& m)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_player_bar(list, resources, mono_font, small_font, layout, pal, m);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+		auto render_banner = [&](const game::DuelHudBannerModel& m)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_banner_strip(list, resources, small_font, layout, pal, m);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+		auto render_bottom = [&](const game::DuelHudBottomBarModel& m)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			labrador::DrawList list = renderer.view(0);
+			game::draw_duel_bottom_bar(list, resources, mono_font, small_font, layout, pal, m);
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+
+		// Top bar: opponent_emblem_count and modifier_short_tag add badge/text quads.
 		game::DuelHudTopBarModel top;
 		top.opponent_name = "AI Seat 1";
 		top.spectator_mode = true;
+		const auto top_plain = render_top(top);
 		top.opponent_emblem_count = 2;
+		const auto top_emb = render_top(top);
+		CHECK(top_emb.sprite_quads > top_plain.sprite_quads);
 		top.modifier_short_tag = "2 MODS";
+		const auto top_mod = render_top(top);
+		CHECK(top_mod.sprite_quads > top_emb.sprite_quads);
 
-		game::DuelHudLandStripModel strip;
-		strip.spectator_mode = true;
-		strip.opponent_emblem_count = 2;
+		// Center bar: spectator_mode switches owner label "YOU"/"OPP" (3 chars) to "S0"/"S1" (2 chars).
+		game::DuelHudCenterBarModel center;
+		center.turn_number = 2;
+		center.player_active = true;
+		center.phase = rules::Phase::main_1;
+		center.status_line = "AI";
+		center.spectator_mode = false;
+		const auto center_normal = render_center(center);
+		center.spectator_mode = true;
+		const auto center_spec = render_center(center);
+		CHECK(center_spec.sprite_quads < center_normal.sprite_quads);
 
+		// Player bar: draw_portrait_box renders 2-char initials ("YO"/"S0"), so default
+		// fallback quad counts match; verify the exact "YOU" vs "S0" string via draw_avatar_chip.
+		// player_emblem_count adds emblem badge quads.
 		game::DuelHudPlayerBarModel plr;
-		plr.spectator_mode = true;
-		plr.player_emblem_count = 1;
 		plr.equipped_avatar_id = "default_avatar";
 		plr.player_name = "";
+		plr.spectator_mode = false;
+		const auto plr_normal = render_plr(plr);
+		plr.spectator_mode = true;
+		const auto plr_spec = render_plr(plr);
+		CHECK(plr_normal.sprite_quads > 0u);
+		CHECK(plr_spec.sprite_quads == plr_normal.sprite_quads);
+		plr.player_emblem_count = 1;
+		const auto plr_emb = render_plr(plr);
+		CHECK(plr_emb.sprite_quads > plr_spec.sprite_quads);
 
+		struct AvatarFallbackCapture
+		{
+			mutable std::string last_fallback;
+		};
+		AvatarFallbackCapture fallback_cap;
+		plr.player_emblem_count = 0;
+		plr.avatar_chip_ctx = &fallback_cap;
+		plr.draw_avatar_chip = [](
+			labrador::DrawList&,
+			const labrador::RenderResources&,
+			labrador::FontHandle,
+			const game::PackAssets*,
+			std::string_view,
+			std::string_view fallback_name,
+			const labrador::RectangleF&,
+			const game::PaletteColours&,
+			const void* ctx)
+		{
+			static_cast<const AvatarFallbackCapture*>(ctx)->last_fallback =
+				std::string(fallback_name);
+		};
+		plr.spectator_mode = false;
+		(void)render_plr(plr);
+		CHECK(fallback_cap.last_fallback == "YOU");
+		plr.spectator_mode = true;
+		(void)render_plr(plr);
+		CHECK(fallback_cap.last_fallback == "S0");
+
+		// Banner strip: Survive ("SURVIVE 1", 9 chars) vs Lethal ("WIN IN 1", 8 chars).
 		game::DuelHudBannerModel banner;
 		banner.puzzle_mode = true;
-		banner.puzzle_is_survive = true;
 		banner.puzzle_turns_left = 1;
 		banner.puzzle_difficulty_label = "MED";
+		banner.puzzle_is_survive = false;
+		const auto banner_lethal = render_banner(banner);
+		banner.puzzle_is_survive = true;
+		const auto banner_survive = render_banner(banner);
+		CHECK(banner_survive.sprite_quads > banner_lethal.sprite_quads);
 
+		// Bottom bar labels aligned with DuelState's real spectator wiring:
+		// left = PAUSE/PLAY, mid = STEP, ctrl = 1x/2x/4x, primary = PEEK HANDS/HIDE HANDS.
 		game::DuelHudBottomBarModel bot;
 		bot.left_visible = true;
-		bot.left_label = "STEP";
+		bot.left_label = "PAUSE";
 		bot.mid_visible = true;
-		bot.mid_label = "2x";
-		bot.primary_label = "PAUSE";
-		bot.ctrl_label = "PEEK";
-
-		renderer.begin_frame();
-		renderer.set_view_count(1);
-		labrador::DrawList list = renderer.view(0);
-		game::draw_duel_top_bar(list, resources, mono_font, small_font, nullptr, layout, pal, top);
-		game::draw_duel_land_strip(list, resources, small_font, layout, pal, strip);
-		game::draw_duel_player_bar(list, resources, mono_font, small_font, layout, pal, plr);
-		game::draw_duel_banner_strip(list, resources, small_font, layout, pal, banner);
-		game::draw_duel_bottom_bar(list, resources, mono_font, small_font, layout, pal, bot);
-		renderer.submit();
-		const labrador::RenderFrameStats stats = renderer.frame_stats();
-		renderer.end_frame();
-		CHECK(stats.sprite_quads > 0u);
+		bot.mid_label = "STEP";
+		bot.ctrl_label = "2x";
+		bot.primary_label = "PEEK HANDS";
+		bot.primary_small_font = true;
+		const auto bot_peek = render_bottom(bot);
+		bot.left_label = "PLAY";
+		bot.primary_label = "HIDE HANDS";
+		const auto bot_hide = render_bottom(bot);
+		CHECK(bot_peek.sprite_quads > bot_hide.sprite_quads);
 	}
 }
 
 TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report formatting")
 {
+	static std::uint64_t diag_dir_seq = 0u;
+	++diag_dir_seq;
 	const std::filesystem::path temp_dir =
-		std::filesystem::temp_directory_path() / "manaclub_diag_log_test";
+		std::filesystem::temp_directory_path() /
+		("manaclub_diag_log_test_" + std::to_string(diag_dir_seq));
 	std::error_code ec;
 	std::filesystem::remove_all(temp_dir, ec);
 
@@ -5653,9 +6418,12 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		std::filesystem::path dir;
 		~CleanupGuard()
 		{
+			game::set_diagnostics_active_pack("");
 			game::shutdown_diagnostics_log();
+#if !defined(__EMSCRIPTEN__)
 			std::error_code rm_ec;
 			std::filesystem::remove_all(this->dir, rm_ec);
+#endif
 		}
 	} guard{ temp_dir };
 
@@ -5700,7 +6468,7 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		CHECK(contents.find("engine_warning_alpha") != std::string::npos);
 	}
 
-	SUBCASE("init rotates previous manaclub.log to manaclub.log.1")
+	SUBCASE("init rotates across 3 sessions and preserves .1 when current log is 0 bytes")
 	{
 		game::init_diagnostics_log(temp_dir_utf8);
 		labrador::report_diagnostic("first_session_marker");
@@ -5708,33 +6476,96 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		game::init_diagnostics_log(temp_dir_utf8);
 		REQUIRE(std::filesystem::exists(rotated_path));
 		REQUIRE(std::filesystem::exists(log_path));
+		CHECK(read_file(rotated_path).find("first_session_marker") != std::string::npos);
+		CHECK(read_file(log_path).find("first_session_marker") == std::string::npos);
+		labrador::report_diagnostic("second_session_marker");
 
-		const std::string old_log = read_file(rotated_path);
-		const std::string new_log = read_file(log_path);
-		CHECK(old_log.find("first_session_marker") != std::string::npos);
-		CHECK(new_log.find("first_session_marker") == std::string::npos);
+		// 3rd session rotates session 2 over session 1 backup.
+		game::init_diagnostics_log(temp_dir_utf8);
+		CHECK(read_file(rotated_path).find("second_session_marker") != std::string::npos);
+		CHECK(read_file(rotated_path).find("first_session_marker") == std::string::npos);
+		CHECK(read_file(log_path).find("second_session_marker") == std::string::npos);
+
+		// 0-byte current log must NOT rotate over existing non-empty manaclub.log.1.
+		game::shutdown_diagnostics_log();
+		const std::filesystem::path empty_dir = temp_dir / "zero_byte_case";
+		std::filesystem::create_directories(empty_dir);
+		write_text_file(empty_dir / "manaclub.log", "");
+		write_text_file(empty_dir / "manaclub.log.1", "keep_existing_backup");
+		game::init_diagnostics_log(labrador::path_to_utf8(empty_dir));
+		CHECK(read_file(empty_dir / "manaclub.log.1").find("keep_existing_backup") != std::string::npos);
 	}
 
-	SUBCASE("record_fatal_error logs fatal message and active pack id")
+	SUBCASE("record_fatal_error honors explicit pack_id, active-pack fallback, and <unknown> fallback")
 	{
 		game::init_diagnostics_log(temp_dir_utf8);
 		game::set_diagnostics_active_pack("demo");
 		CHECK(game::diagnostics_active_pack() == "demo");
-		game::record_fatal_error("boom_startup_failure", game::diagnostics_active_pack());
+		game::record_fatal_error("boom_explicit", "override_pack");
+		game::record_fatal_error("boom_active_fallback");
+		game::set_diagnostics_active_pack("");
+		game::record_fatal_error("boom_unknown_fallback");
+
+		const std::vector<std::string> lines = game::recent_diagnostics_lines();
+		REQUIRE(lines.size() == 3u);
+		CHECK(lines[0].find("FATAL") != std::string::npos);
+		CHECK(lines[0].find("pack=override_pack") != std::string::npos);
+		CHECK(lines[0].find("boom_explicit") != std::string::npos);
+		CHECK(lines[1].find("pack=demo") != std::string::npos);
+		CHECK(lines[1].find("boom_active_fallback") != std::string::npos);
+		CHECK(lines[2].find("pack=<unknown>") != std::string::npos);
+		CHECK(lines[2].find("boom_unknown_fallback") != std::string::npos);
+
+		const std::string contents = read_file(log_path);
+		CHECK(contents.find("pack=demo") != std::string::npos);
+		CHECK(contents.find("pack=<unknown>") != std::string::npos);
+	}
+
+	SUBCASE("line sanitization truncates >4096 bytes and scrubs NUL, CRLF, controls, and home paths")
+	{
+		game::init_diagnostics_log(temp_dir_utf8);
+		std::string dirty("prefix");
+		dirty.push_back('\0');
+		dirty.append("mid\r\nline\t\x01 C:\\Users\\alice\\secret ");
+		dirty.append(4200u, 'Z');
+		game::record_diagnostics_line(dirty);
 
 		const std::vector<std::string> lines = game::recent_diagnostics_lines();
 		REQUIRE(lines.size() == 1u);
-		CHECK(lines.front().find("FATAL") != std::string::npos);
-		CHECK(lines.front().find("pack=demo") != std::string::npos);
-		CHECK(lines.front().find("boom_startup_failure") != std::string::npos);
-
-		const std::string contents = read_file(log_path);
-		CHECK(contents.find("FATAL") != std::string::npos);
-		CHECK(contents.find("pack=demo") != std::string::npos);
-		CHECK(contents.find("boom_startup_failure") != std::string::npos);
+		const std::string& got = lines.front();
+		CHECK(got.find('\0') == std::string::npos);
+		CHECK(got.find('\r') == std::string::npos);
+		CHECK(got.find('\n') == std::string::npos);
+		CHECK(got.find("\\t") != std::string::npos);
+		CHECK(got.find("\\x01") != std::string::npos);
+		CHECK(got.find("alice") == std::string::npos);
+		CHECK(got.find("<HOME>") != std::string::npos);
+		CHECK(got.size() <= 4200u);
+		CHECK(got.ends_with("..."));
 	}
 
-	SUBCASE("format_diagnostics_report includes metadata, timings, and log lines")
+	SUBCASE("init refuses symlinked manaclub.log when filesystem permits symlink creation")
+	{
+		const std::filesystem::path sym_dir = temp_dir / "sym_case";
+		const std::filesystem::path sym_target = temp_dir / "outside_target.txt";
+		std::filesystem::create_directories(sym_dir);
+		write_text_file(sym_target, "untouched");
+		std::error_code sym_ec;
+		std::filesystem::create_symlink(sym_target, sym_dir / "manaclub.log", sym_ec);
+		if (sym_ec)
+		{
+			MESSAGE("[SKIP-ENV] Symlink creation unavailable on this host: ", sym_ec.message());
+		}
+		else
+		{
+			game::init_diagnostics_log(labrador::path_to_utf8(sym_dir));
+			game::record_diagnostics_line("should_not_touch_target");
+			CHECK(read_file(sym_target) == "untouched");
+			CHECK(game::diagnostics_log_path().empty());
+		}
+	}
+
+	SUBCASE("format_diagnostics_report includes metadata, timings, log lines, and empty fallbacks")
 	{
 		game::DiagnosticsSnapshot snap;
 		snap.active_pack_id = "demo";
@@ -5763,7 +6594,33 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		CHECK(report.find("2.50") != std::string::npos);
 		CHECK(report.find("[DIAG] sample_one") != std::string::npos);
 		CHECK(report.find("[FATAL] sample_two") != std::string::npos);
+
+		const game::DiagnosticsSnapshot empty_snap;
+		const std::string empty_report = game::format_diagnostics_report(empty_snap);
+		CHECK(empty_report.find("Platform: unknown") != std::string::npos);
+		CHECK(empty_report.find("Active Pack: <none>") != std::string::npos);
+		CHECK(empty_report.find("Display: unknown") != std::string::npos);
+		CHECK(empty_report.find("scale=unknown") != std::string::npos);
+		CHECK(empty_report.find("refresh=unknown") != std::string::npos);
+		CHECK(empty_report.find("(none)") != std::string::npos);
 	}
+
+#if !defined(__EMSCRIPTEN__)
+	SUBCASE("shutdown_diagnostics_log clears path, active pack, and ring buffer on native builds")
+	{
+		game::init_diagnostics_log(temp_dir_utf8);
+		game::set_diagnostics_active_pack("demo");
+		game::record_diagnostics_line("before_shutdown");
+		CHECK_FALSE(game::diagnostics_log_path().empty());
+		CHECK_FALSE(game::diagnostics_active_pack().empty());
+		CHECK_FALSE(game::recent_diagnostics_lines().empty());
+
+		game::shutdown_diagnostics_log();
+		CHECK(game::diagnostics_log_path().empty());
+		CHECK(game::diagnostics_active_pack().empty());
+		CHECK(game::recent_diagnostics_lines().empty());
+	}
+#endif
 }
 
 namespace
@@ -5962,9 +6819,28 @@ namespace
 		std::uint32_t external_attr = (0x8000u << 16u);
 		std::optional<std::uint32_t> crc_override;
 		std::vector<std::uint8_t> cd_extra;
+		std::optional<std::uint32_t> comp_size_override;
+		std::optional<std::uint32_t> uncomp_size_override;
+		std::optional<std::uint16_t> lh_flags_override;
+		std::optional<std::uint16_t> lh_method_override;
+		std::optional<std::uint32_t> local_offset_override;
+		std::optional<std::uint16_t> disk_start_override;
+		std::optional<std::vector<std::uint8_t>> raw_payload_override;
 	};
 
-	std::vector<std::uint8_t> build_zip_archive(const std::vector<ZipTestEntry>& entries)
+	struct ZipArchiveOptions
+	{
+		std::uint16_t disk_num = 0u;
+		std::uint16_t cd_disk = 0u;
+		std::optional<std::uint16_t> total_entries_override;
+		std::optional<std::uint32_t> cd_size_override;
+		std::optional<std::uint32_t> cd_offset_override;
+		bool prepend_zip64_locator = false;
+	};
+
+	std::vector<std::uint8_t> build_zip_archive(
+		const std::vector<ZipTestEntry>& entries,
+		const ZipArchiveOptions& opts = {})
 	{
 		struct WrittenMeta
 		{
@@ -5980,24 +6856,25 @@ namespace
 
 		for (const ZipTestEntry& e : entries)
 		{
-			const std::vector<std::uint8_t> payload =
-				(e.method == 8u) ? deflate_fixed_huffman(e.data) : e.data;
+			const std::vector<std::uint8_t> payload = e.raw_payload_override.has_value()
+				? *e.raw_payload_override
+				: ((e.method == 8u) ? deflate_fixed_huffman(e.data) : e.data);
 			const std::uint32_t crc = e.crc_override.has_value()
 				? *e.crc_override
 				: (e.data.empty() ? 0u : test_crc32(e.data));
 
 			WrittenMeta meta;
-			meta.local_offset = static_cast<std::uint32_t>(zip.size());
+			meta.local_offset = e.local_offset_override.value_or(static_cast<std::uint32_t>(zip.size()));
 			meta.crc = crc;
-			meta.comp_size = static_cast<std::uint32_t>(payload.size());
-			meta.uncomp_size = static_cast<std::uint32_t>(e.data.size());
+			meta.comp_size = e.comp_size_override.value_or(static_cast<std::uint32_t>(payload.size()));
+			meta.uncomp_size = e.uncomp_size_override.value_or(static_cast<std::uint32_t>(e.data.size()));
 			metas.push_back(meta);
 
 			// Local file header (30 bytes + filename).
 			append_u32_le(zip, 0x04034b50u);
 			append_u16_le(zip, 20u);
-			append_u16_le(zip, e.flags);
-			append_u16_le(zip, e.method);
+			append_u16_le(zip, e.lh_flags_override.value_or(e.flags));
+			append_u16_le(zip, e.lh_method_override.value_or(e.method));
 			append_u16_le(zip, 0u); // mod time
 			append_u16_le(zip, 0u); // mod date
 			append_u32_le(zip, meta.crc);
@@ -6027,7 +6904,7 @@ namespace
 			append_u16_le(zip, static_cast<std::uint16_t>(e.name.size()));
 			append_u16_le(zip, static_cast<std::uint16_t>(e.cd_extra.size()));
 			append_u16_le(zip, 0u); // comment len
-			append_u16_le(zip, 0u); // disk start
+			append_u16_le(zip, e.disk_start_override.value_or(0u)); // disk start
 			append_u16_le(zip, 0u); // internal attr
 			append_u32_le(zip, e.external_attr);
 			append_u32_le(zip, meta.local_offset);
@@ -6036,15 +6913,42 @@ namespace
 		}
 
 		const std::uint32_t cd_size = static_cast<std::uint32_t>(zip.size()) - cd_offset;
+		if (opts.prepend_zip64_locator)
+		{
+			// 20-byte ZIP64 End of Central Directory Locator signature header.
+			append_u32_le(zip, 0x07064b50u);
+			append_u32_le(zip, 0u);
+			append_u32_le(zip, 0u);
+			append_u32_le(zip, 0u);
+			append_u32_le(zip, 1u);
+		}
+		const std::uint16_t entry_count = opts.total_entries_override.value_or(
+			static_cast<std::uint16_t>(entries.size()));
 		append_u32_le(zip, 0x06054b50u);
-		append_u16_le(zip, 0u); // disk num
-		append_u16_le(zip, 0u); // cd disk
-		append_u16_le(zip, static_cast<std::uint16_t>(entries.size()));
-		append_u16_le(zip, static_cast<std::uint16_t>(entries.size()));
-		append_u32_le(zip, cd_size);
-		append_u32_le(zip, cd_offset);
+		append_u16_le(zip, opts.disk_num);
+		append_u16_le(zip, opts.cd_disk);
+		append_u16_le(zip, entry_count);
+		append_u16_le(zip, entry_count);
+		append_u32_le(zip, opts.cd_size_override.value_or(cd_size));
+		append_u32_le(zip, opts.cd_offset_override.value_or(cd_offset));
 		append_u16_le(zip, 0u); // comment len
 		return zip;
+	}
+
+	std::vector<std::uint8_t> make_ihdr_only_png(std::uint32_t width, std::uint32_t height)
+	{
+		std::vector<std::uint8_t> png = { 137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u };
+		std::vector<std::uint8_t> ihdr;
+		append_u32_be(ihdr, width);
+		append_u32_be(ihdr, height);
+		ihdr.push_back(8u); // bit depth
+		ihdr.push_back(6u); // RGBA
+		ihdr.push_back(0u);
+		ihdr.push_back(0u);
+		ihdr.push_back(0u);
+		append_png_chunk(png, "IHDR", ihdr);
+		append_png_chunk(png, "IEND", {});
+		return png;
 	}
 
 	std::vector<ZipTestEntry> make_minimal_pack_entries(
@@ -6181,7 +7085,9 @@ namespace
 		for (const auto& entry : std::filesystem::directory_iterator(packs_root, ec))
 		{
 			const std::string name = labrador::path_to_utf8(entry.path().filename());
-			if (name.rfind(".staging_", 0u) == 0u || name.rfind(".old_", 0u) == 0u)
+			if (name.rfind(".staging_", 0u) == 0u ||
+				name.rfind(".old_", 0u) == 0u ||
+				name.rfind(".incoming_", 0u) == 0u)
 			{
 				return true;
 			}
@@ -6229,7 +7135,31 @@ TEST_CASE("zip_import path safety and extension allowlist helpers")
 	CHECK_FALSE(game::is_safe_pack_relative_path("a//b.json"));
 	CHECK_FALSE(game::is_safe_pack_relative_path("a/./b.json"));
 	CHECK_FALSE(game::is_safe_pack_relative_path("bad.json."));
+	CHECK_FALSE(game::is_safe_pack_relative_path("bad.json "));
+	CHECK_FALSE(game::is_safe_pack_relative_path("dir /pack.json"));
 	CHECK_FALSE(game::is_safe_pack_relative_path(std::string("bad\x01.json", 9)));
+	CHECK_FALSE(game::is_safe_pack_relative_path(std::string("bad\x7F.json", 9)));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a<b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a>b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a\"b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a|b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a?b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a*b.json"));
+	// Invalid UTF-8 sequences (overlong, invalid lead byte, UTF-16 surrogate).
+	CHECK_FALSE(game::is_safe_pack_relative_path("\xC0\xAF.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("\xFF.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("\xED\xA0\x80.json"));
+	// Length boundary: 240 bytes allowed, 241 bytes rejected.
+	CHECK(game::is_safe_pack_relative_path(std::string(235u, 'a') + ".json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path(std::string(236u, 'a') + ".json"));
+	// Segment boundary: 16 segments allowed, 17 segments rejected.
+	std::string seg16;
+	for (int s = 0; s < 15; ++s)
+	{
+		seg16 += "d/";
+	}
+	CHECK(game::is_safe_pack_relative_path(seg16 + "a.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path(seg16 + "x/a.json"));
 
 	CHECK(game::is_allowed_pack_extension("pack.json"));
 	CHECK(game::is_allowed_pack_extension("art/icon.png"));
@@ -6473,6 +7403,295 @@ TEST_CASE("zip_import rejects path traversal, disallowed extensions, >256-color 
 
 		CHECK_FALSE(has_dot_temp_dirs(packs_root));
 	}
+
+	SUBCASE("archive-bomb, ZIP64, multi-disk, cap, header-mismatch, wrapper, duplicate, and PNG guards")
+	{
+		// Deflated uncomp_size mismatch (both larger and smaller than inflated output).
+		auto deflate_mismatch = make_minimal_pack_entries("def_mm", "Deflate MM", "", true);
+		deflate_mismatch[0].uncomp_size_override = static_cast<std::uint32_t>(deflate_mismatch[0].data.size() + 1u);
+		const auto res_def_mm = game::import_pack_zip_bytes(build_zip_archive(deflate_mismatch), packs_root_utf8);
+		CHECK_FALSE(res_def_mm.ok);
+		CHECK(res_def_mm.error.find("does not match") != std::string::npos);
+
+		// STORE comp_size != uncomp_size mismatch.
+		auto store_mismatch = make_minimal_pack_entries("sto_mm", "Store MM");
+		store_mismatch[1].uncomp_size_override = static_cast<std::uint32_t>(store_mismatch[1].data.size() + 2u);
+		const auto res_sto_mm = game::import_pack_zip_bytes(build_zip_archive(store_mismatch), packs_root_utf8);
+		CHECK_FALSE(res_sto_mm.ok);
+		CHECK(res_sto_mm.error.find("mismatched") != std::string::npos);
+
+		// Overlapping local-header/payload intervals.
+		auto overlap_entries = make_minimal_pack_entries("ovlp_pack", "Overlap");
+		overlap_entries[1].local_offset_override = 0u;
+		const auto res_ovlp = game::import_pack_zip_bytes(build_zip_archive(overlap_entries), packs_root_utf8);
+		CHECK_FALSE(res_ovlp.ok);
+		CHECK(res_ovlp.error.find("overlapping") != std::string::npos);
+
+		// ZIP64 locator immediately preceding EOCD.
+		const auto z64_loc = make_minimal_pack_entries("z64_loc", "Z64 Loc");
+		ZipArchiveOptions z64_loc_opts;
+		z64_loc_opts.prepend_zip64_locator = true;
+		const auto res_z64_loc = game::import_pack_zip_bytes(build_zip_archive(z64_loc, z64_loc_opts), packs_root_utf8);
+		CHECK_FALSE(res_z64_loc.ok);
+		CHECK(res_z64_loc.error.find("ZIP64") != std::string::npos);
+
+		// ZIP64 EOCD sentinel (total_entries == 0xFFFF).
+		ZipArchiveOptions z64_sent_opts;
+		z64_sent_opts.total_entries_override = 0xFFFFu;
+		const auto res_z64_sent = game::import_pack_zip_bytes(build_zip_archive(z64_loc, z64_sent_opts), packs_root_utf8);
+		CHECK_FALSE(res_z64_sent.ok);
+		CHECK(res_z64_sent.error.find("ZIP64") != std::string::npos);
+
+		// ZIP64 central-directory extra field (header ID 0x0001).
+		auto z64_extra = make_minimal_pack_entries("z64_ex", "Z64 Extra");
+		z64_extra[0].cd_extra = { 0x01u, 0x00u, 0x00u, 0x00u };
+		const auto res_z64_ex = game::import_pack_zip_bytes(build_zip_archive(z64_extra), packs_root_utf8);
+		CHECK_FALSE(res_z64_ex.ok);
+		CHECK(res_z64_ex.error.find("ZIP64") != std::string::npos);
+
+		// Multi-disk EOCD and entry rejection.
+		ZipArchiveOptions md_opts;
+		md_opts.disk_num = 1u;
+		const auto res_md_eocd = game::import_pack_zip_bytes(build_zip_archive(z64_loc, md_opts), packs_root_utf8);
+		CHECK_FALSE(res_md_eocd.ok);
+		CHECK(res_md_eocd.error.find("Multi-disk") != std::string::npos);
+		auto md_entry = make_minimal_pack_entries("md_ent", "MD Entry");
+		md_entry[0].disk_start_override = 1u;
+		const auto res_md_ent = game::import_pack_zip_bytes(build_zip_archive(md_entry), packs_root_utf8);
+		CHECK_FALSE(res_md_ent.ok);
+		CHECK(res_md_ent.error.find("Multi-disk") != std::string::npos);
+
+		// Archive size cap (>24 MiB).
+		const std::vector<std::uint8_t> huge_archive(game::max_zip_archive_bytes + 1u, 0u);
+		const auto res_huge = game::import_pack_zip_bytes(huge_archive, packs_root_utf8);
+		CHECK_FALSE(res_huge.ok);
+		CHECK(res_huge.error.find("24 MiB") != std::string::npos);
+
+		// Entry count cap (>1024 entries).
+		std::vector<ZipTestEntry> many_entries;
+		many_entries.reserve(game::max_zip_entries + 1u);
+		for (std::size_t idx = 0u; idx < game::max_zip_entries + 1u; ++idx)
+		{
+			many_entries.push_back(ZipTestEntry{ "f" + std::to_string(idx) + ".json", {}, 0u });
+		}
+		const auto res_many = game::import_pack_zip_bytes(build_zip_archive(many_entries), packs_root_utf8);
+		CHECK_FALSE(res_many.ok);
+		CHECK(res_many.error.find("1024") != std::string::npos);
+
+		// Per-entry uncompressed cap (>8 MiB header claim).
+		auto big_entry = make_minimal_pack_entries("big_ent", "Big Ent");
+		big_entry[0].uncomp_size_override = static_cast<std::uint32_t>(game::max_zip_entry_uncompressed_bytes + 1u);
+		const auto res_big_ent = game::import_pack_zip_bytes(build_zip_archive(big_entry), packs_root_utf8);
+		CHECK_FALSE(res_big_ent.ok);
+		CHECK(res_big_ent.error.find("8 MiB") != std::string::npos);
+
+		// Total uncompressed cap (>32 MiB cumulative header claim: 5 * 7 MiB = 35 MiB).
+		auto big_total = make_minimal_pack_entries("big_tot", "Big Tot");
+		for (ZipTestEntry& e : big_total)
+		{
+			e.uncomp_size_override = 7u * 1024u * 1024u;
+		}
+		const auto res_big_tot = game::import_pack_zip_bytes(build_zip_archive(big_total), packs_root_utf8);
+		CHECK_FALSE(res_big_tot.ok);
+		CHECK(res_big_tot.error.find("32 MiB") != std::string::npos);
+
+		// Compression ratio bomb guard (>200:1 on >64 KiB declared uncompressed).
+		auto ratio_bomb = make_minimal_pack_entries("bomb_pack", "Bomb", "", true);
+		ratio_bomb[0].uncomp_size_override = 100u * 1024u;
+		ratio_bomb[0].comp_size_override = 10u;
+		ratio_bomb[0].raw_payload_override = std::vector<std::uint8_t>(10u, 0u);
+		const auto res_ratio = game::import_pack_zip_bytes(build_zip_archive(ratio_bomb), packs_root_utf8);
+		CHECK_FALSE(res_ratio.ok);
+		CHECK(res_ratio.error.find("compression ratio") != std::string::npos);
+
+		// Local-header encrypted flag & method mismatch.
+		auto lh_enc = make_minimal_pack_entries("lh_enc", "LH Enc");
+		lh_enc[0].lh_flags_override = 0x0001u;
+		const auto res_lh_enc = game::import_pack_zip_bytes(build_zip_archive(lh_enc), packs_root_utf8);
+		CHECK_FALSE(res_lh_enc.ok);
+		CHECK(res_lh_enc.error.find("Encrypted") != std::string::npos);
+
+		auto lh_meth = make_minimal_pack_entries("lh_meth", "LH Meth");
+		lh_meth[0].lh_method_override = 8u;
+		const auto res_lh_meth = game::import_pack_zip_bytes(build_zip_archive(lh_meth), packs_root_utf8);
+		CHECK_FALSE(res_lh_meth.ok);
+		CHECK(res_lh_meth.error.find("method mismatch") != std::string::npos);
+
+		// Case-insensitive duplicate path.
+		auto ci_dup = make_minimal_pack_entries("ci_dup", "CI Dup");
+		ci_dup.push_back(ZipTestEntry{ "Palette.json", ci_dup[1].data, 0u });
+		const auto res_ci_dup = game::import_pack_zip_bytes(build_zip_archive(ci_dup), packs_root_utf8);
+		CHECK_FALSE(res_ci_dup.ok);
+		CHECK(res_ci_dup.error.find("duplicate") != std::string::npos);
+
+		// Files outside single top-level wrapper directory.
+		auto outside_wrap = make_minimal_pack_entries("wrap_mix", "Wrap Mix", "wrap/");
+		outside_wrap.push_back(ZipTestEntry{ "stray.json", to_bytes("{}"), 0u });
+		const auto res_outside = game::import_pack_zip_bytes(build_zip_archive(outside_wrap), packs_root_utf8);
+		CHECK_FALSE(res_outside.ok);
+		CHECK(res_outside.error.find("outside wrapper") != std::string::npos);
+
+		// Deeply nested pack.json (>1 directory level).
+		auto deep_manifest = make_minimal_pack_entries("deep_pack", "Deep Pack", "a/b/");
+		const auto res_deep = game::import_pack_zip_bytes(build_zip_archive(deep_manifest), packs_root_utf8);
+		CHECK_FALSE(res_deep.ok);
+		CHECK(res_deep.error.find("single top-level") != std::string::npos);
+
+		// PNG rejections: empty, corrupt bytes, 0-dimension, >4096 dim, >4 MP, corrupt IDAT.
+		auto add_png_and_import = [&](const std::string& pid, const std::vector<std::uint8_t>& png_bytes)
+		{
+			auto pe = make_minimal_pack_entries(pid, pid);
+			pe.push_back(ZipTestEntry{ "art/bad.png", png_bytes, 0u });
+			return game::import_pack_zip_bytes(build_zip_archive(pe), packs_root_utf8);
+		};
+		const auto res_png_empty = add_png_and_import("png_empty", {});
+		CHECK_FALSE(res_png_empty.ok);
+		CHECK(res_png_empty.error.find("empty") != std::string::npos);
+
+		const auto res_png_garbage = add_png_and_import("png_garbage", to_bytes("not a png file"));
+		CHECK_FALSE(res_png_garbage.ok);
+		CHECK(res_png_garbage.error.find("invalid") != std::string::npos);
+
+		// lodepng_inspect rejects zero-width PNG IHDR per spec before the dimension range check.
+		const auto res_png_zero = add_png_and_import("png_zero", make_ihdr_only_png(0u, 1u));
+		CHECK_FALSE(res_png_zero.ok);
+		CHECK(res_png_zero.error.find("PNG 'art/bad.png' is invalid:") != std::string::npos);
+
+		const auto res_png_dim = add_png_and_import("png_dim", make_ihdr_only_png(4097u, 1u));
+		CHECK_FALSE(res_png_dim.ok);
+		CHECK(res_png_dim.error.find("out of range") != std::string::npos);
+
+		const auto res_png_4mp = add_png_and_import("png_4mp", make_ihdr_only_png(2049u, 2049u));
+		CHECK_FALSE(res_png_4mp.ok);
+		CHECK(res_png_4mp.error.find("4 MP") != std::string::npos);
+
+		std::vector<std::uint8_t> corrupt_idat = make_ihdr_only_png(2u, 2u);
+		const auto res_png_idat = add_png_and_import("png_idat", corrupt_idat);
+		CHECK_FALSE(res_png_idat.ok);
+		CHECK((res_png_idat.error.find("failed to decode") != std::string::npos ||
+			res_png_idat.error.find("invalid") != std::string::npos));
+
+		// Filesystem symlink guards on packs_root, staging_dir, and target_dir.
+		const std::filesystem::path real_target = tmp.dir / "real_target";
+		std::filesystem::create_directories(real_target);
+		const std::filesystem::path sym_root = tmp.dir / "sym_packs_root";
+		std::error_code sym_ec;
+		std::filesystem::create_directory_symlink(real_target, sym_root, sym_ec);
+		if (sym_ec)
+		{
+			MESSAGE("[SKIP-ENV] Directory symlink creation unavailable on this host: ", sym_ec.message());
+		}
+		else
+		{
+			const auto res_sym_root = game::import_pack_zip_bytes(
+				build_zip_archive(make_minimal_pack_entries("sym_root_ok", "Sym Root")),
+				labrador::path_to_utf8(sym_root));
+			CHECK_FALSE(res_sym_root.ok);
+			CHECK((res_sym_root.error.find("symlink") != std::string::npos ||
+				res_sym_root.error.find("Symlink") != std::string::npos));
+
+			const std::filesystem::path sym_stage = packs_root / ".sym_stage";
+			sym_ec.clear();
+			std::filesystem::create_directory_symlink(real_target, sym_stage, sym_ec);
+			if (!sym_ec)
+			{
+				const auto res_sym_stage = game::validate_and_commit_staged_pack(
+					labrador::path_to_utf8(sym_stage), packs_root_utf8);
+				CHECK_FALSE(res_sym_stage.ok);
+				CHECK(res_sym_stage.error.find("symlink") != std::string::npos);
+				std::filesystem::remove(sym_stage, sym_ec);
+			}
+
+			const std::filesystem::path sym_pack_target = packs_root / "sym_tgt_pack";
+			sym_ec.clear();
+			std::filesystem::create_directory_symlink(real_target, sym_pack_target, sym_ec);
+			if (!sym_ec)
+			{
+				const auto res_sym_tgt = game::import_pack_zip_bytes(
+					build_zip_archive(make_minimal_pack_entries("sym_tgt_pack", "Sym Target")),
+					packs_root_utf8);
+				CHECK_FALSE(res_sym_tgt.ok);
+				CHECK(res_sym_tgt.error.find("symlink") != std::string::npos);
+				std::filesystem::remove(sym_pack_target, sym_ec);
+			}
+		}
+
+		// Negative tests for import_pack_zip_file().
+		CHECK_FALSE(game::import_pack_zip_file("", packs_root_utf8).ok);
+		CHECK_FALSE(game::import_pack_zip_file(
+			labrador::path_to_utf8(tmp.dir / "does_not_exist.zip"), packs_root_utf8).ok);
+		CHECK_FALSE(game::import_pack_zip_file(
+			labrador::path_to_utf8(tmp.dir), packs_root_utf8).ok);
+		const std::filesystem::path big_zip = tmp.dir / "oversized.zip";
+		{
+			std::ofstream out(big_zip, std::ios::binary | std::ios::trunc);
+			const std::vector<char> zeros(64u * 1024u, '\0');
+			std::size_t remaining = game::max_zip_archive_bytes + 1u;
+			while (remaining > 0u)
+			{
+				const std::size_t chunk = std::min(remaining, zeros.size());
+				out.write(zeros.data(), static_cast<std::streamsize>(chunk));
+				remaining -= chunk;
+			}
+		}
+		const auto res_big_file = game::import_pack_zip_file(
+			labrador::path_to_utf8(big_zip), packs_root_utf8);
+		CHECK_FALSE(res_big_file.ok);
+		CHECK(res_big_file.error.find("exceeds maximum size") != std::string::npos);
+
+		// Negative tests for validate_and_commit_staged_pack().
+		CHECK_FALSE(game::validate_and_commit_staged_pack("", packs_root_utf8).ok);
+		CHECK_FALSE(game::validate_and_commit_staged_pack(
+			labrador::path_to_utf8(packs_root / ".missing_stage"), packs_root_utf8).ok);
+
+		const std::filesystem::path non_dot_stage = packs_root / "plain_stage";
+		std::filesystem::create_directories(non_dot_stage);
+		const auto res_non_dot = game::validate_and_commit_staged_pack(
+			labrador::path_to_utf8(non_dot_stage), packs_root_utf8);
+		CHECK_FALSE(res_non_dot.ok);
+		CHECK(res_non_dot.error.find("dot-prefixed") != std::string::npos);
+
+		const std::filesystem::path outside_stage = tmp.dir / ".outside_stage";
+		std::filesystem::create_directories(outside_stage);
+		const auto res_outside_stage = game::validate_and_commit_staged_pack(
+			labrador::path_to_utf8(outside_stage), packs_root_utf8);
+		CHECK_FALSE(res_outside_stage.ok);
+		CHECK(res_outside_stage.error.find("direct child") != std::string::npos);
+
+		const std::filesystem::path bad_slug_stage = packs_root / ".bad_slug";
+		std::filesystem::create_directories(bad_slug_stage);
+		for (const ZipTestEntry& e : make_minimal_pack_entries("Bad_ID!", "Bad Slug"))
+		{
+			write_text_file(bad_slug_stage / e.name, std::string(e.data.begin(), e.data.end()));
+		}
+		const auto res_bad_slug = game::validate_and_commit_staged_pack(
+			labrador::path_to_utf8(bad_slug_stage), packs_root_utf8);
+		CHECK_FALSE(res_bad_slug.ok);
+		CHECK((res_bad_slug.error.find("Invalid pack ID") != std::string::npos ||
+			res_bad_slug.error.find("slug") != std::string::npos ||
+			res_bad_slug.error.find("Bad_ID!") != std::string::npos));
+
+		const std::filesystem::path lint_stage = packs_root / ".lint_err";
+		std::filesystem::create_directories(lint_stage);
+		auto lint_entries = make_minimal_pack_entries("lint_err_pack", "Lint Err");
+		std::string bad_decks(lint_entries[3].data.begin(), lint_entries[3].data.end());
+		const std::size_t cid_pos = bad_decks.find("mp_drake");
+		REQUIRE(cid_pos != std::string::npos);
+		bad_decks.replace(cid_pos, 8u, "nonexistent_card");
+		lint_entries[3].data = to_bytes(bad_decks);
+		for (const ZipTestEntry& e : lint_entries)
+		{
+			write_text_file(lint_stage / e.name, std::string(e.data.begin(), e.data.end()));
+		}
+		const auto res_lint = game::validate_and_commit_staged_pack(
+			labrador::path_to_utf8(lint_stage), packs_root_utf8);
+		CHECK_FALSE(res_lint.ok);
+		CHECK_FALSE(res_lint.error.empty());
+
+		std::filesystem::remove_all(non_dot_stage, ec);
+		std::filesystem::remove_all(outside_stage, ec);
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
 }
 
 TEST_CASE("zip_import replaces existing user pack atomically and preserves it on failure")
@@ -6529,5 +7748,7 @@ TEST_CASE("zip_import replaces existing user pack atomically and preserves it on
 	INFO(res_trailing.error);
 	REQUIRE(res_trailing.ok);
 	CHECK(res_trailing.pack_id == "trailing_pack");
+	CHECK_FALSE(std::filesystem::exists(staged));
+	CHECK(std::filesystem::exists(packs_root / "trailing_pack" / "pack.json"));
 	CHECK_FALSE(has_dot_temp_dirs(packs_root));
 }

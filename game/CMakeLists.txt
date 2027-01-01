@@ -16,7 +16,7 @@ target_link_libraries(ManaClubPackLoader
     PRIVATE
         labrador_strict_warnings
 )
-if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
     target_precompile_headers(ManaClubPackLoader PRIVATE
         <algorithm>
         <memory>
@@ -67,7 +67,7 @@ target_link_libraries(ManaClubCore
         lodepng
         labrador_strict_warnings
 )
-if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
     target_precompile_headers(ManaClubCore PRIVATE
         <algorithm>
         <memory>
@@ -92,11 +92,12 @@ set(MANACLUB_LAZY_BGM_FILES
 if(EMSCRIPTEN)
     set(MANACLUB_WEB_PRELOAD_DIR "${CMAKE_BINARY_DIR}/staged_web_preload")
     set(MANACLUB_WEB_PRELOAD_STAMP "${CMAKE_BINARY_DIR}/staged_web_preload.stamp")
+    set(MANACLUB_WEB_PRELOAD_EXEC_STAMP "${CMAKE_BINARY_DIR}/staged_web_preload.exec.stamp")
     set(MANACLUB_STAGE_WEB_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/stage_web_preload.cmake")
     string(JOIN "," MANACLUB_LAZY_BGM_CSV ${MANACLUB_LAZY_BGM_FILES})
 
     file(WRITE "${MANACLUB_STAGE_WEB_SCRIPT}" [=[
-foreach(req_var SRC_DIR DST_DIR STAMP_FILE LAZY_BGMS_CSV)
+foreach(req_var SRC_DIR DST_DIR STAMP_FILE EXEC_STAMP_FILE LAZY_BGMS_CSV)
     if(NOT DEFINED ${req_var} OR "${${req_var}}" STREQUAL "")
         message(FATAL_ERROR "stage_web_preload.cmake: ${req_var} must be set.")
     endif()
@@ -172,12 +173,20 @@ endif()
 if(write_stamp)
     file(WRITE "${STAMP_FILE}" "${stamp_content}")
 endif()
+# Always update the execution stamp declared as OUTPUT so Ninja marks this step
+# clean even when the content-hash stamp is unchanged.
+get_filename_component(exec_stamp_dir "${EXEC_STAMP_FILE}" DIRECTORY)
+if(exec_stamp_dir)
+    file(MAKE_DIRECTORY "${exec_stamp_dir}")
+endif()
+file(WRITE "${EXEC_STAMP_FILE}" "${stamp_content}")
 ]=])
 
     set(manaclub_stage_web_args
         "-DSRC_DIR=${MANACLUB_STAGED_CONTENT_DIR}"
         "-DDST_DIR=${MANACLUB_WEB_PRELOAD_DIR}"
         "-DSTAMP_FILE=${MANACLUB_WEB_PRELOAD_STAMP}"
+        "-DEXEC_STAMP_FILE=${MANACLUB_WEB_PRELOAD_EXEC_STAMP}"
         "-DLAZY_BGMS_CSV=${MANACLUB_LAZY_BGM_CSV}"
         -P "${MANACLUB_STAGE_WEB_SCRIPT}"
     )
@@ -190,7 +199,8 @@ endif()
             "ManaClub: initial web preload staging failed (exit ${manaclub_stage_web_result}).")
     endif()
     add_custom_command(
-        OUTPUT "${MANACLUB_WEB_PRELOAD_STAMP}"
+        OUTPUT "${MANACLUB_WEB_PRELOAD_EXEC_STAMP}"
+        BYPRODUCTS "${MANACLUB_WEB_PRELOAD_STAMP}"
         COMMAND "${CMAKE_COMMAND}" ${manaclub_stage_web_args}
         DEPENDS
             "${MANACLUB_STAGE_WEB_SCRIPT}"
@@ -199,7 +209,7 @@ endif()
         VERBATIM
     )
     add_custom_target(manaclub_stage_web_preload ALL
-        DEPENDS "${MANACLUB_WEB_PRELOAD_STAMP}"
+        DEPENDS "${MANACLUB_WEB_PRELOAD_EXEC_STAMP}"
     )
     add_dependencies(manaclub_stage_web_preload manaclub_stage_content)
     set(MANACLUB_EFFECTIVE_WEB_PRELOAD_DIR "${MANACLUB_WEB_PRELOAD_DIR}")
@@ -250,7 +260,7 @@ labrador_add_game(ManaClub
     SMOKE_TEST
     INSTALL_RELEASE
 )
-if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_ENABLE_CLANG_TIDY)
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
     target_precompile_headers(ManaClub PRIVATE
         <algorithm>
         <memory>
@@ -310,13 +320,11 @@ else()
 "    <true/>\n"
 "</dict>\n"
 "</plist>\n")
+        # Keep ManaClub as a flat non-bundle executable on macOS so it matches
+        # labrador_add_game(... INSTALL_RELEASE)'s RUNTIME DESTINATION . layout
+        # and content_root.cpp's executable_directory() lookup.
         set_target_properties(ManaClub PROPERTIES
-            MACOSX_BUNDLE TRUE
-            MACOSX_BUNDLE_INFO_PLIST "${MANACLUB_INFO_PLIST}"
-            MACOSX_BUNDLE_BUNDLE_NAME "ManaClub"
-            MACOSX_BUNDLE_GUI_IDENTIFIER "com.manaclub.game"
-            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE FALSE
         )
         install(FILES "${MANACLUB_INFO_PLIST}"
             DESTINATION share/manaclub
@@ -350,6 +358,23 @@ endif()
 
 if(WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
     target_link_libraries(ManaClub PRIVATE comdlg32)
+elseif(NOT WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
+    # Explicitly link SDL3::SDL3 when an SDL3 backend is active on POSIX
+    # because platform_transfer.cpp uses SDL3 clipboard APIs and LabradorEngine
+    # links SDL3::SDL3 PRIVATE.
+    if(LABRADOR_AUDIO_BACKEND STREQUAL "sdl3" OR
+       LABRADOR_INPUT_BACKEND STREQUAL "sdl3" OR
+       LABRADOR_WINDOW_BACKEND STREQUAL "sdl3")
+        if(NOT TARGET SDL3::SDL3)
+            if(COMMAND labrador_find_package)
+                labrador_find_package(SDL3 PORT sdl3)
+            else()
+                find_package(SDL3 CONFIG REQUIRED)
+            endif()
+        endif()
+        target_link_libraries(ManaClub PRIVATE SDL3::SDL3)
+        target_compile_definitions(ManaClub PRIVATE MANACLUB_HAS_SDL3_CLIPBOARD=1)
+    endif()
 endif()
 
 labrador_add_material(ManaClub handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
@@ -366,17 +391,22 @@ endif()
 set(MANACLUB_SW_FILE "${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js")
 if(EMSCRIPTEN)
     set(MANACLUB_SW_STAMPED "${CMAKE_CURRENT_BINARY_DIR}/web_stamped/sw.js")
+    set(MANACLUB_LAZY_BGM_DIR
+        "${MANACLUB_STAGED_CONTENT_DIR}/packs/${MANACLUB_ACTIVE_PACK}/audio")
     add_custom_target(ManaClub_stamp_sw
         COMMAND "${CMAKE_COMMAND}"
             "-DSW_INPUT=${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js"
             "-DSW_OUTPUT=${MANACLUB_SW_STAMPED}"
             "-DBUILD_DIR=$<TARGET_FILE_DIR:ManaClub>"
             "-DWEB_DIR=${CMAKE_CURRENT_SOURCE_DIR}/web"
+            "-DLAZY_BGM_DIR=${MANACLUB_LAZY_BGM_DIR}"
+            "-DLAZY_BGM_FILES=${MANACLUB_LAZY_BGM_CSV}"
             -P "${CMAKE_SOURCE_DIR}/cmake/stamp_sw.cmake"
         DEPENDS ManaClub
         COMMENT "Stamping sw.js with content-hashed CACHE_NAME"
         VERBATIM
     )
+    add_dependencies(ManaClub_stamp_sw ManaClub manaclub_stage_content)
     set(MANACLUB_SW_FILE "${MANACLUB_SW_STAMPED}")
 endif()
 

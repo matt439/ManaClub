@@ -3,6 +3,9 @@
 # exact same runtime content layout. Uses incremental content-checked copies
 # and writes STAGED_DIR/.stage.stamp only when staged contents or file lists
 # change, so downstream Emscripten LINK_DEPENDS rebuilds stay exact and fast.
+# When EXEC_STAMP_FILE is provided (outside STAGED_DIR), it is rewritten
+# unconditionally on every run so Ninja marks the custom command clean even when
+# .stage.stamp is unchanged.
 
 foreach(required_var SOURCE_CONTENT_DIR ACTIVE_PACK STAGED_DIR)
     if(NOT DEFINED ${required_var} OR "${${required_var}}" STREQUAL "")
@@ -222,4 +225,11 @@ if(EXISTS "${stamp_file}")
 endif()
 if(write_stamp)
     file(WRITE "${stamp_file}" "${stamp_content}")
+endif()
+if(DEFINED EXEC_STAMP_FILE AND NOT "${EXEC_STAMP_FILE}" STREQUAL "")
+    get_filename_component(exec_stamp_dir "${EXEC_STAMP_FILE}" DIRECTORY)
+    if(exec_stamp_dir)
+        file(MAKE_DIRECTORY "${exec_stamp_dir}")
+    endif()
+    file(WRITE "${EXEC_STAMP_FILE}" "${stamp_content}")
 endif()

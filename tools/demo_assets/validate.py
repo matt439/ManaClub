@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +29,18 @@ _ARCHETYPES_ARRAY_RE = re.compile(
     r"constexpr\s+const\s+char\*\s+archetypes\[\]\s*=\s*\{([^}]*)\};",
     re.DOTALL,
 )
+_VISITORS_ARRAY_RE = re.compile(
+    r"constexpr\s+const\s+char\*\s+visitors\[\]\s*=\s*\{([^}]*)\};",
+    re.DOTALL,
+)
 _C_STRING_RE = re.compile(r'"([^"]+)"')
+_SLUG_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+_OVERWORLD_DIRS = ("down", "up", "left", "right")
+_OVERWORLD_STEPS = (0, 1)
+# Matches world/pack.cpp: npc_rival walk sprites are optional (fall back to standard NPC sprites).
+_OPTIONAL_ARCHETYPES = frozenset({"npc_rival"})
+_MAX_PNG_DIMENSION = 16384
+_MAX_OGG_HEADER_READ_BYTES = 4096
 
 
 @dataclass
@@ -43,6 +55,18 @@ class VerificationReport:
     @property
     def ok(self) -> bool:
         return not self.errors
+
+
+def _is_json_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_json_finite_number(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return math.isfinite(float(value))
+    return False
 
 
 def _load_json(path: Path) -> dict[str, object]:
@@ -73,12 +97,75 @@ def parse_pack_assets_overworld_keys(
     return stations, archetypes
 
 
+def _parse_pack_assets_visitors(pack_assets_cpp: Path) -> set[str]:
+    text = pack_assets_cpp.read_text(encoding="utf-8")
+    visitors = _extract_c_string_array(text, _VISITORS_ARRAY_RE)
+    return set(visitors) if visitors is not None else set()
+
+
+def _validate_ogg_vorbis_header(ogg_path: Path) -> str | None:
+    """Validate OggS container header and Vorbis identification packet (mirrors pack_validator.cpp)."""
+    try:
+        with ogg_path.open("rb") as fh:
+            data = fh.read(_MAX_OGG_HEADER_READ_BYTES)
+    except OSError as exc:
+        return f"cannot read {ogg_path}: {exc}"
+    if not data:
+        return f"{ogg_path.name}: Ogg Vorbis audio file is empty"
+    if len(data) < 35 or data[:4] != b"OggS":
+        return f"{ogg_path.name}: missing OggS container header"
+    if data[4] != 0:
+        return f"{ogg_path.name}: unsupported Ogg stream version {data[4]}"
+    seg_count = data[26]
+    payload_offset = 27 + seg_count
+    if len(data) < payload_offset + 7:
+        return f"{ogg_path.name}: Ogg page header is truncated"
+    if data[payload_offset:payload_offset + 7] != b"\x01vorbis":
+        return f"{ogg_path.name}: does not start with a Vorbis identification header"
+    return None
+
+
+def _validate_sheet_png(
+    png_path: Path,
+    palette_values: set[RGBA],
+) -> tuple[int, int, str, set[RGBA], list[str]]:
+    errors: list[str] = []
+    with Image.open(png_path) as img:
+        mode = img.mode
+        w, h = img.size
+        pixels = get_pixels(img)
+
+    if mode != "P":
+        errors.append(
+            f"{png_path.name}: expected 8-bit paletted PNG (mode 'P'), got {mode!r}"
+        )
+
+    unique_rgba = set(pixels)
+    if len(unique_rgba) > MAX_PALETTE_COLORS:
+        errors.append(
+            f"{png_path.name}: {len(unique_rgba)} unique RGBA colors exceeds "
+            f"{MAX_PALETTE_COLORS}"
+        )
+    off_palette = sorted(unique_rgba - palette_values)
+    if off_palette:
+        sample = off_palette[:5]
+        errors.append(
+            f"{png_path.name}: {len(off_palette)} colors not in canonical Retro Dusk PAL "
+            f"(sample: {sample})"
+        )
+    return w, h, mode, unique_rgba, errors
+
+
 def _load_sheet_frames(json_path: Path, img_w: int, img_h: int) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     data = _load_json(json_path)
+    unknown_root = sorted(set(data) - {"sprite_frames", "animation_strips"})
+    if unknown_root:
+        errors.append(f"{json_path.name}: unknown top-level keys {unknown_root}")
+
     frames = data.get("sprite_frames")
     if not isinstance(frames, list):
-        return [], [f"{json_path.name}: missing or non-list 'sprite_frames'"]
+        return [], errors + [f"{json_path.name}: missing or non-list 'sprite_frames'"]
 
     names: list[str] = []
     seen: set[str] = set()
@@ -86,6 +173,9 @@ def _load_sheet_frames(json_path: Path, img_w: int, img_h: int) -> tuple[list[st
         if not isinstance(entry, dict):
             errors.append(f"{json_path.name}: sprite_frames[{idx}] is not an object")
             continue
+        unknown_frame = sorted(set(entry) - {"name", "position", "size", "origin", "rotated"})
+        if unknown_frame:
+            errors.append(f"{json_path.name}: sprite_frames[{idx}] has unknown keys {unknown_frame}")
         name = entry.get("name")
         pos = entry.get("position")
         size = entry.get("size")
@@ -97,12 +187,21 @@ def _load_sheet_frames(json_path: Path, img_w: int, img_h: int) -> tuple[list[st
         seen.add(name)
         names.append(name)
 
+        if "rotated" in entry:
+            rotated = entry["rotated"]
+            if not isinstance(rotated, bool):
+                errors.append(f"{json_path.name}: frame {name!r} has non-boolean 'rotated'")
+            elif rotated:
+                errors.append(
+                    f"{json_path.name}: frame {name!r} sets 'rotated: true', which is unsupported"
+                )
+
         if not isinstance(pos, dict) or not isinstance(size, dict):
             errors.append(f"{json_path.name}: frame {name!r} missing position/size objects")
             continue
         x, y = pos.get("x"), pos.get("y")
         w, h = size.get("w"), size.get("h")
-        if not all(isinstance(v, int) for v in (x, y, w, h)):
+        if not all(_is_json_int(v) for v in (x, y, w, h)):
             errors.append(f"{json_path.name}: frame {name!r} has non-integer rect")
             continue
         if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > img_w or y + h > img_h:
@@ -110,6 +209,73 @@ def _load_sheet_frames(json_path: Path, img_w: int, img_h: int) -> tuple[list[st
                 f"{json_path.name}: frame {name!r} rect ({x},{y},{w},{h}) "
                 f"out of bounds for {img_w}x{img_h}"
             )
+
+    if "animation_strips" in data:
+        strips = data["animation_strips"]
+        if not isinstance(strips, list):
+            errors.append(f"{json_path.name}: 'animation_strips' must be a list")
+        else:
+            strip_names: set[str] = set()
+            allowed_strip_keys = {"name", "first_frame", "frame_count", "frame_time", "looping"}
+            for idx, strip in enumerate(strips):
+                if not isinstance(strip, dict):
+                    errors.append(f"{json_path.name}: animation_strips[{idx}] is not an object")
+                    continue
+                unknown_strip = sorted(set(strip) - allowed_strip_keys)
+                if unknown_strip:
+                    errors.append(
+                        f"{json_path.name}: animation_strips[{idx}] has unknown keys {unknown_strip}"
+                    )
+                s_name = strip.get("name")
+                if not isinstance(s_name, str) or not s_name:
+                    errors.append(f"{json_path.name}: animation_strips[{idx}] missing valid 'name'")
+                    continue
+                if s_name in strip_names:
+                    errors.append(f"{json_path.name}: duplicate animation strip {s_name!r}")
+                strip_names.add(s_name)
+
+                first = strip.get("first_frame")
+                frame_count = strip.get("frame_count")
+                frame_time = strip.get("frame_time")
+                looping = strip.get("looping")
+                if not isinstance(first, dict):
+                    errors.append(
+                        f"{json_path.name}: animation strip {s_name!r} missing 'first_frame' object"
+                    )
+                    continue
+                sx, sy, sw, sh = first.get("x"), first.get("y"), first.get("w"), first.get("h")
+                if not all(_is_json_int(v) for v in (sx, sy, sw, sh)):
+                    errors.append(
+                        f"{json_path.name}: animation strip {s_name!r} has non-integer first_frame"
+                    )
+                if not _is_json_int(frame_count) or frame_count < 0 or frame_count > _MAX_PNG_DIMENSION:
+                    errors.append(
+                        f"{json_path.name}: animation strip {s_name!r} has invalid frame_count"
+                    )
+                elif frame_count > 0 and all(_is_json_int(v) for v in (sx, sy, sw, sh)):
+                    last_x = sx + (frame_count - 1) * sw
+                    if (
+                        sx < 0
+                        or sy < 0
+                        or sw <= 0
+                        or sh <= 0
+                        or sx + sw > img_w
+                        or sy + sh > img_h
+                        or last_x + sw > img_w
+                    ):
+                        errors.append(
+                            f"{json_path.name}: animation strip {s_name!r} "
+                            f"({sx},{sy},{sw},{sh} x {frame_count}) out of bounds for {img_w}x{img_h}"
+                        )
+                if not _is_json_finite_number(frame_time) or float(frame_time) <= 0.0:
+                    errors.append(
+                        f"{json_path.name}: animation strip {s_name!r} has non-positive frame_time"
+                    )
+                if not isinstance(looping, bool):
+                    errors.append(
+                        f"{json_path.name}: animation strip {s_name!r} has non-boolean looping"
+                    )
+
     return names, errors
 
 
@@ -129,11 +295,37 @@ def _compare_key_sets(
     return errors
 
 
+def _check_audio_stem(
+    label: str,
+    stem: object,
+    audio_dir: Path,
+    checked_stems: set[str],
+    report: VerificationReport,
+) -> None:
+    if not isinstance(stem, str) or not stem:
+        report.errors.append(f"{label} must be a non-empty string")
+        return
+    if not _SLUG_RE.fullmatch(stem):
+        report.errors.append(f"{label}={stem!r} is not a valid ASCII slug")
+        return
+    if stem in checked_stems:
+        return
+    checked_stems.add(stem)
+    report.audio_files_checked += 1
+    ogg_path = audio_dir / f"{stem}.ogg"
+    if not ogg_path.exists():
+        report.errors.append(f"{label}={stem!r} missing {ogg_path}")
+        return
+    header_err = _validate_ogg_vorbis_header(ogg_path)
+    if header_err is not None:
+        report.errors.append(f"{label}={stem!r}: {header_err}")
+
+
 def verify_demo_assets(
     demo_dir: Path = DEMO_DIR,
     pack_assets_cpp: Path = PACK_ASSETS_CPP,
 ) -> VerificationReport:
-    """Validate palette sync, PNG encoding/color cap, and 1:1 sprite-key parity."""
+    """Validate palette sync, PNG encoding/color cap, audio headers, and 1:1 sprite-key parity."""
     report = VerificationReport()
     palette_values = set(PAL.values())
     report.palette_color_count = len(palette_values)
@@ -155,31 +347,10 @@ def verify_demo_assets(
             report.errors.append(f"Missing spritesheet JSON: {json_path}")
             continue
 
-        with Image.open(png_path) as img:
-            mode = img.mode
-            w, h = img.size
-            pixels = get_pixels(img)
-
-        if mode != "P":
-            report.errors.append(
-                f"{png_path.name}: expected 8-bit paletted PNG (mode 'P'), got {mode!r}"
-            )
-
-        unique_rgba = set(pixels)
-        if len(unique_rgba) > MAX_PALETTE_COLORS:
-            report.errors.append(
-                f"{png_path.name}: {len(unique_rgba)} unique RGBA colors exceeds "
-                f"{MAX_PALETTE_COLORS}"
-            )
-        off_palette = sorted(unique_rgba - palette_values)
-        if off_palette:
-            sample = off_palette[:5]
-            report.errors.append(
-                f"{png_path.name}: {len(off_palette)} colors not in canonical Retro Dusk PAL "
-                f"(sample: {sample})"
-            )
-
+        w, h, mode, unique_rgba, png_errors = _validate_sheet_png(png_path, palette_values)
+        report.errors.extend(png_errors)
         combined_colors.update(unique_rgba)
+
         frame_names, frame_errors = _load_sheet_frames(json_path, w, h)
         report.errors.extend(frame_errors)
         frame_set = set(frame_names)
@@ -198,14 +369,19 @@ def verify_demo_assets(
             )
         )
 
-    # Catch stray PNGs in art/ not tracked by SHEET_SPECS.
+    # Validate stray PNGs in art/ with the exact same mode 'P', <=256, and canonical PAL checks.
     if art_dir.exists():
         known_pngs = {f"{name}.png" for name in SHEET_SPECS}
         for png_file in sorted(art_dir.glob("*.png")):
             if png_file.name not in known_pngs:
-                with Image.open(png_file) as img:
-                    pixels = get_pixels(img)
-                combined_colors.update(pixels)
+                w, h, _mode, unique_rgba, png_errors = _validate_sheet_png(png_file, palette_values)
+                report.errors.extend(png_errors)
+                combined_colors.update(unique_rgba)
+                companion_json = png_file.with_suffix(".json")
+                if companion_json.exists():
+                    frame_names, frame_errors = _load_sheet_frames(companion_json, w, h)
+                    report.errors.extend(frame_errors)
+                    sheet_frame_sets[png_file.stem] = set(frame_names)
 
     report.combined_unique_colors = len(combined_colors)
     if report.combined_unique_colors > MAX_PALETTE_COLORS:
@@ -214,31 +390,36 @@ def verify_demo_assets(
             f"(max {MAX_PALETTE_COLORS})"
         )
 
-    # 1:1 sprite-key parity across pack.json, cards.json, clubs.json, and PackAssets::load.
+    # 1:1 sprite-key parity across pack.json, cards.json, clubs.json, rivals.json, tutorial.json, and PackAssets::load.
     pack_json = _load_json(demo_dir / "pack.json")
     art_sheets_cfg = pack_json.get("art_sheets")
-    if isinstance(art_sheets_cfg, dict):
+    resolved_stems: dict[str, str] = {}
+    if not isinstance(art_sheets_cfg, dict):
+        report.errors.append("pack.json: missing or non-object 'art_sheets' section")
+    else:
         for role, stem in art_sheets_cfg.items():
             if not isinstance(stem, str) or not stem:
                 report.errors.append(f"pack.json: art_sheets.{role} must be a non-empty string")
                 continue
+            if not _SLUG_RE.fullmatch(stem):
+                report.errors.append(f"pack.json: art_sheets.{role}={stem!r} is not a valid ASCII slug")
+                continue
+            resolved_stems[role] = stem
             if not (art_dir / f"{stem}.png").exists() or not (art_dir / f"{stem}.json").exists():
                 report.errors.append(f"pack.json: art_sheets.{role}={stem!r} missing png/json")
 
+    checked_audio_stems: set[str] = set()
     audio_cfg = pack_json.get("audio")
-    if isinstance(audio_cfg, dict):
+    if not isinstance(audio_cfg, dict):
+        report.errors.append("pack.json: missing or non-object 'audio' section")
+    else:
         for role, stem in audio_cfg.items():
-            if not isinstance(stem, str) or not stem:
-                report.errors.append(f"pack.json: audio.{role} must be a non-empty string")
-                continue
-            ogg_path = audio_dir / f"{stem}.ogg"
-            report.audio_files_checked += 1
-            if not ogg_path.exists():
-                report.errors.append(f"pack.json: audio.{role}={stem!r} missing {ogg_path}")
+            _check_audio_stem(f"pack.json: audio.{role}", stem, audio_dir, checked_audio_stems, report)
 
+    card_art_stem = resolved_stems.get("card_art")
     cards_json = _load_json(demo_dir / "cards.json")
     cards_list = cards_json.get("cards")
-    if isinstance(cards_list, list) and "card_art" in sheet_frame_sets:
+    if isinstance(cards_list, list) and card_art_stem and card_art_stem in sheet_frame_sets:
         card_art_keys: set[str] = set()
         for card in cards_list:
             if not isinstance(card, dict):
@@ -250,39 +431,76 @@ def verify_demo_assets(
             _compare_key_sets(
                 "cards.json",
                 card_art_keys,
-                "art/card_art.json",
-                sheet_frame_sets["card_art"],
+                f"art/{card_art_stem}.json",
+                sheet_frame_sets[card_art_stem],
             )
         )
     else:
-        report.errors.append("cards.json: missing 'cards' list or card_art sheet")
+        report.errors.append("cards.json: missing 'cards' list or resolved card_art sheet")
 
     clubs_json = _load_json(demo_dir / "clubs.json")
     clubs_list = clubs_json.get("clubs")
     portrait_keys: set[str] = set()
+    club_overworld_keys: set[str] = set()
+    badges_stem = resolved_stems.get("badges")
     if isinstance(clubs_list, list):
         badge_keys: set[str] = set()
         for club in clubs_list:
             if not isinstance(club, dict):
                 continue
+            club_id = club.get("id") or "<club>"
             b_key = club.get("badge_art") or club.get("id")
             if isinstance(b_key, str) and b_key:
                 badge_keys.add(b_key)
+            for bgm_field in ("room_bgm", "duel_bgm"):
+                val = club.get(bgm_field)
+                if val is not None and val != "":
+                    _check_audio_stem(
+                        f"clubs.json: clubs[{club_id}].{bgm_field}",
+                        val,
+                        audio_dir,
+                        checked_audio_stems,
+                        report,
+                    )
+            room = club.get("room")
+            if isinstance(room, dict):
+                for tile_field in ("floor_tile_key", "table_tile_key"):
+                    tile_key = room.get(tile_field)
+                    if isinstance(tile_key, str) and tile_key:
+                        club_overworld_keys.add(tile_key)
+            props = club.get("props")
+            if isinstance(props, list):
+                for prop in props:
+                    if not isinstance(prop, dict):
+                        continue
+                    sprite_key = prop.get("sprite_key")
+                    if isinstance(sprite_key, str) and sprite_key:
+                        club_overworld_keys.add(sprite_key)
             npcs = club.get("npcs")
             if isinstance(npcs, list):
                 for npc in npcs:
                     if not isinstance(npc, dict):
                         continue
+                    npc_id = npc.get("id") or "<npc>"
                     p_key = npc.get("portrait") or npc.get("id")
                     if isinstance(p_key, str) and p_key:
                         portrait_keys.add(p_key)
-        if "badges" in sheet_frame_sets:
+                    npc_bgm = npc.get("duel_bgm")
+                    if npc_bgm is not None and npc_bgm != "":
+                        _check_audio_stem(
+                            f"clubs.json: clubs[{club_id}].npcs[{npc_id}].duel_bgm",
+                            npc_bgm,
+                            audio_dir,
+                            checked_audio_stems,
+                            report,
+                        )
+        if badges_stem and badges_stem in sheet_frame_sets:
             report.errors.extend(
                 _compare_key_sets(
                     "clubs.json badges",
                     badge_keys,
-                    "art/badges.json",
-                    sheet_frame_sets["badges"],
+                    f"art/{badges_stem}.json",
+                    sheet_frame_sets[badges_stem],
                 )
             )
     else:
@@ -296,57 +514,118 @@ def verify_demo_assets(
             for arc in rivals_list:
                 if not isinstance(arc, dict):
                     continue
+                arc_id = arc.get("id") or "<rival>"
                 p_key = arc.get("portrait") or arc.get("id")
                 if isinstance(p_key, str) and p_key:
                     portrait_keys.add(p_key)
+                stages = arc.get("stages")
+                if isinstance(stages, list):
+                    for stage in stages:
+                        if not isinstance(stage, dict):
+                            continue
+                        stage_id = stage.get("id") or "<stage>"
+                        stage_bgm = stage.get("duel_bgm")
+                        if stage_bgm is not None and stage_bgm != "":
+                            _check_audio_stem(
+                                f"rivals.json: rivals[{arc_id}].stages[{stage_id}].duel_bgm",
+                                stage_bgm,
+                                audio_dir,
+                                checked_audio_stems,
+                                report,
+                            )
+
+    tutorial_path = demo_dir / "tutorial.json"
+    if tutorial_path.exists():
+        tutorial_json = _load_json(tutorial_path)
+        tutor_npc = tutorial_json.get("tutor_npc")
+        if isinstance(tutor_npc, dict):
+            p_key = tutor_npc.get("portrait") or tutor_npc.get("id")
+            if isinstance(p_key, str) and p_key:
+                portrait_keys.add(p_key)
+            tutor_bgm = tutor_npc.get("duel_bgm")
+            if tutor_bgm is not None and tutor_bgm != "":
+                _check_audio_stem(
+                    "tutorial.json: tutor_npc.duel_bgm",
+                    tutor_bgm,
+                    audio_dir,
+                    checked_audio_stems,
+                    report,
+                )
 
     cosmetics_cfg = pack_json.get("cosmetics")
     if isinstance(cosmetics_cfg, list):
         for cos in cosmetics_cfg:
             if not isinstance(cos, dict):
                 continue
-            if cos.get("kind") == "avatar":
-                art_key = cos.get("art_key")
-                if isinstance(art_key, str) and art_key:
+            art_key = cos.get("art_key")
+            if isinstance(art_key, str) and art_key:
+                if cos.get("kind") == "avatar":
                     portrait_keys.add(art_key)
+                elif cos.get("kind") == "playmat":
+                    club_overworld_keys.add(art_key)
 
-    if "portraits" in sheet_frame_sets:
+    portraits_stem = resolved_stems.get("portraits")
+    if portraits_stem and portraits_stem in sheet_frame_sets:
         report.errors.extend(
             _compare_key_sets(
-                "clubs/rivals/avatars portraits",
+                "clubs/rivals/tutorial/avatars portraits",
                 portrait_keys,
-                "art/portraits.json",
-                sheet_frame_sets["portraits"],
+                f"art/{portraits_stem}.json",
+                sheet_frame_sets[portraits_stem],
             )
         )
 
+    overworld_stem = resolved_stems.get("overworld")
     pack_icon = pack_json.get("icon")
     if isinstance(pack_icon, str) and pack_icon:
-        icon_pool = sheet_frame_sets.get("badges", set()) | sheet_frame_sets.get("overworld", set())
+        icon_pool = (
+            (sheet_frame_sets.get(badges_stem, set()) if badges_stem else set())
+            | (sheet_frame_sets.get(overworld_stem, set()) if overworld_stem else set())
+        )
         if pack_icon not in icon_pool:
             report.errors.append(
-                f"pack.json icon {pack_icon!r} missing from art/badges.json and art/overworld.json"
+                f"pack.json icon {pack_icon!r} missing from badges and overworld sheets"
             )
 
-    if pack_assets_cpp.exists() and "overworld" in sheet_frame_sets:
+    if pack_assets_cpp.exists() and overworld_stem and overworld_stem in sheet_frame_sets:
         stations, archetypes = parse_pack_assets_overworld_keys(pack_assets_cpp)
+        optional_visitors = _parse_pack_assets_visitors(pack_assets_cpp)
         report.station_keys_checked = len(stations)
-        ow_frames = sheet_frame_sets["overworld"]
+        ow_frames = sheet_frame_sets[overworld_stem]
         ow_stations = {key for key in ow_frames if key.startswith("station_")}
         report.errors.extend(
             _compare_key_sets(
                 "PackAssets::load stations[]",
                 set(stations),
-                "art/overworld.json station_*",
+                f"art/{overworld_stem}.json station_*",
                 ow_stations,
             )
         )
-        allowed_prefixes = tuple(f"{arch}_" for arch in archetypes)
-        for key in sorted(ow_frames - ow_stations):
-            if not key.startswith(allowed_prefixes):
-                report.errors.append(
-                    f"art/overworld.json frame {key!r} not covered by PackAssets::load archetypes[]"
-                )
+
+        ow_non_station = ow_frames - ow_stations
+        expected_non_station: set[str] = set(club_overworld_keys) - set(stations)
+        for arch in archetypes:
+            arch_keys = {
+                f"{arch}_{direction}_{step}"
+                for direction in _OVERWORLD_DIRS
+                for step in _OVERWORLD_STEPS
+            }
+            if arch in _OPTIONAL_ARCHETYPES:
+                # Optional archetype (matches world/pack.cpp): omit completely or supply full 8-frame set.
+                if any(k.startswith(f"{arch}_") for k in ow_non_station):
+                    expected_non_station.update(arch_keys)
+            else:
+                expected_non_station.update(arch_keys)
+        expected_non_station.update(ow_non_station & optional_visitors)
+
+        report.errors.extend(
+            _compare_key_sets(
+                "PackAssets::load archetypes/room overworld keys",
+                expected_non_station,
+                f"art/{overworld_stem}.json non-station",
+                ow_non_station,
+            )
+        )
     elif not pack_assets_cpp.exists():
         report.errors.append(f"Missing C++ asset loader source: {pack_assets_cpp}")
 

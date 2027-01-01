@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -22,16 +23,29 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace
 {
 	constexpr std::size_t k_read_chunk_size = 64u * 1024u;
 	constexpr std::size_t k_max_png_file_bytes = 64u * 1024u * 1024u;
 	constexpr std::size_t k_max_png_icc_bytes = 262144u;
-	constexpr std::size_t k_max_ogg_header_read_bytes = 4096u;
+	constexpr std::size_t k_max_vorbis_header_bytes = 4u * 1024u * 1024u;
+	constexpr std::uint32_t k_max_vorbis_comment_string_bytes = 1024u * 1024u;
+	constexpr std::uint32_t k_max_vorbis_comment_count = 65536u;
 	constexpr unsigned k_max_png_dimension = 16384u;
 
 	struct PngInspectionResult
@@ -41,11 +55,162 @@ namespace
 		unsigned height = 0;
 	};
 
-	bool is_symlink_path(const std::filesystem::path& path) noexcept
+	// Strips trailing separators and "." components without collapsing "..",
+	// preventing lstat()/symlink_status() from dereferencing a symlink path
+	// ending in "/" or "/.".
+	std::filesystem::path normalize_for_symlink_check(const std::filesystem::path& path)
 	{
-		std::error_code ec;
-		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
-		return !ec && st.type() == std::filesystem::file_type::symlink;
+		if (path.empty())
+		{
+			return path;
+		}
+		const auto is_sep = [](std::filesystem::path::value_type ch) noexcept
+		{
+#if defined(_WIN32)
+			return ch == L'/' || ch == L'\\';
+#else
+			return ch == '/';
+#endif
+		};
+		std::filesystem::path::string_type text = path.native();
+		const std::filesystem::path root = path.root_path();
+		const std::size_t min_len = root.empty() ? 0u : root.native().size();
+		for (;;)
+		{
+			while (text.size() > min_len && is_sep(text.back()))
+			{
+				text.pop_back();
+			}
+			if (text.size() >= min_len + 2u &&
+				text.back() == static_cast<std::filesystem::path::value_type>('.') &&
+				is_sep(text[text.size() - 2u]))
+			{
+				text.pop_back();
+				continue;
+			}
+			if (!root.empty() && text.size() == min_len + 1u &&
+				text.back() == static_cast<std::filesystem::path::value_type>('.') &&
+				min_len > 0u && is_sep(text[min_len - 1u]))
+			{
+				text.pop_back();
+				continue;
+			}
+			break;
+		}
+		if (text.empty())
+		{
+			return path;
+		}
+		return std::filesystem::path(std::move(text));
+	}
+
+	enum class EntryKind
+	{
+		not_found,
+		regular,
+		directory,
+		link_or_reparse,
+		other,
+		error,
+	};
+
+	struct EntryStatus
+	{
+		EntryKind kind = EntryKind::error;
+		std::string error_message;
+	};
+
+	EntryStatus inspect_entry_nofollow(const std::filesystem::path& raw_path)
+	{
+		const std::filesystem::path path = normalize_for_symlink_check(raw_path);
+		if (path.empty())
+		{
+			return { EntryKind::not_found, {} };
+		}
+#if defined(_WIN32)
+		const DWORD attrs = GetFileAttributesW(path.c_str());
+		if (attrs == INVALID_FILE_ATTRIBUTES)
+		{
+			const DWORD win_err = GetLastError();
+			if (win_err == ERROR_FILE_NOT_FOUND || win_err == ERROR_PATH_NOT_FOUND)
+			{
+				return { EntryKind::not_found, {} };
+			}
+			return { EntryKind::error,
+				std::system_category().message(static_cast<int>(win_err)) };
+		}
+		if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+		{
+			return { EntryKind::link_or_reparse, {} };
+		}
+		if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+		{
+			return { EntryKind::directory, {} };
+		}
+		if ((attrs & FILE_ATTRIBUTE_DEVICE) != 0u)
+		{
+			return { EntryKind::other, {} };
+		}
+		return { EntryKind::regular, {} };
+#else
+		std::error_code status_ec;
+		const std::filesystem::file_status status =
+			std::filesystem::symlink_status(path, status_ec);
+		if (status_ec)
+		{
+			if (status_ec == std::errc::no_such_file_or_directory)
+			{
+				return { EntryKind::not_found, {} };
+			}
+			return { EntryKind::error, status_ec.message() };
+		}
+		switch (status.type())
+		{
+		case std::filesystem::file_type::not_found:
+			return { EntryKind::not_found, {} };
+		case std::filesystem::file_type::regular:
+			return { EntryKind::regular, {} };
+		case std::filesystem::file_type::directory:
+			return { EntryKind::directory, {} };
+		case std::filesystem::file_type::symlink:
+			return { EntryKind::link_or_reparse, {} };
+		default:
+			return { EntryKind::other, {} };
+		}
+#endif
+	}
+
+	bool is_windows_reserved_name(std::string_view segment)
+	{
+		const std::size_t dot_pos = segment.find('.');
+		std::string_view stem_view = segment.substr(0u, dot_pos);
+		while (!stem_view.empty() && stem_view.back() == ' ')
+		{
+			stem_view.remove_suffix(1u);
+		}
+		std::string stem;
+		stem.reserve(stem_view.size());
+		for (const char ch : stem_view)
+		{
+			stem.push_back(static_cast<char>(
+				std::toupper(static_cast<unsigned char>(ch))));
+		}
+		if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+			stem == "CONIN$" || stem == "CONOUT$")
+		{
+			return true;
+		}
+		return stem.size() == 4u &&
+			(stem.rfind("COM", 0u) == 0u || stem.rfind("LPT", 0u) == 0u) &&
+			stem[3] >= '1' && stem[3] <= '9';
+	}
+
+	std::uint32_t read_u32_le(const std::uint8_t* bytes) noexcept
+	{
+		return static_cast<std::uint32_t>(bytes[0]) |
+			(static_cast<std::uint32_t>(bytes[1]) << 8u) |
+			(static_cast<std::uint32_t>(bytes[2]) << 16u) |
+			(static_cast<std::uint32_t>(bytes[3]) << 24u);
 	}
 
 	std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
@@ -159,58 +324,243 @@ namespace
 
 	void validate_ogg_vorbis_file(const std::filesystem::path& ogg_path)
 	{
-		const std::vector<unsigned char> bytes =
-			[&]()
-			{
-				std::ifstream file(ogg_path, std::ios::binary);
-				if (!file)
-				{
-					throw std::runtime_error(
-						"cannot open '" + labrador::path_to_utf8(ogg_path) + "'");
-				}
-				std::vector<unsigned char> buf;
-				buf.resize(k_max_ogg_header_read_bytes);
-				file.read(reinterpret_cast<char*>(buf.data()),
-					static_cast<std::streamsize>(buf.size()));
-				const std::streamsize got = file.gcount();
-				if (file.bad())
-				{
-					throw std::runtime_error(
-						"read error in '" + labrador::path_to_utf8(ogg_path) + "'");
-				}
-				buf.resize(static_cast<std::size_t>(std::max<std::streamsize>(0, got)));
-				return buf;
-			}();
-
-		if (bytes.empty())
+		std::error_code size_ec;
+		const std::uintmax_t file_size = std::filesystem::file_size(ogg_path, size_ec);
+		if (size_ec)
+		{
+			throw std::runtime_error(
+				"cannot stat '" + labrador::path_to_utf8(ogg_path) + "': " +
+				size_ec.message());
+		}
+		if (file_size == 0u)
 		{
 			throw std::runtime_error("Ogg Vorbis audio file is empty.");
 		}
-		if (bytes.size() < 35u ||
-			bytes[0] != 'O' || bytes[1] != 'g' || bytes[2] != 'g' || bytes[3] != 'S')
-		{
-			throw std::runtime_error("Audio file is missing OggS container header.");
-		}
-		if (bytes[4] != 0u)
+
+		std::ifstream file(ogg_path, std::ios::binary);
+		if (!file)
 		{
 			throw std::runtime_error(
-				"Unsupported Ogg stream version " + std::to_string(bytes[4]) + ".");
+				"cannot open '" + labrador::path_to_utf8(ogg_path) + "'");
 		}
-		const std::size_t seg_count = bytes[26];
-		const std::size_t payload_offset = 27u + seg_count;
-		if (bytes.size() < payload_offset + 7u)
+
+		std::uintmax_t total_read = 0u;
+		std::uint32_t stream_serial = 0u;
+		bool have_serial = false;
+		bool in_packet = false;
+		std::vector<std::vector<std::uint8_t>> packets;
+		packets.reserve(3u);
+		std::vector<std::uint8_t> current_packet;
+
+		auto read_exact = [&](void* dest, std::size_t count) -> bool
 		{
-			throw std::runtime_error("Ogg page header is truncated.");
+			if (count > k_max_vorbis_header_bytes ||
+				total_read > file_size ||
+				count > file_size - total_read ||
+				total_read > k_max_vorbis_header_bytes - count)
+			{
+				return false;
+			}
+			if (count == 0u)
+			{
+				return true;
+			}
+			file.read(static_cast<char*>(dest), static_cast<std::streamsize>(count));
+			if (file.bad() || file.gcount() != static_cast<std::streamsize>(count))
+			{
+				return false;
+			}
+			total_read += count;
+			return true;
+		};
+
+		while (packets.size() < 3u)
+		{
+			std::array<std::uint8_t, 27> header{};
+			if (!read_exact(header.data(), header.size()))
+			{
+				throw std::runtime_error("Truncated or oversized Ogg page header.");
+			}
+			if (std::memcmp(header.data(), "OggS", 4u) != 0)
+			{
+				throw std::runtime_error("Audio file is missing OggS container header.");
+			}
+			if (header[4] != 0u)
+			{
+				throw std::runtime_error(
+					"Unsupported Ogg stream version " + std::to_string(header[4]) + ".");
+			}
+			const std::uint8_t header_type = header[5];
+			const bool is_continuation = (header_type & 0x01u) != 0u;
+			const bool is_bos = (header_type & 0x02u) != 0u;
+			const std::uint32_t serial = read_u32_le(header.data() + 14);
+			if (!have_serial)
+			{
+				if (!is_bos || is_continuation)
+				{
+					throw std::runtime_error(
+						"First Ogg page must be BOS and non-continuation.");
+				}
+				stream_serial = serial;
+				have_serial = true;
+			}
+			else
+			{
+				if (serial != stream_serial)
+				{
+					throw std::runtime_error(
+						"Unexpected logical bitstream serial in Ogg Vorbis header.");
+				}
+				if (is_continuation != in_packet)
+				{
+					throw std::runtime_error(
+						"Ogg continuation flag does not match packet boundary.");
+				}
+			}
+
+			const std::size_t segment_count = header[26];
+			if (segment_count == 0u)
+			{
+				throw std::runtime_error("Ogg Vorbis header page has empty segment table.");
+			}
+			std::vector<std::uint8_t> lacing(segment_count);
+			if (!read_exact(lacing.data(), segment_count))
+			{
+				throw std::runtime_error("Truncated Ogg segment table.");
+			}
+
+			for (const std::uint8_t seg : lacing)
+			{
+				if (packets.size() >= 3u)
+				{
+					break;
+				}
+				const std::size_t old_size = current_packet.size();
+				if (old_size > k_max_vorbis_header_bytes - seg)
+				{
+					throw std::runtime_error("Vorbis header packet exceeds size limit.");
+				}
+				current_packet.resize(old_size + seg);
+				if (!read_exact(current_packet.data() + old_size, seg))
+				{
+					throw std::runtime_error("Truncated Ogg page body.");
+				}
+				in_packet = (seg == 255u);
+				if (!in_packet)
+				{
+					packets.push_back(std::move(current_packet));
+					current_packet.clear();
+				}
+			}
 		}
-		if (bytes[payload_offset] != 0x01u ||
-			bytes[payload_offset + 1u] != 'v' ||
-			bytes[payload_offset + 2u] != 'o' ||
-			bytes[payload_offset + 3u] != 'r' ||
-			bytes[payload_offset + 4u] != 'b' ||
-			bytes[payload_offset + 5u] != 'i' ||
-			bytes[payload_offset + 6u] != 's')
+
+		// Packet 0: identification header (30 bytes).
+		const std::vector<std::uint8_t>& id_packet = packets[0];
+		constexpr std::array<std::uint8_t, 7> id_magic = {
+			0x01u, 'v', 'o', 'r', 'b', 'i', 's'
+		};
+		if (id_packet.size() != 30u ||
+			std::memcmp(id_packet.data(), id_magic.data(), id_magic.size()) != 0)
 		{
-			throw std::runtime_error("Ogg file does not start with a Vorbis identification header.");
+			throw std::runtime_error(
+				"Malformed Vorbis identification header.");
+		}
+		if (read_u32_le(id_packet.data() + 7) != 0u)
+		{
+			throw std::runtime_error("Unsupported Vorbis version.");
+		}
+		const int channels = static_cast<int>(id_packet[11]);
+		if (channels < 1 || channels > 2)
+		{
+			throw std::runtime_error(
+				"Only mono (1) and stereo (2) Vorbis channels are supported.");
+		}
+		const std::uint32_t sample_rate = read_u32_le(id_packet.data() + 12);
+		if (sample_rate < 8000u || sample_rate > 96000u)
+		{
+			throw std::runtime_error(
+				"Vorbis sample rate outside supported range 8000..96000 Hz.");
+		}
+		const std::uint8_t bs0 = id_packet[28] & 0x0Fu;
+		const std::uint8_t bs1 = (id_packet[28] >> 4u) & 0x0Fu;
+		if (bs0 < 6u || bs0 > 13u || bs1 < 6u || bs1 > 13u || bs0 > bs1 ||
+			(id_packet[29] & 0x01u) == 0u)
+		{
+			throw std::runtime_error("Invalid Vorbis blocksize or framing bit.");
+		}
+
+		// Packet 1: comment header.
+		const std::vector<std::uint8_t>& comment = packets[1];
+		constexpr std::array<std::uint8_t, 7> comment_magic = {
+			0x03u, 'v', 'o', 'r', 'b', 'i', 's'
+		};
+		if (comment.size() < 16u ||
+			std::memcmp(comment.data(), comment_magic.data(), comment_magic.size()) != 0)
+		{
+			throw std::runtime_error("Malformed Vorbis comment header.");
+		}
+		std::size_t pos = 7u;
+		const std::uint32_t vendor_len = read_u32_le(comment.data() + pos);
+		pos += 4u;
+		if (vendor_len > k_max_vorbis_comment_string_bytes ||
+			vendor_len > comment.size() - pos)
+		{
+			throw std::runtime_error(
+				"Vorbis vendor string length exceeds packet bounds or limit.");
+		}
+		pos += vendor_len;
+		if (comment.size() - pos < 4u)
+		{
+			throw std::runtime_error("Truncated Vorbis comment count.");
+		}
+		const std::uint32_t comment_count = read_u32_le(comment.data() + pos);
+		pos += 4u;
+		if (comment_count > k_max_vorbis_comment_count ||
+			static_cast<std::uint64_t>(comment_count) * 4u >
+				static_cast<std::uint64_t>(comment.size() - pos))
+		{
+			throw std::runtime_error(
+				"Vorbis comment list length exceeds packet bounds or limit.");
+		}
+		std::uint64_t total_alloc =
+			static_cast<std::uint64_t>(vendor_len) + 1u +
+			static_cast<std::uint64_t>(comment_count) * 8u;
+		for (std::uint32_t i = 0; i < comment_count; ++i)
+		{
+			if (comment.size() - pos < 4u)
+			{
+				throw std::runtime_error("Truncated Vorbis comment length.");
+			}
+			const std::uint32_t len = read_u32_le(comment.data() + pos);
+			pos += 4u;
+			if (len > k_max_vorbis_comment_string_bytes ||
+				len > comment.size() - pos)
+			{
+				throw std::runtime_error(
+					"Vorbis comment string length exceeds packet bounds or limit.");
+			}
+			pos += len;
+			total_alloc += static_cast<std::uint64_t>(len) + 1u;
+			if (total_alloc > k_max_vorbis_header_bytes)
+			{
+				throw std::runtime_error(
+					"Vorbis comment header exceeds memory safety limit.");
+			}
+		}
+		if (pos >= comment.size() || (comment[pos] & 0x01u) == 0u)
+		{
+			throw std::runtime_error("Missing Vorbis comment framing bit.");
+		}
+
+		// Packet 2: setup header.
+		const std::vector<std::uint8_t>& setup = packets[2];
+		constexpr std::array<std::uint8_t, 7> setup_magic = {
+			0x05u, 'v', 'o', 'r', 'b', 'i', 's'
+		};
+		if (setup.size() < 7u ||
+			std::memcmp(setup.data(), setup_magic.data(), setup_magic.size()) != 0)
+		{
+			throw std::runtime_error("Malformed Vorbis setup header.");
 		}
 	}
 
@@ -229,6 +579,7 @@ namespace
 		std::vector<manaclub::world::PackDiagnostic> diagnostics;
 		int error_count = 0;
 		int warning_count = 0;
+		bool has_parsed_id = false;
 		bool valid = true;
 	};
 
@@ -555,133 +906,253 @@ namespace
 		};
 
 		std::set<std::string> frames;
-		if (root.has("sprite_frames"))
+		const labrador::JsonValue frames_arr = root.array("sprite_frames");
+		for (std::size_t i = 0; i < frames_arr.size(); ++i)
 		{
-			const labrador::JsonValue frames_arr = root.array("sprite_frames");
-			for (std::size_t i = 0; i < frames_arr.size(); ++i)
+			const labrador::JsonValue frame = frames_arr.at(i);
+			frame.reject_unknown_keys(frame_allowed);
+			const std::string name = frame.identifier("name");
+			if (name.empty())
 			{
-				const labrador::JsonValue frame = frames_arr.at(i);
-				frame.reject_unknown_keys(frame_allowed);
-				const std::string name = frame.identifier("name");
-				if (name.empty())
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						stem,
-						"sprite_frames",
-						"Sprite frame at index " + std::to_string(i) + " has empty name.");
-					continue;
-				}
-				if (!frames.insert(name).second)
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						name,
-						"sprite_frames",
-						"Duplicate sprite frame '" + name + "' in '" + rel_file + "'.");
-				}
-				const labrador::JsonValue pos = frame.object("position");
-				pos.reject_unknown_keys(xy_allowed);
-				const labrador::JsonValue sz = frame.object("size");
-				sz.reject_unknown_keys(wh_allowed);
-				if (frame.has("origin"))
-				{
-					const labrador::JsonValue orig = frame.object("origin");
-					orig.reject_unknown_keys(xy_allowed);
-					(void)orig.number("x");
-					(void)orig.number("y");
-				}
-				if (frame.has("rotated") && frame.boolean("rotated"))
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						name,
-						"rotated",
-						"Sprite frame '" + name + "' sets 'rotated: true', which is unsupported.");
-				}
-				check_rect_in_bounds(
-					pos.integer("x"), pos.integer("y"),
-					sz.integer("w"), sz.integer("h"),
-					name, "sprite_frames");
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					stem,
+					"sprite_frames",
+					"Sprite frame at index " + std::to_string(i) + " has empty name.");
+				continue;
 			}
+			if (!frames.insert(name).second)
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					name,
+					"sprite_frames",
+					"Duplicate sprite frame '" + name + "' in '" + rel_file + "'.");
+			}
+			const labrador::JsonValue pos = frame.object("position");
+			pos.reject_unknown_keys(xy_allowed);
+			const labrador::JsonValue sz = frame.object("size");
+			sz.reject_unknown_keys(wh_allowed);
+			if (frame.has("origin"))
+			{
+				const labrador::JsonValue orig = frame.object("origin");
+				orig.reject_unknown_keys(xy_allowed);
+				(void)orig.number("x");
+				(void)orig.number("y");
+			}
+			if (frame.has("rotated") && frame.boolean("rotated"))
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					name,
+					"rotated",
+					"Sprite frame '" + name + "' sets 'rotated: true', which is unsupported.");
+			}
+			check_rect_in_bounds(
+				pos.integer("x"), pos.integer("y"),
+				sz.integer("w"), sz.integer("h"),
+				name, "sprite_frames");
 		}
 
-		if (root.has("animation_strips"))
+		std::set<std::string> strip_names;
+		const labrador::JsonValue strips_arr = root.array("animation_strips");
+		for (std::size_t i = 0; i < strips_arr.size(); ++i)
 		{
-			std::set<std::string> strip_names;
-			const labrador::JsonValue strips_arr = root.array("animation_strips");
-			for (std::size_t i = 0; i < strips_arr.size(); ++i)
+			const labrador::JsonValue strip = strips_arr.at(i);
+			strip.reject_unknown_keys(strip_allowed);
+			const std::string name = strip.identifier("name");
+			if (name.empty())
 			{
-				const labrador::JsonValue strip = strips_arr.at(i);
-				strip.reject_unknown_keys(strip_allowed);
-				const std::string name = strip.identifier("name");
-				if (name.empty())
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						stem,
-						"animation_strips",
-						"Animation strip at index " + std::to_string(i) + " has empty name.");
-					continue;
-				}
-				if (!strip_names.insert(name).second)
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						name,
-						"animation_strips",
-						"Duplicate animation strip '" + name + "' in '" + rel_file + "'.");
-				}
-				const labrador::JsonValue first = strip.object("first_frame");
-				first.reject_unknown_keys(rect_allowed);
-				const std::int64_t x = first.integer("x");
-				const std::int64_t y = first.integer("y");
-				const std::int64_t w = first.integer("w");
-				const std::int64_t h = first.integer("h");
-				const int frame_count = strip.integer("frame_count");
-				const float frame_time = strip.number("frame_time");
-				(void)strip.boolean("looping");
-				if (frame_count < 0 || frame_count > static_cast<int>(k_max_png_dimension))
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						name,
-						"frame_count",
-						"Animation strip '" + name + "' frame_count " +
-							std::to_string(frame_count) + " is out of valid range.");
-				}
-				else if (frame_count > 0)
-				{
-					check_rect_in_bounds(x, y, w, h, name, "animation_strips");
-					const std::int64_t last_x =
-						x + static_cast<std::int64_t>(frame_count - 1) * w;
-					check_rect_in_bounds(last_x, y, w, h, name, "animation_strips");
-				}
-				if (!(frame_time > 0.0f))
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						name,
-						"frame_time",
-						"Animation strip '" + name + "' has non-positive frame_time.");
-				}
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					stem,
+					"animation_strips",
+					"Animation strip at index " + std::to_string(i) + " has empty name.");
+				continue;
+			}
+			if (!strip_names.insert(name).second)
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					name,
+					"animation_strips",
+					"Duplicate animation strip '" + name + "' in '" + rel_file + "'.");
+			}
+			const labrador::JsonValue first = strip.object("first_frame");
+			first.reject_unknown_keys(rect_allowed);
+			const std::int64_t x = first.integer("x");
+			const std::int64_t y = first.integer("y");
+			const std::int64_t w = first.integer("w");
+			const std::int64_t h = first.integer("h");
+			const int frame_count = strip.integer("frame_count");
+			const float frame_time = strip.number("frame_time");
+			(void)strip.boolean("looping");
+			if (frame_count < 0 || frame_count > static_cast<int>(k_max_png_dimension))
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					name,
+					"frame_count",
+					"Animation strip '" + name + "' frame_count " +
+						std::to_string(frame_count) + " is out of valid range.");
+			}
+			else if (frame_count > 0)
+			{
+				check_rect_in_bounds(x, y, w, h, name, "animation_strips");
+				const std::int64_t last_x =
+					x + static_cast<std::int64_t>(frame_count - 1) * w;
+				check_rect_in_bounds(last_x, y, w, h, name, "animation_strips");
+			}
+			if (!(frame_time > 0.0f))
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					name,
+					"frame_time",
+					"Animation strip '" + name + "' has non-positive frame_time.");
 			}
 		}
 		return frames;
+	}
+
+	std::vector<std::filesystem::path> collect_subdir_regular_files(
+		const std::filesystem::path& pack_dir,
+		const std::filesystem::path& subdir,
+		std::string_view subdir_name,
+		std::vector<manaclub::world::PackDiagnostic>& diags)
+	{
+		std::vector<std::filesystem::path> entries;
+		const std::string dir_label(subdir_name);
+		const EntryStatus dir_status = inspect_entry_nofollow(subdir);
+		if (dir_status.kind == EntryKind::not_found)
+		{
+			return entries;
+		}
+		if (dir_status.kind == EntryKind::link_or_reparse)
+		{
+			add_diag(
+				diags,
+				manaclub::world::PackDiagnosticSeverity::error,
+				dir_label,
+				dir_label,
+				"path",
+				"Symlinked " + dir_label + " directory is not permitted.");
+			return entries;
+		}
+		if (dir_status.kind == EntryKind::error)
+		{
+			add_diag(
+				diags,
+				manaclub::world::PackDiagnosticSeverity::error,
+				dir_label,
+				dir_label,
+				"path",
+				"Unable to inspect " + dir_label + " directory: " +
+					dir_status.error_message);
+			return entries;
+		}
+		if (dir_status.kind != EntryKind::directory)
+		{
+			add_diag(
+				diags,
+				manaclub::world::PackDiagnosticSeverity::error,
+				dir_label,
+				dir_label,
+				"path",
+				"Pack '" + dir_label + "' path must be a directory.");
+			return entries;
+		}
+		if (!is_path_contained(pack_dir, subdir))
+		{
+			add_diag(
+				diags,
+				manaclub::world::PackDiagnosticSeverity::error,
+				dir_label,
+				dir_label,
+				"path",
+				"Pack '" + dir_label + "' directory escapes pack root.");
+			return entries;
+		}
+
+		std::error_code dir_ec;
+		std::filesystem::directory_iterator it(subdir, dir_ec);
+		if (dir_ec)
+		{
+			add_diag(
+				diags,
+				manaclub::world::PackDiagnosticSeverity::error,
+				dir_label,
+				dir_label,
+				"path",
+				"Failed to read " + dir_label + " directory: " + dir_ec.message());
+			return entries;
+		}
+		const std::filesystem::directory_iterator end;
+		for (; !dir_ec && it != end; it.increment(dir_ec))
+		{
+			const std::filesystem::path entry_path =
+				normalize_for_symlink_check(it->path());
+			const std::string rel_file =
+				dir_label + "/" + labrador::path_to_utf8(entry_path.filename());
+			const std::string stem = labrador::path_to_utf8(entry_path.stem());
+			const EntryStatus entry_status = inspect_entry_nofollow(entry_path);
+			if (entry_status.kind == EntryKind::link_or_reparse ||
+				!is_path_contained(subdir, entry_path))
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					stem,
+					"path",
+					"Symlinked or escaping " + dir_label + " entry is not permitted.");
+				continue;
+			}
+			if (entry_status.kind == EntryKind::error)
+			{
+				add_diag(
+					diags,
+					manaclub::world::PackDiagnosticSeverity::error,
+					rel_file,
+					stem,
+					"path",
+					"Unable to inspect " + dir_label + " entry: " +
+						entry_status.error_message);
+				continue;
+			}
+			if (entry_status.kind == EntryKind::regular)
+			{
+				entries.push_back(entry_path);
+			}
+		}
+		if (dir_ec)
+		{
+			add_diag(
+				diags,
+				manaclub::world::PackDiagnosticSeverity::error,
+				dir_label,
+				dir_label,
+				"path",
+				"Failed while iterating " + dir_label + " directory: " +
+					dir_ec.message());
+		}
+
+		std::sort(entries.begin(), entries.end());
+		return entries;
 	}
 
 	manaclub::world::PackAssetInventory scan_pack_assets(
@@ -692,52 +1163,75 @@ namespace
 		inventory.populated = true;
 
 		const std::filesystem::path art_dir = pack_dir / "art";
-		std::error_code ec;
-		if (std::filesystem::exists(art_dir, ec) && !ec &&
-			!is_symlink_path(art_dir) &&
-			is_path_contained(pack_dir, art_dir) &&
-			std::filesystem::is_directory(art_dir, ec) && !ec)
+		const std::vector<std::filesystem::path> art_entries =
+			collect_subdir_regular_files(pack_dir, art_dir, "art", diags);
+		if (!art_entries.empty())
 		{
-			std::vector<std::filesystem::path> entries;
-			for (const std::filesystem::directory_entry& entry :
-				std::filesystem::directory_iterator(art_dir, ec))
-			{
-				const std::string rel_file = "art/" + labrador::path_to_utf8(entry.path().filename());
-				if (is_symlink_path(entry.path()) || !is_path_contained(art_dir, entry.path()))
-				{
-					add_diag(
-						diags,
-						manaclub::world::PackDiagnosticSeverity::error,
-						rel_file,
-						labrador::path_to_utf8(entry.path().stem()),
-						"path",
-						"Symlinked or escaping art entry is not permitted.");
-					continue;
-				}
-				std::error_code file_ec;
-				const std::filesystem::file_status st =
-					std::filesystem::symlink_status(entry.path(), file_ec);
-				if (!file_ec && st.type() == std::filesystem::file_type::regular)
-				{
-					entries.push_back(entry.path());
-				}
-			}
-			std::sort(entries.begin(), entries.end());
-
 			std::map<std::string, std::pair<unsigned, unsigned>> png_dims;
 			std::set<std::string> png_stems;
+			std::set<std::string> png_stems_ci;
 			std::set<std::string> json_stems;
+			std::set<std::string> json_stems_ci;
+			std::vector<std::pair<std::string, std::string>> bad_case_pngs;
+			std::vector<std::pair<std::string, std::string>> bad_case_jsons;
 			std::vector<std::pair<std::string, std::filesystem::path>> json_paths;
 
-			for (const std::filesystem::path& path : entries)
+			for (const std::filesystem::path& path : art_entries)
 			{
-				const std::string ext = to_lower_ascii(labrador::path_to_utf8(path.extension()));
+				const std::string ext = labrador::path_to_utf8(path.extension());
+				const std::string ext_lower = to_lower_ascii(ext);
+				const std::string filename = labrador::path_to_utf8(path.filename());
 				const std::string stem = labrador::path_to_utf8(path.stem());
-				const std::string rel_file = "art/" + labrador::path_to_utf8(path.filename());
+				const std::string stem_lower = to_lower_ascii(stem);
+				const std::string rel_file = "art/" + filename;
 
-				if (ext == ".png")
+				if (ext_lower == ".png")
 				{
-					png_stems.insert(stem);
+					if (is_windows_reserved_name(filename))
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"path",
+							"Art file '" + rel_file +
+								"' uses a Windows reserved device name.");
+					}
+					if (ext != ".png")
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"png",
+							"Art file '" + rel_file +
+								"' must use lowercase extension '.png' (case-sensitive runtime lookup).");
+						bad_case_pngs.emplace_back(rel_file, stem);
+						continue;
+					}
+					if (!png_stems.insert(stem).second)
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"png",
+							"Duplicate PNG stem '" + stem + "' in art/.");
+						continue;
+					}
+					if (!png_stems_ci.insert(stem_lower).second)
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"png",
+							"Duplicate or case-colliding PNG stem '" + stem + "' in art/.");
+					}
 					try
 					{
 						PngInspectionResult inspected = inspect_png_colors(path, stem);
@@ -755,10 +1249,82 @@ namespace
 							err.what());
 					}
 				}
-				else if (ext == ".json")
+				else if (ext_lower == ".json")
 				{
-					json_stems.insert(stem);
+					if (is_windows_reserved_name(filename))
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"path",
+							"Art metadata file '" + rel_file +
+								"' uses a Windows reserved device name.");
+					}
+					if (ext != ".json")
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"sprite_sheet",
+							"Sprite sheet metadata '" + rel_file +
+								"' must use lowercase extension '.json' (case-sensitive runtime lookup).");
+						bad_case_jsons.emplace_back(rel_file, stem);
+						continue;
+					}
+					if (!json_stems.insert(stem).second)
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"sprite_sheet",
+							"Duplicate sprite sheet stem '" + stem + "' in art/.");
+						continue;
+					}
+					if (!json_stems_ci.insert(stem_lower).second)
+					{
+						add_diag(
+							diags,
+							manaclub::world::PackDiagnosticSeverity::error,
+							rel_file,
+							stem,
+							"sprite_sheet",
+							"Duplicate or case-colliding sprite sheet stem '" + stem + "' in art/.");
+					}
 					json_paths.emplace_back(stem, path);
+				}
+			}
+
+			for (const auto& [rel_file, stem] : bad_case_pngs)
+			{
+				if (!png_stems_ci.insert(to_lower_ascii(stem)).second)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"png",
+						"Duplicate or case-colliding PNG stem '" + stem + "' in art/.");
+				}
+			}
+
+			for (const auto& [rel_file, stem] : bad_case_jsons)
+			{
+				if (!json_stems_ci.insert(to_lower_ascii(stem)).second)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"sprite_sheet",
+						"Duplicate or case-colliding sprite sheet stem '" + stem + "' in art/.");
 				}
 			}
 
@@ -818,54 +1384,97 @@ namespace
 		}
 
 		const std::filesystem::path audio_dir = pack_dir / "audio";
-		ec.clear();
-		if (std::filesystem::exists(audio_dir, ec) && !ec &&
-			!is_symlink_path(audio_dir) &&
-			is_path_contained(pack_dir, audio_dir) &&
-			std::filesystem::is_directory(audio_dir, ec) && !ec)
+		const std::vector<std::filesystem::path> audio_entries =
+			collect_subdir_regular_files(pack_dir, audio_dir, "audio", diags);
+		if (!audio_entries.empty())
 		{
-			for (const std::filesystem::directory_entry& entry :
-				std::filesystem::directory_iterator(audio_dir, ec))
+			std::set<std::string> audio_stems_ci;
+			std::vector<std::pair<std::string, std::string>> bad_case_audios;
+			for (const std::filesystem::path& path : audio_entries)
 			{
-				const std::string rel_file = "audio/" + labrador::path_to_utf8(entry.path().filename());
-				if (is_symlink_path(entry.path()) || !is_path_contained(audio_dir, entry.path()))
+				const std::string ext = labrador::path_to_utf8(path.extension());
+				const std::string ext_lower = to_lower_ascii(ext);
+				if (ext_lower != ".ogg")
+				{
+					continue;
+				}
+				const std::string filename = labrador::path_to_utf8(path.filename());
+				const std::string stem = labrador::path_to_utf8(path.stem());
+				const std::string stem_lower = to_lower_ascii(stem);
+				const std::string rel_file = "audio/" + filename;
+
+				if (is_windows_reserved_name(filename))
 				{
 					add_diag(
 						diags,
 						manaclub::world::PackDiagnosticSeverity::error,
 						rel_file,
-						labrador::path_to_utf8(entry.path().stem()),
+						stem,
 						"path",
-						"Symlinked or escaping audio entry is not permitted.");
+						"Audio file '" + rel_file +
+							"' uses a Windows reserved device name.");
+				}
+				if (ext != ".ogg")
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"audio",
+						"Audio file '" + rel_file +
+							"' must use lowercase extension '.ogg' (case-sensitive runtime lookup).");
+					bad_case_audios.emplace_back(rel_file, stem);
 					continue;
 				}
-				std::error_code file_ec;
-				const std::filesystem::file_status st =
-					std::filesystem::symlink_status(entry.path(), file_ec);
-				if (file_ec || st.type() != std::filesystem::file_type::regular)
+				if (!inventory.audio_stems.insert(stem).second)
 				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"audio",
+						"Duplicate audio stem '" + stem + "' in audio/.");
 					continue;
 				}
-				const std::string ext =
-					to_lower_ascii(labrador::path_to_utf8(entry.path().extension()));
-				if (ext == ".ogg")
+				if (!audio_stems_ci.insert(stem_lower).second)
 				{
-					const std::string stem = labrador::path_to_utf8(entry.path().stem());
-					inventory.audio_stems.insert(stem);
-					try
-					{
-						validate_ogg_vorbis_file(entry.path());
-					}
-					catch (const std::exception& err)
-					{
-						add_diag(
-							diags,
-							manaclub::world::PackDiagnosticSeverity::error,
-							rel_file,
-							stem,
-							"audio",
-							err.what());
-					}
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"audio",
+						"Duplicate or case-colliding audio stem '" + stem + "' in audio/.");
+				}
+				try
+				{
+					validate_ogg_vorbis_file(path);
+				}
+				catch (const std::exception& err)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"audio",
+						err.what());
+				}
+			}
+
+			for (const auto& [rel_file, stem] : bad_case_audios)
+			{
+				if (!audio_stems_ci.insert(to_lower_ascii(stem)).second)
+				{
+					add_diag(
+						diags,
+						manaclub::world::PackDiagnosticSeverity::error,
+						rel_file,
+						stem,
+						"audio",
+						"Duplicate or case-colliding audio stem '" + stem + "' in audio/.");
 				}
 			}
 		}
@@ -874,15 +1483,17 @@ namespace
 	}
 
 	PackValidationResult validate_single_pack(
-		const std::filesystem::path& pack_dir,
+		const std::filesystem::path& raw_pack_dir,
 		bool strict)
 	{
+		const std::filesystem::path pack_dir = normalize_for_symlink_check(raw_pack_dir);
+		const std::string folder_name = labrador::path_to_utf8(pack_dir.filename());
 		PackValidationResult result;
 		result.dir = labrador::path_to_utf8(pack_dir);
-		result.id = labrador::path_to_utf8(pack_dir.filename());
+		result.id = folder_name;
 
-		std::error_code ec;
-		if (is_symlink_path(pack_dir))
+		const EntryStatus dir_status = inspect_entry_nofollow(pack_dir);
+		if (dir_status.kind == EntryKind::link_or_reparse)
 		{
 			add_diag(
 				result.diagnostics,
@@ -892,8 +1503,18 @@ namespace
 				"dir",
 				"Symlinked pack directory '" + result.dir + "' is not permitted.");
 		}
-		else if (!std::filesystem::exists(pack_dir, ec) || ec ||
-			!std::filesystem::is_directory(pack_dir, ec) || ec)
+		else if (dir_status.kind == EntryKind::error)
+		{
+			add_diag(
+				result.diagnostics,
+				manaclub::world::PackDiagnosticSeverity::error,
+				"pack.json",
+				result.id,
+				"dir",
+				"Unable to inspect pack directory '" + result.dir + "': " +
+					dir_status.error_message);
+		}
+		else if (dir_status.kind != EntryKind::directory)
 		{
 			add_diag(
 				result.diagnostics,
@@ -905,6 +1526,29 @@ namespace
 		}
 		else
 		{
+			if (!manaclub::world::is_valid_slug(folder_name))
+			{
+				add_diag(
+					result.diagnostics,
+					manaclub::world::PackDiagnosticSeverity::error,
+					"pack.json",
+					result.id,
+					"directory",
+					"Pack directory name '" + folder_name +
+						"' must be a valid lowercase slug.");
+			}
+			if (!folder_name.empty() && is_windows_reserved_name(folder_name))
+			{
+				add_diag(
+					result.diagnostics,
+					manaclub::world::PackDiagnosticSeverity::error,
+					"pack.json",
+					result.id,
+					"directory",
+					"Pack directory name '" + folder_name +
+						"' is a Windows reserved device name.");
+			}
+
 			const manaclub::world::PackAssetInventory inventory =
 				scan_pack_assets(pack_dir, result.diagnostics);
 
@@ -913,6 +1557,28 @@ namespace
 				const manaclub::world::PackData pack =
 					manaclub::game::load_pack_from_directory_unvalidated(result.dir);
 				result.id = pack.id;
+				result.has_parsed_id = true;
+				if (is_windows_reserved_name(pack.id))
+				{
+					add_diag(
+						result.diagnostics,
+						manaclub::world::PackDiagnosticSeverity::error,
+						"pack.json",
+						pack.id,
+						"id",
+						"Pack id '" + pack.id + "' is a Windows reserved device name.");
+				}
+				if (pack.id != folder_name)
+				{
+					add_diag(
+						result.diagnostics,
+						manaclub::world::PackDiagnosticSeverity::error,
+						"pack.json",
+						pack.id,
+						"id",
+						"Pack id '" + pack.id + "' does not match folder name '" +
+							folder_name + "'.");
+				}
 				std::vector<manaclub::world::PackDiagnostic> lint_diags =
 					manaclub::world::lint_pack(pack, inventory);
 				result.diagnostics.insert(
@@ -1101,11 +1767,29 @@ int main(int argc, char** argv)
 
 		std::vector<PackValidationResult> results;
 		results.reserve(dirs.size());
+		std::map<std::string, std::string> seen_pack_ids;
 		int total_errors = 0;
 		int total_warnings = 0;
 		for (const std::filesystem::path& dir : dirs)
 		{
 			PackValidationResult r = validate_single_pack(dir, opts.strict);
+			if (r.has_parsed_id && !r.id.empty())
+			{
+				const auto [seen_it, inserted] = seen_pack_ids.emplace(r.id, r.dir);
+				if (!inserted)
+				{
+					add_diag(
+						r.diagnostics,
+						manaclub::world::PackDiagnosticSeverity::error,
+						"pack.json",
+						r.id,
+						"id",
+						"Duplicate pack id '" + r.id + "' (already seen at '" +
+							seen_it->second + "').");
+					++r.error_count;
+					r.valid = false;
+				}
+			}
 			total_errors += r.error_count;
 			total_warnings += r.warning_count;
 			results.push_back(std::move(r));

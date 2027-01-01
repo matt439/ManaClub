@@ -15,6 +15,7 @@ permissions:
 
 env:
   EMSDK_VERSION: "6.0.12"
+  CF_VERSION: "1.3.0"
 
 jobs:
   headless-build-and-test:
@@ -43,7 +44,7 @@ jobs:
 
     steps:
       - name: Checkout repository with submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
@@ -57,6 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            clang-format \
             ninja-build \
             pkg-config \
             libasound2-dev \
@@ -83,14 +85,14 @@ jobs:
 
       - name: Set up MSVC Developer Prompt
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Prepare vcpkg binary cache directory
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
 
       - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
@@ -105,6 +107,11 @@ jobs:
 
       - name: Run headless tests
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+      - name: Check C++ formatting (advisory)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: cmake --build --preset ${{ matrix.preset }} --target manaclub_format_check
 
       - name: Validate demo pack (strict)
         run: ./out/build/${{ matrix.preset }}/ManaClubPackValidator${{ matrix.exe_ext }} --pack content/packs/demo --strict
@@ -165,7 +172,7 @@ jobs:
 
       - name: Upload balance JSON report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: balance-report-${{ matrix.preset }}
           path: out/balance-${{ matrix.preset }}.json
@@ -194,7 +201,7 @@ jobs:
 
     steps:
       - name: Checkout repository with submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
@@ -203,6 +210,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            clang-format \
             ninja-build \
             pkg-config \
             libasound2-dev \
@@ -230,14 +238,14 @@ jobs:
 
       - name: Set up MSVC Developer Prompt
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Prepare vcpkg binary cache directory
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
 
       - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cache_key }}-${{ hashFiles('vcpkg.json') }}
@@ -263,24 +271,30 @@ jobs:
     name: wasm-release and CDP E2E
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      checkout_sha: ${{ steps.resolve_sha.outputs.sha }}
     env:
       VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
       VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
 
     steps:
       - name: Checkout repository with submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
+      - name: Record checked-out commit SHA
+        id: resolve_sha
+        run: echo "sha=$(git rev-parse --verify HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Emscripten SDK
-        uses: emscripten-core/setup-emsdk@v16
+        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
           version: ${{ env.EMSDK_VERSION }}
           actions-cache-folder: emsdk-cache
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -293,13 +307,13 @@ jobs:
           fi
 
       - name: Install Cloudflare CLI (cf)
-        run: npm install --global cf
+        run: npm install --global "cf@${CF_VERSION}"
 
       - name: Prepare vcpkg binary cache directory
         run: mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
 
       - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-${{ env.EMSDK_VERSION }}-${{ hashFiles('vcpkg.json') }}
@@ -328,14 +342,14 @@ jobs:
 
       - name: Upload web smoke screenshot
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: web-smoke-screenshot
           path: out/web_smoke.png
           if-no-files-found: ignore
 
       - name: Upload web-dist bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: manaclub-web-dist
           path: out/build/wasm-release/web-dist/manaclub
@@ -370,7 +384,7 @@ jobs:
 
     steps:
       - name: Checkout repository with submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
@@ -408,14 +422,14 @@ jobs:
 
       - name: Set up MSVC Developer Prompt
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Prepare vcpkg binary cache directory
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
 
       - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
@@ -450,21 +464,23 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.wasm-build-and-e2e.outputs.checkout_sha }}
 
       - name: Download web-dist bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: manaclub-web-dist
           path: out/build/wasm-release/web-dist/manaclub
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
       - name: Install Cloudflare CLI (cf)
-        run: npm install --global cf
+        run: npm install --global "cf@${CF_VERSION}"
 
       - name: Run deploy_web.ps1 bundle validation (dry run)
         run: pwsh ./scripts/deploy_web.ps1 -DryRun -SkipE2E -AssetsDir out/build/wasm-release/web-dist/manaclub
@@ -476,6 +492,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHECKOUT_SHA: ${{ needs.wasm-build-and-e2e.outputs.checkout_sha }}
           ASSETS_DIR: out/build/wasm-release/web-dist/manaclub
         run: |
           set -euo pipefail
@@ -500,42 +517,57 @@ jobs:
           PY
 
           # Upload a non-production Worker Version with a preview alias (never overwrite live production).
-          cf workers versions create "${ASSETS_DIR}" \
+          if ! cf workers versions create "${ASSETS_DIR}" \
             --tag "pr-${PR_NUMBER}" \
             --preview-alias "pr-${PR_NUMBER}" \
-            --message "PR #${PR_NUMBER} (${GITHUB_SHA})" \
-            > /tmp/cf_preview_stdout.json 2> /tmp/cf_preview_stderr.log
+            --message "PR #${PR_NUMBER} (${CHECKOUT_SHA})" \
+            > /tmp/cf_preview_stdout.json 2> /tmp/cf_preview_stderr.log; then
+            cat /tmp/cf_preview_stderr.log >&2 || true
+            cat /tmp/cf_preview_stdout.json >&2 || true
+            exit 1
+          fi
           cat /tmp/cf_preview_stderr.log
 
           preview_url="$(python3 - <<'PY'
-          import json, pathlib, re
+          import json, os, pathlib, re
           out = pathlib.Path("/tmp/cf_preview_stdout.json").read_text(encoding="utf-8", errors="replace")
           err = pathlib.Path("/tmp/cf_preview_stderr.log").read_text(encoding="utf-8", errors="replace")
-          def find_url(obj):
+          pr_alias = f"pr-{os.environ['PR_NUMBER']}"
+          def find_url(obj, keys):
               if isinstance(obj, dict):
-                  for k in ("preview_alias_url", "alias_url", "preview_url", "url"):
+                  for k in keys:
                       v = obj.get(k)
                       if isinstance(v, str) and v.startswith("https://"):
                           return v
                   for v in obj.values():
-                      hit = find_url(v)
+                      hit = find_url(v, keys)
                       if hit:
                           return hit
               elif isinstance(obj, list):
                   for v in obj:
-                      hit = find_url(v)
+                      hit = find_url(v, keys)
                       if hit:
                           return hit
               return ""
           url = ""
           try:
-              url = find_url(json.loads(out))
+              parsed = json.loads(out)
+              url = find_url(parsed, ("preview_alias_url", "alias_url")) or find_url(parsed, ("preview_url", "url"))
           except Exception:
               pass
           if not url:
-              m = re.search(r"https://[A-Za-z0-9._-]+\.workers\.dev(?:/[^\s\"']*)?", out + "\n" + err)
-              if m:
-                  url = m.group(0)
+              combined = out + "\n" + err
+              patterns = [
+                  r"Version Preview Alias URL:\s*(https://[^\s\"'>]+)",
+                  rf"https://(?:[A-Za-z0-9._-]*-)?{re.escape(pr_alias)}(?:[-.][A-Za-z0-9._-]*)?\.workers\.dev(?:/[^\s\"'>]*)?",
+                  r"Version Preview URL:\s*(https://[^\s\"'>]+)",
+                  r"https://[A-Za-z0-9._-]+\.workers\.dev(?:/[^\s\"'>]*)?",
+              ]
+              for pat in patterns:
+                  m = re.search(pat, combined, flags=re.IGNORECASE)
+                  if m:
+                      url = m.group(1) if m.lastindex else m.group(0)
+                      break
           print(url)
           PY
           )"
@@ -552,22 +584,24 @@ jobs:
 
       - name: Comment preview URL on pull request
         if: steps.preview.outputs.deployed == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           PREVIEW_URL: ${{ steps.preview.outputs.preview_url }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHECKOUT_SHA: ${{ needs.wasm-build-and-e2e.outputs.checkout_sha }}
         with:
           script: |
             const marker = "<!-- manaclub-web-preview -->";
             const prNumber = Number(process.env.PR_NUMBER);
             const url = process.env.PREVIEW_URL || "";
+            const commitSha = process.env.CHECKOUT_SHA || context.sha;
             const body = [
               marker,
               `### ManaClub Web Preview (\`pr-${prNumber}\`)`,
               url
                 ? `Preview URL: ${url}`
                 : `Uploaded Worker Version \`pr-${prNumber}\` (check workflow logs for the generated preview URL).`,
-              `Commit: \`${context.sha}\``,
+              `Commit: \`${commitSha}\``,
             ].join("\n\n");
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
@@ -601,16 +635,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.wasm-build-and-e2e.outputs.checkout_sha }}
 
       - name: Download web-dist bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: manaclub-web-dist
           path: out/build/wasm-release/web-dist/manaclub
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -622,7 +658,7 @@ jobs:
           fi
 
       - name: Install Cloudflare CLI (cf)
-        run: npm install --global cf
+        run: npm install --global "cf@${CF_VERSION}"
 
       - name: Deploy production web bundle via deploy_web.ps1
         shell: bash

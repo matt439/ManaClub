@@ -216,7 +216,8 @@ namespace
 				"achievements.json",
 				"bounties.json",
 				"quests.json",
-				"rivals.json" })
+				"rivals.json",
+				"tutorial.json" })
 		{
 			dir.remove_entry(optional_file);
 		}
@@ -563,7 +564,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 	static const rules::CardCatalog catalog(pack.cards);
 	static const world::CampaignSave default_save = world::make_default_save(pack);
 	static const TempPackDir fuzz_pack_dir("libfuzzer");
-	static constexpr std::array<std::string_view, 11> k_pack_files = {
+	static constexpr std::array<std::string_view, 12> k_pack_files = {
 		"pack.json",
 		"cards.json",
 		"decks.json",
@@ -575,6 +576,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		"bounties.json",
 		"quests.json",
 		"rivals.json",
+		"tutorial.json",
 	};
 
 	const std::uint8_t selector = data[0] % 5u;
@@ -671,6 +673,18 @@ TEST_CASE("Adversarial deck codes reject corrupted, truncated, NUL, traversal, a
 		CHECK(!imp.ok);
 	}
 
+	// Pick a non-token card index so count/sideboard checks are not masked by token rejection.
+	std::size_t non_token_index = pack.cards.size();
+	for (std::size_t i = 0u; i < pack.cards.size(); ++i)
+	{
+		if (!pack.cards[i].is_token)
+		{
+			non_token_index = i;
+			break;
+		}
+	}
+	REQUIRE(non_token_index < pack.cards.size());
+
 	// Valid-CRC32 adversarial inner payloads that reach varint/flags/index/count parsing.
 	std::vector<std::uint8_t> truncated_varint{ 0x80u, 0x80u, 0x80u };
 	std::vector<std::uint8_t> overflow_varint(12u, 0xFFu);
@@ -689,65 +703,109 @@ TEST_CASE("Adversarial deck codes reject corrupted, truncated, NUL, traversal, a
 	append_varint(uint64_max_index, 1ULL);
 
 	std::vector<std::uint8_t> zero_count;
-	append_varint(zero_count, 0ULL);
+	append_varint(zero_count, static_cast<std::uint64_t>(non_token_index));
 	append_varint(zero_count, 0ULL);
 
 	std::vector<std::uint8_t> int_max_dup_count;
-	append_varint(int_max_dup_count, 0ULL);
+	append_varint(int_max_dup_count, static_cast<std::uint64_t>(non_token_index));
 	append_varint(int_max_dup_count, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
-	append_varint(int_max_dup_count, 0ULL);
+	append_varint(int_max_dup_count, static_cast<std::uint64_t>(non_token_index));
 	append_varint(int_max_dup_count, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
 
+	// MC2 wire order: main_pairs, main entries, sb_pairs, sb entries, flags, [name_len + name].
 	std::vector<std::uint8_t> mc2_unknown_flags;
+	append_varint(mc2_unknown_flags, 0ULL); // main_pairs
+	append_varint(mc2_unknown_flags, 0ULL); // sb_pairs
 	append_varint(mc2_unknown_flags, 0xFFULL);
 
 	std::vector<std::uint8_t> mc2_oversized_name;
+	append_varint(mc2_oversized_name, 0ULL); // main_pairs
+	append_varint(mc2_oversized_name, 0ULL); // sb_pairs
 	append_varint(mc2_oversized_name, 1ULL); // flag_name
 	append_varint(mc2_oversized_name, world::max_deck_code_name_bytes + 10u);
 	mc2_oversized_name.resize(mc2_oversized_name.size() + world::max_deck_code_name_bytes + 10u, 'A');
 
 	std::vector<std::uint8_t> mc2_truncated_name;
-	append_varint(mc2_truncated_name, 1ULL);
-	append_varint(mc2_truncated_name, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
+	append_varint(mc2_truncated_name, 0ULL); // main_pairs
+	append_varint(mc2_truncated_name, 0ULL); // sb_pairs
+	append_varint(mc2_truncated_name, 1ULL); // flag_name
+	append_varint(mc2_truncated_name, 10ULL); // within max_deck_code_name_bytes, truncated body
 	mc2_truncated_name.push_back('X');
 
+	std::vector<std::uint8_t> mc2_int_max_name_len;
+	append_varint(mc2_int_max_name_len, 0ULL); // main_pairs
+	append_varint(mc2_int_max_name_len, 0ULL); // sb_pairs
+	append_varint(mc2_int_max_name_len, 1ULL); // flag_name
+	append_varint(mc2_int_max_name_len, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
+	mc2_int_max_name_len.push_back('X');
+
 	std::vector<std::uint8_t> mc2_nul_name;
-	append_varint(mc2_nul_name, 1ULL);
+	append_varint(mc2_nul_name, 0ULL); // main_pairs
+	append_varint(mc2_nul_name, 0ULL); // sb_pairs
+	append_varint(mc2_nul_name, 1ULL); // flag_name
 	append_varint(mc2_nul_name, 4ULL);
 	mc2_nul_name.insert(mc2_nul_name.end(), { 'A', 0x00u, 'B', 'C' });
-	append_varint(mc2_nul_name, 0ULL);
-	append_varint(mc2_nul_name, 0ULL);
 
 	std::vector<std::uint8_t> mc2_huge_sideboard;
-	append_varint(mc2_huge_sideboard, 0ULL); // flags
-	append_varint(mc2_huge_sideboard, 1ULL); // main count = 1
-	append_varint(mc2_huge_sideboard, 0ULL);
+	append_varint(mc2_huge_sideboard, 1ULL); // main_pairs
+	append_varint(mc2_huge_sideboard, static_cast<std::uint64_t>(non_token_index));
 	append_varint(mc2_huge_sideboard, 1ULL);
-	append_varint(mc2_huge_sideboard, 1ULL); // sideboard count = 1
-	append_varint(mc2_huge_sideboard, 0ULL);
+	append_varint(mc2_huge_sideboard, 1ULL); // sb_pairs
+	append_varint(mc2_huge_sideboard, static_cast<std::uint64_t>(non_token_index));
 	append_varint(mc2_huge_sideboard, static_cast<std::uint64_t>(std::numeric_limits<int>::max()));
+	append_varint(mc2_huge_sideboard, 0ULL); // flags
 
-	const std::vector<std::string> signed_bad_codes = {
-		build_signed_deck_code("MC1", pack.id, truncated_varint),
-		build_signed_deck_code("MC1", pack.id, overflow_varint),
-		build_signed_deck_code("MC1", pack.id, oob_index),
-		build_signed_deck_code("MC1", pack.id, int_max_index),
-		build_signed_deck_code("MC1", pack.id, uint64_max_index),
-		build_signed_deck_code("MC1", pack.id, zero_count),
-		build_signed_deck_code("MC2", pack.id, mc2_unknown_flags),
-		build_signed_deck_code("MC2", pack.id, mc2_oversized_name),
-		build_signed_deck_code("MC2", pack.id, mc2_truncated_name),
-		build_signed_deck_code("MC2", pack.id, mc2_nul_name),
-		build_signed_deck_code("MC2", pack.id, mc2_huge_sideboard),
-		build_signed_deck_code("MC1", pack.id, std::vector<std::uint8_t>(65536u, 0x80u)),
+	std::vector<std::uint8_t> mc2_trailing_bytes;
+	append_varint(mc2_trailing_bytes, 0ULL); // main_pairs
+	append_varint(mc2_trailing_bytes, 0ULL); // sb_pairs
+	append_varint(mc2_trailing_bytes, 0ULL); // flags
+	mc2_trailing_bytes.push_back(0x00u);
+
+	struct SignedBadCode
+	{
+		std::string code;
+		std::string_view expected_error;
+	};
+	const std::vector<SignedBadCode> signed_bad_codes = {
+		{ build_signed_deck_code("MC1", pack.id, truncated_varint),
+			"Truncated or invalid varint in deck code payload" },
+		{ build_signed_deck_code("MC1", pack.id, overflow_varint),
+			"Truncated or invalid varint in deck code payload" },
+		{ build_signed_deck_code("MC1", pack.id, oob_index),
+			"Deck code references out-of-range card index" },
+		{ build_signed_deck_code("MC1", pack.id, int_max_index),
+			"Deck code references out-of-range card index" },
+		{ build_signed_deck_code("MC1", pack.id, uint64_max_index),
+			"Deck code references out-of-range card index" },
+		{ build_signed_deck_code("MC1", pack.id, zero_count),
+			"Deck code contains invalid count for card" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_unknown_flags),
+			"Unsupported MC2 metadata flags" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_oversized_name),
+			"Invalid MC2 deck name length" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_truncated_name),
+			"Invalid MC2 deck name length" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_int_max_name_len),
+			"Invalid MC2 deck name length" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_nul_name),
+			"Invalid control character in MC2 deck name" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_huge_sideboard),
+			"Deck code contains invalid count for card" },
+		{ build_signed_deck_code("MC2", pack.id, mc2_trailing_bytes),
+			"Unexpected trailing bytes in MC2 payload" },
+		{ build_signed_deck_code("MC1", pack.id, std::vector<std::uint8_t>(65536u, 0x80u)),
+			"Deck code exceeds maximum length" },
 	};
 
-	for (const std::string& code : signed_bad_codes)
+	for (const SignedBadCode& tc : signed_bad_codes)
 	{
-		const world::DeckCodeDecodeResult dec = world::decode_deck_code(code, pack);
+		const world::DeckCodeDecodeResult dec = world::decode_deck_code(tc.code, pack);
+		INFO("Expected error substring: ", tc.expected_error, "; got: ", dec.error);
 		CHECK(!dec.ok);
-		const world::DeckCodeImportSummary imp = world::import_deck_code_clamped(code, save, pack);
+		CHECK(dec.error.find(tc.expected_error) != std::string::npos);
+		const world::DeckCodeImportSummary imp = world::import_deck_code_clamped(tc.code, save, pack);
 		CHECK(!imp.ok);
+		CHECK(imp.error.find(tc.expected_error) != std::string::npos);
 	}
 
 	// Duplicate INT_MAX count must either fail cleanly or clamp without overflow/crash.
@@ -786,7 +844,7 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 	const std::string deep_obj = std::string(64u, '{') + std::string(64u, '}');
 	const std::string deep_arr = std::string(64u, '[') + std::string(64u, ']');
 	const std::string oversized_save =
-		"{\"schema_version\":8,\"pack_id\":\"" +
+		"{\"schema_version\":9,\"pack_id\":\"" +
 		std::string(game::max_save_json_bytes + 32u, 'a') + "\"}";
 
 	const std::vector<std::string> bad_saves = {
@@ -794,8 +852,8 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 		"{",
 		"[]",
 		"null",
-		std::string("{\"schema_version\":8\0}", 21u),
-		std::string("\0{\"schema_version\":8}", 21u),
+		std::string("{\"schema_version\":9\0}", 21u),
+		std::string("\0{\"schema_version\":9}", 21u),
 		deep_obj,
 		deep_arr,
 		oversized_save,
@@ -803,10 +861,11 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 		R"({"schema_version":-1,"pack_id":"demo"})",
 		R"({"schema_version":2147483647,"pack_id":"demo"})",
 		R"({"schema_version":-2147483648,"pack_id":"demo"})",
-		R"({"schema_version":9,"pack_id":"demo"})",
-		R"({"schema_version":"8","pack_id":"demo"})",
-		R"({"schema_version":8,"pack_id":"../demo","unknown_key":1})",
-		R"({"schema_version":8,"pack_id":"demo","currency":9999999999999999999999})",
+		R"({"schema_version":10,"pack_id":"demo"})",
+		R"({"schema_version":"9","pack_id":"demo"})",
+		R"({"schema_version":8,"pack_id":"demo","master_league_tier":1})",
+		R"({"schema_version":9,"pack_id":"../demo","unknown_key":1})",
+		R"({"schema_version":9,"pack_id":"demo","currency":9999999999999999999999})",
 	};
 
 	for (const std::string& json : bad_saves)
@@ -814,13 +873,23 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 		CHECK(!try_parse_and_sanitize_save(json, pack));
 	}
 
-	// Sample truncations across a real serialized save.
+	// Sample truncations across a real serialized v9 save.
 	for (std::size_t len = 0; len < valid_json.size(); len += 7u)
 	{
 		CHECK(!try_parse_and_sanitize_save(std::string_view(valid_json.data(), len), pack));
 	}
 
-	// Direct sanitize_save stress with extreme numeric values, traversal IDs, and oversized slots.
+	// Direct sanitize_save stress with extreme numeric values, traversal IDs, oversized slots, and all v9 fields.
+	REQUIRE(!pack.clubs.empty());
+	REQUIRE(!pack.clubs.front().npcs.empty());
+	REQUIRE(!world::all_lessons().empty());
+	const std::string valid_club_id = pack.clubs.front().id;
+	const std::string valid_npc_id = pack.clubs.front().npcs.front().id;
+	const std::string valid_lesson_id = world::all_lessons().front().id;
+	constexpr std::uint64_t k_daily_seed = 0x123456789ABCDEF0ULL;
+	constexpr std::uint64_t k_weekly_seed = 0xFEDCBA9876543210ULL;
+	constexpr std::uint64_t k_trader_seed = 0x0F1E2D3C4B5A6978ULL;
+
 	world::CampaignSave extreme = base_save;
 	extreme.schema_version = std::numeric_limits<int>::max();
 	extreme.pack_id = "../../evil";
@@ -847,6 +916,23 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 		extreme.custom_decks[i].entries.push_back({ "../../bogus", std::numeric_limits<int>::max() });
 		extreme.custom_decks[i].sideboard.push_back({ "../../bogus", -1 });
 	}
+	// v9 fields: negative extremes, traversal/NUL/duplicate IDs, and 64-bit seeds.
+	extreme.master_league_tier = std::numeric_limits<int>::min();
+	extreme.title_defenses = std::numeric_limits<int>::min();
+	extreme.ng_plus_badge_club_ids = {
+		"../../club", "", std::string("a\0b", 3u), valid_club_id, valid_club_id
+	};
+	extreme.completed_lesson_ids = {
+		"../../lesson", "", std::string("l\0x", 3u), valid_lesson_id, valid_lesson_id
+	};
+	extreme.completed_daily_seed = k_daily_seed;
+	extreme.completed_weekly_seed = k_weekly_seed;
+	extreme.daily_cup_best_score = std::numeric_limits<int>::min();
+	extreme.swiss_leagues_won = std::numeric_limits<int>::min();
+	extreme.unlocked_secret_npc_ids = {
+		"../../npc", "", std::string("n\0x", 3u), valid_npc_id, valid_npc_id
+	};
+	extreme.trader_last_swap_seed = k_trader_seed;
 	world::sanitize_save(extreme, pack);
 
 	CHECK(extreme.schema_version == world::current_save_schema_version);
@@ -862,6 +948,43 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 	CHECK(extreme.music_volume <= 1.0f);
 	CHECK(extreme.custom_decks.size() <= world::max_custom_deck_slots);
 	CHECK(extreme.active_deck_slot >= 0);
+	CHECK(extreme.master_league_tier == 0);
+	CHECK(extreme.title_defenses == 0);
+	CHECK(extreme.daily_cup_best_score == 0);
+	CHECK(extreme.swiss_leagues_won == 0);
+	CHECK(extreme.ng_plus_badge_club_ids == std::vector<std::string>{ valid_club_id });
+	CHECK(extreme.completed_lesson_ids == std::vector<std::string>{ valid_lesson_id });
+	CHECK(extreme.unlocked_secret_npc_ids == std::vector<std::string>{ valid_npc_id });
+	CHECK(extreme.completed_daily_seed == k_daily_seed);
+	CHECK(extreme.completed_weekly_seed == k_weekly_seed);
+	CHECK(extreme.trader_last_swap_seed == k_trader_seed);
+
+	// Upper-bound clamping for v9 counters and full v9 JSON round-trip.
+	world::CampaignSave extreme_high = extreme;
+	extreme_high.master_league_tier = std::numeric_limits<int>::max();
+	extreme_high.title_defenses = std::numeric_limits<int>::max();
+	extreme_high.daily_cup_best_score = std::numeric_limits<int>::max();
+	extreme_high.swiss_leagues_won = std::numeric_limits<int>::max();
+	world::sanitize_save(extreme_high, pack);
+	CHECK(extreme_high.master_league_tier == 999);
+	CHECK(extreme_high.title_defenses == std::numeric_limits<int>::max() / 2);
+	CHECK(extreme_high.daily_cup_best_score == std::numeric_limits<int>::max() / 2);
+	CHECK(extreme_high.swiss_leagues_won == std::numeric_limits<int>::max() / 2);
+
+	const std::string roundtrip_json = game::serialize_campaign_save(extreme_high);
+	world::CampaignSave roundtrip_save;
+	REQUIRE(try_parse_and_sanitize_save(roundtrip_json, pack, &roundtrip_save));
+	CHECK(roundtrip_save.schema_version == world::current_save_schema_version);
+	CHECK(roundtrip_save.master_league_tier == 999);
+	CHECK(roundtrip_save.title_defenses == std::numeric_limits<int>::max() / 2);
+	CHECK(roundtrip_save.daily_cup_best_score == std::numeric_limits<int>::max() / 2);
+	CHECK(roundtrip_save.swiss_leagues_won == std::numeric_limits<int>::max() / 2);
+	CHECK(roundtrip_save.ng_plus_badge_club_ids == std::vector<std::string>{ valid_club_id });
+	CHECK(roundtrip_save.completed_lesson_ids == std::vector<std::string>{ valid_lesson_id });
+	CHECK(roundtrip_save.unlocked_secret_npc_ids == std::vector<std::string>{ valid_npc_id });
+	CHECK(roundtrip_save.completed_daily_seed == k_daily_seed);
+	CHECK(roundtrip_save.completed_weekly_seed == k_weekly_seed);
+	CHECK(roundtrip_save.trader_last_swap_seed == k_trader_seed);
 }
 
 TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversized, and invalid-invariant inputs")
@@ -873,7 +996,7 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 	const std::string deep_obj = std::string(64u, '{') + std::string(64u, '}');
 	const std::string deep_arr = std::string(64u, '[') + std::string(64u, ']');
 	const std::string oversized_resume =
-		"{\"schema_version\":3,\"pack_id\":\"" +
+		"{\"schema_version\":4,\"pack_id\":\"" +
 		std::string(game::max_resume_json_bytes + 32u, 'b') + "\"}";
 
 	const std::vector<std::string> bad_resumes = {
@@ -881,8 +1004,8 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 		"{",
 		"[]",
 		"null",
-		std::string("{\"schema_version\":3\0}", 21u),
-		std::string("\0{\"schema_version\":3}", 21u),
+		std::string("{\"schema_version\":4\0}", 21u),
+		std::string("\0{\"schema_version\":4}", 21u),
 		deep_obj,
 		deep_arr,
 		oversized_resume,
@@ -891,12 +1014,17 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 		R"({"schema_version":5,"pack_id":"demo"})",
 		R"({"schema_version":2147483647,"pack_id":"demo"})",
 		R"({"schema_version":-1,"pack_id":"demo"})",
-		R"({"schema_version":3,"pack_id":"../demo"})",
-		R"({"schema_version":3,"pack_id":"other_pack"})",
-		R"({"schema_version":3,"pack_id":"demo","cup_modifier":"not_a_modifier"})",
-		R"({"schema_version":3,"pack_id":"demo","pending_attackers":[2147483647]})",
+		R"({"schema_version":4,"pack_id":"../demo"})",
+		R"({"schema_version":4,"pack_id":"other_pack"})",
+		R"({"schema_version":4,"pack_id":"demo","cup_modifier":"not_a_modifier"})",
+		R"({"schema_version":4,"pack_id":"demo","cup_modifiers":["not_a_modifier"]})",
+		R"({"schema_version":4,"pack_id":"demo","cup_modifiers":"pauper"})",
+		R"({"schema_version":4,"pack_id":"demo","cup_modifiers":["pauper","peasant"]})",
+		R"({"schema_version":4,"pack_id":"demo","cup_modifier":"pauper","cup_modifiers":["peasant"]})",
+		R"({"schema_version":4,"pack_id":"demo","pending_attackers":[2147483647]})",
+		R"({"schema_version":3,"pack_id":"demo","cup_modifiers":["pauper"]})",
 		R"({"schema_version":2,"pack_id":"demo","pending_attackers":[]})",
-		R"({"schema_version":3,"pack_id":"demo","unknown_field":true})",
+		R"({"schema_version":4,"pack_id":"demo","unknown_field":true})",
 	};
 
 	for (const std::string& json : bad_resumes)
@@ -904,7 +1032,20 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 		CHECK(!try_parse_and_validate_resume(json, pack));
 	}
 
-	// Sample truncations across a real serialized v3 resume snapshot.
+	// Explicit legacy v2/v3 snapshots migrate cleanly to v4, and valid v4 cup_modifiers passes.
+	const std::string legacy_v2 = R"({"schema_version":2,"pack_id":")" + pack.id + R"("})";
+	const std::string legacy_v3 = R"({"schema_version":3,"pack_id":")" + pack.id + R"("})";
+	const std::string valid_v4_mods =
+		R"({"schema_version":4,"pack_id":")" + pack.id + R"(","cup_modifiers":["pauper","turbo_mana"]})";
+	CHECK(game::parse_resume_snapshot(legacy_v2, "legacy_v2.json").schema_version ==
+		game::current_resume_schema_version);
+	CHECK(try_parse_and_validate_resume(legacy_v2, pack));
+	CHECK(game::parse_resume_snapshot(legacy_v3, "legacy_v3.json").schema_version ==
+		game::current_resume_schema_version);
+	CHECK(try_parse_and_validate_resume(legacy_v3, pack));
+	CHECK(try_parse_and_validate_resume(valid_v4_mods, pack));
+
+	// Sample truncations across a real serialized v4 resume snapshot.
 	for (std::size_t len = 0; len < valid_json.size(); len += 19u)
 	{
 		CHECK(!try_parse_and_validate_resume(std::string_view(valid_json.data(), len), pack));
@@ -930,6 +1071,20 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 	game::ResumeSnapshot bad_card = valid_snap;
 	bad_card.duel_context->player_deck_cards.push_back("../../nonexistent_card");
 	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_card, pack), std::runtime_error);
+
+	game::ResumeSnapshot bad_mod_conflict = valid_snap;
+	bad_mod_conflict.cup_modifiers.add(rules::ModifierFlag::pauper);
+	bad_mod_conflict.cup_modifiers.add(rules::ModifierFlag::peasant);
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_mod_conflict, pack), std::runtime_error);
+
+	game::ResumeSnapshot bad_mod_cross_conflict = valid_snap;
+	bad_mod_cross_conflict.cup_modifier = rules::DuelModifier::pauper;
+	bad_mod_cross_conflict.cup_modifiers.add(rules::ModifierFlag::peasant);
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_mod_cross_conflict, pack), std::runtime_error);
+
+	game::ResumeSnapshot bad_mod_bits = valid_snap;
+	bad_mod_bits.cup_modifiers.bits = (std::uint32_t{ 1 } << 20);
+	CHECK_THROWS_AS(game::validate_resume_snapshot(bad_mod_bits, pack), std::runtime_error);
 }
 
 TEST_CASE("Adversarial pack directories reject traversal, NUL, malformed, nested, oversized, and directory entries")
@@ -970,7 +1125,8 @@ TEST_CASE("Adversarial pack directories reject traversal, NUL, malformed, nested
 
 	// Corrupted sibling JSON files.
 	for (const std::string_view file : { "palette.json", "cards.json", "decks.json", "clubs.json",
-		"boosters.json", "puzzles.json", "achievements.json", "bounties.json", "quests.json", "rivals.json" })
+		"boosters.json", "puzzles.json", "achievements.json", "bounties.json", "quests.json",
+		"rivals.json", "tutorial.json" })
 	{
 		write_minimal_valid_pack(dir, "adv_pack");
 		REQUIRE(dir.write_file(file, deep_json));
@@ -1000,18 +1156,50 @@ TEST_CASE("Adversarial pack directories reject traversal, NUL, malformed, nested
 		CHECK(!try_load_pack(sym_root.path().string()));
 	}
 
-	// discover_staged_packs quarantines malformed/traversal packs instead of throwing.
+	// discover_staged_packs quarantines malformed/traversal/symlinked packs instead of throwing.
 	TempPackDir content_root("discover_root");
-	REQUIRE(content_root.write_file("packs/../escape/pack.json", "{}"));
 	REQUIRE(content_root.write_file("packs/bad_pack/pack.json", deep_json));
+	REQUIRE(content_root.write_file(
+		"packs/trav_pack/pack.json",
+		R"({"schema_version":1,"id":"../escape","display_name":"Escape"})"));
+	REQUIRE(content_root.write_file(
+		"sym_target/pack.json",
+		R"({"schema_version":1,"id":"sym_target","display_name":"Sym Target"})"));
+	std::error_code sym_dir_ec;
+	std::filesystem::create_directory_symlink(
+		content_root.path() / "sym_target",
+		content_root.path() / "packs" / "sym_pack",
+		sym_dir_ec);
 	const std::vector<game::StagedPackInfo> staged =
 		game::discover_staged_packs(content_root.path().string(), "", false);
+	bool saw_bad_pack = false;
+	bool saw_trav_pack = false;
+	bool saw_sym_pack = false;
 	for (const game::StagedPackInfo& info : staged)
 	{
+		CHECK(info.id != "escape");
+		CHECK(info.id != "../escape");
 		if (info.id == "bad_pack")
 		{
+			saw_bad_pack = true;
 			CHECK(!info.valid);
 		}
+		else if (info.id == "trav_pack")
+		{
+			saw_trav_pack = true;
+			CHECK(!info.valid);
+		}
+		else if (info.id == "sym_pack")
+		{
+			saw_sym_pack = true;
+			CHECK(!info.valid);
+		}
+	}
+	CHECK(saw_bad_pack);
+	CHECK(saw_trav_pack);
+	if (!sym_dir_ec)
+	{
+		CHECK(saw_sym_pack);
 	}
 }
 
@@ -1055,13 +1243,13 @@ TEST_CASE("Deterministic mutated parser corpus completes without crashes, OOMs, 
 		}
 	}
 
-	// Mutate all 6 remaining optional pack JSON files individually.
+	// Mutate all 7 remaining optional pack JSON files individually.
 	struct PackFileSeed
 	{
 		std::string_view filename;
 		std::string_view seed_json;
 	};
-	constexpr std::array<PackFileSeed, 6> k_optional_file_seeds = {{
+	constexpr std::array<PackFileSeed, 7> k_optional_file_seeds = {{
 		{
 			"boosters.json",
 			R"({"boosters":[{"id":"b1","name":"B1","price":50,"slots":[{"rarity":"common","count":1}]}]})"
@@ -1085,6 +1273,10 @@ TEST_CASE("Deterministic mutated parser corpus completes without crashes, OOMs, 
 		{
 			"rivals.json",
 			R"({"rivals":[{"id":"r1","name":"R1","title":"T1","stages":[{"id":"r1_s0","club_id":"hall_one","deck_id":"starter_one","greeting":"Go!"}]}]})"
+		},
+		{
+			"tutorial.json",
+			R"({"seed":1,"tutor_npc":{"id":"tutor_one","name":"Tutor"},"player":{"life":20,"hand":["land_w"],"battlefield":[{"card_id":"unit_w"}]},"opponent":{"life":10},"hints":[{"phase":"main_1","has_playable_land":true,"text":"Play a land."}]})"
 		},
 	}};
 	for (const PackFileSeed& seed : k_optional_file_seeds)
@@ -1207,9 +1399,59 @@ TEST_CASE("Adversarial MatchCommand replay preserves structural invariants acros
 			ch = static_cast<char>(rng.next() & 0xFFu);
 		}
 		fuzz_match_command_replay(payload, pack, catalog);
+
+		std::vector<rules::MatchCommand> mutated_log = live.command_log;
+		const std::size_t idx = rng.index(mutated_log.size());
+		rules::MatchCommand& target_cmd = mutated_log[idx];
+		switch (rng.index(8u))
+		{
+		case 0u:
+			target_cmd.player = static_cast<int>(rng.index(4u)) - 1;
+			break;
+		case 1u:
+			target_cmd.command_seq = (rng.index(2u) == 0u)
+				? 0u
+				: std::numeric_limits<std::uint64_t>::max();
+			break;
+		case 2u:
+			target_cmd.turn_number = static_cast<int>(rng.index(5u)) - 1;
+			target_cmd.phase = static_cast<rules::Phase>(rng.index(12u));
+			break;
+		case 3u:
+			target_cmd.kind = static_cast<rules::CommandKind>(rng.index(25u));
+			break;
+		case 4u:
+			target_cmd.zone_index = (rng.index(2u) == 0u)
+				? std::numeric_limits<std::size_t>::max()
+				: rng.index(16u);
+			target_cmd.permanent_id = (rng.index(2u) == 0u)
+				? std::numeric_limits<int>::max()
+				: (static_cast<int>(rng.index(16u)) - 4);
+			target_cmd.ability_index = rng.index(8u);
+			break;
+		case 5u:
+			target_cmd.attacker_ids = { -1, std::numeric_limits<int>::max(), target_cmd.permanent_id };
+			target_cmd.blocks = { rules::BlockAssignment{ -1, std::numeric_limits<int>::max() } };
+			target_cmd.ordered_blocker_ids = { target_cmd.permanent_id, -1 };
+			break;
+		case 6u:
+			mutated_log.erase(mutated_log.begin() + static_cast<std::ptrdiff_t>(idx));
+			break;
+		default:
+		{
+			const rules::MatchCommand dup_cmd = target_cmd;
+			mutated_log.insert(mutated_log.begin() + static_cast<std::ptrdiff_t>(idx), dup_cmd);
+			break;
+		}
+		}
+		rules::MatchState mutated_replayed;
+		const rules::ReplayResult mut_res = rules::replay_commands(
+			initial, catalog, mutated_log, mutated_replayed, true);
+		CHECK(mut_res.error.find("Invariant violation") == std::string::npos);
+		CHECK(rules::check_match_invariants(mutated_replayed, catalog, &inv_err));
 	}
 
-	// Boundary/extreme single-command inputs must never crash or corrupt invariants.
+	// Boundary/extreme single-command inputs must be rejected without corrupting invariants.
 	rules::MatchState sandbox = initial;
 	const std::vector<rules::MatchCommand> extreme_cmds = {
 		rules::MatchCommand{ 1u, 1, rules::Phase::main_1, rules::CommandKind::cast_spell, -1, 0, 0, 0, 0, {}, {}, {}, {}, {}, std::nullopt, false, rules::Phase::main_1, true, rules::AutoPassMode::smart_auto },
@@ -1220,11 +1462,10 @@ TEST_CASE("Adversarial MatchCommand replay preserves structural invariants acros
 	};
 	for (const rules::MatchCommand& cmd : extreme_cmds)
 	{
-		if (rules::apply_command(sandbox, catalog, cmd))
-		{
-			CHECK(rules::check_match_invariants(sandbox, catalog, &inv_err));
-		}
+		CHECK(!rules::apply_command(sandbox, catalog, cmd));
+		CHECK(rules::check_match_invariants(sandbox, catalog, &inv_err));
 	}
+	CHECK(sandbox.command_log.empty());
 
 	// Resume snapshot round-trip preserves command_log and replays identically.
 	game::ResumeSnapshot snap = make_valid_resume_snapshot(pack);

@@ -38,6 +38,22 @@
       }
     },
     {
+      "name": "x64-debug-null-asan",
+      "displayName": "x64 Debug Null ASan (headless, demo pack)",
+      "inherits": "x64-debug-null",
+      "cacheVariables": {
+        "MANACLUB_SANITIZERS": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /EHsc /fsanitize=address",
+        "CMAKE_CXX_FLAGS_DEBUG": "/Z7 /Ob0 /Od",
+        "CMAKE_EXE_LINKER_FLAGS_DEBUG": "/debug /INCREMENTAL:NO",
+        "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "/debug /INCREMENTAL:NO",
+        "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "/debug /INCREMENTAL:NO",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/external/labrador/cmake/triplets",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-asan"
+      }
+    },
+    {
       "name": "linux-base",
       "hidden": true,
       "condition": {
@@ -72,6 +88,19 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "LABRADOR_RENDER_BACKEND": "null",
         "LABRADOR_AUDIO_BACKEND": "null"
+      }
+    },
+    {
+      "name": "linux-debug-null-asan",
+      "displayName": "Linux Debug Null ASan/UBSan (headless, demo pack)",
+      "inherits": "linux-debug-null",
+      "cacheVariables": {
+        "MANACLUB_SANITIZERS": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=address,undefined"
       }
     },
     {
@@ -125,6 +154,19 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "LABRADOR_RENDER_BACKEND": "null",
         "LABRADOR_AUDIO_BACKEND": "null"
+      }
+    },
+    {
+      "name": "macos-debug-null-asan",
+      "displayName": "macOS Debug Null ASan/UBSan (headless, demo pack)",
+      "inherits": "macos-debug-null",
+      "cacheVariables": {
+        "MANACLUB_SANITIZERS": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_MODULE_LINKER_FLAGS": "-fsanitize=address,undefined"
       }
     },
     {
@@ -198,14 +240,17 @@
     { "name": "x64-debug", "configurePreset": "x64-debug" },
     { "name": "x64-release", "configurePreset": "x64-release" },
     { "name": "x64-debug-null", "configurePreset": "x64-debug-null" },
+    { "name": "x64-debug-null-asan", "configurePreset": "x64-debug-null-asan" },
     { "name": "linux-debug", "configurePreset": "linux-debug" },
     { "name": "linux-release", "configurePreset": "linux-release" },
     { "name": "linux-debug-null", "configurePreset": "linux-debug-null" },
+    { "name": "linux-debug-null-asan", "configurePreset": "linux-debug-null-asan" },
     { "name": "linux-debug-materials", "configurePreset": "linux-debug-materials" },
     { "name": "linux-release-materials", "configurePreset": "linux-release-materials" },
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "macos-release", "configurePreset": "macos-release" },
     { "name": "macos-debug-null", "configurePreset": "macos-debug-null" },
+    { "name": "macos-debug-null-asan", "configurePreset": "macos-debug-null-asan" },
     { "name": "macos-debug-materials", "configurePreset": "macos-debug-materials" },
     { "name": "macos-release-materials", "configurePreset": "macos-release-materials" },
     { "name": "wasm-debug", "configurePreset": "wasm-debug" },
@@ -230,6 +275,12 @@
       "output": { "outputOnFailure": true }
     },
     {
+      "name": "x64-debug-null-asan",
+      "configurePreset": "x64-debug-null-asan",
+      "output": { "outputOnFailure": true },
+      "environment": { "ASAN_OPTIONS": "detect_container_overflow=1" }
+    },
+    {
       "name": "linux-debug",
       "configurePreset": "linux-debug",
       "output": { "outputOnFailure": true }
@@ -243,6 +294,15 @@
       "name": "linux-debug-null",
       "configurePreset": "linux-debug-null",
       "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-debug-null-asan",
+      "configurePreset": "linux-debug-null-asan",
+      "output": { "outputOnFailure": true },
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
     },
     {
       "name": "linux-debug-materials",
@@ -268,6 +328,15 @@
       "name": "macos-debug-null",
       "configurePreset": "macos-debug-null",
       "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-debug-null-asan",
+      "configurePreset": "macos-debug-null-asan",
+      "output": { "outputOnFailure": true },
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1:abort_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
     },
     {
       "name": "macos-debug-materials",

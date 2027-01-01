@@ -1,0 +1,281 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EMSDK_VERSION: "6.0.12"
+
+jobs:
+  build-desktop:
+    name: desktop (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            preset: x64-release
+            platform: windows-x64
+            archive_ext: zip
+            python: python
+          - os: ubuntu-latest
+            preset: linux-release
+            platform: linux-x64
+            archive_ext: tar.gz
+            python: python3
+          - os: macos-latest
+            preset: macos-release
+            platform: macos
+            archive_ext: tar.gz
+            python: python3
+    env:
+      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Verify public-repo IP boundary and PNG palette limits
+        env:
+          IP_BOUNDARY_REGEX: ${{ secrets.IP_BOUNDARY_REGEX }}
+        run: ${{ matrix.python }} tools/audit_public_repo.py
+
+      - name: Install Linux build dependencies (ALSA/Vulkan/SDL3/Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libvulkan-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            xvfb
+
+      - name: Ensure Ninja is installed on macOS
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Set up MSVC Developer Prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Prepare vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-
+
+      - name: Configure ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test ${{ matrix.preset }}
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
+          else
+            ctest --preset ${{ matrix.preset }} --output-on-failure
+          fi
+
+      - name: Install release bundle
+        run: cmake --install out/build/${{ matrix.preset }} --prefix dist/ManaClub-${{ matrix.platform }}
+
+      - name: Archive Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $outZip = "release-assets/ManaClub-${{ matrix.platform }}.zip"
+          Compress-Archive -Path "dist/ManaClub-${{ matrix.platform }}" -DestinationPath $outZip -Force
+
+      - name: Archive POSIX bundle
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          tar -czf "release-assets/ManaClub-${{ matrix.platform }}.tar.gz" -C dist "ManaClub-${{ matrix.platform }}"
+
+      - name: Upload desktop release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-assets/ManaClub-${{ matrix.platform }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+  build-web:
+    name: web (wasm-release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Verify public-repo IP boundary and PNG palette limits
+        env:
+          IP_BOUNDARY_REGEX: ${{ secrets.IP_BOUNDARY_REGEX }}
+        run: python3 tools/audit_public_repo.py
+
+      - name: Set up Emscripten SDK
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+          actions-cache-folder: emsdk-cache
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure Ninja, pkg-config, and Chromium are installed
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+          fi
+
+      - name: Prepare vcpkg binary cache directory
+        run: mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-${{ env.EMSDK_VERSION }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-${{ env.EMSDK_VERSION }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-
+
+      - name: Configure wasm-release
+        run: cmake --preset wasm-release -DVCPKG_MANIFEST_FEATURES=materials
+
+      - name: Build wasm-release and web bundle
+        run: |
+          cmake --build --preset wasm-release
+          cmake --build --preset wasm-release --target ManaClub_web_dist
+
+      - name: Run Emscripten Node tests
+        run: ctest --preset wasm-release --output-on-failure
+
+      - name: Run CDP WebGL2 full E2E test
+        run: node tools/web_e2e_smoke.mjs --full-e2e --dir out/build/wasm-release/web-dist/manaclub
+
+      - name: Archive ManaClub-web-dist.zip
+        run: |
+          mkdir -p release-assets
+          python3 - <<'PY'
+          import pathlib, zipfile
+          src = pathlib.Path("out/build/wasm-release/web-dist/manaclub")
+          dst = pathlib.Path("release-assets/ManaClub-web-dist.zip")
+          with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for item in sorted(src.rglob("*")):
+                  if item.is_file():
+                      zf.write(item, arcname=item.relative_to(src).as_posix())
+          PY
+
+      - name: Upload web release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-web-dist
+          path: release-assets/ManaClub-web-dist.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: checksums and GitHub Release
+    needs: [ build-desktop, build-web ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          ls -lh
+          sha256sum ManaClub-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo "### Release Artifacts (\`${GITHUB_REF_NAME}\`)"
+            echo ""
+            echo '```text'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload combined checksummed release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: manaclub-release-assets
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release for tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          prerelease_flag=()
+          if [[ "${TAG}" == *-* ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "ManaClub ${TAG}" \
+              --generate-notes \
+              --verify-tag \
+              "${prerelease_flag[@]}"
+          fi

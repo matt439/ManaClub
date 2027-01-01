@@ -5,15 +5,26 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
 
 - **Portrait-first (`288x512`–`288x640`):** designed for comfortable one-handed
   mobile web play with adaptive tall-screen height, `TextureFilter::point`,
-  and scale-matched HiDPI fonts.
-- **256-color retro aesthetic:** pack-defined palettes drive the UI theme and
-  optional Handheld LCD / Retro CRT shaders.
+  `integer_pixel`/`aspect_fit` scaling, and scale-matched HiDPI UTF-8 fonts.
+- **256-color retro aesthetic:** pack-defined palettes, paletted mode `'P'` PNG
+  art, optional Handheld LCD / Retro CRT shaders, and full colorblind,
+  high-contrast, large-text, tap-only, left-handed, and reduce-motion options.
+- **Rich Club RPG loop (Save v8, Resume v3):** 18 portrait screens covering
+  walkable clubs with Fast-Travel Map, recurring rivals & side-missions,
+  Knockout Cup (with Modifier Cups), Phantom & Keeper Limited Draft/Sealed
+  (with curated cubes), 12-slot decks with 15-card sideboards & `MC2:` share
+  codes, Crafting Shards/Salvage, rotating shop deals, cosmetics & foil
+  upgrades, bounties & achievements, and Lethal Duel Puzzles with progressive
+  hints & 24-step undo.
 - **Data-driven content packs:** this repository ships only the original `demo`
-  pack (144 cards, 22 decks, 6 clubs / 16 NPCs, 5 boosters, and 18 verified
-  Lethal Duel Puzzles). External packs attach locally via the gitignored
-  `CMakeUserPresets.json` with zero changes to C++ code.
-- **Headless deterministic rules:** `rules/` and `world/` have zero engine
-  dependencies and run directly under `ctest`.
+  pack (**175 cards [171 collectible, 4 tokens], 25 decks, 6 clubs / 16 NPCs, 7
+  boosters, and 26 verified Lethal Duel Puzzles**). External packs attach via
+  gitignored `CMakeUserPresets.json`, `--packs-dir`, `MANACLUB_PACKS_DIR`, or
+  user/executable `packs/` folders with zero C++ changes.
+- **Headless deterministic rules & tooling:** `rules/` and `world/` have zero
+  engine dependencies and run under `ctest`, alongside `ManaClubPackValidator`
+  and multithreaded `ManaClubBalanceTool` (card telemetry, baseline diffing,
+  self-contained HTML reports, and CI gates).
 
 ## Prerequisites
 
@@ -38,11 +49,11 @@ cmake --preset x64-debug-null
 cmake --build --preset x64-debug-null
 ctest --preset x64-debug-null --output-on-failure
 
-# Validate and balance-check a pack
+# Validate and balance-check a pack (optional --html / --out / --baseline / --threads)
 out/build/x64-debug-null/ManaClubPackValidator.exe --pack content/packs/demo --strict
-out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --games 4 --tier veteran
+out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --games 4 --tier veteran --html balance.html
 
-# Desktop (Direct3D 11 + SDL3)
+# Desktop (Direct3D 11 + SDL3; press F5 to hot-reload active pack, F11/Alt+Enter for fullscreen)
 cmake --preset x64-debug
 cmake --build --preset x64-debug
 ctest --preset x64-debug --output-on-failure
@@ -55,7 +66,13 @@ Under Emscripten (`EMSDK` set):
 cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 node tools/web_e2e_smoke.mjs            # fast smoke test
-node tools/web_e2e_smoke.mjs --full-e2e # campaign, IDBFS, offline PWA & touch-drag
+node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag & modal checks
+```
+
+Verify or regenerate demo assets:
+
+```text
+python -m tools.demo_assets --verify-only
 ```
 
 ## Attaching external packs
@@ -63,7 +80,7 @@ node tools/web_e2e_smoke.mjs --full-e2e # campaign, IDBFS, offline PWA & touch-d
 Create a local, gitignored `CMakeUserPresets.json` (do not edit the tracked
 `CMakePresets.json`) pointing `MANACLUB_EXTRA_PACKS_DIR` at a sibling directory
 of pack folders (each containing `pack.json`) and setting `MANACLUB_ACTIVE_PACK`
-to the pack ID to load at startup:
+to the startup pack ID:
 
 ```json
 {
@@ -81,18 +98,19 @@ to the pack ID to load at startup:
 }
 ```
 
-Set `MANACLUB_BUNDLE_ONLY_ACTIVE` to `ON` when building a single-pack web
-bundle. See [docs/pack-quickstart.md](docs/pack-quickstart.md) to build your
-first pack and [docs/pack-schema.md](docs/pack-schema.md) for the full format.
+Or pass `--packs-dir <path>` at runtime (or set `MANACLUB_PACKS_DIR`).
+`MANACLUB_BUNDLE_ONLY_ACTIVE` defaults to `ON` on Emscripten (and is enforced
+`ON` for Emscripten Release builds). See [docs/pack-quickstart.md](docs/pack-quickstart.md)
+and [docs/pack-schema.md](docs/pack-schema.md) for details.
 
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — rules and workflow for coding agents
-- [TODO.md](TODO.md) — milestone roadmap
-- [docs/architecture.md](docs/architecture.md) — layering, portrait layout, and MTG expansion scope
+- [TODO.md](TODO.md) — milestone roadmap (through Milestone 10 P1)
+- [docs/architecture.md](docs/architecture.md) — layering, 18 portrait screens, Save v8 / Resume v3, and MTG expansion ladder
 - [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to creating, validating, and balancing a pack
-- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema and validation rules for packs
-- [docs/deployment.md](docs/deployment.md) — Cloudflare Workers PWA deployment, headers, and release gates
+- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v3.5+, quests/bounties/achievements/rivals, cosmetics, cubes, rooms)
+- [docs/deployment.md](docs/deployment.md) — strict-CSP Cloudflare Workers PWA deployment, release gates, and real-device mobile QA checklist
 
 ## Licence
 

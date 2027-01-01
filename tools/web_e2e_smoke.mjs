@@ -1062,6 +1062,9 @@ function buildCanvasMetrics(raw) {
   const duelBottomBarY = 454 + eh;
   const duelHandTopY = duelBannerBottomY + 2;
   const duelHandCenterY = duelHandTopY + Math.max(0, duelBottomBarY - duelHandTopY) * 0.5;
+  const duelBottomBarLogical = { x: 0, y: duelBottomBarY, w: LOGICAL_WIDTH, h: 58 };
+  const duelCtrlBtnLogical = { x: 138, y: duelBottomBarY + 9, w: 48, h: 38 };
+  const duelPassBtnLogical = { x: 190, y: duelBottomBarY + 6, w: 92, h: 44 };
 
   return {
     ...raw,
@@ -1073,6 +1076,9 @@ function buildCanvasMetrics(raw) {
     logicalRectToCss,
     duelHandCenterLogical: { x: LOGICAL_WIDTH * 0.5, y: duelHandCenterY },
     duelDragTargetLogical: { x: LOGICAL_WIDTH * 0.5, y: Math.max(80, duelDragThresholdY - 28) },
+    duelBottomBarLogical,
+    duelCtrlBtnLogical,
+    duelPassBtnLogical,
   };
 }
 
@@ -1835,6 +1841,13 @@ async function inspectInitialCspAndDom(cdp, timeoutMs) {
   };
 }
 
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y;
+}
+
 async function runFullE2eChecks({
   cdp,
   cleanTitlePng,
@@ -1842,6 +1855,8 @@ async function runFullE2eChecks({
   deadline,
   remainingMs,
   runtimeExceptions,
+  consoleErrors,
+  logErrors,
   isCrashed,
   hasHeadersCsp,
   getDocumentCspHeader,
@@ -3103,7 +3118,299 @@ async function runFullE2eChecks({
     }
   }
 
-  // 7. Strict CSP zero violations across initial boot, campaign, reloads, offline PWA, modal, and landscape checks.
+  // 7. #mc-sw-toast safe placement (must stay in top safe zone clear of bottom PASS/CTRL thumb zone).
+  try {
+    const bottomBarCss = metrics.logicalRectToCss(metrics.duelBottomBarLogical);
+    const ctrlBtnCss = metrics.logicalRectToCss(metrics.duelCtrlBtnLogical);
+    const passBtnCss = metrics.logicalRectToCss(metrics.duelPassBtnLogical);
+
+    const toastState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const toast = document.getElementById('mc-sw-toast');
+          const notices = document.getElementById('mc-top-notices');
+          const canvas = document.getElementById('canvas');
+          if (!toast || !notices || !canvas) {
+            return { ok: false, reason: 'missing #mc-sw-toast, #mc-top-notices, or #canvas' };
+          }
+          const prevHidden = toast.hidden;
+          const prevDisabled = toast.disabled;
+          const prevText = toast.textContent;
+          try {
+            toast.disabled = false;
+            if (!toast.textContent || !toast.textContent.trim()) {
+              toast.textContent = 'Update available — Tap to reload';
+            }
+            toast.hidden = false;
+            const tr = toast.getBoundingClientRect();
+            const toastStyle = getComputedStyle(toast);
+            const noticesStyle = getComputedStyle(notices);
+            const hitAt = (rect) => {
+              const el = document.elementFromPoint(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+              return el ? { id: el.id || '', tag: el.tagName.toLowerCase(), inNotices: notices.contains(el), isToast: el === toast || toast.contains(el) } : null;
+            };
+            return {
+              ok: true,
+              insideNotices: notices.contains(toast),
+              innerWidth: window.innerWidth,
+              innerHeight: window.innerHeight,
+              toastRect: { x: tr.left, y: tr.top, width: tr.width, height: tr.height, bottom: tr.bottom, right: tr.right },
+              toastDisplay: toastStyle.display,
+              toastVisibility: toastStyle.visibility,
+              toastPointerEvents: toastStyle.pointerEvents,
+              noticesPointerEvents: noticesStyle.pointerEvents,
+              toastCenterHit: hitAt({ x: tr.left, y: tr.top, width: tr.width, height: tr.height }),
+              ctrlCenterHit: hitAt(${JSON.stringify(ctrlBtnCss)}),
+              passCenterHit: hitAt(${JSON.stringify(passBtnCss)})
+            };
+          } finally {
+            toast.hidden = prevHidden;
+            toast.disabled = prevDisabled;
+            toast.textContent = prevText;
+          }
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { ok: false, reason: 'no evaluation result' };
+
+    const issues = [];
+    if (!toastState.ok) {
+      issues.push(toastState.reason || 'toast probe failed');
+    } else {
+      const tr = toastState.toastRect;
+      if (!toastState.insideNotices) issues.push('#mc-sw-toast not inside #mc-top-notices');
+      if (toastState.toastDisplay === 'none' || toastState.toastVisibility === 'hidden') {
+        issues.push(`toast hidden style (display="${toastState.toastDisplay}", visibility="${toastState.toastVisibility}")`);
+      }
+      if (tr.width <= 0 || tr.height <= 0) {
+        issues.push(`toast empty rect (${Math.round(tr.width)}x${Math.round(tr.height)})`);
+      }
+      if (tr.x < 0 || tr.y < 0 || tr.right > toastState.innerWidth || tr.bottom > toastState.innerHeight) {
+        issues.push(`toast outside viewport ${JSON.stringify(tr)} vs ${toastState.innerWidth}x${toastState.innerHeight}`);
+      }
+      if (tr.bottom > toastState.innerHeight * 0.25) {
+        issues.push(`toast bottom=${Math.round(tr.bottom)}px exceeds top quarter (${Math.round(toastState.innerHeight * 0.25)}px)`);
+      }
+      if (rectsOverlap(tr, bottomBarCss) || tr.bottom >= bottomBarCss.y) {
+        issues.push(`toast bottom=${Math.round(tr.bottom)}px overlaps bottom bar y=${Math.round(bottomBarCss.y)}px`);
+      }
+      if (rectsOverlap(tr, ctrlBtnCss)) {
+        issues.push(`toast overlaps CTRL rect ${JSON.stringify(ctrlBtnCss)}`);
+      }
+      if (rectsOverlap(tr, passBtnCss)) {
+        issues.push(`toast overlaps PASS rect ${JSON.stringify(passBtnCss)}`);
+      }
+      if (toastState.noticesPointerEvents !== 'none') {
+        issues.push(`#mc-top-notices pointer-events="${toastState.noticesPointerEvents}" (expected "none")`);
+      }
+      if (toastState.toastPointerEvents !== 'auto') {
+        issues.push(`#mc-sw-toast pointer-events="${toastState.toastPointerEvents}" (expected "auto")`);
+      }
+      if (!toastState.toastCenterHit || !toastState.toastCenterHit.isToast) {
+        issues.push(`toast center not tappable (${JSON.stringify(toastState.toastCenterHit)})`);
+      }
+      if (!toastState.ctrlCenterHit || toastState.ctrlCenterHit.inNotices) {
+        issues.push(`CTRL hit blocked by notices (${JSON.stringify(toastState.ctrlCenterHit)})`);
+      }
+      if (!toastState.passCenterHit || toastState.passCenterHit.inNotices) {
+        issues.push(`PASS hit blocked by notices (${JSON.stringify(toastState.passCenterHit)})`);
+      }
+    }
+
+    record(
+      '#mc-sw-toast safe placement',
+      issues.length === 0,
+      issues.length === 0
+        ? `top=${Math.round(toastState.toastRect.y)}..${Math.round(toastState.toastRect.bottom)}px, bottomBarY=${Math.round(bottomBarCss.y)}px (gap=${Math.round(bottomBarCss.y - toastState.toastRect.bottom)}px), CTRL/PASS unobstructed`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('#mc-sw-toast safe placement', false, err?.message || String(err));
+  }
+
+  // 8. Lifecycle visibilitychange (hidden -> visible) & lightweight beforeunload checkpointing without console errors.
+  try {
+    await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
+    const preExceptions = runtimeExceptions.length;
+    const preConsoleErrors = consoleErrors.length;
+    const preLogErrors = logErrors.length;
+    const preDb = await readIdbfsState(cdp, remainingMs());
+
+    const lifecycleResult = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(async () => {
+          const waitSettled = async (ms) => {
+            await new Promise((resolve) => setTimeout(resolve, ms));
+            const ref = globalThis.__labradorIdbfsSync;
+            if (ref && ref.promise && typeof ref.promise.then === 'function') {
+              await Promise.race([ref.promise, new Promise((resolve) => setTimeout(resolve, 2000))]);
+            }
+          };
+          const hasFs = typeof FS !== 'undefined' && typeof FS.syncfs === 'function';
+          const hasIdbfs = (() => {
+            try {
+              if (!hasFs || typeof IDBFS === 'undefined' || typeof FS.analyzePath !== 'function') {
+                return false;
+              }
+              const analysis = FS.analyzePath('/save');
+              const node = analysis && analysis.object;
+              return Boolean(node && node.mount && node.mount.type === IDBFS);
+            } catch (_err) {
+              return false;
+            }
+          })();
+
+          let syncCalls = 0;
+          let syncPopulateTrue = 0;
+          let activeSpyCallbacks = 0;
+          let spyWaiters = [];
+          const origSyncfs = hasFs ? FS.syncfs : null;
+          const ownVisDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+          const waitSpyCallbacks = () => {
+            if (activeSpyCallbacks === 0) return Promise.resolve();
+            return Promise.race([
+              new Promise((resolve) => { spyWaiters.push(resolve); }),
+              new Promise((resolve) => setTimeout(resolve, 2000))
+            ]);
+          };
+
+          if (hasFs) {
+            FS.syncfs = function (populate, callback) {
+              syncCalls += 1;
+              if (populate) syncPopulateTrue += 1;
+              activeSpyCallbacks += 1;
+              const wrappedCb = function () {
+                activeSpyCallbacks = Math.max(0, activeSpyCallbacks - 1);
+                if (activeSpyCallbacks === 0 && spyWaiters.length > 0) {
+                  const waiters = spyWaiters.splice(0);
+                  for (const w of waiters) w();
+                }
+                if (typeof callback === 'function') {
+                  return callback.apply(this, arguments);
+                }
+                return undefined;
+              };
+              return origSyncfs.call(this, populate, wrappedCb);
+            };
+          }
+
+          try {
+            Object.defineProperty(document, 'visibilityState', {
+              configurable: true,
+              get: () => 'hidden'
+            });
+            const beforeHiddenCalls = syncCalls;
+            const stateBeforeHidden = globalThis.__labradorIdbfsSync;
+            const hadPendingBeforeHidden = Boolean(stateBeforeHidden && stateBeforeHidden.pending);
+            document.dispatchEvent(new Event('visibilitychange'));
+            await waitSettled(120);
+            await waitSpyCallbacks();
+            const hiddenSyncCalls = syncCalls - beforeHiddenCalls;
+            const stateAfterHidden = globalThis.__labradorIdbfsSync;
+            const hiddenSetPending = !hadPendingBeforeHidden && Boolean(stateAfterHidden && stateAfterHidden.pending);
+
+            if (ownVisDesc) {
+              Object.defineProperty(document, 'visibilityState', ownVisDesc);
+            } else {
+              delete document.visibilityState;
+            }
+            const restoredVisibilityState = document.visibilityState;
+            document.dispatchEvent(new Event('visibilitychange'));
+            await waitSettled(80);
+
+            const beforeBuCalls = syncCalls;
+            const stateBeforeBu = globalThis.__labradorIdbfsSync;
+            const hadPendingBeforeBu = Boolean(stateBeforeBu && stateBeforeBu.pending);
+            const buEvent = new Event('beforeunload', { cancelable: true });
+            window.dispatchEvent(buEvent);
+            const beforeUnloadPrevented = buEvent.defaultPrevented;
+            await waitSettled(120);
+            await waitSpyCallbacks();
+            const beforeUnloadSyncCalls = syncCalls - beforeBuCalls;
+            const stateAfterBu = globalThis.__labradorIdbfsSync;
+            const beforeUnloadSetPending = !hadPendingBeforeBu && Boolean(stateAfterBu && stateAfterBu.pending);
+
+            return {
+              hasIdbfs,
+              syncCalls,
+              syncPopulateTrue,
+              hiddenSyncCalls,
+              hiddenSetPending,
+              beforeUnloadSyncCalls,
+              beforeUnloadSetPending,
+              beforeUnloadPrevented,
+              restoredVisibilityState
+            };
+          } finally {
+            if (hasFs) {
+              FS.syncfs = origSyncfs;
+            }
+            if (ownVisDesc) {
+              Object.defineProperty(document, 'visibilityState', ownVisDesc);
+            } else {
+              delete document.visibilityState;
+            }
+          }
+        })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || {};
+
+    await awaitIdbfsSync(cdp, Math.min(3000, remainingMs()));
+    const postDb = await readIdbfsState(cdp, remainingMs());
+    const newExceptions = runtimeExceptions.length - preExceptions;
+    const newConsoleErrors = consoleErrors.length - preConsoleErrors;
+    const newLogErrors = logErrors.length - preLogErrors;
+
+    const preHasSave = preDb.keys.some((k) => /\/save_[^/]+\.json$/.test(k) && Boolean(preDb.jsonByKey[k]));
+    const preHasResume = preDb.keys.some((k) => /\/resume_[^/]+\.json$/.test(k) && Boolean(preDb.jsonByKey[k]));
+    const postHasSave = postDb.keys.some((k) => /\/save_[^/]+\.json$/.test(k) && Boolean(postDb.jsonByKey[k]));
+    const postHasResume = postDb.keys.some((k) => /\/resume_[^/]+\.json$/.test(k) && Boolean(postDb.jsonByKey[k]));
+
+    const issues = [];
+    if (isCrashed()) issues.push('target crashed');
+    if (lifecycleResult.restoredVisibilityState !== 'visible') {
+      issues.push(`visibilityState="${lifecycleResult.restoredVisibilityState}"`);
+    }
+    if (lifecycleResult.beforeUnloadPrevented) {
+      issues.push('beforeunload called preventDefault()');
+    }
+    if (lifecycleResult.hasIdbfs) {
+      if (lifecycleResult.hiddenSyncCalls < 1 && !lifecycleResult.hiddenSetPending) {
+        issues.push(`visibilitychange(hidden) did not trigger IDBFS flush (calls=${lifecycleResult.hiddenSyncCalls}, setPending=${lifecycleResult.hiddenSetPending})`);
+      }
+      if (lifecycleResult.beforeUnloadSyncCalls < 1 && !lifecycleResult.beforeUnloadSetPending) {
+        issues.push(`beforeunload did not trigger IDBFS flush (calls=${lifecycleResult.beforeUnloadSyncCalls}, setPending=${lifecycleResult.beforeUnloadSetPending})`);
+      }
+      if (lifecycleResult.syncPopulateTrue > 0) {
+        issues.push(`unexpected syncfs(true) calls=${lifecycleResult.syncPopulateTrue}`);
+      }
+    }
+    if (postDb.error) issues.push(`post-lifecycle IDBFS error: ${postDb.error}`);
+    if (preHasSave && !postHasSave) issues.push('save_*.json missing after lifecycle events');
+    if (preHasResume && !postHasResume) issues.push('resume_*.json missing after lifecycle events');
+    if (newExceptions > 0) issues.push(`exceptions=${newExceptions} [${runtimeExceptions.slice(preExceptions, preExceptions + 2).join('; ')}]`);
+    if (newConsoleErrors > 0) issues.push(`consoleErrors=${newConsoleErrors} [${consoleErrors.slice(preConsoleErrors, preConsoleErrors + 2).join('; ')}]`);
+    if (newLogErrors > 0) issues.push(`logErrors=${newLogErrors} [${logErrors.slice(preLogErrors, preLogErrors + 2).join('; ')}]`);
+
+    record(
+      'Lifecycle visibilitychange flush',
+      issues.length === 0,
+      issues.length === 0
+        ? `hasIdbfs=${lifecycleResult.hasIdbfs}, hiddenSync=${lifecycleResult.hiddenSyncCalls}, beforeUnloadSync=${lifecycleResult.beforeUnloadSyncCalls}, prevented=false, save=${postHasSave}, resume=${postHasResume}, 0 errors`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('Lifecycle visibilitychange flush', false, err?.message || String(err));
+  }
+
+  // 9. Strict CSP zero violations across initial boot, campaign, reloads, offline PWA, modal, landscape, toast, and lifecycle checks.
   await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
   const cspViolations = getCspViolations();
   const cspConsoleIssues = getCspConsoleIssues();
@@ -3480,6 +3787,8 @@ async function run() {
         deadline,
         remainingMs,
         runtimeExceptions,
+        consoleErrors,
+        logErrors,
         isCrashed: () => targetCrashed,
         hasHeadersCsp,
         getDocumentCspHeader: () => documentCspHeader,

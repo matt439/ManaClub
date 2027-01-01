@@ -12,13 +12,17 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
 - **Rich Club RPG loop (Save v8, Resume v3):** 18 portrait screens covering
   walkable clubs with Fast-Travel Map, recurring rivals & side-missions,
   Knockout Cup (with Modifier Cups), Phantom & Keeper Limited Draft/Sealed
-  (with curated cubes), 12-slot decks with 15-card sideboards & `MC2:` share
-  codes, Crafting Shards/Salvage, rotating shop deals, cosmetics & foil
-  upgrades, bounties & achievements, and Lethal Duel Puzzles with progressive
-  hints & 24-step undo.
+  (with curated cubes), 12-slot decks with 15-card sideboards, Pre-Duel
+  Sideboard Swap in Skirmish & `MC2:` share codes, Crafting Shards/Salvage,
+  rotating shop deals (`purchased_shop_deals`), cosmetics & targeted foil
+  upgrades, bounties, quests, achievements, recurring rival arcs, optional
+  `casual_assist` (AI tier step-down + campaign defeat consolation Coins +
+  Coach Hint), and Lethal Duel Puzzles with progressive hints & 24-step undo.
 - **Data-driven content packs:** this repository ships only the original `demo`
-  pack (**175 cards [171 collectible, 4 tokens], 25 decks, 6 clubs / 16 NPCs, 7
-  boosters, and 26 verified Lethal Duel Puzzles**). External packs attach via
+  pack (**180 cards [176 collectible, 4 tokens], 25 decks, 6 clubs / 16 NPCs, 9
+  boosters, 29 verified Lethal Duel Puzzles, 5 quests, 5 bounties, 5 pack
+  achievements, 1 rival arc [3 stages], 11 cosmetics, and 1 singleton cube
+  [120 cards]**). External packs attach via
   gitignored `CMakeUserPresets.json`, `--packs-dir`, `MANACLUB_PACKS_DIR`, or
   user/executable `packs/` folders with zero C++ changes.
 - **Headless deterministic rules & tooling:** `rules/` and `world/` have zero
@@ -106,7 +110,7 @@ and [docs/pack-schema.md](docs/pack-schema.md) for details.
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — rules and workflow for coding agents
-- [TODO.md](TODO.md) — milestone roadmap (through Milestone 10 P1)
+- [TODO.md](TODO.md) — milestone roadmap (through Milestone 10 P1 & follow-ups)
 - [docs/architecture.md](docs/architecture.md) — layering, 18 portrait screens, Save v8 / Resume v3, and MTG expansion ladder
 - [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to creating, validating, and balancing a pack
 - [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v3.5+, quests/bounties/achievements/rivals, cosmetics, cubes, rooms)

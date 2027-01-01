@@ -170,6 +170,8 @@ try {
     $swHashInputs = @(
         (Join-Path $repoRoot "game/web/sw.js"),
         (Join-Path $AssetsDir "index.html"),
+        (Join-Path $AssetsDir "shell.css"),
+        (Join-Path $AssetsDir "shell.js"),
         (Join-Path $AssetsDir "ManaClub.js"),
         (Join-Path $AssetsDir "ManaClub.wasm"),
         (Join-Path $AssetsDir "ManaClub.data"),

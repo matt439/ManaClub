@@ -5,6 +5,7 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
+#include "game/states/deck_builder_state.h"
 #include "game/ui_theme.h"
 #include "world/campaign.h"
 #include "world/limited.h"
@@ -49,12 +50,11 @@ namespace manaclub::game
 			pool,
 		};
 
-		enum class TypeFilter : std::uint8_t
+		enum class DeckSortMode : std::uint8_t
 		{
-			all,
-			creature,
-			spell,
-			land,
+			mana_cost,
+			color,
+			rarity,
 		};
 
 		struct LandTileLayout
@@ -94,9 +94,14 @@ namespace manaclub::game
 		void remove_card_from_deck(const std::string& card_id);
 		void apply_auto_build();
 		void confirm_deck_and_enter_gauntlet();
+		void enter_between_round_edit_deck();
 		void set_deck_list_mode(DeckListMode mode);
-		void set_color_filter(std::optional<rules::ManaColor> color);
-		void cycle_type_filter();
+		void clear_color_filter();
+		void toggle_color_bit(std::uint8_t bit);
+		void toggle_mv_bucket(int bucket);
+		void cycle_sort_mode();
+		void open_filter_sheet();
+		CardFilterSheetOptions filter_sheet_options() const noexcept;
 
 		// Gauntlet helpers
 		void launch_current_round();
@@ -187,12 +192,12 @@ namespace manaclub::game
 		std::vector<LandTileLayout> land_tiles_;
 		std::vector<std::string> filtered_card_ids_;
 		DeckListMode deck_mode_ = DeckListMode::pool;
-		std::optional<rules::ManaColor> color_filter_;
-		TypeFilter type_filter_ = TypeFilter::all;
+		DeckSortMode sort_mode_ = DeckSortMode::mana_cost;
+		CardFilterState filter_{};
+		CardFilterSheet filter_sheet_;
 		std::size_t deck_page_ = 0;
 		world::LimitedDeckValidationResult validation_;
 		world::DeckStats deck_stats_;
-		std::array<int, 6> curve_buckets_{};
 		int total_deck_cards_ = 0;
 
 		// Overlays / modals
@@ -208,9 +213,12 @@ namespace manaclub::game
 
 		// Unified nav focus cursors
 		int launcher_focus_ = 0; // 0=sealed, 1=draft, 2=back
+		int deck_focus_zone_ = 2; // 0=curve bars(0..6), 1=SORT/FILT(0..1), 2=list rows
+		std::size_t deck_curve_focus_ = 0;
+		int deck_bar_focus_ = 0; // 0=SORT, 1=FILT
 		std::size_t deck_cursor_row_ = 0;
-		int gauntlet_focus_ = 0; // 0=action, 1=prize/drop, 2=back
-		int stats_modal_focus_ = 0; // 0=auto-build, 1=close
+		int gauntlet_focus_ = 0; // !finished: 0=action,1=edit,2=drop,3=back; finished: 0=new,(1=prize),last=back
+		int stats_modal_focus_ = 0; // 0=auto-build, 1=close, 2..8=MV bars 0..6+
 		int abandon_modal_focus_ = 0; // 0=keep, 1=drop
 	};
 }

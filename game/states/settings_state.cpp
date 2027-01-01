@@ -181,10 +181,24 @@ namespace manaclub::game
 	{
 		this->confirm_reset_ = false;
 		this->modal_focus_ = 1;
+		this->confirm_import_ = false;
+		this->import_modal_focus_ = 1;
+		this->pending_import_save_.reset();
+		this->import_message_.clear();
 		this->focus_index_ = 0;
 		this->focus_pulse_ = 0.0f;
 		this->session_->stop_rumble();
 		this->refresh_view();
+		this->surface_session_warning();
+	}
+
+	void SettingsState::surface_session_warning()
+	{
+		const std::string warning = this->session_->take_warning();
+		if (!warning.empty())
+		{
+			this->show_toast(warning, false, 3.6f);
+		}
 	}
 
 	void SettingsState::refresh_view()
@@ -314,9 +328,37 @@ namespace manaclub::game
 				break;
 			}
 		}
-		const std::size_t next_idx = (current_idx + 1) % packs.size();
+		std::size_t next_idx = packs.size();
+		for (std::size_t step = 1; step < packs.size(); ++step)
+		{
+			const std::size_t candidate = (current_idx + step) % packs.size();
+			if (packs[candidate].valid)
+			{
+				next_idx = candidate;
+				break;
+			}
+		}
+		if (next_idx >= packs.size())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("No other valid pack available", true, 2.8f);
+			return;
+		}
 		this->session_->stop_rumble();
-		this->session_->switch_pack(packs[next_idx].id);
+		try
+		{
+			this->session_->switch_pack(packs[next_idx].id);
+		}
+		catch (const std::exception& err)
+		{
+			const std::string warning = this->session_->take_warning();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				warning.empty() ? std::string(err.what()) : warning,
+				true,
+				3.4f);
+			return;
+		}
 		this->allow_reset_save_ = this->session_->has_existing_save;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		if (this->on_reset_save_)
@@ -389,20 +431,70 @@ namespace manaclub::game
 				return;
 			}
 			world::sanitize_save(imported, this->session_->pack);
-			this->session_->save = std::move(imported);
-			set_colorblind_mode(this->session_->save.colorblind_mode);
-			this->session_->persist_save();
-			this->allow_reset_save_ = this->session_->has_existing_save;
-			this->session_->apply_audio_settings();
-			this->session_->sync_post_fx();
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->show_toast("Save imported successfully!", false, 2.8f);
+			this->open_import_confirm_modal(std::move(imported));
 		}
 		catch (const std::exception& err)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast(std::string("Import error: ") + err.what(), true, 3.4f);
 		}
+	}
+
+	void SettingsState::open_import_confirm_modal(world::CampaignSave imported)
+	{
+		std::string summary =
+			"Incoming: " + std::to_string(imported.wins) + "W-" +
+			std::to_string(imported.losses) + "L";
+		if (imported.draws > 0)
+		{
+			summary += "-" + std::to_string(imported.draws) + "D";
+		}
+		summary += "\nBadges: " +
+			std::to_string(imported.earned_badge_club_ids.size()) + "/" +
+			std::to_string(this->session_->pack.clubs.size());
+		summary += "\n" + this->session_->pack.currency_name + ": " +
+			std::to_string(imported.currency);
+		if (this->session_->has_existing_save)
+		{
+			summary += "\nReplaces current save.";
+		}
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->import_message_ = resources->wrap_text(
+			this->session_->mono_font,
+			summary,
+			214.0f);
+		this->pending_import_save_ = std::move(imported);
+		this->import_modal_focus_ = 1; // default CANCEL
+		this->confirm_reset_ = false;
+		this->confirm_import_ = true;
+	}
+
+	void SettingsState::confirm_import_save()
+	{
+		if (!this->pending_import_save_.has_value())
+		{
+			this->confirm_import_ = false;
+			return;
+		}
+		this->session_->save = std::move(*this->pending_import_save_);
+		this->pending_import_save_.reset();
+		this->confirm_import_ = false;
+		set_colorblind_mode(this->session_->save.colorblind_mode);
+		this->session_->persist_save();
+		this->allow_reset_save_ = this->session_->has_existing_save;
+		this->session_->apply_audio_settings();
+		this->session_->sync_post_fx();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->show_toast("Save imported successfully!", false, 2.8f);
+	}
+
+	void SettingsState::cancel_import_save()
+	{
+		this->pending_import_save_.reset();
+		this->confirm_import_ = false;
+		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->show_toast("Save import cancelled", false, 2.0f);
 	}
 
 	void SettingsState::open_reset_modal()
@@ -412,6 +504,8 @@ namespace manaclub::game
 			this->session_->mono_font,
 			"All badges, cards, custom decks, and coins for this pack will be deleted.",
 			214.0f);
+		this->confirm_import_ = false;
+		this->pending_import_save_.reset();
 		this->confirm_reset_ = true;
 	}
 
@@ -461,14 +555,55 @@ namespace manaclub::game
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			this->session_->stop_rumble();
-			this->session_->audio.play_sfx(SfxId::ui_back);
-			if (this->confirm_reset_)
+			if (this->confirm_import_)
 			{
+				this->cancel_import_save();
+			}
+			else if (this->confirm_reset_)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_reset_ = false;
 			}
 			else
 			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
+			}
+			return;
+		}
+
+		if (this->confirm_import_)
+		{
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->import_modal_focus_ = 1 - this->import_modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				if (this->import_modal_focus_ == 0)
+				{
+					this->confirm_import_save();
+				}
+				else
+				{
+					this->cancel_import_save();
+				}
+				return;
+			}
+			if (!ptr.tap_released)
+			{
+				return;
+			}
+			if (contains(modal_confirm_btn, ptr.pos))
+			{
+				this->confirm_import_save();
+			}
+			else if (contains(modal_cancel_btn, ptr.pos) || !contains(modal_panel, ptr.pos))
+			{
+				this->cancel_import_save();
 			}
 			return;
 		}
@@ -668,6 +803,7 @@ namespace manaclub::game
 	void SettingsState::on_window_size_changed(int, int)
 	{
 		this->refresh_view();
+		this->session_->sync_post_fx();
 	}
 
 	void SettingsState::draw(labrador::Renderer& renderer) const
@@ -846,7 +982,7 @@ namespace manaclub::game
 		draw_button(list, resources, session.mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true, false, true);
 
 		const bool show_focus = session.last_ui_input().show_focus_ring();
-		if (show_focus && !this->confirm_reset_)
+		if (show_focus && !this->confirm_reset_ && !this->confirm_import_)
 		{
 			const std::vector<SettingsFocusItem> items =
 				build_focus_items(has_pack_switcher, this->allow_reset_save_);
@@ -913,6 +1049,48 @@ namespace manaclub::game
 				draw_focus_ring(
 					list,
 					this->modal_focus_ == 0 ? modal_confirm_btn : modal_cancel_btn,
+					palette,
+					this->focus_pulse_);
+			}
+		}
+
+		// Two-step Save Import confirmation modal
+		if (this->confirm_import_)
+		{
+			const bool overwriting = session.has_existing_save;
+			const labrador::Colour modal_accent = overwriting ? palette.danger : palette.accent;
+			list.draw_rect(
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+				labrador::Colour::black.premultiplied(0.78f));
+			draw_panel(list, modal_panel, modal_accent, palette.panel, 2.5f);
+			draw_centered_text(
+				list, resources, session.mono_font,
+				labrador::RectangleF(modal_panel.x, modal_panel.y + 14.0f, modal_panel.width, 22.0f),
+				overwriting ? "OVERWRITE SAVE?" : "IMPORT SAVE?", modal_accent);
+			draw_panel(
+				list,
+				labrador::RectangleF(modal_panel.x + 12.0f, modal_panel.y + 42.0f,
+					modal_panel.width - 24.0f, 82.0f),
+				palette.border, palette.panel_alt, 1.0f);
+			draw_ui_text(
+				list,
+				session.mono_font,
+				this->import_message_,
+				labrador::Vector2F(modal_panel.x + 20.0f, modal_panel.y + 52.0f),
+				palette.text);
+
+			draw_panel(list, modal_confirm_btn, palette.text, modal_accent, 1.5f);
+			draw_centered_text(
+				list, resources, session.mono_font, modal_confirm_btn,
+				"IMPORT", contrasting_ink(modal_accent));
+			draw_button(
+				list, resources, session.mono_font, modal_cancel_btn,
+				"CANCEL", palette);
+			if (show_focus)
+			{
+				draw_focus_ring(
+					list,
+					this->import_modal_focus_ == 0 ? modal_confirm_btn : modal_cancel_btn,
 					palette,
 					this->focus_pulse_);
 			}

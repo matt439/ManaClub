@@ -27,13 +27,21 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
+		struct PendingTournamentReturn
+		{
+			world::TournamentBracket bracket;
+			rules::DuelModifier cup_modifier = rules::DuelModifier::none;
+		};
+
 		void refresh_view();
 		void refresh_resume_state();
+		void surface_session_warning();
 		void show_toast(const std::string& text, float duration = 2.4f);
 		void resume_saved_session();
 		void discard_saved_session();
 		void cycle_pack();
 		void open_overwrite_modal();
+		void open_discard_resume_modal();
 		void enter_starter_picker();
 		void enter_club_hall();
 		void enter_tutorial();
@@ -49,9 +57,14 @@ namespace manaclub::game
 
 		bool confirm_overwrite_ = false;
 		int modal_focus_ = 1; // 0 = START NEW, 1 = CANCEL
+		bool confirm_discard_resume_ = false;
+		int discard_modal_focus_ = 1; // 0 = DISCARD, 1 = CANCEL
 		std::size_t focus_index_ = 0;
 		std::string overwrite_message_;
+		std::string discard_resume_message_;
 		std::optional<ResumeSnapshot> resume_snapshot_;
+		std::optional<world::LimitedRunState> pending_limited_return_;
+		std::optional<PendingTournamentReturn> pending_tournament_return_;
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;

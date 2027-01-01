@@ -22,15 +22,23 @@ namespace manaclub::game
 
 		constexpr float card_x = 12.0f;
 		constexpr float card_w = 264.0f;
-		constexpr float card_h = 92.0f;
-		constexpr float card_gap = 8.0f;
-		constexpr float cards_top_y = 108.0f;
+		constexpr float card_h = 84.0f;
+		constexpr float card_gap = 6.0f;
+		constexpr float cards_top_y = 104.0f;
 
 		const labrador::RectangleF header_rect(10.0f, 8.0f, 268.0f, 54.0f);
 		const labrador::RectangleF reroll_banner_rect(12.0f, 68.0f, 264.0f, 30.0f);
-		const labrador::RectangleF toast_rect(12.0f, 416.0f, 264.0f, 26.0f);
-		const labrador::RectangleF hint_rect(12.0f, 422.0f, 264.0f, 16.0f);
+		const labrador::RectangleF claim_all_btn(186.0f, 71.0f, 86.0f, 24.0f);
+		const labrador::RectangleF streak_meter_rect(12.0f, 374.0f, 264.0f, 40.0f);
+		const labrador::RectangleF toast_rect(12.0f, 418.0f, 264.0f, 26.0f);
+		const labrador::RectangleF hint_rect(12.0f, 424.0f, 264.0f, 16.0f);
 		const labrador::RectangleF back_btn(12.0f, 456.0f, 264.0f, 42.0f);
+
+		bool is_bounty_claimable(const world::ActiveBounty& bounty) noexcept
+		{
+			const int target = std::max(1, bounty.target_value);
+			return bounty.completed || bounty.progress >= target;
+		}
 
 		labrador::RectangleF bounty_card_rect(std::size_t slot) noexcept
 		{
@@ -41,9 +49,9 @@ namespace manaclub::game
 				card_h);
 		}
 
-		labrador::RectangleF reroll_button_rect(const labrador::RectangleF& card) noexcept
+		labrador::RectangleF action_button_rect(const labrador::RectangleF& card) noexcept
 		{
-			return labrador::RectangleF(card.x + card.width - 112.0f, card.y + 53.0f, 102.0f, 28.0f);
+			return labrador::RectangleF(card.x + card.width - 112.0f, card.y + 48.0f, 102.0f, 28.0f);
 		}
 
 		labrador::Colour bounty_accent_colour(
@@ -72,6 +80,12 @@ namespace manaclub::game
 				return pal.mana_colors[3];
 			case world::BountyKind::use_cycling_or_flashback:
 				return pal.mana_colors[1];
+			case world::BountyKind::win_cup_round:
+				return pal.accent;
+			case world::BountyKind::play_limited_match:
+				return pal.mana_colors[4];
+			case world::BountyKind::win_rematch:
+				return pal.danger;
 			}
 			return pal.accent;
 		}
@@ -214,17 +228,74 @@ namespace manaclub::game
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
+	void BountyBoardState::claim_slot(std::size_t slot_index)
+	{
+		world::CampaignSave& save = this->session_->save;
+		if (slot_index >= save.active_bounties.size())
+		{
+			return;
+		}
+		const world::BountyClaimResult res = world::claim_bounty(save, slot_index);
+		if (!res.claimed)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::bounty_complete);
+		std::string message = "Claimed +" + std::to_string(res.total_reward_currency);
+		if (res.milestone_bonus_currency > 0)
+		{
+			message += " (+" + std::to_string(res.milestone_bonus_currency) + " streak!)";
+		}
+		else
+		{
+			message += " " + this->session_->pack.currency_name + "!";
+		}
+		this->show_toast(std::move(message), true);
+	}
+
+	void BountyBoardState::claim_all()
+	{
+		world::CampaignSave& save = this->session_->save;
+		const world::BountyClaimResult res = world::claim_completed_bounties(save);
+		if (!res.claimed)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		this->session_->persist_save();
+		this->session_->audio.play_sfx(SfxId::bounty_complete);
+		std::string message = "Claimed " + std::to_string(res.claimed_count) +
+			": +" + std::to_string(res.total_reward_currency);
+		if (res.milestone_bonus_currency > 0)
+		{
+			message += " (+" + std::to_string(res.milestone_bonus_currency) + " streak!)";
+		}
+		else
+		{
+			message += " " + this->session_->pack.currency_name + "!";
+		}
+		this->show_toast(std::move(message), true);
+	}
+
 	void BountyBoardState::reroll_slot(std::size_t slot_index)
 	{
 		world::CampaignSave& save = this->session_->save;
+		if (slot_index >= save.active_bounties.size())
+		{
+			return;
+		}
+		if (is_bounty_claimable(save.active_bounties[slot_index]))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->show_toast("Claim completed bounty first", false);
+			return;
+		}
 		if (!save.bounty_reroll_available)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->show_toast("Play a duel to unlock reroll", false);
-			return;
-		}
-		if (slot_index >= save.active_bounties.size())
-		{
 			return;
 		}
 		const bool rerolled = world::reroll_bounty(
@@ -277,10 +348,9 @@ namespace manaclub::game
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
 		bool back_requested = ui.is_pressed(UiNavAction::cancel);
-		bool reroll_requested =
-			kb.pressed(labrador::Key::r) ||
-			ui.is_pressed(UiNavAction::confirm) ||
-			ui.is_pressed(UiNavAction::alt_x);
+		bool confirm_requested = ui.is_pressed(UiNavAction::confirm);
+		bool claim_all_requested = kb.pressed(labrador::Key::c) || ui.is_pressed(UiNavAction::alt_y);
+		bool reroll_requested = kb.pressed(labrador::Key::r) || ui.is_pressed(UiNavAction::alt_x);
 		int sel_delta = 0;
 
 		if (ui.is_pressed(UiNavAction::up))
@@ -310,12 +380,18 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 
+		const int claimable_count = world::claimable_bounty_count(this->session_->save.active_bounties);
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		if (ptr.tap_released)
 		{
 			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 			{
 				back_requested = true;
+			}
+			else if (claimable_count >= 2 && contains(claim_all_btn, ptr.pos))
+			{
+				this->claim_all();
+				return;
 			}
 			else
 			{
@@ -325,11 +401,18 @@ namespace manaclub::game
 				for (std::size_t i = 0; i < visible_count; ++i)
 				{
 					const labrador::RectangleF card = bounty_card_rect(i);
-					const labrador::RectangleF reroll_rect = reroll_button_rect(card);
-					if (contains(reroll_rect, ptr.pos))
+					const labrador::RectangleF action_rect = action_button_rect(card);
+					if (contains(action_rect, ptr.pos))
 					{
 						this->selected_slot_ = i;
-						this->reroll_slot(i);
+						if (is_bounty_claimable(this->session_->save.active_bounties[i]))
+						{
+							this->claim_slot(i);
+						}
+						else
+						{
+							this->reroll_slot(i);
+						}
 						return;
 					}
 					if (contains(card, ptr.pos))
@@ -355,6 +438,24 @@ namespace manaclub::game
 		if (sel_delta != 0)
 		{
 			this->step_selection(sel_delta);
+			return;
+		}
+		if (claim_all_requested && claimable_count > 0)
+		{
+			this->claim_all();
+			return;
+		}
+		if (confirm_requested)
+		{
+			if (this->selected_slot_ < this->session_->save.active_bounties.size() &&
+				is_bounty_claimable(this->session_->save.active_bounties[this->selected_slot_]))
+			{
+				this->claim_slot(this->selected_slot_);
+			}
+			else
+			{
+				this->reroll_slot(this->selected_slot_);
+			}
 			return;
 		}
 		if (reroll_requested)
@@ -411,21 +512,59 @@ namespace manaclub::game
 			"LIFETIME COMPLETED: " + std::to_string(std::max(0, save.bounties_completed)),
 			save.bounties_completed > 0 ? pal.success : pal.text);
 
-		// Reroll availability status note.
+		// Status banner: claim-all shortcut when 2+ bounties are ready, else reroll status.
+		const int claimable_count = world::claimable_bounty_count(save.active_bounties);
 		const bool reroll_ready = save.bounty_reroll_available;
 		draw_panel(
 			list,
 			reroll_banner_rect,
-			reroll_ready ? pal.accent : pal.border,
+			claimable_count > 0 ? pal.success : (reroll_ready ? pal.accent : pal.border),
 			pal.panel_alt,
 			1.5f);
-		draw_centered_text(
-			list,
-			resources,
-			small_font,
-			reroll_banner_rect,
-			reroll_ready ? "1 FREE REROLL READY" : "Play a duel to unlock reroll",
-			reroll_ready ? pal.accent : pal.text_muted);
+		if (claimable_count >= 2)
+		{
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				labrador::RectangleF(
+					reroll_banner_rect.x + 6.0f,
+					reroll_banner_rect.y,
+					166.0f,
+					reroll_banner_rect.height),
+				std::to_string(claimable_count) + " READY TO CLAIM!",
+				pal.success);
+			draw_button(
+				list,
+				resources,
+				small_font,
+				claim_all_btn,
+				"CLAIM ALL",
+				pal,
+				true,
+				false,
+				true);
+		}
+		else if (claimable_count == 1)
+		{
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				reroll_banner_rect,
+				"1 BOUNTY READY - TAP CLAIM!",
+				pal.success);
+		}
+		else
+		{
+			draw_centered_text(
+				list,
+				resources,
+				small_font,
+				reroll_banner_rect,
+				reroll_ready ? "1 FREE REROLL READY" : "Play a duel to unlock reroll",
+				reroll_ready ? pal.accent : pal.text_muted);
+		}
 
 		// Active bounty cards (3 slots).
 		const std::size_t visible_count = std::min(
@@ -437,7 +576,7 @@ namespace manaclub::game
 			const bool selected = (i == this->selected_slot_);
 			const int target = std::max(1, bounty.target_value);
 			const int progress = std::clamp(bounty.progress, 0, target);
-			const bool completed = bounty.completed || (progress >= target);
+			const bool completed = is_bounty_claimable(bounty);
 
 			const labrador::RectangleF card = bounty_card_rect(i);
 			const labrador::Colour accent = bounty_accent_colour(bounty.kind, pal);
@@ -452,7 +591,7 @@ namespace manaclub::game
 				completed ? pal.success : accent);
 
 			// Row 1: Slot index pill + bounty objective label + optional DONE badge.
-			const labrador::RectangleF slot_pill(card.x + 10.0f, card.y + 7.0f, 24.0f, 16.0f);
+			const labrador::RectangleF slot_pill(card.x + 10.0f, card.y + 6.0f, 24.0f, 16.0f);
 			draw_panel(list, slot_pill, selected ? pal.accent : accent, pal.bg, 1.0f);
 			draw_centered_text(
 				list,
@@ -470,14 +609,14 @@ namespace manaclub::game
 				list,
 				small_font,
 				truncate_text(resources, small_font, label, label_max_w),
-				labrador::Vector2F(card.x + 40.0f, card.y + 9.0f),
+				labrador::Vector2F(card.x + 40.0f, card.y + 8.0f),
 				completed ? pal.success : pal.text);
 
 			if (completed)
 			{
 				const labrador::RectangleF done_badge(
 					card.x + card.width - 62.0f,
-					card.y + 7.0f,
+					card.y + 6.0f,
 					52.0f,
 					16.0f);
 				draw_panel(list, done_badge, pal.success, pal.panel_alt, 1.0f);
@@ -500,7 +639,7 @@ namespace manaclub::game
 			}
 
 			// Row 2: Progress bar (progress / target_value) + numeric readout.
-			const labrador::RectangleF bar_bg(card.x + 10.0f, card.y + 32.0f, 174.0f, 12.0f);
+			const labrador::RectangleF bar_bg(card.x + 10.0f, card.y + 29.0f, 174.0f, 12.0f);
 			draw_panel(list, bar_bg, pal.border, pal.bg, 1.0f);
 			if (progress > 0)
 			{
@@ -528,12 +667,12 @@ namespace manaclub::game
 				list,
 				resources,
 				small_font,
-				labrador::RectangleF(card.x + 188.0f, card.y + 30.0f, 66.0f, 16.0f),
+				labrador::RectangleF(card.x + 188.0f, card.y + 27.0f, 66.0f, 16.0f),
 				prog_text,
 				completed ? pal.success : pal.text);
 
-			// Row 3: Reward currency badge + 1-tap REROLL button.
-			const labrador::RectangleF reward_badge(card.x + 10.0f, card.y + 55.0f, 128.0f, 24.0f);
+			// Row 3: Reward currency badge + 1-tap CLAIM (when completed) or REROLL button.
+			const labrador::RectangleF reward_badge(card.x + 10.0f, card.y + 50.0f, 128.0f, 24.0f);
 			const labrador::Colour reward_col = completed ? pal.success : pal.accent;
 			draw_panel(list, reward_badge, reward_col, pal.bg, 1.0f);
 			const std::string reward_text = format_reward_label(
@@ -544,21 +683,112 @@ namespace manaclub::game
 				reward_badge.width - 10.0f);
 			draw_centered_text(list, resources, small_font, reward_badge, reward_text, reward_col);
 
-			const labrador::RectangleF reroll_rect = reroll_button_rect(card);
+			const labrador::RectangleF action_rect = action_button_rect(card);
 			draw_button(
 				list,
 				resources,
 				mono_font,
-				reroll_rect,
-				"REROLL",
+				action_rect,
+				completed ? "CLAIM" : "REROLL",
 				pal,
-				reroll_ready,
+				completed || reroll_ready,
 				false,
-				reroll_ready);
+				completed || reroll_ready);
 
 			if (selected && this->session_->last_ui_input().show_focus_ring())
 			{
 				draw_focus_ring(list, card, pal, this->anim_time_);
+			}
+		}
+
+		// Compact 3/6/10 Bounty Streak Milestone meter anchored above hint_rect.
+		{
+			const labrador::RectangleF meter_panel = offset_rect_y(streak_meter_rect, eh);
+			const int total_streak = std::max(0, save.bounty_streak);
+			const int meter = world::bounty_streak_meter_value(total_streak);
+			const bool at_cap = (meter >= 10);
+			draw_panel(
+				list,
+				meter_panel,
+				at_cap ? pal.success : pal.border,
+				pal.panel,
+				1.5f);
+
+			const std::string streak_left =
+				"STREAK " + std::to_string(total_streak) +
+				" (" + std::to_string(meter) + "/10)";
+			draw_ui_text(
+				list,
+				small_font,
+				streak_left,
+				labrador::Vector2F(std::floor(meter_panel.x + 8.0f), std::floor(meter_panel.y + 4.0f)),
+				at_cap ? pal.success : pal.text);
+
+			std::string next_text = "10/10 HIT!";
+			labrador::Colour next_col = pal.success;
+			for (std::size_t m = 0; m < world::bounty_streak_milestones.size(); ++m)
+			{
+				if (meter < world::bounty_streak_milestones[m])
+				{
+					next_text = "NEXT " + std::to_string(world::bounty_streak_milestones[m]) +
+						": +" + std::to_string(world::bounty_streak_milestone_rewards[m]);
+					next_col = pal.accent;
+					break;
+				}
+			}
+			const float next_w = resources.measure_text(small_font, next_text).x;
+			draw_ui_text(
+				list,
+				small_font,
+				next_text,
+				labrador::Vector2F(
+					std::floor(meter_panel.x + meter_panel.width - 8.0f - next_w),
+					std::floor(meter_panel.y + 4.0f)),
+				next_col);
+
+			const labrador::RectangleF bar_rect(
+				meter_panel.x + 8.0f,
+				meter_panel.y + 17.0f,
+				meter_panel.width - 16.0f,
+				8.0f);
+			draw_panel(list, bar_rect, pal.border, pal.bg, 1.0f);
+			const float inner_w = bar_rect.width - 2.0f;
+			if (meter > 0)
+			{
+				const float fill_w = std::max(
+					2.0f,
+					std::round(inner_w * (static_cast<float>(meter) / 10.0f)));
+				list.draw_rect(
+					labrador::RectangleF(bar_rect.x + 1.0f, bar_rect.y + 1.0f, fill_w, bar_rect.height - 2.0f),
+					at_cap ? pal.success : pal.accent);
+				list.draw_rect(
+					labrador::RectangleF(bar_rect.x + 1.0f, bar_rect.y + 1.0f, fill_w, 2.0f),
+					labrador::Colour::white.premultiplied(0.25f));
+			}
+
+			for (std::size_t m = 0; m < world::bounty_streak_milestones.size(); ++m)
+			{
+				const int step = world::bounty_streak_milestones[m];
+				const int bonus = world::bounty_streak_milestone_rewards[m];
+				const bool reached = (meter >= step);
+				const float raw_mx = bar_rect.x + 1.0f + inner_w * (static_cast<float>(step) / 10.0f);
+				const float mx = std::clamp(std::floor(raw_mx), bar_rect.x + 1.0f, bar_rect.x + bar_rect.width - 2.0f);
+				list.draw_rect(
+					labrador::RectangleF(mx - 1.0f, bar_rect.y - 1.0f, 3.0f, bar_rect.height + 2.0f),
+					reached ? pal.success : pal.text_muted);
+
+				const std::string tick = std::to_string(step) + ":+" + std::to_string(bonus);
+				const float tick_w = resources.measure_text(small_font, tick).x;
+				const float lx = std::clamp(
+					std::floor(mx - tick_w * 0.5f),
+					meter_panel.x + 6.0f,
+					meter_panel.x + meter_panel.width - 6.0f - tick_w);
+				draw_ui_text(
+					list,
+					small_font,
+					tick,
+					labrador::Vector2F(lx, std::floor(meter_panel.y + 27.0f)),
+					reached ? pal.success : pal.text_muted);
 			}
 		}
 
@@ -578,12 +808,15 @@ namespace manaclub::game
 		}
 		else
 		{
+			const char* hint_text = claimable_count > 0
+				? "ENTER: CLAIM  C: CLAIM ALL  ESC: BACK"
+				: "UP/DN: SELECT  R: REROLL  ESC: BACK";
 			draw_centered_text(
 				list,
 				resources,
 				small_font,
 				offset_rect_y(hint_rect, eh),
-				"UP/DN: SELECT  R: REROLL  ESC: BACK",
+				truncate_text(resources, small_font, hint_text, hint_rect.width),
 				pal.text_muted);
 		}
 

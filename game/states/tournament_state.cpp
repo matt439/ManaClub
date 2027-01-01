@@ -3,6 +3,7 @@
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
 #include "engine/render/render_resources.h"
+#include "game/resume_io.h"
 #include "game/states/booster_open_state.h"
 #include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -59,18 +61,55 @@ namespace manaclub::game
 		}
 	}
 
+	TournamentState::TournamentState(
+		std::shared_ptr<GameSession> session,
+		world::TournamentBracket resumed_bracket,
+		rules::DuelModifier cup_modifier)
+		: session_(std::move(session))
+		, has_active_cup_(!resumed_bracket.rounds.empty())
+		, resumed_init_(true)
+		, modifier_cup_enabled_(cup_modifier != rules::DuelModifier::none)
+		, selected_modifier_(
+			cup_modifier != rules::DuelModifier::none
+				? cup_modifier
+				: rules::DuelModifier::pauper)
+		, bracket_(std::move(resumed_bracket))
+	{
+		if (this->session_ == nullptr)
+		{
+			throw std::invalid_argument("TournamentState requires a non-null GameSession.");
+		}
+	}
+
 	void TournamentState::init()
 	{
-		const std::vector<rules::DuelModifier> mods = non_none_modifiers();
-		if (!mods.empty())
-		{
-			this->selected_modifier_ = mods.front();
-		}
 		this->focus_index_ = 0;
+		this->pending_resume_sync_ = false;
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::cup);
-		this->start_new_cup();
+		if (this->resumed_init_ && this->has_active_cup_)
+		{
+			this->resumed_init_ = false;
+			if (this->bracket_.finished)
+			{
+				this->clear_tournament_resume();
+			}
+			else
+			{
+				this->show_toast("Cup resumed", 1.8f);
+			}
+		}
+		else
+		{
+			this->resumed_init_ = false;
+			const std::vector<rules::DuelModifier> mods = non_none_modifiers();
+			if (!mods.empty())
+			{
+				this->selected_modifier_ = mods.front();
+			}
+			this->start_new_cup();
+		}
 	}
 
 	void TournamentState::on_resume()
@@ -78,6 +117,61 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::cup);
+		if (this->pending_resume_sync_)
+		{
+			this->pending_resume_sync_ = false;
+			if (!this->has_active_cup_ || this->bracket_.finished)
+			{
+				this->clear_tournament_resume();
+			}
+			else
+			{
+				this->save_tournament_resume();
+			}
+		}
+	}
+
+	void TournamentState::save_tournament_resume() const
+	{
+		if (this->session_ == nullptr || !this->session_->enable_saves ||
+			!this->has_active_cup_ || this->bracket_.finished)
+		{
+			return;
+		}
+		try
+		{
+			ResumeSnapshot snap;
+			snap.schema_version = current_resume_schema_version;
+			snap.pack_id = this->session_->pack.id;
+			snap.tournament = this->bracket_;
+			snap.cup_modifier = this->active_cup_modifier();
+			this->session_->model.save_resume(snap);
+		}
+		catch (const std::exception&)
+		{
+			// Never interrupt gameplay on transient checkpoint write failures.
+		}
+	}
+
+	void TournamentState::clear_tournament_resume() const
+	{
+		if (this->session_ == nullptr || !this->session_->enable_saves)
+		{
+			return;
+		}
+		try
+		{
+			this->session_->model.clear_resume();
+		}
+		catch (const std::exception&)
+		{
+		}
+	}
+
+	void TournamentState::show_toast(const std::string& text, float duration)
+	{
+		this->toast_text_ = text;
+		this->toast_timer_ = duration;
 	}
 
 	void TournamentState::refresh_view()
@@ -246,16 +340,72 @@ namespace manaclub::game
 		npc.defeat_line = "Good run! Tune your deck and try again.";
 		npc.reward_currency = m.reward_currency;
 
+		std::string player_deck_name;
+		const std::vector<std::string> player_cards =
+			world::resolve_active_player_deck(save, this->session_->pack, &player_deck_name);
+		const world::DeckDef* npc_deck = world::find_deck(this->session_->pack, m.deck_id);
+		const std::vector<std::string> opp_cards =
+			npc_deck != nullptr ? world::expand_deck(*npc_deck) : std::vector<std::string>{};
+		if (player_cards.empty() || opp_cards.empty())
+		{
+			this->show_toast("Unable to start match: empty deck", 2.0f);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			return;
+		}
+
+		const std::uint64_t match_seed = this->session_->next_rng_seed();
+		rules::MatchState match = rules::create_match_with_mulligan(
+			player_cards,
+			opp_cards,
+			match_seed,
+			0,
+			this->session_->pack.max_creature_slots,
+			this->session_->pack.max_support_slots,
+			cup_mod);
+
+		ResumeSnapshot snap;
+		snap.schema_version = current_resume_schema_version;
+		snap.pack_id = this->session_->pack.id;
+		DuelResumeContext ctx;
+		ctx.kind = DuelResumeKind::tournament;
+		ctx.club_id = m.club_id;
+		ctx.npc = npc;
+		ctx.seed = match_seed;
+		ctx.ai_tier = m.ai_tier;
+		ctx.boss_bgm = m.is_final;
+		ctx.rematch_mode = false;
+		ctx.round_index = this->bracket_.current_round;
+		ctx.player_deck_name = player_deck_name;
+		ctx.player_deck_cards = player_cards;
+		ctx.opp_deck_cards = opp_cards;
+		snap.duel_context = std::move(ctx);
+		snap.match_state = std::move(match);
+		snap.tournament = this->bracket_;
+		snap.cup_modifier = cup_mod;
+
+		if (this->session_->enable_saves)
+		{
+			try
+			{
+				this->session_->model.save_resume(snap);
+			}
+			catch (const std::exception&)
+			{
+				// Never interrupt cup launch on transient checkpoint write failures.
+			}
+		}
+
+		this->pending_resume_sync_ = true;
 		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		// DuelState::check_match_finished() invokes on_complete_, then on_telemetry_,
 		// and then calls world::apply_post_duel_progression(...) once with full duel
 		// telemetry so Bounties and Achievements advance cleanly without double-counting.
-		auto duel = std::make_unique<DuelState>(
+		// Using create_resumed preserves snapshot.tournament / snapshot.cup_modifier on
+		// round entry (start_match() would otherwise overwrite the checkpoint immediately).
+		auto duel = DuelState::create_resumed(
 			this->session_,
-			m.club_id,
-			npc,
-			this->session_->next_rng_seed(),
+			std::move(snap),
 			[this, cup_mod](int outcome) -> world::DuelRewardSummary
 			{
 				const world::TournamentRoundSummary res = world::apply_tournament_round_result(
@@ -269,6 +419,15 @@ namespace manaclub::game
 					this->session_->save.modifier_cups_won += 1;
 				}
 				this->session_->persist_save();
+				this->pending_resume_sync_ = true;
+				if (this->bracket_.finished)
+				{
+					this->clear_tournament_resume();
+				}
+				else
+				{
+					this->save_tournament_resume();
+				}
 				if (res.tournament_won_now)
 				{
 					this->session_->audio.play_sfx(SfxId::trophy_fanfare);
@@ -291,12 +450,9 @@ namespace manaclub::game
 				reward.currency_earned = res.currency_earned;
 				reward.bonus_booster_id = res.bonus_booster_id;
 				return reward;
-			},
-			false,
-			m.ai_tier,
-			m.is_final,
-			false,
-			cup_mod);
+			});
+		duel->set_resume_context(DuelResumeKind::tournament, this->bracket_.current_round);
+		duel->set_modifier(cup_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
 		{
 			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
@@ -515,6 +671,7 @@ namespace manaclub::game
 	void TournamentState::on_window_size_changed(int, int)
 	{
 		this->refresh_view();
+		this->session_->sync_post_fx();
 	}
 
 	void TournamentState::draw(labrador::Renderer& renderer) const

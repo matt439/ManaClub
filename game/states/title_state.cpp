@@ -9,11 +9,13 @@
 #include "game/states/limited_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/starter_picker_state.h"
+#include "game/states/tournament_state.h"
 #include "world/campaign.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -137,6 +139,10 @@ namespace manaclub::game
 		}
 		this->confirm_overwrite_ = false;
 		this->modal_focus_ = 1;
+		this->confirm_discard_resume_ = false;
+		this->discard_modal_focus_ = 1;
+		this->pending_limited_return_.reset();
+		this->pending_tournament_return_.reset();
 		this->focus_index_ = 0;
 		this->toast_text_.clear();
 		this->toast_timer_ = 0.0f;
@@ -144,6 +150,7 @@ namespace manaclub::game
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->refresh_view();
 		this->refresh_resume_state();
+		this->surface_session_warning();
 		// Default focus to primary action (Resume > Continue > New Game).
 		const auto items = build_title_focus_items(
 			this->session_->available_packs.size() >= 2,
@@ -164,10 +171,53 @@ namespace manaclub::game
 	void TitleState::on_resume()
 	{
 		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
 		this->session_->stop_rumble();
+		if (this->pending_limited_return_.has_value())
+		{
+			world::LimitedRunState run = std::move(*this->pending_limited_return_);
+			this->pending_limited_return_.reset();
+			this->context()->push(
+				std::make_unique<LimitedState>(this->session_, std::move(run)));
+			return;
+		}
+		if (this->pending_tournament_return_.has_value())
+		{
+			PendingTournamentReturn ret = std::move(*this->pending_tournament_return_);
+			this->pending_tournament_return_.reset();
+			if (this->session_->enable_saves && !ret.bracket.finished)
+			{
+				try
+				{
+					ResumeSnapshot next_snap;
+					next_snap.schema_version = current_resume_schema_version;
+					next_snap.pack_id = this->session_->pack.id;
+					next_snap.tournament = ret.bracket;
+					next_snap.cup_modifier = ret.cup_modifier;
+					this->session_->model.save_resume(next_snap);
+				}
+				catch (const std::exception&)
+				{
+				}
+			}
+			this->context()->push(
+				std::make_unique<TournamentState>(
+					this->session_, std::move(ret.bracket), ret.cup_modifier));
+			return;
+		}
 		this->session_->audio.request_bgm(BgmTrack::club);
 		this->refresh_view();
 		this->refresh_resume_state();
+		this->surface_session_warning();
+	}
+
+	void TitleState::surface_session_warning()
+	{
+		const std::string warning = this->session_->take_warning();
+		if (!warning.empty())
+		{
+			this->show_toast(warning, 3.6f);
+		}
 	}
 
 	void TitleState::show_toast(const std::string& text, float duration)
@@ -191,25 +241,28 @@ namespace manaclub::game
 		}
 		std::string error;
 		std::optional<ResumeSnapshot> loaded =
-			load_resume_snapshot(this->session_->pack, &error);
+			this->session_->model.load_resume(&error);
 		if (loaded.has_value())
 		{
 			this->resume_snapshot_ = std::move(loaded);
-			this->session_->has_resume_snapshot = true;
+			if (!error.empty() &&
+				this->session_->last_warning().find(error) == std::string::npos)
+			{
+				this->session_->model.append_warning(error);
+			}
 			return;
 		}
 		// Corrupt, outdated v1, or mismatched-pack checkpoint: auto-discard cleanly with toast.
-		clear_resume_snapshot(this->session_->pack.id);
-		this->session_->has_resume_snapshot = false;
+		this->session_->model.clear_resume();
 		if (!error.empty())
 		{
-			if (error.find("(v1)") != std::string::npos)
+			const std::string msg = (error.find("(v1)") != std::string::npos)
+				? "Old duel snapshot discarded"
+				: "Saved session discarded (pack changed)";
+			if (this->session_->last_warning().find(msg) == std::string::npos &&
+				this->session_->last_warning().find(error) == std::string::npos)
 			{
-				this->show_toast("Old duel snapshot discarded", 3.0f);
-			}
-			else
-			{
-				this->show_toast("Saved session discarded (pack changed)", 3.0f);
+				this->session_->model.append_warning(msg);
 			}
 		}
 	}
@@ -224,6 +277,9 @@ namespace manaclub::game
 		this->resume_snapshot_.reset();
 		this->session_->has_resume_snapshot = false;
 		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
+		this->pending_limited_return_.reset();
+		this->pending_tournament_return_.reset();
 
 		if (snap.duel_context.has_value() && snap.match_state.has_value())
 		{
@@ -233,12 +289,14 @@ namespace manaclub::game
 			const int npc_reward = snap.duel_context->npc.reward_currency;
 			const bool rematch_mode = snap.duel_context->rematch_mode;
 			const std::optional<world::LimitedRunState> limited_run = snap.limited_run;
+			const std::optional<world::TournamentBracket> tournament = snap.tournament;
+			const rules::DuelModifier cup_modifier = snap.cup_modifier;
 
 			auto duel = DuelState::create_resumed(
 				this->session_,
 				std::move(snap),
-				[this, kind, club_id, npc_id, npc_reward, rematch_mode, limited_run](
-					int outcome) -> world::DuelRewardSummary
+				[this, kind, club_id, npc_id, npc_reward, rematch_mode, limited_run,
+					tournament, cup_modifier](int outcome) -> world::DuelRewardSummary
 				{
 					if (kind == DuelResumeKind::campaign && !club_id.empty())
 					{
@@ -251,6 +309,66 @@ namespace manaclub::game
 							rematch_mode,
 							world::DuelTelemetry{});
 						this->session_->persist_save();
+						return reward;
+					}
+					if (kind == DuelResumeKind::tournament && tournament.has_value())
+					{
+						world::TournamentBracket bracket = *tournament;
+						const world::TournamentRoundSummary res =
+							world::apply_tournament_round_result(
+								this->session_->save,
+								this->session_->pack,
+								bracket,
+								outcome,
+								world::DuelTelemetry{});
+						if (res.tournament_won_now && cup_modifier != rules::DuelModifier::none)
+						{
+							this->session_->save.modifier_cups_won += 1;
+						}
+						this->session_->persist_save();
+						if (this->session_->enable_saves)
+						{
+							try
+							{
+								if (!bracket.finished)
+								{
+									ResumeSnapshot next_snap;
+									next_snap.schema_version = current_resume_schema_version;
+									next_snap.pack_id = this->session_->pack.id;
+									next_snap.tournament = bracket;
+									next_snap.cup_modifier = cup_modifier;
+									this->session_->model.save_resume(next_snap);
+								}
+								else
+								{
+									this->session_->model.clear_resume();
+								}
+							}
+							catch (const std::exception&)
+							{
+							}
+						}
+						if (res.tournament_won_now)
+						{
+							this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+							this->show_toast(
+								(cup_modifier != rules::DuelModifier::none
+									? "MOD CUP CHAMP! +"
+									: "CUP CHAMPION! +") + std::to_string(res.currency_earned),
+								3.0f);
+						}
+						else if (!bracket.finished)
+						{
+							this->pending_tournament_return_ =
+								PendingTournamentReturn{ bracket, cup_modifier };
+						}
+						else if (outcome < 0)
+						{
+							this->show_toast("Eliminated! Start a new cup.", 2.2f);
+						}
+						world::DuelRewardSummary reward;
+						reward.currency_earned = res.currency_earned;
+						reward.bonus_booster_id = res.bonus_booster_id;
 						return reward;
 					}
 					if (kind == DuelResumeKind::limited && limited_run.has_value())
@@ -274,17 +392,34 @@ namespace manaclub::game
 									next_snap.schema_version = current_resume_schema_version;
 									next_snap.pack_id = this->session_->pack.id;
 									next_snap.limited_run = run;
-									save_resume_snapshot(next_snap);
+									this->session_->model.save_resume(next_snap);
 								}
 								else
 								{
-									clear_resume_snapshot(this->session_->pack.id);
+									this->session_->model.clear_resume();
 								}
 							}
-							catch (...)
+							catch (const std::exception&)
 							{
 							}
-							this->session_->refresh_resume_availability();
+						}
+						if (!res.run_finished)
+						{
+							this->pending_limited_return_ = run;
+						}
+						else if (res.run_won_now)
+						{
+							this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+							this->show_toast(
+								"3-0 TROPHY! +" + std::to_string(res.currency_earned),
+								3.0f);
+						}
+						else
+						{
+							this->show_toast(
+								"Run done (" + std::to_string(run.wins) + "-" +
+								std::to_string(run.losses) + ")",
+								2.4f);
 						}
 						world::DuelRewardSummary reward;
 						reward.currency_earned = res.currency_earned;
@@ -332,17 +467,25 @@ namespace manaclub::game
 			this->session_->stop_rumble();
 			this->context()->push(
 				std::make_unique<LimitedState>(this->session_, *snap.limited_run));
+			return;
+		}
+
+		if (snap.tournament.has_value())
+		{
+			this->session_->stop_rumble();
+			this->context()->push(
+				std::make_unique<TournamentState>(
+					this->session_, *snap.tournament, snap.cup_modifier));
 		}
 	}
 
 	void TitleState::discard_saved_session()
 	{
-		if (this->session_->enable_saves)
-		{
-			clear_resume_snapshot(this->session_->pack.id);
-		}
+		this->session_->model.clear_resume();
 		this->resume_snapshot_.reset();
-		this->session_->has_resume_snapshot = false;
+		this->confirm_discard_resume_ = false;
+		this->pending_limited_return_.reset();
+		this->pending_tournament_return_.reset();
 		this->show_toast("Saved session discarded", 1.8f);
 	}
 
@@ -362,19 +505,46 @@ namespace manaclub::game
 				break;
 			}
 		}
-		const std::size_t next_idx = (current_idx + 1) % packs.size();
+		std::size_t next_idx = packs.size();
+		for (std::size_t step = 1; step < packs.size(); ++step)
+		{
+			const std::size_t candidate = (current_idx + step) % packs.size();
+			if (packs[candidate].valid)
+			{
+				next_idx = candidate;
+				break;
+			}
+		}
+		if (next_idx >= packs.size())
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast("No other valid pack available", 2.4f);
+			return;
+		}
 		try
 		{
 			this->session_->switch_pack(packs[next_idx].id);
 			this->confirm_overwrite_ = false;
+			this->confirm_discard_resume_ = false;
 			this->refresh_view();
 			this->refresh_resume_state();
-			this->show_toast("Pack: " + this->session_->pack.display_name, 2.0f);
+			const std::string warning = this->session_->take_warning();
+			if (!warning.empty())
+			{
+				this->show_toast(warning, 3.6f);
+			}
+			else
+			{
+				this->show_toast("Pack: " + this->session_->pack.display_name, 2.0f);
+			}
 		}
-		catch (const std::exception&)
+		catch (const std::exception& err)
 		{
+			const std::string warning = this->session_->take_warning();
 			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->show_toast("Failed to load pack", 2.4f);
+			this->show_toast(
+				warning.empty() ? std::string(err.what()) : warning,
+				3.4f);
 		}
 	}
 
@@ -400,13 +570,54 @@ namespace manaclub::game
 			"Starting a new game replaces your saved campaign progress.",
 			216.0f);
 		this->modal_focus_ = 1;
+		this->confirm_discard_resume_ = false;
 		this->confirm_overwrite_ = true;
+	}
+
+	void TitleState::open_discard_resume_modal()
+	{
+		if (!this->resume_snapshot_.has_value())
+		{
+			return;
+		}
+		const ResumeSnapshot& snap = *this->resume_snapshot_;
+		std::string text = "Discard your saved session? This cannot be undone.";
+		if (snap.duel_context.has_value() && snap.match_state.has_value())
+		{
+			switch (snap.duel_context->kind)
+			{
+			case DuelResumeKind::tournament:
+				text = "Discard saved cup duel and bracket?";
+				break;
+			case DuelResumeKind::limited:
+				text = "Discard saved limited duel and run?";
+				break;
+			case DuelResumeKind::campaign:
+				text = "Discard your saved in-progress duel?";
+				break;
+			}
+		}
+		else if (snap.tournament.has_value())
+		{
+			text = "Discard your saved cup bracket?";
+		}
+		else if (snap.limited_run.has_value())
+		{
+			text = "Discard your saved limited run?";
+		}
+		const labrador::RenderResources* resources = this->app_->render_resources();
+		this->discard_resume_message_ = resources->wrap_text(
+			this->session_->mono_font, text, 216.0f);
+		this->discard_modal_focus_ = 1;
+		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = true;
 	}
 
 	void TitleState::enter_starter_picker()
 	{
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
 		this->context()->transition_to(std::make_unique<StarterPickerState>(this->session_, true));
 	}
 
@@ -414,6 +625,7 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
 		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
 	}
 
@@ -421,6 +633,7 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
 		this->context()->push(DuelState::create_tutorial(this->session_));
 	}
 
@@ -428,12 +641,14 @@ namespace manaclub::game
 	{
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
 		this->context()->push(std::make_unique<SettingsState>(
 			this->session_,
 			this->session_->has_existing_save,
 			[this]()
 			{
 				this->confirm_overwrite_ = false;
+				this->confirm_discard_resume_ = false;
 			}));
 	}
 
@@ -468,10 +683,54 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_overwrite_ = false;
 			}
+			else if (this->confirm_discard_resume_)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->confirm_discard_resume_ = false;
+			}
 			else
 			{
 				this->session_->stop_rumble();
 				this->app_->quit();
+			}
+			return;
+		}
+
+		if (this->confirm_discard_resume_)
+		{
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right) ||
+				ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+			{
+				this->discard_modal_focus_ = 1 - this->discard_modal_focus_;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::confirm))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				if (this->discard_modal_focus_ == 0)
+				{
+					this->discard_saved_session();
+				}
+				else
+				{
+					this->confirm_discard_resume_ = false;
+				}
+				return;
+			}
+			if (!ptr.tap_released)
+			{
+				return;
+			}
+			if (contains(modal_start_btn, ptr.pos))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->discard_saved_session();
+			}
+			else if (contains(modal_cancel_btn, ptr.pos) || !contains(modal_panel, ptr.pos))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->confirm_discard_resume_ = false;
 			}
 			return;
 		}
@@ -564,8 +823,8 @@ namespace manaclub::game
 				this->resume_saved_session();
 				return;
 			case TitleFocusItem::resume_discard:
-				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->discard_saved_session();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->open_discard_resume_modal();
 				return;
 			case TitleFocusItem::cont:
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -622,8 +881,8 @@ namespace manaclub::game
 			}
 			if (contains(offset_rect_y(resume_discard_btn, mid_eh), ptr.pos))
 			{
-				this->session_->audio.play_sfx(SfxId::ui_back);
-				this->discard_saved_session();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->open_discard_resume_modal();
 				return;
 			}
 		}
@@ -668,6 +927,7 @@ namespace manaclub::game
 	void TitleState::on_window_size_changed(int, int)
 	{
 		this->refresh_view();
+		this->session_->sync_post_fx();
 	}
 
 	void TitleState::draw(labrador::Renderer& renderer) const
@@ -847,13 +1107,16 @@ namespace manaclub::game
 				palette.text_muted);
 		}
 
-		// Resume checkpoint banner (mid-duel or mid-Limited run)
+		// Resume checkpoint banner (mid-duel, mid-Cup, or mid-Limited run)
 		if (this->resume_snapshot_.has_value())
 		{
 			const bool has_duel =
 				this->resume_snapshot_->duel_context.has_value() &&
 				this->resume_snapshot_->match_state.has_value();
-			const std::string resume_label = has_duel ? "RESUME DUEL" : "RESUME RUN";
+			const bool has_tournament = this->resume_snapshot_->tournament.has_value();
+			const std::string resume_label = has_duel
+				? "RESUME DUEL"
+				: (has_tournament ? "RESUME CUP" : "RESUME RUN");
 			draw_button(
 				list, resources, session.mono_font, offset_rect_y(resume_btn, mid_eh),
 				resume_label, palette, true, false, true);
@@ -910,7 +1173,7 @@ namespace manaclub::game
 
 		// Overwrite save confirmation modal
 		const bool show_focus = session.last_ui_input().show_focus_ring();
-		if (show_focus && !this->confirm_overwrite_)
+		if (show_focus && !this->confirm_overwrite_ && !this->confirm_discard_resume_)
 		{
 			const auto items = build_title_focus_items(
 				has_pack_switcher,
@@ -967,6 +1230,44 @@ namespace manaclub::game
 				draw_focus_ring(
 					list,
 					this->modal_focus_ == 0 ? modal_start_btn : modal_cancel_btn,
+					palette,
+					this->anim_time_);
+			}
+		}
+
+		if (this->confirm_discard_resume_)
+		{
+			list.draw_rect(
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+				labrador::Colour::black.premultiplied(0.76f));
+			draw_panel(list, modal_panel, palette.danger, palette.panel, 2.5f);
+			draw_centered_text(
+				list, resources, session.title_font,
+				labrador::RectangleF(modal_panel.x, modal_panel.y + 12.0f, modal_panel.width, 26.0f),
+				"DISCARD RESUME?", palette.danger);
+			draw_panel(
+				list,
+				labrador::RectangleF(modal_panel.x + 12.0f, modal_panel.y + 46.0f,
+					modal_panel.width - 24.0f, 64.0f),
+				palette.border, palette.panel_alt, 1.0f);
+			draw_ui_text(
+				list,
+				session.mono_font,
+				this->discard_resume_message_,
+				labrador::Vector2F(modal_panel.x + 20.0f, modal_panel.y + 56.0f),
+				palette.text);
+			draw_panel(list, modal_start_btn, palette.text, palette.danger, 1.5f);
+			draw_centered_text(
+				list, resources, session.mono_font, modal_start_btn,
+				"DISCARD", contrasting_ink(palette.danger));
+			draw_button(
+				list, resources, session.mono_font, modal_cancel_btn,
+				"CANCEL", palette);
+			if (show_focus)
+			{
+				draw_focus_ring(
+					list,
+					this->discard_modal_focus_ == 0 ? modal_start_btn : modal_cancel_btn,
 					palette,
 					this->anim_time_);
 			}

@@ -3826,6 +3826,154 @@ async function runFullE2eChecks({
     record('Lifecycle visibilitychange flush', false, err?.message || String(err));
   }
 
+  // 8b. Pack ZIP import DOM controls, ManaClubBridge hooks, and dragenter/dragleave overlay toggle.
+  try {
+    const preExceptions = runtimeExceptions.length;
+    const preConsoleErrors = consoleErrors.length;
+    const preLogErrors = logErrors.length;
+    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    const preCspViolations = getCspViolations().length;
+    const preCspConsoleIssues = getCspConsoleIssues().length;
+
+    const zipUiState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const zipInput = document.getElementById('mc-zip-input');
+          const overlay = document.getElementById('mc-drop-overlay');
+          const bridge = window.ManaClubBridge;
+          const modalBackdrop = document.getElementById('mc-modal-backdrop');
+          if (!zipInput || !overlay) {
+            return { ok: false, reason: 'missing #mc-zip-input or #mc-drop-overlay' };
+          }
+          const makeDragEvent = (type, relatedTarget = null) => {
+            let ev;
+            try {
+              const dt = new DataTransfer();
+              dt.items.add(new File(['PK'], 'probe.zip', { type: 'application/zip' }));
+              ev = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, relatedTarget });
+            } catch (_err) {
+              ev = new Event(type, { bubbles: true, cancelable: true });
+              Object.defineProperty(ev, 'dataTransfer', {
+                value: { types: ['Files'], files: [], dropEffect: 'none' },
+              });
+              Object.defineProperty(ev, 'relatedTarget', { value: relatedTarget });
+            }
+            return ev;
+          };
+
+          const initialHidden = overlay.hidden;
+          const initialDisplay = getComputedStyle(overlay).display;
+          const modalWasOpen = Boolean(modalBackdrop && !modalBackdrop.hidden);
+          let enterPrevented = false;
+          let afterEnterHidden = true;
+          let afterEnterDisplay = '';
+          let afterLeaveHidden = false;
+          let afterLeaveDisplay = '';
+          try {
+            const enterEv = makeDragEvent('dragenter');
+            window.dispatchEvent(enterEv);
+            enterPrevented = enterEv.defaultPrevented;
+            afterEnterHidden = overlay.hidden;
+            afterEnterDisplay = getComputedStyle(overlay).display;
+
+            const leaveEv = makeDragEvent('dragleave', null);
+            window.dispatchEvent(leaveEv);
+            afterLeaveHidden = overlay.hidden;
+            afterLeaveDisplay = getComputedStyle(overlay).display;
+          } finally {
+            window.dispatchEvent(new Event('blur'));
+          }
+
+          return {
+            ok: true,
+            inputTag: zipInput.tagName.toLowerCase(),
+            inputType: zipInput.getAttribute('type') || '',
+            inputAccept: zipInput.getAttribute('accept') || '',
+            inputHidden: zipInput.hidden,
+            hasRequestImport: Boolean(bridge && typeof bridge.requestImportPackZip === 'function'),
+            hasPollImport: Boolean(bridge && typeof bridge.pollPackZipImport === 'function'),
+            initialPollValue: bridge && typeof bridge.pollPackZipImport === 'function' ? bridge.pollPackZipImport() : undefined,
+            modalWasOpen,
+            initialHidden,
+            initialDisplay,
+            enterPrevented,
+            afterEnterHidden,
+            afterEnterDisplay,
+            afterLeaveHidden,
+            afterLeaveDisplay,
+            finalHidden: overlay.hidden,
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { ok: false, reason: 'no evaluation result' };
+
+    await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
+    const newExceptions = runtimeExceptions.length - preExceptions;
+    const newConsoleErrors = consoleErrors.length - preConsoleErrors;
+    const newLogErrors = logErrors.length - preLogErrors;
+    const newCspViolations = getCspViolations().length - preCspViolations;
+    const newCspConsoleIssues = getCspConsoleIssues().length - preCspConsoleIssues;
+
+    const issues = [];
+    if (!zipUiState.ok) {
+      issues.push(zipUiState.reason || 'zip import UI probe failed');
+    } else {
+      if (zipUiState.inputTag !== 'input' || zipUiState.inputType !== 'file') {
+        issues.push(`#mc-zip-input expected <input type="file">, got <${zipUiState.inputTag} type="${zipUiState.inputType}">`);
+      }
+      if (!zipUiState.inputAccept.toLowerCase().includes('.zip')) {
+        issues.push(`#mc-zip-input accept="${zipUiState.inputAccept}" missing .zip`);
+      }
+      if (!zipUiState.inputHidden) {
+        issues.push('#mc-zip-input should be hidden');
+      }
+      if (!zipUiState.hasRequestImport) {
+        issues.push('window.ManaClubBridge.requestImportPackZip is not a function');
+      }
+      if (!zipUiState.hasPollImport) {
+        issues.push('window.ManaClubBridge.pollPackZipImport is not a function');
+      } else if (zipUiState.initialPollValue !== null) {
+        issues.push(`pollPackZipImport() expected null when empty, got ${JSON.stringify(zipUiState.initialPollValue)}`);
+      }
+      if (zipUiState.modalWasOpen) {
+        issues.push('#mc-modal-backdrop was still open before drag test');
+      }
+      if (!zipUiState.initialHidden || zipUiState.initialDisplay !== 'none') {
+        issues.push(`#mc-drop-overlay initially visible (hidden=${zipUiState.initialHidden}, display="${zipUiState.initialDisplay}")`);
+      }
+      if (!zipUiState.enterPrevented) {
+        issues.push('dragenter did not call preventDefault()');
+      }
+      if (zipUiState.afterEnterHidden || zipUiState.afterEnterDisplay !== 'flex') {
+        issues.push(`dragenter did not show #mc-drop-overlay (hidden=${zipUiState.afterEnterHidden}, display="${zipUiState.afterEnterDisplay}")`);
+      }
+      if (!zipUiState.afterLeaveHidden || zipUiState.afterLeaveDisplay !== 'none') {
+        issues.push(`dragleave did not hide #mc-drop-overlay (hidden=${zipUiState.afterLeaveHidden}, display="${zipUiState.afterLeaveDisplay}")`);
+      }
+      if (!zipUiState.finalHidden) {
+        issues.push('#mc-drop-overlay remained visible after cleanup');
+      }
+    }
+    if (newExceptions > 0) issues.push(`exceptions=${newExceptions} [${runtimeExceptions.slice(preExceptions, preExceptions + 2).join('; ')}]`);
+    if (newConsoleErrors > 0) issues.push(`consoleErrors=${newConsoleErrors} [${consoleErrors.slice(preConsoleErrors, preConsoleErrors + 2).join('; ')}]`);
+    if (newLogErrors > 0) issues.push(`logErrors=${newLogErrors} [${logErrors.slice(preLogErrors, preLogErrors + 2).join('; ')}]`);
+    if (newCspViolations > 0) issues.push(`cspViolations=${newCspViolations}`);
+    if (newCspConsoleIssues > 0) issues.push(`cspConsoleIssues=${newCspConsoleIssues}`);
+
+    record(
+      'Pack ZIP import DOM & drag overlay',
+      issues.length === 0,
+      issues.length === 0
+        ? `#mc-zip-input(accept="${zipUiState.inputAccept}"), bridge hooks ok, dragenter=flex -> dragleave=none, 0 errors/CSP`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('Pack ZIP import DOM & drag overlay', false, err?.message || String(err));
+  }
+
   // 9. Strict CSP zero violations across initial boot, campaign, reloads, offline PWA, modal, landscape, toast, and lifecycle checks.
   await harvestPageCspViolations(cdp, recordCspViolation, remainingMs());
   const cspViolations = getCspViolations();

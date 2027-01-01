@@ -49,6 +49,24 @@ namespace manaclub::game
 	// Returns and clears the most recently pasted text, if any.
 	std::optional<std::string> poll_pasted_text();
 
+	struct PackZipImportEvent
+	{
+		bool ok = false;
+		bool is_staged_dir = false;
+		std::string path;
+		std::string error;
+	};
+
+	// Begins a .zip pack import flow (Web file picker via ManaClubBridge, or
+	// Desktop native GetOpenFileNameW picker with <user_save_directory>/imports/
+	// fallback for non-interactive/non-Windows environments).
+	bool request_import_pack_zip(std::string* out_status = nullptr);
+
+	// Returns and clears the next queued pack ZIP import event (either a
+	// staged IDBFS directory on Web, a selected .zip path on Desktop, or an
+	// error diagnostic).
+	std::optional<PackZipImportEvent> poll_imported_pack_zip();
+
 	// True when the active platform delivers imported/pasted text asynchronously
 	// through an external modal UI (browser builds with window.ManaClubBridge).
 	bool supports_async_modal_transfer() noexcept;

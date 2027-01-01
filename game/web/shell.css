@@ -489,6 +489,48 @@ canvas:focus-visible {
   outline-offset: 2px;
 }
 
+/* Drag-and-drop pack ZIP overlay */
+#mc-drop-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+           max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(12, 16, 26, 0.84);
+  pointer-events: none;
+  z-index: 55;
+}
+
+#mc-drop-overlay[hidden] {
+  display: none;
+}
+
+.mc-drop-card {
+  box-sizing: border-box;
+  max-width: 300px;
+  padding: 22px 24px;
+  border: 2px dashed var(--mc-accent);
+  border-radius: 10px;
+  background: var(--mc-panel);
+  color: var(--mc-text);
+  text-align: center;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+.mc-drop-title {
+  margin: 0 0 6px 0;
+  font: 700 17px/1.25 system-ui, sans-serif;
+  color: var(--mc-accent);
+}
+
+.mc-drop-text {
+  margin: 0;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--mc-muted);
+}
+
 /* Visually hidden live-region text for screen readers */
 .sr-only {
   position: absolute;

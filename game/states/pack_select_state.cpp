@@ -7,8 +7,10 @@
 #include "engine/render/render_resources.h"
 #include "game/json_codec.h"
 #include "game/pack_loader.h"
+#include "game/platform_transfer.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
+#include "game/zip_import.h"
 #include "world/campaign.h"
 
 #include <algorithm>
@@ -473,9 +475,30 @@ namespace manaclub::game
 
 		labrador::RectangleF action_rect(int idx, float eh) noexcept
 		{
-			const float x = (idx % 2 == 0) ? action_left_x : action_right_x;
-			const float y = ((idx / 2 == 0) ? action_row_a_y : action_row_b_y) + eh;
-			return labrador::RectangleF(x, y, action_btn_w, action_btn_h);
+			if (idx == 0)
+			{
+				return labrador::RectangleF(action_left_x, action_row_a_y + eh, action_btn_w, action_btn_h);
+			}
+			if (idx == 1)
+			{
+				return labrador::RectangleF(action_right_x, action_row_a_y + eh, action_btn_w, action_btn_h);
+			}
+			constexpr float row_b_gap = 4.0f;
+			constexpr float row_b_w0 = 87.0f;
+			constexpr float row_b_w1 = 87.0f;
+			constexpr float row_b_w2 = 86.0f;
+			if (idx == 2)
+			{
+				return labrador::RectangleF(action_left_x, action_row_b_y + eh, row_b_w0, action_btn_h);
+			}
+			if (idx == 3)
+			{
+				return labrador::RectangleF(
+					action_left_x + row_b_w0 + row_b_gap, action_row_b_y + eh, row_b_w1, action_btn_h);
+			}
+			return labrador::RectangleF(
+				action_left_x + row_b_w0 + row_b_gap + row_b_w1 + row_b_gap,
+				action_row_b_y + eh, row_b_w2, action_btn_h);
 		}
 
 		labrador::RectangleF detail_panel_rect(float eh) noexcept
@@ -867,6 +890,125 @@ namespace manaclub::game
 		this->close_state();
 	}
 
+	void PackSelectState::import_pack_zip()
+	{
+		std::string status;
+		if (!request_import_pack_zip(&status))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			if (!status.empty())
+			{
+				this->show_toast(status, status != "Pack import canceled.", 3.6f);
+			}
+			return;
+		}
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (!status.empty())
+		{
+			this->show_toast(status, false, 2.2f);
+		}
+	}
+
+	void PackSelectState::poll_pack_zip_import()
+	{
+		const std::optional<PackZipImportEvent> event = poll_imported_pack_zip();
+		if (!event.has_value())
+		{
+			return;
+		}
+		if (!event->ok)
+		{
+			const std::string err = event->error.empty()
+				? std::string("Pack ZIP import failed.")
+				: event->error;
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(err, true, 5.0f);
+			this->session_->show_status_banner(err, 5.5f, true);
+			this->session_->announce_accessibility(err, true);
+			return;
+		}
+
+		std::string packs_root_utf8;
+		try
+		{
+			const std::filesystem::path root = user_packs_root_path();
+			if (root.empty())
+			{
+				throw std::runtime_error("Could not resolve user packs directory.");
+			}
+			std::error_code ec;
+			std::filesystem::create_directories(root, ec);
+			if (ec)
+			{
+				throw std::runtime_error("Could not create user packs directory: " + ec.message());
+			}
+			packs_root_utf8 = labrador::path_to_utf8(root);
+		}
+		catch (const std::exception& err)
+		{
+			const std::string msg = err.what();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(msg, true, 5.0f);
+			this->session_->show_status_banner(msg, 5.5f, true);
+			this->session_->announce_accessibility(msg, true);
+			return;
+		}
+
+		std::vector<std::string> builtin_ids;
+		for (const StagedPackInfo& info : this->session_->available_packs)
+		{
+			if (info.source != "user" && world::is_valid_slug(info.id))
+			{
+				builtin_ids.push_back(info.id);
+			}
+		}
+
+		const ZipImportResult result = event->is_staged_dir
+			? validate_and_commit_staged_pack(event->path, packs_root_utf8, builtin_ids)
+			: import_pack_zip_file(event->path, packs_root_utf8, builtin_ids);
+
+		if (!result.ok)
+		{
+			const std::string err = result.error.empty()
+				? std::string("Pack ZIP validation failed.")
+				: result.error;
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(err, true, 5.0f);
+			this->session_->show_status_banner(err, 5.5f, true);
+			this->session_->announce_accessibility(err, true);
+			return;
+		}
+
+		labrador::sync_user_save_directory();
+		this->session_->refresh_available_packs();
+		this->rebuild_entries(false);
+		for (std::size_t i = 0; i < this->entries_.size(); ++i)
+		{
+			if (this->entries_[i].id == result.pack_id)
+			{
+				this->selected_index_ = i;
+				this->ensure_selected_visible();
+				if (this->entries_[i].source == "user")
+				{
+					break;
+				}
+			}
+		}
+		this->focus_zone_ = FocusZone::list;
+
+		std::string msg = "Installed pack: " + result.pack_id +
+			" (" + std::to_string(result.file_count) +
+			(result.file_count == 1u ? " file)" : " files)");
+		if (!result.warnings.empty())
+		{
+			msg += " [" + std::to_string(result.warnings.size()) + " warn]";
+		}
+		this->session_->clear_status_banner();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->show_toast(msg, false, 3.8f);
+		this->session_->announce_accessibility(msg, false);
+	}
+
 	void PackSelectState::rescan_packs()
 	{
 		try
@@ -976,6 +1118,10 @@ namespace manaclub::game
 		if (this->toast_timer_ > 0.0f)
 		{
 			this->toast_timer_ = std::max(0.0f, this->toast_timer_ - dt);
+		}
+		if (!this->confirm_delete_)
+		{
+			this->poll_pack_zip_import();
 		}
 
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -1103,7 +1249,7 @@ namespace manaclub::game
 				else
 				{
 					this->focus_zone_ = FocusZone::actions;
-					this->action_focus_ = 3;
+					this->action_focus_ = 4;
 				}
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				return;
@@ -1150,9 +1296,29 @@ namespace manaclub::game
 		}
 		else
 		{
-			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			if (ui.is_pressed(UiNavAction::left))
 			{
-				this->action_focus_ ^= 1;
+				if (this->action_focus_ < 2)
+				{
+					this->action_focus_ ^= 1;
+				}
+				else
+				{
+					this->action_focus_ = 2 + ((this->action_focus_ - 2 + 2) % 3);
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::right))
+			{
+				if (this->action_focus_ < 2)
+				{
+					this->action_focus_ ^= 1;
+				}
+				else
+				{
+					this->action_focus_ = 2 + ((this->action_focus_ - 2 + 1) % 3);
+				}
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 				return;
 			}
@@ -1160,7 +1326,7 @@ namespace manaclub::game
 			{
 				if (this->action_focus_ >= 2)
 				{
-					this->action_focus_ -= 2;
+					this->action_focus_ = (this->action_focus_ == 4) ? 1 : 0;
 				}
 				else if (!this->entries_.empty())
 				{
@@ -1177,7 +1343,7 @@ namespace manaclub::game
 			{
 				if (this->action_focus_ < 2)
 				{
-					this->action_focus_ += 2;
+					this->action_focus_ = (this->action_focus_ == 0) ? 2 : 4;
 				}
 				else if (!this->entries_.empty())
 				{
@@ -1192,9 +1358,10 @@ namespace manaclub::game
 				switch (this->action_focus_)
 				{
 				case 0: this->activate_selected(); return;
-				case 1: this->rescan_packs(); return;
-				case 2: this->open_delete_modal(); return;
-				case 3:
+				case 1: this->import_pack_zip(); return;
+				case 2: this->rescan_packs(); return;
+				case 3: this->open_delete_modal(); return;
+				case 4:
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->close_state();
 					return;
@@ -1244,15 +1411,20 @@ namespace manaclub::game
 		}
 		if (contains(action_rect(1, eh), ptr.pos))
 		{
-			this->rescan_packs();
+			this->import_pack_zip();
 			return;
 		}
 		if (contains(action_rect(2, eh), ptr.pos))
 		{
-			this->open_delete_modal();
+			this->rescan_packs();
 			return;
 		}
 		if (contains(action_rect(3, eh), ptr.pos))
+		{
+			this->open_delete_modal();
+			return;
+		}
+		if (contains(action_rect(4, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->close_state();
@@ -1753,7 +1925,7 @@ namespace manaclub::game
 				"Select a pack to inspect details.", palette.text_muted);
 		}
 
-		// Action buttons (2x2 grid)
+		// Action buttons (row A: Activate + Import Zip; row B: Rescan + Delete + Back)
 		const bool can_act = this->can_activate_selected();
 		const bool can_del = this->can_delete_selected();
 		const bool sel_active = this->selected_index_ < this->entries_.size() &&
@@ -1767,9 +1939,12 @@ namespace manaclub::game
 			act_label, palette, can_act, false, can_act);
 		draw_button(
 			list, resources, session.mono_font, action_rect(1, eh),
+			"IMPORT ZIP", palette);
+		draw_button(
+			list, resources, session.mono_font, action_rect(2, eh),
 			"RESCAN", palette);
 
-		const labrador::RectangleF del_rect = action_rect(2, eh);
+		const labrador::RectangleF del_rect = action_rect(3, eh);
 		if (can_del)
 		{
 			draw_panel(list, del_rect, palette.danger, palette.panel, 1.5f);
@@ -1781,7 +1956,7 @@ namespace manaclub::game
 		}
 
 		draw_button(
-			list, resources, session.mono_font, action_rect(3, eh),
+			list, resources, session.mono_font, action_rect(4, eh),
 			"BACK", palette, true, false, !can_act);
 
 		// Focus ring parity

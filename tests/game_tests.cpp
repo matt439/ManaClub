@@ -34,6 +34,7 @@
 #include "game/tutorial_script.h"
 #include "game/ui_input.h"
 #include "game/ui_theme.h"
+#include "game/zip_import.h"
 #include "rules/ai.h"
 #include "rules/card.h"
 #include "rules/catalog.h"
@@ -48,12 +49,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -5761,4 +5764,768 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		CHECK(report.find("[DIAG] sample_one") != std::string::npos);
 		CHECK(report.find("[FATAL] sample_two") != std::string::npos);
 	}
+}
+
+namespace
+{
+	std::uint32_t test_crc32(const std::vector<std::uint8_t>& data)
+	{
+		std::uint32_t crc = 0xFFFFFFFFu;
+		for (const std::uint8_t byte : data)
+		{
+			crc ^= byte;
+			for (int bit = 0; bit < 8; ++bit)
+			{
+				crc = (crc & 1u) != 0u ? ((crc >> 1u) ^ 0xEDB88320u) : (crc >> 1u);
+			}
+		}
+		return crc ^ 0xFFFFFFFFu;
+	}
+
+	std::uint32_t test_adler32(const std::vector<std::uint8_t>& data)
+	{
+		std::uint32_t s1 = 1u;
+		std::uint32_t s2 = 0u;
+		for (const std::uint8_t byte : data)
+		{
+			s1 = (s1 + byte) % 65521u;
+			s2 = (s2 + s1) % 65521u;
+		}
+		return (s2 << 16u) | s1;
+	}
+
+	void append_u16_le(std::vector<std::uint8_t>& out, std::uint16_t v)
+	{
+		out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+	}
+
+	void append_u32_le(std::vector<std::uint8_t>& out, std::uint32_t v)
+	{
+		out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+	}
+
+	void append_u32_be(std::vector<std::uint8_t>& out, std::uint32_t v)
+	{
+		out.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+	}
+
+	// Emits a valid RFC 1951 raw DEFLATE stream using uncompressed stored blocks (BTYPE=00).
+	std::vector<std::uint8_t> deflate_store_raw(const std::vector<std::uint8_t>& data)
+	{
+		std::vector<std::uint8_t> out;
+		std::size_t offset = 0u;
+		do
+		{
+			const std::size_t chunk = std::min<std::size_t>(65535u, data.size() - offset);
+			const bool is_final = (offset + chunk) >= data.size();
+			out.push_back(is_final ? 0x01u : 0x00u);
+			const auto len = static_cast<std::uint16_t>(chunk);
+			const auto nlen = static_cast<std::uint16_t>(~len);
+			append_u16_le(out, len);
+			append_u16_le(out, nlen);
+			out.insert(
+				out.end(),
+				data.begin() + static_cast<std::ptrdiff_t>(offset),
+				data.begin() + static_cast<std::ptrdiff_t>(offset + chunk));
+			offset += chunk;
+		} while (offset < data.size());
+		return out;
+	}
+
+	// Emits a valid RFC 1951 fixed-Huffman DEFLATE stream (BTYPE=01) encoding literal bytes.
+	std::vector<std::uint8_t> deflate_fixed_huffman(const std::vector<std::uint8_t>& data)
+	{
+		std::vector<std::uint8_t> out;
+		std::uint32_t bit_buf = 0u;
+		int bit_count = 0;
+
+		const auto write_bits_lsb = [&](std::uint32_t value, int count)
+		{
+			bit_buf |= (value << static_cast<unsigned>(bit_count));
+			bit_count += count;
+			while (bit_count >= 8)
+			{
+				out.push_back(static_cast<std::uint8_t>(bit_buf & 0xFFu));
+				bit_buf >>= 8u;
+				bit_count -= 8;
+			}
+		};
+
+		const auto write_huff_msb = [&](std::uint32_t code, int length)
+		{
+			for (int i = length - 1; i >= 0; --i)
+			{
+				write_bits_lsb((code >> static_cast<unsigned>(i)) & 1u, 1);
+			}
+		};
+
+		// BFINAL=1 (1 bit), BTYPE=01 fixed Huffman (2 bits, LSB-first).
+		write_bits_lsb(1u, 1);
+		write_bits_lsb(1u, 2);
+
+		for (const std::uint8_t byte : data)
+		{
+			if (byte <= 143u)
+			{
+				write_huff_msb(0x30u + byte, 8);
+			}
+			else
+			{
+				write_huff_msb(0x190u + (byte - 144u), 9);
+			}
+		}
+		// End-of-block symbol 256 -> 7 zero bits.
+		write_huff_msb(0u, 7);
+
+		if (bit_count > 0)
+		{
+			out.push_back(static_cast<std::uint8_t>(bit_buf & 0xFFu));
+		}
+		return out;
+	}
+
+	void append_png_chunk(
+		std::vector<std::uint8_t>& out,
+		const char type[4],
+		const std::vector<std::uint8_t>& payload)
+	{
+		append_u32_be(out, static_cast<std::uint32_t>(payload.size()));
+		std::vector<std::uint8_t> crc_input;
+		crc_input.reserve(4u + payload.size());
+		crc_input.insert(crc_input.end(), type, type + 4);
+		crc_input.insert(crc_input.end(), payload.begin(), payload.end());
+		out.insert(out.end(), crc_input.begin(), crc_input.end());
+		append_u32_be(out, test_crc32(crc_input));
+	}
+
+	std::vector<std::uint8_t> make_rgba_png(
+		std::uint32_t width,
+		std::uint32_t height,
+		const std::vector<std::uint8_t>& rgba_pixels)
+	{
+		std::vector<std::uint8_t> png = { 137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u };
+
+		std::vector<std::uint8_t> ihdr;
+		append_u32_be(ihdr, width);
+		append_u32_be(ihdr, height);
+		ihdr.push_back(8u); // bit depth
+		ihdr.push_back(6u); // RGBA
+		ihdr.push_back(0u); // compression
+		ihdr.push_back(0u); // filter
+		ihdr.push_back(0u); // interlace
+		append_png_chunk(png, "IHDR", ihdr);
+
+		const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
+		std::vector<std::uint8_t> scanlines;
+		scanlines.reserve((row_bytes + 1u) * static_cast<std::size_t>(height));
+		for (std::uint32_t y = 0u; y < height; ++y)
+		{
+			scanlines.push_back(0u); // filter type: None
+			const std::size_t row_off = static_cast<std::size_t>(y) * row_bytes;
+			scanlines.insert(
+				scanlines.end(),
+				rgba_pixels.begin() + static_cast<std::ptrdiff_t>(row_off),
+				rgba_pixels.begin() + static_cast<std::ptrdiff_t>(row_off + row_bytes));
+		}
+
+		std::vector<std::uint8_t> zlib_data;
+		zlib_data.push_back(0x78u);
+		zlib_data.push_back(0x01u);
+		const std::vector<std::uint8_t> deflated = deflate_store_raw(scanlines);
+		zlib_data.insert(zlib_data.end(), deflated.begin(), deflated.end());
+		append_u32_be(zlib_data, test_adler32(scanlines));
+		append_png_chunk(png, "IDAT", zlib_data);
+
+		append_png_chunk(png, "IEND", {});
+		return png;
+	}
+
+	std::vector<std::uint8_t> to_bytes(const std::string& text)
+	{
+		return std::vector<std::uint8_t>(text.begin(), text.end());
+	}
+
+	struct ZipTestEntry
+	{
+		std::string name;
+		std::vector<std::uint8_t> data;
+		std::uint16_t method = 0u; // 0 = STORE, 8 = DEFLATE
+		std::uint16_t flags = 0u;
+		std::uint16_t version_made_by = 0x0314u;
+		std::uint32_t external_attr = (0x8000u << 16u);
+		std::optional<std::uint32_t> crc_override;
+		std::vector<std::uint8_t> cd_extra;
+	};
+
+	std::vector<std::uint8_t> build_zip_archive(const std::vector<ZipTestEntry>& entries)
+	{
+		struct WrittenMeta
+		{
+			std::uint32_t local_offset = 0u;
+			std::uint32_t crc = 0u;
+			std::uint32_t comp_size = 0u;
+			std::uint32_t uncomp_size = 0u;
+		};
+
+		std::vector<std::uint8_t> zip;
+		std::vector<WrittenMeta> metas;
+		metas.reserve(entries.size());
+
+		for (const ZipTestEntry& e : entries)
+		{
+			const std::vector<std::uint8_t> payload =
+				(e.method == 8u) ? deflate_fixed_huffman(e.data) : e.data;
+			const std::uint32_t crc = e.crc_override.has_value()
+				? *e.crc_override
+				: (e.data.empty() ? 0u : test_crc32(e.data));
+
+			WrittenMeta meta;
+			meta.local_offset = static_cast<std::uint32_t>(zip.size());
+			meta.crc = crc;
+			meta.comp_size = static_cast<std::uint32_t>(payload.size());
+			meta.uncomp_size = static_cast<std::uint32_t>(e.data.size());
+			metas.push_back(meta);
+
+			// Local file header (30 bytes + filename).
+			append_u32_le(zip, 0x04034b50u);
+			append_u16_le(zip, 20u);
+			append_u16_le(zip, e.flags);
+			append_u16_le(zip, e.method);
+			append_u16_le(zip, 0u); // mod time
+			append_u16_le(zip, 0u); // mod date
+			append_u32_le(zip, meta.crc);
+			append_u32_le(zip, meta.comp_size);
+			append_u32_le(zip, meta.uncomp_size);
+			append_u16_le(zip, static_cast<std::uint16_t>(e.name.size()));
+			append_u16_le(zip, 0u); // extra len
+			zip.insert(zip.end(), e.name.begin(), e.name.end());
+			zip.insert(zip.end(), payload.begin(), payload.end());
+		}
+
+		const std::uint32_t cd_offset = static_cast<std::uint32_t>(zip.size());
+		for (std::size_t i = 0u; i < entries.size(); ++i)
+		{
+			const ZipTestEntry& e = entries[i];
+			const WrittenMeta& meta = metas[i];
+			append_u32_le(zip, 0x02014b50u);
+			append_u16_le(zip, e.version_made_by);
+			append_u16_le(zip, 20u); // version needed
+			append_u16_le(zip, e.flags);
+			append_u16_le(zip, e.method);
+			append_u16_le(zip, 0u); // mod time
+			append_u16_le(zip, 0u); // mod date
+			append_u32_le(zip, meta.crc);
+			append_u32_le(zip, meta.comp_size);
+			append_u32_le(zip, meta.uncomp_size);
+			append_u16_le(zip, static_cast<std::uint16_t>(e.name.size()));
+			append_u16_le(zip, static_cast<std::uint16_t>(e.cd_extra.size()));
+			append_u16_le(zip, 0u); // comment len
+			append_u16_le(zip, 0u); // disk start
+			append_u16_le(zip, 0u); // internal attr
+			append_u32_le(zip, e.external_attr);
+			append_u32_le(zip, meta.local_offset);
+			zip.insert(zip.end(), e.name.begin(), e.name.end());
+			zip.insert(zip.end(), e.cd_extra.begin(), e.cd_extra.end());
+		}
+
+		const std::uint32_t cd_size = static_cast<std::uint32_t>(zip.size()) - cd_offset;
+		append_u32_le(zip, 0x06054b50u);
+		append_u16_le(zip, 0u); // disk num
+		append_u16_le(zip, 0u); // cd disk
+		append_u16_le(zip, static_cast<std::uint16_t>(entries.size()));
+		append_u16_le(zip, static_cast<std::uint16_t>(entries.size()));
+		append_u32_le(zip, cd_size);
+		append_u32_le(zip, cd_offset);
+		append_u16_le(zip, 0u); // comment len
+		return zip;
+	}
+
+	std::vector<ZipTestEntry> make_minimal_pack_entries(
+		const std::string& pack_id,
+		const std::string& display_name,
+		const std::string& prefix = "",
+		bool deflate_some = false)
+	{
+		const std::string pack_json =
+			R"({
+  "schema_version": 1,
+  "id": ")" + pack_id + R"(",
+  "display_name": ")" + display_name + R"(",
+  "currency_name": "Coins",
+  "min_deck_size": 12,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_ember"]
+})";
+		const std::string palette_json = R"({
+  "name": "Ember Slate 256",
+  "max_colors": 256,
+  "bg_hex": "141824",
+  "panel_hex": "22293b",
+  "border_hex": "687a9c",
+  "accent_hex": "f2c14e",
+  "text_hex": "f4f1ea"
+})";
+		const std::string cards_json = R"({
+  "cards": [
+    {
+      "id": "mp_mountain",
+      "name": "Ash Ridge",
+      "cost": "",
+      "type": "land",
+      "rarity": "common",
+      "subtypes": ["Basic", "Mountain"],
+      "produces": "R",
+      "rules_text": "Tap: Add R."
+    },
+    {
+      "id": "mp_scout",
+      "name": "Cinder Runner",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Scout"],
+      "power": 2,
+      "toughness": 1,
+      "keywords": ["haste"],
+      "rules_text": "Haste."
+    },
+    {
+      "id": "mp_spark",
+      "name": "Ember Bolt",
+      "cost": "R",
+      "type": "instant",
+      "rarity": "uncommon",
+      "effect": { "kind": "deal_damage", "amount": 2, "target": "any" },
+      "rules_text": "Deal 2 damage to any target."
+    },
+    {
+      "id": "mp_drake",
+      "name": "Ridgewing Drake",
+      "cost": "3R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Drake"],
+      "power": 4,
+      "toughness": 3,
+      "keywords": ["flying"],
+      "rules_text": "Flying."
+    }
+  ]
+})";
+		const std::string decks_json = R"({
+  "decks": [
+    {
+      "id": "starter_ember",
+      "name": "Ember Starter",
+      "archetype_tag": "Aggro",
+      "difficulty_tag": "Easy",
+      "summary": "Fast hasty attackers backed by direct burn.",
+      "cards": [
+        { "card_id": "mp_mountain", "count": 5 },
+        { "card_id": "mp_scout", "count": 4 },
+        { "card_id": "mp_spark", "count": 2 },
+        { "card_id": "mp_drake", "count": 1 }
+      ]
+    }
+  ]
+})";
+		const std::string clubs_json = R"({
+  "clubs": [
+    {
+      "id": "ember_club",
+      "name": "Ember Hall",
+      "badge_name": "Ember Badge",
+      "required_badges": 0,
+      "is_champion": true,
+      "npcs": [
+        {
+          "id": "ember_lead",
+          "name": "Kira",
+          "title": "Club Captain",
+          "role": "champion",
+          "deck_id": "starter_ember",
+          "greeting": "Ready for a quick match?",
+          "victory_line": "Sharp play!",
+          "defeat_line": "Rematch anytime.",
+          "reward_currency": 50
+        }
+      ]
+    }
+  ]
+})";
+
+		const std::uint16_t alt_method = deflate_some ? 8u : 0u;
+		return {
+			ZipTestEntry{ prefix + "pack.json", to_bytes(pack_json), alt_method },
+			ZipTestEntry{ prefix + "palette.json", to_bytes(palette_json), 0u },
+			ZipTestEntry{ prefix + "cards.json", to_bytes(cards_json), alt_method },
+			ZipTestEntry{ prefix + "decks.json", to_bytes(decks_json), 0u },
+			ZipTestEntry{ prefix + "clubs.json", to_bytes(clubs_json), alt_method },
+		};
+	}
+
+	bool has_dot_temp_dirs(const std::filesystem::path& packs_root)
+	{
+		std::error_code ec;
+		if (!std::filesystem::exists(packs_root, ec) || ec)
+		{
+			return false;
+		}
+		for (const auto& entry : std::filesystem::directory_iterator(packs_root, ec))
+		{
+			const std::string name = labrador::path_to_utf8(entry.path().filename());
+			if (name.rfind(".staging_", 0u) == 0u || name.rfind(".old_", 0u) == 0u)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	struct TempDirGuard
+	{
+		std::filesystem::path dir;
+		explicit TempDirGuard(const std::string& label)
+			: dir(std::filesystem::temp_directory_path() / label)
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(this->dir, ec);
+			std::filesystem::create_directories(this->dir, ec);
+		}
+		~TempDirGuard()
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(this->dir, ec);
+		}
+	};
+}
+
+TEST_CASE("zip_import path safety and extension allowlist helpers")
+{
+	std::string norm;
+	CHECK(game::is_safe_pack_relative_path("pack.json", &norm));
+	CHECK(norm == "pack.json");
+	CHECK(game::is_safe_pack_relative_path("art\\cards\\hero.png", &norm));
+	CHECK(norm == "art/cards/hero.png");
+
+	CHECK_FALSE(game::is_safe_pack_relative_path(""));
+	CHECK_FALSE(game::is_safe_pack_relative_path("../evil.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a/../../b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a\\..\\b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("/abs.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("\\abs.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("C:evil.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("pack.json:ads"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("CON"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("sub/lpt1.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("dir/"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a//b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("a/./b.json"));
+	CHECK_FALSE(game::is_safe_pack_relative_path("bad.json."));
+	CHECK_FALSE(game::is_safe_pack_relative_path(std::string("bad\x01.json", 9)));
+
+	CHECK(game::is_allowed_pack_extension("pack.json"));
+	CHECK(game::is_allowed_pack_extension("art/ICON.PNG"));
+	CHECK(game::is_allowed_pack_extension("audio/Theme.Ogg"));
+	CHECK_FALSE(game::is_allowed_pack_extension("tool.exe"));
+	CHECK_FALSE(game::is_allowed_pack_extension("script.js"));
+	CHECK_FALSE(game::is_allowed_pack_extension("page.html"));
+	CHECK_FALSE(game::is_allowed_pack_extension("notes.txt"));
+	CHECK_FALSE(game::is_allowed_pack_extension("README"));
+	CHECK_FALSE(game::is_allowed_pack_extension(".json"));
+}
+
+TEST_CASE("zip_import extracts valid root and wrapped packs with STORE, DEFLATE, and 256-color PNG")
+{
+	TempDirGuard tmp("manaclub_zip_valid_test");
+	const std::filesystem::path packs_root = tmp.dir / "packs";
+	const std::string packs_root_utf8 = labrador::path_to_utf8(packs_root);
+
+	SUBCASE("root pack.json with mixed STORE/DEFLATE and <=256-color PNG commits cleanly")
+	{
+		std::vector<ZipTestEntry> entries =
+			make_minimal_pack_entries("zip_root_pack", "Zip Root Pack", "", true);
+		const std::vector<std::uint8_t> two_color_rgba = {
+			20u, 24u, 36u, 255u,
+			242u, 193u, 78u, 255u,
+			242u, 193u, 78u, 255u,
+			20u, 24u, 36u, 255u,
+		};
+		entries.push_back(ZipTestEntry{
+			"art/tiny.png", make_rgba_png(2u, 2u, two_color_rgba), 8u });
+
+		const std::vector<std::uint8_t> archive = build_zip_archive(entries);
+		const game::ZipImportResult res =
+			game::import_pack_zip_bytes(archive, packs_root_utf8);
+		INFO(res.error);
+		REQUIRE(res.ok);
+		CHECK(res.pack_id == "zip_root_pack");
+		CHECK(res.file_count == 6u);
+		CHECK(std::filesystem::exists(packs_root / "zip_root_pack" / "pack.json"));
+		CHECK(std::filesystem::exists(packs_root / "zip_root_pack" / "art" / "tiny.png"));
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
+
+	SUBCASE("single top-level wrapper folder is stripped cleanly and import_pack_zip_file succeeds")
+	{
+		std::vector<ZipTestEntry> entries;
+		entries.push_back(ZipTestEntry{
+			"my_wrapper/", {}, 0u, 0u, 0x0314u, (0x4000u << 16u) });
+		const std::vector<ZipTestEntry> pack_entries =
+			make_minimal_pack_entries("zip_wrap_pack", "Zip Wrap Pack", "my_wrapper/", true);
+		entries.insert(entries.end(), pack_entries.begin(), pack_entries.end());
+
+		const std::filesystem::path zip_path = tmp.dir / "wrapped.zip";
+		{
+			const std::vector<std::uint8_t> archive = build_zip_archive(entries);
+			std::ofstream out(zip_path, std::ios::binary | std::ios::trunc);
+			out.write(
+				reinterpret_cast<const char*>(archive.data()),
+				static_cast<std::streamsize>(archive.size()));
+		}
+
+		const game::ZipImportResult res =
+			game::import_pack_zip_file(labrador::path_to_utf8(zip_path), packs_root_utf8);
+		INFO(res.error);
+		REQUIRE(res.ok);
+		CHECK(res.pack_id == "zip_wrap_pack");
+		CHECK(res.file_count == 5u);
+		CHECK(std::filesystem::exists(packs_root / "zip_wrap_pack" / "pack.json"));
+		CHECK_FALSE(std::filesystem::exists(packs_root / "zip_wrap_pack" / "my_wrapper"));
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
+}
+
+TEST_CASE("zip_import rejects path traversal, disallowed extensions, >256-color PNGs, bad manifests, and demo collisions")
+{
+	TempDirGuard tmp("manaclub_zip_reject_test");
+	const std::filesystem::path packs_root = tmp.dir / "packs";
+	std::error_code ec;
+	std::filesystem::create_directories(packs_root, ec);
+	const std::string packs_root_utf8 = labrador::path_to_utf8(packs_root);
+
+	SUBCASE("path traversal entries rejected with zero files written")
+	{
+		for (const std::string bad_path : { "../evil.json", "/abs.json", "a\\..\\b.json" })
+		{
+			std::vector<ZipTestEntry> entries =
+				make_minimal_pack_entries("trav_pack", "Trav Pack");
+			entries.push_back(ZipTestEntry{ bad_path, to_bytes("{}"), 0u });
+			const game::ZipImportResult res =
+				game::import_pack_zip_bytes(build_zip_archive(entries), packs_root_utf8);
+			CHECK_FALSE(res.ok);
+			CHECK_FALSE(res.error.empty());
+			CHECK(std::filesystem::is_empty(packs_root));
+			CHECK_FALSE(std::filesystem::exists(tmp.dir / "evil.json"));
+		}
+	}
+
+	SUBCASE("disallowed extensions rejected with zero files written")
+	{
+		for (const std::string bad_name : { "payload.exe", "script.js", "page.html", "readme.txt" })
+		{
+			std::vector<ZipTestEntry> entries =
+				make_minimal_pack_entries("ext_pack", "Ext Pack");
+			entries.push_back(ZipTestEntry{ bad_name, to_bytes("data"), 0u });
+			const game::ZipImportResult res =
+				game::import_pack_zip_bytes(build_zip_archive(entries), packs_root_utf8);
+			CHECK_FALSE(res.ok);
+			CHECK(res.error.find("extension") != std::string::npos);
+			CHECK(std::filesystem::is_empty(packs_root));
+		}
+	}
+
+	SUBCASE(">256-color RGBA PNG rejected with rollback and zero leftover staging dirs")
+	{
+		constexpr std::uint32_t dim = 17u; // 289 unique colors > 256
+		std::vector<std::uint8_t> rgba;
+		rgba.reserve(dim * dim * 4u);
+		for (std::uint32_t i = 0u; i < dim * dim; ++i)
+		{
+			rgba.push_back(static_cast<std::uint8_t>(i & 0xFFu));
+			rgba.push_back(static_cast<std::uint8_t>((i >> 8u) & 0xFFu));
+			rgba.push_back(static_cast<std::uint8_t>((i * 37u) & 0xFFu));
+			rgba.push_back(255u);
+		}
+		std::vector<ZipTestEntry> entries =
+			make_minimal_pack_entries("png_overflow", "PNG Overflow");
+		entries.push_back(ZipTestEntry{
+			"art/too_many_colors.png", make_rgba_png(dim, dim, rgba), 0u });
+
+		const game::ZipImportResult res =
+			game::import_pack_zip_bytes(build_zip_archive(entries), packs_root_utf8);
+		CHECK_FALSE(res.ok);
+		CHECK(res.error.find("256-color") != std::string::npos);
+		CHECK_FALSE(std::filesystem::exists(packs_root / "png_overflow"));
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
+
+	SUBCASE("invalid pack.json (unknown key or missing required field) fails with diagnostic error")
+	{
+		std::vector<ZipTestEntry> unknown_entries =
+			make_minimal_pack_entries("bad_manifest_a", "Bad A");
+		unknown_entries[0].data = to_bytes(R"({
+  "schema_version": 1,
+  "id": "bad_manifest_a",
+  "display_name": "Bad A",
+  "currency_name": "Coins",
+  "min_deck_size": 12,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_ember"],
+  "unexpected_key": true
+})");
+		const game::ZipImportResult res_unknown =
+			game::import_pack_zip_bytes(build_zip_archive(unknown_entries), packs_root_utf8);
+		CHECK_FALSE(res_unknown.ok);
+		CHECK(res_unknown.error.find("unexpected_key") != std::string::npos);
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+
+		std::vector<ZipTestEntry> missing_entries =
+			make_minimal_pack_entries("bad_manifest_b", "Bad B");
+		missing_entries[0].data = to_bytes(R"({
+  "schema_version": 1,
+  "id": "bad_manifest_b",
+  "currency_name": "Coins",
+  "min_deck_size": 12,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_ember"]
+})");
+		const game::ZipImportResult res_missing =
+			game::import_pack_zip_bytes(build_zip_archive(missing_entries), packs_root_utf8);
+		CHECK_FALSE(res_missing.ok);
+		CHECK(res_missing.error.find("display_name") != std::string::npos);
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
+
+	SUBCASE("demo and builtin pack ID collisions rejected cleanly")
+	{
+		const auto demo_entries = make_minimal_pack_entries("demo", "Fake Demo");
+		const game::ZipImportResult res_demo =
+			game::import_pack_zip_bytes(build_zip_archive(demo_entries), packs_root_utf8);
+		CHECK_FALSE(res_demo.ok);
+		CHECK(res_demo.error.find("demo") != std::string::npos);
+		CHECK_FALSE(std::filesystem::exists(packs_root / "demo"));
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+
+		const auto builtin_entries = make_minimal_pack_entries("custom_builtin", "Fake Builtin");
+		const game::ZipImportResult res_builtin = game::import_pack_zip_bytes(
+			build_zip_archive(builtin_entries), packs_root_utf8, { "custom_builtin" });
+		CHECK_FALSE(res_builtin.ok);
+		CHECK(res_builtin.error.find("custom_builtin") != std::string::npos);
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
+
+	SUBCASE("archive security guards reject bad CRC, symlinks, encryption, unsupported method, and manifest count")
+	{
+		// CRC-32 mismatch
+		auto bad_crc = make_minimal_pack_entries("crc_pack", "CRC Pack");
+		bad_crc[0].crc_override = 0xDEADBEEFu;
+		const auto res_crc = game::import_pack_zip_bytes(build_zip_archive(bad_crc), packs_root_utf8);
+		CHECK_FALSE(res_crc.ok);
+		CHECK(res_crc.error.find("CRC-32") != std::string::npos);
+
+		// Symlink entry (Unix S_IFLNK)
+		auto sym_entries = make_minimal_pack_entries("sym_pack", "Sym Pack");
+		sym_entries[0].external_attr = (0xA000u << 16u);
+		const auto res_sym = game::import_pack_zip_bytes(build_zip_archive(sym_entries), packs_root_utf8);
+		CHECK_FALSE(res_sym.ok);
+		CHECK(res_sym.error.find("Symlink") != std::string::npos);
+
+		// Encrypted flag
+		auto enc_entries = make_minimal_pack_entries("enc_pack", "Enc Pack");
+		enc_entries[0].flags = 0x0001u;
+		const auto res_enc = game::import_pack_zip_bytes(build_zip_archive(enc_entries), packs_root_utf8);
+		CHECK_FALSE(res_enc.ok);
+		CHECK(res_enc.error.find("Encrypted") != std::string::npos);
+
+		// Unsupported compression method
+		auto method_entries = make_minimal_pack_entries("meth_pack", "Meth Pack");
+		method_entries[0].method = 99u;
+		const auto res_method = game::import_pack_zip_bytes(build_zip_archive(method_entries), packs_root_utf8);
+		CHECK_FALSE(res_method.ok);
+		CHECK(res_method.error.find("Unsupported compression") != std::string::npos);
+
+		// Missing pack.json
+		const std::vector<ZipTestEntry> missing_manifest = {
+			ZipTestEntry{ "palette.json", to_bytes("{}"), 0u },
+		};
+		const auto res_no_manifest =
+			game::import_pack_zip_bytes(build_zip_archive(missing_manifest), packs_root_utf8);
+		CHECK_FALSE(res_no_manifest.ok);
+		CHECK(res_no_manifest.error.find("missing pack.json") != std::string::npos);
+
+		// Duplicate pack.json
+		auto dup_manifest = make_minimal_pack_entries("dup_pack", "Dup Pack");
+		dup_manifest.push_back(ZipTestEntry{ "sub/pack.json", dup_manifest[0].data, 0u });
+		const auto res_dup =
+			game::import_pack_zip_bytes(build_zip_archive(dup_manifest), packs_root_utf8);
+		CHECK_FALSE(res_dup.ok);
+		CHECK(res_dup.error.find("multiple pack.json") != std::string::npos);
+
+		CHECK_FALSE(has_dot_temp_dirs(packs_root));
+	}
+}
+
+TEST_CASE("zip_import replaces existing user pack atomically and preserves it on failure")
+{
+	TempDirGuard tmp("manaclub_zip_replace_test");
+	const std::filesystem::path packs_root = tmp.dir / "packs";
+	const std::string packs_root_utf8 = labrador::path_to_utf8(packs_root);
+
+	// Install v1 with an extra valid JSON marker file.
+	auto v1 = make_minimal_pack_entries("reimport_pack", "Version One");
+	v1.push_back(ZipTestEntry{ "old_marker.json", to_bytes("{}"), 0u });
+	const game::ZipImportResult res_v1 =
+		game::import_pack_zip_bytes(build_zip_archive(v1), packs_root_utf8);
+	INFO(res_v1.error);
+	REQUIRE(res_v1.ok);
+	CHECK(std::filesystem::exists(packs_root / "reimport_pack" / "old_marker.json"));
+	CHECK(read_text_file(packs_root / "reimport_pack" / "pack.json").find("Version One") != std::string::npos);
+
+	// Failing re-import must keep v1 intact with zero leftover temp dirs.
+	auto bad_v2 = make_minimal_pack_entries("reimport_pack", "Broken Two");
+	bad_v2[0].data = to_bytes(R"({"schema_version":1,"id":"reimport_pack","bogus_field":1})");
+	const game::ZipImportResult res_bad =
+		game::import_pack_zip_bytes(build_zip_archive(bad_v2), packs_root_utf8);
+	CHECK_FALSE(res_bad.ok);
+	CHECK(std::filesystem::exists(packs_root / "reimport_pack" / "old_marker.json"));
+	CHECK(read_text_file(packs_root / "reimport_pack" / "pack.json").find("Version One") != std::string::npos);
+	CHECK_FALSE(has_dot_temp_dirs(packs_root));
+
+	// Valid re-import replaces cleanly and leaves zero .staging_* or .old_* dirs.
+	const auto v2 = make_minimal_pack_entries("reimport_pack", "Version Two", "", true);
+	const game::ZipImportResult res_v2 =
+		game::import_pack_zip_bytes(build_zip_archive(v2), packs_root_utf8);
+	INFO(res_v2.error);
+	REQUIRE(res_v2.ok);
+	CHECK(res_v2.pack_id == "reimport_pack");
+	CHECK_FALSE(std::filesystem::exists(packs_root / "reimport_pack" / "old_marker.json"));
+	CHECK(read_text_file(packs_root / "reimport_pack" / "pack.json").find("Version Two") != std::string::npos);
+	CHECK_FALSE(has_dot_temp_dirs(packs_root));
+
+	// Direct validate_and_commit_staged_pack accepts trailing separators.
+	const std::filesystem::path staged = packs_root / ".incoming_trailing";
+	std::error_code ec;
+	std::filesystem::create_directories(staged, ec);
+	for (const ZipTestEntry& entry : make_minimal_pack_entries("trailing_pack", "Trailing Pack"))
+	{
+		std::ofstream out(staged / entry.name, std::ios::binary | std::ios::trunc);
+		out.write(
+			reinterpret_cast<const char*>(entry.data.data()),
+			static_cast<std::streamsize>(entry.data.size()));
+	}
+	const game::ZipImportResult res_trailing = game::validate_and_commit_staged_pack(
+		labrador::path_to_utf8(staged) + "/",
+		packs_root_utf8 + "/");
+	INFO(res_trailing.error);
+	REQUIRE(res_trailing.ok);
+	CHECK(res_trailing.pack_id == "trailing_pack");
+	CHECK_FALSE(has_dot_temp_dirs(packs_root));
 }

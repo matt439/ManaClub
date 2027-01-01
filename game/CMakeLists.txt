@@ -32,6 +32,7 @@ add_library(ManaClubCore STATIC
     card_renderer.cpp
     tutorial_script.cpp
     overworld_map.cpp
+    zip_import.cpp
     duel_vfx.cpp
     duel_layout.cpp
     duel_hud.cpp
@@ -301,6 +302,10 @@ else()
             DESTINATION share/icons/hicolor/512x512/apps
             RENAME manaclub.png)
     endif()
+endif()
+
+if(WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
+    target_link_libraries(ManaClub PRIVATE comdlg32)
 endif()
 
 labrador_add_material(ManaClub handheld_lcd SOURCE shaders/handheld_lcd.hlsl)

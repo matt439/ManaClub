@@ -348,7 +348,18 @@ namespace manaclub::game
 				codec::Field<world::CampaignSave, &world::CampaignSave::tap_only_mode, 8>{ "tap_only_mode" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::left_handed_hud, 8>{ "left_handed_hud" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::casual_assist, 8>{ "casual_assist" },
-				codec::Field<world::CampaignSave, &world::CampaignSave::auto_resume_on_launch, 8>{ "auto_resume_on_launch" });
+				codec::Field<world::CampaignSave, &world::CampaignSave::auto_resume_on_launch, 8>{ "auto_resume_on_launch" },
+				// v9 (+10 = 75 fields)
+				codec::Field<world::CampaignSave, &world::CampaignSave::master_league_tier, 9>{ "master_league_tier" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::title_defenses, 9>{ "title_defenses" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::ng_plus_badge_club_ids, 9>{ "ng_plus_badge_club_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::completed_lesson_ids, 9>{ "completed_lesson_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::completed_daily_seed, 9>{ "completed_daily_seed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::completed_weekly_seed, 9>{ "completed_weekly_seed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::daily_cup_best_score, 9>{ "daily_cup_best_score" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::swiss_leagues_won, 9>{ "swiss_leagues_won" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::unlocked_secret_npc_ids, 9>{ "unlocked_secret_npc_ids" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::trader_last_swap_seed, 9>{ "trader_last_swap_seed" });
 		};
 
 		world::CampaignSave parse_save_root(const labrador::JsonValue& root)

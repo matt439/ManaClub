@@ -7,6 +7,7 @@
 #include "engine/input/touch.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "game/platform_transfer.h"
 
 #include <algorithm>
 #include <array>
@@ -77,6 +78,72 @@ namespace manaclub::game
 #if !defined(__EMSCRIPTEN__)
 		constexpr float desktop_prefs_flush_delay_sec = 0.30f;
 #endif
+		constexpr auto aria_polite_throttle = std::chrono::milliseconds(180);
+		constexpr auto aria_assertive_throttle = std::chrono::milliseconds(120);
+		constexpr std::size_t max_aria_announcement_bytes = 1024u;
+
+		std::string normalize_accessibility_text(std::string_view text)
+		{
+			std::string cleaned;
+			cleaned.reserve(text.size() < max_aria_announcement_bytes
+				? text.size()
+				: max_aria_announcement_bytes);
+			bool truncated = false;
+			for (const char ch : text)
+			{
+				if (cleaned.size() >= max_aria_announcement_bytes)
+				{
+					truncated = true;
+					break;
+				}
+				const unsigned char uch = static_cast<unsigned char>(ch);
+				if (uch <= 0x20u || uch == 0x7Fu)
+				{
+					if (!cleaned.empty() && cleaned.back() != ' ')
+					{
+						cleaned.push_back(' ');
+					}
+					continue;
+				}
+				cleaned.push_back(ch);
+			}
+			while (!cleaned.empty() && cleaned.back() == ' ')
+			{
+				cleaned.pop_back();
+			}
+			if (truncated && !cleaned.empty())
+			{
+				std::size_t end = cleaned.size();
+				std::size_t cont = 0u;
+				while (end > 0u &&
+					(static_cast<unsigned char>(cleaned[end - 1u]) & 0xC0u) == 0x80u)
+				{
+					--end;
+					++cont;
+				}
+				if (end > 0u)
+				{
+					const unsigned char lead = static_cast<unsigned char>(cleaned[end - 1u]);
+					std::size_t seq_len = 1u;
+					if ((lead & 0xE0u) == 0xC0u) { seq_len = 2u; }
+					else if ((lead & 0xF0u) == 0xE0u) { seq_len = 3u; }
+					else if ((lead & 0xF8u) == 0xF0u) { seq_len = 4u; }
+					if (seq_len > 1u && cont + 1u < seq_len)
+					{
+						cleaned.resize(end - 1u);
+					}
+				}
+				else
+				{
+					cleaned.clear();
+				}
+				while (!cleaned.empty() && cleaned.back() == ' ')
+				{
+					cleaned.pop_back();
+				}
+			}
+			return cleaned;
+		}
 
 		void sync_clear_colour(
 			labrador::Application& app,
@@ -757,6 +824,94 @@ namespace manaclub::game
 		}
 	}
 
+	void GameSession::announce_accessibility(
+		std::string_view text,
+		bool assertive) noexcept
+	{
+		if (text.empty())
+		{
+			return;
+		}
+		try
+		{
+			std::string normalized = normalize_accessibility_text(text);
+			if (normalized.empty())
+			{
+				return;
+			}
+			AriaChannelState& channel =
+				assertive ? this->aria_assertive_ : this->aria_polite_;
+			if (!channel.pending_text.empty() && normalized == channel.pending_text)
+			{
+				return;
+			}
+			if (channel.pending_text.empty() &&
+				channel.has_sent &&
+				normalized == channel.last_text)
+			{
+				return;
+			}
+			const auto now = std::chrono::steady_clock::now();
+			const auto throttle =
+				assertive ? aria_assertive_throttle : aria_polite_throttle;
+			if (!channel.has_sent || (now - channel.last_sent_at) >= throttle)
+			{
+				announce_aria(normalized, assertive);
+				channel.last_text = std::move(normalized);
+				channel.pending_text.clear();
+				channel.last_sent_at = now;
+				channel.has_sent = true;
+			}
+			else if (channel.has_sent && normalized == channel.last_text)
+			{
+				channel.pending_text.clear();
+			}
+			else
+			{
+				channel.pending_text = std::move(normalized);
+			}
+		}
+		catch (...)
+		{
+		}
+	}
+
+	void GameSession::flush_accessibility_announcements() noexcept
+	{
+		if (this->aria_polite_.pending_text.empty() &&
+			this->aria_assertive_.pending_text.empty())
+		{
+			return;
+		}
+		try
+		{
+			const auto now = std::chrono::steady_clock::now();
+			auto flush_channel = [&](
+				AriaChannelState& channel,
+				std::chrono::milliseconds throttle,
+				bool assertive) {
+				if (channel.pending_text.empty())
+				{
+					return;
+				}
+				if (channel.has_sent && (now - channel.last_sent_at) < throttle)
+				{
+					return;
+				}
+				announce_aria(channel.pending_text, assertive);
+				channel.last_text = std::move(channel.pending_text);
+				channel.pending_text.clear();
+				channel.last_sent_at = now;
+				channel.has_sent = true;
+			};
+			flush_channel(this->aria_assertive_, aria_assertive_throttle, true);
+			flush_channel(this->aria_polite_, aria_polite_throttle, false);
+		}
+		catch (...)
+		{
+		}
+	}
+
 	PaletteColours GameSession::effective_palette() const noexcept
 	{
 		return this->model.save.high_contrast
@@ -960,6 +1115,7 @@ namespace manaclub::game
 #endif
 		this->audio.update(dt);
 		this->poll_desktop_hotkeys(dt);
+		this->flush_accessibility_announcements();
 	}
 
 	UiInputSnapshot GameSession::poll_ui_input(float dt, bool pointer_active)

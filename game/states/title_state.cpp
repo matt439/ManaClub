@@ -41,6 +41,94 @@ namespace manaclub::game
 		const labrador::RectangleF modal_start_btn(32.0f, 286.0f, 108.0f, 40.0f);
 		const labrador::RectangleF modal_cancel_btn(148.0f, 286.0f, 108.0f, 40.0f);
 
+		const labrador::RectangleF academy_modal_panel(12.0f, 18.0f, 264.0f, 476.0f);
+		const labrador::RectangleF academy_progress_bar(24.0f, 63.0f, 240.0f, 6.0f);
+		const labrador::RectangleF academy_practice_btn(22.0f, 444.0f, 120.0f, 38.0f);
+		const labrador::RectangleF academy_close_btn(146.0f, 444.0f, 120.0f, 38.0f);
+
+		labrador::RectangleF academy_row_rect(std::size_t index, float mid_eh) noexcept
+		{
+			constexpr float row_x = 22.0f;
+			constexpr float row_w = 244.0f;
+			constexpr float row_h = 56.0f;
+			constexpr float row_gap = 5.0f;
+			constexpr float start_y = 75.0f;
+			return labrador::RectangleF(
+				row_x,
+				start_y + mid_eh + static_cast<float>(index) * (row_h + row_gap),
+				row_w,
+				row_h);
+		}
+
+		void draw_pixel_checkmark(
+			labrador::DrawList& list,
+			const labrador::Vector2F& origin,
+			const labrador::Colour& colour)
+		{
+			const float x = std::floor(origin.x);
+			const float y = std::floor(origin.y);
+			list.draw_rect(labrador::RectangleF(x + 0.0f, y + 3.0f, 1.0f, 2.0f), colour);
+			list.draw_rect(labrador::RectangleF(x + 1.0f, y + 4.0f, 1.0f, 2.0f), colour);
+			list.draw_rect(labrador::RectangleF(x + 2.0f, y + 4.0f, 1.0f, 2.0f), colour);
+			list.draw_rect(labrador::RectangleF(x + 3.0f, y + 3.0f, 1.0f, 2.0f), colour);
+			list.draw_rect(labrador::RectangleF(x + 4.0f, y + 2.0f, 1.0f, 2.0f), colour);
+			list.draw_rect(labrador::RectangleF(x + 5.0f, y + 1.0f, 1.0f, 2.0f), colour);
+			list.draw_rect(labrador::RectangleF(x + 6.0f, y + 0.0f, 1.0f, 2.0f), colour);
+		}
+
+		void draw_goal_badge_glyph(
+			labrador::DrawList& list,
+			rules::PuzzleGoal goal,
+			const labrador::Vector2F& origin,
+			const labrador::Colour& colour)
+		{
+			const float x = std::floor(origin.x);
+			const float y = std::floor(origin.y);
+			if (goal == rules::PuzzleGoal::survive)
+			{
+				// Compact 5x5 pixel shield glyph.
+				list.draw_rect(labrador::RectangleF(x + 0.0f, y + 0.0f, 5.0f, 3.0f), colour);
+				list.draw_rect(labrador::RectangleF(x + 1.0f, y + 3.0f, 3.0f, 1.0f), colour);
+				list.draw_rect(labrador::RectangleF(x + 2.0f, y + 4.0f, 1.0f, 1.0f), colour);
+			}
+			else
+			{
+				// Compact 5x5 pixel crosshair/diamond glyph.
+				list.draw_rect(labrador::RectangleF(x + 2.0f, y + 0.0f, 1.0f, 5.0f), colour);
+				list.draw_rect(labrador::RectangleF(x + 0.0f, y + 2.0f, 5.0f, 1.0f), colour);
+				list.draw_rect(labrador::RectangleF(x + 1.0f, y + 1.0f, 3.0f, 3.0f), colour);
+			}
+		}
+
+		std::string describe_title_focus_item(
+			const GameSession& session,
+			bool has_resume,
+			std::size_t focus_index)
+		{
+			// Mirrors build_title_focus_items order so ARIA always matches visuals.
+			std::vector<std::string> labels;
+			labels.reserve(8);
+			labels.push_back("Packs: " + session.pack.display_name);
+			if (has_resume)
+			{
+				labels.emplace_back("Resume saved session");
+				labels.emplace_back("Discard saved session");
+			}
+			if (session.has_existing_save)
+			{
+				labels.emplace_back("Continue campaign");
+			}
+			labels.emplace_back("New game");
+			labels.emplace_back("Tutorial and Duel Academy");
+			labels.emplace_back("Settings");
+			labels.emplace_back("Quit");
+			if (labels.empty())
+			{
+				return {};
+			}
+			return labels[std::min(focus_index, labels.size() - 1)];
+		}
+
 		enum class TitleFocusItem : std::uint8_t
 		{
 			pack_switch,
@@ -140,6 +228,9 @@ namespace manaclub::game
 		this->modal_focus_ = 1;
 		this->confirm_discard_resume_ = false;
 		this->discard_modal_focus_ = 1;
+		this->academy_picker_open_ = false;
+		this->academy_focus_ = 0;
+		this->academy_lessons_.clear();
 		this->pending_limited_return_.reset();
 		this->pending_tournament_return_.reset();
 		this->focus_index_ = 0;
@@ -177,6 +268,7 @@ namespace manaclub::game
 				try
 				{
 					this->resume_saved_session();
+					return;
 				}
 				catch (const std::exception& err)
 				{
@@ -185,6 +277,12 @@ namespace manaclub::game
 				}
 			}
 		}
+		this->session_->announce_accessibility(
+			"ManaClub title screen. Pack: " + this->session_->pack.display_name +
+			". Focus: " +
+			describe_title_focus_item(
+				*this->session_, this->resume_snapshot_.has_value(), this->focus_index_),
+			false);
 	}
 
 	void TitleState::on_activated()
@@ -244,6 +342,43 @@ namespace manaclub::game
 		this->refresh_view();
 		this->refresh_resume_state();
 		this->surface_session_warning();
+		if (this->academy_picker_open_)
+		{
+			this->refresh_academy_lessons();
+			const std::size_t lesson_count = this->academy_lessons_.size();
+			if (this->academy_focus_ < lesson_count &&
+				world::is_lesson_completed(
+					this->session_->save, this->academy_lessons_[this->academy_focus_].lesson_id))
+			{
+				for (std::size_t i = 0; i < lesson_count; ++i)
+				{
+					if (!world::is_lesson_completed(
+						this->session_->save, this->academy_lessons_[i].lesson_id))
+					{
+						this->academy_focus_ = i;
+						break;
+					}
+				}
+			}
+			const int done = this->count_completed_lessons();
+			const int total = static_cast<int>(this->academy_lessons_.size());
+			const std::string prefix = (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+				? (this->toast_text_ + " ")
+				: std::string{};
+			this->session_->announce_accessibility(
+				prefix + "Duel Academy. " + std::to_string(done) + " of " +
+				std::to_string(total) + " lessons complete.",
+				false);
+		}
+		else
+		{
+			const std::string prefix = (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+				? (this->toast_text_ + " ")
+				: std::string{};
+			this->session_->announce_accessibility(
+				prefix + "ManaClub title screen. Pack: " + this->session_->pack.display_name + ".",
+				false);
+		}
 	}
 
 	void TitleState::surface_session_warning()
@@ -529,12 +664,15 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = false;
+		this->academy_picker_open_ = false;
 		this->context()->push(std::make_unique<PackSelectState>(
 			this->session_,
 			[this](bool /*pack_changed*/)
 			{
 				this->confirm_overwrite_ = false;
 				this->confirm_discard_resume_ = false;
+				this->academy_picker_open_ = false;
+				this->academy_lessons_.clear();
 			}));
 	}
 
@@ -561,7 +699,11 @@ namespace manaclub::game
 			this->camera_.scale);
 		this->modal_focus_ = 1;
 		this->confirm_discard_resume_ = false;
+		this->academy_picker_open_ = false;
 		this->confirm_overwrite_ = true;
+		this->session_->announce_accessibility(
+			"Overwrite save? Starting a new game replaces your saved campaign progress. Focus: Cancel.",
+			true);
 	}
 
 	void TitleState::open_discard_resume_modal()
@@ -601,7 +743,168 @@ namespace manaclub::game
 			text, 216.0f, this->camera_.scale);
 		this->discard_modal_focus_ = 1;
 		this->confirm_overwrite_ = false;
+		this->academy_picker_open_ = false;
 		this->confirm_discard_resume_ = true;
+		this->session_->announce_accessibility(
+			"Discard resume? " + text + " Focus: Cancel.",
+			true);
+	}
+
+	void TitleState::refresh_academy_lessons()
+	{
+		this->academy_lessons_ = build_all_academy_lessons(this->session_->pack);
+		const std::size_t total_items = this->academy_lessons_.size() + 2;
+		if (total_items == 0)
+		{
+			this->academy_focus_ = 0;
+		}
+		else if (this->academy_focus_ >= total_items)
+		{
+			this->academy_focus_ = total_items - 1;
+		}
+	}
+
+	int TitleState::count_completed_lessons() const noexcept
+	{
+		int done = 0;
+		const auto& lessons = world::all_lessons();
+		for (const world::LessonDef& lesson : lessons)
+		{
+			if (world::is_lesson_completed(this->session_->save, lesson.id))
+			{
+				++done;
+			}
+		}
+		return done;
+	}
+
+	void TitleState::open_academy_picker()
+	{
+		this->session_->stop_rumble();
+		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
+		this->refresh_academy_lessons();
+		this->academy_focus_ = 0;
+		for (std::size_t i = 0; i < this->academy_lessons_.size(); ++i)
+		{
+			if (!world::is_lesson_completed(
+				this->session_->save, this->academy_lessons_[i].lesson_id))
+			{
+				this->academy_focus_ = i;
+				break;
+			}
+		}
+		this->academy_picker_open_ = true;
+		const int done = this->count_completed_lessons();
+		const int total = static_cast<int>(this->academy_lessons_.size());
+		std::string msg = "Duel Academy picker. " + std::to_string(done) + " of " +
+			std::to_string(total) + " lessons complete.";
+		if (this->academy_focus_ < this->academy_lessons_.size())
+		{
+			const AcademyLessonPreset& preset = this->academy_lessons_[this->academy_focus_];
+			msg += " Focus: Lesson " + std::to_string(this->academy_focus_ + 1) +
+				", " + preset.title + ".";
+		}
+		this->session_->announce_accessibility(msg, false);
+	}
+
+	void TitleState::close_academy_picker()
+	{
+		this->academy_picker_open_ = false;
+		this->announce_title_focus();
+	}
+
+	void TitleState::launch_academy_lesson(std::size_t index)
+	{
+		if (index >= this->academy_lessons_.size())
+		{
+			return;
+		}
+		const AcademyLessonPreset preset = this->academy_lessons_[index];
+		const std::string lesson_id = preset.lesson_id;
+		const std::string lesson_title = preset.title;
+		if (preset.used_fallback && !preset.fallback_note.empty())
+		{
+			this->show_toast(preset.fallback_note, 3.0f);
+		}
+		this->session_->stop_rumble();
+		this->confirm_overwrite_ = false;
+		this->confirm_discard_resume_ = false;
+		this->session_->announce_accessibility(
+			"Starting lesson " + std::to_string(index + 1) + ": " + lesson_title,
+			false);
+		auto duel = DuelState::create_puzzle(
+			this->session_,
+			preset.puzzle_def,
+			[this, lesson_id](int outcome, int /*action_count*/) -> world::DuelRewardSummary
+			{
+				world::DuelRewardSummary reward;
+				if (outcome <= 0)
+				{
+					return reward;
+				}
+				const bool already_done =
+					world::is_lesson_completed(this->session_->save, lesson_id);
+				const int earned = world::mark_lesson_completed(
+					this->session_->save, lesson_id);
+				this->session_->persist_save();
+				reward.currency_earned = earned;
+				reward.first_npc_win = !already_done;
+				if (!already_done && earned > 0)
+				{
+					this->show_toast(
+						"Lesson done! +" + std::to_string(earned) + " " +
+							this->session_->pack.currency_name,
+						3.0f);
+				}
+				else if (!already_done)
+				{
+					this->show_toast("Lesson complete!", 2.6f);
+				}
+				else
+				{
+					this->show_toast("Lesson replayed!", 2.2f);
+				}
+				return reward;
+			});
+		this->context()->push(std::move(duel));
+	}
+
+	void TitleState::announce_title_focus() const
+	{
+		const std::string label = describe_title_focus_item(
+			*this->session_, this->resume_snapshot_.has_value(), this->focus_index_);
+		if (!label.empty())
+		{
+			this->session_->announce_accessibility(label, false);
+		}
+	}
+
+	void TitleState::announce_academy_focus() const
+	{
+		const std::size_t lesson_count = this->academy_lessons_.size();
+		if (this->academy_focus_ < lesson_count)
+		{
+			const AcademyLessonPreset& preset = this->academy_lessons_[this->academy_focus_];
+			const bool done = world::is_lesson_completed(this->session_->save, preset.lesson_id);
+			const std::string goal_str = (preset.goal == rules::PuzzleGoal::survive)
+				? "Survive"
+				: "Lethal";
+			this->session_->announce_accessibility(
+				"Lesson " + std::to_string(this->academy_focus_ + 1) + ": " +
+				preset.title + ". " + goal_str + ". " +
+				(done ? "Completed. " : "Not completed. ") +
+				preset.focus_topic,
+				false);
+		}
+		else if (this->academy_focus_ == lesson_count)
+		{
+			this->session_->announce_accessibility("Practice duel", false);
+		}
+		else
+		{
+			this->session_->announce_accessibility("Back to title screen", false);
+		}
 	}
 
 	void TitleState::enter_starter_picker()
@@ -609,6 +912,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = false;
+		this->academy_picker_open_ = false;
 		this->context()->transition_to(std::make_unique<StarterPickerState>(this->session_, true));
 	}
 
@@ -617,6 +921,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = false;
+		this->academy_picker_open_ = false;
 		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
 	}
 
@@ -625,6 +930,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = false;
+		this->session_->announce_accessibility("Starting practice duel", false);
 		this->context()->push(DuelState::create_tutorial(this->session_));
 	}
 
@@ -633,6 +939,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = false;
+		this->academy_picker_open_ = false;
 		this->context()->push(std::make_unique<SettingsState>(
 			this->session_,
 			this->session_->has_existing_save,
@@ -672,11 +979,18 @@ namespace manaclub::game
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_overwrite_ = false;
+				this->announce_title_focus();
 			}
 			else if (this->confirm_discard_resume_)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_discard_resume_ = false;
+				this->announce_title_focus();
+			}
+			else if (this->academy_picker_open_)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->close_academy_picker();
 			}
 			else
 			{
@@ -693,6 +1007,8 @@ namespace manaclub::game
 			{
 				this->discard_modal_focus_ = 1 - this->discard_modal_focus_;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+				this->session_->announce_accessibility(
+					this->discard_modal_focus_ == 0 ? "Discard" : "Cancel", false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
@@ -706,6 +1022,7 @@ namespace manaclub::game
 				{
 					this->confirm_discard_resume_ = false;
 				}
+				this->announce_title_focus();
 				return;
 			}
 			if (!ptr.tap_released)
@@ -716,11 +1033,13 @@ namespace manaclub::game
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->discard_saved_session();
+				this->announce_title_focus();
 			}
 			else if (contains(modal_cancel_btn, ptr.pos) || !contains(modal_panel, ptr.pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_discard_resume_ = false;
+				this->announce_title_focus();
 			}
 			return;
 		}
@@ -732,6 +1051,8 @@ namespace manaclub::game
 			{
 				this->modal_focus_ = 1 - this->modal_focus_;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
+				this->session_->announce_accessibility(
+					this->modal_focus_ == 0 ? "Start new game" : "Cancel", false);
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::confirm))
@@ -745,6 +1066,7 @@ namespace manaclub::game
 				{
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->confirm_overwrite_ = false;
+					this->announce_title_focus();
 				}
 				return;
 			}
@@ -761,6 +1083,98 @@ namespace manaclub::game
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_overwrite_ = false;
+				this->announce_title_focus();
+			}
+			return;
+		}
+
+		if (this->academy_picker_open_)
+		{
+			const std::size_t lesson_count = this->academy_lessons_.size();
+			const std::size_t total_items = lesson_count + 2;
+			if (this->academy_focus_ >= total_items)
+			{
+				this->academy_focus_ = 0;
+			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				this->academy_focus_ = (this->academy_focus_ + total_items - 1) % total_items;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_academy_focus();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				this->academy_focus_ = (this->academy_focus_ + 1) % total_items;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_academy_focus();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+			{
+				if (this->academy_focus_ == lesson_count)
+				{
+					this->academy_focus_ = lesson_count + 1;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					this->announce_academy_focus();
+					return;
+				}
+				if (this->academy_focus_ == lesson_count + 1)
+				{
+					this->academy_focus_ = lesson_count;
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+					this->announce_academy_focus();
+					return;
+				}
+			}
+			if (ui.is_pressed(UiNavAction::confirm) || ui.is_pressed(UiNavAction::start))
+			{
+				if (this->academy_focus_ < lesson_count)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->launch_academy_lesson(this->academy_focus_);
+				}
+				else if (this->academy_focus_ == lesson_count)
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->enter_tutorial();
+				}
+				else
+				{
+					this->session_->audio.play_sfx(SfxId::ui_back);
+					this->close_academy_picker();
+				}
+				return;
+			}
+			if (!ptr.tap_released)
+			{
+				return;
+			}
+			const float eh = std::max(0.0f, this->view_height_ - logical_height);
+			const float mid_eh = std::floor(eh * 0.4f);
+			const labrador::RectangleF panel = offset_rect_y(academy_modal_panel, mid_eh);
+			for (std::size_t i = 0; i < lesson_count; ++i)
+			{
+				if (contains(academy_row_rect(i, mid_eh), ptr.pos))
+				{
+					this->academy_focus_ = i;
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->launch_academy_lesson(i);
+					return;
+				}
+			}
+			if (contains(offset_rect_y(academy_practice_btn, mid_eh), ptr.pos))
+			{
+				this->academy_focus_ = lesson_count;
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->enter_tutorial();
+				return;
+			}
+			if (contains(offset_rect_y(academy_close_btn, mid_eh), ptr.pos) ||
+				!contains(panel, ptr.pos))
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->close_academy_picker();
 			}
 			return;
 		}
@@ -769,12 +1183,14 @@ namespace manaclub::game
 		{
 			this->focus_index_ = (this->focus_index_ + items.size() - 1) % items.size();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_title_focus();
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
 			this->focus_index_ = (this->focus_index_ + 1) % items.size();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_title_focus();
 			return;
 		}
 		if ((ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right)) && !items.empty())
@@ -784,12 +1200,14 @@ namespace manaclub::game
 			{
 				this->focus_index_ += 1;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_title_focus();
 				return;
 			}
 			if (cur == TitleFocusItem::resume_discard && this->focus_index_ > 0)
 			{
 				this->focus_index_ -= 1;
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_title_focus();
 				return;
 			}
 		}
@@ -827,7 +1245,7 @@ namespace manaclub::game
 				return;
 			case TitleFocusItem::tutorial:
 				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->enter_tutorial();
+				this->open_academy_picker();
 				return;
 			case TitleFocusItem::settings:
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -891,7 +1309,7 @@ namespace manaclub::game
 		if (contains(offset_rect_y(tutorial_btn, eh), ptr.pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->enter_tutorial();
+			this->open_academy_picker();
 			return;
 		}
 		if (contains(offset_rect_y(settings_btn, eh), ptr.pos))
@@ -1199,9 +1617,15 @@ namespace manaclub::game
 			list, resources, session.mono_font, offset_rect_y(new_game_btn, eh),
 			"NEW GAME", palette,
 			true, false, !session.has_existing_save);
+		const int done_lessons = this->count_completed_lessons();
+		const int total_lessons = static_cast<int>(world::all_lessons().size());
+		const std::string tutorial_label = (done_lessons > 0 && total_lessons > 0)
+			? ("TUTORIAL (" + std::to_string(done_lessons) + "/" +
+				std::to_string(total_lessons) + ")")
+			: std::string("TUTORIAL");
 		draw_button(
 			list, resources, session.mono_font, offset_rect_y(tutorial_btn, eh),
-			"TUTORIAL", palette);
+			tutorial_label, palette);
 		draw_button(
 			list, resources, session.mono_font, offset_rect_y(settings_btn, eh),
 			"SETTINGS", palette);
@@ -1223,8 +1647,8 @@ namespace manaclub::game
 				4.5f);
 		}
 
-		// Toast banner for resume discard / pack switch feedback
-		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+		// Toast banner for resume discard / pack switch feedback (when Academy picker is closed)
+		if (!this->academy_picker_open_ && this->toast_timer_ > 0.0f && !this->toast_text_.empty())
 		{
 			const labrador::RectangleF toast_rect(16.0f, 14.0f, 256.0f, 24.0f);
 			draw_panel(list, toast_rect, palette.accent, palette.bg, 1.5f);
@@ -1236,7 +1660,8 @@ namespace manaclub::game
 
 		// Overwrite save confirmation modal
 		const bool show_focus = session.last_ui_input().show_focus_ring();
-		if (show_focus && !this->confirm_overwrite_ && !this->confirm_discard_resume_)
+		if (show_focus && !this->confirm_overwrite_ && !this->confirm_discard_resume_ &&
+			!this->academy_picker_open_)
 		{
 			const auto items = build_title_focus_items(
 				this->resume_snapshot_.has_value(),
@@ -1332,6 +1757,204 @@ namespace manaclub::game
 					this->discard_modal_focus_ == 0 ? modal_start_btn : modal_cancel_btn,
 					palette,
 					this->anim_time_);
+			}
+		}
+
+		if (this->academy_picker_open_)
+		{
+			list.draw_rect(
+				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
+				labrador::Colour::black.premultiplied(0.80f));
+			const labrador::RectangleF panel = offset_rect_y(academy_modal_panel, mid_eh);
+			draw_panel(list, panel, palette.accent, palette.panel, 2.0f);
+			draw_foil_shimmer(
+				list,
+				labrador::RectangleF(panel.x, panel.y, panel.width, 42.0f),
+				this->anim_time_,
+				session.save.reduce_motion);
+
+			draw_centered_text(
+				list, resources, session.title_font,
+				labrador::RectangleF(panel.x + 8.0f, panel.y + 8.0f, panel.width - 16.0f, 20.0f),
+				"DUEL ACADEMY", palette.accent);
+
+			const int lesson_total = static_cast<int>(this->academy_lessons_.size());
+			const bool all_done = (lesson_total > 0 && done_lessons >= lesson_total);
+			const std::string progress_label =
+				std::to_string(done_lessons) + " / " + std::to_string(lesson_total) +
+				" LESSONS COMPLETE";
+			draw_centered_text(
+				list, resources, session.small_font,
+				labrador::RectangleF(panel.x + 10.0f, panel.y + 29.0f, panel.width - 20.0f, 13.0f),
+				progress_label,
+				all_done ? palette.success : palette.text_muted);
+
+			const labrador::RectangleF bar = offset_rect_y(academy_progress_bar, mid_eh);
+			draw_panel(list, bar, palette.border, palette.panel_alt, 1.0f);
+			if (lesson_total > 0 && done_lessons > 0)
+			{
+				const float ratio = std::clamp(
+					static_cast<float>(done_lessons) / static_cast<float>(lesson_total),
+					0.0f, 1.0f);
+				const float fill_w = std::max(2.0f, std::round((bar.width - 2.0f) * ratio));
+				list.draw_rect(
+					labrador::RectangleF(bar.x + 1.0f, bar.y + 1.0f, fill_w, bar.height - 2.0f),
+					all_done ? palette.accent : palette.success);
+			}
+
+			const std::size_t lesson_count = this->academy_lessons_.size();
+			for (std::size_t i = 0; i < lesson_count; ++i)
+			{
+				const AcademyLessonPreset& preset = this->academy_lessons_[i];
+				const bool done = world::is_lesson_completed(session.save, preset.lesson_id);
+				const bool is_survive = (preset.goal == rules::PuzzleGoal::survive);
+				const bool focused = (this->academy_focus_ == i);
+				const labrador::RectangleF row = academy_row_rect(i, mid_eh);
+				const labrador::Colour goal_col = is_survive
+					? palette.mana_colors[1]
+					: palette.danger;
+				const labrador::Colour border = focused
+					? palette.accent
+					: (done ? palette.success : palette.border);
+				const labrador::Colour fill = focused ? palette.panel_alt : palette.bg;
+
+				draw_panel(list, row, border, fill, focused ? 2.0f : 1.0f);
+				list.draw_rect(
+					labrador::RectangleF(row.x + 2.0f, row.y + 2.0f, 3.0f, row.height - 4.0f),
+					done ? palette.success : goal_col);
+
+				const float text_x = row.x + 9.0f;
+				const float right_x = row.x + row.width - 6.0f;
+
+				// Row 1: Lesson number + title and completion checkmark / reward badge.
+				const float top_badge_w = done ? 48.0f : 38.0f;
+				const labrador::RectangleF top_badge(
+					right_x - top_badge_w, row.y + 4.0f, top_badge_w, 14.0f);
+				if (done)
+				{
+					draw_panel(list, top_badge, palette.success, palette.panel_alt, 1.0f);
+					draw_pixel_checkmark(
+						list,
+						labrador::Vector2F(top_badge.x + 4.0f, top_badge.y + 4.0f),
+						palette.success);
+					draw_centered_text(
+						list, resources, session.small_font,
+						labrador::RectangleF(
+							top_badge.x + 12.0f, top_badge.y, top_badge.width - 14.0f, top_badge.height),
+						"DONE", palette.success);
+				}
+				else
+				{
+					const std::string reward_text = (preset.reward_currency > 0)
+						? ("+" + std::to_string(preset.reward_currency))
+						: std::string("FREE");
+					const labrador::Colour r_col = (preset.reward_currency > 0)
+						? palette.accent
+						: palette.text_muted;
+					draw_panel(list, top_badge, r_col, palette.panel_alt, 1.0f);
+					draw_centered_text(
+						list, resources, session.small_font, top_badge,
+						truncate_text(
+							resources, session.small_font, reward_text,
+							top_badge.width - 4.0f, this->camera_.scale),
+						r_col);
+				}
+
+				const std::string row_title =
+					std::to_string(i + 1) + ". " + preset.title;
+				draw_ui_text(
+					list,
+					session.mono_font,
+					truncate_text(
+						resources, session.mono_font, row_title,
+						std::max(60.0f, top_badge.x - text_x - 4.0f),
+						this->camera_.scale),
+					labrador::Vector2F(text_x, row.y + 4.0f),
+					done ? palette.success : (focused ? palette.accent : palette.text));
+
+				// Row 2: Concise summary line.
+				draw_ui_text(
+					list,
+					session.small_font,
+					truncate_text(
+						resources, session.small_font, preset.summary,
+						right_x - text_x, this->camera_.scale),
+					labrador::Vector2F(text_x, row.y + 21.0f),
+					palette.text_muted);
+
+				// Row 3: Goal badge (SURVIVE/LETHAL) + turn limit + topic.
+				const char* goal_label = is_survive ? "SURVIVE" : "LETHAL";
+				const float goal_text_w = measure_ui_text(
+					resources, session.small_font, goal_label, this->camera_.scale).x;
+				const float goal_w = std::clamp(std::ceil(goal_text_w) + 16.0f, 44.0f, 64.0f);
+				const labrador::RectangleF goal_pill(text_x, row.y + 37.0f, goal_w, 15.0f);
+				draw_panel(list, goal_pill, goal_col, palette.panel, 1.0f);
+				draw_goal_badge_glyph(
+					list,
+					preset.goal,
+					labrador::Vector2F(goal_pill.x + 4.0f, goal_pill.y + 5.0f),
+					goal_col);
+				draw_centered_text(
+					list, resources, session.small_font,
+					labrador::RectangleF(
+						goal_pill.x + 10.0f, goal_pill.y, goal_pill.width - 12.0f, goal_pill.height),
+					goal_label, goal_col);
+
+				const std::string turn_label =
+					std::to_string(std::max(1, preset.turn_limit)) + "T";
+				const labrador::RectangleF turn_pill(
+					goal_pill.x + goal_pill.width + 4.0f, row.y + 37.0f, 24.0f, 15.0f);
+				draw_panel(list, turn_pill, palette.border, palette.panel, 1.0f);
+				draw_centered_text(
+					list, resources, session.small_font, turn_pill, turn_label, palette.text);
+
+				const float topic_x = turn_pill.x + turn_pill.width + 5.0f;
+				const std::string topic_text = preset.used_fallback
+					? ("ADAPTED: " + preset.focus_topic)
+					: preset.focus_topic;
+				draw_ui_text(
+					list,
+					session.small_font,
+					truncate_text(
+						resources, session.small_font, topic_text,
+						std::max(30.0f, right_x - topic_x), this->camera_.scale),
+					labrador::Vector2F(topic_x, row.y + 39.0f),
+					preset.used_fallback ? palette.accent : palette.text_muted);
+
+				if (show_focus && focused)
+				{
+					draw_focus_ring(list, row, palette, this->anim_time_);
+				}
+			}
+
+			const labrador::RectangleF practice_rect = offset_rect_y(academy_practice_btn, mid_eh);
+			const labrador::RectangleF close_rect = offset_rect_y(academy_close_btn, mid_eh);
+			draw_button(
+				list, resources, session.mono_font, practice_rect,
+				"PRACTICE", palette);
+			draw_button(
+				list, resources, session.mono_font, close_rect,
+				"BACK", palette);
+			if (show_focus)
+			{
+				if (this->academy_focus_ == lesson_count)
+				{
+					draw_focus_ring(list, practice_rect, palette, this->anim_time_);
+				}
+				else if (this->academy_focus_ == lesson_count + 1)
+				{
+					draw_focus_ring(list, close_rect, palette, this->anim_time_);
+				}
+			}
+
+			if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
+			{
+				const labrador::RectangleF toast_rect(panel.x + 12.0f, panel.y + 39.0f, panel.width - 24.0f, 16.0f);
+				draw_panel(list, toast_rect, palette.accent, palette.bg, 1.5f);
+				draw_centered_text(
+					list, resources, session.small_font, toast_rect,
+					truncate_text(resources, session.small_font, this->toast_text_, toast_rect.width - 10.0f, this->camera_.scale),
+					palette.accent);
 			}
 		}
 

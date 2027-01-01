@@ -12,17 +12,47 @@ namespace manaclub::rules
 	{
 		int max_lands_per_turn(const MatchState& state) noexcept
 		{
-			return state.modifier == DuelModifier::turbo_mana ? 2 : 1;
+			return state.config.has_modifier(ModifierFlag::turbo_mana) ? 2 : 1;
+		}
+
+		std::size_t effective_opening_hand_size(const MatchState& state, int player) noexcept
+		{
+			if (player >= 0 && player <= 1)
+			{
+				const auto& override_sz =
+					state.config.overrides.sides[static_cast<std::size_t>(player)].starting_hand_size;
+				if (override_sz.has_value())
+				{
+					return static_cast<std::size_t>(std::max(0, *override_sz));
+				}
+			}
+			return opening_hand_size;
 		}
 
 		void perform_draw_step(MatchState& state, int player)
 		{
-			const int draws = (state.modifier == DuelModifier::emblem_draw) ? 2 : 1;
+			const int draws = state.config.has_modifier(ModifierFlag::emblem_draw) ? 2 : 1;
 			for (int i = 0; i < draws; ++i)
 			{
 				if (!draw_card(state, player) || match_over(state))
 				{
 					break;
+				}
+			}
+		}
+
+		void populate_replacement_state(Permanent& perm, const CardDef* def)
+		{
+			perm.replacements.clear();
+			if (def == nullptr)
+			{
+				return;
+			}
+			for (const ReplacementDef& rep : def->replacements)
+			{
+				if (rep.kind == ReplacementKind::prevent_next_damage && rep.amount > 0)
+				{
+					perm.replacements.push_back(rep);
 				}
 			}
 		}
@@ -360,6 +390,52 @@ namespace manaclub::rules
 		throw std::invalid_argument("Unknown duel modifier '" + std::string(text) + "'.");
 	}
 
+	std::string_view to_string(ModifierFlag flag) noexcept
+	{
+		switch (flag)
+		{
+		case ModifierFlag::pauper: return "pauper";
+		case ModifierFlag::singleton: return "singleton";
+		case ModifierFlag::turbo_mana: return "turbo_mana";
+		case ModifierFlag::fast_start: return "fast_start";
+		case ModifierFlag::emblem_power: return "emblem_power";
+		case ModifierFlag::emblem_draw: return "emblem_draw";
+		case ModifierFlag::peasant: return "peasant";
+		case ModifierFlag::tribal: return "tribal";
+		}
+		return "unknown";
+	}
+
+	ModifierFlag parse_modifier_flag(std::string_view text)
+	{
+		if (text == "pauper") return ModifierFlag::pauper;
+		if (text == "singleton") return ModifierFlag::singleton;
+		if (text == "turbo_mana") return ModifierFlag::turbo_mana;
+		if (text == "fast_start") return ModifierFlag::fast_start;
+		if (text == "emblem_power") return ModifierFlag::emblem_power;
+		if (text == "emblem_draw") return ModifierFlag::emblem_draw;
+		if (text == "peasant") return ModifierFlag::peasant;
+		if (text == "tribal") return ModifierFlag::tribal;
+		throw std::invalid_argument("Unknown modifier flag '" + std::string(text) + "'.");
+	}
+
+	std::string_view to_string(PuzzleGoal goal) noexcept
+	{
+		switch (goal)
+		{
+		case PuzzleGoal::lethal: return "lethal";
+		case PuzzleGoal::survive: return "survive";
+		}
+		return "unknown";
+	}
+
+	PuzzleGoal parse_puzzle_goal(std::string_view text)
+	{
+		if (text == "lethal" || text.empty()) return PuzzleGoal::lethal;
+		if (text == "survive") return PuzzleGoal::survive;
+		throw std::invalid_argument("Unknown puzzle goal '" + std::string(text) + "'.");
+	}
+
 	MatchState create_match(
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
@@ -380,6 +456,27 @@ namespace manaclub::rules
 		return match;
 	}
 
+	MatchState create_match(
+		const std::vector<std::string>& deck_0,
+		const std::vector<std::string>& deck_1,
+		std::uint64_t seed,
+		int max_creature_slots,
+		int max_support_slots,
+		ModifierFlags modifiers,
+		const MatchRuleOverrides& overrides)
+	{
+		MatchState match = create_match_with_mulligan(
+			deck_0, deck_1, seed, 0, max_creature_slots, max_support_slots, modifiers, overrides);
+		match.players[0].mulligan_kept = true;
+		match.players[1].mulligan_kept = true;
+		match.active_player = 0;
+		match.priority_player = 0;
+		match.consecutive_passes = 0;
+		match.turn_number = 1;
+		match.phase = Phase::main_1;
+		return match;
+	}
+
 	MatchState create_match_with_mulligan(
 		const std::vector<std::string>& deck_0,
 		const std::vector<std::string>& deck_1,
@@ -388,6 +485,29 @@ namespace manaclub::rules
 		int max_creature_slots,
 		int max_support_slots,
 		DuelModifier modifier)
+	{
+		MatchState match = create_match_with_mulligan(
+			deck_0,
+			deck_1,
+			seed,
+			starting_player,
+			max_creature_slots,
+			max_support_slots,
+			ModifierFlags::from_modifier(modifier),
+			{});
+		match.config.modifier = modifier;
+		return match;
+	}
+
+	MatchState create_match_with_mulligan(
+		const std::vector<std::string>& deck_0,
+		const std::vector<std::string>& deck_1,
+		std::uint64_t seed,
+		int starting_player,
+		int max_creature_slots,
+		int max_support_slots,
+		ModifierFlags modifiers,
+		const MatchRuleOverrides& overrides)
 	{
 		validate_player_index(starting_player);
 		if (max_creature_slots < 1)
@@ -398,16 +518,31 @@ namespace manaclub::rules
 		{
 			throw std::invalid_argument("max_support_slots must be >= 1.");
 		}
+		for (std::size_t p = 0; p < 2; ++p)
+		{
+			if (overrides.sides[p].starting_life.has_value() &&
+				*overrides.sides[p].starting_life < 1)
+			{
+				throw std::invalid_argument("starting_life override must be >= 1.");
+			}
+			if (overrides.sides[p].starting_hand_size.has_value() &&
+				*overrides.sides[p].starting_hand_size < 0)
+			{
+				throw std::invalid_argument("starting_hand_size override must be >= 0.");
+			}
+		}
 
 		MatchState match;
 		match.initial_seed = seed;
-		match.max_creature_slots = max_creature_slots;
-		match.max_support_slots = max_support_slots;
-		match.modifier = modifier;
-		if (modifier == DuelModifier::fast_start)
+		match.config.max_creature_slots = max_creature_slots;
+		match.config.max_support_slots = max_support_slots;
+		match.config.modifiers = modifiers;
+		match.config.overrides = overrides;
+
+		const int base_life = modifiers.has(ModifierFlag::fast_start) ? 15 : 20;
+		for (std::size_t p = 0; p < 2; ++p)
 		{
-			match.players[0].life = 15;
-			match.players[1].life = 15;
+			match.players[p].life = overrides.sides[p].starting_life.value_or(base_life);
 		}
 		match.players[0].library = deck_0;
 		match.players[1].library = deck_1;
@@ -419,9 +554,11 @@ namespace manaclub::rules
 
 		for (int player = 0; player < 2; ++player)
 		{
-			for (std::size_t i = 0; i < opening_hand_size; ++i)
+			const std::size_t hand_count = effective_opening_hand_size(match, player);
+			for (std::size_t i = 0; i < hand_count; ++i)
 			{
-				if (!draw_card(match, player))
+				if (match.players[static_cast<std::size_t>(player)].library.empty() ||
+					!draw_card(match, player))
 				{
 					break;
 				}
@@ -437,9 +574,139 @@ namespace manaclub::rules
 		return match;
 	}
 
+	MatchState create_sandbox_match(
+		const SandboxConfig& config,
+		const CardCatalog& catalog)
+	{
+		validate_player_index(config.starting_player);
+		if (config.max_creature_slots < 1)
+		{
+			throw std::invalid_argument("max_creature_slots must be >= 1.");
+		}
+		if (config.max_support_slots < 1)
+		{
+			throw std::invalid_argument("max_support_slots must be >= 1.");
+		}
+		if (config.starting_life < 1)
+		{
+			throw std::invalid_argument("starting_life must be >= 1.");
+		}
+		if (config.opening_hand_size < 0 || config.opening_hand_size > 7)
+		{
+			throw std::invalid_argument("opening_hand_size must be in [0, 7].");
+		}
+		if (config.starting_lands_0 < 0 || config.starting_lands_1 < 0)
+		{
+			throw std::invalid_argument("starting_lands must be >= 0.");
+		}
+
+		MatchRuleOverrides eff_overrides = config.overrides;
+		for (std::size_t p = 0; p < 2; ++p)
+		{
+			if (!eff_overrides.sides[p].starting_life.has_value())
+			{
+				eff_overrides.sides[p].starting_life = config.starting_life;
+			}
+			if (!eff_overrides.sides[p].starting_hand_size.has_value())
+			{
+				eff_overrides.sides[p].starting_hand_size = config.opening_hand_size;
+			}
+		}
+
+		MatchState match;
+		match.initial_seed = config.seed;
+		match.config.max_creature_slots = config.max_creature_slots;
+		match.config.max_support_slots = config.max_support_slots;
+		match.config.modifiers = config.modifiers;
+		match.config.overrides = eff_overrides;
+		match.config.goldfish_mode = config.goldfish_ai;
+
+		match.players[0].life = *eff_overrides.sides[0].starting_life;
+		match.players[1].life = *eff_overrides.sides[1].starting_life;
+		match.players[0].library = config.deck_0;
+		match.players[1].library = config.deck_1;
+
+		std::uint64_t rng = config.seed;
+		shuffle_deck(match.players[0].library, rng);
+		shuffle_deck(match.players[1].library, rng);
+		match.rng_state = rng;
+
+		const std::array<int, 2> land_targets{
+			config.starting_lands_0,
+			config.starting_lands_1
+		};
+		for (int player = 0; player < 2; ++player)
+		{
+			PlayerState& ps = match.players[static_cast<std::size_t>(player)];
+			int placed = 0;
+			const int target = land_targets[static_cast<std::size_t>(player)];
+			auto pull_lands = [&](bool basics_only)
+			{
+				for (std::size_t i = ps.library.size(); i > 0 && placed < target; --i)
+				{
+					const CardDef* ldef = catalog.find(ps.library[i - 1]);
+					if (ldef == nullptr || ldef->type != CardType::land)
+					{
+						continue;
+					}
+					if (basics_only && !is_basic_land_card(*ldef))
+					{
+						continue;
+					}
+					Permanent land;
+					land.instance_id = match.next_instance_id++;
+					land.card_id = std::move(ps.library[i - 1]);
+					land.controller = player;
+					land.tapped = false;
+					land.summoning_sick = false;
+					populate_replacement_state(land, ldef);
+					ps.library.erase(ps.library.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					match.battlefield.push_back(std::move(land));
+					++placed;
+				}
+			};
+			if (target > 0)
+			{
+				pull_lands(true);
+				pull_lands(false);
+			}
+		}
+
+		for (int player = 0; player < 2; ++player)
+		{
+			const std::size_t hand_count = effective_opening_hand_size(match, player);
+			for (std::size_t i = 0; i < hand_count; ++i)
+			{
+				if (match.players[static_cast<std::size_t>(player)].library.empty() ||
+					!draw_card(match, player))
+				{
+					break;
+				}
+			}
+		}
+
+		match.starting_player = config.starting_player;
+		match.active_player = config.starting_player;
+		match.priority_player = config.starting_player;
+		match.consecutive_passes = 0;
+		match.turn_number = 1;
+		if (config.skip_mulligan)
+		{
+			match.players[0].mulligan_kept = true;
+			match.players[1].mulligan_kept = true;
+			match.phase = Phase::main_1;
+		}
+		else
+		{
+			match.phase = Phase::mulligan;
+		}
+		return match;
+	}
+
 	MatchState create_puzzle_match(const PuzzleSpec& spec)
 	{
-		validate_player_index(spec.active_player);
+		const int active = spec.starting_active_player.value_or(spec.active_player);
+		validate_player_index(active);
 		if (spec.max_creature_slots < 1)
 		{
 			throw std::invalid_argument("max_creature_slots must be >= 1.");
@@ -451,13 +718,16 @@ namespace manaclub::rules
 
 		MatchState match;
 		match.initial_seed = spec.seed;
-		match.max_creature_slots = spec.max_creature_slots;
-		match.max_support_slots = spec.max_support_slots;
-		match.modifier = spec.modifier;
+		match.config.max_creature_slots = spec.max_creature_slots;
+		match.config.max_support_slots = spec.max_support_slots;
+		match.config.modifier = spec.modifier;
+		match.config.modifiers = spec.modifiers;
+		match.config.modifiers.add(spec.modifier);
+		match.config.overrides = spec.overrides;
 		match.rng_state = spec.seed;
-		match.starting_player = spec.active_player;
-		match.active_player = spec.active_player;
-		match.priority_player = spec.active_player;
+		match.starting_player = active;
+		match.active_player = active;
+		match.priority_player = active;
 		match.turn_number = std::max(1, spec.turn_number);
 		match.phase = spec.starting_phase;
 
@@ -474,6 +744,7 @@ namespace manaclub::rules
 				ps.graveyard_ids.push_back(match.next_instance_id++);
 			}
 			ps.library = side.library;
+			ps.exile = side.exile;
 			ps.mulligan_kept = true;
 			ps.bottom_cards_needed = 0;
 			ps.lands_played_this_turn = 0;
@@ -489,6 +760,12 @@ namespace manaclub::rules
 				perm.is_token = pspec.is_token;
 				perm.plus_one_counters = pspec.plus_one_counters;
 				perm.damage = pspec.damage;
+				perm.minus_one_counters = pspec.minus_one_counters;
+				perm.saga_lore_counters = pspec.saga_lore_counters;
+				perm.shield_counters = pspec.shield_counters;
+				perm.keyword_counters = pspec.keyword_counters;
+				perm.stun_counters = pspec.stun_counters;
+				perm.charge_counters = pspec.charge_counters;
 				const int host_id = perm.instance_id;
 				match.battlefield.push_back(std::move(perm));
 
@@ -509,9 +786,35 @@ namespace manaclub::rules
 		populate_side(0, spec.player);
 		populate_side(1, spec.opponent);
 
+		for (const PuzzleStackItemSpec& sspec : spec.starting_stack)
+		{
+			validate_player_index(sspec.controller);
+			StackItem item;
+			item.stack_id = match.next_stack_id++;
+			item.card_id = sspec.card_id;
+			item.controller = sspec.controller;
+			item.target = sspec.target;
+			item.secondary_target = sspec.secondary_target;
+			item.kind = StackItemKind::spell;
+			item.chosen_x = sspec.chosen_x;
+			item.chosen_mode = sspec.chosen_mode;
+			item.from_flashback = sspec.from_flashback;
+			match.stack.push_back(std::move(item));
+		}
+
 		if (spec.starting_phase == Phase::combat_attackers)
 		{
 			match.combat.attackers_declared = false;
+		}
+		return match;
+	}
+
+	MatchState create_puzzle_match(const PuzzleSpec& spec, const CardCatalog& catalog)
+	{
+		MatchState match = create_puzzle_match(spec);
+		for (Permanent& perm : match.battlefield)
+		{
+			populate_replacement_state(perm, catalog.find(perm.card_id));
 		}
 		return match;
 	}
@@ -540,9 +843,10 @@ namespace manaclub::rules
 		clear_all_undo_state(state);
 		++current.mulligans_taken;
 
-		for (std::size_t i = 0; i < opening_hand_size; ++i)
+		const std::size_t redraw_count = effective_opening_hand_size(state, player);
+		for (std::size_t i = 0; i < redraw_count; ++i)
 		{
-			if (!draw_card(state, player))
+			if (current.library.empty() || !draw_card(state, player))
 			{
 				break;
 			}
@@ -643,7 +947,14 @@ namespace manaclub::rules
 		{
 			if (permanent.controller == player)
 			{
-				permanent.tapped = false;
+				if (permanent.tapped && permanent.stun_counters > 0)
+				{
+					--permanent.stun_counters;
+				}
+				else
+				{
+					permanent.tapped = false;
+				}
 				permanent.summoning_sick = false;
 				permanent.activated_mask_this_turn = 0;
 			}

@@ -67,7 +67,13 @@ namespace manaclub::game
 		std::string text;
 		bool blocks_movement = true;
 		bool inspectable = true;
+		// Additive pack-authored ClubProp metadata (Wave 3C / Milestone 11A):
+		std::string id{};
+		std::string sprite_key{};
+		std::optional<world::ClubPropKind> club_prop_kind{};
 	};
+
+	RoomPropKind map_club_prop_kind(world::ClubPropKind kind) noexcept;
 
 	enum class RoomStationKind : std::uint8_t
 	{
@@ -101,6 +107,25 @@ namespace manaclub::game
 		bool is_rival = false;
 		std::string rival_id;
 		int rival_stage_index = -1;
+		// Additive secret-challenger & living-hub metadata (Wave 3C / Milestone 11A):
+		bool is_secret = false;
+		bool pulse_alert = false;
+		std::string ambient_line;
+	};
+
+	struct RoomVisitorPlacement
+	{
+		std::string id;
+		world::HubVisitorKind kind = world::HubVisitorKind::club_scout;
+		std::string name;
+		std::string title;
+		std::string portrait;
+		GridPos pos{};
+		FacingDir facing = FacingDir::down;
+		std::string greeting;
+		std::string tip_line;
+		bool pulse_alert = false;
+		std::optional<world::HubTraderOffer> trader_offer{};
 	};
 
 	struct ClubRoomTheme
@@ -130,6 +155,7 @@ namespace manaclub::game
 		GridPos door_right{ 8, 4 };
 		std::array<RoomTile, static_cast<std::size_t>(overworld_room_width * overworld_room_height)> tiles{};
 		std::vector<RoomNpcPlacement> npcs;
+		std::vector<RoomVisitorPlacement> visitors;
 		std::vector<RoomStation> stations;
 		std::vector<RoomProp> props;
 		std::string floor_tile_key;
@@ -141,6 +167,7 @@ namespace manaclub::game
 	bool is_tile_walkable(RoomTile tile) noexcept;
 	RoomTile tile_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomNpcPlacement* npc_at(const ClubRoom& room, GridPos pos) noexcept;
+	const RoomVisitorPlacement* visitor_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomStation* station_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomProp* prop_at(const ClubRoom& room, GridPos pos) noexcept;
 	const RoomProp* blocking_prop_at(const ClubRoom& room, GridPos pos) noexcept;
@@ -162,7 +189,8 @@ namespace manaclub::game
 
 	// Builds the central interactive Club Hub lobby with 9 symmetrically placed
 	// reachable stations (Trophies, Shop, Deck PC, Limited, Puzzles, Cup Desk,
-	// Club Directory, Bounties, Skirmish).
+	// Club Directory, Bounties, Skirmish) plus deterministic Hub visitors
+	// (Club Scout & Rotating Card Trader).
 	ClubRoom build_hub_room(
 		const world::PackData& pack,
 		const world::CampaignSave& save);

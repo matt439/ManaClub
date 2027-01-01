@@ -16,6 +16,7 @@ from .card_art_v2 import make_v2_card_art
 from .card_art_v25 import make_v25_card_art
 from .card_art_v3 import make_v3_card_art
 from .card_art_v4 import make_v4_card_art
+from .card_art_v45 import make_v45_card_art
 from .palette import ART_DIR, color
 
 SpriteBuilder = Callable[[], PixelCanvas]
@@ -344,6 +345,8 @@ def make_v2_portraits(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tuple
         ("npc_hela", portrait("w_dk", "panel", "w_mid", "gold_hi", "cream_lo", "steel_br", "gold_hi", True)),
         ("npc_bram", portrait("r_dk", "wd_dk", "st_lo", "r_hi", "cream_lo", "gold_lo", "gold_hi", False)),
         ("npc_solara", portrait("r_lo", "gold_dk", "r_mid", "gold_hi", "cream", "gold_hi", "white", True)),
+        ("npc_celeste", portrait("u_void", "u_mid", "u_dk", "hr_sl_hi", "sk_pale_hi", "u_br", "gold_hi", False)),
+        ("npc_vorn", portrait("st_dk", "bog_dk", "st_lo", "hr_br_lo", "sk2_mid", "steel_br", "g_lime", True)),
     ]
 
 
@@ -519,6 +522,7 @@ def _all_card_art() -> list[tuple[str, SpriteBuilder]]:
         + make_v25_card_art(PixelCanvas)
         + make_v3_card_art(PixelCanvas)
         + make_v4_card_art(PixelCanvas)
+        + make_v45_card_art(PixelCanvas)
     )
 
 

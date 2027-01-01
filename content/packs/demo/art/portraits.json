@@ -175,6 +175,28 @@
         "w": 32,
         "h": 32
       }
+    },
+    {
+      "name": "npc_celeste",
+      "position": {
+        "x": 0,
+        "y": 128
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
+    },
+    {
+      "name": "npc_vorn",
+      "position": {
+        "x": 32,
+        "y": 128
+      },
+      "size": {
+        "w": 32,
+        "h": 32
+      }
     }
   ],
   "animation_strips": []

@@ -29,6 +29,14 @@ namespace manaclub::rules
 				if (def.keywords.has(Keyword::indestructible)) score += 8;
 				if (def.keywords.has(Keyword::prowess)) score += 3;
 				if (def.ward_cost > 0) score += std::min(def.ward_cost, 4) * 2;
+				score += def.protection_colors.count() * 5;
+				for (const ReplacementDef& rep : def.replacements)
+				{
+					if (rep.kind == ReplacementKind::double_tokens) score += 10;
+					else if (rep.kind == ReplacementKind::exile_instead_of_graveyard) score += 4;
+					else if (rep.kind == ReplacementKind::prevent_next_damage) score += std::min(rep.amount, 8) * 2;
+					else if (rep.kind == ReplacementKind::enters_with_plus_counters) score += std::max(0, rep.amount) * 4;
+				}
 				score += static_cast<int>(def.static_buffs.size()) * 6;
 				score += static_cast<int>(def.static_rules.size()) * 4;
 				score += static_cast<int>(def.cost_modifiers.size()) * 4;
@@ -77,6 +85,10 @@ namespace manaclub::rules
 					case EffectKind::tap_creature:
 					case EffectKind::buff_until_eot:
 					case EffectKind::add_plus_counters:
+					case EffectKind::add_shield_counters:
+					case EffectKind::add_minus_counters:
+					case EffectKind::add_keyword_counter:
+					case EffectKind::add_stun_counters:
 					case EffectKind::fight:
 					case EffectKind::deal_damage_all:
 					case EffectKind::destroy_all_creatures:
@@ -99,6 +111,8 @@ namespace manaclub::rules
 					case EffectKind::add_mana:
 					case EffectKind::drain_life:
 					case EffectKind::fetch_basic_land:
+					case EffectKind::prevent_combat_damage:
+					case EffectKind::add_charge_counters:
 						break;
 					}
 				}
@@ -355,7 +369,9 @@ namespace manaclub::rules
 				int opp_losses = 0;
 				for (const SnapshotEntry& e : snap.entries())
 				{
-					if (!e.is_creature || e.keywords.has(Keyword::indestructible)) continue;
+					if (!e.is_creature || e.keywords.has(Keyword::indestructible) ||
+						e.perm->shield_counters > 0 ||
+						source_matches_protection(e.protection_colors, source_card)) continue;
 					if (e.toughness - e.perm->damage <= eff.amount)
 					{
 						if (e.perm->controller == ai_player) ai_losses += creature_value(e);
@@ -370,7 +386,8 @@ namespace manaclub::rules
 				int opp_losses = 0;
 				for (const SnapshotEntry& e : snap.entries())
 				{
-					if (!e.is_creature || e.keywords.has(Keyword::indestructible)) continue;
+					if (!e.is_creature || e.keywords.has(Keyword::indestructible) ||
+						e.perm->shield_counters > 0) continue;
 					if (e.perm->controller == ai_player) ai_losses += creature_value(e);
 					else opp_losses += creature_value(e);
 				}
@@ -390,6 +407,17 @@ namespace manaclub::rules
 			case EffectKind::counter_spell:
 			case EffectKind::fight:
 				return 8;
+			case EffectKind::prevent_combat_damage:
+				return 12;
+			case EffectKind::add_shield_counters:
+			case EffectKind::add_minus_counters:
+				return std::max(1, eff.amount) * 9;
+			case EffectKind::add_keyword_counter:
+				return std::max(4, keyword_grant_bonus({}, eff.grants_keywords, 2, false, false));
+			case EffectKind::add_stun_counters:
+				return std::max(1, eff.amount) * 7;
+			case EffectKind::add_charge_counters:
+				return std::max(1, eff.amount) * 6;
 			}
 			return 0;
 		}
@@ -559,7 +587,7 @@ namespace manaclub::rules
 						}
 					}
 					else if (!is_buff && perm.controller == opp &&
-						snap.is_targetable_by(entry, ai_player))
+						snap.is_targetable_by(entry, ai_player, source_card))
 					{
 						if (!can_afford_targets(candidate))
 						{
@@ -661,7 +689,9 @@ namespace manaclub::rules
 					const Permanent& perm = *entry.perm;
 					const bool ind = entry.keywords.has(Keyword::indestructible);
 					const int rem_t = entry.toughness - perm.damage;
-					if (!ind && rem_t <= primary_eff.amount)
+					if (!ind && perm.shield_counters == 0 &&
+						!source_matches_protection(entry.protection_colors, source_card) &&
+						rem_t <= primary_eff.amount)
 					{
 						const int v = creature_value(entry);
 						if (perm.controller == ai_player) { ai_losses += v; ai_dmg_val += 8; }
@@ -691,7 +721,8 @@ namespace manaclub::rules
 				int opp_losses = 0;
 				for (const SnapshotEntry& entry : snap.entries())
 				{
-					if (!entry.is_creature || entry.keywords.has(Keyword::indestructible))
+					if (!entry.is_creature || entry.keywords.has(Keyword::indestructible) ||
+						entry.perm->shield_counters > 0)
 					{
 						continue;
 					}
@@ -716,7 +747,7 @@ namespace manaclub::rules
 				{
 					const Permanent& perm = *entry.perm;
 					if (perm.controller != opp || !entry.is_creature ||
-						!snap.is_targetable_by(entry, ai_player))
+						!snap.is_targetable_by(entry, ai_player, source_card))
 					{
 						continue;
 					}
@@ -754,7 +785,7 @@ namespace manaclub::rules
 				{
 					const Permanent& perm = *entry.perm;
 					if (perm.controller != opp || entry.def == nullptr || !is_support_card(*entry.def) ||
-						!snap.is_targetable_by(entry, ai_player))
+						!snap.is_targetable_by(entry, ai_player, source_card))
 					{
 						continue;
 					}
@@ -963,7 +994,7 @@ namespace manaclub::rules
 				{
 					const Permanent& perm = *entry.perm;
 					if (perm.controller != opp || !entry.is_creature ||
-						!snap.is_targetable_by(entry, ai_player)) continue;
+						!snap.is_targetable_by(entry, ai_player, source_card)) continue;
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
 					if (!can_afford_targets(candidate))
 					{
@@ -1001,7 +1032,8 @@ namespace manaclub::rules
 				{
 					const Permanent& perm = *entry.perm;
 					if (perm.controller != opp || !entry.is_creature ||
-						!snap.is_targetable_by(entry, ai_player))
+						!snap.is_targetable_by(entry, ai_player, source_card) ||
+						source_matches_protection(entry.protection_colors, source_card))
 					{
 						continue;
 					}
@@ -1012,6 +1044,7 @@ namespace manaclub::rules
 					}
 					const int remaining_t = entry.toughness - perm.damage;
 					if (!entry.keywords.has(Keyword::indestructible) &&
+						perm.shield_counters == 0 &&
 						remaining_t <= primary_eff.amount)
 					{
 						int val = creature_value(entry) * 5;
@@ -1053,7 +1086,7 @@ namespace manaclub::rules
 				{
 					const Permanent& perm = *entry.perm;
 					if (perm.controller != opp || !entry.is_creature ||
-						!snap.is_targetable_by(entry, ai_player))
+						!snap.is_targetable_by(entry, ai_player, source_card))
 					{
 						continue;
 					}
@@ -1067,6 +1100,10 @@ namespace manaclub::rules
 						continue;
 					}
 					int val = creature_value(entry);
+					if (primary_eff.kind == EffectKind::destroy_creature && perm.shield_counters > 0)
+					{
+						val = std::max(1, val / 3);
+					}
 					if (primary_eff.kind == EffectKind::exile_creature)
 					{
 						for (const TriggerDef& trig : entry.def->triggers)
@@ -1223,7 +1260,7 @@ namespace manaclub::rules
 				{
 					const Permanent& perm = *entry.perm;
 					if (perm.controller != opp || perm.tapped || !entry.is_creature ||
-						!snap.is_targetable_by(entry, ai_player))
+						!snap.is_targetable_by(entry, ai_player, source_card))
 					{
 						continue;
 					}
@@ -1276,7 +1313,7 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate, source_card))
 					{
 						continue;
 					}
@@ -1333,7 +1370,7 @@ namespace manaclub::rules
 						continue;
 					}
 					const Target candidate{ TargetKind::permanent, perm.instance_id };
-					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate))
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate, source_card))
 					{
 						continue;
 					}
@@ -1353,6 +1390,217 @@ namespace manaclub::rules
 					{
 						best_score = s;
 						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					primary_score = best_score;
+					primary_ok = true;
+				}
+				break;
+			}
+			case EffectKind::prevent_combat_damage:
+			{
+				if (!state.combat.prevent_combat_damage &&
+					state.active_player == opp &&
+					!state.combat.attackers.empty())
+				{
+					int incoming = 0;
+					for (const int aid : state.combat.attackers)
+					{
+						if (const SnapshotEntry* ae = snap.find(aid))
+						{
+							const int hits = ae->keywords.has(Keyword::double_strike) ? 2 : 1;
+							incoming += ae->power * hits;
+						}
+					}
+					if (incoming >= ai_life)
+					{
+						primary_score = 960;
+						primary_ok = true;
+					}
+					else if (incoming >= 4 && (is_combat_window || state.phase == Phase::combat_blockers))
+					{
+						primary_score = 48 + incoming * 6;
+						primary_ok = true;
+					}
+				}
+				break;
+			}
+			case EffectKind::add_shield_counters:
+			{
+				int best_id = -1;
+				int best_score = -1;
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					const Permanent& perm = *entry.perm;
+					if (perm.controller != ai_player || !entry.is_creature)
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate, source_card) ||
+						!can_afford_targets(candidate))
+					{
+						continue;
+					}
+					int s = 48 + creature_value(entry) + primary_eff.amount * 10;
+					if (is_combat_window && is_in_combat_as_attacker_or_blocker(state, perm.instance_id)) s += 20;
+					if (stack_item_targets_perm(state, ai_player, perm.instance_id)) s += 45;
+					if (s > best_score)
+					{
+						best_score = s;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					primary_score = best_score;
+					primary_ok = true;
+				}
+				break;
+			}
+			case EffectKind::add_minus_counters:
+			{
+				int best_id = -1;
+				int best_score = -1;
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					const Permanent& perm = *entry.perm;
+					if (perm.controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player, source_card))
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!can_afford_targets(candidate))
+					{
+						continue;
+					}
+					const bool kills = (entry.toughness <= primary_eff.amount);
+					int s = (kills ? 62 : 42) + creature_value(entry) * (kills ? 4 : 2) +
+						primary_eff.amount * 6;
+					if (is_in_combat_as_attacker_or_blocker(state, perm.instance_id)) s += 14;
+					if (s > best_score)
+					{
+						best_score = s;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					primary_score = best_score;
+					primary_ok = true;
+				}
+				break;
+			}
+			case EffectKind::add_keyword_counter:
+			{
+				int best_id = -1;
+				int best_score = -1;
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					const Permanent& perm = *entry.perm;
+					if (perm.controller != ai_player || !entry.is_creature)
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate, source_card) ||
+						!can_afford_targets(candidate))
+					{
+						continue;
+					}
+					const int kw_gain = keyword_grant_bonus(
+						entry.keywords, primary_eff.grants_keywords, entry.power, is_combat_window, false);
+					if (kw_gain <= 0)
+					{
+						continue;
+					}
+					const int s = 44 + creature_value(entry) + kw_gain * 2;
+					if (s > best_score)
+					{
+						best_score = s;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					primary_score = best_score;
+					primary_ok = true;
+				}
+				break;
+			}
+			case EffectKind::add_stun_counters:
+			{
+				int best_id = -1;
+				int best_score = -1;
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					const Permanent& perm = *entry.perm;
+					if (perm.controller != opp || !entry.is_creature ||
+						!snap.is_targetable_by(entry, ai_player, source_card))
+					{
+						continue;
+					}
+					const Target candidate{ TargetKind::permanent, perm.instance_id };
+					if (!can_afford_targets(candidate))
+					{
+						continue;
+					}
+					int s = 40 + creature_value(entry) * 2 + primary_eff.amount * 8 +
+						(perm.tapped ? 18 : 0);
+					if (s > best_score)
+					{
+						best_score = s;
+						best_id = perm.instance_id;
+					}
+				}
+				if (best_id >= 0)
+				{
+					out_target = Target{ TargetKind::permanent, best_id };
+					primary_score = best_score;
+					primary_ok = true;
+				}
+				break;
+			}
+			case EffectKind::add_charge_counters:
+			{
+				if (primary_eff.target == EffectTarget::self)
+				{
+					primary_score = 42 + std::max(1, primary_eff.amount) * 8;
+					primary_ok = true;
+					break;
+				}
+				int best_id = -1;
+				int best_score = -1;
+				const std::vector<Target> legal =
+					legal_targets_for_effect(state, catalog, ai_player, primary_eff, source_card);
+				for (const Target& cand : legal)
+				{
+					if (cand.kind != TargetKind::permanent) continue;
+					const SnapshotEntry* entry = snap.find(cand.id);
+					if (entry == nullptr || entry->perm->controller != ai_player || !can_afford_targets(cand))
+					{
+						continue;
+					}
+					bool uses_charge = false;
+					if (entry->def != nullptr)
+					{
+						for (const ActivatedAbilityDef& ab : entry->def->activated_abilities)
+						{
+							if (ab.charge_cost > 0) { uses_charge = true; break; }
+						}
+					}
+					const int s = (uses_charge ? 64 : 30) + std::max(1, primary_eff.amount) * 6;
+					if (s > best_score)
+					{
+						best_score = s;
+						best_id = cand.id;
 					}
 				}
 				if (best_id >= 0)
@@ -1409,7 +1657,7 @@ namespace manaclub::rules
 					break;
 				}
 				const std::vector<Target> legal =
-					legal_targets_for_effect(state, catalog, ai_player, primary_eff);
+					legal_targets_for_effect(state, catalog, ai_player, primary_eff, source_card);
 				int best_id = -1;
 				int best_val = -1;
 				for (const Target& cand : legal)
@@ -1512,6 +1760,9 @@ namespace manaclub::rules
 			switch (effect.kind)
 			{
 			case EffectKind::add_plus_counters:
+			case EffectKind::add_shield_counters:
+			case EffectKind::add_keyword_counter:
+			case EffectKind::add_charge_counters:
 			case EffectKind::buff_until_eot:
 			{
 				int best_idx = -1;
@@ -1564,6 +1815,7 @@ namespace manaclub::rules
 					if (entry == nullptr || entry->perm->controller != opp) continue;
 					const int remaining_t = entry->toughness - entry->perm->damage;
 					if (!entry->keywords.has(Keyword::indestructible) &&
+						entry->perm->shield_counters == 0 &&
 						remaining_t <= effect.amount)
 					{
 						int s = creature_value(*entry) * 5;
@@ -1630,6 +1882,10 @@ namespace manaclub::rules
 					const SnapshotEntry* entry = snap.find(legal[i].id);
 					if (entry == nullptr || entry->perm->controller != opp) continue;
 					int s = creature_value(*entry);
+					if (effect.kind == EffectKind::destroy_creature && entry->perm->shield_counters > 0)
+					{
+						s = std::max(1, s / 3);
+					}
 					if (effect.kind == EffectKind::exile_creature)
 					{
 						for (const TriggerDef& trig : entry->def->triggers)
@@ -1758,6 +2014,34 @@ namespace manaclub::rules
 				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
 				break;
 			}
+			case EffectKind::add_minus_counters:
+			case EffectKind::add_stun_counters:
+			{
+				int best_idx = -1;
+				int best_score = -1000000;
+				for (std::size_t i = 0; i < legal.size(); ++i)
+				{
+					if (legal[i].kind != TargetKind::permanent) continue;
+					const SnapshotEntry* entry = snap.find(legal[i].id);
+					if (entry == nullptr || entry->perm->controller != opp) continue;
+					int s = creature_value(*entry);
+					if (effect.kind == EffectKind::add_minus_counters && entry->toughness <= effect.amount)
+					{
+						s += 60;
+					}
+					if (effect.kind == EffectKind::add_stun_counters && entry->perm->tapped)
+					{
+						s += 20;
+					}
+					if (best_idx < 0 || s > best_score)
+					{
+						best_score = s;
+						best_idx = static_cast<int>(i);
+					}
+				}
+				if (best_idx >= 0) return legal[static_cast<std::size_t>(best_idx)];
+				break;
+			}
 			case EffectKind::none:
 			case EffectKind::draw_cards:
 			case EffectKind::gain_life:
@@ -1775,6 +2059,7 @@ namespace manaclub::rules
 			case EffectKind::opponent_sacrifices:
 			case EffectKind::drain_life:
 			case EffectKind::fetch_basic_land:
+			case EffectKind::prevent_combat_damage:
 				break;
 			}
 

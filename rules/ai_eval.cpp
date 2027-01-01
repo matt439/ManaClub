@@ -110,6 +110,33 @@ namespace manaclub::rules
 			if (kw.has(Keyword::cant_attack)) score -= 3;
 			if (kw.has(Keyword::cant_block)) score -= 2;
 			if (entry.ward_cost > 0) score += std::min(entry.ward_cost, 4) * 2;
+			if (entry.perm != nullptr)
+			{
+				score += std::min(entry.perm->shield_counters, 4) * 7;
+				score -= std::min(entry.perm->stun_counters, 4) * 4;
+				bool uses_charge = false;
+				for (const ActivatedAbilityDef& ab : def->activated_abilities)
+				{
+					if (ab.charge_cost > 0) { uses_charge = true; break; }
+				}
+				if (entry.perm->charge_counters > 0)
+				{
+					score += std::min(entry.perm->charge_counters, 8) * (uses_charge ? 2 : 1);
+				}
+				for (const ReplacementDef& rep : entry.perm->replacements)
+				{
+					if (rep.kind == ReplacementKind::prevent_next_damage && rep.amount > 0)
+					{
+						score += std::min(rep.amount, 10) * 2;
+					}
+				}
+			}
+			score += entry.protection_colors.count() * 5;
+			for (const ReplacementDef& rep : def->replacements)
+			{
+				if (rep.kind == ReplacementKind::double_tokens) score += 10;
+				else if (rep.kind == ReplacementKind::exile_instead_of_graveyard) score += 4;
+			}
 			score += static_cast<int>(def->static_buffs.size()) * 6;
 			score += static_cast<int>(def->static_rules.size()) * 4;
 			score += static_cast<int>(def->cost_modifiers.size()) * 4;
@@ -121,6 +148,8 @@ namespace manaclub::rules
 					trig.event == TriggerEvent::at_upkeep ||
 					trig.event == TriggerEvent::at_end_step ||
 					trig.event == TriggerEvent::when_cast_noncreature ||
+					trig.event == TriggerEvent::when_cast_creature ||
+					trig.event == TriggerEvent::when_leaves_battlefield ||
 					trig.event == TriggerEvent::when_gains_life ||
 					trig.event == TriggerEvent::when_any_creature_dies ||
 					trig.event == TriggerEvent::when_land_enters ||
@@ -151,6 +180,7 @@ namespace manaclub::rules
 			entry.power = stats.power;
 			entry.toughness = stats.toughness;
 			entry.keywords = stats.keywords;
+			entry.protection_colors = stats.protection_colors;
 			entry.ward_cost = effective_ward_cost(state, perm, catalog);
 			entry.is_creature = (def->type == CardType::creature);
 			return creature_value(entry);
@@ -160,7 +190,9 @@ namespace manaclub::rules
 			const SnapshotEntry& source,
 			const SnapshotEntry& target) noexcept
 		{
-			if (target.keywords.has(Keyword::indestructible))
+			if (target.keywords.has(Keyword::indestructible) ||
+				(target.perm != nullptr && target.perm->shield_counters > 0) ||
+				source_matches_protection(target.protection_colors, source.def))
 			{
 				return false;
 			}
@@ -183,7 +215,10 @@ namespace manaclub::rules
 			const CardCatalog& catalog) noexcept
 		{
 			const EffectiveStats tgt = effective_stats(state, target, catalog);
-			if (tgt.keywords.has(Keyword::indestructible))
+			const CardDef* src_def = catalog.find(source.card_id);
+			if (tgt.keywords.has(Keyword::indestructible) ||
+				target.shield_counters > 0 ||
+				source_matches_protection(tgt.protection_colors, src_def))
 			{
 				return false;
 			}
@@ -296,6 +331,17 @@ namespace manaclub::rules
 			case EffectKind::add_mana:
 			case EffectKind::fight:
 				return 6;
+			case EffectKind::prevent_combat_damage:
+				return 14;
+			case EffectKind::add_shield_counters:
+			case EffectKind::add_minus_counters:
+				return std::max(1, eff.amount) * 9;
+			case EffectKind::add_keyword_counter:
+				return std::max(4, keyword_grant_bonus({}, eff.grants_keywords, 2, false, false));
+			case EffectKind::add_stun_counters:
+				return std::max(1, eff.amount) * 7;
+			case EffectKind::add_charge_counters:
+				return std::max(1, eff.amount) * 6;
 			}
 			return 0;
 		}
@@ -1102,7 +1148,7 @@ namespace manaclub::rules
 		if (me.life <= 5) score -= (6 - me.life) * 12;
 		if (op.life <= 5) score += (6 - op.life) * 10;
 		score += static_cast<int>(me.hand.size() - op.hand.size()) * 7;
-		const std::size_t low_lib = (state.modifier == DuelModifier::emblem_draw) ? 5 : 3;
+		const std::size_t low_lib = state.config.has_modifier(ModifierFlag::emblem_draw) ? 5 : 3;
 		if (me.library.size() <= low_lib) score -= 25;
 		if (op.library.size() <= low_lib) score += 20;
 
@@ -1145,9 +1191,43 @@ namespace manaclub::rules
 					static_cast<int>(def->static_buffs.size()) * 8 +
 					static_cast<int>(def->cost_modifiers.size()) * 4 +
 					static_cast<int>(def->static_rules.size()) * 5 +
-					entry.ward_cost * 2;
+					entry.ward_cost * 2 +
+					std::min(perm.shield_counters, 4) * 6 -
+					std::min(perm.stun_counters, 4) * 3 +
+					std::min(perm.charge_counters, 8) * 2 +
+					entry.protection_colors.count() * 4;
+				for (const ReplacementDef& rep : perm.replacements)
+				{
+					if (rep.kind == ReplacementKind::prevent_next_damage && rep.amount > 0)
+					{
+						val += std::min(rep.amount, 10) * 2;
+					}
+				}
+				for (const ReplacementDef& rep : def->replacements)
+				{
+					if (rep.kind == ReplacementKind::double_tokens) val += 10;
+					else if (rep.kind == ReplacementKind::exile_instead_of_graveyard) val += 4;
+				}
 			}
 			score += (perm.controller == player) ? val : -val;
+		}
+		for (int side = 0; side < 2; ++side)
+		{
+			const int sign = (side == player) ? 1 : -1;
+			for (const EmblemDef& emblem :
+				state.config.overrides.sides[static_cast<std::size_t>(side)].emblems)
+			{
+				int ev = 0;
+				for (const TriggerDef& trig : emblem.triggers)
+				{
+					const auto effs = resolved_effects(trig.effect, trig.effects);
+					for (const SpellEffect& te : effs)
+					{
+						ev += trigger_effect_score(te, catalog) / 2 + 4;
+					}
+				}
+				score += sign * ev;
+			}
 		}
 		return score;
 	}

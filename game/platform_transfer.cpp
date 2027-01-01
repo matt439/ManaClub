@@ -4,6 +4,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #if defined(__EMSCRIPTEN__)
@@ -121,6 +122,18 @@ EM_JS(int, manaclub_bridge_has_modal_transfer, (), {
 	return (typeof window !== 'undefined' &&
 		window.ManaClubBridge &&
 		typeof window.ManaClubBridge === 'object') ? 1 : 0;
+});
+
+EM_JS(void, manaclub_bridge_announce, (const char* text, int assertive), {
+	if (typeof window === 'undefined' || !window.ManaClubBridge ||
+		typeof window.ManaClubBridge.announce !== 'function') {
+		return;
+	}
+	try {
+		window.ManaClubBridge.announce(UTF8ToString(text), assertive !== 0);
+	} catch (err) {
+		console.warn('ManaClubBridge.announce failed:', err);
+	}
 });
 
 EM_JS(int, manaclub_bridge_is_non_standalone_webkit, (), {
@@ -1071,6 +1084,87 @@ namespace manaclub::game
 		return manaclub_bridge_is_non_standalone_webkit() != 0;
 #else
 		return false;
+#endif
+	}
+
+	void announce_aria(std::string_view text, bool assertive) noexcept
+	{
+#if defined(__EMSCRIPTEN__)
+		if (text.empty())
+		{
+			return;
+		}
+		try
+		{
+			constexpr std::size_t max_aria_bytes = 1024u;
+			std::string safe;
+			safe.reserve(text.size() < max_aria_bytes ? text.size() : max_aria_bytes);
+			bool truncated = false;
+			for (const char ch : text)
+			{
+				if (safe.size() >= max_aria_bytes)
+				{
+					truncated = true;
+					break;
+				}
+				const unsigned char uch = static_cast<unsigned char>(ch);
+				if (uch <= 0x20u || uch == 0x7Fu)
+				{
+					if (!safe.empty() && safe.back() != ' ')
+					{
+						safe.push_back(' ');
+					}
+					continue;
+				}
+				safe.push_back(ch);
+			}
+			while (!safe.empty() && safe.back() == ' ')
+			{
+				safe.pop_back();
+			}
+			if (truncated && !safe.empty())
+			{
+				std::size_t end = safe.size();
+				std::size_t cont = 0u;
+				while (end > 0u &&
+					(static_cast<unsigned char>(safe[end - 1u]) & 0xC0u) == 0x80u)
+				{
+					--end;
+					++cont;
+				}
+				if (end > 0u)
+				{
+					const unsigned char lead = static_cast<unsigned char>(safe[end - 1u]);
+					std::size_t seq_len = 1u;
+					if ((lead & 0xE0u) == 0xC0u) { seq_len = 2u; }
+					else if ((lead & 0xF0u) == 0xE0u) { seq_len = 3u; }
+					else if ((lead & 0xF8u) == 0xF0u) { seq_len = 4u; }
+					if (seq_len > 1u && cont + 1u < seq_len)
+					{
+						safe.resize(end - 1u);
+					}
+				}
+				else
+				{
+					safe.clear();
+				}
+				while (!safe.empty() && safe.back() == ' ')
+				{
+					safe.pop_back();
+				}
+			}
+			if (safe.empty())
+			{
+				return;
+			}
+			manaclub_bridge_announce(safe.c_str(), assertive ? 1 : 0);
+		}
+		catch (...)
+		{
+		}
+#else
+		static_cast<void>(text);
+		static_cast<void>(assertive);
 #endif
 	}
 }

@@ -106,6 +106,84 @@ namespace manaclub::world
 		std::string summary;
 	};
 
+	enum class ClubPropKind : std::uint8_t
+	{
+		bookshelf,
+		chalkboard,
+		brazier,
+		banner,
+		trophy_case,
+		desk,
+		plant,
+		sign,
+	};
+
+	std::string_view to_string(ClubPropKind kind) noexcept;
+	ClubPropKind parse_club_prop_kind(std::string_view text);
+
+	struct ClubProp
+	{
+		std::string id;
+		ClubPropKind kind = ClubPropKind::bookshelf;
+		int x = 0;
+		int y = 0;
+		std::string label;
+		std::string tip_line;
+		std::string sprite_key;
+		bool solid = true;
+	};
+
+	struct NpcUnlockCondition
+	{
+		int min_badges = 0;
+		bool require_champion = false;
+		int min_tournaments_won = 0;
+		int min_win_streak = 0;
+		int min_collection_pct = 0;
+		bool hidden_until_unlocked = false;
+
+		bool has_requirements() const noexcept
+		{
+			return this->min_badges > 0 || this->require_champion ||
+				this->min_tournaments_won > 0 || this->min_win_streak > 0 ||
+				this->min_collection_pct > 0;
+		}
+	};
+
+	enum class HubVisitorKind : std::uint8_t
+	{
+		club_scout,
+		card_trader,
+	};
+
+	std::string_view to_string(HubVisitorKind kind) noexcept;
+	HubVisitorKind parse_hub_visitor_kind(std::string_view text);
+
+	struct HubTraderOffer
+	{
+		std::uint64_t seed = 0;
+		std::string give_card_id;
+		std::string receive_card_id;
+		int give_count = 1;
+		int receive_count = 1;
+		int coin_fee = 0;
+		bool available = false;
+	};
+
+	struct HubVisitorDef
+	{
+		std::string id;
+		HubVisitorKind kind = HubVisitorKind::club_scout;
+		std::string name;
+		std::string title;
+		std::string portrait;
+		int x = 0;
+		int y = 0;
+		FacingDirection facing = FacingDirection::down;
+		std::string greeting;
+		std::string tip_line;
+	};
+
 	struct NpcDef
 	{
 		std::string id;
@@ -124,6 +202,14 @@ namespace manaclub::world
 		std::string rematch_greeting;
 		std::vector<DialogueVariant> dialogue_variants;
 		std::string duel_bgm;
+		// Wave 2A / Milestone 11A additive fields:
+		std::string post_defeat_greeting;
+		std::vector<std::string> ambient_lines;
+		std::optional<NpcUnlockCondition> unlock_condition;
+		rules::MatchRuleOverrides rule_overrides{};
+		std::optional<RoomNpcSlotDef> secret_slot;
+		std::string master_deck_id;
+		std::optional<rules::AiDifficulty> master_ai_tier;
 	};
 
 	struct RivalStageDef
@@ -157,6 +243,10 @@ namespace manaclub::world
 		const NpcDef& npc,
 		const DialogueContext& ctx) noexcept;
 
+	std::string_view pick_npc_ambient_line(
+		const NpcDef& npc,
+		std::uint64_t seed) noexcept;
+
 	std::string_view resolve_rival_stage_greeting(
 		const RivalStageDef& stage,
 		const DialogueContext& ctx) noexcept;
@@ -166,6 +256,18 @@ namespace manaclub::world
 		const NpcDef& npc,
 		bool rematch_mode,
 		bool casual_assist = false) noexcept;
+
+	rules::AiDifficulty effective_npc_ai_tier(
+		std::size_t club_index,
+		const NpcDef& npc,
+		bool rematch_mode,
+		bool casual_assist,
+		int master_league_tier) noexcept;
+
+	std::string_view effective_npc_deck_id(
+		const NpcDef& npc,
+		bool rematch_mode,
+		int master_league_tier) noexcept;
 
 	struct ClubDef
 	{
@@ -180,5 +282,28 @@ namespace manaclub::world
 		std::optional<RoomLayoutDef> room;
 		std::string room_bgm;
 		std::string duel_bgm;
+		// Wave 2A / Milestone 11A additive fields:
+		rules::ModifierFlags modifiers{};
+		rules::DuelModifier master_modifier = rules::DuelModifier::none;
+		rules::ModifierFlags master_modifiers{};
+		std::vector<ClubProp> props;
+
+		rules::ModifierFlags effective_modifiers() const noexcept
+		{
+			rules::ModifierFlags out = this->modifiers;
+			out.add(this->modifier);
+			return out;
+		}
+
+		rules::ModifierFlags effective_master_modifiers() const noexcept
+		{
+			rules::ModifierFlags out = this->master_modifiers;
+			out.add(this->master_modifier);
+			return out;
+		}
 	};
+
+	rules::ModifierFlags effective_club_modifiers(
+		const ClubDef& club,
+		int master_league_tier) noexcept;
 }

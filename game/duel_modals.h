@@ -376,7 +376,7 @@ namespace manaclub::game
 
 	std::span<const char* const> rules_help_tab_labels() noexcept;
 	std::span<const RulesHelpRow> rules_help_rows_for_tab(int tab) noexcept;
-	int rules_help_pages_for_tab(int tab) noexcept;
+	int rules_help_pages_for_tab(int tab, int extra_mode_rows = 0) noexcept;
 
 	RulesHelpLayout compute_rules_help_layout(
 		float view_height,
@@ -405,6 +405,8 @@ namespace manaclub::game
 		labrador::RectangleF title_rect;
 		labrador::RectangleF subtitle_rect;
 		labrador::RectangleF quote_box;
+		labrador::RectangleF retry_seed_btn;
+		labrador::RectangleF new_seed_btn;
 		labrador::RectangleF rematch_btn;
 		labrador::RectangleF hall_btn;
 		labrador::RectangleF solo_exit_btn;
@@ -518,15 +520,18 @@ namespace manaclub::game
 	RulesHelpAction handle_rules_help_tap(
 		const RulesHelpLayout& layout,
 		RulesHelpModalData& state,
-		const labrador::Vector2F& pos) noexcept;
+		const labrador::Vector2F& pos,
+		int extra_mode_rows = 0) noexcept;
 
 	bool handle_rules_help_wheel(
 		RulesHelpModalData& state,
-		float wheel_delta) noexcept;
+		float wheel_delta,
+		int extra_mode_rows = 0) noexcept;
 
 	RulesHelpAction handle_rules_help_nav(
 		RulesHelpModalData& state,
-		const UiInputSnapshot& ui) noexcept;
+		const UiInputSnapshot& ui,
+		int extra_mode_rows = 0) noexcept;
 
 	void draw_rules_help_overlay(
 		labrador::DrawList& list,
@@ -539,7 +544,8 @@ namespace manaclub::game
 		float view_height,
 		float safe_top = 0.0f,
 		float safe_bottom = 0.0f,
-		float camera_scale = 1.0f);
+		float camera_scale = 1.0f,
+		std::span<const RulesHelpRow> extra_mode_rows = {});
 
 	void draw_rules_help_focus_ring(
 		labrador::DrawList& list,

@@ -1203,19 +1203,35 @@
         },
         {
           "card_id": "demo_shield_captain",
-          "count": 3
+          "count": 1
         },
         {
           "card_id": "demo_banner_knight",
-          "count": 2
+          "count": 1
         },
         {
           "card_id": "demo_radiant_anthem",
-          "count": 2
+          "count": 1
         },
         {
           "card_id": "demo_valiant_paladin",
+          "count": 1
+        },
+        {
+          "card_id": "demo_banner_scout",
           "count": 2
+        },
+        {
+          "card_id": "demo_dawn_medic",
+          "count": 1
+        },
+        {
+          "card_id": "demo_rally_guard",
+          "count": 1
+        },
+        {
+          "card_id": "demo_gear_walker",
+          "count": 1
         },
         {
           "card_id": "demo_sun_priest",
@@ -1859,6 +1875,962 @@
         },
         {
           "card_id": "demo_dawn_wrath",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "rowan_rematch_deck",
+      "name": "Founders Rematch",
+      "cards": [
+        {
+          "card_id": "demo_island",
+          "count": 8
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 8
+        },
+        {
+          "card_id": "demo_sky_citadel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_wind_owl",
+          "count": 1
+        },
+        {
+          "card_id": "demo_blink_sprite",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ward_guard",
+          "count": 2
+        },
+        {
+          "card_id": "demo_banner_scout",
+          "count": 1
+        },
+        {
+          "card_id": "demo_tide_scholar",
+          "count": 2
+        },
+        {
+          "card_id": "demo_glacier_mage",
+          "count": 2
+        },
+        {
+          "card_id": "demo_mist_drake",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dawn_seraph",
+          "count": 1
+        },
+        {
+          "card_id": "demo_banish_light",
+          "count": 2
+        },
+        {
+          "card_id": "demo_arcane_halt",
+          "count": 1
+        },
+        {
+          "card_id": "demo_tide_chronicle",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pacify_shackles",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aether_archivist",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sky_sigil",
+          "count": 2
+        },
+        {
+          "card_id": "demo_frost_lock",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "bren_rematch_deck",
+      "name": "Ember Rematch",
+      "cards": [
+        {
+          "card_id": "demo_mountain",
+          "count": 10
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 6
+        },
+        {
+          "card_id": "demo_sunforge_ridge",
+          "count": 2
+        },
+        {
+          "card_id": "demo_spark_runner",
+          "count": 3
+        },
+        {
+          "card_id": "demo_ember_raider",
+          "count": 3
+        },
+        {
+          "card_id": "demo_spark_archer",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pyre_acolyte",
+          "count": 1
+        },
+        {
+          "card_id": "demo_brutal_ogre",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ember_mantle",
+          "count": 2
+        },
+        {
+          "card_id": "demo_rally_guard",
+          "count": 1
+        },
+        {
+          "card_id": "demo_flame_lance",
+          "count": 2
+        },
+        {
+          "card_id": "demo_pyre_saga",
+          "count": 1
+        },
+        {
+          "card_id": "demo_cinder_bolt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_forge_hellion",
+          "count": 1
+        },
+        {
+          "card_id": "demo_ember_warden",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_sentinel",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sunward_buckler",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "sable_rematch_deck",
+      "name": "Briar Rematch",
+      "cards": [
+        {
+          "card_id": "demo_swamp",
+          "count": 8
+        },
+        {
+          "card_id": "demo_forest",
+          "count": 8
+        },
+        {
+          "card_id": "demo_briar_crypt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_sapling_tender",
+          "count": 1
+        },
+        {
+          "card_id": "demo_thorn_viper",
+          "count": 2
+        },
+        {
+          "card_id": "demo_spire_sentinel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_stag",
+          "count": 2
+        },
+        {
+          "card_id": "demo_moss_charger",
+          "count": 2
+        },
+        {
+          "card_id": "demo_crypt_acolyte",
+          "count": 1
+        },
+        {
+          "card_id": "demo_night_harvester",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grave_mentor",
+          "count": 1
+        },
+        {
+          "card_id": "demo_shadow_sever",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dusk_edict",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_ambush",
+          "count": 1
+        },
+        {
+          "card_id": "demo_siphon_touch",
+          "count": 1
+        },
+        {
+          "card_id": "demo_blight_mark",
+          "count": 2
+        },
+        {
+          "card_id": "demo_canopy_haze",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "kestrel_rematch_deck",
+      "name": "Canopy Rematch",
+      "cards": [
+        {
+          "card_id": "demo_forest",
+          "count": 9
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 4
+        },
+        {
+          "card_id": "demo_island",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sunlit_hollow",
+          "count": 2
+        },
+        {
+          "card_id": "demo_mist_canopy",
+          "count": 2
+        },
+        {
+          "card_id": "demo_sapling_tender",
+          "count": 1
+        },
+        {
+          "card_id": "demo_thorn_viper",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_herald",
+          "count": 2
+        },
+        {
+          "card_id": "demo_tidebloom_sage",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_stag",
+          "count": 1
+        },
+        {
+          "card_id": "demo_moss_charger",
+          "count": 1
+        },
+        {
+          "card_id": "demo_canopy_guide",
+          "count": 1
+        },
+        {
+          "card_id": "demo_briar_warden",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pack_howler",
+          "count": 1
+        },
+        {
+          "card_id": "demo_canopy_elder",
+          "count": 1
+        },
+        {
+          "card_id": "demo_elder_behemoth",
+          "count": 1
+        },
+        {
+          "card_id": "demo_briar_mantle",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sun_blessing",
+          "count": 1
+        },
+        {
+          "card_id": "demo_wild_blessing",
+          "count": 1
+        },
+        {
+          "card_id": "demo_briar_surge",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_vow",
+          "count": 1
+        },
+        {
+          "card_id": "demo_moss_hydra",
+          "count": 1
+        },
+        {
+          "card_id": "demo_grove_keeper",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "lyra_rematch_deck",
+      "name": "Sky Rematch",
+      "cards": [
+        {
+          "card_id": "demo_island",
+          "count": 10
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 6
+        },
+        {
+          "card_id": "demo_sky_citadel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_wind_owl",
+          "count": 2
+        },
+        {
+          "card_id": "demo_tide_courier",
+          "count": 2
+        },
+        {
+          "card_id": "demo_mist_drake",
+          "count": 2
+        },
+        {
+          "card_id": "demo_aether_archivist",
+          "count": 2
+        },
+        {
+          "card_id": "demo_spire_mentor",
+          "count": 2
+        },
+        {
+          "card_id": "demo_glacier_mage",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dawn_medic",
+          "count": 1
+        },
+        {
+          "card_id": "demo_dawn_seraph",
+          "count": 1
+        },
+        {
+          "card_id": "demo_frost_bind",
+          "count": 1
+        },
+        {
+          "card_id": "demo_deep_study",
+          "count": 2
+        },
+        {
+          "card_id": "demo_aegis_vow",
+          "count": 1
+        },
+        {
+          "card_id": "demo_wind_cloak",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sky_sigil",
+          "count": 2
+        },
+        {
+          "card_id": "demo_sunward_buckler",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "toren_rematch_deck",
+      "name": "Pyre Rematch",
+      "cards": [
+        {
+          "card_id": "demo_mountain",
+          "count": 9
+        },
+        {
+          "card_id": "demo_swamp",
+          "count": 6
+        },
+        {
+          "card_id": "demo_cinder_mire",
+          "count": 3
+        },
+        {
+          "card_id": "demo_spark_runner",
+          "count": 3
+        },
+        {
+          "card_id": "demo_forge_hound",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pyre_acolyte",
+          "count": 2
+        },
+        {
+          "card_id": "demo_cinder_phoenix",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ash_imp",
+          "count": 2
+        },
+        {
+          "card_id": "demo_cinder_zealot",
+          "count": 2
+        },
+        {
+          "card_id": "demo_brutal_ogre",
+          "count": 1
+        },
+        {
+          "card_id": "demo_cinder_bolt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_flame_lance",
+          "count": 1
+        },
+        {
+          "card_id": "demo_shadow_sever",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ember_knight",
+          "count": 1
+        },
+        {
+          "card_id": "demo_ember_herald",
+          "count": 2
+        },
+        {
+          "card_id": "demo_blight_mark",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "corin_rematch_deck",
+      "name": "Archive Rematch",
+      "cards": [
+        {
+          "card_id": "demo_island",
+          "count": 9
+        },
+        {
+          "card_id": "demo_swamp",
+          "count": 6
+        },
+        {
+          "card_id": "demo_tide_crypt",
+          "count": 3
+        },
+        {
+          "card_id": "demo_chronicle_mill",
+          "count": 3
+        },
+        {
+          "card_id": "demo_veil_sifter",
+          "count": 2
+        },
+        {
+          "card_id": "demo_aether_opt",
+          "count": 1
+        },
+        {
+          "card_id": "demo_gale_return",
+          "count": 1
+        },
+        {
+          "card_id": "demo_frost_sentinel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_blink_sprite",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dusk_edict",
+          "count": 2
+        },
+        {
+          "card_id": "demo_arcane_halt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_aether_wardmage",
+          "count": 1
+        },
+        {
+          "card_id": "demo_spire_archon",
+          "count": 1
+        },
+        {
+          "card_id": "demo_alley_stalker",
+          "count": 1
+        },
+        {
+          "card_id": "demo_vault_reaper",
+          "count": 1
+        },
+        {
+          "card_id": "demo_frost_lock",
+          "count": 2
+        },
+        {
+          "card_id": "demo_prism_coil",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "nyx_rematch_deck",
+      "name": "Revival Rematch",
+      "cards": [
+        {
+          "card_id": "demo_swamp",
+          "count": 9
+        },
+        {
+          "card_id": "demo_forest",
+          "count": 6
+        },
+        {
+          "card_id": "demo_briar_crypt",
+          "count": 3
+        },
+        {
+          "card_id": "demo_alley_stalker",
+          "count": 1
+        },
+        {
+          "card_id": "demo_ash_harvester",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ash_fiend",
+          "count": 1
+        },
+        {
+          "card_id": "demo_grave_mentor",
+          "count": 1
+        },
+        {
+          "card_id": "demo_grave_revival",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ledger_of_ash",
+          "count": 1
+        },
+        {
+          "card_id": "demo_hollow_verdict",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dusk_reaper",
+          "count": 2
+        },
+        {
+          "card_id": "demo_crypt_baron",
+          "count": 2
+        },
+        {
+          "card_id": "demo_eclipse_sovereign",
+          "count": 1
+        },
+        {
+          "card_id": "demo_petal_mystic",
+          "count": 2
+        },
+        {
+          "card_id": "demo_bloom_regrowth",
+          "count": 1
+        },
+        {
+          "card_id": "demo_moss_colossus",
+          "count": 1
+        },
+        {
+          "card_id": "demo_blight_mark",
+          "count": 2
+        },
+        {
+          "card_id": "demo_warded_mantle",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "hela_rematch_deck",
+      "name": "Phalanx Rematch",
+      "cards": [
+        {
+          "card_id": "demo_plains",
+          "count": 10
+        },
+        {
+          "card_id": "demo_mountain",
+          "count": 5
+        },
+        {
+          "card_id": "demo_sunforge_ridge",
+          "count": 3
+        },
+        {
+          "card_id": "demo_ward_guard",
+          "count": 1
+        },
+        {
+          "card_id": "demo_bastion_wall",
+          "count": 1
+        },
+        {
+          "card_id": "demo_shield_captain",
+          "count": 2
+        },
+        {
+          "card_id": "demo_banner_knight",
+          "count": 2
+        },
+        {
+          "card_id": "demo_radiant_anthem",
+          "count": 2
+        },
+        {
+          "card_id": "demo_valiant_paladin",
+          "count": 2
+        },
+        {
+          "card_id": "demo_sun_priest",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sun_mending",
+          "count": 1
+        },
+        {
+          "card_id": "demo_dawn_wrath",
+          "count": 1
+        },
+        {
+          "card_id": "demo_muster_banner",
+          "count": 2
+        },
+        {
+          "card_id": "demo_forge_vanguard",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pyre_charm",
+          "count": 2
+        },
+        {
+          "card_id": "demo_aegis_plate",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_sentinel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_sunward_buckler",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "bram_rematch_deck",
+      "name": "Clockwork Rematch",
+      "cards": [
+        {
+          "card_id": "demo_mountain",
+          "count": 7
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 7
+        },
+        {
+          "card_id": "demo_sunforge_ridge",
+          "count": 4
+        },
+        {
+          "card_id": "demo_brass_automaton",
+          "count": 1
+        },
+        {
+          "card_id": "demo_gear_walker",
+          "count": 1
+        },
+        {
+          "card_id": "demo_dawn_marshal",
+          "count": 2
+        },
+        {
+          "card_id": "demo_spark_archer",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ember_knight",
+          "count": 2
+        },
+        {
+          "card_id": "demo_iron_golem",
+          "count": 1
+        },
+        {
+          "card_id": "demo_forge_vanguard",
+          "count": 1
+        },
+        {
+          "card_id": "demo_forge_hellion",
+          "count": 1
+        },
+        {
+          "card_id": "demo_prism_relic",
+          "count": 1
+        },
+        {
+          "card_id": "demo_clockwork_smith",
+          "count": 1
+        },
+        {
+          "card_id": "demo_banner_core",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_plate",
+          "count": 1
+        },
+        {
+          "card_id": "demo_iron_blade",
+          "count": 1
+        },
+        {
+          "card_id": "demo_wind_cloak",
+          "count": 1
+        },
+        {
+          "card_id": "demo_slag_crush",
+          "count": 1
+        },
+        {
+          "card_id": "demo_cinder_wave",
+          "count": 1
+        },
+        {
+          "card_id": "demo_prism_coil",
+          "count": 2
+        },
+        {
+          "card_id": "demo_warded_mantle",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "celeste_secret_deck",
+      "name": "Starbound Chart",
+      "cards": [
+        {
+          "card_id": "demo_island",
+          "count": 10
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 6
+        },
+        {
+          "card_id": "demo_sky_citadel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_wind_owl",
+          "count": 2
+        },
+        {
+          "card_id": "demo_tide_courier",
+          "count": 2
+        },
+        {
+          "card_id": "demo_mist_drake",
+          "count": 2
+        },
+        {
+          "card_id": "demo_aether_archivist",
+          "count": 2
+        },
+        {
+          "card_id": "demo_spire_mentor",
+          "count": 2
+        },
+        {
+          "card_id": "demo_glacier_mage",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dawn_seraph",
+          "count": 1
+        },
+        {
+          "card_id": "demo_frost_bind",
+          "count": 1
+        },
+        {
+          "card_id": "demo_deep_study",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_vow",
+          "count": 1
+        },
+        {
+          "card_id": "demo_wind_cloak",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sky_sigil",
+          "count": 2
+        },
+        {
+          "card_id": "demo_frost_lock",
+          "count": 1
+        },
+        {
+          "card_id": "demo_prism_coil",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_sentinel",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "vorn_secret_deck",
+      "name": "Iron Chronicle",
+      "cards": [
+        {
+          "card_id": "demo_forest",
+          "count": 9
+        },
+        {
+          "card_id": "demo_plains",
+          "count": 6
+        },
+        {
+          "card_id": "demo_sunlit_hollow",
+          "count": 2
+        },
+        {
+          "card_id": "demo_mist_canopy",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sapling_tender",
+          "count": 2
+        },
+        {
+          "card_id": "demo_thorn_viper",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_herald",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_stag",
+          "count": 1
+        },
+        {
+          "card_id": "demo_moss_charger",
+          "count": 1
+        },
+        {
+          "card_id": "demo_canopy_guide",
+          "count": 1
+        },
+        {
+          "card_id": "demo_briar_warden",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pack_howler",
+          "count": 2
+        },
+        {
+          "card_id": "demo_canopy_elder",
+          "count": 1
+        },
+        {
+          "card_id": "demo_elder_behemoth",
+          "count": 1
+        },
+        {
+          "card_id": "demo_sun_blessing",
+          "count": 1
+        },
+        {
+          "card_id": "demo_wild_blessing",
+          "count": 1
+        },
+        {
+          "card_id": "demo_briar_surge",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_vow",
+          "count": 1
+        },
+        {
+          "card_id": "demo_aegis_sentinel",
+          "count": 2
+        },
+        {
+          "card_id": "demo_moss_hydra",
+          "count": 1
+        },
+        {
+          "card_id": "demo_warded_mantle",
           "count": 1
         }
       ]

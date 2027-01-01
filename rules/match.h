@@ -11,6 +11,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace manaclub::rules
@@ -103,6 +105,141 @@ namespace manaclub::rules
 
 	std::string_view to_string(DuelModifier modifier) noexcept;
 	DuelModifier parse_duel_modifier(std::string_view text);
+
+	enum class ModifierFlag : std::uint8_t
+	{
+		pauper = 0,
+		singleton = 1,
+		turbo_mana = 2,
+		fast_start = 3,
+		emblem_power = 4,
+		emblem_draw = 5,
+		peasant = 6,
+		tribal = 7,
+	};
+
+	std::string_view to_string(ModifierFlag flag) noexcept;
+	ModifierFlag parse_modifier_flag(std::string_view text);
+
+	struct ModifierFlags
+	{
+		std::uint32_t bits = 0;
+
+		static constexpr std::uint32_t mask(ModifierFlag flag) noexcept
+		{
+			return std::uint32_t{ 1 } << static_cast<std::uint32_t>(flag);
+		}
+
+		static constexpr std::uint32_t mask(DuelModifier modifier) noexcept
+		{
+			switch (modifier)
+			{
+			case DuelModifier::none: return 0;
+			case DuelModifier::pauper: return mask(ModifierFlag::pauper);
+			case DuelModifier::singleton: return mask(ModifierFlag::singleton);
+			case DuelModifier::turbo_mana: return mask(ModifierFlag::turbo_mana);
+			case DuelModifier::fast_start: return mask(ModifierFlag::fast_start);
+			case DuelModifier::emblem_power: return mask(ModifierFlag::emblem_power);
+			case DuelModifier::emblem_draw: return mask(ModifierFlag::emblem_draw);
+			}
+			return 0;
+		}
+
+		static constexpr ModifierFlags from_modifier(DuelModifier modifier) noexcept
+		{
+			return ModifierFlags{ mask(modifier) };
+		}
+
+		constexpr void add(ModifierFlag flag) noexcept
+		{
+			this->bits |= mask(flag);
+		}
+
+		constexpr void add(DuelModifier modifier) noexcept
+		{
+			this->bits |= mask(modifier);
+		}
+
+		constexpr void remove(ModifierFlag flag) noexcept
+		{
+			this->bits &= ~mask(flag);
+		}
+
+		constexpr void toggle(ModifierFlag flag) noexcept
+		{
+			this->bits ^= mask(flag);
+		}
+
+		constexpr void clear() noexcept
+		{
+			this->bits = 0;
+		}
+
+		constexpr bool has(ModifierFlag flag) const noexcept
+		{
+			return (this->bits & mask(flag)) != 0;
+		}
+
+		constexpr bool has(DuelModifier modifier) const noexcept
+		{
+			const std::uint32_t m = mask(modifier);
+			return m == 0 ? this->empty() : (this->bits & m) != 0;
+		}
+
+		constexpr bool empty() const noexcept
+		{
+			return this->bits == 0;
+		}
+
+		constexpr int count() const noexcept
+		{
+			int n = 0;
+			std::uint32_t b = this->bits;
+			while (b != 0)
+			{
+				n += static_cast<int>(b & std::uint32_t{ 1 });
+				b >>= 1;
+			}
+			return n;
+		}
+
+		bool operator==(const ModifierFlags& other) const = default;
+	};
+
+	struct EmblemDef
+	{
+		std::string id{};
+		std::string label{};
+		std::vector<StaticBuffDef> static_buffs{};
+		std::vector<TriggerDef> triggers{};
+
+		bool operator==(const EmblemDef& other) const = default;
+	};
+
+	struct MatchSideOverrides
+	{
+		std::optional<int> starting_life{};
+		std::optional<int> starting_hand_size{};
+		std::vector<EmblemDef> emblems{};
+
+		bool operator==(const MatchSideOverrides& other) const = default;
+	};
+
+	struct MatchRuleOverrides
+	{
+		std::array<MatchSideOverrides, 2> sides{};
+
+		bool operator==(const MatchRuleOverrides& other) const = default;
+	};
+
+	enum class PuzzleGoal : std::uint8_t
+	{
+		lethal,
+		survive,
+	};
+
+	std::string_view to_string(PuzzleGoal goal) noexcept;
+	PuzzleGoal parse_puzzle_goal(std::string_view text);
 
 	enum class TargetKind : std::uint8_t
 	{
@@ -333,6 +470,7 @@ namespace manaclub::rules
 		bool blockers_declared = false;
 		bool blocker_order_declared = true;
 		std::vector<int> unordered_attackers;
+		bool prevent_combat_damage = false;
 	};
 
 	struct Permanent
@@ -354,6 +492,12 @@ namespace manaclub::rules
 		bool saga_final_chapter_queued = false;
 		KeywordFlags temp_keywords{};
 		bool sacrifice_at_end_step = false;
+		int shield_counters = 0;
+		int minus_one_counters = 0;
+		KeywordFlags keyword_counters{};
+		int stun_counters = 0;
+		int charge_counters = 0;
+		std::vector<ReplacementDef> replacements{};
 	};
 
 	struct PlayerState
@@ -378,16 +522,67 @@ namespace manaclub::rules
 		AutoPassMode auto_pass_mode = AutoPassMode::smart_auto;
 	};
 
+	struct PendingTriggerTarget
+	{
+		int player = 0;
+		std::size_t trigger_index = 0;
+	};
+
+	using PendingChoice = std::variant<
+		PendingScry,
+		PendingDiscard,
+		PendingSacrifice,
+		PendingLandFetch,
+		PendingTriggerTarget>;
+
+	struct MatchRulesConfig
+	{
+		int max_creature_slots = default_max_creature_slots;
+		int max_support_slots = default_max_support_slots;
+		DuelModifier modifier = DuelModifier::none;
+		ModifierFlags modifiers{};
+		MatchRuleOverrides overrides{};
+		bool goldfish_mode = false;
+
+		ModifierFlags effective_modifiers() const noexcept
+		{
+			ModifierFlags out = this->modifiers;
+			out.add(this->modifier);
+			return out;
+		}
+
+		bool has_modifier(ModifierFlag flag) const noexcept
+		{
+			return this->effective_modifiers().has(flag);
+		}
+
+		bool has_modifier(DuelModifier mod) const noexcept
+		{
+			return this->effective_modifiers().has(mod);
+		}
+
+		bool operator==(const MatchRulesConfig& other) const = default;
+	};
+
+	struct MatchStats
+	{
+		std::array<int, 2> total_damage_dealt{ 0, 0 };
+		std::array<int, 2> total_spells_cast{ 0, 0 };
+		std::array<int, 2> total_creatures_summoned{ 0, 0 };
+		std::array<int, 2> total_cyclings{ 0, 0 };
+		std::array<int, 2> total_flashbacks{ 0, 0 };
+		std::array<int, 2> total_saga_chapters{ 0, 0 };
+
+		bool operator==(const MatchStats& other) const = default;
+	};
+
 	struct MatchState
 	{
 		std::array<PlayerState, 2> players;
 		std::vector<Permanent> battlefield;
 		std::vector<StackItem> stack;
 		std::vector<PendingTrigger> pending_triggers;
-		std::optional<PendingScry> pending_scry;
-		std::optional<PendingDiscard> pending_discard;
-		std::optional<PendingSacrifice> pending_sacrifice;
-		std::optional<PendingLandFetch> pending_land_fetch;
+		std::optional<PendingChoice> pending_choice;
 		CombatState combat;
 		int active_player = 0;
 		int priority_player = 0;
@@ -401,21 +596,105 @@ namespace manaclub::rules
 		int next_instance_id = 1;
 		int next_stack_id = 1;
 		int triggers_queued_this_turn = 0;
-		int max_creature_slots = default_max_creature_slots;
-		int max_support_slots = default_max_support_slots;
-		DuelModifier modifier = DuelModifier::none;
-		std::array<int, 2> total_damage_dealt{ 0, 0 };
-		std::array<int, 2> total_spells_cast{ 0, 0 };
-		std::array<int, 2> total_creatures_summoned{ 0, 0 };
-		std::array<int, 2> total_cyclings{ 0, 0 };
-		std::array<int, 2> total_flashbacks{ 0, 0 };
-		std::array<int, 2> total_saga_chapters{ 0, 0 };
+		MatchRulesConfig config{};
+		MatchStats stats{};
 		bool record_log = true;
 		std::vector<std::string> action_log;
 		std::uint64_t initial_seed = 0;
 		std::uint64_t next_command_seq = 1;
 		bool record_commands = true;
 		std::vector<MatchCommand> command_log;
+
+		bool has_pending_choice() const noexcept
+		{
+			return this->pending_choice.has_value();
+		}
+
+		void clear_pending_choice() noexcept
+		{
+			this->pending_choice.reset();
+		}
+
+		void set_pending_choice(PendingChoice choice)
+		{
+			this->pending_choice.emplace(std::move(choice));
+		}
+
+		std::optional<int> pending_choice_player() const noexcept
+		{
+			if (!this->pending_choice.has_value())
+			{
+				return std::nullopt;
+			}
+			return std::visit(
+				[](const auto& choice) noexcept { return choice.player; },
+				*this->pending_choice);
+		}
+
+		const PendingScry* pending_scry() const noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingScry>(&*this->pending_choice)
+				: nullptr;
+		}
+		PendingScry* pending_scry() noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingScry>(&*this->pending_choice)
+				: nullptr;
+		}
+
+		const PendingDiscard* pending_discard() const noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingDiscard>(&*this->pending_choice)
+				: nullptr;
+		}
+		PendingDiscard* pending_discard() noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingDiscard>(&*this->pending_choice)
+				: nullptr;
+		}
+
+		const PendingSacrifice* pending_sacrifice() const noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingSacrifice>(&*this->pending_choice)
+				: nullptr;
+		}
+		PendingSacrifice* pending_sacrifice() noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingSacrifice>(&*this->pending_choice)
+				: nullptr;
+		}
+
+		const PendingLandFetch* pending_land_fetch() const noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingLandFetch>(&*this->pending_choice)
+				: nullptr;
+		}
+		PendingLandFetch* pending_land_fetch() noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingLandFetch>(&*this->pending_choice)
+				: nullptr;
+		}
+
+		const PendingTriggerTarget* pending_trigger_target() const noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingTriggerTarget>(&*this->pending_choice)
+				: nullptr;
+		}
+		PendingTriggerTarget* pending_trigger_target() noexcept
+		{
+			return this->pending_choice.has_value()
+				? std::get_if<PendingTriggerTarget>(&*this->pending_choice)
+				: nullptr;
+		}
 	};
 
 	// Copies simulation state from `src` into `dst` without copying action_log,
@@ -433,6 +712,15 @@ namespace manaclub::rules
 		int max_support_slots = default_max_support_slots,
 		DuelModifier modifier = DuelModifier::none);
 
+	MatchState create_match(
+		const std::vector<std::string>& deck_0,
+		const std::vector<std::string>& deck_1,
+		std::uint64_t seed,
+		int max_creature_slots,
+		int max_support_slots,
+		ModifierFlags modifiers,
+		const MatchRuleOverrides& overrides = {});
+
 	// Starts a deterministic match in Phase::mulligan so both players perform
 	// London Mulligan decisions before turn 1 main_1 begins.
 	MatchState create_match_with_mulligan(
@@ -444,6 +732,49 @@ namespace manaclub::rules
 		int max_support_slots = default_max_support_slots,
 		DuelModifier modifier = DuelModifier::none);
 
+	MatchState create_match_with_mulligan(
+		const std::vector<std::string>& deck_0,
+		const std::vector<std::string>& deck_1,
+		std::uint64_t seed,
+		int starting_player,
+		int max_creature_slots,
+		int max_support_slots,
+		ModifierFlags modifiers,
+		const MatchRuleOverrides& overrides = {});
+
+	struct SandboxConfig
+	{
+		std::vector<std::string> deck_0;
+		std::vector<std::string> deck_1;
+		std::uint64_t seed = 1;
+		int starting_life = 20;
+		int opening_hand_size = 7;
+		int starting_lands_0 = 0;
+		int starting_lands_1 = 0;
+		bool skip_mulligan = true;
+		bool goldfish_ai = false;
+		int starting_player = 0;
+		int max_creature_slots = default_max_creature_slots;
+		int max_support_slots = default_max_support_slots;
+		ModifierFlags modifiers{};
+		MatchRuleOverrides overrides{};
+	};
+
+	MatchState create_sandbox_match(
+		const SandboxConfig& config,
+		const CardCatalog& catalog);
+
+	struct PuzzleStackItemSpec
+	{
+		std::string card_id;
+		int controller = 0;
+		Target target{};
+		Target secondary_target{};
+		int chosen_x = 0;
+		int chosen_mode = -1;
+		bool from_flashback = false;
+	};
+
 	struct PuzzlePermanentSpec
 	{
 		std::string card_id;
@@ -452,7 +783,13 @@ namespace manaclub::rules
 		bool is_token = false;
 		int plus_one_counters = 0;
 		int damage = 0;
-		std::vector<std::string> attached_card_ids;
+		std::vector<std::string> attached_card_ids{};
+		int minus_one_counters = 0;
+		int saga_lore_counters = 0;
+		int shield_counters = 0;
+		KeywordFlags keyword_counters{};
+		int stun_counters = 0;
+		int charge_counters = 0;
 	};
 
 	struct PuzzleSideSpec
@@ -462,6 +799,7 @@ namespace manaclub::rules
 		std::vector<PuzzlePermanentSpec> battlefield;
 		std::vector<std::string> graveyard;
 		std::vector<std::string> library;
+		std::vector<std::string> exile;
 	};
 
 	struct PuzzleSpec
@@ -475,10 +813,16 @@ namespace manaclub::rules
 		int max_support_slots = default_max_support_slots;
 		DuelModifier modifier = DuelModifier::none;
 		std::uint64_t seed = 1;
+		PuzzleGoal goal = PuzzleGoal::lethal;
+		std::optional<int> starting_active_player{};
+		std::vector<PuzzleStackItemSpec> starting_stack;
+		ModifierFlags modifiers{};
+		MatchRuleOverrides overrides{};
 	};
 
 	// Constructs a deterministic fixed-board match with zero shuffling.
 	MatchState create_puzzle_match(const PuzzleSpec& spec);
+	MatchState create_puzzle_match(const PuzzleSpec& spec, const CardCatalog& catalog);
 
 	struct CombatOutcomePreview
 	{
@@ -548,6 +892,7 @@ namespace manaclub::rules
 		int power = 0;
 		int toughness = 0;
 		KeywordFlags keywords{};
+		ManaColorFlags protection_colors{};
 	};
 
 	int effective_power(const Permanent& perm, const CardDef& def) noexcept;
@@ -682,12 +1027,14 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int controller,
 		const SpellEffect& effect,
-		const Target& target) noexcept;
+		const Target& target,
+		const CardDef* source_def = nullptr) noexcept;
 	std::vector<Target> legal_targets_for_effect(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int controller,
-		const SpellEffect& effect);
+		const SpellEffect& effect,
+		const CardDef* source_def = nullptr);
 	bool is_valid_target(
 		const MatchState& state,
 		const CardCatalog& catalog,

@@ -245,6 +245,7 @@ namespace manaclub::game
 		void clear_color_filter();
 		void toggle_color_bit(std::uint8_t bit);
 		void toggle_mv_bucket(int bucket);
+		void toggle_modifier_flag(rules::ModifierFlag flag);
 		void toggle_upgrade_sort();
 		void open_filter_sheet();
 		CardFilterSheetOptions filter_sheet_options() const noexcept;
@@ -252,6 +253,15 @@ namespace manaclub::game
 		void step_page(int delta);
 		const world::DeckUpgradeSuggestion* find_upgrade_suggestion(
 			const std::string& card_id) const noexcept;
+
+		void open_stats_modal(int initial_tab = 0);
+		void reset_goldfish_state();
+		void goldfish_deal_new_hand(bool advance_seed = true);
+		void goldfish_mulligan();
+		void goldfish_toggle_bottom_index(std::size_t hand_index);
+		void goldfish_keep_hand();
+		void goldfish_step_turn();
+		void rebuild_goldfish_odds();
 
 		void open_rename_modal();
 		void close_rename_modal();
@@ -334,6 +344,9 @@ namespace manaclub::game
 		std::vector<world::DeckUpgradeSuggestion> upgrade_suggestions_;
 
 		world::DeckValidationResult validation_;
+		rules::ModifierFlags active_modifier_flags_{};
+		std::array<world::ModifierLegalityResult, 4> format_legalities_{}; // pauper, singleton, peasant, tribal
+		world::ModifierLegalityResult combined_modifier_legality_{};
 		world::ModifierLegalityResult pauper_legality_;
 		world::ModifierLegalityResult singleton_legality_;
 		world::DeckStats deck_stats_;
@@ -344,6 +357,25 @@ namespace manaclub::game
 		int sideboard_count_ = 0;
 
 		bool stats_modal_open_ = false;
+		int stats_modal_tab_ = 0; // 0 = STATS, 1 = GOLDFISH
+		std::uint64_t goldfish_seed_ = 0x474F4C44ULL;
+		int goldfish_hand_num_ = 0;
+		int goldfish_mulligans_ = 0;
+		bool goldfish_kept_ = false;
+		bool goldfish_on_draw_ = false;
+		int goldfish_turn_ = 0;
+		std::vector<std::string> goldfish_library_;
+		std::vector<std::string> goldfish_hand_;
+		std::vector<bool> goldfish_bottom_marks_;
+		int goldfish_lands_in_play_ = 0;
+		int goldfish_creatures_played_ = 0;
+		int goldfish_spells_played_ = 0;
+		std::array<std::string, 3> goldfish_turn_logs_{};
+		int goldfish_odds_keep_pct_ = 0;
+		int goldfish_odds_screw_pct_ = 0;
+		int goldfish_odds_flood_pct_ = 0;
+		int goldfish_odds_t3_3lands_pct_ = 0;
+		int goldfish_odds_t3_lands_tenths_ = 0;
 		bool rename_open_ = false;
 		ConfirmAction confirm_action_ = ConfirmAction::none;
 		int confirm_focus_ = 1; // 0 = confirm, 1 = CANCEL

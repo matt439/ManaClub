@@ -114,7 +114,8 @@ namespace manaclub::game
 		labrador::DrawList& list,
 		const labrador::RectangleF& rect,
 		float anim_time,
-		bool reduce_motion);
+		bool reduce_motion,
+		const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
 	void draw_ui_text(
 		labrador::DrawList& list,
@@ -150,6 +151,34 @@ namespace manaclub::game
 
 	PaletteColours build_palette(const world::PaletteInfo& info);
 	PaletteColours apply_high_contrast(const PaletteColours& base) noexcept;
+
+	// Pack-agnostic descriptor capturing WUBRG colors, card types, and rarity
+	// for split headers, metallic bezels, enchantment borders, and Saga rails.
+	// Named CardFrameDescriptor to avoid colliding with CardFrameStyle enum in card_renderer.h.
+	struct CardFrameDescriptor
+	{
+		rules::ManaColorFlags color_flags{};
+		std::array<labrador::Colour, rules::mana_color_count> palette_colors{};
+		std::size_t color_count = 0;
+		labrador::Colour primary_colour = labrador::Colour::white;
+		labrador::Colour secondary_colour = labrador::Colour::white;
+		bool is_multicolor = false;
+		bool is_dual_land = false;
+		bool is_land = false;
+		bool is_generic_land = false;
+		bool is_artifact = false;
+		bool is_equipment = false;
+		bool is_enchantment = false;
+		bool is_aura = false;
+		bool is_saga = false;
+		bool is_creature = false;
+		bool is_instant_or_sorcery = false;
+		rules::CardRarity rarity = rules::CardRarity::common;
+	};
+
+	CardFrameDescriptor build_card_frame_descriptor(
+		const rules::CardDef& card,
+		const PaletteColours& palette) noexcept;
 
 	labrador::Colour card_accent_colour(
 		const rules::CardDef& card,
@@ -295,7 +324,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		float max_width = -1.0f,
 		bool compact_glyphs = false,
-		std::vector<DeferredUiText>* deferred_text = nullptr);
+		std::vector<DeferredUiText>* deferred_text = nullptr,
+		rules::KeywordFlags counter_keywords = {});
 
 	void draw_pixel_arrow(
 		labrador::DrawList& list,

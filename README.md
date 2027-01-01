@@ -9,22 +9,32 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
 - **256-color retro aesthetic:** pack-defined palettes, paletted mode `'P'` PNG
   art, optional Handheld LCD / Retro CRT shaders, and full colorblind,
   high-contrast, large-text, tap-only, left-handed, and reduce-motion options.
-- **Rich Club RPG loop (Save v8, Resume v3):** 18 portrait screens covering
-  walkable clubs with Fast-Travel Map, recurring rivals & side-missions,
-  Knockout Cup (with Modifier Cups), Phantom & Keeper Limited Draft/Sealed
-  (with curated cubes), 12-slot decks with 15-card sideboards, Pre-Duel
-  Sideboard Swap in Skirmish & `MC2:` share codes, Crafting Shards/Salvage,
-  rotating shop deals (`purchased_shop_deals`), cosmetics & targeted foil
-  upgrades, bounties, quests, achievements, recurring rival arcs, optional
-  `casual_assist` (AI tier step-down + campaign defeat consolation Coins +
-  Coach Hint), and Lethal Duel Puzzles with progressive hints & 24-step undo.
-- **Data-driven content packs:** this repository ships only the original `demo`
-  pack (**180 cards [176 collectible, 4 tokens], 25 decks, 6 clubs / 16 NPCs, 9
-  boosters, 29 verified Lethal Duel Puzzles, 5 quests, 5 bounties, 5 pack
-  achievements, 1 rival arc [3 stages], 11 cosmetics, and 1 singleton cube
-  [120 cards]**). External packs attach via
+- **Rich Club RPG loop (Save v9, Resume v4):** 18 portrait screens covering
+  walkable clubs with Fast-Travel Map, bespoke `ClubProp` lore props, recurring
+  rivals & side-missions, hidden Secret Challengers, deterministic Hub visitors
+  (Club Scout & rotating Card Trader), **Master League / New Game+** with
+  rotating Title Defense, **8-entrant Knockout Bracket, 4-round Swiss League,
+  and UTC-seeded Daily/Weekly Challenge Cups** with Opponent Scouting,
+  Phantom & Keeper Limited Draft/Sealed (with curated cubes), 12-slot decks
+  with 15-card sideboards, Pre-Duel Sideboard Swap, opening-hand **Goldfisher**
+  (100-hand Monte Carlo + T1–T3 curve sim), **Skirmish Playtest Lab**
+  (Spectator AI-vs-AI, Goldfish seat, `SandboxConfig` presets, combinable
+  `ModifierFlags`), `MC2:` share codes, Crafting Shards/Salvage, rotating shop
+  deals (`purchased_shop_deals`), cosmetics & tilt-reactive foil upgrades,
+  bounties, quests, achievements, optional `casual_assist`, **6-Lesson
+  Interactive Academy**, and **Lethal + Survival Duel Puzzles** with progressive
+  hints & 24-step undo.
+- **Data-driven content packs (v4.0 schema):** this repository ships only the
+  original `demo` pack (**192 cards [188 collectible, 4 tokens], 37 decks, 6
+  clubs / 18 NPCs [16 regular + 2 secret challengers, 13 `ClubProp` lore props,
+  1 Champion `EmblemDef`], 9 boosters, 32 verified Duel Puzzles [29 lethal, 3
+  survive], 5 quests, 5 bounties, 5 pack achievements, 1 rival arc [3 stages],
+  11 cosmetics, and 1 singleton cube [120 cards]**). External packs attach via
   gitignored `CMakeUserPresets.json`, `--packs-dir`, `MANACLUB_PACKS_DIR`, or
   user/executable `packs/` folders with zero C++ changes.
+- **Accessible WebGL2 shell:** strict-CSP externalized shell with screen-reader
+  ARIA live narration (`#mc-aria-polite` / `#mc-aria-assertive`) and full
+  keyboard focus trapping on `#mc-modal`.
 - **Headless deterministic rules & tooling:** `rules/` and `world/` have zero
   engine dependencies and run under `ctest`, alongside `ManaClubPackValidator`
   and multithreaded `ManaClubBalanceTool` (card telemetry, baseline diffing,
@@ -110,10 +120,10 @@ and [docs/pack-schema.md](docs/pack-schema.md) for details.
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — rules and workflow for coding agents
-- [TODO.md](TODO.md) — milestone roadmap (through Milestone 10 P1 & follow-ups)
-- [docs/architecture.md](docs/architecture.md) — layering, 18 portrait screens, Save v8 / Resume v3, and MTG expansion ladder
+- [TODO.md](TODO.md) — milestone roadmap (through Milestone 11A; 11B Tracks D+E & upstream Labrador `(4,0)` next)
+- [docs/architecture.md](docs/architecture.md) — layering, 18 portrait screens, Save v9 / Resume v4, Web ARIA bridge, and MTG expansion ladder
 - [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to creating, validating, and balancing a pack
-- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v3.5+, quests/bounties/achievements/rivals, cosmetics, cubes, rooms)
+- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v4.0 cards/triggers/replacements/modifiers/emblems, props/secrets, survival puzzles, quests/rivals/cubes)
 - [docs/deployment.md](docs/deployment.md) — strict-CSP Cloudflare Workers PWA deployment, release gates, and real-device mobile QA checklist
 
 ## Licence

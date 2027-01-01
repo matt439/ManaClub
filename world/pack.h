@@ -228,6 +228,10 @@ namespace manaclub::world
 	// Validates a strict ASCII slug ([a-z0-9_-]+, length 1..64; rejects '.', '..', '/', '\', ':').
 	bool is_valid_slug(std::string_view slug) noexcept;
 
+	// True for basic lands (land type producing at most one color with consistent
+	// produces / produces_colors fields).
+	bool is_basic_land(const rules::CardDef& card) noexcept;
+
 	// Returns the maximum total cards permitted in a deck (max(250, min_deck_size * 4)).
 	int max_total_deck_cards(const PackData& pack) noexcept;
 

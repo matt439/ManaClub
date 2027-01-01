@@ -25,6 +25,40 @@ namespace manaclub::rules::internal
 		std::string card_id;
 		int instance_id = 0;
 		TriggerEvent event = TriggerEvent::when_enters;
+		std::optional<SpellEffect> synthetic_effect{};
+		std::vector<SpellEffect> synthetic_extra_effects{};
+		std::string synthetic_label{};
+	};
+
+	enum class LeaveReason : std::uint8_t
+	{
+		destroy,
+		sacrifice,
+		bounce,
+		exile,
+		sba_toughness,
+		sba_saga,
+		sba_aura,
+	};
+
+	struct EnterBattlefieldOptions
+	{
+		bool tapped = false;
+		bool summoning_sick = false;
+		bool is_token = false;
+		int attached_to = 0;
+		bool sacrifice_at_end_step = false;
+		bool grant_haste = false;
+		bool is_saga_entry = false;
+		bool count_summon = false;
+		bool emit_triggers = true;
+	};
+
+	struct DamageResult
+	{
+		int dealt = 0;
+		bool prevented = false;
+		bool shield_consumed = false;
 	};
 
 	struct PlannedLandTap
@@ -51,6 +85,7 @@ namespace manaclub::rules::internal
 		bool is_spell = false;
 		bool log_resolve = false;
 		bool skip_initial_target_check = false;
+		const CardDef* source_def = nullptr;
 	};
 
 	struct EffectSequenceResult
@@ -91,6 +126,7 @@ namespace manaclub::rules::internal
 		bool is_land = false;
 		bool is_equipment = false;
 		bool is_aura = false;
+		ManaColorFlags protection_colors{};
 	};
 
 	// Stack-scoped battlefield cache eliminating O(B^2 log C) catalog lookups
@@ -145,8 +181,15 @@ namespace manaclub::rules::internal
 			return nullptr;
 		}
 
-		bool is_targetable_by(const SnapshotEntry& entry, int controller) const noexcept
+		bool is_targetable_by(
+			const SnapshotEntry& entry,
+			int controller,
+			const CardDef* source_def = nullptr) const noexcept
 		{
+			if (source_matches_protection(entry.protection_colors, source_def))
+			{
+				return false;
+			}
 			if (entry.perm->controller == controller)
 			{
 				return true;
@@ -188,6 +231,10 @@ namespace manaclub::rules::internal
 			{
 				return false;
 			}
+			if (source_matches_protection(attacker.protection_colors, blocker.def))
+			{
+				return false;
+			}
 			if (attacker.keywords.has(Keyword::flying) &&
 				!blocker.keywords.has(Keyword::flying) &&
 				!blocker.keywords.has(Keyword::reach))
@@ -200,7 +247,9 @@ namespace manaclub::rules::internal
 
 	// match_setup.cpp
 	int max_lands_per_turn(const MatchState& state) noexcept;
+	std::size_t effective_opening_hand_size(const MatchState& state, int player) noexcept;
 	void perform_draw_step(MatchState& state, int player);
+	void populate_replacement_state(Permanent& perm, const CardDef* def);
 	std::uint64_t next_random(std::uint64_t& state) noexcept;
 	void shuffle_deck(std::vector<std::string>& library, std::uint64_t& rng);
 	void validate_player_index(int player);
@@ -284,7 +333,17 @@ namespace manaclub::rules::internal
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int controller,
-		const Permanent& perm) noexcept;
+		const Permanent& perm,
+		const CardDef* source_def = nullptr) noexcept;
+	const EmblemDef* find_emblem(
+		const MatchState& state,
+		int player,
+		std::string_view emblem_id) noexcept;
+	std::string trigger_source_label(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const std::string& source_card_id);
 	bool static_buff_applies(
 		const StaticBuffDef& buff,
 		int source_controller,
@@ -337,14 +396,77 @@ namespace manaclub::rules::internal
 		int controller,
 		const SpellEffect& effect,
 		const Target& target,
-		std::string_view expected_target_card_id) noexcept;
+		std::string_view expected_target_card_id,
+		const CardDef* source_def = nullptr) noexcept;
 	bool has_legal_effect_target(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int controller,
-		const SpellEffect& effect) noexcept;
+		const SpellEffect& effect,
+		const CardDef* source_def = nullptr) noexcept;
 
 	// match_effects.cpp
+	void collect_emblem_triggers_for_player(
+		const MatchState& state,
+		int player,
+		TriggerEvent event,
+		std::vector<TriggerSource>& out_triggers);
+	void collect_emblem_triggers_any_creature_dies(
+		const MatchState& state,
+		std::vector<TriggerSource>& out_triggers);
+	bool should_exile_instead_of_graveyard(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int owner,
+		int departing_perm_id = 0) noexcept;
+	bool move_card_to_graveyard(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int owner,
+		std::string card_id,
+		int departing_perm_id = 0);
+	int apply_token_replacements(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		int base_amount) noexcept;
+	Permanent* enter_battlefield(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int controller,
+		const CardDef& def,
+		const EnterBattlefieldOptions& opts,
+		std::vector<TriggerSource>& out_triggers);
+	int apply_non_shield_damage_prevention(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int target_perm_id,
+		int amount,
+		const CardDef* source_def,
+		bool is_combat_damage);
+	DamageResult apply_damage_to_player(
+		MatchState& state,
+		int target_player,
+		int dealer_player,
+		int amount,
+		bool is_combat_damage);
+	DamageResult apply_damage_to_permanent(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int target_perm_id,
+		int dealer_player,
+		int amount,
+		const CardDef* source_def,
+		bool is_deathtouch,
+		bool is_combat_damage);
+	bool remove_permanent_from_battlefield(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int perm_id,
+		LeaveReason reason,
+		std::vector<TriggerSource>& out_triggers,
+		const char* log_suffix = nullptr,
+		const std::vector<TriggerSource>* precomputed_watchers = nullptr);
 	void collect_event_triggers_for_player(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -397,7 +519,8 @@ namespace manaclub::rules::internal
 		const std::string& source_label,
 		std::vector<TriggerSource>& out_triggers,
 		const std::string& target_card_id = {},
-		const Target& secondary_target = {});
+		const Target& secondary_target = {},
+		const CardDef* source_def = nullptr);
 	EffectSequenceResult resolve_effect_sequence(
 		MatchState& state,
 		const CardCatalog& catalog,
@@ -406,8 +529,14 @@ namespace manaclub::rules::internal
 		std::vector<TriggerSource>& out_triggers);
 
 	// match_stack.cpp
-	void move_spell_to_post_stack_zone(MatchState& state, const StackItem& item);
-	void move_spell_to_post_stack_zone_move(MatchState& state, StackItem& item);
+	void move_spell_to_post_stack_zone(
+		MatchState& state,
+		const CardCatalog& catalog,
+		const StackItem& item);
+	void move_spell_to_post_stack_zone_move(
+		MatchState& state,
+		const CardCatalog& catalog,
+		StackItem& item);
 	void resolve_top_stack_item(MatchState& state, const CardCatalog& catalog);
 	void advance_active_player_sagas(MatchState& state, const CardCatalog& catalog);
 	void finish_cleanup_and_start_next_turn(MatchState& state, const CardCatalog& catalog);
@@ -428,6 +557,8 @@ namespace manaclub::rules::internal
 			bool dead = false;
 			int pending_damage = 0;
 			bool pending_dt = false;
+			int shield_counters = 0;
+			int prevent_next_damage = 0;
 		};
 
 		struct AttackerGroup

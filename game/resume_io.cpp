@@ -4,6 +4,7 @@
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
 #include "game/json_codec.h"
+#include "world/modifiers.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -162,6 +163,8 @@ namespace manaclub::game
 				codec::Field<ResumeSnapshot, &ResumeSnapshot::cup_modifier, 2>{
 					"cup_modifier", codec::FieldPresence::optional,
 					write_cup_modifier, read_cup_modifier },
+				codec::Field<ResumeSnapshot, &ResumeSnapshot::cup_modifiers, 4>{
+					"cup_modifiers", codec::FieldPresence::optional_omit_default },
 				codec::Field<ResumeSnapshot, &ResumeSnapshot::pending_attackers, 3>{
 					"pending_attackers", codec::FieldPresence::optional_omit_default },
 				codec::Field<ResumeSnapshot, &ResumeSnapshot::pending_blocks, 3>{
@@ -300,6 +303,21 @@ namespace manaclub::game
 			throw std::runtime_error(
 				"Resume snapshot field 'cup_modifier' has invalid modifier value " +
 				std::to_string(static_cast<int>(snapshot.cup_modifier)) + ".");
+		}
+		if (!codec::is_valid_modifier_flags(snapshot.cup_modifiers))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'cup_modifiers' contains unsupported flag bits.");
+		}
+		{
+			rules::ModifierFlags combined = snapshot.cup_modifiers;
+			combined.add(snapshot.cup_modifier);
+			std::string conflict_reason;
+			if (world::modifiers_conflict(combined, &conflict_reason))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'cup_modifiers' conflicts: " + conflict_reason);
+			}
 		}
 
 		if (snapshot.duel_context.has_value())

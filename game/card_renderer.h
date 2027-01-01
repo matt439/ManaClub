@@ -133,6 +133,7 @@ namespace manaclub::game
 		int attached_count = 0;
 		bool show_act_badge = false;
 		bool foiled = false;
+		labrador::Vector2F tilt = labrador::Vector2F::zero;
 	};
 
 	struct HandCardTileItem
@@ -142,6 +143,7 @@ namespace manaclub::game
 		bool playable = false;
 		bool selected = false;
 		bool foiled = false;
+		labrador::Vector2F tilt = labrador::Vector2F::zero;
 	};
 
 	void draw_compact_creature_tile(
@@ -162,7 +164,8 @@ namespace manaclub::game
 		bool show_act_badge = false,
 		bool foiled = false,
 		float anim_time = 0.0f,
-		bool reduce_motion = false);
+		bool reduce_motion = false,
+		const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
 	// Texture-grouped batch pass across creature tiles (backdrops -> art ->
 	// overlays -> text -> hit flashes) to cut WebGL2/D3D11 draw batch flushes.
@@ -178,7 +181,8 @@ namespace manaclub::game
 		const rules::CardCatalog* catalog = nullptr,
 		float anim_time = 0.0f,
 		bool reduce_motion = false,
-		std::vector<DeferredUiText>* external_text = nullptr);
+		std::vector<DeferredUiText>* external_text = nullptr,
+		const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
 	void draw_hand_card_tile(
 		labrador::DrawList& list,
@@ -192,7 +196,8 @@ namespace manaclub::game
 		const PackAssets* assets = nullptr,
 		bool foiled = false,
 		float anim_time = 0.0f,
-		bool reduce_motion = false);
+		bool reduce_motion = false,
+		const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
 	// Texture-grouped batch pass across hand cards (backdrops -> art ->
 	// overlays -> text) drawing unselected cards before selected cards.
@@ -205,7 +210,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		const PackAssets* assets = nullptr,
 		float anim_time = 0.0f,
-		bool reduce_motion = false);
+		bool reduce_motion = false,
+		const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
 	void draw_card_inspector_overlay(
 		labrador::DrawList& list,
@@ -230,5 +236,6 @@ namespace manaclub::game
 		bool show_reminders = true,
 		bool foiled = false,
 		float anim_time = 0.0f,
-		bool reduce_motion = false);
+		bool reduce_motion = false,
+		const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 }

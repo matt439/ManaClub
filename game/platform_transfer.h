@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace manaclub::game
 {
@@ -46,4 +47,9 @@ namespace manaclub::game
 	// True on WebKit browsers (Safari / iOS) not running in standalone PWA mode,
 	// where ITP may evict IndexedDB saves after inactivity.
 	bool is_non_standalone_webkit() noexcept;
+
+	// Announces UTF-8 text to Web screen readers via
+	// window.ManaClubBridge.announce(text, assertive) backed by visually hidden
+	// aria-live polite/assertive regions. No-op on desktop builds.
+	void announce_aria(std::string_view text, bool assertive = false) noexcept;
 }

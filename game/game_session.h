@@ -13,8 +13,10 @@
 #include "world/campaign.h"
 #include "world/pack.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace manaclub::game
@@ -82,6 +84,7 @@ namespace manaclub::game
 		void set_muted(bool muted);
 
 		void apply_accessibility_settings();
+		void announce_accessibility(std::string_view text, bool assertive = false) noexcept;
 		PaletteColours effective_palette() const noexcept;
 		PortraitView portrait_view() const noexcept;
 		void sync_post_fx();
@@ -125,10 +128,19 @@ namespace manaclub::game
 			float view_height = logical_height) const;
 
 	private:
+		struct AriaChannelState
+		{
+			std::string last_text;
+			std::string pending_text;
+			std::chrono::steady_clock::time_point last_sent_at{};
+			bool has_sent = false;
+		};
+
 		void bind_pack_audio();
 		void register_card_visual_hooks() noexcept;
 		void mark_desktop_prefs_dirty() noexcept;
 		void poll_desktop_hotkeys(float dt);
+		void flush_accessibility_announcements() noexcept;
 
 		DesktopPrefs desktop_prefs_;
 		bool desktop_prefs_dirty_ = false;
@@ -137,5 +149,7 @@ namespace manaclub::game
 		bool status_banner_is_error_ = false;
 		float status_banner_timer_ = 0.0f;
 		std::uint64_t reload_generation_ = 0;
+		AriaChannelState aria_polite_;
+		AriaChannelState aria_assertive_;
 	};
 }

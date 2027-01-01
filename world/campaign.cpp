@@ -562,6 +562,10 @@ namespace manaclub::world
 		if (save.skirmishes_played < 0) save.skirmishes_played = 0;
 		if (save.modifier_cups_won < 0) save.modifier_cups_won = 0;
 		if (save.bounty_streak < 0) save.bounty_streak = 0;
+		if (save.master_league_tier < 0) save.master_league_tier = 0;
+		if (save.title_defenses < 0) save.title_defenses = 0;
+		if (save.daily_cup_best_score < 0) save.daily_cup_best_score = 0;
+		if (save.swiss_leagues_won < 0) save.swiss_leagues_won = 0;
 		save.pity_uncommon = std::clamp(save.pity_uncommon, 0, pity_uncommon_threshold);
 		save.pity_rare = std::clamp(save.pity_rare, 0, pity_rare_threshold);
 
@@ -864,6 +868,45 @@ namespace manaclub::world
 		}
 		save.puzzle_best_actions = std::move(valid_puzzle_best);
 
+		// Sanitize v9 fields: NG+ badges, completed lessons, unlocked secret NPCs.
+		std::vector<std::string> valid_ng_badges;
+		for (const std::string& id : save.ng_plus_badge_club_ids)
+		{
+			if (!contains_string(valid_ng_badges, id) && find_club(pack, id) != nullptr)
+			{
+				valid_ng_badges.push_back(id);
+			}
+		}
+		save.ng_plus_badge_club_ids = std::move(valid_ng_badges);
+
+		std::vector<std::string> valid_lessons;
+		for (const std::string& id : save.completed_lesson_ids)
+		{
+			if (!contains_string(valid_lessons, id) && find_lesson(id) != nullptr)
+			{
+				valid_lessons.push_back(id);
+			}
+		}
+		save.completed_lesson_ids = std::move(valid_lessons);
+
+		std::vector<std::string> valid_secret_npcs;
+		for (const std::string& id : save.unlocked_secret_npc_ids)
+		{
+			if (contains_string(valid_secret_npcs, id))
+			{
+				continue;
+			}
+			for (const ClubDef& club : pack.clubs)
+			{
+				if (find_npc(club, id) != nullptr)
+				{
+					valid_secret_npcs.push_back(id);
+					break;
+				}
+			}
+		}
+		save.unlocked_secret_npc_ids = std::move(valid_secret_npcs);
+
 		ensure_active_bounties(
 			save.active_bounties, save.bounty_rotation_seed, pack.pack_bounties);
 	}
@@ -1157,7 +1200,7 @@ namespace manaclub::world
 
 	bool is_unlimited_land(const rules::CardDef& card) noexcept
 	{
-		return card.type == rules::CardType::land && card.produces_colors.size() <= 1;
+		return is_basic_land(card);
 	}
 
 	int owned_card_count(
@@ -2738,6 +2781,14 @@ namespace manaclub::world
 			}
 		}
 
+		// Additional unlock_condition gate for secret rivals/challengers.
+		if (npc->unlock_condition.has_value() &&
+			npc->unlock_condition->has_requirements() &&
+			!check_npc_unlock_condition(save, pack, *npc->unlock_condition))
+		{
+			return false;
+		}
+
 		switch (npc->role)
 		{
 		case NpcRole::member:
@@ -2746,6 +2797,11 @@ namespace manaclub::world
 		case NpcRole::leader:
 			for (const NpcDef& other : club->npcs)
 			{
+				if (other.unlock_condition.has_value() &&
+					other.unlock_condition->has_requirements())
+				{
+					continue;
+				}
 				if (other.role == NpcRole::member && !is_npc_defeated(save, other.id))
 				{
 					return false;
@@ -2755,6 +2811,11 @@ namespace manaclub::world
 		case NpcRole::champion:
 			for (const NpcDef& other : club->npcs)
 			{
+				if (other.unlock_condition.has_value() &&
+					other.unlock_condition->has_requirements())
+				{
+					continue;
+				}
 				if (other.role != NpcRole::champion && !is_npc_defeated(save, other.id))
 				{
 					return false;
@@ -2763,6 +2824,447 @@ namespace manaclub::world
 			return true;
 		}
 		return false;
+	}
+
+	bool is_npc_visible(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id) noexcept
+	{
+		const ClubDef* club = find_club(pack, club_id);
+		if (club == nullptr)
+		{
+			return false;
+		}
+		const NpcDef* npc = find_npc(*club, npc_id);
+		if (npc == nullptr)
+		{
+			return false;
+		}
+		if (npc->unlock_condition.has_value() &&
+			npc->unlock_condition->hidden_until_unlocked &&
+			!is_npc_unlocked(save, pack, club_id, npc_id))
+		{
+			return false;
+		}
+		return true;
+	}
+
+	bool check_npc_unlock_condition(
+		const CampaignSave& save,
+		const PackData& pack,
+		const NpcUnlockCondition& cond) noexcept
+	{
+		if (earned_regular_badge_count(save, pack) < cond.min_badges)
+		{
+			return false;
+		}
+		if (cond.require_champion && !save.champion_defeated)
+		{
+			return false;
+		}
+		if (save.tournaments_won < cond.min_tournaments_won)
+		{
+			return false;
+		}
+		if (save.best_win_streak < cond.min_win_streak)
+		{
+			return false;
+		}
+		if (cond.min_collection_pct > 0)
+		{
+			const int total = collection_total_unique(pack);
+			const int pct = (total > 0)
+				? (collection_unique_owned(save, pack) * 100) / total
+				: 0;
+			if (pct < cond.min_collection_pct)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	std::vector<std::string> refresh_unlocked_secret_npcs(
+		CampaignSave& save,
+		const PackData& pack)
+	{
+		std::vector<std::string> newly_unlocked;
+		for (const ClubDef& club : pack.clubs)
+		{
+			for (const NpcDef& npc : club.npcs)
+			{
+				if (!npc.unlock_condition.has_value() ||
+					!npc.unlock_condition->has_requirements())
+				{
+					continue;
+				}
+				if (contains_string(save.unlocked_secret_npc_ids, npc.id))
+				{
+					continue;
+				}
+				if (is_npc_unlocked(save, pack, club.id, npc.id))
+				{
+					save.unlocked_secret_npc_ids.push_back(npc.id);
+					newly_unlocked.push_back(npc.id);
+				}
+			}
+		}
+		return newly_unlocked;
+	}
+
+	bool can_enter_master_league(const CampaignSave& save) noexcept
+	{
+		return save.champion_defeated;
+	}
+
+	bool enter_master_league(CampaignSave& save, const PackData& /*pack*/)
+	{
+		if (!save.champion_defeated)
+		{
+			return false;
+		}
+		++save.master_league_tier;
+		save.ng_plus_badge_club_ids.clear();
+		return true;
+	}
+
+	bool has_ng_plus_badge(const CampaignSave& save, std::string_view club_id) noexcept
+	{
+		return contains_string(save.ng_plus_badge_club_ids, club_id);
+	}
+
+	TitleDefenseChallenger current_title_defense_challenger(
+		const CampaignSave& save,
+		const PackData& pack)
+	{
+		TitleDefenseChallenger challenger;
+		std::vector<std::pair<const ClubDef*, const NpcDef*>> pool;
+		for (const ClubDef& club : pack.clubs)
+		{
+			for (const NpcDef& npc : club.npcs)
+			{
+				if (npc.role == NpcRole::leader || npc.role == NpcRole::champion ||
+					npc.role == NpcRole::rival)
+				{
+					pool.emplace_back(&club, &npc);
+				}
+			}
+		}
+		if (pool.empty())
+		{
+			for (const ClubDef& club : pack.clubs)
+			{
+				for (const NpcDef& npc : club.npcs)
+				{
+					pool.emplace_back(&club, &npc);
+				}
+			}
+		}
+		if (pool.empty())
+		{
+			return challenger;
+		}
+
+		std::uint64_t seed =
+			save.bounty_rotation_seed ^
+			(static_cast<std::uint64_t>(std::max(0, save.title_defenses)) * 0x9e3779b97f4a7c15ULL) ^
+			(static_cast<std::uint64_t>(std::max(0, save.master_league_tier)) * 0xbf58476d1ce4e5b9ULL);
+		const std::size_t idx = static_cast<std::size_t>(next_rand(seed) % pool.size());
+		const auto [club, npc] = pool[idx];
+		const int tier = std::max(1, save.master_league_tier);
+
+		challenger.club_id = club->id;
+		challenger.npc_id = npc->id;
+		challenger.name = npc->name;
+		challenger.title = "Title Challenger";
+		challenger.portrait = npc->portrait;
+		challenger.deck_id = std::string(effective_npc_deck_id(*npc, true, tier));
+		challenger.ai_tier = effective_npc_ai_tier(0, *npc, true, save.casual_assist, tier);
+		challenger.modifiers = effective_club_modifiers(*club, tier);
+		challenger.reward_currency = 250 + tier * 50;
+
+		const BoosterDef* reward_booster = nullptr;
+		for (const BoosterDef& booster : pack.boosters)
+		{
+			if (is_booster_unlocked(save, pack, booster))
+			{
+				reward_booster = &booster;
+			}
+		}
+		if (reward_booster == nullptr && !pack.boosters.empty())
+		{
+			reward_booster = &pack.boosters.front();
+		}
+		if (reward_booster != nullptr)
+		{
+			challenger.reward_booster_id = reward_booster->id;
+		}
+		return challenger;
+	}
+
+	DuelRewardSummary apply_title_defense_result(
+		CampaignSave& save,
+		const PackData& pack,
+		int outcome,
+		const DuelTelemetry& telemetry)
+	{
+		DuelRewardSummary summary;
+		save.total_damage_dealt += std::max(0, telemetry.damage_dealt);
+		save.total_spells_cast += std::max(0, telemetry.spells_cast);
+		save.total_creatures_summoned += std::max(0, telemetry.creatures_summoned);
+
+		if (outcome == 0)
+		{
+			++save.draws;
+			return summary;
+		}
+		advance_shop_rotation_after_duel(save, pack);
+
+		if (outcome < 0)
+		{
+			++save.losses;
+			save.current_win_streak = 0;
+			return summary;
+		}
+
+		const TitleDefenseChallenger challenger = current_title_defense_challenger(save, pack);
+		++save.wins;
+		++save.current_win_streak;
+		save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+		++save.title_defenses;
+
+		summary.currency_earned = std::max(0, challenger.reward_currency);
+		save.currency += summary.currency_earned;
+		if (!challenger.reward_booster_id.empty())
+		{
+			save.pending_bonus_boosters.push_back(challenger.reward_booster_id);
+			summary.bonus_booster_id = challenger.reward_booster_id;
+		}
+		return summary;
+	}
+
+	bool is_lesson_completed(const CampaignSave& save, std::string_view lesson_id) noexcept
+	{
+		return contains_string(save.completed_lesson_ids, lesson_id);
+	}
+
+	int mark_lesson_completed(CampaignSave& save, std::string_view lesson_id)
+	{
+		const LessonDef* lesson = find_lesson(lesson_id);
+		if (lesson == nullptr || is_lesson_completed(save, lesson_id))
+		{
+			return 0;
+		}
+		save.completed_lesson_ids.push_back(lesson->id);
+		const int reward = std::max(0, lesson->reward_currency);
+		save.currency += reward;
+		return reward;
+	}
+
+	std::uint64_t current_trader_rotation_seed(const CampaignSave& save) noexcept
+	{
+		const int total_duels = std::max(0, save.wins) + std::max(0, save.losses) + std::max(0, save.draws);
+		const std::uint64_t cycle = static_cast<std::uint64_t>(total_duels / 2);
+		std::uint64_t s = save.bounty_rotation_seed ^ (cycle * 0x9e3779b97f4a7c15ULL);
+		return next_rand(s);
+	}
+
+	HubTraderOffer current_hub_trader_offer(
+		const CampaignSave& save,
+		const PackData& pack)
+	{
+		HubTraderOffer offer;
+		offer.seed = current_trader_rotation_seed(save);
+		if (save.trader_last_swap_seed == offer.seed)
+		{
+			return offer;
+		}
+
+		std::vector<const rules::CardDef*> duplicates;
+		for (const auto& [cid, count] : save.collection)
+		{
+			if (count < 2)
+			{
+				continue;
+			}
+			const rules::CardDef* card = find_card(pack, cid);
+			if (card != nullptr && !card->is_token && !is_unlimited_land(*card))
+			{
+				duplicates.push_back(card);
+			}
+		}
+		if (duplicates.empty())
+		{
+			return offer;
+		}
+
+		std::uint64_t rng = offer.seed;
+		const rules::CardDef* give =
+			duplicates[static_cast<std::size_t>(next_rand(rng) % duplicates.size())];
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+
+		std::vector<const rules::CardDef*> unowned_same_rarity;
+		std::vector<const rules::CardDef*> needed_same_rarity;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.is_token || is_unlimited_land(card) || card.id == give->id ||
+				card.rarity != give->rarity)
+			{
+				continue;
+			}
+			const int owned = owned_card_count(save, pack, card.id);
+			if (owned == 0)
+			{
+				unowned_same_rarity.push_back(&card);
+			}
+			if (owned < max_copies)
+			{
+				needed_same_rarity.push_back(&card);
+			}
+		}
+
+		const auto& targets = unowned_same_rarity.empty()
+			? needed_same_rarity
+			: unowned_same_rarity;
+		if (targets.empty())
+		{
+			return offer;
+		}
+
+		const rules::CardDef* receive =
+			targets[static_cast<std::size_t>(next_rand(rng) % targets.size())];
+		offer.give_card_id = give->id;
+		offer.receive_card_id = receive->id;
+		offer.give_count = 1;
+		offer.receive_count = 1;
+		switch (give->rarity)
+		{
+		case rules::CardRarity::common: offer.coin_fee = 10; break;
+		case rules::CardRarity::uncommon: offer.coin_fee = 25; break;
+		case rules::CardRarity::rare: offer.coin_fee = 50; break;
+		}
+		offer.available = (save.currency >= offer.coin_fee);
+		return offer;
+	}
+
+	bool execute_hub_trader_swap(
+		CampaignSave& save,
+		const PackData& pack)
+	{
+		const HubTraderOffer offer = current_hub_trader_offer(save, pack);
+		if (!offer.available || offer.give_card_id.empty() || offer.receive_card_id.empty())
+		{
+			return false;
+		}
+		const auto it = save.collection.find(offer.give_card_id);
+		if (it == save.collection.end() || it->second < offer.give_count + 1)
+		{
+			return false;
+		}
+		if (save.currency < offer.coin_fee)
+		{
+			return false;
+		}
+		save.currency -= offer.coin_fee;
+		it->second -= offer.give_count;
+		save.collection[offer.receive_card_id] = std::min(
+			std::max(1, pack.max_copies_per_card),
+			save.collection[offer.receive_card_id] + offer.receive_count);
+		save.trader_last_swap_seed = offer.seed;
+		return true;
+	}
+
+	std::vector<HubVisitorDef> build_hub_visitors(
+		const CampaignSave& save,
+		const PackData& pack)
+	{
+		std::vector<HubVisitorDef> visitors;
+
+		// Visitor 1: Club Scout — dynamic next-goal hint based on campaign progress.
+		HubVisitorDef scout;
+		scout.id = "hub_scout";
+		scout.kind = HubVisitorKind::club_scout;
+		scout.name = "Scout Mina";
+		scout.title = "Club Scout";
+		scout.x = 1;
+		scout.y = 6;
+		scout.facing = FacingDirection::right;
+		scout.greeting = "Need a lead on your next challenge?";
+
+		const int claimable = claimable_bounty_count(save.active_bounties);
+		const ClubDef* next_club = nullptr;
+		for (const ClubDef& club : pack.clubs)
+		{
+			if (!club.is_champion && !has_club_badge(save, club.id) &&
+				is_club_unlocked(save, pack, club.id))
+			{
+				next_club = &club;
+				break;
+			}
+		}
+
+		if (claimable > 0)
+		{
+			scout.tip_line = "You have " + std::to_string(claimable) +
+				" completed bounties ready to claim at the board!";
+		}
+		else if (save.champion_defeated && save.master_league_tier == 0)
+		{
+			scout.tip_line = "The Champion fell! Master League is open at the Citadel plinth.";
+		}
+		else if (next_club != nullptr)
+		{
+			scout.tip_line = "Try challenging " + next_club->name +
+				" next to earn the " + next_club->badge_name + ".";
+		}
+		else if (!save.champion_defeated && is_champion_unlocked(save, pack))
+		{
+			scout.tip_line = "All club badges earned! Step into the Grand Citadel.";
+		}
+		else if (save.completed_lesson_ids.size() < all_lessons().size())
+		{
+			scout.tip_line = "Check the Lesson Academy on the title screen to sharpen skills.";
+		}
+		else
+		{
+			scout.tip_line = "Defend your title or climb a Daily Cup for rare packs!";
+		}
+		visitors.push_back(std::move(scout));
+
+		// Visitor 2: Rotating Card Trader — duplicate swap offer driven by rotation seed.
+		HubVisitorDef trader;
+		trader.id = "hub_trader";
+		trader.kind = HubVisitorKind::card_trader;
+		trader.name = "Trader Vex";
+		trader.title = "Card Trader";
+		trader.x = 7;
+		trader.y = 6;
+		trader.facing = FacingDirection::left;
+		trader.greeting = "Got spare duplicates? I trade fresh pulls every two duels.";
+
+		const HubTraderOffer offer = current_hub_trader_offer(save, pack);
+		if (!offer.give_card_id.empty() && !offer.receive_card_id.empty())
+		{
+			const rules::CardDef* give_card = find_card(pack, offer.give_card_id);
+			const rules::CardDef* recv_card = find_card(pack, offer.receive_card_id);
+			const std::string give_name = give_card ? give_card->name : offer.give_card_id;
+			const std::string recv_name = recv_card ? recv_card->name : offer.receive_card_id;
+			trader.tip_line = "Swap 1 " + give_name + " + " +
+				std::to_string(offer.coin_fee) + " coins for " + recv_name + ".";
+		}
+		else if (save.trader_last_swap_seed == offer.seed)
+		{
+			trader.tip_line = "We already traded this rotation. Play 2 duels for a new deal!";
+		}
+		else
+		{
+			trader.tip_line = "Bring duplicate non-land cards when you want to trade up.";
+		}
+		visitors.push_back(std::move(trader));
+
+		return visitors;
 	}
 
 	bool is_champion_unlocked(const CampaignSave& save, const PackData& pack) noexcept
@@ -2955,8 +3457,27 @@ namespace manaclub::world
 		}
 
 		const int base_reward = std::max(0, npc->reward_currency);
-		summary.currency_earned = rematch_mode ? ((base_reward * 5) / 4) : base_reward;
+		if (rematch_mode)
+		{
+			summary.currency_earned = (base_reward * 5) / 4;
+		}
+		else if (save.master_league_tier > 0)
+		{
+			summary.currency_earned = (base_reward * 3) / 2;
+		}
+		else
+		{
+			summary.currency_earned = base_reward;
+		}
 		save.currency += summary.currency_earned;
+
+		if (save.master_league_tier > 0 &&
+			(npc->role == NpcRole::leader || npc->role == NpcRole::champion ||
+				club->npcs.size() == 1) &&
+			!has_ng_plus_badge(save, club->id))
+		{
+			save.ng_plus_badge_club_ids.push_back(club->id);
+		}
 
 		if (rematch_mode && !contains_string(save.rematch_defeated_npc_ids, npc_id))
 		{

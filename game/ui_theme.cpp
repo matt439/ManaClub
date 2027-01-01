@@ -581,35 +581,87 @@ namespace manaclub::game
 		labrador::DrawList& list,
 		const labrador::RectangleF& rect,
 		float anim_time,
-		bool reduce_motion)
+		bool reduce_motion,
+		const labrador::Vector2F& tilt)
 	{
 		if (rect.width <= 4.0f || rect.height <= 4.0f)
 		{
 			return;
 		}
+		const labrador::Colour gold_trim(255, 240, 180);
 		if (reduce_motion)
 		{
+			// Crisp static trim when reduce_motion is enabled.
 			list.draw_rect(
-				labrador::RectangleF(rect.x + 1.0f, rect.y + 1.0f, rect.width - 2.0f, 3.0f),
-				labrador::Colour(255, 240, 180).premultiplied(0.22f));
+				labrador::RectangleF(rect.x + 1.0f, rect.y + 1.0f, rect.width - 2.0f, 2.0f),
+				gold_trim.premultiplied(0.26f));
+			list.draw_rect(
+				labrador::RectangleF(rect.x + 1.0f, rect.y + rect.height - 2.0f, rect.width - 2.0f, 1.0f),
+				labrador::Colour(204, 236, 255).premultiplied(0.20f));
 			return;
 		}
-		const float cycle = std::fmod(std::max(0.0f, anim_time), 3.2f) / 3.2f;
-		const float band_x = rect.x - rect.width * 0.4f + cycle * (rect.width * 1.8f);
-		const float x0 = std::max(rect.x, band_x);
-		const float x1 = std::min(rect.x + rect.width, band_x + std::max(8.0f, rect.width * 0.16f));
-		if (x1 <= x0)
+
+		const float tx = std::isfinite(tilt.x) ? std::clamp(tilt.x, -1.0f, 1.0f) : 0.0f;
+		const float ty = std::isfinite(tilt.y) ? std::clamp(tilt.y, -1.0f, 1.0f) : 0.0f;
+		const float tilt_mag = std::min(1.0f, std::sqrt(tx * tx + ty * ty));
+
+		const float base_cycle = std::fmod(std::max(0.0f, anim_time), 3.2f) / 3.2f;
+		float shifted = base_cycle + tx * 0.42f + ty * 0.16f;
+		shifted = shifted - std::floor(shifted);
+
+		auto draw_specular_band = [&](float center_norm, float width_frac, float skew_scale, const labrador::Colour& col, float alpha)
 		{
-			return;
+			const float band_w = std::max(4.0f, rect.width * width_frac);
+			const float band_x = rect.x - rect.width * 0.40f + center_norm * (rect.width * 1.80f);
+			const float x0_top = std::clamp(band_x, rect.x, rect.x + rect.width);
+			const float x1_top = std::clamp(band_x + band_w, rect.x, rect.x + rect.width);
+			const float skew = std::min(rect.height * 0.30f, band_w * skew_scale) * (1.0f + ty * 0.25f);
+			const float x0_bot = std::clamp(band_x - skew, rect.x, rect.x + rect.width);
+			const float x1_bot = std::clamp(band_x + band_w - skew, rect.x, rect.x + rect.width);
+			if ((x1_top - x0_top) < 0.5f && (x1_bot - x0_bot) < 0.5f)
+			{
+				return;
+			}
+			const std::array<labrador::Vector2F, 4> band = {{
+				labrador::Vector2F(x0_top, rect.y),
+				labrador::Vector2F(std::max(x0_top + 0.5f, x1_top), rect.y),
+				labrador::Vector2F(std::max(x0_bot + 0.5f, x1_bot), rect.y + rect.height),
+				labrador::Vector2F(x0_bot, rect.y + rect.height),
+			}};
+			list.draw_polygon(band, col.premultiplied(alpha));
+		};
+
+		// Two-band tactile specular sheen: warm broad band + cool narrow trailing glint.
+		const float boost = 1.0f + tilt_mag * 0.35f;
+		draw_specular_band(shifted, 0.18f, 1.35f, labrador::Colour(255, 246, 206), std::min(0.32f, 0.17f * boost));
+		float secondary_phase = shifted - 0.14f;
+		if (secondary_phase < 0.0f) secondary_phase += 1.0f;
+		draw_specular_band(secondary_phase, 0.065f, 1.35f, labrador::Colour(200, 238, 255), std::min(0.38f, 0.23f * boost));
+
+		// Subtle 1-2px directional border sheen shift responding to tilt or gentle idle sway.
+		const float idle_x = std::sin(anim_time * 1.9f) * 0.65f;
+		const float eff_tx = (tilt_mag > 0.02f) ? tx : idle_x;
+		const float eff_ty = (tilt_mag > 0.02f) ? ty : (std::cos(anim_time * 1.4f) * 0.5f);
+		const float shift_x = std::round(eff_tx * 1.5f);
+		const float shift_y = std::round(eff_ty * 1.5f);
+		const labrador::Colour rim = gold_trim.premultiplied(0.20f + 0.14f * tilt_mag);
+		const labrador::Colour cool_rim = labrador::Colour(188, 232, 255).premultiplied(0.16f + 0.12f * tilt_mag);
+		if (shift_y >= 0.0f)
+		{
+			list.draw_rect(labrador::RectangleF(rect.x + 1.0f, rect.y + std::min(2.0f, shift_y), rect.width - 2.0f, 1.0f), rim);
 		}
-		const float skew = std::min(rect.height * 0.28f, (x1 - x0) * 1.4f);
-		const std::array<labrador::Vector2F, 4> band = {{
-			labrador::Vector2F(x0, rect.y),
-			labrador::Vector2F(x1, rect.y),
-			labrador::Vector2F(std::max(rect.x, x1 - skew), rect.y + rect.height),
-			labrador::Vector2F(std::max(rect.x, x0 - skew), rect.y + rect.height),
-		}};
-		list.draw_polygon(band, labrador::Colour(255, 244, 196).premultiplied(0.18f));
+		else
+		{
+			list.draw_rect(labrador::RectangleF(rect.x + 1.0f, rect.y + rect.height - 1.0f - std::min(2.0f, -shift_y), rect.width - 2.0f, 1.0f), cool_rim);
+		}
+		if (shift_x >= 0.0f)
+		{
+			list.draw_rect(labrador::RectangleF(rect.x + std::min(2.0f, shift_x), rect.y + 1.0f, 1.0f, rect.height - 2.0f), rim);
+		}
+		else
+		{
+			list.draw_rect(labrador::RectangleF(rect.x + rect.width - 1.0f - std::min(2.0f, -shift_x), rect.y + 1.0f, 1.0f, rect.height - 2.0f), cool_rim);
+		}
 	}
 
 	ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept
@@ -751,33 +803,107 @@ namespace manaclub::game
 		return palette;
 	}
 
+	CardFrameDescriptor build_card_frame_descriptor(
+		const rules::CardDef& card,
+		const PaletteColours& palette) noexcept
+	{
+		CardFrameDescriptor desc;
+		desc.is_land = (card.type == rules::CardType::land);
+		desc.is_artifact = (card.type == rules::CardType::artifact);
+		desc.is_equipment = desc.is_artifact && card.is_equipment;
+		desc.is_enchantment = (card.type == rules::CardType::enchantment);
+		desc.is_saga = rules::is_saga(card);
+		desc.is_aura = desc.is_enchantment && card.is_aura;
+		desc.is_creature = (card.type == rules::CardType::creature);
+		desc.is_instant_or_sorcery =
+			(card.type == rules::CardType::instant || card.type == rules::CardType::sorcery);
+		desc.rarity = card.rarity;
+
+		if (desc.is_land)
+		{
+			if (card.produces.has_value())
+			{
+				desc.color_flags.add(*card.produces);
+			}
+			for (const rules::ManaColor mc : card.produces_colors)
+			{
+				desc.color_flags.add(mc);
+			}
+			if (desc.color_flags.empty() && card.color.has_value())
+			{
+				desc.color_flags.add(*card.color);
+			}
+		}
+		else
+		{
+			if (card.color.has_value())
+			{
+				desc.color_flags.add(*card.color);
+			}
+			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+			{
+				if (card.cost.colored[i] > 0)
+				{
+					desc.color_flags.add(static_cast<rules::ManaColor>(i));
+				}
+			}
+		}
+
+		for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+		{
+			const auto mc = static_cast<rules::ManaColor>(i);
+			if (desc.color_flags.has(mc))
+			{
+				desc.palette_colors[desc.color_count++] = palette.mana_colors[i];
+			}
+		}
+
+		desc.is_dual_land = (desc.is_land && desc.color_count >= 2);
+		desc.is_multicolor = (!desc.is_land && desc.color_count >= 2);
+		desc.is_generic_land = (desc.is_land && desc.color_count == 0);
+
+		if (desc.color_count == 0)
+		{
+			if (desc.is_artifact)
+			{
+				desc.primary_colour = mix_colour(palette.border, labrador::Colour(188, 200, 218), 0.55f);
+			}
+			else if (desc.is_generic_land)
+			{
+				desc.primary_colour = mix_colour(palette.border, labrador::Colour(176, 152, 114), 0.52f);
+			}
+			else
+			{
+				desc.primary_colour = palette.border;
+			}
+			desc.secondary_colour = desc.primary_colour;
+		}
+		else if (desc.color_count == 1)
+		{
+			desc.primary_colour = desc.palette_colors[0];
+			desc.secondary_colour = desc.palette_colors[0];
+		}
+		else
+		{
+			desc.primary_colour = desc.palette_colors[0];
+			desc.secondary_colour = desc.palette_colors[1];
+		}
+
+		return desc;
+	}
+
 	labrador::Colour card_accent_colour(
 		const rules::CardDef& card,
 		const PaletteColours& palette) noexcept
 	{
-		if (card.type == rules::CardType::land)
+		const CardFrameDescriptor desc = build_card_frame_descriptor(card, palette);
+		if (desc.is_multicolor)
 		{
-			if (card.produces.has_value())
-			{
-				return palette.mana_colors[rules::color_index(*card.produces)];
-			}
-			if (!card.produces_colors.empty())
-			{
-				return palette.mana_colors[rules::color_index(card.produces_colors.front())];
-			}
+			return g_high_contrast_mode
+				? palette.accent
+				: mix_colour(palette.accent, labrador::Colour(218, 178, 86), 0.5f);
 		}
-		if (card.color.has_value())
-		{
-			return palette.mana_colors[rules::color_index(*card.color)];
-		}
-		for (std::size_t i = 0; i < rules::mana_color_count; ++i)
-		{
-			if (card.cost.colored[i] > 0)
-			{
-				return palette.mana_colors[i];
-			}
-		}
-		return palette.border;
+		return desc.primary_colour;
 	}
 
 	labrador::Colour rarity_colour(
@@ -1865,7 +1991,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		float max_width,
 		bool compact_glyphs,
-		std::vector<DeferredUiText>* deferred_text)
+		std::vector<DeferredUiText>* deferred_text,
+		rules::KeywordFlags counter_keywords)
 	{
 		if (keywords.empty())
 		{
@@ -1999,6 +2126,12 @@ namespace manaclub::game
 			{
 				text_sink->push_back(DeferredUiText{
 					small_font, entry.label, labrador::Vector2F::zero, box, ink, true });
+			}
+			if (counter_keywords.has(entry.kw))
+			{
+				// Subtle gold counter pip marking keywords granted by a keyword counter.
+				list.draw_rect(labrador::RectangleF(box.x, box.y - 1.0f, box.width, 1.0f), palette.accent);
+				list.draw_rect(labrador::RectangleF(box.x + box.width - 2.0f, box.y, 2.0f, 2.0f), palette.accent);
 			}
 			cur_x += widths[i] + gap;
 		}

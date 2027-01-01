@@ -1,6 +1,7 @@
 #include "game/json_codec.h"
 #include "game/resume_io.h"
 #include "rules/catalog.h"
+#include "world/modifiers.h"
 
 #include <algorithm>
 #include <array>
@@ -12,36 +13,15 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace manaclub::game::codec
 {
 	namespace
 	{
-		std::string_view to_string_target_kind(rules::TargetKind kind) noexcept
-		{
-			switch (kind)
-			{
-			case rules::TargetKind::none: return "none";
-			case rules::TargetKind::player: return "player";
-			case rules::TargetKind::permanent: return "permanent";
-			case rules::TargetKind::stack_item: return "stack_item";
-			case rules::TargetKind::graveyard_card: return "graveyard_card";
-			}
-			return "unknown";
-		}
-
-		rules::TargetKind parse_target_kind(std::string_view text)
-		{
-			if (text == "none") return rules::TargetKind::none;
-			if (text == "player") return rules::TargetKind::player;
-			if (text == "permanent") return rules::TargetKind::permanent;
-			if (text == "stack_item") return rules::TargetKind::stack_item;
-			if (text == "graveyard_card") return rules::TargetKind::graveyard_card;
-			throw std::invalid_argument("Unknown target kind '" + std::string(text) + "'.");
-		}
-
 		std::string_view to_string_stack_item_kind(rules::StackItemKind kind) noexcept
 		{
 			switch (kind)
@@ -78,6 +58,32 @@ namespace manaclub::game::codec
 		void read_target_kind(const labrador::JsonValue& n, const char* k, rules::TargetKind& out, int)
 		{
 			out = parse_enum_field(n, k, parse_target_kind);
+		}
+
+		void write_static_buff_scope(labrador::JsonWriter& w, std::string_view k, const rules::StaticBuffScope& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_static_buff_scope(const labrador::JsonValue& n, const char* k, rules::StaticBuffScope& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_static_buff_scope);
+		}
+
+		void write_replacements_field(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::ReplacementDef>& reps)
+		{
+			write_replacement_defs(w, k, reps);
+		}
+		void read_replacements_field(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::ReplacementDef>& out,
+			int)
+		{
+			out = read_replacement_defs(n.array(k), k);
 		}
 
 		void write_stack_item_kind(labrador::JsonWriter& w, std::string_view k, const rules::StackItemKind& v)
@@ -429,7 +435,9 @@ namespace manaclub::game::codec
 				Field<rules::CombatState, &rules::CombatState::blocker_order_declared, 3>{
 					"blocker_order_declared", FieldPresence::optional },
 				Field<rules::CombatState, &rules::CombatState::unordered_attackers, 3>{
-					"unordered_attackers", FieldPresence::optional_omit_default });
+					"unordered_attackers", FieldPresence::optional_omit_default },
+				Field<rules::CombatState, &rules::CombatState::prevent_combat_damage, 4>{
+					"prevent_combat_damage", FieldPresence::optional_omit_default });
 		};
 
 		void write_combat(labrador::JsonWriter& w, std::string_view k, const rules::CombatState& combat)
@@ -467,7 +475,20 @@ namespace manaclub::game::codec
 				Field<rules::Permanent, &rules::Permanent::temp_keywords, 3>{
 					"temp_keywords", FieldPresence::optional_omit_default },
 				Field<rules::Permanent, &rules::Permanent::sacrifice_at_end_step, 3>{
-					"sacrifice_at_end_step", FieldPresence::optional_omit_default });
+					"sacrifice_at_end_step", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::shield_counters, 4>{
+					"shield_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::minus_one_counters, 4>{
+					"minus_one_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::keyword_counters, 4>{
+					"keyword_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::stun_counters, 4>{
+					"stun_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::charge_counters, 4>{
+					"charge_counters", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::replacements, 4>{
+					"replacements", FieldPresence::optional_omit_default,
+					write_replacements_field, read_replacements_field });
 		};
 
 		struct PhaseStopMaskSchema
@@ -921,25 +942,309 @@ namespace manaclub::game::codec
 			}
 		}
 
-		template <typename Schema, typename T>
-		void write_opt_object(labrador::JsonWriter& w, std::string_view k, const std::optional<T>& opt)
+		struct PendingTriggerTargetSchema
 		{
-			if (opt.has_value())
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PendingTriggerTarget, &rules::PendingTriggerTarget::player, 3>{ "player" },
+				Field<rules::PendingTriggerTarget, &rules::PendingTriggerTarget::trigger_index, 3>{ "trigger_index" });
+		};
+
+		struct StaticBuffDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::scope, 4>{
+					"scope", FieldPresence::required, write_static_buff_scope, read_static_buff_scope },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::subtype, 4>{ "subtype" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::power_delta, 4>{ "power_delta" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::toughness_delta, 4>{ "toughness_delta" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::keywords, 4>{ "keywords" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::ward_delta, 4>{ "ward_delta" },
+				Field<rules::StaticBuffDef, &rules::StaticBuffDef::protection_colors, 4>{
+					"protection_colors", FieldPresence::optional_omit_default });
+		};
+
+		void write_static_buffs(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::StaticBuffDef>& buffs)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::StaticBuffDef& buff : buffs)
 			{
-				w.key(k);
 				w.begin_object();
-				write_fields<Schema>(w, *opt, current_resume_schema_version);
+				write_fields<StaticBuffDefSchema>(w, buff, current_resume_schema_version);
 				w.end_object();
 			}
+			w.end_array();
 		}
-		template <typename Schema, typename T>
-		void read_opt_object(const labrador::JsonValue& n, const char* k, std::optional<T>& out, int version)
+		void read_static_buffs(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::StaticBuffDef>& out,
+			int version)
 		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, StaticBuffDefSchema>(
+					node, version);
+				rules::StaticBuffDef buff;
+				read_fields<StaticBuffDefSchema>(node, buff, version);
+				out.push_back(std::move(buff));
+			}
+		}
+
+		struct TriggerDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::TriggerDef, &rules::TriggerDef::event, 4>{
+					"event", FieldPresence::required, write_trigger_event, read_trigger_event },
+				Field<rules::TriggerDef, &rules::TriggerDef::effect, 4>{
+					"effect", FieldPresence::required, write_spell_effect, read_spell_effect },
+				Field<rules::TriggerDef, &rules::TriggerDef::effects, 4>{
+					"effects", FieldPresence::required, write_effect_array, read_effect_array });
+		};
+
+		void write_triggers(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::TriggerDef>& triggers)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::TriggerDef& trig : triggers)
+			{
+				w.begin_object();
+				write_fields<TriggerDefSchema>(w, trig, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_triggers(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::TriggerDef>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, TriggerDefSchema>(
+					node, version);
+				rules::TriggerDef trig;
+				read_fields<TriggerDefSchema>(node, trig, version);
+				out.push_back(std::move(trig));
+			}
+		}
+
+		struct EmblemDefSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::EmblemDef, &rules::EmblemDef::id, 4>{ "id" },
+				Field<rules::EmblemDef, &rules::EmblemDef::label, 4>{ "label" },
+				Field<rules::EmblemDef, &rules::EmblemDef::static_buffs, 4>{
+					"static_buffs", FieldPresence::optional_omit_default,
+					write_static_buffs, read_static_buffs },
+				Field<rules::EmblemDef, &rules::EmblemDef::triggers, 4>{
+					"triggers", FieldPresence::optional_omit_default,
+					write_triggers, read_triggers });
+		};
+
+		void write_emblems(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::EmblemDef>& emblems)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::EmblemDef& emb : emblems)
+			{
+				w.begin_object();
+				write_fields<EmblemDefSchema>(w, emb, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_emblems(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::EmblemDef>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), 64u, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, EmblemDefSchema>(
+					node, version);
+				rules::EmblemDef emb;
+				read_fields<EmblemDefSchema>(node, emb, version);
+				out.push_back(std::move(emb));
+			}
+		}
+
+		struct MatchSideOverridesSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::MatchSideOverrides, &rules::MatchSideOverrides::starting_life, 4>{
+					"starting_life", FieldPresence::optional_omit_default },
+				Field<rules::MatchSideOverrides, &rules::MatchSideOverrides::starting_hand_size, 4>{
+					"starting_hand_size", FieldPresence::optional_omit_default },
+				Field<rules::MatchSideOverrides, &rules::MatchSideOverrides::emblems, 4>{
+					"emblems", FieldPresence::optional_omit_default,
+					write_emblems, read_emblems });
+		};
+
+		bool is_default_rule_overrides(const rules::MatchRuleOverrides& ov) noexcept
+		{
+			for (const rules::MatchSideOverrides& side : ov.sides)
+			{
+				if (side.starting_life.has_value() ||
+					side.starting_hand_size.has_value() ||
+					!side.emblems.empty())
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		void write_rule_overrides(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const rules::MatchRuleOverrides& ov)
+		{
+			if (is_default_rule_overrides(ov))
+			{
+				return;
+			}
+			w.key(k);
+			w.begin_object();
+			w.key("sides");
+			w.begin_array();
+			for (const rules::MatchSideOverrides& side : ov.sides)
+			{
+				w.begin_object();
+				write_fields<MatchSideOverridesSchema>(w, side, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+			w.end_object();
+		}
+		void read_rule_overrides(
+			const labrador::JsonValue& n,
+			const char* k,
+			rules::MatchRuleOverrides& out,
+			int version)
+		{
+			constexpr std::array<std::string_view, 1> allowed = { "sides" };
+			const labrador::JsonValue obj = n.object(k);
+			obj.reject_unknown_keys(allowed);
+			const labrador::JsonValue sides = obj.array("sides");
+			if (sides.size() != 2u)
+			{
+				throw std::runtime_error(
+					sides.where() + ": expected array of size 2, got " +
+					std::to_string(sides.size()) + ".");
+			}
+			for (std::size_t i = 0; i < 2u; ++i)
+			{
+				const labrador::JsonValue snode = sides.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, MatchSideOverridesSchema>(
+					snode, version);
+				rules::MatchSideOverrides side;
+				read_fields<MatchSideOverridesSchema>(snode, side, version);
+				out.sides[i] = std::move(side);
+			}
+		}
+
+		struct MatchRulesConfigSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::max_creature_slots, 2>{ "max_creature_slots" },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::max_support_slots, 2>{ "max_support_slots" },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::modifier, 2>{
+					"modifier", FieldPresence::required, write_modifier_field, read_modifier_field },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::modifiers, 4>{
+					"modifiers", FieldPresence::optional_omit_default },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::overrides, 4>{
+					"overrides", FieldPresence::optional,
+					write_rule_overrides, read_rule_overrides },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::goldfish_mode, 4>{
+					"goldfish_mode", FieldPresence::optional_omit_default });
+		};
+
+		struct MatchStatsSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::MatchStats, &rules::MatchStats::total_damage_dealt, 2>{ "total_damage_dealt" },
+				Field<rules::MatchStats, &rules::MatchStats::total_spells_cast, 2>{ "total_spells_cast" },
+				Field<rules::MatchStats, &rules::MatchStats::total_creatures_summoned, 2>{ "total_creatures_summoned" },
+				Field<rules::MatchStats, &rules::MatchStats::total_cyclings, 2>{ "total_cyclings" },
+				Field<rules::MatchStats, &rules::MatchStats::total_flashbacks, 2>{ "total_flashbacks" },
+				Field<rules::MatchStats, &rules::MatchStats::total_saga_chapters, 2>{ "total_saga_chapters" });
+		};
+
+		template <typename Schema, typename T>
+		void write_pending_choice_object(labrador::JsonWriter& w, std::string_view k, const T& value)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<Schema>(w, value, current_resume_schema_version);
+			w.end_object();
+		}
+
+		template <typename Schema, typename T>
+		void read_pending_choice_variant(
+			const labrador::JsonValue& n,
+			const char* k,
+			rules::MatchState& state,
+			int version)
+		{
+			if (!n.has(k))
+			{
+				return;
+			}
+			if (state.has_pending_choice())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state." + std::string(k) +
+					"' conflicts with an already-active pending choice.");
+			}
 			const labrador::JsonValue obj = n.object(k);
 			reject_unknown_keys_for_version<2, current_resume_schema_version, Schema>(obj, version);
 			T value;
 			read_fields<Schema>(obj, value, version);
-			out = std::move(value);
+			state.set_pending_choice(std::move(value));
+		}
+
+		template <typename... Arrays>
+		constexpr auto concat_key_arrays(const Arrays&... arrays) noexcept
+		{
+			constexpr std::size_t total = (std::tuple_size_v<Arrays> + ... + std::size_t{ 0 });
+			std::array<std::string_view, total> out{};
+			std::size_t idx = 0;
+			auto copy_one = [&](const auto& arr)
+			{
+				for (std::string_view key : arr)
+				{
+					out[idx++] = key;
+				}
+			};
+			(copy_one(arrays), ...);
+			return out;
 		}
 
 		struct MatchStateSchema
@@ -954,22 +1259,6 @@ namespace manaclub::game::codec
 				Field<rules::MatchState, &rules::MatchState::pending_triggers, 2>{
 					"pending_triggers", FieldPresence::required,
 					write_pending_triggers, read_pending_triggers },
-				Field<rules::MatchState, &rules::MatchState::pending_scry, 2>{
-					"pending_scry", FieldPresence::optional_omit_default,
-					write_opt_object<PendingScrySchema, rules::PendingScry>,
-					read_opt_object<PendingScrySchema, rules::PendingScry> },
-				Field<rules::MatchState, &rules::MatchState::pending_discard, 2>{
-					"pending_discard", FieldPresence::optional_omit_default,
-					write_opt_object<PendingDiscardSchema, rules::PendingDiscard>,
-					read_opt_object<PendingDiscardSchema, rules::PendingDiscard> },
-				Field<rules::MatchState, &rules::MatchState::pending_sacrifice, 2>{
-					"pending_sacrifice", FieldPresence::optional_omit_default,
-					write_opt_object<PendingSacrificeSchema, rules::PendingSacrifice>,
-					read_opt_object<PendingSacrificeSchema, rules::PendingSacrifice> },
-				Field<rules::MatchState, &rules::MatchState::pending_land_fetch, 2>{
-					"pending_land_fetch", FieldPresence::optional_omit_default,
-					write_opt_object<PendingLandFetchSchema, rules::PendingLandFetch>,
-					read_opt_object<PendingLandFetchSchema, rules::PendingLandFetch> },
 				Field<rules::MatchState, &rules::MatchState::combat, 2>{
 					"combat", FieldPresence::required, write_combat, read_combat },
 				Field<rules::MatchState, &rules::MatchState::active_player, 2>{ "active_player" },
@@ -986,16 +1275,6 @@ namespace manaclub::game::codec
 				Field<rules::MatchState, &rules::MatchState::next_instance_id, 2>{ "next_instance_id" },
 				Field<rules::MatchState, &rules::MatchState::next_stack_id, 2>{ "next_stack_id" },
 				Field<rules::MatchState, &rules::MatchState::triggers_queued_this_turn, 2>{ "triggers_queued_this_turn" },
-				Field<rules::MatchState, &rules::MatchState::max_creature_slots, 2>{ "max_creature_slots" },
-				Field<rules::MatchState, &rules::MatchState::max_support_slots, 2>{ "max_support_slots" },
-				Field<rules::MatchState, &rules::MatchState::modifier, 2>{
-					"modifier", FieldPresence::required, write_modifier_field, read_modifier_field },
-				Field<rules::MatchState, &rules::MatchState::total_damage_dealt, 2>{ "total_damage_dealt" },
-				Field<rules::MatchState, &rules::MatchState::total_spells_cast, 2>{ "total_spells_cast" },
-				Field<rules::MatchState, &rules::MatchState::total_creatures_summoned, 2>{ "total_creatures_summoned" },
-				Field<rules::MatchState, &rules::MatchState::total_cyclings, 2>{ "total_cyclings" },
-				Field<rules::MatchState, &rules::MatchState::total_flashbacks, 2>{ "total_flashbacks" },
-				Field<rules::MatchState, &rules::MatchState::total_saga_chapters, 2>{ "total_saga_chapters" },
 				Field<rules::MatchState, &rules::MatchState::action_log, 2>{ "action_log" },
 				Field<rules::MatchState, &rules::MatchState::initial_seed, 3>{
 					"initial_seed", FieldPresence::optional },
@@ -1007,6 +1286,35 @@ namespace manaclub::game::codec
 					"command_log", FieldPresence::optional_omit_default,
 					write_command_log, read_command_log });
 		};
+
+		template <int Version>
+		constexpr auto match_state_allowed_keys() noexcept
+		{
+			constexpr auto base = allowed_keys_for_version<Version>(MatchStateSchema::fields);
+			constexpr auto cfg = allowed_keys_for_version<Version>(MatchRulesConfigSchema::fields);
+			constexpr auto st = allowed_keys_for_version<Version>(MatchStatsSchema::fields);
+			if constexpr (Version >= 3)
+			{
+				constexpr std::array<std::string_view, 5> choice_keys{
+					"pending_scry",
+					"pending_discard",
+					"pending_sacrifice",
+					"pending_land_fetch",
+					"pending_trigger_target",
+				};
+				return concat_key_arrays(base, cfg, st, choice_keys);
+			}
+			else
+			{
+				constexpr std::array<std::string_view, 4> choice_keys{
+					"pending_scry",
+					"pending_discard",
+					"pending_sacrifice",
+					"pending_land_fetch",
+				};
+				return concat_key_arrays(base, cfg, st, choice_keys);
+			}
+		}
 	}
 
 	void require_card(
@@ -1100,6 +1408,37 @@ namespace manaclub::game::codec
 	{
 		writer.begin_object();
 		write_fields<MatchStateSchema>(writer, state, current_resume_schema_version);
+		if (state.pending_choice.has_value())
+		{
+			std::visit(
+				[&](const auto& choice)
+				{
+					using T = std::decay_t<decltype(choice)>;
+					if constexpr (std::is_same_v<T, rules::PendingScry>)
+					{
+						write_pending_choice_object<PendingScrySchema>(writer, "pending_scry", choice);
+					}
+					else if constexpr (std::is_same_v<T, rules::PendingDiscard>)
+					{
+						write_pending_choice_object<PendingDiscardSchema>(writer, "pending_discard", choice);
+					}
+					else if constexpr (std::is_same_v<T, rules::PendingSacrifice>)
+					{
+						write_pending_choice_object<PendingSacrificeSchema>(writer, "pending_sacrifice", choice);
+					}
+					else if constexpr (std::is_same_v<T, rules::PendingLandFetch>)
+					{
+						write_pending_choice_object<PendingLandFetchSchema>(writer, "pending_land_fetch", choice);
+					}
+					else if constexpr (std::is_same_v<T, rules::PendingTriggerTarget>)
+					{
+						write_pending_choice_object<PendingTriggerTargetSchema>(writer, "pending_trigger_target", choice);
+					}
+				},
+				*state.pending_choice);
+		}
+		write_fields<MatchRulesConfigSchema>(writer, state.config, current_resume_schema_version);
+		write_fields<MatchStatsSchema>(writer, state.stats, current_resume_schema_version);
 		writer.end_object();
 	}
 
@@ -1107,10 +1446,39 @@ namespace manaclub::game::codec
 		const labrador::JsonValue& node,
 		int version)
 	{
-		reject_unknown_keys_for_version<2, current_resume_schema_version, MatchStateSchema>(
-			node, version);
+		if (version == 2)
+		{
+			static constexpr auto keys = match_state_allowed_keys<2>();
+			node.reject_unknown_keys(keys);
+		}
+		else if (version == 3)
+		{
+			static constexpr auto keys = match_state_allowed_keys<3>();
+			node.reject_unknown_keys(keys);
+		}
+		else if (version == 4)
+		{
+			static constexpr auto keys = match_state_allowed_keys<4>();
+			node.reject_unknown_keys(keys);
+		}
+		else
+		{
+			throw std::runtime_error(
+				node.where() + ": unsupported schema_version " + std::to_string(version) + ".");
+		}
 		rules::MatchState state;
 		read_fields<MatchStateSchema>(node, state, version);
+		read_fields<MatchRulesConfigSchema>(node, state.config, version);
+		read_fields<MatchStatsSchema>(node, state.stats, version);
+		read_pending_choice_variant<PendingScrySchema, rules::PendingScry>(node, "pending_scry", state, version);
+		read_pending_choice_variant<PendingDiscardSchema, rules::PendingDiscard>(node, "pending_discard", state, version);
+		read_pending_choice_variant<PendingSacrificeSchema, rules::PendingSacrifice>(node, "pending_sacrifice", state, version);
+		read_pending_choice_variant<PendingLandFetchSchema, rules::PendingLandFetch>(node, "pending_land_fetch", state, version);
+		if (version >= 3)
+		{
+			read_pending_choice_variant<PendingTriggerTargetSchema, rules::PendingTriggerTarget>(
+				node, "pending_trigger_target", state, version);
+		}
 		return state;
 	}
 
@@ -1131,17 +1499,17 @@ namespace manaclub::game::codec
 				"Resume snapshot field 'match_state.turn_number' must be >= 1 (got " +
 				std::to_string(state.turn_number) + ").");
 		}
-		if (state.max_creature_slots < 1)
+		if (state.config.max_creature_slots < 1)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.max_creature_slots' must be >= 1 (got " +
-				std::to_string(state.max_creature_slots) + ").");
+				std::to_string(state.config.max_creature_slots) + ").");
 		}
-		if (state.max_support_slots < 1)
+		if (state.config.max_support_slots < 1)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.max_support_slots' must be >= 1 (got " +
-				std::to_string(state.max_support_slots) + ").");
+				std::to_string(state.config.max_support_slots) + ").");
 		}
 		if (static_cast<int>(state.battlefield.size()) > rules::max_battlefield_permanents)
 		{
@@ -1150,10 +1518,58 @@ namespace manaclub::game::codec
 				std::to_string(state.battlefield.size()) + " exceeds limit of " +
 				std::to_string(rules::max_battlefield_permanents) + ".");
 		}
-		if (!is_valid_duel_modifier(state.modifier))
+		if (!is_valid_duel_modifier(state.config.modifier))
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.modifier' has invalid modifier value.");
+		}
+		if (!is_valid_modifier_flags(state.config.modifiers))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.modifiers' contains unsupported flag bits.");
+		}
+		{
+			std::string conflict_reason;
+			if (world::modifiers_conflict(state.config.effective_modifiers(), &conflict_reason))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.modifiers' conflicts: " + conflict_reason);
+			}
+		}
+		for (std::size_t p = 0; p < 2u; ++p)
+		{
+			const rules::MatchSideOverrides& ov = state.config.overrides.sides[p];
+			const std::string side_prefix =
+				"match_state.overrides.sides[" + std::to_string(p) + "]";
+			if (ov.starting_life.has_value() && *ov.starting_life < 1)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + side_prefix + ".starting_life' must be >= 1.");
+			}
+			if (ov.starting_hand_size.has_value() && *ov.starting_hand_size < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + side_prefix + ".starting_hand_size' must be >= 0.");
+			}
+			for (std::size_t ei = 0; ei < ov.emblems.size(); ++ei)
+			{
+				const rules::EmblemDef& emb = ov.emblems[ei];
+				const std::string emb_prefix = side_prefix + ".emblems[" + std::to_string(ei) + "]";
+				for (std::size_t ti = 0; ti < emb.triggers.size(); ++ti)
+				{
+					const rules::TriggerDef& trig = emb.triggers[ti];
+					const std::string tprefix = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
+					require_optional_card(
+						pack, trig.effect.token_card_id, tprefix + ".effect.token_card_id");
+					for (std::size_t ej = 0; ej < trig.effects.size(); ++ej)
+					{
+						require_optional_card(
+							pack,
+							trig.effects[ej].token_card_id,
+							tprefix + ".effects[" + std::to_string(ej) + "].token_card_id");
+					}
+				}
+			}
 		}
 		if (state.next_command_seq < 1)
 		{
@@ -1295,10 +1711,21 @@ namespace manaclub::game::codec
 					"Resume snapshot field '" + prefix + ".instance_id' must be > 0 (got " +
 					std::to_string(perm.instance_id) + ").");
 			}
-			if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+			if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0 ||
+				perm.shield_counters < 0 || perm.minus_one_counters < 0 ||
+				perm.stun_counters < 0 || perm.charge_counters < 0)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + "' has negative damage or counter value.");
+			}
+			for (std::size_t ri = 0; ri < perm.replacements.size(); ++ri)
+			{
+				if (perm.replacements[ri].amount < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".replacements[" +
+						std::to_string(ri) + "].amount' must be >= 0.");
+				}
 			}
 			if (!perm_ids.insert(perm.instance_id).second)
 			{
@@ -1333,20 +1760,20 @@ namespace manaclub::game::codec
 		for (int p = 0; p < 2; ++p)
 		{
 			const int creature_slots = rules::occupied_creature_slots(state, catalog, p);
-			if (creature_slots > state.max_creature_slots)
+			if (creature_slots > state.config.max_creature_slots)
 			{
 				throw std::runtime_error(
 					"Resume snapshot player " + std::to_string(p) + " occupies " +
 					std::to_string(creature_slots) + " creature slots (limit " +
-					std::to_string(state.max_creature_slots) + ").");
+					std::to_string(state.config.max_creature_slots) + ").");
 			}
 			const int support_slots = rules::occupied_support_slots(state, catalog, p);
-			if (support_slots > state.max_support_slots)
+			if (support_slots > state.config.max_support_slots)
 			{
 				throw std::runtime_error(
 					"Resume snapshot player " + std::to_string(p) + " occupies " +
 					std::to_string(support_slots) + " support slots (limit " +
-					std::to_string(state.max_support_slots) + ").");
+					std::to_string(state.config.max_support_slots) + ").");
 			}
 		}
 
@@ -1519,9 +1946,9 @@ namespace manaclub::game::codec
 			}
 		}
 
-		if (state.pending_scry.has_value())
+		if (const rules::PendingScry* scry_ptr = state.pending_scry())
 		{
-			const rules::PendingScry& scry = *state.pending_scry;
+			const rules::PendingScry& scry = *scry_ptr;
 			require_player_index(scry.player, "match_state.pending_scry.player");
 			if (scry.after_source_permanent_id < 0)
 			{
@@ -1542,34 +1969,31 @@ namespace manaclub::game::codec
 						"].token_card_id");
 			}
 		}
-
-		if (state.pending_discard.has_value())
+		else if (const rules::PendingDiscard* discard_ptr = state.pending_discard())
 		{
 			require_player_index(
-				state.pending_discard->player, "match_state.pending_discard.player");
-			if (state.pending_discard->remaining <= 0)
+				discard_ptr->player, "match_state.pending_discard.player");
+			if (discard_ptr->remaining <= 0)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.pending_discard.remaining' must be > 0 (got " +
-					std::to_string(state.pending_discard->remaining) + ").");
+					std::to_string(discard_ptr->remaining) + ").");
 			}
 		}
-
-		if (state.pending_sacrifice.has_value())
+		else if (const rules::PendingSacrifice* sacrifice_ptr = state.pending_sacrifice())
 		{
 			require_player_index(
-				state.pending_sacrifice->player, "match_state.pending_sacrifice.player");
-			if (state.pending_sacrifice->remaining <= 0)
+				sacrifice_ptr->player, "match_state.pending_sacrifice.player");
+			if (sacrifice_ptr->remaining <= 0)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.pending_sacrifice.remaining' must be > 0 (got " +
-					std::to_string(state.pending_sacrifice->remaining) + ").");
+					std::to_string(sacrifice_ptr->remaining) + ").");
 			}
 		}
-
-		if (state.pending_land_fetch.has_value())
+		else if (const rules::PendingLandFetch* fetch_ptr = state.pending_land_fetch())
 		{
-			const rules::PendingLandFetch& fetch = *state.pending_land_fetch;
+			const rules::PendingLandFetch& fetch = *fetch_ptr;
 			require_player_index(fetch.player, "match_state.pending_land_fetch.player");
 			if (fetch.after_source_permanent_id < 0)
 			{
@@ -1619,6 +2043,20 @@ namespace manaclub::game::codec
 						std::string(1, rules::to_char(color)) +
 						"' with no matching basic land in player library.");
 				}
+			}
+		}
+		else if (const rules::PendingTriggerTarget* trig_ptr = state.pending_trigger_target())
+		{
+			require_player_index(trig_ptr->player, "match_state.pending_trigger_target.player");
+			if (trig_ptr->trigger_index >= state.pending_triggers.size())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_trigger_target.trigger_index' out of bounds.");
+			}
+			if (state.pending_triggers[trig_ptr->trigger_index].controller != trig_ptr->player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_trigger_target.player' does not match trigger controller.");
 			}
 		}
 

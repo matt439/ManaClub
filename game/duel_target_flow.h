@@ -202,7 +202,8 @@ namespace manaclub::game
 			const DuelLayoutRects& layout,
 			const std::vector<BoardSlotHit>& opp_slots,
 			const std::vector<BoardSlotHit>& plr_slots,
-			const std::vector<rules::Target>& legal);
+			const std::vector<rules::Target>& legal,
+			int player = 0);
 
 		TargetFlowResult begin_cast_from_hand(
 			rules::MatchState& match,

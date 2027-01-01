@@ -264,6 +264,63 @@ namespace manaclub::game
 				slot_h);
 		}
 
+		labrador::Vector2F compute_foil_tilt_target(
+			const labrador::Mouse& mouse,
+			const labrador::Gamepads* gamepads,
+			const PointerSnapshot& ptr,
+			const labrador::Camera& camera,
+			const labrador::Viewport& viewport,
+			const labrador::RectangleF& focal_rect) noexcept
+		{
+			if (gamepads != nullptr)
+			{
+				for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+				{
+					if (!gamepads->connected(slot))
+					{
+						continue;
+					}
+					const labrador::GamepadState& st = gamepads->state(slot);
+					const float rx = st.right_stick.x;
+					const float ry = st.right_stick.y;
+					if (std::isfinite(rx) && std::isfinite(ry) &&
+						(rx * rx + ry * ry) >= (0.08f * 0.08f))
+					{
+						return labrador::Vector2F(
+							std::clamp(rx, -1.0f, 1.0f),
+							std::clamp(ry, -1.0f, 1.0f));
+					}
+				}
+			}
+
+			const bool ptr_down = ptr.pressed || ptr.held || ptr.released;
+			const labrador::Vector2I raw_mouse = mouse.position();
+			if (!ptr_down && raw_mouse.x == 0 && raw_mouse.y == 0)
+			{
+				return labrador::Vector2F::zero;
+			}
+			const labrador::Vector2F world_pos = ptr_down
+				? ptr.pos
+				: camera.world_position(raw_mouse, viewport);
+			if (!std::isfinite(world_pos.x) || !std::isfinite(world_pos.y))
+			{
+				return labrador::Vector2F::zero;
+			}
+			const float cx = focal_rect.x + focal_rect.width * 0.5f;
+			const float cy = focal_rect.y + focal_rect.height * 0.5f;
+			const float half_w = std::max(1.0f, focal_rect.width * 0.5f);
+			const float half_h = std::max(1.0f, focal_rect.height * 0.5f);
+			const float nx = (world_pos.x - cx) / half_w;
+			const float ny = (world_pos.y - cy) / half_h;
+			if (std::fabs(nx) > 1.8f || std::fabs(ny) > 1.8f)
+			{
+				return labrador::Vector2F::zero;
+			}
+			return labrador::Vector2F(
+				std::clamp(nx, -1.0f, 1.0f),
+				std::clamp(ny, -1.0f, 1.0f));
+		}
+
 		labrador::RectangleF summary_card_rect(std::size_t slot, std::size_t page_item_count) noexcept
 		{
 			const float card_w = 80.0f;
@@ -314,6 +371,7 @@ namespace manaclub::game
 		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::sealed;
 		this->summary_focus_ = 0;
 		this->reveal_focus_ = 0;
+		this->foil_tilt_ = labrador::Vector2F::zero;
 		this->session_->stop_rumble();
 		this->refresh_view();
 	}
@@ -610,6 +668,42 @@ namespace manaclub::game
 		return std::min(this->result_.pulls.size(), max_mini_slots);
 	}
 
+	void BoosterOpenState::update_foil_tilt(float dt, const PointerSnapshot& ptr)
+	{
+		if (this->session_->save.reduce_motion)
+		{
+			this->foil_tilt_ = labrador::Vector2F::zero;
+			return;
+		}
+		const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+		labrador::RectangleF focal(16.0f, 76.0f + mid_eh, 256.0f, 326.0f);
+		if (!this->inspected_index_.has_value())
+		{
+			if (this->stage_ == Stage::sealed)
+			{
+				focal = sealed_pack_rect;
+			}
+			else if (this->stage_ == Stage::revealing)
+			{
+				focal = spotlight_rect;
+			}
+			else
+			{
+				focal = labrador::RectangleF(12.0f, 64.0f, 264.0f, 260.0f);
+			}
+		}
+		const labrador::Vector2F target = compute_foil_tilt_target(
+			*this->session_->app->mouse(),
+			this->session_->app->gamepads(),
+			ptr,
+			this->camera_,
+			this->viewport_,
+			focal);
+		const float alpha = 1.0f - std::exp(-12.0f * std::clamp(dt, 0.0f, 0.1f));
+		this->foil_tilt_.x += (target.x - this->foil_tilt_.x) * alpha;
+		this->foil_tilt_.y += (target.y - this->foil_tilt_.y) * alpha;
+	}
+
 	void BoosterOpenState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
@@ -622,6 +716,7 @@ namespace manaclub::game
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		this->update_foil_tilt(dt, ptr);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -985,7 +1080,8 @@ namespace manaclub::game
 			palette.text);
 
 		// Diagonal animated foil shimmer clipped to the pack rectangle.
-		draw_foil_shimmer(list, pack, this->elapsed_time_, this->session_->save.reduce_motion);
+		draw_foil_shimmer(
+			list, pack, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
 
 		// Prompt text + big button.
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
@@ -1053,7 +1149,8 @@ namespace manaclub::game
 			draw_panel(list, card, frame_border, accent, 3.0f);
 			if (is_foiled || is_rare)
 			{
-				draw_foil_shimmer(list, card, this->elapsed_time_, this->session_->save.reduce_motion);
+				draw_foil_shimmer(
+					list, card, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
 			}
 			const float flash = 1.0f - (t / 0.35f);
 			list.draw_rect(card, labrador::Colour::white.premultiplied(flash * 0.65f));
@@ -1217,21 +1314,24 @@ namespace manaclub::game
 		// Brief white pop flash settling over the card + foil shimmer on reveals.
 		if (is_foiled)
 		{
-			draw_foil_shimmer(list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion);
+			draw_foil_shimmer(
+				list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
 			if (!this->session_->save.reduce_motion)
 			{
 				draw_foil_shimmer(
-					list, spotlight_rect, this->elapsed_time_ + 1.6f, false);
+					list, spotlight_rect, this->elapsed_time_ + 1.6f, false, this->foil_tilt_);
 			}
 		}
 		else if (is_rare)
 		{
-			draw_foil_shimmer(list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion);
+			draw_foil_shimmer(
+				list, spotlight_rect, this->elapsed_time_, this->session_->save.reduce_motion, this->foil_tilt_);
 		}
 		else if (t < 0.92f)
 		{
 			// Crisp one-shot foil sheen sweeping across newly revealed commons/uncommons.
-			draw_foil_shimmer(list, spotlight_rect, t * 3.0f, this->session_->save.reduce_motion);
+			draw_foil_shimmer(
+				list, spotlight_rect, t * 3.0f, this->session_->save.reduce_motion, this->foil_tilt_);
 		}
 		if (t < 0.72f)
 		{
@@ -1261,7 +1361,8 @@ namespace manaclub::game
 				labrador::RectangleF(back.x + 4.0f, back.y + 6.0f, back.width, back.height),
 				labrador::Colour::black.premultiplied(0.45f));
 			this->draw_equipped_card_back(list, resources, back, palette);
-			draw_foil_shimmer(list, back, this->elapsed_time_ * 0.7f, this->session_->save.reduce_motion);
+			draw_foil_shimmer(
+				list, back, this->elapsed_time_ * 0.7f, this->session_->save.reduce_motion, this->foil_tilt_);
 
 			draw_centered_text(
 				list, resources, mono_font, reveal_pill_rect,
@@ -1373,7 +1474,8 @@ namespace manaclub::game
 					draw_foil_shimmer(
 						list, slot_rect,
 						this->elapsed_time_ + static_cast<float>(i) * 0.35f,
-						this->session_->save.reduce_motion);
+						this->session_->save.reduce_motion,
+						this->foil_tilt_);
 				}
 			}
 		}
@@ -1447,16 +1549,22 @@ namespace manaclub::game
 
 				if (def != nullptr)
 				{
+					const float card_anim = this->elapsed_time_ + static_cast<float>(slot) * 0.45f;
 					draw_hand_card_tile(
 						list, resources, small_font, card, *def, palette,
 						pull.rarity == rules::CardRarity::uncommon,
 						pull.rarity == rules::CardRarity::rare || is_foiled,
-						&this->session_->assets);
-					if (pull.rarity == rules::CardRarity::rare || is_foiled)
+						&this->session_->assets,
+						is_foiled,
+						card_anim,
+						this->session_->save.reduce_motion,
+						this->foil_tilt_);
+					if (pull.rarity == rules::CardRarity::rare && !is_foiled)
 					{
 						draw_foil_shimmer(list, card,
-							this->elapsed_time_ + static_cast<float>(slot) * 0.45f,
-							this->session_->save.reduce_motion);
+							card_anim,
+							this->session_->save.reduce_motion,
+							this->foil_tilt_);
 					}
 					if (is_foiled)
 					{
@@ -1677,6 +1785,7 @@ namespace manaclub::game
 		{
 			if (const rules::CardDef* def = this->find_pull_card(*this->inspected_index_))
 			{
+				const bool is_foiled = world::is_card_foiled(this->session_->save, def->id);
 				draw_card_inspector_overlay(
 					list,
 					resources,
@@ -1695,7 +1804,23 @@ namespace manaclub::game
 					nullptr,
 					nullptr,
 					{},
-					this->view_height_);
+					this->view_height_,
+					0.0f,
+					true,
+					is_foiled,
+					this->elapsed_time_,
+					this->session_->save.reduce_motion,
+					this->foil_tilt_);
+				if (is_foiled)
+				{
+					const float mid_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+					draw_foil_shimmer(
+						list,
+						labrador::RectangleF(16.0f, 76.0f + mid_eh, 256.0f, 326.0f),
+						this->elapsed_time_,
+						this->session_->save.reduce_motion,
+						this->foil_tilt_);
+				}
 			}
 		}
 	}

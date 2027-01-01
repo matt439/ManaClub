@@ -1,7 +1,9 @@
 #include "game/json_codec.h"
 #include "game/resume_io.h"
+#include "world/modifiers.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>
@@ -331,6 +333,146 @@ namespace manaclub::game::codec
 			}
 		}
 
+		bool is_valid_tournament_format(world::TournamentFormat format) noexcept
+		{
+			switch (format)
+			{
+			case world::TournamentFormat::legacy_4:
+			case world::TournamentFormat::knockout_8:
+			case world::TournamentFormat::swiss_4:
+			case world::TournamentFormat::daily_cup:
+			case world::TournamentFormat::weekly_cup:
+				return true;
+			}
+			return false;
+		}
+
+		void write_tournament_format(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const world::TournamentFormat& format)
+		{
+			w.key(k);
+			w.string(world::to_string(format));
+		}
+		void read_tournament_format(
+			const labrador::JsonValue& n,
+			const char* k,
+			world::TournamentFormat& out,
+			int)
+		{
+			out = parse_enum_field(n, k, world::parse_tournament_format);
+		}
+
+		struct TournamentEntrantSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<world::TournamentEntrant, &world::TournamentEntrant::seat, 4>{ "seat" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::is_player, 4>{ "is_player" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::club_id, 4>{ "club_id" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::npc_id, 4>{ "npc_id" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::name, 4>{ "name" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::title, 4>{ "title" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::portrait, 4>{ "portrait" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::deck_id, 4>{ "deck_id" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::ai_tier, 4>{
+					"ai_tier", FieldPresence::required, write_ai_tier, read_ai_tier },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::match_wins, 4>{ "match_wins" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::match_draws, 4>{ "match_draws" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::match_losses, 4>{ "match_losses" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::match_points, 4>{ "match_points" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::omw_pct, 4>{ "omw_pct" },
+				Field<world::TournamentEntrant, &world::TournamentEntrant::opponent_seats, 4>{
+					"opponent_seats", FieldPresence::optional_omit_default });
+		};
+
+		void write_tournament_entrants(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<world::TournamentEntrant>& entrants)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const world::TournamentEntrant& ent : entrants)
+			{
+				w.begin_object();
+				write_fields<TournamentEntrantSchema>(w, ent, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_tournament_entrants(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<world::TournamentEntrant>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_rounds, "tournament.entrants");
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, TournamentEntrantSchema>(
+					node, version);
+				world::TournamentEntrant ent;
+				read_fields<TournamentEntrantSchema>(node, ent, version);
+				out.push_back(std::move(ent));
+			}
+		}
+
+		struct BracketMatchNodeSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<world::BracketMatchNode, &world::BracketMatchNode::match_index, 4>{ "match_index" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::round_index, 4>{ "round_index" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::slot_in_round, 4>{ "slot_in_round" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::seat_a, 4>{ "seat_a" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::seat_b, 4>{ "seat_b" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::winner_seat, 4>{ "winner_seat" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::completed, 4>{ "completed" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::is_player_match, 4>{ "is_player_match" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::reward_currency, 4>{ "reward_currency" },
+				Field<world::BracketMatchNode, &world::BracketMatchNode::is_final, 4>{ "is_final" });
+		};
+
+		void write_bracket_matches(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<world::BracketMatchNode>& matches)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const world::BracketMatchNode& node : matches)
+			{
+				w.begin_object();
+				write_fields<BracketMatchNodeSchema>(w, node, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_bracket_matches(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<world::BracketMatchNode>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), 256u, "tournament.bracket_matches");
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<4, current_resume_schema_version, BracketMatchNodeSchema>(
+					node, version);
+				world::BracketMatchNode match;
+				read_fields<BracketMatchNodeSchema>(node, match, version);
+				out.push_back(std::move(match));
+			}
+		}
+
 		struct TournamentBracketSchema
 		{
 			static constexpr auto fields = std::make_tuple(
@@ -340,7 +482,26 @@ namespace manaclub::game::codec
 					write_tournament_rounds, read_tournament_rounds },
 				Field<world::TournamentBracket, &world::TournamentBracket::current_round, 2>{ "current_round" },
 				Field<world::TournamentBracket, &world::TournamentBracket::finished, 2>{ "finished" },
-				Field<world::TournamentBracket, &world::TournamentBracket::won, 2>{ "won" });
+				Field<world::TournamentBracket, &world::TournamentBracket::won, 2>{ "won" },
+				Field<world::TournamentBracket, &world::TournamentBracket::format, 4>{
+					"format", FieldPresence::optional,
+					write_tournament_format, read_tournament_format },
+				Field<world::TournamentBracket, &world::TournamentBracket::total_rounds, 4>{
+					"total_rounds", FieldPresence::optional },
+				Field<world::TournamentBracket, &world::TournamentBracket::entrants, 4>{
+					"entrants", FieldPresence::optional_omit_default,
+					write_tournament_entrants, read_tournament_entrants },
+				Field<world::TournamentBracket, &world::TournamentBracket::bracket_matches, 4>{
+					"bracket_matches", FieldPresence::optional_omit_default,
+					write_bracket_matches, read_bracket_matches },
+				Field<world::TournamentBracket, &world::TournamentBracket::challenge_seed, 4>{
+					"challenge_seed", FieldPresence::optional_omit_default },
+				Field<world::TournamentBracket, &world::TournamentBracket::locked_modifiers, 4>{
+					"locked_modifiers", FieldPresence::optional_omit_default },
+				Field<world::TournamentBracket, &world::TournamentBracket::loaner_deck_id, 4>{
+					"loaner_deck_id", FieldPresence::optional_omit_default },
+				Field<world::TournamentBracket, &world::TournamentBracket::challenge_score, 4>{
+					"challenge_score", FieldPresence::optional_omit_default });
 		};
 	}
 
@@ -576,6 +737,44 @@ namespace manaclub::game::codec
 		const std::optional<DuelResumeContext>& duel_context,
 		const world::PackData& pack)
 	{
+		if (!is_valid_tournament_format(bracket.format))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.format' has invalid value.");
+		}
+		if (bracket.total_rounds < 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.total_rounds' must be >= 1 (got " +
+				std::to_string(bracket.total_rounds) + ").");
+		}
+		if (!is_valid_modifier_flags(bracket.locked_modifiers))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.locked_modifiers' contains unsupported flag bits.");
+		}
+		{
+			std::string conflict_reason;
+			if (world::modifiers_conflict(bracket.locked_modifiers, &conflict_reason))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.locked_modifiers' conflicts: " +
+					conflict_reason);
+			}
+		}
+		if (!bracket.loaner_deck_id.empty() &&
+			world::find_deck(pack, bracket.loaner_deck_id) == nullptr)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.loaner_deck_id' references unknown deck_id '" +
+				bracket.loaner_deck_id + "' for pack '" + pack.id + "'.");
+		}
+		if (bracket.challenge_score < 0)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'tournament.challenge_score' must be >= 0 (got " +
+				std::to_string(bracket.challenge_score) + ").");
+		}
 		if (bracket.rounds.empty())
 		{
 			throw std::runtime_error(
@@ -636,6 +835,100 @@ namespace manaclub::game::codec
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + ".club_id' references unknown club_id '" +
 					round.club_id + "' for pack '" + pack.id + "'.");
+			}
+		}
+		const int entrant_count = static_cast<int>(bracket.entrants.size());
+		for (std::size_t i = 0; i < bracket.entrants.size(); ++i)
+		{
+			const world::TournamentEntrant& ent = bracket.entrants[i];
+			const std::string prefix = "tournament.entrants[" + std::to_string(i) + "]";
+			if (ent.seat != static_cast<int>(i))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".seat' is " +
+					std::to_string(ent.seat) + " (expected " + std::to_string(i) + ").");
+			}
+			if (!is_valid_ai_difficulty(ent.ai_tier))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".ai_tier' has invalid value.");
+			}
+			if (ent.match_wins < 0 || ent.match_draws < 0 ||
+				ent.match_losses < 0 || ent.match_points < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' has negative match record counter.");
+			}
+			if (!std::isfinite(ent.omw_pct) || ent.omw_pct < 0.0 || ent.omw_pct > 1.0 + 1e-6)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".omw_pct' must be finite in [0, 1].");
+			}
+			if (!ent.deck_id.empty() && world::find_deck(pack, ent.deck_id) == nullptr)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".deck_id' references unknown deck_id '" +
+					ent.deck_id + "' for pack '" + pack.id + "'.");
+			}
+			if (!ent.club_id.empty() && world::find_club(pack, ent.club_id) == nullptr)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".club_id' references unknown club_id '" +
+					ent.club_id + "' for pack '" + pack.id + "'.");
+			}
+			for (std::size_t oi = 0; oi < ent.opponent_seats.size(); ++oi)
+			{
+				const int opp = ent.opponent_seats[oi];
+				if (opp < 0 || opp >= entrant_count || opp == ent.seat)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".opponent_seats[" +
+						std::to_string(oi) + "]' has invalid seat " + std::to_string(opp) + ".");
+				}
+			}
+		}
+		for (std::size_t m = 0; m < bracket.bracket_matches.size(); ++m)
+		{
+			const world::BracketMatchNode& node = bracket.bracket_matches[m];
+			const std::string prefix = "tournament.bracket_matches[" + std::to_string(m) + "]";
+			if (node.match_index != static_cast<int>(m))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".match_index' is " +
+					std::to_string(node.match_index) + " (expected " + std::to_string(m) + ").");
+			}
+			if (node.round_index < 0 || node.round_index >= bracket.total_rounds)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".round_index' is " +
+					std::to_string(node.round_index) + " (expected [0, " +
+					std::to_string(bracket.total_rounds) + ")).");
+			}
+			if (node.slot_in_round < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".slot_in_round' must be >= 0.");
+			}
+			if (node.reward_currency < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".reward_currency' must be >= 0.");
+			}
+			if (node.seat_a < -1 || node.seat_a >= entrant_count ||
+				node.seat_b < -1 || node.seat_b >= entrant_count)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' has seat index out of range.");
+			}
+			if (node.seat_a >= 0 && node.seat_b >= 0 && node.seat_a == node.seat_b)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' pairs a seat against itself.");
+			}
+			if (node.winner_seat < -2 || node.winner_seat >= entrant_count)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".winner_seat' is out of range.");
 			}
 		}
 		if (duel_context.has_value() &&

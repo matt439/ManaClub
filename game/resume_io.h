@@ -16,7 +16,7 @@
 
 namespace manaclub::game
 {
-	inline constexpr int current_resume_schema_version = 3;
+	inline constexpr int current_resume_schema_version = 4;
 	inline constexpr std::size_t max_resume_json_bytes = 1u * 1024u * 1024u;
 	inline constexpr std::size_t max_resume_json_nesting_depth = 32u;
 
@@ -54,6 +54,7 @@ namespace manaclub::game
 		std::optional<world::LimitedRunState> limited_run;
 		std::optional<world::TournamentBracket> tournament;
 		rules::DuelModifier cup_modifier = rules::DuelModifier::none;
+		rules::ModifierFlags cup_modifiers{};
 		std::vector<int> pending_attackers;
 		std::vector<rules::BlockAssignment> pending_blocks;
 	};
@@ -63,17 +64,17 @@ namespace manaclub::game
 	std::string resume_snapshot_path(std::string_view pack_id);
 
 	std::string serialize_resume_snapshot(const ResumeSnapshot& snapshot);
-	// Parses v2 or v3 resume snapshots, additively migrating v2 -> v3 with
-	// per-field defaults. Throws on breaking/unsupported schema versions or
-	// unknown keys for that version.
+	// Parses v2, v3, or v4 resume snapshots, additively migrating older
+	// versions to current_resume_schema_version with per-field defaults.
+	// Throws on breaking/unsupported schema versions or unknown keys for that version.
 	ResumeSnapshot parse_resume_snapshot(
 		std::string_view json,
 		std::string_view source_name = "resume.json");
 
 	// Verifies schema_version (2..current_resume_schema_version), pack_id match,
 	// player/seat index bounds, deep MatchState/LimitedRunState/TournamentBracket
-	// invariants, cup_modifier validity, pending combat selections, and that every
-	// card/deck/club/cube ID referenced exists in `pack`.
+	// invariants, cup_modifier/cup_modifiers validity, pending combat selections,
+	// and that every card/deck/club/cube ID referenced exists in `pack`.
 	// Throws std::runtime_error naming the field and offending ID.
 	void validate_resume_snapshot(
 		const ResumeSnapshot& snapshot,
@@ -81,7 +82,7 @@ namespace manaclub::game
 
 	bool resume_snapshot_exists(std::string_view pack_id);
 
-	// Loads and validates resume_<pack_id>.json (additively migrating v2 -> v3),
+	// Loads and validates resume_<pack_id>.json (additively migrating v2/v3 -> v4),
 	// falling back to resume_<pack_id>.json.bak if the primary is missing, corrupt,
 	// or incompatible. Legacy breaking v1 snapshots are safely discarded without
 	// touching save_<pack_id>.json. Returns std::nullopt if neither yields a valid

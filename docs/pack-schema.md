@@ -229,7 +229,7 @@ All hex strings use **6 or 8 hex digits with no leading `#`** (`RRGGBB` or
 
 ## `cards.json`
 
-Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v3.5+**.
+Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v4.0**.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
@@ -254,6 +254,8 @@ Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v3.5+**.
 | `power` | integer | creature | Must be `>= 0` (default `0`) |
 | `toughness` | integer | creature | Must be `>= 1` (default `0` for non-creatures) |
 | `ward_cost` | integer | no | Additional generic mana cost paid by an *opponent* when targeting this permanent (default `0`, `>= 0`) |
+| `protection_colors` | string[] | no | v4.0 protection colors (`"W"`, `"U"`, `"B"`, `"R"`, `"G"`, limit `16`, default `[]`) |
+| `grants_protection_colors` | string[] | no | v4.0 protection colors granted by Equipment/Aura (`is_equipment || is_aura`, limit `16`, default `[]`) |
 | `keywords` | string[] | no | `"flying"`, `"haste"`, `"first_strike"`, `"double_strike"`, `"vigilance"`, `"deathtouch"`, `"trample"`, `"lifelink"`, `"reach"`, `"menace"`, `"hexproof"`, `"indestructible"`, `"defender"`, `"flash"`, `"prowess"`, `"cant_attack"`, `"cant_block"` |
 | `effect` | object | no | Composable spell effect (mutually exclusive with non-empty `effects` and `modal_options`) |
 | `effects` | object[] | no | Ordered multi-effect list (default `[]`; mutually exclusive with `effect` and `modal_options`) |
@@ -266,6 +268,7 @@ Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v3.5+**.
 | `static_buffs` | object[] | no | Continuous anthem/lord bonuses (creatures or non-aura/non-equipment supports only) |
 | `cost_modifiers` | object[] | no | Continuous spell/ability cost modifiers (v3.5+; creatures or non-aura/non-equipment supports only) |
 | `static_rules` | object[] | no | Continuous enters-tapped / lifegain-prevention rules (v3.5+; creatures or non-aura/non-equipment supports only) |
+| `replacements` | object[] | no | v4.0 replacement effects (see below; default `[]`, limit `4096`) |
 | `activated_abilities` | object[] | no | Activated abilities on battlefield permanents (forbidden on lands) |
 | `triggers` | object[] | no | Triggered abilities (supports `effect` or `effects`) |
 | `rules_text` | string | no | Short player-facing card text (default `""`; `lint_pack` warns if empty on non-vanilla cards) |
@@ -281,7 +284,7 @@ Used for spell `effect`/`effects`, `modal_options`, `saga_chapters`,
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"create_token_copy"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, `"add_mana"`, `"fight"`, `"opponent_sacrifices"`, `"drain_life"`, or `"fetch_basic_land"` |
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"create_token_copy"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, `"add_mana"`, `"fight"`, `"opponent_sacrifices"`, `"drain_life"`, `"fetch_basic_land"`, `"prevent_combat_damage"`, `"add_shield_counters"`, `"add_minus_counters"`, `"add_keyword_counter"`, `"add_stun_counters"`, or `"add_charge_counters"` |
 | `amount` | integer | no | Numeric amount (default `0`) |
 | `use_x` | boolean | no | Substitutes spell's chosen `X` as numeric amount (default `false`; cast spell/modal effects with `has_x_cost: true` only) |
 | `power_delta` | integer | no | Power modifier for `buff_until_eot` (default `0`) |
@@ -296,6 +299,7 @@ Used for spell `effect`/`effects`, `modal_options`, `saga_chapters`,
 
 Key validation rules (`world::validate_pack` / `world::lint_pack`):
 - `add_plus_counters` requires `amount >= 1` (or `>= 0` with `use_x: true`) and forbids `target: "any"`.
+- v4.0 counter & fog effects: `prevent_combat_damage` prevents all combat damage for the turn; `add_shield_counters`, `add_minus_counters`, `add_stun_counters`, and `add_charge_counters` place their respective counters (`amount >= 1` or `>= 0` with `use_x: true`); `add_keyword_counter` grants persistent keyword counters via `grants_keywords`.
 - `deal_damage`, `deal_damage_all`, `draw_cards`, `gain_life`, `mill`, `discard_opponent`, and `drain_life` require `amount >= 1` (or `>= 0` with `use_x: true`).
 - `scry` requires `amount` in `[1, 5]` (or `>= 0` with `use_x: true`).
 - `create_tokens` requires `amount` in `[1, 20]` (or `[0, 20]` with `use_x: true`; `world::max_tokens_per_effect = 20`), `target: "default_target"`, and a `token_id` referencing an `is_token: true` creature, artifact, or non-aura enchantment.
@@ -322,6 +326,7 @@ supports.
 | `toughness_delta` | integer | no | Continuous toughness bonus (default `0`) |
 | `keywords` | string[] | no | Continuous keywords granted (default `[]`) |
 | `ward_delta` | integer | no | Continuous ward surcharge granted (default `0`) |
+| `protection_colors` | string[] | no | v4.0 continuous protection colors granted (`W`/`U`/`B`/`R`/`G`, limit `16`, default `[]`) |
 
 ### `cost_modifiers` entry object (optional, v3.5+)
 
@@ -348,6 +353,17 @@ Only valid on creatures or non-aura, non-equipment supports.
 | `enters_tapped_scope` | string | no | `"none"` (default), `"opponent_permanents"`, `"opponent_creatures"`, `"opponent_lands"`, `"opponent_artifacts"`, `"all_permanents"`, `"all_creatures"`, `"all_lands"`, or `"all_artifacts"` |
 | `prevent_opponent_lifegain` | boolean | no | Prevents opponent from gaining life (default `false`) |
 
+### `replacements` entry object (optional, v4.0)
+
+Each entry is parsed with strict `reject_unknown_keys(...)` (array limit `4096`).
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `kind` | string | yes | `"none"`, `"enters_with_plus_counters"`, `"exile_instead_of_graveyard"`, `"prevent_next_damage"`, or `"double_tokens"` |
+| `amount` | integer | no | Numeric parameter used by `enters_with_plus_counters` / `prevent_next_damage` (default `0`) |
+| `controller_only` | boolean | no | Limit replacement scope to controller's permanents/events (default `true`) |
+| `self_only` | boolean | no | Limit replacement scope to the source permanent itself (default `true`) |
+
 ### `activated_abilities` entry object (optional, v2.0)
 
 Forbidden on `land` cards. Each entry must define `effect` or non-empty `effects`
@@ -357,6 +373,7 @@ Forbidden on `land` cards. Each entry must define `effect` or non-empty `effects
 |---|---|---|---|
 | `label` | string | **yes** | Required non-empty short UI button label |
 | `mana_cost` | string | no | Mana payment cost (default `""`) |
+| `charge_cost` | integer | no | v4.0 charge counters removed from source as part of activation cost (default `0`, `>= 0`) |
 | `tap` | boolean | no | Requires tapping source permanent (default `false`) |
 | `sacrifice_self` | boolean | no | Sacrifices source permanent as cost (default `false`) |
 | `once_per_turn` | boolean | no | Limit one activation per turn (default `false`) |
@@ -368,7 +385,7 @@ Forbidden on `land` cards. Each entry must define `effect` or non-empty `effects
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `event` | string | yes | `"when_enters"`, `"when_dies"`, `"when_attacks"`, `"when_deals_combat_damage"`, `"at_upkeep"`, `"at_end_step"`, `"when_cast_noncreature"`, `"when_gains_life"`, `"when_any_creature_dies"`, `"when_land_enters"`, `"when_other_creature_enters"`, `"when_blocks"`, or `"when_becomes_blocked"` |
+| `event` | string | yes | `"when_enters"`, `"when_dies"`, `"when_attacks"`, `"when_deals_combat_damage"`, `"at_upkeep"`, `"at_end_step"`, `"when_cast_noncreature"`, `"when_gains_life"`, `"when_any_creature_dies"`, `"when_land_enters"`, `"when_other_creature_enters"`, `"when_blocks"`, `"when_becomes_blocked"`, `"when_cast_self"`, `"when_cast_creature"`, or `"when_leaves_battlefield"` |
 | `effect` | object | no | Single composable `effect` object |
 | `effects` | object[] | no | Ordered composable effects (default `[]`; mutually exclusive with `effect`) |
 
@@ -406,11 +423,43 @@ Each club object:
 | `required_badges` | integer | no | Badges needed to unlock club (default `0`, `>= 0`) |
 | `is_champion` | boolean | no | Marks the final Champion club (default `false`) |
 | `badge_art` | slug string | no | Sprite frame name in `badges` (default `""` → falls back to club `id`) |
-| `modifier` | string | no | `"none"` (default), `"pauper"`, `"singleton"`, `"turbo_mana"`, `"fast_start"`, `"emblem_power"`, or `"emblem_draw"` |
+| `modifier` | string | no | Legacy single modifier: `"none"` (default), `"pauper"`, `"singleton"`, `"turbo_mana"`, `"fast_start"`, `"emblem_power"`, or `"emblem_draw"` |
+| `modifiers` | string[] | no | v4.0 combinable `ModifierFlags` array (limit `32`; merged with `modifier`; see Shared `ModifierFlags` below) |
+| `master_modifier` | string | no | Legacy single modifier applied in Master League / NG+ (default `"none"`) |
+| `master_modifiers` | string[] | no | v4.0 combinable `ModifierFlags` array applied in Master League / NG+ (limit `32`; merged with `master_modifier`) |
 | `room` | object | no | Optional custom room theme, tile overrides, ASCII grid, and NPC slots (see below) |
+| `props` | object[] | no | v4.0 bespoke inspectable room lore props (up to `64`; see below) |
 | `room_bgm` | slug string | no | Optional `audio/<stem>.ogg` override while inside this club room |
 | `duel_bgm` | slug string | no | Optional `audio/<stem>.ogg` override for duels in this club |
 | `npcs` | object[] | yes | Array of NPC objects (see below) |
+
+### Shared `ModifierFlags` (v4.0)
+
+Used by `clubs[].modifiers`, `clubs[].master_modifiers`, `puzzles[].modifiers`,
+Skirmish Playtest Lab, Deck Builder format chips, and 8-entrant Cups. Up to 32
+entries per JSON array:
+
+- `"pauper"` — only common non-land cards (mutually exclusive with `"peasant"`).
+- `"peasant"` — zero rares and at most `5` non-land uncommons (`world::peasant_max_uncommons`).
+- `"singleton"` — at most 1 copy of each non-basic card.
+- `"tribal"` — at least `12` non-land cards (`world::tribal_min_nonlands`) or `>= 50%` of creatures share 1 subtype.
+- `"turbo_mana"` — up to 2 lands played per turn.
+- `"fast_start"` — both players start at 15 life (unless overridden).
+- `"emblem_power"` — all creatures get `+1/+1`.
+- `"emblem_draw"` — players draw 1 extra card on their draw step.
+
+### `props` entry object (optional, v4.0)
+
+| Key | Type | Required | Contract |
+|---|---|---|---|
+| `id` | identifier string | yes | Unique prop ID within the club |
+| `kind` | string | yes | `"bookshelf"`, `"chalkboard"`, `"brazier"`, `"banner"`, `"trophy_case"`, `"desk"`, `"plant"`, or `"sign"` |
+| `x` | integer | yes | Grid column (`0..8`) |
+| `y` | integer | yes | Grid row (`0..7`) |
+| `label` | string | no | Display name shown on inspection (default `""`) |
+| `tip_line` | string | no | Concise lore or gameplay tip shown on inspection (default `""`) |
+| `sprite_key` | slug string | no | Optional `overworld` sprite frame override (default `""`) |
+| `solid` | boolean | no | Blocks walking movement when `true` (default `true`) |
 
 ### `room` object (optional)
 
@@ -444,6 +493,34 @@ Each club object:
 | `duel_bgm` | slug string | no | Optional `audio/<stem>.ogg` override when dueling this NPC |
 | `reward_currency` | integer | yes | Must be `>= 0` |
 | `reward_booster_id` | string | no | Optional booster ID awarded on victory (default `""`) |
+| `post_defeat_greeting` | string | no | v4.0 greeting used after this NPC has been defeated (default `""`) |
+| `ambient_lines` | string[] | no | v4.0 rotating idle bark lines (default `[]`) |
+| `unlock_condition` | object | no | v4.0 secret-challenger gate (see below) |
+| `rule_overrides` | object | no | v4.0 asymmetric `MatchRuleOverrides` with per-side `emblems` (see below) |
+| `secret_slot` | object | no | v4.0 `{ "x": 0..8, "y": 0..7, "facing": "down"|"up"|"left"|"right" }` room placement override |
+| `master_deck_id` | string | no | v4.0 optional deck ID override used in Master League / NG+ (default `""`) |
+| `master_ai_tier` | string | no | v4.0 optional `"rookie"`/`"veteran"`/`"master"` override in Master League / NG+ |
+
+#### `unlock_condition` object (optional, v4.0)
+
+| Key | Type | Default | Contract |
+|---|---|---|---|
+| `min_badges` | integer | `0` | Minimum regular badges earned |
+| `require_champion` | boolean | `false` | Requires `champion_defeated == true` |
+| `min_tournaments_won` | integer | `0` | Minimum Knockout/Modifier/Swiss cups won |
+| `min_win_streak` | integer | `0` | Minimum win streak achieved |
+| `min_collection_pct` | integer | `0` | Minimum unique collection percentage (`0..100`) |
+| `hidden_until_unlocked` | boolean | `false` | Hidden from club room & roster until unlocked (shows pulsing `!` on reveal) |
+
+#### `rule_overrides` / `overrides` & `EmblemDef` object (optional, v4.0)
+
+Asymmetric per-side match rules (`sides` must contain **exactly 2 elements**:
+index `0` = player, index `1` = opponent).
+
+- Side object keys: `starting_life` (optional int `>= 1`), `starting_hand_size`
+  (optional int `0..20`), `emblems` (optional array, max `64`).
+- `EmblemDef` keys: `id` (string), `label` (string), `static_buffs` (optional
+  array, max `64`), `triggers` (optional array, max `64`).
 
 ## `boosters.json` (optional)
 
@@ -477,11 +554,26 @@ Root object: `{ "puzzles": [ ... ] }`.
 | `turn_limit` | integer | no | Turns allowed to win (default `1`, `>= 1`) |
 | `starting_phase` | string | no | Default `"main_1"`. Accepts: `"untap"`, `"upkeep"`, `"draw"`, `"main_1"`, `"combat_attackers"`, `"combat_blockers"`, `"combat_first_strike_damage"`, `"combat_damage"`, `"main_2"`, `"end"`, `"cleanup"` (`"mulligan"` is rejected). |
 | `opponent_ai_tier` | string | no | `"rookie"`, `"veteran"`, or `"master"` (default `"master"`) |
-| `player` / `opponent` | object | yes | `{ "life": >0 (default 20), "hand": [], "battlefield": [], "graveyard": [], "library": [] }` |
+| `goal` | string | no | v4.0 puzzle objective: `"lethal"` (default) or `"survive"` (stay alive for `turn_limit` turns) |
+| `starting_active_player` | integer | no | v4.0 optional starting active seat (`0` = player, `1` = opponent) |
+| `starting_stack` | object[] | no | v4.0 pre-populated LIFO stack items (max `64`; see below) |
+| `modifiers` | string[] | no | v4.0 combinable `ModifierFlags` array (`pauper` and `peasant` cannot both be set) |
+| `overrides` | object | no | v4.0 asymmetric `MatchRuleOverrides` (2-element `sides` + `emblems`) |
+| `is_lesson` | boolean | no | v4.0 marks an Academy micro-lesson entry (default `false`) |
+| `player` / `opponent` | object | yes | `{ "life": >0 (default 20), "hand": [], "battlefield": [], "graveyard": [], "library": [], "exile": [] }` |
 
 Battlefield permanent setup keys: `card_id`, `tapped`, `summoning_sick`,
-`plus_one_counters` (`>= 0`), `damage` (`>= 0`), `attached_to_index` (0-based
+`plus_one_counters` (`>= 0`), `minus_one_counters` (`>= 0`),
+`saga_lore_counters` (`>= 0`), `shield_counters` (`>= 0`),
+`keyword_counters` (string[] of keywords), `stun_counters` (`>= 0`),
+`charge_counters` (`>= 0`), `damage` (`>= 0`), `attached_to_index` (0-based
 host creature index on same side for Aura/Equipment, default `-1`), `is_token`.
+
+`starting_stack` item keys (no tokens or lands): `card_id` (required),
+`controller` (`0` or `1`, default `0`), `target` / `secondary_target`
+(`{ "kind": "none"|"player"|"permanent"|"stack_item"|"graveyard_card", "id": int }`),
+`chosen_x` (`>= 0`, default `0`), `chosen_mode` (`-1` or valid mode index),
+`from_flashback` (bool, requires `flashback_cost` on card).
 
 ## Shared `ProgressionPredicate` (optional files below)
 

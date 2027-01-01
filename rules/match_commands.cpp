@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace manaclub::rules
@@ -92,10 +94,24 @@ namespace manaclub::rules
 				set_invariant_error(out_error, "consecutive_passes must be in [0, 2].");
 				return false;
 			}
-			if (state.max_creature_slots < 1 || state.max_support_slots < 1)
+			if (state.config.max_creature_slots < 1 || state.config.max_support_slots < 1)
 			{
 				set_invariant_error(out_error, "max_creature_slots and max_support_slots must be >= 1.");
 				return false;
+			}
+			for (std::size_t p = 0; p < 2; ++p)
+			{
+				const MatchSideOverrides& side = state.config.overrides.sides[p];
+				if (side.starting_life.has_value() && *side.starting_life < 1)
+				{
+					set_invariant_error(out_error, "MatchSideOverrides starting_life must be >= 1.");
+					return false;
+				}
+				if (side.starting_hand_size.has_value() && *side.starting_hand_size < 0)
+				{
+					set_invariant_error(out_error, "MatchSideOverrides starting_hand_size must be >= 0.");
+					return false;
+				}
 			}
 			if (state.triggers_queued_this_turn < 0)
 			{
@@ -303,10 +319,20 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "Permanent controller must be 0 or 1.");
 					return false;
 				}
-				if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+				if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0 ||
+					perm.shield_counters < 0 || perm.minus_one_counters < 0 ||
+					perm.stun_counters < 0 || perm.charge_counters < 0)
 				{
 					set_invariant_error(out_error, "Permanent damage/counters must be >= 0.");
 					return false;
+				}
+				for (const ReplacementDef& rep : perm.replacements)
+				{
+					if (rep.amount < 0)
+					{
+						set_invariant_error(out_error, "Permanent replacement amount must be >= 0.");
+						return false;
+					}
 				}
 				if (contains_id(used_instance_ids, perm.instance_id))
 				{
@@ -319,12 +345,12 @@ namespace manaclub::rules
 			// Creature and support slot caps per player.
 			for (int p = 0; p < 2; ++p)
 			{
-				if (occupied_creature_slots(state, catalog, p) > state.max_creature_slots)
+				if (occupied_creature_slots(state, catalog, p) > state.config.max_creature_slots)
 				{
 					set_invariant_error(out_error, "Player exceeds max_creature_slots.");
 					return false;
 				}
-				if (occupied_support_slots(state, catalog, p) > state.max_support_slots)
+				if (occupied_support_slots(state, catalog, p) > state.config.max_support_slots)
 				{
 					set_invariant_error(out_error, "Player exceeds max_support_slots.");
 					return false;
@@ -373,7 +399,11 @@ namespace manaclub::rules
 			used_stack_ids.reserve(state.stack.size());
 			for (const StackItem& item : state.stack)
 			{
-				if (catalog.find(item.card_id) == nullptr)
+				const bool is_emblem_stack_trigger =
+					item.kind == StackItemKind::triggered_ability &&
+					item.source_permanent_id == 0 &&
+					find_emblem(state, item.controller, item.card_id) != nullptr;
+				if (!is_emblem_stack_trigger && catalog.find(item.card_id) == nullptr)
 				{
 					set_invariant_error(out_error, "StackItem contains unknown catalog card_id '" + item.card_id + "'.");
 					return false;
@@ -409,7 +439,10 @@ namespace manaclub::rules
 			// Pending prompt controller bounds and catalog card IDs.
 			for (const PendingTrigger& trig : state.pending_triggers)
 			{
-				if (catalog.find(trig.source_card_id) == nullptr)
+				const bool is_emblem_pending_trigger =
+					trig.source_permanent_id == 0 &&
+					find_emblem(state, trig.controller, trig.source_card_id) != nullptr;
+				if (!is_emblem_pending_trigger && catalog.find(trig.source_card_id) == nullptr)
 				{
 					set_invariant_error(out_error, "PendingTrigger contains unknown source_card_id '" + trig.source_card_id + "'.");
 					return false;
@@ -425,50 +458,87 @@ namespace manaclub::rules
 					return false;
 				}
 			}
-			if (state.pending_scry.has_value())
+			if (state.pending_choice.has_value())
 			{
-				if (!is_valid_player_id(state.pending_scry->player))
-				{
-					set_invariant_error(out_error, "PendingScry player must be 0 or 1.");
-					return false;
-				}
-				for (const std::string& cid : state.pending_scry->cards)
-				{
-					if (catalog.find(cid) == nullptr)
+				bool choice_ok = true;
+				std::visit(
+					[&](const auto& choice)
 					{
-						set_invariant_error(out_error, "PendingScry contains unknown catalog card_id '" + cid + "'.");
-						return false;
-					}
-				}
-				if (!state.pending_scry->after_target_card_id.empty() &&
-					catalog.find(state.pending_scry->after_target_card_id) == nullptr)
+						using T = std::decay_t<decltype(choice)>;
+						if constexpr (std::is_same_v<T, PendingScry>)
+						{
+							if (!is_valid_player_id(choice.player))
+							{
+								set_invariant_error(out_error, "PendingScry player must be 0 or 1.");
+								choice_ok = false;
+								return;
+							}
+							for (const std::string& cid : choice.cards)
+							{
+								if (catalog.find(cid) == nullptr)
+								{
+									set_invariant_error(out_error, "PendingScry contains unknown catalog card_id '" + cid + "'.");
+									choice_ok = false;
+									return;
+								}
+							}
+							if (!choice.after_target_card_id.empty() &&
+								catalog.find(choice.after_target_card_id) == nullptr)
+							{
+								set_invariant_error(out_error, "PendingScry contains unknown after_target_card_id.");
+								choice_ok = false;
+							}
+						}
+						else if constexpr (std::is_same_v<T, PendingDiscard>)
+						{
+							if (!is_valid_player_id(choice.player) || choice.remaining < 0)
+							{
+								set_invariant_error(out_error, "PendingDiscard player/remaining invalid.");
+								choice_ok = false;
+							}
+						}
+						else if constexpr (std::is_same_v<T, PendingSacrifice>)
+						{
+							if (!is_valid_player_id(choice.player) || choice.remaining < 0)
+							{
+								set_invariant_error(out_error, "PendingSacrifice player/remaining invalid.");
+								choice_ok = false;
+							}
+						}
+						else if constexpr (std::is_same_v<T, PendingLandFetch>)
+						{
+							if (!is_valid_player_id(choice.player))
+							{
+								set_invariant_error(out_error, "PendingLandFetch player must be 0 or 1.");
+								choice_ok = false;
+							}
+						}
+						else if constexpr (std::is_same_v<T, PendingTriggerTarget>)
+						{
+							if (!is_valid_player_id(choice.player))
+							{
+								set_invariant_error(out_error, "PendingTriggerTarget player must be 0 or 1.");
+								choice_ok = false;
+								return;
+							}
+							if (choice.trigger_index >= state.pending_triggers.size())
+							{
+								set_invariant_error(out_error, "PendingTriggerTarget trigger_index out of bounds.");
+								choice_ok = false;
+								return;
+							}
+							if (state.pending_triggers[choice.trigger_index].controller != choice.player)
+							{
+								set_invariant_error(out_error, "PendingTriggerTarget player does not match trigger controller.");
+								choice_ok = false;
+							}
+						}
+					},
+					*state.pending_choice);
+				if (!choice_ok)
 				{
-					set_invariant_error(out_error, "PendingScry contains unknown after_target_card_id.");
 					return false;
 				}
-			}
-			if (state.pending_discard.has_value())
-			{
-				if (!is_valid_player_id(state.pending_discard->player) ||
-					state.pending_discard->remaining < 0)
-				{
-					set_invariant_error(out_error, "PendingDiscard player/remaining invalid.");
-					return false;
-				}
-			}
-			if (state.pending_sacrifice.has_value())
-			{
-				if (!is_valid_player_id(state.pending_sacrifice->player) ||
-					state.pending_sacrifice->remaining < 0)
-				{
-					set_invariant_error(out_error, "PendingSacrifice player/remaining invalid.");
-					return false;
-				}
-			}
-			if (state.pending_land_fetch.has_value() && !is_valid_player_id(state.pending_land_fetch->player))
-			{
-				set_invariant_error(out_error, "PendingLandFetch player must be 0 or 1.");
-				return false;
 			}
 
 			// Combat/phase consistency.

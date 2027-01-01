@@ -37,7 +37,9 @@ namespace manaclub::rules
 				a.toughness == b.toughness &&
 				a.perm->damage == b.perm->damage &&
 				a.perm->dealt_deathtouch_damage == b.perm->dealt_deathtouch_damage &&
-				a.keywords == b.keywords;
+				a.perm->shield_counters == b.perm->shield_counters &&
+				a.keywords == b.keywords &&
+				a.protection_colors == b.protection_colors;
 		}
 
 		bool blocker_order_matters(
@@ -60,7 +62,9 @@ namespace manaclub::rules
 			}
 			return b1.toughness != b2.toughness ||
 				b1.perm->damage != b2.perm->damage ||
+				b1.perm->shield_counters != b2.perm->shield_counters ||
 				b1.keywords != b2.keywords ||
+				b1.protection_colors != b2.protection_colors ||
 				creature_value(b1) != creature_value(b2);
 		}
 
@@ -157,6 +161,8 @@ namespace manaclub::rules
 			if (blk.keywords.has(Keyword::first_strike)) score += 25;
 			if (blk.keywords.has(Keyword::double_strike)) score += 28;
 			if (blk.keywords.has(Keyword::indestructible)) score += 24;
+			if (blk.perm->shield_counters > 0) score += 16;
+			if (!blk.protection_colors.empty()) score += 14;
 			if (blk.keywords.has(Keyword::lifelink)) score += 18;
 			score += blk.power * 2 + blk.toughness;
 			return score;

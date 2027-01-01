@@ -239,6 +239,43 @@ namespace manaclub::game::codec
 		return false;
 	}
 
+	inline bool is_valid_modifier_flags(rules::ModifierFlags flags) noexcept
+	{
+		constexpr std::uint32_t k_valid_bits =
+			rules::ModifierFlags::mask(rules::ModifierFlag::pauper) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::singleton) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::turbo_mana) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::fast_start) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::emblem_power) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::emblem_draw) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::peasant) |
+			rules::ModifierFlags::mask(rules::ModifierFlag::tribal);
+		return (flags.bits & ~k_valid_bits) == 0u;
+	}
+
+	inline std::string_view to_string_target_kind(rules::TargetKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case rules::TargetKind::none: return "none";
+		case rules::TargetKind::player: return "player";
+		case rules::TargetKind::permanent: return "permanent";
+		case rules::TargetKind::stack_item: return "stack_item";
+		case rules::TargetKind::graveyard_card: return "graveyard_card";
+		}
+		return "unknown";
+	}
+
+	inline rules::TargetKind parse_target_kind(std::string_view text)
+	{
+		if (text == "none") return rules::TargetKind::none;
+		if (text == "player") return rules::TargetKind::player;
+		if (text == "permanent") return rules::TargetKind::permanent;
+		if (text == "stack_item") return rules::TargetKind::stack_item;
+		if (text == "graveyard_card") return rules::TargetKind::graveyard_card;
+		throw std::invalid_argument("Unknown target kind '" + std::string(text) + "'.");
+	}
+
 	inline bool is_valid_ai_difficulty(rules::AiDifficulty difficulty) noexcept
 	{
 		switch (difficulty)
@@ -477,6 +514,131 @@ namespace manaclub::game::codec
 		return flags;
 	}
 
+	inline void write_mana_color_flags(
+		labrador::JsonWriter& writer,
+		std::string_view key_name,
+		const rules::ManaColorFlags& flags)
+	{
+		writer.key(key_name);
+		writer.begin_array();
+		for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+		{
+			const auto color = static_cast<rules::ManaColor>(i);
+			if (flags.has(color))
+			{
+				writer.string(mana_color_string(color));
+			}
+		}
+		writer.end_array();
+	}
+
+	inline rules::ManaColorFlags read_mana_color_flags(
+		const labrador::JsonValue& arr,
+		const char* label = "protection_colors")
+	{
+		require_element_limit(arr, arr.size(), 16u, label);
+		rules::ManaColorFlags flags{};
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			flags.add(parse_enum_element(arr.at(i), label, rules::parse_mana_color));
+		}
+		return flags;
+	}
+
+	inline void write_modifier_flags(
+		labrador::JsonWriter& writer,
+		std::string_view key_name,
+		const rules::ModifierFlags& flags)
+	{
+		writer.key(key_name);
+		writer.begin_array();
+		for (int i = 0; i <= static_cast<int>(rules::ModifierFlag::tribal); ++i)
+		{
+			const auto flag = static_cast<rules::ModifierFlag>(i);
+			if (flags.has(flag))
+			{
+				writer.string(rules::to_string(flag));
+			}
+		}
+		writer.end_array();
+	}
+
+	inline rules::ModifierFlags read_modifier_flags(
+		const labrador::JsonValue& arr,
+		const char* label = "modifiers")
+	{
+		require_element_limit(arr, arr.size(), 32u, label);
+		rules::ModifierFlags flags{};
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			flags.add(parse_enum_element(arr.at(i), label, rules::parse_modifier_flag));
+		}
+		return flags;
+	}
+
+	inline void write_replacement_def(
+		labrador::JsonWriter& writer,
+		const rules::ReplacementDef& rep)
+	{
+		writer.begin_object();
+		writer.key("kind");
+		writer.string(rules::to_string(rep.kind));
+		writer.key("amount");
+		writer.integer(static_cast<std::int64_t>(rep.amount));
+		writer.key("controller_only");
+		writer.boolean(rep.controller_only);
+		writer.key("self_only");
+		writer.boolean(rep.self_only);
+		writer.end_object();
+	}
+
+	inline rules::ReplacementDef read_replacement_def(
+		const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 4> allowed = {
+			"kind",
+			"amount",
+			"controller_only",
+			"self_only",
+		};
+		node.reject_unknown_keys(allowed);
+
+		rules::ReplacementDef rep;
+		rep.kind = parse_enum_field(node, "kind", rules::parse_replacement_kind);
+		rep.amount = node.integer_or("amount", 0);
+		rep.controller_only = node.boolean_or("controller_only", true);
+		rep.self_only = node.boolean_or("self_only", true);
+		return rep;
+	}
+
+	inline void write_replacement_defs(
+		labrador::JsonWriter& writer,
+		std::string_view key_name,
+		const std::vector<rules::ReplacementDef>& reps)
+	{
+		writer.key(key_name);
+		writer.begin_array();
+		for (const rules::ReplacementDef& rep : reps)
+		{
+			write_replacement_def(writer, rep);
+		}
+		writer.end_array();
+	}
+
+	inline std::vector<rules::ReplacementDef> read_replacement_defs(
+		const labrador::JsonValue& arr,
+		const char* label = "replacements")
+	{
+		require_element_limit(arr, arr.size(), k_max_array_items, label);
+		std::vector<rules::ReplacementDef> reps;
+		reps.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			reps.push_back(read_replacement_def(arr.at(i)));
+		}
+		return reps;
+	}
+
 	inline void write_string_int_map(
 		labrador::JsonWriter& writer,
 		std::string_view key_name,
@@ -617,6 +779,8 @@ namespace manaclub::game::codec
 		std::is_same_v<T, std::vector<int>> ||
 		std::is_same_v<T, std::vector<rules::ManaColor>> ||
 		std::is_same_v<T, rules::KeywordFlags> ||
+		std::is_same_v<T, rules::ManaColorFlags> ||
+		std::is_same_v<T, rules::ModifierFlags> ||
 		std::is_same_v<T, std::map<std::string, int>> ||
 		std::is_same_v<T, std::vector<world::DeckEntry>> ||
 		IsStdIntArray<T>::value;
@@ -724,7 +888,9 @@ namespace manaclub::game::codec
 		{
 			return value.empty();
 		}
-		else if constexpr (std::is_same_v<V, rules::KeywordFlags>)
+		else if constexpr (std::is_same_v<V, rules::KeywordFlags> ||
+			std::is_same_v<V, rules::ManaColorFlags> ||
+			std::is_same_v<V, rules::ModifierFlags>)
 		{
 			return value.empty();
 		}
@@ -800,6 +966,14 @@ namespace manaclub::game::codec
 		else if constexpr (std::is_same_v<V, rules::KeywordFlags>)
 		{
 			write_keyword_array(writer, key, value);
+		}
+		else if constexpr (std::is_same_v<V, rules::ManaColorFlags>)
+		{
+			write_mana_color_flags(writer, key, value);
+		}
+		else if constexpr (std::is_same_v<V, rules::ModifierFlags>)
+		{
+			write_modifier_flags(writer, key, value);
 		}
 		else if constexpr (std::is_same_v<V, std::map<std::string, int>>)
 		{
@@ -881,6 +1055,14 @@ namespace manaclub::game::codec
 		else if constexpr (std::is_same_v<V, rules::KeywordFlags>)
 		{
 			out = read_keyword_array(node.array(key), key);
+		}
+		else if constexpr (std::is_same_v<V, rules::ManaColorFlags>)
+		{
+			out = read_mana_color_flags(node.array(key), key);
+		}
+		else if constexpr (std::is_same_v<V, rules::ModifierFlags>)
+		{
+			out = read_modifier_flags(node.array(key), key);
 		}
 		else if constexpr (std::is_same_v<V, std::map<std::string, int>>)
 		{
@@ -1154,7 +1336,7 @@ namespace manaclub::game::codec
 	std::vector<rules::BlockAssignment> read_block_assignments(
 		const labrador::JsonValue& node,
 		const char* key_name,
-		int version = 3);
+		int version = 4);
 
 	void write_match_state(
 		labrador::JsonWriter& writer,

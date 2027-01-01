@@ -35,11 +35,12 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
-The public `demo` bundle packages **180 cards (176 collectible, 4 tokens), 25
-decks, 6 clubs (16 NPCs), 9 boosters, 29 verified Lethal Duel Puzzles (9 easy,
-10 medium, 10 hard), 5 quests, 5 bounties, 5 pack achievements, 1 recurring
-rival arc (3 stages), 11 cosmetics, and 1 curated 120-card singleton cube
-(`dusk_showcase_cube`)**.
+The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 37
+decks, 6 clubs (18 NPCs: 16 regular + 2 secret challengers, 13 `ClubProp` lore
+props, 1 Champion `EmblemDef`), 9 boosters, 32 verified Duel Puzzles (10 easy,
+11 medium, 11 hard; 29 lethal, 3 survive), 5 quests, 5 bounties, 5 pack
+achievements, 1 recurring rival arc (3 stages), 11 cosmetics, and 1 curated
+120-card singleton cube (`dusk_showcase_cube`)**.
 
 Confirm `ManaClub.js` only preloads files under `/packs/demo/`:
 
@@ -68,6 +69,13 @@ Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'
 
 - **Externalized shell (`game/web/shell.{html,css,js}`):** zero inline scripts,
   inline styles, or event-handler attributes.
+- **ARIA live narration & modal focus trap:** visually hidden `.sr-only`
+  `#mc-aria-polite` (`role="status"`) and `#mc-aria-assertive` (`role="alert"`)
+  regions updated via `window.ManaClubBridge.announce(text, assertive)`
+  (`textContent`-only, 512-char surrogate-safe cap, 250 ms repeat suppression,
+  clear-then-reannounce timer), plus capture-phase `Tab`/`Shift+Tab`/`Escape`
+  and `focusin` trap on `#mc-modal` (`tabindex="-1"` fallback,
+  `<main aria-hidden="true">` while open, `aria-describedby="mc-modal-hint"`).
 - **Portrait boot splash:** zero-request inline SVG emblem proportioned to
   `288x512` with `role="progressbar"`, Emscripten
   `setStatus`/`monitorRunDependencies` phase tracking, and an `"Offline Ready"`
@@ -188,9 +196,11 @@ mode) before cutting a public release:
 - [ ] **IDBFS persistence & Safari warning:** non-standalone Safari displays
       the dismissible storage warning banner; campaign save and mid-duel resume
       survive force-closing and reopening the app.
-- [ ] **Transfers & modals:** Export/Import Save JSON and `MC2:` Copy/Paste
-      modal buttons work synchronously; `visualViewport` keeps modal actions
-      visible when the OS keyboard is open.
+- [ ] **Transfers, modals & accessibility:** Export/Import Save JSON and
+      `MC2:` Copy/Paste modal buttons work synchronously; `visualViewport` keeps
+      modal actions visible when the OS keyboard is open; `#mc-modal` traps
+      `Tab`/`Shift+Tab` and returns focus on `Escape`; screen readers announce
+      turn/phase/modal changes via `#mc-aria-polite` / `#mc-aria-assertive`.
 - [ ] **Accessibility & display:** verify `COLORBLIND`, `HIGH CONTRAST`,
       `LARGE TEXT`, `LEFT-HANDED`, `REDUCE MOTION`, and `HANDHELD LCD`/`RETRO CRT`
       filters remain crisp and readable at device DPR.

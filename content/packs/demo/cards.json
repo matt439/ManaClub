@@ -4147,6 +4147,322 @@
       "rules_text": "Haste. Landfall: Whenever a land enters, deal 1 damage to any target.",
       "flavor_text": "Every fresh tremor shakes loose another ember.",
       "art": "demo_cinderfall_scout"
+    },
+    {
+      "id": "demo_moss_hydra",
+      "name": "Mossbound Hydra",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Hydra"
+      ],
+      "power": 0,
+      "toughness": 1,
+      "keywords": [
+        "trample"
+      ],
+      "replacements": [
+        {
+          "kind": "enters_with_plus_counters",
+          "amount": 3,
+          "controller_only": true,
+          "self_only": true
+        }
+      ],
+      "rules_text": "Trample. Enters with three +1/+1 counters.",
+      "flavor_text": "Where one mossy neck is pruned, three more crest the canopy.",
+      "art": "demo_moss_hydra"
+    },
+    {
+      "id": "demo_canopy_haze",
+      "name": "Canopy Haze",
+      "cost": "1G",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "prevent_combat_damage"
+      },
+      "rules_text": "Prevent all combat damage that would be dealt this turn.",
+      "flavor_text": "Even steel falters when the evening mist swallows the trail.",
+      "art": "demo_canopy_haze"
+    },
+    {
+      "id": "demo_aegis_sentinel",
+      "name": "Aegis Sentinel",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Knight",
+        "Soldier"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "protection_colors": [
+        "R"
+      ],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_shield_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "rules_text": "Protection from red. When this enters, put a shield counter on it.",
+      "flavor_text": "Tempered lantern-plate shrugs off both spark and spear.",
+      "art": "demo_aegis_sentinel"
+    },
+    {
+      "id": "demo_sunward_buckler",
+      "name": "Sunward Buckler",
+      "cost": "W",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effects": [
+        {
+          "kind": "add_shield_counters",
+          "amount": 1,
+          "target": "friendly_creature"
+        },
+        {
+          "kind": "gain_life",
+          "amount": 2
+        }
+      ],
+      "rules_text": "Put a shield counter on target creature you control. You gain 2 life.",
+      "flavor_text": "A raised crest buys one breath—and one breath turns a duel.",
+      "art": "demo_sunward_buckler"
+    },
+    {
+      "id": "demo_blight_mark",
+      "name": "Blight Mark",
+      "cost": "1B",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effect": {
+        "kind": "add_minus_counters",
+        "amount": 2,
+        "target": "creature"
+      },
+      "rules_text": "Put two -1/-1 counters on target creature.",
+      "flavor_text": "Even iron giants rust when dusk seals their joints.",
+      "art": "demo_blight_mark"
+    },
+    {
+      "id": "demo_frost_lock",
+      "name": "Frost Lock",
+      "cost": "1U",
+      "type": "instant",
+      "rarity": "common",
+      "subtypes": [
+        "Spell"
+      ],
+      "effects": [
+        {
+          "kind": "add_stun_counters",
+          "amount": 2,
+          "target": "creature"
+        },
+        {
+          "kind": "draw_cards",
+          "amount": 1
+        }
+      ],
+      "rules_text": "Put two stun counters on target creature. Draw a card.",
+      "flavor_text": "Rime climbs slowly, holding yesterday's swing in tomorrow's silence.",
+      "art": "demo_frost_lock"
+    },
+    {
+      "id": "demo_prism_coil",
+      "name": "Prism Coil",
+      "cost": "2",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Relic"
+      ],
+      "triggers": [
+        {
+          "event": "when_enters",
+          "effect": {
+            "kind": "add_charge_counters",
+            "amount": 1,
+            "target": "self"
+          }
+        }
+      ],
+      "activated_abilities": [
+        {
+          "label": "Charge",
+          "tap": true,
+          "effect": {
+            "kind": "add_charge_counters",
+            "amount": 1
+          }
+        },
+        {
+          "label": "Discharge",
+          "tap": true,
+          "charge_cost": 2,
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 3,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Enters with a charge counter. T: Put a charge counter on target permanent. T, remove 2 charge counters: Deal 3 damage to any target.",
+      "flavor_text": "Patience hums across brass rings until the room lights up.",
+      "art": "demo_prism_coil"
+    },
+    {
+      "id": "demo_sky_sigil",
+      "name": "Sky Sigil",
+      "cost": "U",
+      "type": "instant",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Spell"
+      ],
+      "effects": [
+        {
+          "kind": "add_keyword_counter",
+          "target": "friendly_creature",
+          "grants_keywords": [
+            "flying"
+          ]
+        },
+        {
+          "kind": "scry",
+          "amount": 1
+        }
+      ],
+      "rules_text": "Put a flying counter on target creature you control. Scry 1.",
+      "flavor_text": "A single gale-rune lifts boots off the cobblestones for good.",
+      "art": "demo_sky_sigil"
+    },
+    {
+      "id": "demo_ember_herald",
+      "name": "Ember Herald",
+      "cost": "3R",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Elemental",
+        "Shaman"
+      ],
+      "power": 3,
+      "toughness": 2,
+      "triggers": [
+        {
+          "event": "when_cast_self",
+          "effect": {
+            "kind": "deal_damage_all",
+            "amount": 1
+          }
+        },
+        {
+          "event": "when_leaves_battlefield",
+          "effect": {
+            "kind": "draw_cards",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "When you cast this, it deals 1 damage to each creature. When this leaves the battlefield, draw a card.",
+      "flavor_text": "Its arrival clears the ashes; its departure leaves a fresh spark.",
+      "art": "demo_ember_herald"
+    },
+    {
+      "id": "demo_grove_keeper",
+      "name": "Grove Keeper",
+      "cost": "2G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Elf",
+        "Druid"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "triggers": [
+        {
+          "event": "when_cast_creature",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 1
+          }
+        }
+      ],
+      "rules_text": "Whenever you cast a creature spell, you gain 1 life.",
+      "flavor_text": "Every newcomer to the clearing earns a warm cup of moss-tea.",
+      "art": "demo_grove_keeper"
+    },
+    {
+      "id": "demo_warded_mantle",
+      "name": "Warded Mantle",
+      "cost": "2",
+      "type": "artifact",
+      "rarity": "common",
+      "subtypes": [
+        "Equipment"
+      ],
+      "is_equipment": true,
+      "equip_cost": "1",
+      "grants_toughness": 1,
+      "grants_protection_colors": [
+        "B"
+      ],
+      "rules_text": "Equipped creature gets +0/+1 and has protection from black. Equip 1.",
+      "flavor_text": "Stitched with silver thread so vault shadows slide right off.",
+      "art": "demo_warded_mantle"
+    },
+    {
+      "id": "demo_ember_warden",
+      "name": "Ember Warden",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Elemental",
+        "Knight"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "replacements": [
+        {
+          "kind": "prevent_next_damage",
+          "amount": 2,
+          "controller_only": true,
+          "self_only": true
+        }
+      ],
+      "triggers": [
+        {
+          "event": "when_leaves_battlefield",
+          "effect": {
+            "kind": "deal_damage",
+            "amount": 2,
+            "target": "any"
+          }
+        }
+      ],
+      "rules_text": "Prevent the next 2 damage that would be dealt to this. When this leaves the battlefield, deal 2 damage to any target.",
+      "flavor_text": "Strike the glowing plate twice—the third spark strikes back.",
+      "art": "demo_ember_warden"
     }
   ]
 }

@@ -29,6 +29,7 @@
 #include "game/save_io.h"
 #include "game/screen_transition.h"
 #include "game/session_model.h"
+#include "game/tutorial_script.h"
 #include "game/ui_input.h"
 #include "game/ui_theme.h"
 #include "rules/ai.h"
@@ -37,8 +38,10 @@
 #include "rules/match.h"
 #include "world/bounties.h"
 #include "world/campaign.h"
+#include "world/club.h"
 #include "world/deck_code.h"
 #include "world/modifiers.h"
+#include "world/puzzle.h"
 
 #include <algorithm>
 #include <array>
@@ -130,9 +133,17 @@ TEST_CASE("Every demo club room has reachable NPC placements")
 	{
 		const game::ClubRoom room = game::build_club_room(pack, save, i);
 		const auto active_rivals = world::active_rival_stages_in_club(save, pack, pack.clubs[i].id);
+		std::size_t visible_npc_count = 0;
+		for (const world::NpcDef& npc : pack.clubs[i].npcs)
+		{
+			if (world::is_npc_visible(save, pack, pack.clubs[i].id, npc.id))
+			{
+				++visible_npc_count;
+			}
+		}
 		CHECK(!room.is_hub);
 		CHECK(game::is_walkable(room, room.spawn));
-		CHECK(room.npcs.size() == pack.clubs[i].npcs.size() + active_rivals.size());
+		CHECK(room.npcs.size() == visible_npc_count + active_rivals.size());
 		std::size_t club_npc_count = 0;
 		std::size_t rival_npc_count = 0;
 		for (const game::RoomNpcPlacement& npc : room.npcs)
@@ -153,7 +164,7 @@ TEST_CASE("Every demo club room has reachable NPC placements")
 				CHECK(!path.empty());
 			}
 		}
-		CHECK(club_npc_count == pack.clubs[i].npcs.size());
+		CHECK(club_npc_count == visible_npc_count);
 		CHECK(rival_npc_count == active_rivals.size());
 	}
 }
@@ -353,7 +364,7 @@ TEST_CASE("card_renderer pure formatting helpers handle MTG v2.5 keywords, ward,
 	CHECK(game::format_card_effect_hint(fetch_spell) == "LAND");
 
 	rules::CardDef trg;
-	trg.triggers.push_back({ rules::TriggerEvent::when_deals_combat_damage, {} });
+	trg.triggers.push_back({ rules::TriggerEvent::when_deals_combat_damage, {}, {} });
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "HIT");
 	trg.triggers[0].event = rules::TriggerEvent::at_upkeep;
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "UPK");
@@ -365,7 +376,7 @@ TEST_CASE("card_renderer pure formatting helpers handle MTG v2.5 keywords, ward,
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "LFE");
 	trg.triggers[0].event = rules::TriggerEvent::when_any_creature_dies;
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "MORT");
-	trg.triggers.push_back({ rules::TriggerEvent::when_enters, {} });
+	trg.triggers.push_back({ rules::TriggerEvent::when_enters, {}, {} });
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "TRG");
 
 	CHECK(game::format_combat_trade_badge(false, false, 0).empty());
@@ -562,22 +573,22 @@ TEST_CASE("resume_io rejects invalid pending_sacrifice and pending_land_fetch pa
 	sac_snap.schema_version = game::current_resume_schema_version;
 	sac_snap.pack_id = pack.id;
 	sac_snap.match_state.emplace();
-	sac_snap.match_state->pending_sacrifice = rules::PendingSacrifice{ 0, 0 };
+	sac_snap.match_state->set_pending_choice(rules::PendingSacrifice{ 0, 0 });
 	CHECK_THROWS_AS(game::validate_resume_snapshot(sac_snap, pack), std::runtime_error);
 
 	game::ResumeSnapshot empty_fetch;
 	empty_fetch.schema_version = game::current_resume_schema_version;
 	empty_fetch.pack_id = pack.id;
 	empty_fetch.match_state.emplace();
-	empty_fetch.match_state->pending_land_fetch = rules::PendingLandFetch{ 0, {} };
+	empty_fetch.match_state->set_pending_choice(rules::PendingLandFetch{ 0, {} });
 	CHECK_THROWS_AS(game::validate_resume_snapshot(empty_fetch, pack), std::runtime_error);
 
 	game::ResumeSnapshot unmatched_fetch;
 	unmatched_fetch.schema_version = game::current_resume_schema_version;
 	unmatched_fetch.pack_id = pack.id;
 	unmatched_fetch.match_state.emplace();
-	unmatched_fetch.match_state->pending_land_fetch =
-		rules::PendingLandFetch{ 0, { rules::ManaColor::white } };
+	unmatched_fetch.match_state->set_pending_choice(
+		rules::PendingLandFetch{ 0, { rules::ManaColor::white } });
 	CHECK_THROWS_AS(game::validate_resume_snapshot(unmatched_fetch, pack), std::runtime_error);
 }
 
@@ -651,7 +662,7 @@ TEST_CASE("MC1 deck codes round-trip v3.0 cards cleanly")
 	CHECK(world::validate_deck_for_modifier(imported.entries, pack, rules::DuelModifier::singleton).legal);
 }
 
-TEST_CASE("save_io exports v8 and migrates v1 through v7 backup JSONs cleanly")
+TEST_CASE("save_io exports v9 and migrates v1 through v8 backup JSONs cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave base = world::make_new_game_save(pack, pack.starter_deck_ids.front());
@@ -663,11 +674,11 @@ TEST_CASE("save_io exports v8 and migrates v1 through v7 backup JSONs cleanly")
 	base.bounty_streak = 3;
 	base.pity_uncommon = 2;
 	base.pity_rare = 4;
-	const std::string exported_v8 = game::serialize_campaign_save(base);
-	CHECK(exported_v8.find("\"schema_version\": 8") != std::string::npos);
+	const std::string exported_v9 = game::serialize_campaign_save(base);
+	CHECK(exported_v9.find("\"schema_version\": 9") != std::string::npos);
 
-	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v8, "export_v8.json");
-	CHECK(roundtrip.schema_version == 8);
+	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v9, "export_v9.json");
+	CHECK(roundtrip.schema_version == 9);
 	CHECK(roundtrip.currency == 321);
 	CHECK(roundtrip.skirmishes_played == 4);
 	CHECK(roundtrip.modifier_cups_won == 2);
@@ -677,14 +688,15 @@ TEST_CASE("save_io exports v8 and migrates v1 through v7 backup JSONs cleanly")
 	CHECK(roundtrip.pity_uncommon == 2);
 	CHECK(roundtrip.pity_rare == 4);
 
-	const std::array<std::string, 7> legacy_backups = {{
+	const std::array<std::string, 8> legacy_backups = {{
 		R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":11,"wins":1,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[]})",
 		R"({"schema_version":2,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":22,"wins":2,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false})",
 		R"({"schema_version":3,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":33,"wins":3,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"lcd","reduce_motion":true,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[]})",
 		R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":44,"wins":4,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"crt","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"fast","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2})",
 		R"({"schema_version":5,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":55,"wins":5,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0})",
 		R"({"schema_version":6,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":66,"wins":6,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true})",
-		R"({"schema_version":7,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":77,"wins":7,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true,"bounty_streak":0,"pity_uncommon":0,"pity_rare":0})"
+		R"({"schema_version":7,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":77,"wins":7,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true,"bounty_streak":0,"pity_uncommon":0,"pity_rare":0})",
+		R"({"schema_version":8,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":88,"wins":8,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true,"bounty_streak":0,"pity_uncommon":0,"pity_rare":0,"crafting_shards":0,"shop_rotation_seed":0,"duels_since_shop_refresh":0,"completed_quest_ids":[],"quest_progress":{},"unlocked_cosmetic_ids":[],"foil_card_ids":[],"equipped_playmat_id":"","equipped_card_back_id":"","equipped_avatar_id":"","rival_stage_progress":{},"puzzle_best_actions":{},"sfx_muted":false,"music_muted":false,"high_contrast":false,"large_text":false,"tap_only_mode":false,"left_handed_hud":false,"casual_assist":false,"auto_resume_on_launch":false})"
 	}};
 
 	for (std::size_t i = 0; i < legacy_backups.size(); ++i)
@@ -2919,18 +2931,19 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		fetch.after_source_permanent_id = 0;
 		fetch.after_source_label = "Scout";
 		fetch.after_target_card_id = pack.cards.front().id;
-		ms.pending_land_fetch = fetch;
+		ms.set_pending_choice(fetch);
 
 		const std::string json = game::serialize_resume_snapshot(snap);
 		const game::ResumeSnapshot parsed = game::parse_resume_snapshot(json, "test_resume.json");
 		CHECK_NOTHROW(game::validate_resume_snapshot(parsed, pack));
 		REQUIRE(parsed.match_state.has_value());
 		REQUIRE(parsed.match_state->players[0].graveyard_ids == std::vector<int>{ 12 });
-		REQUIRE(parsed.match_state->pending_land_fetch.has_value());
-		CHECK(parsed.match_state->pending_land_fetch->after_effects.size() == 1u);
-		CHECK(parsed.match_state->pending_land_fetch->after_target.kind == rules::TargetKind::player);
-		CHECK(parsed.match_state->pending_land_fetch->after_source_label == "Scout");
-		CHECK(parsed.match_state->pending_land_fetch->after_target_card_id == pack.cards.front().id);
+		const rules::PendingLandFetch* rt_fetch = parsed.match_state->pending_land_fetch();
+		REQUIRE(rt_fetch != nullptr);
+		CHECK(rt_fetch->after_effects.size() == 1u);
+		CHECK(rt_fetch->after_target.kind == rules::TargetKind::player);
+		CHECK(rt_fetch->after_source_label == "Scout");
+		CHECK(rt_fetch->after_target_card_id == pack.cards.front().id);
 	}
 
 	SUBCASE("world::claim_bounty triggers evaluate_achievements when passed pack")
@@ -3055,21 +3068,9 @@ namespace
 		{
 			return match.players[0].mulligan_kept ? 1 : 0;
 		}
-		if (match.pending_scry.has_value())
+		if (const std::optional<int> cp = match.pending_choice_player(); cp.has_value())
 		{
-			return match.pending_scry->player;
-		}
-		if (match.pending_discard.has_value())
-		{
-			return match.pending_discard->player;
-		}
-		if (match.pending_sacrifice.has_value())
-		{
-			return match.pending_sacrifice->player;
-		}
-		if (match.pending_land_fetch.has_value())
-		{
-			return match.pending_land_fetch->player;
+			return *cp;
 		}
 		if (!match.pending_triggers.empty())
 		{
@@ -4713,4 +4714,924 @@ TEST_CASE("DuelModals rules_help includes HASTE, keeps modal open on tab confirm
 	const auto inspect_act = game::handle_paged_list_nav(sup_spec, sup.list, snap);
 	CHECK(inspect_act.kind == game::PagedListActionKind::row_inspect);
 	CHECK(inspect_act.item_index == 0u);
+}
+
+TEST_CASE("DuelVfxState new Wave 3A signatures and reduce_motion gating")
+{
+	SUBCASE("spawn_combat_lunge normalizes direction, clamps distance, and honors reduce_motion")
+	{
+		game::DuelVfxState vfx;
+		const labrador::Vector2F from(20.0f, 300.0f);
+		const labrador::Vector2F to(20.0f, 100.0f);
+
+		// Suppressed under reduce_motion.
+		vfx.spawn_combat_lunge(1, from, to, 14.0f, 0.24f, true);
+		CHECK(vfx.lunge_offset(1, false).y == doctest::Approx(0.0f));
+
+		// Degenerate / invalid inputs are ignored safely.
+		vfx.spawn_combat_lunge(2, from, from, 12.0f, 0.22f, false);
+		vfx.spawn_combat_lunge(3, from, to, 0.0f, 0.22f, false);
+		vfx.spawn_combat_lunge(4, from, to, 12.0f, 0.0f, false);
+		vfx.spawn_combat_lunge(5, from, to, std::numeric_limits<float>::quiet_NaN(), 0.22f, false);
+		CHECK(vfx.lunge_offset(2, false).y == doctest::Approx(0.0f));
+		CHECK(vfx.lunge_offset(3, false).y == doctest::Approx(0.0f));
+		CHECK(vfx.lunge_offset(4, false).y == doctest::Approx(0.0f));
+		CHECK(vfx.lunge_offset(5, false).y == doctest::Approx(0.0f));
+
+		// Valid lunge clamps distance to 24 px and peaks at midpoint (t = 0.5).
+		vfx.spawn_combat_lunge(7, from, to, 80.0f, 0.20f, false);
+		vfx.update(0.10f, false);
+		const labrador::Vector2F mid = vfx.lunge_offset(7, false);
+		CHECK(mid.x == doctest::Approx(0.0f).epsilon(0.01f));
+		CHECK(mid.y == doctest::Approx(-24.0f).epsilon(0.05f));
+		CHECK(vfx.lunge_offset(7, true).y == doctest::Approx(0.0f));
+
+		vfx.update(0.15f, false);
+		CHECK(vfx.lunge_offset(7, false).y == doctest::Approx(0.0f));
+	}
+
+	SUBCASE("projectile, lifelink, and damage streams clamp counts, stagger, and suppress under reduce_motion")
+	{
+		game::DuelVfxState vfx;
+		const labrador::Vector2F src(40.0f, 320.0f);
+		const labrador::Vector2F dst(140.0f, 40.0f);
+		const labrador::Colour col(96, 226, 134);
+
+		vfx.spawn_projectile_stream(src, dst, col, 4, 0.26f, 5.0f, 0.05f, true);
+		vfx.spawn_lifelink_stream(src, dst, col, 3, true);
+		vfx.spawn_damage_stream(src, dst, col, 2, true);
+		CHECK(vfx.active_projectile_count() == 0u);
+		CHECK(vfx.active_particle_count() == 0u);
+
+		// Count clamps cleanly to [1, 6].
+		vfx.spawn_projectile_stream(src, dst, col, 99, 0.20f, 5.0f, 0.05f, false);
+		CHECK(vfx.active_projectile_count() == 6u);
+		// After 0.22s the first orb expired while staggered trailing orbs remain alive.
+		vfx.update(0.22f, false);
+		CHECK(vfx.active_projectile_count() > 0u);
+		CHECK(vfx.active_projectile_count() < 6u);
+
+		vfx.reset();
+		CHECK(vfx.active_projectile_count() == 0u);
+		vfx.spawn_projectile_stream(src, dst, col, 0, 0.20f, 5.0f, 0.05f, false);
+		CHECK(vfx.active_projectile_count() == 1u);
+
+		vfx.reset();
+		vfx.spawn_lifelink_stream(src, dst, col, 3, false);
+		CHECK(vfx.active_projectile_count() == 3u);
+		CHECK(vfx.active_particle_count() == 5u);
+
+		vfx.reset();
+		vfx.spawn_damage_stream(src, dst, labrador::Colour(236, 92, 72), 2, false);
+		CHECK(vfx.active_projectile_count() == 2u);
+	}
+
+	SUBCASE("Saga flip, exile implosion, death burst, and counterspell shatter honor reduce_motion and reset")
+	{
+		game::DuelVfxState vfx;
+		const labrador::Vector2F center(144.0f, 220.0f);
+
+		// Reduced motion suppresses Saga flip, exile, death burst, card flight, and clash ring.
+		vfx.spawn_saga_flip(center, "CH II", labrador::Colour(238, 226, 192), labrador::Colour(248, 210, 92), 0.44f, true);
+		vfx.spawn_exile_implosion(center, 0.36f, true);
+		vfx.spawn_death_burst(center, true);
+		vfx.spawn_card_flight(center, labrador::Vector2F(40.0f, 40.0f), labrador::Colour::white, "TST", 0.22f, 18.0f, true);
+		vfx.spawn_clash_ring(center, labrador::Colour::white, 0.24f, 26.0f, true);
+		CHECK(vfx.active_saga_flip_count() == 0u);
+		CHECK(vfx.active_exile_count() == 0u);
+		CHECK(vfx.active_particle_count() == 0u);
+		CHECK(vfx.active_flight_count() == 0u);
+		CHECK(vfx.active_clash_count() == 0u);
+
+		// Counterspell shatter keeps readable COUNTERED text under reduce_motion while skipping X shatter & shards.
+		vfx.spawn_counter_shatter(center, true);
+		CHECK(vfx.active_text_count() == 1u);
+		CHECK(vfx.active_counter_shatter_count() == 0u);
+		CHECK(vfx.active_particle_count() == 0u);
+
+		vfx.reset();
+		CHECK(vfx.active_text_count() == 0u);
+
+		// Normal mode spawns full Saga flip with midpoint sparkle burst.
+		vfx.spawn_saga_flip(center, "CHAPTER", labrador::Colour(238, 226, 192), labrador::Colour(248, 210, 92), 0.40f, false);
+		CHECK(vfx.active_saga_flip_count() == 1u);
+		CHECK(vfx.active_particle_count() == 0u);
+		vfx.update(0.15f, false);
+		CHECK(vfx.active_particle_count() == 0u);
+		vfx.update(0.10f, false); // crosses midpoint (0.25 / 0.40 >= 0.5)
+		CHECK(vfx.active_particle_count() == 10u);
+		vfx.update(0.60f, false);
+		CHECK(vfx.active_saga_flip_count() == 0u);
+		CHECK(vfx.active_particle_count() == 0u);
+
+		// Exile implosion vs death burst emit distinct state.
+		vfx.spawn_exile_implosion(center, 0.36f, false);
+		CHECK(vfx.active_exile_count() == 1u);
+		CHECK(vfx.active_particle_count() == 0u);
+		vfx.spawn_death_burst(center, false);
+		CHECK(vfx.active_particle_count() == 14u); // 8 smoke + 6 ember
+
+		// Normal counterspell shatter spawns X shatter + red/cyan shards + text.
+		vfx.spawn_counter_shatter(center, false, 0.38f);
+		CHECK(vfx.active_counter_shatter_count() == 1u);
+		CHECK(vfx.active_text_count() == 1u);
+		CHECK(vfx.active_particle_count() == 24u);
+
+		// Switching reduce_motion on purges active motion overlays cleanly.
+		vfx.spawn_saga_flip(center, "II", labrador::Colour(238, 226, 192), labrador::Colour(248, 210, 92), 0.44f, false);
+		vfx.spawn_card_flight(center, labrador::Vector2F(40.0f, 40.0f), labrador::Colour::white, "ABC", 0.22f, 18.0f, false);
+		vfx.spawn_clash_ring(center, labrador::Colour::white, 0.24f, 26.0f, false);
+		vfx.update(0.016f, true);
+		CHECK(vfx.active_saga_flip_count() == 0u);
+		CHECK(vfx.active_exile_count() == 0u);
+		CHECK(vfx.active_counter_shatter_count() == 0u);
+		CHECK(vfx.active_flight_count() == 0u);
+		CHECK(vfx.active_clash_count() == 0u);
+	}
+
+	SUBCASE("null renderer draw emits shatter polygons only when reduce_motion is false")
+	{
+		labrador::RenderResources resources;
+		labrador::Renderer renderer;
+		labrador::FontHandle mono_font;
+		labrador::FontHandle small_font;
+		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
+		{
+			MESSAGE("Skipping null-renderer VFX draw check on non-null backend");
+			return;
+		}
+		const game::PaletteColours pal;
+		game::DuelVfxState vfx;
+		const labrador::Vector2F center(144.0f, 220.0f);
+		vfx.spawn_saga_flip(center, "I", labrador::Colour(238, 226, 192), labrador::Colour(248, 210, 92), 0.44f, false);
+		vfx.spawn_exile_implosion(center, 0.36f, false);
+		vfx.spawn_counter_shatter(center, false, 0.38f);
+		vfx.update(0.05f, false);
+
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		{
+			labrador::DrawList list = renderer.view(0);
+			vfx.draw(list, resources, small_font, mono_font, pal, false);
+		}
+		renderer.submit();
+		const labrador::RenderFrameStats normal_stats = renderer.frame_stats();
+		renderer.end_frame();
+		CHECK(normal_stats.primitive_triangles > 0u);
+		CHECK(normal_stats.sprite_quads > 0u);
+
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		{
+			labrador::DrawList list = renderer.view(0);
+			vfx.draw(list, resources, small_font, mono_font, pal, true);
+		}
+		renderer.submit();
+		const labrador::RenderFrameStats reduced_stats = renderer.frame_stats();
+		renderer.end_frame();
+		CHECK(reduced_stats.primitive_triangles == 0u);
+		CHECK(reduced_stats.sprite_quads > 0u); // COUNTERED text box still rendered
+	}
+}
+
+TEST_CASE("CardFrameDescriptor and CardFrameStyle grammar cover multicolor, dual, artifact, enchantment, Saga, and rarity")
+{
+	game::set_colorblind_mode(false);
+	game::set_high_contrast_mode(false);
+	const game::PaletteColours pal;
+
+	auto make_card = [](std::string id, rules::CardType type, rules::CardRarity rarity = rules::CardRarity::common)
+	{
+		rules::CardDef def;
+		def.id = std::move(id);
+		def.name = def.id;
+		def.type = type;
+		def.rarity = rarity;
+		if (type == rules::CardType::creature)
+		{
+			def.power = 2;
+			def.toughness = 2;
+		}
+		return def;
+	};
+
+	rules::CardDef mono_creature = make_card("mono", rules::CardType::creature, rules::CardRarity::common);
+	mono_creature.color = rules::ManaColor::red;
+	mono_creature.cost.colored[rules::color_index(rules::ManaColor::red)] = 1;
+
+	rules::CardDef multi_spell = make_card("multi", rules::CardType::sorcery, rules::CardRarity::rare);
+	multi_spell.cost.colored[rules::color_index(rules::ManaColor::white)] = 1;
+	multi_spell.cost.colored[rules::color_index(rules::ManaColor::blue)] = 1;
+
+	rules::CardDef dual_land = make_card("dual", rules::CardType::land, rules::CardRarity::uncommon);
+	dual_land.produces_colors = { rules::ManaColor::blue, rules::ManaColor::black };
+
+	rules::CardDef generic_land = make_card("wastes", rules::CardType::land, rules::CardRarity::common);
+
+	rules::CardDef artifact_card = make_card("artifact", rules::CardType::artifact, rules::CardRarity::uncommon);
+	artifact_card.is_equipment = true;
+	artifact_card.cost.generic = 2;
+
+	rules::CardDef enchant_card = make_card("enchant", rules::CardType::enchantment, rules::CardRarity::common);
+	enchant_card.color = rules::ManaColor::green;
+	enchant_card.cost.colored[rules::color_index(rules::ManaColor::green)] = 1;
+
+	rules::CardDef aura_card = make_card("aura", rules::CardType::enchantment, rules::CardRarity::uncommon);
+	aura_card.is_aura = true;
+	aura_card.color = rules::ManaColor::white;
+	aura_card.cost.colored[rules::color_index(rules::ManaColor::white)] = 1;
+
+	rules::CardDef saga_card = make_card("saga", rules::CardType::enchantment, rules::CardRarity::rare);
+	saga_card.color = rules::ManaColor::black;
+	saga_card.cost.colored[rules::color_index(rules::ManaColor::black)] = 2;
+	saga_card.saga_chapters.push_back(rules::SagaChapterDef{});
+	saga_card.saga_chapters.push_back(rules::SagaChapterDef{});
+
+	rules::CardDef plain_common = make_card("plain_c", rules::CardType::creature, rules::CardRarity::common);
+	rules::CardDef plain_uncommon = make_card("plain_u", rules::CardType::creature, rules::CardRarity::uncommon);
+	rules::CardDef plain_rare = make_card("plain_r", rules::CardType::creature, rules::CardRarity::rare);
+
+	SUBCASE("build_card_frame_descriptor classifies WUBRG, dual, artifact, enchantment, Saga, and rarity")
+	{
+		const auto mono_desc = game::build_card_frame_descriptor(mono_creature, pal);
+		CHECK(mono_desc.color_count == 1u);
+		CHECK(mono_desc.is_creature);
+		CHECK_FALSE(mono_desc.is_multicolor);
+		CHECK_FALSE(mono_desc.is_dual_land);
+		CHECK(mono_desc.primary_colour == mono_desc.secondary_colour);
+
+		const auto multi_desc = game::build_card_frame_descriptor(multi_spell, pal);
+		CHECK(multi_desc.color_count == 2u);
+		CHECK(multi_desc.is_multicolor);
+		CHECK(multi_desc.is_instant_or_sorcery);
+		CHECK_FALSE(multi_desc.is_dual_land);
+		CHECK(multi_desc.primary_colour != multi_desc.secondary_colour);
+		CHECK(multi_desc.rarity == rules::CardRarity::rare);
+
+		game::set_high_contrast_mode(true);
+		CHECK(game::card_accent_colour(multi_spell, pal) == pal.accent);
+		game::set_high_contrast_mode(false);
+
+		const auto dual_desc = game::build_card_frame_descriptor(dual_land, pal);
+		CHECK(dual_desc.is_land);
+		CHECK(dual_desc.is_dual_land);
+		CHECK_FALSE(dual_desc.is_multicolor);
+		CHECK_FALSE(dual_desc.is_generic_land);
+		CHECK(dual_desc.color_count == 2u);
+		CHECK(dual_desc.primary_colour != dual_desc.secondary_colour);
+
+		const auto gen_desc = game::build_card_frame_descriptor(generic_land, pal);
+		CHECK(gen_desc.is_land);
+		CHECK(gen_desc.is_generic_land);
+		CHECK(gen_desc.color_count == 0u);
+
+		const auto art_desc = game::build_card_frame_descriptor(artifact_card, pal);
+		CHECK(art_desc.is_artifact);
+		CHECK(art_desc.is_equipment);
+		CHECK(art_desc.color_count == 0u);
+
+		const auto ench_desc = game::build_card_frame_descriptor(enchant_card, pal);
+		CHECK(ench_desc.is_enchantment);
+		CHECK_FALSE(ench_desc.is_aura);
+		CHECK_FALSE(ench_desc.is_saga);
+
+		const auto aura_desc = game::build_card_frame_descriptor(aura_card, pal);
+		CHECK(aura_desc.is_enchantment);
+		CHECK(aura_desc.is_aura);
+		CHECK_FALSE(aura_desc.is_saga);
+
+		const auto saga_desc = game::build_card_frame_descriptor(saga_card, pal);
+		CHECK(saga_desc.is_enchantment);
+		CHECK(saga_desc.is_saga);
+		CHECK_FALSE(saga_desc.is_aura);
+
+		CHECK(game::rarity_colour(rules::CardRarity::common, pal) !=
+			game::rarity_colour(rules::CardRarity::uncommon, pal));
+		CHECK(game::rarity_colour(rules::CardRarity::uncommon, pal) !=
+			game::rarity_colour(rules::CardRarity::rare, pal));
+	}
+
+	SUBCASE("CardFrameStyle hooks and grammar draw geometry differ across types, rarities, and foil tilt")
+	{
+		labrador::RenderResources resources;
+		labrador::Renderer renderer;
+		labrador::FontHandle mono_font;
+		labrador::FontHandle small_font;
+		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
+		{
+			MESSAGE("Skipping null-renderer CardFrameStyle draw check on non-null backend");
+			return;
+		}
+
+		rules::Permanent perm;
+		perm.instance_id = 1;
+		perm.card_id = plain_common.id;
+		perm.controller = 0;
+
+		const labrador::RectangleF compact_rect(8.0f, 100.0f, 56.0f, 56.0f);
+		const labrador::RectangleF hand_rect(8.0f, 360.0f, 64.0f, 92.0f);
+
+		struct HookGuard
+		{
+			game::CardVisualHooks prev;
+			~HookGuard() { game::set_card_visual_hooks(prev); }
+		} hook_guard{ game::card_visual_hooks() };
+
+		std::vector<game::CardFrameStyle> seen_styles;
+		auto capture_frame = [](
+			labrador::DrawList&,
+			const labrador::RenderResources&,
+			const labrador::RectangleF&,
+			const rules::CardDef&,
+			game::CardFrameStyle style,
+			const labrador::Colour&,
+			const labrador::Colour&,
+			const void* ctx) -> bool
+		{
+			static_cast<std::vector<game::CardFrameStyle>*>(const_cast<void*>(ctx))->push_back(style);
+			return false;
+		};
+		game::CardVisualHooks hooks;
+		hooks.draw_card_frame = capture_frame;
+		hooks.card_frame_ctx = &seen_styles;
+		game::set_card_visual_hooks(hooks);
+
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		{
+			labrador::DrawList list = renderer.view(0);
+			game::draw_compact_creature_tile(list, resources, small_font, compact_rect, perm, plain_common, pal, game::TileHighlight::normal);
+			game::draw_hand_card_tile(list, resources, small_font, hand_rect, plain_common, pal, false, false);
+			game::draw_card_inspector_overlay(list, resources, mono_font, mono_font, small_font, plain_common, &perm, "", "", pal);
+		}
+		renderer.submit();
+		renderer.end_frame();
+
+		REQUIRE(seen_styles.size() == 3u);
+		CHECK(seen_styles[0] == game::CardFrameStyle::compact_tile);
+		CHECK(seen_styles[1] == game::CardFrameStyle::hand_tile);
+		CHECK(seen_styles[2] == game::CardFrameStyle::inspector);
+
+		game::set_card_visual_hooks(hook_guard.prev);
+
+		auto draw_inspector = [&](const rules::CardDef& def, const rules::Permanent* p = nullptr, bool foiled = false, const labrador::Vector2F& tilt = {})
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			{
+				labrador::DrawList list = renderer.view(0);
+				game::draw_card_inspector_overlay(
+					list, resources, mono_font, mono_font, small_font,
+					def, p, "Rules text.", "", pal, false, "Close", nullptr, {}, nullptr, nullptr, {},
+					game::logical_height, 0.0f, true, foiled, 0.6f, false, tilt);
+			}
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+
+		auto draw_hand = [&](const rules::CardDef& def)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			{
+				labrador::DrawList list = renderer.view(0);
+				game::draw_hand_card_tile(list, resources, small_font, hand_rect, def, pal, false, false);
+			}
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+
+		// Uncommon rivets and Rare filigree + inspector crest diamonds add measurable geometry.
+		// Rarity gems emit 16 tris (common 10-gons), 4 tris (uncommon diamonds), and 4+4=8 tris (rare stars + 2 gold crests).
+		const auto insp_c = draw_inspector(plain_common);
+		const auto insp_u = draw_inspector(plain_uncommon);
+		const auto insp_r = draw_inspector(plain_rare);
+		CHECK(insp_u.sprite_quads > insp_c.sprite_quads);
+		CHECK(insp_r.sprite_quads > insp_c.sprite_quads);
+		CHECK(insp_c.primitive_triangles == 16u);
+		CHECK(insp_u.primitive_triangles == 4u);
+		CHECK(insp_r.primitive_triangles == 8u);
+
+		// Artifact double-bezel, Enchantment dotted inner border, and Saga chapter rail add quads.
+		const auto insp_art = draw_inspector(artifact_card);
+		const auto insp_ench = draw_inspector(enchant_card);
+		rules::Permanent saga_perm;
+		saga_perm.instance_id = 2;
+		saga_perm.card_id = saga_card.id;
+		saga_perm.saga_lore_counters = 1;
+		const auto insp_saga = draw_inspector(saga_card, &saga_perm);
+		CHECK(insp_art.sprite_quads > insp_c.sprite_quads);
+		CHECK(insp_ench.sprite_quads > insp_c.sprite_quads);
+		CHECK(insp_saga.sprite_quads > insp_c.sprite_quads);
+
+		// Multicolor & dual-land split header bars emit cleanly across hand tiles too.
+		CHECK(draw_hand(multi_spell).sprite_quads > draw_hand(plain_common).sprite_quads);
+		CHECK(draw_hand(dual_land).sprite_quads > 0u);
+		CHECK(draw_hand(saga_card).sprite_quads > draw_hand(plain_common).sprite_quads);
+
+		// Reactive foil shimmer: reduce_motion emits static trim (0 triangles); normal emits 2-band polygons.
+		auto draw_foil = [&](bool reduce_motion, const labrador::Vector2F& tilt)
+		{
+			renderer.begin_frame();
+			renderer.set_view_count(1);
+			{
+				labrador::DrawList list = renderer.view(0);
+				game::draw_foil_shimmer(list, hand_rect, 0.8f, reduce_motion, tilt);
+			}
+			renderer.submit();
+			const labrador::RenderFrameStats stats = renderer.frame_stats();
+			renderer.end_frame();
+			return stats;
+		};
+		const auto foil_reduced = draw_foil(true, labrador::Vector2F(0.6f, -0.4f));
+		const auto foil_normal = draw_foil(false, labrador::Vector2F(0.0f, 0.0f));
+		const auto foil_tilted = draw_foil(false, labrador::Vector2F(0.75f, -0.5f));
+		const auto foil_nan = draw_foil(false, labrador::Vector2F(
+			std::numeric_limits<float>::quiet_NaN(),
+			std::numeric_limits<float>::infinity()));
+		CHECK(foil_reduced.primitive_triangles == 0u);
+		CHECK(foil_reduced.sprite_quads == 2u);
+		CHECK(foil_normal.primitive_triangles > 0u);
+		CHECK(foil_tilted.primitive_triangles > 0u);
+		CHECK(foil_nan.primitive_triangles > 0u);
+	}
+}
+
+TEST_CASE("6-Lesson Interactive Academy presets are pack-agnostic, deterministic, and fall back cleanly")
+{
+	const auto& ids = game::all_academy_lesson_ids();
+	const auto& world_lessons = world::all_lessons();
+	REQUIRE(ids.size() == 6u);
+	REQUIRE(world_lessons.size() == 6u);
+
+	std::set<std::string> seen_ids;
+	std::set<std::string> seen_npc_ids;
+	for (std::size_t i = 0; i < ids.size(); ++i)
+	{
+		const std::string_view key = game::to_string(ids[i]);
+		CHECK(key == world_lessons[i].id);
+		CHECK(seen_ids.insert(std::string(key)).second);
+		const auto parsed = game::parse_academy_lesson_id(key);
+		REQUIRE(parsed.has_value());
+		CHECK(*parsed == ids[i]);
+
+		const std::string npc_id = game::academy_lesson_npc_id(ids[i]);
+		CHECK(game::is_tutorial_npc_id(npc_id));
+		CHECK(seen_npc_ids.insert(npc_id).second);
+	}
+	CHECK_FALSE(game::parse_academy_lesson_id("nonexistent_lesson").has_value());
+
+	SUBCASE("demo pack builds all 6 Academy presets deterministically with live matches and hints")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		const rules::CardCatalog catalog(pack.cards);
+		const auto presets = game::build_all_academy_lessons(pack);
+		REQUIRE(presets.size() == 6u);
+
+		for (std::size_t i = 0; i < presets.size(); ++i)
+		{
+			const game::AcademyLessonPreset& p = presets[i];
+			CHECK(p.id == ids[i]);
+			CHECK(p.lesson_id == world_lessons[i].id);
+			CHECK_FALSE(p.title.empty());
+			CHECK_FALSE(p.featured_card_ids.empty());
+			CHECK_FALSE(p.used_fallback);
+			for (const std::string& cid : p.featured_card_ids)
+			{
+				CHECK(catalog.find(cid) != nullptr);
+			}
+
+			// Determinism check.
+			const game::AcademyLessonPreset repeat = game::build_academy_lesson(pack, p.id);
+			CHECK(repeat.seed == p.seed);
+			CHECK(repeat.goal == p.goal);
+			CHECK(repeat.featured_card_ids == p.featured_card_ids);
+			CHECK(repeat.puzzle_def.player.life == p.puzzle_def.player.life);
+			CHECK(repeat.puzzle_def.opponent.life == p.puzzle_def.opponent.life);
+
+			// Live MatchState + hint generation.
+			game::AcademyLessonPreset built;
+			const rules::MatchState match = game::create_academy_lesson_match(pack, p.id, built);
+			CHECK_FALSE(rules::match_over(match));
+			CHECK(match.players[0].life == built.puzzle_def.player.life);
+			CHECK(match.players[1].life == built.puzzle_def.opponent.life);
+
+			const std::string hint = game::academy_lesson_hint_for_state(
+				p.id, built, match, catalog, false, false);
+			CHECK_FALSE(hint.empty());
+
+			if (p.id == game::AcademyLessonId::stack_instants)
+			{
+				CHECK(p.goal == rules::PuzzleGoal::survive);
+				CHECK_FALSE(p.puzzle_def.starting_stack.empty());
+				CHECK_FALSE(match.stack.empty());
+			}
+			else if (p.id == game::AcademyLessonId::sagas_triggers)
+			{
+				CHECK_FALSE(p.puzzle_def.player.battlefield.empty());
+			}
+		}
+
+		// Academy completion tracking is idempotent.
+		world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+		const std::string first_lesson = std::string(game::to_string(ids[0]));
+		CHECK_FALSE(world::is_lesson_completed(save, first_lesson));
+		CHECK(world::mark_lesson_completed(save, first_lesson) > 0);
+		CHECK(world::is_lesson_completed(save, first_lesson));
+		CHECK(world::mark_lesson_completed(save, first_lesson) == 0);
+	}
+
+	SUBCASE("minimal synthetic pack triggers graceful fallbacks without throwing")
+	{
+		world::PackData mini;
+		mini.id = "mini_test";
+		mini.display_name = "Mini";
+
+		rules::CardDef land;
+		land.id = "mini_plains";
+		land.name = "Plain";
+		land.type = rules::CardType::land;
+		land.produces = rules::ManaColor::white;
+		mini.cards.push_back(land);
+
+		rules::CardDef creature;
+		creature.id = "mini_knight";
+		creature.name = "Knight";
+		creature.type = rules::CardType::creature;
+		creature.color = rules::ManaColor::white;
+		creature.cost.colored[rules::color_index(rules::ManaColor::white)] = 1;
+		creature.power = 2;
+		creature.toughness = 2;
+		mini.cards.push_back(creature);
+
+		const auto presets = game::build_all_academy_lessons(mini);
+		REQUIRE(presets.size() == 6u);
+		for (const game::AcademyLessonPreset& p : presets)
+		{
+			if (p.id != game::AcademyLessonId::basics_combat)
+			{
+				CHECK(p.used_fallback);
+				CHECK_FALSE(p.fallback_note.empty());
+			}
+			game::AcademyLessonPreset built;
+			const rules::MatchState match = game::create_academy_lesson_match(mini, p.id, built);
+			CHECK_FALSE(rules::match_over(match));
+		}
+	}
+}
+
+TEST_CASE("Hub visitors, secret challengers, ambient lines, and authored ClubProps place safely")
+{
+	const world::PackData demo = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+
+	SUBCASE("build_hub_room places Club Scout and Card Trader on reachable non-overlapping tiles")
+	{
+		world::CampaignSave save = world::make_new_game_save(demo, demo.starter_deck_ids.front());
+		const game::ClubRoom hub = game::build_hub_room(demo, save);
+
+		CHECK(hub.stations.size() == 9u);
+		REQUIRE(hub.visitors.size() == 2u);
+
+		std::set<world::HubVisitorKind> kinds;
+		std::set<std::pair<int, int>> occupied;
+		for (const game::RoomStation& st : hub.stations)
+		{
+			occupied.insert({ st.pos.x, st.pos.y });
+		}
+		occupied.insert({ hub.spawn.x, hub.spawn.y });
+		occupied.insert({ hub.door_bottom.x, hub.door_bottom.y });
+		occupied.insert({ hub.door_left.x, hub.door_left.y });
+		occupied.insert({ hub.door_right.x, hub.door_right.y });
+
+		for (const game::RoomVisitorPlacement& v : hub.visitors)
+		{
+			kinds.insert(v.kind);
+			CHECK(game::in_room_bounds(v.pos));
+			CHECK(occupied.insert({ v.pos.x, v.pos.y }).second);
+			CHECK_FALSE(game::is_walkable(hub, v.pos));
+			CHECK(game::visitor_at(hub, v.pos) == &v);
+
+			const auto adj = game::find_adjacent_walkable(hub, v.pos, hub.spawn);
+			REQUIRE(adj.has_value());
+			if (*adj != hub.spawn)
+			{
+				const auto path = game::find_path(hub, hub.spawn, *adj);
+				CHECK_FALSE(path.empty());
+			}
+			if (v.kind == world::HubVisitorKind::card_trader)
+			{
+				CHECK(v.trader_offer.has_value());
+			}
+		}
+		CHECK(kinds.count(world::HubVisitorKind::club_scout) == 1u);
+		CHECK(kinds.count(world::HubVisitorKind::card_trader) == 1u);
+
+		// Club Scout pulses alert once champion is defeated and Master League is not yet entered.
+		save.champion_defeated = true;
+		save.master_league_tier = 0;
+		const game::ClubRoom hub_post_champ = game::build_hub_room(demo, save);
+		bool scout_pulsing = false;
+		for (const game::RoomVisitorPlacement& v : hub_post_champ.visitors)
+		{
+			if (v.kind == world::HubVisitorKind::club_scout)
+			{
+				scout_pulsing = v.pulse_alert;
+			}
+		}
+		CHECK(scout_pulsing);
+	}
+
+	SUBCASE("secret challengers stay hidden until unlocked, preserve dais, honor secret_slot, and map ClubProps")
+	{
+		world::PackData pack = demo;
+		REQUIRE(pack.clubs.size() >= 2u);
+		world::ClubDef& club = pack.clubs[0];
+
+		const std::string visible_boss_id = [&]()
+		{
+			for (const world::NpcDef& n : club.npcs)
+			{
+				if (n.role == world::NpcRole::leader || n.role == world::NpcRole::champion)
+				{
+					return n.id;
+				}
+			}
+			return std::string{};
+		}();
+		REQUIRE_FALSE(visible_boss_id.empty());
+
+		world::NpcDef secret;
+		secret.id = "test_secret_duelist";
+		secret.name = "Hidden Challenger";
+		secret.title = "Secret";
+		secret.deck_id = pack.starter_deck_ids.front();
+		secret.role = world::NpcRole::champion; // must not displace visible boss on dais
+		secret.ambient_lines = { "Echo one.", "Echo two." };
+		world::NpcUnlockCondition cond;
+		cond.min_badges = 2;
+		cond.hidden_until_unlocked = true;
+		secret.unlock_condition = cond;
+		secret.secret_slot = world::RoomNpcSlotDef{ 6, 2, world::FacingDirection::left };
+		club.npcs.push_back(secret);
+
+		world::ClubProp authored_prop;
+		authored_prop.id = "test_chalk";
+		authored_prop.kind = world::ClubPropKind::chalkboard;
+		authored_prop.x = 6;
+		authored_prop.y = 1;
+		authored_prop.label = "Match Notes";
+		authored_prop.tip_line = "Watch mana.";
+		authored_prop.solid = false;
+		club.props.push_back(authored_prop);
+
+		world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+
+		// Locked: secret NPC is hidden and dais holds the visible club boss.
+		const game::ClubRoom locked_room = game::build_club_room(pack, save, 0);
+		bool saw_secret = false;
+		bool dais_is_visible_boss = false;
+		for (const game::RoomNpcPlacement& p : locked_room.npcs)
+		{
+			if (!p.is_rival && club.npcs[p.npc_index].id == secret.id)
+			{
+				saw_secret = true;
+			}
+			if (p.pos == game::GridPos{ 4, 2 } && !p.is_rival && club.npcs[p.npc_index].id == visible_boss_id)
+			{
+				dais_is_visible_boss = true;
+			}
+		}
+		CHECK_FALSE(saw_secret);
+		CHECK(dais_is_visible_boss);
+
+		// Authored ClubProp is placed and mapped cleanly.
+		CHECK(game::map_club_prop_kind(world::ClubPropKind::bookshelf) == game::RoomPropKind::bookshelf);
+		CHECK(game::map_club_prop_kind(world::ClubPropKind::chalkboard) == game::RoomPropKind::rule_board);
+		CHECK(game::map_club_prop_kind(world::ClubPropKind::banner) == game::RoomPropKind::banner);
+		CHECK(game::map_club_prop_kind(world::ClubPropKind::sign) == game::RoomPropKind::signpost);
+		bool found_authored_prop = false;
+		for (const game::RoomProp& prop : locked_room.props)
+		{
+			if (prop.id == "test_chalk")
+			{
+				found_authored_prop = true;
+				CHECK(prop.kind == game::RoomPropKind::rule_board);
+				CHECK_FALSE(prop.blocks_movement);
+				CHECK(prop.pos == game::GridPos{ 6, 1 });
+			}
+		}
+		CHECK(found_authored_prop);
+
+		// Unlocked: secret champion requires both condition badges AND prior club NPCs defeated.
+		save.earned_badge_club_ids.push_back(pack.clubs[0].id);
+		save.earned_badge_club_ids.push_back(pack.clubs[1].id);
+		for (const world::NpcDef& n : club.npcs)
+		{
+			if (n.id != secret.id)
+			{
+				save.defeated_npc_ids.push_back(n.id);
+			}
+		}
+		const game::ClubRoom unlocked_room = game::build_club_room(pack, save, 0);
+		const game::RoomNpcPlacement* placed_secret = nullptr;
+		for (const game::RoomNpcPlacement& p : unlocked_room.npcs)
+		{
+			if (!p.is_rival && club.npcs[p.npc_index].id == secret.id)
+			{
+				placed_secret = &p;
+				break;
+			}
+		}
+		REQUIRE(placed_secret != nullptr);
+		CHECK(placed_secret->is_secret);
+		CHECK(placed_secret->pulse_alert);
+		CHECK(placed_secret->pos == game::GridPos{ 6, 2 });
+		CHECK(placed_secret->facing == game::FacingDir::left);
+		CHECK_FALSE(placed_secret->ambient_line.empty());
+		const auto adj = game::find_adjacent_walkable(unlocked_room, placed_secret->pos, unlocked_room.spawn);
+		REQUIRE(adj.has_value());
+
+		// Defeated secret challenger clears pulse_alert.
+		save.defeated_npc_ids.push_back(secret.id);
+		const game::ClubRoom defeated_room = game::build_club_room(pack, save, 0);
+		for (const game::RoomNpcPlacement& p : defeated_room.npcs)
+		{
+			if (!p.is_rival && club.npcs[p.npc_index].id == secret.id)
+			{
+				CHECK_FALSE(p.pulse_alert);
+			}
+		}
+
+		// Blocked/out-of-bounds secret_slot falls back safely to a reachable tile.
+		club.npcs.back().secret_slot = world::RoomNpcSlotDef{ 0, 0, world::FacingDirection::down };
+		const game::ClubRoom fallback_room = game::build_club_room(pack, save, 0);
+		const game::RoomNpcPlacement* fallback_secret = nullptr;
+		for (const game::RoomNpcPlacement& p : fallback_room.npcs)
+		{
+			if (!p.is_rival && club.npcs[p.npc_index].id == secret.id)
+			{
+				fallback_secret = &p;
+				break;
+			}
+		}
+		REQUIRE(fallback_secret != nullptr);
+		CHECK(fallback_secret->pos != game::GridPos{ 0, 0 });
+		CHECK(game::find_adjacent_walkable(fallback_room, fallback_secret->pos, fallback_room.spawn).has_value());
+	}
+}
+
+TEST_CASE("SandboxConfig creation invariants and Spectator HUD setup helpers")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+	const world::DeckDef* starter = world::find_deck(pack, pack.starter_deck_ids.front());
+	REQUIRE(starter != nullptr);
+
+	std::vector<std::string> deck;
+	for (const world::DeckEntry& entry : starter->entries)
+	{
+		for (int i = 0; i < entry.count; ++i)
+		{
+			deck.push_back(entry.card_id);
+		}
+	}
+	REQUIRE(deck.size() >= 20u);
+
+	SUBCASE("create_sandbox_match honors life, opening hand, starting lands, skip_mulligan, goldfish, and determinism")
+	{
+		rules::SandboxConfig cfg;
+		cfg.deck_0 = deck;
+		cfg.deck_1 = deck;
+		cfg.seed = 424242;
+		cfg.starting_life = 30;
+		cfg.opening_hand_size = 5;
+		cfg.starting_lands_0 = 2;
+		cfg.starting_lands_1 = 1;
+		cfg.skip_mulligan = true;
+		cfg.goldfish_ai = true;
+		cfg.starting_player = 1;
+		cfg.max_creature_slots = 5;
+		cfg.max_support_slots = 4;
+		cfg.overrides.sides[0].starting_life = 17;
+
+		const rules::MatchState m1 = rules::create_sandbox_match(cfg, catalog);
+		const rules::MatchState m2 = rules::create_sandbox_match(cfg, catalog);
+
+		CHECK(m1.players[0].life == 17); // side override wins over shared starting_life
+		CHECK(m1.players[1].life == 30);
+		CHECK(m1.players[0].hand.size() == 5u);
+		CHECK(m1.players[1].hand.size() == 5u);
+		CHECK(m1.phase == rules::Phase::main_1);
+		CHECK(m1.config.goldfish_mode);
+		CHECK(m1.starting_player == 1);
+		CHECK(m1.config.max_creature_slots == 5);
+		CHECK(m1.config.max_support_slots == 4);
+		CHECK(m1.players[0].hand == m2.players[0].hand);
+		CHECK(m1.players[1].hand == m2.players[1].hand);
+		CHECK(m1.rng_state == m2.rng_state);
+
+		int lands0 = 0;
+		int lands1 = 0;
+		for (const rules::Permanent& perm : m1.battlefield)
+		{
+			const rules::CardDef* def = catalog.find(perm.card_id);
+			if (def != nullptr && def->type == rules::CardType::land)
+			{
+				if (perm.controller == 0) ++lands0;
+				else if (perm.controller == 1) ++lands1;
+			}
+		}
+		CHECK(lands0 == 2);
+		CHECK(lands1 == 1);
+
+		cfg.skip_mulligan = false;
+		const rules::MatchState mull = rules::create_sandbox_match(cfg, catalog);
+		CHECK(mull.phase == rules::Phase::mulligan);
+	}
+
+	SUBCASE("create_sandbox_match rejects out-of-range parameters loudly")
+	{
+		rules::SandboxConfig base;
+		base.deck_0 = deck;
+		base.deck_1 = deck;
+
+		auto bad = base; bad.starting_player = 2;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::out_of_range);
+		bad = base; bad.max_creature_slots = 0;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+		bad = base; bad.max_support_slots = 0;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+		bad = base; bad.starting_life = 0;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+		bad = base; bad.opening_hand_size = -1;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+		bad = base; bad.opening_hand_size = 8;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+		bad = base; bad.starting_lands_0 = -1;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+		bad = base; bad.starting_lands_1 = -1;
+		CHECK_THROWS_AS((void)rules::create_sandbox_match(bad, catalog), std::invalid_argument);
+	}
+
+	SUBCASE("Spectator HUD models and Survive banner render cleanly on null renderer")
+	{
+		labrador::RenderResources resources;
+		labrador::Renderer renderer;
+		labrador::FontHandle mono_font;
+		labrador::FontHandle small_font;
+		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
+		{
+			MESSAGE("Skipping null-renderer spectator HUD check on non-null backend");
+			return;
+		}
+		const game::PaletteColours pal;
+		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(game::logical_height);
+
+		game::DuelHudTopBarModel top;
+		top.opponent_name = "AI Seat 1";
+		top.spectator_mode = true;
+		top.opponent_emblem_count = 2;
+		top.modifier_short_tag = "2 MODS";
+
+		game::DuelHudLandStripModel strip;
+		strip.spectator_mode = true;
+		strip.opponent_emblem_count = 2;
+
+		game::DuelHudPlayerBarModel plr;
+		plr.spectator_mode = true;
+		plr.player_emblem_count = 1;
+		plr.equipped_avatar_id = "default_avatar";
+		plr.player_name = "";
+
+		game::DuelHudBannerModel banner;
+		banner.puzzle_mode = true;
+		banner.puzzle_is_survive = true;
+		banner.puzzle_turns_left = 1;
+		banner.puzzle_difficulty_label = "MED";
+
+		game::DuelHudBottomBarModel bot;
+		bot.left_visible = true;
+		bot.left_label = "STEP";
+		bot.mid_visible = true;
+		bot.mid_label = "2x";
+		bot.primary_label = "PAUSE";
+		bot.ctrl_label = "PEEK";
+
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		game::draw_duel_top_bar(list, resources, mono_font, small_font, nullptr, layout, pal, top);
+		game::draw_duel_land_strip(list, resources, small_font, layout, pal, strip);
+		game::draw_duel_player_bar(list, resources, mono_font, small_font, layout, pal, plr);
+		game::draw_duel_banner_strip(list, resources, small_font, layout, pal, banner);
+		game::draw_duel_bottom_bar(list, resources, mono_font, small_font, layout, pal, bot);
+		renderer.submit();
+		const labrador::RenderFrameStats stats = renderer.frame_stats();
+		renderer.end_frame();
+		CHECK(stats.sprite_quads > 0u);
+	}
 }

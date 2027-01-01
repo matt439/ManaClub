@@ -179,7 +179,21 @@ window.addEventListener("error", function (event) {
   var SW_CHANNEL_NAME = "manaclub-sw-updates";
   var EDGE_SWIPE_GUARD_PX = 18;
   var OPTIONAL_AUDIO_WARM_DELAY_MS = 250;
+  var MAX_ARIA_TEXT_CHARS = 512;
+  var ARIA_REANNOUNCE_DELAY_MS = 25;
+  var ARIA_REPEAT_SUPPRESS_MS = 250;
+  var MODAL_FOCUSABLE_SELECTOR = [
+    "button:not([disabled])",
+    "textarea:not([disabled])",
+    "input:not([disabled]):not([type=\"hidden\"])",
+    "select:not([disabled])",
+    "a[href]",
+    "[tabindex]:not([tabindex=\"-1\"])"
+  ].join(",");
 
+  var mainEl = document.querySelector("main");
+  var ariaPolite = document.getElementById("mc-aria-polite");
+  var ariaAssertive = document.getElementById("mc-aria-assertive");
   var fileInput = document.getElementById("mc-file-input");
   var modalBackdrop = document.getElementById("mc-modal-backdrop");
   var modal = document.getElementById("mc-modal");
@@ -211,6 +225,90 @@ window.addEventListener("error", function (event) {
   var visualViewportBound = false;
   var runtimeInitialized = false;
   var optionalAudioWarmed = false;
+  var ariaChannels = {
+    polite: { node: ariaPolite, timer: null, lastText: "", lastAt: 0 },
+    assertive: { node: ariaAssertive, timer: null, lastText: "", lastAt: 0 }
+  };
+
+  function normalizeAriaText(text) {
+    if (text === undefined || text === null) {
+      return "";
+    }
+    var cleaned = String(text)
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length > MAX_ARIA_TEXT_CHARS) {
+      var cut = MAX_ARIA_TEXT_CHARS;
+      var code = cleaned.charCodeAt(cut - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        cut -= 1;
+      }
+      cleaned = cleaned.slice(0, cut).trim();
+    }
+    return cleaned;
+  }
+
+  function announceAria(text, assertive) {
+    var msg = normalizeAriaText(text);
+    if (!msg) {
+      return false;
+    }
+    var ch = assertive ? ariaChannels.assertive : ariaChannels.polite;
+    if (!ch.node) {
+      return false;
+    }
+    var now = Date.now();
+    if (msg === ch.lastText && (now - ch.lastAt) < ARIA_REPEAT_SUPPRESS_MS) {
+      return false;
+    }
+    if (ch.timer !== null) {
+      window.clearTimeout(ch.timer);
+      ch.timer = null;
+    }
+    ch.lastText = msg;
+    ch.lastAt = now;
+    if (ch.node.textContent === msg) {
+      ch.node.textContent = "";
+      ch.timer = window.setTimeout(function () {
+        ch.timer = null;
+        if (ch.node && ch.lastText === msg) {
+          ch.node.textContent = msg;
+        }
+      }, ARIA_REANNOUNCE_DELAY_MS);
+    } else {
+      ch.node.textContent = msg;
+    }
+    return true;
+  }
+
+  function getModalFocusableElements() {
+    if (!modal || typeof modal.querySelectorAll !== "function") {
+      return [];
+    }
+    var nodes = modal.querySelectorAll(MODAL_FOCUSABLE_SELECTOR);
+    var result = [];
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      if (!el || el.hidden || el.disabled) {
+        continue;
+      }
+      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") {
+        continue;
+      }
+      if (typeof el.closest === "function" && el.closest("[hidden]")) {
+        continue;
+      }
+      if (typeof window.getComputedStyle === "function") {
+        var style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") {
+          continue;
+        }
+      }
+      result.push(el);
+    }
+    return result;
+  }
 
   function isModalOpen() {
     return Boolean(modalBackdrop && !modalBackdrop.hidden);
@@ -879,10 +977,14 @@ window.addEventListener("error", function (event) {
     unbindVisualViewport();
     resetModalViewport();
     modalBackdrop.hidden = true;
+    if (mainEl) {
+      mainEl.removeAttribute("aria-hidden");
+    }
     activeModalSubmit = null;
     activeModalReadOnly = false;
     modalHint.hidden = true;
     modalHint.textContent = "";
+    modalTextarea.removeAttribute("aria-describedby");
     modalTextarea.readOnly = false;
     focusCanvas();
   }
@@ -897,9 +999,11 @@ window.addEventListener("error", function (event) {
     if (opts.hint) {
       modalHint.textContent = String(opts.hint);
       modalHint.hidden = false;
+      modalTextarea.setAttribute("aria-describedby", "mc-modal-hint");
     } else {
       modalHint.textContent = "";
       modalHint.hidden = true;
+      modalTextarea.removeAttribute("aria-describedby");
     }
     modalTextarea.value = initialText ? String(initialText) : "";
     modalTextarea.readOnly = readOnly;
@@ -912,6 +1016,9 @@ window.addEventListener("error", function (event) {
     modalCancel.textContent = readOnly ? "Close" : "Cancel";
     modalSubmit.textContent = opts.submitLabel ? String(opts.submitLabel) : (readOnly ? "Select All" : "Import");
     modalSubmit.hidden = !readOnly && !activeModalSubmit;
+    if (mainEl) {
+      mainEl.setAttribute("aria-hidden", "true");
+    }
     modalBackdrop.hidden = false;
     bindVisualViewport();
     syncModalViewport();
@@ -944,6 +1051,7 @@ window.addEventListener("error", function (event) {
         }
         modalHint.textContent = "Clipboard blocked. Select and copy the code above.";
         modalHint.hidden = false;
+        modalTextarea.setAttribute("aria-describedby", "mc-modal-hint");
       }
       if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.writeText === "function") {
         try {
@@ -969,6 +1077,7 @@ window.addEventListener("error", function (event) {
         modalTextarea.focus();
         modalHint.textContent = "Clipboard blocked. Long-press inside the box to paste.";
         modalHint.hidden = false;
+        modalTextarea.setAttribute("aria-describedby", "mc-modal-hint");
       }
       if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.readText === "function") {
         try {
@@ -1020,11 +1129,56 @@ window.addEventListener("error", function (event) {
       closeTextModal();
     }
   });
-  modalBackdrop.addEventListener("keydown", function (event) {
-    if (!modalBackdrop.hidden && !event.isComposing && event.key === "Escape") {
+  document.addEventListener("keydown", function (event) {
+    if (!isModalOpen() || event.isComposing) {
+      return;
+    }
+    if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       closeTextModal();
+      return;
+    }
+    if (event.key !== "Tab") {
+      return;
+    }
+    var focusables = getModalFocusableElements();
+    if (focusables.length === 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (modal && typeof modal.focus === "function") {
+        modal.focus();
+      }
+      return;
+    }
+    var first = focusables[0];
+    var last = focusables[focusables.length - 1];
+    var active = document.activeElement;
+    var inside = Boolean(modal && modal.contains(active));
+    var idx = inside ? focusables.indexOf(active) : -1;
+    if (event.shiftKey) {
+      if (!inside || idx <= 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        last.focus();
+      }
+    } else if (!inside || idx === -1 || idx >= focusables.length - 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      first.focus();
+    }
+  }, true);
+  document.addEventListener("focusin", function (event) {
+    if (!isModalOpen() || !modal || modal.contains(event.target)) {
+      return;
+    }
+    var focusables = getModalFocusableElements();
+    if (focusables.length > 0) {
+      if (document.activeElement !== focusables[0]) {
+        focusables[0].focus();
+      }
+    } else if (typeof modal.focus === "function" && document.activeElement !== modal) {
+      modal.focus();
     }
   }, true);
 
@@ -1063,6 +1217,7 @@ window.addEventListener("error", function (event) {
   window.ManaClubBridge = {
     isNonStandaloneWebKit: isNonStandaloneWebKit,
     requestStoragePersistence: requestStoragePersistence,
+    announce: announceAria,
 
     exportSaveJson: function (filename, jsonText) {
       if (!storagePersisted) {

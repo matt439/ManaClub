@@ -1,8 +1,14 @@
 #include "world/tournament.h"
 
+#include "rules/catalog.h"
+#include "world/modifiers.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <ctime>
+#include <stdexcept>
+#include <string>
 
 namespace manaclub::world
 {
@@ -23,6 +29,42 @@ namespace manaclub::world
 			const ClubDef* club = nullptr;
 			const NpcDef* npc = nullptr;
 		};
+
+		struct NpcPools
+		{
+			std::vector<CandidateNpc> all;
+			std::vector<CandidateNpc> members;
+			std::vector<CandidateNpc> leaders;
+			std::vector<CandidateNpc> champions;
+		};
+
+		NpcPools collect_npc_pools(const PackData& pack)
+		{
+			NpcPools pools;
+			for (std::size_t ci = 0; ci < pack.clubs.size(); ++ci)
+			{
+				const ClubDef& club = pack.clubs[ci];
+				for (const NpcDef& npc : club.npcs)
+				{
+					const CandidateNpc cand{ ci, &club, &npc };
+					pools.all.push_back(cand);
+					switch (npc.role)
+					{
+					case NpcRole::member:
+						pools.members.push_back(cand);
+						break;
+					case NpcRole::leader:
+					case NpcRole::rival:
+						pools.leaders.push_back(cand);
+						break;
+					case NpcRole::champion:
+						pools.champions.push_back(cand);
+						break;
+					}
+				}
+			}
+			return pools;
+		}
 
 		CandidateNpc pick_unique(
 			const std::vector<CandidateNpc>& pool,
@@ -47,6 +89,601 @@ namespace manaclub::world
 			}
 			return src[next_rng(rng) % src.size()];
 		}
+
+		const BoosterDef* pick_tournament_reward_booster(
+			const CampaignSave& save,
+			const PackData& pack) noexcept
+		{
+			const BoosterDef* reward_booster = nullptr;
+			for (const BoosterDef& booster : pack.boosters)
+			{
+				if (is_booster_unlocked(save, pack, booster))
+				{
+					reward_booster = &booster;
+				}
+			}
+			if (reward_booster == nullptr && !pack.boosters.empty())
+			{
+				reward_booster = &pack.boosters.front();
+			}
+			return reward_booster;
+		}
+
+		void award_reward_booster(
+			CampaignSave& save,
+			const PackData& pack,
+			TournamentRoundSummary& summary)
+		{
+			if (const BoosterDef* booster = pick_tournament_reward_booster(save, pack))
+			{
+				save.pending_bonus_boosters.push_back(booster->id);
+				summary.bonus_booster_id = booster->id;
+			}
+		}
+
+		std::vector<TournamentEntrant> build_8_entrants(
+			const PackData& pack,
+			const NpcPools& pools,
+			std::uint64_t& rng,
+			std::string_view loaner_deck_id = {})
+		{
+			std::vector<TournamentEntrant> entrants;
+			entrants.reserve(static_cast<std::size_t>(tournament_entrant_count));
+
+			TournamentEntrant player;
+			player.seat = 0;
+			player.is_player = true;
+			player.name = "You";
+			player.title = "Challenger";
+			player.deck_id = std::string(loaner_deck_id);
+			if (player.deck_id.empty())
+			{
+				if (!pack.starter_deck_ids.empty())
+				{
+					player.deck_id = pack.starter_deck_ids.front();
+				}
+				else if (!pack.decks.empty())
+				{
+					player.deck_id = pack.decks.front().id;
+				}
+			}
+			entrants.push_back(std::move(player));
+
+			std::vector<std::string> used;
+			std::vector<CandidateNpc> mid_pool = pools.members;
+			mid_pool.insert(mid_pool.end(), pools.leaders.begin(), pools.leaders.end());
+			const std::vector<CandidateNpc>& boss_pool =
+				pools.champions.empty() ? pools.leaders : pools.champions;
+
+			for (int seat = 1; seat < tournament_entrant_count; ++seat)
+			{
+				CandidateNpc chosen{};
+				if (seat == 1)
+				{
+					chosen = pick_unique(pools.members, pools.all, used, rng);
+				}
+				else if (seat == 7)
+				{
+					chosen = pick_unique(boss_pool, pools.all, used, rng);
+				}
+				else if (seat >= 5)
+				{
+					chosen = pick_unique(pools.leaders, pools.all, used, rng);
+				}
+				else
+				{
+					chosen = pick_unique(mid_pool, pools.all, used, rng);
+				}
+
+				TournamentEntrant e;
+				e.seat = seat;
+				e.is_player = false;
+				e.club_id = chosen.club->id;
+				e.npc_id = chosen.npc->id;
+				e.name = chosen.npc->name;
+				e.title = chosen.npc->title;
+				e.portrait = chosen.npc->portrait;
+				if (seat == 7 && !chosen.npc->rematch_deck_id.empty())
+				{
+					e.deck_id = chosen.npc->rematch_deck_id;
+					e.ai_tier = rules::AiDifficulty::master;
+				}
+				else
+				{
+					e.deck_id = chosen.npc->deck_id;
+					e.ai_tier = (seat >= 5)
+						? rules::AiDifficulty::veteran
+						: ((seat <= 2) ? rules::AiDifficulty::rookie : rules::AiDifficulty::veteran);
+				}
+				entrants.push_back(std::move(e));
+			}
+			return entrants;
+		}
+
+		TournamentMatchup matchup_from_entrant(
+			const TournamentEntrant& opp,
+			int round_index,
+			int reward_currency,
+			bool is_final)
+		{
+			TournamentMatchup m;
+			m.round_index = round_index;
+			m.club_id = opp.club_id;
+			m.npc_id = opp.npc_id;
+			m.npc_name = opp.name;
+			m.npc_title = opp.title;
+			m.portrait = opp.portrait;
+			m.deck_id = opp.deck_id;
+			m.ai_tier = opp.ai_tier;
+			m.reward_currency = reward_currency;
+			m.is_final = is_final;
+			return m;
+		}
+
+		int knockout_round_reward(TournamentFormat format, int round_index) noexcept
+		{
+			constexpr std::array<int, 3> standard_rewards = { 70, 120, 220 };
+			constexpr std::array<int, 3> daily_rewards = { 75, 110, 180 };
+			constexpr std::array<int, 3> weekly_rewards = { 100, 150, 250 };
+			if (round_index < 0 || round_index >= 3)
+			{
+				return 60;
+			}
+			const auto idx = static_cast<std::size_t>(round_index);
+			if (format == TournamentFormat::daily_cup) return daily_rewards[idx];
+			if (format == TournamentFormat::weekly_cup) return weekly_rewards[idx];
+			return standard_rewards[idx];
+		}
+
+		int swiss_round_reward(int round_index) noexcept
+		{
+			constexpr std::array<int, swiss_round_count> rewards = { 50, 70, 90, 120 };
+			if (round_index < 0 || round_index >= swiss_round_count)
+			{
+				return 50;
+			}
+			return rewards[static_cast<std::size_t>(round_index)];
+		}
+
+		// Returns >0 if seat_a wins, <0 if seat_b wins, 0 for draw.
+		int simulate_ai_match(
+			const PackData& pack,
+			const rules::CardCatalog& catalog,
+			const TournamentEntrant& a,
+			const TournamentEntrant& b,
+			std::uint64_t seed,
+			rules::ModifierFlags modifiers)
+		{
+			const DeckDef* deck_a = find_deck(pack, a.deck_id);
+			const DeckDef* deck_b = find_deck(pack, b.deck_id);
+			if (deck_a == nullptr || deck_b == nullptr)
+			{
+				std::uint64_t rng = seed;
+				return (next_rng(rng) & 1ULL) == 0ULL ? 1 : -1;
+			}
+
+			const std::vector<std::string> cards_a = expand_deck(*deck_a);
+			const std::vector<std::string> cards_b = expand_deck(*deck_b);
+			if (cards_a.empty() || cards_b.empty())
+			{
+				std::uint64_t rng = seed;
+				return (next_rng(rng) & 1ULL) == 0ULL ? 1 : -1;
+			}
+
+			rules::MatchState match = rules::create_match(
+				cards_a,
+				cards_b,
+				seed,
+				std::max(1, pack.max_creature_slots),
+				std::max(1, pack.max_support_slots),
+				modifiers);
+			match.record_log = false;
+			match.record_commands = false;
+
+			constexpr int max_steps = 500;
+			for (int step = 0; step < max_steps && !rules::match_over(match); ++step)
+			{
+				int actor = match.priority_player;
+				if (const auto pending = match.pending_choice_player())
+				{
+					actor = *pending;
+				}
+				else if (match.phase == rules::Phase::combat_attackers ||
+					match.phase == rules::Phase::combat_blockers)
+				{
+					actor = match.priority_player;
+				}
+				if (!rules::step_ai(match, catalog, actor, nullptr, rules::AiDifficulty::rookie))
+				{
+					const int other = 1 - actor;
+					if (!rules::step_ai(match, catalog, other, nullptr, rules::AiDifficulty::rookie))
+					{
+						break;
+					}
+				}
+			}
+
+			if (match.winner.has_value())
+			{
+				return (*match.winner == 0) ? 1 : -1;
+			}
+			if (match.is_draw)
+			{
+				return 0;
+			}
+			if (match.players[0].life != match.players[1].life)
+			{
+				return (match.players[0].life > match.players[1].life) ? 1 : -1;
+			}
+			std::uint64_t rng = seed ^ 0xA5A5A5A55A5A5A5AULL;
+			return (next_rng(rng) & 1ULL) == 0ULL ? 1 : -1;
+		}
+
+		void record_match_result(
+			TournamentBracket& bracket,
+			int seat_a,
+			int seat_b,
+			int outcome)
+		{
+			if (seat_a < 0 || seat_b < 0 ||
+				static_cast<std::size_t>(seat_a) >= bracket.entrants.size() ||
+				static_cast<std::size_t>(seat_b) >= bracket.entrants.size())
+			{
+				return;
+			}
+			TournamentEntrant& a = bracket.entrants[static_cast<std::size_t>(seat_a)];
+			TournamentEntrant& b = bracket.entrants[static_cast<std::size_t>(seat_b)];
+			a.opponent_seats.push_back(seat_b);
+			b.opponent_seats.push_back(seat_a);
+			if (outcome > 0)
+			{
+				++a.match_wins;
+				a.match_points += 3;
+				++b.match_losses;
+			}
+			else if (outcome < 0)
+			{
+				++b.match_wins;
+				b.match_points += 3;
+				++a.match_losses;
+			}
+			else
+			{
+				++a.match_draws;
+				++b.match_draws;
+				a.match_points += 1;
+				b.match_points += 1;
+			}
+		}
+
+		void recompute_omw(TournamentBracket& bracket) noexcept
+		{
+			for (TournamentEntrant& e : bracket.entrants)
+			{
+				if (e.opponent_seats.empty())
+				{
+					e.omw_pct = 0.0;
+					continue;
+				}
+				double sum = 0.0;
+				for (const int opp_seat : e.opponent_seats)
+				{
+					if (opp_seat < 0 || static_cast<std::size_t>(opp_seat) >= bracket.entrants.size())
+					{
+						continue;
+					}
+					const TournamentEntrant& opp = bracket.entrants[static_cast<std::size_t>(opp_seat)];
+					const int played = opp.match_wins + opp.match_draws + opp.match_losses;
+					const double pct = (played > 0)
+						? static_cast<double>(opp.match_points) / static_cast<double>(3 * played)
+						: 0.0;
+					sum += std::max(0.33, pct);
+				}
+				e.omw_pct = sum / static_cast<double>(e.opponent_seats.size());
+			}
+		}
+
+		bool have_played(const TournamentEntrant& a, int seat_b) noexcept
+		{
+			return std::find(a.opponent_seats.begin(), a.opponent_seats.end(), seat_b) !=
+				a.opponent_seats.end();
+		}
+
+		bool pair_swiss_backtrack(
+			const TournamentBracket& bracket,
+			const std::vector<int>& order,
+			std::vector<bool>& used,
+			std::vector<std::pair<int, int>>& out_pairs)
+		{
+			std::size_t first = order.size();
+			for (std::size_t i = 0; i < order.size(); ++i)
+			{
+				if (!used[i])
+				{
+					first = i;
+					break;
+				}
+			}
+			if (first == order.size())
+			{
+				return true;
+			}
+			used[first] = true;
+			const int seat_a = order[first];
+			const TournamentEntrant& ent_a = bracket.entrants[static_cast<std::size_t>(seat_a)];
+			for (std::size_t j = first + 1; j < order.size(); ++j)
+			{
+				if (used[j])
+				{
+					continue;
+				}
+				const int seat_b = order[j];
+				if (have_played(ent_a, seat_b))
+				{
+					continue;
+				}
+				used[j] = true;
+				out_pairs.emplace_back(seat_a, seat_b);
+				if (pair_swiss_backtrack(bracket, order, used, out_pairs))
+				{
+					return true;
+				}
+				out_pairs.pop_back();
+				used[j] = false;
+			}
+			used[first] = false;
+			return false;
+		}
+
+		void append_swiss_round_pairings(TournamentBracket& bracket, int round_index)
+		{
+			const std::vector<TournamentStanding> standings = compute_tournament_standings(bracket);
+			std::vector<int> order;
+			order.reserve(standings.size());
+			for (const TournamentStanding& s : standings)
+			{
+				order.push_back(s.seat);
+			}
+			std::vector<bool> used(order.size(), false);
+			std::vector<std::pair<int, int>> pairs;
+			if (!pair_swiss_backtrack(bracket, order, used, pairs))
+			{
+				// Fallback linear pairing if rematches become unavoidable.
+				pairs.clear();
+				for (std::size_t i = 0; i + 1 < order.size(); i += 2)
+				{
+					pairs.emplace_back(order[i], order[i + 1]);
+				}
+			}
+
+			int player_opp_seat = -1;
+			for (std::size_t slot = 0; slot < pairs.size(); ++slot)
+			{
+				BracketMatchNode node;
+				node.match_index = static_cast<int>(bracket.bracket_matches.size());
+				node.round_index = round_index;
+				node.slot_in_round = static_cast<int>(slot);
+				node.seat_a = pairs[slot].first;
+				node.seat_b = pairs[slot].second;
+				node.is_player_match = (node.seat_a == 0 || node.seat_b == 0);
+				node.reward_currency = swiss_round_reward(round_index);
+				node.is_final = (round_index == swiss_round_count - 1);
+				if (node.is_player_match)
+				{
+					player_opp_seat = (node.seat_a == 0) ? node.seat_b : node.seat_a;
+				}
+				bracket.bracket_matches.push_back(std::move(node));
+			}
+
+			if (player_opp_seat >= 0 &&
+				static_cast<std::size_t>(player_opp_seat) < bracket.entrants.size())
+			{
+				bracket.rounds.push_back(matchup_from_entrant(
+					bracket.entrants[static_cast<std::size_t>(player_opp_seat)],
+					round_index,
+					swiss_round_reward(round_index),
+					round_index == swiss_round_count - 1));
+			}
+		}
+
+		void propagate_knockout_winner(TournamentBracket& bracket, int match_index, int winner_seat)
+		{
+			if (match_index >= 0 && match_index < 4)
+			{
+				const int sf_index = 4 + (match_index / 2);
+				BracketMatchNode& sf = bracket.bracket_matches[static_cast<std::size_t>(sf_index)];
+				if ((match_index % 2) == 0)
+				{
+					sf.seat_a = winner_seat;
+				}
+				else
+				{
+					sf.seat_b = winner_seat;
+				}
+				sf.is_player_match = (sf.seat_a == 0 || sf.seat_b == 0);
+			}
+			else if (match_index == 4 || match_index == 5)
+			{
+				BracketMatchNode& fin = bracket.bracket_matches[6];
+				if (match_index == 4)
+				{
+					fin.seat_a = winner_seat;
+				}
+				else
+				{
+					fin.seat_b = winner_seat;
+				}
+				fin.is_player_match = (fin.seat_a == 0 || fin.seat_b == 0);
+			}
+		}
+
+		TournamentBracket build_knockout_internal(
+			const PackData& pack,
+			std::uint64_t seed,
+			TournamentFormat format,
+			rules::ModifierFlags modifiers,
+			std::uint64_t challenge_seed,
+			std::string_view loaner_deck_id)
+		{
+			TournamentBracket bracket;
+			bracket.seed = seed;
+			bracket.format = format;
+			bracket.total_rounds = 3;
+			bracket.challenge_seed = challenge_seed;
+			bracket.locked_modifiers = modifiers;
+			bracket.loaner_deck_id = std::string(loaner_deck_id);
+
+			const NpcPools pools = collect_npc_pools(pack);
+			if (pools.all.empty())
+			{
+				bracket.finished = true;
+				return bracket;
+			}
+
+			std::uint64_t rng = seed;
+			bracket.entrants = build_8_entrants(pack, pools, rng, loaner_deck_id);
+
+			// 7 bracket nodes: 4 QF (0..3), 2 SF (4..5), 1 F (6).
+			bracket.bracket_matches.resize(7);
+			for (int qf = 0; qf < 4; ++qf)
+			{
+				BracketMatchNode& node = bracket.bracket_matches[static_cast<std::size_t>(qf)];
+				node.match_index = qf;
+				node.round_index = 0;
+				node.slot_in_round = qf;
+				node.seat_a = qf * 2;
+				node.seat_b = qf * 2 + 1;
+				node.is_player_match = (qf == 0);
+				node.reward_currency = knockout_round_reward(format, 0);
+			}
+			for (int sf = 0; sf < 2; ++sf)
+			{
+				BracketMatchNode& node = bracket.bracket_matches[static_cast<std::size_t>(4 + sf)];
+				node.match_index = 4 + sf;
+				node.round_index = 1;
+				node.slot_in_round = sf;
+				node.reward_currency = knockout_round_reward(format, 1);
+			}
+			{
+				BracketMatchNode& fin = bracket.bracket_matches[6];
+				fin.match_index = 6;
+				fin.round_index = 2;
+				fin.slot_in_round = 0;
+				fin.reward_currency = knockout_round_reward(format, 2);
+				fin.is_final = true;
+			}
+
+			bracket.rounds.push_back(matchup_from_entrant(
+				bracket.entrants[1],
+				0,
+				knockout_round_reward(format, 0),
+				false));
+			return bracket;
+		}
+
+		rules::ModifierFlags pick_challenge_modifiers(
+			std::uint64_t seed,
+			bool weekly) noexcept
+		{
+			constexpr std::array<rules::ModifierFlag, 8> pool = {
+				rules::ModifierFlag::pauper,
+				rules::ModifierFlag::peasant,
+				rules::ModifierFlag::singleton,
+				rules::ModifierFlag::tribal,
+				rules::ModifierFlag::turbo_mana,
+				rules::ModifierFlag::fast_start,
+				rules::ModifierFlag::emblem_power,
+				rules::ModifierFlag::emblem_draw,
+			};
+			std::uint64_t rng = seed ^ 0x51A7CAFE12345678ULL;
+			rules::ModifierFlags flags;
+			const rules::ModifierFlag first = pool[static_cast<std::size_t>(next_rng(rng) % pool.size())];
+			flags.add(first);
+			if (weekly)
+			{
+				for (int tries = 0; tries < 8; ++tries)
+				{
+					const rules::ModifierFlag second =
+						pool[static_cast<std::size_t>(next_rng(rng) % pool.size())];
+					if (second == first)
+					{
+						continue;
+					}
+					rules::ModifierFlags candidate = flags;
+					candidate.add(second);
+					if (!modifiers_conflict(candidate))
+					{
+						flags = candidate;
+						break;
+					}
+				}
+			}
+			return flags;
+		}
+
+		std::string pick_loaner_deck_id(const PackData& pack, std::uint64_t seed)
+		{
+			std::uint64_t rng = seed ^ 0xD00DFEED01234567ULL;
+			if (!pack.starter_deck_ids.empty())
+			{
+				return pack.starter_deck_ids[static_cast<std::size_t>(
+					next_rng(rng) % pack.starter_deck_ids.size())];
+			}
+			if (!pack.decks.empty())
+			{
+				return pack.decks[static_cast<std::size_t>(
+					next_rng(rng) % pack.decks.size())].id;
+			}
+			return {};
+		}
+	}
+
+	std::string_view to_string(TournamentFormat format) noexcept
+	{
+		switch (format)
+		{
+		case TournamentFormat::legacy_4: return "legacy_4";
+		case TournamentFormat::knockout_8: return "knockout_8";
+		case TournamentFormat::swiss_4: return "swiss_4";
+		case TournamentFormat::daily_cup: return "daily_cup";
+		case TournamentFormat::weekly_cup: return "weekly_cup";
+		}
+		return "knockout_8";
+	}
+
+	TournamentFormat parse_tournament_format(std::string_view text)
+	{
+		if (text == "legacy_4") return TournamentFormat::legacy_4;
+		if (text == "knockout_8") return TournamentFormat::knockout_8;
+		if (text == "swiss_4") return TournamentFormat::swiss_4;
+		if (text == "daily_cup") return TournamentFormat::daily_cup;
+		if (text == "weekly_cup") return TournamentFormat::weekly_cup;
+		throw std::invalid_argument(
+			"Unknown tournament format '" + std::string(text) + "'.");
+	}
+
+	std::uint64_t compute_utc_day_seed(std::int64_t unix_seconds) noexcept
+	{
+		const std::int64_t day = unix_seconds >= 0 ? (unix_seconds / 86400LL) : 0LL;
+		std::uint64_t s = static_cast<std::uint64_t>(day) ^ 0xDA117C09E5EED001ULL;
+		return next_rng(s);
+	}
+
+	std::uint64_t compute_utc_week_seed(std::int64_t unix_seconds) noexcept
+	{
+		const std::int64_t week = unix_seconds >= 0 ? ((unix_seconds / 86400LL) / 7LL) : 0LL;
+		std::uint64_t s = static_cast<std::uint64_t>(week) ^ 0x3EE417C09E5EED07ULL;
+		return next_rng(s);
+	}
+
+	std::uint64_t current_utc_day_seed() noexcept
+	{
+		return compute_utc_day_seed(static_cast<std::int64_t>(std::time(nullptr)));
+	}
+
+	std::uint64_t current_utc_week_seed() noexcept
+	{
+		return compute_utc_week_seed(static_cast<std::int64_t>(std::time(nullptr)));
 	}
 
 	TournamentBracket generate_tournament_bracket(
@@ -55,36 +692,11 @@ namespace manaclub::world
 	{
 		TournamentBracket bracket;
 		bracket.seed = seed;
+		bracket.format = TournamentFormat::legacy_4;
+		bracket.total_rounds = 4;
 
-		std::vector<CandidateNpc> all_npcs;
-		std::vector<CandidateNpc> members;
-		std::vector<CandidateNpc> leaders;
-		std::vector<CandidateNpc> champions;
-
-		for (std::size_t ci = 0; ci < pack.clubs.size(); ++ci)
-		{
-			const ClubDef& club = pack.clubs[ci];
-			for (const NpcDef& npc : club.npcs)
-			{
-				const CandidateNpc cand{ ci, &club, &npc };
-				all_npcs.push_back(cand);
-				switch (npc.role)
-				{
-				case NpcRole::member:
-					members.push_back(cand);
-					break;
-				case NpcRole::leader:
-				case NpcRole::rival:
-					leaders.push_back(cand);
-					break;
-				case NpcRole::champion:
-					champions.push_back(cand);
-					break;
-				}
-			}
-		}
-
-		if (all_npcs.empty())
+		const NpcPools pools = collect_npc_pools(pack);
+		if (pools.all.empty())
 		{
 			bracket.finished = true;
 			return bracket;
@@ -99,26 +711,23 @@ namespace manaclub::world
 			CandidateNpc chosen{};
 			if (r == 0)
 			{
-				chosen = pick_unique(members, all_npcs, used, rng);
+				chosen = pick_unique(pools.members, pools.all, used, rng);
 			}
 			else if (r == 1)
 			{
-				std::vector<CandidateNpc> mid_pool = members;
-				mid_pool.insert(mid_pool.end(), leaders.begin(), leaders.end());
-				chosen = pick_unique(mid_pool, all_npcs, used, rng);
+				std::vector<CandidateNpc> mid_pool = pools.members;
+				mid_pool.insert(mid_pool.end(), pools.leaders.begin(), pools.leaders.end());
+				chosen = pick_unique(mid_pool, pools.all, used, rng);
 			}
 			else if (r == 2)
 			{
-				chosen = pick_unique(leaders, all_npcs, used, rng);
+				chosen = pick_unique(pools.leaders, pools.all, used, rng);
 			}
 			else
 			{
-				std::vector<CandidateNpc> boss_pool = champions;
-				if (boss_pool.empty())
-				{
-					boss_pool = leaders;
-				}
-				chosen = pick_unique(boss_pool, all_npcs, used, rng);
+				const std::vector<CandidateNpc>& boss_pool =
+					pools.champions.empty() ? pools.leaders : pools.champions;
+				chosen = pick_unique(boss_pool, pools.all, used, rng);
 			}
 
 			TournamentMatchup m;
@@ -137,12 +746,7 @@ namespace manaclub::world
 					? chosen.npc->rematch_deck_id
 					: chosen.npc->deck_id;
 			}
-			else if (r == 2)
-			{
-				m.ai_tier = rules::AiDifficulty::veteran;
-				m.deck_id = chosen.npc->deck_id;
-			}
-			else if (r == 1)
+			else if (r == 2 || r == 1)
 			{
 				m.ai_tier = rules::AiDifficulty::veteran;
 				m.deck_id = chosen.npc->deck_id;
@@ -156,6 +760,59 @@ namespace manaclub::world
 		}
 
 		return bracket;
+	}
+
+	TournamentBracket generate_knockout_cup(
+		const PackData& pack,
+		std::uint64_t seed,
+		rules::ModifierFlags modifiers)
+	{
+		return build_knockout_internal(
+			pack, seed, TournamentFormat::knockout_8, modifiers, 0, {});
+	}
+
+	TournamentBracket generate_swiss_league(
+		const PackData& pack,
+		std::uint64_t seed,
+		rules::ModifierFlags modifiers)
+	{
+		TournamentBracket bracket;
+		bracket.seed = seed;
+		bracket.format = TournamentFormat::swiss_4;
+		bracket.total_rounds = swiss_round_count;
+		bracket.locked_modifiers = modifiers;
+
+		const NpcPools pools = collect_npc_pools(pack);
+		if (pools.all.empty())
+		{
+			bracket.finished = true;
+			return bracket;
+		}
+
+		std::uint64_t rng = seed;
+		bracket.entrants = build_8_entrants(pack, pools, rng);
+		append_swiss_round_pairings(bracket, 0);
+		return bracket;
+	}
+
+	TournamentBracket generate_daily_cup(
+		const PackData& pack,
+		std::uint64_t utc_day_seed)
+	{
+		const rules::ModifierFlags mods = pick_challenge_modifiers(utc_day_seed, false);
+		const std::string loaner = pick_loaner_deck_id(pack, utc_day_seed);
+		return build_knockout_internal(
+			pack, utc_day_seed, TournamentFormat::daily_cup, mods, utc_day_seed, loaner);
+	}
+
+	TournamentBracket generate_weekly_cup(
+		const PackData& pack,
+		std::uint64_t utc_week_seed)
+	{
+		const rules::ModifierFlags mods = pick_challenge_modifiers(utc_week_seed, true);
+		const std::string loaner = pick_loaner_deck_id(pack, utc_week_seed);
+		return build_knockout_internal(
+			pack, utc_week_seed, TournamentFormat::weekly_cup, mods, utc_week_seed, loaner);
 	}
 
 	TournamentRoundSummary apply_tournament_round_result(
@@ -176,61 +833,406 @@ namespace manaclub::world
 		save.total_spells_cast += std::max(0, telemetry.spells_cast);
 		save.total_creatures_summoned += std::max(0, telemetry.creatures_summoned);
 
-		if (outcome < 0)
+		if (bracket.format == TournamentFormat::legacy_4)
 		{
-			++save.losses;
-			save.current_win_streak = 0;
-			bracket.finished = true;
-			bracket.won = false;
-			return summary;
-		}
-		if (outcome == 0)
-		{
-			++save.draws;
-			// A draw lets the player replay the same round.
+			if (outcome < 0)
+			{
+				++save.losses;
+				save.current_win_streak = 0;
+				bracket.finished = true;
+				bracket.won = false;
+				return summary;
+			}
+			if (outcome == 0)
+			{
+				++save.draws;
+				return summary;
+			}
+
+			++save.wins;
+			++save.current_win_streak;
+			save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+
+			const TournamentMatchup& matchup =
+				bracket.rounds[static_cast<std::size_t>(bracket.current_round)];
+			summary.currency_earned = std::max(0, matchup.reward_currency);
+			save.currency += summary.currency_earned;
+
+			save.best_tournament_round = std::max(
+				save.best_tournament_round, bracket.current_round + 1);
+
+			++bracket.current_round;
+			if (static_cast<std::size_t>(bracket.current_round) >= bracket.rounds.size())
+			{
+				bracket.finished = true;
+				bracket.won = true;
+				++save.tournaments_won;
+				summary.tournament_won_now = true;
+				award_reward_booster(save, pack, summary);
+			}
 			return summary;
 		}
 
+		const rules::CardCatalog catalog(pack.cards);
+		const int round_idx = bracket.current_round;
+
+		if (bracket.format == TournamentFormat::swiss_4)
+		{
+			if (outcome > 0)
+			{
+				++save.wins;
+				++save.current_win_streak;
+				save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+				summary.currency_earned = swiss_round_reward(round_idx);
+				save.currency += summary.currency_earned;
+			}
+			else if (outcome < 0)
+			{
+				++save.losses;
+				save.current_win_streak = 0;
+			}
+			else
+			{
+				++save.draws;
+			}
+
+			for (BracketMatchNode& node : bracket.bracket_matches)
+			{
+				if (node.round_index != round_idx || node.completed)
+				{
+					continue;
+				}
+				if (node.is_player_match)
+				{
+					const int player_outcome = (node.seat_a == 0) ? outcome : -outcome;
+					record_match_result(bracket, node.seat_a, node.seat_b, player_outcome);
+					node.winner_seat = (player_outcome > 0)
+						? node.seat_a
+						: ((player_outcome < 0) ? node.seat_b : -2);
+					node.completed = true;
+				}
+				else
+				{
+					const std::uint64_t sim_seed = bracket.seed ^
+						(static_cast<std::uint64_t>(node.match_index + 1) * 0x9e3779b97f4a7c15ULL);
+					const int sim_out = simulate_ai_match(
+						pack,
+						catalog,
+						bracket.entrants[static_cast<std::size_t>(node.seat_a)],
+						bracket.entrants[static_cast<std::size_t>(node.seat_b)],
+						sim_seed,
+						bracket.locked_modifiers);
+					record_match_result(bracket, node.seat_a, node.seat_b, sim_out);
+					node.winner_seat = (sim_out > 0)
+						? node.seat_a
+						: ((sim_out < 0) ? node.seat_b : -2);
+					node.completed = true;
+				}
+			}
+
+			recompute_omw(bracket);
+			save.best_tournament_round = std::max(save.best_tournament_round, round_idx + 1);
+			++bracket.current_round;
+
+			if (bracket.current_round >= bracket.total_rounds)
+			{
+				bracket.finished = true;
+				const std::vector<TournamentStanding> standings = compute_tournament_standings(bracket);
+				const bool player_first = !standings.empty() && standings.front().is_player;
+				bracket.won = player_first;
+				if (player_first)
+				{
+					++save.swiss_leagues_won;
+					++save.tournaments_won;
+					if (!bracket.locked_modifiers.empty())
+					{
+						++save.modifier_cups_won;
+					}
+					summary.tournament_won_now = true;
+					summary.currency_earned += 150;
+					save.currency += 150;
+					award_reward_booster(save, pack, summary);
+				}
+			}
+			else
+			{
+				append_swiss_round_pairings(bracket, bracket.current_round);
+			}
+			return summary;
+		}
+
+		// Knockout 8 / Daily Cup / Weekly Cup (QF -> SF -> F).
+		if (outcome == 0)
+		{
+			++save.draws;
+			// Knockout draws replay the match cleanly without eliminating.
+			return summary;
+		}
+
+		const int player_outcome = outcome;
+		for (BracketMatchNode& node : bracket.bracket_matches)
+		{
+			if (node.round_index != round_idx || node.completed)
+			{
+				continue;
+			}
+			if (node.is_player_match)
+			{
+				const int seat_out = (node.seat_a == 0) ? player_outcome : -player_outcome;
+				record_match_result(bracket, node.seat_a, node.seat_b, seat_out);
+				node.winner_seat = (seat_out >= 0) ? node.seat_a : node.seat_b;
+				node.completed = true;
+				propagate_knockout_winner(bracket, node.match_index, node.winner_seat);
+			}
+			else if (node.seat_a >= 0 && node.seat_b >= 0)
+			{
+				const std::uint64_t sim_seed = bracket.seed ^
+					(static_cast<std::uint64_t>(node.match_index + 1) * 0xbf58476d1ce4e5b9ULL);
+				int sim_out = simulate_ai_match(
+					pack,
+					catalog,
+					bracket.entrants[static_cast<std::size_t>(node.seat_a)],
+					bracket.entrants[static_cast<std::size_t>(node.seat_b)],
+					sim_seed,
+					bracket.locked_modifiers);
+				if (sim_out == 0)
+				{
+					sim_out = ((sim_seed & 1ULL) == 0ULL) ? 1 : -1;
+				}
+				record_match_result(bracket, node.seat_a, node.seat_b, sim_out);
+				node.winner_seat = (sim_out > 0) ? node.seat_a : node.seat_b;
+				node.completed = true;
+				propagate_knockout_winner(bracket, node.match_index, node.winner_seat);
+			}
+		}
+
+		if (player_outcome < 0)
+		{
+			++save.losses;
+			save.current_win_streak = 0;
+
+			// Finish simulating remaining bracket rounds so the tree displays a champion.
+			for (int future_r = round_idx + 1; future_r < bracket.total_rounds; ++future_r)
+			{
+				for (BracketMatchNode& node : bracket.bracket_matches)
+				{
+					if (node.round_index != future_r || node.completed ||
+						node.seat_a < 0 || node.seat_b < 0)
+					{
+						continue;
+					}
+					const std::uint64_t sim_seed = bracket.seed ^
+						(static_cast<std::uint64_t>(node.match_index + 1) * 0x94d049bb133111ebULL);
+					int sim_out = simulate_ai_match(
+						pack,
+						catalog,
+						bracket.entrants[static_cast<std::size_t>(node.seat_a)],
+						bracket.entrants[static_cast<std::size_t>(node.seat_b)],
+						sim_seed,
+						bracket.locked_modifiers);
+					if (sim_out == 0)
+					{
+						sim_out = ((sim_seed & 1ULL) == 0ULL) ? 1 : -1;
+					}
+					record_match_result(bracket, node.seat_a, node.seat_b, sim_out);
+					node.winner_seat = (sim_out > 0) ? node.seat_a : node.seat_b;
+					node.completed = true;
+					propagate_knockout_winner(bracket, node.match_index, node.winner_seat);
+				}
+			}
+
+			recompute_omw(bracket);
+			bracket.finished = true;
+			bracket.won = false;
+			bracket.challenge_score = compute_challenge_cup_score(bracket, 0);
+			if (bracket.format == TournamentFormat::daily_cup)
+			{
+				save.daily_cup_best_score = std::max(
+					save.daily_cup_best_score, bracket.challenge_score);
+			}
+			return summary;
+		}
+
+		// Player won this knockout round!
 		++save.wins;
 		++save.current_win_streak;
 		save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
 
-		const TournamentMatchup& matchup =
-			bracket.rounds[static_cast<std::size_t>(bracket.current_round)];
-		summary.currency_earned = std::max(0, matchup.reward_currency);
-		save.currency += summary.currency_earned;
+		const int reward = knockout_round_reward(bracket.format, round_idx);
+		summary.currency_earned = reward;
+		save.currency += reward;
+		save.best_tournament_round = std::max(save.best_tournament_round, round_idx + 1);
 
-		const int completed_round_num = bracket.current_round + 1;
-		save.best_tournament_round = std::max(save.best_tournament_round, completed_round_num);
-
+		recompute_omw(bracket);
 		++bracket.current_round;
-		if (static_cast<std::size_t>(bracket.current_round) >= bracket.rounds.size())
+
+		if (bracket.current_round >= bracket.total_rounds)
 		{
 			bracket.finished = true;
 			bracket.won = true;
 			++save.tournaments_won;
+			if (!bracket.locked_modifiers.empty())
+			{
+				++save.modifier_cups_won;
+			}
 			summary.tournament_won_now = true;
-
-			// Award highest unlocked booster (or first available booster).
-			const BoosterDef* reward_booster = nullptr;
-			for (const BoosterDef& booster : pack.boosters)
+			bracket.challenge_score = compute_challenge_cup_score(
+				bracket, std::max(0, telemetry.final_player_life));
+			if (bracket.format == TournamentFormat::daily_cup)
 			{
-				if (is_booster_unlocked(save, pack, booster))
-				{
-					reward_booster = &booster;
-				}
+				save.completed_daily_seed = bracket.challenge_seed;
+				save.daily_cup_best_score = std::max(
+					save.daily_cup_best_score, bracket.challenge_score);
 			}
-			if (reward_booster == nullptr && !pack.boosters.empty())
+			else if (bracket.format == TournamentFormat::weekly_cup)
 			{
-				reward_booster = &pack.boosters.front();
+				save.completed_weekly_seed = bracket.challenge_seed;
 			}
-			if (reward_booster != nullptr)
-			{
-				save.pending_bonus_boosters.push_back(reward_booster->id);
-				summary.bonus_booster_id = reward_booster->id;
-			}
+			award_reward_booster(save, pack, summary);
+			return summary;
 		}
 
+		// Queue player's next matchup using the actual simulated winner of the paired branch.
+		for (const BracketMatchNode& node : bracket.bracket_matches)
+		{
+			if (node.round_index == bracket.current_round && node.is_player_match)
+			{
+				const int opp_seat = (node.seat_a == 0) ? node.seat_b : node.seat_a;
+				if (opp_seat >= 0 &&
+					static_cast<std::size_t>(opp_seat) < bracket.entrants.size())
+				{
+					bracket.rounds.push_back(matchup_from_entrant(
+						bracket.entrants[static_cast<std::size_t>(opp_seat)],
+						bracket.current_round,
+						knockout_round_reward(bracket.format, bracket.current_round),
+						bracket.current_round == bracket.total_rounds - 1));
+				}
+				break;
+			}
+		}
 		return summary;
+	}
+
+	std::vector<TournamentStanding> compute_tournament_standings(
+		const TournamentBracket& bracket)
+	{
+		std::vector<TournamentStanding> standings;
+		standings.reserve(bracket.entrants.size());
+		for (const TournamentEntrant& e : bracket.entrants)
+		{
+			TournamentStanding s;
+			s.seat = e.seat;
+			s.name = e.name;
+			s.is_player = e.is_player;
+			s.match_points = e.match_points;
+			s.wins = e.match_wins;
+			s.draws = e.match_draws;
+			s.losses = e.match_losses;
+			s.omw_pct = e.omw_pct;
+			standings.push_back(std::move(s));
+		}
+		std::sort(
+			standings.begin(),
+			standings.end(),
+			[](const TournamentStanding& a, const TournamentStanding& b)
+			{
+				if (a.match_points != b.match_points) return a.match_points > b.match_points;
+				if (a.omw_pct != b.omw_pct) return a.omw_pct > b.omw_pct;
+				if (a.wins != b.wins) return a.wins > b.wins;
+				return a.seat < b.seat;
+			});
+		for (std::size_t i = 0; i < standings.size(); ++i)
+		{
+			standings[i].rank = static_cast<int>(i) + 1;
+		}
+		return standings;
+	}
+
+	const TournamentEntrant* find_tournament_entrant(
+		const TournamentBracket& bracket,
+		int seat) noexcept
+	{
+		for (const TournamentEntrant& e : bracket.entrants)
+		{
+			if (e.seat == seat)
+			{
+				return &e;
+			}
+		}
+		return nullptr;
+	}
+
+	EntrantScoutReport scout_tournament_entrant(
+		const PackData& pack,
+		const TournamentEntrant& entrant)
+	{
+		EntrantScoutReport report;
+		report.ai_tier = entrant.ai_tier;
+		const DeckDef* deck = find_deck(pack, entrant.deck_id);
+		if (deck == nullptr)
+		{
+			return report;
+		}
+		CustomDeck tmp;
+		tmp.name = deck->name;
+		tmp.entries = deck->entries;
+		report.stats = compute_deck_stats(tmp, pack);
+
+		std::vector<const rules::CardDef*> non_lands;
+		for (const DeckEntry& entry : deck->entries)
+		{
+			if (entry.count <= 0) continue;
+			const rules::CardDef* card = find_card(pack, entry.card_id);
+			if (card == nullptr || card->type == rules::CardType::land || card->is_token)
+			{
+				continue;
+			}
+			if (std::find(non_lands.begin(), non_lands.end(), card) == non_lands.end())
+			{
+				non_lands.push_back(card);
+			}
+		}
+		std::sort(
+			non_lands.begin(),
+			non_lands.end(),
+			[](const rules::CardDef* a, const rules::CardDef* b)
+			{
+				const int ra = static_cast<int>(a->rarity);
+				const int rb = static_cast<int>(b->rarity);
+				if (ra != rb) return ra > rb;
+				const int mva = a->cost.total();
+				const int mvb = b->cost.total();
+				if (mva != mvb) return mva > mvb;
+				return a->id < b->id;
+			});
+		const std::size_t take = std::min<std::size_t>(3, non_lands.size());
+		for (std::size_t i = 0; i < take; ++i)
+		{
+			report.signature_card_ids.push_back(non_lands[i]->id);
+		}
+		return report;
+	}
+
+	int compute_challenge_cup_score(
+		const TournamentBracket& bracket,
+		int remaining_life_bonus) noexcept
+	{
+		int wins = 0;
+		if (!bracket.entrants.empty() && bracket.entrants.front().is_player)
+		{
+			wins = bracket.entrants.front().match_wins;
+		}
+		else
+		{
+			wins = bracket.current_round;
+		}
+		int score = wins * 250;
+		if (bracket.won)
+		{
+			score += 500;
+		}
+		score += bracket.locked_modifiers.count() * 100;
+		score += std::max(0, remaining_life_bonus) * 5;
+		return score;
 	}
 }

@@ -46,10 +46,13 @@ namespace manaclub::game
 		{
 			return TargetingMode::trigger_target;
 		}
-		if (rules::needs_forced_sacrifice(match) &&
-			match.pending_sacrifice->player == player)
+		if (rules::needs_forced_sacrifice(match))
 		{
-			return TargetingMode::forced_sacrifice;
+			if (const rules::PendingSacrifice* sac = match.pending_sacrifice();
+				sac != nullptr && sac->player == player)
+			{
+				return TargetingMode::forced_sacrifice;
+			}
 		}
 		if (this->state_.active)
 		{
@@ -79,13 +82,13 @@ namespace manaclub::game
 		const rules::MatchState& match,
 		int player) const noexcept
 	{
+		const rules::PendingSacrifice* sac = match.pending_sacrifice();
+		const rules::PendingLandFetch* fetch = match.pending_land_fetch();
 		return this->state_.active ||
 			(rules::needs_trigger_target(match) &&
 				match.pending_triggers.front().controller == player) ||
-			(rules::needs_forced_sacrifice(match) &&
-				match.pending_sacrifice->player == player) ||
-			(rules::needs_land_fetch(match) &&
-				match.pending_land_fetch->player == player);
+			(rules::needs_forced_sacrifice(match) && sac != nullptr && sac->player == player) ||
+			(rules::needs_land_fetch(match) && fetch != nullptr && fetch->player == player);
 	}
 
 	bool DuelTargetFlow::awaits_modal_overlay() const noexcept
@@ -257,8 +260,10 @@ namespace manaclub::game
 		}
 		if (mode == TargetingMode::forced_sacrifice)
 		{
+			const rules::PendingSacrifice* sac = match.pending_sacrifice();
+			const int rem = sac != nullptr ? sac->remaining : 0;
 			return TargetPromptInfo{
-				"SACRIFICE " + std::to_string(match.pending_sacrifice->remaining) +
+				"SACRIFICE " + std::to_string(rem) +
 					" - tap your creature",
 				true,
 				false,
@@ -523,6 +528,11 @@ namespace manaclub::game
 				p->summoning_sick != first->summoning_sick ||
 				p->damage != first->damage ||
 				p->plus_one_counters != first->plus_one_counters ||
+				p->minus_one_counters != first->minus_one_counters ||
+				p->shield_counters != first->shield_counters ||
+				p->keyword_counters != first->keyword_counters ||
+				p->stun_counters != first->stun_counters ||
+				p->charge_counters != first->charge_counters ||
 				p->temp_power != first->temp_power ||
 				p->temp_toughness != first->temp_toughness ||
 				p->dealt_deathtouch_damage != first->dealt_deathtouch_damage ||
@@ -1422,16 +1432,18 @@ namespace manaclub::game
 		const DuelLayoutRects& layout,
 		const std::vector<BoardSlotHit>& opp_slots,
 		const std::vector<BoardSlotHit>& plr_slots,
-		const std::vector<rules::Target>& legal)
+		const std::vector<rules::Target>& legal,
+		int player)
 	{
+		const int opp = 1 - player;
 		if (contains(layout.opp_life_rect, pos))
 		{
-			const rules::Target cand{ rules::TargetKind::player, 1 };
+			const rules::Target cand{ rules::TargetKind::player, opp };
 			if (contains_target(legal, cand)) return cand;
 		}
 		if (contains(layout.player_life_rect, pos))
 		{
-			const rules::Target cand{ rules::TargetKind::player, 0 };
+			const rules::Target cand{ rules::TargetKind::player, player };
 			if (contains_target(legal, cand)) return cand;
 		}
 		for (const BoardSlotHit& slot : opp_slots)

@@ -14,6 +14,9 @@ namespace manaclub::game
 		this->particles_.clear();
 		this->card_flights_.clear();
 		this->clash_rings_.clear();
+		this->saga_flips_.clear();
+		this->exile_implosions_.clear();
+		this->counter_shatters_.clear();
 		this->banner_text_.clear();
 		this->banner_timer_ = 0.0f;
 		this->shake_timer_ = 0.0f;
@@ -27,6 +30,9 @@ namespace manaclub::game
 		{
 			this->card_flights_.clear();
 			this->clash_rings_.clear();
+			this->saga_flips_.clear();
+			this->exile_implosions_.clear();
+			this->counter_shatters_.clear();
 			this->shake_timer_ = 0.0f;
 			this->shake_intensity_ = 0.0f;
 		}
@@ -49,12 +55,43 @@ namespace manaclub::game
 		};
 
 		decay_vec(this->lunges_);
-		decay_vec(this->projectiles_);
+		for (std::size_t i = this->projectiles_.size(); i > 0; --i)
+		{
+			DuelProjectile& pr = this->projectiles_[i - 1];
+			if (pr.delay > 0.0f)
+			{
+				pr.delay = std::max(0.0f, pr.delay - dt);
+				continue;
+			}
+			pr.timer -= dt;
+			if (pr.timer <= 0.0f)
+			{
+				this->projectiles_.erase(this->projectiles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+			}
+		}
 		decay_vec(this->floating_texts_);
 		if (!reduce_motion)
 		{
 			decay_vec(this->card_flights_);
 			decay_vec(this->clash_rings_);
+			decay_vec(this->exile_implosions_);
+			decay_vec(this->counter_shatters_);
+			for (std::size_t i = this->saga_flips_.size(); i > 0; --i)
+			{
+				SagaFlipFx& sf = this->saga_flips_[i - 1];
+				sf.timer -= dt;
+				if (sf.timer <= 0.0f)
+				{
+					this->saga_flips_.erase(this->saga_flips_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					continue;
+				}
+				const float progress = 1.0f - std::clamp(sf.timer / std::max(0.01f, sf.duration), 0.0f, 1.0f);
+				if (progress >= 0.5f && !sf.burst_spawned)
+				{
+					sf.burst_spawned = true;
+					this->spawn_burst(sf.center, sf.sparkle_colour, 10, 48.0f);
+				}
+			}
 		}
 
 		for (std::size_t i = this->particles_.size(); i > 0; --i)
@@ -220,6 +257,179 @@ namespace manaclub::game
 		});
 	}
 
+	void DuelVfxState::spawn_combat_lunge(
+		int instance_id,
+		const labrador::Vector2F& from,
+		const labrador::Vector2F& to,
+		float distance,
+		float duration,
+		bool reduce_motion)
+	{
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration) ||
+			distance <= 0.0f || !std::isfinite(distance))
+		{
+			return;
+		}
+		const float dx = to.x - from.x;
+		const float dy = to.y - from.y;
+		const float len_sq = dx * dx + dy * dy;
+		if (!(len_sq > 0.01f) || !std::isfinite(len_sq))
+		{
+			return;
+		}
+		const float inv_len = 1.0f / std::sqrt(len_sq);
+		const float clamped_dist = std::min(distance, 24.0f);
+		this->trigger_lunge(
+			instance_id,
+			labrador::Vector2F(dx * inv_len * clamped_dist, dy * inv_len * clamped_dist),
+			duration);
+	}
+
+	void DuelVfxState::spawn_projectile_stream(
+		const labrador::Vector2F& from,
+		const labrador::Vector2F& to,
+		const labrador::Colour& colour,
+		int count,
+		float duration,
+		float size,
+		float stagger,
+		bool reduce_motion)
+	{
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration) ||
+			size <= 0.0f || !std::isfinite(size) || !std::isfinite(stagger))
+		{
+			return;
+		}
+		const int safe_count = std::clamp(count, 1, 6);
+		const float safe_stagger = std::clamp(stagger, 0.0f, 0.25f);
+		for (int i = 0; i < safe_count; ++i)
+		{
+			const float orb_size = (i == 0) ? size : std::max(3.0f, size - 0.8f);
+			this->projectiles_.push_back(DuelProjectile{
+				from,
+				to,
+				colour,
+				duration,
+				duration,
+				orb_size,
+				static_cast<float>(i) * safe_stagger,
+			});
+		}
+	}
+
+	void DuelVfxState::spawn_lifelink_stream(
+		const labrador::Vector2F& from,
+		const labrador::Vector2F& life_box_center,
+		const labrador::Colour& colour,
+		int count,
+		bool reduce_motion)
+	{
+		if (reduce_motion)
+		{
+			return;
+		}
+		this->spawn_projectile_stream(from, life_box_center, colour, count, 0.30f, 5.5f, 0.055f, false);
+		this->spawn_burst(from, colour, 5, 36.0f);
+	}
+
+	void DuelVfxState::spawn_damage_stream(
+		const labrador::Vector2F& from,
+		const labrador::Vector2F& target,
+		const labrador::Colour& colour,
+		int count,
+		bool reduce_motion)
+	{
+		if (reduce_motion)
+		{
+			return;
+		}
+		this->spawn_projectile_stream(from, target, colour, count, 0.24f, 6.0f, 0.045f, false);
+	}
+
+	void DuelVfxState::spawn_saga_flip(
+		const labrador::Vector2F& center,
+		std::string chapter_label,
+		const labrador::Colour& parchment_colour,
+		const labrador::Colour& sparkle_colour,
+		float duration,
+		bool reduce_motion)
+	{
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration))
+		{
+			return;
+		}
+		if (chapter_label.size() > 4)
+		{
+			chapter_label.resize(4);
+		}
+		this->saga_flips_.push_back(SagaFlipFx{
+			center,
+			std::move(chapter_label),
+			parchment_colour,
+			sparkle_colour,
+			duration,
+			duration,
+			false,
+		});
+	}
+
+	void DuelVfxState::spawn_exile_implosion(
+		const labrador::Vector2F& center,
+		float duration,
+		bool reduce_motion)
+	{
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration))
+		{
+			return;
+		}
+		this->exile_implosions_.push_back(ExileImplosionFx{
+			center,
+			labrador::Colour(176, 98, 240),
+			labrador::Colour(248, 208, 96),
+			duration,
+			duration,
+		});
+	}
+
+	void DuelVfxState::spawn_death_burst(
+		const labrador::Vector2F& center,
+		bool reduce_motion)
+	{
+		if (reduce_motion)
+		{
+			return;
+		}
+		// Ashen smoke ring + hotter ember core to visually separate death from exile.
+		this->spawn_burst(center, labrador::Colour(118, 114, 128), 8, 52.0f);
+		this->spawn_burst(center, labrador::Colour(226, 96, 56), 6, 38.0f);
+	}
+
+	void DuelVfxState::spawn_counter_shatter(
+		const labrador::Vector2F& center,
+		bool reduce_motion,
+		float duration)
+	{
+		// Always show readable COUNTERED feedback; suppress X shatter & shards under reduce_motion.
+		this->spawn_floating_text(
+			labrador::Vector2F(center.x, center.y - 6.0f),
+			"COUNTERED",
+			labrador::Colour(236, 92, 102),
+			0.88f);
+		if (reduce_motion || duration <= 0.0f || !std::isfinite(duration))
+		{
+			return;
+		}
+		this->counter_shatters_.push_back(CounterShatterFx{
+			center,
+			labrador::Colour(236, 72, 82),
+			labrador::Colour(72, 224, 240),
+			duration,
+			duration,
+		});
+		this->spawn_burst(center, labrador::Colour(236, 72, 82), 5, 62.0f);
+		this->spawn_burst(center, labrador::Colour(72, 224, 240), 5, 58.0f);
+	}
+
 	void DuelVfxState::show_phase_banner(
 		std::string text,
 		const labrador::Colour& colour,
@@ -283,7 +493,26 @@ namespace manaclub::game
 		{
 			for (const DuelProjectile& pr : this->projectiles_)
 			{
+				if (pr.delay > 0.0f)
+				{
+					continue;
+				}
 				const float t = 1.0f - std::clamp(pr.timer / std::max(0.01f, pr.duration), 0.0f, 1.0f);
+				// Subtle trailing specks for clear projectile stream readability.
+				for (int ghost = 2; ghost >= 1; --ghost)
+				{
+					const float gt = t - static_cast<float>(ghost) * 0.07f;
+					if (gt > 0.0f)
+					{
+						const float gx = pr.from.x + (pr.to.x - pr.from.x) * gt;
+						const float gy = pr.from.y + (pr.to.y - pr.from.y) * gt;
+						const float gs = std::max(2.0f, pr.size - static_cast<float>(ghost) * 1.4f);
+						const float g_alpha = (ghost == 1) ? 0.50f : 0.25f;
+						list.draw_rect(
+							labrador::RectangleF(gx - gs * 0.5f, gy - gs * 0.5f, gs, gs),
+							pr.colour.premultiplied(g_alpha));
+					}
+				}
 				const float x = pr.from.x + (pr.to.x - pr.from.x) * t;
 				const float y = pr.from.y + (pr.to.y - pr.from.y) * t;
 				const float hs = pr.size * 0.5f;
@@ -398,6 +627,166 @@ namespace manaclub::game
 					labrador::RectangleF(left + 2.0f, top + 2.0f, std::max(1.0f, w - 4.0f), band_h),
 					fl.colour.premultiplied(band_alpha * alpha));
 			}
+
+			// Two-stage Saga parchment chapter flip (width-squash -> unsquash + gold gleam).
+			for (const SagaFlipFx& sf : this->saga_flips_)
+			{
+				const float p = 1.0f - std::clamp(sf.timer / std::max(0.01f, sf.duration), 0.0f, 1.0f);
+				const float alpha = p > 0.80f ? (1.0f - (p - 0.80f) / 0.20f) : 1.0f;
+				const bool stage_two = (p >= 0.5f);
+				const float stage_u = stage_two ? ((p - 0.5f) / 0.5f) : (p / 0.5f);
+				const float scale_x = stage_two
+					? std::max(0.08f, 0.08f + stage_u * 0.92f)
+					: std::max(0.08f, 1.0f - stage_u * 0.92f);
+				constexpr float base_w = 22.0f;
+				constexpr float base_h = 28.0f;
+				const float w = std::max(2.0f, std::round(base_w * scale_x));
+				const float left = std::floor(sf.center.x - w * 0.5f);
+				const float top = std::floor(sf.center.y - base_h * 0.5f);
+
+				list.draw_rect(
+					labrador::RectangleF(left - 1.0f, top + 2.0f, w + 2.0f, base_h),
+					labrador::Colour::black.premultiplied(0.38f * alpha));
+				const labrador::Colour rim = stage_two ? sf.sparkle_colour : palette.border;
+				draw_panel(
+					list,
+					labrador::RectangleF(left, top, w, base_h),
+					rim.premultiplied(alpha),
+					sf.parchment_colour.premultiplied(alpha),
+					1.0f);
+
+				if (w >= 6.0f)
+				{
+					const labrador::Colour ink_bar = labrador::Colour(98, 76, 46).premultiplied(0.55f * alpha);
+					list.draw_rect(labrador::RectangleF(left + 2.0f, top + 5.0f, w - 4.0f, 1.5f), ink_bar);
+					list.draw_rect(labrador::RectangleF(left + 2.0f, top + base_h - 6.5f, w - 4.0f, 1.5f), ink_bar);
+				}
+				if (stage_two)
+				{
+					const float gleam = (1.0f - stage_u) * 0.58f;
+					if (gleam > 0.02f)
+					{
+						list.draw_rect(
+							labrador::RectangleF(left, top, w, base_h),
+							labrador::Colour::white.premultiplied(gleam));
+					}
+					// Crisp 4-corner sparkle ticks fanning briefly around the flipped card.
+					const float spread = 3.0f + stage_u * 8.0f;
+					const float tick_alpha = (1.0f - stage_u) * 0.90f;
+					const labrador::Colour sc = sf.sparkle_colour.premultiplied(tick_alpha);
+					const std::array<labrador::Vector2F, 4> corners = {{
+						labrador::Vector2F(sf.center.x - base_w * 0.5f - spread, sf.center.y - base_h * 0.5f - spread * 0.5f),
+						labrador::Vector2F(sf.center.x + base_w * 0.5f + spread, sf.center.y - base_h * 0.5f - spread * 0.5f),
+						labrador::Vector2F(sf.center.x - base_w * 0.5f - spread, sf.center.y + base_h * 0.5f + spread * 0.5f),
+						labrador::Vector2F(sf.center.x + base_w * 0.5f + spread, sf.center.y + base_h * 0.5f + spread * 0.5f),
+					}};
+					for (const labrador::Vector2F& c : corners)
+					{
+						list.draw_rect(labrador::RectangleF(std::floor(c.x - 1.0f), std::floor(c.y - 3.0f), 2.0f, 6.0f), sc);
+						list.draw_rect(labrador::RectangleF(std::floor(c.x - 3.0f), std::floor(c.y - 1.0f), 6.0f, 2.0f), sc);
+					}
+				}
+			}
+
+			// Inward violet/gold exile implosion + crisp vertical slice beam.
+			for (const ExileImplosionFx& ex : this->exile_implosions_)
+			{
+				const float p = 1.0f - std::clamp(ex.timer / std::max(0.01f, ex.duration), 0.0f, 1.0f);
+				if (p < 0.68f)
+				{
+					const float u = p / 0.68f;
+					const float radius = 21.0f * (1.0f - u * u);
+					const float alpha = 0.25f + 0.75f * (1.0f - u * 0.5f);
+					// Shrinking square outline ring.
+					const float hs = std::max(1.0f, std::round(radius));
+					const labrador::Colour ring_col = ex.violet_colour.premultiplied(alpha * 0.85f);
+					list.draw_rect(labrador::RectangleF(ex.center.x - hs, ex.center.y - hs, hs * 2.0f, 1.5f), ring_col);
+					list.draw_rect(labrador::RectangleF(ex.center.x - hs, ex.center.y + hs - 1.5f, hs * 2.0f, 1.5f), ring_col);
+					list.draw_rect(labrador::RectangleF(ex.center.x - hs, ex.center.y - hs, 1.5f, hs * 2.0f), ring_col);
+					list.draw_rect(labrador::RectangleF(ex.center.x + hs - 1.5f, ex.center.y - hs, 1.5f, hs * 2.0f), ring_col);
+
+					// 8 converging violet/gold rune shards.
+					for (int i = 0; i < 8; ++i)
+					{
+						const float angle = two_pi * (static_cast<float>(i) / 8.0f) + u * 0.65f;
+						const float sx = std::round(ex.center.x + std::cos(angle) * radius - 1.5f);
+						const float sy = std::round(ex.center.y + std::sin(angle) * radius - 1.5f);
+						const labrador::Colour col = ((i & 1) == 0 ? ex.violet_colour : ex.gold_colour).premultiplied(alpha);
+						list.draw_rect(labrador::RectangleF(sx, sy, 3.0f, 3.0f), col);
+					}
+				}
+				if (p >= 0.30f)
+				{
+					const float s = (p - 0.30f) / 0.70f;
+					const float beam_w = std::max(1.0f, std::round(std::sin(s * pi) * 7.0f));
+					const float beam_h = 44.0f * (0.4f + 0.6f * std::min(1.0f, s * 2.4f));
+					const float beam_alpha = 1.0f - s * s;
+					list.draw_rect(
+						labrador::RectangleF(ex.center.x - beam_w * 0.5f - 2.0f, ex.center.y - beam_h * 0.5f, beam_w + 4.0f, beam_h),
+						ex.violet_colour.premultiplied(0.50f * beam_alpha));
+					list.draw_rect(
+						labrador::RectangleF(ex.center.x - beam_w * 0.5f - 0.5f, ex.center.y - beam_h * 0.5f, beam_w + 1.0f, beam_h),
+						ex.gold_colour.premultiplied(0.80f * beam_alpha));
+					list.draw_rect(
+						labrador::RectangleF(ex.center.x - std::max(0.5f, beam_w * 0.25f), ex.center.y - beam_h * 0.45f, std::max(1.0f, beam_w * 0.5f), beam_h * 0.9f),
+						labrador::Colour::white.premultiplied(beam_alpha));
+				}
+			}
+
+			// Red-cyan chromatic X shatter on counterspell.
+			for (const CounterShatterFx& cs : this->counter_shatters_)
+			{
+				const float p = 1.0f - std::clamp(cs.timer / std::max(0.01f, cs.duration), 0.0f, 1.0f);
+				const float alpha = 1.0f - p * p;
+				const float arm = 12.0f + p * 9.0f;
+				const float half_t = std::max(0.8f, 2.2f * (1.0f - p * 0.65f));
+				const float split = 1.5f + p * 4.0f;
+
+				auto draw_slash = [&](float sign_y, float shift_x, const labrador::Colour& col)
+				{
+					const float cx = cs.center.x + shift_x;
+					const float cy = cs.center.y;
+					// Rotated convex rectangle along (+1, sign_y) diagonal.
+					constexpr float inv_rt2 = 0.70710678f;
+					const float dx = arm * inv_rt2;
+					const float dy = arm * inv_rt2 * sign_y;
+					const float nx = -sign_y * half_t * inv_rt2;
+					const float ny = half_t * inv_rt2;
+					const std::array<labrador::Vector2F, 4> quad = {{
+						labrador::Vector2F(cx - dx + nx, cy - dy + ny),
+						labrador::Vector2F(cx + dx + nx, cy + dy + ny),
+						labrador::Vector2F(cx + dx - nx, cy + dy - ny),
+						labrador::Vector2F(cx - dx - nx, cy - dy - ny),
+					}};
+					list.draw_polygon(quad, col);
+				};
+
+				draw_slash(1.0f, -split, cs.red_colour.premultiplied(alpha));
+				draw_slash(-1.0f, -split, cs.red_colour.premultiplied(alpha * 0.9f));
+				draw_slash(1.0f, split, cs.cyan_colour.premultiplied(alpha * 0.9f));
+				draw_slash(-1.0f, split, cs.cyan_colour.premultiplied(alpha));
+
+				if (p < 0.25f)
+				{
+					const float fa = (1.0f - p / 0.25f) * 0.85f;
+					const std::array<labrador::Vector2F, 4> core = {{
+						labrador::Vector2F(cs.center.x, cs.center.y - 6.0f),
+						labrador::Vector2F(cs.center.x + 6.0f, cs.center.y),
+						labrador::Vector2F(cs.center.x, cs.center.y + 6.0f),
+						labrador::Vector2F(cs.center.x - 6.0f, cs.center.y),
+					}};
+					list.draw_polygon(core, labrador::Colour::white.premultiplied(fa));
+				}
+
+				// 4 corner pixel shards separating diagonally.
+				const float shard_d = 6.0f + p * 16.0f;
+				const labrador::Colour s_red = cs.red_colour.premultiplied(alpha * 0.85f);
+				const labrador::Colour s_cyan = cs.cyan_colour.premultiplied(alpha * 0.85f);
+				list.draw_rect(labrador::RectangleF(cs.center.x - shard_d - 2.0f, cs.center.y - shard_d - 2.0f, 3.0f, 3.0f), s_red);
+				list.draw_rect(labrador::RectangleF(cs.center.x + shard_d - 1.0f, cs.center.y - shard_d - 2.0f, 3.0f, 3.0f), s_cyan);
+				list.draw_rect(labrador::RectangleF(cs.center.x - shard_d - 2.0f, cs.center.y + shard_d - 1.0f, 3.0f, 3.0f), s_cyan);
+				list.draw_rect(labrador::RectangleF(cs.center.x + shard_d - 1.0f, cs.center.y + shard_d - 1.0f, 3.0f, 3.0f), s_red);
+			}
 		}
 
 		for (const FloatingTextPop& ft : this->floating_texts_)
@@ -457,6 +846,24 @@ namespace manaclub::game
 					card_rect,
 					fl.label,
 					palette.text.premultiplied(alpha));
+			}
+
+			for (const SagaFlipFx& sf : this->saga_flips_)
+			{
+				if (sf.chapter_label.empty())
+				{
+					continue;
+				}
+				const float p = 1.0f - std::clamp(sf.timer / std::max(0.01f, sf.duration), 0.0f, 1.0f);
+				if (p < 0.68f)
+				{
+					continue;
+				}
+				const float alpha = p > 0.80f ? (1.0f - (p - 0.80f) / 0.20f) : 1.0f;
+				const labrador::RectangleF box(sf.center.x - 10.0f, sf.center.y - 7.0f, 20.0f, 14.0f);
+				draw_centered_text(
+					list, resources, small_font, box, sf.chapter_label,
+					labrador::Colour(46, 34, 18).premultiplied(alpha));
 			}
 		}
 

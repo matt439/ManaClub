@@ -78,6 +78,74 @@ namespace manaclub::rules
 		rare,
 	};
 
+	struct ManaColorFlags
+	{
+		std::uint8_t bits = 0;
+
+		static constexpr std::uint8_t mask(ManaColor color) noexcept
+		{
+			return static_cast<std::uint8_t>(std::uint8_t{ 1 } << static_cast<unsigned>(color));
+		}
+
+		constexpr void add(ManaColor color) noexcept
+		{
+			this->bits = static_cast<std::uint8_t>(this->bits | mask(color));
+		}
+
+		constexpr void remove(ManaColor color) noexcept
+		{
+			this->bits = static_cast<std::uint8_t>(this->bits & ~mask(color));
+		}
+
+		constexpr void clear() noexcept
+		{
+			this->bits = 0;
+		}
+
+		constexpr bool has(ManaColor color) const noexcept
+		{
+			return (this->bits & mask(color)) != 0;
+		}
+
+		constexpr bool empty() const noexcept
+		{
+			return this->bits == 0;
+		}
+
+		constexpr int count() const noexcept
+		{
+			int n = 0;
+			std::uint8_t b = this->bits;
+			while (b != 0)
+			{
+				n += static_cast<int>(b & std::uint8_t{ 1 });
+				b >>= 1;
+			}
+			return n;
+		}
+
+		bool operator==(const ManaColorFlags& other) const = default;
+	};
+
+	enum class ReplacementKind : std::uint8_t
+	{
+		none,
+		enters_with_plus_counters,
+		exile_instead_of_graveyard,
+		prevent_next_damage,
+		double_tokens,
+	};
+
+	struct ReplacementDef
+	{
+		ReplacementKind kind = ReplacementKind::none;
+		int amount = 0;
+		bool controller_only = true;
+		bool self_only = true;
+
+		bool operator==(const ReplacementDef& other) const = default;
+	};
+
 	enum class TriggerEvent : std::uint8_t
 	{
 		when_enters,
@@ -93,6 +161,9 @@ namespace manaclub::rules
 		when_other_creature_enters,
 		when_blocks,
 		when_becomes_blocked,
+		when_cast_self,
+		when_cast_creature,
+		when_leaves_battlefield,
 	};
 
 	enum class EffectTarget : std::uint8_t
@@ -134,6 +205,12 @@ namespace manaclub::rules
 		drain_life,
 		fetch_basic_land,
 		create_token_copy,
+		prevent_combat_damage,
+		add_shield_counters,
+		add_minus_counters,
+		add_keyword_counter,
+		add_stun_counters,
+		add_charge_counters,
 	};
 
 	enum class StaticBuffScope : std::uint8_t
@@ -192,6 +269,8 @@ namespace manaclub::rules
 		bool haste = false;
 		bool sacrifice_at_end_step = false;
 		KeywordFlags grants_keywords{};
+
+		bool operator==(const SpellEffect& other) const = default;
 	};
 
 	struct ModalOption
@@ -217,6 +296,9 @@ namespace manaclub::rules
 		int toughness_delta = 0;
 		KeywordFlags keywords{};
 		int ward_delta = 0;
+		ManaColorFlags protection_colors{};
+
+		bool operator==(const StaticBuffDef& other) const = default;
 	};
 
 	struct CostModifierDef
@@ -248,6 +330,7 @@ namespace manaclub::rules
 		bool once_per_turn = false;
 		SpellEffect effect;
 		std::vector<SpellEffect> effects;
+		int charge_cost = 0;
 	};
 
 	struct TriggerDef
@@ -255,6 +338,8 @@ namespace manaclub::rules
 		TriggerEvent event = TriggerEvent::when_enters;
 		SpellEffect effect;
 		std::vector<SpellEffect> effects;
+
+		bool operator==(const TriggerDef& other) const = default;
 	};
 
 	struct CardDef
@@ -299,6 +384,9 @@ namespace manaclub::rules
 		int grants_ward_cost = 0;
 		std::vector<CostModifierDef> cost_modifiers;
 		std::vector<StaticRuleDef> static_rules;
+		ManaColorFlags protection_colors{};
+		ManaColorFlags grants_protection_colors{};
+		std::vector<ReplacementDef> replacements;
 	};
 
 	struct ManaColorList
@@ -397,6 +485,10 @@ namespace manaclub::rules
 
 	bool card_produces_color(const CardDef& def, ManaColor color) noexcept;
 	ManaColorList card_mana_colors(const CardDef& def) noexcept;
+	ManaColorFlags card_color_flags(const CardDef& def) noexcept;
+	bool source_matches_protection(
+		ManaColorFlags target_protection,
+		const CardDef* source_def) noexcept;
 
 	std::string_view to_string(CardType type) noexcept;
 	std::string_view to_string(CardRarity rarity) noexcept;
@@ -408,6 +500,7 @@ namespace manaclub::rules
 	std::string_view to_string(CostModifierScope scope) noexcept;
 	std::string_view to_string(PermanentScope scope) noexcept;
 	std::string_view to_string(AdditionalCostKind kind) noexcept;
+	std::string_view to_string(ReplacementKind kind) noexcept;
 
 	CardType parse_card_type(std::string_view text);
 	CardRarity parse_card_rarity(std::string_view text);
@@ -419,4 +512,5 @@ namespace manaclub::rules
 	CostModifierScope parse_cost_modifier_scope(std::string_view text);
 	PermanentScope parse_permanent_scope(std::string_view text);
 	AdditionalCostKind parse_additional_cost_kind(std::string_view text);
+	ReplacementKind parse_replacement_kind(std::string_view text);
 }

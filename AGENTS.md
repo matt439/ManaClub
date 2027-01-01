@@ -20,9 +20,11 @@ This repository is intended to be **public-safe**.
 - Never add third-party franchise names, characters, lore, art, audio, or
   trademarked pack IDs to any tracked file in `ManaClub`.
 - The only built-in content pack in this repo is the original `content/packs/demo/`
-  (180 cards [176 collectible, 4 tokens], 25 decks, 6 clubs / 16 NPCs, 9 boosters,
-  29 verified puzzles, 5 quests, 5 bounties, 5 achievements, 1 rival arc / 3
-  stages, 11 cosmetics, 1 singleton cube).
+  (192 cards [188 collectible, 4 tokens], 37 decks, 6 clubs / 18 NPCs [16
+  regular + 2 secret challengers, 13 `ClubProp` lore props, 1 Champion
+  `EmblemDef`], 9 boosters, 32 verified puzzles [29 lethal, 3 survive], 5
+  quests, 5 bounties, 5 achievements, 1 rival arc / 3 stages, 11 cosmetics, 1
+  singleton cube).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,
@@ -42,7 +44,7 @@ rules/ (ManaClubRules)         — zero engine deps (labrador_settings only); in
   ▲
 world/ (ManaClubWorld)         — links ManaClubRules, zero engine deps
   ▲
-game/  (ManaClubPackLoader)    — json_codec.h, pack_loader, save_io v8, resume_io v3 (split TUs)
+game/  (ManaClubPackLoader)    — json_codec.h, pack_loader, save_io v9, resume_io v4 (split TUs)
   ▲
 game/  (ManaClubCore)          — SessionModel, desktop_prefs (prefs.json), audio, assets, UI input/theme,
                                  card_renderer, duel_layout/hud/modals/target_flow, overworld, VFX
@@ -92,9 +94,11 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   with `tRNS` for transparency), not `.dds`/S3TC.** Generate/verify demo assets
   with `python -m tools.demo_assets` (`--verify-only`).
 - **Use `truetype_font` load-time baking** (`.ttf` + `.json`), not BC2 `.spritefont`.
-- **Strict CSP in `game/web/`:** keep styles and scripts in external
-  `shell.css` / `shell.js` with zero inline scripts, inline styles, or inline
-  event handlers; keep `#mc-modal-textarea` `maxlength="8192"` aligned with
+- **Strict CSP & ARIA accessibility in `game/web/`:** keep styles and scripts
+  in external `shell.css` / `shell.js` with zero inline scripts, inline styles,
+  or inline event handlers; preserve `#mc-aria-polite` / `#mc-aria-assertive`
+  live regions (`window.ManaClubBridge.announce`), the `#mc-modal` keyboard
+  focus trap, and `#mc-modal-textarea` `maxlength="8192"` aligned with
   `world::max_deck_code_length`.
 - **No reliance on mobile soft keyboards** — use on-screen letter pickers,
   preset names, or the DOM paste modal (`platform_transfer.*`).
@@ -102,7 +106,7 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   user gesture in browser builds, handle Safari `interrupted` recovery, and
   respect split `sfx_muted`/`music_muted` and transient `set_focus_muted(bool)`.
 - **Persistence files** in `<user_save_directory("ManaClub")>`: `save_<pack_id>.json`
-  (schema v8 + `.bak`), `resume_<pack_id>.json` (schema v3 + `.bak`),
+  (schema v9 + `.bak`), `resume_<pack_id>.json` (schema v4 + `.bak`),
   `active_pack.json`, and `prefs.json` + `.bak` (`game/desktop_prefs.*`).
 
 ## Build, test, and validate

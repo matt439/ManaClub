@@ -2,9 +2,11 @@
 
 This guide walks through creating, validating, balancing, and optionally
 illustrating a brand-new ManaClub content pack from scratch. For the complete
-field-by-field reference (including v3.5+ card mechanics, `cosmetics`,
-`limited_cubes`, per-club `room`/`room_bgm`/`duel_bgm`, `achievements.json`,
-`bounties.json`, `quests.json`, `rivals.json`, and `puzzles.json`), see
+field-by-field reference (including v4.0 card mechanics, `replacements`,
+`protection_colors`, v4.0 counters, combinable `ModifierFlags`, `EmblemDef`,
+`cosmetics`, `limited_cubes`, per-club `room`/`props`/`master_modifier`/BGM,
+secret NPC `unlock_condition`/`rule_overrides`, `achievements.json`,
+`bounties.json`, `quests.json`, `rivals.json`, and survival `puzzles.json`), see
 [docs/pack-schema.md](pack-schema.md).
 
 ## 1. Where to place your pack
@@ -168,8 +170,14 @@ and obey `max_copies_per_card` on every non-basic card (basic lands with
 
 Define at least one club and one NPC referencing a valid deck ID from
 `decks.json`. Clubs can optionally customize their walkable `room` (theme/tile
-overrides + 8×9 ASCII grid), `room_bgm`, `duel_bgm`, and `modifier`; NPCs can
-optionally add `dialogue_variants` and `duel_bgm`.
+overrides + 8×9 ASCII grid), inspectable lore `props` (`bookshelf`,
+`chalkboard`, `brazier`, `banner`, `trophy_case`, `desk`, `plant`, `sign`),
+`room_bgm`, `duel_bgm`, `modifier`/`modifiers`, and
+`master_modifier`/`master_modifiers`. NPCs can optionally add
+`dialogue_variants`, `post_defeat_greeting`, `ambient_lines`,
+`unlock_condition` (secret challengers), `rule_overrides` (asymmetric
+emblems/starting life/hand size), `secret_slot`, `master_deck_id`,
+`master_ai_tier`, and `duel_bgm`.
 
 ```json
 {
@@ -348,7 +356,7 @@ out/build/x64-debug-packs/game/ManaClub.exe
 
 Use **`PackSelectState`** (accessible from `Title` and `Settings`) to switch
 and rescan packs at runtime (selection persists in `active_pack.json`, and each
-pack keeps isolated `save_<pack_id>.json` and `resume_<pack_id>.json` files).
-Press **`F5`** on desktop to transactionally hot-reload the active pack while
-iterating on JSON, PNG, or Ogg files. `ManaClubPackLoaderTests` automatically
-validates every pack under `MANACLUB_EXTRA_PACKS_DIR`.
+pack keeps isolated `save_<pack_id>.json` [v9] and `resume_<pack_id>.json` [v4]
+files). Press **`F5`** on desktop to transactionally hot-reload the active pack
+while iterating on JSON, PNG, or Ogg files. `ManaClubPackLoaderTests`
+automatically validates every pack under `MANACLUB_EXTRA_PACKS_DIR`.

@@ -28,6 +28,7 @@ namespace manaclub::game
 		float timer = 0.0f;
 		float duration = 0.26f;
 		float size = 6.0f;
+		float delay = 0.0f;
 	};
 
 	struct FloatingTextPop
@@ -72,8 +73,38 @@ namespace manaclub::game
 		float end_radius = 26.0f;
 	};
 
+	struct SagaFlipFx
+	{
+		labrador::Vector2F center{};
+		std::string chapter_label;
+		labrador::Colour parchment_colour = labrador::Colour(238, 226, 192);
+		labrador::Colour sparkle_colour = labrador::Colour(248, 210, 92);
+		float timer = 0.0f;
+		float duration = 0.44f;
+		bool burst_spawned = false;
+	};
+
+	struct ExileImplosionFx
+	{
+		labrador::Vector2F center{};
+		labrador::Colour violet_colour = labrador::Colour(176, 98, 240);
+		labrador::Colour gold_colour = labrador::Colour(248, 208, 96);
+		float timer = 0.0f;
+		float duration = 0.36f;
+	};
+
+	struct CounterShatterFx
+	{
+		labrador::Vector2F center{};
+		labrador::Colour red_colour = labrador::Colour(236, 72, 82);
+		labrador::Colour cyan_colour = labrador::Colour(72, 224, 240);
+		float timer = 0.0f;
+		float duration = 0.38f;
+	};
+
 	// Lightweight visual-effects state for duels: attack lunges, projectiles,
-	// mini-card flight arcs, combat clash rings, floating damage/status tags,
+	// mini-card flight arcs, combat clash rings, Saga parchment chapter flips,
+	// exile implosions, counterspell X shatters, floating damage/status tags,
 	// pixel particle bursts, phase banner, and damped screen shake
 	// (automatically suppressed when reduce_motion is true).
 	class DuelVfxState
@@ -114,6 +145,52 @@ namespace manaclub::game
 			float duration = 0.24f,
 			float end_radius = 26.0f,
 			bool reduce_motion = false);
+		void spawn_combat_lunge(
+			int instance_id,
+			const labrador::Vector2F& from,
+			const labrador::Vector2F& to,
+			float distance = 12.0f,
+			float duration = 0.22f,
+			bool reduce_motion = false);
+		void spawn_projectile_stream(
+			const labrador::Vector2F& from,
+			const labrador::Vector2F& to,
+			const labrador::Colour& colour,
+			int count = 3,
+			float duration = 0.26f,
+			float size = 5.0f,
+			float stagger = 0.055f,
+			bool reduce_motion = false);
+		void spawn_lifelink_stream(
+			const labrador::Vector2F& from,
+			const labrador::Vector2F& life_box_center,
+			const labrador::Colour& colour = labrador::Colour(96, 226, 134),
+			int count = 3,
+			bool reduce_motion = false);
+		void spawn_damage_stream(
+			const labrador::Vector2F& from,
+			const labrador::Vector2F& target,
+			const labrador::Colour& colour = labrador::Colour(236, 92, 72),
+			int count = 2,
+			bool reduce_motion = false);
+		void spawn_saga_flip(
+			const labrador::Vector2F& center,
+			std::string chapter_label = {},
+			const labrador::Colour& parchment_colour = labrador::Colour(238, 226, 192),
+			const labrador::Colour& sparkle_colour = labrador::Colour(248, 210, 92),
+			float duration = 0.44f,
+			bool reduce_motion = false);
+		void spawn_exile_implosion(
+			const labrador::Vector2F& center,
+			float duration = 0.36f,
+			bool reduce_motion = false);
+		void spawn_death_burst(
+			const labrador::Vector2F& center,
+			bool reduce_motion = false);
+		void spawn_counter_shatter(
+			const labrador::Vector2F& center,
+			bool reduce_motion = false,
+			float duration = 0.38f);
 		void show_phase_banner(std::string text, const labrador::Colour& colour, float duration = 0.95f);
 
 		labrador::Vector2F shake_offset(bool reduce_motion) const noexcept;
@@ -124,6 +201,9 @@ namespace manaclub::game
 		std::size_t active_particle_count() const noexcept { return this->particles_.size(); }
 		std::size_t active_flight_count() const noexcept { return this->card_flights_.size(); }
 		std::size_t active_clash_count() const noexcept { return this->clash_rings_.size(); }
+		std::size_t active_saga_flip_count() const noexcept { return this->saga_flips_.size(); }
+		std::size_t active_exile_count() const noexcept { return this->exile_implosions_.size(); }
+		std::size_t active_counter_shatter_count() const noexcept { return this->counter_shatters_.size(); }
 		float shake_timer() const noexcept { return this->shake_timer_; }
 		bool has_phase_banner() const noexcept { return this->banner_timer_ > 0.0f && !this->banner_text_.empty(); }
 
@@ -142,6 +222,9 @@ namespace manaclub::game
 		std::vector<DuelParticle> particles_;
 		std::vector<CardFlight> card_flights_;
 		std::vector<ClashRing> clash_rings_;
+		std::vector<SagaFlipFx> saga_flips_;
+		std::vector<ExileImplosionFx> exile_implosions_;
+		std::vector<CounterShatterFx> counter_shatters_;
 		std::string banner_text_;
 		labrador::Colour banner_colour_ = labrador::Colour::white;
 		float banner_timer_ = 0.0f;

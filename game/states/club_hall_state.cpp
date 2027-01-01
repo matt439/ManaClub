@@ -8,11 +8,11 @@
 #include "game/states/card_gallery_state.h"
 #include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
+#include "game/states/profile_state.h"
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
 #include "game/states/title_state.h"
 #include "game/states/tournament_state.h"
-#include "game/states/profile_state.h"
 #include "game/states/victory_state.h"
 #include "world/campaign.h"
 #include "world/club.h"
@@ -46,6 +46,7 @@ namespace manaclub::game
 		const labrador::RectangleF club_panel_rect(8.0f, 112.0f, 272.0f, 38.0f);
 		const labrador::RectangleF club_prev_btn(12.0f, 116.0f, 26.0f, 30.0f);
 		const labrador::RectangleF club_next_btn(250.0f, 116.0f, 26.0f, 30.0f);
+		const labrador::RectangleF club_room_btn(206.0f, 132.0f, 40.0f, 14.0f);
 
 		const labrador::RectangleF page_prev_btn(80.0f, 423.0f, 32.0f, 26.0f);
 		const labrador::RectangleF page_label_rect(116.0f, 423.0f, 56.0f, 26.0f);
@@ -79,6 +80,7 @@ namespace manaclub::game
 			case world::NpcRole::member: return "MEMBER";
 			case world::NpcRole::leader: return "LEADER";
 			case world::NpcRole::champion: return "CHAMPION";
+			case world::NpcRole::rival: return "RIVAL";
 			}
 			return "MEMBER";
 		}
@@ -108,6 +110,12 @@ namespace manaclub::game
 				{
 					border = palette.accent;
 					fill = palette.danger;
+					ink = contrasting_ink(fill);
+				}
+				else if (role == world::NpcRole::rival)
+				{
+					border = palette.accent;
+					fill = palette.mana_colors[2];
 					ink = contrasting_ink(fill);
 				}
 			}
@@ -147,14 +155,22 @@ namespace manaclub::game
 		}
 	}
 
-	ClubHallState::ClubHallState(std::shared_ptr<GameSession> session)
-		: session_(std::move(session))
+	ClubHallState::ClubHallState(
+		std::shared_ptr<GameSession> session,
+		std::size_t initial_club_index,
+		std::function<void(std::size_t)> on_club_changed)
+		: session_(std::move(session)),
+		  initial_club_index_(initial_club_index),
+		  on_club_changed_(std::move(on_club_changed))
 	{
 	}
 
 	void ClubHallState::init()
 	{
-		this->club_index_ = 0;
+		this->club_index_ = (!this->session_->pack.clubs.empty() &&
+			this->initial_club_index_ < this->session_->pack.clubs.size())
+				? this->initial_club_index_
+				: 0;
 		this->npc_page_ = 0;
 		this->modal_npc_index_.reset();
 		this->modal_focus_ = 0;
@@ -165,7 +181,7 @@ namespace manaclub::game
 		this->pending_return_to_title_ = false;
 		this->session_->stop_rumble();
 		this->refresh_view();
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->request_current_club_bgm();
 	}
 
 	void ClubHallState::on_resume()
@@ -176,7 +192,7 @@ namespace manaclub::game
 		{
 			return;
 		}
-		this->session_->audio.request_bgm(BgmTrack::club);
+		this->request_current_club_bgm();
 	}
 
 	void ClubHallState::refresh_view()
@@ -187,6 +203,21 @@ namespace manaclub::game
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
+	}
+
+	void ClubHallState::request_current_club_bgm()
+	{
+		if (this->club_index_ < this->session_->pack.clubs.size())
+		{
+			const auto& club = this->session_->pack.clubs[this->club_index_];
+			this->session_->audio.request_music(
+				this->session_->assets.club_room_bgm(club),
+				BgmTrack::club);
+		}
+		else
+		{
+			this->session_->audio.request_bgm(BgmTrack::club);
+		}
 	}
 
 	bool ClubHallState::handle_pending_transitions()
@@ -238,18 +269,104 @@ namespace manaclub::game
 		return status;
 	}
 
-	std::size_t ClubHallState::total_npc_pages() const noexcept
+	std::vector<ClubHallState::RosterEntry> ClubHallState::build_club_roster() const
 	{
-		if (this->club_index_ >= this->session_->pack.clubs.size())
+		std::vector<RosterEntry> roster;
+		const auto& pack = this->session_->pack;
+		const auto& save = this->session_->save;
+		if (this->club_index_ >= pack.clubs.size())
+		{
+			return roster;
+		}
+		const auto& club = pack.clubs[this->club_index_];
+		const bool club_unlocked = world::is_club_unlocked(save, pack, club.id);
+
+		roster.reserve(club.npcs.size() + 2);
+		for (std::size_t i = 0; i < club.npcs.size(); ++i)
+		{
+			const auto& npc = club.npcs[i];
+			const bool lost_last =
+				this->last_lost_opponent_ids_.find(npc.id) != this->last_lost_opponent_ids_.end();
+			const bool defeated_once = world::is_npc_defeated(save, npc.id);
+			const world::DialogueContext ctx =
+				world::build_dialogue_context(save, pack, club.id, npc.id, defeated_once, lost_last);
+
+			RosterEntry entry;
+			entry.is_rival = false;
+			entry.id = npc.id;
+			entry.name = npc.name;
+			entry.title = npc.title;
+			entry.portrait = npc.portrait;
+			entry.deck_id = npc.deck_id;
+			entry.reward_booster_id = npc.reward_booster_id;
+			entry.duel_bgm = npc.duel_bgm;
+			entry.victory_line = npc.victory_line;
+			entry.defeat_line = npc.defeat_line;
+			entry.reward_currency = npc.reward_currency;
+			entry.role = npc.role;
+			entry.ai_tier = npc.ai_tier;
+			entry.source_npc_index = i;
+			entry.unlocked = club_unlocked && world::is_npc_unlocked(save, pack, club.id, npc.id);
+			entry.defeated = world::is_npc_defeated(save, npc.id);
+			entry.resolved_greeting = std::string(world::resolve_npc_greeting(npc, ctx));
+			roster.push_back(std::move(entry));
+		}
+
+		const auto active_rivals = world::active_rival_stages_in_club(save, pack, club.id);
+		for (std::size_t ri = 0; ri < active_rivals.size(); ++ri)
+		{
+			const auto& [arc, stage] = active_rivals[ri];
+			if (arc == nullptr || stage == nullptr)
+			{
+				continue;
+			}
+			bool defeated = false;
+			bool lost_last =
+				this->last_lost_opponent_ids_.find(arc->id) != this->last_lost_opponent_ids_.end();
+			if (const auto it = save.rival_stage_progress.find(arc->id);
+				it != save.rival_stage_progress.end())
+			{
+				defeated = it->second.highest_stage_won >= stage->stage_index;
+				lost_last = lost_last || it->second.last_match_lost;
+			}
+			world::DialogueContext ctx =
+				world::build_dialogue_context(save, pack, club.id, arc->id, defeated, lost_last);
+			ctx.defeated_once = defeated;
+
+			RosterEntry entry;
+			entry.is_rival = true;
+			entry.id = arc->id;
+			entry.name = arc->name;
+			entry.title = arc->title.empty()
+				? ("Rival Stage " + std::to_string(stage->stage_index + 1))
+				: (arc->title + " (St." + std::to_string(stage->stage_index + 1) + ")");
+			entry.portrait = arc->portrait;
+			entry.deck_id = stage->deck_id;
+			entry.reward_booster_id = stage->reward_booster_id;
+			entry.duel_bgm = stage->duel_bgm;
+			entry.victory_line = stage->victory_line;
+			entry.defeat_line = stage->defeat_line;
+			entry.reward_currency = stage->reward_currency;
+			entry.rival_stage_index = stage->stage_index;
+			entry.role = world::NpcRole::rival;
+			entry.ai_tier = stage->ai_tier;
+			entry.source_npc_index = club.npcs.size() + ri;
+			entry.unlocked = club_unlocked;
+			entry.defeated = defeated;
+			entry.resolved_greeting = std::string(world::resolve_rival_stage_greeting(*stage, ctx));
+			roster.push_back(std::move(entry));
+		}
+
+		return roster;
+	}
+
+	std::size_t ClubHallState::total_npc_pages(std::size_t roster_count) const noexcept
+	{
+		if (roster_count == 0)
 		{
 			return 1;
 		}
-		const std::size_t npc_count = this->session_->pack.clubs[this->club_index_].npcs.size();
-		if (npc_count == 0)
-		{
-			return 1;
-		}
-		return (npc_count + npcs_per_page - 1) / npcs_per_page;
+		return (roster_count + npcs_per_page - 1) / npcs_per_page;
 	}
 
 	void ClubHallState::show_toast(const std::string& text, float duration)
@@ -270,12 +387,30 @@ namespace manaclub::game
 		if (next < 0) next += count;
 		this->club_index_ = static_cast<std::size_t>(next);
 		this->npc_page_ = 0;
+		this->modal_npc_index_.reset();
+		if (this->on_club_changed_)
+		{
+			this->on_club_changed_(this->club_index_);
+		}
+		this->request_current_club_bgm();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void ClubHallState::warp_to_current_room()
+	{
+		if (this->on_club_changed_)
+		{
+			this->on_club_changed_(this->club_index_);
+		}
+		this->session_->stop_rumble();
+		this->session_->audio.play_sfx(SfxId::door_step, 0.7f);
+		this->context()->pop();
 	}
 
 	void ClubHallState::change_npc_page(int delta)
 	{
-		const std::size_t pages = this->total_npc_pages();
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		const std::size_t pages = this->total_npc_pages(roster.size());
 		if (pages <= 1)
 		{
 			return;
@@ -287,22 +422,19 @@ namespace manaclub::game
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
-	void ClubHallState::open_npc_modal(std::size_t npc_index)
+	void ClubHallState::open_npc_modal(std::size_t roster_index)
 	{
-		if (this->club_index_ >= this->session_->pack.clubs.size())
-		{
-			return;
-		}
-		const auto& club = this->session_->pack.clubs[this->club_index_];
-		if (npc_index >= club.npcs.size())
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		if (roster_index >= roster.size())
 		{
 			return;
 		}
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
-		this->modal_npc_index_ = npc_index;
+		this->modal_npc_index_ = roster_index;
 		this->modal_focus_ = 0;
-		this->modal_wrapped_greeting_ = resources->wrap_text(
-			this->session_->mono_font, club.npcs[npc_index].greeting, 212.0f);
+		this->modal_wrapped_greeting_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->mono_font),
+			roster[roster_index].resolved_greeting, 212.0f, this->camera_.scale);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 	}
 
@@ -311,6 +443,12 @@ namespace manaclub::game
 		if (!this->modal_npc_index_.has_value() ||
 			this->club_index_ >= this->session_->pack.clubs.size())
 		{
+			return;
+		}
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		if (*this->modal_npc_index_ >= roster.size())
+		{
+			this->modal_npc_index_.reset();
 			return;
 		}
 		const ActiveDeckStatus deck_status = this->active_deck_status();
@@ -338,9 +476,32 @@ namespace manaclub::game
 			}
 		}
 
-		const auto& npc = club.npcs[*this->modal_npc_index_];
+		const RosterEntry entry = roster[*this->modal_npc_index_];
+		world::NpcDef npc;
+		if (!entry.is_rival && entry.source_npc_index < club.npcs.size())
+		{
+			npc = club.npcs[entry.source_npc_index];
+		}
+		else
+		{
+			npc.id = entry.id;
+			npc.name = entry.name;
+			npc.title = entry.title;
+			npc.deck_id = entry.deck_id;
+			npc.greeting = entry.resolved_greeting;
+			npc.reward_currency = entry.reward_currency;
+			npc.role = entry.role;
+			npc.portrait = entry.portrait;
+			npc.reward_booster_id = entry.reward_booster_id;
+			npc.victory_line = entry.victory_line;
+			npc.defeat_line = entry.defeat_line;
+			npc.ai_tier = entry.ai_tier;
+			npc.duel_bgm = entry.duel_bgm;
+		}
+
 		const std::string club_id = club.id;
-		const std::string npc_id = npc.id;
+		const std::string opp_id = entry.id;
+		const bool is_rival = entry.is_rival;
 		const rules::DuelModifier club_mod = club.modifier;
 		this->modal_npc_index_.reset();
 
@@ -353,14 +514,29 @@ namespace manaclub::game
 			club_id,
 			npc,
 			seed,
-			[this, club_id, npc_id](int outcome) -> world::DuelRewardSummary
+			[this, club_id, opp_id, is_rival](int outcome) -> world::DuelRewardSummary
 			{
-				const world::DuelRewardSummary reward = world::apply_duel_result(
-					this->session_->save,
-					this->session_->pack,
-					club_id,
-					npc_id,
-					outcome);
+				if (outcome < 0)
+				{
+					this->last_lost_opponent_ids_.insert(opp_id);
+				}
+				else if (outcome > 0)
+				{
+					this->last_lost_opponent_ids_.erase(opp_id);
+				}
+				const world::DuelRewardSummary reward = is_rival
+					? world::apply_rival_duel_result(
+						this->session_->save,
+						this->session_->pack,
+						opp_id,
+						outcome,
+						world::DuelTelemetry{})
+					: world::apply_duel_result(
+						this->session_->save,
+						this->session_->pack,
+						club_id,
+						opp_id,
+						outcome);
 				this->session_->persist_save();
 				if (reward.champion_defeated_now &&
 					!this->session_->victory_shown_this_session)
@@ -371,7 +547,7 @@ namespace manaclub::game
 			},
 			false,
 			world::effective_npc_ai_tier(this->club_index_, npc, false),
-			npc.role == world::NpcRole::champion,
+			npc.role == world::NpcRole::champion || is_rival,
 			false,
 			club_mod);
 		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
@@ -446,11 +622,8 @@ namespace manaclub::game
 			else
 			{
 				this->session_->stop_rumble();
-				this->session_->audio.play_sfx(SfxId::ui_tap);
-				this->context()->push(std::make_unique<SettingsState>(
-					this->session_,
-					true,
-					[this]() { this->pending_return_to_title_ = true; }));
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->context()->pop();
 			}
 			return;
 		}
@@ -505,12 +678,31 @@ namespace manaclub::game
 			return;
 		}
 
-		const std::size_t club_npc_count = (this->club_index_ < this->session_->pack.clubs.size())
-			? this->session_->pack.clubs[this->club_index_].npcs.size()
-			: 0;
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		const std::size_t pages = this->total_npc_pages(roster.size());
+		if (this->npc_page_ >= pages)
+		{
+			this->npc_page_ = pages - 1;
+		}
+
+		// Mouse wheel paging across roster pages (or club switching when single-page).
+		if (std::abs(ptr.wheel_delta) > 0.001f)
+		{
+			const int step = ptr.wheel_delta > 0.0f ? -1 : 1;
+			if (pages > 1)
+			{
+				this->change_npc_page(step);
+			}
+			else if (this->session_->pack.clubs.size() > 1)
+			{
+				this->cycle_club(step);
+			}
+			return;
+		}
+
 		const std::size_t page_start = this->npc_page_ * npcs_per_page;
-		const std::size_t vis_npcs = (club_npc_count > page_start)
-			? std::min(npcs_per_page, club_npc_count - page_start)
+		const std::size_t vis_npcs = (roster.size() > page_start)
+			? std::min(npcs_per_page, roster.size() - page_start)
 			: 0;
 		// Focus order: 0 = CUP, 1 = PROF, 2 = DECKS, 3..3+vis_npcs-1 = NPCs, then 5 nav buttons
 		const std::size_t npc_base = 3;
@@ -546,6 +738,11 @@ namespace manaclub::game
 			this->cycle_club(lr);
 			return;
 		}
+		if (ui.is_pressed(UiNavAction::alt_y))
+		{
+			this->warp_to_current_room();
+			return;
+		}
 		if (ui.is_pressed(UiNavAction::confirm))
 		{
 			if (this->focus_index_ == 0)
@@ -570,26 +767,24 @@ namespace manaclub::game
 				this->club_index_ < this->session_->pack.clubs.size())
 			{
 				const auto& club = this->session_->pack.clubs[this->club_index_];
-				const std::size_t npc_idx = page_start + (this->focus_index_ - npc_base);
-				if (npc_idx < club.npcs.size())
+				const std::size_t r_idx = page_start + (this->focus_index_ - npc_base);
+				if (r_idx < roster.size())
 				{
 					const bool club_unlocked =
 						world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
-					const auto& npc = club.npcs[npc_idx];
 					if (!club_unlocked)
 					{
 						this->session_->audio.play_sfx(SfxId::ui_back);
 						this->show_toast(badge_unlock_toast(club.required_badges));
 					}
-					else if (!world::is_npc_unlocked(
-						this->session_->save, this->session_->pack, club.id, npc.id))
+					else if (!roster[r_idx].unlocked)
 					{
 						this->session_->audio.play_sfx(SfxId::ui_back);
 						this->show_toast("Beat club members first");
 					}
 					else
 					{
-						this->open_npc_modal(npc_idx);
+						this->open_npc_modal(r_idx);
 					}
 				}
 			}
@@ -597,7 +792,11 @@ namespace manaclub::game
 			{
 				const std::size_t nav_i = this->focus_index_ - nav_base;
 				this->session_->stop_rumble();
-				if (nav_i == 1)
+				if (nav_i == 0)
+				{
+					this->warp_to_current_room();
+				}
+				else if (nav_i == 1)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->context()->push(std::make_unique<DeckBuilderState>(this->session_));
@@ -670,9 +869,14 @@ namespace manaclub::game
 			this->cycle_club(1);
 			return;
 		}
+		if (contains(club_room_btn, ptr.pos))
+		{
+			this->warp_to_current_room();
+			return;
+		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (this->total_npc_pages() > 1)
+		if (pages > 1)
 		{
 			if (contains(offset_rect_y(page_prev_btn, eh), ptr.pos))
 			{
@@ -688,6 +892,7 @@ namespace manaclub::game
 
 		if (contains(offset_rect_y(nav_hall_btn, eh), ptr.pos))
 		{
+			this->warp_to_current_room();
 			return;
 		}
 		if (contains(offset_rect_y(nav_decks_btn, eh), ptr.pos))
@@ -727,23 +932,19 @@ namespace manaclub::game
 			const auto& club = this->session_->pack.clubs[this->club_index_];
 			const bool club_unlocked =
 				world::is_club_unlocked(this->session_->save, this->session_->pack, club.id);
-			const std::size_t start = this->npc_page_ * npcs_per_page;
 			for (std::size_t slot = 0; slot < npcs_per_page; ++slot)
 			{
-				const std::size_t idx = start + slot;
-				if (idx >= club.npcs.size()) break;
+				const std::size_t idx = page_start + slot;
+				if (idx >= roster.size()) break;
 				if (!contains(npc_card_rect(slot), ptr.pos)) continue;
 
-				const auto& npc = club.npcs[idx];
 				if (!club_unlocked)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->show_toast(badge_unlock_toast(club.required_badges));
 					return;
 				}
-				const bool npc_unlocked = world::is_npc_unlocked(
-					this->session_->save, this->session_->pack, club.id, npc.id);
-				if (!npc_unlocked)
+				if (!roster[idx].unlocked)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_back);
 					this->show_toast("Beat club members first");
@@ -770,7 +971,7 @@ namespace manaclub::game
 		}
 
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
-		const PaletteColours& palette = this->session_->palette;
+		const PaletteColours palette = this->session_->effective_palette();
 		const world::PackData& pack = this->session_->pack;
 		const world::CampaignSave& save = this->session_->save;
 		const labrador::FontHandle title_font = this->session_->title_font;
@@ -900,6 +1101,10 @@ namespace manaclub::game
 				pack_label, palette, true, false, true);
 		}
 
+		const std::vector<RosterEntry> roster = this->build_club_roster();
+		const std::size_t pages = this->total_npc_pages(roster.size());
+		const std::size_t page_start = (this->npc_page_ < pages ? this->npc_page_ : 0) * npcs_per_page;
+
 		// Club Selector (y=112..150)
 		if (this->club_index_ < pack.clubs.size())
 		{
@@ -913,6 +1118,14 @@ namespace manaclub::game
 			{
 				club_border = palette.panel_alt;
 				club_fill = palette.bg;
+			}
+			else if (club.room.has_value() && !club.room->theme_hex.empty())
+			{
+				if (const auto custom_theme = labrador::colour_from_hex(club.room->theme_hex);
+					custom_theme.has_value())
+				{
+					club_border = *custom_theme;
+				}
 			}
 			else if (club.is_champion)
 			{
@@ -940,7 +1153,7 @@ namespace manaclub::game
 					? palette.accent
 					: (has_badge ? palette.success : palette.text));
 			const bool has_club_mod = (club.modifier != rules::DuelModifier::none);
-			const float club_name_max_w = has_club_mod ? 130.0f : 172.0f;
+			const float club_name_max_w = has_club_mod ? 130.0f : 132.0f;
 			draw_ui_text(list, mono_font,
 				truncate_text(resources, mono_font, club.name, club_name_max_w),
 				labrador::Vector2F(72.0f, 116.0f), name_colour);
@@ -954,25 +1167,25 @@ namespace manaclub::game
 					truncate_text(resources, small_font, minfo.short_tag, mod_pill.width - 4.0f),
 					unlocked ? palette.accent : palette.text_muted);
 			}
+			draw_button(list, resources, small_font, club_room_btn, "ROOM", palette, true, false, false);
 
 			if (!unlocked)
 			{
 				const std::string lock_label =
-					"LOCKED (Need " + std::to_string(club.required_badges) +
-					(club.required_badges == 1 ? " Badge)" : " Badges)");
+					"LOCKED (" + std::to_string(club.required_badges) + " bdg)";
 				draw_ui_text(list, small_font,
-					truncate_text(resources, small_font, lock_label, 172.0f),
+					truncate_text(resources, small_font, lock_label, 128.0f),
 					labrador::Vector2F(72.0f, 132.0f), palette.accent);
 			}
 			else if (has_badge)
 			{
-				const labrador::RectangleF pill(72.0f, 132.0f, 44.0f, 13.0f);
+				const labrador::RectangleF pill(72.0f, 132.0f, 40.0f, 13.0f);
 				list.draw_rect(pill, palette.success);
 				draw_centered_text(list, resources, small_font, pill, "BADGE",
 					contrasting_ink(palette.success));
 				draw_ui_text(list, small_font,
-					truncate_text(resources, small_font, club.badge_name, 122.0f),
-					labrador::Vector2F(120.0f, 132.0f), palette.success);
+					truncate_text(resources, small_font, club.badge_name, 86.0f),
+					labrador::Vector2F(116.0f, 132.0f), palette.success);
 			}
 			else if (club.is_champion)
 			{
@@ -982,34 +1195,32 @@ namespace manaclub::game
 			else
 			{
 				draw_ui_text(list, small_font,
-					truncate_text(resources, small_font, "Badge: " + club.badge_name, 172.0f),
+					truncate_text(resources, small_font, "Badge: " + club.badge_name, 128.0f),
 					labrador::Vector2F(72.0f, 132.0f), palette.text_muted);
 			}
 
-			// NPC List (y=154..450)
-			const std::size_t start = this->npc_page_ * npcs_per_page;
+			// NPC & active Rival List (y=156..420)
 			for (std::size_t slot = 0; slot < npcs_per_page; ++slot)
 			{
-				const std::size_t idx = start + slot;
-				if (idx >= club.npcs.size()) break;
-				const auto& npc = club.npcs[idx];
-				const bool beaten = world::is_npc_defeated(save, npc.id);
-				const bool npc_unlocked =
-					unlocked && world::is_npc_unlocked(save, pack, club.id, npc.id);
+				const std::size_t idx = page_start + slot;
+				if (idx >= roster.size()) break;
+				const RosterEntry& entry = roster[idx];
 
 				const labrador::RectangleF card = npc_card_rect(slot);
 				labrador::Colour card_border = palette.border;
 				labrador::Colour card_fill = palette.panel;
-				if (!npc_unlocked)
+				if (!entry.unlocked)
 				{
 					card_border = palette.panel_alt;
 					card_fill = palette.panel_alt;
 				}
-				else if (beaten)
+				else if (entry.defeated)
 				{
 					card_border = palette.success;
 				}
-				else if (npc.role == world::NpcRole::champion || npc.role == world::NpcRole::leader)
+				else if (entry.role == world::NpcRole::champion ||
+					entry.role == world::NpcRole::leader ||
+					entry.role == world::NpcRole::rival)
 				{
 					card_border = palette.accent;
 				}
@@ -1017,8 +1228,8 @@ namespace manaclub::game
 
 				const labrador::RectangleF portrait_rect(card.x + 6.0f, card.y + 7.0f, 48.0f, 48.0f);
 				draw_portrait_box(list, resources, small_font, &this->session_->assets,
-					npc.portrait, npc.name, portrait_rect, palette, card_border);
-				if (!npc_unlocked)
+					entry.portrait, entry.name, portrait_rect, palette, card_border);
+				if (!entry.unlocked)
 				{
 					list.draw_rect(
 						labrador::RectangleF(
@@ -1030,49 +1241,48 @@ namespace manaclub::game
 				}
 
 				draw_ui_text(list, mono_font,
-					truncate_text(resources, mono_font, npc.name, 134.0f),
+					truncate_text(resources, mono_font, entry.name, 134.0f),
 					labrador::Vector2F(card.x + 60.0f, card.y + 7.0f),
-					npc_unlocked ? (beaten ? palette.success : palette.accent) : palette.text_muted);
+					entry.unlocked ? (entry.defeated ? palette.success : palette.accent) : palette.text_muted);
 
 				draw_ui_text(list, small_font,
-					truncate_text(resources, small_font, npc.title, 134.0f),
+					truncate_text(resources, small_font, entry.title, 134.0f),
 					labrador::Vector2F(card.x + 60.0f, card.y + 25.0f),
 					palette.text_muted);
 
-				const bool show_pack_tag = !npc.reward_booster_id.empty() && !beaten;
+				const bool show_pack_tag = !entry.reward_booster_id.empty() && !entry.defeated;
 				const std::string reward_text =
-					std::to_string(npc.reward_currency) + " " + pack.currency_name;
+					std::to_string(entry.reward_currency) + " " + pack.currency_name;
 				draw_ui_text(list, small_font,
 					truncate_text(resources, small_font, reward_text, show_pack_tag ? 94.0f : 134.0f),
 					labrador::Vector2F(card.x + 60.0f, card.y + 42.0f),
-					npc_unlocked ? palette.text : palette.text_muted);
+					entry.unlocked ? palette.text : palette.text_muted);
 
 				if (show_pack_tag)
 				{
 					const labrador::RectangleF pack_pill(card.x + 158.0f, card.y + 41.0f, 36.0f, 13.0f);
 					draw_panel(list, pack_pill,
-						npc_unlocked ? palette.accent : palette.border,
-						npc_unlocked ? palette.panel_alt : palette.bg, 1.0f);
+						entry.unlocked ? palette.accent : palette.border,
+						entry.unlocked ? palette.panel_alt : palette.bg, 1.0f);
 					draw_centered_text(list, resources, small_font, pack_pill, "PACK",
-						npc_unlocked ? palette.accent : palette.text_muted);
+						entry.unlocked ? palette.accent : palette.text_muted);
 				}
 
 				draw_role_pill(list, resources, small_font,
 					labrador::RectangleF(card.x + 200.0f, card.y + 8.0f, 66.0f, 15.0f),
-					npc.role, palette, !npc_unlocked);
+					entry.role, palette, !entry.unlocked);
 
-				const char* status_text = beaten
+				const char* status_text = entry.defeated
 					? "BEATEN"
-					: (npc_unlocked ? "CHALLENGE" : "LOCKED");
-				const labrador::Colour status_colour = beaten
+					: (entry.unlocked ? "CHALLENGE" : "LOCKED");
+				const labrador::Colour status_colour = entry.defeated
 					? palette.success
-					: (npc_unlocked ? palette.accent : palette.text_muted);
+					: (entry.unlocked ? palette.accent : palette.text_muted);
 				draw_centered_text(list, resources, small_font,
 					labrador::RectangleF(card.x + 200.0f, card.y + 30.0f, 66.0f, 22.0f),
 					status_text, status_colour);
 			}
 
-			const std::size_t pages = this->total_npc_pages();
 			if (pages > 1)
 			{
 				draw_button(list, resources, mono_font, offset_rect_y(page_prev_btn, eh), "<", palette);
@@ -1091,19 +1301,20 @@ namespace manaclub::game
 		}
 
 		// Bottom 5-button Nav Bar (y=458..506, height 48px)
-		draw_button(list, resources, small_font, offset_rect_y(nav_hall_btn, eh), "HALL", palette, true, true, false);
+		draw_button(list, resources, small_font, offset_rect_y(nav_hall_btn, eh), "ROOM", palette, true, true, false);
 		draw_button(list, resources, small_font, offset_rect_y(nav_decks_btn, eh), "DECKS", palette);
 		draw_button(list, resources, small_font, offset_rect_y(nav_shop_btn, eh), "SHOP", palette);
 		draw_button(list, resources, small_font, offset_rect_y(nav_cards_btn, eh), "CARDS", palette);
 		draw_button(list, resources, small_font, offset_rect_y(nav_menu_btn, eh), "MENU", palette);
 
 		// Challenge Modal
-		if (this->modal_npc_index_.has_value() && this->club_index_ < pack.clubs.size())
+		if (this->modal_npc_index_.has_value() &&
+			this->club_index_ < pack.clubs.size() &&
+			*this->modal_npc_index_ < roster.size())
 		{
 			const auto& club = pack.clubs[this->club_index_];
-			const auto& npc = club.npcs[*this->modal_npc_index_];
-			const world::DeckDef* npc_deck = world::find_deck(pack, npc.deck_id);
-			const bool beaten = world::is_npc_defeated(save, npc.id);
+			const RosterEntry& entry = roster[*this->modal_npc_index_];
+			const world::DeckDef* npc_deck = world::find_deck(pack, entry.deck_id);
 
 			list.draw_rect(
 				labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
@@ -1111,11 +1322,11 @@ namespace manaclub::game
 			draw_panel(list, modal_panel_rect, palette.accent, palette.panel, 2.5f);
 
 			draw_portrait_box(list, resources, small_font, &this->session_->assets,
-				npc.portrait, npc.name, modal_portrait_rect, palette, palette.accent);
+				entry.portrait, entry.name, modal_portrait_rect, palette, palette.accent);
 
 			draw_role_pill(list, resources, small_font,
 				labrador::RectangleF(110.0f, 108.0f, 70.0f, 16.0f),
-				npc.role, palette, false);
+				entry.role, palette, false);
 			if (club.modifier != rules::DuelModifier::none)
 			{
 				const world::ModifierInfo& minfo = world::modifier_info(club.modifier);
@@ -1127,14 +1338,14 @@ namespace manaclub::game
 			}
 
 			draw_ui_text(list, mono_font,
-				truncate_text(resources, mono_font, npc.name, 148.0f),
+				truncate_text(resources, mono_font, entry.name, 148.0f),
 				labrador::Vector2F(110.0f, 128.0f), palette.accent);
 			draw_ui_text(list, small_font,
-				truncate_text(resources, small_font, npc.title, 148.0f),
+				truncate_text(resources, small_font, entry.title, 148.0f),
 				labrador::Vector2F(110.0f, 147.0f), palette.text_muted);
 			draw_ui_text(list, small_font,
 				truncate_text(resources, small_font,
-					"Deck: " + (npc_deck != nullptr ? npc_deck->name : npc.deck_id), 148.0f),
+					"Deck: " + (npc_deck != nullptr ? npc_deck->name : entry.deck_id), 148.0f),
 				labrador::Vector2F(110.0f, 162.0f), palette.text);
 
 			draw_panel(list, labrador::RectangleF(30.0f, 188.0f, 228.0f, 96.0f),
@@ -1144,17 +1355,17 @@ namespace manaclub::game
 
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(24.0f, 292.0f, 240.0f, 18.0f),
-				"Reward: " + std::to_string(npc.reward_currency) + " " + pack.currency_name,
+				"Reward: " + std::to_string(entry.reward_currency) + " " + pack.currency_name,
 				palette.success);
 
-			if (!npc.reward_booster_id.empty())
+			if (!entry.reward_booster_id.empty())
 			{
-				if (!beaten)
+				if (!entry.defeated)
 				{
 					const world::BoosterDef* booster =
-						world::find_booster(pack, npc.reward_booster_id);
+						world::find_booster(pack, entry.reward_booster_id);
 					const std::string booster_name =
-						booster != nullptr ? booster->name : npc.reward_booster_id;
+						booster != nullptr ? booster->name : entry.reward_booster_id;
 					draw_centered_text(list, resources, small_font,
 						labrador::RectangleF(24.0f, 311.0f, 240.0f, 18.0f),
 						truncate_text(resources, small_font,
@@ -1207,12 +1418,8 @@ namespace manaclub::game
 		}
 		else if (this->session_->last_ui_input().show_focus_ring())
 		{
-			const std::size_t club_npc_count = (this->club_index_ < pack.clubs.size())
-				? pack.clubs[this->club_index_].npcs.size()
-				: 0;
-			const std::size_t page_start = this->npc_page_ * npcs_per_page;
-			const std::size_t vis_npcs = (club_npc_count > page_start)
-				? std::min(npcs_per_page, club_npc_count - page_start)
+			const std::size_t vis_npcs = (roster.size() > page_start)
+				? std::min(npcs_per_page, roster.size() - page_start)
 				: 0;
 			const std::size_t npc_base = 3;
 			const std::size_t nav_base = npc_base + vis_npcs;

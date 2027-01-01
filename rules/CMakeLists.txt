@@ -9,6 +9,7 @@ add_library(ManaClubRules STATIC
     match_effects.cpp
     match_stack.cpp
     match_combat_sba.cpp
+    match_commands.cpp
     ai_eval.cpp
     ai_combat.cpp
     ai_targeting.cpp

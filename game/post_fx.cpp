@@ -16,7 +16,7 @@ namespace manaclub::game
 		this->active_crt_.reset();
 		this->last_viewport_ = labrador::Viewport();
 		this->last_bb_size_ = { 0.0f, 0.0f };
-		this->last_integer_scale_ = 1;
+		this->last_effective_scale_ = 1.0f;
 	}
 
 	bool PostFxController::ensure_lcd_material(labrador::Renderer& renderer)
@@ -62,6 +62,10 @@ namespace manaclub::game
 			return;
 		}
 
+		const float effective_scale = (view.effective_scale > 0.0f && std::isfinite(view.effective_scale))
+			? view.effective_scale
+			: static_cast<float>(std::max(1, view.integer_scale));
+
 		const bool changed =
 			filter != this->active_filter_ ||
 			view.viewport.x != this->last_viewport_.x ||
@@ -70,7 +74,7 @@ namespace manaclub::game
 			view.viewport.height != this->last_viewport_.height ||
 			back_buffer_size.x != this->last_bb_size_.x ||
 			back_buffer_size.y != this->last_bb_size_.y ||
-			view.integer_scale != this->last_integer_scale_;
+			std::fabs(effective_scale - this->last_effective_scale_) > 1e-4f;
 		if (!changed)
 		{
 			return;
@@ -78,7 +82,7 @@ namespace manaclub::game
 
 		this->last_viewport_ = view.viewport;
 		this->last_bb_size_ = back_buffer_size;
-		this->last_integer_scale_ = view.integer_scale;
+		this->last_effective_scale_ = effective_scale;
 		this->active_filter_ = filter;
 		this->active_crt_.reset();
 
@@ -95,7 +99,7 @@ namespace manaclub::game
 				labrador::PostValues values;
 				values.set_slot(0, vp_x, vp_y, vp_w, vp_h);
 				values.set_slot(1,
-					static_cast<float>(std::max(1, view.integer_scale)),
+					std::max(1.0f, effective_scale),
 					0.55f, // grid strength
 					0.45f, // warmth
 					0.20f  // vignette

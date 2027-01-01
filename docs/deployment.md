@@ -1,10 +1,12 @@
-# Web Deployment (Cloudflare Workers Static Assets)
+# Web Deployment & Release Checklist (Cloudflare Workers Static Assets)
 
 ManaClub's Emscripten (`wasm-release`) build produces a standalone PWA
 static bundle under `out/build/wasm-release/web-dist/manaclub/` (`index.html`,
-`ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
-`sw.js`, `_headers`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`,
-`NOTICE.txt`, and `BUILD.json`).
+`shell.css`, `shell.js`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
+`manifest.webmanifest`, `sw.js`, `_headers`, `icon-192.png`, `icon-512.png`,
+`apple-touch-icon.png`, `NOTICE.txt`, `BUILD.json`, plus flat lazy-loaded mode
+BGM files: `duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`, and
+`victory_bgm.ogg`).
 
 It deploys as an assets-only Cloudflare Worker named `manaclub` using
 Cloudflare's official **`cf` CLI (v1.3+)** configured by
@@ -18,32 +20,25 @@ Cloudflare's official **`cf` CLI (v1.3+)** configured by
   cf --version
   cf auth login
   ```
-  For CI or unattended deploys, set `CLOUDFLARE_API_TOKEN` instead of running
-  `cf auth login`.
-- **Emscripten (`EMSDK`) and `VCPKG_ROOT`** configured when building the web
-  bundle locally.
+  For CI or unattended deploys, set `CLOUDFLARE_API_TOKEN` instead.
+- **Emscripten (`EMSDK`) and `VCPKG_ROOT`** configured when building locally.
 
 ## Build the public-safe `demo` bundle
 
-Use the public `wasm-release` preset (not a private-pack preset from
-`CMakeUserPresets.json`):
+Use the public `wasm-release` preset (never a private-pack preset from
+`CMakeUserPresets.json`). Emscripten Release builds compile/link with `-Oz` and
+`-sLZ4=1`, enforce `MANACLUB_BUNDLE_ONLY_ACTIVE=ON`, and split non-hub mode BGMs
+out of `ManaClub.data` into flat files warmed asynchronously by `sw.js`.
 
 ```powershell
 cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
-`cmake/stage_content.cmake` performs incremental content-checked copies and
-updates `${CMAKE_BINARY_DIR}/staged_content/.stage.stamp` whenever staged files
-or hashes change. Because `.stage.stamp` is wired into `CONTENT_DEPENDS`,
-rebuilding `ManaClub_web_dist` automatically repacks `ManaClub.data`, updates
-`ManaClub.html`, and re-runs `ManaClub_stamp_sw` (you only need to remove
-`ManaClub.data`/`ManaClub.html` manually if recovering from an interrupted build).
-The public `demo` bundle packages 144 cards (with v3.0 mechanics), 22 decks,
-6 clubs (16 NPCs), 5 boosters, and 18 verified Lethal Duel Puzzles.
+The public `demo` bundle packages **175 cards (171 collectible, 4 tokens), 25
+decks, 6 clubs (16 NPCs), 7 boosters, and 26 verified Lethal Duel Puzzles**.
 
-Before deploying to a public Worker URL, confirm `ManaClub.js` only preloads
-files under `/packs/demo/`:
+Confirm `ManaClub.js` only preloads files under `/packs/demo/`:
 
 ```powershell
 $js = Get-Content out/build/wasm-release/web-dist/manaclub/ManaClub.js -Raw
@@ -52,192 +47,158 @@ $js = Get-Content out/build/wasm-release/web-dist/manaclub/ManaClub.js -Raw
     Sort-Object -Unique
 ```
 
-## Configuration notes
+## Response headers & strict CSP (`game/web/_headers`)
 
-- `cloudflare.config.ts` uses a plain default export so this C++ repository does
-  not need a `package.json` or `node_modules/`.
-- In `cf` v1.3+, `cloudflare.config.ts` has no `assets.directory` field for
-  prebuilt static directories; the directory is passed positionally to
-  `cf deploy <dir>`.
-- `worker.observability` enables Workers Logs (`enabled: true`,
-  `logs.enabled: true`) and Traces (`traces.enabled: true`).
-- `cf` writes generated Build Output to `.cloudflare/`. Keep `.cloudflare/`
-  untracked.
+[game/web/_headers](../game/web/_headers) sets cache, MIME, and strict
+Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'`):
 
-## Response headers (`game/web/_headers`)
-
-Bundled via `EXTRA_FILES` in `game/CMakeLists.txt`, [game/web/_headers](../game/web/_headers)
-sets Cloudflare Workers Static Assets cache and MIME policies (relying on
-Cloudflare's automatic content-hashed `ETag` and `304 Not Modified` handling):
-
-| Path | Headers |
+| Path | Key Headers |
 |---|---|
-| `/`, `/index.html`, `/sw.js` | `Cache-Control: no-cache, must-revalidate`, `X-Content-Type-Options: nosniff` |
+| `/`, `/index.html` | `Cache-Control: no-cache, must-revalidate`, `X-Content-Type-Options: nosniff`, strict `Content-Security-Policy` (`script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; frame-ancestors 'none'`) |
+| `/sw.js` | `Cache-Control: no-cache, must-revalidate`, `X-Content-Type-Options: nosniff` |
+| `/shell.css`, `/shell.js` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json`, `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
 | `/ManaClub.wasm`, `/ManaClub.data`, `/ManaClub.js` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
+| `/duel_bgm.ogg`, `/boss_bgm.ogg`, `/cup_bgm.ogg`, `/puzzle_bgm.ogg`, `/victory_bgm.ogg` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
 
-## PWA offline support & cache invalidation
+## PWA offline bundle, boot splash & shell resilience
 
-- `game/web/manifest.webmanifest` configures standalone portrait installation
-  (`display: "standalone"`, `orientation: "portrait"`, `theme_color: "#141824"`)
-  with `<=256`-color pixel icons (`icon-192.png`, `icon-512.png`, and
-  `apple-touch-icon.png`, supporting both `any` and `maskable`).
-- `game/web/sw.js` uses **atomic precaching** (`cache: "reload"`, checking
-  `response.ok` for every artifact before committing to Cache Storage, and
-  rolling back with `caches.delete(CACHE_NAME)` in a `try/catch` on partial
-  failure while preserving the original error) so a stale `ManaClub.wasm` is
-  never paired with a newer `ManaClub.js` or `ManaClub.data`.
-- During `ManaClub_web_dist`, [cmake/stamp_sw.cmake](../cmake/stamp_sw.cmake)
-  runs as the `ManaClub_stamp_sw` build target and stamps `CACHE_NAME` in the
-  bundled `sw.js` with a deterministic 12-hex SHA-256 content hash over
-  **`sw.js`, `ManaClub.html`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
-  `manifest.webmanifest`, and all 3 icon PNGs**. Any HTML, asset, or worker
-  change yields a new cache version (`manaclub-pwa-<hash>`) and prunes older
-  `manaclub-pwa-*` caches on `activate`.
-- `fetch` handling uses a path map (`origin + pathname`) so query strings are
-  normalized **only** for known precached paths (launches like `./?source=pwa`
-  still resolve cleanly to cached `index.html`).
-
-## Mobile Safari / WebKit & shell resilience (`game/web/shell.html`)
-
-- **Top-center safe-area notice stack (`#mc-top-notices`):** keeps `#mc-sw-toast`,
-  `#mc-audio-toast`, and the dismissible `#mc-storage-banner` clear of the
-  bottom thumb action bar.
-- **Web Audio `interrupted` recovery:** monitors `statechange`,
-  `visibilitychange`, and `pageshow` across `Module.labradorAudio?.devices`,
-  displays `#mc-audio-toast` if audio pauses, and unlocks on `touchend` /
-  `pointerup`.
-- **Safari storage persistence warning:** calls `navigator.storage.persist()` on
-  startup, runtime init, and first save transfer, and shows a dismissible banner
-  (plus a Settings indicator via `is_non_standalone_webkit()` and
-  `labrador::save_sync_status()`) on non-standalone WebKit advising users to
-  Add to Home Screen or export a backup.
-- **IDBFS flush & safe SW reload coordination:** registers `./sw.js` with
-  `{ scope: "./", updateViaCache: "none" }`, throttles `visibilitychange`
-  update checks, flushes `FS.syncfs(false, ...)` defensively on `pagehide`,
-  awaits any pending `globalThis.__labradorIdbfsSync` before reloading on
-  `controllerchange`, and coordinates cross-tab reloads via `BroadcastChannel`.
-- **Error recovery & bounded transfers:** `#status.error` shows a Retry reload
-  button (while preserving `#status` text/hidden behavior for E2E checks).
-  `ManaClubBridge` sanitizes exported backup filenames (including Windows
-  reserved names), supports `navigator.share({ files })` with `AbortError`
-  handling and 30 s `URL.revokeObjectURL` cleanup, and enforces strict byte caps
-  (`<= 1 MiB` save JSON imports; `<= 64 KiB` / `maxlength="16384"` deck-code
-  paste modal) before `_malloc()`.
+- **Externalized shell (`game/web/shell.{html,css,js}`):** zero inline scripts,
+  inline styles, or event-handler attributes.
+- **Portrait boot splash:** zero-request inline SVG emblem proportioned to
+  `288x512` with `role="progressbar"`, Emscripten
+  `setStatus`/`monitorRunDependencies` phase tracking, and an `"Offline Ready"`
+  Service Worker badge.
+- **Mobile guards:** `black-translucent` status bar, `visualViewport` modal
+  height clamping, session-dismissible mobile landscape `#mc-rotate-overlay`,
+  iOS gesture/drag/select and `18 px` edge-swipe guards, synchronous Copy/Paste
+  modal buttons (`maxlength="8192"` matching `MC2:` max code length), and
+  `visibilitychange`/`pagehide`/`freeze` audio pause + IDBFS flush.
+- **Atomic precaching (`game/web/sw.js` + `cmake/stamp_sw.cmake`):**
+  `PRECACHE_URLS` covers `./`, `./index.html`, `./shell.css`, `./shell.js`,
+  `./ManaClub.js`, `./ManaClub.wasm`, `./ManaClub.data`,
+  `./manifest.webmanifest`, and all 3 icon PNGs; `OPTIONAL_AUDIO_URLS` warms
+  the 5 lazy `.ogg` BGM tracks asynchronously after load. `stamp_sw.cmake`
+  stamps `CACHE_NAME` with a 12-hex SHA-256 over `sw.js`,
+  `ManaClub.html`/`index.html`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
+  `manifest.webmanifest`, and all 3 icons (note: adding `shell.css`/`shell.js`
+  to the hash input list is tracked as a follow-up).
+- **Web Audio & Safari persistence:** handles `interrupted` recovery via
+  `#mc-audio-toast`, requests `navigator.storage.persist()`, and displays a
+  dismissible non-standalone WebKit storage warning banner (`#mc-storage-banner`)
+  plus a Settings indicator.
 
 ## Automated Web E2E smoke test
 
 Run the zero-dependency Node 22+ CDP test against
-`out/build/wasm-release/web-dist/manaclub/` (auto-discovers local Chrome/Edge,
-or set `CHROME_PATH`):
+`out/build/wasm-release/web-dist/manaclub/`:
 
 ```powershell
 node tools/web_e2e_smoke.mjs            # fast smoke test
-node tools/web_e2e_smoke.mjs --full-e2e # deep campaign + PWA + touch-drag + modal checks
+node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, modal & rotate checks
 ```
 
-- **Default mode** serves the bundle over `127.0.0.1` in headless Chrome/Edge
-  with SwiftShader WebGL2 at `390x844` mobile portrait resolution (`DPR 2`),
-  verifies zero console/page/WASM errors, hidden `#status`, non-blank
-  `<canvas>`, valid `manifest.webmanifest`, Service Worker registration, and
-  interactive tap/key survival.
-- **`--full-e2e` mode** additionally walks `TitleState` → `StarterPickerState`
-  → `ClubOverworldState` → `DuelState` mulligan & turn-1 checkpoint, checks
-  `touch-action: none` and multi-step touch-drag gestures, validates IndexedDB
-  `/save` `FILE_DATA` across `Page.reload`, verifies offline reload via
-  `sw.js`, and exercises `ManaClubBridge.requestPasteText` / `copyText`.
+## Desktop Release install bundles
 
-## Desktop Release install bundle
-
-Build and install the standalone Windows desktop bundle (with embedded
-multi-size `game/icons/manaclub.ico`, runtime DLLs, fonts, notices, and only
-the `demo` pack in public builds):
-
-```powershell
-cmake --preset x64-release
-cmake --build --preset x64-release --target ManaClub
-cmake --install out/build/x64-release --prefix out/install/x64-release
-```
+- **Windows:** multi-size `game/icons/manaclub.ico` (`ICON_FILE`), DPI manifest,
+  runtime DLLs, fonts, notices, and demo pack:
+  ```powershell
+  cmake --preset x64-release
+  cmake --build --preset x64-release --target ManaClub
+  cmake --install out/build/x64-release --prefix out/install/x64-release
+  ```
+- **Linux:** installs `manaclub.desktop` (`share/applications/`) and
+  `manaclub.png` (`share/icons/hicolor/512x512/apps/`).
+- **macOS:** generates/installs `Info.plist` (`com.manaclub.game`,
+  `NSHighResolutionCapable`, `LSMinimumSystemVersion = 11.0`) and `icon-512.png`.
+- Desktop save export/import and clipboard transfer work across both Windows
+  and POSIX (`game/platform_transfer.cpp`, symlink-safe atomic backups under
+  `<user_save_directory("ManaClub")>/backups/` + SDL3 clipboard guarded for
+  headless builds).
 
 ## Strict release gates in `scripts/deploy_web.ps1`
 
 Before calling `cf deploy`, [scripts/deploy_web.ps1](../scripts/deploy_web.ps1)
-enforces:
+enforces 6 gates:
 
-1. **Required bundle files (11):** `index.html`, `ManaClub.js`, `ManaClub.wasm`,
-   `ManaClub.data`, `manifest.webmanifest`, `icon-192.png`, `icon-512.png`,
-   `apple-touch-icon.png`, `sw.js`, `_headers`, and `BUILD.json`.
-2. **Stamped Service Worker:** rejects any `sw.js` still containing the
-   unstamped placeholder `CACHE_PREFIX + "v1"`.
-3. **Clean Release build (non-`-DryRun`):** requires `BUILD.json` to contain
-   `build_type == "Release"` and boolean `dirty == false` (warns under
-   `-DryRun`).
-4. **Brotli quality-11 size budgets:** prints sizes from `BUILD.json` and fails
-   if any limit is exceeded:
-   - `ManaClub.wasm`: **1024 KiB** (1 MiB)
-   - `ManaClub.data`: **2048 KiB** (2 MiB)
-   - `ManaClub.js`: **128 KiB**
-   - Total bundle: **3584 KiB** (3.5 MiB)
+1. **Public-repo audit:** runs `python tools/audit_public_repo.py`.
+2. **Required bundle files (14) & `_headers` validation:** checks `index.html`,
+   `shell.css`, `shell.js`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
+   `manifest.webmanifest`, `icon-192.png`, `icon-512.png`,
+   `apple-touch-icon.png`, `sw.js`, `_headers`, `NOTICE.txt`, and `BUILD.json`;
+   verifies `must-revalidate`, `nosniff`, `application/manifest+json`, strict
+   CSP (no `'unsafe-inline'`, requires `frame-ancestors 'none'`), and headers
+   for any staged lazy BGM `.ogg` files.
+3. **Exact `sw.js` SHA-256 stamp:** rejects unstamped `CACHE_PREFIX + "v1"` or
+   mismatched hash against `stamp_sw.cmake` inputs.
+4. **`BUILD.json` verification:** requires exact file list (no subdirs), byte
+   lengths, and SHA-256 hashes; non-`-DryRun` deploys also require a 40-char
+   `HEAD` commit SHA, `build_type == "Release"`, and `dirty == false`.
+5. **Brotli quality-11 budgets:** `ManaClub.wasm` **1024 KiB**, `ManaClub.data`
+   **2048 KiB**, `ManaClub.js` **128 KiB**, total bundle **3584 KiB**.
+6. **Full Web E2E CDP gate:** runs `node tools/web_e2e_smoke.mjs --dir <dir> --full-e2e`.
 
-## Dry run
-
-Validate the config and asset bundle without uploading:
+## Dry run & deploy
 
 ```powershell
 ./scripts/deploy_web.ps1 -DryRun
-```
-
-Or invoke `cf` directly from the repository root:
-
-```powershell
-cf deploy ./out/build/wasm-release/web-dist/manaclub --dry-run
-```
-
-## Deploy
-
-Deploy an already-built `wasm-release` bundle:
-
-```powershell
-./scripts/deploy_web.ps1
-```
-
-Build `ManaClub_web_dist` and deploy in one step:
-
-```powershell
 ./scripts/deploy_web.ps1 -Build -Message "Deploy demo build"
 ```
 
-Useful optional flags on `scripts/deploy_web.ps1`:
+Useful flags: `-Build`, `-Preset <name>`, `-AssetsDir <path>`, `-DryRun`,
+`-Message <text>`, `-Tag <tag>`.
 
-- `-Build` — configure and build `ManaClub_web_dist` before deploying
-- `-Preset <name>` — CMake preset name (default: `wasm-release`)
-- `-AssetsDir <path>` — override the static bundle directory
-- `-DryRun` — run `cf deploy --dry-run` without uploading
-- `-Message <text>` — attach a message to the Worker version
-- `-Tag <tag>` — attach a tag to the Worker version
+## Automated CI & tagged releases
+
+- **`.github/workflows/ci.yml`** runs headless, native Release/materials, and
+  `wasm-release` builds, executes CDP `--full-e2e`, and validates
+  `deploy_web.ps1 -DryRun` on pushes to `master` and pull requests.
+- **`.github/workflows/release.yml`** runs on `v*.*.*` tags (or manual
+  `workflow_dispatch`), runs `tools/audit_public_repo.py`, builds and tests
+  desktop Release bundles (`ManaClub-windows-x64.zip`,
+  `ManaClub-linux-x64.tar.gz`, `ManaClub-macos.tar.gz`) plus
+  `ManaClub-web-dist.zip` (with `web_e2e_smoke.mjs --full-e2e`), generates
+  `SHA256SUMS.txt`, and publishes a GitHub Release (auto-marking tags
+  containing `-` as prereleases).
+
+## Real-device mobile QA checklist
+
+Run this checklist on at least one physical **iOS Safari** and one **Android
+Chrome** device (both browser tab and installed Home Screen / PWA standalone
+mode) before cutting a public release:
+
+- [ ] **Boot splash & CSP:** inline SVG portrait splash appears immediately
+      with progress bar advancing cleanly through download/compile/start; zero
+      CSP errors or blank frames.
+- [ ] **Portrait layout & safe areas:** header/footer clear notch, Dynamic
+      Island, and home-indicator safe areas on tall (`288x640`-class) screens;
+      `#mc-rotate-overlay` appears in landscape and dismisses cleanly for the
+      session.
+- [ ] **Touch & gestures:** hand focus-spread fan, drag-to-cast,
+      drag-to-attack/block, long-press Card Inspector, `18 px` iOS edge-swipe
+      guard, and `TAP-ONLY` accessibility toggle all behave reliably.
+- [ ] **Web Audio lifecycle:** first tap unlocks BGM/SFX; locking the screen or
+      switching apps pauses audio cleanly; returning shows/clears `#mc-audio-toast`
+      and resumes without crackle or stuck ducking.
+- [ ] **Lazy BGM & offline PWA:** after first load, enable airplane mode and
+      relaunch — cached shell loads with `"Offline Ready"` badge and hub/mode
+      music plays without network errors.
+- [ ] **IDBFS persistence & Safari warning:** non-standalone Safari displays
+      the dismissible storage warning banner; campaign save and mid-duel resume
+      survive force-closing and reopening the app.
+- [ ] **Transfers & modals:** Export/Import Save JSON and `MC2:` Copy/Paste
+      modal buttons work synchronously; `visualViewport` keeps modal actions
+      visible when the OS keyboard is open.
+- [ ] **Accessibility & display:** verify `COLORBLIND`, `HIGH CONTRAST`,
+      `LARGE TEXT`, `LEFT-HANDED`, `REDUCE MOTION`, and `HANDHELD LCD`/`RETRO CRT`
+      filters remain crisp and readable at device DPR.
 
 ## Verify the live site
 
-Replace `<subdomain>` with your account's `workers.dev` subdomain printed by
-`cf deploy`:
-
 ```powershell
 $base = "https://manaclub.<subdomain>.workers.dev"
-foreach ($path in "/", "/sw.js", "/ManaClub.wasm", "/ManaClub.data") {
+foreach ($path in "/", "/shell.css", "/shell.js", "/sw.js", "/ManaClub.wasm", "/ManaClub.data") {
     $res = Invoke-WebRequest -Uri "$base$path" -Method Head -UseBasicParsing
     "{0} -> HTTP {1} ({2}; {3})" -f $path, [int]$res.StatusCode, $res.Headers["Content-Type"], $res.Headers["Cache-Control"]
 }
 ```
-
-Or with `curl.exe`:
-
-```powershell
-curl.exe -sI "$base/"
-curl.exe -sI "$base/sw.js"
-curl.exe -sI "$base/ManaClub.wasm"
-curl.exe -sI "$base/ManaClub.data"
-```
-
-You can also open `$base/` on a mobile or desktop browser to confirm the
-adaptive portrait canvas (`288x512`–`288x640`) boots and audio unlocks on the
-first tap.

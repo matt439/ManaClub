@@ -129,7 +129,9 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			if (needs_attacker_declaration(state) || needs_blocker_declaration(state))
+			if (needs_attacker_declaration(state) ||
+				needs_blocker_declaration(state) ||
+				needs_blocker_order(state))
 			{
 				return false;
 			}
@@ -163,13 +165,47 @@ namespace manaclub::rules
 			}
 		}
 
+		void clear_manual_mana_taps(PlayerState& player) noexcept
+		{
+			player.manual_tapped_lands.clear();
+			player.manual_tapped_colors.clear();
+			player.manual_mana_taps.clear();
+		}
+
+		void clear_undo_state(MatchState& state, int player) noexcept
+		{
+			if (player < 0 || player > 1)
+			{
+				return;
+			}
+			PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+			ps.undo_stack.clear();
+		}
+
+		void clear_all_undo_state(MatchState& state) noexcept
+		{
+			for (PlayerState& player : state.players)
+			{
+				player.undo_stack.clear();
+			}
+		}
+
+		void push_undo_action(PlayerState& player, UndoAction action)
+		{
+			if (player.undo_stack.size() >= max_undo_stack_entries)
+			{
+				player.undo_stack.erase(player.undo_stack.begin());
+			}
+			player.undo_stack.push_back(std::move(action));
+		}
+
 		void clear_mana_pools(MatchState& state) noexcept
 		{
 			for (PlayerState& player : state.players)
 			{
 				player.mana_pool.clear();
-				player.manual_tapped_lands.clear();
-				player.manual_tapped_colors.clear();
+				clear_manual_mana_taps(player);
+				player.undo_stack.clear();
 			}
 		}
 
@@ -181,6 +217,8 @@ namespace manaclub::rules
 			state.combat.dealt_first_strike.clear();
 			state.combat.attackers_declared = false;
 			state.combat.blockers_declared = false;
+			state.combat.blocker_order_declared = true;
+			state.combat.unordered_attackers.clear();
 		}
 
 		bool contains_id(const std::vector<int>& ids, int id) noexcept
@@ -237,6 +275,60 @@ namespace manaclub::rules
 		case Phase::main_2: return "main_2";
 		case Phase::end: return "end";
 		case Phase::cleanup: return "cleanup";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(AutoPassMode mode) noexcept
+	{
+		switch (mode)
+		{
+		case AutoPassMode::smart_auto: return "smart_auto";
+		case AutoPassMode::hold_priority_once: return "hold_priority_once";
+		case AutoPassMode::pass_to_end: return "pass_to_end";
+		}
+		return "unknown";
+	}
+
+	AutoPassMode parse_auto_pass_mode(std::string_view text)
+	{
+		if (text == "smart_auto" || text.empty()) return AutoPassMode::smart_auto;
+		if (text == "hold_priority_once") return AutoPassMode::hold_priority_once;
+		if (text == "pass_to_end") return AutoPassMode::pass_to_end;
+		throw std::invalid_argument("Unknown auto pass mode '" + std::string(text) + "'.");
+	}
+
+	std::string_view to_string(UndoActionKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case UndoActionKind::tap_land: return "tap_land";
+		case UndoActionKind::mana_ability: return "mana_ability";
+		case UndoActionKind::play_land: return "play_land";
+		}
+		return "unknown";
+	}
+
+	std::string_view to_string(CastBlockReason reason) noexcept
+	{
+		switch (reason)
+		{
+		case CastBlockReason::none: return "none";
+		case CastBlockReason::invalid_player: return "invalid_player";
+		case CastBlockReason::match_over: return "match_over";
+		case CastBlockReason::pending_choice: return "pending_choice";
+		case CastBlockReason::not_your_priority: return "not_your_priority";
+		case CastBlockReason::invalid_zone_index: return "invalid_zone_index";
+		case CastBlockReason::unknown_card: return "unknown_card";
+		case CastBlockReason::is_land: return "is_land";
+		case CastBlockReason::no_flashback: return "no_flashback";
+		case CastBlockReason::wrong_timing: return "wrong_timing";
+		case CastBlockReason::insufficient_additional_cost: return "insufficient_additional_cost";
+		case CastBlockReason::no_creature_slot: return "no_creature_slot";
+		case CastBlockReason::no_support_slot: return "no_support_slot";
+		case CastBlockReason::no_token_slot: return "no_token_slot";
+		case CastBlockReason::no_legal_target: return "no_legal_target";
+		case CastBlockReason::insufficient_mana: return "insufficient_mana";
 		}
 		return "unknown";
 	}
@@ -308,6 +400,7 @@ namespace manaclub::rules
 		}
 
 		MatchState match;
+		match.initial_seed = seed;
 		match.max_creature_slots = max_creature_slots;
 		match.max_support_slots = max_support_slots;
 		match.modifier = modifier;
@@ -357,6 +450,7 @@ namespace manaclub::rules
 		}
 
 		MatchState match;
+		match.initial_seed = spec.seed;
 		match.max_creature_slots = spec.max_creature_slots;
 		match.max_support_slots = spec.max_support_slots;
 		match.modifier = spec.modifier;
@@ -435,12 +529,15 @@ namespace manaclub::rules
 			return false;
 		}
 
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
 		for (std::string& card_id : current.hand)
 		{
 			current.library.push_back(std::move(card_id));
 		}
 		current.hand.clear();
 		shuffle_deck(current.library, state.rng_state);
+		clear_all_undo_state(state);
 		++current.mulligans_taken;
 
 		for (std::size_t i = 0; i < opening_hand_size; ++i)
@@ -450,6 +547,12 @@ namespace manaclub::rules
 				break;
 			}
 		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::mulligan_hand;
+		cmd.player = player;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -465,11 +568,20 @@ namespace manaclub::rules
 		{
 			return false;
 		}
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		current.mulligan_kept = true;
 		current.bottom_cards_needed = std::min(
 			current.mulligans_taken,
 			static_cast<int>(current.hand.size()));
 		try_finish_mulligan(state);
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::keep_hand;
+		cmd.player = player;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
@@ -490,17 +602,28 @@ namespace manaclub::rules
 			return false;
 		}
 
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		clear_all_undo_state(state);
 		// Library top is back(), so bottom is begin().
 		current.library.insert(current.library.begin(), std::move(current.hand[hand_index]));
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
 		--current.bottom_cards_needed;
 		try_finish_mulligan(state);
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::put_hand_card_on_bottom;
+		cmd.player = player;
+		cmd.zone_index = hand_index;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 
 	bool draw_card(MatchState& state, int player)
 	{
 		validate_player_index(player);
+		clear_all_undo_state(state);
 		PlayerState& current = state.players[static_cast<std::size_t>(player)];
 		if (current.library.empty())
 		{

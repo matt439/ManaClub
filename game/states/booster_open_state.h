@@ -89,6 +89,11 @@ namespace manaclub::game
 			const labrador::RenderResources& resources,
 			const world::BoosterPull& pull,
 			const rules::CardDef* def) const;
+		void draw_equipped_card_back(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			const labrador::RectangleF& rect,
+			const PaletteColours& palette) const;
 		void draw_particles(labrador::DrawList& list) const;
 
 		std::shared_ptr<GameSession> session_;

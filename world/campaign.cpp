@@ -125,11 +125,11 @@ namespace manaclub::world
 			}
 		}
 
-		std::vector<DeckEntry> sanitize_deck_entries(
+		std::vector<DeckEntry> sanitize_deck_entries_with_cap(
 			const std::vector<DeckEntry>& entries,
-			const PackData& pack)
+			const PackData& pack,
+			int deck_cap)
 		{
-			const int deck_cap = max_total_deck_cards(pack);
 			int total_count = 0;
 			std::vector<DeckEntry> result;
 			for (const DeckEntry& entry : entries)
@@ -168,6 +168,48 @@ namespace manaclub::world
 				}
 			}
 			return result;
+		}
+
+		std::vector<DeckEntry> sanitize_deck_entries(
+			const std::vector<DeckEntry>& entries,
+			const PackData& pack)
+		{
+			return sanitize_deck_entries_with_cap(entries, pack, max_total_deck_cards(pack));
+		}
+
+		std::vector<DeckEntry> sanitize_sideboard_entries(
+			const std::vector<DeckEntry>& entries,
+			const PackData& pack)
+		{
+			return sanitize_deck_entries_with_cap(
+				entries, pack, static_cast<int>(max_sideboard_cards));
+		}
+
+		int heuristic_card_score(const rules::CardDef& card) noexcept
+		{
+			int score = 20;
+			switch (card.rarity)
+			{
+			case rules::CardRarity::common: score = 20; break;
+			case rules::CardRarity::uncommon: score = 34; break;
+			case rules::CardRarity::rare: score = 50; break;
+			}
+			if (card.type == rules::CardType::land)
+			{
+				return card.produces_colors.size() >= 2 ? 40 : 10;
+			}
+			const int mv = std::max(0, card.cost.total());
+			if (card.type == rules::CardType::creature)
+			{
+				score += 8 + std::clamp((card.power + card.toughness - std::max(1, mv) * 2) * 4, -15, 25);
+			}
+			if (!card.keywords.empty()) score += 8;
+			if (card.effect.kind != rules::EffectKind::none || !card.effects.empty()) score += 10;
+			if (!card.triggers.empty() || !card.activated_abilities.empty()) score += 9;
+			if (!card.static_buffs.empty() || !card.cost_modifiers.empty() || !card.static_rules.empty()) score += 10;
+			if (card.ward_cost > 0 || card.grants_ward_cost > 0) score += 6;
+			if (mv >= 2 && mv <= 4) score += 4;
+			return score;
 		}
 
 		std::vector<std::string> expand_entries(
@@ -319,8 +361,11 @@ namespace manaclub::world
 					{
 						pull.converted_to_currency = true;
 						pull.refund_currency = duplicate_refund_amount(pack, card->rarity);
+						pull.refund_shards = shard_refund_for_rarity(pack, card->rarity);
 						save.currency += pull.refund_currency;
+						save.crafting_shards += pull.refund_shards;
 						result.total_refund += pull.refund_currency;
+						result.total_refund_shards += pull.refund_shards;
 					}
 
 					if (slot.rarity == rules::CardRarity::rare)
@@ -378,6 +423,16 @@ namespace manaclub::world
 		throw std::invalid_argument("Unknown ai speed '" + std::string(text) + "'.");
 	}
 
+	std::string_view to_string(ShopDealKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case ShopDealKind::single_card: return "single_card";
+		case ShopDealKind::booster: return "booster";
+		}
+		return "single_card";
+	}
+
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id)
 	{
 		CampaignSave save;
@@ -397,7 +452,8 @@ namespace manaclub::world
 			save.custom_decks[0].name = deck->name;
 			save.custom_decks[0].entries = sanitize_deck_entries(deck->entries, pack);
 		}
-		ensure_active_bounties(save.active_bounties, save.bounty_rotation_seed);
+		ensure_active_bounties(
+			save.active_bounties, save.bounty_rotation_seed, pack.pack_bounties);
 		return save;
 	}
 
@@ -416,17 +472,26 @@ namespace manaclub::world
 
 	void sanitize_save(CampaignSave& save, const PackData& pack)
 	{
+		const int prev_schema = save.schema_version;
 		const bool needs_v1_migration =
 			(save.schema_version == 1) || (save.collection.empty() && save.custom_decks.empty());
 
 		save.schema_version = current_save_schema_version;
 		save.pack_id = pack.id;
 		if (save.currency < 0) save.currency = 0;
+		if (save.crafting_shards < 0) save.crafting_shards = 0;
+		if (save.duels_since_shop_refresh < 0) save.duels_since_shop_refresh = 0;
 		if (save.wins < 0) save.wins = 0;
 		if (save.losses < 0) save.losses = 0;
 		if (save.draws < 0) save.draws = 0;
 		save.sfx_volume = sanitize_volume(save.sfx_volume, 0.8f);
 		save.music_volume = sanitize_volume(save.music_volume, 0.6f);
+		if (prev_schema < 8 && save.muted && !save.sfx_muted && !save.music_muted)
+		{
+			save.sfx_muted = true;
+			save.music_muted = true;
+		}
+		save.muted = save.sfx_muted && save.music_muted;
 		if (save.tournaments_won < 0) save.tournaments_won = 0;
 		save.best_tournament_round = std::clamp(save.best_tournament_round, 0, 4);
 		if (save.current_win_streak < 0) save.current_win_streak = 0;
@@ -500,6 +565,7 @@ namespace manaclub::world
 				save.custom_decks[i].name = default_deck_slot_name(i);
 			}
 			save.custom_decks[i].entries = sanitize_deck_entries(save.custom_decks[i].entries, pack);
+			save.custom_decks[i].sideboard = sanitize_sideboard_entries(save.custom_decks[i].sideboard, pack);
 		}
 		save.active_deck_slot = std::clamp(
 			save.active_deck_slot,
@@ -605,14 +671,106 @@ namespace manaclub::world
 		std::vector<std::string> valid_achievements;
 		for (const std::string& id : save.unlocked_achievement_ids)
 		{
-			if (!contains_string(valid_achievements, id) && find_achievement(id) != nullptr)
+			if (!contains_string(valid_achievements, id) &&
+				find_achievement(id, pack.pack_achievements) != nullptr)
 			{
 				valid_achievements.push_back(id);
 			}
 		}
 		save.unlocked_achievement_ids = std::move(valid_achievements);
 
-		ensure_active_bounties(save.active_bounties, save.bounty_rotation_seed);
+		// Sanitize v8 fields: quests, cosmetics, foils, rivals, puzzle best actions.
+		std::vector<std::string> valid_completed_quests;
+		for (const std::string& id : save.completed_quest_ids)
+		{
+			if (!contains_string(valid_completed_quests, id) && find_quest(pack, id) != nullptr)
+			{
+				valid_completed_quests.push_back(id);
+			}
+		}
+		save.completed_quest_ids = std::move(valid_completed_quests);
+
+		std::map<std::string, int> valid_quest_progress;
+		for (const auto& [qid, progress] : save.quest_progress)
+		{
+			const QuestDef* quest = find_quest(pack, qid);
+			if (quest == nullptr || progress <= 0)
+			{
+				continue;
+			}
+			valid_quest_progress[qid] = std::min(progress, std::max(1, quest->objective.min_value));
+		}
+		save.quest_progress = std::move(valid_quest_progress);
+
+		std::vector<std::string> valid_cosmetics;
+		for (const std::string& id : save.unlocked_cosmetic_ids)
+		{
+			if (!contains_string(valid_cosmetics, id) && find_cosmetic(pack, id) != nullptr)
+			{
+				valid_cosmetics.push_back(id);
+			}
+		}
+		save.unlocked_cosmetic_ids = std::move(valid_cosmetics);
+
+		std::vector<std::string> valid_foils;
+		for (const std::string& id : save.foil_card_ids)
+		{
+			const rules::CardDef* card = find_card(pack, id);
+			if (card != nullptr && !card->is_token && !is_unlimited_land(*card) &&
+				!contains_string(valid_foils, id))
+			{
+				valid_foils.push_back(id);
+			}
+		}
+		save.foil_card_ids = std::move(valid_foils);
+
+		const auto validate_equipped = [&](std::string& slot_id, CosmeticKind expected_kind)
+		{
+			if (slot_id.empty())
+			{
+				return;
+			}
+			const CosmeticDef* def = find_cosmetic(pack, slot_id);
+			if (def == nullptr || def->kind != expected_kind ||
+				!is_cosmetic_unlocked(save, pack, slot_id))
+			{
+				slot_id.clear();
+			}
+		};
+		validate_equipped(save.equipped_playmat_id, CosmeticKind::playmat);
+		validate_equipped(save.equipped_card_back_id, CosmeticKind::card_back);
+		validate_equipped(save.equipped_avatar_id, CosmeticKind::avatar);
+
+		std::map<std::string, RivalProgress> valid_rivals;
+		for (const auto& [rival_id, progress] : save.rival_stage_progress)
+		{
+			const RivalArcDef* arc = find_rival_arc(pack, rival_id);
+			if (arc == nullptr)
+			{
+				continue;
+			}
+			RivalProgress clean = progress;
+			const int max_stage = static_cast<int>(arc->stages.size());
+			clean.current_stage = std::clamp(clean.current_stage, 0, max_stage);
+			clean.wins = std::max(0, clean.wins);
+			clean.losses = std::max(0, clean.losses);
+			clean.highest_stage_won = std::clamp(clean.highest_stage_won, -1, max_stage - 1);
+			valid_rivals[rival_id] = clean;
+		}
+		save.rival_stage_progress = std::move(valid_rivals);
+
+		std::map<std::string, int> valid_puzzle_best;
+		for (const auto& [pid, actions] : save.puzzle_best_actions)
+		{
+			if (actions > 0 && find_puzzle(pack, pid) != nullptr)
+			{
+				valid_puzzle_best[pid] = actions;
+			}
+		}
+		save.puzzle_best_actions = std::move(valid_puzzle_best);
+
+		ensure_active_bounties(
+			save.active_bounties, save.bounty_rotation_seed, pack.pack_bounties);
 	}
 
 	bool is_deck_mono_color(
@@ -658,11 +816,25 @@ namespace manaclub::world
 		bool won_last_duel)
 	{
 		PostDuelProgressionResult result;
+		BountyMatchReport enriched_report = report;
+		if (enriched_report.defeated_npc_ids.empty())
+		{
+			enriched_report.defeated_npc_ids = save.defeated_npc_ids;
+		}
+		if (enriched_report.earned_badge_club_ids.empty())
+		{
+			enriched_report.earned_badge_club_ids = save.earned_badge_club_ids;
+		}
+		if (enriched_report.solved_puzzle_ids.empty())
+		{
+			enriched_report.solved_puzzle_ids = save.solved_puzzle_ids;
+		}
 		result.bounties = evaluate_bounties_after_duel(
 			save.active_bounties,
 			save.bounty_rotation_seed,
 			save.bounty_reroll_available,
-			report);
+			enriched_report,
+			pack.pack_bounties);
 
 		int total_regular_badges = 0;
 		for (const ClubDef& club : pack.clubs)
@@ -701,16 +873,79 @@ namespace manaclub::world
 		ctx.last_final_life = report.final_player_life;
 		ctx.last_mono_color = report.mono_color_deck;
 		ctx.last_spells_cast = report.spells_cast;
+		ctx.last_creatures_summoned = report.creatures_summoned;
+		ctx.last_damage_dealt = report.damage_dealt;
 		ctx.last_cyclings = report.cyclings;
 		ctx.last_flashbacks = report.flashbacks;
 		ctx.last_saga_chapters = report.saga_chapters;
 		ctx.last_modifier = report.modifier;
+		ctx.defeated_npc_ids = save.defeated_npc_ids;
+		ctx.earned_badge_club_ids = save.earned_badge_club_ids;
+		ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+		ctx.last_club_id = report.club_id;
+		ctx.last_npc_id = report.npc_id;
+		ctx.last_puzzle_id = report.puzzle_id;
+		ctx.last_deck_colors = report.deck_colors;
+		ctx.last_deck_subtypes = report.deck_subtypes;
+		ctx.last_is_puzzle = report.is_puzzle;
+		ctx.last_is_skirmish = report.is_skirmish;
+		ctx.last_is_cup = report.is_cup;
+		ctx.last_is_limited = report.is_limited;
+		ctx.last_is_rematch = report.is_rematch;
 
-		result.achievements = evaluate_achievements(ctx, save.unlocked_achievement_ids);
+		// Evaluate pack-authored club-linked quests before achievements so unlocked
+		// rewards/currency are captured accurately.
+		for (const QuestDef& quest : pack.quests)
+		{
+			if (contains_string(save.completed_quest_ids, quest.id))
+			{
+				continue;
+			}
+			if (ctx.badges_earned < quest.required_badges)
+			{
+				continue;
+			}
+			const int target = std::max(1, quest.objective.min_value);
+			const int value = std::max(0, evaluate_predicate_value(quest.objective, ctx));
+			int& progress = save.quest_progress[quest.id];
+			if (is_cumulative_predicate_metric(quest.objective.metric))
+			{
+				progress = std::min(target, progress + value);
+			}
+			else
+			{
+				progress = std::min(target, std::max(progress, value));
+			}
+			if (progress >= target)
+			{
+				save.completed_quest_ids.push_back(quest.id);
+				result.quests.newly_completed_ids.push_back(quest.id);
+				const int reward = std::max(0, quest.reward_currency);
+				result.quests.total_reward_currency += reward;
+				save.currency += reward;
+				if (!quest.reward_booster_id.empty() &&
+					find_booster(pack, quest.reward_booster_id) != nullptr)
+				{
+					save.pending_bonus_boosters.push_back(quest.reward_booster_id);
+					result.quests.granted_booster_ids.push_back(quest.reward_booster_id);
+				}
+				if (!quest.reward_cosmetic_id.empty() &&
+					find_cosmetic(pack, quest.reward_cosmetic_id) != nullptr &&
+					!contains_string(save.unlocked_cosmetic_ids, quest.reward_cosmetic_id))
+				{
+					save.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
+					result.quests.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
+				}
+			}
+		}
+
+		result.achievements = evaluate_achievements(
+			ctx, save.unlocked_achievement_ids, pack.pack_achievements);
 		// Bounty rewards are pending claim via claim_bounty() / claim_completed_bounties()
-		// so only achievement rewards are credited immediately here.
-		result.total_bonus_currency = std::max(0, result.achievements.total_reward_currency);
-		save.currency += result.total_bonus_currency;
+		// so achievement and quest rewards are credited immediately here.
+		const int ach_reward = std::max(0, result.achievements.total_reward_currency);
+		save.currency += ach_reward;
+		result.total_bonus_currency = ach_reward + std::max(0, result.quests.total_reward_currency);
 		return result;
 	}
 
@@ -754,6 +989,9 @@ namespace manaclub::world
 			ctx.total_damage_dealt = save.total_damage_dealt;
 			ctx.total_spells_cast = save.total_spells_cast;
 			ctx.total_creatures_summoned = save.total_creatures_summoned;
+			ctx.defeated_npc_ids = save.defeated_npc_ids;
+			ctx.earned_badge_club_ids = save.earned_badge_club_ids;
+			ctx.solved_puzzle_ids = save.solved_puzzle_ids;
 			return ctx;
 		}
 	}
@@ -763,18 +1001,22 @@ namespace manaclub::world
 		std::size_t slot_index,
 		const PackData* pack)
 	{
+		static const std::vector<BountyTemplateDef> k_empty_bounties;
+		static const std::vector<AchievementDef> k_empty_achievements;
 		const BountyClaimResult res = claim_bounty(
 			save.active_bounties,
 			slot_index,
 			save.bounty_rotation_seed,
-			save.bounty_streak);
+			save.bounty_streak,
+			pack ? pack->pack_bounties : k_empty_bounties);
 		if (res.claimed)
 		{
 			save.currency += std::max(0, res.total_reward_currency);
 			save.bounties_completed += res.claimed_count;
 			const AchievementEvalContext ctx = build_achievement_context(save, pack);
-			const AchievementUnlockSummary ach =
-				evaluate_achievements(ctx, save.unlocked_achievement_ids);
+			const AchievementUnlockSummary ach = evaluate_achievements(
+				ctx, save.unlocked_achievement_ids,
+				pack ? pack->pack_achievements : k_empty_achievements);
 			if (ach.total_reward_currency > 0)
 			{
 				save.currency += ach.total_reward_currency;
@@ -787,17 +1029,21 @@ namespace manaclub::world
 		CampaignSave& save,
 		const PackData* pack)
 	{
+		static const std::vector<BountyTemplateDef> k_empty_bounties;
+		static const std::vector<AchievementDef> k_empty_achievements;
 		const BountyClaimResult res = claim_completed_bounties(
 			save.active_bounties,
 			save.bounty_rotation_seed,
-			save.bounty_streak);
+			save.bounty_streak,
+			pack ? pack->pack_bounties : k_empty_bounties);
 		if (res.claimed)
 		{
 			save.currency += std::max(0, res.total_reward_currency);
 			save.bounties_completed += res.claimed_count;
 			const AchievementEvalContext ctx = build_achievement_context(save, pack);
-			const AchievementUnlockSummary ach =
-				evaluate_achievements(ctx, save.unlocked_achievement_ids);
+			const AchievementUnlockSummary ach = evaluate_achievements(
+				ctx, save.unlocked_achievement_ids,
+				pack ? pack->pack_achievements : k_empty_achievements);
 			if (ach.total_reward_currency > 0)
 			{
 				save.currency += ach.total_reward_currency;
@@ -911,6 +1157,738 @@ namespace manaclub::world
 		return price;
 	}
 
+	int shard_refund_for_rarity(const PackData& pack, rules::CardRarity rarity) noexcept
+	{
+		switch (rarity)
+		{
+		case rules::CardRarity::common: return std::max(0, pack.crafting_shards.refund_common);
+		case rules::CardRarity::uncommon: return std::max(0, pack.crafting_shards.refund_uncommon);
+		case rules::CardRarity::rare: return std::max(0, pack.crafting_shards.refund_rare);
+		}
+		return 0;
+	}
+
+	int single_card_craft_cost(const PackData& pack, const rules::CardDef& card) noexcept
+	{
+		if (is_unlimited_land(card) || card.is_token || !card.purchasable_single)
+		{
+			return 0;
+		}
+		switch (card.rarity)
+		{
+		case rules::CardRarity::common: return std::max(0, pack.crafting_shards.cost_common);
+		case rules::CardRarity::uncommon: return std::max(0, pack.crafting_shards.cost_uncommon);
+		case rules::CardRarity::rare: return std::max(0, pack.crafting_shards.cost_rare);
+		}
+		return 0;
+	}
+
+	bool can_craft_single_card(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id) noexcept
+	{
+		const rules::CardDef* card = find_card(pack, card_id);
+		if (card == nullptr || is_unlimited_land(*card) || card->is_token ||
+			!card->purchasable_single)
+		{
+			return false;
+		}
+		const int cost = single_card_craft_cost(pack, *card);
+		if (cost <= 0)
+		{
+			return false;
+		}
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+		return owned_card_count(save, pack, card_id) < max_copies &&
+			save.crafting_shards >= cost;
+	}
+
+	std::optional<int> craft_single_card(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id)
+	{
+		if (!can_craft_single_card(save, pack, card_id))
+		{
+			return std::nullopt;
+		}
+		const rules::CardDef* card = find_card(pack, card_id);
+		const int cost = single_card_craft_cost(pack, *card);
+		save.crafting_shards -= cost;
+		++save.collection[card->id];
+		return cost;
+	}
+
+	SalvageResult salvage_card_copies(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id,
+		int count)
+	{
+		SalvageResult result;
+		if (count <= 0)
+		{
+			return result;
+		}
+		const rules::CardDef* card = find_card(pack, card_id);
+		if (card == nullptr || card->is_token || is_unlimited_land(*card))
+		{
+			return result;
+		}
+		const auto it = save.collection.find(card->id);
+		if (it == save.collection.end() || it->second <= 0)
+		{
+			return result;
+		}
+		const int take = std::min(count, it->second);
+		const int coins = take * duplicate_refund_amount(pack, card->rarity);
+		const int shards = take * shard_refund_for_rarity(pack, card->rarity);
+		it->second -= take;
+		if (it->second <= 0)
+		{
+			save.collection.erase(it);
+		}
+		save.currency += coins;
+		save.crafting_shards += shards;
+		result.ok = true;
+		result.cards_salvaged = take;
+		result.currency_earned = coins;
+		result.shards_earned = shards;
+		return result;
+	}
+
+	SalvageResult salvage_surplus_collection(
+		CampaignSave& save,
+		const PackData& pack)
+	{
+		SalvageResult total;
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+		for (auto it = save.collection.begin(); it != save.collection.end(); )
+		{
+			const rules::CardDef* card = find_card(pack, it->first);
+			if (card == nullptr || card->is_token || is_unlimited_land(*card))
+			{
+				++it;
+				continue;
+			}
+			if (it->second > max_copies)
+			{
+				const int surplus = it->second - max_copies;
+				const int coins = surplus * duplicate_refund_amount(pack, card->rarity);
+				const int shards = surplus * shard_refund_for_rarity(pack, card->rarity);
+				it->second = max_copies;
+				save.currency += coins;
+				save.crafting_shards += shards;
+				total.ok = true;
+				total.cards_salvaged += surplus;
+				total.currency_earned += coins;
+				total.shards_earned += shards;
+			}
+			++it;
+		}
+		return total;
+	}
+
+	std::vector<ShopDeal> current_shop_deals(
+		const CampaignSave& save,
+		const PackData& pack)
+	{
+		std::vector<ShopDeal> deals;
+		const int desired = std::clamp(pack.shop_deals.deal_count, 0, 8);
+		if (desired == 0)
+		{
+			return deals;
+		}
+		const int discount = std::clamp(pack.shop_deals.discount_percent, 0, 90);
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+		std::uint64_t rng = save.shop_rotation_seed ^ 0xD1B54A32D192ED03ULL;
+
+		const auto apply_discount = [discount](int base) noexcept -> int
+		{
+			if (base <= 0)
+			{
+				return 0;
+			}
+			return std::max(1, (base * (100 - discount) + 50) / 100);
+		};
+
+		// Reserve 1 slot for a discounted unlocked booster when desired >= 2.
+		const BoosterDef* deal_booster = nullptr;
+		if (desired >= 2)
+		{
+			std::vector<const BoosterDef*> unlocked;
+			for (const BoosterDef& booster : pack.boosters)
+			{
+				if (booster.price > 0 && is_booster_unlocked(save, pack, booster))
+				{
+					unlocked.push_back(&booster);
+				}
+			}
+			if (!unlocked.empty())
+			{
+				deal_booster = unlocked[static_cast<std::size_t>(next_rand(rng) % unlocked.size())];
+			}
+		}
+
+		const int single_slots = desired - (deal_booster != nullptr ? 1 : 0);
+		std::vector<const rules::CardDef*> rare_or_unc;
+		std::vector<const rules::CardDef*> all_buyable;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.is_token || is_unlimited_land(card) || !card.purchasable_single)
+			{
+				continue;
+			}
+			if (single_card_price(pack, card) <= 0)
+			{
+				continue;
+			}
+			all_buyable.push_back(&card);
+			if (card.rarity == rules::CardRarity::uncommon || card.rarity == rules::CardRarity::rare)
+			{
+				rare_or_unc.push_back(&card);
+			}
+		}
+		auto& candidate_pool = rare_or_unc.empty() ? all_buyable : rare_or_unc;
+		std::vector<std::size_t> order;
+		order.reserve(candidate_pool.size());
+		for (std::size_t i = 0; i < candidate_pool.size(); ++i)
+		{
+			order.push_back(i);
+		}
+		for (std::size_t i = order.size(); i > 1; --i)
+		{
+			const std::size_t j = static_cast<std::size_t>(next_rand(rng) % i);
+			std::swap(order[i - 1], order[j]);
+		}
+
+		// Pick unowned/under-max first, then fall back to remaining cards so slots stay full.
+		std::vector<const rules::CardDef*> chosen;
+		chosen.reserve(static_cast<std::size_t>(std::max(0, single_slots)));
+		for (const std::size_t idx : order)
+		{
+			if (static_cast<int>(chosen.size()) >= single_slots)
+			{
+				break;
+			}
+			const rules::CardDef* card = candidate_pool[idx];
+			if (owned_card_count(save, pack, card->id) < max_copies)
+			{
+				chosen.push_back(card);
+			}
+		}
+		for (const std::size_t idx : order)
+		{
+			if (static_cast<int>(chosen.size()) >= single_slots)
+			{
+				break;
+			}
+			const rules::CardDef* card = candidate_pool[idx];
+			if (std::find(chosen.begin(), chosen.end(), card) == chosen.end())
+			{
+				chosen.push_back(card);
+			}
+		}
+
+		for (const rules::CardDef* card : chosen)
+		{
+			const int base = single_card_price(pack, *card);
+			ShopDeal deal;
+			deal.slot_index = deals.size();
+			deal.kind = ShopDealKind::single_card;
+			deal.item_id = card->id;
+			deal.label = card->name;
+			deal.base_price = base;
+			deal.sale_price = apply_discount(base);
+			deal.discount_percent = discount;
+			deal.sold_out = (owned_card_count(save, pack, card->id) >= max_copies);
+			deals.push_back(std::move(deal));
+		}
+
+		if (deal_booster != nullptr)
+		{
+			ShopDeal deal;
+			deal.slot_index = deals.size();
+			deal.kind = ShopDealKind::booster;
+			deal.item_id = deal_booster->id;
+			deal.label = deal_booster->name;
+			deal.base_price = deal_booster->price;
+			deal.sale_price = apply_discount(deal_booster->price);
+			deal.discount_percent = discount;
+			deal.sold_out = !is_booster_unlocked(save, pack, *deal_booster);
+			deals.push_back(std::move(deal));
+		}
+
+		return deals;
+	}
+
+	bool buy_shop_deal(
+		CampaignSave& save,
+		const PackData& pack,
+		std::size_t slot_index,
+		ShopDeal* out_deal)
+	{
+		const std::vector<ShopDeal> deals = current_shop_deals(save, pack);
+		if (slot_index >= deals.size())
+		{
+			return false;
+		}
+		const ShopDeal& deal = deals[slot_index];
+		if (deal.sold_out || deal.sale_price < 0 || save.currency < deal.sale_price)
+		{
+			return false;
+		}
+		if (deal.kind == ShopDealKind::single_card)
+		{
+			const rules::CardDef* card = find_card(pack, deal.item_id);
+			if (card == nullptr ||
+				owned_card_count(save, pack, deal.item_id) >= std::max(1, pack.max_copies_per_card))
+			{
+				return false;
+			}
+			save.currency -= deal.sale_price;
+			++save.collection[deal.item_id];
+		}
+		else
+		{
+			const BoosterDef* booster = find_booster(pack, deal.item_id);
+			if (booster == nullptr || !is_booster_unlocked(save, pack, *booster))
+			{
+				return false;
+			}
+			save.currency -= deal.sale_price;
+			save.pending_bonus_boosters.push_back(booster->id);
+		}
+		if (out_deal != nullptr)
+		{
+			*out_deal = deal;
+		}
+		return true;
+	}
+
+	bool reroll_shop_deals(
+		CampaignSave& save,
+		const PackData& pack,
+		bool charge_fee)
+	{
+		const int fee = charge_fee ? std::max(0, pack.shop_deals.reroll_cost) : 0;
+		if (save.currency < fee)
+		{
+			return false;
+		}
+		save.currency -= fee;
+		save.duels_since_shop_refresh = 0;
+		(void)next_rand(save.shop_rotation_seed);
+		return true;
+	}
+
+	void advance_shop_rotation_after_duel(
+		CampaignSave& save,
+		const PackData& pack)
+	{
+		const int interval = std::max(1, pack.shop_deals.refresh_interval_duels);
+		++save.duels_since_shop_refresh;
+		if (save.duels_since_shop_refresh >= interval)
+		{
+			save.duels_since_shop_refresh = 0;
+			(void)next_rand(save.shop_rotation_seed);
+		}
+	}
+
+	bool is_cosmetic_unlocked(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view cosmetic_id) noexcept
+	{
+		const CosmeticDef* def = find_cosmetic(pack, cosmetic_id);
+		if (def == nullptr)
+		{
+			return false;
+		}
+		return def->default_unlocked || contains_string(save.unlocked_cosmetic_ids, cosmetic_id);
+	}
+
+	bool buy_cosmetic(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view cosmetic_id)
+	{
+		const CosmeticDef* def = find_cosmetic(pack, cosmetic_id);
+		if (def == nullptr || is_cosmetic_unlocked(save, pack, cosmetic_id))
+		{
+			return false;
+		}
+		if (earned_regular_badge_count(save, pack) < def->required_badges)
+		{
+			return false;
+		}
+		const int price = std::max(0, def->price);
+		if (save.currency < price)
+		{
+			return false;
+		}
+		save.currency -= price;
+		save.unlocked_cosmetic_ids.push_back(def->id);
+		return true;
+	}
+
+	bool equip_cosmetic(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view cosmetic_id)
+	{
+		const CosmeticDef* def = find_cosmetic(pack, cosmetic_id);
+		if (def == nullptr || !is_cosmetic_unlocked(save, pack, cosmetic_id))
+		{
+			return false;
+		}
+		switch (def->kind)
+		{
+		case CosmeticKind::playmat:
+			save.equipped_playmat_id = def->id;
+			return true;
+		case CosmeticKind::card_back:
+			save.equipped_card_back_id = def->id;
+			return true;
+		case CosmeticKind::avatar:
+			save.equipped_avatar_id = def->id;
+			return true;
+		case CosmeticKind::foil_upgrade:
+			return false;
+		}
+		return false;
+	}
+
+	void unequip_cosmetic(CampaignSave& save, CosmeticKind kind)
+	{
+		switch (kind)
+		{
+		case CosmeticKind::playmat: save.equipped_playmat_id.clear(); break;
+		case CosmeticKind::card_back: save.equipped_card_back_id.clear(); break;
+		case CosmeticKind::avatar: save.equipped_avatar_id.clear(); break;
+		case CosmeticKind::foil_upgrade: break;
+		}
+	}
+
+	int foil_upgrade_price(const PackData& pack, const rules::CardDef& card) noexcept
+	{
+		if (card.is_token || is_unlimited_land(card))
+		{
+			return 0;
+		}
+		switch (card.rarity)
+		{
+		case rules::CardRarity::common: return std::max(0, pack.foil_pricing.common);
+		case rules::CardRarity::uncommon: return std::max(0, pack.foil_pricing.uncommon);
+		case rules::CardRarity::rare: return std::max(0, pack.foil_pricing.rare);
+		}
+		return 0;
+	}
+
+	bool is_card_foiled(const CampaignSave& save, std::string_view card_id) noexcept
+	{
+		return contains_string(save.foil_card_ids, card_id);
+	}
+
+	bool buy_foil_upgrade(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id)
+	{
+		const rules::CardDef* card = find_card(pack, card_id);
+		if (card == nullptr || card->is_token || is_unlimited_land(*card) ||
+			owned_card_count(save, pack, card_id) <= 0 || is_card_foiled(save, card_id))
+		{
+			return false;
+		}
+		const int price = foil_upgrade_price(pack, *card);
+		if (price <= 0 || save.currency < price)
+		{
+			return false;
+		}
+		save.currency -= price;
+		save.foil_card_ids.push_back(card->id);
+		return true;
+	}
+
+	int limited_keeper_entry_fee(const PackData& pack, LimitedFormat format) noexcept
+	{
+		switch (format)
+		{
+		case LimitedFormat::draft: return std::max(0, pack.limited_entry_fees.keeper_draft_fee);
+		case LimitedFormat::sealed: return std::max(0, pack.limited_entry_fees.keeper_sealed_fee);
+		}
+		return 0;
+	}
+
+	bool can_start_keeper_limited(
+		const CampaignSave& save,
+		const PackData& pack,
+		LimitedFormat format) noexcept
+	{
+		return save.currency >= limited_keeper_entry_fee(pack, format);
+	}
+
+	std::optional<LimitedRunState> start_limited_run_with_entry(
+		CampaignSave& save,
+		const PackData& pack,
+		LimitedFormat format,
+		std::uint64_t seed,
+		bool is_keeper,
+		std::string_view cube_id)
+	{
+		if (is_keeper)
+		{
+			const int fee = limited_keeper_entry_fee(pack, format);
+			if (save.currency < fee)
+			{
+				return std::nullopt;
+			}
+			save.currency -= fee;
+		}
+		LimitedRunState run = (format == LimitedFormat::draft)
+			? start_draft_run(pack, seed, is_keeper, cube_id)
+			: start_sealed_run(pack, seed, is_keeper, cube_id);
+		if (is_keeper && run.stage == LimitedStage::deck_building)
+		{
+			(void)grant_keeper_limited_pool(save, pack, run);
+		}
+		return run;
+	}
+
+	KeeperPoolGrantResult grant_keeper_limited_pool(
+		CampaignSave& save,
+		const PackData& pack,
+		LimitedRunState& run)
+	{
+		KeeperPoolGrantResult result;
+		if (!run.is_keeper || run.pool_granted_to_collection || run.stage == LimitedStage::drafting)
+		{
+			return result;
+		}
+		run.pool_granted_to_collection = true;
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+		for (const std::string& cid : run.player_pool)
+		{
+			const rules::CardDef* card = find_card(pack, cid);
+			if (card == nullptr || card->is_token || is_unlimited_land(*card))
+			{
+				continue;
+			}
+			int& owned = save.collection[card->id];
+			if (owned < max_copies)
+			{
+				++owned;
+				++result.cards_added;
+			}
+			else
+			{
+				const int coins = duplicate_refund_amount(pack, card->rarity);
+				const int shards = shard_refund_for_rarity(pack, card->rarity);
+				save.currency += coins;
+				save.crafting_shards += shards;
+				result.duplicates_converted += 1;
+				result.currency_refunded += coins;
+				result.shards_refunded += shards;
+			}
+		}
+		return result;
+	}
+
+	LimitedExportResult export_limited_deck_to_slot(
+		CampaignSave& save,
+		const PackData& pack,
+		const LimitedRunState& run,
+		std::size_t slot_index,
+		std::string deck_name)
+	{
+		LimitedExportResult result;
+		if (slot_index >= max_custom_deck_slots)
+		{
+			result.error = "Invalid deck slot index.";
+			return result;
+		}
+		if (save.custom_decks.size() < max_custom_deck_slots)
+		{
+			save.custom_decks.resize(max_custom_deck_slots);
+		}
+		CustomDeck& slot = save.custom_decks[slot_index];
+		if (deck_name.empty())
+		{
+			deck_name = std::string("Limited ") +
+				(run.format == LimitedFormat::draft ? "Draft" : "Sealed");
+		}
+		slot.name = std::move(deck_name);
+		slot.entries = sanitize_deck_entries(run.player_deck, pack);
+		slot.sideboard.clear();
+
+		std::map<std::string, int> needed;
+		int total = 0;
+		for (const DeckEntry& entry : slot.entries)
+		{
+			total += entry.count;
+			const rules::CardDef* card = find_card(pack, entry.card_id);
+			if (card != nullptr && !card->is_token && !is_unlimited_land(*card))
+			{
+				needed[entry.card_id] += entry.count;
+			}
+		}
+		int missing = 0;
+		for (const auto& [cid, req] : needed)
+		{
+			const int owned = owned_card_count(save, pack, cid);
+			if (req > owned)
+			{
+				missing += (req - owned);
+			}
+		}
+		result.ok = true;
+		result.slot_index = slot_index;
+		result.total_cards = total;
+		result.missing_cards = missing;
+		return result;
+	}
+
+	std::vector<std::pair<const RivalArcDef*, const RivalStageDef*>> active_rival_stages_in_club(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id)
+	{
+		std::vector<std::pair<const RivalArcDef*, const RivalStageDef*>> active;
+		const int badges = earned_regular_badge_count(save, pack);
+		for (const RivalArcDef& arc : pack.rival_arcs)
+		{
+			int stage_idx = 0;
+			int highest_won = -1;
+			if (const auto it = save.rival_stage_progress.find(arc.id);
+				it != save.rival_stage_progress.end())
+			{
+				stage_idx = it->second.current_stage;
+				highest_won = it->second.highest_stage_won;
+			}
+			if (stage_idx < 0 || static_cast<std::size_t>(stage_idx) >= arc.stages.size())
+			{
+				continue;
+			}
+			const RivalStageDef& stage = arc.stages[static_cast<std::size_t>(stage_idx)];
+			if (stage.club_id != club_id)
+			{
+				continue;
+			}
+			if (badges < stage.min_badges)
+			{
+				continue;
+			}
+			if (stage.required_prev_stage_won && stage_idx > 0 && highest_won < stage_idx - 1)
+			{
+				continue;
+			}
+			active.emplace_back(&arc, &stage);
+		}
+		return active;
+	}
+
+	DuelRewardSummary apply_rival_duel_result(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view rival_id,
+		int outcome,
+		const DuelTelemetry& telemetry)
+	{
+		DuelRewardSummary summary;
+		save.total_damage_dealt += std::max(0, telemetry.damage_dealt);
+		save.total_spells_cast += std::max(0, telemetry.spells_cast);
+		save.total_creatures_summoned += std::max(0, telemetry.creatures_summoned);
+
+		const RivalArcDef* arc = find_rival_arc(pack, rival_id);
+		if (outcome == 0)
+		{
+			++save.draws;
+			return summary;
+		}
+		advance_shop_rotation_after_duel(save, pack);
+
+		if (arc == nullptr)
+		{
+			if (outcome < 0)
+			{
+				++save.losses;
+				save.current_win_streak = 0;
+			}
+			else
+			{
+				++save.wins;
+				++save.current_win_streak;
+				save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+			}
+			return summary;
+		}
+
+		RivalProgress& prog = save.rival_stage_progress[arc->id];
+		if (outcome < 0)
+		{
+			++save.losses;
+			save.current_win_streak = 0;
+			++prog.losses;
+			prog.last_match_lost = true;
+			return summary;
+		}
+
+		++save.wins;
+		++save.current_win_streak;
+		save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
+		++prog.wins;
+		prog.last_match_lost = false;
+
+		if (prog.current_stage >= 0 &&
+			static_cast<std::size_t>(prog.current_stage) < arc->stages.size())
+		{
+			const RivalStageDef& stage = arc->stages[static_cast<std::size_t>(prog.current_stage)];
+			summary.currency_earned = std::max(0, stage.reward_currency);
+			save.currency += summary.currency_earned;
+			if (prog.highest_stage_won < prog.current_stage)
+			{
+				summary.first_npc_win = true;
+				prog.highest_stage_won = prog.current_stage;
+				if (!stage.reward_booster_id.empty())
+				{
+					save.pending_bonus_boosters.push_back(stage.reward_booster_id);
+					summary.bonus_booster_id = stage.reward_booster_id;
+				}
+			}
+			++prog.current_stage;
+		}
+		return summary;
+	}
+
+	DialogueContext build_dialogue_context(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id,
+		bool rematch_mode,
+		bool lost_last_match) noexcept
+	{
+		DialogueContext ctx;
+		ctx.defeated_once = is_npc_defeated(save, npc_id);
+		ctx.lost_last_match = lost_last_match;
+		ctx.club_badge_earned = has_club_badge(save, club_id);
+		ctx.champion_defeated = save.champion_defeated;
+		ctx.rematch_mode = rematch_mode;
+		for (const QuestDef& quest : pack.quests)
+		{
+			if (!contains_string(save.completed_quest_ids, quest.id) &&
+				((!quest.club_id.empty() && quest.club_id == club_id) ||
+				 (!quest.objective.npc_id.empty() && quest.objective.npc_id == npc_id)))
+			{
+				ctx.has_active_quest = true;
+				break;
+			}
+		}
+		return ctx;
+	}
+
 	DeckValidationResult validate_custom_deck(
 		const CustomDeck& deck,
 		const CampaignSave& save,
@@ -919,6 +1897,7 @@ namespace manaclub::world
 		DeckValidationResult result;
 		std::map<std::string, int> counts;
 		int total_cards = 0;
+		int sideboard_cards = 0;
 
 		for (const DeckEntry& entry : deck.entries)
 		{
@@ -945,7 +1924,43 @@ namespace manaclub::world
 			total_cards += entry.count;
 		}
 
+		for (const DeckEntry& entry : deck.sideboard)
+		{
+			if (entry.count < 1)
+			{
+				result.total_cards = total_cards;
+				result.sideboard_cards = sideboard_cards;
+				result.error = "Sideboard card '" + entry.card_id + "' count must be at least 1.";
+				return result;
+			}
+			const rules::CardDef* card = find_card(pack, entry.card_id);
+			if (card == nullptr)
+			{
+				result.total_cards = total_cards;
+				result.sideboard_cards = sideboard_cards;
+				result.error = "Unknown sideboard card '" + entry.card_id + "'.";
+				return result;
+			}
+			if (card->is_token)
+			{
+				result.total_cards = total_cards;
+				result.sideboard_cards = sideboard_cards;
+				result.error = "Token card '" + card->name + "' cannot be added to a sideboard.";
+				return result;
+			}
+			counts[entry.card_id] += entry.count;
+			sideboard_cards += entry.count;
+		}
+
 		result.total_cards = total_cards;
+		result.sideboard_cards = sideboard_cards;
+		if (sideboard_cards > static_cast<int>(max_sideboard_cards))
+		{
+			result.error = "Sideboard has " + std::to_string(sideboard_cards) +
+				" cards (maximum " + std::to_string(max_sideboard_cards) + ").";
+			return result;
+		}
+
 		const int max_copies = std::max(1, pack.max_copies_per_card);
 		for (const auto& [card_id, count] : counts)
 		{
@@ -956,14 +1971,14 @@ namespace manaclub::world
 			}
 			if (count > max_copies)
 			{
-				result.error = "Deck has " + std::to_string(count) + " copies of '" +
+				result.error = "Deck + sideboard has " + std::to_string(count) + " copies of '" +
 					card->name + "' (max " + std::to_string(max_copies) + ").";
 				return result;
 			}
 			const int owned = owned_card_count(save, pack, card_id);
 			if (count > owned)
 			{
-				result.error = "Deck needs " + std::to_string(count) + " copies of '" +
+				result.error = "Deck + sideboard needs " + std::to_string(count) + " copies of '" +
 					card->name + "' (own " + std::to_string(owned) + ").";
 				return result;
 			}
@@ -985,6 +2000,13 @@ namespace manaclub::world
 		const PackData& pack) noexcept
 	{
 		DeckStats stats;
+		for (const DeckEntry& entry : deck.sideboard)
+		{
+			if (entry.count > 0 && find_card(pack, entry.card_id) != nullptr)
+			{
+				stats.sideboard_cards += entry.count;
+			}
+		}
 		for (const DeckEntry& entry : deck.entries)
 		{
 			if (entry.count <= 0)
@@ -1183,6 +2205,218 @@ namespace manaclub::world
 		return placed;
 	}
 
+	CustomDeck auto_build_constructed_deck(
+		const CampaignSave& save,
+		const PackData& pack,
+		const std::vector<rules::ManaColor>& preferred_colors,
+		std::string deck_name)
+	{
+		CustomDeck deck;
+		deck.name = deck_name.empty() ? "Auto Deck" : std::move(deck_name);
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+
+		std::array<bool, rules::mana_color_count> allow_color{};
+		for (const rules::ManaColor mc : preferred_colors)
+		{
+			allow_color[rules::color_index(mc)] = true;
+		}
+
+		std::vector<std::string> filtered_pool;
+		std::vector<std::string> full_pool;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.is_token || is_unlimited_land(card))
+			{
+				continue;
+			}
+			const int copies = std::min(max_copies, owned_card_count(save, pack, card.id));
+			if (copies <= 0)
+			{
+				continue;
+			}
+			full_pool.insert(full_pool.end(), static_cast<std::size_t>(copies), card.id);
+			if (!preferred_colors.empty())
+			{
+				bool match = true;
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if (card.cost.colored[c] > 0 && !allow_color[c])
+					{
+						match = false;
+						break;
+					}
+				}
+				if (card.type == rules::CardType::land)
+				{
+					match = false;
+					for (const rules::ManaColor mc : rules::card_mana_colors(card))
+					{
+						if (allow_color[rules::color_index(mc)])
+						{
+							match = true;
+							break;
+						}
+					}
+				}
+				if (match)
+				{
+					filtered_pool.insert(filtered_pool.end(), static_cast<std::size_t>(copies), card.id);
+				}
+			}
+		}
+
+		const std::size_t min_non_land_target = static_cast<std::size_t>(
+			std::max(1, pack.min_deck_size / 2));
+		const std::vector<std::string>& chosen_pool =
+			(!preferred_colors.empty() && filtered_pool.size() >= min_non_land_target)
+				? filtered_pool
+				: full_pool;
+		deck.entries = build_ai_limited_deck(pack, chosen_pool);
+		return deck;
+	}
+
+	std::vector<DeckUpgradeSuggestion> suggest_deck_upgrades(
+		const CustomDeck& deck,
+		const CampaignSave& save,
+		const PackData& pack,
+		std::size_t max_suggestions)
+	{
+		std::vector<DeckUpgradeSuggestion> suggestions;
+		if (max_suggestions == 0)
+		{
+			return suggestions;
+		}
+		const DeckStats stats = compute_deck_stats(deck, pack);
+		const int max_copies = std::max(1, pack.max_copies_per_card);
+
+		std::map<std::string, int> used;
+		std::vector<std::pair<const rules::CardDef*, int>> weak_non_lands;
+		const rules::CardDef* replaceable_basic = nullptr;
+		for (const DeckEntry& entry : deck.entries)
+		{
+			if (entry.count <= 0)
+			{
+				continue;
+			}
+			used[entry.card_id] += entry.count;
+			const rules::CardDef* card = find_card(pack, entry.card_id);
+			if (card == nullptr)
+			{
+				continue;
+			}
+			if (is_unlimited_land(*card) && replaceable_basic == nullptr)
+			{
+				replaceable_basic = card;
+			}
+			else if (card->type != rules::CardType::land)
+			{
+				weak_non_lands.emplace_back(card, heuristic_card_score(*card));
+			}
+		}
+		for (const DeckEntry& entry : deck.sideboard)
+		{
+			if (entry.count > 0)
+			{
+				used[entry.card_id] += entry.count;
+			}
+		}
+		std::sort(
+			weak_non_lands.begin(),
+			weak_non_lands.end(),
+			[](const auto& a, const auto& b)
+			{
+				if (a.second != b.second) return a.second < b.second;
+				return a.first->id < b.first->id;
+			});
+
+		std::size_t weak_idx = 0;
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.is_token || is_unlimited_land(card))
+			{
+				continue;
+			}
+			const int owned = owned_card_count(save, pack, card.id);
+			const int in_deck = used[card.id];
+			if (in_deck >= std::min(owned, max_copies))
+			{
+				continue;
+			}
+
+			if (card.type == rules::CardType::land && card.produces_colors.size() >= 2 &&
+				replaceable_basic != nullptr)
+			{
+				bool colors_match = true;
+				for (const rules::ManaColor mc : card.produces_colors)
+				{
+					if (stats.color_pips[rules::color_index(mc)] <= 0)
+					{
+						colors_match = false;
+						break;
+					}
+				}
+				if (colors_match)
+				{
+					DeckUpgradeSuggestion s;
+					s.add_card_id = card.id;
+					s.remove_card_id = replaceable_basic->id;
+					s.score_delta = 30;
+					s.reason = "Dual land improves mana fixing";
+					suggestions.push_back(std::move(s));
+				}
+				continue;
+			}
+
+			bool on_color = true;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (card.cost.colored[c] > 0 && stats.color_pips[c] <= 0)
+				{
+					on_color = false;
+					break;
+				}
+			}
+			if (!on_color)
+			{
+				continue;
+			}
+
+			const int add_score = heuristic_card_score(card);
+			if (stats.total_cards < pack.min_deck_size)
+			{
+				DeckUpgradeSuggestion s;
+				s.add_card_id = card.id;
+				s.score_delta = add_score;
+				s.reason = "Owned on-color card helps reach minimum deck size";
+				suggestions.push_back(std::move(s));
+			}
+			else if (weak_idx < weak_non_lands.size() && add_score > weak_non_lands[weak_idx].second)
+			{
+				DeckUpgradeSuggestion s;
+				s.add_card_id = card.id;
+				s.remove_card_id = weak_non_lands[weak_idx].first->id;
+				s.score_delta = add_score - weak_non_lands[weak_idx].second;
+				s.reason = "Stronger owned on-color upgrade";
+				suggestions.push_back(std::move(s));
+				++weak_idx;
+			}
+		}
+
+		std::sort(
+			suggestions.begin(),
+			suggestions.end(),
+			[](const DeckUpgradeSuggestion& a, const DeckUpgradeSuggestion& b)
+			{
+				if (a.score_delta != b.score_delta) return a.score_delta > b.score_delta;
+				return a.add_card_id < b.add_card_id;
+			});
+		if (suggestions.size() > max_suggestions)
+		{
+			suggestions.resize(max_suggestions);
+		}
+		return suggestions;
+	}
+
 	std::vector<std::string> resolve_active_player_deck(
 		const CampaignSave& save,
 		const PackData& pack,
@@ -1241,8 +2475,29 @@ namespace manaclub::world
 		const PackData& pack,
 		std::string_view puzzle_id)
 	{
+		return mark_puzzle_solved(save, pack, puzzle_id, 0);
+	}
+
+	int mark_puzzle_solved(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view puzzle_id,
+		int action_count)
+	{
 		const PuzzleDef* puzzle = find_puzzle(pack, puzzle_id);
-		if (puzzle == nullptr || is_puzzle_solved(save, puzzle_id))
+		if (puzzle == nullptr)
+		{
+			return 0;
+		}
+		if (action_count > 0)
+		{
+			auto it = save.puzzle_best_actions.find(puzzle->id);
+			if (it == save.puzzle_best_actions.end() || action_count < it->second)
+			{
+				save.puzzle_best_actions[puzzle->id] = action_count;
+			}
+		}
+		if (is_puzzle_solved(save, puzzle_id))
 		{
 			return 0;
 		}
@@ -1250,6 +2505,21 @@ namespace manaclub::world
 		const int reward = std::max(0, puzzle->reward_currency);
 		save.currency += reward;
 		return reward;
+	}
+
+	bool is_puzzle_par_achieved(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view puzzle_id) noexcept
+	{
+		const PuzzleDef* puzzle = find_puzzle(pack, puzzle_id);
+		if (puzzle == nullptr || puzzle->par_actions <= 0)
+		{
+			return false;
+		}
+		const auto it = save.puzzle_best_actions.find(puzzle->id);
+		return it != save.puzzle_best_actions.end() &&
+			it->second > 0 && it->second <= puzzle->par_actions;
 	}
 
 	int earned_regular_badge_count(const CampaignSave& save, const PackData& pack) noexcept
@@ -1294,10 +2564,20 @@ namespace manaclub::world
 		{
 			return false;
 		}
+		// Secret duel gate: if any pack quest unlocks this NPC, require completion.
+		for (const QuestDef& quest : pack.quests)
+		{
+			if (!quest.unlocks_npc_id.empty() && quest.unlocks_npc_id == npc_id &&
+				!contains_string(save.completed_quest_ids, quest.id))
+			{
+				return false;
+			}
+		}
 
 		switch (npc->role)
 		{
 		case NpcRole::member:
+		case NpcRole::rival:
 			return true;
 		case NpcRole::leader:
 			for (const NpcDef& other : club->npcs)
@@ -1476,6 +2756,7 @@ namespace manaclub::world
 		{
 			++save.losses;
 			save.current_win_streak = 0;
+			advance_shop_rotation_after_duel(save, pack);
 			return summary;
 		}
 		if (outcome == 0)
@@ -1484,6 +2765,7 @@ namespace manaclub::world
 			return summary;
 		}
 
+		advance_shop_rotation_after_duel(save, pack);
 		++save.wins;
 		++save.current_win_streak;
 		save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
@@ -1592,6 +2874,12 @@ namespace manaclub::world
 			++save.draws;
 			return summary;
 		}
+
+		if (run.is_keeper && !run.pool_granted_to_collection)
+		{
+			(void)grant_keeper_limited_pool(save, pack, run);
+		}
+		advance_shop_rotation_after_duel(save, pack);
 
 		if (outcome < 0)
 		{

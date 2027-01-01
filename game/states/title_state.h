@@ -22,6 +22,8 @@ namespace manaclub::game
 
 		void init() override;
 		void on_resume() override;
+		void on_activated() override;
+		void on_deactivated() override;
 		void update(float dt) override;
 		void draw(labrador::Renderer& renderer) const override;
 		void on_window_size_changed(int width, int height) override;
@@ -39,7 +41,7 @@ namespace manaclub::game
 		void show_toast(const std::string& text, float duration = 2.4f);
 		void resume_saved_session();
 		void discard_saved_session();
-		void cycle_pack();
+		void open_pack_select();
 		void open_overwrite_modal();
 		void open_discard_resume_modal();
 		void enter_starter_picker();
@@ -59,6 +61,7 @@ namespace manaclub::game
 		int modal_focus_ = 1; // 0 = START NEW, 1 = CANCEL
 		bool confirm_discard_resume_ = false;
 		int discard_modal_focus_ = 1; // 0 = DISCARD, 1 = CANCEL
+		bool allow_auto_resume_ = false;
 		std::size_t focus_index_ = 0;
 		std::string overwrite_message_;
 		std::string discard_resume_message_;

@@ -8,16 +8,22 @@
 #include "game/ui_theme.h"
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace manaclub::game
 {
 	class ClubHallState final : public labrador::State
 	{
 	public:
-		explicit ClubHallState(std::shared_ptr<GameSession> session);
+		explicit ClubHallState(
+			std::shared_ptr<GameSession> session,
+			std::size_t initial_club_index = 0,
+			std::function<void(std::size_t)> on_club_changed = {});
 
 		void init() override;
 		void on_resume() override;
@@ -34,18 +40,45 @@ namespace manaclub::game
 			std::string error;
 		};
 
+		struct RosterEntry
+		{
+			bool is_rival = false;
+			std::string id;
+			std::string name;
+			std::string title;
+			std::string portrait;
+			std::string deck_id;
+			std::string reward_booster_id;
+			std::string duel_bgm;
+			std::string victory_line;
+			std::string defeat_line;
+			int reward_currency = 0;
+			int rival_stage_index = -1;
+			world::NpcRole role = world::NpcRole::member;
+			std::optional<rules::AiDifficulty> ai_tier;
+			std::size_t source_npc_index = 0;
+			bool unlocked = false;
+			bool defeated = false;
+			std::string resolved_greeting;
+		};
+
 		void refresh_view();
+		void request_current_club_bgm();
 		void cycle_club(int delta);
+		void warp_to_current_room();
 		void change_npc_page(int delta);
-		void open_npc_modal(std::size_t npc_index);
+		void open_npc_modal(std::size_t roster_index);
 		void launch_selected_duel();
 		void open_bonus_booster();
 		void show_toast(const std::string& text, float duration = 1.9f);
 		bool handle_pending_transitions();
 		ActiveDeckStatus active_deck_status() const;
-		std::size_t total_npc_pages() const noexcept;
+		std::vector<RosterEntry> build_club_roster() const;
+		std::size_t total_npc_pages(std::size_t roster_count) const noexcept;
 
 		std::shared_ptr<GameSession> session_;
+		std::size_t initial_club_index_ = 0;
+		std::function<void(std::size_t)> on_club_changed_;
 		labrador::Viewport viewport_;
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
@@ -57,6 +90,7 @@ namespace manaclub::game
 		int modal_focus_ = 0; // 0 = DUEL, 1 = BACK
 		std::size_t focus_index_ = 0;
 		std::string modal_wrapped_greeting_;
+		std::set<std::string> last_lost_opponent_ids_;
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;

@@ -196,6 +196,145 @@ namespace manaclub::game
 		return frames;
 	}
 
+	namespace
+	{
+		void layout_hand_row_x(
+			int count,
+			std::optional<int> selected_in_row,
+			std::vector<float>& out_xs)
+		{
+			out_xs.clear();
+			if (count <= 0)
+			{
+				return;
+			}
+			out_xs.resize(static_cast<std::size_t>(count), 0.0f);
+
+			constexpr float margin_x = 4.0f;
+			constexpr float card_w = duel_hand_card_width;
+			constexpr float max_span = logical_width - margin_x * 2.0f;
+			constexpr float max_x = logical_width - margin_x - card_w;
+
+			if (count == 1)
+			{
+				out_xs[0] = std::floor((logical_width - card_w) * 0.5f);
+				return;
+			}
+
+			const float raw_step = (count <= 5)
+				? (card_w + 5.0f)
+				: std::floor((max_span - card_w) / static_cast<float>(count - 1));
+			const float safe_base_step = (count <= 5)
+				? raw_step
+				: std::min(raw_step, (max_span - card_w) / static_cast<float>(count - 1));
+			const float total_w = card_w + static_cast<float>(count - 1) * safe_base_step;
+			const float base_x = std::floor((logical_width - total_w) * 0.5f);
+
+			if (!selected_in_row.has_value() || count <= 5)
+			{
+				for (int i = 0; i < count; ++i)
+				{
+					const float raw_x = base_x + static_cast<float>(i) * safe_base_step;
+					out_xs[static_cast<std::size_t>(i)] = std::clamp(std::floor(raw_x), margin_x, max_x);
+				}
+				return;
+			}
+
+			// Horizontal focus-spread: push neighbors outward around the selected card
+			// so its full 48px width stays unobstructed while every card stays within
+			// [margin_x, logical_width - margin_x].
+			const int sel = std::clamp(*selected_in_row, 0, count - 1);
+			const int left_count = sel;
+			const int right_count = count - 1 - sel;
+			const float desired_gap = (count <= 8) ? 2.0f : 0.0f;
+			float clear = card_w + desired_gap;
+			float min_step = (count <= 10)
+				? 14.0f
+				: std::max(2.0f, std::floor((max_span - card_w) / static_cast<float>(count - 1) * 0.5f));
+
+			float sx_min = (left_count == 0)
+				? margin_x
+				: (margin_x + static_cast<float>(left_count - 1) * min_step + clear);
+			float sx_max = (right_count == 0)
+				? max_x
+				: (max_x - static_cast<float>(right_count - 1) * min_step - clear);
+
+			if (sx_min > sx_max)
+			{
+				clear = card_w;
+				min_step = (count > 2)
+					? std::max(0.0f, (max_span - card_w) / static_cast<float>(count - 1))
+					: 0.0f;
+				sx_min = (left_count == 0)
+					? margin_x
+					: (margin_x + static_cast<float>(left_count - 1) * min_step + clear);
+				sx_max = (right_count == 0)
+					? max_x
+					: (max_x - static_cast<float>(right_count - 1) * min_step - clear);
+			}
+
+			const float ideal_sx = base_x + static_cast<float>(sel) * safe_base_step;
+			const float sx = (sx_min <= sx_max)
+				? std::floor(std::clamp(ideal_sx, sx_min, sx_max))
+				: std::floor(std::clamp(ideal_sx, margin_x, max_x));
+			out_xs[static_cast<std::size_t>(sel)] = std::clamp(sx, margin_x, max_x);
+
+			if (left_count > 0)
+			{
+				const float rightmost_left = std::max(margin_x, sx - clear);
+				if (left_count == 1)
+				{
+					out_xs[0] = std::clamp(
+						std::floor(std::min(base_x, rightmost_left)),
+						margin_x,
+						rightmost_left);
+				}
+				else
+				{
+					const float span = std::max(0.0f, rightmost_left - margin_x);
+					const float step_l = std::min(
+						card_w + 5.0f,
+						span / static_cast<float>(left_count - 1));
+					const float start_l = rightmost_left - step_l * static_cast<float>(left_count - 1);
+					for (int i = 0; i < left_count; ++i)
+					{
+						out_xs[static_cast<std::size_t>(i)] = std::clamp(
+							std::floor(start_l + static_cast<float>(i) * step_l),
+							margin_x,
+							max_x);
+					}
+				}
+			}
+
+			if (right_count > 0)
+			{
+				const float leftmost_right = std::min(max_x, sx + clear);
+				if (right_count == 1)
+				{
+					const float ideal_last = base_x + static_cast<float>(count - 1) * safe_base_step;
+					out_xs[static_cast<std::size_t>(count - 1)] = std::clamp(
+						std::floor(std::max(ideal_last, leftmost_right)),
+						leftmost_right,
+						max_x);
+				}
+				else
+				{
+					const float span = std::max(0.0f, max_x - leftmost_right);
+					const float step_r = std::min(
+						card_w + 5.0f,
+						span / static_cast<float>(right_count - 1));
+					for (int i = 0; i < right_count; ++i)
+					{
+						out_xs[static_cast<std::size_t>(sel + 1 + i)] = std::clamp(
+							std::floor(leftmost_right + static_cast<float>(i) * step_r),
+							margin_x,
+							max_x);
+					}
+				}
+			}
+		}
+	}
+
 	std::vector<labrador::RectangleF> compute_duel_hand_rects(
 		std::size_t hand_size,
 		float view_height,
@@ -209,33 +348,78 @@ namespace manaclub::game
 			return rects;
 		}
 		const DuelLayoutRects layout = compute_duel_layout_rects(view_height, safe_top, safe_bottom);
-		const int n = static_cast<int>(hand_size);
-		constexpr float card_w = 48.0f;
-		constexpr float card_h = 92.0f;
-		constexpr float max_span = 276.0f;
-		const float step = (n <= 5)
-			? (card_w + 5.0f)
-			: std::max(16.0f, std::floor((max_span - card_w) / static_cast<float>(n - 1)));
-		const float total_w = card_w + static_cast<float>(n - 1) * step;
-		const float base_x = std::floor((logical_width - total_w) * 0.5f);
-		const float base_y = layout.bottom_bar.y - 108.0f;
+		constexpr float card_w = duel_hand_card_width;
+		constexpr float card_h = duel_hand_card_height;
 		const float min_y = layout.hand_area.y;
 		const float max_y = std::max(min_y, layout.bottom_bar.y - card_h - 2.0f);
+		const float raise_px = (layout.hand_area.height < 148.0f) ? 14.0f : 18.0f;
+
+		const std::optional<std::size_t> valid_sel =
+			(selected_index.has_value() && *selected_index < hand_size)
+				? selected_index
+				: std::nullopt;
 
 		rects.reserve(hand_size);
-		for (int i = 0; i < n; ++i)
+		std::vector<float> row_xs;
+
+		if (duel_hand_tier_count(hand_size) == 1)
 		{
-			const bool is_selected = selected_index.has_value() &&
-				*selected_index == static_cast<std::size_t>(i);
-			float arch_y = 0.0f;
-			if (n >= 4)
+			const int n = static_cast<int>(hand_size);
+			const std::optional<int> sel_in_row = valid_sel.has_value()
+				? std::optional<int>(static_cast<int>(*valid_sel))
+				: std::nullopt;
+			layout_hand_row_x(n, sel_in_row, row_xs);
+
+			// Keep unselected base low enough that raised cards clear tutorial/puzzle banners on 288x512.
+			const float base_y = std::clamp(
+				layout.bottom_bar.y - 108.0f,
+				min_y + raise_px,
+				max_y);
+			for (int i = 0; i < n; ++i)
 			{
-				const float t = (2.0f * static_cast<float>(i) / static_cast<float>(n - 1)) - 1.0f;
-				arch_y = std::round(t * t * 5.0f);
+				const bool is_selected = sel_in_row.has_value() && *sel_in_row == i;
+				float arch_y = 0.0f;
+				if (n >= 4)
+				{
+					const float t = (2.0f * static_cast<float>(i) / static_cast<float>(n - 1)) - 1.0f;
+					arch_y = std::round(t * t * 5.0f);
+				}
+				const float raw_y = is_selected ? (base_y - raise_px) : (base_y + arch_y);
+				const float y = std::clamp(raw_y, min_y, max_y);
+				rects.emplace_back(row_xs[static_cast<std::size_t>(i)], y, card_w, card_h);
 			}
-			const float raw_y = is_selected ? (base_y - 18.0f) : (base_y + arch_y);
-			const float y = std::clamp(raw_y, min_y, max_y);
-			rects.emplace_back(base_x + static_cast<float>(i) * step, y, card_w, card_h);
+			return rects;
+		}
+
+		// Two-tier anti-crowding fan for 11+ cards (keeps 16+ card hands readable and <= 288px wide).
+		const int n = static_cast<int>(hand_size);
+		const int top_count = (n + 1) / 2;
+		const int bot_count = n - top_count;
+		const float top_y = std::clamp(min_y + 4.0f, min_y, max_y);
+		const float bot_y = max_y;
+
+		const std::optional<int> sel_top =
+			(valid_sel.has_value() && static_cast<int>(*valid_sel) < top_count)
+				? std::optional<int>(static_cast<int>(*valid_sel))
+				: std::nullopt;
+		layout_hand_row_x(top_count, sel_top, row_xs);
+		for (int i = 0; i < top_count; ++i)
+		{
+			const bool is_selected = sel_top.has_value() && *sel_top == i;
+			const float y = std::clamp(is_selected ? (top_y - 4.0f) : top_y, min_y, max_y);
+			rects.emplace_back(row_xs[static_cast<std::size_t>(i)], y, card_w, card_h);
+		}
+
+		const std::optional<int> sel_bot =
+			(valid_sel.has_value() && static_cast<int>(*valid_sel) >= top_count)
+				? std::optional<int>(static_cast<int>(*valid_sel) - top_count)
+				: std::nullopt;
+		layout_hand_row_x(bot_count, sel_bot, row_xs);
+		for (int i = 0; i < bot_count; ++i)
+		{
+			const bool is_selected = sel_bot.has_value() && *sel_bot == i;
+			const float y = std::clamp(is_selected ? (bot_y - raise_px) : bot_y, min_y, max_y);
+			rects.emplace_back(row_xs[static_cast<std::size_t>(i)], y, card_w, card_h);
 		}
 		return rects;
 	}

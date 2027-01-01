@@ -62,7 +62,13 @@ namespace
 		{
 			return weak;
 		}
-		return std::filesystem::absolute(path).lexically_normal();
+		ec.clear();
+		std::filesystem::path abs = std::filesystem::absolute(path, ec);
+		if (!ec && !abs.empty())
+		{
+			return abs.lexically_normal();
+		}
+		return path.lexically_normal();
 	}
 
 	bool is_path_contained(

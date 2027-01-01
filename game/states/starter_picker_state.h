@@ -5,8 +5,8 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/game_session.h"
+#include "world/campaign.h"
 
-#include <array>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -26,11 +26,27 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
+		struct DeckListEntry
+		{
+			std::string card_id;
+			int count = 0;
+		};
+
 		void refresh_view();
 		void step_deck(int delta);
 		void rebuild_preview();
+		void open_full_deck();
+		void close_full_deck();
+		void step_full_deck_page(int delta);
+		std::size_t full_deck_total_pages() const noexcept;
 		void open_inspector(const std::string& card_id);
+		void clamp_inspector_scroll();
+		void toggle_casual_assist();
 		void start_adventure();
+		void draw_full_deck_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			float eh) const;
 
 		std::shared_ptr<GameSession> session_;
 		bool allow_back_ = true;
@@ -42,16 +58,27 @@ namespace manaclub::game
 		std::size_t deck_index_ = 0;
 		std::string current_deck_id_;
 		std::string current_deck_name_;
-		int land_count_ = 0;
-		int creature_count_ = 0;
-		int spell_count_ = 0;
-		std::array<bool, rules::mana_color_count> deck_colors_{};
+		world::DeckStats deck_stats_;
+		float avg_mana_value_ = 0.0f;
+		std::string archetype_label_;
+		std::string difficulty_label_;
+		std::string summary_line_;
 		std::vector<std::string> key_card_ids_;
+		std::vector<DeckListEntry> full_deck_entries_;
+
+		bool full_deck_open_ = false;
+		std::size_t full_deck_page_ = 0;
+		std::size_t full_deck_focus_index_ = 0;
 
 		std::optional<std::string> inspected_card_id_;
 		std::string wrapped_rules_;
 		std::string wrapped_flavor_;
-		std::size_t focus_index_ = 0; // 0 = selector, 1..N = key cards, N+1 = start, N+2 = back
+		float inspector_scroll_ = 0.0f;
+		bool inspector_show_reminders_ = true;
+
+		// Main focus order: 0 = selector, 1 = FULL DECK, 2..1+key_count = key cards,
+		// 2+key_count = CASUAL ASSIST, 3+key_count = START, 4+key_count = BACK (optional).
+		std::size_t focus_index_ = 0;
 		float focus_pulse_ = 0.0f;
 	};
 }

@@ -6,6 +6,8 @@ const CACHE_NAME = CACHE_PREFIX + "v1";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
+  "./shell.css",
+  "./shell.js",
   "./ManaClub.js",
   "./ManaClub.wasm",
   "./ManaClub.data",
@@ -15,13 +17,73 @@ const PRECACHE_URLS = [
   "./apple-touch-icon.png"
 ];
 
-function getPrecachePathMap() {
+const OPTIONAL_AUDIO_URLS = [
+  "./duel_bgm.ogg",
+  "./boss_bgm.ogg",
+  "./cup_bgm.ogg",
+  "./puzzle_bgm.ogg",
+  "./victory_bgm.ogg"
+];
+
+function buildPathMap(urls) {
   const map = new Map();
-  PRECACHE_URLS.forEach(function (entry) {
+  urls.forEach(function (entry) {
     const url = new URL(entry, self.registration.scope);
     map.set(url.origin + url.pathname, url.href);
   });
   return map;
+}
+
+function getPrecachePathMap() {
+  return buildPathMap(PRECACHE_URLS);
+}
+
+function getOptionalAudioPathMap() {
+  return buildPathMap(OPTIONAL_AUDIO_URLS);
+}
+
+async function warmOptionalAudio(requestedUrls) {
+  const allowedMap = getOptionalAudioPathMap();
+  const candidates = [];
+  if (Array.isArray(requestedUrls) && requestedUrls.length > 0) {
+    requestedUrls.forEach(function (entry) {
+      try {
+        const parsed = new URL(String(entry), self.registration.scope);
+        const canonical = allowedMap.get(parsed.origin + parsed.pathname);
+        if (canonical && candidates.indexOf(canonical) === -1) {
+          candidates.push(canonical);
+        }
+      } catch (_err) {
+        // Ignore malformed optional audio URLs.
+      }
+    });
+  } else {
+    allowedMap.forEach(function (canonical) {
+      candidates.push(canonical);
+    });
+  }
+  if (candidates.length === 0) {
+    return;
+  }
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    await Promise.allSettled(
+      candidates.map(async function (canonicalUrl) {
+        const existing = await cache.match(canonicalUrl);
+        if (existing) {
+          return;
+        }
+        const response = await fetch(new Request(canonicalUrl, { cache: "no-cache" }));
+        if (!response.ok) {
+          return;
+        }
+        const clean = await normalizeResponse(response);
+        await cache.put(canonicalUrl, clean);
+      })
+    );
+  } catch (_err) {
+    // Background warming is best-effort for offline mode audio.
+  }
 }
 
 function normalizeResponse(response) {
@@ -95,6 +157,8 @@ self.addEventListener("message", function (event) {
   const data = event.data;
   if (data === "SKIP_WAITING" || (data && data.type === "SKIP_WAITING")) {
     self.skipWaiting();
+  } else if (data && data.type === "WARM_OPTIONAL_AUDIO") {
+    event.waitUntil(warmOptionalAudio(data.urls));
   }
 });
 
@@ -140,6 +204,25 @@ self.addEventListener("fetch", function (event) {
 
   // Normalize query strings only for known precached paths.
   if (!canonicalUrl) {
+    const optionalAudioMap = getOptionalAudioPathMap();
+    const optionalUrl = optionalAudioMap.get(reqPathKey);
+    if (!optionalUrl) {
+      return;
+    }
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async function (cache) {
+        const cached = await cache.match(optionalUrl);
+        if (cached) {
+          return cached;
+        }
+        const response = await fetch(request);
+        if (response && response.ok) {
+          const clean = await normalizeResponse(response.clone());
+          cache.put(optionalUrl, clean).catch(function () {});
+        }
+        return response;
+      })
+    );
     return;
   }
 

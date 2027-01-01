@@ -59,6 +59,46 @@ namespace manaclub::game
 		static_assert(
 			sfx_names.size() == static_cast<std::size_t>(SfxId::achievement_fanfare) + 1);
 
+		constexpr float half_pi = 1.57079632679489661923f;
+
+		struct DuckSpec
+		{
+			float gain = 1.0f;
+			float hold_sec = 0.0f;
+			float release_sec = 0.0f;
+		};
+
+		constexpr DuckSpec duck_spec_for_sfx(SfxId id) noexcept
+		{
+			switch (id)
+			{
+			case SfxId::trophy_fanfare:
+				return { 0.18f, 1.40f, 0.45f };
+			case SfxId::victory_fanfare:
+				return { 0.18f, 1.10f, 0.45f };
+			case SfxId::defeat_sting:
+				return { 0.18f, 0.95f, 0.40f };
+			case SfxId::achievement_fanfare:
+				return { 0.18f, 0.90f, 0.40f };
+			case SfxId::badge_jingle:
+				return { 0.20f, 0.85f, 0.38f };
+			case SfxId::puzzle_clear_jingle:
+				return { 0.22f, 0.75f, 0.35f };
+			case SfxId::bounty_complete:
+				return { 0.30f, 0.50f, 0.30f };
+			case SfxId::rare_reveal:
+				return { 0.45f, 0.40f, 0.30f };
+			default:
+				return {};
+			}
+		}
+
+		float equal_power_gain(float progress) noexcept
+		{
+			const float clamped = std::clamp(progress, 0.0f, 1.0f);
+			return std::sin(clamped * half_pi);
+		}
+
 		float sanitize_level(float value, float min_val, float max_val,
 			float fallback) noexcept
 		{
@@ -848,10 +888,13 @@ namespace manaclub::game
 		this->cup_bgm_ = {};
 		this->puzzle_bgm_ = {};
 		this->victory_bgm_ = {};
-		this->active_track_ = BgmTrack::none;
-		this->fading_out_track_ = BgmTrack::none;
+		this->active_ = {};
+		this->fading_out_ = {};
+		this->active_progress_ = 0.0f;
+		this->fade_out_progress_ = 0.0f;
 		this->active_gain_ = 0.0f;
 		this->fade_out_gain_ = 0.0f;
+		this->reset_duck_state();
 
 		if (device == nullptr || resources == nullptr)
 		{
@@ -919,6 +962,8 @@ namespace manaclub::game
 		if (changing)
 		{
 			this->stop_bgm_tracks();
+			// Avoid holding a stale per-club/NPC handle from a prior pack.
+			this->desired_.override_handle = {};
 		}
 
 		this->club_bgm_ = club_bgm;
@@ -935,10 +980,21 @@ namespace manaclub::game
 		this->assign_music_group(this->puzzle_bgm_);
 		this->assign_music_group(this->victory_bgm_);
 
-		if (this->unlocked_ && this->desired_track_ != BgmTrack::none &&
-			this->active_track_ == BgmTrack::none)
+		if (this->unlocked_ && !this->desired_.is_empty())
 		{
-			this->apply_desired_bgm();
+			const labrador::AudioResources::MusicHandle next_handle =
+				this->resolve_selection_handle(this->desired_);
+			const labrador::AudioResources::MusicHandle current_handle =
+				this->resolve_selection_handle(this->active_);
+			if (this->active_.is_empty() ||
+				(next_handle.valid() && next_handle != current_handle))
+			{
+				if (this->active_ == this->desired_)
+				{
+					this->active_ = {};
+				}
+				this->apply_desired_bgm();
+			}
 		}
 	}
 
@@ -975,10 +1031,50 @@ namespace manaclub::game
 
 	void AudioManager::apply_settings(float sfx_volume, float music_volume, bool muted)
 	{
+		this->apply_settings(sfx_volume, music_volume, muted, muted);
+	}
+
+	void AudioManager::apply_settings(
+		float sfx_volume,
+		float music_volume,
+		bool sfx_muted,
+		bool music_muted)
+	{
 		this->sfx_volume_ = sanitize_level(sfx_volume, 0.0f, 1.0f, 0.0f);
 		this->music_volume_ = sanitize_level(music_volume, 0.0f, 1.0f, 0.0f);
-		this->muted_ = muted;
+		this->sfx_muted_ = sfx_muted;
+		this->music_muted_ = music_muted;
 		this->push_group_volumes();
+	}
+
+	void AudioManager::set_focus_muted(bool muted) noexcept
+	{
+		if (this->focus_muted_ == muted)
+		{
+			return;
+		}
+		this->focus_muted_ = muted;
+		this->push_group_volumes();
+	}
+
+	bool AudioManager::sfx_muted() const noexcept
+	{
+		return this->sfx_muted_;
+	}
+
+	bool AudioManager::music_muted() const noexcept
+	{
+		return this->music_muted_;
+	}
+
+	bool AudioManager::focus_muted() const noexcept
+	{
+		return this->focus_muted_;
+	}
+
+	float AudioManager::duck_gain() const noexcept
+	{
+		return this->duck_gain_;
 	}
 
 	void AudioManager::notify_user_gesture()
@@ -998,7 +1094,7 @@ namespace manaclub::game
 
 	void AudioManager::play_sfx(SfxId id, float volume, float pitch)
 	{
-		if (!this->unlocked_ || this->muted_ ||
+		if (!this->unlocked_ || this->sfx_muted_ || this->focus_muted_ ||
 			this->device_ == nullptr || this->resources_ == nullptr ||
 			!this->bank_handle_.valid())
 		{
@@ -1013,7 +1109,7 @@ namespace manaclub::game
 
 		const float safe_volume = sanitize_level(volume, 0.0f, 1.0f, 0.0f);
 		const float safe_pitch = sanitize_level(pitch, -1.0f, 1.0f, 0.0f);
-		if (safe_volume <= 0.0f)
+		if (safe_volume <= 0.0f || this->sfx_volume_ <= 0.0f)
 		{
 			return;
 		}
@@ -1030,6 +1126,11 @@ namespace manaclub::game
 			if (bank != nullptr && bank->audible())
 			{
 				bank->play_wave(wave, safe_volume, safe_pitch, 0.0f);
+				const DuckSpec duck = duck_spec_for_sfx(id);
+				if (duck.gain < 1.0f)
+				{
+					this->trigger_duck(duck.gain, duck.hold_sec, duck.release_sec);
+				}
 			}
 		}
 		catch (const std::out_of_range&)
@@ -1039,7 +1140,27 @@ namespace manaclub::game
 
 	void AudioManager::request_bgm(BgmTrack track)
 	{
-		this->desired_track_ = track;
+		this->desired_ = TrackSelection{ track, {} };
+		if (!this->unlocked_)
+		{
+			return;
+		}
+		this->apply_desired_bgm();
+	}
+
+	void AudioManager::request_music(
+		labrador::AudioResources::MusicHandle handle,
+		BgmTrack fallback_track)
+	{
+		if (handle.valid())
+		{
+			this->assign_music_group(handle);
+			this->desired_ = TrackSelection{ fallback_track, handle };
+		}
+		else
+		{
+			this->desired_ = TrackSelection{ fallback_track, {} };
+		}
 		if (!this->unlocked_)
 		{
 			return;
@@ -1050,27 +1171,63 @@ namespace manaclub::game
 	void AudioManager::reset_bgm_state()
 	{
 		this->stop_bgm_tracks();
-		this->desired_track_ = BgmTrack::none;
+		this->desired_ = {};
+		const float prev_duck = this->duck_gain_;
+		this->reset_duck_state();
+		if (this->duck_gain_ != prev_duck)
+		{
+			this->push_group_volumes();
+		}
 	}
 
 	void AudioManager::update(float dt)
 	{
-		if (!this->unlocked_ || this->resources_ == nullptr ||
-			std::isnan(dt) || dt <= 0.0f)
+		if (!std::isfinite(dt) || dt <= 0.0f)
+		{
+			return;
+		}
+
+		const float prev_duck = this->duck_gain_;
+		if (this->duck_hold_ > 0.0f || this->duck_release_ > 0.0f)
+		{
+			this->duck_timer_ += dt;
+			if (this->duck_timer_ < this->duck_hold_)
+			{
+				this->duck_gain_ = this->duck_target_;
+			}
+			else if (this->duck_release_ > 0.0f &&
+				this->duck_timer_ < this->duck_hold_ + this->duck_release_)
+			{
+				const float t = (this->duck_timer_ - this->duck_hold_) / this->duck_release_;
+				const float eased = t * t * (3.0f - 2.0f * t);
+				this->duck_gain_ = this->duck_target_ + (1.0f - this->duck_target_) * eased;
+			}
+			else
+			{
+				this->reset_duck_state();
+			}
+		}
+		if (this->duck_gain_ != prev_duck)
+		{
+			this->push_group_volumes();
+		}
+
+		if (!this->unlocked_ || this->resources_ == nullptr)
 		{
 			return;
 		}
 
 		const float step = dt / crossfade_duration_sec;
 
-		if (this->fading_out_track_ != BgmTrack::none)
+		if (!this->fading_out_.is_empty())
 		{
-			this->fade_out_gain_ = std::max(0.0f, this->fade_out_gain_ - step);
-			labrador::MusicStream* out_stream = this->music_stream(this->fading_out_track_);
-			labrador::MusicStream* in_stream = this->music_stream(this->active_track_);
+			this->fade_out_progress_ = std::max(0.0f, this->fade_out_progress_ - step);
+			this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
+			labrador::MusicStream* out_stream = this->selection_stream(this->fading_out_);
+			labrador::MusicStream* in_stream = this->selection_stream(this->active_);
 			if (out_stream != nullptr && out_stream != in_stream && out_stream->audible())
 			{
-				if (this->fade_out_gain_ <= 0.0f)
+				if (this->fade_out_progress_ <= 0.0f)
 				{
 					out_stream->stop();
 				}
@@ -1079,16 +1236,18 @@ namespace manaclub::game
 					out_stream->set_volume(this->fade_out_gain_);
 				}
 			}
-			if (this->fade_out_gain_ <= 0.0f)
+			if (this->fade_out_progress_ <= 0.0f)
 			{
-				this->fading_out_track_ = BgmTrack::none;
+				this->fading_out_ = {};
+				this->fade_out_gain_ = 0.0f;
 			}
 		}
 
-		if (this->active_track_ != BgmTrack::none && this->active_gain_ < 1.0f)
+		if (!this->active_.is_empty() && this->active_progress_ < 1.0f)
 		{
-			this->active_gain_ = std::min(1.0f, this->active_gain_ + step);
-			labrador::MusicStream* in_stream = this->music_stream(this->active_track_);
+			this->active_progress_ = std::min(1.0f, this->active_progress_ + step);
+			this->active_gain_ = equal_power_gain(this->active_progress_);
+			labrador::MusicStream* in_stream = this->selection_stream(this->active_);
 			if (in_stream != nullptr && in_stream->audible())
 			{
 				in_stream->set_volume(this->active_gain_);
@@ -1108,7 +1267,23 @@ namespace manaclub::game
 		}
 	}
 
+	labrador::AudioResources::MusicHandle AudioManager::resolve_selection_handle(
+		const TrackSelection& selection) const noexcept
+	{
+		if (selection.override_handle.valid())
+		{
+			return selection.override_handle;
+		}
+		return this->resolve_music_handle(selection.track);
+	}
+
 	labrador::MusicStream* AudioManager::music_stream(BgmTrack track) const noexcept
+	{
+		return this->selection_stream(TrackSelection{ track, {} });
+	}
+
+	labrador::MusicStream* AudioManager::selection_stream(
+		const TrackSelection& selection) const noexcept
 	{
 		if (this->resources_ == nullptr)
 		{
@@ -1116,7 +1291,7 @@ namespace manaclub::game
 		}
 
 		const labrador::AudioResources::MusicHandle handle =
-			this->resolve_music_handle(track);
+			this->resolve_selection_handle(selection);
 		if (!handle.valid())
 		{
 			return nullptr;
@@ -1155,14 +1330,64 @@ namespace manaclub::game
 		}
 	}
 
+	void AudioManager::trigger_duck(
+		float target_gain,
+		float hold_sec,
+		float release_sec) noexcept
+	{
+		const float clamped_target = sanitize_level(target_gain, 0.0f, 1.0f, 1.0f);
+		const float safe_hold = std::max(0.0f, std::isfinite(hold_sec) ? hold_sec : 0.0f);
+		const float safe_release = std::max(0.0f, std::isfinite(release_sec) ? release_sec : 0.0f);
+		if (clamped_target >= 1.0f || (safe_hold <= 0.0f && safe_release <= 0.0f))
+		{
+			return;
+		}
+
+		const bool already_active = (this->duck_hold_ > 0.0f || this->duck_release_ > 0.0f);
+		if (!already_active)
+		{
+			this->duck_target_ = clamped_target;
+			this->duck_gain_ = clamped_target;
+			this->duck_timer_ = 0.0f;
+			this->duck_hold_ = safe_hold;
+			this->duck_release_ = safe_release;
+		}
+		else
+		{
+			const float rem_hold = std::max(0.0f, this->duck_hold_ - this->duck_timer_);
+			const float rem_release = (this->duck_timer_ < this->duck_hold_)
+				? this->duck_release_
+				: std::max(0.0f, (this->duck_hold_ + this->duck_release_) - this->duck_timer_);
+			this->duck_target_ = std::min(this->duck_gain_, clamped_target);
+			this->duck_gain_ = this->duck_target_;
+			this->duck_timer_ = 0.0f;
+			this->duck_hold_ = std::max(rem_hold, safe_hold);
+			this->duck_release_ = std::max(rem_release, safe_release);
+		}
+		this->push_group_volumes();
+	}
+
+	void AudioManager::reset_duck_state() noexcept
+	{
+		this->duck_gain_ = 1.0f;
+		this->duck_target_ = 1.0f;
+		this->duck_timer_ = 0.0f;
+		this->duck_hold_ = 0.0f;
+		this->duck_release_ = 0.0f;
+	}
+
 	void AudioManager::push_group_volumes() noexcept
 	{
 		if (this->resources_ == nullptr)
 		{
 			return;
 		}
-		const float eff_sfx = this->muted_ ? 0.0f : this->sfx_volume_;
-		const float eff_music = this->muted_ ? 0.0f : this->music_volume_;
+		const float eff_sfx = (this->sfx_muted_ || this->focus_muted_)
+			? 0.0f
+			: this->sfx_volume_;
+		const float eff_music = (this->music_muted_ || this->focus_muted_)
+			? 0.0f
+			: (this->music_volume_ * this->duck_gain_);
 		try
 		{
 			if (this->sfx_group_.valid())
@@ -1181,9 +1406,9 @@ namespace manaclub::game
 
 	void AudioManager::stop_bgm_tracks() noexcept
 	{
-		auto stop_track = [this](BgmTrack track) noexcept
+		auto stop_selection = [this](const TrackSelection& selection) noexcept
 		{
-			labrador::MusicStream* stream = this->music_stream(track);
+			labrador::MusicStream* stream = this->selection_stream(selection);
 			if (stream != nullptr && stream->audible())
 			{
 				try
@@ -1195,88 +1420,96 @@ namespace manaclub::game
 				}
 			}
 		};
-		if (this->active_track_ != BgmTrack::none)
+		if (!this->active_.is_empty())
 		{
-			stop_track(this->active_track_);
+			stop_selection(this->active_);
 		}
-		if (this->fading_out_track_ != BgmTrack::none &&
-			this->fading_out_track_ != this->active_track_)
+		if (!this->fading_out_.is_empty() && this->fading_out_ != this->active_)
 		{
-			stop_track(this->fading_out_track_);
+			stop_selection(this->fading_out_);
 		}
-		this->active_track_ = BgmTrack::none;
-		this->fading_out_track_ = BgmTrack::none;
+		this->active_ = {};
+		this->fading_out_ = {};
+		this->active_progress_ = 0.0f;
+		this->fade_out_progress_ = 0.0f;
 		this->active_gain_ = 0.0f;
 		this->fade_out_gain_ = 0.0f;
 	}
 
 	void AudioManager::apply_desired_bgm() noexcept
 	{
-		if (this->resources_ == nullptr || this->desired_track_ == this->active_track_)
+		if (this->resources_ == nullptr || this->desired_ == this->active_)
 		{
 			return;
 		}
 
-		// Rapid switch back to the track that is still fading out: swap seamlessly.
-		if (this->desired_track_ != BgmTrack::none &&
-			this->desired_track_ == this->fading_out_track_)
+		if (this->desired_.override_handle.valid())
 		{
-			std::swap(this->active_track_, this->fading_out_track_);
+			this->assign_music_group(this->desired_.override_handle);
+		}
+
+		const labrador::AudioResources::MusicHandle next_handle =
+			this->resolve_selection_handle(this->desired_);
+		const labrador::AudioResources::MusicHandle current_handle =
+			this->resolve_selection_handle(this->active_);
+		const labrador::AudioResources::MusicHandle fade_out_handle =
+			this->resolve_selection_handle(this->fading_out_);
+
+		// Rapid switch back to the track that is still fading out: swap seamlessly.
+		if (!this->desired_.is_empty() && !this->fading_out_.is_empty() &&
+			next_handle.valid() && next_handle == fade_out_handle)
+		{
+			std::swap(this->active_, this->fading_out_);
+			this->active_ = this->desired_;
+			std::swap(this->active_progress_, this->fade_out_progress_);
 			std::swap(this->active_gain_, this->fade_out_gain_);
 			return;
 		}
 
-		labrador::MusicStream* next_stream = this->music_stream(this->desired_track_);
-		labrador::MusicStream* current_stream = this->music_stream(this->active_track_);
+		labrador::MusicStream* next_stream = this->selection_stream(this->desired_);
+		labrador::MusicStream* current_stream = this->selection_stream(this->active_);
 
 		// If the desired track resolves to the exact same fallback stream already playing,
 		// avoid restarting or crossfading it against itself.
-		if (next_stream != nullptr && next_stream == current_stream)
+		if (next_stream != nullptr && next_handle.valid() && next_handle == current_handle)
 		{
-			this->active_track_ = this->desired_track_;
+			this->active_ = this->desired_;
 			return;
 		}
 
 		// If a third track is already fading out, stop it immediately before recycling the slot.
-		if (this->fading_out_track_ != BgmTrack::none)
+		if (!this->fading_out_.is_empty())
 		{
-			labrador::MusicStream* old_fade = this->music_stream(this->fading_out_track_);
+			labrador::MusicStream* old_fade = this->selection_stream(this->fading_out_);
 			if (old_fade != nullptr && old_fade != current_stream &&
 				old_fade != next_stream && old_fade->audible())
 			{
 				old_fade->stop();
 			}
-			this->fading_out_track_ = BgmTrack::none;
+			this->fading_out_ = {};
+			this->fade_out_progress_ = 0.0f;
 			this->fade_out_gain_ = 0.0f;
 		}
 
-		if (this->active_track_ != BgmTrack::none &&
+		if (!this->active_.is_empty() &&
 			current_stream != nullptr && current_stream->audible())
 		{
-			this->fading_out_track_ = this->active_track_;
-			this->fade_out_gain_ = this->active_gain_;
+			this->fading_out_ = this->active_;
+			this->fade_out_progress_ = this->active_progress_;
+			this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
 		}
 
-		this->active_track_ = this->desired_track_;
-		if (this->active_track_ == BgmTrack::none)
+		this->active_ = this->desired_;
+		this->active_progress_ = 0.0f;
+		this->active_gain_ = 0.0f;
+		if (this->active_.is_empty())
 		{
-			this->active_gain_ = 0.0f;
 			return;
-		}
-
-		if (this->fading_out_track_ != BgmTrack::none &&
-			this->fade_out_gain_ > 0.0f)
-		{
-			this->active_gain_ = 0.0f;
-		}
-		else
-		{
-			this->active_gain_ = 1.0f;
 		}
 
 		if (next_stream != nullptr && next_stream->audible())
 		{
-			next_stream->play(true, this->active_gain_);
+			next_stream->play(true, 0.0f);
 		}
 	}
 }

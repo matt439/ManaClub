@@ -31,9 +31,11 @@ namespace manaclub::rules
 		cast_spell,
 		declare_attackers,
 		declare_blockers,
+		order_blockers,
 		discard_card,
 		choose_trigger_target,
 		activate_ability,
+		activate_equip,
 		scry_choice,
 		forced_discard,
 		forced_sacrifice,
@@ -62,6 +64,93 @@ namespace manaclub::rules
 		std::string summary;
 	};
 
+	enum class AiThinkStage : std::uint8_t
+	{
+		init,
+		hand_spells,
+		graveyard_flashback,
+		equip,
+		activated_abilities,
+		cycling,
+		mana_abilities,
+		done,
+	};
+
+	struct AiThinkJob
+	{
+		bool active = false;
+		bool ready = false;
+		int ai_player = 0;
+		AiDifficulty difficulty = AiDifficulty::veteran;
+		AiThinkStage stage = AiThinkStage::init;
+		std::size_t cursor = 0;
+		std::size_t sub_cursor = 0;
+		int base_board_score = 0;
+		int best_score = -1;
+		bool has_best_decision = false;
+		AiDecision best_decision{};
+		ManaCost reserved_mana{};
+		bool has_reserved_mana = false;
+		std::optional<std::size_t> reserved_hand_index{};
+		ManaCost secondary_reserved_mana{};
+		bool combat_non_trivial = false;
+		bool posture_ahead = false;
+		bool posture_behind = false;
+		bool posture_sweeper_risk = false;
+		int my_creatures = 0;
+		int opp_creatures = 0;
+		int my_clock = 99;
+		int opp_clock = 99;
+		int turn_number = 0;
+		Phase phase = Phase::main_1;
+		int active_player = 0;
+		int priority_player = 0;
+		std::uint64_t command_seq = 0;
+		std::size_t stack_size = 0;
+		int sims_executed = 0;
+		std::size_t candidate_count = 0;
+		MatchState sim_scratch{};
+
+		void reset() noexcept
+		{
+			this->active = false;
+			this->ready = false;
+			this->ai_player = 0;
+			this->difficulty = AiDifficulty::veteran;
+			this->stage = AiThinkStage::init;
+			this->cursor = 0;
+			this->sub_cursor = 0;
+			this->base_board_score = 0;
+			this->best_score = -1;
+			this->has_best_decision = false;
+			this->best_decision = {};
+			this->reserved_mana = {};
+			this->has_reserved_mana = false;
+			this->reserved_hand_index.reset();
+			this->secondary_reserved_mana = {};
+			this->combat_non_trivial = false;
+			this->posture_ahead = false;
+			this->posture_behind = false;
+			this->posture_sweeper_risk = false;
+			this->my_creatures = 0;
+			this->opp_creatures = 0;
+			this->my_clock = 99;
+			this->opp_clock = 99;
+			this->turn_number = 0;
+			this->phase = Phase::main_1;
+			this->active_player = 0;
+			this->priority_player = 0;
+			this->command_seq = 0;
+			this->stack_size = 0;
+			this->sims_executed = 0;
+			this->candidate_count = 0;
+			this->sim_scratch.record_log = false;
+			this->sim_scratch.record_commands = false;
+			this->sim_scratch.action_log.clear();
+			this->sim_scratch.command_log.clear();
+		}
+	};
+
 	int evaluate_board(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -72,6 +161,18 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int ai_player,
 		AiDifficulty difficulty = AiDifficulty::veteran);
+
+	void begin_ai_think(
+		AiThinkJob& job,
+		const MatchState& state,
+		int ai_player,
+		AiDifficulty difficulty = AiDifficulty::veteran) noexcept;
+
+	bool step_ai_think(
+		AiThinkJob& job,
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int max_sims_per_tick = 1);
 
 	bool apply_ai_decision(
 		MatchState& state,
@@ -87,4 +188,17 @@ namespace manaclub::rules
 		int ai_player,
 		std::string* out_summary = nullptr,
 		AiDifficulty difficulty = AiDifficulty::veteran);
+
+	// Resumable frame-budgeted AI step for WebAssembly / UI frames. Advances
+	// `job` by up to `max_sims_per_tick` lookahead simulations and applies the
+	// chosen action once ready. Returns true if an action executed this tick.
+	bool step_ai_budgeted(
+		MatchState& state,
+		const CardCatalog& catalog,
+		int ai_player,
+		AiThinkJob& job,
+		int max_sims_per_tick = 1,
+		std::string* out_summary = nullptr,
+		AiDifficulty difficulty = AiDifficulty::veteran,
+		bool* out_complete = nullptr);
 }

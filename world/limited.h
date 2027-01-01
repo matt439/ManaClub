@@ -79,16 +79,27 @@ namespace manaclub::world
 		int losses = 0;
 		bool finished = false;
 		bool won = false;
+
+		// Wave 2A Keeper mode & Cube pool metadata.
+		bool is_keeper = false;
+		std::string cube_id;
+		bool pool_granted_to_collection = false;
 	};
 
-	// Deterministic Limited pack generator. Uses pack.boosters slot definitions
-	// (rotated across boosters for color balance) scaled to `pack_size`, with
-	// automatic fallback to eligible cards in pack.cards. Never emits tokens
-	// or basic lands.
+	// Deterministic Limited pack generator. Uses the active cube (when cube_id matches
+	// pack.limited_cubes) or pack.boosters slot definitions scaled to `pack_size`,
+	// with automatic fallback to eligible cards in pack.cards. Never emits tokens.
 	std::vector<std::string> generate_limited_pack(
 		const PackData& pack,
 		std::uint64_t seed,
-		int pack_size = draft_pack_size);
+		int pack_size = draft_pack_size,
+		std::string_view cube_id = {});
+
+	// Deterministic Sealed pool generator (3x12 standard packs or active cube pool).
+	std::vector<std::string> generate_sealed_pool(
+		const PackData& pack,
+		std::uint64_t seed,
+		std::string_view cube_id = {});
 
 	// Color-aware AI drafter balancing card power, rarity, color commitment,
 	// open pack color signals, mana curve, creature ratio, and synergy.
@@ -104,8 +115,16 @@ namespace manaclub::world
 		const PackData& pack,
 		const std::vector<std::string>& pool);
 
-	LimitedRunState start_sealed_run(const PackData& pack, std::uint64_t seed);
-	LimitedRunState start_draft_run(const PackData& pack, std::uint64_t seed);
+	LimitedRunState start_sealed_run(
+		const PackData& pack,
+		std::uint64_t seed,
+		bool is_keeper = false,
+		std::string_view cube_id = {});
+	LimitedRunState start_draft_run(
+		const PackData& pack,
+		std::uint64_t seed,
+		bool is_keeper = false,
+		std::string_view cube_id = {});
 
 	// Player (seat 0) picks card_index from current_packs[0]; AI seats 1..3
 	// pick from their packs; packs pass L/R/L; advances pack/stage when done.

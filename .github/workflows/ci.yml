@@ -109,8 +109,67 @@ jobs:
       - name: Validate demo pack (strict)
         run: ./out/build/${{ matrix.preset }}/ManaClubPackValidator${{ matrix.exe_ext }} --pack content/packs/demo --strict
 
-      - name: Balance simulator smoke check
-        run: ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${{ matrix.exe_ext }} --pack content/packs/demo --games 2 --tier veteran
+      - name: Balance simulator CI gate (both play/draw seats)
+        id: balance_gate
+        shell: bash
+        run: |
+          mkdir -p out
+          ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${{ matrix.exe_ext }} \
+            --pack content/packs/demo \
+            --games 2 \
+            --tier veteran \
+            --max-timeouts 0 \
+            --max-win-rate 95 \
+            --json \
+            --out "out/balance-${{ matrix.preset }}.json" > /dev/null
+
+      - name: Publish balance report summary
+        if: always()
+        shell: bash
+        env:
+          BALANCE_JSON: out/balance-${{ matrix.preset }}.json
+          PRESET: ${{ matrix.preset }}
+          PYTHON_BIN: ${{ matrix.python }}
+        run: |
+          if [ ! -f "${BALANCE_JSON}" ]; then
+            echo "### Balance Simulation (${PRESET}): report not generated" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          "${PYTHON_BIN}" - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["BALANCE_JSON"])
+          data = json.loads(p.read_text(encoding="utf-8"))
+          gates = data.get("gates", {})
+          outliers = data.get("outliers", [])
+          print(f"### Balance Simulation (`{os.environ['PRESET']}`)")
+          print(f"- Pack: `{data.get('pack_id')}` | Tier: `{data.get('tier')}` | Games/pair: `{data.get('games_per_pair')}` | Total games: `{data.get('total_games')}`")
+          print(f"- Avg turns: `{data.get('avg_turns', 0.0):.2f}` | Timeouts: `{data.get('total_timeouts')}` | Gates passed: `{gates.get('passed')}`")
+          violations = gates.get("violations", [])
+          if violations:
+              print("- Gate violations:")
+              for v in violations:
+                  print(f"  - {v}")
+          if outliers:
+              print(f"- Deck outliers (<25% or >75%, informational until demo tuning): {len(outliers)}")
+              for o in outliers:
+                  print(f"  - `{o['id']}`: {o['win_rate'] * 100.0:.1f}% ({o['flag']})")
+          else:
+              print("- Deck outliers (<25% or >75%): none")
+          print("")
+          print("| Deck ID | W-L-D | Win% | Avg Turns |")
+          print("| --- | --- | ---: | ---: |")
+          for d in sorted(data.get("decks", []), key=lambda x: x.get("win_rate", 0.0), reverse=True):
+              wld = f"{d.get('wins', 0)}-{d.get('losses', 0)}-{d.get('draws', 0)}"
+              print(f"| `{d['id']}` | {wld} | {d.get('win_rate', 0.0) * 100.0:.1f}% | {d.get('avg_turns', 0.0):.1f} |")
+          PY
+
+      - name: Upload balance JSON report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: balance-report-${{ matrix.preset }}
+          path: out/balance-${{ matrix.preset }}.json
+          if-no-files-found: ignore
 
   native-release-and-materials:
     name: release/materials (${{ matrix.preset }})
@@ -281,3 +340,302 @@ jobs:
           name: manaclub-web-dist
           path: out/build/wasm-release/web-dist/manaclub
           if-no-files-found: error
+
+  sanitizers-asan-ubsan:
+    name: sanitizers (${{ matrix.preset }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            preset: linux-debug-null-asan
+            use_clang: true
+            extra_cmake_args: "-DMANACLUB_FUZZERS=ON"
+            run_libfuzzer: true
+          - os: macos-latest
+            preset: macos-debug-null-asan
+            use_clang: false
+            extra_cmake_args: ""
+            run_libfuzzer: false
+          - os: windows-latest
+            preset: x64-debug-null-asan
+            use_clang: false
+            extra_cmake_args: ""
+            run_libfuzzer: false
+    env:
+      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux dependencies and Clang/libFuzzer
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libvulkan-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libudev-dev
+          echo "CC=clang" >> "$GITHUB_ENV"
+          echo "CXX=clang++" >> "$GITHUB_ENV"
+
+      - name: Ensure Ninja is installed on macOS
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Set up MSVC Developer Prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Prepare vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-
+
+      - name: Configure ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} ${{ matrix.extra_cmake_args }}
+
+      - name: Build ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Run sanitized tests
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+      - name: Run libFuzzer parser soak
+        if: matrix.run_libfuzzer
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ./out/build/${{ matrix.preset }}/tests/ManaClubParserFuzzer -runs=4000 -max_total_time=30
+
+  deploy-web-preview:
+    name: Cloudflare PR preview deploy
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [ headless-build-and-test, wasm-build-and-e2e ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download web-dist bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: manaclub-web-dist
+          path: out/build/wasm-release/web-dist/manaclub
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Cloudflare CLI (cf)
+        run: npm install --global cf
+
+      - name: Run deploy_web.ps1 bundle validation (dry run)
+        run: pwsh ./scripts/deploy_web.ps1 -DryRun -SkipE2E -AssetsDir out/build/wasm-release/web-dist/manaclub
+
+      - name: Upload Cloudflare Workers PR preview version
+        id: preview
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ASSETS_DIR: out/build/wasm-release/web-dist/manaclub
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::notice::Skipping Cloudflare PR preview deploy (CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not configured)."
+            echo "### Cloudflare PR Preview: skipped (secrets not configured)" >> "$GITHUB_STEP_SUMMARY"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Enforce the clean HEAD Release check that deploy_web.ps1 relaxes under -DryRun.
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys
+          info = json.loads(pathlib.Path("out/build/wasm-release/web-dist/manaclub/BUILD.json").read_text(encoding="utf-8"))
+          head = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], text=True).strip().lower()
+          if info.get("build_type") != "Release":
+              sys.exit(f"BUILD.json build_type={info.get('build_type')!r} (expected 'Release')")
+          if info.get("dirty") is not False:
+              sys.exit(f"BUILD.json dirty={info.get('dirty')!r} (expected False)")
+          if str(info.get("commit", "")).lower() != head:
+              sys.exit(f"BUILD.json commit={info.get('commit')!r} does not match HEAD {head!r}")
+          PY
+
+          # Upload a non-production Worker Version with a preview alias (never overwrite live production).
+          cf workers versions create "${ASSETS_DIR}" \
+            --tag "pr-${PR_NUMBER}" \
+            --preview-alias "pr-${PR_NUMBER}" \
+            --message "PR #${PR_NUMBER} (${GITHUB_SHA})" \
+            > /tmp/cf_preview_stdout.json 2> /tmp/cf_preview_stderr.log
+          cat /tmp/cf_preview_stderr.log
+
+          preview_url="$(python3 - <<'PY'
+          import json, pathlib, re
+          out = pathlib.Path("/tmp/cf_preview_stdout.json").read_text(encoding="utf-8", errors="replace")
+          err = pathlib.Path("/tmp/cf_preview_stderr.log").read_text(encoding="utf-8", errors="replace")
+          def find_url(obj):
+              if isinstance(obj, dict):
+                  for k in ("preview_alias_url", "alias_url", "preview_url", "url"):
+                      v = obj.get(k)
+                      if isinstance(v, str) and v.startswith("https://"):
+                          return v
+                  for v in obj.values():
+                      hit = find_url(v)
+                      if hit:
+                          return hit
+              elif isinstance(obj, list):
+                  for v in obj:
+                      hit = find_url(v)
+                      if hit:
+                          return hit
+              return ""
+          url = ""
+          try:
+              url = find_url(json.loads(out))
+          except Exception:
+              pass
+          if not url:
+              m = re.search(r"https://[A-Za-z0-9._-]+\.workers\.dev(?:/[^\s\"']*)?", out + "\n" + err)
+              if m:
+                  url = m.group(0)
+          print(url)
+          PY
+          )"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "preview_url=${preview_url}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Cloudflare PR Preview (\`pr-${PR_NUMBER}\`)"
+            if [ -n "${preview_url}" ]; then
+              echo "- Preview URL: ${preview_url}"
+            else
+              echo "- Uploaded Worker Version tagged \`pr-${PR_NUMBER}\` (no preview URL parsed from CLI output)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment preview URL on pull request
+        if: steps.preview.outputs.deployed == 'true'
+        uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.preview_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const marker = "<!-- manaclub-web-preview -->";
+            const prNumber = Number(process.env.PR_NUMBER);
+            const url = process.env.PREVIEW_URL || "";
+            const body = [
+              marker,
+              `### ManaClub Web Preview (\`pr-${prNumber}\`)`,
+              url
+                ? `Preview URL: ${url}`
+                : `Uploaded Worker Version \`pr-${prNumber}\` (check workflow logs for the generated preview URL).`,
+              `Commit: \`${context.sha}\``,
+            ].join("\n\n");
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body,
+              });
+            }
+
+  deploy-web-prod:
+    name: Cloudflare production deploy
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [ headless-build-and-test, native-release-and-materials, sanitizers-asan-ubsan, wasm-build-and-e2e ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download web-dist bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: manaclub-web-dist
+          path: out/build/wasm-release/web-dist/manaclub
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure Chromium is installed
+        run: |
+          sudo apt-get update
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+          fi
+
+      - name: Install Cloudflare CLI (cf)
+        run: npm install --global cf
+
+      - name: Deploy production web bundle via deploy_web.ps1
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::notice::Skipping Cloudflare production deploy (CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not configured)."
+            echo "### Cloudflare Production Deploy: skipped (secrets not configured)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          pwsh ./scripts/deploy_web.ps1 \
+            -AssetsDir out/build/wasm-release/web-dist/manaclub \
+            -Message "master ${GITHUB_SHA}"

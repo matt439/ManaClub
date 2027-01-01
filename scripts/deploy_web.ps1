@@ -4,6 +4,7 @@ param(
     [string]$Preset = "wasm-release",
     [string]$AssetsDir = "",
     [switch]$DryRun,
+    [switch]$SkipE2E,
     [string]$Message = "",
     [string]$Tag = ""
 )
@@ -28,8 +29,8 @@ try {
             throw "VCPKG_ROOT environment variable is not set."
         }
 
-        Write-Host "Configuring preset '$Preset'..."
-        & cmake --preset $Preset
+        Write-Host "Configuring preset '$Preset' with MANACLUB_BUNDLE_ONLY_ACTIVE=ON..."
+        & cmake --preset $Preset -DMANACLUB_BUNDLE_ONLY_ACTIVE=ON
         if ($LASTEXITCODE -ne 0) {
             throw "cmake --preset $Preset failed with exit code $LASTEXITCODE."
         }
@@ -55,10 +56,12 @@ try {
         throw "tools/audit_public_repo.py failed with exit code $LASTEXITCODE."
     }
 
-    # All 9 PRECACHE_URLS assets ("./" and "./index.html" both map to index.html),
+    # All PRECACHE_URLS assets ("./" and "./index.html" both map to index.html),
     # plus sw.js, Cloudflare _headers, NOTICE.txt, and bundle metadata BUILD.json.
     $requiredFiles = @(
         "index.html",
+        "shell.css",
+        "shell.js",
         "ManaClub.js",
         "ManaClub.wasm",
         "ManaClub.data",
@@ -100,6 +103,8 @@ try {
     $requiredHeaderRoutes = @(
         "/",
         "/index.html",
+        "/shell.css",
+        "/shell.js",
         "/sw.js",
         "/manifest.webmanifest",
         "/ManaClub.wasm",
@@ -118,12 +123,41 @@ try {
             throw "_headers route '$route' must specify 'X-Content-Type-Options: nosniff'."
         }
     }
+    foreach ($cspRoute in @("/", "/index.html")) {
+        $cspLines = @($headerSections[$cspRoute] | Where-Object { $_ -match '^Content-Security-Policy:\s*' })
+        if ($cspLines.Count -eq 0) {
+            throw "_headers route '$cspRoute' must specify a Content-Security-Policy header."
+        }
+        $cspValue = $cspLines[0]
+        if ($cspValue -match "'unsafe-inline'") {
+            throw "_headers route '$cspRoute' Content-Security-Policy must not allow 'unsafe-inline'."
+        }
+        if ($cspValue -notmatch "frame-ancestors\s+'none'") {
+            throw "_headers route '$cspRoute' Content-Security-Policy must include frame-ancestors 'none'."
+        }
+    }
     if (-not ($headerSections["/manifest.webmanifest"] | Where-Object { $_ -match '^Content-Type:\s*application/manifest\+json$' })) {
         throw "_headers route '/manifest.webmanifest' must specify 'Content-Type: application/manifest+json'."
     }
     foreach ($noCacheRoute in @("/", "/index.html", "/sw.js")) {
         if (-not ($headerSections[$noCacheRoute] | Where-Object { $_ -match '^Cache-Control:\s*no-cache,\s*must-revalidate$' })) {
             throw "_headers route '$noCacheRoute' must specify 'Cache-Control: no-cache, must-revalidate'."
+        }
+    }
+    # Require explicit cache/MIME safety headers for any lazily staged BGM files.
+    foreach ($lazyBgm in @("duel_bgm.ogg", "boss_bgm.ogg", "cup_bgm.ogg", "puzzle_bgm.ogg", "victory_bgm.ogg")) {
+        if (Test-Path -LiteralPath (Join-Path $AssetsDir $lazyBgm) -PathType Leaf) {
+            $route = "/$lazyBgm"
+            if (-not $headerSections.ContainsKey($route)) {
+                throw "_headers is missing required route section '$route' for staged lazy BGM: $headersPath"
+            }
+            $lines = $headerSections[$route]
+            if (-not ($lines | Where-Object { $_ -match '^Cache-Control:\s*.*must-revalidate' })) {
+                throw "_headers route '$route' must specify Cache-Control with must-revalidate."
+            }
+            if (-not ($lines | Where-Object { $_ -match '^X-Content-Type-Options:\s*nosniff$' })) {
+                throw "_headers route '$route' must specify 'X-Content-Type-Options: nosniff'."
+            }
         }
     }
 
@@ -268,15 +302,19 @@ try {
         throw ("Brotli bundle size budget exceeded:`n  - " + ($budgetViolations -join "`n  - "))
     }
 
-    # 6. Full Web E2E CDP verification gate.
-    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-    if ($null -eq $nodeCmd) {
-        throw "Node.js 22+ ('node') was not found on PATH; required to run tools/web_e2e_smoke.mjs."
-    }
-    Write-Host "Running Web E2E gate (tools/web_e2e_smoke.mjs --full-e2e)..."
-    & $nodeCmd.Source (Join-Path $repoRoot "tools/web_e2e_smoke.mjs") --dir $AssetsDir --full-e2e
-    if ($LASTEXITCODE -ne 0) {
-        throw "tools/web_e2e_smoke.mjs --full-e2e failed with exit code $LASTEXITCODE."
+    # 6. Full Web E2E CDP verification gate (skippable when caller already ran it).
+    if (-not $SkipE2E) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($null -eq $nodeCmd) {
+            throw "Node.js 22+ ('node') was not found on PATH; required to run tools/web_e2e_smoke.mjs."
+        }
+        Write-Host "Running Web E2E gate (tools/web_e2e_smoke.mjs --full-e2e)..."
+        & $nodeCmd.Source (Join-Path $repoRoot "tools/web_e2e_smoke.mjs") --dir $AssetsDir --full-e2e
+        if ($LASTEXITCODE -ne 0) {
+            throw "tools/web_e2e_smoke.mjs --full-e2e failed with exit code $LASTEXITCODE."
+        }
+    } else {
+        Write-Host "Skipping Web E2E gate (-SkipE2E)."
     }
 
     $cfCommand = Get-Command cf -ErrorAction SilentlyContinue

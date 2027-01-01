@@ -5,8 +5,8 @@
       "title": "Double Flash",
       "difficulty": "easy",
       "description": "Deal 4 damage this turn with a single knight.",
-      "hint": "Pump Sun Duelist with Rally Guard before attacking—double strike doubles the power bonus!",
-      "reward_currency": 30,
+      "hint": "Cast Rally Guard on Sun Duelist before attacking for exact 4 lethal!",
+      "reward_currency": 25,
       "turn_limit": 1,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -36,6 +36,138 @@
         "library": [
           "demo_plains"
         ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "Sun Duelist has double strike\u2014it deals combat damage twice.",
+        "Every +1 power buff adds 2 total damage on a double-striker.",
+        "Cast Rally Guard on Sun Duelist before attacking for exact 4 lethal!"
+      ]
+    },
+    {
+      "id": "pz_easy_equip_swap",
+      "title": "Borrowed Steel",
+      "difficulty": "easy",
+      "description": "Re-equip both pieces off your wall to soar over the blocker for 4.",
+      "hint": "Re-equip both Iron Blade and Wind Cloak onto Ward Guard, then attack over Grove Stag for 4!",
+      "hints": [
+        "Bastion Wall has Defender and can't attack\u2014move its gear onto a creature that can.",
+        "Iron Blade gives +2/+1 (equip 1) and Wind Cloak gives flying (equip 2).",
+        "Re-equip both Iron Blade and Wind Cloak onto Ward Guard, then attack over Grove Stag for 4!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 25,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_bastion_wall"
+          },
+          {
+            "card_id": "demo_iron_blade",
+            "attached_to_index": 3
+          },
+          {
+            "card_id": "demo_wind_cloak",
+            "attached_to_index": 3
+          },
+          {
+            "card_id": "demo_ward_guard"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 4,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_grove_stag"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      }
+    },
+    {
+      "id": "pz_easy_damaged_counters",
+      "title": "Wounded Opening",
+      "difficulty": "easy",
+      "description": "Finish a bruised blocker and push a boosted stag through for 6.",
+      "hint": "Cast Cinder Bolt on Ward Guard, cast Briar Surge on Grove Stag (6/6 with 2 damage), and attack for 6!",
+      "hints": [
+        "Elder Behemoth is tapped, so it can't block this turn.",
+        "Ward Guard already has 2 damage on it\u2014only 1 more finishes it off.",
+        "Cast Cinder Bolt on Ward Guard, cast Briar Surge on Grove Stag (6/6 with 2 damage), and attack for 6!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 8,
+        "hand": [
+          "demo_cinder_bolt",
+          "demo_briar_surge"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_forest"
+          },
+          {
+            "card_id": "demo_grove_stag",
+            "plus_one_counters": 1,
+            "damage": 2
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      },
+      "opponent": {
+        "life": 6,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_elder_behemoth",
+            "tapped": true,
+            "plus_one_counters": 2
+          },
+          {
+            "card_id": "demo_ward_guard",
+            "damage": 2
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
       }
     },
     {
@@ -43,7 +175,7 @@
       "title": "Clear the Gate",
       "difficulty": "easy",
       "description": "Push past an indestructible wall for 3 lethal damage.",
-      "hint": "Quiet Shackles stops the enchanted creature from blocking—put it on Iron Golem!",
+      "hint": "Cast Quiet Shackles on Iron Golem, then attack with Grove Stag for 3!",
       "reward_currency": 30,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -81,14 +213,71 @@
         "library": [
           "demo_mountain"
         ]
-      }
+      },
+      "par_actions": 2,
+      "hints": [
+        "Iron Golem is indestructible, so destruction won't open the lane.",
+        "Quiet Shackles stops the enchanted creature from attacking or blocking.",
+        "Cast Quiet Shackles on Iron Golem, then attack with Grove Stag for 3!"
+      ]
+    },
+    {
+      "id": "pz_easy_modal_choice",
+      "title": "Pick Your Lane",
+      "difficulty": "easy",
+      "description": "Choose the right Dawn Decree mode to push 3 lethal past a wall.",
+      "hint": "Choose the Tap Threat mode on Bastion Wall, then attack for 3!",
+      "reward_currency": 30,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 12,
+        "hand": [
+          "demo_dawn_decree"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_grove_stag"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 3,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "Dawn Decree lets you choose one of three modes.",
+        "Even with +2/+2, Bastion Wall would block all damage from Grove Stag.",
+        "Choose the Tap Threat mode on Bastion Wall, then attack for 3!"
+      ]
     },
     {
       "id": "pz_easy_drain_finish",
       "title": "Last Siphon",
       "difficulty": "easy",
       "description": "Finish an opponent tucked behind a wall without combat.",
-      "hint": "Siphon Touch bypasses blockers completely to drain 3 life straight to zero.",
+      "hint": "Cast Siphon Touch to drain 3 life straight to zero!",
       "reward_currency": 30,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -129,15 +318,77 @@
         "library": [
           "demo_plains"
         ]
-      }
+      },
+      "par_actions": 1,
+      "hints": [
+        "Combat is blocked by a 0/5 wall, so look for non-combat reach.",
+        "Drain ignores blockers and targets the opponent's life total directly.",
+        "Cast Siphon Touch to drain 3 life straight to zero!"
+      ]
+    },
+    {
+      "id": "pz_easy_flashback_finish",
+      "title": "Second Spark",
+      "difficulty": "easy",
+      "description": "Finish an opponent behind an indestructible golem using your graveyard.",
+      "hint": "Cast Cinder Bolt at your opponent, then flashback Ember Reprise for the final 2!",
+      "reward_currency": 35,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 3,
+        "hand": [
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          }
+        ],
+        "graveyard": [
+          "demo_ember_reprise"
+        ],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "opponent": {
+        "life": 4,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "You have 4 mana and a card waiting inside your graveyard.",
+        "Flashback lets you cast Ember Reprise from the graveyard for 2R.",
+        "Cast Cinder Bolt at your opponent, then flashback Ember Reprise for the final 2!"
+      ]
     },
     {
       "id": "pz_easy_edict_break",
       "title": "Solitary Toll",
       "difficulty": "easy",
       "description": "Remove an indestructible defender and strike for 6.",
-      "hint": "Dusk Edict forces your opponent to sacrifice even an indestructible creature.",
-      "reward_currency": 30,
+      "hint": "Cast Dusk Edict to clear Valiant Paladin, then attack for 6!",
+      "reward_currency": 35,
       "turn_limit": 1,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -174,15 +425,69 @@
         "library": [
           "demo_plains"
         ]
-      }
+      },
+      "par_actions": 2,
+      "hints": [
+        "Indestructible protects against damage and destroy\u2014not sacrifice.",
+        "Dusk Edict forces your opponent to sacrifice a creature.",
+        "Cast Dusk Edict to clear Valiant Paladin, then attack for 6!"
+      ]
+    },
+    {
+      "id": "pz_med_cycle_lethal",
+      "title": "Dig for the Spark",
+      "difficulty": "medium",
+      "description": "You only have 2 mana and an indestructible blocker in the way.",
+      "hint": "Cycle Spark Skirmisher to draw Cinder Bolt, then cast it on your opponent!",
+      "reward_currency": 45,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_spark_cyclist"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_cinder_bolt"
+        ]
+      },
+      "opponent": {
+        "life": 2,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "You have 2 mana and an indestructible blocker in front of you.",
+        "Spark Skirmisher has Cycling R\u2014discard it to draw the top card of your library.",
+        "Cycle Spark Skirmisher to draw Cinder Bolt, then cast it on your opponent!"
+      ]
     },
     {
       "id": "pz_med_prowess_rush",
       "title": "Tempo Spark",
       "difficulty": "medium",
       "description": "Chain both spells in Main 1 to squeeze out exactly 9 damage.",
-      "hint": "Cast Cinder Bolt at your opponent and Rally Guard on Spark Scholar before attacking.",
-      "reward_currency": 50,
+      "hint": "Cast Cinder Bolt at your opponent and Rally Guard on Spark Scholar, then attack for exact 9!",
+      "reward_currency": 45,
       "turn_limit": 1,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -220,14 +525,20 @@
         "library": [
           "demo_island"
         ]
-      }
+      },
+      "par_actions": 3,
+      "hints": [
+        "Spark Scholar has haste and prowess, growing every time you cast a noncreature spell.",
+        "Pyre Weaver deals 1 damage whenever you cast a noncreature spell.",
+        "Cast Cinder Bolt at your opponent and Rally Guard on Spark Scholar, then attack for exact 9!"
+      ]
     },
     {
       "id": "pz_med_fight_break",
       "title": "Lunge for the Opening",
       "difficulty": "medium",
       "description": "Clear a towering 4/4 blocker so your charger breaks through.",
-      "hint": "Use Grove Ambush to make deathtouch Thorn Viper fight Elder Behemoth.",
+      "hint": "Cast Grove Ambush making Thorn Viper fight Elder Behemoth, then attack with Moss Charger!",
       "reward_currency": 50,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -268,14 +579,20 @@
         "library": [
           "demo_forest"
         ]
-      }
+      },
+      "par_actions": 2,
+      "hints": [
+        "Thorn Viper is only 1/1, but it has deathtouch.",
+        "Deathtouch turns any fight damage into a lethal blow.",
+        "Cast Grove Ambush making Thorn Viper fight Elder Behemoth, then attack with Moss Charger!"
+      ]
     },
     {
       "id": "pz_med_death_drain",
       "title": "Cellar Toll",
       "difficulty": "medium",
       "description": "Win from a crowded board of tiny tokens without attacking.",
-      "hint": "Cast Dawn Wrath—Crypt Watcher triggers for every single creature that dies!",
+      "hint": "Cast Dawn Wrath to trigger Crypt Watcher six times for exact 6 lethal!",
       "reward_currency": 50,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -336,14 +653,20 @@
         "library": [
           "demo_forest"
         ]
-      }
+      },
+      "par_actions": 1,
+      "hints": [
+        "Count every creature on both sides of the battlefield.",
+        "Crypt Watcher drains 1 life whenever any creature dies\u2014even itself!",
+        "Cast Dawn Wrath to trigger Crypt Watcher six times for exact 6 lethal!"
+      ]
     },
     {
       "id": "pz_med_ward_tax",
       "title": "Price of Protection",
       "difficulty": "medium",
       "description": "Account for Ward 2 and deal exactly 8 damage with 6 mana.",
-      "hint": "Spend 5 mana on Shadow Sever (2B + Ward 2) to clear Vault Reaper, then Cinder Bolt face for 1 mana.",
+      "hint": "Cast Shadow Sever on Vault Reaper, bolt face with Cinder Bolt, then attack for 8 total!",
       "reward_currency": 50,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -394,6 +717,271 @@
         "library": [
           "demo_swamp"
         ]
+      },
+      "par_actions": 3,
+      "hints": [
+        "Vault Reaper has Ward 2, so targeting it costs 2 extra mana.",
+        "Shadow Sever costs 2B plus Ward 2 = 5 mana, leaving 1 red mana open.",
+        "Cast Shadow Sever on Vault Reaper, bolt face with Cinder Bolt, then attack for 8 total!"
+      ]
+    },
+    {
+      "id": "pz_med_x_burn",
+      "title": "Measured Heat",
+      "difficulty": "medium",
+      "description": "Deal exactly 7 damage using Pyre Weaver and 5 mana.",
+      "hint": "Cast Cinder Bolt first, then cast Cinder Burst with X=3 for exact 7 damage!",
+      "reward_currency": 55,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 5,
+        "hand": [
+          "demo_cinder_bolt",
+          "demo_cinder_burst"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_pyre_weaver"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
+      },
+      "opponent": {
+        "life": 7,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_bastion_wall"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "Spending all 5 mana on Cinder Burst (X=4) triggers Pyre Weaver only once (6 total).",
+        "Splitting your 5 mana across two spells triggers Pyre Weaver twice.",
+        "Cast Cinder Bolt first, then cast Cinder Burst with X=3 for exact 7 damage!"
+      ]
+    },
+    {
+      "id": "pz_med_anthem_math",
+      "title": "Banner Math",
+      "difficulty": "medium",
+      "description": "Pick the two best banners with 6 mana to swing for exactly 12.",
+      "hint": "Play Radiant Anthem and Banner Knight\u2014Ember Knight (4) + Militia (2) + Sun Duelist (6) deals exactly 12!",
+      "hints": [
+        "With 6 mana, you can only play two of your three 3-mana cards.",
+        "Buffing Sun Duelist (a Knight with double strike) counts twice in combat damage.",
+        "Play Radiant Anthem and Banner Knight\u2014Ember Knight (4) + Militia (2) + Sun Duelist (6) deals exactly 12!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 55,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_radiant_anthem",
+          "demo_shield_captain",
+          "demo_banner_knight"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_ember_knight"
+          },
+          {
+            "card_id": "demo_sun_duelist"
+          },
+          {
+            "card_id": "demo_token_militia",
+            "is_token": true
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 12,
+        "hand": [],
+        "battlefield": [],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_scry_mill_lethal",
+      "title": "Final Page",
+      "difficulty": "medium",
+      "description": "Empty your opponent's library behind an indestructible golem.",
+      "hint": "Scry Island to the bottom, keep Tome Erosion on top, cast both Tome Erosions (mill 8), and pass for the deck-out win!",
+      "hints": [
+        "Combat won't beat an indestructible Iron Golem\u2014look at your opponent's 8-card library.",
+        "Aether Opt lets you scry past a land on top to reach your second Tome Erosion.",
+        "Scry Island to the bottom, keep Tome Erosion on top, cast both Tome Erosions (mill 8), and pass for the deck-out win!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 60,
+      "turn_limit": 2,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_aether_opt",
+          "demo_chronicle_mill"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_island"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_chronicle_mill",
+          "demo_island"
+        ]
+      },
+      "opponent": {
+        "life": 20,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains",
+          "demo_plains",
+          "demo_plains",
+          "demo_plains",
+          "demo_plains",
+          "demo_plains",
+          "demo_plains",
+          "demo_plains"
+        ]
+      }
+    },
+    {
+      "id": "pz_med_support_tempo",
+      "title": "Break the Formation",
+      "difficulty": "medium",
+      "description": "Tear down the anthem and bounce the guard so trample connects for 4.",
+      "hint": "Cast Slag Crush on Radiant Anthem and Gale Return on Ward Guard, then attack with both Moss Chargers for 4 (3 + 1 trample)!",
+      "hints": [
+        "Right now, bouncing Ward Guard still leaves a 2/3 Sun Priest that absorbs a 3/3 trampler completely.",
+        "Radiant Anthem is giving every enemy creature +1/+1.",
+        "Cast Slag Crush on Radiant Anthem and Gale Return on Ward Guard, then attack with both Moss Chargers for 4 (3 + 1 trample)!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 60,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 10,
+        "hand": [
+          "demo_slag_crush",
+          "demo_gale_return"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_moss_charger"
+          },
+          {
+            "card_id": "demo_moss_charger"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_forest"
+        ]
+      },
+      "opponent": {
+        "life": 4,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_radiant_anthem"
+          },
+          {
+            "card_id": "demo_ward_guard"
+          },
+          {
+            "card_id": "demo_sun_priest"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_plains"
+        ]
       }
     },
     {
@@ -401,7 +989,7 @@
       "title": "Double Ambush",
       "difficulty": "hard",
       "description": "Pick the exact fight target so trample hits for precisely 3.",
-      "hint": "Have Briar Hunter fight Ward Guard (3 toughness), leaving only 2-toughness Dusk Reaper to block your 5/5 trample Moss Charger.",
+      "hint": "Have Briar Hunter fight Ward Guard (3 toughness), pump Moss Charger, and trample over Dusk Reaper for 3!",
       "reward_currency": 75,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -455,14 +1043,20 @@
         "library": [
           "demo_swamp"
         ]
-      }
+      },
+      "par_actions": 3,
+      "hints": [
+        "Moss Charger has trample\u2014look at which blocker leaves exact lethal overflow.",
+        "Briar Hunter fights a creature of your choice when it enters.",
+        "Have Briar Hunter fight Ward Guard (3 toughness), pump Moss Charger, and trample over Dusk Reaper for 3!"
+      ]
     },
     {
       "id": "pz_hard_lifegain_chain",
       "title": "Solar Crescendo",
       "difficulty": "hard",
       "description": "Combine lifegain, pacify, and double strike for exact 7 damage.",
-      "hint": "Cast Sun Mending to grow Dawn Warden, shackle Bastion Wall, and put Rally Guard on Sun Duelist (not Warden!).",
+      "hint": "Cast Sun Mending, shackle Bastion Wall, put Rally Guard on Sun Duelist, and attack for exact 7!",
       "reward_currency": 75,
       "turn_limit": 1,
       "starting_phase": "main_1",
@@ -514,15 +1108,21 @@
         "library": [
           "demo_plains"
         ]
-      }
+      },
+      "par_actions": 4,
+      "hints": [
+        "Dawn Warden gains a +1/+1 counter whenever you gain life.",
+        "A +1/+1 bonus adds more total damage on Sun Duelist (double strike) than on Dawn Warden.",
+        "Cast Sun Mending, shackle Bastion Wall, put Rally Guard on Sun Duelist, and attack for exact 7!"
+      ]
     },
     {
       "id": "pz_hard_fetch_prowess",
       "title": "Landfall Spark",
       "difficulty": "hard",
       "description": "Thin your library in Main 1 so combat damage draws the kill.",
-      "hint": "Cast Wild Compass first to pull Sunfield out of your deck, attack with all three so Cloud Thief draws Cinder Bolt, then finish in Main 2!",
-      "reward_currency": 75,
+      "hint": "Cast Wild Compass in Main 1, attack with all three, then cast Cinder Bolt in Main 2!",
+      "reward_currency": 80,
       "turn_limit": 1,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -566,6 +1166,72 @@
         "library": [
           "demo_island"
         ]
+      },
+      "par_actions": 3,
+      "hints": [
+        "Wild Compass fetches the basic land sitting on top of your library.",
+        "Removing that land guarantees Cloud Thief draws Cinder Bolt on combat damage.",
+        "Cast Wild Compass in Main 1, attack with all three, then cast Cinder Bolt in Main 2!"
+      ]
+    },
+    {
+      "id": "pz_hard_graveyard_reclaim",
+      "title": "Right Tool for Steel",
+      "difficulty": "hard",
+      "description": "Reclaim the only answer in your graveyard that beats indestructible.",
+      "hint": "Cast Dusk Reclaim for Banish Light, exile Iron Golem, and attack with Ember Brawler (3/2 double strike) for 6!",
+      "hints": [
+        "Iron Golem is indestructible, so Shadow Sever will bounce right off it.",
+        "Banish Light exiles instead of destroying, bypassing indestructible completely.",
+        "Cast Dusk Reclaim for Banish Light, exile Iron Golem, and attack with Ember Brawler (3/2 double strike) for 6!"
+      ],
+      "par_actions": 3,
+      "reward_currency": 80,
+      "turn_limit": 1,
+      "starting_phase": "main_1",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 6,
+        "hand": [
+          "demo_dusk_reclaim"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_swamp"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_plains"
+          },
+          {
+            "card_id": "demo_ember_brawler"
+          }
+        ],
+        "graveyard": [
+          "demo_shadow_sever",
+          "demo_banish_light"
+        ],
+        "library": [
+          "demo_plains"
+        ]
+      },
+      "opponent": {
+        "life": 6,
+        "hand": [],
+        "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
       }
     },
     {
@@ -573,8 +1239,8 @@
       "title": "Final Bell",
       "difficulty": "hard",
       "description": "Sidestep Ward 2 and let your end step deal the final 2 damage.",
-      "hint": "Cast Dusk Edict to bypass Ward 2 (triggering Crypt Watcher), bolt face, attack with Ember Brawler, and pass to end step for Vault Reaper!",
-      "reward_currency": 75,
+      "hint": "Cast Dusk Edict and Cinder Bolt face, attack with Ember Brawler, then pass to end step for the final 2!",
+      "reward_currency": 85,
       "turn_limit": 1,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -623,207 +1289,21 @@
         "library": [
           "demo_plains"
         ]
-      }
-    },
-    {
-      "id": "pz_easy_modal_choice",
-      "title": "Pick Your Lane",
-      "difficulty": "easy",
-      "description": "Choose the right Dawn Decree mode to push 3 lethal past a wall.",
-      "hint": "Buffing isn't enough against a blocker—choose the Tap Threat mode on Bastion Wall!",
-      "reward_currency": 30,
-      "turn_limit": 1,
-      "starting_phase": "main_1",
-      "opponent_ai_tier": "master",
-      "player": {
-        "life": 12,
-        "hand": [
-          "demo_dawn_decree"
-        ],
-        "battlefield": [
-          {
-            "card_id": "demo_plains"
-          },
-          {
-            "card_id": "demo_plains"
-          },
-          {
-            "card_id": "demo_grove_stag"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_plains"
-        ]
       },
-      "opponent": {
-        "life": 3,
-        "hand": [],
-        "battlefield": [
-          {
-            "card_id": "demo_bastion_wall"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_plains"
-        ]
-      }
-    },
-    {
-      "id": "pz_easy_flashback_finish",
-      "title": "Second Spark",
-      "difficulty": "easy",
-      "description": "Finish an opponent behind an indestructible golem using your graveyard.",
-      "hint": "Cast Cinder Bolt, then Flashback Ember Reprise from your graveyard for 2R!",
-      "reward_currency": 30,
-      "turn_limit": 1,
-      "starting_phase": "main_1",
-      "opponent_ai_tier": "master",
-      "player": {
-        "life": 3,
-        "hand": [
-          "demo_cinder_bolt"
-        ],
-        "battlefield": [
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          }
-        ],
-        "graveyard": [
-          "demo_ember_reprise"
-        ],
-        "library": [
-          "demo_mountain"
-        ]
-      },
-      "opponent": {
-        "life": 4,
-        "hand": [],
-        "battlefield": [
-          {
-            "card_id": "demo_iron_golem"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_mountain"
-        ]
-      }
-    },
-    {
-      "id": "pz_med_cycle_lethal",
-      "title": "Dig for the Spark",
-      "difficulty": "medium",
-      "description": "You only have 2 mana and an indestructible blocker in the way.",
-      "hint": "Cycle Spark Skirmisher for R to draw Cinder Bolt, then fire it straight at your opponent!",
-      "reward_currency": 50,
-      "turn_limit": 1,
-      "starting_phase": "main_1",
-      "opponent_ai_tier": "master",
-      "player": {
-        "life": 2,
-        "hand": [
-          "demo_spark_cyclist"
-        ],
-        "battlefield": [
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_cinder_bolt"
-        ]
-      },
-      "opponent": {
-        "life": 2,
-        "hand": [],
-        "battlefield": [
-          {
-            "card_id": "demo_iron_golem"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_mountain"
-        ]
-      }
-    },
-    {
-      "id": "pz_med_x_burn",
-      "title": "Measured Heat",
-      "difficulty": "medium",
-      "description": "Deal exactly 7 damage using Pyre Weaver and 5 mana.",
-      "hint": "Spending all 5 mana on Cinder Burst (X=4) leaves them at 1! Cast Cinder Bolt first, then X=3 Cinder Burst to trigger Pyre Weaver twice.",
-      "reward_currency": 50,
-      "turn_limit": 1,
-      "starting_phase": "main_1",
-      "opponent_ai_tier": "master",
-      "player": {
-        "life": 5,
-        "hand": [
-          "demo_cinder_bolt",
-          "demo_cinder_burst"
-        ],
-        "battlefield": [
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_mountain"
-          },
-          {
-            "card_id": "demo_pyre_weaver"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_mountain"
-        ]
-      },
-      "opponent": {
-        "life": 7,
-        "hand": [],
-        "battlefield": [
-          {
-            "card_id": "demo_bastion_wall"
-          }
-        ],
-        "graveyard": [],
-        "library": [
-          "demo_plains"
-        ]
-      }
+      "par_actions": 3,
+      "hints": [
+        "Dawn Warden has Ward 2, which you can't afford\u2014use a spell that doesn't target it.",
+        "Vault Reaper triggers at your end step to drain 2 life.",
+        "Cast Dusk Edict and Cinder Bolt face, attack with Ember Brawler, then pass to end step for the final 2!"
+      ]
     },
     {
       "id": "pz_hard_sacrifice_chain",
       "title": "Tribute in Ash",
       "difficulty": "hard",
       "description": "Pay both additional costs to deal exactly 7 damage without attacking.",
-      "hint": "Cast Dusk Bargain sacrificing Ash Imp (not Crypt Watcher!) for 4 damage and 2 drawn cards, then discard one to Wild Gamble for the final 3!",
-      "reward_currency": 75,
+      "hint": "Cast Dusk Bargain sacrificing Ash Imp (4 total dmg + draw 2), then cast Wild Gamble discarding a land for the final 3!",
+      "reward_currency": 85,
       "turn_limit": 1,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -872,6 +1352,68 @@
         "library": [
           "demo_mountain"
         ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "Dusk Bargain and Wild Gamble both require additional costs paid up front.",
+        "Sacrificing Ash Imp (instead of Crypt Watcher) adds 1 extra death-trigger damage and triggers Crypt Watcher too!",
+        "Cast Dusk Bargain sacrificing Ash Imp (4 total dmg + draw 2), then cast Wild Gamble discarding a land for the final 3!"
+      ]
+    },
+    {
+      "id": "pz_hard_counter_combat",
+      "title": "Hold the Counter",
+      "difficulty": "hard",
+      "description": "Combat has begun\u2014keep blue mana open to stop your opponent's trick.",
+      "hint": "Attack with Grove Stag and Ember Knight, then cast Arcane Halt targeting Cinder Bolt on the stack!",
+      "hints": [
+        "You start directly in Declare Attackers, and your opponent has mana and a card in hand.",
+        "An instant-speed burn spell from your opponent could eliminate a blocker-free attacker\u2014or end you at 2 life!",
+        "Attack with Grove Stag and Ember Knight, then cast Arcane Halt targeting Cinder Bolt on the stack!"
+      ],
+      "par_actions": 2,
+      "reward_currency": 90,
+      "turn_limit": 1,
+      "starting_phase": "combat_attackers",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_arcane_halt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_grove_stag"
+          },
+          {
+            "card_id": "demo_ember_knight"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_island"
+        ]
+      },
+      "opponent": {
+        "life": 5,
+        "hand": [
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain"
+        ]
       }
     },
     {
@@ -879,8 +1421,8 @@
       "title": "Final Chapter",
       "difficulty": "hard",
       "description": "Survive the golem and win when your Saga hits Chapter II.",
-      "hint": "Play Ledger of Ash on Turn 1 (draining 2) and hold Grove Stag back! On your next turn Chapter II forces the sacrifice of Iron Golem for exact 3 lethal.",
-      "reward_currency": 75,
+      "hint": "Play Ledger of Ash on Turn 1, hold Grove Stag back, then attack after Chapter II fires on Turn 3!",
+      "reward_currency": 95,
       "turn_limit": 3,
       "starting_phase": "main_1",
       "opponent_ai_tier": "master",
@@ -913,6 +1455,76 @@
         "life": 5,
         "hand": [],
         "battlefield": [
+          {
+            "card_id": "demo_iron_golem"
+          }
+        ],
+        "graveyard": [],
+        "library": [
+          "demo_mountain",
+          "demo_mountain"
+        ]
+      },
+      "par_actions": 2,
+      "hints": [
+        "Don't lose Grove Stag blocking or attacking into Iron Golem on Turn 1.",
+        "Ledger of Ash Chapter II forces your opponent to sacrifice Iron Golem on Turn 3.",
+        "Play Ledger of Ash on Turn 1, hold Grove Stag back, then attack after Chapter II fires on Turn 3!"
+      ]
+    },
+    {
+      "id": "pz_hard_main2_flashback",
+      "title": "Second Wind in Main 2",
+      "difficulty": "hard",
+      "description": "Win by Turn 3 while keeping Tide Choice up to stop Cinder Bolt.",
+      "hint": "Cycle Spark Skirmisher, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!",
+      "hints": [
+        "You only have 4 mana in Main 2 and 2 life\u2014spending 3 mana on flashback now leaves you unable to stop lethal burn.",
+        "Cycling Spark Skirmisher (R) draws Cinder Bolt (R), leaving 1U up for Tide Choice.",
+        "Cycle Spark Skirmisher, bolt face for 2, counter Cinder Bolt with Tide Choice, then flashback Ember Reprise on Turn 3!"
+      ],
+      "par_actions": 4,
+      "reward_currency": 100,
+      "turn_limit": 3,
+      "starting_phase": "main_2",
+      "opponent_ai_tier": "master",
+      "player": {
+        "life": 2,
+        "hand": [
+          "demo_spark_cyclist",
+          "demo_tide_choice"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_island"
+          },
+          {
+            "card_id": "demo_mountain"
+          },
+          {
+            "card_id": "demo_mountain"
+          }
+        ],
+        "graveyard": [
+          "demo_ember_reprise"
+        ],
+        "library": [
+          "demo_mountain",
+          "demo_cinder_bolt"
+        ]
+      },
+      "opponent": {
+        "life": 4,
+        "hand": [
+          "demo_cinder_bolt"
+        ],
+        "battlefield": [
+          {
+            "card_id": "demo_mountain"
+          },
           {
             "card_id": "demo_iron_golem"
           }

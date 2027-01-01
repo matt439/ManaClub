@@ -17,8 +17,9 @@
 
 namespace manaclub::world
 {
-	inline constexpr int current_save_schema_version = 7;
-	inline constexpr std::size_t max_custom_deck_slots = 4;
+	inline constexpr int current_save_schema_version = 8;
+	inline constexpr std::size_t max_custom_deck_slots = 12;
+	inline constexpr std::size_t max_sideboard_cards = 15;
 	inline constexpr int pity_uncommon_threshold = 4;
 	inline constexpr int pity_rare_threshold = 5;
 	inline constexpr int bulk_booster_discount_count = 5;
@@ -43,6 +44,68 @@ namespace manaclub::world
 	std::string_view to_string(AiSpeed speed) noexcept;
 	AiSpeed parse_ai_speed(std::string_view text);
 
+	enum class ShopDealKind : std::uint8_t
+	{
+		single_card,
+		booster,
+	};
+
+	std::string_view to_string(ShopDealKind kind) noexcept;
+
+	struct ShopDeal
+	{
+		std::size_t slot_index = 0;
+		ShopDealKind kind = ShopDealKind::single_card;
+		std::string item_id;
+		std::string label;
+		int base_price = 0;
+		int sale_price = 0;
+		int discount_percent = 0;
+		bool sold_out = false;
+	};
+
+	struct SalvageResult
+	{
+		bool ok = false;
+		int cards_salvaged = 0;
+		int currency_earned = 0;
+		int shards_earned = 0;
+	};
+
+	struct LimitedExportResult
+	{
+		bool ok = false;
+		std::string error;
+		std::size_t slot_index = 0;
+		int total_cards = 0;
+		int missing_cards = 0;
+	};
+
+	struct KeeperPoolGrantResult
+	{
+		int cards_added = 0;
+		int duplicates_converted = 0;
+		int currency_refunded = 0;
+		int shards_refunded = 0;
+	};
+
+	struct RivalProgress
+	{
+		int current_stage = 0;
+		int wins = 0;
+		int losses = 0;
+		int highest_stage_won = -1;
+		bool last_match_lost = false;
+	};
+
+	struct DeckUpgradeSuggestion
+	{
+		std::string add_card_id;
+		std::string remove_card_id;
+		int score_delta = 0;
+		std::string reason;
+	};
+
 	struct DuelTelemetry
 	{
 		int damage_dealt = 0;
@@ -54,6 +117,15 @@ namespace manaclub::world
 		int flashbacks = 0;
 		int saga_chapters = 0;
 		rules::DuelModifier modifier = rules::DuelModifier::none;
+		std::array<bool, rules::mana_color_count> deck_colors{};
+		std::vector<std::string> deck_subtypes{};
+		std::string club_id{};
+		std::string npc_id{};
+		std::string puzzle_id{};
+		bool is_puzzle = false;
+		bool is_skirmish = false;
+		bool is_cup = false;
+		bool is_limited = false;
 	};
 
 	struct DeckStats
@@ -65,12 +137,14 @@ namespace manaclub::world
 		int supports = 0;
 		std::array<int, 7> mana_curve{}; // 0, 1, 2, 3, 4, 5, 6+
 		std::array<int, rules::mana_color_count> color_pips{};
+		int sideboard_cards = 0;
 	};
 
 	struct CustomDeck
 	{
 		std::string name;
 		std::vector<DeckEntry> entries;
+		std::vector<DeckEntry> sideboard;
 	};
 
 	struct BoosterPull
@@ -80,6 +154,7 @@ namespace manaclub::world
 		bool is_new = false;
 		bool converted_to_currency = false;
 		int refund_currency = 0;
+		int refund_shards = 0;
 	};
 
 	struct BoosterOpenResult
@@ -88,6 +163,7 @@ namespace manaclub::world
 		std::string booster_name;
 		std::vector<BoosterPull> pulls;
 		int total_refund = 0;
+		int total_refund_shards = 0;
 	};
 
 	struct DeckValidationResult
@@ -95,6 +171,7 @@ namespace manaclub::world
 		bool valid = false;
 		int total_cards = 0;
 		std::string error;
+		int sideboard_cards = 0;
 	};
 
 	struct CampaignSave
@@ -115,7 +192,7 @@ namespace manaclub::world
 		bool champion_defeated = false;
 		float sfx_volume = 0.8f;
 		float music_volume = 0.6f;
-		bool muted = false;
+		bool muted = false; // Legacy combined flag kept synced with (sfx_muted && music_muted).
 		DisplayFilter display_filter = DisplayFilter::off;
 		bool reduce_motion = false;
 		bool colorblind_mode = false;
@@ -143,6 +220,28 @@ namespace manaclub::world
 		int bounty_streak = 0;
 		int pity_uncommon = 0;
 		int pity_rare = 0;
+
+		// Save schema v8 fields:
+		int crafting_shards = 0;
+		std::uint64_t shop_rotation_seed = 0x7A3D19C54B2E8F01ULL;
+		int duels_since_shop_refresh = 0;
+		std::vector<std::string> completed_quest_ids;
+		std::map<std::string, int> quest_progress;
+		std::vector<std::string> unlocked_cosmetic_ids;
+		std::vector<std::string> foil_card_ids;
+		std::string equipped_playmat_id;
+		std::string equipped_card_back_id;
+		std::string equipped_avatar_id;
+		std::map<std::string, RivalProgress> rival_stage_progress;
+		std::map<std::string, int> puzzle_best_actions;
+		bool sfx_muted = false;
+		bool music_muted = false;
+		bool high_contrast = false;
+		bool large_text = false;
+		bool tap_only_mode = false;
+		bool left_handed_hud = false;
+		bool casual_assist = false;
+		bool auto_resume_on_launch = false;
 	};
 
 	struct PostDuelProgressionResult
@@ -150,6 +249,7 @@ namespace manaclub::world
 		AchievementUnlockSummary achievements;
 		BountyUpdateResult bounties;
 		int total_bonus_currency = 0;
+		QuestUpdateResult quests;
 	};
 
 	struct LimitedRoundSummary
@@ -172,9 +272,10 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
-	// Transparently migrates v1..v6 saves to v7, normalizes schema/slot counts/volumes/pity/streak,
-	// strips unknown card, NPC, club, booster, puzzle, and achievement IDs, preserves claimable
-	// completed bounties, and ensures 3 active bounties.
+	// Transparently migrates v1..v7 saves to v8, normalizes schema/slot counts/volumes/
+	// mutes/pity/streak/shards/sideboards, strips unknown card/NPC/club/booster/puzzle/
+	// achievement/quest/cosmetic/rival IDs, preserves claimable completed bounties,
+	// and ensures 3 active bounties.
 	void sanitize_save(CampaignSave& save, const PackData& pack);
 
 	bool is_deck_mono_color(
@@ -210,6 +311,109 @@ namespace manaclub::world
 		const PackData& pack,
 		std::string_view card_id);
 
+	// Crafting shards & duplicate salvage helpers.
+	int shard_refund_for_rarity(const PackData& pack, rules::CardRarity rarity) noexcept;
+	int single_card_craft_cost(const PackData& pack, const rules::CardDef& card) noexcept;
+	bool can_craft_single_card(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id) noexcept;
+	std::optional<int> craft_single_card(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id);
+	SalvageResult salvage_card_copies(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id,
+		int count = 1);
+	SalvageResult salvage_surplus_collection(
+		CampaignSave& save,
+		const PackData& pack);
+
+	// Deterministic rotating shop specials derived from save.shop_rotation_seed.
+	std::vector<ShopDeal> current_shop_deals(
+		const CampaignSave& save,
+		const PackData& pack);
+	bool buy_shop_deal(
+		CampaignSave& save,
+		const PackData& pack,
+		std::size_t slot_index,
+		ShopDeal* out_deal = nullptr);
+	bool reroll_shop_deals(
+		CampaignSave& save,
+		const PackData& pack,
+		bool charge_fee = true);
+	void advance_shop_rotation_after_duel(
+		CampaignSave& save,
+		const PackData& pack);
+
+	// Cosmetics & foil upgrade helpers.
+	bool is_cosmetic_unlocked(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view cosmetic_id) noexcept;
+	bool buy_cosmetic(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view cosmetic_id);
+	bool equip_cosmetic(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view cosmetic_id);
+	void unequip_cosmetic(
+		CampaignSave& save,
+		CosmeticKind kind);
+	int foil_upgrade_price(const PackData& pack, const rules::CardDef& card) noexcept;
+	bool is_card_foiled(const CampaignSave& save, std::string_view card_id) noexcept;
+	bool buy_foil_upgrade(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id);
+
+	// Keeper Limited entry & collection grant helpers.
+	int limited_keeper_entry_fee(const PackData& pack, LimitedFormat format) noexcept;
+	bool can_start_keeper_limited(
+		const CampaignSave& save,
+		const PackData& pack,
+		LimitedFormat format) noexcept;
+	std::optional<LimitedRunState> start_limited_run_with_entry(
+		CampaignSave& save,
+		const PackData& pack,
+		LimitedFormat format,
+		std::uint64_t seed,
+		bool is_keeper = false,
+		std::string_view cube_id = {});
+	KeeperPoolGrantResult grant_keeper_limited_pool(
+		CampaignSave& save,
+		const PackData& pack,
+		LimitedRunState& run);
+	LimitedExportResult export_limited_deck_to_slot(
+		CampaignSave& save,
+		const PackData& pack,
+		const LimitedRunState& run,
+		std::size_t slot_index,
+		std::string deck_name = {});
+
+	// Recurring rival progression & contextual dialogue helpers.
+	std::vector<std::pair<const RivalArcDef*, const RivalStageDef*>> active_rival_stages_in_club(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id);
+	DuelRewardSummary apply_rival_duel_result(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view rival_id,
+		int outcome,
+		const DuelTelemetry& telemetry = {});
+	DialogueContext build_dialogue_context(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view club_id,
+		std::string_view npc_id,
+		bool rematch_mode = false,
+		bool lost_last_match = false) noexcept;
+
 	DeckValidationResult validate_custom_deck(
 		const CustomDeck& deck,
 		const CampaignSave& save,
@@ -221,6 +425,16 @@ namespace manaclub::world
 		CustomDeck& deck,
 		const CampaignSave& save,
 		const PackData& pack);
+	CustomDeck auto_build_constructed_deck(
+		const CampaignSave& save,
+		const PackData& pack,
+		const std::vector<rules::ManaColor>& preferred_colors = {},
+		std::string deck_name = "Auto Deck");
+	std::vector<DeckUpgradeSuggestion> suggest_deck_upgrades(
+		const CustomDeck& deck,
+		const CampaignSave& save,
+		const PackData& pack,
+		std::size_t max_suggestions = 5);
 	std::vector<std::string> resolve_active_player_deck(
 		const CampaignSave& save,
 		const PackData& pack,
@@ -233,6 +447,15 @@ namespace manaclub::world
 		CampaignSave& save,
 		const PackData& pack,
 		std::string_view puzzle_id);
+	int mark_puzzle_solved(
+		CampaignSave& save,
+		const PackData& pack,
+		std::string_view puzzle_id,
+		int action_count);
+	bool is_puzzle_par_achieved(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view puzzle_id) noexcept;
 	int earned_regular_badge_count(const CampaignSave& save, const PackData& pack) noexcept;
 	bool is_club_unlocked(const CampaignSave& save, const PackData& pack, std::string_view club_id) noexcept;
 	bool is_npc_unlocked(

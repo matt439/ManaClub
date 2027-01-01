@@ -6,6 +6,26 @@ namespace manaclub::rules
 {
 	using namespace internal;
 
+	namespace
+	{
+		bool is_attacking_creature(const MatchState& state, int perm_id) noexcept
+		{
+			return contains_id(state.combat.attackers, perm_id);
+		}
+
+		bool is_blocking_creature(const MatchState& state, int perm_id) noexcept
+		{
+			for (const BlockAssignment& block : state.combat.blocks)
+			{
+				if (block.blocker_id == perm_id)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
 	namespace internal
 	{
 		bool has_legal_effect_target(
@@ -59,6 +79,42 @@ namespace manaclub::rules
 				}
 				return false;
 			}
+			if (effect.kind == EffectKind::create_token_copy)
+			{
+				const EffectTarget t = effect.target;
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+				for (const SnapshotEntry& entry : snap.entries())
+				{
+					if (entry.def == nullptr || entry.is_aura)
+					{
+						continue;
+					}
+					if (t == EffectTarget::friendly_creature &&
+						(entry.perm->controller != controller || !entry.is_creature))
+					{
+						continue;
+					}
+					if (t == EffectTarget::creature && !entry.is_creature)
+					{
+						continue;
+					}
+					if (t == EffectTarget::attacking_creature &&
+						(!entry.is_creature || !is_attacking_creature(state, entry.perm->instance_id)))
+					{
+						continue;
+					}
+					if (t == EffectTarget::blocking_creature &&
+						(!entry.is_creature || !is_blocking_creature(state, entry.perm->instance_id)))
+					{
+						continue;
+					}
+					if (snap.is_targetable_by(entry, controller))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
 			if (effect.kind == EffectKind::fight)
 			{
 				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
@@ -76,13 +132,26 @@ namespace manaclub::rules
 			{
 				return true;
 			}
-			if (resolved == EffectTarget::creature || resolved == EffectTarget::friendly_creature)
+			if (resolved == EffectTarget::creature ||
+				resolved == EffectTarget::friendly_creature ||
+				resolved == EffectTarget::attacking_creature ||
+				resolved == EffectTarget::blocking_creature)
 			{
 				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				for (const SnapshotEntry& entry : snap.entries())
 				{
 					if (resolved == EffectTarget::friendly_creature &&
 						entry.perm->controller != controller)
+					{
+						continue;
+					}
+					if (resolved == EffectTarget::attacking_creature &&
+						!is_attacking_creature(state, entry.perm->instance_id))
+					{
+						continue;
+					}
+					if (resolved == EffectTarget::blocking_creature &&
+						!is_blocking_creature(state, entry.perm->instance_id))
 					{
 						continue;
 					}
@@ -165,6 +234,43 @@ namespace manaclub::rules
 				return perm_def != nullptr && is_support_card(*perm_def);
 			}
 
+			if (effect.kind == EffectKind::create_token_copy)
+			{
+				if (target.kind != TargetKind::permanent)
+				{
+					return false;
+				}
+				const Permanent* perm = find_permanent(state, target.id);
+				if (perm == nullptr || !is_targetable_permanent_by(state, catalog, controller, *perm))
+				{
+					return false;
+				}
+				const CardDef* perm_def = catalog.find(perm->card_id);
+				if (perm_def == nullptr || is_aura_card(*perm_def))
+				{
+					return false;
+				}
+				switch (effect.target)
+				{
+				case EffectTarget::friendly_creature:
+					return perm->controller == controller && perm_def->type == CardType::creature;
+				case EffectTarget::creature:
+					return perm_def->type == CardType::creature;
+				case EffectTarget::attacking_creature:
+					return perm_def->type == CardType::creature &&
+						is_attacking_creature(state, perm->instance_id);
+				case EffectTarget::blocking_creature:
+					return perm_def->type == CardType::creature &&
+						is_blocking_creature(state, perm->instance_id);
+				case EffectTarget::default_target:
+				case EffectTarget::any:
+					return true;
+				case EffectTarget::self:
+					return false;
+				}
+				return false;
+			}
+
 			const EffectTarget resolved = resolve_effect_target(effect);
 			switch (resolved)
 			{
@@ -212,6 +318,38 @@ namespace manaclub::rules
 					const CardDef* perm_def = catalog.find(perm->card_id);
 					return perm_def != nullptr && perm_def->type == CardType::creature;
 				}
+			case EffectTarget::attacking_creature:
+				if (target.kind != TargetKind::permanent)
+				{
+					return false;
+				}
+				{
+					const Permanent* perm = find_permanent(state, target.id);
+					if (perm == nullptr ||
+						!is_targetable_permanent_by(state, catalog, controller, *perm) ||
+						!is_attacking_creature(state, perm->instance_id))
+					{
+						return false;
+					}
+					const CardDef* perm_def = catalog.find(perm->card_id);
+					return perm_def != nullptr && perm_def->type == CardType::creature;
+				}
+			case EffectTarget::blocking_creature:
+				if (target.kind != TargetKind::permanent)
+				{
+					return false;
+				}
+				{
+					const Permanent* perm = find_permanent(state, target.id);
+					if (perm == nullptr ||
+						!is_targetable_permanent_by(state, catalog, controller, *perm) ||
+						!is_blocking_creature(state, perm->instance_id))
+					{
+						return false;
+					}
+					const CardDef* perm_def = catalog.find(perm->card_id);
+					return perm_def != nullptr && perm_def->type == CardType::creature;
+				}
 			case EffectTarget::self:
 			case EffectTarget::default_target:
 				return false;
@@ -236,6 +374,7 @@ namespace manaclub::rules
 		case EffectKind::reanimate_creature:
 		case EffectKind::return_from_graveyard:
 		case EffectKind::fight:
+		case EffectKind::create_token_copy:
 			return true;
 		case EffectKind::none:
 		case EffectKind::draw_cards:
@@ -334,6 +473,43 @@ namespace manaclub::rules
 			return targets;
 		}
 
+		if (effect.kind == EffectKind::create_token_copy)
+		{
+			const EffectTarget t = effect.target;
+			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
+			for (const SnapshotEntry& entry : snap.entries())
+			{
+				if (entry.def == nullptr || entry.is_aura)
+				{
+					continue;
+				}
+				if (t == EffectTarget::friendly_creature &&
+					(entry.perm->controller != controller || !entry.is_creature))
+				{
+					continue;
+				}
+				if (t == EffectTarget::creature && !entry.is_creature)
+				{
+					continue;
+				}
+				if (t == EffectTarget::attacking_creature &&
+					(!entry.is_creature || !is_attacking_creature(state, entry.perm->instance_id)))
+				{
+					continue;
+				}
+				if (t == EffectTarget::blocking_creature &&
+					(!entry.is_creature || !is_blocking_creature(state, entry.perm->instance_id)))
+				{
+					continue;
+				}
+				if (snap.is_targetable_by(entry, controller))
+				{
+					targets.push_back(Target{ TargetKind::permanent, entry.perm->instance_id });
+				}
+			}
+			return targets;
+		}
+
 		const EffectTarget resolved = resolve_effect_target(effect);
 		if (resolved == EffectTarget::any)
 		{
@@ -345,6 +521,16 @@ namespace manaclub::rules
 		{
 			if (resolved == EffectTarget::friendly_creature &&
 				entry.perm->controller != controller)
+			{
+				continue;
+			}
+			if (resolved == EffectTarget::attacking_creature &&
+				!is_attacking_creature(state, entry.perm->instance_id))
+			{
+				continue;
+			}
+			if (resolved == EffectTarget::blocking_creature &&
+				!is_blocking_creature(state, entry.perm->instance_id))
 			{
 				continue;
 			}
@@ -543,9 +729,14 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		const PendingTrigger& trigger)
 	{
+		const SpellEffect* target_eff = pending_trigger_target_effect(trigger);
+		if (target_eff == nullptr)
+		{
+			return {};
+		}
 		std::vector<Target> targets =
-			legal_targets_for_effect(state, catalog, trigger.controller, trigger.effect);
-		if (trigger.effect.kind == EffectKind::fight && trigger.source_permanent_id > 0)
+			legal_targets_for_effect(state, catalog, trigger.controller, *target_eff);
+		if (target_eff->kind == EffectKind::fight && trigger.source_permanent_id > 0)
 		{
 			targets.erase(
 				std::remove_if(targets.begin(), targets.end(),
@@ -574,15 +765,25 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		if (!is_valid_effect_target(state, catalog, front.controller, front.effect, target))
+		const SpellEffect* target_eff = pending_trigger_target_effect(front);
+		if (target_eff == nullptr)
 		{
 			return false;
 		}
-		if (front.effect.kind == EffectKind::fight && front.source_permanent_id > 0 &&
+		if (!is_valid_effect_target(state, catalog, front.controller, *target_eff, target))
+		{
+			return false;
+		}
+		if (target_eff->kind == EffectKind::fight && front.source_permanent_id > 0 &&
 			target.kind == TargetKind::permanent && target.id == front.source_permanent_id)
 		{
 			return false;
 		}
+
+		const int pre_turn = state.turn_number;
+		const Phase pre_phase = state.phase;
+		const Target original_target = target;
+		clear_all_undo_state(state);
 
 		StackItem item;
 		item.stack_id = state.next_stack_id++;
@@ -619,6 +820,13 @@ namespace manaclub::rules
 		{
 			check_state_based_actions(state, catalog);
 		}
+		MatchCommand cmd;
+		cmd.turn_number = pre_turn;
+		cmd.phase = pre_phase;
+		cmd.kind = CommandKind::choose_trigger_target;
+		cmd.player = player;
+		cmd.target = original_target;
+		record_command(state, std::move(cmd));
 		return true;
 	}
 

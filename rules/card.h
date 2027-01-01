@@ -89,6 +89,10 @@ namespace manaclub::rules
 		when_cast_noncreature,
 		when_gains_life,
 		when_any_creature_dies,
+		when_land_enters,
+		when_other_creature_enters,
+		when_blocks,
+		when_becomes_blocked,
 	};
 
 	enum class EffectTarget : std::uint8_t
@@ -98,6 +102,8 @@ namespace manaclub::rules
 		creature,
 		friendly_creature,
 		any,
+		attacking_creature,
+		blocking_creature,
 	};
 
 	enum class EffectKind : std::uint8_t
@@ -127,6 +133,7 @@ namespace manaclub::rules
 		opponent_sacrifices,
 		drain_life,
 		fetch_basic_land,
+		create_token_copy,
 	};
 
 	enum class StaticBuffScope : std::uint8_t
@@ -135,6 +142,27 @@ namespace manaclub::rules
 		other_friendly_creatures,
 		all_creatures,
 		opponent_creatures,
+	};
+
+	enum class CostModifierScope : std::uint8_t
+	{
+		controller_spells,
+		opponent_spells,
+		all_spells,
+		controller_abilities,
+	};
+
+	enum class PermanentScope : std::uint8_t
+	{
+		none,
+		opponent_permanents,
+		opponent_creatures,
+		opponent_lands,
+		opponent_artifacts,
+		all_permanents,
+		all_creatures,
+		all_lands,
+		all_artifacts,
 	};
 
 	enum class AdditionalCostKind : std::uint8_t
@@ -160,6 +188,10 @@ namespace manaclub::rules
 		std::string token_card_id{};
 		std::optional<ManaColor> mana_color{};
 		bool use_x = false;
+		bool enters_tapped = false;
+		bool haste = false;
+		bool sacrifice_at_end_step = false;
+		KeywordFlags grants_keywords{};
 	};
 
 	struct ModalOption
@@ -184,6 +216,26 @@ namespace manaclub::rules
 		int power_delta = 0;
 		int toughness_delta = 0;
 		KeywordFlags keywords{};
+		int ward_delta = 0;
+	};
+
+	struct CostModifierDef
+	{
+		CostModifierScope scope = CostModifierScope::controller_spells;
+		int generic_delta = 0;
+		std::optional<CardType> card_type{};
+		std::string subtype{};
+		bool noncreature_only = false;
+		bool scale_per_matching_permanent = false;
+		std::optional<CardType> scale_card_type{};
+		std::string scale_subtype{};
+		bool scale_controller_only = true;
+	};
+
+	struct StaticRuleDef
+	{
+		PermanentScope enters_tapped_scope = PermanentScope::none;
+		bool prevent_opponent_lifegain = false;
 	};
 
 	struct ActivatedAbilityDef
@@ -202,6 +254,7 @@ namespace manaclub::rules
 	{
 		TriggerEvent event = TriggerEvent::when_enters;
 		SpellEffect effect;
+		std::vector<SpellEffect> effects;
 	};
 
 	struct CardDef
@@ -243,6 +296,9 @@ namespace manaclub::rules
 		std::string art;
 		int single_price = -1;
 		bool purchasable_single = true;
+		int grants_ward_cost = 0;
+		std::vector<CostModifierDef> cost_modifiers;
+		std::vector<StaticRuleDef> static_rules;
 	};
 
 	struct ManaColorList
@@ -349,6 +405,8 @@ namespace manaclub::rules
 	std::string_view to_string(TriggerEvent event) noexcept;
 	std::string_view to_string(EffectTarget target) noexcept;
 	std::string_view to_string(StaticBuffScope scope) noexcept;
+	std::string_view to_string(CostModifierScope scope) noexcept;
+	std::string_view to_string(PermanentScope scope) noexcept;
 	std::string_view to_string(AdditionalCostKind kind) noexcept;
 
 	CardType parse_card_type(std::string_view text);
@@ -358,5 +416,7 @@ namespace manaclub::rules
 	TriggerEvent parse_trigger_event(std::string_view text);
 	EffectTarget parse_effect_target(std::string_view text);
 	StaticBuffScope parse_static_buff_scope(std::string_view text);
+	CostModifierScope parse_cost_modifier_scope(std::string_view text);
+	PermanentScope parse_permanent_scope(std::string_view text);
 	AdditionalCostKind parse_additional_cost_kind(std::string_view text);
 }

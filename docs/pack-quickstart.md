@@ -2,8 +2,10 @@
 
 This guide walks through creating, validating, balancing, and optionally
 illustrating a brand-new ManaClub content pack from scratch. For the complete
-field-by-field reference (including v2.0/v2.5/v3.0 card mechanics,
-`boosters.json`, and `puzzles.json`), see [docs/pack-schema.md](pack-schema.md).
+field-by-field reference (including v3.5+ card mechanics, `cosmetics`,
+`limited_cubes`, per-club `room`/`room_bgm`/`duel_bgm`, `achievements.json`,
+`bounties.json`, `quests.json`, `rivals.json`, and `puzzles.json`), see
+[docs/pack-schema.md](pack-schema.md).
 
 ## 1. Where to place your pack
 
@@ -19,11 +21,17 @@ must match `"id"` in `pack.json`.
 ```text
 ../my-packs/
 └── my_pack/
-    ├── pack.json
-    ├── palette.json
-    ├── cards.json
-    ├── decks.json
-    └── clubs.json
+    ├── pack.json          # required
+    ├── palette.json       # required
+    ├── cards.json         # required
+    ├── decks.json         # required
+    ├── clubs.json         # required
+    ├── boosters.json      # optional
+    ├── puzzles.json       # optional
+    ├── achievements.json  # optional
+    ├── bounties.json      # optional
+    ├── quests.json        # optional
+    └── rivals.json        # optional
 ```
 
 ## 2. Create the minimal 5-file pack
@@ -47,7 +55,10 @@ non-token cards.
 ```
 
 > Tip: Use `"min_deck_size": 40` for full MTG-style matches and Limited
-> Draft/Sealed runs. Smaller sizes like `12` are handy while prototyping.
+> Draft/Sealed runs. Smaller sizes like `12` are handy while prototyping. You
+> can also add optional `author`, `version`, `description`, `icon`,
+> `crafting_shards`, `shop_deals`, `foil_pricing`, `limited_entry_fees`,
+> `cosmetics`, and `limited_cubes` entries later.
 
 ### `palette.json`
 
@@ -130,7 +141,8 @@ non-vanilla cards should define `rules_text` to avoid lint warnings.
 
 Each deck must contain at least `min_deck_size` total cards, contain no tokens,
 and obey `max_copies_per_card` on every non-basic card (basic lands with
-`produces_colors.size() <= 1` are unlimited).
+`produces_colors.size() <= 1` are unlimited). Optional `archetype_tag`,
+`difficulty_tag`, and `summary` fields display on `StarterPickerState`.
 
 ```json
 {
@@ -138,6 +150,9 @@ and obey `max_copies_per_card` on every non-basic card (basic lands with
     {
       "id": "starter_ember",
       "name": "Ember Starter",
+      "archetype_tag": "Aggro",
+      "difficulty_tag": "Easy",
+      "summary": "Fast hasty attackers backed by direct burn.",
       "cards": [
         { "card_id": "mp_mountain", "count": 5 },
         { "card_id": "mp_scout", "count": 4 },
@@ -152,7 +167,9 @@ and obey `max_copies_per_card` on every non-basic card (basic lands with
 ### `clubs.json`
 
 Define at least one club and one NPC referencing a valid deck ID from
-`decks.json`.
+`decks.json`. Clubs can optionally customize their walkable `room` (theme/tile
+overrides + 8×9 ASCII grid), `room_bgm`, `duel_bgm`, and `modifier`; NPCs can
+optionally add `dialogue_variants` and `duel_bgm`.
 
 ```json
 {
@@ -204,55 +221,60 @@ out/build/x64-debug-null/ManaClubPackValidator.exe --pack ../my-packs/my_pack --
 out/build/x64-debug-null/ManaClubPackValidator.exe --all-in ../my-packs --strict
 ```
 
-`ManaClubPackValidator` enforces:
-- Strict JSON parsing (`reject_unknown_keys`, `<= 4 MiB`, depth `<= 32`)
-- ASCII slug rules on pack IDs and asset stems
-- Cross-references across cards, tokens, decks, starters, boosters, clubs, NPCs,
-  and puzzles
-- Non-throwing `world::lint_pack()` warnings (orphaned decks, unreachable
-  badges/boosters, dead tribal lords, unreferenced tokens, empty `rules_text`,
-  unpullable cards, missing/unused sprite frames, missing audio files)
-- `art/*.json` Labrador sprite sheet metadata and decoded `art/*.png`
-  `<= 256`-color RGBA limits (plus `palette.max_colors` warnings)
-- Presence of referenced `audio/*.ogg` music stems
+`ManaClubPackValidator` checks strict JSON parsing, ASCII slugs, all
+cross-references (including optional `achievements.json`, `bounties.json`,
+`quests.json`, `rivals.json`, `cosmetics`, `limited_cubes`, and `room` BFS
+reachability), `world::lint_pack()` warnings, `art/*.json` sprite sheet
+metadata, decoded `art/*.png` `<= 256`-color limits, and referenced
+`audio/*.ogg` files.
 
 ## 4. Balance with `ManaClubBalanceTool`
 
-Once you have at least two decks in `decks.json`, run the deterministic AI
-round-robin balance simulator (each matchup swaps seats every odd game):
+Once you have at least two decks in `decks.json`, run the deterministic,
+multithreaded AI round-robin balance simulator with card-level telemetry
+(WRWD, WRWP, IWD, play rate, mulligan/cycling/flashback counts):
 
 ```text
 out/build/x64-debug-null/ManaClubBalanceTool.exe \
   --pack ../my-packs/my_pack \
   --games 4 \
   --seed 42 \
-  --tier veteran
+  --tier veteran \
+  --out balance_report.json \
+  --html balance_report.html
 ```
 
-Useful flags:
+CLI flags:
 - `--games <N>` — games per ordered deck pair (default `4`, range `1..1000000`)
 - `--seed <S>` — base RNG seed (default `1`)
 - `--tier rookie|veteran|master` — AI difficulty tier (default `veteran`)
-- `--json` — emit machine-readable win-rate matrix and outlier list
+- `--threads <N>` — worker threads (default: `hardware_concurrency()`; output is bit-identical regardless of thread count)
+- `--json` — print machine-readable JSON to stdout
+- `--out <path>` — write enriched JSON report (deck curves/color breakdowns, card telemetry, matchup matrix)
+- `--html <path>` — write a self-contained HTML report (matchup heatmap, sortable/filterable card table, outlier badges, baseline deltas)
+- `--baseline <prev.json>` — diff against a prior `--out` / `--json` report (validated with `reject_unknown_keys`)
+- CI gates (return exit code `2` on violation): `--max-timeouts <N>`, `--fail-on-outlier`, `--min-win-rate <pct>`, `--max-win-rate <pct>`
 
-Any deck finishing below `25%` or above `75%` win rate is flagged as an
-outlier. When adding `boosters.json`, also verify that the maximum duplicate
-refund of a pack (`sum(slot.count * duplicate_refund[rarity])`) stays below both
-the single-pack `price` and the 5-pack bulk price (`90%` of `5 * price`).
+Decks below `25%` or above `75%` win rate are flagged as outliers. For
+`boosters.json`, also confirm that the maximum duplicate refund of a booster
+(`sum(slot.count * duplicate_refund[rarity])`) stays below both the single-pack
+`price` and the 5-pack bulk price (`90%` of `5 * price`).
 
 ## 5. Prepare optional `<=256`-color PNG art & Ogg audio
 
-Art and audio are entirely optional — missing sheets, frames, or music stems
-fall back cleanly to procedural rendering and silence/fallback BGM.
+Art and audio are optional — missing sheets, frames, or music stems fall back
+cleanly to procedural rendering and fallback BGM.
 
 ### PNG sprite sheets (`art/<stem>.png` + `art/<stem>.json`)
 
 1. Wire up sheet stems in `pack.json` under `art_sheets`:
-   `card_art`, `portraits`, `badges`, and `overworld` (all ASCII slugs).
-2. Keep every PNG **<= 256 unique RGBA colors** (indexed or quantized PNG).
-   Never use `.dds`/S3TC — mobile WebGL2 browsers lack desktop block
-   compression. Assets render with `TextureFilter::point`.
-3. Create a matching Labrador `SpriteSheet` JSON beside each PNG:
+   `card_art`, `portraits`, `badges`, `overworld`, and optionally `card_back` /
+   `card_frames` (all ASCII slugs).
+2. Keep every PNG **<= 256 unique RGBA colors**. Export transparent sheets as
+   8-bit paletted mode `'P'` with PNG `tRNS` chunks. Never use `.dds`/S3TC —
+   mobile WebGL2 browsers lack desktop block compression. Assets render with
+   `TextureFilter::point`.
+3. Place a matching Labrador `SpriteSheet` JSON beside each PNG:
 
    ```json
    {
@@ -263,33 +285,34 @@ fall back cleanly to procedural rendering and silence/fallback BGM.
    }
    ```
 
-4. Frame names match card `id`/`art`, NPC `id`/`portrait`, and club
-   `id`/`badge_art`. For `overworld`, supply these 41 frame names:
-   - Character walks (32): `{player|npc_member|npc_leader|npc_champion}_{down|up|left|right}_{0|1}`
-   - Hub stations (9): `station_shop`, `station_deck`, `station_tournament`,
-     `station_trophy`, `station_directory`, `station_limited`,
-     `station_puzzles`, `station_bounties`, `station_skirmish`
-5. Re-run `ManaClubPackValidator --strict` to verify every PNG decodes cleanly
-   at `<= 256` colors with zero missing or unused frames.
+4. Frame names match card `id`/`art`, NPC `id`/`portrait`, rival `portrait`,
+   and club `id`/`badge_art`. For `overworld`, supply the 41 standard frames
+   (32 character walk frames + 9 `station_*` Hub frames) plus any optional
+   `room.floor_tile_key` / `room.table_tile_key` keys.
+5. Re-run `ManaClubPackValidator --strict`.
 
 ### Ogg Vorbis music (`audio/<stem>.ogg`)
 
-1. Wire up stems in `pack.json` under `audio`:
-   `club_bgm`, `duel_bgm`, `boss_bgm`, `cup_bgm`, `puzzle_bgm`, `victory_bgm`.
-2. Export looping stereo or mono **Ogg Vorbis (`.ogg`)** tracks (keep file
-   sizes compact so WebAssembly `ManaClub.data` stays within the `2048 KiB`
-   Brotli budget if bundling for web).
-3. In browser builds, playback unlocks automatically on the first user gesture.
+1. Wire stems under `pack.json` `audio` (`club_bgm`, `duel_bgm`, `boss_bgm`,
+   `cup_bgm`, `puzzle_bgm`, `victory_bgm`), and optionally per-club
+   `room_bgm`/`duel_bgm`, per-NPC `duel_bgm`, or per-rival-stage `duel_bgm`.
+2. Export compact looping **Ogg Vorbis (`.ogg`)** tracks so web bundles stay
+   within Brotli budgets. Playback unlocks automatically on the first user tap.
 
-For working reference asset scripts that generate the built-in `demo` pack's
-sheets and chiptune tracks, inspect `tools/generate_demo_assets.py`,
-`tools/demo_v2_assets.py`, `tools/demo_v25_assets.py`,
-`tools/demo_v3_assets.py`, and `tools/demo_m8_audio.py`.
+For the working reference asset pipeline behind the built-in `demo` pack, use
+the modular `tools/demo_assets/` package (the legacy scripts remain as thin
+compatibility shims):
+
+```text
+python -m tools.demo_assets --verify-only
+python -m tools.demo_assets --art-only
+python -m tools.demo_assets --sheet card_art
+```
 
 ## 6. Run your pack in ManaClub
 
-Add a local, gitignored `CMakeUserPresets.json` at the repo root (do **not**
-edit the tracked `CMakePresets.json`):
+Either configure a local, gitignored `CMakeUserPresets.json` (do **not** edit
+the tracked `CMakePresets.json`):
 
 ```json
 {
@@ -307,7 +330,14 @@ edit the tracked `CMakePresets.json`):
 }
 ```
 
-Then configure, build, and run:
+Or launch any desktop build with one of the runtime discovery roots (no
+recompile needed):
+- `--packs-dir <path>` CLI flag
+- `MANACLUB_PACKS_DIR` environment variable
+- `<user_save_directory("ManaClub")>/packs/<pack_id>/`
+- `<executable_directory>/packs/<pack_id>/`
+
+Then configure, build, and test:
 
 ```text
 cmake --preset x64-debug-packs
@@ -316,8 +346,9 @@ ctest --preset x64-debug-packs --output-on-failure
 out/build/x64-debug-packs/game/ManaClub.exe
 ```
 
-When two or more valid packs are staged, players can also switch packs at
-runtime from `Title` or `Settings` (each pack keeps its own isolated
-`save_<pack_id>.json` and `resume_<pack_id>.json` files).
-`ManaClubPackLoaderTests` automatically loads and validates every pack under
-`MANACLUB_EXTRA_PACKS_DIR`.
+Use **`PackSelectState`** (accessible from `Title` and `Settings`) to switch
+and rescan packs at runtime (selection persists in `active_pack.json`, and each
+pack keeps isolated `save_<pack_id>.json` and `resume_<pack_id>.json` files).
+Press **`F5`** on desktop to transactionally hot-reload the active pack while
+iterating on JSON, PNG, or Ogg files. `ManaClubPackLoaderTests` automatically
+validates every pack under `MANACLUB_EXTRA_PACKS_DIR`.

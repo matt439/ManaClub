@@ -15,7 +15,7 @@
           "role": "member",
           "ai_tier": "rookie",
           "portrait": "npc_rowan",
-          "deck_id": "tide_scholars",
+          "deck_id": "rowan_hall_deck",
           "greeting": "Welcome to ManaClub! Ready for a practice duel?",
           "victory_line": "Clean lines! Keep watching the skies and you'll go far.",
           "defeat_line": "Good hustle. Remember to spend your mana before ending the turn!",
@@ -29,7 +29,7 @@
           "role": "member",
           "ai_tier": "rookie",
           "portrait": "npc_bren",
-          "deck_id": "ember_vanguard",
+          "deck_id": "bren_ember_deck",
           "greeting": "Let's test your defenses against blazing speed!",
           "victory_line": "Whoa, you weathered the whole rush! Respect.",
           "defeat_line": "Too fast! Try holding back a sturdy blocker next round.",
@@ -60,6 +60,7 @@
       "required_badges": 1,
       "is_champion": false,
       "badge_art": "badge_verdant",
+      "modifier": "fast_start",
       "npcs": [
         {
           "id": "club_warden_sable",
@@ -68,7 +69,7 @@
           "role": "member",
           "ai_tier": "rookie",
           "portrait": "npc_sable",
-          "deck_id": "dusk_grove",
+          "deck_id": "sable_grove_deck",
           "greeting": "Shadow and thorn wait for the careless. Shall we duel?",
           "victory_line": "Your resolve cut straight through the briars.",
           "defeat_line": "Tread lightly—every scratch counts in duskwood.",
@@ -101,7 +102,7 @@
           "victory_line": "You honor the grove. Take the Briar Crest and step higher.",
           "defeat_line": "Patience wins the long season. Return when ready.",
           "reward_currency": 140,
-          "reward_booster_id": "tide_pack"
+          "reward_booster_id": "dusk_pack"
         }
       ]
     },
@@ -112,6 +113,7 @@
       "required_badges": 2,
       "is_champion": false,
       "badge_art": "badge_spire",
+      "modifier": "emblem_draw",
       "npcs": [
         {
           "id": "club_scholar_lyra",
@@ -153,7 +155,7 @@
           "victory_line": "Brilliantly played. The Spire Crest is yours.",
           "defeat_line": "Close, yet a single misstep unravels the storm.",
           "reward_currency": 170,
-          "reward_booster_id": "dusk_pack"
+          "reward_booster_id": "spire_pack"
         }
       ]
     },
@@ -164,6 +166,7 @@
       "required_badges": 3,
       "is_champion": false,
       "badge_art": "badge_vault",
+      "modifier": "turbo_mana",
       "npcs": [
         {
           "id": "club_scribe_corin",
@@ -216,6 +219,7 @@
       "required_badges": 4,
       "is_champion": false,
       "badge_art": "badge_bastion",
+      "modifier": "emblem_power",
       "npcs": [
         {
           "id": "club_captain_hela",
@@ -268,6 +272,7 @@
       "required_badges": 5,
       "is_champion": true,
       "badge_art": "badge_citadel",
+      "modifier": "turbo_mana",
       "npcs": [
         {
           "id": "club_champion_aurelius",
@@ -283,7 +288,7 @@
           "victory_line": "Magnificent! A new champion claims the Citadel Crown!",
           "defeat_line": "You fought with heart. Refine your craft and meet me at the summit again.",
           "reward_currency": 350,
-          "reward_booster_id": "bastion_pack"
+          "reward_booster_id": "citadel_pack"
         }
       ]
     }

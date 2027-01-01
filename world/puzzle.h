@@ -54,7 +54,12 @@ namespace manaclub::world
 		rules::AiDifficulty opponent_ai_tier = rules::AiDifficulty::master;
 		PuzzleSideSetup player;
 		PuzzleSideSetup opponent;
+		std::vector<std::string> hints;
+		int par_actions = 0; // 0 = unspecified
 	};
+
+	// Returns progressive clues: `hints` when populated, else single `hint` if non-empty.
+	std::vector<std::string> resolved_puzzle_hints(const PuzzleDef& puzzle);
 
 	// Converts a validated PuzzleDef into a deterministic rules::PuzzleSpec.
 	// Attached battlefield entries (attached_to_index >= 0) are folded into

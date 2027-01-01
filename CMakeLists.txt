@@ -3,12 +3,75 @@ project(ManaClub VERSION 0.1.0 LANGUAGES CXX)
 
 enable_testing()
 
+option(MANACLUB_SANITIZERS
+    "Enable ASan/UBSan instrumentation for native-null Debug sanitizer presets" OFF)
+option(MANACLUB_FUZZERS
+    "Build Clang libFuzzer parser harness targets (requires Clang)" OFF)
+
+# Labrador's sanitizers.cmake is guarded behind PROJECT_IS_TOP_LEVEL, so
+# ManaClub enforces its own opt-in sanitizer policy before adding subdirectories.
+if(MANACLUB_SANITIZERS)
+    if(EMSCRIPTEN)
+        message(FATAL_ERROR
+            "MANACLUB_SANITIZERS is not supported on Emscripten builds.")
+    endif()
+    if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug"
+       OR NOT LABRADOR_RENDER_BACKEND STREQUAL "null"
+       OR NOT LABRADOR_AUDIO_BACKEND STREQUAL "null")
+        message(FATAL_ERROR
+            "MANACLUB_SANITIZERS requires a native-null Debug configuration "
+            "(use --preset x64-debug-null-asan, linux-debug-null-asan, or macos-debug-null-asan).")
+    endif()
+    if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        if(NOT VCPKG_TARGET_TRIPLET STREQUAL "x64-windows-asan"
+           OR NOT CMAKE_CXX_FLAGS MATCHES "/fsanitize=address"
+           OR CMAKE_CXX_FLAGS_DEBUG MATCHES "/RTC")
+            message(FATAL_ERROR
+                "MANACLUB_SANITIZERS on MSVC requires VCPKG_TARGET_TRIPLET=x64-windows-asan, "
+                "/fsanitize=address in CMAKE_CXX_FLAGS, and /RTC stripped from CMAKE_CXX_FLAGS_DEBUG. "
+                "Use --preset x64-debug-null-asan.")
+        endif()
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        if(NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=address")
+            add_compile_options(
+                -fsanitize=address,undefined
+                -fno-omit-frame-pointer
+                -fno-sanitize-recover=all
+            )
+            add_link_options(-fsanitize=address,undefined)
+        elseif(NOT CMAKE_CXX_FLAGS MATCHES "undefined")
+            message(FATAL_ERROR
+                "MANACLUB_SANITIZERS on Clang/GCC expects -fsanitize=address,undefined. "
+                "Use --preset linux-debug-null-asan or macos-debug-null-asan.")
+        endif()
+    else()
+        message(FATAL_ERROR
+            "MANACLUB_SANITIZERS is unsupported for compiler '${CMAKE_CXX_COMPILER_ID}'.")
+    endif()
+endif()
+
+if(MANACLUB_FUZZERS)
+    if(EMSCRIPTEN OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR
+            "MANACLUB_FUZZERS requires a native Clang compiler with libFuzzer support.")
+    endif()
+endif()
+
 set(MANACLUB_EXTRA_PACKS_DIR "" CACHE PATH
     "Optional sibling directory containing external franchise packs (each with pack.json)")
 set(MANACLUB_ACTIVE_PACK "demo" CACHE STRING
     "Pack id loaded by default on startup")
-set(MANACLUB_BUNDLE_ONLY_ACTIVE OFF CACHE BOOL
+set(manaclub_bundle_only_default OFF)
+if(EMSCRIPTEN)
+    set(manaclub_bundle_only_default ON)
+endif()
+set(MANACLUB_BUNDLE_ONLY_ACTIVE ${manaclub_bundle_only_default} CACHE BOOL
     "When ON, stage only MANACLUB_ACTIVE_PACK (ideal for single-pack web bundles)")
+if(EMSCRIPTEN AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT MANACLUB_BUNDLE_ONLY_ACTIVE)
+    message(WARNING
+        "ManaClub: enforcing MANACLUB_BUNDLE_ONLY_ACTIVE=ON for Emscripten Release single-pack web deployment.")
+    set(MANACLUB_BUNDLE_ONLY_ACTIVE ON)
+endif()
 
 add_subdirectory(external/labrador)
 include("${CMAKE_CURRENT_SOURCE_DIR}/external/labrador/cmake/add_game.cmake")

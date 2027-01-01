@@ -10,6 +10,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -28,12 +31,50 @@ namespace manaclub::game
 		{
 			stats,
 			achievements,
+			style,
+		};
+
+		enum class StyleCategory : std::uint8_t
+		{
+			playmats,
+			card_backs,
+			avatars,
+			foils,
+		};
+
+		struct StyleItem
+		{
+			std::string id;
+			std::string name;
+			std::string description;
+			std::string art_key;
+			std::string primary_hex;
+			std::string secondary_hex;
+			std::string accent_hex;
+			bool is_default = false;
+			bool is_equipped = false;
+			bool is_foil = false;
 		};
 
 		void refresh_view();
 		void set_tab(Tab tab);
+		void step_tab(int delta);
+		void set_style_category(StyleCategory category);
+		void step_style_category(int delta);
 		void step_ach_page(int delta);
+		void step_style_page(int delta);
 		std::size_t ach_total_pages() const noexcept;
+		std::vector<StyleItem> build_style_items() const;
+		std::size_t style_total_pages(std::size_t item_count) const noexcept;
+		void sync_style_preview_selection(bool reset_to_equipped);
+		void activate_style_preview_action();
+		void equip_style_item(const StyleItem& item);
+		void open_foil_inspector(const std::string& card_id);
+		void clamp_inspector_scroll();
+		void draw_style_tab(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			float eh) const;
 
 		std::shared_ptr<GameSession> session_;
 		labrador::Viewport viewport_;
@@ -42,8 +83,16 @@ namespace manaclub::game
 		PointerTracker pointer_;
 		Tab active_tab_ = Tab::stats;
 		std::size_t ach_page_ = 0;
+		StyleCategory style_category_ = StyleCategory::playmats;
+		std::size_t style_page_ = 0;
+		std::string style_preview_id_;
 		bool played_ach_fanfare_ = false;
-		std::size_t focus_index_ = 0; // 0 = STATS tab, 1 = ACHIEVEMENTS tab, (2=prev,3=next on ach), last = BACK
+		std::optional<std::string> inspected_card_id_;
+		std::string wrapped_rules_;
+		std::string wrapped_flavor_;
+		float inspector_scroll_ = 0.0f;
+		bool inspector_show_reminders_ = true;
+		std::size_t focus_index_ = 0;
 		float anim_time_ = 0.0f;
 	};
 }

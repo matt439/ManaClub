@@ -2,17 +2,22 @@
 
 #include "engine/app/content_root.h"
 #include "engine/core/state_context.h"
-#include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "game/card_renderer.h"
+#include "game/desktop_prefs.h"
 #include "game/platform_transfer.h"
 #include "game/save_io.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,101 +25,105 @@ namespace manaclub::game
 {
 	namespace
 	{
-		const labrador::RectangleF sfx_minus_btn(20.0f, 58.0f, 40.0f, 20.0f);
-		const labrador::RectangleF sfx_bar_rect(68.0f, 60.0f, 152.0f, 16.0f);
-		const labrador::RectangleF sfx_plus_btn(228.0f, 58.0f, 40.0f, 20.0f);
-		const labrador::RectangleF sfx_row_rect(18.0f, 56.0f, 252.0f, 24.0f);
+		using Category = SettingsState::Category;
 
-		const labrador::RectangleF music_minus_btn(20.0f, 94.0f, 40.0f, 20.0f);
-		const labrador::RectangleF music_bar_rect(68.0f, 96.0f, 152.0f, 16.0f);
-		const labrador::RectangleF music_plus_btn(228.0f, 94.0f, 40.0f, 20.0f);
-		const labrador::RectangleF music_row_rect(18.0f, 92.0f, 252.0f, 24.0f);
+		constexpr float panel_x = 12.0f;
+		constexpr float panel_w = 264.0f;
+		constexpr float header_y = 6.0f;
+		constexpr float header_h = 32.0f;
 
-		const labrador::RectangleF mute_btn(20.0f, 118.0f, 248.0f, 22.0f);
-		const labrador::RectangleF display_filter_btn(20.0f, 178.0f, 248.0f, 22.0f);
-		const labrador::RectangleF reduce_motion_btn(20.0f, 203.0f, 248.0f, 22.0f);
-		const labrador::RectangleF colorblind_btn(20.0f, 228.0f, 248.0f, 22.0f);
-		const labrador::RectangleF rumble_btn(20.0f, 253.0f, 248.0f, 22.0f);
-		const labrador::RectangleF ai_speed_btn(20.0f, 278.0f, 248.0f, 22.0f);
-		const labrador::RectangleF pack_switch_btn(20.0f, 303.0f, 248.0f, 22.0f);
-		const labrador::RectangleF reset_btn(20.0f, 398.0f, 248.0f, 36.0f);
-		const labrador::RectangleF back_btn(20.0f, 448.0f, 248.0f, 42.0f);
-
-		float backup_panel_y(bool has_pack_switcher, bool show_rumble_note) noexcept
-		{
-			const float base = has_pack_switcher ? 333.0f : 308.0f;
-			return show_rumble_note ? (base + 11.0f) : base;
-		}
-
-		labrador::RectangleF export_save_rect(bool has_pack_switcher, bool show_rumble_note) noexcept
-		{
-			return labrador::RectangleF(20.0f, backup_panel_y(has_pack_switcher, show_rumble_note) + 16.0f, 120.0f, 24.0f);
-		}
-
-		labrador::RectangleF import_save_rect(bool has_pack_switcher, bool show_rumble_note) noexcept
-		{
-			return labrador::RectangleF(148.0f, backup_panel_y(has_pack_switcher, show_rumble_note) + 16.0f, 120.0f, 24.0f);
-		}
-
-		enum class SettingsFocusItem : std::uint8_t
-		{
-			sfx,
-			music,
-			mute,
-			display_filter,
-			reduce_motion,
-			colorblind,
-			rumble,
-			ai_speed,
-			pack_switch,
-			export_save,
-			import_save,
-			reset_save,
-			back,
+		constexpr float tabs_y = 42.0f;
+		constexpr float tabs_h = 22.0f;
+		constexpr float tab_gap = 4.0f;
+		constexpr std::array<float, 4> tab_widths = { 56.0f, 68.0f, 72.0f, 56.0f };
+		constexpr std::array<const char*, 4> tab_labels = {
+			"AUDIO",
+			"DISPLAY",
+			"ACCESS",
+			"DATA",
 		};
 
-		std::vector<SettingsFocusItem> build_focus_items(
-			bool has_pack_switcher,
-			bool allow_reset_save)
-		{
-			std::vector<SettingsFocusItem> items;
-			items.reserve(13);
-			items.push_back(SettingsFocusItem::sfx);
-			items.push_back(SettingsFocusItem::music);
-			items.push_back(SettingsFocusItem::mute);
-			items.push_back(SettingsFocusItem::display_filter);
-			items.push_back(SettingsFocusItem::reduce_motion);
-			items.push_back(SettingsFocusItem::colorblind);
-			items.push_back(SettingsFocusItem::rumble);
-			items.push_back(SettingsFocusItem::ai_speed);
-			if (has_pack_switcher)
-			{
-				items.push_back(SettingsFocusItem::pack_switch);
-			}
-			items.push_back(SettingsFocusItem::export_save);
-			items.push_back(SettingsFocusItem::import_save);
-			if (allow_reset_save)
-			{
-				items.push_back(SettingsFocusItem::reset_save);
-			}
-			items.push_back(SettingsFocusItem::back);
-			return items;
-		}
+		constexpr float body_y = 68.0f;
+		constexpr float body_bottom_base = 412.0f;
+		constexpr float preview_h = 64.0f;
+		constexpr float preview_gap = 4.0f;
 
-		const char* display_filter_label(world::DisplayFilter f) noexcept
-		{
-			switch (f)
-			{
-			case world::DisplayFilter::off: return "DISPLAY: OFF";
-			case world::DisplayFilter::lcd: return "DISPLAY: HANDHELD LCD";
-			case world::DisplayFilter::crt: return "DISPLAY: RETRO CRT";
-			}
-			return "DISPLAY: OFF";
-		}
+		constexpr float content_x = 18.0f;
+		constexpr float content_w = 246.0f;
+		constexpr float scrollbar_x = 267.0f;
+		constexpr float scrollbar_w = 4.0f;
+
+		constexpr float toast_y_base = 416.0f;
+		constexpr float toast_h = 24.0f;
+		constexpr float back_y_base = 446.0f;
+		constexpr float back_h = 44.0f;
+
+		constexpr float wheel_scroll_step = 28.0f;
+		constexpr float slider_hit_pad_y = 3.0f;
 
 		const labrador::RectangleF modal_panel(20.0f, 158.0f, 248.0f, 192.0f);
 		const labrador::RectangleF modal_confirm_btn(30.0f, 294.0f, 116.0f, 40.0f);
 		const labrador::RectangleF modal_cancel_btn(152.0f, 294.0f, 106.0f, 40.0f);
+
+		std::array<labrador::RectangleF, 4> tab_rects() noexcept
+		{
+			std::array<labrador::RectangleF, 4> rects{};
+			float x = panel_x;
+			for (std::size_t i = 0; i < 4; ++i)
+			{
+				rects[i] = labrador::RectangleF(x, tabs_y, tab_widths[i], tabs_h);
+				x += tab_widths[i] + tab_gap;
+			}
+			return rects;
+		}
+
+		labrador::RectangleF body_panel_rect(float eh) noexcept
+		{
+			return labrador::RectangleF(panel_x, body_y, panel_w, (body_bottom_base + eh) - body_y);
+		}
+
+		labrador::RectangleF preview_strip_rect() noexcept
+		{
+			return labrador::RectangleF(content_x, body_y + 5.0f, content_w, preview_h);
+		}
+
+		labrador::RectangleF scroll_clip_rect(Category category, float eh) noexcept
+		{
+			const float top = (category == Category::accessibility)
+				? (body_y + 5.0f + preview_h + preview_gap)
+				: (body_y + 3.0f);
+			const float bottom = body_bottom_base + eh - 3.0f;
+			return labrador::RectangleF(
+				panel_x + 2.0f,
+				top,
+				panel_w - 4.0f,
+				std::max(1.0f, bottom - top));
+		}
+
+		labrador::RectangleF toast_rect(float eh) noexcept
+		{
+			return labrador::RectangleF(14.0f, toast_y_base + eh, 260.0f, toast_h);
+		}
+
+		labrador::RectangleF back_btn_rect(float eh) noexcept
+		{
+			return labrador::RectangleF(20.0f, back_y_base + eh, 248.0f, back_h);
+		}
+
+		bool is_legacy_all_muted(const world::CampaignSave& save) noexcept
+		{
+			return save.muted && !save.sfx_muted && !save.music_muted;
+		}
+
+		bool effective_sfx_muted(const world::CampaignSave& save) noexcept
+		{
+			return is_legacy_all_muted(save) || save.sfx_muted;
+		}
+
+		bool effective_music_muted(const world::CampaignSave& save) noexcept
+		{
+			return is_legacy_all_muted(save) || save.music_muted;
+		}
 
 		float step_volume(float current, int step_delta) noexcept
 		{
@@ -125,9 +134,44 @@ namespace manaclub::game
 			return static_cast<float>(step) * 0.1f;
 		}
 
+		float scrub_volume_from_x(const labrador::RectangleF& bar_rect, float x) noexcept
+		{
+			const float inner_x = bar_rect.x + 3.0f;
+			const float inner_w = std::max(1.0f, bar_rect.width - 6.0f);
+			const float t = std::clamp((x - inner_x) / inner_w, 0.0f, 1.0f);
+			const int step = std::clamp(static_cast<int>(std::lround(t * 10.0f)), 0, 10);
+			return static_cast<float>(step) * 0.1f;
+		}
+
 		int volume_percent(float value) noexcept
 		{
 			return static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 100.0f));
+		}
+
+		labrador::RectangleF pad_rect_y(const labrador::RectangleF& rect, float pad_y) noexcept
+		{
+			return labrador::RectangleF(rect.x, rect.y - pad_y, rect.width, rect.height + pad_y * 2.0f);
+		}
+
+		labrador::RectangleF shift_rect_y(const labrador::RectangleF& rect, float dy) noexcept
+		{
+			return labrador::RectangleF(rect.x, rect.y + dy, rect.width, rect.height);
+		}
+
+		labrador::RectangleI intersect_clip(
+			const std::optional<labrador::RectangleI>& prev,
+			const labrador::RectangleI& next) noexcept
+		{
+			if (!prev.has_value())
+			{
+				return next;
+			}
+			const int x0 = std::max(prev->x, next.x);
+			const int y0 = std::max(prev->y, next.y);
+			const int x1 = std::min(prev->x + prev->width, next.x + next.width);
+			const int y1 = std::min(prev->y + prev->height, next.y + next.height);
+			return labrador::RectangleI(
+				x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
 		}
 
 		void draw_volume_bar(
@@ -135,9 +179,10 @@ namespace manaclub::game
 			const labrador::RectangleF& rect,
 			float volume,
 			bool muted,
+			bool scrubbing,
 			const PaletteColours& palette)
 		{
-			draw_panel(list, rect, palette.border, palette.bg, 1.5f);
+			draw_panel(list, rect, scrubbing ? palette.accent : palette.border, palette.bg, 1.5f);
 			const int filled_steps = std::clamp(
 				static_cast<int>(std::lround(std::clamp(volume, 0.0f, 1.0f) * 10.0f)),
 				0,
@@ -160,17 +205,567 @@ namespace manaclub::game
 					i < filled_steps ? fill_colour : palette.panel_alt);
 			}
 		}
+
+		enum class ControlId : std::uint8_t
+		{
+			tab_bar,
+			// Audio
+			sfx_slider,
+			sfx_mute,
+			music_slider,
+			music_mute,
+			mute_all,
+			// Display
+			filter_row,
+			scaling_row,
+			window_mode_row,
+			window_scale_row,
+			vsync_toggle,
+			ai_speed,
+			// Accessibility
+			colorblind,
+			high_contrast,
+			large_text,
+			tap_only,
+			left_handed,
+			reduce_motion,
+			rumble,
+			casual_assist,
+			auto_resume,
+			// Data
+			packs,
+			refresh_packs,
+			reload_pack,
+			export_save,
+			import_save,
+			reset_save,
+			// Footer
+			back,
+		};
+
+		struct PackSummary
+		{
+			std::size_t valid_count = 0;
+			std::size_t quarantined_count = 0;
+			std::string first_quarantined_error;
+		};
+
+		PackSummary summarize_packs(const std::vector<StagedPackInfo>& packs)
+		{
+			PackSummary out;
+			for (const StagedPackInfo& info : packs)
+			{
+				if (info.valid)
+				{
+					++out.valid_count;
+				}
+				else
+				{
+					++out.quarantined_count;
+					if (out.first_quarantined_error.empty())
+					{
+						out.first_quarantined_error = !info.error_summary.empty()
+							? (info.id + ": " + info.error_summary)
+							: info.id;
+					}
+				}
+			}
+			return out;
+		}
+
+		// Local coordinates inside the scrollable viewport (y = 0 at top of content).
+		struct TabLayout
+		{
+			float content_height = 0.0f;
+			// Audio
+			labrador::RectangleF sfx_label_rect{};
+			labrador::RectangleF sfx_row_rect{};
+			labrador::RectangleF sfx_minus{};
+			labrador::RectangleF sfx_bar{};
+			labrador::RectangleF sfx_plus{};
+			labrador::RectangleF sfx_mute{};
+			labrador::RectangleF music_label_rect{};
+			labrador::RectangleF music_row_rect{};
+			labrador::RectangleF music_minus{};
+			labrador::RectangleF music_bar{};
+			labrador::RectangleF music_plus{};
+			labrador::RectangleF music_mute{};
+			labrador::RectangleF mute_all{};
+			labrador::RectangleF audio_status_rect{};
+			labrador::RectangleF audio_tip_rect{};
+			// Display
+			labrador::RectangleF filter_label_rect{};
+			labrador::RectangleF filter_row_rect{};
+			std::array<labrador::RectangleF, 3> filter_btns{};
+			labrador::RectangleF scaling_label_rect{};
+			labrador::RectangleF scaling_row_rect{};
+			std::array<labrador::RectangleF, 2> scaling_btns{};
+			labrador::RectangleF window_mode_label_rect{};
+			labrador::RectangleF window_mode_row_rect{};
+			std::array<labrador::RectangleF, 2> window_mode_btns{};
+			labrador::RectangleF window_scale_label_rect{};
+			labrador::RectangleF window_scale_row_rect{};
+			std::array<labrador::RectangleF, 3> window_scale_btns{};
+			labrador::RectangleF client_size_rect{};
+			labrador::RectangleF vsync_btn{};
+			labrador::RectangleF web_display_note_rect{};
+			labrador::RectangleF gameplay_label_rect{};
+			labrador::RectangleF ai_speed_btn{};
+			// Accessibility
+			labrador::RectangleF colorblind_btn{};
+			labrador::RectangleF high_contrast_btn{};
+			labrador::RectangleF large_text_btn{};
+			labrador::RectangleF tap_only_btn{};
+			labrador::RectangleF left_handed_btn{};
+			labrador::RectangleF reduce_motion_btn{};
+			labrador::RectangleF rumble_btn{};
+			labrador::RectangleF rumble_note_rect{};
+			bool show_rumble_note = false;
+			labrador::RectangleF casual_assist_btn{};
+			labrador::RectangleF auto_resume_btn{};
+			// Data
+			labrador::RectangleF pack_header_rect{};
+			labrador::RectangleF pack_name_rect{};
+			labrador::RectangleF packs_btn{};
+			labrador::RectangleF refresh_packs_btn{};
+			labrador::RectangleF reload_pack_btn{};
+			labrador::RectangleF quarantined_note_rect{};
+			bool show_quarantined_note = false;
+			labrador::RectangleF backup_header_rect{};
+			labrador::RectangleF export_btn{};
+			labrador::RectangleF import_btn{};
+			labrador::RectangleF danger_panel_rect{};
+			labrador::RectangleF reset_btn{};
+
+			std::vector<ControlId> focus_items;
+		};
+
+		TabLayout build_tab_layout(
+			Category category,
+			bool show_rumble_note,
+			bool show_quarantined_note,
+			bool allow_reset_save)
+		{
+			TabLayout layout;
+			layout.focus_items.push_back(ControlId::tab_bar);
+
+			if (category == Category::audio)
+			{
+				float y = 6.0f;
+				layout.sfx_label_rect = labrador::RectangleF(content_x, y, content_w, 15.0f);
+				y += 17.0f;
+				layout.sfx_row_rect = labrador::RectangleF(content_x, y, content_w, 22.0f);
+				layout.sfx_minus = labrador::RectangleF(content_x, y, 36.0f, 22.0f);
+				layout.sfx_bar = labrador::RectangleF(content_x + 40.0f, y + 2.0f, 166.0f, 18.0f);
+				layout.sfx_plus = labrador::RectangleF(content_x + 210.0f, y, 36.0f, 22.0f);
+				layout.focus_items.push_back(ControlId::sfx_slider);
+				y += 27.0f;
+
+				layout.sfx_mute = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.focus_items.push_back(ControlId::sfx_mute);
+				y += 35.0f;
+
+				layout.music_label_rect = labrador::RectangleF(content_x, y, content_w, 15.0f);
+				y += 17.0f;
+				layout.music_row_rect = labrador::RectangleF(content_x, y, content_w, 22.0f);
+				layout.music_minus = labrador::RectangleF(content_x, y, 36.0f, 22.0f);
+				layout.music_bar = labrador::RectangleF(content_x + 40.0f, y + 2.0f, 166.0f, 18.0f);
+				layout.music_plus = labrador::RectangleF(content_x + 210.0f, y, 36.0f, 22.0f);
+				layout.focus_items.push_back(ControlId::music_slider);
+				y += 27.0f;
+
+				layout.music_mute = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.focus_items.push_back(ControlId::music_mute);
+				y += 34.0f;
+
+				layout.mute_all = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.focus_items.push_back(ControlId::mute_all);
+				y += 34.0f;
+
+				layout.audio_status_rect = labrador::RectangleF(content_x, y, content_w, 15.0f);
+				y += 18.0f;
+				layout.audio_tip_rect = labrador::RectangleF(content_x, y, content_w, 14.0f);
+				y += 20.0f;
+				layout.content_height = y;
+			}
+			else if (category == Category::display)
+			{
+				float y = 6.0f;
+				layout.filter_label_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 15.0f;
+				layout.filter_row_rect = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.filter_btns = {{
+					labrador::RectangleF(content_x, y, 79.0f, 24.0f),
+					labrador::RectangleF(content_x + 83.0f, y, 80.0f, 24.0f),
+					labrador::RectangleF(content_x + 167.0f, y, 79.0f, 24.0f),
+				}};
+				layout.focus_items.push_back(ControlId::filter_row);
+				y += 31.0f;
+
+				layout.scaling_label_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 15.0f;
+				layout.scaling_row_rect = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.scaling_btns = {{
+					labrador::RectangleF(content_x, y, 121.0f, 24.0f),
+					labrador::RectangleF(content_x + 125.0f, y, 121.0f, 24.0f),
+				}};
+				layout.focus_items.push_back(ControlId::scaling_row);
+				y += 31.0f;
+
+#if !defined(__EMSCRIPTEN__)
+				layout.window_mode_label_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 15.0f;
+				layout.window_mode_row_rect = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.window_mode_btns = {{
+					labrador::RectangleF(content_x, y, 121.0f, 24.0f),
+					labrador::RectangleF(content_x + 125.0f, y, 121.0f, 24.0f),
+				}};
+				layout.focus_items.push_back(ControlId::window_mode_row);
+				y += 31.0f;
+
+				layout.window_scale_label_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 15.0f;
+				layout.window_scale_row_rect = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.window_scale_btns = {{
+					labrador::RectangleF(content_x, y, 79.0f, 24.0f),
+					labrador::RectangleF(content_x + 83.0f, y, 80.0f, 24.0f),
+					labrador::RectangleF(content_x + 167.0f, y, 79.0f, 24.0f),
+				}};
+				layout.focus_items.push_back(ControlId::window_scale_row);
+				y += 27.0f;
+
+				layout.client_size_rect = labrador::RectangleF(content_x, y, content_w, 14.0f);
+				y += 18.0f;
+
+				layout.vsync_btn = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.focus_items.push_back(ControlId::vsync_toggle);
+				y += 33.0f;
+#else
+				layout.web_display_note_rect = labrador::RectangleF(content_x, y, content_w, 28.0f);
+				y += 34.0f;
+#endif
+
+				layout.gameplay_label_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 15.0f;
+				layout.ai_speed_btn = labrador::RectangleF(content_x, y, content_w, 24.0f);
+				layout.focus_items.push_back(ControlId::ai_speed);
+				y += 30.0f;
+				layout.content_height = y;
+			}
+			else if (category == Category::accessibility)
+			{
+				layout.show_rumble_note = show_rumble_note;
+				float y = 3.0f;
+				constexpr float btn_h = 24.0f;
+				constexpr float gap = 4.0f;
+
+				layout.colorblind_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::colorblind);
+				y += btn_h + gap;
+
+				layout.high_contrast_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::high_contrast);
+				y += btn_h + gap;
+
+				layout.large_text_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::large_text);
+				y += btn_h + gap;
+
+				layout.tap_only_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::tap_only);
+				y += btn_h + gap;
+
+				layout.left_handed_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::left_handed);
+				y += btn_h + gap;
+
+				layout.reduce_motion_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::reduce_motion);
+				y += btn_h + gap;
+
+				layout.rumble_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::rumble);
+				y += btn_h + gap;
+
+				if (show_rumble_note)
+				{
+					layout.rumble_note_rect = labrador::RectangleF(content_x, y - 2.0f, content_w, 12.0f);
+					y += 13.0f;
+				}
+
+				layout.casual_assist_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::casual_assist);
+				y += btn_h + gap;
+
+				layout.auto_resume_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+				layout.focus_items.push_back(ControlId::auto_resume);
+				y += btn_h + 6.0f;
+
+				layout.content_height = y;
+			}
+			else // Category::data
+			{
+				layout.show_quarantined_note = show_quarantined_note;
+				float y = 6.0f;
+				layout.pack_header_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 15.0f;
+				layout.pack_name_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 16.0f;
+
+				layout.packs_btn = labrador::RectangleF(content_x, y, content_w, 25.0f);
+				layout.focus_items.push_back(ControlId::packs);
+				y += 29.0f;
+
+#if !defined(__EMSCRIPTEN__)
+				layout.refresh_packs_btn = labrador::RectangleF(content_x, y, 121.0f, 25.0f);
+				layout.reload_pack_btn = labrador::RectangleF(content_x + 125.0f, y, 121.0f, 25.0f);
+				layout.focus_items.push_back(ControlId::refresh_packs);
+				layout.focus_items.push_back(ControlId::reload_pack);
+#else
+				layout.refresh_packs_btn = labrador::RectangleF(content_x, y, content_w, 25.0f);
+				layout.focus_items.push_back(ControlId::refresh_packs);
+#endif
+				y += 30.0f;
+
+				if (show_quarantined_note)
+				{
+					layout.quarantined_note_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+					y += 17.0f;
+				}
+				y += 6.0f;
+
+				layout.backup_header_rect = labrador::RectangleF(content_x, y, content_w, 13.0f);
+				y += 16.0f;
+				layout.export_btn = labrador::RectangleF(content_x, y, 121.0f, 26.0f);
+				layout.import_btn = labrador::RectangleF(content_x + 125.0f, y, 121.0f, 26.0f);
+				layout.focus_items.push_back(ControlId::export_save);
+				layout.focus_items.push_back(ControlId::import_save);
+				y += 38.0f;
+
+				if (allow_reset_save)
+				{
+					layout.danger_panel_rect = labrador::RectangleF(content_x, y, content_w, 46.0f);
+					layout.reset_btn = labrador::RectangleF(content_x + 8.0f, y + 6.0f, content_w - 16.0f, 34.0f);
+					layout.focus_items.push_back(ControlId::reset_save);
+					y += 54.0f;
+				}
+				layout.content_height = y;
+			}
+
+			layout.focus_items.push_back(ControlId::back);
+			return layout;
+		}
+
+		bool control_local_rect(const TabLayout& layout, ControlId id, labrador::RectangleF& out) noexcept
+		{
+			switch (id)
+			{
+			case ControlId::sfx_slider: out = layout.sfx_row_rect; return true;
+			case ControlId::sfx_mute: out = layout.sfx_mute; return true;
+			case ControlId::music_slider: out = layout.music_row_rect; return true;
+			case ControlId::music_mute: out = layout.music_mute; return true;
+			case ControlId::mute_all: out = layout.mute_all; return true;
+			case ControlId::filter_row: out = layout.filter_row_rect; return true;
+			case ControlId::scaling_row: out = layout.scaling_row_rect; return true;
+			case ControlId::window_mode_row: out = layout.window_mode_row_rect; return true;
+			case ControlId::window_scale_row: out = layout.window_scale_row_rect; return true;
+			case ControlId::vsync_toggle: out = layout.vsync_btn; return true;
+			case ControlId::ai_speed: out = layout.ai_speed_btn; return true;
+			case ControlId::colorblind: out = layout.colorblind_btn; return true;
+			case ControlId::high_contrast: out = layout.high_contrast_btn; return true;
+			case ControlId::large_text: out = layout.large_text_btn; return true;
+			case ControlId::tap_only: out = layout.tap_only_btn; return true;
+			case ControlId::left_handed: out = layout.left_handed_btn; return true;
+			case ControlId::reduce_motion: out = layout.reduce_motion_btn; return true;
+			case ControlId::rumble: out = layout.rumble_btn; return true;
+			case ControlId::casual_assist: out = layout.casual_assist_btn; return true;
+			case ControlId::auto_resume: out = layout.auto_resume_btn; return true;
+			case ControlId::packs: out = layout.packs_btn; return true;
+			case ControlId::refresh_packs: out = layout.refresh_packs_btn; return true;
+			case ControlId::reload_pack: out = layout.reload_pack_btn; return true;
+			case ControlId::export_save: out = layout.export_btn; return true;
+			case ControlId::import_save: out = layout.import_btn; return true;
+			case ControlId::reset_save: out = layout.reset_btn; return true;
+			case ControlId::tab_bar:
+			case ControlId::back:
+				return false;
+			}
+			return false;
+		}
+
+		float compute_max_scroll(const TabLayout& layout, const labrador::RectangleF& clip) noexcept
+		{
+			return std::max(0.0f, layout.content_height - clip.height);
+		}
+
+		void draw_toggle_button(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle font,
+			const labrador::RectangleF& rect,
+			const char* name,
+			bool enabled_state,
+			const PaletteColours& palette)
+		{
+			std::string label(name);
+			label += enabled_state ? ": ON" : ": OFF";
+			draw_button(list, resources, font, rect, label, palette, true, enabled_state, false);
+		}
+
+		void draw_accessibility_preview(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources,
+			const GameSession& session,
+			const PaletteColours& palette)
+		{
+			const labrador::RectangleF box = preview_strip_rect();
+			draw_panel(list, box, palette.border, palette.panel_alt, high_contrast_mode() ? 2.0f : 1.5f);
+
+			const bool mirrored = session.save.left_handed_hud;
+			const float cam_scale = list.camera().scale;
+			const labrador::FontHandle preview_font = route_accessible_font(session.small_font);
+
+			constexpr std::array<rules::ManaColor, 5> colors = {
+				rules::ManaColor::white,
+				rules::ManaColor::blue,
+				rules::ManaColor::black,
+				rules::ManaColor::red,
+				rules::ManaColor::green,
+			};
+			constexpr std::array<const char*, 5> symbols = { "W", "U", "B", "R", "G" };
+
+			const float pip_cy = box.y + 13.5f;
+			const float pip_start_x = mirrored ? (box.x + box.width - 70.0f) : (box.x + 12.0f);
+			for (std::size_t i = 0; i < colors.size(); ++i)
+			{
+				const std::size_t c_idx = rules::color_index(colors[i]);
+				const float cx = pip_start_x + static_cast<float>(i) * 14.5f;
+				draw_mana_pip(
+					list,
+					resources,
+					session.small_font,
+					labrador::Vector2F(cx, pip_cy),
+					palette.mana_colors[c_idx],
+					symbols[i],
+					5.0f,
+					colors[i]);
+			}
+
+			const labrador::RectangleF pt_rect(
+				mirrored ? (box.x + 64.0f) : (box.x + box.width - 90.0f),
+				box.y + 6.0f,
+				28.0f,
+				15.0f);
+			const labrador::RectangleF trade_rect(
+				mirrored ? (box.x + 6.0f) : (box.x + box.width - 59.0f),
+				box.y + 6.0f,
+				53.0f,
+				15.0f);
+
+			draw_panel(list, pt_rect, palette.border, palette.bg, 1.0f);
+			draw_centered_text(list, resources, session.small_font, pt_rect, "3/2", palette.text);
+			draw_combat_trade_badge(
+				list, resources, session.small_font, trade_rect, false, true, 0, palette);
+
+			const labrador::RectangleF tag_rect(
+				mirrored ? (box.x + 96.0f) : (box.x + 82.0f),
+				box.y + 6.0f,
+				70.0f,
+				15.0f);
+			std::string tag = "PREVIEW";
+			if (mirrored)
+			{
+				tag = "LH PREVIEW";
+			}
+			else if (session.save.tap_only_mode)
+			{
+				tag = "TAP PREVIEW";
+			}
+			draw_centered_text(
+				list, resources, session.small_font, tag_rect,
+				truncate_text(resources, session.small_font, tag, tag_rect.width, cam_scale),
+				palette.text_muted);
+
+			// Divider
+			list.draw_rect(
+				labrador::RectangleF(box.x + 6.0f, box.y + 24.0f, box.width - 12.0f, 1.0f),
+				palette.border);
+
+			// Sample rules text clipped inside preview panel
+			const labrador::RectangleF rules_rect(
+				box.x + 6.0f,
+				box.y + 27.0f,
+				box.width - 12.0f,
+				box.height - 31.0f);
+			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+			const labrador::RectangleI next_clip = intersect_clip(
+				prev_clip, world_rect_to_clip(rules_rect, list.camera(), list.viewport()));
+			if (next_clip.width > 0 && next_clip.height > 0)
+			{
+				list.set_clip_rect(next_clip);
+				const std::string wrapped = wrap_utf8_text(
+					resources,
+					preview_font,
+					"Flying. Deal 2 damage.\nTap: add 1 mana.",
+					rules_rect.width - 2.0f,
+					cam_scale);
+				draw_ui_text(
+					list,
+					preview_font,
+					wrapped,
+					labrador::Vector2F(rules_rect.x + 1.0f, rules_rect.y),
+					palette.text);
+			}
+			if (prev_clip.has_value())
+			{
+				list.set_clip_rect(*prev_clip);
+			}
+			else
+			{
+				list.clear_clip_rect();
+			}
+		}
+
+		void draw_scrollbar(
+			labrador::DrawList& list,
+			const labrador::RectangleF& clip,
+			float content_height,
+			float scroll_offset,
+			float max_scroll,
+			bool dragging,
+			const PaletteColours& palette)
+		{
+			if (max_scroll <= 0.5f || content_height <= clip.height)
+			{
+				return;
+			}
+			const labrador::RectangleF track(scrollbar_x, clip.y + 2.0f, scrollbar_w, clip.height - 4.0f);
+			list.draw_rect(track, palette.bg);
+			const float thumb_h = std::max(
+				18.0f,
+				track.height * (clip.height / content_height));
+			const float travel = std::max(0.0f, track.height - thumb_h);
+			const float t = std::clamp(scroll_offset / max_scroll, 0.0f, 1.0f);
+			const labrador::RectangleF thumb(
+				track.x,
+				track.y + travel * t,
+				track.width,
+				thumb_h);
+			list.draw_rect(thumb, dragging ? palette.accent : palette.border);
+		}
 	}
 
 	SettingsState::SettingsState(
 		std::shared_ptr<GameSession> session,
 		bool allow_reset_save,
 		std::function<void()> on_reset_save,
-		bool allow_pack_switch)
+		bool allow_pack_switch,
+		std::function<void()> on_open_pack_select)
 		: session_(std::move(session))
 		, allow_reset_save_(allow_reset_save)
 		, on_reset_save_(std::move(on_reset_save))
 		, allow_pack_switch_(allow_pack_switch)
+		, on_open_pack_select_(std::move(on_open_pack_select))
 	{
 		if (this->session_ == nullptr)
 		{
@@ -186,6 +781,10 @@ namespace manaclub::game
 		this->import_modal_focus_ = 1;
 		this->pending_import_save_.reset();
 		this->import_message_.clear();
+		this->category_ = Category::audio;
+		this->scroll_offset_ = 0.0f;
+		this->active_slider_ = SliderTarget::none;
+		this->scrolling_drag_ = false;
 		this->focus_index_ = 0;
 		this->focus_pulse_ = 0.0f;
 		this->session_->stop_rumble();
@@ -222,17 +821,85 @@ namespace manaclub::game
 		{
 			return;
 		}
-		const labrador::Vector2F resolution =
-			this->session_->app->resolution_manager()->resolution_vec();
-		const PortraitView view = compute_portrait_view(resolution);
+		const PortraitView view = this->session_->portrait_view();
 		this->viewport_ = view.viewport;
 		this->camera_ = view.camera;
 		this->view_height_ = view.logical_h;
 	}
 
+	void SettingsState::select_category(Category next)
+	{
+		if (this->category_ == next)
+		{
+			return;
+		}
+		this->category_ = next;
+		this->scroll_offset_ = 0.0f;
+		this->active_slider_ = SliderTarget::none;
+		this->scrolling_drag_ = false;
+		this->focus_index_ = 0;
+		this->session_->audio.play_sfx(SfxId::ui_tap, 0.5f);
+	}
+
+	void SettingsState::cycle_category(int delta)
+	{
+		const int idx = static_cast<int>(this->category_);
+		const int next_idx = ((idx + delta) % 4 + 4) % 4;
+		this->select_category(static_cast<Category>(next_idx));
+	}
+
+	void SettingsState::clamp_scroll() noexcept
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const PackSummary packs = summarize_packs(this->session_->available_packs);
+		const bool show_rumble_note =
+			this->session_->save.rumble_enabled && this->session_->save.reduce_motion;
+		const bool show_quarantined_note =
+			this->allow_pack_switch_ && packs.quarantined_count > 0;
+		const TabLayout layout = build_tab_layout(
+			this->category_, show_rumble_note, show_quarantined_note, this->allow_reset_save_);
+		const labrador::RectangleF clip = scroll_clip_rect(this->category_, eh);
+		const float max_scroll = compute_max_scroll(layout, clip);
+		this->scroll_offset_ = std::clamp(this->scroll_offset_, 0.0f, max_scroll);
+	}
+
+	void SettingsState::ensure_focus_visible()
+	{
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const PackSummary packs = summarize_packs(this->session_->available_packs);
+		const bool show_rumble_note =
+			this->session_->save.rumble_enabled && this->session_->save.reduce_motion;
+		const bool show_quarantined_note =
+			this->allow_pack_switch_ && packs.quarantined_count > 0;
+		const TabLayout layout = build_tab_layout(
+			this->category_, show_rumble_note, show_quarantined_note, this->allow_reset_save_);
+		if (layout.focus_items.empty())
+		{
+			return;
+		}
+		const std::size_t idx = std::min(this->focus_index_, layout.focus_items.size() - 1);
+		labrador::RectangleF local_rect;
+		if (!control_local_rect(layout, layout.focus_items[idx], local_rect))
+		{
+			return;
+		}
+		const labrador::RectangleF clip = scroll_clip_rect(this->category_, eh);
+		const float max_scroll = compute_max_scroll(layout, clip);
+		const float pad = 4.0f;
+		if (local_rect.y - pad < this->scroll_offset_)
+		{
+			this->scroll_offset_ = local_rect.y - pad;
+		}
+		else if (local_rect.y + local_rect.height + pad > this->scroll_offset_ + clip.height)
+		{
+			this->scroll_offset_ = local_rect.y + local_rect.height + pad - clip.height;
+		}
+		this->scroll_offset_ = std::clamp(this->scroll_offset_, 0.0f, max_scroll);
+	}
+
 	void SettingsState::persist_if_saved()
 	{
-		// Avoid creating an empty save file on disk when tweaking volume from a
+		// Avoid creating an empty save file on disk when tweaking settings from a
 		// fresh Title screen before the player picks a starter deck.
 		if (this->session_->has_existing_save)
 		{
@@ -258,27 +925,169 @@ namespace manaclub::game
 		this->persist_if_saved();
 	}
 
-	void SettingsState::toggle_muted()
+	void SettingsState::set_sfx_volume_snapped(float volume)
 	{
-		this->session_->save.muted = !this->session_->save.muted;
+		const float clamped = step_volume(volume, 0);
+		if (std::fabs(clamped - this->session_->save.sfx_volume) <= 0.001f)
+		{
+			return;
+		}
+		this->session_->save.sfx_volume = clamped;
 		this->session_->apply_audio_settings();
-		if (!this->session_->save.muted)
+		this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+	}
+
+	void SettingsState::set_music_volume_snapped(float volume)
+	{
+		const float clamped = step_volume(volume, 0);
+		if (std::fabs(clamped - this->session_->save.music_volume) <= 0.001f)
+		{
+			return;
+		}
+		this->session_->save.music_volume = clamped;
+		this->session_->apply_audio_settings();
+		this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+	}
+
+	void SettingsState::toggle_sfx_muted()
+	{
+		const bool legacy = is_legacy_all_muted(this->session_->save);
+		const bool next_sfx = !effective_sfx_muted(this->session_->save);
+		if (legacy)
+		{
+			this->session_->save.music_muted = true;
+		}
+		this->session_->set_sfx_muted(next_sfx);
+		if (!next_sfx)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 		}
 		this->persist_if_saved();
 	}
 
-	void SettingsState::cycle_display_filter()
+	void SettingsState::toggle_music_muted()
 	{
-		auto& f = this->session_->save.display_filter;
-		switch (f)
+		const bool legacy = is_legacy_all_muted(this->session_->save);
+		const bool next_music = !effective_music_muted(this->session_->save);
+		if (legacy)
 		{
-		case world::DisplayFilter::off: f = world::DisplayFilter::lcd; break;
-		case world::DisplayFilter::lcd: f = world::DisplayFilter::crt; break;
-		case world::DisplayFilter::crt: f = world::DisplayFilter::off; break;
+			this->session_->save.sfx_muted = true;
 		}
+		this->session_->set_music_muted(next_music);
+		if (!effective_sfx_muted(this->session_->save))
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_muted()
+	{
+		const bool all_muted =
+			effective_sfx_muted(this->session_->save) &&
+			effective_music_muted(this->session_->save);
+		this->session_->set_muted(!all_muted);
+		if (all_muted)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+		}
+		this->persist_if_saved();
+	}
+
+	void SettingsState::set_display_filter(world::DisplayFilter filter)
+	{
+		if (this->session_->save.display_filter == filter)
+		{
+			return;
+		}
+		this->session_->save.display_filter = filter;
 		this->session_->sync_post_fx();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::cycle_display_filter(int delta)
+	{
+		const int idx = static_cast<int>(this->session_->save.display_filter);
+		const int next_idx = ((idx + delta) % 3 + 3) % 3;
+		this->set_display_filter(static_cast<world::DisplayFilter>(next_idx));
+	}
+
+	void SettingsState::set_scaling_mode(ScalingMode mode)
+	{
+		this->session_->set_scaling_mode(mode);
+		this->refresh_view();
+		this->clamp_scroll();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void SettingsState::set_fullscreen(bool fullscreen)
+	{
+		this->session_->set_fullscreen(fullscreen);
+		this->refresh_view();
+		this->clamp_scroll();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void SettingsState::set_window_scale_preset(int scale)
+	{
+		this->session_->set_window_scale_preset(scale);
+		this->refresh_view();
+		this->clamp_scroll();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void SettingsState::toggle_vsync()
+	{
+		this->session_->set_vsync(!this->session_->desktop_prefs().vsync);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+	}
+
+	void SettingsState::toggle_ai_speed()
+	{
+		this->session_->save.ai_speed =
+			(this->session_->save.ai_speed == world::AiSpeed::fast)
+				? world::AiSpeed::normal
+				: world::AiSpeed::fast;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_colorblind_mode()
+	{
+		this->session_->save.colorblind_mode = !this->session_->save.colorblind_mode;
+		this->session_->apply_accessibility_settings();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_high_contrast()
+	{
+		this->session_->save.high_contrast = !this->session_->save.high_contrast;
+		this->session_->apply_accessibility_settings();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_large_text()
+	{
+		this->session_->save.large_text = !this->session_->save.large_text;
+		this->session_->apply_accessibility_settings();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_tap_only_mode()
+	{
+		this->session_->save.tap_only_mode = !this->session_->save.tap_only_mode;
+		this->session_->apply_accessibility_settings();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_left_handed_hud()
+	{
+		this->session_->save.left_handed_hud = !this->session_->save.left_handed_hud;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->persist_if_saved();
 	}
@@ -290,14 +1099,6 @@ namespace manaclub::game
 		{
 			this->session_->stop_rumble();
 		}
-		this->session_->audio.play_sfx(SfxId::ui_tap);
-		this->persist_if_saved();
-	}
-
-	void SettingsState::toggle_colorblind_mode()
-	{
-		this->session_->save.colorblind_mode = !this->session_->save.colorblind_mode;
-		set_colorblind_mode(this->session_->save.colorblind_mode);
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->persist_if_saved();
 	}
@@ -317,25 +1118,77 @@ namespace manaclub::game
 		this->persist_if_saved();
 	}
 
-	void SettingsState::toggle_ai_speed()
+	void SettingsState::toggle_casual_assist()
 	{
-		this->session_->save.ai_speed =
-			(this->session_->save.ai_speed == world::AiSpeed::fast)
-				? world::AiSpeed::normal
-				: world::AiSpeed::fast;
+		this->session_->save.casual_assist = !this->session_->save.casual_assist;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->persist_if_saved();
+	}
+
+	void SettingsState::toggle_auto_resume()
+	{
+		this->session_->save.auto_resume_on_launch = !this->session_->save.auto_resume_on_launch;
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->persist_if_saved();
+	}
+
+	void SettingsState::activate_packs_button()
+	{
+		if (!this->allow_pack_switch_)
+		{
+			return;
+		}
+		if (this->on_open_pack_select_)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->on_open_pack_select_();
+			return;
+		}
+		this->cycle_pack();
+	}
+
+	void SettingsState::refresh_packs()
+	{
+		this->session_->refresh_available_packs();
+		const PackSummary summary = summarize_packs(this->session_->available_packs);
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		if (summary.quarantined_count > 0)
+		{
+			this->show_toast(
+				std::to_string(summary.valid_count) + " valid, " +
+				std::to_string(summary.quarantined_count) + " quarantined",
+				true,
+				3.0f);
+		}
+		else
+		{
+			this->show_toast(
+				"Found " + std::to_string(summary.valid_count) + " valid pack(s)",
+				false,
+				2.4f);
+		}
+	}
+
+	void SettingsState::reload_pack()
+	{
+#if defined(__EMSCRIPTEN__)
+		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->show_toast("Hot-reload is desktop-only.", false, 2.4f);
+#else
+		const bool ok = this->session_->reload_active_pack();
+		if (ok)
+		{
+			this->refresh_view();
+			this->clamp_scroll();
+		}
+#endif
 	}
 
 	void SettingsState::cycle_pack()
 	{
 		const auto& packs = this->session_->available_packs;
-		std::size_t valid_count = 0;
-		for (const StagedPackInfo& info : packs)
-		{
-			if (info.valid) ++valid_count;
-		}
-		if (!this->allow_pack_switch_ || valid_count < 2)
+		const PackSummary summary = summarize_packs(packs);
+		if (!this->allow_pack_switch_ || summary.valid_count < 2)
 		{
 			return;
 		}
@@ -480,12 +1333,16 @@ namespace manaclub::game
 			summary += "\nReplaces current save.";
 		}
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
-		this->import_message_ = resources->wrap_text(
+		this->import_message_ = wrap_utf8_text(
+			*resources,
 			this->session_->mono_font,
 			summary,
-			214.0f);
+			208.0f,
+			this->camera_.scale);
 		this->pending_import_save_ = std::move(imported);
 		this->import_modal_focus_ = 1; // default CANCEL
+		this->active_slider_ = SliderTarget::none;
+		this->scrolling_drag_ = false;
 		this->confirm_reset_ = false;
 		this->confirm_import_ = true;
 	}
@@ -500,7 +1357,7 @@ namespace manaclub::game
 		this->session_->save = std::move(*this->pending_import_save_);
 		this->pending_import_save_.reset();
 		this->confirm_import_ = false;
-		set_colorblind_mode(this->session_->save.colorblind_mode);
+		this->session_->apply_accessibility_settings();
 		if (this->session_->enable_saves)
 		{
 			try
@@ -561,10 +1418,14 @@ namespace manaclub::game
 	void SettingsState::open_reset_modal()
 	{
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
-		this->reset_message_ = resources->wrap_text(
+		this->reset_message_ = wrap_utf8_text(
+			*resources,
 			this->session_->mono_font,
 			"All badges, cards, custom decks, and coins for this pack will be deleted.",
-			214.0f);
+			208.0f,
+			this->camera_.scale);
+		this->active_slider_ = SliderTarget::none;
+		this->scrolling_drag_ = false;
 		this->confirm_import_ = false;
 		this->pending_import_save_.reset();
 		this->confirm_reset_ = true;
@@ -620,24 +1481,28 @@ namespace manaclub::game
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
-		std::size_t valid_pack_count = 0;
-		for (const StagedPackInfo& info : this->session_->available_packs)
-		{
-			if (info.valid) ++valid_pack_count;
-		}
-		const bool has_pack_switcher =
-			this->allow_pack_switch_ && valid_pack_count >= 2;
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const PackSummary packs = summarize_packs(this->session_->available_packs);
 		const bool show_rumble_note =
 			this->session_->save.rumble_enabled && this->session_->save.reduce_motion;
-		const std::vector<SettingsFocusItem> items =
-			build_focus_items(has_pack_switcher, this->allow_reset_save_);
-		if (this->focus_index_ >= items.size())
+		const bool show_quarantined_note =
+			this->allow_pack_switch_ && packs.quarantined_count > 0;
+		const TabLayout layout = build_tab_layout(
+			this->category_, show_rumble_note, show_quarantined_note, this->allow_reset_save_);
+		const labrador::RectangleF clip = scroll_clip_rect(this->category_, eh);
+		const float max_scroll = compute_max_scroll(layout, clip);
+		this->scroll_offset_ = std::clamp(this->scroll_offset_, 0.0f, max_scroll);
+		const float content_origin_y = clip.y - this->scroll_offset_;
+
+		if (this->focus_index_ >= layout.focus_items.size())
 		{
-			this->focus_index_ = items.empty() ? 0 : items.size() - 1;
+			this->focus_index_ = layout.focus_items.empty() ? 0 : layout.focus_items.size() - 1;
 		}
 
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
+			this->active_slider_ = SliderTarget::none;
+			this->scrolling_drag_ = false;
 			this->session_->stop_rumble();
 			if (this->confirm_import_)
 			{
@@ -730,67 +1595,294 @@ namespace manaclub::game
 			return;
 		}
 
+		// Handle active volume-bar drag scrubbing before list scroll or taps.
+		if (this->active_slider_ != SliderTarget::none)
+		{
+			if (this->category_ != Category::audio)
+			{
+				this->active_slider_ = SliderTarget::none;
+			}
+			else
+			{
+				const labrador::RectangleF bar = shift_rect_y(
+					this->active_slider_ == SliderTarget::sfx ? layout.sfx_bar : layout.music_bar,
+					content_origin_y);
+				const float next_vol = scrub_volume_from_x(bar, ptr.pos.x);
+				if (this->active_slider_ == SliderTarget::sfx)
+				{
+					this->set_sfx_volume_snapped(next_vol);
+				}
+				else
+				{
+					this->set_music_volume_snapped(next_vol);
+				}
+				if (ptr.released || !ptr.held)
+				{
+					this->active_slider_ = SliderTarget::none;
+					this->persist_if_saved();
+				}
+				return;
+			}
+		}
+
+		// Start slider scrub immediately on pointer press inside SFX/Music bar.
+		if (this->category_ == Category::audio && ptr.pressed && contains(clip, ptr.pos))
+		{
+			const labrador::RectangleF sfx_bar_w = shift_rect_y(layout.sfx_bar, content_origin_y);
+			const labrador::RectangleF music_bar_w = shift_rect_y(layout.music_bar, content_origin_y);
+			if (contains(pad_rect_y(sfx_bar_w, slider_hit_pad_y), ptr.pos))
+			{
+				this->active_slider_ = SliderTarget::sfx;
+				this->set_sfx_volume_snapped(scrub_volume_from_x(sfx_bar_w, ptr.pos.x));
+				if (!ptr.held)
+				{
+					this->active_slider_ = SliderTarget::none;
+					this->persist_if_saved();
+				}
+				return;
+			}
+			if (contains(pad_rect_y(music_bar_w, slider_hit_pad_y), ptr.pos))
+			{
+				this->active_slider_ = SliderTarget::music;
+				this->set_music_volume_snapped(scrub_volume_from_x(music_bar_w, ptr.pos.x));
+				if (!ptr.held)
+				{
+					this->active_slider_ = SliderTarget::none;
+					this->persist_if_saved();
+				}
+				return;
+			}
+		}
+
+		// Mouse wheel scrolling inside clipped body.
+		if (max_scroll > 0.0f && std::fabs(ptr.wheel_delta) > 0.001f)
+		{
+			this->scroll_offset_ = std::clamp(
+				this->scroll_offset_ - ptr.wheel_delta * wheel_scroll_step,
+				0.0f,
+				max_scroll);
+		}
+
+		// Drag scrolling inside clipped body (non-slider).
+		if (max_scroll > 0.0f && ptr.drag_started && contains(clip, ptr.press_pos))
+		{
+			this->scrolling_drag_ = true;
+			this->scroll_drag_start_offset_ = this->scroll_offset_;
+		}
+		if (this->scrolling_drag_)
+		{
+			if (ptr.dragging)
+			{
+				this->scroll_offset_ = std::clamp(
+					this->scroll_drag_start_offset_ - ptr.drag_delta.y,
+					0.0f,
+					max_scroll);
+			}
+			if (ptr.drag_released || !ptr.held)
+			{
+				this->scrolling_drag_ = false;
+			}
+			return;
+		}
+
+		// Global tab cycling shortcuts (Q/E or LB/RB).
+		if (ui.is_pressed(UiNavAction::tab_prev))
+		{
+			this->cycle_category(-1);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::tab_next))
+		{
+			this->cycle_category(1);
+			return;
+		}
+
 		if (ui.is_pressed(UiNavAction::up))
 		{
-			this->focus_index_ = (this->focus_index_ + items.size() - 1) % items.size();
+			this->focus_index_ = (this->focus_index_ + layout.focus_items.size() - 1) % layout.focus_items.size();
+			this->ensure_focus_visible();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
-			this->focus_index_ = (this->focus_index_ + 1) % items.size();
+			this->focus_index_ = (this->focus_index_ + 1) % layout.focus_items.size();
+			this->ensure_focus_visible();
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 			return;
 		}
 
 		const int lr_delta = (ui.is_pressed(UiNavAction::right) ? 1 : 0) -
 			(ui.is_pressed(UiNavAction::left) ? 1 : 0);
-		if (lr_delta != 0 && !items.empty())
+		if (lr_delta != 0 && !layout.focus_items.empty())
 		{
-			switch (items[this->focus_index_])
+			const ControlId focused = layout.focus_items[this->focus_index_];
+			switch (focused)
 			{
-			case SettingsFocusItem::sfx: this->adjust_sfx_volume(lr_delta); return;
-			case SettingsFocusItem::music: this->adjust_music_volume(lr_delta); return;
-			case SettingsFocusItem::mute: this->toggle_muted(); return;
-			case SettingsFocusItem::display_filter: this->cycle_display_filter(); return;
-			case SettingsFocusItem::reduce_motion: this->toggle_reduce_motion(); return;
-			case SettingsFocusItem::colorblind: this->toggle_colorblind_mode(); return;
-			case SettingsFocusItem::rumble: this->toggle_rumble(); return;
-			case SettingsFocusItem::ai_speed: this->toggle_ai_speed(); return;
-			case SettingsFocusItem::export_save:
-				this->focus_index_ = std::min(this->focus_index_ + 1, items.size() - 1);
-				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			case ControlId::tab_bar: this->cycle_category(lr_delta); return;
+			case ControlId::sfx_slider: this->adjust_sfx_volume(lr_delta); return;
+			case ControlId::sfx_mute: this->toggle_sfx_muted(); return;
+			case ControlId::music_slider: this->adjust_music_volume(lr_delta); return;
+			case ControlId::music_mute: this->toggle_music_muted(); return;
+			case ControlId::mute_all: this->toggle_muted(); return;
+			case ControlId::filter_row: this->cycle_display_filter(lr_delta); return;
+			case ControlId::scaling_row:
+				this->set_scaling_mode(
+					this->session_->scaling_mode() == ScalingMode::integer_pixel
+						? ScalingMode::aspect_fit
+						: ScalingMode::integer_pixel);
 				return;
-			case SettingsFocusItem::import_save:
-				if (this->focus_index_ > 0) this->focus_index_ -= 1;
-				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			case ControlId::window_mode_row:
+			{
+				const bool is_fs = (this->session_->app != nullptr)
+					? this->session_->app->fullscreen()
+					: this->session_->desktop_prefs().fullscreen;
+				this->set_fullscreen(!is_fs);
+				return;
+			}
+			case ControlId::window_scale_row:
+			{
+				const DesktopPrefs& dp = this->session_->desktop_prefs();
+				int cur = 2;
+				for (int s = desktop_window_preset_scale_min; s <= desktop_window_preset_scale_max; ++s)
+				{
+					const labrador::Vector2I sz = desktop_window_preset_size(s);
+					if (dp.client_width == sz.x && dp.client_height == sz.y)
+					{
+						cur = s;
+						break;
+					}
+				}
+				const int next = std::clamp(
+					cur + lr_delta,
+					desktop_window_preset_scale_min,
+					desktop_window_preset_scale_max);
+				this->set_window_scale_preset(next);
+				return;
+			}
+			case ControlId::vsync_toggle: this->toggle_vsync(); return;
+			case ControlId::ai_speed: this->toggle_ai_speed(); return;
+			case ControlId::colorblind: this->toggle_colorblind_mode(); return;
+			case ControlId::high_contrast: this->toggle_high_contrast(); return;
+			case ControlId::large_text: this->toggle_large_text(); return;
+			case ControlId::tap_only: this->toggle_tap_only_mode(); return;
+			case ControlId::left_handed: this->toggle_left_handed_hud(); return;
+			case ControlId::reduce_motion: this->toggle_reduce_motion(); return;
+			case ControlId::rumble: this->toggle_rumble(); return;
+			case ControlId::casual_assist: this->toggle_casual_assist(); return;
+			case ControlId::auto_resume: this->toggle_auto_resume(); return;
+			case ControlId::refresh_packs:
+				if (lr_delta > 0 &&
+					this->focus_index_ + 1 < layout.focus_items.size() &&
+					layout.focus_items[this->focus_index_ + 1] == ControlId::reload_pack)
+				{
+					this->focus_index_ += 1;
+					this->ensure_focus_visible();
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			case ControlId::reload_pack:
+				if (lr_delta < 0 &&
+					this->focus_index_ > 0 &&
+					layout.focus_items[this->focus_index_ - 1] == ControlId::refresh_packs)
+				{
+					this->focus_index_ -= 1;
+					this->ensure_focus_visible();
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			case ControlId::export_save:
+				if (lr_delta > 0 &&
+					this->focus_index_ + 1 < layout.focus_items.size() &&
+					layout.focus_items[this->focus_index_ + 1] == ControlId::import_save)
+				{
+					this->focus_index_ += 1;
+					this->ensure_focus_visible();
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
+				return;
+			case ControlId::import_save:
+				if (lr_delta < 0 &&
+					this->focus_index_ > 0 &&
+					layout.focus_items[this->focus_index_ - 1] == ControlId::export_save)
+				{
+					this->focus_index_ -= 1;
+					this->ensure_focus_visible();
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				}
 				return;
 			default:
 				break;
 			}
 		}
 
-		if (ui.is_pressed(UiNavAction::confirm) && !items.empty())
+		if (ui.is_pressed(UiNavAction::confirm) && !layout.focus_items.empty())
 		{
-			switch (items[this->focus_index_])
+			const ControlId focused = layout.focus_items[this->focus_index_];
+			switch (focused)
 			{
-			case SettingsFocusItem::sfx: this->adjust_sfx_volume(1); return;
-			case SettingsFocusItem::music: this->adjust_music_volume(1); return;
-			case SettingsFocusItem::mute: this->toggle_muted(); return;
-			case SettingsFocusItem::display_filter: this->cycle_display_filter(); return;
-			case SettingsFocusItem::reduce_motion: this->toggle_reduce_motion(); return;
-			case SettingsFocusItem::colorblind: this->toggle_colorblind_mode(); return;
-			case SettingsFocusItem::rumble: this->toggle_rumble(); return;
-			case SettingsFocusItem::ai_speed: this->toggle_ai_speed(); return;
-			case SettingsFocusItem::pack_switch: this->cycle_pack(); return;
-			case SettingsFocusItem::export_save: this->export_save(); return;
-			case SettingsFocusItem::import_save: this->request_import_save(); return;
-			case SettingsFocusItem::reset_save:
+			case ControlId::tab_bar: this->cycle_category(1); return;
+			case ControlId::sfx_slider: this->adjust_sfx_volume(1); return;
+			case ControlId::sfx_mute: this->toggle_sfx_muted(); return;
+			case ControlId::music_slider: this->adjust_music_volume(1); return;
+			case ControlId::music_mute: this->toggle_music_muted(); return;
+			case ControlId::mute_all: this->toggle_muted(); return;
+			case ControlId::filter_row: this->cycle_display_filter(1); return;
+			case ControlId::scaling_row:
+				this->set_scaling_mode(
+					this->session_->scaling_mode() == ScalingMode::integer_pixel
+						? ScalingMode::aspect_fit
+						: ScalingMode::integer_pixel);
+				return;
+			case ControlId::window_mode_row:
+			{
+				const bool is_fs = (this->session_->app != nullptr)
+					? this->session_->app->fullscreen()
+					: this->session_->desktop_prefs().fullscreen;
+				this->set_fullscreen(!is_fs);
+				return;
+			}
+			case ControlId::window_scale_row:
+			{
+				const DesktopPrefs& dp = this->session_->desktop_prefs();
+				int cur = 1;
+				for (int s = desktop_window_preset_scale_min; s <= desktop_window_preset_scale_max; ++s)
+				{
+					const labrador::Vector2I sz = desktop_window_preset_size(s);
+					if (dp.client_width == sz.x && dp.client_height == sz.y)
+					{
+						cur = s;
+						break;
+					}
+				}
+				const int next = (cur >= desktop_window_preset_scale_max)
+					? desktop_window_preset_scale_min
+					: (cur + 1);
+				this->set_window_scale_preset(next);
+				return;
+			}
+			case ControlId::vsync_toggle: this->toggle_vsync(); return;
+			case ControlId::ai_speed: this->toggle_ai_speed(); return;
+			case ControlId::colorblind: this->toggle_colorblind_mode(); return;
+			case ControlId::high_contrast: this->toggle_high_contrast(); return;
+			case ControlId::large_text: this->toggle_large_text(); return;
+			case ControlId::tap_only: this->toggle_tap_only_mode(); return;
+			case ControlId::left_handed: this->toggle_left_handed_hud(); return;
+			case ControlId::reduce_motion: this->toggle_reduce_motion(); return;
+			case ControlId::rumble: this->toggle_rumble(); return;
+			case ControlId::casual_assist: this->toggle_casual_assist(); return;
+			case ControlId::auto_resume: this->toggle_auto_resume(); return;
+			case ControlId::packs: this->activate_packs_button(); return;
+			case ControlId::refresh_packs: this->refresh_packs(); return;
+			case ControlId::reload_pack: this->reload_pack(); return;
+			case ControlId::export_save: this->export_save(); return;
+			case ControlId::import_save: this->request_import_save(); return;
+			case ControlId::reset_save:
 				this->modal_focus_ = 1;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->open_reset_modal();
 				return;
-			case SettingsFocusItem::back:
+			case ControlId::back:
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
@@ -803,89 +1895,208 @@ namespace manaclub::game
 			return;
 		}
 
-		if (contains(sfx_minus_btn, ptr.pos))
+		// Category tab taps (pinned above scroll clip).
+		const std::array<labrador::RectangleF, 4> tabs = tab_rects();
+		for (std::size_t i = 0; i < tabs.size(); ++i)
 		{
-			this->adjust_sfx_volume(-1);
+			if (contains(tabs[i], ptr.pos))
+			{
+				this->select_category(static_cast<Category>(i));
+				return;
+			}
+		}
+
+		// Footer Back button (pinned below scroll clip).
+		if (contains(back_btn_rect(eh), ptr.pos))
+		{
+			this->session_->stop_rumble();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
 			return;
 		}
-		if (contains(sfx_plus_btn, ptr.pos))
+
+		// Scrolled controls only respond if tap landed inside the clip viewport.
+		if (!contains(clip, ptr.pos))
 		{
-			this->adjust_sfx_volume(1);
 			return;
 		}
-		if (contains(music_minus_btn, ptr.pos))
+
+		if (this->category_ == Category::audio)
 		{
-			this->adjust_music_volume(-1);
+			if (contains(shift_rect_y(layout.sfx_minus, content_origin_y), ptr.pos))
+			{
+				this->adjust_sfx_volume(-1);
+			}
+			else if (contains(shift_rect_y(layout.sfx_plus, content_origin_y), ptr.pos))
+			{
+				this->adjust_sfx_volume(1);
+			}
+			else if (contains(shift_rect_y(layout.sfx_mute, content_origin_y), ptr.pos))
+			{
+				this->toggle_sfx_muted();
+			}
+			else if (contains(shift_rect_y(layout.music_minus, content_origin_y), ptr.pos))
+			{
+				this->adjust_music_volume(-1);
+			}
+			else if (contains(shift_rect_y(layout.music_plus, content_origin_y), ptr.pos))
+			{
+				this->adjust_music_volume(1);
+			}
+			else if (contains(shift_rect_y(layout.music_mute, content_origin_y), ptr.pos))
+			{
+				this->toggle_music_muted();
+			}
+			else if (contains(shift_rect_y(layout.mute_all, content_origin_y), ptr.pos))
+			{
+				this->toggle_muted();
+			}
 			return;
 		}
-		if (contains(music_plus_btn, ptr.pos))
+
+		if (this->category_ == Category::display)
 		{
-			this->adjust_music_volume(1);
+			constexpr std::array<world::DisplayFilter, 3> filters = {
+				world::DisplayFilter::off,
+				world::DisplayFilter::lcd,
+				world::DisplayFilter::crt,
+			};
+			for (std::size_t i = 0; i < filters.size(); ++i)
+			{
+				if (contains(shift_rect_y(layout.filter_btns[i], content_origin_y), ptr.pos))
+				{
+					this->set_display_filter(filters[i]);
+					return;
+				}
+			}
+			if (contains(shift_rect_y(layout.scaling_btns[0], content_origin_y), ptr.pos))
+			{
+				this->set_scaling_mode(ScalingMode::integer_pixel);
+				return;
+			}
+			if (contains(shift_rect_y(layout.scaling_btns[1], content_origin_y), ptr.pos))
+			{
+				this->set_scaling_mode(ScalingMode::aspect_fit);
+				return;
+			}
+#if !defined(__EMSCRIPTEN__)
+			if (contains(shift_rect_y(layout.window_mode_btns[0], content_origin_y), ptr.pos))
+			{
+				this->set_fullscreen(false);
+				return;
+			}
+			if (contains(shift_rect_y(layout.window_mode_btns[1], content_origin_y), ptr.pos))
+			{
+				this->set_fullscreen(true);
+				return;
+			}
+			for (int s = desktop_window_preset_scale_min; s <= desktop_window_preset_scale_max; ++s)
+			{
+				const std::size_t idx = static_cast<std::size_t>(s - desktop_window_preset_scale_min);
+				if (contains(shift_rect_y(layout.window_scale_btns[idx], content_origin_y), ptr.pos))
+				{
+					this->set_window_scale_preset(s);
+					return;
+				}
+			}
+			if (contains(shift_rect_y(layout.vsync_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_vsync();
+				return;
+			}
+#endif
+			if (contains(shift_rect_y(layout.ai_speed_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_ai_speed();
+				return;
+			}
 			return;
 		}
-		if (contains(mute_btn, ptr.pos))
+
+		if (this->category_ == Category::accessibility)
 		{
-			this->toggle_muted();
+			if (contains(shift_rect_y(layout.colorblind_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_colorblind_mode();
+			}
+			else if (contains(shift_rect_y(layout.high_contrast_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_high_contrast();
+			}
+			else if (contains(shift_rect_y(layout.large_text_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_large_text();
+			}
+			else if (contains(shift_rect_y(layout.tap_only_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_tap_only_mode();
+			}
+			else if (contains(shift_rect_y(layout.left_handed_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_left_handed_hud();
+			}
+			else if (contains(shift_rect_y(layout.reduce_motion_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_reduce_motion();
+			}
+			else if (contains(shift_rect_y(layout.rumble_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_rumble();
+			}
+			else if (contains(shift_rect_y(layout.casual_assist_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_casual_assist();
+			}
+			else if (contains(shift_rect_y(layout.auto_resume_btn, content_origin_y), ptr.pos))
+			{
+				this->toggle_auto_resume();
+			}
 			return;
 		}
-		if (contains(display_filter_btn, ptr.pos))
+
+		// Category::data
+		const bool packs_enabled = this->allow_pack_switch_ &&
+			(static_cast<bool>(this->on_open_pack_select_) || packs.valid_count >= 2);
+		if (packs_enabled && contains(shift_rect_y(layout.packs_btn, content_origin_y), ptr.pos))
 		{
-			this->cycle_display_filter();
+			this->activate_packs_button();
 			return;
 		}
-		if (contains(reduce_motion_btn, ptr.pos))
+		if (contains(shift_rect_y(layout.refresh_packs_btn, content_origin_y), ptr.pos))
 		{
-			this->toggle_reduce_motion();
+			this->refresh_packs();
 			return;
 		}
-		if (contains(colorblind_btn, ptr.pos))
+#if !defined(__EMSCRIPTEN__)
+		if (contains(shift_rect_y(layout.reload_pack_btn, content_origin_y), ptr.pos))
 		{
-			this->toggle_colorblind_mode();
+			this->reload_pack();
 			return;
 		}
-		if (contains(rumble_btn, ptr.pos))
-		{
-			this->toggle_rumble();
-			return;
-		}
-		if (contains(ai_speed_btn, ptr.pos))
-		{
-			this->toggle_ai_speed();
-			return;
-		}
-		if (has_pack_switcher && contains(pack_switch_btn, ptr.pos))
-		{
-			this->cycle_pack();
-			return;
-		}
-		if (contains(export_save_rect(has_pack_switcher, show_rumble_note), ptr.pos))
+#endif
+		if (contains(shift_rect_y(layout.export_btn, content_origin_y), ptr.pos))
 		{
 			this->export_save();
 			return;
 		}
-		if (contains(import_save_rect(has_pack_switcher, show_rumble_note), ptr.pos))
+		if (contains(shift_rect_y(layout.import_btn, content_origin_y), ptr.pos))
 		{
 			this->request_import_save();
 			return;
 		}
-		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (this->allow_reset_save_ && contains(offset_rect_y(reset_btn, eh), ptr.pos))
+		if (this->allow_reset_save_ &&
+			contains(shift_rect_y(layout.reset_btn, content_origin_y), ptr.pos))
 		{
 			this->modal_focus_ = 1;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_reset_modal();
 			return;
 		}
-		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
-		{
-			this->session_->stop_rumble();
-			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->context()->pop();
-		}
 	}
 
-	void SettingsState::on_window_size_changed(int, int)
+	void SettingsState::on_window_size_changed(int width, int height)
 	{
+		this->session_->on_window_size_changed(width, height);
 		this->refresh_view();
 		this->session_->sync_post_fx();
 	}
@@ -900,7 +2111,7 @@ namespace manaclub::game
 		}
 
 		const GameSession& session = *this->session_;
-		const PaletteColours& palette = session.palette;
+		const PaletteColours palette = session.effective_palette();
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
 
 		list.set_viewport(this->viewport_);
@@ -908,258 +2119,499 @@ namespace manaclub::game
 		list.set_filter(labrador::TextureFilter::point);
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const float cam_scale = list.camera().scale;
+		const float panel_border = high_contrast_mode() ? 2.0f : 1.5f;
 
 		list.draw_rect(
 			labrador::RectangleF(0.0f, 0.0f, logical_width, this->view_height_),
 			palette.bg);
 
 		// Header
-		draw_panel(list, labrador::RectangleF(12.0f, 6.0f, 264.0f, 32.0f),
-			palette.border, palette.panel, 1.5f);
+		draw_panel(list, labrador::RectangleF(panel_x, header_y, panel_w, header_h),
+			palette.border, palette.panel, panel_border);
 		draw_centered_text(
 			list, resources, session.title_font,
-			labrador::RectangleF(12.0f, 6.0f, 264.0f, 18.0f),
+			labrador::RectangleF(panel_x, header_y + 1.0f, panel_w, 17.0f),
 			"SETTINGS", palette.accent);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(12.0f, 24.0f, 264.0f, 12.0f),
-			session.pack.display_name, palette.text_muted);
+			labrador::RectangleF(panel_x, header_y + 17.0f, panel_w, 13.0f),
+			truncate_text(resources, session.small_font, session.pack.display_name, panel_w - 16.0f, cam_scale),
+			palette.text_muted);
 
-		// Audio controls panel
-		draw_panel(list, labrador::RectangleF(12.0f, 42.0f, 264.0f, 116.0f),
-			palette.border, palette.panel, 1.5f);
-
-		// SFX volume
-		draw_ui_text(
-			list,
-			session.mono_font, "SFX VOLUME",
-			labrador::Vector2F(22.0f, 45.0f), palette.text);
-		const std::string sfx_pct = std::to_string(volume_percent(session.save.sfx_volume)) + "%";
-		const float sfx_pct_w = resources.measure_text(session.mono_font, sfx_pct).x;
-		draw_ui_text(
-			list,
-			session.mono_font, sfx_pct,
-			labrador::Vector2F(std::floor(266.0f - sfx_pct_w), 45.0f),
-			session.save.muted ? palette.text_muted : palette.accent);
-		draw_button(list, resources, session.mono_font, sfx_minus_btn, "-", palette,
-			session.save.sfx_volume > 0.001f);
-		draw_volume_bar(list, sfx_bar_rect, session.save.sfx_volume, session.save.muted, palette);
-		draw_button(list, resources, session.mono_font, sfx_plus_btn, "+", palette,
-			session.save.sfx_volume < 0.999f);
-
-		// Music volume
-		draw_ui_text(
-			list,
-			session.mono_font, "MUSIC VOLUME",
-			labrador::Vector2F(22.0f, 81.0f), palette.text);
-		const std::string music_pct = std::to_string(volume_percent(session.save.music_volume)) + "%";
-		const float music_pct_w = resources.measure_text(session.mono_font, music_pct).x;
-		draw_ui_text(
-			list,
-			session.mono_font, music_pct,
-			labrador::Vector2F(std::floor(266.0f - music_pct_w), 81.0f),
-			session.save.muted ? palette.text_muted : palette.accent);
-		draw_button(list, resources, session.mono_font, music_minus_btn, "-", palette,
-			session.save.music_volume > 0.001f);
-		draw_volume_bar(list, music_bar_rect, session.save.music_volume, session.save.muted, palette);
-		draw_button(list, resources, session.mono_font, music_plus_btn, "+", palette,
-			session.save.music_volume < 0.999f);
-
-		// Mute toggle
-		draw_button(
-			list, resources, session.mono_font, mute_btn,
-			session.save.muted ? "MUTED: ON" : "MUTED: OFF",
-			palette, true, session.save.muted, false);
-
-		const bool device_audio_unlocked =
-			(session.app != nullptr && session.app->audio_device() != nullptr)
-				? session.app->audio_device()->unlocked()
-				: true;
-		const char* audio_status_text = "Audio active";
-		labrador::Colour audio_status_colour = palette.text_muted;
-		if (!session.audio.unlocked())
+		// Category tabs
+		const std::array<labrador::RectangleF, 4> tabs = tab_rects();
+		for (std::size_t i = 0; i < tabs.size(); ++i)
 		{
-			audio_status_text = "Tap to unlock browser audio";
+			const bool is_active = static_cast<std::size_t>(this->category_) == i;
+			draw_button(
+				list,
+				resources,
+				session.small_font,
+				tabs[i],
+				tab_labels[i],
+				palette,
+				true,
+				is_active,
+				is_active);
 		}
-		else if (!device_audio_unlocked)
-		{
-			audio_status_text = "Audio paused - tap to resume";
-			audio_status_colour = palette.accent;
-		}
-		draw_centered_text(
-			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, 142.0f, 248.0f, 12.0f),
-			audio_status_text,
-			audio_status_colour);
 
-		// Display, Accessibility, AI Speed & Pack panel
-		std::size_t valid_pack_count = 0;
-		std::size_t quarantined_pack_count = 0;
-		std::string first_quarantined_error;
-		for (const StagedPackInfo& info : session.available_packs)
+		// Scrollable category body panel
+		draw_panel(list, body_panel_rect(eh), palette.border, palette.panel, panel_border);
+
+		if (this->category_ == Category::accessibility)
 		{
-			if (info.valid)
+			draw_accessibility_preview(list, resources, session, palette);
+		}
+
+		const PackSummary packs = summarize_packs(session.available_packs);
+		const bool show_rumble_note =
+			session.save.rumble_enabled && session.save.reduce_motion;
+		const bool show_quarantined_note =
+			this->allow_pack_switch_ && packs.quarantined_count > 0;
+		const TabLayout layout = build_tab_layout(
+			this->category_, show_rumble_note, show_quarantined_note, this->allow_reset_save_);
+		const labrador::RectangleF clip = scroll_clip_rect(this->category_, eh);
+		const float max_scroll = compute_max_scroll(layout, clip);
+		const float clamped_scroll = std::clamp(this->scroll_offset_, 0.0f, max_scroll);
+		const float origin_y = clip.y - clamped_scroll;
+
+		const bool show_focus = session.last_ui_input().show_focus_ring();
+		const bool modal_open = this->confirm_reset_ || this->confirm_import_;
+		const ControlId focused = (!layout.focus_items.empty())
+			? layout.focus_items[std::min(this->focus_index_, layout.focus_items.size() - 1)]
+			: ControlId::back;
+
+		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+		const labrador::RectangleI body_clip = intersect_clip(
+			prev_clip, world_rect_to_clip(clip, list.camera(), list.viewport()));
+
+		if (body_clip.width > 0 && body_clip.height > 0)
+		{
+			list.set_clip_rect(body_clip);
+
+			if (this->category_ == Category::audio)
 			{
-				++valid_pack_count;
-			}
-			else
-			{
-				++quarantined_pack_count;
-				if (first_quarantined_error.empty())
+				const bool sfx_muted = effective_sfx_muted(session.save);
+				const bool music_muted = effective_music_muted(session.save);
+				const bool all_muted = sfx_muted && music_muted;
+
+				const labrador::RectangleF sfx_lbl = shift_rect_y(layout.sfx_label_rect, origin_y);
+				draw_ui_text(
+					list, session.mono_font, "SFX VOLUME",
+					labrador::Vector2F(sfx_lbl.x, sfx_lbl.y), palette.text);
+				const std::string sfx_pct = std::to_string(volume_percent(session.save.sfx_volume)) + "%";
+				const float sfx_pct_w = measure_ui_text(resources, session.mono_font, sfx_pct, cam_scale).x;
+				draw_ui_text(
+					list, session.mono_font, sfx_pct,
+					labrador::Vector2F(std::floor(sfx_lbl.x + sfx_lbl.width - sfx_pct_w), sfx_lbl.y),
+					sfx_muted ? palette.text_muted : palette.accent);
+
+				draw_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.sfx_minus, origin_y), "-", palette,
+					session.save.sfx_volume > 0.001f);
+				draw_volume_bar(
+					list, shift_rect_y(layout.sfx_bar, origin_y),
+					session.save.sfx_volume, sfx_muted,
+					this->active_slider_ == SliderTarget::sfx, palette);
+				draw_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.sfx_plus, origin_y), "+", palette,
+					session.save.sfx_volume < 0.999f);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.sfx_mute, origin_y),
+					"SFX MUTE", sfx_muted, palette);
+
+				const labrador::RectangleF music_lbl = shift_rect_y(layout.music_label_rect, origin_y);
+				draw_ui_text(
+					list, session.mono_font, "MUSIC VOLUME",
+					labrador::Vector2F(music_lbl.x, music_lbl.y), palette.text);
+				const std::string music_pct = std::to_string(volume_percent(session.save.music_volume)) + "%";
+				const float music_pct_w = measure_ui_text(resources, session.mono_font, music_pct, cam_scale).x;
+				draw_ui_text(
+					list, session.mono_font, music_pct,
+					labrador::Vector2F(std::floor(music_lbl.x + music_lbl.width - music_pct_w), music_lbl.y),
+					music_muted ? palette.text_muted : palette.accent);
+
+				draw_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.music_minus, origin_y), "-", palette,
+					session.save.music_volume > 0.001f);
+				draw_volume_bar(
+					list, shift_rect_y(layout.music_bar, origin_y),
+					session.save.music_volume, music_muted,
+					this->active_slider_ == SliderTarget::music, palette);
+				draw_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.music_plus, origin_y), "+", palette,
+					session.save.music_volume < 0.999f);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.music_mute, origin_y),
+					"MUSIC MUTE", music_muted, palette);
+
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.mute_all, origin_y),
+					"MUTE ALL", all_muted, palette);
+
+				const bool device_audio_unlocked =
+					(session.app != nullptr && session.app->audio_device() != nullptr)
+						? session.app->audio_device()->unlocked()
+						: true;
+				const char* audio_status_text = "Audio active";
+				labrador::Colour audio_status_colour = palette.text_muted;
+				if (!session.audio.unlocked())
 				{
-					first_quarantined_error = !info.error_summary.empty()
-						? (info.id + ": " + info.error_summary)
-						: info.id;
+					audio_status_text = "Tap to unlock browser audio";
+				}
+				else if (!device_audio_unlocked)
+				{
+					audio_status_text = "Audio paused - tap to resume";
+					audio_status_colour = palette.accent;
+				}
+				draw_centered_text(
+					list, resources, session.small_font,
+					shift_rect_y(layout.audio_status_rect, origin_y),
+					audio_status_text, audio_status_colour);
+				draw_centered_text(
+					list, resources, session.small_font,
+					shift_rect_y(layout.audio_tip_rect, origin_y),
+					"Tap or drag bars to scrub", palette.text_muted);
+			}
+			else if (this->category_ == Category::display)
+			{
+				draw_ui_text(
+					list, session.small_font, "POST-FX FILTER",
+					labrador::Vector2F(layout.filter_label_rect.x, layout.filter_label_rect.y + origin_y),
+					palette.text_muted);
+				constexpr std::array<const char*, 3> filter_names = { "OFF", "LCD", "CRT" };
+				constexpr std::array<world::DisplayFilter, 3> filters = {
+					world::DisplayFilter::off,
+					world::DisplayFilter::lcd,
+					world::DisplayFilter::crt,
+				};
+				for (std::size_t i = 0; i < filters.size(); ++i)
+				{
+					draw_button(
+						list, resources, session.mono_font,
+						shift_rect_y(layout.filter_btns[i], origin_y),
+						filter_names[i], palette, true,
+						session.save.display_filter == filters[i], false);
+				}
+
+				draw_ui_text(
+					list, session.small_font, "SCALING MODE",
+					labrador::Vector2F(layout.scaling_label_rect.x, layout.scaling_label_rect.y + origin_y),
+					palette.text_muted);
+				const ScalingMode mode = session.scaling_mode();
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.scaling_btns[0], origin_y),
+					"INTEGER", palette, true, mode == ScalingMode::integer_pixel, false);
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.scaling_btns[1], origin_y),
+					"ASPECT FIT", palette, true, mode == ScalingMode::aspect_fit, false);
+
+#if !defined(__EMSCRIPTEN__)
+				const DesktopPrefs& dp = session.desktop_prefs();
+				const bool is_fs = (session.app != nullptr) ? session.app->fullscreen() : dp.fullscreen;
+				draw_ui_text(
+					list, session.small_font, "WINDOW MODE",
+					labrador::Vector2F(layout.window_mode_label_rect.x, layout.window_mode_label_rect.y + origin_y),
+					palette.text_muted);
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.window_mode_btns[0], origin_y),
+					"WINDOW", palette, true, !is_fs, false);
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.window_mode_btns[1], origin_y),
+					"BORDERLESS", palette, true, is_fs, false);
+
+				draw_ui_text(
+					list, session.small_font, "WINDOW SCALE",
+					labrador::Vector2F(layout.window_scale_label_rect.x, layout.window_scale_label_rect.y + origin_y),
+					palette.text_muted);
+				for (int s = desktop_window_preset_scale_min; s <= desktop_window_preset_scale_max; ++s)
+				{
+					const std::size_t idx = static_cast<std::size_t>(s - desktop_window_preset_scale_min);
+					const labrador::Vector2I sz = desktop_window_preset_size(s);
+					const bool matches = !is_fs && dp.client_width == sz.x && dp.client_height == sz.y;
+					draw_button(
+						list, resources, session.mono_font,
+						shift_rect_y(layout.window_scale_btns[idx], origin_y),
+						std::to_string(s) + "x", palette, true, matches, false);
+				}
+
+				const std::string size_text = is_fs
+					? std::string("Borderless fullscreen (F11)")
+					: ("Client: " + std::to_string(dp.client_width) + "x" +
+						std::to_string(dp.client_height) + "  (F11)");
+				draw_centered_text(
+					list, resources, session.small_font,
+					shift_rect_y(layout.client_size_rect, origin_y),
+					truncate_text(resources, session.small_font, size_text, content_w, cam_scale),
+					palette.text_muted);
+
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.vsync_btn, origin_y),
+					"VSYNC", dp.vsync, palette);
+#else
+				draw_centered_text(
+					list, resources, session.small_font,
+					shift_rect_y(layout.web_display_note_rect, origin_y),
+					"Window modes are desktop-only.",
+					palette.text_muted);
+#endif
+
+				draw_ui_text(
+					list, session.small_font, "GAMEPLAY",
+					labrador::Vector2F(layout.gameplay_label_rect.x, layout.gameplay_label_rect.y + origin_y),
+					palette.text_muted);
+				const bool fast_ai = session.save.ai_speed == world::AiSpeed::fast;
+				draw_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.ai_speed_btn, origin_y),
+					fast_ai ? "AI SPEED: FAST" : "AI SPEED: NORMAL",
+					palette, true, fast_ai, false);
+			}
+			else if (this->category_ == Category::accessibility)
+			{
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.colorblind_btn, origin_y),
+					"COLORBLIND", session.save.colorblind_mode, palette);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.high_contrast_btn, origin_y),
+					"HIGH CONTRAST", session.save.high_contrast, palette);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.large_text_btn, origin_y),
+					"LARGE TEXT", session.save.large_text, palette);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.tap_only_btn, origin_y),
+					"TAP-ONLY", session.save.tap_only_mode, palette);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.left_handed_btn, origin_y),
+					"LEFT-HANDED", session.save.left_handed_hud, palette);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.reduce_motion_btn, origin_y),
+					"REDUCE MOTION", session.save.reduce_motion, palette);
+				const char* rumble_label = !session.save.rumble_enabled
+					? "RUMBLE: OFF"
+					: (session.save.reduce_motion ? "RUMBLE: ON (MUTED)" : "RUMBLE: ON");
+				draw_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.rumble_btn, origin_y),
+					rumble_label, palette, true,
+					session.save.rumble_enabled && !session.save.reduce_motion, false);
+				if (layout.show_rumble_note)
+				{
+					draw_centered_text(
+						list, resources, session.small_font,
+						shift_rect_y(layout.rumble_note_rect, origin_y),
+						"Rumble muted by Reduce Motion", palette.accent);
+				}
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.casual_assist_btn, origin_y),
+					"CASUAL ASSIST", session.save.casual_assist, palette);
+				draw_toggle_button(
+					list, resources, session.mono_font,
+					shift_rect_y(layout.auto_resume_btn, origin_y),
+					"AUTO-RESUME", session.save.auto_resume_on_launch, palette);
+			}
+			else // Category::data
+			{
+				draw_ui_text(
+					list, session.small_font, "CONTENT PACK",
+					labrador::Vector2F(layout.pack_header_rect.x, layout.pack_header_rect.y + origin_y),
+					palette.text_muted);
+				const std::string pack_summary =
+					session.pack.display_name + " (" + std::to_string(packs.valid_count) + ")";
+				draw_ui_text(
+					list, session.small_font,
+					truncate_text(resources, session.small_font, pack_summary, content_w, cam_scale),
+					labrador::Vector2F(layout.pack_name_rect.x, layout.pack_name_rect.y + origin_y),
+					palette.text);
+
+				const bool can_open_selector = this->allow_pack_switch_ && static_cast<bool>(this->on_open_pack_select_);
+				const bool can_cycle = this->allow_pack_switch_ && packs.valid_count >= 2;
+				std::string packs_label;
+				if (!this->allow_pack_switch_)
+				{
+					packs_label = "PACKS (LOCKED IN DUEL)";
+				}
+				else if (can_open_selector)
+				{
+					packs_label = "PACKS (" + std::to_string(packs.valid_count) + ") >";
+				}
+				else if (can_cycle)
+				{
+					packs_label = "PACK: " + truncate_text(
+						resources, session.small_font, session.pack.display_name, 168.0f, cam_scale) + " >";
+				}
+				else
+				{
+					packs_label = "PACKS: 1 INSTALLED";
+				}
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.packs_btn, origin_y),
+					packs_label, palette,
+					can_open_selector || can_cycle, false, false);
+
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.refresh_packs_btn, origin_y),
+					"REFRESH PACKS", palette, true, false, false);
+#if !defined(__EMSCRIPTEN__)
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.reload_pack_btn, origin_y),
+					"RELOAD (F5)", palette, true, false, false);
+#endif
+
+				if (layout.show_quarantined_note)
+				{
+					const std::string q_text =
+						std::to_string(packs.quarantined_count) + " quarantined: " +
+						packs.first_quarantined_error;
+					draw_centered_text(
+						list, resources, session.small_font,
+						shift_rect_y(layout.quarantined_note_rect, origin_y),
+						truncate_text(resources, session.small_font, q_text, content_w, cam_scale),
+						palette.danger);
+				}
+
+				const labrador::SaveSyncStatus sync = labrador::save_sync_status();
+				std::string backup_header = "SAVE BACKUP";
+				labrador::Colour backup_header_colour = palette.text_muted;
+				if (sync.state == labrador::SaveSyncState::failed)
+				{
+					backup_header = "SAVE SYNC FAILED - EXPORT BACKUP";
+					backup_header_colour = palette.danger;
+				}
+				else if (sync.state == labrador::SaveSyncState::unavailable)
+				{
+					backup_header = "STORAGE UNAVAILABLE - EXPORT";
+					backup_header_colour = palette.danger;
+				}
+				else if (is_non_standalone_webkit())
+				{
+					backup_header = "SAVE BACKUP (ADD TO HOME / EXPORT)";
+					backup_header_colour = palette.accent;
+				}
+				draw_ui_text(
+					list, session.small_font,
+					truncate_text(resources, session.small_font, backup_header, content_w, cam_scale),
+					labrador::Vector2F(layout.backup_header_rect.x, layout.backup_header_rect.y + origin_y),
+					backup_header_colour);
+
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.export_btn, origin_y),
+					"EXPORT SAVE", palette, true, false, false);
+				draw_button(
+					list, resources, session.small_font,
+					shift_rect_y(layout.import_btn, origin_y),
+					"IMPORT SAVE", palette, true, false, false);
+
+				if (this->allow_reset_save_)
+				{
+					draw_panel(
+						list,
+						shift_rect_y(layout.danger_panel_rect, origin_y),
+						palette.danger.premultiplied(0.7f),
+						palette.panel_alt,
+						panel_border);
+					const labrador::RectangleF reset_w = shift_rect_y(layout.reset_btn, origin_y);
+					draw_panel(list, reset_w, palette.danger, palette.panel, panel_border);
+					draw_centered_text(
+						list, resources, session.mono_font, reset_w,
+						"RESET SAVE", palette.danger);
+				}
+			}
+
+			// Clipped focus ring for scrolled items.
+			if (show_focus && !modal_open)
+			{
+				labrador::RectangleF focus_local;
+				if (control_local_rect(layout, focused, focus_local))
+				{
+					draw_focus_ring(
+						list,
+						shift_rect_y(focus_local, origin_y),
+						palette,
+						this->focus_pulse_);
 				}
 			}
 		}
-		const bool has_pack_switcher =
-			this->allow_pack_switch_ && valid_pack_count >= 2;
-		const bool show_rumble_note =
-			session.save.rumble_enabled && session.save.reduce_motion;
-		const float display_panel_h =
-			(has_pack_switcher ? 168.0f : 143.0f) + (show_rumble_note ? 11.0f : 0.0f);
-		draw_panel(list, labrador::RectangleF(12.0f, 162.0f, 264.0f, display_panel_h),
-			palette.border, palette.panel, 1.5f);
-		draw_centered_text(
-			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, 165.0f, 248.0f, 11.0f),
-			"GAMEPLAY & DISPLAY", palette.text_muted);
-		draw_button(
-			list, resources, session.mono_font, display_filter_btn,
-			display_filter_label(session.save.display_filter),
-			palette, true, session.save.display_filter != world::DisplayFilter::off, false);
-		draw_button(
-			list, resources, session.mono_font, reduce_motion_btn,
-			session.save.reduce_motion ? "REDUCE MOTION: ON" : "REDUCE MOTION: OFF",
-			palette, true, session.save.reduce_motion, false);
-		draw_button(
-			list, resources, session.mono_font, colorblind_btn,
-			session.save.colorblind_mode ? "COLORBLIND: ON" : "COLORBLIND: OFF",
-			palette, true, session.save.colorblind_mode, false);
-		const char* rumble_label = !session.save.rumble_enabled
-			? "RUMBLE: OFF"
-			: (session.save.reduce_motion ? "RUMBLE: ON (MUTED)" : "RUMBLE: ON");
-		draw_button(
-			list, resources, session.mono_font, rumble_btn,
-			rumble_label,
-			palette, true, session.save.rumble_enabled && !session.save.reduce_motion, false);
-		const bool fast_ai = session.save.ai_speed == world::AiSpeed::fast;
-		draw_button(
-			list, resources, session.mono_font, ai_speed_btn,
-			fast_ai ? "AI SPEED: FAST" : "AI SPEED: NORMAL",
-			palette, true, fast_ai, false);
-		if (has_pack_switcher)
+
+		if (prev_clip.has_value())
 		{
-			const std::string pack_label =
-				"PACK: " + truncate_text(resources, session.small_font,
-					session.pack.display_name, 168.0f) + "  >";
-			draw_button(
-				list, resources, session.small_font, pack_switch_btn,
-				pack_label, palette, true, false, false);
+			list.set_clip_rect(*prev_clip);
 		}
-		else if (this->allow_pack_switch_ && quarantined_pack_count > 0)
+		else
 		{
-			const std::string q_text =
-				std::to_string(quarantined_pack_count) + " quarantined: " +
-				first_quarantined_error;
-			draw_centered_text(
-				list, resources, session.small_font,
-				labrador::RectangleF(18.0f, 303.0f, 252.0f, 12.0f),
-				truncate_text(resources, session.small_font, q_text, 248.0f),
-				palette.danger);
-		}
-		if (show_rumble_note)
-		{
-			const float note_y = has_pack_switcher ? 328.0f : 303.0f;
-			draw_centered_text(
-				list, resources, session.small_font,
-				labrador::RectangleF(18.0f, note_y, 252.0f, 11.0f),
-				"Rumble muted by Reduce Motion",
-				palette.accent);
+			list.clear_clip_rect();
 		}
 
-		// Save backup transfer panel
-		const float backup_y = backup_panel_y(has_pack_switcher, show_rumble_note);
-		const labrador::SaveSyncStatus sync = labrador::save_sync_status();
-		std::string backup_header = "SAVE BACKUP";
-		labrador::Colour backup_header_colour = palette.text_muted;
-		if (sync.state == labrador::SaveSyncState::failed)
-		{
-			backup_header = "SAVE SYNC FAILED - EXPORT BACKUP";
-			backup_header_colour = palette.danger;
-		}
-		else if (sync.state == labrador::SaveSyncState::unavailable)
-		{
-			backup_header = "STORAGE UNAVAILABLE - EXPORT";
-			backup_header_colour = palette.danger;
-		}
-		else if (is_non_standalone_webkit())
-		{
-			backup_header = "SAVE BACKUP (ADD TO HOME / EXPORT)";
-			backup_header_colour = palette.accent;
-		}
-		draw_panel(list, labrador::RectangleF(12.0f, backup_y, 264.0f, 46.0f),
-			palette.border, palette.panel, 1.5f);
-		draw_centered_text(
-			list, resources, session.small_font,
-			labrador::RectangleF(20.0f, backup_y + 3.0f, 248.0f, 11.0f),
-			truncate_text(resources, session.small_font, backup_header, 244.0f),
-			backup_header_colour);
-		draw_button(
-			list, resources, session.small_font,
-			export_save_rect(has_pack_switcher, show_rumble_note),
-			"EXPORT SAVE", palette, true, false, false);
-		draw_button(
-			list, resources, session.small_font,
-			import_save_rect(has_pack_switcher, show_rumble_note),
-			"IMPORT SAVE", palette, true, false, false);
+		draw_scrollbar(
+			list, clip, layout.content_height, clamped_scroll, max_scroll,
+			this->scrolling_drag_, palette);
 
-		// Danger zone (Reset Save)
-		if (this->allow_reset_save_)
+		// Toast slot sits cleanly between the body panel and Back button.
+		const labrador::RectangleF toast_box = toast_rect(eh);
+		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
 		{
-			const labrador::RectangleF reset_rect = offset_rect_y(reset_btn, eh);
-			draw_panel(list, labrador::RectangleF(12.0f, 392.0f + eh, 264.0f, 48.0f),
-				palette.danger.premultiplied(0.7f), palette.panel_alt, 1.5f);
-			draw_panel(list, reset_rect, palette.danger, palette.panel, 1.5f);
+			const labrador::Colour toast_col = this->toast_is_error_ ? palette.danger : palette.accent;
+			draw_panel(list, toast_box, toast_col, palette.bg, 1.5f);
+			const labrador::FontHandle toast_font = route_accessible_font(session.small_font);
+			const std::string msg = truncate_text(
+				resources, toast_font, this->toast_text_, toast_box.width - 12.0f, cam_scale);
+			draw_centered_text(list, resources, toast_font, toast_box, msg, toast_col);
+		}
+		else if (session.status_banner_timer() <= 0.0f)
+		{
+			const char* hint = (max_scroll > 0.5f)
+				? "Q/E: Tabs  Drag/Wheel: Scroll"
+#if !defined(__EMSCRIPTEN__)
+				: "Q/E: Tabs  F11: Screen  F5: Reload";
+#else
+				: "Q/E: Switch category tabs";
+#endif
 			draw_centered_text(
-				list, resources, session.mono_font, reset_rect,
-				"RESET SAVE", palette.danger);
+				list, resources, session.small_font, toast_box, hint, palette.text_muted);
 		}
 
 		// Footer Back button
-		draw_button(list, resources, session.mono_font, offset_rect_y(back_btn, eh), "BACK", palette, true, false, true);
+		const labrador::RectangleF back_rect = back_btn_rect(eh);
+		draw_button(list, resources, session.mono_font, back_rect, "BACK", palette, true, false, true);
 
-		const bool show_focus = session.last_ui_input().show_focus_ring();
-		if (show_focus && !this->confirm_reset_ && !this->confirm_import_)
+		// Unclipped focus ring for pinned controls (tab bar & back button).
+		if (show_focus && !modal_open)
 		{
-			const std::vector<SettingsFocusItem> items =
-				build_focus_items(has_pack_switcher, this->allow_reset_save_);
-			if (!items.empty())
+			if (focused == ControlId::tab_bar)
 			{
-				const std::size_t idx = std::min(this->focus_index_, items.size() - 1);
-				labrador::RectangleF target = back_btn;
-				switch (items[idx])
-				{
-				case SettingsFocusItem::sfx: target = sfx_row_rect; break;
-				case SettingsFocusItem::music: target = music_row_rect; break;
-				case SettingsFocusItem::mute: target = mute_btn; break;
-				case SettingsFocusItem::display_filter: target = display_filter_btn; break;
-				case SettingsFocusItem::reduce_motion: target = reduce_motion_btn; break;
-				case SettingsFocusItem::colorblind: target = colorblind_btn; break;
-				case SettingsFocusItem::rumble: target = rumble_btn; break;
-				case SettingsFocusItem::ai_speed: target = ai_speed_btn; break;
-				case SettingsFocusItem::pack_switch: target = pack_switch_btn; break;
-				case SettingsFocusItem::export_save:
-					target = export_save_rect(has_pack_switcher, show_rumble_note);
-					break;
-				case SettingsFocusItem::import_save:
-					target = import_save_rect(has_pack_switcher, show_rumble_note);
-					break;
-				case SettingsFocusItem::reset_save: target = offset_rect_y(reset_btn, eh); break;
-				case SettingsFocusItem::back: target = offset_rect_y(back_btn, eh); break;
-				}
-				draw_focus_ring(list, target, palette, this->focus_pulse_);
+				draw_focus_ring(
+					list,
+					tabs[static_cast<std::size_t>(this->category_)],
+					palette,
+					this->focus_pulse_);
+			}
+			else if (focused == ControlId::back)
+			{
+				draw_focus_ring(list, back_rect, palette, this->focus_pulse_);
 			}
 		}
 
@@ -1174,16 +2626,17 @@ namespace manaclub::game
 				list, resources, session.mono_font,
 				labrador::RectangleF(modal_panel.x, modal_panel.y + 14.0f, modal_panel.width, 22.0f),
 				"DELETE ALL PROGRESS?", palette.danger);
-			draw_panel(
-				list,
-				labrador::RectangleF(modal_panel.x + 12.0f, modal_panel.y + 42.0f,
-					modal_panel.width - 24.0f, 82.0f),
-				palette.border, palette.panel_alt, 1.0f);
+			const labrador::RectangleF msg_box(
+				modal_panel.x + 12.0f,
+				modal_panel.y + 42.0f,
+				modal_panel.width - 24.0f,
+				82.0f);
+			draw_panel(list, msg_box, palette.border, palette.panel_alt, 1.0f);
 			draw_ui_text(
 				list,
 				session.mono_font,
 				this->reset_message_,
-				labrador::Vector2F(modal_panel.x + 20.0f, modal_panel.y + 52.0f),
+				labrador::Vector2F(msg_box.x + 8.0f, msg_box.y + 10.0f),
 				palette.text);
 
 			draw_panel(list, modal_confirm_btn, palette.text, palette.danger, 1.5f);
@@ -1216,16 +2669,17 @@ namespace manaclub::game
 				list, resources, session.mono_font,
 				labrador::RectangleF(modal_panel.x, modal_panel.y + 14.0f, modal_panel.width, 22.0f),
 				overwriting ? "OVERWRITE SAVE?" : "IMPORT SAVE?", modal_accent);
-			draw_panel(
-				list,
-				labrador::RectangleF(modal_panel.x + 12.0f, modal_panel.y + 42.0f,
-					modal_panel.width - 24.0f, 82.0f),
-				palette.border, palette.panel_alt, 1.0f);
+			const labrador::RectangleF msg_box(
+				modal_panel.x + 12.0f,
+				modal_panel.y + 42.0f,
+				modal_panel.width - 24.0f,
+				82.0f);
+			draw_panel(list, msg_box, palette.border, palette.panel_alt, 1.0f);
 			draw_ui_text(
 				list,
 				session.mono_font,
 				this->import_message_,
-				labrador::Vector2F(modal_panel.x + 20.0f, modal_panel.y + 52.0f),
+				labrador::Vector2F(msg_box.x + 8.0f, msg_box.y + 10.0f),
 				palette.text);
 
 			draw_panel(list, modal_confirm_btn, palette.text, modal_accent, 1.5f);
@@ -1245,14 +2699,7 @@ namespace manaclub::game
 			}
 		}
 
-		if (this->toast_timer_ > 0.0f && !this->toast_text_.empty())
-		{
-			const labrador::RectangleF toast_rect(14.0f, 422.0f + eh, 260.0f, 22.0f);
-			const labrador::Colour toast_col = this->toast_is_error_ ? palette.danger : palette.accent;
-			draw_panel(list, toast_rect, toast_col, palette.bg, 1.5f);
-			const std::string msg = truncate_text(
-				resources, session.small_font, this->toast_text_, toast_rect.width - 12.0f);
-			draw_centered_text(list, resources, session.small_font, toast_rect, msg, toast_col);
-		}
+		// Global status banner (e.g. F5 hot-reload diagnostics).
+		session.draw_status_banner(list, resources, this->view_height_);
 	}
 }

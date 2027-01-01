@@ -1,0 +1,1635 @@
+#include "game/json_codec.h"
+#include "game/resume_io.h"
+#include "rules/catalog.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace manaclub::game::codec
+{
+	namespace
+	{
+		std::string_view to_string_target_kind(rules::TargetKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case rules::TargetKind::none: return "none";
+			case rules::TargetKind::player: return "player";
+			case rules::TargetKind::permanent: return "permanent";
+			case rules::TargetKind::stack_item: return "stack_item";
+			case rules::TargetKind::graveyard_card: return "graveyard_card";
+			}
+			return "unknown";
+		}
+
+		rules::TargetKind parse_target_kind(std::string_view text)
+		{
+			if (text == "none") return rules::TargetKind::none;
+			if (text == "player") return rules::TargetKind::player;
+			if (text == "permanent") return rules::TargetKind::permanent;
+			if (text == "stack_item") return rules::TargetKind::stack_item;
+			if (text == "graveyard_card") return rules::TargetKind::graveyard_card;
+			throw std::invalid_argument("Unknown target kind '" + std::string(text) + "'.");
+		}
+
+		std::string_view to_string_stack_item_kind(rules::StackItemKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case rules::StackItemKind::spell: return "spell";
+			case rules::StackItemKind::triggered_ability: return "triggered_ability";
+			case rules::StackItemKind::activated_ability: return "activated_ability";
+			}
+			return "unknown";
+		}
+
+		rules::StackItemKind parse_stack_item_kind(std::string_view text)
+		{
+			if (text == "spell") return rules::StackItemKind::spell;
+			if (text == "triggered_ability") return rules::StackItemKind::triggered_ability;
+			if (text == "activated_ability") return rules::StackItemKind::activated_ability;
+			throw std::invalid_argument("Unknown stack item kind '" + std::string(text) + "'.");
+		}
+
+		rules::UndoActionKind parse_undo_action_kind(std::string_view text)
+		{
+			if (text == "tap_land") return rules::UndoActionKind::tap_land;
+			if (text == "mana_ability") return rules::UndoActionKind::mana_ability;
+			if (text == "play_land") return rules::UndoActionKind::play_land;
+			throw std::invalid_argument("Unknown undo action kind '" + std::string(text) + "'.");
+		}
+
+		// Enum adapters
+		void write_target_kind(labrador::JsonWriter& w, std::string_view k, const rules::TargetKind& v)
+		{
+			w.key(k);
+			w.string(to_string_target_kind(v));
+		}
+		void read_target_kind(const labrador::JsonValue& n, const char* k, rules::TargetKind& out, int)
+		{
+			out = parse_enum_field(n, k, parse_target_kind);
+		}
+
+		void write_stack_item_kind(labrador::JsonWriter& w, std::string_view k, const rules::StackItemKind& v)
+		{
+			w.key(k);
+			w.string(to_string_stack_item_kind(v));
+		}
+		void read_stack_item_kind(const labrador::JsonValue& n, const char* k, rules::StackItemKind& out, int)
+		{
+			out = parse_enum_field(n, k, parse_stack_item_kind);
+		}
+
+		void write_effect_kind(labrador::JsonWriter& w, std::string_view k, const rules::EffectKind& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_effect_kind(const labrador::JsonValue& n, const char* k, rules::EffectKind& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_effect_kind);
+		}
+
+		void write_effect_target(labrador::JsonWriter& w, std::string_view k, const rules::EffectTarget& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_effect_target(const labrador::JsonValue& n, const char* k, rules::EffectTarget& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_effect_target);
+		}
+
+		void write_trigger_event(labrador::JsonWriter& w, std::string_view k, const rules::TriggerEvent& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_trigger_event(const labrador::JsonValue& n, const char* k, rules::TriggerEvent& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_trigger_event);
+		}
+
+		void write_opt_mana_color(labrador::JsonWriter& w, std::string_view k, const std::optional<rules::ManaColor>& v)
+		{
+			if (v.has_value())
+			{
+				w.key(k);
+				w.string(mana_color_string(*v));
+			}
+		}
+		void read_opt_mana_color(const labrador::JsonValue& n, const char* k, std::optional<rules::ManaColor>& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_mana_color);
+		}
+
+		void write_phase_field(labrador::JsonWriter& w, std::string_view k, const rules::Phase& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_phase_field(const labrador::JsonValue& n, const char* k, rules::Phase& out, int)
+		{
+			out = parse_enum_field(n, k, parse_phase);
+		}
+
+		void write_modifier_field(labrador::JsonWriter& w, std::string_view k, const rules::DuelModifier& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_modifier_field(const labrador::JsonValue& n, const char* k, rules::DuelModifier& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_duel_modifier);
+		}
+
+		void write_auto_pass_mode(labrador::JsonWriter& w, std::string_view k, const rules::AutoPassMode& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_auto_pass_mode(const labrador::JsonValue& n, const char* k, rules::AutoPassMode& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_auto_pass_mode);
+		}
+
+		void write_undo_kind(labrador::JsonWriter& w, std::string_view k, const rules::UndoActionKind& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_undo_kind(const labrador::JsonValue& n, const char* k, rules::UndoActionKind& out, int)
+		{
+			out = parse_enum_field(n, k, parse_undo_action_kind);
+		}
+
+		void write_command_kind(labrador::JsonWriter& w, std::string_view k, const rules::CommandKind& v)
+		{
+			w.key(k);
+			w.string(rules::to_string(v));
+		}
+		void read_command_kind(const labrador::JsonValue& n, const char* k, rules::CommandKind& out, int)
+		{
+			out = parse_enum_field(n, k, rules::parse_command_kind);
+		}
+
+		// Sub-object schemas
+		struct ManaPoolSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::ManaPool, &rules::ManaPool::colored, 2>{ "colored" },
+				Field<rules::ManaPool, &rules::ManaPool::colorless, 2>{ "colorless" });
+		};
+
+		void write_mana_pool(labrador::JsonWriter& w, std::string_view k, const rules::ManaPool& pool)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<ManaPoolSchema>(w, pool, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_mana_pool(const labrador::JsonValue& n, const char* k, rules::ManaPool& out, int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<2, current_resume_schema_version, ManaPoolSchema>(obj, version);
+			read_fields<ManaPoolSchema>(obj, out, version);
+		}
+
+		struct TargetSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::Target, &rules::Target::kind, 2>{
+					"kind", FieldPresence::required, write_target_kind, read_target_kind },
+				Field<rules::Target, &rules::Target::id, 2>{ "id" });
+		};
+
+		void write_target(labrador::JsonWriter& w, std::string_view k, const rules::Target& target)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<TargetSchema>(w, target, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_target(const labrador::JsonValue& n, const char* k, rules::Target& out, int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<2, current_resume_schema_version, TargetSchema>(obj, version);
+			read_fields<TargetSchema>(obj, out, version);
+		}
+
+		struct SpellEffectSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::SpellEffect, &rules::SpellEffect::kind, 2>{
+					"kind", FieldPresence::required, write_effect_kind, read_effect_kind },
+				Field<rules::SpellEffect, &rules::SpellEffect::amount, 2>{ "amount" },
+				Field<rules::SpellEffect, &rules::SpellEffect::power_delta, 2>{ "power_delta" },
+				Field<rules::SpellEffect, &rules::SpellEffect::toughness_delta, 2>{ "toughness_delta" },
+				Field<rules::SpellEffect, &rules::SpellEffect::target, 2>{
+					"target", FieldPresence::required, write_effect_target, read_effect_target },
+				Field<rules::SpellEffect, &rules::SpellEffect::token_card_id, 2>{ "token_card_id" },
+				Field<rules::SpellEffect, &rules::SpellEffect::mana_color, 2>{
+					"mana_color", FieldPresence::optional_omit_default,
+					write_opt_mana_color, read_opt_mana_color },
+				Field<rules::SpellEffect, &rules::SpellEffect::use_x, 2>{ "use_x" },
+				Field<rules::SpellEffect, &rules::SpellEffect::enters_tapped, 3>{
+					"enters_tapped", FieldPresence::optional_omit_default },
+				Field<rules::SpellEffect, &rules::SpellEffect::haste, 3>{
+					"haste", FieldPresence::optional_omit_default },
+				Field<rules::SpellEffect, &rules::SpellEffect::sacrifice_at_end_step, 3>{
+					"sacrifice_at_end_step", FieldPresence::optional_omit_default },
+				Field<rules::SpellEffect, &rules::SpellEffect::grants_keywords, 3>{
+					"grants_keywords", FieldPresence::optional_omit_default });
+		};
+
+		void write_spell_effect(labrador::JsonWriter& w, std::string_view k, const rules::SpellEffect& eff)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<SpellEffectSchema>(w, eff, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_spell_effect(const labrador::JsonValue& n, const char* k, rules::SpellEffect& out, int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<2, current_resume_schema_version, SpellEffectSchema>(obj, version);
+			read_fields<SpellEffectSchema>(obj, out, version);
+		}
+
+		void write_effect_array(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::SpellEffect>& effects)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::SpellEffect& eff : effects)
+			{
+				w.begin_object();
+				write_fields<SpellEffectSchema>(w, eff, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_effect_array(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::SpellEffect>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue enode = arr.at(i);
+				reject_unknown_keys_for_version<2, current_resume_schema_version, SpellEffectSchema>(
+					enode, version);
+				rules::SpellEffect eff;
+				read_fields<SpellEffectSchema>(enode, eff, version);
+				out.push_back(std::move(eff));
+			}
+		}
+
+		struct StackItemSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::StackItem, &rules::StackItem::stack_id, 2>{ "stack_id" },
+				Field<rules::StackItem, &rules::StackItem::card_id, 2>{ "card_id" },
+				Field<rules::StackItem, &rules::StackItem::controller, 2>{ "controller" },
+				Field<rules::StackItem, &rules::StackItem::target, 2>{
+					"target", FieldPresence::required, write_target, read_target },
+				Field<rules::StackItem, &rules::StackItem::secondary_target, 2>{
+					"secondary_target", FieldPresence::required, write_target, read_target },
+				Field<rules::StackItem, &rules::StackItem::kind, 2>{
+					"kind", FieldPresence::required, write_stack_item_kind, read_stack_item_kind },
+				Field<rules::StackItem, &rules::StackItem::trigger_event, 2>{
+					"trigger_event", FieldPresence::required, write_trigger_event, read_trigger_event },
+				Field<rules::StackItem, &rules::StackItem::trigger_effect, 2>{
+					"trigger_effect", FieldPresence::required, write_spell_effect, read_spell_effect },
+				Field<rules::StackItem, &rules::StackItem::source_permanent_id, 2>{ "source_permanent_id" },
+				Field<rules::StackItem, &rules::StackItem::ability_index, 2>{ "ability_index" },
+				Field<rules::StackItem, &rules::StackItem::target_card_id, 2>{ "target_card_id" },
+				Field<rules::StackItem, &rules::StackItem::extra_effects, 2>{
+					"extra_effects", FieldPresence::required, write_effect_array, read_effect_array },
+				Field<rules::StackItem, &rules::StackItem::chosen_x, 2>{ "chosen_x" },
+				Field<rules::StackItem, &rules::StackItem::chosen_mode, 2>{ "chosen_mode" },
+				Field<rules::StackItem, &rules::StackItem::from_flashback, 2>{ "from_flashback" },
+				Field<rules::StackItem, &rules::StackItem::saga_chapter, 2>{ "saga_chapter" });
+		};
+
+		struct PendingTriggerSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PendingTrigger, &rules::PendingTrigger::controller, 2>{ "controller" },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::source_card_id, 2>{ "source_card_id" },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::source_permanent_id, 2>{ "source_permanent_id" },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::event, 2>{
+					"event", FieldPresence::required, write_trigger_event, read_trigger_event },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::effect, 2>{
+					"effect", FieldPresence::required, write_spell_effect, read_spell_effect },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::saga_chapter, 2>{ "saga_chapter" },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::extra_effects, 2>{
+					"extra_effects", FieldPresence::required, write_effect_array, read_effect_array });
+		};
+
+		struct PendingScrySchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PendingScry, &rules::PendingScry::player, 2>{ "player" },
+				Field<rules::PendingScry, &rules::PendingScry::cards, 2>{ "cards" },
+				Field<rules::PendingScry, &rules::PendingScry::after_effects, 2>{
+					"after_effects", FieldPresence::required, write_effect_array, read_effect_array },
+				Field<rules::PendingScry, &rules::PendingScry::after_target, 2>{
+					"after_target", FieldPresence::required, write_target, read_target },
+				Field<rules::PendingScry, &rules::PendingScry::after_secondary_target, 2>{
+					"after_secondary_target", FieldPresence::required, write_target, read_target },
+				Field<rules::PendingScry, &rules::PendingScry::after_source_permanent_id, 2>{ "after_source_permanent_id" },
+				Field<rules::PendingScry, &rules::PendingScry::after_source_label, 2>{ "after_source_label" },
+				Field<rules::PendingScry, &rules::PendingScry::after_target_card_id, 2>{ "after_target_card_id" });
+		};
+
+		struct PendingDiscardSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PendingDiscard, &rules::PendingDiscard::player, 2>{ "player" },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::remaining, 2>{ "remaining" });
+		};
+
+		struct PendingSacrificeSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::player, 2>{ "player" },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::remaining, 2>{ "remaining" });
+		};
+
+		struct PendingLandFetchSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::player, 2>{ "player" },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::available_colors, 2>{ "available_colors" },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::after_effects, 2>{
+					"after_effects", FieldPresence::optional, write_effect_array, read_effect_array },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::after_target, 2>{
+					"after_target", FieldPresence::optional, write_target, read_target },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::after_secondary_target, 2>{
+					"after_secondary_target", FieldPresence::optional, write_target, read_target },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::after_source_permanent_id, 2>{
+					"after_source_permanent_id", FieldPresence::optional },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::after_source_label, 2>{
+					"after_source_label", FieldPresence::optional },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::after_target_card_id, 2>{
+					"after_target_card_id", FieldPresence::optional });
+		};
+
+		struct BlockAssignmentSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::BlockAssignment, &rules::BlockAssignment::blocker_id, 2>{ "blocker_id" },
+				Field<rules::BlockAssignment, &rules::BlockAssignment::attacker_id, 2>{ "attacker_id" });
+		};
+
+		void write_blocks_field(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::BlockAssignment>& blocks)
+		{
+			write_block_assignments(w, k, blocks);
+		}
+		void read_blocks_field(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::BlockAssignment>& out,
+			int version)
+		{
+			out = read_block_assignments(n, k, version);
+		}
+
+		struct CombatStateSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::CombatState, &rules::CombatState::attackers, 2>{ "attackers" },
+				Field<rules::CombatState, &rules::CombatState::blocks, 2>{
+					"blocks", FieldPresence::required, write_blocks_field, read_blocks_field },
+				Field<rules::CombatState, &rules::CombatState::blocked_attackers, 2>{ "blocked_attackers" },
+				Field<rules::CombatState, &rules::CombatState::dealt_first_strike, 2>{ "dealt_first_strike" },
+				Field<rules::CombatState, &rules::CombatState::attackers_declared, 2>{ "attackers_declared" },
+				Field<rules::CombatState, &rules::CombatState::blockers_declared, 2>{ "blockers_declared" },
+				Field<rules::CombatState, &rules::CombatState::blocker_order_declared, 3>{
+					"blocker_order_declared", FieldPresence::optional },
+				Field<rules::CombatState, &rules::CombatState::unordered_attackers, 3>{
+					"unordered_attackers", FieldPresence::optional_omit_default });
+		};
+
+		void write_combat(labrador::JsonWriter& w, std::string_view k, const rules::CombatState& combat)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<CombatStateSchema>(w, combat, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_combat(const labrador::JsonValue& n, const char* k, rules::CombatState& out, int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<2, current_resume_schema_version, CombatStateSchema>(obj, version);
+			read_fields<CombatStateSchema>(obj, out, version);
+		}
+
+		struct PermanentSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::Permanent, &rules::Permanent::instance_id, 2>{ "instance_id" },
+				Field<rules::Permanent, &rules::Permanent::card_id, 2>{ "card_id" },
+				Field<rules::Permanent, &rules::Permanent::controller, 2>{ "controller" },
+				Field<rules::Permanent, &rules::Permanent::tapped, 2>{ "tapped" },
+				Field<rules::Permanent, &rules::Permanent::summoning_sick, 2>{ "summoning_sick" },
+				Field<rules::Permanent, &rules::Permanent::is_token, 2>{ "is_token" },
+				Field<rules::Permanent, &rules::Permanent::damage, 2>{ "damage" },
+				Field<rules::Permanent, &rules::Permanent::plus_one_counters, 2>{ "plus_one_counters" },
+				Field<rules::Permanent, &rules::Permanent::temp_power, 2>{ "temp_power" },
+				Field<rules::Permanent, &rules::Permanent::temp_toughness, 2>{ "temp_toughness" },
+				Field<rules::Permanent, &rules::Permanent::dealt_deathtouch_damage, 2>{ "dealt_deathtouch_damage" },
+				Field<rules::Permanent, &rules::Permanent::attached_to, 2>{ "attached_to" },
+				Field<rules::Permanent, &rules::Permanent::activated_mask_this_turn, 2>{ "activated_mask_this_turn" },
+				Field<rules::Permanent, &rules::Permanent::saga_lore_counters, 2>{ "saga_lore_counters" },
+				Field<rules::Permanent, &rules::Permanent::saga_final_chapter_queued, 2>{ "saga_final_chapter_queued" },
+				Field<rules::Permanent, &rules::Permanent::temp_keywords, 3>{
+					"temp_keywords", FieldPresence::optional_omit_default },
+				Field<rules::Permanent, &rules::Permanent::sacrifice_at_end_step, 3>{
+					"sacrifice_at_end_step", FieldPresence::optional_omit_default });
+		};
+
+		struct PhaseStopMaskSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PhaseStopMask, &rules::PhaseStopMask::my_turn_stops, 3>{
+					"my_turn_stops", FieldPresence::required,
+					[](labrador::JsonWriter& w, std::string_view k, const std::uint16_t& v)
+					{
+						w.key(k);
+						w.uinteger(static_cast<std::uint64_t>(v));
+					},
+					[](const labrador::JsonValue& n, const char* k, std::uint16_t& out, int)
+					{
+						const std::uint32_t raw = read_uint32(n, k);
+						if (raw > 0xFFFFu)
+						{
+							throw std::runtime_error(
+								n.where() + " field '" + k + "': value exceeds uint16 range.");
+						}
+						out = static_cast<std::uint16_t>(raw);
+					} },
+				Field<rules::PhaseStopMask, &rules::PhaseStopMask::opp_turn_stops, 3>{
+					"opp_turn_stops", FieldPresence::required,
+					[](labrador::JsonWriter& w, std::string_view k, const std::uint16_t& v)
+					{
+						w.key(k);
+						w.uinteger(static_cast<std::uint64_t>(v));
+					},
+					[](const labrador::JsonValue& n, const char* k, std::uint16_t& out, int)
+					{
+						const std::uint32_t raw = read_uint32(n, k);
+						if (raw > 0xFFFFu)
+						{
+							throw std::runtime_error(
+								n.where() + " field '" + k + "': value exceeds uint16 range.");
+						}
+						out = static_cast<std::uint16_t>(raw);
+					} });
+		};
+
+		void write_phase_stops(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const rules::PhaseStopMask& stops)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<PhaseStopMaskSchema>(w, stops, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_phase_stops(
+			const labrador::JsonValue& n,
+			const char* k,
+			rules::PhaseStopMask& out,
+			int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<3, current_resume_schema_version, PhaseStopMaskSchema>(
+				obj, version);
+			read_fields<PhaseStopMaskSchema>(obj, out, version);
+		}
+
+		struct ManualManaTapSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::ManualManaTap, &rules::ManualManaTap::permanent_id, 3>{ "permanent_id" },
+				Field<rules::ManualManaTap, &rules::ManualManaTap::colors_added, 3>{ "colors_added" },
+				Field<rules::ManualManaTap, &rules::ManualManaTap::colorless_added, 3>{ "colorless_added" },
+				Field<rules::ManualManaTap, &rules::ManualManaTap::was_land_tap, 3>{ "was_land_tap" },
+				Field<rules::ManualManaTap, &rules::ManualManaTap::ability_index, 3>{ "ability_index" });
+		};
+
+		void write_manual_mana_taps(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::ManualManaTap>& taps)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::ManualManaTap& tap : taps)
+			{
+				w.begin_object();
+				write_fields<ManualManaTapSchema>(w, tap, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_manual_mana_taps(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::ManualManaTap>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<3, current_resume_schema_version, ManualManaTapSchema>(
+					node, version);
+				rules::ManualManaTap tap;
+				read_fields<ManualManaTapSchema>(node, tap, version);
+				out.push_back(std::move(tap));
+			}
+		}
+
+		struct UndoActionSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::UndoAction, &rules::UndoAction::kind, 3>{
+					"kind", FieldPresence::required, write_undo_kind, read_undo_kind },
+				Field<rules::UndoAction, &rules::UndoAction::permanent_id, 3>{ "permanent_id" },
+				Field<rules::UndoAction, &rules::UndoAction::card_id, 3>{ "card_id" },
+				Field<rules::UndoAction, &rules::UndoAction::hand_index, 3>{ "hand_index" },
+				Field<rules::UndoAction, &rules::UndoAction::entered_tapped, 3>{ "entered_tapped" },
+				Field<rules::UndoAction, &rules::UndoAction::prev_tapped, 3>{ "prev_tapped" },
+				Field<rules::UndoAction, &rules::UndoAction::ability_index, 3>{ "ability_index" },
+				Field<rules::UndoAction, &rules::UndoAction::prev_activated_mask, 3>{ "prev_activated_mask" },
+				Field<rules::UndoAction, &rules::UndoAction::auto_tapped_perm_ids, 3>{ "auto_tapped_perm_ids" },
+				Field<rules::UndoAction, &rules::UndoAction::colors_added, 3>{ "colors_added" },
+				Field<rules::UndoAction, &rules::UndoAction::colorless_added, 3>{ "colorless_added" },
+				Field<rules::UndoAction, &rules::UndoAction::prev_mana_pool, 3>{
+					"prev_mana_pool", FieldPresence::required, write_mana_pool, read_mana_pool },
+				Field<rules::UndoAction, &rules::UndoAction::prev_consecutive_passes, 3>{ "prev_consecutive_passes" },
+				Field<rules::UndoAction, &rules::UndoAction::rng_state_snapshot, 3>{ "rng_state_snapshot" },
+				Field<rules::UndoAction, &rules::UndoAction::turn_number, 3>{ "turn_number" },
+				Field<rules::UndoAction, &rules::UndoAction::phase, 3>{
+					"phase", FieldPresence::required, write_phase_field, read_phase_field },
+				Field<rules::UndoAction, &rules::UndoAction::priority_player, 3>{ "priority_player" });
+		};
+
+		void write_undo_stack(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::UndoAction>& stack)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::UndoAction& act : stack)
+			{
+				w.begin_object();
+				write_fields<UndoActionSchema>(w, act, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_undo_stack(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::UndoAction>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), rules::max_undo_stack_entries, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<3, current_resume_schema_version, UndoActionSchema>(
+					node, version);
+				rules::UndoAction act;
+				read_fields<UndoActionSchema>(node, act, version);
+				out.push_back(std::move(act));
+			}
+		}
+
+		struct CastOptionsSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::CastOptions, &rules::CastOptions::target, 3>{
+					"target", FieldPresence::required, write_target, read_target },
+				Field<rules::CastOptions, &rules::CastOptions::secondary_target, 3>{
+					"secondary_target", FieldPresence::required, write_target, read_target },
+				Field<rules::CastOptions, &rules::CastOptions::chosen_x, 3>{ "chosen_x" },
+				Field<rules::CastOptions, &rules::CastOptions::chosen_mode, 3>{ "chosen_mode" },
+				Field<rules::CastOptions, &rules::CastOptions::additional_cost_perm_id, 3>{ "additional_cost_perm_id" },
+				Field<rules::CastOptions, &rules::CastOptions::additional_cost_hand_index, 3>{
+					"additional_cost_hand_index", FieldPresence::optional_omit_default });
+		};
+
+		void write_cast_options(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const rules::CastOptions& opts)
+		{
+			w.key(k);
+			w.begin_object();
+			write_fields<CastOptionsSchema>(w, opts, current_resume_schema_version);
+			w.end_object();
+		}
+		void read_cast_options(
+			const labrador::JsonValue& n,
+			const char* k,
+			rules::CastOptions& out,
+			int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<3, current_resume_schema_version, CastOptionsSchema>(
+				obj, version);
+			read_fields<CastOptionsSchema>(obj, out, version);
+		}
+
+		struct MatchCommandSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::MatchCommand, &rules::MatchCommand::command_seq, 3>{ "command_seq" },
+				Field<rules::MatchCommand, &rules::MatchCommand::turn_number, 3>{ "turn_number" },
+				Field<rules::MatchCommand, &rules::MatchCommand::phase, 3>{
+					"phase", FieldPresence::required, write_phase_field, read_phase_field },
+				Field<rules::MatchCommand, &rules::MatchCommand::kind, 3>{
+					"kind", FieldPresence::required, write_command_kind, read_command_kind },
+				Field<rules::MatchCommand, &rules::MatchCommand::player, 3>{ "player" },
+				Field<rules::MatchCommand, &rules::MatchCommand::zone_index, 3>{ "zone_index" },
+				Field<rules::MatchCommand, &rules::MatchCommand::permanent_id, 3>{ "permanent_id" },
+				Field<rules::MatchCommand, &rules::MatchCommand::secondary_permanent_id, 3>{ "secondary_permanent_id" },
+				Field<rules::MatchCommand, &rules::MatchCommand::ability_index, 3>{ "ability_index" },
+				Field<rules::MatchCommand, &rules::MatchCommand::cast_options, 3>{
+					"cast_options", FieldPresence::required, write_cast_options, read_cast_options },
+				Field<rules::MatchCommand, &rules::MatchCommand::target, 3>{
+					"target", FieldPresence::required, write_target, read_target },
+				Field<rules::MatchCommand, &rules::MatchCommand::attacker_ids, 3>{
+					"attacker_ids", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::blocks, 3>{
+					"blocks", FieldPresence::optional_omit_default, write_blocks_field, read_blocks_field },
+				Field<rules::MatchCommand, &rules::MatchCommand::ordered_blocker_ids, 3>{
+					"ordered_blocker_ids", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::mana_color, 3>{
+					"mana_color", FieldPresence::optional_omit_default,
+					write_opt_mana_color, read_opt_mana_color },
+				Field<rules::MatchCommand, &rules::MatchCommand::flag, 3>{ "flag" },
+				Field<rules::MatchCommand, &rules::MatchCommand::target_phase, 3>{
+					"target_phase", FieldPresence::required, write_phase_field, read_phase_field },
+				Field<rules::MatchCommand, &rules::MatchCommand::own_turn, 3>{ "own_turn" },
+				Field<rules::MatchCommand, &rules::MatchCommand::auto_pass_mode, 3>{
+					"auto_pass_mode", FieldPresence::required, write_auto_pass_mode, read_auto_pass_mode });
+		};
+
+		void write_command_log(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::MatchCommand>& log)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::MatchCommand& cmd : log)
+			{
+				w.begin_object();
+				write_fields<MatchCommandSchema>(w, cmd, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_command_log(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::MatchCommand>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_command_log_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<3, current_resume_schema_version, MatchCommandSchema>(
+					node, version);
+				rules::MatchCommand cmd;
+				read_fields<MatchCommandSchema>(node, cmd, version);
+				out.push_back(std::move(cmd));
+			}
+		}
+
+		struct PlayerStateSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PlayerState, &rules::PlayerState::life, 2>{ "life" },
+				Field<rules::PlayerState, &rules::PlayerState::library, 2>{ "library" },
+				Field<rules::PlayerState, &rules::PlayerState::hand, 2>{ "hand" },
+				Field<rules::PlayerState, &rules::PlayerState::graveyard, 2>{ "graveyard" },
+				Field<rules::PlayerState, &rules::PlayerState::graveyard_ids, 2>{
+					"graveyard_ids", FieldPresence::optional_omit_default },
+				Field<rules::PlayerState, &rules::PlayerState::exile, 2>{ "exile" },
+				Field<rules::PlayerState, &rules::PlayerState::mana_pool, 2>{
+					"mana_pool", FieldPresence::required, write_mana_pool, read_mana_pool },
+				Field<rules::PlayerState, &rules::PlayerState::lands_played_this_turn, 2>{ "lands_played_this_turn" },
+				Field<rules::PlayerState, &rules::PlayerState::lost_by_empty_draw, 2>{ "lost_by_empty_draw" },
+				Field<rules::PlayerState, &rules::PlayerState::mulligans_taken, 2>{ "mulligans_taken" },
+				Field<rules::PlayerState, &rules::PlayerState::mulligan_kept, 2>{ "mulligan_kept" },
+				Field<rules::PlayerState, &rules::PlayerState::bottom_cards_needed, 2>{ "bottom_cards_needed" },
+				Field<rules::PlayerState, &rules::PlayerState::manual_tapped_lands, 2>{ "manual_tapped_lands" },
+				Field<rules::PlayerState, &rules::PlayerState::manual_tapped_colors, 2>{ "manual_tapped_colors" },
+				Field<rules::PlayerState, &rules::PlayerState::phase_stops, 3>{
+					"phase_stops", FieldPresence::optional, write_phase_stops, read_phase_stops },
+				Field<rules::PlayerState, &rules::PlayerState::auto_pass_mode, 3>{
+					"auto_pass_mode", FieldPresence::optional, write_auto_pass_mode, read_auto_pass_mode },
+				Field<rules::PlayerState, &rules::PlayerState::manual_mana_taps, 3>{
+					"manual_mana_taps", FieldPresence::optional_omit_default,
+					write_manual_mana_taps, read_manual_mana_taps },
+				Field<rules::PlayerState, &rules::PlayerState::undo_stack, 3>{
+					"undo_stack", FieldPresence::optional_omit_default,
+					write_undo_stack, read_undo_stack });
+		};
+
+		void write_players(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::array<rules::PlayerState, 2>& players)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::PlayerState& player : players)
+			{
+				w.begin_object();
+				write_fields<PlayerStateSchema>(w, player, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_players(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::array<rules::PlayerState, 2>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			if (arr.size() != out.size())
+			{
+				throw std::runtime_error(
+					arr.where() + ": expected array of size 2, got " +
+					std::to_string(arr.size()) + ".");
+			}
+			for (std::size_t i = 0; i < out.size(); ++i)
+			{
+				const labrador::JsonValue pnode = arr.at(i);
+				reject_unknown_keys_for_version<2, current_resume_schema_version, PlayerStateSchema>(
+					pnode, version);
+				read_fields<PlayerStateSchema>(pnode, out[i], version);
+			}
+		}
+
+		void write_battlefield(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::Permanent>& battlefield)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::Permanent& perm : battlefield)
+			{
+				w.begin_object();
+				write_fields<PermanentSchema>(w, perm, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_battlefield(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::Permanent>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_battlefield_parse_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<2, current_resume_schema_version, PermanentSchema>(
+					node, version);
+				rules::Permanent perm;
+				read_fields<PermanentSchema>(node, perm, version);
+				out.push_back(std::move(perm));
+			}
+		}
+
+		void write_stack(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::StackItem>& stack)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::StackItem& item : stack)
+			{
+				w.begin_object();
+				write_fields<StackItemSchema>(w, item, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_stack(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::StackItem>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<2, current_resume_schema_version, StackItemSchema>(
+					node, version);
+				rules::StackItem item;
+				read_fields<StackItemSchema>(node, item, version);
+				out.push_back(std::move(item));
+			}
+		}
+
+		void write_pending_triggers(
+			labrador::JsonWriter& w,
+			std::string_view k,
+			const std::vector<rules::PendingTrigger>& triggers)
+		{
+			w.key(k);
+			w.begin_array();
+			for (const rules::PendingTrigger& trig : triggers)
+			{
+				w.begin_object();
+				write_fields<PendingTriggerSchema>(w, trig, current_resume_schema_version);
+				w.end_object();
+			}
+			w.end_array();
+		}
+		void read_pending_triggers(
+			const labrador::JsonValue& n,
+			const char* k,
+			std::vector<rules::PendingTrigger>& out,
+			int version)
+		{
+			const labrador::JsonValue arr = n.array(k);
+			require_element_limit(arr, arr.size(), k_max_array_items, k);
+			out.clear();
+			out.reserve(arr.size());
+			for (std::size_t i = 0; i < arr.size(); ++i)
+			{
+				const labrador::JsonValue node = arr.at(i);
+				reject_unknown_keys_for_version<2, current_resume_schema_version, PendingTriggerSchema>(
+					node, version);
+				rules::PendingTrigger trig;
+				read_fields<PendingTriggerSchema>(node, trig, version);
+				out.push_back(std::move(trig));
+			}
+		}
+
+		template <typename Schema, typename T>
+		void write_opt_object(labrador::JsonWriter& w, std::string_view k, const std::optional<T>& opt)
+		{
+			if (opt.has_value())
+			{
+				w.key(k);
+				w.begin_object();
+				write_fields<Schema>(w, *opt, current_resume_schema_version);
+				w.end_object();
+			}
+		}
+		template <typename Schema, typename T>
+		void read_opt_object(const labrador::JsonValue& n, const char* k, std::optional<T>& out, int version)
+		{
+			const labrador::JsonValue obj = n.object(k);
+			reject_unknown_keys_for_version<2, current_resume_schema_version, Schema>(obj, version);
+			T value;
+			read_fields<Schema>(obj, value, version);
+			out = std::move(value);
+		}
+
+		struct MatchStateSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::MatchState, &rules::MatchState::players, 2>{
+					"players", FieldPresence::required, write_players, read_players },
+				Field<rules::MatchState, &rules::MatchState::battlefield, 2>{
+					"battlefield", FieldPresence::required, write_battlefield, read_battlefield },
+				Field<rules::MatchState, &rules::MatchState::stack, 2>{
+					"stack", FieldPresence::required, write_stack, read_stack },
+				Field<rules::MatchState, &rules::MatchState::pending_triggers, 2>{
+					"pending_triggers", FieldPresence::required,
+					write_pending_triggers, read_pending_triggers },
+				Field<rules::MatchState, &rules::MatchState::pending_scry, 2>{
+					"pending_scry", FieldPresence::optional_omit_default,
+					write_opt_object<PendingScrySchema, rules::PendingScry>,
+					read_opt_object<PendingScrySchema, rules::PendingScry> },
+				Field<rules::MatchState, &rules::MatchState::pending_discard, 2>{
+					"pending_discard", FieldPresence::optional_omit_default,
+					write_opt_object<PendingDiscardSchema, rules::PendingDiscard>,
+					read_opt_object<PendingDiscardSchema, rules::PendingDiscard> },
+				Field<rules::MatchState, &rules::MatchState::pending_sacrifice, 2>{
+					"pending_sacrifice", FieldPresence::optional_omit_default,
+					write_opt_object<PendingSacrificeSchema, rules::PendingSacrifice>,
+					read_opt_object<PendingSacrificeSchema, rules::PendingSacrifice> },
+				Field<rules::MatchState, &rules::MatchState::pending_land_fetch, 2>{
+					"pending_land_fetch", FieldPresence::optional_omit_default,
+					write_opt_object<PendingLandFetchSchema, rules::PendingLandFetch>,
+					read_opt_object<PendingLandFetchSchema, rules::PendingLandFetch> },
+				Field<rules::MatchState, &rules::MatchState::combat, 2>{
+					"combat", FieldPresence::required, write_combat, read_combat },
+				Field<rules::MatchState, &rules::MatchState::active_player, 2>{ "active_player" },
+				Field<rules::MatchState, &rules::MatchState::priority_player, 2>{ "priority_player" },
+				Field<rules::MatchState, &rules::MatchState::consecutive_passes, 2>{ "consecutive_passes" },
+				Field<rules::MatchState, &rules::MatchState::starting_player, 2>{ "starting_player" },
+				Field<rules::MatchState, &rules::MatchState::turn_number, 2>{ "turn_number" },
+				Field<rules::MatchState, &rules::MatchState::phase, 2>{
+					"phase", FieldPresence::required, write_phase_field, read_phase_field },
+				Field<rules::MatchState, &rules::MatchState::winner, 2>{
+					"winner", FieldPresence::optional_omit_default },
+				Field<rules::MatchState, &rules::MatchState::is_draw, 2>{ "is_draw" },
+				Field<rules::MatchState, &rules::MatchState::rng_state, 2>{ "rng_state" },
+				Field<rules::MatchState, &rules::MatchState::next_instance_id, 2>{ "next_instance_id" },
+				Field<rules::MatchState, &rules::MatchState::next_stack_id, 2>{ "next_stack_id" },
+				Field<rules::MatchState, &rules::MatchState::triggers_queued_this_turn, 2>{ "triggers_queued_this_turn" },
+				Field<rules::MatchState, &rules::MatchState::max_creature_slots, 2>{ "max_creature_slots" },
+				Field<rules::MatchState, &rules::MatchState::max_support_slots, 2>{ "max_support_slots" },
+				Field<rules::MatchState, &rules::MatchState::modifier, 2>{
+					"modifier", FieldPresence::required, write_modifier_field, read_modifier_field },
+				Field<rules::MatchState, &rules::MatchState::total_damage_dealt, 2>{ "total_damage_dealt" },
+				Field<rules::MatchState, &rules::MatchState::total_spells_cast, 2>{ "total_spells_cast" },
+				Field<rules::MatchState, &rules::MatchState::total_creatures_summoned, 2>{ "total_creatures_summoned" },
+				Field<rules::MatchState, &rules::MatchState::total_cyclings, 2>{ "total_cyclings" },
+				Field<rules::MatchState, &rules::MatchState::total_flashbacks, 2>{ "total_flashbacks" },
+				Field<rules::MatchState, &rules::MatchState::total_saga_chapters, 2>{ "total_saga_chapters" },
+				Field<rules::MatchState, &rules::MatchState::action_log, 2>{ "action_log" },
+				Field<rules::MatchState, &rules::MatchState::initial_seed, 3>{
+					"initial_seed", FieldPresence::optional },
+				Field<rules::MatchState, &rules::MatchState::next_command_seq, 3>{
+					"next_command_seq", FieldPresence::optional },
+				Field<rules::MatchState, &rules::MatchState::record_commands, 3>{
+					"record_commands", FieldPresence::optional },
+				Field<rules::MatchState, &rules::MatchState::command_log, 3>{
+					"command_log", FieldPresence::optional_omit_default,
+					write_command_log, read_command_log });
+		};
+	}
+
+	void require_card(
+		const world::PackData& pack,
+		std::string_view card_id,
+		const std::string& field_path)
+	{
+		if (card_id.empty() || world::find_card(pack, card_id) == nullptr)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field '" + field_path + "' references unknown card_id '" +
+				std::string(card_id) + "' for pack '" + pack.id + "'.");
+		}
+	}
+
+	void require_optional_card(
+		const world::PackData& pack,
+		std::string_view card_id,
+		const std::string& field_path)
+	{
+		if (!card_id.empty())
+		{
+			require_card(pack, card_id, field_path);
+		}
+	}
+
+	void require_player_index(int player, std::string_view field_path)
+	{
+		if (player < 0 || player > 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field '" + std::string(field_path) +
+				"' has invalid player index " + std::to_string(player) + " (expected 0 or 1).");
+		}
+	}
+
+	void validate_card_list(
+		const world::PackData& pack,
+		const std::vector<std::string>& cards,
+		std::string_view field_prefix)
+	{
+		for (std::size_t i = 0; i < cards.size(); ++i)
+		{
+			require_card(
+				pack,
+				cards[i],
+				std::string(field_prefix) + "[" + std::to_string(i) + "]");
+		}
+	}
+
+	void write_block_assignments(
+		labrador::JsonWriter& writer,
+		std::string_view key_name,
+		const std::vector<rules::BlockAssignment>& blocks)
+	{
+		writer.key(key_name);
+		writer.begin_array();
+		for (const rules::BlockAssignment& block : blocks)
+		{
+			writer.begin_object();
+			write_fields<BlockAssignmentSchema>(writer, block, current_resume_schema_version);
+			writer.end_object();
+		}
+		writer.end_array();
+	}
+
+	std::vector<rules::BlockAssignment> read_block_assignments(
+		const labrador::JsonValue& node,
+		const char* key_name,
+		int version)
+	{
+		const labrador::JsonValue arr = node.array(key_name);
+		require_element_limit(arr, arr.size(), k_max_array_items, key_name);
+		std::vector<rules::BlockAssignment> blocks;
+		blocks.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			const labrador::JsonValue bnode = arr.at(i);
+			reject_unknown_keys_for_version<2, current_resume_schema_version, BlockAssignmentSchema>(
+				bnode, version);
+			rules::BlockAssignment block;
+			read_fields<BlockAssignmentSchema>(bnode, block, version);
+			blocks.push_back(block);
+		}
+		return blocks;
+	}
+
+	void write_match_state(
+		labrador::JsonWriter& writer,
+		const rules::MatchState& state)
+	{
+		writer.begin_object();
+		write_fields<MatchStateSchema>(writer, state, current_resume_schema_version);
+		writer.end_object();
+	}
+
+	rules::MatchState read_match_state(
+		const labrador::JsonValue& node,
+		int version)
+	{
+		reject_unknown_keys_for_version<2, current_resume_schema_version, MatchStateSchema>(
+			node, version);
+		rules::MatchState state;
+		read_fields<MatchStateSchema>(node, state, version);
+		return state;
+	}
+
+	void validate_match_state(
+		const rules::MatchState& state,
+		const world::PackData& pack)
+	{
+		require_player_index(state.active_player, "match_state.active_player");
+		require_player_index(state.priority_player, "match_state.priority_player");
+		require_player_index(state.starting_player, "match_state.starting_player");
+		if (state.winner.has_value())
+		{
+			require_player_index(*state.winner, "match_state.winner");
+		}
+		if (state.turn_number < 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.turn_number' must be >= 1 (got " +
+				std::to_string(state.turn_number) + ").");
+		}
+		if (state.max_creature_slots < 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.max_creature_slots' must be >= 1 (got " +
+				std::to_string(state.max_creature_slots) + ").");
+		}
+		if (state.max_support_slots < 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.max_support_slots' must be >= 1 (got " +
+				std::to_string(state.max_support_slots) + ").");
+		}
+		if (static_cast<int>(state.battlefield.size()) > rules::max_battlefield_permanents)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.battlefield' size " +
+				std::to_string(state.battlefield.size()) + " exceeds limit of " +
+				std::to_string(rules::max_battlefield_permanents) + ".");
+		}
+		if (!is_valid_duel_modifier(state.modifier))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.modifier' has invalid modifier value.");
+		}
+		if (state.next_command_seq < 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.next_command_seq' must be >= 1.");
+		}
+
+		int max_instance_id_used = 0;
+		int max_stack_id_used = 0;
+		auto validate_target = [](const rules::Target& t, const std::string& field)
+		{
+			switch (t.kind)
+			{
+			case rules::TargetKind::none:
+				break;
+			case rules::TargetKind::player:
+				if (t.id != 0 && t.id != 1)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + field + "' player id must be 0 or 1 (got " +
+						std::to_string(t.id) + ").");
+				}
+				break;
+			case rules::TargetKind::permanent:
+			case rules::TargetKind::stack_item:
+				if (t.id <= 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + field + "' id must be > 0 (got " +
+						std::to_string(t.id) + ").");
+				}
+				break;
+			case rules::TargetKind::graveyard_card:
+				if (t.id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + field + "' graveyard id must be >= 0 (got " +
+						std::to_string(t.id) + ").");
+				}
+				break;
+			}
+		};
+
+		for (std::size_t p = 0; p < state.players.size(); ++p)
+		{
+			const std::string prefix = "match_state.players[" + std::to_string(p) + "]";
+			const rules::PlayerState& player = state.players[p];
+			if (player.life < -10000 || player.life > 10000)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".life' is out of valid range (got " +
+					std::to_string(player.life) + ").");
+			}
+			if (player.lands_played_this_turn < 0 ||
+				player.mulligans_taken < 0 ||
+				player.bottom_cards_needed < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' has negative turn/mulligan counter.");
+			}
+			if (player.mana_pool.colorless < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".mana_pool.colorless' must be >= 0.");
+			}
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (player.mana_pool.colored[c] < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".mana_pool.colored[" +
+						std::to_string(c) + "]' must be >= 0.");
+				}
+			}
+			validate_card_list(pack, player.library, prefix + ".library");
+			validate_card_list(pack, player.hand, prefix + ".hand");
+			validate_card_list(pack, player.graveyard, prefix + ".graveyard");
+			validate_card_list(pack, player.exile, prefix + ".exile");
+			if (!player.graveyard_ids.empty())
+			{
+				if (player.graveyard_ids.size() != player.graveyard.size())
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix +
+						".graveyard_ids' length does not match graveyard length.");
+				}
+				std::set<int> gy_id_set;
+				for (std::size_t gi = 0; gi < player.graveyard_ids.size(); ++gi)
+				{
+					const int gid = player.graveyard_ids[gi];
+					if (gid <= 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + prefix + ".graveyard_ids[" +
+							std::to_string(gi) + "]' must be > 0.");
+					}
+					if (!gy_id_set.insert(gid).second)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + prefix + ".graveyard_ids[" +
+							std::to_string(gi) + "]' duplicates id " + std::to_string(gid) + ".");
+					}
+					max_instance_id_used = std::max(max_instance_id_used, gid);
+				}
+			}
+			if (player.undo_stack.size() > rules::max_undo_stack_entries)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".undo_stack' exceeds max_undo_stack_entries.");
+			}
+			for (std::size_t ui = 0; ui < player.undo_stack.size(); ++ui)
+			{
+				const rules::UndoAction& act = player.undo_stack[ui];
+				const std::string uprefix = prefix + ".undo_stack[" + std::to_string(ui) + "]";
+				require_player_index(act.priority_player, uprefix + ".priority_player");
+				require_optional_card(pack, act.card_id, uprefix + ".card_id");
+			}
+			for (std::size_t ti = 0; ti < player.manual_mana_taps.size(); ++ti)
+			{
+				if (player.manual_mana_taps[ti].permanent_id < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + prefix + ".manual_mana_taps[" +
+						std::to_string(ti) + "].permanent_id' must be >= 0.");
+				}
+			}
+		}
+
+		std::set<int> perm_ids;
+		for (std::size_t i = 0; i < state.battlefield.size(); ++i)
+		{
+			const std::string prefix = "match_state.battlefield[" + std::to_string(i) + "]";
+			const rules::Permanent& perm = state.battlefield[i];
+			require_player_index(perm.controller, prefix + ".controller");
+			require_card(pack, perm.card_id, prefix + ".card_id");
+			if (perm.instance_id <= 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".instance_id' must be > 0 (got " +
+					std::to_string(perm.instance_id) + ").");
+			}
+			if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' has negative damage or counter value.");
+			}
+			if (!perm_ids.insert(perm.instance_id).second)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".instance_id' duplicates instance_id " +
+					std::to_string(perm.instance_id) + ".");
+			}
+			max_instance_id_used = std::max(max_instance_id_used, perm.instance_id);
+		}
+		if (state.next_instance_id <= max_instance_id_used)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.next_instance_id' (" +
+				std::to_string(state.next_instance_id) + ") must be > max used id (" +
+				std::to_string(max_instance_id_used) + ").");
+		}
+
+		for (std::size_t i = 0; i < state.battlefield.size(); ++i)
+		{
+			const rules::Permanent& perm = state.battlefield[i];
+			if (perm.attached_to != 0 &&
+				(perm.attached_to == perm.instance_id || !perm_ids.contains(perm.attached_to)))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.battlefield[" + std::to_string(i) +
+					"].attached_to' references invalid permanent id " +
+					std::to_string(perm.attached_to) + ".");
+			}
+		}
+
+		const rules::CardCatalog catalog(pack.cards);
+		for (int p = 0; p < 2; ++p)
+		{
+			const int creature_slots = rules::occupied_creature_slots(state, catalog, p);
+			if (creature_slots > state.max_creature_slots)
+			{
+				throw std::runtime_error(
+					"Resume snapshot player " + std::to_string(p) + " occupies " +
+					std::to_string(creature_slots) + " creature slots (limit " +
+					std::to_string(state.max_creature_slots) + ").");
+			}
+			const int support_slots = rules::occupied_support_slots(state, catalog, p);
+			if (support_slots > state.max_support_slots)
+			{
+				throw std::runtime_error(
+					"Resume snapshot player " + std::to_string(p) + " occupies " +
+					std::to_string(support_slots) + " support slots (limit " +
+					std::to_string(state.max_support_slots) + ").");
+			}
+		}
+
+		std::set<int> attacker_ids;
+		for (std::size_t i = 0; i < state.combat.attackers.size(); ++i)
+		{
+			const int id = state.combat.attackers[i];
+			const rules::Permanent* atk = rules::find_permanent(state, id);
+			if (atk == nullptr)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+					"]' references unknown permanent id " + std::to_string(id) + ".");
+			}
+			if (atk->controller != state.active_player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+					"]' references permanent not controlled by active player.");
+			}
+			if (!attacker_ids.insert(id).second)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.attackers[" + std::to_string(i) +
+					"]' duplicates permanent id " + std::to_string(id) + ".");
+			}
+		}
+		for (std::size_t i = 0; i < state.combat.blocked_attackers.size(); ++i)
+		{
+			const int id = state.combat.blocked_attackers[i];
+			if (!perm_ids.contains(id) || !attacker_ids.contains(id))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.blocked_attackers[" +
+					std::to_string(i) + "]' references non-attacker permanent id " +
+					std::to_string(id) + ".");
+			}
+		}
+		std::set<int> unordered_ids;
+		for (std::size_t i = 0; i < state.combat.unordered_attackers.size(); ++i)
+		{
+			const int id = state.combat.unordered_attackers[i];
+			if (!perm_ids.contains(id) || !attacker_ids.contains(id))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.unordered_attackers[" +
+					std::to_string(i) + "]' references non-attacker permanent id " +
+					std::to_string(id) + ".");
+			}
+			if (!unordered_ids.insert(id).second)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.unordered_attackers[" +
+					std::to_string(i) + "]' duplicates permanent id " + std::to_string(id) + ".");
+			}
+		}
+		for (std::size_t i = 0; i < state.combat.dealt_first_strike.size(); ++i)
+		{
+			const int id = state.combat.dealt_first_strike[i];
+			if (!perm_ids.contains(id))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.dealt_first_strike[" +
+					std::to_string(i) + "]' references unknown permanent id " +
+					std::to_string(id) + ".");
+			}
+		}
+		std::set<int> blocker_ids;
+		for (std::size_t i = 0; i < state.combat.blocks.size(); ++i)
+		{
+			const rules::BlockAssignment& block = state.combat.blocks[i];
+			const std::string prefix = "match_state.combat.blocks[" + std::to_string(i) + "]";
+			const rules::Permanent* blk = rules::find_permanent(state, block.blocker_id);
+			if (blk == nullptr)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".blocker_id' references unknown permanent id " +
+					std::to_string(block.blocker_id) + ".");
+			}
+			if (blk->controller != 1 - state.active_player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".blocker_id' references permanent not controlled by defending player.");
+			}
+			if (!blocker_ids.insert(block.blocker_id).second)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".blocker_id' duplicates blocker id " +
+					std::to_string(block.blocker_id) + ".");
+			}
+			if (!perm_ids.contains(block.attacker_id) || !attacker_ids.contains(block.attacker_id))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".attacker_id' references non-attacker permanent id " +
+					std::to_string(block.attacker_id) + ".");
+			}
+			if (block.blocker_id == block.attacker_id)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' references the same permanent " +
+					std::to_string(block.blocker_id) + " as blocker and attacker.");
+			}
+		}
+
+		std::set<int> stack_ids;
+		for (std::size_t i = 0; i < state.stack.size(); ++i)
+		{
+			const std::string prefix = "match_state.stack[" + std::to_string(i) + "]";
+			const rules::StackItem& item = state.stack[i];
+			require_player_index(item.controller, prefix + ".controller");
+			if (item.stack_id <= 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".stack_id' must be > 0 (got " +
+					std::to_string(item.stack_id) + ").");
+			}
+			if (item.source_permanent_id < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+			}
+			if (!stack_ids.insert(item.stack_id).second)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".stack_id' duplicates stack_id " +
+					std::to_string(item.stack_id) + ".");
+			}
+			max_stack_id_used = std::max(max_stack_id_used, item.stack_id);
+			validate_target(item.target, prefix + ".target");
+			validate_target(item.secondary_target, prefix + ".secondary_target");
+			require_optional_card(pack, item.card_id, prefix + ".card_id");
+			require_optional_card(pack, item.target_card_id, prefix + ".target_card_id");
+			require_optional_card(
+				pack, item.trigger_effect.token_card_id, prefix + ".trigger_effect.token_card_id");
+			for (std::size_t j = 0; j < item.extra_effects.size(); ++j)
+			{
+				require_optional_card(
+					pack,
+					item.extra_effects[j].token_card_id,
+					prefix + ".extra_effects[" + std::to_string(j) + "].token_card_id");
+			}
+		}
+		if (state.next_stack_id <= max_stack_id_used)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.next_stack_id' (" +
+				std::to_string(state.next_stack_id) + ") must be > max used stack_id (" +
+				std::to_string(max_stack_id_used) + ").");
+		}
+
+		for (std::size_t i = 0; i < state.pending_triggers.size(); ++i)
+		{
+			const std::string prefix = "match_state.pending_triggers[" + std::to_string(i) + "]";
+			const rules::PendingTrigger& trig = state.pending_triggers[i];
+			require_player_index(trig.controller, prefix + ".controller");
+			if (trig.source_permanent_id < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+			}
+			require_optional_card(pack, trig.source_card_id, prefix + ".source_card_id");
+			require_optional_card(pack, trig.effect.token_card_id, prefix + ".effect.token_card_id");
+			for (std::size_t j = 0; j < trig.extra_effects.size(); ++j)
+			{
+				require_optional_card(
+					pack,
+					trig.extra_effects[j].token_card_id,
+					prefix + ".extra_effects[" + std::to_string(j) + "].token_card_id");
+			}
+		}
+
+		if (state.pending_scry.has_value())
+		{
+			const rules::PendingScry& scry = *state.pending_scry;
+			require_player_index(scry.player, "match_state.pending_scry.player");
+			if (scry.after_source_permanent_id < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_scry.after_source_permanent_id' must be >= 0.");
+			}
+			validate_target(scry.after_target, "match_state.pending_scry.after_target");
+			validate_target(scry.after_secondary_target, "match_state.pending_scry.after_secondary_target");
+			validate_card_list(pack, scry.cards, "match_state.pending_scry.cards");
+			require_optional_card(
+				pack, scry.after_target_card_id, "match_state.pending_scry.after_target_card_id");
+			for (std::size_t j = 0; j < scry.after_effects.size(); ++j)
+			{
+				require_optional_card(
+					pack,
+					scry.after_effects[j].token_card_id,
+					"match_state.pending_scry.after_effects[" + std::to_string(j) +
+						"].token_card_id");
+			}
+		}
+
+		if (state.pending_discard.has_value())
+		{
+			require_player_index(
+				state.pending_discard->player, "match_state.pending_discard.player");
+			if (state.pending_discard->remaining <= 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_discard.remaining' must be > 0 (got " +
+					std::to_string(state.pending_discard->remaining) + ").");
+			}
+		}
+
+		if (state.pending_sacrifice.has_value())
+		{
+			require_player_index(
+				state.pending_sacrifice->player, "match_state.pending_sacrifice.player");
+			if (state.pending_sacrifice->remaining <= 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_sacrifice.remaining' must be > 0 (got " +
+					std::to_string(state.pending_sacrifice->remaining) + ").");
+			}
+		}
+
+		if (state.pending_land_fetch.has_value())
+		{
+			const rules::PendingLandFetch& fetch = *state.pending_land_fetch;
+			require_player_index(fetch.player, "match_state.pending_land_fetch.player");
+			if (fetch.after_source_permanent_id < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_land_fetch.after_source_permanent_id' must be >= 0.");
+			}
+			validate_target(fetch.after_target, "match_state.pending_land_fetch.after_target");
+			validate_target(fetch.after_secondary_target, "match_state.pending_land_fetch.after_secondary_target");
+			require_optional_card(
+				pack, fetch.after_target_card_id, "match_state.pending_land_fetch.after_target_card_id");
+			for (std::size_t j = 0; j < fetch.after_effects.size(); ++j)
+			{
+				require_optional_card(
+					pack,
+					fetch.after_effects[j].token_card_id,
+					"match_state.pending_land_fetch.after_effects[" + std::to_string(j) +
+						"].token_card_id");
+			}
+			if (fetch.available_colors.empty())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_land_fetch.available_colors' must not be empty.");
+			}
+			const auto& lib =
+				state.players[static_cast<std::size_t>(fetch.player)].library;
+			for (const rules::ManaColor color : fetch.available_colors)
+			{
+				bool has_match = false;
+				for (const std::string& cid : lib)
+				{
+					const rules::CardDef* def = world::find_card(pack, cid);
+					if (def != nullptr &&
+						def->type == rules::CardType::land &&
+						!def->enters_tapped &&
+						!rules::card_has_subtype(*def, "Nonbasic") &&
+						rules::card_mana_colors(*def).size() == 1 &&
+						rules::card_produces_color(*def, color))
+					{
+						has_match = true;
+						break;
+					}
+				}
+				if (!has_match)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'match_state.pending_land_fetch.available_colors' lists color '" +
+						std::string(1, rules::to_char(color)) +
+						"' with no matching basic land in player library.");
+				}
+			}
+		}
+
+		for (std::size_t ci = 0; ci < state.command_log.size(); ++ci)
+		{
+			const rules::MatchCommand& cmd = state.command_log[ci];
+			const std::string cprefix = "match_state.command_log[" + std::to_string(ci) + "]";
+			require_player_index(cmd.player, cprefix + ".player");
+			validate_target(cmd.target, cprefix + ".target");
+			validate_target(cmd.cast_options.target, cprefix + ".cast_options.target");
+			validate_target(cmd.cast_options.secondary_target, cprefix + ".cast_options.secondary_target");
+		}
+	}
+}

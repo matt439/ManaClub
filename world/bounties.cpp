@@ -97,6 +97,13 @@ namespace manaclub::world
 			return std::find(kinds.begin(), kinds.end(), kind) != kinds.end();
 		}
 
+		bool contains_template_id(
+			const std::vector<std::string>& ids,
+			std::string_view id) noexcept
+		{
+			return !id.empty() && std::find(ids.begin(), ids.end(), id) != ids.end();
+		}
+
 		std::string make_bounty_id(BountyKind kind, int target_value, std::uint64_t& rotation_seed)
 		{
 			const std::uint64_t token = splitmix64_next(rotation_seed) & 0xFFFFFFFFULL;
@@ -104,56 +111,167 @@ namespace manaclub::world
 				+ std::to_string(target_value) + "_" + std::to_string(token);
 		}
 
+		struct ResolvedBountyChoice
+		{
+			BountyKind kind = BountyKind::win_duels;
+			int target_value = 1;
+			int reward_currency = 40;
+			std::string label;
+			std::string template_id;
+			std::optional<ProgressionPredicate> predicate{};
+		};
+
 		ActiveBounty roll_bounty(
 			const std::vector<BountyKind>& excluded_kinds,
-			std::uint64_t& rotation_seed)
+			const std::vector<std::string>& excluded_template_ids,
+			std::uint64_t& rotation_seed,
+			const std::vector<BountyTemplateDef>& extra_templates)
 		{
-			std::vector<BountyKind> available_kinds;
-			available_kinds.reserve(k_all_bounty_kinds.size());
-			for (const BountyKind kind : k_all_bounty_kinds)
-			{
-				if (!contains_kind(excluded_kinds, kind))
-				{
-					available_kinds.push_back(kind);
-				}
-			}
+			std::vector<ResolvedBountyChoice> pool;
+			pool.reserve(k_bounty_templates.size() + extra_templates.size());
 
-			BountyKind chosen_kind = BountyKind::win_duels;
-			if (!available_kinds.empty())
-			{
-				const std::size_t idx = static_cast<std::size_t>(
-					splitmix64_next(rotation_seed) % available_kinds.size());
-				chosen_kind = available_kinds[idx];
-			}
-
-			std::vector<BountyTemplate> matching;
 			for (const BountyTemplate& tpl : k_bounty_templates)
 			{
-				if (tpl.kind == chosen_kind)
+				if (contains_kind(excluded_kinds, tpl.kind))
 				{
-					matching.push_back(tpl);
+					continue;
 				}
+				ResolvedBountyChoice choice;
+				choice.kind = tpl.kind;
+				choice.target_value = tpl.target_value;
+				choice.reward_currency = tpl.reward_currency;
+				pool.push_back(std::move(choice));
 			}
 
-			const BountyTemplate chosen = matching.empty()
-				? BountyTemplate{ chosen_kind, 1, 40 }
-				: matching[static_cast<std::size_t>(
-					splitmix64_next(rotation_seed) % matching.size())];
+			for (const BountyTemplateDef& tpl : extra_templates)
+			{
+				if (!is_valid_bounty_kind(tpl.kind) ||
+					contains_template_id(excluded_template_ids, tpl.id))
+				{
+					continue;
+				}
+				if (!tpl.predicate.has_value() && contains_kind(excluded_kinds, tpl.kind))
+				{
+					continue;
+				}
+				ResolvedBountyChoice choice;
+				choice.kind = tpl.kind;
+				choice.target_value = std::clamp(tpl.target_value, 1, k_max_bounty_target);
+				choice.reward_currency = std::clamp(tpl.reward_currency, 0, k_max_bounty_reward);
+				choice.label = tpl.label;
+				choice.template_id = tpl.id;
+				choice.predicate = tpl.predicate;
+				pool.push_back(std::move(choice));
+			}
 
-			ActiveBounty result;
-			result.kind = chosen.kind;
-			result.target_value = chosen.target_value;
-			result.reward_currency = chosen.reward_currency;
-			result.progress = 0;
-			result.completed = false;
-			result.label = bounty_label(result.kind, result.target_value);
-			result.id = make_bounty_id(result.kind, result.target_value, rotation_seed);
-			return result;
+			// Group distinct kinds (plus predicate pack templates) to keep uniform odds per kind.
+			if (!pool.empty())
+			{
+				std::vector<BountyKind> available_kinds;
+				for (const ResolvedBountyChoice& c : pool)
+				{
+					if (!c.predicate.has_value() && !contains_kind(available_kinds, c.kind))
+					{
+						available_kinds.push_back(c.kind);
+					}
+				}
+				std::vector<std::size_t> predicate_indices;
+				for (std::size_t i = 0; i < pool.size(); ++i)
+				{
+					if (pool[i].predicate.has_value())
+					{
+						predicate_indices.push_back(i);
+					}
+				}
+				const std::size_t total_buckets = available_kinds.size() + predicate_indices.size();
+				const std::size_t bucket = static_cast<std::size_t>(
+					splitmix64_next(rotation_seed) % total_buckets);
+
+				ResolvedBountyChoice chosen;
+				if (bucket < available_kinds.size())
+				{
+					const BountyKind chosen_kind = available_kinds[bucket];
+					std::vector<std::size_t> matching;
+					for (std::size_t i = 0; i < pool.size(); ++i)
+					{
+						if (!pool[i].predicate.has_value() && pool[i].kind == chosen_kind)
+						{
+							matching.push_back(i);
+						}
+					}
+					chosen = pool[matching[static_cast<std::size_t>(
+						splitmix64_next(rotation_seed) % matching.size())]];
+				}
+				else
+				{
+					chosen = pool[predicate_indices[bucket - available_kinds.size()]];
+				}
+
+				ActiveBounty result;
+				result.kind = chosen.kind;
+				result.target_value = chosen.target_value;
+				result.reward_currency = chosen.reward_currency;
+				result.progress = 0;
+				result.completed = false;
+				result.label = chosen.label.empty()
+					? bounty_label(result.kind, result.target_value)
+					: chosen.label;
+				result.template_id = std::move(chosen.template_id);
+				result.predicate = std::move(chosen.predicate);
+				result.id = make_bounty_id(result.kind, result.target_value, rotation_seed);
+				return result;
+			}
+
+			ActiveBounty fallback;
+			fallback.kind = BountyKind::win_duels;
+			fallback.target_value = 1;
+			fallback.reward_currency = 40;
+			fallback.label = bounty_label(fallback.kind, fallback.target_value);
+			fallback.id = make_bounty_id(fallback.kind, fallback.target_value, rotation_seed);
+			return fallback;
 		}
 
-		int bounty_progress_delta(BountyKind kind, const BountyMatchReport& report) noexcept
+		AchievementEvalContext report_to_eval_context(const BountyMatchReport& report)
 		{
-			switch (kind)
+			AchievementEvalContext ctx;
+			ctx.has_duel_report = true;
+			ctx.won_last_duel = report.won;
+			ctx.last_final_life = report.final_player_life;
+			ctx.last_mono_color = report.mono_color_deck;
+			ctx.last_spells_cast = report.spells_cast;
+			ctx.last_creatures_summoned = report.creatures_summoned;
+			ctx.last_damage_dealt = report.damage_dealt;
+			ctx.last_cyclings = report.cyclings;
+			ctx.last_flashbacks = report.flashbacks;
+			ctx.last_saga_chapters = report.saga_chapters;
+			ctx.last_modifier = report.modifier;
+			ctx.last_deck_colors = report.deck_colors;
+			ctx.last_deck_subtypes = report.deck_subtypes;
+			ctx.last_club_id = report.club_id;
+			ctx.last_npc_id = report.npc_id;
+			ctx.last_puzzle_id = report.puzzle_id;
+			ctx.last_is_puzzle = report.is_puzzle;
+			ctx.last_is_skirmish = report.is_skirmish;
+			ctx.last_is_cup = report.is_cup;
+			ctx.last_is_limited = report.is_limited;
+			ctx.last_is_rematch = report.is_rematch;
+			ctx.defeated_npc_ids = report.defeated_npc_ids;
+			ctx.earned_badge_club_ids = report.earned_badge_club_ids;
+			ctx.solved_puzzle_ids = report.solved_puzzle_ids;
+			return ctx;
+		}
+
+		int bounty_progress_delta(
+			const ActiveBounty& bounty,
+			const BountyMatchReport& report)
+		{
+			if (bounty.predicate.has_value())
+			{
+				const AchievementEvalContext ctx = report_to_eval_context(report);
+				return std::max(0, evaluate_predicate_value(*bounty.predicate, ctx));
+			}
+
+			switch (bounty.kind)
 			{
 			case BountyKind::win_duels:
 				return report.won ? 1 : 0;
@@ -193,9 +311,26 @@ namespace manaclub::world
 			kinds.reserve(active.size());
 			for (const ActiveBounty& bounty : active)
 			{
-				kinds.push_back(bounty.kind);
+				if (!bounty.predicate.has_value())
+				{
+					kinds.push_back(bounty.kind);
+				}
 			}
 			return kinds;
+		}
+
+		std::vector<std::string> collect_template_ids(const std::vector<ActiveBounty>& active)
+		{
+			std::vector<std::string> ids;
+			ids.reserve(active.size());
+			for (const ActiveBounty& bounty : active)
+			{
+				if (!bounty.template_id.empty())
+				{
+					ids.push_back(bounty.template_id);
+				}
+			}
+			return ids;
 		}
 	}
 
@@ -356,13 +491,18 @@ namespace manaclub::world
 		return count;
 	}
 
-	void ensure_active_bounties(std::vector<ActiveBounty>& active, std::uint64_t& rotation_seed)
+	void ensure_active_bounties(
+		std::vector<ActiveBounty>& active,
+		std::uint64_t& rotation_seed,
+		const std::vector<BountyTemplateDef>& extra_templates)
 	{
 		std::vector<ActiveBounty> cleaned;
 		cleaned.reserve(active_bounty_count);
 
 		std::vector<BountyKind> used_kinds;
 		used_kinds.reserve(active_bounty_count);
+		std::vector<std::string> used_template_ids;
+		used_template_ids.reserve(active_bounty_count);
 
 		for (ActiveBounty bounty : active)
 		{
@@ -374,7 +514,14 @@ namespace manaclub::world
 			{
 				continue;
 			}
-			if (contains_kind(used_kinds, bounty.kind))
+			if (bounty.predicate.has_value())
+			{
+				if (contains_template_id(used_template_ids, bounty.template_id))
+				{
+					continue;
+				}
+			}
+			else if (contains_kind(used_kinds, bounty.kind))
 			{
 				continue;
 			}
@@ -397,14 +544,29 @@ namespace manaclub::world
 			{
 				bounty.id = make_bounty_id(bounty.kind, bounty.target_value, rotation_seed);
 			}
-			used_kinds.push_back(bounty.kind);
+			if (!bounty.predicate.has_value())
+			{
+				used_kinds.push_back(bounty.kind);
+			}
+			if (!bounty.template_id.empty())
+			{
+				used_template_ids.push_back(bounty.template_id);
+			}
 			cleaned.push_back(std::move(bounty));
 		}
 
 		while (cleaned.size() < active_bounty_count)
 		{
-			ActiveBounty next = roll_bounty(used_kinds, rotation_seed);
-			used_kinds.push_back(next.kind);
+			ActiveBounty next = roll_bounty(
+				used_kinds, used_template_ids, rotation_seed, extra_templates);
+			if (!next.predicate.has_value())
+			{
+				used_kinds.push_back(next.kind);
+			}
+			if (!next.template_id.empty())
+			{
+				used_template_ids.push_back(next.template_id);
+			}
 			cleaned.push_back(std::move(next));
 		}
 
@@ -415,9 +577,10 @@ namespace manaclub::world
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
 		bool& reroll_available,
-		const BountyMatchReport& report)
+		const BountyMatchReport& report,
+		const std::vector<BountyTemplateDef>& extra_templates)
 	{
-		ensure_active_bounties(active, rotation_seed);
+		ensure_active_bounties(active, rotation_seed, extra_templates);
 
 		BountyUpdateResult result;
 
@@ -429,7 +592,7 @@ namespace manaclub::world
 				continue;
 			}
 
-			const int delta = bounty_progress_delta(bounty.kind, report);
+			const int delta = bounty_progress_delta(bounty, report);
 			if (delta > 0)
 			{
 				const int remaining = std::max(0, bounty.target_value - bounty.progress);
@@ -457,10 +620,11 @@ namespace manaclub::world
 		std::vector<ActiveBounty>& active,
 		std::size_t slot_index,
 		std::uint64_t& rotation_seed,
-		int& bounty_streak)
+		int& bounty_streak,
+		const std::vector<BountyTemplateDef>& extra_templates)
 	{
 		BountyClaimResult result;
-		ensure_active_bounties(active, rotation_seed);
+		ensure_active_bounties(active, rotation_seed, extra_templates);
 		if (slot_index >= active.size())
 		{
 			return result;
@@ -490,20 +654,23 @@ namespace manaclub::world
 			result.hit_milestone = ((bounty_streak - 1) % 10) + 1;
 		}
 
-		// Exclude all active kinds (including the just-claimed slot) so the
+		// Exclude all active kinds/templates (including the just-claimed slot) so the
 		// replacement is distinct from both neighbors and the prior slot.
-		const std::vector<BountyKind> excluded = collect_kinds(active);
-		active[slot_index] = roll_bounty(excluded, rotation_seed);
+		const std::vector<BountyKind> excluded_kinds = collect_kinds(active);
+		const std::vector<std::string> excluded_templates = collect_template_ids(active);
+		active[slot_index] = roll_bounty(
+			excluded_kinds, excluded_templates, rotation_seed, extra_templates);
 		return result;
 	}
 
 	BountyClaimResult claim_completed_bounties(
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
-		int& bounty_streak)
+		int& bounty_streak,
+		const std::vector<BountyTemplateDef>& extra_templates)
 	{
 		BountyClaimResult combined;
-		ensure_active_bounties(active, rotation_seed);
+		ensure_active_bounties(active, rotation_seed, extra_templates);
 
 		for (std::size_t i = 0; i < active.size(); ++i)
 		{
@@ -512,7 +679,8 @@ namespace manaclub::world
 			{
 				continue;
 			}
-			const BountyClaimResult single = claim_bounty(active, i, rotation_seed, bounty_streak);
+			const BountyClaimResult single = claim_bounty(
+				active, i, rotation_seed, bounty_streak, extra_templates);
 			if (!single.claimed)
 			{
 				continue;
@@ -539,13 +707,14 @@ namespace manaclub::world
 		std::vector<ActiveBounty>& active,
 		std::size_t slot_index,
 		std::uint64_t& rotation_seed,
-		bool& reroll_available)
+		bool& reroll_available,
+		const std::vector<BountyTemplateDef>& extra_templates)
 	{
 		if (!reroll_available)
 		{
 			return false;
 		}
-		ensure_active_bounties(active, rotation_seed);
+		ensure_active_bounties(active, rotation_seed, extra_templates);
 		if (slot_index >= active.size())
 		{
 			return false;
@@ -557,8 +726,10 @@ namespace manaclub::world
 			return false;
 		}
 
-		const std::vector<BountyKind> excluded = collect_kinds(active);
-		active[slot_index] = roll_bounty(excluded, rotation_seed);
+		const std::vector<BountyKind> excluded_kinds = collect_kinds(active);
+		const std::vector<std::string> excluded_templates = collect_template_ids(active);
+		active[slot_index] = roll_bounty(
+			excluded_kinds, excluded_templates, rotation_seed, extra_templates);
 		reroll_available = false;
 		return true;
 	}

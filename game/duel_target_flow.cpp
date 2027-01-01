@@ -101,11 +101,15 @@ namespace manaclub::game
 	TargetFlowResult DuelTargetFlow::cancel(std::string_view toast_msg)
 	{
 		const bool had_counter = this->state_.counter_target_mode;
+		const bool had_gy = this->state_.graveyard_target_mode;
+		const bool had_sup = this->state_.support_target_mode;
 		this->state_ = {};
 		TargetFlowResult res;
 		res.status = TargetFlowStatus::cancelled;
 		res.toast = std::string(toast_msg);
 		res.close_stack_popup = had_counter;
+		res.close_graveyard_modal = had_gy;
+		res.close_support_modal = had_sup;
 		return res;
 	}
 
@@ -285,6 +289,14 @@ namespace manaclub::game
 			if (this->state_.counter_target_mode)
 			{
 				return TargetPromptInfo{ "Tap a spell to counter", false, true };
+			}
+			if (this->state_.graveyard_target_mode)
+			{
+				return TargetPromptInfo{ "Tap card in graveyard", false, true };
+			}
+			if (this->state_.support_target_mode)
+			{
+				return TargetPromptInfo{ "Tap support to destroy", false, true };
 			}
 			const rules::CardDef* def = this->active_card_def(match, catalog, player);
 			if (def != nullptr)
@@ -708,6 +720,8 @@ namespace manaclub::game
 		this->state_.awaiting_discard_hand = false;
 		this->state_.awaiting_target = false;
 		this->state_.counter_target_mode = false;
+		this->state_.graveyard_target_mode = false;
+		this->state_.support_target_mode = false;
 
 		// Step 1: Modal ("Choose One") picker.
 		if (!def->modal_options.empty() && this->state_.chosen_mode < 0)
@@ -823,29 +837,13 @@ namespace manaclub::game
 				{
 					return this->cancel("No legal card in graveyard");
 				}
-				const auto& gy = match.players[static_cast<std::size_t>(player)].graveyard;
-				rules::Target best = legal.back();
-				int best_mv = -1;
-				for (const rules::Target& t : legal)
-				{
-					if (t.kind == rules::TargetKind::graveyard_card)
-					{
-						const std::optional<std::size_t> gy_idx =
-							rules::find_graveyard_target_index(match, player, t.id);
-						if (!gy_idx.has_value() || *gy_idx >= gy.size())
-						{
-							continue;
-						}
-						const rules::CardDef* gdef = catalog.find(gy[*gy_idx]);
-						const int mv = gdef != nullptr ? gdef->cost.total() : 0;
-						if (mv >= best_mv)
-						{
-							best_mv = mv;
-							best = t;
-						}
-					}
-				}
-				this->state_.primary_target = best;
+				this->state_.awaiting_target = true;
+				this->state_.graveyard_target_mode = true;
+				TargetFlowResult res;
+				res.status = TargetFlowStatus::open_graveyard_picker;
+				res.toast = "Tap a card in graveyard";
+				res.toast_duration = 3.0f;
+				return res;
 			}
 			else if (primary_eff->kind == rules::EffectKind::destroy_support)
 			{
@@ -856,17 +854,13 @@ namespace manaclub::game
 				{
 					return this->cancel("No target support");
 				}
-				rules::Target best = legal.front();
-				for (const rules::Target& t : legal)
-				{
-					const rules::Permanent* p = rules::find_permanent(match, t.id);
-					if (p != nullptr && p->controller != player)
-					{
-						best = t;
-						break;
-					}
-				}
-				this->state_.primary_target = best;
+				this->state_.awaiting_target = true;
+				this->state_.support_target_mode = true;
+				TargetFlowResult res;
+				res.status = TargetFlowStatus::open_support_picker;
+				res.toast = "Tap a support to destroy";
+				res.toast_duration = 3.0f;
+				return res;
 			}
 			else if (def->modal_options.empty() && rules::spell_requires_secondary_target(*def))
 			{
@@ -1488,6 +1482,8 @@ namespace manaclub::game
 
 		if (ok)
 		{
+			const bool had_gy = this->state_.graveyard_target_mode;
+			const bool had_sup = this->state_.support_target_mode;
 			const int flash_id =
 				(opts.secondary_target.kind == rules::TargetKind::permanent)
 					? opts.secondary_target.id
@@ -1502,6 +1498,8 @@ namespace manaclub::game
 			res.checkpoint_needed = true;
 			res.clear_hand_selection = true;
 			res.close_stack_popup = true;
+			res.close_graveyard_modal = had_gy;
+			res.close_support_modal = had_sup;
 			return res;
 		}
 

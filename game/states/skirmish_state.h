@@ -49,6 +49,7 @@ namespace manaclub::game
 			std::size_t slot_index = 0;
 			std::string name;
 			int card_count = 0;
+			int sideboard_count = 0;
 			bool valid = false;
 			std::string error;
 		};
@@ -56,6 +57,7 @@ namespace manaclub::game
 		void refresh_view();
 		void rebuild_opponents();
 		void refresh_validation();
+		void step_player_slot(int delta);
 		void cycle_opponent(int delta);
 		void cycle_modifier(int delta);
 		void cycle_ai_tier(int delta);
@@ -77,12 +79,14 @@ namespace manaclub::game
 		std::vector<NpcOpponentEntry> npc_opponents_;
 		std::size_t custom_deck_index_ = 0;
 		std::size_t npc_index_ = 0;
+		std::size_t player_slot_ = 0;
 
 		rules::AiDifficulty ai_tier_ = rules::AiDifficulty::veteran;
 		rules::DuelModifier modifier_ = rules::DuelModifier::none;
 
 		std::string active_deck_name_;
 		int active_deck_card_count_ = 0;
+		int active_deck_sideboard_count_ = 0;
 		bool can_launch_ = false;
 		bool legality_is_error_ = false;
 		std::string legality_status_;
@@ -98,6 +102,6 @@ namespace manaclub::game
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
 		float anim_time_ = 0.0f;
-		int focus_row_ = 0; // 0=category, 1=opponent, 2=ai_tier, 3=modifier, 4=start, 5=back
+		int focus_row_ = 0; // 0=category, 1=opponent, 2=ai_tier, 3=modifier, 4=deck_slot, 5=start, 6=back
 	};
 }

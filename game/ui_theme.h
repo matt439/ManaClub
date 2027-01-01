@@ -17,7 +17,10 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace manaclub::game
 {
@@ -27,15 +30,25 @@ namespace manaclub::game
 	inline constexpr float logical_height = 512.0f;
 	inline constexpr float max_logical_height = 640.0f;
 
+	enum class ScalingMode : std::uint8_t
+	{
+		integer_pixel,
+		aspect_fit,
+	};
+
 	struct PortraitView
 	{
 		labrador::Viewport viewport;
 		labrador::Camera camera = labrador::Camera::default_camera;
 		int integer_scale = 1;
+		float effective_scale = 1.0f;
 		float logical_h = logical_height;
+		ScalingMode scaling_mode = ScalingMode::integer_pixel;
 	};
 
-	PortraitView compute_portrait_view(const labrador::Vector2F& resolution) noexcept;
+	PortraitView compute_portrait_view(
+		const labrador::Vector2F& resolution,
+		ScalingMode mode = ScalingMode::integer_pixel) noexcept;
 
 	inline labrador::RectangleF offset_rect_y(const labrador::RectangleF& rect, float dy) noexcept
 	{
@@ -70,6 +83,29 @@ namespace manaclub::game
 
 	void set_colorblind_mode(bool enabled) noexcept;
 	bool colorblind_mode() noexcept;
+
+	void set_high_contrast_mode(bool enabled) noexcept;
+	bool high_contrast_mode() noexcept;
+
+	void set_large_text_mode(bool enabled) noexcept;
+	bool large_text_mode() noexcept;
+	labrador::FontHandle route_accessible_font(labrador::FontHandle base_font) noexcept;
+
+	// Lightweight deferred text entry enabling quad -> sprite -> text batching.
+	struct DeferredUiText
+	{
+		labrador::FontHandle font;
+		std::string text;
+		labrador::Vector2F pos = labrador::Vector2F::zero;
+		labrador::RectangleF rect{};
+		labrador::Colour colour = labrador::Colour::white;
+		bool centered = false;
+	};
+
+	void flush_deferred_ui_text(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		std::span<const DeferredUiText> items);
 
 	using PointerUnwarpFn = labrador::Vector2F(*)(const labrador::Vector2F&, const void*);
 	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
@@ -109,6 +145,7 @@ namespace manaclub::game
 	};
 
 	PaletteColours build_palette(const world::PaletteInfo& info);
+	PaletteColours apply_high_contrast(const PaletteColours& base) noexcept;
 
 	labrador::Colour card_accent_colour(
 		const rules::CardDef& card,
@@ -127,7 +164,21 @@ namespace manaclub::game
 		const labrador::Camera& camera,
 		const labrador::Viewport& viewport) noexcept;
 
+	bool is_utf8_whitespace(char32_t code_point) noexcept;
+	char32_t upper_utf8_code_point(char32_t code_point) noexcept;
+	void pop_utf8_code_point(std::string& text);
+	std::string trim_utf8(std::string_view text);
+
 	std::string truncate_text(
+		const labrador::RenderResources& resources,
+		labrador::FontHandle font,
+		std::string_view text,
+		float max_width,
+		float camera_scale = 1.0f);
+
+	// UTF-8 word wrapper capable of breaking overly long words and unspaced
+	// scripts on code point boundaries without slicing multi-byte sequences.
+	std::string wrap_utf8_text(
 		const labrador::RenderResources& resources,
 		labrador::FontHandle font,
 		std::string_view text,
@@ -214,7 +265,8 @@ namespace manaclub::game
 		const labrador::Colour& colour,
 		std::string_view label,
 		float radius = 5.5f,
-		std::optional<rules::ManaColor> color_hint = std::nullopt);
+		std::optional<rules::ManaColor> color_hint = std::nullopt,
+		std::vector<DeferredUiText>* deferred_text = nullptr);
 
 	void draw_mana_cost(
 		labrador::DrawList& list,
@@ -226,7 +278,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		float radius = 4.5f,
 		float max_width = -1.0f,
-		bool has_x_cost = false);
+		bool has_x_cost = false,
+		std::vector<DeferredUiText>* deferred_text = nullptr);
 
 	void draw_keyword_badges(
 		labrador::DrawList& list,
@@ -236,7 +289,9 @@ namespace manaclub::game
 		float y,
 		rules::KeywordFlags keywords,
 		const PaletteColours& palette,
-		float max_width = -1.0f);
+		float max_width = -1.0f,
+		bool compact_glyphs = false,
+		std::vector<DeferredUiText>* deferred_text = nullptr);
 
 	void draw_pixel_arrow(
 		labrador::DrawList& list,

@@ -1,0 +1,702 @@
+#include "rules/internal/match_internal.h"
+#include "rules/match.h"
+
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace manaclub::rules
+{
+	using namespace internal;
+
+	namespace
+	{
+		void set_invariant_error(std::string* out_error, std::string message) noexcept
+		{
+			if (out_error == nullptr)
+			{
+				return;
+			}
+			try
+			{
+				*out_error = std::move(message);
+			}
+			catch (...)
+			{
+			}
+		}
+
+		bool is_valid_player_id(int player) noexcept
+		{
+			return player == 0 || player == 1;
+		}
+
+		bool is_combat_phase(Phase phase) noexcept
+		{
+			return phase == Phase::combat_attackers ||
+				phase == Phase::combat_blockers ||
+				phase == Phase::combat_first_strike_damage ||
+				phase == Phase::combat_damage;
+		}
+
+		bool is_valid_auto_pass_mode(AutoPassMode mode) noexcept
+		{
+			switch (mode)
+			{
+			case AutoPassMode::smart_auto:
+			case AutoPassMode::hold_priority_once:
+			case AutoPassMode::pass_to_end:
+				return true;
+			}
+			return false;
+		}
+
+		bool check_match_invariants_impl(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			std::string* out_error)
+		{
+			if (state.winner.has_value() && state.is_draw)
+			{
+				set_invariant_error(out_error, "MatchState cannot have both winner and is_draw set.");
+				return false;
+			}
+			if (state.winner.has_value() && !is_valid_player_id(*state.winner))
+			{
+				set_invariant_error(out_error, "MatchState winner must be 0 or 1.");
+				return false;
+			}
+			if (!is_valid_player_id(state.active_player))
+			{
+				set_invariant_error(out_error, "active_player must be 0 or 1.");
+				return false;
+			}
+			if (!is_valid_player_id(state.priority_player))
+			{
+				set_invariant_error(out_error, "priority_player must be 0 or 1.");
+				return false;
+			}
+			if (!is_valid_player_id(state.starting_player))
+			{
+				set_invariant_error(out_error, "starting_player must be 0 or 1.");
+				return false;
+			}
+			if (state.turn_number < 1)
+			{
+				set_invariant_error(out_error, "turn_number must be >= 1.");
+				return false;
+			}
+			if (state.consecutive_passes < 0 || state.consecutive_passes > 2)
+			{
+				set_invariant_error(out_error, "consecutive_passes must be in [0, 2].");
+				return false;
+			}
+			if (state.max_creature_slots < 1 || state.max_support_slots < 1)
+			{
+				set_invariant_error(out_error, "max_creature_slots and max_support_slots must be >= 1.");
+				return false;
+			}
+			if (state.triggers_queued_this_turn < 0)
+			{
+				set_invariant_error(out_error, "triggers_queued_this_turn must be >= 0.");
+				return false;
+			}
+			if (state.next_instance_id < 1 || state.next_stack_id < 1 || state.next_command_seq < 1)
+			{
+				set_invariant_error(out_error, "next_instance_id, next_stack_id, and next_command_seq must be >= 1.");
+				return false;
+			}
+
+			// Player bounds and mana pool invariants.
+			std::vector<int> used_instance_ids;
+			used_instance_ids.reserve(
+				state.battlefield.size() +
+				state.players[0].graveyard_ids.size() +
+				state.players[1].graveyard_ids.size());
+
+			for (std::size_t p = 0; p < 2; ++p)
+			{
+				const PlayerState& ps = state.players[p];
+				if (ps.lands_played_this_turn < 0)
+				{
+					set_invariant_error(out_error, "lands_played_this_turn must be >= 0.");
+					return false;
+				}
+				if (ps.mulligans_taken < 0 || ps.bottom_cards_needed < 0)
+				{
+					set_invariant_error(out_error, "mulligan counters must be >= 0.");
+					return false;
+				}
+				if (ps.mana_pool.colorless < 0)
+				{
+					set_invariant_error(out_error, "mana_pool.colorless must be >= 0.");
+					return false;
+				}
+				for (std::size_t c = 0; c < mana_color_count; ++c)
+				{
+					if (ps.mana_pool.colored[c] < 0)
+					{
+						set_invariant_error(out_error, "mana_pool colored count must be >= 0.");
+						return false;
+					}
+				}
+				if (!ps.graveyard_ids.empty() && ps.graveyard_ids.size() != ps.graveyard.size())
+				{
+					set_invariant_error(out_error, "graveyard_ids size must match graveyard size when populated.");
+					return false;
+				}
+				if (!ps.manual_tapped_colors.empty() &&
+					ps.manual_tapped_colors.size() != ps.manual_tapped_lands.size())
+				{
+					set_invariant_error(out_error, "manual_tapped_colors size must match manual_tapped_lands size.");
+					return false;
+				}
+				if (ps.undo_stack.size() > max_undo_stack_entries)
+				{
+					set_invariant_error(out_error, "undo_stack exceeds max_undo_stack_entries.");
+					return false;
+				}
+				if (!is_valid_auto_pass_mode(ps.auto_pass_mode))
+				{
+					set_invariant_error(out_error, "Invalid auto_pass_mode value.");
+					return false;
+				}
+				for (const int gy_id : ps.graveyard_ids)
+				{
+					if (gy_id <= 0 || gy_id >= state.next_instance_id)
+					{
+						set_invariant_error(out_error, "graveyard_id out of [1, next_instance_id) bounds.");
+						return false;
+					}
+					if (contains_id(used_instance_ids, gy_id))
+					{
+						set_invariant_error(out_error, "Duplicate graveyard_id / instance_id detected.");
+						return false;
+					}
+					used_instance_ids.push_back(gy_id);
+				}
+			}
+
+			// Battlefield instance IDs, bounds, and non-negative counters.
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.instance_id <= 0 || perm.instance_id >= state.next_instance_id)
+				{
+					set_invariant_error(out_error, "Permanent instance_id out of [1, next_instance_id) bounds.");
+					return false;
+				}
+				if (!is_valid_player_id(perm.controller))
+				{
+					set_invariant_error(out_error, "Permanent controller must be 0 or 1.");
+					return false;
+				}
+				if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0)
+				{
+					set_invariant_error(out_error, "Permanent damage/counters must be >= 0.");
+					return false;
+				}
+				if (contains_id(used_instance_ids, perm.instance_id))
+				{
+					set_invariant_error(out_error, "Duplicate permanent instance_id detected.");
+					return false;
+				}
+				used_instance_ids.push_back(perm.instance_id);
+			}
+
+			// Attachment host validity.
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (perm.attached_to == 0)
+				{
+					continue;
+				}
+				if (perm.attached_to == perm.instance_id)
+				{
+					set_invariant_error(out_error, "Permanent cannot be attached to itself.");
+					return false;
+				}
+				const Permanent* host = find_permanent(state, perm.attached_to);
+				if (host == nullptr)
+				{
+					set_invariant_error(out_error, "Attached permanent references missing host instance_id.");
+					return false;
+				}
+				const CardDef* att_def = catalog.find(perm.card_id);
+				if (att_def != nullptr && !is_equipment_card(*att_def) && !is_aura_card(*att_def))
+				{
+					set_invariant_error(out_error, "Non-equipment/non-aura permanent has attached_to set.");
+					return false;
+				}
+				const CardDef* host_def = catalog.find(host->card_id);
+				if (host_def != nullptr && host_def->type != CardType::creature)
+				{
+					set_invariant_error(out_error, "Attached permanent host must be a creature.");
+					return false;
+				}
+			}
+
+			// Stack ID monotonicity and uniqueness.
+			std::vector<int> used_stack_ids;
+			used_stack_ids.reserve(state.stack.size());
+			for (const StackItem& item : state.stack)
+			{
+				if (item.stack_id <= 0 || item.stack_id >= state.next_stack_id)
+				{
+					set_invariant_error(out_error, "StackItem stack_id out of [1, next_stack_id) bounds.");
+					return false;
+				}
+				if (!is_valid_player_id(item.controller))
+				{
+					set_invariant_error(out_error, "StackItem controller must be 0 or 1.");
+					return false;
+				}
+				if (item.saga_chapter < 0)
+				{
+					set_invariant_error(out_error, "StackItem saga_chapter must be >= 0.");
+					return false;
+				}
+				if (contains_id(used_stack_ids, item.stack_id))
+				{
+					set_invariant_error(out_error, "Duplicate StackItem stack_id detected.");
+					return false;
+				}
+				used_stack_ids.push_back(item.stack_id);
+			}
+
+			// Pending prompt controller bounds.
+			for (const PendingTrigger& trig : state.pending_triggers)
+			{
+				if (!is_valid_player_id(trig.controller))
+				{
+					set_invariant_error(out_error, "PendingTrigger controller must be 0 or 1.");
+					return false;
+				}
+				if (trig.source_permanent_id < 0 || trig.source_permanent_id >= state.next_instance_id)
+				{
+					set_invariant_error(out_error, "PendingTrigger source_permanent_id out of bounds.");
+					return false;
+				}
+			}
+			if (state.pending_scry.has_value() && !is_valid_player_id(state.pending_scry->player))
+			{
+				set_invariant_error(out_error, "PendingScry player must be 0 or 1.");
+				return false;
+			}
+			if (state.pending_discard.has_value())
+			{
+				if (!is_valid_player_id(state.pending_discard->player) ||
+					state.pending_discard->remaining < 0)
+				{
+					set_invariant_error(out_error, "PendingDiscard player/remaining invalid.");
+					return false;
+				}
+			}
+			if (state.pending_sacrifice.has_value())
+			{
+				if (!is_valid_player_id(state.pending_sacrifice->player) ||
+					state.pending_sacrifice->remaining < 0)
+				{
+					set_invariant_error(out_error, "PendingSacrifice player/remaining invalid.");
+					return false;
+				}
+			}
+			if (state.pending_land_fetch.has_value() && !is_valid_player_id(state.pending_land_fetch->player))
+			{
+				set_invariant_error(out_error, "PendingLandFetch player must be 0 or 1.");
+				return false;
+			}
+
+			// Combat/phase consistency.
+			const CombatState& combat = state.combat;
+			if (combat.blocker_order_declared != combat.unordered_attackers.empty())
+			{
+				set_invariant_error(out_error, "blocker_order_declared disagrees with unordered_attackers.empty().");
+				return false;
+			}
+			if (!is_combat_phase(state.phase))
+			{
+				if (!combat.attackers.empty() ||
+					!combat.blocks.empty() ||
+					!combat.blocked_attackers.empty() ||
+					!combat.dealt_first_strike.empty() ||
+					!combat.unordered_attackers.empty() ||
+					combat.attackers_declared ||
+					combat.blockers_declared ||
+					!combat.blocker_order_declared)
+				{
+					set_invariant_error(out_error, "CombatState must be empty outside combat phases.");
+					return false;
+				}
+			}
+			else
+			{
+				if (state.phase == Phase::combat_attackers && !combat.attackers_declared)
+				{
+					if (!combat.attackers.empty() ||
+						!combat.blocks.empty() ||
+						!combat.blocked_attackers.empty() ||
+						combat.blockers_declared)
+					{
+						set_invariant_error(out_error, "Combat lists must be empty before attackers are declared.");
+						return false;
+					}
+				}
+				if (state.phase == Phase::combat_blockers && !combat.attackers_declared)
+				{
+					set_invariant_error(out_error, "combat_blockers requires attackers_declared == true.");
+					return false;
+				}
+				if ((state.phase == Phase::combat_first_strike_damage ||
+					state.phase == Phase::combat_damage) &&
+					(!combat.attackers_declared || !combat.blockers_declared))
+				{
+					set_invariant_error(out_error, "Combat damage phases require attackers and blockers declared.");
+					return false;
+				}
+				if (!combat.blockers_declared &&
+					(!combat.blocks.empty() ||
+						!combat.blocked_attackers.empty() ||
+						!combat.unordered_attackers.empty() ||
+						!combat.blocker_order_declared))
+				{
+					set_invariant_error(out_error, "Blocker lists must be empty before blockers are declared.");
+					return false;
+				}
+
+				std::vector<int> seen_attackers;
+				seen_attackers.reserve(combat.attackers.size());
+				for (const int id : combat.attackers)
+				{
+					if (id <= 0 || id >= state.next_instance_id || contains_id(seen_attackers, id))
+					{
+						set_invariant_error(out_error, "Invalid or duplicate attacker_id in combat.attackers.");
+						return false;
+					}
+					seen_attackers.push_back(id);
+				}
+
+				std::vector<int> seen_blocked;
+				seen_blocked.reserve(combat.blocked_attackers.size());
+				for (const int id : combat.blocked_attackers)
+				{
+					if (!contains_id(seen_attackers, id) || contains_id(seen_blocked, id))
+					{
+						set_invariant_error(out_error, "blocked_attackers must be unique subset of attackers.");
+						return false;
+					}
+					seen_blocked.push_back(id);
+				}
+
+				std::vector<int> seen_blockers;
+				seen_blockers.reserve(combat.blocks.size());
+				for (const BlockAssignment& block : combat.blocks)
+				{
+					if (block.blocker_id <= 0 || block.blocker_id >= state.next_instance_id)
+					{
+						set_invariant_error(out_error, "BlockAssignment blocker_id out of bounds.");
+						return false;
+					}
+					if (contains_id(seen_blockers, block.blocker_id))
+					{
+						set_invariant_error(out_error, "Duplicate blocker_id in combat.blocks.");
+						return false;
+					}
+					if (!contains_id(seen_blocked, block.attacker_id))
+					{
+						set_invariant_error(out_error, "BlockAssignment attacker_id missing from blocked_attackers.");
+						return false;
+					}
+					seen_blockers.push_back(block.blocker_id);
+				}
+
+				std::vector<int> seen_unordered;
+				seen_unordered.reserve(combat.unordered_attackers.size());
+				for (const int id : combat.unordered_attackers)
+				{
+					if (!contains_id(seen_blocked, id) || contains_id(seen_unordered, id))
+					{
+						set_invariant_error(out_error, "unordered_attackers must be unique subset of blocked_attackers.");
+						return false;
+					}
+					seen_unordered.push_back(id);
+				}
+			}
+
+			// Command log monotonicity.
+			std::uint64_t prev_seq = 0;
+			for (const MatchCommand& cmd : state.command_log)
+			{
+				if (cmd.command_seq == 0 || cmd.command_seq >= state.next_command_seq)
+				{
+					set_invariant_error(out_error, "MatchCommand command_seq out of [1, next_command_seq) bounds.");
+					return false;
+				}
+				if (cmd.command_seq <= prev_seq)
+				{
+					set_invariant_error(out_error, "MatchCommand command_seq must be strictly increasing.");
+					return false;
+				}
+				if (!is_valid_player_id(cmd.player))
+				{
+					set_invariant_error(out_error, "MatchCommand player must be 0 or 1.");
+					return false;
+				}
+				prev_seq = cmd.command_seq;
+			}
+
+			return true;
+		}
+	}
+
+	namespace internal
+	{
+		void record_command(MatchState& state, MatchCommand cmd)
+		{
+			if (!state.record_commands)
+			{
+				return;
+			}
+			cmd.command_seq = state.next_command_seq++;
+			state.command_log.push_back(std::move(cmd));
+		}
+	}
+
+	std::string_view to_string(CommandKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case CommandKind::mulligan_hand: return "mulligan_hand";
+		case CommandKind::keep_hand: return "keep_hand";
+		case CommandKind::put_hand_card_on_bottom: return "put_hand_card_on_bottom";
+		case CommandKind::tap_land_for_mana: return "tap_land_for_mana";
+		case CommandKind::undo_last_land_tap: return "undo_last_land_tap";
+		case CommandKind::undo_all_manual_land_taps: return "undo_all_manual_land_taps";
+		case CommandKind::undo_last_action: return "undo_last_action";
+		case CommandKind::play_land: return "play_land";
+		case CommandKind::cast_spell: return "cast_spell";
+		case CommandKind::cycle_card: return "cycle_card";
+		case CommandKind::cast_flashback: return "cast_flashback";
+		case CommandKind::activate_equip: return "activate_equip";
+		case CommandKind::activate_ability: return "activate_ability";
+		case CommandKind::declare_attackers: return "declare_attackers";
+		case CommandKind::declare_blockers: return "declare_blockers";
+		case CommandKind::order_blockers: return "order_blockers";
+		case CommandKind::choose_trigger_target: return "choose_trigger_target";
+		case CommandKind::resolve_scry_choice: return "resolve_scry_choice";
+		case CommandKind::resolve_forced_discard: return "resolve_forced_discard";
+		case CommandKind::resolve_forced_sacrifice: return "resolve_forced_sacrifice";
+		case CommandKind::resolve_land_fetch: return "resolve_land_fetch";
+		case CommandKind::discard_card: return "discard_card";
+		case CommandKind::pass_priority: return "pass_priority";
+		case CommandKind::set_phase_stop: return "set_phase_stop";
+		case CommandKind::set_auto_pass_mode: return "set_auto_pass_mode";
+		}
+		return "unknown";
+	}
+
+	CommandKind parse_command_kind(std::string_view text)
+	{
+		if (text == "mulligan_hand") return CommandKind::mulligan_hand;
+		if (text == "keep_hand") return CommandKind::keep_hand;
+		if (text == "put_hand_card_on_bottom") return CommandKind::put_hand_card_on_bottom;
+		if (text == "tap_land_for_mana") return CommandKind::tap_land_for_mana;
+		if (text == "undo_last_land_tap") return CommandKind::undo_last_land_tap;
+		if (text == "undo_all_manual_land_taps") return CommandKind::undo_all_manual_land_taps;
+		if (text == "undo_last_action") return CommandKind::undo_last_action;
+		if (text == "play_land") return CommandKind::play_land;
+		if (text == "cast_spell") return CommandKind::cast_spell;
+		if (text == "cycle_card") return CommandKind::cycle_card;
+		if (text == "cast_flashback") return CommandKind::cast_flashback;
+		if (text == "activate_equip") return CommandKind::activate_equip;
+		if (text == "activate_ability") return CommandKind::activate_ability;
+		if (text == "declare_attackers") return CommandKind::declare_attackers;
+		if (text == "declare_blockers") return CommandKind::declare_blockers;
+		if (text == "order_blockers") return CommandKind::order_blockers;
+		if (text == "choose_trigger_target") return CommandKind::choose_trigger_target;
+		if (text == "resolve_scry_choice") return CommandKind::resolve_scry_choice;
+		if (text == "resolve_forced_discard") return CommandKind::resolve_forced_discard;
+		if (text == "resolve_forced_sacrifice") return CommandKind::resolve_forced_sacrifice;
+		if (text == "resolve_land_fetch") return CommandKind::resolve_land_fetch;
+		if (text == "discard_card") return CommandKind::discard_card;
+		if (text == "pass_priority") return CommandKind::pass_priority;
+		if (text == "set_phase_stop") return CommandKind::set_phase_stop;
+		if (text == "set_auto_pass_mode") return CommandKind::set_auto_pass_mode;
+		throw std::invalid_argument("Unknown command kind '" + std::string(text) + "'.");
+	}
+
+	bool apply_command(
+		MatchState& state,
+		const CardCatalog& catalog,
+		const MatchCommand& cmd)
+	{
+		if (!is_valid_player_id(cmd.player))
+		{
+			return false;
+		}
+		switch (cmd.kind)
+		{
+		case CommandKind::mulligan_hand:
+			return mulligan_hand(state, cmd.player);
+		case CommandKind::keep_hand:
+			return keep_hand(state, cmd.player);
+		case CommandKind::put_hand_card_on_bottom:
+			return put_hand_card_on_bottom(state, cmd.player, cmd.zone_index);
+		case CommandKind::tap_land_for_mana:
+			return tap_land_for_mana(state, catalog, cmd.player, cmd.permanent_id, cmd.mana_color);
+		case CommandKind::undo_last_land_tap:
+			return undo_last_land_tap(state, catalog, cmd.player);
+		case CommandKind::undo_all_manual_land_taps:
+			if (!is_in_priority_window(state) || state.priority_player != cmd.player)
+			{
+				return false;
+			}
+			undo_all_manual_land_taps(state, catalog, cmd.player);
+			return true;
+		case CommandKind::undo_last_action:
+			return undo_last_action(state, catalog, cmd.player);
+		case CommandKind::play_land:
+		{
+			const PlayerState& ps = state.players[static_cast<std::size_t>(cmd.player)];
+			if (cmd.zone_index >= ps.hand.size())
+			{
+				return false;
+			}
+			const CardDef* def = catalog.find(ps.hand[cmd.zone_index]);
+			if (def == nullptr)
+			{
+				return false;
+			}
+			return play_land(state, catalog, cmd.player, cmd.zone_index, *def);
+		}
+		case CommandKind::cast_spell:
+			return cast_spell(state, catalog, cmd.player, cmd.zone_index, cmd.cast_options);
+		case CommandKind::cycle_card:
+			return cycle_card(state, catalog, cmd.player, cmd.zone_index);
+		case CommandKind::cast_flashback:
+			return cast_flashback(state, catalog, cmd.player, cmd.zone_index, cmd.cast_options);
+		case CommandKind::activate_equip:
+			return activate_equip(
+				state, catalog, cmd.player, cmd.permanent_id, cmd.secondary_permanent_id);
+		case CommandKind::activate_ability:
+			return activate_ability(
+				state, catalog, cmd.player, cmd.permanent_id, cmd.ability_index, cmd.target);
+		case CommandKind::declare_attackers:
+			return declare_attackers(state, catalog, cmd.player, cmd.attacker_ids);
+		case CommandKind::declare_blockers:
+			return declare_blockers(state, catalog, cmd.player, cmd.blocks);
+		case CommandKind::order_blockers:
+			if (!cmd.blocks.empty())
+			{
+				return order_blockers(state, catalog, cmd.player, cmd.blocks);
+			}
+			return order_blockers(
+				state, catalog, cmd.player, cmd.permanent_id, cmd.ordered_blocker_ids);
+		case CommandKind::choose_trigger_target:
+			return choose_trigger_target(state, catalog, cmd.player, cmd.target);
+		case CommandKind::resolve_scry_choice:
+			return resolve_scry_choice(state, catalog, cmd.player, cmd.flag);
+		case CommandKind::resolve_forced_discard:
+			return resolve_forced_discard(state, catalog, cmd.player, cmd.zone_index);
+		case CommandKind::resolve_forced_sacrifice:
+			return resolve_forced_sacrifice(state, catalog, cmd.player, cmd.permanent_id);
+		case CommandKind::resolve_land_fetch:
+			if (!cmd.mana_color.has_value())
+			{
+				return false;
+			}
+			return resolve_land_fetch(state, catalog, cmd.player, *cmd.mana_color);
+		case CommandKind::discard_card:
+			return discard_card(state, catalog, cmd.player, cmd.zone_index);
+		case CommandKind::pass_priority:
+			return pass_priority(state, catalog, cmd.player);
+		case CommandKind::set_phase_stop:
+			if (cmd.player < 0 || cmd.player > 1)
+			{
+				return false;
+			}
+			set_phase_stop(state, cmd.player, cmd.target_phase, cmd.own_turn, cmd.flag);
+			return true;
+		case CommandKind::set_auto_pass_mode:
+			if (cmd.player < 0 || cmd.player > 1)
+			{
+				return false;
+			}
+			set_auto_pass_mode(state, cmd.player, cmd.auto_pass_mode);
+			return true;
+		}
+		return false;
+	}
+
+	ReplayResult replay_commands(
+		const MatchState& initial_state,
+		const CardCatalog& catalog,
+		std::span<const MatchCommand> commands,
+		MatchState& out_state,
+		bool verify_invariants)
+	{
+		ReplayResult result;
+		out_state = initial_state;
+		out_state.record_commands = true;
+
+		if (verify_invariants)
+		{
+			std::string inv_err;
+			if (!check_match_invariants(out_state, catalog, &inv_err))
+			{
+				result.ok = false;
+				result.applied_count = 0;
+				result.failed_index = 0;
+				result.error = "Initial state invariant violation: " + inv_err;
+				return result;
+			}
+		}
+
+		for (std::size_t i = 0; i < commands.size(); ++i)
+		{
+			const MatchCommand& cmd = commands[i];
+			if (!apply_command(out_state, catalog, cmd))
+			{
+				result.ok = false;
+				result.applied_count = i;
+				result.failed_index = i;
+				result.error = "Command " + std::to_string(i) + " (" +
+					std::string(to_string(cmd.kind)) + ") failed.";
+				return result;
+			}
+			if (verify_invariants)
+			{
+				std::string inv_err;
+				if (!check_match_invariants(out_state, catalog, &inv_err))
+				{
+					result.ok = false;
+					result.applied_count = i + 1;
+					result.failed_index = i;
+					result.error = "Invariant violation after command " + std::to_string(i) +
+						" (" + std::string(to_string(cmd.kind)) + "): " + inv_err;
+					return result;
+				}
+			}
+		}
+
+		result.ok = true;
+		result.applied_count = commands.size();
+		return result;
+	}
+
+	bool check_match_invariants(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		std::string* out_error) noexcept
+	{
+		try
+		{
+			return check_match_invariants_impl(state, catalog, out_error);
+		}
+		catch (...)
+		{
+			set_invariant_error(out_error, "Exception while checking match invariants.");
+			return false;
+		}
+	}
+}

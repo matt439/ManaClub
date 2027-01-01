@@ -360,10 +360,12 @@ namespace manaclub::game
 		const rules::CardDef& card = pack.cards[card_idx];
 
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
-		this->wrapped_rules_ = resources->wrap_text(
-			this->session_->mono_font, card.rules_text, 218.0f);
-		this->wrapped_flavor_ = resources->wrap_text(
-			this->session_->small_font, card.flavor_text, 218.0f);
+		this->wrapped_rules_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->mono_font),
+			card.rules_text, 218.0f, this->camera_.scale);
+		this->wrapped_flavor_ = wrap_utf8_text(
+			*resources, route_accessible_font(this->session_->small_font),
+			card.flavor_text, 218.0f, this->camera_.scale);
 
 		if (this->view_mode_ == ViewMode::list)
 		{

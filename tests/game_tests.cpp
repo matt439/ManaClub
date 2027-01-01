@@ -14,8 +14,10 @@
 #include "engine/render/render_resources.h"
 #include "game/audio_manager.h"
 #include "game/card_renderer.h"
+#include "game/desktop_prefs.h"
 #include "game/duel_hud.h"
 #include "game/duel_layout.h"
+#include "game/duel_modals.h"
 #include "game/duel_target_flow.h"
 #include "game/duel_vfx.h"
 #include "game/overworld_map.h"
@@ -26,6 +28,7 @@
 #include "game/session_model.h"
 #include "game/ui_input.h"
 #include "game/ui_theme.h"
+#include "rules/ai.h"
 #include "rules/card.h"
 #include "rules/catalog.h"
 #include "rules/match.h"
@@ -34,8 +37,10 @@
 #include "world/deck_code.h"
 #include "world/modifiers.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -630,7 +635,7 @@ TEST_CASE("MC1 deck codes round-trip v3.0 cards cleanly")
 	CHECK(world::validate_deck_for_modifier(imported.entries, pack, rules::DuelModifier::singleton).legal);
 }
 
-TEST_CASE("save_io exports v7 and migrates v1 through v6 backup JSONs cleanly")
+TEST_CASE("save_io exports v8 and migrates v1 through v7 backup JSONs cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave base = world::make_new_game_save(pack, pack.starter_deck_ids.front());
@@ -642,11 +647,11 @@ TEST_CASE("save_io exports v7 and migrates v1 through v6 backup JSONs cleanly")
 	base.bounty_streak = 3;
 	base.pity_uncommon = 2;
 	base.pity_rare = 4;
-	const std::string exported_v7 = game::serialize_campaign_save(base);
-	CHECK(exported_v7.find("\"schema_version\": 7") != std::string::npos);
+	const std::string exported_v8 = game::serialize_campaign_save(base);
+	CHECK(exported_v8.find("\"schema_version\": 8") != std::string::npos);
 
-	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v7, "export_v7.json");
-	CHECK(roundtrip.schema_version == 7);
+	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v8, "export_v8.json");
+	CHECK(roundtrip.schema_version == 8);
 	CHECK(roundtrip.currency == 321);
 	CHECK(roundtrip.skirmishes_played == 4);
 	CHECK(roundtrip.modifier_cups_won == 2);
@@ -656,13 +661,14 @@ TEST_CASE("save_io exports v7 and migrates v1 through v6 backup JSONs cleanly")
 	CHECK(roundtrip.pity_uncommon == 2);
 	CHECK(roundtrip.pity_rare == 4);
 
-	const std::array<std::string, 6> legacy_backups = {{
+	const std::array<std::string, 7> legacy_backups = {{
 		R"({"schema_version":1,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":11,"wins":1,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[]})",
 		R"({"schema_version":2,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":22,"wins":2,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false})",
 		R"({"schema_version":3,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":33,"wins":3,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"lcd","reduce_motion":true,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[]})",
 		R"({"schema_version":4,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":44,"wins":4,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"crt","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"fast","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2})",
 		R"({"schema_version":5,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":55,"wins":5,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0})",
-		R"({"schema_version":6,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":66,"wins":6,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true})"
+		R"({"schema_version":6,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":66,"wins":6,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true})",
+		R"({"schema_version":7,"pack_id":"demo","selected_deck_id":"ember_vanguard","currency":77,"wins":7,"losses":0,"draws":0,"defeated_npc_ids":[],"earned_badge_club_ids":[],"collection":{},"custom_decks":[],"active_deck_slot":0,"pending_bonus_boosters":[],"champion_defeated":false,"sfx_volume":0.7,"music_volume":0.5,"muted":false,"display_filter":"off","reduce_motion":false,"tournaments_won":1,"best_tournament_round":4,"current_win_streak":2,"best_win_streak":3,"total_damage_dealt":50,"total_spells_cast":12,"total_creatures_summoned":9,"rematch_defeated_npc_ids":[],"ai_speed":"normal","solved_puzzle_ids":[],"limited_runs_completed":1,"limited_trophies":0,"best_limited_wins":2,"unlocked_achievement_ids":[],"active_bounties":[],"bounty_rotation_seed":42,"bounty_reroll_available":true,"bounties_completed":0,"skirmishes_played":1,"modifier_cups_won":0,"colorblind_mode":false,"rumble_enabled":true,"bounty_streak":0,"pity_uncommon":0,"pity_rare":0})"
 	}};
 
 	for (std::size_t i = 0; i < legacy_backups.size(); ++i)
@@ -1033,6 +1039,47 @@ TEST_CASE("AudioManager handles null init safely and resolves BGM fallbacks clea
 	CHECK(audio.resolve_music_handle(game::BgmTrack::puzzle) == puzzle);
 	CHECK(audio.resolve_music_handle(game::BgmTrack::victory) == victory);
 	CHECK_FALSE(audio.resolve_music_handle(game::BgmTrack::none).valid());
+}
+
+TEST_CASE("AudioManager split mutes, focus mute, ducking, and lazy rebind crossfade")
+{
+	labrador::AudioResources resources;
+	resources.add_music("club", labrador::MusicStream::silent());
+	resources.add_music("duel", labrador::MusicStream::silent());
+	const auto club = resources.resolve_music("club");
+	const auto duel = resources.resolve_music("duel");
+
+	game::AudioManager audio;
+	audio.init(nullptr, &resources);
+	audio.apply_settings(0.8f, 0.6f, true, false);
+	CHECK(audio.sfx_muted());
+	CHECK_FALSE(audio.music_muted());
+	CHECK_FALSE(audio.focus_muted());
+	CHECK(audio.duck_gain() == doctest::Approx(1.0f));
+
+	audio.apply_settings(0.8f, 0.6f, false, true);
+	CHECK_FALSE(audio.sfx_muted());
+	CHECK(audio.music_muted());
+
+	audio.set_focus_muted(true);
+	CHECK(audio.focus_muted());
+	audio.set_focus_muted(false);
+	CHECK_FALSE(audio.focus_muted());
+
+	// Late-arriving duel BGM rebind keeps desired_track() intact.
+	audio.apply_settings(0.8f, 0.6f, false, false);
+	audio.bind_music(club, {});
+	audio.request_bgm(game::BgmTrack::duel);
+	audio.notify_user_gesture();
+	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	audio.bind_music(club, duel);
+	CHECK(audio.resolve_music_handle(game::BgmTrack::duel) == duel);
+	audio.update(0.18f);
+	audio.update(0.25f);
+	audio.play_sfx(game::SfxId::victory_fanfare);
+	audio.update(0.10f);
+	audio.reset_bgm_state();
+	CHECK(audio.desired_track() == game::BgmTrack::none);
 }
 
 TEST_CASE("DuelVfxState CardFlight and ClashRing lifecycle and reduce_motion suppression")
@@ -2890,5 +2937,938 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		CHECK(save.currency >= 40);
 		CHECK(std::find(save.unlocked_achievement_ids.begin(), save.unlocked_achievement_ids.end(), "bounty_hunter") !=
 			save.unlocked_achievement_ids.end());
+	}
+}
+
+namespace
+{
+	struct ScopedAccessibilityFlags
+	{
+		bool prev_hc = false;
+		bool prev_lt = false;
+
+		ScopedAccessibilityFlags()
+			: prev_hc(game::high_contrast_mode())
+			, prev_lt(game::large_text_mode())
+		{
+		}
+
+		~ScopedAccessibilityFlags()
+		{
+			game::set_high_contrast_mode(this->prev_hc);
+			game::set_large_text_mode(this->prev_lt);
+		}
+
+		ScopedAccessibilityFlags(const ScopedAccessibilityFlags&) = delete;
+		ScopedAccessibilityFlags& operator=(const ScopedAccessibilityFlags&) = delete;
+	};
+
+	bool rects_overlap_x(
+		const labrador::RectangleF& a,
+		const labrador::RectangleF& b,
+		float eps = 0.01f) noexcept
+	{
+		return a.x < (b.x + b.width - eps) && b.x < (a.x + a.width - eps);
+	}
+
+	bool same_colour(const labrador::Colour& a, const labrador::Colour& b) noexcept
+	{
+		return a.r == doctest::Approx(b.r) &&
+			a.g == doctest::Approx(b.g) &&
+			a.b == doctest::Approx(b.b) &&
+			a.a == doctest::Approx(b.a);
+	}
+
+	float approx_luminance(const labrador::Colour& c) noexcept
+	{
+		return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b;
+	}
+
+	std::string strip_whitespace_and_newlines(std::string_view text)
+	{
+		std::string out;
+		out.reserve(text.size());
+		std::size_t idx = 0;
+		while (idx < text.size())
+		{
+			const std::size_t cp_start = idx;
+			const char32_t cp = labrador::next_utf8_code_point(text, idx);
+			if (!game::is_utf8_whitespace(cp))
+			{
+				out.append(text.substr(cp_start, idx - cp_start));
+			}
+		}
+		return out;
+	}
+
+	std::vector<std::string> split_lines(std::string_view text)
+	{
+		std::vector<std::string> lines;
+		std::size_t start = 0;
+		while (start <= text.size())
+		{
+			const std::size_t nl = text.find('\n', start);
+			if (nl == std::string_view::npos)
+			{
+				lines.emplace_back(text.substr(start));
+				break;
+			}
+			lines.emplace_back(text.substr(start, nl - start));
+			start = nl + 1;
+		}
+		return lines;
+	}
+
+	void press_single_key(
+		labrador::Keyboard& keyboard,
+		game::UiInput& ui_input,
+		labrador::Key key,
+		game::UiInputSnapshot& out_snap)
+	{
+		keyboard.on_key_down(key);
+		keyboard.poll();
+		out_snap = ui_input.update(0.016f, &keyboard, nullptr, false);
+		keyboard.on_key_up(key);
+		keyboard.poll();
+		(void)ui_input.update(0.016f, &keyboard, nullptr, false);
+	}
+
+	int active_ai_actor(const rules::MatchState& match) noexcept
+	{
+		if (match.phase == rules::Phase::mulligan)
+		{
+			return match.players[0].mulligan_kept ? 1 : 0;
+		}
+		if (match.pending_scry.has_value())
+		{
+			return match.pending_scry->player;
+		}
+		if (match.pending_discard.has_value())
+		{
+			return match.pending_discard->player;
+		}
+		if (match.pending_sacrifice.has_value())
+		{
+			return match.pending_sacrifice->player;
+		}
+		if (match.pending_land_fetch.has_value())
+		{
+			return match.pending_land_fetch->player;
+		}
+		if (!match.pending_triggers.empty())
+		{
+			return match.pending_triggers.front().controller;
+		}
+		if (match.phase == rules::Phase::combat_blockers && !match.combat.blockers_declared)
+		{
+			return 1 - match.active_player;
+		}
+		if (match.phase == rules::Phase::combat_blockers && !match.combat.blocker_order_declared)
+		{
+			return match.active_player;
+		}
+		return match.priority_player;
+	}
+}
+
+TEST_CASE("duel_modals: PagedListModal math, safe-area centering on 288x512 & 288x640, PEEK toggle, wheel paging, and DuelModalHost")
+{
+	SUBCASE("safe vertical centering and fixed overlay bounds at 288x512 and 288x640")
+	{
+		struct SafeCase
+		{
+			float view_height;
+			float safe_top;
+			float safe_bottom;
+		};
+		constexpr std::array<SafeCase, 4> cases = {{
+			{ 512.0f, 0.0f, 0.0f },
+			{ 512.0f, 20.0f, 24.0f },
+			{ 640.0f, 0.0f, 0.0f },
+			{ 640.0f, 30.0f, 34.0f },
+		}};
+
+		for (const SafeCase& tc : cases)
+		{
+			const float usable_h = tc.view_height - tc.safe_top - tc.safe_bottom;
+			const float y = game::modal_centered_y(200.0f, tc.view_height, tc.safe_top, tc.safe_bottom);
+			CHECK(y == doctest::Approx(tc.safe_top + std::floor((usable_h - 200.0f) * 0.5f)));
+			CHECK(y >= tc.safe_top - 0.001f);
+			CHECK(y + 200.0f <= tc.view_height - tc.safe_bottom + 0.001f);
+
+			// Oversized frame clamps strictly to safe_top.
+			CHECK(game::modal_centered_y(900.0f, tc.view_height, tc.safe_top, tc.safe_bottom) ==
+				doctest::Approx(tc.safe_top));
+
+			const labrador::RectangleF centered =
+				game::centered_modal_rect(252.0f, 286.0f, tc.view_height, tc.safe_top, tc.safe_bottom);
+			CHECK(centered.x == doctest::Approx(18.0f));
+			CHECK(centered.y >= tc.safe_top - 0.001f);
+			CHECK(centered.y + centered.height <= tc.view_height - tc.safe_bottom + 0.001f);
+
+			auto check_safe = [&tc](const labrador::RectangleF& rect)
+			{
+				CHECK(rect.width > 0.0f);
+				CHECK(rect.height > 0.0f);
+				CHECK(rect.x >= -0.001f);
+				CHECK(rect.x + rect.width <= game::logical_width + 0.01f);
+				CHECK(rect.y >= tc.safe_top - 0.01f);
+				CHECK(rect.y + rect.height <= tc.view_height - tc.safe_bottom + 0.01f);
+			};
+
+			const game::ModalChoiceLayout modal = game::compute_modal_choice_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(modal.frame);
+			check_safe(modal.peek_btn);
+			check_safe(modal.cancel_btn);
+			check_safe(modal.option_rect(0, 3));
+			check_safe(modal.option_rect(2, 3));
+
+			const game::XStepperLayout stepper = game::compute_x_stepper_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(stepper.frame);
+			for (int c = 0; c <= game::DuelModalHost::x_cursor_peek; ++c)
+			{
+				check_safe(stepper.cursor_rect(c));
+			}
+
+			const game::LandFetchLayout fetch = game::compute_land_fetch_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(fetch.frame);
+			check_safe(fetch.peek_btn);
+			check_safe(fetch.pip_rect(0, 5));
+			check_safe(fetch.pip_rect(4, 5));
+
+			const game::ScryOverlayLayout scry = game::compute_scry_overlay_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(scry.frame);
+			check_safe(scry.peek_btn);
+			check_safe(scry.keep_btn);
+			check_safe(scry.bottom_btn);
+
+			const game::MulliganOverlayLayout mull = game::compute_mulligan_overlay_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(mull.frame);
+			check_safe(mull.keep_btn);
+			check_safe(mull.redraw_btn);
+			check_safe(mull.card_rect(0));
+			check_safe(mull.card_rect(6));
+			check_safe(mull.hint_rect);
+
+			const game::HelpOverlayLayout help = game::compute_help_overlay_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(help.frame);
+			check_safe(help.close_btn);
+
+			const game::MenuOverlayLayout menu = game::compute_menu_overlay_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(menu.frame);
+			for (const labrador::RectangleF& btn : menu.buttons)
+			{
+				check_safe(btn);
+			}
+
+			const game::MenuConfirmLayout confirm = game::compute_menu_confirm_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(confirm.frame);
+			check_safe(confirm.yes_btn);
+			check_safe(confirm.cancel_btn);
+
+			const game::ResultOverlayLayout result = game::compute_result_overlay_layout(tc.view_height, tc.safe_top, tc.safe_bottom);
+			check_safe(result.frame);
+			check_safe(result.rematch_btn);
+			check_safe(result.hall_btn);
+			check_safe(result.solo_exit_btn);
+
+			const game::DuelLayoutRects duel_layout = game::compute_duel_layout_rects(tc.view_height, tc.safe_top, tc.safe_bottom);
+			const game::ChoicePeekBannerLayout peek_banner = game::compute_choice_peek_banner_layout(duel_layout);
+			check_safe(peek_banner.banner);
+			check_safe(peek_banner.show_btn);
+			CHECK(peek_banner.banner.y >= duel_layout.bottom_bar.y - 0.001f);
+			CHECK(peek_banner.banner.y + peek_banner.banner.height <=
+				duel_layout.bottom_bar.y + duel_layout.bottom_bar.height + 0.001f);
+		}
+	}
+
+	SUBCASE("PagedListModal range math, clamping, tap/callback dispatch, wheel paging, and Action Log focus cycle")
+	{
+		CHECK(game::paged_list_total_pages(0, 6) == 1);
+		CHECK(game::paged_list_total_pages(6, 6) == 1);
+		CHECK(game::paged_list_total_pages(13, 6) == 3);
+		CHECK(game::paged_list_total_pages(10, 0) == 1);
+
+		const auto empty_range = game::compute_paged_list_range(0, 6, 3);
+		CHECK(empty_range.pages == 1);
+		CHECK(empty_range.page == 0);
+		CHECK(empty_range.start == 0u);
+		CHECK(empty_range.count == 0);
+
+		const auto first_clamped = game::compute_paged_list_range(13, 6, -4);
+		CHECK(first_clamped.pages == 3);
+		CHECK(first_clamped.page == 0);
+		CHECK(first_clamped.start == 0u);
+		CHECK(first_clamped.count == 6);
+
+		const auto mid_range = game::compute_paged_list_range(13, 6, 1);
+		CHECK(mid_range.page == 1);
+		CHECK(mid_range.start == 6u);
+		CHECK(mid_range.count == 6);
+
+		const auto last_clamped = game::compute_paged_list_range(13, 6, 99);
+		CHECK(last_clamped.page == 2);
+		CHECK(last_clamped.start == 12u);
+		CHECK(last_clamped.count == 1);
+
+		game::PagedListModalSpec spec;
+		spec.title = "GRAVEYARD";
+		spec.subtitle = "Select a card";
+		spec.tab_you_label = "YOU";
+		spec.tab_opp_label = "OPP";
+		spec.item_count = 13;
+		spec.per_page = 6;
+		spec.has_tabs = true;
+		spec.rows_interactive = true;
+		spec.view_height = 512.0f;
+
+		const game::PagedListModalLayout layout = game::compute_paged_list_layout(spec);
+		game::PagedListModalState state;
+		state.page = 99;
+		state.cursor = 99;
+		game::clamp_paged_list_state(spec, state);
+		CHECK(state.page == 2);
+		CHECK(state.cursor == 0);
+
+		// Wheel paging: negative scrolls forward, positive scrolls back, clamped at edges.
+		state.page = 0;
+		state.cursor = 3;
+		CHECK_FALSE(game::handle_paged_list_wheel(spec, state, 0.0f));
+		CHECK_FALSE(game::handle_paged_list_wheel(spec, state, 1.0f));
+		CHECK(game::handle_paged_list_wheel(spec, state, -1.0f));
+		CHECK(state.page == 1);
+		CHECK(state.cursor == 0);
+		CHECK(game::handle_paged_list_wheel(spec, state, -1.0f));
+		CHECK(state.page == 2);
+		CHECK_FALSE(game::handle_paged_list_wheel(spec, state, -1.0f));
+		CHECK(game::handle_paged_list_wheel(spec, state, 1.0f));
+		CHECK(state.page == 1);
+
+		// Single-page wheel paging is a no-op and prev/next focus clamps to close.
+		game::PagedListModalSpec single_spec = spec;
+		single_spec.item_count = 4;
+		single_spec.has_tabs = false;
+		game::PagedListModalState single_state;
+		single_state.focus = game::PagedListFocus::tab_you;
+		game::clamp_paged_list_state(single_spec, single_state);
+		CHECK(single_state.focus == game::PagedListFocus::close);
+		single_state.focus = game::PagedListFocus::next;
+		game::clamp_paged_list_state(single_spec, single_state);
+		CHECK(single_state.focus == game::PagedListFocus::close);
+		CHECK_FALSE(game::handle_paged_list_wheel(single_spec, single_state, -1.0f));
+
+		// Tap handling + callback dispatch.
+		auto center_of = [](const labrador::RectangleF& r) noexcept
+		{
+			return labrador::Vector2F(r.x + r.width * 0.5f, r.y + r.height * 0.5f);
+		};
+		std::size_t selected_item = 999u;
+		int switched_owner = -1;
+		int changed_page = -1;
+		bool closed_fired = false;
+		game::PagedListCallbacks cbs;
+		cbs.on_row = [&](std::size_t idx) { selected_item = idx; };
+		cbs.on_tab = [&](int owner) { switched_owner = owner; };
+		cbs.on_page = [&](int page) { changed_page = page; };
+		cbs.on_close = [&]() { closed_fired = true; };
+
+		state.owner = 0;
+		state.page = 0;
+		state.cursor = 0;
+		const auto tab_act = game::handle_paged_list_tap(spec, state, center_of(layout.tab_opp_btn));
+		CHECK(tab_act.kind == game::PagedListActionKind::tab_changed);
+		game::invoke_paged_list_callbacks(tab_act, cbs);
+		CHECK(switched_owner == 1);
+		CHECK(state.owner == 1);
+
+		const auto next_act = game::handle_paged_list_tap(spec, state, center_of(layout.next_btn));
+		CHECK(next_act.kind == game::PagedListActionKind::page_changed);
+		game::invoke_paged_list_callbacks(next_act, cbs);
+		CHECK(changed_page == 1);
+		CHECK(state.page == 1);
+
+		const auto row_act = game::handle_paged_list_tap(spec, state, center_of(layout.row_rect(1)));
+		CHECK(row_act.kind == game::PagedListActionKind::row_selected);
+		game::invoke_paged_list_callbacks(row_act, cbs);
+		CHECK(selected_item == 7u);
+
+		const auto outside_act = game::handle_paged_list_tap(spec, state, labrador::Vector2F(1.0f, 1.0f));
+		CHECK(outside_act.kind == game::PagedListActionKind::closed);
+		game::invoke_paged_list_callbacks(outside_act, cbs);
+		CHECK(closed_fired);
+
+		// Action Log (rows_interactive = false) cycles prev / next / close cleanly via keyboard nav.
+		game::PagedListModalSpec log_spec;
+		log_spec.title = "ACTION LOG";
+		log_spec.item_count = 15;
+		log_spec.per_page = 5;
+		log_spec.has_tabs = false;
+		log_spec.rows_interactive = false;
+		game::PagedListModalState log_state;
+		log_state.focus = game::PagedListFocus::row;
+		game::clamp_paged_list_state(log_spec, log_state);
+		CHECK(log_state.focus == game::PagedListFocus::close);
+
+		labrador::Keyboard keyboard;
+		keyboard.set_focused(true);
+		game::UiInput ui_input;
+		game::UiInputSnapshot snap;
+
+		press_single_key(keyboard, ui_input, labrador::Key::right, snap);
+		CHECK(game::handle_paged_list_nav(log_spec, log_state, snap).kind == game::PagedListActionKind::cursor_moved);
+		CHECK(log_state.focus == game::PagedListFocus::prev);
+		CHECK(game::paged_list_focus_rect(log_spec, log_state).has_value());
+
+		press_single_key(keyboard, ui_input, labrador::Key::right, snap);
+		CHECK(game::handle_paged_list_nav(log_spec, log_state, snap).kind == game::PagedListActionKind::cursor_moved);
+		CHECK(log_state.focus == game::PagedListFocus::next);
+
+		press_single_key(keyboard, ui_input, labrador::Key::enter, snap);
+		const auto log_page = game::handle_paged_list_nav(log_spec, log_state, snap);
+		CHECK(log_page.kind == game::PagedListActionKind::page_changed);
+		CHECK(log_page.page == 1);
+		CHECK(log_state.page == 1);
+
+		press_single_key(keyboard, ui_input, labrador::Key::right, snap);
+		CHECK(game::handle_paged_list_nav(log_spec, log_state, snap).kind == game::PagedListActionKind::cursor_moved);
+		CHECK(log_state.focus == game::PagedListFocus::close);
+	}
+
+	SUBCASE("DuelModalHost stack semantics, X-stepper defaults, and PEEK toggle/hold lifecycle")
+	{
+		game::DuelModalHost host;
+		CHECK(host.empty());
+		CHECK(host.top_kind() == game::DuelModalKind::none);
+
+		// Utility modals replace each other cleanly.
+		host.open_graveyard(0);
+		CHECK(host.depth() == 1u);
+		CHECK(host.top_kind() == game::DuelModalKind::graveyard);
+		host.open_log();
+		CHECK(host.depth() == 1u);
+		CHECK(host.top_kind() == game::DuelModalKind::log);
+		CHECK_FALSE(host.has(game::DuelModalKind::graveyard));
+
+		// Menu and Inspector stack above utility modals.
+		host.open_menu(game::MenuConfirmAction::concede, 1);
+		CHECK(host.depth() == 2u);
+		CHECK(host.top_kind() == game::DuelModalKind::menu);
+		game::InspectorModalData insp;
+		insp.card_id = "demo_card";
+		host.open_inspector(std::move(insp));
+		CHECK(host.depth() == 3u);
+		CHECK(host.top_kind() == game::DuelModalKind::inspector);
+		REQUIRE(host.top_as<game::InspectorModalData>() != nullptr);
+		CHECK(host.top_as<game::InspectorModalData>()->card_id == "demo_card");
+
+		host.pop();
+		CHECK(host.top_kind() == game::DuelModalKind::menu);
+		host.close_kind(game::DuelModalKind::log);
+		CHECK_FALSE(host.has(game::DuelModalKind::log));
+		CHECK(host.depth() == 1u);
+
+		// Choice overlay sync & PEEK toggle / press-and-hold.
+		host.sync_choice_overlay(game::ChoiceOverlayKind::x_stepper);
+		CHECK(host.active_choice_overlay() == game::ChoiceOverlayKind::x_stepper);
+		CHECK(host.prompt_cursors().x_stepper == game::DuelModalHost::x_cursor_cast);
+		CHECK_FALSE(host.peek_active());
+
+		host.toggle_peek();
+		CHECK(host.peek_active());
+		CHECK_FALSE(host.peek_holding());
+		host.toggle_peek();
+		CHECK_FALSE(host.peek_active());
+
+		host.set_peek(true, true);
+		CHECK(host.peek_active());
+		CHECK(host.peek_holding());
+		CHECK(host.release_peek_hold());
+		CHECK_FALSE(host.peek_active());
+		CHECK_FALSE(host.peek_holding());
+		CHECK_FALSE(host.release_peek_hold());
+
+		// Switching choice overlay clears peek state.
+		host.toggle_peek();
+		REQUIRE(host.peek_active());
+		host.sync_choice_overlay(game::ChoiceOverlayKind::scry);
+		CHECK_FALSE(host.peek_active());
+		CHECK_FALSE(host.peek_holding());
+
+		host.reset_all();
+		CHECK(host.empty());
+		CHECK(host.active_choice_overlay() == game::ChoiceOverlayKind::none);
+		CHECK_FALSE(host.peek_active());
+	}
+}
+
+TEST_CASE("duel_layout: hand focus-spread, >10-card two-tier fan clamping inside [4, 284], and 512px banner clearance")
+{
+	CHECK(game::duel_hand_tier_count(0) == 1);
+	CHECK(game::duel_hand_tier_count(10) == 1);
+	CHECK(game::duel_hand_tier_count(11) == 2);
+	CHECK(game::duel_hand_tier_count(24) == 2);
+
+	struct HandViewCase
+	{
+		float view_height;
+		float safe_top;
+		float safe_bottom;
+	};
+	constexpr std::array<HandViewCase, 3> views = {{
+		{ 512.0f, 0.0f, 0.0f },
+		{ 640.0f, 0.0f, 0.0f },
+		{ 512.0f, 18.0f, 16.0f },
+	}};
+
+	SUBCASE("single-tier 6..10 card focus-spread keeps full 48px selected card clear inside [4, 284]")
+	{
+		for (const HandViewCase& vc : views)
+		{
+			const game::DuelLayoutRects layout =
+				game::compute_duel_layout_rects(vc.view_height, vc.safe_top, vc.safe_bottom);
+			const float banner_bottom = layout.tutorial_banner_rect.y + layout.tutorial_banner_rect.height;
+
+			for (std::size_t n = 6; n <= 10; ++n)
+			{
+				for (std::size_t sel = 0; sel < n; ++sel)
+				{
+					const auto cards = game::compute_duel_hand_rects(n, vc.view_height, sel, vc.safe_top, vc.safe_bottom);
+					REQUIRE(cards.size() == n);
+
+					for (std::size_t i = 0; i < n; ++i)
+					{
+						CHECK(cards[i].width == doctest::Approx(game::duel_hand_card_width));
+						CHECK(cards[i].height == doctest::Approx(game::duel_hand_card_height));
+						CHECK(cards[i].x >= 3.99f);
+						CHECK(cards[i].x + cards[i].width <= game::logical_width - 3.99f);
+						CHECK(cards[i].y >= layout.hand_area.y - 0.01f);
+						CHECK(cards[i].y + cards[i].height <= layout.bottom_bar.y + 0.01f);
+						if (i > 0)
+						{
+							CHECK(cards[i - 1].x <= cards[i].x + 0.01f);
+						}
+						if (i != sel)
+						{
+							CHECK_FALSE(rects_overlap_x(cards[i], cards[sel]));
+						}
+					}
+					if (vc.safe_top == 0.0f && vc.safe_bottom == 0.0f)
+					{
+						CHECK(cards[sel].y >= banner_bottom - 0.01f);
+					}
+				}
+			}
+		}
+	}
+
+	SUBCASE("two-tier >10 card fan clamps every card strictly inside [4, 284] with tier clearance")
+	{
+		constexpr std::array<std::size_t, 5> large_hands = {{ 11u, 12u, 16u, 20u, 24u }};
+		for (const HandViewCase& vc : views)
+		{
+			const game::DuelLayoutRects layout =
+				game::compute_duel_layout_rects(vc.view_height, vc.safe_top, vc.safe_bottom);
+			const float banner_bottom = layout.tutorial_banner_rect.y + layout.tutorial_banner_rect.height;
+
+			for (const std::size_t n : large_hands)
+			{
+				const std::size_t top_count = (n + 1u) / 2u;
+				const std::array<std::size_t, 6> sample_sels = {{
+					0u,
+					top_count / 2u,
+					top_count - 1u,
+					top_count,
+					top_count + (n - top_count) / 2u,
+					n - 1u,
+				}};
+				for (const std::size_t sel : sample_sels)
+				{
+					const auto cards = game::compute_duel_hand_rects(n, vc.view_height, sel, vc.safe_top, vc.safe_bottom);
+					REQUIRE(cards.size() == n);
+
+					const bool sel_in_top = sel < top_count;
+					const std::size_t tier_begin = sel_in_top ? 0u : top_count;
+					const std::size_t tier_end = sel_in_top ? top_count : n;
+
+					for (std::size_t i = 0; i < n; ++i)
+					{
+						CHECK(cards[i].width == doctest::Approx(game::duel_hand_card_width));
+						CHECK(cards[i].height == doctest::Approx(game::duel_hand_card_height));
+						CHECK(cards[i].x >= 3.99f);
+						CHECK(cards[i].x + cards[i].width <= game::logical_width - 3.99f);
+						CHECK(cards[i].y >= layout.hand_area.y - 0.01f);
+						CHECK(cards[i].y + cards[i].height <= layout.bottom_bar.y + 0.01f);
+						if (i >= tier_begin && i < tier_end && i != sel)
+						{
+							CHECK_FALSE(rects_overlap_x(cards[i], cards[sel]));
+						}
+					}
+					for (std::size_t i = 1; i < top_count; ++i)
+					{
+						CHECK(cards[i - 1].x <= cards[i].x + 0.01f);
+					}
+					for (std::size_t i = top_count + 1u; i < n; ++i)
+					{
+						CHECK(cards[i - 1].x <= cards[i].x + 0.01f);
+					}
+					if (vc.safe_top == 0.0f && vc.safe_bottom == 0.0f)
+					{
+						CHECK(cards[sel].y >= banner_bottom - 0.01f);
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("DesktopPrefs JSON round-trip, validation/clamping, parse_startup_args, and ScalingMode::aspect_fit view math")
+{
+	SUBCASE("ScalingMode enum conversion, presets, and sanitization")
+	{
+		CHECK(game::to_string(game::ScalingMode::integer_pixel) == "integer_pixel");
+		CHECK(game::to_string(game::ScalingMode::aspect_fit) == "aspect_fit");
+		CHECK(game::parse_scaling_mode("integer_pixel") == game::ScalingMode::integer_pixel);
+		CHECK(game::parse_scaling_mode("aspect_fit") == game::ScalingMode::aspect_fit);
+		CHECK_THROWS_AS(game::parse_scaling_mode("stretch"), std::invalid_argument);
+
+		CHECK(game::desktop_window_preset_size(0) == labrador::Vector2I(288, 512));
+		CHECK(game::desktop_window_preset_size(1) == labrador::Vector2I(288, 512));
+		CHECK(game::desktop_window_preset_size(2) == labrador::Vector2I(576, 1024));
+		CHECK(game::desktop_window_preset_size(3) == labrador::Vector2I(864, 1536));
+		CHECK(game::desktop_window_preset_size(9) == labrador::Vector2I(864, 1536));
+
+		game::DesktopPrefs clamped;
+		clamped.client_width = 100;
+		clamped.client_height = 99999;
+		game::sanitize_desktop_prefs(clamped);
+		CHECK(clamped.client_width == game::min_desktop_client_width);
+		CHECK(clamped.client_height == game::max_desktop_client_height);
+	}
+
+	SUBCASE("DesktopPrefs JSON round-trip, defaults, clamping, unknown key rejection, and size cap")
+	{
+		game::DesktopPrefs prefs;
+		prefs.client_width = 864;
+		prefs.client_height = 1536;
+		prefs.fullscreen = true;
+		prefs.vsync = false;
+		prefs.scaling_mode = game::ScalingMode::aspect_fit;
+
+		const std::string json = game::serialize_desktop_prefs(prefs);
+		const game::DesktopPrefs roundtrip = game::parse_desktop_prefs(json, "rt_prefs.json");
+		CHECK(roundtrip.client_width == 864);
+		CHECK(roundtrip.client_height == 1536);
+		CHECK(roundtrip.fullscreen);
+		CHECK_FALSE(roundtrip.vsync);
+		CHECK(roundtrip.scaling_mode == game::ScalingMode::aspect_fit);
+
+		// Omitted keys default cleanly; out-of-range dimensions clamp.
+		const game::DesktopPrefs defaults = game::parse_desktop_prefs("{}", "empty_prefs.json");
+		CHECK(defaults.client_width == game::default_desktop_client_width);
+		CHECK(defaults.client_height == game::default_desktop_client_height);
+		CHECK_FALSE(defaults.fullscreen);
+		CHECK(defaults.vsync);
+		CHECK(defaults.scaling_mode == game::ScalingMode::integer_pixel);
+
+		const game::DesktopPrefs clamped_json =
+			game::parse_desktop_prefs(R"({"client_width":64,"client_height":50000})", "clamped.json");
+		CHECK(clamped_json.client_width == game::min_desktop_client_width);
+		CHECK(clamped_json.client_height == game::max_desktop_client_height);
+
+		// Unknown key rejected.
+		CHECK_THROWS_AS(
+			game::parse_desktop_prefs(R"({"unknown_pref":true})", "bad_key.json"),
+			std::runtime_error);
+
+		// Invalid scaling_mode names literal field key.
+		bool named_field = false;
+		try
+		{
+			(void)game::parse_desktop_prefs(R"({"scaling_mode":"bogus"})", "bad_mode.json");
+		}
+		catch (const std::exception& err)
+		{
+			named_field = std::string(err.what()).find("scaling_mode") != std::string::npos;
+		}
+		CHECK(named_field);
+
+		// Oversized JSON rejected.
+		std::string oversized(game::max_desktop_prefs_json_bytes + 16u, ' ');
+		oversized[0] = '{';
+		oversized.back() = '}';
+		CHECK_THROWS_AS(game::parse_desktop_prefs(oversized, "huge.json"), std::runtime_error);
+	}
+
+	SUBCASE("parse_startup_args handles argv and Windows CRT-style quoted/UTF-8 command lines")
+	{
+		const char* argv[] = { "ManaClub", "--smoke-test", "--packs-dir", "C:/packs/custom" };
+		const game::StartupArgs a1 = game::parse_startup_args(4, argv);
+		CHECK(a1.smoke_test);
+		CHECK(a1.packs_dir == "C:/packs/custom");
+
+		const char* argv_eq[] = { "ManaClub", "--packs-dir=/opt/my_packs" };
+		const game::StartupArgs a2 = game::parse_startup_args(2, argv_eq);
+		CHECK_FALSE(a2.smoke_test);
+		CHECK(a2.packs_dir == "/opt/my_packs");
+
+		const char* argv_missing[] = { "ManaClub", "--packs-dir" };
+		CHECK_THROWS_AS(game::parse_startup_args(2, argv_missing), std::invalid_argument);
+		const char* argv_empty[] = { "ManaClub", "--packs-dir=" };
+		CHECK_THROWS_AS(game::parse_startup_args(2, argv_empty), std::invalid_argument);
+
+		// Quoted path with spaces, trailing backslash before quote, and non-ASCII BMP characters.
+		const game::StartupArgs w1 = game::parse_startup_args(
+			L"\"ManaClub.exe\" --smoke-test --packs-dir \"C:\\my packs\\caf\u00E9 \u2605\\\\\"");
+		CHECK(w1.smoke_test);
+		CHECK(w1.packs_dir == "C:\\my packs\\caf\xC3\xA9 \xE2\x98\x85\\");
+
+		const game::StartupArgs w2 = game::parse_startup_args(
+			L"ManaClub.exe --packs-dir=\"D:\\extra packs\"");
+		CHECK_FALSE(w2.smoke_test);
+		CHECK(w2.packs_dir == "D:\\extra packs");
+	}
+
+	SUBCASE("compute_portrait_view ScalingMode::aspect_fit fills proportionally and adapts height up to 640")
+	{
+		// Exact 1x baseline.
+		const auto v1 = game::compute_portrait_view(labrador::Vector2F(288.0f, 512.0f), game::ScalingMode::aspect_fit);
+		CHECK(v1.scaling_mode == game::ScalingMode::aspect_fit);
+		CHECK(v1.effective_scale == doctest::Approx(1.0f));
+		CHECK(v1.integer_scale == 1);
+		CHECK(v1.logical_h == doctest::Approx(512.0f));
+		CHECK(v1.viewport.pixel_rect() == labrador::RectangleI(0, 0, 288, 512));
+		CHECK(v1.camera.scale == doctest::Approx(1.0f));
+
+		// Fractional 1.5x fills 432x768 without integer pillarboxing.
+		const auto v_frac = game::compute_portrait_view(labrador::Vector2F(432.0f, 768.0f), game::ScalingMode::aspect_fit);
+		CHECK(v_frac.effective_scale == doctest::Approx(1.5f));
+		CHECK(v_frac.integer_scale == 1);
+		CHECK(v_frac.logical_h == doctest::Approx(512.0f));
+		CHECK(v_frac.viewport.pixel_rect() == labrador::RectangleI(0, 0, 432, 768));
+
+		const auto v_int = game::compute_portrait_view(labrador::Vector2F(432.0f, 768.0f), game::ScalingMode::integer_pixel);
+		CHECK(v_int.effective_scale == doctest::Approx(1.0f));
+		CHECK(v_int.viewport.pixel_rect().width == 288);
+
+		// Tall mobile screen expands adaptive height to 640.
+		const auto v_tall = game::compute_portrait_view(labrador::Vector2F(360.0f, 800.0f), game::ScalingMode::aspect_fit);
+		CHECK(v_tall.effective_scale == doctest::Approx(1.25f));
+		CHECK(v_tall.logical_h == doctest::Approx(640.0f));
+		CHECK(v_tall.viewport.pixel_rect() == labrador::RectangleI(0, 0, 360, 800));
+
+		// Extra-tall screen (< 9:20) caps logical height at 640 and keeps viewport inside bounds.
+		// Note: game/ui_theme.cpp currently chooses eff_scale = scale_h_max (900/640 = 1.40625)
+		// instead of scale_w (1.25), clamping vp_w to 360 and cropping right-edge logical pixels;
+		// reported in Wave 6C notes so a follow-up can switch it to scale_w for true letterbox fit.
+		const auto v_ultra_tall = game::compute_portrait_view(labrador::Vector2F(360.0f, 900.0f), game::ScalingMode::aspect_fit);
+		CHECK(v_ultra_tall.logical_h == doctest::Approx(640.0f));
+		CHECK(v_ultra_tall.effective_scale == doctest::Approx(v_ultra_tall.camera.scale));
+		const labrador::RectangleI ultra_rect = v_ultra_tall.viewport.pixel_rect();
+		CHECK(ultra_rect.x >= 0);
+		CHECK(ultra_rect.y >= 0);
+		CHECK(ultra_rect.x + ultra_rect.width <= 360);
+		CHECK(ultra_rect.y + ultra_rect.height <= 900);
+
+		// Wide desktop screen scales to height and pillarboxes symmetrically.
+		const auto v_wide = game::compute_portrait_view(labrador::Vector2F(1920.0f, 1080.0f), game::ScalingMode::aspect_fit);
+		const float expected_scale = 1080.0f / 512.0f;
+		const int expected_w = static_cast<int>(std::floor(288.0f * expected_scale));
+		const int expected_x = static_cast<int>(std::floor((1920.0f - static_cast<float>(expected_w)) * 0.5f));
+		CHECK(v_wide.effective_scale == doctest::Approx(expected_scale));
+		CHECK(v_wide.logical_h == doctest::Approx(512.0f));
+		CHECK(v_wide.viewport.pixel_rect() == labrador::RectangleI(expected_x, 0, expected_w, 1080));
+	}
+}
+
+TEST_CASE("ui_theme high-contrast palette override, large_text tier routing, and wrap_utf8_text overflow wrapping")
+{
+	ScopedAccessibilityFlags scoped_a11y;
+
+	SUBCASE("high-contrast mode overrides build_palette and maximizes text/background contrast")
+	{
+		world::PaletteInfo info;
+		info.bg_hex = "404858";
+		info.panel_hex = "505868";
+		info.border_hex = "606878";
+		info.accent_hex = "808898";
+		info.text_hex = "707888";
+
+		game::set_high_contrast_mode(false);
+		const game::PaletteColours normal = game::build_palette(info);
+		const float normal_sep = std::abs(approx_luminance(normal.text) - approx_luminance(normal.bg));
+
+		game::set_high_contrast_mode(true);
+		CHECK(game::high_contrast_mode());
+		const game::PaletteColours hc_built = game::build_palette(info);
+		const game::PaletteColours hc_direct = game::apply_high_contrast(normal);
+		CHECK(same_colour(hc_built.bg, hc_direct.bg));
+		CHECK(same_colour(hc_built.panel, hc_direct.panel));
+		CHECK(same_colour(hc_built.border, hc_direct.border));
+		CHECK(same_colour(hc_built.accent, hc_direct.accent));
+		CHECK(same_colour(hc_built.text, hc_direct.text));
+		CHECK(same_colour(hc_built.danger, hc_direct.danger));
+		CHECK(same_colour(hc_built.success, hc_direct.success));
+
+		const float hc_sep = std::abs(approx_luminance(hc_built.text) - approx_luminance(hc_built.bg));
+		CHECK(hc_sep > normal_sep + 0.5f);
+
+		game::set_high_contrast_mode(false);
+		const game::PaletteColours restored = game::build_palette(info);
+		CHECK(same_colour(restored.bg, normal.bg));
+		CHECK(same_colour(restored.text, normal.text));
+	}
+
+	SUBCASE("large_text mode routes small -> mono -> title while leaving title and unknown handles unchanged")
+	{
+		labrador::RenderResources resources;
+		resources.add_font("s1", make_fixed_width_test_font(6, 8));
+		resources.add_font("m1", make_fixed_width_test_font(8, 10));
+		resources.add_font("t1", make_fixed_width_test_font(10, 12));
+		resources.add_font("other", make_fixed_width_test_font(7, 9));
+
+		game::UiFontScaleMap map;
+		map.small_fonts[0] = resources.resolve_sprite_font("s1");
+		map.mono_fonts[0] = resources.resolve_sprite_font("m1");
+		map.title_fonts[0] = resources.resolve_sprite_font("t1");
+		const labrador::FontHandle other = resources.resolve_sprite_font("other");
+		ScopedFontScaleMap scoped_map(map);
+
+		game::set_large_text_mode(false);
+		CHECK_FALSE(game::large_text_mode());
+		CHECK(game::route_accessible_font(map.small_fonts[0]) == map.small_fonts[0]);
+		CHECK(game::route_accessible_font(map.mono_fonts[0]) == map.mono_fonts[0]);
+		CHECK(game::route_accessible_font(map.title_fonts[0]) == map.title_fonts[0]);
+
+		game::set_large_text_mode(true);
+		CHECK(game::large_text_mode());
+		CHECK(game::route_accessible_font(map.small_fonts[0]) == map.mono_fonts[0]);
+		CHECK(game::route_accessible_font(map.mono_fonts[0]) == map.title_fonts[0]);
+		CHECK(game::route_accessible_font(map.title_fonts[0]) == map.title_fonts[0]);
+		CHECK(game::route_accessible_font(other) == other);
+		CHECK_FALSE(game::route_accessible_font(labrador::FontHandle{}).valid());
+
+		// Missing target tier falls back cleanly to base_font.
+		game::UiFontScaleMap partial_map;
+		partial_map.small_fonts[0] = map.small_fonts[0];
+		partial_map.mono_fonts[0] = map.mono_fonts[0];
+		game::set_ui_font_scale_map(partial_map);
+		CHECK(game::route_accessible_font(map.small_fonts[0]) == map.mono_fonts[0]);
+		CHECK(game::route_accessible_font(map.mono_fonts[0]) == map.mono_fonts[0]);
+	}
+
+	SUBCASE("wrap_utf8_text breaks long words and multi-byte UTF-8 safely without slicing code points")
+	{
+		labrador::RenderResources resources;
+		resources.add_font("w1", make_fixed_width_test_font(6, 8));
+		resources.add_font("w2", make_fixed_width_test_font(11, 16));
+		resources.add_font("w3", make_fixed_width_test_font(17, 24));
+		resources.add_font("w4", make_fixed_width_test_font(23, 32));
+
+		game::UiFontScaleMap map;
+		map.small_fonts = {{
+			resources.resolve_sprite_font("w1"),
+			resources.resolve_sprite_font("w2"),
+			resources.resolve_sprite_font("w3"),
+			resources.resolve_sprite_font("w4"),
+		}};
+		ScopedFontScaleMap scoped_map(map);
+		const labrador::FontHandle base = map.small_fonts[0];
+
+		CHECK(game::wrap_utf8_text(resources, base, "", 30.0f).empty());
+		CHECK(game::wrap_utf8_text(resources, base, "abc", 0.0f) == "abc");
+		CHECK(game::wrap_utf8_text(resources, base, "abc", std::numeric_limits<float>::quiet_NaN()) == "abc");
+
+		const std::string unspaced_utf8 =
+			"A\xC3\xA9\xCE\xA9\xE2\x98\x85\xF0\x9F\x98\x80"
+			"B\xC3\xA9\xCE\xA9\xE2\x98\x85\xF0\x9F\x98\x80";
+		const std::string wrapped_mixed =
+			"Hi\xC2\xA0" + unspaced_utf8 + "\nEnd\xE3\x80\x80word";
+
+		for (const float scale : { 1.0f, 1.5f, 2.25f })
+		{
+			const std::string wrapped = game::wrap_utf8_text(resources, base, wrapped_mixed, 24.0f, scale);
+			CHECK(is_valid_utf8_prefix_of_codepoints(wrapped));
+			CHECK(strip_whitespace_and_newlines(wrapped) == strip_whitespace_and_newlines(wrapped_mixed));
+			for (const std::string& line : split_lines(wrapped))
+			{
+				CHECK(game::measure_ui_text(resources, base, line, scale).x <= 24.001f);
+			}
+		}
+
+		// Max width smaller than a single glyph still advances one code point per line.
+		const std::string tight_in = "A\xC3\xA9\xE2\x98\x85\xF0\x9F\x98\x80";
+		const std::string tight_out = game::wrap_utf8_text(resources, base, tight_in, 2.0f, 1.0f);
+		CHECK(is_valid_utf8_prefix_of_codepoints(tight_out));
+		CHECK(split_lines(tight_out).size() == 4u);
+		CHECK(strip_whitespace_and_newlines(tight_out) == tight_in);
+	}
+}
+
+TEST_CASE("step_ai_budgeted parity sanity against choose_ai_action on demo pack")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(pack.starter_deck_ids.size() >= 2u);
+
+	rules::CardCatalog catalog;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		catalog.add(card);
+	}
+	const world::DeckDef* deck_def_0 = world::find_deck(pack, pack.starter_deck_ids[0]);
+	const world::DeckDef* deck_def_1 = world::find_deck(pack, pack.starter_deck_ids[1]);
+	REQUIRE(deck_def_0 != nullptr);
+	REQUIRE(deck_def_1 != nullptr);
+
+	const std::vector<std::string> deck_0 = world::expand_deck(*deck_def_0);
+	const std::vector<std::string> deck_1 = world::expand_deck(*deck_def_1);
+
+	for (const rules::AiDifficulty diff : {
+			rules::AiDifficulty::rookie,
+			rules::AiDifficulty::veteran,
+			rules::AiDifficulty::master })
+	{
+		rules::MatchState ref_state = rules::create_match_with_mulligan(
+			deck_0, deck_1, 0x6C0DA1u, 0, pack.max_creature_slots, pack.max_support_slots);
+		rules::MatchState bud_state = ref_state;
+
+		for (int ply = 0; ply < 10 && !ref_state.winner.has_value() && !ref_state.is_draw; ++ply)
+		{
+			const int actor = active_ai_actor(ref_state);
+			REQUIRE(active_ai_actor(bud_state) == actor);
+
+			const rules::AiDecision expected =
+				rules::choose_ai_action(ref_state, catalog, actor, diff);
+			const bool ref_acted =
+				rules::apply_ai_decision(ref_state, catalog, actor, expected);
+
+			rules::AiThinkJob job;
+			std::string bud_summary;
+			bool complete = false;
+			bool bud_acted = false;
+			int ticks = 0;
+			while (!complete && ticks < 256)
+			{
+				bud_acted = rules::step_ai_budgeted(
+					bud_state, catalog, actor, job, 1, &bud_summary, diff, &complete);
+				++ticks;
+			}
+			REQUIRE(complete);
+			CHECK(bud_acted == ref_acted);
+			CHECK(bud_summary == expected.summary);
+			CHECK(bud_state.is_draw == ref_state.is_draw);
+			CHECK(bud_state.winner == ref_state.winner);
+			CHECK(bud_state.turn_number == ref_state.turn_number);
+			CHECK(bud_state.phase == ref_state.phase);
+			CHECK(bud_state.active_player == ref_state.active_player);
+			CHECK(bud_state.priority_player == ref_state.priority_player);
+			CHECK(bud_state.players[0].life == ref_state.players[0].life);
+			CHECK(bud_state.players[1].life == ref_state.players[1].life);
+			CHECK(bud_state.players[0].hand.size() == ref_state.players[0].hand.size());
+			CHECK(bud_state.players[1].hand.size() == ref_state.players[1].hand.size());
+			CHECK(bud_state.players[0].library.size() == ref_state.players[0].library.size());
+			CHECK(bud_state.players[1].library.size() == ref_state.players[1].library.size());
+			CHECK(bud_state.battlefield.size() == ref_state.battlefield.size());
+			CHECK(bud_state.stack.size() == ref_state.stack.size());
+		}
 	}
 }

@@ -131,7 +131,25 @@ namespace manaclub::game
 			const labrador::Colour& ink)
 		{
 			draw_panel(list, rect, border, fill, 1.0f);
-			draw_centered_text(list, resources, font, rect, label, ink);
+			draw_centered_text(
+				list,
+				resources,
+				font,
+				rect,
+				truncate_text(resources, font, label, std::max(4.0f, rect.width - 4.0f)),
+				ink);
+		}
+
+		int best_puzzle_actions(
+			const world::CampaignSave& save,
+			const std::string& puzzle_id) noexcept
+		{
+			const auto it = save.puzzle_best_actions.find(puzzle_id);
+			if (it == save.puzzle_best_actions.end() || it->second <= 0)
+			{
+				return 0;
+			}
+			return it->second;
 		}
 	}
 
@@ -354,6 +372,32 @@ namespace manaclub::game
 		return solved;
 	}
 
+	int PuzzleState::count_par_achieved() const noexcept
+	{
+		int achieved = 0;
+		for (const world::PuzzleDef& puzzle : this->session_->pack.puzzles)
+		{
+			if (world::is_puzzle_par_achieved(this->session_->save, this->session_->pack, puzzle.id))
+			{
+				++achieved;
+			}
+		}
+		return achieved;
+	}
+
+	int PuzzleState::count_par_total() const noexcept
+	{
+		int total = 0;
+		for (const world::PuzzleDef& puzzle : this->session_->pack.puzzles)
+		{
+			if (puzzle.par_actions > 0)
+			{
+				++total;
+			}
+		}
+		return total;
+	}
+
 	void PuzzleState::launch_puzzle(std::size_t pack_puzzle_index)
 	{
 		const auto& puzzles = this->session_->pack.puzzles;
@@ -363,13 +407,14 @@ namespace manaclub::game
 		}
 		const world::PuzzleDef puzzle = puzzles[pack_puzzle_index];
 		const std::string puzzle_id = puzzle.id;
+		const int par_actions = puzzle.par_actions;
 
 		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		auto duel = DuelState::create_puzzle(
 			this->session_,
 			puzzle,
-			[this, puzzle_id](int outcome) -> world::DuelRewardSummary
+			[this, puzzle_id, par_actions](int outcome, int action_count) -> world::DuelRewardSummary
 			{
 				world::DuelRewardSummary reward;
 				if (outcome <= 0)
@@ -381,24 +426,31 @@ namespace manaclub::game
 				const int earned = world::mark_puzzle_solved(
 					this->session_->save,
 					this->session_->pack,
-					puzzle_id);
+					puzzle_id,
+					action_count);
 				this->session_->persist_save();
 				reward.currency_earned = earned;
 				reward.first_npc_win = !already_solved;
+				const bool met_par = (par_actions > 0 && action_count <= par_actions);
 				if (!already_solved && earned > 0)
 				{
 					this->show_toast(
-						"Solved! +" + std::to_string(earned) + " " +
+						std::string(met_par ? "Solved (Par)! +" : "Solved! +") +
+							std::to_string(earned) + " " +
 							this->session_->pack.currency_name,
 						true);
 				}
 				else if (!already_solved)
 				{
-					this->show_toast("Puzzle solved!", true);
+					this->show_toast(met_par ? "Puzzle solved (Par)!" : "Puzzle solved!", true);
 				}
 				else
 				{
-					this->show_toast("Replayed! Reward already claimed", false);
+					this->show_toast(
+						met_par
+							? "Replayed (Par)! Reward already claimed"
+							: "Replayed! Reward already claimed",
+						false);
 				}
 				return reward;
 			});
@@ -602,16 +654,23 @@ namespace manaclub::game
 
 		const int total_puzzles = static_cast<int>(pack.puzzles.size());
 		const int solved_total = this->count_solved_total();
-		const std::string progress_text = (total_puzzles > 0)
+		const int par_total = this->count_par_total();
+		const int par_achieved_total = (par_total > 0) ? this->count_par_achieved() : 0;
+		std::string progress_text = (total_puzzles > 0)
 			? (std::to_string(solved_total) + " / " + std::to_string(total_puzzles) + " SOLVED")
 			: "0 / 0 SOLVED";
+		if (par_total > 0)
+		{
+			progress_text += "  |  " + std::to_string(par_achieved_total) + " / " +
+				std::to_string(par_total) + " PAR";
+		}
 		const bool all_solved = (total_puzzles > 0 && solved_total >= total_puzzles);
 		draw_centered_text(
 			list,
 			resources,
 			small_font,
 			labrador::RectangleF(20.0f, 35.0f, 248.0f, 14.0f),
-			progress_text,
+			truncate_text(resources, small_font, progress_text, 246.0f),
 			all_solved ? pal.accent : pal.text);
 
 		draw_panel(list, progress_bar_rect, pal.border, pal.panel_alt, 1.0f);
@@ -687,10 +746,12 @@ namespace manaclub::game
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 82.0f, panel.width - 24.0f, 22.0f),
 				"NO PUZZLES AVAILABLE",
 				pal.accent);
-			const std::string wrapped = resources.wrap_text(
-				small_font,
+			const std::string wrapped = wrap_utf8_text(
+				resources,
+				route_accessible_font(small_font),
 				"This pack does not define any lethal duel puzzles yet (puzzles.json).",
-				panel.width - 36.0f);
+				panel.width - 36.0f,
+				this->camera_.scale);
 			draw_ui_text(
 				list,
 				small_font,
@@ -739,31 +800,57 @@ namespace manaclub::game
 				}
 				const world::PuzzleDef& puzzle = pack.puzzles[this->filtered_indices_[list_idx]];
 				const bool solved = world::is_puzzle_solved(save, puzzle.id);
+				const bool has_par = (puzzle.par_actions > 0);
+				const int best_actions = best_puzzle_actions(save, puzzle.id);
+				const bool has_best = (best_actions > 0);
+				const bool par_achieved = world::is_puzzle_par_achieved(save, pack, puzzle.id);
 				const bool selected = (slot == this->selected_slot_);
 				const labrador::RectangleF card = puzzle_card_rect(slot);
 				const labrador::Colour tier_col = difficulty_colour(puzzle.difficulty, pal);
 				const labrador::Colour border = selected
 					? pal.accent
-					: (solved ? pal.success : pal.border);
+					: (par_achieved ? pal.accent : (solved ? pal.success : pal.border));
 				const labrador::Colour fill = selected ? pal.panel_alt : pal.panel;
 
 				draw_panel(list, card, border, fill, selected ? 2.0f : 1.5f);
 				// Crisp left tier accent bar.
 				list.draw_rect(
 					labrador::RectangleF(card.x + 2.0f, card.y + 2.0f, 3.0f, card.height - 4.0f),
-					solved ? pal.success : tier_col);
+					par_achieved ? pal.accent : (solved ? pal.success : tier_col));
 
-				// Row 1: Title + optional solved checkmark badge.
+				// Row 1: Title + optional PAR & solved checkmark badges.
 				const float title_x = card.x + 10.0f;
-				const float title_max_w = solved ? 182.0f : 244.0f;
+				const float title_max_w = (solved && par_achieved)
+					? 152.0f
+					: (solved ? 182.0f : 244.0f);
 				draw_ui_text(
 					list,
 					mono_font,
 					truncate_text(resources, mono_font, puzzle.title, title_max_w),
 					labrador::Vector2F(title_x, card.y + 6.0f),
-					solved ? pal.success : (selected ? pal.accent : pal.text));
+					solved ? (par_achieved ? pal.accent : pal.success) : (selected ? pal.accent : pal.text));
 
-				if (solved)
+				if (solved && par_achieved)
+				{
+					const labrador::RectangleF par_badge(card.x + card.width - 96.0f, card.y + 5.0f, 34.0f, 16.0f);
+					draw_pill(list, resources, small_font, par_badge, "PAR", pal.accent, pal.panel_alt, pal.accent);
+
+					const labrador::RectangleF badge(card.x + card.width - 58.0f, card.y + 5.0f, 50.0f, 16.0f);
+					draw_panel(list, badge, pal.success, pal.panel_alt, 1.0f);
+					draw_checkmark(
+						list,
+						labrador::Vector2F(badge.x + 4.0f, badge.y + 5.0f),
+						1.0f,
+						pal.success);
+					draw_centered_text(
+						list,
+						resources,
+						small_font,
+						labrador::RectangleF(badge.x + 12.0f, badge.y, badge.width - 14.0f, badge.height),
+						"DONE",
+						pal.success);
+				}
+				else if (solved)
 				{
 					const labrador::RectangleF badge(card.x + card.width - 66.0f, card.y + 5.0f, 58.0f, 16.0f);
 					draw_panel(list, badge, pal.success, pal.panel_alt, 1.0f);
@@ -789,20 +876,24 @@ namespace manaclub::game
 					labrador::Vector2F(title_x, card.y + 25.0f),
 					pal.text_muted);
 
-				// Row 3: WIN IN N pill, tier pill, and one-time reward currency badge.
+				// Row 3: WIN pill, tier pill, optional PAR/best-action pill, and reward badge.
 				const int turn_limit = std::max(1, puzzle.turn_limit);
-				const labrador::RectangleF win_pill(title_x, card.y + 42.0f, 66.0f, 16.0f);
+				const bool show_action_pill = (has_par || has_best);
+				const float win_w = show_action_pill ? 50.0f : 66.0f;
+				const float tier_w = show_action_pill ? 36.0f : 40.0f;
+				const float pill_gap = show_action_pill ? 3.0f : 4.0f;
+				const labrador::RectangleF win_pill(title_x, card.y + 42.0f, win_w, 16.0f);
 				draw_pill(
 					list,
 					resources,
 					small_font,
 					win_pill,
-					"WIN IN " + std::to_string(turn_limit),
+					(show_action_pill ? "WIN " : "WIN IN ") + std::to_string(turn_limit),
 					pal.accent,
 					pal.bg,
 					pal.accent);
 
-				const labrador::RectangleF tier_pill(title_x + 70.0f, card.y + 42.0f, 40.0f, 16.0f);
+				const labrador::RectangleF tier_pill(title_x + win_w + pill_gap, card.y + 42.0f, tier_w, 16.0f);
 				draw_pill(
 					list,
 					resources,
@@ -813,10 +904,56 @@ namespace manaclub::game
 					pal.bg,
 					tier_col);
 
+				float reward_left_x = tier_pill.x + tier_pill.width + pill_gap;
+				if (show_action_pill)
+				{
+					std::string action_text;
+					float action_w = 54.0f;
+					labrador::Colour action_col = pal.text;
+					labrador::Colour action_border = pal.border;
+					if (has_par && has_best)
+					{
+						action_text = "BEST " + std::to_string(best_actions) + "/" + std::to_string(puzzle.par_actions);
+						action_w = 70.0f;
+						if (par_achieved)
+						{
+							action_col = pal.accent;
+							action_border = pal.accent;
+						}
+					}
+					else if (has_par)
+					{
+						action_text = "PAR " + std::to_string(puzzle.par_actions);
+						action_w = 48.0f;
+						action_col = pal.accent;
+						action_border = pal.accent;
+					}
+					else
+					{
+						action_text = "BEST " + std::to_string(best_actions);
+						action_w = 54.0f;
+					}
+					const labrador::RectangleF action_pill(reward_left_x, card.y + 42.0f, action_w, 16.0f);
+					draw_pill(
+						list,
+						resources,
+						small_font,
+						action_pill,
+						action_text,
+						action_border,
+						pal.bg,
+						action_col);
+					reward_left_x = action_pill.x + action_pill.width + pill_gap;
+				}
+
+				const float card_right = card.x + card.width - 8.0f;
+				const float reward_w = show_action_pill
+					? std::max(40.0f, card_right - reward_left_x)
+					: 126.0f;
 				const labrador::RectangleF reward_pill(
-					card.x + card.width - 134.0f,
+					card_right - reward_w,
 					card.y + 42.0f,
-					126.0f,
+					reward_w,
 					16.0f);
 				if (solved)
 				{

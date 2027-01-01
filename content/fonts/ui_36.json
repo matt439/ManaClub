@@ -1,4 +1,10 @@
 {
   "file": "ui_mono.ttf",
-  "pixel_height": 36
+  "pixel_height": 36,
+  "ranges": [
+    [32, 126],
+    [160, 255],
+    [256, 383]
+  ],
+  "characters": "–—‘’“”…•"
 }

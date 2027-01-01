@@ -19,12 +19,14 @@ This repository is intended to be **public-safe**.
 
 - Never add third-party franchise names, characters, lore, art, audio, or
   trademarked pack IDs to any tracked file in `ManaClub`.
-- The only built-in content pack in this repo is the original `content/packs/demo/`.
+- The only built-in content pack in this repo is the original `content/packs/demo/`
+  (175 cards, 25 decks, 6 clubs / 16 NPCs, 7 boosters, 26 verified puzzles).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,
-  `MANACLUB_BUNDLE_ONLY_ACTIVE`). Do **not** put private paths or pack IDs in
-  the tracked `CMakePresets.json`.
+  `MANACLUB_BUNDLE_ONLY_ACTIVE`), or at runtime via `--packs-dir`,
+  `MANACLUB_PACKS_DIR`, or `<user_save_directory("ManaClub")>/packs/`. Do **not**
+  put private paths or pack IDs in the tracked `CMakePresets.json`.
 - Do **not** add a private pack repo as a Git submodule here (`.gitmodules`
   must only reference `external/labrador`).
 - Always keep engine/game logic pack-agnostic: if a pack mechanic tempts you to
@@ -38,25 +40,26 @@ rules/ (ManaClubRules)         — zero engine deps (labrador_settings only); in
   ▲
 world/ (ManaClubWorld)         — links ManaClubRules, zero engine deps
   ▲
-game/  (ManaClubPackLoader)    — links ManaClubWorld + LabradorEngine (pack_loader, save_io v7, resume_io v2)
+game/  (ManaClubPackLoader)    — json_codec.h, pack_loader, save_io v8, resume_io v3 (split TUs)
   ▲
-game/  (ManaClubCore)          — SessionModel, audio, assets, UI input/theme, card_renderer, duel_layout/hud/target_flow, VFX
+game/  (ManaClubCore)          — SessionModel, desktop_prefs (prefs.json), audio, assets, UI input/theme,
+                                 card_renderer, duel_layout/hud/modals/target_flow, overworld, VFX
   ▲
-game/  (ManaClub executable)   — portrait UI states, platform_transfer, PostFxController, run_app(), WebGL2 shell
+game/  (ManaClub executable)   — 18 portrait UI states (incl. PackSelectState), cross-platform
+                                 platform_transfer, PostFxController, strict-CSP WebGL2 shell
 ```
 
 Standalone headless CLIs (native builds, `if(NOT EMSCRIPTEN)`):
 - `ManaClubPackValidator` (`tools/pack_validator.cpp`) — schema, slug, `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG, and `audio/*.ogg` validator.
-- `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic AI-vs-AI round-robin balance simulator.
+- `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--threads`, `--out`, `--html`, `--baseline`, CI gate flags returning exit code `2`).
 
 Rules:
 - **Nothing in `rules/` or `world/` may include `engine/` headers.** Keep the
   simulation and campaign model headless and testable in milliseconds via `ctest`.
 - **Data over code, no scripting language:** JSON packs compose C++ effect
-  primitives, triggers, and filters. Never embed a homemade scripting language
-  or free-form English rules parser in JSON.
-- **Engine changes belong in Labrador**, not in `external/labrador`. If an
-  engine API gap blocks ManaClub, record it and report/fix it upstream in Labrador.
+  primitives, triggers, and closed `PredicateMetric` filters. Never embed a
+  homemade scripting language or free-form English rules parser in JSON.
+- **Engine changes belong in Labrador**, not in `external/labrador`.
 - **Explicit source lists:** list every new `.cpp` in its owning `CMakeLists.txt`
   (no `file(GLOB)` for C++ sources).
 - **Includes from repo root:** e.g. `#include "rules/mana.h"`,
@@ -70,38 +73,40 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   trailing underscore for private members, bare-noun accessors, `SCREAMING_SNAKE`
   macros only.
 - Compile cleanly under `labrador_strict_warnings` (`/W4 /WX` on MSVC,
-  `-Wall -Wextra -Wpedantic -Werror` on Clang).
+  `-Wall -Wextra -Wpedantic -Werror` on Clang/Emscripten).
 - `update()` mutates; `draw()` is `const` through all callees.
-- Validate all external JSON with `reject_unknown_keys(...)` and fail loudly
-  with clear messages naming the file, field, and offending ID.
+- Validate all external JSON with `reject_unknown_keys(...)` (via
+  `game/json_codec.h` where applicable) and fail loudly naming file, field, and
+  offending ID.
 
-## Mobile-web and portrait asset rules
+## Mobile-web, CSP & portrait asset rules
 
 - Logical virtual canvas is **`288x512`** baseline, scaling adaptively up to
-  **`288x640`** on tall mobile viewports, rendered with `TextureFilter::point`
-  and scale-matched HiDPI TrueType fonts (`1x`–`4x`).
-- **Use PNG textures, not `.dds`/S3TC** — mobile GPUs and WebGL2 browsers often
-  lack desktop block compression. Every pack/PWA PNG must contain **`<= 256`
-  unique RGBA colors**.
+  **`288x640`** on tall mobile viewports (`ScalingMode::integer_pixel` or
+  `aspect_fit`), rendered with `TextureFilter::point` and scale-matched HiDPI
+  UTF-8 TrueType fonts (`1x`–`4x`, BMP ranges `[32,126]`, `[160,255]`,
+  `[256,383]`).
+- **Use 8-bit paletted PNG textures (`<= 256` unique RGBA colors, mode `'P'`
+  with `tRNS` for transparency), not `.dds`/S3TC.** Generate/verify demo assets
+  with `python -m tools.demo_assets` (`--verify-only`).
 - **Use `truetype_font` load-time baking** (`.ttf` + `.json`), not BC2 `.spritefont`.
-- **No reliance on mobile soft keyboards** — Labrador's text input does not summon
-  phone keyboards; use on-screen letter pickers, preset names, or the DOM paste
-  modal (`platform_transfer.*`).
+- **Strict CSP in `game/web/`:** keep styles and scripts in external
+  `shell.css` / `shell.js` with zero inline scripts, inline styles, or inline
+  event handlers; keep `#mc-modal-textarea` `maxlength="8192"` aligned with
+  `world::max_deck_code_length`.
+- **No reliance on mobile soft keyboards** — use on-screen letter pickers,
+  preset names, or the DOM paste modal (`platform_transfer.*`).
 - **Web Audio unlocks on the first tap/click** — trigger music/SFX only after a
-  user gesture in browser builds, and handle Safari `interrupted` recovery.
+  user gesture in browser builds, handle Safari `interrupted` recovery, and
+  respect split `sfx_muted`/`music_muted` and transient `set_focus_muted(bool)`.
+- **Persistence files** in `<user_save_directory("ManaClub")>`: `save_<pack_id>.json`
+  (schema v8 + `.bak`), `resume_<pack_id>.json` (schema v3 + `.bak`),
+  `active_pack.json`, and `prefs.json` (`game/desktop_prefs.*`).
 
 ## Build, test, and validate
 
 Run from Visual Studio's x64 Native Tools Command Prompt (`vcvars64.bat`) with
 `VCPKG_ROOT` set (and `EMSDK` set for `wasm-*` presets).
-
-**`CMakePresets.json` (tracked)** contains only public `demo`-pack presets
-(`x64-debug-null`, `x64-debug`, `x64-release`, `linux-*`, `macos-*`,
-`wasm-debug`, `wasm-release`, plus shader-tool presets `linux-debug-materials`,
-`linux-release-materials`, `macos-debug-materials`, `macos-release-materials`,
-`wasm-debug-materials`, `wasm-release-materials`). **`CMakeUserPresets.json` (gitignored)** defines
-optional local presets that attach external packs (such as
-`x64-debug-null-packs` and `x64-debug-packs`).
 
 ```text
 # Public baseline (demo pack only, headless null backends)
@@ -109,9 +114,10 @@ cmake --preset x64-debug-null
 cmake --build --preset x64-debug-null
 ctest --preset x64-debug-null --output-on-failure
 
-# Pack validation & balance simulation
+# Pack validation, asset check & balance simulation
 out/build/x64-debug-null/ManaClubPackValidator.exe --pack content/packs/demo --strict
-out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --games 4 --tier veteran
+python -m tools.demo_assets --verify-only
+out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --games 4 --tier veteran --html out/balance.html
 
 # Public baseline (D3D11 desktop window + smoke test)
 cmake --preset x64-debug
@@ -123,15 +129,11 @@ cmake --preset x64-debug-null-packs
 cmake --build --preset x64-debug-null-packs
 ctest --preset x64-debug-null-packs --output-on-failure
 
-cmake --preset x64-debug-packs
-cmake --build --preset x64-debug-packs
-ctest --preset x64-debug-packs --output-on-failure
-
 # WebAssembly (Emscripten / WebGL2) & CDP E2E tests (Node.js 22+)
 cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 node tools/web_e2e_smoke.mjs            # fast smoke test
-node tools/web_e2e_smoke.mjs --full-e2e # campaign, IDBFS reload, offline PWA, touch-drag & modal checks
+node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag & modal checks
 ```
 
 `ManaClubPackLoaderTests` validates `content/packs/demo` and, whenever
@@ -146,11 +148,11 @@ external pack directory containing `pack.json`.
 - Before committing, check `git status` to ensure `CMakeUserPresets.json`,
   `.cloudflare/`, and `out/` remain ignored, and run
   `python tools/audit_public_repo.py` (also run by `.github/workflows/ci.yml`)
-  to verify that:
+  to verify:
   1. `CMakeUserPresets.json` is not tracked.
   2. `.gitmodules` only references `external/labrador`.
   3. `content/packs/` contains only `demo/`.
   4. Zero tracked files reference private pack paths/IDs or match any optional
-     repository-level `IP_BOUNDARY_REGEX` CI secret.
+     `IP_BOUNDARY_REGEX` CI secret.
   5. Every tracked PNG under `content/packs/demo/art/` and `game/web/icons/`
      contains `<= 256` unique colors.

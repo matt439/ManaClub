@@ -6,13 +6,16 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <unordered_map>
 
 namespace manaclub::world
 {
 	namespace
 	{
-		inline constexpr std::string_view deck_code_prefix = "MC1";
+		inline constexpr std::string_view deck_code_prefix_v1 = "MC1";
+		inline constexpr std::string_view deck_code_prefix_v2 = "MC2";
+		inline constexpr std::uint64_t deck_code_v2_flag_name = 1ULL;
 		inline constexpr std::string_view base64url_alphabet =
 			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 		inline constexpr std::string_view lowercase_hex_digits = "0123456789abcdef";
@@ -261,45 +264,147 @@ namespace manaclub::world
 		}
 	}
 
+	namespace
+	{
+		std::map<std::size_t, std::uint64_t> collect_merged_indices(
+			const PackData& pack,
+			const std::vector<DeckEntry>& entries)
+		{
+			std::unordered_map<std::string_view, std::size_t> index_by_id;
+			index_by_id.reserve(pack.cards.size());
+			for (std::size_t i = 0; i < pack.cards.size(); ++i)
+			{
+				if (!pack.cards[i].is_token)
+				{
+					index_by_id.emplace(pack.cards[i].id, i);
+				}
+			}
+
+			std::map<std::size_t, std::uint64_t> merged;
+			for (const DeckEntry& entry : entries)
+			{
+				if (entry.count <= 0)
+				{
+					continue;
+				}
+				const auto it = index_by_id.find(entry.card_id);
+				if (it == index_by_id.end())
+				{
+					continue;
+				}
+				std::uint64_t& total = merged[it->second];
+				const std::uint64_t add = static_cast<std::uint64_t>(entry.count);
+				const std::uint64_t max_int = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+				if (add > max_int - total)
+				{
+					total = max_int;
+				}
+				else
+				{
+					total += add;
+				}
+			}
+			return merged;
+		}
+
+		std::string finalize_deck_code(
+			std::string_view prefix,
+			std::string_view pack_id,
+			const std::vector<std::uint8_t>& payload_bytes)
+		{
+			const std::string payload_b64 = encode_base64url(payload_bytes);
+
+			std::string body;
+			body.reserve(prefix.size() + 1u + pack_id.size() + 1u + payload_b64.size());
+			body.append(prefix);
+			body.push_back(':');
+			body.append(pack_id);
+			body.push_back(':');
+			body.append(payload_b64);
+
+			const std::string crc_hex = format_crc32_hex(compute_crc32(body));
+
+			std::string code;
+			code.reserve(body.size() + 1u + crc_hex.size());
+			code.append(body);
+			code.push_back(':');
+			code.append(crc_hex);
+			return code;
+		}
+
+		bool decode_entry_pairs(
+			const std::vector<std::uint8_t>& payload_bytes,
+			std::size_t& offset,
+			const PackData& pack,
+			int max_total,
+			const char* section_label,
+			std::optional<std::uint64_t> fixed_pair_count,
+			std::vector<DeckEntry>& out_entries,
+			std::string& out_error)
+		{
+			const std::uint64_t cap_u64 = static_cast<std::uint64_t>(max_total);
+			std::int64_t total_cards = 0;
+			std::map<std::size_t, int> merged;
+			std::uint64_t read_pairs = 0;
+
+			while (fixed_pair_count.has_value()
+				? (read_pairs < *fixed_pair_count)
+				: (offset < payload_bytes.size()))
+			{
+				std::uint64_t raw_index = 0;
+				std::uint64_t raw_count = 0;
+				if (!read_varint(payload_bytes, offset, raw_index) ||
+					!read_varint(payload_bytes, offset, raw_count))
+				{
+					out_error = "Truncated or invalid varint in deck code payload.";
+					return false;
+				}
+				if (raw_index >= static_cast<std::uint64_t>(pack.cards.size()))
+				{
+					out_error = "Deck code references out-of-range card index " +
+						std::to_string(raw_index) + ".";
+					return false;
+				}
+				const std::size_t card_index = static_cast<std::size_t>(raw_index);
+				const rules::CardDef& card = pack.cards[card_index];
+				if (card.is_token)
+				{
+					out_error = "Deck code references invalid token card '" + card.id + "'.";
+					return false;
+				}
+				if (raw_count == 0u || raw_count > cap_u64)
+				{
+					out_error = "Deck code contains invalid count for card '" + card.id + "'.";
+					return false;
+				}
+				const int add = static_cast<int>(raw_count);
+				if (total_cards + add > max_total)
+				{
+					out_error = std::string("Deck code ") + section_label +
+						" exceeds maximum total card count (" +
+						std::to_string(max_total) + ").";
+					return false;
+				}
+				total_cards += add;
+				merged[card_index] += add;
+				++read_pairs;
+			}
+
+			out_entries.clear();
+			out_entries.reserve(merged.size());
+			for (const auto& [card_index, count] : merged)
+			{
+				out_entries.push_back(DeckEntry{ pack.cards[card_index].id, count });
+			}
+			return true;
+		}
+	}
+
 	std::string encode_deck_code(
 		const PackData& pack,
 		const std::vector<DeckEntry>& entries)
 	{
-		std::unordered_map<std::string_view, std::size_t> index_by_id;
-		index_by_id.reserve(pack.cards.size());
-		for (std::size_t i = 0; i < pack.cards.size(); ++i)
-		{
-			if (!pack.cards[i].is_token)
-			{
-				index_by_id.emplace(pack.cards[i].id, i);
-			}
-		}
-
-		std::map<std::size_t, std::uint64_t> merged;
-		for (const DeckEntry& entry : entries)
-		{
-			if (entry.count <= 0)
-			{
-				continue;
-			}
-			const auto it = index_by_id.find(entry.card_id);
-			if (it == index_by_id.end())
-			{
-				continue;
-			}
-			std::uint64_t& total = merged[it->second];
-			const std::uint64_t add = static_cast<std::uint64_t>(entry.count);
-			const std::uint64_t max_int = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
-			if (add > max_int - total)
-			{
-				total = max_int;
-			}
-			else
-			{
-				total += add;
-			}
-		}
-
+		const std::map<std::size_t, std::uint64_t> merged = collect_merged_indices(pack, entries);
 		std::vector<std::uint8_t> payload_bytes;
 		payload_bytes.reserve(merged.size() * 3u);
 		for (const auto& [card_index, count] : merged)
@@ -307,25 +412,69 @@ namespace manaclub::world
 			append_varint(payload_bytes, static_cast<std::uint64_t>(card_index));
 			append_varint(payload_bytes, count);
 		}
+		return finalize_deck_code(deck_code_prefix_v1, pack.id, payload_bytes);
+	}
 
-		const std::string payload_b64 = encode_base64url(payload_bytes);
+	std::string encode_deck_code(
+		const PackData& pack,
+		const CustomDeck& deck)
+	{
+		return encode_deck_code_v2(
+			pack,
+			deck.entries,
+			deck.sideboard,
+			DeckCodeMetadata{ deck.name });
+	}
 
-		std::string body;
-		body.reserve(deck_code_prefix.size() + 1u + pack.id.size() + 1u + payload_b64.size());
-		body.append(deck_code_prefix);
-		body.push_back(':');
-		body.append(pack.id);
-		body.push_back(':');
-		body.append(payload_b64);
+	std::string encode_deck_code_v2(
+		const PackData& pack,
+		const std::vector<DeckEntry>& entries,
+		const std::vector<DeckEntry>& sideboard,
+		const DeckCodeMetadata& metadata)
+	{
+		const std::map<std::size_t, std::uint64_t> main_merged = collect_merged_indices(pack, entries);
+		const std::map<std::size_t, std::uint64_t> sb_merged = collect_merged_indices(pack, sideboard);
 
-		const std::string crc_hex = format_crc32_hex(compute_crc32(body));
+		std::string clean_name;
+		for (const char ch : metadata.name)
+		{
+			const unsigned char uch = static_cast<unsigned char>(ch);
+			if (uch < 0x20u || uch == 0x7Fu)
+			{
+				continue;
+			}
+			clean_name.push_back(ch);
+			if (clean_name.size() >= max_deck_code_name_bytes)
+			{
+				break;
+			}
+		}
 
-		std::string code;
-		code.reserve(body.size() + 1u + crc_hex.size());
-		code.append(body);
-		code.push_back(':');
-		code.append(crc_hex);
-		return code;
+		std::vector<std::uint8_t> payload_bytes;
+		payload_bytes.reserve(4u + (main_merged.size() + sb_merged.size()) * 3u + clean_name.size());
+		append_varint(payload_bytes, static_cast<std::uint64_t>(main_merged.size()));
+		for (const auto& [card_index, count] : main_merged)
+		{
+			append_varint(payload_bytes, static_cast<std::uint64_t>(card_index));
+			append_varint(payload_bytes, count);
+		}
+		append_varint(payload_bytes, static_cast<std::uint64_t>(sb_merged.size()));
+		for (const auto& [card_index, count] : sb_merged)
+		{
+			append_varint(payload_bytes, static_cast<std::uint64_t>(card_index));
+			append_varint(payload_bytes, count);
+		}
+		const std::uint64_t flags = clean_name.empty() ? 0ULL : deck_code_v2_flag_name;
+		append_varint(payload_bytes, flags);
+		if ((flags & deck_code_v2_flag_name) != 0ULL)
+		{
+			append_varint(payload_bytes, static_cast<std::uint64_t>(clean_name.size()));
+			for (const char ch : clean_name)
+			{
+				payload_bytes.push_back(static_cast<std::uint8_t>(static_cast<unsigned char>(ch)));
+			}
+		}
+		return finalize_deck_code(deck_code_prefix_v2, pack.id, payload_bytes);
 	}
 
 	DeckCodeDecodeResult decode_deck_code(
@@ -351,7 +500,7 @@ namespace manaclub::world
 			{
 				if (part_index != 3u)
 				{
-					result.error = "Invalid deck code format (expected MC1:<pack_id>:<payload>:<crc32>).";
+					result.error = "Invalid deck code format (expected MC1/MC2:<pack_id>:<payload>:<crc32>).";
 					return result;
 				}
 				parts[part_index] = trimmed.substr(pos);
@@ -366,9 +515,17 @@ namespace manaclub::world
 			pos = colon + 1u;
 		}
 
-		if (parts[0] != deck_code_prefix)
+		if (parts[0] == deck_code_prefix_v1)
 		{
-			result.error = "Invalid deck code prefix (expected MC1).";
+			result.version = 1;
+		}
+		else if (parts[0] == deck_code_prefix_v2)
+		{
+			result.version = 2;
+		}
+		else
+		{
+			result.error = "Invalid deck code prefix (expected MC1 or MC2).";
 			return result;
 		}
 
@@ -431,58 +588,90 @@ namespace manaclub::world
 		}
 
 		const int deck_cap = max_total_deck_cards(pack);
-		const std::uint64_t deck_cap_u64 = static_cast<std::uint64_t>(deck_cap);
-		std::int64_t total_cards = 0;
-		std::map<std::size_t, int> merged;
 		std::size_t offset = 0;
-		while (offset < payload_bytes.size())
+
+		if (result.version == 1)
 		{
-			std::uint64_t raw_index = 0;
-			std::uint64_t raw_count = 0;
-			if (!read_varint(payload_bytes, offset, raw_index) ||
-				!read_varint(payload_bytes, offset, raw_count))
+			if (!decode_entry_pairs(
+				payload_bytes, offset, pack, deck_cap, "maindeck",
+				std::nullopt, result.entries, result.error))
 			{
-				result.error = "Truncated or invalid varint in deck code payload.";
 				return result;
 			}
-
-			if (raw_index >= static_cast<std::uint64_t>(pack.cards.size()))
-			{
-				result.error = "Deck code references out-of-range card index " + std::to_string(raw_index) + ".";
-				return result;
-			}
-
-			const std::size_t card_index = static_cast<std::size_t>(raw_index);
-			const rules::CardDef& card = pack.cards[card_index];
-			if (card.is_token)
-			{
-				result.error = "Deck code references invalid token card '" + card.id + "'.";
-				return result;
-			}
-
-			if (raw_count == 0u || raw_count > deck_cap_u64)
-			{
-				result.error = "Deck code contains invalid count for card '" + card.id + "'.";
-				return result;
-			}
-
-			const int add = static_cast<int>(raw_count);
-			if (total_cards + add > deck_cap)
-			{
-				result.error = "Deck code exceeds maximum total card count (" +
-					std::to_string(deck_cap) + ").";
-				return result;
-			}
-			total_cards += add;
-
-			merged[card_index] += add;
+			result.ok = true;
+			return result;
 		}
 
-		result.entries.reserve(merged.size());
-		for (const auto& [card_index, count] : merged)
+		// MC2 payload decoding: main_count, main pairs, sb_count, sb pairs, flags, [name].
+		std::uint64_t main_pairs = 0;
+		if (!read_varint(payload_bytes, offset, main_pairs) ||
+			main_pairs > static_cast<std::uint64_t>(deck_cap))
 		{
-			result.entries.push_back(DeckEntry{ pack.cards[card_index].id, count });
+			result.error = "Invalid MC2 maindeck entry count.";
+			return result;
 		}
+		if (!decode_entry_pairs(
+			payload_bytes, offset, pack, deck_cap, "maindeck",
+			main_pairs, result.entries, result.error))
+		{
+			return result;
+		}
+
+		std::uint64_t sb_pairs = 0;
+		if (!read_varint(payload_bytes, offset, sb_pairs) ||
+			sb_pairs > static_cast<std::uint64_t>(max_sideboard_cards))
+		{
+			result.error = "Invalid MC2 sideboard entry count.";
+			return result;
+		}
+		if (!decode_entry_pairs(
+			payload_bytes, offset, pack, static_cast<int>(max_sideboard_cards), "sideboard",
+			sb_pairs, result.sideboard, result.error))
+		{
+			return result;
+		}
+
+		std::uint64_t flags = 0;
+		if (!read_varint(payload_bytes, offset, flags))
+		{
+			result.error = "Truncated MC2 metadata flags.";
+			return result;
+		}
+		if ((flags & ~deck_code_v2_flag_name) != 0ULL)
+		{
+			result.error = "Unsupported MC2 metadata flags.";
+			return result;
+		}
+		if ((flags & deck_code_v2_flag_name) != 0ULL)
+		{
+			std::uint64_t name_len = 0;
+			if (!read_varint(payload_bytes, offset, name_len) ||
+				name_len > max_deck_code_name_bytes ||
+				offset + static_cast<std::size_t>(name_len) > payload_bytes.size())
+			{
+				result.error = "Invalid MC2 deck name length.";
+				return result;
+			}
+			std::string name;
+			name.reserve(static_cast<std::size_t>(name_len));
+			for (std::uint64_t i = 0; i < name_len; ++i)
+			{
+				const std::uint8_t byte = payload_bytes[offset++];
+				if (byte < 0x20u || byte == 0x7Fu)
+				{
+					result.error = "Invalid control character in MC2 deck name.";
+					return result;
+				}
+				name.push_back(static_cast<char>(byte));
+			}
+			result.metadata.name = std::move(name);
+		}
+		if (offset != payload_bytes.size())
+		{
+			result.error = "Unexpected trailing bytes in MC2 payload.";
+			return result;
+		}
+
 		result.ok = true;
 		return result;
 	}
@@ -500,53 +689,83 @@ namespace manaclub::world
 			return summary;
 		}
 
+		summary.metadata = decoded.metadata;
 		const int max_copies = std::max(1, pack.max_copies_per_card);
 		const int deck_cap = max_total_deck_cards(pack);
 		summary.entries.reserve(decoded.entries.size());
+		summary.sideboard.reserve(decoded.sideboard.size());
 
-		for (const DeckEntry& entry : decoded.entries)
+		std::map<std::string, int> used_non_basic;
+
+		const auto clamp_section = [&](
+			const std::vector<DeckEntry>& source,
+			int section_cap,
+			std::vector<DeckEntry>& dest,
+			int& section_imported) -> bool
 		{
-			const rules::CardDef* card = find_card(pack, entry.card_id);
-			if (card == nullptr || card->is_token)
+			for (const DeckEntry& entry : source)
 			{
-				summary.error = "Deck code references invalid card '" + entry.card_id + "'.";
-				summary.entries.clear();
-				summary.total_imported = 0;
-				summary.clamped_copies = 0;
-				summary.missing_cards = 0;
-				return summary;
-			}
+				const rules::CardDef* card = find_card(pack, entry.card_id);
+				if (card == nullptr || card->is_token)
+				{
+					summary.error = "Deck code references invalid card '" + entry.card_id + "'.";
+					summary.entries.clear();
+					summary.sideboard.clear();
+					summary.total_imported = 0;
+					summary.sideboard_imported = 0;
+					summary.clamped_copies = 0;
+					summary.missing_cards = 0;
+					return false;
+				}
 
-			const int remaining = std::max(0, deck_cap - summary.total_imported);
-			if (is_unlimited_land(*card))
-			{
-				const int allowed = std::min(entry.count, std::min(deck_cap, remaining));
+				const int remaining_section = std::max(0, section_cap - section_imported);
+				if (is_unlimited_land(*card))
+				{
+					const int allowed = std::min(entry.count, remaining_section);
+					if (allowed < entry.count)
+					{
+						summary.clamped_copies += (entry.count - allowed);
+					}
+					if (allowed > 0)
+					{
+						dest.push_back(DeckEntry{ entry.card_id, allowed });
+						section_imported += allowed;
+					}
+					continue;
+				}
+
+				const int owned = std::max(0, owned_card_count(save, pack, entry.card_id));
+				const int already_used = used_non_basic[entry.card_id];
+				const int limit = std::max(0, std::min(owned, max_copies) - already_used);
+				const int allowed = std::min(entry.count, std::min(limit, remaining_section));
 				if (allowed < entry.count)
 				{
 					summary.clamped_copies += (entry.count - allowed);
 				}
-				if (allowed > 0)
+				if (allowed == 0)
 				{
-					summary.entries.push_back(DeckEntry{ entry.card_id, allowed });
-					summary.total_imported += allowed;
+					++summary.missing_cards;
+					continue;
 				}
-				continue;
-			}
 
-			const int owned = std::max(0, owned_card_count(save, pack, entry.card_id));
-			const int allowed = std::min(entry.count, std::min(std::min(owned, max_copies), remaining));
-			if (allowed < entry.count)
-			{
-				summary.clamped_copies += (entry.count - allowed);
+				used_non_basic[entry.card_id] = already_used + allowed;
+				dest.push_back(DeckEntry{ entry.card_id, allowed });
+				section_imported += allowed;
 			}
-			if (allowed == 0)
-			{
-				++summary.missing_cards;
-				continue;
-			}
+			return true;
+		};
 
-			summary.entries.push_back(DeckEntry{ entry.card_id, allowed });
-			summary.total_imported += allowed;
+		if (!clamp_section(decoded.entries, deck_cap, summary.entries, summary.total_imported))
+		{
+			return summary;
+		}
+		if (!clamp_section(
+			decoded.sideboard,
+			static_cast<int>(max_sideboard_cards),
+			summary.sideboard,
+			summary.sideboard_imported))
+		{
+			return summary;
 		}
 
 		summary.ok = true;

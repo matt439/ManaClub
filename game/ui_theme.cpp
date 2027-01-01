@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <span>
 #include <stdexcept>
@@ -49,6 +48,246 @@ namespace manaclub::game
 		PointerUnwarpFn g_pointer_unwarp_fn = nullptr;
 		const void* g_pointer_unwarp_ctx = nullptr;
 		bool g_colorblind_mode = false;
+		bool g_high_contrast_mode = false;
+		bool g_large_text_mode = false;
+
+		enum class KeywordCategory : std::uint8_t
+		{
+			evasion,
+			combat,
+			protection,
+			restriction,
+		};
+
+		KeywordCategory keyword_category(rules::Keyword kw) noexcept
+		{
+			switch (kw)
+			{
+			case rules::Keyword::flying:
+			case rules::Keyword::menace:
+			case rules::Keyword::cant_block:
+				return KeywordCategory::evasion;
+			case rules::Keyword::haste:
+			case rules::Keyword::first_strike:
+			case rules::Keyword::double_strike:
+			case rules::Keyword::deathtouch:
+			case rules::Keyword::trample:
+			case rules::Keyword::lifelink:
+			case rules::Keyword::prowess:
+				return KeywordCategory::combat;
+			case rules::Keyword::vigilance:
+			case rules::Keyword::reach:
+			case rules::Keyword::hexproof:
+			case rules::Keyword::indestructible:
+			case rules::Keyword::flash:
+				return KeywordCategory::protection;
+			case rules::Keyword::defender:
+			case rules::Keyword::cant_attack:
+				return KeywordCategory::restriction;
+			}
+			return KeywordCategory::combat;
+		}
+
+		void draw_keyword_category_outline(
+			labrador::DrawList& list,
+			const labrador::RectangleF& box,
+			KeywordCategory cat)
+		{
+			const labrador::Colour dark(8, 10, 14);
+			const float x = box.x;
+			const float y = box.y;
+			const float w = box.width;
+			const float h = box.height;
+
+			// Base crisp 1px dark perimeter kept strictly inside [x-1, x+w+1] x [y-1, y+h+1].
+			list.draw_rect(
+				labrador::RectangleF(x - 1.0f, y - 1.0f, w + 2.0f, h + 2.0f),
+				dark);
+
+			const labrador::Colour rim(244, 246, 250);
+			switch (cat)
+			{
+			case KeywordCategory::evasion:
+			{
+				// Upward crest notch centered along the top edge.
+				const float nw = std::max(3.0f, std::min(5.0f, std::floor(w * 0.55f)));
+				const float nx = std::floor(x + (w - nw) * 0.5f);
+				list.draw_rect(labrador::RectangleF(nx, y - 1.0f, nw, 1.0f), rim);
+				break;
+			}
+			case KeywordCategory::combat:
+			{
+				// Left and right midpoint diamond ticks.
+				const float ny = std::floor(y + (h - 3.0f) * 0.5f);
+				list.draw_rect(labrador::RectangleF(x - 1.0f, ny, 1.0f, 3.0f), rim);
+				list.draw_rect(labrador::RectangleF(x + w, ny, 1.0f, 3.0f), rim);
+				break;
+			}
+			case KeywordCategory::protection:
+			{
+				// Shield base tick centered along the bottom edge + flat top corner ticks.
+				const float nw = std::max(3.0f, std::min(5.0f, std::floor(w * 0.55f)));
+				const float nx = std::floor(x + (w - nw) * 0.5f);
+				list.draw_rect(labrador::RectangleF(nx, y + h, nw, 1.0f), rim);
+				break;
+			}
+			case KeywordCategory::restriction:
+			{
+				// Heavy barred top/bottom rails distinguishing static restrictions.
+				list.draw_rect(labrador::RectangleF(x - 1.0f, y - 1.0f, w + 2.0f, 1.0f), rim);
+				list.draw_rect(labrador::RectangleF(x - 1.0f, y + h, w + 2.0f, 1.0f), rim);
+				break;
+			}
+			}
+		}
+
+		void draw_keyword_micro_glyph(
+			labrador::DrawList& list,
+			const labrador::RectangleF& box,
+			rules::Keyword kw,
+			const labrador::Colour& ink)
+		{
+			const float x = std::floor(box.x);
+			const float y = std::floor(box.y);
+			auto px = [&](float dx, float dy, float pw = 1.0f, float ph = 1.0f)
+			{
+				list.draw_rect(labrador::RectangleF(x + dx, y + dy, pw, ph), ink);
+			};
+
+			switch (kw)
+			{
+			case rules::Keyword::flying:
+				// Upward wing chevron.
+				px(4.0f, 1.0f, 1.0f, 2.0f);
+				px(3.0f, 2.0f, 1.0f, 2.0f);
+				px(5.0f, 2.0f, 1.0f, 2.0f);
+				px(2.0f, 3.0f, 1.0f, 2.0f);
+				px(6.0f, 3.0f, 1.0f, 2.0f);
+				px(1.0f, 4.0f, 1.0f, 2.0f);
+				px(7.0f, 4.0f, 1.0f, 2.0f);
+				px(4.0f, 5.0f, 1.0f, 3.0f);
+				break;
+			case rules::Keyword::haste:
+				// Forward chevron + speed trail.
+				px(1.0f, 4.0f, 4.0f, 1.0f);
+				px(4.0f, 2.0f, 1.0f, 1.0f);
+				px(5.0f, 3.0f, 1.0f, 1.0f);
+				px(6.0f, 4.0f, 1.0f, 1.0f);
+				px(5.0f, 5.0f, 1.0f, 1.0f);
+				px(4.0f, 6.0f, 1.0f, 1.0f);
+				break;
+			case rules::Keyword::first_strike:
+				// Single vertical lance.
+				px(4.0f, 1.0f, 1.0f, 7.0f);
+				px(3.0f, 2.0f, 3.0f, 1.0f);
+				px(2.0f, 6.0f, 5.0f, 1.0f);
+				break;
+			case rules::Keyword::double_strike:
+				// Twin parallel blades.
+				px(2.0f, 1.0f, 2.0f, 6.0f);
+				px(5.0f, 1.0f, 2.0f, 6.0f);
+				px(1.0f, 6.0f, 7.0f, 1.0f);
+				break;
+			case rules::Keyword::vigilance:
+				// Open eye ring + pupil.
+				px(2.0f, 2.0f, 5.0f, 1.0f);
+				px(2.0f, 6.0f, 5.0f, 1.0f);
+				px(1.0f, 3.0f, 1.0f, 3.0f);
+				px(7.0f, 3.0f, 1.0f, 3.0f);
+				px(4.0f, 4.0f, 1.0f, 1.0f);
+				break;
+			case rules::Keyword::deathtouch:
+				// Crossed venomous fangs (X).
+				px(1.0f, 1.0f, 2.0f, 2.0f);
+				px(6.0f, 1.0f, 2.0f, 2.0f);
+				px(3.0f, 3.0f, 3.0f, 3.0f);
+				px(1.0f, 6.0f, 2.0f, 2.0f);
+				px(6.0f, 6.0f, 2.0f, 2.0f);
+				break;
+			case rules::Keyword::trample:
+				// Heavy downward stomp wedge.
+				px(1.0f, 1.0f, 7.0f, 3.0f);
+				px(2.0f, 4.0f, 5.0f, 2.0f);
+				px(1.0f, 6.0f, 2.0f, 2.0f);
+				px(6.0f, 6.0f, 2.0f, 2.0f);
+				break;
+			case rules::Keyword::lifelink:
+				// Centered bold plus cross.
+				px(3.0f, 1.0f, 3.0f, 7.0f);
+				px(1.0f, 3.0f, 7.0f, 3.0f);
+				break;
+			case rules::Keyword::reach:
+				// Upward bow-and-arrow.
+				px(4.0f, 1.0f, 1.0f, 7.0f);
+				px(2.0f, 2.0f, 5.0f, 1.0f);
+				px(1.0f, 3.0f, 1.0f, 2.0f);
+				px(7.0f, 3.0f, 1.0f, 2.0f);
+				break;
+			case rules::Keyword::menace:
+				// Twin downward fangs.
+				px(1.0f, 2.0f, 3.0f, 2.0f);
+				px(5.0f, 2.0f, 3.0f, 2.0f);
+				px(2.0f, 4.0f, 1.0f, 3.0f);
+				px(6.0f, 4.0f, 1.0f, 3.0f);
+				break;
+			case rules::Keyword::hexproof:
+				// Hollow ward shield/hex.
+				px(2.0f, 1.0f, 5.0f, 1.0f);
+				px(1.0f, 2.0f, 1.0f, 4.0f);
+				px(7.0f, 2.0f, 1.0f, 4.0f);
+				px(2.0f, 6.0f, 2.0f, 1.0f);
+				px(5.0f, 6.0f, 2.0f, 1.0f);
+				px(4.0f, 7.0f, 1.0f, 1.0f);
+				break;
+			case rules::Keyword::indestructible:
+				// Solid anvil pillar.
+				px(1.0f, 1.0f, 7.0f, 2.0f);
+				px(3.0f, 3.0f, 3.0f, 3.0f);
+				px(2.0f, 6.0f, 5.0f, 2.0f);
+				break;
+			case rules::Keyword::defender:
+				// Battlement wall with 3 merlons.
+				px(1.0f, 1.0f, 1.0f, 2.0f);
+				px(4.0f, 1.0f, 1.0f, 2.0f);
+				px(7.0f, 1.0f, 1.0f, 2.0f);
+				px(1.0f, 3.0f, 7.0f, 5.0f);
+				break;
+			case rules::Keyword::flash:
+				// Zigzag lightning bolt.
+				px(4.0f, 1.0f, 3.0f, 1.0f);
+				px(3.0f, 2.0f, 3.0f, 1.0f);
+				px(2.0f, 3.0f, 5.0f, 2.0f);
+				px(3.0f, 5.0f, 3.0f, 1.0f);
+				px(2.0f, 6.0f, 3.0f, 1.0f);
+				px(1.0f, 7.0f, 2.0f, 1.0f);
+				break;
+			case rules::Keyword::prowess:
+				// Rising flame/spark.
+				px(5.0f, 1.0f, 2.0f, 2.0f);
+				px(4.0f, 2.0f, 2.0f, 3.0f);
+				px(2.0f, 4.0f, 4.0f, 2.0f);
+				px(3.0f, 6.0f, 3.0f, 2.0f);
+				break;
+			case rules::Keyword::cant_attack:
+				// Slashed blade / horizontal stop bar.
+				px(1.0f, 4.0f, 7.0f, 1.0f);
+				px(2.0f, 6.0f, 2.0f, 1.0f);
+				px(4.0f, 4.0f, 1.0f, 1.0f);
+				px(5.0f, 2.0f, 2.0f, 1.0f);
+				break;
+			case rules::Keyword::cant_block:
+				// Hollow shield with diagonal slash.
+				px(1.0f, 1.0f, 7.0f, 1.0f);
+				px(1.0f, 2.0f, 1.0f, 5.0f);
+				px(7.0f, 2.0f, 1.0f, 5.0f);
+				px(2.0f, 6.0f, 5.0f, 1.0f);
+				px(2.0f, 5.0f, 1.0f, 1.0f);
+				px(3.0f, 4.0f, 1.0f, 1.0f);
+				px(4.0f, 3.0f, 1.0f, 1.0f);
+				px(5.0f, 2.0f, 1.0f, 1.0f);
+				break;
+			}
+		}
 
 		std::optional<rules::ManaColor> infer_mana_color(
 			std::string_view label,
@@ -132,20 +371,61 @@ namespace manaclub::game
 		}
 	}
 
-	PortraitView compute_portrait_view(const labrador::Vector2F& resolution) noexcept
+	PortraitView compute_portrait_view(
+		const labrador::Vector2F& resolution,
+		ScalingMode mode) noexcept
 	{
 		const float res_w = std::max(1.0f, resolution.x);
 		const float res_h = std::max(1.0f, resolution.y);
+
+		PortraitView view;
+		view.scaling_mode = mode;
+
+		if (mode == ScalingMode::aspect_fit)
+		{
+			const float scale_w = res_w / logical_width;
+			const float scale_h_min = res_h / logical_height;
+			const float scale_h_max = res_h / max_logical_height;
+			float eff_scale = scale_h_min;
+			float log_h = logical_height;
+
+			if (scale_w <= scale_h_min)
+			{
+				if (scale_w <= scale_h_max)
+				{
+					eff_scale = scale_h_max;
+					log_h = max_logical_height;
+				}
+				else
+				{
+					eff_scale = scale_w;
+					log_h = std::clamp(std::floor(res_h / eff_scale), logical_height, max_logical_height);
+				}
+			}
+
+			eff_scale = std::max(0.01f, eff_scale);
+			view.effective_scale = eff_scale;
+			view.integer_scale = std::max(1, static_cast<int>(std::floor(eff_scale)));
+			view.logical_h = log_h;
+
+			const float vp_w = std::clamp(std::floor(logical_width * eff_scale), 1.0f, res_w);
+			const float vp_h = std::clamp(std::floor(log_h * eff_scale), 1.0f, res_h);
+			const float vp_x = std::floor((res_w - vp_w) * 0.5f);
+			const float vp_y = std::floor((res_h - vp_h) * 0.5f);
+			view.viewport = labrador::Viewport(vp_x, vp_y, vp_w, vp_h);
+			view.camera = labrador::Camera(0.0f, 0.0f, eff_scale);
+			return view;
+		}
 
 		const int scale_x = static_cast<int>(std::floor(res_w / logical_width));
 		const int scale_y = static_cast<int>(std::floor(res_h / logical_height));
 		const int int_scale = std::min(scale_x, scale_y);
 
-		PortraitView view;
 		if (int_scale >= 1)
 		{
 			const float scale_f = static_cast<float>(int_scale);
 			view.integer_scale = int_scale;
+			view.effective_scale = scale_f;
 			view.logical_h = std::clamp(std::floor(res_h / scale_f), logical_height, max_logical_height);
 			const float vp_w = logical_width * scale_f;
 			const float vp_h = view.logical_h * scale_f;
@@ -157,6 +437,7 @@ namespace manaclub::game
 		else
 		{
 			view.integer_scale = 1;
+			view.effective_scale = std::max(0.01f, std::min(res_w / logical_width, res_h / logical_height));
 			view.logical_h = logical_height;
 			view.viewport = labrador::Viewport(
 				labrador::RectangleF(labrador::Vector2F::zero, labrador::Vector2F(res_w, res_h)));
@@ -180,6 +461,86 @@ namespace manaclub::game
 	bool colorblind_mode() noexcept
 	{
 		return g_colorblind_mode;
+	}
+
+	void set_high_contrast_mode(bool enabled) noexcept
+	{
+		g_high_contrast_mode = enabled;
+	}
+
+	bool high_contrast_mode() noexcept
+	{
+		return g_high_contrast_mode;
+	}
+
+	void set_large_text_mode(bool enabled) noexcept
+	{
+		g_large_text_mode = enabled;
+	}
+
+	bool large_text_mode() noexcept
+	{
+		return g_large_text_mode;
+	}
+
+	labrador::FontHandle route_accessible_font(labrador::FontHandle base_font) noexcept
+	{
+		if (!g_large_text_mode || !base_font.valid())
+		{
+			return base_font;
+		}
+		if (base_font == g_font_scale_map.small_fonts[0] &&
+			g_font_scale_map.mono_fonts[0].valid())
+		{
+			return g_font_scale_map.mono_fonts[0];
+		}
+		if (base_font == g_font_scale_map.mono_fonts[0] &&
+			g_font_scale_map.title_fonts[0].valid())
+		{
+			return g_font_scale_map.title_fonts[0];
+		}
+		return base_font;
+	}
+
+	void flush_deferred_ui_text(
+		labrador::DrawList& list,
+		const labrador::RenderResources& resources,
+		std::span<const DeferredUiText> items)
+	{
+		if (items.empty())
+		{
+			return;
+		}
+		// Group by FontHandle so identical font atlas draws submit in one batch.
+		std::vector<bool> emitted(items.size(), false);
+		for (std::size_t i = 0; i < items.size(); ++i)
+		{
+			if (emitted[i] || items[i].text.empty())
+			{
+				continue;
+			}
+			const labrador::FontHandle batch_font = items[i].font;
+			for (std::size_t j = i; j < items.size(); ++j)
+			{
+				if (emitted[j] || items[j].font != batch_font)
+				{
+					continue;
+				}
+				emitted[j] = true;
+				if (items[j].text.empty())
+				{
+					continue;
+				}
+				if (items[j].centered)
+				{
+					draw_centered_text(list, resources, batch_font, items[j].rect, items[j].text, items[j].colour);
+				}
+				else
+				{
+					draw_ui_text(list, batch_font, items[j].text, items[j].pos, items[j].colour);
+				}
+			}
+		}
 	}
 
 	void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept
@@ -307,6 +668,29 @@ namespace manaclub::game
 		list.draw_text(choice.font, text, snapped, colour, choice.draw_scale);
 	}
 
+	PaletteColours apply_high_contrast(const PaletteColours&) noexcept
+	{
+		PaletteColours hc;
+		hc.bg = labrador::Colour(4, 6, 10);
+		hc.panel = labrador::Colour(12, 16, 24);
+		hc.panel_alt = labrador::Colour(20, 26, 38);
+		hc.border = labrador::Colour(236, 240, 248);
+		hc.accent = labrador::Colour(255, 224, 48);
+		hc.text = labrador::Colour(255, 255, 255);
+		hc.text_muted = labrador::Colour(212, 220, 232);
+		hc.danger = labrador::Colour(255, 92, 92);
+		hc.success = labrador::Colour(84, 242, 138);
+		hc.mana_generic = labrador::Colour(206, 212, 222);
+		hc.mana_colors = {{
+			labrador::Colour(255, 248, 210), // W
+			labrador::Colour(96, 184, 255),  // U
+			labrador::Colour(196, 148, 255), // B
+			labrador::Colour(255, 112, 86),  // R
+			labrador::Colour(96, 230, 128),  // G
+		}};
+		return hc;
+	}
+
 	PaletteColours build_palette(const world::PaletteInfo& info)
 	{
 		PaletteColours palette;
@@ -317,6 +701,10 @@ namespace manaclub::game
 		palette.text = parse_required_hex(info.text_hex, "text_hex");
 		palette.panel_alt = mix_colour(palette.bg, palette.panel, 0.55f);
 		palette.text_muted = mix_colour(palette.text, palette.panel, 0.45f);
+		if (g_high_contrast_mode)
+		{
+			return apply_high_contrast(palette);
+		}
 		return palette;
 	}
 
@@ -409,6 +797,234 @@ namespace manaclub::game
 		const int y1 = std::min(vp.y + vp.height, static_cast<int>(std::ceil(y1_f)));
 		return labrador::RectangleI(
 			x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
+	}
+
+	bool is_utf8_whitespace(char32_t code_point) noexcept
+	{
+		return code_point == U' ' ||
+			code_point == U'\t' ||
+			code_point == U'\n' ||
+			code_point == U'\r' ||
+			code_point == U'\v' ||
+			code_point == U'\f' ||
+			code_point == 0x00A0u ||
+			(code_point >= 0x2000u && code_point <= 0x200Au) ||
+			code_point == 0x2028u ||
+			code_point == 0x2029u ||
+			code_point == 0x202Fu ||
+			code_point == 0x205Fu ||
+			code_point == 0x3000u;
+	}
+
+	char32_t upper_utf8_code_point(char32_t code_point) noexcept
+	{
+		if (code_point >= U'a' && code_point <= U'z')
+		{
+			return code_point - (U'a' - U'A');
+		}
+		if ((code_point >= 0x00E0u && code_point <= 0x00F6u) ||
+			(code_point >= 0x00F8u && code_point <= 0x00FEu))
+		{
+			return code_point - 0x20u;
+		}
+		if (code_point == 0x00FFu)
+		{
+			return 0x0178u;
+		}
+		if (code_point == 0x0131u)
+		{
+			return U'I';
+		}
+		if (code_point == 0x017Fu)
+		{
+			return U'S';
+		}
+		if ((code_point >= 0x0101u && code_point <= 0x012Fu && (code_point & 1u) == 1u) ||
+			(code_point >= 0x0133u && code_point <= 0x0137u && (code_point & 1u) == 1u) ||
+			(code_point >= 0x013Au && code_point <= 0x0148u && (code_point & 1u) == 0u) ||
+			(code_point >= 0x014Bu && code_point <= 0x0177u && (code_point & 1u) == 1u) ||
+			(code_point >= 0x017Au && code_point <= 0x017Eu && (code_point & 1u) == 0u))
+		{
+			return code_point - 1u;
+		}
+		return code_point;
+	}
+
+	void pop_utf8_code_point(std::string& text)
+	{
+		if (text.empty())
+		{
+			return;
+		}
+		std::size_t idx = 0;
+		std::size_t prev = 0;
+		while (idx < text.size())
+		{
+			prev = idx;
+			(void)labrador::next_utf8_code_point(text, idx);
+		}
+		text.resize(prev);
+	}
+
+	std::string trim_utf8(std::string_view text)
+	{
+		std::size_t idx = 0;
+		std::size_t start = text.size();
+		std::size_t end = 0;
+		bool found = false;
+		while (idx < text.size())
+		{
+			const std::size_t cp_start = idx;
+			const char32_t cp = labrador::next_utf8_code_point(text, idx);
+			if (!is_utf8_whitespace(cp))
+			{
+				if (!found)
+				{
+					start = cp_start;
+					found = true;
+				}
+				end = idx;
+			}
+		}
+		if (!found)
+		{
+			return {};
+		}
+		return std::string(text.substr(start, end - start));
+	}
+
+	std::string wrap_utf8_text(
+		const labrador::RenderResources& resources,
+		labrador::FontHandle font,
+		std::string_view text,
+		float max_width,
+		float camera_scale)
+	{
+		if (text.empty())
+		{
+			return {};
+		}
+		if (!std::isfinite(max_width) || max_width <= 0.0f)
+		{
+			return std::string(text);
+		}
+
+		std::string out;
+		out.reserve(text.size() + 8);
+		std::string line;
+		std::string pending_ws;
+
+		auto emit_line = [&]()
+		{
+			out += line;
+			line.clear();
+		};
+
+		auto append_broken_word = [&](std::string_view word)
+		{
+			std::size_t wi = 0;
+			while (wi < word.size())
+			{
+				const std::size_t cp_start = wi;
+				(void)labrador::next_utf8_code_point(word, wi);
+				const std::string_view ch = word.substr(cp_start, wi - cp_start);
+				if (line.empty())
+				{
+					line.append(ch);
+					continue;
+				}
+				std::string candidate = line;
+				candidate.append(ch);
+				if (measure_ui_text(resources, font, candidate, camera_scale).x <= max_width)
+				{
+					line = std::move(candidate);
+				}
+				else
+				{
+					emit_line();
+					out.push_back('\n');
+					line.assign(ch);
+				}
+			}
+		};
+
+		std::size_t idx = 0;
+		while (idx < text.size())
+		{
+			const std::size_t cp_start = idx;
+			const char32_t cp = labrador::next_utf8_code_point(text, idx);
+			if (cp == U'\n')
+			{
+				emit_line();
+				out.push_back('\n');
+				pending_ws.clear();
+				continue;
+			}
+			if (cp == U'\r')
+			{
+				continue;
+			}
+			if (is_utf8_whitespace(cp))
+			{
+				pending_ws.append(text.substr(cp_start, idx - cp_start));
+				continue;
+			}
+
+			// Gather contiguous non-whitespace word.
+			const std::size_t word_start = cp_start;
+			std::size_t word_end = idx;
+			while (idx < text.size())
+			{
+				const std::size_t next_start = idx;
+				const char32_t next_cp = labrador::next_utf8_code_point(text, idx);
+				if (next_cp == U'\n' || next_cp == U'\r' || is_utf8_whitespace(next_cp))
+				{
+					idx = next_start;
+					break;
+				}
+				word_end = idx;
+			}
+			const std::string_view word = text.substr(word_start, word_end - word_start);
+
+			if (line.empty())
+			{
+				if (measure_ui_text(resources, font, word, camera_scale).x <= max_width)
+				{
+					line.assign(word);
+				}
+				else
+				{
+					append_broken_word(word);
+				}
+			}
+			else
+			{
+				std::string candidate = line;
+				candidate += pending_ws;
+				candidate.append(word);
+				if (measure_ui_text(resources, font, candidate, camera_scale).x <= max_width)
+				{
+					line = std::move(candidate);
+				}
+				else
+				{
+					emit_line();
+					out.push_back('\n');
+					if (measure_ui_text(resources, font, word, camera_scale).x <= max_width)
+					{
+						line.assign(word);
+					}
+					else
+					{
+						append_broken_word(word);
+					}
+				}
+			}
+			pending_ws.clear();
+		}
+
+		emit_line();
+		return out;
 	}
 
 	std::string truncate_text(
@@ -737,31 +1353,124 @@ namespace manaclub::game
 		bool active,
 		bool accent)
 	{
-		labrador::Colour border = palette.border;
-		labrador::Colour fill = palette.panel;
-		labrador::Colour ink = palette.text;
+		const PaletteColours eff = g_high_contrast_mode ? apply_high_contrast(palette) : palette;
+		labrador::Colour border = eff.border;
+		labrador::Colour fill = eff.panel;
+		labrador::Colour ink = eff.text;
 
 		if (!enabled)
 		{
-			border = palette.panel_alt;
-			fill = palette.bg;
-			ink = palette.text_muted;
+			border = eff.panel_alt;
+			fill = eff.bg;
+			ink = eff.text_muted;
 		}
 		else if (accent)
 		{
-			border = palette.text;
-			fill = palette.accent;
-			ink = contrasting_ink(palette.accent);
+			border = eff.text;
+			fill = eff.accent;
+			ink = contrasting_ink(eff.accent);
 		}
 		else if (active)
 		{
-			border = palette.accent;
-			fill = palette.panel_alt;
-			ink = palette.accent;
+			border = eff.accent;
+			fill = eff.panel_alt;
+			ink = eff.accent;
 		}
 
-		draw_panel(list, rect, border, fill, 1.5f);
-		draw_centered_text(list, resources, font, rect, text, ink);
+		draw_panel(list, rect, border, fill, g_high_contrast_mode ? 2.0f : 1.5f);
+		if (text.empty() || rect.width <= 0.0f || rect.height <= 0.0f)
+		{
+			return;
+		}
+
+		const float cam_scale = list.camera().scale;
+		const float pad_x = (rect.width >= 18.0f) ? 6.0f : 2.0f;
+		const float inner_w = std::max(0.0f, rect.width - pad_x);
+		const float inner_h = std::max(0.0f, rect.height - 3.0f);
+
+		// Auto-fit ladder: accessible/requested -> mono -> small -> 2-line wrap -> truncate.
+		std::array<labrador::FontHandle, 4> candidates{};
+		std::size_t cand_count = 0;
+		auto push_unique_font = [&](labrador::FontHandle h) noexcept
+		{
+			if (!h.valid())
+			{
+				return;
+			}
+			for (std::size_t i = 0; i < cand_count; ++i)
+			{
+				if (candidates[i] == h)
+				{
+					return;
+				}
+			}
+			if (cand_count < candidates.size())
+			{
+				candidates[cand_count++] = h;
+			}
+		};
+
+		if (g_large_text_mode)
+		{
+			push_unique_font(route_accessible_font(font));
+		}
+		push_unique_font(font);
+		if (font == g_font_scale_map.title_fonts[0])
+		{
+			push_unique_font(g_font_scale_map.mono_fonts[0]);
+			push_unique_font(g_font_scale_map.small_fonts[0]);
+		}
+		else if (font == g_font_scale_map.mono_fonts[0])
+		{
+			push_unique_font(g_font_scale_map.small_fonts[0]);
+		}
+		else if (g_large_text_mode && g_font_scale_map.small_fonts[0].valid())
+		{
+			push_unique_font(g_font_scale_map.small_fonts[0]);
+		}
+
+		for (std::size_t i = 0; i < cand_count; ++i)
+		{
+			if (measure_ui_text(resources, candidates[i], text, cam_scale).x <= inner_w)
+			{
+				draw_centered_text(list, resources, candidates[i], rect, text, ink);
+				return;
+			}
+		}
+
+		const labrador::FontHandle fit_font = (cand_count > 0) ? candidates[cand_count - 1] : font;
+		const std::string wrapped = wrap_utf8_text(resources, fit_font, text, inner_w, cam_scale);
+		const std::size_t nl = wrapped.find('\n');
+		if (nl != std::string::npos && wrapped.find('\n', nl + 1) == std::string::npos)
+		{
+			const std::string_view line1(wrapped.data(), nl);
+			const std::string_view line2(wrapped.data() + nl + 1, wrapped.size() - nl - 1);
+			const labrador::Vector2F m1 = measure_ui_text(resources, fit_font, line1, cam_scale);
+			const labrador::Vector2F m2 = measure_ui_text(resources, fit_font, line2, cam_scale);
+			const labrador::Vector2F total_m = measure_ui_text(resources, fit_font, wrapped, cam_scale);
+			if (total_m.y <= inner_h + 0.5f &&
+				m1.x <= inner_w + 0.5f &&
+				m2.x <= inner_w + 0.5f)
+			{
+				const float top_y = rect.y + (rect.height - total_m.y) * 0.5f;
+				const float line_h = total_m.y * 0.5f;
+				draw_centered_text(
+					list, resources, fit_font,
+					labrador::RectangleF(rect.x, top_y, rect.width, line_h),
+					line1, ink);
+				draw_centered_text(
+					list, resources, fit_font,
+					labrador::RectangleF(rect.x, top_y + line_h, rect.width, line_h),
+					line2, ink);
+				return;
+			}
+		}
+
+		const std::string clipped = truncate_text(resources, fit_font, text, inner_w, cam_scale);
+		if (!clipped.empty())
+		{
+			draw_centered_text(list, resources, fit_font, rect, clipped, ink);
+		}
 	}
 
 	void draw_mana_pip(
@@ -772,7 +1481,8 @@ namespace manaclub::game
 		const labrador::Colour& colour,
 		std::string_view label,
 		float radius,
-		std::optional<rules::ManaColor> color_hint)
+		std::optional<rules::ManaColor> color_hint,
+		std::vector<DeferredUiText>* deferred_text)
 	{
 		const float cx = std::floor(center.x) + 0.5f;
 		const float cy = std::floor(center.y) + 0.5f;
@@ -890,13 +1600,16 @@ namespace manaclub::game
 			}
 
 			const float size = radius * 2.0f;
-			draw_centered_text(
-				list,
-				resources,
-				small_font,
-				labrador::RectangleF(cx - radius, cy - radius, size, size),
-				label,
-				ink);
+			const labrador::RectangleF text_rect(cx - radius, cy - radius, size, size);
+			if (deferred_text != nullptr)
+			{
+				deferred_text->push_back(DeferredUiText{
+					small_font, std::string(label), labrador::Vector2F::zero, text_rect, ink, true });
+			}
+			else
+			{
+				draw_centered_text(list, resources, small_font, text_rect, label, ink);
+			}
 			return;
 		}
 
@@ -907,13 +1620,16 @@ namespace manaclub::game
 			labrador::RectangleF(x - 1.0f, y - 1.0f, size + 2.0f, size + 2.0f),
 			dark_outline);
 		list.draw_rect(labrador::RectangleF(x, y, size, size), colour);
-		draw_centered_text(
-			list,
-			resources,
-			small_font,
-			labrador::RectangleF(x, y, size, size),
-			label,
-			ink);
+		const labrador::RectangleF text_rect(x, y, size, size);
+		if (deferred_text != nullptr)
+		{
+			deferred_text->push_back(DeferredUiText{
+				small_font, std::string(label), labrador::Vector2F::zero, text_rect, ink, true });
+		}
+		else
+		{
+			draw_centered_text(list, resources, small_font, text_rect, label, ink);
+		}
 	}
 
 	void draw_mana_cost(
@@ -926,7 +1642,8 @@ namespace manaclub::game
 		const PaletteColours& palette,
 		float radius,
 		float max_width,
-		bool has_x_cost)
+		bool has_x_cost,
+		std::vector<DeferredUiText>* deferred_text)
 	{
 		struct Pip
 		{
@@ -1074,13 +1791,24 @@ namespace manaclub::game
 			pips = std::move(clamped);
 		}
 
+		std::vector<DeferredUiText> local_text;
+		std::vector<DeferredUiText>* text_sink = (deferred_text != nullptr) ? deferred_text : &local_text;
+		if (deferred_text == nullptr)
+		{
+			local_text.reserve(pips.size());
+		}
+
 		float cx = right_x - radius;
 		for (std::size_t i = pips.size(); i > 0; --i)
 		{
 			const Pip& pip = pips[i - 1];
 			draw_mana_pip(list, resources, small_font, labrador::Vector2F(cx, center_y),
-				pip.colour, pip.label, radius, pip.color_hint);
+				pip.colour, pip.label, radius, pip.color_hint, text_sink);
 			cx -= step;
+		}
+		if (deferred_text == nullptr)
+		{
+			flush_deferred_ui_text(list, resources, local_text);
 		}
 	}
 
@@ -1092,7 +1820,9 @@ namespace manaclub::game
 		float y,
 		rules::KeywordFlags keywords,
 		const PaletteColours& palette,
-		float max_width)
+		float max_width,
+		bool compact_glyphs,
+		std::vector<DeferredUiText>* deferred_text)
 	{
 		if (keywords.empty())
 		{
@@ -1105,12 +1835,12 @@ namespace manaclub::game
 			labrador::Colour bg;
 		};
 		const std::array<Entry, 17> table = {{
-			{ rules::Keyword::flying, "F", palette.mana_colors[1] },
-			{ rules::Keyword::haste, "H", palette.mana_colors[3] },
-			{ rules::Keyword::first_strike, "1", palette.accent },
+			{ rules::Keyword::flying, "FLY", palette.mana_colors[1] },
+			{ rules::Keyword::haste, "HST", palette.mana_colors[3] },
+			{ rules::Keyword::first_strike, "1ST", palette.accent },
 			{ rules::Keyword::double_strike, "2ST", palette.accent },
-			{ rules::Keyword::vigilance, "V", palette.mana_colors[0] },
-			{ rules::Keyword::deathtouch, "D", palette.mana_colors[2] },
+			{ rules::Keyword::vigilance, "VIG", palette.mana_colors[0] },
+			{ rules::Keyword::deathtouch, "DTH", palette.mana_colors[2] },
 			{ rules::Keyword::trample, "TRM", palette.mana_colors[4] },
 			{ rules::Keyword::lifelink, "LFK", palette.success },
 			{ rules::Keyword::reach, "RCH", palette.border },
@@ -1125,7 +1855,7 @@ namespace manaclub::game
 		}};
 
 		const float cam_scale = list.camera().scale;
-		const float gap = g_colorblind_mode ? 2.5f : 1.5f;
+		const float gap = g_colorblind_mode ? 3.0f : 1.5f;
 		const float cb_pad = g_colorblind_mode ? 1.0f : 0.0f;
 
 		std::array<const Entry*, 17> active{};
@@ -1138,9 +1868,16 @@ namespace manaclub::game
 				continue;
 			}
 			active[active_count] = &entry;
-			widths[active_count] = (entry.label[1] == '\0')
-				? 8.0f
-				: std::max(16.0f, measure_ui_text(resources, small_font, entry.label, cam_scale).x + 3.0f);
+			if (compact_glyphs)
+			{
+				widths[active_count] = 9.0f;
+			}
+			else
+			{
+				widths[active_count] = std::max(
+					16.0f,
+					measure_ui_text(resources, small_font, entry.label, cam_scale).x + 3.0f);
+			}
 			++active_count;
 		}
 		if (active_count == 0)
@@ -1197,28 +1934,47 @@ namespace manaclub::game
 			}
 		}
 
-		auto draw_pill = [&](float px, float bw, const labrador::Colour& bg, std::string_view label)
+		std::vector<DeferredUiText> local_text;
+		std::vector<DeferredUiText>* text_sink = (deferred_text != nullptr) ? deferred_text : &local_text;
+
+		float cur_x = clamped ? (x + cb_pad) : x;
+		for (std::size_t i = 0; i < show_count; ++i)
 		{
-			const labrador::RectangleF box(px, y, bw, 9.0f);
+			const Entry& entry = *active[i];
+			const labrador::RectangleF box(cur_x, y, widths[i], 9.0f);
+			if (g_colorblind_mode)
+			{
+				draw_keyword_category_outline(list, box, keyword_category(entry.kw));
+			}
+			list.draw_rect(box, entry.bg);
+			const labrador::Colour ink = contrasting_ink(entry.bg);
+			if (compact_glyphs)
+			{
+				draw_keyword_micro_glyph(list, box, entry.kw, ink);
+			}
+			else
+			{
+				text_sink->push_back(DeferredUiText{
+					small_font, entry.label, labrador::Vector2F::zero, box, ink, true });
+			}
+			cur_x += widths[i] + gap;
+		}
+		if (overflow_count > 0)
+		{
+			const labrador::RectangleF box(cur_x, y, overflow_w, 9.0f);
 			if (g_colorblind_mode)
 			{
 				list.draw_rect(
 					labrador::RectangleF(box.x - 1.0f, box.y - 1.0f, box.width + 2.0f, box.height + 2.0f),
 					labrador::Colour(8, 10, 14));
 			}
-			list.draw_rect(box, bg);
-			draw_centered_text(list, resources, small_font, box, label, contrasting_ink(bg));
-		};
-
-		float cur_x = clamped ? (x + cb_pad) : x;
-		for (std::size_t i = 0; i < show_count; ++i)
-		{
-			draw_pill(cur_x, widths[i], active[i]->bg, active[i]->label);
-			cur_x += widths[i] + gap;
+			list.draw_rect(box, palette.border);
+			text_sink->push_back(DeferredUiText{
+				small_font, overflow_label, labrador::Vector2F::zero, box, contrasting_ink(palette.border), true });
 		}
-		if (overflow_count > 0)
+		if (deferred_text == nullptr && !local_text.empty())
 		{
-			draw_pill(cur_x, overflow_w, palette.border, overflow_label);
+			flush_deferred_ui_text(list, resources, local_text);
 		}
 	}
 
@@ -1303,20 +2059,23 @@ namespace manaclub::game
 		}
 
 		std::string initials;
+		std::size_t initial_count = 0;
 		bool want_char = true;
-		for (const char ch : fallback_name)
+		std::size_t idx = 0;
+		while (idx < fallback_name.size())
 		{
-			const unsigned char uch = static_cast<unsigned char>(ch);
-			if (std::isspace(uch) != 0)
+			const char32_t cp = labrador::next_utf8_code_point(fallback_name, idx);
+			if (is_utf8_whitespace(cp))
 			{
 				want_char = true;
 				continue;
 			}
 			if (want_char)
 			{
-				initials.push_back(static_cast<char>(std::toupper(uch)));
+				labrador::append_utf8(initials, upper_utf8_code_point(cp));
 				want_char = false;
-				if (initials.size() >= 2)
+				++initial_count;
+				if (initial_count >= 2)
 				{
 					break;
 				}

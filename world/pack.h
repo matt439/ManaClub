@@ -1,6 +1,8 @@
 #pragma once
 
 #include "rules/card.h"
+#include "world/achievements.h"
+#include "world/bounties.h"
 #include "world/club.h"
 #include "world/puzzle.h"
 
@@ -26,6 +28,75 @@ namespace manaclub::world
 	};
 
 	std::string_view to_string(PackDiagnosticSeverity severity) noexcept;
+
+	enum class CosmeticKind : std::uint8_t
+	{
+		playmat,
+		card_back,
+		avatar,
+		foil_upgrade,
+	};
+
+	std::string_view to_string(CosmeticKind kind) noexcept;
+	CosmeticKind parse_cosmetic_kind(std::string_view text);
+
+	struct CosmeticDef
+	{
+		std::string id;
+		std::string name;
+		std::string description;
+		CosmeticKind kind = CosmeticKind::playmat;
+		int price = 150;
+		int required_badges = 0;
+		std::string art_key;
+		std::string primary_hex;
+		std::string secondary_hex;
+		std::string accent_hex;
+		bool default_unlocked = false;
+	};
+
+	struct FoilPricingConfig
+	{
+		int common = 100;
+		int uncommon = 250;
+		int rare = 500;
+	};
+
+	struct CraftingShardsConfig
+	{
+		int refund_common = 5;
+		int refund_uncommon = 15;
+		int refund_rare = 40;
+		int cost_common = 20;
+		int cost_uncommon = 60;
+		int cost_rare = 160;
+	};
+
+	struct ShopDealsConfig
+	{
+		int deal_count = 3;
+		int discount_percent = 25;
+		int refresh_interval_duels = 3;
+		int reroll_cost = 30;
+	};
+
+	struct LimitedEntryFeesConfig
+	{
+		int keeper_draft_fee = 200;
+		int keeper_sealed_fee = 250;
+	};
+
+	struct LimitedCubeDef
+	{
+		std::string id;
+		std::string name;
+		std::string description;
+		bool singleton = true;
+		int pack_count = 3;
+		int pack_size = 10;
+		int sealed_pool_size = 36;
+		std::vector<std::string> card_ids;
+	};
 
 	struct PackDiagnostic
 	{
@@ -96,6 +167,8 @@ namespace manaclub::world
 		std::string portraits;
 		std::string badges;
 		std::string overworld;
+		std::string card_back;
+		std::string card_frames;
 	};
 
 	struct DuplicateRefundConfig
@@ -133,6 +206,22 @@ namespace manaclub::world
 		std::vector<BoosterDef> boosters;
 		std::vector<ClubDef> clubs;
 		std::vector<PuzzleDef> puzzles;
+
+		// Wave 2A optional additive pack metadata & systems.
+		CraftingShardsConfig crafting_shards;
+		ShopDealsConfig shop_deals;
+		FoilPricingConfig foil_pricing;
+		LimitedEntryFeesConfig limited_entry_fees;
+		std::vector<CosmeticDef> cosmetics;
+		std::vector<LimitedCubeDef> limited_cubes;
+		std::vector<AchievementDef> pack_achievements;
+		std::vector<BountyTemplateDef> pack_bounties;
+		std::vector<QuestDef> quests;
+		std::vector<RivalArcDef> rival_arcs;
+		std::string author;
+		std::string version;
+		std::string description;
+		std::string icon;
 	};
 
 	// Validates a strict ASCII slug ([a-z0-9_-]+, length 1..64; rejects '.', '..', '/', '\', ':').
@@ -146,6 +235,10 @@ namespace manaclub::world
 	const ClubDef* find_club(const PackData& pack, std::string_view club_id) noexcept;
 	const BoosterDef* find_booster(const PackData& pack, std::string_view booster_id) noexcept;
 	const PuzzleDef* find_puzzle(const PackData& pack, std::string_view puzzle_id) noexcept;
+	const CosmeticDef* find_cosmetic(const PackData& pack, std::string_view cosmetic_id) noexcept;
+	const LimitedCubeDef* find_limited_cube(const PackData& pack, std::string_view cube_id) noexcept;
+	const QuestDef* find_quest(const PackData& pack, std::string_view quest_id) noexcept;
+	const RivalArcDef* find_rival_arc(const PackData& pack, std::string_view rival_id) noexcept;
 	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept;
 	std::vector<std::string> expand_deck(const DeckDef& deck);
 
@@ -161,7 +254,8 @@ namespace manaclub::world
 
 	// Validates schema version, slug IDs/asset stems, palette constraints, unique IDs,
 	// card legality, effect/trigger constraints, duplicate refund & singles pricing,
-	// deck sizes/copy limits, starter deck references, boosters, and club NPC references.
+	// deck sizes/copy limits, starter deck references, boosters, club NPC/room
+	// reachability, cosmetics, cubes, quests, achievements, bounties, and rivals.
 	// Throws std::runtime_error naming the offending entity on failure.
 	void validate_pack(const PackData& pack);
 }

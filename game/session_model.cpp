@@ -1,8 +1,11 @@
 #include "game/session_model.h"
 
+#include "engine/core/file_path.h"
+#include "engine/input/keyboard.h"
 #include "game/save_io.h"
 
 #include <exception>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,9 +20,18 @@ namespace manaclub::game
 			float sfx_volume = 0.8f;
 			float music_volume = 0.6f;
 			bool muted = false;
+			bool sfx_muted = false;
+			bool music_muted = false;
 			world::DisplayFilter display_filter = world::DisplayFilter::off;
+			world::AiSpeed ai_speed = world::AiSpeed::normal;
 			bool reduce_motion = false;
 			bool colorblind_mode = false;
+			bool high_contrast = false;
+			bool large_text = false;
+			bool tap_only_mode = false;
+			bool left_handed_hud = false;
+			bool casual_assist = false;
+			bool auto_resume_on_launch = false;
 			bool rumble_enabled = true;
 		};
 
@@ -29,9 +41,18 @@ namespace manaclub::game
 				save.sfx_volume,
 				save.music_volume,
 				save.muted,
+				save.sfx_muted,
+				save.music_muted,
 				save.display_filter,
+				save.ai_speed,
 				save.reduce_motion,
 				save.colorblind_mode,
+				save.high_contrast,
+				save.large_text,
+				save.tap_only_mode,
+				save.left_handed_hud,
+				save.casual_assist,
+				save.auto_resume_on_launch,
 				save.rumble_enabled,
 			};
 		}
@@ -41,9 +62,18 @@ namespace manaclub::game
 			save.sfx_volume = prefs.sfx_volume;
 			save.music_volume = prefs.music_volume;
 			save.muted = prefs.muted;
+			save.sfx_muted = prefs.sfx_muted;
+			save.music_muted = prefs.music_muted;
 			save.display_filter = prefs.display_filter;
+			save.ai_speed = prefs.ai_speed;
 			save.reduce_motion = prefs.reduce_motion;
 			save.colorblind_mode = prefs.colorblind_mode;
+			save.high_contrast = prefs.high_contrast;
+			save.large_text = prefs.large_text;
+			save.tap_only_mode = prefs.tap_only_mode;
+			save.left_handed_hud = prefs.left_handed_hud;
+			save.casual_assist = prefs.casual_assist;
+			save.auto_resume_on_launch = prefs.auto_resume_on_launch;
 			save.rumble_enabled = prefs.rumble_enabled;
 		}
 
@@ -195,28 +225,47 @@ namespace manaclub::game
 		this->content_root = std::move(content_root_path);
 		this->enable_saves = saves_enabled;
 		this->clear_warning();
-		this->available_packs = discover_staged_packs(this->content_root);
+		this->available_packs = discover_staged_packs(
+			this->content_root,
+			this->extra_packs_dir,
+			this->include_default_pack_roots);
 
 		std::string requested_pack_id;
+		std::string bundled_pack_id;
 		std::string failure_reasons;
-		bool read_id_failed = false;
-		try
+		bool read_persisted_attempted = false;
+		bool read_persisted_failed = false;
+		bool read_bundled_failed = false;
+
+		if (this->persist_active_pack && this->enable_saves)
 		{
-			requested_pack_id = read_active_pack_id(this->content_root);
-		}
-		catch (const std::exception& err)
-		{
-			read_id_failed = true;
-			append_detail(
-				failure_reasons,
-				"Failed to read active_pack.json (" + std::string(err.what()) + ")");
+			std::error_code ec;
+			const std::string persisted_path = persisted_active_pack_path();
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(labrador::path_from_utf8(persisted_path), ec);
+			if (!ec && st.type() != std::filesystem::file_type::not_found)
+			{
+				read_persisted_attempted = true;
+				try
+				{
+					requested_pack_id = read_persisted_active_pack_id();
+				}
+				catch (const std::exception& err)
+				{
+					read_persisted_failed = true;
+					append_detail(
+						failure_reasons,
+						"Failed to read persisted active_pack.json (" +
+							std::string(err.what()) + ")");
+				}
+			}
 		}
 
 		std::vector<const StagedPackInfo*> candidates;
-		if (!read_id_failed)
+		auto enqueue_requested_id = [&](const std::string& pack_id, const char* label)
 		{
 			if (const StagedPackInfo* requested =
-				find_staged_pack(this->available_packs, requested_pack_id, false);
+				find_staged_pack(this->available_packs, pack_id, false);
 				requested != nullptr)
 			{
 				if (requested->valid)
@@ -227,7 +276,7 @@ namespace manaclub::game
 				{
 					append_detail(
 						failure_reasons,
-						"Active pack '" + requested_pack_id + "' is quarantined: " +
+						std::string(label) + " '" + pack_id + "' is quarantined: " +
 							requested->error_summary);
 				}
 			}
@@ -235,9 +284,52 @@ namespace manaclub::game
 			{
 				append_detail(
 					failure_reasons,
-					"Active pack '" + requested_pack_id +
+					std::string(label) + " '" + pack_id +
 						"' was not found among staged packs");
 			}
+		};
+
+		if (read_persisted_attempted && !read_persisted_failed)
+		{
+			enqueue_requested_id(requested_pack_id, "Persisted active pack");
+		}
+
+		std::string bundled_failure;
+		try
+		{
+			bundled_pack_id = read_active_pack_id(this->content_root);
+		}
+		catch (const std::exception& err)
+		{
+			read_bundled_failed = true;
+			bundled_failure =
+				"Failed to read active_pack.json (" + std::string(err.what()) + ")";
+		}
+
+		if (!read_persisted_attempted)
+		{
+			if (read_bundled_failed)
+			{
+				append_detail(failure_reasons, bundled_failure);
+			}
+			else
+			{
+				requested_pack_id = bundled_pack_id;
+				enqueue_requested_id(requested_pack_id, "Active pack");
+			}
+		}
+		else if (!read_bundled_failed && bundled_pack_id != requested_pack_id)
+		{
+			if (const StagedPackInfo* bundled =
+				find_staged_pack(this->available_packs, bundled_pack_id, true);
+				bundled != nullptr)
+			{
+				append_unique_candidate(candidates, bundled);
+			}
+		}
+		else if (read_persisted_failed)
+		{
+			append_detail(failure_reasons, bundled_failure);
 		}
 
 		append_unique_candidate(
@@ -263,7 +355,8 @@ namespace manaclub::game
 			catch (const std::exception& err)
 			{
 				const bool is_requested =
-					!read_id_failed && candidate->id == requested_pack_id;
+					!(read_persisted_attempted ? read_persisted_failed : read_bundled_failed) &&
+					candidate->id == requested_pack_id;
 				append_detail(
 					failure_reasons,
 					(is_requested ? "Failed to load active pack '" : "Failed to load pack '") +
@@ -284,7 +377,9 @@ namespace manaclub::game
 		}
 
 		std::string warnings;
-		if (read_id_failed || next_pack.id != requested_pack_id)
+		const bool primary_read_failed =
+			read_persisted_attempted ? read_persisted_failed : read_bundled_failed;
+		if (primary_read_failed || next_pack.id != requested_pack_id)
 		{
 			std::string fallback_msg = trim_trailing_period(failure_reasons);
 			if (!fallback_msg.empty())
@@ -310,6 +405,66 @@ namespace manaclub::game
 		this->has_resume_snapshot = next_has_resume;
 		this->victory_shown_this_session = false;
 		this->set_warning(std::move(warnings));
+	}
+
+	void SessionModel::refresh_available_packs()
+	{
+		if (this->content_root.empty() && this->extra_packs_dir.empty())
+		{
+			return;
+		}
+		this->available_packs = discover_staged_packs(
+			this->content_root,
+			this->extra_packs_dir,
+			this->include_default_pack_roots);
+	}
+
+	bool SessionModel::reload_active_pack()
+	{
+		if (this->pack_dir.empty())
+		{
+			this->set_warning("Reload failed: no active pack directory is loaded.");
+			return false;
+		}
+
+		world::PackData next_pack;
+		try
+		{
+			next_pack = load_pack_from_directory(this->pack_dir);
+		}
+		catch (const std::exception& err)
+		{
+			this->set_warning("Reload failed: " + std::string(err.what()));
+			return false;
+		}
+
+		world::CampaignSave next_save = this->save;
+		try
+		{
+			world::sanitize_save(next_save, next_pack);
+		}
+		catch (const std::exception& err)
+		{
+			this->set_warning("Reload sanitize failed: " + std::string(err.what()));
+			return false;
+		}
+
+		std::string warnings;
+		bool next_has_save = this->has_existing_save;
+		if (this->enable_saves)
+		{
+			next_has_save = campaign_save_exists(next_pack.id);
+		}
+		const bool next_has_resume =
+			probe_resume_for_pack(next_pack, this->enable_saves, warnings);
+
+		this->active_pack_id = next_pack.id;
+		this->pack = std::move(next_pack);
+		this->save = std::move(next_save);
+		this->has_existing_save = next_has_save;
+		this->has_resume_snapshot = next_has_resume;
+		this->set_warning(std::move(warnings));
+		return true;
 	}
 
 	void SessionModel::load_direct(
@@ -401,6 +556,19 @@ namespace manaclub::game
 		this->has_existing_save = next_has_save;
 		this->has_resume_snapshot = next_has_resume;
 		this->victory_shown_this_session = false;
+		if (this->persist_active_pack && this->enable_saves)
+		{
+			try
+			{
+				write_persisted_active_pack_id(this->active_pack_id);
+			}
+			catch (const std::exception& err)
+			{
+				append_detail(
+					warnings,
+					"Failed to persist active_pack.json: " + std::string(err.what()));
+			}
+		}
 		this->set_warning(std::move(warnings));
 	}
 
@@ -498,6 +666,13 @@ namespace manaclub::game
 	{
 		this->last_ui_input_ =
 			this->ui_input_.update(dt, keyboard, gamepads, pointer_active);
+		if (keyboard != nullptr &&
+			keyboard->held(labrador::Key::alt) &&
+			keyboard->pressed(labrador::Key::enter))
+		{
+			this->last_ui_input_.pressed[static_cast<std::size_t>(UiNavAction::confirm)] = false;
+			this->last_ui_input_.pressed[static_cast<std::size_t>(UiNavAction::start)] = false;
+		}
 		return this->last_ui_input_;
 	}
 

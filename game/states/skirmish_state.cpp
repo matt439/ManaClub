@@ -1372,7 +1372,8 @@ namespace manaclub::game
 		}
 
 		const bool is_spectate = (this->playtest_mode_ == PlaytestMode::spectate);
-		const bool suppress_tracking = is_spectate || this->is_nonstandard_sandbox();
+		const bool nonstandard_sandbox = this->is_nonstandard_sandbox();
+		const bool suppress_tracking = is_spectate || nonstandard_sandbox;
 		if (!suppress_tracking)
 		{
 			this->awaiting_duel_return_ = true;
@@ -1458,6 +1459,10 @@ namespace manaclub::game
 			},
 			false);
 		duel->set_skirmish_mode(true);
+		if (nonstandard_sandbox)
+		{
+			duel->set_skirmish_custom_sandbox(true);
+		}
 
 		if (is_spectate)
 		{

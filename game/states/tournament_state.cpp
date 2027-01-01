@@ -1717,7 +1717,12 @@ namespace manaclub::game
 		auto duel = DuelState::create_resumed(
 			this->session_,
 			std::move(snap),
-			[this, active_mods, finished_challenge_win](int outcome) -> world::DuelRewardSummary
+			DuelState::MatchCompleteCallback{},
+			/*show_resumed_toast=*/false);
+		duel->set_match_complete_with_telemetry_callback(
+			[this, active_mods, finished_challenge_win](
+				int outcome,
+				const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 			{
 				const bool is_legacy =
 					this->bracket_.format == world::TournamentFormat::legacy_4;
@@ -1726,7 +1731,7 @@ namespace manaclub::game
 					this->session_->pack,
 					this->bracket_,
 					outcome,
-					world::DuelTelemetry{});
+					tel);
 				// Non-legacy formats already increment modifier_cups_won inside
 				// world::apply_tournament_round_result().
 				if (is_legacy && res.tournament_won_now && !active_mods.empty())
@@ -1735,6 +1740,18 @@ namespace manaclub::game
 				}
 				*finished_challenge_win =
 					this->bracket_.finished && this->bracket_.won && this->is_challenge_cup();
+				if (*finished_challenge_win)
+				{
+					*finished_challenge_win = false;
+					this->bracket_.challenge_score = world::compute_challenge_cup_score(
+						this->bracket_, std::max(0, tel.final_player_life));
+					if (this->bracket_.format == world::TournamentFormat::daily_cup)
+					{
+						this->session_->save.daily_cup_best_score = std::max(
+							this->session_->save.daily_cup_best_score,
+							this->bracket_.challenge_score);
+					}
+				}
 				this->session_->persist_save();
 				this->pending_resume_sync_ = true;
 				if (this->bracket_.finished)
@@ -1773,29 +1790,9 @@ namespace manaclub::game
 				reward.currency_earned = res.currency_earned;
 				reward.bonus_booster_id = res.bonus_booster_id;
 				return reward;
-			},
-			/*show_resumed_toast=*/false);
+			});
 		duel->set_resume_context(DuelResumeKind::tournament, this->bracket_.current_round);
 		duel->set_modifiers(active_mods);
-		duel->set_telemetry_callback([this, finished_challenge_win](const world::DuelTelemetry& tel)
-		{
-			if (*finished_challenge_win)
-			{
-				*finished_challenge_win = false;
-				this->bracket_.challenge_score = world::compute_challenge_cup_score(
-					this->bracket_, std::max(0, tel.final_player_life));
-				if (this->bracket_.format == world::TournamentFormat::daily_cup)
-				{
-					this->session_->save.daily_cup_best_score = std::max(
-						this->session_->save.daily_cup_best_score,
-						this->bracket_.challenge_score);
-				}
-			}
-			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
-			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
-			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
-			this->session_->persist_save();
-		});
 		this->context()->push(std::move(duel));
 	}
 

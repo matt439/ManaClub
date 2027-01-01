@@ -384,14 +384,38 @@ namespace manaclub::game::codec
 		{
 			static constexpr auto fields = std::make_tuple(
 				Field<rules::PendingDiscard, &rules::PendingDiscard::player, 2>{ "player" },
-				Field<rules::PendingDiscard, &rules::PendingDiscard::remaining, 2>{ "remaining" });
+				Field<rules::PendingDiscard, &rules::PendingDiscard::remaining, 2>{ "remaining" },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::after_effects, 2>{
+					"after_effects", FieldPresence::optional, write_effect_array, read_effect_array },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::after_target, 2>{
+					"after_target", FieldPresence::optional, write_target, read_target },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::after_secondary_target, 2>{
+					"after_secondary_target", FieldPresence::optional, write_target, read_target },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::after_source_permanent_id, 2>{
+					"after_source_permanent_id", FieldPresence::optional },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::after_source_label, 2>{
+					"after_source_label", FieldPresence::optional },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::after_target_card_id, 2>{
+					"after_target_card_id", FieldPresence::optional });
 		};
 
 		struct PendingSacrificeSchema
 		{
 			static constexpr auto fields = std::make_tuple(
 				Field<rules::PendingSacrifice, &rules::PendingSacrifice::player, 2>{ "player" },
-				Field<rules::PendingSacrifice, &rules::PendingSacrifice::remaining, 2>{ "remaining" });
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::remaining, 2>{ "remaining" },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::after_effects, 2>{
+					"after_effects", FieldPresence::optional, write_effect_array, read_effect_array },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::after_target, 2>{
+					"after_target", FieldPresence::optional, write_target, read_target },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::after_secondary_target, 2>{
+					"after_secondary_target", FieldPresence::optional, write_target, read_target },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::after_source_permanent_id, 2>{
+					"after_source_permanent_id", FieldPresence::optional },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::after_source_label, 2>{
+					"after_source_label", FieldPresence::optional },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::after_target_card_id, 2>{
+					"after_target_card_id", FieldPresence::optional });
 		};
 
 		struct PendingLandFetchSchema
@@ -1148,7 +1172,9 @@ namespace manaclub::game::codec
 					"overrides", FieldPresence::optional,
 					write_rule_overrides, read_rule_overrides },
 				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::goldfish_mode, 4>{
-					"goldfish_mode", FieldPresence::optional_omit_default });
+					"goldfish_mode", FieldPresence::optional_omit_default },
+				Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::survive_turn_limit, 4>{
+					"survive_turn_limit", FieldPresence::optional_omit_default });
 		};
 
 		struct MatchStatsSchema
@@ -1569,6 +1595,12 @@ namespace manaclub::game::codec
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.max_support_slots' must be >= 1 (got " +
 				std::to_string(state.config.max_support_slots) + ").");
+		}
+		if (state.config.survive_turn_limit < 0)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.survive_turn_limit' must be >= 0 (got " +
+				std::to_string(state.config.survive_turn_limit) + ").");
 		}
 		if (static_cast<int>(state.battlefield.size()) > rules::max_battlefield_permanents)
 		{
@@ -2036,24 +2068,58 @@ namespace manaclub::game::codec
 		}
 		else if (const rules::PendingDiscard* discard_ptr = state.pending_discard())
 		{
-			require_player_index(
-				discard_ptr->player, "match_state.pending_discard.player");
-			if (discard_ptr->remaining <= 0)
+			const rules::PendingDiscard& discard = *discard_ptr;
+			require_player_index(discard.player, "match_state.pending_discard.player");
+			if (discard.remaining <= 0)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.pending_discard.remaining' must be > 0 (got " +
-					std::to_string(discard_ptr->remaining) + ").");
+					std::to_string(discard.remaining) + ").");
+			}
+			if (discard.after_source_permanent_id < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_discard.after_source_permanent_id' must be >= 0.");
+			}
+			validate_target(discard.after_target, "match_state.pending_discard.after_target");
+			validate_target(discard.after_secondary_target, "match_state.pending_discard.after_secondary_target");
+			require_optional_card(
+				pack, discard.after_target_card_id, "match_state.pending_discard.after_target_card_id");
+			for (std::size_t j = 0; j < discard.after_effects.size(); ++j)
+			{
+				require_optional_card(
+					pack,
+					discard.after_effects[j].token_card_id,
+					"match_state.pending_discard.after_effects[" + std::to_string(j) +
+						"].token_card_id");
 			}
 		}
 		else if (const rules::PendingSacrifice* sacrifice_ptr = state.pending_sacrifice())
 		{
-			require_player_index(
-				sacrifice_ptr->player, "match_state.pending_sacrifice.player");
-			if (sacrifice_ptr->remaining <= 0)
+			const rules::PendingSacrifice& sacrifice = *sacrifice_ptr;
+			require_player_index(sacrifice.player, "match_state.pending_sacrifice.player");
+			if (sacrifice.remaining <= 0)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field 'match_state.pending_sacrifice.remaining' must be > 0 (got " +
-					std::to_string(sacrifice_ptr->remaining) + ").");
+					std::to_string(sacrifice.remaining) + ").");
+			}
+			if (sacrifice.after_source_permanent_id < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_sacrifice.after_source_permanent_id' must be >= 0.");
+			}
+			validate_target(sacrifice.after_target, "match_state.pending_sacrifice.after_target");
+			validate_target(sacrifice.after_secondary_target, "match_state.pending_sacrifice.after_secondary_target");
+			require_optional_card(
+				pack, sacrifice.after_target_card_id, "match_state.pending_sacrifice.after_target_card_id");
+			for (std::size_t j = 0; j < sacrifice.after_effects.size(); ++j)
+			{
+				require_optional_card(
+					pack,
+					sacrifice.after_effects[j].token_card_id,
+					"match_state.pending_sacrifice.after_effects[" + std::to_string(j) +
+						"].token_card_id");
 			}
 		}
 		else if (const rules::PendingLandFetch* fetch_ptr = state.pending_land_fetch())

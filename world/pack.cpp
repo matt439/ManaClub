@@ -85,37 +85,10 @@ namespace manaclub::world
 			return a * b;
 		}
 
-		std::int64_t booster_max_duplicate_refund(
+		std::int64_t shard_total_to_coin_ev(
 			const PackData& pack,
-			const BoosterDef& booster) noexcept
+			std::int64_t total_shards) noexcept
 		{
-			std::int64_t total = 0;
-			for (const BoosterSlot& slot : booster.slots)
-			{
-				if (slot.count <= 0)
-				{
-					continue;
-				}
-				const std::int64_t unit = duplicate_refund_unit(pack, slot.rarity);
-				total = saturating_add_i64(total, saturating_mul_i64(unit, slot.count));
-			}
-			return total;
-		}
-
-		std::int64_t booster_max_shard_coin_ev(
-			const PackData& pack,
-			const BoosterDef& booster) noexcept
-		{
-			std::int64_t total_shards = 0;
-			for (const BoosterSlot& slot : booster.slots)
-			{
-				if (slot.count <= 0)
-				{
-					continue;
-				}
-				const std::int64_t unit = shard_refund_unit(pack, slot.rarity);
-				total_shards = saturating_add_i64(total_shards, saturating_mul_i64(unit, slot.count));
-			}
 			if (total_shards <= 0)
 			{
 				return 0;
@@ -157,6 +130,105 @@ namespace manaclub::world
 				return max_val;
 			}
 			return (total_shards * best_num + (best_den - 1)) / best_den;
+		}
+
+		std::int64_t ceil_mul_div_i64(
+			std::int64_t a,
+			std::int64_t b,
+			std::int64_t den) noexcept
+		{
+			if (a <= 0 || b <= 0 || den <= 0)
+			{
+				return 0;
+			}
+			constexpr std::int64_t max_val = std::numeric_limits<std::int64_t>::max();
+			const std::int64_t prod = saturating_mul_i64(a, b);
+			if (prod == max_val)
+			{
+				return max_val;
+			}
+			return ((prod - 1) / den) + 1;
+		}
+
+		bool is_boolean_per_duel_metric(PredicateMetric metric) noexcept
+		{
+			switch (metric)
+			{
+			case PredicateMetric::win_duel:
+			case PredicateMetric::win_mono_color:
+			case PredicateMetric::win_high_life:
+			case PredicateMetric::win_with_modifier:
+			case PredicateMetric::win_with_color:
+			case PredicateMetric::defeat_club_with_modifier:
+			case PredicateMetric::solve_puzzle:
+			case PredicateMetric::win_cup_round:
+			case PredicateMetric::play_limited_match:
+			case PredicateMetric::win_rematch:
+			case PredicateMetric::win_with_subtype:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		bool is_allowed_bounty_metric(PredicateMetric metric) noexcept
+		{
+			switch (metric)
+			{
+			case PredicateMetric::win_duel:
+			case PredicateMetric::win_mono_color:
+			case PredicateMetric::win_high_life:
+			case PredicateMetric::cast_spells_in_duel:
+			case PredicateMetric::summon_creatures_in_duel:
+			case PredicateMetric::deal_damage_in_duel:
+			case PredicateMetric::use_cycling_or_flashback:
+			case PredicateMetric::win_with_modifier:
+			case PredicateMetric::win_with_color:
+			case PredicateMetric::defeat_npc:
+			case PredicateMetric::solve_puzzle:
+			case PredicateMetric::win_cup_round:
+			case PredicateMetric::play_limited_match:
+			case PredicateMetric::win_rematch:
+			case PredicateMetric::win_with_subtype:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		BoosterDef make_standard_limited_pool_shape(int subpack_count, int subpack_size)
+		{
+			BoosterDef shape;
+			if (subpack_count <= 0 || subpack_size <= 0)
+			{
+				return shape;
+			}
+			int rare_count = 0;
+			int uncommon_count = 0;
+			int common_count = 0;
+			if (subpack_size >= 3)
+			{
+				rare_count = std::max(1, (subpack_size + 5) / 10);
+				uncommon_count = (subpack_size * 3) / 10;
+				common_count = subpack_size - rare_count - uncommon_count;
+			}
+			else
+			{
+				common_count = subpack_size;
+			}
+			if (common_count > 0)
+			{
+				shape.slots.push_back({ rules::CardRarity::common, common_count * subpack_count, {} });
+			}
+			if (uncommon_count > 0)
+			{
+				shape.slots.push_back({ rules::CardRarity::uncommon, uncommon_count * subpack_count, {} });
+			}
+			if (rare_count > 0)
+			{
+				shape.slots.push_back({ rules::CardRarity::rare, rare_count * subpack_count, {} });
+			}
+			return shape;
 		}
 
 		void add_diag(
@@ -1376,6 +1448,44 @@ namespace manaclub::world
 					"limited_entry_fees",
 					"Pack '" + pack.id + "' 'limited_entry_fees' values must be >= 0.");
 			}
+			else
+			{
+				const BoosterDef std_draft =
+					make_standard_limited_pool_shape(draft_pack_count, draft_pack_size);
+				const std::int64_t draft_ev = booster_max_total_coin_ev(pack, std_draft);
+				if (draft_ev > 0 &&
+					static_cast<std::int64_t>(pack.limited_entry_fees.keeper_draft_fee) <= draft_ev)
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::warning,
+						"pack.json",
+						pack.id,
+						"limited_entry_fees.keeper_draft_fee",
+						"Pack '" + pack.id + "' 'limited_entry_fees.keeper_draft_fee' (" +
+							std::to_string(pack.limited_entry_fees.keeper_draft_fee) +
+							") should exceed standard Keeper Draft full-playset liquidation EV (" +
+							std::to_string(draft_ev) + ").");
+				}
+				constexpr int sealed_subpack_count = 3;
+				const BoosterDef std_sealed = make_standard_limited_pool_shape(
+					sealed_subpack_count, sealed_pool_size / sealed_subpack_count);
+				const std::int64_t sealed_ev = booster_max_total_coin_ev(pack, std_sealed);
+				if (sealed_ev > 0 &&
+					static_cast<std::int64_t>(pack.limited_entry_fees.keeper_sealed_fee) <= sealed_ev)
+				{
+					add_diag(
+						out,
+						PackDiagnosticSeverity::warning,
+						"pack.json",
+						pack.id,
+						"limited_entry_fees.keeper_sealed_fee",
+						"Pack '" + pack.id + "' 'limited_entry_fees.keeper_sealed_fee' (" +
+							std::to_string(pack.limited_entry_fees.keeper_sealed_fee) +
+							") should exceed standard Keeper Sealed full-playset liquidation EV (" +
+							std::to_string(sealed_ev) + ").");
+				}
+			}
 
 			// Asset stems in pack.json must be safe ASCII slugs when specified.
 			validate_asset_slug(out, pack.id, "pack.json", pack.id, "icon", pack.icon);
@@ -2530,11 +2640,14 @@ namespace manaclub::world
 				if (booster.price >= 1 && !booster.slots.empty())
 				{
 					const std::int64_t max_dup_refund = booster_max_duplicate_refund(pack, booster);
+					const std::int64_t max_total_ev = booster_max_total_coin_ev(pack, booster);
 					const std::int64_t single_price = static_cast<std::int64_t>(booster.price);
 					const std::int64_t bulk_total = static_cast<std::int64_t>(
 						booster_bulk_price(booster, bulk_booster_discount_count));
 					const std::int64_t bulk_refund = saturating_mul_i64(
 						max_dup_refund, static_cast<std::int64_t>(bulk_booster_discount_count));
+					const std::int64_t bulk_total_ev = saturating_mul_i64(
+						max_total_ev, static_cast<std::int64_t>(bulk_booster_discount_count));
 					if (max_dup_refund >= single_price)
 					{
 						add_diag(
@@ -2561,6 +2674,34 @@ namespace manaclub::world
 								std::to_string(bulk_total) + ") must be > " +
 								std::to_string(bulk_booster_discount_count) + "x max duplicate refund (" +
 								std::to_string(bulk_refund) + ").");
+					}
+					else if (max_total_ev >= single_price)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::warning,
+							"boosters.json",
+							booster.id,
+							"price",
+							"Pack '" + pack.id + "' booster '" + booster.id +
+								"' price (" + std::to_string(single_price) +
+								") should be > full-playset Coin + shard liquidation EV (" +
+								std::to_string(max_total_ev) + ").");
+					}
+					else if (bulk_total_ev >= bulk_total)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::warning,
+							"boosters.json",
+							booster.id,
+							"price",
+							"Pack '" + pack.id + "' booster '" + booster.id + "' " +
+								std::to_string(bulk_booster_discount_count) + "x bulk price (" +
+								std::to_string(bulk_total) + ") should be > " +
+								std::to_string(bulk_booster_discount_count) +
+								"x full-playset Coin + shard liquidation EV (" +
+								std::to_string(bulk_total_ev) + ").");
 					}
 				}
 			}
@@ -3313,6 +3454,72 @@ namespace manaclub::world
 								"' contains duplicate card '" + cid + "'.");
 					}
 				}
+				if (pack.limited_entry_fees.keeper_draft_fee >= 0 &&
+					pack.limited_entry_fees.keeper_sealed_fee >= 0 &&
+					cube.pack_count >= 1 && cube.pack_size >= 1 && cube.sealed_pool_size >= 1)
+				{
+					std::int64_t cube_cards = 0;
+					std::int64_t cube_dup_sum = 0;
+					std::int64_t cube_shard_sum = 0;
+					for (const std::string& cid : cube.card_ids)
+					{
+						const auto found = card_map.find(cid);
+						if (found == card_map.end() || found->second->is_token)
+						{
+							continue;
+						}
+						++cube_cards;
+						if (!is_unlimited_land(*found->second))
+						{
+							cube_dup_sum = saturating_add_i64(
+								cube_dup_sum, duplicate_refund_unit(pack, found->second->rarity));
+							cube_shard_sum = saturating_add_i64(
+								cube_shard_sum, shard_refund_unit(pack, found->second->rarity));
+						}
+					}
+					if (cube_cards > 0)
+					{
+						const std::int64_t cube_total_ev = saturating_add_i64(
+							cube_dup_sum, shard_total_to_coin_ev(pack, cube_shard_sum));
+						const std::int64_t cube_draft_cards = saturating_mul_i64(
+							static_cast<std::int64_t>(cube.pack_count),
+							static_cast<std::int64_t>(cube.pack_size));
+						const std::int64_t cube_draft_ev =
+							ceil_mul_div_i64(cube_total_ev, cube_draft_cards, cube_cards);
+						if (cube_draft_ev > 0 &&
+							static_cast<std::int64_t>(pack.limited_entry_fees.keeper_draft_fee) <= cube_draft_ev)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::warning,
+								"pack.json",
+								cube.id,
+								"limited_entry_fees.keeper_draft_fee",
+								"Pack '" + pack.id + "' 'limited_entry_fees.keeper_draft_fee' (" +
+									std::to_string(pack.limited_entry_fees.keeper_draft_fee) +
+									") should exceed cube '" + cube.id +
+									"' average Keeper Draft liquidation EV (" +
+									std::to_string(cube_draft_ev) + ").");
+						}
+						const std::int64_t cube_sealed_ev = ceil_mul_div_i64(
+							cube_total_ev, static_cast<std::int64_t>(cube.sealed_pool_size), cube_cards);
+						if (cube_sealed_ev > 0 &&
+							static_cast<std::int64_t>(pack.limited_entry_fees.keeper_sealed_fee) <= cube_sealed_ev)
+						{
+							add_diag(
+								out,
+								PackDiagnosticSeverity::warning,
+								"pack.json",
+								cube.id,
+								"limited_entry_fees.keeper_sealed_fee",
+								"Pack '" + pack.id + "' 'limited_entry_fees.keeper_sealed_fee' (" +
+									std::to_string(pack.limited_entry_fees.keeper_sealed_fee) +
+									") should exceed cube '" + cube.id +
+									"' average Keeper Sealed liquidation EV (" +
+									std::to_string(cube_sealed_ev) + ").");
+						}
+					}
+				}
 			}
 
 			std::set<std::string> pack_ach_ids;
@@ -3387,6 +3594,21 @@ namespace manaclub::world
 					validate_predicate_refs(
 						out, pack.id, "achievements.json", ach.id, "predicate",
 						*ach.predicate, club_ids, npc_ids, puzzle_ids);
+					if (is_boolean_per_duel_metric(ach.predicate->metric) &&
+						ach.predicate->min_value > 1)
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"achievements.json",
+							ach.id,
+							"predicate.min_value",
+							"Pack '" + pack.id + "' achievement '" + ach.id +
+								"' uses boolean per-duel metric '" +
+								std::string(to_string(ach.predicate->metric)) +
+								"' with min_value (" + std::to_string(ach.predicate->min_value) +
+								") > 1; pack achievements have no cross-duel progress counters.");
+					}
 				}
 			}
 
@@ -3430,6 +3652,18 @@ namespace manaclub::world
 					validate_predicate_refs(
 						out, pack.id, "bounties.json", tpl.id, "predicate",
 						*tpl.predicate, club_ids, npc_ids, puzzle_ids);
+					if (!is_allowed_bounty_metric(tpl.predicate->metric))
+					{
+						add_diag(
+							out,
+							PackDiagnosticSeverity::error,
+							"bounties.json",
+							tpl.id,
+							"predicate.metric",
+							"Pack '" + pack.id + "' bounty template '" + tpl.id +
+								"' metric '" + std::string(to_string(tpl.predicate->metric)) +
+								"' is not supported for per-duel bounty evaluation.");
+					}
 					if (tpl.predicate->min_value != tpl.target_value)
 					{
 						add_diag(
@@ -4665,6 +4899,49 @@ namespace manaclub::world
 		return false;
 	}
 
+	std::int64_t booster_max_duplicate_refund(
+		const PackData& pack,
+		const BoosterDef& booster) noexcept
+	{
+		std::int64_t total = 0;
+		for (const BoosterSlot& slot : booster.slots)
+		{
+			if (slot.count <= 0)
+			{
+				continue;
+			}
+			const std::int64_t unit = duplicate_refund_unit(pack, slot.rarity);
+			total = saturating_add_i64(total, saturating_mul_i64(unit, slot.count));
+		}
+		return total;
+	}
+
+	std::int64_t booster_max_shard_coin_ev(
+		const PackData& pack,
+		const BoosterDef& booster) noexcept
+	{
+		std::int64_t total_shards = 0;
+		for (const BoosterSlot& slot : booster.slots)
+		{
+			if (slot.count <= 0)
+			{
+				continue;
+			}
+			const std::int64_t unit = shard_refund_unit(pack, slot.rarity);
+			total_shards = saturating_add_i64(total_shards, saturating_mul_i64(unit, slot.count));
+		}
+		return shard_total_to_coin_ev(pack, total_shards);
+	}
+
+	std::int64_t booster_max_total_coin_ev(
+		const PackData& pack,
+		const BoosterDef& booster) noexcept
+	{
+		return saturating_add_i64(
+			booster_max_duplicate_refund(pack, booster),
+			booster_max_shard_coin_ev(pack, booster));
+	}
+
 	std::vector<std::string> expand_deck(const DeckDef& deck)
 	{
 		std::vector<std::string> expanded;
@@ -4731,9 +5008,7 @@ namespace manaclub::world
 
 		// Ensure the synthesized booster cannot yield positive Coin EV on full-playset
 		// duplicates (including shard liquidation via craft->salvage) at single or 5x bulk price.
-		const std::int64_t max_dup_refund = booster_max_duplicate_refund(pack, booster);
-		const std::int64_t shard_ev = booster_max_shard_coin_ev(pack, booster);
-		const std::int64_t min_ev = saturating_add_i64(max_dup_refund, shard_ev);
+		const std::int64_t min_ev = booster_max_total_coin_ev(pack, booster);
 		const std::int64_t bulk_count = static_cast<std::int64_t>(bulk_booster_discount_count);
 		const std::int64_t bulk_ev = saturating_mul_i64(min_ev, bulk_count);
 		constexpr std::int64_t max_int_price = static_cast<std::int64_t>(std::numeric_limits<int>::max());

@@ -16,7 +16,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -127,74 +126,37 @@ namespace manaclub::game::codec
 		}
 	}
 
-	inline bool is_symlink_entry(const std::filesystem::path& path) noexcept
-	{
-		std::error_code ec;
-		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
-		return !ec && st.type() == std::filesystem::file_type::symlink;
-	}
+	// Strips trailing separators and "." components without collapsing "..",
+	// preventing POSIX lstat() / symlink_status() from dereferencing a
+	// symlink path ending in "/" or "/.".
+	std::string trim_trailing_separators(std::string_view raw);
+	std::filesystem::path normalize_path_for_symlink_check(const std::filesystem::path& path);
 
-	inline labrador::JsonDocument read_json_file_bounded(
+	// Fail-closed directory check: returns true only when the normalized path
+	// exists as a real directory (not a symlink, NTFS junction, or reparse
+	// point). Returns false on not_found, non-directory, link/reparse, or any
+	// inspection error.
+	bool is_real_directory_nofollow(const std::filesystem::path& path) noexcept;
+
+	// Fail-closed symlink/reparse/junction check: returns true for symlinks,
+	// NTFS junctions/reparse points, and any inspection error other than
+	// not_found. Returns false only when the entry is absent or verified not
+	// to be a link/reparse point.
+	bool is_symlink_entry(const std::filesystem::path& path) noexcept;
+
+	std::optional<labrador::JsonDocument> read_optional_json_file_bounded(
 		const std::string& path,
 		std::size_t max_bytes,
 		std::size_t max_depth,
 		bool reject_symlink = true,
-		std::string* out_raw = nullptr)
-	{
-		const std::filesystem::path native = labrador::path_from_utf8(path);
-		std::error_code status_ec;
-		const std::filesystem::file_status st = reject_symlink
-			? std::filesystem::symlink_status(native, status_ec)
-			: std::filesystem::status(native, status_ec);
-		if (!status_ec && reject_symlink && st.type() == std::filesystem::file_type::symlink)
-		{
-			throw std::runtime_error("read_json_file - symlink is not permitted: '" + path + "'");
-		}
-		if (!status_ec && st.type() == std::filesystem::file_type::directory)
-		{
-			throw std::runtime_error("read_json_file - '" + path + "' is a directory");
-		}
-		if (!status_ec &&
-			st.type() != std::filesystem::file_type::not_found &&
-			st.type() != std::filesystem::file_type::regular)
-		{
-			throw std::runtime_error(
-				"read_json_file - '" + path + "' is not a regular file");
-		}
+		std::string* out_raw = nullptr);
 
-		std::ifstream file(native, std::ios::binary);
-		if (!file)
-		{
-			throw std::runtime_error("read_json_file - cannot open '" + path + "'");
-		}
-
-		std::string text;
-		std::vector<char> chunk(k_read_chunk_size);
-		while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
-			file.gcount() > 0)
-		{
-			const std::size_t got = static_cast<std::size_t>(file.gcount());
-			if (got > max_bytes || text.size() > max_bytes - got)
-			{
-				throw std::runtime_error(
-					"'" + path + "': JSON size exceeds limit of " +
-					std::to_string(max_bytes) + " bytes.");
-			}
-			text.append(chunk.data(), got);
-		}
-		if (file.bad() || !file.eof())
-		{
-			throw std::runtime_error("read_json_file - read error in '" + path + "'");
-		}
-
-		check_json_depth_and_size(text, path, max_bytes, max_depth);
-		labrador::JsonDocument doc = labrador::parse_json(text, path);
-		if (out_raw != nullptr)
-		{
-			*out_raw = std::move(text);
-		}
-		return doc;
-	}
+	labrador::JsonDocument read_json_file_bounded(
+		const std::string& path,
+		std::size_t max_bytes,
+		std::size_t max_depth,
+		bool reject_symlink = true,
+		std::string* out_raw = nullptr);
 
 	inline std::string backup_path_for(const std::string& path)
 	{

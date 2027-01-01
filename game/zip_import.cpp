@@ -1,6 +1,7 @@
 #include "game/zip_import.h"
 
 #include "engine/core/file_path.h"
+#include "game/json_codec.h"
 #include "game/pack_loader.h"
 #include "world/pack.h"
 
@@ -252,24 +253,31 @@ namespace manaclub::game
 			return false;
 		}
 
-		bool is_windows_reparse_link(const std::filesystem::path& path) noexcept
+		bool is_windows_reparse_link(const std::filesystem::path& raw_path) noexcept
 		{
 #if defined(_WIN32)
-			WIN32_FIND_DATAW data{};
-			HANDLE handle = FindFirstFileW(path.c_str(), &data);
-			if (handle == INVALID_HANDLE_VALUE)
+			try
 			{
-				return false;
+				const std::filesystem::path path =
+					codec::normalize_path_for_symlink_check(raw_path);
+				const DWORD attrs = GetFileAttributesW(path.c_str());
+				if (attrs == INVALID_FILE_ATTRIBUTES)
+				{
+					const DWORD win_err = GetLastError();
+					if (win_err == ERROR_FILE_NOT_FOUND || win_err == ERROR_PATH_NOT_FOUND)
+					{
+						return false;
+					}
+					return true;
+				}
+				return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
 			}
-			FindClose(handle);
-			if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u)
+			catch (...)
 			{
-				return false;
+				return true;
 			}
-			return data.dwReserved0 == IO_REPARSE_TAG_SYMLINK ||
-				data.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT;
 #else
-			(void)path;
+			(void)raw_path;
 			return false;
 #endif
 		}
@@ -465,16 +473,7 @@ namespace manaclub::game
 
 		std::string trim_trailing_separators(std::string_view raw)
 		{
-			while (raw.size() > 1u && (raw.back() == '/' || raw.back() == '\\'))
-			{
-				// Preserve Windows drive roots like "C:\".
-				if (raw.size() == 3u && raw[1] == ':')
-				{
-					break;
-				}
-				raw.remove_suffix(1u);
-			}
-			return std::string(raw);
+			return codec::trim_trailing_separators(raw);
 		}
 
 		ZipImportResult fail_result(std::string message)
@@ -1069,8 +1068,10 @@ namespace manaclub::game
 			std::filesystem::path stage_path;
 			try
 			{
-				root_path = labrador::path_from_utf8(trim_trailing_separators(packs_root));
-				stage_path = labrador::path_from_utf8(trim_trailing_separators(staging_dir));
+				root_path = codec::normalize_path_for_symlink_check(
+					labrador::path_from_utf8(trim_trailing_separators(packs_root)));
+				stage_path = codec::normalize_path_for_symlink_check(
+					labrador::path_from_utf8(trim_trailing_separators(staging_dir)));
 			}
 			catch (const std::exception& err)
 			{
@@ -1810,7 +1811,8 @@ namespace manaclub::game
 		std::filesystem::path root_path;
 		try
 		{
-			root_path = labrador::path_from_utf8(trimmed_packs_root);
+			root_path = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(trimmed_packs_root));
 		}
 		catch (const std::exception& err)
 		{
@@ -2006,7 +2008,8 @@ namespace manaclub::game
 		std::filesystem::path path;
 		try
 		{
-			path = labrador::path_from_utf8(zip_path);
+			path = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(trim_trailing_separators(zip_path)));
 		}
 		catch (const std::exception& err)
 		{

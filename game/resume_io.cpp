@@ -196,20 +196,18 @@ namespace manaclub::game
 			const std::string& path,
 			std::string_view expected_pack_id)
 		{
-			const std::filesystem::path native = labrador::path_from_utf8(path);
-			std::error_code ec;
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(native, ec);
-			if (ec || st.type() != std::filesystem::file_type::regular)
-			{
-				return;
-			}
 			try
 			{
 				std::string existing_text;
-				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
-					path, max_resume_json_bytes, max_resume_json_nesting_depth, true, &existing_text);
-				const ResumeSnapshot existing = parse_resume_root(existing_doc.root());
+				const std::optional<labrador::JsonDocument> existing_doc =
+					codec::read_optional_json_file_bounded(
+						path, max_resume_json_bytes, max_resume_json_nesting_depth, true,
+						&existing_text);
+				if (!existing_doc.has_value())
+				{
+					return;
+				}
+				const ResumeSnapshot existing = parse_resume_root(existing_doc->root());
 				if (existing.pack_id != expected_pack_id)
 				{
 					return;
@@ -466,26 +464,18 @@ namespace manaclub::game
 
 		const std::string path = resume_snapshot_path(pack.id);
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		const bool has_primary =
-			std::filesystem::exists(labrador::path_from_utf8(path), ec) && !ec;
-		ec.clear();
-		const bool has_backup =
-			std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
 
-		if (!has_primary && !has_backup)
-		{
-			return std::nullopt;
-		}
-
+		bool saw_primary = false;
 		std::string primary_error;
-		if (has_primary)
+		try
 		{
-			try
+			const std::optional<labrador::JsonDocument> doc =
+				codec::read_optional_json_file_bounded(
+					path, max_resume_json_bytes, max_resume_json_nesting_depth, true);
+			if (doc.has_value())
 			{
-				const labrador::JsonDocument doc = codec::read_json_file_bounded(
-					path, max_resume_json_bytes, max_resume_json_nesting_depth);
-				const labrador::JsonValue root = doc.root();
+				saw_primary = true;
+				const labrador::JsonValue root = doc->root();
 				if (is_legacy_v1_resume(root))
 				{
 					discard_legacy_v1_resume(path, bak_path, out_error);
@@ -495,19 +485,21 @@ namespace manaclub::game
 				validate_resume_snapshot(snapshot, pack);
 				return snapshot;
 			}
-			catch (const std::exception& err)
-			{
-				primary_error = path + ": " + err.what();
-			}
+		}
+		catch (const std::exception& err)
+		{
+			saw_primary = true;
+			primary_error = path + ": " + err.what();
 		}
 
-		if (has_backup)
+		try
 		{
-			try
+			const std::optional<labrador::JsonDocument> doc =
+				codec::read_optional_json_file_bounded(
+					bak_path, max_resume_json_bytes, max_resume_json_nesting_depth, true);
+			if (doc.has_value())
 			{
-				const labrador::JsonDocument doc = codec::read_json_file_bounded(
-					bak_path, max_resume_json_bytes, max_resume_json_nesting_depth);
-				const labrador::JsonValue root = doc.root();
+				const labrador::JsonValue root = doc->root();
 				if (is_legacy_v1_resume(root))
 				{
 					discard_legacy_v1_resume(path, bak_path, out_error);
@@ -517,26 +509,26 @@ namespace manaclub::game
 				validate_resume_snapshot(snapshot, pack);
 				if (out_error != nullptr)
 				{
-					*out_error = has_primary
+					*out_error = saw_primary
 						? ("Primary resume snapshot was unreadable; restored backup. (" +
 							primary_error + ")")
 						: "Primary resume snapshot missing; restored backup.";
 				}
 				return snapshot;
 			}
-			catch (const std::exception& bak_err)
+		}
+		catch (const std::exception& bak_err)
+		{
+			if (out_error != nullptr)
 			{
-				if (out_error != nullptr)
-				{
-					*out_error = has_primary
-						? (primary_error + " | backup: " + bak_path + ": " + bak_err.what())
-						: (bak_path + ": " + bak_err.what());
-				}
-				return std::nullopt;
+				*out_error = saw_primary
+					? (primary_error + " | backup: " + bak_path + ": " + bak_err.what())
+					: (bak_path + ": " + bak_err.what());
 			}
+			return std::nullopt;
 		}
 
-		if (out_error != nullptr)
+		if (saw_primary && out_error != nullptr)
 		{
 			*out_error = primary_error;
 		}

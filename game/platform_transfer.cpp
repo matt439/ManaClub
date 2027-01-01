@@ -268,7 +268,10 @@ EM_JS(int, manaclub_download_text_file, (const char* filename, const char* text)
 		// device names (trimming trailing spaces before '.') and cap at 120 chars.
 		const dotIdx = name.indexOf(".");
 		const rawStem = (dotIdx >= 0 ? name.slice(0, dotIdx) : name).trim().toUpperCase();
-		if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(rawStem)) {
+		if (rawStem === "CON" || rawStem === "PRN" || rawStem === "AUX" || rawStem === "NUL" ||
+			((rawStem.length === 4) &&
+				(rawStem.slice(0, 3) === "COM" || rawStem.slice(0, 3) === "LPT") &&
+				rawStem.charAt(3) >= "1" && rawStem.charAt(3) <= "9")) {
 			name = "diag_" + name;
 		}
 		const endsWithTxt = name.length >= 4 && name.slice(-4).toLowerCase() === ".txt";

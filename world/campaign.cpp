@@ -225,31 +225,6 @@ namespace manaclub::world
 			return 0;
 		}
 
-		std::int64_t booster_max_duplicate_refund_i64(
-			const PackData& pack,
-			const BoosterDef& booster) noexcept
-		{
-			constexpr std::int64_t max_val = std::numeric_limits<std::int64_t>::max();
-			std::int64_t total = 0;
-			for (const BoosterSlot& slot : booster.slots)
-			{
-				if (slot.count <= 0)
-				{
-					continue;
-				}
-				const std::int64_t unit = duplicate_refund_amount(pack, slot.rarity);
-				if (unit > 0)
-				{
-					const std::int64_t slot_count = static_cast<std::int64_t>(slot.count);
-					const std::int64_t slot_refund = (unit > max_val / slot_count)
-						? max_val
-						: unit * slot_count;
-					total = saturating_add_i64(total, slot_refund);
-				}
-			}
-			return total;
-		}
-
 		std::uint64_t next_rand(std::uint64_t& state) noexcept
 		{
 			state += 0x9e3779b97f4a7c15ULL;
@@ -1177,6 +1152,12 @@ namespace manaclub::world
 
 		// Evaluate pack-authored club-linked quests before achievements so unlocked
 		// rewards/currency are captured accurately.
+		// Strip lifetime-history lists from cumulative per-duel quest evaluation so
+		// e.g. solve_puzzle with min_value >= 2 never increments on unrelated duels.
+		AchievementEvalContext quest_delta_ctx = ctx;
+		quest_delta_ctx.defeated_npc_ids.clear();
+		quest_delta_ctx.solved_puzzle_ids.clear();
+		quest_delta_ctx.earned_badge_club_ids.clear();
 		for (const QuestDef& quest : pack.quests)
 		{
 			if (contains_string(save.completed_quest_ids, quest.id))
@@ -1188,9 +1169,20 @@ namespace manaclub::world
 				continue;
 			}
 			const int target = std::max(1, quest.objective.min_value);
-			const int value = std::max(0, evaluate_predicate_value(quest.objective, ctx));
+			const bool cumulative = is_cumulative_predicate_metric(quest.objective.metric);
+			const bool one_shot_puzzle_snapshot =
+				quest.objective.metric == PredicateMetric::solve_puzzle &&
+				!quest.objective.puzzle_id.empty() &&
+				target == 1;
+			const bool needs_badge_check =
+				quest.objective.metric == PredicateMetric::defeat_club_with_modifier;
+			const AchievementEvalContext& eval_ctx =
+				(!cumulative || one_shot_puzzle_snapshot || needs_badge_check)
+					? ctx
+					: quest_delta_ctx;
+			const int value = std::max(0, evaluate_predicate_value(quest.objective, eval_ctx));
 			int& progress = save.quest_progress[quest.id];
-			if (is_cumulative_predicate_metric(quest.objective.metric))
+			if (cumulative)
 			{
 				progress = std::min(target, saturating_add_int(std::max(0, progress), value));
 			}
@@ -1640,7 +1632,7 @@ namespace manaclub::world
 			{
 				if (booster.price > 0 &&
 					is_booster_unlocked(save, pack, booster) &&
-					booster_max_duplicate_refund_i64(pack, booster) <
+					booster_max_total_coin_ev(pack, booster) <
 						static_cast<std::int64_t>(booster.price))
 				{
 					unlocked.push_back(&booster);
@@ -1735,7 +1727,7 @@ namespace manaclub::world
 			const int raw_sale = apply_discount(deal_booster->price);
 			const std::int64_t min_safe_sale = std::min<std::int64_t>(
 				static_cast<std::int64_t>(deal_booster->price),
-				saturating_add_i64(booster_max_duplicate_refund_i64(pack, *deal_booster), 1));
+				saturating_add_i64(booster_max_total_coin_ev(pack, *deal_booster), 1));
 			const int safe_sale = std::max(raw_sale, static_cast<int>(min_safe_sale));
 			const int effective_discount = (safe_sale > raw_sale && deal_booster->price > 0)
 				? static_cast<int>(
@@ -3270,11 +3262,9 @@ namespace manaclub::world
 
 	std::uint64_t current_trader_rotation_seed(const CampaignSave& save) noexcept
 	{
-		const std::uint64_t total_duels =
-			static_cast<std::uint64_t>(std::max(0, save.wins)) +
-			static_cast<std::uint64_t>(std::max(0, save.losses)) +
-			static_cast<std::uint64_t>(std::max(0, save.draws));
-		const std::uint64_t cycle = total_duels / 2ULL;
+		// Rotate only on wins so Turn-1 concedes cannot cycle Trader Vex offers.
+		const std::uint64_t total_wins = static_cast<std::uint64_t>(std::max(0, save.wins));
+		const std::uint64_t cycle = total_wins / 2ULL;
 		constexpr std::uint64_t k_trader_base_seed = 0x94D049BB133111EBULL;
 		std::uint64_t s = k_trader_base_seed ^ (cycle * 0x9e3779b97f4a7c15ULL);
 		return next_rand(s);
@@ -3800,7 +3790,10 @@ namespace manaclub::world
 			return summary;
 		}
 
-		advance_shop_rotation_after_duel(save, pack);
+		if (outcome > 0 || has_substantive_duel_activity(telemetry))
+		{
+			advance_shop_rotation_after_duel(save, pack);
+		}
 
 		if (outcome < 0)
 		{

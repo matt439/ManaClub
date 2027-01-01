@@ -230,6 +230,7 @@ namespace manaclub::rules
 			}
 			PlayerState& ps = state.players[static_cast<std::size_t>(player)];
 			ps.undo_stack.clear();
+			clear_manual_mana_taps(ps);
 		}
 
 		void clear_all_undo_state(MatchState& state) noexcept
@@ -237,6 +238,7 @@ namespace manaclub::rules
 			for (PlayerState& player : state.players)
 			{
 				player.undo_stack.clear();
+				clear_manual_mana_taps(player);
 			}
 		}
 
@@ -738,6 +740,10 @@ namespace manaclub::rules
 		match.config.modifiers = spec.modifiers;
 		match.config.modifiers.add(spec.modifier);
 		match.config.overrides = spec.overrides;
+		if (spec.goal == PuzzleGoal::survive && spec.turn_limit > 0)
+		{
+			match.config.survive_turn_limit = spec.turn_limit;
+		}
 		match.rng_state = spec.seed;
 		match.starting_player = active;
 		match.active_player = active;

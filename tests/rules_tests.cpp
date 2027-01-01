@@ -7035,6 +7035,36 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 		REQUIRE(pass_priority(m_rng, catalog, 0));
 		CHECK_FALSE(can_undo_safely(m_rng, 0));
 	}
+
+	SUBCASE("clear_all_undo_state clears manual_tapped_lands so legacy fallback cannot fire")
+	{
+		MatchState m_legacy;
+		m_legacy.phase = Phase::main_1;
+		m_legacy.active_player = 0;
+		m_legacy.priority_player = 0;
+		m_legacy.rng_state = 7;
+		const int tap_forest_id = add_perm(m_legacy, 0, "forest");
+		add_perm(m_legacy, 0, "lf_ping_u");
+		m_legacy.players[0].hand = { "forest" };
+
+		REQUIRE(tap_land_for_mana(m_legacy, catalog, 0, tap_forest_id));
+		REQUIRE(m_legacy.players[0].manual_tapped_lands.size() == 1);
+		REQUIRE(m_legacy.players[0].manual_tapped_colors.size() == 1);
+		REQUIRE(m_legacy.players[0].manual_mana_taps.size() == 1);
+		REQUIRE(m_legacy.players[0].undo_stack.size() == 1);
+
+		// Playing a land that triggers landfall calls clear_all_undo_state() without
+		// directly calling clear_manual_mana_taps().
+		REQUIRE(play_land(m_legacy, catalog, 0, 0, catalog.require("forest")));
+		CHECK(m_legacy.players[0].undo_stack.empty());
+		CHECK(m_legacy.players[0].manual_tapped_lands.empty());
+		CHECK(m_legacy.players[0].manual_tapped_colors.empty());
+		CHECK(m_legacy.players[0].manual_mana_taps.empty());
+		CHECK_FALSE(can_undo_safely(m_legacy, 0));
+		CHECK_FALSE(undo_last_land_tap(m_legacy, catalog, 0));
+		CHECK(find_permanent(m_legacy, tap_forest_id)->tapped);
+		CHECK(m_legacy.players[0].mana_pool.colored[color_index(ManaColor::green)] == 1);
+	}
 }
 
 TEST_CASE("wave1d: MatchCommand replay parity and check_match_invariants across multi-seed AI games")
@@ -10764,6 +10794,114 @@ TEST_CASE("wave1c: PuzzleSpec v4.0 setup (survive, starting_active_player, count
 	CHECK(m.battlefield[0].minus_one_counters == 0);
 	err.clear();
 	CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
+}
+
+TEST_CASE("wave11b: colorless add_mana works in pure mana abilities and execute_effect (F012)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef pure_rock;
+	pure_rock.id = "c_pure_rock";
+	pure_rock.name = "Colorless Stone";
+	pure_rock.cost = parse_mana_cost("2");
+	pure_rock.type = CardType::artifact;
+	ActivatedAbilityDef pure_ab;
+	pure_ab.label = "Add 2 colorless";
+	pure_ab.tap = true;
+	pure_ab.effect.kind = EffectKind::add_mana;
+	pure_ab.effect.amount = 2;
+	pure_rock.activated_abilities.push_back(pure_ab);
+	catalog.add(pure_rock);
+
+	CardDef mixed_rock;
+	mixed_rock.id = "c_mixed_rock";
+	mixed_rock.name = "Mending Cairn";
+	mixed_rock.cost = parse_mana_cost("2");
+	mixed_rock.type = CardType::artifact;
+	ActivatedAbilityDef mixed_ab;
+	mixed_ab.label = "Add 2 colorless and gain 1 life";
+	mixed_ab.tap = true;
+	SpellEffect add_two;
+	add_two.kind = EffectKind::add_mana;
+	add_two.amount = 2;
+	SpellEffect heal_one;
+	heal_one.kind = EffectKind::gain_life;
+	heal_one.amount = 1;
+	mixed_ab.effects = { add_two, heal_one };
+	mixed_rock.activated_abilities.push_back(mixed_ab);
+	catalog.add(mixed_rock);
+
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	const int pure_id = add_perm(m, 0, "c_pure_rock");
+	const int mixed_id = add_perm(m, 0, "c_mixed_rock");
+
+	REQUIRE(activate_ability(m, catalog, 0, pure_id, 0));
+	CHECK(m.players[0].mana_pool.colorless == 2);
+	REQUIRE(m.players[0].manual_mana_taps.size() == 1);
+	CHECK(m.players[0].manual_mana_taps[0].colorless_added == 2);
+	REQUIRE(m.players[0].undo_stack.size() == 1);
+	CHECK(m.players[0].undo_stack[0].colorless_added == 2);
+	REQUIRE(undo_last_land_tap(m, catalog, 0));
+	CHECK(m.players[0].mana_pool.colorless == 0);
+	CHECK_FALSE(find_permanent(m, pure_id)->tapped);
+
+	REQUIRE(activate_ability(m, catalog, 0, mixed_id, 0));
+	REQUIRE(m.stack.size() == 1);
+	pass_both(m, catalog);
+	CHECK(m.players[0].mana_pool.colorless == 2);
+	CHECK(m.players[0].life == 21);
+	CHECK(find_permanent(m, mixed_id)->tapped);
+}
+
+TEST_CASE("wave11b: survive puzzle skips turn_limit+1 draw and saga steps (F015)")
+{
+	CardCatalog catalog = make_test_catalog();
+	CardDef saga = make_spell("surv_saga", "Watchful Saga", "1W", CardType::enchantment, EffectKind::none);
+	saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 1 } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", SpellEffect{ EffectKind::draw_cards, 1 } });
+	catalog.add(saga);
+
+	PuzzleSpec spec;
+	spec.goal = PuzzleGoal::survive;
+	spec.turn_limit = 1;
+	spec.starting_active_player = 1;
+	spec.starting_phase = Phase::main_1;
+	spec.player.life = 5;
+	spec.opponent.life = 10;
+	spec.player.library = {};
+	PuzzlePermanentSpec psaga;
+	psaga.card_id = "surv_saga";
+	psaga.saga_lore_counters = 1;
+	spec.player.battlefield.push_back(psaga);
+
+	MatchState m = create_puzzle_match(spec, catalog);
+	CHECK(m.config.survive_turn_limit == 1);
+	for (int step = 0; step < 32 && !match_over(m) && m.turn_number <= spec.turn_limit; ++step)
+	{
+		REQUIRE(pass_priority(m, catalog, m.priority_player));
+	}
+	CHECK(m.turn_number == 2);
+	CHECK_FALSE(match_over(m));
+	CHECK_FALSE(m.winner.has_value());
+	CHECK_FALSE(m.players[0].lost_by_empty_draw);
+	CHECK(m.players[0].life == 5);
+	REQUIRE(m.battlefield.size() == 1);
+	CHECK(m.battlefield[0].saga_lore_counters == 1);
+
+	// Drawing from an empty library INSIDE turn_limit still loses as normal.
+	spec.turn_limit = 2;
+	MatchState m2 = create_puzzle_match(spec, catalog);
+	CHECK(m2.config.survive_turn_limit == 2);
+	for (int step = 0; step < 32 && !match_over(m2) && m2.turn_number <= spec.turn_limit; ++step)
+	{
+		REQUIRE(pass_priority(m2, catalog, m2.priority_player));
+	}
+	CHECK(match_over(m2));
+	CHECK(m2.winner == 1);
+	CHECK(m2.players[0].lost_by_empty_draw);
 }
 
 TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechanics")

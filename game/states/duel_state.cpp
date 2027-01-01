@@ -1666,18 +1666,24 @@ namespace manaclub::game
 			cfg.modifiers = snapshot.match_state->config.effective_modifiers();
 			cfg.overrides = snapshot.match_state->config.overrides;
 			const int default_life = state->modifiers_.has(rules::ModifierFlag::fast_start) ? 15 : 20;
+			const auto& sides = snapshot.match_state->config.overrides.sides;
+			const bool has_custom_override =
+				(sides[0].starting_life.has_value() && *sides[0].starting_life != default_life) ||
+				(sides[1].starting_life.has_value() && *sides[1].starting_life != default_life) ||
+				(sides[0].starting_hand_size.has_value() && *sides[0].starting_hand_size != 7) ||
+				(sides[1].starting_hand_size.has_value() && *sides[1].starting_hand_size != 7) ||
+				!sides[0].emblems.empty() ||
+				!sides[1].emblems.empty();
 			state->skirmish_custom_sandbox_ =
 				snapshot.match_state->config.goldfish_mode ||
+				snapshot.match_state->starting_player != 0 ||
 				snapshot.match_state->players[0].life != default_life ||
 				snapshot.match_state->players[1].life != default_life ||
 				lands0 != 0 ||
 				lands1 != 0 ||
 				snapshot.match_state->players[0].hand.size() != 7u ||
 				snapshot.match_state->players[1].hand.size() != 7u ||
-				snapshot.match_state->config.overrides.sides[0].starting_life.has_value() ||
-				snapshot.match_state->config.overrides.sides[1].starting_life.has_value() ||
-				snapshot.match_state->config.overrides.sides[0].starting_hand_size.has_value() ||
-				snapshot.match_state->config.overrides.sides[1].starting_hand_size.has_value();
+				has_custom_override;
 			state->skirmish_sandbox_config_ = std::move(cfg);
 		}
 		state->resumed_match_state_ = std::move(snapshot.match_state);
@@ -4861,15 +4867,26 @@ namespace manaclub::game
 			return false;
 		}
 		const int default_life = this->modifiers_.has(rules::ModifierFlag::fast_start) ? 15 : 20;
+		const auto& sides = this->rule_overrides_.sides;
+		const bool has_custom_override =
+			(sides[0].starting_life.has_value() && *sides[0].starting_life != default_life) ||
+			(sides[1].starting_life.has_value() && *sides[1].starting_life != default_life) ||
+			(sides[0].starting_hand_size.has_value() && *sides[0].starting_hand_size != 7) ||
+			(sides[1].starting_hand_size.has_value() && *sides[1].starting_hand_size != 7) ||
+			!sides[0].emblems.empty() ||
+			!sides[1].emblems.empty();
 		return this->skirmish_custom_sandbox_ ||
 			this->goldfish_mode_ ||
 			this->match_.config.goldfish_mode ||
+			this->match_.starting_player != 0 ||
+			has_custom_override ||
 			(this->skirmish_has_sandbox_config_ &&
 				(this->skirmish_sandbox_config_.goldfish_ai ||
 					this->skirmish_sandbox_config_.starting_life != default_life ||
 					this->skirmish_sandbox_config_.starting_lands_0 != 0 ||
 					this->skirmish_sandbox_config_.starting_lands_1 != 0 ||
-					this->skirmish_sandbox_config_.opening_hand_size != 7));
+					this->skirmish_sandbox_config_.opening_hand_size != 7 ||
+					this->skirmish_sandbox_config_.starting_player != 0));
 	}
 
 	void DuelState::check_match_finished()
@@ -4887,6 +4904,27 @@ namespace manaclub::game
 		}
 		const bool puzzle_was_already_solved = this->puzzle_mode_ && this->session_ &&
 			world::is_puzzle_solved(this->session_->save, this->puzzle_.id);
+		world::DuelTelemetry tel;
+		if (!this->is_spectator_mode() && !this->tutorial_mode_ && this->session_)
+		{
+			tel.damage_dealt = this->match_.stats.total_damage_dealt[this->human_seat_idx()];
+			tel.spells_cast = this->match_.stats.total_spells_cast[this->human_seat_idx()];
+			tel.creatures_summoned = this->match_.stats.total_creatures_summoned[this->human_seat_idx()];
+			tel.final_player_life = this->match_.players[this->human_seat_idx()].life;
+			tel.mono_color_deck = !this->puzzle_mode_ &&
+				world::is_deck_mono_color(this->player_deck_cards_, this->session_->pack);
+			tel.cyclings = this->match_.stats.total_cyclings[this->human_seat_idx()];
+			tel.flashbacks = this->match_.stats.total_flashbacks[this->human_seat_idx()];
+			tel.saga_chapters = this->match_.stats.total_saga_chapters[this->human_seat_idx()];
+			tel.modifier = this->match_.config.modifier;
+			tel.club_id = this->club_id_;
+			tel.npc_id = this->puzzle_mode_ ? std::string{} : this->npc_.id;
+			tel.puzzle_id = this->puzzle_mode_ ? this->puzzle_.id : std::string{};
+			tel.is_puzzle = this->puzzle_mode_;
+			tel.is_skirmish = this->skirmish_mode_;
+			tel.is_cup = (this->resume_kind_ == DuelResumeKind::tournament);
+			tel.is_limited = (this->resume_kind_ == DuelResumeKind::limited);
+		}
 		if (this->is_spectator_mode())
 		{
 			if (this->session_)
@@ -4906,6 +4944,10 @@ namespace manaclub::game
 			{
 				this->last_reward_ = this->on_puzzle_complete_(outcome, this->puzzle_action_count_);
 			}
+			else if (this->on_complete_with_telemetry_)
+			{
+				this->last_reward_ = this->on_complete_with_telemetry_(outcome, tel);
+			}
 			else if (this->on_complete_)
 			{
 				this->last_reward_ = this->on_complete_(outcome);
@@ -4919,9 +4961,16 @@ namespace manaclub::game
 				this->session_->persist_save();
 			}
 		}
-		else if (!this->tutorial_mode_ && this->on_complete_)
+		else if (!this->tutorial_mode_)
 		{
-			this->last_reward_ = this->on_complete_(outcome);
+			if (this->on_complete_with_telemetry_)
+			{
+				this->last_reward_ = this->on_complete_with_telemetry_(outcome, tel);
+			}
+			else if (this->on_complete_)
+			{
+				this->last_reward_ = this->on_complete_(outcome);
+			}
 		}
 		if (!this->is_spectator_mode() && this->session_)
 		{
@@ -4948,6 +4997,12 @@ namespace manaclub::game
 				this->session_->clear_last_lost_npc_id();
 			}
 		}
+		const bool substantive_activity =
+			tel.damage_dealt > 0 || tel.spells_cast > 0 ||
+			tel.creatures_summoned > 0 || tel.cyclings > 0 ||
+			tel.flashbacks > 0 || tel.saga_chapters > 0;
+		const bool suppress_concede_progression =
+			this->match_conceded_ && !substantive_activity;
 		const bool suppress_skirmish_progression =
 			this->skirmish_mode_ &&
 			(this->is_custom_sandbox_skirmish() || this->match_conceded_);
@@ -4956,22 +5011,12 @@ namespace manaclub::game
 			(this->puzzle_.is_lesson || puzzle_was_already_solved || outcome <= 0 || this->match_conceded_);
 		if (!this->is_spectator_mode() &&
 			!this->tutorial_mode_ &&
+			!suppress_concede_progression &&
 			!suppress_skirmish_progression &&
 			!suppress_puzzle_progression &&
 			!this->telemetry_reported_)
 		{
 			this->telemetry_reported_ = true;
-			world::DuelTelemetry tel;
-			tel.damage_dealt = this->match_.stats.total_damage_dealt[this->human_seat_idx()];
-			tel.spells_cast = this->match_.stats.total_spells_cast[this->human_seat_idx()];
-			tel.creatures_summoned = this->match_.stats.total_creatures_summoned[this->human_seat_idx()];
-			tel.final_player_life = this->match_.players[this->human_seat_idx()].life;
-			tel.mono_color_deck = !this->puzzle_mode_ &&
-				world::is_deck_mono_color(this->player_deck_cards_, this->session_->pack);
-			tel.cyclings = this->match_.stats.total_cyclings[this->human_seat_idx()];
-			tel.flashbacks = this->match_.stats.total_flashbacks[this->human_seat_idx()];
-			tel.saga_chapters = this->match_.stats.total_saga_chapters[this->human_seat_idx()];
-			tel.modifier = this->match_.config.modifier;
 
 			if (this->on_telemetry_)
 			{
@@ -5077,7 +5122,7 @@ namespace manaclub::game
 
 		if ((this->resume_kind_ == DuelResumeKind::limited ||
 			this->resume_kind_ == DuelResumeKind::tournament) &&
-			this->on_complete_)
+			(this->on_complete_ || this->on_complete_with_telemetry_))
 		{
 			this->resumed_limited_run_.reset();
 			this->resumed_tournament_.reset();

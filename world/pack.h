@@ -288,6 +288,22 @@ namespace manaclub::world
 	bool card_matches_booster_slot(const rules::CardDef& card, const BoosterSlot& slot) noexcept;
 	std::vector<std::string> expand_deck(const DeckDef& deck);
 
+	// Returns the maximum Coin duplicate refund for a booster (full playset owned).
+	std::int64_t booster_max_duplicate_refund(
+		const PackData& pack,
+		const BoosterDef& booster) noexcept;
+
+	// Returns the maximum Coin EV from liquidating a booster's duplicate shard
+	// refunds via the highest-yield craft->salvage rarity (rounded up).
+	std::int64_t booster_max_shard_coin_ev(
+		const PackData& pack,
+		const BoosterDef& booster) noexcept;
+
+	// Returns booster_max_duplicate_refund + booster_max_shard_coin_ev (saturating).
+	std::int64_t booster_max_total_coin_ev(
+		const PackData& pack,
+		const BoosterDef& booster) noexcept;
+
 	// Creates a safe "core_booster" from non-land cards when pack.boosters is
 	// empty and at least one non-land card exists.
 	void synthesize_default_boosters(PackData& pack);

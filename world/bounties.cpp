@@ -633,7 +633,20 @@ namespace manaclub::world
 			}
 		}
 
-		reroll_available = true;
+		// Only refresh free bounty reroll after a win or substantive duel activity
+		// so Turn-1 concedes cannot farm free rerolls.
+		const bool has_activity =
+			report.won ||
+			report.damage_dealt > 0 ||
+			report.spells_cast > 0 ||
+			report.creatures_summoned > 0 ||
+			report.cyclings > 0 ||
+			report.flashbacks > 0 ||
+			report.saga_chapters > 0;
+		if (has_activity)
+		{
+			reroll_available = true;
+		}
 		return result;
 	}
 

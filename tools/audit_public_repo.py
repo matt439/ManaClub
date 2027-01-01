@@ -3,20 +3,23 @@
 
 Checks:
 1. CMakeUserPresets.json is not tracked in git, CMakePresets.json has no private
-   MANACLUB_EXTRA_PACKS_DIR or non-demo MANACLUB_ACTIVE_PACK, and no tracked
-   paths live under .cloudflare/ or out/.
+   MANACLUB_EXTRA_PACKS_DIR or non-demo MANACLUB_ACTIVE_PACK, no tracked paths
+   live under .cloudflare/ or out/, and no stray build/media artifacts live at
+   the repository root.
 2. .gitmodules only references the external/labrador submodule (and no extra
    gitlink entries or tracked mode 120000 symlinks are present).
 3. content/packs/ only contains demo/ (tracked paths and local entries, no
    symlinks), and staged asset directories contain no untracked files or
    symlinks.
-4. If IP_BOUNDARY_REGEX is set and non-empty, scans tracked paths (and working
-   tree files under staged asset directories), symlink targets, PNG text chunks
-   (tEXt/zTXt/iTXt), Ogg Vorbis comment headers, and decoded text (UTF-8,
-   UTF-16/UTF-32, Latin-1 fallback, multiline) without echoing matched text.
+4. Tracked paths (and working-tree files under staged asset directories),
+   symlink targets, PNG text chunks, Ogg Vorbis comments, and decoded text are
+   scanned for leaked non-placeholder local user-home paths (and, when
+   IP_BOUNDARY_REGEX is set and non-empty, for matches against that regex)
+   without echoing matched text.
 5. Every tracked or staged .png under content/packs/demo/art/ and
    game/web/icons/ is a valid CRC-checked PNG with IEND and <= 256 unique RGBA
-   colors across all frames (including interlaced PNGs and APNG fdAT frames).
+   colors across all frames (including interlaced PNGs and APNG fdAT frames),
+   and every other tracked .png begins with a valid PNG signature.
 
 Exit code 0 on pass, 1 on audit failure.
 """
@@ -56,6 +59,22 @@ STAGED_ASSET_DIRS = (
 FORBIDDEN_TRACKED_DIRS = (
     ".cloudflare",
     "out",
+)
+FORBIDDEN_ROOT_EXTENSIONS = frozenset({
+    ".a", ".data", ".dll", ".dylib", ".exe", ".gz", ".lib", ".o", ".obj",
+    ".ogg", ".pdb", ".png", ".so", ".tar", ".wasm", ".webmanifest", ".zip",
+})
+_PLACEHOLDER_USERNAMES = frozenset({
+    "alice", "bob", "charlie", "ci", "default", "example", "name", "nobody",
+    "placeholder", "public", "runner", "runneradmin", "shared", "test",
+    "ubuntu", "user", "username", "you", "your-user", "yourname",
+})
+_WINDOWS_USER_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)([A-Za-z0-9._-]+)(?:\\{1,2}|/|(?=$))",
+    re.IGNORECASE,
+)
+_POSIX_USER_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9._/-])/(?:Users|home)/([A-Za-z0-9._-]+)(?=/)",
 )
 BINARY_EXTENSIONS = frozenset({
     ".a", ".bin", ".bmp", ".dll", ".dylib", ".exe", ".flac", ".gif", ".gz",
@@ -148,6 +167,20 @@ def _check_forbidden_tracked_dirs(tracked: list[str]) -> list[str]:
                     f"Tracked path inside ignored directory '{dir_name}/' is forbidden: {rel}"
                 )
                 break
+    return errors
+
+
+def _check_root_stray_artifacts(tracked: list[str]) -> list[str]:
+    errors: list[str] = []
+    for rel in sorted(set(tracked)):
+        rel_norm = _normalize_rel(rel)
+        if "/" in rel_norm:
+            continue
+        ext = Path(rel_norm).suffix.casefold()
+        if ext in FORBIDDEN_ROOT_EXTENSIONS:
+            errors.append(
+                f"Tracked artifact file is forbidden at the repository root: {rel}"
+            )
     return errors
 
 
@@ -681,6 +714,125 @@ def _decode_text_for_ip_scan(data: bytes, rel: str) -> str | None:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         return data.decode("latin-1")
+
+
+def _has_non_placeholder_user_path(text: str) -> bool:
+    for pat in (_WINDOWS_USER_PATH_RE, _POSIX_USER_PATH_RE):
+        for match in pat.finditer(text):
+            username = match.group(1)
+            if all(ch == "." for ch in username):
+                continue
+            if username.casefold() not in _PLACEHOLDER_USERNAMES:
+                return True
+    return False
+
+
+def _find_non_placeholder_user_path_lines(text: str) -> list[int]:
+    lines: set[int] = set()
+    for pat in (_WINDOWS_USER_PATH_RE, _POSIX_USER_PATH_RE):
+        for match in pat.finditer(text):
+            username = match.group(1)
+            if all(ch == "." for ch in username):
+                continue
+            if username.casefold() not in _PLACEHOLDER_USERNAMES:
+                lines.add(text.count("\n", 0, match.start()) + 1)
+    return sorted(lines)
+
+
+def _check_local_user_paths(
+    repo_root: Path,
+    paths: list[str],
+    symlink_paths: set[str] | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    seen_hits: set[tuple[str, str]] = set()
+    symlink_set = symlink_paths or set()
+
+    def record(rel: str, tag: str, message: str) -> None:
+        key = (rel, tag)
+        if key not in seen_hits:
+            seen_hits.add(key)
+            errors.append(message)
+
+    for rel in sorted(set(paths)):
+        rel_norm = _normalize_rel(rel)
+        if _has_non_placeholder_user_path(rel_norm):
+            record(rel, "path", f"{rel}: path contains a local user-home directory")
+
+        full_path = repo_root / rel
+        if rel in symlink_set:
+            target = _read_symlink_target(repo_root, rel)
+            if target and _has_non_placeholder_user_path(target):
+                record(
+                    rel,
+                    "symlink_target",
+                    f"{rel}: symlink target contains a local user-home directory",
+                )
+            continue
+
+        if full_path.is_symlink() or not _is_within_repo(repo_root, full_path):
+            continue
+        if not full_path.is_file():
+            continue
+
+        data = full_path.read_bytes()
+        if data.startswith(PNG_SIGNATURE):
+            try:
+                chunks = _extract_png_text_chunks(data)
+            except ValueError as exc:
+                record(rel, "png_meta_err", f"{rel}: failed to inspect PNG metadata: {exc}")
+                continue
+            for chunk_type, chunk_text in chunks:
+                if _has_non_placeholder_user_path(chunk_text):
+                    record(
+                        rel,
+                        f"png:{chunk_type}",
+                        f"{rel}: PNG {chunk_type} metadata contains a local user-home path",
+                    )
+            continue
+
+        if data.startswith(b"OggS"):
+            for idx, comment in enumerate(_extract_ogg_vorbis_comments(data), start=1):
+                if _has_non_placeholder_user_path(comment):
+                    record(
+                        rel,
+                        f"ogg:{idx}",
+                        f"{rel}: Ogg Vorbis metadata tag #{idx} contains a local user-home path",
+                    )
+            continue
+
+        text = _decode_text_for_ip_scan(data, rel)
+        if text is None:
+            continue
+        for lineno in _find_non_placeholder_user_path_lines(text):
+            record(
+                rel,
+                f"line:{lineno}",
+                f"{rel}:{lineno}: contains a local user-home path",
+            )
+    return errors
+
+
+def _check_png_signatures(repo_root: Path, paths: list[str]) -> list[str]:
+    errors: list[str] = []
+    prefixes_cf = tuple(p.casefold() for p in PNG_AUDIT_PREFIXES)
+    for rel in sorted(set(paths)):
+        rel_norm = _normalize_rel(rel)
+        rel_cf = rel_norm.casefold()
+        if not rel_cf.endswith(".png"):
+            continue
+        if any(rel_cf.startswith(prefix) for prefix in prefixes_cf):
+            continue
+        full_path = repo_root / rel
+        if full_path.is_symlink() or not _is_within_repo(repo_root, full_path):
+            continue
+        if not full_path.is_file():
+            continue
+        with full_path.open("rb") as fh:
+            header = fh.read(len(PNG_SIGNATURE))
+        if header != PNG_SIGNATURE:
+            errors.append(f"{rel}: not a valid PNG file (bad signature)")
+    return errors
 
 
 def _check_ip_boundary_regex(
@@ -1268,11 +1420,14 @@ def run_audit(repo_root: Path) -> int:
 
     errors.extend(_check_user_presets_untracked(tracked))
     errors.extend(_check_forbidden_tracked_dirs(tracked))
+    errors.extend(_check_root_stray_artifacts(tracked))
     errors.extend(_check_cmake_presets(repo_root, tracked))
     errors.extend(_check_symlinks(staged))
     errors.extend(_check_gitmodules(repo_root, staged=staged))
     errors.extend(_check_content_packs(repo_root, tracked))
     errors.extend(staged_errors)
+    errors.extend(_check_local_user_paths(repo_root, all_scan_paths, symlink_paths=symlink_paths))
+    errors.extend(_check_png_signatures(repo_root, all_scan_paths))
     errors.extend(_check_ip_boundary_regex(repo_root, all_scan_paths, symlink_paths=symlink_paths))
     png_errors, png_count = _check_png_palettes(repo_root, all_scan_paths)
     errors.extend(png_errors)

@@ -247,6 +247,8 @@ namespace manaclub::game
 	public:
 		using MatchCompleteCallback =
 			std::function<world::DuelRewardSummary(int outcome)>;
+		using MatchCompleteWithTelemetryCallback =
+			std::function<world::DuelRewardSummary(int outcome, const world::DuelTelemetry&)>;
 		using PuzzleCompleteCallback =
 			std::function<world::DuelRewardSummary(int outcome, int action_count)>;
 		using TelemetryCallback =
@@ -264,11 +266,16 @@ namespace manaclub::game
 			bool rematch_mode = false,
 			rules::DuelModifier modifier = rules::DuelModifier::none);
 
+		void set_match_complete_with_telemetry_callback(MatchCompleteWithTelemetryCallback cb)
+		{
+			this->on_complete_with_telemetry_ = std::move(cb);
+		}
 		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
 		void set_modifier(rules::DuelModifier modifier) noexcept;
 		void set_modifiers(rules::ModifierFlags modifiers) noexcept;
 		void set_rule_overrides(rules::MatchRuleOverrides overrides) noexcept;
 		void set_skirmish_mode(bool skirmish) noexcept { this->skirmish_mode_ = skirmish; }
+		void set_skirmish_custom_sandbox(bool custom_sandbox) noexcept { this->skirmish_custom_sandbox_ = custom_sandbox; }
 		void set_seat_is_ai(int seat, bool is_ai) noexcept;
 		bool seat_is_ai(int seat) const noexcept;
 		void set_seat_ai_tier(int seat, rules::AiDifficulty tier) noexcept;
@@ -647,6 +654,7 @@ namespace manaclub::game
 		world::NpcDef npc_;
 		std::uint64_t seed_ = 1;
 		MatchCompleteCallback on_complete_;
+		MatchCompleteWithTelemetryCallback on_complete_with_telemetry_;
 		PuzzleCompleteCallback on_puzzle_complete_;
 		TelemetryCallback on_telemetry_;
 		bool tutorial_mode_ = false;

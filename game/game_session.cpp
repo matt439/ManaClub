@@ -662,7 +662,6 @@ namespace manaclub::game
 			throw;
 		}
 
-		this->audio.reset_bgm_state();
 		try
 		{
 			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
@@ -683,19 +682,8 @@ namespace manaclub::game
 			set_high_contrast_mode(prev_high_contrast);
 			set_large_text_mode(prev_large_text);
 			sync_clear_colour(*this->app, this->palette);
-			try
-			{
-				this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
-			}
-			catch (...)
-			{
-				// Best-effort rollback of outgoing pack assets.
-			}
-			this->register_card_visual_hooks();
-			this->bind_pack_audio();
-			this->apply_audio_settings();
-			this->sync_post_fx();
-			this->audio.request_bgm(BgmTrack::club);
+			// PackAssets::load() stages into the inactive ping-pong slot and commits
+			// atomically, so outgoing assets and active BGM remain intact on failure.
 			if (prev_warning.empty())
 			{
 				this->model.clear_warning();
@@ -707,6 +695,7 @@ namespace manaclub::game
 			throw;
 		}
 
+		this->audio.reset_bgm_state();
 		this->model.persist_active_pack = prev_persist_active;
 		set_diagnostics_active_pack(this->model.active_pack_id);
 		if (this->model.persist_active_pack && this->enable_saves)
@@ -757,6 +746,12 @@ namespace manaclub::game
 			(this->audio.desired_track() != BgmTrack::none)
 				? this->audio.desired_track()
 				: BgmTrack::club;
+		const labrador::AudioResources::MusicHandle prev_bgm_override =
+			this->audio.desired_override_handle();
+		const std::string prev_bgm_override_stem =
+			prev_bgm_override.valid()
+				? std::string(this->assets.stem_for_music(prev_bgm_override))
+				: std::string{};
 
 		if (!this->model.reload_active_pack())
 		{
@@ -769,14 +764,13 @@ namespace manaclub::game
 		}
 
 		std::string rescan_warning = this->model.last_warning();
-		this->audio.reset_bgm_state();
 		try
 		{
 			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
 		}
 		catch (const std::exception& err)
 		{
-			std::string msg = "Reload assets failed: " + std::string(err.what());
+			const std::string msg = "Reload assets failed: " + std::string(err.what());
 			this->model.active_pack_id = prev_pack_id;
 			this->model.pack = prev_pack;
 			this->model.save = prev_save;
@@ -788,19 +782,9 @@ namespace manaclub::game
 			set_high_contrast_mode(prev_high_contrast);
 			set_large_text_mode(prev_large_text);
 			sync_clear_colour(*this->app, this->palette);
-			try
-			{
-				this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
-			}
-			catch (const std::exception& rollback_err)
-			{
-				msg += " (rollback failed: " + std::string(rollback_err.what()) + ")";
-			}
-			this->register_card_visual_hooks();
-			this->bind_pack_audio();
-			this->apply_audio_settings();
-			this->sync_post_fx();
-			this->audio.request_bgm(prev_bgm_track);
+			// PackAssets::load() stages into the inactive ping-pong slot and commits
+			// atomically, so live assets and active BGM (including custom overrides)
+			// remain intact on failure without retrying disk loads.
 			this->model.set_warning(msg);
 			this->show_status_banner(msg, 4.5f, true);
 			this->audio.play_sfx(SfxId::ui_back);
@@ -808,12 +792,22 @@ namespace manaclub::game
 			return false;
 		}
 
+		this->audio.reset_bgm_state();
 		this->apply_accessibility_settings();
 		this->register_card_visual_hooks();
 		this->bind_pack_audio();
 		this->apply_audio_settings();
 		this->sync_post_fx();
-		this->audio.request_bgm(prev_bgm_track);
+		if (!prev_bgm_override_stem.empty())
+		{
+			this->audio.request_music(
+				this->assets.music_for_stem(prev_bgm_override_stem),
+				prev_bgm_track);
+		}
+		else
+		{
+			this->audio.request_bgm(prev_bgm_track);
+		}
 		this->audio.play_sfx(SfxId::ui_tap);
 		this->app->reset_elapsed_time();
 		++this->reload_generation_;

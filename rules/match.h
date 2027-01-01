@@ -555,6 +555,7 @@ namespace manaclub::rules
 		ModifierFlags modifiers{};
 		MatchRuleOverrides overrides{};
 		bool goldfish_mode = false;
+		int survive_turn_limit = 0;
 
 		ModifierFlags effective_modifiers() const noexcept
 		{
@@ -830,6 +831,7 @@ namespace manaclub::rules
 		std::vector<PuzzleStackItemSpec> starting_stack;
 		ModifierFlags modifiers{};
 		MatchRuleOverrides overrides{};
+		int turn_limit = 0;
 	};
 
 	// Constructs a deterministic fixed-board match with zero shuffling.

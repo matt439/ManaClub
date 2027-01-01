@@ -517,8 +517,12 @@ namespace manaclub::game
 			auto duel = DuelState::create_resumed(
 				this->session_,
 				std::move(snap),
+				DuelState::MatchCompleteCallback{});
+			duel->set_match_complete_with_telemetry_callback(
 				[this, kind, club_id, npc_id, npc_reward, rematch_mode, limited_run,
-					tournament, cup_modifier, cup_modifiers](int outcome) -> world::DuelRewardSummary
+					tournament, cup_modifier, cup_modifiers](
+						int outcome,
+						const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 				{
 					const bool is_rival =
 						kind == DuelResumeKind::campaign &&
@@ -531,7 +535,7 @@ namespace manaclub::game
 								this->session_->pack,
 								npc_id,
 								outcome,
-								world::DuelTelemetry{})
+								tel)
 							: world::apply_duel_result(
 								this->session_->save,
 								this->session_->pack,
@@ -539,7 +543,7 @@ namespace manaclub::game
 								npc_id,
 								outcome,
 								rematch_mode,
-								world::DuelTelemetry{});
+								tel);
 						const std::vector<std::string> newly_unlocked =
 							world::refresh_unlocked_secret_npcs(
 								this->session_->save, this->session_->pack);
@@ -572,7 +576,7 @@ namespace manaclub::game
 								this->session_->pack,
 								bracket,
 								outcome,
-								world::DuelTelemetry{});
+								tel);
 						// Non-legacy formats already increment modifier_cups_won inside
 						// world::apply_tournament_round_result() when !bracket.locked_modifiers.empty().
 						if (is_legacy && res.tournament_won_now && !effective_mods.empty())
@@ -635,7 +639,7 @@ namespace manaclub::game
 								this->session_->pack,
 								run,
 								outcome,
-								world::DuelTelemetry{});
+								tel);
 						this->session_->persist_save();
 						if (this->session_->enable_saves)
 						{
@@ -683,6 +687,9 @@ namespace manaclub::game
 					}
 
 					world::DuelRewardSummary reward;
+					this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
+					this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
+					this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
 					if (outcome > 0)
 					{
 						this->session_->save.wins += 1;
@@ -705,13 +712,6 @@ namespace manaclub::game
 					this->session_->persist_save();
 					return reward;
 				});
-			duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
-			{
-				this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
-				this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
-				this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
-				this->session_->persist_save();
-			});
 			this->session_->stop_rumble();
 			this->context()->push(std::move(duel));
 			return;

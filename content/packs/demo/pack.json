@@ -31,9 +31,9 @@
     "overworld": "overworld"
   },
   "duplicate_refund": {
-    "common": 8,
-    "uncommon": 20,
-    "rare": 40
+    "common": 2,
+    "uncommon": 4,
+    "rare": 8
   },
   "singles_pricing": {
     "common": 40,
@@ -41,9 +41,9 @@
     "rare": 220
   },
   "crafting_shards": {
-    "refund_common": 6,
-    "refund_uncommon": 16,
-    "refund_rare": 45,
+    "refund_common": 1,
+    "refund_uncommon": 3,
+    "refund_rare": 8,
     "cost_common": 24,
     "cost_uncommon": 64,
     "cost_rare": 160

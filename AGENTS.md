@@ -99,8 +99,9 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
 - Logical virtual canvas is **`288x512`** baseline, scaling adaptively up to
   **`288x640`** on tall mobile viewports (`ScalingMode::integer_pixel` or
   `aspect_fit`), rendered with `TextureFilter::point` and scale-matched HiDPI
-  UTF-8 TrueType fonts (`1x`–`4x`, BMP ranges `[32,126]`, `[160,255]`,
-  `[256,383]`).
+  UTF-8 TrueType fonts (`1x`–`4x`, 102 supported glyphs from `ui_mono.ttf`:
+  `[32,126]`, `160`, `168`, `176`, `184`, `305`, and `‘’`, with ASCII
+  punctuation fallback via `normalize_ui_punctuation()`).
 - **Use 8-bit paletted PNG textures (`<= 256` unique RGBA colors, mode `'P'`
   with `tRNS` for transparency), not `.dds`/S3TC.** Generate/verify demo assets
   with `python -m tools.demo_assets` (`--verify-only`).

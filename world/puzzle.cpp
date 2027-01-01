@@ -930,6 +930,7 @@ namespace manaclub::world
 		spec.active_player = puzzle.starting_active_player.value_or(0);
 		spec.turn_number = 1;
 		spec.goal = puzzle.goal;
+		spec.turn_limit = puzzle.turn_limit;
 		spec.starting_active_player = puzzle.starting_active_player;
 		spec.modifiers = puzzle.modifiers;
 		spec.overrides = puzzle.overrides;

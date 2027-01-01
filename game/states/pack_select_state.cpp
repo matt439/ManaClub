@@ -172,24 +172,15 @@ namespace manaclub::game
 			}
 			try
 			{
-				const std::filesystem::path root = user_packs_root_path();
-				if (root.empty() || codec::is_symlink_entry(root))
+				const std::filesystem::path root =
+					codec::normalize_path_for_symlink_check(user_packs_root_path());
+				if (root.empty() || !codec::is_real_directory_nofollow(root))
 				{
 					return false;
 				}
-				std::error_code ec;
-				if (!std::filesystem::is_directory(root, ec) || ec)
-				{
-					return false;
-				}
-				const std::filesystem::path target = labrador::path_from_utf8(dir);
-				if (codec::is_symlink_entry(target))
-				{
-					return false;
-				}
-				ec.clear();
-				const std::filesystem::file_status st = std::filesystem::symlink_status(target, ec);
-				if (ec || st.type() != std::filesystem::file_type::directory)
+				const std::filesystem::path target = codec::normalize_path_for_symlink_check(
+					labrador::path_from_utf8(codec::trim_trailing_separators(dir)));
+				if (!codec::is_real_directory_nofollow(target))
 				{
 					return false;
 				}
@@ -209,16 +200,19 @@ namespace manaclub::game
 			const std::filesystem::path& pack_root,
 			std::string_view leaf)
 		{
-			if (codec::is_symlink_entry(pack_root))
+			const std::filesystem::path norm_root =
+				codec::normalize_path_for_symlink_check(pack_root);
+			if (!codec::is_real_directory_nofollow(norm_root))
 			{
-				throw std::runtime_error("Symlinked pack directory.");
+				throw std::runtime_error("Symlinked or invalid pack directory.");
 			}
-			const std::filesystem::path file_path = pack_root / leaf;
+			const std::filesystem::path file_path =
+				codec::normalize_path_for_symlink_check(norm_root / leaf);
 			if (codec::is_symlink_entry(file_path))
 			{
 				throw std::runtime_error("Symlinked file: " + std::string(leaf));
 			}
-			if (!is_path_contained_in(pack_root, file_path, true))
+			if (!is_path_contained_in(norm_root, file_path, true))
 			{
 				throw std::runtime_error("Path escapes pack directory: " + std::string(leaf));
 			}
@@ -391,77 +385,77 @@ namespace manaclub::game
 
 			const std::string save_path = campaign_save_path(pack_id);
 			const std::string bak_path = codec::backup_path_for(save_path);
-			std::error_code ec;
-			const bool has_primary =
-				std::filesystem::exists(labrador::path_from_utf8(save_path), ec) && !ec;
-			ec.clear();
-			const bool has_backup =
-				std::filesystem::exists(labrador::path_from_utf8(bak_path), ec) && !ec;
-			if (!has_primary && !has_backup)
+
+			enum class SaveProbeOutcome
+			{
+				missing,
+				loaded,
+				error,
+			};
+
+			auto try_parse = [&](const std::string& path) -> SaveProbeOutcome
+			{
+				try
+				{
+					std::string raw;
+					const std::optional<labrador::JsonDocument> doc =
+						codec::read_optional_json_file_bounded(
+							path, max_save_json_bytes, max_save_json_nesting_depth, true, &raw);
+					if (!doc.has_value())
+					{
+						return SaveProbeOutcome::missing;
+					}
+					const world::CampaignSave parsed = parse_campaign_save(raw, path);
+					if (parsed.pack_id != pack_id)
+					{
+						return SaveProbeOutcome::error;
+					}
+					entry.has_save = true;
+					entry.earned_badges = static_cast<int>(parsed.earned_badge_club_ids.size());
+					int owned = 0;
+					for (const auto& [cid, count] : parsed.collection)
+					{
+						if (count <= 0)
+						{
+							continue;
+						}
+						if (collectible_card_ids != nullptr &&
+							collectible_card_ids->find(cid) == collectible_card_ids->end())
+						{
+							continue;
+						}
+						++owned;
+					}
+					entry.owned_cards = owned;
+					entry.solved_puzzles = static_cast<int>(parsed.solved_puzzle_ids.size());
+					entry.champion_defeated = parsed.champion_defeated;
+					entry.wins = parsed.wins;
+					entry.losses = parsed.losses;
+					entry.draws = parsed.draws;
+					return SaveProbeOutcome::loaded;
+				}
+				catch (const std::exception&)
+				{
+					return SaveProbeOutcome::error;
+				}
+			};
+
+			const SaveProbeOutcome primary_outcome = try_parse(save_path);
+			if (primary_outcome == SaveProbeOutcome::loaded)
 			{
 				return;
 			}
-
-			auto try_parse = [&](const std::string& path) -> bool
+			const SaveProbeOutcome backup_outcome = try_parse(bak_path);
+			if (backup_outcome == SaveProbeOutcome::loaded)
 			{
-				std::string raw;
-				(void)codec::read_json_file_bounded(
-					path, max_save_json_bytes, max_save_json_nesting_depth, true, &raw);
-				const world::CampaignSave parsed = parse_campaign_save(raw, path);
-				if (parsed.pack_id != pack_id)
-				{
-					return false;
-				}
-				entry.has_save = true;
-				entry.earned_badges = static_cast<int>(parsed.earned_badge_club_ids.size());
-				int owned = 0;
-				for (const auto& [cid, count] : parsed.collection)
-				{
-					if (count <= 0)
-					{
-						continue;
-					}
-					if (collectible_card_ids != nullptr &&
-						collectible_card_ids->find(cid) == collectible_card_ids->end())
-					{
-						continue;
-					}
-					++owned;
-				}
-				entry.owned_cards = owned;
-				entry.solved_puzzles = static_cast<int>(parsed.solved_puzzle_ids.size());
-				entry.champion_defeated = parsed.champion_defeated;
-				entry.wins = parsed.wins;
-				entry.losses = parsed.losses;
-				entry.draws = parsed.draws;
-				return true;
-			};
-
-			bool loaded = false;
-			if (has_primary)
-			{
-				try
-				{
-					loaded = try_parse(save_path);
-				}
-				catch (const std::exception&)
-				{
-				}
+				return;
 			}
-			if (!loaded && has_backup)
+			if (primary_outcome == SaveProbeOutcome::missing &&
+				backup_outcome == SaveProbeOutcome::missing)
 			{
-				try
-				{
-					loaded = try_parse(bak_path);
-				}
-				catch (const std::exception&)
-				{
-				}
+				return;
 			}
-			if (!loaded)
-			{
-				entry.save_unreadable = true;
-			}
+			entry.save_unreadable = true;
 		}
 
 		labrador::RectangleF card_rect_for_slot(std::size_t visual_slot) noexcept

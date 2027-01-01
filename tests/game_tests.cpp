@@ -6544,7 +6544,7 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		CHECK(got.ends_with("..."));
 	}
 
-	SUBCASE("init refuses symlinked manaclub.log when filesystem permits symlink creation")
+	SUBCASE("init refuses symlinked manaclub.log and symlinked log_dir with trailing separators")
 	{
 		const std::filesystem::path sym_dir = temp_dir / "sym_case";
 		const std::filesystem::path sym_target = temp_dir / "outside_target.txt";
@@ -6562,6 +6562,31 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 			game::record_diagnostics_line("should_not_touch_target");
 			CHECK(read_file(sym_target) == "untouched");
 			CHECK(game::diagnostics_log_path().empty());
+		}
+
+		const std::filesystem::path real_log_dir = temp_dir / "real_log_dir";
+		const std::filesystem::path sym_log_dir = temp_dir / "sym_log_dir";
+		std::filesystem::create_directories(real_log_dir);
+		sym_ec.clear();
+		std::filesystem::create_directory_symlink(real_log_dir, sym_log_dir, sym_ec);
+		if (sym_ec)
+		{
+			MESSAGE("[SKIP-ENV] Directory symlink creation unavailable on this host: ", sym_ec.message());
+		}
+		else
+		{
+			const std::string sym_log_utf8 = labrador::path_to_utf8(sym_log_dir);
+			game::init_diagnostics_log(sym_log_utf8 + "/");
+			CHECK(game::diagnostics_log_path().empty());
+			CHECK_FALSE(std::filesystem::exists(real_log_dir / "manaclub.log"));
+
+			game::init_diagnostics_log(sym_log_utf8 + "/.");
+			CHECK(game::diagnostics_log_path().empty());
+			CHECK_FALSE(std::filesystem::exists(real_log_dir / "manaclub.log"));
+
+			game::init_diagnostics_log(sym_log_utf8 + "/./");
+			CHECK(game::diagnostics_log_path().empty());
+			CHECK_FALSE(std::filesystem::exists(real_log_dir / "manaclub.log"));
 		}
 	}
 
@@ -7583,22 +7608,43 @@ TEST_CASE("zip_import rejects path traversal, disallowed extensions, >256-color 
 		}
 		else
 		{
+			const std::string sym_root_utf8 = labrador::path_to_utf8(sym_root);
 			const auto res_sym_root = game::import_pack_zip_bytes(
 				build_zip_archive(make_minimal_pack_entries("sym_root_ok", "Sym Root")),
-				labrador::path_to_utf8(sym_root));
+				sym_root_utf8);
 			CHECK_FALSE(res_sym_root.ok);
 			CHECK((res_sym_root.error.find("symlink") != std::string::npos ||
 				res_sym_root.error.find("Symlink") != std::string::npos));
+
+			const auto res_sym_root_slash = game::import_pack_zip_bytes(
+				build_zip_archive(make_minimal_pack_entries("sym_root_ok", "Sym Root")),
+				sym_root_utf8 + "/");
+			CHECK_FALSE(res_sym_root_slash.ok);
+			CHECK((res_sym_root_slash.error.find("symlink") != std::string::npos ||
+				res_sym_root_slash.error.find("Symlink") != std::string::npos));
+
+			const auto res_sym_root_dot = game::import_pack_zip_bytes(
+				build_zip_archive(make_minimal_pack_entries("sym_root_ok", "Sym Root")),
+				sym_root_utf8 + "/.");
+			CHECK_FALSE(res_sym_root_dot.ok);
+			CHECK((res_sym_root_dot.error.find("symlink") != std::string::npos ||
+				res_sym_root_dot.error.find("Symlink") != std::string::npos));
 
 			const std::filesystem::path sym_stage = packs_root / ".sym_stage";
 			sym_ec.clear();
 			std::filesystem::create_directory_symlink(real_target, sym_stage, sym_ec);
 			if (!sym_ec)
 			{
+				const std::string sym_stage_utf8 = labrador::path_to_utf8(sym_stage);
 				const auto res_sym_stage = game::validate_and_commit_staged_pack(
-					labrador::path_to_utf8(sym_stage), packs_root_utf8);
+					sym_stage_utf8, packs_root_utf8);
 				CHECK_FALSE(res_sym_stage.ok);
 				CHECK(res_sym_stage.error.find("symlink") != std::string::npos);
+
+				const auto res_sym_stage_dot = game::validate_and_commit_staged_pack(
+					sym_stage_utf8 + "/.", packs_root_utf8 + "/.");
+				CHECK_FALSE(res_sym_stage_dot.ok);
+				CHECK(res_sym_stage_dot.error.find("symlink") != std::string::npos);
 				std::filesystem::remove(sym_stage, sym_ec);
 			}
 
@@ -7743,8 +7789,8 @@ TEST_CASE("zip_import replaces existing user pack atomically and preserves it on
 			static_cast<std::streamsize>(entry.data.size()));
 	}
 	const game::ZipImportResult res_trailing = game::validate_and_commit_staged_pack(
-		labrador::path_to_utf8(staged) + "/",
-		packs_root_utf8 + "/");
+		labrador::path_to_utf8(staged) + "/.",
+		packs_root_utf8 + "/./");
 	INFO(res_trailing.error);
 	REQUIRE(res_trailing.ok);
 	CHECK(res_trailing.pack_id == "trailing_pack");

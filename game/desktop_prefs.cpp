@@ -62,30 +62,36 @@ namespace manaclub::game
 			return prefs;
 		}
 
-		DesktopPrefs load_and_verify_desktop_prefs_file(const std::string& candidate_path)
+		std::optional<DesktopPrefs> load_and_verify_desktop_prefs_file(
+			const std::string& candidate_path)
 		{
-			const labrador::JsonDocument doc = codec::read_json_file_bounded(
-				candidate_path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true);
-			return parse_desktop_prefs_root(doc.root());
+			const std::optional<labrador::JsonDocument> doc =
+				codec::read_optional_json_file_bounded(
+					candidate_path,
+					max_desktop_prefs_json_bytes,
+					max_desktop_prefs_json_depth,
+					true);
+			if (!doc.has_value())
+			{
+				return std::nullopt;
+			}
+			return parse_desktop_prefs_root(doc->root());
 		}
 
 		void rotate_verified_desktop_prefs_backup(const std::string& path)
 		{
-			const std::filesystem::path native = labrador::path_from_utf8(path);
-			std::error_code ec;
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(native, ec);
-			if (ec || st.type() != std::filesystem::file_type::regular)
-			{
-				return;
-			}
 			try
 			{
 				std::string existing_text;
-				const labrador::JsonDocument existing_doc = codec::read_json_file_bounded(
-					path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true,
-					&existing_text);
-				(void)parse_desktop_prefs_root(existing_doc.root());
+				const std::optional<labrador::JsonDocument> existing_doc =
+					codec::read_optional_json_file_bounded(
+						path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true,
+						&existing_text);
+				if (!existing_doc.has_value())
+				{
+					return;
+				}
+				(void)parse_desktop_prefs_root(existing_doc->root());
 				const std::string bak_path = codec::backup_path_for(path);
 				labrador::write_json_file(bak_path.c_str(), existing_text);
 			}
@@ -415,15 +421,19 @@ namespace manaclub::game
 	{
 		const std::string path = desktop_prefs_path();
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		const std::filesystem::file_status st =
-			std::filesystem::symlink_status(labrador::path_from_utf8(path), ec);
-		const bool has_primary = !ec && st.type() != std::filesystem::file_type::not_found;
-		ec.clear();
-		const std::filesystem::file_status bak_st =
-			std::filesystem::symlink_status(labrador::path_from_utf8(bak_path), ec);
-		const bool has_backup = !ec && bak_st.type() != std::filesystem::file_type::not_found;
-		return has_primary || has_backup;
+		const auto path_present_or_error = [](const std::string& candidate)
+		{
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(candidate)));
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(native, ec);
+			if (ec)
+			{
+				return ec != std::errc::no_such_file_or_directory;
+			}
+			return st.type() != std::filesystem::file_type::not_found;
+		};
+		return path_present_or_error(path) || path_present_or_error(bak_path);
 	}
 
 	DesktopPrefs load_desktop_prefs(std::string* out_warning)
@@ -434,70 +444,33 @@ namespace manaclub::game
 		}
 		const std::string path = desktop_prefs_path();
 		const std::string bak_path = codec::backup_path_for(path);
-		std::error_code ec;
-		const std::filesystem::file_status st =
-			std::filesystem::symlink_status(labrador::path_from_utf8(path), ec);
-		const bool has_primary = !ec && st.type() != std::filesystem::file_type::not_found;
-		ec.clear();
-		const std::filesystem::file_status bak_st =
-			std::filesystem::symlink_status(labrador::path_from_utf8(bak_path), ec);
-		const bool has_backup = !ec && bak_st.type() != std::filesystem::file_type::not_found;
 
-		if (has_primary)
+		try
 		{
-			try
+			const std::optional<DesktopPrefs> primary =
+				load_and_verify_desktop_prefs_file(path);
+			if (primary.has_value())
 			{
-				return load_and_verify_desktop_prefs_file(path);
-			}
-			catch (const std::exception& primary_err)
-			{
-				if (has_backup)
-				{
-					try
-					{
-						DesktopPrefs recovered = load_and_verify_desktop_prefs_file(bak_path);
-						if (out_warning != nullptr)
-						{
-							*out_warning =
-								"Desktop prefs file '" + path +
-								"' was unreadable; restored backup. (" +
-								primary_err.what() + ")";
-						}
-						return recovered;
-					}
-					catch (const std::exception& bak_err)
-					{
-						if (out_warning != nullptr)
-						{
-							*out_warning =
-								"Desktop prefs file '" + path +
-								"' and backup were unreadable; using defaults. (" +
-								primary_err.what() + " | " + bak_err.what() + ")";
-						}
-						return DesktopPrefs{};
-					}
-				}
-				if (out_warning != nullptr)
-				{
-					*out_warning =
-						"Desktop prefs file '" + path +
-						"' was unreadable; using defaults. (" + primary_err.what() + ")";
-				}
-				return DesktopPrefs{};
+				return *primary;
 			}
 		}
-
-		if (has_backup)
+		catch (const std::exception& primary_err)
 		{
 			try
 			{
-				DesktopPrefs recovered = load_and_verify_desktop_prefs_file(bak_path);
-				if (out_warning != nullptr)
+				const std::optional<DesktopPrefs> recovered =
+					load_and_verify_desktop_prefs_file(bak_path);
+				if (recovered.has_value())
 				{
-					*out_warning =
-						"Desktop prefs file '" + path + "' was missing; restored backup.";
+					if (out_warning != nullptr)
+					{
+						*out_warning =
+							"Desktop prefs file '" + path +
+							"' was unreadable; restored backup. (" +
+							primary_err.what() + ")";
+					}
+					return *recovered;
 				}
-				return recovered;
 			}
 			catch (const std::exception& bak_err)
 			{
@@ -505,11 +478,44 @@ namespace manaclub::game
 				{
 					*out_warning =
 						"Desktop prefs file '" + path +
-						"' was missing and backup unreadable; using defaults. (" +
-						bak_err.what() + ")";
+						"' and backup were unreadable; using defaults. (" +
+						primary_err.what() + " | " + bak_err.what() + ")";
 				}
 				return DesktopPrefs{};
 			}
+			if (out_warning != nullptr)
+			{
+				*out_warning =
+					"Desktop prefs file '" + path +
+					"' was unreadable; using defaults. (" + primary_err.what() + ")";
+			}
+			return DesktopPrefs{};
+		}
+
+		try
+		{
+			const std::optional<DesktopPrefs> recovered =
+				load_and_verify_desktop_prefs_file(bak_path);
+			if (recovered.has_value())
+			{
+				if (out_warning != nullptr)
+				{
+					*out_warning =
+						"Desktop prefs file '" + path + "' was missing; restored backup.";
+				}
+				return *recovered;
+			}
+		}
+		catch (const std::exception& bak_err)
+		{
+			if (out_warning != nullptr)
+			{
+				*out_warning =
+					"Desktop prefs file '" + path +
+					"' was missing and backup unreadable; using defaults. (" +
+					bak_err.what() + ")";
+			}
+			return DesktopPrefs{};
 		}
 
 		return DesktopPrefs{};

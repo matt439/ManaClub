@@ -44,6 +44,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#include <fstream>
 #endif
 
 namespace manaclub::game
@@ -273,7 +275,8 @@ namespace manaclub::game
 		std::string read_handle_bounded(
 			HANDLE handle,
 			const std::string& display_path,
-			std::size_t max_bytes)
+			std::size_t max_bytes,
+			bool reject_symlink = true)
 		{
 			BY_HANDLE_FILE_INFORMATION file_info{};
 			if (!GetFileInformationByHandle(handle, &file_info))
@@ -281,7 +284,7 @@ namespace manaclub::game
 				throw std::runtime_error(
 					"read_json_file - unable to inspect '" + display_path + "'");
 			}
-			if ((file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+			if (reject_symlink && (file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
 			{
 				throw std::runtime_error(
 					"read_json_file - symlink is not permitted: '" + display_path + "'");
@@ -371,7 +374,8 @@ namespace manaclub::game
 		std::string read_fd_bounded(
 			int fd,
 			const std::string& display_path,
-			std::size_t max_bytes)
+			std::size_t max_bytes,
+			bool reject_symlink = true)
 		{
 			struct stat file_stat{};
 			if (::fstat(fd, &file_stat) != 0)
@@ -379,7 +383,7 @@ namespace manaclub::game
 				throw std::runtime_error(
 					"read_json_file - unable to inspect '" + display_path + "'");
 			}
-			if (S_ISLNK(file_stat.st_mode))
+			if (reject_symlink && S_ISLNK(file_stat.st_mode))
 			{
 				throw std::runtime_error(
 					"read_json_file - symlink is not permitted: '" + display_path + "'");
@@ -561,23 +565,31 @@ namespace manaclub::game
 			const std::string& display_path,
 			std::size_t max_bytes,
 			std::size_t max_depth,
-			bool required)
+			bool required,
+			bool reject_symlink = true,
+			std::string* out_raw = nullptr)
 		{
 			const std::filesystem::path normalized = normalize_for_symlink_check(raw_path);
 			std::string text;
 #if defined(_WIN32)
+			DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS;
+			if (reject_symlink)
+			{
+				flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+			}
 			const HandleGuard file_guard(CreateFileW(
 				normalized.c_str(),
 				GENERIC_READ,
 				FILE_SHARE_READ,
 				nullptr,
 				OPEN_EXISTING,
-				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+				flags,
 				nullptr));
 			if (!file_guard.valid())
 			{
 				const DWORD win_err = GetLastError();
-				if (!required && win_err == ERROR_FILE_NOT_FOUND)
+				if (!required &&
+					(win_err == ERROR_FILE_NOT_FOUND || win_err == ERROR_PATH_NOT_FOUND))
 				{
 					return std::nullopt;
 				}
@@ -585,9 +597,13 @@ namespace manaclub::game
 					"read_json_file - cannot open '" + display_path + "': " +
 					std::system_category().message(static_cast<int>(win_err)));
 			}
-			text = read_handle_bounded(file_guard.get(), display_path, max_bytes);
+			text = read_handle_bounded(file_guard.get(), display_path, max_bytes, reject_symlink);
 #elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
-			int open_flags = O_RDONLY | O_NOFOLLOW;
+			int open_flags = O_RDONLY;
+			if (reject_symlink)
+			{
+				open_flags |= O_NOFOLLOW;
+			}
 #ifdef O_CLOEXEC
 			open_flags |= O_CLOEXEC;
 #endif
@@ -602,7 +618,7 @@ namespace manaclub::game
 				{
 					return std::nullopt;
 				}
-				if (open_err == ELOOP)
+				if (reject_symlink && open_err == ELOOP)
 				{
 					throw std::runtime_error(
 						"read_json_file - symlink is not permitted: '" + display_path + "'");
@@ -611,14 +627,52 @@ namespace manaclub::game
 					"read_json_file - cannot open '" + display_path + "': " +
 					std::error_code(open_err, std::generic_category()).message());
 			}
-			text = read_fd_bounded(fd_guard.get(), display_path, max_bytes);
+			text = read_fd_bounded(fd_guard.get(), display_path, max_bytes, reject_symlink);
 #else
-			const EntryStatus status = inspect_entry_nofollow(normalized);
+			EntryStatus status;
+			if (reject_symlink)
+			{
+				status = inspect_entry_nofollow(normalized);
+			}
+			else
+			{
+				std::error_code status_ec;
+				const std::filesystem::file_status st =
+					std::filesystem::status(normalized, status_ec);
+				if (status_ec)
+				{
+					status = (status_ec == std::errc::no_such_file_or_directory)
+						? EntryStatus{ EntryKind::not_found, {} }
+						: EntryStatus{ EntryKind::error, status_ec.message() };
+				}
+				else if (st.type() == std::filesystem::file_type::not_found)
+				{
+					status = { EntryKind::not_found, {} };
+				}
+				else if (st.type() == std::filesystem::file_type::directory)
+				{
+					status = { EntryKind::directory, {} };
+				}
+				else if (st.type() == std::filesystem::file_type::regular)
+				{
+					status = { EntryKind::regular, {} };
+				}
+				else
+				{
+					status = { EntryKind::other, {} };
+				}
+			}
 			if (status.kind == EntryKind::not_found && !required)
 			{
 				return std::nullopt;
 			}
-			if (status.kind == EntryKind::link_or_reparse)
+			if (status.kind == EntryKind::error)
+			{
+				throw std::runtime_error(
+					"read_json_file - cannot inspect '" + display_path + "': " +
+					status.error_message);
+			}
+			if (reject_symlink && status.kind == EntryKind::link_or_reparse)
 			{
 				throw std::runtime_error(
 					"read_json_file - symlink is not permitted: '" + display_path + "'");
@@ -633,12 +687,38 @@ namespace manaclub::game
 				throw std::runtime_error(
 					"read_json_file - cannot open '" + display_path + "'");
 			}
-			labrador::JsonDocument fallback_doc = codec::read_json_file_bounded(
-				display_path, max_bytes, max_depth, true, nullptr);
-			return fallback_doc;
+			std::ifstream file(normalized, std::ios::binary);
+			if (!file)
+			{
+				throw std::runtime_error(
+					"read_json_file - cannot open '" + display_path + "'");
+			}
+			std::vector<char> chunk(codec::k_read_chunk_size);
+			while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) ||
+				file.gcount() > 0)
+			{
+				const std::size_t got = static_cast<std::size_t>(file.gcount());
+				if (got > max_bytes || text.size() > max_bytes - got)
+				{
+					throw std::runtime_error(
+						"'" + display_path + "': JSON size exceeds limit of " +
+						std::to_string(max_bytes) + " bytes.");
+				}
+				text.append(chunk.data(), got);
+			}
+			if (file.bad() || !file.eof())
+			{
+				throw std::runtime_error(
+					"read_json_file - read error in '" + display_path + "'");
+			}
 #endif
 			codec::check_json_depth_and_size(text, display_path, max_bytes, max_depth);
-			return labrador::parse_json(text, display_path);
+			labrador::JsonDocument doc = labrador::parse_json(text, display_path);
+			if (out_raw != nullptr)
+			{
+				*out_raw = std::move(text);
+			}
+			return doc;
 		}
 
 		std::optional<labrador::JsonDocument> read_json_file_bounded_from_dir(
@@ -3281,10 +3361,172 @@ namespace manaclub::game
 		return packs;
 	}
 
+	namespace codec
+	{
+		std::string trim_trailing_separators(std::string_view raw)
+		{
+			const auto is_sep = [](char ch) noexcept
+			{
+#if defined(_WIN32)
+				return ch == '/' || ch == '\\';
+#else
+				return ch == '/';
+#endif
+			};
+			std::size_t min_len = 0u;
+#if defined(_WIN32)
+			const auto is_ascii_alpha = [](char ch) noexcept
+			{
+				return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+			};
+			if (raw.size() >= 7u &&
+				is_sep(raw[0]) && is_sep(raw[1]) &&
+				(raw[2] == '?' || raw[2] == '.') && is_sep(raw[3]) &&
+				is_ascii_alpha(raw[4]) && raw[5] == ':' && is_sep(raw[6]))
+			{
+				min_len = 7u;
+			}
+			else if (raw.size() >= 3u &&
+				is_ascii_alpha(raw[0]) && raw[1] == ':' && is_sep(raw[2]))
+			{
+				min_len = 3u;
+			}
+			else if (raw.size() >= 2u && is_sep(raw[0]) && is_sep(raw[1]))
+			{
+				std::size_t pos = 2u;
+				while (pos < raw.size() && is_sep(raw[pos]))
+				{
+					++pos;
+				}
+				const std::size_t server_start = pos;
+				while (pos < raw.size() && !is_sep(raw[pos]))
+				{
+					++pos;
+				}
+				if (pos > server_start && pos < raw.size())
+				{
+					while (pos < raw.size() && is_sep(raw[pos]))
+					{
+						++pos;
+					}
+					const std::size_t share_start = pos;
+					while (pos < raw.size() && !is_sep(raw[pos]))
+					{
+						++pos;
+					}
+					if (pos > share_start && pos < raw.size() && is_sep(raw[pos]))
+					{
+						min_len = pos + 1u;
+					}
+					else
+					{
+						min_len = pos;
+					}
+				}
+				else
+				{
+					min_len = 2u;
+				}
+			}
+			else if (!raw.empty() && is_sep(raw[0]))
+			{
+				min_len = 1u;
+			}
+#else
+			if (!raw.empty() && is_sep(raw[0]))
+			{
+				min_len = 1u;
+			}
+#endif
+			for (;;)
+			{
+				while (raw.size() > min_len && is_sep(raw.back()))
+				{
+					raw.remove_suffix(1u);
+				}
+				if (raw.size() >= min_len + 2u &&
+					raw.back() == '.' &&
+					is_sep(raw[raw.size() - 2u]))
+				{
+					raw.remove_suffix(1u);
+					continue;
+				}
+				if (min_len > 0u &&
+					raw.size() == min_len + 1u &&
+					raw.back() == '.' &&
+					is_sep(raw[min_len - 1u]))
+				{
+					raw.remove_suffix(1u);
+					continue;
+				}
+				break;
+			}
+			return std::string(raw);
+		}
+
+		std::filesystem::path normalize_path_for_symlink_check(const std::filesystem::path& path)
+		{
+			return normalize_for_symlink_check(path);
+		}
+
+		bool is_real_directory_nofollow(const std::filesystem::path& path) noexcept
+		{
+			try
+			{
+				return inspect_entry_nofollow(path).kind == EntryKind::directory;
+			}
+			catch (...)
+			{
+				return false;
+			}
+		}
+
+		bool is_symlink_entry(const std::filesystem::path& path) noexcept
+		{
+			try
+			{
+				const EntryStatus status = inspect_entry_nofollow(path);
+				return status.kind == EntryKind::link_or_reparse ||
+					status.kind == EntryKind::error;
+			}
+			catch (...)
+			{
+				return true;
+			}
+		}
+
+		std::optional<labrador::JsonDocument> read_optional_json_file_bounded(
+			const std::string& path,
+			std::size_t max_bytes,
+			std::size_t max_depth,
+			bool reject_symlink,
+			std::string* out_raw)
+		{
+			const std::filesystem::path native =
+				normalize_for_symlink_check(labrador::path_from_utf8(trim_trailing_separators(path)));
+			return read_json_file_bounded_nofollow(
+				native, path, max_bytes, max_depth, false, reject_symlink, out_raw);
+		}
+
+		labrador::JsonDocument read_json_file_bounded(
+			const std::string& path,
+			std::size_t max_bytes,
+			std::size_t max_depth,
+			bool reject_symlink,
+			std::string* out_raw)
+		{
+			const std::filesystem::path native =
+				normalize_for_symlink_check(labrador::path_from_utf8(trim_trailing_separators(path)));
+			std::optional<labrador::JsonDocument> doc = read_json_file_bounded_nofollow(
+				native, path, max_bytes, max_depth, true, reject_symlink, out_raw);
+			return std::move(*doc);
+		}
+	}
+
 	world::PackData load_pack_from_directory_unvalidated(const std::string& pack_dir)
 	{
-		const std::filesystem::path pack_root =
-			normalize_for_symlink_check(labrador::path_from_utf8(pack_dir));
+		const std::filesystem::path pack_root = normalize_for_symlink_check(
+			labrador::path_from_utf8(codec::trim_trailing_separators(pack_dir)));
 		const PinnedDirectory pinned_root(pack_root, pack_dir, "pack directory");
 		auto read_pack_json =
 			[&](std::string_view leaf, bool required) -> std::optional<labrador::JsonDocument>

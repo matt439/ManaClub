@@ -3083,7 +3083,19 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 	// Round-trip each remaining PendingChoice variant individually (exclusive std::variant).
 	{
 		game::ResumeSnapshot disc_snap = snap;
-		disc_snap.match_state->set_pending_choice(rules::PendingDiscard{ 1, 2 });
+		rules::PendingDiscard disc;
+		disc.player = 1;
+		disc.remaining = 2;
+		rules::SpellEffect disc_after_eff;
+		disc_after_eff.kind = rules::EffectKind::draw_cards;
+		disc_after_eff.amount = 1;
+		disc.after_effects = { disc_after_eff };
+		disc.after_target = rules::Target{ rules::TargetKind::permanent, 1 };
+		disc.after_secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+		disc.after_source_permanent_id = 1;
+		disc.after_source_label = "Test Discard";
+		disc.after_target_card_id = c_guard;
+		disc_snap.match_state->set_pending_choice(disc);
 		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
 			game::serialize_resume_snapshot(disc_snap), "test_resume_disc.json");
 		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
@@ -3091,10 +3103,30 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 		REQUIRE(rt_disc != nullptr);
 		CHECK(rt_disc->player == 1);
 		CHECK(rt_disc->remaining == 2);
+		REQUIRE(rt_disc->after_effects.size() == 1);
+		CHECK(rt_disc->after_effects[0].kind == rules::EffectKind::draw_cards);
+		CHECK(rt_disc->after_effects[0].amount == 1);
+		CHECK(rt_disc->after_target == rules::Target{ rules::TargetKind::permanent, 1 });
+		CHECK(rt_disc->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+		CHECK(rt_disc->after_source_permanent_id == 1);
+		CHECK(rt_disc->after_source_label == "Test Discard");
+		CHECK(rt_disc->after_target_card_id == c_guard);
 	}
 	{
 		game::ResumeSnapshot sac_snap = snap;
-		sac_snap.match_state->set_pending_choice(rules::PendingSacrifice{ 1, 2 });
+		rules::PendingSacrifice sac;
+		sac.player = 1;
+		sac.remaining = 2;
+		rules::SpellEffect sac_after_eff;
+		sac_after_eff.kind = rules::EffectKind::gain_life;
+		sac_after_eff.amount = 3;
+		sac.after_effects = { sac_after_eff };
+		sac.after_target = rules::Target{ rules::TargetKind::permanent, 1 };
+		sac.after_secondary_target = rules::Target{ rules::TargetKind::permanent, 2 };
+		sac.after_source_permanent_id = 1;
+		sac.after_source_label = "Test Sacrifice";
+		sac.after_target_card_id = c_guard;
+		sac_snap.match_state->set_pending_choice(sac);
 		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
 			game::serialize_resume_snapshot(sac_snap), "test_resume_sac.json");
 		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
@@ -3102,6 +3134,22 @@ TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, 
 		REQUIRE(rt_sac != nullptr);
 		CHECK(rt_sac->player == 1);
 		CHECK(rt_sac->remaining == 2);
+		REQUIRE(rt_sac->after_effects.size() == 1);
+		CHECK(rt_sac->after_effects[0].kind == rules::EffectKind::gain_life);
+		CHECK(rt_sac->after_effects[0].amount == 3);
+		CHECK(rt_sac->after_target == rules::Target{ rules::TargetKind::permanent, 1 });
+		CHECK(rt_sac->after_secondary_target == rules::Target{ rules::TargetKind::permanent, 2 });
+		CHECK(rt_sac->after_source_permanent_id == 1);
+		CHECK(rt_sac->after_source_label == "Test Sacrifice");
+		CHECK(rt_sac->after_target_card_id == c_guard);
+	}
+	{
+		game::ResumeSnapshot surv_snap = snap;
+		surv_snap.match_state->config.survive_turn_limit = 2;
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(
+			game::serialize_resume_snapshot(surv_snap), "test_resume_survive.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		CHECK(rt.match_state->config.survive_turn_limit == 2);
 	}
 	{
 		game::ResumeSnapshot fetch_snap = snap;
@@ -4190,11 +4238,30 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 	expect_reject("discard_player_oob", [](game::ResumeSnapshot& s) {
 		s.match_state->set_pending_choice(rules::PendingDiscard{ 2, 1 });
 	});
+	expect_reject("discard_bad_after_source_id", [](game::ResumeSnapshot& s) {
+		rules::PendingDiscard d; d.player = 0; d.remaining = 1; d.after_source_permanent_id = -1;
+		s.match_state->set_pending_choice(d);
+	});
+	expect_reject("discard_unknown_after_target_card", [](game::ResumeSnapshot& s) {
+		rules::PendingDiscard d; d.player = 0; d.remaining = 1; d.after_target_card_id = "ghost_card";
+		s.match_state->set_pending_choice(d);
+	});
 	expect_reject("sacrifice_remaining_zero", [](game::ResumeSnapshot& s) {
 		s.match_state->set_pending_choice(rules::PendingSacrifice{ 0, 0 });
 	});
 	expect_reject("sacrifice_player_oob", [](game::ResumeSnapshot& s) {
 		s.match_state->set_pending_choice(rules::PendingSacrifice{ -1, 1 });
+	});
+	expect_reject("sacrifice_bad_after_source_id", [](game::ResumeSnapshot& s) {
+		rules::PendingSacrifice sc; sc.player = 0; sc.remaining = 1; sc.after_source_permanent_id = -1;
+		s.match_state->set_pending_choice(sc);
+	});
+	expect_reject("sacrifice_unknown_after_target_card", [](game::ResumeSnapshot& s) {
+		rules::PendingSacrifice sc; sc.player = 0; sc.remaining = 1; sc.after_target_card_id = "ghost_card";
+		s.match_state->set_pending_choice(sc);
+	});
+	expect_reject("negative_survive_turn_limit", [](game::ResumeSnapshot& s) {
+		s.match_state->config.survive_turn_limit = -1;
 	});
 	expect_reject("land_fetch_empty_colors", [](game::ResumeSnapshot& s) {
 		s.match_state->set_pending_choice(rules::PendingLandFetch{ 0, {} });
@@ -6367,5 +6434,114 @@ TEST_CASE("P2 (3,1) declarative tutorial.json loading, strict validation, and hi
 		// Unmatched state returns nullopt so caller falls back to tutorial_hint_for_state().
 		CHECK_FALSE(world::match_tutorial_hint(
 			pack.tutorial, rules::Phase::end, 2, false, false, false, false, false, false).has_value());
+	}
+}
+
+TEST_CASE("codec path normalization and nofollow bounded JSON helpers")
+{
+	SUBCASE("trim_trailing_separators strips trailing separators and dot segments safely")
+	{
+		CHECK(game::codec::trim_trailing_separators("") == "");
+		CHECK(game::codec::trim_trailing_separators("/") == "/");
+		CHECK(game::codec::trim_trailing_separators("/.") == "/");
+#if defined(_WIN32)
+		CHECK(game::codec::trim_trailing_separators("//.") == "//");
+#else
+		CHECK(game::codec::trim_trailing_separators("//.") == "/");
+#endif
+		CHECK(game::codec::trim_trailing_separators("/tmp/packs/") == "/tmp/packs");
+		CHECK(game::codec::trim_trailing_separators("/tmp/packs/.") == "/tmp/packs");
+		CHECK(game::codec::trim_trailing_separators("/tmp/packs/./.") == "/tmp/packs");
+		CHECK(game::codec::trim_trailing_separators("/tmp/packs/./") == "/tmp/packs");
+		CHECK(game::codec::trim_trailing_separators("/tmp/packs/..") == "/tmp/packs/..");
+		CHECK(game::codec::trim_trailing_separators(".") == ".");
+		CHECK(game::codec::trim_trailing_separators("./.") == ".");
+		CHECK(game::codec::trim_trailing_separators("..") == "..");
+#if defined(_WIN32)
+		CHECK(game::codec::trim_trailing_separators("C:\\") == "C:\\");
+		CHECK(game::codec::trim_trailing_separators("C:\\.") == "C:\\");
+		CHECK(game::codec::trim_trailing_separators("C:\\packs\\.\\") == "C:\\packs");
+		CHECK(game::codec::trim_trailing_separators("\\\\?\\C:\\.") == "\\\\?\\C:\\");
+		CHECK(game::codec::trim_trailing_separators("\\\\?\\C:\\packs\\.") == "\\\\?\\C:\\packs");
+		CHECK(game::codec::trim_trailing_separators("\\\\server\\share\\.") == "\\\\server\\share\\");
+		CHECK(game::codec::trim_trailing_separators("\\\\server\\share\\dir\\.") == "\\\\server\\share\\dir");
+		CHECK(game::codec::trim_trailing_separators("C:.") == "C:.");
+#endif
+	}
+
+	SUBCASE("read_optional_json_file_bounded distinguishes missing from directory and rejects symlinks")
+	{
+		TempPackDir dir("codec_nofollow");
+		const std::filesystem::path missing_path = dir.path() / "missing.json";
+		std::string raw = "unchanged";
+		const auto missing_doc = game::codec::read_optional_json_file_bounded(
+			labrador::path_to_utf8(missing_path), 1024u, 8u, true, &raw);
+		CHECK_FALSE(missing_doc.has_value());
+		CHECK(raw == "unchanged");
+		CHECK_FALSE(game::codec::is_symlink_entry(missing_path));
+		CHECK_FALSE(game::codec::is_real_directory_nofollow(missing_path));
+		CHECK(game::codec::is_real_directory_nofollow(dir.path()));
+
+		CHECK_THROWS_AS(
+			game::codec::read_json_file_bounded(
+				labrador::path_to_utf8(dir.path()), 1024u, 8u, true),
+			std::runtime_error);
+		CHECK_THROWS_AS(
+			game::codec::read_optional_json_file_bounded(
+				labrador::path_to_utf8(dir.path()), 1024u, 8u, true),
+			std::runtime_error);
+
+		dir.write_file("valid.json", R"({"ok":true})");
+		const std::filesystem::path valid_path = dir.path() / "valid.json";
+		CHECK_FALSE(game::codec::is_symlink_entry(valid_path));
+		CHECK_FALSE(game::codec::is_real_directory_nofollow(valid_path));
+		const auto valid_doc = game::codec::read_optional_json_file_bounded(
+			labrador::path_to_utf8(valid_path), 1024u, 8u, true, &raw);
+		REQUIRE(valid_doc.has_value());
+		CHECK(valid_doc->root().boolean("ok"));
+		CHECK(raw == R"({"ok":true})");
+
+		const std::filesystem::path sym_json = dir.path() / "link.json";
+		std::error_code sym_ec;
+		std::filesystem::create_symlink(valid_path, sym_json, sym_ec);
+		if (sym_ec)
+		{
+			MESSAGE("[SKIP-ENV] File symlink creation unavailable on this host: ", sym_ec.message());
+		}
+		else
+		{
+			CHECK(game::codec::is_symlink_entry(sym_json));
+			const std::string sym_utf8 = labrador::path_to_utf8(sym_json);
+			CHECK_THROWS_AS(
+				game::codec::read_json_file_bounded(sym_utf8, 1024u, 8u, true),
+				std::runtime_error);
+			CHECK_THROWS_AS(
+				game::codec::read_json_file_bounded(sym_utf8 + "/", 1024u, 8u, true),
+				std::runtime_error);
+			CHECK_THROWS_AS(
+				game::codec::read_json_file_bounded(sym_utf8 + "/.", 1024u, 8u, true),
+				std::runtime_error);
+			CHECK_THROWS_AS(
+				game::codec::read_optional_json_file_bounded(sym_utf8, 1024u, 8u, true),
+				std::runtime_error);
+		}
+
+		const std::filesystem::path sym_dir = dir.path() / "link_dir";
+		sym_ec.clear();
+		std::filesystem::create_directory_symlink(dir.path(), sym_dir, sym_ec);
+		if (sym_ec)
+		{
+			MESSAGE("[SKIP-ENV] Directory symlink creation unavailable on this host: ", sym_ec.message());
+		}
+		else
+		{
+			const std::string sym_dir_utf8 = labrador::path_to_utf8(sym_dir);
+			CHECK(game::codec::is_symlink_entry(labrador::path_from_utf8(sym_dir_utf8 + "/")));
+			CHECK(game::codec::is_symlink_entry(labrador::path_from_utf8(sym_dir_utf8 + "/.")));
+			CHECK_FALSE(game::codec::is_real_directory_nofollow(
+				labrador::path_from_utf8(sym_dir_utf8 + "/")));
+			CHECK_FALSE(game::codec::is_real_directory_nofollow(
+				labrador::path_from_utf8(sym_dir_utf8 + "/.")));
+		}
 	}
 }

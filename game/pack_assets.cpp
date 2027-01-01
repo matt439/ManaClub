@@ -184,17 +184,30 @@ namespace manaclub::game
 			const std::filesystem::path& root_dir,
 			const std::filesystem::path& file_path) noexcept
 		{
-			if (codec::is_symlink_entry(root_dir) || codec::is_symlink_entry(file_path))
+			try
+			{
+				const std::filesystem::path norm_root =
+					codec::normalize_path_for_symlink_check(root_dir);
+				const std::filesystem::path norm_file =
+					codec::normalize_path_for_symlink_check(file_path);
+				if (!codec::is_real_directory_nofollow(norm_root) ||
+					codec::is_symlink_entry(norm_file))
+				{
+					return false;
+				}
+				if (!is_path_contained(norm_root, norm_file))
+				{
+					return false;
+				}
+				std::error_code ec;
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(norm_file, ec);
+				return !ec && st.type() == std::filesystem::file_type::regular;
+			}
+			catch (...)
 			{
 				return false;
 			}
-			if (!is_path_contained(root_dir, file_path))
-			{
-				return false;
-			}
-			std::error_code ec;
-			const std::filesystem::file_status st = std::filesystem::symlink_status(file_path, ec);
-			return !ec && st.type() == std::filesystem::file_type::regular;
 		}
 
 		bool sprite_sheet_files_exist(const std::string& art_dir, const std::string& stem) noexcept
@@ -356,10 +369,12 @@ namespace manaclub::game
 					return false;
 				}
 				const std::filesystem::path bundled_packs_root =
-					labrador::path_from_utf8(exe_dir) / "packs";
-				const std::filesystem::path pack_root = labrador::path_from_utf8(pack_dir);
-				if (codec::is_symlink_entry(bundled_packs_root) ||
-					codec::is_symlink_entry(pack_root) ||
+					codec::normalize_path_for_symlink_check(
+						labrador::path_from_utf8(exe_dir) / "packs");
+				const std::filesystem::path pack_root =
+					codec::normalize_path_for_symlink_check(labrador::path_from_utf8(pack_dir));
+				if (!codec::is_real_directory_nofollow(bundled_packs_root) ||
+					!codec::is_real_directory_nofollow(pack_root) ||
 					!is_path_contained(bundled_packs_root, pack_root))
 				{
 					return false;
@@ -911,16 +926,21 @@ namespace manaclub::game
 
 		const std::string art_dir = join_path(pack_dir, "art");
 		const std::string audio_dir = join_path(pack_dir, "audio");
-		const std::filesystem::path pack_root = labrador::path_from_utf8(pack_dir);
-		const std::filesystem::path art_root = labrador::path_from_utf8(art_dir);
-		const std::filesystem::path audio_root = labrador::path_from_utf8(audio_dir);
+		const std::filesystem::path pack_root =
+			codec::normalize_path_for_symlink_check(labrador::path_from_utf8(pack_dir));
+		const std::filesystem::path art_root =
+			codec::normalize_path_for_symlink_check(labrador::path_from_utf8(art_dir));
+		const std::filesystem::path audio_root =
+			codec::normalize_path_for_symlink_check(labrador::path_from_utf8(audio_dir));
 		if (codec::is_symlink_entry(art_root) ||
-			(std::filesystem::exists(art_root) && !is_path_contained(pack_root, art_root)))
+			(codec::is_real_directory_nofollow(art_root) &&
+				!is_path_contained(pack_root, art_root)))
 		{
 			throw std::runtime_error("Pack art directory escapes pack root or is a symlink: '" + art_dir + "'");
 		}
 		if (codec::is_symlink_entry(audio_root) ||
-			(std::filesystem::exists(audio_root) && !is_path_contained(pack_root, audio_root)))
+			(codec::is_real_directory_nofollow(audio_root) &&
+				!is_path_contained(pack_root, audio_root)))
 		{
 			throw std::runtime_error("Pack audio directory escapes pack root or is a symlink: '" + audio_dir + "'");
 		}

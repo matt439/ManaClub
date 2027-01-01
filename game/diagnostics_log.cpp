@@ -3,6 +3,7 @@
 #include "engine/app/content_root.h"
 #include "engine/core/diagnostic.h"
 #include "engine/core/file_path.h"
+#include "game/json_codec.h"
 
 #include <algorithm>
 #include <array>
@@ -627,9 +628,18 @@ namespace manaclub::game
 			return rules;
 		}
 
-		PathCheck inspect_path_no_follow(const std::filesystem::path& path) noexcept
+		PathCheck inspect_path_no_follow(const std::filesystem::path& raw_path) noexcept
 		{
-			if (path.empty())
+			if (raw_path.empty())
+			{
+				return PathCheck::unsafe_or_error;
+			}
+			std::filesystem::path path;
+			try
+			{
+				path = codec::normalize_path_for_symlink_check(raw_path);
+			}
+			catch (...)
 			{
 				return PathCheck::unsafe_or_error;
 			}
@@ -644,7 +654,7 @@ namespace manaclub::game
 				}
 				return PathCheck::unsafe_or_error;
 			}
-			if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+			if ((attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0u)
 			{
 				return PathCheck::unsafe_or_error;
 			}
@@ -679,8 +689,17 @@ namespace manaclub::game
 #endif
 		}
 
-		bool ensure_safe_directory(const std::filesystem::path& log_dir) noexcept
+		bool ensure_safe_directory(const std::filesystem::path& raw_log_dir) noexcept
 		{
+			std::filesystem::path log_dir;
+			try
+			{
+				log_dir = codec::normalize_path_for_symlink_check(raw_log_dir);
+			}
+			catch (...)
+			{
+				return false;
+			}
 			const PathCheck pre_check = inspect_path_no_follow(log_dir);
 			if (pre_check == PathCheck::missing)
 			{
@@ -1257,10 +1276,12 @@ namespace manaclub::game
 				}
 			}
 
-			void open_log_file_locked(const std::filesystem::path& target_dir) noexcept
+			void open_log_file_locked(const std::filesystem::path& raw_target_dir) noexcept
 			{
 				try
 				{
+					const std::filesystem::path target_dir =
+						codec::normalize_path_for_symlink_check(raw_target_dir);
 					if (!ensure_safe_directory(target_dir))
 					{
 						return;
@@ -1505,12 +1526,15 @@ namespace manaclub::game
 			std::filesystem::path target_dir;
 			if (!log_dir_override.empty())
 			{
-				target_dir = labrador::path_from_utf8(log_dir_override);
+				target_dir = codec::normalize_path_for_symlink_check(
+					labrador::path_from_utf8(
+						codec::trim_trailing_separators(log_dir_override)));
 			}
 			else
 			{
 				const std::string save_dir_utf8 = labrador::user_save_directory("ManaClub");
-				target_dir = labrador::path_from_utf8(save_dir_utf8) / "logs";
+				target_dir = codec::normalize_path_for_symlink_check(
+					labrador::path_from_utf8(save_dir_utf8) / "logs");
 			}
 
 			{

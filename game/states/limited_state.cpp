@@ -670,7 +670,7 @@ namespace manaclub::game
 		{
 			if (this->keeper_mode_)
 			{
-				this->show_toast("Keeper pool added to collection!", 2.2f);
+				this->show_toast("Keeper Sealed pool! Finish run to keep.", 2.2f);
 			}
 			else
 			{
@@ -878,17 +878,7 @@ namespace manaclub::game
 			this->rebuild_filtered_cards();
 			if (this->run_.is_keeper && !this->run_.pool_granted_to_collection)
 			{
-				const world::KeeperPoolGrantResult grant = world::grant_keeper_limited_pool(
-					this->session_->save,
-					this->session_->pack,
-					this->run_);
-				this->session_->persist_save();
-				std::string msg = "Kept " + std::to_string(grant.cards_added) + " cards!";
-				if (grant.shards_refunded > 0)
-				{
-					msg += " +" + std::to_string(grant.shards_refunded) + " shards";
-				}
-				this->show_toast(msg, 2.4f);
+				this->show_toast("Draft complete! Finish run to keep.", 2.2f);
 			}
 			else
 			{
@@ -1533,7 +1523,9 @@ namespace manaclub::game
 		auto duel = DuelState::create_resumed(
 			this->session_,
 			std::move(snap),
-			[this](int outcome) -> world::DuelRewardSummary
+			DuelState::MatchCompleteCallback{});
+		duel->set_match_complete_with_telemetry_callback(
+			[this](int outcome, const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 			{
 				const int played_round = this->run_.current_round + 1;
 				const world::LimitedRoundSummary res = world::apply_limited_round_result(
@@ -1541,7 +1533,7 @@ namespace manaclub::game
 					this->session_->pack,
 					this->run_,
 					outcome,
-					world::DuelTelemetry{});
+					tel);
 				this->session_->persist_save();
 				if (this->run_.finished)
 				{
@@ -1590,14 +1582,6 @@ namespace manaclub::game
 				reward.bonus_booster_id = res.bonus_booster_id;
 				return reward;
 			});
-
-		duel->set_telemetry_callback([this](const world::DuelTelemetry& tel)
-		{
-			this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
-			this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
-			this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
-			this->session_->persist_save();
-		});
 
 		this->context()->push(std::move(duel));
 	}

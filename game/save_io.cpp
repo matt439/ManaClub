@@ -444,9 +444,11 @@ namespace manaclub::game
 		PathProbeResult probe_save_path(const std::string& path)
 		{
 			PathProbeResult result;
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
 			std::error_code ec;
 			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(labrador::path_from_utf8(path), ec);
+				std::filesystem::symlink_status(native, ec);
 			if (ec)
 			{
 				if (!is_not_found_error(ec))
@@ -455,7 +457,8 @@ namespace manaclub::game
 				}
 				return result;
 			}
-			result.exists = (st.type() != std::filesystem::file_type::not_found);
+			result.exists = (st.type() != std::filesystem::file_type::not_found) ||
+				codec::is_symlink_entry(native);
 			return result;
 		}
 
@@ -673,7 +676,8 @@ namespace manaclub::game
 			const std::string& path,
 			std::string_view expected_pack_id)
 		{
-			const std::filesystem::path native = labrador::path_from_utf8(path);
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
 			std::error_code ec;
 			const std::filesystem::file_status st =
 				std::filesystem::symlink_status(native, ec);
@@ -686,11 +690,13 @@ namespace manaclub::game
 				throw std::runtime_error(
 					"Failed to inspect existing save file '" + path + "': " + ec.message());
 			}
-			if (st.type() == std::filesystem::file_type::not_found)
+			if (st.type() == std::filesystem::file_type::not_found &&
+				!codec::is_symlink_entry(native))
 			{
 				return;
 			}
-			if (st.type() != std::filesystem::file_type::regular)
+			if (codec::is_symlink_entry(native) ||
+				st.type() != std::filesystem::file_type::regular)
 			{
 				throw std::runtime_error(
 					"Existing save path '" + path + "' is not a regular file.");

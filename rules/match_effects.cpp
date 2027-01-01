@@ -1588,10 +1588,18 @@ namespace manaclub::rules
 				break;
 			}
 			case EffectKind::add_mana:
-				if (effect.mana_color.has_value() && effect.amount > 0)
+				if (effect.amount > 0)
 				{
-					state.players[static_cast<std::size_t>(controller)].mana_pool.add(
-						*effect.mana_color, effect.amount);
+					if (effect.mana_color.has_value())
+					{
+						state.players[static_cast<std::size_t>(controller)].mana_pool.add(
+							*effect.mana_color, effect.amount);
+					}
+					else
+					{
+						state.players[static_cast<std::size_t>(controller)].mana_pool.add_colorless(
+							effect.amount);
+					}
 				}
 				break;
 			case EffectKind::add_plus_counters:

@@ -445,6 +445,14 @@ namespace manaclub::rules
 			state.active_player = 1 - state.active_player;
 			++state.turn_number;
 			state.triggers_queued_this_turn = 0;
+			if (state.config.survive_turn_limit > 0 &&
+				state.turn_number > state.config.survive_turn_limit)
+			{
+				state.phase = Phase::untap;
+				state.priority_player = state.active_player;
+				state.consecutive_passes = 0;
+				return;
+			}
 			append_log(state,
 				"Turn " + std::to_string(state.turn_number) + ": " +
 				player_label(state.active_player));
@@ -2074,6 +2082,11 @@ namespace manaclub::rules
 		switch (state.phase)
 		{
 		case Phase::upkeep:
+			if (state.config.survive_turn_limit > 0 &&
+				state.turn_number > state.config.survive_turn_limit)
+			{
+				break;
+			}
 			state.phase = Phase::draw;
 			perform_draw_step(state, state.active_player);
 			if (match_over(state))

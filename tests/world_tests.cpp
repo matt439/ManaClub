@@ -4527,6 +4527,16 @@ TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosme
 		pack.shop_deals.deal_count = 3;
 		pack.shop_deals.refresh_interval_duels = 2;
 		pack.shop_deals.reroll_cost = 30;
+		// Default ember_pack price (100) is below its full-playset Coin + shard
+		// liquidation EV (70 + ceil(50 * 10 / 15) = 104), so current_shop_deals()
+		// excludes it as arbitrageable. Raise price above EV (and above EV after the
+		// 25% discount) so the booster deal slot is populated.
+		REQUIRE(pack.boosters[0].id == "ember_pack");
+		REQUIRE(world::booster_max_total_coin_ev(pack, pack.boosters[0]) == 104);
+		const auto ev_filtered = world::current_shop_deals(save, pack);
+		REQUIRE(ev_filtered.size() == 3);
+		CHECK(ev_filtered[2].kind == world::ShopDealKind::single_card);
+		pack.boosters[0].price = 150;
 
 		const auto initial = world::current_shop_deals(save, pack);
 		REQUIRE(initial.size() == 3);

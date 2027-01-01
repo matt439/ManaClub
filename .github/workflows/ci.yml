@@ -2,14 +2,44 @@ name: CI
 
 on:
   push:
-    branches: [ master, milestone-8 ]
+    branches: [ master ]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  EMSDK_VERSION: "6.0.12"
 
 jobs:
   headless-build-and-test:
-    runs-on: windows-latest
+    name: headless (${{ matrix.preset }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            preset: x64-debug-null
+            exe_ext: ".exe"
+            python: python
+          - os: ubuntu-latest
+            preset: linux-debug-null
+            exe_ext: ""
+            python: python3
+          - os: macos-latest
+            preset: macos-debug-null
+            exe_ext: ""
+            python: python3
     env:
       VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
 
     steps:
       - name: Checkout repository with submodules
@@ -17,30 +47,149 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Verify public-repo IP boundary
-        shell: pwsh
+      - name: Verify public-repo IP boundary and PNG palette limits
+        env:
+          IP_BOUNDARY_REGEX: ${{ secrets.IP_BOUNDARY_REGEX }}
+        run: ${{ matrix.python }} tools/audit_public_repo.py
+
+      - name: Install Linux build dependencies (ALSA/Vulkan/SDL3)
+        if: runner.os == 'Linux'
         run: |
-          if (git ls-files --error-unmatch CMakeUserPresets.json 2>$null) {
-            throw "CMakeUserPresets.json must never be tracked in the public repository."
-          }
-          $packs = Get-ChildItem -Path "content/packs" -Directory | Select-Object -ExpandProperty Name
-          foreach ($p in $packs) {
-            if ($p -ne "demo") {
-              throw "Unexpected content pack directory in public repo: content/packs/$p"
-            }
-          }
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libvulkan-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libudev-dev
+
+      - name: Ensure Ninja is installed on macOS
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
 
       - name: Set up MSVC Developer Prompt
+        if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Configure x64-debug-null
-        run: cmake --preset x64-debug-null
+      - name: Prepare vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
 
-      - name: Build x64-debug-null
-        run: cmake --build --preset x64-debug-null
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-
+
+      - name: Configure ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Run headless tests
-        run: ctest --preset x64-debug-null --output-on-failure
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+      - name: Validate demo pack (strict)
+        run: ./out/build/${{ matrix.preset }}/ManaClubPackValidator${{ matrix.exe_ext }} --pack content/packs/demo --strict
 
       - name: Balance simulator smoke check
-        run: .\out\build\x64-debug-null\ManaClubBalanceTool.exe --pack content/packs/demo --games 1 --tier veteran
+        run: ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${{ matrix.exe_ext }} --pack content/packs/demo --games 2 --tier veteran
+
+  wasm-build-and-e2e:
+    name: wasm-release and CDP E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Emscripten SDK
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+          actions-cache-folder: emsdk-cache
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure Ninja, pkg-config, and Chromium are installed
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+          fi
+
+      - name: Install Cloudflare CLI (cf)
+        run: npm install --global cf
+
+      - name: Prepare vcpkg binary cache directory
+        run: mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-${{ env.EMSDK_VERSION }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-${{ env.EMSDK_VERSION }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-wasm-materials-
+
+      - name: Configure wasm-release (with host shader tools)
+        run: cmake --preset wasm-release -DVCPKG_MANIFEST_FEATURES=materials
+
+      - name: Build wasm-release and web bundle
+        run: |
+          cmake --build --preset wasm-release
+          cmake --build --preset wasm-release --target ManaClub_web_dist
+
+      - name: Run Emscripten Node tests
+        run: ctest --preset wasm-release --output-on-failure
+
+      - name: Run CDP WebGL2 smoke test
+        run: |
+          mkdir -p out
+          node tools/web_e2e_smoke.mjs --dir out/build/wasm-release/web-dist/manaclub --screenshot out/web_smoke.png
+
+      - name: Validate web deploy bundle (dry run)
+        run: pwsh ./scripts/deploy_web.ps1 -DryRun -AssetsDir out/build/wasm-release/web-dist/manaclub
+
+      - name: Upload web smoke screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-smoke-screenshot
+          path: out/web_smoke.png
+          if-no-files-found: ignore
+
+      - name: Upload web-dist bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: manaclub-web-dist
+          path: out/build/wasm-release/web-dist/manaclub
+          if-no-files-found: error

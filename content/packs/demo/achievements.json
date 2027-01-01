@@ -1,0 +1,57 @@
+{
+  "achievements": [
+    {
+      "id": "demo_founders_victor",
+      "name": "Founders Victor",
+      "description": "Claim the Starter Crest at Founders Hall.",
+      "reward_currency": 40,
+      "predicate": {
+        "metric": "defeat_club",
+        "min_value": 1,
+        "club_id": "founders_hall"
+      }
+    },
+    {
+      "id": "demo_spire_climber",
+      "name": "Spire Climber",
+      "description": "Best Vesper to earn the Spire Crest.",
+      "reward_currency": 60,
+      "predicate": {
+        "metric": "defeat_club",
+        "min_value": 1,
+        "club_id": "aether_spire"
+      }
+    },
+    {
+      "id": "demo_puzzle_adept",
+      "name": "Puzzle Tactician",
+      "description": "Solve 10 lethal duel puzzles.",
+      "reward_currency": 50,
+      "predicate": {
+        "metric": "puzzles_solved",
+        "min_value": 10
+      }
+    },
+    {
+      "id": "demo_puzzle_master",
+      "name": "Grand Tactician",
+      "description": "Solve every lethal puzzle in ManaClub Demo.",
+      "reward_currency": 150,
+      "predicate": {
+        "metric": "all_puzzles_solved",
+        "min_value": 1
+      }
+    },
+    {
+      "id": "demo_knight_captain",
+      "name": "Knight's Banner",
+      "description": "Win 3 duels fielding at least one Knight.",
+      "reward_currency": 45,
+      "predicate": {
+        "metric": "win_with_subtype",
+        "min_value": 3,
+        "subtype": "Knight"
+      }
+    }
+  ]
+}

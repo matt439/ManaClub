@@ -1,0 +1,99 @@
+{
+  "rivals": [
+    {
+      "id": "rival_talia",
+      "name": "Talia",
+      "title": "Circuit Challenger",
+      "stages": [
+        {
+          "id": "talia_stage_1",
+          "stage_index": 0,
+          "min_badges": 0,
+          "required_prev_stage_won": false,
+          "club_id": "founders_hall",
+          "deck_id": "bren_ember_deck",
+          "ai_tier": "rookie",
+          "reward_currency": 75,
+          "reward_booster_id": "ember_pack",
+          "greeting": "New coat, fresh deck? Let's race to the first crest!",
+          "victory_line": "Whoa, you kept pace with my sparks! Next club, I'm bringing hotter tech.",
+          "defeat_line": "Too slow off the line! Tune your curve and meet me again.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "I'm Talia—remember the name. First one to the Grand Citadel buys the tea!"
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Back for a rematch? Watch out, my ember curve hits fast!"
+            },
+            {
+              "trigger": "after_win",
+              "line": "Nice round! You'll see me higher up the circuit before long."
+            }
+          ]
+        },
+        {
+          "id": "talia_stage_2",
+          "stage_index": 1,
+          "min_badges": 2,
+          "required_prev_stage_won": true,
+          "club_id": "aether_spire",
+          "deck_id": "spire_burn_deck",
+          "ai_tier": "veteran",
+          "reward_currency": 130,
+          "reward_booster_id": "cinder_vault_pack",
+          "greeting": "You made it up the Spire! My new shadow-and-ember brew is primed.",
+          "victory_line": "Okay, okay—you earned that win. I'll wait for you at Sunforge Bastion!",
+          "defeat_line": "Looks like my foundry burns hotter than the wind up here!",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Told you we'd cross paths again! Let's see what you learned since Founders Hall."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Still climbing? My Pyre Foundry won't yield twice!"
+            },
+            {
+              "trigger": "after_win",
+              "line": "Two rounds gone—one final showdown waits at the Bastion!"
+            }
+          ]
+        },
+        {
+          "id": "talia_stage_3",
+          "stage_index": 2,
+          "min_badges": 4,
+          "required_prev_stage_won": true,
+          "club_id": "sunforge_bastion",
+          "deck_id": "bastion_rematch_deck",
+          "ai_tier": "master",
+          "reward_currency": 220,
+          "reward_booster_id": "citadel_pack",
+          "greeting": "Four crests apiece. One final rival match before the Citadel gates open!",
+          "victory_line": "Incredible game! Go take that crown—and save me a shot at the title!",
+          "defeat_line": "Told you I'd catch up! Bring everything you've got next round.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "This is our tiebreaker, right under the Sunforge banners. No holding back!"
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Every spar sharpens us both. Ready to run the final match again?"
+            },
+            {
+              "trigger": "after_win",
+              "line": "I'm proud to share this circuit with you. Next stop: the Citadel!"
+            },
+            {
+              "trigger": "after_champion",
+              "line": "Look at the Grand Champion stopping by my corner table! One more friendly spar?"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

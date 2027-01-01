@@ -48,6 +48,28 @@
           "rematch_greeting": "No holding back this time! My full banner stands ready.",
           "victory_line": "Well earned, duelist. Wear the Starter Crest with pride!",
           "defeat_line": "A solid attempt. Tune your curve and challenge me again.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Welcome to my table! Founders Hall is where every great run begins."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Close bout! Try keeping your early blockers steady against my banner."
+            },
+            {
+              "trigger": "after_badge",
+              "line": "The Starter Crest suits you well. Care for a tougher rematch?"
+            },
+            {
+              "trigger": "rematch",
+              "line": "No holding back this time! My full banner stands ready."
+            },
+            {
+              "trigger": "after_champion",
+              "line": "From practice hall to Grand Champion! Show me how far your craft has come."
+            }
+          ],
           "reward_currency": 110,
           "reward_booster_id": "ember_pack"
         }
@@ -101,6 +123,28 @@
           "rematch_greeting": "The deepwood awakens for a true challenger!",
           "victory_line": "You honor the grove. Take the Briar Crest and step higher.",
           "defeat_line": "Patience wins the long season. Return when ready.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Fast Start favors bold tempo—let us see how your deck grows."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Prune the slow draws and return when your roots run deeper."
+            },
+            {
+              "trigger": "after_badge",
+              "line": "The Briar Crest still gleams on your coat. Ready for the deepwood?"
+            },
+            {
+              "trigger": "active_quest",
+              "line": "Walk softly with Green mana and the Canopy Expedition will reward you."
+            },
+            {
+              "trigger": "rematch",
+              "line": "The deepwood awakens for a true challenger!"
+            }
+          ],
           "reward_currency": 140,
           "reward_booster_id": "dusk_pack"
         }
@@ -154,6 +198,28 @@
           "rematch_greeting": "I prepared a faster storm this time. Let us begin.",
           "victory_line": "Brilliantly played. The Spire Crest is yours.",
           "defeat_line": "Close, yet a single misstep unravels the storm.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "With extra cards flowing every turn, timing matters more than size."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Hold your answers for the crest of the storm—not the first breeze."
+            },
+            {
+              "trigger": "after_badge",
+              "line": "You already conquered the winds once. Want to measure the tempest again?"
+            },
+            {
+              "trigger": "active_quest",
+              "line": "Chain your instants well here and Arcane Cadence will be yours."
+            },
+            {
+              "trigger": "rematch",
+              "line": "I prepared a faster storm this time. Let us begin."
+            }
+          ],
           "reward_currency": 170,
           "reward_booster_id": "spire_pack"
         }
@@ -207,6 +273,28 @@
           "rematch_greeting": "Back for another lesson from the dark archive?",
           "victory_line": "Impressive endurance. Take the Vault Crest with respect.",
           "defeat_line": "Your hand unraveled before the shadows lifted.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Turbo Mana opens heavy doors fast. Mind what steps out of them."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Every defeat teaches which card belonged on top of your stack."
+            },
+            {
+              "trigger": "after_badge",
+              "line": "Few claim the Vault Crest cleanly. Dare you test the deeper shelf?"
+            },
+            {
+              "trigger": "after_win",
+              "line": "The archive still remembers your last line. Care to write another?"
+            },
+            {
+              "trigger": "rematch",
+              "line": "Back for another lesson from the dark archive?"
+            }
+          ],
           "reward_currency": 200,
           "reward_booster_id": "vault_pack"
         }
@@ -260,6 +348,28 @@
           "rematch_greeting": "The forge burns hotter than ever. Ready yourself!",
           "victory_line": "A dazzling duel! The Forge Crest—and the Citadel gate—are yours.",
           "defeat_line": "Temper your deck in battle and come back stronger.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Under the Bastion emblem, every strike hits harder. Hold the line!"
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Steel bends before it tempers. Shuffle up and strike again!"
+            },
+            {
+              "trigger": "after_badge",
+              "line": "Your Forge Crest still glows bright. Ready to test a hotter blaze?"
+            },
+            {
+              "trigger": "rematch",
+              "line": "The forge burns hotter than ever. Ready yourself!"
+            },
+            {
+              "trigger": "after_champion",
+              "line": "The Champion visits the Bastion! Let our blades ring across the ridge."
+            }
+          ],
           "reward_currency": 230,
           "reward_booster_id": "bastion_pack"
         }
@@ -287,6 +397,28 @@
           "rematch_greeting": "You wear the crown well. Let us test it against my finest brew!",
           "victory_line": "Magnificent! A new champion claims the Citadel Crown!",
           "defeat_line": "You fought with heart. Refine your craft and meet me at the summit again.",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Every club led you to this sunlit balcony. Show me your truest deck!"
+            },
+            {
+              "trigger": "after_loss",
+              "line": "No champion climbs unscarred. Adjust your lines and ascend once more."
+            },
+            {
+              "trigger": "after_win",
+              "line": "That match still shines in memory. Shall we test the summit again?"
+            },
+            {
+              "trigger": "after_champion",
+              "line": "Hail, Grand Champion! My Legend list waits whenever you seek a challenge."
+            },
+            {
+              "trigger": "rematch",
+              "line": "You wear the crown well. Let us test it against my finest brew!"
+            }
+          ],
           "reward_currency": 350,
           "reward_booster_id": "citadel_pack"
         }

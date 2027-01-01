@@ -414,6 +414,85 @@ def make_v4_card_art(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tuple[
         c.bevel_frame("r_core", "r_dk")
         return c
 
+    # ---------------- M10 SHOWCASE CARDS ----------------
+    def scene_archivist_lectern():
+        c = canvas_cls(48, 32)
+        c.grad_v(["u_void", "panel", "st_dk", "wd_dk"], 0, 26)
+        c.rect(0, 26, 47, 31, "wd_lo")
+        c.rect(20, 18, 28, 27, "wd_mid", "ink")
+        c.poly([(12, 14), (36, 14), (32, 21), (16, 21)], "wd_hi", "ink")
+        c.rect(16, 11, 32, 17, "cream", "gold_dk")
+        c.line(24, 11, 24, 17, "gold_lo")
+        c.line(18, 13, 22, 13, "u_mid")
+        c.line(26, 13, 30, 13, "u_mid")
+        c.glow_ring(24, 7, 5, "u_br", 1)
+        c.line(28, 13, 37, 5, "gold_hi", 2)
+        c.dot(37, 5, "white")
+        c.bevel_frame("steel_hi", "st_dk")
+        return c
+
+    def scene_sunseal_arbiter():
+        c = canvas_cls(48, 32)
+        c.grad_v(["w_dk", "w_lo", "w_mid", "gold_hi"], 0, 26)
+        c.rect(0, 26, 47, 31, "st_lo")
+        c.poly([(16, 27), (19, 12), (29, 12), (32, 27)], "w_br", "ink")
+        c.ellipse(20, 5, 28, 12, "cream", "ink")
+        c.glow_ring(24, 8, 7, "gold_hi", 2)
+        c.poly([(10, 14), (17, 14), (18, 21), (13, 26), (9, 21)], "gold_hi", "gold_dk")
+        c.dot(13, 19, "white")
+        c.line(31, 14, 38, 14, "steel_br", 2)
+        c.line(35, 10, 35, 24, "gold_hi", 2)
+        c.bevel_frame("gold_hi", "w_dk")
+        return c
+
+    def scene_slaghide_warden():
+        c = canvas_cls(48, 32)
+        c.grad_v(["r_dk", "r_lo", "st_dk", "r_mid"], 0, 26)
+        c.rect(0, 26, 47, 31, "st_dk")
+        c.glow_ring(24, 15, 12, "r_br", 2)
+        c.poly([(15, 27), (18, 12), (30, 12), (33, 27)], "st_mid", "ink")
+        c.line(18, 16, 30, 22, "r_hi", 2)
+        c.line(30, 16, 18, 22, "r_br", 2)
+        c.ellipse(19, 5, 29, 13, "st_hi", "ink")
+        c.dot(22, 9, "r_core")
+        c.dot(26, 9, "r_core")
+        c.ellipse(10, 12, 16, 19, "r_hi", "ink")
+        c.ellipse(32, 12, 38, 19, "r_hi", "ink")
+        c.bevel_frame("r_br", "r_dk")
+        return c
+
+    def scene_solar_muster():
+        c = canvas_cls(48, 32)
+        c.grad_v(["u_mid", "w_mid", "gold_hi", "white"], 0, 24)
+        c.rect(0, 24, 47, 31, "sand_lo")
+        c.ellipse(13, 2, 35, 20, "gold_hi")
+        c.ellipse(17, 6, 31, 18, "white")
+        for sx in (9, 18, 27, 36):
+            c.rect(sx, 17, sx + 4, 27, "cream", "ink")
+            c.ellipse(sx, 13, sx + 4, 17, "sk2_mid", "ink")
+            c.line(sx + 5, 10, sx + 5, 25, "gold_hi")
+        c.line(24, 4, 24, 14, "gold")
+        c.bevel_frame("gold_hi", "w_dk")
+        return c
+
+    def scene_cinderfall_scout():
+        c = canvas_cls(48, 32)
+        c.grad_v(["r_dk", "sky_plum", "r_lo", "r_hi"], 0, 25)
+        c.rect(0, 25, 47, 31, "st_dk")
+        # Falling glowing stones
+        c.poly([(6, 6), (11, 5), (10, 11), (5, 10)], "st_mid", "r_br")
+        c.poly([(36, 4), (42, 6), (40, 12), (35, 10)], "st_hi", "r_core")
+        c.line(9, 12, 13, 19, "r_core")
+        c.line(37, 13, 33, 20, "r_br")
+        # Leaping scout
+        c.poly([(19, 25), (22, 13), (29, 14), (27, 25)], "r_mid", "ink")
+        c.ellipse(21, 7, 28, 13, "sk1_mid", "ink")
+        c.poly([(22, 11), (13, 15), (16, 18), (23, 15)], "r_br", "r_dk")
+        c.dot(14, 19, "r_core")
+        c.dot(34, 23, "r_hi")
+        c.bevel_frame("r_core", "r_dk")
+        return c
+
     return [
         ("demo_cloud_scribe", scene_cloud_scribe),
         ("demo_dusk_cantor", scene_dusk_cantor),
@@ -446,4 +525,9 @@ def make_v4_card_art(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tuple[
         ("demo_ember_raider", scene_ember_raider),
         ("demo_briar_mantle", scene_briar_mantle),
         ("demo_ember_mantle", scene_ember_mantle),
+        ("demo_archivist_lectern", scene_archivist_lectern),
+        ("demo_sunseal_arbiter", scene_sunseal_arbiter),
+        ("demo_slaghide_warden", scene_slaghide_warden),
+        ("demo_solar_muster", scene_solar_muster),
+        ("demo_cinderfall_scout", scene_cinderfall_scout),
     ]

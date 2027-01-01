@@ -129,11 +129,22 @@ TEST_CASE("Every demo club room has reachable NPC placements")
 	for (std::size_t i = 0; i < pack.clubs.size(); ++i)
 	{
 		const game::ClubRoom room = game::build_club_room(pack, save, i);
+		const auto active_rivals = world::active_rival_stages_in_club(save, pack, pack.clubs[i].id);
 		CHECK(!room.is_hub);
 		CHECK(game::is_walkable(room, room.spawn));
-		CHECK(room.npcs.size() == pack.clubs[i].npcs.size());
+		CHECK(room.npcs.size() == pack.clubs[i].npcs.size() + active_rivals.size());
+		std::size_t club_npc_count = 0;
+		std::size_t rival_npc_count = 0;
 		for (const game::RoomNpcPlacement& npc : room.npcs)
 		{
+			if (npc.is_rival)
+			{
+				++rival_npc_count;
+			}
+			else
+			{
+				++club_npc_count;
+			}
 			const auto adj = game::find_adjacent_walkable(room, npc.pos, room.spawn);
 			REQUIRE(adj.has_value());
 			if (*adj != room.spawn)
@@ -142,6 +153,8 @@ TEST_CASE("Every demo club room has reachable NPC placements")
 				CHECK(!path.empty());
 			}
 		}
+		CHECK(club_npc_count == pack.clubs[i].npcs.size());
+		CHECK(rival_npc_count == active_rivals.size());
 	}
 }
 

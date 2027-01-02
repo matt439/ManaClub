@@ -6913,3 +6913,565 @@ TEST_CASE("W6A default PackData economy has no Keeper Limited arbitrage and pass
 	CHECK(warned_draft);
 	CHECK(warned_sealed);
 }
+
+TEST_CASE("D4A emblem trigger event validation across pack and puzzle schemas (F0127)")
+{
+	constexpr std::array<rules::TriggerEvent, 8> supported_events = {
+		rules::TriggerEvent::at_upkeep,
+		rules::TriggerEvent::at_end_step,
+		rules::TriggerEvent::when_cast_noncreature,
+		rules::TriggerEvent::when_cast_creature,
+		rules::TriggerEvent::when_gains_life,
+		rules::TriggerEvent::when_any_creature_dies,
+		rules::TriggerEvent::when_land_enters,
+		rules::TriggerEvent::when_other_creature_enters,
+	};
+	constexpr std::array<rules::TriggerEvent, 8> unsupported_events = {
+		rules::TriggerEvent::when_enters,
+		rules::TriggerEvent::when_dies,
+		rules::TriggerEvent::when_attacks,
+		rules::TriggerEvent::when_deals_combat_damage,
+		rules::TriggerEvent::when_blocks,
+		rules::TriggerEvent::when_becomes_blocked,
+		rules::TriggerEvent::when_cast_self,
+		rules::TriggerEvent::when_leaves_battlefield,
+	};
+
+	for (const rules::TriggerEvent ev : supported_events)
+	{
+		CAPTURE(std::string(rules::to_string(ev)));
+		CHECK(rules::is_supported_emblem_trigger_event(ev));
+	}
+	for (const rules::TriggerEvent ev : unsupported_events)
+	{
+		CAPTURE(std::string(rules::to_string(ev)));
+		CHECK_FALSE(rules::is_supported_emblem_trigger_event(ev));
+	}
+
+	const auto make_emblem = [](rules::TriggerEvent ev) -> rules::EmblemDef
+	{
+		rules::EmblemDef emb;
+		emb.id = "test_emb";
+		emb.triggers.push_back({
+			ev,
+			{ rules::EffectKind::gain_life, 1 },
+			{} });
+		return emb;
+	};
+
+	SUBCASE("validate_pack accepts supported and rejects unsupported emblem events")
+	{
+		for (const rules::TriggerEvent ev : supported_events)
+		{
+			world::PackData p = make_v4_test_pack();
+			p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_NOTHROW(world::validate_pack(p));
+		}
+		for (const rules::TriggerEvent ev : unsupported_events)
+		{
+			world::PackData p = make_v4_test_pack();
+			p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_THROWS_WITH_AS(
+				world::validate_pack(p),
+				doctest::Contains(std::string(rules::to_string(ev)).c_str()),
+				std::runtime_error);
+		}
+	}
+
+	SUBCASE("validate_puzzle accepts supported and rejects unsupported emblem events")
+	{
+		const world::PackData pack = make_v4_test_pack();
+		auto base_puzzle = []() -> world::PuzzleDef
+		{
+			world::PuzzleDef pz;
+			pz.id = "pz_emb_check";
+			pz.title = "Emblem Check";
+			pz.player.life = 10;
+			pz.opponent.life = 10;
+			return pz;
+		};
+
+		for (const rules::TriggerEvent ev : supported_events)
+		{
+			world::PuzzleDef pz = base_puzzle();
+			pz.overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_NOTHROW(world::validate_puzzle(pz, pack.cards));
+		}
+		for (const rules::TriggerEvent ev : unsupported_events)
+		{
+			world::PuzzleDef pz = base_puzzle();
+			pz.overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_THROWS_WITH_AS(
+				world::validate_puzzle(pz, pack.cards),
+				doctest::Contains(std::string(rules::to_string(ev)).c_str()),
+				std::runtime_error);
+		}
+	}
+}
+
+TEST_CASE("D4A BountyRollContext derivation and pool filtering (F0154, F0155)")
+{
+	SUBCASE("make_bounty_roll_context reflects puzzles, lesson filtering, solved status, and v3 mechanics")
+	{
+		world::PackData pack = make_valid_pack();
+		world::CampaignSave save = world::make_default_save(pack);
+
+		world::BountyRollContext ctx = world::make_bounty_roll_context(save, pack);
+		CHECK_FALSE(ctx.has_puzzles);
+		CHECK_FALSE(ctx.has_unsolved_puzzles);
+		CHECK_FALSE(ctx.has_cycling_or_flashback);
+
+		world::PuzzleDef lesson;
+		lesson.id = "pz_lesson";
+		lesson.is_lesson = true;
+		pack.puzzles.push_back(lesson);
+		ctx = world::make_bounty_roll_context(save, pack);
+		CHECK_FALSE(ctx.has_puzzles);
+		CHECK_FALSE(ctx.has_unsolved_puzzles);
+
+		world::PuzzleDef real_pz;
+		real_pz.id = "pz_real";
+		real_pz.is_lesson = false;
+		pack.puzzles.push_back(real_pz);
+		ctx = world::make_bounty_roll_context(save, pack);
+		CHECK(ctx.has_puzzles);
+		CHECK(ctx.has_unsolved_puzzles);
+
+		save.solved_puzzle_ids.push_back("pz_real");
+		ctx = world::make_bounty_roll_context(save, pack);
+		CHECK(ctx.has_puzzles);
+		CHECK_FALSE(ctx.has_unsolved_puzzles);
+		CHECK(ctx.solved_puzzle_ids == std::vector<std::string>{ "pz_real" });
+
+		// Cycling, flashback, or saga chapters each enable use_cycling_or_flashback.
+		{
+			world::PackData cyc = make_valid_pack();
+			cyc.cards[1].cycling_cost = rules::parse_mana_cost("1");
+			CHECK(world::make_bounty_roll_context(save, cyc).has_cycling_or_flashback);
+		}
+		{
+			world::PackData fb = make_valid_pack();
+			fb.cards[1].flashback_cost = rules::parse_mana_cost("2R");
+			CHECK(world::make_bounty_roll_context(save, fb).has_cycling_or_flashback);
+		}
+		{
+			world::PackData sg = make_valid_pack();
+			sg.cards[1].saga_chapters.push_back({ 1, "Chapter I", { rules::EffectKind::gain_life, 1 }, {} });
+			CHECK(world::make_bounty_roll_context(save, sg).has_cycling_or_flashback);
+		}
+	}
+
+	SUBCASE("rolling excludes unsupported capabilities and already-solved puzzle predicates")
+	{
+		world::ProgressionPredicate p_done;
+		p_done.metric = world::PredicateMetric::solve_puzzle;
+		p_done.min_value = 1;
+		p_done.puzzle_id = "pz_done";
+
+		world::ProgressionPredicate p_open;
+		p_open.metric = world::PredicateMetric::solve_puzzle;
+		p_open.min_value = 1;
+		p_open.puzzle_id = "pz_open";
+
+		world::ProgressionPredicate p_wild;
+		p_wild.metric = world::PredicateMetric::solve_puzzle;
+		p_wild.min_value = 1;
+
+		world::ProgressionPredicate p_cyc;
+		p_cyc.metric = world::PredicateMetric::use_cycling_or_flashback;
+		p_cyc.min_value = 2;
+
+		const std::vector<world::BountyTemplateDef> extras = {
+			{ "tpl_pz_done", world::BountyKind::solve_puzzle, "Solved one", 1, 60, p_done },
+			{ "tpl_pz_open", world::BountyKind::solve_puzzle, "Open one", 1, 60, p_open },
+			{ "tpl_pz_wild", world::BountyKind::solve_puzzle, "Any puzzle", 1, 55, p_wild },
+			{ "tpl_cyc_pred", world::BountyKind::win_duels, "Cycle pred", 2, 50, p_cyc },
+		};
+
+		// No puzzles and no cycling/flashback: none of the gated built-ins or extras may roll.
+		world::BountyRollContext none_ctx;
+		none_ctx.has_puzzles = false;
+		none_ctx.has_unsolved_puzzles = false;
+		none_ctx.has_cycling_or_flashback = false;
+		for (std::uint64_t i = 1; i <= 150; ++i)
+		{
+			std::vector<world::ActiveBounty> active;
+			std::uint64_t seed = 0x1000ULL + i * 7919ULL;
+			world::ensure_active_bounties(active, seed, extras, none_ctx);
+			REQUIRE(active.size() == world::active_bounty_count);
+			for (const world::ActiveBounty& b : active)
+			{
+				CHECK(b.kind != world::BountyKind::solve_puzzle);
+				CHECK(b.kind != world::BountyKind::use_cycling_or_flashback);
+				CHECK(b.template_id != "tpl_pz_done");
+				CHECK(b.template_id != "tpl_pz_open");
+				CHECK(b.template_id != "tpl_pz_wild");
+				CHECK(b.template_id != "tpl_cyc_pred");
+			}
+		}
+
+		// All puzzles solved: built-in solve_puzzle, empty-id predicate, and solved id are excluded.
+		world::BountyRollContext all_solved_ctx;
+		all_solved_ctx.has_puzzles = true;
+		all_solved_ctx.has_unsolved_puzzles = false;
+		all_solved_ctx.has_cycling_or_flashback = true;
+		all_solved_ctx.solved_puzzle_ids = { "pz_done", "pz_open" };
+		for (std::uint64_t i = 1; i <= 150; ++i)
+		{
+			std::vector<world::ActiveBounty> active;
+			std::uint64_t seed = 0x2000ULL + i * 7919ULL;
+			world::ensure_active_bounties(active, seed, extras, all_solved_ctx);
+			for (const world::ActiveBounty& b : active)
+			{
+				CHECK(b.kind != world::BountyKind::solve_puzzle);
+				CHECK(b.template_id != "tpl_pz_done");
+				CHECK(b.template_id != "tpl_pz_open");
+				CHECK(b.template_id != "tpl_pz_wild");
+			}
+		}
+
+		// Partial solved set: solved puzzle template stays excluded while open puzzle template rolls.
+		world::BountyRollContext partial_ctx;
+		partial_ctx.has_puzzles = true;
+		partial_ctx.has_unsolved_puzzles = true;
+		partial_ctx.has_cycling_or_flashback = true;
+		partial_ctx.solved_puzzle_ids = { "pz_done" };
+		bool saw_open = false;
+		for (std::uint64_t i = 1; i <= 200; ++i)
+		{
+			std::vector<world::ActiveBounty> active;
+			std::uint64_t seed = 0x3000ULL + i * 7919ULL;
+			world::ensure_active_bounties(active, seed, extras, partial_ctx);
+			bool reroll = true;
+			REQUIRE(world::reroll_bounty(active, 0, seed, reroll, extras, partial_ctx));
+			for (const world::ActiveBounty& b : active)
+			{
+				CHECK(b.template_id != "tpl_pz_done");
+				if (b.template_id == "tpl_pz_open")
+				{
+					saw_open = true;
+				}
+			}
+		}
+		CHECK(saw_open);
+
+		// claim_bounty with pack context respects pack capabilities when replacing the claimed slot.
+		world::PackData bare_pack = make_valid_pack();
+		world::CampaignSave save = world::make_default_save(bare_pack);
+		save.active_bounties[0].completed = true;
+		save.active_bounties[0].progress = save.active_bounties[0].target_value;
+		for (int i = 0; i < 40; ++i)
+		{
+			REQUIRE(world::claim_bounty(save, 0, &bare_pack).claimed);
+			for (const world::ActiveBounty& b : save.active_bounties)
+			{
+				CHECK(b.kind != world::BountyKind::solve_puzzle);
+				CHECK(b.kind != world::BountyKind::use_cycling_or_flashback);
+			}
+			save.active_bounties[0].completed = true;
+			save.active_bounties[0].progress = save.active_bounties[0].target_value;
+		}
+	}
+}
+
+TEST_CASE("D4A can_salvage_card matches salvage_card_copies eligibility (F0182)")
+{
+	const world::PackData pack = make_v4_test_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+
+	// Unknown cards, tokens, and unlimited basic lands are never salvageable.
+	save.collection["plains"] = 4;
+	save.collection["tok_guard"] = 4;
+	CHECK_FALSE(world::can_salvage_card(save, pack, "missing_card"));
+	CHECK_FALSE(world::can_salvage_card(save, pack, "tok_guard"));
+	CHECK_FALSE(world::can_salvage_card(save, pack, "plains"));
+
+	// Non-unlimited card requires at least 2 owned copies so 1 copy is retained.
+	save.collection.erase("u_u");
+	CHECK_FALSE(world::can_salvage_card(save, pack, "u_u"));
+
+	save.collection["u_u"] = 1;
+	CHECK_FALSE(world::can_salvage_card(save, pack, "u_u"));
+	CHECK_FALSE(world::salvage_card_copies(save, pack, "u_u", 1).ok);
+
+	save.collection["u_u"] = 2;
+	CHECK(world::can_salvage_card(save, pack, "u_u"));
+	const world::SalvageResult res = world::salvage_card_copies(save, pack, "u_u", 1);
+	CHECK(res.ok);
+	CHECK(res.cards_salvaged == 1);
+	CHECK(world::owned_card_count(save, pack, "u_u") == 1);
+	CHECK_FALSE(world::can_salvage_card(save, pack, "u_u"));
+}
+
+TEST_CASE("D4A can_advance_master_league enforces NG+ badges and max tier (F0185, F0198)")
+{
+	world::PackData pack = make_v4_test_pack();
+	// Empty clubs must not block Master League advancement.
+	world::ClubDef empty_club;
+	empty_club.id = "empty_hall";
+	empty_club.name = "Empty Hall";
+	empty_club.badge_name = "None";
+	pack.clubs.push_back(empty_club);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	CHECK_FALSE(world::can_enter_master_league(save));
+	CHECK_FALSE(world::can_advance_master_league(save, pack));
+
+	// Tier 0 -> Tier 1 requires only champion_defeated.
+	save.champion_defeated = true;
+	CHECK(world::can_enter_master_league(save));
+	CHECK(world::can_advance_master_league(save, pack));
+	REQUIRE(world::enter_master_league(save, pack));
+	CHECK(save.master_league_tier == 1);
+
+	// Tier 1 -> Tier 2 requires every non-empty club's NG+ badge.
+	CHECK(world::can_enter_master_league(save));
+	CHECK_FALSE(world::can_advance_master_league(save, pack));
+	CHECK_FALSE(world::enter_master_league(save, pack));
+
+	save.ng_plus_badge_club_ids.push_back(pack.clubs[0].id);
+	CHECK(world::can_enter_master_league(save));
+	CHECK_FALSE(world::can_advance_master_league(save, pack));
+	CHECK_FALSE(world::enter_master_league(save, pack));
+
+	save.ng_plus_badge_club_ids.push_back(pack.clubs[1].id);
+	CHECK(world::can_advance_master_league(save, pack));
+	REQUIRE(world::enter_master_league(save, pack));
+	CHECK(save.master_league_tier == 2);
+	CHECK(save.ng_plus_badge_club_ids.empty());
+
+	// At max tier (999), neither helper allows advancing further.
+	save.master_league_tier = 999;
+	save.ng_plus_badge_club_ids = { pack.clubs[0].id, pack.clubs[1].id };
+	CHECK_FALSE(world::can_enter_master_league(save));
+	CHECK_FALSE(world::can_advance_master_league(save, pack));
+	CHECK_FALSE(world::enter_master_league(save, pack));
+}
+
+TEST_CASE("D4A Daily and Weekly Cup per-seed paid-rounds lock prevents partial-run farming (F0235)")
+{
+	const world::PackData pack = make_v4_test_pack();
+	const std::uint64_t day_seed = world::compute_utc_day_seed(1735689600LL);
+	const std::uint64_t week_seed = world::compute_utc_week_seed(1735689600LL);
+
+	SUBCASE("Daily Cup pays each round index at most once per seed and resets on new seed")
+	{
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 0;
+
+		world::TournamentBracket run1 = world::generate_daily_cup(pack, day_seed);
+		CHECK(world::apply_tournament_round_result(save, pack, run1, 1).currency_earned == 75);
+		CHECK(save.daily_paid_seed == day_seed);
+		CHECK(save.daily_paid_rounds_mask == 0x1u);
+		CHECK(world::apply_tournament_round_result(save, pack, run1, -1).currency_earned == 0);
+		CHECK(save.completed_daily_seed == 0);
+		CHECK(save.daily_paid_rounds_mask == 0x1u);
+
+		// Retry same seed: round 0 pays 0, round 1 pays 110, loss leaves seed incomplete.
+		world::TournamentBracket run2 = world::generate_daily_cup(pack, day_seed);
+		CHECK(world::apply_tournament_round_result(save, pack, run2, 1).currency_earned == 0);
+		CHECK(world::apply_tournament_round_result(save, pack, run2, 1).currency_earned == 110);
+		CHECK(save.daily_paid_rounds_mask == 0x3u);
+		CHECK(world::apply_tournament_round_result(save, pack, run2, -1).currency_earned == 0);
+		CHECK(save.completed_daily_seed == 0);
+
+		// Final retry on same seed: rounds 0 and 1 pay 0, final pays 180 and completes seed.
+		world::TournamentBracket run3 = world::generate_daily_cup(pack, day_seed);
+		CHECK(world::apply_tournament_round_result(save, pack, run3, 1).currency_earned == 0);
+		CHECK(world::apply_tournament_round_result(save, pack, run3, 1).currency_earned == 0);
+		const auto fin = world::apply_tournament_round_result(save, pack, run3, 1);
+		CHECK(fin.currency_earned == 180);
+		CHECK(fin.tournament_won_now);
+		CHECK(fin.bonus_booster_id.has_value());
+		CHECK(save.daily_paid_rounds_mask == 0x7u);
+		CHECK(save.completed_daily_seed == day_seed);
+		CHECK(save.currency == 75 + 110 + 180);
+
+		// Next day seed resets paid round mask and pays round 0 again.
+		world::TournamentBracket next_day = world::generate_daily_cup(pack, day_seed + 1);
+		CHECK(world::apply_tournament_round_result(save, pack, next_day, 1).currency_earned == 75);
+		CHECK(save.daily_paid_seed == day_seed + 1);
+		CHECK(save.daily_paid_rounds_mask == 0x1u);
+		CHECK(save.currency == 75 + 110 + 180 + 75);
+	}
+
+	SUBCASE("Weekly Cup locks partial rounds per seed and sanitize_save normalizes masks")
+	{
+		world::CampaignSave save = world::make_default_save(pack);
+		save.currency = 0;
+
+		world::TournamentBracket wk1 = world::generate_weekly_cup(pack, week_seed);
+		CHECK(world::apply_tournament_round_result(save, pack, wk1, 1).currency_earned == 100);
+		CHECK(save.weekly_paid_seed == week_seed);
+		CHECK(save.weekly_paid_rounds_mask == 0x1u);
+		CHECK(world::apply_tournament_round_result(save, pack, wk1, -1).currency_earned == 0);
+		CHECK(save.completed_weekly_seed == 0);
+
+		world::TournamentBracket wk2 = world::generate_weekly_cup(pack, week_seed);
+		CHECK(world::apply_tournament_round_result(save, pack, wk2, 1).currency_earned == 0);
+		CHECK(world::apply_tournament_round_result(save, pack, wk2, 1).currency_earned == 150);
+		CHECK(save.weekly_paid_rounds_mask == 0x3u);
+		const auto fin = world::apply_tournament_round_result(save, pack, wk2, 1);
+		CHECK(fin.currency_earned == 250);
+		CHECK(fin.tournament_won_now);
+		CHECK(save.weekly_paid_rounds_mask == 0x7u);
+		CHECK(save.completed_weekly_seed == week_seed);
+		CHECK(save.currency == 100 + 150 + 250);
+
+		save.daily_paid_seed = 0;
+		save.daily_paid_rounds_mask = 0xFFu;
+		save.weekly_paid_seed = week_seed;
+		save.weekly_paid_rounds_mask = 0xFFu;
+		world::sanitize_save(save, pack);
+		CHECK(save.daily_paid_rounds_mask == 0u);
+		CHECK(save.weekly_paid_rounds_mask == 0x7u);
+	}
+}
+
+TEST_CASE("D4A effective_npc_reward precedence and overflow clamping (F0238)")
+{
+	CHECK(world::effective_npc_reward(100, false, 0) == 100);
+	CHECK(world::effective_npc_reward(100, true, 0) == 125);
+	CHECK(world::effective_npc_reward(100, false, 1) == 150);
+	// Master League (1.5x) takes precedence over Rematch (1.25x).
+	CHECK(world::effective_npc_reward(100, true, 1) == 150);
+	CHECK(world::effective_npc_reward(100, true, 3) == 150);
+	CHECK(world::effective_npc_reward(-40, true, 1) == 0);
+	CHECK(world::effective_npc_reward(
+		std::numeric_limits<int>::max(), false, 1) == std::numeric_limits<int>::max());
+	CHECK(world::effective_npc_reward(
+		std::numeric_limits<int>::max(), true, 0) == std::numeric_limits<int>::max());
+
+	const world::PackData pack = make_v4_test_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+	const world::ClubDef& club = pack.clubs[0];
+	const world::NpcDef& npc = club.npcs[0];
+	save.defeated_npc_ids.push_back(npc.id);
+	save.champion_defeated = true;
+	save.master_league_tier = 1;
+	save.currency = 0;
+
+	const auto res = world::apply_duel_result(save, pack, club.id, npc.id, 1, true, {});
+	const int expected = world::effective_npc_reward(npc.reward_currency, true, save.master_league_tier);
+	CHECK(res.currency_earned == expected);
+	CHECK(res.currency_earned == (npc.reward_currency * 3) / 2);
+	CHECK(save.currency == expected);
+}
+
+TEST_CASE("D4A validate_deck_for_modifiers enforces sideboard rules and keeps Tribal maindeck-only (F0242)")
+{
+	const world::PackData pack = make_v4_test_pack();
+
+	SUBCASE("Pauper rejects rare cards and rare lands in sideboard")
+	{
+		rules::ModifierFlags pauper;
+		pauper.add(rules::ModifierFlag::pauper);
+		CHECK(world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "w_c", 4 } },
+			{ { "r_c", 2 }, { "plains", 2 } },
+			pack,
+			pauper).legal);
+		const auto bad_rare = world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "w_c", 4 } },
+			{ { "wr_r", 1 } },
+			pack,
+			pauper);
+		CHECK_FALSE(bad_rare.legal);
+		CHECK(bad_rare.offending_count == 1);
+		const auto bad_land = world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "w_c", 4 } },
+			{ { "dual_wr", 1 } },
+			pack,
+			pauper);
+		CHECK_FALSE(bad_land.legal);
+		CHECK(bad_land.offending_count == 1);
+	}
+
+	SUBCASE("Peasant counts uncommons and rejects rares across maindeck plus sideboard")
+	{
+		rules::ModifierFlags peasant;
+		peasant.add(rules::ModifierFlag::peasant);
+		CHECK(world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "u_u", 3 }, { "w_c", 4 } },
+			{ { "u_u2", 2 } },
+			pack,
+			peasant).legal);
+		const auto bad_6u = world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "u_u", 3 }, { "w_c", 4 } },
+			{ { "u_u2", 3 } },
+			pack,
+			peasant);
+		CHECK_FALSE(bad_6u.legal);
+		CHECK(bad_6u.offending_count == 1);
+		const auto bad_rare = world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "w_c", 4 } },
+			{ { "r_rare2", 1 } },
+			pack,
+			peasant);
+		CHECK_FALSE(bad_rare.legal);
+		CHECK(bad_rare.offending_count == 1);
+	}
+
+	SUBCASE("Singleton counts non-basic copies across maindeck plus sideboard")
+	{
+		rules::ModifierFlags singleton;
+		singleton.add(rules::ModifierFlag::singleton);
+		CHECK(world::validate_deck_for_modifiers(
+			{ { "plains", 6 }, { "w_c", 1 } },
+			{ { "plains", 2 }, { "r_c", 1 } },
+			pack,
+			singleton).legal);
+		const auto dup_split = world::validate_deck_for_modifiers(
+			{ { "plains", 6 }, { "w_c", 1 } },
+			{ { "w_c", 1 } },
+			pack,
+			singleton);
+		CHECK_FALSE(dup_split.legal);
+		CHECK(dup_split.offending_count == 1);
+		const auto dup_sb = world::validate_deck_for_modifiers(
+			{ { "plains", 6 }, { "w_c", 1 } },
+			{ { "r_c", 2 } },
+			pack,
+			singleton);
+		CHECK_FALSE(dup_sb.legal);
+		CHECK(dup_sb.offending_count == 1);
+	}
+
+	SUBCASE("Tribal evaluates strictly on maindeck entries")
+	{
+		rules::ModifierFlags tribal;
+		tribal.add(rules::ModifierFlag::tribal);
+		// 10 Knights + 12 non-Knights in maindeck is illegal even with 2 Knights in sideboard.
+		const auto sb_cannot_help_12 = world::validate_deck_for_modifiers(
+			{
+				{ "plains", 10 },
+				{ "knight_a", 4 },
+				{ "knight_b", 3 },
+				{ "knight_c", 3 },
+				{ "w_c", 4 },
+				{ "w_c2", 4 },
+				{ "r_c", 4 },
+			},
+			{ { "knight_b", 1 }, { "knight_c", 1 } },
+			pack,
+			tribal);
+		CHECK_FALSE(sb_cannot_help_12.legal);
+		// 2/5 Knights in maindeck is illegal even with 2 Knights in sideboard.
+		const auto sb_cannot_help_pct = world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "knight_a", 2 }, { "w_c", 2 }, { "r_c", 1 } },
+			{ { "knight_c", 2 } },
+			pack,
+			tribal);
+		CHECK_FALSE(sb_cannot_help_pct.legal);
+		// 2/4 (50%) Knights in maindeck remains legal even with non-Knight creatures in sideboard.
+		CHECK(world::validate_deck_for_modifiers(
+			{ { "plains", 10 }, { "knight_a", 2 }, { "w_c", 1 }, { "r_c", 1 } },
+			{ { "r_c", 3 }, { "w_c2", 3 } },
+			pack,
+			tribal).legal);
+	}
+}

@@ -67,18 +67,21 @@ flowchart TD
 - **`ManaClubWorld`** holds pack data structures, combinable `ModifierFlags`
   (8 flags including `peasant` [`peasant_max_uncommons = 5`] and `tribal`
   [`tribal_min_nonlands = 12` or `>= 50%` creatures], auto-conflict resolution
-  via `toggle_modifier_flag()`), **Master League / New Game+** & rotating
+  via `toggle_modifier_flag()`), **Master League / New Game+**
+  (`can_advance_master_league()`, `effective_npc_reward()`) & rotating
   Title Defense, Secret Challengers (`NpcUnlockCondition`), inspectable
   `ClubProp` (8 `ClubPropKind`s), deterministic Hub visitors (`HubVisitorDef`,
   `HubTraderOffer`), **6-Lesson Interactive Academy** (`all_lessons()`,
   `build_lesson_puzzle_spec()`), 8-entrant `TournamentFormat` (`legacy_4`,
   `knockout_8`, `swiss_4`, `daily_cup`, `weekly_cup`) with UTC seeds &
   `EntrantScoutReport`, deck/sideboard rules (`12` custom deck slots, `15`-card
-  sideboards), crafting shards & duplicate salvage, deterministic rotating shop
+  sideboards, sideboard-aware `validate_deck_for_modifiers()`), crafting shards
+  & duplicate salvage (`can_salvage_card()`), deterministic rotating shop
   deals, cosmetics & foil upgrades, Keeper/Cube Limited (`limited_cubes`),
   progressive puzzle hints & `par_actions`, recurring rival arcs, club-linked
   quests, closed-enum `PredicateMetric` (39 metrics), pack-authored
-  achievements/bounties (claimable slots + 3/6/10 streak milestones), starter
+  achievements/bounties (claimable slots, `BountyRollContext` eligibility
+  filtering + 3/6/10 streak milestones), starter
   deck metadata, room layout/BFS validation, `MC1:` and `MC2:` deck share codes,
   `lint_pack()`, and `validate_pack()`. Links only `ManaClubRules`.
 - **`ManaClubPackLoader`** (`game/json_codec.h`, `pack_loader.*`, `save_io.*`,
@@ -189,7 +192,8 @@ flowchart TD
   `PostFxController` + `handheld_lcd.hlsl` fed float `effective_scale`,
   `golden_capture` (`game/golden_capture.*`, offscreen
   `Renderer::read_back_buffer()` regression/update state driving
-  `ManaClubGoldenTests` against 6 checked-in frames in `tests/golden/manifest.json`),
+  `ManaClubGoldenTests` against 7 checked-in frames in `tests/golden/manifest.json`,
+  including 2x-scale `duel_lcd_576x1024.png`),
   cross-platform Windows + POSIX `platform_transfer.*` with SDL3 clipboard,
   symlink-safe atomic backups, diagnostics text export, and native/Web `.zip`
   import hooks, desktop `F5` transactional pack reload, `F11`/`Alt+Enter`
@@ -398,7 +402,10 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `exile_instead_of_graveyard`, `prevent_next_damage`, `double_tokens`),
   3 triggers (`when_cast_self`, `when_cast_creature`,
   `when_leaves_battlefield`), combinable `ModifierFlags` (8 flags incl. `peasant`
-  and `tribal`), asymmetric `MatchRuleOverrides` / `EmblemDef`, `SandboxConfig`
+  and `tribal`), asymmetric `MatchRuleOverrides` / `EmblemDef` (8 watcher
+  events: `at_upkeep`, `at_end_step`, `when_cast_noncreature`,
+  `when_cast_creature`, `when_gains_life`, `when_any_creature_dies`,
+  `when_land_enters`, `when_other_creature_enters`), `SandboxConfig`
   (incl. Goldfish AI), and Survival puzzles (`PuzzleGoal::survive` +
   `starting_stack` + `starting_active_player`).
 
@@ -413,7 +420,10 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `master_league_tier`, `title_defenses`, `ng_plus_badge_club_ids`,
   `completed_lesson_ids`, `completed_daily_seed`, `completed_weekly_seed`,
   `daily_cup_best_score`, `swiss_leagues_won`, `unlocked_secret_npc_ids`, and
-  `trader_last_swap_seed`.
+  `trader_last_swap_seed`, plus 4 optional additive per-seed Daily/Weekly Cup
+  paid-round fields (omitted at default `0`): `daily_paid_seed`,
+  `daily_paid_rounds_mask`, `weekly_paid_seed`, and
+  `weekly_paid_rounds_mask`.
 - **Resume schema v4 (`game/resume_io*.cpp`, `resume_<pack_id>.json`):**
   additive `v2/v3 -> v4` migration (breaking `v1` discarded safely) persisting
   optional `duel_context.is_title_defense` (omitted when `false`; valid only

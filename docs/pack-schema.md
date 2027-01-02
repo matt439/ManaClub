@@ -524,7 +524,11 @@ index `0` = player, index `1` = opponent).
 - Side object keys: `starting_life` (optional int `>= 1`), `starting_hand_size`
   (optional int `0..20`), `emblems` (optional array, max `64`).
 - `EmblemDef` keys: `id` (optional string, default `""`; must be a valid ASCII slug when non-empty), `label` (optional string, default `""`), `static_buffs` (optional
-  array, max `64`), `triggers` (optional array, max `64`).
+  array, max `64`), `triggers` (optional array, max `64`; `event` must be one of the
+  8 supported watcher events: `"at_upkeep"`, `"at_end_step"`,
+  `"when_cast_noncreature"`, `"when_cast_creature"`, `"when_gains_life"`,
+  `"when_any_creature_dies"`, `"when_land_enters"`, or
+  `"when_other_creature_enters"`).
 
 ## `boosters.json` (optional)
 
@@ -626,8 +630,9 @@ pack-agnostic achievements (`world::merged_achievements()`).
 ## `bounties.json` (optional)
 
 Root object: `{ "bounties": [ ... ] }`. Merged with built-in bounty templates
-in `BountyBoardState`'s 3-slot deterministic rotation (with claimable completed
-slots and 3/6/10 streak milestone bonuses).
+in `BountyBoardState`'s 3-slot deterministic rotation (filtered via
+`world::BountyRollContext` eligibility, with claimable completed slots and
+3/6/10 streak milestone bonuses).
 
 | Key | Type | Required | Contract |
 |---|---|---|---|

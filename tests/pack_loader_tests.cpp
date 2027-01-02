@@ -7549,3 +7549,515 @@ TEST_CASE("F0253 save_resume_snapshot enforces size limit and protects .bak on f
 		}
 	}
 }
+
+TEST_CASE("F0235 save_io v9 optional daily_paid and weekly_paid round-trip and backward compatibility")
+{
+	TempPackDir dir("f0235_paid_rounds");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	SUBCASE("older v9 omitting optional paid fields defaults to zero and serializer omits defaults")
+	{
+		world::CampaignSave base;
+		base.schema_version = world::current_save_schema_version;
+		base.pack_id = pack.id;
+		base.selected_deck_id = "starter_one";
+
+		const std::string json = game::serialize_campaign_save(base);
+		CHECK(json.find("\"daily_paid_seed\"") == std::string::npos);
+		CHECK(json.find("\"daily_paid_rounds_mask\"") == std::string::npos);
+		CHECK(json.find("\"weekly_paid_seed\"") == std::string::npos);
+		CHECK(json.find("\"weekly_paid_rounds_mask\"") == std::string::npos);
+
+		world::CampaignSave rt = game::parse_campaign_save(json, "f0235_v9_omitted.json");
+		CHECK(rt.schema_version == world::current_save_schema_version);
+		CHECK(rt.daily_paid_seed == 0);
+		CHECK(rt.daily_paid_rounds_mask == 0);
+		CHECK(rt.weekly_paid_seed == 0);
+		CHECK(rt.weekly_paid_rounds_mask == 0);
+		world::sanitize_save(rt, pack);
+		CHECK(rt.daily_paid_seed == 0);
+		CHECK(rt.daily_paid_rounds_mask == 0);
+		CHECK(rt.weekly_paid_seed == 0);
+		CHECK(rt.weekly_paid_rounds_mask == 0);
+	}
+
+	SUBCASE("v8 migrates to v9 with zeroed paid fields and rejects v9 paid keys")
+	{
+		const std::string v8_json = R"({
+  "schema_version": 8,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 100,
+  "wins": 1,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "lcd",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 0,
+  "bounty_reroll_available": true,
+  "bounties_completed": 0,
+  "skirmishes_played": 0,
+  "modifier_cups_won": 0,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 0,
+  "pity_uncommon": 0,
+  "pity_rare": 0,
+  "crafting_shards": 0,
+  "shop_rotation_seed": 0,
+  "duels_since_shop_refresh": 0,
+  "purchased_shop_deals": [],
+  "completed_quest_ids": [],
+  "quest_progress": {},
+  "unlocked_cosmetic_ids": [],
+  "foil_card_ids": [],
+  "equipped_playmat_id": "",
+  "equipped_card_back_id": "",
+  "equipped_avatar_id": "",
+  "rival_stage_progress": {},
+  "puzzle_best_actions": {},
+  "sfx_muted": false,
+  "music_muted": false,
+  "high_contrast": false,
+  "large_text": false,
+  "tap_only_mode": false,
+  "left_handed_hud": false,
+  "casual_assist": false,
+  "auto_resume_on_launch": false
+})";
+		world::CampaignSave v8 = game::parse_campaign_save(v8_json, "f0235_v8.json");
+		world::sanitize_save(v8, pack);
+		CHECK(v8.schema_version == world::current_save_schema_version);
+		CHECK(v8.daily_paid_seed == 0);
+		CHECK(v8.daily_paid_rounds_mask == 0);
+		CHECK(v8.weekly_paid_seed == 0);
+		CHECK(v8.weekly_paid_rounds_mask == 0);
+
+		const std::array<const char*, 4> v9_paid_keys = {
+			"\"daily_paid_seed\": 1",
+			"\"daily_paid_rounds_mask\": 1",
+			"\"weekly_paid_seed\": 1",
+			"\"weekly_paid_rounds_mask\": 1"
+		};
+		for (const char* injected_kv : v9_paid_keys)
+		{
+			std::string bad_v8 = v8_json;
+			const std::size_t end_pos = bad_v8.rfind('}');
+			REQUIRE(end_pos != std::string::npos);
+			bad_v8.insert(end_pos, std::string(", ") + injected_kv);
+			CHECK_THROWS_AS(game::parse_campaign_save(bad_v8, "f0235_bad_v8.json"), std::runtime_error);
+		}
+	}
+
+	SUBCASE("full round-trip with uint64 seeds above INT64_MAX and sanitize_save mask clamping")
+	{
+		world::CampaignSave save;
+		save.schema_version = world::current_save_schema_version;
+		save.pack_id = pack.id;
+		save.selected_deck_id = "starter_one";
+		save.daily_paid_seed = 0xD100000000000001ULL;
+		save.daily_paid_rounds_mask = 0x5u;
+		save.weekly_paid_seed = 0xE200000000000002ULL;
+		save.weekly_paid_rounds_mask = 0x7u;
+
+		const std::string json = game::serialize_campaign_save(save);
+		CHECK(json.find("\"daily_paid_seed\"") != std::string::npos);
+		CHECK(json.find("\"daily_paid_rounds_mask\"") != std::string::npos);
+		CHECK(json.find("\"weekly_paid_seed\"") != std::string::npos);
+		CHECK(json.find("\"weekly_paid_rounds_mask\"") != std::string::npos);
+
+		world::CampaignSave rt = game::parse_campaign_save(json, "f0235_v9_full.json");
+		CHECK(rt.daily_paid_seed == 0xD100000000000001ULL);
+		CHECK(rt.daily_paid_rounds_mask == 0x5u);
+		CHECK(rt.weekly_paid_seed == 0xE200000000000002ULL);
+		CHECK(rt.weekly_paid_rounds_mask == 0x7u);
+		world::sanitize_save(rt, pack);
+		CHECK(rt.daily_paid_seed == 0xD100000000000001ULL);
+		CHECK(rt.daily_paid_rounds_mask == 0x5u);
+		CHECK(rt.weekly_paid_seed == 0xE200000000000002ULL);
+		CHECK(rt.weekly_paid_rounds_mask == 0x7u);
+
+		// sanitize_save masks bits above 0x7 and clears orphan masks when seed is 0.
+		world::CampaignSave clamped = rt;
+		clamped.daily_paid_rounds_mask = 0xFFu;
+		clamped.weekly_paid_seed = 0;
+		clamped.weekly_paid_rounds_mask = 0x5u;
+		world::sanitize_save(clamped, pack);
+		CHECK(clamped.daily_paid_rounds_mask == 0x7u);
+		CHECK(clamped.weekly_paid_seed == 0);
+		CHECK(clamped.weekly_paid_rounds_mask == 0);
+	}
+}
+
+TEST_CASE("F0044 F0046 F0125 F0126 resume_io v4 optional deferred spell, source_keywords, and emblem metadata")
+{
+	TempPackDir dir("f0044_f0046_f0125_f0126_resume");
+	write_base_v2_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	auto make_base_snap = [&]() -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		game::DuelResumeContext ctx;
+		ctx.kind = game::DuelResumeKind::campaign;
+		ctx.club_id = pack.clubs.front().id;
+		ctx.npc = pack.clubs.front().npcs.front();
+		ctx.player_deck_cards = { "land_w", "unit_common" };
+		ctx.opp_deck_cards = { "land_w", "unit_uncommon" };
+		snap.duel_context = std::move(ctx);
+
+		rules::MatchState m;
+		m.turn_number = 2;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = { "land_w" };
+		m.players[1].library = { "land_w" };
+		m.players[0].hand = { "land_w", "spell_rare" };
+		m.players[1].hand = { "land_w" };
+		rules::EmblemDef emb;
+		emb.id = "emblem_test_source";
+		emb.label = "Test Emblem";
+		m.config.overrides.sides[0].emblems.push_back(emb);
+
+		rules::Permanent opp_creature;
+		opp_creature.instance_id = 1;
+		opp_creature.card_id = "unit_uncommon";
+		opp_creature.controller = 1;
+		m.battlefield.push_back(std::move(opp_creature));
+		m.next_instance_id = 2;
+		m.next_stack_id = 1;
+		snap.match_state = std::move(m);
+		return snap;
+	};
+
+	auto replace_first = [](std::string& text, std::string_view from, std::string_view to)
+	{
+		const std::size_t pos = text.find(from);
+		REQUIRE(pos != std::string::npos);
+		text.replace(pos, from.size(), to);
+	};
+
+	SUBCASE("older v4 and v3 omit optional fields, default cleanly, and v3 rejects v4-only keys")
+	{
+		game::ResumeSnapshot snap = make_base_snap();
+
+		rules::StackItem item;
+		item.stack_id = 1;
+		item.card_id = "unit_uncommon";
+		item.controller = 1;
+		item.kind = rules::StackItemKind::triggered_ability;
+		item.source_permanent_id = 1;
+		snap.match_state->stack.push_back(item);
+		snap.match_state->next_stack_id = 2;
+
+		rules::PendingTrigger trig;
+		trig.controller = 1;
+		trig.source_card_id = "unit_uncommon";
+		trig.source_permanent_id = 1;
+		trig.event = rules::TriggerEvent::when_dies;
+		trig.effect.kind = rules::EffectKind::deal_damage;
+		trig.effect.amount = 1;
+		snap.match_state->pending_triggers.push_back(trig);
+
+		rules::PendingScry scry;
+		scry.player = 0;
+		scry.cards = { "land_w" };
+		scry.source_card_id = "spell_rare";
+		scry.is_spell = true;
+		snap.match_state->set_pending_choice(scry);
+
+		const std::string json_v4 = game::serialize_resume_snapshot(snap);
+		CHECK(json_v4.find("\"source_keywords\"") == std::string::npos);
+		CHECK(json_v4.find("\"is_emblem_source\"") == std::string::npos);
+		CHECK(json_v4.find("\"source_label\"") == std::string::npos);
+		CHECK(json_v4.find("\"defer_spell_move\"") == std::string::npos);
+		CHECK(json_v4.find("\"deferred_spell_card_id\"") == std::string::npos);
+		CHECK(json_v4.find("\"deferred_spell_controller\"") == std::string::npos);
+		CHECK(json_v4.find("\"deferred_spell_from_flashback\"") == std::string::npos);
+
+		const game::ResumeSnapshot rt_v4 = game::parse_resume_snapshot(json_v4, "v4_defaults.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt_v4, pack));
+		REQUIRE(rt_v4.match_state.has_value());
+		REQUIRE(rt_v4.match_state->stack.size() == 1);
+		CHECK(rt_v4.match_state->stack[0].source_keywords.bits == 0);
+		CHECK_FALSE(rt_v4.match_state->stack[0].is_emblem_source);
+		CHECK(rt_v4.match_state->stack[0].source_label.empty());
+		REQUIRE(rt_v4.match_state->pending_triggers.size() == 1);
+		CHECK(rt_v4.match_state->pending_triggers[0].source_keywords.bits == 0);
+		CHECK_FALSE(rt_v4.match_state->pending_triggers[0].is_emblem_source);
+		CHECK(rt_v4.match_state->pending_triggers[0].source_label.empty());
+		REQUIRE(rt_v4.match_state->pending_scry() != nullptr);
+		CHECK(rt_v4.match_state->pending_scry()->source_keywords.bits == 0);
+		CHECK_FALSE(rt_v4.match_state->pending_scry()->defer_spell_move);
+		CHECK(rt_v4.match_state->pending_scry()->deferred_spell_card_id.empty());
+		CHECK(rt_v4.match_state->pending_scry()->deferred_spell_controller == 0);
+		CHECK_FALSE(rt_v4.match_state->pending_scry()->deferred_spell_from_flashback);
+
+		game::ResumeSnapshot v3_snap = snap;
+		v3_snap.match_state->config.overrides = {};
+		std::string json_v3 = game::serialize_resume_snapshot(v3_snap);
+		replace_first(json_v3, "\"schema_version\":4", "\"schema_version\":3");
+		replace_first(json_v3, ",\"record_log\":true", "");
+		const game::ResumeSnapshot rt_v3 = game::parse_resume_snapshot(json_v3, "v3_defaults.json");
+		CHECK(rt_v3.schema_version == game::current_resume_schema_version);
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt_v3, pack));
+		REQUIRE(rt_v3.match_state->stack.size() == 1);
+		CHECK(rt_v3.match_state->stack[0].source_keywords.bits == 0);
+		CHECK_FALSE(rt_v3.match_state->stack[0].is_emblem_source);
+		CHECK(rt_v3.match_state->stack[0].source_label.empty());
+		REQUIRE(rt_v3.match_state->pending_scry() != nullptr);
+		CHECK_FALSE(rt_v3.match_state->pending_scry()->defer_spell_move);
+
+		// v3 rejects v4-only keys on StackItem, PendingTrigger, and PendingScry.
+		std::string bad_stack = json_v3;
+		replace_first(bad_stack, "\"stack_id\":1", "\"stack_id\":1,\"is_emblem_source\":false");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_stack, "v3_stack_emblem.json"), std::runtime_error);
+
+		std::string bad_trig = json_v3;
+		replace_first(bad_trig, "\"source_card_id\":\"unit_uncommon\"", "\"source_card_id\":\"unit_uncommon\",\"source_label\":\"X\"");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_trig, "v3_trig_label.json"), std::runtime_error);
+
+		std::string bad_scry_kw = json_v3;
+		replace_first(bad_scry_kw, "\"player\":0,\"cards\"", "\"player\":0,\"source_keywords\":[\"lifelink\"],\"cards\"");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_scry_kw, "v3_scry_kw.json"), std::runtime_error);
+
+		std::string bad_scry_defer = json_v3;
+		replace_first(bad_scry_defer, "\"player\":0,\"cards\"", "\"player\":0,\"defer_spell_move\":true,\"cards\"");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_scry_defer, "v3_scry_defer.json"), std::runtime_error);
+	}
+
+	SUBCASE("StackItem and PendingTrigger round-trip source_keywords, is_emblem_source, source_label, and validate emblem invariants")
+	{
+		rules::KeywordFlags kw_both;
+		kw_both.add(rules::Keyword::lifelink);
+		kw_both.add(rules::Keyword::deathtouch);
+
+		rules::KeywordFlags kw_life;
+		kw_life.add(rules::Keyword::lifelink);
+
+		rules::KeywordFlags kw_death;
+		kw_death.add(rules::Keyword::deathtouch);
+
+		game::ResumeSnapshot snap = make_base_snap();
+
+		rules::StackItem perm_item;
+		perm_item.stack_id = 1;
+		perm_item.card_id = "unit_uncommon";
+		perm_item.controller = 1;
+		perm_item.kind = rules::StackItemKind::triggered_ability;
+		perm_item.source_permanent_id = 1;
+		perm_item.source_keywords = kw_both;
+		perm_item.source_label = "Scout Echo";
+		snap.match_state->stack.push_back(perm_item);
+
+		rules::StackItem emb_item;
+		emb_item.stack_id = 2;
+		emb_item.card_id = "emblem_test_source";
+		emb_item.controller = 0;
+		emb_item.kind = rules::StackItemKind::triggered_ability;
+		emb_item.source_permanent_id = 0;
+		emb_item.is_emblem_source = true;
+		emb_item.source_label = "Test Emblem";
+		emb_item.source_keywords = kw_life;
+		snap.match_state->stack.push_back(emb_item);
+		snap.match_state->next_stack_id = 3;
+
+		rules::PendingTrigger perm_trig;
+		perm_trig.controller = 1;
+		perm_trig.source_card_id = "unit_uncommon";
+		perm_trig.source_permanent_id = 1;
+		perm_trig.event = rules::TriggerEvent::when_dies;
+		perm_trig.effect.kind = rules::EffectKind::deal_damage;
+		perm_trig.effect.amount = 1;
+		perm_trig.source_keywords = kw_death;
+		perm_trig.source_label = "Scout LKI";
+		snap.match_state->pending_triggers.push_back(perm_trig);
+
+		rules::PendingTrigger emb_trig;
+		emb_trig.controller = 0;
+		emb_trig.source_card_id = "emblem_test_source";
+		emb_trig.source_permanent_id = 0;
+		emb_trig.event = rules::TriggerEvent::at_upkeep;
+		emb_trig.effect.kind = rules::EffectKind::gain_life;
+		emb_trig.effect.amount = 1;
+		emb_trig.is_emblem_source = true;
+		emb_trig.source_label = "Test Emblem";
+		emb_trig.source_keywords = kw_both;
+		snap.match_state->pending_triggers.push_back(emb_trig);
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "v4_stack_trigger_meta.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		REQUIRE(rt.match_state.has_value());
+		REQUIRE(rt.match_state->stack.size() == 2);
+		CHECK(rt.match_state->stack[0].source_keywords.bits == kw_both.bits);
+		CHECK_FALSE(rt.match_state->stack[0].is_emblem_source);
+		CHECK(rt.match_state->stack[0].source_label == "Scout Echo");
+		CHECK(rt.match_state->stack[1].source_keywords.bits == kw_life.bits);
+		CHECK(rt.match_state->stack[1].is_emblem_source);
+		CHECK(rt.match_state->stack[1].source_label == "Test Emblem");
+
+		REQUIRE(rt.match_state->pending_triggers.size() == 2);
+		CHECK(rt.match_state->pending_triggers[0].source_keywords.bits == kw_death.bits);
+		CHECK_FALSE(rt.match_state->pending_triggers[0].is_emblem_source);
+		CHECK(rt.match_state->pending_triggers[0].source_label == "Scout LKI");
+		CHECK(rt.match_state->pending_triggers[1].source_keywords.bits == kw_both.bits);
+		CHECK(rt.match_state->pending_triggers[1].is_emblem_source);
+		CHECK(rt.match_state->pending_triggers[1].source_label == "Test Emblem");
+
+		auto expect_invalid = [&](auto mutator)
+		{
+			game::ResumeSnapshot copy = rt;
+			mutator(copy);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(copy, pack), std::runtime_error);
+		};
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->stack[1].kind = rules::StackItemKind::spell;
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->stack[1].source_permanent_id = 1;
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->stack[1].card_id = "missing_emblem";
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->pending_triggers[1].source_permanent_id = 1;
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->pending_triggers[1].source_card_id = "missing_emblem";
+		});
+	}
+
+	SUBCASE("all 4 pending choices round-trip source_keywords and deferred spell move and validate invariants")
+	{
+		rules::KeywordFlags kw_both;
+		kw_both.add(rules::Keyword::lifelink);
+		kw_both.add(rules::Keyword::deathtouch);
+
+		auto check_deferred_round_trip = [&](auto make_choice, auto get_choice)
+		{
+			game::ResumeSnapshot snap = make_base_snap();
+			auto choice = make_choice();
+			choice.source_keywords = kw_both;
+			choice.defer_spell_move = true;
+			choice.deferred_spell_card_id = "spell_rare";
+			choice.deferred_spell_controller = 1;
+			choice.deferred_spell_from_flashback = true;
+			snap.match_state->set_pending_choice(choice);
+
+			const std::string json = game::serialize_resume_snapshot(snap);
+			const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "v4_deferred.json");
+			CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+			const auto* loaded = get_choice(*rt.match_state);
+			REQUIRE(loaded != nullptr);
+			CHECK(loaded->source_keywords.bits == kw_both.bits);
+			CHECK(loaded->defer_spell_move);
+			CHECK(loaded->deferred_spell_card_id == "spell_rare");
+			CHECK(loaded->deferred_spell_controller == 1);
+			CHECK(loaded->deferred_spell_from_flashback);
+
+			// defer_spell_move=true requires a valid card ID.
+			auto bad_empty = choice;
+			bad_empty.deferred_spell_card_id.clear();
+			snap.match_state->set_pending_choice(bad_empty);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+
+			auto bad_unknown = choice;
+			bad_unknown.deferred_spell_card_id = "ghost_spell";
+			snap.match_state->set_pending_choice(bad_unknown);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+
+			// defer_spell_move=false still rejects an unknown card ID.
+			auto bad_inactive_unknown = choice;
+			bad_inactive_unknown.defer_spell_move = false;
+			bad_inactive_unknown.deferred_spell_card_id = "ghost_spell";
+			snap.match_state->set_pending_choice(bad_inactive_unknown);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+
+			// deferred_spell_controller must be 0 or 1.
+			auto bad_controller = choice;
+			bad_controller.deferred_spell_controller = 2;
+			snap.match_state->set_pending_choice(bad_controller);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+		};
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingScry scry;
+				scry.player = 0;
+				scry.cards = { "land_w" };
+				scry.source_card_id = "spell_rare";
+				scry.is_spell = true;
+				return scry;
+			},
+			[](const rules::MatchState& m) { return m.pending_scry(); });
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingDiscard disc;
+				disc.player = 1;
+				disc.remaining = 1;
+				disc.source_card_id = "spell_rare";
+				disc.is_spell = true;
+				return disc;
+			},
+			[](const rules::MatchState& m) { return m.pending_discard(); });
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingSacrifice sac;
+				sac.player = 1;
+				sac.remaining = 1;
+				sac.source_card_id = "spell_rare";
+				sac.is_spell = true;
+				return sac;
+			},
+			[](const rules::MatchState& m) { return m.pending_sacrifice(); });
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingLandFetch fetch;
+				fetch.player = 0;
+				fetch.available_colors = { rules::ManaColor::white };
+				fetch.source_card_id = "spell_rare";
+				fetch.is_spell = true;
+				return fetch;
+			},
+			[](const rules::MatchState& m) { return m.pending_land_fetch(); });
+	}
+}

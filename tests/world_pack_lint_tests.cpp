@@ -1798,3 +1798,231 @@ TEST_CASE("closest_match Damerau-Levenshtein and lint_pack PackDiagnostic::sugge
 	CHECK(world::closest_match("statrer", cands).empty());
 #endif
 }
+
+TEST_CASE("M13: lint_pack and validate_pack cover moods, club mood_id, spire_bgm, adaptive_layers, "
+		  "and branching quest DAG checks")
+{
+	SUBCASE("valid moods, club mood_id, spire_bgm, adaptive_layers, and branching quests pass")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.audio.duel_bgm = "duel_bgm";
+		pack.audio.spire_bgm = "spire_bgm";
+		pack.audio.adaptive_layers["duel_bgm"] = {"duel_tension_stem", "duel_low_life_stem"};
+
+		world::MoodThemeDef mood;
+		mood.id = "amber_dusk";
+		mood.name = "Amber Dusk";
+		mood.strength = 0.7f;
+		mood.quantize_levels = 8;
+		mood.dither_strength = 0.25f;
+		mood.contrast = 1.1f;
+		mood.saturation = 0.9f;
+		mood.shadow_hex = "140C08";
+		mood.mid_dark_hex = "4A2C18";
+		mood.mid_light_hex = "A86B38";
+		mood.highlight_hex = "F2CFA0";
+		mood.accent_preserve = 0.65f;
+		pack.palette.moods.push_back(mood);
+		pack.clubs[0].mood_id = "amber_dusk";
+
+		world::QuestDef q_root;
+		q_root.id = "q_root";
+		q_root.title = "Root";
+		q_root.objective = {world::PredicateMetric::wins, 1};
+		pack.quests.push_back(q_root);
+
+		world::QuestDef q_a;
+		q_a.id = "q_a";
+		q_a.title = "Path A";
+		q_a.prerequisite_quest_id = "q_root";
+		q_a.exclusive_group_id = "choice_grp";
+		q_a.requires_story_flag = "met_rival";
+		q_a.objective = {world::PredicateMetric::wins, 1};
+		pack.quests.push_back(q_a);
+
+		world::QuestDef q_b;
+		q_b.id = "q_b";
+		q_b.title = "Path B";
+		q_b.prerequisite_quest_id = "q_root";
+		q_b.exclusive_group_id = "choice_grp";
+		q_b.objective = {world::PredicateMetric::wins, 1};
+		pack.quests.push_back(q_b);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+		REQUIRE(world::find_mood(pack, "amber_dusk") != nullptr);
+		CHECK(world::find_mood(pack, "missing_mood") == nullptr);
+
+		world::PackAssetInventory inv;
+		inv.populated = true;
+		inv.audio_stems = {"duel_bgm", "spire_bgm", "duel_tension_stem", "duel_low_life_stem"};
+		const auto diags = world::lint_pack(pack, inv);
+		for (const world::PackDiagnostic& d : diags)
+		{
+			CHECK(d.severity != world::PackDiagnosticSeverity::error);
+			CHECK(d.message.find("Unused audio file") == std::string::npos);
+		}
+	}
+
+	SUBCASE("invalid mood fields, duplicate id, partial ramp warning, and club.mood_id typo")
+	{
+		world::PackData pack = make_valid_pack();
+		world::MoodThemeDef m;
+		m.id = "amber_dusk";
+		m.name = "Amber Dusk";
+		m.strength = 0.5f;
+		m.shadow_hex = "112233";
+		pack.palette.moods.push_back(m);
+		pack.clubs[0].mood_id = "ambr_dusk";
+
+		const auto diags = world::lint_pack(pack);
+		bool saw_partial_ramp_warn = false;
+		bool saw_mood_typo_err = false;
+		for (const world::PackDiagnostic& d : diags)
+		{
+			if (d.severity == world::PackDiagnosticSeverity::warning &&
+				d.message.find("only 1 of 4 ramp hex") != std::string::npos)
+			{
+				saw_partial_ramp_warn = true;
+			}
+			if (d.severity == world::PackDiagnosticSeverity::error &&
+				d.message.find("unknown mood_id 'ambr_dusk'") != std::string::npos)
+			{
+				saw_mood_typo_err = true;
+#if !defined(__EMSCRIPTEN__)
+				CHECK(d.suggestion == "amber_dusk");
+#endif
+			}
+		}
+		CHECK(saw_partial_ramp_warn);
+		CHECK(saw_mood_typo_err);
+
+		// Club mood_id without palette.moods allows built-in preset fallback.
+		world::PackData builtin_pack = make_valid_pack();
+		builtin_pack.clubs[0].mood_id = "gameboy_pocket";
+		CHECK_NOTHROW(world::validate_pack(builtin_pack));
+
+		// Out-of-range mood parameters and invalid hex fail validation.
+		world::PackData bad_mood = make_valid_pack();
+		world::MoodThemeDef bm;
+		bm.id = "bad";
+		bm.name = "Bad";
+		bm.strength = 1.5f;
+		bm.quantize_levels = 1;
+		bm.contrast = 0.0f;
+		bm.saturation = std::numeric_limits<float>::quiet_NaN();
+		bm.shadow_hex = "#123456";
+		bad_mood.palette.moods.push_back(bm);
+		CHECK_THROWS_AS(world::validate_pack(bad_mood), std::runtime_error);
+	}
+
+	SUBCASE("adaptive_layers typo, empty layer, and missing stem audio suggestions")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.audio.duel_bgm = "duel_bgm";
+		pack.audio.adaptive_layers["duel_bmg"] = {"", ""};
+		pack.audio.adaptive_layers["duel_bgm"] = {"duel_tensin_stem", "duel_low_life_stem"};
+
+		world::PackAssetInventory inv;
+		inv.populated = true;
+		inv.audio_stems = {"duel_bgm", "duel_tension_stem", "duel_low_life_stem"};
+		const auto diags = world::lint_pack(pack, inv);
+		bool saw_base_warn = false;
+		bool saw_empty_warn = false;
+		bool saw_stem_warn = false;
+		for (const world::PackDiagnostic& d : diags)
+		{
+			if (d.message.find("does not match any configured base BGM") != std::string::npos)
+			{
+				saw_base_warn = true;
+#if !defined(__EMSCRIPTEN__)
+				CHECK(d.suggestion == "duel_bgm");
+#endif
+			}
+			if (d.message.find("neither tension_stem nor low_life_stem") != std::string::npos)
+			{
+				saw_empty_warn = true;
+			}
+			if (d.message.find("duel_tensin_stem.ogg") != std::string::npos)
+			{
+				saw_stem_warn = true;
+#if !defined(__EMSCRIPTEN__)
+				CHECK(d.suggestion == "duel_tension_stem");
+#endif
+			}
+		}
+		CHECK(saw_base_warn);
+		CHECK(saw_empty_warn);
+		CHECK(saw_stem_warn);
+
+		// Invalid slug in spire_bgm or adaptive_layers fails validate_pack.
+		world::PackData bad_audio = make_valid_pack();
+		bad_audio.audio.spire_bgm = "../escape";
+		CHECK_THROWS_AS(world::validate_pack(bad_audio), std::runtime_error);
+	}
+
+	SUBCASE("branching quest self-cycle, unknown prerequisite suggestion, same-group conflict, "
+			"and multi-step cycle")
+	{
+		world::PackData self_cyc = make_valid_pack();
+		world::QuestDef q_self;
+		q_self.id = "q_self";
+		q_self.title = "Self";
+		q_self.prerequisite_quest_id = "q_self";
+		q_self.objective = {world::PredicateMetric::wins, 1};
+		self_cyc.quests.push_back(q_self);
+		CHECK_THROWS_WITH_AS(world::validate_pack(self_cyc), doctest::Contains("itself"),
+							 std::runtime_error);
+
+		world::PackData typo_pack = make_valid_pack();
+		world::QuestDef q_one;
+		q_one.id = "quest_alpha";
+		q_one.title = "Alpha";
+		q_one.objective = {world::PredicateMetric::wins, 1};
+		world::QuestDef q_two;
+		q_two.id = "quest_beta";
+		q_two.title = "Beta";
+		q_two.prerequisite_quest_id = "quest_alhpa";
+		q_two.objective = {world::PredicateMetric::wins, 1};
+		typo_pack.quests = {q_one, q_two};
+		const auto typo_diags = world::lint_pack(typo_pack);
+		bool saw_prereq_suggestion = false;
+		for (const world::PackDiagnostic& d : typo_diags)
+		{
+			if (d.message.find("unknown prerequisite_quest_id 'quest_alhpa'") != std::string::npos)
+			{
+				saw_prereq_suggestion = true;
+#if !defined(__EMSCRIPTEN__)
+				CHECK(d.suggestion == "quest_alpha");
+#endif
+			}
+		}
+		CHECK(saw_prereq_suggestion);
+
+		world::PackData conflict_pack = make_valid_pack();
+		world::QuestDef g1;
+		g1.id = "g1";
+		g1.title = "G1";
+		g1.exclusive_group_id = "grp";
+		g1.objective = {world::PredicateMetric::wins, 1};
+		world::QuestDef g2;
+		g2.id = "g2";
+		g2.title = "G2";
+		g2.exclusive_group_id = "grp";
+		g2.prerequisite_quest_id = "g1";
+		g2.objective = {world::PredicateMetric::wins, 1};
+		conflict_pack.quests = {g1, g2};
+		CHECK_THROWS_WITH_AS(world::validate_pack(conflict_pack),
+							 doctest::Contains("same exclusive_group_id"), std::runtime_error);
+
+		world::PackData cycle_pack = make_valid_pack();
+		world::QuestDef c1{"c1", "C1", "", "", 0, {world::PredicateMetric::wins, 1}};
+		world::QuestDef c2{"c2", "C2", "", "", 0, {world::PredicateMetric::wins, 1}};
+		world::QuestDef c3{"c3", "C3", "", "", 0, {world::PredicateMetric::wins, 1}};
+		c1.prerequisite_quest_id = "c2";
+		c2.prerequisite_quest_id = "c3";
+		c3.prerequisite_quest_id = "c1";
+		cycle_pack.quests = {c1, c2, c3};
+		CHECK_THROWS_WITH_AS(world::validate_pack(cycle_pack), doctest::Contains("cycle"),
+							 std::runtime_error);
+	}
+}

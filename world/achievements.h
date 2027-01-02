@@ -55,6 +55,8 @@ enum class PredicateMetric : std::uint8_t
 	play_limited_match,
 	win_rematch,
 	win_with_subtype,
+	spire_clears,
+	spire_floor_reached,
 };
 
 std::string_view to_string(PredicateMetric metric) noexcept;
@@ -94,6 +96,9 @@ struct QuestDef
 	std::string reward_booster_id;
 	std::string reward_cosmetic_id;
 	std::string unlocks_npc_id;
+	std::string prerequisite_quest_id;
+	std::string exclusive_group_id;
+	std::string requires_story_flag;
 };
 
 struct QuestUpdateResult
@@ -160,6 +165,8 @@ struct AchievementEvalContext
 	bool last_is_rematch = false;
 	int last_damage_dealt = 0;
 	int last_creatures_summoned = 0;
+	int spire_clears = 0;
+	int spire_highest_floor = 0;
 };
 
 struct AchievementUnlockSummary

@@ -15,6 +15,43 @@ namespace
 		return std::find(list.begin(), list.end(), value) != list.end();
 	}
 
+	bool is_valid_locale_code(std::string_view code) noexcept
+	{
+		if (code.empty() || code.size() > 32)
+		{
+			return false;
+		}
+		for (const char ch : code)
+		{
+			const bool lower = (ch >= 'a' && ch <= 'z');
+			const bool upper = (ch >= 'A' && ch <= 'Z');
+			const bool digit = (ch >= '0' && ch <= '9');
+			if (!lower && !upper && !digit && ch != '_' && ch != '-')
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool is_quest_exclusive_blocked(const CampaignSave& save, const PackData& pack,
+									const QuestDef& quest) noexcept
+	{
+		if (quest.exclusive_group_id.empty())
+		{
+			return false;
+		}
+		for (const QuestDef& other : pack.quests)
+		{
+			if (other.id != quest.id && other.exclusive_group_id == quest.exclusive_group_id &&
+				contains_string(save.completed_quest_ids, other.id))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	bool matches_shop_deal_key(std::string_view entry, ShopDealKind kind,
 							   std::string_view item_id) noexcept
 	{
@@ -200,6 +237,36 @@ namespace
 				is_cosmetic_unlocked(save, pack, def.id))
 			{
 				(void)apply_foil_cosmetic_unlock(save, pack, def);
+			}
+		}
+	}
+
+	void grant_quest_reward_cosmetic(CampaignSave& save, const PackData& pack,
+									 const CosmeticDef& cos_def, QuestUpdateResult* out_result)
+	{
+		if (is_cosmetic_unlocked(save, pack, cos_def.id))
+		{
+			const int coin_refund = (cos_def.price > 0) ? cos_def.price : 100;
+			constexpr int shard_refund = 25;
+			add_saturated(save.currency, coin_refund);
+			add_saturated(save.crafting_shards, shard_refund);
+			if (out_result != nullptr)
+			{
+				add_saturated(out_result->refunded_cosmetic_currency, coin_refund);
+				add_saturated(out_result->refunded_cosmetic_shards, shard_refund);
+				add_saturated(out_result->total_reward_currency, coin_refund);
+			}
+		}
+		else
+		{
+			save.unlocked_cosmetic_ids.push_back(cos_def.id);
+			if (out_result != nullptr)
+			{
+				out_result->unlocked_cosmetic_ids.push_back(cos_def.id);
+			}
+			if (cos_def.kind == CosmeticKind::foil_upgrade)
+			{
+				(void)apply_foil_cosmetic_unlock(save, pack, cos_def);
 			}
 		}
 	}
@@ -795,6 +862,10 @@ void migrate_save_fields(CampaignSave& save, int from_version) noexcept
 		save.sfx_muted = true;
 		save.music_muted = true;
 	}
+	if (from_version < 10)
+	{
+		save.adaptive_bgm_enabled = true;
+	}
 }
 
 void sanitize_save(CampaignSave& save, const PackData& pack)
@@ -1188,8 +1259,139 @@ void sanitize_save(CampaignSave& save, const PackData& pack)
 		save.weekly_paid_rounds_mask = 0;
 	}
 
+	// Sanitize v10 fields: story flags, seen beats, branching quest choices,
+	// Relic Spire stats, locale, and mood preset.
+	std::vector<std::string> valid_story_flags;
+	for (const std::string& flag : save.story_flags)
+	{
+		if (!flag.empty() && !contains_string(valid_story_flags, flag))
+		{
+			valid_story_flags.push_back(flag);
+		}
+	}
+	save.story_flags = std::move(valid_story_flags);
+
+	std::vector<std::string> valid_seen_beats;
+	for (const std::string& beat_id : save.seen_beat_ids)
+	{
+		if (!beat_id.empty() && !contains_string(valid_seen_beats, beat_id))
+		{
+			valid_seen_beats.push_back(beat_id);
+		}
+	}
+	save.seen_beat_ids = std::move(valid_seen_beats);
+
+	std::map<std::string, std::string> valid_branch_choices;
+	for (const auto& [qid, choice_id] : save.quest_branch_choices)
+	{
+		if (!choice_id.empty() && find_quest(pack, qid) != nullptr)
+		{
+			valid_branch_choices[qid] = choice_id;
+		}
+	}
+	save.quest_branch_choices = std::move(valid_branch_choices);
+
+	save.spire_runs_completed = clamp_nonneg_int(save.spire_runs_completed);
+	save.spire_highest_floor = clamp_nonneg_int(save.spire_highest_floor);
+	save.spire_clears = clamp_nonneg_int(save.spire_clears);
+
+	if (!save.active_locale.empty() && !is_valid_locale_code(save.active_locale))
+	{
+		save.active_locale.clear();
+	}
+	if (!save.active_mood_id.empty() && !is_valid_slug(save.active_mood_id))
+	{
+		save.active_mood_id.clear();
+	}
+
 	ensure_active_bounties(save.active_bounties, save.bounty_rotation_seed, pack.pack_bounties,
 						   make_bounty_roll_context(save, pack));
+}
+
+bool has_story_flag(const CampaignSave& save, std::string_view flag) noexcept
+{
+	if (flag.empty())
+	{
+		return false;
+	}
+	return contains_string(save.story_flags, flag);
+}
+
+void set_story_flag(CampaignSave& save, std::string_view flag, bool value)
+{
+	if (flag.empty())
+	{
+		return;
+	}
+	const auto it = std::find(save.story_flags.begin(), save.story_flags.end(), flag);
+	if (value)
+	{
+		if (it == save.story_flags.end())
+		{
+			save.story_flags.emplace_back(flag);
+		}
+	}
+	else if (it != save.story_flags.end())
+	{
+		save.story_flags.erase(it);
+	}
+}
+
+bool apply_quest_branch_choice(CampaignSave& save, const PackData& pack, std::string_view quest_id,
+							   std::string_view choice_id, std::string_view sets_story_flag,
+							   int reward_currency, std::string_view reward_booster_id,
+							   std::string_view reward_cosmetic_id)
+{
+	if (quest_id.empty() || choice_id.empty())
+	{
+		return false;
+	}
+	const QuestDef* quest = find_quest(pack, quest_id);
+	if (quest == nullptr)
+	{
+		return false;
+	}
+	if (save.quest_branch_choices.contains(quest->id))
+	{
+		return false;
+	}
+	if (!quest->prerequisite_quest_id.empty() &&
+		!contains_string(save.completed_quest_ids, quest->prerequisite_quest_id))
+	{
+		return false;
+	}
+	if (!quest->requires_story_flag.empty() && !has_story_flag(save, quest->requires_story_flag))
+	{
+		return false;
+	}
+	if (is_quest_exclusive_blocked(save, pack, *quest))
+	{
+		return false;
+	}
+
+	save.quest_branch_choices[quest->id] = std::string(choice_id);
+	if (!contains_string(save.completed_quest_ids, quest->id))
+	{
+		save.completed_quest_ids.push_back(quest->id);
+	}
+	if (!sets_story_flag.empty())
+	{
+		set_story_flag(save, sets_story_flag, true);
+	}
+	add_saturated(save.currency, std::max(0, reward_currency));
+	if (!reward_booster_id.empty() && find_booster(pack, reward_booster_id) != nullptr &&
+		save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
+	{
+		save.pending_bonus_boosters.emplace_back(reward_booster_id);
+	}
+	if (!reward_cosmetic_id.empty())
+	{
+		if (const CosmeticDef* cos_def = find_cosmetic(pack, reward_cosmetic_id))
+		{
+			grant_quest_reward_cosmetic(save, pack, *cos_def, nullptr);
+		}
+	}
+	return true;
 }
 
 bool is_deck_mono_color(const std::vector<std::string>& deck_cards, const PackData& pack) noexcept
@@ -1320,6 +1522,8 @@ PostDuelProgressionResult apply_post_duel_progression(CampaignSave& save, const 
 	ctx.last_creatures_summoned = report.creatures_summoned;
 	ctx.last_damage_dealt = report.damage_dealt;
 	ctx.last_cyclings = report.cyclings;
+	ctx.spire_clears = save.spire_clears;
+	ctx.spire_highest_floor = save.spire_highest_floor;
 	ctx.last_flashbacks = report.flashbacks;
 	ctx.last_saga_chapters = report.saga_chapters;
 	ctx.last_modifier = report.modifier;
@@ -1353,6 +1557,19 @@ PostDuelProgressionResult apply_post_duel_progression(CampaignSave& save, const 
 			continue;
 		}
 		if (ctx.badges_earned < quest.required_badges)
+		{
+			continue;
+		}
+		if (!quest.prerequisite_quest_id.empty() &&
+			!contains_string(save.completed_quest_ids, quest.prerequisite_quest_id))
+		{
+			continue;
+		}
+		if (!quest.requires_story_flag.empty() && !has_story_flag(save, quest.requires_story_flag))
+		{
+			continue;
+		}
+		if (is_quest_exclusive_blocked(save, pack, quest))
 		{
 			continue;
 		}
@@ -1393,25 +1610,7 @@ PostDuelProgressionResult apply_post_duel_progression(CampaignSave& save, const 
 			{
 				if (const CosmeticDef* cos_def = find_cosmetic(pack, quest.reward_cosmetic_id))
 				{
-					if (is_cosmetic_unlocked(save, pack, cos_def->id))
-					{
-						const int coin_refund = (cos_def->price > 0) ? cos_def->price : 100;
-						constexpr int shard_refund = 25;
-						add_saturated(save.currency, coin_refund);
-						add_saturated(save.crafting_shards, shard_refund);
-						add_saturated(result.quests.refunded_cosmetic_currency, coin_refund);
-						add_saturated(result.quests.refunded_cosmetic_shards, shard_refund);
-						add_saturated(result.quests.total_reward_currency, coin_refund);
-					}
-					else
-					{
-						save.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
-						result.quests.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
-						if (cos_def->kind == CosmeticKind::foil_upgrade)
-						{
-							(void)apply_foil_cosmetic_unlock(save, pack, *cos_def);
-						}
-					}
+					grant_quest_reward_cosmetic(save, pack, *cos_def, &result.quests);
 				}
 			}
 		}
@@ -1470,9 +1669,38 @@ namespace
 		ctx.defeated_npc_ids = save.defeated_npc_ids;
 		ctx.earned_badge_club_ids = save.earned_badge_club_ids;
 		ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+		ctx.spire_clears = save.spire_clears;
+		ctx.spire_highest_floor = save.spire_highest_floor;
 		return ctx;
 	}
 } // namespace
+
+AchievementUnlockSummary record_spire_run_progress(CampaignSave& save, const PackData& pack,
+												   int highest_floor_reached, bool run_finished,
+												   bool run_cleared)
+{
+	if (highest_floor_reached > 0)
+	{
+		save.spire_highest_floor =
+			std::max(save.spire_highest_floor, clamp_nonneg_int(highest_floor_reached));
+	}
+	if (run_finished)
+	{
+		inc_saturated(save.spire_runs_completed);
+		if (run_cleared)
+		{
+			inc_saturated(save.spire_clears);
+		}
+	}
+	const AchievementEvalContext ctx = build_achievement_context(save, &pack);
+	const AchievementUnlockSummary ach =
+		evaluate_achievements(ctx, save.unlocked_achievement_ids, pack.pack_achievements);
+	if (ach.total_reward_currency > 0)
+	{
+		add_saturated(save.currency, ach.total_reward_currency);
+	}
+	return ach;
+}
 
 BountyClaimResult claim_bounty(CampaignSave& save, std::size_t slot_index, const PackData* pack)
 {
@@ -2525,6 +2753,19 @@ DialogueContext build_dialogue_context(const CampaignSave& save, const PackData&
 	for (const QuestDef& quest : pack.quests)
 	{
 		if (badges < quest.required_badges)
+		{
+			continue;
+		}
+		if (!quest.prerequisite_quest_id.empty() &&
+			!contains_string(save.completed_quest_ids, quest.prerequisite_quest_id))
+		{
+			continue;
+		}
+		if (!quest.requires_story_flag.empty() && !has_story_flag(save, quest.requires_story_flag))
+		{
+			continue;
+		}
+		if (is_quest_exclusive_blocked(save, pack, quest))
 		{
 			continue;
 		}

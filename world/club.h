@@ -283,6 +283,7 @@ struct ClubDef
 	std::optional<RoomLayoutDef> room;
 	std::string room_bgm;
 	std::string duel_bgm;
+	std::string mood_id;
 	// Wave 2A / Milestone 11A additive fields:
 	rules::ModifierFlags modifiers{};
 	rules::DuelModifier master_modifier = rules::DuelModifier::none;

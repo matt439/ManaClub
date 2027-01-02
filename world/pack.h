@@ -131,6 +131,22 @@ struct PackAssetInventory
 	std::vector<PackPngInfo> png_files; // PNG metadata for art/*.png
 };
 
+struct MoodThemeDef
+{
+	std::string id;
+	std::string name;
+	float strength = 0.0f;
+	int quantize_levels = 0;
+	float dither_strength = 0.0f;
+	float contrast = 1.0f;
+	float saturation = 1.0f;
+	std::string shadow_hex;
+	std::string mid_dark_hex;
+	std::string mid_light_hex;
+	std::string highlight_hex;
+	float accent_preserve = 0.65f;
+};
+
 struct PaletteInfo
 {
 	std::string name;
@@ -140,6 +156,7 @@ struct PaletteInfo
 	std::string border_hex;
 	std::string accent_hex;
 	std::string text_hex;
+	std::vector<MoodThemeDef> moods;
 };
 
 struct BoosterSlot
@@ -160,6 +177,12 @@ struct BoosterDef
 	std::vector<BoosterSlot> slots;
 };
 
+struct AdaptiveBgmLayerDef
+{
+	std::string tension_stem;
+	std::string low_life_stem;
+};
+
 struct PackAudioConfig
 {
 	std::string club_bgm;
@@ -168,6 +191,8 @@ struct PackAudioConfig
 	std::string cup_bgm;
 	std::string puzzle_bgm;
 	std::string victory_bgm;
+	std::string spire_bgm;
+	std::map<std::string, AdaptiveBgmLayerDef> adaptive_layers;
 };
 
 struct PackArtSheets
@@ -278,6 +303,7 @@ const CosmeticDef* find_cosmetic(const PackData& pack, std::string_view cosmetic
 const LimitedCubeDef* find_limited_cube(const PackData& pack, std::string_view cube_id) noexcept;
 const QuestDef* find_quest(const PackData& pack, std::string_view quest_id) noexcept;
 const RivalArcDef* find_rival_arc(const PackData& pack, std::string_view rival_id) noexcept;
+const MoodThemeDef* find_mood(const PackData& pack, std::string_view mood_id) noexcept;
 // Returns the first matching declarative hint rule text from `tutorial.hints`,
 // or std::nullopt when no rule matches.
 std::optional<std::string_view> match_tutorial_hint(const TutorialDef& tutorial, rules::Phase phase,

@@ -17,7 +17,7 @@
 
 namespace manaclub::world
 {
-inline constexpr int current_save_schema_version = 9;
+inline constexpr int current_save_schema_version = 10;
 inline constexpr std::size_t max_custom_deck_slots = 12;
 inline constexpr std::size_t max_sideboard_cards = 15;
 inline constexpr int pity_uncommon_threshold = 4;
@@ -269,6 +269,17 @@ struct CampaignSave
 	std::uint32_t daily_paid_rounds_mask = 0;
 	std::uint64_t weekly_paid_seed = 0;
 	std::uint32_t weekly_paid_rounds_mask = 0;
+
+	// Save schema v10 fields (Milestone 13):
+	std::vector<std::string> story_flags;
+	std::vector<std::string> seen_beat_ids;
+	std::map<std::string, std::string> quest_branch_choices;
+	int spire_runs_completed = 0;
+	int spire_highest_floor = 0;
+	int spire_clears = 0;
+	std::string active_locale;
+	std::string active_mood_id;
+	bool adaptive_bgm_enabled = true;
 };
 
 struct TitleDefenseChallenger
@@ -319,10 +330,21 @@ CampaignSave make_default_save(const PackData& pack);
 // during sanitize_save().
 void migrate_save_fields(CampaignSave& save, int from_version) noexcept;
 
-// Transparently migrates v1..v8 saves to v9, normalizes schema/slot counts/volumes/
-// mutes/pity/streak/shards/sideboards/v9 progression fields, strips unknown IDs,
+// Transparently migrates v1..v9 saves to v10, normalizes schema/slot counts/volumes/
+// mutes/pity/streak/shards/sideboards/v9/v10 progression fields, strips unknown IDs,
 // preserves claimable completed bounties, and ensures 3 active bounties.
 void sanitize_save(CampaignSave& save, const PackData& pack);
+
+// Save schema v10 story flags, branching quest choices, and Relic Spire progress.
+bool has_story_flag(const CampaignSave& save, std::string_view flag) noexcept;
+void set_story_flag(CampaignSave& save, std::string_view flag, bool value = true);
+bool apply_quest_branch_choice(CampaignSave& save, const PackData& pack, std::string_view quest_id,
+							   std::string_view choice_id, std::string_view sets_story_flag = {},
+							   int reward_currency = 0, std::string_view reward_booster_id = {},
+							   std::string_view reward_cosmetic_id = {});
+AchievementUnlockSummary record_spire_run_progress(CampaignSave& save, const PackData& pack,
+												   int highest_floor_reached, bool run_finished,
+												   bool run_cleared);
 
 bool is_deck_mono_color(const std::vector<std::string>& deck_cards, const PackData& pack) noexcept;
 

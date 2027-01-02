@@ -338,8 +338,32 @@ function startStaticServer(rootDir) {
     ? normalizedRoot
     : normalizedRoot + path.sep;
   const { rules: headerRules, hasHeadersCsp } = loadHeadersRules(normalizedRoot);
+  let offlineMode = false;
+  const offlineBlockedRequests = [];
+  const offlineSwUpdateChecks = [];
 
   const server = http.createServer((req, res) => {
+    if (offlineMode) {
+      const reqUrl = req.url || '(unknown)';
+      const method = req.method || 'GET';
+      let isSwUpdateCheck = false;
+      try {
+        const parsed = new URL(reqUrl, 'http://127.0.0.1');
+        isSwUpdateCheck = method === 'GET' && parsed.pathname === '/sw.js';
+      } catch {
+        isSwUpdateCheck = false;
+      }
+      if (isSwUpdateCheck) {
+        // Browser/shell SW update checks bypass sw.js's fetch handler and page-scoped offline emulation;
+        // still destroy the socket so no network response can succeed while offline.
+        offlineSwUpdateChecks.push(`${method} ${reqUrl}`);
+      } else {
+        offlineBlockedRequests.push(`${method} ${reqUrl}`);
+      }
+      req.socket?.destroy();
+      return;
+    }
+
     if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) {
       res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Method Not Allowed');
@@ -428,6 +452,15 @@ function startStaticServer(rootDir) {
         port: addr.port,
         baseUrl: `http://127.0.0.1:${addr.port}`,
         hasHeadersCsp,
+        setOfflineMode: (active) => {
+          offlineMode = Boolean(active);
+          if (offlineMode) {
+            offlineBlockedRequests.length = 0;
+            offlineSwUpdateChecks.length = 0;
+          }
+        },
+        getOfflineBlockedRequests: () => [...offlineBlockedRequests],
+        getOfflineSwUpdateChecks: () => [...offlineSwUpdateChecks],
       });
     });
   });
@@ -1209,13 +1242,22 @@ function buildCanvasMetrics(raw) {
     };
   };
 
-  // Match compute_duel_layout_rects() in game/duel_layout.cpp.
+  // Match compute_duel_layout_rects() and compute_duel_hand_rects() in game/duel_layout.cpp.
   const duelCenterBarY = 123 + Math.floor(eh * 0.22);
   const duelDragThresholdY = duelCenterBarY + 17;
   const duelBannerBottomY = 292 + Math.floor(eh * 0.78) + 24;
   const duelBottomBarY = 454 + eh;
   const duelHandTopY = duelBannerBottomY + 2;
-  const duelHandCenterY = duelHandTopY + Math.max(0, duelBottomBarY - duelHandTopY) * 0.5;
+  const duelHandCardH = 92;
+  const duelHandAreaH = Math.max(0, duelBottomBarY - duelHandTopY);
+  const duelHandMaxY = Math.max(duelHandTopY, duelBottomBarY - duelHandCardH - 2);
+  const duelHandSlackY = Math.max(0, duelHandMaxY - duelHandTopY);
+  const duelHandRaisePx = duelHandAreaH < 136
+    ? Math.max(0, Math.min(14, Math.floor(duelHandSlackY * 0.5)))
+    : (duelHandAreaH < 148 ? 14 : 18);
+  const duelHandLoY = Math.min(duelHandTopY + duelHandRaisePx, duelHandMaxY);
+  const duelHandBaseY = Math.max(duelHandLoY, Math.min(duelHandMaxY, duelBottomBarY - 108));
+  const duelHandCenterY = duelHandBaseY + duelHandCardH * 0.5;
   const duelBottomBarLogical = { x: 0, y: duelBottomBarY, w: LOGICAL_WIDTH, h: 58 };
   const duelCtrlBtnLogical = { x: 138, y: duelBottomBarY + 9, w: 48, h: 38 };
   const duelPassBtnLogical = { x: 190, y: duelBottomBarY + 6, w: 92, h: 44 };
@@ -2328,6 +2370,9 @@ async function runFullE2eChecks({
     if (!inDuelTurn1) {
       throw new Error('Cannot validate touch-drag: campaign flow did not reach active turn-1 DuelState');
     }
+    // Wait out the 1.6s post-mulligan toast before snapshotting the pre-drag baseline.
+    await delay(1800);
+    await waitFrames(cdp, 2, remainingMs());
     const preExceptions = runtimeExceptions.length;
     const preDragPng = await capturePng(cdp, remainingMs());
     await cdp.send(
@@ -2380,6 +2425,8 @@ async function runFullE2eChecks({
       type: 'touchStart',
       touchPoints: [{ x: dragStart.x, y: dragStart.y, id: 1 }],
     }, remainingMs());
+    // Let Labrador's rAF Touch::poll() latch press_pos_ inside the hand card before moving.
+    await waitFrames(cdp, 2, remainingMs());
     const dragSteps = 8;
     for (let i = 1; i <= dragSteps; i += 1) {
       const f = i / dragSteps;
@@ -2424,7 +2471,7 @@ async function runFullE2eChecks({
     const postDragDiff = comparePngRegions(preDragPng.decoded, postDragPng.decoded, null);
     const newExceptions = runtimeExceptions.length - preExceptions;
     const dragDimMismatch = Boolean(midDragDiff.dimensionMismatch || postDragDiff.dimensionMismatch);
-    const touchChanged = !dragDimMismatch && (midDragDiff.diffRatio >= 0.01 || postDragDiff.diffRatio >= 0.01);
+    const touchChanged = !dragDimMismatch && midDragDiff.diffRatio >= 0.01;
     const touchOk = !isCrashed() &&
       inDuelTurn1 &&
       t.touchAction === 'none' &&
@@ -2585,6 +2632,8 @@ async function runFullE2eChecks({
       offErrs.consoleErrors.length === 0 &&
       offErrs.logErrors.length === 0 &&
       offErrs.failedEssentialRequests.length === 0 &&
+      offErrs.serverBlockedRequests.length === 0 &&
+      offErrs.swNonCacheResponses.length === 0 &&
       offErrs.swResponses >= 3;
     const offlineErrDetail = [
       `offlineExc=${offErrs.runtimeExceptions.length}`,
@@ -2593,6 +2642,11 @@ async function runFullE2eChecks({
         (offErrs.logErrors.length > 0 ? ` [${offErrs.logErrors.slice(0, 2).join('; ')}]` : ''),
       `offlineEssentialNet=${offErrs.failedEssentialRequests.length}` +
         (offErrs.failedEssentialRequests.length > 0 ? ` [${offErrs.failedEssentialRequests.slice(0, 2).join('; ')}]` : ''),
+      `offlineServerHits=${offErrs.serverBlockedRequests.length}` +
+        (offErrs.serverBlockedRequests.length > 0 ? ` [${offErrs.serverBlockedRequests.slice(0, 4).join('; ')}]` : ''),
+      `swUpdateBlocked=${offErrs.swUpdateChecks.length}`,
+      `offlineSwNonCache=${offErrs.swNonCacheResponses.length}` +
+        (offErrs.swNonCacheResponses.length > 0 ? ` [${offErrs.swNonCacheResponses.slice(0, 2).join('; ')}]` : ''),
     ].join(', ');
     record(
       'Offline PWA reload (sw.js)',
@@ -4351,6 +4405,7 @@ async function run() {
   const offlineConsoleErrors = [];
   const offlineLogErrors = [];
   const offlineFailedEssentialRequests = [];
+  const offlineSwNonCacheResponses = [];
   const cspViolations = [];
   const cspViolationSeen = new Set();
   const cspConsoleIssues = [];
@@ -4513,7 +4568,13 @@ async function run() {
         }
       }
       if (offlinePhase && response.fromServiceWorker === true && status >= 200 && status < 400) {
-        offlineSwResponses += 1;
+        if (response.serviceWorkerResponseSource === 'cache-storage') {
+          offlineSwResponses += 1;
+        } else {
+          offlineSwNonCacheResponses.push(
+            `${url || '(unknown)'} (source=${response.serviceWorkerResponseSource || 'unknown'})`
+          );
+        }
       }
       if (status >= 400 && !isBenignFaviconFailure(url, status)) {
         const info = `HTTP ${status} ${url}`;
@@ -4749,8 +4810,10 @@ async function run() {
         recordCspViolation,
         setOfflinePhase: (active) => {
           offlinePhase = active;
+          startedServer.setOfflineMode(active);
           if (active) {
             offlineSwResponses = 0;
+            offlineSwNonCacheResponses.length = 0;
             offlineRuntimeExceptions.length = 0;
             offlineConsoleErrors.length = 0;
             offlineLogErrors.length = 0;
@@ -4763,6 +4826,9 @@ async function run() {
           logErrors: offlineLogErrors,
           failedEssentialRequests: offlineFailedEssentialRequests,
           swResponses: offlineSwResponses,
+          swNonCacheResponses: offlineSwNonCacheResponses,
+          serverBlockedRequests: startedServer.getOfflineBlockedRequests(),
+          swUpdateChecks: startedServer.getOfflineSwUpdateChecks(),
         }),
         record,
       });

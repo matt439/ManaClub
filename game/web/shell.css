@@ -289,6 +289,7 @@ canvas:focus-visible {
   gap: 6px;
   width: min(92vw, 360px);
   pointer-events: none;
+  z-index: 40;
 }
 
 .mc-notice-btn,
@@ -335,6 +336,13 @@ canvas:focus-visible {
 }
 
 #mc-transfer-toast {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: fit-content;
+  max-width: min(92vw, 360px);
   z-index: 52;
   border: 1px solid var(--mc-danger);
   background: rgba(34, 18, 22, 0.96);
@@ -360,6 +368,13 @@ canvas:focus-visible {
 
 #mc-storage-banner[hidden] {
   display: none;
+}
+
+#mc-storage-banner.error {
+  border-color: var(--mc-danger);
+  background: rgba(34, 18, 22, 0.96);
+  color: #ffb8b8;
+  font-weight: 600;
 }
 
 #mc-storage-banner-text {
@@ -398,10 +413,8 @@ canvas:focus-visible {
   z-index: 60;
 }
 
-@media (orientation: landscape) and (pointer: coarse) {
-  #mc-rotate-overlay:not(.dismissed):not([hidden]) {
-    display: flex;
-  }
+#mc-rotate-overlay.mc-rotate-active:not(.dismissed):not([hidden]) {
+  display: flex;
 }
 
 .mc-rotate-card {
@@ -492,7 +505,7 @@ canvas:focus-visible {
   border-radius: 4px;
   background: #101420;
   color: #f3f1ea;
-  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 16px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   resize: vertical;
   user-select: text;
   -webkit-user-select: text;

@@ -287,6 +287,8 @@ if(EMSCRIPTEN)
         "$<$<CONFIG:Release>:-sLZ4=1>"
     )
 else()
+    install(FILES "${CMAKE_SOURCE_DIR}/LICENSE"
+        DESTINATION .)
     if(APPLE)
         set(MANACLUB_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
         file(WRITE "${MANACLUB_INFO_PLIST}"
@@ -433,6 +435,9 @@ labrador_bundle_web(ManaClub
     HAS_PRELOAD_DATA
     EXTRA_FILES
         ${MANACLUB_WEB_EXTRA_FILES}
+    EXTRA_LICENCES
+        "ManaClub=${CMAKE_SOURCE_DIR}/LICENSE"
+        "KaTeX_Typewriter-Regular=${CMAKE_SOURCE_DIR}/content/fonts/OFL-katex.txt"
 )
 
 if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_dist)

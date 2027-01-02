@@ -499,6 +499,7 @@ endif()
 
 labrador_bundle_web(ManaClub
     OUTPUT_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub"
+    BUNDLE_TARGET ManaClub_web_bundle
     HAS_PRELOAD_DATA
     EXTRA_FILES
         ${MANACLUB_WEB_EXTRA_FILES}
@@ -507,8 +508,8 @@ labrador_bundle_web(ManaClub
         "KaTeX_Typewriter-Regular=${CMAKE_SOURCE_DIR}/content/fonts/OFL-katex.txt"
 )
 
-if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_dist)
-    add_dependencies(ManaClub_web_dist ManaClub_stamp_sw)
+if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_bundle)
+    add_dependencies(ManaClub_web_bundle ManaClub_stamp_sw)
 endif()
 
 if(EMSCRIPTEN)
@@ -528,6 +529,8 @@ if(EMSCRIPTEN)
                 "${MANACLUB_STUDIO_DIST_DIR}/${studio_file}"
         )
     endforeach()
+    # Run AFTER ManaClub_web_bundle because bundle.mjs wipes OUTPUT_DIR before
+    # populating root player PWA files and BUILD.json.
     add_custom_target(ManaClub_stage_studio
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${MANACLUB_STUDIO_DIST_DIR}"
         ${manaclub_studio_copy_cmds}
@@ -540,11 +543,14 @@ if(EMSCRIPTEN)
         COMMENT "Staging Browser Pack Studio into ${MANACLUB_STUDIO_DIST_DIR}"
         VERBATIM
     )
+    if(TARGET ManaClub_web_bundle)
+        add_dependencies(ManaClub_stage_studio ManaClub_web_bundle)
+    endif()
     # ManaClubStudioCore is declared in root CMakeLists.txt after add_subdirectory(game),
     # so defer wiring this target dependency until the end of root configure.
     cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL
         add_dependencies ManaClub_stage_studio ManaClubStudioCore)
-    if(TARGET ManaClub_web_dist)
-        add_dependencies(ManaClub_web_dist ManaClub_stage_studio)
-    endif()
+    add_custom_target(ManaClub_web_dist
+        DEPENDS ManaClub_stage_studio
+    )
 endif()

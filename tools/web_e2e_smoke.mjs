@@ -1566,7 +1566,7 @@ async function dispatchMouseTap(cdp, x, y, timeoutMs) {
     button: 'left',
     clickCount: 1,
   }, timeoutMs);
-  await delay(50);
+  await waitFrames(cdp, 2, timeoutMs);
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     x,
@@ -1574,6 +1574,7 @@ async function dispatchMouseTap(cdp, x, y, timeoutMs) {
     button: 'left',
     clickCount: 1,
   }, timeoutMs);
+  await waitFrames(cdp, 1, timeoutMs);
 }
 
 async function dispatchKeyTap(cdp, keySpec, timeoutMs) {
@@ -1595,6 +1596,63 @@ async function dispatchKeyTap(cdp, keySpec, timeoutMs) {
     ...base,
     ...(keySpec.modifiers ? { modifiers: keySpec.modifiers } : {}),
   }, timeoutMs);
+}
+
+async function dismissOverworldBeatSheet(cdp, expectedBeatId, saveKey, stepDeadline, remainingMs) {
+  await waitFrames(cdp, 3, remainingMs());
+  const sendFrameSyncedEscape = async () => {
+    await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => { document.getElementById('canvas')?.focus(); return true; })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    );
+    const escBase = {
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...escBase }, remainingMs());
+    await waitFrames(cdp, 2, remainingMs());
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...escBase }, remainingMs());
+    await waitFrames(cdp, 2, remainingMs());
+  };
+
+  await sendFrameSyncedEscape();
+
+  if (!expectedBeatId || !saveKey || !saveKey.endsWith('/save_demo.json')) {
+    return;
+  }
+
+  const checkSeen = (deadline) =>
+    waitForIdbfsPredicate(
+      cdp,
+      (s) => {
+        const parsed = parseJsonSafe(s.jsonByKey[saveKey]);
+        return Array.isArray(parsed?.seen_beat_ids) && parsed.seen_beat_ids.includes(expectedBeatId);
+      },
+      deadline,
+      remainingMs
+    );
+
+  const firstDeadline = Math.min(stepDeadline, Date.now() + 3000);
+  let seenPoll = await checkSeen(firstDeadline);
+  if (!seenPoll.matched) {
+    await sendFrameSyncedEscape();
+    seenPoll = await checkSeen(Math.max(stepDeadline, Date.now() + 3000));
+  }
+  if (!seenPoll.matched) {
+    const parsed = parseJsonSafe(seenPoll.state?.jsonByKey?.[saveKey]);
+    const seenList = Array.isArray(parsed?.seen_beat_ids)
+      ? parsed.seen_beat_ids.join(', ')
+      : 'none';
+    throw new Error(
+      `Beat sheet "${expectedBeatId}" was not dismissed after two frame-synced Escape taps (seen_beat_ids=[${seenList}])`
+    );
+  }
 }
 
 async function dispatchTouchDrag(cdp, start, end, steps, timeoutMs) {
@@ -2277,11 +2335,9 @@ async function runFullE2eChecks({
     }
     saveKey = savePoll.state.keys.find((k) => /\/save_[^/]+\.json$/.test(k)) || '';
 
-    // Wait out the 0.15s ClubOverworldState fade-in, dismiss any auto-triggered
-    // Clubhouse Beat Sheet (e.g. Demo Pack 3.0 beat_hub_welcome), then cycle to club 0.
-    await delay(280);
-    await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
-    await delay(180);
+    // Wait out ClubOverworldState activation/fade-in, reliably dismiss any
+    // auto-triggered Clubhouse Beat Sheet (beat_hub_welcome), then cycle to club 0.
+    await dismissOverworldBeatSheet(cdp, 'beat_hub_welcome', saveKey, stepBudget(6000), remainingMs);
     const preClubPng = await capturePng(cdp, remainingMs());
     const nextClubPt = metrics.logicalToCss(
       OVERWORLD_HUD_NEXT_BTN.x + OVERWORLD_HUD_NEXT_BTN.w * 0.5,
@@ -2297,11 +2353,9 @@ async function runFullE2eChecks({
       );
     }
 
-    // Wait out fade-in, dismiss any auto-triggered club beat sheet (e.g.
-    // beat_founders_banner), tap member_slots[0] tile (2,3), and wait for dialogue.
-    await delay(300);
-    await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
-    await delay(180);
+    // Wait out fade-in, reliably dismiss any auto-triggered club beat sheet
+    // (beat_founders_banner), tap member_slots[0] tile (2,3), and wait for dialogue.
+    await dismissOverworldBeatSheet(cdp, 'beat_founders_banner', saveKey, stepBudget(6000), remainingMs);
     const preDialoguePng = await capturePng(cdp, remainingMs());
     const npcTilePt = metrics.logicalToCss(
       OVERWORLD_FIRST_MEMBER_TILE.x + OVERWORLD_FIRST_MEMBER_TILE.w * 0.5,

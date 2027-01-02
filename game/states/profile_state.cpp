@@ -4,6 +4,7 @@
 #include "engine/input/keyboard.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "game/states/replay_state.h"
 #include "world/achievements.h"
 #include "world/campaign.h"
 
@@ -47,7 +48,8 @@ namespace
 	const labrador::RectangleF style_action_btn(114.0f, 173.0f, 154.0f, 21.0f);
 	const labrador::RectangleF style_list_panel(12.0f, 204.0f, 264.0f, 204.0f);
 
-	const labrador::RectangleF back_btn(12.0f, 456.0f, 264.0f, 42.0f);
+	const labrador::RectangleF back_btn(12.0f, 456.0f, 128.0f, 42.0f);
+	const labrador::RectangleF replays_btn(148.0f, 456.0f, 128.0f, 42.0f);
 	const labrador::RectangleF inspector_rem_btn(174.0f, 10.0f, 102.0f, 20.0f);
 
 	labrador::RectangleF ach_card_rect(std::size_t slot) noexcept
@@ -830,6 +832,11 @@ std::string ProfileState::describe_focus() const
 		{
 			return "Next page";
 		}
+		const std::size_t back_idx = has_pages ? (next_idx + 1) : (row_start_idx + visible);
+		if (this->focus_index_ == back_idx + 1)
+		{
+			return "Replays";
+		}
 		return "Back";
 	}
 
@@ -842,6 +849,11 @@ std::string ProfileState::describe_focus() const
 	if (has_pages && this->focus_index_ == 4)
 	{
 		return "Next page";
+	}
+	const std::size_t back_idx = has_pages ? 5 : 3;
+	if (this->focus_index_ == back_idx + 1)
+	{
+		return "Replays";
 	}
 	return "Back";
 }
@@ -1056,7 +1068,8 @@ void ProfileState::update(float dt)
 		const std::size_t prev_idx = row_start_idx + visible;
 		const std::size_t next_idx = prev_idx + 1;
 		const std::size_t back_idx = has_pages ? (next_idx + 1) : (row_start_idx + visible);
-		const std::size_t item_count = back_idx + 1;
+		const std::size_t replays_idx = back_idx + 1;
+		const std::size_t item_count = replays_idx + 1;
 		if (this->focus_index_ >= item_count)
 		{
 			this->focus_index_ = back_idx;
@@ -1196,6 +1209,12 @@ void ProfileState::update(float dt)
 			{
 				this->step_style_page(1);
 			}
+			else if (this->focus_index_ == replays_idx)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->push(std::make_unique<ReplayState>(this->session_));
+			}
 			else
 			{
 				this->session_->stop_rumble();
@@ -1207,6 +1226,13 @@ void ProfileState::update(float dt)
 
 		if (!tap_rel)
 		{
+			return;
+		}
+		if (contains(offset_rect_y(replays_btn, eh), tap_pos))
+		{
+			this->session_->stop_rumble();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ReplayState>(this->session_));
 			return;
 		}
 		if (contains(offset_rect_y(back_btn, eh), tap_pos))
@@ -1300,7 +1326,8 @@ void ProfileState::update(float dt)
 	const std::size_t prev_idx = 3;
 	const std::size_t next_idx = 4;
 	const std::size_t back_idx = has_pages ? 5 : 3;
-	const std::size_t item_count = back_idx + 1;
+	const std::size_t replays_idx = back_idx + 1;
+	const std::size_t item_count = replays_idx + 1;
 	if (this->focus_index_ >= item_count)
 	{
 		this->focus_index_ = back_idx;
@@ -1369,6 +1396,12 @@ void ProfileState::update(float dt)
 		{
 			this->step_ach_page(1);
 		}
+		else if (this->focus_index_ == replays_idx)
+		{
+			this->session_->stop_rumble();
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->context()->push(std::make_unique<ReplayState>(this->session_));
+		}
 		else
 		{
 			this->session_->stop_rumble();
@@ -1380,6 +1413,13 @@ void ProfileState::update(float dt)
 
 	if (!tap_rel)
 	{
+		return;
+	}
+	if (contains(offset_rect_y(replays_btn, eh), tap_pos))
+	{
+		this->session_->stop_rumble();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->context()->push(std::make_unique<ReplayState>(this->session_));
 		return;
 	}
 	if (contains(offset_rect_y(back_btn, eh), tap_pos))
@@ -2007,6 +2047,8 @@ void ProfileState::draw(labrador::Renderer& renderer) const
 	}
 
 	draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "BACK", pal);
+	draw_button(list, resources, mono_font, offset_rect_y(replays_btn, eh), "REPLAYS", pal, true,
+				false, true);
 
 	if (this->session_->last_ui_input().show_focus_ring() && !this->inspected_card_id_.has_value())
 	{
@@ -2058,9 +2100,13 @@ void ProfileState::draw(labrador::Renderer& renderer) const
 			{
 				target = offset_rect_y(ach_next_btn, eh);
 			}
-			else if (this->focus_index_ >= back_idx)
+			else if (this->focus_index_ == back_idx)
 			{
 				target = offset_rect_y(back_btn, eh);
+			}
+			else if (this->focus_index_ > back_idx)
+			{
+				target = offset_rect_y(replays_btn, eh);
 			}
 		}
 		else if (this->active_tab_ == Tab::stats)
@@ -2075,9 +2121,13 @@ void ProfileState::draw(labrador::Renderer& renderer) const
 			{
 				target = badge_next_btn;
 			}
-			else if (this->focus_index_ >= back_idx)
+			else if (this->focus_index_ == back_idx)
 			{
 				target = offset_rect_y(back_btn, eh);
+			}
+			else if (this->focus_index_ > back_idx)
+			{
+				target = offset_rect_y(replays_btn, eh);
 			}
 		}
 		else
@@ -2092,9 +2142,13 @@ void ProfileState::draw(labrador::Renderer& renderer) const
 			{
 				target = offset_rect_y(ach_next_btn, eh);
 			}
-			else if (this->focus_index_ >= back_idx)
+			else if (this->focus_index_ == back_idx)
 			{
 				target = offset_rect_y(back_btn, eh);
+			}
+			else if (this->focus_index_ > back_idx)
+			{
+				target = offset_rect_y(replays_btn, eh);
 			}
 		}
 		const float focus_pulse = save.reduce_motion ? 0.0f : this->anim_time_;

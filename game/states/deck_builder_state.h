@@ -116,6 +116,7 @@ private:
 
 	void open_inspector(const std::string& card_id);
 	void close_inspector();
+	void set_inspector_showing_back(bool show_back);
 	void craft_inspected_card();
 	void request_salvage_inspected_card();
 	void execute_salvage_card();
@@ -225,6 +226,7 @@ private:
 	std::vector<RenameKey> rename_keys_;
 
 	std::optional<std::string> inspected_card_id_;
+	bool inspected_showing_back_ = false;
 	std::string inspected_wrapped_rules_;
 	std::string inspected_wrapped_flavor_;
 	int inspector_action_focus_ = 2; // 0 = CRAFT, 1 = SALVAGE, 2 = CLOSE

@@ -95,6 +95,62 @@ namespace
 			wrapped_rules, wrapped_flavor, nullptr, nullptr, true, camera_scale, view_height);
 	}
 
+	struct GalleryFlipPill
+	{
+		labrador::RectangleF full;
+		labrador::RectangleF front_btn;
+		labrador::RectangleF back_btn;
+	};
+
+	bool is_gallery_multi_face(const rules::CardDef& card) noexcept
+	{
+		return card.multi_face_kind != rules::MultiFaceKind::none && card.back_face.has_value();
+	}
+
+	GalleryFlipPill gallery_flip_pill(float view_height) noexcept
+	{
+		const float frame_y =
+			76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+		const float x = 174.0f;
+		const float y = frame_y + 42.0f;
+		return GalleryFlipPill{
+			labrador::RectangleF(x, y, 82.0f, 18.0f),
+			labrador::RectangleF(x, y, 41.0f, 18.0f),
+			labrador::RectangleF(x + 41.0f, y, 41.0f, 18.0f),
+		};
+	}
+
+	void draw_gallery_flip_pill(labrador::DrawList& list,
+								const labrador::RenderResources& resources,
+								labrador::FontHandle font, const GalleryFlipPill& pill,
+								bool showing_back, const PaletteColours& pal)
+	{
+		draw_panel(list, pill.full, pal.border, pal.bg, 1.5f);
+		const labrador::Colour active_fill = pal.accent;
+		const labrador::Colour active_ink = contrasting_ink(active_fill);
+		if (!showing_back)
+		{
+			list.draw_rect(labrador::RectangleF(pill.front_btn.x + 1.0f, pill.front_btn.y + 1.0f,
+												pill.front_btn.width - 1.0f,
+												pill.front_btn.height - 2.0f),
+						   active_fill);
+		}
+		else
+		{
+			list.draw_rect(labrador::RectangleF(pill.back_btn.x, pill.back_btn.y + 1.0f,
+												pill.back_btn.width - 1.0f,
+												pill.back_btn.height - 2.0f),
+						   active_fill);
+		}
+		list.draw_rect(
+			labrador::RectangleF(pill.back_btn.x, pill.full.y + 1.0f, 1.0f, pill.full.height - 2.0f),
+			pal.border);
+		draw_centered_text(list, resources, font, pill.front_btn, "FRONT",
+						   showing_back ? pal.text_muted : active_ink);
+		draw_centered_text(list, resources, font, pill.back_btn, "BACK",
+						   showing_back ? active_ink : pal.text_muted);
+	}
+
 	const labrador::RectangleF header_panel(12.0f, 6.0f, 264.0f, 42.0f);
 	const labrador::RectangleF header_title_rect(12.0f, 9.0f, 264.0f, 18.0f);
 	const labrador::RectangleF header_sub_rect(18.0f, 29.0f, 252.0f, 13.0f);
@@ -749,6 +805,7 @@ void CardGalleryState::update_cached_card_text()
 		this->current_is_land_ = false;
 		this->current_owned_count_ = 0;
 		this->current_card_id_.clear();
+		this->showing_back_face_ = false;
 		this->wrapped_rules_.clear();
 		this->wrapped_flavor_.clear();
 		GalleryRuntimeState& rt = runtime_state(this);
@@ -759,14 +816,22 @@ void CardGalleryState::update_cached_card_text()
 	const rules::CardDef& card = pack.cards[card_idx];
 	const bool card_changed = (card.id != this->current_card_id_);
 	this->current_card_id_ = card.id;
+	if (card_changed || !is_gallery_multi_face(card))
+	{
+		this->showing_back_face_ = false;
+	}
+	const rules::CardDef display_card =
+		(this->showing_back_face_ && is_gallery_multi_face(card))
+			? rules::make_face_card_def(card, *card.back_face)
+			: card;
 
 	const labrador::RenderResources* resources = this->session_->app->render_resources();
 	this->wrapped_rules_ =
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font),
-					   card.rules_text, 218.0f, this->camera_.scale);
+					   display_card.rules_text, 218.0f, this->camera_.scale);
 	this->wrapped_flavor_ =
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->small_font),
-					   card.flavor_text, 218.0f, this->camera_.scale);
+					   display_card.flavor_text, 218.0f, this->camera_.scale);
 	{
 		GalleryRuntimeState& rt = runtime_state(this);
 		if (card_changed)
@@ -777,7 +842,7 @@ void CardGalleryState::update_cached_card_text()
 		else
 		{
 			const float max_scroll = compute_gallery_inspector_max_scroll(
-				*this->session_, &card, this->wrapped_rules_, this->wrapped_flavor_,
+				*this->session_, &display_card, this->wrapped_rules_, this->wrapped_flavor_,
 				this->camera_.scale, this->view_height_);
 			rt.inspector_scroll = std::clamp(rt.inspector_scroll, 0.0f, max_scroll);
 		}
@@ -827,6 +892,31 @@ void CardGalleryState::show_toast(std::string text, float duration)
 	{
 		this->session_->announce_accessibility(this->toast_text_, false);
 	}
+}
+
+void CardGalleryState::set_showing_back_face(bool show_back)
+{
+	if (this->filtered_indices_.empty() || this->filtered_pos_ >= this->filtered_indices_.size())
+	{
+		return;
+	}
+	const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+	if (card_idx >= this->session_->pack.cards.size())
+	{
+		return;
+	}
+	const rules::CardDef& card = this->session_->pack.cards[card_idx];
+	if (!is_gallery_multi_face(card) || this->showing_back_face_ == show_back)
+	{
+		return;
+	}
+	this->showing_back_face_ = show_back;
+	this->update_cached_card_text();
+	const rules::CardDef display_card =
+		show_back ? rules::make_face_card_def(card, *card.back_face) : card;
+	this->session_->audio.play_sfx(SfxId::card_flip, 0.75f);
+	this->session_->announce_accessibility(
+		(show_back ? "Back face: " : "Front face: ") + display_card.name, false);
 }
 
 void CardGalleryState::craft_current_card()
@@ -1602,6 +1692,17 @@ void CardGalleryState::update(float dt)
 			this->request_salvage_current_card();
 			return;
 		}
+		else if (!this->filtered_indices_.empty() &&
+				 this->filtered_pos_ < this->filtered_indices_.size() &&
+				 this->filtered_indices_[this->filtered_pos_] < this->session_->pack.cards.size() &&
+				 is_gallery_multi_face(
+					 this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]]) &&
+				 contains(gallery_flip_pill(this->view_height_).full, tap_pos))
+		{
+			const GalleryFlipPill pill = gallery_flip_pill(this->view_height_);
+			this->set_showing_back_face(contains(pill.back_btn, tap_pos));
+			return;
+		}
 		else if (!swallow_card_tap && !this->filtered_indices_.empty() &&
 				 contains(offset_rect_y(card_frame_rect, mid_eh), tap_pos))
 		{
@@ -1889,14 +1990,24 @@ void CardGalleryState::draw(labrador::Renderer& renderer) const
 	{
 		const rules::CardDef& card =
 			this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
+		const bool multi_face = is_gallery_multi_face(card);
+		const bool showing_back = multi_face && this->showing_back_face_;
+		const rules::CardDef display_card =
+			showing_back ? rules::make_face_card_def(card, *card.back_face) : card;
 		const bool foiled = world::is_card_foiled(this->session_->save, card.id);
 		const GalleryRuntimeState* rt = find_runtime_state(this);
 		const float inspector_scroll = (rt != nullptr) ? rt->inspector_scroll : 0.0f;
 		draw_card_inspector_overlay(
-			list, resources, title_font, mono_font, small_font, card, nullptr, this->wrapped_rules_,
-			this->wrapped_flavor_, palette, false, "Tap card sides to browse",
-			&this->session_->assets, {}, nullptr, nullptr, {}, this->view_height_, inspector_scroll,
-			true, foiled, this->focus_pulse_, reduce_motion, this->foil_tilt_);
+			list, resources, title_font, mono_font, small_font, display_card, nullptr,
+			this->wrapped_rules_, this->wrapped_flavor_, palette, false,
+			"Tap card sides to browse", &this->session_->assets, {}, nullptr, nullptr, {},
+			this->view_height_, inspector_scroll, true, foiled, this->focus_pulse_, reduce_motion,
+			this->foil_tilt_);
+		if (multi_face)
+		{
+			draw_gallery_flip_pill(list, resources, small_font,
+								   gallery_flip_pill(this->view_height_), showing_back, palette);
+		}
 
 		// Prominent owned status badge pill + quick CRAFT / SALVAGE bar.
 		if (this->current_is_land_)

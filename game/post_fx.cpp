@@ -47,16 +47,160 @@ namespace
 			   contains_icase(msg, "device_lost") || contains_icase(msg, "device removed") ||
 			   contains_icase(msg, "HRESULT 887A0005") || contains_icase(msg, "HRESULT 887A0007");
 	}
+
+	float clamp01_finite(float v, float fallback = 0.0f) noexcept
+	{
+		return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : fallback;
+	}
+
+	float clamp_range_finite(float v, float lo, float hi, float fallback) noexcept
+	{
+		return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+	}
+
+	MoodParams sanitize_mood(const MoodParams& mood)
+	{
+		MoodParams out = mood;
+		out.strength = clamp01_finite(mood.strength, 0.0f);
+		out.quantize_levels = (mood.quantize_levels >= 2) ? std::min(mood.quantize_levels, 64) : 0;
+		out.dither_strength = clamp01_finite(mood.dither_strength, 0.0f);
+		out.contrast = clamp_range_finite(mood.contrast, 0.25f, 2.5f, 1.0f);
+		out.saturation = clamp_range_finite(mood.saturation, 0.0f, 2.5f, 1.0f);
+		for (std::size_t i = 0; i < 3; ++i)
+		{
+			out.shadow[i] = clamp01_finite(mood.shadow[i], 0.0f);
+			out.mid_dark[i] = clamp01_finite(mood.mid_dark[i], 0.25f);
+			out.mid_light[i] = clamp01_finite(mood.mid_light[i], 0.65f);
+			out.highlight[i] = clamp01_finite(mood.highlight[i], 1.0f);
+		}
+		out.accent_preserve = clamp01_finite(mood.accent_preserve, 0.65f);
+		return out;
+	}
 } // namespace
+
+const std::array<MoodParams, 6>& builtin_mood_presets() noexcept
+{
+	static const std::array<MoodParams, 6> presets = {{
+		MoodParams{
+			.id = "neutral",
+			.name = "Neutral",
+			.strength = 0.0f,
+			.quantize_levels = 0,
+			.dither_strength = 0.0f,
+			.contrast = 1.0f,
+			.saturation = 1.0f,
+			.shadow = {0.04f, 0.04f, 0.06f},
+			.mid_dark = {0.25f, 0.24f, 0.30f},
+			.mid_light = {0.62f, 0.60f, 0.66f},
+			.highlight = {0.96f, 0.95f, 0.94f},
+			.accent_preserve = 0.65f,
+		},
+		MoodParams{
+			.id = "dusk_warm",
+			.name = "Dusk Warm",
+			.strength = 0.35f,
+			.quantize_levels = 0,
+			.dither_strength = 0.0f,
+			.contrast = 1.05f,
+			.saturation = 1.06f,
+			.shadow = {0.11f, 0.06f, 0.14f},
+			.mid_dark = {0.39f, 0.22f, 0.26f},
+			.mid_light = {0.82f, 0.56f, 0.38f},
+			.highlight = {1.00f, 0.92f, 0.76f},
+			.accent_preserve = 0.72f,
+		},
+		MoodParams{
+			.id = "crimson_tension",
+			.name = "Crimson Tension",
+			.strength = 0.38f,
+			.quantize_levels = 0,
+			.dither_strength = 0.0f,
+			.contrast = 1.12f,
+			.saturation = 0.92f,
+			.shadow = {0.09f, 0.02f, 0.05f},
+			.mid_dark = {0.38f, 0.09f, 0.14f},
+			.mid_light = {0.74f, 0.30f, 0.32f},
+			.highlight = {0.99f, 0.84f, 0.82f},
+			.accent_preserve = 0.75f,
+		},
+		MoodParams{
+			.id = "astral_spire",
+			.name = "Astral Spire",
+			.strength = 0.40f,
+			.quantize_levels = 0,
+			.dither_strength = 0.0f,
+			.contrast = 1.08f,
+			.saturation = 1.02f,
+			.shadow = {0.05f, 0.06f, 0.16f},
+			.mid_dark = {0.17f, 0.22f, 0.44f},
+			.mid_light = {0.42f, 0.62f, 0.82f},
+			.highlight = {0.88f, 0.95f, 1.00f},
+			.accent_preserve = 0.70f,
+		},
+		MoodParams{
+			.id = "pocket_green",
+			.name = "Pocket Green",
+			.strength = 0.85f,
+			.quantize_levels = 4,
+			.dither_strength = 0.35f,
+			.contrast = 1.14f,
+			.saturation = 0.15f,
+			.shadow = {0.06f, 0.18f, 0.06f},
+			.mid_dark = {0.19f, 0.38f, 0.19f},
+			.mid_light = {0.55f, 0.67f, 0.06f},
+			.highlight = {0.61f, 0.74f, 0.06f},
+			.accent_preserve = 0.25f,
+		},
+		MoodParams{
+			.id = "midnight_noir",
+			.name = "Midnight Noir",
+			.strength = 0.65f,
+			.quantize_levels = 8,
+			.dither_strength = 0.20f,
+			.contrast = 1.22f,
+			.saturation = 0.25f,
+			.shadow = {0.03f, 0.04f, 0.07f},
+			.mid_dark = {0.17f, 0.20f, 0.26f},
+			.mid_light = {0.56f, 0.60f, 0.68f},
+			.highlight = {0.94f, 0.94f, 0.90f},
+			.accent_preserve = 0.80f,
+		},
+	}};
+	return presets;
+}
+
+MoodParams resolve_mood_params(const world::PackData* pack, std::string_view mood_id,
+							   bool high_contrast)
+{
+	const auto& presets = builtin_mood_presets();
+	if (high_contrast || mood_id.empty() || mood_id == "neutral")
+	{
+		return presets[0];
+	}
+	// Wave-1 integration hook: check pack->palette.moods once world/pack.h merges
+	// MoodThemeDef and PaletteInfo::moods:
+	//   if (pack != nullptr) { for (const auto& m : pack->palette.moods) { ... } }
+	(void)pack;
+	for (const MoodParams& preset : presets)
+	{
+		if (preset.id == mood_id)
+		{
+			return preset;
+		}
+	}
+	return presets[0];
+}
 
 void PostFxController::reset() noexcept
 {
 	this->lcd_material_ = {};
 	this->lcd_attempted_ = false;
 	this->has_synced_ = false;
+	this->last_mood_active_ = false;
 	this->requested_filter_ = world::DisplayFilter::off;
 	this->active_filter_ = world::DisplayFilter::off;
 	this->active_crt_.reset();
+	this->last_mood_ = {};
 	this->last_viewport_ = labrador::Viewport();
 	this->last_bb_size_ = {0.0f, 0.0f};
 	this->last_effective_scale_ = 1.0f;
@@ -119,7 +263,8 @@ bool PostFxController::ensure_lcd_material(labrador::Renderer& renderer)
 }
 
 void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter filter,
-							const PortraitView& view, const labrador::Vector2F& back_buffer_size)
+							const PortraitView& view, const labrador::Vector2F& back_buffer_size,
+							const MoodParams& mood)
 {
 	if (renderer == nullptr)
 	{
@@ -139,15 +284,24 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 		(std::isfinite(view.effective_scale) && view.effective_scale > 0.0f) ? view.effective_scale
 																			 : fallback_scale;
 
-	const bool lcd_allowed = (filter == world::DisplayFilter::lcd) &&
-							 !(this->lcd_attempted_ && !this->lcd_material_.valid());
-	const world::DisplayFilter expected_active = lcd_allowed ? world::DisplayFilter::lcd
-												 : (filter == world::DisplayFilter::crt)
-													 ? world::DisplayFilter::crt
-													 : world::DisplayFilter::off;
+	const MoodParams clean_mood = sanitize_mood(mood);
+	const bool mood_requested = clean_mood.active();
+	const bool using_lcd_material = (filter == world::DisplayFilter::lcd) ||
+									(filter == world::DisplayFilter::off && mood_requested);
+	const bool lcd_allowed =
+		using_lcd_material && !(this->lcd_attempted_ && !this->lcd_material_.valid());
+	const world::DisplayFilter expected_active =
+		(filter == world::DisplayFilter::lcd && lcd_allowed) ? world::DisplayFilter::lcd
+		: (filter == world::DisplayFilter::crt)				 ? world::DisplayFilter::crt
+															 : world::DisplayFilter::off;
+	const bool expected_mood_active =
+		mood_requested && (filter != world::DisplayFilter::crt) && lcd_allowed;
+
+	const bool mood_changed = expected_mood_active != this->last_mood_active_ ||
+							  (expected_mood_active && clean_mood != this->last_mood_);
 
 	const bool changed = !this->has_synced_ || filter != this->requested_filter_ ||
-						 expected_active != this->active_filter_ ||
+						 expected_active != this->active_filter_ || mood_changed ||
 						 view.viewport.x != this->last_viewport_.x ||
 						 view.viewport.y != this->last_viewport_.y ||
 						 view.viewport.width != this->last_viewport_.width ||
@@ -165,13 +319,15 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 	const float vp_w = view.viewport.width;
 	const float vp_h = view.viewport.height;
 
-	auto commit_cache =
-		[&](world::DisplayFilter active, std::optional<labrador::CrtSettings> crt) noexcept
+	auto commit_cache = [&](world::DisplayFilter active, std::optional<labrador::CrtSettings> crt,
+							bool mood_is_active) noexcept
 	{
 		this->has_synced_ = true;
+		this->last_mood_active_ = mood_is_active;
 		this->requested_filter_ = filter;
 		this->active_filter_ = active;
 		this->active_crt_ = crt;
+		this->last_mood_ = mood_is_active ? clean_mood : MoodParams{};
 		this->last_viewport_ = view.viewport;
 		this->last_bb_size_ = back_buffer_size;
 		this->last_effective_scale_ = effective_scale;
@@ -181,6 +337,7 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 	{
 		// Renderer state may have changed partially; force retry on next sync().
 		this->has_synced_ = false;
+		this->last_mood_active_ = false;
 		this->active_crt_.reset();
 		this->active_filter_ = world::DisplayFilter::off;
 		return err != nullptr && is_transient_context_error(err->what());
@@ -208,17 +365,40 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 		}
 	};
 
-	if (filter == world::DisplayFilter::lcd)
+	if (using_lcd_material)
 	{
 		if (this->ensure_lcd_material(*renderer))
 		{
 			labrador::PostValues values;
 			values.set_slot(0, vp_x, vp_y, vp_w, vp_h);
-			values.set_slot(1, std::max(1.0f, effective_scale),
-							0.55f, // grid strength
-							0.45f, // warmth
-							0.20f  // vignette
-			);
+			if (filter == world::DisplayFilter::lcd)
+			{
+				values.set_slot(1, std::max(1.0f, effective_scale),
+								0.55f, // grid strength
+								0.45f, // warmth
+								0.20f  // vignette
+				);
+			}
+			else
+			{
+				// DisplayFilter::off + mood active: disable all LCD terms.
+				values.set_slot(1, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+			if (mood_requested)
+			{
+				values.set_slot(2, clean_mood.strength,
+								static_cast<float>(clean_mood.quantize_levels), clean_mood.contrast,
+								clean_mood.saturation);
+				values.set_slot(3, clean_mood.shadow[0], clean_mood.shadow[1], clean_mood.shadow[2],
+								0.0f);
+				values.set_slot(4, clean_mood.mid_dark[0], clean_mood.mid_dark[1],
+								clean_mood.mid_dark[2], 0.0f);
+				values.set_slot(5, clean_mood.mid_light[0], clean_mood.mid_light[1],
+								clean_mood.mid_light[2], 0.0f);
+				values.set_slot(6, clean_mood.highlight[0], clean_mood.highlight[1],
+								clean_mood.highlight[2], clean_mood.dither_strength);
+				values.set_slot(7, clean_mood.accent_preserve, 0.0f, 0.0f, 0.0f);
+			}
 			try
 			{
 				renderer->set_post_material(this->lcd_material_);
@@ -237,7 +417,9 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 				(void)handle_renderer_error(nullptr);
 				throw;
 			}
-			commit_cache(world::DisplayFilter::lcd, std::nullopt);
+			commit_cache(filter == world::DisplayFilter::lcd ? world::DisplayFilter::lcd
+															 : world::DisplayFilter::off,
+						 std::nullopt, mood_requested);
 			return;
 		}
 		// Fallback cleanly if null backend or material unavailable.
@@ -245,7 +427,7 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 		{
 			return;
 		}
-		commit_cache(world::DisplayFilter::off, std::nullopt);
+		commit_cache(world::DisplayFilter::off, std::nullopt, false);
 		return;
 	}
 
@@ -291,7 +473,7 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 			(void)handle_renderer_error(nullptr);
 			throw;
 		}
-		commit_cache(world::DisplayFilter::crt, crt);
+		commit_cache(world::DisplayFilter::crt, crt, false);
 		return;
 	}
 
@@ -299,7 +481,7 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 	{
 		return;
 	}
-	commit_cache(world::DisplayFilter::off, std::nullopt);
+	commit_cache(world::DisplayFilter::off, std::nullopt, false);
 }
 
 bool PostFxController::needs_retry(world::DisplayFilter requested) const noexcept

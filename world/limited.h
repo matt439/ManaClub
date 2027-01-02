@@ -60,6 +60,15 @@ struct LimitedMatchup
 	bool won = false;
 };
 
+struct DraftSeatMemory
+{
+	std::array<float, rules::mana_color_count> signal_weights{};
+	std::array<float, rules::mana_color_count> picked_weights{};
+	int primary_color = -1;
+	int secondary_color = -1;
+	int picks_made = 0;
+};
+
 struct LimitedRunState
 {
 	LimitedFormat format = LimitedFormat::sealed;
@@ -72,6 +81,7 @@ struct LimitedRunState
 	int pick_index = 0;
 	std::array<std::vector<std::string>, limited_seat_count> seat_pools;
 	std::array<std::vector<std::string>, limited_seat_count> current_packs;
+	std::array<DraftSeatMemory, limited_seat_count> seat_memories{};
 
 	// Built limited deck (pool cards + unlimited basic lands).
 	std::vector<DeckEntry> player_deck;
@@ -102,9 +112,11 @@ std::vector<std::string> generate_sealed_pool(const PackData& pack, std::uint64_
 											  std::string_view cube_id = {});
 
 // Color-aware AI drafter balancing card power, rarity, color commitment,
-// open pack color signals, mana curve, creature ratio, and synergy.
+// upstream open-color signals (via optional DraftSeatMemory), lane cutting
+// in Packs 2-3, mana curve, creature ratio, removal, and synergy.
 std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::string>& current_pack,
-								 const std::vector<std::string>& seat_pool, std::uint64_t seed);
+								 const std::vector<std::string>& seat_pool, std::uint64_t seed,
+								 const DraftSeatMemory* memory = nullptr);
 
 // Builds the best 2-color Limited deck from `pool`, adding basic lands
 // matching mana-curve color pips up to pack.min_deck_size.

@@ -38,9 +38,9 @@ namespace
 		return slot;
 	}
 
-	std::optional<PendingSpireDuel>& pending_spire_duel_slot()
+	std::optional<SpireDuelLaunchConfig>& pending_spire_duel_slot()
 	{
-		static std::optional<PendingSpireDuel> slot;
+		static std::optional<SpireDuelLaunchConfig> slot;
 		return slot;
 	}
 
@@ -1418,7 +1418,7 @@ std::unique_ptr<DuelState> DuelState::create_what_if(std::shared_ptr<GameSession
 	return state;
 }
 
-void DuelState::set_pending_spire_duel(PendingSpireDuel pending)
+void DuelState::set_pending_spire_duel(SpireDuelLaunchConfig pending)
 {
 	pending_spire_duel_slot() = std::move(pending);
 }
@@ -1428,7 +1428,7 @@ bool DuelState::has_pending_spire_duel() noexcept
 	return pending_spire_duel_slot().has_value();
 }
 
-std::optional<PendingSpireDuel> DuelState::consume_pending_spire_duel()
+std::optional<SpireDuelLaunchConfig> DuelState::consume_pending_spire_duel()
 {
 	auto out = std::move(pending_spire_duel_slot());
 	pending_spire_duel_slot().reset();
@@ -1436,7 +1436,7 @@ std::optional<PendingSpireDuel> DuelState::consume_pending_spire_duel()
 }
 
 std::unique_ptr<DuelState> DuelState::create_spire(std::shared_ptr<GameSession> session,
-												   PendingSpireDuel pending,
+												   SpireDuelLaunchConfig pending,
 												   MatchCompleteCallback on_complete)
 {
 	(void)require_pack(session);
@@ -5677,6 +5677,10 @@ void DuelState::check_match_finished()
 		pending_spire_result_slot() = PendingSpireResult{
 			this->spire_encounter_id_, outcome > 0, this->match_.is_draw,
 			std::max(0, this->match_.players[this->human_seat_idx()].life)};
+		if (this->on_complete_)
+		{
+			this->last_reward_ = this->on_complete_(outcome);
+		}
 	}
 	this->record_completed_replay();
 	const bool puzzle_was_already_solved =
@@ -15021,7 +15025,17 @@ void DuelState::update_adaptive_bgm_intensity() noexcept
 	for (const rules::Permanent& perm : this->match_.battlefield)
 	{
 		const rules::CardDef* def = this->catalog_.find(perm.card_id);
-		if (def == nullptr || def->type != rules::CardType::creature)
+		if (def == nullptr)
+		{
+			continue;
+		}
+		const rules::CardDef eff_def =
+			(perm.transformed && def->back_face.has_value())
+				? rules::effective_card_def(perm, this->catalog_)
+				: rules::CardDef{};
+		const rules::CardDef& active_def =
+			(perm.transformed && def->back_face.has_value()) ? eff_def : *def;
+		if (active_def.type != rules::CardType::creature)
 		{
 			continue;
 		}

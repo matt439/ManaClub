@@ -54,7 +54,7 @@ struct PendingWhatIfMatch
 	std::string return_replay_id;
 };
 
-struct PendingSpireDuel
+struct SpireDuelLaunchConfig
 {
 	std::string spire_encounter_id;
 	std::string spire_mood_id;
@@ -206,11 +206,11 @@ public:
 	static std::unique_ptr<DuelState> create_what_if(std::shared_ptr<GameSession> session,
 													 PendingWhatIfMatch pending);
 
-	static void set_pending_spire_duel(PendingSpireDuel pending);
+	static void set_pending_spire_duel(SpireDuelLaunchConfig pending);
 	static bool has_pending_spire_duel() noexcept;
-	static std::optional<PendingSpireDuel> consume_pending_spire_duel();
+	static std::optional<SpireDuelLaunchConfig> consume_pending_spire_duel();
 	static std::unique_ptr<DuelState> create_spire(std::shared_ptr<GameSession> session,
-												   PendingSpireDuel pending,
+												   SpireDuelLaunchConfig pending,
 												   MatchCompleteCallback on_complete = {});
 	static std::optional<PendingSpireResult> consume_pending_spire_result();
 

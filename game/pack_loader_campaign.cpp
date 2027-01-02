@@ -1032,49 +1032,59 @@ world::LocaleTable load_locale_table(const labrador::JsonDocument& doc,
 	};
 	root.reject_unknown_keys(allowed);
 
+	auto read_locale_map = [&](std::string_view key)
+	{
+		std::map<std::string, std::string, std::less<>> out;
+		for (auto& [k, v] : codec::read_string_string_map(root, key))
+		{
+			out.emplace(std::move(k), std::move(v));
+		}
+		return out;
+	};
+
 	world::LocaleTable table;
 	table.code = root.string_or("code", entry.code);
 	table.display_name = root.string_or("display_name", entry.display_name);
 	table.font_file = root.string_or("font_file", entry.font_file);
 	if (root.has("ui_strings"))
 	{
-		table.ui_strings = codec::read_string_string_map(root, "ui_strings");
+		table.ui_strings = read_locale_map("ui_strings");
 	}
 	if (root.has("card_names"))
 	{
-		table.card_names = codec::read_string_string_map(root, "card_names");
+		table.card_names = read_locale_map("card_names");
 	}
 	if (root.has("card_rules"))
 	{
-		table.card_rules = codec::read_string_string_map(root, "card_rules");
+		table.card_rules = read_locale_map("card_rules");
 	}
 	if (root.has("card_flavors"))
 	{
-		table.card_flavors = codec::read_string_string_map(root, "card_flavors");
+		table.card_flavors = read_locale_map("card_flavors");
 	}
 	if (root.has("club_names"))
 	{
-		table.club_names = codec::read_string_string_map(root, "club_names");
+		table.club_names = read_locale_map("club_names");
 	}
 	if (root.has("npc_names"))
 	{
-		table.npc_names = codec::read_string_string_map(root, "npc_names");
+		table.npc_names = read_locale_map("npc_names");
 	}
 	if (root.has("npc_greetings"))
 	{
-		table.npc_greetings = codec::read_string_string_map(root, "npc_greetings");
+		table.npc_greetings = read_locale_map("npc_greetings");
 	}
 	if (root.has("quest_titles"))
 	{
-		table.quest_titles = codec::read_string_string_map(root, "quest_titles");
+		table.quest_titles = read_locale_map("quest_titles");
 	}
 	if (root.has("quest_descriptions"))
 	{
-		table.quest_descriptions = codec::read_string_string_map(root, "quest_descriptions");
+		table.quest_descriptions = read_locale_map("quest_descriptions");
 	}
 	if (root.has("beat_lines"))
 	{
-		table.beat_lines = codec::read_string_string_map(root, "beat_lines");
+		table.beat_lines = read_locale_map("beat_lines");
 	}
 	return table;
 }

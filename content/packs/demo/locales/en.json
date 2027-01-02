@@ -1,0 +1,97 @@
+{
+  "code": "en",
+  "display_name": "English",
+  "ui_strings": {
+    "title.play": "Play",
+    "title.settings": "Settings",
+    "title.packs": "Packs",
+    "hub.spire": "Relic Spire",
+    "hub.puzzles": "Puzzles",
+    "hub.shop": "Shop",
+    "hub.deck": "Decks",
+    "hub.quests": "Quests",
+    "duel.pass": "Pass",
+    "duel.attack": "Attack",
+    "duel.end_turn": "End Turn",
+    "duel.concede": "Concede",
+    "duel.coach": "Coach",
+    "duel.replay": "Replay",
+    "common.back": "Back",
+    "common.confirm": "Confirm",
+    "common.cancel": "Cancel"
+  },
+  "card_names": {
+    "demo_plains": "Sunfield",
+    "demo_island": "Skypool",
+    "demo_swamp": "Duskfen",
+    "demo_mountain": "Cinderpeak",
+    "demo_forest": "Mossgrove",
+    "demo_cinder_bolt": "Cinder Bolt",
+    "demo_sun_duelist": "Sun Duelist",
+    "demo_ward_guard": "Ward Guard",
+    "v5_delve_archive": "Echoes of the Archive",
+    "v5_delve_titan": "Depths Leviathan",
+    "v5_escape_hound": "Cinder Stray",
+    "v5_escape_phoenix": "Ember Revenant",
+    "v5_convoke_march": "Lantern Procession",
+    "v5_convoke_golem": "Foundry Sentinel",
+    "v5_kicker_bolt": "Ember Volley",
+    "v5_kicker_warden": "Briarback Warden",
+    "v5_ally_soren": "Soren, Lantern Warden",
+    "v5_ally_lyra": "Lyra, Starweaver",
+    "v5_adv_scout": "Trailway Scout",
+    "v5_adv_blade": "Sunsteel Duelist",
+    "v5_dfc_lantern": "Twilight Lantern",
+    "v5_dfc_monk": "Quiet Disciple",
+    "v5_mdfc_grove": "Briarstride",
+    "v5_mdfc_spark": "Cinder Flare"
+  },
+  "card_rules": {
+    "v5_delve_archive": "Delve. Draw 2 cards, then scry 2.",
+    "v5_kicker_bolt": "Kicker 2R. Deal 2 damage to any target. If kicked, deal 3 more.",
+    "v5_convoke_march": "Convoke. Create two 1/1 Sun Militia creature tokens.",
+    "v5_escape_hound": "Haste. Escape 2R, exile 2 cards from your graveyard."
+  },
+  "card_flavors": {
+    "v5_delve_archive": "Old pages burn away to light the next line.",
+    "v5_kicker_bolt": "A single spark warns; a volley finishes the bout."
+  },
+  "club_names": {
+    "founders_hall": "Founders Hall",
+    "verdant_court": "Verdant Court",
+    "aether_spire": "Aether Spire",
+    "obsidian_vault": "Obsidian Vault",
+    "sunforge_bastion": "Sunforge Bastion",
+    "grand_citadel": "Grand Citadel"
+  },
+  "npc_names": {
+    "club_host_rowan": "Rowan",
+    "club_leader_mira": "Mira",
+    "club_leader_orrin": "Orrin",
+    "club_scholar_lyra": "Lyra",
+    "club_leader_vesper": "Vesper",
+    "club_leader_malrik": "Malrik",
+    "club_champion_aurelius": "Aurelius"
+  },
+  "npc_greetings": {
+    "club_host_rowan": "Welcome to ManaClub! Ready for a practice duel?",
+    "club_leader_mira": "You bested the hall regulars. Show me your resolve!",
+    "club_leader_orrin": "Old roots run deep. Prove your strength for the Briar Crest.",
+    "club_leader_vesper": "Only sharp minds climb this high.",
+    "club_leader_malrik": "Step into the deep vault.",
+    "club_champion_aurelius": "Let our final match echo across the Citadel!"
+  },
+  "quest_titles": {
+    "q_founders_warmup": "Founders Warmup",
+    "q_branch_spire_oath": "Oath of the Spire",
+    "q_branch_vault_pact": "Pact of the Vault"
+  },
+  "quest_descriptions": {
+    "q_branch_spire_oath": "Win a duel with Blue spells to pledge yourself to the high Spire archives.",
+    "q_branch_vault_pact": "Win a duel with Black spells to answer the Vault's sealed summons."
+  },
+  "beat_lines": {
+    "beat_hub_welcome.0": "New lanterns are lit across the hub -- and the Relic Spire opened tonight!",
+    "beat_founders_banner.0": "Every challenger signs the hall banner. Will you lead with valor or wit?"
+  }
+}

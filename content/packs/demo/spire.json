@@ -1,0 +1,496 @@
+{
+  "relics": [
+    {
+      "id": "relic_brass_lantern",
+      "name": "Brass Lantern",
+      "description": "Start each Spire duel with +3 max life and gain 1 life at upkeep.",
+      "rarity": "common",
+      "icon_key": "badge_founders",
+      "life_bonus": 3,
+      "starting_hand_bonus": 0,
+      "shop_price": 65,
+      "emblem": {
+        "id": "emb_brass_lantern",
+        "label": "Brass Lantern",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "at_upkeep",
+            "effect": {
+              "kind": "gain_life",
+              "amount": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_briar_signet",
+      "name": "Briar Signet",
+      "description": "Your creatures get +1/+0.",
+      "rarity": "uncommon",
+      "icon_key": "badge_verdant",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 85,
+      "emblem": {
+        "id": "emb_briar_signet",
+        "label": "Briar Signet",
+        "static_buffs": [
+          {
+            "scope": "friendly_creatures",
+            "power_delta": 1,
+            "toughness_delta": 0
+          }
+        ],
+        "triggers": []
+      }
+    },
+    {
+      "id": "relic_iron_aegis",
+      "name": "Iron Aegis",
+      "description": "Your creatures get +0/+1 and +2 max life.",
+      "rarity": "common",
+      "icon_key": "badge_bastion",
+      "life_bonus": 2,
+      "starting_hand_bonus": 0,
+      "shop_price": 75,
+      "emblem": {
+        "id": "emb_iron_aegis",
+        "label": "Iron Aegis",
+        "static_buffs": [
+          {
+            "scope": "friendly_creatures",
+            "power_delta": 0,
+            "toughness_delta": 1
+          }
+        ],
+        "triggers": []
+      }
+    },
+    {
+      "id": "relic_starlight_quill",
+      "name": "Starlight Quill",
+      "description": "Whenever you cast a noncreature spell, scry 1.",
+      "rarity": "uncommon",
+      "icon_key": "badge_spire",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 90,
+      "emblem": {
+        "id": "emb_starlight_quill",
+        "label": "Starlight Quill",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "when_cast_noncreature",
+            "effect": {
+              "kind": "scry",
+              "amount": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_ember_flint",
+      "name": "Ember Flint",
+      "description": "Whenever you cast a noncreature spell, deal 1 damage to any target.",
+      "rarity": "rare",
+      "icon_key": "badge_bastion",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 115,
+      "emblem": {
+        "id": "emb_ember_flint",
+        "label": "Ember Flint",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "when_cast_noncreature",
+            "effect": {
+              "kind": "deal_damage",
+              "amount": 1,
+              "target": "any"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_vault_ledger",
+      "name": "Vault Ledger",
+      "description": "Draw 1 extra card in your opening hand.",
+      "rarity": "rare",
+      "icon_key": "badge_vault",
+      "life_bonus": 0,
+      "starting_hand_bonus": 1,
+      "shop_price": 120,
+      "emblem": {
+        "id": "emb_vault_ledger",
+        "label": "Vault Ledger",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "at_end_step",
+            "effect": {
+              "kind": "scry",
+              "amount": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_moss_idol",
+      "name": "Moss Idol",
+      "description": "Whenever a land enters under your control, gain 1 life.",
+      "rarity": "common",
+      "icon_key": "badge_verdant",
+      "life_bonus": 1,
+      "starting_hand_bonus": 0,
+      "shop_price": 65,
+      "emblem": {
+        "id": "emb_moss_idol",
+        "label": "Moss Idol",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "when_land_enters",
+            "effect": {
+              "kind": "gain_life",
+              "amount": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_watch_chime",
+      "name": "Watch Chime",
+      "description": "Your creatures gain vigilance.",
+      "rarity": "uncommon",
+      "icon_key": "badge_founders",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 85,
+      "emblem": {
+        "id": "emb_watch_chime",
+        "label": "Watch Chime",
+        "static_buffs": [
+          {
+            "scope": "friendly_creatures",
+            "keywords": [
+              "vigilance"
+            ]
+          }
+        ],
+        "triggers": []
+      }
+    },
+    {
+      "id": "relic_ash_censer",
+      "name": "Ash Censer",
+      "description": "Whenever any creature dies, gain 1 life.",
+      "rarity": "common",
+      "icon_key": "badge_vault",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 70,
+      "emblem": {
+        "id": "emb_ash_censer",
+        "label": "Ash Censer",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "when_any_creature_dies",
+            "effect": {
+              "kind": "gain_life",
+              "amount": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_sky_compass",
+      "name": "Sky Compass",
+      "description": "At your upkeep, scry 2.",
+      "rarity": "uncommon",
+      "icon_key": "badge_spire",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 90,
+      "emblem": {
+        "id": "emb_sky_compass",
+        "label": "Sky Compass",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "at_upkeep",
+            "effect": {
+              "kind": "scry",
+              "amount": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "relic_sun_banner",
+      "name": "Sun Banner",
+      "description": "Your creatures get +1/+1.",
+      "rarity": "rare",
+      "icon_key": "badge_citadel",
+      "life_bonus": 0,
+      "starting_hand_bonus": 0,
+      "shop_price": 135,
+      "emblem": {
+        "id": "emb_sun_banner",
+        "label": "Sun Banner",
+        "static_buffs": [
+          {
+            "scope": "friendly_creatures",
+            "power_delta": 1,
+            "toughness_delta": 1
+          }
+        ],
+        "triggers": []
+      }
+    },
+    {
+      "id": "relic_citadel_key",
+      "name": "Citadel Key",
+      "description": "+4 max life. Whenever you cast a creature spell, gain 1 life.",
+      "rarity": "rare",
+      "icon_key": "badge_citadel",
+      "life_bonus": 4,
+      "starting_hand_bonus": 0,
+      "shop_price": 110,
+      "emblem": {
+        "id": "emb_citadel_key",
+        "label": "Citadel Key",
+        "static_buffs": [],
+        "triggers": [
+          {
+            "event": "when_cast_creature",
+            "effect": {
+              "kind": "gain_life",
+              "amount": 1
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "encounters": [
+    {
+      "id": "spire_enc_0_scout",
+      "floor_min": 0,
+      "floor_max": 2,
+      "tier": "standard",
+      "name": "Rowan's Echo",
+      "title": "Spire Warmup",
+      "portrait": "npc_rowan",
+      "deck_id": "rowan_hall_deck",
+      "ai_tier": "rookie",
+      "reward_currency": 35,
+      "mood_id": "dusk_warm"
+    },
+    {
+      "id": "spire_enc_1_ember",
+      "floor_min": 0,
+      "floor_max": 3,
+      "tier": "standard",
+      "name": "Bren's Spark",
+      "title": "Lantern Sprinter",
+      "portrait": "npc_bren",
+      "deck_id": "bren_ember_deck",
+      "ai_tier": "rookie",
+      "reward_currency": 40,
+      "mood_id": "dusk_warm"
+    },
+    {
+      "id": "spire_enc_2_briar",
+      "floor_min": 1,
+      "floor_max": 4,
+      "tier": "standard",
+      "name": "Sable's Shade",
+      "title": "Briar Sentry",
+      "portrait": "npc_sable",
+      "deck_id": "sable_grove_deck",
+      "ai_tier": "veteran",
+      "reward_currency": 45,
+      "mood_id": "pocket_green"
+    },
+    {
+      "id": "spire_enc_3_grave",
+      "floor_min": 3,
+      "floor_max": 6,
+      "tier": "elite",
+      "name": "Corin the Delver",
+      "title": "Archive Phantom",
+      "portrait": "npc_corin",
+      "deck_id": "v5_grave_tides",
+      "ai_tier": "veteran",
+      "enemy_emblems": [
+        {
+          "id": "emb_enc_grave",
+          "label": "Ash Tide",
+          "static_buffs": [],
+          "triggers": [
+            {
+              "event": "at_upkeep",
+              "effect": {
+                "kind": "scry",
+                "amount": 1
+              }
+            }
+          ]
+        }
+      ],
+      "reward_currency": 75,
+      "mood_id": "crimson_tension"
+    },
+    {
+      "id": "spire_enc_4_banner",
+      "floor_min": 4,
+      "floor_max": 7,
+      "tier": "elite",
+      "name": "Hela's Vanguard",
+      "title": "Shield Captain",
+      "portrait": "npc_hela",
+      "deck_id": "v5_banner_kicker",
+      "ai_tier": "veteran",
+      "enemy_emblems": [
+        {
+          "id": "emb_enc_banner",
+          "label": "Iron March",
+          "static_buffs": [
+            {
+              "scope": "friendly_creatures",
+              "toughness_delta": 1
+            }
+          ],
+          "triggers": []
+        }
+      ],
+      "reward_currency": 80,
+      "mood_id": "dusk_warm"
+    },
+    {
+      "id": "spire_enc_5_oath",
+      "floor_min": 5,
+      "floor_max": 7,
+      "tier": "elite",
+      "name": "Lyra of the Stairs",
+      "title": "Starbound Sentinel",
+      "portrait": "npc_lyra",
+      "deck_id": "v5_allies_oath",
+      "ai_tier": "master",
+      "enemy_emblems": [
+        {
+          "id": "emb_enc_oath",
+          "label": "Oath Ward",
+          "static_buffs": [],
+          "triggers": [
+            {
+              "event": "when_cast_noncreature",
+              "effect": {
+                "kind": "gain_life",
+                "amount": 1
+              }
+            }
+          ]
+        }
+      ],
+      "reward_currency": 85,
+      "mood_id": "astral_spire"
+    },
+    {
+      "id": "spire_boss_vesper",
+      "floor_min": 8,
+      "floor_max": 8,
+      "tier": "boss",
+      "name": "Vesper, Storm Crown",
+      "title": "Spire Warden",
+      "portrait": "npc_vesper",
+      "deck_id": "spire_master_deck",
+      "ai_tier": "master",
+      "enemy_emblems": [
+        {
+          "id": "emb_boss_vesper",
+          "label": "Tempest Sight",
+          "static_buffs": [],
+          "triggers": [
+            {
+              "event": "at_upkeep",
+              "effect": {
+                "kind": "scry",
+                "amount": 1
+              }
+            }
+          ]
+        }
+      ],
+      "reward_currency": 150,
+      "mood_id": "astral_spire"
+    },
+    {
+      "id": "spire_boss_malrik",
+      "floor_min": 8,
+      "floor_max": 8,
+      "tier": "boss",
+      "name": "Malrik, Ink Sovereign",
+      "title": "Deep Vault Boss",
+      "portrait": "npc_malrik",
+      "deck_id": "vault_master_deck",
+      "ai_tier": "master",
+      "enemy_emblems": [
+        {
+          "id": "emb_boss_malrik",
+          "label": "Vault Tithe",
+          "static_buffs": [],
+          "triggers": [
+            {
+              "event": "when_any_creature_dies",
+              "effect": {
+                "kind": "gain_life",
+                "amount": 1
+              }
+            }
+          ]
+        }
+      ],
+      "reward_currency": 160,
+      "mood_id": "crimson_tension"
+    },
+    {
+      "id": "spire_boss_aurelius",
+      "floor_min": 8,
+      "floor_max": 8,
+      "tier": "boss",
+      "name": "Aurelius, Astral Heir",
+      "title": "Summit Boss",
+      "portrait": "npc_aurelius",
+      "deck_id": "champion_master_deck",
+      "ai_tier": "master",
+      "enemy_emblems": [
+        {
+          "id": "emb_boss_aurelius",
+          "label": "Summit Crest",
+          "static_buffs": [
+            {
+              "scope": "friendly_creatures",
+              "power_delta": 1,
+              "toughness_delta": 1
+            }
+          ],
+          "triggers": []
+        }
+      ],
+      "reward_currency": 175,
+      "mood_id": "astral_spire"
+    }
+  ]
+}

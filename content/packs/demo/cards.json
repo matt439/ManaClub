@@ -4465,6 +4465,565 @@
       "rules_text": "Prevent the next 2 damage that would be dealt to this. When this leaves the battlefield, deal 2 damage to any target.",
       "flavor_text": "Strike the glowing plate twice--the third spark strikes back.",
       "art": "demo_ember_warden"
+    },
+    {
+      "id": "v5_delve_archive",
+      "name": "Echoes of the Archive",
+      "cost": "4U",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "has_delve": true,
+      "effects": [
+        {
+          "kind": "draw_cards",
+          "amount": 2
+        },
+        {
+          "kind": "scry",
+          "amount": 2
+        }
+      ],
+      "rules_text": "Delve. Draw 2 cards, then scry 2.",
+      "flavor_text": "Old pages burn away to light the next line.",
+      "art": "v5_delve_archive"
+    },
+    {
+      "id": "v5_delve_titan",
+      "name": "Depths Leviathan",
+      "cost": "6B",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Horror"
+      ],
+      "power": 5,
+      "toughness": 5,
+      "keywords": [
+        "menace"
+      ],
+      "has_delve": true,
+      "rules_text": "Delve. Menace.",
+      "flavor_text": "It rises where forgotten ink gathers.",
+      "art": "v5_delve_titan"
+    },
+    {
+      "id": "v5_escape_hound",
+      "name": "Cinder Stray",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": [
+        "Hound"
+      ],
+      "power": 2,
+      "toughness": 1,
+      "keywords": [
+        "haste"
+      ],
+      "escape_cost": "2R",
+      "escape_exile_count": 2,
+      "rules_text": "Haste. Escape 2R, exile 2 cards from your graveyard.",
+      "flavor_text": "Even cooled ash answers a warm whistle.",
+      "art": "v5_escape_hound"
+    },
+    {
+      "id": "v5_escape_phoenix",
+      "name": "Ember Revenant",
+      "cost": "2R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": [
+        "Phoenix"
+      ],
+      "power": 3,
+      "toughness": 2,
+      "keywords": [
+        "flying",
+        "haste"
+      ],
+      "escape_cost": "3R",
+      "escape_exile_count": 3,
+      "rules_text": "Flying, haste. Escape 3R, exile 3 cards from your graveyard.",
+      "flavor_text": "Every dusk it folds into smoke; every dawn it breaks into flame.",
+      "art": "v5_escape_phoenix"
+    },
+    {
+      "id": "v5_convoke_march",
+      "name": "Lantern Procession",
+      "cost": "3W",
+      "type": "sorcery",
+      "rarity": "uncommon",
+      "has_convoke": true,
+      "effects": [
+        {
+          "kind": "create_tokens",
+          "amount": 2,
+          "token_id": "demo_token_militia"
+        }
+      ],
+      "rules_text": "Convoke. Create two 1/1 Sun Militia creature tokens.",
+      "flavor_text": "One lantern draws a neighbor; ten draw a street.",
+      "art": "v5_convoke_march"
+    },
+    {
+      "id": "v5_convoke_golem",
+      "name": "Foundry Sentinel",
+      "cost": "5",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Golem",
+        "Construct"
+      ],
+      "power": 4,
+      "toughness": 4,
+      "keywords": [
+        "vigilance"
+      ],
+      "has_convoke": true,
+      "rules_text": "Convoke. Vigilance.",
+      "flavor_text": "Every member lifts a plate until the giant stands watch.",
+      "art": "v5_convoke_golem"
+    },
+    {
+      "id": "v5_kicker_bolt",
+      "name": "Ember Volley",
+      "cost": "R",
+      "type": "instant",
+      "rarity": "common",
+      "kicker_cost": "2R",
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 2,
+          "target": "any"
+        }
+      ],
+      "kicked_effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 3,
+          "target": "any"
+        }
+      ],
+      "rules_text": "Kicker 2R. Deal 2 damage to any target. If kicked, deal 3 more.",
+      "flavor_text": "A single spark warns; a volley finishes the bout.",
+      "art": "v5_kicker_bolt"
+    },
+    {
+      "id": "v5_kicker_warden",
+      "name": "Briarback Warden",
+      "cost": "1G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Elemental",
+        "Knight"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "keywords": [
+        "reach"
+      ],
+      "kicker_cost": "2G",
+      "kicked_plus_counters": 2,
+      "rules_text": "Reach. Kicker 2G (enters with two +1/+1 counters).",
+      "flavor_text": "Rooted quiet until the storm demands taller boughs.",
+      "art": "v5_kicker_warden"
+    },
+    {
+      "id": "v5_ally_soren",
+      "name": "Soren, Lantern Warden",
+      "cost": "2W",
+      "type": "ally",
+      "rarity": "rare",
+      "subtypes": [
+        "Soren"
+      ],
+      "starting_loyalty": 3,
+      "loyalty_abilities": [
+        {
+          "label": "Rally",
+          "loyalty_delta": 1,
+          "effects": [
+            {
+              "kind": "gain_life",
+              "amount": 2
+            },
+            {
+              "kind": "create_tokens",
+              "amount": 1,
+              "token_id": "demo_token_militia"
+            }
+          ]
+        },
+        {
+          "label": "Shield",
+          "loyalty_delta": -2,
+          "effects": [
+            {
+              "kind": "add_plus_counters",
+              "amount": 1,
+              "target": "friendly_creature"
+            },
+            {
+              "kind": "add_shield_counters",
+              "amount": 1,
+              "target": "friendly_creature"
+            }
+          ]
+        },
+        {
+          "label": "Dawn Crest",
+          "loyalty_delta": -6,
+          "creates_emblem": {
+            "id": "emblem_soren_dawn",
+            "label": "Soren's Lantern",
+            "static_buffs": [
+              {
+                "scope": "friendly_creatures",
+                "power_delta": 1,
+                "toughness_delta": 1,
+                "keywords": [
+                  "vigilance"
+                ]
+              }
+            ],
+            "triggers": [
+              {
+                "event": "at_upkeep",
+                "effect": {
+                  "kind": "gain_life",
+                  "amount": 1
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "rules_text": "+1: Gain 2 life, make a 1/1 Militia. -2: +1/+1 and shield counter on ally. -6: Emblem (+1/+1, vigilance, upkeep +1 life).",
+      "flavor_text": "Keep your lamps high and no flank breaks alone.",
+      "art": "v5_ally_soren"
+    },
+    {
+      "id": "v5_ally_lyra",
+      "name": "Lyra, Starweaver",
+      "cost": "2U",
+      "type": "ally",
+      "rarity": "rare",
+      "subtypes": [
+        "Lyra"
+      ],
+      "starting_loyalty": 3,
+      "loyalty_abilities": [
+        {
+          "label": "Chart",
+          "loyalty_delta": 1,
+          "effects": [
+            {
+              "kind": "scry",
+              "amount": 2
+            }
+          ]
+        },
+        {
+          "label": "Insight",
+          "loyalty_delta": -2,
+          "effects": [
+            {
+              "kind": "draw_cards",
+              "amount": 2
+            }
+          ]
+        },
+        {
+          "label": "Star Atlas",
+          "loyalty_delta": -5,
+          "creates_emblem": {
+            "id": "emblem_lyra_stars",
+            "label": "Lyra's Atlas",
+            "static_buffs": [
+              {
+                "scope": "friendly_creatures",
+                "keywords": [
+                  "flying"
+                ]
+              }
+            ],
+            "triggers": [
+              {
+                "event": "when_cast_noncreature",
+                "effect": {
+                  "kind": "draw_cards",
+                  "amount": 1
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "rules_text": "+1: Scry 2. -2: Draw 2 cards. -5: Emblem (creatures fly, draw on noncreature cast).",
+      "flavor_text": "Every star marks a turn you already foresaw.",
+      "art": "v5_ally_lyra"
+    },
+    {
+      "id": "v5_adv_scout",
+      "name": "Trailway Scout",
+      "cost": "1G",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Scout"
+      ],
+      "power": 2,
+      "toughness": 2,
+      "multi_face_kind": "adventure",
+      "back_face": {
+        "name": "Chart Ahead",
+        "cost": "1G",
+        "type": "sorcery",
+        "color": "G",
+        "effects": [
+          {
+            "kind": "fetch_basic_land",
+            "amount": 1,
+            "enters_tapped": true
+          }
+        ],
+        "rules_text": "Search for a basic land and put it onto the battlefield tapped.",
+        "flavor_text": "Good boots find the shortcut before dusk.",
+        "art": "v5_adv_scout"
+      },
+      "rules_text": "Adventure - Chart Ahead (1G Sorcery: Fetch a basic land tapped).",
+      "flavor_text": "No path stays unmarked after she passes.",
+      "art": "v5_adv_scout"
+    },
+    {
+      "id": "v5_adv_blade",
+      "name": "Sunsteel Duelist",
+      "cost": "2W",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Knight"
+      ],
+      "power": 2,
+      "toughness": 3,
+      "keywords": [
+        "first_strike"
+      ],
+      "multi_face_kind": "adventure",
+      "back_face": {
+        "name": "Swift Cut",
+        "cost": "1W",
+        "type": "instant",
+        "color": "W",
+        "effects": [
+          {
+            "kind": "deal_damage",
+            "amount": 2,
+            "target": "creature"
+          }
+        ],
+        "rules_text": "Deal 2 damage to target creature.",
+        "flavor_text": "One bright arc settles the opening exchange.",
+        "art": "v5_adv_blade"
+      },
+      "rules_text": "First strike. Adventure - Swift Cut (1W Instant: Deal 2 damage to target creature).",
+      "flavor_text": "Steel polished until it remembers the morning.",
+      "art": "v5_adv_blade"
+    },
+    {
+      "id": "v5_dfc_lantern",
+      "name": "Twilight Lantern",
+      "cost": "1W",
+      "type": "artifact",
+      "rarity": "uncommon",
+      "activated_abilities": [
+        {
+          "label": "Ignite",
+          "mana_cost": "2",
+          "tap": true,
+          "effects": [
+            {
+              "kind": "transform_permanent",
+              "target": "self"
+            }
+          ]
+        }
+      ],
+      "triggers": [
+        {
+          "event": "at_upkeep",
+          "effect": {
+            "kind": "gain_life",
+            "amount": 1
+          }
+        }
+      ],
+      "multi_face_kind": "transform_dfc",
+      "back_face": {
+        "name": "Blazing Beacon",
+        "cost": "",
+        "type": "creature",
+        "subtypes": [
+          "Elemental",
+          "Construct"
+        ],
+        "color": "R",
+        "power": 3,
+        "toughness": 3,
+        "keywords": [
+          "flying",
+          "vigilance"
+        ],
+        "triggers": [
+          {
+            "event": "when_attacks",
+            "effect": {
+              "kind": "deal_damage",
+              "amount": 1,
+              "target": "any"
+            }
+          }
+        ],
+        "rules_text": "Flying, vigilance. Whenever this attacks, deal 1 damage to any target.",
+        "flavor_text": "When the glass unlatches, the night yields.",
+        "art": "v5_dfc_lantern_night"
+      },
+      "rules_text": "At upkeep, gain 1 life. 2, Tap: Transform into Blazing Beacon.",
+      "flavor_text": "Carried softly along the ridge until battle begins.",
+      "art": "v5_dfc_lantern_day"
+    },
+    {
+      "id": "v5_dfc_monk",
+      "name": "Quiet Disciple",
+      "cost": "1U",
+      "type": "creature",
+      "rarity": "uncommon",
+      "subtypes": [
+        "Monk"
+      ],
+      "power": 1,
+      "toughness": 3,
+      "keywords": [
+        "prowess"
+      ],
+      "activated_abilities": [
+        {
+          "label": "Awaken",
+          "mana_cost": "2U",
+          "sorcery_speed": true,
+          "effects": [
+            {
+              "kind": "transform_permanent",
+              "target": "self"
+            }
+          ]
+        }
+      ],
+      "multi_face_kind": "transform_dfc",
+      "back_face": {
+        "name": "Tempest Sage",
+        "cost": "",
+        "type": "creature",
+        "subtypes": [
+          "Monk",
+          "Wizard"
+        ],
+        "color": "U",
+        "power": 3,
+        "toughness": 4,
+        "keywords": [
+          "flying",
+          "prowess"
+        ],
+        "triggers": [
+          {
+            "event": "when_cast_noncreature",
+            "effect": {
+              "kind": "scry",
+              "amount": 1
+            }
+          }
+        ],
+        "rules_text": "Flying, prowess. Whenever you cast a noncreature spell, scry 1.",
+        "flavor_text": "Discipline holds the wind still until the strike.",
+        "art": "v5_dfc_monk_back"
+      },
+      "rules_text": "Prowess. 2U (sorcery): Transform into Tempest Sage.",
+      "flavor_text": "Breathe with the tide, wait for the gust.",
+      "art": "v5_dfc_monk_front"
+    },
+    {
+      "id": "v5_mdfc_grove",
+      "name": "Briarstride",
+      "cost": "1G",
+      "type": "instant",
+      "rarity": "common",
+      "effects": [
+        {
+          "kind": "buff_until_eot",
+          "power_delta": 2,
+          "toughness_delta": 2,
+          "target": "friendly_creature",
+          "grants_keywords": [
+            "trample"
+          ]
+        }
+      ],
+      "multi_face_kind": "modal_dfc",
+      "back_face": {
+        "name": "Mossy Crossing",
+        "cost": "",
+        "type": "land",
+        "subtypes": [
+          "Nonbasic"
+        ],
+        "produces_colors": [
+          "G"
+        ],
+        "enters_tapped": true,
+        "rules_text": "Enters tapped. Tap: Add G.",
+        "flavor_text": "Soft stepping-stones between tall pines.",
+        "art": "v5_mdfc_grove_land"
+      },
+      "rules_text": "Target creature gets +2/+2 and trample. Back face: Mossy Crossing (land, G, tapped).",
+      "flavor_text": "Every thicket yields to momentum.",
+      "art": "v5_mdfc_grove_spell"
+    },
+    {
+      "id": "v5_mdfc_spark",
+      "name": "Cinder Flare",
+      "cost": "1R",
+      "type": "sorcery",
+      "rarity": "common",
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 2,
+          "target": "any"
+        }
+      ],
+      "multi_face_kind": "modal_dfc",
+      "back_face": {
+        "name": "Ember Terrace",
+        "cost": "",
+        "type": "land",
+        "subtypes": [
+          "Nonbasic"
+        ],
+        "produces_colors": [
+          "R"
+        ],
+        "enters_tapped": true,
+        "rules_text": "Enters tapped. Tap: Add R.",
+        "flavor_text": "Warm slate above glowing vents.",
+        "art": "v5_mdfc_spark_land"
+      },
+      "rules_text": "Deal 2 damage to any target. Back face: Ember Terrace (land, R, tapped).",
+      "flavor_text": "Heat rises fast when dusk turns cold.",
+      "art": "v5_mdfc_spark_spell"
     }
   ]
 }

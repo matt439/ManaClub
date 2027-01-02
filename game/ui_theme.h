@@ -112,7 +112,7 @@ using PointerUnwarpFn = labrador::Vector2F (*)(const labrador::Vector2F&, const 
 void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
 
 using UiStringLookupFn = std::string_view (*)(const world::LocaleTable*, std::string_view key,
-												std::string_view fallback);
+											  std::string_view fallback);
 
 labrador::Vector2F screen_to_world(const labrador::Vector2F& raw_screen,
 								   const labrador::Camera& camera,

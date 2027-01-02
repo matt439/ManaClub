@@ -146,14 +146,16 @@ private:
 	labrador::AudioResources::MusicHandle
 	resolve_selection_handle(const TrackSelection& selection) const noexcept;
 	labrador::MusicStream* music_stream(BgmTrack track) const noexcept;
-	labrador::MusicStream* stream_from_handle(labrador::AudioResources::MusicHandle handle) const noexcept;
+	labrador::MusicStream*
+	stream_from_handle(labrador::AudioResources::MusicHandle handle) const noexcept;
 	labrador::MusicStream* selection_stream(const TrackSelection& selection) const noexcept;
 	const AdaptiveStemPair* stems_for_selection(const TrackSelection& selection) const noexcept;
 	void start_selection_stems(const TrackSelection& selection) noexcept;
 	void stop_selection_stems(const TrackSelection& selection,
 							  const TrackSelection* keep_selection = nullptr) noexcept;
 	void set_selection_stem_volumes(const TrackSelection& selection, float tension_vol,
-									float low_life_vol, const TrackSelection* skip_selection = nullptr,
+									float low_life_vol,
+									const TrackSelection* skip_selection = nullptr,
 									bool force = false) noexcept;
 	void assign_music_group(labrador::AudioResources::MusicHandle handle) noexcept;
 	void trigger_duck(float target_gain, float hold_sec, float release_sec) noexcept;

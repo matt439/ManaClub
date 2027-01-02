@@ -58,8 +58,8 @@ namespace
 		const int raw = evaluate_board(state, catalog, player, &profile);
 		const std::int64_t scaled =
 			static_cast<std::int64_t>(raw) * static_cast<std::int64_t>(coach_eval_scale);
-		return static_cast<int>(std::clamp<std::int64_t>(
-			scaled, -coach_nonterminal_eval_cap, coach_nonterminal_eval_cap));
+		return static_cast<int>(std::clamp<std::int64_t>(scaled, -coach_nonterminal_eval_cap,
+														 coach_nonterminal_eval_cap));
 	}
 
 	bool has_any_legal_attacker(const MatchState& state, const CardCatalog& catalog,
@@ -442,9 +442,8 @@ namespace
 					   ? "Declare no attackers"
 					   : "Attack with " + std::to_string(cmd.attacker_ids.size()) + " creature(s)";
 		case CommandKind::declare_blockers:
-			return cmd.blocks.empty()
-					   ? "Declare no blockers"
-					   : "Assign " + std::to_string(cmd.blocks.size()) + " block(s)";
+			return cmd.blocks.empty() ? "Declare no blockers"
+									  : "Assign " + std::to_string(cmd.blocks.size()) + " block(s)";
 		case CommandKind::order_blockers:
 			return "Order blockers";
 		case CommandKind::choose_trigger_target:
@@ -604,9 +603,8 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 			div.turn_number = state.turn_number;
 			div.phase = state.phase;
 			div.swing = 0;
-			div.played_summary =
-				"Replay diverged at command " + std::to_string(i) + " (" +
-				summarize_command(state, catalog, cmd) + ")";
+			div.played_summary = "Replay diverged at command " + std::to_string(i) + " (" +
+								 summarize_command(state, catalog, cmd) + ")";
 			div.recommended_summary =
 				"Skipped remaining " + std::to_string(commands.size() - i) + " command(s)";
 			div.category = "REPLAY DIVERGENCE";

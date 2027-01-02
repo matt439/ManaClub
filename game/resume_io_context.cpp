@@ -970,18 +970,16 @@ void validate_limited_run(const world::LimitedRunState& run, const world::PackDa
 		if (mem.primary_color < -1 ||
 			mem.primary_color >= static_cast<int>(rules::mana_color_count))
 		{
-			throw std::runtime_error("Resume snapshot field '" + mem_prefix +
-									 ".primary_color' out of range [-1, " +
-									 std::to_string(static_cast<int>(rules::mana_color_count) - 1) +
-									 "].");
+			throw std::runtime_error(
+				"Resume snapshot field '" + mem_prefix + ".primary_color' out of range [-1, " +
+				std::to_string(static_cast<int>(rules::mana_color_count) - 1) + "].");
 		}
 		if (mem.secondary_color < -1 ||
 			mem.secondary_color >= static_cast<int>(rules::mana_color_count))
 		{
-			throw std::runtime_error("Resume snapshot field '" + mem_prefix +
-									 ".secondary_color' out of range [-1, " +
-									 std::to_string(static_cast<int>(rules::mana_color_count) - 1) +
-									 "].");
+			throw std::runtime_error(
+				"Resume snapshot field '" + mem_prefix + ".secondary_color' out of range [-1, " +
+				std::to_string(static_cast<int>(rules::mana_color_count) - 1) + "].");
 		}
 		if (mem.picks_made < 0)
 		{

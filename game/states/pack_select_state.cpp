@@ -86,7 +86,7 @@ namespace
 	};
 
 	constexpr std::array<std::string_view, 8> k_palette_keys = {
-		"name",	   "max_colors", "bg_hex",	 "panel_hex",
+		"name",		  "max_colors", "bg_hex",	"panel_hex",
 		"border_hex", "accent_hex", "text_hex", "moods",
 	};
 

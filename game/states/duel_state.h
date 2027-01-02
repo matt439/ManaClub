@@ -200,8 +200,7 @@ public:
 
 	// Zero-circular-dependency cross-state handoffs for ReplayState & SpireState.
 	static void set_pending_what_if_match(const rules::MatchState& state, std::string opp_name,
-										  std::string deck_name,
-										  std::string return_replay_id = {});
+										  std::string deck_name, std::string return_replay_id = {});
 	static bool has_pending_what_if_match() noexcept;
 	static std::optional<PendingWhatIfMatch> consume_pending_what_if_match();
 	static std::unique_ptr<DuelState> create_what_if(std::shared_ptr<GameSession> session,

@@ -2150,8 +2150,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 		}
 	};
 
-	auto validate_target = [&state, &validate_target_shape](const rules::Target& t,
-																	const std::string& field)
+	auto validate_target =
+		[&state, &validate_target_shape](const rules::Target& t, const std::string& field)
 	{
 		validate_target_shape(t, field);
 		if (t.kind == rules::TargetKind::permanent && t.id >= state.next_instance_id)
@@ -2516,21 +2516,22 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 									 std::to_string(id) + ".");
 		}
 	}
-	if (!state.combat.attacker_ally_targets.empty() && state.phase != rules::Phase::combat_attackers &&
+	if (!state.combat.attacker_ally_targets.empty() &&
+		state.phase != rules::Phase::combat_attackers &&
 		state.phase != rules::Phase::combat_blockers &&
 		state.phase != rules::Phase::combat_first_strike_damage &&
 		state.phase != rules::Phase::combat_damage)
 	{
-		throw std::runtime_error(
-			"Resume snapshot field 'match_state.combat.attacker_ally_targets' is only valid during a "
-			"combat phase.");
+		throw std::runtime_error("Resume snapshot field 'match_state.combat.attacker_ally_targets' "
+								 "is only valid during a "
+								 "combat phase.");
 	}
 	std::set<int> ally_target_attackers;
 	for (std::size_t i = 0; i < state.combat.attacker_ally_targets.size(); ++i)
 	{
 		const rules::AttackerTarget& target = state.combat.attacker_ally_targets[i];
-		const std::string prefix = "match_state.combat.attacker_ally_targets[" +
-								   std::to_string(i) + "]";
+		const std::string prefix =
+			"match_state.combat.attacker_ally_targets[" + std::to_string(i) + "]";
 		if (!attacker_ids.contains(target.attacker_id))
 		{
 			throw std::runtime_error("Resume snapshot field '" + prefix +
@@ -2565,8 +2566,9 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 					: (ally_def != nullptr ? ally_def->type : rules::CardType::creature);
 			if (ally_def == nullptr || ally_type != rules::CardType::ally)
 			{
-				throw std::runtime_error("Resume snapshot field '" + prefix +
-										 ".ally_perm_id' references permanent that is not an Ally.");
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".ally_perm_id' references permanent that is not an Ally.");
 			}
 		}
 	}

@@ -189,7 +189,8 @@ std::string_view localize_npc_greeting(const LocaleTable* table, std::string_vie
 std::string_view localize_quest_title(const LocaleTable* table, std::string_view quest_id,
 									  std::string_view fallback) noexcept
 {
-	return lookup_or_fallback(table != nullptr ? &table->quest_titles : nullptr, quest_id, fallback);
+	return lookup_or_fallback(table != nullptr ? &table->quest_titles : nullptr, quest_id,
+							  fallback);
 }
 
 std::string_view localize_quest_description(const LocaleTable* table, std::string_view quest_id,

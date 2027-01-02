@@ -614,9 +614,9 @@ namespace
 			{
 				continue;
 			}
-			const rules::CardType eff_type =
-				(perm.transformed && base_def->back_face.has_value()) ? base_def->back_face->type
-																	 : base_def->type;
+			const rules::CardType eff_type = (perm.transformed && base_def->back_face.has_value())
+												 ? base_def->back_face->type
+												 : base_def->type;
 			if (eff_type != rules::CardType::creature)
 			{
 				continue;
@@ -2338,8 +2338,7 @@ void build_duel_view_cache(const DuelViewBuildInput& input, DuelViewCache& out)
 			}
 			const rules::CardDef eff_def = rules::effective_card_def(perm, catalog);
 			const rules::CardDef* def = &eff_def;
-			if (def->type != rules::CardType::artifact &&
-				def->type != rules::CardType::enchantment)
+			if (def->type != rules::CardType::artifact && def->type != rules::CardType::enchantment)
 			{
 				continue;
 			}
@@ -2588,12 +2587,13 @@ void build_duel_view_cache(const DuelViewBuildInput& input, DuelViewCache& out)
 					chip.color = colors.front();
 				}
 			}
-			if (!input.spectator_mode && controller == human_seat && !perm.loyalty_activated_this_turn)
+			if (!input.spectator_mode && controller == human_seat &&
+				!perm.loyalty_activated_this_turn)
 			{
 				for (std::size_t ai = 0; ai < def.loyalty_abilities.size(); ++ai)
 				{
 					if (rules::can_activate_loyalty_ability(match, catalog, human_seat,
-															 perm.instance_id, ai))
+															perm.instance_id, ai))
 					{
 						chip.can_activate = true;
 						break;

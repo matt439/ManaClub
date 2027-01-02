@@ -4823,7 +4823,8 @@ TEST_CASE("load_pack_from_directory_diagnosed aggregates multiple card errors wi
 	CHECK(saw_bad_two);
 }
 
-TEST_CASE("pack loader v5 parses cards, moods, adaptive audio, locales, beats, spire, and branching quests")
+TEST_CASE("pack loader v5 parses cards, moods, adaptive audio, locales, beats, spire, and "
+		  "branching quests")
 {
 	TempPackDir dir("v5_full_roundtrip");
 	dir.write_file("pack.json", R"({
@@ -5308,10 +5309,7 @@ TEST_CASE("pack loader v5 rejects unknown keys, locale traversal, and aggregates
 	SUBCASE("locale file traversal and absolute paths rejected")
 	{
 		const std::array<std::string_view, 5> bad_paths = {
-			"../outside.json",
-			"locales/../../outside.json",
-			"/etc/passwd",
-			"locales\\\\es.json",
+			"../outside.json", "locales/../../outside.json", "/etc/passwd", "locales\\\\es.json",
 			"C:es.json",
 		};
 		for (const std::string_view bad : bad_paths)
@@ -5597,8 +5595,7 @@ TEST_CASE("json codec rejects embedded NULs and treats EffectKind::none consiste
 				}
 			}
 		};
-		expect_rejected(R"({"id":"em\u0000blem","label":"L"})",
-						[](const labrador::JsonValue& node)
+		expect_rejected(R"({"id":"em\u0000blem","label":"L"})", [](const labrador::JsonValue& node)
 						{ static_cast<void>(game::codec::read_emblem_def(node)); });
 		expect_rejected(R"({"scope":"friendly_creatures","subtype":"elf\u0000x"})",
 						[](const labrador::JsonValue& node)
@@ -5608,7 +5605,8 @@ TEST_CASE("json codec rejects embedded NULs and treats EffectKind::none consiste
 		CHECK(game::codec::read_emblem_def(ok.root()).id == "emblem_ok");
 	}
 
-	SUBCASE("compile-time field codec checks reject bad keys, non-integral schema_version, and missing directions")
+	SUBCASE("compile-time field codec checks reject bad keys, non-integral schema_version, and "
+			"missing directions")
 	{
 		struct CustomOnly
 		{
@@ -5638,20 +5636,20 @@ TEST_CASE("json codec rejects embedded NULs and treats EffectKind::none consiste
 		static_assert(!game::codec::is_field_codec_valid(
 			game::codec::Field<Sample, &Sample::schema_version, 1>{""}));
 		// Half-custom allowed when the other direction has a default codec.
-		static_assert(game::codec::is_field_codec_valid(
-			game::codec::Field<Sample, &Sample::map_field, 1>{
+		static_assert(
+			game::codec::is_field_codec_valid(game::codec::Field<Sample, &Sample::map_field, 1>{
 				"map_field", game::codec::FieldPresence::required, nullptr, dummy_read_map}));
 		// Half-custom rejected when the value type has no default codec.
-		static_assert(!game::codec::is_field_codec_valid(
-			game::codec::Field<Sample, &Sample::custom, 1>{
+		static_assert(
+			!game::codec::is_field_codec_valid(game::codec::Field<Sample, &Sample::custom, 1>{
 				"custom", game::codec::FieldPresence::required, nullptr, dummy_read_custom}));
-		static_assert(!game::codec::is_field_codec_valid(
-			game::codec::Field<Sample, &Sample::custom, 1>{
+		static_assert(
+			!game::codec::is_field_codec_valid(game::codec::Field<Sample, &Sample::custom, 1>{
 				"custom", game::codec::FieldPresence::required, dummy_write_custom, nullptr}));
 		static_assert(game::codec::is_field_codec_valid(
-			game::codec::Field<Sample, &Sample::custom, 1>{
-				"custom", game::codec::FieldPresence::required, dummy_write_custom,
-				dummy_read_custom}));
+			game::codec::Field<Sample, &Sample::custom, 1>{"custom",
+														   game::codec::FieldPresence::required,
+														   dummy_write_custom, dummy_read_custom}));
 		CHECK(true);
 	}
 
@@ -5719,10 +5717,9 @@ TEST_CASE("locale font_file and locale path containment are validated")
 	const auto write_locale_pack = [](const TempPackDir& dir, std::string_view locale_fields)
 	{
 		write_base_v1_pack(dir);
-		dir.write_file("pack.json",
-					   synth_manifest_with(std::string(R"(,
+		dir.write_file("pack.json", synth_manifest_with(std::string(R"(,
   "locales": [{ "code": "es", "display_name": "ES", "file": "locales/es.json")") +
-										   std::string(locale_fields) + "}]"));
+														std::string(locale_fields) + "}]"));
 		dir.write_file("locales/es.json", R"({ "code": "es", "display_name": "ES",
   "ui_strings": { "title_play": "Jugar" } })");
 	};
@@ -5742,8 +5739,10 @@ TEST_CASE("locale font_file and locale path containment are validated")
 	SUBCASE("traversal, absolute, backslash, drive and bad-extension paths are rejected")
 	{
 		const std::array<std::string_view, 8> bad_fonts = {
-			"../outside.ttf", "fonts/../../outside.ttf", "/etc/font.ttf", "fonts\\\\es.ttf",
-			"C:font.ttf",	  "fonts/es.png",			 "fonts/es",		"fonts/.ttf",
+			"../outside.ttf", "fonts/../../outside.ttf",
+			"/etc/font.ttf",  "fonts\\\\es.ttf",
+			"C:font.ttf",	  "fonts/es.png",
+			"fonts/es",		  "fonts/.ttf",
 		};
 		for (const std::string_view bad : bad_fonts)
 		{

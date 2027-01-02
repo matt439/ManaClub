@@ -1390,13 +1390,12 @@ namespace
 			text_y += 12.0f;
 		}
 
-		const bool has_v3_info = def.has_x_cost || !def.modal_options.empty() ||
-								 def.cycling_cost.has_value() || def.flashback_cost.has_value() ||
-								 rules::is_saga(def) ||
-								 !format_additional_cost_label(def.additional_cost).empty() ||
-								 def.kicker_cost.has_value() || def.has_delve || def.has_convoke ||
-								 def.escape_cost.has_value() ||
-								 def.multi_face_kind != rules::MultiFaceKind::none;
+		const bool has_v3_info =
+			def.has_x_cost || !def.modal_options.empty() || def.cycling_cost.has_value() ||
+			def.flashback_cost.has_value() || rules::is_saga(def) ||
+			!format_additional_cost_label(def.additional_cost).empty() ||
+			def.kicker_cost.has_value() || def.has_delve || def.has_convoke ||
+			def.escape_cost.has_value() || def.multi_face_kind != rules::MultiFaceKind::none;
 		if (has_v3_info)
 		{
 			text_y += 12.0f;
@@ -2354,7 +2353,8 @@ namespace
 		float top_right_limit = art_rect.x + art_rect.width - 1.0f;
 		if (is_multiface_tile && (top_right_limit - top_left_x) >= 11.0f)
 		{
-			draw_multiface_pip(list, labrador::RectangleF(top_left_x, badge_top_y + 1.0f, 10.0f, 7.0f),
+			draw_multiface_pip(list,
+							   labrador::RectangleF(top_left_x, badge_top_y + 1.0f, 10.0f, 7.0f),
 							   palette, perm.transformed);
 			top_left_x += 11.5f;
 		}
@@ -2974,10 +2974,9 @@ namespace
 
 		if (def.back_face.has_value())
 		{
-			draw_multiface_pip(list,
-							   labrador::RectangleF(art_rect.x + 1.5f, art_rect.y + 1.5f, 11.0f,
-													7.0f),
-							   palette, false);
+			draw_multiface_pip(
+				list, labrador::RectangleF(art_rect.x + 1.5f, art_rect.y + 1.5f, 11.0f, 7.0f),
+				palette, false);
 		}
 
 		if (foiled)
@@ -3777,13 +3776,13 @@ void draw_card_inspector_overlay(
 	{
 		if (!def.rules_text.empty())
 		{
-			back_rules_buf = wrap_utf8_text(resources, small_font, def.rules_text, 220.0f,
-											list.camera().scale);
+			back_rules_buf =
+				wrap_utf8_text(resources, small_font, def.rules_text, 220.0f, list.camera().scale);
 		}
 		if (!def.flavor_text.empty())
 		{
-			back_flavor_buf = wrap_utf8_text(resources, small_font, def.flavor_text, 220.0f,
-											 list.camera().scale);
+			back_flavor_buf =
+				wrap_utf8_text(resources, small_font, def.flavor_text, 220.0f, list.camera().scale);
 		}
 		active_rules = back_rules_buf;
 		active_flavor = back_flavor_buf;

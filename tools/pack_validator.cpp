@@ -1392,8 +1392,9 @@ OggVorbisMetrics read_ogg_vorbis_metrics(const std::filesystem::path& ogg_path)
 		std::uint64_t granule_u64 = 0u;
 		for (int b = 0; b < 8; ++b)
 		{
-			granule_u64 |= static_cast<std::uint64_t>(data[offset + 6u + static_cast<std::size_t>(b)])
-						   << (b * 8);
+			granule_u64 |=
+				static_cast<std::uint64_t>(data[offset + 6u + static_cast<std::size_t>(b)])
+				<< (b * 8);
 		}
 		const std::int64_t granule = static_cast<std::int64_t>(granule_u64);
 		const std::uint32_t serial = read_u32_le(data.data() + offset + 14u);
@@ -1578,12 +1579,12 @@ PackValidationResult validate_single_pack(const std::filesystem::path& raw_pack_
 								"audio/" + stem_str + ".ogg", stem_str,
 								"audio.adaptive_layers." + base_stem + "." + role,
 								"Phase-lock mismatch vs 'audio/" + base_stem + ".ogg': expected " +
-									std::to_string(base_metrics.sample_rate) + " Hz, ch=" +
-									std::to_string(base_metrics.channels) + ", samples=" +
-									std::to_string(base_metrics.eos_granule) + "; got " +
-									std::to_string(stem_metrics.sample_rate) + " Hz, ch=" +
-									std::to_string(stem_metrics.channels) + ", samples=" +
-									std::to_string(stem_metrics.eos_granule) + ".");
+									std::to_string(base_metrics.sample_rate) +
+									" Hz, ch=" + std::to_string(base_metrics.channels) +
+									", samples=" + std::to_string(base_metrics.eos_granule) +
+									"; got " + std::to_string(stem_metrics.sample_rate) +
+									" Hz, ch=" + std::to_string(stem_metrics.channels) +
+									", samples=" + std::to_string(stem_metrics.eos_granule) + ".");
 						}
 					}
 				}
@@ -2464,10 +2465,9 @@ int init_starter_pack(const CliOptions& opts)
 			}
 		}
 		constexpr const char* stations[] = {
-			"station_shop",	   "station_deck",		"station_tournament",
-			"station_trophy",  "station_directory", "station_limited",
-			"station_puzzles", "station_bounties",	"station_skirmish",
-			"station_spire"};
+			"station_shop",		 "station_deck",	"station_tournament", "station_trophy",
+			"station_directory", "station_limited", "station_puzzles",	  "station_bounties",
+			"station_skirmish",	 "station_spire"};
 		for (const char* st : stations)
 		{
 			frame_names.emplace_back(st);

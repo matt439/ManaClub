@@ -69,9 +69,9 @@ constexpr int k_max_decks = 8;
 constexpr int k_max_balance_steps_per_game = 1500;
 
 constexpr std::array<std::string_view, 14> k_allowed_root_files = {
-	"pack.json",		 "palette.json",  "cards.json",	 "decks.json",	 "clubs.json",
-	"boosters.json",	 "puzzles.json",  "achievements.json", "bounties.json",
-	"quests.json",		 "rivals.json",	  "tutorial.json", "beats.json",	 "spire.json",
+	"pack.json",	 "palette.json",  "cards.json",		   "decks.json",	"clubs.json",
+	"boosters.json", "puzzles.json",  "achievements.json", "bounties.json", "quests.json",
+	"rivals.json",	 "tutorial.json", "beats.json",		   "spire.json",
 };
 
 std::atomic<std::uint64_t> g_temp_dir_counter{1u};
@@ -434,8 +434,7 @@ bool parse_virtual_files_map(const char* files_map_json, std::vector<VirtualFile
 	const std::vector<std::string> keys = root.keys();
 	if (keys.size() > k_max_files)
 	{
-		diags.push_back(make_error_diag("", "Virtual pack contains " +
-												std::to_string(keys.size()) +
+		diags.push_back(make_error_diag("", "Virtual pack contains " + std::to_string(keys.size()) +
 												" files, exceeding limit of " +
 												std::to_string(k_max_files) + "."));
 		return false;
@@ -2056,8 +2055,8 @@ enumerate_player_actions(const manaclub::rules::MatchState& state,
 				for (std::size_t j = i + 1;
 					 j < legal_bi.size() && actions.size() < k_max_blocker_assignments; ++j)
 				{
-					add_blocks({{blks[legal_bi[i]].id, atks[ai].id},
-								{blks[legal_bi[j]].id, atks[ai].id}});
+					add_blocks(
+						{{blks[legal_bi[i]].id, atks[ai].id}, {blks[legal_bi[j]].id, atks[ai].id}});
 				}
 			}
 		}
@@ -2713,9 +2712,9 @@ int play_single_balance_game(const std::vector<std::string>& deck0,
 							 const manaclub::world::PackData& pack,
 							 const manaclub::rules::CardCatalog& catalog, std::uint64_t seed)
 {
-	auto match = manaclub::rules::create_match(deck0, deck1, seed,
-											   std::max(1, pack.max_creature_slots),
-											   std::max(1, pack.max_support_slots));
+	auto match =
+		manaclub::rules::create_match(deck0, deck1, seed, std::max(1, pack.max_creature_slots),
+									  std::max(1, pack.max_support_slots));
 	match.record_log = false;
 	match.record_commands = false;
 
@@ -3038,8 +3037,7 @@ std::string build_scaffold_boosters_json()
 	w.integer(0);
 	w.key("slots");
 	w.begin_array();
-	constexpr std::pair<const char*, int> k_slots[] = {
-		{"common", 3}, {"uncommon", 1}, {"rare", 1}};
+	constexpr std::pair<const char*, int> k_slots[] = {{"common", 3}, {"uncommon", 1}, {"rare", 1}};
 	for (const auto& [rarity, count] : k_slots)
 	{
 		w.begin_object();
@@ -3288,11 +3286,10 @@ extern "C"
 			outcomes.reserve(mat.pack.puzzles.size());
 			for (std::size_t i = 0; i < mat.pack.puzzles.size(); ++i)
 			{
-				const std::uint64_t seed =
-					mix_seed(1337ULL, static_cast<std::uint64_t>(i + 1u));
-				PuzzleOutcome po = solve_single_puzzle(
-					mat.pack, mat.pack.puzzles[i], catalog,
-					static_cast<std::size_t>(clamped_nodes), seed);
+				const std::uint64_t seed = mix_seed(1337ULL, static_cast<std::uint64_t>(i + 1u));
+				PuzzleOutcome po =
+					solve_single_puzzle(mat.pack, mat.pack.puzzles[i], catalog,
+										static_cast<std::size_t>(clamped_nodes), seed);
 				if (!po.solved)
 				{
 					all_solved = false;
@@ -3441,9 +3438,8 @@ extern "C"
 			for (const auto& d : decks)
 			{
 				const int total = d.wins + d.losses + d.draws;
-				const double wr = total > 0 ? static_cast<double>(d.wins) /
-												  static_cast<double>(total)
-											: 0.0;
+				const double wr =
+					total > 0 ? static_cast<double>(d.wins) / static_cast<double>(total) : 0.0;
 				w.begin_object();
 				w.key("id");
 				w.string(d.id);

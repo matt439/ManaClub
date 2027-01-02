@@ -377,12 +377,7 @@ namespace
 	world::BeatStepDef load_beat_step(const labrador::JsonValue& node)
 	{
 		constexpr std::array<std::string_view, 6> allowed = {
-			"speaker_name",
-			"speaker_portrait",
-			"speaker_npc_id",
-			"line",
-			"choices",
-			"mood_id",
+			"speaker_name", "speaker_portrait", "speaker_npc_id", "line", "choices", "mood_id",
 		};
 		node.reject_unknown_keys(allowed);
 
@@ -408,15 +403,8 @@ namespace
 	world::SpireRelicDef load_spire_relic(const labrador::JsonValue& node)
 	{
 		constexpr std::array<std::string_view, 9> allowed = {
-			"id",
-			"name",
-			"description",
-			"rarity",
-			"icon_key",
-			"emblem",
-			"life_bonus",
-			"starting_hand_bonus",
-			"shop_price",
+			"id",	  "name",		"description",		   "rarity",	 "icon_key",
+			"emblem", "life_bonus", "starting_hand_bonus", "shop_price",
 		};
 		node.reject_unknown_keys(allowed);
 
@@ -443,20 +431,9 @@ namespace
 	world::SpireEncounterDef load_spire_encounter(const labrador::JsonValue& node)
 	{
 		constexpr std::array<std::string_view, 14> allowed = {
-			"id",
-			"floor_min",
-			"floor_max",
-			"tier",
-			"name",
-			"title",
-			"portrait",
-			"deck_id",
-			"ai_tier",
-			"ai_profile",
-			"modifiers",
-			"enemy_emblems",
-			"reward_currency",
-			"mood_id",
+			"id",		 "floor_min",	  "floor_max",		 "tier",	"name",
+			"title",	 "portrait",	  "deck_id",		 "ai_tier", "ai_profile",
+			"modifiers", "enemy_emblems", "reward_currency", "mood_id",
 		};
 		node.reject_unknown_keys(allowed);
 
@@ -912,12 +889,7 @@ std::vector<world::BeatSheetDef> load_beats(const labrador::JsonDocument& doc,
 	const labrador::JsonValue arr = root.array("beats");
 	codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "beats");
 	constexpr std::array<std::string_view, 6> beat_allowed = {
-		"id",
-		"club_id",
-		"priority",
-		"repeatable",
-		"condition",
-		"steps",
+		"id", "club_id", "priority", "repeatable", "condition", "steps",
 	};
 
 	std::vector<world::BeatSheetDef> beats;
@@ -1016,19 +988,9 @@ world::LocaleTable load_locale_table(const labrador::JsonDocument& doc,
 {
 	const labrador::JsonValue root = doc.root();
 	constexpr std::array<std::string_view, 13> allowed = {
-		"code",
-		"display_name",
-		"font_file",
-		"ui_strings",
-		"card_names",
-		"card_rules",
-		"card_flavors",
-		"club_names",
-		"npc_names",
-		"npc_greetings",
-		"quest_titles",
-		"quest_descriptions",
-		"beat_lines",
+		"code",			"display_name",		  "font_file",	"ui_strings", "card_names",
+		"card_rules",	"card_flavors",		  "club_names", "npc_names",  "npc_greetings",
+		"quest_titles", "quest_descriptions", "beat_lines",
 	};
 	root.reject_unknown_keys(allowed);
 

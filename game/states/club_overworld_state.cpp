@@ -46,8 +46,7 @@ namespace manaclub::game
 {
 namespace
 {
-	template <std::size_t Cap>
-	struct FixedBuf
+	template <std::size_t Cap> struct FixedBuf
 	{
 		char data[Cap]{};
 		std::size_t len = 0;
@@ -62,8 +61,7 @@ namespace
 			}
 		}
 
-		template <typename Int>
-		void push_int(Int v) noexcept
+		template <typename Int> void push_int(Int v) noexcept
 		{
 			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
 			if (res.ec == std::errc{})
@@ -6282,10 +6280,9 @@ void ClubOverworldState::try_trigger_beat_sheet()
 	ctx.story_flags = save.story_flags;
 	ctx.completed_quest_ids = save.completed_quest_ids;
 
-	const std::string_view club_id =
-		(!this->hub_mode_ && this->club_index_ < pack.clubs.size())
-			? std::string_view(pack.clubs[this->club_index_].id)
-			: std::string_view{};
+	const std::string_view club_id = (!this->hub_mode_ && this->club_index_ < pack.clubs.size())
+										 ? std::string_view(pack.clubs[this->club_index_].id)
+										 : std::string_view{};
 	const world::BeatSheetDef* beat =
 		world::select_next_beat(pack.beat_sheets, club_id, save.seen_beat_ids, ctx);
 	if (beat == nullptr || beat->steps.empty())
@@ -6373,7 +6370,8 @@ void ClubOverworldState::select_beat_choice(std::size_t choice_index)
 	}
 	if (!choice.unlocks_quest_id.empty())
 	{
-		const world::QuestDef* quest = world::find_quest(this->session_->pack, choice.unlocks_quest_id);
+		const world::QuestDef* quest =
+			world::find_quest(this->session_->pack, choice.unlocks_quest_id);
 		const std::string qname =
 			(quest != nullptr && !quest->title.empty()) ? quest->title : choice.unlocks_quest_id;
 		bool newly_unlocked = false;
@@ -6387,16 +6385,14 @@ void ClubOverworldState::select_beat_choice(std::size_t choice_index)
 		this->session_->announce_accessibility(
 			(newly_unlocked ? "Quest unlocked: " : "Quest active: ") + qname, false);
 	}
-	if (!beat->repeatable &&
-		std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(), beat->id) ==
-			save.seen_beat_ids.end())
+	if (!beat->repeatable && std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(),
+									   beat->id) == save.seen_beat_ids.end())
 	{
 		save.seen_beat_ids.push_back(beat->id);
 	}
 	this->session_->persist_save();
-	this->session_->audio.play_sfx(choice.reward_currency > 0 ? SfxId::badge_jingle
-															  : SfxId::scry_chime,
-								   0.85f);
+	this->session_->audio.play_sfx(
+		choice.reward_currency > 0 ? SfxId::badge_jingle : SfxId::scry_chime, 0.85f);
 
 	if (!choice.response_line.empty())
 	{
@@ -6435,9 +6431,8 @@ void ClubOverworldState::advance_or_close_beat()
 		return;
 	}
 	world::CampaignSave& save = this->session_->save;
-	if (!beat->repeatable &&
-		std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(), beat->id) ==
-			save.seen_beat_ids.end())
+	if (!beat->repeatable && std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(),
+									   beat->id) == save.seen_beat_ids.end())
 	{
 		save.seen_beat_ids.push_back(beat->id);
 		this->session_->persist_save();
@@ -6483,8 +6478,8 @@ void ClubOverworldState::draw_beat_panel(labrador::DrawList& list,
 	step_tag_buf.push_int(this->beat_step_index_ + 1);
 	step_tag_buf.push("/");
 	step_tag_buf.push_int(beat->steps.size());
-	draw_ui_text(list, small_font, step_tag_buf.view(),
-				 labrador::Vector2F(88.0f, 296.0f + ctrl_eh), palette.text_muted);
+	draw_ui_text(list, small_font, step_tag_buf.view(), labrador::Vector2F(88.0f, 296.0f + ctrl_eh),
+				 palette.text_muted);
 
 	draw_button(list, resources, small_font, offset_rect_y(beat_skip_btn, ctrl_eh), "SKIP",
 				palette);

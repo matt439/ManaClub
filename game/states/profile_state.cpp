@@ -2180,14 +2180,13 @@ void ProfileState::draw(labrador::Renderer& renderer) const
 		const rules::CardDef* card = world::find_card(pack, *this->inspected_card_id_);
 		if (card != nullptr)
 		{
-			draw_card_inspector_overlay(list, resources, title_font, mono_font, small_font, *card,
-										nullptr, this->wrapped_rules_, this->wrapped_flavor_, pal,
-										true, "Drag/Up-Down scroll | R/Y tips | Tap close",
-										&this->session_->assets, {}, nullptr, nullptr, {},
-										this->view_height_, this->inspector_scroll_,
-										this->inspector_show_reminders_, false, 0.0f,
-										save.reduce_motion, labrador::Vector2F::zero,
-										this->inspector_showing_back_);
+			draw_card_inspector_overlay(
+				list, resources, title_font, mono_font, small_font, *card, nullptr,
+				this->wrapped_rules_, this->wrapped_flavor_, pal, true,
+				"Drag/Up-Down scroll | R/Y tips | Tap close", &this->session_->assets, {}, nullptr,
+				nullptr, {}, this->view_height_, this->inspector_scroll_,
+				this->inspector_show_reminders_, false, 0.0f, save.reduce_motion,
+				labrador::Vector2F::zero, this->inspector_showing_back_);
 			const float frame_y = 76.0f + std::floor(eh * 0.5f);
 			draw_foil_shimmer(list, labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
 							  this->anim_time_, save.reduce_motion);

@@ -34,7 +34,8 @@ public:
 	static constexpr std::size_t checkpoint_interval = 16u;
 
 	// Browser mode: lists saved replays for session->pack.id with Load & Delete (confirm guard).
-	explicit ReplayState(std::shared_ptr<GameSession> session, WhatIfLaunchCallback on_what_if = {});
+	explicit ReplayState(std::shared_ptr<GameSession> session,
+						 WhatIfLaunchCallback on_what_if = {});
 
 	// Viewer mode: loads replay_id via load_replay_envelope(session->pack, replay_id).
 	ReplayState(std::shared_ptr<GameSession> session, std::string replay_id,

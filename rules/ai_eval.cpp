@@ -1189,8 +1189,8 @@ namespace internal
 				{
 					fixes_missing = true;
 				}
-				need += (demand[c] > owned[c]) ? (demand[c] - owned[c] + 10)
-											   : (demand[c] - owned[c]);
+				need +=
+					(demand[c] > owned[c]) ? (demand[c] - owned[c] + 10) : (demand[c] - owned[c]);
 			}
 			if (colors.size() > 1)
 			{
@@ -1628,9 +1628,9 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 		fb_score -= std::min(static_cast<int>(op.graveyard.size()), 6);
 	}
 	// Public adventure exile cards act as virtual card advantage.
-	const int adv_score =
-		(static_cast<int>(me.adventure_exile.size()) - static_cast<int>(op.adventure_exile.size())) *
-		10;
+	const int adv_score = (static_cast<int>(me.adventure_exile.size()) -
+						   static_cast<int>(op.adventure_exile.size())) *
+						  10;
 	// Evaluate delve fuel & kicker flexibility strictly on viewer's own hand
 	// (never inspect op.hand to guarantee zero hidden-state leaks).
 	int hand_v5_bonus = 0;
@@ -1649,7 +1649,8 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 			}
 		}
 	}
-	score += scale_ai_weight(hand_score + fb_score + adv_score + hand_v5_bonus, prof.card_advantage);
+	score +=
+		scale_ai_weight(hand_score + fb_score + adv_score + hand_v5_bonus, prof.card_advantage);
 
 	const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 	for (const SnapshotEntry& entry : snap.entries())
@@ -1708,8 +1709,8 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 					{
 						kw_count += static_cast<int>(bits & std::uint32_t{1});
 					}
-					ev += 80 + std::max(0, sb.power_delta + sb.toughness_delta) * 15 +
-						  kw_count * 12;
+					ev +=
+						80 + std::max(0, sb.power_delta + sb.toughness_delta) * 15 + kw_count * 12;
 				}
 				else if (sb.scope == StaticBuffScope::opponent_creatures)
 				{

@@ -2790,7 +2790,8 @@ TEST_CASE("v5 ally chip layout stays in bounds and draws zero pixels when empty"
 	{
 		for (const bool mirrored : {false, true})
 		{
-			const game::DuelLayoutRects r = game::compute_duel_layout_rects(vh, 0.0f, 0.0f, mirrored);
+			const game::DuelLayoutRects r =
+				game::compute_duel_layout_rects(vh, 0.0f, 0.0f, mirrored);
 			for (std::size_t i = 0; i < 2; ++i)
 			{
 				const auto& opp = r.opp_ally_rects[i];
@@ -2926,12 +2927,10 @@ TEST_CASE("v5 DuelModalHost picker payloads and CastChoice navigation")
 
 	const game::CastChoiceLayout cl = game::compute_cast_choice_layout(game::logical_height);
 	CHECK(game::handle_cast_choice_tap(
-			  cl, opened_cc,
-			  labrador::Vector2F(cl.left_btn.x + 8.0f, cl.left_btn.y + 8.0f)) ==
+			  cl, opened_cc, labrador::Vector2F(cl.left_btn.x + 8.0f, cl.left_btn.y + 8.0f)) ==
 		  game::CastChoiceAction::left);
 	CHECK(game::handle_cast_choice_tap(
-			  cl, opened_cc,
-			  labrador::Vector2F(cl.right_btn.x + 8.0f, cl.right_btn.y + 8.0f)) ==
+			  cl, opened_cc, labrador::Vector2F(cl.right_btn.x + 8.0f, cl.right_btn.y + 8.0f)) ==
 		  game::CastChoiceAction::none);
 
 	game::AltCostPickerModalData ac;
@@ -2998,7 +2997,8 @@ TEST_CASE("v5 DuelFeedbackObserver emits transform flip and ally loyalty signals
 	lyl.delta = -3;
 	m.events.push_back(lyl);
 
-	// Simulate ally leaving battlefield via SBA on same tick: known_ally_perm_ids_ preserves detection.
+	// Simulate ally leaving battlefield via SBA on same tick: known_ally_perm_ids_ preserves
+	// detection.
 	m.battlefield.clear();
 
 	const game::DuelFeedbackSignals sig = obs.consume(m, &catalog);
@@ -3052,13 +3052,14 @@ TEST_CASE("v5 DuelTargetFlow ally chip hit-testing and attacker targeting helper
 	const std::vector<rules::Target> legal = {
 		rules::Target{rules::TargetKind::permanent, 201},
 	};
-	const auto hit = game::DuelTargetFlow::hit_test_legal_target(
-		chip_center, layout, {}, {}, legal, 0, m, catalog, opp_allies, {});
+	const auto hit = game::DuelTargetFlow::hit_test_legal_target(chip_center, layout, {}, {}, legal,
+																 0, m, catalog, opp_allies, {});
 	REQUIRE(hit.has_value());
 	CHECK(hit->kind == rules::TargetKind::permanent);
 	CHECK(hit->id == 201);
 
-	const auto atk_hit = game::DuelTargetFlow::hit_test_opponent_ally(chip_center, layout, opp_allies);
+	const auto atk_hit =
+		game::DuelTargetFlow::hit_test_opponent_ally(chip_center, layout, opp_allies);
 	REQUIRE(atk_hit.has_value());
 	CHECK(*atk_hit == 201);
 
@@ -3174,8 +3175,9 @@ labrador::RectangleF inspector_rem_rect_for_test(float view_height)
 }
 } // namespace
 
-TEST_CASE("fix-duel-core-ui: inspector face tab clears REM, ally summary clears LYL, hand label keeps "
-		  "v5 badges")
+TEST_CASE(
+	"fix-duel-core-ui: inspector face tab clears REM, ally summary clears LYL, hand label keeps "
+	"v5 badges")
 {
 	for (const float vh : {512.0f, 640.0f})
 	{
@@ -3193,8 +3195,7 @@ TEST_CASE("fix-duel-core-ui: inspector face tab clears REM, ally summary clears 
 	CHECK(game::card_inspector_summary_max_width(rules::CardType::instant) ==
 		  doctest::Approx(232.0f));
 	// Summary text starts at frame.x + 12; the LYL box starts at frame.x + frame.width - 88.
-	CHECK(12.0f + game::card_inspector_summary_max_width(rules::CardType::ally) <=
-		  256.0f - 88.0f);
+	CHECK(12.0f + game::card_inspector_summary_max_width(rules::CardType::ally) <= 256.0f - 88.0f);
 
 	rules::CardDef plain;
 	plain.id = "plain";
@@ -3228,7 +3229,8 @@ TEST_CASE("fix-duel-core-ui: inspector face tab clears REM, ally summary clears 
 	CHECK(multi_lbl.find("/C") != std::string::npos);
 }
 
-TEST_CASE("fix-duel-core-ui: card filter exposes CardType::ally and keeps allies under type filters")
+TEST_CASE(
+	"fix-duel-core-ui: card filter exposes CardType::ally and keeps allies under type filters")
 {
 	const std::uint8_t ally_bit = game::card_type_filter_bit(rules::CardType::ally);
 	CHECK(ally_bit != 0u);
@@ -3264,7 +3266,8 @@ TEST_CASE("fix-duel-core-ui: card filter exposes CardType::ally and keeps allies
 	CHECK(game::card_matches_facets(bear, both));
 }
 
-TEST_CASE("fix-duel-core-ui: ally chips never overlap 4-6 colour land badges or the dual total chip")
+TEST_CASE(
+	"fix-duel-core-ui: ally chips never overlap 4-6 colour land badges or the dual total chip")
 {
 	using rules::ManaColor;
 	rules::CardCatalog catalog;
@@ -3336,8 +3339,8 @@ TEST_CASE("fix-duel-core-ui: ally chips never overlap 4-6 colour land badges or 
 				const auto badges =
 					game::compute_duel_land_badges(match, catalog, controller, 0, layout);
 				CHECK(badges.size() == 5u);
-				const auto& chips = (controller == 0) ? layout.player_ally_rects
-													  : layout.opp_ally_rects;
+				const auto& chips =
+					(controller == 0) ? layout.player_ally_rects : layout.opp_ally_rects;
 				for (const game::DuelLandBadge& badge : badges)
 				{
 					for (const auto& chip : chips)
@@ -3563,38 +3566,51 @@ TEST_CASE("fix-duel-core-ui: view cache hash covers v5 fields; transformed DFC s
 	};
 	rules::Permanent& p0 = m.battlefield.front();
 	rules::StackItem& s0 = m.stack.front();
-	expect_change("perm.activated_mask_this_turn", [&] { p0.activated_mask_this_turn = 1u; },
-				  [&] { p0.activated_mask_this_turn = 0u; });
-	expect_change("perm.saga_final_chapter_queued", [&] { p0.saga_final_chapter_queued = true; },
-				  [&] { p0.saga_final_chapter_queued = false; });
-	expect_change("perm.dealt_deathtouch_damage", [&] { p0.dealt_deathtouch_damage = true; },
-				  [&] { p0.dealt_deathtouch_damage = false; });
-	expect_change("perm.sacrifice_at_end_step", [&] { p0.sacrifice_at_end_step = true; },
-				  [&] { p0.sacrifice_at_end_step = false; });
-	expect_change("stack.was_kicked", [&] { s0.was_kicked = true; },
-				  [&] { s0.was_kicked = false; });
-	expect_change("stack.from_escape", [&] { s0.from_escape = true; },
-				  [&] { s0.from_escape = false; });
-	expect_change("stack.cast_back_face", [&] { s0.cast_back_face = true; },
-				  [&] { s0.cast_back_face = false; });
-	expect_change("stack.is_loyalty_ability", [&] { s0.is_loyalty_ability = true; },
-				  [&] { s0.is_loyalty_ability = false; });
-	expect_change("stack.source_transformed", [&] { s0.source_transformed = true; },
-				  [&] { s0.source_transformed = false; });
-	expect_change("stack.ability_index", [&] { s0.ability_index = 2; },
-				  [&] { s0.ability_index = -1; });
-	expect_change("combat.attackers_declared", [&] { m.combat.attackers_declared = true; },
-				  [&] { m.combat.attackers_declared = false; });
-	expect_change("combat.blockers_declared", [&] { m.combat.blockers_declared = true; },
-				  [&] { m.combat.blockers_declared = false; });
-	expect_change("combat.dealt_first_strike", [&] { m.combat.dealt_first_strike.push_back(5); },
-				  [&] { m.combat.dealt_first_strike.clear(); });
-	expect_change("config.max_ally_slots", [&] { m.config.max_ally_slots = 1; },
-				  [&] { m.config.max_ally_slots = rules::default_max_ally_slots; });
-	expect_change("player.adventure_exile", [&] { m.players[0].adventure_exile.push_back("x"); },
-				  [&] { m.players[0].adventure_exile.clear(); });
-	expect_change("player.lost_by_empty_draw", [&] { m.players[1].lost_by_empty_draw = true; },
-				  [&] { m.players[1].lost_by_empty_draw = false; });
+	expect_change(
+		"perm.activated_mask_this_turn", [&] { p0.activated_mask_this_turn = 1u; },
+		[&] { p0.activated_mask_this_turn = 0u; });
+	expect_change(
+		"perm.saga_final_chapter_queued", [&] { p0.saga_final_chapter_queued = true; },
+		[&] { p0.saga_final_chapter_queued = false; });
+	expect_change(
+		"perm.dealt_deathtouch_damage", [&] { p0.dealt_deathtouch_damage = true; },
+		[&] { p0.dealt_deathtouch_damage = false; });
+	expect_change(
+		"perm.sacrifice_at_end_step", [&] { p0.sacrifice_at_end_step = true; },
+		[&] { p0.sacrifice_at_end_step = false; });
+	expect_change(
+		"stack.was_kicked", [&] { s0.was_kicked = true; }, [&] { s0.was_kicked = false; });
+	expect_change(
+		"stack.from_escape", [&] { s0.from_escape = true; }, [&] { s0.from_escape = false; });
+	expect_change(
+		"stack.cast_back_face", [&] { s0.cast_back_face = true; },
+		[&] { s0.cast_back_face = false; });
+	expect_change(
+		"stack.is_loyalty_ability", [&] { s0.is_loyalty_ability = true; },
+		[&] { s0.is_loyalty_ability = false; });
+	expect_change(
+		"stack.source_transformed", [&] { s0.source_transformed = true; },
+		[&] { s0.source_transformed = false; });
+	expect_change(
+		"stack.ability_index", [&] { s0.ability_index = 2; }, [&] { s0.ability_index = -1; });
+	expect_change(
+		"combat.attackers_declared", [&] { m.combat.attackers_declared = true; },
+		[&] { m.combat.attackers_declared = false; });
+	expect_change(
+		"combat.blockers_declared", [&] { m.combat.blockers_declared = true; },
+		[&] { m.combat.blockers_declared = false; });
+	expect_change(
+		"combat.dealt_first_strike", [&] { m.combat.dealt_first_strike.push_back(5); },
+		[&] { m.combat.dealt_first_strike.clear(); });
+	expect_change(
+		"config.max_ally_slots", [&] { m.config.max_ally_slots = 1; },
+		[&] { m.config.max_ally_slots = rules::default_max_ally_slots; });
+	expect_change(
+		"player.adventure_exile", [&] { m.players[0].adventure_exile.push_back("x"); },
+		[&] { m.players[0].adventure_exile.clear(); });
+	expect_change(
+		"player.lost_by_empty_draw", [&] { m.players[1].lost_by_empty_draw = true; },
+		[&] { m.players[1].lost_by_empty_draw = false; });
 }
 
 TEST_CASE("fix-duel-core-ui: feedback observer ignores non-loyalty counters on allies and handles "
@@ -3640,7 +3656,7 @@ TEST_CASE("fix-duel-core-ui: feedback observer ignores non-loyalty counters on a
 		CHECK(sig.new_events.size() == 2u);
 	}
 
-	SUBCASE("a real loyalty change is flagged, even next to an unrelated counter event") 
+	SUBCASE("a real loyalty change is flagged, even next to an unrelated counter event")
 	{
 		rules::MatchState m;
 		rules::Permanent p;
@@ -3791,7 +3807,8 @@ TEST_CASE("fix-duel-core-ui: post_duel_routing spire, limited, cup modifier merg
 	SUBCASE("apply_limited_post_duel: win, loss, and draw keep the gauntlet going")
 	{
 		{
-			world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+			world::CampaignSave save =
+				world::make_new_game_save(pack, pack.starter_deck_ids.front());
 			world::LimitedRunState run = make_limited(0, 0);
 			const int before = save.currency;
 			const game::LimitedPostDuelOutcome out =
@@ -3805,7 +3822,8 @@ TEST_CASE("fix-duel-core-ui: post_duel_routing spire, limited, cup modifier merg
 			CHECK(run.current_round == 1);
 		}
 		{
-			world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+			world::CampaignSave save =
+				world::make_new_game_save(pack, pack.starter_deck_ids.front());
 			world::LimitedRunState run = make_limited(1, 1);
 			const game::LimitedPostDuelOutcome out =
 				game::apply_limited_post_duel(save, pack, run, -1, {});
@@ -3815,7 +3833,8 @@ TEST_CASE("fix-duel-core-ui: post_duel_routing spire, limited, cup modifier merg
 			CHECK(run.losses == 1);
 		}
 		{
-			world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+			world::CampaignSave save =
+				world::make_new_game_save(pack, pack.starter_deck_ids.front());
 			world::LimitedRunState run = make_limited(0, 0);
 			const game::LimitedPostDuelOutcome out =
 				game::apply_limited_post_duel(save, pack, run, 0, {});

@@ -73,8 +73,7 @@ namespace
 		std::size_t len = 0;
 	};
 
-	template <typename T>
-	inline DecBuf to_dec(T value) noexcept
+	template <typename T> inline DecBuf to_dec(T value) noexcept
 	{
 		DecBuf out;
 		const auto res = std::to_chars(out.data.data(), out.data.data() + out.data.size(), value);
@@ -85,15 +84,13 @@ namespace
 		return out;
 	}
 
-	template <typename T>
-	inline void append_dec(std::string& out, T value)
+	template <typename T> inline void append_dec(std::string& out, T value)
 	{
 		const DecBuf buf = to_dec(value);
 		out.append(buf.data.data(), buf.len);
 	}
 
-	template <typename T>
-	inline std::string to_dec_str(T value)
+	template <typename T> inline std::string to_dec_str(T value)
 	{
 		const DecBuf buf = to_dec(value);
 		return std::string(buf.data.data(), buf.len);
@@ -115,8 +112,8 @@ namespace
 	}
 
 	std::vector<std::size_t> pick_graveyard_exile_indices(const rules::PlayerState& ps,
-														 std::size_t max_count,
-														 std::optional<std::size_t> skip_idx)
+														  std::size_t max_count,
+														  std::optional<std::size_t> skip_idx)
 	{
 		std::vector<std::size_t> out;
 		for (std::size_t i = 0; i < ps.graveyard.size() && out.size() < max_count; ++i)
@@ -868,8 +865,7 @@ namespace
 		case rules::EffectKind::gain_life:
 			return "Gain " + to_dec_str(effect.amount) + " life";
 		case rules::EffectKind::add_plus_counters:
-			return "+" + to_dec_str(effect.amount) + "/+" + to_dec_str(effect.amount) +
-				   " ctr";
+			return "+" + to_dec_str(effect.amount) + "/+" + to_dec_str(effect.amount) + " ctr";
 		case rules::EffectKind::create_tokens:
 			return "Tokens x" + to_dec_str(effect.amount);
 		case rules::EffectKind::create_token_copy:
@@ -1443,10 +1439,9 @@ std::unique_ptr<DuelState> DuelState::create_what_if(std::shared_ptr<GameSession
 	npc.greeting = "Branching from replay snapshot.";
 	npc.victory_line = "Alternate line won!";
 	npc.defeat_line = "Alternate line lost.";
-	auto state =
-		std::make_unique<DuelState>(std::move(session), std::string{}, std::move(npc),
-									pending.match_state.initial_seed, MatchCompleteCallback{},
-									false, rules::AiDifficulty::veteran, false, false);
+	auto state = std::make_unique<DuelState>(
+		std::move(session), std::string{}, std::move(npc), pending.match_state.initial_seed,
+		MatchCompleteCallback{}, false, rules::AiDifficulty::veteran, false, false);
 	state->launch_mode_ = DuelLaunchMode::what_if_branch;
 	state->allow_rematch_ = false;
 	state->skirmish_mode_ = false;
@@ -1481,10 +1476,9 @@ std::unique_ptr<DuelState> DuelState::create_spire(std::shared_ptr<GameSession> 
 {
 	(void)require_pack(session);
 	const rules::DuelModifier single_mod = single_legacy_duel_modifier(pending.modifiers);
-	auto state = std::make_unique<DuelState>(std::move(session), std::string{},
-											 std::move(pending.npc), pending.seed,
-											 std::move(on_complete), false, pending.ai_tier,
-											 pending.boss_bgm, false, single_mod);
+	auto state = std::make_unique<DuelState>(
+		std::move(session), std::string{}, std::move(pending.npc), pending.seed,
+		std::move(on_complete), false, pending.ai_tier, pending.boss_bgm, false, single_mod);
 	state->launch_mode_ = DuelLaunchMode::spire;
 	state->allow_rematch_ = false;
 	state->spire_encounter_id_ = std::move(pending.spire_encounter_id);
@@ -1495,9 +1489,9 @@ std::unique_ptr<DuelState> DuelState::create_spire(std::shared_ptr<GameSession> 
 	state->player_deck_cards_ = std::move(pending.player_deck_cards);
 	state->opp_deck_cards_ = std::move(pending.opp_deck_cards);
 	state->player_deck_name_ = "Spire Deck";
-	const rules::AiProfile spire_profile =
-		state->npc_.ai_profile.has_value() ? *state->npc_.ai_profile
-										   : rules::AiProfile::from_difficulty(pending.ai_tier);
+	const rules::AiProfile spire_profile = state->npc_.ai_profile.has_value()
+											   ? *state->npc_.ai_profile
+											   : rules::AiProfile::from_difficulty(pending.ai_tier);
 	state->set_seat_ai_profile(1, spire_profile, state->npc_.ai_tells);
 	return state;
 }
@@ -2269,10 +2263,10 @@ std::string DuelState::describe_focus_for_aria() const
 								   auto&& describe_row) -> std::string
 	{
 		const PagedListVisibleRange range = compute_paged_list_range(item_count, per_page, ls.page);
-		const std::string page_suffix = (range.pages > 1)
-											? (", page " + to_dec_str(range.page + 1) + " of " +
-											   to_dec_str(range.pages))
-											: std::string{};
+		const std::string page_suffix =
+			(range.pages > 1)
+				? (", page " + to_dec_str(range.page + 1) + " of " + to_dec_str(range.pages))
+				: std::string{};
 		switch (ls.focus)
 		{
 		case PagedListFocus::tab_you:
@@ -2581,8 +2575,7 @@ std::string DuelState::describe_focus_for_aria() const
 			msg += (def != nullptr ? def->name : slot.card_id);
 			if (p != nullptr && def != nullptr && def->type == rules::CardType::creature)
 			{
-				msg += " " +
-					   to_dec_str(rules::effective_power(this->match_, *p, this->catalog_)) +
+				msg += " " + to_dec_str(rules::effective_power(this->match_, *p, this->catalog_)) +
 					   "/" +
 					   to_dec_str(rules::effective_toughness(this->match_, *p, this->catalog_));
 				if (p->shield_counters > 0)
@@ -2815,8 +2808,7 @@ void DuelState::announce_modal_state_if_changed()
 					std::string("Rules help: ") +
 						labels[static_cast<std::size_t>(
 							std::clamp(hm->tab, 0, rules_help_tab_count - 1))] +
-						" tab, page " + to_dec_str(hm->page + 1) + " of " +
-						to_dec_str(pages),
+						" tab, page " + to_dec_str(hm->page + 1) + " of " + to_dec_str(pages),
 					false);
 			}
 		}
@@ -3486,16 +3478,15 @@ void DuelState::sync_pack_reload()
 		}
 		else if (resources != nullptr)
 		{
-			const bool has_back = def->multi_face_kind != rules::MultiFaceKind::none &&
-								  def->back_face.has_value();
+			const bool has_back =
+				def->multi_face_kind != rules::MultiFaceKind::none && def->back_face.has_value();
 			if (!has_back)
 			{
 				this->inspector_show_back_face_ = false;
 			}
-			const rules::CardDef shown =
-				(has_back && this->inspector_show_back_face_)
-					? rules::make_face_card_def(*def, *def->back_face)
-					: *def;
+			const rules::CardDef shown = (has_back && this->inspector_show_back_face_)
+											 ? rules::make_face_card_def(*def, *def->back_face)
+											 : *def;
 			insp->attached_summary =
 				(insp->perm_id >= 0) ? this->format_attached_summary(insp->perm_id) : std::string{};
 			insp->wrapped_rules =
@@ -4196,9 +4187,8 @@ void DuelState::dispatch_target_tap(const labrador::Vector2F& pos)
 			// Allow spells/abilities/triggers targeting EffectTarget::any to hit allies.
 			for (int seat = 0; seat < 2; ++seat)
 			{
-				if (seat == this->human_seat() &&
-					(mode == TargetingMode::equip_ability ||
-					 mode == TargetingMode::forced_sacrifice))
+				if (seat == this->human_seat() && (mode == TargetingMode::equip_ability ||
+												   mode == TargetingMode::forced_sacrifice))
 				{
 					continue;
 				}
@@ -5602,9 +5592,8 @@ void DuelState::start_match(std::uint64_t seed)
 	this->saved_replay_id_.clear();
 	this->command_log_overflowed_ = false;
 	this->initial_starting_player_ = this->match_.starting_player;
-	this->initial_with_mulligan_ =
-		!(this->skirmish_mode_ && this->skirmish_has_sandbox_config_ &&
-		  this->skirmish_sandbox_config_.skip_mulligan);
+	this->initial_with_mulligan_ = !(this->skirmish_mode_ && this->skirmish_has_sandbox_config_ &&
+									 this->skirmish_sandbox_config_.skip_mulligan);
 	this->initial_match_config_ = this->match_.config;
 	this->pending_attackers_.clear();
 	this->pending_attacker_ally_targets_.clear();
@@ -5791,9 +5780,10 @@ void DuelState::check_match_finished()
 							: std::span<const world::SpireEncounterDef>(
 								  this->session_->pack.spire_encounters);
 					world::SpireEncounterDef resolved_fallback{};
-					const world::SpireEncounterDef* active_enc = world::resolve_spire_node_encounter(
-						*loaded, loaded->active_node_index, this->session_->pack, encounters,
-						resolved_fallback);
+					const world::SpireEncounterDef* active_enc =
+						world::resolve_spire_node_encounter(*loaded, loaded->active_node_index,
+															this->session_->pack, encounters,
+															resolved_fallback);
 					const bool enc_matches =
 						this->spire_encounter_id_.empty() ||
 						(active_enc != nullptr && active_enc->id == this->spire_encounter_id_);
@@ -5854,7 +5844,8 @@ void DuelState::check_match_finished()
 		tel.is_limited = (this->resume_kind_ == DuelResumeKind::limited);
 	}
 	const bool suppress_skirmish_progression =
-		is_spire || (this->skirmish_mode_ && (this->is_custom_sandbox_skirmish() || this->match_conceded_));
+		is_spire ||
+		(this->skirmish_mode_ && (this->is_custom_sandbox_skirmish() || this->match_conceded_));
 	if (this->is_spectator_mode())
 	{
 		if (this->session_)
@@ -6055,9 +6046,9 @@ void DuelState::check_match_finished()
 			}
 			else
 			{
-				prog_toast =
-					"Bounty ready! Claim at Bounty Board (+" +
-					to_dec_str(this->last_progression_.bounties.total_reward_currency) + ")";
+				prog_toast = "Bounty ready! Claim at Bounty Board (+" +
+							 to_dec_str(this->last_progression_.bounties.total_reward_currency) +
+							 ")";
 			}
 		}
 		if (!prog_toast.empty())
@@ -6242,10 +6233,9 @@ void DuelState::clamp_inspector_scroll()
 	}
 	const bool has_back =
 		def->multi_face_kind != rules::MultiFaceKind::none && def->back_face.has_value();
-	const rules::CardDef shown =
-		(has_back && this->inspector_show_back_face_)
-			? rules::make_face_card_def(*def, *def->back_face)
-			: *def;
+	const rules::CardDef shown = (has_back && this->inspector_show_back_face_)
+									 ? rules::make_face_card_def(*def, *def->back_face)
+									 : *def;
 	const rules::Permanent* perm =
 		(insp->perm_id >= 0) ? rules::find_permanent(this->match_, insp->perm_id) : nullptr;
 	const labrador::RenderResources& resources = *this->session_->app->render_resources();
@@ -6861,9 +6851,8 @@ struct DuelModalDispatch
 				std::string label = "#" + to_dec_str(pid);
 				if (tdef != nullptr)
 				{
-					label +=
-						"  " + to_dec_str(rules::effective_power(s.match_, *p, s.catalog_)) +
-						"/" + to_dec_str(rules::effective_toughness(s.match_, *p, s.catalog_));
+					label += "  " + to_dec_str(rules::effective_power(s.match_, *p, s.catalog_)) +
+							 "/" + to_dec_str(rules::effective_toughness(s.match_, *p, s.catalog_));
 				}
 				std::string flags;
 				if (p->plus_one_counters > 0)
@@ -7070,8 +7059,7 @@ struct DuelModalDispatch
 					std::string meta(rules::to_string(def->type));
 					if (def->type == rules::CardType::creature)
 					{
-						meta = to_dec_str(def->power) + "/" + to_dec_str(def->toughness) +
-							   " crtr";
+						meta = to_dec_str(def->power) + "/" + to_dec_str(def->toughness) + " crtr";
 					}
 					meta += " | " + std::string(rarity_letter(def->rarity));
 					draw_ui_text(list, list_small_font, meta,
@@ -8108,8 +8096,7 @@ void DuelState::adjust_attacker_stack(const std::string& card_id, int delta, boo
 	const rules::CardDef* def = this->catalog_.find(card_id);
 	const std::string label = def != nullptr ? def->name : card_id;
 	this->session_->audio.play_sfx(next >= current ? SfxId::ui_tap : SfxId::ui_back);
-	this->show_toast("Attacking: " + to_dec_str(next) + "/" + to_dec_str(max_n) + " " +
-					 label);
+	this->show_toast("Attacking: " + to_dec_str(next) + "/" + to_dec_str(max_n) + " " + label);
 	this->mark_view_cache_dirty();
 }
 
@@ -8805,8 +8792,7 @@ void DuelState::trigger_primary_action()
 		{
 			this->record_puzzle_action_snapshot(pre_state);
 			this->session_->audio.play_sfx(SfxId::ui_tap);
-			this->show_toast(n == 0 ? "No blockers"
-									: "Assigned " + to_dec_str(n) + " block(s)");
+			this->show_toast(n == 0 ? "No blockers" : "Assigned " + to_dec_str(n) + " block(s)");
 			this->pending_blocks_.clear();
 			this->selected_blocker_id_ = -1;
 			this->auto_pass_timer_ = this->current_auto_pass_delay();
@@ -9212,8 +9198,8 @@ void DuelState::handle_board_tap(const labrador::Vector2F& pos)
 				{
 					this->selected_blocker_id_ = unassigned.front();
 					this->session_->audio.play_sfx(SfxId::ui_tap);
-					this->show_toast(
-						"Tap attacker (" + to_dec_str(unassigned.size()) + " left)", 2.0f);
+					this->show_toast("Tap attacker (" + to_dec_str(unassigned.size()) + " left)",
+									 2.0f);
 				}
 				else
 				{
@@ -12014,8 +12000,7 @@ void DuelState::update(float dt)
 			{
 				this->execute_bottom_left_action();
 			}
-			else if (this->handle_alt_cast_tap(tap_pos) ||
-					 this->handle_ally_chip_tap(tap_pos))
+			else if (this->handle_alt_cast_tap(tap_pos) || this->handle_ally_chip_tap(tap_pos))
 			{
 			}
 			else if (in_duel_hand_band(layout, tap_pos.y))
@@ -12137,10 +12122,9 @@ void DuelState::update(float dt)
 						}
 						if (!summary.empty() && summary != "AI waits")
 						{
-							this->show_toast(spectator
-												 ? ("S" + to_dec_str(ai_seat) + ": " + summary)
-												 : summary,
-											 1.4f);
+							this->show_toast(
+								spectator ? ("S" + to_dec_str(ai_seat) + ": " + summary) : summary,
+								1.4f);
 						}
 						this->enforce_puzzle_turn_limit();
 						this->check_match_finished();
@@ -12514,8 +12498,7 @@ void DuelState::draw(labrador::Renderer& renderer) const
 												13.0f);
 				draw_panel(list, obox, pal.bg, pal.accent, 1.0f);
 				draw_centered_text(list, resources, small_font, obox,
-								   "#" + to_dec_str(ob.order_rank),
-								   contrasting_ink(pal.accent));
+								   "#" + to_dec_str(ob.order_rank), contrasting_ink(pal.accent));
 				break;
 			}
 		}
@@ -12759,11 +12742,10 @@ void DuelState::draw(labrador::Renderer& renderer) const
 					   labrador::Colour::black.premultiplied(0.75f));
 		draw_panel(list, ml.frame, pal.accent, pal.panel, 2.0f);
 		const std::string hdr =
-			!p0.mulligan_kept
-				? "OPENING HAND"
-				: (p0.bottom_cards_needed > 0
-					   ? "BOTTOM " + to_dec_str(p0.bottom_cards_needed) + " CARD(S)"
-					   : "WAITING...");
+			!p0.mulligan_kept ? "OPENING HAND"
+							  : (p0.bottom_cards_needed > 0
+									 ? "BOTTOM " + to_dec_str(p0.bottom_cards_needed) + " CARD(S)"
+									 : "WAITING...");
 		draw_centered_text(list, resources, title_font, ml.header_rect, hdr, pal.accent);
 		draw_centered_text(list, resources, small_font, ml.subheader_rect,
 						   p0.mulligan_kept ? "Tap card to put on bottom" : "Tap card to inspect",
@@ -12853,8 +12835,7 @@ void DuelState::draw(labrador::Renderer& renderer) const
 			const labrador::RectangleF banner(24.0f, layout.hand_area.y + 38.0f, 240.0f, 26.0f);
 			draw_panel(list, banner, pal.danger, pal.bg, 1.5f);
 			draw_centered_text(list, resources, mono_font, banner,
-							   "DISCARD " + to_dec_str(rem) + " CARD(S) - TAP HAND",
-							   pal.danger);
+							   "DISCARD " + to_dec_str(rem) + " CARD(S) - TAP HAND", pal.danger);
 		}
 
 		if (vc.human_needs_sac)
@@ -13019,8 +13000,8 @@ void DuelState::draw(labrador::Renderer& renderer) const
 
 			draw_button(list, resources, mono_font, xl.minus_btn, "-", pal, pc.chosen_x > 0);
 			draw_panel(list, xl.value_box, pal.accent, pal.bg, 1.5f);
-			draw_centered_text(list, resources, title_font, xl.value_box,
-							   to_dec_str(pc.chosen_x), pal.accent);
+			draw_centered_text(list, resources, title_font, xl.value_box, to_dec_str(pc.chosen_x),
+							   pal.accent);
 			draw_button(list, resources, mono_font, xl.plus_btn, "+", pal, pc.chosen_x < pc.max_x);
 			draw_button(list, resources, small_font, xl.max_btn, "MAX", pal,
 						pc.chosen_x < pc.max_x);
@@ -13249,10 +13230,9 @@ void DuelState::draw(labrador::Renderer& renderer) const
 		{
 			const std::string pz_lose_line =
 				(this->puzzle_.goal == rules::PuzzleGoal::survive)
-					? (this->match_conceded_
-						   ? std::string("Conceded. Retry!")
-						   : ("Defeated before turn " + to_dec_str(this->puzzle_.turn_limit) +
-							  " ended!"))
+					? (this->match_conceded_ ? std::string("Conceded. Retry!")
+											 : ("Defeated before turn " +
+												to_dec_str(this->puzzle_.turn_limit) + " ended!"))
 					: (this->match_conceded_
 						   ? std::string("Conceded. Retry!")
 						   : ((this->match_.turn_number > this->puzzle_.turn_limit)
@@ -14953,9 +14933,9 @@ bool DuelState::handle_ui_nav(const UiInputSnapshot& ui)
 						if (hidx < hand.size())
 						{
 							this->session_->audio.play_sfx(SfxId::ui_tap);
-							this->open_inspector(
-								hand[hidx], -1,
-								"Seat " + to_dec_str(this->human_seat()) + " hand", false);
+							this->open_inspector(hand[hidx], -1,
+												 "Seat " + to_dec_str(this->human_seat()) + " hand",
+												 false);
 						}
 					}
 				}
@@ -15188,10 +15168,9 @@ void DuelState::update_adaptive_bgm_intensity() noexcept
 		{
 			continue;
 		}
-		const rules::CardDef eff_def =
-			(perm.transformed && def->back_face.has_value())
-				? rules::effective_card_def(perm, this->catalog_)
-				: rules::CardDef{};
+		const rules::CardDef eff_def = (perm.transformed && def->back_face.has_value())
+										   ? rules::effective_card_def(perm, this->catalog_)
+										   : rules::CardDef{};
 		const rules::CardDef& active_def =
 			(perm.transformed && def->back_face.has_value()) ? eff_def : *def;
 		if (active_def.type != rules::CardType::creature)
@@ -15233,9 +15212,8 @@ void DuelState::record_completed_replay()
 {
 	if (!this->session_ || !this->session_->enable_saves || this->puzzle_mode_ ||
 		this->tutorial_mode_ || this->is_spectator_mode() ||
-		this->launch_mode_ == DuelLaunchMode::what_if_branch ||
-		this->player_deck_cards_.empty() || this->opp_deck_cards_.empty() ||
-		this->match_.command_log.empty())
+		this->launch_mode_ == DuelLaunchMode::what_if_branch || this->player_deck_cards_.empty() ||
+		this->opp_deck_cards_.empty() || this->match_.command_log.empty())
 	{
 		return;
 	}
@@ -15256,17 +15234,17 @@ void DuelState::record_completed_replay()
 								 std::chrono::system_clock::now().time_since_epoch())
 								 .count();
 		env.meta.timestamp_utc = static_cast<std::uint64_t>(std::max<std::int64_t>(0, now_sec));
-		env.meta.replay_id = "r_" + to_dec_str(env.meta.timestamp_utc) + "_" +
-							 to_dec_str(this->seed_ & 0xFFFFu);
-		env.meta.mode = (this->launch_mode_ == DuelLaunchMode::spire)
-							? "spire"
-							: (this->skirmish_mode_
-								   ? "skirmish"
-								   : (this->resume_kind_ == DuelResumeKind::tournament
-										  ? "cup"
-										  : (this->resume_kind_ == DuelResumeKind::limited
-												 ? "limited"
-												 : "campaign")));
+		env.meta.replay_id =
+			"r_" + to_dec_str(env.meta.timestamp_utc) + "_" + to_dec_str(this->seed_ & 0xFFFFu);
+		env.meta.mode =
+			(this->launch_mode_ == DuelLaunchMode::spire)
+				? "spire"
+				: (this->skirmish_mode_
+					   ? "skirmish"
+					   : (this->resume_kind_ == DuelResumeKind::tournament
+							  ? "cup"
+							  : (this->resume_kind_ == DuelResumeKind::limited ? "limited"
+																			   : "campaign")));
 		env.meta.player_deck_name = this->player_deck_name_;
 		env.meta.opp_name = this->npc_.name;
 		env.meta.opp_deck_name = this->npc_.deck_id;
@@ -15340,9 +15318,8 @@ DuelState::compute_ally_chip_rects(int controller, const DuelLayoutRects& layout
 	for (std::size_t i = 0; i < ids.size(); ++i)
 	{
 		const float raw_x = logical_width - 4.0f - chip_w - static_cast<float>(i) * (chip_w + gap);
-		out.emplace_back(
-			ids[i], mirror_rect_x(labrador::RectangleF(raw_x, base_y, chip_w, chip_h),
-								  layout.left_handed));
+		out.emplace_back(ids[i], mirror_rect_x(labrador::RectangleF(raw_x, base_y, chip_w, chip_h),
+											   layout.left_handed));
 	}
 	return out;
 }
@@ -15455,9 +15432,8 @@ bool DuelState::handle_loyalty_overlay_tap(const labrador::Vector2F& pos)
 	const std::size_t n = std::min(loyalty_abilities_per_page, total - start);
 	const bool paged = total_pages > 1u;
 	const float frame_h = (paged ? 78.0f : 54.0f) + static_cast<float>(n) * 32.0f;
-	const labrador::RectangleF frame =
-		centered_modal_rect(236.0f, frame_h, this->view_height_, this->safe_top_,
-							this->safe_bottom_);
+	const labrador::RectangleF frame = centered_modal_rect(236.0f, frame_h, this->view_height_,
+														   this->safe_top_, this->safe_bottom_);
 	if (paged)
 	{
 		const float nav_y = frame.y + frame_h - 24.0f;
@@ -15597,8 +15573,8 @@ bool DuelState::handle_loyalty_target_tap(const labrador::Vector2F& pos)
 	{
 		for (const int seat : {this->opp_seat(), this->human_seat()})
 		{
-			const float y = (seat == this->opp_seat()) ? layout.opp_creature_y
-													   : layout.player_creature_y;
+			const float y =
+				(seat == this->opp_seat()) ? layout.opp_creature_y : layout.player_creature_y;
 			for (const BoardSlotItem& slot : this->compute_board_slots(seat, y))
 			{
 				if (contains(slot.rect, pos) && !slot.instance_ids.empty())
@@ -15636,14 +15612,13 @@ bool DuelState::handle_loyalty_target_tap(const labrador::Vector2F& pos)
 			rules::CardDef eff = (this->pending_alt_cast_opts_.cast_back_face && has_mfc)
 									 ? rules::make_face_card_def(*raw, *raw->back_face)
 									 : *raw;
-			if (!spell_effects_require_target(eff.effects) &&
-				this->pending_alt_cast_opts_.kicked &&
+			if (!spell_effects_require_target(eff.effects) && this->pending_alt_cast_opts_.kicked &&
 				spell_effects_require_target(raw->kicked_effects))
 			{
 				eff.effects = raw->kicked_effects;
 			}
-			target_legal =
-				rules::is_valid_target(this->match_, this->catalog_, this->human_seat(), eff, picked);
+			target_legal = rules::is_valid_target(this->match_, this->catalog_, this->human_seat(),
+												  eff, picked);
 		}
 	}
 	else if (this->pending_adv_exile_target_active_ &&
@@ -15652,8 +15627,8 @@ bool DuelState::handle_loyalty_target_tap(const labrador::Vector2F& pos)
 		if (const rules::CardDef* def =
 				this->catalog_.find(ps.adventure_exile[this->pending_adv_exile_idx_]))
 		{
-			target_legal =
-				rules::is_valid_target(this->match_, this->catalog_, this->human_seat(), *def, picked);
+			target_legal = rules::is_valid_target(this->match_, this->catalog_, this->human_seat(),
+												  *def, picked);
 		}
 	}
 	else if (this->pending_escape_target_active_ &&
@@ -15662,8 +15637,8 @@ bool DuelState::handle_loyalty_target_tap(const labrador::Vector2F& pos)
 		if (const rules::CardDef* def =
 				this->catalog_.find(ps.graveyard[this->pending_escape_gy_idx_]))
 		{
-			target_legal =
-				rules::is_valid_target(this->match_, this->catalog_, this->human_seat(), *def, picked);
+			target_legal = rules::is_valid_target(this->match_, this->catalog_, this->human_seat(),
+												  *def, picked);
 		}
 	}
 	if (!target_legal)
@@ -15672,8 +15647,8 @@ bool DuelState::handle_loyalty_target_tap(const labrador::Vector2F& pos)
 		this->show_toast("Illegal target", 1.5f);
 		return true;
 	}
-	bool is_own_target = (picked.kind == rules::TargetKind::player &&
-						  picked.id == this->human_seat());
+	bool is_own_target =
+		(picked.kind == rules::TargetKind::player && picked.id == this->human_seat());
 	if (!is_own_target && picked.kind == rules::TargetKind::permanent)
 	{
 		const rules::Permanent* p = rules::find_permanent(this->match_, picked.id);
@@ -15804,11 +15779,10 @@ bool DuelState::try_cast_with_alt_options(std::size_t hand_index)
 	if (this->alt_cast_back_face_ && has_mfc && def->back_face->type == rules::CardType::land)
 	{
 		const rules::MatchState pre_state = this->puzzle_mode_ ? this->match_ : rules::MatchState{};
-		const bool ok =
-			rules::can_play_land(this->match_, this->catalog_, this->human_seat(), hand_index,
-								 true) &&
-			rules::play_land(this->match_, this->catalog_, this->human_seat(), hand_index, *def,
-							 true);
+		const bool ok = rules::can_play_land(this->match_, this->catalog_, this->human_seat(),
+											 hand_index, true) &&
+						rules::play_land(this->match_, this->catalog_, this->human_seat(),
+										 hand_index, *def, true);
 		this->session_->audio.play_sfx(ok ? SfxId::land_tap : SfxId::ui_back);
 		this->show_toast(ok ? ("Played " + def->back_face->name) : "Can't play land", 1.8f);
 		if (ok)
@@ -15986,7 +15960,8 @@ bool DuelState::handle_adv_exile_overlay_tap(const labrador::Vector2F& pos)
 		return true;
 	}
 	const std::size_t total = adv.size();
-	const std::size_t total_pages = (total + adv_exile_items_per_page - 1u) / adv_exile_items_per_page;
+	const std::size_t total_pages =
+		(total + adv_exile_items_per_page - 1u) / adv_exile_items_per_page;
 	if (this->adv_exile_picker_page_ >= total_pages)
 	{
 		this->adv_exile_picker_page_ = 0;
@@ -15995,9 +15970,8 @@ bool DuelState::handle_adv_exile_overlay_tap(const labrador::Vector2F& pos)
 	const std::size_t n = std::min(adv_exile_items_per_page, total - start);
 	const bool paged = total_pages > 1u;
 	const float frame_h = (paged ? 70.0f : 46.0f) + static_cast<float>(n) * 28.0f;
-	const labrador::RectangleF frame =
-		centered_modal_rect(224.0f, frame_h, this->view_height_, this->safe_top_,
-							this->safe_bottom_);
+	const labrador::RectangleF frame = centered_modal_rect(224.0f, frame_h, this->view_height_,
+														   this->safe_top_, this->safe_bottom_);
 	if (paged)
 	{
 		const float nav_y = frame.y + frame_h - 24.0f;
@@ -16058,8 +16032,8 @@ bool DuelState::handle_adv_exile_overlay_tap(const labrador::Vector2F& pos)
 		{
 			const rules::MatchState pre_state =
 				this->puzzle_mode_ ? this->match_ : rules::MatchState{};
-			const bool ok = rules::cast_adventure_exile(this->match_, this->catalog_,
-														this->human_seat(), i);
+			const bool ok =
+				rules::cast_adventure_exile(this->match_, this->catalog_, this->human_seat(), i);
 			this->session_->audio.play_sfx(ok ? SfxId::spell_cast : SfxId::ui_back);
 			this->show_toast(ok ? "Cast from adventure!" : "Can't cast", 1.6f);
 			if (ok)
@@ -16153,8 +16127,9 @@ void DuelState::toggle_inspector_face()
 	if (const labrador::RenderResources* resources =
 			this->session_->app ? this->session_->app->render_resources() : nullptr)
 	{
-		insp->wrapped_rules = wrap_ui_text(*resources, route_accessible_font(this->session_->mono_font),
-										   shown.rules_text, 218.0f, this->camera_.scale);
+		insp->wrapped_rules =
+			wrap_ui_text(*resources, route_accessible_font(this->session_->mono_font),
+						 shown.rules_text, 218.0f, this->camera_.scale);
 		insp->wrapped_flavor =
 			wrap_ui_text(*resources, route_accessible_font(this->session_->small_font),
 						 shown.flavor_text, 218.0f, this->camera_.scale);
@@ -16229,9 +16204,9 @@ void DuelState::draw_v5_overlays(labrador::DrawList& list,
 				attackers_here > 0 ? pal.danger
 								   : (p->loyalty_activated_this_turn ? pal.border : pal.accent);
 			draw_panel(list, rect, border, pal.panel, 1.0f);
-			const std::string lbl = "L:" + to_dec_str(p->loyalty_counters) +
-									(attackers_here > 0 ? ("!" + to_dec_str(attackers_here))
-														: std::string{});
+			const std::string lbl =
+				"L:" + to_dec_str(p->loyalty_counters) +
+				(attackers_here > 0 ? ("!" + to_dec_str(attackers_here)) : std::string{});
 			draw_centered_text(list, resources, small_font, rect, lbl, pal.accent);
 		}
 	}
@@ -16328,16 +16303,16 @@ void DuelState::draw_v5_overlays(labrador::DrawList& list,
 					}
 					append_dec(tag, ab.loyalty_delta);
 					tag += ": ";
-					tag += ab.label.empty() ? std::string_view("Ability")
-											: std::string_view(ab.label);
-					draw_button(list, resources, small_font,
-								labrador::RectangleF(frame.x + 12.0f,
-													 frame.y + 30.0f +
-														 static_cast<float>(row) * 32.0f,
-													 frame.width - 24.0f, 26.0f),
-								truncate_text(resources, small_font, tag, frame.width - 32.0f,
-											  this->camera_.scale),
-								pal, ok, false, ok);
+					tag +=
+						ab.label.empty() ? std::string_view("Ability") : std::string_view(ab.label);
+					draw_button(
+						list, resources, small_font,
+						labrador::RectangleF(frame.x + 12.0f,
+											 frame.y + 30.0f + static_cast<float>(row) * 32.0f,
+											 frame.width - 24.0f, 26.0f),
+						truncate_text(resources, small_font, tag, frame.width - 32.0f,
+									  this->camera_.scale),
+						pal, ok, false, ok);
 				}
 				if (paged)
 				{
@@ -16349,14 +16324,14 @@ void DuelState::draw_v5_overlays(labrador::DrawList& list,
 					append_dec(pg, page + 1u);
 					pg += '/';
 					append_dec(pg, total_pages);
-					draw_centered_text(list, resources, small_font,
-									   labrador::RectangleF(frame.x + 72.0f, nav_y,
-															frame.width - 144.0f, 18.0f),
-									   pg, pal.text);
-					draw_button(list, resources, small_font,
-								labrador::RectangleF(frame.x + frame.width - 68.0f, nav_y, 56.0f,
-													 18.0f),
-								"NEXT", pal, true, false, true);
+					draw_centered_text(
+						list, resources, small_font,
+						labrador::RectangleF(frame.x + 72.0f, nav_y, frame.width - 144.0f, 18.0f),
+						pg, pal.text);
+					draw_button(
+						list, resources, small_font,
+						labrador::RectangleF(frame.x + frame.width - 68.0f, nav_y, 56.0f, 18.0f),
+						"NEXT", pal, true, false, true);
 				}
 			}
 		}
@@ -16374,8 +16349,8 @@ void DuelState::draw_v5_overlays(labrador::DrawList& list,
 		const std::size_t n = std::min(adv_exile_items_per_page, total - start);
 		const bool paged = total_pages > 1u;
 		const float frame_h = (paged ? 70.0f : 46.0f) + static_cast<float>(n) * 28.0f;
-		const labrador::RectangleF frame = centered_modal_rect(
-			224.0f, frame_h, this->view_height_, this->safe_top_, this->safe_bottom_);
+		const labrador::RectangleF frame = centered_modal_rect(224.0f, frame_h, this->view_height_,
+															   this->safe_top_, this->safe_bottom_);
 		draw_panel(list, frame, pal.accent, pal.panel, 2.0f);
 		draw_centered_text(
 			list, resources, mono_font,
@@ -16387,15 +16362,14 @@ void DuelState::draw_v5_overlays(labrador::DrawList& list,
 			const rules::CardDef* def = this->catalog_.find(ps.adventure_exile[i]);
 			const bool ok = rules::can_cast_adventure_exile(this->match_, this->catalog_,
 															this->human_seat(), i);
-			draw_button(
-				list, resources, small_font,
-				labrador::RectangleF(frame.x + 12.0f,
-									 frame.y + 26.0f + static_cast<float>(row) * 28.0f,
-									 frame.width - 24.0f, 24.0f),
-				truncate_text(resources, small_font,
-							  def != nullptr ? def->name : ps.adventure_exile[i],
-							  frame.width - 32.0f, this->camera_.scale),
-				pal, ok, false, ok);
+			draw_button(list, resources, small_font,
+						labrador::RectangleF(frame.x + 12.0f,
+											 frame.y + 26.0f + static_cast<float>(row) * 28.0f,
+											 frame.width - 24.0f, 24.0f),
+						truncate_text(resources, small_font,
+									  def != nullptr ? def->name : ps.adventure_exile[i],
+									  frame.width - 32.0f, this->camera_.scale),
+						pal, ok, false, ok);
 		}
 		if (paged)
 		{
@@ -16407,10 +16381,10 @@ void DuelState::draw_v5_overlays(labrador::DrawList& list,
 			append_dec(pg, page + 1u);
 			pg += '/';
 			append_dec(pg, total_pages);
-			draw_centered_text(list, resources, small_font,
-							   labrador::RectangleF(frame.x + 70.0f, nav_y, frame.width - 140.0f,
-													18.0f),
-							   pg, pal.text);
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(frame.x + 70.0f, nav_y, frame.width - 140.0f, 18.0f), pg,
+				pal.text);
 			draw_button(list, resources, small_font,
 						labrador::RectangleF(frame.x + frame.width - 66.0f, nav_y, 54.0f, 18.0f),
 						"NEXT", pal, true, false, true);

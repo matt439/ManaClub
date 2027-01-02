@@ -26,10 +26,11 @@ namespace internal
 
 	// Defined in rules/ai_combat.cpp; forward-declared locally while
 	// ai_internal.h is outside this unit's edit allowlist.
-	std::vector<int> choose_attackers_with_ally_targets(
-		const MatchState& state, const CardCatalog& catalog, int ai_player,
-		std::vector<AttackerTarget>& out_ally_targets, const AiProfile* profile = nullptr,
-		AiTellKind* out_tell = nullptr);
+	std::vector<int>
+	choose_attackers_with_ally_targets(const MatchState& state, const CardCatalog& catalog,
+									   int ai_player, std::vector<AttackerTarget>& out_ally_targets,
+									   const AiProfile* profile = nullptr,
+									   AiTellKind* out_tell = nullptr);
 } // namespace internal
 
 namespace
@@ -254,8 +255,7 @@ namespace
 
 	std::vector<std::size_t>
 	sorted_gy_exile_candidates(const MatchState& state, const CardCatalog& catalog, int player,
-							   std::optional<std::size_t> forbidden_gy_index,
-							   const Target& target)
+							   std::optional<std::size_t> forbidden_gy_index, const Target& target)
 	{
 		const PlayerState& ps = state.players[static_cast<std::size_t>(player)];
 		const std::optional<std::size_t> target_gy_idx =
@@ -306,7 +306,8 @@ namespace
 		std::vector<std::size_t> gy_cands;
 		if (is_escape || base_def.has_delve)
 		{
-			gy_cands = sorted_gy_exile_candidates(state, catalog, player, forbidden_gy, opts.target);
+			gy_cands =
+				sorted_gy_exile_candidates(state, catalog, player, forbidden_gy, opts.target);
 		}
 
 		if (is_escape)
@@ -330,11 +331,11 @@ namespace
 		{
 			return false;
 		}
-		ManaCost base_cost = (is_flashback && base_def.flashback_cost.has_value())
-								 ? *base_def.flashback_cost
-								 : ((is_escape && base_def.escape_cost.has_value())
-										? *base_def.escape_cost
-										: face_def.cost);
+		ManaCost base_cost =
+			(is_flashback && base_def.flashback_cost.has_value())
+				? *base_def.flashback_cost
+				: ((is_escape && base_def.escape_cost.has_value()) ? *base_def.escape_cost
+																   : face_def.cost);
 		if (opts.kicked && base_def.kicker_cost.has_value())
 		{
 			base_cost = add_mana_costs(base_cost, *base_def.kicker_cost);
@@ -477,21 +478,20 @@ namespace
 		{
 			return false;
 		}
-		const CardType effective_type =
-			(cast_back_face && base_def.back_face.has_value()) ? base_def.back_face->type
-															   : base_def.type;
-		const bool is_instant_speed =
-			(effective_type == CardType::instant) ||
-			((cast_back_face && base_def.back_face.has_value())
-				 ? base_def.back_face->keywords.has(Keyword::flash)
-				 : base_def.keywords.has(Keyword::flash));
-		if (!is_instant_speed &&
-			(state.active_player != player || !state.stack.empty() ||
-			 (state.phase != Phase::main_1 && state.phase != Phase::main_2)))
+		const CardType effective_type = (cast_back_face && base_def.back_face.has_value())
+											? base_def.back_face->type
+											: base_def.type;
+		const bool is_instant_speed = (effective_type == CardType::instant) ||
+									  ((cast_back_face && base_def.back_face.has_value())
+										   ? base_def.back_face->keywords.has(Keyword::flash)
+										   : base_def.keywords.has(Keyword::flash));
+		if (!is_instant_speed && (state.active_player != player || !state.stack.empty() ||
+								  (state.phase != Phase::main_1 && state.phase != Phase::main_2)))
 		{
 			return false;
 		}
-		if (effective_type == CardType::creature && !has_slot_for_creature(state, catalog, player) &&
+		if (effective_type == CardType::creature &&
+			!has_slot_for_creature(state, catalog, player) &&
 			!sacrifice_frees_creature_slot(state, catalog, player, base_def.additional_cost))
 		{
 			return false;
@@ -506,7 +506,8 @@ namespace
 		{
 			return false;
 		}
-		if (base_def.has_delve && !state.players[static_cast<std::size_t>(player)].graveyard.empty())
+		if (base_def.has_delve &&
+			!state.players[static_cast<std::size_t>(player)].graveyard.empty())
 		{
 			return true;
 		}
@@ -544,8 +545,7 @@ namespace
 
 	int score_loyalty_ability_candidate(const MatchState& state, const CardCatalog& catalog,
 										int ai_player, const Permanent& perm,
-										const CardDef& eff_def,
-										const LoyaltyAbilityDef& lab,
+										const CardDef& eff_def, const LoyaltyAbilityDef& lab,
 										AiDifficulty difficulty, const AiProfile* profile,
 										Target& out_target)
 	{
@@ -1421,11 +1421,11 @@ namespace
 		const int opp = 1 - ai_player;
 		const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
 		const PlayerState& me = state.players[static_cast<std::size_t>(ai_player)];
-		ManaCost base_cost = (is_flashback && base_def.flashback_cost.has_value())
-								 ? *base_def.flashback_cost
-								 : ((is_escape && base_def.escape_cost.has_value())
-										? *base_def.escape_cost
-										: def.cost);
+		ManaCost base_cost =
+			(is_flashback && base_def.flashback_cost.has_value())
+				? *base_def.flashback_cost
+				: ((is_escape && base_def.escape_cost.has_value()) ? *base_def.escape_cost
+																   : def.cost);
 		if (kicked && base_def.kicker_cost.has_value())
 		{
 			base_cost = add_mana_costs(base_cost, *base_def.kicker_cost);
@@ -1809,11 +1809,10 @@ namespace
 			out_opts = best_x_opts;
 			out_score = best_x_score;
 		}
-		else
-		if (def.type == CardType::ally)
+		else if (def.type == CardType::ally)
 		{
-			out_score = 48 + def.starting_loyalty * 6 +
-						static_cast<int>(def.loyalty_abilities.size()) * 10;
+			out_score =
+				48 + def.starting_loyalty * 6 + static_cast<int>(def.loyalty_abilities.size()) * 10;
 			out_opts.target = {};
 			out_opts.secondary_target = {};
 		}
@@ -1989,9 +1988,9 @@ namespace
 			redact_match_for_player(state, ai_player, sim_scratch,
 									ai_redaction_seed(state, ai_player), &catalog);
 			++out_sims_used;
-			const bool ok = try_cast_from_source_v5(sim_scratch, catalog, ai_player, zone_index,
-													is_flashback, is_escape, is_adventure_exile,
-													out_opts);
+			const bool ok =
+				try_cast_from_source_v5(sim_scratch, catalog, ai_player, zone_index, is_flashback,
+										is_escape, is_adventure_exile, out_opts);
 			if (!ok)
 			{
 				return false;
@@ -2018,9 +2017,9 @@ namespace
 			redact_match_for_player(state, ai_player, sim_scratch,
 									ai_redaction_seed(state, ai_player), &catalog);
 			++out_sims_used;
-			const bool ok = try_cast_from_source_v5(sim_scratch, catalog, ai_player, zone_index,
-													is_flashback, is_escape, is_adventure_exile,
-													out_opts);
+			const bool ok =
+				try_cast_from_source_v5(sim_scratch, catalog, ai_player, zone_index, is_flashback,
+										is_escape, is_adventure_exile, out_opts);
 			if (!ok)
 			{
 				return false;
@@ -3562,13 +3561,12 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 							cand_dec.chosen_x = m_opts.chosen_x;
 							cand_dec.chosen_mode = m_opts.chosen_mode;
 							cand_dec.additional_cost_perm_id = m_opts.additional_cost_perm_id;
-							cand_dec.additional_cost_hand_index =
-								m_opts.additional_cost_hand_index;
+							cand_dec.additional_cost_hand_index = m_opts.additional_cost_hand_index;
 							cand_dec.tell_kind = (def->cost.total() + m_opts.chosen_x >= 5)
 													 ? AiTellKind::big_spell
 													 : AiTellKind::none;
-							cand_dec.summary = "AI casts " + def->name +
-											   (is_kicked ? " (kicked)" : "");
+							cand_dec.summary =
+								"AI casts " + def->name + (is_kicked ? " (kicked)" : "");
 							record_beam_candidate(job, cand_dec, m_score);
 							if (m_score > job.best_score)
 							{
@@ -3616,12 +3614,12 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					CastOptions c_opts;
 					int c_score = -1;
 					++job.candidate_count;
-					if (evaluate_card_mode(
-							state, catalog, ai_player, *def, hi, false, -1, eff_list, difficulty,
-							job.base_board_score, posture, reserved,
-							job.instant_sims_executed < instant_sim_cap, job.sim_scratch, sims_used,
-							is_instant_sim, c_opts, c_score, &active_profile, base_def, is_kicked,
-							is_back, false, false))
+					if (evaluate_card_mode(state, catalog, ai_player, *def, hi, false, -1, eff_list,
+										   difficulty, job.base_board_score, posture, reserved,
+										   job.instant_sims_executed < instant_sim_cap,
+										   job.sim_scratch, sims_used, is_instant_sim, c_opts,
+										   c_score, &active_profile, base_def, is_kicked, is_back,
+										   false, false))
 					{
 						AiDecision cand_dec;
 						cand_dec.kind = AiActionKind::cast_spell;
@@ -3637,8 +3635,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						cand_dec.tell_kind = (def->cost.total() + c_opts.chosen_x >= 5)
 												 ? AiTellKind::big_spell
 												 : AiTellKind::none;
-						cand_dec.summary =
-							"AI casts " + def->name + (is_kicked ? " (kicked)" : "");
+						cand_dec.summary = "AI casts " + def->name + (is_kicked ? " (kicked)" : "");
 						record_beam_candidate(job, cand_dec, c_score);
 						if (c_score > job.best_score)
 						{
@@ -3687,9 +3684,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 		{
 			const bool is_adv_slot = (job.cursor >= gy_count);
 			const std::size_t zone_idx = is_adv_slot ? (job.cursor - gy_count) : job.cursor;
-			const CardDef* base_def =
-				catalog.find(is_adv_slot ? current.adventure_exile[zone_idx]
-										 : current.graveyard[zone_idx]);
+			const CardDef* base_def = catalog.find(is_adv_slot ? current.adventure_exile[zone_idx]
+															   : current.graveyard[zone_idx]);
 			if (base_def == nullptr)
 			{
 				++job.cursor;
@@ -3697,8 +3693,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				job.aux_cursor = 0;
 				continue;
 			}
-			const bool can_fb = !is_adv_slot && can_cast_flashback(state, catalog, ai_player, zone_idx);
-			const bool can_esc = !is_adv_slot && can_cast_escape(state, catalog, ai_player, zone_idx);
+			const bool can_fb =
+				!is_adv_slot && can_cast_flashback(state, catalog, ai_player, zone_idx);
+			const bool can_esc =
+				!is_adv_slot && can_cast_escape(state, catalog, ai_player, zone_idx);
 			const bool can_adv =
 				is_adv_slot && can_cast_adventure_exile(state, catalog, ai_player, zone_idx);
 			if (!can_fb && !can_esc && !can_adv)
@@ -3764,23 +3762,23 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 								cand_dec.kind = AiActionKind::cast_flashback;
 								cand_dec.perm_id = is_escape ? 2 : 0;
 								cand_dec.graveyard_index = zone_idx;
-								cand_dec.summary = (is_escape ? "AI escapes " : "AI flashbacks ") +
-												   base_def->name;
+								cand_dec.summary =
+									(is_escape ? "AI escapes " : "AI flashbacks ") + base_def->name;
 							}
 							cand_dec.target = m_opts.target;
 							cand_dec.secondary_target = m_opts.secondary_target;
 							cand_dec.chosen_x = m_opts.chosen_x;
 							cand_dec.chosen_mode = m_opts.chosen_mode;
 							cand_dec.additional_cost_perm_id = m_opts.additional_cost_perm_id;
-							cand_dec.additional_cost_hand_index =
-								m_opts.additional_cost_hand_index;
+							cand_dec.additional_cost_hand_index = m_opts.additional_cost_hand_index;
 							const int mv = (is_fb && base_def->flashback_cost
 												? base_def->flashback_cost->total()
 												: (is_escape && base_def->escape_cost
 													   ? base_def->escape_cost->total()
 													   : base_def->cost.total())) +
 										   m_opts.chosen_x;
-							cand_dec.tell_kind = (mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
+							cand_dec.tell_kind =
+								(mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
 							record_beam_candidate(job, cand_dec, m_score);
 							if (m_score > job.best_score)
 							{
@@ -3828,12 +3826,12 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					CastOptions c_opts;
 					int c_score = -1;
 					++job.candidate_count;
-					if (evaluate_card_mode(
-							state, catalog, ai_player, *base_def, zone_idx, is_fb, -1, eff_list,
-							difficulty, job.base_board_score, posture, reserved,
-							job.instant_sims_executed < instant_sim_cap, job.sim_scratch, sims_used,
-							is_instant_sim, c_opts, c_score, &active_profile, base_def, false,
-							false, is_escape, is_adv_slot))
+					if (evaluate_card_mode(state, catalog, ai_player, *base_def, zone_idx, is_fb,
+										   -1, eff_list, difficulty, job.base_board_score, posture,
+										   reserved, job.instant_sims_executed < instant_sim_cap,
+										   job.sim_scratch, sims_used, is_instant_sim, c_opts,
+										   c_score, &active_profile, base_def, false, false,
+										   is_escape, is_adv_slot))
 					{
 						AiDecision cand_dec;
 						if (is_adv_slot)
@@ -4052,10 +4050,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						else
 						{
 							advance_sim_after_action(job.sim_scratch, catalog, ai_player, 16);
-							const int delta =
-								evaluate_board(job.sim_scratch, catalog, ai_player,
-											   &active_profile) -
-								job.base_board_score;
+							const int delta = evaluate_board(job.sim_scratch, catalog, ai_player,
+															 &active_profile) -
+											  job.base_board_score;
 							if (delta <= -3 && cand_score < 200)
 							{
 								sim_rejected = true;
@@ -4123,9 +4120,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					}
 					const LoyaltyAbilityDef& lab = def->loyalty_abilities[lab_idx];
 					Target cand_target;
-					const int cand_score = score_loyalty_ability_candidate(
-						state, catalog, ai_player, perm, *def, lab, difficulty, &active_profile,
-						cand_target);
+					const int cand_score =
+						score_loyalty_ability_candidate(state, catalog, ai_player, perm, *def, lab,
+														difficulty, &active_profile, cand_target);
 					if (cand_score < min_ab_score)
 					{
 						continue;
@@ -4439,8 +4436,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 								const bool passed = unlocked_hand_spell_passes_gates(
 									post_ab_state, catalog, ai_player, hi, *hdef, difficulty,
 									post_posture, post_base_score, reserved, true, job.sim_scratch,
-									inner_sims, budget - sims_this_tick, start_mode,
-									next_mode, budget_hit, &active_profile);
+									inner_sims, budget - sims_this_tick, start_mode, next_mode,
+									budget_hit, &active_profile);
 								total_inner_sims += inner_sims;
 								sims_this_tick += inner_sims;
 								job.sims_executed += inner_sims;
@@ -4691,8 +4688,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					const bool passed = unlocked_hand_spell_passes_gates(
 						combo_state, catalog, ai_player, hi, *hdef, difficulty, combo_posture,
 						combo_base_score, combo_reserved, true, job.sim_scratch, combo_sims,
-						budget - sims_this_tick, job.mode_cursor, next_mode,
-						budget_hit, &active_profile);
+						budget - sims_this_tick, job.mode_cursor, next_mode, budget_hit,
+						&active_profile);
 					if (combo_sims == 0)
 					{
 						combo_sims = 1;

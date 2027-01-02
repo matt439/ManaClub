@@ -47,8 +47,8 @@ namespace
 		const bool from_gy = (source == OpenManaCastSource::graveyard_flashback ||
 							  source == OpenManaCastSource::graveyard_escape);
 		const bool from_adv = (source == OpenManaCastSource::adventure_exile);
-		const auto& zone = from_gy ? current.graveyard : (from_adv ? current.adventure_exile
-																   : current.hand);
+		const auto& zone =
+			from_gy ? current.graveyard : (from_adv ? current.adventure_exile : current.hand);
 		if (zone_index >= zone.size())
 		{
 			return false;
@@ -135,7 +135,8 @@ namespace
 				return false;
 			}
 			if (def->additional_cost.kind == AdditionalCostKind::discard_card &&
-				current.hand.size() < static_cast<std::size_t>(std::max(1, def->additional_cost.count)))
+				current.hand.size() <
+					static_cast<std::size_t>(std::max(1, def->additional_cost.count)))
 			{
 				return false;
 			}

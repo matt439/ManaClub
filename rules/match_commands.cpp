@@ -286,9 +286,9 @@ namespace
 			{
 				if (catalog.find(cid) == nullptr)
 				{
-					set_invariant_error(
-						out_error,
-						"adventure_exile contains unknown catalog card_id '" + cid + "'.");
+					set_invariant_error(out_error,
+										"adventure_exile contains unknown catalog card_id '" + cid +
+											"'.");
 					return false;
 				}
 			}

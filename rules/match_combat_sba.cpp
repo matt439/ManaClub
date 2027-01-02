@@ -1232,8 +1232,8 @@ namespace internal
 				{
 					continue;
 				}
-				const int dealt =
-					consume_preview_prevention(hit.ally_id, ally_entry->perm->controller, hit.amount);
+				const int dealt = consume_preview_prevention(
+					hit.ally_id, ally_entry->perm->controller, hit.amount);
 				if (dealt <= 0)
 				{
 					continue;
@@ -1902,10 +1902,9 @@ namespace internal
 				}
 				for (const int aid : dead_ally_ids)
 				{
-					if (remove_permanent_from_battlefield(state, catalog, aid,
-														  LeaveReason::sba_loyalty, out_triggers,
-														  "loyalty depleted", nullptr,
-														  &exile_snapshot))
+					if (remove_permanent_from_battlefield(
+							state, catalog, aid, LeaveReason::sba_loyalty, out_triggers,
+							"loyalty depleted", nullptr, &exile_snapshot))
 					{
 						changed = true;
 						any_changed = true;

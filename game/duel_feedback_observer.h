@@ -72,8 +72,7 @@ public:
 
 private:
 	void sync_log_cursor(const rules::MatchState& match, bool mark_new_as_trigger);
-	void record_known_allies(const rules::MatchState& match,
-							 const rules::CardCatalog* catalog);
+	void record_known_allies(const rules::MatchState& match, const rules::CardCatalog* catalog);
 	bool is_known_ally(const rules::MatchState& match, const rules::CardCatalog* catalog,
 					   int perm_id) const noexcept;
 

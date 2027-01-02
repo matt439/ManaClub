@@ -1705,7 +1705,7 @@ TEST_CASE("DynamicGlyphAtlas seeds 102 baseline glyphs, bakes >150 code points, 
 
 	// Record Latin Extended, Greek, Cyrillic, Kana, and CJK (>150 total code points).
 	atlas.record_codepoints("\xC3\x80\xC3\x89\xC3\x8E\xC3\x95\xC3\x9C\xC3\xB1\xC3\x9F\xC3\xA7"
-							"\xC4\x9F\xC4\xB1\xC5\x9F\xC5\xBE"); // ÀÉÎÕÜñßçğışž
+							"\xC4\x9F\xC4\xB1\xC5\x9F\xC5\xBE");				 // ÀÉÎÕÜñßçğışž
 	atlas.record_codepoints("\xCE\x91\xCE\x92\xCE\x93\xCE\x94\xCE\x95\xCE\xA9"); // ΑΒΓΔΕΩ
 	atlas.record_codepoints("\xD0\x90\xD0\x91\xD0\x92\xD0\x93\xD0\x94\xD0\x95\xD0\x96\xD0\xAF");
 	atlas.record_codepoints("\xE3\x81\x82\xE3\x81\x84\xE3\x81\x86\xE3\x81\x88\xE3\x81\x8A");
@@ -1830,8 +1830,8 @@ TEST_CASE("wrap_utf8_text wraps unspaced CJK safely on code point boundaries")
 	{
 		push_glyph(cp, 10);
 	}
-	auto font = std::make_unique<labrador::Font>(labrador::TextureHandle{}, std::move(glyphs),
-												 12.0f);
+	auto font =
+		std::make_unique<labrador::Font>(labrador::TextureHandle{}, std::move(glyphs), 12.0f);
 	font->set_stand_in('?');
 
 	labrador::RenderResources resources;
@@ -1874,7 +1874,11 @@ TEST_CASE("normalize_ui_punctuation preserves native glyphs when active font con
 	labrador::Font rich_font(labrador::TextureHandle{}, std::move(glyphs), 10.0f);
 	rich_font.set_stand_in('?');
 
-	const std::string input = "\xE2\x80\x98" "A" "\xE2\x80\x99" "\xE2\x80\x94" "\xE2\x80\xA6";
+	const std::string input = "\xE2\x80\x98"
+							  "A"
+							  "\xE2\x80\x99"
+							  "\xE2\x80\x94"
+							  "\xE2\x80\xA6";
 	std::string scratch;
 	CHECK(game::normalize_ui_punctuation(input, scratch, &rich_font) == input);
 	CHECK(game::normalize_ui_punctuation(input, scratch, nullptr) == "'A'--...");
@@ -1927,7 +1931,8 @@ TEST_CASE("UiThemeContext and ScopedUiThemeContext isolate state, restore cleanl
 
 		const labrador::Viewport vp(0.0f, 0.0f, 288.0f, 512.0f);
 		const labrador::Camera cam(0.0f, 0.0f, 1.0f);
-		const labrador::Vector2F pt = game::screen_to_world(labrador::Vector2F(10.0f, 20.0f), cam, vp);
+		const labrador::Vector2F pt =
+			game::screen_to_world(labrador::Vector2F(10.0f, 20.0f), cam, vp);
 		CHECK(pt.x == doctest::Approx(15.0f));
 		CHECK(pt.y == doctest::Approx(27.0f));
 
@@ -1998,47 +2003,63 @@ TEST_CASE("DynamicGlyphAtlas scans M13 fields and replaces codepoints without mo
 	card.id = "dfc_test";
 	card.name = "Front";
 	rules::CardFaceDef back;
-	back.name = "\xCE\xB1" "Back";
-	back.rules_text = "\xCE\xB2" "Rules";
-	back.flavor_text = "\xCE\xB3" "Flavor";
-	back.subtypes.push_back("\xCE\xB4" "Type");
+	back.name = "\xCE\xB1"
+				"Back";
+	back.rules_text = "\xCE\xB2"
+					  "Rules";
+	back.flavor_text = "\xCE\xB3"
+					   "Flavor";
+	back.subtypes.push_back("\xCE\xB4"
+							"Type");
 	rules::ActivatedAbilityDef ab;
-	ab.label = "\xCE\xB5" "Ability";
+	ab.label = "\xCE\xB5"
+			   "Ability";
 	back.activated_abilities.push_back(ab);
 	card.back_face = back;
 	pack_a.cards.push_back(card);
 
 	world::QuestDef quest;
 	world::QuestChoiceDef qc;
-	qc.label = "\xCE\xB6" "Choice";
-	qc.summary = "\xCE\xB7" "Summary";
+	qc.label = "\xCE\xB6"
+			   "Choice";
+	qc.summary = "\xCE\xB7"
+				 "Summary";
 	quest.choices.push_back(qc);
 	pack_a.quests.push_back(quest);
 
 	world::SpireRelicDef relic;
-	relic.name = "\xCE\xB8" "Relic";
-	relic.description = "\xCE\xB9" "Desc";
+	relic.name = "\xCE\xB8"
+				 "Relic";
+	relic.description = "\xCE\xB9"
+						"Desc";
 	pack_a.spire_relics.push_back(relic);
 
 	world::SpireEncounterDef enc;
-	enc.name = "\xCE\xBA" "Enc";
-	enc.title = "\xCE\xBB" "Title";
+	enc.name = "\xCE\xBA"
+			   "Enc";
+	enc.title = "\xCE\xBB"
+				"Title";
 	pack_a.spire_encounters.push_back(enc);
 
 	world::BeatSheetDef sheet;
 	world::BeatStepDef step;
-	step.speaker_name = "\xCE\xBC" "Speaker";
-	step.line = "\xCE\xBD" "Line";
+	step.speaker_name = "\xCE\xBC"
+						"Speaker";
+	step.line = "\xCE\xBD"
+				"Line";
 	world::BeatChoiceDef bc;
-	bc.label = "\xCE\xBE" "Label";
-	bc.response_line = "\xCE\xBF" "Reply";
+	bc.label = "\xCE\xBE"
+			   "Label";
+	bc.response_line = "\xCE\xBF"
+					   "Reply";
 	step.choices.push_back(bc);
 	sheet.steps.push_back(step);
 	pack_a.beat_sheets.push_back(sheet);
 
 	world::LocaleManifestEntry loc_entry;
 	loc_entry.code = "el";
-	loc_entry.display_name = "\xCF\x80" "Locale";
+	loc_entry.display_name = "\xCF\x80"
+							 "Locale";
 	pack_a.locale_entries.push_back(loc_entry);
 
 	atlas.replace_pack_codepoints(pack_a);

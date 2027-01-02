@@ -905,7 +905,8 @@ namespace
 	}
 
 	void record_pack_signals(DraftSeatMemory& mem, const PackData& pack,
-							 const std::vector<std::string>& current_pack, int pick_in_pack) noexcept
+							 const std::vector<std::string>& current_pack,
+							 int pick_in_pack) noexcept
 	{
 		if (pick_in_pack <= 0 || current_pack.empty())
 		{
@@ -915,7 +916,8 @@ namespace
 		// cards by relative power), so signal magnitude is independent of pack size and card
 		// power scale and stays comparable with picked_weights (~1 per pick).
 		const float pick_factor = 0.20f + 0.12f * static_cast<float>(std::min(pick_in_pack, 7));
-		const auto card_signal_power = [&pack](const std::string& id, std::uint8_t& out_mask) -> float
+		const auto card_signal_power = [&pack](const std::string& id,
+											   std::uint8_t& out_mask) -> float
 		{
 			out_mask = 0;
 			const rules::CardDef* card = find_card(pack, id);
@@ -1174,7 +1176,8 @@ std::vector<std::string> generate_limited_pack(const PackData& pack, std::uint64
 			{
 				for (const rules::ManaColor color : slot.colors)
 				{
-					masks[bi] = static_cast<std::uint8_t>(masks[bi] | (1U << rules::color_index(color)));
+					masks[bi] =
+						static_cast<std::uint8_t>(masks[bi] | (1U << rules::color_index(color)));
 				}
 			}
 			covered = static_cast<std::uint8_t>(covered | masks[bi]);
@@ -1232,8 +1235,7 @@ std::vector<std::string> generate_limited_pack(const PackData& pack, std::uint64
 		{
 			total += w;
 		}
-		const double roll =
-			(static_cast<double>(next_rng(rng) >> 11) / 9007199254740992.0) * total;
+		const double roll = (static_cast<double>(next_rng(rng) >> 11) / 9007199254740992.0) * total;
 		double acc = 0.0;
 		for (std::size_t bi = 0; bi < booster_weights.size(); ++bi)
 		{
@@ -1357,9 +1359,9 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		}
 	}
 
-	const int picks_made =
-		(memory != nullptr && memory->picks_made > 0) ? memory->picks_made
-													  : static_cast<int>(seat_pool.size());
+	const int picks_made = (memory != nullptr && memory->picks_made > 0)
+							   ? memory->picks_made
+							   : static_cast<int>(seat_pool.size());
 	const bool stay_open_phase = picks_made < 3;
 	const bool pivot_phase = picks_made >= 3 && picks_made < 7;
 	const bool lane_cut_phase = picks_made >= 7;
@@ -1453,10 +1455,10 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		total_commitment += w;
 	}
 	const double commitment_ramp =
-		stay_open_phase ? 0.15
-						: (lane_cut_phase ? 1.0
-										  : std::clamp(static_cast<double>(picks_made - 2) / 5.0,
-													   0.25, 0.85));
+		stay_open_phase
+			? 0.15
+			: (lane_cut_phase ? 1.0
+							  : std::clamp(static_cast<double>(picks_made - 2) / 5.0, 0.25, 0.85));
 	constexpr std::array<int, 6> ideal_curve = {0, 2, 5, 4, 3, 2};
 
 	std::size_t best_index = 0;
@@ -1508,8 +1510,8 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 			}
 			if (matching == color_count)
 			{
-				score += (lane_cut_phase ? 2.2 : 1.5) * commitment_ramp +
-						 std::min(1.5, share * 2.0);
+				score +=
+					(lane_cut_phase ? 2.2 : 1.5) * commitment_ramp + std::min(1.5, share * 2.0);
 			}
 			else if (matching > 0)
 			{
@@ -2035,9 +2037,8 @@ bool make_draft_pick(LimitedRunState& run, const PackData& pack, std::size_t car
 		record_pack_signals(run.seat_memories[s], pack, run.current_packs[s], run.pick_index);
 		const std::uint64_t pick_seed = mix_seed(
 			run.seed, static_cast<std::uint64_t>(run.pack_index * 1000 + run.pick_index * 16) + s);
-		const std::size_t ai_idx = choose_ai_draft_pick(pack, run.current_packs[s],
-														run.seat_pools[s], pick_seed,
-														&run.seat_memories[s]);
+		const std::size_t ai_idx = choose_ai_draft_pick(
+			pack, run.current_packs[s], run.seat_pools[s], pick_seed, &run.seat_memories[s]);
 		std::string ai_pick = std::move(run.current_packs[s][ai_idx]);
 		run.current_packs[s].erase(run.current_packs[s].begin() +
 								   static_cast<std::ptrdiff_t>(ai_idx));

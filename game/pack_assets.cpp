@@ -771,10 +771,9 @@ bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_tr
 				!primary.empty() && this->music_by_stem_.find(primary).valid();
 			const bool primary_inflight =
 				!primary.empty() && this->inflight_lazy_stems_.contains(primary);
-			const bool is_duel_fallback_track = desired_track == BgmTrack::boss ||
-												desired_track == BgmTrack::cup ||
-												desired_track == BgmTrack::puzzle ||
-												desired_track == BgmTrack::spire;
+			const bool is_duel_fallback_track =
+				desired_track == BgmTrack::boss || desired_track == BgmTrack::cup ||
+				desired_track == BgmTrack::puzzle || desired_track == BgmTrack::spire;
 			if (can_fetch_stem(primary))
 			{
 				wanted = primary;
@@ -899,11 +898,9 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	for (const auto& [base_stem, layer] : pack.audio.adaptive_layers)
 	{
 		validate_asset_stem(manifest_path, "audio.adaptive_layers[" + base_stem + "]", base_stem);
-		validate_asset_stem(manifest_path,
-							"audio.adaptive_layers[" + base_stem + "].tension_stem",
+		validate_asset_stem(manifest_path, "audio.adaptive_layers[" + base_stem + "].tension_stem",
 							layer.tension_stem);
-		validate_asset_stem(manifest_path,
-							"audio.adaptive_layers[" + base_stem + "].low_life_stem",
+		validate_asset_stem(manifest_path, "audio.adaptive_layers[" + base_stem + "].low_life_stem",
 							layer.low_life_stem);
 	}
 
@@ -1264,10 +1261,9 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 				}
 			}
 			constexpr const char* stations[] = {
-				"station_shop",	   "station_deck",		"station_tournament",
-				"station_trophy",  "station_directory", "station_limited",
-				"station_puzzles", "station_bounties",	"station_skirmish",
-				"station_spire"};
+				"station_shop",		 "station_deck",	"station_tournament", "station_trophy",
+				"station_directory", "station_limited", "station_puzzles",	  "station_bounties",
+				"station_skirmish",	 "station_spire"};
 			for (const char* st : stations)
 			{
 				try_resolve_frame(pack.art_sheets.overworld, st, next_overworld);

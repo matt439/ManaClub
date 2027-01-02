@@ -101,8 +101,7 @@ struct SpirePostDuelOutcome
 
 SpirePostDuelOutcome
 apply_spire_post_duel(world::SpireRunState& run, const world::PackData& pack, bool won,
-					  int ending_player_hp,
-					  std::span<const world::SpireRelicDef> relics = {},
+					  int ending_player_hp, std::span<const world::SpireRelicDef> relics = {},
 					  std::span<const world::SpireEncounterDef> encounters = {});
 
 PostDuelToast

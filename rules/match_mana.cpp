@@ -725,8 +725,7 @@ namespace internal
 	{
 		if (convoke_perm_ids.empty())
 		{
-			auto lands_plan =
-				plan_auto_tap_detailed(state, catalog, player, cost, exclude_land_id);
+			auto lands_plan = plan_auto_tap_detailed(state, catalog, player, cost, exclude_land_id);
 			if (!lands_plan.has_value())
 			{
 				return std::nullopt;

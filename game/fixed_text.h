@@ -12,8 +12,7 @@ namespace manaclub::game
 {
 // Stack-allocated, NUL-terminated, zero-allocation text buffer with safe
 // truncation and std::to_chars integer formatting.
-template <std::size_t Capacity = 64u>
-class FixedText
+template <std::size_t Capacity = 64u> class FixedText
 {
 	static_assert(Capacity >= 2u, "FixedText requires room for at least 1 character plus NUL.");
 

@@ -697,8 +697,8 @@ void BountyBoardState::inspect_mission_slot(std::size_t visible_index)
 	{
 		const world::QuestDef* pre =
 			world::find_quest(this->session_->pack, quest.prerequisite_quest_id);
-		this->show_toast("Need quest: " + (pre != nullptr ? pre->title : quest.prerequisite_quest_id),
-						 false);
+		this->show_toast(
+			"Need quest: " + (pre != nullptr ? pre->title : quest.prerequisite_quest_id), false);
 	}
 	else if (!flag_ok)
 	{
@@ -802,10 +802,11 @@ std::string BountyBoardState::describe_mission_slot(std::size_t visible_index) c
 	const bool excl_blocked = is_quest_exclusive_blocked(save, pack, quest);
 	const world::AchievementEvalContext eval_ctx = build_quest_eval_context(save, pack);
 	const bool choice_ready = is_quest_choice_ready(save, pack, quest, eval_ctx);
-	const bool unlocked =
-		!excl_blocked && prereq_ok && flag_ok && (completed || earned_badges >= quest.required_badges);
+	const bool unlocked = !excl_blocked && prereq_ok && flag_ok &&
+						  (completed || earned_badges >= quest.required_badges);
 	const int target = std::max(1, quest.objective.min_value);
-	const int shown_progress = (unlocked || completed) ? effective_quest_progress(quest, save, eval_ctx) : 0;
+	const int shown_progress =
+		(unlocked || completed) ? effective_quest_progress(quest, save, eval_ctx) : 0;
 
 	std::string desc = "Mission: " + quest.title + ". ";
 	if (choice_ready)
@@ -1534,9 +1535,8 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 		const bool choice_ready = is_quest_choice_ready(save, pack, quest, eval_ctx);
 		const bool has_chosen =
 			save.quest_branch_choices.find(quest.id) != save.quest_branch_choices.end();
-		const bool unlocked =
-			!excl_blocked && prereq_ok && flag_ok &&
-			(completed || earned_badges >= quest.required_badges);
+		const bool unlocked = !excl_blocked && prereq_ok && flag_ok &&
+							  (completed || earned_badges >= quest.required_badges);
 		const int target = std::max(1, quest.objective.min_value);
 		const int progress = effective_quest_progress(quest, save, eval_ctx);
 		const int shown_progress = (unlocked || completed) ? progress : 0;
@@ -1683,7 +1683,8 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 							truncate_text(resources, cfont, clbl, cbtn.width - 8.0f, cam_scale),
 							pal, true, selected && ci == focused_ci,
 							selected ? (ci == focused_ci) : (ci == 0u));
-				if (selected && ci == focused_ci && this->session_->last_ui_input().show_focus_ring())
+				if (selected && ci == focused_ci &&
+					this->session_->last_ui_input().show_focus_ring())
 				{
 					draw_focus_ring(list, cbtn, pal, focus_pulse);
 				}

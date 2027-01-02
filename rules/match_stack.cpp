@@ -246,13 +246,14 @@ namespace internal
 				const CardDef* base_def = catalog.find(item.card_id);
 				std::optional<CardDef> face_buf;
 				const CardDef* src_def = base_def;
-				if (base_def != nullptr && item.source_transformed && base_def->back_face.has_value())
+				if (base_def != nullptr && item.source_transformed &&
+					base_def->back_face.has_value())
 				{
 					face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
 					src_def = &*face_buf;
 				}
-				if (src_def == nullptr ||
-					static_cast<std::size_t>(item.ability_index) >= src_def->loyalty_abilities.size())
+				if (src_def == nullptr || static_cast<std::size_t>(item.ability_index) >=
+											  src_def->loyalty_abilities.size())
 				{
 					return;
 				}
@@ -278,9 +279,8 @@ namespace internal
 				{
 					if (has_mid_resolution_choice(state))
 					{
-						state.pending_emblem =
-							PendingEmblem{item.controller, item.source_permanent_id,
-										  *lab.creates_emblem};
+						state.pending_emblem = PendingEmblem{
+							item.controller, item.source_permanent_id, *lab.creates_emblem};
 					}
 					else
 					{
@@ -320,7 +320,8 @@ namespace internal
 				const CardDef* base_def = catalog.find(item.card_id);
 				std::optional<CardDef> face_buf;
 				const CardDef* src_def = base_def;
-				if (base_def != nullptr && item.source_transformed && base_def->back_face.has_value())
+				if (base_def != nullptr && item.source_transformed &&
+					base_def->back_face.has_value())
 				{
 					face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
 					src_def = &*face_buf;
@@ -1289,9 +1290,9 @@ namespace
 		return plan_auto_tap_detailed(state, catalog, player, adjusted).has_value();
 	}
 
-	bool indices_all_distinct_and_valid(std::span<const std::size_t> indices,
-										std::size_t zone_size,
-										std::optional<std::size_t> forbidden = std::nullopt) noexcept
+	bool
+	indices_all_distinct_and_valid(std::span<const std::size_t> indices, std::size_t zone_size,
+								   std::optional<std::size_t> forbidden = std::nullopt) noexcept
 	{
 		for (std::size_t i = 0; i < indices.size(); ++i)
 		{
@@ -1459,12 +1460,12 @@ namespace
 				return CastBlockReason::not_your_priority;
 			}
 			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
-			const auto& zone = (source_zone == CastSourceZone::graveyard_flashback ||
-								source_zone == CastSourceZone::graveyard_escape)
-								   ? current.graveyard
-								   : (source_zone == CastSourceZone::adventure_exile
-										  ? current.adventure_exile
-										  : current.hand);
+			const auto& zone =
+				(source_zone == CastSourceZone::graveyard_flashback ||
+				 source_zone == CastSourceZone::graveyard_escape)
+					? current.graveyard
+					: (source_zone == CastSourceZone::adventure_exile ? current.adventure_exile
+																	  : current.hand);
 			if (zone_index >= zone.size())
 			{
 				return CastBlockReason::invalid_zone_index;
@@ -1631,10 +1632,9 @@ namespace
 												 const CardCatalog& catalog, int player,
 												 std::size_t zone_index, bool is_flashback) noexcept
 	{
-		return diagnose_cast_card_from_source(state, catalog, player, zone_index,
-											  is_flashback ? CastSourceZone::graveyard_flashback
-														   : CastSourceZone::hand,
-											  false);
+		return diagnose_cast_card_from_source(
+			state, catalog, player, zone_index,
+			is_flashback ? CastSourceZone::graveyard_flashback : CastSourceZone::hand, false);
 	}
 
 	bool can_cast_card_from_zone(const MatchState& state, const CardCatalog& catalog, int player,
@@ -1661,9 +1661,9 @@ namespace
 		}
 
 		PlayerState& current = state.players[static_cast<std::size_t>(player)];
-		const auto& zone =
-			from_gy ? current.graveyard : (from_adventure_exile ? current.adventure_exile
-																: current.hand);
+		const auto& zone = from_gy
+							   ? current.graveyard
+							   : (from_adventure_exile ? current.adventure_exile : current.hand);
 		const CardDef* base_def = catalog.find(zone[zone_index]);
 		if (base_def == nullptr)
 		{
@@ -1918,7 +1918,8 @@ namespace
 			return false;
 		}
 
-		// Compute total mana cost (base + kicker + modifiers + ward - delve) and plan convoke+lands.
+		// Compute total mana cost (base + kicker + modifiers + ward - delve) and plan
+		// convoke+lands.
 		ManaCost base_cost = is_flashback ? *base_def->flashback_cost
 										  : (is_escape ? *base_def->escape_cost : def->cost);
 		if (options.kicked && !options.cast_back_face && base_def->kicker_cost.has_value())
@@ -2181,11 +2182,10 @@ namespace
 		}
 		state.consecutive_passes = 0;
 		state.priority_player = player;
-		const char* verb = is_flashback ? " flashbacks "
-										: (is_escape ? " escapes "
-													 : (from_adventure_exile
-															? " casts (adventure) "
-															: " casts "));
+		const char* verb =
+			is_flashback ? " flashbacks "
+						 : (is_escape ? " escapes "
+									  : (from_adventure_exile ? " casts (adventure) " : " casts "));
 		append_log(state, player_label(player) + verb + spell_name);
 		if (state.record_events)
 		{
@@ -2278,11 +2278,11 @@ namespace
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
 		cmd.phase = pre_phase;
-		cmd.kind = is_flashback ? CommandKind::cast_flashback
-								: (is_escape ? CommandKind::cast_escape
-											 : (from_adventure_exile
-													? CommandKind::cast_adventure_exile
-													: CommandKind::cast_spell));
+		cmd.kind = is_flashback
+					   ? CommandKind::cast_flashback
+					   : (is_escape ? CommandKind::cast_escape
+									: (from_adventure_exile ? CommandKind::cast_adventure_exile
+															: CommandKind::cast_spell));
 		cmd.player = player;
 		cmd.zone_index = zone_index;
 		cmd.cast_options = options;
@@ -2293,10 +2293,9 @@ namespace
 	bool cast_spell_from_zone(MatchState& state, const CardCatalog& catalog, int player,
 							  std::size_t zone_index, bool is_flashback, const CastOptions& options)
 	{
-		return cast_spell_from_source(state, catalog, player, zone_index,
-									  is_flashback ? CastSourceZone::graveyard_flashback
-												   : CastSourceZone::hand,
-									  options);
+		return cast_spell_from_source(
+			state, catalog, player, zone_index,
+			is_flashback ? CastSourceZone::graveyard_flashback : CastSourceZone::hand, options);
 	}
 } // namespace
 
@@ -2761,7 +2760,8 @@ bool activate_ability(MatchState& state, const CardCatalog& catalog, int player,
 	}
 	Permanent* perm = find_permanent(state, perm_id);
 	std::optional<CardDef> def_buf;
-	const CardDef* def = (perm != nullptr) ? resolve_permanent_def(*perm, catalog, def_buf) : nullptr;
+	const CardDef* def =
+		(perm != nullptr) ? resolve_permanent_def(*perm, catalog, def_buf) : nullptr;
 	if (perm == nullptr || def == nullptr)
 	{
 		return false;

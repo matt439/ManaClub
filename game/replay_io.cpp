@@ -124,7 +124,8 @@ namespace
 		if (!world::is_valid_slug(value))
 		{
 			throw std::runtime_error("Invalid replay " + std::string(label) + " '" +
-									 std::string(value) + "': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+									 std::string(value) +
+									 "': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
 									 std::to_string(world::max_slug_length) + " chars).");
 		}
 	}
@@ -309,10 +310,9 @@ void validate_replay_envelope(const ReplayEnvelope& env, const world::PackData& 
 	}
 	if (env.meta.command_count != env.commands.size())
 	{
-		throw std::runtime_error("Replay field 'meta.command_count' (" +
-								 std::to_string(env.meta.command_count) +
-								 ") does not match commands.size() (" +
-								 std::to_string(env.commands.size()) + ").");
+		throw std::runtime_error(
+			"Replay field 'meta.command_count' (" + std::to_string(env.meta.command_count) +
+			") does not match commands.size() (" + std::to_string(env.commands.size()) + ").");
 	}
 	codec::require_player_index(env.starting_player, "starting_player");
 	if (env.deck_0.empty())

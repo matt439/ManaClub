@@ -275,7 +275,8 @@ namespace
 		std::vector<CandidateNpc> legal;
 		for (const CandidateNpc& c : pool)
 		{
-			if (c.npc != nullptr && npc_deck_legal_for_modifiers(pack, *c.npc, use_rematch, modifiers))
+			if (c.npc != nullptr &&
+				npc_deck_legal_for_modifiers(pack, *c.npc, use_rematch, modifiers))
 			{
 				legal.push_back(c);
 			}

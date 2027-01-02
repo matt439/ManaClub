@@ -1744,11 +1744,10 @@ void draw_cast_choice_overlay(labrador::DrawList& list, const labrador::RenderRe
 	list.draw_rect(labrador::RectangleF(0.0f, 0.0f, logical_width, view_height),
 				   labrador::Colour::black.premultiplied(0.74f));
 	draw_panel(list, cl.frame, pal.accent, pal.panel, 2.0f);
-	const std::string_view title =
-		!state.title.empty() ? std::string_view(state.title)
-							 : (state.kind == CastChoiceKind::kicker
-									? std::string_view("KICKER OPTION")
-									: std::string_view("CHOOSE FACE"));
+	const std::string_view title = !state.title.empty() ? std::string_view(state.title)
+														: (state.kind == CastChoiceKind::kicker
+															   ? std::string_view("KICKER OPTION")
+															   : std::string_view("CHOOSE FACE"));
 	draw_choice_header_with_peek(list, resources, mono_font, small_font, pal, cl.title_rect,
 								 cl.peek_btn, title, camera_scale);
 	if (!state.subtitle.empty())
@@ -1763,22 +1762,19 @@ void draw_cast_choice_overlay(labrador::DrawList& list, const labrador::RenderRe
 	{
 		draw_button(list, resources, mono_font, rect, "", pal, enabled, active, active);
 		const float top_h = cost_lbl.empty() ? rect.height : (rect.height * 0.56f);
-		draw_centered_text(list, resources, mono_font,
-						   labrador::RectangleF(rect.x + 2.0f, rect.y + 2.0f, rect.width - 4.0f,
-												top_h),
-						   truncate_text(resources, mono_font, lbl, rect.width - 6.0f,
-										 camera_scale),
-						   enabled ? (active ? contrasting_ink(pal.accent) : pal.text)
-								   : pal.text_muted);
+		draw_centered_text(
+			list, resources, mono_font,
+			labrador::RectangleF(rect.x + 2.0f, rect.y + 2.0f, rect.width - 4.0f, top_h),
+			truncate_text(resources, mono_font, lbl, rect.width - 6.0f, camera_scale),
+			enabled ? (active ? contrasting_ink(pal.accent) : pal.text) : pal.text_muted);
 		if (!cost_lbl.empty())
 		{
-			draw_centered_text(list, resources, small_font,
-							   labrador::RectangleF(rect.x + 2.0f, rect.y + top_h,
-													rect.width - 4.0f, rect.height - top_h - 2.0f),
-							   truncate_text(resources, small_font, cost_lbl, rect.width - 6.0f,
-											 camera_scale),
-							   enabled ? (active ? contrasting_ink(pal.accent) : pal.accent)
-									   : pal.text_muted);
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(rect.x + 2.0f, rect.y + top_h, rect.width - 4.0f,
+									 rect.height - top_h - 2.0f),
+				truncate_text(resources, small_font, cost_lbl, rect.width - 6.0f, camera_scale),
+				enabled ? (active ? contrasting_ink(pal.accent) : pal.accent) : pal.text_muted);
 		}
 	};
 	draw_choice_btn(cl.left_btn, state.left_label, state.left_cost_label, state.left_enabled,

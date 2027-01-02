@@ -231,10 +231,9 @@ namespace
 					continue;
 				}
 				const bool scope_ok =
-					allow_self_only
-						? true
-						: (!rep.self_only &&
-						   (!rep.controller_only || holder.controller == target_controller));
+					allow_self_only ? true
+									: (!rep.self_only && (!rep.controller_only ||
+														  holder.controller == target_controller));
 				if (!scope_ok)
 				{
 					continue;
@@ -882,8 +881,7 @@ namespace
 			for (std::size_t k = next_atk_idx; k < attackers.size(); ++k)
 			{
 				const SnapshotEntry* ra = attackers[k];
-				if (lookup_ally_target_id(state, override_ally_targets, ra->perm->instance_id) !=
-					0)
+				if (lookup_ally_target_id(state, override_ally_targets, ra->perm->instance_id) != 0)
 				{
 					continue;
 				}
@@ -1189,8 +1187,8 @@ namespace
 						}
 						const int prev_score =
 							score_ally_loyalty_damage(*ally_e, prev_dmg, catalog);
-						const int new_score = score_ally_loyalty_damage(
-							*ally_e, prev_dmg + ally_dmg_dealt, catalog);
+						const int new_score =
+							score_ally_loyalty_damage(*ally_e, prev_dmg + ally_dmg_dealt, catalog);
 						ally_loss_val = std::max(0, new_score - prev_score);
 					}
 				}
@@ -1709,9 +1707,8 @@ namespace
 			count_preview_eval();
 			preview_combat_outcomes_with_snapshot(state, snap, catalog, all_attacker_ids,
 												  cand_blocks, preview_scratch, combat_scratch);
-			const CombatScoreSummary summary =
-				score_combat_previews(state, snap, catalog, attacking_player, preview_scratch,
-									  override_ally_targets);
+			const CombatScoreSummary summary = score_combat_previews(
+				state, snap, catalog, attacking_player, preview_scratch, override_ally_targets);
 			int def_score = -summary.attacker_score;
 			if (summary.def_life_after <= 0)
 			{
@@ -1910,10 +1907,11 @@ namespace
 
 namespace internal
 {
-	std::vector<int> choose_attackers_with_ally_targets(
-		const MatchState& state, const CardCatalog& catalog, int ai_player,
-		std::vector<AttackerTarget>& out_ally_targets, const AiProfile* profile = nullptr,
-		AiTellKind* out_tell = nullptr)
+	std::vector<int>
+	choose_attackers_with_ally_targets(const MatchState& state, const CardCatalog& catalog,
+									   int ai_player, std::vector<AttackerTarget>& out_ally_targets,
+									   const AiProfile* profile = nullptr,
+									   AiTellKind* out_tell = nullptr)
 	{
 		out_ally_targets.clear();
 		if (out_tell != nullptr)
@@ -2038,9 +2036,8 @@ namespace internal
 			++preview_eval_count;
 			preview_combat_outcomes_with_snapshot(state, snap, catalog, atk_ids, best_opp_blocks,
 												  eval_previews_scratch, combat_scratch);
-			const CombatScoreSummary summary =
-				score_combat_previews(state, snap, catalog, ai_player, eval_previews_scratch,
-									  ally_targets);
+			const CombatScoreSummary summary = score_combat_previews(
+				state, snap, catalog, ai_player, eval_previews_scratch, ally_targets);
 
 			if (summary.def_life_after <= 0)
 			{
@@ -2300,30 +2297,30 @@ namespace internal
 					std::vector<std::size_t> atk_indices;
 					for (std::size_t i = 0; i < eligible.size(); ++i)
 					{
-						if (mask[i] != 0 &&
-							!source_matches_protection(priority_ally->protection_colors,
-													   eligible[i]->def))
+						if (mask[i] != 0 && !source_matches_protection(
+												priority_ally->protection_colors, eligible[i]->def))
 						{
 							atk_indices.push_back(i);
 						}
 					}
-					compact_sort(atk_indices.begin(), atk_indices.end(),
-								 [&](std::size_t a, std::size_t b) noexcept
-								 {
-									 const bool af = eligible[a]->keywords.has(Keyword::flying);
-									 const bool bf = eligible[b]->keywords.has(Keyword::flying);
-									 if (af != bf)
-									 {
-										 return af;
-									 }
-									 const int pa =
-										 eligible[a]->power *
-										 (eligible[a]->keywords.has(Keyword::double_strike) ? 2 : 1);
-									 const int pb =
-										 eligible[b]->power *
-										 (eligible[b]->keywords.has(Keyword::double_strike) ? 2 : 1);
-									 return pa < pb;
-								 });
+					compact_sort(
+						atk_indices.begin(), atk_indices.end(),
+						[&](std::size_t a, std::size_t b) noexcept
+						{
+							const bool af = eligible[a]->keywords.has(Keyword::flying);
+							const bool bf = eligible[b]->keywords.has(Keyword::flying);
+							if (af != bf)
+							{
+								return af;
+							}
+							const int pa =
+								eligible[a]->power *
+								(eligible[a]->keywords.has(Keyword::double_strike) ? 2 : 1);
+							const int pb =
+								eligible[b]->power *
+								(eligible[b]->keywords.has(Keyword::double_strike) ? 2 : 1);
+							return pa < pb;
+						});
 					for (const std::size_t idx : atk_indices)
 					{
 						if (assigned_dmg >= ally_loyalty)

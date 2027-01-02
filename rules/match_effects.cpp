@@ -298,11 +298,10 @@ namespace
 		const int instance_id = it->instance_id;
 		const bool is_token = it->is_token;
 		const bool departing_transformed = it->transformed;
-		const bool goes_to_gy = reason == LeaveReason::destroy ||
-								reason == LeaveReason::sacrifice ||
-								reason == LeaveReason::sba_toughness ||
-								reason == LeaveReason::sba_saga || reason == LeaveReason::sba_aura ||
-								reason == LeaveReason::sba_loyalty;
+		const bool goes_to_gy =
+			reason == LeaveReason::destroy || reason == LeaveReason::sacrifice ||
+			reason == LeaveReason::sba_toughness || reason == LeaveReason::sba_saga ||
+			reason == LeaveReason::sba_aura || reason == LeaveReason::sba_loyalty;
 		const bool is_death_reason = reason == LeaveReason::destroy ||
 									 reason == LeaveReason::sacrifice ||
 									 reason == LeaveReason::sba_toughness;
@@ -674,10 +673,9 @@ namespace
 	}
 
 	template <typename Choice>
-	EffectResolutionContext make_resumed_context(const MatchState& state,
-												 const CardCatalog& catalog, int controller,
-												 const Choice& completed,
-												 std::optional<CardDef>& src_def_buf)
+	EffectResolutionContext
+	make_resumed_context(const MatchState& state, const CardCatalog& catalog, int controller,
+						 const Choice& completed, std::optional<CardDef>& src_def_buf)
 	{
 		EffectResolutionContext ctx;
 		ctx.controller = controller;
@@ -1728,10 +1726,10 @@ namespace internal
 			break;
 		case EffectKind::transform_permanent:
 		{
-			const int target_perm_id = (effect.target == EffectTarget::self ||
-										target.kind != TargetKind::permanent)
-										   ? source_permanent_id
-										   : target.id;
+			const int target_perm_id =
+				(effect.target == EffectTarget::self || target.kind != TargetKind::permanent)
+					? source_permanent_id
+					: target.id;
 			if (target_perm_id <= 0)
 			{
 				break;
@@ -1848,11 +1846,10 @@ namespace internal
 				{
 					grant_life(state, catalog, controller, total_dealt, out_triggers);
 				}
-				append_log(state,
-						   source_label + " deals " + std::to_string(effect.amount) +
-							   (effect.target == EffectTarget::any
-									? " to all creatures, allies & players"
-									: " to all creatures"));
+				append_log(state, source_label + " deals " + std::to_string(effect.amount) +
+									  (effect.target == EffectTarget::any
+										   ? " to all creatures, allies & players"
+										   : " to all creatures"));
 			}
 			break;
 		case EffectKind::destroy_creature:
@@ -2076,8 +2073,10 @@ namespace internal
 			Permanent* b = find_permanent(state, id_b);
 			std::optional<CardDef> def_a_buf;
 			std::optional<CardDef> def_b_buf;
-			const CardDef* def_a = (a != nullptr) ? resolve_permanent_def(*a, catalog, def_a_buf) : nullptr;
-			const CardDef* def_b = (b != nullptr) ? resolve_permanent_def(*b, catalog, def_b_buf) : nullptr;
+			const CardDef* def_a =
+				(a != nullptr) ? resolve_permanent_def(*a, catalog, def_a_buf) : nullptr;
+			const CardDef* def_b =
+				(b != nullptr) ? resolve_permanent_def(*b, catalog, def_b_buf) : nullptr;
 			if (a == nullptr || b == nullptr || def_a == nullptr || def_b == nullptr ||
 				def_a->type != CardType::creature || def_b->type != CardType::creature)
 			{

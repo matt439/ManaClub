@@ -769,8 +769,7 @@ bool enter_spire_node(SpireRunState& run, const PackData& pack, int node_index,
 		return true;
 	case SpireNodeKind::merchant:
 		run.merchant_relic_ids = sample_unowned_relics(run, relic_pool, 2, node_seed);
-		run.merchant_card_ids =
-			sample_eligible_cards(pack, 3, mix_seed(node_seed, 0xCAFEBABEULL));
+		run.merchant_card_ids = sample_eligible_cards(pack, 3, mix_seed(node_seed, 0xCAFEBABEULL));
 		return true;
 	}
 	return false;
@@ -873,11 +872,10 @@ bool complete_spire_battle(SpireRunState& run, const PackData& pack, bool won, i
 	run.reward_relic_choices.clear();
 	if (kind == SpireNodeKind::elite)
 	{
-		run.reward_relic_choices = sample_unowned_relics(
-			run, effective_relics(relics), 2, mix_seed(reward_seed, 0xA5A5A5ULL));
+		run.reward_relic_choices = sample_unowned_relics(run, effective_relics(relics), 2,
+														 mix_seed(reward_seed, 0xA5A5A5ULL));
 	}
-	run.awaiting_reward =
-		!run.reward_card_choices.empty() || !run.reward_relic_choices.empty();
+	run.awaiting_reward = !run.reward_card_choices.empty() || !run.reward_relic_choices.empty();
 	return true;
 }
 
@@ -1016,8 +1014,7 @@ bool buy_spire_merchant_item(SpireRunState& run, const PackData& pack, bool is_r
 	}
 	run.spire_gold -= price;
 	run.deck_cards.push_back(card_id);
-	run.merchant_card_ids.erase(run.merchant_card_ids.begin() +
-								static_cast<std::ptrdiff_t>(index));
+	run.merchant_card_ids.erase(run.merchant_card_ids.begin() + static_cast<std::ptrdiff_t>(index));
 	return true;
 }
 

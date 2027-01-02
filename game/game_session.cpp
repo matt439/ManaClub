@@ -2167,7 +2167,7 @@ void GameSession::rebake_glyphs_if_dirty()
 		return;
 	}
 	if (!this->glyph_atlas_.rebake_if_dirty(*this->app->renderer(), *this->app->render_resources(),
-											 this->theme_ctx_.font_scale_map, 12.0f))
+											this->theme_ctx_.font_scale_map, 12.0f))
 	{
 		this->glyph_bake_failed_ = true;
 		this->last_failed_bake_glyphs_ = count;

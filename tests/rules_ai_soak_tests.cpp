@@ -3184,9 +3184,8 @@ TEST_CASE("M13 fair determinized ISMCTS zero-leak invariance, budget compliance,
 		b.players[1].hand = {"heal", "plains"};
 		b.players[1].library = {"island", "owl", "draw2", "guard"};
 
-		const std::vector<std::string> prior = {"swamp", "swamp", "forest", "forest",
-												"viper", "viper", "bear",	"giant",
-												"destroy"};
+		const std::vector<std::string> prior = {"swamp", "swamp", "forest", "forest", "viper",
+												"viper", "bear",  "giant",	"destroy"};
 
 		const PlayerMatchView view_a = make_player_view(a, 0, &catalog);
 		const PlayerMatchView view_b = make_player_view(b, 0, &catalog);
@@ -3410,131 +3409,132 @@ TEST_CASE("M13 Zero-LLM Blunder Coach detects seeded missed-lethal blunders")
 
 namespace
 {
-	CardCatalog make_v5_ai_test_catalog()
-	{
-		CardCatalog catalog = make_test_catalog();
+CardCatalog make_v5_ai_test_catalog()
+{
+	CardCatalog catalog = make_test_catalog();
 
-		// Delve creature (expensive generic cost, reduced by exiling graveyard cards)
-		CardDef delve_cr = make_creature("v5_delve_angler", "Grave Angler", "5B", 4, 4);
-		delve_cr.has_delve = true;
-		catalog.add(delve_cr);
+	// Delve creature (expensive generic cost, reduced by exiling graveyard cards)
+	CardDef delve_cr = make_creature("v5_delve_angler", "Grave Angler", "5B", 4, 4);
+	delve_cr.has_delve = true;
+	catalog.add(delve_cr);
 
-		// Escape creature
-		CardDef escape_cr = make_creature("v5_escape_hound", "Cinder Hound", "1R", 2, 1, {Keyword::haste});
-		escape_cr.escape_cost = parse_mana_cost("2R");
-		escape_cr.escape_exile_count = 2;
-		catalog.add(escape_cr);
+	// Escape creature
+	CardDef escape_cr =
+		make_creature("v5_escape_hound", "Cinder Hound", "1R", 2, 1, {Keyword::haste});
+	escape_cr.escape_cost = parse_mana_cost("2R");
+	escape_cr.escape_exile_count = 2;
+	catalog.add(escape_cr);
 
-		// Convoke creature
-		CardDef convoke_cr = make_creature("v5_convoke_beater", "Banner Guard", "3W", 3, 4, {Keyword::vigilance});
-		convoke_cr.has_convoke = true;
-		catalog.add(convoke_cr);
+	// Convoke creature
+	CardDef convoke_cr =
+		make_creature("v5_convoke_beater", "Banner Guard", "3W", 3, 4, {Keyword::vigilance});
+	convoke_cr.has_convoke = true;
+	catalog.add(convoke_cr);
 
-		// Kicker creature (+1/+1 counters and bonus damage when kicked)
-		CardDef kicker_cr = make_creature("v5_kicker_knight", "Storm Lancer", "1G", 2, 2);
-		kicker_cr.kicker_cost = parse_mana_cost("2G");
-		kicker_cr.kicked_plus_counters = 2;
-		kicker_cr.kicked_effects = {
-			SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target},
-		};
-		catalog.add(kicker_cr);
+	// Kicker creature (+1/+1 counters and bonus damage when kicked)
+	CardDef kicker_cr = make_creature("v5_kicker_knight", "Storm Lancer", "1G", 2, 2);
+	kicker_cr.kicker_cost = parse_mana_cost("2G");
+	kicker_cr.kicked_plus_counters = 2;
+	kicker_cr.kicked_effects = {
+		SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target},
+	};
+	catalog.add(kicker_cr);
 
-		// Loyalty Ally with +1 draw/life, -2 bolt, and -5 emblem ultimate
-		CardDef ally;
-		ally.id = "v5_ally_sage";
-		ally.name = "Aether Sage";
-		ally.cost = parse_mana_cost("2U");
-		ally.type = CardType::ally;
-		ally.starting_loyalty = 3;
-		LoyaltyAbilityDef lab_plus;
-		lab_plus.label = "+1: Gain 2 life";
-		lab_plus.loyalty_delta = 1;
-		lab_plus.effects = {
-			SpellEffect{EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target},
-		};
-		LoyaltyAbilityDef lab_minus;
-		lab_minus.label = "-2: Deal 2";
-		lab_minus.loyalty_delta = -2;
-		lab_minus.effects = {
-			SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any},
-		};
-		LoyaltyAbilityDef lab_ult;
-		lab_ult.label = "-5: Emblem +1/+1";
-		lab_ult.loyalty_delta = -5;
-		EmblemDef emb;
-		emb.id = "v5_sage_emblem";
-		emb.label = "Sage Blessing";
-		StaticBuffDef sb;
-		sb.scope = StaticBuffScope::friendly_creatures;
-		sb.power_delta = 1;
-		sb.toughness_delta = 1;
-		emb.static_buffs.push_back(sb);
-		lab_ult.creates_emblem = emb;
-		ally.loyalty_abilities = {lab_plus, lab_minus, lab_ult};
-		catalog.add(ally);
+	// Loyalty Ally with +1 draw/life, -2 bolt, and -5 emblem ultimate
+	CardDef ally;
+	ally.id = "v5_ally_sage";
+	ally.name = "Aether Sage";
+	ally.cost = parse_mana_cost("2U");
+	ally.type = CardType::ally;
+	ally.starting_loyalty = 3;
+	LoyaltyAbilityDef lab_plus;
+	lab_plus.label = "+1: Gain 2 life";
+	lab_plus.loyalty_delta = 1;
+	lab_plus.effects = {
+		SpellEffect{EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target},
+	};
+	LoyaltyAbilityDef lab_minus;
+	lab_minus.label = "-2: Deal 2";
+	lab_minus.loyalty_delta = -2;
+	lab_minus.effects = {
+		SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any},
+	};
+	LoyaltyAbilityDef lab_ult;
+	lab_ult.label = "-5: Emblem +1/+1";
+	lab_ult.loyalty_delta = -5;
+	EmblemDef emb;
+	emb.id = "v5_sage_emblem";
+	emb.label = "Sage Blessing";
+	StaticBuffDef sb;
+	sb.scope = StaticBuffScope::friendly_creatures;
+	sb.power_delta = 1;
+	sb.toughness_delta = 1;
+	emb.static_buffs.push_back(sb);
+	lab_ult.creates_emblem = emb;
+	ally.loyalty_abilities = {lab_plus, lab_minus, lab_ult};
+	catalog.add(ally);
 
-		// Adventure card (creature front face + instant burn back face)
-		CardDef adv = make_creature("v5_adv_rider", "Spark Rider", "2R", 2, 2, {Keyword::haste});
-		adv.multi_face_kind = MultiFaceKind::adventure;
-		CardFaceDef adv_face;
-		adv_face.name = "Flare Shot";
-		adv_face.cost = parse_mana_cost("R");
-		adv_face.type = CardType::instant;
-		adv_face.effects = {
-			SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any},
-		};
-		adv.back_face = adv_face;
-		catalog.add(adv);
+	// Adventure card (creature front face + instant burn back face)
+	CardDef adv = make_creature("v5_adv_rider", "Spark Rider", "2R", 2, 2, {Keyword::haste});
+	adv.multi_face_kind = MultiFaceKind::adventure;
+	CardFaceDef adv_face;
+	adv_face.name = "Flare Shot";
+	adv_face.cost = parse_mana_cost("R");
+	adv_face.type = CardType::instant;
+	adv_face.effects = {
+		SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any},
+	};
+	adv.back_face = adv_face;
+	catalog.add(adv);
 
-		// Transform DFC (small creature that transforms into a strong flyer)
-		CardDef tdfc = make_creature("v5_tdfc_cub", "Dawn Cub", "1W", 1, 1);
-		tdfc.multi_face_kind = MultiFaceKind::transform_dfc;
-		ActivatedAbilityDef flip_ab;
-		flip_ab.label = "Transform";
-		flip_ab.mana_cost = parse_mana_cost("1W");
-		flip_ab.effects = {
-			SpellEffect{EffectKind::transform_permanent, 0, 0, 0, EffectTarget::self},
-		};
-		tdfc.activated_abilities.push_back(flip_ab);
-		CardFaceDef tdfc_back;
-		tdfc_back.name = "Sun Griffin";
-		tdfc_back.type = CardType::creature;
-		tdfc_back.power = 3;
-		tdfc_back.toughness = 3;
-		tdfc_back.keywords.add(Keyword::flying);
-		tdfc_back.keywords.add(Keyword::vigilance);
-		tdfc.back_face = tdfc_back;
-		catalog.add(tdfc);
+	// Transform DFC (small creature that transforms into a strong flyer)
+	CardDef tdfc = make_creature("v5_tdfc_cub", "Dawn Cub", "1W", 1, 1);
+	tdfc.multi_face_kind = MultiFaceKind::transform_dfc;
+	ActivatedAbilityDef flip_ab;
+	flip_ab.label = "Transform";
+	flip_ab.mana_cost = parse_mana_cost("1W");
+	flip_ab.effects = {
+		SpellEffect{EffectKind::transform_permanent, 0, 0, 0, EffectTarget::self},
+	};
+	tdfc.activated_abilities.push_back(flip_ab);
+	CardFaceDef tdfc_back;
+	tdfc_back.name = "Sun Griffin";
+	tdfc_back.type = CardType::creature;
+	tdfc_back.power = 3;
+	tdfc_back.toughness = 3;
+	tdfc_back.keywords.add(Keyword::flying);
+	tdfc_back.keywords.add(Keyword::vigilance);
+	tdfc.back_face = tdfc_back;
+	catalog.add(tdfc);
 
-		// Modal DFC (spell front face / land back face)
-		CardDef mdfc_land =
-			make_spell("v5_mdfc_grove", "Grove Strike", "2G", CardType::sorcery,
-					   EffectKind::add_plus_counters, 2);
-		mdfc_land.effects[0].target = EffectTarget::friendly_creature;
-		mdfc_land.multi_face_kind = MultiFaceKind::modal_dfc;
-		CardFaceDef mdfc_back_land;
-		mdfc_back_land.name = "Hidden Grove";
-		mdfc_back_land.type = CardType::land;
-		mdfc_back_land.produces_colors = {ManaColor::green};
-		mdfc_back_land.enters_tapped = true;
-		mdfc_land.back_face = mdfc_back_land;
-		catalog.add(mdfc_land);
+	// Modal DFC (spell front face / land back face)
+	CardDef mdfc_land = make_spell("v5_mdfc_grove", "Grove Strike", "2G", CardType::sorcery,
+								   EffectKind::add_plus_counters, 2);
+	mdfc_land.effects[0].target = EffectTarget::friendly_creature;
+	mdfc_land.multi_face_kind = MultiFaceKind::modal_dfc;
+	CardFaceDef mdfc_back_land;
+	mdfc_back_land.name = "Hidden Grove";
+	mdfc_back_land.type = CardType::land;
+	mdfc_back_land.produces_colors = {ManaColor::green};
+	mdfc_back_land.enters_tapped = true;
+	mdfc_land.back_face = mdfc_back_land;
+	catalog.add(mdfc_land);
 
-		// Modal DFC (creature front face / spell back face)
-		CardDef mdfc_spell = make_creature("v5_mdfc_mage", "Tide Scholar", "2U", 2, 2);
-		mdfc_spell.multi_face_kind = MultiFaceKind::modal_dfc;
-		CardFaceDef mdfc_back_spell;
-		mdfc_back_spell.name = "Tide Study";
-		mdfc_back_spell.cost = parse_mana_cost("1U");
-		mdfc_back_spell.type = CardType::instant;
-		mdfc_back_spell.effects = {
-			SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target},
-		};
-		mdfc_spell.back_face = mdfc_back_spell;
-		catalog.add(mdfc_spell);
+	// Modal DFC (creature front face / spell back face)
+	CardDef mdfc_spell = make_creature("v5_mdfc_mage", "Tide Scholar", "2U", 2, 2);
+	mdfc_spell.multi_face_kind = MultiFaceKind::modal_dfc;
+	CardFaceDef mdfc_back_spell;
+	mdfc_back_spell.name = "Tide Study";
+	mdfc_back_spell.cost = parse_mana_cost("1U");
+	mdfc_back_spell.type = CardType::instant;
+	mdfc_back_spell.effects = {
+		SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target},
+	};
+	mdfc_spell.back_face = mdfc_back_spell;
+	catalog.add(mdfc_spell);
 
-		return catalog;
-	}
+	return catalog;
+}
 } // namespace
 
 TEST_CASE("M13 v5 AI awareness: loyalty allies, delve, escape, convoke, kicker, adventure, DFCs")
@@ -3586,7 +3586,8 @@ TEST_CASE("M13 v5 AI awareness: loyalty allies, delve, escape, convoke, kicker, 
 		CHECK_MESSAGE(check_match_invariants(m2, catalog, &err), err);
 	}
 
-	SUBCASE("AI attacks opponent Loyalty Ally when lethal and targets Ally with EffectTarget::any burn")
+	SUBCASE(
+		"AI attacks opponent Loyalty Ally when lethal and targets Ally with EffectTarget::any burn")
 	{
 		MatchState m;
 		m.phase = Phase::combat_attackers;
@@ -3778,8 +3779,10 @@ TEST_CASE("M13 v5 AI awareness: loyalty allies, delve, escape, convoke, kicker, 
 		AiProfile master = AiProfile::from_difficulty(AiDifficulty::master);
 		master.search_beam_width = 4;
 		master.ismcts_determinizations = 2;
-		const AiDecision dec_a = choose_ai_action(leak_a, catalog, 0, AiDifficulty::master, &master);
-		const AiDecision dec_b = choose_ai_action(leak_b, catalog, 0, AiDifficulty::master, &master);
+		const AiDecision dec_a =
+			choose_ai_action(leak_a, catalog, 0, AiDifficulty::master, &master);
+		const AiDecision dec_b =
+			choose_ai_action(leak_b, catalog, 0, AiDifficulty::master, &master);
 		CHECK(dec_a.kind == dec_b.kind);
 		CHECK(dec_a.hand_index == dec_b.hand_index);
 		CHECK(dec_a.graveyard_index == dec_b.graveyard_index);
@@ -3795,28 +3798,88 @@ TEST_CASE("deterministic 100-seed v5 AI-vs-AI soak test passes check_match_invar
 	const CardCatalog catalog = make_v5_ai_test_catalog();
 
 	const std::vector<std::string> deck_v5_a = {
-		"plains",		  "plains",			 "plains",			"plains",
-		"plains",		  "plains",			 "island",			"island",
-		"island",		  "island",			 "island",			"island",
-		"forest",		  "forest",			 "forest",			"forest",
-		"v5_ally_sage",	  "v5_ally_sage",	 "v5_convoke_beater", "v5_convoke_beater",
-		"v5_kicker_knight", "v5_kicker_knight", "v5_tdfc_cub",		"v5_tdfc_cub",
-		"v5_tdfc_cub",	  "v5_mdfc_grove",	 "v5_mdfc_grove",	"v5_mdfc_mage",
-		"v5_mdfc_mage",	  "guard",			 "guard",			"guard",
-		"knight",		  "knight",			 "owl",				"owl",
-		"bear",			  "bear",			 "heal",			"heal",
+		"plains",
+		"plains",
+		"plains",
+		"plains",
+		"plains",
+		"plains",
+		"island",
+		"island",
+		"island",
+		"island",
+		"island",
+		"island",
+		"forest",
+		"forest",
+		"forest",
+		"forest",
+		"v5_ally_sage",
+		"v5_ally_sage",
+		"v5_convoke_beater",
+		"v5_convoke_beater",
+		"v5_kicker_knight",
+		"v5_kicker_knight",
+		"v5_tdfc_cub",
+		"v5_tdfc_cub",
+		"v5_tdfc_cub",
+		"v5_mdfc_grove",
+		"v5_mdfc_grove",
+		"v5_mdfc_mage",
+		"v5_mdfc_mage",
+		"guard",
+		"guard",
+		"guard",
+		"knight",
+		"knight",
+		"owl",
+		"owl",
+		"bear",
+		"bear",
+		"heal",
+		"heal",
 	};
 	const std::vector<std::string> deck_v5_b = {
-		"swamp",		   "swamp",			 "swamp",		   "swamp",
-		"swamp",		   "swamp",			 "mountain",	   "mountain",
-		"mountain",		   "mountain",		 "mountain",	   "mountain",
-		"mountain",		   "island",		 "island",		   "island",
-		"v5_delve_angler", "v5_delve_angler", "v5_delve_angler", "v5_escape_hound",
-		"v5_escape_hound", "v5_escape_hound", "v5_adv_rider",   "v5_adv_rider",
-		"v5_adv_rider",	   "v5_ally_sage",	 "v5_ally_sage",   "v5_mdfc_mage",
-		"v5_mdfc_mage",	   "bolt",			 "bolt",		   "bolt",
-		"destroy",		   "destroy",		 "runner",		   "runner",
-		"viper",		   "viper",			 "giant",		   "giant",
+		"swamp",
+		"swamp",
+		"swamp",
+		"swamp",
+		"swamp",
+		"swamp",
+		"mountain",
+		"mountain",
+		"mountain",
+		"mountain",
+		"mountain",
+		"mountain",
+		"mountain",
+		"island",
+		"island",
+		"island",
+		"v5_delve_angler",
+		"v5_delve_angler",
+		"v5_delve_angler",
+		"v5_escape_hound",
+		"v5_escape_hound",
+		"v5_escape_hound",
+		"v5_adv_rider",
+		"v5_adv_rider",
+		"v5_adv_rider",
+		"v5_ally_sage",
+		"v5_ally_sage",
+		"v5_mdfc_mage",
+		"v5_mdfc_mage",
+		"bolt",
+		"bolt",
+		"bolt",
+		"destroy",
+		"destroy",
+		"runner",
+		"runner",
+		"viper",
+		"viper",
+		"giant",
+		"giant",
 	};
 
 	const std::array<AiDifficulty, 3> tiers = {AiDifficulty::rookie, AiDifficulty::veteran,
@@ -3873,7 +3936,8 @@ TEST_CASE("deterministic 100-seed v5 AI-vs-AI soak test passes check_match_invar
 	}
 }
 
-TEST_CASE("M13 fix-rules-ai regression tests: tokens, beam, budget, v5 dispatch, ally combat, coach")
+TEST_CASE(
+	"M13 fix-rules-ai regression tests: tokens, beam, budget, v5 dispatch, ally combat, coach")
 {
 	SUBCASE("sample_determinization never deals is_token cards into hidden zones")
 	{
@@ -3989,8 +4053,8 @@ TEST_CASE("M13 fix-rules-ai regression tests: tokens, beam, budget, v5 dispatch,
 		rock.cost = parse_mana_cost("1");
 		ActivatedAbilityDef tap_ab;
 		tap_ab.tap = true;
-		tap_ab.effects.push_back(
-			SpellEffect{EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red});
+		tap_ab.effects.push_back(SpellEffect{
+			EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red});
 		rock.activated_abilities.push_back(tap_ab);
 		catalog.add(rock);
 

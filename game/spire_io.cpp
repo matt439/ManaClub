@@ -176,9 +176,8 @@ namespace
 		{
 			const std::string& id = relics[i];
 			const bool found =
-				!id.empty() &&
-				(world::find_spire_relic(pack.spire_relics, id) != nullptr ||
-				 world::find_spire_relic(fallbacks, id) != nullptr);
+				!id.empty() && (world::find_spire_relic(pack.spire_relics, id) != nullptr ||
+								world::find_spire_relic(fallbacks, id) != nullptr);
 			if (!found)
 			{
 				throw std::runtime_error("Spire run field '" + std::string(prefix) + "[" +
@@ -277,106 +276,108 @@ namespace
 
 namespace
 {
-// Pack-independent invariants: safe to enforce before writing or rotating a backup, when
-// the caller has no PackData handy.
-void validate_spire_run_invariants(const world::SpireRunState& run)
-{
-	if (run.schema_version != current_spire_run_schema_version)
+	// Pack-independent invariants: safe to enforce before writing or rotating a backup, when
+	// the caller has no PackData handy.
+	void validate_spire_run_invariants(const world::SpireRunState& run)
 	{
-		throw std::runtime_error("Spire run field 'schema_version' is " +
-								 std::to_string(run.schema_version) + " (expected " +
-								 std::to_string(current_spire_run_schema_version) + ").");
-	}
-	if (!world::is_valid_slug(run.pack_id))
-	{
-		throw std::runtime_error("Spire run field 'pack_id' '" + run.pack_id +
-											 "' is not a valid slug.");
-	}
-	if (run.total_floors < 1 || run.total_floors > k_max_spire_floors)
-	{
-		throw std::runtime_error("Spire run field 'total_floors' is " +
-								 std::to_string(run.total_floors) + " (expected [1, " +
-								 std::to_string(k_max_spire_floors) + "]).");
-	}
-	if (run.current_floor < 0 || run.current_floor > run.total_floors)
-	{
-		throw std::runtime_error("Spire run field 'current_floor' is " +
-								 std::to_string(run.current_floor) + " (expected [0, " +
-								 std::to_string(run.total_floors) + "]).");
-	}
-	if (run.current_lane < 0 || run.current_lane > k_max_spire_lanes)
-	{
-		throw std::runtime_error("Spire run field 'current_lane' is " +
-								 std::to_string(run.current_lane) + " (expected [0, " +
-								 std::to_string(k_max_spire_lanes) + "]).");
-	}
-	if (run.max_hp < 1 || run.max_hp > 10000)
-	{
-		throw std::runtime_error("Spire run field 'max_hp' is " + std::to_string(run.max_hp) +
-								 " (expected [1, 10000]).");
-	}
-	if (run.player_hp < 0 || run.player_hp > run.max_hp)
-	{
-		throw std::runtime_error("Spire run field 'player_hp' is " + std::to_string(run.player_hp) +
-								 " (expected [0, " + std::to_string(run.max_hp) + "]).");
-	}
-	if (run.spire_gold < 0)
-	{
-		throw std::runtime_error("Spire run field 'spire_gold' must be >= 0 (got " +
-								 std::to_string(run.spire_gold) + ").");
-	}
-	if (run.won && !run.finished)
-	{
-		throw std::runtime_error("Spire run cannot have 'won' true while 'finished' is false.");
-	}
-	if (run.nodes.size() > k_max_spire_nodes)
-	{
-		throw std::runtime_error("Spire run field 'nodes' size " +
-								 std::to_string(run.nodes.size()) + " exceeds limit of " +
-								 std::to_string(k_max_spire_nodes) + ".");
-	}
-	if (run.active_node_index < -1 ||
-		(run.active_node_index >= 0 &&
-		 static_cast<std::size_t>(run.active_node_index) >= run.nodes.size()))
-	{
-		throw std::runtime_error("Spire run field 'active_node_index' (" +
-								 std::to_string(run.active_node_index) + ") is out of range.");
-	}
-	for (std::size_t i = 0; i < run.nodes.size(); ++i)
-	{
-		const world::SpireNodeDef& node = run.nodes[i];
-		const std::string prefix = "nodes[" + std::to_string(i) + "]";
-		if (!is_valid_spire_node_kind(node.kind))
+		if (run.schema_version != current_spire_run_schema_version)
 		{
-			throw std::runtime_error("Spire run field '" + prefix + ".kind' has invalid value.");
+			throw std::runtime_error("Spire run field 'schema_version' is " +
+									 std::to_string(run.schema_version) + " (expected " +
+									 std::to_string(current_spire_run_schema_version) + ").");
 		}
-		if (node.floor < 0 || node.floor >= run.total_floors)
+		if (!world::is_valid_slug(run.pack_id))
 		{
-			throw std::runtime_error("Spire run field '" + prefix + ".floor' is " +
-									 std::to_string(node.floor) + " (expected [0, " +
-									 std::to_string(run.total_floors) + ")).");
+			throw std::runtime_error("Spire run field 'pack_id' '" + run.pack_id +
+									 "' is not a valid slug.");
 		}
-		if (node.lane < 0 || node.lane > k_max_spire_lanes)
+		if (run.total_floors < 1 || run.total_floors > k_max_spire_floors)
 		{
-			throw std::runtime_error("Spire run field '" + prefix + ".lane' is " +
-									 std::to_string(node.lane) + " (expected [0, " +
+			throw std::runtime_error("Spire run field 'total_floors' is " +
+									 std::to_string(run.total_floors) + " (expected [1, " +
+									 std::to_string(k_max_spire_floors) + "]).");
+		}
+		if (run.current_floor < 0 || run.current_floor > run.total_floors)
+		{
+			throw std::runtime_error("Spire run field 'current_floor' is " +
+									 std::to_string(run.current_floor) + " (expected [0, " +
+									 std::to_string(run.total_floors) + "]).");
+		}
+		if (run.current_lane < 0 || run.current_lane > k_max_spire_lanes)
+		{
+			throw std::runtime_error("Spire run field 'current_lane' is " +
+									 std::to_string(run.current_lane) + " (expected [0, " +
 									 std::to_string(k_max_spire_lanes) + "]).");
 		}
-		if (node.next_lanes.size() > static_cast<std::size_t>(k_max_spire_lanes))
+		if (run.max_hp < 1 || run.max_hp > 10000)
 		{
-			throw std::runtime_error("Spire run field '" + prefix +
-									 ".next_lanes' exceeds limit.");
+			throw std::runtime_error("Spire run field 'max_hp' is " + std::to_string(run.max_hp) +
+									 " (expected [1, 10000]).");
 		}
-		for (std::size_t j = 0; j < node.next_lanes.size(); ++j)
+		if (run.player_hp < 0 || run.player_hp > run.max_hp)
 		{
-			if (node.next_lanes[j] < 0 || node.next_lanes[j] > k_max_spire_lanes)
+			throw std::runtime_error("Spire run field 'player_hp' is " +
+									 std::to_string(run.player_hp) + " (expected [0, " +
+									 std::to_string(run.max_hp) + "]).");
+		}
+		if (run.spire_gold < 0)
+		{
+			throw std::runtime_error("Spire run field 'spire_gold' must be >= 0 (got " +
+									 std::to_string(run.spire_gold) + ").");
+		}
+		if (run.won && !run.finished)
+		{
+			throw std::runtime_error("Spire run cannot have 'won' true while 'finished' is false.");
+		}
+		if (run.nodes.size() > k_max_spire_nodes)
+		{
+			throw std::runtime_error("Spire run field 'nodes' size " +
+									 std::to_string(run.nodes.size()) + " exceeds limit of " +
+									 std::to_string(k_max_spire_nodes) + ".");
+		}
+		if (run.active_node_index < -1 ||
+			(run.active_node_index >= 0 &&
+			 static_cast<std::size_t>(run.active_node_index) >= run.nodes.size()))
+		{
+			throw std::runtime_error("Spire run field 'active_node_index' (" +
+									 std::to_string(run.active_node_index) + ") is out of range.");
+		}
+		for (std::size_t i = 0; i < run.nodes.size(); ++i)
+		{
+			const world::SpireNodeDef& node = run.nodes[i];
+			const std::string prefix = "nodes[" + std::to_string(i) + "]";
+			if (!is_valid_spire_node_kind(node.kind))
 			{
-				throw std::runtime_error("Spire run field '" + prefix + ".next_lanes[" +
-										 std::to_string(j) + "]' out of range.");
+				throw std::runtime_error("Spire run field '" + prefix +
+										 ".kind' has invalid value.");
+			}
+			if (node.floor < 0 || node.floor >= run.total_floors)
+			{
+				throw std::runtime_error("Spire run field '" + prefix + ".floor' is " +
+										 std::to_string(node.floor) + " (expected [0, " +
+										 std::to_string(run.total_floors) + ")).");
+			}
+			if (node.lane < 0 || node.lane > k_max_spire_lanes)
+			{
+				throw std::runtime_error("Spire run field '" + prefix + ".lane' is " +
+										 std::to_string(node.lane) + " (expected [0, " +
+										 std::to_string(k_max_spire_lanes) + "]).");
+			}
+			if (node.next_lanes.size() > static_cast<std::size_t>(k_max_spire_lanes))
+			{
+				throw std::runtime_error("Spire run field '" + prefix +
+										 ".next_lanes' exceeds limit.");
+			}
+			for (std::size_t j = 0; j < node.next_lanes.size(); ++j)
+			{
+				if (node.next_lanes[j] < 0 || node.next_lanes[j] > k_max_spire_lanes)
+				{
+					throw std::runtime_error("Spire run field '" + prefix + ".next_lanes[" +
+											 std::to_string(j) + "]' out of range.");
+				}
 			}
 		}
 	}
-}
 } // namespace
 
 std::string spire_run_path(std::string_view pack_id)

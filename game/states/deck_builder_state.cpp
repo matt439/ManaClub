@@ -22,8 +22,7 @@ namespace manaclub::game
 {
 namespace
 {
-	template <std::size_t Cap>
-	struct FixedBuf
+	template <std::size_t Cap> struct FixedBuf
 	{
 		char data[Cap]{};
 		std::size_t len = 0;
@@ -38,8 +37,7 @@ namespace
 			}
 		}
 
-		template <typename Int>
-		void push_int(Int v) noexcept
+		template <typename Int> void push_int(Int v) noexcept
 		{
 			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
 			if (res.ec == std::errc{})
@@ -56,8 +54,8 @@ namespace
 
 	bool is_goldfish_mdfc_land(const rules::CardDef& def) noexcept
 	{
-		return def.multi_face_kind == rules::MultiFaceKind::modal_dfc && def.back_face.has_value() &&
-			   def.back_face->type == rules::CardType::land;
+		return def.multi_face_kind == rules::MultiFaceKind::modal_dfc &&
+			   def.back_face.has_value() && def.back_face->type == rules::CardType::land;
 	}
 
 	bool is_goldfish_land_source(const rules::CardDef& def) noexcept
@@ -1186,8 +1184,8 @@ void DeckBuilderState::goldfish_keep_hand()
 			}
 			else if (def != nullptr)
 			{
-				const bool threat = def->type == rules::CardType::creature ||
-									def->type == rules::CardType::ally;
+				const bool threat =
+					def->type == rules::CardType::creature || def->type == rules::CardType::ally;
 				score = def->cost.total() * 10 + (threat ? 0 : 2);
 				if (is_goldfish_mdfc_land(*def) && land_kept <= 2)
 				{
@@ -2069,8 +2067,7 @@ void DeckBuilderState::set_inspector_showing_back(bool show_back)
 	{
 		return;
 	}
-	const rules::CardDef* card =
-		world::find_card(this->session_->pack, *this->inspected_card_id_);
+	const rules::CardDef* card = world::find_card(this->session_->pack, *this->inspected_card_id_);
 	if (card == nullptr || !is_multi_face_card(*card))
 	{
 		return;
@@ -2080,8 +2077,8 @@ void DeckBuilderState::set_inspector_showing_back(bool show_back)
 		return;
 	}
 	this->inspected_showing_back_ = show_back;
-	const rules::CardDef face = show_back ? rules::make_face_card_def(*card, *card->back_face)
-										  : *card;
+	const rules::CardDef face =
+		show_back ? rules::make_face_card_def(*card, *card->back_face) : *card;
 	const labrador::RenderResources* resources = this->session_->app->render_resources();
 	this->inspected_wrapped_rules_ =
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font),
@@ -2090,8 +2087,8 @@ void DeckBuilderState::set_inspector_showing_back(bool show_back)
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->small_font),
 					   face.flavor_text, 218.0f, this->camera_.scale);
 	this->session_->audio.play_sfx(SfxId::card_flip, 0.75f);
-	this->session_->announce_accessibility(
-		(show_back ? "Back face: " : "Front face: ") + face.name, false);
+	this->session_->announce_accessibility((show_back ? "Back face: " : "Front face: ") + face.name,
+										   false);
 }
 
 void DeckBuilderState::close_inspector()

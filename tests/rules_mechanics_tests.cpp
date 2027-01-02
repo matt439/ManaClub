@@ -5310,8 +5310,8 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 {
 	CardCatalog catalog = make_test_catalog();
 
-	CardDef delve_draw =
-		make_spell("delve_draw", "Delve Insight", "4U", CardType::sorcery, EffectKind::draw_cards, 2);
+	CardDef delve_draw = make_spell("delve_draw", "Delve Insight", "4U", CardType::sorcery,
+									EffectKind::draw_cards, 2);
 	delve_draw.has_delve = true;
 	catalog.add(delve_draw);
 
@@ -5320,8 +5320,8 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 	escape_bear.escape_exile_count = 2;
 	catalog.add(escape_bear);
 
-	CardDef escape_bolt =
-		make_spell("escape_bolt", "Repeating Spark", "1R", CardType::instant, EffectKind::deal_damage, 2);
+	CardDef escape_bolt = make_spell("escape_bolt", "Repeating Spark", "1R", CardType::instant,
+									 EffectKind::deal_damage, 2);
 	escape_bolt.escape_cost = parse_mana_cost("2R");
 	escape_bolt.escape_exile_count = 2;
 	catalog.add(escape_bolt);
@@ -5337,8 +5337,8 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 	colorless_myr.color.reset();
 	catalog.add(colorless_myr);
 
-	CardDef kicker_bolt =
-		make_spell("kicker_bolt", "Charged Bolt", "R", CardType::instant, EffectKind::deal_damage, 2);
+	CardDef kicker_bolt = make_spell("kicker_bolt", "Charged Bolt", "R", CardType::instant,
+									 EffectKind::deal_damage, 2);
 	kicker_bolt.kicker_cost = parse_mana_cost("1R");
 	kicker_bolt.kicked_effects = {
 		SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target}};
@@ -5356,21 +5356,27 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 	ally_hero.type = CardType::ally;
 	ally_hero.starting_loyalty = 3;
 	ally_hero.loyalty_abilities.push_back(LoyaltyAbilityDef{
-		"+1 Rally", 1, {SpellEffect{EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target}},
+		"+1 Rally",
+		1,
+		{SpellEffect{EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target}},
 		std::nullopt});
 	EmblemDef captain_emblem;
 	captain_emblem.id = "captain_emblem";
 	captain_emblem.label = "Captain's Anthem";
 	captain_emblem.static_buffs.push_back(
 		StaticBuffDef{StaticBuffScope::friendly_creatures, {}, 1, 1, {}, 0, {}});
-	ally_hero.loyalty_abilities.push_back(
-		LoyaltyAbilityDef{"-3 Anthem", -3, {}, captain_emblem});
+	ally_hero.loyalty_abilities.push_back(LoyaltyAbilityDef{"-3 Anthem", -3, {}, captain_emblem});
 	catalog.add(ally_hero);
 
 	CardDef dfc_wolf = make_creature("dfc_wolf", "Night Scout", "1G", 2, 2);
 	dfc_wolf.multi_face_kind = MultiFaceKind::transform_dfc;
 	dfc_wolf.activated_abilities.push_back(ActivatedAbilityDef{
-		"Transform", {}, false, false, false, false,
+		"Transform",
+		{},
+		false,
+		false,
+		false,
+		false,
 		{SpellEffect{EffectKind::transform_permanent, 0, 0, 0, EffectTarget::self}}});
 	CardFaceDef wolf_back;
 	wolf_back.name = "Moon Stalker";
@@ -5587,7 +5593,8 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 		const int az = add_perm(mw_zero, 0, "wu_ally");
 		const int bz = add_perm(mw_zero, 0, "w_ally");
 		mw_zero.players[0].hand = {"wu_convoke"};
-		REQUIRE(cast_spell(mw_zero, catalog, 0, 0, CastOptions{{}, {}, 0, -1, 0, {}, false, false, {}, {}, {az, bz}}));
+		REQUIRE(cast_spell(mw_zero, catalog, 0, 0,
+						   CastOptions{{}, {}, 0, -1, 0, {}, false, false, {}, {}, {az, bz}}));
 		CHECK(mw_zero.players[0].mana_pool.total() == 0);
 
 		// Also verify {1}{W}{U} with floating {U} spends exact floating {U} when A+B convoke
@@ -5725,7 +5732,8 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 		m.record_events = true;
 		const int wolf_id = add_perm(m, 0, "dfc_wolf");
 		CHECK(effective_power(m, *find_permanent(m, wolf_id), catalog) == 2);
-		CHECK_FALSE(effective_keywords(m, *find_permanent(m, wolf_id), catalog).has(Keyword::trample));
+		CHECK_FALSE(
+			effective_keywords(m, *find_permanent(m, wolf_id), catalog).has(Keyword::trample));
 
 		REQUIRE(activate_ability(m, catalog, 0, wolf_id, 0));
 		pass_both(m, catalog);
@@ -5736,9 +5744,9 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 		CHECK(effective_power(m, *wolf, catalog) == 4);
 		CHECK(effective_toughness(m, *wolf, catalog) == 4);
 		CHECK(effective_keywords(m, *wolf, catalog).has(Keyword::trample));
-		const bool saw_event = std::any_of(
-			m.events.begin(), m.events.end(),
-			[](const MatchEvent& ev) { return ev.kind == MatchEventKind::permanent_transformed; });
+		const bool saw_event =
+			std::any_of(m.events.begin(), m.events.end(), [](const MatchEvent& ev)
+						{ return ev.kind == MatchEventKind::permanent_transformed; });
 		CHECK(saw_event);
 	}
 
@@ -5853,7 +5861,8 @@ TEST_CASE("v5 fix-wave regressions: view parity, back-face aura, delve/convoke e
 		CHECK(redacted.consecutive_passes == 1);
 	}
 
-	SUBCASE("back-face aura resolves transformed and never inherits front-face kicker/delve/convoke")
+	SUBCASE(
+		"back-face aura resolves transformed and never inherits front-face kicker/delve/convoke")
 	{
 		CardDef mdfc_aura = make_creature("mdfc_aura", "Front Bear", "1G", 2, 2);
 		mdfc_aura.multi_face_kind = MultiFaceKind::modal_dfc;
@@ -5929,14 +5938,12 @@ TEST_CASE("v5 fix-wave regressions: view parity, back-face aura, delve/convoke e
 
 	SUBCASE("Delve excess exile and non-contributing Convoke creatures are rejected")
 	{
-		CardDef delve_spell =
-			make_spell("delve_1u", "Delve Recall", "1U", CardType::sorcery, EffectKind::draw_cards,
-					   1);
+		CardDef delve_spell = make_spell("delve_1u", "Delve Recall", "1U", CardType::sorcery,
+										 EffectKind::draw_cards, 1);
 		delve_spell.has_delve = true;
 		catalog.add(delve_spell);
 
-		CardDef convoke_spell =
-			make_creature("conv_1w", "Convoke Ally", "1W", 2, 2);
+		CardDef convoke_spell = make_creature("conv_1w", "Convoke Ally", "1W", 2, 2);
 		convoke_spell.has_convoke = true;
 		catalog.add(convoke_spell);
 
@@ -6057,17 +6064,16 @@ TEST_CASE("v5 fix-wave regressions: view parity, back-face aura, delve/convoke e
 		REQUIRE(resolve_scry_choice(m, catalog, 0, false));
 		REQUIRE(m.config.overrides.sides[0].emblems.size() == 1);
 		CHECK(m.config.overrides.sides[0].emblems[0].id == "oracle_emb");
-		const bool saw_emblem_event = std::any_of(
-			m.events.begin(), m.events.end(),
-			[](const MatchEvent& ev) { return ev.card_id == "oracle_emb"; });
+		const bool saw_emblem_event =
+			std::any_of(m.events.begin(), m.events.end(),
+						[](const MatchEvent& ev) { return ev.card_id == "oracle_emb"; });
 		CHECK(saw_emblem_event);
 	}
 
 	SUBCASE("targeted kicked_effects are validated in cast_spell")
 	{
-		CardDef kick_burn =
-			make_spell("kick_burn", "Spark Draw", "U", CardType::instant, EffectKind::draw_cards,
-					   1);
+		CardDef kick_burn = make_spell("kick_burn", "Spark Draw", "U", CardType::instant,
+									   EffectKind::draw_cards, 1);
 		kick_burn.kicker_cost = parse_mana_cost("R");
 		kick_burn.kicked_effects = {
 			SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any}};
@@ -6119,9 +6125,9 @@ TEST_CASE("v5 fix-wave regressions: view parity, back-face aura, delve/convoke e
 		back.type = CardType::creature;
 		back.power = 2;
 		back.toughness = 2;
-		back.triggers.push_back(
-			TriggerDef{TriggerEvent::when_dies,
-					   {SpellEffect{EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target}}});
+		back.triggers.push_back(TriggerDef{
+			TriggerEvent::when_dies,
+			{SpellEffect{EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target}}});
 		dfc.back_face = back;
 		catalog.add(dfc);
 

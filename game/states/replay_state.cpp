@@ -20,8 +20,7 @@ namespace manaclub::game
 {
 namespace
 {
-	template <std::size_t Cap>
-	struct FixedBuf
+	template <std::size_t Cap> struct FixedBuf
 	{
 		char data[Cap]{};
 		std::size_t len = 0;
@@ -36,8 +35,7 @@ namespace
 			}
 		}
 
-		template <typename Int>
-		void push_int(Int v) noexcept
+		template <typename Int> void push_int(Int v) noexcept
 		{
 			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
 			if (res.ec == std::errc{})
@@ -70,8 +68,7 @@ namespace
 
 	labrador::RectangleF browser_row_rect(std::size_t slot) noexcept
 	{
-		return labrador::RectangleF(10.0f, 50.0f + static_cast<float>(slot) * 70.0f, 268.0f,
-									64.0f);
+		return labrador::RectangleF(10.0f, 50.0f + static_cast<float>(slot) * 70.0f, 268.0f, 64.0f);
 	}
 
 	labrador::RectangleF browser_load_btn(std::size_t slot) noexcept
@@ -507,7 +504,8 @@ void ReplayState::seek_to(std::size_t target_cmd)
 	std::size_t reached = start_cmd;
 	for (std::size_t i = start_cmd; i < clamped && i < this->envelope_.commands.size(); ++i)
 	{
-		if (!rules::apply_command(this->current_match_, this->catalog_, this->envelope_.commands[i]))
+		if (!rules::apply_command(this->current_match_, this->catalog_,
+								  this->envelope_.commands[i]))
 		{
 			FixedBuf<64> msg;
 			msg.push("Replay stopped at command ");
@@ -537,8 +535,8 @@ void ReplayState::step_command(int delta)
 	}
 	else if (delta > 0)
 	{
-		const std::size_t next =
-			std::min(this->max_reachable_cmd_, this->current_cmd_ + static_cast<std::size_t>(delta));
+		const std::size_t next = std::min(this->max_reachable_cmd_,
+										  this->current_cmd_ + static_cast<std::size_t>(delta));
 		if (next != this->current_cmd_)
 		{
 			this->seek_to(next);
@@ -629,10 +627,10 @@ void ReplayState::trigger_what_if()
 			return;
 		}
 	}
-	this->session_->show_status_banner(
-		"What-If branch ready (T" + std::to_string(this->current_match_.turn_number) + " cmd " +
-			std::to_string(this->current_cmd_) + ")",
-		2.4f, false);
+	this->session_->show_status_banner("What-If branch ready (T" +
+										   std::to_string(this->current_match_.turn_number) +
+										   " cmd " + std::to_string(this->current_cmd_) + ")",
+									   2.4f, false);
 	this->session_->announce_accessibility("What-If branch prepared", false);
 }
 
@@ -1336,15 +1334,16 @@ void ReplayState::draw_browser(labrador::DrawList& list, const labrador::RenderR
 	const float focus_pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 
 	draw_panel(list, browser_header_rect, pal.accent, pal.panel, 2.0f);
-	draw_foil_shimmer(list, browser_header_rect, this->anim_time_, this->session_->save.reduce_motion);
+	draw_foil_shimmer(list, browser_header_rect, this->anim_time_,
+					  this->session_->save.reduce_motion);
 	draw_ui_text(list, title_font, "SAVED REPLAYS", labrador::Vector2F(18.0f, 13.0f), pal.accent);
 	const std::string cap_label = std::to_string(this->saved_replays_.size()) + " / " +
 								  std::to_string(max_saved_replays_per_pack);
 	const float cw = measure_ui_text(resources, eff_small, cap_label, cam_scale).x;
-	draw_ui_text(list, eff_small, cap_label,
-				 labrador::Vector2F(browser_header_rect.x + browser_header_rect.width - cw - 8.0f,
-									17.0f),
-				 pal.text_muted);
+	draw_ui_text(
+		list, eff_small, cap_label,
+		labrador::Vector2F(browser_header_rect.x + browser_header_rect.width - cw - 8.0f, 17.0f),
+		pal.text_muted);
 
 	if (this->saved_replays_.empty())
 	{
@@ -1380,9 +1379,9 @@ void ReplayState::draw_browser(labrador::DrawList& list, const labrador::RenderR
 
 			const std::string out_lbl = format_outcome_badge(meta);
 			const labrador::Colour out_col =
-				meta.is_draw ? pal.accent
-							 : ((meta.winner.has_value() && *meta.winner == 0) ? pal.success
-																			   : pal.danger);
+				meta.is_draw
+					? pal.accent
+					: ((meta.winner.has_value() && *meta.winner == 0) ? pal.success : pal.danger);
 			const labrador::RectangleF pill(row.x + row.width - 48.0f, row.y + 6.0f, 42.0f, 16.0f);
 			draw_panel(list, pill, out_col, pal.bg, 1.0f);
 			draw_centered_text(list, resources, small_font, pill, out_lbl, out_col);
@@ -1394,9 +1393,8 @@ void ReplayState::draw_browser(labrador::DrawList& list, const labrador::RenderR
 						 truncate_text(resources, eff_small, meta1, 158.0f, cam_scale),
 						 labrador::Vector2F(row.x + 8.0f, row.y + 27.0f), pal.accent);
 
-			const std::string meta2 =
-				"T" + std::to_string(meta.turn_count) + " | " +
-				std::to_string(meta.command_count) + " cmds";
+			const std::string meta2 = "T" + std::to_string(meta.turn_count) + " | " +
+									  std::to_string(meta.command_count) + " cmds";
 			draw_ui_text(list, eff_small, meta2, labrador::Vector2F(row.x + 8.0f, row.y + 43.0f),
 						 pal.text_muted);
 
@@ -1708,8 +1706,8 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 		s1_buf.push_int(p1.hand.size() - 3u);
 	}
 	draw_ui_text(list, eff_small,
-				 truncate_text(resources, eff_small, s1_buf.view(), layout.banner_strip.width - 10.0f,
-							   cam_scale),
+				 truncate_text(resources, eff_small, s1_buf.view(),
+							   layout.banner_strip.width - 10.0f, cam_scale),
 				 labrador::Vector2F(layout.banner_strip.x + 5.0f, layout.banner_strip.y + 6.0f),
 				 pal.accent);
 
@@ -1765,13 +1763,13 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 	readout_buf.push("/");
 	readout_buf.push_int(this->max_reachable_cmd_);
 	draw_panel(list, sr.counter_rect, pal.border, pal.bg, 1.0f);
-	draw_centered_text(list, resources, small_font, sr.counter_rect, readout_buf.view(), pal.accent);
+	draw_centered_text(list, resources, small_font, sr.counter_rect, readout_buf.view(),
+					   pal.accent);
 
 	// Progress track + colored blunder tick markers
 	draw_panel(list, sr.track_bar, pal.border, pal.bg, 1.0f);
 	const float denom = std::max(1.0f, static_cast<float>(this->max_reachable_cmd_));
-	const float prog =
-		std::clamp(static_cast<float>(this->current_cmd_) / denom, 0.0f, 1.0f);
+	const float prog = std::clamp(static_cast<float>(this->current_cmd_) / denom, 0.0f, 1.0f);
 	const float fill_w = (sr.track_bar.width - 2.0f) * prog;
 	if (fill_w > 0.0f)
 	{
@@ -1783,14 +1781,14 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 	{
 		const float mt = std::clamp(static_cast<float>(m.command_index) / denom, 0.0f, 1.0f);
 		const float tx = std::floor(sr.track_bar.x + 1.0f + (sr.track_bar.width - 4.0f) * mt);
-		list.draw_rect(labrador::RectangleF(tx, sr.track_bar.y - 2.0f, 3.0f,
-											sr.track_bar.height + 4.0f),
-					   this->blunder_colour(m.category, pal));
+		list.draw_rect(
+			labrador::RectangleF(tx, sr.track_bar.y - 2.0f, 3.0f, sr.track_bar.height + 4.0f),
+			this->blunder_colour(m.category, pal));
 	}
 	const float knob_x = std::floor(sr.track_bar.x + (sr.track_bar.width - 6.0f) * prog);
-	list.draw_rect(labrador::RectangleF(knob_x, sr.track_bar.y - 2.0f, 6.0f,
-										sr.track_bar.height + 4.0f),
-				   pal.text);
+	list.draw_rect(
+		labrador::RectangleF(knob_x, sr.track_bar.y - 2.0f, 6.0f, sr.track_bar.height + 4.0f),
+		pal.text);
 
 	// Transport controls
 	draw_button(list, resources, mono_font, sr.start_btn, "|<", pal, this->current_cmd_ > 0u);
@@ -1847,14 +1845,14 @@ void ReplayState::draw_coach_drawer(labrador::DrawList& list,
 
 	if (this->blunders_.empty())
 	{
-		draw_centered_text(list, resources, mono_font,
-						   labrador::RectangleF(panel.x + 12.0f, panel.y + 130.0f,
-												panel.width - 24.0f, 24.0f),
-						   "CLEAN MATCH!", pal.success);
-		draw_centered_text(list, resources, eff_small,
-						   labrador::RectangleF(panel.x + 16.0f, panel.y + 160.0f,
-												panel.width - 32.0f, 34.0f),
-						   "No major blunders (>=120 swing).", pal.text_muted);
+		draw_centered_text(
+			list, resources, mono_font,
+			labrador::RectangleF(panel.x + 12.0f, panel.y + 130.0f, panel.width - 24.0f, 24.0f),
+			"CLEAN MATCH!", pal.success);
+		draw_centered_text(
+			list, resources, eff_small,
+			labrador::RectangleF(panel.x + 16.0f, panel.y + 160.0f, panel.width - 32.0f, 34.0f),
+			"No major blunders (>=120 swing).", pal.text_muted);
 		return;
 	}
 

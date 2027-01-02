@@ -2673,7 +2673,8 @@ TEST_CASE("resume_io v5 round-trips all v5 fields, migrates v4 -> v5, and reject
 	const std::size_t vpos = v4_bad.find("\"schema_version\":5");
 	REQUIRE(vpos != std::string::npos);
 	v4_bad.replace(vpos, 18, "\"schema_version\":4");
-	CHECK_THROWS_AS(game::parse_resume_snapshot(v4_bad, "v4_with_v5_keys.json"), std::runtime_error);
+	CHECK_THROWS_AS(game::parse_resume_snapshot(v4_bad, "v4_with_v5_keys.json"),
+					std::runtime_error);
 
 	// Invalid v5 fields rejected by validate_resume_snapshot.
 	{
@@ -2848,8 +2849,8 @@ TEST_CASE("spire_io round-trips, validates, enforces bounds, and recovers from .
 
 	const world::DeckDef* starter = world::find_deck(pack, pack.starter_deck_ids[0]);
 	REQUIRE(starter != nullptr);
-	world::SpireRunState run = world::start_spire_run(
-		temp_pack, world::expand_deck(*starter), 98765ULL, temp_pack.spire_encounters, 6);
+	world::SpireRunState run = world::start_spire_run(temp_pack, world::expand_deck(*starter),
+													  98765ULL, temp_pack.spire_encounters, 6);
 	run.spire_gold = 123;
 	run.player_hp = 17;
 	if (!world::default_spire_relics().empty())
@@ -2908,8 +2909,8 @@ TEST_CASE("spire_io round-trips, validates, enforces bounds, and recovers from .
 	CHECK_FALSE(game::spire_run_exists(temp_pack_id));
 }
 
-
-TEST_CASE("resume_io validates transformed flag, ally attack targets, Pending* ids, and command_log")
+TEST_CASE(
+	"resume_io validates transformed flag, ally attack targets, Pending* ids, and command_log")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	const std::string c_plains = "demo_plains";
@@ -3144,8 +3145,8 @@ TEST_CASE("spire_io save refuses structurally invalid runs and keeps the verifie
 
 	const world::DeckDef* starter = world::find_deck(pack, pack.starter_deck_ids[0]);
 	REQUIRE(starter != nullptr);
-	world::SpireRunState run = world::start_spire_run(
-		temp_pack, world::expand_deck(*starter), 555ULL, temp_pack.spire_encounters, 6);
+	world::SpireRunState run = world::start_spire_run(temp_pack, world::expand_deck(*starter),
+													  555ULL, temp_pack.spire_encounters, 6);
 	game::save_spire_run(run);
 	world::SpireRunState second = run;
 	second.spire_gold = 77;

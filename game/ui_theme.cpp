@@ -517,8 +517,7 @@ const UiThemeContext& get_ui_theme_context() noexcept
 	return theme_context_storage();
 }
 
-ScopedUiThemeContext::ScopedUiThemeContext(UiThemeContext next)
-	: previous_(theme_context_storage())
+ScopedUiThemeContext::ScopedUiThemeContext(UiThemeContext next) : previous_(theme_context_storage())
 {
 	theme_context_storage() = std::move(next);
 }

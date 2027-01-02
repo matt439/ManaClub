@@ -337,10 +337,10 @@ LimitedPostDuelOutcome apply_limited_post_duel(world::CampaignSave& save,
 	return out;
 }
 
-SpirePostDuelOutcome
-apply_spire_post_duel(world::SpireRunState& run, const world::PackData& pack, bool won,
-					  int ending_player_hp, std::span<const world::SpireRelicDef> relics,
-					  std::span<const world::SpireEncounterDef> encounters)
+SpirePostDuelOutcome apply_spire_post_duel(world::SpireRunState& run, const world::PackData& pack,
+										   bool won, int ending_player_hp,
+										   std::span<const world::SpireRelicDef> relics,
+										   std::span<const world::SpireEncounterDef> encounters)
 {
 	SpirePostDuelOutcome out;
 	const std::span<const world::SpireRelicDef> eff_relics =

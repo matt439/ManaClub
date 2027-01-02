@@ -1067,9 +1067,8 @@ namespace
 				out_error = "not a regular file";
 				return QuarantineRead::error;
 			}
-			if (file_stat.st_size < 0 ||
-				static_cast<std::uintmax_t>(file_stat.st_size) >
-					static_cast<std::uintmax_t>(max_bytes))
+			if (file_stat.st_size < 0 || static_cast<std::uintmax_t>(file_stat.st_size) >
+											 static_cast<std::uintmax_t>(max_bytes))
 			{
 				return QuarantineRead::too_large;
 			}
@@ -1173,8 +1172,7 @@ QuarantineResult quarantine_corrupt_file(const std::string& path, std::size_t ma
 		}
 		catch (const std::exception& err)
 		{
-			result.error =
-				"failed to copy '" + path + "' to '" + dst_path + "': " + err.what();
+			result.error = "failed to copy '" + path + "' to '" + dst_path + "': " + err.what();
 			return result;
 		}
 	}

@@ -3362,8 +3362,8 @@ void SettingsState::draw(labrador::Renderer& renderer) const
 				resources, session.mono_font,
 				"MOOD: " + resolve_mood_label(session.pack, session.save.active_mood_id),
 				content_w - 8.0f, cam_scale);
-			const bool mood_active = !session.save.active_mood_id.empty() &&
-									 session.save.active_mood_id != "neutral";
+			const bool mood_active =
+				!session.save.active_mood_id.empty() && session.save.active_mood_id != "neutral";
 			draw_button(list, resources, session.mono_font,
 						shift_rect_y(layout.mood_theme_btn, origin_y), mood_label, palette, true,
 						mood_active, false);

@@ -42,10 +42,10 @@ std::string load_demo_files_map_json()
 {
 	const std::filesystem::path root(MANACLUB_DEMO_PACK_DIR);
 	constexpr std::array<const char*, 17> k_files = {
-		"pack.json",		 "palette.json",	 "cards.json",	   "decks.json",
-		"clubs.json",		 "boosters.json",	 "puzzles.json",   "achievements.json",
-		"bounties.json",	 "quests.json",		 "rivals.json",	   "tutorial.json",
-		"beats.json",		 "spire.json",		 "locales/en.json", "locales/es.json",
+		"pack.json",	   "palette.json",	"cards.json",	   "decks.json",
+		"clubs.json",	   "boosters.json", "puzzles.json",	   "achievements.json",
+		"bounties.json",   "quests.json",	"rivals.json",	   "tutorial.json",
+		"beats.json",	   "spire.json",	"locales/en.json", "locales/es.json",
 		"locales/ja.json",
 	};
 
@@ -325,6 +325,7 @@ TEST_CASE("studio_core rejects malformed JSON, unknown keys, and path traversal"
 		const StudioStr bstr(studio_run_quick_balance_json(files_map.c_str(), 99, 99));
 		const labrador::JsonDocument bdoc = labrador::parse_json(bstr.view(), "clamp_bal");
 		CHECK(bdoc.root().boolean("ok"));
-		CHECK(bdoc.root().integer("games_played") == 4); // clamped to 4 games/pair, 2 decks available
+		CHECK(bdoc.root().integer("games_played") ==
+			  4); // clamped to 4 games/pair, 2 decks available
 	}
 }

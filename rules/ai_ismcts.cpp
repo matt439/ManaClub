@@ -394,7 +394,8 @@ void sample_determinization(const PlayerMatchView& view, const CardCatalog& cata
 	out_state.phase = view.phase;
 	out_state.winner = view.winner;
 	out_state.is_draw = view.is_draw;
-	out_state.battlefield = view.battlefield; // preserves loyalty_counters, loyalty_activated_this_turn, transformed
+	out_state.battlefield =
+		view.battlefield; // preserves loyalty_counters, loyalty_activated_this_turn, transformed
 	out_state.stack = view.stack;
 	out_state.combat = view.combat; // preserves attacker_ally_targets
 	out_state.pending_choice = view.pending_choice;
@@ -498,8 +499,7 @@ void sample_determinization(const PlayerMatchView& view, const CardCatalog& cata
 	}
 	if (opp_refill_pool.empty())
 	{
-		const ManaColorFlags opp_colors =
-			collect_player_revealed_colors(view, catalog, opp, false);
+		const ManaColorFlags opp_colors = collect_player_revealed_colors(view, catalog, opp, false);
 		opp_refill_pool = build_color_matched_pool(catalog, opp_colors);
 		opp_unseen_pool = opp_refill_pool;
 	}
@@ -510,13 +510,13 @@ void sample_determinization(const PlayerMatchView& view, const CardCatalog& cata
 		draw_without_replacement(opp_unseen_pool, opp_refill_pool, opp_total_hidden, opp_rng);
 	PlayerState& opp_ps = out_state.players[static_cast<std::size_t>(opp)];
 	opp_ps.hand.assign(opp_drawn.begin(),
-					   opp_drawn.begin() + static_cast<std::ptrdiff_t>(
-											   std::min(view.opponent_hand_size, opp_drawn.size())));
+					   opp_drawn.begin() + static_cast<std::ptrdiff_t>(std::min(
+											   view.opponent_hand_size, opp_drawn.size())));
 	if (opp_drawn.size() > view.opponent_hand_size)
 	{
-		opp_ps.library.assign(
-			opp_drawn.begin() + static_cast<std::ptrdiff_t>(view.opponent_hand_size),
-			opp_drawn.end());
+		opp_ps.library.assign(opp_drawn.begin() +
+								  static_cast<std::ptrdiff_t>(view.opponent_hand_size),
+							  opp_drawn.end());
 	}
 
 	// Sample viewer's own hidden library strictly from revealed view info.
@@ -710,15 +710,14 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 				return false;
 			}
 			const std::size_t ci = job.beam_cursor;
-			const std::uint64_t det_seed =
-				hash_mix(job.state_fingerprint, static_cast<std::uint64_t>(job.beam_det_cursor + 1));
+			const std::uint64_t det_seed = hash_mix(
+				job.state_fingerprint, static_cast<std::uint64_t>(job.beam_det_cursor + 1));
 			sample_determinization(view, catalog, opp_prior_pool, det_seed, job.sim_scratch);
 			const AiBeamCandidate& cand = job.top_candidates[ci];
 			if (apply_ai_decision(job.sim_scratch, catalog, job.ai_player, cand.decision))
 			{
 				advance_shallow_ismcts_rollout(job.sim_scratch, catalog, job.ai_player);
-				const int eval =
-					evaluate_board(job.sim_scratch, catalog, job.ai_player, &profile);
+				const int eval = evaluate_board(job.sim_scratch, catalog, job.ai_player, &profile);
 				if (job.sim_scratch.winner.has_value())
 				{
 					if (*job.sim_scratch.winner == job.ai_player)
@@ -768,8 +767,8 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 		// double-counted against base_score.
 		const std::int64_t combined =
 			static_cast<std::int64_t>(job.top_candidates[i].base_score) + (mean_delta / 2);
-		const bool better = !found_valid || (wins > best_wins) ||
-							(wins == best_wins && combined > best_combined);
+		const bool better =
+			!found_valid || (wins > best_wins) || (wins == best_wins && combined > best_combined);
 		if (better)
 		{
 			found_valid = true;

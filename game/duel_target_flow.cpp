@@ -1798,9 +1798,9 @@ namespace
 	// Avatar-edge Loyalty Ally chip hit-test derived from the match (first two allies per
 	// controller in battlefield order, matching DuelViewModel's chip build).
 	std::optional<int> hit_test_ally_chip_from_match(const rules::MatchState& match,
-															 const rules::CardCatalog& catalog, int player,
-															 const labrador::Vector2F& pos,
-															 const DuelLayoutRects& layout)
+													 const rules::CardCatalog& catalog, int player,
+													 const labrador::Vector2F& pos,
+													 const DuelLayoutRects& layout)
 	{
 		for (int side = 0; side < 2; ++side)
 		{
@@ -1866,7 +1866,7 @@ TargetFlowResult DuelTargetFlow::resolve_target_tap(
 							: (mode == TargetingMode::forced_sacrifice
 								   ? "Can't sacrifice that"
 								   : (mode == TargetingMode::equip_ability ? "Cannot equip there"
-																			   : "Invalid target"));
+																		   : "Invalid target"));
 			return res;
 		}
 		chosen = cand;
@@ -2581,9 +2581,9 @@ std::optional<rules::Target> DuelTargetFlow::hit_test_legal_target(
 	return std::nullopt;
 }
 
-std::optional<int> DuelTargetFlow::hit_test_opponent_ally(
-	const labrador::Vector2F& pos, const DuelLayoutRects& layout,
-	std::span<const int> opp_ally_ids) noexcept
+std::optional<int>
+DuelTargetFlow::hit_test_opponent_ally(const labrador::Vector2F& pos, const DuelLayoutRects& layout,
+									   std::span<const int> opp_ally_ids) noexcept
 {
 	const std::size_t n = std::min<std::size_t>(opp_ally_ids.size(), 2u);
 	for (std::size_t i = 0; i < n; ++i)

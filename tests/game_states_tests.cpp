@@ -262,7 +262,8 @@ TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, Duel
 	CHECK(sources.totals.untapped <= sources.totals.total);
 }
 
-TEST_CASE("SettingsState and CardGalleryState construct cleanly with v5 locale, mood, adaptive BGM, and multi-face cards")
+TEST_CASE("SettingsState and CardGalleryState construct cleanly with v5 locale, mood, adaptive "
+		  "BGM, and multi-face cards")
 {
 	auto session = make_headless_session();
 	game::SettingsState settings(session);
@@ -383,8 +384,7 @@ TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchr
 	const game::MoodParams neutral_hc =
 		game::resolve_mood_params(&session->pack, "dusk_warm", true);
 	CHECK_FALSE(neutral_hc.active());
-	const game::MoodParams warm =
-		game::resolve_mood_params(&session->pack, "dusk_warm", false);
+	const game::MoodParams warm = game::resolve_mood_params(&session->pack, "dusk_warm", false);
 	CHECK(warm.active());
 	CHECK(warm.id == "dusk_warm");
 }

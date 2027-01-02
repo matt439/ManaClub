@@ -1212,7 +1212,8 @@ void AudioManager::bind_adaptive_stems(BgmTrack track,
 		}
 		return false;
 	};
-	const auto stop_if_unused = [this, &handle_in_use](labrador::AudioResources::MusicHandle handle) noexcept
+	const auto stop_if_unused =
+		[this, &handle_in_use](labrador::AudioResources::MusicHandle handle) noexcept
 	{
 		if (!handle.valid() || handle_in_use(handle))
 		{
@@ -1265,8 +1266,7 @@ void AudioManager::bind_adaptive_stems(BgmTrack track,
 			start_if_new(prev.tension, tension, this->active_gain_ * this->smooth_tension_);
 			if (low_life != tension)
 			{
-				start_if_new(prev.low_life, low_life,
-							 this->active_gain_ * this->smooth_low_life_);
+				start_if_new(prev.low_life, low_life, this->active_gain_ * this->smooth_low_life_);
 			}
 		}
 	}
@@ -1842,9 +1842,9 @@ void AudioManager::stop_selection_stems(const TrackSelection& selection,
 									: labrador::AudioResources::MusicHandle{};
 	const AdaptiveStemPair* keep_pair =
 		(keep_selection != nullptr) ? this->stems_for_selection(*keep_selection) : nullptr;
-	const auto stop_stem = [this, base_handle, keep_base, keep_pair](
-							   labrador::AudioResources::MusicHandle handle,
-							   labrador::AudioResources::MusicHandle skip) noexcept
+	const auto stop_stem = [this, base_handle, keep_base,
+							keep_pair](labrador::AudioResources::MusicHandle handle,
+									   labrador::AudioResources::MusicHandle skip) noexcept
 	{
 		if (!handle.valid() || handle == base_handle || handle == skip || handle == keep_base)
 		{
@@ -1888,9 +1888,9 @@ void AudioManager::set_selection_stem_volumes(const TrackSelection& selection, f
 	const AdaptiveStemPair* skip_pair =
 		(skip_selection != nullptr) ? this->stems_for_selection(*skip_selection) : nullptr;
 
-	const auto apply_vol = [this, base_handle, skip_base, skip_pair](
-							   labrador::AudioResources::MusicHandle handle, float raw_vol,
-							   float* last_vol, bool force_write) noexcept
+	const auto apply_vol = [this, base_handle, skip_base,
+							skip_pair](labrador::AudioResources::MusicHandle handle, float raw_vol,
+									   float* last_vol, bool force_write) noexcept
 	{
 		if (!handle.valid() || handle == base_handle || handle == skip_base)
 		{

@@ -46,12 +46,24 @@ namespace
 	UserPrefs capture_user_prefs(const world::CampaignSave& save)
 	{
 		return UserPrefs{
-			save.sfx_volume,		   save.music_volume,	save.muted,
-			save.sfx_muted,			   save.music_muted,	save.display_filter,
-			save.ai_speed,			   save.reduce_motion,	save.colorblind_mode,
-			save.high_contrast,		   save.large_text,		save.tap_only_mode,
-			save.left_handed_hud,	   save.casual_assist,	save.auto_resume_on_launch,
-			save.rumble_enabled,	   save.active_locale,	save.active_mood_id,
+			save.sfx_volume,
+			save.music_volume,
+			save.muted,
+			save.sfx_muted,
+			save.music_muted,
+			save.display_filter,
+			save.ai_speed,
+			save.reduce_motion,
+			save.colorblind_mode,
+			save.high_contrast,
+			save.large_text,
+			save.tap_only_mode,
+			save.left_handed_hud,
+			save.casual_assist,
+			save.auto_resume_on_launch,
+			save.rumble_enabled,
+			save.active_locale,
+			save.active_mood_id,
 			save.adaptive_bgm_enabled,
 		};
 	}

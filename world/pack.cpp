@@ -637,7 +637,8 @@ namespace
 									const std::map<std::string, const rules::CardDef*>& card_map)
 	{
 		const std::string context =
-			source.is_emblem ? "Pack '" + pack_id + "' " + effect_source_noun(source) + " '" + entity_id + "' emblem trigger '" +
+			source.is_emblem ? "Pack '" + pack_id + "' " + effect_source_noun(source) + " '" +
+								   entity_id + "' emblem trigger '" +
 								   std::string(rules::to_string(*source.trigger_event)) + "'"
 							 : (source.is_trigger
 									? "Pack '" + pack_id + "' card '" + entity_id + "' trigger '" +
@@ -1016,9 +1017,9 @@ namespace
 		}
 		if (require_content && emb.static_buffs.empty() && emb.triggers.empty())
 		{
-			add_pack_err(out, pack_id, file, entity_id, prefix,
-						 {entity_id, " ", prefix,
-						  " must define at least one static_buff or trigger."});
+			add_pack_err(
+				out, pack_id, file, entity_id, prefix,
+				{entity_id, " ", prefix, " must define at least one static_buff or trigger."});
 		}
 		for (std::size_t bi = 0; bi < emb.static_buffs.size(); ++bi)
 		{
@@ -1057,10 +1058,10 @@ namespace
 								 {entity_id, " ", tf, " emblem trigger cannot target 'self'."});
 				}
 			}
-			const EffectSourceContext emb_ctx{false, true,	 tr.event, false,
-											  true,	 std::nullopt, false, file};
-			validate_effect_list(out, referenced_tokens, pack_id, entity_id, tf, tr.effects, emb_ctx,
-								 card_map);
+			const EffectSourceContext emb_ctx{false, true,		   tr.event, false,
+											  true,	 std::nullopt, false,	 file};
+			validate_effect_list(out, referenced_tokens, pack_id, entity_id, tf, tr.effects,
+								 emb_ctx, card_map);
 		}
 	}
 
@@ -1078,9 +1079,9 @@ namespace
 			const std::string ab_field = prefix + "loyalty_abilities[" + std::to_string(li) + "]";
 			if (ab.label.empty())
 			{
-				add_pack_err(out, pack_id, "cards.json", card_id, ab_field + ".label",
-							 {"ally card '", card_id, "' ", ab_field,
-							  " requires non-empty 'label'."});
+				add_pack_err(
+					out, pack_id, "cards.json", card_id, ab_field + ".label",
+					{"ally card '", card_id, "' ", ab_field, " requires non-empty 'label'."});
 			}
 			if (ab.effects.empty() && !ab.creates_emblem.has_value())
 			{
@@ -1090,8 +1091,8 @@ namespace
 			}
 			if (!ab.effects.empty())
 			{
-				const EffectSourceContext ab_ctx{false,		 false, std::nullopt, false, false,
-												 card_type, false, "cards.json"};
+				const EffectSourceContext ab_ctx{false, false,	   std::nullopt, false,
+												 false, card_type, false,		 "cards.json"};
 				validate_effect_list(out, referenced_tokens, pack_id, card_id, ab_field, ab.effects,
 									 ab_ctx, card_map);
 			}
@@ -1785,9 +1786,9 @@ namespace
 			const std::string field = "moods[" + std::to_string(mi) + "]";
 			if (mood.id.empty() || !is_valid_slug(mood.id))
 			{
-				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".id",
-							 {"palette ", field, ".id '", mood.id,
-							  "' must be a non-empty ASCII slug."});
+				add_pack_err(
+					out, pack.id, "palette.json", mood.id, field + ".id",
+					{"palette ", field, ".id '", mood.id, "' must be a non-empty ASCII slug."});
 			}
 			else if (!mood_ids.insert(mood.id).second)
 			{
@@ -2401,8 +2402,8 @@ namespace
 				}
 				if (!card.kicked_effects.empty())
 				{
-					const EffectSourceContext kick_ctx{card.has_x_cost, false, std::nullopt,
-													   is_spell,		false, card.type,
+					const EffectSourceContext kick_ctx{card.has_x_cost, false,		 std::nullopt,
+													   is_spell,		false,		 card.type,
 													   false,			"cards.json"};
 					validate_effect_list(out, referenced_tokens, pack.id, card.id, "kicked_effects",
 										 card.kicked_effects, kick_ctx, card_map);
@@ -2424,9 +2425,9 @@ namespace
 				}
 				if (card.loyalty_abilities.empty())
 				{
-					add_pack_err(out, pack.id, "cards.json", card.id, "loyalty_abilities",
-								 {"ally card '", card.id,
-								  "' must define at least one loyalty ability."});
+					add_pack_err(
+						out, pack.id, "cards.json", card.id, "loyalty_abilities",
+						{"ally card '", card.id, "' must define at least one loyalty ability."});
 				}
 				validate_loyalty_abilities(out, referenced_tokens, pack.id, card.id, "", card.type,
 										   card.loyalty_abilities, card_map);
@@ -2449,10 +2450,9 @@ namespace
 					const rules::CardFaceDef& back = *card.back_face;
 					const bool back_is_spell = back.type == rules::CardType::instant ||
 											   back.type == rules::CardType::sorcery;
-					const bool back_is_permanent_host =
-						back.type == rules::CardType::creature ||
-						back.type == rules::CardType::artifact ||
-						back.type == rules::CardType::enchantment;
+					const bool back_is_permanent_host = back.type == rules::CardType::creature ||
+														back.type == rules::CardType::artifact ||
+														back.type == rules::CardType::enchantment;
 					if (back.name.empty())
 					{
 						add_pack_err(out, pack.id, "cards.json", card.id, "back_face.name",
@@ -2520,9 +2520,9 @@ namespace
 					}
 					if (!back.effects.empty())
 					{
-						const EffectSourceContext back_ctx{
-							false, false, std::nullopt, back_is_spell, false, back.type, false,
-							"cards.json"};
+						const EffectSourceContext back_ctx{false,		  false,	   std::nullopt,
+														   back_is_spell, false,	   back.type,
+														   false,		  "cards.json"};
 						validate_effect_list(out, referenced_tokens, pack.id, card.id,
 											 "back_face.effects", back.effects, back_ctx, card_map);
 					}
@@ -2539,9 +2539,8 @@ namespace
 						add_pack_err(out, pack.id, "cards.json", card.id,
 									 "back_face.activated_abilities",
 									 {"card '", card.id, "' back_face defines ",
-									  back.activated_abilities.size(),
-									  " activated abilities (max ", k_max_activated_abilities,
-									  ")."});
+									  back.activated_abilities.size(), " activated abilities (max ",
+									  k_max_activated_abilities, ")."});
 					}
 					for (std::size_t ai = 0; ai < back.activated_abilities.size(); ++ai)
 					{
@@ -2558,20 +2557,19 @@ namespace
 										   ab.mana_cost);
 						if (ab.charge_cost < 0)
 						{
-							add_pack_err(out, pack.id, "cards.json", card.id,
-										 ab_field + ".charge_cost",
-										 {"card '", card.id, "' ", ab_field,
-										  ".charge_cost must be >= 0."});
+							add_pack_err(
+								out, pack.id, "cards.json", card.id, ab_field + ".charge_cost",
+								{"card '", card.id, "' ", ab_field, ".charge_cost must be >= 0."});
 						}
 						if (ab.effects.empty())
 						{
-							add_pack_err(out, pack.id, "cards.json", card.id, ab_field,
-										 {"card '", card.id, "' ", ab_field,
-										  " must define an effect."});
+							add_pack_err(
+								out, pack.id, "cards.json", card.id, ab_field,
+								{"card '", card.id, "' ", ab_field, " must define an effect."});
 						}
-						const EffectSourceContext ab_ctx{false,	 false, std::nullopt,
-														 false,	 false, back.type,
-														 ab.sacrifice_self, "cards.json"};
+						const EffectSourceContext ab_ctx{
+							false, false,	  std::nullopt,		 false,
+							false, back.type, ab.sacrifice_self, "cards.json"};
 						validate_effect_list(out, referenced_tokens, pack.id, card.id, ab_field,
 											 ab.effects, ab_ctx, card_map);
 					}
@@ -2604,16 +2602,14 @@ namespace
 						if (back.type == rules::CardType::land &&
 							trigger.event == rules::TriggerEvent::when_cast_self)
 						{
-							add_pack_err(out, pack.id, "cards.json", card.id,
-										 trig_field + ".event",
+							add_pack_err(out, pack.id, "cards.json", card.id, trig_field + ".event",
 										 {"land back_face of card '", card.id, "' ", trig_field,
 										  " cannot use 'when_cast_self'."});
 						}
 						else if (back_is_spell &&
 								 trigger.event != rules::TriggerEvent::when_cast_self)
 						{
-							add_pack_err(out, pack.id, "cards.json", card.id,
-										 trig_field + ".event",
+							add_pack_err(out, pack.id, "cards.json", card.id, trig_field + ".event",
 										 {"spell back_face of card '", card.id, "' ", trig_field,
 										  " cannot use permanent trigger '",
 										  rules::to_string(trigger.event),
@@ -2623,20 +2619,19 @@ namespace
 						else if (back.type != rules::CardType::creature &&
 								 is_creature_only_trigger_event(trigger.event))
 						{
-							add_pack_err(out, pack.id, "cards.json", card.id,
-										 trig_field + ".event",
+							add_pack_err(out, pack.id, "cards.json", card.id, trig_field + ".event",
 										 {"non-creature back_face of card '", card.id, "' ",
 										  trig_field, " cannot use creature-only trigger '",
 										  rules::to_string(trigger.event), "'."});
 						}
 						if (trigger.effects.empty())
 						{
-							add_pack_err(out, pack.id, "cards.json", card.id, trig_field,
-										 {"card '", card.id, "' ", trig_field,
-										  " must define an effect."});
+							add_pack_err(
+								out, pack.id, "cards.json", card.id, trig_field,
+								{"card '", card.id, "' ", trig_field, " must define an effect."});
 						}
-						const EffectSourceContext trig_ctx{false, true,	 trigger.event,
-														   false, false, back.type,
+						const EffectSourceContext trig_ctx{false, true,		   trigger.event,
+														   false, false,	   back.type,
 														   false, "cards.json"};
 						validate_effect_list(out, referenced_tokens, pack.id, card.id, trig_field,
 											 trigger.effects, trig_ctx, card_map);
@@ -2658,8 +2653,8 @@ namespace
 										  "' must define at least one loyalty ability."});
 						}
 						validate_loyalty_abilities(out, referenced_tokens, pack.id, card.id,
-												   "back_face.", back.type,
-												   back.loyalty_abilities, card_map);
+												   "back_face.", back.type, back.loyalty_abilities,
+												   card_map);
 					}
 					else if (back.starting_loyalty != 0 || !back.loyalty_abilities.empty())
 					{
@@ -2936,9 +2931,9 @@ namespace
 				validate_asset_slug(out, pack.id, "clubs.json", club.id, "mood_id", club.mood_id);
 				if (is_valid_slug(club.mood_id) && !effective_mood_ids.contains(club.mood_id))
 				{
-					add_pack_err(out, pack.id, "clubs.json", club.id, "mood_id",
-								 {"club '", club.id, "' references unknown mood_id '", club.mood_id,
-								  "'."});
+					add_pack_err(
+						out, pack.id, "clubs.json", club.id, "mood_id",
+						{"club '", club.id, "' references unknown mood_id '", club.mood_id, "'."});
 #if !defined(__EMSCRIPTEN__)
 					set_last_suggestion(out, closest_in_set(club.mood_id, effective_mood_ids));
 #endif
@@ -3748,10 +3743,12 @@ namespace
 				else if (!quest_ids.contains(quest.prerequisite_quest_id))
 				{
 					add_pack_err(out, pack.id, "quests.json", quest.id, "prerequisite_quest_id",
-								 {"quest '", quest.id, "' references unknown prerequisite_quest_id '",
+								 {"quest '", quest.id,
+								  "' references unknown prerequisite_quest_id '",
 								  quest.prerequisite_quest_id, "'."});
 #if !defined(__EMSCRIPTEN__)
-					set_last_suggestion(out, closest_in_set(quest.prerequisite_quest_id, quest_ids));
+					set_last_suggestion(out,
+										closest_in_set(quest.prerequisite_quest_id, quest_ids));
 #endif
 				}
 				else if (!quest.exclusive_group_id.empty())
@@ -3763,8 +3760,8 @@ namespace
 						add_pack_err(out, pack.id, "quests.json", quest.id, "prerequisite_quest_id",
 									 {"quest '", quest.id, "' requires prerequisite '",
 									  quest.prerequisite_quest_id,
-									  "' in the same exclusive_group_id '", quest.exclusive_group_id,
-									  "'."});
+									  "' in the same exclusive_group_id '",
+									  quest.exclusive_group_id, "'."});
 					}
 				}
 			}
@@ -3797,20 +3794,19 @@ namespace
 				}
 				else if (!choice_ids.insert(choice.id).second)
 				{
-					add_pack_err(out, pack.id, "quests.json", quest.id, cfield + ".id",
-								 {"quest '", quest.id, "' has duplicate choice id '", choice.id,
-								  "'."});
+					add_pack_err(
+						out, pack.id, "quests.json", quest.id, cfield + ".id",
+						{"quest '", quest.id, "' has duplicate choice id '", choice.id, "'."});
 				}
 				if (choice.label.empty())
 				{
-					add_pack_err(out, pack.id, "quests.json", quest.id, cfield + ".label",
-								 {"quest '", quest.id, "' ", cfield,
-								  " must have a non-empty label."});
+					add_pack_err(
+						out, pack.id, "quests.json", quest.id, cfield + ".label",
+						{"quest '", quest.id, "' ", cfield, " must have a non-empty label."});
 				}
 				if (!choice.sets_story_flag.empty() && !is_valid_slug(choice.sets_story_flag))
 				{
-					add_pack_err(out, pack.id, "quests.json", quest.id,
-								 cfield + ".sets_story_flag",
+					add_pack_err(out, pack.id, "quests.json", quest.id, cfield + ".sets_story_flag",
 								 {"quest '", quest.id, "' ", cfield, ".sets_story_flag '",
 								  choice.sets_story_flag, "' must be a valid ASCII slug."});
 				}
@@ -3826,10 +3822,9 @@ namespace
 				}
 				if (choice.reward_currency < 0)
 				{
-					add_pack_err(out, pack.id, "quests.json", quest.id,
-								 cfield + ".reward_currency",
-								 {"quest '", quest.id, "' ", cfield,
-								  " reward_currency must be >= 0."});
+					add_pack_err(
+						out, pack.id, "quests.json", quest.id, cfield + ".reward_currency",
+						{"quest '", quest.id, "' ", cfield, " reward_currency must be >= 0."});
 				}
 				if (!choice.reward_booster_id.empty() &&
 					!booster_ids.contains(choice.reward_booster_id))
@@ -3837,8 +3832,7 @@ namespace
 					add_pack_err(out, pack.id, "quests.json", quest.id,
 								 cfield + ".reward_booster_id",
 								 {"quest '", quest.id, "' ", cfield,
-								  " references unknown booster '", choice.reward_booster_id,
-								  "'."});
+								  " references unknown booster '", choice.reward_booster_id, "'."});
 #if !defined(__EMSCRIPTEN__)
 					set_last_suggestion(out, closest_in_set(choice.reward_booster_id, booster_ids));
 #endif
@@ -3846,11 +3840,10 @@ namespace
 				if (!choice.reward_cosmetic_id.empty() &&
 					!cosmetic_ids.contains(choice.reward_cosmetic_id))
 				{
-					add_pack_err(out, pack.id, "quests.json", quest.id,
-								 cfield + ".reward_cosmetic_id",
-								 {"quest '", quest.id, "' ", cfield,
-								  " references unknown cosmetic '", choice.reward_cosmetic_id,
-								  "'."});
+					add_pack_err(
+						out, pack.id, "quests.json", quest.id, cfield + ".reward_cosmetic_id",
+						{"quest '", quest.id, "' ", cfield, " references unknown cosmetic '",
+						 choice.reward_cosmetic_id, "'."});
 #if !defined(__EMSCRIPTEN__)
 					set_last_suggestion(out,
 										closest_in_set(choice.reward_cosmetic_id, cosmetic_ids));
@@ -4192,19 +4185,17 @@ namespace
 				}
 				if (!layer.tension_stem.empty() && !is_valid_slug(layer.tension_stem))
 				{
-					add_pack_err(
-						out, pack.id, "pack.json", base_stem,
-						"audio.adaptive_layers." + base_stem + ".tension_stem",
-						{"audio.adaptive_layers '", base_stem, "' tension_stem '",
-						 layer.tension_stem, "' must be a valid ASCII slug."});
+					add_pack_err(out, pack.id, "pack.json", base_stem,
+								 "audio.adaptive_layers." + base_stem + ".tension_stem",
+								 {"audio.adaptive_layers '", base_stem, "' tension_stem '",
+								  layer.tension_stem, "' must be a valid ASCII slug."});
 				}
 				if (!layer.low_life_stem.empty() && !is_valid_slug(layer.low_life_stem))
 				{
-					add_pack_err(
-						out, pack.id, "pack.json", base_stem,
-						"audio.adaptive_layers." + base_stem + ".low_life_stem",
-						{"audio.adaptive_layers '", base_stem, "' low_life_stem '",
-						 layer.low_life_stem, "' must be a valid ASCII slug."});
+					add_pack_err(out, pack.id, "pack.json", base_stem,
+								 "audio.adaptive_layers." + base_stem + ".low_life_stem",
+								 {"audio.adaptive_layers '", base_stem, "' low_life_stem '",
+								  layer.low_life_stem, "' must be a valid ASCII slug."});
 				}
 				if (emit_warnings && layer.tension_stem.empty() && layer.low_life_stem.empty())
 				{
@@ -4225,9 +4216,9 @@ namespace
 				const std::string field = "relics[" + std::to_string(ri) + "]";
 				if (relic.id.empty() || !is_valid_slug(relic.id))
 				{
-					add_pack_err(out, pack.id, "spire.json", relic.id, field + ".id",
-								 {"spire ", field, ".id '", relic.id,
-								  "' must be a valid ASCII slug."});
+					add_pack_err(
+						out, pack.id, "spire.json", relic.id, field + ".id",
+						{"spire ", field, ".id '", relic.id, "' must be a valid ASCII slug."});
 				}
 				else if (!relic_ids.insert(relic.id).second)
 				{
@@ -4246,10 +4237,9 @@ namespace
 				}
 				validate_asset_slug(out, pack.id, "spire.json", relic.id, "icon_key",
 									relic.icon_key);
-				const bool relic_has_emblem = !relic.emblem.id.empty() ||
-											  !relic.emblem.label.empty() ||
-											  !relic.emblem.static_buffs.empty() ||
-											  !relic.emblem.triggers.empty();
+				const bool relic_has_emblem =
+					!relic.emblem.id.empty() || !relic.emblem.label.empty() ||
+					!relic.emblem.static_buffs.empty() || !relic.emblem.triggers.empty();
 				if (relic_has_emblem)
 				{
 					validate_emblem_def(out, referenced_tokens, pack.id, "spire.json", relic.id,
@@ -4257,9 +4247,10 @@ namespace
 				}
 				else if (emit_warnings && relic.life_bonus == 0 && relic.starting_hand_bonus == 0)
 				{
-					add_pack_warn(out, pack.id, "spire.json", relic.id, field,
-								  {"spire relic '", relic.id,
-								   "' has no emblem, life_bonus, or starting_hand_bonus (no effect)."});
+					add_pack_warn(
+						out, pack.id, "spire.json", relic.id, field,
+						{"spire relic '", relic.id,
+						 "' has no emblem, life_bonus, or starting_hand_bonus (no effect)."});
 				}
 			}
 
@@ -4270,9 +4261,9 @@ namespace
 				const std::string field = "encounters[" + std::to_string(ei) + "]";
 				if (enc.id.empty() || !is_valid_slug(enc.id))
 				{
-					add_pack_err(out, pack.id, "spire.json", enc.id, field + ".id",
-								 {"spire ", field, ".id '", enc.id,
-								  "' must be a valid ASCII slug."});
+					add_pack_err(
+						out, pack.id, "spire.json", enc.id, field + ".id",
+						{"spire ", field, ".id '", enc.id, "' must be a valid ASCII slug."});
 				}
 				else if (!enc_ids.insert(enc.id).second)
 				{
@@ -4286,9 +4277,9 @@ namespace
 				}
 				if (enc.floor_min < 0 || enc.floor_max < enc.floor_min)
 				{
-					add_pack_err(out, pack.id, "spire.json", enc.id, field + ".floor_min",
-								 {"spire encounter '", enc.id,
-								  "' requires 0 <= floor_min <= floor_max."});
+					add_pack_err(
+						out, pack.id, "spire.json", enc.id, field + ".floor_min",
+						{"spire encounter '", enc.id, "' requires 0 <= floor_min <= floor_max."});
 				}
 				if (enc.tier != "standard" && enc.tier != "elite" && enc.tier != "boss")
 				{
@@ -4319,9 +4310,9 @@ namespace
 					std::string enc_conflict;
 					if (modifiers_conflict(enc.modifiers, &enc_conflict))
 					{
-						add_pack_err(out, pack.id, "spire.json", enc.id, field + ".modifiers",
-									 {"spire encounter '", enc.id,
-									  "' modifiers conflict: ", enc_conflict});
+						add_pack_err(
+							out, pack.id, "spire.json", enc.id, field + ".modifiers",
+							{"spire encounter '", enc.id, "' modifiers conflict: ", enc_conflict});
 					}
 				}
 				for (std::size_t emi = 0; emi < enc.enemy_emblems.size(); ++emi)
@@ -4352,9 +4343,9 @@ namespace
 				const std::string field = "beats[" + std::to_string(bi) + "]";
 				if (beat.id.empty() || !is_valid_slug(beat.id))
 				{
-					add_pack_err(out, pack.id, "beats.json", beat.id, field + ".id",
-								 {"beat sheet ", field, ".id '", beat.id,
-								  "' must be a valid ASCII slug."});
+					add_pack_err(
+						out, pack.id, "beats.json", beat.id, field + ".id",
+						{"beat sheet ", field, ".id '", beat.id, "' must be a valid ASCII slug."});
 				}
 				else if (!beat_ids.insert(beat.id).second)
 				{
@@ -4373,17 +4364,15 @@ namespace
 				if (beat.condition.min_badges < 0 ||
 					beat.condition.max_badges < beat.condition.min_badges)
 				{
-					add_pack_err(out, pack.id, "beats.json", beat.id,
-								 field + ".condition.min_badges",
-								 {"beat sheet '", beat.id,
-								  "' requires 0 <= min_badges <= max_badges."});
+					add_pack_err(
+						out, pack.id, "beats.json", beat.id, field + ".condition.min_badges",
+						{"beat sheet '", beat.id, "' requires 0 <= min_badges <= max_badges."});
 				}
 				if (beat.condition.min_spire_clears < 0)
 				{
-					add_pack_err(out, pack.id, "beats.json", beat.id,
-								 field + ".condition.min_spire_clears",
-								 {"beat sheet '", beat.id,
-								  "' condition.min_spire_clears must be >= 0."});
+					add_pack_err(
+						out, pack.id, "beats.json", beat.id, field + ".condition.min_spire_clears",
+						{"beat sheet '", beat.id, "' condition.min_spire_clears must be >= 0."});
 				}
 				if (!beat.condition.requires_completed_quest_id.empty() &&
 					!quest_map.contains(beat.condition.requires_completed_quest_id))
@@ -4418,8 +4407,7 @@ namespace
 								 field + ".condition.requires_story_flag",
 								 {"beat sheet '", beat.id,
 								  "' requires and forbids the same story flag '",
-								  beat.condition.requires_story_flag,
-								  "' (it can never trigger)."});
+								  beat.condition.requires_story_flag, "' (it can never trigger)."});
 				}
 				if (emit_warnings && beat.steps.empty())
 				{
@@ -4449,8 +4437,8 @@ namespace
 						set_last_suggestion(out, closest_in_set(step.mood_id, effective_mood_ids));
 #endif
 					}
-					validate_asset_slug(out, pack.id, "beats.json", beat.id,
-										"speaker_portrait", step.speaker_portrait);
+					validate_asset_slug(out, pack.id, "beats.json", beat.id, "speaker_portrait",
+										step.speaker_portrait);
 					if (step.line.empty())
 					{
 						add_pack_err(out, pack.id, "beats.json", beat.id, sfield + ".line",
@@ -4482,11 +4470,10 @@ namespace
 						}
 						if (!ch.sets_story_flag.empty() && !is_valid_slug(ch.sets_story_flag))
 						{
-							add_pack_err(out, pack.id, "beats.json", beat.id,
-										 cfield + ".sets_story_flag",
-										 {"beat sheet '", beat.id, "' ", cfield,
-										  ".sets_story_flag '", ch.sets_story_flag,
-										  "' must be a valid ASCII slug."});
+							add_pack_err(
+								out, pack.id, "beats.json", beat.id, cfield + ".sets_story_flag",
+								{"beat sheet '", beat.id, "' ", cfield, ".sets_story_flag '",
+								 ch.sets_story_flag, "' must be a valid ASCII slug."});
 						}
 						if (ch.reward_currency < 0)
 						{
@@ -4498,11 +4485,10 @@ namespace
 						if (!ch.unlocks_quest_id.empty() &&
 							!quest_map.contains(ch.unlocks_quest_id))
 						{
-							add_pack_err(out, pack.id, "beats.json", beat.id,
-										 cfield + ".unlocks_quest_id",
-										 {"beat sheet '", beat.id, "' ", cfield,
-										  " references unknown quest '", ch.unlocks_quest_id,
-										  "'."});
+							add_pack_err(
+								out, pack.id, "beats.json", beat.id, cfield + ".unlocks_quest_id",
+								{"beat sheet '", beat.id, "' ", cfield,
+								 " references unknown quest '", ch.unlocks_quest_id, "'."});
 #if !defined(__EMSCRIPTEN__)
 							set_last_suggestion(out,
 												closest_in_set(ch.unlocks_quest_id, quest_ids));
@@ -4533,10 +4519,9 @@ namespace
 				}
 				if (entry.display_name.empty())
 				{
-					add_pack_err(out, pack.id, "locales/manifest.json", entry.code,
-								 field + ".display_name",
-								 {"locale entry '", entry.code,
-								  "' must have a non-empty display_name."});
+					add_pack_err(
+						out, pack.id, "locales/manifest.json", entry.code, field + ".display_name",
+						{"locale entry '", entry.code, "' must have a non-empty display_name."});
 				}
 				if (entry.file.empty())
 				{
@@ -4573,8 +4558,8 @@ namespace
 						{
 							add_pack_warn(out, pack.id, locale_file, key,
 										  std::string(map_name) + "." + key,
-										  {"locale '", code, "' ", map_name,
-										   " references unknown ", kind, " '", key, "'."});
+										  {"locale '", code, "' ", map_name, " references unknown ",
+										   kind, " '", key, "'."});
 						}
 						if (value.empty())
 						{
@@ -4588,8 +4573,7 @@ namespace
 				const auto is_card = [&](const std::string& id) { return card_map.contains(id); };
 				const auto is_club = [&](const std::string& id) { return club_ids.contains(id); };
 				const auto is_npc = [&](const std::string& id) { return npc_ids.contains(id); };
-				const auto is_quest = [&](const std::string& id)
-				{ return quest_ids.contains(id); };
+				const auto is_quest = [&](const std::string& id) { return quest_ids.contains(id); };
 				const auto is_beat_key = [&](const std::string& key)
 				{
 					for (const BeatSheetDef& beat : pack.beat_sheets)
@@ -4610,8 +4594,7 @@ namespace
 				check_locale_map("npc_names", "npc", table.npc_names, is_npc);
 				check_locale_map("npc_greetings", "npc", table.npc_greetings, is_npc);
 				check_locale_map("quest_titles", "quest", table.quest_titles, is_quest);
-				check_locale_map("quest_descriptions", "quest", table.quest_descriptions,
-								 is_quest);
+				check_locale_map("quest_descriptions", "quest", table.quest_descriptions, is_quest);
 				check_locale_map("beat_lines", "beat", table.beat_lines, is_beat_key);
 			}
 		}
@@ -5107,11 +5090,11 @@ namespace
 											  std::to_string(step));
 					}
 				}
-				constexpr const char* stations[] = {
-					"station_shop",	   "station_deck",		"station_tournament",
-					"station_trophy",  "station_directory", "station_limited",
-					"station_puzzles", "station_bounties",	"station_skirmish",
-					"station_spire"};
+				constexpr const char* stations[] = {"station_shop",		  "station_deck",
+													"station_tournament", "station_trophy",
+													"station_directory",  "station_limited",
+													"station_puzzles",	  "station_bounties",
+													"station_skirmish",	  "station_spire"};
 				for (const char* st : stations)
 				{
 					overworld_refs.insert(st);
@@ -5396,9 +5379,8 @@ namespace
 										".ogg' referenced by adaptive_layers '", base_stem,
 										"'.tension_stem."});
 #if !defined(__EMSCRIPTEN__)
-						set_last_suggestion(out,
-											closest_in_set(layer.tension_stem,
-														   inventory->audio_stems));
+						set_last_suggestion(
+							out, closest_in_set(layer.tension_stem, inventory->audio_stems));
 #endif
 					}
 				}
@@ -5414,9 +5396,8 @@ namespace
 										".ogg' referenced by adaptive_layers '", base_stem,
 										"'.low_life_stem."});
 #if !defined(__EMSCRIPTEN__)
-						set_last_suggestion(out,
-											closest_in_set(layer.low_life_stem,
-														   inventory->audio_stems));
+						set_last_suggestion(
+							out, closest_in_set(layer.low_life_stem, inventory->audio_stems));
 #endif
 					}
 				}

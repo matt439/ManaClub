@@ -397,7 +397,8 @@ rules::CardFaceDef load_card_face(const labrador::JsonValue& node, std::string_v
 	}
 	if (node.has("replacements"))
 	{
-		face.replacements = codec::read_replacement_defs(node.array("replacements"), "replacements");
+		face.replacements =
+			codec::read_replacement_defs(node.array("replacements"), "replacements");
 	}
 	return face;
 }

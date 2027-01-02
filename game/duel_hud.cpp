@@ -563,11 +563,10 @@ void draw_duel_top_bar(labrador::DrawList& list, const labrador::RenderResources
 
 	const bool opp_has_allies = model.opponent_ally_count > 0;
 	const float opp_name_w = layout.opp_name_rect.width - (opp_has_allies ? 34.0f : 0.0f);
-	draw_ui_text(list, mono_font,
-				 truncate_text(resources, mono_font, model.opponent_name, opp_name_w,
-							   model.camera_scale),
-				 labrador::Vector2F(layout.opp_name_rect.x, layout.opp_name_rect.y + 1.0f),
-				 pal.text);
+	draw_ui_text(
+		list, mono_font,
+		truncate_text(resources, mono_font, model.opponent_name, opp_name_w, model.camera_scale),
+		labrador::Vector2F(layout.opp_name_rect.x, layout.opp_name_rect.y + 1.0f), pal.text);
 
 	const bool has_mod = !model.modifier_short_tag.empty();
 	if (has_mod)
@@ -1191,9 +1190,8 @@ void draw_ally_chips(labrador::DrawList& list, const labrador::RenderResources& 
 		{
 			continue;
 		}
-		const labrador::Colour tint = ally.color.has_value()
-										  ? pal.mana_colors[rules::color_index(*ally.color)]
-										  : pal.accent;
+		const labrador::Colour tint =
+			ally.color.has_value() ? pal.mana_colors[rules::color_index(*ally.color)] : pal.accent;
 		const labrador::Colour border =
 			ally.is_attack_target
 				? (pulse_on ? pal.danger : pal.accent)
@@ -1237,8 +1235,7 @@ void draw_ally_chips(labrador::DrawList& list, const labrador::RenderResources& 
 			{cx, cy + r_inner},
 			{cx - r_inner, cy},
 		}};
-		const labrador::Colour diamond_fill =
-			ally.activated_this_turn ? pal.panel_alt : tint;
+		const labrador::Colour diamond_fill = ally.activated_this_turn ? pal.panel_alt : tint;
 		list.draw_polygon(outer_diamond, dark);
 		list.draw_polygon(inner_diamond, diamond_fill);
 		draw_centered_text(list, resources, small_font,
@@ -1250,15 +1247,13 @@ void draw_ally_chips(labrador::DrawList& list, const labrador::RenderResources& 
 		{
 			const labrador::RectangleF pip(rect.x + rect.width - 9.0f, rect.y + 1.0f, 8.0f, 7.0f);
 			draw_panel(list, pip, dark, pal.success, 1.0f);
-			draw_centered_text(list, resources, small_font, pip, "+",
-							   contrasting_ink(pal.success));
+			draw_centered_text(list, resources, small_font, pip, "+", contrasting_ink(pal.success));
 		}
 		else if (ally.is_attack_target)
 		{
 			const labrador::RectangleF pip(rect.x + 1.0f, rect.y + 1.0f, 8.0f, 7.0f);
 			draw_panel(list, pip, dark, pal.danger, 1.0f);
-			draw_centered_text(list, resources, small_font, pip, "!",
-							   contrasting_ink(pal.danger));
+			draw_centered_text(list, resources, small_font, pip, "!", contrasting_ink(pal.danger));
 		}
 	}
 }

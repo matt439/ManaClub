@@ -370,10 +370,11 @@ struct ConvokePlan
 	std::array<int, mana_color_count> convoke_colored_paid{};
 	int convoke_generic_paid = 0;
 };
-std::optional<ConvokePlan>
-plan_auto_tap_with_convoke(const MatchState& state, const CardCatalog& catalog, int player,
-						   const ManaCost& cost, std::span<const int> convoke_perm_ids,
-						   int exclude_land_id = 0);
+std::optional<ConvokePlan> plan_auto_tap_with_convoke(const MatchState& state,
+													  const CardCatalog& catalog, int player,
+													  const ManaCost& cost,
+													  std::span<const int> convoke_perm_ids,
+													  int exclude_land_id = 0);
 ManaCost effective_cast_cost_with_base(const MatchState& state, const CardCatalog& catalog,
 									   int player, const ManaCost& base_cost, const Target& target,
 									   const Target& secondary_target, int chosen_x,

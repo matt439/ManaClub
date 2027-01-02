@@ -2575,7 +2575,8 @@ TEST_CASE("m13 v5: combat targeting loyalty allies, trample excess, and removed 
 	life_atk.keywords.add(Keyword::lifelink);
 	catalog.add(life_atk);
 
-	SUBCASE("unblocked attacker damages ally loyalty instead of defender life and triggers lifelink")
+	SUBCASE(
+		"unblocked attacker damages ally loyalty instead of defender life and triggers lifelink")
 	{
 		MatchState m;
 		m.phase = Phase::combat_attackers;
@@ -2630,8 +2631,8 @@ TEST_CASE("m13 v5: combat targeting loyalty allies, trample excess, and removed 
 		CHECK(m.players[1].life == 20);
 		CHECK(find_permanent(m, blk) == nullptr);
 		CHECK(find_permanent(m, ally_id) == nullptr);
-		CHECK(std::find(m.players[1].graveyard.begin(), m.players[1].graveyard.end(), "test_ally") !=
-			  m.players[1].graveyard.end());
+		CHECK(std::find(m.players[1].graveyard.begin(), m.players[1].graveyard.end(),
+						"test_ally") != m.players[1].graveyard.end());
 	}
 
 	SUBCASE("removing targeted ally before combat damage does not redirect to defender")

@@ -28,8 +28,7 @@ namespace manaclub::game
 {
 namespace
 {
-	template <std::size_t Cap>
-	struct FixedBuf
+	template <std::size_t Cap> struct FixedBuf
 	{
 		char data[Cap]{};
 		std::size_t len = 0;
@@ -44,8 +43,7 @@ namespace
 			}
 		}
 
-		template <typename Int>
-		void push_int(Int v) noexcept
+		template <typename Int> void push_int(Int v) noexcept
 		{
 			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
 			if (res.ec == std::errc{})
@@ -441,8 +439,8 @@ void SpireState::on_resume()
 				bool run_finished = false;
 				bool run_cleared = false;
 				SpireState::handle_pending_battle_result(*this->session_, battle_res->won,
-														 battle_res->ending_player_hp, &run_finished,
-														 &run_cleared);
+														 battle_res->ending_player_hp,
+														 &run_finished, &run_cleared);
 			}
 		}
 	}
@@ -635,8 +633,8 @@ void SpireState::finalize_finished_run_if_needed()
 	{
 		return;
 	}
-	const int floor_reached = std::clamp(this->run_.current_floor + 1, 1,
-										 std::max(1, this->run_.total_floors));
+	const int floor_reached =
+		std::clamp(this->run_.current_floor + 1, 1, std::max(1, this->run_.total_floors));
 	this->last_unlock_summary_ = world::record_spire_run_progress(
 		this->session_->save, this->session_->pack, floor_reached, true, this->run_.won);
 	this->session_->persist_save();
@@ -662,9 +660,9 @@ void SpireState::start_new_run_with_deck(std::size_t choice_index)
 		return;
 	}
 	const std::uint64_t seed = this->session_->next_rng_seed();
-	this->run_ = world::start_spire_run(this->session_->pack,
-										this->deck_choices_[choice_index].cards, seed,
-										this->active_encounter_pool(), 9);
+	this->run_ =
+		world::start_spire_run(this->session_->pack, this->deck_choices_[choice_index].cards, seed,
+							   this->active_encounter_pool(), 9);
 	this->has_run_ = true;
 	this->progress_recorded_ = false;
 	this->abandon_confirm_ = false;
@@ -684,8 +682,8 @@ void SpireState::abandon_active_run()
 	{
 		return;
 	}
-	const int floor_reached = std::clamp(this->run_.current_floor + 1, 1,
-										 std::max(1, this->run_.total_floors));
+	const int floor_reached =
+		std::clamp(this->run_.current_floor + 1, 1, std::max(1, this->run_.total_floors));
 	world::record_spire_run_progress(this->session_->save, this->session_->pack, floor_reached,
 									 false, false);
 	this->session_->persist_save();
@@ -716,8 +714,7 @@ void SpireState::enter_node(int node_index)
 	}
 	this->abandon_confirm_ = false;
 	this->persist_run();
-	const world::SpireNodeKind kind =
-		this->run_.nodes[static_cast<std::size_t>(node_index)].kind;
+	const world::SpireNodeKind kind = this->run_.nodes[static_cast<std::size_t>(node_index)].kind;
 	if (is_battle_node_kind(kind))
 	{
 		this->launch_battle_for_node(node_index);
@@ -749,7 +746,8 @@ void SpireState::launch_battle_for_node(int node_index)
 	req.rule_overrides =
 		world::build_spire_match_overrides(this->run_, enc, this->active_relic_pool());
 	req.player_deck_cards = this->run_.deck_cards;
-	req.seed = this->run_.seed ^ (static_cast<std::uint64_t>(node.floor + 1) * 0x9E3779B97F4A7C15ULL) ^
+	req.seed = this->run_.seed ^
+			   (static_cast<std::uint64_t>(node.floor + 1) * 0x9E3779B97F4A7C15ULL) ^
 			   static_cast<std::uint64_t>(node.lane + 17);
 
 	this->pending_duel_ = req;
@@ -785,8 +783,8 @@ void SpireState::launch_battle_for_node(int node_index)
 		}
 		else if (!this->session_->pack.starter_deck_ids.empty())
 		{
-			if (const world::DeckDef* fallback_deck =
-					world::find_deck(this->session_->pack, this->session_->pack.starter_deck_ids[0]))
+			if (const world::DeckDef* fallback_deck = world::find_deck(
+					this->session_->pack, this->session_->pack.starter_deck_ids[0]))
 			{
 				cfg.opp_deck_cards = world::expand_deck(*fallback_deck);
 			}
@@ -804,8 +802,9 @@ void SpireState::launch_battle_for_node(int node_index)
 	}
 	else
 	{
-		const std::string name =
-			req.encounter.name.empty() ? std::string(node_short_label(node.kind)) : req.encounter.name;
+		const std::string name = req.encounter.name.empty()
+									 ? std::string(node_short_label(node.kind))
+									 : req.encounter.name;
 		this->show_toast("Ready: " + name + " (duel hook pending)", true);
 	}
 }
@@ -840,8 +839,8 @@ void SpireState::announce_status() const
 {
 	if (!this->has_run_)
 	{
-		this->session_->announce_accessibility(
-			"Relic Spire. Choose a deck to start a 9-floor run.", false);
+		this->session_->announce_accessibility("Relic Spire. Choose a deck to start a 9-floor run.",
+											   false);
 		return;
 	}
 	if (this->overlay_ == OverlayMode::run_finished)
@@ -1161,10 +1160,10 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 		const labrador::RectangleF next_btn(210.0f, 356.0f + my, 52.0f, 28.0f);
 		const std::size_t pages = this->total_trim_pages();
 		const std::size_t start = this->trim_page_ * trim_cards_per_page;
-		const std::size_t vis = (this->run_.deck_cards.size() > start)
-									? std::min(trim_cards_per_page,
-											   this->run_.deck_cards.size() - start)
-									: 0u;
+		const std::size_t vis =
+			(this->run_.deck_cards.size() > start)
+				? std::min(trim_cards_per_page, this->run_.deck_cards.size() - start)
+				: 0u;
 		const std::size_t focus_count = vis + 1u; // rows + BACK
 		if (this->overlay_focus_ >= focus_count)
 		{
@@ -1591,8 +1590,8 @@ void SpireState::draw_top_hud(labrador::DrawList& list, const labrador::RenderRe
 	fl_buf.push_int(this->run_.current_floor + 1);
 	fl_buf.push("/");
 	fl_buf.push_int(this->run_.total_floors);
-	draw_centered_text(list, resources, small_font, labrador::RectangleF(132.0f, 9.0f, 72.0f, 16.0f),
-					   fl_buf.view(), pal.accent);
+	draw_centered_text(list, resources, small_font,
+					   labrador::RectangleF(132.0f, 9.0f, 72.0f, 16.0f), fl_buf.view(), pal.accent);
 
 	// Gold readout.
 	const labrador::RectangleF gold_box(208.0f, 9.0f, 66.0f, 16.0f);
@@ -1615,8 +1614,7 @@ void SpireState::draw_top_hud(labrador::DrawList& list, const labrador::RenderRe
 	{
 		const std::string& rid = this->run_.relic_ids[i];
 		const world::SpireRelicDef* rel = world::find_spire_relic(pool, rid);
-		const labrador::Colour rcol =
-			rel != nullptr ? rarity_colour(rel->rarity, pal) : pal.accent;
+		const labrador::Colour rcol = rel != nullptr ? rarity_colour(rel->rarity, pal) : pal.accent;
 		const labrador::RectangleF pill = relic_pill_rect(i);
 		draw_panel(list, pill, rcol, pal.bg, 1.0f);
 		const std::string tag = relic_initials(rel != nullptr ? rel->name : rid);
@@ -1678,10 +1676,9 @@ void SpireState::draw_deck_picker(labrador::DrawList& list,
 		const labrador::RectangleF row = deck_row_rect(i);
 		draw_panel(list, row, selected ? pal.accent : pal.border,
 				   selected ? pal.panel_alt : pal.panel, selected ? 2.0f : 1.5f);
-		draw_ui_text(list, mono_font,
-					 truncate_text(resources, mono_font, choice.label, 240.0f, cam_scale),
-					 labrador::Vector2F(row.x + 12.0f, row.y + 12.0f),
-					 selected ? pal.accent : pal.text);
+		draw_ui_text(
+			list, mono_font, truncate_text(resources, mono_font, choice.label, 240.0f, cam_scale),
+			labrador::Vector2F(row.x + 12.0f, row.y + 12.0f), selected ? pal.accent : pal.text);
 		draw_ui_text(list, small_font,
 					 truncate_text(resources, small_font, choice.subtitle, 240.0f, cam_scale),
 					 labrador::Vector2F(row.x + 12.0f, row.y + 34.0f), pal.text_muted);
@@ -1711,17 +1708,16 @@ void SpireState::draw_spire_map(labrador::DrawList& list,
 		{
 			const labrador::RectangleF dst_rect =
 				spire_node_rect(node.floor + 1, next_lane, this->run_.total_floors, eh);
-			const bool is_active_edge =
-				node.cleared && node.floor == this->run_.current_floor &&
-				node.lane == this->run_.current_lane;
+			const bool is_active_edge = node.cleared && node.floor == this->run_.current_floor &&
+										node.lane == this->run_.current_lane;
 			draw_connector(list, src, rect_center(dst_rect), is_active_edge ? 1.5f : 1.0f,
 						   is_active_edge ? pal.accent : pal.border.premultiplied(0.45f));
 		}
 	}
 
 	// Draw nodes.
-	const bool pulse_on = !this->session_->save.reduce_motion &&
-						  (std::sin(this->anim_time_ * 6.0f) > 0.0f);
+	const bool pulse_on =
+		!this->session_->save.reduce_motion && (std::sin(this->anim_time_ * 6.0f) > 0.0f);
 	for (std::size_t i = 0; i < this->run_.nodes.size(); ++i)
 	{
 		const world::SpireNodeDef& node = this->run_.nodes[i];
@@ -1765,8 +1761,8 @@ void SpireState::draw_spire_map(labrador::DrawList& list,
 		}
 		else
 		{
-			std::string lbl = std::string(node_icon_glyph(node.kind)) + " " +
-							  node_short_label(node.kind);
+			std::string lbl =
+				std::string(node_icon_glyph(node.kind)) + " " + node_short_label(node.kind);
 			if (node.cleared)
 			{
 				lbl = "OK " + std::string(node_short_label(node.kind));
@@ -1778,8 +1774,8 @@ void SpireState::draw_spire_map(labrador::DrawList& list,
 	// Footer buttons.
 	draw_button(list, resources, mono_font, offset_rect_y(back_btn, eh), "HUB", pal);
 	draw_button(list, resources, mono_font, offset_rect_y(end_run_btn, eh),
-				this->abandon_confirm_ ? "CONFIRM?" : "END RUN", pal, true,
-				this->abandon_confirm_, this->abandon_confirm_);
+				this->abandon_confirm_ ? "CONFIRM?" : "END RUN", pal, true, this->abandon_confirm_,
+				this->abandon_confirm_);
 }
 
 void SpireState::draw_rest_camp_overlay(labrador::DrawList& list,
@@ -1798,10 +1794,10 @@ void SpireState::draw_rest_camp_overlay(labrador::DrawList& list,
 	draw_centered_text(list, resources, title_font,
 					   labrador::RectangleF(panel.x, panel.y + 14.0f, panel.width, 22.0f),
 					   "REST CAMP", pal.success);
-	draw_centered_text(list, resources, small_font,
-					   labrador::RectangleF(panel.x + 12.0f, panel.y + 42.0f, panel.width - 24.0f,
-											24.0f),
-					   "Recover HP or trim one card from your deck", pal.text_muted);
+	draw_centered_text(
+		list, resources, small_font,
+		labrador::RectangleF(panel.x + 12.0f, panel.y + 42.0f, panel.width - 24.0f, 24.0f),
+		"Recover HP or trim one card from your deck", pal.text_muted);
 
 	const int heal_amt = std::max(6, (this->run_.max_hp * 35) / 100);
 	FixedBuf<48> heal_buf;
@@ -1842,10 +1838,10 @@ void SpireState::draw_rest_trim_overlay(labrador::DrawList& list,
 					   "TRIM 1 CARD", pal.accent);
 
 	const std::size_t start = this->trim_page_ * trim_cards_per_page;
-	const std::size_t vis = (this->run_.deck_cards.size() > start)
-								? std::min(trim_cards_per_page,
-										   this->run_.deck_cards.size() - start)
-								: 0;
+	const std::size_t vis =
+		(this->run_.deck_cards.size() > start)
+			? std::min(trim_cards_per_page, this->run_.deck_cards.size() - start)
+			: 0;
 	for (std::size_t i = 0; i < vis; ++i)
 	{
 		const std::string& cid = this->run_.deck_cards[start + i];
@@ -1854,7 +1850,8 @@ void SpireState::draw_rest_trim_overlay(labrador::DrawList& list,
 									   34.0f);
 		draw_panel(list, row, pal.border, pal.panel_alt, 1.0f);
 		const std::string name = def != nullptr ? def->name : cid;
-		draw_ui_text(list, small_font, truncate_text(resources, small_font, name, 178.0f, cam_scale),
+		draw_ui_text(list, small_font,
+					 truncate_text(resources, small_font, name, 178.0f, cam_scale),
 					 labrador::Vector2F(row.x + 8.0f, row.y + 10.0f), pal.text);
 		if (def != nullptr)
 		{
@@ -1886,9 +1883,9 @@ void SpireState::draw_rest_trim_overlay(labrador::DrawList& list,
 		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const labrador::RectangleF target =
 			(this->overlay_focus_ < vis)
-				? labrador::RectangleF(24.0f, 114.0f + my +
-												  static_cast<float>(this->overlay_focus_) * 39.0f,
-									   240.0f, 34.0f)
+				? labrador::RectangleF(
+					  24.0f, 114.0f + my + static_cast<float>(this->overlay_focus_) * 39.0f, 240.0f,
+					  34.0f)
 				: back_rect;
 		draw_focus_ring(list, target, pal, pulse);
 	}
@@ -1919,13 +1916,13 @@ void SpireState::draw_card_reward_overlay(labrador::DrawList& list,
 		const rules::CardDef* def = world::find_card(this->session_->pack, cid);
 		const labrador::RectangleF box(24.0f, 116.0f + my + static_cast<float>(i) * 88.0f, 240.0f,
 									   80.0f);
-		const labrador::Colour rcol =
-			def != nullptr ? rarity_colour(def->rarity, pal) : pal.border;
+		const labrador::Colour rcol = def != nullptr ? rarity_colour(def->rarity, pal) : pal.border;
 		draw_panel(list, box, rcol, pal.panel_alt, 1.5f);
 		if (def != nullptr && !def->art.empty())
 		{
 			this->session_->assets.draw_card_art(
-				list, resources, def->art, labrador::RectangleF(box.x + 6.0f, box.y + 8.0f, 44.0f, 44.0f));
+				list, resources, def->art,
+				labrador::RectangleF(box.x + 6.0f, box.y + 8.0f, 44.0f, 44.0f));
 		}
 		const float tx = (def != nullptr && !def->art.empty()) ? (box.x + 56.0f) : (box.x + 10.0f);
 		const float tw = box.x + box.width - tx - 8.0f;
@@ -1934,18 +1931,20 @@ void SpireState::draw_card_reward_overlay(labrador::DrawList& list,
 					 labrador::Vector2F(tx, box.y + 8.0f), pal.text);
 		if (def != nullptr)
 		{
-			std::string meta = std::string(card_type_short(def->type)) + "  " +
-							   rules::format_mana_cost(def->cost);
+			std::string meta =
+				std::string(card_type_short(def->type)) + "  " + rules::format_mana_cost(def->cost);
 			if (def->type == rules::CardType::creature)
 			{
 				meta += "  " + std::to_string(def->power) + "/" + std::to_string(def->toughness);
 			}
-			draw_ui_text(list, small_font, truncate_text(resources, small_font, meta, tw, cam_scale),
+			draw_ui_text(list, small_font,
+						 truncate_text(resources, small_font, meta, tw, cam_scale),
 						 labrador::Vector2F(tx, box.y + 27.0f), rcol);
 			const std::string rules =
 				wrap_utf8_text(resources, small_font, def->rules_text, tw, cam_scale);
-			const labrador::RectangleF clip_box(tx - 1.0f, box.y + 44.0f, tw + 2.0f,
-												std::max(0.0f, box.y + box.height - (box.y + 48.0f)));
+			const labrador::RectangleF clip_box(
+				tx - 1.0f, box.y + 44.0f, tw + 2.0f,
+				std::max(0.0f, box.y + box.height - (box.y + 48.0f)));
 			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
 			list.set_clip_rect(world_rect_to_clip(clip_box, list.camera(), list.viewport()));
 			draw_ui_text(list, small_font, rules, labrador::Vector2F(tx, box.y + 46.0f),
@@ -1968,9 +1967,9 @@ void SpireState::draw_card_reward_overlay(labrador::DrawList& list,
 		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const labrador::RectangleF target =
 			(this->overlay_focus_ < n)
-				? labrador::RectangleF(24.0f, 116.0f + my +
-												  static_cast<float>(this->overlay_focus_) * 88.0f,
-									   240.0f, 80.0f)
+				? labrador::RectangleF(
+					  24.0f, 116.0f + my + static_cast<float>(this->overlay_focus_) * 88.0f, 240.0f,
+					  80.0f)
 				: skip_rect;
 		draw_focus_ring(list, target, pal, pulse);
 	}
@@ -2000,8 +1999,7 @@ void SpireState::draw_relic_reward_overlay(labrador::DrawList& list,
 	{
 		const std::string& rid = this->run_.reward_relic_choices[i];
 		const world::SpireRelicDef* rel = world::find_spire_relic(pool, rid);
-		const labrador::Colour rcol =
-			rel != nullptr ? rarity_colour(rel->rarity, pal) : pal.accent;
+		const labrador::Colour rcol = rel != nullptr ? rarity_colour(rel->rarity, pal) : pal.accent;
 		const labrador::RectangleF box(24.0f, 116.0f + my + static_cast<float>(i) * 88.0f, 240.0f,
 									   80.0f);
 		draw_panel(list, box, rcol, pal.panel_alt, 1.5f);
@@ -2014,8 +2012,9 @@ void SpireState::draw_relic_reward_overlay(labrador::DrawList& list,
 						 labrador::Vector2F(box.x + 178.0f, box.y + 10.0f), rcol);
 			const std::string wrapped =
 				wrap_utf8_text(resources, small_font, rel->description, 220.0f, cam_scale);
-			const labrador::RectangleF clip_box(box.x + 8.0f, box.y + 26.0f, 224.0f,
-												std::max(0.0f, box.y + box.height - (box.y + 30.0f)));
+			const labrador::RectangleF clip_box(
+				box.x + 8.0f, box.y + 26.0f, 224.0f,
+				std::max(0.0f, box.y + box.height - (box.y + 30.0f)));
 			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
 			list.set_clip_rect(world_rect_to_clip(clip_box, list.camera(), list.viewport()));
 			draw_ui_text(list, small_font, wrapped,
@@ -2038,9 +2037,9 @@ void SpireState::draw_relic_reward_overlay(labrador::DrawList& list,
 		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
 		const labrador::RectangleF target =
 			(this->overlay_focus_ < n)
-				? labrador::RectangleF(24.0f, 116.0f + my +
-												  static_cast<float>(this->overlay_focus_) * 88.0f,
-									   240.0f, 80.0f)
+				? labrador::RectangleF(
+					  24.0f, 116.0f + my + static_cast<float>(this->overlay_focus_) * 88.0f, 240.0f,
+					  80.0f)
 				: skip_rect;
 		draw_focus_ring(list, target, pal, pulse);
 	}
@@ -2160,10 +2159,10 @@ void SpireState::draw_relic_inspect_overlay(labrador::DrawList& list,
 	const labrador::RectangleF panel = offset_rect_y(modal_panel_rect, my);
 	const labrador::Colour rcol = rel != nullptr ? rarity_colour(rel->rarity, pal) : pal.accent;
 	draw_panel(list, panel, rcol, pal.panel, 2.0f);
-	draw_centered_text(list, resources, title_font,
-					   labrador::RectangleF(panel.x + 10.0f, panel.y + 20.0f, panel.width - 20.0f,
-											24.0f),
-					   rel != nullptr ? rel->name : this->inspect_relic_id_, rcol);
+	draw_centered_text(
+		list, resources, title_font,
+		labrador::RectangleF(panel.x + 10.0f, panel.y + 20.0f, panel.width - 20.0f, 24.0f),
+		rel != nullptr ? rel->name : this->inspect_relic_id_, rcol);
 	if (rel != nullptr)
 	{
 		draw_centered_text(list, resources, small_font,
@@ -2175,8 +2174,8 @@ void SpireState::draw_relic_inspect_overlay(labrador::DrawList& list,
 											 170.0f);
 		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
 		list.set_clip_rect(world_rect_to_clip(desc_clip, list.camera(), list.viewport()));
-		draw_ui_text(list, mono_font, wrapped,
-					 labrador::Vector2F(panel.x + 18.0f, panel.y + 84.0f), pal.text);
+		draw_ui_text(list, mono_font, wrapped, labrador::Vector2F(panel.x + 18.0f, panel.y + 84.0f),
+					 pal.text);
 		if (prev_clip.has_value())
 		{
 			list.set_clip_rect(*prev_clip);
@@ -2251,8 +2250,7 @@ void SpireState::draw_run_finished_overlay(labrador::DrawList& list,
 	for (std::size_t i = 0; i < lines.size(); ++i)
 	{
 		draw_centered_text(list, resources, mono_font,
-						   labrador::RectangleF(panel.x + 12.0f,
-												sy + static_cast<float>(i) * 28.0f,
+						   labrador::RectangleF(panel.x + 12.0f, sy + static_cast<float>(i) * 28.0f,
 												panel.width - 24.0f, 22.0f),
 						   lines[i], pal.text);
 	}
@@ -2261,10 +2259,10 @@ void SpireState::draw_run_finished_overlay(labrador::DrawList& list,
 		const std::string ach =
 			std::to_string(this->last_unlock_summary_.newly_unlocked_ids.size()) +
 			" achievement(s) unlocked!";
-		draw_centered_text(list, resources, small_font,
-						   labrador::RectangleF(panel.x + 12.0f, panel.y + 224.0f,
-												panel.width - 24.0f, 20.0f),
-						   ach, pal.accent);
+		draw_centered_text(
+			list, resources, small_font,
+			labrador::RectangleF(panel.x + 12.0f, panel.y + 224.0f, panel.width - 24.0f, 20.0f),
+			ach, pal.accent);
 	}
 
 	const labrador::RectangleF new_btn(26.0f, 344.0f + my, 236.0f, 40.0f);

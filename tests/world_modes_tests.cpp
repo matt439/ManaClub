@@ -2385,9 +2385,9 @@ TEST_CASE("M13 world/spire DAG, encounters, relics, camp, merchant, and match ov
 	SUBCASE("SpireNodeKind string round-trips")
 	{
 		constexpr std::array<world::SpireNodeKind, 7> all_kinds = {
-			world::SpireNodeKind::battle,		world::SpireNodeKind::elite,
-			world::SpireNodeKind::rest_camp,	world::SpireNodeKind::relic_shrine,
-			world::SpireNodeKind::card_draft,	world::SpireNodeKind::merchant,
+			world::SpireNodeKind::battle,	  world::SpireNodeKind::elite,
+			world::SpireNodeKind::rest_camp,  world::SpireNodeKind::relic_shrine,
+			world::SpireNodeKind::card_draft, world::SpireNodeKind::merchant,
 			world::SpireNodeKind::boss,
 		};
 		for (const world::SpireNodeKind kind : all_kinds)
@@ -2578,8 +2578,12 @@ TEST_CASE("M13 world/narrative beat conditions, selection, and choice lookup")
 	intro.repeatable = false;
 	intro.condition.min_badges = 0;
 	intro.condition.max_badges = 2;
-	intro.steps.push_back({"Kai", "p_kai", "npc_kai", "Welcome!",
-						   {{"c_yes", "Accept", "Great!", "met_kai", 25, "q_first"}}, "warm"});
+	intro.steps.push_back({"Kai",
+						   "p_kai",
+						   "npc_kai",
+						   "Welcome!",
+						   {{"c_yes", "Accept", "Great!", "met_kai", 25, "q_first"}},
+						   "warm"});
 
 	world::BeatSheetDef spire_post;
 	spire_post.id = "beat_spire";
@@ -2754,8 +2758,7 @@ TEST_CASE("M13 world/limited signal-reading and lane-cutting draft bots")
 	}
 	for (std::size_t s = 0; s < world::limited_seat_count; ++s)
 	{
-		CHECK(run.seat_memories[s].picks_made ==
-			  world::draft_pack_count * world::draft_pack_size);
+		CHECK(run.seat_memories[s].picks_made == world::draft_pack_count * world::draft_pack_size);
 		float total_sig = 0.0f;
 		for (const float w : run.seat_memories[s].signal_weights)
 		{
@@ -2768,15 +2771,20 @@ TEST_CASE("M13 world/limited signal-reading and lane-cutting draft bots")
 
 TEST_CASE("M13 limited booster color fairness, bounded signals, and smooth signal fade")
 {
-	// 5 colors x 6 mono cards; pair boosters list blue 5x and green 3x (mirrors a skewed demo pack).
+	// 5 colors x 6 mono cards; pair boosters list blue 5x and green 3x (mirrors a skewed demo
+	// pack).
 	world::PackData pack = make_wave2_pack();
 	pack.boosters.clear();
 	using rules::ManaColor;
 	const std::vector<std::vector<ManaColor>> pairs = {
-		{ManaColor::white, ManaColor::red},	   {ManaColor::white, ManaColor::blue},
-		{ManaColor::black, ManaColor::green},  {ManaColor::blue, ManaColor::red},
-		{ManaColor::green, ManaColor::blue},   {ManaColor::black, ManaColor::red},
-		{ManaColor::black, ManaColor::blue},   {ManaColor::red, ManaColor::white, ManaColor::green},
+		{ManaColor::white, ManaColor::red},
+		{ManaColor::white, ManaColor::blue},
+		{ManaColor::black, ManaColor::green},
+		{ManaColor::blue, ManaColor::red},
+		{ManaColor::green, ManaColor::blue},
+		{ManaColor::black, ManaColor::red},
+		{ManaColor::black, ManaColor::blue},
+		{ManaColor::red, ManaColor::white, ManaColor::green},
 		{ManaColor::white, ManaColor::blue, ManaColor::black},
 	};
 	for (std::size_t i = 0; i < pairs.size(); ++i)

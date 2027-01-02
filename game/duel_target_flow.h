@@ -230,14 +230,12 @@ public:
 						  const std::vector<BoardSlotHit>& plr_slots,
 						  const std::vector<rules::Target>& legal, int player = 0);
 
-	static std::optional<rules::Target>
-	hit_test_legal_target(const labrador::Vector2F& pos, const DuelLayoutRects& layout,
-						  const std::vector<BoardSlotHit>& opp_slots,
-						  const std::vector<BoardSlotHit>& plr_slots,
-						  const std::vector<rules::Target>& legal, int player,
-						  const rules::MatchState& match, const rules::CardCatalog& catalog,
-						  std::span<const int> opp_ally_ids = {},
-						  std::span<const int> plr_ally_ids = {});
+	static std::optional<rules::Target> hit_test_legal_target(
+		const labrador::Vector2F& pos, const DuelLayoutRects& layout,
+		const std::vector<BoardSlotHit>& opp_slots, const std::vector<BoardSlotHit>& plr_slots,
+		const std::vector<rules::Target>& legal, int player, const rules::MatchState& match,
+		const rules::CardCatalog& catalog, std::span<const int> opp_ally_ids = {},
+		std::span<const int> plr_ally_ids = {});
 
 	static std::optional<int> hit_test_opponent_ally(const labrador::Vector2F& pos,
 													 const DuelLayoutRects& layout,

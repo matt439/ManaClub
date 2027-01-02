@@ -1249,7 +1249,6 @@ TEST_CASE("save v10 round-trips narrative, spire, locale, mood, and adaptive BGM
 	CHECK_FALSE(recovered.adaptive_bgm_enabled);
 }
 
-
 TEST_CASE("save_campaign_save refuses to write through a symlinked .bak and stays atomic")
 {
 	const std::string temp_id = make_unique_test_pack_id("sbaklink");
@@ -1258,7 +1257,8 @@ TEST_CASE("save_campaign_save refuses to write through a symlinked .bak and stay
 	world::PackData temp_pack = pack;
 	temp_pack.id = temp_id;
 
-	const std::filesystem::path primary_path = labrador::path_from_utf8(save_cleanup.primary_path());
+	const std::filesystem::path primary_path =
+		labrador::path_from_utf8(save_cleanup.primary_path());
 	const std::filesystem::path bak_path =
 		labrador::path_from_utf8(save_cleanup.primary_path() + ".bak");
 	const std::filesystem::path victim_path =

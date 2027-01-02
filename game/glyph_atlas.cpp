@@ -363,11 +363,11 @@ namespace
 		return opts;
 	}
 
-	std::optional<labrador::SpriteFontFile> bake_with_fallback(
-		std::span<const unsigned char> primary_bytes, std::string_view primary_label,
-		std::span<const unsigned char> fallback_bytes, std::string_view fallback_label,
-		const std::vector<char32_t>& requested, float pixel_height, int max_atlas_side,
-		std::string& out_error)
+	std::optional<labrador::SpriteFontFile>
+	bake_with_fallback(std::span<const unsigned char> primary_bytes, std::string_view primary_label,
+					   std::span<const unsigned char> fallback_bytes,
+					   std::string_view fallback_label, const std::vector<char32_t>& requested,
+					   float pixel_height, int max_atlas_side, std::string& out_error)
 	{
 		if (requested.empty())
 		{
@@ -380,8 +380,7 @@ namespace
 		{
 			try
 			{
-				const auto opts =
-					make_bake_options(requested, pixel_height, max_atlas_side, U'?');
+				const auto opts = make_bake_options(requested, pixel_height, max_atlas_side, U'?');
 				primary_baked =
 					labrador::bake_truetype_font_bytes(primary_bytes, opts, primary_label);
 			}
@@ -833,8 +832,8 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 	if (const std::optional<std::uint32_t> dev_limit = renderer.texture_dimension_limit();
 		dev_limit.has_value())
 	{
-		const std::uint32_t clamped_u = std::min<std::uint32_t>(
-			*dev_limit, static_cast<std::uint32_t>(max_dynamic_atlas_side));
+		const std::uint32_t clamped_u =
+			std::min<std::uint32_t>(*dev_limit, static_cast<std::uint32_t>(max_dynamic_atlas_side));
 		max_atlas_side = std::max(min_dynamic_atlas_side, static_cast<int>(clamped_u));
 	}
 
@@ -886,9 +885,8 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 			}
 			if (const std::string* override_name = find_override_name(h); override_name != nullptr)
 			{
-				add_unique_target(*override_name,
-								  base_pixel_height *
-									  default_scale_for_family(static_cast<int>(f), t));
+				add_unique_target(*override_name, base_pixel_height * default_scale_for_family(
+																		  static_cast<int>(f), t));
 			}
 		}
 	}
@@ -965,11 +963,11 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 				++downgraded_slots;
 				if (first_error.empty())
 				{
-					first_error =
-						"Font slot '" + target.name +
-						"' overflowed max_atlas_side with " + std::to_string(requested.size()) +
-						" glyphs and fell back to " + std::to_string(baseline.size()) +
-						" baseline glyphs" + (bake_err.empty() ? "." : (": " + bake_err));
+					first_error = "Font slot '" + target.name +
+								  "' overflowed max_atlas_side with " +
+								  std::to_string(requested.size()) + " glyphs and fell back to " +
+								  std::to_string(baseline.size()) + " baseline glyphs" +
+								  (bake_err.empty() ? "." : (": " + bake_err));
 				}
 			}
 			else if (first_error.empty() && !bake_err.empty())
@@ -982,9 +980,8 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 		{
 			if (first_error.empty())
 			{
-				first_error = bake_err.empty()
-								  ? ("Failed to bake font slot '" + target.name + "'.")
-								  : std::move(bake_err);
+				first_error = bake_err.empty() ? ("Failed to bake font slot '" + target.name + "'.")
+											   : std::move(bake_err);
 			}
 			continue;
 		}

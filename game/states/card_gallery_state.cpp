@@ -769,10 +769,9 @@ void CardGalleryState::update_cached_card_text()
 	{
 		this->showing_back_face_ = false;
 	}
-	const rules::CardDef display_card =
-		(this->showing_back_face_ && is_gallery_multi_face(card))
-			? rules::make_face_card_def(card, *card.back_face)
-			: card;
+	const rules::CardDef display_card = (this->showing_back_face_ && is_gallery_multi_face(card))
+											? rules::make_face_card_def(card, *card.back_face)
+											: card;
 
 	const labrador::RenderResources* resources = this->session_->app->render_resources();
 	this->wrapped_rules_ =
@@ -1951,11 +1950,10 @@ void CardGalleryState::draw(labrador::Renderer& renderer) const
 		const GalleryRuntimeState* rt = find_runtime_state(this);
 		const float inspector_scroll = (rt != nullptr) ? rt->inspector_scroll : 0.0f;
 		draw_card_inspector_overlay(
-			list, resources, title_font, mono_font, small_font, card, nullptr,
-			this->wrapped_rules_, this->wrapped_flavor_, palette, false,
-			"Tap card sides to browse", &this->session_->assets, {}, nullptr, nullptr, {},
-			this->view_height_, inspector_scroll, true, foiled, this->focus_pulse_, reduce_motion,
-			this->foil_tilt_, showing_back);
+			list, resources, title_font, mono_font, small_font, card, nullptr, this->wrapped_rules_,
+			this->wrapped_flavor_, palette, false, "Tap card sides to browse",
+			&this->session_->assets, {}, nullptr, nullptr, {}, this->view_height_, inspector_scroll,
+			true, foiled, this->focus_pulse_, reduce_motion, this->foil_tilt_, showing_back);
 
 		// Prominent owned status badge pill + quick CRAFT / SALVAGE bar.
 		if (this->current_is_land_)

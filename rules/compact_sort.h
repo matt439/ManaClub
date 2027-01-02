@@ -80,11 +80,10 @@ void compact_stable_sort(It first, It last, Less&& less)
 	{
 		using FnPtr = std::decay_t<Less>;
 		FnPtr fn_ptr = &less;
-		compact_stable_sort_raw(static_cast<void*>(std::to_address(first)),
-								static_cast<std::size_t>(diff), sizeof(Value),
-								&compact_sort_detail::less_erased<Value, FnPtr>,
-								&compact_sort_detail::swap_erased<Value>,
-								static_cast<const void*>(&fn_ptr));
+		compact_stable_sort_raw(
+			static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff),
+			sizeof(Value), &compact_sort_detail::less_erased<Value, FnPtr>,
+			&compact_sort_detail::swap_erased<Value>, static_cast<const void*>(&fn_ptr));
 	}
 	else
 	{

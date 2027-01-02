@@ -114,9 +114,9 @@ void DuelFeedbackObserver::record_known_allies(const rules::MatchState& match,
 			const rules::CardDef def = rules::effective_card_def(perm, *catalog);
 			is_ally = (def.type == rules::CardType::ally);
 		}
-		if (is_ally && std::find(this->known_ally_perm_ids_.begin(),
-								 this->known_ally_perm_ids_.end(),
-								 perm.instance_id) == this->known_ally_perm_ids_.end())
+		if (is_ally &&
+			std::find(this->known_ally_perm_ids_.begin(), this->known_ally_perm_ids_.end(),
+					  perm.instance_id) == this->known_ally_perm_ids_.end())
 		{
 			this->known_ally_perm_ids_.push_back(perm.instance_id);
 		}
@@ -179,10 +179,9 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 		{
 			return false;
 		}
-		const auto snap = std::find_if(this->ally_loyalty_snapshots_.begin(),
-									   this->ally_loyalty_snapshots_.end(),
-									   [&e](const std::pair<int, int>& entry)
-									   { return entry.first == e.perm_id; });
+		const auto snap = std::find_if(
+			this->ally_loyalty_snapshots_.begin(), this->ally_loyalty_snapshots_.end(),
+			[&e](const std::pair<int, int>& entry) { return entry.first == e.perm_id; });
 		if (snap == this->ally_loyalty_snapshots_.end())
 		{
 			// Entered this tick (no baseline): every counter change on a fresh ally counts.
@@ -264,8 +263,8 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			}
 			break;
 		case rules::MatchEventKind::zone_changed:
-			if (catalog != nullptr && ev.to_zone == rules::MatchZone::battlefield && ev.perm_id > 0 &&
-				!ev.card_id.empty())
+			if (catalog != nullptr && ev.to_zone == rules::MatchZone::battlefield &&
+				ev.perm_id > 0 && !ev.card_id.empty())
 			{
 				const rules::CardDef* entered_def = catalog->find(ev.card_id);
 				if (entered_def != nullptr && entered_def->type == rules::CardType::ally)

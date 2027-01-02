@@ -313,9 +313,10 @@ std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 
 	const labrador::JsonValue clubs_node = root.array("clubs");
 	constexpr std::array<std::string_view, 16> club_allowed = {
-		"id",		 "name",	 "badge_name", "required_badges", "is_champion", "badge_art",
-		"modifier",	 "modifiers", "master_modifier", "master_modifiers", "room", "props",
-		"room_bgm",	 "duel_bgm", "mood_id",	   "npcs",
+		"id",		 "name",	 "badge_name", "required_badges", "is_champion",
+		"badge_art", "modifier", "modifiers",  "master_modifier", "master_modifiers",
+		"room",		 "props",	 "room_bgm",   "duel_bgm",		  "mood_id",
+		"npcs",
 	};
 	constexpr std::array<std::string_view, 26> npc_allowed = {
 		"id",

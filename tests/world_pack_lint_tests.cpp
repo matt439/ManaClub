@@ -2048,15 +2048,14 @@ TEST_CASE("M13: lint_pack and validate_pack cover moods, club mood_id, spire_bgm
 	}
 }
 
-
 namespace
 {
 bool has_pack_diag(const std::vector<world::PackDiagnostic>& diags,
 				   world::PackDiagnosticSeverity severity, std::string_view needle)
 {
-	return std::any_of(diags.begin(), diags.end(),
-					   [&](const world::PackDiagnostic& d)
-					   { return d.severity == severity && d.message.find(needle) != std::string::npos; });
+	return std::any_of(
+		diags.begin(), diags.end(), [&](const world::PackDiagnostic& d)
+		{ return d.severity == severity && d.message.find(needle) != std::string::npos; });
 }
 
 bool has_pack_error(const std::vector<world::PackDiagnostic>& diags, std::string_view needle)
@@ -2357,7 +2356,8 @@ TEST_CASE("quest cycle detection includes choices[*].next_quest_id edges")
 		pack.quests = {qa, qb};
 		CHECK_THROWS_WITH_AS(world::validate_pack(pack), doctest::Contains("dependency cycle"),
 							 std::runtime_error);
-		CHECK(has_pack_error(world::lint_pack(pack), "choices[0].next_quest_id forms a dependency cycle"));
+		CHECK(has_pack_error(world::lint_pack(pack),
+							 "choices[0].next_quest_id forms a dependency cycle"));
 	}
 
 	SUBCASE("next_quest_id self edge is rejected")
@@ -2620,7 +2620,8 @@ TEST_CASE("beats.json validation covers story flags, portraits, choice labels, a
 		CHECK(has_pack_warning(diags, "npc_names references unknown npc 'ghost_npc'"));
 		CHECK(has_pack_warning(diags, "npc_greetings references unknown npc 'ghost_greet'"));
 		CHECK(has_pack_warning(diags, "quest_titles references unknown quest 'ghost_quest'"));
-		CHECK(has_pack_warning(diags, "quest_descriptions references unknown quest 'ghost_quest_d'"));
+		CHECK(
+			has_pack_warning(diags, "quest_descriptions references unknown quest 'ghost_quest_d'"));
 		CHECK(has_pack_warning(diags, "beat_lines references unknown beat 'ghost_beat.step0'"));
 		CHECK(has_pack_warning(diags, "ui_strings entry 'common.ok' has an empty translation"));
 		CHECK_FALSE(has_pack_warning(diags, "unknown card 'imp'"));

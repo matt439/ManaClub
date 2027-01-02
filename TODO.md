@@ -140,8 +140,8 @@ Detailed plan: [docs/milestone-8-plan.md](docs/milestone-8-plan.md).
 
 ## Milestone 11B — P2 Tracks D+E: Tooling, Onboarding, ZIP Import, Build Hygiene & Golden Tests (done)
 
-All 6 ManaClub-native P2 Tracks D+E items completed (18/18 ManaClub-native P2
-items across Milestones 11A+11B):
+All 6 ManaClub-native P2 Tracks D+E items and upstream Labrador P2 item `(4,0)`
+are complete (19/19 P2 items across Milestones 11A+11B):
 
 - [x] Wave 1 — `ManaClubBalanceTool` `--mode limited` (Draft/Sealed pods), `--modifiers` matrix, and `--mode puzzles` automated solver CI gate (exit code `2` on unsolved puzzles)
 - [x] Wave 1 — Optional declarative `tutorial.json` schema (`seed`, `tutor_npc`, `player`, `opponent`, closed `hints` predicates `<= 46` chars, validation & soft-lint rules, `content/packs/demo/tutorial.json` with 14 hints)
@@ -150,10 +150,8 @@ items across Milestones 11A+11B):
 - [x] Wave 3 — Build hygiene & layer include-wall enforcement (`cmake/check_layer_includes.cmake` / `manaclub_check_layer_includes` / `ManaClubLayerIncludeWall`, layered `MANACLUB_ENABLE_PCH`, `MANACLUB_USE_CCACHE`, `MANACLUB_ENABLE_CLANG_TIDY`, `.clang-format` / `.clang-tidy`, deterministic `SOURCE_DATE_EPOCH` & prefix maps / `/Brepro`)
 - [x] Wave 3 — D3D11/WebGL2 golden regression harness (`game/golden_capture.*`, `--golden-check`/`--golden-update`/`--golden-dir`/`--golden-report`, `ManaClubGoldenTests`, 6 frames in `tests/golden/manifest.json`, and `web_e2e_smoke.mjs --golden`)
 - [x] Wave 4 — Sync all 7 core docs (`docs/pack-schema.md`, `docs/pack-quickstart.md`, `docs/architecture.md`, `docs/deployment.md`, `README.md`, `TODO.md`, `AGENTS.md`)
+- [x] Upstream Labrador P2 item `(4,0)` — bumped `external/labrador` submodule to `8ec05a67` (crash-durable OS-flushed `write_json_file()` with `FlushFileBuffers`/`F_FULLFSYNC`/`fsync` and write-through rename, plus `-Wshadow` / `-Wshadow=local` parity in `labrador_strict_warnings`) and removed ManaClub's redundant `-Wshadow` workaround in `CMakeLists.txt`
 
 ## Next Up
 
-- [ ] **Upstream Labrador P2 item `(4,0)`:** upstream Labrador seams remain tracked externally in Labrador (never modify `external/labrador` inside this repo), including:
-  - `external/labrador/engine/assets/json_writer.cpp`: call OS `fsync()` / `FlushFileBuffers()` before `rename()` in `write_json_file()` for crash-durable atomic saves.
-  - `external/labrador/cmake/settings.cmake`: add `-Wshadow` to `labrador_strict_warnings` on Clang/GCC (and evaluate MSVC shadowing warnings) once upstream sources are clean.
 - [ ] Execute the real-device iOS Safari + Android Chrome QA checklist in [docs/deployment.md](docs/deployment.md)

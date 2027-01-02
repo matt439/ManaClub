@@ -156,8 +156,9 @@ endif()
 add_subdirectory(external/labrador)
 include("${CMAKE_CURRENT_SOURCE_DIR}/external/labrador/cmake/add_game.cmake")
 
-# Deterministic build and cross-toolchain warning parity flags scoped
-# strictly to ManaClub targets (leaving external/labrador untouched).
+# Deterministic build flags, MSVC enum-switch parity (/we4062), and Emscripten
+# Release size optimization scoped to ManaClub targets (leaving external/labrador
+# untouched; -Wshadow / -Wshadow=local parity is provided by labrador_strict_warnings).
 include(CheckCXXCompilerFlag)
 include(CMakePushCheckState)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" OR EMSCRIPTEN)
@@ -167,11 +168,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" OR EMSCRIPTEN)
     cmake_pop_check_state()
     if(MANACLUB_HAS_FILE_PREFIX_MAP)
         add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
-    endif()
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        add_compile_options(-Wshadow=local)
-    else()
-        add_compile_options(-Wshadow)
     endif()
     if(EMSCRIPTEN)
         # Compile all ManaClub targets with -Oz in Release builds to stay within

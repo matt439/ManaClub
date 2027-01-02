@@ -74,6 +74,7 @@ struct PendingSpireResult
 	bool won = false;
 	bool is_draw = false;
 	int ending_player_hp = 0;
+	bool persisted = false;
 };
 
 class DuelState final : public labrador::State
@@ -515,6 +516,7 @@ private:
 	void close_top_modal();
 	ChoiceOverlayKind active_choice_overlay() const noexcept;
 	bool is_bracket_or_limited_mode() const noexcept;
+	bool is_menu_restart_disabled() const noexcept;
 	bool is_rival_arc_duel() const noexcept;
 	bool is_result_rematch_disabled() const noexcept;
 	std::optional<std::size_t> next_pack_puzzle_index() const noexcept;
@@ -612,6 +614,7 @@ private:
 	bool handle_adv_exile_overlay_tap(const labrador::Vector2F& pos);
 	void reset_alt_cast_for_hand(std::optional<std::size_t> hand_idx) noexcept;
 	bool has_alt_cast_options_for_selected() const noexcept;
+	bool has_active_v5_targeting() const noexcept;
 	bool try_cast_with_alt_options(std::size_t hand_index);
 	void draw_v5_overlays(labrador::DrawList& list, const labrador::RenderResources& resources,
 						  labrador::FontHandle mono_font, labrador::FontHandle small_font,
@@ -657,9 +660,11 @@ private:
 	bool initial_with_mulligan_ = true;
 	rules::MatchRulesConfig initial_match_config_{};
 	std::string saved_replay_id_;
+	bool command_log_overflowed_ = false;
 	bool inspector_show_back_face_ = false;
 	std::vector<rules::AttackerTarget> pending_attacker_ally_targets_;
 	int loyalty_picker_perm_id_ = -1;
+	std::size_t loyalty_picker_page_ = 0;
 	int pending_loyalty_perm_id_ = -1;
 	std::size_t pending_loyalty_ability_idx_ = 0;
 	bool alt_cast_kicked_ = false;
@@ -673,6 +678,7 @@ private:
 	bool pending_adv_exile_target_active_ = false;
 	std::size_t pending_adv_exile_idx_ = 0;
 	bool adv_exile_picker_open_ = false;
+	std::size_t adv_exile_picker_page_ = 0;
 	bool pending_escape_target_active_ = false;
 	std::size_t pending_escape_gy_idx_ = 0;
 	rules::CastOptions pending_escape_opts_{};

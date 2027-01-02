@@ -45,6 +45,7 @@ private:
 	void claim_all();
 	void reroll_slot(std::size_t slot_index);
 	void inspect_mission_slot(std::size_t visible_index);
+	void apply_mission_choice(std::size_t visible_index, std::size_t choice_index);
 	std::string describe_bounty_slot(std::size_t slot_index) const;
 	std::string describe_mission_slot(std::size_t visible_index) const;
 	void announce_focus() const;

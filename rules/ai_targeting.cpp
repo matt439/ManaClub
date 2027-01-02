@@ -131,6 +131,7 @@ namespace
 				case EffectKind::fetch_basic_land:
 				case EffectKind::prevent_combat_damage:
 				case EffectKind::add_charge_counters:
+				case EffectKind::transform_permanent:
 					break;
 				}
 			}
@@ -878,6 +879,8 @@ namespace
 			return std::max(1, eff.amount) * 7;
 		case EffectKind::add_charge_counters:
 			return std::max(1, eff.amount) * 6;
+		case EffectKind::transform_permanent:
+			return 12;
 		}
 		return 0;
 	}
@@ -2748,6 +2751,10 @@ namespace internal
 			}
 			break;
 		}
+		case EffectKind::transform_permanent:
+			primary_ok = true;
+			primary_score = 12;
+			break;
 		}
 
 		if (!primary_ok && (effect_requires_target(primary_eff) || !has_extra_effects))
@@ -3618,6 +3625,7 @@ namespace internal
 		case EffectKind::drain_life:
 		case EffectKind::fetch_basic_land:
 		case EffectKind::prevent_combat_damage:
+		case EffectKind::transform_permanent:
 			break;
 		}
 

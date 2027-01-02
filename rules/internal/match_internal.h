@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -43,6 +44,7 @@ enum class LeaveReason : std::uint8_t
 	sba_toughness,
 	sba_saga,
 	sba_aura,
+	sba_loyalty,
 };
 
 struct EnterBattlefieldOptions
@@ -56,6 +58,8 @@ struct EnterBattlefieldOptions
 	bool is_saga_entry = false;
 	bool count_summon = false;
 	bool emit_triggers = true;
+	int bonus_plus_counters = 0;
+	bool transformed = false;
 };
 
 struct DamageResult
@@ -131,6 +135,7 @@ struct SnapshotEntry
 	bool is_land = false;
 	bool is_equipment = false;
 	bool is_aura = false;
+	bool is_ally = false;
 	ManaColorFlags protection_colors{};
 };
 
@@ -142,6 +147,7 @@ struct BattlefieldSnapshot
 
 	std::array<SnapshotEntry, inline_capacity> inline_entries{};
 	std::vector<SnapshotEntry> overflow_entries{};
+	std::vector<std::unique_ptr<CardDef>> transformed_defs{};
 	std::size_t entry_count = 0;
 
 	static BattlefieldSnapshot build(const MatchState& state, const CardCatalog& catalog)
@@ -293,6 +299,8 @@ bool is_in_priority_window(const MatchState& state) noexcept;
 void try_finish_mulligan(MatchState& state) noexcept;
 
 // match_queries.cpp
+const CardDef* resolve_permanent_def(const Permanent& perm, const CardCatalog& catalog,
+									 std::optional<CardDef>& transformed_buf);
 bool is_valid_phase(Phase phase) noexcept;
 bool is_valid_auto_pass_mode(AutoPassMode mode) noexcept;
 bool set_phase_stop_impl(MatchState& state, int player, Phase phase, bool own_turn, bool enabled);
@@ -355,6 +363,17 @@ std::optional<std::vector<PlannedLandTap>> plan_auto_tap_detailed(const MatchSta
 																  const CardCatalog& catalog,
 																  int player, const ManaCost& cost,
 																  int exclude_land_id = 0);
+struct ConvokePlan
+{
+	std::vector<PlannedLandTap> lands{};
+	std::vector<int> convoked_perm_ids{};
+	std::array<int, mana_color_count> convoke_colored_paid{};
+	int convoke_generic_paid = 0;
+};
+std::optional<ConvokePlan>
+plan_auto_tap_with_convoke(const MatchState& state, const CardCatalog& catalog, int player,
+						   const ManaCost& cost, std::span<const int> convoke_perm_ids,
+						   int exclude_land_id = 0);
 ManaCost effective_cast_cost_with_base(const MatchState& state, const CardCatalog& catalog,
 									   int player, const ManaCost& base_cost, const Target& target,
 									   const Target& secondary_target, int chosen_x,
@@ -558,9 +577,9 @@ EffectSequenceResult resolve_effect_sequence(MatchState& state, const CardCatalo
 
 // match_stack.cpp
 void move_spell_to_post_stack_zone(MatchState& state, const CardCatalog& catalog,
-								   const StackItem& item);
+								   const StackItem& item, bool resolved_adventure = false);
 void move_spell_to_post_stack_zone_move(MatchState& state, const CardCatalog& catalog,
-										StackItem& item);
+										StackItem& item, bool resolved_adventure = false);
 void resolve_top_stack_item(MatchState& state, const CardCatalog& catalog);
 void advance_active_player_sagas(MatchState& state, const CardCatalog& catalog);
 void finish_cleanup_and_start_next_turn(MatchState& state, const CardCatalog& catalog);
@@ -668,6 +687,7 @@ struct CombatPreviewScratch
 		this->shield_absorbed_ids.clear();
 		this->player_hits.clear();
 		this->rebuilt_snap.overflow_entries.clear();
+		this->rebuilt_snap.transformed_defs.clear();
 		this->rebuilt_snap.entry_count = 0;
 	}
 };

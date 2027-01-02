@@ -495,6 +495,8 @@ namespace internal
 			return std::max(1, eff.amount) * 7;
 		case EffectKind::add_charge_counters:
 			return std::max(1, eff.amount) * 6;
+		case EffectKind::transform_permanent:
+			return 12;
 		}
 		return 0;
 	}

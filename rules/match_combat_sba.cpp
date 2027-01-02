@@ -123,6 +123,8 @@ namespace internal
 			std::string card_id;
 			int amount = 0;
 			bool lifelink = false;
+			int target_ally_id = 0;
+			const CardDef* source_def = nullptr;
 		};
 
 		std::vector<SourceDamage> perm_damage;
@@ -258,8 +260,10 @@ namespace internal
 				},
 				[&](int hit_amount, bool /*trample*/)
 				{
-					player_hits.push_back(AttackerPlayerHit{
-						atk->instance_id, atk->controller, atk->card_id, hit_amount, has_lifelink});
+					const int target_ally_id = attacker_target_ally(state.combat, atk->instance_id);
+					player_hits.push_back(AttackerPlayerHit{atk->instance_id, atk->controller,
+															atk->card_id, hit_amount, has_lifelink,
+															target_ally_id, atk_entry->def});
 				});
 		}
 
@@ -416,6 +420,21 @@ namespace internal
 		int total_defender_damage = 0;
 		for (const AttackerPlayerHit& hit : player_hits)
 		{
+			if (hit.target_ally_id != 0)
+			{
+				const SnapshotEntry* ally_entry = snap.find(hit.target_ally_id);
+				if (ally_entry != nullptr && ally_entry->is_ally)
+				{
+					const DamageResult res = apply_damage_to_permanent(
+						state, catalog, hit.target_ally_id, hit.controller, hit.amount,
+						hit.source_def, false, true);
+					if (res.dealt > 0 && hit.lifelink)
+					{
+						record_lifelink_gain(hit.controller, hit.attacker_id, res.dealt);
+					}
+				}
+				continue;
+			}
 			const DamageResult res =
 				apply_damage_to_player(state, defender, hit.controller, hit.amount, true);
 			if (res.dealt > 0)
@@ -1066,6 +1085,21 @@ namespace internal
 					},
 					[&](int hit_amount, bool trample)
 					{
+						const int ally_id = attacker_target_ally(state.combat, group.attacker_id);
+						if (ally_id != 0)
+						{
+							const SnapshotEntry* ally_entry = active_snap->find(ally_id);
+							if (ally_entry != nullptr && ally_entry->is_ally && has_ll)
+							{
+								const bool prot = source_matches_protection(
+									ally_entry->protection_colors, atk_meta ? atk_meta->def : nullptr);
+								if (!prot)
+								{
+									preview.attacker_lifelink_gain += hit_amount;
+								}
+							}
+							return;
+						}
 						player_hits.push_back(
 							PreviewPlayerHit{group.result_index, hit_amount, trample, has_ll});
 					});
@@ -1224,8 +1258,27 @@ std::vector<CombatOutcomePreview> preview_combat_outcomes(const MatchState& stat
 	return results;
 }
 
+int attacker_target_ally(const CombatState& combat, int attacker_id) noexcept
+{
+	for (const AttackerTarget& t : combat.attacker_ally_targets)
+	{
+		if (t.attacker_id == attacker_id)
+		{
+			return t.ally_perm_id;
+		}
+	}
+	return 0;
+}
+
 bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player,
 					   std::span<const int> attacker_ids)
+{
+	return declare_attackers(state, catalog, player, attacker_ids, {});
+}
+
+bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player,
+					   std::span<const int> attacker_ids,
+					   std::span<const AttackerTarget> ally_targets)
 {
 	validate_player_index(player);
 	if (!needs_attacker_declaration(state) || player != state.active_player)
@@ -1250,6 +1303,33 @@ bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player
 		seen.push_back(id);
 	}
 
+	const int defender = 1 - player;
+	std::vector<AttackerTarget> validated_targets;
+	validated_targets.reserve(ally_targets.size());
+	for (const AttackerTarget& target : ally_targets)
+	{
+		if (!contains_id(seen, target.attacker_id))
+		{
+			return false;
+		}
+		for (const AttackerTarget& prev : validated_targets)
+		{
+			if (prev.attacker_id == target.attacker_id)
+			{
+				return false;
+			}
+		}
+		if (target.ally_perm_id != 0)
+		{
+			const SnapshotEntry* ally = snap.find(target.ally_perm_id);
+			if (ally == nullptr || !ally->is_ally || ally->perm->controller != defender)
+			{
+				return false;
+			}
+			validated_targets.push_back(target);
+		}
+	}
+
 	const int pre_turn = state.turn_number;
 	const Phase pre_phase = state.phase;
 	clear_all_undo_state(state);
@@ -1267,6 +1347,7 @@ bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player
 	}
 
 	state.combat.attackers = std::move(seen);
+	state.combat.attacker_ally_targets = std::move(validated_targets);
 	state.combat.attackers_declared = true;
 	state.consecutive_passes = 0;
 	state.priority_player = state.active_player;
@@ -1298,6 +1379,7 @@ bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player
 	cmd.kind = CommandKind::declare_attackers;
 	cmd.player = player;
 	cmd.attacker_ids = {attacker_ids.begin(), attacker_ids.end()};
+	cmd.attacker_ally_targets = state.combat.attacker_ally_targets;
 	record_command(state, std::move(cmd));
 	return true;
 }
@@ -1615,6 +1697,7 @@ namespace internal
 			{
 				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				std::vector<int> dead_ids;
+				std::vector<int> dead_ally_ids;
 				std::vector<int> shield_save_ids;
 				std::vector<int> sacrifice_saga_ids;
 				std::vector<int> detach_equip_ids;
@@ -1624,7 +1707,19 @@ namespace internal
 				{
 					const Permanent& perm = state.battlefield[i - 1];
 					const SnapshotEntry* entry = snap.find(perm.instance_id);
-					if (entry == nullptr || !entry->is_creature)
+					if (entry == nullptr)
+					{
+						continue;
+					}
+					if (entry->is_ally)
+					{
+						if (perm.loyalty_counters <= 0)
+						{
+							dead_ally_ids.push_back(perm.instance_id);
+						}
+						continue;
+					}
+					if (!entry->is_creature)
 					{
 						continue;
 					}
@@ -1730,6 +1825,17 @@ namespace internal
 					if (remove_permanent_from_battlefield(state, catalog, did,
 														  LeaveReason::sba_toughness, out_triggers,
 														  "dies", &sweep_watchers, &exile_snapshot))
+					{
+						changed = true;
+						any_changed = true;
+					}
+				}
+				for (const int aid : dead_ally_ids)
+				{
+					if (remove_permanent_from_battlefield(state, catalog, aid,
+														  LeaveReason::sba_loyalty, out_triggers,
+														  "loyalty depleted", nullptr,
+														  &exile_snapshot))
 					{
 						changed = true;
 						any_changed = true;

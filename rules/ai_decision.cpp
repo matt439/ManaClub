@@ -322,8 +322,19 @@ namespace
 			gy_cands.erase(gy_cands.begin(), gy_cands.begin() + static_cast<std::ptrdiff_t>(req));
 		}
 
-		ManaCost base_cost = is_flashback ? *base_def.flashback_cost
-										  : (is_escape ? *base_def.escape_cost : face_def.cost);
+		if (is_flashback && !base_def.flashback_cost.has_value())
+		{
+			return false;
+		}
+		if (is_escape && !base_def.escape_cost.has_value())
+		{
+			return false;
+		}
+		ManaCost base_cost = (is_flashback && base_def.flashback_cost.has_value())
+								 ? *base_def.flashback_cost
+								 : ((is_escape && base_def.escape_cost.has_value())
+										? *base_def.escape_cost
+										: face_def.cost);
 		if (opts.kicked && base_def.kicker_cost.has_value())
 		{
 			base_cost = add_mana_costs(base_cost, *base_def.kicker_cost);
@@ -355,39 +366,8 @@ namespace
 					}
 				}
 			}
-			if (base_def.has_convoke)
-			{
-				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
-				std::vector<int> sick_ids;
-				for (const SnapshotEntry& e : snap.entries())
-				{
-					if (e.perm->controller != player || e.perm->tapped || !e.is_creature)
-					{
-						continue;
-					}
-					if (e.perm->instance_id == opts.additional_cost_perm_id)
-					{
-						continue;
-					}
-					if (e.perm->summoning_sick && !e.keywords.has(Keyword::haste))
-					{
-						sick_ids.push_back(e.perm->instance_id);
-					}
-				}
-				const ManaCost after_delve = [&]()
-				{
-					ManaCost mc = total_cost;
-					mc.generic = std::max(
-						0, mc.generic - static_cast<int>(opts.delve_exile_indices.size()));
-					return mc;
-				}();
-				if (!sick_ids.empty() &&
-					plan_auto_tap_with_convoke(state, catalog, player, after_delve, sick_ids)
-						.has_value())
-				{
-					opts.convoke_perm_ids = std::move(sick_ids);
-				}
-			}
+			// Already affordable with lands (and optional delve): leave
+			// creatures untapped instead of needlessly convoking them.
 			return true;
 		}
 
@@ -3553,6 +3533,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				{
 					while (job.sub_cursor < def->modal_options.size())
 					{
+						if (sims_this_tick >= budget)
+						{
+							return false;
+						}
 						const std::size_t m = job.sub_cursor++;
 						const ModalOption& mo = def->modal_options[m];
 						const auto& eff_list = mo.effects;
@@ -3622,6 +3606,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				}
 				else
 				{
+					if (sims_this_tick >= budget)
+					{
+						return false;
+					}
 					const auto& eff_list = def->effects;
 					int sims_used = 0;
 					bool is_instant_sim = false;
@@ -3744,6 +3732,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				{
 					while (job.sub_cursor < base_def->modal_options.size())
 					{
+						if (sims_this_tick >= budget)
+						{
+							return false;
+						}
 						const std::size_t m = job.sub_cursor++;
 						const ModalOption& mo = base_def->modal_options[m];
 						const auto& eff_list = mo.effects;
@@ -3826,6 +3818,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				}
 				else
 				{
+					if (sims_this_tick >= budget)
+					{
+						return false;
+					}
 					const auto& eff_list = base_def->effects;
 					int sims_used = 0;
 					bool is_instant_sim = false;
@@ -4036,6 +4032,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						continue;
 					}
 
+					if (sims_this_tick >= budget)
+					{
+						return false;
+					}
 					int final_score = cand_score;
 					bool did_sim = false;
 					bool sim_rejected = false;
@@ -4130,6 +4130,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					{
 						continue;
 					}
+					if (sims_this_tick >= budget)
+					{
+						return false;
+					}
 					int final_score = cand_score;
 					bool did_sim = false;
 					bool sim_rejected = false;
@@ -4156,6 +4160,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						ab_dec.perm_id = perm.instance_id;
 						ab_dec.ability_index = lab_idx;
 						ab_dec.target = cand_target;
+						ab_dec.scry_put_on_bottom = true;
 						ab_dec.summary = "AI activates loyalty ability of " + def->name;
 						record_beam_candidate(job, ab_dec, final_score);
 						if (final_score > job.best_score)
@@ -4382,6 +4387,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					}
 					if (verify_post_ab)
 					{
+						if (sims_this_tick >= budget)
+						{
+							return false;
+						}
 						ensure_base_lands();
 						MatchState post_ab_state;
 						redact_match_for_player(state, ai_player, post_ab_state,
@@ -4430,7 +4439,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 								const bool passed = unlocked_hand_spell_passes_gates(
 									post_ab_state, catalog, ai_player, hi, *hdef, difficulty,
 									post_posture, post_base_score, reserved, true, job.sim_scratch,
-									inner_sims, std::max(1, budget - sims_this_tick), start_mode,
+									inner_sims, budget - sims_this_tick, start_mode,
 									next_mode, budget_hit, &active_profile);
 								total_inner_sims += inner_sims;
 								sims_this_tick += inner_sims;
@@ -4639,6 +4648,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						job.mode_cursor = 0;
 						continue;
 					}
+					if (sims_this_tick >= budget)
+					{
+						return false;
+					}
 					MatchState combo_state;
 					redact_match_for_player(state, ai_player, combo_state,
 											ai_redaction_seed(state, ai_player), &catalog);
@@ -4678,7 +4691,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					const bool passed = unlocked_hand_spell_passes_gates(
 						combo_state, catalog, ai_player, hi, *hdef, difficulty, combo_posture,
 						combo_base_score, combo_reserved, true, job.sim_scratch, combo_sims,
-						std::max(1, budget - sims_this_tick), job.mode_cursor, next_mode,
+						budget - sims_this_tick, job.mode_cursor, next_mode,
 						budget_hit, &active_profile);
 					if (combo_sims == 0)
 					{
@@ -4827,23 +4840,24 @@ bool apply_ai_decision(MatchState& state, const CardCatalog& catalog, int ai_pla
 		opts.additional_cost_perm_id = decision.additional_cost_perm_id;
 		opts.additional_cost_hand_index = decision.additional_cost_hand_index;
 		opts.kicked = decision.scry_put_on_bottom;
-		if (decision.perm_id == 2)
+		const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
+		if (decision.graveyard_index >= current.graveyard.size())
 		{
-			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
-			if (decision.graveyard_index >= current.graveyard.size())
-			{
-				return false;
-			}
-			const CardDef* base_def = catalog.find(current.graveyard[decision.graveyard_index]);
-			if (base_def == nullptr)
-			{
-				return false;
-			}
-			if (!populate_v5_cast_options(state, catalog, ai_player, *base_def, *base_def,
-										  decision.graveyard_index, false, true, false, opts))
-			{
-				return false;
-			}
+			return false;
+		}
+		const CardDef* base_def = catalog.find(current.graveyard[decision.graveyard_index]);
+		if (base_def == nullptr)
+		{
+			return false;
+		}
+		const bool is_escape = (decision.perm_id == 2);
+		if (!populate_v5_cast_options(state, catalog, ai_player, *base_def, *base_def,
+									  decision.graveyard_index, !is_escape, is_escape, false, opts))
+		{
+			return false;
+		}
+		if (is_escape)
+		{
 			return cast_escape(state, catalog, ai_player, decision.graveyard_index, opts);
 		}
 		return cast_flashback(state, catalog, ai_player, decision.graveyard_index, opts);
@@ -4880,9 +4894,13 @@ bool apply_ai_decision(MatchState& state, const CardCatalog& catalog, int ai_pla
 			std::optional<CardDef> def_buf;
 			const CardDef* eff_def = resolve_permanent_def(*perm, catalog, def_buf);
 			if (eff_def != nullptr && eff_def->type == CardType::ally &&
-				(eff_def->activated_abilities.empty() ||
-				 !can_activate_ability(state, catalog, ai_player, decision.perm_id,
-									   decision.ability_index)) &&
+				decision.scry_put_on_bottom)
+			{
+				return activate_loyalty_ability(state, catalog, ai_player, decision.perm_id,
+												decision.ability_index, decision.target);
+			}
+			if (eff_def != nullptr && eff_def->type == CardType::ally &&
+				!decision.scry_put_on_bottom && eff_def->activated_abilities.empty() &&
 				can_activate_loyalty_ability(state, catalog, ai_player, decision.perm_id,
 											 decision.ability_index))
 			{

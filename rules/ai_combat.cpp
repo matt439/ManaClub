@@ -214,63 +214,251 @@ namespace
 		return attacker_target_ally(state.combat, attacker_id);
 	}
 
-	int estimate_ally_damage_from_preview(const BattlefieldSnapshot& snap,
-										  const SnapshotEntry& atk_entry,
-										  const CombatOutcomePreview& preview) noexcept
+	int compute_non_mutating_prevention(const MatchState& state, int target_perm_id,
+										int target_controller, int amount) noexcept
 	{
-		if (preview.unblocked_damage_to_player > 0 || preview.trample_damage_to_player > 0)
+		int remaining = amount;
+		auto consume_from = [&](const Permanent& holder, bool allow_self_only) noexcept
 		{
-			return preview.unblocked_damage_to_player + preview.trample_damage_to_player;
+			for (const ReplacementDef& rep : holder.replacements)
+			{
+				if (remaining <= 0)
+				{
+					break;
+				}
+				if (rep.kind != ReplacementKind::prevent_next_damage || rep.amount <= 0)
+				{
+					continue;
+				}
+				const bool scope_ok =
+					allow_self_only
+						? true
+						: (!rep.self_only &&
+						   (!rep.controller_only || holder.controller == target_controller));
+				if (!scope_ok)
+				{
+					continue;
+				}
+				remaining -= std::min(remaining, rep.amount);
+			}
+		};
+		for (const Permanent& holder : state.battlefield)
+		{
+			if (holder.instance_id == target_perm_id)
+			{
+				consume_from(holder, true);
+				break;
+			}
 		}
+		if (remaining > 0)
+		{
+			for (const Permanent& other : state.battlefield)
+			{
+				if (other.instance_id == target_perm_id)
+				{
+					continue;
+				}
+				consume_from(other, false);
+				if (remaining <= 0)
+				{
+					break;
+				}
+			}
+		}
+		return std::max(0, remaining);
+	}
+
+	int estimate_ally_damage_from_preview(const MatchState& state, const BattlefieldSnapshot& snap,
+										  const SnapshotEntry& atk_entry,
+										  const CombatOutcomePreview& preview,
+										  int target_ally_id) noexcept
+	{
+		if (state.combat.prevent_combat_damage || atk_entry.perm == nullptr || atk_entry.power <= 0)
+		{
+			return 0;
+		}
+		const SnapshotEntry* ally_entry =
+			(target_ally_id != 0) ? snap.find(target_ally_id) : nullptr;
+		if (ally_entry != nullptr && ally_entry->perm != nullptr &&
+			source_matches_protection(ally_entry->protection_colors, atk_entry.def))
+		{
+			return 0;
+		}
+
 		// preview_combat_outcomes_with_snapshot suppresses player damage when
 		// state.combat.attacker_ally_targets redirects this attacker to an ally.
-		const int hits = atk_entry.keywords.has(Keyword::double_strike) ? 2 : 1;
-		const int total_dmg = std::max(0, atk_entry.power * hits);
-		if (total_dmg <= 0)
-		{
-			return 0;
-		}
-		if (preview.blocker_ids.empty())
-		{
-			return total_dmg;
-		}
-		if (!atk_entry.keywords.has(Keyword::trample))
-		{
-			return 0;
-		}
+		const bool atk_ds = atk_entry.keywords.has(Keyword::double_strike);
 		const bool atk_has_fs = has_first_strike_or_double_strike(atk_entry);
 		const bool atk_dt = atk_entry.keywords.has(Keyword::deathtouch);
-		int absorbed = 0;
-		for (const int bid : preview.blocker_ids)
+		const bool atk_trample = atk_entry.keywords.has(Keyword::trample);
+
+		int raw_ally_dmg = 0;
+		if (preview.blocker_ids.empty())
 		{
-			const SnapshotEntry* blk = snap.find(bid);
-			if (blk == nullptr || blk->perm == nullptr)
-			{
-				continue;
-			}
-			if (blk->keywords.has(Keyword::indestructible))
-			{
-				return 0;
-			}
-			if (!atk_has_fs && has_first_strike_or_double_strike(*blk) && blk->power > 0 &&
-				!atk_entry.keywords.has(Keyword::indestructible) &&
-				atk_entry.perm->shield_counters <= 0 &&
-				!source_matches_protection(atk_entry.protection_colors, blk->def) &&
-				(blk->keywords.has(Keyword::deathtouch) ||
-				 blk->power >= atk_entry.toughness - atk_entry.perm->damage))
-			{
-				return 0;
-			}
-			const int per_hit =
-				lethal_damage_needed(atk_dt, blk->toughness, blk->perm->damage,
-									 blk->perm->dealt_deathtouch_damage);
-			const int strikes =
-				(atk_entry.keywords.has(Keyword::double_strike) && blk->perm->shield_counters > 0)
-					? 2
-					: 1;
-			absorbed += per_hit * strikes;
+			raw_ally_dmg = atk_entry.power * (atk_ds ? 2 : 1);
 		}
-		return std::max(0, total_dmg - absorbed);
+		else if (!atk_trample)
+		{
+			return 0;
+		}
+		else
+		{
+			struct SimBlk
+			{
+				const SnapshotEntry* entry = nullptr;
+				int damage = 0;
+				int shield = 0;
+				bool dealt_dt = false;
+				bool alive = true;
+			};
+			std::vector<SimBlk> sim_blks;
+			sim_blks.reserve(preview.blocker_ids.size());
+			bool any_blk_fs = false;
+			for (const int bid : preview.blocker_ids)
+			{
+				const SnapshotEntry* blk = snap.find(bid);
+				if (blk == nullptr || blk->perm == nullptr)
+				{
+					continue;
+				}
+				if (has_first_strike_or_double_strike(*blk))
+				{
+					any_blk_fs = true;
+				}
+				sim_blks.push_back(SimBlk{blk, blk->perm->damage, blk->perm->shield_counters,
+										  blk->perm->dealt_deathtouch_damage, true});
+			}
+
+			int atk_damage = atk_entry.perm->damage;
+			int atk_shield = atk_entry.perm->shield_counters;
+			bool atk_dealt_dt = atk_entry.perm->dealt_deathtouch_damage;
+			bool atk_alive = true;
+
+			auto run_step = [&](bool fs_step) noexcept
+			{
+				if (!atk_alive)
+				{
+					return;
+				}
+				const bool atk_strikes = fs_step ? atk_has_fs : (!atk_has_fs || atk_ds);
+				if (atk_strikes)
+				{
+					int rem_dmg = atk_entry.power;
+					for (SimBlk& sb : sim_blks)
+					{
+						if (!sb.alive || rem_dmg <= 0)
+						{
+							continue;
+						}
+						const int need = lethal_damage_needed(atk_dt, sb.entry->toughness,
+															  sb.damage, sb.dealt_dt);
+						const int assigned = std::min(rem_dmg, need);
+						rem_dmg -= assigned;
+						if (assigned <= 0)
+						{
+							continue;
+						}
+						const bool prot =
+							source_matches_protection(sb.entry->protection_colors, atk_entry.def);
+						if (!prot)
+						{
+							const bool ind = sb.entry->keywords.has(Keyword::indestructible);
+							if (sb.shield > 0 && !ind &&
+								(atk_dt || sb.damage + assigned >= sb.entry->toughness))
+							{
+								--sb.shield;
+							}
+							else
+							{
+								sb.damage += assigned;
+								if (atk_dt)
+								{
+									sb.dealt_dt = true;
+								}
+							}
+						}
+					}
+					if (rem_dmg > 0)
+					{
+						raw_ally_dmg += rem_dmg;
+					}
+				}
+
+				int incoming_atk_dmg = 0;
+				bool incoming_atk_dt = false;
+				for (const SimBlk& sb : sim_blks)
+				{
+					if (!sb.alive || sb.entry->power <= 0)
+					{
+						continue;
+					}
+					const bool blk_has_fs = has_first_strike_or_double_strike(*sb.entry);
+					const bool blk_ds = sb.entry->keywords.has(Keyword::double_strike);
+					const bool blk_strikes = fs_step ? blk_has_fs : (!blk_has_fs || blk_ds);
+					if (!blk_strikes)
+					{
+						continue;
+					}
+					if (source_matches_protection(atk_entry.protection_colors, sb.entry->def))
+					{
+						continue;
+					}
+					incoming_atk_dmg += sb.entry->power;
+					if (sb.entry->keywords.has(Keyword::deathtouch))
+					{
+						incoming_atk_dt = true;
+					}
+				}
+				if (incoming_atk_dmg > 0)
+				{
+					const bool atk_ind = atk_entry.keywords.has(Keyword::indestructible);
+					if (atk_shield > 0 && !atk_ind &&
+						(incoming_atk_dt || atk_damage + incoming_atk_dmg >= atk_entry.toughness))
+					{
+						--atk_shield;
+					}
+					else
+					{
+						atk_damage += incoming_atk_dmg;
+						if (incoming_atk_dt)
+						{
+							atk_dealt_dt = true;
+						}
+					}
+				}
+
+				for (SimBlk& sb : sim_blks)
+				{
+					if (sb.alive && !sb.entry->keywords.has(Keyword::indestructible) &&
+						(sb.dealt_dt || sb.damage >= sb.entry->toughness))
+					{
+						sb.alive = false;
+					}
+				}
+				if (!atk_entry.keywords.has(Keyword::indestructible) &&
+					(atk_dealt_dt || atk_damage >= atk_entry.toughness))
+				{
+					atk_alive = false;
+				}
+			};
+
+			if (atk_has_fs || any_blk_fs)
+			{
+				run_step(true);
+			}
+			run_step(false);
+		}
+
+		if (raw_ally_dmg <= 0)
+		{
+			return 0;
+		}
+		if (ally_entry != nullptr && ally_entry->perm != nullptr)
+		{
+			return compute_non_mutating_prevention(state, target_ally_id,
+												   ally_entry->perm->controller, raw_ally_dmg);
+		}
+		return raw_ally_dmg;
 	}
 
 	int score_ally_loyalty_damage(const SnapshotEntry& ally_entry, int damage,
@@ -343,7 +531,8 @@ namespace
 				lookup_ally_target_id(state, override_ally_targets, preview.attacker_id);
 			if (target_ally_id != 0)
 			{
-				const int dmg = estimate_ally_damage_from_preview(snap, *atk_entry, preview);
+				const int dmg = estimate_ally_damage_from_preview(state, snap, *atk_entry, preview,
+																  target_ally_id);
 				add_ally_dmg(target_ally_id, dmg);
 			}
 			else
@@ -631,10 +820,17 @@ namespace
 			return std::min(total_dmg, per_hit * strikes);
 		};
 
+		struct BeamAllyDmg
+		{
+			int ally_id = 0;
+			int damage = 0;
+		};
 		struct BeamState
 		{
 			std::vector<BlockAssignment> blocks;
 			std::vector<std::uint8_t> used;
+			std::array<BeamAllyDmg, 8> ally_dmg{};
+			std::size_t ally_dmg_count = 0;
 			int board_delta_for_atk = 0; // def_loss - atk_loss
 			int damage_so_far = 0;
 			int def_gain_so_far = 0;
@@ -974,13 +1170,28 @@ namespace
 					lookup_ally_target_id(state, override_ally_targets, atk->perm->instance_id);
 				int face_dmg = 0;
 				int ally_loss_val = 0;
+				int ally_dmg_dealt = 0;
 				int trigs = trigger_attack_bonus(*atk->def, catalog);
 				if (target_ally_id != 0)
 				{
-					const int ally_dmg = estimate_ally_damage_from_preview(snap, *atk, p);
+					ally_dmg_dealt =
+						estimate_ally_damage_from_preview(state, snap, *atk, p, target_ally_id);
 					if (const SnapshotEntry* ally_e = snap.find(target_ally_id))
 					{
-						ally_loss_val = score_ally_loyalty_damage(*ally_e, ally_dmg, catalog);
+						int prev_dmg = 0;
+						for (std::size_t k = 0; k < base.ally_dmg_count; ++k)
+						{
+							if (base.ally_dmg[k].ally_id == target_ally_id)
+							{
+								prev_dmg = base.ally_dmg[k].damage;
+								break;
+							}
+						}
+						const int prev_score =
+							score_ally_loyalty_damage(*ally_e, prev_dmg, catalog);
+						const int new_score = score_ally_loyalty_damage(
+							*ally_e, prev_dmg + ally_dmg_dealt, catalog);
+						ally_loss_val = std::max(0, new_score - prev_score);
 					}
 				}
 				else
@@ -1003,6 +1214,24 @@ namespace
 
 				BeamState ns = base;
 				ns.blocked_current = !opt_blocks.empty();
+				if (target_ally_id != 0 && ally_dmg_dealt > 0)
+				{
+					bool found_ally = false;
+					for (std::size_t k = 0; k < ns.ally_dmg_count; ++k)
+					{
+						if (ns.ally_dmg[k].ally_id == target_ally_id)
+						{
+							ns.ally_dmg[k].damage += ally_dmg_dealt;
+							found_ally = true;
+							break;
+						}
+					}
+					if (!found_ally && ns.ally_dmg_count < ns.ally_dmg.size())
+					{
+						ns.ally_dmg[ns.ally_dmg_count++] =
+							BeamAllyDmg{target_ally_id, ally_dmg_dealt};
+					}
+				}
 				for (const std::size_t bi : chosen_bi)
 				{
 					ns.used[bi] = 1;
@@ -2051,78 +2280,88 @@ namespace internal
 							 }
 							 return a->perm->instance_id < b->perm->instance_id;
 						 });
-			const SnapshotEntry* priority_ally = opp_allies.front();
-			const int ally_id = priority_ally->perm->instance_id;
-			const int ally_loyalty = std::max(1, priority_ally->perm->loyalty_counters);
-
-			// Trial A: assign just enough attackers from best_mask (or all_mask)
-			// to threaten lethal against the priority ally; send the rest face.
-			auto try_ally_mask = [&](const std::vector<std::uint8_t>& mask)
+			for (const SnapshotEntry* priority_ally : opp_allies)
 			{
-				std::vector<AttackerTarget> trial_targets;
-				int assigned_dmg = 0;
-				// Prefer assigning smallest sufficient attackers (evasive if blocked)
-				// so bigger beaters keep pressuring face when not needed.
-				std::vector<std::size_t> atk_indices;
-				for (std::size_t i = 0; i < eligible.size(); ++i)
+				if (preview_eval_count >= max_attacker_preview_evals)
 				{
-					if (mask[i] != 0)
-					{
-						atk_indices.push_back(i);
-					}
+					break;
 				}
-				compact_sort(atk_indices.begin(), atk_indices.end(),
-							 [&](std::size_t a, std::size_t b) noexcept
-							 {
-								 const bool af = eligible[a]->keywords.has(Keyword::flying);
-								 const bool bf = eligible[b]->keywords.has(Keyword::flying);
-								 if (af != bf)
+				const int ally_id = priority_ally->perm->instance_id;
+				const int ally_loyalty = std::max(1, priority_ally->perm->loyalty_counters);
+
+				// Trial A: assign just enough non-protected attackers from best_mask
+				// (or all_mask) to threaten lethal against this ally; send the rest face.
+				auto try_ally_mask = [&](const std::vector<std::uint8_t>& mask)
+				{
+					std::vector<AttackerTarget> trial_targets;
+					int assigned_dmg = 0;
+					// Prefer assigning smallest sufficient attackers (evasive if blocked)
+					// so bigger beaters keep pressuring face when not needed.
+					std::vector<std::size_t> atk_indices;
+					for (std::size_t i = 0; i < eligible.size(); ++i)
+					{
+						if (mask[i] != 0 &&
+							!source_matches_protection(priority_ally->protection_colors,
+													   eligible[i]->def))
+						{
+							atk_indices.push_back(i);
+						}
+					}
+					compact_sort(atk_indices.begin(), atk_indices.end(),
+								 [&](std::size_t a, std::size_t b) noexcept
 								 {
-									 return af;
-								 }
-								 const int pa =
-									 eligible[a]->power *
-									 (eligible[a]->keywords.has(Keyword::double_strike) ? 2 : 1);
-								 const int pb =
-									 eligible[b]->power *
-									 (eligible[b]->keywords.has(Keyword::double_strike) ? 2 : 1);
-								 return pa < pb;
-							 });
-				for (const std::size_t idx : atk_indices)
-				{
-					if (assigned_dmg >= ally_loyalty)
+									 const bool af = eligible[a]->keywords.has(Keyword::flying);
+									 const bool bf = eligible[b]->keywords.has(Keyword::flying);
+									 if (af != bf)
+									 {
+										 return af;
+									 }
+									 const int pa =
+										 eligible[a]->power *
+										 (eligible[a]->keywords.has(Keyword::double_strike) ? 2 : 1);
+									 const int pb =
+										 eligible[b]->power *
+										 (eligible[b]->keywords.has(Keyword::double_strike) ? 2 : 1);
+									 return pa < pb;
+								 });
+					for (const std::size_t idx : atk_indices)
 					{
-						break;
+						if (assigned_dmg >= ally_loyalty)
+						{
+							break;
+						}
+						const int dmg =
+							eligible[idx]->power *
+							(eligible[idx]->keywords.has(Keyword::double_strike) ? 2 : 1);
+						if (dmg > 0)
+						{
+							trial_targets.push_back(
+								AttackerTarget{eligible[idx]->perm->instance_id, ally_id});
+							assigned_dmg += dmg;
+						}
 					}
-					const int dmg = eligible[idx]->power *
-									(eligible[idx]->keywords.has(Keyword::double_strike) ? 2 : 1);
-					if (dmg > 0)
+					if (trial_targets.empty())
 					{
-						trial_targets.push_back(
-							AttackerTarget{eligible[idx]->perm->instance_id, ally_id});
-						assigned_dmg += dmg;
+						return;
 					}
-				}
-				if (trial_targets.empty())
-				{
-					return;
-				}
-				const int s = eval_attack_mask(mask, trial_targets);
-				if (s > best_score)
-				{
-					best_score = s;
-					best_mask = mask;
-					best_ally_targets = std::move(trial_targets);
-				}
-			};
+					const int s = eval_attack_mask(mask, trial_targets);
+					if (s > best_score)
+					{
+						best_score = s;
+						best_mask = mask;
+						best_ally_targets = std::move(trial_targets);
+					}
+				};
 
-			if (std::find(best_mask.begin(), best_mask.end(), std::uint8_t{1}) != best_mask.end())
-			{
-				try_ally_mask(best_mask);
-			}
-			if (best_mask != all_mask && preview_eval_count < max_attacker_preview_evals)
-			{
-				try_ally_mask(all_mask);
+				if (std::find(best_mask.begin(), best_mask.end(), std::uint8_t{1}) !=
+					best_mask.end())
+				{
+					try_ally_mask(best_mask);
+				}
+				if (best_mask != all_mask && preview_eval_count < max_attacker_preview_evals)
+				{
+					try_ally_mask(all_mask);
+				}
 			}
 		}
 

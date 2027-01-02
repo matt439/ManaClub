@@ -3872,3 +3872,374 @@ TEST_CASE("deterministic 100-seed v5 AI-vs-AI soak test passes check_match_invar
 		CHECK(match.turn_number <= 200);
 	}
 }
+
+TEST_CASE("M13 fix-rules-ai regression tests: tokens, beam, budget, v5 dispatch, ally combat, coach")
+{
+	SUBCASE("sample_determinization never deals is_token cards into hidden zones")
+	{
+		CardCatalog catalog;
+		catalog.add(make_land("plains", "Plains", ManaColor::white));
+		catalog.add(make_creature("bear", "Bear", "1W", 2, 2));
+
+		CardDef token_soldier = make_creature("tok_soldier", "Soldier Token", "W", 1, 1);
+		token_soldier.is_token = true;
+		catalog.add(token_soldier);
+
+		CardDef token_colorless;
+		token_colorless.id = "tok_gem";
+		token_colorless.name = "Gem Token";
+		token_colorless.type = CardType::artifact;
+		token_colorless.is_token = true;
+		catalog.add(token_colorless);
+
+		MatchState state;
+		state.phase = Phase::main_1;
+		state.active_player = 0;
+		state.priority_player = 0;
+		state.players[0].life = 20;
+		state.players[1].life = 20;
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.players[0].hand = {"bear"};
+		state.players[0].library.assign(12, "plains");
+		state.players[1].hand = {"bear", "bear", "bear"};
+		state.players[1].library.assign(12, "plains");
+		add_perm(state, 0, "plains");
+		add_perm(state, 1, "plains");
+
+		const PlayerMatchView view = make_player_view(state, 0, &catalog);
+		MatchState det;
+		for (std::uint64_t seed = 1; seed <= 20; ++seed)
+		{
+			sample_determinization(view, catalog, {}, seed * 977, det);
+			for (const std::string& cid : det.players[1].hand)
+			{
+				const CardDef* def = catalog.find(cid);
+				REQUIRE(def != nullptr);
+				CHECK_FALSE(def->is_token);
+			}
+			for (const std::string& cid : det.players[1].library)
+			{
+				const CardDef* def = catalog.find(cid);
+				REQUIRE(def != nullptr);
+				CHECK_FALSE(def->is_token);
+			}
+			for (const std::string& cid : det.players[0].library)
+			{
+				const CardDef* def = catalog.find(cid);
+				REQUIRE(def != nullptr);
+				CHECK_FALSE(def->is_token);
+			}
+		}
+	}
+
+	SUBCASE("step_ismcts_beam skips eval_cnt == 0 candidates even with high base_score")
+	{
+		const CardCatalog catalog = make_v5_ai_test_catalog();
+		MatchState state;
+		state.phase = Phase::main_1;
+		state.active_player = 0;
+		state.priority_player = 0;
+		state.players[0].life = 20;
+		state.players[1].life = 20;
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.players[0].hand = {"guard"};
+		state.players[0].library = {"plains", "plains"};
+		state.players[1].hand = {"bear"};
+		state.players[1].library = {"forest", "forest"};
+		add_perm(state, 0, "plains");
+		add_perm(state, 0, "plains");
+		add_perm(state, 1, "forest");
+
+		AiProfile profile = AiProfile::from_difficulty(AiDifficulty::master);
+		profile.use_lookahead = true;
+		profile.search_beam_width = 4;
+		profile.ismcts_determinizations = 2;
+
+		AiThinkJob job;
+		begin_ai_think(job, state, 0, AiDifficulty::master, &profile);
+		job.base_board_score = evaluate_board(state, catalog, 0, &profile);
+
+		AiDecision illegal;
+		illegal.kind = AiActionKind::cast_spell;
+		illegal.hand_index = 99; // guaranteed invalid -> eval_cnt == 0
+		illegal.summary = "Illegal high score";
+
+		AiDecision legal;
+		legal.kind = AiActionKind::pass;
+		legal.summary = "Legal pass";
+
+		record_beam_candidate(job, illegal, 9999);
+		record_beam_candidate(job, legal, 1);
+
+		int sims_this_tick = 0;
+		REQUIRE(step_ismcts_beam(job, state, catalog, profile, 16, sims_this_tick));
+		REQUIRE(job.has_best_decision);
+		CHECK(job.best_decision.kind == AiActionKind::pass);
+	}
+
+	SUBCASE("step_ai_think strictly enforces max_sims_per_tick across all stages")
+	{
+		CardCatalog catalog = make_v5_ai_test_catalog();
+		CardDef rock;
+		rock.id = "mana_rock";
+		rock.name = "Mana Rock";
+		rock.type = CardType::artifact;
+		rock.cost = parse_mana_cost("1");
+		ActivatedAbilityDef tap_ab;
+		tap_ab.tap = true;
+		tap_ab.effects.push_back(
+			SpellEffect{EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red});
+		rock.activated_abilities.push_back(tap_ab);
+		catalog.add(rock);
+
+		CardDef modal_bolt;
+		modal_bolt.id = "modal_bolt";
+		modal_bolt.name = "Modal Bolt";
+		modal_bolt.type = CardType::instant;
+		modal_bolt.cost = parse_mana_cost("1R");
+		ModalOption m0;
+		m0.label = "Bolt";
+		m0.effects.push_back(SpellEffect{EffectKind::deal_damage, 3, 0, 0, EffectTarget::any});
+		ModalOption m1;
+		m1.label = "Shock";
+		m1.effects.push_back(SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any});
+		modal_bolt.modal_options = {m0, m1};
+		catalog.add(modal_bolt);
+
+		MatchState state;
+		state.phase = Phase::main_1;
+		state.active_player = 0;
+		state.priority_player = 0;
+		state.players[0].life = 20;
+		state.players[1].life = 10;
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.players[0].hand = {"modal_bolt", "bolt", "v5_kicker_knight"};
+		state.players[0].library = {"mountain", "mountain", "plains"};
+		state.players[1].hand = {"guard"};
+		state.players[1].library = {"plains", "plains"};
+		add_perm(state, 0, "mountain");
+		add_perm(state, 0, "mana_rock");
+		add_perm(state, 0, "mana_rock");
+		add_perm(state, 1, "plains");
+
+		AiProfile profile = AiProfile::from_difficulty(AiDifficulty::master);
+		profile.use_lookahead = true;
+		profile.search_beam_width = 4;
+		profile.ismcts_determinizations = 2;
+
+		for (const int budget : {1, 2})
+		{
+			AiThinkJob job;
+			begin_ai_think(job, state, 0, AiDifficulty::master, &profile);
+			int ticks = 0;
+			while (!job.ready && ticks < 200)
+			{
+				const int before = job.sims_executed;
+				(void)step_ai_think(job, state, catalog, budget, &profile);
+				const int used = job.sims_executed - before;
+				CHECK(used <= budget);
+				++ticks;
+			}
+			CHECK(job.ready);
+		}
+	}
+
+	SUBCASE("convoke spell already affordable with lands leaves summoning-sick creatures untapped")
+	{
+		const CardCatalog catalog = make_v5_ai_test_catalog();
+		MatchState state;
+		state.phase = Phase::main_2;
+		state.active_player = 0;
+		state.priority_player = 0;
+		state.players[0].life = 20;
+		state.players[1].life = 20;
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.players[0].hand = {"v5_convoke_beater"};
+		state.players[0].library = {"forest", "forest"};
+		state.players[1].library = {"forest", "forest"};
+		add_perm(state, 0, "plains");
+		for (int i = 0; i < 4; ++i)
+		{
+			add_perm(state, 0, "forest");
+		}
+		const int sick_id = add_perm(state, 0, "bear");
+		find_permanent(state, sick_id)->summoning_sick = true;
+
+		const AiDecision dec = choose_ai_action(state, catalog, 0, AiDifficulty::veteran);
+		REQUIRE(dec.kind == AiActionKind::cast_spell);
+		REQUIRE(apply_ai_decision(state, catalog, 0, dec));
+		const Permanent* sick_after = find_permanent(state, sick_id);
+		REQUIRE(sick_after != nullptr);
+		CHECK_FALSE(sick_after->tapped);
+	}
+
+	SUBCASE("ally with both activated and loyalty abilities dispatches without index collision")
+	{
+		CardCatalog catalog = make_v5_ai_test_catalog();
+		CardDef dual_ally;
+		dual_ally.id = "dual_ally";
+		dual_ally.name = "Dual Ally";
+		dual_ally.type = CardType::ally;
+		dual_ally.cost = parse_mana_cost("1W");
+		dual_ally.starting_loyalty = 3;
+		ActivatedAbilityDef ping_ab;
+		ping_ab.tap = true;
+		ping_ab.effects.push_back(
+			SpellEffect{EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target});
+		dual_ally.activated_abilities.push_back(ping_ab);
+		LoyaltyAbilityDef loyal_up;
+		loyal_up.loyalty_delta = 2;
+		loyal_up.effects.push_back(
+			SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target});
+		dual_ally.loyalty_abilities.push_back(loyal_up);
+		catalog.add(dual_ally);
+
+		MatchState state;
+		state.phase = Phase::main_1;
+		state.active_player = 0;
+		state.priority_player = 0;
+		state.players[0].life = 20;
+		state.players[1].life = 20;
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.players[0].library = {"plains", "plains"};
+		state.players[1].library = {"plains", "plains"};
+		const int ally_id = add_perm(state, 0, "dual_ally");
+		find_permanent(state, ally_id)->loyalty_counters = 3;
+
+		const AiDecision dec = choose_ai_action(state, catalog, 0, AiDifficulty::veteran);
+		REQUIRE(dec.kind == AiActionKind::activate_ability);
+		REQUIRE(dec.perm_id == ally_id);
+		REQUIRE(apply_ai_decision(state, catalog, 0, dec));
+		CHECK(find_permanent(state, ally_id)->loyalty_activated_this_turn);
+		CHECK(find_permanent(state, ally_id)->loyalty_counters == 5);
+		CHECK_FALSE(find_permanent(state, ally_id)->tapped);
+	}
+
+	SUBCASE("attacker ally evaluation skips protected ally and blocker beam caps overkill")
+	{
+		CardCatalog catalog = make_v5_ai_test_catalog();
+		CardDef prot_ally;
+		prot_ally.id = "prot_ally";
+		prot_ally.name = "Protected Ally";
+		prot_ally.type = CardType::ally;
+		prot_ally.cost = parse_mana_cost("2W");
+		prot_ally.starting_loyalty = 2;
+		prot_ally.protection_colors.add(ManaColor::red);
+		LoyaltyAbilityDef ult;
+		ult.loyalty_delta = -1;
+		ult.effects.push_back(
+			SpellEffect{EffectKind::draw_cards, 3, 0, 0, EffectTarget::default_target});
+		prot_ally.loyalty_abilities.push_back(ult);
+		catalog.add(prot_ally);
+
+		CardDef red_beater = make_creature("red_beater", "Red Beater", "2R", 3, 3);
+		catalog.add(red_beater);
+
+		MatchState state;
+		state.phase = Phase::combat_attackers;
+		state.active_player = 0;
+		state.priority_player = 0;
+		state.players[0].life = 20;
+		state.players[1].life = 20;
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.players[0].library = {"mountain"};
+		state.players[1].library = {"plains"};
+		const int atk_id = add_perm(state, 0, "red_beater");
+		const int prot_id = add_perm(state, 1, "prot_ally");
+		find_permanent(state, prot_id)->loyalty_counters = 2;
+		const int vuln_id = add_perm(state, 1, "v5_ally_sage");
+		find_permanent(state, vuln_id)->loyalty_counters = 3;
+
+		const AiDecision dec = choose_ai_action(state, catalog, 0, AiDifficulty::master);
+		REQUIRE(dec.kind == AiActionKind::declare_attackers);
+		REQUIRE(dec.attackers.size() == 1);
+		CHECK(dec.attackers[0] == atk_id);
+		for (const BlockAssignment& ba : dec.blocks)
+		{
+			CHECK(ba.blocker_id != prot_id);
+		}
+
+		// Two attackers targeting the same low-loyalty ally: defender must prefer
+		// chumping/stopping the lethal hit with its 2/2 rather than double-counting
+		// overkill past the ally's value.
+		MatchState blk_state;
+		blk_state.phase = Phase::combat_blockers;
+		blk_state.active_player = 0;
+		blk_state.priority_player = 1;
+		blk_state.players[0].life = 20;
+		blk_state.players[1].life = 20;
+		blk_state.players[0].mulligan_kept = true;
+		blk_state.players[1].mulligan_kept = true;
+		blk_state.players[0].library = {"mountain"};
+		blk_state.players[1].library = {"plains"};
+		const int a1 = add_perm(blk_state, 0, "red_beater");
+		const int a2 = add_perm(blk_state, 0, "red_beater");
+		(void)add_perm(blk_state, 1, "bear");
+		const int ally_t = add_perm(blk_state, 1, "v5_ally_sage");
+		find_permanent(blk_state, ally_t)->loyalty_counters = 2;
+		blk_state.combat.attackers_declared = true;
+		blk_state.combat.attackers = {a1, a2};
+		blk_state.combat.attacker_ally_targets = {AttackerTarget{a1, ally_t},
+												  AttackerTarget{a2, ally_t}};
+		const AiDecision blk_dec = choose_ai_action(blk_state, catalog, 1, AiDifficulty::master);
+		REQUIRE(blk_dec.kind == AiActionKind::declare_blockers);
+		// Blocker b1 dies either way; because overkill is capped, blocking a1
+		// does NOT save the 2-loyalty ally from a2's 3 damage, so b1 should not
+		// be wasted on a pointless chump block.
+		CHECK(blk_dec.blocks.empty());
+	}
+
+	SUBCASE("Blunder Coach caps non-terminal evals below lethal threshold and flags divergence")
+	{
+		const CardCatalog catalog = make_v5_ai_test_catalog();
+
+		MatchState win_board;
+		win_board.phase = Phase::main_1;
+		win_board.active_player = 0;
+		win_board.priority_player = 0;
+		win_board.players[0].life = 40;
+		win_board.players[1].life = 20;
+		win_board.players[0].mulligan_kept = true;
+		win_board.players[1].mulligan_kept = true;
+		win_board.players[0].hand = {"draw2", "bolt"};
+		win_board.players[0].library = {"mountain", "island", "mountain", "island"};
+		win_board.players[1].library = {"plains", "plains", "plains"};
+		for (int i = 0; i < 6; ++i)
+		{
+			add_perm(win_board, 0, "mountain");
+			add_perm(win_board, 0, "island");
+			add_perm(win_board, 0, "giant");
+		}
+		MatchCommand pass_cmd;
+		pass_cmd.kind = CommandKind::pass_priority;
+		pass_cmd.player = 0;
+
+		const std::vector<BlunderMoment> nonterm_moments = analyze_match_blunders(
+			win_board, std::span<const MatchCommand>(&pass_cmd, 1), catalog, 0, 5, 1);
+		for (const BlunderMoment& m : nonterm_moments)
+		{
+			CHECK(m.eval_before <= 8000);
+			CHECK(m.eval_before >= -8000);
+			CHECK(m.eval_after <= 8000);
+			CHECK(m.eval_after >= -8000);
+			CHECK(m.best_alt_eval <= 8000);
+			CHECK(m.best_alt_eval >= -8000);
+			CHECK(m.category != "MISSED LETHAL");
+		}
+
+		MatchCommand bad_cmd;
+		bad_cmd.kind = CommandKind::cast_spell;
+		bad_cmd.player = 0;
+		bad_cmd.zone_index = 42;
+		const std::vector<BlunderMoment> div_moments = analyze_match_blunders(
+			win_board, std::span<const MatchCommand>(&bad_cmd, 1), catalog, 0, 5, 120);
+		REQUIRE(div_moments.size() == 1);
+		CHECK(div_moments[0].category == "REPLAY DIVERGENCE");
+	}
+}

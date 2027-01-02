@@ -50,6 +50,62 @@ namespace
 		labrador::RectangleF close_btn;
 	};
 
+	struct InspectorFlipPill
+	{
+		labrador::RectangleF full;
+		labrador::RectangleF front_btn;
+		labrador::RectangleF back_btn;
+	};
+
+	bool is_multi_face_card(const rules::CardDef& card) noexcept
+	{
+		return card.multi_face_kind != rules::MultiFaceKind::none && card.back_face.has_value();
+	}
+
+	InspectorFlipPill inspector_flip_pill(float view_height) noexcept
+	{
+		const float frame_y =
+			76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+		const float x = 174.0f;
+		const float y = frame_y + 42.0f;
+		return InspectorFlipPill{
+			labrador::RectangleF(x, y, 82.0f, 18.0f),
+			labrador::RectangleF(x, y, 41.0f, 18.0f),
+			labrador::RectangleF(x + 41.0f, y, 41.0f, 18.0f),
+		};
+	}
+
+	void draw_inspector_flip_pill(labrador::DrawList& list,
+								  const labrador::RenderResources& resources,
+								  labrador::FontHandle font, const InspectorFlipPill& pill,
+								  bool showing_back, const PaletteColours& pal)
+	{
+		draw_panel(list, pill.full, pal.border, pal.bg, 1.5f);
+		const labrador::Colour active_fill = pal.accent;
+		const labrador::Colour active_ink = contrasting_ink(active_fill);
+		if (!showing_back)
+		{
+			list.draw_rect(labrador::RectangleF(pill.front_btn.x + 1.0f, pill.front_btn.y + 1.0f,
+												pill.front_btn.width - 1.0f,
+												pill.front_btn.height - 2.0f),
+						   active_fill);
+		}
+		else
+		{
+			list.draw_rect(labrador::RectangleF(pill.back_btn.x, pill.back_btn.y + 1.0f,
+												pill.back_btn.width - 1.0f,
+												pill.back_btn.height - 2.0f),
+						   active_fill);
+		}
+		list.draw_rect(
+			labrador::RectangleF(pill.back_btn.x, pill.full.y + 1.0f, 1.0f, pill.full.height - 2.0f),
+			pal.border);
+		draw_centered_text(list, resources, font, pill.front_btn, "FRONT",
+						   showing_back ? pal.text_muted : active_ink);
+		draw_centered_text(list, resources, font, pill.back_btn, "BACK",
+						   showing_back ? active_ink : pal.text_muted);
+	}
+
 	InspectorActionBar deck_inspector_action_bar(float view_height) noexcept
 	{
 		const float frame_y =
@@ -552,6 +608,7 @@ void DeckBuilderState::on_pack_reloaded()
 		if (card == nullptr)
 		{
 			this->inspected_card_id_.reset();
+			this->inspected_showing_back_ = false;
 			this->inspected_wrapped_rules_.clear();
 			this->inspected_wrapped_flavor_.clear();
 		}
@@ -1965,6 +2022,7 @@ void DeckBuilderState::open_inspector(const std::string& card_id)
 	}
 	const labrador::RenderResources* resources = this->session_->app->render_resources();
 	this->inspected_card_id_ = card_id;
+	this->inspected_showing_back_ = false;
 	this->inspector_action_focus_ = 2;
 	this->inspected_wrapped_rules_ =
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font),
@@ -1976,9 +2034,41 @@ void DeckBuilderState::open_inspector(const std::string& card_id)
 	this->session_->announce_accessibility("Inspecting " + card->name, false);
 }
 
+void DeckBuilderState::set_inspector_showing_back(bool show_back)
+{
+	if (!this->inspected_card_id_.has_value())
+	{
+		return;
+	}
+	const rules::CardDef* card =
+		world::find_card(this->session_->pack, *this->inspected_card_id_);
+	if (card == nullptr || !is_multi_face_card(*card))
+	{
+		return;
+	}
+	if (this->inspected_showing_back_ == show_back)
+	{
+		return;
+	}
+	this->inspected_showing_back_ = show_back;
+	const rules::CardDef face = show_back ? rules::make_face_card_def(*card, *card->back_face)
+										  : *card;
+	const labrador::RenderResources* resources = this->session_->app->render_resources();
+	this->inspected_wrapped_rules_ =
+		wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font),
+					   face.rules_text, 218.0f, this->camera_.scale);
+	this->inspected_wrapped_flavor_ =
+		wrap_utf8_text(*resources, route_accessible_font(this->session_->small_font),
+					   face.flavor_text, 218.0f, this->camera_.scale);
+	this->session_->audio.play_sfx(SfxId::card_flip, 0.75f);
+	this->session_->announce_accessibility(
+		(show_back ? "Back face: " : "Front face: ") + face.name, false);
+}
+
 void DeckBuilderState::close_inspector()
 {
 	this->inspected_card_id_.reset();
+	this->inspected_showing_back_ = false;
 	this->inspected_wrapped_rules_.clear();
 	this->inspected_wrapped_flavor_.clear();
 	this->session_->audio.play_sfx(SfxId::ui_back, 0.7f);
@@ -2605,6 +2695,20 @@ void DeckBuilderState::handle_tap(const labrador::Vector2F& pos)
 	{
 		const rules::CardDef* card =
 			world::find_card(this->session_->pack, *this->inspected_card_id_);
+		if (card != nullptr && is_multi_face_card(*card))
+		{
+			const InspectorFlipPill pill = inspector_flip_pill(this->view_height_);
+			if (contains(pill.front_btn, pos))
+			{
+				this->set_inspector_showing_back(false);
+				return;
+			}
+			if (contains(pill.back_btn, pos))
+			{
+				this->set_inspector_showing_back(true);
+				return;
+			}
+		}
 		if (card != nullptr && !card->is_token && !world::is_unlimited_land(*card))
 		{
 			const InspectorActionBar bar = deck_inspector_action_bar(this->view_height_);
@@ -3071,6 +3175,12 @@ void DeckBuilderState::update(float dt)
 		{
 			this->inspector_action_focus_ = (this->inspector_action_focus_ + 1) % 3;
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (card != nullptr && is_multi_face_card(*card) &&
+			(ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down)))
+		{
+			this->set_inspector_showing_back(!this->inspected_showing_back_);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
@@ -5155,12 +5265,22 @@ void DeckBuilderState::draw(labrador::Renderer& renderer) const
 			{
 				footer = "Tap anywhere / Esc to close";
 			}
+			const bool multi_face = is_multi_face_card(*card);
+			const bool showing_back = multi_face && this->inspected_showing_back_;
+			const rules::CardDef display_card =
+				showing_back ? rules::make_face_card_def(*card, *card->back_face) : *card;
 			draw_card_inspector_overlay(
 				list, resources, this->session_->title_font, this->session_->mono_font,
-				this->session_->small_font, *card, nullptr, this->inspected_wrapped_rules_,
+				this->session_->small_font, display_card, nullptr, this->inspected_wrapped_rules_,
 				this->inspected_wrapped_flavor_, pal, true, footer, &this->session_->assets, {},
 				nullptr, nullptr, {}, this->view_height_, 0.0f, true, foiled, this->focus_pulse_,
 				this->session_->save.reduce_motion);
+			if (multi_face)
+			{
+				draw_inspector_flip_pill(list, resources, this->session_->small_font,
+										 inspector_flip_pill(this->view_height_), showing_back,
+										 pal);
+			}
 
 			if (!is_special)
 			{

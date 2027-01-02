@@ -2781,3 +2781,18 @@ TEST_CASE("Unified save migration upgrades v7 muted flag to split sfx_muted and 
 		CHECK(parsed.music_muted);
 	}
 }
+
+TEST_CASE("PackAssets exposes spire_bgm and adaptive_layers accessors and clears on release_all")
+{
+	game::PackAssets assets;
+	CHECK_FALSE(assets.spire_bgm().valid());
+	CHECK(assets.spire_bgm_stem().empty());
+	const game::AdaptiveStemPair missing = assets.adaptive_stems("duel_bgm");
+	CHECK_FALSE(missing.tension.valid());
+	CHECK_FALSE(missing.low_life.valid());
+	game::AudioManager audio;
+	assets.bind_adaptive_stems(audio);
+	assets.release_all();
+	CHECK_FALSE(assets.spire_bgm().valid());
+	CHECK(assets.spire_bgm_stem().empty());
+}

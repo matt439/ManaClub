@@ -54,6 +54,7 @@ private:
 	std::size_t current_list_page() const noexcept;
 	void sync_list_focus_from_pos() noexcept;
 	void update_cached_card_text();
+	void set_showing_back_face(bool show_back);
 	void craft_current_card();
 	void request_salvage_current_card();
 	void confirm_salvage_current_card();
@@ -77,6 +78,7 @@ private:
 	std::size_t list_focus_row_ = 0;
 	bool scrubbing_jump_bar_ = false;
 	std::string current_card_id_;
+	bool showing_back_face_ = false;
 	std::uint64_t last_reload_gen_ = 0;
 	bool last_large_text_mode_ = false;
 	float last_wrap_scale_ = 1.0f;

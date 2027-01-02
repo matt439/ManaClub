@@ -2,6 +2,7 @@
 
 #include "engine/app/content_root.h"
 #include "engine/app/motion_preference.h"
+#include "engine/core/file_path.h"
 #include "engine/input/gamepads.h"
 #include "engine/input/keyboard.h"
 #include "engine/input/mouse.h"
@@ -9,6 +10,8 @@
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
 #include "game/diagnostics_log.h"
+#include "game/hardened_fs.h"
+#include "game/json_codec.h"
 #include "game/platform_transfer.h"
 
 #include <algorithm>
@@ -18,10 +21,12 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -573,6 +578,80 @@ namespace
 		return session->assets.draw_card_frame(list, resources, "default", dst);
 	}
 
+	std::string resolve_ui_mono_ttf_path(const std::string& pack_dir) noexcept
+	{
+		try
+		{
+			auto is_regular = [](const std::filesystem::path& p) noexcept -> bool
+			{
+				std::error_code ec;
+				return !p.empty() && std::filesystem::is_regular_file(p, ec) && !ec;
+			};
+			const std::string exe_dir = labrador::executable_directory();
+			if (!exe_dir.empty())
+			{
+				const std::filesystem::path candidate =
+					labrador::path_from_utf8(exe_dir) / "content" / "fonts" / "ui_mono.ttf";
+				if (is_regular(candidate))
+				{
+					return labrador::path_to_utf8(candidate);
+				}
+			}
+			const std::filesystem::path cwd_candidate =
+				std::filesystem::path("content") / "fonts" / "ui_mono.ttf";
+			if (is_regular(cwd_candidate))
+			{
+				return labrador::path_to_utf8(cwd_candidate);
+			}
+			if (!pack_dir.empty())
+			{
+				const std::filesystem::path pack_candidate =
+					labrador::path_from_utf8(pack_dir).parent_path().parent_path() / "fonts" /
+					"ui_mono.ttf";
+				if (is_regular(pack_candidate))
+				{
+					return labrador::path_to_utf8(pack_candidate);
+				}
+			}
+		}
+		catch (...)
+		{
+		}
+		return {};
+	}
+
+	std::string resolve_locale_fallback_font_path(const std::string& pack_dir,
+												  std::string_view font_file) noexcept
+	{
+		if (pack_dir.empty() || font_file.empty())
+		{
+			return {};
+		}
+		try
+		{
+			const std::filesystem::path root =
+				codec::normalize_path_for_symlink_check(labrador::path_from_utf8(pack_dir));
+			const std::filesystem::path candidate =
+				codec::normalize_path_for_symlink_check(root / labrador::path_from_utf8(font_file));
+			if (!codec::is_real_directory_nofollow(root) || codec::is_symlink_entry(candidate) ||
+				!fs_hardening::is_path_contained(root, candidate))
+			{
+				return {};
+			}
+			std::error_code ec;
+			const std::filesystem::file_status st = std::filesystem::symlink_status(candidate, ec);
+			if (ec || st.type() != std::filesystem::file_type::regular)
+			{
+				return {};
+			}
+			return labrador::path_to_utf8(candidate);
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}
+
 	std::uint64_t splitmix64(std::uint64_t x) noexcept
 	{
 		x += 0x9E3779B97F4A7C15ULL;
@@ -767,11 +846,14 @@ void GameSession::init(labrador::Application* app_ptr, bool saves_enabled)
 	const labrador::FontHandle ui_48 = resources->resolve_sprite_font("ui_48");
 	const labrador::FontHandle ui_54 = resources->resolve_sprite_font("ui_54");
 	const labrador::FontHandle ui_72 = resources->resolve_sprite_font("ui_72");
-	set_ui_font_scale_map(UiFontScaleMap{
+	const UiFontScaleMap font_scale_map{
 		{this->small_font, this->title_font, ui_27, ui_36},
 		{this->mono_font, ui_24, ui_36, ui_48},
 		{this->title_font, ui_36, ui_54, ui_72},
-	});
+	};
+	this->theme_ctx_.font_scale_map = font_scale_map;
+	this->theme_ctx_.string_lookup = &world::localize_ui;
+	set_ui_font_scale_map(font_scale_map);
 
 	std::string prefs_warning;
 	if (saves_enabled)
@@ -949,6 +1031,7 @@ void GameSession::init(labrador::Application* app_ptr, bool saves_enabled)
 		this->show_status_banner("Pack assets failed to load; using procedural art.", 6.0f, true);
 	}
 	this->register_card_visual_hooks();
+	this->sync_locale_and_glyphs(true);
 	this->audio.init(this->app->audio_device(), this->app->audio_resources());
 	this->bind_pack_audio();
 	this->apply_audio_settings();
@@ -1075,8 +1158,10 @@ void GameSession::switch_pack(const std::string& pack_id)
 		}
 	}
 
+	this->mood_override_id_.clear();
 	this->apply_accessibility_settings();
 	this->register_card_visual_hooks();
+	this->sync_locale_and_glyphs(true);
 	this->stop_rumble();
 	this->bind_pack_audio();
 	this->apply_audio_settings();
@@ -1160,6 +1245,7 @@ bool GameSession::reload_active_pack()
 	this->audio.reset_bgm_state();
 	this->apply_accessibility_settings();
 	this->register_card_visual_hooks();
+	this->sync_locale_and_glyphs(true);
 	this->bind_pack_audio();
 	this->apply_audio_settings();
 	this->sync_post_fx();
@@ -1231,6 +1317,7 @@ void GameSession::start_new_game_with_starter(const std::string& starter_deck_id
 			"New game save failed (storage full?): export backup in Settings.");
 	}
 	this->apply_accessibility_settings();
+	this->sync_locale_and_glyphs(true);
 	this->apply_audio_settings();
 }
 
@@ -1251,6 +1338,7 @@ void GameSession::reset_save()
 								   "Save reset failed: check storage permissions.");
 	}
 	this->apply_accessibility_settings();
+	this->sync_locale_and_glyphs(true);
 	this->stop_rumble();
 	this->apply_audio_settings();
 }
@@ -1292,6 +1380,49 @@ void GameSession::set_muted(bool muted)
 	this->apply_audio_settings();
 }
 
+void GameSession::set_adaptive_bgm_enabled(bool enabled)
+{
+	this->model.save.adaptive_bgm_enabled = enabled;
+	this->audio.set_adaptive_enabled(enabled);
+}
+
+void GameSession::set_active_locale(const std::string& code)
+{
+	this->model.save.active_locale = code;
+	this->sync_locale_and_glyphs(true);
+}
+
+void GameSession::set_active_mood(const std::string& mood_id)
+{
+	this->model.save.active_mood_id = mood_id;
+	this->sync_theme_context();
+	this->sync_post_fx();
+}
+
+void GameSession::set_mood_override(std::string mood_id)
+{
+	this->mood_override_id_ = std::move(mood_id);
+	this->sync_theme_context();
+	this->sync_post_fx();
+}
+
+void GameSession::clear_mood_override()
+{
+	if (this->mood_override_id_.empty())
+	{
+		return;
+	}
+	this->mood_override_id_.clear();
+	this->sync_theme_context();
+	this->sync_post_fx();
+}
+
+std::string_view GameSession::effective_mood_id() const noexcept
+{
+	return !this->mood_override_id_.empty() ? std::string_view(this->mood_override_id_)
+											: std::string_view(this->model.save.active_mood_id);
+}
+
 void GameSession::apply_accessibility_settings()
 {
 	set_colorblind_mode(this->model.save.colorblind_mode);
@@ -1312,6 +1443,11 @@ void GameSession::apply_accessibility_settings()
 	if (this->app != nullptr)
 	{
 		sync_clear_colour(*this->app, this->palette);
+	}
+	this->sync_theme_context();
+	if (this->initialized)
+	{
+		this->sync_post_fx();
 	}
 }
 
@@ -1420,8 +1556,10 @@ void GameSession::sync_post_fx()
 		return;
 	}
 	const PortraitView view = this->portrait_view();
+	const MoodParams mood = resolve_mood_params(&this->model.pack, this->effective_mood_id(),
+												this->model.save.high_contrast);
 	this->post_fx.sync(this->app->renderer(), this->model.save.display_filter, view,
-					   this->app->renderer()->back_buffer_size());
+					   this->app->renderer()->back_buffer_size(), mood);
 }
 
 void GameSession::set_scaling_mode(ScalingMode mode)
@@ -1637,6 +1775,7 @@ void GameSession::poll_audio(float dt)
 	}
 #endif
 	this->audio.update(dt);
+	this->rebake_glyphs_if_dirty();
 	if (this->post_fx.needs_retry(this->model.save.display_filter))
 	{
 		this->sync_post_fx();
@@ -1774,7 +1913,140 @@ void GameSession::bind_pack_audio()
 {
 	this->audio.bind_music(this->assets.club_bgm(), this->assets.duel_bgm(),
 						   this->assets.boss_bgm(), this->assets.cup_bgm(),
-						   this->assets.puzzle_bgm(), this->assets.victory_bgm());
+						   this->assets.puzzle_bgm(), this->assets.victory_bgm(),
+						   this->assets.spire_bgm());
+	this->audio.clear_adaptive_stems();
+	this->assets.bind_adaptive_stems(this->audio);
+	this->audio.set_adaptive_enabled(this->model.save.adaptive_bgm_enabled);
+}
+
+void GameSession::sync_theme_context() noexcept
+{
+	this->theme_ctx_.palette = this->effective_palette();
+	this->theme_ctx_.locale = this->active_locale_table_;
+	this->theme_ctx_.string_lookup = &world::localize_ui;
+	this->theme_ctx_.colorblind = this->model.save.colorblind_mode;
+	this->theme_ctx_.high_contrast = this->model.save.high_contrast;
+	this->theme_ctx_.large_text = this->model.save.large_text;
+	this->theme_ctx_.reduce_motion = this->model.save.reduce_motion;
+	try
+	{
+		this->theme_ctx_.active_mood_id = std::string(this->effective_mood_id());
+	}
+	catch (...)
+	{
+	}
+	this->theme_ctx_.pointer_unwarp = &unwarp_post_fx_pointer;
+	this->theme_ctx_.pointer_unwarp_ctx = &this->post_fx;
+	current_ui_theme_context() = this->theme_ctx_;
+}
+
+void GameSession::sync_locale_and_glyphs(bool rebake_now)
+{
+	if (!this->glyph_atlas_.has_primary_font())
+	{
+		const std::string ttf_path = resolve_ui_mono_ttf_path(this->model.pack_dir);
+		if (!ttf_path.empty())
+		{
+			(void)this->glyph_atlas_.load_primary_font(ttf_path);
+		}
+	}
+
+	const std::string& code = this->model.save.active_locale;
+	const world::LocaleTable* table = nullptr;
+	std::string fallback_path;
+	if (!code.empty())
+	{
+		const auto it = this->model.pack.locales.find(code);
+		if (it != this->model.pack.locales.end())
+		{
+			table = &it->second;
+			for (const world::LocaleManifestEntry& entry : this->model.pack.locale_entries)
+			{
+				if (entry.code == code && !entry.font_file.empty())
+				{
+					fallback_path =
+						resolve_locale_fallback_font_path(this->model.pack_dir, entry.font_file);
+					break;
+				}
+			}
+			if (fallback_path.empty() && !table->font_file.empty())
+			{
+				fallback_path =
+					resolve_locale_fallback_font_path(this->model.pack_dir, table->font_file);
+			}
+		}
+	}
+	this->active_locale_table_ = table;
+
+	if (fallback_path != this->loaded_fallback_font_path_)
+	{
+		if (fallback_path.empty())
+		{
+			this->glyph_atlas_.clear_fallback_font();
+			this->loaded_fallback_font_path_.clear();
+		}
+		else if (this->glyph_atlas_.load_fallback_font(fallback_path))
+		{
+			this->loaded_fallback_font_path_ = fallback_path;
+		}
+		else
+		{
+			this->glyph_atlas_.clear_fallback_font();
+			this->loaded_fallback_font_path_.clear();
+		}
+		this->glyph_bake_failed_ = false;
+	}
+
+	this->glyph_atlas_.collect_pack_codepoints(this->model.pack);
+	if (this->active_locale_table_ != nullptr)
+	{
+		std::vector<std::string_view> locale_strings;
+		world::collect_locale_strings(*this->active_locale_table_, locale_strings);
+		for (const std::string_view s : locale_strings)
+		{
+			this->glyph_atlas_.record_codepoints(s);
+		}
+	}
+
+	this->sync_theme_context();
+	this->glyph_bake_failed_ = false;
+	if (rebake_now)
+	{
+		this->rebake_glyphs_if_dirty();
+	}
+}
+
+void GameSession::rebake_glyphs_if_dirty()
+{
+	if (!this->glyph_atlas_.needs_rebake() || this->app == nullptr ||
+		this->app->renderer() == nullptr || this->app->render_resources() == nullptr)
+	{
+		return;
+	}
+	if (!this->glyph_atlas_.has_primary_font() && !this->glyph_atlas_.has_fallback_font())
+	{
+		return;
+	}
+	if (!this->mono_font.valid() && !this->small_font.valid() && !this->title_font.valid())
+	{
+		return;
+	}
+	const std::uint64_t count = static_cast<std::uint64_t>(this->glyph_atlas_.glyph_count());
+	if (this->glyph_bake_failed_ && count == this->last_failed_bake_glyphs_)
+	{
+		return;
+	}
+	if (!this->glyph_atlas_.rebake_if_dirty(*this->app->renderer(), *this->app->render_resources(),
+											 this->theme_ctx_.font_scale_map, 12.0f))
+	{
+		this->glyph_bake_failed_ = true;
+		this->last_failed_bake_glyphs_ = count;
+	}
+	else
+	{
+		this->glyph_bake_failed_ = false;
+	}
 }
 
 void GameSession::register_card_visual_hooks() noexcept

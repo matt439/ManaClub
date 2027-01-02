@@ -4,6 +4,7 @@
 #include "engine/render/renderer.h"
 #include "game/audio_manager.h"
 #include "game/desktop_prefs.h"
+#include "game/glyph_atlas.h"
 #include "game/pack_assets.h"
 #include "game/pack_loader.h"
 #include "game/post_fx.h"
@@ -11,6 +12,7 @@
 #include "game/ui_input.h"
 #include "game/ui_theme.h"
 #include "world/campaign.h"
+#include "world/localization.h"
 #include "world/pack.h"
 
 #include <chrono>
@@ -85,6 +87,33 @@ struct GameSession
 	void set_sfx_muted(bool muted);
 	void set_music_muted(bool muted);
 	void set_muted(bool muted);
+	void set_adaptive_bgm_enabled(bool enabled);
+
+	void set_active_locale(const std::string& code);
+	void set_active_mood(const std::string& mood_id);
+	void set_mood_override(std::string mood_id);
+	void clear_mood_override();
+	const std::string& mood_override() const noexcept
+	{
+		return this->mood_override_id_;
+	}
+	std::string_view effective_mood_id() const noexcept;
+	const world::LocaleTable* active_locale_table() const noexcept
+	{
+		return this->active_locale_table_;
+	}
+	const DynamicGlyphAtlas& glyph_atlas() const noexcept
+	{
+		return this->glyph_atlas_;
+	}
+	const UiThemeContext& theme_ctx() const noexcept
+	{
+		return this->theme_ctx_;
+	}
+	UiThemeContext& theme_ctx() noexcept
+	{
+		return this->theme_ctx_;
+	}
 
 	void apply_accessibility_settings();
 	void announce_accessibility(std::string_view text, bool assertive = false) noexcept;
@@ -177,12 +206,22 @@ private:
 	};
 
 	void bind_pack_audio();
+	void sync_locale_and_glyphs(bool rebake_now);
+	void sync_theme_context() noexcept;
+	void rebake_glyphs_if_dirty();
 	void register_card_visual_hooks() noexcept;
 	void mark_desktop_prefs_dirty() noexcept;
 	void poll_desktop_hotkeys(float dt);
 	void flush_accessibility_announcements() noexcept;
 
 	DesktopPrefs desktop_prefs_;
+	DynamicGlyphAtlas glyph_atlas_;
+	UiThemeContext theme_ctx_;
+	const world::LocaleTable* active_locale_table_ = nullptr;
+	std::string loaded_fallback_font_path_;
+	std::string mood_override_id_;
+	std::uint64_t last_failed_bake_glyphs_ = 0;
+	bool glyph_bake_failed_ = false;
 	bool desktop_prefs_dirty_ = false;
 	float desktop_prefs_flush_timer_ = 0.0f;
 	std::string status_banner_;

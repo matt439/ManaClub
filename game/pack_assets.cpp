@@ -580,6 +580,8 @@ void PackAssets::release_all() noexcept
 	this->cup_bgm_stem_.clear();
 	this->puzzle_bgm_stem_.clear();
 	this->victory_bgm_stem_.clear();
+	this->spire_bgm_stem_.clear();
+	this->adaptive_layers_.clear();
 	this->pending_lazy_stems_.clear();
 	this->inflight_lazy_stems_.clear();
 	this->failed_lazy_stems_.clear();
@@ -603,6 +605,7 @@ void PackAssets::clear_caches() noexcept
 	this->cup_bgm_ = {};
 	this->puzzle_bgm_ = {};
 	this->victory_bgm_ = {};
+	this->spire_bgm_ = {};
 }
 
 void PackAssets::release_unused_resources(
@@ -687,6 +690,8 @@ void PackAssets::register_loaded_music_handle(const std::string& stem,
 		this->puzzle_bgm_ = handle;
 	if (stem == this->victory_bgm_stem_)
 		this->victory_bgm_ = handle;
+	if (stem == this->spire_bgm_stem_)
+		this->spire_bgm_ = handle;
 }
 
 bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_track,
@@ -707,6 +712,8 @@ bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_tr
 			return this->puzzle_bgm_stem_;
 		case BgmTrack::victory:
 			return this->victory_bgm_stem_;
+		case BgmTrack::spire:
+			return this->spire_bgm_stem_;
 		case BgmTrack::club:
 			return this->club_bgm_stem_;
 		case BgmTrack::none:
@@ -741,7 +748,8 @@ bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_tr
 			const std::string& primary = stem_for_track(desired_track);
 			const bool is_duel_fallback_track = desired_track == BgmTrack::boss ||
 												desired_track == BgmTrack::cup ||
-												desired_track == BgmTrack::puzzle;
+												desired_track == BgmTrack::puzzle ||
+												desired_track == BgmTrack::spire;
 			if (can_fetch_stem(primary))
 			{
 				wanted = primary;
@@ -751,6 +759,41 @@ bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_tr
 					 can_fetch_stem(this->duel_bgm_stem_))
 			{
 				wanted = this->duel_bgm_stem_;
+			}
+			else
+			{
+				auto queue_adaptive_for = [&](const std::string& base_stem) -> std::string_view
+				{
+					const auto it = this->adaptive_layers_.find(base_stem);
+					if (it == this->adaptive_layers_.end())
+					{
+						return {};
+					}
+					if (can_fetch_stem(it->second.tension_stem))
+					{
+						return it->second.tension_stem;
+					}
+					if (can_fetch_stem(it->second.low_life_stem))
+					{
+						return it->second.low_life_stem;
+					}
+					return {};
+				};
+				if (has_override && override_loaded)
+				{
+					wanted = queue_adaptive_for(override_str);
+				}
+				if (wanted.empty() && !primary.empty() &&
+					this->music_by_stem_.find(primary).valid())
+				{
+					wanted = queue_adaptive_for(primary);
+				}
+				if (wanted.empty() && is_duel_fallback_track &&
+					!this->duel_bgm_stem_.empty() &&
+					this->music_by_stem_.find(this->duel_bgm_stem_).valid())
+				{
+					wanted = queue_adaptive_for(this->duel_bgm_stem_);
+				}
 			}
 		}
 		if (!wanted.empty())
@@ -852,6 +895,17 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	validate_asset_stem(manifest_path, "audio.cup_bgm", pack.audio.cup_bgm);
 	validate_asset_stem(manifest_path, "audio.puzzle_bgm", pack.audio.puzzle_bgm);
 	validate_asset_stem(manifest_path, "audio.victory_bgm", pack.audio.victory_bgm);
+	validate_asset_stem(manifest_path, "audio.spire_bgm", pack.audio.spire_bgm);
+	for (const auto& [base_stem, layer] : pack.audio.adaptive_layers)
+	{
+		validate_asset_stem(manifest_path, "audio.adaptive_layers[" + base_stem + "]", base_stem);
+		validate_asset_stem(manifest_path,
+							"audio.adaptive_layers[" + base_stem + "].tension_stem",
+							layer.tension_stem);
+		validate_asset_stem(manifest_path,
+							"audio.adaptive_layers[" + base_stem + "].low_life_stem",
+							layer.low_life_stem);
+	}
 
 	for (const world::ClubDef& club : pack.clubs)
 	{
@@ -981,7 +1035,7 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	const auto is_stripped_lazy_bgm_stem = [](std::string_view stem) noexcept -> bool
 	{
 		return stem == "duel_bgm" || stem == "boss_bgm" || stem == "cup_bgm" ||
-			   stem == "puzzle_bgm" || stem == "victory_bgm";
+			   stem == "puzzle_bgm" || stem == "victory_bgm" || stem == "spire_bgm";
 	};
 	const auto allow_lazy_for_override = [&](const std::string& stem) noexcept -> bool
 	{ return next_allow_lazy_http_fetch && is_stripped_lazy_bgm_stem(stem); };
@@ -992,6 +1046,13 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	maybe_add_music(pack.audio.cup_bgm, next_allow_lazy_http_fetch);
 	maybe_add_music(pack.audio.puzzle_bgm, next_allow_lazy_http_fetch);
 	maybe_add_music(pack.audio.victory_bgm, next_allow_lazy_http_fetch);
+	maybe_add_music(pack.audio.spire_bgm, next_allow_lazy_http_fetch);
+	for (const auto& [base_stem, layer] : pack.audio.adaptive_layers)
+	{
+		static_cast<void>(base_stem);
+		maybe_add_music(layer.tension_stem, next_allow_lazy_http_fetch);
+		maybe_add_music(layer.low_life_stem, next_allow_lazy_http_fetch);
+	}
 
 	for (const world::ClubDef& club : pack.clubs)
 	{
@@ -1309,6 +1370,9 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	std::string next_cup_bgm_stem = pack.audio.cup_bgm;
 	std::string next_puzzle_bgm_stem = pack.audio.puzzle_bgm;
 	std::string next_victory_bgm_stem = pack.audio.victory_bgm;
+	std::string next_spire_bgm_stem = pack.audio.spire_bgm;
+	std::map<std::string, world::AdaptiveBgmLayerDef, std::less<>> next_adaptive_layers(
+		pack.audio.adaptive_layers.begin(), pack.audio.adaptive_layers.end());
 
 	// Commit transaction: release only obsolete handles and swap in staged state.
 	staged.committed = true;
@@ -1338,6 +1402,8 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	this->cup_bgm_stem_ = std::move(next_cup_bgm_stem);
 	this->puzzle_bgm_stem_ = std::move(next_puzzle_bgm_stem);
 	this->victory_bgm_stem_ = std::move(next_victory_bgm_stem);
+	this->spire_bgm_stem_ = std::move(next_spire_bgm_stem);
+	this->adaptive_layers_ = std::move(next_adaptive_layers);
 	this->pending_lazy_stems_ = std::move(next_pending_lazy_stems);
 	this->inflight_lazy_stems_.clear();
 	this->failed_lazy_stems_.clear();
@@ -1353,6 +1419,7 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 	this->cup_bgm_ = this->music_by_stem_.find(this->cup_bgm_stem_);
 	this->puzzle_bgm_ = this->music_by_stem_.find(this->puzzle_bgm_stem_);
 	this->victory_bgm_ = this->music_by_stem_.find(this->victory_bgm_stem_);
+	this->spire_bgm_ = this->music_by_stem_.find(this->spire_bgm_stem_);
 }
 
 bool PackAssets::draw_cached_frame(labrador::DrawList& list, const CachedFrame& frame,
@@ -1487,6 +1554,56 @@ labrador::AudioResources::MusicHandle PackAssets::puzzle_bgm() const noexcept
 labrador::AudioResources::MusicHandle PackAssets::victory_bgm() const noexcept
 {
 	return this->victory_bgm_;
+}
+
+labrador::AudioResources::MusicHandle PackAssets::spire_bgm() const noexcept
+{
+	return this->spire_bgm_;
+}
+
+std::string_view PackAssets::spire_bgm_stem() const noexcept
+{
+	return this->spire_bgm_stem_;
+}
+
+AdaptiveStemPair PackAssets::adaptive_stems(std::string_view stem_name) const noexcept
+{
+	if (stem_name.empty())
+	{
+		return {};
+	}
+	const auto it = this->adaptive_layers_.find(stem_name);
+	if (it == this->adaptive_layers_.end())
+	{
+		return {};
+	}
+	return AdaptiveStemPair{
+		this->music_by_stem_.find(it->second.tension_stem),
+		this->music_by_stem_.find(it->second.low_life_stem),
+	};
+}
+
+void PackAssets::bind_adaptive_stems(AudioManager& audio) const
+{
+	const auto bind_track = [&](BgmTrack track, std::string_view stem)
+	{
+		if (stem.empty())
+		{
+			return;
+		}
+		const AdaptiveStemPair pair = this->adaptive_stems(stem);
+		if (pair.tension.valid() || pair.low_life.valid())
+		{
+			audio.bind_adaptive_stems(track, pair.tension, pair.low_life);
+		}
+	};
+	bind_track(BgmTrack::club, this->club_bgm_stem_);
+	bind_track(BgmTrack::duel, this->duel_bgm_stem_);
+	bind_track(BgmTrack::boss, this->boss_bgm_stem_);
+	bind_track(BgmTrack::cup, this->cup_bgm_stem_);
+	bind_track(BgmTrack::puzzle, this->puzzle_bgm_stem_);
+	bind_track(BgmTrack::victory, this->victory_bgm_stem_);
+	bind_track(BgmTrack::spire, this->spire_bgm_stem_);
 }
 
 labrador::AudioResources::MusicHandle

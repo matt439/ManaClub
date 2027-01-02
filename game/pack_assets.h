@@ -14,6 +14,8 @@
 #include "world/pack.h"
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -99,6 +101,10 @@ public:
 	labrador::AudioResources::MusicHandle cup_bgm() const noexcept;
 	labrador::AudioResources::MusicHandle puzzle_bgm() const noexcept;
 	labrador::AudioResources::MusicHandle victory_bgm() const noexcept;
+	labrador::AudioResources::MusicHandle spire_bgm() const noexcept;
+	std::string_view spire_bgm_stem() const noexcept;
+	AdaptiveStemPair adaptive_stems(std::string_view stem_name) const noexcept;
+	void bind_adaptive_stems(AudioManager& audio) const;
 	labrador::AudioResources::MusicHandle music_for_stem(std::string_view stem) const noexcept;
 	std::string_view stem_for_music(labrador::AudioResources::MusicHandle handle) const noexcept;
 	labrador::AudioResources::MusicHandle club_room_bgm(const world::ClubDef& club) const noexcept;
@@ -194,6 +200,8 @@ private:
 	std::string cup_bgm_stem_;
 	std::string puzzle_bgm_stem_;
 	std::string victory_bgm_stem_;
+	std::string spire_bgm_stem_;
+	std::map<std::string, world::AdaptiveBgmLayerDef, std::less<>> adaptive_layers_;
 	std::set<std::string> pending_lazy_stems_;
 	std::set<std::string> inflight_lazy_stems_;
 	std::set<std::string> failed_lazy_stems_;
@@ -203,6 +211,7 @@ private:
 	labrador::AudioResources::MusicHandle cup_bgm_;
 	labrador::AudioResources::MusicHandle puzzle_bgm_;
 	labrador::AudioResources::MusicHandle victory_bgm_;
+	labrador::AudioResources::MusicHandle spire_bgm_;
 	std::uint64_t instance_id_ = 0;
 	std::uint64_t load_generation_ = 0;
 	int active_slot_parity_ = 0;

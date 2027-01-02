@@ -9,9 +9,11 @@
 #include "game/duel_view_model.h"
 #include "game/game_session.h"
 #include "game/pack_loader.h"
+#include "game/states/card_gallery_state.h"
 #include "game/states/club_overworld_state.h"
 #include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
+#include "game/states/settings_state.h"
 #include "game/states/starter_picker_state.h"
 #include "game/states/title_state.h"
 #include "rules/catalog.h"
@@ -252,4 +254,121 @@ TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, Duel
 	const game::DuelManaSources sources = game::compute_duel_mana_sources(match, catalog, 0, {});
 	CHECK(sources.totals.total >= 0);
 	CHECK(sources.totals.untapped <= sources.totals.total);
+}
+
+TEST_CASE("SettingsState and CardGalleryState construct cleanly with v5 locale, mood, adaptive BGM, and multi-face cards")
+{
+	auto session = make_headless_session();
+	game::SettingsState settings(session);
+	settings.init();
+	settings.on_activated();
+	settings.on_deactivated();
+	CHECK(settings.covers_screen());
+
+	// Verify session APIs backing SettingsState toggles work cleanly.
+	session->set_adaptive_bgm_enabled(false);
+	CHECK_FALSE(session->save.adaptive_bgm_enabled);
+	CHECK_FALSE(session->audio.adaptive_enabled());
+	session->set_adaptive_bgm_enabled(true);
+	CHECK(session->save.adaptive_bgm_enabled);
+	CHECK(session->audio.adaptive_enabled());
+
+	session->set_active_mood("astral_spire");
+	CHECK(session->save.active_mood_id == "astral_spire");
+	CHECK(session->effective_mood_id() == "astral_spire");
+	session->set_active_mood("");
+	CHECK(session->save.active_mood_id.empty());
+
+	REQUIRE(session->pack.locales.contains("es"));
+	session->set_active_locale("es");
+	REQUIRE(session->active_locale_table() != nullptr);
+	CHECK(session->active_locale_table()->code == "es");
+	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "Ajustes");
+	session->set_active_locale("");
+	CHECK(session->active_locale_table() == nullptr);
+	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "SETTINGS");
+
+	// Verify demo pack has multi-face cards whose back faces resolve cleanly.
+	int multi_face_count = 0;
+	for (const rules::CardDef& card : session->pack.cards)
+	{
+		if (card.multi_face_kind != rules::MultiFaceKind::none && card.back_face.has_value())
+		{
+			const rules::CardDef back = rules::make_face_card_def(card, *card.back_face);
+			CHECK(!back.name.empty());
+			++multi_face_count;
+		}
+	}
+	CHECK(multi_face_count >= 1);
+
+	game::CardGalleryState gallery(session);
+	gallery.on_activated();
+	gallery.on_deactivated();
+	CHECK(gallery.covers_screen());
+}
+
+TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchronized")
+{
+	auto session = make_headless_session();
+
+	// Default English fallback keeps exact literal text (golden parity).
+	session->set_active_locale("");
+	CHECK(session->active_locale_table() == nullptr);
+	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "SETTINGS");
+	CHECK(session->theme_ctx().tr("title.packs", "PACKS") == "PACKS");
+
+	// Switching to Spanish resolves pack locale table & records code points.
+	REQUIRE(session->pack.locales.contains("es"));
+	session->set_active_locale("es");
+	REQUIRE(session->active_locale_table() != nullptr);
+	CHECK(session->active_locale_table()->code == "es");
+	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "Ajustes");
+	CHECK(session->theme_ctx().tr("title.packs", "PACKS") == "Paquetes");
+	CHECK(session->theme_ctx().tr("missing.key", "FALLBACK") == "FALLBACK");
+
+	// Japanese locale expands dynamic glyph atlas with non-ASCII code points.
+	const std::size_t pre_ja_glyphs = session->glyph_atlas().glyph_count();
+	session->set_active_locale("ja");
+	REQUIRE(session->active_locale_table() != nullptr);
+	CHECK(session->active_locale_table()->code == "ja");
+	CHECK(session->glyph_atlas().glyph_count() > pre_ja_glyphs);
+
+	// Unknown locale clears table cleanly without throwing.
+	session->set_active_locale("zz_nonexistent");
+	CHECK(session->active_locale_table() == nullptr);
+	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "SETTINGS");
+
+	// Mood selection and temporary override precedence.
+	session->set_active_mood("dusk_warm");
+	CHECK(session->save.active_mood_id == "dusk_warm");
+	CHECK(session->effective_mood_id() == "dusk_warm");
+	CHECK(session->theme_ctx().active_mood_id == "dusk_warm");
+
+	session->set_mood_override("astral_spire");
+	CHECK(session->mood_override() == "astral_spire");
+	CHECK(session->effective_mood_id() == "astral_spire");
+	CHECK(session->theme_ctx().active_mood_id == "astral_spire");
+	CHECK(session->save.active_mood_id == "dusk_warm");
+
+	session->clear_mood_override();
+	CHECK(session->mood_override().empty());
+	CHECK(session->effective_mood_id() == "dusk_warm");
+
+	// Adaptive BGM toggle updates save and AudioManager live.
+	CHECK(session->save.adaptive_bgm_enabled);
+	session->set_adaptive_bgm_enabled(false);
+	CHECK_FALSE(session->save.adaptive_bgm_enabled);
+	CHECK_FALSE(session->audio.adaptive_enabled());
+	session->set_adaptive_bgm_enabled(true);
+	CHECK(session->save.adaptive_bgm_enabled);
+	CHECK(session->audio.adaptive_enabled());
+
+	// High contrast overrides mood grading to neutral.
+	const game::MoodParams neutral_hc =
+		game::resolve_mood_params(&session->pack, "dusk_warm", true);
+	CHECK_FALSE(neutral_hc.active());
+	const game::MoodParams warm =
+		game::resolve_mood_params(&session->pack, "dusk_warm", false);
+	CHECK(warm.active());
+	CHECK(warm.id == "dusk_warm");
 }

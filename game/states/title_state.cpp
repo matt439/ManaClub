@@ -1496,7 +1496,7 @@ void TitleState::draw(labrador::Renderer& renderer) const
 	const float suffix_w =
 		measure_ui_text(resources, session.small_font, pack_suffix, this->camera_.scale).x;
 	const std::string pack_label =
-		"PACKS: " +
+		std::string(session.theme_ctx().tr("title.packs", "PACKS")) + ": " +
 		truncate_text(resources, session.small_font, session.pack.display_name,
 					  std::max(60.0f, pack_switch_btn.width - 52.0f - suffix_w),
 					  this->camera_.scale) +
@@ -1729,26 +1729,33 @@ void TitleState::draw(labrador::Renderer& renderer) const
 
 		const labrador::RectangleF discard_rect = offset_rect_y(resume_discard_btn, mid_eh);
 		draw_panel(list, discard_rect, palette.danger, palette.panel, 1.5f);
-		draw_centered_text(list, resources, session.small_font, discard_rect, "DISCARD",
-						   palette.danger);
+		draw_centered_text(list, resources, session.small_font, discard_rect,
+						   session.theme_ctx().tr("common.discard", "DISCARD"), palette.danger);
 	}
 
 	// Primary action buttons
-	draw_button(list, resources, session.mono_font, offset_rect_y(continue_btn, eh), "CONTINUE",
-				palette, session.has_existing_save, false, session.has_existing_save);
-	draw_button(list, resources, session.mono_font, offset_rect_y(new_game_btn, eh), "NEW GAME",
-				palette, true, false, !session.has_existing_save);
+	draw_button(list, resources, session.mono_font, offset_rect_y(continue_btn, eh),
+				session.theme_ctx().tr("title.continue", "CONTINUE"), palette,
+				session.has_existing_save, false, session.has_existing_save);
+	const std::string_view new_game_fallback =
+		session.active_locale_table() != nullptr ? session.theme_ctx().tr("title.play", "NEW GAME")
+												 : std::string_view("NEW GAME");
+	draw_button(list, resources, session.mono_font, offset_rect_y(new_game_btn, eh),
+				session.theme_ctx().tr("title.new_game", new_game_fallback), palette, true, false,
+				!session.has_existing_save);
 	const int done_lessons = this->count_completed_lessons();
 	const int total_lessons = static_cast<int>(world::all_lessons().size());
+	const std::string tutorial_base(session.theme_ctx().tr("title.tutorial", "TUTORIAL"));
 	const std::string tutorial_label = (done_lessons > 0 && total_lessons > 0)
-										   ? ("TUTORIAL (" + std::to_string(done_lessons) + "/" +
-											  std::to_string(total_lessons) + ")")
-										   : std::string("TUTORIAL");
+										   ? (tutorial_base + " (" + std::to_string(done_lessons) +
+											  "/" + std::to_string(total_lessons) + ")")
+										   : tutorial_base;
 	draw_button(list, resources, session.mono_font, offset_rect_y(tutorial_btn, eh), tutorial_label,
 				palette);
-	draw_button(list, resources, session.mono_font, offset_rect_y(settings_btn, eh), "SETTINGS",
-				palette);
-	draw_button(list, resources, session.mono_font, offset_rect_y(quit_btn, eh), "QUIT", palette);
+	draw_button(list, resources, session.mono_font, offset_rect_y(settings_btn, eh),
+				session.theme_ctx().tr("title.settings", "SETTINGS"), palette);
+	draw_button(list, resources, session.mono_font, offset_rect_y(quit_btn, eh),
+				session.theme_ctx().tr("title.quit", "QUIT"), palette);
 
 	// Subtle 5-color mana pip ornament along footer
 	const float pip_step = 18.0f;

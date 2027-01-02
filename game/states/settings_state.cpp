@@ -179,9 +179,30 @@ namespace manaclub::game
 			return labrador::RectangleF(14.0f, toast_y_base + eh, 260.0f, toast_h);
 		}
 
-		labrador::RectangleF back_btn_rect(float eh) noexcept
+		struct FooterRects
 		{
-			return labrador::RectangleF(20.0f, back_y_base + eh, 248.0f, back_h);
+			labrador::RectangleF back{};
+			labrador::RectangleF scroll_up{};
+			labrador::RectangleF scroll_down{};
+			bool has_scroll_buttons = false;
+		};
+
+		FooterRects footer_rects(float eh, float max_scroll) noexcept
+		{
+			FooterRects out;
+			const float y = back_y_base + eh;
+			if (max_scroll > 0.5f)
+			{
+				out.has_scroll_buttons = true;
+				out.back = labrador::RectangleF(20.0f, y, 152.0f, back_h);
+				out.scroll_up = labrador::RectangleF(176.0f, y, 44.0f, back_h);
+				out.scroll_down = labrador::RectangleF(224.0f, y, 44.0f, back_h);
+			}
+			else
+			{
+				out.back = labrador::RectangleF(20.0f, y, 248.0f, back_h);
+			}
+			return out;
 		}
 
 		bool is_legacy_all_muted(const world::CampaignSave& save) noexcept
@@ -1034,8 +1055,15 @@ namespace manaclub::game
 
 	void SettingsState::on_deactivated()
 	{
+		const bool was_scrubbing = this->active_slider_ != SliderTarget::none;
+		this->active_slider_ = SliderTarget::none;
+		this->scrolling_drag_ = false;
 		if (this->session_ != nullptr)
 		{
+			if (was_scrubbing)
+			{
+				this->persist_if_saved();
+			}
 			this->session_->set_focus_muted(true);
 		}
 	}
@@ -1043,19 +1071,24 @@ namespace manaclub::game
 	void SettingsState::surface_session_warning()
 	{
 		const std::string warning = this->session_->take_warning();
-		if (!warning.empty())
-		{
-			this->show_toast(warning, false, 3.6f);
-			return;
-		}
 		const labrador::SaveSyncStatus sync = labrador::save_sync_status();
 		if (sync.state == labrador::SaveSyncState::failed)
 		{
-			this->show_toast("Save sync failed! Export a backup.", true, 4.0f);
+			const std::string msg = warning.empty()
+				? std::string("Save sync failed! Export a backup.")
+				: ("Save sync failed! Export a backup. | " + warning);
+			this->show_toast(msg, true, 4.0f);
 		}
 		else if (sync.state == labrador::SaveSyncState::unavailable)
 		{
-			this->show_toast("Browser storage unavailable. Export backups.", true, 4.0f);
+			const std::string msg = warning.empty()
+				? std::string("Browser storage unavailable. Export backups.")
+				: ("Browser storage unavailable. Export backups. | " + warning);
+			this->show_toast(msg, true, 4.0f);
+		}
+		else if (!warning.empty())
+		{
+			this->show_toast(warning, false, 3.6f);
 		}
 		else if (is_non_standalone_webkit())
 		{
@@ -1081,6 +1114,12 @@ namespace manaclub::game
 		this->active_slider_ = SliderTarget::none;
 		this->scrolling_drag_ = false;
 		this->refresh_view();
+		this->allow_reset_save_ = this->reset_save_allowed_ && this->session_->has_existing_save;
+		if (!this->allow_reset_save_ && this->confirm_reset_)
+		{
+			this->confirm_reset_ = false;
+			this->reset_message_.clear();
+		}
 		if (this->confirm_import_)
 		{
 			if (!this->allow_pack_switch_ ||
@@ -1094,6 +1133,7 @@ namespace manaclub::game
 			}
 			else
 			{
+				world::sanitize_save(*this->pending_import_save_, this->session_->pack);
 				this->import_message_ = this->format_import_message(*this->pending_import_save_);
 			}
 		}
@@ -1416,6 +1456,13 @@ namespace manaclub::game
 
 	void SettingsState::set_fullscreen(bool fullscreen)
 	{
+		const bool current_fs = (this->session_->app != nullptr)
+			? this->session_->app->fullscreen()
+			: this->session_->desktop_prefs().fullscreen;
+		if (current_fs == fullscreen)
+		{
+			return;
+		}
 		this->session_->set_fullscreen(fullscreen);
 		this->refresh_view();
 		this->clamp_scroll();
@@ -1838,6 +1885,17 @@ namespace manaclub::game
 				return;
 			}
 			world::sanitize_save(imported, this->session_->pack);
+			const std::string serialized = serialize_campaign_save(imported);
+			if (serialized.size() > max_save_json_bytes)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(
+					"Import error: formatted save exceeds " +
+						std::to_string(max_save_json_bytes) + " bytes.",
+					true,
+					3.4f);
+				return;
+			}
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_import_confirm_modal(std::move(imported));
 		}
@@ -1886,13 +1944,67 @@ namespace manaclub::game
 			this->confirm_import_ = false;
 			return;
 		}
-		this->session_->save = std::move(*this->pending_import_save_);
+		world::CampaignSave next_save = std::move(*this->pending_import_save_);
 		this->pending_import_save_.reset();
 		this->confirm_import_ = false;
+		if (next_save.pack_id != this->session_->pack.id)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				"Wrong pack: got '" + next_save.pack_id + "' (need '" + this->session_->pack.id + "')",
+				true,
+				3.4f);
+			return;
+		}
+		world::sanitize_save(next_save, this->session_->pack);
+
+		world::CampaignSave prev_save = this->session_->save;
+		const bool prev_has_existing_save = this->session_->has_existing_save;
+		const bool prev_victory_shown = this->session_->victory_shown_this_session;
+		const std::string prev_last_lost_npc_id = this->session_->get_last_lost_npc_id();
+
+		this->session_->save = std::move(next_save);
 		this->session_->victory_shown_this_session = false;
 		this->session_->clear_last_lost_npc_id();
 		this->session_->stop_rumble();
 		this->session_->apply_accessibility_settings();
+
+		auto rollback_import = [&](std::string_view detail)
+		{
+			this->session_->save = std::move(prev_save);
+			this->session_->has_existing_save = prev_has_existing_save;
+			this->session_->victory_shown_this_session = prev_victory_shown;
+			this->session_->set_last_lost_npc_id(prev_last_lost_npc_id);
+			this->session_->apply_accessibility_settings();
+			this->session_->apply_audio_settings();
+			this->session_->sync_post_fx();
+			record_diagnostics_line(
+				"Failed to import save: " +
+				(detail.empty() ? std::string("unknown error") : std::string(detail)));
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				detail.empty()
+					? std::string("Import failed.")
+					: ("Import failed: " + std::string(detail)),
+				true,
+				3.6f);
+		};
+
+		try
+		{
+			this->session_->model.persist_save();
+		}
+		catch (const std::exception& err)
+		{
+			rollback_import(err.what());
+			return;
+		}
+		catch (...)
+		{
+			rollback_import("unknown error");
+			return;
+		}
+
 		if (this->session_->enable_saves)
 		{
 			try
@@ -1904,7 +2016,6 @@ namespace manaclub::game
 				// Best-effort removal of stale resume checkpoint after save import.
 			}
 		}
-		this->session_->persist_save();
 		this->session_->refresh_resume_availability();
 		this->allow_reset_save_ = this->reset_save_allowed_ && this->session_->has_existing_save;
 		this->session_->apply_audio_settings();
@@ -2035,6 +2146,7 @@ namespace manaclub::game
 			this->sync_after_reload();
 		}
 
+		const bool tap_only = this->session_->save.tap_only_mode;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float modal_dy = modal_offset_y(eh);
 		const labrador::RectangleF modal_panel = shift_rect_y(modal_panel_base, modal_dy);
@@ -2105,15 +2217,16 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!effective_tap_released(ptr, tap_only))
 			{
 				return;
 			}
-			if (contains(modal_confirm_btn, ptr.pos))
+			const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
+			if (contains(modal_confirm_btn, tap_pos))
 			{
 				this->confirm_import_save();
 			}
-			else if (contains(modal_cancel_btn, ptr.pos) || !contains(modal_panel, ptr.pos))
+			else if (contains(modal_cancel_btn, tap_pos) || !contains(modal_panel, tap_pos))
 			{
 				this->cancel_import_save();
 			}
@@ -2146,15 +2259,16 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!effective_tap_released(ptr, tap_only))
 			{
 				return;
 			}
-			if (contains(modal_confirm_btn, ptr.pos))
+			const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
+			if (contains(modal_confirm_btn, tap_pos))
 			{
 				this->confirm_reset_save();
 			}
-			else if (contains(modal_cancel_btn, ptr.pos) || !contains(modal_panel, ptr.pos))
+			else if (contains(modal_cancel_btn, tap_pos) || !contains(modal_panel, tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_reset_ = false;
@@ -2169,20 +2283,24 @@ namespace manaclub::game
 			if (this->category_ != Category::audio)
 			{
 				this->active_slider_ = SliderTarget::none;
+				this->persist_if_saved();
 			}
 			else
 			{
 				const labrador::RectangleF bar = shift_rect_y(
 					this->active_slider_ == SliderTarget::sfx ? layout.sfx_bar : layout.music_bar,
 					content_origin_y);
-				const float next_vol = scrub_volume_from_x(bar, ptr.pos.x);
-				if (this->active_slider_ == SliderTarget::sfx)
+				if (ptr.held || ptr.released)
 				{
-					this->set_sfx_volume_snapped(next_vol);
-				}
-				else
-				{
-					this->set_music_volume_snapped(next_vol);
+					const float next_vol = scrub_volume_from_x(bar, ptr.pos.x);
+					if (this->active_slider_ == SliderTarget::sfx)
+					{
+						this->set_sfx_volume_snapped(next_vol);
+					}
+					else
+					{
+						this->set_music_volume_snapped(next_vol);
+					}
 				}
 				if (ptr.released || !ptr.held)
 				{
@@ -2232,25 +2350,32 @@ namespace manaclub::game
 		}
 
 		// Drag scrolling inside clipped body (non-slider).
-		if (max_scroll > 0.0f && ptr.drag_started && contains(clip, ptr.press_pos))
+		if (!tap_only && max_scroll > 0.0f && ptr.drag_started && contains(clip, ptr.press_pos))
 		{
 			this->scrolling_drag_ = true;
 			this->scroll_drag_start_offset_ = this->scroll_offset_;
 		}
 		if (this->scrolling_drag_)
 		{
-			if (ptr.dragging)
-			{
-				this->scroll_offset_ = std::clamp(
-					this->scroll_drag_start_offset_ - ptr.drag_delta.y,
-					0.0f,
-					max_scroll);
-			}
-			if (ptr.drag_released || !ptr.held)
+			if (tap_only)
 			{
 				this->scrolling_drag_ = false;
 			}
-			return;
+			else
+			{
+				if (ptr.dragging)
+				{
+					this->scroll_offset_ = std::clamp(
+						this->scroll_drag_start_offset_ - ptr.drag_delta.y,
+						0.0f,
+						max_scroll);
+				}
+				if (ptr.drag_released || !ptr.held)
+				{
+					this->scrolling_drag_ = false;
+				}
+				return;
+			}
 		}
 
 		// Global tab cycling shortcuts (Q/E or LB/RB).
@@ -2479,24 +2604,26 @@ namespace manaclub::game
 			}
 		}
 
-		if (!ptr.tap_released)
+		if (!effective_tap_released(ptr, tap_only))
 		{
 			return;
 		}
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
 
 		// Category tab taps (pinned above scroll clip).
 		const std::array<labrador::RectangleF, 4> tabs = tab_rects();
 		for (std::size_t i = 0; i < tabs.size(); ++i)
 		{
-			if (contains(tabs[i], ptr.pos))
+			if (contains(tabs[i], tap_pos))
 			{
 				this->select_category(static_cast<Category>(i));
 				return;
 			}
 		}
 
-		// Footer Back button (pinned below scroll clip).
-		if (contains(back_btn_rect(eh), ptr.pos))
+		// Footer Back button and tap-friendly scroll buttons (pinned below scroll clip).
+		const FooterRects footer = footer_rects(eh, max_scroll);
+		if (contains(footer.back, tap_pos))
 		{
 			this->session_->stop_rumble();
 			this->session_->announce_accessibility("Closing settings.", false);
@@ -2504,40 +2631,70 @@ namespace manaclub::game
 			this->context()->pop();
 			return;
 		}
+		if (footer.has_scroll_buttons)
+		{
+			const float page_step = std::max(wheel_scroll_step, clip.height * 0.75f);
+			if (contains(footer.scroll_up, tap_pos))
+			{
+				if (this->scroll_offset_ > 0.5f)
+				{
+					this->scroll_offset_ = std::max(0.0f, this->scroll_offset_ - page_step);
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.5f);
+					this->session_->announce_accessibility(
+						this->scroll_offset_ <= 0.5f ? "Scrolled to top." : "Scrolled up.",
+						false);
+				}
+				return;
+			}
+			if (contains(footer.scroll_down, tap_pos))
+			{
+				if (this->scroll_offset_ < max_scroll - 0.5f)
+				{
+					this->scroll_offset_ = std::min(max_scroll, this->scroll_offset_ + page_step);
+					this->session_->audio.play_sfx(SfxId::ui_tap, 0.5f);
+					this->session_->announce_accessibility(
+						this->scroll_offset_ >= max_scroll - 0.5f
+							? "Scrolled to bottom."
+							: "Scrolled down.",
+						false);
+				}
+				return;
+			}
+		}
 
 		// Scrolled controls only respond if tap landed inside the clip viewport.
-		if (!contains(clip, ptr.pos))
+		if (!contains(clip, tap_pos))
 		{
 			return;
 		}
 
 		if (this->category_ == Category::audio)
 		{
-			if (contains(shift_rect_y(layout.sfx_minus, content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.sfx_minus, content_origin_y), tap_pos))
 			{
 				this->adjust_sfx_volume(-1);
 			}
-			else if (contains(shift_rect_y(layout.sfx_plus, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.sfx_plus, content_origin_y), tap_pos))
 			{
 				this->adjust_sfx_volume(1);
 			}
-			else if (contains(shift_rect_y(layout.sfx_mute, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.sfx_mute, content_origin_y), tap_pos))
 			{
 				this->toggle_sfx_muted();
 			}
-			else if (contains(shift_rect_y(layout.music_minus, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.music_minus, content_origin_y), tap_pos))
 			{
 				this->adjust_music_volume(-1);
 			}
-			else if (contains(shift_rect_y(layout.music_plus, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.music_plus, content_origin_y), tap_pos))
 			{
 				this->adjust_music_volume(1);
 			}
-			else if (contains(shift_rect_y(layout.music_mute, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.music_mute, content_origin_y), tap_pos))
 			{
 				this->toggle_music_muted();
 			}
-			else if (contains(shift_rect_y(layout.mute_all, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.mute_all, content_origin_y), tap_pos))
 			{
 				this->toggle_muted();
 			}
@@ -2553,29 +2710,29 @@ namespace manaclub::game
 			};
 			for (std::size_t i = 0; i < filters.size(); ++i)
 			{
-				if (contains(shift_rect_y(layout.filter_btns[i], content_origin_y), ptr.pos))
+				if (contains(shift_rect_y(layout.filter_btns[i], content_origin_y), tap_pos))
 				{
 					this->set_display_filter(filters[i]);
 					return;
 				}
 			}
-			if (contains(shift_rect_y(layout.scaling_btns[0], content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.scaling_btns[0], content_origin_y), tap_pos))
 			{
 				this->set_scaling_mode(ScalingMode::integer_pixel);
 				return;
 			}
-			if (contains(shift_rect_y(layout.scaling_btns[1], content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.scaling_btns[1], content_origin_y), tap_pos))
 			{
 				this->set_scaling_mode(ScalingMode::aspect_fit);
 				return;
 			}
 #if !defined(__EMSCRIPTEN__)
-			if (contains(shift_rect_y(layout.window_mode_btns[0], content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.window_mode_btns[0], content_origin_y), tap_pos))
 			{
 				this->set_fullscreen(false);
 				return;
 			}
-			if (contains(shift_rect_y(layout.window_mode_btns[1], content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.window_mode_btns[1], content_origin_y), tap_pos))
 			{
 				this->set_fullscreen(true);
 				return;
@@ -2583,19 +2740,19 @@ namespace manaclub::game
 			for (int s = desktop_window_preset_scale_min; s <= desktop_window_preset_scale_max; ++s)
 			{
 				const std::size_t idx = static_cast<std::size_t>(s - desktop_window_preset_scale_min);
-				if (contains(shift_rect_y(layout.window_scale_btns[idx], content_origin_y), ptr.pos))
+				if (contains(shift_rect_y(layout.window_scale_btns[idx], content_origin_y), tap_pos))
 				{
 					this->set_window_scale_preset(s);
 					return;
 				}
 			}
-			if (contains(shift_rect_y(layout.vsync_btn, content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.vsync_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_vsync();
 				return;
 			}
 #endif
-			if (contains(shift_rect_y(layout.ai_speed_btn, content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.ai_speed_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_ai_speed();
 				return;
@@ -2605,39 +2762,39 @@ namespace manaclub::game
 
 		if (this->category_ == Category::accessibility)
 		{
-			if (contains(shift_rect_y(layout.colorblind_btn, content_origin_y), ptr.pos))
+			if (contains(shift_rect_y(layout.colorblind_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_colorblind_mode();
 			}
-			else if (contains(shift_rect_y(layout.high_contrast_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.high_contrast_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_high_contrast();
 			}
-			else if (contains(shift_rect_y(layout.large_text_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.large_text_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_large_text();
 			}
-			else if (contains(shift_rect_y(layout.tap_only_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.tap_only_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_tap_only_mode();
 			}
-			else if (contains(shift_rect_y(layout.left_handed_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.left_handed_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_left_handed_hud();
 			}
-			else if (contains(shift_rect_y(layout.reduce_motion_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.reduce_motion_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_reduce_motion();
 			}
-			else if (contains(shift_rect_y(layout.rumble_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.rumble_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_rumble();
 			}
-			else if (contains(shift_rect_y(layout.casual_assist_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.casual_assist_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_casual_assist();
 			}
-			else if (contains(shift_rect_y(layout.auto_resume_btn, content_origin_y), ptr.pos))
+			else if (contains(shift_rect_y(layout.auto_resume_btn, content_origin_y), tap_pos))
 			{
 				this->toggle_auto_resume();
 			}
@@ -2647,29 +2804,29 @@ namespace manaclub::game
 		// Category::data
 		const bool packs_enabled = this->allow_pack_switch_ &&
 			(static_cast<bool>(this->on_open_pack_select_) || packs.valid_count >= 2);
-		if (packs_enabled && contains(shift_rect_y(layout.packs_btn, content_origin_y), ptr.pos))
+		if (packs_enabled && contains(shift_rect_y(layout.packs_btn, content_origin_y), tap_pos))
 		{
 			this->activate_packs_button();
 			return;
 		}
-		if (contains(shift_rect_y(layout.refresh_packs_btn, content_origin_y), ptr.pos))
+		if (contains(shift_rect_y(layout.refresh_packs_btn, content_origin_y), tap_pos))
 		{
 			this->refresh_packs();
 			return;
 		}
 #if !defined(__EMSCRIPTEN__)
-		if (contains(shift_rect_y(layout.reload_pack_btn, content_origin_y), ptr.pos))
+		if (contains(shift_rect_y(layout.reload_pack_btn, content_origin_y), tap_pos))
 		{
 			this->reload_pack();
 			return;
 		}
 #endif
-		if (contains(shift_rect_y(layout.export_btn, content_origin_y), ptr.pos))
+		if (contains(shift_rect_y(layout.export_btn, content_origin_y), tap_pos))
 		{
 			this->export_save();
 			return;
 		}
-		if (contains(shift_rect_y(layout.import_btn, content_origin_y), ptr.pos))
+		if (contains(shift_rect_y(layout.import_btn, content_origin_y), tap_pos))
 		{
 			if (this->allow_pack_switch_)
 			{
@@ -2682,14 +2839,14 @@ namespace manaclub::game
 			}
 			return;
 		}
-		if (contains(shift_rect_y(layout.export_diag_btn, content_origin_y), ptr.pos))
+		if (contains(shift_rect_y(layout.export_diag_btn, content_origin_y), tap_pos))
 		{
 			this->export_diagnostics();
 			return;
 		}
 		if (this->allow_reset_save_ &&
 			this->reset_save_allowed_ &&
-			contains(shift_rect_y(layout.reset_btn, content_origin_y), ptr.pos))
+			contains(shift_rect_y(layout.reset_btn, content_origin_y), tap_pos))
 		{
 			this->modal_focus_ = 1;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -3211,7 +3368,9 @@ namespace manaclub::game
 		else if (session.status_banner_timer() <= 0.0f)
 		{
 			const char* hint = (max_scroll > 0.5f)
-				? "Q/E: Tabs  Drag/Wheel: Scroll"
+				? (session.save.tap_only_mode
+					? "Q/E: Tabs  UP/DN: Scroll"
+					: "Q/E: Tabs  UP/DN or Drag: Scroll")
 #if !defined(__EMSCRIPTEN__)
 				: "Q/E: Tabs  F11: Screen  F5: Reload";
 #else
@@ -3223,9 +3382,20 @@ namespace manaclub::game
 				palette.text_muted);
 		}
 
-		// Footer Back button
-		const labrador::RectangleF back_rect = back_btn_rect(eh);
-		draw_button(list, resources, session.mono_font, back_rect, "BACK", palette, true, false, true);
+		// Footer Back button (plus tap-friendly scroll buttons when scrollable)
+		const FooterRects footer = footer_rects(eh, max_scroll);
+		draw_button(list, resources, session.mono_font, footer.back, "BACK", palette, true, false, true);
+		if (footer.has_scroll_buttons)
+		{
+			const bool can_scroll_up = clamped_scroll > 0.5f;
+			const bool can_scroll_down = clamped_scroll < max_scroll - 0.5f;
+			draw_button(
+				list, resources, session.mono_font, footer.scroll_up,
+				"UP", palette, can_scroll_up, false, false);
+			draw_button(
+				list, resources, session.mono_font, footer.scroll_down,
+				"DN", palette, can_scroll_down, false, false);
+		}
 
 		// Unclipped focus ring for pinned controls (tab bar & back button).
 		if (show_focus && !modal_open)
@@ -3240,7 +3410,7 @@ namespace manaclub::game
 			}
 			else if (focused == ControlId::back)
 			{
-				draw_focus_ring(list, back_rect, palette, focus_pulse_time);
+				draw_focus_ring(list, footer.back, palette, focus_pulse_time);
 			}
 		}
 

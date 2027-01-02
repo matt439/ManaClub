@@ -33,6 +33,37 @@ namespace manaclub::game
 			return pack.clubs.empty() ? nullptr : &pack.clubs.front();
 		}
 
+		bool can_advance_master_league(
+			const world::CampaignSave& save,
+			const world::PackData& pack) noexcept
+		{
+			if (!world::can_enter_master_league(save))
+			{
+				return false;
+			}
+			if (save.master_league_tier > 0)
+			{
+				int eligible_clubs = 0;
+				for (const world::ClubDef& club : pack.clubs)
+				{
+					if (club.npcs.empty())
+					{
+						continue;
+					}
+					++eligible_clubs;
+					if (!world::has_ng_plus_badge(save, club.id))
+					{
+						return false;
+					}
+				}
+				if (eligible_clubs == 0)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
 		std::string master_league_label(int current_tier)
 		{
 			return (current_tier == 0)
@@ -109,7 +140,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->session_->victory_shown_this_session = true;
 		this->last_reload_generation_ = this->session_->reload_generation();
-		const bool can_master = world::can_enter_master_league(this->session_->save);
+		const bool can_master = can_advance_master_league(this->session_->save, this->session_->pack);
 		this->focus_index_ = can_master ? 0 : 1;
 		this->session_->audio.request_bgm(BgmTrack::victory);
 		this->session_->audio.play_sfx(SfxId::victory_fanfare);
@@ -176,7 +207,7 @@ namespace manaclub::game
 			this->anim_time_ += dt;
 		}
 
-		const bool can_master = world::can_enter_master_league(this->session_->save);
+		const bool can_master = can_advance_master_league(this->session_->save, this->session_->pack);
 		if (this->session_->reload_generation() != this->last_reload_generation_)
 		{
 			this->last_reload_generation_ = this->session_->reload_generation();
@@ -202,6 +233,17 @@ namespace manaclub::game
 				this->session_->show_status_banner(msg, 3.2f, false);
 				this->session_->announce_accessibility(msg, true);
 				this->context()->pop();
+			}
+			else
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				const std::string msg =
+					(world::can_enter_master_league(this->session_->save) &&
+					 this->session_->save.master_league_tier > 0)
+						? std::string("Earn all NG+ club badges to advance Master Tier.")
+						: std::string("Master League advancement is not available.");
+				this->session_->show_status_banner(msg, 3.0f, true);
+				this->session_->announce_accessibility(msg, true);
 			}
 		};
 
@@ -240,18 +282,19 @@ namespace manaclub::game
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		const bool tap_released =
-			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
+		const bool tap_only = this->session_->save.tap_only_mode;
+		const bool tap_released = effective_tap_released(ptr, tap_only);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
 		if (tap_released)
 		{
 			if (can_master)
 			{
-				if (contains(offset_rect_y(master_league_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(master_league_btn, eh), tap_pos))
 				{
 					enter_master_and_pop();
 					return;
 				}
-				if (contains(offset_rect_y(continue_split_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(continue_split_btn, eh), tap_pos))
 				{
 					this->session_->stop_rumble();
 					this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -259,7 +302,7 @@ namespace manaclub::game
 					return;
 				}
 			}
-			else if (contains(offset_rect_y(continue_btn, eh), ptr.pos))
+			else if (contains(offset_rect_y(continue_btn, eh), tap_pos))
 			{
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -457,13 +500,19 @@ namespace manaclub::game
 			ng_line, 236.0f, palette.accent);
 
 		// Footer hint + buttons
-		const bool can_master = world::can_enter_master_league(session.save);
+		const bool can_master = can_advance_master_league(session.save, session.pack);
+		const bool needs_ng_badges =
+			world::can_enter_master_league(session.save) &&
+			session.save.master_league_tier > 0 &&
+			!can_master;
 		draw_accessible_small_centered(
 			list, resources, session.small_font,
 			labrador::RectangleF(16.0f, 396.0f + eh, 256.0f, 16.0f),
 			can_master
 				? "Harder decks, 1.5x rewards & Title Defense!"
-				: "Rematches, boosters & decks remain open!",
+				: (needs_ng_badges
+					? "Earn all NG+ club badges for next Master Tier!"
+					: "Rematches, boosters & decks remain open!"),
 			248.0f, palette.text_muted);
 
 		if (can_master)

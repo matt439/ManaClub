@@ -85,6 +85,8 @@ namespace manaclub::game
 		std::string wrapped_rules_;
 		std::string wrapped_flavor_;
 		float inspector_scroll_ = 0.0f;
+		bool inspector_scroll_dragging_ = false;
+		float inspector_scroll_drag_start_ = 0.0f;
 		bool inspector_show_reminders_ = true;
 
 		// Main focus order: 0 = selector, 1 = FULL DECK, 2..1+key_count = key cards,

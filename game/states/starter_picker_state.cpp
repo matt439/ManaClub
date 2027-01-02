@@ -25,15 +25,15 @@ namespace manaclub::game
 		constexpr std::size_t max_key_cards = 4;
 		constexpr std::size_t deck_rows_per_page = 12;
 
-		const labrador::RectangleF header_panel(12.0f, 6.0f, 264.0f, 34.0f);
-		const labrador::RectangleF selector_panel(12.0f, 43.0f, 264.0f, 38.0f);
-		const labrador::RectangleF prev_deck_btn(16.0f, 46.0f, 32.0f, 32.0f);
-		const labrador::RectangleF next_deck_btn(240.0f, 46.0f, 32.0f, 32.0f);
+		const labrador::RectangleF header_panel(12.0f, 4.0f, 264.0f, 31.0f);
+		const labrador::RectangleF selector_panel(12.0f, 37.0f, 264.0f, 36.0f);
+		const labrador::RectangleF prev_deck_btn(16.0f, 39.0f, 32.0f, 32.0f);
+		const labrador::RectangleF next_deck_btn(240.0f, 39.0f, 32.0f, 32.0f);
 
-		const labrador::RectangleF profile_panel(12.0f, 84.0f, 264.0f, 90.0f);
-		const labrador::RectangleF archetype_badge_rect(92.0f, 88.0f, 86.0f, 14.0f);
-		const labrador::RectangleF difficulty_badge_rect(182.0f, 88.0f, 86.0f, 14.0f);
-		const labrador::RectangleF curve_panel(18.0f, 118.0f, 252.0f, 38.0f);
+		const labrador::RectangleF profile_panel(12.0f, 75.0f, 264.0f, 100.0f);
+		const labrador::RectangleF archetype_badge_rect(92.0f, 79.0f, 86.0f, 14.0f);
+		const labrador::RectangleF difficulty_badge_rect(182.0f, 79.0f, 86.0f, 14.0f);
+		const labrador::RectangleF curve_panel(18.0f, 119.0f, 252.0f, 38.0f);
 
 		const labrador::RectangleF key_panel(12.0f, 177.0f, 264.0f, 200.0f);
 		const labrador::RectangleF full_deck_btn(178.0f, 181.0f, 90.0f, 18.0f);
@@ -245,6 +245,47 @@ namespace manaclub::game
 				card.cycling_cost.has_value() ||
 				card.flashback_cost.has_value();
 		}
+
+		std::vector<std::string> split_wrapped_lines(
+			std::string_view wrapped,
+			std::size_t max_lines)
+		{
+			std::vector<std::string> lines;
+			if (wrapped.empty() || max_lines == 0)
+			{
+				return lines;
+			}
+			std::size_t start = 0;
+			while (start < wrapped.size())
+			{
+				const std::size_t nl = wrapped.find('\n', start);
+				if (nl == std::string_view::npos)
+				{
+					lines.emplace_back(wrapped.substr(start));
+					break;
+				}
+				if (lines.size() + 1 >= max_lines)
+				{
+					std::string tail(wrapped.substr(start));
+					for (char& ch : tail)
+					{
+						if (ch == '\n')
+						{
+							ch = ' ';
+						}
+					}
+					while (!tail.empty() && tail.back() == ' ')
+					{
+						tail.pop_back();
+					}
+					lines.push_back(std::move(tail));
+					break;
+				}
+				lines.emplace_back(wrapped.substr(start, nl - start));
+				start = nl + 1;
+			}
+			return lines;
+		}
 	}
 
 	StarterPickerState::StarterPickerState(std::shared_ptr<GameSession> session, bool allow_back)
@@ -267,6 +308,8 @@ namespace manaclub::game
 		this->wrapped_rules_.clear();
 		this->wrapped_flavor_.clear();
 		this->inspector_scroll_ = 0.0f;
+		this->inspector_scroll_dragging_ = false;
+		this->inspector_scroll_drag_start_ = 0.0f;
 		this->inspector_show_reminders_ = true;
 		this->focus_index_ = 0;
 		this->focus_pulse_ = 0.0f;
@@ -400,6 +443,8 @@ namespace manaclub::game
 				this->wrapped_rules_.clear();
 				this->wrapped_flavor_.clear();
 				this->inspector_scroll_ = 0.0f;
+				this->inspector_scroll_dragging_ = false;
+				this->inspector_scroll_drag_start_ = 0.0f;
 			}
 		}
 	}
@@ -502,6 +547,10 @@ namespace manaclub::game
 		{
 			msg += ", " + this->difficulty_label_;
 		}
+		if (!this->summary_line_.empty())
+		{
+			msg += ". " + this->summary_line_;
+		}
 		this->session_->announce_accessibility(msg, false);
 	}
 
@@ -526,6 +575,8 @@ namespace manaclub::game
 		this->wrapped_rules_.clear();
 		this->wrapped_flavor_.clear();
 		this->inspector_scroll_ = 0.0f;
+		this->inspector_scroll_dragging_ = false;
+		this->inspector_scroll_drag_start_ = 0.0f;
 		this->rebuild_preview();
 		this->announce_deck_summary();
 	}
@@ -805,6 +856,8 @@ namespace manaclub::game
 		}
 		this->inspected_card_id_ = card_id;
 		this->inspector_scroll_ = 0.0f;
+		this->inspector_scroll_dragging_ = false;
+		this->inspector_scroll_drag_start_ = 0.0f;
 		this->inspector_show_reminders_ = true;
 		this->rewrap_inspector_text();
 		this->session_->announce_accessibility("Inspecting " + card->name, false);
@@ -826,6 +879,8 @@ namespace manaclub::game
 			this->wrapped_rules_.clear();
 			this->wrapped_flavor_.clear();
 			this->inspector_scroll_ = 0.0f;
+			this->inspector_scroll_dragging_ = false;
+			this->inspector_scroll_drag_start_ = 0.0f;
 			return;
 		}
 		const labrador::RenderResources& resources = *this->session_->app->render_resources();
@@ -916,6 +971,9 @@ namespace manaclub::game
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
+		const bool tap_only = this->session_->save.tap_only_mode;
+		const bool tap_rel = effective_tap_released(ptr, tap_only);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
@@ -930,6 +988,8 @@ namespace manaclub::game
 				this->wrapped_rules_.clear();
 				this->wrapped_flavor_.clear();
 				this->inspector_scroll_ = 0.0f;
+				this->inspector_scroll_dragging_ = false;
+				this->inspector_scroll_drag_start_ = 0.0f;
 				this->session_->announce_accessibility("Closed card inspector", false);
 				return;
 			}
@@ -961,13 +1021,33 @@ namespace manaclub::game
 				this->clamp_inspector_scroll();
 				return;
 			}
-			if (ptr.dragging && std::abs(ptr.drag_delta.y) > 0.001f)
+			if (tap_only)
 			{
-				this->inspector_scroll_ -= ptr.drag_delta.y;
-				this->clamp_inspector_scroll();
-				return;
+				this->inspector_scroll_dragging_ = false;
 			}
-			if (ptr.tap_released && contains(inspector_rem_btn, ptr.pos))
+			else
+			{
+				if (ptr.drag_started)
+				{
+					this->inspector_scroll_dragging_ = true;
+					this->inspector_scroll_drag_start_ = this->inspector_scroll_;
+				}
+				if (this->inspector_scroll_dragging_)
+				{
+					if (ptr.dragging)
+					{
+						this->inspector_scroll_ =
+							this->inspector_scroll_drag_start_ - ptr.drag_delta.y;
+						this->clamp_inspector_scroll();
+					}
+					if (ptr.drag_released || !ptr.held)
+					{
+						this->inspector_scroll_dragging_ = false;
+					}
+					return;
+				}
+			}
+			if (tap_rel && contains(inspector_rem_btn, tap_pos))
 			{
 				this->inspector_show_reminders_ = !this->inspector_show_reminders_;
 				this->clamp_inspector_scroll();
@@ -977,13 +1057,15 @@ namespace manaclub::game
 					false);
 				return;
 			}
-			if (ui.is_pressed(UiNavAction::confirm) || ptr.tap_released)
+			if (ui.is_pressed(UiNavAction::confirm) || tap_rel)
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->inspected_card_id_.reset();
 				this->wrapped_rules_.clear();
 				this->wrapped_flavor_.clear();
 				this->inspector_scroll_ = 0.0f;
+				this->inspector_scroll_dragging_ = false;
+				this->inspector_scroll_drag_start_ = 0.0f;
 				this->session_->announce_accessibility("Closed card inspector", false);
 			}
 			return;
@@ -1073,13 +1155,13 @@ namespace manaclub::game
 				return;
 			}
 
-			if (!ptr.tap_released)
+			if (!tap_rel)
 			{
 				return;
 			}
 
 			const labrador::RectangleF panel_rect = expand_rect_h(modal_panel_base, eh);
-			if (!contains(panel_rect, ptr.pos) || contains(modal_close_btn, ptr.pos))
+			if (!contains(panel_rect, tap_pos) || contains(modal_close_btn, tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->close_full_deck();
@@ -1087,13 +1169,13 @@ namespace manaclub::game
 			}
 			if (multi_page)
 			{
-				if (contains(offset_rect_y(modal_prev_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(modal_prev_btn, eh), tap_pos))
 				{
 					this->full_deck_focus_index_ = 1 + visible;
 					this->step_full_deck_page(-1);
 					return;
 				}
-				if (contains(offset_rect_y(modal_next_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(modal_next_btn, eh), tap_pos))
 				{
 					this->full_deck_focus_index_ = 2 + visible;
 					this->step_full_deck_page(1);
@@ -1102,7 +1184,7 @@ namespace manaclub::game
 			}
 			for (std::size_t slot = 0; slot < visible; ++slot)
 			{
-				if (contains(modal_row_rect(slot), ptr.pos))
+				if (contains(modal_row_rect(slot), tap_pos))
 				{
 					this->full_deck_focus_index_ = 1 + slot;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -1230,24 +1312,24 @@ namespace manaclub::game
 			return;
 		}
 
-		if (!ptr.tap_released)
+		if (!tap_rel)
 		{
 			return;
 		}
 
-		if (can_cycle && contains(prev_deck_btn, ptr.pos))
+		if (can_cycle && contains(prev_deck_btn, tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->step_deck(-1);
 			return;
 		}
-		if (can_cycle && contains(next_deck_btn, ptr.pos))
+		if (can_cycle && contains(next_deck_btn, tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->step_deck(1);
 			return;
 		}
-		if (!this->full_deck_entries_.empty() && contains(full_deck_btn, ptr.pos))
+		if (!this->full_deck_entries_.empty() && contains(full_deck_btn, tap_pos))
 		{
 			this->focus_index_ = full_deck_idx;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -1257,7 +1339,7 @@ namespace manaclub::game
 
 		for (std::size_t i = 0; i < this->key_card_ids_.size(); ++i)
 		{
-			if (contains(key_card_rect(i), ptr.pos))
+			if (contains(key_card_rect(i), tap_pos))
 			{
 				this->focus_index_ = key_start_idx + i;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -1268,7 +1350,7 @@ namespace manaclub::game
 
 		const labrador::RectangleF assist_rect = offset_rect_y(
 			this->allow_back_ ? assist_btn_with_back : assist_btn_solo, eh);
-		if (contains(assist_rect, ptr.pos))
+		if (contains(assist_rect, tap_pos))
 		{
 			this->focus_index_ = assist_idx;
 			this->toggle_casual_assist();
@@ -1277,14 +1359,14 @@ namespace manaclub::game
 
 		const labrador::RectangleF start_rect = offset_rect_y(
 			this->allow_back_ ? start_btn_with_back : start_btn_solo, eh);
-		if (!this->current_deck_id_.empty() && contains(start_rect, ptr.pos))
+		if (!this->current_deck_id_.empty() && contains(start_rect, tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->start_adventure();
 			return;
 		}
 
-		if (this->allow_back_ && contains(offset_rect_y(back_btn, eh), ptr.pos))
+		if (this->allow_back_ && contains(offset_rect_y(back_btn, eh), tap_pos))
 		{
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1473,11 +1555,11 @@ namespace manaclub::game
 		draw_panel(list, header_panel, palette.border, palette.panel, 1.5f);
 		draw_centered_text(
 			list, resources, session.title_font,
-			labrador::RectangleF(12.0f, 7.0f, 264.0f, 18.0f),
+			labrador::RectangleF(12.0f, 4.0f, 264.0f, 18.0f),
 			"CHOOSE STARTER", palette.accent);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(12.0f, 25.0f, 264.0f, 13.0f),
+			labrador::RectangleF(12.0f, 22.0f, 264.0f, 12.0f),
 			truncate_text(resources, session.small_font, session.pack.display_name, 250.0f),
 			palette.text_muted);
 
@@ -1490,7 +1572,7 @@ namespace manaclub::game
 
 		draw_centered_text(
 			list, resources, session.mono_font,
-			labrador::RectangleF(52.0f, 45.0f, 184.0f, 18.0f),
+			labrador::RectangleF(52.0f, 39.0f, 184.0f, 17.0f),
 			truncate_text(resources, session.mono_font, this->current_deck_name_, 178.0f),
 			palette.text);
 		const std::string index_label = starter_count > 0
@@ -1498,10 +1580,10 @@ namespace manaclub::game
 			: "No Starter Decks";
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(52.0f, 64.0f, 184.0f, 13.0f),
+			labrador::RectangleF(52.0f, 57.0f, 184.0f, 13.0f),
 			index_label, palette.text_muted);
 
-		// Deck profile: color pips, archetype/difficulty tags, summary, 0-6+ curve histogram
+		// Deck profile: color pips, archetype/difficulty tags, 2-line summary, 0-6+ curve histogram
 		draw_panel(list, profile_panel, palette.border, palette.panel_alt, 1.5f);
 
 		std::size_t active_color_count = 0;
@@ -1525,7 +1607,7 @@ namespace manaclub::game
 				const char sym = rules::to_char(static_cast<rules::ManaColor>(c));
 				draw_mana_pip(
 					list, resources, session.small_font,
-					labrador::Vector2F(cx, 95.0f),
+					labrador::Vector2F(cx, 86.0f),
 					palette.mana_colors[c],
 					std::string(1, sym),
 					5.5f);
@@ -1551,11 +1633,32 @@ namespace manaclub::game
 				diff_col);
 		}
 
-		draw_centered_text(
-			list, resources, session.small_font,
-			labrador::RectangleF(18.0f, 104.0f, 252.0f, 12.0f),
-			truncate_text(resources, session.small_font, this->summary_line_, 248.0f),
-			palette.text_muted);
+		const float cam_scale = list.camera().scale;
+		const std::string wrapped_summary = wrap_utf8_text(
+			resources, session.small_font, this->summary_line_, 248.0f, cam_scale);
+		const std::vector<std::string> summary_lines =
+			split_wrapped_lines(wrapped_summary, 2);
+		if (summary_lines.size() == 1)
+		{
+			draw_centered_text(
+				list, resources, session.small_font,
+				labrador::RectangleF(18.0f, 95.0f, 252.0f, 22.0f),
+				truncate_text(resources, session.small_font, summary_lines[0], 248.0f, cam_scale),
+				palette.text_muted);
+		}
+		else if (summary_lines.size() >= 2)
+		{
+			draw_centered_text(
+				list, resources, session.small_font,
+				labrador::RectangleF(18.0f, 96.0f, 252.0f, 10.0f),
+				truncate_text(resources, session.small_font, summary_lines[0], 248.0f, cam_scale),
+				palette.text_muted);
+			draw_centered_text(
+				list, resources, session.small_font,
+				labrador::RectangleF(18.0f, 107.0f, 252.0f, 10.0f),
+				truncate_text(resources, session.small_font, summary_lines[1], 248.0f, cam_scale),
+				palette.text_muted);
+		}
 
 		// Compact 0-6+ mana curve histogram
 		draw_panel(list, curve_panel, palette.border, palette.bg, 1.0f);
@@ -1567,7 +1670,7 @@ namespace manaclub::game
 		constexpr std::array<const char*, 7> curve_labels = {{ "0", "1", "2", "3", "4", "5", "6+" }};
 		constexpr float col_w = 34.0f;
 		constexpr float curve_start_x = 25.0f;
-		constexpr float bar_bottom_y = 144.0f;
+		constexpr float bar_bottom_y = 145.0f;
 		constexpr float bar_max_h = 16.0f;
 		for (std::size_t i = 0; i < this->deck_stats_.mana_curve.size(); ++i)
 		{
@@ -1575,7 +1678,7 @@ namespace manaclub::game
 			const int count = this->deck_stats_.mana_curve[i];
 			draw_centered_text(
 				list, resources, session.small_font,
-				labrador::RectangleF(bx, 119.0f, col_w, 9.0f),
+				labrador::RectangleF(bx, 120.0f, col_w, 9.0f),
 				std::to_string(count),
 				count > 0 ? palette.text : palette.text_muted);
 			list.draw_rect(
@@ -1592,7 +1695,7 @@ namespace manaclub::game
 			}
 			draw_centered_text(
 				list, resources, session.small_font,
-				labrador::RectangleF(bx, 145.0f, col_w, 10.0f),
+				labrador::RectangleF(bx, 146.0f, col_w, 10.0f),
 				curve_labels[i],
 				palette.text_muted);
 		}
@@ -1604,7 +1707,7 @@ namespace manaclub::game
 			"  AVG:" + format_avg_mv(this->avg_mana_value_);
 		draw_centered_text(
 			list, resources, session.small_font,
-			labrador::RectangleF(18.0f, 158.0f, 252.0f, 13.0f),
+			labrador::RectangleF(18.0f, 159.0f, 252.0f, 13.0f),
 			breakdown, palette.text);
 
 		// Key cards 2x2 showcase + FULL DECK button

@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace manaclub::game
 {
@@ -21,8 +22,93 @@ namespace manaclub::game
 	{
 		constexpr float pi = 3.14159265f;
 		constexpr float reveal_anim_duration_sec = 0.28f;
+		constexpr float stage_transition_guard_sec = 0.22f;
+		constexpr float inspector_pop_in_face_threshold = 0.35f;
 		constexpr std::size_t summary_cards_per_page = 6;
 		constexpr std::size_t max_mini_slots = 6;
+
+		// Kept file-local because booster_open_state.h is outside this edit scope;
+		// promote to private members on BoosterOpenState when headers are editable.
+		struct BoosterRuntimeState
+		{
+			float stage_guard_timer = 0.0f;
+			float inspector_scroll = 0.0f;
+			bool inspector_dragging = false;
+		};
+
+		std::vector<std::pair<const BoosterOpenState*, BoosterRuntimeState>>& booster_runtime_states()
+		{
+			static std::vector<std::pair<const BoosterOpenState*, BoosterRuntimeState>> states;
+			return states;
+		}
+
+		BoosterRuntimeState& runtime_state(const BoosterOpenState* self)
+		{
+			auto& states = booster_runtime_states();
+			for (auto& entry : states)
+			{
+				if (entry.first == self)
+				{
+					return entry.second;
+				}
+			}
+			states.emplace_back(self, BoosterRuntimeState{});
+			return states.back().second;
+		}
+
+		const BoosterRuntimeState* find_runtime_state(const BoosterOpenState* self) noexcept
+		{
+			const auto& states = booster_runtime_states();
+			for (const auto& entry : states)
+			{
+				if (entry.first == self)
+				{
+					return &entry.second;
+				}
+			}
+			return nullptr;
+		}
+
+		void erase_runtime_state(const BoosterOpenState* self) noexcept
+		{
+			auto& states = booster_runtime_states();
+			for (std::size_t i = 0; i < states.size(); ++i)
+			{
+				if (states[i].first == self)
+				{
+					states[i] = states.back();
+					states.pop_back();
+					return;
+				}
+			}
+		}
+
+		float compute_booster_inspector_max_scroll(
+			const GameSession& session,
+			const rules::CardDef* def,
+			std::string_view wrapped_rules,
+			std::string_view wrapped_flavor,
+			float camera_scale,
+			float view_height)
+		{
+			if (def == nullptr || session.app == nullptr || session.app->render_resources() == nullptr)
+			{
+				return 0.0f;
+			}
+			return compute_inspector_rules_max_scroll(
+				*session.app->render_resources(),
+				session.mono_font,
+				session.small_font,
+				*def,
+				nullptr,
+				wrapped_rules,
+				wrapped_flavor,
+				nullptr,
+				nullptr,
+				true,
+				camera_scale,
+				view_height);
+		}
 
 		const labrador::RectangleF header_rect(12.0f, 12.0f, 264.0f, 46.0f);
 
@@ -30,12 +116,12 @@ namespace manaclub::game
 		const labrador::RectangleF sealed_pack_rect(84.0f, 134.0f, 120.0f, 176.0f);
 		const labrador::RectangleF tear_btn(44.0f, 424.0f, 200.0f, 42.0f);
 
-		// Stage 2: revealing spotlight card + controls.
+		// Stage 2: revealing spotlight card + controls (kept above Stage 3 done_btn y=454).
 		const labrador::RectangleF spotlight_rect(60.0f, 76.0f, 168.0f, 228.0f);
 		const labrador::RectangleF reveal_pill_rect(72.0f, 312.0f, 144.0f, 20.0f);
-		const labrador::RectangleF reveal_next_btn(12.0f, 424.0f, 128.0f, 40.0f);
-		const labrador::RectangleF reveal_all_btn(148.0f, 424.0f, 128.0f, 40.0f);
-		const labrador::RectangleF view_summary_btn(12.0f, 424.0f, 264.0f, 40.0f);
+		const labrador::RectangleF reveal_next_btn(12.0f, 412.0f, 128.0f, 38.0f);
+		const labrador::RectangleF reveal_all_btn(148.0f, 412.0f, 128.0f, 38.0f);
+		const labrador::RectangleF view_summary_btn(12.0f, 412.0f, 264.0f, 38.0f);
 
 		// Stage 3: summary grid + pagination + done button.
 		const labrador::RectangleF refund_banner_rect(12.0f, 336.0f, 264.0f, 24.0f);
@@ -163,46 +249,16 @@ namespace manaclub::game
 			list.draw_polygon(core, secondary);
 		}
 
-		const char* trigger_badge_label(const rules::CardDef& def) noexcept
-		{
-			if (def.triggers.empty())
-			{
-				return nullptr;
-			}
-			bool has_enters = false;
-			bool has_dies = false;
-			bool has_attacks = false;
-			for (const rules::TriggerDef& trg : def.triggers)
-			{
-				if (trg.event == rules::TriggerEvent::when_enters)
-				{
-					has_enters = true;
-				}
-				else if (trg.event == rules::TriggerEvent::when_dies)
-				{
-					has_dies = true;
-				}
-				else if (trg.event == rules::TriggerEvent::when_attacks)
-				{
-					has_attacks = true;
-				}
-			}
-			const int count = (has_enters ? 1 : 0) + (has_dies ? 1 : 0) + (has_attacks ? 1 : 0);
-			if (count == 1)
-			{
-				if (has_enters) return "ETB";
-				if (has_dies) return "DIES";
-				if (has_attacks) return "ATK";
-			}
-			return "TRG";
-		}
-
 		std::string format_spotlight_meta(const rules::CardDef& def)
 		{
 			std::string line(rules::to_string(def.type));
 			if (def.type == rules::CardType::artifact && def.is_equipment)
 			{
 				line += " - equip";
+			}
+			else if (def.type == rules::CardType::enchantment && rules::is_saga(def))
+			{
+				line += " - " + format_saga_range_label(def);
 			}
 			else if (def.type == rules::CardType::enchantment && def.is_aura)
 			{
@@ -365,6 +421,7 @@ namespace manaclub::game
 		this->cached_reveal_rules_.clear();
 		this->inspected_rules_.clear();
 		this->inspected_flavor_.clear();
+		runtime_state(this) = BoosterRuntimeState{};
 
 		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::sealed;
 		this->summary_focus_ = 0;
@@ -387,6 +444,9 @@ namespace manaclub::game
 
 	void BoosterOpenState::on_deactivated()
 	{
+		BoosterRuntimeState& rt = runtime_state(this);
+		rt.stage_guard_timer = 0.0f;
+		rt.inspector_dragging = false;
 		if (this->session_ != nullptr)
 		{
 			this->session_->set_focus_muted(true);
@@ -536,6 +596,7 @@ namespace manaclub::game
 		this->stage_ = this->result_.pulls.empty() ? Stage::summary : Stage::revealing;
 		this->revealed_count_ = 0;
 		this->reveal_anim_ = 1.0f;
+		runtime_state(this).stage_guard_timer = stage_transition_guard_sec;
 		this->announce_stage_entry();
 	}
 
@@ -570,6 +631,9 @@ namespace manaclub::game
 			this->inspected_index_.reset();
 			this->inspected_rules_.clear();
 			this->inspected_flavor_.clear();
+			BoosterRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
 			return;
 		}
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
@@ -579,6 +643,11 @@ namespace manaclub::game
 		this->inspected_flavor_ = wrap_utf8_text(
 			*resources, route_accessible_font(this->session_->small_font),
 			def->flavor_text, 218.0f, this->camera_.scale);
+		const float max_scroll = compute_booster_inspector_max_scroll(
+			*this->session_, def, this->inspected_rules_, this->inspected_flavor_,
+			this->camera_.scale, this->view_height_);
+		BoosterRuntimeState& rt = runtime_state(this);
+		rt.inspector_scroll = std::clamp(rt.inspector_scroll, 0.0f, max_scroll);
 	}
 
 	std::string BoosterOpenState::describe_summary_focus() const
@@ -660,6 +729,7 @@ namespace manaclub::game
 			this->stage_ = Stage::summary;
 			this->summary_page_ = 0;
 			this->summary_focus_ = 0;
+			runtime_state(this).stage_guard_timer = stage_transition_guard_sec;
 			this->announce_stage_entry();
 			return;
 		}
@@ -730,6 +800,7 @@ namespace manaclub::game
 		this->stage_ = Stage::summary;
 		this->summary_page_ = 0;
 		this->summary_focus_ = 0;
+		runtime_state(this).stage_guard_timer = stage_transition_guard_sec;
 
 		if (found_rare)
 		{
@@ -759,6 +830,11 @@ namespace manaclub::game
 			return;
 		}
 		this->inspected_index_ = index;
+		{
+			BoosterRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
+		}
 		this->rewrap_cached_text();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->session_->announce_accessibility(
@@ -772,6 +848,11 @@ namespace manaclub::game
 		this->inspected_index_.reset();
 		this->inspected_rules_.clear();
 		this->inspected_flavor_.clear();
+		{
+			BoosterRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
+		}
 		this->session_->audio.play_sfx(SfxId::ui_back);
 		this->session_->announce_accessibility(
 			this->stage_ == Stage::summary
@@ -891,6 +972,13 @@ namespace manaclub::game
 			this->rewrap_cached_text();
 		}
 		this->elapsed_time_ += dt;
+		{
+			BoosterRuntimeState& rt = runtime_state(this);
+			if (rt.stage_guard_timer > 0.0f)
+			{
+				rt.stage_guard_timer = std::max(0.0f, rt.stage_guard_timer - std::max(0.0f, dt));
+			}
+		}
 		this->update_effects(dt);
 
 		const PointerSnapshot ptr = this->pointer_.update(
@@ -900,8 +988,9 @@ namespace manaclub::game
 			this->camera_,
 			this->viewport_);
 		this->update_foil_tilt(dt, ptr);
-		const bool tap_rel =
-			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
+		const bool tap_only = this->session_->save.tap_only_mode;
+		const bool tap_rel = effective_tap_released(ptr, tap_only);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -912,13 +1001,77 @@ namespace manaclub::game
 
 		if (this->inspected_index_.has_value())
 		{
-			if (back_pressed || confirm_pressed || tap_rel)
+			const rules::CardDef* inspected_def = this->find_pull_card(*this->inspected_index_);
+			if (inspected_def == nullptr)
+			{
+				this->close_inspector();
+				return;
+			}
+			const float max_scroll = compute_booster_inspector_max_scroll(
+				*this->session_, inspected_def, this->inspected_rules_, this->inspected_flavor_,
+				this->camera_.scale, this->view_height_);
+			BoosterRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = std::clamp(rt.inspector_scroll, 0.0f, max_scroll);
+			if (back_pressed)
+			{
+				this->close_inspector();
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::up))
+			{
+				if (max_scroll > 0.0f)
+				{
+					rt.inspector_scroll = std::clamp(rt.inspector_scroll - 24.0f, 0.0f, max_scroll);
+				}
+				return;
+			}
+			if (ui.is_pressed(UiNavAction::down))
+			{
+				if (max_scroll > 0.0f)
+				{
+					rt.inspector_scroll = std::clamp(rt.inspector_scroll + 24.0f, 0.0f, max_scroll);
+				}
+				return;
+			}
+			if (std::fabs(ptr.wheel_delta) > 0.001f)
+			{
+				if (max_scroll > 0.0f)
+				{
+					rt.inspector_scroll = std::clamp(
+						rt.inspector_scroll - ptr.wheel_delta * 20.0f, 0.0f, max_scroll);
+				}
+				return;
+			}
+			if (!tap_only && max_scroll > 0.0f)
+			{
+				if (ptr.dragging)
+				{
+					if (std::fabs(ptr.drag_step.y) > 0.001f)
+					{
+						rt.inspector_scroll = std::clamp(
+							rt.inspector_scroll - ptr.drag_step.y, 0.0f, max_scroll);
+					}
+					rt.inspector_dragging = true;
+					return;
+				}
+				if (ptr.drag_released && rt.inspector_dragging)
+				{
+					rt.inspector_dragging = false;
+					return;
+				}
+			}
+			if (!ptr.held && !ptr.dragging)
+			{
+				rt.inspector_dragging = false;
+			}
+			if (confirm_pressed || tap_rel)
 			{
 				this->close_inspector();
 			}
 			return;
 		}
 
+		const bool guarding = runtime_state(this).stage_guard_timer > 0.0f;
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		switch (this->stage_)
 		{
@@ -930,18 +1083,26 @@ namespace manaclub::game
 			}
 			if (confirm_pressed ||
 				(tap_rel &&
-					(contains(offset_rect_y(tear_btn, eh), ptr.pos) ||
-						contains(sealed_pack_rect, ptr.pos) ||
-						ptr.pos.y >= 64.0f)))
+					(contains(offset_rect_y(tear_btn, eh), tap_pos) ||
+						contains(sealed_pack_rect, tap_pos) ||
+						tap_pos.y >= 64.0f)))
 			{
 				this->tear_pack();
 			}
 			return;
 
 		case Stage::revealing:
+		{
+			const bool pop_in_active =
+				this->revealed_count_ > 0 &&
+				!this->session_->save.reduce_motion &&
+				this->reveal_anim_ < inspector_pop_in_face_threshold;
 			if (back_pressed || ui.is_pressed(UiNavAction::alt_y))
 			{
-				this->reveal_all();
+				if (!guarding)
+				{
+					this->reveal_all();
+				}
 				return;
 			}
 			if (ui.is_pressed(UiNavAction::alt_x) && this->revealed_count_ > 0)
@@ -964,6 +1125,15 @@ namespace manaclub::game
 			}
 			if (confirm_pressed)
 			{
+				if (guarding)
+				{
+					return;
+				}
+				if (pop_in_active)
+				{
+					this->reveal_anim_ = 1.0f;
+					return;
+				}
 				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
 				if (!all_revealed && this->reveal_focus_ == 1)
 				{
@@ -977,23 +1147,38 @@ namespace manaclub::game
 			}
 			if (tap_rel)
 			{
-				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
-				if (all_revealed && contains(offset_rect_y(view_summary_btn, eh), ptr.pos))
+				if (guarding)
 				{
+					return;
+				}
+				const bool all_revealed = this->revealed_count_ >= this->result_.pulls.size();
+				if (all_revealed && contains(offset_rect_y(view_summary_btn, eh), tap_pos))
+				{
+					if (pop_in_active)
+					{
+						this->reveal_anim_ = 1.0f;
+						return;
+					}
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->stage_ = Stage::summary;
 					this->summary_page_ = 0;
 					this->summary_focus_ = 0;
+					runtime_state(this).stage_guard_timer = stage_transition_guard_sec;
 					this->announce_stage_entry();
 					return;
 				}
-				if (!all_revealed && contains(offset_rect_y(reveal_all_btn, eh), ptr.pos))
+				if (!all_revealed && contains(offset_rect_y(reveal_all_btn, eh), tap_pos))
 				{
 					this->reveal_all();
 					return;
 				}
-				if (!all_revealed && contains(offset_rect_y(reveal_next_btn, eh), ptr.pos))
+				if (!all_revealed && contains(offset_rect_y(reveal_next_btn, eh), tap_pos))
 				{
+					if (pop_in_active)
+					{
+						this->reveal_anim_ = 1.0f;
+						return;
+					}
 					this->reveal_next();
 					return;
 				}
@@ -1005,7 +1190,7 @@ namespace manaclub::game
 				{
 					const std::size_t pull_idx = strip_start + i;
 					if (pull_idx < this->revealed_count_ &&
-						contains(mini_slot_rect(i, strip_count), ptr.pos))
+						contains(mini_slot_rect(i, strip_count), tap_pos))
 					{
 						this->open_inspector(pull_idx);
 						return;
@@ -1013,14 +1198,25 @@ namespace manaclub::game
 				}
 
 				// Tapping the revealed spotlight card inspects it; otherwise advances reveal.
-				if (this->revealed_count_ > 0 && contains(spotlight_rect, ptr.pos))
+				if (this->revealed_count_ > 0 && contains(spotlight_rect, tap_pos))
 				{
+					if (pop_in_active)
+					{
+						this->reveal_anim_ = 1.0f;
+						return;
+					}
 					this->open_inspector(this->revealed_count_ - 1);
+					return;
+				}
+				if (pop_in_active)
+				{
+					this->reveal_anim_ = 1.0f;
 					return;
 				}
 				this->reveal_next();
 			}
 			return;
+		}
 
 		case Stage::summary:
 		{
@@ -1037,10 +1233,15 @@ namespace manaclub::game
 				this->summary_focus_ = item_count > 0 ? item_count - 1 : 0;
 			}
 
-			if (back_pressed || (tap_rel && contains(offset_rect_y(done_btn, eh), ptr.pos)))
+			if (back_pressed || (tap_rel && contains(offset_rect_y(done_btn, eh), tap_pos)))
 			{
+				if (guarding)
+				{
+					return;
+				}
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
+				erase_runtime_state(this);
 				this->context()->pop();
 				return;
 			}
@@ -1145,6 +1346,10 @@ namespace manaclub::game
 			}
 			if (confirm_pressed)
 			{
+				if (guarding)
+				{
+					return;
+				}
 				if (this->summary_focus_ < page_items)
 				{
 					this->open_inspector(start_idx + this->summary_focus_);
@@ -1153,28 +1358,29 @@ namespace manaclub::game
 				const std::size_t btn_i = this->summary_focus_ - page_items;
 				if (pages > 1 && btn_i == 0)
 				{
-					this->step_summary_page(-1);
 					this->summary_focus_ = 0;
+					this->step_summary_page(-1);
 					return;
 				}
 				if (pages > 1 && btn_i == 1)
 				{
-					this->step_summary_page(1);
 					this->summary_focus_ = 0;
+					this->step_summary_page(1);
 					return;
 				}
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_tap);
+				erase_runtime_state(this);
 				this->context()->pop();
 				return;
 			}
-			if (tap_rel)
+			if (tap_rel && !guarding)
 			{
-				if (pages > 1 && contains(offset_rect_y(summary_prev_btn, eh), ptr.pos))
+				if (pages > 1 && contains(offset_rect_y(summary_prev_btn, eh), tap_pos))
 				{
 					page_delta -= 1;
 				}
-				else if (pages > 1 && contains(offset_rect_y(summary_next_btn, eh), ptr.pos))
+				else if (pages > 1 && contains(offset_rect_y(summary_next_btn, eh), tap_pos))
 				{
 					page_delta += 1;
 				}
@@ -1182,7 +1388,7 @@ namespace manaclub::game
 				{
 					for (std::size_t slot = 0; slot < page_items; ++slot)
 					{
-						if (contains(summary_card_rect(slot, page_items), ptr.pos))
+						if (contains(summary_card_rect(slot, page_items), tap_pos))
 						{
 							this->open_inspector(start_idx + slot);
 							return;
@@ -1498,11 +1704,11 @@ namespace manaclub::game
 
 		// Keywords & trigger indicator row.
 		float rules_y = spotlight_rect.y + 136.0f;
-		const char* trg_label = trigger_badge_label(*def);
+		const char* trg_label = format_card_trigger_badge(*def);
 		if (!def->keywords.empty() || trg_label != nullptr)
 		{
 			const float tag_w = (trg_label != nullptr)
-				? (std::string_view(trg_label).size() > 3u ? 24.0f : 20.0f)
+				? std::max(22.0f, measure_ui_text(resources, small_font, trg_label, cam_scale).x + 6.0f)
 				: 0.0f;
 			const float kw_max_w = std::max(
 				0.0f,
@@ -1838,13 +2044,6 @@ namespace manaclub::game
 							this->session_->save.reduce_motion,
 							this->foil_tilt_);
 					}
-					if (is_foiled)
-					{
-						const labrador::RectangleF foil_tag(
-							card.x + card.width - 28.0f, card.y + card.height - 13.0f, 26.0f, 11.0f);
-						draw_panel(list, foil_tag, palette.accent, palette.bg, 1.0f);
-						draw_centered_text(list, resources, small_font, foil_tag, "FOIL", palette.accent);
-					}
 				}
 				else
 				{
@@ -2064,6 +2263,8 @@ namespace manaclub::game
 			if (const rules::CardDef* def = this->find_pull_card(*this->inspected_index_))
 			{
 				const bool is_foiled = world::is_card_foiled(this->session_->save, def->id);
+				const BoosterRuntimeState* rt = find_runtime_state(this);
+				const float inspector_scroll = (rt != nullptr) ? rt->inspector_scroll : 0.0f;
 				draw_card_inspector_overlay(
 					list,
 					resources,
@@ -2083,7 +2284,7 @@ namespace manaclub::game
 					nullptr,
 					{},
 					this->view_height_,
-					0.0f,
+					inspector_scroll,
 					true,
 					is_foiled,
 					this->elapsed_time_,

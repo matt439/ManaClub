@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -275,6 +276,71 @@ namespace manaclub::game
 			return slots.empty() ? 0 : std::min(index, slots.size() - 1);
 		}
 
+		std::size_t clamped_page_vis_npcs(
+			std::size_t roster_size,
+			std::size_t page,
+			std::size_t pages) noexcept
+		{
+			const std::size_t safe_page = (pages > 0)
+				? std::min(page, pages - 1)
+				: 0;
+			const std::size_t page_start = safe_page * npcs_per_page;
+			return (roster_size > page_start)
+				? std::min(npcs_per_page, roster_size - page_start)
+				: 0;
+		}
+
+		std::size_t remap_focus_index(
+			const std::vector<FocusSlot>& new_slots,
+			const FocusSlot& prev_focus,
+			std::size_t new_vis_npcs) noexcept
+		{
+			if (new_slots.empty())
+			{
+				return 0;
+			}
+			switch (prev_focus.kind)
+			{
+			case FocusKind::npc:
+				if (new_vis_npcs > 0)
+				{
+					return find_focus_slot(
+						new_slots,
+						FocusKind::npc,
+						std::min(prev_focus.index, new_vis_npcs - 1));
+				}
+				return 0;
+			case FocusKind::page_prev:
+			case FocusKind::page_next:
+				for (std::size_t i = 0; i < new_slots.size(); ++i)
+				{
+					if (new_slots[i].kind == prev_focus.kind &&
+						new_slots[i].index == prev_focus.index)
+					{
+						return i;
+					}
+				}
+				return (new_vis_npcs > 0)
+					? find_focus_slot(new_slots, FocusKind::npc, 0)
+					: 0;
+			case FocusKind::cup:
+			case FocusKind::prof:
+			case FocusKind::decks:
+			case FocusKind::free_pack:
+			case FocusKind::nav:
+				for (std::size_t i = 0; i < new_slots.size(); ++i)
+				{
+					if (new_slots[i].kind == prev_focus.kind &&
+						new_slots[i].index == prev_focus.index)
+					{
+						return i;
+					}
+				}
+				return 0;
+			}
+			return 0;
+		}
+
 		const char* nav_slot_label(std::size_t nav_i) noexcept
 		{
 			switch (nav_i)
@@ -294,15 +360,13 @@ namespace manaclub::game
 			int master_league_tier) noexcept
 		{
 			const int safe = std::max(0, base_reward);
-			if (rematch_mode)
-			{
-				return (safe * 5) / 4;
-			}
-			if (master_league_tier > 0)
-			{
-				return (safe * 3) / 2;
-			}
-			return safe;
+			const std::int64_t scaled = (master_league_tier > 0)
+				? (static_cast<std::int64_t>(safe) * 3LL) / 2LL
+				: (rematch_mode
+					? (static_cast<std::int64_t>(safe) * 5LL) / 4LL
+					: static_cast<std::int64_t>(safe));
+			return static_cast<int>(std::clamp<std::int64_t>(
+				scaled, 0LL, static_cast<std::int64_t>(std::numeric_limits<int>::max())));
 		}
 
 		void draw_secret_alert_pip(
@@ -483,13 +547,13 @@ namespace manaclub::game
 	void ClubHallState::on_resume()
 	{
 		this->session_->stop_rumble();
-		this->refresh_view();
-		this->sync_secret_unlocks(true);
-		this->sync_pack_bounds(true);
 		if (this->handle_pending_transitions())
 		{
 			return;
 		}
+		this->refresh_view();
+		this->sync_secret_unlocks(true);
+		this->sync_pack_bounds(true);
 		if (!this->pending_toast_text_.empty())
 		{
 			this->show_toast(this->pending_toast_text_, 2.4f);
@@ -516,6 +580,10 @@ namespace manaclub::game
 
 	void ClubHallState::sync_secret_unlocks(bool notify)
 	{
+		if (this->session_->enable_saves && !this->session_->has_existing_save)
+		{
+			return;
+		}
 		const std::vector<std::string> unlocked =
 			world::refresh_unlocked_secret_npcs(this->session_->save, this->session_->pack);
 		if (unlocked.empty())
@@ -982,6 +1050,19 @@ namespace manaclub::game
 		{
 			return;
 		}
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const std::vector<RosterEntry> old_roster = this->build_club_roster();
+		const std::size_t old_pages = this->total_npc_pages(old_roster.size());
+		const std::size_t old_vis_npcs =
+			clamped_page_vis_npcs(old_roster.size(), this->npc_page_, old_pages);
+		const std::vector<FocusSlot> old_slots =
+			build_focus_slots(old_vis_npcs, has_free_pack, old_pages > 1, eh);
+		const std::size_t old_focus = (!old_slots.empty() && this->focus_index_ < old_slots.size())
+			? this->focus_index_
+			: ((old_vis_npcs > 0) ? find_focus_slot(old_slots, FocusKind::npc, 0) : 0);
+		const FocusSlot prev_focus = old_slots.empty() ? FocusSlot{} : old_slots[old_focus];
+
 		const int count = static_cast<int>(clubs.size());
 		int next = (static_cast<int>(this->club_index_) + delta) % count;
 		if (next < 0) next += count;
@@ -990,6 +1071,15 @@ namespace manaclub::game
 		this->modal_npc_index_.reset();
 		this->modal_rematch_mode_ = false;
 		this->modal_wrapped_greeting_.clear();
+
+		const std::vector<RosterEntry> new_roster = this->build_club_roster();
+		const std::size_t new_pages = this->total_npc_pages(new_roster.size());
+		const std::size_t new_vis_npcs =
+			clamped_page_vis_npcs(new_roster.size(), this->npc_page_, new_pages);
+		const std::vector<FocusSlot> new_slots =
+			build_focus_slots(new_vis_npcs, has_free_pack, new_pages > 1, eh);
+		this->focus_index_ = remap_focus_index(new_slots, prev_focus, new_vis_npcs);
+
 		if (this->on_club_changed_)
 		{
 			this->on_club_changed_(this->club_index_);
@@ -1022,10 +1112,29 @@ namespace manaclub::game
 		{
 			return;
 		}
+		const bool has_free_pack = !this->session_->save.pending_bonus_boosters.empty();
+		const float eh = std::max(0.0f, this->view_height_ - logical_height);
+		const std::size_t old_page = std::min(this->npc_page_, pages - 1);
+		const std::size_t old_vis_npcs =
+			clamped_page_vis_npcs(roster.size(), old_page, pages);
+		const std::vector<FocusSlot> old_slots =
+			build_focus_slots(old_vis_npcs, has_free_pack, true, eh);
+		const std::size_t old_focus = (!old_slots.empty() && this->focus_index_ < old_slots.size())
+			? this->focus_index_
+			: ((old_vis_npcs > 0) ? find_focus_slot(old_slots, FocusKind::npc, 0) : 0);
+		const FocusSlot prev_focus = old_slots.empty() ? FocusSlot{} : old_slots[old_focus];
+
 		const int count = static_cast<int>(pages);
-		int next = (static_cast<int>(this->npc_page_) + delta) % count;
+		int next = (static_cast<int>(old_page) + delta) % count;
 		if (next < 0) next += count;
 		this->npc_page_ = static_cast<std::size_t>(next);
+
+		const std::size_t new_vis_npcs =
+			clamped_page_vis_npcs(roster.size(), this->npc_page_, pages);
+		const std::vector<FocusSlot> new_slots =
+			build_focus_slots(new_vis_npcs, has_free_pack, true, eh);
+		this->focus_index_ = remap_focus_index(new_slots, prev_focus, new_vis_npcs);
+
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->session_->announce_accessibility(
 			"Page " + std::to_string(this->npc_page_ + 1) + " of " + std::to_string(pages),
@@ -1567,18 +1676,8 @@ namespace manaclub::game
 				break;
 			case FocusKind::page_prev:
 			case FocusKind::page_next:
-			{
-				const FocusKind prev_kind = focused.kind;
-				this->change_npc_page(prev_kind == FocusKind::page_prev ? -1 : 1);
-				const std::size_t new_page_start = this->npc_page_ * npcs_per_page;
-				const std::size_t new_vis_npcs = (roster.size() > new_page_start)
-					? std::min(npcs_per_page, roster.size() - new_page_start)
-					: 0;
-				const std::vector<FocusSlot> new_slots =
-					build_focus_slots(new_vis_npcs, has_free_pack, has_pager, eh);
-				this->focus_index_ = find_focus_slot(new_slots, prev_kind, 0);
+				this->change_npc_page(focused.kind == FocusKind::page_prev ? -1 : 1);
 				break;
-			}
 			case FocusKind::nav:
 				this->session_->stop_rumble();
 				if (focused.index == 0)

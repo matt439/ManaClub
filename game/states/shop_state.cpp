@@ -1981,6 +1981,10 @@ namespace manaclub::game
 				(void)world::equip_cosmetic(save, pack, def.id);
 			}
 			this->session_->persist_save();
+			if (def.kind == world::CosmeticKind::foil_upgrade)
+			{
+				this->rebuild_cosmetic_items();
+			}
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->show_toast("Unlocked " + def.name + "!", true);
 			return;
@@ -2038,6 +2042,8 @@ namespace manaclub::game
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool tap_rel = effective_tap_released(ptr, this->session_->save.tap_only_mode);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, this->session_->save.tap_only_mode);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -2077,13 +2083,13 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
-				if (contains(modal.confirm_btn, ptr.pos))
+				if (contains(modal.confirm_btn, tap_pos))
 				{
 					this->confirm_salvage_single();
 				}
-				else if (contains(modal.cancel_btn, ptr.pos) || !contains(modal.panel, ptr.pos))
+				else if (contains(modal.cancel_btn, tap_pos) || !contains(modal.panel, tap_pos))
 				{
 					this->cancel_salvage_single();
 					this->session_->audio.play_sfx(SfxId::ui_back);
@@ -2144,19 +2150,19 @@ namespace manaclub::game
 					return;
 				}
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
-				if (contains(bar.buy_btn, ptr.pos))
+				if (contains(bar.buy_btn, tap_pos))
 				{
 					this->buy_single(card_idx);
 					return;
 				}
-				if (contains(bar.craft_btn, ptr.pos))
+				if (contains(bar.craft_btn, tap_pos))
 				{
 					this->craft_single(card_idx);
 					return;
 				}
-				if (contains(bar.salvage_btn, ptr.pos))
+				if (contains(bar.salvage_btn, tap_pos))
 				{
 					this->request_salvage_single(card_idx);
 					return;
@@ -2401,32 +2407,32 @@ namespace manaclub::game
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
-		if (ptr.tap_released)
+		if (tap_rel)
 		{
-			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+			if (contains(offset_rect_y(back_btn, eh), tap_pos))
 			{
 				back_requested = true;
 			}
-			else if (contains(packs_tab_btn, ptr.pos))
+			else if (contains(packs_tab_btn, tap_pos))
 			{
 				this->set_tab(ShopTab::packs);
 				return;
 			}
-			else if (contains(singles_tab_btn, ptr.pos))
+			else if (contains(singles_tab_btn, tap_pos))
 			{
 				this->set_tab(ShopTab::singles);
 				return;
 			}
-			else if (contains(cosmetics_tab_btn, ptr.pos))
+			else if (contains(cosmetics_tab_btn, tap_pos))
 			{
 				this->set_tab(ShopTab::cosmetics);
 				return;
 			}
-			else if (this->total_pages() > 1u && contains(offset_rect_y(prev_page_btn, eh), ptr.pos))
+			else if (this->total_pages() > 1u && contains(offset_rect_y(prev_page_btn, eh), tap_pos))
 			{
 				page_delta -= 1;
 			}
-			else if (this->total_pages() > 1u && contains(offset_rect_y(next_page_btn, eh), ptr.pos))
+			else if (this->total_pages() > 1u && contains(offset_rect_y(next_page_btn, eh), tap_pos))
 			{
 				page_delta += 1;
 			}
@@ -2434,7 +2440,7 @@ namespace manaclub::game
 			{
 				for (std::size_t i = 0; i < booster_qty_options.size(); ++i)
 				{
-					if (contains(qty_button_rect(i), ptr.pos))
+					if (contains(qty_button_rect(i), tap_pos))
 					{
 						this->set_booster_qty(booster_qty_options[i]);
 						return;
@@ -2442,24 +2448,24 @@ namespace manaclub::game
 				}
 				if (has_deals)
 				{
-					if (this->deal_page_count() > 1u && contains(deals_prev_btn, ptr.pos))
+					if (this->deal_page_count() > 1u && contains(deals_prev_btn, tap_pos))
 					{
 						this->step_deal_page(-1);
 						return;
 					}
-					if (this->deal_page_count() > 1u && contains(deals_next_btn, ptr.pos))
+					if (this->deal_page_count() > 1u && contains(deals_next_btn, tap_pos))
 					{
 						this->step_deal_page(1);
 						return;
 					}
-					if (contains(deals_reroll_btn, ptr.pos))
+					if (contains(deals_reroll_btn, tap_pos))
 					{
 						this->reroll_deals();
 						return;
 					}
 					for (std::size_t i = 0; i < vis_deals; ++i)
 					{
-						if (contains(deal_card_rect(i, vis_deals), ptr.pos))
+						if (contains(deal_card_rect(i, vis_deals), tap_pos))
 						{
 							this->buy_deal(deal_start + i);
 							return;
@@ -2468,18 +2474,18 @@ namespace manaclub::game
 				}
 				if (bonus_count > 1u)
 				{
-					if (contains(open_free_button_rect(has_deals, true), ptr.pos))
+					if (contains(open_free_button_rect(has_deals, true), tap_pos))
 					{
 						this->open_free_bonus_booster();
 						return;
 					}
-					if (contains(open_all_bonus_button_rect(has_deals), ptr.pos))
+					if (contains(open_all_bonus_button_rect(has_deals), tap_pos))
 					{
 						this->open_all_bonus_boosters();
 						return;
 					}
 				}
-				else if (bonus_count == 1u && contains(open_free_button_rect(has_deals, false), ptr.pos))
+				else if (bonus_count == 1u && contains(open_free_button_rect(has_deals, false), tap_pos))
 				{
 					this->open_free_bonus_booster();
 					return;
@@ -2493,7 +2499,7 @@ namespace manaclub::game
 						break;
 					}
 					const labrador::RectangleF card = booster_card_rect(slot, has_deals, has_banner);
-					if (contains(booster_buy_button_rect(card), ptr.pos))
+					if (contains(booster_buy_button_rect(card), tap_pos))
 					{
 						this->buy_booster(idx);
 						return;
@@ -2502,19 +2508,19 @@ namespace manaclub::game
 			}
 			else if (this->tab_ == ShopTab::singles)
 			{
-				if (contains(missing_filter_btn, ptr.pos))
+				if (contains(missing_filter_btn, tap_pos))
 				{
 					this->toggle_missing_filter();
 					return;
 				}
-				if (contains(salvage_btn, ptr.pos))
+				if (contains(salvage_btn, tap_pos))
 				{
 					this->salvage_surplus();
 					return;
 				}
 				for (std::size_t i = 0; i <= rules::mana_color_count; ++i)
 				{
-					if (contains(color_filter_pill_rect(i), ptr.pos))
+					if (contains(color_filter_pill_rect(i), tap_pos))
 					{
 						if (i == 0u) this->set_color_filter(std::nullopt);
 						else this->set_color_filter(static_cast<rules::ManaColor>(i - 1u));
@@ -2532,22 +2538,22 @@ namespace manaclub::game
 					}
 					const std::size_t card_idx = this->filtered_singles_[list_idx];
 					const labrador::RectangleF row = single_row_rect(slot);
-					if (contains(single_buy_button_rect(row), ptr.pos))
+					if (contains(single_buy_button_rect(row), tap_pos))
 					{
 						this->buy_single(card_idx);
 						return;
 					}
-					if (contains(single_craft_button_rect(row), ptr.pos))
+					if (contains(single_craft_button_rect(row), tap_pos))
 					{
 						this->craft_single(card_idx);
 						return;
 					}
-					if (contains(single_salvage_button_rect(row), ptr.pos))
+					if (contains(single_salvage_button_rect(row), tap_pos))
 					{
 						this->request_salvage_single(card_idx);
 						return;
 					}
-					if (contains(single_inspect_rect(row), ptr.pos))
+					if (contains(single_inspect_rect(row), tap_pos))
 					{
 						this->open_inspector(card_idx);
 						return;
@@ -2558,7 +2564,7 @@ namespace manaclub::game
 			{
 				for (std::size_t i = 0; i < 6u; ++i)
 				{
-					if (contains(cosmetic_filter_pill_rect(i), ptr.pos))
+					if (contains(cosmetic_filter_pill_rect(i), tap_pos))
 					{
 						this->set_cosmetic_filter(static_cast<CosmeticFilter>(i));
 						return;
@@ -2573,21 +2579,21 @@ namespace manaclub::game
 						break;
 					}
 					const labrador::RectangleF row = cosmetic_row_rect(slot);
-					if (contains(cosmetic_action_button_rect(row), ptr.pos))
+					if (contains(cosmetic_action_button_rect(row), tap_pos))
 					{
 						this->activate_cosmetic_item(item_idx);
 						return;
 					}
 					if (this->cosmetic_items_[item_idx].kind == CosmeticShopItemKind::foil_upgrade &&
 						this->cosmetic_items_[item_idx].source_index < this->session_->pack.cards.size() &&
-						contains(cosmetic_inspect_rect(row), ptr.pos))
+						contains(cosmetic_inspect_rect(row), tap_pos))
 					{
 						this->open_inspector(this->cosmetic_items_[item_idx].source_index);
 						return;
 					}
 					if (this->cosmetic_items_[item_idx].kind == CosmeticShopItemKind::cosmetic_def &&
 						this->cosmetic_items_[item_idx].source_index < this->session_->pack.cosmetics.size() &&
-						contains(cosmetic_inspect_rect(row), ptr.pos))
+						contains(cosmetic_inspect_rect(row), tap_pos))
 					{
 						const world::CosmeticDef& def =
 							this->session_->pack.cosmetics[this->cosmetic_items_[item_idx].source_index];
@@ -2816,7 +2822,9 @@ namespace manaclub::game
 		// Booster storefront.
 		if (pack.boosters.empty())
 		{
-			const float empty_y = (has_deals && has_banner) ? 256.0f : (has_banner ? 196.0f : 156.0f);
+			const float empty_y = (has_deals && has_banner)
+				? 256.0f
+				: (has_deals ? 204.0f : (has_banner ? 196.0f : 156.0f));
 			const labrador::RectangleF empty_panel(24.0f, empty_y, 240.0f, 88.0f);
 			draw_panel(list, empty_panel, palette.border, palette.panel, 1.5f);
 			draw_centered_text(

@@ -45,12 +45,12 @@ namespace manaclub::game
 			std::string currency_name;
 			bool valid = true;
 			bool is_active = false;
+			bool shadows_active_id = false;
 			bool is_user_installed = false;
 			bool can_delete = false;
 			std::string error_summary;
 
 			bool has_palette = false;
-			PaletteColours palette;
 			std::array<labrador::Colour, 5> swatches{}; // bg, panel, border, accent, text
 
 			bool has_save = false;
@@ -65,6 +65,7 @@ namespace manaclub::game
 			int solved_puzzles = 0;
 			int total_puzzles = 0;
 			bool has_total_puzzles = false;
+			bool has_champion = false;
 			bool champion_defeated = false;
 			int wins = 0;
 			int losses = 0;

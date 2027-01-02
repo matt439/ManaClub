@@ -70,6 +70,10 @@ namespace manaclub::game
 
 		void refresh_view();
 		void sync_reload_generation();
+		void apply_resumed_modifiers(
+			rules::DuelModifier cup_modifier,
+			rules::ModifierFlags cup_modifiers);
+		bool try_restore_tournament_resume();
 		void save_tournament_resume();
 		void clear_tournament_resume();
 		void show_toast(const std::string& text, float duration = 2.0f);

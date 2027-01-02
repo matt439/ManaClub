@@ -25,6 +25,88 @@ namespace manaclub::game
 		constexpr float gallery_row_w = 256.0f;
 		constexpr float gallery_list_start_y = 84.0f;
 
+		// Kept file-local because card_gallery_state.h is outside this edit scope;
+		// promote to private members on CardGalleryState when headers are editable.
+		struct GalleryRuntimeState
+		{
+			float inspector_scroll = 0.0f;
+			bool inspector_dragging = false;
+		};
+
+		std::vector<std::pair<const CardGalleryState*, GalleryRuntimeState>>& gallery_runtime_states()
+		{
+			static std::vector<std::pair<const CardGalleryState*, GalleryRuntimeState>> states;
+			return states;
+		}
+
+		GalleryRuntimeState& runtime_state(const CardGalleryState* self)
+		{
+			auto& states = gallery_runtime_states();
+			for (auto& entry : states)
+			{
+				if (entry.first == self)
+				{
+					return entry.second;
+				}
+			}
+			states.emplace_back(self, GalleryRuntimeState{});
+			return states.back().second;
+		}
+
+		const GalleryRuntimeState* find_runtime_state(const CardGalleryState* self) noexcept
+		{
+			const auto& states = gallery_runtime_states();
+			for (const auto& entry : states)
+			{
+				if (entry.first == self)
+				{
+					return &entry.second;
+				}
+			}
+			return nullptr;
+		}
+
+		void erase_runtime_state(const CardGalleryState* self) noexcept
+		{
+			auto& states = gallery_runtime_states();
+			for (std::size_t i = 0; i < states.size(); ++i)
+			{
+				if (states[i].first == self)
+				{
+					states[i] = states.back();
+					states.pop_back();
+					return;
+				}
+			}
+		}
+
+		float compute_gallery_inspector_max_scroll(
+			const GameSession& session,
+			const rules::CardDef* card,
+			std::string_view wrapped_rules,
+			std::string_view wrapped_flavor,
+			float camera_scale,
+			float view_height)
+		{
+			if (card == nullptr || session.app == nullptr || session.app->render_resources() == nullptr)
+			{
+				return 0.0f;
+			}
+			return compute_inspector_rules_max_scroll(
+				*session.app->render_resources(),
+				session.mono_font,
+				session.small_font,
+				*card,
+				nullptr,
+				wrapped_rules,
+				wrapped_flavor,
+				nullptr,
+				nullptr,
+				true,
+				camera_scale,
+				view_height);
+		}
+
 		const labrador::RectangleF header_panel(12.0f, 6.0f, 264.0f, 42.0f);
 		const labrador::RectangleF header_title_rect(12.0f, 9.0f, 264.0f, 18.0f);
 		const labrador::RectangleF header_sub_rect(18.0f, 29.0f, 252.0f, 13.0f);
@@ -185,6 +267,7 @@ namespace manaclub::game
 		this->focus_pulse_ = 0.0f;
 		this->foil_tilt_ = labrador::Vector2F::zero;
 		this->current_card_id_.clear();
+		runtime_state(this) = GalleryRuntimeState{};
 		this->last_reload_gen_ = this->session_->reload_generation();
 		this->last_large_text_mode_ = large_text_mode();
 		this->session_->stop_rumble();
@@ -205,6 +288,8 @@ namespace manaclub::game
 
 	void CardGalleryState::on_deactivated()
 	{
+		this->scrubbing_jump_bar_ = false;
+		runtime_state(this).inspector_dragging = false;
 		if (this->session_ != nullptr)
 		{
 			this->session_->set_focus_muted(true);
@@ -354,7 +439,7 @@ namespace manaclub::game
 				salvage_card->is_token ||
 				world::is_unlimited_land(*salvage_card) ||
 				world::owned_card_count(
-					this->session_->save, this->session_->pack, salvage_card->id) <= 0)
+					this->session_->save, this->session_->pack, salvage_card->id) <= 1)
 			{
 				this->cancel_salvage_current_card();
 			}
@@ -472,6 +557,11 @@ namespace manaclub::game
 		}
 		this->view_mode_ = mode;
 		this->scrubbing_jump_bar_ = false;
+		{
+			GalleryRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
+		}
 		if (mode == ViewMode::list)
 		{
 			this->sync_list_focus_from_pos();
@@ -649,6 +739,11 @@ namespace manaclub::game
 			next += count;
 		}
 		this->filtered_pos_ = static_cast<std::size_t>(next);
+		{
+			GalleryRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
+		}
 		this->sync_list_focus_from_pos();
 		if (this->session_ != nullptr)
 		{
@@ -679,6 +774,9 @@ namespace manaclub::game
 			this->current_card_id_.clear();
 			this->wrapped_rules_.clear();
 			this->wrapped_flavor_.clear();
+			GalleryRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
 			return;
 		}
 
@@ -700,9 +798,13 @@ namespace manaclub::game
 			this->current_card_id_.clear();
 			this->wrapped_rules_.clear();
 			this->wrapped_flavor_.clear();
+			GalleryRuntimeState& rt = runtime_state(this);
+			rt.inspector_scroll = 0.0f;
+			rt.inspector_dragging = false;
 			return;
 		}
 		const rules::CardDef& card = pack.cards[card_idx];
+		const bool card_changed = (card.id != this->current_card_id_);
 		this->current_card_id_ = card.id;
 
 		const labrador::RenderResources* resources = this->session_->app->render_resources();
@@ -712,6 +814,21 @@ namespace manaclub::game
 		this->wrapped_flavor_ = wrap_utf8_text(
 			*resources, route_accessible_font(this->session_->small_font),
 			card.flavor_text, 218.0f, this->camera_.scale);
+		{
+			GalleryRuntimeState& rt = runtime_state(this);
+			if (card_changed)
+			{
+				rt.inspector_scroll = 0.0f;
+				rt.inspector_dragging = false;
+			}
+			else
+			{
+				const float max_scroll = compute_gallery_inspector_max_scroll(
+					*this->session_, &card, this->wrapped_rules_, this->wrapped_flavor_,
+					this->camera_.scale, this->view_height_);
+				rt.inspector_scroll = std::clamp(rt.inspector_scroll, 0.0f, max_scroll);
+			}
+		}
 
 		if (this->view_mode_ == ViewMode::list)
 		{
@@ -861,11 +978,15 @@ namespace manaclub::game
 			return;
 		}
 		const rules::CardDef& card = this->session_->pack.cards[card_idx];
-		if (card.is_token || world::is_unlimited_land(card) ||
-			world::owned_card_count(this->session_->save, this->session_->pack, card.id) <= 0)
+		const int owned = world::owned_card_count(
+			this->session_->save, this->session_->pack, card.id);
+		if (card.is_token || world::is_unlimited_land(card) || owned <= 1)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->show_toast("No owned copies to salvage.");
+			this->show_toast(
+				(!card.is_token && !world::is_unlimited_land(card) && owned == 1)
+					? "Need 2+ copies to salvage."
+					: "No owned copies to salvage.");
 			return;
 		}
 		this->salvage_card_id_ = card.id;
@@ -1003,8 +1124,9 @@ namespace manaclub::game
 			dt, *this->session_->app->mouse(), *this->session_->app->touch(),
 			this->camera_, this->viewport_);
 		this->update_foil_tilt(dt, ptr);
-		const bool tap_rel =
-			ptr.tap_released || (this->session_->save.tap_only_mode && ptr.drag_released);
+		const bool tap_only = this->session_->save.tap_only_mode;
+		const bool tap_rel = effective_tap_released(ptr, tap_only);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -1049,11 +1171,11 @@ namespace manaclub::game
 			}
 			if (tap_rel)
 			{
-				if (contains(modal.confirm_btn, ptr.pos))
+				if (contains(modal.confirm_btn, tap_pos))
 				{
 					this->confirm_salvage_current_card();
 				}
-				else if (contains(modal.cancel_btn, ptr.pos) || !contains(modal.panel, ptr.pos))
+				else if (contains(modal.cancel_btn, tap_pos) || !contains(modal.panel, tap_pos))
 				{
 					this->cancel_salvage_current_card();
 					this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1097,7 +1219,7 @@ namespace manaclub::game
 			if (tap_rel)
 			{
 				const FilterSheetAction tap_act = this->filter_sheet_.handle_tap(
-					ptr.pos, this->view_height_, this->filter_, this->filter_sheet_options());
+					tap_pos, this->view_height_, this->filter_, this->filter_sheet_options());
 				if (tap_act == FilterSheetAction::changed)
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap, 0.75f);
@@ -1152,6 +1274,8 @@ namespace manaclub::game
 						false);
 					return;
 				}
+				// Clear latched scrub state after cancelled touch or lost focus.
+				this->scrubbing_jump_bar_ = false;
 			}
 		}
 		else
@@ -1159,16 +1283,88 @@ namespace manaclub::game
 			this->scrubbing_jump_bar_ = false;
 		}
 
-		// Mouse wheel paging / card browsing.
+		// Inspector rules scrolling (wheel, drag inside card frame, keyboard up/down).
+		float inspector_max_scroll = 0.0f;
+		if (this->view_mode_ == ViewMode::card &&
+			this->filtered_pos_ < this->filtered_indices_.size())
+		{
+			const std::size_t card_idx = this->filtered_indices_[this->filtered_pos_];
+			if (card_idx < this->session_->pack.cards.size())
+			{
+				inspector_max_scroll = compute_gallery_inspector_max_scroll(
+					*this->session_,
+					&this->session_->pack.cards[card_idx],
+					this->wrapped_rules_,
+					this->wrapped_flavor_,
+					this->camera_.scale,
+					this->view_height_);
+			}
+		}
+		runtime_state(this).inspector_scroll = std::clamp(
+			runtime_state(this).inspector_scroll, 0.0f, inspector_max_scroll);
+
+		bool swallow_card_tap = false;
+		if (!tap_only && this->view_mode_ == ViewMode::card && inspector_max_scroll > 0.0f)
+		{
+			const labrador::RectangleF card_frame = offset_rect_y(card_frame_rect, mid_eh);
+			GalleryRuntimeState& rt = runtime_state(this);
+			if (ptr.dragging && (rt.inspector_dragging || contains(card_frame, ptr.press_pos)))
+			{
+				if (std::fabs(ptr.drag_step.y) > 0.001f)
+				{
+					rt.inspector_scroll = std::clamp(
+						rt.inspector_scroll - ptr.drag_step.y, 0.0f, inspector_max_scroll);
+				}
+				rt.inspector_dragging = true;
+				swallow_card_tap = true;
+			}
+			else if (ptr.drag_released && rt.inspector_dragging)
+			{
+				rt.inspector_dragging = false;
+				swallow_card_tap = true;
+			}
+		}
+		if (!ptr.held && !ptr.dragging)
+		{
+			runtime_state(this).inspector_dragging = false;
+		}
+
+		// Mouse wheel: scroll overflowing card rules before stepping cards.
 		if (ptr.wheel_delta > 0.0f)
 		{
-			if (this->view_mode_ == ViewMode::list) this->step_list_page(-1);
-			else this->step_card(-1);
+			if (this->view_mode_ == ViewMode::list)
+			{
+				this->step_list_page(-1);
+			}
+			else if (inspector_max_scroll > 0.0f &&
+				runtime_state(this).inspector_scroll > 0.001f)
+			{
+				GalleryRuntimeState& rt = runtime_state(this);
+				rt.inspector_scroll = std::clamp(
+					rt.inspector_scroll - ptr.wheel_delta * 20.0f, 0.0f, inspector_max_scroll);
+			}
+			else
+			{
+				this->step_card(-1);
+			}
 		}
 		else if (ptr.wheel_delta < 0.0f)
 		{
-			if (this->view_mode_ == ViewMode::list) this->step_list_page(1);
-			else this->step_card(1);
+			if (this->view_mode_ == ViewMode::list)
+			{
+				this->step_list_page(1);
+			}
+			else if (inspector_max_scroll > 0.0f &&
+				runtime_state(this).inspector_scroll < inspector_max_scroll - 0.001f)
+			{
+				GalleryRuntimeState& rt = runtime_state(this);
+				rt.inspector_scroll = std::clamp(
+					rt.inspector_scroll - ptr.wheel_delta * 20.0f, 0.0f, inspector_max_scroll);
+			}
+			else
+			{
+				this->step_card(1);
+			}
 		}
 
 		bool back_requested = ui.is_pressed(UiNavAction::cancel);
@@ -1206,6 +1402,16 @@ namespace manaclub::game
 
 		if (ui.is_pressed(UiNavAction::up))
 		{
+			if (this->view_mode_ == ViewMode::card &&
+				this->focus_zone_ == 1u &&
+				inspector_max_scroll > 0.0f &&
+				runtime_state(this).inspector_scroll > 0.001f)
+			{
+				GalleryRuntimeState& rt = runtime_state(this);
+				rt.inspector_scroll = std::clamp(
+					rt.inspector_scroll - 24.0f, 0.0f, inspector_max_scroll);
+				return;
+			}
 			if (this->view_mode_ == ViewMode::list && this->focus_zone_ == 1)
 			{
 				if (this->list_focus_row_ > 0)
@@ -1241,6 +1447,16 @@ namespace manaclub::game
 		}
 		if (ui.is_pressed(UiNavAction::down))
 		{
+			if (this->view_mode_ == ViewMode::card &&
+				this->focus_zone_ == 1u &&
+				inspector_max_scroll > 0.0f &&
+				runtime_state(this).inspector_scroll < inspector_max_scroll - 0.001f)
+			{
+				GalleryRuntimeState& rt = runtime_state(this);
+				rt.inspector_scroll = std::clamp(
+					rt.inspector_scroll + 24.0f, 0.0f, inspector_max_scroll);
+				return;
+			}
 			if (this->view_mode_ == ViewMode::list && this->focus_zone_ == 1)
 			{
 				if (this->list_focus_row_ + 1 < list_vis)
@@ -1349,53 +1565,53 @@ namespace manaclub::game
 
 		if (tap_rel)
 		{
-			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+			if (contains(offset_rect_y(back_btn, eh), tap_pos))
 			{
 				back_requested = true;
 			}
-			else if (contains(filter_all_btn, ptr.pos))
+			else if (contains(filter_all_btn, tap_pos))
 			{
 				this->set_ownership_filter(OwnershipFilter::all);
 			}
-			else if (contains(filter_owned_btn, ptr.pos))
+			else if (contains(filter_owned_btn, tap_pos))
 			{
 				this->set_ownership_filter(OwnershipFilter::owned);
 			}
-			else if (contains(filter_missing_btn, ptr.pos))
+			else if (contains(filter_missing_btn, tap_pos))
 			{
 				this->set_ownership_filter(OwnershipFilter::missing);
 			}
-			else if (contains(filter_sheet_btn, ptr.pos))
+			else if (contains(filter_sheet_btn, tap_pos))
 			{
 				this->open_filter_sheet();
 			}
-			else if (contains(view_mode_btn, ptr.pos))
+			else if (contains(view_mode_btn, tap_pos))
 			{
 				this->set_view_mode(this->view_mode_ == ViewMode::card ? ViewMode::list : ViewMode::card);
 			}
-			else if (contains(offset_rect_y(prev_btn, eh), ptr.pos))
+			else if (contains(offset_rect_y(prev_btn, eh), tap_pos))
 			{
 				delta -= 1;
 			}
-			else if (contains(offset_rect_y(next_btn, eh), ptr.pos))
+			else if (contains(offset_rect_y(next_btn, eh), tap_pos))
 			{
 				delta += 1;
 			}
 			else if (this->view_mode_ == ViewMode::list)
 			{
-				if (contains(offset_rect_y(jump_back5_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(jump_back5_btn, eh), tap_pos))
 				{
 					this->step_list_page(-5);
 				}
-				else if (contains(offset_rect_y(jump_fwd5_btn, eh), ptr.pos))
+				else if (contains(offset_rect_y(jump_fwd5_btn, eh), tap_pos))
 				{
 					this->step_list_page(5);
 				}
-				else if (contains(list_panel_rect, ptr.pos))
+				else if (contains(list_panel_rect, tap_pos))
 				{
 					for (std::size_t r = 0; r < list_vis; ++r)
 					{
-						if (contains(gallery_row_rect(r), ptr.pos))
+						if (contains(gallery_row_rect(r), tap_pos))
 						{
 							this->filtered_pos_ = list_start + r;
 							this->set_view_mode(ViewMode::card);
@@ -1404,20 +1620,21 @@ namespace manaclub::game
 					}
 				}
 			}
-			else if (detail_actions && contains(offset_rect_y(detail_craft_btn, eh), ptr.pos))
+			else if (detail_actions && contains(offset_rect_y(detail_craft_btn, eh), tap_pos))
 			{
 				this->craft_current_card();
 				return;
 			}
-			else if (detail_actions && contains(offset_rect_y(detail_salvage_btn, eh), ptr.pos))
+			else if (detail_actions && contains(offset_rect_y(detail_salvage_btn, eh), tap_pos))
 			{
 				this->request_salvage_current_card();
 				return;
 			}
-			else if (!this->filtered_indices_.empty() &&
-				contains(offset_rect_y(card_frame_rect, mid_eh), ptr.pos))
+			else if (!swallow_card_tap &&
+				!this->filtered_indices_.empty() &&
+				contains(offset_rect_y(card_frame_rect, mid_eh), tap_pos))
 			{
-				delta += (ptr.pos.x < logical_width * 0.5f) ? -1 : 1;
+				delta += (tap_pos.x < logical_width * 0.5f) ? -1 : 1;
 			}
 		}
 
@@ -1425,6 +1642,7 @@ namespace manaclub::game
 		{
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			erase_runtime_state(this);
 			this->context()->pop();
 			return;
 		}
@@ -1707,6 +1925,8 @@ namespace manaclub::game
 			const rules::CardDef& card =
 				this->session_->pack.cards[this->filtered_indices_[this->filtered_pos_]];
 			const bool foiled = world::is_card_foiled(this->session_->save, card.id);
+			const GalleryRuntimeState* rt = find_runtime_state(this);
+			const float inspector_scroll = (rt != nullptr) ? rt->inspector_scroll : 0.0f;
 			draw_card_inspector_overlay(
 				list,
 				resources,
@@ -1726,7 +1946,7 @@ namespace manaclub::game
 				nullptr,
 				{},
 				this->view_height_,
-				0.0f,
+				inspector_scroll,
 				true,
 				foiled,
 				this->focus_pulse_,
@@ -1771,7 +1991,7 @@ namespace manaclub::game
 					craft_lbl,
 					palette, can_craft, false, can_craft);
 
-				const bool can_salvage = this->current_owned_count_ > 0;
+				const bool can_salvage = this->current_owned_count_ > 1;
 				const int slvg_shards = world::shard_refund_for_rarity(this->session_->pack, card.rarity);
 				const int slvg_coins = salvage_coin_refund(this->session_->pack, card.rarity);
 				const std::string slvg_lbl = can_salvage
@@ -1905,13 +2125,12 @@ namespace manaclub::game
 					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 34.0f, modal.panel.width - 16.0f, 16.0f),
 					truncate_text(resources, eff_small, card->name, modal.panel.width - 20.0f, cam_scale),
 					palette.text);
-				const std::string owned_line = owned <= 1
-					? "Owned: 1 -> 0 (Last copy!)"
-					: ("Owned: " + std::to_string(owned) + " -> " + std::to_string(owned - 1));
+				const std::string owned_line =
+					"Owned: " + std::to_string(owned) + " -> " + std::to_string(std::max(0, owned - 1));
 				draw_centered_text(list, resources, eff_small,
 					labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 54.0f, modal.panel.width - 16.0f, 16.0f),
 					truncate_text(resources, eff_small, owned_line, modal.panel.width - 18.0f, cam_scale),
-					owned <= 1 ? palette.danger : palette.text_muted);
+					palette.text_muted);
 				std::string refund_line = "+" + std::to_string(coins) + " " + this->session_->pack.currency_name;
 				if (shards > 0)
 				{

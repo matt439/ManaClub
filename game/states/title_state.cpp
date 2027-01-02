@@ -446,40 +446,61 @@ namespace manaclub::game
 			this->last_resume_error_.clear();
 			return;
 		}
-		if (!resume_snapshot_exists(this->session_->pack.id))
+		try
 		{
-			this->session_->has_resume_snapshot = false;
-			this->last_resume_error_.clear();
-			return;
-		}
-		std::string error;
-		std::optional<ResumeSnapshot> loaded =
-			this->session_->model.load_resume(&error);
-		if (loaded.has_value())
-		{
-			this->resume_snapshot_ = std::move(loaded);
-			this->last_resume_error_.clear();
-			if (!error.empty() &&
-				this->session_->last_warning().find(error) == std::string::npos)
+			if (!resume_snapshot_exists(this->session_->pack.id))
 			{
-				this->session_->model.append_warning(error);
+				this->session_->has_resume_snapshot = false;
+				this->last_resume_error_.clear();
+				return;
 			}
-			return;
+			std::string error;
+			std::optional<ResumeSnapshot> loaded =
+				this->session_->model.load_resume(&error);
+			if (loaded.has_value())
+			{
+				this->resume_snapshot_ = std::move(loaded);
+				this->last_resume_error_.clear();
+				if (!error.empty() &&
+					this->session_->last_warning().find(error) == std::string::npos)
+				{
+					this->session_->model.append_warning(error);
+				}
+				return;
+			}
+			// Preserve unreadable/incompatible resume files rather than deleting both
+			// primary and .bak, and surface the underlying diagnostic verbatim.
+			this->session_->has_resume_snapshot = false;
+			if (!error.empty())
+			{
+				const std::string msg = (error.find("(v1)") != std::string::npos)
+					? error
+					: ("Resume load failed: " + error);
+				const std::string error_key = this->session_->pack.id + "\n" + msg;
+				if (this->last_resume_error_ != error_key)
+				{
+					this->last_resume_error_ = error_key;
+					if (this->session_->last_warning().find(msg) == std::string::npos &&
+						this->session_->last_warning().find(error) == std::string::npos)
+					{
+						this->session_->model.append_warning(msg);
+					}
+				}
+			}
 		}
-		// Preserve unreadable/incompatible resume files rather than deleting both
-		// primary and .bak, and surface the underlying diagnostic verbatim.
-		this->session_->has_resume_snapshot = false;
-		if (!error.empty())
+		catch (const std::exception& err)
 		{
-			const std::string msg = (error.find("(v1)") != std::string::npos)
-				? error
-				: ("Resume load failed: " + error);
+			this->resume_snapshot_.reset();
+			this->session_->has_resume_snapshot = false;
+			const std::string err_text = err.what();
+			const std::string msg = "Resume check failed: " + err_text;
 			const std::string error_key = this->session_->pack.id + "\n" + msg;
 			if (this->last_resume_error_ != error_key)
 			{
 				this->last_resume_error_ = error_key;
 				if (this->session_->last_warning().find(msg) == std::string::npos &&
-					this->session_->last_warning().find(error) == std::string::npos)
+					(err_text.empty() ||
+						this->session_->last_warning().find(err_text) == std::string::npos))
 				{
 					this->session_->model.append_warning(msg);
 				}
@@ -509,6 +530,7 @@ namespace manaclub::game
 			const std::string npc_id = snap.duel_context->npc.id;
 			const int npc_reward = snap.duel_context->npc.reward_currency;
 			const bool rematch_mode = snap.duel_context->rematch_mode;
+			const bool is_title_defense = snap.duel_context->is_title_defense;
 			const std::optional<world::LimitedRunState> limited_run = snap.limited_run;
 			const std::optional<world::TournamentBracket> tournament = snap.tournament;
 			const rules::DuelModifier cup_modifier = snap.cup_modifier;
@@ -519,11 +541,34 @@ namespace manaclub::game
 				std::move(snap),
 				DuelState::MatchCompleteCallback{});
 			duel->set_match_complete_with_telemetry_callback(
-				[this, kind, club_id, npc_id, npc_reward, rematch_mode, limited_run,
-					tournament, cup_modifier, cup_modifiers](
+				[this, kind, club_id, npc_id, npc_reward, rematch_mode, is_title_defense,
+					limited_run, tournament, cup_modifier, cup_modifiers](
 						int outcome,
 						const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 				{
+					if (kind == DuelResumeKind::campaign && is_title_defense)
+					{
+						const world::DuelRewardSummary reward =
+							world::apply_title_defense_result(
+								this->session_->save,
+								this->session_->pack,
+								outcome,
+								tel);
+						const std::vector<std::string> newly_unlocked =
+							world::refresh_unlocked_secret_npcs(
+								this->session_->save, this->session_->pack);
+						this->session_->persist_save();
+						if (outcome > 0)
+						{
+							const std::string msg = !newly_unlocked.empty()
+								? "Crown defended! Secret challenger appeared!"
+								: (reward.bonus_booster_id.has_value()
+									? "Crown defended! Bonus pack awarded!"
+									: "Crown defended!");
+							this->show_toast(msg, 3.0f);
+						}
+						return reward;
+					}
 					const bool is_rival =
 						kind == DuelResumeKind::campaign &&
 						world::find_rival_arc(this->session_->pack, npc_id) != nullptr;
@@ -745,7 +790,13 @@ namespace manaclub::game
 		catch (const std::exception& err)
 		{
 			this->confirm_discard_resume_ = false;
-			this->show_toast(std::string("Discard failed: ") + err.what(), 3.2f);
+			const std::string msg = std::string("Discard failed: ") + err.what();
+			this->show_toast(msg, 3.2f);
+			const std::string focus_label = describe_title_focus_item(
+				*this->session_, this->resume_snapshot_.has_value(), this->focus_index_);
+			this->session_->announce_accessibility(
+				focus_label.empty() ? msg : (msg + ". Focus: " + focus_label),
+				true);
 			return;
 		}
 		this->resume_snapshot_.reset();
@@ -753,7 +804,27 @@ namespace manaclub::game
 		this->confirm_discard_resume_ = false;
 		this->pending_limited_return_.reset();
 		this->pending_tournament_return_.reset();
-		this->show_toast("Saved session discarded", 1.8f);
+		const auto items = build_title_focus_items(
+			false, this->session_->has_existing_save);
+		this->focus_index_ = 0;
+		const TitleFocusItem target_item = this->session_->has_existing_save
+			? TitleFocusItem::cont
+			: TitleFocusItem::new_game;
+		for (std::size_t i = 0; i < items.size(); ++i)
+		{
+			if (items[i] == target_item)
+			{
+				this->focus_index_ = i;
+				break;
+			}
+		}
+		const std::string msg = "Saved session discarded";
+		this->show_toast(msg, 1.8f);
+		const std::string focus_label = describe_title_focus_item(
+			*this->session_, false, this->focus_index_);
+		this->session_->announce_accessibility(
+			focus_label.empty() ? msg : (msg + ". Focus: " + focus_label),
+			false);
 	}
 
 	void TitleState::open_pack_select()
@@ -823,7 +894,9 @@ namespace manaclub::game
 				text = "Discard saved limited duel and run?";
 				break;
 			case DuelResumeKind::campaign:
-				text = "Discard your saved in-progress duel?";
+				text = snap.duel_context->is_title_defense
+					? "Discard your saved Title Defense duel?"
+					: "Discard your saved in-progress duel?";
 				break;
 			}
 		}
@@ -921,10 +994,6 @@ namespace manaclub::game
 		const AcademyLessonPreset preset = this->academy_lessons_[index];
 		const std::string lesson_id = preset.lesson_id;
 		const std::string lesson_title = preset.title;
-		if (preset.used_fallback && !preset.fallback_note.empty())
-		{
-			this->show_toast(preset.fallback_note, 3.0f);
-		}
 		this->session_->stop_rumble();
 		this->confirm_overwrite_ = false;
 		this->confirm_discard_resume_ = false;
@@ -1086,6 +1155,9 @@ namespace manaclub::game
 		const PointerSnapshot ptr = this->pointer_.update(
 			dt, *this->app_->mouse(), *this->app_->touch(),
 			this->camera_, this->viewport_);
+		const bool tap_only = this->session_->save.tap_only_mode;
+		const bool tap_released = effective_tap_released(ptr, tap_only);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
@@ -1145,24 +1217,23 @@ namespace manaclub::game
 				else
 				{
 					this->confirm_discard_resume_ = false;
+					this->announce_title_focus();
 				}
-				this->announce_title_focus();
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!tap_released)
 			{
 				return;
 			}
 			const float modal_eh = std::max(0.0f, this->view_height_ - logical_height);
 			const float modal_mid_eh = std::floor(modal_eh * 0.4f);
-			if (contains(offset_rect_y(modal_start_btn, modal_mid_eh), ptr.pos))
+			if (contains(offset_rect_y(modal_start_btn, modal_mid_eh), tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->discard_saved_session();
-				this->announce_title_focus();
 			}
-			else if (contains(offset_rect_y(modal_cancel_btn, modal_mid_eh), ptr.pos) ||
-				!contains(offset_rect_y(modal_panel, modal_mid_eh), ptr.pos))
+			else if (contains(offset_rect_y(modal_cancel_btn, modal_mid_eh), tap_pos) ||
+				!contains(offset_rect_y(modal_panel, modal_mid_eh), tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_discard_resume_ = false;
@@ -1197,19 +1268,19 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!tap_released)
 			{
 				return;
 			}
 			const float modal_eh = std::max(0.0f, this->view_height_ - logical_height);
 			const float modal_mid_eh = std::floor(modal_eh * 0.4f);
-			if (contains(offset_rect_y(modal_start_btn, modal_mid_eh), ptr.pos))
+			if (contains(offset_rect_y(modal_start_btn, modal_mid_eh), tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->enter_starter_picker();
 			}
-			else if (contains(offset_rect_y(modal_cancel_btn, modal_mid_eh), ptr.pos) ||
-				!contains(offset_rect_y(modal_panel, modal_mid_eh), ptr.pos))
+			else if (contains(offset_rect_y(modal_cancel_btn, modal_mid_eh), tap_pos) ||
+				!contains(offset_rect_y(modal_panel, modal_mid_eh), tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_overwrite_ = false;
@@ -1276,7 +1347,7 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!tap_released)
 			{
 				return;
 			}
@@ -1285,7 +1356,7 @@ namespace manaclub::game
 			const labrador::RectangleF panel = offset_rect_y(academy_modal_panel, mid_eh);
 			for (std::size_t i = 0; i < lesson_count; ++i)
 			{
-				if (contains(academy_row_rect(i, mid_eh), ptr.pos))
+				if (contains(academy_row_rect(i, mid_eh), tap_pos))
 				{
 					this->academy_focus_ = i;
 					this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -1293,15 +1364,15 @@ namespace manaclub::game
 					return;
 				}
 			}
-			if (contains(offset_rect_y(academy_practice_btn, mid_eh), ptr.pos))
+			if (contains(offset_rect_y(academy_practice_btn, mid_eh), tap_pos))
 			{
 				this->academy_focus_ = lesson_count;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->enter_tutorial();
 				return;
 			}
-			if (contains(offset_rect_y(academy_close_btn, mid_eh), ptr.pos) ||
-				!contains(panel, ptr.pos))
+			if (contains(offset_rect_y(academy_close_btn, mid_eh), tap_pos) ||
+				!contains(panel, tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->close_academy_picker();
@@ -1389,14 +1460,14 @@ namespace manaclub::game
 			}
 		}
 
-		if (!ptr.tap_released)
+		if (!tap_released)
 		{
 			return;
 		}
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float mid_eh = std::floor(eh * 0.4f);
-		if (contains(pack_switch_btn, ptr.pos))
+		if (contains(pack_switch_btn, tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_pack_select();
@@ -1404,26 +1475,26 @@ namespace manaclub::game
 		}
 		if (this->resume_snapshot_.has_value())
 		{
-			if (contains(offset_rect_y(resume_btn, mid_eh), ptr.pos))
+			if (contains(offset_rect_y(resume_btn, mid_eh), tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->resume_saved_session();
 				return;
 			}
-			if (contains(offset_rect_y(resume_discard_btn, mid_eh), ptr.pos))
+			if (contains(offset_rect_y(resume_discard_btn, mid_eh), tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				this->open_discard_resume_modal();
 				return;
 			}
 		}
-		if (contains(offset_rect_y(continue_btn, eh), ptr.pos) && this->session_->has_existing_save)
+		if (contains(offset_rect_y(continue_btn, eh), tap_pos) && this->session_->has_existing_save)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->enter_club_hall();
 			return;
 		}
-		if (contains(offset_rect_y(new_game_btn, eh), ptr.pos))
+		if (contains(offset_rect_y(new_game_btn, eh), tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			if (this->session_->has_existing_save)
@@ -1436,19 +1507,19 @@ namespace manaclub::game
 			}
 			return;
 		}
-		if (contains(offset_rect_y(tutorial_btn, eh), ptr.pos))
+		if (contains(offset_rect_y(tutorial_btn, eh), tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_academy_picker();
 			return;
 		}
-		if (contains(offset_rect_y(settings_btn, eh), ptr.pos))
+		if (contains(offset_rect_y(settings_btn, eh), tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			this->open_settings();
 			return;
 		}
-		if (contains(offset_rect_y(quit_btn, eh), ptr.pos))
+		if (contains(offset_rect_y(quit_btn, eh), tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->app_->quit();
@@ -1583,34 +1654,115 @@ namespace manaclub::game
 		if (club_count > 0)
 		{
 			const float max_row_w = badge_panel.width - 24.0f;
-			const float gap = club_count <= 4 ? 12.0f : (club_count <= 6 ? 6.0f : 4.0f);
-			const float count_f = static_cast<float>(club_count);
-			const float raw_size = (max_row_w - gap * (count_f - 1.0f)) / count_f;
-			const float max_badge = 34.0f;
-			const float badge_size = std::clamp(raw_size, 20.0f, max_badge);
-			const float total_w = badge_size * count_f + gap * (count_f - 1.0f);
-			float bx = std::floor(badge_panel.x + (badge_panel.width - total_w) * 0.5f);
 			const float row_h = badge_panel.height - 22.0f;
-			const float by = std::floor(badge_panel.y + 19.0f + (row_h - badge_size) * 0.5f);
-
-			for (const world::ClubDef& club : session.pack.clubs)
+			if (club_count <= 10)
 			{
-				const bool earned = world::has_club_badge(session.save, club.id);
-				const bool locked = !earned &&
-					!world::is_club_unlocked(session.save, session.pack, club.id);
-				const std::string_view badge_key =
-					!club.badge_art.empty() ? std::string_view(club.badge_art) : std::string_view(club.id);
-				draw_badge_box(
-					list,
-					resources,
-					session.small_font,
-					&session.assets,
-					badge_key,
-					labrador::RectangleF(bx, by, badge_size, badge_size),
-					palette,
-					earned,
-					locked);
-				bx += badge_size + gap;
+				const float gap = club_count <= 4
+					? 12.0f
+					: (club_count <= 6 ? 6.0f : (club_count <= 9 ? 4.0f : 3.0f));
+				const float count_f = static_cast<float>(club_count);
+				const float raw_size = (max_row_w - gap * (count_f - 1.0f)) / count_f;
+				const float max_badge = 34.0f;
+				const float badge_size = std::clamp(raw_size, 20.0f, max_badge);
+				const float total_w = badge_size * count_f + gap * (count_f - 1.0f);
+				float bx = std::floor(badge_panel.x + (badge_panel.width - total_w) * 0.5f);
+				const float by = std::floor(badge_panel.y + 19.0f + (row_h - badge_size) * 0.5f);
+
+				for (const world::ClubDef& club : session.pack.clubs)
+				{
+					const bool earned = world::has_club_badge(session.save, club.id);
+					const bool locked = !earned &&
+						!world::is_club_unlocked(session.save, session.pack, club.id);
+					const std::string_view badge_key =
+						!club.badge_art.empty()
+							? std::string_view(club.badge_art)
+							: std::string_view(club.id);
+					draw_badge_box(
+						list,
+						resources,
+						session.small_font,
+						&session.assets,
+						badge_key,
+						labrador::RectangleF(bx, by, badge_size, badge_size),
+						palette,
+						earned,
+						locked);
+					bx += badge_size + gap;
+				}
+			}
+			else
+			{
+				// Wrap custom packs with >10 clubs into two centered rows (with a +N
+				// overflow tile past 20 clubs) so badges stay inside badge_panel.
+				constexpr std::size_t max_two_row_slots = 20;
+				const bool has_overflow = club_count > max_two_row_slots;
+				const std::size_t shown_slots = has_overflow ? max_two_row_slots : club_count;
+				const std::size_t visible_clubs = has_overflow ? (max_two_row_slots - 1) : club_count;
+				const std::size_t row0_count = (shown_slots + 1) / 2;
+				const std::size_t row1_count = shown_slots - row0_count;
+				constexpr float gap = 3.0f;
+				constexpr float row_gap = 2.0f;
+				const float max_per_row_f = static_cast<float>(row0_count);
+				const float max_h_badge = std::floor((row_h - row_gap) * 0.5f);
+				const float max_w_badge = (max_row_w - gap * (max_per_row_f - 1.0f)) / max_per_row_f;
+				const float badge_size = std::clamp(std::min(max_h_badge, max_w_badge), 12.0f, 20.0f);
+				const float total_h = badge_size * 2.0f + row_gap;
+				const float start_y = std::floor(badge_panel.y + 19.0f + (row_h - total_h) * 0.5f);
+
+				std::size_t slot_index = 0;
+				for (std::size_t r = 0; r < 2; ++r)
+				{
+					const std::size_t cols = (r == 0) ? row0_count : row1_count;
+					const float cols_f = static_cast<float>(cols);
+					const float total_w = badge_size * cols_f + gap * (cols_f - 1.0f);
+					float bx = std::floor(badge_panel.x + (badge_panel.width - total_w) * 0.5f);
+					const float by = start_y + static_cast<float>(r) * (badge_size + row_gap);
+					for (std::size_t c = 0; c < cols; ++c)
+					{
+						const labrador::RectangleF slot_rect(bx, by, badge_size, badge_size);
+						if (slot_index < visible_clubs)
+						{
+							const world::ClubDef& club = session.pack.clubs[slot_index];
+							const bool earned = world::has_club_badge(session.save, club.id);
+							const bool locked = !earned &&
+								!world::is_club_unlocked(session.save, session.pack, club.id);
+							const std::string_view badge_key =
+								!club.badge_art.empty()
+									? std::string_view(club.badge_art)
+									: std::string_view(club.id);
+							draw_badge_box(
+								list,
+								resources,
+								session.small_font,
+								&session.assets,
+								badge_key,
+								slot_rect,
+								palette,
+								earned,
+								locked);
+						}
+						else
+						{
+							const std::string overflow_label =
+								"+" + std::to_string(club_count - visible_clubs);
+							draw_panel(list, slot_rect, palette.accent, palette.panel, 1.5f);
+							draw_centered_text(
+								list,
+								resources,
+								session.small_font,
+								slot_rect,
+								truncate_text(
+									resources,
+									session.small_font,
+									overflow_label,
+									std::max(8.0f, slot_rect.width - 2.0f),
+									this->camera_.scale),
+								palette.accent);
+						}
+						bx += badge_size + gap;
+						++slot_index;
+					}
+				}
 			}
 		}
 

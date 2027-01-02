@@ -1510,6 +1510,7 @@ namespace manaclub::game
 		this->focus_zone_ = 2;
 		this->curve_focus_ = 0;
 		this->header_focus_ = 0;
+		this->land_focus_ = 0;
 		this->bar_focus_ = 1;
 		this->list_focus_ = 0;
 		this->stats_modal_tab_ = 0;
@@ -1614,6 +1615,18 @@ namespace manaclub::game
 		if (this->list_focus_ > vis_rows)
 		{
 			this->list_focus_ = vis_rows;
+		}
+		if (this->land_tiles_.empty())
+		{
+			this->land_focus_ = 0;
+			if (this->focus_zone_ == 4)
+			{
+				this->focus_zone_ = 1;
+			}
+		}
+		else if (this->land_focus_ >= this->land_tiles_.size())
+		{
+			this->land_focus_ = 0;
 		}
 		this->last_aria_focus_.clear();
 		this->refresh_view();
@@ -4052,6 +4065,7 @@ namespace manaclub::game
 			*this->session_->app->touch(),
 			this->camera_,
 			this->viewport_);
+		const bool tap_only_mode = this->session_->save.tap_only_mode;
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released || ptr.right_pressed;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 		struct FocusAnnounceGuard
@@ -4091,9 +4105,9 @@ namespace manaclub::game
 					this->cancel_pending_action();
 				}
 			}
-			else if (ptr.tap_released)
+			else if (effective_tap_released(ptr, tap_only_mode))
 			{
-				this->handle_tap(ptr.pos);
+				this->handle_tap(effective_tap_pos(ptr, tap_only_mode));
 			}
 			return;
 		}
@@ -4137,9 +4151,9 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (ptr.tap_released)
+			if (effective_tap_released(ptr, tap_only_mode))
 			{
-				this->handle_tap(ptr.pos);
+				this->handle_tap(effective_tap_pos(ptr, tap_only_mode));
 			}
 			return;
 		}
@@ -4169,9 +4183,9 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				return;
 			}
-			if (ptr.tap_released)
+			if (effective_tap_released(ptr, tap_only_mode))
 			{
-				this->handle_tap(ptr.pos);
+				this->handle_tap(effective_tap_pos(ptr, tap_only_mode));
 			}
 			return;
 		}
@@ -4411,9 +4425,9 @@ namespace manaclub::game
 					return;
 				}
 			}
-			if (ptr.tap_released)
+			if (effective_tap_released(ptr, tap_only_mode))
 			{
-				this->handle_tap(ptr.pos);
+				this->handle_tap(effective_tap_pos(ptr, tap_only_mode));
 			}
 			return;
 		}
@@ -4475,9 +4489,9 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (ptr.tap_released)
+			if (effective_tap_released(ptr, tap_only_mode))
 			{
-				this->handle_tap(ptr.pos);
+				this->handle_tap(effective_tap_pos(ptr, tap_only_mode));
 			}
 			return;
 		}
@@ -4518,10 +4532,40 @@ namespace manaclub::game
 			return;
 		}
 
-		// X opens Stats modal, Y runs Auto-Lands, Start activates current deck slot.
+		const std::size_t start = this->page_ * rows_per_page;
+		const std::size_t vis_rows = (this->filtered_card_ids_.size() > start)
+			? std::min(rows_per_page, this->filtered_card_ids_.size() - start)
+			: 0;
+		const std::size_t nav_count = vis_rows + 1u; // last item = BACK button
+		if (this->list_focus_ >= nav_count)
+		{
+			this->list_focus_ = 0;
+		}
+		if (this->focus_zone_ == 4 && this->land_tiles_.empty())
+		{
+			this->focus_zone_ = 1;
+		}
+		if (this->land_focus_ >= this->land_tiles_.size())
+		{
+			this->land_focus_ = 0;
+		}
+
+		// Z / gamepad X inspects a focused card row or basic land tile, and
+		// opens the Stats modal elsewhere. Y runs Auto-Lands, Start activates slot.
 		if (ui.is_pressed(UiNavAction::alt_x))
 		{
-			this->open_stats_modal(this->stats_modal_tab_);
+			if (this->focus_zone_ == 2 && this->list_focus_ < vis_rows)
+			{
+				this->open_inspector(this->filtered_card_ids_[start + this->list_focus_]);
+			}
+			else if (this->focus_zone_ == 4 && this->land_focus_ < this->land_tiles_.size())
+			{
+				this->open_inspector(this->land_tiles_[this->land_focus_].card_id);
+			}
+			else
+			{
+				this->open_stats_modal(this->stats_modal_tab_);
+			}
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::alt_y))
@@ -4535,16 +4579,6 @@ namespace manaclub::game
 			return;
 		}
 
-		const std::size_t start = this->page_ * rows_per_page;
-		const std::size_t vis_rows = (this->filtered_card_ids_.size() > start)
-			? std::min(rows_per_page, this->filtered_card_ids_.size() - start)
-			: 0;
-		const std::size_t nav_count = vis_rows + 1u; // last item = BACK button
-		if (this->list_focus_ >= nav_count)
-		{
-			this->list_focus_ = 0;
-		}
-
 		if (ui.is_pressed(UiNavAction::up))
 		{
 			if (this->focus_zone_ == 3)
@@ -4556,9 +4590,13 @@ namespace manaclub::game
 			{
 				this->focus_zone_ = 3;
 			}
-			else if (this->focus_zone_ == 1)
+			else if (this->focus_zone_ == 4)
 			{
 				this->focus_zone_ = 0;
+			}
+			else if (this->focus_zone_ == 1)
+			{
+				this->focus_zone_ = this->land_tiles_.empty() ? 0 : 4;
 			}
 			else if (this->list_focus_ > 0)
 			{
@@ -4583,6 +4621,10 @@ namespace manaclub::game
 				this->focus_zone_ = 0;
 			}
 			else if (this->focus_zone_ == 0)
+			{
+				this->focus_zone_ = this->land_tiles_.empty() ? 1 : 4;
+			}
+			else if (this->focus_zone_ == 4)
 			{
 				this->focus_zone_ = 1;
 			}
@@ -4621,6 +4663,13 @@ namespace manaclub::game
 			{
 				this->curve_focus_ = static_cast<std::size_t>(
 					(static_cast<int>(this->curve_focus_) + lr + 10) % 10);
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
+			}
+			else if (this->focus_zone_ == 4 && !this->land_tiles_.empty())
+			{
+				const int land_count = static_cast<int>(this->land_tiles_.size());
+				this->land_focus_ = static_cast<std::size_t>(
+					(static_cast<int>(this->land_focus_) + lr + land_count) % land_count);
 				this->session_->audio.play_sfx(SfxId::ui_tap, 0.4f);
 			}
 			else if (this->focus_zone_ == 1)
@@ -4687,6 +4736,13 @@ namespace manaclub::game
 				else
 				{
 					this->request_auto_build();
+				}
+			}
+			else if (this->focus_zone_ == 4)
+			{
+				if (this->land_focus_ < this->land_tiles_.size())
+				{
+					this->open_inspector(this->land_tiles_[this->land_focus_].card_id);
 				}
 			}
 			else if (this->focus_zone_ == 1)
@@ -4757,9 +4813,9 @@ namespace manaclub::game
 			this->handle_long_press(ptr.pos);
 			return;
 		}
-		if (ptr.tap_released)
+		if (effective_tap_released(ptr, tap_only_mode))
 		{
-			this->handle_tap(ptr.pos);
+			this->handle_tap(effective_tap_pos(ptr, tap_only_mode));
 		}
 	}
 
@@ -4869,6 +4925,20 @@ namespace manaclub::game
 			if (this->curve_focus_ == 8) return "AUTO-LANDS";
 			return "AUTO-BUILD";
 		}
+		if (this->focus_zone_ == 4 && this->land_focus_ < this->land_tiles_.size())
+		{
+			const LandTileLayout& tile = this->land_tiles_[this->land_focus_];
+			if (const rules::CardDef* def = world::find_card(this->session_->pack, tile.card_id))
+			{
+				const bool sb_mode = (this->mode_ == ListMode::sideboard);
+				const int shown = sb_mode
+					? this->count_in_sideboard(tile.card_id)
+					: this->count_in_deck(tile.card_id);
+				return def->name + ", " + std::to_string(shown) +
+					"/INF, basic land, Z or X to inspect";
+			}
+			return "Basic land";
+		}
 		if (this->focus_zone_ == 1)
 		{
 			return this->bar_focus_ == 0
@@ -4895,6 +4965,7 @@ namespace manaclub::game
 				{
 					msg += ", unowned";
 				}
+				msg += ", Z or X to inspect";
 				return msg;
 			}
 		}
@@ -5506,13 +5577,41 @@ namespace manaclub::game
 			list, resources, this->session_->small_font,
 			offset_rect_y(bottom_prev_btn, eh), "< PREV", pal, this->page_ > 0);
 		draw_panel(list, page_box, pal.border, pal.panel_alt, 1.5f);
-		draw_centered_text(
-			list,
-			resources,
-			this->session_->mono_font,
-			page_box,
-			std::to_string(this->page_ + 1) + "/" + std::to_string(pages),
-			pal.accent);
+		const std::size_t start = this->page_ * rows_per_page;
+		const std::size_t vis_rows = (this->filtered_card_ids_.size() > start)
+			? std::min(rows_per_page, this->filtered_card_ids_.size() - start)
+			: 0;
+		const bool can_inspect_focus =
+			this->session_->last_ui_input().show_focus_ring() &&
+			((this->focus_zone_ == 2 && this->list_focus_ < vis_rows) ||
+				(this->focus_zone_ == 4 && this->land_focus_ < this->land_tiles_.size()));
+		if (can_inspect_focus)
+		{
+			draw_centered_text(
+				list,
+				resources,
+				this->session_->mono_font,
+				labrador::RectangleF(page_box.x, page_box.y + 3.0f, page_box.width, 20.0f),
+				std::to_string(this->page_ + 1) + "/" + std::to_string(pages),
+				pal.accent);
+			draw_centered_text(
+				list,
+				resources,
+				this->session_->small_font,
+				labrador::RectangleF(page_box.x, page_box.y + 23.0f, page_box.width, 15.0f),
+				truncate_text(resources, this->session_->small_font, "Z/X:INFO", page_box.width - 4.0f),
+				pal.text_muted);
+		}
+		else
+		{
+			draw_centered_text(
+				list,
+				resources,
+				this->session_->mono_font,
+				page_box,
+				std::to_string(this->page_ + 1) + "/" + std::to_string(pages),
+				pal.accent);
+		}
 		draw_button(
 			list, resources, this->session_->small_font,
 			offset_rect_y(bottom_next_btn, eh), "NEXT >", pal, this->page_ + 1 < pages);
@@ -6162,6 +6261,10 @@ namespace manaclub::game
 				else if (this->curve_focus_ == 7) target = stats_open_btn;
 				else if (this->curve_focus_ == 8) target = auto_lands_btn;
 				else target = auto_build_btn;
+			}
+			else if (this->focus_zone_ == 4 && this->land_focus_ < this->land_tiles_.size())
+			{
+				target = this->land_tiles_[this->land_focus_].tile_rect;
 			}
 			else if (this->focus_zone_ == 1)
 			{

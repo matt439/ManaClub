@@ -5568,11 +5568,18 @@ namespace manaclub::game
 		this->mark_view_cache_dirty();
 		if (this->puzzle_mode_)
 		{
-			const std::string verb = (this->puzzle_.goal == rules::PuzzleGoal::survive)
-				? "Survive "
-				: "Win in ";
-			this->show_toast(
-				verb + std::to_string(this->puzzle_.turn_limit) + " turn(s)!", 2.4f);
+			if (this->academy_preset_.has_value() && !this->academy_preset_->fallback_note.empty())
+			{
+				this->show_toast(this->academy_preset_->fallback_note, 3.2f);
+			}
+			else
+			{
+				const std::string verb = (this->puzzle_.goal == rules::PuzzleGoal::survive)
+					? "Survive "
+					: "Win in ";
+				this->show_toast(
+					verb + std::to_string(this->puzzle_.turn_limit) + " turn(s)!", 2.4f);
+			}
 		}
 		else if (this->is_spectator_mode())
 		{

@@ -332,7 +332,7 @@ EM_JS(int, manaclub_bridge_request_import_save_json,
 		if (typeof raw.toWellFormed === 'function') {
 			return raw.toWellFormed();
 		}
-		let out = '';
+		let out = "";
 		let start = 0;
 		for (let i = 0; i < raw.length; i += 1) {
 			const code = raw.charCodeAt(i);
@@ -414,7 +414,7 @@ EM_JS(int, manaclub_bridge_request_paste_text,
 		if (typeof raw.toWellFormed === 'function') {
 			return raw.toWellFormed();
 		}
-		let out = '';
+		let out = "";
 		let start = 0;
 		for (let i = 0; i < raw.length; i += 1) {
 			const code = raw.charCodeAt(i);

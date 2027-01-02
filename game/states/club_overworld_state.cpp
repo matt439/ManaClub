@@ -3128,6 +3128,7 @@ namespace manaclub::game
 				}
 				return reward;
 			});
+		duel->set_title_defense(true);
 		duel->set_modifiers(challenger.modifiers);
 		duel->set_rule_overrides(npc.rule_overrides);
 		this->context()->push(std::move(duel));

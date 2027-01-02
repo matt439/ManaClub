@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -45,12 +45,12 @@
 <div id="mc-top-notices">
   <button id="mc-sw-toast" class="mc-notice-btn" type="button" hidden>Update available — Tap to reload</button>
   <button id="mc-audio-toast" class="mc-notice-btn" type="button" hidden>Audio paused — Tap to resume</button>
-  <button id="mc-transfer-toast" class="mc-notice-btn" type="button" hidden></button>
   <div id="mc-storage-banner" class="mc-notice-banner" role="region" aria-label="Save storage warning" hidden>
     <span id="mc-storage-banner-text">Safari may clear saves after 7 days. Add to Home Screen or export a backup in Settings.</span>
     <button id="mc-storage-dismiss" type="button" aria-label="Dismiss storage warning">Dismiss</button>
   </div>
 </div>
+<button id="mc-transfer-toast" class="mc-notice-btn" type="button" hidden></button>
 <div id="mc-rotate-overlay" role="dialog" aria-modal="true" aria-labelledby="mc-rotate-title">
   <div class="mc-rotate-card">
     <svg class="mc-rotate-icon" viewBox="0 0 64 64" width="56" height="56" aria-hidden="true" focusable="false">

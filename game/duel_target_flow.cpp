@@ -1382,6 +1382,7 @@ namespace manaclub::game
 				this->state_ = {};
 				TargetFlowResult res;
 				res.status = TargetFlowStatus::committed_ability;
+				res.clear_hand_selection = true;
 				res.toast = ab.label.empty() ? "Activated!" : ab.label;
 				res.trigger_ai_delay = true;
 				res.checkpoint_needed = true;
@@ -1421,6 +1422,7 @@ namespace manaclub::game
 			{
 				this->state_ = {};
 			}
+			res.clear_hand_selection = true;
 			res.close_support_modal = true;
 			return res;
 		}

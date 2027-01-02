@@ -1852,12 +1852,12 @@ namespace manaclub::game::codec
 				"Resume snapshot field 'match_state.survive_turn_limit' must be >= 0 (got " +
 				std::to_string(state.config.survive_turn_limit) + ").");
 		}
-		if (static_cast<int>(state.battlefield.size()) > rules::max_battlefield_permanents)
+		if (static_cast<int>(state.battlefield.size()) > rules::max_total_battlefield_permanents)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.battlefield' size " +
 				std::to_string(state.battlefield.size()) + " exceeds limit of " +
-				std::to_string(rules::max_battlefield_permanents) + ".");
+				std::to_string(rules::max_total_battlefield_permanents) + ".");
 		}
 		if (!is_valid_duel_modifier(state.config.modifier))
 		{

@@ -4354,7 +4354,7 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 	});
 	expect_reject("battlefield_over_max", [&](game::ResumeSnapshot& s) {
 		s.match_state->battlefield.clear();
-		for (int i = 1; i <= rules::max_battlefield_permanents + 1; ++i)
+		for (int i = 1; i <= rules::max_total_battlefield_permanents + 1; ++i)
 		{
 			rules::Permanent p; p.instance_id = i; p.card_id = c_plains; p.controller = i % 2;
 			s.match_state->battlefield.push_back(p);

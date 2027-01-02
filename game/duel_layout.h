@@ -3,6 +3,7 @@
 #include "engine/math/rectanglef.h"
 #include "game/ui_theme.h"
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <vector>
@@ -87,6 +88,10 @@ struct DuelLayoutRects
 	labrador::RectangleF cycle_mid_btn;
 	labrador::RectangleF ctrl_btn;
 	labrador::RectangleF pass_btn;
+
+	// Avatar-edge Loyalty Ally mini-chips (up to 2 per side; only drawn when allies exist).
+	std::array<labrador::RectangleF, 2> opp_ally_rects{};
+	std::array<labrador::RectangleF, 2> player_ally_rects{};
 };
 
 DuelLayoutRects compute_duel_layout_rects(float view_height, float safe_top = 0.0f,

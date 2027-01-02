@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rules/catalog.h"
 #include "rules/events.h"
 #include "rules/match.h"
 
@@ -18,20 +19,27 @@ struct DuelFeedbackSignals
 	bool has_shield_prevent = false;
 	bool has_exile_replacement = false;
 	bool has_saga_chapter = false;
+	bool has_permanent_transformed = false;
+	bool has_ally_loyalty_changed = false;
 	bool has_match_ended = false;
 	float recommended_hitstop_s = 0.0f;
 	bool trigger_counter_sfx = false;
+	bool trigger_flip_sfx = false;
 	int haptic_duration_ms = 0;
 	float haptic_intensity = 0.0f;
+	std::vector<int> transformed_perm_ids;
+	std::vector<int> loyalty_changed_perm_ids;
 	std::vector<rules::MatchEvent> new_events;
 
 	bool any_signal() const noexcept
 	{
 		return this->has_lifelink_gain || this->has_counter_spell || this->has_bounce ||
 			   this->has_trigger_queued || this->has_shield_prevent ||
-			   this->has_exile_replacement || this->has_saga_chapter || this->has_match_ended ||
-			   this->trigger_counter_sfx || this->recommended_hitstop_s > 0.0f ||
-			   this->haptic_duration_ms > 0 || !this->new_events.empty();
+			   this->has_exile_replacement || this->has_saga_chapter ||
+			   this->has_permanent_transformed || this->has_ally_loyalty_changed ||
+			   this->has_match_ended || this->trigger_counter_sfx || this->trigger_flip_sfx ||
+			   this->recommended_hitstop_s > 0.0f || this->haptic_duration_ms > 0 ||
+			   !this->new_events.empty();
 	}
 };
 
@@ -39,9 +47,10 @@ class DuelFeedbackObserver
 {
 public:
 	void reset() noexcept;
-	void reset(const rules::MatchState& match);
+	void reset(const rules::MatchState& match, const rules::CardCatalog* catalog = nullptr);
 
-	DuelFeedbackSignals consume(const rules::MatchState& match);
+	DuelFeedbackSignals consume(const rules::MatchState& match,
+								const rules::CardCatalog* catalog = nullptr);
 
 	std::uint64_t last_event_seq() const noexcept
 	{
@@ -62,9 +71,14 @@ public:
 
 private:
 	void sync_log_cursor(const rules::MatchState& match, bool mark_new_as_trigger);
+	void record_known_allies(const rules::MatchState& match,
+							 const rules::CardCatalog* catalog);
+	bool is_known_ally(const rules::MatchState& match, const rules::CardCatalog* catalog,
+					   int perm_id) const noexcept;
 
 	std::uint64_t last_event_seq_ = 0;
 	std::vector<std::uint64_t> last_log_hashes_;
 	std::vector<std::uint8_t> log_trigger_flags_;
+	std::vector<int> known_ally_perm_ids_;
 };
 } // namespace manaclub::game

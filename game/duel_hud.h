@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -236,6 +237,27 @@ void draw_duel_player_bar(labrador::DrawList& list, const labrador::RenderResour
 void draw_duel_banner_strip(labrador::DrawList& list, const labrador::RenderResources& resources,
 							labrador::FontHandle small_font, const DuelLayoutRects& layout,
 							const PaletteColours& pal, const DuelHudBannerModel& model);
+
+struct DuelAllyChipItem
+{
+	int perm_id = 0;
+	std::string card_id;
+	std::string name;
+	std::string art_key;
+	int loyalty = 0;
+	bool can_activate = false;
+	bool activated_this_turn = false;
+	bool selected = false;
+	bool is_legal_target = false;
+	bool is_attack_target = false;
+	std::optional<rules::ManaColor> color{};
+};
+
+void draw_ally_chips(labrador::DrawList& list, const labrador::RenderResources& resources,
+					 labrador::FontHandle small_font, const PackAssets* assets,
+					 std::span<const labrador::RectangleF, 2> rects,
+					 std::span<const DuelAllyChipItem> allies, const PaletteColours& pal,
+					 float pulse_time = 0.0f, bool reduce_motion = false);
 
 void draw_duel_bottom_bar(labrador::DrawList& list, const labrador::RenderResources& resources,
 						  labrador::FontHandle mono_font, labrador::FontHandle small_font,

@@ -44,7 +44,8 @@ namespace
 		for (const QuestDef& other : pack.quests)
 		{
 			if (other.id != quest.id && other.exclusive_group_id == quest.exclusive_group_id &&
-				contains_string(save.completed_quest_ids, other.id))
+				(contains_string(save.completed_quest_ids, other.id) ||
+				 save.quest_branch_choices.contains(other.id)))
 			{
 				return true;
 			}
@@ -64,6 +65,8 @@ namespace
 	constexpr int k_max_safe_counter = std::numeric_limits<int>::max() / 2;
 	constexpr int k_max_master_league_tier = 999;
 	constexpr int k_max_title_defense_reward_tier = 10;
+	// Mirrors the save_io array/map write limit (codec::k_max_array_items) without a game/ include.
+	constexpr std::size_t k_max_save_list_items = 4096u;
 
 	int clamp_nonneg_int(int value, int upper = k_max_safe_counter) noexcept
 	{
@@ -244,8 +247,29 @@ namespace
 	void grant_quest_reward_cosmetic(CampaignSave& save, const PackData& pack,
 									 const CosmeticDef& cos_def, QuestUpdateResult* out_result)
 	{
+		// Reject foil upgrades whose target card is unknown, a token, or an unlimited land:
+		// they can never be applied, so they must neither unlock nor refund.
+		if (cos_def.kind == CosmeticKind::foil_upgrade && !cos_def.target_card_id.empty())
+		{
+			const rules::CardDef* foil_card = find_card(pack, cos_def.target_card_id);
+			if (foil_card == nullptr || foil_card->is_token || is_unlimited_land(*foil_card))
+			{
+				return;
+			}
+		}
 		if (is_cosmetic_unlocked(save, pack, cos_def.id))
 		{
+			// Only duplicate *paid or earned* unlocks are refunded. Free cosmetics
+			// (default_unlocked or zero-price non-quest items) and unlocks that exist
+			// only through the foil shop (no explicit cosmetic unlock) are not refunded.
+			const bool explicitly_unlocked =
+				contains_string(save.unlocked_cosmetic_ids, cos_def.id);
+			const bool free_cosmetic =
+				cos_def.default_unlocked || (cos_def.price <= 0 && !cos_def.quest_only);
+			if (!explicitly_unlocked || free_cosmetic)
+			{
+				return;
+			}
 			const int coin_refund = (cos_def.price > 0) ? cos_def.price : 100;
 			constexpr int shard_refund = 25;
 			add_saturated(save.currency, coin_refund);
@@ -267,6 +291,29 @@ namespace
 			if (cos_def.kind == CosmeticKind::foil_upgrade)
 			{
 				(void)apply_foil_cosmetic_unlock(save, pack, cos_def);
+			}
+		}
+	}
+
+	// Grants the base rewards (currency, booster, cosmetic) for a newly completed quest.
+	void grant_quest_completion_rewards(CampaignSave& save, const PackData& pack,
+										const QuestDef& quest, QuestUpdateResult& out)
+	{
+		const int reward = std::max(0, quest.reward_currency);
+		add_saturated(out.total_reward_currency, reward);
+		add_saturated(save.currency, reward);
+		if (!quest.reward_booster_id.empty() &&
+			find_booster(pack, quest.reward_booster_id) != nullptr &&
+			save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
+		{
+			save.pending_bonus_boosters.push_back(quest.reward_booster_id);
+			out.granted_booster_ids.push_back(quest.reward_booster_id);
+		}
+		if (!quest.reward_cosmetic_id.empty())
+		{
+			if (const CosmeticDef* cos_def = find_cosmetic(pack, quest.reward_cosmetic_id))
+			{
+				grant_quest_reward_cosmetic(save, pack, *cos_def, &out);
 			}
 		}
 	}
@@ -1264,6 +1311,10 @@ void sanitize_save(CampaignSave& save, const PackData& pack)
 	std::vector<std::string> valid_story_flags;
 	for (const std::string& flag : save.story_flags)
 	{
+		if (valid_story_flags.size() >= k_max_save_list_items)
+		{
+			break;
+		}
 		if (!flag.empty() && !contains_string(valid_story_flags, flag))
 		{
 			valid_story_flags.push_back(flag);
@@ -1274,6 +1325,10 @@ void sanitize_save(CampaignSave& save, const PackData& pack)
 	std::vector<std::string> valid_seen_beats;
 	for (const std::string& beat_id : save.seen_beat_ids)
 	{
+		if (valid_seen_beats.size() >= k_max_save_list_items)
+		{
+			break;
+		}
 		if (!beat_id.empty() && !contains_string(valid_seen_beats, beat_id))
 		{
 			valid_seen_beats.push_back(beat_id);
@@ -1281,19 +1336,59 @@ void sanitize_save(CampaignSave& save, const PackData& pack)
 	}
 	save.seen_beat_ids = std::move(valid_seen_beats);
 
+	// Branch choices must name a real quest, a choice that quest actually defines, and a
+	// valid slug; a recorded choice implies the quest is completed.
 	std::map<std::string, std::string> valid_branch_choices;
 	for (const auto& [qid, choice_id] : save.quest_branch_choices)
 	{
-		if (!choice_id.empty() && find_quest(pack, qid) != nullptr)
+		const QuestDef* quest = find_quest(pack, qid);
+		if (quest == nullptr || !is_valid_slug(choice_id) ||
+			valid_branch_choices.size() >= k_max_save_list_items)
+		{
+			continue;
+		}
+		// Quests that author no choices (legacy saves/packs) keep any slug-valid recorded choice.
+		const bool authored = !quest->choices.empty();
+		const bool defined =
+			!authored || std::any_of(quest->choices.begin(), quest->choices.end(),
+									 [&](const QuestChoiceDef& c) { return c.id == choice_id; });
+		if (defined)
 		{
 			valid_branch_choices[qid] = choice_id;
+			if (authored && !contains_string(save.completed_quest_ids, qid))
+			{
+				save.completed_quest_ids.push_back(qid);
+			}
 		}
 	}
 	save.quest_branch_choices = std::move(valid_branch_choices);
 
+	// Quest exclusivity: within one exclusive group only the earliest completed quest
+	// survives; later completions (and their branch choices/progress) are dropped.
+	{
+		std::vector<std::string> kept_completed;
+		std::vector<std::string> taken_groups;
+		for (const std::string& qid : save.completed_quest_ids)
+		{
+			const QuestDef* quest = find_quest(pack, qid);
+			if (quest != nullptr && !quest->exclusive_group_id.empty())
+			{
+				if (contains_string(taken_groups, quest->exclusive_group_id))
+				{
+					save.quest_branch_choices.erase(qid);
+					save.quest_progress.erase(qid);
+					continue;
+				}
+				taken_groups.push_back(quest->exclusive_group_id);
+			}
+			kept_completed.push_back(qid);
+		}
+		save.completed_quest_ids = std::move(kept_completed);
+	}
+
 	save.spire_runs_completed = clamp_nonneg_int(save.spire_runs_completed);
 	save.spire_highest_floor = clamp_nonneg_int(save.spire_highest_floor);
-	save.spire_clears = clamp_nonneg_int(save.spire_clears);
+	save.spire_clears = std::min(clamp_nonneg_int(save.spire_clears), save.spire_runs_completed);
 
 	if (!save.active_locale.empty() && !is_valid_locale_code(save.active_locale))
 	{
@@ -1342,7 +1437,14 @@ bool apply_quest_branch_choice(CampaignSave& save, const PackData& pack, std::st
 							   int reward_currency, std::string_view reward_booster_id,
 							   std::string_view reward_cosmetic_id)
 {
-	if (quest_id.empty() || choice_id.empty())
+	// The authored QuestChoiceDef is authoritative for rewards/flags; the caller-supplied
+	// values are validated against it (and otherwise ignored) so a tampered caller cannot
+	// mint currency, boosters, or cosmetics.
+	(void)sets_story_flag;
+	(void)reward_currency;
+	(void)reward_booster_id;
+	(void)reward_cosmetic_id;
+	if (!is_valid_slug(quest_id) || !is_valid_slug(choice_id))
 	{
 		return false;
 	}
@@ -1351,7 +1453,23 @@ bool apply_quest_branch_choice(CampaignSave& save, const PackData& pack, std::st
 	{
 		return false;
 	}
-	if (save.quest_branch_choices.contains(quest->id))
+	const auto choice_it = std::find_if(quest->choices.begin(), quest->choices.end(),
+										[&](const QuestChoiceDef& c) { return c.id == choice_id; });
+	if (choice_it == quest->choices.end())
+	{
+		return false;
+	}
+	const QuestChoiceDef& choice = *choice_it;
+	if (!choice.sets_story_flag.empty() && !is_valid_slug(choice.sets_story_flag))
+	{
+		return false;
+	}
+	if (save.quest_branch_choices.contains(quest->id) ||
+		contains_string(save.completed_quest_ids, quest->id))
+	{
+		return false;
+	}
+	if (earned_regular_badge_count(save, pack) < quest->required_badges)
 	{
 		return false;
 	}
@@ -1374,19 +1492,23 @@ bool apply_quest_branch_choice(CampaignSave& save, const PackData& pack, std::st
 	{
 		save.completed_quest_ids.push_back(quest->id);
 	}
-	if (!sets_story_flag.empty())
+	if (!choice.sets_story_flag.empty())
 	{
-		set_story_flag(save, sets_story_flag, true);
+		set_story_flag(save, choice.sets_story_flag, true);
 	}
-	add_saturated(save.currency, std::max(0, reward_currency));
-	if (!reward_booster_id.empty() && find_booster(pack, reward_booster_id) != nullptr &&
+	// Base quest rewards first, then the chosen branch's extra rewards.
+	QuestUpdateResult base_rewards;
+	grant_quest_completion_rewards(save, pack, *quest, base_rewards);
+	add_saturated(save.currency, std::max(0, choice.reward_currency));
+	if (!choice.reward_booster_id.empty() &&
+		find_booster(pack, choice.reward_booster_id) != nullptr &&
 		save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
 	{
-		save.pending_bonus_boosters.emplace_back(reward_booster_id);
+		save.pending_bonus_boosters.emplace_back(choice.reward_booster_id);
 	}
-	if (!reward_cosmetic_id.empty())
+	if (!choice.reward_cosmetic_id.empty())
 	{
-		if (const CosmeticDef* cos_def = find_cosmetic(pack, reward_cosmetic_id))
+		if (const CosmeticDef* cos_def = find_cosmetic(pack, choice.reward_cosmetic_id))
 		{
 			grant_quest_reward_cosmetic(save, pack, *cos_def, nullptr);
 		}
@@ -1596,23 +1718,7 @@ PostDuelProgressionResult apply_post_duel_progression(CampaignSave& save, const 
 		{
 			save.completed_quest_ids.push_back(quest.id);
 			result.quests.newly_completed_ids.push_back(quest.id);
-			const int reward = std::max(0, quest.reward_currency);
-			add_saturated(result.quests.total_reward_currency, reward);
-			add_saturated(save.currency, reward);
-			if (!quest.reward_booster_id.empty() &&
-				find_booster(pack, quest.reward_booster_id) != nullptr &&
-				save.pending_bonus_boosters.size() < max_pending_bonus_boosters)
-			{
-				save.pending_bonus_boosters.push_back(quest.reward_booster_id);
-				result.quests.granted_booster_ids.push_back(quest.reward_booster_id);
-			}
-			if (!quest.reward_cosmetic_id.empty())
-			{
-				if (const CosmeticDef* cos_def = find_cosmetic(pack, quest.reward_cosmetic_id))
-				{
-					grant_quest_reward_cosmetic(save, pack, *cos_def, &result.quests);
-				}
-			}
+			grant_quest_completion_rewards(save, pack, quest, result.quests);
 		}
 	}
 
@@ -1675,6 +1781,53 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	// Completes pack quests whose objective is a Relic Spire metric (spire_clears /
+	// spire_floor_reached) and grants their rewards.
+	void evaluate_spire_quests(CampaignSave& save, const PackData& pack,
+							   const AchievementEvalContext& ctx)
+	{
+		QuestUpdateResult ignored;
+		for (const QuestDef& quest : pack.quests)
+		{
+			if (quest.objective.metric != PredicateMetric::spire_clears &&
+				quest.objective.metric != PredicateMetric::spire_floor_reached)
+			{
+				continue;
+			}
+			if (contains_string(save.completed_quest_ids, quest.id) ||
+				ctx.badges_earned < quest.required_badges)
+			{
+				continue;
+			}
+			if (!quest.prerequisite_quest_id.empty() &&
+				!contains_string(save.completed_quest_ids, quest.prerequisite_quest_id))
+			{
+				continue;
+			}
+			if (!quest.requires_story_flag.empty() &&
+				!has_story_flag(save, quest.requires_story_flag))
+			{
+				continue;
+			}
+			if (is_quest_exclusive_blocked(save, pack, quest))
+			{
+				continue;
+			}
+			const int target = std::max(1, quest.objective.min_value);
+			const int value = std::max(0, evaluate_predicate_value(quest.objective, ctx));
+			int& progress = save.quest_progress[quest.id];
+			progress = std::min(target, std::max(progress, value));
+			if (progress >= target)
+			{
+				save.completed_quest_ids.push_back(quest.id);
+				grant_quest_completion_rewards(save, pack, quest, ignored);
+			}
+		}
+	}
+} // namespace
+
 AchievementUnlockSummary record_spire_run_progress(CampaignSave& save, const PackData& pack,
 												   int highest_floor_reached, bool run_finished,
 												   bool run_cleared)
@@ -1693,6 +1846,7 @@ AchievementUnlockSummary record_spire_run_progress(CampaignSave& save, const Pac
 		}
 	}
 	const AchievementEvalContext ctx = build_achievement_context(save, &pack);
+	evaluate_spire_quests(save, pack, ctx);
 	const AchievementUnlockSummary ach =
 		evaluate_achievements(ctx, save.unlocked_achievement_ids, pack.pack_achievements);
 	if (ach.total_reward_currency > 0)

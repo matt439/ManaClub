@@ -3297,6 +3297,10 @@ TEST_CASE("M13: Save v10 sanitization, story flags, branching quests, and Spire 
 	q_root.club_id = pack.clubs[0].id;
 	q_root.objective = {world::PredicateMetric::wins, 1};
 	q_root.reward_currency = 25;
+	q_root.choices.push_back(world::QuestChoiceDef{"accept", "Accept", "", "root_done", "", 60,
+												   pack.boosters[0].id, "mat_branch"});
+	q_root.choices.push_back(
+		world::QuestChoiceDef{"reject", "Reject", "", "root_bad", "", 99, "", ""});
 	pack.quests.push_back(q_root);
 
 	world::QuestDef q_a;
@@ -3308,6 +3312,7 @@ TEST_CASE("M13: Save v10 sanitization, story flags, branching quests, and Spire 
 	q_a.requires_story_flag = "met_envoy";
 	q_a.objective = {world::PredicateMetric::wins, 1};
 	q_a.reward_currency = 40;
+	q_a.choices.push_back(world::QuestChoiceDef{"side_a", "Side A", "", "sided_a", "", 15, "", ""});
 	pack.quests.push_back(q_a);
 
 	world::QuestDef q_b;
@@ -3318,6 +3323,7 @@ TEST_CASE("M13: Save v10 sanitization, story flags, branching quests, and Spire 
 	q_b.exclusive_group_id = "faction_pick";
 	q_b.objective = {world::PredicateMetric::wins, 1};
 	q_b.reward_currency = 50;
+	q_b.choices.push_back(world::QuestChoiceDef{"side_b", "Side B", "", "sided_b", "", 25, "", ""});
 	pack.quests.push_back(q_b);
 
 	world::CampaignSave save = world::make_default_save(pack);
@@ -3370,17 +3376,18 @@ TEST_CASE("M13: Save v10 sanitization, story flags, branching quests, and Spire 
 											 booster_id, "mat_branch"));
 	CHECK(save.quest_branch_choices.at("q_root") == "accept");
 	CHECK(world::has_story_flag(save, "root_done"));
-	CHECK(save.currency == 70);
+	CHECK(save.currency == 10 + 25 + 60); // base quest reward + chosen branch reward
 	CHECK(save.pending_bonus_boosters.size() == 1);
 	CHECK(world::is_cosmetic_unlocked(save, pack, "mat_branch"));
 	// Idempotent: second choice on same quest fails cleanly.
 	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_root", "reject", "root_bad", 99));
 	CHECK(save.quest_branch_choices.at("q_root") == "accept");
-	CHECK(save.currency == 70);
+	CHECK(save.currency == 95);
 
 	// Exclusive group: choosing branch A blocks branch B in both branch choice and progression.
 	REQUIRE(world::apply_quest_branch_choice(save, pack, "q_branch_a", "side_a", "sided_a", 15));
-	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_b", "side_b", "sided_b", 25));
+	CHECK_FALSE(
+		world::apply_quest_branch_choice(save, pack, "q_branch_b", "side_b", "sided_b", 25));
 	save.wins = 1;
 	const world::PostDuelProgressionResult prog =
 		world::apply_post_duel_progression(save, pack, world::BountyMatchReport{}, true);
@@ -3408,4 +3415,254 @@ TEST_CASE("M13: Save v10 sanitization, story flags, branching quests, and Spire 
 	CHECK(save.spire_runs_completed == 3);
 	CHECK(save.spire_highest_floor == 9);
 	CHECK(save.spire_clears == 1);
+}
+
+namespace
+{
+bool contains_id(const std::vector<std::string>& ids, const std::string& id)
+{
+	return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+world::PackData make_branch_regression_pack()
+{
+	world::PackData pack = make_v4_test_pack();
+
+	world::QuestDef q_a;
+	q_a.id = "rq_a";
+	q_a.title = "Reg A";
+	q_a.club_id = pack.clubs[0].id;
+	q_a.exclusive_group_id = "rq_group";
+	q_a.objective = {world::PredicateMetric::wins, 1};
+	q_a.reward_currency = 40;
+	q_a.choices.push_back(world::QuestChoiceDef{"pick_a", "A", "", "flag_a", "", 15, "", ""});
+	pack.quests.push_back(q_a);
+
+	world::QuestDef q_b = q_a;
+	q_b.id = "rq_b";
+	q_b.title = "Reg B";
+	q_b.reward_currency = 50;
+	q_b.choices.clear();
+	q_b.choices.push_back(world::QuestChoiceDef{"pick_b", "B", "", "flag_b", "", 25, "", ""});
+	pack.quests.push_back(q_b);
+
+	world::QuestDef q_gated;
+	q_gated.id = "rq_gated";
+	q_gated.title = "Gated";
+	q_gated.club_id = pack.clubs[0].id;
+	q_gated.required_badges = 3;
+	q_gated.objective = {world::PredicateMetric::wins, 1};
+	q_gated.reward_currency = 10;
+	q_gated.choices.push_back(world::QuestChoiceDef{"pick_g", "G", "", "", "", 5, "", ""});
+	pack.quests.push_back(q_gated);
+	return pack;
+}
+} // namespace
+
+TEST_CASE("Campaign regression: effective_npc_ai_profile preserves search knobs")
+{
+	world::PackData pack = make_v4_test_pack();
+	world::NpcDef npc = pack.clubs[0].npcs[0];
+	rules::AiProfile authored = rules::AiProfile::from_difficulty(rules::AiDifficulty::veteran);
+	authored.search_beam_width = 7;
+	authored.ismcts_determinizations = 6;
+	npc.ai_profile = authored;
+	const rules::AiProfile out = world::effective_npc_ai_profile(0, npc, false, false, false);
+	CHECK(out.search_beam_width == 7);
+	CHECK(out.ismcts_determinizations == 6);
+}
+
+TEST_CASE("Campaign regression: branch choice validation, base rewards, and exclusivity")
+{
+	const world::PackData pack = make_branch_regression_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 0;
+
+	// Unknown choice, bad slug, and badge-gated quests are rejected without side effects.
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "rq_a", "not_a_choice", "", 999));
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "rq_a", "PICK_A", "", 999));
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "rq_gated", "pick_g", "", 5));
+	CHECK(save.currency == 0);
+	CHECK(save.quest_branch_choices.empty());
+	CHECK(save.completed_quest_ids.empty());
+
+	// A valid choice grants the base quest reward plus the authored choice reward; caller
+	// supplied reward arguments cannot inflate it.
+	REQUIRE(world::apply_quest_branch_choice(save, pack, "rq_a", "pick_a", "bogus_flag", 100000));
+	CHECK(save.currency == 40 + 15);
+	CHECK(world::has_story_flag(save, "flag_a"));
+	CHECK_FALSE(world::has_story_flag(save, "bogus_flag"));
+
+	// Exclusive group is blocked by the recorded branch choice alone (no completed entry needed).
+	save.completed_quest_ids.clear();
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "rq_b", "pick_b", "", 25));
+	save.wins = 1;
+	const auto prog =
+		world::apply_post_duel_progression(save, pack, world::BountyMatchReport{}, true);
+	CHECK(std::find(prog.quests.newly_completed_ids.begin(), prog.quests.newly_completed_ids.end(),
+					"rq_b") == prog.quests.newly_completed_ids.end());
+}
+
+TEST_CASE("Campaign regression: sanitize_save v10 choices, exclusivity, caps, and Spire invariants")
+{
+	const world::PackData pack = make_branch_regression_pack();
+	world::CampaignSave save = world::make_default_save(pack);
+	save.quest_branch_choices["rq_a"] = "pick_a";
+	save.quest_branch_choices["rq_b"] = "pick_b";
+	save.quest_branch_choices["rq_gated"] = "not_defined";
+	save.completed_quest_ids = {"rq_b"};
+	save.spire_runs_completed = 2;
+	save.spire_clears = 9;
+	for (int i = 0; i < 5000; ++i)
+	{
+		save.story_flags.push_back("flag_" + std::to_string(i));
+		save.seen_beat_ids.push_back("beat_" + std::to_string(i));
+	}
+
+	world::sanitize_save(save, pack);
+
+	// Undefined choice dropped; a valid choice implies completion; exclusivity keeps the
+	// earliest completed quest of the group only.
+	CHECK_FALSE(save.quest_branch_choices.contains("rq_gated"));
+	CHECK(save.quest_branch_choices.contains("rq_b"));
+	CHECK_FALSE(save.quest_branch_choices.contains("rq_a"));
+	CHECK(save.completed_quest_ids == std::vector<std::string>{"rq_b"});
+	CHECK(save.spire_clears == 2);
+	CHECK(save.spire_clears <= save.spire_runs_completed);
+	CHECK(save.story_flags.size() == 4096);
+	CHECK(save.seen_beat_ids.size() == 4096);
+}
+
+TEST_CASE("Campaign regression: quest cosmetic rewards reject invalid foils and skip free refunds")
+{
+	world::PackData pack = make_v4_test_pack();
+
+	world::CosmeticDef bad_foil;
+	bad_foil.id = "foil_ghost";
+	bad_foil.name = "Ghost Foil";
+	bad_foil.kind = world::CosmeticKind::foil_upgrade;
+	bad_foil.target_card_id = "no_such_card";
+	bad_foil.quest_only = true;
+	pack.cosmetics.push_back(bad_foil);
+
+	world::CosmeticDef free_mat;
+	free_mat.id = "mat_free";
+	free_mat.name = "Free Mat";
+	free_mat.kind = world::CosmeticKind::playmat;
+	free_mat.price = 200;
+	free_mat.default_unlocked = true;
+	pack.cosmetics.push_back(free_mat);
+
+	world::QuestDef q_foil;
+	q_foil.id = "rq_foil";
+	q_foil.title = "Foil";
+	q_foil.objective = {world::PredicateMetric::wins, 1};
+	q_foil.reward_currency = 10;
+	q_foil.reward_cosmetic_id = "foil_ghost";
+	pack.quests.push_back(q_foil);
+
+	world::QuestDef q_free = q_foil;
+	q_free.id = "rq_free";
+	q_free.title = "Free";
+	q_free.reward_cosmetic_id = "mat_free";
+	pack.quests.push_back(q_free);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 0;
+	save.crafting_shards = 0;
+	save.wins = 1;
+	const auto prog =
+		world::apply_post_duel_progression(save, pack, world::BountyMatchReport{}, true);
+
+	CHECK(prog.quests.unlocked_cosmetic_ids.empty());
+	CHECK(prog.quests.refunded_cosmetic_currency == 0);
+	CHECK(prog.quests.refunded_cosmetic_shards == 0);
+	CHECK(save.crafting_shards == 0);
+	CHECK_FALSE(contains_id(save.unlocked_cosmetic_ids, "foil_ghost"));
+}
+
+TEST_CASE("Campaign regression: record_spire_run_progress completes Spire quests")
+{
+	world::PackData pack = make_v4_test_pack();
+
+	world::QuestDef q_floor;
+	q_floor.id = "rq_spire_floor";
+	q_floor.title = "Spire Floor";
+	q_floor.objective = {world::PredicateMetric::spire_floor_reached, 4};
+	q_floor.reward_currency = 70;
+	pack.quests.push_back(q_floor);
+
+	world::QuestDef q_clear = q_floor;
+	q_clear.id = "rq_spire_clear";
+	q_clear.title = "Spire Clear";
+	q_clear.objective = {world::PredicateMetric::spire_clears, 1};
+	q_clear.reward_currency = 90;
+	pack.quests.push_back(q_clear);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 0;
+
+	(void)world::record_spire_run_progress(save, pack, 2, true, false);
+	CHECK(save.completed_quest_ids.empty());
+	CHECK(save.currency == 0);
+
+	(void)world::record_spire_run_progress(save, pack, 4, true, false);
+	CHECK(contains_id(save.completed_quest_ids, "rq_spire_floor"));
+	CHECK_FALSE(contains_id(save.completed_quest_ids, "rq_spire_clear"));
+	CHECK(save.currency == 70);
+
+	(void)world::record_spire_run_progress(save, pack, 6, true, true);
+	CHECK(contains_id(save.completed_quest_ids, "rq_spire_clear"));
+	CHECK(save.currency == 70 + 90);
+
+	// Completed quests never pay twice.
+	(void)world::record_spire_run_progress(save, pack, 9, true, true);
+	CHECK(save.currency == 70 + 90);
+}
+
+TEST_CASE(
+	"Campaign regression: puzzle validation rejects combat_attackers stacks and emblem transforms")
+{
+	const world::PackData pack = make_v4_test_pack();
+
+	world::PuzzleDef p;
+	p.id = "pz_reg";
+	p.title = "Reg";
+	p.goal = rules::PuzzleGoal::lethal;
+	p.turn_limit = 1;
+	p.player.life = 20;
+	p.player.hand = {"burn_inst"};
+	p.opponent.life = 3;
+	CHECK_NOTHROW(world::validate_puzzle(p, pack.cards));
+
+	world::PuzzleDef attackers = p;
+	attackers.starting_phase = rules::Phase::combat_attackers;
+	CHECK_NOTHROW(world::validate_puzzle(attackers, pack.cards));
+
+	world::PuzzleStackItemSetup si;
+	si.card_id = "burn_inst";
+	si.controller = 1;
+	si.target = {rules::TargetKind::player, 0};
+	world::PuzzleDef stacked = p;
+	stacked.starting_stack.push_back(si);
+	CHECK_NOTHROW(world::validate_puzzle(stacked, pack.cards));
+	attackers.starting_stack.push_back(si);
+	CHECK_THROWS_AS(world::validate_puzzle(attackers, pack.cards), std::runtime_error);
+
+	rules::EmblemDef emblem;
+	emblem.id = "reg_emblem";
+	rules::TriggerDef trig;
+	trig.event = rules::TriggerEvent::at_upkeep;
+	rules::SpellEffect eff;
+	eff.kind = rules::EffectKind::gain_life;
+	eff.amount = 1;
+	trig.effects.push_back(eff);
+	emblem.triggers.push_back(trig);
+	world::PuzzleDef with_emblem = p;
+	with_emblem.overrides.sides[0].emblems.push_back(emblem);
+	CHECK_NOTHROW(world::validate_puzzle(with_emblem, pack.cards));
+
+	with_emblem.overrides.sides[0].emblems[0].triggers[0].effects[0].kind =
+		rules::EffectKind::transform_permanent;
+	CHECK_THROWS_AS(world::validate_puzzle(with_emblem, pack.cards), std::runtime_error);
 }

@@ -31,22 +31,116 @@ namespace
 		return tdef->type != CardType::land && !is_support_card(*tdef);
 	}
 
-	bool can_afford_cast_with_open_mana(const MatchState& state, const CardCatalog& catalog,
-										int player, std::size_t zone_index, bool is_flashback)
+	enum class OpenManaCastSource : std::uint8_t
 	{
-		if (diagnose_cast_block(state, catalog, player, zone_index, is_flashback) !=
-			CastBlockReason::insufficient_mana)
+		hand,
+		graveyard_flashback,
+		graveyard_escape,
+		adventure_exile,
+	};
+
+	bool can_afford_cast_with_open_mana(const MatchState& state, const CardCatalog& catalog,
+										int player, std::size_t zone_index,
+										OpenManaCastSource source)
+	{
+		const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		const bool from_gy = (source == OpenManaCastSource::graveyard_flashback ||
+							  source == OpenManaCastSource::graveyard_escape);
+		const bool from_adv = (source == OpenManaCastSource::adventure_exile);
+		const auto& zone = from_gy ? current.graveyard : (from_adv ? current.adventure_exile
+																   : current.hand);
+		if (zone_index >= zone.size())
 		{
 			return false;
 		}
-		const PlayerState& current = state.players[static_cast<std::size_t>(player)];
-		const auto& zone = is_flashback ? current.graveyard : current.hand;
 		const CardDef* def = catalog.find(zone[zone_index]);
 		if (def == nullptr)
 		{
 			return false;
 		}
-		const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
+		const ManaCost* base_cost_ptr = &def->cost;
+		if (source == OpenManaCastSource::hand)
+		{
+			if (diagnose_cast_block(state, catalog, player, zone_index, false) !=
+				CastBlockReason::insufficient_mana)
+			{
+				return false;
+			}
+		}
+		else if (source == OpenManaCastSource::graveyard_flashback)
+		{
+			if (diagnose_cast_block(state, catalog, player, zone_index, true) !=
+				CastBlockReason::insufficient_mana)
+			{
+				return false;
+			}
+			if (!def->flashback_cost.has_value())
+			{
+				return false;
+			}
+			base_cost_ptr = &*def->flashback_cost;
+		}
+		else
+		{
+			if (def->type == CardType::land)
+			{
+				return false;
+			}
+			const bool is_instant_speed =
+				def->type == CardType::instant || def->keywords.has(Keyword::flash);
+			if (!is_instant_speed &&
+				(state.active_player != player || !state.stack.empty() ||
+				 (state.phase != Phase::main_1 && state.phase != Phase::main_2)))
+			{
+				return false;
+			}
+			if (source == OpenManaCastSource::graveyard_escape)
+			{
+				if (!def->escape_cost.has_value())
+				{
+					return false;
+				}
+				const std::size_t need =
+					1u + static_cast<std::size_t>(std::max(0, def->escape_exile_count));
+				if (current.graveyard.size() < need ||
+					can_cast_escape(state, catalog, player, zone_index))
+				{
+					return false;
+				}
+				base_cost_ptr = &*def->escape_cost;
+			}
+			else if (can_cast_adventure_exile(state, catalog, player, zone_index))
+			{
+				return false;
+			}
+			if (def->type == CardType::creature && !has_slot_for_creature(state, catalog, player) &&
+				!sacrifice_frees_creature_slot(state, catalog, player, def->additional_cost))
+			{
+				return false;
+			}
+			if (def->type == CardType::ally && !has_slot_for_ally(state, catalog, player))
+			{
+				return false;
+			}
+			if ((def->type == CardType::artifact ||
+				 (def->type == CardType::enchantment && !def->is_aura)) &&
+				!has_slot_for_support(state, catalog, player))
+			{
+				return false;
+			}
+			if (def->additional_cost.kind == AdditionalCostKind::sacrifice_creature &&
+				count_friendly_creatures(state, catalog, player) <
+					std::max(1, def->additional_cost.count))
+			{
+				return false;
+			}
+			if (def->additional_cost.kind == AdditionalCostKind::discard_card &&
+				current.hand.size() < static_cast<std::size_t>(std::max(1, def->additional_cost.count)))
+			{
+				return false;
+			}
+		}
+
 		const int req_sac = (def->additional_cost.kind == AdditionalCostKind::sacrifice_creature)
 								? std::max(1, def->additional_cost.count)
 								: 0;
@@ -55,12 +149,12 @@ namespace
 						  : std::numeric_limits<int>::max();
 
 		CandidateCastCostOptions opts;
-		if (is_flashback)
+		if (from_gy)
 		{
 			opts.excluded_gy_index = zone_index;
 		}
 		return for_each_candidate_cast_cost(
-			state, catalog, player, *def, base_cost, opts,
+			state, catalog, player, *def, *base_cost_ptr, opts,
 			[&](const ManaCost& total, const Target&, const Target&, bool)
 			{
 				return can_afford_with_open_mana(state, catalog, player, total, 0, false, false,
@@ -874,6 +968,7 @@ void copy_for_sim(const MatchState& src, MatchState& dst)
 	dst.stack = src.stack;
 	dst.pending_triggers = src.pending_triggers;
 	dst.pending_choice = src.pending_choice;
+	dst.pending_emblem = src.pending_emblem;
 	dst.combat.attackers = src.combat.attackers;
 	dst.combat.attacker_ally_targets = src.combat.attacker_ally_targets;
 	dst.combat.blocks = src.combat.blocks;
@@ -948,11 +1043,13 @@ PlayerMatchView make_player_view(const MatchState& state, int viewer, const Card
 		view.graveyards[p] = ps.graveyard;
 		view.graveyard_ids[p] = ps.graveyard_ids;
 		view.exiles[p] = ps.exile;
+		view.adventure_exiles[p] = ps.adventure_exile;
 		view.mana_pools[p] = ps.mana_pool;
 		view.lands_played_this_turn[p] = ps.lands_played_this_turn;
 	}
 	view.battlefield = state.battlefield;
 	view.stack = state.stack;
+	view.pending_triggers = state.pending_triggers;
 	view.combat = state.combat;
 	view.pending_choice = state.pending_choice;
 	if (view.pending_choice.has_value())
@@ -963,6 +1060,7 @@ PlayerMatchView make_player_view(const MatchState& state, int viewer, const Card
 			scry->cards.clear();
 		}
 	}
+	view.consecutive_passes = state.consecutive_passes;
 	view.stats = state.stats;
 	view.config = state.config;
 	return view;
@@ -1516,7 +1614,8 @@ bool needs_forced_sacrifice(const MatchState& state, const CardCatalog& catalog)
 		{
 			continue;
 		}
-		const CardDef* def = catalog.find(perm.card_id);
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 		if (def != nullptr && def->type == CardType::creature)
 		{
 			return true;
@@ -1650,7 +1749,8 @@ bool has_any_legal_priority_action(const MatchState& state, const CardCatalog& c
 			{
 				continue;
 			}
-			const CardDef* edef = catalog.find(equip.card_id);
+			std::optional<CardDef> edef_buf;
+			const CardDef* edef = resolve_permanent_def(equip, catalog, edef_buf);
 			if (edef == nullptr || !is_equipment_card(*edef))
 			{
 				continue;
@@ -1710,7 +1810,7 @@ bool has_any_legal_priority_action(const MatchState& state, const CardCatalog& c
 	}
 	for (std::size_t i = 0; i < current.hand.size(); ++i)
 	{
-		if (can_afford_cast_with_open_mana(state, catalog, player, i, false))
+		if (can_afford_cast_with_open_mana(state, catalog, player, i, OpenManaCastSource::hand))
 		{
 			return true;
 		}
@@ -1726,7 +1826,18 @@ bool has_any_legal_priority_action(const MatchState& state, const CardCatalog& c
 	}
 	for (std::size_t i = 0; i < current.graveyard.size(); ++i)
 	{
-		if (can_afford_cast_with_open_mana(state, catalog, player, i, true))
+		if (can_afford_cast_with_open_mana(state, catalog, player, i,
+										   OpenManaCastSource::graveyard_flashback) ||
+			can_afford_cast_with_open_mana(state, catalog, player, i,
+										   OpenManaCastSource::graveyard_escape))
+		{
+			return true;
+		}
+	}
+	for (std::size_t i = 0; i < current.adventure_exile.size(); ++i)
+	{
+		if (can_afford_cast_with_open_mana(state, catalog, player, i,
+										   OpenManaCastSource::adventure_exile))
 		{
 			return true;
 		}
@@ -1741,7 +1852,8 @@ bool has_any_legal_priority_action(const MatchState& state, const CardCatalog& c
 			{
 				continue;
 			}
-			const CardDef* edef = catalog.find(equip.card_id);
+			std::optional<CardDef> edef_buf;
+			const CardDef* edef = resolve_permanent_def(equip, catalog, edef_buf);
 			if (edef == nullptr || !is_equipment_card(*edef))
 			{
 				continue;
@@ -1752,7 +1864,8 @@ bool has_any_legal_priority_action(const MatchState& state, const CardCatalog& c
 				{
 					continue;
 				}
-				const CardDef* tdef = catalog.find(target.card_id);
+				std::optional<CardDef> tdef_buf;
+				const CardDef* tdef = resolve_permanent_def(target, catalog, tdef_buf);
 				if (tdef == nullptr || tdef->type != CardType::creature ||
 					source_matches_protection(
 						effective_stats(state, target, catalog).protection_colors, edef))
@@ -1776,7 +1889,8 @@ bool has_any_legal_priority_action(const MatchState& state, const CardCatalog& c
 		{
 			continue;
 		}
-		const CardDef* pdef = catalog.find(perm.card_id);
+		std::optional<CardDef> pdef_buf;
+		const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 		if (pdef == nullptr)
 		{
 			continue;

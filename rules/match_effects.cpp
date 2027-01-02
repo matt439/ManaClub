@@ -9,6 +9,12 @@ namespace manaclub::rules
 {
 using namespace internal;
 
+namespace internal
+{
+	void grant_emblem_with_event(MatchState& state, int controller, const EmblemDef& emblem,
+								 int source_permanent_id);
+} // namespace internal
+
 namespace
 {
 	bool perm_has_self_exile_instead(const CardDef* pdef) noexcept
@@ -38,7 +44,8 @@ namespace
 		}
 		for (const Permanent& perm : state.battlefield)
 		{
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef == nullptr)
 			{
 				continue;
@@ -78,7 +85,8 @@ namespace
 		int bonus = 0;
 		for (const Permanent& other : state.battlefield)
 		{
-			const CardDef* odef = catalog.find(other.card_id);
+			std::optional<CardDef> odef_buf;
+			const CardDef* odef = resolve_permanent_def(other, catalog, odef_buf);
 			if (odef == nullptr)
 			{
 				continue;
@@ -289,6 +297,7 @@ namespace
 		const int controller = it->controller;
 		const int instance_id = it->instance_id;
 		const bool is_token = it->is_token;
+		const bool departing_transformed = it->transformed;
 		const bool goes_to_gy = reason == LeaveReason::destroy ||
 								reason == LeaveReason::sacrifice ||
 								reason == LeaveReason::sba_toughness ||
@@ -436,25 +445,84 @@ namespace
 			fetch->source_keywords = departing_keywords;
 		}
 
-		// Always emit when_leaves_battlefield for the departing permanent.
-		TriggerSource leaves_src;
-		leaves_src.controller = controller;
-		leaves_src.card_id = card_id;
-		leaves_src.instance_id = instance_id;
-		leaves_src.event = TriggerEvent::when_leaves_battlefield;
-		leaves_src.source_keywords = departing_keywords;
-		out_triggers.push_back(std::move(leaves_src));
+		// Emit departing triggers directly from back-face def when transformed,
+		// because the permanent is already erased from battlefield by enqueue_triggers().
+		const bool emit_back_face_triggers = (departing_transformed && pdef != nullptr);
+		if (emit_back_face_triggers)
+		{
+			for (const TriggerDef& trig : pdef->triggers)
+			{
+				if (trig.event != TriggerEvent::when_leaves_battlefield || trig.effects.empty())
+				{
+					continue;
+				}
+				TriggerSource leaves_src;
+				leaves_src.controller = controller;
+				leaves_src.card_id = card_id;
+				leaves_src.instance_id = instance_id;
+				leaves_src.event = TriggerEvent::when_leaves_battlefield;
+				leaves_src.synthetic_effect = trig.effects.front();
+				if (trig.effects.size() > 1)
+				{
+					leaves_src.synthetic_extra_effects.assign(trig.effects.begin() + 1,
+															  trig.effects.end());
+				}
+				leaves_src.synthetic_label = name;
+				leaves_src.source_label = name;
+				leaves_src.source_keywords = departing_keywords;
+				out_triggers.push_back(std::move(leaves_src));
+			}
+		}
+		else
+		{
+			// Always emit when_leaves_battlefield for the departing permanent.
+			TriggerSource leaves_src;
+			leaves_src.controller = controller;
+			leaves_src.card_id = card_id;
+			leaves_src.instance_id = instance_id;
+			leaves_src.event = TriggerEvent::when_leaves_battlefield;
+			leaves_src.source_keywords = departing_keywords;
+			out_triggers.push_back(std::move(leaves_src));
+		}
 
 		// Emit when_dies and when_any_creature_dies only if not redirected to exile.
 		if (is_creature && is_death_reason && !exiled_instead)
 		{
-			TriggerSource dies_src;
-			dies_src.controller = controller;
-			dies_src.card_id = std::move(card_id);
-			dies_src.instance_id = instance_id;
-			dies_src.event = TriggerEvent::when_dies;
-			dies_src.source_keywords = departing_keywords;
-			out_triggers.push_back(std::move(dies_src));
+			if (emit_back_face_triggers)
+			{
+				for (const TriggerDef& trig : pdef->triggers)
+				{
+					if (trig.event != TriggerEvent::when_dies || trig.effects.empty())
+					{
+						continue;
+					}
+					TriggerSource dies_src;
+					dies_src.controller = controller;
+					dies_src.card_id = card_id;
+					dies_src.instance_id = instance_id;
+					dies_src.event = TriggerEvent::when_dies;
+					dies_src.synthetic_effect = trig.effects.front();
+					if (trig.effects.size() > 1)
+					{
+						dies_src.synthetic_extra_effects.assign(trig.effects.begin() + 1,
+																trig.effects.end());
+					}
+					dies_src.synthetic_label = name;
+					dies_src.source_label = name;
+					dies_src.source_keywords = departing_keywords;
+					out_triggers.push_back(std::move(dies_src));
+				}
+			}
+			else
+			{
+				TriggerSource dies_src;
+				dies_src.controller = controller;
+				dies_src.card_id = std::move(card_id);
+				dies_src.instance_id = instance_id;
+				dies_src.event = TriggerEvent::when_dies;
+				dies_src.source_keywords = departing_keywords;
+				out_triggers.push_back(std::move(dies_src));
+			}
 			const auto& watchers =
 				(precomputed_watchers != nullptr) ? *precomputed_watchers : local_watchers;
 			for (const TriggerSource& w : watchers)
@@ -563,6 +631,13 @@ namespace
 		{
 			execute_deferred_spell_move(state, catalog, *deferred_spell_move);
 		}
+		if (state.pending_emblem.has_value())
+		{
+			PendingEmblem pending = std::move(*state.pending_emblem);
+			state.pending_emblem.reset();
+			internal::grant_emblem_with_event(state, pending.controller, pending.emblem,
+											  pending.source_permanent_id);
+		}
 		run_state_based_actions_collect_triggers(state, catalog, triggers);
 		enqueue_triggers(state, catalog, triggers);
 		reconcile_pending_sacrifice_after_sba(state, catalog);
@@ -601,7 +676,8 @@ namespace
 	template <typename Choice>
 	EffectResolutionContext make_resumed_context(const MatchState& state,
 												 const CardCatalog& catalog, int controller,
-												 const Choice& completed)
+												 const Choice& completed,
+												 std::optional<CardDef>& src_def_buf)
 	{
 		EffectResolutionContext ctx;
 		ctx.controller = controller;
@@ -615,16 +691,16 @@ namespace
 		ctx.source_keywords = completed.source_keywords;
 		ctx.is_emblem_source = completed.source_card_id.empty() &&
 							   completed.after_source_permanent_id == 0 && !completed.is_spell;
-		if (!completed.source_card_id.empty())
-		{
-			ctx.source_def = catalog.find(completed.source_card_id);
-		}
-		else if (ctx.source_permanent_id > 0)
+		if (ctx.source_permanent_id > 0)
 		{
 			if (const Permanent* src_perm = find_permanent(state, ctx.source_permanent_id))
 			{
-				ctx.source_def = catalog.find(src_perm->card_id);
+				ctx.source_def = resolve_permanent_def(*src_perm, catalog, src_def_buf);
 			}
+		}
+		if (ctx.source_def == nullptr && !completed.source_card_id.empty())
+		{
+			ctx.source_def = catalog.find(completed.source_card_id);
 		}
 		return ctx;
 	}
@@ -804,7 +880,8 @@ namespace internal
 		for (const Permanent& perm : state.battlefield)
 		{
 			const bool is_self = (departing_perm_id > 0 && perm.instance_id == departing_perm_id);
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef == nullptr)
 			{
 				continue;
@@ -1095,13 +1172,41 @@ namespace internal
 		return DamageResult{after_prev, false, false};
 	}
 
+	void grant_emblem_with_event(MatchState& state, int controller, const EmblemDef& emblem,
+								 int source_permanent_id)
+	{
+		if (controller != 0 && controller != 1)
+		{
+			return;
+		}
+		state.config.overrides.sides[static_cast<std::size_t>(controller)].emblems.push_back(
+			emblem);
+		const std::string emb_label = emblem.label.empty() ? emblem.id : emblem.label;
+		append_log(state, player_label(controller) + " gets emblem: " + emb_label);
+		if (state.record_events)
+		{
+			MatchEvent ev;
+			ev.kind = MatchEventKind::zone_changed;
+			ev.turn_number = state.turn_number;
+			ev.phase = state.phase;
+			ev.player = controller;
+			ev.source_permanent_id = source_permanent_id;
+			ev.card_id = emblem.id;
+			ev.from_zone = MatchZone::none;
+			ev.to_zone = MatchZone::none;
+			ev.zone_reason = ZoneChangeReason::token_spawn;
+			emit_event(state, std::move(ev));
+		}
+	}
+
 	std::array<bool, 2> snapshot_non_self_exile_instead(const MatchState& state,
 														const CardCatalog& catalog) noexcept
 	{
 		std::array<bool, 2> exiled{false, false};
 		for (const Permanent& perm : state.battlefield)
 		{
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef == nullptr)
 			{
 				continue;
@@ -1480,8 +1585,9 @@ namespace internal
 			{
 				// PendingSacrifice is created by opponent_sacrifices, so the
 				// effect controller is 1 - completed.player.
-				const EffectResolutionContext ctx =
-					make_resumed_context(state, catalog, 1 - completed.player, completed);
+				std::optional<CardDef> src_def_buf;
+				const EffectResolutionContext ctx = make_resumed_context(
+					state, catalog, 1 - completed.player, completed, src_def_buf);
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx,
 											  after_triggers);
 			}
@@ -1498,6 +1604,13 @@ namespace internal
 				if (deferred.active)
 				{
 					execute_deferred_spell_move(state, catalog, deferred);
+				}
+				if (state.pending_emblem.has_value())
+				{
+					PendingEmblem pending = std::move(*state.pending_emblem);
+					state.pending_emblem.reset();
+					internal::grant_emblem_with_event(state, pending.controller, pending.emblem,
+													  pending.source_permanent_id);
 				}
 				run_state_based_actions_collect_triggers(state, catalog, after_triggers);
 				enqueue_triggers(state, catalog, after_triggers);
@@ -1597,11 +1710,12 @@ namespace internal
 									const Target& secondary_target, const CardDef* source_def,
 									KeywordFlags source_keywords, int resolving_stack_id = 0)
 	{
+		std::optional<CardDef> src_def_buf;
 		if (source_def == nullptr && source_permanent_id > 0)
 		{
 			if (const Permanent* src_perm = find_permanent(state, source_permanent_id))
 			{
-				source_def = catalog.find(src_perm->card_id);
+				source_def = resolve_permanent_def(*src_perm, catalog, src_def_buf);
 			}
 		}
 		switch (effect.kind)
@@ -1703,18 +1817,20 @@ namespace internal
 					state, catalog, source_permanent_id, source_def, source_keywords);
 				const bool has_deathtouch = src_kw.has(Keyword::deathtouch);
 				const bool has_lifelink = src_kw.has(Keyword::lifelink);
-				std::vector<int> creature_ids;
+				std::vector<int> target_ids;
 				for (const Permanent& perm : state.battlefield)
 				{
 					std::optional<CardDef> pdef_buf;
 					const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
-					if (pdef != nullptr && pdef->type == CardType::creature)
+					if (pdef != nullptr &&
+						(pdef->type == CardType::creature ||
+						 (effect.target == EffectTarget::any && pdef->type == CardType::ally)))
 					{
-						creature_ids.push_back(perm.instance_id);
+						target_ids.push_back(perm.instance_id);
 					}
 				}
 				int total_dealt = 0;
-				for (const int cid : creature_ids)
+				for (const int cid : target_ids)
 				{
 					const DamageResult res =
 						apply_damage_to_permanent(state, catalog, cid, controller, effect.amount,
@@ -1734,8 +1850,9 @@ namespace internal
 				}
 				append_log(state,
 						   source_label + " deals " + std::to_string(effect.amount) +
-							   (effect.target == EffectTarget::any ? " to all creatures & players"
-																   : " to all creatures"));
+							   (effect.target == EffectTarget::any
+									? " to all creatures, allies & players"
+									: " to all creatures"));
 			}
 			break;
 		case EffectKind::destroy_creature:
@@ -2526,7 +2643,8 @@ namespace internal
 			{
 				break;
 			}
-			const CardDef* orig_def = catalog.find(orig_perm->card_id);
+			std::optional<CardDef> orig_def_buf;
+			const CardDef* orig_def = resolve_permanent_def(*orig_perm, catalog, orig_def_buf);
 			if (orig_def == nullptr || is_aura_card(*orig_def))
 			{
 				break;
@@ -2559,6 +2677,7 @@ namespace internal
 			enter_opts.is_saga_entry = entering_is_saga;
 			enter_opts.count_summon = is_creature;
 			enter_opts.emit_triggers = false;
+			enter_opts.transformed = orig_perm->transformed;
 			const bool batch_enters_tapped =
 				enter_opts.tapped || permanent_enters_tapped(state, catalog, controller, *orig_def);
 			const int batch_other_plus_counters =
@@ -2831,8 +2950,9 @@ bool resolve_scry_choice(MatchState& state, const CardCatalog& catalog, int play
 		std::vector<TriggerSource> triggers;
 		if (!match_over(state) && !completed.after_effects.empty())
 		{
+			std::optional<CardDef> src_def_buf;
 			const EffectResolutionContext ctx =
-				make_resumed_context(state, catalog, player, completed);
+				make_resumed_context(state, catalog, player, completed, src_def_buf);
 			(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 		}
 		finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
@@ -2891,8 +3011,9 @@ bool resolve_forced_discard(MatchState& state, const CardCatalog& catalog, int p
 		{
 			// PendingDiscard is created by discard_opponent, so the effect controller is 1 -
 			// player.
+			std::optional<CardDef> src_def_buf;
 			const EffectResolutionContext ctx =
-				make_resumed_context(state, catalog, 1 - player, completed);
+				make_resumed_context(state, catalog, 1 - player, completed, src_def_buf);
 			(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 		}
 		finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
@@ -2949,8 +3070,9 @@ bool resolve_forced_sacrifice(MatchState& state, const CardCatalog& catalog, int
 		{
 			// PendingSacrifice is created by opponent_sacrifices, so the effect controller is 1 -
 			// player.
+			std::optional<CardDef> src_def_buf;
 			const EffectResolutionContext ctx =
-				make_resumed_context(state, catalog, 1 - player, completed);
+				make_resumed_context(state, catalog, 1 - player, completed, src_def_buf);
 			(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 		}
 		finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
@@ -3015,8 +3137,9 @@ bool resolve_land_fetch(MatchState& state, const CardCatalog& catalog, int playe
 			append_log(state, player_label(player) + " fetches " + lname + " (tapped)");
 			if (!completed.after_effects.empty() && !match_over(state))
 			{
+				std::optional<CardDef> src_def_buf;
 				const EffectResolutionContext ctx =
-					make_resumed_context(state, catalog, player, completed);
+					make_resumed_context(state, catalog, player, completed, src_def_buf);
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx,
 											  triggers);
 			}

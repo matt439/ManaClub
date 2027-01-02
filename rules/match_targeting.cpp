@@ -866,8 +866,22 @@ std::vector<Target> legal_targets_for_pending_trigger(const MatchState& state,
 	{
 		return {};
 	}
-	const CardDef* source_def =
-		trigger.is_emblem_source ? nullptr : catalog.find(trigger.source_card_id);
+	std::optional<CardDef> source_def_buf;
+	const CardDef* source_def = nullptr;
+	if (!trigger.is_emblem_source)
+	{
+		if (trigger.source_permanent_id > 0)
+		{
+			if (const Permanent* sp = find_permanent(state, trigger.source_permanent_id))
+			{
+				source_def = resolve_permanent_def(*sp, catalog, source_def_buf);
+			}
+		}
+		if (source_def == nullptr)
+		{
+			source_def = catalog.find(trigger.source_card_id);
+		}
+	}
 	std::vector<Target> targets =
 		legal_targets_for_effect(state, catalog, trigger.controller, *target_eff, source_def);
 	if (target_eff->kind == EffectKind::fight && trigger.source_permanent_id > 0)
@@ -923,8 +937,22 @@ bool choose_trigger_target(MatchState& state, const CardCatalog& catalog, int pl
 	{
 		return false;
 	}
-	const CardDef* source_def =
-		front.is_emblem_source ? nullptr : catalog.find(front.source_card_id);
+	std::optional<CardDef> source_def_buf;
+	const CardDef* source_def = nullptr;
+	if (!front.is_emblem_source)
+	{
+		if (front.source_permanent_id > 0)
+		{
+			if (const Permanent* sp = find_permanent(state, front.source_permanent_id))
+			{
+				source_def = resolve_permanent_def(*sp, catalog, source_def_buf);
+			}
+		}
+		if (source_def == nullptr)
+		{
+			source_def = catalog.find(front.source_card_id);
+		}
+	}
 	if (!is_valid_effect_target(state, catalog, front.controller, *target_eff, target, source_def))
 	{
 		return false;
@@ -958,7 +986,9 @@ bool choose_trigger_target(MatchState& state, const CardCatalog& catalog, int pl
 					const Permanent* land = find_permanent(state, tap.instance_id);
 					if (land != nullptr && !land->tapped)
 					{
-						const CardDef* land_def = catalog.find(land->card_id);
+						std::optional<CardDef> land_def_buf;
+						const CardDef* land_def =
+							resolve_permanent_def(*land, catalog, land_def_buf);
 						if (land_def != nullptr && card_produces_color(*land_def, tap.color))
 						{
 							sim_pool.add(tap.color, 1);
@@ -986,7 +1016,8 @@ bool choose_trigger_target(MatchState& state, const CardCatalog& catalog, int pl
 			Permanent* land = find_permanent(state, tap.instance_id);
 			if (land != nullptr && !land->tapped)
 			{
-				const CardDef* land_def = catalog.find(land->card_id);
+				std::optional<CardDef> land_def_buf;
+				const CardDef* land_def = resolve_permanent_def(*land, catalog, land_def_buf);
 				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
 				{
 					land->tapped = true;

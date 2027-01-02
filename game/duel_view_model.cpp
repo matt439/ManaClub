@@ -609,8 +609,15 @@ namespace
 			{
 				continue;
 			}
-			const rules::CardDef* def = catalog.find(perm.card_id);
-			if (def == nullptr || def->type != rules::CardType::creature)
+			const rules::CardDef* base_def = catalog.find(perm.card_id);
+			if (base_def == nullptr)
+			{
+				continue;
+			}
+			const rules::CardType eff_type =
+				(perm.transformed && base_def->back_face.has_value()) ? base_def->back_face->type
+																	 : base_def->type;
+			if (eff_type != rules::CardType::creature)
 			{
 				continue;
 			}
@@ -1322,6 +1329,9 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 		if (!ps.graveyard.empty())
 			hash_string(h, ps.graveyard.back());
 		hash_u64(h, static_cast<std::uint64_t>(ps.exile.size()));
+		hash_u64(h, static_cast<std::uint64_t>(ps.adventure_exile.size()));
+		if (!ps.adventure_exile.empty())
+			hash_string(h, ps.adventure_exile.back());
 		hash_bool(h, ps.mulligan_kept);
 		hash_int(h, ps.bottom_cards_needed);
 		hash_int(h, ps.mulligans_taken);
@@ -1343,6 +1353,9 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 		hash_u64(h, static_cast<std::uint64_t>(perm.keyword_counters.bits));
 		hash_int(h, perm.stun_counters);
 		hash_int(h, perm.charge_counters);
+		hash_int(h, perm.loyalty_counters);
+		hash_bool(h, perm.loyalty_activated_this_turn);
+		hash_bool(h, perm.transformed);
 		hash_u64(h, static_cast<std::uint64_t>(perm.temp_keywords.bits));
 		hash_u64(h, static_cast<std::uint64_t>(perm.replacements.size()));
 		hash_int(h, perm.temp_power);
@@ -1354,6 +1367,12 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 	hash_u64(h, static_cast<std::uint64_t>(match.combat.attackers.size()));
 	for (const int id : match.combat.attackers)
 		hash_int(h, id);
+	hash_u64(h, static_cast<std::uint64_t>(match.combat.attacker_ally_targets.size()));
+	for (const auto& at : match.combat.attacker_ally_targets)
+	{
+		hash_int(h, at.attacker_id);
+		hash_int(h, at.ally_perm_id);
+	}
 	hash_u64(h, static_cast<std::uint64_t>(match.combat.blocks.size()));
 	for (const auto& b : match.combat.blocks)
 	{
@@ -2478,14 +2497,87 @@ void build_duel_view_cache(const DuelViewBuildInput& input, DuelViewCache& out)
 						out.player_support_rows);
 	build_support_cache(opp_seat, out.opp_support_ids, out.opp_support_count, out.opp_support_rows);
 
-	// Graveyard Flashback eligibility cache.
+	// Graveyard Flashback & Escape eligibility cache + Adventure exile projection.
+	out.adventure_exile_cards = p0.adventure_exile;
+	out.adventure_exile_count = p0.adventure_exile.size();
+	out.can_escape_from_gy = false;
 	out.player_gy_can_flashback.clear();
 	out.player_gy_can_flashback.reserve(p0.graveyard.size());
+	out.player_gy_can_escape.clear();
+	out.player_gy_can_escape.reserve(p0.graveyard.size());
 	for (std::size_t i = 0; i < p0.graveyard.size(); ++i)
 	{
 		out.player_gy_can_flashback.push_back(
 			!input.spectator_mode && rules::can_cast_flashback(match, catalog, human_seat, i));
+		const bool can_esc =
+			!input.spectator_mode && rules::can_cast_escape(match, catalog, human_seat, i);
+		out.player_gy_can_escape.push_back(can_esc);
+		if (can_esc)
+		{
+			out.can_escape_from_gy = true;
+		}
 	}
+
+	// Avatar-edge Loyalty Ally mini-chips (up to 2 per side).
+	auto build_ally_chips = [&](int controller, std::vector<DuelAllyChipItem>& dst)
+	{
+		dst.clear();
+		for (const rules::Permanent& perm : match.battlefield)
+		{
+			if (perm.controller != controller || dst.size() >= 2u)
+			{
+				continue;
+			}
+			const rules::CardDef def = rules::effective_card_def(perm, catalog);
+			if (def.type != rules::CardType::ally)
+			{
+				continue;
+			}
+			DuelAllyChipItem chip;
+			chip.perm_id = perm.instance_id;
+			chip.card_id = def.id;
+			chip.name = def.name;
+			chip.art_key = !def.art.empty() ? def.art : def.id;
+			chip.loyalty = perm.loyalty_counters;
+			chip.activated_this_turn = perm.loyalty_activated_this_turn;
+			chip.color = def.color;
+			if (!chip.color.has_value())
+			{
+				const rules::ManaColorList colors = rules::card_mana_colors(def);
+				if (!colors.empty())
+				{
+					chip.color = colors.front();
+				}
+			}
+			if (!input.spectator_mode && controller == human_seat && !perm.loyalty_activated_this_turn)
+			{
+				for (std::size_t ai = 0; ai < def.loyalty_abilities.size(); ++ai)
+				{
+					if (rules::can_activate_loyalty_ability(match, catalog, human_seat,
+															 perm.instance_id, ai))
+					{
+						chip.can_activate = true;
+						break;
+					}
+				}
+			}
+			chip.is_legal_target =
+				out.is_targeting &&
+				contains_target(out.legal_targets,
+								rules::Target{rules::TargetKind::permanent, perm.instance_id});
+			for (const rules::AttackerTarget& at : match.combat.attacker_ally_targets)
+			{
+				if (at.ally_perm_id == perm.instance_id)
+				{
+					chip.is_attack_target = true;
+					break;
+				}
+			}
+			dst.push_back(std::move(chip));
+		}
+	};
+	build_ally_chips(opp_seat, out.opp_allies);
+	build_ally_chips(human_seat, out.player_allies);
 
 	// Stack target detail cache.
 	out.stack_target_lines.clear();

@@ -134,6 +134,16 @@ DuelLayoutRects compute_duel_layout_rects(float view_height, float safe_top, flo
 	r.cycle_mid_btn = m(labrador::RectangleF(64.0f, bot_btn_y, 68.0f, 38.0f));
 	r.ctrl_btn = m(labrador::RectangleF(138.0f, bot_btn_y, 48.0f, 38.0f));
 	r.pass_btn = m(labrador::RectangleF(190.0f, primary_y, 92.0f, 44.0f));
+
+	// Avatar-edge Loyalty Ally mini-chips (24x24 touch targets, mirrored when left_handed).
+	// Placed cleanly inside opp_bar (bottom-right below utility row) and player_land_bar
+	// (right of land badges, left of floating_mana_area). Zero pixels drawn when 0 allies exist.
+	r.opp_ally_rects[0] = m(labrador::RectangleF(232.0f, r.opp_bar.y + 31.0f, 24.0f, 24.0f));
+	r.opp_ally_rects[1] = m(labrador::RectangleF(259.0f, r.opp_bar.y + 31.0f, 24.0f, 24.0f));
+	r.player_ally_rects[0] =
+		m(labrador::RectangleF(138.0f, r.player_land_bar.y + 5.0f, 24.0f, 24.0f));
+	r.player_ally_rects[1] =
+		m(labrador::RectangleF(165.0f, r.player_land_bar.y + 5.0f, 24.0f, 24.0f));
 	return r;
 }
 

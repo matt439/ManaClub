@@ -1,5 +1,6 @@
 #include "game/duel_feedback_observer.h"
 
+#include <algorithm>
 #include <string_view>
 
 namespace manaclub::game
@@ -81,9 +82,10 @@ void DuelFeedbackObserver::reset() noexcept
 	this->last_event_seq_ = 0u;
 	this->last_log_hashes_.clear();
 	this->log_trigger_flags_.clear();
+	this->known_ally_perm_ids_.clear();
 }
 
-void DuelFeedbackObserver::reset(const rules::MatchState& match)
+void DuelFeedbackObserver::reset(const rules::MatchState& match, const rules::CardCatalog* catalog)
 {
 	this->last_event_seq_ = current_match_event_cursor(match);
 	this->last_log_hashes_.clear();
@@ -93,18 +95,66 @@ void DuelFeedbackObserver::reset(const rules::MatchState& match)
 		this->last_log_hashes_.push_back(fnv1a_hash(entry));
 	}
 	this->log_trigger_flags_.assign(match.action_log.size(), 0u);
+	this->known_ally_perm_ids_.clear();
+	this->record_known_allies(match, catalog);
 }
 
-DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match)
+void DuelFeedbackObserver::record_known_allies(const rules::MatchState& match,
+											   const rules::CardCatalog* catalog)
+{
+	for (const rules::Permanent& perm : match.battlefield)
+	{
+		bool is_ally = (perm.loyalty_counters > 0 || perm.loyalty_activated_this_turn);
+		if (!is_ally && catalog != nullptr)
+		{
+			const rules::CardDef def = rules::effective_card_def(perm, *catalog);
+			is_ally = (def.type == rules::CardType::ally);
+		}
+		if (is_ally && std::find(this->known_ally_perm_ids_.begin(),
+								 this->known_ally_perm_ids_.end(),
+								 perm.instance_id) == this->known_ally_perm_ids_.end())
+		{
+			this->known_ally_perm_ids_.push_back(perm.instance_id);
+		}
+	}
+}
+
+bool DuelFeedbackObserver::is_known_ally(const rules::MatchState& match,
+										 const rules::CardCatalog* catalog,
+										 int perm_id) const noexcept
+{
+	if (perm_id <= 0)
+	{
+		return false;
+	}
+	if (const rules::Permanent* perm = rules::find_permanent(match, perm_id))
+	{
+		if (catalog != nullptr)
+		{
+			return rules::effective_card_def(*perm, *catalog).type == rules::CardType::ally;
+		}
+		if (perm->loyalty_counters > 0 || perm->loyalty_activated_this_turn)
+		{
+			return true;
+		}
+	}
+	return std::find(this->known_ally_perm_ids_.begin(), this->known_ally_perm_ids_.end(),
+					 perm_id) != this->known_ally_perm_ids_.end();
+}
+
+DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match,
+												  const rules::CardCatalog* catalog)
 {
 	DuelFeedbackSignals signals;
 
 	// Handle match restart or puzzle-undo rewinding next_event_seq behind our cursor.
 	if (match.next_event_seq <= this->last_event_seq_)
 	{
-		this->reset(match);
+		this->reset(match, catalog);
 		return signals;
 	}
+
+	this->record_known_allies(match, catalog);
 
 	auto bump_hitstop = [&signals](float sec) noexcept
 	{
@@ -210,14 +260,30 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			bump_hitstop(0.065f);
 			bump_haptic(ev.is_draw ? 50 : 80, ev.is_draw ? 0.55f : 0.95f);
 			break;
+		case rules::MatchEventKind::permanent_transformed:
+			signals.has_permanent_transformed = true;
+			signals.trigger_flip_sfx = true;
+			if (ev.perm_id > 0)
+			{
+				signals.transformed_perm_ids.push_back(ev.perm_id);
+			}
+			bump_hitstop(0.025f);
+			bump_haptic(30, 0.45f);
+			break;
+		case rules::MatchEventKind::counter_changed:
+			if (ev.perm_id > 0 && this->is_known_ally(match, catalog, ev.perm_id))
+			{
+				signals.has_ally_loyalty_changed = true;
+				signals.loyalty_changed_perm_ids.push_back(ev.perm_id);
+				bump_haptic(ev.delta < 0 ? 32 : 20, ev.delta < 0 ? 0.48f : 0.30f);
+			}
+			break;
 		case rules::MatchEventKind::turn_started:
 		case rules::MatchEventKind::phase_changed:
 		case rules::MatchEventKind::card_drawn:
 		case rules::MatchEventKind::stack_pushed:
 		case rules::MatchEventKind::combat_step_resolved:
-		case rules::MatchEventKind::counter_changed:
 		case rules::MatchEventKind::attachment_changed:
-		case rules::MatchEventKind::permanent_transformed:
 			break;
 		}
 

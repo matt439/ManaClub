@@ -414,6 +414,10 @@ enum class DuelModalKind : std::uint8_t
 	rules_help,
 	menu,
 	inspector,
+	cast_choice,
+	alt_cost_picker,
+	loyalty_picker,
+	adventure_exile,
 };
 
 enum class MenuConfirmAction : std::uint8_t
@@ -504,12 +508,111 @@ struct InspectorModalData
 	std::string attached_summary;
 	std::string wrapped_rules;
 	std::string wrapped_flavor;
+	bool show_back_face = false;
+};
+
+enum class CastChoiceKind : std::uint8_t
+{
+	kicker,
+	multi_face,
+};
+
+enum class CastChoiceAction : std::uint8_t
+{
+	none,
+	left,
+	right,
+	peek,
+	cursor_moved,
+	cancelled,
+};
+
+struct CastChoiceLayout
+{
+	labrador::RectangleF frame;
+	labrador::RectangleF title_rect;
+	labrador::RectangleF subtitle_rect;
+	labrador::RectangleF peek_btn;
+	labrador::RectangleF left_btn;
+	labrador::RectangleF right_btn;
+	labrador::RectangleF cancel_btn;
+
+	// Cursor mapping: 0=left, 1=right, 2=cancel, 3=peek.
+	labrador::RectangleF cursor_rect(int cursor) const noexcept;
+};
+
+struct CastChoiceModalData
+{
+	std::size_t hand_index = 0;
+	std::string card_id;
+	CastChoiceKind kind = CastChoiceKind::kicker;
+	std::string title;
+	std::string subtitle;
+	std::string left_label = "NORMAL";
+	std::string right_label = "KICKED";
+	std::string left_cost_label;
+	std::string right_cost_label;
+	bool left_enabled = true;
+	bool right_enabled = true;
+	int cursor = 0;
+};
+
+CastChoiceLayout compute_cast_choice_layout(float view_height, float safe_top = 0.0f,
+											float safe_bottom = 0.0f) noexcept;
+CastChoiceAction handle_cast_choice_tap(const CastChoiceLayout& layout, CastChoiceModalData& state,
+										const labrador::Vector2F& pos) noexcept;
+CastChoiceAction handle_cast_choice_nav(CastChoiceModalData& state,
+										const UiInputSnapshot& ui) noexcept;
+void draw_cast_choice_overlay(labrador::DrawList& list, const labrador::RenderResources& resources,
+							  labrador::FontHandle mono_font, labrador::FontHandle small_font,
+							  const PaletteColours& pal, const CastChoiceModalData& state,
+							  float view_height, float safe_top = 0.0f, float safe_bottom = 0.0f,
+							  float camera_scale = 1.0f, float pulse_time = 0.0f);
+
+enum class AltCostPickerKind : std::uint8_t
+{
+	convoke,
+	delve,
+	escape,
+};
+
+struct AltCostPickerModalData
+{
+	std::size_t source_index = 0;
+	std::string card_id;
+	AltCostPickerKind kind = AltCostPickerKind::convoke;
+	int required_count = 0;
+	int max_count = 0;
+	std::vector<int> candidate_ids;
+	std::vector<int> selected_ids;
+	PagedListModalState list{};
+};
+
+bool toggle_alt_cost_selection(AltCostPickerModalData& data, int candidate_id);
+bool alt_cost_selection_ready(const AltCostPickerModalData& data) noexcept;
+
+struct LoyaltyPickerModalData
+{
+	int perm_id = -1;
+	std::string card_id;
+	int current_loyalty = 0;
+	std::vector<std::size_t> indices;
+	std::vector<bool> enabled;
+	PagedListModalState list{};
+};
+
+struct AdventureExileModalData
+{
+	std::vector<std::size_t> exile_indices;
+	std::vector<bool> can_cast;
+	PagedListModalState list{};
 };
 
 using DuelModalPayload =
 	std::variant<StackPopupModalData, StackPickerModalData, AbilityPickerModalData,
 				 GraveyardModalData, SupportModalData, LogModalData, RulesHelpModalData,
-				 MenuModalData, InspectorModalData>;
+				 MenuModalData, InspectorModalData, CastChoiceModalData, AltCostPickerModalData,
+				 LoyaltyPickerModalData, AdventureExileModalData>;
 
 struct ChoicePromptCursors
 {
@@ -608,6 +711,10 @@ public:
 	MenuModalData& open_menu(MenuConfirmAction confirm = MenuConfirmAction::none,
 							 int confirm_cursor = 1);
 	InspectorModalData& open_inspector(InspectorModalData data);
+	CastChoiceModalData& open_cast_choice(CastChoiceModalData data);
+	AltCostPickerModalData& open_alt_cost_picker(AltCostPickerModalData data);
+	LoyaltyPickerModalData& open_loyalty_picker(LoyaltyPickerModalData data);
+	AdventureExileModalData& open_adventure_exile(AdventureExileModalData data);
 
 	void sync_choice_overlay(ChoiceOverlayKind kind) noexcept;
 	ChoiceOverlayKind active_choice_overlay() const noexcept

@@ -146,6 +146,10 @@ namespace
 				comp.has_creature = true;
 				comp.has_non_support = true;
 			}
+			else if (pdef->type == rules::CardType::ally)
+			{
+				comp.has_non_support = true;
+			}
 			else
 			{
 				comp.has_non_support = true;
@@ -2450,8 +2454,33 @@ std::optional<rules::Target> DuelTargetFlow::hit_test_legal_target(
 	const labrador::Vector2F& pos, const DuelLayoutRects& layout,
 	const std::vector<BoardSlotHit>& opp_slots, const std::vector<BoardSlotHit>& plr_slots,
 	const std::vector<rules::Target>& legal, int player, const rules::MatchState& match,
-	const rules::CardCatalog& catalog)
+	const rules::CardCatalog& catalog, std::span<const int> opp_ally_ids,
+	std::span<const int> plr_ally_ids)
 {
+	const std::size_t opp_ally_n = std::min<std::size_t>(opp_ally_ids.size(), 2u);
+	for (std::size_t i = 0; i < opp_ally_n; ++i)
+	{
+		if (contains(layout.opp_ally_rects[i], pos))
+		{
+			const rules::Target cand{rules::TargetKind::permanent, opp_ally_ids[i]};
+			if (contains_target(legal, cand))
+			{
+				return cand;
+			}
+		}
+	}
+	const std::size_t plr_ally_n = std::min<std::size_t>(plr_ally_ids.size(), 2u);
+	for (std::size_t i = 0; i < plr_ally_n; ++i)
+	{
+		if (contains(layout.player_ally_rects[i], pos))
+		{
+			const rules::Target cand{rules::TargetKind::permanent, plr_ally_ids[i]};
+			if (contains_target(legal, cand))
+			{
+				return cand;
+			}
+		}
+	}
 	if (const auto base = hit_test_legal_target(pos, layout, opp_slots, plr_slots, legal, player))
 	{
 		return base;
@@ -2491,6 +2520,60 @@ std::optional<rules::Target> DuelTargetFlow::hit_test_legal_target(
 		}
 	}
 	return std::nullopt;
+}
+
+std::optional<int> DuelTargetFlow::hit_test_opponent_ally(
+	const labrador::Vector2F& pos, const DuelLayoutRects& layout,
+	std::span<const int> opp_ally_ids) noexcept
+{
+	const std::size_t n = std::min<std::size_t>(opp_ally_ids.size(), 2u);
+	for (std::size_t i = 0; i < n; ++i)
+	{
+		if (contains(layout.opp_ally_rects[i], pos))
+		{
+			return opp_ally_ids[i];
+		}
+	}
+	return std::nullopt;
+}
+
+bool DuelTargetFlow::set_attacker_ally_target(const rules::MatchState& match,
+											  const rules::CardCatalog& catalog, int player,
+											  std::vector<rules::AttackerTarget>& targets,
+											  int attacker_id, int ally_perm_id)
+{
+	if (ally_perm_id <= 0)
+	{
+		targets.erase(std::remove_if(targets.begin(), targets.end(),
+									 [attacker_id](const rules::AttackerTarget& entry) noexcept
+									 { return entry.attacker_id == attacker_id; }),
+					  targets.end());
+		return true;
+	}
+	const rules::Permanent* ally = rules::find_permanent(match, ally_perm_id);
+	if (ally == nullptr || ally->controller != (1 - player))
+	{
+		return false;
+	}
+	if (rules::effective_card_def(*ally, catalog).type != rules::CardType::ally)
+	{
+		return false;
+	}
+	const rules::Permanent* atk = rules::find_permanent(match, attacker_id);
+	if (atk == nullptr || atk->controller != player)
+	{
+		return false;
+	}
+	for (rules::AttackerTarget& entry : targets)
+	{
+		if (entry.attacker_id == attacker_id)
+		{
+			entry.ally_perm_id = ally_perm_id;
+			return true;
+		}
+	}
+	targets.push_back(rules::AttackerTarget{attacker_id, ally_perm_id});
+	return true;
 }
 
 TargetFlowResult DuelTargetFlow::commit_pending_cast(rules::MatchState& match,

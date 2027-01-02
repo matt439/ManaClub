@@ -92,7 +92,8 @@ flowchart TD
   rejection, multi-root `discover_staged_packs()` with UTF-8-safe non-ASCII
   path handling and quarantine, persisted `active_pack.json`, **Save schema v9**
   (`v1–v8 -> v9` migration + `.bak` recovery), and **Resume schema v4**
-  (additive `v2/v3 -> v4` migration persisting `cup_modifiers`,
+  (additive `v2/v3 -> v4` migration persisting `duel_context.is_title_defense`
+  [optional, default `false`, campaign only], `cup_modifiers`,
   `combat.prevent_combat_damage`, `Permanent` v4.0 counters/`replacements`,
   `MatchRulesConfig::{modifiers, overrides, goldfish_mode}`, and
   `TournamentBracket` v4 fields; breaking `v1` safely discarded). Loads
@@ -415,7 +416,11 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `trader_last_swap_seed`.
 - **Resume schema v4 (`game/resume_io*.cpp`, `resume_<pack_id>.json`):**
   additive `v2/v3 -> v4` migration (breaking `v1` discarded safely) persisting
-  uncommitted `pending_attackers` / `pending_blocks`, `cup_modifiers`
+  optional `duel_context.is_title_defense` (omitted when `false`; valid only
+  when `kind == campaign`), compact JSON serialization with `command_log`
+  trimming (latest `512` entries / `256 KiB` write budget; cleared on save if
+  `> 4096` entries or snapshot `> 1 MiB`), uncommitted `pending_attackers` /
+  `pending_blocks`, `cup_modifiers`
   (preserving legacy `cup_modifier`), `combat.prevent_combat_damage`,
   `Permanent` v4.0 counters/`replacements`, `MatchRulesConfig::{modifiers,
   overrides, goldfish_mode}` (with `StaticBuffDef`/`TriggerDef`/`EmblemDef`),
@@ -446,7 +451,10 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   (`tabindex="-1"` fallback, `<main aria-hidden="true">` while open,
   `aria-describedby="mc-modal-hint"`), inline SVG portrait boot splash with
   `role="progressbar"` and "Offline Ready" badge, session-dismissible mobile
-  landscape `#mc-rotate-overlay`, `visualViewport` modal height clamping, iOS
+  landscape `#mc-rotate-overlay` (toggled via `.mc-rotate-active`),
+  `#mc-transfer-toast` reparented above `#mc-modal-backdrop`,
+  `#mc-storage-banner.error` with assertive ARIA announcement on
+  `FS.syncfs(false)` failure, `visualViewport` modal height clamping, iOS
   edge-swipe/gesture guards, `visibilitychange`/`pagehide`/`freeze` audio pause
   and IDBFS flush, atomic precaching, and asynchronous lazy-BGM warming.
 - **Demo asset pipeline (`tools/demo_assets/`):** modular Python package

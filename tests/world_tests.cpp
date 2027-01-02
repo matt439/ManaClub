@@ -6231,3 +6231,685 @@ TEST_CASE("Wave 2C sanitize_save clamps and filters v9 progression fields")
 	CHECK(dirty.completed_lesson_ids == std::vector<std::string>{ "lesson_basics_combat" });
 	CHECK(dirty.unlocked_secret_npc_ids == std::vector<std::string>{ pack.clubs[0].npcs[0].id });
 }
+
+TEST_CASE("W6A ModifierFlags bounties and post-duel progression (F0153, F0181)")
+{
+	SUBCASE("effective_modifiers merges legacy modifier and ModifierFlags")
+	{
+		world::BountyMatchReport report;
+		report.modifier = rules::DuelModifier::pauper;
+		report.modifiers.add(rules::ModifierFlag::peasant);
+		const rules::ModifierFlags eff_report = report.effective_modifiers();
+		CHECK(eff_report.has(rules::ModifierFlag::pauper));
+		CHECK(eff_report.has(rules::ModifierFlag::peasant));
+		CHECK(eff_report.count() == 2);
+
+		world::DuelTelemetry tel;
+		tel.modifier = rules::DuelModifier::turbo_mana;
+		tel.modifiers.add(rules::ModifierFlag::tribal);
+		const rules::ModifierFlags eff_tel = tel.effective_modifiers();
+		CHECK(eff_tel.has(rules::ModifierFlag::turbo_mana));
+		CHECK(eff_tel.has(rules::ModifierFlag::tribal));
+		CHECK(eff_tel.count() == 2);
+	}
+
+	SUBCASE("evaluate_bounties_after_duel credits stacked and peasant/tribal ModifierFlags")
+	{
+		world::ProgressionPredicate turbo_pred;
+		turbo_pred.metric = world::PredicateMetric::win_with_modifier;
+		turbo_pred.min_value = 1;
+		turbo_pred.modifier = rules::DuelModifier::turbo_mana;
+
+		auto make_slots = [&]() -> std::vector<world::ActiveBounty>
+		{
+			world::ActiveBounty b_any;
+			b_any.id = "b_any";
+			b_any.kind = world::BountyKind::win_with_modifier;
+			b_any.label = "Win 1 modifier duel";
+			b_any.target_value = 1;
+			b_any.reward_currency = 55;
+
+			world::ActiveBounty b_turbo;
+			b_turbo.id = "b_turbo";
+			b_turbo.kind = world::BountyKind::win_with_modifier;
+			b_turbo.label = "Turbo win";
+			b_turbo.target_value = 1;
+			b_turbo.reward_currency = 75;
+			b_turbo.template_id = "tpl_turbo";
+			b_turbo.predicate = turbo_pred;
+
+			world::ActiveBounty b_other;
+			b_other.id = "b_other";
+			b_other.kind = world::BountyKind::win_duels;
+			b_other.label = "Win 2 duels";
+			b_other.target_value = 2;
+			b_other.reward_currency = 60;
+
+			return { b_any, b_turbo, b_other };
+		};
+
+		// Loss or empty modifiers must not advance modifier bounties.
+		{
+			auto active = make_slots();
+			std::uint64_t seed = 101ULL;
+			bool reroll = false;
+			world::BountyMatchReport loss_rep;
+			loss_rep.won = false;
+			loss_rep.modifier = rules::DuelModifier::none;
+			loss_rep.modifiers.add(rules::ModifierFlag::turbo_mana);
+			loss_rep.modifiers.add(rules::ModifierFlag::fast_start);
+			const auto res_loss = world::evaluate_bounties_after_duel(active, seed, reroll, loss_rep);
+			CHECK(res_loss.completed_count == 0);
+			CHECK(active[0].progress == 0);
+			CHECK(active[1].progress == 0);
+
+			world::BountyMatchReport plain_win;
+			plain_win.won = true;
+			const auto res_plain = world::evaluate_bounties_after_duel(active, seed, reroll, plain_win);
+			CHECK(res_plain.completed_count == 0);
+			CHECK(active[0].progress == 0);
+			CHECK(active[1].progress == 0);
+		}
+
+		// Stacked flags with legacy modifier == none advance both built-in and specific predicate bounties.
+		{
+			auto active = make_slots();
+			std::uint64_t seed = 202ULL;
+			bool reroll = false;
+			world::BountyMatchReport stacked;
+			stacked.won = true;
+			stacked.modifier = rules::DuelModifier::none;
+			stacked.modifiers.add(rules::ModifierFlag::turbo_mana);
+			stacked.modifiers.add(rules::ModifierFlag::fast_start);
+			const auto res = world::evaluate_bounties_after_duel(active, seed, reroll, stacked);
+			CHECK(res.completed_count == 2);
+			CHECK(active[0].completed);
+			CHECK(active[1].completed);
+			CHECK_FALSE(active[2].completed);
+		}
+
+		// Single v4.0-only flags (peasant / tribal) with legacy modifier == none satisfy win_with_modifier.
+		for (const rules::ModifierFlag flag : { rules::ModifierFlag::peasant, rules::ModifierFlag::tribal })
+		{
+			auto active = make_slots();
+			std::uint64_t seed = 303ULL;
+			bool reroll = false;
+			world::BountyMatchReport rep;
+			rep.won = true;
+			rep.modifier = rules::DuelModifier::none;
+			rep.modifiers.add(flag);
+			const auto res = world::evaluate_bounties_after_duel(active, seed, reroll, rep);
+			CHECK(res.completed_count == 1);
+			CHECK(active[0].completed);
+			CHECK_FALSE(active[1].completed);
+		}
+	}
+
+	SUBCASE("apply_post_duel_progression preserves stacked and v4.0-only ModifierFlags")
+	{
+		world::PackData pack = make_v4_test_pack();
+
+		world::QuestDef q_turbo;
+		q_turbo.id = "q_turbo";
+		q_turbo.title = "Turbo Win";
+		q_turbo.club_id = "club_1";
+		q_turbo.objective.metric = world::PredicateMetric::win_with_modifier;
+		q_turbo.objective.min_value = 1;
+		q_turbo.objective.modifier = rules::DuelModifier::turbo_mana;
+		q_turbo.reward_currency = 30;
+		pack.quests.push_back(q_turbo);
+
+		world::QuestDef q_club_mod;
+		q_club_mod.id = "q_club_mod";
+		q_club_mod.title = "Club Turbo";
+		q_club_mod.club_id = "club_1";
+		q_club_mod.objective.metric = world::PredicateMetric::defeat_club_with_modifier;
+		q_club_mod.objective.min_value = 1;
+		q_club_mod.objective.club_id = "club_1";
+		q_club_mod.objective.modifier = rules::DuelModifier::turbo_mana;
+		q_club_mod.reward_currency = 40;
+		pack.quests.push_back(q_club_mod);
+
+		world::AchievementDef a_turbo;
+		a_turbo.id = "a_turbo";
+		a_turbo.name = "Turbo Tactician";
+		a_turbo.reward_currency = 25;
+		world::ProgressionPredicate a_turbo_pred;
+		a_turbo_pred.metric = world::PredicateMetric::win_with_modifier;
+		a_turbo_pred.min_value = 1;
+		a_turbo_pred.modifier = rules::DuelModifier::turbo_mana;
+		a_turbo.predicate = a_turbo_pred;
+		pack.pack_achievements.push_back(a_turbo);
+
+		world::AchievementDef a_any;
+		a_any.id = "a_any_mod";
+		a_any.name = "Rule Breaker";
+		a_any.reward_currency = 20;
+		world::ProgressionPredicate a_any_pred;
+		a_any_pred.metric = world::PredicateMetric::win_with_modifier;
+		a_any_pred.min_value = 1;
+		a_any.predicate = a_any_pred;
+		pack.pack_achievements.push_back(a_any);
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.earned_badge_club_ids.push_back("club_1");
+		save.active_bounties.clear();
+		world::ActiveBounty b_mod;
+		b_mod.id = "b_mod";
+		b_mod.kind = world::BountyKind::win_with_modifier;
+		b_mod.target_value = 1;
+		b_mod.reward_currency = 55;
+		save.active_bounties.push_back(b_mod);
+
+		world::BountyMatchReport stacked_rep;
+		stacked_rep.won = true;
+		stacked_rep.club_id = "club_1";
+		stacked_rep.modifier = rules::DuelModifier::none;
+		stacked_rep.modifiers.add(rules::ModifierFlag::turbo_mana);
+		stacked_rep.modifiers.add(rules::ModifierFlag::fast_start);
+
+		const auto prog = world::apply_post_duel_progression(save, pack, stacked_rep, true);
+		CHECK(prog.bounties.completed_count >= 1);
+		CHECK(save.active_bounties[0].completed);
+		CHECK(std::find(prog.quests.newly_completed_ids.begin(), prog.quests.newly_completed_ids.end(), "q_turbo") !=
+			prog.quests.newly_completed_ids.end());
+		CHECK(std::find(prog.quests.newly_completed_ids.begin(), prog.quests.newly_completed_ids.end(), "q_club_mod") !=
+			prog.quests.newly_completed_ids.end());
+		CHECK(std::find(prog.achievements.newly_unlocked_ids.begin(), prog.achievements.newly_unlocked_ids.end(), "a_turbo") !=
+			prog.achievements.newly_unlocked_ids.end());
+		CHECK(std::find(prog.achievements.newly_unlocked_ids.begin(), prog.achievements.newly_unlocked_ids.end(), "a_any_mod") !=
+			prog.achievements.newly_unlocked_ids.end());
+
+		// Tribal-only flag (no legacy DuelModifier) satisfies any-modifier achievement/bounty.
+		world::CampaignSave tribal_save = world::make_default_save(pack);
+		tribal_save.active_bounties.clear();
+		tribal_save.active_bounties.push_back(b_mod);
+
+		world::BountyMatchReport tribal_rep;
+		tribal_rep.won = true;
+		tribal_rep.modifier = rules::DuelModifier::none;
+		tribal_rep.modifiers.add(rules::ModifierFlag::tribal);
+
+		const auto tribal_prog = world::apply_post_duel_progression(tribal_save, pack, tribal_rep, true);
+		CHECK(tribal_save.active_bounties[0].completed);
+		CHECK(std::find(tribal_prog.achievements.newly_unlocked_ids.begin(), tribal_prog.achievements.newly_unlocked_ids.end(), "a_any_mod") !=
+			tribal_prog.achievements.newly_unlocked_ids.end());
+		CHECK(std::find(tribal_prog.achievements.newly_unlocked_ids.begin(), tribal_prog.achievements.newly_unlocked_ids.end(), "a_turbo") ==
+			tribal_prog.achievements.newly_unlocked_ids.end());
+	}
+}
+
+TEST_CASE("W6A already-solved puzzle bounty filter and replay isolation (F0154)")
+{
+	// Note: DuelState's already-solved replay filter lives in game/states/duel_state.cpp
+	// (outside ManaClubWorld); verify world-layer solve_puzzle matching and history isolation.
+	auto make_puzzle_slots = []() -> std::vector<world::ActiveBounty>
+	{
+		world::ActiveBounty builtin;
+		builtin.id = "b_pz_any";
+		builtin.kind = world::BountyKind::solve_puzzle;
+		builtin.label = "Solve 1 puzzle";
+		builtin.target_value = 1;
+		builtin.reward_currency = 50;
+
+		world::ProgressionPredicate p_target;
+		p_target.metric = world::PredicateMetric::solve_puzzle;
+		p_target.min_value = 1;
+		p_target.puzzle_id = "pz_target";
+
+		world::ActiveBounty target;
+		target.id = "b_pz_target";
+		target.kind = world::BountyKind::solve_puzzle;
+		target.label = "Solve target puzzle";
+		target.target_value = 1;
+		target.reward_currency = 60;
+		target.template_id = "tpl_pz_target";
+		target.predicate = p_target;
+
+		world::ProgressionPredicate p_other;
+		p_other.metric = world::PredicateMetric::solve_puzzle;
+		p_other.min_value = 1;
+		p_other.puzzle_id = "pz_other";
+
+		world::ActiveBounty other;
+		other.id = "b_pz_other";
+		other.kind = world::BountyKind::solve_puzzle;
+		other.label = "Solve other puzzle";
+		other.target_value = 1;
+		other.reward_currency = 60;
+		other.template_id = "tpl_pz_other";
+		other.predicate = p_other;
+
+		return { builtin, target, other };
+	};
+
+	// Non-puzzle wins must not auto-complete from solved_puzzle_ids history.
+	{
+		auto active = make_puzzle_slots();
+		std::uint64_t seed = 404ULL;
+		bool reroll = false;
+		world::BountyMatchReport non_puzzle;
+		non_puzzle.won = true;
+		non_puzzle.is_puzzle = false;
+		non_puzzle.puzzle_id = "pz_target";
+		non_puzzle.solved_puzzle_ids = { "pz_target", "pz_other" };
+		const auto res = world::evaluate_bounties_after_duel(active, seed, reroll, non_puzzle);
+		CHECK(res.completed_count == 0);
+		CHECK(active[0].progress == 0);
+		CHECK(active[1].progress == 0);
+		CHECK(active[2].progress == 0);
+	}
+
+	// Lost puzzle replay must not progress any solve_puzzle bounty.
+	{
+		auto active = make_puzzle_slots();
+		std::uint64_t seed = 505ULL;
+		bool reroll = false;
+		world::BountyMatchReport loss;
+		loss.won = false;
+		loss.is_puzzle = true;
+		loss.puzzle_id = "pz_target";
+		loss.solved_puzzle_ids = { "pz_target" };
+		const auto res = world::evaluate_bounties_after_duel(active, seed, reroll, loss);
+		CHECK(res.completed_count == 0);
+		CHECK(active[0].progress == 0);
+		CHECK(active[1].progress == 0);
+		CHECK(active[2].progress == 0);
+	}
+
+	// Won replay of an already-solved puzzle completes only built-in and matching puzzle_id slots.
+	{
+		auto active = make_puzzle_slots();
+		std::uint64_t seed = 606ULL;
+		bool reroll = false;
+		world::BountyMatchReport replay;
+		replay.won = true;
+		replay.is_puzzle = true;
+		replay.puzzle_id = "pz_target";
+		replay.solved_puzzle_ids = { "pz_target" };
+		const auto res = world::evaluate_bounties_after_duel(active, seed, reroll, replay);
+		CHECK(res.completed_count == 2);
+		CHECK(active[0].completed);
+		CHECK(active[1].completed);
+		CHECK_FALSE(active[2].completed);
+		CHECK(active[2].progress == 0);
+	}
+
+	// Empty puzzle_id predicate acts as a wildcard matching any won puzzle replay.
+	{
+		world::ProgressionPredicate p_wild;
+		p_wild.metric = world::PredicateMetric::solve_puzzle;
+		p_wild.min_value = 1;
+		world::ActiveBounty wild;
+		wild.id = "b_pz_wild";
+		wild.kind = world::BountyKind::solve_puzzle;
+		wild.target_value = 1;
+		wild.reward_currency = 45;
+		wild.template_id = "tpl_pz_wild";
+		wild.predicate = p_wild;
+
+		world::ActiveBounty other = make_puzzle_slots()[2];
+		world::ActiveBounty filler;
+		filler.id = "b_pz_filler";
+		filler.kind = world::BountyKind::win_duels;
+		filler.label = "Win 3 duels";
+		filler.target_value = 3;
+		filler.reward_currency = 85;
+		std::vector<world::ActiveBounty> active = { wild, other, filler };
+		std::uint64_t seed = 707ULL;
+		bool reroll = false;
+		world::BountyMatchReport replay;
+		replay.won = true;
+		replay.is_puzzle = true;
+		replay.puzzle_id = "pz_unrelated";
+		replay.solved_puzzle_ids = { "pz_unrelated" };
+		const auto res = world::evaluate_bounties_after_duel(active, seed, reroll, replay);
+		CHECK(res.completed_count == 1);
+		CHECK(active[0].completed);
+		CHECK_FALSE(active[1].completed);
+		CHECK_FALSE(active[2].completed);
+	}
+}
+
+TEST_CASE("W6A optional secret or quest-gated leaders do not block club or NG+ badges (F0142)")
+{
+	SUBCASE("unlock_condition-gated leader does not block regular or NG+ badge")
+	{
+		world::PackData pack = make_progression_pack();
+		world::NpcDef secret_leader = make_npc(
+			"c1_secret_l", "Vesper", "Secret Leader", "starter_w", "Hidden!", 150, world::NpcRole::leader);
+		secret_leader.unlock_condition = world::NpcUnlockCondition{ 1, true, 0, 0, 0, true };
+		pack.clubs[0].npcs.push_back(secret_leader);
+		CHECK_NOTHROW(world::validate_pack(pack));
+
+		world::CampaignSave save = world::make_default_save(pack);
+		(void)world::apply_duel_result(save, pack, "club_1", "c1_m1", 1);
+		(void)world::apply_duel_result(save, pack, "club_1", "c1_m2", 1);
+		CHECK(world::is_npc_unlocked(save, pack, "club_1", "c1_l1"));
+		CHECK_FALSE(world::is_npc_unlocked(save, pack, "club_1", "c1_secret_l"));
+
+		// Defeating the regular leader earns the club badge even though secret_leader is undefeated.
+		const auto leader_win = world::apply_duel_result(save, pack, "club_1", "c1_l1", 1);
+		CHECK(world::has_club_badge(save, "club_1"));
+		REQUIRE(leader_win.new_badge_name.has_value());
+		CHECK(*leader_win.new_badge_name == "First Crest");
+
+		// In Master League, defeating the optional secret leader does not grant the NG+ badge;
+		// defeating the regular leader does.
+		save.champion_defeated = true;
+		save.master_league_tier = 1;
+		CHECK(world::is_npc_unlocked(save, pack, "club_1", "c1_secret_l"));
+		(void)world::apply_duel_result(save, pack, "club_1", "c1_secret_l", 1);
+		CHECK_FALSE(world::has_ng_plus_badge(save, "club_1"));
+
+		(void)world::apply_duel_result(save, pack, "club_1", "c1_l1", 1);
+		CHECK(world::has_ng_plus_badge(save, "club_1"));
+	}
+
+	SUBCASE("quest-gated sole leader does not block regular or NG+ badge")
+	{
+		world::PackData pack = make_progression_pack();
+		world::ClubDef club;
+		club.id = "club_q";
+		club.name = "Secret Hall";
+		club.badge_name = "Echo Crest";
+		club.required_badges = 0;
+		club.npcs.push_back(make_npc("cq_m1", "Dax", "Member", "starter_w", "Ready!", 40, world::NpcRole::member));
+		club.npcs.push_back(make_npc("cq_secret_l", "Nyx", "Secret Leader", "starter_w", "Found me!", 120, world::NpcRole::leader));
+		pack.clubs.push_back(club);
+
+		world::QuestDef unlock_q;
+		unlock_q.id = "q_unlock_nyx";
+		unlock_q.title = "Find Nyx";
+		unlock_q.club_id = "club_q";
+		unlock_q.objective.metric = world::PredicateMetric::wins;
+		unlock_q.objective.min_value = 1;
+		unlock_q.unlocks_npc_id = "cq_secret_l";
+		pack.quests.push_back(unlock_q);
+		CHECK_NOTHROW(world::validate_pack(pack));
+
+		world::CampaignSave save = world::make_default_save(pack);
+		save.completed_quest_ids.push_back("q_unlock_nyx");
+		save.master_league_tier = 1;
+
+		// Defeating only the quest-gated leader awards neither the regular nor the NG+ badge.
+		(void)world::apply_duel_result(save, pack, "club_q", "cq_secret_l", 1);
+		CHECK_FALSE(world::has_club_badge(save, "club_q"));
+		CHECK_FALSE(world::has_ng_plus_badge(save, "club_q"));
+
+		// Defeating the sole regular member earns both badges.
+		(void)world::apply_duel_result(save, pack, "club_q", "cq_m1", 1);
+		CHECK(world::has_club_badge(save, "club_q"));
+		CHECK(world::has_ng_plus_badge(save, "club_q"));
+	}
+}
+
+TEST_CASE("W6A single-card shop deals enforce liquidation EV floor and 64-bit discount math (F0236)")
+{
+	world::PackData pack = make_progression_pack();
+	pack.boosters.clear();
+	for (auto& club : pack.clubs)
+	{
+		for (auto& npc : club.npcs)
+		{
+			npc.reward_booster_id.clear();
+		}
+	}
+	// Best shard->coin EV rate is common: 8 / (20 - 5) = 8/15.
+	// Liquidation EVs: common = 8 + ceil(5*8/15) = 11,
+	// uncommon = 20 + ceil(15*8/15) = 28, rare = 40 + ceil(40*8/15) = 62.
+	pack.duplicate_refund = { 8, 20, 40 };
+	pack.crafting_shards = { 5, 15, 40, 20, 60, 160 };
+	pack.singles_pricing = { 40, 100, 220 };
+	pack.shop_deals.deal_count = 3;
+	pack.shop_deals.discount_percent = 85;
+
+	world::CampaignSave save = world::make_default_save(pack);
+
+	SUBCASE("high discount is floored at liquidation EV + 1 with recomputed discount_percent")
+	{
+		const auto deals = world::current_shop_deals(save, pack);
+		REQUIRE(deals.size() == 2); // u_u and wr_r (rare_or_unc pool)
+		for (const world::ShopDeal& deal : deals)
+		{
+			CHECK(deal.kind == world::ShopDealKind::single_card);
+			if (deal.item_id == "u_u")
+			{
+				CHECK(deal.base_price == 100);
+				CHECK(deal.sale_price == 29); // EV 28 + 1
+				CHECK(deal.discount_percent == 71);
+			}
+			else if (deal.item_id == "wr_r")
+			{
+				CHECK(deal.base_price == 220);
+				CHECK(deal.sale_price == 63); // EV 62 + 1
+				CHECK(deal.discount_percent == 71);
+			}
+			else
+			{
+				FAIL("Unexpected single_card deal item_id: " << deal.item_id);
+			}
+		}
+	}
+
+	SUBCASE("cards priced at or below liquidation EV are excluded from deals")
+	{
+		for (rules::CardDef& card : pack.cards)
+		{
+			if (card.id == "u_u")
+			{
+				card.single_price = 28; // == EV
+			}
+			else if (card.id == "wr_r")
+			{
+				card.single_price = 60; // < EV (62)
+			}
+		}
+
+		// Falls back to commons (all priced 40 > EV 11), floored at 12 (70% off).
+		const auto common_deals = world::current_shop_deals(save, pack);
+		REQUIRE(common_deals.size() == 3);
+		for (const world::ShopDeal& deal : common_deals)
+		{
+			CHECK(deal.item_id != "u_u");
+			CHECK(deal.item_id != "wr_r");
+			CHECK(deal.base_price == 40);
+			CHECK(deal.sale_price == 12);
+			CHECK(deal.discount_percent == 70);
+		}
+
+		// Once commons also sit at EV, no single-card deals remain.
+		pack.singles_pricing.common = 11;
+		CHECK(world::current_shop_deals(save, pack).empty());
+	}
+
+	SUBCASE("apply_discount avoids 32-bit signed overflow on large base prices")
+	{
+		for (rules::CardDef& card : pack.cards)
+		{
+			if (card.id == "u_u")
+			{
+				card.single_price = 28; // excluded
+			}
+		}
+		pack.singles_pricing.rare = 50000000;
+		pack.shop_deals.discount_percent = 25;
+		const auto deals = world::current_shop_deals(save, pack);
+		REQUIRE(deals.size() == 1);
+		CHECK(deals[0].item_id == "wr_r");
+		CHECK(deals[0].base_price == 50000000);
+		CHECK(deals[0].sale_price == 37500000);
+		CHECK(deals[0].discount_percent == 25);
+	}
+}
+
+TEST_CASE("W6A out-of-order boosters select highest (required_badges, price) for rewards (F0768)")
+{
+	world::PackData pack = make_v4_test_pack();
+	for (int i = 2; i <= 5; ++i)
+	{
+		world::ClubDef extra;
+		extra.id = "extra_club_" + std::to_string(i);
+		extra.name = "Extra Club " + std::to_string(i);
+		extra.badge_name = "Crest " + std::to_string(i);
+		extra.required_badges = 0;
+		extra.npcs.push_back(make_npc(
+			"ex_m_" + std::to_string(i), "Member", "Duelist", "starter_w", "Hi!", 20));
+		pack.clubs.push_back(extra);
+	}
+
+	auto make_booster = [](std::string id, int badges, int price) -> world::BoosterDef
+	{
+		world::BoosterDef b;
+		b.id = std::move(id);
+		b.name = b.id;
+		b.required_badges = badges;
+		b.price = price;
+		b.slots = { { rules::CardRarity::common, 1, {} } };
+		return b;
+	};
+
+	// Deliberately out of order with a lower-tier booster last.
+	pack.boosters = {
+		make_booster("citadel_b", 5, 200),
+		make_booster("bastion_b", 4, 180),
+		make_booster("mid_cheap", 2, 120),
+		make_booster("mid_pricy", 2, 150),
+		make_booster("ember_pack", 0, 100),
+		make_booster("tide_pack", 2, 130),
+	};
+	CHECK_NOTHROW(world::validate_pack(pack));
+
+	const auto make_save_with_badges = [&](int badges) -> world::CampaignSave
+	{
+		world::CampaignSave s = world::make_default_save(pack);
+		s.champion_defeated = true;
+		s.master_league_tier = 1;
+		s.earned_badge_club_ids.clear();
+		s.pending_bonus_boosters.clear();
+		const std::vector<std::string> regular_ids = {
+			"club_1", "extra_club_2", "extra_club_3", "extra_club_4", "extra_club_5"
+		};
+		for (int i = 0; i < badges; ++i)
+		{
+			s.earned_badge_club_ids.push_back(regular_ids[static_cast<std::size_t>(i)]);
+		}
+		return s;
+	};
+
+	struct BadgeExpectation
+	{
+		int badges;
+		const char* expected_booster_id;
+	};
+	constexpr std::array<BadgeExpectation, 3> cases = { {
+		{ 2, "mid_pricy" },
+		{ 4, "bastion_b" },
+		{ 5, "citadel_b" },
+	} };
+
+	for (const BadgeExpectation& tc : cases)
+	{
+		// Title Defense challenger reward picker.
+		{
+			const world::CampaignSave s = make_save_with_badges(tc.badges);
+			const world::TitleDefenseChallenger chal = world::current_title_defense_challenger(s, pack);
+			CHECK(chal.reward_booster_id == tc.expected_booster_id);
+		}
+
+		// Limited 3-0 prize booster picker.
+		{
+			world::CampaignSave s = make_save_with_badges(tc.badges);
+			world::LimitedRunState run = world::start_sealed_run(pack, 900ULL + static_cast<std::uint64_t>(tc.badges), false);
+			REQUIRE(world::confirm_limited_deck(run, pack, world::auto_build_limited_deck(run, pack)));
+			world::LimitedRoundSummary last;
+			for (int r = 0; r < 3; ++r)
+			{
+				last = world::apply_limited_round_result(s, pack, run, 1);
+			}
+			CHECK(last.run_won_now);
+			REQUIRE(last.bonus_booster_id.has_value());
+			CHECK(*last.bonus_booster_id == tc.expected_booster_id);
+		}
+
+		// Tournament champion prize booster picker.
+		{
+			world::CampaignSave s = make_save_with_badges(tc.badges);
+			world::TournamentBracket ko = world::generate_knockout_cup(pack, 1000ULL + static_cast<std::uint64_t>(tc.badges));
+			world::TournamentRoundSummary last;
+			for (int r = 0; r < 3; ++r)
+			{
+				last = world::apply_tournament_round_result(s, pack, ko, 1);
+			}
+			CHECK(last.tournament_won_now);
+			REQUIRE(last.bonus_booster_id.has_value());
+			CHECK(*last.bonus_booster_id == tc.expected_booster_id);
+		}
+	}
+}
+
+TEST_CASE("W6A default PackData economy has no Keeper Limited arbitrage and passes lint_pack strictly (F0206)")
+{
+	const world::PackData defaults;
+	CHECK(defaults.duplicate_refund.common == 2);
+	CHECK(defaults.duplicate_refund.uncommon == 4);
+	CHECK(defaults.duplicate_refund.rare == 8);
+	CHECK(defaults.crafting_shards.refund_common == 1);
+	CHECK(defaults.crafting_shards.refund_uncommon == 3);
+	CHECK(defaults.crafting_shards.refund_rare == 8);
+	CHECK(defaults.crafting_shards.cost_common == 24);
+	CHECK(defaults.crafting_shards.cost_uncommon == 64);
+	CHECK(defaults.crafting_shards.cost_rare == 160);
+	CHECK(defaults.limited_entry_fees.keeper_draft_fee == 200);
+	CHECK(defaults.limited_entry_fees.keeper_sealed_fee == 250);
+
+	// Standard Keeper Draft (3x10 = 18C/9U/3R): 96 dup + ceil(69 * 2 / 23) = 102 EV < 200 fee.
+	world::BoosterDef std_draft;
+	std_draft.slots = {
+		{ rules::CardRarity::common, 18, {} },
+		{ rules::CardRarity::uncommon, 9, {} },
+		{ rules::CardRarity::rare, 3, {} },
+	};
+	const std::int64_t draft_ev = world::booster_max_total_coin_ev(defaults, std_draft);
+	CHECK(draft_ev == 102);
+	CHECK(draft_ev < defaults.limited_entry_fees.keeper_draft_fee);
+
+	// Standard Keeper Sealed (3x12 = 24C/9U/3R): 108 dup + ceil(75 * 2 / 23) = 115 EV < 250 fee.
+	world::BoosterDef std_sealed;
+	std_sealed.slots = {
+		{ rules::CardRarity::common, 24, {} },
+		{ rules::CardRarity::uncommon, 9, {} },
+		{ rules::CardRarity::rare, 3, {} },
+	};
+	const std::int64_t sealed_ev = world::booster_max_total_coin_ev(defaults, std_sealed);
+	CHECK(sealed_ev == 115);
+	CHECK(sealed_ev < defaults.limited_entry_fees.keeper_sealed_fee);
+
+	// A minimal valid pack relying on default PackData economy configs produces zero lint warnings/errors.
+	const world::PackData clean_pack = make_valid_pack();
+	CHECK(world::lint_pack(clean_pack).empty());
+
+	// High legacy refund defaults under the same Keeper entry fees still emit lint warnings.
+	world::PackData arbitrage_pack = make_valid_pack();
+	arbitrage_pack.duplicate_refund = { 8, 20, 40 };
+	arbitrage_pack.crafting_shards = { 5, 15, 40, 20, 60, 160 };
+	const auto diags = world::lint_pack(arbitrage_pack);
+	bool warned_draft = false;
+	bool warned_sealed = false;
+	for (const world::PackDiagnostic& d : diags)
+	{
+		if (d.severity == world::PackDiagnosticSeverity::warning)
+		{
+			if (d.field == "limited_entry_fees.keeper_draft_fee")
+			{
+				warned_draft = true;
+			}
+			else if (d.field == "limited_entry_fees.keeper_sealed_fee")
+			{
+				warned_sealed = true;
+			}
+		}
+	}
+	CHECK(warned_draft);
+	CHECK(warned_sealed);
+}

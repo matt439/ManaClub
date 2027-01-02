@@ -8127,3 +8127,681 @@ TEST_CASE("apply_puzzle_turn_limit enforces lethal timeout and survive victory i
 		CHECK(m.winner == 0);
 	}
 }
+
+TEST_CASE("PointerTracker delivers sub-frame mouse clicks and same-frame up+down transitions")
+{
+	const labrador::Viewport viewport(0.0f, 0.0f, 288.0f, 512.0f);
+	const labrador::Camera camera(0.0f, 0.0f, 1.0f);
+	game::set_pointer_unwarp(nullptr, nullptr);
+
+	SUBCASE("down and up between polls emits press then tap_released pinned to press_pos")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(80, 120));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_press = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_press.pressed);
+		CHECK(frame_press.held);
+		CHECK_FALSE(frame_press.released);
+		CHECK_FALSE(frame_press.tap_released);
+		CHECK(frame_press.pos.x == doctest::Approx(80.0f));
+		CHECK(frame_press.pos.y == doctest::Approx(120.0f));
+		CHECK(frame_press.press_pos.x == doctest::Approx(80.0f));
+		CHECK(frame_press.press_pos.y == doctest::Approx(120.0f));
+
+		// Post-release cursor motion must not shift or cancel the sub-frame tap.
+		mouse.on_move(labrador::Vector2I(250, 480));
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(frame_rel.pressed);
+		CHECK_FALSE(frame_rel.held);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+		CHECK_FALSE(frame_rel.drag_released);
+		CHECK(frame_rel.pos.x == doctest::Approx(80.0f));
+		CHECK(frame_rel.pos.y == doctest::Approx(120.0f));
+		CHECK(frame_rel.drag_step.x == doctest::Approx(0.0f));
+		CHECK(frame_rel.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.poll();
+		const auto frame_idle = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(frame_idle.pressed);
+		CHECK_FALSE(frame_idle.held);
+		CHECK_FALSE(frame_idle.released);
+		CHECK_FALSE(frame_idle.tap_released);
+		CHECK(frame_idle.pos.x == doctest::Approx(250.0f));
+		CHECK(frame_idle.pos.y == doctest::Approx(480.0f));
+	}
+
+	SUBCASE("same-frame up+down while active finishes release then delivers deferred press")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(50, 60));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto first_down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(first_down.pressed);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.on_move(labrador::Vector2I(140, 200));
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+		CHECK_FALSE(frame_rel.pressed);
+		CHECK(frame_rel.pos.x == doctest::Approx(50.0f));
+		CHECK(frame_rel.pos.y == doctest::Approx(60.0f));
+
+		mouse.poll();
+		const auto frame_next_down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_next_down.pressed);
+		CHECK(frame_next_down.held);
+		CHECK_FALSE(frame_next_down.released);
+		CHECK(frame_next_down.pos.x == doctest::Approx(140.0f));
+		CHECK(frame_next_down.pos.y == doctest::Approx(200.0f));
+		CHECK(frame_next_down.press_pos.x == doctest::Approx(140.0f));
+		CHECK(frame_next_down.press_pos.y == doctest::Approx(200.0f));
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_next_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_next_rel.released);
+		CHECK(frame_next_rel.tap_released);
+		CHECK(frame_next_rel.pos.x == doctest::Approx(140.0f));
+		CHECK(frame_next_rel.pos.y == doctest::Approx(200.0f));
+	}
+
+	SUBCASE("same-frame up+down+up while active delivers release, deferred press, and deferred release")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(30, 40));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.on_move(labrador::Vector2I(160, 240));
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+		CHECK_FALSE(frame_rel.pressed);
+		CHECK(frame_rel.pos.x == doctest::Approx(30.0f));
+		CHECK(frame_rel.pos.y == doctest::Approx(40.0f));
+
+		mouse.poll();
+		const auto frame_sub_press = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_sub_press.pressed);
+		CHECK(frame_sub_press.held);
+		CHECK_FALSE(frame_sub_press.released);
+		CHECK(frame_sub_press.pos.x == doctest::Approx(160.0f));
+		CHECK(frame_sub_press.pos.y == doctest::Approx(240.0f));
+
+		mouse.poll();
+		const auto frame_sub_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_sub_rel.released);
+		CHECK(frame_sub_rel.tap_released);
+		CHECK(frame_sub_rel.pos.x == doctest::Approx(160.0f));
+		CHECK(frame_sub_rel.pos.y == doctest::Approx(240.0f));
+
+		mouse.poll();
+		const auto frame_idle = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(frame_idle.pressed);
+		CHECK_FALSE(frame_idle.held);
+		CHECK_FALSE(frame_idle.released);
+	}
+
+	SUBCASE("deferred press followed immediately by release still completes tap")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(50, 60));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.on_move(labrador::Vector2I(120, 180));
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_press = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_press.pressed);
+		CHECK(frame_press.held);
+		CHECK_FALSE(frame_press.released);
+		CHECK(frame_press.pos.x == doctest::Approx(120.0f));
+		CHECK(frame_press.pos.y == doctest::Approx(180.0f));
+
+		mouse.poll();
+		const auto frame_tap = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_tap.released);
+		CHECK(frame_tap.tap_released);
+		CHECK(frame_tap.pos.x == doctest::Approx(120.0f));
+		CHECK(frame_tap.pos.y == doctest::Approx(180.0f));
+	}
+}
+
+TEST_CASE("PointerSnapshot::drag_step tracks per-frame delta separately from cumulative drag_delta")
+{
+	const labrador::Viewport viewport(0.0f, 0.0f, 288.0f, 512.0f);
+	const labrador::Camera camera(0.0f, 0.0f, 1.0f);
+	game::set_pointer_unwarp(nullptr, nullptr);
+
+	SUBCASE("mouse drag keeps drag_step zero while held stationary past threshold")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(100, 200));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(down.drag_step.x == doctest::Approx(0.0f));
+		CHECK(down.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.on_move(labrador::Vector2I(112, 200));
+		mouse.poll();
+		const auto d0 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(d0.drag_started);
+		CHECK(d0.dragging);
+		CHECK(d0.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(d0.drag_delta.y == doctest::Approx(0.0f));
+		CHECK(d0.drag_step.x == doctest::Approx(12.0f));
+		CHECK(d0.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.on_move(labrador::Vector2I(112, 175));
+		mouse.poll();
+		const auto d1 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(d1.drag_started);
+		CHECK(d1.dragging);
+		CHECK(d1.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(d1.drag_delta.y == doctest::Approx(-25.0f));
+		CHECK(d1.drag_step.x == doctest::Approx(0.0f));
+		CHECK(d1.drag_step.y == doctest::Approx(-25.0f));
+
+		mouse.poll();
+		const auto still = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(still.dragging);
+		CHECK(still.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(still.drag_delta.y == doctest::Approx(-25.0f));
+		CHECK(still.drag_step.x == doctest::Approx(0.0f));
+		CHECK(still.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.on_move(labrador::Vector2I(118, 170));
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(rel.drag_released);
+		CHECK(rel.drag_delta.x == doctest::Approx(18.0f));
+		CHECK(rel.drag_delta.y == doctest::Approx(-30.0f));
+		CHECK(rel.drag_step.x == doctest::Approx(6.0f));
+		CHECK(rel.drag_step.y == doctest::Approx(-5.0f));
+	}
+
+	SUBCASE("touch drag reports per-frame drag_step and cumulative drag_delta")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		touch.set_focused(true);
+		touch.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		touch.on_down(7u, labrador::Vector2I(60, 400));
+		touch.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		touch.on_move(7u, labrador::Vector2I(60, 388));
+		touch.poll();
+		const auto t0 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t0.drag_started);
+		CHECK(t0.drag_delta.y == doctest::Approx(-12.0f));
+		CHECK(t0.drag_step.y == doctest::Approx(-12.0f));
+
+		touch.poll();
+		const auto t_still = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t_still.dragging);
+		CHECK(t_still.drag_delta.y == doctest::Approx(-12.0f));
+		CHECK(t_still.drag_step.x == doctest::Approx(0.0f));
+		CHECK(t_still.drag_step.y == doctest::Approx(0.0f));
+
+		touch.on_move(7u, labrador::Vector2I(70, 370));
+		touch.poll();
+		const auto t1 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t1.dragging);
+		CHECK(t1.drag_delta.x == doctest::Approx(10.0f));
+		CHECK(t1.drag_delta.y == doctest::Approx(-30.0f));
+		CHECK(t1.drag_step.x == doctest::Approx(10.0f));
+		CHECK(t1.drag_step.y == doctest::Approx(-18.0f));
+
+		touch.on_up(7u, labrador::Vector2I(70, 370));
+		touch.poll();
+		const auto t_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t_rel.drag_released);
+		CHECK(t_rel.drag_delta.x == doctest::Approx(10.0f));
+		CHECK(t_rel.drag_delta.y == doctest::Approx(-30.0f));
+		CHECK(t_rel.drag_step.x == doctest::Approx(0.0f));
+		CHECK(t_rel.drag_step.y == doctest::Approx(0.0f));
+	}
+}
+
+TEST_CASE("effective_tap_released and effective_tap_pos honor tap_only_mode")
+{
+	game::PointerSnapshot idle;
+	idle.pos = labrador::Vector2F(40.0f, 50.0f);
+	idle.press_pos = labrador::Vector2F(10.0f, 20.0f);
+	CHECK_FALSE(game::effective_tap_released(idle, false));
+	CHECK_FALSE(game::effective_tap_released(idle, true));
+	CHECK(game::effective_tap_pos(idle, false).x == doctest::Approx(40.0f));
+	CHECK(game::effective_tap_pos(idle, true).x == doctest::Approx(40.0f));
+
+	game::PointerSnapshot clean_tap;
+	clean_tap.released = true;
+	clean_tap.tap_released = true;
+	clean_tap.pos = labrador::Vector2F(22.0f, 33.0f);
+	clean_tap.press_pos = labrador::Vector2F(19.0f, 30.0f);
+	CHECK(game::effective_tap_released(clean_tap, false));
+	CHECK(game::effective_tap_released(clean_tap, true));
+	CHECK(game::effective_tap_pos(clean_tap, false).x == doctest::Approx(22.0f));
+	CHECK(game::effective_tap_pos(clean_tap, false).y == doctest::Approx(33.0f));
+	CHECK(game::effective_tap_pos(clean_tap, true).x == doctest::Approx(22.0f));
+	CHECK(game::effective_tap_pos(clean_tap, true).y == doctest::Approx(33.0f));
+
+	game::PointerSnapshot drifted_drag;
+	drifted_drag.released = true;
+	drifted_drag.drag_released = true;
+	drifted_drag.tap_released = false;
+	drifted_drag.pos = labrador::Vector2F(90.0f, 140.0f);
+	drifted_drag.press_pos = labrador::Vector2F(20.0f, 30.0f);
+	CHECK_FALSE(game::effective_tap_released(drifted_drag, false));
+	CHECK(game::effective_tap_released(drifted_drag, true));
+	CHECK(game::effective_tap_pos(drifted_drag, false).x == doctest::Approx(90.0f));
+	CHECK(game::effective_tap_pos(drifted_drag, false).y == doctest::Approx(140.0f));
+	CHECK(game::effective_tap_pos(drifted_drag, true).x == doctest::Approx(20.0f));
+	CHECK(game::effective_tap_pos(drifted_drag, true).y == doctest::Approx(30.0f));
+}
+
+TEST_CASE("demo_prism_coil exposes both Charge and Discharge and targets non-creature permanents")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+	const rules::CardDef* coil_def = catalog.find("demo_prism_coil");
+	REQUIRE(coil_def != nullptr);
+	REQUIRE(coil_def->activated_abilities.size() == 2u);
+
+	rules::MatchState match = make_tf_match();
+	match.players[0].library = { "demo_plains", "demo_plains", "demo_plains" };
+	match.players[1].library = { "demo_plains", "demo_plains", "demo_plains" };
+	const int plains_id = add_tf_perm(match, 0, "demo_plains");
+	(void)add_tf_perm(match, 0, "demo_ward_guard");
+	const int coil_id = add_tf_perm(match, 0, "demo_prism_coil");
+	rules::Permanent* coil = rules::find_permanent(match, coil_id);
+	REQUIRE(coil != nullptr);
+	coil->charge_counters = 2;
+
+	// Both Charge [0] and Discharge [1] are simultaneously legal at >= 2 charge counters.
+	CHECK(rules::can_activate_ability(match, catalog, 0, coil_id, 0u));
+	CHECK(rules::can_activate_ability(match, catalog, 0, coil_id, 1u));
+
+	auto contains_perm_target = [](const std::vector<rules::Target>& list, int id) noexcept
+	{
+		return std::find(
+			list.begin(), list.end(), rules::Target{ rules::TargetKind::permanent, id }) != list.end();
+	};
+
+	auto resolve_stack = [&](rules::MatchState& state)
+	{
+		int guard = 0;
+		while (!state.stack.empty() && guard < 8)
+		{
+			REQUIRE(rules::pass_priority(state, catalog, state.priority_player));
+			++guard;
+		}
+		REQUIRE(state.stack.empty());
+	};
+
+	// Charge [0] opens support picker with non-creature targeting enabled and targets self or land.
+	game::DuelTargetFlow flow;
+	const game::TargetFlowResult charge_begin = flow.begin_ability(match, catalog, 0, coil_id, 0u);
+	CHECK(charge_begin.status == game::TargetFlowStatus::open_support_picker);
+	CHECK(charge_begin.clear_hand_selection);
+	CHECK(charge_begin.close_support_modal);
+	CHECK(flow.support_target_mode());
+	CHECK_FALSE(flow.support_only_target_mode());
+	CHECK(flow.land_target_mode());
+	CHECK(flow.preferred_support_tab() == 0);
+
+	const std::vector<rules::Target> charge_targets = flow.legal_targets(match, catalog, 0);
+	CHECK(contains_perm_target(charge_targets, coil_id));
+	CHECK(contains_perm_target(charge_targets, plains_id));
+
+	SUBCASE("Charge targets self and Discharge subsequently deals 3 damage")
+	{
+		const game::TargetFlowResult charge_commit =
+			flow.resolve_target_choice(match, catalog, 0, rules::Target{ rules::TargetKind::permanent, coil_id });
+		CHECK(charge_commit.status == game::TargetFlowStatus::committed_ability);
+		resolve_stack(match);
+		coil = rules::find_permanent(match, coil_id);
+		REQUIRE(coil != nullptr);
+		CHECK(coil->charge_counters == 3);
+
+		coil->tapped = false;
+		const game::TargetFlowResult discharge_begin = flow.begin_ability(match, catalog, 0, coil_id, 1u);
+		CHECK(discharge_begin.status == game::TargetFlowStatus::advanced);
+		CHECK(discharge_begin.clear_hand_selection);
+		CHECK_FALSE(flow.support_target_mode());
+		const game::TargetFlowResult discharge_commit =
+			flow.resolve_target_choice(match, catalog, 0, rules::Target{ rules::TargetKind::player, 1 });
+		CHECK(discharge_commit.status == game::TargetFlowStatus::committed_ability);
+		resolve_stack(match);
+		coil = rules::find_permanent(match, coil_id);
+		REQUIRE(coil != nullptr);
+		CHECK(coil->charge_counters == 1);
+		CHECK(match.players[1].life == 17);
+	}
+
+	SUBCASE("Charge targets non-creature land permanent cleanly")
+	{
+		const game::TargetFlowResult charge_commit =
+			flow.resolve_target_choice(match, catalog, 0, rules::Target{ rules::TargetKind::permanent, plains_id });
+		CHECK(charge_commit.status == game::TargetFlowStatus::committed_ability);
+		resolve_stack(match);
+		const rules::Permanent* plains = rules::find_permanent(match, plains_id);
+		REQUIRE(plains != nullptr);
+		CHECK(plains->charge_counters == 1);
+	}
+}
+
+TEST_CASE("demo_prism_relic and equal-yield exclusive producers map per-color and colorless ability indices")
+{
+	SUBCASE("demo_prism_relic exposes distinct indices for W/U/B/R/G and floats the requested color")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		const rules::CardCatalog catalog(pack.cards);
+		const rules::CardDef* relic_def = catalog.find("demo_prism_relic");
+		REQUIRE(relic_def != nullptr);
+		REQUIRE(relic_def->activated_abilities.size() == 5u);
+
+		rules::MatchState match = make_tf_match();
+		const int relic_id = add_tf_perm(match, 0, "demo_prism_relic");
+
+		const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, 0);
+		REQUIRE(open.producers.size() == 1u);
+		const rules::OpenManaProducer& prod = open.producers[0];
+		CHECK(open.non_land_mana == 1);
+		CHECK(prod.is_ability);
+		CHECK(prod.amount == 1);
+		CHECK(prod.colors.size() == rules::mana_color_count);
+
+		constexpr std::array<rules::ManaColor, 5> ordered_colors = {{
+			rules::ManaColor::white,
+			rules::ManaColor::blue,
+			rules::ManaColor::black,
+			rules::ManaColor::red,
+			rules::ManaColor::green,
+		}};
+		for (std::size_t idx = 0u; idx < ordered_colors.size(); ++idx)
+		{
+			const rules::ManaColor mc = ordered_colors[idx];
+			const std::optional<std::size_t> ab_idx = prod.color_ability_indices[rules::color_index(mc)];
+			REQUIRE(ab_idx.has_value());
+			CHECK(*ab_idx == idx);
+
+			rules::MatchState probe = match;
+			REQUIRE(rules::activate_ability(probe, catalog, 0, relic_id, *ab_idx));
+			for (std::size_t c = 0u; c < rules::mana_color_count; ++c)
+			{
+				CHECK(probe.players[0].mana_pool.colored[c] == (c == idx ? 1 : 0));
+			}
+			CHECK(probe.players[0].mana_pool.colorless == 0);
+		}
+	}
+
+	SUBCASE("equal-yield exclusive colorless and colored abilities track colorless_ability_index")
+	{
+		rules::CardDef rock;
+		rock.id = "test_wc_rock";
+		rock.name = "Test WC Rock";
+		rock.cost = rules::parse_mana_cost("2");
+		rock.type = rules::CardType::artifact;
+
+		rules::ActivatedAbilityDef white_ab;
+		white_ab.label = "+W";
+		white_ab.tap = true;
+		white_ab.effect.kind = rules::EffectKind::add_mana;
+		white_ab.effect.amount = 1;
+		white_ab.effect.mana_color = rules::ManaColor::white;
+		rock.activated_abilities.push_back(white_ab);
+
+		rules::ActivatedAbilityDef colorless_ab;
+		colorless_ab.label = "+C";
+		colorless_ab.tap = true;
+		colorless_ab.effect.kind = rules::EffectKind::add_mana;
+		colorless_ab.effect.amount = 1;
+		rock.activated_abilities.push_back(colorless_ab);
+
+		rules::CardCatalog catalog;
+		catalog.add(rock);
+
+		rules::MatchState match = make_tf_match();
+		const int rock_id = add_tf_perm(match, 0, "test_wc_rock");
+
+		const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, 0);
+		REQUIRE(open.producers.size() == 1u);
+		const rules::OpenManaProducer& prod = open.producers[0];
+		CHECK(open.non_land_mana == 1);
+		CHECK(open.colorless_sources == 1);
+		CHECK(prod.colorless_amount == 1);
+		REQUIRE(prod.color_ability_indices[rules::color_index(rules::ManaColor::white)].has_value());
+		CHECK(*prod.color_ability_indices[rules::color_index(rules::ManaColor::white)] == 0u);
+		REQUIRE(prod.colorless_ability_index.has_value());
+		CHECK(*prod.colorless_ability_index == 1u);
+
+		REQUIRE(rules::activate_ability(match, catalog, 0, rock_id, *prod.colorless_ability_index));
+		CHECK(match.players[0].mana_pool.colorless == 1);
+		CHECK(match.players[0].mana_pool.colored[rules::color_index(rules::ManaColor::white)] == 0);
+	}
+}
+
+TEST_CASE("demo starter decks and basic-land decks satisfy win_with_color bounties and quests")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+
+	auto compute_deck_colors = [&catalog](const std::vector<std::string>& card_ids)
+	{
+		std::array<bool, rules::mana_color_count> colors{};
+		for (const std::string& cid : card_ids)
+		{
+			const rules::CardDef* cdef = catalog.find(cid);
+			if (cdef == nullptr)
+			{
+				continue;
+			}
+			const rules::ManaColorFlags cflags = rules::card_color_flags(*cdef);
+			for (std::size_t ci = 0u; ci < rules::mana_color_count; ++ci)
+			{
+				if (cflags.has(static_cast<rules::ManaColor>(ci)))
+				{
+					colors[ci] = true;
+				}
+			}
+			if (cdef->color.has_value())
+			{
+				colors[rules::color_index(*cdef->color)] = true;
+			}
+			for (const rules::ManaColor mc : rules::card_mana_colors(*cdef))
+			{
+				colors[rules::color_index(mc)] = true;
+			}
+		}
+		return colors;
+	};
+
+	const world::DeckDef* ember = world::find_deck(pack, "ember_vanguard");
+	const world::DeckDef* tide = world::find_deck(pack, "tide_scholars");
+	const world::DeckDef* dusk = world::find_deck(pack, "dusk_grove");
+	REQUIRE(ember != nullptr);
+	REQUIRE(tide != nullptr);
+	REQUIRE(dusk != nullptr);
+
+	const auto ember_colors = compute_deck_colors(world::expand_deck(*ember));
+	CHECK(ember_colors[rules::color_index(rules::ManaColor::white)]);
+	CHECK(ember_colors[rules::color_index(rules::ManaColor::red)]);
+
+	const auto tide_colors = compute_deck_colors(world::expand_deck(*tide));
+	CHECK(tide_colors[rules::color_index(rules::ManaColor::blue)]);
+	CHECK(tide_colors[rules::color_index(rules::ManaColor::white)]);
+
+	const auto dusk_colors = compute_deck_colors(world::expand_deck(*dusk));
+	CHECK(dusk_colors[rules::color_index(rules::ManaColor::black)]);
+	CHECK(dusk_colors[rules::color_index(rules::ManaColor::green)]);
+
+	// Basic lands set "produces" (not "produces_colors") and must still contribute color.
+	const auto forest_colors = compute_deck_colors({ "demo_forest" });
+	CHECK(forest_colors[rules::color_index(rules::ManaColor::green)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::white)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::blue)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::black)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::red)]);
+
+	// Activate demo_bty_white_win and demo_bty_red_win from pack.pack_bounties.
+	world::CampaignSave save = world::make_new_game_save(pack, "ember_vanguard");
+	save.active_bounties.clear();
+	for (const world::BountyTemplateDef& tpl : pack.pack_bounties)
+	{
+		if (tpl.id == "demo_bty_white_win" || tpl.id == "demo_bty_red_win")
+		{
+			world::ActiveBounty active;
+			active.id = tpl.id;
+			active.kind = tpl.kind;
+			active.label = tpl.label;
+			active.target_value = tpl.target_value;
+			active.reward_currency = tpl.reward_currency;
+			active.template_id = tpl.id;
+			active.predicate = tpl.predicate;
+			save.active_bounties.push_back(std::move(active));
+		}
+	}
+	REQUIRE(save.active_bounties.size() == 2u);
+	save.earned_badge_club_ids = { "founders_hall" };
+
+	world::BountyMatchReport wr_report;
+	wr_report.won = true;
+	wr_report.deck_colors = ember_colors;
+	(void)world::apply_post_duel_progression(save, pack, wr_report, true);
+	(void)world::apply_post_duel_progression(save, pack, wr_report, true);
+	int checked_color_bounties = 0;
+	for (const world::ActiveBounty& ab : save.active_bounties)
+	{
+		if (ab.template_id != "demo_bty_white_win" && ab.template_id != "demo_bty_red_win")
+		{
+			continue;
+		}
+		INFO(ab.id);
+		CHECK(ab.progress == 2);
+		CHECK(ab.completed);
+		++checked_color_bounties;
+	}
+	CHECK(checked_color_bounties == 2);
+
+	world::BountyMatchReport bg_report;
+	bg_report.won = true;
+	bg_report.deck_colors = dusk_colors;
+	(void)world::apply_post_duel_progression(save, pack, bg_report, true);
+	CHECK(save.quest_progress["q_verdant_bloom"] == 1);
+
+	world::BountyMatchReport basic_green_report;
+	basic_green_report.won = true;
+	basic_green_report.deck_colors = forest_colors;
+	const auto quest_res = world::apply_post_duel_progression(save, pack, basic_green_report, true);
+	CHECK(std::find(
+		quest_res.quests.newly_completed_ids.begin(),
+		quest_res.quests.newly_completed_ids.end(),
+		"q_verdant_bloom") != quest_res.quests.newly_completed_ids.end());
+}
+
+TEST_CASE("desktop_prefs handles uncreatable directory paths safely and rejects invalid dir args")
+{
+	TempDirGuard tmp("manaclub_prefs_uncreatable_test");
+	const std::filesystem::path blocker = tmp.dir / "not_a_dir";
+	write_text_file(blocker, "regular file");
+	const std::string blocker_utf8 = labrador::path_to_utf8(blocker);
+
+	// On POSIX lstat() returns ENOTDIR (warning set); on Windows GetFileAttributesW()
+	// reports ERROR_PATH_NOT_FOUND (treated as absent). Either way loading must not
+	// throw and must return valid defaults; saving must throw without touching blocker.
+	std::string warning;
+	game::DesktopPrefs loaded;
+	REQUIRE_NOTHROW(loaded = game::load_desktop_prefs(blocker_utf8, &warning));
+	CHECK(loaded.client_width == game::default_desktop_client_width);
+	CHECK(loaded.client_height == game::default_desktop_client_height);
+	CHECK(loaded.scaling_mode == game::ScalingMode::integer_pixel);
+
+	game::DesktopPrefs to_save;
+	to_save.client_width = 864;
+	CHECK_THROWS_AS(game::save_desktop_prefs(to_save, blocker_utf8), std::runtime_error);
+	CHECK(read_text_file(blocker) == "regular file");
+
+	// Non-regular prefs.json path (directory) fails loudly on save and warns on load
+	// across both Windows and POSIX.
+	const std::filesystem::path dir_as_file_root = tmp.dir / "dir_as_file";
+	std::error_code ec;
+	std::filesystem::create_directories(dir_as_file_root / "prefs.json", ec);
+	const std::string dir_as_file_utf8 = labrador::path_to_utf8(dir_as_file_root);
+	std::string dir_warning;
+	game::DesktopPrefs dir_loaded;
+	REQUIRE_NOTHROW(dir_loaded = game::load_desktop_prefs(dir_as_file_utf8, &dir_warning));
+	CHECK_FALSE(dir_warning.empty());
+	CHECK(dir_loaded.client_width == game::default_desktop_client_width);
+	CHECK_THROWS_AS(game::save_desktop_prefs(to_save, dir_as_file_utf8), std::runtime_error);
+
+	CHECK_THROWS_AS((void)game::desktop_prefs_path(""), std::invalid_argument);
+	CHECK_THROWS_AS((void)game::desktop_prefs_path(std::string("bad\0dir", 7u)), std::invalid_argument);
+
+	std::string default_warn;
+	CHECK_NOTHROW((void)game::load_desktop_prefs(&default_warn));
+}

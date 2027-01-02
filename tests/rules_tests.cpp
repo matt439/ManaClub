@@ -11149,3 +11149,862 @@ TEST_CASE("wave1c: exile_instead_of_graveyard self_only")
 	std::string err;
 	CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
 }
+
+TEST_CASE("w6a: orphaned PendingSacrifice is rejected by invariants and cleared with after_effects (F0004)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef toughness_lord = make_creature("f0004_lord", "Bastion Warden", "1W", 2, 2);
+	toughness_lord.static_buffs.push_back(StaticBuffDef{
+		StaticBuffScope::other_friendly_creatures, "", 0, 1 });
+	catalog.add(toughness_lord);
+
+	CardDef edict_heal = make_spell(
+		"f0004_edict_heal", "Cull and Mend", "1B", CardType::sorcery, EffectKind::none);
+	edict_heal.effects = {
+		SpellEffect{ EffectKind::opponent_sacrifices, 2 },
+		SpellEffect{ EffectKind::gain_life, 3 },
+	};
+	catalog.add(edict_heal);
+
+	// Part 1: crafted unsatisfiable PendingSacrifice (only non-creature land) is rejected.
+	MatchState orphaned;
+	orphaned.phase = Phase::main_1;
+	orphaned.active_player = 0;
+	orphaned.priority_player = 0;
+	const int opp_land_id = add_perm(orphaned, 1, "plains");
+	orphaned.set_pending_choice(PendingSacrifice{ 1, 1 });
+	CHECK_FALSE(needs_forced_sacrifice(orphaned, catalog));
+	CHECK_FALSE(resolve_forced_sacrifice(orphaned, catalog, 1, opp_land_id));
+	std::string inv_err;
+	CHECK_FALSE(check_match_invariants(orphaned, catalog, &inv_err));
+	CHECK(inv_err.find("unsatisfiable") != std::string::npos);
+
+	// Part 2: sacrificing a toughness lord kills the remaining damaged creatures via SBA;
+	// PendingSacrifice must clear and resume attached after_effects without softlocking.
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	add_perm(m, 0, "swamp");
+	add_perm(m, 0, "swamp");
+	add_perm(m, 1, "plains");
+	const int lord_id = add_perm(m, 1, "f0004_lord");
+	const int sol_a_id = add_perm(m, 1, "tok_soldier");
+	const int sol_b_id = add_perm(m, 1, "tok_soldier");
+	find_permanent(m, sol_a_id)->damage = 1;
+	find_permanent(m, sol_b_id)->damage = 1;
+	m.players[0].hand = { "f0004_edict_heal" };
+
+	REQUIRE(cast_spell(m, catalog, 0, 0));
+	pass_both(m, catalog);
+	REQUIRE(needs_forced_sacrifice(m, catalog));
+
+	REQUIRE(resolve_forced_sacrifice(m, catalog, 1, lord_id));
+	CHECK_FALSE(m.has_pending_choice());
+	CHECK_FALSE(needs_forced_sacrifice(m, catalog));
+	CHECK(find_permanent(m, sol_a_id) == nullptr);
+	CHECK(find_permanent(m, sol_b_id) == nullptr);
+	CHECK(m.players[0].life == 23);
+	CHECK_FALSE(match_over(m));
+	CHECK(m.phase == Phase::main_1);
+	CHECK(m.priority_player == m.active_player);
+	inv_err.clear();
+	CHECK_MESSAGE(check_match_invariants(m, catalog, &inv_err), inv_err);
+}
+
+TEST_CASE("w6a: resolve_top_stack_item defers SBAs during mid-resolution PendingChoice (F0040)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef blast_scry = make_spell(
+		"f0040_blast_scry", "Pyre Peek", "R", CardType::instant, EffectKind::none);
+	blast_scry.effects = {
+		SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any },
+		SpellEffect{ EffectKind::scry, 1 },
+	};
+	catalog.add(blast_scry);
+
+	CardDef sweep_edict = make_spell(
+		"f0040_sweep_edict", "Scorch Edict", "2RB", CardType::sorcery, EffectKind::none);
+	sweep_edict.effects = {
+		SpellEffect{ EffectKind::deal_damage_all, 2 },
+		SpellEffect{ EffectKind::opponent_sacrifices, 1 },
+	};
+	catalog.add(sweep_edict);
+
+	CardDef ab_relic;
+	ab_relic.id = "f0040_ab_relic";
+	ab_relic.name = "Scry Wand";
+	ab_relic.cost = parse_mana_cost("1");
+	ab_relic.type = CardType::artifact;
+	ActivatedAbilityDef ab;
+	ab.label = "Bolt and Scry";
+	ab.tap = true;
+	ab.effects = {
+		SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any },
+		SpellEffect{ EffectKind::scry, 1 },
+	};
+	ab_relic.activated_abilities.push_back(ab);
+	catalog.add(ab_relic);
+
+	CardDef trig_mage = make_creature("f0040_trig_mage", "Ember Seer", "1R", 1, 1);
+	TriggerDef trig;
+	trig.event = TriggerEvent::when_enters;
+	trig.effects = {
+		SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any },
+		SpellEffect{ EffectKind::scry, 1 },
+	};
+	trig_mage.triggers.push_back(trig);
+	catalog.add(trig_mage);
+
+	// 1) Spell path: [deal_damage(2), scry(1)] defers lethal SBA & death trigger until scry resolves.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "island" };
+		m.players[1].library = { "mountain" };
+		add_perm(m, 0, "mountain");
+		const int victim_id = add_perm(m, 1, "death_draw");
+		m.players[0].hand = { "f0040_blast_scry" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, victim_id }));
+		pass_both(m, catalog);
+		REQUIRE(needs_scry_choice(m));
+		REQUIRE(find_permanent(m, victim_id) != nullptr);
+		CHECK(find_permanent(m, victim_id)->damage == 2);
+		CHECK(m.stack.empty());
+		CHECK(m.pending_triggers.empty());
+
+		REQUIRE(resolve_scry_choice(m, catalog, 0, true));
+		CHECK(find_permanent(m, victim_id) == nullptr);
+		CHECK_FALSE(m.stack.empty());
+		pass_both(m, catalog);
+		CHECK(m.players[1].hand.size() == 1);
+		std::string err;
+		CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
+	}
+
+	// 2) Spell path: [deal_damage_all(2), opponent_sacrifices(1)] does not softlock.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "swamp");
+		add_perm(m, 0, "swamp");
+		add_perm(m, 1, "plains");
+		const int bear_a = add_perm(m, 1, "bear");
+		const int bear_b = add_perm(m, 1, "bear");
+		m.players[0].hand = { "f0040_sweep_edict" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		REQUIRE(needs_forced_sacrifice(m, catalog));
+		REQUIRE(find_permanent(m, bear_a) != nullptr);
+		REQUIRE(find_permanent(m, bear_b) != nullptr);
+		CHECK(find_permanent(m, bear_a)->damage == 2);
+		CHECK(find_permanent(m, bear_b)->damage == 2);
+
+		REQUIRE(resolve_forced_sacrifice(m, catalog, 1, bear_a));
+		CHECK_FALSE(m.has_pending_choice());
+		CHECK(find_permanent(m, bear_a) == nullptr);
+		CHECK(find_permanent(m, bear_b) == nullptr);
+		CHECK_FALSE(match_over(m));
+		CHECK(m.phase == Phase::main_1);
+		CHECK(m.priority_player == m.active_player);
+		std::string err;
+		CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
+	}
+
+	// 3) Activated ability path defers SBA until scry completes.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "island" };
+		const int wand_id = add_perm(m, 0, "f0040_ab_relic");
+		const int victim_id = add_perm(m, 1, "bear");
+
+		REQUIRE(activate_ability(m, catalog, 0, wand_id, 0, Target{ TargetKind::permanent, victim_id }));
+		pass_both(m, catalog);
+		REQUIRE(needs_scry_choice(m));
+		REQUIRE(find_permanent(m, victim_id) != nullptr);
+		CHECK(find_permanent(m, victim_id)->damage == 2);
+
+		REQUIRE(resolve_scry_choice(m, catalog, 0, false));
+		CHECK(find_permanent(m, victim_id) == nullptr);
+		std::string err;
+		CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
+	}
+
+	// 4) Triggered ability path defers SBA until scry completes.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "island" };
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "mountain");
+		const int victim_id = add_perm(m, 1, "bear");
+		m.players[0].hand = { "f0040_trig_mage" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		REQUIRE(needs_trigger_target(m));
+		REQUIRE(choose_trigger_target(m, catalog, 0, Target{ TargetKind::permanent, victim_id }));
+		pass_both(m, catalog);
+		REQUIRE(needs_scry_choice(m));
+		REQUIRE(find_permanent(m, victim_id) != nullptr);
+		CHECK(find_permanent(m, victim_id)->damage == 2);
+
+		REQUIRE(resolve_scry_choice(m, catalog, 0, false));
+		CHECK(find_permanent(m, victim_id) == nullptr);
+		std::string err;
+		CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
+	}
+}
+
+TEST_CASE("w6a: AI mulligan does not softlock at opening hand sizes 0, 1, or 2 (F0104)")
+{
+	CardCatalog catalog = make_test_catalog();
+	const std::vector<std::string> zero_land_deck(20, "bear");
+
+	for (const int hand_size : { 0, 1, 2 })
+	{
+		MatchRuleOverrides ov;
+		ov.sides[0].starting_hand_size = hand_size;
+		ov.sides[1].starting_hand_size = 7;
+
+		MatchState m = create_match_with_mulligan(
+			zero_land_deck, zero_land_deck, 4104ULL + static_cast<std::uint64_t>(hand_size),
+			0, default_max_creature_slots, default_max_support_slots, ModifierFlags{}, ov);
+
+		if (hand_size == 0)
+		{
+			CHECK_FALSE(can_mulligan(m, 0));
+		}
+		else
+		{
+			CHECK(can_mulligan(m, 0));
+		}
+
+		for (int step = 0; step < 5 && m.phase == Phase::mulligan && !m.players[0].mulligan_kept; ++step)
+		{
+			REQUIRE(step_ai(m, catalog, 0, nullptr, AiDifficulty::veteran));
+		}
+		CHECK(m.players[0].mulligan_kept);
+		CHECK(m.players[0].mulligans_taken <= hand_size);
+		CHECK_FALSE(can_mulligan(m, 0));
+	}
+}
+
+TEST_CASE("w6a: compute_open_mana preserves per-color ability indices and order-independent colorless (F0128)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef prism;
+	prism.id = "f0128_prism";
+	prism.name = "Five-Color Prism";
+	prism.cost = parse_mana_cost("1");
+	prism.type = CardType::artifact;
+	const std::array<ManaColor, mana_color_count> all_colors = {
+		ManaColor::white, ManaColor::blue, ManaColor::black, ManaColor::red, ManaColor::green
+	};
+	for (const ManaColor mc : all_colors)
+	{
+		ActivatedAbilityDef ab;
+		ab.label = "Add 1";
+		ab.tap = true;
+		ab.sacrifice_self = true;
+		ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
+		ab.effect.mana_color = mc;
+		prism.activated_abilities.push_back(ab);
+	}
+	catalog.add(prism);
+
+	auto make_dual_cl = [](const char* id, bool colored_first)
+	{
+		CardDef rock;
+		rock.id = id;
+		rock.name = id;
+		rock.cost = parse_mana_cost("2");
+		rock.type = CardType::artifact;
+		ActivatedAbilityDef blue_ab;
+		blue_ab.label = "Add U";
+		blue_ab.tap = true;
+		blue_ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
+		blue_ab.effect.mana_color = ManaColor::blue;
+		ActivatedAbilityDef cl_ab;
+		cl_ab.label = "Add 1";
+		cl_ab.tap = true;
+		cl_ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
+		if (colored_first)
+		{
+			rock.activated_abilities = { blue_ab, cl_ab };
+		}
+		else
+		{
+			rock.activated_abilities = { cl_ab, blue_ab };
+		}
+		return rock;
+	};
+	catalog.add(make_dual_cl("f0128_cu", true));
+	catalog.add(make_dual_cl("f0128_uc", false));
+
+	// Per-color ability indices on a 5-color mutually exclusive producer.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int prism_id = add_perm(m, 0, "f0128_prism");
+
+		const OpenManaSummary open = compute_open_mana(m, catalog, 0);
+		CHECK(open.non_land_mana == 1);
+		REQUIRE(open.producers.size() == 1);
+		const OpenManaProducer& prod = open.producers[0];
+		CHECK(prod.permanent_id == prism_id);
+		CHECK(prod.amount == 1);
+		CHECK(prod.colors.size() == mana_color_count);
+		for (std::size_t i = 0; i < all_colors.size(); ++i)
+		{
+			const std::size_t ci = color_index(all_colors[i]);
+			REQUIRE(prod.color_ability_indices[ci].has_value());
+			CHECK(*prod.color_ability_indices[ci] == i);
+		}
+		const std::size_t green_ab = *prod.color_ability_indices[color_index(ManaColor::green)];
+		REQUIRE(activate_ability(m, catalog, 0, prism_id, green_ab));
+		CHECK(m.players[0].mana_pool.colored[color_index(ManaColor::green)] == 1);
+		CHECK(m.players[0].mana_pool.colored[color_index(ManaColor::white)] == 0);
+	}
+
+	// Order-independent colorless yield and indices.
+	for (const bool colored_first : { true, false })
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, colored_first ? "f0128_cu" : "f0128_uc");
+
+		const OpenManaSummary open = compute_open_mana(m, catalog, 0);
+		CHECK(open.non_land_mana == 1);
+		CHECK(open.colorless_sources == 1);
+		CHECK(open.colored_sources[color_index(ManaColor::blue)] == 1);
+		REQUIRE(open.producers.size() == 1);
+		const OpenManaProducer& prod = open.producers[0];
+		CHECK(prod.colorless_amount == 1);
+		REQUIRE(prod.color_ability_indices[color_index(ManaColor::blue)].has_value());
+		REQUIRE(prod.colorless_ability_index.has_value());
+		CHECK(*prod.color_ability_indices[color_index(ManaColor::blue)] == (colored_first ? std::size_t{ 0 } : std::size_t{ 1 }));
+		CHECK(*prod.colorless_ability_index == (colored_first ? std::size_t{ 1 } : std::size_t{ 0 }));
+	}
+}
+
+TEST_CASE("w6a: has_any_legal_priority_action accounts for non-land mana producers (F0022)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef dork = make_creature("f0022_dork", "Petal Dork", "G", 0, 1);
+	ActivatedAbilityDef tap_r;
+	tap_r.label = "Add R";
+	tap_r.tap = true;
+	tap_r.effect = SpellEffect{ EffectKind::add_mana, 1 };
+	tap_r.effect.mana_color = ManaColor::red;
+	dork.activated_abilities.push_back(tap_r);
+	catalog.add(dork);
+
+	CardDef prism;
+	prism.id = "f0022_prism";
+	prism.name = "Mana Bauble";
+	prism.cost = parse_mana_cost("1");
+	prism.type = CardType::artifact;
+	for (const ManaColor mc : { ManaColor::white, ManaColor::red })
+	{
+		ActivatedAbilityDef ab;
+		ab.label = "Add 1";
+		ab.tap = true;
+		ab.sacrifice_self = true;
+		ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
+		ab.effect.mana_color = mc;
+		prism.activated_abilities.push_back(ab);
+	}
+	catalog.add(prism);
+
+	// Ready mana dork unlocks 1-mana instant bolt -> do not auto-pass.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "f0022_dork", false);
+		m.players[0].hand = { "bolt" };
+		CHECK(has_any_legal_priority_action(m, catalog, 0));
+		CHECK_FALSE(should_auto_pass(m, catalog, 0, false));
+	}
+
+	// Summoning-sick mana dork (no haste) cannot unlock bolt -> auto-pass.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "f0022_dork", true);
+		m.players[0].hand = { "bolt" };
+		CHECK_FALSE(has_any_legal_priority_action(m, catalog, 0));
+		CHECK(should_auto_pass(m, catalog, 0, false));
+	}
+
+	// Mutually exclusive 2-choice tap+sac relic gives 1 mana, not 2.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "f0022_prism");
+		m.players[0].hand = { "knight" }; // cost 1R
+		CHECK_FALSE(has_any_legal_priority_action(m, catalog, 0));
+		m.players[0].hand = { "bolt" }; // cost R
+		CHECK(has_any_legal_priority_action(m, catalog, 0));
+		CHECK_FALSE(should_auto_pass(m, catalog, 0, false));
+	}
+}
+
+TEST_CASE("w6a: sacrifice_creature cost allows casting creature and token spells on full board (F0041)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef ash_fiend = make_creature("f0041_ash", "Cinder Fiend", "1B", 4, 3);
+	ash_fiend.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
+	catalog.add(ash_fiend);
+
+	CardDef sac_muster = make_spell("f0041_muster", "Grim Muster", "1W", CardType::sorcery, EffectKind::create_tokens, 2);
+	sac_muster.effect.token_card_id = "tok_soldier";
+	sac_muster.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
+	catalog.add(sac_muster);
+
+	// Creature spell with sacrifice_creature on full 4-slot board.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.config.max_creature_slots = 4;
+		add_perm(m, 0, "swamp");
+		add_perm(m, 0, "swamp");
+		const int bear_id = add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		m.players[0].hand = { "f0041_ash" };
+
+		CHECK(can_cast_card(m, catalog, 0, 0));
+		CastOptions opts;
+		opts.additional_cost_perm_id = bear_id;
+		REQUIRE(cast_spell(m, catalog, 0, 0, opts));
+		pass_both(m, catalog);
+		CHECK(occupied_creature_slots(m, catalog, 0) == 4);
+		bool found_ash = false;
+		for (const Permanent& p : m.battlefield)
+		{
+			if (p.controller == 0 && p.card_id == "f0041_ash")
+			{
+				found_ash = true;
+			}
+		}
+		CHECK(found_ash);
+	}
+
+	// Token-creating spell with sacrifice_creature on full 4-slot board.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.config.max_creature_slots = 4;
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "plains");
+		const int bear_id = add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		m.players[0].hand = { "f0041_muster" };
+
+		CHECK(can_cast_card(m, catalog, 0, 0));
+		CastOptions opts;
+		opts.additional_cost_perm_id = bear_id;
+		REQUIRE(cast_spell(m, catalog, 0, 0, opts));
+		pass_both(m, catalog);
+		CHECK(occupied_creature_slots(m, catalog, 0) == 4);
+	}
+
+	// Sacrificing 1 of 2 stacked tokens does not free a slot on a full board.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.config.max_creature_slots = 4;
+		add_perm(m, 0, "swamp");
+		add_perm(m, 0, "swamp");
+		const int bear_id = add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		add_perm(m, 0, "bear");
+		const int tok_a = add_perm(m, 0, "tok_soldier");
+		const int tok_b = add_perm(m, 0, "tok_soldier");
+		find_permanent(m, tok_a)->is_token = true;
+		find_permanent(m, tok_b)->is_token = true;
+		m.players[0].hand = { "f0041_ash" };
+
+		CHECK(can_cast_card(m, catalog, 0, 0));
+		CastOptions bad_opts;
+		bad_opts.additional_cost_perm_id = tok_a;
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, bad_opts));
+		CastOptions ok_opts;
+		ok_opts.additional_cost_perm_id = bear_id;
+		CHECK(cast_spell(m, catalog, 0, 0, ok_opts));
+	}
+}
+
+TEST_CASE("w6a: create_token_copy with use_x and X == 0 creates zero copies (F0048)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef x_clone = make_spell(
+		"f0048_x_clone", "Echo Split", "U", CardType::sorcery, EffectKind::create_token_copy, 0);
+	x_clone.has_x_cost = true;
+	x_clone.effect.use_x = true;
+	x_clone.effect.target = EffectTarget::creature;
+	catalog.add(x_clone);
+
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	add_perm(m, 0, "island");
+	add_perm(m, 0, "island");
+	add_perm(m, 0, "island");
+	add_perm(m, 0, "island");
+	const int bear_id = add_perm(m, 0, "bear");
+	m.players[0].hand = { "f0048_x_clone", "f0048_x_clone" };
+
+	CastOptions zero_opts;
+	zero_opts.target = Target{ TargetKind::permanent, bear_id };
+	zero_opts.chosen_x = 0;
+	REQUIRE(cast_spell(m, catalog, 0, 0, zero_opts));
+	pass_both(m, catalog);
+
+	int bear_count = 0;
+	for (const Permanent& p : m.battlefield)
+	{
+		if (p.card_id == "bear")
+		{
+			++bear_count;
+		}
+	}
+	CHECK(bear_count == 1);
+
+	CastOptions two_opts;
+	two_opts.target = Target{ TargetKind::permanent, bear_id };
+	two_opts.chosen_x = 2;
+	REQUIRE(cast_spell(m, catalog, 0, 0, two_opts));
+	pass_both(m, catalog);
+
+	bear_count = 0;
+	for (const Permanent& p : m.battlefield)
+	{
+		if (p.card_id == "bear")
+		{
+			++bear_count;
+		}
+	}
+	CHECK(bear_count == 3);
+}
+
+TEST_CASE("w6a: create_tokens and create_token_copy initialize Saga lore counter and Chapter I (F0049)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef tok_saga = make_spell("f0049_tok_saga", "Saga Echo", "", CardType::enchantment, EffectKind::none);
+	tok_saga.is_token = true;
+	tok_saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 2 } });
+	tok_saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", SpellEffect{ EffectKind::draw_cards, 1 } });
+	catalog.add(tok_saga);
+
+	CardDef summon_saga = make_spell("f0049_summon", "Conjure Saga", "1W", CardType::sorcery, EffectKind::create_tokens, 1);
+	summon_saga.effect.token_card_id = "f0049_tok_saga";
+	catalog.add(summon_saga);
+
+	CardDef one_ch_saga = make_spell("f0049_one_ch", "Brief Ode", "W", CardType::enchantment, EffectKind::none);
+	one_ch_saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 3 } });
+	catalog.add(one_ch_saga);
+
+	CardDef clone_perm = make_spell("f0049_clone", "Mirror Saga", "1U", CardType::sorcery, EffectKind::create_token_copy, 1);
+	clone_perm.effect.target = EffectTarget::default_target;
+	catalog.add(clone_perm);
+
+	// create_tokens with a 2-chapter Saga token.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "plains");
+		m.players[0].hand = { "f0049_summon" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+
+		const Permanent* tok = nullptr;
+		for (const Permanent& p : m.battlefield)
+		{
+			if (p.card_id == "f0049_tok_saga")
+			{
+				tok = &p;
+			}
+		}
+		REQUIRE(tok != nullptr);
+		CHECK(tok->is_token);
+		CHECK(tok->saga_lore_counters == 1);
+		CHECK_FALSE(tok->saga_final_chapter_queued);
+		REQUIRE(m.stack.size() == 1);
+		CHECK(m.stack[0].saga_chapter == 1);
+		pass_both(m, catalog);
+		CHECK(m.players[0].life == 22);
+	}
+
+	// create_token_copy targeting a 1-chapter Saga sets lore=1, final queued, and triggers Chapter I.
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "island");
+		add_perm(m, 0, "island");
+		const int orig_id = add_perm(m, 0, "f0049_one_ch");
+		find_permanent(m, orig_id)->saga_lore_counters = 1;
+		m.players[0].hand = { "f0049_clone" };
+
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, orig_id }));
+		pass_both(m, catalog);
+
+		const Permanent* copy = nullptr;
+		for (const Permanent& p : m.battlefield)
+		{
+			if (p.card_id == "f0049_one_ch" && p.is_token)
+			{
+				copy = &p;
+			}
+		}
+		REQUIRE(copy != nullptr);
+		CHECK(copy->saga_lore_counters == 1);
+		CHECK(copy->saga_final_chapter_queued);
+		REQUIRE(m.stack.size() == 1);
+		CHECK(m.stack[0].saga_chapter == 1);
+		const int copy_id = copy->instance_id;
+		pass_both(m, catalog);
+		CHECK(m.players[0].life == 23);
+		CHECK(find_permanent(m, copy_id) == nullptr);
+	}
+}
+
+TEST_CASE("w6a: AI blocker beam breaks ties deterministically independent of battlefield order (F0136)")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("f0136_brut", "Heavy Golem", "4G", 5, 5));
+	// 3/1 and 1/4 have identical creature_value (11).
+	catalog.add(make_creature("f0136_glass", "Glass Striker", "1R", 3, 1));
+	catalog.add(make_creature("f0136_wall", "Calm Tortoise", "1U", 1, 4));
+
+	auto run_block_decision = [&](bool reverse_order) -> std::vector<BlockAssignment>
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 5;
+
+		const int atk_a = add_perm(m, 0, "f0136_brut");
+		const int atk_b = add_perm(m, 0, "f0136_brut");
+		add_perm(m, 1, "f0136_glass");
+		add_perm(m, 1, "f0136_wall");
+		add_perm(m, 1, "f0136_glass");
+		add_perm(m, 1, "f0136_wall");
+
+		if (reverse_order)
+		{
+			std::reverse(m.battlefield.begin(), m.battlefield.end());
+		}
+		const std::array<int, 2> atks = { atk_a, atk_b };
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		REQUIRE(m.phase == Phase::combat_attackers);
+		pass_both(m, catalog);
+		REQUIRE(needs_blocker_declaration(m));
+		REQUIRE(step_ai(m, catalog, 1, nullptr, AiDifficulty::master));
+		return m.combat.blocks;
+	};
+
+	const std::vector<BlockAssignment> blocks_fwd = run_block_decision(false);
+	const std::vector<BlockAssignment> blocks_rev = run_block_decision(true);
+	REQUIRE_FALSE(blocks_fwd.empty());
+	REQUIRE(blocks_fwd.size() == blocks_rev.size());
+	for (std::size_t i = 0; i < blocks_fwd.size(); ++i)
+	{
+		CHECK(blocks_fwd[i].attacker_id == blocks_rev[i].attacker_id);
+		CHECK(blocks_fwd[i].blocker_id == blocks_rev[i].blocker_id);
+	}
+}
+
+TEST_CASE("w6a: AI does not cast prevent_combat_damage during Phase::combat_damage (F0080)")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_spell("f0080_fog", "Canopy Haze", "G", CardType::instant, EffectKind::prevent_combat_damage));
+	catalog.add(make_creature("f0080_giant", "Siege Beast", "3G", 5, 5));
+
+	// In Phase::combat_damage, regular damage already happened; Fog must not be cast.
+	{
+		MatchState m;
+		m.phase = Phase::combat_damage;
+		m.active_player = 0;
+		m.priority_player = 1;
+		m.players[0].life = 20;
+		m.players[1].life = 3;
+		const int atk_id = add_perm(m, 0, "f0080_giant");
+		add_perm(m, 1, "forest");
+		m.combat.attackers = { atk_id };
+		m.combat.attackers_declared = true;
+		m.combat.blockers_declared = true;
+		m.players[1].hand = { "f0080_fog" };
+
+		REQUIRE(step_ai(m, catalog, 1, nullptr, AiDifficulty::master));
+		CHECK(m.stack.empty());
+		CHECK(m.players[1].hand.size() == 1);
+		CHECK_FALSE(m.combat.prevent_combat_damage);
+	}
+
+	// Control: in Phase::combat_blockers before damage, AI does cast Fog against lethal.
+	{
+		MatchState m;
+		m.phase = Phase::combat_blockers;
+		m.active_player = 0;
+		m.priority_player = 1;
+		m.players[0].life = 20;
+		m.players[1].life = 3;
+		const int atk_id = add_perm(m, 0, "f0080_giant");
+		add_perm(m, 1, "forest");
+		m.combat.attackers = { atk_id };
+		m.combat.attackers_declared = true;
+		m.combat.blockers_declared = true;
+		m.players[1].hand = { "f0080_fog" };
+
+		REQUIRE(step_ai(m, catalog, 1, nullptr, AiDifficulty::master));
+		REQUIRE(m.stack.size() == 1);
+		CHECK(m.stack[0].card_id == "f0080_fog");
+	}
+}
+
+TEST_CASE("w6a: AI bounds zero-effective-cost repeatable activated abilities (F0105)")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef free_heal;
+	free_heal.id = "f0105_heal";
+	free_heal.name = "Endless Well";
+	free_heal.cost = parse_mana_cost("1");
+	free_heal.type = CardType::artifact;
+	ActivatedAbilityDef heal_ab;
+	heal_ab.label = "Gain 2";
+	heal_ab.effect = SpellEffect{ EffectKind::gain_life, 2 };
+	free_heal.activated_abilities.push_back(heal_ab);
+	catalog.add(free_heal);
+
+	CardDef free_scry;
+	free_scry.id = "f0105_scry";
+	free_scry.name = "Endless Lens";
+	free_scry.cost = parse_mana_cost("1");
+	free_scry.type = CardType::artifact;
+	ActivatedAbilityDef scry_ab;
+	scry_ab.label = "Scry 1";
+	scry_ab.effect = SpellEffect{ EffectKind::scry, 1 };
+	free_scry.activated_abilities.push_back(scry_ab);
+	catalog.add(free_scry);
+
+	// 1) Does not stack multiple unresolved copies of a 0-cost repeatable ability.
+	{
+		MatchState m;
+		m.record_commands = true;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 8;
+		const int well_id = add_perm(m, 0, "f0105_heal");
+		REQUIRE(activate_ability(m, catalog, 0, well_id, 0));
+		REQUIRE(m.stack.size() == 1);
+
+		REQUIRE(step_ai(m, catalog, 0, nullptr, AiDifficulty::veteran));
+		CHECK(m.stack.size() == 1);
+	}
+
+	// 2) Stops re-activating non-scry 0-cost repeatable ability after the per-turn cap.
+	{
+		MatchState m;
+		m.record_commands = true;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 2;
+		const int well_id = add_perm(m, 0, "f0105_heal");
+
+		int activations = 0;
+		for (int step = 0; step < 30 && m.phase == Phase::main_1 && !match_over(m); ++step)
+		{
+			const std::size_t cmds_before = m.command_log.size();
+			const int actor = m.priority_player;
+			REQUIRE(step_ai(m, catalog, actor, nullptr, AiDifficulty::veteran));
+			if (m.command_log.size() > cmds_before &&
+				m.command_log.back().kind == CommandKind::activate_ability &&
+				m.command_log.back().permanent_id == well_id)
+			{
+				++activations;
+			}
+		}
+		CHECK(activations <= 4);
+		CHECK(m.phase != Phase::main_1);
+	}
+
+	// 3) Stops re-activating scry-only 0-cost repeatable ability after 1 activation.
+	{
+		MatchState m;
+		m.record_commands = true;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = { "plains", "island", "swamp" };
+		const int lens_id = add_perm(m, 0, "f0105_scry");
+
+		int activations = 0;
+		for (int step = 0; step < 20 && m.phase == Phase::main_1 && !match_over(m); ++step)
+		{
+			const std::size_t cmds_before = m.command_log.size();
+			const int actor = m.pending_choice_player().value_or(m.priority_player);
+			REQUIRE(step_ai(m, catalog, actor, nullptr, AiDifficulty::veteran));
+			if (m.command_log.size() > cmds_before &&
+				m.command_log.back().kind == CommandKind::activate_ability &&
+				m.command_log.back().permanent_id == lens_id)
+			{
+				++activations;
+			}
+		}
+		CHECK(activations <= 1);
+		CHECK(m.phase != Phase::main_1);
+	}
+}

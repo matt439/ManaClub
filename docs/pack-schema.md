@@ -113,9 +113,9 @@ currency arbitrage.
 
 | Key | Type | Default | Contract |
 |---|---|---|---|
-| `common` | integer | `10` | `>= 0` (the built-in `demo` pack uses `8`) |
-| `uncommon` | integer | `25` | `>= 0` (the built-in `demo` pack uses `20`) |
-| `rare` | integer | `50` | `>= 0` (the built-in `demo` pack uses `40`) |
+| `common` | integer | `2` | `>= 0` |
+| `uncommon` | integer | `4` | `>= 0` |
+| `rare` | integer | `8` | `>= 0` |
 
 ### `singles_pricing` object (optional)
 
@@ -136,11 +136,11 @@ and crafting unowned singles. All values must be `>= 0`.
 
 | Key | Type | Default | Contract |
 |---|---|---|---|
-| `refund_common` | integer | `5` | `>= 0` |
-| `refund_uncommon` | integer | `15` | `>= 0` |
-| `refund_rare` | integer | `40` | `>= 0` |
-| `cost_common` | integer | `20` | `>= 0` |
-| `cost_uncommon` | integer | `60` | `>= 0` |
+| `refund_common` | integer | `1` | `>= 0` |
+| `refund_uncommon` | integer | `3` | `>= 0` |
+| `refund_rare` | integer | `8` | `>= 0` |
+| `cost_common` | integer | `24` | `>= 0` |
+| `cost_uncommon` | integer | `64` | `>= 0` |
 | `cost_rare` | integer | `160` | `>= 0` |
 
 ### `shop_deals` object (optional)
@@ -208,9 +208,9 @@ Curated pools selectable in `LimitedState` for Draft or Sealed runs.
 | `name` | string | yes | Non-empty display name |
 | `description` | string | no | Default `""` |
 | `singleton` | boolean | no | Default `true` (rejects duplicate IDs in `card_ids` when `true`) |
-| `pack_count` | integer | no | Default `3`, must be `>= 1` |
-| `pack_size` | integer | no | Default `10`, must be `>= 1` |
-| `sealed_pool_size` | integer | no | Default `36`, must be `>= 1` |
+| `pack_count` | integer | no | Default `3`, must be `1..24` (`pack_count * pack_size <= 512`) |
+| `pack_size` | integer | no | Default `10`, must be `1..64` (`pack_count * pack_size <= 512`) |
+| `sealed_pool_size` | integer | no | Default `36`, must be `1..512` |
 | `card_ids` | string[] | yes | Non-empty list of non-token card IDs existing in `cards.json` |
 
 ## `palette.json`
@@ -531,8 +531,8 @@ index `0` = player, index `1` = opponent).
 Root object: `{ "boosters": [ ... ] }`.
 
 - Booster keys: `id`, `name`, `price` (`>= 0`; 5+ bulk purchases get `10%` off),
-  `required_badges` (`>= 0`, default `0`), `slots` (non-empty).
-- Slot keys: `rarity` (`common`/`uncommon`/`rare`), `count` (`>= 1`),
+  `required_badges` (`>= 0`, default `0`), `slots` (non-empty, max `32`, total cards `<= 64`).
+- Slot keys: `rarity` (`common`/`uncommon`/`rare`), `count` (`1..64`),
   `colors` (optional `W`/`U`/`B`/`R`/`G` array), `allow_colorless` (bool,
   default `false`), `allow_dual_lands` (bool, default `false`).
 - Tokens and basic lands never match booster slots; pulls bias toward unowned
@@ -564,7 +564,7 @@ Root object: `{ "puzzles": [ ... ] }`.
 | `modifiers` | string[] | no | v4.0 combinable `ModifierFlags` array (`pauper` and `peasant` cannot both be set) |
 | `overrides` | object | no | v4.0 asymmetric `MatchRuleOverrides` (2-element `sides` + `emblems`) |
 | `is_lesson` | boolean | no | v4.0 marks an Academy micro-lesson entry (default `false`) |
-| `player` / `opponent` | object | yes | `{ "life": >0 (default 20), "hand": [], "battlefield": [], "graveyard": [], "library": [], "exile": [] }` |
+| `player` / `opponent` | object | yes | `{ "life": >0 (default 20), "hand": [], "battlefield": [], "graveyard": [], "library": [], "exile": [] }` (each zone array `<= 256` entries; battlefield fits `max_creature_slots` / `max_support_slots`) |
 
 Battlefield permanent setup keys: `card_id`, `tapped`, `summoning_sick`,
 `plus_one_counters` (`>= 0`), `minus_one_counters` (`>= 0`),
@@ -587,7 +587,7 @@ metric enum — no scripting language).
 | Key | Type | Required | Contract |
 |---|---|---|---|
 | `metric` | string | yes | One of the 39 `PredicateMetric` values below |
-| `min_value` | integer | no | Default `1` |
+| `min_value` | integer | no | Default `1` (`<= 1` for boolean snapshot metrics `all_badges_earned`, `champion_defeated`, `all_puzzles_solved`, and targeted `defeat_npc`/`defeat_club`; `<= 100` for `collection_percent`) |
 | `modifier` | string | no | Optional `DuelModifier` filter |
 | `color` | string | no | Optional mana color filter (`"W"`, `"U"`, `"B"`, `"R"`, `"G"`) |
 | `subtype` | string | no | Optional subtype filter |
@@ -733,7 +733,8 @@ Validation & soft-lint rules (`world::lint_pack` / `world::validate_pack`):
   non-empty (and referenced assets are cross-checked against pack inventory).
 - `player` and `opponent` are validated through `validate_puzzle(...)` (as a
   synthetic `main_1` board named `"tutorial"`), enforcing card IDs, token
-  rules, attachment indices, and positive life totals.
+  rules, attachment indices, `max_creature_slots` / `max_support_slots` caps,
+  and positive life totals.
 - Every `hints[i].text` must be non-empty and `<= 46` characters; `min_turn` and
   `max_turn` must be `>= 1` with `min_turn <= max_turn`.
 - Soft-lint warnings fire when `hints` is empty (built-in hints will be used)

@@ -1,4 +1,5 @@
 #include "tests/game_test_helpers.h"
+#include "game/glyph_atlas.h"
 
 using namespace manaclub;
 using namespace manaclub::game_test;
@@ -1683,4 +1684,274 @@ TEST_CASE("AudioManager PolyBLEP synthesis bank and combo pitch escalation bound
 	audio.reset_sfx_combo();
 	audio.update(1.3f);
 	CHECK_NOTHROW(audio.play_sfx(game::SfxId::card_draw, 0.6f, 0.0f));
+}
+
+TEST_CASE("DynamicGlyphAtlas seeds 102 baseline glyphs, bakes >150 code points, handles fallback "
+		  "gracefully, and respects max_dynamic_glyphs")
+{
+	game::DynamicGlyphAtlas atlas;
+	CHECK(atlas.glyph_count() == 102u);
+	CHECK_FALSE(atlas.needs_rebake());
+	CHECK(atlas.contains_requested(U' '));
+	CHECK(atlas.contains_requested(U'~'));
+	CHECK(atlas.contains_requested(160u));
+	CHECK(atlas.contains_requested(168u));
+	CHECK(atlas.contains_requested(176u));
+	CHECK(atlas.contains_requested(184u));
+	CHECK(atlas.contains_requested(305u));
+	CHECK(atlas.contains_requested(0x2018u));
+	CHECK(atlas.contains_requested(0x2019u));
+
+	// Record Latin Extended, Greek, Cyrillic, Kana, and CJK (>150 total code points).
+	atlas.record_codepoints("\xC3\x80\xC3\x89\xC3\x8E\xC3\x95\xC3\x9C\xC3\xB1\xC3\x9F\xC3\xA7"
+							"\xC4\x9F\xC4\xB1\xC5\x9F\xC5\xBE"); // ÀÉÎÕÜñßçğışž
+	atlas.record_codepoints("\xCE\x91\xCE\x92\xCE\x93\xCE\x94\xCE\x95\xCE\xA9"); // ΑΒΓΔΕΩ
+	atlas.record_codepoints("\xD0\x90\xD0\x91\xD0\x92\xD0\x93\xD0\x94\xD0\x95\xD0\x96\xD0\xAF");
+	atlas.record_codepoints("\xE3\x81\x82\xE3\x81\x84\xE3\x81\x86\xE3\x81\x88\xE3\x81\x8A");
+	atlas.record_codepoints("\xE6\xBC\xA2\xE5\xAD\x97\xE4\xB8\x96\xE7\x95\x8C");
+	// Control chars and non-BMP scalars must be ignored without corrupting count.
+	const std::size_t before_ignored = atlas.glyph_count();
+	atlas.record_codepoints("\n\r\t\xF0\x9F\x98\x80");
+	CHECK(atlas.glyph_count() == before_ignored);
+	CHECK(atlas.glyph_count() > 130u);
+	// Add extra distinct BMP code points so total exceeds 150.
+	for (char32_t cp = 0x00C0u; cp < 0x00E0u; ++cp)
+	{
+		std::string s;
+		labrador::append_utf8(s, cp);
+		atlas.record_codepoints(s);
+	}
+	CHECK(atlas.glyph_count() > 150u);
+	CHECK(atlas.needs_rebake());
+
+	// Also verify collect_pack_codepoints pulls unseen code points from PackData.
+	world::PackData pack;
+	pack.display_name = "Pack \xCE\x9B";
+	rules::CardDef card;
+	card.id = "c1";
+	card.name = "Rune \xCE\xA3";
+	card.rules_text = "Draw \xCE\x94";
+	pack.cards.push_back(card);
+	atlas.collect_pack_codepoints(pack);
+	CHECK(atlas.contains_requested(0x039Bu)); // Λ
+	CHECK(atlas.contains_requested(0x03A3u)); // Σ
+	CHECK(atlas.contains_requested(0x0394u)); // Δ
+
+	SUBCASE("max_dynamic_glyphs cap is enforced at 2048")
+	{
+		game::DynamicGlyphAtlas capped;
+		std::string many;
+		for (char32_t cp = 0x0400u; cp < 0x0E00u; ++cp)
+		{
+			labrador::append_utf8(many, cp);
+		}
+		capped.record_codepoints(many);
+		CHECK(capped.glyph_count() == game::DynamicGlyphAtlas::max_dynamic_glyphs);
+	}
+
+	SUBCASE("rebake_if_dirty bakes bundled ui_mono.ttf into standard and custom slots")
+	{
+		labrador::RenderResources resources;
+		labrador::Renderer renderer;
+		labrador::FontHandle mono_font;
+		labrador::FontHandle small_font;
+		if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
+		{
+			MESSAGE("[SKIP-NON-NULL] Skipping null-renderer DynamicGlyphAtlas bake check");
+			return;
+		}
+
+		const std::filesystem::path ttf_path =
+			std::filesystem::path(MANACLUB_DEMO_PACK_DIR).parent_path().parent_path() / "fonts" /
+			"ui_mono.ttf";
+		REQUIRE(atlas.load_primary_font(labrador::path_to_utf8(ttf_path)));
+		CHECK(atlas.has_primary_font());
+
+		// Corrupt fallback buffer must fail gracefully without aborting primary bake.
+		CHECK(atlas.load_fallback_bytes({0x00u, 0x01u, 0x02u, 0x03u}));
+		CHECK(atlas.has_fallback_font());
+
+		resources.add_font("ui_mono", make_drawable_test_font(resources.white_texture(), 6, 10));
+		const labrador::FontHandle ui_mono_handle = resources.resolve_sprite_font("ui_mono");
+		game::UiFontScaleMap map;
+		map.mono_fonts[0] = ui_mono_handle;
+
+		CHECK(atlas.rebake_if_dirty(renderer, resources, map, 12.0f));
+		CHECK_FALSE(atlas.needs_rebake());
+		CHECK(atlas.last_baked_glyph_count() >= 95u);
+
+		const labrador::Font* baked = resources.font(ui_mono_handle);
+		REQUIRE(baked != nullptr);
+		CHECK(baked->contains(U'A'));
+		CHECK(baked->contains(U'?'));
+		CHECK(baked->contains(U'\u2018'));
+		CHECK(baked->contains(U'\u2019'));
+		// ui_mono.ttf does not contain CJK glyphs; stand-in '?' must prevent throws.
+		CHECK_FALSE(baked->contains(0x6F22u));
+		CHECK(baked->drawn(0x6F22u).character == U'?');
+
+		// Calling again while clean is a no-op.
+		CHECK_FALSE(atlas.rebake_if_dirty(renderer, resources, map, 12.0f));
+
+		// Custom handle->name override rebakes under non-standard resource name.
+		atlas.set_font_slot_name(small_font, "w3c_small");
+		atlas.clear_fallback_font();
+		atlas.record_codepoints("\xC3\xB6"); // ö
+		CHECK(atlas.needs_rebake());
+		game::UiFontScaleMap custom_map;
+		custom_map.small_fonts[0] = small_font;
+		CHECK(atlas.rebake_if_dirty(renderer, resources, custom_map, 12.0f));
+		CHECK_FALSE(atlas.needs_rebake());
+		REQUIRE(resources.font(small_font) != nullptr);
+		CHECK(resources.font(small_font)->contains(U'A'));
+		CHECK(resources.font(small_font)->contains(U'?'));
+	}
+}
+
+TEST_CASE("wrap_utf8_text wraps unspaced CJK safely on code point boundaries")
+{
+	std::vector<labrador::Glyph> glyphs;
+	auto push_glyph = [&](char32_t cp, int w)
+	{
+		labrador::Glyph g;
+		g.character = cp;
+		g.subrect = labrador::RectangleI(0, 0, w, 12);
+		glyphs.push_back(g);
+	};
+	for (char32_t cp = 32; cp <= 126; ++cp)
+	{
+		push_glyph(cp, 6);
+	}
+	const std::array<char32_t, 9> cjk_cps = {
+		0x6F22u, 0x5B57u, 0x30C6u, 0x30B9u, 0x30C8u, 0x4E16u, 0x754Cu, 0x65E5u, 0x672Cu,
+	};
+	for (const char32_t cp : cjk_cps)
+	{
+		push_glyph(cp, 10);
+	}
+	auto font = std::make_unique<labrador::Font>(labrador::TextureHandle{}, std::move(glyphs),
+												 12.0f);
+	font->set_stand_in('?');
+
+	labrador::RenderResources resources;
+	resources.add_font("cjk_test", std::move(font));
+	const labrador::FontHandle fh = resources.resolve_sprite_font("cjk_test");
+
+	const std::string cjk_text =
+		"\xE6\xBC\xA2\xE5\xAD\x97\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88\xE4\xB8\x96\xE7\x95\x8C"
+		"\xE6\x97\xA5\xE6\x9C\xAC";
+	const std::string wrapped = game::wrap_utf8_text(resources, fh, cjk_text, 30.0f, 1.0f);
+	CHECK(is_valid_utf8_prefix_of_codepoints(wrapped));
+	CHECK(strip_whitespace_and_newlines(wrapped) == cjk_text);
+	const std::vector<std::string> lines = split_lines(wrapped);
+	REQUIRE(lines.size() == 3u);
+	for (const std::string& line : lines)
+	{
+		CHECK(game::measure_ui_text(resources, fh, line, 1.0f).x <= 30.001f);
+	}
+
+	const std::string mixed = "Hi " + cjk_text;
+	const std::string wrapped_mixed = game::wrap_utf8_text(resources, fh, mixed, 30.0f, 1.0f);
+	CHECK(is_valid_utf8_prefix_of_codepoints(wrapped_mixed));
+	CHECK(strip_whitespace_and_newlines(wrapped_mixed) == strip_whitespace_and_newlines(mixed));
+	for (const std::string& line : split_lines(wrapped_mixed))
+	{
+		CHECK(game::measure_ui_text(resources, fh, line, 1.0f).x <= 30.001f);
+	}
+}
+
+TEST_CASE("normalize_ui_punctuation preserves native glyphs when active font contains them")
+{
+	std::vector<labrador::Glyph> glyphs;
+	for (char32_t cp : {U'A', U'?', U'\u2018', U'\u2019', U'\u2014', U'\u2026'})
+	{
+		labrador::Glyph g;
+		g.character = cp;
+		g.subrect = labrador::RectangleI(0, 0, 6, 10);
+		glyphs.push_back(g);
+	}
+	labrador::Font rich_font(labrador::TextureHandle{}, std::move(glyphs), 10.0f);
+	rich_font.set_stand_in('?');
+
+	const std::string input = "\xE2\x80\x98" "A" "\xE2\x80\x99" "\xE2\x80\x94" "\xE2\x80\xA6";
+	std::string scratch;
+	CHECK(game::normalize_ui_punctuation(input, scratch, &rich_font) == input);
+	CHECK(game::normalize_ui_punctuation(input, scratch, nullptr) == "'A'--...");
+}
+
+TEST_CASE("UiThemeContext and ScopedUiThemeContext isolate state, restore cleanly, and delegate "
+		  "legacy accessors")
+{
+	ScopedAllAccessibilityFlags scoped_a11y;
+	game::set_colorblind_mode(false);
+	game::set_high_contrast_mode(false);
+	game::set_large_text_mode(false);
+
+	const auto lookup = [](const world::LocaleTable*, std::string_view key,
+						   std::string_view fallback) -> std::string_view
+	{
+		if (key == "ui.ok")
+		{
+			return "OK!";
+		}
+		return fallback;
+	};
+
+	auto unwarp = [](const labrador::Vector2F& pt, const void*) -> labrador::Vector2F
+	{ return labrador::Vector2F(pt.x + 5.0f, pt.y + 7.0f); };
+
+	CHECK_FALSE(game::get_ui_theme_context().colorblind);
+	CHECK_FALSE(game::get_ui_theme_context().high_contrast);
+	CHECK_FALSE(game::get_ui_theme_context().large_text);
+	CHECK(game::get_ui_theme_context().tr("ui.ok", "Fallback") == "Fallback");
+
+	{
+		game::UiThemeContext inner = game::get_ui_theme_context();
+		inner.colorblind = true;
+		inner.high_contrast = true;
+		inner.large_text = true;
+		inner.reduce_motion = true;
+		inner.active_mood_id = "ember";
+		inner.string_lookup = lookup;
+		inner.pointer_unwarp = unwarp;
+
+		game::ScopedUiThemeContext guard(inner);
+		CHECK(game::colorblind_mode());
+		CHECK(game::high_contrast_mode());
+		CHECK(game::large_text_mode());
+		CHECK(game::get_ui_theme_context().reduce_motion);
+		CHECK(game::get_ui_theme_context().active_mood_id == "ember");
+		CHECK(game::get_ui_theme_context().tr("ui.ok", "Fallback") == "OK!");
+		CHECK(game::get_ui_theme_context().tr("ui.missing", "Fallback") == "Fallback");
+
+		const labrador::Viewport vp(0.0f, 0.0f, 288.0f, 512.0f);
+		const labrador::Camera cam(0.0f, 0.0f, 1.0f);
+		const labrador::Vector2F pt = game::screen_to_world(labrador::Vector2F(10.0f, 20.0f), cam, vp);
+		CHECK(pt.x == doctest::Approx(15.0f));
+		CHECK(pt.y == doctest::Approx(27.0f));
+
+		// Nested scope overrides and restores back to inner.
+		{
+			game::UiThemeContext nested = game::get_ui_theme_context();
+			nested.active_mood_id = "frost";
+			game::ScopedUiThemeContext nested_guard(nested);
+			game::set_colorblind_mode(false);
+			CHECK_FALSE(game::get_ui_theme_context().colorblind);
+			CHECK(game::get_ui_theme_context().active_mood_id == "frost");
+		}
+		CHECK(game::colorblind_mode());
+		CHECK(game::get_ui_theme_context().active_mood_id == "ember");
+	}
+
+	CHECK_FALSE(game::colorblind_mode());
+	CHECK_FALSE(game::high_contrast_mode());
+	CHECK_FALSE(game::large_text_mode());
+	CHECK_FALSE(game::get_ui_theme_context().reduce_motion);
+	CHECK(game::get_ui_theme_context().active_mood_id.empty());
+	CHECK(game::get_ui_theme_context().tr("ui.ok", "Fallback") == "Fallback");
+
+	// Legacy setter delegates into active context.
+	game::set_high_contrast_mode(true);
+	CHECK(game::get_ui_theme_context().high_contrast);
+	game::set_high_contrast_mode(false);
 }

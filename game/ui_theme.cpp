@@ -43,12 +43,11 @@ namespace
 								1.0f);
 	}
 
-	UiFontScaleMap g_font_scale_map{};
-	PointerUnwarpFn g_pointer_unwarp_fn = nullptr;
-	const void* g_pointer_unwarp_ctx = nullptr;
-	bool g_colorblind_mode = false;
-	bool g_high_contrast_mode = false;
-	bool g_large_text_mode = false;
+	UiThemeContext& theme_context_storage() noexcept
+	{
+		static UiThemeContext ctx{};
+		return ctx;
+	}
 
 	enum class KeywordCategory : std::uint8_t
 	{
@@ -331,84 +330,6 @@ namespace
 		return std::floor(coord);
 	}
 
-	// Maps common typographic punctuation (UTF-8 E2 80 xx) that bitmap/subset
-	// fonts such as ui_mono.ttf may lack onto crisp ASCII equivalents so glyphs
-	// never degrade to '?' and measure/wrap/draw stay strictly consistent.
-	std::string_view normalize_ui_punctuation(std::string_view text, std::string& scratch)
-	{
-		const std::size_t first_hit = text.find("\xE2\x80");
-		if (first_hit == std::string_view::npos)
-		{
-			return text;
-		}
-
-		bool modified = false;
-		std::size_t i = first_hit;
-		auto append_replacement = [&](std::size_t pos, std::string_view repl)
-		{
-			if (!modified)
-			{
-				scratch.clear();
-				scratch.reserve(text.size() + 8u);
-				scratch.append(text.data(), pos);
-				modified = true;
-			}
-			scratch.append(repl);
-		};
-
-		while (i < text.size())
-		{
-			if (i + 2u < text.size() && static_cast<unsigned char>(text[i]) == 0xE2u &&
-				static_cast<unsigned char>(text[i + 1u]) == 0x80u)
-			{
-				const unsigned char b2 = static_cast<unsigned char>(text[i + 2u]);
-				std::string_view repl;
-				switch (b2)
-				{
-				case 0x93u:
-					repl = "-";
-					break; // U+2013 EN DASH
-				case 0x94u:
-					repl = "--";
-					break; // U+2014 EM DASH
-				case 0x98u:
-					repl = "'";
-					break; // U+2018 LEFT SINGLE QUOTE
-				case 0x99u:
-					repl = "'";
-					break; // U+2019 RIGHT SINGLE QUOTE
-				case 0x9Cu:
-					repl = "\"";
-					break; // U+201C LEFT DOUBLE QUOTE
-				case 0x9Du:
-					repl = "\"";
-					break; // U+201D RIGHT DOUBLE QUOTE
-				case 0xA2u:
-					repl = "*";
-					break; // U+2022 BULLET
-				case 0xA6u:
-					repl = "...";
-					break; // U+2026 HORIZONTAL ELLIPSIS
-				default:
-					break;
-				}
-				if (!repl.empty())
-				{
-					append_replacement(i, repl);
-					i += 3u;
-					continue;
-				}
-			}
-			if (modified)
-			{
-				scratch.push_back(text[i]);
-			}
-			++i;
-		}
-
-		return modified ? std::string_view(scratch) : text;
-	}
-
 	// Mirrors labrador::Font::walk_glyph / Font::measure horizontal pen math
 	// so wrap_utf8_text and truncate_text run in O(K log G) with zero per-step
 	// candidate string allocations.
@@ -586,54 +507,161 @@ PortraitView compute_portrait_view(const labrador::Vector2F& resolution, Scaling
 	return view;
 }
 
+UiThemeContext& current_ui_theme_context() noexcept
+{
+	return theme_context_storage();
+}
+
+const UiThemeContext& get_ui_theme_context() noexcept
+{
+	return theme_context_storage();
+}
+
+ScopedUiThemeContext::ScopedUiThemeContext(UiThemeContext next)
+	: previous_(theme_context_storage())
+{
+	theme_context_storage() = std::move(next);
+}
+
+ScopedUiThemeContext::~ScopedUiThemeContext() noexcept
+{
+	theme_context_storage() = std::move(this->previous_);
+}
+
+std::string_view normalize_ui_punctuation(std::string_view text, std::string& scratch,
+										  const labrador::Font* active_font)
+{
+	const std::size_t first_hit = text.find("\xE2\x80");
+	if (first_hit == std::string_view::npos)
+	{
+		return text;
+	}
+
+	bool modified = false;
+	std::size_t i = first_hit;
+	auto append_replacement = [&](std::size_t pos, std::string_view repl)
+	{
+		if (!modified)
+		{
+			scratch.clear();
+			scratch.reserve(text.size() + 8u);
+			scratch.append(text.data(), pos);
+			modified = true;
+		}
+		scratch.append(repl);
+	};
+
+	while (i < text.size())
+	{
+		if (i + 2u < text.size() && static_cast<unsigned char>(text[i]) == 0xE2u &&
+			static_cast<unsigned char>(text[i + 1u]) == 0x80u)
+		{
+			const unsigned char b2 = static_cast<unsigned char>(text[i + 2u]);
+			char32_t cp = 0u;
+			std::string_view repl;
+			switch (b2)
+			{
+			case 0x93u:
+				cp = 0x2013u;
+				repl = "-";
+				break; // U+2013 EN DASH
+			case 0x94u:
+				cp = 0x2014u;
+				repl = "--";
+				break; // U+2014 EM DASH
+			case 0x98u:
+				cp = 0x2018u;
+				repl = "'";
+				break; // U+2018 LEFT SINGLE QUOTE
+			case 0x99u:
+				cp = 0x2019u;
+				repl = "'";
+				break; // U+2019 RIGHT SINGLE QUOTE
+			case 0x9Cu:
+				cp = 0x201Cu;
+				repl = "\"";
+				break; // U+201C LEFT DOUBLE QUOTE
+			case 0x9Du:
+				cp = 0x201Du;
+				repl = "\"";
+				break; // U+201D RIGHT DOUBLE QUOTE
+			case 0xA2u:
+				cp = 0x2022u;
+				repl = "*";
+				break; // U+2022 BULLET
+			case 0xA6u:
+				cp = 0x2026u;
+				repl = "...";
+				break; // U+2026 HORIZONTAL ELLIPSIS
+			default:
+				break;
+			}
+			if (!repl.empty() && (active_font == nullptr || !active_font->contains(cp)))
+			{
+				append_replacement(i, repl);
+				i += 3u;
+				continue;
+			}
+		}
+		if (modified)
+		{
+			scratch.push_back(text[i]);
+		}
+		++i;
+	}
+
+	return modified ? std::string_view(scratch) : text;
+}
+
 void set_ui_font_scale_map(const UiFontScaleMap& map) noexcept
 {
-	g_font_scale_map = map;
+	theme_context_storage().font_scale_map = map;
 }
 
 void set_colorblind_mode(bool enabled) noexcept
 {
-	g_colorblind_mode = enabled;
+	theme_context_storage().colorblind = enabled;
 }
 
 bool colorblind_mode() noexcept
 {
-	return g_colorblind_mode;
+	return theme_context_storage().colorblind;
 }
 
 void set_high_contrast_mode(bool enabled) noexcept
 {
-	g_high_contrast_mode = enabled;
+	theme_context_storage().high_contrast = enabled;
 }
 
 bool high_contrast_mode() noexcept
 {
-	return g_high_contrast_mode;
+	return theme_context_storage().high_contrast;
 }
 
 void set_large_text_mode(bool enabled) noexcept
 {
-	g_large_text_mode = enabled;
+	theme_context_storage().large_text = enabled;
 }
 
 bool large_text_mode() noexcept
 {
-	return g_large_text_mode;
+	return theme_context_storage().large_text;
 }
 
 labrador::FontHandle route_accessible_font(labrador::FontHandle base_font) noexcept
 {
-	if (!g_large_text_mode || !base_font.valid())
+	const UiThemeContext& ctx = theme_context_storage();
+	if (!ctx.large_text || !base_font.valid())
 	{
 		return base_font;
 	}
-	if (base_font == g_font_scale_map.small_fonts[0] && g_font_scale_map.mono_fonts[0].valid())
+	if (base_font == ctx.font_scale_map.small_fonts[0] && ctx.font_scale_map.mono_fonts[0].valid())
 	{
-		return g_font_scale_map.mono_fonts[0];
+		return ctx.font_scale_map.mono_fonts[0];
 	}
-	if (base_font == g_font_scale_map.mono_fonts[0] && g_font_scale_map.title_fonts[0].valid())
+	if (base_font == ctx.font_scale_map.mono_fonts[0] && ctx.font_scale_map.title_fonts[0].valid())
 	{
-		return g_font_scale_map.title_fonts[0];
+		return ctx.font_scale_map.title_fonts[0];
 	}
 	return base_font;
 }
@@ -688,17 +716,20 @@ void flush_deferred_ui_text(labrador::DrawList& list, const labrador::RenderReso
 
 void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept
 {
-	g_pointer_unwarp_fn = fn;
-	g_pointer_unwarp_ctx = ctx;
+	UiThemeContext& theme_ctx = theme_context_storage();
+	theme_ctx.pointer_unwarp = fn;
+	theme_ctx.pointer_unwarp_ctx = ctx;
 }
 
 labrador::Vector2F screen_to_world(const labrador::Vector2F& raw_screen,
 								   const labrador::Camera& camera,
 								   const labrador::Viewport& viewport) noexcept
 {
-	const labrador::Vector2F unwarped = (g_pointer_unwarp_fn != nullptr)
-											? g_pointer_unwarp_fn(raw_screen, g_pointer_unwarp_ctx)
-											: raw_screen;
+	const UiThemeContext& theme_ctx = theme_context_storage();
+	const labrador::Vector2F unwarped =
+		(theme_ctx.pointer_unwarp != nullptr)
+			? theme_ctx.pointer_unwarp(raw_screen, theme_ctx.pointer_unwarp_ctx)
+			: raw_screen;
 	const labrador::Vector2I px(static_cast<int>(std::lround(unwarped.x)),
 								static_cast<int>(std::lround(unwarped.y)));
 	return camera.world_position(px, viewport);
@@ -708,7 +739,7 @@ labrador::Vector2F screen_to_world(const labrador::Vector2I& raw_screen,
 								   const labrador::Camera& camera,
 								   const labrador::Viewport& viewport) noexcept
 {
-	if (g_pointer_unwarp_fn == nullptr)
+	if (theme_context_storage().pointer_unwarp == nullptr)
 	{
 		return camera.world_position(raw_screen, viewport);
 	}
@@ -815,18 +846,19 @@ void draw_foil_shimmer(labrador::DrawList& list, const labrador::RectangleF& rec
 
 ScaledFontChoice select_scaled_font(labrador::FontHandle base_font, float camera_scale) noexcept
 {
+	const UiFontScaleMap& map = theme_context_storage().font_scale_map;
 	const std::array<labrador::FontHandle, 4>* family = nullptr;
-	if (base_font.valid() && base_font == g_font_scale_map.small_fonts[0])
+	if (base_font.valid() && base_font == map.small_fonts[0])
 	{
-		family = &g_font_scale_map.small_fonts;
+		family = &map.small_fonts;
 	}
-	else if (base_font.valid() && base_font == g_font_scale_map.mono_fonts[0])
+	else if (base_font.valid() && base_font == map.mono_fonts[0])
 	{
-		family = &g_font_scale_map.mono_fonts;
+		family = &map.mono_fonts;
 	}
-	else if (base_font.valid() && base_font == g_font_scale_map.title_fonts[0])
+	else if (base_font.valid() && base_font == map.title_fonts[0])
 	{
-		family = &g_font_scale_map.title_fonts;
+		family = &map.title_fonts;
 	}
 
 	if (family == nullptr)
@@ -875,9 +907,10 @@ labrador::Vector2F measure_ui_text(const labrador::RenderResources& resources,
 								   labrador::FontHandle base_font, std::string_view text,
 								   float camera_scale)
 {
-	std::string norm_scratch;
-	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch);
 	const ScaledFontChoice choice = select_scaled_font(base_font, camera_scale);
+	const labrador::Font* font_ptr = resources.font(choice.font);
+	std::string norm_scratch;
+	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch, font_ptr);
 	return measure_with_choice(resources, choice, norm_text);
 }
 
@@ -939,7 +972,7 @@ PaletteColours build_palette(const world::PaletteInfo& info)
 	palette.text = parse_required_hex(info.text_hex, "text_hex");
 	palette.panel_alt = mix_colour(palette.bg, palette.panel, 0.55f);
 	palette.text_muted = mix_colour(palette.text, palette.panel, 0.45f);
-	if (g_high_contrast_mode)
+	if (theme_context_storage().high_contrast)
 	{
 		return apply_high_contrast(palette);
 	}
@@ -1038,7 +1071,7 @@ labrador::Colour card_accent_colour(const rules::CardDef& card,
 	const CardFrameDescriptor desc = build_card_frame_descriptor(card, palette);
 	if (desc.is_multicolor)
 	{
-		return g_high_contrast_mode
+		return theme_context_storage().high_contrast
 				   ? palette.accent
 				   : mix_colour(palette.accent, labrador::Colour(218, 178, 86), 0.5f);
 	}
@@ -1194,15 +1227,15 @@ std::string wrap_utf8_text(const labrador::RenderResources& resources, labrador:
 	{
 		return {};
 	}
+	const ScaledFontChoice choice = select_scaled_font(font, camera_scale);
+	const labrador::Font* font_ptr = resources.font(choice.font);
 	std::string norm_scratch;
-	const std::string_view src = normalize_ui_punctuation(text, norm_scratch);
+	const std::string_view src = normalize_ui_punctuation(text, norm_scratch, font_ptr);
 	if (!std::isfinite(max_width) || max_width <= 0.0f)
 	{
 		return std::string(src);
 	}
 
-	const ScaledFontChoice choice = select_scaled_font(font, camera_scale);
-	const labrador::Font* font_ptr = resources.font(choice.font);
 	if (font_ptr == nullptr)
 	{
 		return std::string(src);
@@ -1358,10 +1391,10 @@ std::string truncate_text(const labrador::RenderResources& resources, labrador::
 	{
 		return {};
 	}
-	std::string norm_scratch;
-	const std::string_view src = normalize_ui_punctuation(text, norm_scratch);
 	const ScaledFontChoice choice = select_scaled_font(font, camera_scale);
 	const labrador::Font* font_ptr = resources.font(choice.font);
+	std::string norm_scratch;
+	const std::string_view src = normalize_ui_punctuation(text, norm_scratch, font_ptr);
 	if (font_ptr == nullptr)
 	{
 		return {};
@@ -1771,10 +1804,11 @@ void draw_centered_text(labrador::DrawList& list, const labrador::RenderResource
 						labrador::FontHandle font, const labrador::RectangleF& rect,
 						std::string_view text, const labrador::Colour& colour)
 {
-	std::string norm_scratch;
-	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch);
 	const float cam_scale = list.camera().scale;
 	const ScaledFontChoice choice = select_scaled_font(font, cam_scale);
+	const labrador::Font* font_ptr = resources.font(choice.font);
+	std::string norm_scratch;
+	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch, font_ptr);
 	const labrador::Vector2F size = measure_with_choice(resources, choice, norm_text);
 	draw_centered_text_with_choice(list, choice, size, rect, norm_text, colour);
 }
@@ -1783,7 +1817,8 @@ void draw_button(labrador::DrawList& list, const labrador::RenderResources& reso
 				 labrador::FontHandle font, const labrador::RectangleF& rect, std::string_view text,
 				 const PaletteColours& palette, bool enabled, bool active, bool accent)
 {
-	const PaletteColours eff = g_high_contrast_mode ? apply_high_contrast(palette) : palette;
+	const UiThemeContext& theme_ctx = theme_context_storage();
+	const PaletteColours eff = theme_ctx.high_contrast ? apply_high_contrast(palette) : palette;
 	labrador::Colour border = eff.border;
 	labrador::Colour fill = eff.panel;
 	labrador::Colour ink = eff.text;
@@ -1807,7 +1842,7 @@ void draw_button(labrador::DrawList& list, const labrador::RenderResources& reso
 		ink = eff.accent;
 	}
 
-	draw_panel(list, rect, border, fill, g_high_contrast_mode ? 2.0f : 1.5f);
+	draw_panel(list, rect, border, fill, theme_ctx.high_contrast ? 2.0f : 1.5f);
 	if (text.empty() || rect.width <= 0.0f || rect.height <= 0.0f)
 	{
 		return;
@@ -1840,30 +1875,32 @@ void draw_button(labrador::DrawList& list, const labrador::RenderResources& reso
 		}
 	};
 
-	if (g_large_text_mode)
+	if (theme_ctx.large_text)
 	{
 		push_unique_font(route_accessible_font(font));
 	}
 	push_unique_font(font);
-	if (font == g_font_scale_map.title_fonts[0])
+	if (font == theme_ctx.font_scale_map.title_fonts[0])
 	{
-		push_unique_font(g_font_scale_map.mono_fonts[0]);
-		push_unique_font(g_font_scale_map.small_fonts[0]);
+		push_unique_font(theme_ctx.font_scale_map.mono_fonts[0]);
+		push_unique_font(theme_ctx.font_scale_map.small_fonts[0]);
 	}
-	else if (font == g_font_scale_map.mono_fonts[0])
+	else if (font == theme_ctx.font_scale_map.mono_fonts[0])
 	{
-		push_unique_font(g_font_scale_map.small_fonts[0]);
+		push_unique_font(theme_ctx.font_scale_map.small_fonts[0]);
 	}
-	else if (g_large_text_mode && g_font_scale_map.small_fonts[0].valid())
+	else if (theme_ctx.large_text && theme_ctx.font_scale_map.small_fonts[0].valid())
 	{
-		push_unique_font(g_font_scale_map.small_fonts[0]);
+		push_unique_font(theme_ctx.font_scale_map.small_fonts[0]);
 	}
 
 	std::string norm_scratch;
-	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch);
 	for (std::size_t i = 0; i < cand_count; ++i)
 	{
 		const ScaledFontChoice choice = select_scaled_font(candidates[i], cam_scale);
+		const labrador::Font* cand_font_ptr = resources.font(choice.font);
+		const std::string_view norm_text =
+			normalize_ui_punctuation(text, norm_scratch, cand_font_ptr);
 		const labrador::Vector2F measured = measure_with_choice(resources, choice, norm_text);
 		if (measured.x <= inner_w && (measured.y <= inner_h + 0.5f || i + 1u == cand_count))
 		{
@@ -1874,6 +1911,8 @@ void draw_button(labrador::DrawList& list, const labrador::RenderResources& reso
 
 	const labrador::FontHandle fit_font = (cand_count > 0) ? candidates[cand_count - 1] : font;
 	const ScaledFontChoice fit_choice = select_scaled_font(fit_font, cam_scale);
+	const labrador::Font* fit_font_ptr = resources.font(fit_choice.font);
+	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch, fit_font_ptr);
 	const std::string wrapped = wrap_utf8_text(resources, fit_font, norm_text, inner_w, cam_scale);
 	const std::size_t nl = wrapped.find('\n');
 	if (nl != std::string::npos && wrapped.find('\n', nl + 1) == std::string::npos)
@@ -1917,7 +1956,7 @@ void draw_mana_pip(labrador::DrawList& list, const labrador::RenderResources& re
 	const labrador::Colour dark_outline(8, 10, 14);
 	const labrador::Colour ink = contrasting_ink(colour);
 
-	if (g_colorblind_mode)
+	if (theme_context_storage().colorblind)
 	{
 		const std::optional<rules::ManaColor> mc = infer_mana_color(label, color_hint);
 		const float outer_r = radius + 1.5f;
@@ -2072,8 +2111,8 @@ void draw_mana_cost(labrador::DrawList& list, const labrador::RenderResources& r
 		int mana_value = 0;
 	};
 
-	const float step = radius * 2.0f + (g_colorblind_mode ? 2.5f : 1.5f);
-	const float pip_span = radius * 2.0f + (g_colorblind_mode ? 3.0f : 2.0f);
+	const float step = radius * 2.0f + (theme_context_storage().colorblind ? 2.5f : 1.5f);
+	const float pip_span = radius * 2.0f + (theme_context_storage().colorblind ? 3.0f : 2.0f);
 	const bool constrained = (max_width >= 0.0f);
 	const std::size_t max_fit =
 		!constrained
@@ -2285,8 +2324,8 @@ void draw_keyword_badges(labrador::DrawList& list, const labrador::RenderResourc
 	}};
 
 	const float cam_scale = list.camera().scale;
-	const float gap = g_colorblind_mode ? 3.0f : 1.5f;
-	const float cb_pad = g_colorblind_mode ? 1.0f : 0.0f;
+	const float gap = theme_context_storage().colorblind ? 3.0f : 1.5f;
+	const float cb_pad = theme_context_storage().colorblind ? 1.0f : 0.0f;
 
 	std::array<const Entry*, 17> active{};
 	std::array<float, 17> widths{};
@@ -2372,7 +2411,7 @@ void draw_keyword_badges(labrador::DrawList& list, const labrador::RenderResourc
 	{
 		const Entry& entry = *active[i];
 		const labrador::RectangleF box(cur_x, y, widths[i], 9.0f);
-		if (g_colorblind_mode)
+		if (theme_context_storage().colorblind)
 		{
 			draw_keyword_category_outline(list, box, keyword_category(entry.kw));
 		}
@@ -2400,7 +2439,7 @@ void draw_keyword_badges(labrador::DrawList& list, const labrador::RenderResourc
 	if (overflow_count > 0)
 	{
 		const labrador::RectangleF box(cur_x, y, overflow_w, 9.0f);
-		if (g_colorblind_mode)
+		if (theme_context_storage().colorblind)
 		{
 			list.draw_rect(labrador::RectangleF(box.x - 1.0f, box.y - 1.0f, box.width + 2.0f,
 												box.height + 2.0f),
@@ -2492,7 +2531,8 @@ void draw_avatar_badge(labrador::DrawList& list, const labrador::RenderResources
 					   const labrador::RectangleF& rect, const PaletteColours& palette,
 					   const labrador::Colour& border_colour, std::string_view fallback_label)
 {
-	const PaletteColours eff = g_high_contrast_mode ? apply_high_contrast(palette) : palette;
+	const PaletteColours eff =
+		theme_context_storage().high_contrast ? apply_high_contrast(palette) : palette;
 	draw_panel(list, rect, border_colour, eff.bg, 1.5f);
 	const labrador::RectangleF inner(rect.x + 2.0f, rect.y + 2.0f,
 									 std::max(0.0f, rect.width - 4.0f),

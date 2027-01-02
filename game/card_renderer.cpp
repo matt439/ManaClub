@@ -1181,9 +1181,8 @@ namespace manaclub::game
 
 		bool card_uses_effect_kind(const rules::CardDef& def, rules::EffectKind sought) noexcept
 		{
-			auto scan = [sought](const rules::SpellEffect& single, const std::vector<rules::SpellEffect>& multi) noexcept
+			auto scan = [sought](const std::vector<rules::SpellEffect>& effs) noexcept
 			{
-				const auto effs = rules::resolved_effects(single, multi);
 				for (const rules::SpellEffect& eff : effs)
 				{
 					if (eff.kind == sought)
@@ -1194,22 +1193,22 @@ namespace manaclub::game
 				return false;
 			};
 
-			if (scan(def.effect, def.effects)) return true;
+			if (scan(def.effects)) return true;
 			for (const rules::ModalOption& opt : def.modal_options)
 			{
-				if (scan(opt.effect, opt.effects)) return true;
+				if (scan(opt.effects)) return true;
 			}
 			for (const rules::SagaChapterDef& ch : def.saga_chapters)
 			{
-				if (scan(ch.effect, ch.effects)) return true;
+				if (scan(ch.effects)) return true;
 			}
 			for (const rules::TriggerDef& trg : def.triggers)
 			{
-				if (scan(trg.effect, trg.effects)) return true;
+				if (scan(trg.effects)) return true;
 			}
 			for (const rules::ActivatedAbilityDef& ab : def.activated_abilities)
 			{
-				if (scan(ab.effect, ab.effects)) return true;
+				if (scan(ab.effects)) return true;
 			}
 			return false;
 		}
@@ -1583,7 +1582,7 @@ namespace manaclub::game
 			if (!bonus.empty()) return bonus;
 			return def.is_equipment ? "EQP" : "AURA";
 		}
-		const auto effs = rules::resolved_effects(def.effect, def.effects);
+		const auto& effs = def.effects;
 		if (effs.empty())
 		{
 			if (def.cycling_cost.has_value())

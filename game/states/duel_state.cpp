@@ -97,16 +97,9 @@ namespace manaclub::game
 					yield.colorless += eff.amount;
 				}
 			};
-			if (!ab.effects.empty())
+			for (const rules::SpellEffect& eff : ab.effects)
 			{
-				for (const rules::SpellEffect& eff : ab.effects)
-				{
-					add_eff(eff);
-				}
-			}
-			else
-			{
-				add_eff(ab.effect);
+				add_eff(eff);
 			}
 			return yield;
 		}
@@ -667,8 +660,7 @@ namespace manaclub::game
 			case rules::CastBlockReason::no_legal_target:
 				if (def != nullptr)
 				{
-					const auto effs = rules::resolved_effects(def->effect, def->effects);
-					for (const auto& e : effs)
+					for (const auto& e : def->effects)
 					{
 						if (e.kind == rules::EffectKind::counter_spell)
 						{
@@ -995,8 +987,7 @@ namespace manaclub::game
 					if (def != nullptr && pc.ability_index < def->activated_abilities.size())
 					{
 						const rules::ActivatedAbilityDef& ab = def->activated_abilities[pc.ability_index];
-						const auto effs = rules::resolved_effects(ab.effect, ab.effects);
-						for (const rules::SpellEffect& e : effs)
+						for (const rules::SpellEffect& e : ab.effects)
 						{
 							if (rules::effect_requires_target(e))
 							{
@@ -1245,7 +1236,9 @@ namespace manaclub::game
 			for (const rules::TriggerDef& trg : emb.triggers)
 			{
 				std::string t = trigger_tag_text(trg.event);
-				const std::string eff = effect_short_summary(trg.effect);
+				const std::string eff = !trg.effects.empty()
+					? effect_short_summary(trg.effects.front())
+					: std::string{};
 				if (!eff.empty())
 				{
 					t += " ";
@@ -1606,7 +1599,7 @@ namespace manaclub::game
 				if (!out.empty()) out += ", ";
 				out += "Sorcery";
 			}
-			const auto effs = rules::resolved_effects(ab.effect, ab.effects);
+			const auto& effs = ab.effects;
 			if (!effs.empty())
 			{
 				const std::string eff = effect_short_summary(effs.front());
@@ -2790,7 +2783,7 @@ namespace manaclub::game
 			{
 				const bool own_turn = (this->match_.active_player == this->human_seat());
 				const rules::Phase pip_phase = duel_phase_pip_phase(entry.sub_index);
-				const bool enabled = this->match_.players[this->human_seat_idx()].phase_stops.has_stop(pip_phase, own_turn);
+				const bool enabled = this->match_.player_controls[this->human_seat_idx()].phase_stops.has_stop(pip_phase, own_turn);
 				return std::string("Phase stop ") + duel_phase_pip_label(entry.sub_index) +
 					(enabled ? " ON" : " OFF");
 			}
@@ -4043,9 +4036,7 @@ namespace manaclub::game
 			{
 				return false;
 			}
-			const auto effs = rules::resolved_effects(
-				def->activated_abilities[pc.ability_index].effect,
-				def->activated_abilities[pc.ability_index].effects);
+			const auto& effs = def->activated_abilities[pc.ability_index].effects;
 			for (const rules::SpellEffect& e : effs)
 			{
 				if (is_harmful_effect_kind(e.kind))
@@ -5223,7 +5214,7 @@ namespace manaclub::game
 					const rules::CardDef* sdef = this->catalog_.find(prev_item.card_id);
 					if (sdef != nullptr)
 					{
-						for (const rules::SpellEffect& eff : rules::resolved_effects(sdef->effect, sdef->effects))
+						for (const rules::SpellEffect& eff : sdef->effects)
 						{
 							if (eff.kind == rules::EffectKind::counter_spell)
 							{
@@ -6320,7 +6311,7 @@ namespace manaclub::game
 			return;
 		}
 		this->clear_primary_confirm();
-		const rules::AutoPassMode cur = this->match_.players[this->human_seat_idx()].auto_pass_mode;
+		const rules::AutoPassMode cur = this->match_.player_controls[this->human_seat_idx()].auto_pass_mode;
 		rules::AutoPassMode next = rules::AutoPassMode::smart_auto;
 		const char* msg = "Auto-Pass ON";
 		if (cur == rules::AutoPassMode::smart_auto)
@@ -6364,7 +6355,7 @@ namespace manaclub::game
 			}
 			const rules::Phase pip_phase = duel_phase_pip_phase(i);
 			rules::toggle_phase_stop(this->match_, this->human_seat(), pip_phase, own_turn);
-			const bool enabled = this->match_.players[this->human_seat_idx()].phase_stops.has_stop(pip_phase, own_turn);
+			const bool enabled = this->match_.player_controls[this->human_seat_idx()].phase_stops.has_stop(pip_phase, own_turn);
 			this->session_->audio.play_sfx(enabled ? SfxId::ui_tap : SfxId::ui_back);
 			this->show_toast(
 				std::string(enabled ? "Stop ON: " : "Stop OFF: ") +
@@ -6945,11 +6936,9 @@ namespace manaclub::game
 				if (sdef != nullptr && ab_idx < sdef->activated_abilities.size())
 				{
 					const rules::ActivatedAbilityDef& ab = sdef->activated_abilities[ab_idx];
-					ab_desc = !ab.label.empty() ? ab.label : effect_short_summary(ab.effect);
-					if (ab_desc.empty() && !ab.effects.empty())
-					{
-						ab_desc = effect_short_summary(ab.effects.front());
-					}
+					ab_desc = !ab.label.empty()
+						? ab.label
+						: (!ab.effects.empty() ? effect_short_summary(ab.effects.front()) : std::string{});
 				}
 				if (ab_desc.empty())
 				{
@@ -6977,19 +6966,15 @@ namespace manaclub::game
 				{
 					const rules::ModalOption& opt =
 						sdef->modal_options[static_cast<std::size_t>(item.chosen_mode)];
-					detail = !opt.label.empty() ? opt.label : effect_short_summary(opt.effect);
-					if (detail.empty() && !opt.effects.empty())
-					{
-						detail = effect_short_summary(opt.effects.front());
-					}
+					detail = !opt.label.empty()
+						? opt.label
+						: (!opt.effects.empty() ? effect_short_summary(opt.effects.front()) : std::string{});
 				}
 				else
 				{
-					detail = effect_short_summary(sdef->effect);
-					if (detail.empty() && !sdef->effects.empty())
-					{
-						detail = effect_short_summary(sdef->effects.front());
-					}
+					detail = !sdef->effects.empty()
+						? effect_short_summary(sdef->effects.front())
+						: std::string{};
 				}
 			}
 		}
@@ -10598,7 +10583,6 @@ namespace manaclub::game
 				for (const rules::TriggerDef& trg : emb.triggers)
 				{
 					hash_int(h, static_cast<int>(trg.event));
-					hash_spell_effect(h, trg.effect);
 					hash_u64(h, static_cast<std::uint64_t>(trg.effects.size()));
 					for (const rules::SpellEffect& extra : trg.effects)
 					{
@@ -10630,16 +10614,17 @@ namespace manaclub::game
 			}
 			hash_int(h, ps.mana_pool.colorless);
 			hash_int(h, ps.lands_played_this_turn);
-			hash_u64(h, static_cast<std::uint64_t>(ps.manual_tapped_lands.size()));
-			hash_u64(h, static_cast<std::uint64_t>(ps.manual_tapped_colors.size()));
-			for (const rules::ManaColor mc : ps.manual_tapped_colors)
+			const rules::PlayerControlState& pc = this->match_.player_controls[p];
+			hash_u64(h, static_cast<std::uint64_t>(pc.manual_tapped_lands.size()));
+			hash_u64(h, static_cast<std::uint64_t>(pc.manual_tapped_colors.size()));
+			for (const rules::ManaColor mc : pc.manual_tapped_colors)
 			{
 				hash_int(h, static_cast<int>(mc));
 			}
-			hash_u64(h, static_cast<std::uint64_t>(ps.undo_stack.size()));
-			hash_u64(h, static_cast<std::uint64_t>(ps.phase_stops.my_turn_stops));
-			hash_u64(h, static_cast<std::uint64_t>(ps.phase_stops.opp_turn_stops));
-			hash_int(h, static_cast<int>(ps.auto_pass_mode));
+			hash_u64(h, static_cast<std::uint64_t>(pc.undo_stack.size()));
+			hash_u64(h, static_cast<std::uint64_t>(pc.phase_stops.my_turn_stops));
+			hash_u64(h, static_cast<std::uint64_t>(pc.phase_stops.opp_turn_stops));
+			hash_int(h, static_cast<int>(pc.auto_pass_mode));
 			hash_u64(h, static_cast<std::uint64_t>(ps.hand.size()));
 			for (const std::string& cid : ps.hand) hash_string(h, cid);
 			hash_u64(h, static_cast<std::uint64_t>(ps.library.size()));
@@ -11203,19 +11188,20 @@ namespace manaclub::game
 		vc.can_undo_safe = rules::can_undo_safely(this->match_, this->human_seat());
 		vc.undo_kind = rules::next_undo_action_kind(this->match_, this->human_seat());
 		vc.undo_refund_color.reset();
+		const rules::PlayerControlState& c0 = this->match_.player_controls[this->human_seat_idx()];
 		if (vc.can_undo_safe)
 		{
-			if (!p0.undo_stack.empty())
+			if (!c0.undo_stack.empty())
 			{
-				const rules::UndoAction& top = p0.undo_stack.back();
+				const rules::UndoAction& top = c0.undo_stack.back();
 				if (top.kind != rules::UndoActionKind::play_land && !top.colors_added.empty())
 				{
 					vc.undo_refund_color = top.colors_added.front();
 				}
 			}
-			else if (!p0.manual_tapped_colors.empty())
+			else if (!c0.manual_tapped_colors.empty())
 			{
-				vc.undo_refund_color = p0.manual_tapped_colors.back();
+				vc.undo_refund_color = c0.manual_tapped_colors.back();
 			}
 		}
 
@@ -11764,7 +11750,7 @@ namespace manaclub::game
 				for (std::size_t i = 0; i < def->modal_options.size(); ++i)
 				{
 					const auto& opt = def->modal_options[i];
-					const auto effs = rules::resolved_effects(opt.effect, opt.effects);
+					const auto& effs = opt.effects;
 					bool needs_tgt = false;
 					for (const auto& e : effs)
 					{
@@ -11942,7 +11928,8 @@ namespace manaclub::game
 			const rules::CardDef* tdef = this->catalog_.find(item.card_id);
 			const bool harmful = (item.kind == rules::StackItemKind::triggered_ability)
 				? is_harmful_effect_kind(item.trigger_effect.kind)
-				: (tdef != nullptr && is_harmful_effect_kind(tdef->effect.kind));
+				: (tdef != nullptr && !tdef->effects.empty() &&
+					is_harmful_effect_kind(tdef->effects.front().kind));
 			if (item.source_permanent_id > 0)
 			{
 				if (const auto src_pt = perm_center_cached(item.source_permanent_id))
@@ -12079,7 +12066,7 @@ namespace manaclub::game
 		}
 
 		// Auto-pass / bluff-hold / yield button cache.
-		const rules::AutoPassMode ap_mode = p0.auto_pass_mode;
+		const rules::AutoPassMode ap_mode = this->match_.player_controls[this->human_seat_idx()].auto_pass_mode;
 		if (ap_mode == rules::AutoPassMode::hold_priority_once)
 		{
 			vc.ctrl_label = "HOLD";
@@ -13213,7 +13200,7 @@ namespace manaclub::game
 				this->match_.stack.size(),
 				cam_scale,
 				this->match_.priority_player == this->human_seat(),
-				p0.phase_stops,
+				this->match_.player_controls[this->human_seat_idx()].phase_stops,
 				this->is_spectator_mode(),
 			});
 

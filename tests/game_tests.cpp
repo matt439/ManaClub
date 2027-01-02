@@ -356,28 +356,26 @@ TEST_CASE("card_renderer pure formatting helpers handle MTG v2.5 keywords, ward,
 
 	rules::CardDef fight_spell;
 	fight_spell.type = rules::CardType::sorcery;
-	fight_spell.effect.kind = rules::EffectKind::fight;
+	fight_spell.effects.push_back({ rules::EffectKind::fight });
 	CHECK(game::format_card_effect_hint(fight_spell) == "FGHT");
 
 	rules::CardDef sac_spell;
 	sac_spell.type = rules::CardType::sorcery;
-	sac_spell.effect.kind = rules::EffectKind::opponent_sacrifices;
-	sac_spell.effect.amount = 1;
+	sac_spell.effects.push_back({ rules::EffectKind::opponent_sacrifices, 1 });
 	CHECK(game::format_card_effect_hint(sac_spell) == "SAC 1");
 
 	rules::CardDef drain_spell;
 	drain_spell.type = rules::CardType::sorcery;
-	drain_spell.effect.kind = rules::EffectKind::drain_life;
-	drain_spell.effect.amount = 3;
+	drain_spell.effects.push_back({ rules::EffectKind::drain_life, 3 });
 	CHECK(game::format_card_effect_hint(drain_spell) == "DRN 3");
 
 	rules::CardDef fetch_spell;
 	fetch_spell.type = rules::CardType::sorcery;
-	fetch_spell.effect.kind = rules::EffectKind::fetch_basic_land;
+	fetch_spell.effects.push_back({ rules::EffectKind::fetch_basic_land });
 	CHECK(game::format_card_effect_hint(fetch_spell) == "LAND");
 
 	rules::CardDef trg;
-	trg.triggers.push_back({ rules::TriggerEvent::when_deals_combat_damage, {}, {} });
+	trg.triggers.push_back({ rules::TriggerEvent::when_deals_combat_damage, {} });
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "HIT");
 	trg.triggers[0].event = rules::TriggerEvent::at_upkeep;
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "UPK");
@@ -389,7 +387,7 @@ TEST_CASE("card_renderer pure formatting helpers handle MTG v2.5 keywords, ward,
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "LFE");
 	trg.triggers[0].event = rules::TriggerEvent::when_any_creature_dies;
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "MORT");
-	trg.triggers.push_back({ rules::TriggerEvent::when_enters, {}, {} });
+	trg.triggers.push_back({ rules::TriggerEvent::when_enters, {} });
 	CHECK(std::string(game::format_card_trigger_badge(trg)) == "TRG");
 
 	CHECK(game::format_combat_trade_badge(false, false, 0).empty());
@@ -1622,7 +1620,7 @@ namespace
 		card.id = id;
 		card.name = name;
 		card.type = rules::CardType::land;
-		card.produces = color;
+		card.produces_colors = { color };
 		return card;
 	}
 
@@ -2093,7 +2091,7 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		bolt.name = "Test Bolt";
 		bolt.cost = rules::parse_mana_cost("1R");
 		bolt.type = rules::CardType::instant;
-		bolt.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 3, 0, 0, rules::EffectTarget::any };
+		bolt.effects = { rules::SpellEffect{ rules::EffectKind::deal_damage, 3, 0, 0, rules::EffectTarget::any } };
 		catalog.add(bolt);
 	}
 	{
@@ -2103,7 +2101,7 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		fb_bolt.cost = rules::parse_mana_cost("R");
 		fb_bolt.flashback_cost = rules::parse_mana_cost("2R");
 		fb_bolt.type = rules::CardType::sorcery;
-		fb_bolt.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 2, 0, 0, rules::EffectTarget::any };
+		fb_bolt.effects = { rules::SpellEffect{ rules::EffectKind::deal_damage, 2, 0, 0, rules::EffectTarget::any } };
 		catalog.add(fb_bolt);
 	}
 	{
@@ -2114,10 +2112,10 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		charm.type = rules::CardType::instant;
 		rules::ModalOption opt0;
 		opt0.label = "Ping creature";
-		opt0.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 2, 0, 0, rules::EffectTarget::creature };
+		opt0.effects = { rules::SpellEffect{ rules::EffectKind::deal_damage, 2, 0, 0, rules::EffectTarget::creature } };
 		rules::ModalOption opt1;
 		opt1.label = "Draw one";
-		opt1.effect = rules::SpellEffect{ rules::EffectKind::draw_cards, 1 };
+		opt1.effects = { rules::SpellEffect{ rules::EffectKind::draw_cards, 1 } };
 		charm.modal_options = { opt0, opt1 };
 		catalog.add(charm);
 	}
@@ -2133,7 +2131,7 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		eff.amount = 0;
 		eff.target = rules::EffectTarget::any;
 		eff.use_x = true;
-		flare.effect = eff;
+		flare.effects = { eff };
 		catalog.add(flare);
 	}
 	{
@@ -2143,7 +2141,7 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		sac_draw.cost = rules::parse_mana_cost("1B");
 		sac_draw.type = rules::CardType::sorcery;
 		sac_draw.additional_cost = rules::AdditionalCostDef{ rules::AdditionalCostKind::sacrifice_creature, 1 };
-		sac_draw.effect = rules::SpellEffect{ rules::EffectKind::draw_cards, 2 };
+		sac_draw.effects = { rules::SpellEffect{ rules::EffectKind::draw_cards, 2 } };
 		catalog.add(sac_draw);
 	}
 	{
@@ -2153,7 +2151,7 @@ TEST_CASE("DuelTargetFlow drives hand cast, Flashback, modal, X-stepper, additio
 		disc_draw.cost = rules::parse_mana_cost("1R");
 		disc_draw.type = rules::CardType::sorcery;
 		disc_draw.additional_cost = rules::AdditionalCostDef{ rules::AdditionalCostKind::discard_card, 1 };
-		disc_draw.effect = rules::SpellEffect{ rules::EffectKind::draw_cards, 2 };
+		disc_draw.effects = { rules::SpellEffect{ rules::EffectKind::draw_cards, 2 } };
 		catalog.add(disc_draw);
 	}
 
@@ -2989,15 +2987,15 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		rules::CardCatalog catalog;
 		rules::CardDef plains;
 		plains.id = "plains"; plains.name = "Plains"; plains.type = rules::CardType::land;
-		plains.produces = rules::ManaColor::white;
+		plains.produces_colors = { rules::ManaColor::white };
 		catalog.add(plains);
 		rules::CardDef island = plains;
 		island.id = "island"; island.name = "Island";
-		island.produces = rules::ManaColor::blue;
+		island.produces_colors = { rules::ManaColor::blue };
 		catalog.add(island);
 		rules::CardDef swamp = plains;
 		swamp.id = "swamp"; swamp.name = "Swamp";
-		swamp.produces = rules::ManaColor::black;
+		swamp.produces_colors = { rules::ManaColor::black };
 		catalog.add(swamp);
 
 		rules::MatchState match;
@@ -3020,7 +3018,7 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		rules::CardCatalog catalog;
 		rules::CardDef mountain;
 		mountain.id = "mountain"; mountain.name = "Mountain"; mountain.type = rules::CardType::land;
-		mountain.produces = rules::ManaColor::red;
+		mountain.produces_colors = { rules::ManaColor::red };
 		catalog.add(mountain);
 
 		rules::CardDef ward_bear;
@@ -3032,13 +3030,13 @@ TEST_CASE("wave8 audit regressions: DuelHud, safe-area layout, TargetFlow Ward-b
 		x_burn.id = "x_burn"; x_burn.name = "X Burn"; x_burn.type = rules::CardType::instant;
 		x_burn.cost = rules::parse_mana_cost("R");
 		x_burn.has_x_cost = true;
-		x_burn.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 0, 0, 0, rules::EffectTarget::creature, {} };
+		x_burn.effects = { rules::SpellEffect{ rules::EffectKind::deal_damage, 0, 0, 0, rules::EffectTarget::creature, {} } };
 		catalog.add(x_burn);
 
 		rules::CardDef bolt;
 		bolt.id = "bolt"; bolt.name = "Bolt"; bolt.type = rules::CardType::instant;
 		bolt.cost = rules::parse_mana_cost("R");
-		bolt.effect = rules::SpellEffect{ rules::EffectKind::deal_damage, 3, 0, 0, rules::EffectTarget::any, {} };
+		bolt.effects = { rules::SpellEffect{ rules::EffectKind::deal_damage, 3, 0, 0, rules::EffectTarget::any, {} } };
 		catalog.add(bolt);
 
 		rules::MatchState match;
@@ -4350,9 +4348,11 @@ namespace
 		rules::ActivatedAbilityDef ab;
 		ab.tap = tap;
 		ab.sacrifice_self = sacrifice_self;
-		ab.effect.kind = rules::EffectKind::add_mana;
-		ab.effect.amount = amount;
-		ab.effect.mana_color = mana_color;
+		rules::SpellEffect ab_eff;
+		ab_eff.kind = rules::EffectKind::add_mana;
+		ab_eff.amount = amount;
+		ab_eff.mana_color = mana_color;
+		ab.effects.push_back(std::move(ab_eff));
 		return ab;
 	}
 
@@ -5797,7 +5797,7 @@ TEST_CASE("6-Lesson Interactive Academy presets are pack-agnostic, deterministic
 		land.id = "mini_plains";
 		land.name = "Plain";
 		land.type = rules::CardType::land;
-		land.produces = rules::ManaColor::white;
+		land.produces_colors = { rules::ManaColor::white };
 		mini.cards.push_back(land);
 
 		rules::CardDef creature;
@@ -8613,16 +8613,20 @@ TEST_CASE("demo_prism_relic and equal-yield exclusive producers map per-color an
 		rules::ActivatedAbilityDef white_ab;
 		white_ab.label = "+W";
 		white_ab.tap = true;
-		white_ab.effect.kind = rules::EffectKind::add_mana;
-		white_ab.effect.amount = 1;
-		white_ab.effect.mana_color = rules::ManaColor::white;
+		rules::SpellEffect w_eff;
+		w_eff.kind = rules::EffectKind::add_mana;
+		w_eff.amount = 1;
+		w_eff.mana_color = rules::ManaColor::white;
+		white_ab.effects.push_back(std::move(w_eff));
 		rock.activated_abilities.push_back(white_ab);
 
 		rules::ActivatedAbilityDef colorless_ab;
 		colorless_ab.label = "+C";
 		colorless_ab.tap = true;
-		colorless_ab.effect.kind = rules::EffectKind::add_mana;
-		colorless_ab.effect.amount = 1;
+		rules::SpellEffect c_eff;
+		c_eff.kind = rules::EffectKind::add_mana;
+		c_eff.amount = 1;
+		colorless_ab.effects.push_back(std::move(c_eff));
 		rock.activated_abilities.push_back(colorless_ab);
 
 		rules::CardCatalog catalog;

@@ -1,3 +1,4 @@
+#include "rules/internal/enum_table.h"
 #include "rules/internal/match_internal.h"
 #include "rules/match.h"
 
@@ -177,13 +178,14 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "graveyard_ids size must match graveyard size when populated.");
 					return false;
 				}
-				if (!ps.manual_tapped_colors.empty() &&
-					ps.manual_tapped_colors.size() != ps.manual_tapped_lands.size())
+				const PlayerControlState& pc = state.player_controls[p];
+				if (!pc.manual_tapped_colors.empty() &&
+					pc.manual_tapped_colors.size() != pc.manual_tapped_lands.size())
 				{
 					set_invariant_error(out_error, "manual_tapped_colors size must match manual_tapped_lands size.");
 					return false;
 				}
-				for (const int land_id : ps.manual_tapped_lands)
+				for (const int land_id : pc.manual_tapped_lands)
 				{
 					if (land_id <= 0 || land_id >= state.next_instance_id)
 					{
@@ -191,7 +193,7 @@ namespace manaclub::rules
 						return false;
 					}
 				}
-				for (const ManaColor color : ps.manual_tapped_colors)
+				for (const ManaColor color : pc.manual_tapped_colors)
 				{
 					if (!is_valid_mana_color(color))
 					{
@@ -199,7 +201,7 @@ namespace manaclub::rules
 						return false;
 					}
 				}
-				for (const ManualManaTap& tap : ps.manual_mana_taps)
+				for (const ManualManaTap& tap : pc.manual_mana_taps)
 				{
 					if (tap.permanent_id <= 0 || tap.permanent_id >= state.next_instance_id)
 					{
@@ -225,12 +227,12 @@ namespace manaclub::rules
 						}
 					}
 				}
-				if (ps.undo_stack.size() > max_undo_stack_entries)
+				if (pc.undo_stack.size() > max_undo_stack_entries)
 				{
 					set_invariant_error(out_error, "undo_stack exceeds max_undo_stack_entries.");
 					return false;
 				}
-				if (!is_valid_auto_pass_mode(ps.auto_pass_mode))
+				if (!is_valid_auto_pass_mode(pc.auto_pass_mode))
 				{
 					set_invariant_error(out_error, "Invalid auto_pass_mode value.");
 					return false;
@@ -267,7 +269,7 @@ namespace manaclub::rules
 						return false;
 					}
 				}
-				for (const UndoAction& undo : ps.undo_stack)
+				for (const UndoAction& undo : pc.undo_stack)
 				{
 					if (!is_valid_undo_action_kind(undo.kind))
 					{
@@ -952,67 +954,45 @@ namespace manaclub::rules
 		}
 	}
 
+	namespace
+	{
+		constexpr std::array<std::pair<CommandKind, std::string_view>, 25> k_command_kinds = { {
+			{ CommandKind::mulligan_hand, "mulligan_hand" },
+			{ CommandKind::keep_hand, "keep_hand" },
+			{ CommandKind::put_hand_card_on_bottom, "put_hand_card_on_bottom" },
+			{ CommandKind::tap_land_for_mana, "tap_land_for_mana" },
+			{ CommandKind::undo_last_land_tap, "undo_last_land_tap" },
+			{ CommandKind::undo_all_manual_land_taps, "undo_all_manual_land_taps" },
+			{ CommandKind::undo_last_action, "undo_last_action" },
+			{ CommandKind::play_land, "play_land" },
+			{ CommandKind::cast_spell, "cast_spell" },
+			{ CommandKind::cycle_card, "cycle_card" },
+			{ CommandKind::cast_flashback, "cast_flashback" },
+			{ CommandKind::activate_equip, "activate_equip" },
+			{ CommandKind::activate_ability, "activate_ability" },
+			{ CommandKind::declare_attackers, "declare_attackers" },
+			{ CommandKind::declare_blockers, "declare_blockers" },
+			{ CommandKind::order_blockers, "order_blockers" },
+			{ CommandKind::choose_trigger_target, "choose_trigger_target" },
+			{ CommandKind::resolve_scry_choice, "resolve_scry_choice" },
+			{ CommandKind::resolve_forced_discard, "resolve_forced_discard" },
+			{ CommandKind::resolve_forced_sacrifice, "resolve_forced_sacrifice" },
+			{ CommandKind::resolve_land_fetch, "resolve_land_fetch" },
+			{ CommandKind::discard_card, "discard_card" },
+			{ CommandKind::pass_priority, "pass_priority" },
+			{ CommandKind::set_phase_stop, "set_phase_stop" },
+			{ CommandKind::set_auto_pass_mode, "set_auto_pass_mode" },
+		} };
+	}
+
 	std::string_view to_string(CommandKind kind) noexcept
 	{
-		switch (kind)
-		{
-		case CommandKind::mulligan_hand: return "mulligan_hand";
-		case CommandKind::keep_hand: return "keep_hand";
-		case CommandKind::put_hand_card_on_bottom: return "put_hand_card_on_bottom";
-		case CommandKind::tap_land_for_mana: return "tap_land_for_mana";
-		case CommandKind::undo_last_land_tap: return "undo_last_land_tap";
-		case CommandKind::undo_all_manual_land_taps: return "undo_all_manual_land_taps";
-		case CommandKind::undo_last_action: return "undo_last_action";
-		case CommandKind::play_land: return "play_land";
-		case CommandKind::cast_spell: return "cast_spell";
-		case CommandKind::cycle_card: return "cycle_card";
-		case CommandKind::cast_flashback: return "cast_flashback";
-		case CommandKind::activate_equip: return "activate_equip";
-		case CommandKind::activate_ability: return "activate_ability";
-		case CommandKind::declare_attackers: return "declare_attackers";
-		case CommandKind::declare_blockers: return "declare_blockers";
-		case CommandKind::order_blockers: return "order_blockers";
-		case CommandKind::choose_trigger_target: return "choose_trigger_target";
-		case CommandKind::resolve_scry_choice: return "resolve_scry_choice";
-		case CommandKind::resolve_forced_discard: return "resolve_forced_discard";
-		case CommandKind::resolve_forced_sacrifice: return "resolve_forced_sacrifice";
-		case CommandKind::resolve_land_fetch: return "resolve_land_fetch";
-		case CommandKind::discard_card: return "discard_card";
-		case CommandKind::pass_priority: return "pass_priority";
-		case CommandKind::set_phase_stop: return "set_phase_stop";
-		case CommandKind::set_auto_pass_mode: return "set_auto_pass_mode";
-		}
-		return "unknown";
+		return internal::enum_to_string(k_command_kinds, kind);
 	}
 
 	CommandKind parse_command_kind(std::string_view text)
 	{
-		if (text == "mulligan_hand") return CommandKind::mulligan_hand;
-		if (text == "keep_hand") return CommandKind::keep_hand;
-		if (text == "put_hand_card_on_bottom") return CommandKind::put_hand_card_on_bottom;
-		if (text == "tap_land_for_mana") return CommandKind::tap_land_for_mana;
-		if (text == "undo_last_land_tap") return CommandKind::undo_last_land_tap;
-		if (text == "undo_all_manual_land_taps") return CommandKind::undo_all_manual_land_taps;
-		if (text == "undo_last_action") return CommandKind::undo_last_action;
-		if (text == "play_land") return CommandKind::play_land;
-		if (text == "cast_spell") return CommandKind::cast_spell;
-		if (text == "cycle_card") return CommandKind::cycle_card;
-		if (text == "cast_flashback") return CommandKind::cast_flashback;
-		if (text == "activate_equip") return CommandKind::activate_equip;
-		if (text == "activate_ability") return CommandKind::activate_ability;
-		if (text == "declare_attackers") return CommandKind::declare_attackers;
-		if (text == "declare_blockers") return CommandKind::declare_blockers;
-		if (text == "order_blockers") return CommandKind::order_blockers;
-		if (text == "choose_trigger_target") return CommandKind::choose_trigger_target;
-		if (text == "resolve_scry_choice") return CommandKind::resolve_scry_choice;
-		if (text == "resolve_forced_discard") return CommandKind::resolve_forced_discard;
-		if (text == "resolve_forced_sacrifice") return CommandKind::resolve_forced_sacrifice;
-		if (text == "resolve_land_fetch") return CommandKind::resolve_land_fetch;
-		if (text == "discard_card") return CommandKind::discard_card;
-		if (text == "pass_priority") return CommandKind::pass_priority;
-		if (text == "set_phase_stop") return CommandKind::set_phase_stop;
-		if (text == "set_auto_pass_mode") return CommandKind::set_auto_pass_mode;
-		throw std::invalid_argument("Unknown command kind '" + std::string(text) + "'.");
+		return internal::parse_enum(k_command_kinds, text, "command kind");
 	}
 
 	bool apply_command(

@@ -30,11 +30,12 @@ if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
         <array>
         <cstddef>
         <cstdint>
-        <map>
         <memory>
         <optional>
+        <span>
         <string>
         <string_view>
+        <unordered_map>
         <variant>
         <vector>
     )

@@ -45,300 +45,6 @@ namespace manaclub::game
 			}
 		}
 
-		struct AbilityManaYield
-		{
-			int amount = 0;
-			int colorless = 0;
-			std::array<int, rules::mana_color_count> colored{};
-		};
-
-		AbilityManaYield compute_ability_mana_yield(const rules::ActivatedAbilityDef& ab) noexcept
-		{
-			AbilityManaYield yield;
-			const auto add_eff = [&](const rules::SpellEffect& eff) noexcept
-			{
-				if (eff.kind != rules::EffectKind::add_mana || eff.amount <= 0)
-				{
-					return;
-				}
-				yield.amount += eff.amount;
-				if (eff.mana_color.has_value())
-				{
-					yield.colored[rules::color_index(*eff.mana_color)] += eff.amount;
-				}
-				else
-				{
-					yield.colorless += eff.amount;
-				}
-			};
-			if (!ab.effects.empty())
-			{
-				for (const rules::SpellEffect& eff : ab.effects)
-				{
-					add_eff(eff);
-				}
-			}
-			else
-			{
-				add_eff(ab.effect);
-			}
-			return yield;
-		}
-
-		struct ManaSourceSummary
-		{
-			std::array<int, rules::mana_color_count> total_colored{};
-			std::array<int, rules::mana_color_count> untapped_colored{};
-			std::array<int, rules::mana_color_count> preview_colored{};
-			std::array<bool, rules::mana_color_count> has_dual{};
-			std::array<bool, rules::mana_color_count> has_non_land{};
-			int total_colorless = 0;
-			int untapped_colorless = 0;
-			bool colorless_has_dual = false;
-			bool colorless_has_non_land = false;
-			int total_sources = 0;
-			int untapped_sources = 0;
-			int non_land_total = 0;
-			int non_land_untapped = 0;
-			bool has_any_dual = false;
-		};
-
-		ManaSourceSummary collect_mana_source_summary(
-			const rules::MatchState& match,
-			const rules::CardCatalog& catalog,
-			int controller,
-			bool track_preview,
-			std::span<const int> auto_tap_preview)
-		{
-			ManaSourceSummary out;
-			const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, controller);
-			out.untapped_sources = open.land_mana + open.non_land_mana;
-			out.non_land_untapped = open.non_land_mana;
-			const bool sorcery_window =
-				!rules::match_over(match) &&
-				!rules::needs_trigger_target(match) &&
-				!rules::needs_scry_choice(match) &&
-				!rules::needs_forced_discard(match) &&
-				!rules::needs_forced_sacrifice(match, catalog) &&
-				!rules::needs_land_fetch(match) &&
-				match.active_player == controller &&
-				match.priority_player == controller &&
-				match.stack.empty() &&
-				(match.phase == rules::Phase::main_1 || match.phase == rules::Phase::main_2);
-
-			for (const rules::Permanent& perm : match.battlefield)
-			{
-				if (perm.controller != controller)
-				{
-					continue;
-				}
-				const rules::CardDef* def = catalog.find(perm.card_id);
-				if (def == nullptr)
-				{
-					continue;
-				}
-
-				const bool is_land = (def->type == rules::CardType::land);
-				bool land_has_tap_mana = false;
-				if (is_land)
-				{
-					const rules::ManaColorList colors = rules::card_mana_colors(*def);
-					if (!colors.empty())
-					{
-						land_has_tap_mana = true;
-						++out.total_sources;
-						const bool is_dual = (colors.size() >= 2u);
-						const bool in_preview = track_preview && contains_id(auto_tap_preview, perm.instance_id);
-						if (is_dual)
-						{
-							out.has_any_dual = true;
-						}
-						for (const rules::ManaColor mc : colors)
-						{
-							const std::size_t idx = rules::color_index(mc);
-							++out.total_colored[idx];
-							if (!perm.tapped)
-							{
-								++out.untapped_colored[idx];
-							}
-							if (is_dual)
-							{
-								out.has_dual[idx] = true;
-							}
-							if (in_preview)
-							{
-								++out.preview_colored[idx];
-							}
-						}
-					}
-				}
-
-				bool has_excl = false;
-				int excl_best_amount = 0;
-				int excl_colorless_cap = 0;
-				int excl_open_colorless_cap = 0;
-				std::array<int, rules::mana_color_count> excl_colored_cap{};
-				std::array<int, rules::mana_color_count> excl_open_colored_cap{};
-
-				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32u; ++ab_idx)
-				{
-					const rules::ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
-					if (!rules::is_pure_mana_ability(ab) || !ab.mana_cost.empty())
-					{
-						continue;
-					}
-					if (ab.tap && land_has_tap_mana)
-					{
-						continue;
-					}
-					const AbilityManaYield yield = compute_ability_mana_yield(ab);
-					if (yield.amount <= 0)
-					{
-						continue;
-					}
-
-					if (ab.tap || ab.sacrifice_self)
-					{
-						has_excl = true;
-						excl_best_amount = std::max(excl_best_amount, yield.amount);
-						excl_colorless_cap = std::max(excl_colorless_cap, yield.colorless);
-						for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-						{
-							excl_colored_cap[c] = std::max(excl_colored_cap[c], yield.colored[c]);
-						}
-						const bool ab_cost_free =
-							rules::effective_ability_cost(match, catalog, controller, ab, {}, def).empty();
-						const bool ab_not_spent =
-							!ab.once_per_turn ||
-							(perm.activated_mask_this_turn & (std::uint32_t{ 1 } << ab_idx)) == 0u;
-						const bool ab_charges_ok =
-							ab.charge_cost <= 0 || perm.charge_counters >= ab.charge_cost;
-						const bool ab_timing_ok = !ab.sorcery_speed || sorcery_window;
-						bool ab_tap_ok = true;
-						if (ab.tap)
-						{
-							ab_tap_ok = !perm.tapped && !land_has_tap_mana;
-							if (ab_tap_ok && def->type == rules::CardType::creature && perm.summoning_sick)
-							{
-								ab_tap_ok = rules::effective_keywords(match, perm, catalog)
-									.has(rules::Keyword::haste);
-							}
-						}
-						if (ab_cost_free && ab_not_spent && ab_charges_ok && ab_timing_ok && ab_tap_ok)
-						{
-							excl_open_colorless_cap = std::max(excl_open_colorless_cap, yield.colorless);
-							for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-							{
-								excl_open_colored_cap[c] = std::max(excl_open_colored_cap[c], yield.colored[c]);
-							}
-						}
-					}
-					else
-					{
-						out.total_sources += yield.amount;
-						if (!is_land)
-						{
-							out.non_land_total += yield.amount;
-						}
-						if (yield.colorless > 0)
-						{
-							out.total_colorless += yield.colorless;
-							if (!is_land)
-							{
-								out.colorless_has_non_land = true;
-							}
-						}
-						for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-						{
-							if (yield.colored[c] <= 0)
-							{
-								continue;
-							}
-							out.total_colored[c] += yield.colored[c];
-							if (!is_land)
-							{
-								out.has_non_land[c] = true;
-							}
-						}
-						for (const rules::OpenManaProducer& p : open.producers)
-						{
-							if (p.permanent_id == perm.instance_id && p.is_ability && p.ability_index == ab_idx)
-							{
-								out.untapped_colorless += yield.colorless;
-								for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-								{
-									out.untapped_colored[c] += yield.colored[c];
-								}
-								break;
-							}
-						}
-					}
-				}
-
-				if (has_excl)
-				{
-					out.total_sources += excl_best_amount;
-					if (!is_land)
-					{
-						out.non_land_total += excl_best_amount;
-					}
-					int cap_sum = excl_colorless_cap;
-					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-					{
-						cap_sum += excl_colored_cap[c];
-					}
-					const bool excl_is_dual = (cap_sum > excl_best_amount);
-					if (excl_is_dual)
-					{
-						out.has_any_dual = true;
-					}
-					if (excl_colorless_cap > 0)
-					{
-						out.total_colorless += excl_colorless_cap;
-						if (excl_is_dual)
-						{
-							out.colorless_has_dual = true;
-						}
-						if (!is_land)
-						{
-							out.colorless_has_non_land = true;
-						}
-					}
-					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-					{
-						if (excl_colored_cap[c] <= 0)
-						{
-							continue;
-						}
-						out.total_colored[c] += excl_colored_cap[c];
-						if (excl_is_dual)
-						{
-							out.has_dual[c] = true;
-						}
-						if (!is_land)
-						{
-							out.has_non_land[c] = true;
-						}
-					}
-					out.untapped_colorless += excl_open_colorless_cap;
-					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-					{
-						out.untapped_colored[c] += excl_open_colored_cap[c];
-					}
-				}
-			}
-
-			// Clamp untapped <= total in case of unexpected rule/ability overlaps.
-			out.untapped_sources = std::min(out.untapped_sources, out.total_sources);
-			out.non_land_untapped = std::min(out.non_land_untapped, out.non_land_total);
-			out.untapped_colorless = std::min(out.untapped_colorless, out.total_colorless);
-			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-			{
-				out.untapped_colored[c] = std::min(out.untapped_colored[c], out.total_colored[c]);
-			}
-			return out;
-		}
-
 		void draw_colorblind_mana_pill(
 			labrador::DrawList& list,
 			const labrador::RectangleF& rect,
@@ -630,23 +336,17 @@ namespace manaclub::game
 		const rules::CardCatalog& catalog,
 		int controller) noexcept
 	{
-		try
-		{
-			const ManaSourceSummary summary = collect_mana_source_summary(match, catalog, controller, false, {});
-			return DuelLandTotals{
-				summary.untapped_sources,
-				summary.total_sources,
-				summary.has_any_dual,
-				summary.non_land_untapped,
-				summary.non_land_total,
-				summary.untapped_colorless,
-				summary.total_colorless,
-			};
-		}
-		catch (...)
-		{
-			return {};
-		}
+		const rules::ManaSourceTotals totals =
+			rules::compute_mana_source_totals(match, catalog, controller);
+		return DuelLandTotals{
+			totals.open_sources,
+			totals.total_sources,
+			totals.has_any_dual,
+			totals.non_land_open,
+			totals.non_land_total,
+			totals.open_colorless,
+			totals.total_colorless,
+		};
 	}
 
 	std::vector<DuelLandBadge> compute_duel_land_badges(
@@ -658,18 +358,39 @@ namespace manaclub::game
 		std::span<const int> auto_tap_preview)
 	{
 		const bool is_human = (controller == human_player);
-		const ManaSourceSummary summary = collect_mana_source_summary(
-			match, catalog, controller, is_human, auto_tap_preview);
+		const rules::ManaSourceTotals totals =
+			rules::compute_mana_source_totals(match, catalog, controller);
+		std::array<int, rules::mana_color_count> preview_colored{};
+		if (is_human && !auto_tap_preview.empty())
+		{
+			for (const rules::Permanent& perm : match.battlefield)
+			{
+				if (perm.controller != controller ||
+					!contains_id(auto_tap_preview, perm.instance_id))
+				{
+					continue;
+				}
+				const rules::CardDef* def = catalog.find(perm.card_id);
+				if (def == nullptr || def->type != rules::CardType::land)
+				{
+					continue;
+				}
+				for (const rules::ManaColor mc : rules::card_mana_colors(*def))
+				{
+					++preview_colored[rules::color_index(mc)];
+				}
+			}
+		}
 
 		std::size_t badge_count = 0;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
-			if (summary.total_colored[c] > 0)
+			if (totals.total_colored[c] > 0)
 			{
 				++badge_count;
 			}
 		}
-		if (summary.total_colorless > 0)
+		if (totals.total_colorless > 0)
 		{
 			++badge_count;
 		}
@@ -685,7 +406,7 @@ namespace manaclub::game
 		float x = is_human ? 6.0f : 156.0f;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
-			if (summary.total_colored[c] <= 0)
+			if (totals.total_colored[c] <= 0)
 			{
 				continue;
 			}
@@ -693,29 +414,29 @@ namespace manaclub::game
 			badges.push_back(DuelLandBadge{
 				static_cast<rules::ManaColor>(c),
 				mirror_rect_x(raw_rect, layout.left_handed),
-				summary.total_colored[c],
-				summary.untapped_colored[c],
-				summary.preview_colored[c],
-				summary.has_dual[c],
+				totals.total_colored[c],
+				totals.open_colored[c],
+				preview_colored[c],
+				totals.has_dual[c],
 				false,
 				false,
-				summary.has_non_land[c],
+				totals.has_non_land[c],
 			});
 			x += badge_w + gap;
 		}
-		if (summary.total_colorless > 0)
+		if (totals.total_colorless > 0)
 		{
 			const labrador::RectangleF raw_rect(x, y, badge_w, badge_h);
 			badges.push_back(DuelLandBadge{
 				rules::ManaColor::white,
 				mirror_rect_x(raw_rect, layout.left_handed),
-				summary.total_colorless,
-				summary.untapped_colorless,
+				totals.total_colorless,
+				totals.open_colorless,
 				0,
-				summary.colorless_has_dual,
+				totals.colorless_has_dual,
 				false,
 				true,
-				summary.colorless_has_non_land,
+				totals.colorless_has_non_land,
 			});
 		}
 		return badges;

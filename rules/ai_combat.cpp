@@ -194,362 +194,10 @@ namespace manaclub::rules
 			return a.instance_id < b.instance_id;
 		}
 
-		struct FirstStrikeTotals
-		{
-			int def_damage = 0;
-			int def_lifelink = 0;
-		};
-
 		bool has_first_strike_or_double_strike(const SnapshotEntry& entry) noexcept
 		{
 			return entry.keywords.has(Keyword::first_strike) ||
 				entry.keywords.has(Keyword::double_strike);
-		}
-
-		bool can_have_first_strike_step(const MatchState& state) noexcept
-		{
-			if (state.combat.prevent_combat_damage)
-			{
-				return false;
-			}
-			const bool fs_already_resolved =
-				(state.phase == Phase::combat_first_strike_damage) ||
-				!state.combat.dealt_first_strike.empty();
-			return !fs_already_resolved;
-		}
-
-		FirstStrikeTotals compute_first_strike_totals(
-			const MatchState& state,
-			const BattlefieldSnapshot& snap,
-			int attacking_player,
-			std::span<const CombatOutcomePreview> previews)
-		{
-			FirstStrikeTotals totals;
-			if (!can_have_first_strike_step(state))
-			{
-				return totals;
-			}
-
-			bool any_fs = false;
-			bool any_fs_blk_ll = false;
-			for (const CombatOutcomePreview& preview : previews)
-			{
-				const SnapshotEntry* atk_entry = snap.find(preview.attacker_id);
-				if (atk_entry == nullptr || !atk_entry->is_creature)
-				{
-					continue;
-				}
-				if (has_first_strike_or_double_strike(*atk_entry))
-				{
-					any_fs = true;
-				}
-				for (const int blk_id : preview.blocker_ids)
-				{
-					const SnapshotEntry* blk_entry = snap.find(blk_id);
-					if (blk_entry != nullptr && blk_entry->is_creature &&
-						has_first_strike_or_double_strike(*blk_entry))
-					{
-						any_fs = true;
-						if (blk_entry->power > 0 &&
-							blk_entry->keywords.has(Keyword::lifelink) &&
-							blk_entry->perm->controller == 1 - attacking_player)
-						{
-							any_fs_blk_ll = true;
-						}
-					}
-				}
-			}
-			if (!any_fs)
-			{
-				return totals;
-			}
-
-			const int defending_player = 1 - attacking_player;
-			bool def_lg_prevented = false;
-			if (any_fs_blk_ll)
-			{
-				for (const SnapshotEntry& entry : snap.entries())
-				{
-					if (entry.def == nullptr || entry.perm == nullptr ||
-						entry.perm->controller != attacking_player)
-					{
-						continue;
-					}
-					for (const StaticRuleDef& rule : entry.def->static_rules)
-					{
-						if (rule.prevent_opponent_lifegain)
-						{
-							def_lg_prevented = true;
-							break;
-						}
-					}
-					if (def_lg_prevented)
-					{
-						break;
-					}
-				}
-			}
-
-			const bool need_fs_lifelink = any_fs_blk_ll && !def_lg_prevented;
-
-			struct FsPreventionPool
-			{
-				int holder_id = 0;
-				int controller = 0;
-				int amount = 0;
-				bool self_only = false;
-				bool controller_only = false;
-			};
-			std::vector<FsPreventionPool> prevention_pools;
-			for (const Permanent& perm : state.battlefield)
-			{
-				for (const ReplacementDef& rep : perm.replacements)
-				{
-					if (rep.kind == ReplacementKind::prevent_next_damage && rep.amount > 0)
-					{
-						prevention_pools.push_back(FsPreventionPool{
-							perm.instance_id,
-							perm.controller,
-							rep.amount,
-							rep.self_only,
-							rep.controller_only });
-					}
-				}
-			}
-
-			auto consume_prevention = [&prevention_pools](
-				int target_perm_id,
-				int target_controller,
-				int amount) noexcept
-			{
-				if (amount <= 0 || prevention_pools.empty())
-				{
-					return amount;
-				}
-				int remaining_dmg = amount;
-				if (target_perm_id > 0)
-				{
-					for (FsPreventionPool& pool : prevention_pools)
-					{
-						if (remaining_dmg <= 0)
-						{
-							break;
-						}
-						if (pool.holder_id != target_perm_id || pool.amount <= 0)
-						{
-							continue;
-						}
-						const int absorbed = std::min(remaining_dmg, pool.amount);
-						remaining_dmg -= absorbed;
-						pool.amount -= absorbed;
-					}
-				}
-				if (remaining_dmg > 0)
-				{
-					for (FsPreventionPool& pool : prevention_pools)
-					{
-						if (remaining_dmg <= 0)
-						{
-							break;
-						}
-						if (pool.holder_id == target_perm_id || pool.amount <= 0 || pool.self_only)
-						{
-							continue;
-						}
-						if (pool.controller_only && pool.controller != target_controller)
-						{
-							continue;
-						}
-						const int absorbed = std::min(remaining_dmg, pool.amount);
-						remaining_dmg -= absorbed;
-						pool.amount -= absorbed;
-					}
-				}
-				return remaining_dmg;
-			};
-
-			// Defer defending-player hits until after permanent-damage prevention runs,
-			// mirroring resolve_combat_damage_step() and apply_damage_to_player().
-			std::vector<int> player_hits;
-
-			// Attacker first-strike damage pass (mirrors match_combat_sba.cpp run_step(true)).
-			for (const CombatOutcomePreview& preview : previews)
-			{
-				const SnapshotEntry* atk_entry = snap.find(preview.attacker_id);
-				if (atk_entry == nullptr || !atk_entry->is_creature ||
-					!has_first_strike_or_double_strike(*atk_entry) ||
-					atk_entry->power <= 0)
-				{
-					continue;
-				}
-
-				std::vector<const SnapshotEntry*> live_blockers;
-				live_blockers.reserve(preview.blocker_ids.size());
-				for (const int blk_id : preview.blocker_ids)
-				{
-					const SnapshotEntry* blk_entry = snap.find(blk_id);
-					if (blk_entry != nullptr && blk_entry->is_creature)
-					{
-						live_blockers.push_back(blk_entry);
-					}
-				}
-				if (live_blockers.empty())
-				{
-					player_hits.push_back(atk_entry->power);
-					continue;
-				}
-
-				const bool has_dt = atk_entry->keywords.has(Keyword::deathtouch);
-				const bool has_trample = atk_entry->keywords.has(Keyword::trample);
-				int remaining = atk_entry->power;
-				for (std::size_t bi = 0; bi < live_blockers.size() && remaining > 0; ++bi)
-				{
-					const SnapshotEntry* blk_entry = live_blockers[bi];
-					const bool is_last = (bi + 1 == live_blockers.size());
-					const int lethal = lethal_damage_needed(
-						has_dt,
-						blk_entry->toughness,
-						blk_entry->perm->damage,
-						blk_entry->perm->dealt_deathtouch_damage);
-					const int assign = (has_trample || !is_last)
-						? std::min(remaining, lethal)
-						: remaining;
-					if (assign > 0 && !prevention_pools.empty())
-					{
-						const bool prot = source_matches_protection(
-							blk_entry->protection_colors, atk_entry->def);
-						if (!prot)
-						{
-							(void)consume_prevention(
-								blk_entry->perm->instance_id,
-								blk_entry->perm->controller,
-								assign);
-						}
-					}
-					remaining -= assign;
-				}
-				if (has_trample && remaining > 0)
-				{
-					player_hits.push_back(remaining);
-				}
-			}
-
-			// Blocker first-strike pass runs when either first-strike lifelink matters or
-			// shared prevent_next_damage pools can be depleted before defending-player hits.
-			struct PendingAtkDamage
-			{
-				int instance_id = 0;
-				int toughness = 0;
-				int damage = 0;
-				int shield_counters = 0;
-				int pending_damage = 0;
-				bool pending_dt = false;
-				bool indestructible = false;
-			};
-			struct PendingBlkLifelink
-			{
-				int target_id = 0;
-				int amount = 0;
-			};
-			std::vector<PendingAtkDamage> atk_damages;
-			std::vector<PendingBlkLifelink> pending_ll;
-
-			if (need_fs_lifelink || !prevention_pools.empty())
-			{
-				auto ensure_atk_damage = [&atk_damages](const SnapshotEntry& entry) -> PendingAtkDamage&
-				{
-					for (PendingAtkDamage& rec : atk_damages)
-					{
-						if (rec.instance_id == entry.perm->instance_id)
-						{
-							return rec;
-						}
-					}
-					atk_damages.push_back(PendingAtkDamage{
-						entry.perm->instance_id,
-						entry.toughness,
-						entry.perm->damage,
-						entry.perm->shield_counters,
-						0,
-						false,
-						entry.keywords.has(Keyword::indestructible) });
-					return atk_damages.back();
-				};
-
-				for (const CombatOutcomePreview& preview : previews)
-				{
-					const SnapshotEntry* atk_entry = snap.find(preview.attacker_id);
-					if (atk_entry == nullptr || !atk_entry->is_creature)
-					{
-						continue;
-					}
-					for (const int blk_id : preview.blocker_ids)
-					{
-						const SnapshotEntry* blk_entry = snap.find(blk_id);
-						if (blk_entry == nullptr || !blk_entry->is_creature ||
-							!has_first_strike_or_double_strike(*blk_entry) ||
-							blk_entry->power <= 0)
-						{
-							continue;
-						}
-						const bool prot = source_matches_protection(
-							atk_entry->protection_colors, blk_entry->def);
-						int dealt = prot ? 0 : blk_entry->power;
-						if (dealt > 0 && !prevention_pools.empty())
-						{
-							dealt = consume_prevention(
-								atk_entry->perm->instance_id,
-								atk_entry->perm->controller,
-								dealt);
-						}
-						if (dealt > 0 && need_fs_lifelink)
-						{
-							PendingAtkDamage& rec = ensure_atk_damage(*atk_entry);
-							rec.pending_damage += dealt;
-							if (blk_entry->keywords.has(Keyword::deathtouch))
-							{
-								rec.pending_dt = true;
-							}
-							if (blk_entry->keywords.has(Keyword::lifelink) &&
-								blk_entry->perm->controller == defending_player)
-							{
-								pending_ll.push_back(PendingBlkLifelink{
-									atk_entry->perm->instance_id,
-									dealt });
-							}
-						}
-					}
-				}
-			}
-
-			for (const int hit_amount : player_hits)
-			{
-				totals.def_damage += consume_prevention(0, defending_player, hit_amount);
-			}
-
-			if (need_fs_lifelink)
-			{
-				for (const PendingBlkLifelink& pl : pending_ll)
-				{
-					bool absorbed = false;
-					for (const PendingAtkDamage& rec : atk_damages)
-					{
-						if (rec.instance_id == pl.target_id)
-						{
-							const bool would_be_lethal = rec.pending_dt ||
-								(rec.damage + rec.pending_damage >= rec.toughness);
-							absorbed = (!rec.indestructible && rec.shield_counters > 0 && would_be_lethal);
-							break;
-						}
-					}
-					if (!absorbed)
-					{
-						totals.def_lifelink += pl.amount;
-					}
-				}
-			}
-
-			return totals;
 		}
 
 		struct CombatScoreSummary
@@ -612,9 +260,14 @@ namespace manaclub::rules
 			bool def_dies_in_first_strike = false;
 			if (s.def_life_after > 0 && def_life - s.def_damage_taken <= 0 && s.def_lifelink > 0)
 			{
-				const FirstStrikeTotals fs =
-					compute_first_strike_totals(state, snap, attacking_player, previews);
-				const int fs_def_life = def_life - fs.def_damage + fs.def_lifelink;
+				int fs_damage = 0;
+				int fs_def_lifelink = 0;
+				for (const CombatOutcomePreview& preview : previews)
+				{
+					fs_damage += preview.first_strike_player_damage;
+					fs_def_lifelink += preview.first_strike_blocker_lifelink_gain;
+				}
+				const int fs_def_life = def_life - fs_damage + fs_def_lifelink;
 				if (fs_def_life <= 0)
 				{
 					def_dies_in_first_strike = true;
@@ -1112,7 +765,6 @@ namespace manaclub::rules
 					++(*preview_eval_count);
 				}
 			};
-			const bool has_fs_step = can_have_first_strike_step(state);
 
 			auto compute_beam_def_score = [&](const BeamState& bs, std::size_t next_atk_idx)
 			{
@@ -1197,28 +849,6 @@ namespace manaclub::rules
 						trigs += trigger_combat_damage_bonus(*atk->def, catalog);
 					}
 
-					FirstStrikeTotals fs{};
-					if (has_fs_step)
-					{
-						bool check_fs = atk_has_fs;
-						if (!check_fs && p.blocker_lifelink_gain > 0)
-						{
-							for (const std::size_t bi : chosen_bi)
-							{
-								if (has_first_strike_or_double_strike(*blockers[bi]))
-								{
-									check_fs = true;
-									break;
-								}
-							}
-						}
-						if (check_fs)
-						{
-							fs = compute_first_strike_totals(
-								state, snap, attacking_player, preview_scratch);
-						}
-					}
-
 					BeamState ns = base;
 					ns.blocked_current = !opt_blocks.empty();
 					for (const std::size_t bi : chosen_bi)
@@ -1232,8 +862,8 @@ namespace manaclub::rules
 					ns.board_delta_for_atk += (def_loss - atk_loss);
 					ns.damage_so_far += face_dmg;
 					ns.def_gain_so_far += p.blocker_lifelink_gain;
-					ns.fs_damage_so_far += fs.def_damage;
-					ns.fs_def_gain_so_far += fs.def_lifelink;
+					ns.fs_damage_so_far += p.first_strike_player_damage;
+					ns.fs_def_gain_so_far += p.first_strike_blocker_lifelink_gain;
 					ns.atk_gain_so_far += p.attacker_lifelink_gain;
 					ns.atk_triggers_so_far += trigs;
 					ns.beam_def_score = compute_beam_def_score(ns, ai + 1);

@@ -350,16 +350,9 @@ namespace manaclub::game
 					}
 					return eff.mana_color.has_value() && *eff.mana_color == badge.color;
 				};
-				if (!ab.effects.empty())
+				for (const rules::SpellEffect& eff : ab.effects)
 				{
-					for (const rules::SpellEffect& eff : ab.effects)
-					{
-						if (matches_eff(eff)) return true;
-					}
-				}
-				else if (matches_eff(ab.effect))
-				{
-					return true;
+					if (matches_eff(eff)) return true;
 				}
 			}
 			return false;
@@ -520,18 +513,14 @@ namespace manaclub::game
 					return false;
 				}
 				const rules::ActivatedAbilityDef& ab = def->activated_abilities[st.ability_index];
-				if (!ab.effects.empty())
+				for (const rules::SpellEffect& e : ab.effects)
 				{
-					for (const rules::SpellEffect& e : ab.effects)
+					if (rules::effect_requires_target(e))
 					{
-						if (rules::effect_requires_target(e))
-						{
-							return e.kind == rules::EffectKind::destroy_support;
-						}
+						return e.kind == rules::EffectKind::destroy_support;
 					}
-					return false;
 				}
-				return ab.effect.kind == rules::EffectKind::destroy_support;
+				return false;
 			}
 			const rules::CardDef* def = flow.active_card_def(match, catalog, player);
 			if (def == nullptr)
@@ -700,9 +689,9 @@ namespace manaclub::game
 		{
 			const rules::ModalOption& opt =
 				def.modal_options[static_cast<std::size_t>(this->state_.chosen_mode)];
-			return rules::resolved_effects(opt.effect, opt.effects);
+			return opt.effects;
 		}
-		return rules::resolved_effects(def.effect, def.effects);
+		return def.effects;
 	}
 
 	std::vector<rules::Target> DuelTargetFlow::legal_targets(
@@ -1364,7 +1353,7 @@ namespace manaclub::game
 		}
 
 		const rules::ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
-		const std::vector<rules::SpellEffect> effs = rules::resolved_effects(ab.effect, ab.effects);
+		const auto& effs = ab.effects;
 		const rules::SpellEffect* primary_eff = nullptr;
 		for (const rules::SpellEffect& eff : effs)
 		{
@@ -1719,7 +1708,7 @@ namespace manaclub::game
 			return this->cancel("Cast cancelled");
 		}
 		const auto& opt = def->modal_options[static_cast<std::size_t>(mode_index)];
-		const auto effs = rules::resolved_effects(opt.effect, opt.effects);
+		const auto& effs = opt.effects;
 		for (const auto& e : effs)
 		{
 			if (e.kind == rules::EffectKind::create_tokens &&
@@ -2432,7 +2421,7 @@ namespace manaclub::game
 		{
 			return true;
 		}
-		const rules::SpellEffect* primary_eff = def->effects.empty() ? &def->effect : &def->effects.front();
+		const rules::SpellEffect* primary_eff = def->effects.empty() ? nullptr : &def->effects.front();
 		for (const rules::SpellEffect& e : def->effects)
 		{
 			if (rules::effect_requires_target(e))
@@ -2440,6 +2429,10 @@ namespace manaclub::game
 				primary_eff = &e;
 				break;
 			}
+		}
+		if (primary_eff == nullptr)
+		{
+			return false;
 		}
 		if (primary_eff->kind == rules::EffectKind::counter_spell ||
 			primary_eff->kind == rules::EffectKind::reanimate_creature ||

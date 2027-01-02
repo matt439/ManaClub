@@ -73,10 +73,6 @@ namespace manaclub::world
 				{
 					mask = static_cast<std::uint8_t>(mask | (1U << rules::color_index(color)));
 				}
-				if (mask == 0 && card.produces.has_value())
-				{
-					mask = static_cast<std::uint8_t>(mask | (1U << rules::color_index(*card.produces)));
-				}
 				return mask;
 			}
 			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
@@ -191,17 +187,13 @@ namespace manaclub::world
 			{
 				return true;
 			}
-			if (effect_is_lifegain(card.effect))
-			{
-				return true;
-			}
 			for (const rules::SpellEffect& e : card.effects)
 			{
 				if (effect_is_lifegain(e)) return true;
 			}
 			for (const rules::TriggerDef& t : card.triggers)
 			{
-				for (const rules::SpellEffect& eff : rules::resolved_effects(t.effect, t.effects))
+				for (const rules::SpellEffect& eff : t.effects)
 				{
 					if (effect_is_lifegain(eff)) return true;
 				}
@@ -246,17 +238,13 @@ namespace manaclub::world
 					kind == rules::EffectKind::add_keyword_counter ||
 					kind == rules::EffectKind::add_charge_counters;
 			};
-			if (is_counter_eff(card.effect.kind))
-			{
-				return true;
-			}
 			for (const rules::SpellEffect& e : card.effects)
 			{
 				if (is_counter_eff(e.kind)) return true;
 			}
 			for (const rules::TriggerDef& t : card.triggers)
 			{
-				for (const rules::SpellEffect& eff : rules::resolved_effects(t.effect, t.effects))
+				for (const rules::SpellEffect& eff : t.effects)
 				{
 					if (is_counter_eff(eff.kind)) return true;
 				}
@@ -281,7 +269,7 @@ namespace manaclub::world
 
 		bool is_debuff_aura(const rules::CardDef& card) noexcept
 		{
-			if (!card.is_aura || card.effect.target == rules::EffectTarget::friendly_creature)
+			if (!card.is_aura || card.aura_target == rules::EffectTarget::friendly_creature)
 			{
 				return false;
 			}
@@ -298,15 +286,12 @@ namespace manaclub::world
 			return !has_positive_buff && has_debuff;
 		}
 
-		double resolved_effects_bonus(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi) noexcept
+		double effects_bonus(const std::vector<rules::SpellEffect>& effects) noexcept
 		{
 			double total = 0.0;
-			const rules::ResolvedEffectList resolved = rules::resolved_effects(single, multi);
-			for (std::size_t i = 0; i < resolved.size(); ++i)
+			for (std::size_t i = 0; i < effects.size(); ++i)
 			{
-				total += effect_bonus(resolved[i]) * (i == 0 ? 1.0 : 0.85);
+				total += effect_bonus(effects[i]) * (i == 0 ? 1.0 : 0.85);
 			}
 			return total;
 		}
@@ -443,46 +428,37 @@ namespace manaclub::world
 				score += keyword_bonus(card.grants_keywords) * 0.85;
 			}
 
-			score += effect_bonus(card.effect);
-			for (const rules::SpellEffect& eff : card.effects)
-			{
-				score += effect_bonus(eff) * 0.85;
-			}
+			score += effects_bonus(card.effects);
 			if (!card.modal_options.empty())
 			{
-				double best_mode_score = resolved_effects_bonus(
-					card.modal_options[0].effect,
-					card.modal_options[0].effects);
+				double best_mode_score = effects_bonus(card.modal_options[0].effects);
 				for (std::size_t i = 1; i < card.modal_options.size(); ++i)
 				{
 					best_mode_score = std::max(
 						best_mode_score,
-						resolved_effects_bonus(
-							card.modal_options[i].effect,
-							card.modal_options[i].effects));
+						effects_bonus(card.modal_options[i].effects));
 				}
 				score += best_mode_score +
 					static_cast<double>(card.modal_options.size() - 1) * 0.25;
 			}
 			for (const rules::SagaChapterDef& chap : card.saga_chapters)
 			{
-				score += resolved_effects_bonus(chap.effect, chap.effects) *
-					saga_chapter_weight(chap.chapter);
+				score += effects_bonus(chap.effects) * saga_chapter_weight(chap.chapter);
 			}
 			for (const rules::TriggerDef& trig : card.triggers)
 			{
 				score += 0.45;
-				for (const rules::SpellEffect& eff : rules::resolved_effects(trig.effect, trig.effects))
+				for (const rules::SpellEffect& eff : trig.effects)
 				{
 					score += effect_bonus(eff) * 0.65;
 				}
 			}
 			for (const rules::ActivatedAbilityDef& ab : card.activated_abilities)
 			{
-				score += 0.35 + effect_bonus(ab.effect) * 0.45;
-				for (const rules::SpellEffect& eff : ab.effects)
+				score += 0.35;
+				for (std::size_t i = 0; i < ab.effects.size(); ++i)
 				{
-					score += effect_bonus(eff) * 0.35;
+					score += effect_bonus(ab.effects[i]) * (i == 0 ? 0.45 : 0.35);
 				}
 			}
 			score += static_cast<double>(card.static_buffs.size()) * 0.55;

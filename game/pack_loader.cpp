@@ -1804,9 +1804,18 @@ namespace manaclub::game
 
 			rules::ModalOption opt;
 			opt.label = node.string("label");
+			if (node.has("effect") && node.has("effects"))
+			{
+				throw std::runtime_error(
+					node.where() + ": cannot specify both 'effect' and 'effects'.");
+			}
 			if (node.has("effect"))
 			{
-				opt.effect = load_effect(node.object("effect"));
+				rules::SpellEffect eff = load_effect(node.object("effect"));
+				if (eff.kind != rules::EffectKind::none)
+				{
+					opt.effects.push_back(std::move(eff));
+				}
 			}
 			if (node.has("effects"))
 			{
@@ -1848,9 +1857,18 @@ namespace manaclub::game
 			rules::SagaChapterDef ch;
 			ch.chapter = node.integer("chapter");
 			ch.label = node.string("label");
+			if (node.has("effect") && node.has("effects"))
+			{
+				throw std::runtime_error(
+					node.where() + ": cannot specify both 'effect' and 'effects'.");
+			}
 			if (node.has("effect"))
 			{
-				ch.effect = load_effect(node.object("effect"));
+				rules::SpellEffect eff = load_effect(node.object("effect"));
+				if (eff.kind != rules::EffectKind::none)
+				{
+					ch.effects.push_back(std::move(eff));
+				}
 			}
 			if (node.has("effects"))
 			{
@@ -1891,9 +1909,18 @@ namespace manaclub::game
 			ab.sorcery_speed = node.boolean_or("sorcery_speed", false);
 			ab.once_per_turn = node.boolean_or("once_per_turn", false);
 			ab.charge_cost = node.integer_or("charge_cost", 0);
+			if (node.has("effect") && node.has("effects"))
+			{
+				throw std::runtime_error(
+					node.where() + ": cannot specify both 'effect' and 'effects'.");
+			}
 			if (node.has("effect"))
 			{
-				ab.effect = load_effect(node.object("effect"));
+				rules::SpellEffect eff = load_effect(node.object("effect"));
+				if (eff.kind != rules::EffectKind::none)
+				{
+					ab.effects.push_back(std::move(eff));
+				}
 			}
 			if (node.has("effects"))
 			{
@@ -2010,9 +2037,18 @@ namespace manaclub::game
 
 			rules::TriggerDef trigger;
 			trigger.event = codec::parse_enum_field(node, "event", rules::parse_trigger_event);
+			if (node.has("effect") && node.has("effects"))
+			{
+				throw std::runtime_error(
+					node.where() + ": cannot specify both 'effect' and 'effects'.");
+			}
 			if (node.has("effect"))
 			{
-				trigger.effect = load_effect(node.object("effect"));
+				rules::SpellEffect eff = load_effect(node.object("effect"));
+				if (eff.kind != rules::EffectKind::none)
+				{
+					trigger.effects.push_back(std::move(eff));
+				}
 			}
 			if (node.has("effects"))
 			{
@@ -2104,14 +2140,24 @@ namespace manaclub::game
 					card.subtypes = codec::read_string_array(node, "subtypes");
 				}
 
+				auto push_unique_color = [&](rules::ManaColor c) noexcept
+				{
+					if (!card.produces_colors.contains(c))
+					{
+						card.produces_colors.push_back(c);
+					}
+				};
 				if (node.has("produces"))
 				{
-					card.produces = codec::parse_enum_field(node, "produces", rules::parse_mana_color);
+					push_unique_color(
+						codec::parse_enum_field(node, "produces", rules::parse_mana_color));
 				}
-
 				if (node.has("produces_colors"))
 				{
-					card.produces_colors = codec::read_color_array(node, "produces_colors");
+					for (const rules::ManaColor c : codec::read_color_array(node, "produces_colors"))
+					{
+						push_unique_color(c);
+					}
 				}
 
 				card.enters_tapped = node.boolean_or("enters_tapped", false);
@@ -2170,11 +2216,27 @@ namespace manaclub::game
 					card.keywords = codec::read_keyword_array(node.array("keywords"), "keywords");
 				}
 
+				if (node.has("effect") && node.has("effects"))
+				{
+					throw std::runtime_error(
+						node.where() + ": card '" + card.id +
+						"' cannot specify both 'effect' and 'effects'.");
+				}
 				if (node.has("effect"))
 				{
-					card.effect = load_effect(node.object("effect"));
+					rules::SpellEffect eff = load_effect(node.object("effect"));
+					if (eff.kind == rules::EffectKind::none)
+					{
+						if (card.is_aura)
+						{
+							card.aura_target = eff.target;
+						}
+					}
+					else
+					{
+						card.effects.push_back(std::move(eff));
+					}
 				}
-
 				if (node.has("effects"))
 				{
 					const labrador::JsonValue effs = node.array("effects");

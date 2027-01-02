@@ -5549,12 +5549,11 @@ namespace
 			{
 				return false;
 			}
-			const auto effs = manaclub::rules::resolved_effects(ab.effect, ab.effects);
-			if (effs.size() != 1)
+			if (ab.effects.size() != 1)
 			{
 				return false;
 			}
-			const manaclub::rules::SpellEffect& eff = effs[0];
+			const manaclub::rules::SpellEffect& eff = ab.effects[0];
 			if (eff.kind != manaclub::rules::EffectKind::add_mana ||
 				eff.amount != 1 ||
 				eff.use_x ||
@@ -5566,11 +5565,9 @@ namespace
 		}
 
 		bool effects_require_any_target(
-			const manaclub::rules::SpellEffect& single,
-			const std::vector<manaclub::rules::SpellEffect>& multi) noexcept
+			const std::vector<manaclub::rules::SpellEffect>& effects) noexcept
 		{
-			const auto resolved = manaclub::rules::resolved_effects(single, multi);
-			for (const manaclub::rules::SpellEffect& eff : resolved)
+			for (const manaclub::rules::SpellEffect& eff : effects)
 			{
 				if (manaclub::rules::effect_requires_target(eff))
 				{
@@ -6346,12 +6343,12 @@ namespace
 					{
 						const auto& opt = def->modal_options[static_cast<std::size_t>(mode)];
 						targets = manaclub::rules::legal_targets_for_mode(state, catalog, 0, *def, mode);
-						needs_target = effects_require_any_target(opt.effect, opt.effects);
+						needs_target = effects_require_any_target(opt.effects);
 					}
 					else
 					{
 						targets = manaclub::rules::legal_targets_for_card(state, catalog, 0, *def);
-						needs_target = def->is_aura || effects_require_any_target(def->effect, def->effects);
+						needs_target = def->is_aura || effects_require_any_target(def->effects);
 					}
 					if (targets.empty())
 					{
@@ -6500,7 +6497,7 @@ namespace
 							state, catalog, 0, perm.instance_id, ab_idx);
 						if (targets.empty())
 						{
-							if (effects_require_any_target(ab.effect, ab.effects)) continue;
+							if (effects_require_any_target(ab.effects)) continue;
 							targets.push_back(manaclub::rules::Target{});
 						}
 						std::set<std::string> seen_tgt;

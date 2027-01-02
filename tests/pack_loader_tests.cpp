@@ -468,7 +468,8 @@ TEST_CASE("built-in demo pack covers all v1-v1.4 keywords and effects and finish
 		{
 			if (trig.event == rules::TriggerEvent::when_attacks) has_when_attacks = true;
 		}
-		switch (card.effect.kind)
+		if (!card.effects.empty())
+		switch (card.effects.front().kind)
 		{
 		case rules::EffectKind::deal_damage: has_damage = true; break;
 		case rules::EffectKind::destroy_creature: has_destroy = true; break;
@@ -571,21 +572,21 @@ TEST_CASE("synthetic v2 pack loads all additive fields and boosters.json")
 	CHECK(common_card->art == "unit_common");
 	REQUIRE(common_card->triggers.size() == 1);
 	CHECK(common_card->triggers[0].event == rules::TriggerEvent::when_enters);
-	CHECK(common_card->triggers[0].effect.kind == rules::EffectKind::add_plus_counters);
-	CHECK(common_card->triggers[0].effect.amount == 1);
-	CHECK(common_card->triggers[0].effect.target == rules::EffectTarget::self);
+	CHECK(common_card->triggers[0].effects[0].kind == rules::EffectKind::add_plus_counters);
+	CHECK(common_card->triggers[0].effects[0].amount == 1);
+	CHECK(common_card->triggers[0].effects[0].target == rules::EffectTarget::self);
 
 	const rules::CardDef* uncommon_card = world::find_card(pack, "unit_uncommon");
 	REQUIRE(uncommon_card != nullptr);
 	CHECK(uncommon_card->rarity == rules::CardRarity::uncommon);
 	REQUIRE(uncommon_card->triggers.size() == 1);
 	CHECK(uncommon_card->triggers[0].event == rules::TriggerEvent::when_dies);
-	CHECK(uncommon_card->triggers[0].effect.target == rules::EffectTarget::any);
+	CHECK(uncommon_card->triggers[0].effects[0].target == rules::EffectTarget::any);
 
 	const rules::CardDef* rare_card = world::find_card(pack, "spell_rare");
 	REQUIRE(rare_card != nullptr);
 	CHECK(rare_card->rarity == rules::CardRarity::rare);
-	CHECK(rare_card->effect.target == rules::EffectTarget::friendly_creature);
+	CHECK(rare_card->effects[0].target == rules::EffectTarget::friendly_creature);
 
 	REQUIRE(pack.boosters.size() == 1);
 	CHECK(pack.boosters[0].id == "starter_pack");
@@ -1005,9 +1006,9 @@ TEST_CASE("pack loader loads max_creature_slots, tokens, color, and create_token
 	CHECK(*tok->color == rules::ManaColor::white);
 	const rules::CardDef* spawn = world::find_card(pack, "spawn_w");
 	REQUIRE(spawn != nullptr);
-	CHECK(spawn->effect.kind == rules::EffectKind::create_tokens);
-	CHECK(spawn->effect.amount == 2);
-	CHECK(spawn->effect.token_card_id == "tok_guard");
+	CHECK(spawn->effects[0].kind == rules::EffectKind::create_tokens);
+	CHECK(spawn->effects[0].amount == 2);
+	CHECK(spawn->effects[0].token_card_id == "tok_guard");
 
 	// Reject unknown key in effect/token field.
 	TempPackDir bad_dir("tokens_bad");
@@ -1114,7 +1115,6 @@ TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
 
 	const rules::CardDef* dual = world::find_card(pack, "dual_ug");
 	REQUIRE(dual != nullptr);
-	CHECK_FALSE(dual->produces.has_value());
 	REQUIRE(dual->produces_colors.size() == 2);
 	CHECK(dual->produces_colors[0] == rules::ManaColor::blue);
 	CHECK(dual->produces_colors[1] == rules::ManaColor::green);
@@ -1140,13 +1140,13 @@ TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
 
 	const rules::CardDef* banish = world::find_card(pack, "banish");
 	REQUIRE(banish != nullptr);
-	CHECK(banish->effect.kind == rules::EffectKind::exile_creature);
-	CHECK(banish->effect.target == rules::EffectTarget::creature);
+	CHECK(banish->effects[0].kind == rules::EffectKind::exile_creature);
+	CHECK(banish->effects[0].target == rules::EffectTarget::creature);
 
 	const rules::CardDef* halt = world::find_card(pack, "halt");
 	REQUIRE(halt != nullptr);
-	CHECK(halt->effect.kind == rules::EffectKind::counter_spell);
-	CHECK(halt->effect.target == rules::EffectTarget::default_target);
+	CHECK(halt->effects[0].kind == rules::EffectKind::counter_spell);
+	CHECK(halt->effects[0].target == rules::EffectTarget::default_target);
 
 	const rules::CardDef* striker = world::find_card(pack, "striker");
 	REQUIRE(striker != nullptr);
@@ -1154,7 +1154,7 @@ TEST_CASE("pack loader round-trips v1.2-v1.4 fields and rejects unknown keys")
 	CHECK(striker->keywords.has(rules::Keyword::lifelink));
 	REQUIRE(striker->triggers.size() == 1);
 	CHECK(striker->triggers[0].event == rules::TriggerEvent::when_attacks);
-	CHECK(striker->triggers[0].effect.target == rules::EffectTarget::self);
+	CHECK(striker->triggers[0].effects[0].target == rules::EffectTarget::self);
 
 	// Unknown key rejected on card.
 	TempPackDir bad_dir("v14_bad");
@@ -1268,7 +1268,7 @@ TEST_CASE("pack loader round-trips v2.0 fields and save v2->v3 migration")
 	REQUIRE(lord->static_buffs.size() == 1);
 	CHECK(lord->static_buffs[0].subtype == "knight");
 	REQUIRE(lord->activated_abilities.size() == 1);
-	CHECK(lord->activated_abilities[0].effect.mana_color == rules::ManaColor::white);
+	CHECK(lord->activated_abilities[0].effects[0].mana_color == rules::ManaColor::white);
 	CHECK(pack.clubs[0].npcs[0].rematch_deck_id == "rematch_one");
 	CHECK(pack.clubs[0].npcs[0].ai_tier == rules::AiDifficulty::master);
 	CHECK(pack.clubs[0].npcs[0].rematch_greeting == "Round two!");
@@ -1652,13 +1652,13 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		if (card.ward_cost > 0) has_ward = true;
 
 		if ((card.type == rules::CardType::instant || card.type == rules::CardType::sorcery) &&
-			card.effect.kind == rules::EffectKind::fight)
+			!card.effects.empty() && card.effects[0].kind == rules::EffectKind::fight)
 		{
 			has_fight_spell = true;
 		}
-		if (card.effect.kind == rules::EffectKind::opponent_sacrifices) has_edict = true;
-		if (card.effect.kind == rules::EffectKind::drain_life) has_drain = true;
-		if (card.effect.kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
+		if (!card.effects.empty() && card.effects[0].kind == rules::EffectKind::opponent_sacrifices) has_edict = true;
+		if (!card.effects.empty() && card.effects[0].kind == rules::EffectKind::drain_life) has_drain = true;
+		if (!card.effects.empty() && card.effects[0].kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
 
 		for (const rules::TriggerDef& trig : card.triggers)
 		{
@@ -1672,12 +1672,12 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			case rules::TriggerEvent::when_any_creature_dies: has_any_dies_trig = true; break;
 			default: break;
 			}
-			if (card.type == rules::CardType::creature && trig.effect.kind == rules::EffectKind::fight)
+			if (card.type == rules::CardType::creature && !trig.effects.empty() && trig.effects[0].kind == rules::EffectKind::fight)
 			{
 				has_fight_creature = true;
 			}
-			if (trig.effect.kind == rules::EffectKind::drain_life) has_drain = true;
-			if (trig.effect.kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
+			if (!trig.effects.empty() && trig.effects[0].kind == rules::EffectKind::drain_life) has_drain = true;
+			if (!trig.effects.empty() && trig.effects[0].kind == rules::EffectKind::fetch_basic_land) has_fetch = true;
 		}
 	}
 
@@ -2771,12 +2771,10 @@ TEST_CASE("demo pack v4.0 showcase cards, clubs, props, secret challengers, and 
 			if (eff.kind == rules::EffectKind::add_charge_counters) has_charge_add = true;
 			if (eff.kind == rules::EffectKind::add_keyword_counter) has_kw_counter = true;
 		};
-		scan_eff(card.effect);
 		for (const auto& eff : card.effects) scan_eff(eff);
 		for (const auto& ab : card.activated_abilities)
 		{
 			if (ab.charge_cost > 0) has_charge_cost = true;
-			scan_eff(ab.effect);
 			for (const auto& eff : ab.effects) scan_eff(eff);
 		}
 		for (const auto& trig : card.triggers)
@@ -2784,7 +2782,6 @@ TEST_CASE("demo pack v4.0 showcase cards, clubs, props, secret challengers, and 
 			if (trig.event == rules::TriggerEvent::when_leaves_battlefield) has_leaves_trig = true;
 			if (trig.event == rules::TriggerEvent::when_cast_self) has_cast_self = true;
 			if (trig.event == rules::TriggerEvent::when_cast_creature) has_cast_creature = true;
-			scan_eff(trig.effect);
 			for (const auto& eff : trig.effects) scan_eff(eff);
 		}
 	}
@@ -3775,7 +3772,7 @@ TEST_CASE("pack loader parses v3.0 cards and club modifier strictly")
 		const auto* x_card = world::find_card(pack, "x_spell");
 		REQUIRE(x_card != nullptr);
 		CHECK(x_card->has_x_cost);
-		CHECK(x_card->effect.use_x);
+		CHECK(x_card->effects[0].use_x);
 
 		const auto* sac_card = world::find_card(pack, "sac_spell");
 		REQUIRE(sac_card != nullptr);
@@ -5335,22 +5332,22 @@ TEST_CASE("Wave 2B full pack_loader Wave 2A/1A parsing, negative errors, and mul
 		CHECK(unit->triggers[0].effects.size() == 2);
 		const auto* copy = world::find_card(pack, "copy_u");
 		REQUIRE(copy != nullptr);
-		CHECK(copy->effect.kind == rules::EffectKind::create_token_copy);
-		CHECK(copy->effect.amount == 1);
-		CHECK(copy->effect.target == rules::EffectTarget::creature);
-		CHECK(copy->effect.enters_tapped);
-		CHECK(copy->effect.haste);
-		CHECK(copy->effect.sacrifice_at_end_step);
+		CHECK(copy->effects[0].kind == rules::EffectKind::create_token_copy);
+		CHECK(copy->effects[0].amount == 1);
+		CHECK(copy->effects[0].target == rules::EffectTarget::creature);
+		CHECK(copy->effects[0].enters_tapped);
+		CHECK(copy->effects[0].haste);
+		CHECK(copy->effects[0].sacrifice_at_end_step);
 		const auto* equip = world::find_card(pack, "equip_w");
 		REQUIRE(equip != nullptr);
 		CHECK(equip->grants_ward_cost == 2);
 		const auto* buff = world::find_card(pack, "buff_w");
 		REQUIRE(buff != nullptr);
-		CHECK(buff->effect.kind == rules::EffectKind::buff_until_eot);
-		CHECK(buff->effect.power_delta == 2);
-		CHECK(buff->effect.toughness_delta == 0);
-		CHECK(buff->effect.target == rules::EffectTarget::creature);
-		CHECK(buff->effect.grants_keywords.has(rules::Keyword::flying));
+		CHECK(buff->effects[0].kind == rules::EffectKind::buff_until_eot);
+		CHECK(buff->effects[0].power_delta == 2);
+		CHECK(buff->effects[0].toughness_delta == 0);
+		CHECK(buff->effects[0].target == rules::EffectTarget::creature);
+		CHECK(buff->effects[0].grants_keywords.has(rules::Keyword::flying));
 	}
 
 	SUBCASE("negative load_pack_from_directory rejects bad files, multi-error aggregation, and bad Wave 2A keys")
@@ -5882,8 +5879,7 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	emb.static_buffs.push_back(sbuf);
 	emb.triggers.push_back({
 		rules::TriggerEvent::at_upkeep,
-		{ rules::EffectKind::gain_life, 1 },
-		{} });
+		{ { rules::EffectKind::gain_life, 1 } } });
 	m.config.overrides.sides[0].emblems.push_back(emb);
 
 	rules::Permanent p1;
@@ -6023,7 +6019,7 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	bad_v4([](game::ResumeSnapshot& s) { s.match_state->config.overrides.sides[0].starting_life = 0; });
 	bad_v4([](game::ResumeSnapshot& s) { s.match_state->config.overrides.sides[0].starting_hand_size = -1; });
 	bad_v4([](game::ResumeSnapshot& s) {
-		s.match_state->config.overrides.sides[0].emblems[0].triggers[0].effect.token_card_id = "ghost_tok";
+		s.match_state->config.overrides.sides[0].emblems[0].triggers[0].effects[0].token_card_id = "ghost_tok";
 	});
 	bad_v4([](game::ResumeSnapshot& s) {
 		s.tournament->locked_modifiers.add(rules::ModifierFlag::pauper);
@@ -6183,13 +6179,13 @@ TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
 		REQUIRE(unit->activated_abilities.size() == 1);
 		CHECK(unit->activated_abilities[0].label == "Pulse");
 		CHECK(unit->activated_abilities[0].charge_cost == 1);
-		CHECK(unit->activated_abilities[0].effect.kind == rules::EffectKind::add_shield_counters);
-		CHECK(unit->activated_abilities[0].effect.amount == 1);
-		CHECK(unit->activated_abilities[0].effect.target == rules::EffectTarget::friendly_creature);
+		CHECK(unit->activated_abilities[0].effects[0].kind == rules::EffectKind::add_shield_counters);
+		CHECK(unit->activated_abilities[0].effects[0].amount == 1);
+		CHECK(unit->activated_abilities[0].effects[0].target == rules::EffectTarget::friendly_creature);
 		REQUIRE(unit->triggers.size() == 1);
 		CHECK(unit->triggers[0].event == rules::TriggerEvent::when_leaves_battlefield);
-		CHECK(unit->triggers[0].effect.kind == rules::EffectKind::gain_life);
-		CHECK(unit->triggers[0].effect.amount == 2);
+		CHECK(unit->triggers[0].effects[0].kind == rules::EffectKind::gain_life);
+		CHECK(unit->triggers[0].effects[0].amount == 2);
 		const auto* eq = world::find_card(pack, "equip_w");
 		REQUIRE(eq != nullptr);
 		CHECK(eq->is_equipment);
@@ -6199,23 +6195,23 @@ TEST_CASE("Wave 2C pack_loader parses all v4.0 fields and rejects unknown keys")
 		REQUIRE(fog != nullptr);
 		REQUIRE(fog->flashback_cost.has_value());
 		CHECK(rules::format_mana_cost(*fog->flashback_cost) == "2W");
-		CHECK(fog->effect.kind == rules::EffectKind::prevent_combat_damage);
+		CHECK(fog->effects[0].kind == rules::EffectKind::prevent_combat_damage);
 		const auto* kw_sp = world::find_card(pack, "kw_sp");
 		REQUIRE(kw_sp != nullptr);
-		CHECK(kw_sp->effect.kind == rules::EffectKind::add_keyword_counter);
-		CHECK(kw_sp->effect.target == rules::EffectTarget::friendly_creature);
-		CHECK(kw_sp->effect.grants_keywords.has(rules::Keyword::flying));
+		CHECK(kw_sp->effects[0].kind == rules::EffectKind::add_keyword_counter);
+		CHECK(kw_sp->effects[0].target == rules::EffectTarget::friendly_creature);
+		CHECK(kw_sp->effects[0].grants_keywords.has(rules::Keyword::flying));
 		const auto* saga = world::find_card(pack, "saga_w");
 		REQUIRE(saga != nullptr);
 		REQUIRE(saga->saga_chapters.size() == 2);
 		CHECK(saga->saga_chapters[0].chapter == 1);
 		CHECK(saga->saga_chapters[0].label == "I");
-		CHECK(saga->saga_chapters[0].effect.kind == rules::EffectKind::gain_life);
-		CHECK(saga->saga_chapters[0].effect.amount == 1);
+		CHECK(saga->saga_chapters[0].effects[0].kind == rules::EffectKind::gain_life);
+		CHECK(saga->saga_chapters[0].effects[0].amount == 1);
 		CHECK(saga->saga_chapters[1].chapter == 2);
 		CHECK(saga->saga_chapters[1].label == "II");
-		CHECK(saga->saga_chapters[1].effect.kind == rules::EffectKind::draw_cards);
-		CHECK(saga->saga_chapters[1].effect.amount == 1);
+		CHECK(saga->saga_chapters[1].effects[0].kind == rules::EffectKind::draw_cards);
+		CHECK(saga->saga_chapters[1].effects[0].amount == 1);
 
 		CHECK(pack.clubs[0].effective_modifiers().has(rules::ModifierFlag::tribal));
 		CHECK(pack.clubs[0].effective_master_modifiers().has(rules::ModifierFlag::turbo_mana));

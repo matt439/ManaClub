@@ -420,19 +420,12 @@ namespace manaclub::world
 							".event' emblem trigger does not support event '" +
 							std::string(rules::to_string(tr.event)) + "'.");
 					}
-					if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())
-					{
-						throw std::runtime_error(
-							"Puzzle '" + puzzle_id + "' field '" + tf +
-							"' cannot specify both 'effect' and 'effects'.");
-					}
-					if (tr.effect.kind == rules::EffectKind::none && tr.effects.empty())
+					if (tr.effects.empty())
 					{
 						throw std::runtime_error(
 							"Puzzle '" + puzzle_id + "' field '" + tf +
 							"' must define an effect.");
 					}
-					validate_emblem_effect(puzzle_id, tf + ".effect", tr.effect, card_map);
 					int targeted_count = 0;
 					for (std::size_t efi = 0; efi < tr.effects.size(); ++efi)
 					{
@@ -831,12 +824,11 @@ namespace manaclub::world
 			{
 				return false;
 			}
-			const auto effs = rules::resolved_effects(card.effect, card.effects);
-			if (effs.size() != 1)
+			if (card.effects.size() != 1)
 			{
 				return false;
 			}
-			const rules::SpellEffect& eff = effs.front();
+			const rules::SpellEffect& eff = card.effects.front();
 			if (eff.kind != rules::EffectKind::deal_damage ||
 				eff.use_x ||
 				eff.amount < 1 ||
@@ -1393,12 +1385,11 @@ namespace manaclub::world
 				{
 					continue;
 				}
-				const auto effs = rules::resolved_effects(card.effect, card.effects);
-				if (effs.size() != 1)
+				if (card.effects.size() != 1)
 				{
 					continue;
 				}
-				const rules::SpellEffect& eff = effs.front();
+				const rules::SpellEffect& eff = card.effects.front();
 				if (eff.kind == rules::EffectKind::gain_life && !eff.use_x &&
 					eff.amount >= 1 && eff.amount > best_heal)
 				{
@@ -1417,8 +1408,7 @@ namespace manaclub::world
 					{
 						continue;
 					}
-					const auto effs = rules::resolved_effects(card.effect, card.effects);
-					if (effs.size() == 1 && effs.front().kind == rules::EffectKind::counter_spell)
+					if (card.effects.size() == 1 && card.effects.front().kind == rules::EffectKind::counter_spell)
 					{
 						instant = &card;
 						instant_saves_life = true;

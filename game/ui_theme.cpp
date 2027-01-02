@@ -981,10 +981,6 @@ namespace manaclub::game
 
 		if (desc.is_land)
 		{
-			if (card.produces.has_value())
-			{
-				desc.color_flags.add(*card.produces);
-			}
 			for (const rules::ManaColor mc : card.produces_colors)
 			{
 				desc.color_flags.add(mc);

@@ -5,8 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -302,7 +302,6 @@ namespace manaclub::rules
 	struct ModalOption
 	{
 		std::string label{};
-		SpellEffect effect{};
 		std::vector<SpellEffect> effects{};
 	};
 
@@ -310,7 +309,6 @@ namespace manaclub::rules
 	{
 		int chapter = 1;
 		std::string label{};
-		SpellEffect effect{};
 		std::vector<SpellEffect> effects{};
 	};
 
@@ -354,7 +352,6 @@ namespace manaclub::rules
 		bool sacrifice_self = false;
 		bool sorcery_speed = false;
 		bool once_per_turn = false;
-		SpellEffect effect{};
 		std::vector<SpellEffect> effects{};
 		int charge_cost = 0;
 	};
@@ -362,57 +359,9 @@ namespace manaclub::rules
 	struct TriggerDef
 	{
 		TriggerEvent event = TriggerEvent::when_enters;
-		SpellEffect effect{};
 		std::vector<SpellEffect> effects{};
 
 		bool operator==(const TriggerDef& other) const = default;
-	};
-
-	struct CardDef
-	{
-		std::string id;
-		std::string name;
-		ManaCost cost;
-		CardType type = CardType::creature;
-		CardRarity rarity = CardRarity::common;
-		std::vector<std::string> subtypes;
-		std::optional<ManaColor> produces;
-		std::vector<ManaColor> produces_colors{};
-		bool enters_tapped = false;
-		std::optional<ManaColor> color;
-		bool is_token = false;
-		bool is_equipment = false;
-		bool is_aura = false;
-		ManaCost equip_cost{};
-		int grants_power = 0;
-		int grants_toughness = 0;
-		KeywordFlags grants_keywords{};
-		int power = 0;
-		int toughness = 0;
-		int ward_cost = 0;
-		KeywordFlags keywords;
-		SpellEffect effect;
-		std::vector<SpellEffect> effects;
-		bool has_x_cost = false;
-		std::optional<ManaCost> cycling_cost;
-		std::optional<ManaCost> flashback_cost;
-		std::vector<ModalOption> modal_options;
-		AdditionalCostDef additional_cost;
-		std::vector<SagaChapterDef> saga_chapters;
-		std::vector<ActivatedAbilityDef> activated_abilities;
-		std::vector<StaticBuffDef> static_buffs;
-		std::vector<TriggerDef> triggers;
-		std::string rules_text;
-		std::string flavor_text;
-		std::string art;
-		int single_price = -1;
-		bool purchasable_single = true;
-		int grants_ward_cost = 0;
-		std::vector<CostModifierDef> cost_modifiers;
-		std::vector<StaticRuleDef> static_rules;
-		ManaColorFlags protection_colors{};
-		ManaColorFlags grants_protection_colors{};
-		std::vector<ReplacementDef> replacements;
 	};
 
 	struct ManaColorList
@@ -420,8 +369,18 @@ namespace manaclub::rules
 		std::array<ManaColor, mana_color_count> items{};
 		std::size_t count = 0;
 
+		constexpr ManaColorList() = default;
+		constexpr ManaColorList(std::initializer_list<ManaColor> init) noexcept
+		{
+			for (const ManaColor color : init)
+			{
+				this->push_back(color);
+			}
+		}
+
 		constexpr std::size_t size() const noexcept { return this->count; }
 		constexpr bool empty() const noexcept { return this->count == 0; }
+		constexpr void clear() noexcept { this->count = 0; }
 		constexpr const ManaColor* data() const noexcept { return this->items.data(); }
 		constexpr const ManaColor* begin() const noexcept { return this->items.data(); }
 		constexpr const ManaColor* end() const noexcept { return this->items.data() + this->count; }
@@ -472,39 +431,52 @@ namespace manaclub::rules
 		}
 	};
 
-	struct ResolvedEffectList
+	struct CardDef
 	{
-		std::span<const SpellEffect> multi_view{};
-		std::array<SpellEffect, 1> inline_single{};
-		std::size_t inline_count = 0;
-
-		const SpellEffect* data() const noexcept
-		{
-			return !this->multi_view.empty() ? this->multi_view.data() : this->inline_single.data();
-		}
-
-		std::size_t size() const noexcept
-		{
-			return !this->multi_view.empty() ? this->multi_view.size() : this->inline_count;
-		}
-
-		bool empty() const noexcept { return this->size() == 0; }
-		const SpellEffect* begin() const noexcept { return this->data(); }
-		const SpellEffect* end() const noexcept { return this->data() + this->size(); }
-		const SpellEffect& operator[](std::size_t index) const noexcept { return this->data()[index]; }
-		const SpellEffect& front() const noexcept { return this->data()[0]; }
-		const SpellEffect& back() const noexcept { return this->data()[this->size() - 1]; }
-
-		// Compatibility conversion for callers outside rules/ binding to std::vector<SpellEffect>.
-		operator std::vector<SpellEffect>() const
-		{
-			return std::vector<SpellEffect>(this->begin(), this->end());
-		}
+		std::string id;
+		std::string name;
+		ManaCost cost;
+		CardType type = CardType::creature;
+		CardRarity rarity = CardRarity::common;
+		std::vector<std::string> subtypes;
+		ManaColorList produces_colors{};
+		bool enters_tapped = false;
+		std::optional<ManaColor> color;
+		bool is_token = false;
+		bool is_equipment = false;
+		bool is_aura = false;
+		EffectTarget aura_target = EffectTarget::creature;
+		ManaCost equip_cost{};
+		int grants_power = 0;
+		int grants_toughness = 0;
+		KeywordFlags grants_keywords{};
+		int power = 0;
+		int toughness = 0;
+		int ward_cost = 0;
+		KeywordFlags keywords;
+		std::vector<SpellEffect> effects;
+		bool has_x_cost = false;
+		std::optional<ManaCost> cycling_cost;
+		std::optional<ManaCost> flashback_cost;
+		std::vector<ModalOption> modal_options;
+		AdditionalCostDef additional_cost;
+		std::vector<SagaChapterDef> saga_chapters;
+		std::vector<ActivatedAbilityDef> activated_abilities;
+		std::vector<StaticBuffDef> static_buffs;
+		std::vector<TriggerDef> triggers;
+		std::string rules_text;
+		std::string flavor_text;
+		std::string art;
+		int single_price = -1;
+		bool purchasable_single = true;
+		int grants_ward_cost = 0;
+		std::vector<CostModifierDef> cost_modifiers;
+		std::vector<StaticRuleDef> static_rules;
+		ManaColorFlags protection_colors{};
+		ManaColorFlags grants_protection_colors{};
+		std::vector<ReplacementDef> replacements;
 	};
 
-	ResolvedEffectList resolved_effects(
-		const SpellEffect& single,
-		const std::vector<SpellEffect>& multi);
 	bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept;
 	bool card_has_subtype(const CardDef& def, std::string_view subtype) noexcept;
 	bool is_saga(const CardDef& def) noexcept;

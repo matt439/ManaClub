@@ -1105,55 +1105,99 @@ namespace manaclub::game::codec
 				Field<rules::PlayerState, &rules::PlayerState::lost_by_empty_draw, 2>{ "lost_by_empty_draw" },
 				Field<rules::PlayerState, &rules::PlayerState::mulligans_taken, 2>{ "mulligans_taken" },
 				Field<rules::PlayerState, &rules::PlayerState::mulligan_kept, 2>{ "mulligan_kept" },
-				Field<rules::PlayerState, &rules::PlayerState::bottom_cards_needed, 2>{ "bottom_cards_needed" },
-				Field<rules::PlayerState, &rules::PlayerState::manual_tapped_lands, 2>{ "manual_tapped_lands" },
-				Field<rules::PlayerState, &rules::PlayerState::manual_tapped_colors, 2>{ "manual_tapped_colors" },
-				Field<rules::PlayerState, &rules::PlayerState::phase_stops, 3>{
+				Field<rules::PlayerState, &rules::PlayerState::bottom_cards_needed, 2>{ "bottom_cards_needed" });
+		};
+
+		struct PlayerControlStateSchema
+		{
+			static constexpr auto fields = std::make_tuple(
+				Field<rules::PlayerControlState, &rules::PlayerControlState::manual_tapped_lands, 2>{ "manual_tapped_lands" },
+				Field<rules::PlayerControlState, &rules::PlayerControlState::manual_tapped_colors, 2>{ "manual_tapped_colors" },
+				Field<rules::PlayerControlState, &rules::PlayerControlState::phase_stops, 3>{
 					"phase_stops", FieldPresence::optional, write_phase_stops, read_phase_stops },
-				Field<rules::PlayerState, &rules::PlayerState::auto_pass_mode, 3>{
+				Field<rules::PlayerControlState, &rules::PlayerControlState::auto_pass_mode, 3>{
 					"auto_pass_mode", FieldPresence::optional, write_auto_pass_mode, read_auto_pass_mode },
-				Field<rules::PlayerState, &rules::PlayerState::manual_mana_taps, 3>{
+				Field<rules::PlayerControlState, &rules::PlayerControlState::manual_mana_taps, 3>{
 					"manual_mana_taps", FieldPresence::optional_omit_default,
 					write_manual_mana_taps, read_manual_mana_taps },
-				Field<rules::PlayerState, &rules::PlayerState::undo_stack, 3>{
+				Field<rules::PlayerControlState, &rules::PlayerControlState::undo_stack, 3>{
 					"undo_stack", FieldPresence::optional_omit_default,
 					write_undo_stack, read_undo_stack });
 		};
 
-		void write_players(
+		template <int Version>
+		constexpr auto player_allowed_keys() noexcept
+		{
+			constexpr auto state_keys = allowed_keys_for_version<Version>(PlayerStateSchema::fields);
+			constexpr auto ctrl_keys = allowed_keys_for_version<Version>(PlayerControlStateSchema::fields);
+			std::array<std::string_view, state_keys.size() + ctrl_keys.size()> out{};
+			std::size_t idx = 0;
+			for (const std::string_view k : state_keys) out[idx++] = k;
+			for (const std::string_view k : ctrl_keys) out[idx++] = k;
+			return out;
+		}
+
+		void reject_unknown_player_keys(const labrador::JsonValue& node, int version)
+		{
+			if (version == 2)
+			{
+				static constexpr auto keys = player_allowed_keys<2>();
+				node.reject_unknown_keys(keys);
+			}
+			else if (version == 3)
+			{
+				static constexpr auto keys = player_allowed_keys<3>();
+				node.reject_unknown_keys(keys);
+			}
+			else if (version == 4)
+			{
+				static constexpr auto keys = player_allowed_keys<4>();
+				node.reject_unknown_keys(keys);
+			}
+			else
+			{
+				throw std::runtime_error(
+					node.where() + ": unsupported schema_version " + std::to_string(version) + ".");
+			}
+		}
+
+		void write_players_with_controls(
 			labrador::JsonWriter& w,
 			std::string_view k,
-			const std::array<rules::PlayerState, 2>& players)
+			const std::array<rules::PlayerState, 2>& players,
+			const std::array<rules::PlayerControlState, 2>& controls)
 		{
 			w.key(k);
 			w.begin_array();
-			for (const rules::PlayerState& player : players)
+			for (std::size_t i = 0; i < players.size(); ++i)
 			{
 				w.begin_object();
-				write_fields<PlayerStateSchema>(w, player, current_resume_schema_version);
+				write_fields<PlayerStateSchema>(w, players[i], current_resume_schema_version);
+				write_fields<PlayerControlStateSchema>(w, controls[i], current_resume_schema_version);
 				w.end_object();
 			}
 			w.end_array();
 		}
-		void read_players(
+		void read_players_with_controls(
 			const labrador::JsonValue& n,
 			const char* k,
-			std::array<rules::PlayerState, 2>& out,
+			std::array<rules::PlayerState, 2>& out_players,
+			std::array<rules::PlayerControlState, 2>& out_controls,
 			int version)
 		{
 			const labrador::JsonValue arr = n.array(k);
-			if (arr.size() != out.size())
+			if (arr.size() != out_players.size())
 			{
 				throw std::runtime_error(
 					arr.where() + ": expected array of size 2, got " +
 					std::to_string(arr.size()) + ".");
 			}
-			for (std::size_t i = 0; i < out.size(); ++i)
+			for (std::size_t i = 0; i < out_players.size(); ++i)
 			{
 				const labrador::JsonValue pnode = arr.at(i);
-				reject_unknown_keys_for_version<2, current_resume_schema_version, PlayerStateSchema>(
-					pnode, version);
-				read_fields<PlayerStateSchema>(pnode, out[i], version);
+				reject_unknown_player_keys(pnode, version);
+				read_fields<PlayerStateSchema>(pnode, out_players[i], version);
+				read_fields<PlayerControlStateSchema>(pnode, out_controls[i], version);
 			}
 		}
 
@@ -1327,8 +1371,6 @@ namespace manaclub::game::codec
 			static constexpr auto fields = std::make_tuple(
 				Field<rules::TriggerDef, &rules::TriggerDef::event, 4>{
 					"event", FieldPresence::required, write_trigger_event, read_trigger_event },
-				Field<rules::TriggerDef, &rules::TriggerDef::effect, 4>{
-					"effect", FieldPresence::required, write_spell_effect, read_spell_effect },
 				Field<rules::TriggerDef, &rules::TriggerDef::effects, 4>{
 					"effects", FieldPresence::required, write_effect_array, read_effect_array });
 		};
@@ -1358,13 +1400,33 @@ namespace manaclub::game::codec
 			require_element_limit(arr, arr.size(), k_max_array_items, k);
 			out.clear();
 			out.reserve(arr.size());
+			constexpr std::array<std::string_view, 3> allowed = { "event", "effect", "effects" };
 			for (std::size_t i = 0; i < arr.size(); ++i)
 			{
 				const labrador::JsonValue node = arr.at(i);
-				reject_unknown_keys_for_version<4, current_resume_schema_version, TriggerDefSchema>(
-					node, version);
+				node.reject_unknown_keys(allowed);
 				rules::TriggerDef trig;
-				read_fields<TriggerDefSchema>(node, trig, version);
+				read_trigger_event(node, "event", trig.event, version);
+				const bool has_single = node.has("effect");
+				const bool has_multi = node.has("effects");
+				if (!has_single && !has_multi)
+				{
+					throw std::runtime_error(
+						node.where() + ": trigger requires 'effects' (or legacy 'effect').");
+				}
+				if (has_multi)
+				{
+					read_effect_array(node, "effects", trig.effects, version);
+				}
+				if (has_single)
+				{
+					rules::SpellEffect legacy_eff;
+					read_spell_effect(node, "effect", legacy_eff, version);
+					if (trig.effects.empty() && legacy_eff.kind != rules::EffectKind::none)
+					{
+						trig.effects.push_back(std::move(legacy_eff));
+					}
+				}
 				out.push_back(std::move(trig));
 			}
 		}
@@ -1526,8 +1588,6 @@ namespace manaclub::game::codec
 		struct MatchStateSchema
 		{
 			static constexpr auto fields = std::make_tuple(
-				Field<rules::MatchState, &rules::MatchState::players, 2>{
-					"players", FieldPresence::required, write_players, read_players },
 				Field<rules::MatchState, &rules::MatchState::battlefield, 2>{
 					"battlefield", FieldPresence::required, write_battlefield, read_battlefield },
 				Field<rules::MatchState, &rules::MatchState::stack, 2>{
@@ -1568,6 +1628,7 @@ namespace manaclub::game::codec
 		template <int Version>
 		constexpr auto match_state_allowed_keys() noexcept
 		{
+			constexpr std::array<std::string_view, 1> players_key{ "players" };
 			constexpr auto base = allowed_keys_for_version<Version>(MatchStateSchema::fields);
 			constexpr auto cfg = allowed_keys_for_version<Version>(MatchRulesConfigSchema::fields);
 			constexpr auto st = allowed_keys_for_version<Version>(MatchStatsSchema::fields);
@@ -1580,7 +1641,7 @@ namespace manaclub::game::codec
 					"pending_land_fetch",
 					"pending_trigger_target",
 				};
-				return concat_key_arrays(base, cfg, st, choice_keys);
+				return concat_key_arrays(players_key, base, cfg, st, choice_keys);
 			}
 			else
 			{
@@ -1590,7 +1651,7 @@ namespace manaclub::game::codec
 					"pending_sacrifice",
 					"pending_land_fetch",
 				};
-				return concat_key_arrays(base, cfg, st, choice_keys);
+				return concat_key_arrays(players_key, base, cfg, st, choice_keys);
 			}
 		}
 	}
@@ -1673,8 +1734,6 @@ namespace manaclub::game::codec
 				{
 					const rules::TriggerDef& trig = emb.triggers[ti];
 					const std::string tprefix = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
-					require_optional_card(
-						pack, trig.effect.token_card_id, tprefix + ".effect.token_card_id");
 					for (std::size_t ej = 0; ej < trig.effects.size(); ++ej)
 					{
 						require_optional_card(
@@ -1777,6 +1836,7 @@ namespace manaclub::game::codec
 		const rules::MatchState& state)
 	{
 		writer.begin_object();
+		write_players_with_controls(writer, "players", state.players, state.player_controls);
 		write_fields<MatchStateSchema>(writer, state, current_resume_schema_version);
 		if (state.pending_choice.has_value())
 		{
@@ -1837,6 +1897,7 @@ namespace manaclub::game::codec
 				node.where() + ": unsupported schema_version " + std::to_string(version) + ".");
 		}
 		rules::MatchState state;
+		read_players_with_controls(node, "players", state.players, state.player_controls, version);
 		read_fields<MatchStateSchema>(node, state, version);
 		read_fields<MatchRulesConfigSchema>(node, state.config, version);
 		read_fields<MatchStatsSchema>(node, state.stats, version);
@@ -2039,14 +2100,15 @@ namespace manaclub::game::codec
 					max_instance_id_used = std::max(max_instance_id_used, gid);
 				}
 			}
-			if (player.undo_stack.size() > rules::max_undo_stack_entries)
+			const rules::PlayerControlState& ctrl = state.player_controls[p];
+			if (ctrl.undo_stack.size() > rules::max_undo_stack_entries)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + ".undo_stack' exceeds max_undo_stack_entries.");
 			}
-			for (std::size_t ui = 0; ui < player.undo_stack.size(); ++ui)
+			for (std::size_t ui = 0; ui < ctrl.undo_stack.size(); ++ui)
 			{
-				const rules::UndoAction& act = player.undo_stack[ui];
+				const rules::UndoAction& act = ctrl.undo_stack[ui];
 				const std::string uprefix = prefix + ".undo_stack[" + std::to_string(ui) + "]";
 				if (!is_valid_undo_action_kind(act.kind))
 				{
@@ -2141,9 +2203,9 @@ namespace manaclub::game::codec
 					}
 				}
 			}
-			for (std::size_t ti = 0; ti < player.manual_mana_taps.size(); ++ti)
+			for (std::size_t ti = 0; ti < ctrl.manual_mana_taps.size(); ++ti)
 			{
-				if (player.manual_mana_taps[ti].permanent_id < 0)
+				if (ctrl.manual_mana_taps[ti].permanent_id < 0)
 				{
 					throw std::runtime_error(
 						"Resume snapshot field '" + prefix + ".manual_mana_taps[" +

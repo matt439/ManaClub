@@ -1,5 +1,6 @@
 #include "rules/internal/match_internal.h"
 #include "rules/match.h"
+#include "rules/view.h"
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -21,20 +22,6 @@ namespace manaclub::rules
 			return static_cast<int>(std::min(value, max_int));
 		}
 
-		struct ManaAbilityOption
-		{
-			int permanent_id = 0;
-			int amount = 0;
-			std::vector<ManaColorList> colored_slots{};
-			bool is_sac = false;
-			bool is_creature = false;
-		};
-
-		struct ManaProducerOptions
-		{
-			std::vector<ManaAbilityOption> exclusive_options{};
-		};
-
 		bool is_creature_token_card(
 			const CardCatalog& catalog,
 			std::string_view token_card_id) noexcept
@@ -45,437 +32,6 @@ namespace manaclub::rules
 				return true;
 			}
 			return tdef->type != CardType::land && !is_support_card(*tdef);
-		}
-
-		bool is_self_graveyard_target(
-			const PlayerState& ps,
-			std::optional<std::size_t> excluded_gy_index,
-			const Target& target) noexcept
-		{
-			return excluded_gy_index.has_value() &&
-				target.kind == TargetKind::graveyard_card &&
-				find_graveyard_index_by_target(ps, target.id) == excluded_gy_index;
-		}
-
-		bool match_mana_options_dfs(
-			const std::vector<ManaProducerOptions>& producers,
-			std::size_t prod_idx,
-			std::int64_t current_total,
-			std::int64_t cost_total,
-			int creature_sacs_used,
-			int max_creature_sacs,
-			const std::array<int, mana_color_count>& deficits,
-			bool has_deficits,
-			std::vector<MultiColorLandOption>& slots,
-			int& nodes_remaining)
-		{
-			if (nodes_remaining <= 0)
-			{
-				return false;
-			}
-			if (current_total >= cost_total && !has_deficits)
-			{
-				return true;
-			}
-			if (prod_idx >= producers.size())
-			{
-				--nodes_remaining;
-				if (current_total < cost_total)
-				{
-					return false;
-				}
-				if (!has_deficits)
-				{
-					return true;
-				}
-				std::array<int, mana_color_count> deficits_copy = deficits;
-				std::vector<PlannedLandTap> chosen;
-				int match_nodes = 128;
-				for (MultiColorLandOption& slot : slots)
-				{
-					slot.used = false;
-				}
-				return assign_colored_deficits(slots, deficits_copy, chosen, match_nodes);
-			}
-
-			const ManaProducerOptions& prod = producers[prod_idx];
-			if (prod.exclusive_options.empty())
-			{
-				return match_mana_options_dfs(
-					producers, prod_idx + 1, current_total, cost_total,
-					creature_sacs_used, max_creature_sacs, deficits, has_deficits,
-					slots, nodes_remaining);
-			}
-
-			bool any_allowed = false;
-			for (const ManaAbilityOption& opt : prod.exclusive_options)
-			{
-				const int next_sacs = creature_sacs_used + ((opt.is_sac && opt.is_creature) ? 1 : 0);
-				if (next_sacs > max_creature_sacs)
-				{
-					continue;
-				}
-				any_allowed = true;
-				const std::size_t prev_slot_count = slots.size();
-				for (const ManaColorList& mc_list : opt.colored_slots)
-				{
-					slots.push_back(MultiColorLandOption{
-						opt.permanent_id,
-						std::vector<ManaColor>(mc_list.begin(), mc_list.end()),
-						false });
-				}
-				const bool ok = match_mana_options_dfs(
-					producers, prod_idx + 1,
-					current_total + static_cast<std::int64_t>(opt.amount),
-					cost_total, next_sacs, max_creature_sacs,
-					deficits, has_deficits, slots, nodes_remaining);
-				slots.resize(prev_slot_count);
-				if (ok)
-				{
-					return true;
-				}
-			}
-			if (!any_allowed)
-			{
-				return match_mana_options_dfs(
-					producers, prod_idx + 1, current_total, cost_total,
-					creature_sacs_used, max_creature_sacs, deficits, has_deficits,
-					slots, nodes_remaining);
-			}
-			return false;
-		}
-
-		bool can_afford_with_open_mana(
-			const MatchState& state,
-			const CardCatalog& catalog,
-			int player,
-			const ManaCost& cost,
-			int exclude_perm_id = 0,
-			bool exclude_tap = false,
-			bool exclude_sac = false,
-			int max_creature_sacs = std::numeric_limits<int>::max())
-		{
-			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
-			const ManaPool& pool = current.mana_pool;
-
-			std::array<int, mana_color_count> deficits{};
-			bool has_deficits = false;
-			std::int64_t cost_total = static_cast<std::int64_t>(std::max(0, cost.generic));
-			std::int64_t pool_total = static_cast<std::int64_t>(std::max(0, pool.colorless));
-			for (std::size_t c = 0; c < mana_color_count; ++c)
-			{
-				const int req = std::max(0, cost.colored[c]);
-				const int avail = std::max(0, pool.colored[c]);
-				cost_total += static_cast<std::int64_t>(req);
-				pool_total += static_cast<std::int64_t>(avail);
-				if (avail < req)
-				{
-					deficits[c] = req - avail;
-					has_deficits = true;
-				}
-			}
-
-			const bool sorcery_window =
-				state.active_player == player &&
-				state.stack.empty() &&
-				(state.phase == Phase::main_1 || state.phase == Phase::main_2);
-
-			std::int64_t base_total = pool_total;
-			std::vector<MultiColorLandOption> base_slots;
-			std::vector<ManaProducerOptions> producers;
-			std::optional<BattlefieldSnapshot> snap;
-
-			for (const Permanent& perm : state.battlefield)
-			{
-				if (perm.controller != player)
-				{
-					continue;
-				}
-				const CardDef* def = catalog.find(perm.card_id);
-				if (def == nullptr)
-				{
-					continue;
-				}
-				const bool is_land = (def->type == CardType::land);
-				const bool is_creature = (def->type == CardType::creature);
-				const bool track_sac =
-					is_creature && max_creature_sacs < std::numeric_limits<int>::max();
-				bool land_has_tap_mana = false;
-				ManaProducerOptions prod_opts;
-
-				if (is_land && !perm.tapped &&
-					!(exclude_perm_id == perm.instance_id && exclude_tap))
-				{
-					const ManaColorList colors = card_mana_colors(*def);
-					if (!colors.empty())
-					{
-						land_has_tap_mana = true;
-						ManaAbilityOption opt;
-						opt.permanent_id = perm.instance_id;
-						opt.amount = 1;
-						opt.colored_slots.push_back(colors);
-						prod_opts.exclusive_options.push_back(std::move(opt));
-					}
-				}
-
-				auto merge_unit_option = [&](bool opt_is_sac, const ManaColorList& ab_colors)
-				{
-					for (ManaAbilityOption& existing : prod_opts.exclusive_options)
-					{
-						if (existing.amount == 1 && existing.is_sac == opt_is_sac)
-						{
-							if (!ab_colors.empty())
-							{
-								if (existing.colored_slots.empty())
-								{
-									existing.colored_slots.push_back(ab_colors);
-								}
-								else
-								{
-									for (const ManaColor mc : ab_colors)
-									{
-										if (!existing.colored_slots.front().contains(mc))
-										{
-											existing.colored_slots.front().push_back(mc);
-										}
-									}
-								}
-							}
-							return;
-						}
-					}
-					ManaAbilityOption opt;
-					opt.permanent_id = perm.instance_id;
-					opt.amount = 1;
-					opt.is_sac = opt_is_sac;
-					opt.is_creature = is_creature;
-					if (!ab_colors.empty())
-					{
-						opt.colored_slots.push_back(ab_colors);
-					}
-					prod_opts.exclusive_options.push_back(std::move(opt));
-				};
-
-				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32; ++ab_idx)
-				{
-					const ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
-					if (!is_pure_mana_ability(ab) || !ab.mana_cost.empty())
-					{
-						continue;
-					}
-					if (ab.once_per_turn &&
-						(perm.activated_mask_this_turn & (std::uint32_t{ 1 } << ab_idx)) != 0)
-					{
-						continue;
-					}
-					if (ab.charge_cost > 0 && perm.charge_counters < ab.charge_cost)
-					{
-						continue;
-					}
-					if (ab.sorcery_speed && !sorcery_window)
-					{
-						continue;
-					}
-					if (exclude_perm_id == perm.instance_id &&
-						((exclude_tap && ab.tap) || (exclude_sac && ab.sacrifice_self)))
-					{
-						continue;
-					}
-					if (ab.tap)
-					{
-						if (perm.tapped || land_has_tap_mana)
-						{
-							continue;
-						}
-						if (is_creature && perm.summoning_sick)
-						{
-							if (!snap.has_value())
-							{
-								snap = BattlefieldSnapshot::build(state, catalog);
-							}
-							const SnapshotEntry* entry = snap->find(perm.instance_id);
-							if (entry == nullptr || !entry->keywords.has(Keyword::haste))
-							{
-								continue;
-							}
-						}
-					}
-
-					const auto eff_list = resolved_effects(ab.effect, ab.effects);
-					int ab_amount = 0;
-					ManaColorList ab_colors{};
-					std::vector<ManaColorList> ab_slots;
-					for (const SpellEffect& eff : eff_list)
-					{
-						if (eff.kind != EffectKind::add_mana || eff.amount <= 0)
-						{
-							continue;
-						}
-						ab_amount += eff.amount;
-						if (eff.mana_color.has_value())
-						{
-							if (!ab_colors.contains(*eff.mana_color))
-							{
-								ab_colors.push_back(*eff.mana_color);
-							}
-							for (int k = 0; k < eff.amount; ++k)
-							{
-								ManaColorList single{};
-								single.push_back(*eff.mana_color);
-								ab_slots.push_back(single);
-							}
-						}
-					}
-					if (ab_amount <= 0)
-					{
-						continue;
-					}
-
-					if (ab.tap || ab.sacrifice_self)
-					{
-						const bool opt_is_sac = track_sac && ab.sacrifice_self;
-						if (ab_amount == 1)
-						{
-							merge_unit_option(opt_is_sac, ab_colors);
-						}
-						else
-						{
-							ManaAbilityOption opt;
-							opt.permanent_id = perm.instance_id;
-							opt.amount = ab_amount;
-							opt.colored_slots = std::move(ab_slots);
-							opt.is_sac = opt_is_sac;
-							opt.is_creature = is_creature;
-							prod_opts.exclusive_options.push_back(std::move(opt));
-						}
-					}
-					else
-					{
-						base_total += static_cast<std::int64_t>(ab_amount);
-						for (const ManaColorList& mc_list : ab_slots)
-						{
-							base_slots.push_back(MultiColorLandOption{
-								perm.instance_id,
-								std::vector<ManaColor>(mc_list.begin(), mc_list.end()),
-								false });
-						}
-					}
-				}
-
-				if (prod_opts.exclusive_options.size() == 1 &&
-					!prod_opts.exclusive_options.front().is_sac)
-				{
-					const ManaAbilityOption& only = prod_opts.exclusive_options.front();
-					base_total += static_cast<std::int64_t>(only.amount);
-					for (const ManaColorList& mc_list : only.colored_slots)
-					{
-						base_slots.push_back(MultiColorLandOption{
-							only.permanent_id,
-							std::vector<ManaColor>(mc_list.begin(), mc_list.end()),
-							false });
-					}
-				}
-				else if (!prod_opts.exclusive_options.empty())
-				{
-					producers.push_back(std::move(prod_opts));
-				}
-			}
-
-			int nodes_remaining = 128;
-			return match_mana_options_dfs(
-				producers, 0, base_total, cost_total, 0, max_creature_sacs,
-				deficits, has_deficits, base_slots, nodes_remaining);
-		}
-
-		bool can_afford_effect_list_with_open_mana(
-			const MatchState& state,
-			const CardCatalog& catalog,
-			int player,
-			const ManaCost& base_cost,
-			const std::vector<SpellEffect>& eff_list,
-			const CardDef* card,
-			std::optional<std::size_t> excluded_gy_index,
-			int max_creature_sacs)
-		{
-			const AdditionalCostDef* add_cost = (card != nullptr) ? &card->additional_cost : nullptr;
-			for (const SpellEffect& eff : eff_list)
-			{
-				if (eff.kind == EffectKind::create_tokens &&
-					!has_slot_for_token_with_sac(state, catalog, player, eff.token_card_id, add_cost))
-				{
-					return false;
-				}
-			}
-			if (effects_contain_fight(eff_list))
-			{
-				std::vector<Target> primaries;
-				for (const Permanent& perm : state.battlefield)
-				{
-					if (perm.controller != player ||
-						!is_targetable_permanent_by(state, catalog, player, perm, card))
-					{
-						continue;
-					}
-					const CardDef* pdef = catalog.find(perm.card_id);
-					if (pdef != nullptr && pdef->type == CardType::creature)
-					{
-						primaries.push_back(Target{ TargetKind::permanent, perm.instance_id });
-					}
-				}
-				for (const Target& t1 : primaries)
-				{
-					for (const Permanent& perm : state.battlefield)
-					{
-						if (perm.controller == player || perm.instance_id == t1.id ||
-							!is_targetable_permanent_by(state, catalog, player, perm, card))
-						{
-							continue;
-						}
-						const CardDef* pdef = catalog.find(perm.card_id);
-						if (pdef == nullptr || pdef->type != CardType::creature)
-						{
-							continue;
-						}
-						const Target t2{ TargetKind::permanent, perm.instance_id };
-						const ManaCost total =
-							effective_cast_cost_with_base(state, catalog, player, base_cost, t1, t2, 0, card);
-						if (can_afford_with_open_mana(
-							state, catalog, player, total, 0, false, false, max_creature_sacs))
-						{
-							return true;
-						}
-					}
-				}
-				return false;
-			}
-
-			const SpellEffect* primary = primary_targeted_effect_in_list(eff_list);
-			if (primary != nullptr && effect_requires_target(*primary))
-			{
-				const PlayerState& current = state.players[static_cast<std::size_t>(player)];
-				const std::vector<Target> targets =
-					legal_targets_for_effect(state, catalog, player, *primary, card);
-				for (const Target& t : targets)
-				{
-					if (is_self_graveyard_target(current, excluded_gy_index, t))
-					{
-						continue;
-					}
-					const ManaCost total =
-						effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0, card);
-					if (can_afford_with_open_mana(
-						state, catalog, player, total, 0, false, false, max_creature_sacs))
-					{
-						return true;
-					}
-				}
-				return false;
-			}
-
-			const ManaCost total =
-				effective_cast_cost_with_base(state, catalog, player, base_cost, {}, {}, 0, card);
-			return can_afford_with_open_mana(
-				state, catalog, player, total, 0, false, false, max_creature_sacs);
 		}
 
 		bool can_afford_cast_with_open_mana(
@@ -505,54 +61,18 @@ namespace manaclub::rules
 				? std::max(0, count_friendly_creatures(state, catalog, player) - req_sac)
 				: std::numeric_limits<int>::max();
 
-			if (is_aura_card(*def))
+			CandidateCastCostOptions opts;
+			if (is_flashback)
 			{
-				const SpellEffect aura_eff = aura_target_effect(*def);
-				const std::vector<Target> targets =
-					legal_targets_for_effect(state, catalog, player, aura_eff, def);
-				for (const Target& t : targets)
-				{
-					const ManaCost total =
-						effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0, def);
-					if (can_afford_with_open_mana(
-						state, catalog, player, total, 0, false, false, max_creature_sacs))
-					{
-						return true;
-					}
-				}
-				return false;
+				opts.excluded_gy_index = zone_index;
 			}
-
-			if (def->type == CardType::sorcery || def->type == CardType::instant)
-			{
-				const std::optional<std::size_t> excluded_gy_index = is_flashback
-					? std::optional<std::size_t>(zone_index)
-					: std::nullopt;
-				if (!def->modal_options.empty())
+			return for_each_candidate_cast_cost(
+				state, catalog, player, *def, base_cost, opts,
+				[&](const ManaCost& total, const Target&, const Target&, bool)
 				{
-					for (std::size_t m = 0; m < def->modal_options.size(); ++m)
-					{
-						const std::vector<SpellEffect> eff_list =
-							mode_effects(*def, static_cast<int>(m));
-						if (can_afford_effect_list_with_open_mana(
-							state, catalog, player, base_cost, eff_list, def,
-							excluded_gy_index, max_creature_sacs))
-						{
-							return true;
-						}
-					}
-					return false;
-				}
-				const std::vector<SpellEffect> eff_list = resolved_effects(def->effect, def->effects);
-				return can_afford_effect_list_with_open_mana(
-					state, catalog, player, base_cost, eff_list, def,
-					excluded_gy_index, max_creature_sacs);
-			}
-
-			const ManaCost total =
-				effective_cast_cost_with_base(state, catalog, player, base_cost, {}, {}, 0, def);
-			return can_afford_with_open_mana(
-				state, catalog, player, total, 0, false, false, max_creature_sacs);
+					return can_afford_with_open_mana(
+						state, catalog, player, total, 0, false, false, max_creature_sacs);
+				});
 		}
 	}
 
@@ -665,7 +185,7 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			state.players[static_cast<std::size_t>(player)].phase_stops.set_stop(phase, own_turn, enabled);
+			state.player_controls[static_cast<std::size_t>(player)].phase_stops.set_stop(phase, own_turn, enabled);
 			MatchCommand cmd;
 			cmd.turn_number = state.turn_number;
 			cmd.phase = state.phase;
@@ -687,7 +207,7 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			state.players[static_cast<std::size_t>(player)].auto_pass_mode = mode;
+			state.player_controls[static_cast<std::size_t>(player)].auto_pass_mode = mode;
 			MatchCommand cmd;
 			cmd.turn_number = state.turn_number;
 			cmd.phase = state.phase;
@@ -779,13 +299,12 @@ namespace manaclub::rules
 			pending.source_permanent_id = perm.instance_id;
 			pending.event = TriggerEvent::when_enters;
 			pending.saga_chapter = ch.chapter;
-			const auto eff_list = resolved_effects(ch.effect, ch.effects);
-			if (!eff_list.empty())
+			if (!ch.effects.empty())
 			{
-				pending.effect = eff_list.front();
-				if (eff_list.size() > 1)
+				pending.effect = ch.effects.front();
+				if (ch.effects.size() > 1)
 				{
-					pending.extra_effects.assign(eff_list.begin() + 1, eff_list.end());
+					pending.extra_effects.assign(ch.effects.begin() + 1, ch.effects.end());
 				}
 			}
 			return pending;
@@ -798,12 +317,12 @@ namespace manaclub::rules
 				static_cast<std::size_t>(chosen_mode) < def.modal_options.size())
 			{
 				const ModalOption& mode = def.modal_options[static_cast<std::size_t>(chosen_mode)];
-				return resolved_effects(mode.effect, mode.effects);
+				return mode.effects;
 			}
-			return resolved_effects(def.effect, def.effects);
+			return def.effects;
 		}
 
-		bool effects_contain_fight(const std::vector<SpellEffect>& eff_list) noexcept
+		bool effects_contain_fight(std::span<const SpellEffect> eff_list) noexcept
 		{
 			for (const SpellEffect& eff : eff_list)
 			{
@@ -816,7 +335,7 @@ namespace manaclub::rules
 		}
 
 		const SpellEffect* primary_targeted_effect_in_list(
-			const std::vector<SpellEffect>& eff_list) noexcept
+			std::span<const SpellEffect> eff_list) noexcept
 		{
 			for (const SpellEffect& eff : eff_list)
 			{
@@ -865,18 +384,14 @@ namespace manaclub::rules
 
 		bool card_effects_contain_fight(const CardDef& card) noexcept
 		{
-			if (!card.effects.empty())
+			for (const SpellEffect& eff : card.effects)
 			{
-				for (const SpellEffect& eff : card.effects)
+				if (eff.kind == EffectKind::fight)
 				{
-					if (eff.kind == EffectKind::fight)
-					{
-						return true;
-					}
+					return true;
 				}
-				return false;
 			}
-			return card.effect.kind == EffectKind::fight;
+			return false;
 		}
 
 		EffectTarget resolve_effect_target(const SpellEffect& effect) noexcept
@@ -1015,28 +530,23 @@ namespace manaclub::rules
 		}
 
 		const SpellEffect* primary_targeted_effect(
-			const SpellEffect& single,
 			const std::vector<SpellEffect>& multi) noexcept
 		{
-			if (!multi.empty())
+			for (const SpellEffect& eff : multi)
 			{
-				for (const SpellEffect& eff : multi)
+				if (effect_requires_target(eff))
 				{
-					if (effect_requires_target(eff))
-					{
-						return &eff;
-					}
+					return &eff;
 				}
-				return &multi.front();
 			}
-			return &single;
+			return multi.empty() ? nullptr : &multi.front();
 		}
 
 		SpellEffect aura_target_effect(const CardDef& card) noexcept
 		{
 			SpellEffect eff;
 			eff.kind = EffectKind::buff_until_eot;
-			eff.target = (card.effect.target == EffectTarget::friendly_creature)
+			eff.target = (card.aura_target == EffectTarget::friendly_creature)
 				? EffectTarget::friendly_creature
 				: EffectTarget::creature;
 			return eff;
@@ -1331,8 +841,17 @@ namespace manaclub::rules
 			dst.action_log.clear();
 			dst.record_commands = false;
 			dst.command_log.clear();
-			dst.players[0].undo_stack.clear();
-			dst.players[1].undo_stack.clear();
+			dst.record_events = false;
+			dst.events.clear();
+			for (PlayerControlState& dc : dst.player_controls)
+			{
+				dc.manual_tapped_lands.clear();
+				dc.manual_tapped_colors.clear();
+				dc.manual_mana_taps.clear();
+				dc.undo_stack.clear();
+				dc.phase_stops.clear();
+				dc.auto_pass_mode = AutoPassMode::smart_auto;
+			}
 			return;
 		}
 		for (std::size_t p = 0; p < 2; ++p)
@@ -1351,12 +870,13 @@ namespace manaclub::rules
 			dp.mulligans_taken = sp.mulligans_taken;
 			dp.mulligan_kept = sp.mulligan_kept;
 			dp.bottom_cards_needed = sp.bottom_cards_needed;
-			dp.manual_tapped_lands = sp.manual_tapped_lands;
-			dp.manual_tapped_colors = sp.manual_tapped_colors;
-			dp.manual_mana_taps = sp.manual_mana_taps;
-			dp.undo_stack.clear();
-			dp.phase_stops = sp.phase_stops;
-			dp.auto_pass_mode = sp.auto_pass_mode;
+			PlayerControlState& dc = dst.player_controls[p];
+			dc.manual_tapped_lands.clear();
+			dc.manual_tapped_colors.clear();
+			dc.manual_mana_taps.clear();
+			dc.undo_stack.clear();
+			dc.phase_stops.clear();
+			dc.auto_pass_mode = AutoPassMode::smart_auto;
 		}
 		dst.battlefield = src.battlefield;
 		dst.stack = src.stack;
@@ -1391,6 +911,122 @@ namespace manaclub::rules
 		dst.next_command_seq = src.next_command_seq;
 		dst.record_commands = false;
 		dst.command_log.clear();
+		dst.record_events = false;
+		dst.events.clear();
+		dst.next_event_seq = src.next_event_seq;
+	}
+
+	PlayerMatchView make_player_view(
+		const MatchState& state,
+		int viewer,
+		const CardCatalog* catalog)
+	{
+		validate_player_index(viewer);
+		const int opp = 1 - viewer;
+		const PlayerState& me = state.players[static_cast<std::size_t>(viewer)];
+		const PlayerState& them = state.players[static_cast<std::size_t>(opp)];
+
+		PlayerMatchView view;
+		view.viewer = viewer;
+		view.active_player = state.active_player;
+		view.priority_player = state.priority_player;
+		view.starting_player = state.starting_player;
+		view.turn_number = state.turn_number;
+		view.phase = state.phase;
+		view.winner = state.winner;
+		view.is_draw = state.is_draw;
+		view.own_hand = me.hand;
+		view.own_library_size = me.library.size();
+		view.opponent_hand_size = them.hand.size();
+		view.opponent_library_size = them.library.size();
+		if (catalog != nullptr)
+		{
+			for (const std::string& cid : me.library)
+			{
+				const CardDef* def = catalog->find(cid);
+				if (def != nullptr && is_basic_land_card(*def))
+				{
+					view.own_library_has_basic_land = true;
+					break;
+				}
+			}
+		}
+		for (std::size_t p = 0; p < 2; ++p)
+		{
+			const PlayerState& ps = state.players[p];
+			view.life[p] = ps.life;
+			view.graveyards[p] = ps.graveyard;
+			view.graveyard_ids[p] = ps.graveyard_ids;
+			view.exiles[p] = ps.exile;
+			view.mana_pools[p] = ps.mana_pool;
+			view.lands_played_this_turn[p] = ps.lands_played_this_turn;
+		}
+		view.battlefield = state.battlefield;
+		view.stack = state.stack;
+		view.combat = state.combat;
+		view.pending_choice = state.pending_choice;
+		if (view.pending_choice.has_value())
+		{
+			if (PendingScry* scry = std::get_if<PendingScry>(&*view.pending_choice);
+				scry != nullptr && scry->player != viewer)
+			{
+				scry->cards.clear();
+			}
+		}
+		view.stats = state.stats;
+		view.config = state.config;
+		return view;
+	}
+
+	void redact_match_for_player(
+		const MatchState& src,
+		int viewer,
+		MatchState& dst,
+		std::uint64_t det_seed,
+		const CardCatalog* /*catalog*/)
+	{
+		validate_player_index(viewer);
+		const int opp = 1 - viewer;
+		if (&src != &dst)
+		{
+			const PlayerControlState viewer_controls =
+				src.player_controls[static_cast<std::size_t>(viewer)];
+			copy_for_sim(src, dst);
+			dst.player_controls[static_cast<std::size_t>(viewer)] = viewer_controls;
+			dst.player_controls[static_cast<std::size_t>(opp)] = {};
+		}
+		else
+		{
+			dst.record_log = false;
+			dst.action_log.clear();
+			dst.record_commands = false;
+			dst.command_log.clear();
+			dst.record_events = false;
+			dst.events.clear();
+			dst.player_controls[static_cast<std::size_t>(opp)] = {};
+		}
+
+		dst.initial_seed = det_seed;
+		dst.rng_state = det_seed;
+		dst.next_command_seq = 1;
+		dst.next_event_seq = 1;
+
+		for (std::string& cid : dst.players[static_cast<std::size_t>(opp)].hand)
+		{
+			cid = std::string(unknown_card_id);
+		}
+		for (std::size_t p = 0; p < 2; ++p)
+		{
+			for (std::string& cid : dst.players[p].library)
+			{
+				cid = std::string(unknown_card_id);
+			}
+		}
+		if (PendingScry* scry = dst.pending_scry();
+			scry != nullptr && scry->player != viewer)
+		{
+			scry->cards.clear();
+		}
 	}
 
 	EffectiveStats effective_stats(
@@ -2172,7 +1808,7 @@ namespace manaclub::rules
 				{
 					continue;
 				}
-				const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+				const SpellEffect* primary = primary_targeted_effect(ab.effects);
 				if (primary != nullptr && effect_requires_target(*primary))
 				{
 					const std::vector<Target> targets =
@@ -2210,7 +1846,7 @@ namespace manaclub::rules
 			return false;
 		}
 		const bool own_turn = (state.active_player == player);
-		return state.players[static_cast<std::size_t>(player)].phase_stops.has_stop(phase, own_turn);
+		return state.player_controls[static_cast<std::size_t>(player)].phase_stops.has_stop(phase, own_turn);
 	}
 
 	bool any_phase_stop_armed(const MatchState& state, Phase phase) noexcept
@@ -2237,7 +1873,7 @@ namespace manaclub::rules
 	{
 		validate_player_index(player);
 		const bool current =
-			state.players[static_cast<std::size_t>(player)].phase_stops.has_stop(phase, own_turn);
+			state.player_controls[static_cast<std::size_t>(player)].phase_stops.has_stop(phase, own_turn);
 		set_phase_stop(state, player, phase, own_turn, !current);
 	}
 
@@ -2261,7 +1897,7 @@ namespace manaclub::rules
 			return false;
 		}
 		const AutoPassMode mode =
-			state.players[static_cast<std::size_t>(player)].auto_pass_mode;
+			state.player_controls[static_cast<std::size_t>(player)].auto_pass_mode;
 		if (mode == AutoPassMode::hold_priority_once)
 		{
 			return false;

@@ -43,7 +43,7 @@ namespace manaclub::rules
 				score += static_cast<int>(def.activated_abilities.size()) * 4;
 				for (const TriggerDef& trig : def.triggers)
 				{
-					const auto eff_list = resolved_effects(trig.effect, trig.effects);
+					const auto& eff_list = trig.effects;
 					int tsum = 0;
 					for (const SpellEffect& te : eff_list)
 					{
@@ -73,7 +73,7 @@ namespace manaclub::rules
 				{
 					continue;
 				}
-				const auto eff_list = resolved_effects(trig.effect, trig.effects);
+				const auto& eff_list = trig.effects;
 				for (const SpellEffect& eff : eff_list)
 				{
 					switch (eff.kind)
@@ -552,13 +552,7 @@ namespace manaclub::rules
 			{
 				return plan_auto_tap_detailed(state, catalog, player, cost);
 			}
-			MatchState temp_state;
-			copy_for_sim(state, temp_state);
-			if (Permanent* temp_perm = find_permanent(temp_state, exclude_perm_id))
-			{
-				temp_perm->tapped = true;
-			}
-			return plan_auto_tap_detailed(temp_state, catalog, player, cost);
+			return plan_auto_tap_detailed(state, catalog, player, cost, exclude_perm_id);
 		}
 
 		int score_graveyard_card(const CardDef& gdef) noexcept
@@ -1049,7 +1043,7 @@ namespace manaclub::rules
 				}
 				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				const bool friendly_only =
-					(source_card->effect.target == EffectTarget::friendly_creature);
+					(source_card->aura_target == EffectTarget::friendly_creature);
 				const bool is_buff =
 					source_card->grants_power > 0 ||
 					source_card->grants_toughness > 0 ||
@@ -1795,7 +1789,7 @@ namespace manaclub::rules
 								static_cast<std::size_t>(item.chosen_mode) < sdef->modal_options.size())
 							{
 								const ModalOption& mo = sdef->modal_options[static_cast<std::size_t>(item.chosen_mode)];
-								const auto effs = resolved_effects(mo.effect, mo.effects);
+								const auto& effs = mo.effects;
 								for (const SpellEffect& se : effs)
 								{
 									const SpellEffect applied = se.use_x ? apply_x_to_effect(se, item.chosen_x) : se;
@@ -1820,7 +1814,7 @@ namespace manaclub::rules
 							}
 							else
 							{
-								const auto effs = resolved_effects(sdef->effect, sdef->effects);
+								const auto& effs = sdef->effects;
 								for (const SpellEffect& se : effs)
 								{
 									const SpellEffect applied = se.use_x ? apply_x_to_effect(se, item.chosen_x) : se;

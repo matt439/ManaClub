@@ -158,7 +158,22 @@ namespace manaclub::rules
 				ctx.source_def = item.is_emblem_source ? nullptr : catalog.find(item.card_id);
 				ctx.source_keywords = item.source_keywords;
 				ctx.is_emblem_source = item.is_emblem_source;
-				(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+				ctx.resolving_stack_id = item.stack_id;
+				const EffectSequenceResult seq_result =
+					resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = seq_result.fizzled;
+					emit_event(state, std::move(ev));
+				}
 
 				// Do NOT move triggered abilities to any graveyard.
 				if (has_mid_resolution_choice(state))
@@ -194,7 +209,6 @@ namespace manaclub::rules
 					const ActivatedAbilityDef& ab =
 						src_def->activated_abilities[static_cast<std::size_t>(item.ability_index)];
 					const std::string label = src_def->name + " (" + ab.label + ")";
-					const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
 					std::vector<TriggerSource> triggers;
 					EffectResolutionContext ctx;
 					ctx.controller = item.controller;
@@ -206,7 +220,22 @@ namespace manaclub::rules
 					ctx.is_spell = false;
 					ctx.source_def = src_def;
 					ctx.source_keywords = item.source_keywords;
-					(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+					ctx.resolving_stack_id = item.stack_id;
+					const EffectSequenceResult seq_result =
+						resolve_effect_sequence(state, catalog, ab.effects, ctx, triggers);
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::stack_resolved;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.stack_id = item.stack_id;
+						ev.stack_kind = item.kind;
+						ev.player = item.controller;
+						ev.card_id = item.card_id;
+						ev.fizzled = seq_result.fizzled;
+						emit_event(state, std::move(ev));
+					}
 					if (has_mid_resolution_choice(state))
 					{
 						enqueue_triggers(state, catalog, triggers);
@@ -247,10 +276,34 @@ namespace manaclub::rules
 					append_log(state,
 						player_label(item.controller) + " equips " + equip_def->name +
 						" to " + target_def->name);
+					if (state.record_events)
+					{
+						MatchEvent aev;
+						aev.kind = MatchEventKind::attachment_changed;
+						aev.turn_number = state.turn_number;
+						aev.phase = state.phase;
+						aev.attachment_id = equip->instance_id;
+						aev.host_id = target_perm->instance_id;
+						aev.attached = true;
+						emit_event(state, std::move(aev));
+					}
 				}
 				else
 				{
 					append_log(state, label + " fizzles");
+				}
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = !ok;
+					emit_event(state, std::move(ev));
 				}
 				check_state_based_actions(state, catalog);
 				flush_pending_triggers(state, catalog);
@@ -269,6 +322,19 @@ namespace manaclub::rules
 				if (!has_slot_for_creature(state, catalog, item.controller))
 				{
 					append_log(state, def->name + " fizzles (board full)");
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::stack_resolved;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.stack_id = item.stack_id;
+						ev.stack_kind = item.kind;
+						ev.player = item.controller;
+						ev.card_id = item.card_id;
+						ev.fizzled = true;
+						emit_event(state, std::move(ev));
+					}
 					move_spell_to_post_stack_zone(state, catalog, item);
 					return;
 				}
@@ -277,6 +343,19 @@ namespace manaclub::rules
 				enter_opts.summoning_sick = true;
 				enter_opts.count_summon = true;
 				(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = false;
+					emit_event(state, std::move(ev));
+				}
 				run_state_based_actions_collect_triggers(state, catalog, entered);
 				enqueue_triggers(state, catalog, entered);
 				flush_pending_triggers(state, catalog);
@@ -288,12 +367,38 @@ namespace manaclub::rules
 				if (!has_slot_for_support(state, catalog, item.controller))
 				{
 					append_log(state, def->name + " fizzles (support slots full)");
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::stack_resolved;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.stack_id = item.stack_id;
+						ev.stack_kind = item.kind;
+						ev.player = item.controller;
+						ev.card_id = item.card_id;
+						ev.fizzled = true;
+						emit_event(state, std::move(ev));
+					}
 					move_spell_to_post_stack_zone(state, catalog, item);
 					return;
 				}
 				std::vector<TriggerSource> entered;
 				EnterBattlefieldOptions enter_opts;
 				(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = false;
+					emit_event(state, std::move(ev));
+				}
 				run_state_based_actions_collect_triggers(state, catalog, entered);
 				enqueue_triggers(state, catalog, entered);
 				flush_pending_triggers(state, catalog);
@@ -308,6 +413,19 @@ namespace manaclub::rules
 					if (!is_valid_effect_target(state, catalog, item.controller, target_eff, item.target, def))
 					{
 						append_log(state, def->name + " fizzles (invalid target)");
+						if (state.record_events)
+						{
+							MatchEvent ev;
+							ev.kind = MatchEventKind::stack_resolved;
+							ev.turn_number = state.turn_number;
+							ev.phase = state.phase;
+							ev.stack_id = item.stack_id;
+							ev.stack_kind = item.kind;
+							ev.player = item.controller;
+							ev.card_id = item.card_id;
+							ev.fizzled = true;
+							emit_event(state, std::move(ev));
+						}
 						move_spell_to_post_stack_zone(state, catalog, item);
 						return;
 					}
@@ -315,6 +433,19 @@ namespace manaclub::rules
 					EnterBattlefieldOptions enter_opts;
 					enter_opts.attached_to = item.target.id;
 					(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::stack_resolved;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.stack_id = item.stack_id;
+						ev.stack_kind = item.kind;
+						ev.player = item.controller;
+						ev.card_id = item.card_id;
+						ev.fizzled = false;
+						emit_event(state, std::move(ev));
+					}
 					run_state_based_actions_collect_triggers(state, catalog, entered);
 					enqueue_triggers(state, catalog, entered);
 					flush_pending_triggers(state, catalog);
@@ -324,6 +455,19 @@ namespace manaclub::rules
 				if (!has_slot_for_support(state, catalog, item.controller))
 				{
 					append_log(state, def->name + " fizzles (support slots full)");
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::stack_resolved;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.stack_id = item.stack_id;
+						ev.stack_kind = item.kind;
+						ev.player = item.controller;
+						ev.card_id = item.card_id;
+						ev.fizzled = true;
+						emit_event(state, std::move(ev));
+					}
 					move_spell_to_post_stack_zone(state, catalog, item);
 					return;
 				}
@@ -334,6 +478,19 @@ namespace manaclub::rules
 				enter_opts.is_saga_entry = entering_is_saga;
 				const Permanent* entered_perm =
 					enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = false;
+					emit_event(state, std::move(ev));
+				}
 				const int entered_id = (entered_perm != nullptr) ? entered_perm->instance_id : 0;
 				const Permanent perm_copy = (entered_perm != nullptr) ? *entered_perm : Permanent{};
 				const std::size_t pending_before = state.pending_triggers.size();
@@ -348,6 +505,18 @@ namespace manaclub::rules
 							++state.triggers_queued_this_turn;
 							append_log(state,
 								player_label(item.controller) + " saga chapter 1: " + def->name);
+							if (state.record_events)
+							{
+								MatchEvent ev;
+								ev.kind = MatchEventKind::trigger_queued;
+								ev.turn_number = state.turn_number;
+								ev.phase = state.phase;
+								ev.player = item.controller;
+								ev.source_permanent_id = entered_id;
+								ev.source_card_id = def->id;
+								ev.saga_chapter = 1;
+								emit_event(state, std::move(ev));
+							}
 							state.pending_triggers.push_back(make_saga_pending_trigger(perm_copy, *ch1));
 							if (1 >= entered_max_ch)
 							{
@@ -407,8 +576,22 @@ namespace manaclub::rules
 			ctx.target_card_id = item.target_card_id;
 			ctx.is_spell = true;
 			ctx.source_def = def;
+			ctx.resolving_stack_id = item.stack_id;
 			const EffectSequenceResult seq_result =
 				resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+			if (state.record_events)
+			{
+				MatchEvent ev;
+				ev.kind = MatchEventKind::stack_resolved;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.stack_id = item.stack_id;
+				ev.stack_kind = item.kind;
+				ev.player = item.controller;
+				ev.card_id = item.card_id;
+				ev.fizzled = seq_result.fizzled;
+				emit_event(state, std::move(ev));
+			}
 
 			if (seq_result.fizzled)
 			{
@@ -513,6 +696,18 @@ namespace manaclub::rules
 					player_label(pending.controller) + " saga chapter " +
 					std::to_string(pending.saga_chapter) + ": " +
 					card_label(catalog, pending.source_card_id));
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::trigger_queued;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.player = pending.controller;
+					ev.source_permanent_id = pending.source_permanent_id;
+					ev.source_card_id = pending.source_card_id;
+					ev.saga_chapter = pending.saga_chapter;
+					emit_event(state, std::move(ev));
+				}
 				state.pending_triggers.push_back(std::move(pending));
 			}
 			flush_pending_triggers(state, catalog, true);
@@ -532,11 +727,11 @@ namespace manaclub::rules
 			clear_combat(state);
 			state.combat.prevent_combat_damage = false;
 			clear_mana_pools(state);
-			for (PlayerState& ps : state.players)
+			for (PlayerControlState& pc : state.player_controls)
 			{
-				if (ps.auto_pass_mode == AutoPassMode::pass_to_end)
+				if (pc.auto_pass_mode == AutoPassMode::pass_to_end)
 				{
-					ps.auto_pass_mode = AutoPassMode::smart_auto;
+					pc.auto_pass_mode = AutoPassMode::smart_auto;
 				}
 			}
 
@@ -574,6 +769,8 @@ namespace manaclub::rules
 				"Turn " + std::to_string(state.turn_number) + ": " +
 				player_label(state.active_player));
 			state.phase = Phase::untap;
+			emit_turn_started_event(state);
+			emit_phase_event(state, state.phase);
 			untap_step(state, state.active_player);
 
 			std::vector<TriggerSource> upkeep_triggers;
@@ -1095,9 +1292,8 @@ namespace manaclub::rules
 							? CastBlockReason::insufficient_mana
 							: CastBlockReason::no_legal_target;
 					}
-					const std::vector<SpellEffect> eff_list = resolved_effects(def->effect, def->effects);
 					return diagnose_effect_list_with_base(
-						state, catalog, player, base_cost, eff_list, def, excluded_gy_index);
+						state, catalog, player, base_cost, def->effects, def, excluded_gy_index);
 				}
 
 				const ManaCost total =
@@ -1247,7 +1443,7 @@ namespace manaclub::rules
 				{
 					const std::vector<SpellEffect> chosen_eff_list = !def->modal_options.empty()
 						? mode_effects(*def, options.chosen_mode)
-						: resolved_effects(def->effect, def->effects);
+						: def->effects;
 					for (const SpellEffect& eff : chosen_eff_list)
 					{
 						if (eff.kind == EffectKind::create_tokens &&
@@ -1337,7 +1533,6 @@ namespace manaclub::rules
 				}
 			}
 			(void)current.mana_pool.pay(total_cost, preserve_demand);
-			clear_manual_mana_taps(current);
 			clear_all_undo_state(state);
 
 			// Remove spell from its source zone and pay additional discard cost if required.
@@ -1423,6 +1618,7 @@ namespace manaclub::rules
 			item.chosen_mode = options.chosen_mode;
 			item.from_flashback = is_flashback;
 			const std::string cast_card_id_copy = item.card_id;
+			const int pushed_stack_id = item.stack_id;
 
 			state.stack.push_back(std::move(item));
 			++state.stats.total_spells_cast[static_cast<std::size_t>(player)];
@@ -1434,6 +1630,30 @@ namespace manaclub::rules
 			state.priority_player = player;
 			append_log(state,
 				player_label(player) + (is_flashback ? " flashbacks " : " casts ") + spell_name);
+			if (state.record_events)
+			{
+				MatchEvent zev;
+				zev.kind = MatchEventKind::zone_changed;
+				zev.turn_number = state.turn_number;
+				zev.phase = state.phase;
+				zev.player = player;
+				zev.card_id = cast_card_id_copy;
+				zev.from_zone = is_flashback ? MatchZone::graveyard : MatchZone::hand;
+				zev.to_zone = MatchZone::stack;
+				zev.zone_reason = is_flashback ? ZoneChangeReason::flashback : ZoneChangeReason::cast;
+				emit_event(state, std::move(zev));
+
+				MatchEvent sev;
+				sev.kind = MatchEventKind::stack_pushed;
+				sev.turn_number = state.turn_number;
+				sev.phase = state.phase;
+				sev.stack_id = pushed_stack_id;
+				sev.stack_kind = StackItemKind::spell;
+				sev.player = player;
+				sev.card_id = cast_card_id_copy;
+				sev.from_flashback = is_flashback;
+				emit_event(state, std::move(sev));
+			}
 
 			std::vector<TriggerSource> cast_triggers;
 			if (def != nullptr)
@@ -1645,13 +1865,25 @@ namespace manaclub::rules
 			}
 		}
 		(void)current.mana_pool.pay(total_cost, preserve_demand);
-		clear_manual_mana_taps(current);
 		clear_all_undo_state(state);
 
 		const std::string name = def->name;
 		std::string cycled = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
-		(void)move_card_to_graveyard(state, catalog, player, std::move(cycled));
+		const bool exiled = move_card_to_graveyard(state, catalog, player, cycled);
+		if (state.record_events)
+		{
+			MatchEvent ev;
+			ev.kind = MatchEventKind::zone_changed;
+			ev.turn_number = state.turn_number;
+			ev.phase = state.phase;
+			ev.player = player;
+			ev.card_id = std::move(cycled);
+			ev.from_zone = MatchZone::hand;
+			ev.to_zone = exiled ? MatchZone::exile : MatchZone::graveyard;
+			ev.zone_reason = ZoneChangeReason::cycle;
+			emit_event(state, std::move(ev));
+		}
 		draw_card(state, player);
 		++state.stats.total_cyclings[static_cast<std::size_t>(player)];
 		state.consecutive_passes = 0;
@@ -1804,7 +2036,6 @@ namespace manaclub::rules
 		}
 		const int pre_turn = state.turn_number;
 		const Phase pre_phase = state.phase;
-		clear_manual_mana_taps(current);
 		clear_all_undo_state(state);
 
 		StackItem item;
@@ -1818,6 +2049,19 @@ namespace manaclub::rules
 		state.consecutive_passes = 0;
 		state.priority_player = player;
 		append_log(state, player_label(player) + " activates Equip on " + equip_def->name);
+		if (state.record_events)
+		{
+			MatchEvent sev;
+			sev.kind = MatchEventKind::stack_pushed;
+			sev.turn_number = state.turn_number;
+			sev.phase = state.phase;
+			sev.stack_id = state.stack.back().stack_id;
+			sev.stack_kind = StackItemKind::activated_ability;
+			sev.player = player;
+			sev.card_id = state.stack.back().card_id;
+			sev.source_permanent_id = equipment_perm_id;
+			emit_event(state, std::move(sev));
+		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
 		cmd.phase = pre_phase;
@@ -1889,7 +2133,7 @@ namespace manaclub::rules
 		try
 		{
 			const int exclude_perm_id = ab.tap ? perm_id : 0;
-			const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+			const SpellEffect* primary = primary_targeted_effect(ab.effects);
 			if (primary != nullptr && effect_requires_target(*primary))
 			{
 				if (!has_legal_effect_target(state, catalog, player, *primary, def))
@@ -1943,7 +2187,7 @@ namespace manaclub::rules
 			return {};
 		}
 		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
-		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		const SpellEffect* primary = primary_targeted_effect(ab.effects);
 		if (primary == nullptr)
 		{
 			return {};
@@ -1982,7 +2226,7 @@ namespace manaclub::rules
 			return false;
 		}
 		const ActivatedAbilityDef& ab = def->activated_abilities[ability_index];
-		const SpellEffect* primary = primary_targeted_effect(ab.effect, ab.effects);
+		const SpellEffect* primary = primary_targeted_effect(ab.effects);
 		if (primary != nullptr && effect_requires_target(*primary))
 		{
 			if (!is_valid_effect_target(state, catalog, player, *primary, target, def))
@@ -2063,7 +2307,6 @@ namespace manaclub::rules
 		}
 		if (!undoable_mana_ability)
 		{
-			clear_manual_mana_taps(current);
 			clear_all_undo_state(state);
 		}
 
@@ -2111,10 +2354,9 @@ namespace manaclub::rules
 
 		if (is_pure_mana_ability(ab))
 		{
-			const std::vector<SpellEffect> eff_list = resolved_effects(ab.effect, ab.effects);
 			std::vector<ManaColor> colors_added;
 			int colorless_added = 0;
-			for (const SpellEffect& eff : eff_list)
+			for (const SpellEffect& eff : ab.effects)
 			{
 				if (eff.kind == EffectKind::add_mana && eff.amount > 0)
 				{
@@ -2148,7 +2390,8 @@ namespace manaclub::rules
 			}
 			else if (undoable_mana_ability && state.rng_state == prev_rng)
 			{
-				current.manual_mana_taps.push_back(ManualManaTap{
+				PlayerControlState& ctrl = state.player_controls[static_cast<std::size_t>(player)];
+				ctrl.manual_mana_taps.push_back(ManualManaTap{
 					perm_id,
 					colors_added,
 					colorless_added,
@@ -2171,7 +2414,7 @@ namespace manaclub::rules
 				undo.turn_number = pre_turn;
 				undo.phase = pre_phase;
 				undo.priority_player = state.priority_player;
-				push_undo_action(current, std::move(undo));
+				push_undo_action(ctrl, std::move(undo));
 			}
 			MatchCommand cmd;
 			cmd.turn_number = pre_turn;
@@ -2199,6 +2442,19 @@ namespace manaclub::rules
 		state.consecutive_passes = 0;
 		state.priority_player = player;
 		append_log(state, player_label(player) + " activates " + src_name + " (" + ab.label + ")");
+		if (state.record_events)
+		{
+			MatchEvent sev;
+			sev.kind = MatchEventKind::stack_pushed;
+			sev.turn_number = state.turn_number;
+			sev.phase = state.phase;
+			sev.stack_id = state.stack.back().stack_id;
+			sev.stack_kind = StackItemKind::activated_ability;
+			sev.player = player;
+			sev.card_id = state.stack.back().card_id;
+			sev.source_permanent_id = perm_id;
+			emit_event(state, std::move(sev));
+		}
 		if (!death_triggers.empty() || ab.sacrifice_self)
 		{
 			run_state_based_actions_collect_triggers(state, catalog, death_triggers);
@@ -2245,7 +2501,20 @@ namespace manaclub::rules
 		clear_all_undo_state(state);
 		std::string discarded = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
-		(void)move_card_to_graveyard(state, catalog, player, std::move(discarded));
+		const bool exiled = move_card_to_graveyard(state, catalog, player, discarded);
+		if (state.record_events)
+		{
+			MatchEvent ev;
+			ev.kind = MatchEventKind::zone_changed;
+			ev.turn_number = state.turn_number;
+			ev.phase = state.phase;
+			ev.player = player;
+			ev.card_id = std::move(discarded);
+			ev.from_zone = MatchZone::hand;
+			ev.to_zone = exiled ? MatchZone::exile : MatchZone::graveyard;
+			ev.zone_reason = ZoneChangeReason::discard;
+			emit_event(state, std::move(ev));
+		}
 
 		if (current.hand.size() <= max_hand_size)
 		{
@@ -2276,10 +2545,10 @@ namespace manaclub::rules
 		const Phase pre_phase = state.phase;
 		clear_all_undo_state(state);
 
-		PlayerState& passing_ps = state.players[static_cast<std::size_t>(player)];
-		if (passing_ps.auto_pass_mode == AutoPassMode::hold_priority_once)
+		PlayerControlState& passing_ctrl = state.player_controls[static_cast<std::size_t>(player)];
+		if (passing_ctrl.auto_pass_mode == AutoPassMode::hold_priority_once)
 		{
-			passing_ps.auto_pass_mode = AutoPassMode::smart_auto;
+			passing_ctrl.auto_pass_mode = AutoPassMode::smart_auto;
 		}
 
 		auto record_pass = [&state, pre_turn, pre_phase, player]()
@@ -2313,6 +2582,7 @@ namespace manaclub::rules
 		}
 
 		// Stack is empty and both players passed: advance the phase.
+		const Phase prev_phase = state.phase;
 		clear_mana_pools(state);
 		switch (state.phase)
 		{
@@ -2413,11 +2683,11 @@ namespace manaclub::rules
 		{
 			state.phase = Phase::end;
 			state.priority_player = state.active_player;
-			for (PlayerState& ps : state.players)
+			for (PlayerControlState& pc : state.player_controls)
 			{
-				if (ps.auto_pass_mode == AutoPassMode::pass_to_end)
+				if (pc.auto_pass_mode == AutoPassMode::pass_to_end)
 				{
-					ps.auto_pass_mode = AutoPassMode::smart_auto;
+					pc.auto_pass_mode = AutoPassMode::smart_auto;
 				}
 			}
 			std::vector<TriggerSource> end_triggers;
@@ -2474,6 +2744,10 @@ namespace manaclub::rules
 		case Phase::draw:
 		case Phase::cleanup:
 			return false;
+		}
+		if (state.phase != prev_phase)
+		{
+			emit_phase_event(state, state.phase);
 		}
 		record_pass();
 		return true;

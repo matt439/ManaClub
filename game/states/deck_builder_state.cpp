@@ -1639,8 +1639,7 @@ namespace manaclub::game
 		for (const rules::CardDef& card : this->session_->pack.cards)
 		{
 			if (world::is_unlimited_land(card) &&
-				card.produces.has_value() &&
-				card.produces_colors.empty())
+				card.produces_colors.size() == 1)
 			{
 				lands.push_back(&card);
 			}
@@ -5262,8 +5261,8 @@ namespace manaclub::game
 				tile.plus_rect, "+", pal, can_add);
 
 			const float cx = tile.tile_rect.x + tile.tile_rect.width * 0.5f;
-			const std::string sym = card->produces.has_value()
-				? std::string(1, rules::to_char(*card->produces))
+			const std::string sym = card->produces_colors.size() == 1
+				? std::string(1, rules::to_char(card->produces_colors.front()))
 				: "L";
 			draw_mana_pip(
 				list, resources, this->session_->small_font,

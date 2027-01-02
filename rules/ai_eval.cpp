@@ -1,4 +1,5 @@
 #include "rules/internal/ai_internal.h"
+#include "rules/internal/enum_table.h"
 #include "rules/ai.h"
 #include <algorithm>
 #include <array>
@@ -508,7 +509,7 @@ namespace manaclub::rules
 				{
 					continue;
 				}
-				const auto eff_list = resolved_effects(ch.effect, ch.effects);
+				const auto& eff_list = ch.effects;
 				int ch_val = 0;
 				for (const SpellEffect& eff : eff_list)
 				{
@@ -533,7 +534,7 @@ namespace manaclub::rules
 			{
 				if (trig.event == TriggerEvent::when_attacks)
 				{
-					const auto eff_list = resolved_effects(trig.effect, trig.effects);
+					const auto& eff_list = trig.effects;
 					for (const SpellEffect& eff : eff_list)
 					{
 						bonus += trigger_effect_score(eff, catalog);
@@ -552,7 +553,7 @@ namespace manaclub::rules
 			{
 				if (trig.event == TriggerEvent::when_deals_combat_damage)
 				{
-					const auto eff_list = resolved_effects(trig.effect, trig.effects);
+					const auto& eff_list = trig.effects;
 					for (const SpellEffect& eff : eff_list)
 					{
 						bonus += trigger_effect_score(eff, catalog);
@@ -1350,23 +1351,23 @@ namespace manaclub::rules
 		}
 	}
 
+	namespace
+	{
+		constexpr std::array<std::pair<AiDifficulty, std::string_view>, 3> k_ai_difficulties = { {
+			{ AiDifficulty::rookie, "rookie" },
+			{ AiDifficulty::veteran, "veteran" },
+			{ AiDifficulty::master, "master" },
+		} };
+	}
+
 	std::string_view to_string(AiDifficulty difficulty) noexcept
 	{
-		switch (difficulty)
-		{
-		case AiDifficulty::rookie: return "rookie";
-		case AiDifficulty::veteran: return "veteran";
-		case AiDifficulty::master: return "master";
-		}
-		return "veteran";
+		return internal::enum_to_string(k_ai_difficulties, difficulty, "veteran");
 	}
 
 	AiDifficulty parse_ai_difficulty(std::string_view text)
 	{
-		if (text == "rookie") return AiDifficulty::rookie;
-		if (text == "veteran") return AiDifficulty::veteran;
-		if (text == "master") return AiDifficulty::master;
-		throw std::invalid_argument("Unknown AI difficulty '" + std::string(text) + "'.");
+		return internal::parse_enum(k_ai_difficulties, text, "AI difficulty");
 	}
 
 	int evaluate_board(
@@ -1480,7 +1481,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					const auto effs = resolved_effects(trig.effect, trig.effects);
+					const auto& effs = trig.effects;
 					for (const SpellEffect& te : effs)
 					{
 						ev += trigger_effect_score(te, catalog) / 2 + 4;

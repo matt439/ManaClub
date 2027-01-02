@@ -43,10 +43,6 @@ namespace manaclub::game
 
 		bool card_creates_tokens(const rules::CardDef& card) noexcept
 		{
-			if (card.effect.kind == rules::EffectKind::create_tokens)
-			{
-				return true;
-			}
 			for (const rules::SpellEffect& eff : card.effects)
 			{
 				if (eff.kind == rules::EffectKind::create_tokens)
@@ -56,10 +52,6 @@ namespace manaclub::game
 			}
 			for (const rules::TriggerDef& trig : card.triggers)
 			{
-				if (trig.effect.kind == rules::EffectKind::create_tokens)
-				{
-					return true;
-				}
 				for (const rules::SpellEffect& eff : trig.effects)
 				{
 					if (eff.kind == rules::EffectKind::create_tokens)
@@ -1623,14 +1615,13 @@ namespace manaclub::game
 
 		bool effect_list_has_legal_targets(
 			const rules::CardDef& source,
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi,
+			const std::vector<rules::SpellEffect>& effects,
 			const LessonBoardContext& ctx) noexcept
 		{
 			const bool can_target_friendly =
 				ctx.has_friendly_creature &&
 				!rules::source_matches_protection(ctx.friendly_creature_protection, &source);
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				if (!rules::effect_requires_target(eff))
 				{
@@ -1746,10 +1737,9 @@ namespace manaclub::game
 		}
 
 		bool effect_list_targets_player_damage(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi) noexcept
+			const std::vector<rules::SpellEffect>& effects) noexcept
 		{
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				if (!eff.use_x &&
 					eff.kind == rules::EffectKind::deal_damage &&
@@ -1763,10 +1753,9 @@ namespace manaclub::game
 		}
 
 		bool effect_list_clean_stack_burn(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi) noexcept
+			const std::vector<rules::SpellEffect>& effects) noexcept
 		{
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				if (!rules::effect_requires_target(eff))
 				{
@@ -1783,11 +1772,10 @@ namespace manaclub::game
 		}
 
 		int effect_list_direct_player_damage(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi) noexcept
+			const std::vector<rules::SpellEffect>& effects) noexcept
 		{
 			int dmg = 0;
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				if (eff.use_x)
 				{
@@ -1808,11 +1796,10 @@ namespace manaclub::game
 		}
 
 		int effect_list_life_gain(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi) noexcept
+			const std::vector<rules::SpellEffect>& effects) noexcept
 		{
 			int gain = 0;
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				if (eff.use_x)
 				{
@@ -1828,8 +1815,7 @@ namespace manaclub::game
 		}
 
 		int effect_list_power_boost(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi,
+			const std::vector<rules::SpellEffect>& effects,
 			int target_toughness = 1) noexcept
 		{
 			if (target_toughness <= 0)
@@ -1838,7 +1824,7 @@ namespace manaclub::game
 			}
 			int boost = 0;
 			int toughness_delta = 0;
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				const bool targets_friendly_creature =
 					eff.target == rules::EffectTarget::friendly_creature ||
@@ -1878,11 +1864,10 @@ namespace manaclub::game
 		}
 
 		bool effect_list_has_kind(
-			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi,
+			const std::vector<rules::SpellEffect>& effects,
 			rules::EffectKind kind) noexcept
 		{
-			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			for (const rules::SpellEffect& eff : effects)
 			{
 				if (eff.kind == kind)
 				{
@@ -1907,11 +1892,11 @@ namespace manaclub::game
 					(card.type != rules::CardType::instant && card.type != rules::CardType::sorcery) ||
 					!card.modal_options.empty() ||
 					!cost_payable_by_pack_lands(card.cost, cards) ||
-					!effect_list_has_legal_targets(card, card.effect, card.effects, board_ctx))
+					!effect_list_has_legal_targets(card, card.effects, board_ctx))
 				{
 					continue;
 				}
-				const int boost = effect_list_power_boost(card.effect, card.effects, target_toughness);
+				const int boost = effect_list_power_boost(card.effects, target_toughness);
 				if (boost <= 0)
 				{
 					continue;
@@ -1954,16 +1939,16 @@ namespace manaclub::game
 				}
 				if (stack_threat_only)
 				{
-					if (!effect_list_clean_stack_burn(card.effect, card.effects))
+					if (!effect_list_clean_stack_burn(card.effects))
 					{
 						continue;
 					}
 				}
-				else if (!effect_list_has_legal_targets(card, card.effect, card.effects, board_ctx))
+				else if (!effect_list_has_legal_targets(card, card.effects, board_ctx))
 				{
 					continue;
 				}
-				const int dmg = effect_list_direct_player_damage(card.effect, card.effects);
+				const int dmg = effect_list_direct_player_damage(card.effects);
 				if (dmg < min_damage)
 				{
 					continue;
@@ -1979,7 +1964,7 @@ namespace manaclub::game
 			out_damage = best_dmg;
 			if (out_targets_player != nullptr && best != nullptr)
 			{
-				*out_targets_player = effect_list_targets_player_damage(best->effect, best->effects);
+				*out_targets_player = effect_list_targets_player_damage(best->effects);
 			}
 			return best;
 		}
@@ -2220,7 +2205,7 @@ namespace manaclub::game
 					card.type != rules::CardType::instant ||
 					!card.modal_options.empty() ||
 					!cost_payable_by_pack_lands(card.cost, cards) ||
-					!effect_list_has_legal_targets(card, card.effect, card.effects, stack_ctx))
+					!effect_list_has_legal_targets(card, card.effects, stack_ctx))
 				{
 					continue;
 				}
@@ -2228,7 +2213,7 @@ namespace manaclub::game
 				{
 					any_instant = &card;
 				}
-				if (effect_list_has_kind(card.effect, card.effects, rules::EffectKind::counter_spell))
+				if (effect_list_has_kind(card.effects, rules::EffectKind::counter_spell))
 				{
 					if (counter_instant == nullptr ||
 						card.cost.total() < counter_instant->cost.total())
@@ -2236,9 +2221,9 @@ namespace manaclub::game
 						counter_instant = &card;
 					}
 				}
-				const int lg = effect_list_life_gain(card.effect, card.effects);
+				const int lg = effect_list_life_gain(card.effects);
 				if (lg >= 2 &&
-					!effect_list_has_kind(card.effect, card.effects, rules::EffectKind::drain_life))
+					!effect_list_has_kind(card.effects, rules::EffectKind::drain_life))
 				{
 					if (gain_instant == nullptr ||
 						card.cost.total() < gain_instant->cost.total() ||
@@ -2249,7 +2234,7 @@ namespace manaclub::game
 					}
 				}
 				else if (lg >= 1 &&
-					effect_list_has_kind(card.effect, card.effects, rules::EffectKind::drain_life))
+					effect_list_has_kind(card.effects, rules::EffectKind::drain_life))
 				{
 					if (drain_instant == nullptr ||
 						card.cost.total() < drain_instant->cost.total())
@@ -2505,17 +2490,17 @@ namespace manaclub::game
 					int best_opt = 0;
 					for (const rules::ModalOption& opt : card.modal_options)
 					{
-						if (!effect_list_has_legal_targets(card, opt.effect, opt.effects, modal_ctx))
+						if (!effect_list_has_legal_targets(card, opt.effects, modal_ctx))
 						{
 							continue;
 						}
 						any_legal_mode = true;
 						best_opt = std::max(
 							best_opt,
-							effect_list_direct_player_damage(opt.effect, opt.effects));
+							effect_list_direct_player_damage(opt.effects));
 						best_opt = std::max(
 							best_opt,
-							effect_list_power_boost(opt.effect, opt.effects, attacker_toughness));
+							effect_list_power_boost(opt.effects, attacker_toughness));
 					}
 					if (!any_legal_mode)
 					{
@@ -2625,8 +2610,8 @@ namespace manaclub::game
 						 card.type == rules::CardType::sorcery) &&
 						card.modal_options.empty() &&
 						cost_payable_by_pack_lands(card.cost, cards) &&
-						effect_list_has_legal_targets(card, card.effect, card.effects, modal_ctx) &&
-						effect_list_has_kind(card.effect, card.effects, rules::EffectKind::draw_cards))
+						effect_list_has_legal_targets(card, card.effects, modal_ctx) &&
+						effect_list_has_kind(card.effects, rules::EffectKind::draw_cards))
 					{
 						if (draw_spell == nullptr || card.cost.total() < draw_spell->cost.total())
 						{
@@ -2667,28 +2652,27 @@ namespace manaclub::game
 
 			auto evaluate_fb_effects = [&](
 				const rules::CardDef& card,
-				const rules::SpellEffect& eff,
 				const std::vector<rules::SpellEffect>& effs,
 				int& out_rank,
 				int& out_bonus,
 				bool& out_seed_gy) noexcept -> bool
 			{
 				const bool reanim = effect_list_has_kind(
-					eff, effs, rules::EffectKind::reanimate_creature);
+					effs, rules::EffectKind::reanimate_creature);
 				const bool ret_gy = effect_list_has_kind(
-					eff, effs, rules::EffectKind::return_from_graveyard);
+					effs, rules::EffectKind::return_from_graveyard);
 				const bool needs_gy = reanim || ret_gy;
 				LessonBoardContext fb_ctx;
 				fb_ctx.has_friendly_creature = true;
 				fb_ctx.friendly_creature_protection = attacker_prot;
 				fb_ctx.has_graveyard_creature = needs_gy;
 				fb_ctx.has_graveyard_card = needs_gy;
-				if (!effect_list_has_legal_targets(card, eff, effs, fb_ctx))
+				if (!effect_list_has_legal_targets(card, effs, fb_ctx))
 				{
 					return false;
 				}
-				const int dmg = effect_list_direct_player_damage(eff, effs);
-				const int boost = effect_list_power_boost(eff, effs, attacker_toughness);
+				const int dmg = effect_list_direct_player_damage(effs);
+				const int boost = effect_list_power_boost(effs, attacker_toughness);
 				out_seed_gy = needs_gy;
 				if (dmg > 0)
 				{
@@ -2729,7 +2713,7 @@ namespace manaclub::game
 				if (card.modal_options.empty())
 				{
 					any_legal = evaluate_fb_effects(
-						card, card.effect, card.effects, rank, bonus, seed_gy);
+						card, card.effects, rank, bonus, seed_gy);
 				}
 				else
 				{
@@ -2739,7 +2723,7 @@ namespace manaclub::game
 						int opt_bonus = 0;
 						bool opt_seed_gy = false;
 						if (evaluate_fb_effects(
-								card, opt.effect, opt.effects, opt_rank, opt_bonus, opt_seed_gy))
+								card, opt.effects, opt_rank, opt_bonus, opt_seed_gy))
 						{
 							if (!any_legal || opt_rank > rank ||
 								(opt_rank == rank && opt_bonus > bonus))
@@ -2803,9 +2787,9 @@ namespace manaclub::game
 						 card.type == rules::CardType::sorcery) &&
 						card.modal_options.empty() &&
 						cost_payable_by_pack_lands(card.cost, cards) &&
-						effect_list_has_legal_targets(card, card.effect, card.effects, rec_ctx) &&
-						(effect_list_has_kind(card.effect, card.effects, rules::EffectKind::reanimate_creature) ||
-						 effect_list_has_kind(card.effect, card.effects, rules::EffectKind::return_from_graveyard)))
+						effect_list_has_legal_targets(card, card.effects, rec_ctx) &&
+						(effect_list_has_kind(card.effects, rules::EffectKind::reanimate_creature) ||
+						 effect_list_has_kind(card.effects, rules::EffectKind::return_from_graveyard)))
 					{
 						if (recursion == nullptr || card.cost.total() < recursion->cost.total())
 						{

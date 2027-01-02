@@ -186,7 +186,36 @@ namespace manaclub::rules
 
 			const int entered_id = perm.instance_id;
 			const std::string entered_card_id = perm.card_id;
+			const int entered_attached_to = perm.attached_to;
 			state.battlefield.push_back(std::move(perm));
+			if (state.record_events)
+			{
+				if (opts.is_token)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::zone_changed;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.player = controller;
+					ev.card_id = entered_card_id;
+					ev.perm_id = entered_id;
+					ev.from_zone = MatchZone::none;
+					ev.to_zone = MatchZone::battlefield;
+					ev.zone_reason = ZoneChangeReason::token_spawn;
+					emit_event(state, std::move(ev));
+				}
+				if (entered_attached_to > 0)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::attachment_changed;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.attachment_id = entered_id;
+					ev.host_id = entered_attached_to;
+					ev.attached = true;
+					emit_event(state, std::move(ev));
+				}
+			}
 			if (opts.count_summon)
 			{
 				++state.stats.total_creatures_summoned[static_cast<std::size_t>(controller)];
@@ -249,6 +278,16 @@ namespace manaclub::rules
 				{
 					--it->shield_counters;
 					append_log(state, name + " shield absorbs destruction");
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::replacement_applied;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.perm_id = it->instance_id;
+						ev.player = it->controller;
+						emit_event(state, std::move(ev));
+					}
 					return false;
 				}
 			}
@@ -284,28 +323,69 @@ namespace manaclub::rules
 			}
 
 			std::string card_id = std::move(it->card_id);
+			MatchZone dest_zone = MatchZone::none;
 			if (!is_token)
 			{
 				if (reason == LeaveReason::bounce)
 				{
 					state.players[static_cast<std::size_t>(controller)].hand.push_back(card_id);
+					dest_zone = MatchZone::hand;
 				}
 				else if (reason == LeaveReason::exile)
 				{
 					state.players[static_cast<std::size_t>(controller)].exile.push_back(card_id);
+					dest_zone = MatchZone::exile;
 				}
 				else if (goes_to_gy)
 				{
 					if (exiled_instead)
 					{
 						append_log(state, card_label(catalog, card_id) + " exiled instead of graveyard");
+						if (state.record_events)
+						{
+							MatchEvent rep_ev;
+							rep_ev.kind = MatchEventKind::replacement_applied;
+							rep_ev.turn_number = state.turn_number;
+							rep_ev.phase = state.phase;
+							rep_ev.replacement_kind = ReplacementKind::exile_instead_of_graveyard;
+							rep_ev.perm_id = instance_id;
+							rep_ev.player = controller;
+							emit_event(state, std::move(rep_ev));
+						}
 						state.players[static_cast<std::size_t>(controller)].exile.push_back(card_id);
+						dest_zone = MatchZone::exile;
 					}
 					else
 					{
 						push_graveyard_card(state, controller, card_id);
+						dest_zone = MatchZone::graveyard;
 					}
 				}
+			}
+			if (state.record_events)
+			{
+				MatchEvent zev;
+				zev.kind = MatchEventKind::zone_changed;
+				zev.turn_number = state.turn_number;
+				zev.phase = state.phase;
+				zev.player = controller;
+				zev.card_id = card_id;
+				zev.perm_id = instance_id;
+				zev.from_zone = MatchZone::battlefield;
+				zev.to_zone = dest_zone;
+				switch (reason)
+				{
+				case LeaveReason::bounce: zev.zone_reason = ZoneChangeReason::bounce; break;
+				case LeaveReason::destroy: zev.zone_reason = ZoneChangeReason::destroy; break;
+				case LeaveReason::sacrifice: zev.zone_reason = ZoneChangeReason::sacrifice; break;
+				case LeaveReason::exile: zev.zone_reason = ZoneChangeReason::exile; break;
+				case LeaveReason::sba_toughness:
+				case LeaveReason::sba_saga:
+				case LeaveReason::sba_aura:
+					zev.zone_reason = ZoneChangeReason::sba;
+					break;
+				}
+				emit_event(state, std::move(zev));
 			}
 			state.battlefield.erase(it);
 
@@ -657,6 +737,18 @@ namespace manaclub::rules
 				++state.triggers_queued_this_turn;
 				append_log(state,
 					player_label(controller) + " saga chapter 1: " + def.name);
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::trigger_queued;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.player = controller;
+					ev.source_permanent_id = perm_copy.instance_id;
+					ev.source_card_id = def.id;
+					ev.saga_chapter = 1;
+					emit_event(state, std::move(ev));
+				}
 				state.pending_triggers.push_back(make_saga_pending_trigger(perm_copy, *ch1));
 				if (1 >= entered_max_ch)
 				{
@@ -700,8 +792,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					const auto eff_list = resolved_effects(trig.effect, trig.effects);
-					if (eff_list.empty())
+					if (trig.effects.empty())
 					{
 						continue;
 					}
@@ -710,10 +801,10 @@ namespace manaclub::rules
 					src.card_id = emblem_id;
 					src.instance_id = 0;
 					src.event = event;
-					src.synthetic_effect = eff_list.front();
-					if (eff_list.size() > 1)
+					src.synthetic_effect = trig.effects.front();
+					if (trig.effects.size() > 1)
 					{
-						src.synthetic_extra_effects.assign(eff_list.begin() + 1, eff_list.end());
+						src.synthetic_extra_effects.assign(trig.effects.begin() + 1, trig.effects.end());
 					}
 					src.synthetic_label = emblem_label;
 					src.is_emblem_source = true;
@@ -778,6 +869,17 @@ namespace manaclub::rules
 			if (should_exile_instead_of_graveyard(state, catalog, owner, departing_perm_id))
 			{
 				append_log(state, card_label(catalog, card_id) + " exiled instead of graveyard");
+				if (state.record_events)
+				{
+					MatchEvent rep_ev;
+					rep_ev.kind = MatchEventKind::replacement_applied;
+					rep_ev.turn_number = state.turn_number;
+					rep_ev.phase = state.phase;
+					rep_ev.replacement_kind = ReplacementKind::exile_instead_of_graveyard;
+					rep_ev.perm_id = departing_perm_id;
+					rep_ev.player = owner;
+					emit_event(state, std::move(rep_ev));
+				}
 				state.players[static_cast<std::size_t>(owner)].exile.push_back(std::move(card_id));
 				return true;
 			}
@@ -831,6 +933,20 @@ namespace manaclub::rules
 			if (source_matches_protection(stats.protection_colors, source_def))
 			{
 				append_log(state, card_label(catalog, perm->card_id) + " protected from damage");
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::damage_dealt;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.target_kind = TargetKind::permanent;
+					ev.target_id = target_perm_id;
+					ev.amount = 0;
+					ev.source_card_id = (source_def != nullptr) ? source_def->id : std::string{};
+					ev.is_combat = is_combat_damage;
+					ev.prevented_by_protection = true;
+					emit_event(state, std::move(ev));
+				}
 				return 0;
 			}
 
@@ -879,10 +995,33 @@ namespace manaclub::rules
 					return DamageResult{ 0, true, false };
 				}
 			}
-			state.players[static_cast<std::size_t>(target_player)].life -= remaining;
+			const int new_life = (state.players[static_cast<std::size_t>(target_player)].life -= remaining);
 			if (dealer_player == 0 || dealer_player == 1)
 			{
 				state.stats.total_damage_dealt[static_cast<std::size_t>(dealer_player)] += remaining;
+			}
+			if (state.record_events)
+			{
+				MatchEvent dev;
+				dev.kind = MatchEventKind::damage_dealt;
+				dev.turn_number = state.turn_number;
+				dev.phase = state.phase;
+				dev.target_kind = TargetKind::player;
+				dev.target_id = target_player;
+				dev.amount = remaining;
+				dev.is_combat = is_combat_damage;
+				dev.is_lethal = (new_life <= 0);
+				emit_event(state, std::move(dev));
+
+				MatchEvent lev;
+				lev.kind = MatchEventKind::life_changed;
+				lev.turn_number = state.turn_number;
+				lev.phase = state.phase;
+				lev.player = target_player;
+				lev.delta = -remaining;
+				lev.new_life = new_life;
+				lev.life_cause = is_combat_damage ? LifeChangeCause::combat : LifeChangeCause::spell_ability;
+				emit_event(state, std::move(lev));
 			}
 			return DamageResult{ remaining, false, false };
 		}
@@ -922,6 +1061,20 @@ namespace manaclub::rules
 				{
 					--perm->shield_counters;
 					append_log(state, target_def->name + " shield absorbs damage");
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::damage_dealt;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.target_kind = TargetKind::permanent;
+						ev.target_id = target_perm_id;
+						ev.amount = 0;
+						ev.source_card_id = (source_def != nullptr) ? source_def->id : std::string{};
+						ev.is_combat = is_combat_damage;
+						ev.prevented_by_shield = true;
+						emit_event(state, std::move(ev));
+					}
 					return DamageResult{ 0, true, true };
 				}
 			}
@@ -933,6 +1086,22 @@ namespace manaclub::rules
 			if (dealer_player == 0 || dealer_player == 1)
 			{
 				state.stats.total_damage_dealt[static_cast<std::size_t>(dealer_player)] += after_prev;
+			}
+			if (state.record_events)
+			{
+				const bool lethal = is_deathtouch ||
+					(target_def != nullptr && perm->damage >= effective_toughness(state, *perm, catalog));
+				MatchEvent ev;
+				ev.kind = MatchEventKind::damage_dealt;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.target_kind = TargetKind::permanent;
+				ev.target_id = target_perm_id;
+				ev.amount = after_prev;
+				ev.source_card_id = (source_def != nullptr) ? source_def->id : std::string{};
+				ev.is_combat = is_combat_damage;
+				ev.is_lethal = lethal;
+				emit_event(state, std::move(ev));
 			}
 			return DamageResult{ after_prev, false, false };
 		}
@@ -1191,7 +1360,19 @@ namespace manaclub::rules
 				append_log(state, player_label(player) + " lifegain prevented");
 				return;
 			}
-			state.players[static_cast<std::size_t>(player)].life += amount;
+			const int new_life = (state.players[static_cast<std::size_t>(player)].life += amount);
+			if (state.record_events)
+			{
+				MatchEvent ev;
+				ev.kind = MatchEventKind::life_changed;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.player = player;
+				ev.delta = amount;
+				ev.new_life = new_life;
+				ev.life_cause = LifeChangeCause::spell_ability;
+				emit_event(state, std::move(ev));
+			}
 			collect_event_triggers_for_player(
 				state, catalog, player, TriggerEvent::when_gains_life, out_triggers);
 		}
@@ -1239,8 +1420,7 @@ namespace manaclub::rules
 				{
 					if (trig.event == src.event)
 					{
-						const auto eff_list = resolved_effects(trig.effect, trig.effects);
-						if (eff_list.empty())
+						if (trig.effects.empty())
 						{
 							continue;
 						}
@@ -1249,10 +1429,10 @@ namespace manaclub::rules
 						pending.source_card_id = src.card_id;
 						pending.source_permanent_id = src.instance_id;
 						pending.event = trig.event;
-						pending.effect = eff_list.front();
-						if (eff_list.size() > 1)
+						pending.effect = trig.effects.front();
+						if (trig.effects.size() > 1)
 						{
-							pending.extra_effects.assign(eff_list.begin() + 1, eff_list.end());
+							pending.extra_effects.assign(trig.effects.begin() + 1, trig.effects.end());
 						}
 						pending.source_keywords = src.source_keywords;
 						pending.is_emblem_source = src.is_emblem_source;
@@ -1296,6 +1476,19 @@ namespace manaclub::rules
 				append_log(state,
 					player_label(pending.controller) + " trigger queued: " +
 					pending_trigger_label(state, catalog, pending));
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::trigger_queued;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.player = pending.controller;
+					ev.source_permanent_id = pending.source_permanent_id;
+					ev.source_card_id = pending.source_card_id;
+					ev.trigger_event = pending.event;
+					ev.saga_chapter = pending.saga_chapter;
+					emit_event(state, std::move(ev));
+				}
 				state.pending_triggers.push_back(std::move(pending));
 			}
 
@@ -1394,6 +1587,20 @@ namespace manaclub::rules
 					{
 						++state.stats.total_saga_chapters[static_cast<std::size_t>(item.controller)];
 					}
+					if (state.record_events)
+					{
+						MatchEvent sev;
+						sev.kind = MatchEventKind::stack_pushed;
+						sev.turn_number = state.turn_number;
+						sev.phase = state.phase;
+						sev.stack_id = item.stack_id;
+						sev.stack_kind = item.kind;
+						sev.player = item.controller;
+						sev.card_id = item.card_id;
+						sev.source_permanent_id = item.source_permanent_id;
+						sev.saga_chapter = item.saga_chapter;
+						emit_event(state, std::move(sev));
+					}
 					state.stack.push_back(std::move(item));
 					state.pending_triggers.erase(state.pending_triggers.begin());
 					pushed_any = true;
@@ -1442,7 +1649,8 @@ namespace manaclub::rules
 			const std::string& target_card_id,
 			const Target& secondary_target,
 			const CardDef* source_def,
-			KeywordFlags source_keywords)
+			KeywordFlags source_keywords,
+			int resolving_stack_id = 0)
 		{
 			if (source_def == nullptr && source_permanent_id > 0)
 			{
@@ -1655,6 +1863,20 @@ namespace manaclub::rules
 					if (it != state.stack.end())
 					{
 						append_log(state, source_label + " counters " + card_label(catalog, it->card_id));
+						if (state.record_events)
+						{
+							MatchEvent ev;
+							ev.kind = MatchEventKind::stack_resolved;
+							ev.turn_number = state.turn_number;
+							ev.phase = state.phase;
+							ev.stack_id = it->stack_id;
+							ev.stack_kind = it->kind;
+							ev.player = it->controller;
+							ev.card_id = it->card_id;
+							ev.fizzled = false;
+							ev.countered_by_stack_id = resolving_stack_id;
+							emit_event(state, std::move(ev));
+						}
 						move_spell_to_post_stack_zone_move(state, catalog, *it);
 						state.stack.erase(it);
 					}
@@ -1705,7 +1927,21 @@ namespace manaclub::rules
 				const int opp = 1 - controller;
 				if (effect.amount > 0)
 				{
-					state.players[static_cast<std::size_t>(opp)].life -= effect.amount;
+					const int opp_new_life = (state.players[static_cast<std::size_t>(opp)].life -= effect.amount);
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::life_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.player = opp;
+						ev.delta = -effect.amount;
+						ev.new_life = opp_new_life;
+						ev.source_permanent_id = source_permanent_id;
+						ev.source_card_id = (source_def != nullptr) ? source_def->id : std::string{};
+						ev.life_cause = LifeChangeCause::drain;
+						emit_event(state, std::move(ev));
+					}
 					grant_life(state, catalog, controller, effect.amount, out_triggers);
 					append_log(state,
 						source_label + " drains " + std::to_string(effect.amount) +
@@ -1927,7 +2163,21 @@ namespace manaclub::rules
 				{
 					std::string milled = std::move(target_ps.library.back());
 					target_ps.library.pop_back();
-					(void)move_card_to_graveyard(state, catalog, mill_player, std::move(milled));
+					const bool exiled =
+						move_card_to_graveyard(state, catalog, mill_player, milled);
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::zone_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.player = mill_player;
+						ev.card_id = std::move(milled);
+						ev.from_zone = MatchZone::library;
+						ev.to_zone = exiled ? MatchZone::exile : MatchZone::graveyard;
+						ev.zone_reason = ZoneChangeReason::mill;
+						emit_event(state, std::move(ev));
+					}
 				}
 				append_log(state,
 					source_label + " mills " + std::to_string(count) +
@@ -1983,7 +2233,22 @@ namespace manaclub::rules
 					EnterBattlefieldOptions enter_opts;
 					enter_opts.summoning_sick = true;
 					enter_opts.count_summon = true;
-					(void)enter_battlefield(state, catalog, controller, *check_def, enter_opts, out_triggers);
+					const Permanent* reanimated =
+						enter_battlefield(state, catalog, controller, *check_def, enter_opts, out_triggers);
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::zone_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.player = controller;
+						ev.card_id = check_def->id;
+						ev.perm_id = (reanimated != nullptr) ? reanimated->instance_id : 0;
+						ev.from_zone = MatchZone::graveyard;
+						ev.to_zone = MatchZone::battlefield;
+						ev.zone_reason = ZoneChangeReason::reanimate;
+						emit_event(state, std::move(ev));
+					}
 					append_log(state, source_label + " reanimates " + check_def->name);
 				}
 				else
@@ -1991,6 +2256,19 @@ namespace manaclub::rules
 					std::string card_id = erase_graveyard_card(state, controller, gy_index);
 					append_log(state,
 						source_label + " returns " + card_label(catalog, card_id) + " to hand");
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::zone_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.player = controller;
+						ev.card_id = card_id;
+						ev.from_zone = MatchZone::graveyard;
+						ev.to_zone = MatchZone::hand;
+						ev.zone_reason = ZoneChangeReason::return_from_gy;
+						emit_event(state, std::move(ev));
+					}
 					state.players[static_cast<std::size_t>(controller)].hand.push_back(
 						std::move(card_id));
 				}
@@ -2025,6 +2303,16 @@ namespace manaclub::rules
 				if (perm != nullptr && effect.amount > 0)
 				{
 					perm->plus_one_counters += effect.amount;
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::counter_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.perm_id = perm->instance_id;
+						ev.delta = effect.amount;
+						emit_event(state, std::move(ev));
+					}
 					append_log(state,
 						source_label + ": +" + std::to_string(effect.amount) +
 						"/+" + std::to_string(effect.amount) + " counter on " +
@@ -2040,6 +2328,16 @@ namespace manaclub::rules
 				if (perm != nullptr && effect.amount > 0)
 				{
 					perm->shield_counters += effect.amount;
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::counter_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.perm_id = perm->instance_id;
+						ev.delta = effect.amount;
+						emit_event(state, std::move(ev));
+					}
 					append_log(state,
 						source_label + ": +" + std::to_string(effect.amount) +
 						" shield counter on " + card_label(catalog, perm->card_id));
@@ -2054,6 +2352,16 @@ namespace manaclub::rules
 				if (perm != nullptr && effect.amount > 0)
 				{
 					perm->minus_one_counters += effect.amount;
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::counter_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.perm_id = perm->instance_id;
+						ev.delta = -effect.amount;
+						emit_event(state, std::move(ev));
+					}
 					append_log(state,
 						source_label + ": -" + std::to_string(effect.amount) +
 						"/-" + std::to_string(effect.amount) + " counter on " +
@@ -2083,6 +2391,16 @@ namespace manaclub::rules
 				if (perm != nullptr && effect.amount > 0)
 				{
 					perm->stun_counters += effect.amount;
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::counter_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.perm_id = perm->instance_id;
+						ev.delta = effect.amount;
+						emit_event(state, std::move(ev));
+					}
 					append_log(state,
 						source_label + ": +" + std::to_string(effect.amount) +
 						" stun counter on " + card_label(catalog, perm->card_id));
@@ -2097,6 +2415,16 @@ namespace manaclub::rules
 				if (perm != nullptr && effect.amount > 0)
 				{
 					perm->charge_counters += effect.amount;
+					if (state.record_events)
+					{
+						MatchEvent ev;
+						ev.kind = MatchEventKind::counter_changed;
+						ev.turn_number = state.turn_number;
+						ev.phase = state.phase;
+						ev.perm_id = perm->instance_id;
+						ev.delta = effect.amount;
+						emit_event(state, std::move(ev));
+					}
 					append_log(state,
 						source_label + ": +" + std::to_string(effect.amount) +
 						" charge counter on " + card_label(catalog, perm->card_id));
@@ -2479,7 +2807,8 @@ namespace manaclub::rules
 					ctx.target_card_id,
 					ctx.secondary_target,
 					effective_source_def,
-					ctx.source_keywords);
+					ctx.source_keywords,
+					ctx.resolving_stack_id);
 
 				if (needs_scry_choice(state))
 				{
@@ -2585,7 +2914,20 @@ namespace manaclub::rules
 		clear_all_undo_state(state);
 		std::string discarded = std::move(current.hand[hand_index]);
 		current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
-		(void)move_card_to_graveyard(state, catalog, player, std::move(discarded));
+		const bool exiled = move_card_to_graveyard(state, catalog, player, discarded);
+		if (state.record_events)
+		{
+			MatchEvent ev;
+			ev.kind = MatchEventKind::zone_changed;
+			ev.turn_number = state.turn_number;
+			ev.phase = state.phase;
+			ev.player = player;
+			ev.card_id = std::move(discarded);
+			ev.from_zone = MatchZone::hand;
+			ev.to_zone = exiled ? MatchZone::exile : MatchZone::graveyard;
+			ev.zone_reason = ZoneChangeReason::discard;
+			emit_event(state, std::move(ev));
+		}
 		--discard->remaining;
 		if (discard->remaining <= 0 || current.hand.empty())
 		{

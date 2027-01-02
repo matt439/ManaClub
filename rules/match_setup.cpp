@@ -1,3 +1,4 @@
+#include "rules/internal/enum_table.h"
 #include "rules/internal/match_internal.h"
 #include "rules/match.h"
 #include <algorithm>
@@ -83,6 +84,16 @@ namespace manaclub::rules
 			}
 			current.hand.push_back(std::move(current.library.back()));
 			current.library.pop_back();
+			if (state.record_events)
+			{
+				MatchEvent ev;
+				ev.kind = MatchEventKind::card_drawn;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.player = player;
+				ev.amount = 1;
+				emit_event(state, std::move(ev));
+			}
 			return true;
 		}
 
@@ -139,6 +150,63 @@ namespace manaclub::rules
 				state.action_log.erase(state.action_log.begin());
 			}
 			state.action_log.push_back(std::move(entry));
+		}
+
+		void emit_event(MatchState& state, MatchEvent event)
+		{
+			if (!state.record_events)
+			{
+				return;
+			}
+			event.seq = state.next_event_seq++;
+			if (state.events.size() >= max_match_events)
+			{
+				state.events.erase(state.events.begin());
+			}
+			state.events.push_back(std::move(event));
+		}
+
+		void emit_phase_event(MatchState& state, Phase phase)
+		{
+			if (!state.record_events)
+			{
+				return;
+			}
+			MatchEvent ev;
+			ev.kind = MatchEventKind::phase_changed;
+			ev.turn_number = state.turn_number;
+			ev.phase = phase;
+			ev.player = state.active_player;
+			emit_event(state, std::move(ev));
+		}
+
+		void emit_turn_started_event(MatchState& state)
+		{
+			if (!state.record_events)
+			{
+				return;
+			}
+			MatchEvent ev;
+			ev.kind = MatchEventKind::turn_started;
+			ev.turn_number = state.turn_number;
+			ev.phase = state.phase;
+			ev.player = state.active_player;
+			emit_event(state, std::move(ev));
+		}
+
+		void emit_match_ended_event(MatchState& state)
+		{
+			if (!state.record_events)
+			{
+				return;
+			}
+			MatchEvent ev;
+			ev.kind = MatchEventKind::match_ended;
+			ev.turn_number = state.turn_number;
+			ev.phase = state.phase;
+			ev.winner = state.winner.value_or(-1);
+			ev.is_draw = state.is_draw;
+			emit_event(state, std::move(ev));
 		}
 
 		void ensure_graveyard_ids(MatchState& state, int player)
@@ -252,11 +320,11 @@ namespace manaclub::rules
 			}
 		}
 
-		void clear_manual_mana_taps(PlayerState& player) noexcept
+		void clear_manual_mana_taps(PlayerControlState& ctrl) noexcept
 		{
-			player.manual_tapped_lands.clear();
-			player.manual_tapped_colors.clear();
-			player.manual_mana_taps.clear();
+			ctrl.manual_tapped_lands.clear();
+			ctrl.manual_tapped_colors.clear();
+			ctrl.manual_mana_taps.clear();
 		}
 
 		void clear_undo_state(MatchState& state, int player) noexcept
@@ -265,62 +333,62 @@ namespace manaclub::rules
 			{
 				return;
 			}
-			PlayerState& ps = state.players[static_cast<std::size_t>(player)];
-			ps.undo_stack.clear();
-			clear_manual_mana_taps(ps);
+			PlayerControlState& ctrl = state.player_controls[static_cast<std::size_t>(player)];
+			ctrl.undo_stack.clear();
+			clear_manual_mana_taps(ctrl);
 		}
 
 		void clear_all_undo_state(MatchState& state) noexcept
 		{
-			for (PlayerState& player : state.players)
+			for (PlayerControlState& ctrl : state.player_controls)
 			{
-				player.undo_stack.clear();
-				clear_manual_mana_taps(player);
+				ctrl.undo_stack.clear();
+				clear_manual_mana_taps(ctrl);
 			}
 		}
 
-		void push_undo_action(PlayerState& player, UndoAction action)
+		void push_undo_action(PlayerControlState& ctrl, UndoAction action)
 		{
-			while (player.undo_stack.size() >= max_undo_stack_entries)
+			while (ctrl.undo_stack.size() >= max_undo_stack_entries)
 			{
-				const UndoActionKind evicted_kind = player.undo_stack.front().kind;
-				const int evicted_permanent_id = player.undo_stack.front().permanent_id;
-				player.undo_stack.erase(player.undo_stack.begin());
+				const UndoActionKind evicted_kind = ctrl.undo_stack.front().kind;
+				const int evicted_permanent_id = ctrl.undo_stack.front().permanent_id;
+				ctrl.undo_stack.erase(ctrl.undo_stack.begin());
 				if (evicted_kind == UndoActionKind::tap_land ||
 					evicted_kind == UndoActionKind::mana_ability)
 				{
 					const bool was_land_tap = (evicted_kind == UndoActionKind::tap_land);
-					if (!player.manual_mana_taps.empty() &&
-						player.manual_mana_taps.front().permanent_id == evicted_permanent_id &&
-						player.manual_mana_taps.front().was_land_tap == was_land_tap)
+					if (!ctrl.manual_mana_taps.empty() &&
+						ctrl.manual_mana_taps.front().permanent_id == evicted_permanent_id &&
+						ctrl.manual_mana_taps.front().was_land_tap == was_land_tap)
 					{
-						player.manual_mana_taps.erase(player.manual_mana_taps.begin());
+						ctrl.manual_mana_taps.erase(ctrl.manual_mana_taps.begin());
 					}
 					if (was_land_tap &&
-						!player.manual_tapped_lands.empty() &&
-						player.manual_tapped_lands.front() == evicted_permanent_id)
+						!ctrl.manual_tapped_lands.empty() &&
+						ctrl.manual_tapped_lands.front() == evicted_permanent_id)
 					{
 						const bool pop_color =
-							(player.manual_tapped_colors.size() ==
-								player.manual_tapped_lands.size());
-						player.manual_tapped_lands.erase(player.manual_tapped_lands.begin());
+							(ctrl.manual_tapped_colors.size() ==
+								ctrl.manual_tapped_lands.size());
+						ctrl.manual_tapped_lands.erase(ctrl.manual_tapped_lands.begin());
 						if (pop_color)
 						{
-							player.manual_tapped_colors.erase(player.manual_tapped_colors.begin());
+							ctrl.manual_tapped_colors.erase(ctrl.manual_tapped_colors.begin());
 						}
 					}
 				}
 			}
-			player.undo_stack.push_back(std::move(action));
+			ctrl.undo_stack.push_back(std::move(action));
 		}
 
 		void clear_mana_pools(MatchState& state) noexcept
 		{
-			for (PlayerState& player : state.players)
+			for (std::size_t p = 0; p < 2; ++p)
 			{
-				player.mana_pool.clear();
-				clear_manual_mana_taps(player);
-				player.undo_stack.clear();
+				state.players[p].mana_pool.clear();
+				clear_manual_mana_taps(state.player_controls[p]);
+				state.player_controls[p].undo_stack.clear();
 			}
 		}
 
@@ -370,6 +438,8 @@ namespace manaclub::rules
 				state.priority_player = state.starting_player;
 				state.consecutive_passes = 0;
 				state.turn_number = 1;
+				emit_turn_started_event(state);
+				emit_phase_event(state, state.phase);
 			}
 		}
 	}
@@ -394,23 +464,50 @@ namespace manaclub::rules
 		return "unknown";
 	}
 
+	namespace
+	{
+		constexpr std::array<std::pair<AutoPassMode, std::string_view>, 3> k_auto_pass_modes = { {
+			{ AutoPassMode::smart_auto, "smart_auto" },
+			{ AutoPassMode::hold_priority_once, "hold_priority_once" },
+			{ AutoPassMode::pass_to_end, "pass_to_end" },
+		} };
+
+		constexpr std::array<std::pair<DuelModifier, std::string_view>, 7> k_duel_modifiers = { {
+			{ DuelModifier::none, "none" },
+			{ DuelModifier::pauper, "pauper" },
+			{ DuelModifier::singleton, "singleton" },
+			{ DuelModifier::turbo_mana, "turbo_mana" },
+			{ DuelModifier::fast_start, "fast_start" },
+			{ DuelModifier::emblem_power, "emblem_power" },
+			{ DuelModifier::emblem_draw, "emblem_draw" },
+		} };
+
+		constexpr std::array<std::pair<ModifierFlag, std::string_view>, 8> k_modifier_flags = { {
+			{ ModifierFlag::pauper, "pauper" },
+			{ ModifierFlag::singleton, "singleton" },
+			{ ModifierFlag::turbo_mana, "turbo_mana" },
+			{ ModifierFlag::fast_start, "fast_start" },
+			{ ModifierFlag::emblem_power, "emblem_power" },
+			{ ModifierFlag::emblem_draw, "emblem_draw" },
+			{ ModifierFlag::peasant, "peasant" },
+			{ ModifierFlag::tribal, "tribal" },
+		} };
+
+		constexpr std::array<std::pair<PuzzleGoal, std::string_view>, 2> k_puzzle_goals = { {
+			{ PuzzleGoal::lethal, "lethal" },
+			{ PuzzleGoal::survive, "survive" },
+		} };
+	}
+
 	std::string_view to_string(AutoPassMode mode) noexcept
 	{
-		switch (mode)
-		{
-		case AutoPassMode::smart_auto: return "smart_auto";
-		case AutoPassMode::hold_priority_once: return "hold_priority_once";
-		case AutoPassMode::pass_to_end: return "pass_to_end";
-		}
-		return "unknown";
+		return internal::enum_to_string(k_auto_pass_modes, mode);
 	}
 
 	AutoPassMode parse_auto_pass_mode(std::string_view text)
 	{
-		if (text == "smart_auto" || text.empty()) return AutoPassMode::smart_auto;
-		if (text == "hold_priority_once") return AutoPassMode::hold_priority_once;
-		if (text == "pass_to_end") return AutoPassMode::pass_to_end;
-		throw std::invalid_argument("Unknown auto pass mode '" + std::string(text) + "'.");
+		if (text.empty()) return AutoPassMode::smart_auto;
+		return internal::parse_enum(k_auto_pass_modes, text, "auto pass mode");
 	}
 
 	std::string_view to_string(UndoActionKind kind) noexcept
@@ -450,75 +547,34 @@ namespace manaclub::rules
 
 	std::string_view to_string(DuelModifier modifier) noexcept
 	{
-		switch (modifier)
-		{
-		case DuelModifier::none: return "none";
-		case DuelModifier::pauper: return "pauper";
-		case DuelModifier::singleton: return "singleton";
-		case DuelModifier::turbo_mana: return "turbo_mana";
-		case DuelModifier::fast_start: return "fast_start";
-		case DuelModifier::emblem_power: return "emblem_power";
-		case DuelModifier::emblem_draw: return "emblem_draw";
-		}
-		return "unknown";
+		return internal::enum_to_string(k_duel_modifiers, modifier);
 	}
 
 	DuelModifier parse_duel_modifier(std::string_view text)
 	{
-		if (text == "none" || text.empty()) return DuelModifier::none;
-		if (text == "pauper") return DuelModifier::pauper;
-		if (text == "singleton") return DuelModifier::singleton;
-		if (text == "turbo_mana") return DuelModifier::turbo_mana;
-		if (text == "fast_start") return DuelModifier::fast_start;
-		if (text == "emblem_power") return DuelModifier::emblem_power;
-		if (text == "emblem_draw") return DuelModifier::emblem_draw;
-		throw std::invalid_argument("Unknown duel modifier '" + std::string(text) + "'.");
+		if (text.empty()) return DuelModifier::none;
+		return internal::parse_enum(k_duel_modifiers, text, "duel modifier");
 	}
 
 	std::string_view to_string(ModifierFlag flag) noexcept
 	{
-		switch (flag)
-		{
-		case ModifierFlag::pauper: return "pauper";
-		case ModifierFlag::singleton: return "singleton";
-		case ModifierFlag::turbo_mana: return "turbo_mana";
-		case ModifierFlag::fast_start: return "fast_start";
-		case ModifierFlag::emblem_power: return "emblem_power";
-		case ModifierFlag::emblem_draw: return "emblem_draw";
-		case ModifierFlag::peasant: return "peasant";
-		case ModifierFlag::tribal: return "tribal";
-		}
-		return "unknown";
+		return internal::enum_to_string(k_modifier_flags, flag);
 	}
 
 	ModifierFlag parse_modifier_flag(std::string_view text)
 	{
-		if (text == "pauper") return ModifierFlag::pauper;
-		if (text == "singleton") return ModifierFlag::singleton;
-		if (text == "turbo_mana") return ModifierFlag::turbo_mana;
-		if (text == "fast_start") return ModifierFlag::fast_start;
-		if (text == "emblem_power") return ModifierFlag::emblem_power;
-		if (text == "emblem_draw") return ModifierFlag::emblem_draw;
-		if (text == "peasant") return ModifierFlag::peasant;
-		if (text == "tribal") return ModifierFlag::tribal;
-		throw std::invalid_argument("Unknown modifier flag '" + std::string(text) + "'.");
+		return internal::parse_enum(k_modifier_flags, text, "modifier flag");
 	}
 
 	std::string_view to_string(PuzzleGoal goal) noexcept
 	{
-		switch (goal)
-		{
-		case PuzzleGoal::lethal: return "lethal";
-		case PuzzleGoal::survive: return "survive";
-		}
-		return "unknown";
+		return internal::enum_to_string(k_puzzle_goals, goal);
 	}
 
 	PuzzleGoal parse_puzzle_goal(std::string_view text)
 	{
-		if (text == "lethal" || text.empty()) return PuzzleGoal::lethal;
-		if (text == "survive") return PuzzleGoal::survive;
-		throw std::invalid_argument("Unknown puzzle goal '" + std::string(text) + "'.");
+		if (text.empty()) return PuzzleGoal::lethal;
+		return internal::parse_enum(k_puzzle_goals, text, "puzzle goal");
 	}
 
 	MatchState create_match(

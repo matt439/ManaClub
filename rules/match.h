@@ -2,6 +2,7 @@
 
 #include "rules/card.h"
 #include "rules/catalog.h"
+#include "rules/events.h"
 #include "rules/mana.h"
 
 #include <array>
@@ -17,22 +18,6 @@
 
 namespace manaclub::rules
 {
-	enum class Phase : std::uint8_t
-	{
-		mulligan,
-		untap,
-		upkeep,
-		draw,
-		main_1,
-		combat_attackers,
-		combat_blockers,
-		combat_first_strike_damage,
-		combat_damage,
-		main_2,
-		end,
-		cleanup,
-	};
-
 	std::string_view to_string(Phase phase) noexcept;
 
 	enum class AutoPassMode : std::uint8_t
@@ -241,15 +226,6 @@ namespace manaclub::rules
 	std::string_view to_string(PuzzleGoal goal) noexcept;
 	PuzzleGoal parse_puzzle_goal(std::string_view text);
 
-	enum class TargetKind : std::uint8_t
-	{
-		none,
-		player,
-		permanent,
-		stack_item,
-		graveyard_card,
-	};
-
 	struct Target
 	{
 		TargetKind kind = TargetKind::none;
@@ -266,13 +242,6 @@ namespace manaclub::rules
 		int chosen_mode = -1;
 		int additional_cost_perm_id = 0;
 		std::optional<std::size_t> additional_cost_hand_index{};
-	};
-
-	enum class StackItemKind : std::uint8_t
-	{
-		spell,
-		triggered_ability,
-		activated_ability,
 	};
 
 	struct StackItem
@@ -550,6 +519,16 @@ namespace manaclub::rules
 		std::vector<ReplacementDef> replacements{};
 	};
 
+	struct PlayerControlState
+	{
+		std::vector<int> manual_tapped_lands;
+		std::vector<ManaColor> manual_tapped_colors;
+		std::vector<ManualManaTap> manual_mana_taps;
+		std::vector<UndoAction> undo_stack;
+		PhaseStopMask phase_stops{};
+		AutoPassMode auto_pass_mode = AutoPassMode::smart_auto;
+	};
+
 	struct PlayerState
 	{
 		int life = 20;
@@ -564,12 +543,6 @@ namespace manaclub::rules
 		int mulligans_taken = 0;
 		bool mulligan_kept = false;
 		int bottom_cards_needed = 0;
-		std::vector<int> manual_tapped_lands;
-		std::vector<ManaColor> manual_tapped_colors;
-		std::vector<ManualManaTap> manual_mana_taps;
-		std::vector<UndoAction> undo_stack;
-		PhaseStopMask phase_stops{};
-		AutoPassMode auto_pass_mode = AutoPassMode::smart_auto;
 	};
 
 	// Active PendingChoice invariants:
@@ -637,6 +610,7 @@ namespace manaclub::rules
 	struct MatchState
 	{
 		std::array<PlayerState, 2> players;
+		std::array<PlayerControlState, 2> player_controls{};
 		std::vector<Permanent> battlefield;
 		std::vector<StackItem> stack;
 		std::vector<PendingTrigger> pending_triggers;
@@ -662,6 +636,9 @@ namespace manaclub::rules
 		std::uint64_t next_command_seq = 1;
 		bool record_commands = true;
 		std::vector<MatchCommand> command_log;
+		std::vector<MatchEvent> events{};
+		std::uint64_t next_event_seq = 1;
+		bool record_events = true;
 
 		bool has_pending_choice() const noexcept
 		{
@@ -893,6 +870,8 @@ namespace manaclub::rules
 		int unblocked_damage_to_player = 0;
 		int attacker_lifelink_gain = 0;
 		int blocker_lifelink_gain = 0;
+		int first_strike_player_damage = 0;
+		int first_strike_blocker_lifelink_gain = 0;
 		bool has_double_strike = false;
 		int strike_count = 1;
 		int total_player_damage = 0;
@@ -1227,6 +1206,23 @@ namespace manaclub::rules
 		std::vector<OpenManaProducer> producers;
 	};
 
+	struct ManaSourceTotals
+	{
+		std::array<int, mana_color_count> total_colored{};
+		std::array<int, mana_color_count> open_colored{};
+		std::array<bool, mana_color_count> has_dual{};
+		std::array<bool, mana_color_count> has_non_land{};
+		int total_colorless = 0;
+		int open_colorless = 0;
+		bool colorless_has_dual = false;
+		bool colorless_has_non_land = false;
+		int total_sources = 0;
+		int open_sources = 0;
+		int non_land_total = 0;
+		int non_land_open = 0;
+		bool has_any_dual = false;
+	};
+
 	// Summarizes currently usable mana from the player's mana pool, untapped
 	// lands, and non-land pure mana producers (mana dorks/rocks/Treasure tokens,
 	// respecting tapped state, summoning sickness for tap abilities, once-per-turn
@@ -1234,6 +1230,13 @@ namespace manaclub::rules
 	// on a single permanent are not double-counted in non_land_mana/total_mana or
 	// colored_sources.
 	OpenManaSummary compute_open_mana(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player) noexcept;
+	// Summarizes total vs currently open mana sources per color and colorless,
+	// tracking dual/multi-option and non-land sources without double-counting
+	// mutually exclusive tap/sacrifice/charge abilities on a single permanent.
+	ManaSourceTotals compute_mana_source_totals(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int player) noexcept;

@@ -482,7 +482,6 @@ namespace manaclub::world
 				return false;
 			}
 			return !card.keywords.empty() ||
-				card.effect.kind != rules::EffectKind::none ||
 				!card.effects.empty() ||
 				card.has_x_cost ||
 				card.cycling_cost.has_value() ||
@@ -1832,13 +1831,13 @@ namespace manaclub::world
 				}
 				if (card.type == rules::CardType::land)
 				{
-					if (!card.produces.has_value() && card.produces_colors.empty())
+					if (card.produces_colors.empty())
 					{
 						add_pack_err(
 							out, pack.id,
 							"cards.json",
 							card.id,
-							"produces",
+							"produces_colors",
 							{ "land card '", card.id, "' must define 'produces' or non-empty 'produces_colors'." });
 					}
 					if (!card.cost.empty())
@@ -1869,13 +1868,13 @@ namespace manaclub::world
 							{ "land card '", card.id, "' cannot specify 'additional_cost'." });
 					}
 				}
-				else if (card.produces.has_value() || !card.produces_colors.empty())
+				else if (!card.produces_colors.empty())
 				{
 					add_pack_err(
 						out, pack.id,
 						"cards.json",
 						card.id,
-						"produces",
+						"produces_colors",
 						{ "non-land card '", card.id, "' cannot define 'produces' or 'produces_colors'." });
 				}
 				if (card.is_equipment && card.type != rules::CardType::artifact)
@@ -2080,31 +2079,10 @@ namespace manaclub::world
 							"modal_options",
 							{ "card '", card.id, "' 'modal_options' is only valid on instant or sorcery cards." });
 					}
-					if (card.effect.kind != rules::EffectKind::none)
-					{
-						add_pack_err(
-							out, pack.id,
-							"cards.json",
-							card.id,
-							"effect",
-							{ "card '", card.id, "' non-none 'effect' is only valid on instant or sorcery cards." });
-					}
-				}
-				if (card.effect.kind != rules::EffectKind::none && !card.effects.empty())
-				{
-					add_pack_err(
-						out, pack.id,
-						"cards.json",
-						card.id,
-						"effects",
-						{ "card '", card.id, "' cannot specify both 'effect' and 'effects'." });
 				}
 				const EffectSourceContext spell_ctx{
 					card.has_x_cost, false, std::nullopt, true, false, card.type, false, "cards.json"
 				};
-				collect_effect_diagnostics(
-					out, referenced_tokens, pack.id, card.id, "effect",
-					card.effect, spell_ctx, card_map);
 				validate_effect_list(
 					out, referenced_tokens, pack.id, card.id, "'effects'",
 					card.effects, spell_ctx, card_map);
@@ -2120,7 +2098,7 @@ namespace manaclub::world
 							"modal_options",
 							{ "card '", card.id, "' 'modal_options' must contain 0 or 2..4 entries." });
 					}
-					if (card.effect.kind != rules::EffectKind::none || !card.effects.empty())
+					if (!card.effects.empty())
 					{
 						add_pack_err(
 							out, pack.id,
@@ -2142,16 +2120,7 @@ namespace manaclub::world
 								opt_field + ".label",
 								{ "card '", card.id, "' ", opt_field, " requires non-empty 'label'." });
 						}
-						if (opt.effect.kind != rules::EffectKind::none && !opt.effects.empty())
-						{
-							add_pack_err(
-								out, pack.id,
-								"cards.json",
-								card.id,
-								opt_field,
-								{ "card '", card.id, "' ", opt_field, " cannot specify both 'effect' and 'effects'." });
-						}
-						if (opt.effect.kind == rules::EffectKind::none && opt.effects.empty())
+						if (opt.effects.empty())
 						{
 							add_pack_err(
 								out, pack.id,
@@ -2160,9 +2129,6 @@ namespace manaclub::world
 								opt_field,
 								{ "card '", card.id, "' ", opt_field, " must define an effect." });
 						}
-						collect_effect_diagnostics(
-							out, referenced_tokens, pack.id, card.id, opt_field + ".effect",
-							opt.effect, spell_ctx, card_map);
 						validate_effect_list(
 							out, referenced_tokens, pack.id, card.id, opt_field,
 							opt.effects, spell_ctx, card_map);
@@ -2203,16 +2169,7 @@ namespace manaclub::world
 								ch_field + ".label",
 								{ "card '", card.id, "' ", ch_field, " requires non-empty 'label'." });
 						}
-						if (ch.effect.kind != rules::EffectKind::none && !ch.effects.empty())
-						{
-							add_pack_err(
-								out, pack.id,
-								"cards.json",
-								card.id,
-								ch_field,
-								{ "card '", card.id, "' ", ch_field, " cannot specify both 'effect' and 'effects'." });
-						}
-						if (ch.effect.kind == rules::EffectKind::none && ch.effects.empty())
+						if (ch.effects.empty())
 						{
 							add_pack_err(
 								out, pack.id,
@@ -2224,9 +2181,6 @@ namespace manaclub::world
 						const EffectSourceContext saga_ctx{
 							false, false, std::nullopt, false, false, card.type, false, "cards.json"
 						};
-						collect_effect_diagnostics(
-							out, referenced_tokens, pack.id, card.id, ch_field + ".effect",
-							ch.effect, saga_ctx, card_map);
 						validate_effect_list(
 							out, referenced_tokens, pack.id, card.id, ch_field,
 							ch.effects, saga_ctx, card_map);
@@ -2298,16 +2252,7 @@ namespace manaclub::world
 							ab_field + ".charge_cost",
 							{ "card '", card.id, "' ", ab_field, ".charge_cost must be >= 0." });
 					}
-					if (ab.effect.kind != rules::EffectKind::none && !ab.effects.empty())
-					{
-						add_pack_err(
-							out, pack.id,
-							"cards.json",
-							card.id,
-							ab_field,
-							{ "card '", card.id, "' ", ab_field, " cannot specify both 'effect' and 'effects'." });
-					}
-					if (ab.effect.kind == rules::EffectKind::none && ab.effects.empty())
+					if (ab.effects.empty())
 					{
 						add_pack_err(
 							out, pack.id,
@@ -2319,9 +2264,6 @@ namespace manaclub::world
 					const EffectSourceContext ab_ctx{
 						false, false, std::nullopt, false, false, card.type, ab.sacrifice_self, "cards.json"
 					};
-					collect_effect_diagnostics(
-						out, referenced_tokens, pack.id, card.id, ab_field + ".effect",
-						ab.effect, ab_ctx, card_map);
 					validate_effect_list(
 						out, referenced_tokens, pack.id, card.id, ab_field,
 						ab.effects, ab_ctx, card_map);
@@ -2456,16 +2398,7 @@ namespace manaclub::world
 									? " (use 'when_leaves_battlefield' for non-creature permanents)."
 									: ".") });
 					}
-					if (trigger.effect.kind != rules::EffectKind::none && !trigger.effects.empty())
-					{
-						add_pack_err(
-							out, pack.id,
-							"cards.json",
-							card.id,
-							trig_field,
-							{ "card '", card.id, "' ", trig_field, " cannot specify both 'effect' and 'effects'." });
-					}
-					if (trigger.effect.kind == rules::EffectKind::none && trigger.effects.empty())
+					if (trigger.effects.empty())
 					{
 						add_pack_err(
 							out, pack.id,
@@ -2477,15 +2410,6 @@ namespace manaclub::world
 					const EffectSourceContext trig_ctx{
 						false, true, trigger.event, false, false, card.type, false, "cards.json"
 					};
-					collect_effect_diagnostics(
-						out,
-						referenced_tokens,
-						pack.id,
-						card.id,
-						trig_field + ".effect",
-						trigger.effect,
-						trig_ctx,
-						card_map);
 					validate_effect_list(
 						out,
 						referenced_tokens,
@@ -3237,16 +3161,7 @@ namespace manaclub::world
 										tf + ".event",
 										{ "NPC '", npc.id, "' ", tf, " emblem trigger does not support event '", rules::to_string(tr.event), "'." });
 								}
-								if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())
-								{
-									add_pack_err(
-										out, pack.id,
-										"clubs.json",
-										npc.id,
-										tf,
-										{ "NPC '", npc.id, "' ", tf, " cannot specify both 'effect' and 'effects'." });
-								}
-								if (tr.effect.kind == rules::EffectKind::none && tr.effects.empty())
+								if (tr.effects.empty())
 								{
 									add_pack_err(
 										out, pack.id,
@@ -3254,15 +3169,6 @@ namespace manaclub::world
 										npc.id,
 										tf,
 										{ "NPC '", npc.id, "' ", tf, " must define an effect." });
-								}
-								if (tr.effect.target == rules::EffectTarget::self)
-								{
-									add_pack_err(
-										out, pack.id,
-										"clubs.json",
-										npc.id,
-										tf + ".effect.target",
-										{ "NPC '", npc.id, "' ", tf, " emblem trigger cannot target 'self'." });
 								}
 								for (std::size_t efi = 0; efi < tr.effects.size(); ++efi)
 								{
@@ -3279,9 +3185,6 @@ namespace manaclub::world
 								const EffectSourceContext emb_ctx{
 									false, true, tr.event, false, true, std::nullopt, false, "clubs.json"
 								};
-								collect_effect_diagnostics(
-									out, referenced_tokens, pack.id, npc.id, tf + ".effect",
-									tr.effect, emb_ctx, card_map);
 								validate_effect_list(
 									out, referenced_tokens, pack.id, npc.id, tf,
 									tr.effects, emb_ctx, card_map);
@@ -3308,11 +3211,6 @@ namespace manaclub::world
 					{
 						for (const rules::TriggerDef& tr : emb.triggers)
 						{
-							if (tr.effect.kind == rules::EffectKind::create_tokens &&
-								!tr.effect.token_card_id.empty())
-							{
-								referenced_tokens.insert(tr.effect.token_card_id);
-							}
 							for (const rules::SpellEffect& eff : tr.effects)
 							{
 								if (eff.kind == rules::EffectKind::create_tokens &&

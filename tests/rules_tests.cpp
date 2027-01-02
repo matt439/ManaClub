@@ -24,7 +24,7 @@ namespace
 		card.id = id;
 		card.name = name;
 		card.type = CardType::land;
-		card.produces = color;
+		card.produces_colors = { color };
 		return card;
 	}
 
@@ -65,7 +65,7 @@ namespace
 		card.name = name;
 		card.cost = parse_mana_cost(cost);
 		card.type = type;
-		card.effect = SpellEffect{ kind, amount, power_delta, toughness_delta };
+		card.effects = { SpellEffect{ kind, amount, power_delta, toughness_delta } };
 		return card;
 	}
 
@@ -167,67 +167,48 @@ namespace
 		cat.add(make_spell("heal", "Heal", "1W", CardType::instant, EffectKind::gain_life, 4));
 
 		CardDef surge = make_spell("surge", "Surge", "1G", CardType::instant, EffectKind::add_plus_counters, 1);
-		surge.effect.target = EffectTarget::friendly_creature;
+		if (surge.effects.empty()) surge.effects.emplace_back();
+		surge.effects[0].target = EffectTarget::friendly_creature;
 		cat.add(surge);
 
 		CardDef grow_self = make_creature("grow_self", "Grow Self", "1G", 1, 1);
-		grow_self.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+		grow_self.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 		cat.add(grow_self);
 
 		CardDef mentor = make_creature("mentor", "Mentor", "1W", 1, 2);
-		mentor.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::friendly_creature } });
+		mentor.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::friendly_creature } } });
 		cat.add(mentor);
 
 		CardDef courier = make_creature("courier", "Courier", "1U", 1, 1, { Keyword::flying });
-		courier.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } });
+		courier.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } });
 		cat.add(courier);
 
 		CardDef spark_etb = make_creature("spark_etb", "Spark ETB", "1R", 1, 1);
-		spark_etb.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+		spark_etb.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 		cat.add(spark_etb);
 
 		CardDef death_ping = make_creature("death_ping", "Death Ping", "1B", 2, 1);
-		death_ping.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any } });
+		death_ping.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any } } });
 		cat.add(death_ping);
 
 		CardDef death_draw = make_creature("death_draw", "Death Draw", "1U", 2, 1);
-		death_draw.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } });
+		death_draw.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } });
 		cat.add(death_draw);
 
 		CardDef death_counter = make_creature("death_counter", "Death Counter", "1G", 1, 1);
-		death_counter.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::friendly_creature } });
+		death_counter.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::friendly_creature } } });
 		cat.add(death_counter);
 
 		CardDef fragile_boom = make_creature("fragile_boom", "Fragile Boom", "B", 1, 0);
-		fragile_boom.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } });
+		fragile_boom.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } } });
 		cat.add(fragile_boom);
 
 		CardDef death_destroy = make_creature("death_destroy", "Death Destroy", "2B", 1, 1);
-		death_destroy.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::destroy_creature, 0, 0, 0, EffectTarget::creature } });
+		death_destroy.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::destroy_creature, 0, 0, 0, EffectTarget::creature } } });
 		cat.add(death_destroy);
 
 		CardDef chain_a = make_creature("chain_a", "Chain A", "R", 1, 1);
-		chain_a.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+		chain_a.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 		cat.add(chain_a);
 
 		CardDef soldier_tok = make_creature("tok_soldier", "Soldier", "", 1, 1);
@@ -243,27 +224,26 @@ namespace
 		CardDef ping_tok = make_creature("tok_ping", "Sparkling", "", 1, 1);
 		ping_tok.is_token = true;
 		ping_tok.color = ManaColor::red;
-		ping_tok.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+		ping_tok.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 		cat.add(ping_tok);
 
 		CardDef muster = make_spell("muster", "Muster", "1W", CardType::sorcery, EffectKind::create_tokens, 2);
-		muster.effect.token_card_id = "tok_soldier";
+		if (muster.effects.empty()) muster.effects.emplace_back();
+		muster.effects[0].token_card_id = "tok_soldier";
 		cat.add(muster);
 
 		CardDef instant_spirits = make_spell("instant_spirits", "Call Spirits", "1U", CardType::instant, EffectKind::create_tokens, 2);
-		instant_spirits.effect.token_card_id = "tok_spirit";
+		if (instant_spirits.effects.empty()) instant_spirits.effects.emplace_back();
+		instant_spirits.effects[0].token_card_id = "tok_spirit";
 		cat.add(instant_spirits);
 
 		CardDef spark_swarm = make_spell("spark_swarm", "Spark Swarm", "1R", CardType::sorcery, EffectKind::create_tokens, 2);
-		spark_swarm.effect.token_card_id = "tok_ping";
+		if (spark_swarm.effects.empty()) spark_swarm.effects.emplace_back();
+		spark_swarm.effects[0].token_card_id = "tok_ping";
 		cat.add(spark_swarm);
 
 		CardDef captain = make_creature("captain", "Token Captain", "2W", 2, 2);
-		captain.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } });
+		captain.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } } });
 		cat.add(captain);
 
 		// v1.2 Artifacts & Equipment
@@ -352,15 +332,11 @@ namespace
 		cat.add(make_creature("spider", "Spider", "1G", 1, 4, { Keyword::reach }));
 
 		CardDef raider = make_creature("raider", "Raider", "1R", 2, 1, { Keyword::haste });
-		raider.triggers.push_back(TriggerDef{
-			TriggerEvent::when_attacks,
-			SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+		raider.triggers.push_back(TriggerDef{ TriggerEvent::when_attacks, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 		cat.add(raider);
 
 		CardDef battle_cry = make_creature("battle_cry", "Battle Cry", "1W", 2, 2);
-		battle_cry.triggers.push_back(TriggerDef{
-			TriggerEvent::when_attacks,
-			SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+		battle_cry.triggers.push_back(TriggerDef{ TriggerEvent::when_attacks, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 		cat.add(battle_cry);
 
 		return cat;
@@ -442,7 +418,7 @@ TEST_CASE("play_land enforces once per turn and untap resets")
 	land.id = "mountain";
 	land.name = "Mountain";
 	land.type = CardType::land;
-	land.produces = ManaColor::red;
+	land.produces_colors = { ManaColor::red };
 
 	std::vector<std::string> deck(40, land.id);
 	MatchState match = create_match(deck, deck, 7);
@@ -1990,25 +1966,28 @@ TEST_CASE("v2.0 keywords: defender, flash, hexproof, indestructible, menace")
 	doom.id = "doom";
 	doom.name = "Doom";
 	doom.type = CardType::instant;
-	doom.effect.kind = EffectKind::destroy_creature;
-	doom.effect.target = EffectTarget::creature;
+	if (doom.effects.empty()) doom.effects.emplace_back();
+	doom.effects[0].kind = EffectKind::destroy_creature;
+	doom.effects[0].target = EffectTarget::creature;
 	catalog.add(doom);
 
 	CardDef wipe;
 	wipe.id = "wipe";
 	wipe.name = "Wrath";
 	wipe.type = CardType::sorcery;
-	wipe.effect.kind = EffectKind::destroy_all_creatures;
+	if (wipe.effects.empty()) wipe.effects.emplace_back();
+	wipe.effects[0].kind = EffectKind::destroy_all_creatures;
 	catalog.add(wipe);
 
 	CardDef buff;
 	buff.id = "buff";
 	buff.name = "Shrink";
 	buff.type = CardType::instant;
-	buff.effect.kind = EffectKind::buff_until_eot;
-	buff.effect.power_delta = 0;
-	buff.effect.toughness_delta = -3;
-	buff.effect.target = EffectTarget::creature;
+	if (buff.effects.empty()) buff.effects.emplace_back();
+	buff.effects[0].kind = EffectKind::buff_until_eot;
+	buff.effects[0].power_delta = 0;
+	buff.effects[0].toughness_delta = -3;
+	buff.effects[0].target = EffectTarget::creature;
 	catalog.add(buff);
 
 	const std::vector<std::string> filler(10, "plains");
@@ -2112,9 +2091,10 @@ TEST_CASE("v2.0 static buffs, activated abilities, scry, mill, discard, bounce, 
 	ActivatedAbilityDef mana_ab;
 	mana_ab.label = "+W";
 	mana_ab.tap = true;
-	mana_ab.effect.kind = EffectKind::add_mana;
-	mana_ab.effect.amount = 1;
-	mana_ab.effect.mana_color = ManaColor::white;
+	if (mana_ab.effects.empty()) mana_ab.effects.emplace_back();
+	mana_ab.effects[0].kind = EffectKind::add_mana;
+	mana_ab.effects[0].amount = 1;
+	mana_ab.effects[0].mana_color = ManaColor::white;
 	dork.activated_abilities.push_back(mana_ab);
 	catalog.add(dork);
 
@@ -2128,9 +2108,10 @@ TEST_CASE("v2.0 static buffs, activated abilities, scry, mill, discard, bounce, 
 	ping_ab.label = "Ping 1";
 	ping_ab.tap = true;
 	ping_ab.mana_cost = parse_mana_cost("W");
-	ping_ab.effect.kind = EffectKind::deal_damage;
-	ping_ab.effect.amount = 1;
-	ping_ab.effect.target = EffectTarget::any;
+	if (ping_ab.effects.empty()) ping_ab.effects.emplace_back();
+	ping_ab.effects[0].kind = EffectKind::deal_damage;
+	ping_ab.effects[0].amount = 1;
+	ping_ab.effects[0].target = EffectTarget::any;
 	pinger.activated_abilities.push_back(ping_ab);
 	catalog.add(pinger);
 
@@ -2147,31 +2128,35 @@ TEST_CASE("v2.0 static buffs, activated abilities, scry, mill, discard, bounce, 
 	reanim.id = "reanim";
 	reanim.name = "Raise";
 	reanim.type = CardType::sorcery;
-	reanim.effect.kind = EffectKind::reanimate_creature;
+	if (reanim.effects.empty()) reanim.effects.emplace_back();
+	reanim.effects[0].kind = EffectKind::reanimate_creature;
 	catalog.add(reanim);
 
 	CardDef bounce;
 	bounce.id = "bounce";
 	bounce.name = "Unsummon";
 	bounce.type = CardType::instant;
-	bounce.effect.kind = EffectKind::bounce_creature;
-	bounce.effect.target = EffectTarget::creature;
+	if (bounce.effects.empty()) bounce.effects.emplace_back();
+	bounce.effects[0].kind = EffectKind::bounce_creature;
+	bounce.effects[0].target = EffectTarget::creature;
 	catalog.add(bounce);
 
 	CardDef mill_sp;
 	mill_sp.id = "mill";
 	mill_sp.name = "Tome Mill";
 	mill_sp.type = CardType::sorcery;
-	mill_sp.effect.kind = EffectKind::mill;
-	mill_sp.effect.amount = 2;
+	if (mill_sp.effects.empty()) mill_sp.effects.emplace_back();
+	mill_sp.effects[0].kind = EffectKind::mill;
+	mill_sp.effects[0].amount = 2;
 	catalog.add(mill_sp);
 
 	CardDef disc;
 	disc.id = "disc";
 	disc.name = "Mind Twist";
 	disc.type = CardType::sorcery;
-	disc.effect.kind = EffectKind::discard_opponent;
-	disc.effect.amount = 1;
+	if (disc.effects.empty()) disc.effects.emplace_back();
+	disc.effects[0].kind = EffectKind::discard_opponent;
+	disc.effects[0].amount = 1;
 	catalog.add(disc);
 
 	const std::vector<std::string> filler(10, "plains");
@@ -2286,25 +2271,25 @@ TEST_CASE("v2.0 randomized rules fuzz & invariant soak across AI difficulty tier
 	CardDef dork;
 	dork.id = "dork"; dork.name = "Dork"; dork.cost = parse_mana_cost("G");
 	dork.type = CardType::creature; dork.power = 0; dork.toughness = 1;
-	ActivatedAbilityDef ma; ma.label = "+G"; ma.tap = true; ma.effect.kind = EffectKind::add_mana; ma.effect.amount = 1; ma.effect.mana_color = ManaColor::green;
+	ActivatedAbilityDef ma; ma.label = "+G"; ma.tap = true; ma.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green } };
 	dork.activated_abilities.push_back(ma);
 	catalog.add(dork);
 
 	CardDef pinger;
 	pinger.id = "pinger"; pinger.name = "Pinger"; pinger.cost = parse_mana_cost("1R");
 	pinger.type = CardType::creature; pinger.power = 1; pinger.toughness = 1;
-	ActivatedAbilityDef pa; pa.label = "Ping"; pa.tap = true; pa.effect.kind = EffectKind::deal_damage; pa.effect.amount = 1; pa.effect.target = EffectTarget::any;
+	ActivatedAbilityDef pa; pa.label = "Ping"; pa.tap = true; pa.effects = { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } };
 	pinger.activated_abilities.push_back(pa);
 	catalog.add(pinger);
 
 	CardDef wrath; wrath.id = "wrath"; wrath.name = "Wrath"; wrath.cost = parse_mana_cost("3W");
-	wrath.type = CardType::sorcery; wrath.effect.kind = EffectKind::destroy_all_creatures; catalog.add(wrath);
+	wrath.type = CardType::sorcery; wrath.effects = { SpellEffect{ EffectKind::destroy_all_creatures } }; catalog.add(wrath);
 
 	CardDef sweep; sweep.id = "sweep"; sweep.name = "Sweep"; sweep.cost = parse_mana_cost("2R");
-	sweep.type = CardType::sorcery; sweep.effect.kind = EffectKind::deal_damage_all; sweep.effect.amount = 2; catalog.add(sweep);
+	sweep.type = CardType::sorcery; sweep.effects = { SpellEffect{ EffectKind::deal_damage_all, 2 } }; catalog.add(sweep);
 
 	CardDef unsummon; unsummon.id = "unsummon"; unsummon.name = "Unsummon"; unsummon.cost = parse_mana_cost("U");
-	unsummon.type = CardType::instant; unsummon.effect.kind = EffectKind::bounce_creature; unsummon.effect.target = EffectTarget::creature; catalog.add(unsummon);
+	unsummon.type = CardType::instant; unsummon.effects = { SpellEffect{ EffectKind::bounce_creature, 0, 0, 0, EffectTarget::creature } }; catalog.add(unsummon);
 
 	CardDef opt; opt.id = "opt"; opt.name = "Opt"; opt.cost = parse_mana_cost("U");
 	opt.type = CardType::instant;
@@ -2313,13 +2298,13 @@ TEST_CASE("v2.0 randomized rules fuzz & invariant soak across AI difficulty tier
 	opt.effects = { sc, dr }; catalog.add(opt);
 
 	CardDef mill; mill.id = "mill"; mill.name = "Mill"; mill.cost = parse_mana_cost("1U");
-	mill.type = CardType::sorcery; mill.effect.kind = EffectKind::mill; mill.effect.amount = 3; catalog.add(mill);
+	mill.type = CardType::sorcery; mill.effects = { SpellEffect{ EffectKind::mill, 3 } }; catalog.add(mill);
 
 	CardDef duress; duress.id = "duress"; duress.name = "Duress"; duress.cost = parse_mana_cost("1B");
-	duress.type = CardType::sorcery; duress.effect.kind = EffectKind::discard_opponent; duress.effect.amount = 1; catalog.add(duress);
+	duress.type = CardType::sorcery; duress.effects = { SpellEffect{ EffectKind::discard_opponent, 1 } }; catalog.add(duress);
 
 	CardDef raise; raise.id = "raise"; raise.name = "Raise"; raise.cost = parse_mana_cost("2B");
-	raise.type = CardType::sorcery; raise.effect.kind = EffectKind::reanimate_creature; catalog.add(raise);
+	raise.type = CardType::sorcery; raise.effects = { SpellEffect{ EffectKind::reanimate_creature } }; catalog.add(raise);
 
 	CardDef anthem; anthem.id = "anthem"; anthem.name = "Anthem"; anthem.cost = parse_mana_cost("2W");
 	anthem.type = CardType::enchantment;
@@ -2327,7 +2312,7 @@ TEST_CASE("v2.0 randomized rules fuzz & invariant soak across AI difficulty tier
 	anthem.static_buffs.push_back(ab); catalog.add(anthem);
 
 	CardDef smash; smash.id = "smash"; smash.name = "Smash"; smash.cost = parse_mana_cost("1G");
-	smash.type = CardType::instant; smash.effect.kind = EffectKind::destroy_support; catalog.add(smash);
+	smash.type = CardType::instant; smash.effects = { SpellEffect{ EffectKind::destroy_support } }; catalog.add(smash);
 
 	const std::vector<std::string> deck_a = {
 		"plains","plains","plains","plains","plains","plains","plains","plains",
@@ -2454,9 +2439,7 @@ TEST_CASE("v2.5 double_strike deals damage in both first-strike and regular step
 	catalog.add(make_creature("duel_trmp", "Duelist Trample", "3R", 3, 3, { Keyword::double_strike, Keyword::trample }));
 	catalog.add(make_creature("saboteur", "Saboteur", "2U", 2, 2, { Keyword::double_strike }));
 	CardDef& sab = const_cast<CardDef&>(catalog.require("saboteur"));
-	sab.triggers.push_back(TriggerDef{
-		TriggerEvent::when_deals_combat_damage,
-		SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } });
+	sab.triggers.push_back(TriggerDef{ TriggerEvent::when_deals_combat_damage, { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } });
 
 	SUBCASE("unblocked double_strike hits twice and triggers when_deals_combat_damage twice")
 	{
@@ -2509,9 +2492,7 @@ TEST_CASE("v2.5 prowess and when_cast_noncreature fire on noncreature spells onl
 {
 	CardCatalog catalog = make_test_catalog();
 	CardDef mage = make_creature("mage", "Prowess Mage", "1U", 1, 2, { Keyword::prowess });
-	mage.triggers.push_back(TriggerDef{
-		TriggerEvent::when_cast_noncreature,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	mage.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_noncreature, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(mage);
 
 	MatchState match;
@@ -2598,12 +2579,8 @@ TEST_CASE("v2.5 upkeep and end step triggers with smart empty-upkeep skip")
 	relic.name = "Dawn Relic";
 	relic.cost = parse_mana_cost("2");
 	relic.type = CardType::artifact;
-	relic.triggers.push_back(TriggerDef{
-		TriggerEvent::at_upkeep,
-		SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
-	relic.triggers.push_back(TriggerDef{
-		TriggerEvent::at_end_step,
-		SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+	relic.triggers.push_back(TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
+	relic.triggers.push_back(TriggerDef{ TriggerEvent::at_end_step, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 	catalog.add(relic);
 
 	SUBCASE("empty upkeep skips directly to main_1")
@@ -2657,15 +2634,11 @@ TEST_CASE("v2.5 when_gains_life and when_any_creature_dies triggers")
 {
 	CardCatalog catalog = make_test_catalog();
 	CardDef pridemate = make_creature("pridemate", "Pridemate", "1W", 2, 2);
-	pridemate.triggers.push_back(TriggerDef{
-		TriggerEvent::when_gains_life,
-		SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+	pridemate.triggers.push_back(TriggerDef{ TriggerEvent::when_gains_life, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 	catalog.add(pridemate);
 
 	CardDef reaper = make_creature("reaper", "Reaper", "2B", 2, 3);
-	reaper.triggers.push_back(TriggerDef{
-		TriggerEvent::when_any_creature_dies,
-		SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } });
+	reaper.triggers.push_back(TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(reaper);
 
 	MatchState match;
@@ -2742,9 +2715,7 @@ TEST_CASE("v2.5 2-target spell fight and 1-target trigger fight")
 	CardCatalog catalog = make_test_catalog();
 	catalog.add(make_spell("clash", "Clash", "1G", CardType::sorcery, EffectKind::fight));
 	CardDef brawler = make_creature("brawler", "Brawler", "2G", 3, 4, { Keyword::lifelink });
-	brawler.triggers.push_back(TriggerDef{
-		TriggerEvent::when_enters,
-		SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::creature } });
+	brawler.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::creature } } });
 	catalog.add(brawler);
 
 	SUBCASE("2-target fight spell honors deathtouch, indestructible, and own-creature zero ward")
@@ -3026,9 +2997,7 @@ TEST_CASE("v2.5 AI soak test with all new keywords, triggers, and effects")
 	catalog.add(make_creature("ds_k", "DS Knight", "2W", 2, 2, { Keyword::double_strike }));
 	CardDef prm = make_creature("prm", "Prowess", "1U", 1, 2, { Keyword::prowess });
 	prm.ward_cost = 1;
-	prm.triggers.push_back(TriggerDef{
-		TriggerEvent::when_cast_noncreature,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	prm.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_noncreature, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(prm);
 	CardDef drain_s = make_spell("drain", "Drain", "1B", CardType::sorcery, EffectKind::drain_life, 2);
 	catalog.add(drain_s);
@@ -3046,9 +3015,7 @@ TEST_CASE("v2.5 AI soak test with all new keywords, triggers, and effects")
 	catalog.add(pac);
 	CardDef reaper = make_creature("reaper", "Reaper", "2B", 2, 3);
 	reaper.ward_cost = 1;
-	reaper.triggers.push_back(TriggerDef{
-		TriggerEvent::when_any_creature_dies,
-		SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } });
+	reaper.triggers.push_back(TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(reaper);
 
 	const std::vector<std::string> deck_a = {
@@ -3139,13 +3106,13 @@ TEST_CASE("v3.0 Modal (Choose One) spells validate modes and resolve chosen mode
 	charm.type = CardType::instant;
 	ModalOption m0;
 	m0.label = "Deal 3";
-	m0.effect = SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any };
+	m0.effects = { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any } };
 	ModalOption m1;
 	m1.label = "Draw 2";
-	m1.effect = SpellEffect{ EffectKind::draw_cards, 2, 0, 0, EffectTarget::default_target };
+	m1.effects = { SpellEffect{ EffectKind::draw_cards, 2, 0, 0, EffectTarget::default_target } };
 	ModalOption m2;
 	m2.label = "Destroy Creature";
-	m2.effect = SpellEffect{ EffectKind::destroy_creature, 0, 0, 0, EffectTarget::creature };
+	m2.effects = { SpellEffect{ EffectKind::destroy_creature, 0, 0, 0, EffectTarget::creature } };
 	charm.modal_options = { m0, m1, m2 };
 	catalog.add(charm);
 
@@ -3319,12 +3286,9 @@ TEST_CASE("v3.0 Sagas advance I -> II -> III and sacrifice AFTER final chapter l
 	saga.name = "Tale of Sparks";
 	saga.cost = parse_mana_cost("1R");
 	saga.type = CardType::enchantment;
-	saga.saga_chapters.push_back(SagaChapterDef{
-		1, "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} });
-	saga.saga_chapters.push_back(SagaChapterDef{
-		2, "Gain 3", SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target }, {} });
-	saga.saga_chapters.push_back(SagaChapterDef{
-		3, "Deal 4", SpellEffect{ EffectKind::deal_damage, 4, 0, 0, EffectTarget::any }, {} });
+	saga.saga_chapters.push_back(SagaChapterDef{ 1, "Draw 1", { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 2, "Gain 3", { SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 3, "Deal 4", { SpellEffect{ EffectKind::deal_damage, 4, 0, 0, EffectTarget::any } } });
 	catalog.add(saga);
 	CHECK(is_saga(saga));
 
@@ -3403,7 +3367,7 @@ TEST_CASE("v3.0 X-cost spells support X=0, X=max, and scale effects")
 	x_burn.cost = parse_mana_cost("R");
 	x_burn.type = CardType::sorcery;
 	x_burn.has_x_cost = true;
-	x_burn.effect = SpellEffect{ EffectKind::deal_damage, 0, 0, 0, EffectTarget::any, {}, std::nullopt, true };
+	x_burn.effects = { SpellEffect{ EffectKind::deal_damage, 0, 0, 0, EffectTarget::any, {}, std::nullopt, true } };
 	catalog.add(x_burn);
 
 	CardDef x_draw;
@@ -3412,7 +3376,7 @@ TEST_CASE("v3.0 X-cost spells support X=0, X=max, and scale effects")
 	x_draw.cost = parse_mana_cost("U");
 	x_draw.type = CardType::sorcery;
 	x_draw.has_x_cost = true;
-	x_draw.effect = SpellEffect{ EffectKind::draw_cards, 0, 0, 0, EffectTarget::default_target, {}, std::nullopt, true };
+	x_draw.effects = { SpellEffect{ EffectKind::draw_cards, 0, 0, 0, EffectTarget::default_target, {}, std::nullopt, true } };
 	catalog.add(x_draw);
 
 	// X=0 does 0 damage.
@@ -3615,8 +3579,8 @@ TEST_CASE("v3.0 AI soak test with Modal, Cycling, Flashback, Sagas, X-cost, Addi
 	charm.cost = parse_mana_cost("1R");
 	charm.type = CardType::instant;
 	charm.modal_options = {
-		ModalOption{ "Deal 2", SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any }, {} },
-		ModalOption{ "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} },
+		ModalOption{ "Deal 2", { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any } } },
+		ModalOption{ "Draw 1", { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } },
 	};
 	catalog.add(charm);
 
@@ -3634,15 +3598,16 @@ TEST_CASE("v3.0 AI soak test with Modal, Cycling, Flashback, Sagas, X-cost, Addi
 	saga.cost = parse_mana_cost("1G");
 	saga.type = CardType::enchantment;
 	saga.saga_chapters = {
-		SagaChapterDef{ 1, "Gain 2", SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target }, {} },
-		SagaChapterDef{ 2, "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} },
-		SagaChapterDef{ 3, "Drain 2", SpellEffect{ EffectKind::drain_life, 2, 0, 0, EffectTarget::default_target }, {} },
+		SagaChapterDef{ 1, "Gain 2", { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } },
+		SagaChapterDef{ 2, "Draw 1", { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } },
+		SagaChapterDef{ 3, "Drain 2", { SpellEffect{ EffectKind::drain_life, 2, 0, 0, EffectTarget::default_target } } },
 	};
 	catalog.add(saga);
 
 	CardDef x_blaze = make_spell("x_blaze", "Nova X", "R", CardType::sorcery, EffectKind::deal_damage, 0);
 	x_blaze.has_x_cost = true;
-	x_blaze.effect.use_x = true;
+	if (x_blaze.effects.empty()) x_blaze.effects.emplace_back();
+	x_blaze.effects[0].use_x = true;
 	catalog.add(x_blaze);
 
 	CardDef sac_draw = make_spell("sac_draw", "Ritual Draw", "1B", CardType::sorcery, EffectKind::draw_cards, 2);
@@ -3860,9 +3825,7 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		life_loop.name = "Vitality Mirror";
 		life_loop.cost = parse_mana_cost("1W");
 		life_loop.type = CardType::enchantment;
-		life_loop.triggers.push_back(TriggerDef{
-			TriggerEvent::when_gains_life,
-			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		life_loop.triggers.push_back(TriggerDef{ TriggerEvent::when_gains_life, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(life_loop);
 
 		MatchState match;
@@ -3903,9 +3866,7 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		drain_loop.name = "Siphon Loop";
 		drain_loop.cost = parse_mana_cost("1B");
 		drain_loop.type = CardType::enchantment;
-		drain_loop.triggers.push_back(TriggerDef{
-			TriggerEvent::when_gains_life,
-			SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } });
+		drain_loop.triggers.push_back(TriggerDef{ TriggerEvent::when_gains_life, { SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(drain_loop);
 
 		MatchState match;
@@ -3945,13 +3906,12 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		CardDef tok_loop = make_creature("tok_loop", "Echo Token", "", 1, 1);
 		tok_loop.is_token = true;
 		tok_loop.color = ManaColor::white;
-		tok_loop.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_loop" } });
+		tok_loop.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_loop" } } });
 		catalog.add(tok_loop);
 
 		CardDef seed_tok = make_spell("seed_tok", "Seed Echo", "W", CardType::sorcery, EffectKind::create_tokens, 1);
-		seed_tok.effect.token_card_id = "tok_loop";
+		if (seed_tok.effects.empty()) seed_tok.effects.emplace_back();
+		seed_tok.effects[0].token_card_id = "tok_loop";
 		catalog.add(seed_tok);
 
 		MatchState match;
@@ -3991,10 +3951,8 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		saga_cap.name = "Capped Saga";
 		saga_cap.cost = parse_mana_cost("1W");
 		saga_cap.type = CardType::enchantment;
-		saga_cap.saga_chapters.push_back(SagaChapterDef{
-			1, "Gain 2", SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target }, {} });
-		saga_cap.saga_chapters.push_back(SagaChapterDef{
-			2, "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} });
+		saga_cap.saga_chapters.push_back(SagaChapterDef{ 1, "Gain 2", { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
+		saga_cap.saga_chapters.push_back(SagaChapterDef{ 2, "Draw 1", { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(saga_cap);
 
 		MatchState match;
@@ -4036,10 +3994,8 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		saga_adv.name = "Patient Saga";
 		saga_adv.cost = parse_mana_cost("1W");
 		saga_adv.type = CardType::enchantment;
-		saga_adv.saga_chapters.push_back(SagaChapterDef{
-			1, "Gain 1", SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target }, {} });
-		saga_adv.saga_chapters.push_back(SagaChapterDef{
-			2, "Gain 5", SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target }, {} });
+		saga_adv.saga_chapters.push_back(SagaChapterDef{ 1, "Gain 1", { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
+		saga_adv.saga_chapters.push_back(SagaChapterDef{ 2, "Gain 5", { SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target } } });
 		catalog.add(saga_adv);
 
 		CardDef upkeep_spark;
@@ -4047,9 +4003,7 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		upkeep_spark.name = "Dawn Fountain";
 		upkeep_spark.cost = parse_mana_cost("1W");
 		upkeep_spark.type = CardType::enchantment;
-		upkeep_spark.triggers.push_back(TriggerDef{
-			TriggerEvent::at_upkeep,
-			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		upkeep_spark.triggers.push_back(TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(upkeep_spark);
 
 		CardDef life_loop;
@@ -4057,9 +4011,7 @@ TEST_CASE("wave1c trigger loops cap cleanly at max_triggers_per_turn and reset n
 		life_loop.name = "Vitality Mirror";
 		life_loop.cost = parse_mana_cost("1W");
 		life_loop.type = CardType::enchantment;
-		life_loop.triggers.push_back(TriggerDef{
-			TriggerEvent::when_gains_life,
-			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		life_loop.triggers.push_back(TriggerDef{ TriggerEvent::when_gains_life, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(life_loop);
 
 		catalog.add(make_spell("disenchant", "Disenchant", "W", CardType::instant, EffectKind::destroy_support));
@@ -4118,12 +4070,9 @@ TEST_CASE("wave1c Saga removal, final-chapter continuations, recast reset, and 4
 	saga_tgt.name = "Targeted Tale";
 	saga_tgt.cost = parse_mana_cost("1R");
 	saga_tgt.type = CardType::enchantment;
-	saga_tgt.saga_chapters.push_back(SagaChapterDef{
-		1, "Ping 2", SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any }, {} });
-	saga_tgt.saga_chapters.push_back(SagaChapterDef{
-		2, "Gain 2", SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target }, {} });
-	saga_tgt.saga_chapters.push_back(SagaChapterDef{
-		3, "Bolt 4", SpellEffect{ EffectKind::deal_damage, 4, 0, 0, EffectTarget::any }, {} });
+	saga_tgt.saga_chapters.push_back(SagaChapterDef{ 1, "Ping 2", { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any } } });
+	saga_tgt.saga_chapters.push_back(SagaChapterDef{ 2, "Gain 2", { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
+	saga_tgt.saga_chapters.push_back(SagaChapterDef{ 3, "Bolt 4", { SpellEffect{ EffectKind::deal_damage, 4, 0, 0, EffectTarget::any } } });
 	catalog.add(saga_tgt);
 
 	SUBCASE("instant destroy_support while Ch.1 is on stack leaves exactly one graveyard copy")
@@ -4205,11 +4154,7 @@ TEST_CASE("wave1c Saga removal, final-chapter continuations, recast reset, and 4
 		saga_scry.name = "Oracle Saga";
 		saga_scry.cost = parse_mana_cost("1U");
 		saga_scry.type = CardType::enchantment;
-		saga_scry.saga_chapters.push_back(SagaChapterDef{
-			1,
-			"Scry 1, Draw 1",
-			SpellEffect{},
-			{
+		saga_scry.saga_chapters.push_back(SagaChapterDef{ 1, "Scry 1, Draw 1", {
 				SpellEffect{ EffectKind::scry, 1, 0, 0, EffectTarget::default_target },
 				SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target },
 			} });
@@ -4252,11 +4197,7 @@ TEST_CASE("wave1c Saga removal, final-chapter continuations, recast reset, and 4
 		saga_ramp.name = "Frontier Saga";
 		saga_ramp.cost = parse_mana_cost("1G");
 		saga_ramp.type = CardType::enchantment;
-		saga_ramp.saga_chapters.push_back(SagaChapterDef{
-			1,
-			"Fetch, Gain 3",
-			SpellEffect{},
-			{
+		saga_ramp.saga_chapters.push_back(SagaChapterDef{ 1, "Fetch, Gain 3", {
 				SpellEffect{ EffectKind::fetch_basic_land, 1, 0, 0, EffectTarget::default_target },
 				SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target },
 			} });
@@ -4379,7 +4320,8 @@ TEST_CASE("wave1c Flashback with X, additional costs, counterspell, and modal ch
 	{
 		CardDef fb_x = make_spell("fb_x", "Echo Blaze", "R", CardType::sorcery, EffectKind::deal_damage, 0);
 		fb_x.has_x_cost = true;
-		fb_x.effect.use_x = true;
+		if (fb_x.effects.empty()) fb_x.effects.emplace_back();
+		fb_x.effects[0].use_x = true;
 		fb_x.flashback_cost = parse_mana_cost("1R");
 		catalog.add(fb_x);
 
@@ -4502,8 +4444,8 @@ TEST_CASE("wave1c Flashback with X, additional costs, counterspell, and modal ch
 		fb_modal.flashback_cost = parse_mana_cost("2R");
 		fb_modal.type = CardType::instant;
 		fb_modal.modal_options = {
-			ModalOption{ "Bolt 3", SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any }, {} },
-			ModalOption{ "Draw 1", SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target }, {} },
+			ModalOption{ "Bolt 3", { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any } } },
+			ModalOption{ "Draw 1", { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } },
 		};
 		catalog.add(fb_modal);
 
@@ -4541,19 +4483,22 @@ TEST_CASE("wave1c X-cost + Ward + AdditionalCostDef atomicity and secondary_targ
 
 	CardDef x_ward_sac = make_spell("x_ward_sac", "X Sac Bolt", "R", CardType::sorcery, EffectKind::deal_damage, 0);
 	x_ward_sac.has_x_cost = true;
-	x_ward_sac.effect.use_x = true;
+	if (x_ward_sac.effects.empty()) x_ward_sac.effects.emplace_back();
+	x_ward_sac.effects[0].use_x = true;
 	x_ward_sac.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
 	catalog.add(x_ward_sac);
 
 	CardDef x_ward_disc = make_spell("x_ward_disc", "X Disc Bolt", "R", CardType::instant, EffectKind::deal_damage, 0);
 	x_ward_disc.has_x_cost = true;
-	x_ward_disc.effect.use_x = true;
+	if (x_ward_disc.effects.empty()) x_ward_disc.effects.emplace_back();
+	x_ward_disc.effects[0].use_x = true;
 	x_ward_disc.additional_cost = AdditionalCostDef{ AdditionalCostKind::discard_card, 1 };
 	catalog.add(x_ward_disc);
 
 	CardDef x_fight = make_spell("x_fight", "Dual X Fight", "G", CardType::sorcery, EffectKind::fight, 0);
 	x_fight.has_x_cost = true;
-	x_fight.effect.use_x = true;
+	if (x_fight.effects.empty()) x_fight.effects.emplace_back();
+	x_fight.effects[0].use_x = true;
 	catalog.add(x_fight);
 
 	SUBCASE("max_affordable_x deducts opponent Ward only and secondary_target Ward")
@@ -4738,7 +4683,8 @@ TEST_CASE("wave1c combat lethality, draw SBA, and preview_combat_outcomes parity
 	SUBCASE("deal_damage_all dropping both players to <= 0 sets is_draw with no winner")
 	{
 		CardDef quake = make_spell("quake", "Quake", "2R", CardType::sorcery, EffectKind::deal_damage_all, 4);
-		quake.effect.target = EffectTarget::any;
+		if (quake.effects.empty()) quake.effects.emplace_back();
+		quake.effects[0].target = EffectTarget::any;
 		catalog.add(quake);
 
 		MatchState match;
@@ -4899,15 +4845,11 @@ TEST_CASE("wave1c 4-slot full-board edge cases")
 	SUBCASE("when_enters create_tokens at 4/4 stacks same token and blocks new token")
 	{
 		CardDef etb_same = make_creature("etb_same", "Recruiter", "1W", 1, 1);
-		etb_same.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } });
+		etb_same.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_soldier" } } });
 		catalog.add(etb_same);
 
 		CardDef etb_new = make_creature("etb_new", "Medium", "1U", 1, 1);
-		etb_new.triggers.push_back(TriggerDef{
-			TriggerEvent::when_enters,
-			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_spirit" } });
+		etb_new.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_spirit" } } });
 		catalog.add(etb_new);
 
 		// 3/4 slots occupied (2 bears + 1 tok_soldier); casting etb_same fills 4/4, then ETB stacks!
@@ -4949,16 +4891,12 @@ TEST_CASE("wave1c 4-slot full-board edge cases")
 	{
 		CardDef tok_same = make_creature("tok_same", "Cell", "", 1, 1);
 		tok_same.is_token = true;
-		tok_same.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_same" } });
+		tok_same.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_same" } } });
 		catalog.add(tok_same);
 
 		CardDef tok_diff = make_creature("tok_diff", "Husk", "", 1, 1);
 		tok_diff.is_token = true;
-		tok_diff.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_spirit" } });
+		tok_diff.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::create_tokens, 2, 0, 0, EffectTarget::default_target, "tok_spirit" } } });
 		catalog.add(tok_diff);
 
 		auto setup_stack_kill = [&](const char* tok_id)
@@ -5105,12 +5043,12 @@ TEST_CASE("wave1c Rule 608.2b fizzle, graveyard identity, mana heuristics, and t
 		util_forest.id = "util_forest";
 		util_forest.name = "Sage Grove";
 		util_forest.type = CardType::land;
-		util_forest.produces = ManaColor::green;
+		util_forest.produces_colors = { ManaColor::green };
 		ActivatedAbilityDef ab;
 		ab.label = "Draw";
 		ab.tap = true;
 		ab.once_per_turn = true;
-		ab.effect = SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target };
+		ab.effects = { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } };
 		util_forest.activated_abilities.push_back(ab);
 		catalog.add(util_forest);
 
@@ -5145,7 +5083,8 @@ TEST_CASE("wave1c Rule 608.2b fizzle, graveyard identity, mana heuristics, and t
 	SUBCASE("create_tokens enforces max_tokens_per_effect and max_battlefield_permanents")
 	{
 		CardDef flood = make_spell("flood", "Token Flood", "W", CardType::sorcery, EffectKind::create_tokens, 50);
-		flood.effect.token_card_id = "tok_soldier";
+		if (flood.effects.empty()) flood.effects.emplace_back();
+		flood.effects[0].token_card_id = "tok_soldier";
 		catalog.add(flood);
 
 		MatchState m;
@@ -5471,7 +5410,8 @@ TEST_CASE("wave1c AI targeting parity for indestructible, fetch_basic_land, sacr
 	catalog.add(make_creature("ind_22", "Steel Cub", "2W", 2, 2, { Keyword::indestructible }));
 	CardDef x_bolt = make_spell("x_bolt", "X Bolt", "R", CardType::instant, EffectKind::deal_damage, 0);
 	x_bolt.has_x_cost = true;
-	x_bolt.effect.use_x = true;
+	if (x_bolt.effects.empty()) x_bolt.effects.emplace_back();
+	x_bolt.effects[0].use_x = true;
 	catalog.add(x_bolt);
 	catalog.add(make_spell("fetch_land", "Wild Search", "1G", CardType::sorcery, EffectKind::fetch_basic_land, 1));
 
@@ -5638,7 +5578,7 @@ TEST_CASE("wave1c AI targeting parity for indestructible, fetch_basic_land, sacr
 		ActivatedAbilityDef ping_self;
 		ping_self.label = "Gain 1";
 		ping_self.tap = true;
-		ping_self.effect = SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target };
+		ping_self.effects = { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } };
 		tapper.activated_abilities.push_back(ping_self);
 		catalog.add(tapper);
 
@@ -5663,12 +5603,14 @@ TEST_CASE("wave1c supplementary P0 gaps: dual opponent Ward, Flashback X+Ward, F
 
 	CardDef x_fight = make_spell("x_fight", "Dual X Fight", "G", CardType::sorcery, EffectKind::fight, 0);
 	x_fight.has_x_cost = true;
-	x_fight.effect.use_x = true;
+	if (x_fight.effects.empty()) x_fight.effects.emplace_back();
+	x_fight.effects[0].use_x = true;
 	catalog.add(x_fight);
 
 	CardDef fb_x = make_spell("fb_x", "Echo Blaze", "R", CardType::sorcery, EffectKind::deal_damage, 0);
 	fb_x.has_x_cost = true;
-	fb_x.effect.use_x = true;
+	if (fb_x.effects.empty()) fb_x.effects.emplace_back();
+	fb_x.effects[0].use_x = true;
 	fb_x.flashback_cost = parse_mana_cost("1R");
 	catalog.add(fb_x);
 
@@ -5895,7 +5837,7 @@ TEST_CASE("wave1c supplementary P0 gaps: dual opponent Ward, Flashback X+Ward, F
 		draw_ab.mana_cost = parse_mana_cost("U");
 		draw_ab.tap = true;
 		draw_ab.once_per_turn = true;
-		draw_ab.effect = SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target };
+		draw_ab.effects = { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } };
 		blue_sink.activated_abilities.push_back(draw_ab);
 		catalog.add(blue_sink);
 
@@ -6087,10 +6029,10 @@ TEST_CASE("wave8 audit regressions: draw-SBA, graveyard identity, mana/ward, mod
 		CardDef modal_fight = make_spell("modal_fight", "Modal Clash", "1G", CardType::sorcery, EffectKind::none);
 		ModalOption opt1;
 		opt1.label = "Draw";
-		opt1.effect = SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::self, {} };
+		opt1.effects = { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::self, {} } };
 		ModalOption opt2;
 		opt2.label = "Fight";
-		opt2.effect = SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::default_target, {} };
+		opt2.effects = { SpellEffect{ EffectKind::fight, 0, 0, 0, EffectTarget::default_target, {} } };
 		modal_fight.modal_options = { opt1, opt2 };
 		catalog.add(modal_fight);
 
@@ -6116,27 +6058,19 @@ TEST_CASE("wave1d: landfall, other_creature_enters, block triggers, and multi-ef
 	CardCatalog catalog = make_test_catalog();
 
 	CardDef landfall_scout = make_creature("landfall_scout", "Landfall Scout", "1G", 1, 2);
-	landfall_scout.triggers.push_back(TriggerDef{
-		TriggerEvent::when_land_enters,
-		SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+	landfall_scout.triggers.push_back(TriggerDef{ TriggerEvent::when_land_enters, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 	catalog.add(landfall_scout);
 
 	CardDef greet_ally = make_creature("greet_ally", "Ally Greeter", "1W", 1, 2);
-	greet_ally.triggers.push_back(TriggerDef{
-		TriggerEvent::when_other_creature_enters,
-		SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+	greet_ally.triggers.push_back(TriggerDef{ TriggerEvent::when_other_creature_enters, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
 	catalog.add(greet_ally);
 
 	CardDef stalwart_blocker = make_creature("stalwart_blk", "Stalwart Blocker", "1W", 1, 4);
-	stalwart_blocker.triggers.push_back(TriggerDef{
-		TriggerEvent::when_blocks,
-		SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } });
+	stalwart_blocker.triggers.push_back(TriggerDef{ TriggerEvent::when_blocks, { SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } } });
 	catalog.add(stalwart_blocker);
 
 	CardDef tricky_attacker = make_creature("tricky_atk", "Tricky Attacker", "2R", 3, 3);
-	tricky_attacker.triggers.push_back(TriggerDef{
-		TriggerEvent::when_becomes_blocked,
-		SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+	tricky_attacker.triggers.push_back(TriggerDef{ TriggerEvent::when_becomes_blocked, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 	catalog.add(tricky_attacker);
 
 	CardDef fetch_spell = make_spell("ramp_fetch", "Ramp Fetch", "1G", CardType::sorcery, EffectKind::fetch_basic_land);
@@ -6308,23 +6242,24 @@ TEST_CASE("wave1d: artifact token stacking in support slots and create_token_cop
 	catalog.add(coin_tok);
 
 	CardDef mint = make_spell("mint_coins", "Mint Coins", "1", CardType::sorcery, EffectKind::create_tokens, 2);
-	mint.effect.token_card_id = "tok_coin";
+	if (mint.effects.empty()) mint.effects.emplace_back();
+	mint.effects[0].token_card_id = "tok_coin";
 	catalog.add(mint);
 
 	CardDef clone_spell = make_spell("clone_perm", "Clone Perm", "1U", CardType::sorcery, EffectKind::create_token_copy, 1);
-	clone_spell.effect.target = EffectTarget::creature;
-	clone_spell.effect.haste = true;
-	clone_spell.effect.sacrifice_at_end_step = true;
+	if (clone_spell.effects.empty()) clone_spell.effects.emplace_back();
+	clone_spell.effects[0].target = EffectTarget::creature;
+	clone_spell.effects[0].haste = true;
+	clone_spell.effects[0].sacrifice_at_end_step = true;
 	catalog.add(clone_spell);
 
 	CardDef clone_art = make_spell("clone_art", "Clone Art", "1U", CardType::sorcery, EffectKind::create_token_copy, 1);
-	clone_art.effect.target = EffectTarget::default_target;
+	if (clone_art.effects.empty()) clone_art.effects.emplace_back();
+	clone_art.effects[0].target = EffectTarget::default_target;
 	catalog.add(clone_art);
 
 	CardDef landfall_watcher = make_creature("lf_watch", "Land Watcher", "1G", 1, 1);
-	landfall_watcher.triggers.push_back(TriggerDef{
-		TriggerEvent::when_land_enters,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	landfall_watcher.triggers.push_back(TriggerDef{ TriggerEvent::when_land_enters, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(landfall_watcher);
 
 	SUBCASE("same non-creature artifact tokens stack into one support slot and ignore attached supports")
@@ -6438,7 +6373,7 @@ TEST_CASE("wave1d: artifact token stacking in support slots and create_token_cop
 		CardDef copy_any_art = make_creature("copy_any_art", "Artificer", "1U", 1, 1);
 		ActivatedAbilityDef copy_ab;
 		copy_ab.label = "Copy";
-		copy_ab.effect = SpellEffect{ EffectKind::create_token_copy, 1, 0, 0, EffectTarget::default_target };
+		copy_ab.effects = { SpellEffect{ EffectKind::create_token_copy, 1, 0, 0, EffectTarget::default_target } };
 		copy_any_art.activated_abilities.push_back(copy_ab);
 		catalog.add(copy_any_art);
 
@@ -6540,9 +6475,10 @@ TEST_CASE("wave1d: blocker ordering and buff_until_eot temporary keywords")
 	SUBCASE("buff_until_eot grants temp_keywords that apply immediately and clear at cleanup")
 	{
 		CardDef shield_trick = make_spell("shield_trick", "Aegis Veil", "W", CardType::instant, EffectKind::buff_until_eot, 0, 0, 1);
-		shield_trick.effect.target = EffectTarget::friendly_creature;
-		shield_trick.effect.grants_keywords.add(Keyword::indestructible);
-		shield_trick.effect.grants_keywords.add(Keyword::flying);
+		if (shield_trick.effects.empty()) shield_trick.effects.emplace_back();
+		shield_trick.effects[0].target = EffectTarget::friendly_creature;
+		shield_trick.effects[0].grants_keywords.add(Keyword::indestructible);
+		shield_trick.effects[0].grants_keywords.add(Keyword::flying);
 		catalog.add(shield_trick);
 
 		MatchState m;
@@ -6637,7 +6573,7 @@ TEST_CASE("wave1d: CostModifierDef, enters_tapped_scope, prevent_opponent_lifega
 		ActivatedAbilityDef ab;
 		ab.label = "Ping";
 		ab.mana_cost = parse_mana_cost("2R");
-		ab.effect = SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any };
+		ab.effects = { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } };
 		pinger.activated_abilities.push_back(ab);
 		catalog.add(pinger);
 
@@ -6714,9 +6650,7 @@ TEST_CASE("wave1d: CostModifierDef, enters_tapped_scope, prevent_opponent_lifega
 		catalog.add(anti_life);
 
 		CardDef watcher = make_creature("life_watch", "Life Watcher", "1W", 1, 1);
-		watcher.triggers.push_back(TriggerDef{
-			TriggerEvent::when_gains_life,
-			SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+		watcher.triggers.push_back(TriggerDef{ TriggerEvent::when_gains_life, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 		catalog.add(watcher);
 
 		CardDef drain = make_spell("drain3", "Drain 3", "2B", CardType::sorcery, EffectKind::drain_life, 3);
@@ -6847,7 +6781,7 @@ TEST_CASE("wave1d: PhaseStopMask, AutoPassMode, upkeep/combat windows, and cycle
 		set_auto_pass_mode(m, 0, AutoPassMode::hold_priority_once);
 		CHECK_FALSE(should_auto_pass(m, catalog, 0, false));
 		REQUIRE(pass_priority(m, catalog, 0));
-		CHECK(m.players[0].auto_pass_mode == AutoPassMode::smart_auto);
+		CHECK(m.player_controls[0].auto_pass_mode == AutoPassMode::smart_auto);
 
 		// pass_to_end skips player's priority even with legal action, except vs opponent stack item.
 		m.priority_player = 0;
@@ -6871,7 +6805,7 @@ TEST_CASE("wave1d: PhaseStopMask, AutoPassMode, upkeep/combat windows, and cycle
 		REQUIRE(m.phase == Phase::main_2);
 		pass_both(m, catalog); // main_2 -> end
 		REQUIRE(m.phase == Phase::end);
-		CHECK(m.players[0].auto_pass_mode == AutoPassMode::smart_auto);
+		CHECK(m.player_controls[0].auto_pass_mode == AutoPassMode::smart_auto);
 	}
 
 	SUBCASE("explicit upkeep stop pauses turn transition; no stop skips upkeep")
@@ -6939,7 +6873,7 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 	ActivatedAbilityDef tap_g;
 	tap_g.label = "Add G";
 	tap_g.tap = true;
-	tap_g.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green };
+	tap_g.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green } };
 	mana_elf.activated_abilities.push_back(tap_g);
 	catalog.add(mana_elf);
 
@@ -6947,14 +6881,12 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 	ActivatedAbilityDef sac_r;
 	sac_r.label = "Sac for R";
 	sac_r.sacrifice_self = true;
-	sac_r.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red };
+	sac_r.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red } };
 	sac_mana.activated_abilities.push_back(sac_r);
 	catalog.add(sac_mana);
 
 	CardDef lf_watch = make_creature("lf_ping_u", "LF Watcher", "1G", 1, 1);
-	lf_watch.triggers.push_back(TriggerDef{
-		TriggerEvent::when_land_enters,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	lf_watch.triggers.push_back(TriggerDef{ TriggerEvent::when_land_enters, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(lf_watch);
 
 	CardDef filter_art;
@@ -6966,7 +6898,7 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 	filt.label = "Filter to U";
 	filt.mana_cost = parse_mana_cost("W");
 	filt.tap = true;
-	filt.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::blue };
+	filt.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::blue } };
 	filter_art.activated_abilities.push_back(filt);
 	catalog.add(filter_art);
 
@@ -6992,7 +6924,7 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 		REQUIRE(tap_land_for_mana(m, catalog, 0, forest_id));
 		REQUIRE(activate_ability(m, catalog, 0, elf_id, 0));
 		REQUIRE(activate_ability(m, catalog, 0, filt_id, 0)); // auto-taps plains
-		CHECK(m.players[0].manual_mana_taps.size() == 3);
+		CHECK(m.player_controls[0].manual_mana_taps.size() == 3);
 		CHECK(find_permanent(m, plains_id)->tapped);
 		CHECK(next_undo_action_kind(m, 0) == UndoActionKind::mana_ability);
 
@@ -7002,14 +6934,14 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 		CHECK_FALSE(find_permanent(m, plains_id)->tapped);
 		CHECK(m.players[0].mana_pool.colored[color_index(ManaColor::blue)] == 0);
 		CHECK(m.players[0].mana_pool.colored[color_index(ManaColor::green)] == 2);
-		CHECK(m.players[0].manual_mana_taps.size() == 2);
+		CHECK(m.player_controls[0].manual_mana_taps.size() == 2);
 
 		// undo_all_manual_land_taps unwinds both elf mana ability and forest tap, leaving play_land.
 		undo_all_manual_land_taps(m, catalog, 0);
 		CHECK_FALSE(find_permanent(m, elf_id)->tapped);
 		CHECK_FALSE(find_permanent(m, forest_id)->tapped);
 		CHECK(m.players[0].mana_pool.total() == 0);
-		CHECK(m.players[0].manual_mana_taps.empty());
+		CHECK(m.player_controls[0].manual_mana_taps.empty());
 		CHECK(next_undo_action_kind(m, 0) == UndoActionKind::play_land);
 
 		// Undo play_land restores exact hand position and lands_played_this_turn.
@@ -7070,18 +7002,18 @@ TEST_CASE("wave1d: hidden-info-safe pre-commit undo and strict invalidation")
 		m_legacy.players[0].hand = { "forest" };
 
 		REQUIRE(tap_land_for_mana(m_legacy, catalog, 0, tap_forest_id));
-		REQUIRE(m_legacy.players[0].manual_tapped_lands.size() == 1);
-		REQUIRE(m_legacy.players[0].manual_tapped_colors.size() == 1);
-		REQUIRE(m_legacy.players[0].manual_mana_taps.size() == 1);
-		REQUIRE(m_legacy.players[0].undo_stack.size() == 1);
+		REQUIRE(m_legacy.player_controls[0].manual_tapped_lands.size() == 1);
+		REQUIRE(m_legacy.player_controls[0].manual_tapped_colors.size() == 1);
+		REQUIRE(m_legacy.player_controls[0].manual_mana_taps.size() == 1);
+		REQUIRE(m_legacy.player_controls[0].undo_stack.size() == 1);
 
 		// Playing a land that triggers landfall calls clear_all_undo_state() without
 		// directly calling clear_manual_mana_taps().
 		REQUIRE(play_land(m_legacy, catalog, 0, 0, catalog.require("forest")));
-		CHECK(m_legacy.players[0].undo_stack.empty());
-		CHECK(m_legacy.players[0].manual_tapped_lands.empty());
-		CHECK(m_legacy.players[0].manual_tapped_colors.empty());
-		CHECK(m_legacy.players[0].manual_mana_taps.empty());
+		CHECK(m_legacy.player_controls[0].undo_stack.empty());
+		CHECK(m_legacy.player_controls[0].manual_tapped_lands.empty());
+		CHECK(m_legacy.player_controls[0].manual_tapped_colors.empty());
+		CHECK(m_legacy.player_controls[0].manual_mana_taps.empty());
 		CHECK_FALSE(can_undo_safely(m_legacy, 0));
 		CHECK_FALSE(undo_last_land_tap(m_legacy, catalog, 0));
 		CHECK(find_permanent(m_legacy, tap_forest_id)->tapped);
@@ -7223,8 +7155,8 @@ TEST_CASE("wave1d: MatchCommand replay parity and check_match_invariants across 
 				CHECK(lhs.players[pi].mulligans_taken == rhs.players[pi].mulligans_taken);
 				CHECK(lhs.players[pi].mulligan_kept == rhs.players[pi].mulligan_kept);
 				CHECK(lhs.players[pi].bottom_cards_needed == rhs.players[pi].bottom_cards_needed);
-				CHECK(lhs.players[pi].phase_stops == rhs.players[pi].phase_stops);
-				CHECK(lhs.players[pi].auto_pass_mode == rhs.players[pi].auto_pass_mode);
+				CHECK(lhs.player_controls[pi].phase_stops == rhs.player_controls[pi].phase_stops);
+				CHECK(lhs.player_controls[pi].auto_pass_mode == rhs.player_controls[pi].auto_pass_mode);
 			}
 
 			REQUIRE(lhs.battlefield.size() == rhs.battlefield.size());
@@ -7423,8 +7355,8 @@ TEST_CASE("wave1d: MatchCommand replay parity and check_match_invariants across 
 				CHECK(lhs.players[pi].mulligans_taken == rhs.players[pi].mulligans_taken);
 				CHECK(lhs.players[pi].mulligan_kept == rhs.players[pi].mulligan_kept);
 				CHECK(lhs.players[pi].bottom_cards_needed == rhs.players[pi].bottom_cards_needed);
-				CHECK(lhs.players[pi].phase_stops == rhs.players[pi].phase_stops);
-				CHECK(lhs.players[pi].auto_pass_mode == rhs.players[pi].auto_pass_mode);
+				CHECK(lhs.player_controls[pi].phase_stops == rhs.player_controls[pi].phase_stops);
+				CHECK(lhs.player_controls[pi].auto_pass_mode == rhs.player_controls[pi].auto_pass_mode);
 			}
 			REQUIRE(lhs.battlefield.size() == rhs.battlefield.size());
 			for (std::size_t bi = 0; bi < rhs.battlefield.size(); ++bi)
@@ -7489,7 +7421,7 @@ TEST_CASE("wave1d: MatchCommand replay parity and check_match_invariants across 
 		ActivatedAbilityDef rp_tap_g;
 		rp_tap_g.label = "Add G";
 		rp_tap_g.tap = true;
-		rp_tap_g.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green };
+		rp_tap_g.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green } };
 		rp_elf.activated_abilities.push_back(rp_tap_g);
 		catalog.add(rp_elf);
 		catalog.add(make_spell("rp_scry", "Replay Scry", "U", CardType::sorcery, EffectKind::scry, 1));
@@ -7631,8 +7563,8 @@ TEST_CASE("wave1d: diagnose_cast_block, compute_mana_shortfall, and unblocked Co
 		modal_tok_only.cost = parse_mana_cost("1W");
 		modal_tok_only.type = CardType::sorcery;
 		modal_tok_only.modal_options = {
-			ModalOption{ "Soldier", SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_soldier" }, {} },
-			ModalOption{ "Spirit", SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_spirit" }, {} },
+			ModalOption{ "Soldier", { SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_soldier" } } },
+			ModalOption{ "Spirit", { SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_spirit" } } },
 		};
 		catalog.add(modal_tok_only);
 
@@ -7642,8 +7574,8 @@ TEST_CASE("wave1d: diagnose_cast_block, compute_mana_shortfall, and unblocked Co
 		modal_mix.cost = parse_mana_cost("1U");
 		modal_mix.type = CardType::instant;
 		modal_mix.modal_options = {
-			ModalOption{ "Soldier", SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_soldier" }, {} },
-			ModalOption{ "Counter", SpellEffect{ EffectKind::counter_spell, 0, 0, 0, EffectTarget::default_target }, {} },
+			ModalOption{ "Soldier", { SpellEffect{ EffectKind::create_tokens, 1, 0, 0, EffectTarget::default_target, "tok_soldier" } } },
+			ModalOption{ "Counter", { SpellEffect{ EffectKind::counter_spell, 0, 0, 0, EffectTarget::default_target } } },
 		};
 		catalog.add(modal_mix);
 
@@ -7921,13 +7853,11 @@ TEST_CASE("wave1b: activate_ability with sacrifice_self fires when_any_creature_
 	CardCatalog catalog = make_test_catalog();
 
 	CardDef sac_life_creature = make_creature("sac_life_c", "Martyr", "W", 1, 1);
-	sac_life_creature.triggers.push_back(TriggerDef{
-		TriggerEvent::when_dies,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	sac_life_creature.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	ActivatedAbilityDef sac_life_ab;
 	sac_life_ab.label = "Sacrifice for life";
 	sac_life_ab.sacrifice_self = true;
-	sac_life_ab.effect = SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target };
+	sac_life_ab.effects = { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } };
 	sac_life_creature.activated_abilities.push_back(sac_life_ab);
 	catalog.add(sac_life_creature);
 
@@ -7935,14 +7865,12 @@ TEST_CASE("wave1b: activate_ability with sacrifice_self fires when_any_creature_
 	ActivatedAbilityDef sac_mana_ab;
 	sac_mana_ab.label = "Sacrifice for red";
 	sac_mana_ab.sacrifice_self = true;
-	sac_mana_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red };
+	sac_mana_ab.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red } };
 	sac_mana_creature.activated_abilities.push_back(sac_mana_ab);
 	catalog.add(sac_mana_creature);
 
 	CardDef death_watcher = make_creature("death_watcher", "Mourner", "1B", 1, 2);
-	death_watcher.triggers.push_back(TriggerDef{
-		TriggerEvent::when_any_creature_dies,
-		SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } });
+	death_watcher.triggers.push_back(TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } } });
 	catalog.add(death_watcher);
 
 	SUBCASE("non-mana sacrifice_self fires own when_dies and both players' when_any_creature_dies")
@@ -8003,7 +7931,7 @@ TEST_CASE("wave1b: activate_ability with sacrifice_self fires when_any_creature_
 		ActivatedAbilityDef tap_cc;
 		tap_cc.label = "Add 2 colorless";
 		tap_cc.tap = true;
-		tap_cc.effect = SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target, {}, std::nullopt };
+		tap_cc.effects = { SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target, {}, std::nullopt } };
 		waste_rock.activated_abilities.push_back(tap_cc);
 		catalog.add(waste_rock);
 
@@ -8030,9 +7958,7 @@ TEST_CASE("wave1b: land when_enters and when_land_enters parity and enters-tappe
 	CardCatalog catalog = make_test_catalog();
 
 	CardDef etb_land = make_land("etb_forest", "Grove Shrine", ManaColor::green);
-	etb_land.triggers.push_back(TriggerDef{
-		TriggerEvent::when_enters,
-		SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+	etb_land.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
 	catalog.add(etb_land);
 
 	CardDef self_tap_land = make_land("self_tap_land", "Damp Clearing", ManaColor::green);
@@ -8050,9 +7976,7 @@ TEST_CASE("wave1b: land when_enters and when_land_enters parity and enters-tappe
 	catalog.add(tap_rule_ench);
 
 	CardDef landfall_bear = make_creature("landfall_bear", "Landfall Bear", "1G", 2, 2);
-	landfall_bear.triggers.push_back(TriggerDef{
-		TriggerEvent::when_land_enters,
-		SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } });
+	landfall_bear.triggers.push_back(TriggerDef{ TriggerEvent::when_land_enters, { SpellEffect{ EffectKind::add_plus_counters, 1, 0, 0, EffectTarget::self } } });
 	catalog.add(landfall_bear);
 
 	catalog.add(make_spell("ramp", "Ramp", "1G", CardType::sorcery, EffectKind::fetch_basic_land));
@@ -8075,8 +7999,8 @@ TEST_CASE("wave1b: land when_enters and when_land_enters parity and enters-tappe
 		m_plain.players[0].hand = { "forest" };
 		REQUIRE(play_land(m_plain, 0, 0, catalog.require("forest")));
 		CHECK(m_plain.stack.empty());
-		REQUIRE(m_plain.players[0].undo_stack.size() == 1);
-		CHECK(m_plain.players[0].undo_stack[0].kind == UndoActionKind::play_land);
+		REQUIRE(m_plain.player_controls[0].undo_stack.size() == 1);
+		CHECK(m_plain.player_controls[0].undo_stack[0].kind == UndoActionKind::play_land);
 		CHECK_FALSE(m_plain.battlefield[0].tapped);
 
 		MatchState m_etb;
@@ -8085,7 +8009,7 @@ TEST_CASE("wave1b: land when_enters and when_land_enters parity and enters-tappe
 		m_etb.priority_player = 0;
 		m_etb.players[0].hand = { "etb_forest" };
 		REQUIRE(play_land(m_etb, 0, 0, etb_land));
-		CHECK(m_etb.players[0].undo_stack.empty());
+		CHECK(m_etb.player_controls[0].undo_stack.empty());
 		REQUIRE(m_etb.stack.size() == 1);
 		pass_both(m_etb, catalog);
 		CHECK(m_etb.players[0].life == 22);
@@ -8248,7 +8172,7 @@ TEST_CASE("wave1b: compute_open_mana handles lands, dorks, rocks, Treasures, exc
 	ActivatedAbilityDef dork_ab;
 	dork_ab.label = "Add G";
 	dork_ab.tap = true;
-	dork_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green };
+	dork_ab.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green } };
 	mana_dork.activated_abilities.push_back(dork_ab);
 	catalog.add(mana_dork);
 
@@ -8264,7 +8188,7 @@ TEST_CASE("wave1b: compute_open_mana handles lands, dorks, rocks, Treasures, exc
 	ActivatedAbilityDef rock_ab;
 	rock_ab.label = "Add 2";
 	rock_ab.tap = true;
-	rock_ab.effect = SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target };
+	rock_ab.effects = { SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target } };
 	mana_rock.activated_abilities.push_back(rock_ab);
 	catalog.add(mana_rock);
 
@@ -8277,10 +8201,11 @@ TEST_CASE("wave1b: compute_open_mana handles lands, dorks, rocks, Treasures, exc
 	tr_red.label = "Sac for R";
 	tr_red.tap = true;
 	tr_red.sacrifice_self = true;
-	tr_red.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red };
+	tr_red.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red } };
 	ActivatedAbilityDef tr_white = tr_red;
 	tr_white.label = "Sac for W";
-	tr_white.effect.mana_color = ManaColor::white;
+	if (tr_white.effects.empty()) tr_white.effects.emplace_back();
+	tr_white.effects[0].mana_color = ManaColor::white;
 	treasure.activated_abilities = { tr_red, tr_white };
 	catalog.add(treasure);
 
@@ -8292,15 +8217,15 @@ TEST_CASE("wave1b: compute_open_mana handles lands, dorks, rocks, Treasures, exc
 	ActivatedAbilityDef once_ab;
 	once_ab.label = "Once U";
 	once_ab.once_per_turn = true;
-	once_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::blue };
+	once_ab.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::blue } };
 	ActivatedAbilityDef costed_ab;
 	costed_ab.label = "Filter BB";
 	costed_ab.mana_cost = parse_mana_cost("1");
-	costed_ab.effect = SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target, {}, ManaColor::black };
+	costed_ab.effects = { SpellEffect{ EffectKind::add_mana, 2, 0, 0, EffectTarget::default_target, {}, ManaColor::black } };
 	ActivatedAbilityDef sorc_ab;
 	sorc_ab.label = "Sorcery W";
 	sorc_ab.sorcery_speed = true;
-	sorc_ab.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::white };
+	sorc_ab.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::white } };
 	excluded_rock.activated_abilities = { once_ab, costed_ab, sorc_ab };
 	catalog.add(excluded_rock);
 
@@ -8416,7 +8341,7 @@ TEST_CASE("wave1b: CostModifierDef on equip/cycle/abilities and static ward_delt
 	ping_ab.label = "Ping 1";
 	ping_ab.mana_cost = parse_mana_cost("2");
 	ping_ab.tap = true;
-	ping_ab.effect = SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any };
+	ping_ab.effects = { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } };
 	ping_ab_art.activated_abilities.push_back(ping_ab);
 	catalog.add(ping_ab_art);
 
@@ -8608,13 +8533,14 @@ TEST_CASE("wave1b: AI main-1 burn hold via effects[], Ward/X reservation, bounde
 	x_burn.cost = parse_mana_cost("R");
 	x_burn.has_x_cost = true;
 	x_burn.type = CardType::instant;
-	x_burn.effect = SpellEffect{ EffectKind::deal_damage, 0, 0, 0, EffectTarget::creature, {}, std::nullopt, true };
+	x_burn.effects = { SpellEffect{ EffectKind::deal_damage, 0, 0, 0, EffectTarget::creature, {}, std::nullopt, true } };
 	catalog.add(x_burn);
 
 	CardDef x_burn_any = x_burn;
 	x_burn_any.id = "x_burn_any";
 	x_burn_any.name = "Flare X";
-	x_burn_any.effect.target = EffectTarget::any;
+	if (x_burn_any.effects.empty()) x_burn_any.effects.emplace_back();
+	x_burn_any.effects[0].target = EffectTarget::any;
 	catalog.add(x_burn_any);
 
 	SUBCASE("master AI holds non-lethal instant burn defined via effects[] in hand and graveyard flashback")
@@ -8919,54 +8845,54 @@ TEST_CASE("wave1b: check_match_invariants extensions and apply_command false ret
 
 		// Invalid kind
 		MatchState bad_kind = valid;
-		bad_kind.players[0].undo_stack[0].kind = static_cast<UndoActionKind>(99);
+		bad_kind.player_controls[0].undo_stack[0].kind = static_cast<UndoActionKind>(99);
 		CHECK_FALSE(check_match_invariants(bad_kind, catalog, &err));
 
 		// Out-of-bounds permanent_id
 		MatchState bad_pid = valid;
-		bad_pid.players[0].undo_stack[0].permanent_id = 0;
+		bad_pid.player_controls[0].undo_stack[0].permanent_id = 0;
 		CHECK_FALSE(check_match_invariants(bad_pid, catalog, &err));
 
 		// Invalid turn_number / consecutive passes
 		MatchState bad_turn = valid;
-		bad_turn.players[0].undo_stack[0].turn_number = 0;
+		bad_turn.player_controls[0].undo_stack[0].turn_number = 0;
 		CHECK_FALSE(check_match_invariants(bad_turn, catalog, &err));
 
 		MatchState bad_passes = valid;
-		bad_passes.players[0].undo_stack[0].prev_consecutive_passes = 3;
+		bad_passes.player_controls[0].undo_stack[0].prev_consecutive_passes = 3;
 		CHECK_FALSE(check_match_invariants(bad_passes, catalog, &err));
 
 		// Negative mana fields
 		MatchState bad_pool = valid;
-		bad_pool.players[0].undo_stack[0].prev_mana_pool.colorless = -1;
+		bad_pool.player_controls[0].undo_stack[0].prev_mana_pool.colorless = -1;
 		CHECK_FALSE(check_match_invariants(bad_pool, catalog, &err));
 
 		// Unknown card_id in undo entry
 		MatchState bad_card = valid;
-		bad_card.players[0].undo_stack[0].card_id = "missing_card";
+		bad_card.player_controls[0].undo_stack[0].card_id = "missing_card";
 		CHECK_FALSE(check_match_invariants(bad_card, catalog, &err));
 
 		// Invalid play_land fields
 		MatchState bad_play_land = valid;
-		bad_play_land.players[0].undo_stack[0].ability_index = 0;
+		bad_play_land.player_controls[0].undo_stack[0].ability_index = 0;
 		CHECK_FALSE(check_match_invariants(bad_play_land, catalog, &err));
 
 		// Invalid tap_land fields
 		MatchState bad_tap = valid;
-		bad_tap.players[0].undo_stack[0].kind = UndoActionKind::tap_land;
-		bad_tap.players[0].undo_stack[0].colors_added.clear();
+		bad_tap.player_controls[0].undo_stack[0].kind = UndoActionKind::tap_land;
+		bad_tap.player_controls[0].undo_stack[0].colors_added.clear();
 		CHECK_FALSE(check_match_invariants(bad_tap, catalog, &err));
 
 		// Invalid mana_ability fields
 		MatchState bad_mana_ab = valid;
-		bad_mana_ab.players[0].undo_stack[0].kind = UndoActionKind::mana_ability;
-		bad_mana_ab.players[0].undo_stack[0].ability_index = -1;
+		bad_mana_ab.player_controls[0].undo_stack[0].kind = UndoActionKind::mana_ability;
+		bad_mana_ab.player_controls[0].undo_stack[0].ability_index = -1;
 		CHECK_FALSE(check_match_invariants(bad_mana_ab, catalog, &err));
 
 		MatchState bad_mana_ab_tap = valid;
-		bad_mana_ab_tap.players[0].undo_stack[0].kind = UndoActionKind::mana_ability;
-		bad_mana_ab_tap.players[0].undo_stack[0].ability_index = 0;
-		bad_mana_ab_tap.players[0].undo_stack[0].auto_tapped_perm_ids = { 9999 };
+		bad_mana_ab_tap.player_controls[0].undo_stack[0].kind = UndoActionKind::mana_ability;
+		bad_mana_ab_tap.player_controls[0].undo_stack[0].ability_index = 0;
+		bad_mana_ab_tap.player_controls[0].undo_stack[0].auto_tapped_perm_ids = { 9999 };
 		CHECK_FALSE(check_match_invariants(bad_mana_ab_tap, catalog, &err));
 	}
 
@@ -9074,15 +9000,11 @@ TEST_CASE("wave1a: PendingChoice variant partition and multi-seed exclusivity so
 	catalog.add(ramp_soak);
 
 	CardDef dying_ping = make_creature("dying_ping", "Death Spark", "B", 1, 1);
-	dying_ping.triggers.push_back(TriggerDef{
-		TriggerEvent::when_dies,
-		SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+	dying_ping.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 	catalog.add(dying_ping);
 
 	CardDef etb_ping = make_creature("etb_ping", "Spark Scout", "1R", 2, 1);
-	etb_ping.triggers.push_back(TriggerDef{
-		TriggerEvent::when_enters,
-		SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } });
+	etb_ping.triggers.push_back(TriggerDef{ TriggerEvent::when_enters, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 	catalog.add(etb_ping);
 
 	SUBCASE("PendingChoice typed accessors and mid-sacrifice trigger defer cleanly")
@@ -9394,18 +9316,12 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 	{
 		CardCatalog catalog = make_test_catalog();
 		CardDef leaf_martyr = make_creature("leaf_martyr", "Rift Martyr", "B", 1, 1);
-		leaf_martyr.triggers.push_back(TriggerDef{
-			TriggerEvent::when_dies,
-			SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target } });
-		leaf_martyr.triggers.push_back(TriggerDef{
-			TriggerEvent::when_leaves_battlefield,
-			SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+		leaf_martyr.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target } } });
+		leaf_martyr.triggers.push_back(TriggerDef{ TriggerEvent::when_leaves_battlefield, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
 		catalog.add(leaf_martyr);
 
 		CardDef watcher = make_creature("death_watcher", "Soul Watcher", "B", 1, 1);
-		watcher.triggers.push_back(TriggerDef{
-			TriggerEvent::when_any_creature_dies,
-			SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::default_target } });
+		watcher.triggers.push_back(TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::default_target } } });
 		catalog.add(watcher);
 
 		CardDef rip_ench = make_spell("rip_ench", "Rest Seal", "1W", CardType::enchantment, EffectKind::none);
@@ -9618,11 +9534,13 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 	{
 		CardCatalog catalog = make_test_catalog();
 		CardDef make_two = make_spell("make_two", "Twin Call", "1W", CardType::sorcery, EffectKind::create_tokens, 2);
-		make_two.effect.token_card_id = "tok_soldier";
+		if (make_two.effects.empty()) make_two.effects.emplace_back();
+		make_two.effects[0].token_card_id = "tok_soldier";
 		catalog.add(make_two);
 
 		CardDef make_twelve = make_spell("make_twelve", "Legion Call", "1W", CardType::sorcery, EffectKind::create_tokens, 12);
-		make_twelve.effect.token_card_id = "tok_soldier";
+		if (make_twelve.effects.empty()) make_twelve.effects.emplace_back();
+		make_twelve.effects[0].token_card_id = "tok_soldier";
 		catalog.add(make_twelve);
 
 		CardDef doubler = make_spell("doubler", "Token Loom", "1W", CardType::enchantment, EffectKind::none);
@@ -9757,7 +9675,8 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 	{
 		CardCatalog catalog = make_test_catalog();
 		CardDef shield_spell = make_spell("shield_spell", "Aegis Veil", "W", CardType::instant, EffectKind::add_shield_counters, 1);
-		shield_spell.effect.target = EffectTarget::friendly_creature;
+		if (shield_spell.effects.empty()) shield_spell.effects.emplace_back();
+		shield_spell.effects[0].target = EffectTarget::friendly_creature;
 		catalog.add(shield_spell);
 
 		CardDef ping = make_spell("ping", "Spark", "R", CardType::instant, EffectKind::deal_damage, 1);
@@ -9767,7 +9686,7 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 		ActivatedAbilityDef ab;
 		ab.label = "Shield Up";
 		ab.mana_cost = parse_mana_cost("W");
-		ab.effect = SpellEffect{ EffectKind::add_shield_counters, 1, 0, 0, EffectTarget::self };
+		ab.effects = { SpellEffect{ EffectKind::add_shield_counters, 1, 0, 0, EffectTarget::self } };
 		self_shield.activated_abilities.push_back(ab);
 		catalog.add(self_shield);
 
@@ -9966,21 +9885,15 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 		catalog.add(counter_spell);
 
 		CardDef cast_self = make_creature("cast_self", "Omen Drake", "1U", 2, 2);
-		cast_self.triggers.push_back(TriggerDef{
-			TriggerEvent::when_cast_self,
-			SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } });
+		cast_self.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_self, { SpellEffect{ EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target } } });
 		catalog.add(cast_self);
 
 		CardDef cast_watcher = make_creature("cast_watch", "Hearth Caller", "1G", 1, 2);
-		cast_watcher.triggers.push_back(TriggerDef{
-			TriggerEvent::when_cast_creature,
-			SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } });
+		cast_watcher.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_creature, { SpellEffect{ EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(cast_watcher);
 
 		CardDef leaves_dude = make_creature("leaves_dude", "Echo Spirit", "1W", 1, 1);
-		leaves_dude.triggers.push_back(TriggerDef{
-			TriggerEvent::when_leaves_battlefield,
-			SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+		leaves_dude.triggers.push_back(TriggerDef{ TriggerEvent::when_leaves_battlefield, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
 		catalog.add(leaves_dude);
 
 		catalog.add(make_spell("exile_sp", "Banish", "W", CardType::sorcery, EffectKind::exile_creature));
@@ -10074,9 +9987,7 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 		catalog.add(prowess_dude);
 
 		CardDef nc_watch = make_creature("nc_watch", "Spell Watcher", "1U", 1, 2);
-		nc_watch.triggers.push_back(TriggerDef{
-			TriggerEvent::when_cast_noncreature,
-			SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+		nc_watch.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_noncreature, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 		catalog.add(nc_watch);
 
 		MatchState m;
@@ -10128,10 +10039,10 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 		ap.priority_player = 0;
 		ap.config.overrides.sides[0].emblems.push_back(EmblemDef{
 			"emb_0", "Active Emblem", {},
-			{ TriggerDef{ TriggerEvent::when_any_creature_dies, SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } } });
+			{ TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } } } });
 		ap.config.overrides.sides[1].emblems.push_back(EmblemDef{
 			"emb_1", "NonActive Emblem", {},
-			{ TriggerDef{ TriggerEvent::when_any_creature_dies, SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } } });
+			{ TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } } } });
 		add_perm(ap, 0, "swamp");
 		add_perm(ap, 0, "swamp");
 		add_perm(ap, 0, "swamp");
@@ -10157,10 +10068,10 @@ TEST_CASE("wave1c: replacement effects, prevent_combat_damage, shield_counters, 
 		ap2.priority_player = 1;
 		ap2.config.overrides.sides[0].emblems.push_back(EmblemDef{
 			"emb_0", "NonActive Emblem", {},
-			{ TriggerDef{ TriggerEvent::when_any_creature_dies, SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } } });
+			{ TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } } } });
 		ap2.config.overrides.sides[1].emblems.push_back(EmblemDef{
 			"emb_1", "Active Emblem", {},
-			{ TriggerDef{ TriggerEvent::when_any_creature_dies, SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } } });
+			{ TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } } } });
 		add_perm(ap2, 1, "swamp");
 		add_perm(ap2, 1, "swamp");
 		add_perm(ap2, 1, "swamp");
@@ -10188,7 +10099,7 @@ TEST_CASE("wave1c: minus-one counters, 704.5q annihilation, keyword counters, st
 	catalog.add(wither_two);
 
 	CardDef kw_spell = make_spell("kw_spell", "Wing Rune", "U", CardType::instant, EffectKind::add_keyword_counter);
-	kw_spell.effect.grants_keywords.add(Keyword::flying);
+	kw_spell.effects[0].grants_keywords.add(Keyword::flying);
 	catalog.add(kw_spell);
 
 	CardDef stun_spell = make_spell("stun_spell", "Frost Lock", "U", CardType::instant, EffectKind::add_stun_counters, 2);
@@ -10201,7 +10112,7 @@ TEST_CASE("wave1c: minus-one counters, 704.5q annihilation, keyword counters, st
 	ActivatedAbilityDef charge_ab;
 	charge_ab.label = "Discharge";
 	charge_ab.charge_cost = 2;
-	charge_ab.effect = SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any };
+	charge_ab.effects = { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any } };
 	battery.activated_abilities.push_back(charge_ab);
 	catalog.add(battery);
 
@@ -10330,7 +10241,7 @@ TEST_CASE("wave1c: minus-one counters, 704.5q annihilation, keyword counters, st
 		m.players[0].hand = { "charge_spell" };
 
 		CHECK_FALSE(can_activate_ability(m, catalog, 0, bat, 0));
-		REQUIRE(is_valid_effect_target(m, catalog, 0, charge_spell.effect, Target{ TargetKind::permanent, bat }));
+		REQUIRE(is_valid_effect_target(m, catalog, 0, charge_spell.effects.front(), Target{ TargetKind::permanent, bat }));
 		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, bat }));
 		pass_both(m, catalog);
 		CHECK(find_permanent(m, bat)->charge_counters == 2);
@@ -10446,16 +10357,14 @@ TEST_CASE("wave1c: combinable ModifierFlags and asymmetric MatchRuleOverrides / 
 		emb0.id = ""; // empty id maps to "emblem"
 		emb0.label = "Seat0 Crown";
 		emb0.static_buffs.push_back(buff0);
-		emb0.triggers.push_back(TriggerDef{
-			TriggerEvent::at_upkeep,
-			SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+		emb0.triggers.push_back(TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
 		ov.sides[0].emblems.push_back(emb0);
 
 		ov.sides[1].starting_life = 12;
 		ov.sides[1].starting_hand_size = 3;
 		ov.sides[1].emblems.push_back(EmblemDef{
 			"opp_crest", "Seat1 Crest", {},
-			{ TriggerDef{ TriggerEvent::at_upkeep, SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } } });
+			{ TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::drain_life, 1, 0, 0, EffectTarget::default_target } } } } });
 
 		ModifierFlags mods;
 		mods.add(ModifierFlag::fast_start); // per-side life overrides must win
@@ -10741,8 +10650,8 @@ TEST_CASE("wave1c: PuzzleSpec v4.0 setup (survive, starting_active_player, count
 	catalog.add(warded);
 
 	CardDef saga = make_spell("puz_saga", "Chronicle", "1W", CardType::enchantment, EffectKind::none);
-	saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 1 } });
-	saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", SpellEffect{ EffectKind::draw_cards, 1 } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", { SpellEffect{ EffectKind::gain_life, 1 } } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", { SpellEffect{ EffectKind::draw_cards, 1 } } });
 	catalog.add(saga);
 
 	PuzzleSpec spec;
@@ -10830,8 +10739,9 @@ TEST_CASE("wave11b: colorless add_mana works in pure mana abilities and execute_
 	ActivatedAbilityDef pure_ab;
 	pure_ab.label = "Add 2 colorless";
 	pure_ab.tap = true;
-	pure_ab.effect.kind = EffectKind::add_mana;
-	pure_ab.effect.amount = 2;
+	if (pure_ab.effects.empty()) pure_ab.effects.emplace_back();
+	pure_ab.effects[0].kind = EffectKind::add_mana;
+	pure_ab.effects[0].amount = 2;
 	pure_rock.activated_abilities.push_back(pure_ab);
 	catalog.add(pure_rock);
 
@@ -10862,10 +10772,10 @@ TEST_CASE("wave11b: colorless add_mana works in pure mana abilities and execute_
 
 	REQUIRE(activate_ability(m, catalog, 0, pure_id, 0));
 	CHECK(m.players[0].mana_pool.colorless == 2);
-	REQUIRE(m.players[0].manual_mana_taps.size() == 1);
-	CHECK(m.players[0].manual_mana_taps[0].colorless_added == 2);
-	REQUIRE(m.players[0].undo_stack.size() == 1);
-	CHECK(m.players[0].undo_stack[0].colorless_added == 2);
+	REQUIRE(m.player_controls[0].manual_mana_taps.size() == 1);
+	CHECK(m.player_controls[0].manual_mana_taps[0].colorless_added == 2);
+	REQUIRE(m.player_controls[0].undo_stack.size() == 1);
+	CHECK(m.player_controls[0].undo_stack[0].colorless_added == 2);
 	REQUIRE(undo_last_land_tap(m, catalog, 0));
 	CHECK(m.players[0].mana_pool.colorless == 0);
 	CHECK_FALSE(find_permanent(m, pure_id)->tapped);
@@ -10882,8 +10792,8 @@ TEST_CASE("wave11b: survive puzzle skips turn_limit+1 draw and saga steps (F015)
 {
 	CardCatalog catalog = make_test_catalog();
 	CardDef saga = make_spell("surv_saga", "Watchful Saga", "1W", CardType::enchantment, EffectKind::none);
-	saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 1 } });
-	saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", SpellEffect{ EffectKind::draw_cards, 1 } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", { SpellEffect{ EffectKind::gain_life, 1 } } });
+	saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", { SpellEffect{ EffectKind::draw_cards, 1 } } });
 	catalog.add(saga);
 
 	PuzzleSpec spec;
@@ -10985,25 +10895,19 @@ TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechani
 	CardCatalog catalog = make_test_catalog();
 	CardDef shield_c = make_creature("v4_shield", "Aegis Monk", "1W", 2, 2, { Keyword::prowess });
 	shield_c.protection_colors.add(ManaColor::red);
-	shield_c.triggers.push_back(TriggerDef{
-		TriggerEvent::when_leaves_battlefield,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	shield_c.triggers.push_back(TriggerDef{ TriggerEvent::when_leaves_battlefield, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(shield_c);
 
 	CardDef zero_hydra = make_creature("v4_hydra", "Seed Hydra", "G", 0, 0);
 	zero_hydra.replacements.push_back(ReplacementDef{
 		ReplacementKind::enters_with_plus_counters, 2, true, true });
-	zero_hydra.triggers.push_back(TriggerDef{
-		TriggerEvent::when_cast_self,
-		SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } });
+	zero_hydra.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_self, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } });
 	catalog.add(zero_hydra);
 
 	CardDef warded_cat = make_creature("v4_cat", "Prism Cat", "1G", 1, 2);
 	warded_cat.replacements.push_back(ReplacementDef{
 		ReplacementKind::prevent_next_damage, 2, true, true });
-	warded_cat.triggers.push_back(TriggerDef{
-		TriggerEvent::when_cast_creature,
-		SpellEffect{ EffectKind::add_charge_counters, 1, 0, 0, EffectTarget::self } });
+	warded_cat.triggers.push_back(TriggerDef{ TriggerEvent::when_cast_creature, { SpellEffect{ EffectKind::add_charge_counters, 1, 0, 0, EffectTarget::self } } });
 	catalog.add(warded_cat);
 
 	CardDef exiler = make_creature("v4_exiler", "Void Stalker", "1B", 2, 1);
@@ -11012,7 +10916,8 @@ TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechani
 	catalog.add(exiler);
 
 	CardDef shield_sp = make_spell("v4_shield_sp", "Ward Burst", "W", CardType::instant, EffectKind::add_shield_counters, 1);
-	shield_sp.effect.target = EffectTarget::friendly_creature;
+	if (shield_sp.effects.empty()) shield_sp.effects.emplace_back();
+	shield_sp.effects[0].target = EffectTarget::friendly_creature;
 	catalog.add(shield_sp);
 
 	CardDef minus_sp = make_spell("v4_minus_sp", "Wither Drop", "B", CardType::instant, EffectKind::add_minus_counters, 1);
@@ -11022,7 +10927,7 @@ TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechani
 	catalog.add(stun_sp);
 
 	CardDef kw_sp = make_spell("v4_kw_sp", "Feather Mark", "W", CardType::instant, EffectKind::add_keyword_counter);
-	kw_sp.effect.grants_keywords.add(Keyword::flying);
+	kw_sp.effects[0].grants_keywords.add(Keyword::flying);
 	catalog.add(kw_sp);
 
 	CardDef fog_sp = make_spell("v4_fog", "Dense Fog", "G", CardType::instant, EffectKind::prevent_combat_damage);
@@ -11057,7 +10962,7 @@ TEST_CASE("wave1c: multi-seed PendingChoice exclusivity soak across v4.0 mechani
 	MatchRuleOverrides ov;
 	ov.sides[0].emblems.push_back(EmblemDef{
 		"soak_emb", "Soak Emblem", {},
-		{ TriggerDef{ TriggerEvent::at_upkeep, SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } } });
+		{ TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target } } } } });
 
 	int observed_boundaries = 0;
 	for (std::uint64_t seed = 1; seed <= 8; ++seed)
@@ -11106,18 +11011,12 @@ TEST_CASE("wave1c: exile_instead_of_graveyard self_only")
 	CardDef self_exiler = make_creature("self_exiler", "Rift Martyr", "B", 1, 1);
 	self_exiler.replacements.push_back(ReplacementDef{
 		ReplacementKind::exile_instead_of_graveyard, 0, true, true });
-	self_exiler.triggers.push_back(TriggerDef{
-		TriggerEvent::when_dies,
-		SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target } });
-	self_exiler.triggers.push_back(TriggerDef{
-		TriggerEvent::when_leaves_battlefield,
-		SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } });
+	self_exiler.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::gain_life, 5, 0, 0, EffectTarget::default_target } } });
+	self_exiler.triggers.push_back(TriggerDef{ TriggerEvent::when_leaves_battlefield, { SpellEffect{ EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target } } });
 	catalog.add(self_exiler);
 
 	CardDef watcher = make_creature("death_watcher", "Soul Watcher", "B", 1, 1);
-	watcher.triggers.push_back(TriggerDef{
-		TriggerEvent::when_any_creature_dies,
-		SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::default_target } });
+	watcher.triggers.push_back(TriggerDef{ TriggerEvent::when_any_creature_dies, { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::default_target } } });
 	catalog.add(watcher);
 
 	MatchState m;
@@ -11444,8 +11343,8 @@ TEST_CASE("w6a: compute_open_mana preserves per-color ability indices and order-
 		ab.label = "Add 1";
 		ab.tap = true;
 		ab.sacrifice_self = true;
-		ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
-		ab.effect.mana_color = mc;
+		ab.effects = { SpellEffect{ EffectKind::add_mana, 1 } };
+		ab.effects[0].mana_color = mc;
 		prism.activated_abilities.push_back(ab);
 	}
 	catalog.add(prism);
@@ -11460,12 +11359,12 @@ TEST_CASE("w6a: compute_open_mana preserves per-color ability indices and order-
 		ActivatedAbilityDef blue_ab;
 		blue_ab.label = "Add U";
 		blue_ab.tap = true;
-		blue_ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
-		blue_ab.effect.mana_color = ManaColor::blue;
+		blue_ab.effects = { SpellEffect{ EffectKind::add_mana, 1 } };
+		blue_ab.effects[0].mana_color = ManaColor::blue;
 		ActivatedAbilityDef cl_ab;
 		cl_ab.label = "Add 1";
 		cl_ab.tap = true;
-		cl_ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
+		cl_ab.effects = { SpellEffect{ EffectKind::add_mana, 1 } };
 		if (colored_first)
 		{
 			rock.activated_abilities = { blue_ab, cl_ab };
@@ -11537,8 +11436,8 @@ TEST_CASE("w6a: has_any_legal_priority_action accounts for non-land mana produce
 	ActivatedAbilityDef tap_r;
 	tap_r.label = "Add R";
 	tap_r.tap = true;
-	tap_r.effect = SpellEffect{ EffectKind::add_mana, 1 };
-	tap_r.effect.mana_color = ManaColor::red;
+	tap_r.effects = { SpellEffect{ EffectKind::add_mana, 1 } };
+	tap_r.effects[0].mana_color = ManaColor::red;
 	dork.activated_abilities.push_back(tap_r);
 	catalog.add(dork);
 
@@ -11553,8 +11452,8 @@ TEST_CASE("w6a: has_any_legal_priority_action accounts for non-land mana produce
 		ab.label = "Add 1";
 		ab.tap = true;
 		ab.sacrifice_self = true;
-		ab.effect = SpellEffect{ EffectKind::add_mana, 1 };
-		ab.effect.mana_color = mc;
+		ab.effects = { SpellEffect{ EffectKind::add_mana, 1 } };
+		ab.effects[0].mana_color = mc;
 		prism.activated_abilities.push_back(ab);
 	}
 	catalog.add(prism);
@@ -11607,7 +11506,8 @@ TEST_CASE("w6a: sacrifice_creature cost allows casting creature and token spells
 	catalog.add(ash_fiend);
 
 	CardDef sac_muster = make_spell("f0041_muster", "Grim Muster", "1W", CardType::sorcery, EffectKind::create_tokens, 2);
-	sac_muster.effect.token_card_id = "tok_soldier";
+	if (sac_muster.effects.empty()) sac_muster.effects.emplace_back();
+	sac_muster.effects[0].token_card_id = "tok_soldier";
 	sac_muster.additional_cost = AdditionalCostDef{ AdditionalCostKind::sacrifice_creature, 1 };
 	catalog.add(sac_muster);
 
@@ -11701,8 +11601,9 @@ TEST_CASE("w6a: create_token_copy with use_x and X == 0 creates zero copies (F00
 	CardDef x_clone = make_spell(
 		"f0048_x_clone", "Echo Split", "U", CardType::sorcery, EffectKind::create_token_copy, 0);
 	x_clone.has_x_cost = true;
-	x_clone.effect.use_x = true;
-	x_clone.effect.target = EffectTarget::creature;
+	if (x_clone.effects.empty()) x_clone.effects.emplace_back();
+	x_clone.effects[0].use_x = true;
+	x_clone.effects[0].target = EffectTarget::creature;
 	catalog.add(x_clone);
 
 	MatchState m;
@@ -11755,20 +11656,22 @@ TEST_CASE("w6a: create_tokens and create_token_copy initialize Saga lore counter
 
 	CardDef tok_saga = make_spell("f0049_tok_saga", "Saga Echo", "", CardType::enchantment, EffectKind::none);
 	tok_saga.is_token = true;
-	tok_saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 2 } });
-	tok_saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", SpellEffect{ EffectKind::draw_cards, 1 } });
+	tok_saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", { SpellEffect{ EffectKind::gain_life, 2 } } });
+	tok_saga.saga_chapters.push_back(SagaChapterDef{ 2, "II", { SpellEffect{ EffectKind::draw_cards, 1 } } });
 	catalog.add(tok_saga);
 
 	CardDef summon_saga = make_spell("f0049_summon", "Conjure Saga", "1W", CardType::sorcery, EffectKind::create_tokens, 1);
-	summon_saga.effect.token_card_id = "f0049_tok_saga";
+	if (summon_saga.effects.empty()) summon_saga.effects.emplace_back();
+	summon_saga.effects[0].token_card_id = "f0049_tok_saga";
 	catalog.add(summon_saga);
 
 	CardDef one_ch_saga = make_spell("f0049_one_ch", "Brief Ode", "W", CardType::enchantment, EffectKind::none);
-	one_ch_saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", SpellEffect{ EffectKind::gain_life, 3 } });
+	one_ch_saga.saga_chapters.push_back(SagaChapterDef{ 1, "I", { SpellEffect{ EffectKind::gain_life, 3 } } });
 	catalog.add(one_ch_saga);
 
 	CardDef clone_perm = make_spell("f0049_clone", "Mirror Saga", "1U", CardType::sorcery, EffectKind::create_token_copy, 1);
-	clone_perm.effect.target = EffectTarget::default_target;
+	if (clone_perm.effects.empty()) clone_perm.effects.emplace_back();
+	clone_perm.effects[0].target = EffectTarget::default_target;
 	catalog.add(clone_perm);
 
 	// create_tokens with a 2-chapter Saga token.
@@ -11944,7 +11847,7 @@ TEST_CASE("w6a: AI bounds zero-effective-cost repeatable activated abilities (F0
 	free_heal.type = CardType::artifact;
 	ActivatedAbilityDef heal_ab;
 	heal_ab.label = "Gain 2";
-	heal_ab.effect = SpellEffect{ EffectKind::gain_life, 2 };
+	heal_ab.effects = { SpellEffect{ EffectKind::gain_life, 2 } };
 	free_heal.activated_abilities.push_back(heal_ab);
 	catalog.add(free_heal);
 
@@ -11955,7 +11858,7 @@ TEST_CASE("w6a: AI bounds zero-effective-cost repeatable activated abilities (F0
 	free_scry.type = CardType::artifact;
 	ActivatedAbilityDef scry_ab;
 	scry_ab.label = "Scry 1";
-	scry_ab.effect = SpellEffect{ EffectKind::scry, 1 };
+	scry_ab.effects = { SpellEffect{ EffectKind::scry, 1 } };
 	free_scry.activated_abilities.push_back(scry_ab);
 	catalog.add(free_scry);
 
@@ -12096,7 +11999,7 @@ TEST_CASE("d4a: Saga final chapter ending in PendingChoice stays alive until cho
 		saga.subtypes = { "Saga" };
 		SagaChapterDef ch1;
 		ch1.chapter = 1;
-		ch1.effect = SpellEffect{ kind, amount };
+		ch1.effects = { SpellEffect{ kind, amount } };
 		saga.saga_chapters.push_back(ch1);
 		if (buff_opp_toughness)
 		{
@@ -12380,24 +12283,18 @@ TEST_CASE("d4a: LKI preserves granted lifelink and deathtouch after source leave
 	catalog.add(aura);
 
 	CardDef dies_ping = make_creature("f0046_dies", "Pyre Acolyte", "R", 1, 1);
-	dies_ping.triggers.push_back(TriggerDef{
-		TriggerEvent::when_dies,
-		SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any },
-		{} });
+	dies_ping.triggers.push_back(TriggerDef{ TriggerEvent::when_dies, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 	catalog.add(dies_ping);
 
 	CardDef leaves_ping = make_creature("f0046_leaves", "Ember Warden", "R", 1, 1);
-	leaves_ping.triggers.push_back(TriggerDef{
-		TriggerEvent::when_leaves_battlefield,
-		SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any },
-		{} });
+	leaves_ping.triggers.push_back(TriggerDef{ TriggerEvent::when_leaves_battlefield, { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } } });
 	catalog.add(leaves_ping);
 
 	CardDef sac_ping = make_creature("f0046_sac", "Cinder Zealot", "R", 1, 1);
 	ActivatedAbilityDef sac_ab;
 	sac_ab.label = "Sac ping";
 	sac_ab.sacrifice_self = true;
-	sac_ab.effect = SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any };
+	sac_ab.effects = { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } };
 	sac_ping.activated_abilities.push_back(sac_ab);
 	catalog.add(sac_ping);
 
@@ -12405,7 +12302,7 @@ TEST_CASE("d4a: LKI preserves granted lifelink and deathtouch after source leave
 	ActivatedAbilityDef tap_ab;
 	tap_ab.label = "Tap ping";
 	tap_ab.tap = true;
-	tap_ab.effect = SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any };
+	tap_ab.effects = { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::any } };
 	tap_ping.activated_abilities.push_back(tap_ab);
 	catalog.add(tap_ping);
 
@@ -12565,7 +12462,7 @@ TEST_CASE("d4a: AI excludes tapping utility land when checking Ward affordabilit
 	ActivatedAbilityDef ping;
 	ping.label = "Ping 2";
 	ping.tap = true;
-	ping.effect = SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature };
+	ping.effects = { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature } };
 	util_land.activated_abilities.push_back(ping);
 	catalog.add(util_land);
 
@@ -12573,7 +12470,7 @@ TEST_CASE("d4a: AI excludes tapping utility land when checking Ward affordabilit
 	ActivatedAbilityDef add_r;
 	add_r.label = "Add R";
 	add_r.tap = true;
-	add_r.effect = SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red };
+	add_r.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red } };
 	mana_util.activated_abilities.push_back(add_r);
 	catalog.add(mana_util);
 
@@ -12636,7 +12533,7 @@ TEST_CASE("d4a: AI evaluates duplicate permanents with activated fight using eac
 	fight_ab.label = "Fight";
 	fight_ab.mana_cost = parse_mana_cost("G");
 	fight_ab.tap = true;
-	fight_ab.effect = SpellEffect{ EffectKind::fight, 0 };
+	fight_ab.effects = { SpellEffect{ EffectKind::fight, 0 } };
 	brawler.activated_abilities.push_back(fight_ab);
 	catalog.add(brawler);
 	catalog.add(make_creature("f0077_brute", "Cave Brute", "2G", 3, 3));
@@ -12691,14 +12588,14 @@ TEST_CASE("d4a: indestructible creature does not consume shield counter on letha
 	CardDef ping_src = make_creature("f0111_pinger", "Soul Lancer", "1R", 1, 1, { Keyword::lifelink });
 	ActivatedAbilityDef ping3;
 	ping3.label = "Ping 3";
-	ping3.effect = SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::creature };
+	ping3.effects = { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::creature } };
 	ping_src.activated_abilities.push_back(ping3);
 	catalog.add(ping_src);
 
 	CardDef dt_ping_src = make_creature("f0111_dtpinger", "Fang Lancer", "1B", 1, 1, { Keyword::deathtouch, Keyword::lifelink });
 	ActivatedAbilityDef ping1;
 	ping1.label = "Ping 1";
-	ping1.effect = SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::creature };
+	ping1.effects = { SpellEffect{ EffectKind::deal_damage, 1, 0, 0, EffectTarget::creature } };
 	dt_ping_src.activated_abilities.push_back(ping1);
 	catalog.add(dt_ping_src);
 
@@ -12831,7 +12728,7 @@ TEST_CASE("d4a: undo_stack 32-entry eviction keeps legacy manual tap vectors syn
 	ActivatedAbilityDef tap_mana;
 	tap_mana.label = "Add C";
 	tap_mana.tap = true;
-	tap_mana.effect = SpellEffect{ EffectKind::add_mana, 1 };
+	tap_mana.effects = { SpellEffect{ EffectKind::add_mana, 1 } };
 	rock.activated_abilities.push_back(tap_mana);
 	catalog.add(rock);
 
@@ -12851,7 +12748,7 @@ TEST_CASE("d4a: undo_stack 32-entry eviction keeps legacy manual tap vectors syn
 			REQUIRE(tap_land_for_mana(m, catalog, 0, id));
 		}
 
-		const PlayerState& p0 = m.players[0];
+		const PlayerControlState& p0 = m.player_controls[0];
 		CHECK(p0.undo_stack.size() == max_undo_stack_entries);
 		CHECK(p0.manual_tapped_lands.size() == max_undo_stack_entries);
 		CHECK(p0.manual_tapped_colors.size() == max_undo_stack_entries);
@@ -12889,7 +12786,7 @@ TEST_CASE("d4a: undo_stack 32-entry eviction keeps legacy manual tap vectors syn
 			REQUIRE(tap_land_for_mana(m, catalog, 0, lid));
 		}
 
-		const PlayerState& p0 = m.players[0];
+		const PlayerControlState& p0 = m.player_controls[0];
 		CHECK(p0.undo_stack.size() == max_undo_stack_entries);
 		CHECK(p0.manual_mana_taps.size() == max_undo_stack_entries);
 		for (std::size_t i = 0; i < max_undo_stack_entries; ++i)
@@ -12912,10 +12809,7 @@ TEST_CASE("d4a: emblem triggers do not bind colliding card_id as source_def or l
 	CardDef clash = make_creature(
 		"f0125_clash", "Crimson Clasher", "2R", 2, 2, { Keyword::deathtouch, Keyword::lifelink });
 	clash.color = ManaColor::red;
-	clash.triggers.push_back(TriggerDef{
-		TriggerEvent::at_upkeep,
-		SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any },
-		{} });
+	clash.triggers.push_back(TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any } } });
 	catalog.add(clash);
 
 	CardDef pro_red = make_creature("f0125_prored", "Ruby Warder", "2W", 0, 4);
@@ -12934,10 +12828,7 @@ TEST_CASE("d4a: emblem triggers do not bind colliding card_id as source_def or l
 		EmblemDef emb;
 		emb.id = "f0125_clash";
 		emb.label = "Solar Crest";
-		emb.triggers.push_back(TriggerDef{
-			TriggerEvent::at_upkeep,
-			SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any },
-			{} });
+		emb.triggers.push_back(TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::any } } });
 		m.config.overrides.sides[0].emblems.push_back(emb);
 		const int pro_red_id = add_perm(m, 1, "f0125_prored");
 
@@ -13058,7 +12949,7 @@ TEST_CASE("d4a: is_supported_emblem_trigger_event matches watcher events and AI 
 		MatchState with_emb = base;
 		EmblemDef emb;
 		emb.id = "f0127_emb";
-		emb.triggers.push_back(TriggerDef{ ev, SpellEffect{ EffectKind::draw_cards, 2 }, {} });
+		emb.triggers.push_back(TriggerDef{ ev, { SpellEffect{ EffectKind::draw_cards, 2 } } });
 		with_emb.config.overrides.sides[0].emblems.push_back(emb);
 		CHECK(evaluate_board(with_emb, catalog, 0) == base_score);
 	}
@@ -13066,8 +12957,7 @@ TEST_CASE("d4a: is_supported_emblem_trigger_event matches watcher events and AI 
 	MatchState with_upkeep = base;
 	EmblemDef upkeep_emb;
 	upkeep_emb.id = "f0127_upkeep";
-	upkeep_emb.triggers.push_back(TriggerDef{
-		TriggerEvent::at_upkeep, SpellEffect{ EffectKind::draw_cards, 2 }, {} });
+	upkeep_emb.triggers.push_back(TriggerDef{ TriggerEvent::at_upkeep, { SpellEffect{ EffectKind::draw_cards, 2 } } });
 	with_upkeep.config.overrides.sides[0].emblems.push_back(upkeep_emb);
 	CHECK(evaluate_board(with_upkeep, catalog, 0) > base_score);
 
@@ -13075,8 +12965,7 @@ TEST_CASE("d4a: is_supported_emblem_trigger_event matches watcher events and AI 
 	MatchState atk_state = base;
 	EmblemDef atk_emb;
 	atk_emb.id = "f0127_atk_emb";
-	atk_emb.triggers.push_back(TriggerDef{
-		TriggerEvent::when_attacks, SpellEffect{ EffectKind::gain_life, 5 }, {} });
+	atk_emb.triggers.push_back(TriggerDef{ TriggerEvent::when_attacks, { SpellEffect{ EffectKind::gain_life, 5 } } });
 	atk_state.config.overrides.sides[0].emblems.push_back(atk_emb);
 	const std::array<int, 1> atks = { atk_id };
 	REQUIRE(declare_attackers(atk_state, catalog, 0, atks));
@@ -13108,7 +12997,7 @@ TEST_CASE("d4a: compute_cast_mana_shortfall matches diagnose_cast_block under co
 	burn_c.name = "Creature Spark";
 	burn_c.cost = parse_mana_cost("R");
 	burn_c.type = CardType::instant;
-	burn_c.effect = SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature };
+	burn_c.effects = { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature } };
 	catalog.add(burn_c);
 
 	CardDef ward2 = make_creature("f0131_ward2", "Slag Warden", "2G", 3, 3);
@@ -13123,10 +13012,10 @@ TEST_CASE("d4a: compute_cast_mana_shortfall matches diagnose_cast_block under co
 	modal.type = CardType::instant;
 	ModalOption m0;
 	m0.label = "Hit creature";
-	m0.effect = SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature };
+	m0.effects = { SpellEffect{ EffectKind::deal_damage, 2, 0, 0, EffectTarget::creature } };
 	ModalOption m1;
 	m1.label = "Draw";
-	m1.effect = SpellEffect{ EffectKind::draw_cards, 1 };
+	m1.effects = { SpellEffect{ EffectKind::draw_cards, 1 } };
 	modal.modal_options = { m0, m1 };
 	catalog.add(modal);
 
@@ -13204,5 +13093,662 @@ TEST_CASE("d4a: compute_cast_mana_shortfall matches diagnose_cast_block under co
 		CHECK_FALSE(sf.affordable);
 		CHECK(sf.generic_short == 1);
 		CHECK(sf.total_short == 1);
+	}
+}
+
+TEST_CASE("M12.3a CardDefId lookup, at, all, and upsert stability")
+{
+	CardCatalog cat;
+	CHECK(cat.empty());
+	CHECK(cat.size() == 0);
+	CHECK(cat.all().empty());
+	CHECK(cat.find_id("alpha") == invalid_card_def_id);
+	CHECK(cat.at(0) == nullptr);
+	CHECK(cat.at(invalid_card_def_id) == nullptr);
+	CHECK_THROWS_AS(cat.add(CardDef{}), std::invalid_argument);
+
+	cat.add(make_creature("alpha", "Alpha", "W", 1, 1));
+	cat.add(make_creature("beta", "Beta", "1R", 2, 2));
+	cat.add(make_creature("gamma", "Gamma", "2G", 3, 3));
+
+	const std::string beta_key = "beta";
+	const std::string_view gamma_key = "gamma";
+	const CardDefId id_alpha = cat.find_id("alpha");
+	const CardDefId id_beta = cat.find_id(beta_key);
+	const CardDefId id_gamma = cat.find_id(gamma_key);
+	CHECK(id_alpha == 0);
+	CHECK(id_beta == 1);
+	CHECK(id_gamma == 2);
+	CHECK(cat.size() == 3);
+	CHECK(cat.all().size() == 3);
+	REQUIRE(cat.at(id_alpha) != nullptr);
+	REQUIRE(cat.at(id_beta) != nullptr);
+	REQUIRE(cat.at(id_gamma) != nullptr);
+	CHECK(cat.at(id_alpha) == &cat.all()[id_alpha]);
+	CHECK(cat.at(id_beta) == &cat.all()[id_beta]);
+	CHECK(cat.at(id_gamma) == &cat.all()[id_gamma]);
+	CHECK(cat.at(3) == nullptr);
+	CHECK(cat.at(invalid_card_def_id) == nullptr);
+
+	// Upserting an existing card id updates in place without changing any CardDefId.
+	cat.add(make_creature("beta", "Beta Revised", "2R", 4, 5));
+	CHECK(cat.size() == 3);
+	CHECK(cat.find_id("alpha") == id_alpha);
+	CHECK(cat.find_id("beta") == id_beta);
+	CHECK(cat.find_id("gamma") == id_gamma);
+	CHECK(cat.at(id_beta)->name == "Beta Revised");
+	CHECK(cat.at(id_beta)->power == 4);
+	CHECK(cat.require("beta").toughness == 5);
+	CHECK(cat.all()[id_beta].name == "Beta Revised");
+
+	// Vector constructor preserves first-seen id order when upserting duplicates.
+	const std::vector<CardDef> defs = {
+		make_creature("one", "One", "W", 1, 1),
+		make_creature("two", "Two", "U", 1, 2),
+		make_creature("one", "One V2", "1W", 2, 3),
+	};
+	const CardCatalog from_vec(defs);
+	CHECK(from_vec.size() == 2);
+	CHECK(from_vec.find_id("one") == 0);
+	CHECK(from_vec.find_id("two") == 1);
+	CHECK(from_vec.at(0)->name == "One V2");
+	CHECK(from_vec.at(0)->power == 2);
+}
+
+TEST_CASE("M12.3a Aura::aura_target preserved after collapsing effects")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef friendly_aura;
+	friendly_aura.id = "m12_friendly_aura";
+	friendly_aura.name = "M12 Ward Boon";
+	friendly_aura.cost = parse_mana_cost("W");
+	friendly_aura.type = CardType::enchantment;
+	friendly_aura.is_aura = true;
+	friendly_aura.aura_target = EffectTarget::friendly_creature;
+	friendly_aura.grants_power = 2;
+	friendly_aura.grants_toughness = 2;
+	catalog.add(friendly_aura);
+
+	CardDef any_aura;
+	any_aura.id = "m12_any_aura";
+	any_aura.name = "M12 Shackles";
+	any_aura.cost = parse_mana_cost("B");
+	any_aura.type = CardType::enchantment;
+	any_aura.is_aura = true;
+	any_aura.grants_power = -1;
+	any_aura.grants_toughness = -2;
+	catalog.add(any_aura);
+
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	const int my_bear = add_perm(m, 0, "bear");
+	const int opp_bear = add_perm(m, 1, "bear");
+	add_perm(m, 0, "plains");
+	add_perm(m, 0, "swamp");
+	m.players[0].hand = { "m12_friendly_aura" };
+
+	const CardDef& fdef = catalog.require("m12_friendly_aura");
+	const CardDef& adef = catalog.require("m12_any_aura");
+	CHECK(adef.aura_target == EffectTarget::creature);
+	CHECK(fdef.aura_target == EffectTarget::friendly_creature);
+	CHECK(fdef.effects.empty());
+
+	CHECK(is_valid_target(m, catalog, 0, fdef, Target{ TargetKind::permanent, my_bear }));
+	CHECK_FALSE(is_valid_target(m, catalog, 0, fdef, Target{ TargetKind::permanent, opp_bear }));
+	CHECK(is_valid_target(m, catalog, 0, adef, Target{ TargetKind::permanent, my_bear }));
+	CHECK(is_valid_target(m, catalog, 0, adef, Target{ TargetKind::permanent, opp_bear }));
+
+	const std::vector<Target> f_targets = legal_targets_for_card(m, catalog, 0, fdef);
+	REQUIRE(f_targets.size() == 1);
+	CHECK(f_targets[0] == Target{ TargetKind::permanent, my_bear });
+	CHECK(legal_targets_for_card(m, catalog, 0, adef).size() == 2);
+
+	const AiDecision ai_pick = choose_ai_action(m, catalog, 0, AiDifficulty::veteran);
+	if (ai_pick.kind == AiActionKind::cast_spell)
+	{
+		CHECK(ai_pick.target == Target{ TargetKind::permanent, my_bear });
+	}
+
+	CHECK_FALSE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, opp_bear }));
+	REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, my_bear }));
+	pass_both(m, catalog);
+
+	const Permanent* attached_bear = find_permanent(m, my_bear);
+	REQUIRE(attached_bear != nullptr);
+	CHECK(effective_power(m, *attached_bear, catalog) == 4);
+	CHECK(effective_toughness(m, *attached_bear, catalog) == 4);
+}
+
+TEST_CASE("M12.3a PlayerControlState is not cloned by copy_for_sim")
+{
+	MatchState src;
+	src.turn_number = 3;
+	src.players[0].life = 17;
+	src.players[1].life = 14;
+	src.record_log = true;
+	src.action_log.push_back("entry");
+	src.record_commands = true;
+	src.command_log.push_back(MatchCommand{});
+	src.record_events = true;
+	src.events.push_back(MatchEvent{});
+
+	for (std::size_t p = 0; p < 2; ++p)
+	{
+		PlayerControlState& ctrl = src.player_controls[p];
+		ctrl.manual_tapped_lands = { static_cast<int>(10 + p) };
+		ctrl.manual_tapped_colors = { ManaColor::red };
+		ctrl.manual_mana_taps.push_back(ManualManaTap{ static_cast<int>(10 + p), { ManaColor::red }, 0, true, -1 });
+		ctrl.undo_stack.push_back(UndoAction{});
+		ctrl.phase_stops.set_stop(Phase::upkeep, p == 0, true);
+		ctrl.auto_pass_mode = (p == 0) ? AutoPassMode::hold_priority_once : AutoPassMode::pass_to_end;
+	}
+
+	MatchState dst;
+	dst.player_controls[0].manual_tapped_lands = { 99 };
+	dst.player_controls[0].undo_stack.push_back(UndoAction{});
+	dst.player_controls[0].phase_stops.set_stop(Phase::end, true, true);
+	dst.player_controls[0].auto_pass_mode = AutoPassMode::pass_to_end;
+	dst.player_controls[1].manual_tapped_colors = { ManaColor::blue };
+
+	copy_for_sim(src, dst);
+	CHECK(dst.turn_number == 3);
+	CHECK(dst.players[0].life == 17);
+	CHECK(dst.players[1].life == 14);
+	CHECK_FALSE(dst.record_log);
+	CHECK(dst.action_log.empty());
+	CHECK_FALSE(dst.record_commands);
+	CHECK(dst.command_log.empty());
+	CHECK_FALSE(dst.record_events);
+	CHECK(dst.events.empty());
+
+	for (std::size_t p = 0; p < 2; ++p)
+	{
+		const PlayerControlState& ctrl = dst.player_controls[p];
+		CHECK(ctrl.manual_tapped_lands.empty());
+		CHECK(ctrl.manual_tapped_colors.empty());
+		CHECK(ctrl.manual_mana_taps.empty());
+		CHECK(ctrl.undo_stack.empty());
+		CHECK(ctrl.phase_stops == PhaseStopMask{});
+		CHECK(ctrl.auto_pass_mode == AutoPassMode::smart_auto);
+	}
+
+	// Self-copy also clears PlayerControlState and disables event/log/command recording.
+	copy_for_sim(src, src);
+	CHECK_FALSE(src.record_log);
+	CHECK(src.action_log.empty());
+	CHECK_FALSE(src.record_commands);
+	CHECK(src.command_log.empty());
+	CHECK_FALSE(src.record_events);
+	CHECK(src.events.empty());
+	for (const PlayerControlState& ctrl : src.player_controls)
+	{
+		CHECK(ctrl.manual_tapped_lands.empty());
+		CHECK(ctrl.manual_tapped_colors.empty());
+		CHECK(ctrl.manual_mana_taps.empty());
+		CHECK(ctrl.undo_stack.empty());
+		CHECK(ctrl.phase_stops == PhaseStopMask{});
+		CHECK(ctrl.auto_pass_mode == AutoPassMode::smart_auto);
+	}
+}
+
+TEST_CASE("M12.3a combat damage preview first_strike_player_damage parity and empty live_blockers")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("m12_fs_guy", "First Striker", "1R", 3, 2, { Keyword::first_strike }));
+	catalog.add(make_creature("m12_ds_guy", "Double Striker", "1RW", 2, 2, { Keyword::double_strike }));
+	catalog.add(make_creature("m12_fs_tramp", "Blitz Rhino", "2RG", 5, 4, { Keyword::first_strike, Keyword::trample }));
+	catalog.add(make_creature("m12_ds_tramp", "Twin Rhino", "2RG", 3, 3, { Keyword::double_strike, Keyword::trample }));
+
+	SUBCASE("unblocked first strike matches preview")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "m12_fs_guy");
+		const std::array<int, 1> atks = { atk };
+		const auto previews = preview_combat_outcomes(m, catalog, atks, {});
+		REQUIRE(previews.size() == 1);
+		CHECK(previews[0].first_strike_player_damage == 3);
+		CHECK(previews[0].unblocked_damage_to_player == 3);
+		CHECK(previews[0].total_player_damage == 3);
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		if (needs_blocker_declaration(m))
+		{
+			REQUIRE(declare_blockers(m, catalog, 1, {}));
+			pass_both(m, catalog);
+		}
+		CHECK(m.phase == Phase::combat_first_strike_damage);
+		CHECK(20 - m.players[1].life == previews[0].first_strike_player_damage);
+		pass_both(m, catalog);
+		CHECK(20 - m.players[1].life == previews[0].total_player_damage);
+	}
+
+	SUBCASE("unblocked double strike matches first strike and total preview")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "m12_ds_guy");
+		const std::array<int, 1> atks = { atk };
+		const auto previews = preview_combat_outcomes(m, catalog, atks, {});
+		REQUIRE(previews.size() == 1);
+		CHECK(previews[0].has_double_strike);
+		CHECK(previews[0].strike_count == 2);
+		CHECK(previews[0].first_strike_player_damage == 2);
+		CHECK(previews[0].total_player_damage == 4);
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		if (needs_blocker_declaration(m))
+		{
+			REQUIRE(declare_blockers(m, catalog, 1, {}));
+			pass_both(m, catalog);
+		}
+		CHECK(m.phase == Phase::combat_first_strike_damage);
+		CHECK(20 - m.players[1].life == previews[0].first_strike_player_damage);
+		pass_both(m, catalog);
+		CHECK(20 - m.players[1].life == previews[0].total_player_damage);
+	}
+
+	SUBCASE("blocked first-strike and double-strike tramplers match preview")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int fs_atk = add_perm(m, 0, "m12_fs_tramp");
+		const int bear = add_perm(m, 1, "bear");
+		const std::array<int, 1> atks = { fs_atk };
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ bear, fs_atk } };
+		const auto previews = preview_combat_outcomes(m, catalog, atks, blks);
+		REQUIRE(previews.size() == 1);
+		CHECK(previews[0].first_strike_player_damage == 3);
+		CHECK(previews[0].trample_damage_to_player == 3);
+		CHECK(previews[0].total_player_damage == 3);
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		pass_both(m, catalog);
+		CHECK(20 - m.players[1].life == previews[0].first_strike_player_damage);
+		pass_both(m, catalog);
+		CHECK(20 - m.players[1].life == previews[0].total_player_damage);
+
+		MatchState m2;
+		m2.phase = Phase::combat_attackers;
+		m2.active_player = 0;
+		m2.priority_player = 0;
+		const int ds_atk = add_perm(m2, 0, "m12_ds_tramp");
+		const int bear2 = add_perm(m2, 1, "bear");
+		const std::array<int, 1> atks2 = { ds_atk };
+		const std::array<BlockAssignment, 1> blks2 = { BlockAssignment{ bear2, ds_atk } };
+		const auto p2 = preview_combat_outcomes(m2, catalog, atks2, blks2);
+		REQUIRE(p2.size() == 1);
+		CHECK(p2[0].first_strike_player_damage == 1);
+		CHECK(p2[0].trample_damage_to_player == 4);
+		CHECK(p2[0].total_player_damage == 4);
+
+		REQUIRE(declare_attackers(m2, catalog, 0, atks2));
+		pass_both(m2, catalog);
+		REQUIRE(declare_blockers(m2, catalog, 1, blks2));
+		pass_both(m2, catalog);
+		CHECK(20 - m2.players[1].life == p2[0].first_strike_player_damage);
+		pass_both(m2, catalog);
+		CHECK(20 - m2.players[1].life == p2[0].total_player_damage);
+	}
+
+	SUBCASE("blocked non-trample attacker with empty live_blockers deals 0 face damage")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int giant = add_perm(m, 0, "giant");
+		const int runner = add_perm(m, 1, "runner");
+		add_perm(m, 0, "mountain");
+		m.players[0].hand = { "bolt" };
+
+		const std::array<int, 1> atks = { giant };
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		const std::array<BlockAssignment, 1> blks = { BlockAssignment{ runner, giant } };
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, runner }));
+		pass_both(m, catalog);
+		REQUIRE(find_permanent(m, runner) == nullptr);
+		pass_both(m, catalog);
+		CHECK(m.players[1].life == 20);
+
+		// Directly verify empty live_blockers (already marked blocked, zero remaining blocks)
+		// deals 0 face damage for non-trample, while trample still hits face for full power.
+		MatchState direct;
+		direct.phase = Phase::combat_blockers;
+		direct.active_player = 0;
+		direct.priority_player = 0;
+		const int g2 = add_perm(direct, 0, "giant");
+		const int r2 = add_perm(direct, 0, "rhino");
+		direct.combat.attackers_declared = true;
+		direct.combat.blockers_declared = true;
+		direct.combat.attackers = { g2, r2 };
+		direct.combat.blocked_attackers = { g2, r2 };
+		direct.combat.blocks.clear();
+		pass_both(direct, catalog);
+		CHECK(direct.players[1].life == 15);
+	}
+}
+
+TEST_CASE("M12.3a MatchEvent emission and copy_for_sim disables event recording")
+{
+	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_spell("m12_bounce", "Snap Back", "U", CardType::instant, EffectKind::bounce_creature));
+
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	m.record_events = true;
+	m.events.clear();
+
+	// 1. Trigger queued + zone change (cast) + damage dealt
+	const int spark = add_perm(m, 0, "spark_etb");
+	(void)spark;
+	add_perm(m, 0, "mountain");
+	add_perm(m, 0, "mountain");
+	add_perm(m, 0, "island");
+	add_perm(m, 0, "island");
+	add_perm(m, 1, "island");
+	add_perm(m, 1, "island");
+	m.players[0].hand = { "spark_etb", "bolt", "m12_bounce" };
+	m.players[1].hand = { "negate" };
+	const int opp_bear = add_perm(m, 1, "bear");
+	const int my_paladin = add_perm(m, 0, "paladin");
+
+	// Cast spark_etb (zone_changed cast) -> resolves -> trigger_queued (when_enters)
+	REQUIRE(cast_spell(m, catalog, 0, 0, Target{}));
+	pass_both(m, catalog);
+	REQUIRE(choose_trigger_target(m, catalog, 0, Target{ TargetKind::player, 1 }));
+	pass_both(m, catalog);
+
+	// Cast bolt, opponent counters it with negate
+	REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::player, 1 }));
+	const int bolt_stack_id = m.stack.back().stack_id;
+	REQUIRE(pass_priority(m, catalog, 0));
+	REQUIRE(cast_spell(m, catalog, 1, 0, Target{ TargetKind::stack_item, bolt_stack_id }));
+	const int negate_stack_id = m.stack.back().stack_id;
+	pass_both(m, catalog); // negate resolves, counters bolt
+
+	// Bounce opponent's bear
+	REQUIRE(cast_spell(m, catalog, 0, 0, Target{ TargetKind::permanent, opp_bear }));
+	pass_both(m, catalog);
+
+	// Combat with lifelink paladin + lethal match end
+	m.players[1].life = 3;
+	m.phase = Phase::combat_attackers;
+	m.active_player = 0;
+	m.priority_player = 0;
+	m.consecutive_passes = 0;
+	const std::array<int, 1> atks = { my_paladin };
+	REQUIRE(declare_attackers(m, catalog, 0, atks));
+	pass_both(m, catalog);
+	if (needs_blocker_declaration(m))
+	{
+		REQUIRE(declare_blockers(m, catalog, 1, {}));
+		pass_both(m, catalog);
+	}
+
+	bool saw_lifelink = false;
+	bool saw_countered = false;
+	bool saw_bounce = false;
+	bool saw_trigger_queued = false;
+	bool saw_damage = false;
+	bool saw_zone_cast = false;
+	bool saw_match_ended = false;
+	std::uint64_t prev_seq = 0;
+
+	for (const MatchEvent& ev : m.events)
+	{
+		CHECK(ev.seq > prev_seq);
+		prev_seq = ev.seq;
+		if (ev.kind == MatchEventKind::life_changed &&
+			ev.life_cause == LifeChangeCause::lifelink &&
+			ev.player == 0 &&
+			ev.delta == 3 &&
+			ev.source_permanent_id == my_paladin)
+		{
+			saw_lifelink = true;
+		}
+		if (ev.kind == MatchEventKind::stack_resolved &&
+			ev.stack_id == bolt_stack_id &&
+			ev.countered_by_stack_id == negate_stack_id &&
+			!ev.fizzled &&
+			ev.card_id == "bolt")
+		{
+			saw_countered = true;
+		}
+		if (ev.kind == MatchEventKind::zone_changed &&
+			ev.zone_reason == ZoneChangeReason::bounce &&
+			ev.from_zone == MatchZone::battlefield &&
+			ev.to_zone == MatchZone::hand &&
+			ev.card_id == "bear")
+		{
+			saw_bounce = true;
+		}
+		if (ev.kind == MatchEventKind::trigger_queued &&
+			ev.trigger_event == TriggerEvent::when_enters &&
+			ev.source_card_id == "spark_etb")
+		{
+			saw_trigger_queued = true;
+		}
+		if (ev.kind == MatchEventKind::damage_dealt && ev.amount > 0)
+		{
+			saw_damage = true;
+		}
+		if (ev.kind == MatchEventKind::zone_changed &&
+			ev.zone_reason == ZoneChangeReason::cast &&
+			ev.to_zone == MatchZone::stack)
+		{
+			saw_zone_cast = true;
+		}
+		if (ev.kind == MatchEventKind::match_ended &&
+			ev.winner == 0 &&
+			!ev.is_draw)
+		{
+			saw_match_ended = true;
+		}
+	}
+
+	CHECK(saw_lifelink);
+	CHECK(saw_countered);
+	CHECK(saw_bounce);
+	CHECK(saw_trigger_queued);
+	CHECK(saw_damage);
+	CHECK(saw_zone_cast);
+	CHECK(saw_match_ended);
+
+	// copy_for_sim sets record_events = false, clears events, and records zero events on mutation.
+	MatchState sim;
+	copy_for_sim(m, sim);
+	CHECK_FALSE(sim.record_events);
+	CHECK(sim.events.empty());
+	sim.winner.reset();
+	sim.players[1].life = 0;
+	check_state_based_actions(sim);
+	CHECK(sim.events.empty());
+}
+
+TEST_CASE("M12.3a AI hidden-state invariance for opponent hand and library order")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	auto make_base = []()
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 16;
+		m.players[1].life = 14;
+		m.players[0].hand = { "bolt", "bear", "mountain" };
+		m.players[0].library = { "plains", "forest", "island" };
+		m.players[1].hand = { "negate", "giant", "destroy" };
+		m.players[1].library = { "plains", "island", "swamp", "mountain", "forest", "rhino" };
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "forest");
+		add_perm(m, 0, "forest");
+		add_perm(m, 1, "island");
+		add_perm(m, 1, "island");
+		add_perm(m, 1, "bear");
+		return m;
+	};
+
+	const MatchState a = make_base();
+	MatchState b = make_base();
+	// Mutate opponent hidden hand contents (same count) and reverse library order (same count).
+	b.players[1].hand = { "owl", "heal", "banner" };
+	std::reverse(b.players[1].library.begin(), b.players[1].library.end());
+	std::swap(b.players[1].library[1], b.players[1].library[4]);
+
+	for (const AiDifficulty diff : { AiDifficulty::rookie, AiDifficulty::veteran, AiDifficulty::master })
+	{
+		AiThinkJob job_a;
+		AiThinkJob job_b;
+		begin_ai_think(job_a, a, 0, diff);
+		begin_ai_think(job_b, b, 0, diff);
+		CHECK(job_a.state_fingerprint == job_b.state_fingerprint);
+
+		const AiDecision da = choose_ai_action(a, catalog, 0, diff);
+		const AiDecision db = choose_ai_action(b, catalog, 0, diff);
+		CHECK(da.kind == db.kind);
+		CHECK(da.hand_index == db.hand_index);
+		CHECK(da.target == db.target);
+		CHECK(da.secondary_target == db.secondary_target);
+		CHECK(da.perm_id == db.perm_id);
+		CHECK(da.ability_index == db.ability_index);
+		CHECK(da.chosen_x == db.chosen_x);
+		CHECK(da.chosen_mode == db.chosen_mode);
+		CHECK(da.attackers == db.attackers);
+		CHECK(da.blocks == db.blocks);
+		CHECK(da.summary == db.summary);
+	}
+
+	// Mutating the AI's own hand contents must change the state fingerprint.
+	MatchState c = make_base();
+	c.players[0].hand[0] = "heal";
+	AiThinkJob job_base;
+	AiThinkJob job_own;
+	begin_ai_think(job_base, a, 0, AiDifficulty::veteran);
+	begin_ai_think(job_own, c, 0, AiDifficulty::veteran);
+	CHECK(job_base.state_fingerprint != job_own.state_fingerprint);
+}
+
+TEST_CASE("M12.3a step_ai_think respects strict max_sims_per_tick across multi-producer mana")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	CardDef multi_rock;
+	multi_rock.id = "m12_multi_rock";
+	multi_rock.name = "M12 Prism Rock";
+	multi_rock.cost = parse_mana_cost("2");
+	multi_rock.type = CardType::artifact;
+	ActivatedAbilityDef add_r;
+	add_r.label = "+R";
+	add_r.tap = true;
+	add_r.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::red } };
+	ActivatedAbilityDef add_u;
+	add_u.label = "+U";
+	add_u.tap = true;
+	add_u.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::blue } };
+	multi_rock.activated_abilities = { add_r, add_u };
+	catalog.add(multi_rock);
+
+	CardDef green_rock;
+	green_rock.id = "m12_green_rock";
+	green_rock.name = "M12 Moss Rock";
+	green_rock.cost = parse_mana_cost("1");
+	green_rock.type = CardType::artifact;
+	ActivatedAbilityDef add_g;
+	add_g.label = "+G";
+	add_g.tap = true;
+	add_g.effects = { SpellEffect{ EffectKind::add_mana, 1, 0, 0, EffectTarget::default_target, {}, ManaColor::green } };
+	green_rock.activated_abilities = { add_g };
+	catalog.add(green_rock);
+
+	CardDef combo_wrath = make_spell("m12_combo_wrath", "M12 Bad Wrath", "2RG", CardType::sorcery, EffectKind::destroy_all_creatures);
+	catalog.add(combo_wrath);
+
+	CardDef combo_beater = make_creature("m12_combo_beater", "M12 Hydra", "2RG", 4, 4, { Keyword::trample });
+	catalog.add(combo_beater);
+
+	CardDef combo_modal;
+	combo_modal.id = "m12_combo_modal";
+	combo_modal.name = "M12 Choice";
+	combo_modal.cost = parse_mana_cost("2RG");
+	combo_modal.type = CardType::sorcery;
+	combo_modal.modal_options = {
+		ModalOption{ "Burn", { SpellEffect{ EffectKind::deal_damage, 3, 0, 0, EffectTarget::any } } },
+		ModalOption{ "Grow", { SpellEffect{ EffectKind::add_plus_counters, 2, 0, 0, EffectTarget::friendly_creature } } },
+	};
+	catalog.add(combo_modal);
+
+	MatchState m;
+	m.phase = Phase::main_1;
+	m.active_player = 0;
+	m.priority_player = 0;
+	m.players[0].life = 20;
+	m.players[1].life = 20;
+	m.players[0].library = { "mountain", "forest", "island", "plains" };
+	m.players[0].hand = { "m12_combo_wrath", "m12_combo_modal", "m12_combo_beater" };
+	add_perm(m, 0, "plains");
+	add_perm(m, 0, "plains");
+	add_perm(m, 0, "m12_multi_rock");
+	add_perm(m, 0, "m12_green_rock");
+	add_perm(m, 0, "giant");
+	add_perm(m, 0, "bear");
+
+	for (const AiDifficulty diff : { AiDifficulty::veteran, AiDifficulty::master })
+	{
+		const AiDecision expected = choose_ai_action(m, catalog, 0, diff);
+		CHECK(expected.kind == AiActionKind::activate_ability);
+		for (const int budget : { 1, 2, 3 })
+		{
+			AiThinkJob job;
+			begin_ai_think(job, m, 0, diff);
+			bool saw_multi_producer_stage = false;
+			int ticks = 0;
+			while (!job.ready && ticks < 200)
+			{
+				const int before = job.sims_executed;
+				const bool done = step_ai_think(job, m, catalog, budget);
+				const int delta = job.sims_executed - before;
+				CHECK(delta >= 0);
+				CHECK(delta <= budget);
+				if (job.stage == AiThinkStage::mana_multi_producer)
+				{
+					saw_multi_producer_stage = true;
+				}
+				if (done)
+				{
+					CHECK(job.ready);
+				}
+				++ticks;
+			}
+			REQUIRE(job.ready);
+			if (budget == 1)
+			{
+				CHECK(saw_multi_producer_stage);
+			}
+			CHECK(job.best_decision.kind == expected.kind);
+			CHECK(job.best_decision.perm_id == expected.perm_id);
+			CHECK(job.best_decision.ability_index == expected.ability_index);
+			CHECK(job.best_decision.hand_index == expected.hand_index);
+			CHECK(job.best_decision.target == expected.target);
+		}
 	}
 }

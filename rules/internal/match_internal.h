@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -91,6 +92,7 @@ namespace manaclub::rules::internal
 		const CardDef* source_def = nullptr;
 		KeywordFlags source_keywords{};
 		bool is_emblem_source = false;
+		int resolving_stack_id = 0;
 	};
 
 	struct EffectSequenceResult
@@ -263,6 +265,10 @@ namespace manaclub::rules::internal
 	std::string player_label(int player);
 	std::string card_label(const CardCatalog& catalog, const std::string& card_id);
 	void append_log(MatchState& state, std::string entry);
+	void emit_event(MatchState& state, MatchEvent event);
+	void emit_phase_event(MatchState& state, Phase phase);
+	void emit_turn_started_event(MatchState& state);
+	void emit_match_ended_event(MatchState& state);
 	void ensure_graveyard_ids(MatchState& state, int player);
 	int push_graveyard_card(MatchState& state, int player, std::string card_id);
 	std::string erase_graveyard_card(MatchState& state, int player, std::size_t index);
@@ -270,10 +276,10 @@ namespace manaclub::rules::internal
 		const PlayerState& player,
 		int target_id) noexcept;
 	void clear_mana_pools(MatchState& state) noexcept;
-	void clear_manual_mana_taps(PlayerState& player) noexcept;
+	void clear_manual_mana_taps(PlayerControlState& ctrl) noexcept;
 	void clear_undo_state(MatchState& state, int player) noexcept;
 	void clear_all_undo_state(MatchState& state) noexcept;
-	void push_undo_action(PlayerState& player, UndoAction action);
+	void push_undo_action(PlayerControlState& ctrl, UndoAction action);
 	void clear_combat(MatchState& state) noexcept;
 
 	struct ScopedSuppressCommands
@@ -323,9 +329,9 @@ namespace manaclub::rules::internal
 		const Permanent& perm,
 		const SagaChapterDef& ch);
 	std::vector<SpellEffect> mode_effects(const CardDef& def, int chosen_mode);
-	bool effects_contain_fight(const std::vector<SpellEffect>& eff_list) noexcept;
+	bool effects_contain_fight(std::span<const SpellEffect> eff_list) noexcept;
 	const SpellEffect* primary_targeted_effect_in_list(
-		const std::vector<SpellEffect>& eff_list) noexcept;
+		std::span<const SpellEffect> eff_list) noexcept;
 	bool has_slot_for_token_with_sac(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -369,7 +375,6 @@ namespace manaclub::rules::internal
 		const Permanent& target,
 		const CardDef& target_def) noexcept;
 	const SpellEffect* primary_targeted_effect(
-		const SpellEffect& single,
 		const std::vector<SpellEffect>& multi) noexcept;
 	SpellEffect aura_target_effect(const CardDef& card) noexcept;
 
@@ -392,11 +397,33 @@ namespace manaclub::rules::internal
 		std::array<int, mana_color_count>& deficits,
 		std::vector<PlannedLandTap>& out_chosen,
 		int& nodes_remaining);
+	bool assign_colored_deficits_with_fallback(
+		std::vector<MultiColorLandOption>& lands,
+		std::array<int, mana_color_count>& deficits,
+		const std::array<int, mana_color_count>& future_demand,
+		std::span<const std::uint8_t> has_utility_ability,
+		std::vector<PlannedLandTap>& out_chosen,
+		int& nodes_remaining);
+	bool can_pay_cost_with_pool_and_lands(
+		const ManaPool& pool,
+		const std::vector<MultiColorLandOption>& base_lands,
+		int excluded_land_id,
+		const ManaCost& cost);
+	bool can_afford_with_open_mana(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const ManaCost& cost,
+		int exclude_perm_id = 0,
+		bool exclude_tap = false,
+		bool exclude_sac = false,
+		int max_creature_sacs = std::numeric_limits<int>::max());
 	std::optional<std::vector<PlannedLandTap>> plan_auto_tap_detailed(
 		const MatchState& state,
 		const CardCatalog& catalog,
 		int player,
-		const ManaCost& cost);
+		const ManaCost& cost,
+		int exclude_land_id = 0);
 	ManaCost effective_cast_cost_with_base(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -406,6 +433,139 @@ namespace manaclub::rules::internal
 		const Target& secondary_target,
 		int chosen_x,
 		const CardDef* card = nullptr) noexcept;
+
+	struct CandidateCastCostOptions
+	{
+		std::optional<std::size_t> excluded_gy_index{};
+		bool check_token_slots = true;
+		bool use_min_x = false;
+		bool skip_empty_effect_list = false;
+		bool non_spell_min_x = false;
+	};
+
+	template <typename Callback>
+	bool for_each_candidate_cast_cost(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const CardDef& def,
+		const ManaCost& base_cost,
+		const CandidateCastCostOptions& opts,
+		Callback&& callback)
+	{
+		if (is_aura_card(def))
+		{
+			const SpellEffect aura_eff = aura_target_effect(def);
+			const std::vector<Target> targets =
+				legal_targets_for_effect(state, catalog, player, aura_eff, &def);
+			for (const Target& t : targets)
+			{
+				const ManaCost total = effective_cast_cost_with_base(
+					state, catalog, player, base_cost, t, {}, 0, &def);
+				if (callback(total, t, Target{}, false))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		auto visit_effect_list = [&](std::span<const SpellEffect> eff_list, int mode_idx) -> bool
+		{
+			if (opts.skip_empty_effect_list && eff_list.empty())
+			{
+				return false;
+			}
+			if (opts.check_token_slots)
+			{
+				for (const SpellEffect& eff : eff_list)
+				{
+					if (eff.kind == EffectKind::create_tokens &&
+						!has_slot_for_token_with_sac(
+							state, catalog, player, eff.token_card_id, &def.additional_cost))
+					{
+						return false;
+					}
+				}
+			}
+			const bool eff_uses_x = def.has_x_cost &&
+				std::any_of(eff_list.begin(), eff_list.end(),
+					[](const SpellEffect& e) noexcept { return e.use_x; });
+			const int eff_min_x = (opts.use_min_x && eff_uses_x) ? 1 : 0;
+
+			if (effects_contain_fight(eff_list))
+			{
+				const std::vector<Target> primaries = (mode_idx >= 0)
+					? legal_targets_for_mode(state, catalog, player, def, mode_idx)
+					: legal_targets_for_card(state, catalog, player, def);
+				for (const Target& t1 : primaries)
+				{
+					const std::vector<Target> secondaries = (mode_idx >= 0)
+						? legal_secondary_targets_for_mode(state, catalog, player, def, mode_idx, t1)
+						: legal_secondary_targets_for_card(state, catalog, player, def, t1);
+					for (const Target& t2 : secondaries)
+					{
+						const ManaCost total = effective_cast_cost_with_base(
+							state, catalog, player, base_cost, t1, t2, eff_min_x, &def);
+						if (callback(total, t1, t2, eff_uses_x))
+						{
+							return true;
+						}
+					}
+				}
+				return false;
+			}
+
+			const SpellEffect* primary = primary_targeted_effect_in_list(eff_list);
+			if (primary != nullptr && effect_requires_target(*primary))
+			{
+				const PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+				const std::vector<Target> targets =
+					legal_targets_for_effect(state, catalog, player, *primary, &def);
+				for (const Target& t : targets)
+				{
+					if (opts.excluded_gy_index.has_value() &&
+						t.kind == TargetKind::graveyard_card &&
+						find_graveyard_index_by_target(ps, t.id) == opts.excluded_gy_index)
+					{
+						continue;
+					}
+					const ManaCost total = effective_cast_cost_with_base(
+						state, catalog, player, base_cost, t, {}, eff_min_x, &def);
+					if (callback(total, t, Target{}, eff_uses_x))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+
+			const ManaCost total = effective_cast_cost_with_base(
+				state, catalog, player, base_cost, {}, {}, eff_min_x, &def);
+			return callback(total, Target{}, Target{}, eff_uses_x);
+		};
+
+		if (def.type == CardType::sorcery || def.type == CardType::instant)
+		{
+			if (!def.modal_options.empty())
+			{
+				for (std::size_t m = 0; m < def.modal_options.size(); ++m)
+				{
+					if (visit_effect_list(def.modal_options[m].effects, static_cast<int>(m)))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			return visit_effect_list(def.effects, -1);
+		}
+
+		const int min_x = (opts.non_spell_min_x && def.has_x_cost) ? 1 : 0;
+		const ManaCost total = effective_cast_cost_with_base(
+			state, catalog, player, base_cost, {}, {}, min_x, &def);
+		return callback(total, Target{}, Target{}, false);
+	}
 
 	// match_targeting.cpp
 	bool is_valid_effect_target_for_resolution(
@@ -620,10 +780,40 @@ namespace manaclub::rules::internal
 			}
 		};
 
+		struct PreventionPool
+		{
+			int holder_id = 0;
+			int controller = 0;
+			int attached_host_id = 0;
+			int amount = 0;
+			bool self_only = false;
+			bool controller_only = false;
+		};
+
+		struct PendingLifelink
+		{
+			int target_id = 0;
+			std::size_t result_index = 0;
+			bool is_attacker = false;
+			int amount = 0;
+		};
+
+		struct PreviewPlayerHit
+		{
+			std::size_t result_index = 0;
+			int amount = 0;
+			bool trample = false;
+			bool lifelink = false;
+		};
+
 		std::vector<SimCreature> sim_creatures;
 		std::vector<AttackerGroup> groups;
 		std::vector<int> dead_ids;
 		std::vector<SimCreature*> alive_blks;
+		std::vector<PreventionPool> prevention_pools;
+		std::vector<PendingLifelink> pending_lifelink;
+		std::vector<int> shield_absorbed_ids;
+		std::vector<PreviewPlayerHit> player_hits;
 		BattlefieldSnapshot rebuilt_snap;
 
 		void reset() noexcept
@@ -632,6 +822,10 @@ namespace manaclub::rules::internal
 			this->groups.clear();
 			this->dead_ids.clear();
 			this->alive_blks.clear();
+			this->prevention_pools.clear();
+			this->pending_lifelink.clear();
+			this->shield_absorbed_ids.clear();
+			this->player_hits.clear();
 			this->rebuilt_snap.overflow_entries.clear();
 			this->rebuilt_snap.entry_count = 0;
 		}

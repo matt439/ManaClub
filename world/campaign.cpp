@@ -526,7 +526,7 @@ namespace manaclub::world
 				score += 8 + std::clamp((card.power + card.toughness - std::max(1, mv) * 2) * 4, -15, 25);
 			}
 			if (!card.keywords.empty()) score += 8;
-			if (card.effect.kind != rules::EffectKind::none || !card.effects.empty()) score += 10;
+			if (!card.effects.empty()) score += 10;
 			if (!card.triggers.empty() || !card.activated_abilities.empty()) score += 9;
 			if (!card.static_buffs.empty() || !card.cost_modifiers.empty() || !card.static_rules.empty()) score += 10;
 			if (card.ward_cost > 0 || card.grants_ward_cost > 0) score += 6;

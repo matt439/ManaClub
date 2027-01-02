@@ -984,15 +984,25 @@ namespace manaclub::game
 								{
 									card.subtypes = codec::read_string_array(node, "subtypes");
 								}
+								auto push_unique_color = [&](rules::ManaColor c) noexcept
+								{
+									if (!card.produces_colors.contains(c))
+									{
+										card.produces_colors.push_back(c);
+									}
+								};
 								if (node.has("produces"))
 								{
-									card.produces = codec::parse_enum_field(
-										node, "produces", rules::parse_mana_color);
+									push_unique_color(codec::parse_enum_field(
+										node, "produces", rules::parse_mana_color));
 								}
 								if (node.has("produces_colors"))
 								{
-									card.produces_colors = codec::read_color_array(
-										node, "produces_colors");
+									for (const rules::ManaColor c : codec::read_color_array(
+										node, "produces_colors"))
+									{
+										push_unique_color(c);
+									}
 								}
 								if (!card.is_token && !world::is_basic_land(card))
 								{

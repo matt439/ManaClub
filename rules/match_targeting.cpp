@@ -663,7 +663,7 @@ namespace manaclub::rules
 			return is_targetable_creature_for_side(
 				state, catalog, controller, true, target, &card);
 		}
-		const SpellEffect* primary = primary_targeted_effect(card.effect, card.effects);
+		const SpellEffect* primary = primary_targeted_effect(card.effects);
 		if (primary == nullptr)
 		{
 			return target.kind == TargetKind::none;
@@ -712,7 +712,7 @@ namespace manaclub::rules
 			}
 			return targets;
 		}
-		const SpellEffect* primary = primary_targeted_effect(card.effect, card.effects);
+		const SpellEffect* primary = primary_targeted_effect(card.effects);
 		if (primary == nullptr)
 		{
 			return {};
@@ -742,18 +742,14 @@ namespace manaclub::rules
 			return false;
 		}
 		const ModalOption& opt = card.modal_options[static_cast<std::size_t>(mode_index)];
-		if (!opt.effects.empty())
+		for (const SpellEffect& eff : opt.effects)
 		{
-			for (const SpellEffect& eff : opt.effects)
+			if (eff.kind == EffectKind::fight)
 			{
-				if (eff.kind == EffectKind::fight)
-				{
-					return true;
-				}
+				return true;
 			}
-			return false;
 		}
-		return opt.effect.kind == EffectKind::fight;
+		return false;
 	}
 
 	bool is_valid_target_for_mode(
@@ -780,7 +776,7 @@ namespace manaclub::rules
 				state, catalog, controller, true, target, &card);
 		}
 		const ModalOption& opt = card.modal_options[static_cast<std::size_t>(mode_index)];
-		const SpellEffect* primary = primary_targeted_effect(opt.effect, opt.effects);
+		const SpellEffect* primary = primary_targeted_effect(opt.effects);
 		if (primary == nullptr)
 		{
 			return target.kind == TargetKind::none;
@@ -1050,7 +1046,6 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			clear_manual_mana_taps(current);
 		}
 		clear_all_undo_state(state);
 

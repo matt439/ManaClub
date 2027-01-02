@@ -4088,8 +4088,8 @@ namespace manaclub::game
 			draw_button(list, resources, small, tile.plus_rect, "+", pal, count < max_basic_land_copies);
 
 			const float cx = tile.tile_rect.x + tile.tile_rect.width * 0.5f;
-			const std::string sym = card->produces.has_value()
-				? std::string(1, rules::to_char(*card->produces))
+			const std::string sym = card->produces_colors.size() == 1
+				? std::string(1, rules::to_char(card->produces_colors.front()))
 				: "L";
 			draw_mana_pip(list, resources, small,
 				labrador::Vector2F(cx, tile.tile_rect.y + 9.0f), accent, sym, 4.5f);

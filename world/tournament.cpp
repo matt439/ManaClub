@@ -327,18 +327,9 @@ namespace manaclub::world
 				e.name = chosen.npc->name;
 				e.title = chosen.npc->title;
 				e.portrait = chosen.npc->portrait;
-				if (seat == 7 && !chosen.npc->rematch_deck_id.empty())
-				{
-					e.deck_id = chosen.npc->rematch_deck_id;
-					e.ai_tier = rules::AiDifficulty::master;
-				}
-				else
-				{
-					e.deck_id = chosen.npc->deck_id;
-					e.ai_tier = (seat >= 5)
-						? rules::AiDifficulty::veteran
-						: ((seat <= 2) ? rules::AiDifficulty::rookie : rules::AiDifficulty::veteran);
-				}
+				const bool rematch_mode = (seat == 7 && !chosen.npc->rematch_deck_id.empty());
+				e.deck_id = rematch_mode ? chosen.npc->rematch_deck_id : chosen.npc->deck_id;
+				e.ai_tier = world::effective_npc_ai_tier(chosen.club_index, *chosen.npc, rematch_mode);
 				entrants.push_back(std::move(e));
 			}
 			return entrants;
@@ -437,10 +428,12 @@ namespace manaclub::world
 				{
 					actor = match.priority_player;
 				}
-				if (!rules::step_ai(match, catalog, actor, nullptr, rules::AiDifficulty::rookie))
+				if (!rules::step_ai(
+					match, catalog, actor, nullptr, (actor == 0 ? a.ai_tier : b.ai_tier)))
 				{
 					const int other = 1 - actor;
-					if (!rules::step_ai(match, catalog, other, nullptr, rules::AiDifficulty::rookie))
+					if (!rules::step_ai(
+						match, catalog, other, nullptr, (other == 0 ? a.ai_tier : b.ai_tier)))
 					{
 						break;
 					}

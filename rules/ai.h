@@ -73,6 +73,7 @@ namespace manaclub::rules
 		activated_abilities,
 		cycling,
 		mana_abilities,
+		mana_multi_producer,
 		done,
 	};
 
@@ -85,6 +86,8 @@ namespace manaclub::rules
 		AiThinkStage stage = AiThinkStage::init;
 		std::size_t cursor = 0;
 		std::size_t sub_cursor = 0;
+		std::size_t aux_cursor = 0;
+		std::size_t mode_cursor = 0;
 		int base_board_score = 0;
 		int best_score = -1;
 		bool has_best_decision = false;
@@ -125,6 +128,8 @@ namespace manaclub::rules
 			this->stage = AiThinkStage::init;
 			this->cursor = 0;
 			this->sub_cursor = 0;
+			this->aux_cursor = 0;
+			this->mode_cursor = 0;
 			this->base_board_score = 0;
 			this->best_score = -1;
 			this->has_best_decision = false;
@@ -156,8 +161,10 @@ namespace manaclub::rules
 			this->candidate_count = 0;
 			this->sim_scratch.record_log = false;
 			this->sim_scratch.record_commands = false;
+			this->sim_scratch.record_events = false;
 			this->sim_scratch.action_log.clear();
 			this->sim_scratch.command_log.clear();
+			this->sim_scratch.events.clear();
 		}
 	};
 

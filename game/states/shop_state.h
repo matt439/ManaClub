@@ -98,6 +98,8 @@ private:
 	void salvage_surplus();
 	void activate_cosmetic_item(std::size_t item_index);
 	void open_inspector(std::size_t pack_card_index);
+	void rewrap_inspector_text();
+	void clamp_inspector_scroll();
 	void close_inspector() noexcept;
 	void show_toast(std::string message, bool is_success = false);
 
@@ -132,6 +134,10 @@ private:
 	std::optional<std::size_t> inspected_card_index_;
 	std::string inspected_wrapped_rules_;
 	std::string inspected_wrapped_flavor_;
+	float inspector_scroll_ = 0.0f;
+	bool inspector_dragging_ = false;
+	bool inspected_showing_back_ = false;
+	bool last_large_text_mode_ = false;
 	int inspector_action_focus_ = 3; // 0 = BUY, 1 = CRAFT, 2 = SALVAGE, 3 = CLOSE
 
 	std::optional<std::size_t> pending_salvage_card_index_;

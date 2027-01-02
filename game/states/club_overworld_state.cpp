@@ -30,12 +30,15 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -43,6 +46,38 @@ namespace manaclub::game
 {
 namespace
 {
+	template <std::size_t Cap>
+	struct FixedBuf
+	{
+		char data[Cap]{};
+		std::size_t len = 0;
+
+		void push(std::string_view s) noexcept
+		{
+			const std::size_t n = std::min(s.size(), Cap - this->len);
+			if (n > 0u)
+			{
+				std::memcpy(this->data + this->len, s.data(), n);
+				this->len += n;
+			}
+		}
+
+		template <typename Int>
+		void push_int(Int v) noexcept
+		{
+			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
+			if (res.ec == std::errc{})
+			{
+				this->len = static_cast<std::size_t>(res.ptr - this->data);
+			}
+		}
+
+		std::string_view view() const noexcept
+		{
+			return std::string_view(this->data, this->len);
+		}
+	};
+
 	constexpr float step_duration_sec = 0.14f;
 	constexpr float room_height_px =
 		static_cast<float>(overworld_room_height) * overworld_tile_px; // 256px
@@ -1449,20 +1484,13 @@ void ClubOverworldState::init()
 	{
 		this->try_trigger_beat_sheet();
 	}
+	this->sync_room_mood_override();
 }
 
 void ClubOverworldState::on_activated()
 {
 	if (this->session_ != nullptr)
 	{
-		if (!this->hub_mode_ && this->club_index_ < this->session_->pack.clubs.size())
-		{
-			const std::string& mood_id = this->session_->pack.clubs[this->club_index_].mood_id;
-			if (!mood_id.empty())
-			{
-				this->session_->set_mood_override(mood_id);
-			}
-		}
 		this->session_->set_focus_muted(false);
 	}
 }
@@ -1471,7 +1499,6 @@ void ClubOverworldState::on_deactivated()
 {
 	if (this->session_ != nullptr)
 	{
-		this->session_->clear_mood_override();
 		this->session_->set_focus_muted(true);
 	}
 }
@@ -1496,6 +1523,12 @@ void ClubOverworldState::on_resume()
 			(this->hub_mode_ || target != this->club_index_))
 		{
 			this->map_open_ = false;
+			this->modes_drawer_open_ = false;
+			this->active_beat_id_.clear();
+			this->beat_step_index_ = 0;
+			this->beat_choice_focus_ = 0;
+			this->beat_showing_response_ = false;
+			this->beat_wrapped_text_.clear();
 			this->hub_mode_ = false;
 			this->club_index_ = target;
 			this->dialogue_npc_index_.reset();
@@ -1520,6 +1553,7 @@ void ClubOverworldState::on_resume()
 	{
 		this->rebuild_room();
 	}
+	this->sync_room_mood_override();
 
 	// Clear dialogue if the referenced actor disappeared after progression (e.g. rival moved on),
 	// or re-wrap with accessible font routing in case large_text changed in Settings.
@@ -1717,6 +1751,7 @@ bool ClubOverworldState::sync_reload_generation()
 	this->move_to_ = this->room_.spawn;
 	this->player_facing_ = FacingDir::up;
 	this->request_current_room_bgm();
+	this->sync_room_mood_override();
 	return true;
 }
 
@@ -1768,6 +1803,38 @@ void ClubOverworldState::refresh_deck_validation_cache()
 					.legal;
 		}
 	}
+}
+
+void ClubOverworldState::sync_room_mood_override()
+{
+	if (this->session_ == nullptr)
+	{
+		return;
+	}
+	if (this->is_beat_overlay_open())
+	{
+		const world::BeatSheetDef* beat =
+			world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+		if (beat != nullptr && this->beat_step_index_ < beat->steps.size())
+		{
+			const std::string& beat_mood = beat->steps[this->beat_step_index_].mood_id;
+			if (!beat_mood.empty())
+			{
+				this->session_->set_mood_override(beat_mood);
+				return;
+			}
+		}
+	}
+	if (!this->hub_mode_ && this->club_index_ < this->session_->pack.clubs.size())
+	{
+		const std::string& mood_id = this->session_->pack.clubs[this->club_index_].mood_id;
+		if (!mood_id.empty())
+		{
+			this->session_->set_mood_override(mood_id);
+			return;
+		}
+	}
+	this->session_->clear_mood_override();
 }
 
 void ClubOverworldState::request_current_room_bgm()
@@ -2149,6 +2216,7 @@ void ClubOverworldState::warp_to_hub()
 									this->session_->save.reduce_motion);
 	this->show_toast("ManaClub Central Hub", 1.3f);
 	this->try_trigger_beat_sheet();
+	this->sync_room_mood_override();
 }
 
 void ClubOverworldState::warp_to_club(std::size_t target_club_index,
@@ -2214,6 +2282,7 @@ void ClubOverworldState::warp_to_club(std::size_t target_club_index,
 		this->show_toast(club.name, 1.3f);
 	}
 	this->try_trigger_beat_sheet();
+	this->sync_room_mood_override();
 }
 
 void ClubOverworldState::cycle_club(int delta, std::optional<GridPos> spawn_override,
@@ -6228,6 +6297,7 @@ void ClubOverworldState::try_trigger_beat_sheet()
 	this->beat_step_index_ = 0;
 	this->beat_choice_focus_ = 0;
 	this->beat_showing_response_ = false;
+	this->sync_room_mood_override();
 	this->refresh_beat_wrapped_text();
 	this->session_->audio.play_sfx(SfxId::trigger_chime, 0.55f);
 }
@@ -6270,6 +6340,7 @@ void ClubOverworldState::skip_active_beat()
 	this->beat_step_index_ = 0;
 	this->beat_showing_response_ = false;
 	this->beat_wrapped_text_.clear();
+	this->sync_room_mood_override();
 	this->session_->audio.play_sfx(SfxId::ui_back);
 }
 
@@ -6305,7 +6376,16 @@ void ClubOverworldState::select_beat_choice(std::size_t choice_index)
 		const world::QuestDef* quest = world::find_quest(this->session_->pack, choice.unlocks_quest_id);
 		const std::string qname =
 			(quest != nullptr && !quest->title.empty()) ? quest->title : choice.unlocks_quest_id;
-		this->show_toast("Quest noted: " + qname, 2.2f);
+		bool newly_unlocked = false;
+		if (quest != nullptr && !quest->requires_story_flag.empty() &&
+			!world::has_story_flag(save, quest->requires_story_flag))
+		{
+			world::set_story_flag(save, quest->requires_story_flag, true);
+			newly_unlocked = true;
+		}
+		this->show_toast((newly_unlocked ? "Quest unlocked: " : "Quest noted: ") + qname, 2.2f);
+		this->session_->announce_accessibility(
+			(newly_unlocked ? "Quest unlocked: " : "Quest active: ") + qname, false);
 	}
 	if (!beat->repeatable &&
 		std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(), beat->id) ==
@@ -6349,6 +6429,7 @@ void ClubOverworldState::advance_or_close_beat()
 	{
 		++this->beat_step_index_;
 		this->beat_choice_focus_ = 0;
+		this->sync_room_mood_override();
 		this->refresh_beat_wrapped_text();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		return;
@@ -6364,6 +6445,7 @@ void ClubOverworldState::advance_or_close_beat()
 	this->active_beat_id_.clear();
 	this->beat_step_index_ = 0;
 	this->beat_wrapped_text_.clear();
+	this->sync_room_mood_override();
 	this->session_->audio.play_sfx(SfxId::ui_tap);
 }
 
@@ -6396,10 +6478,13 @@ void ClubOverworldState::draw_beat_panel(labrador::DrawList& list,
 	draw_ui_text(list, mono_font,
 				 truncate_text(resources, mono_font, speaker, 122.0f, this->camera_.scale),
 				 labrador::Vector2F(88.0f, 274.0f + ctrl_eh), palette.accent);
-	const std::string step_tag = "STORY " + std::to_string(this->beat_step_index_ + 1) + "/" +
-								 std::to_string(beat->steps.size());
-	draw_ui_text(list, small_font, step_tag, labrador::Vector2F(88.0f, 296.0f + ctrl_eh),
-				 palette.text_muted);
+	FixedBuf<32> step_tag_buf;
+	step_tag_buf.push("STORY ");
+	step_tag_buf.push_int(this->beat_step_index_ + 1);
+	step_tag_buf.push("/");
+	step_tag_buf.push_int(beat->steps.size());
+	draw_ui_text(list, small_font, step_tag_buf.view(),
+				 labrador::Vector2F(88.0f, 296.0f + ctrl_eh), palette.text_muted);
 
 	draw_button(list, resources, small_font, offset_rect_y(beat_skip_btn, ctrl_eh), "SKIP",
 				palette);

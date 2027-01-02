@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace manaclub::game
@@ -1253,11 +1254,17 @@ void ShopState::rebuild_cosmetic_items()
 	};
 
 	// 1. Pack-defined CosmeticDef catalog items (playmats, card backs, avatars, foil upgrades).
+	std::unordered_set<std::string> catalog_foil_card_ids;
 	for (std::size_t i = 0; i < pack.cosmetics.size(); ++i)
 	{
 		if (pack.cosmetics[i].quest_only)
 		{
 			continue;
+		}
+		if (pack.cosmetics[i].kind == world::CosmeticKind::foil_upgrade &&
+			!pack.cosmetics[i].target_card_id.empty())
+		{
+			catalog_foil_card_ids.insert(pack.cosmetics[i].target_card_id);
 		}
 		if (wants_kind(pack.cosmetics[i].kind))
 		{
@@ -1301,6 +1308,10 @@ void ShopState::rebuild_cosmetic_items()
 				continue;
 			}
 			if (world::foil_upgrade_price(pack, card) <= 0)
+			{
+				continue;
+			}
+			if (catalog_foil_card_ids.contains(card.id))
 			{
 				continue;
 			}
@@ -1446,17 +1457,82 @@ void ShopState::open_inspector(std::size_t pack_card_index)
 		return;
 	}
 	const rules::CardDef& card = this->session_->pack.cards[pack_card_index];
-	const labrador::RenderResources* resources = this->session_->app->render_resources();
 	this->inspected_card_index_ = pack_card_index;
 	this->inspector_action_focus_ = 3;
+	this->inspector_scroll_ = 0.0f;
+	this->inspector_dragging_ = false;
+	this->inspected_showing_back_ = false;
+	this->last_large_text_mode_ = large_text_mode();
+	this->rewrap_inspector_text();
+	this->session_->audio.play_sfx(SfxId::ui_tap);
+	this->session_->announce_accessibility("Inspecting " + card.name + ". Focus: Close.", false);
+}
+
+void ShopState::rewrap_inspector_text()
+{
+	if (!this->inspected_card_index_.has_value())
+	{
+		return;
+	}
+	const world::PackData& pack = this->session_->pack;
+	if (*this->inspected_card_index_ >= pack.cards.size())
+	{
+		this->close_inspector();
+		return;
+	}
+	const labrador::RenderResources* resources = this->session_->app->render_resources();
+	if (resources == nullptr)
+	{
+		return;
+	}
+	const rules::CardDef& card = pack.cards[*this->inspected_card_index_];
 	this->inspected_wrapped_rules_ =
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font),
 					   card.rules_text, 218.0f, this->camera_.scale);
 	this->inspected_wrapped_flavor_ =
 		wrap_utf8_text(*resources, route_accessible_font(this->session_->small_font),
 					   card.flavor_text, 218.0f, this->camera_.scale);
-	this->session_->audio.play_sfx(SfxId::ui_tap);
-	this->session_->announce_accessibility("Inspecting " + card.name + ". Focus: Close.", false);
+	this->clamp_inspector_scroll();
+}
+
+void ShopState::clamp_inspector_scroll()
+{
+	if (!this->inspected_card_index_.has_value() ||
+		*this->inspected_card_index_ >= this->session_->pack.cards.size() ||
+		this->session_->app == nullptr || this->session_->app->render_resources() == nullptr)
+	{
+		this->inspector_scroll_ = 0.0f;
+		return;
+	}
+	const rules::CardDef& card = this->session_->pack.cards[*this->inspected_card_index_];
+	const bool back_active = this->inspected_showing_back_ && card.back_face.has_value();
+	const rules::CardDef face_def =
+		back_active ? rules::make_face_card_def(card, *card.back_face) : card;
+	const labrador::RenderResources& resources = *this->session_->app->render_resources();
+	std::string rules_buf;
+	std::string flavor_buf;
+	std::string_view active_rules = this->inspected_wrapped_rules_;
+	std::string_view active_flavor = this->inspected_wrapped_flavor_;
+	if (back_active)
+	{
+		if (!face_def.rules_text.empty())
+		{
+			rules_buf = wrap_utf8_text(resources, this->session_->small_font, face_def.rules_text,
+									   220.0f, this->camera_.scale);
+		}
+		if (!face_def.flavor_text.empty())
+		{
+			flavor_buf = wrap_utf8_text(resources, this->session_->small_font, face_def.flavor_text,
+										220.0f, this->camera_.scale);
+		}
+		active_rules = rules_buf;
+		active_flavor = flavor_buf;
+	}
+	const float max_scroll = compute_inspector_rules_max_scroll(
+		resources, this->session_->mono_font, this->session_->small_font, face_def, nullptr,
+		active_rules, active_flavor, nullptr, nullptr, true, this->camera_.scale,
+		this->view_height_);
+	this->inspector_scroll_ = std::clamp(this->inspector_scroll_, 0.0f, max_scroll);
 }
 
 void ShopState::close_inspector() noexcept
@@ -1464,6 +1540,9 @@ void ShopState::close_inspector() noexcept
 	this->inspected_card_index_.reset();
 	this->inspected_wrapped_rules_.clear();
 	this->inspected_wrapped_flavor_.clear();
+	this->inspector_scroll_ = 0.0f;
+	this->inspector_dragging_ = false;
+	this->inspected_showing_back_ = false;
 }
 
 void ShopState::open_free_bonus_booster()
@@ -1998,6 +2077,11 @@ void ShopState::update(float dt)
 	{
 		this->sync_hot_reload();
 	}
+	if (large_text_mode() != this->last_large_text_mode_)
+	{
+		this->last_large_text_mode_ = large_text_mode();
+		this->rewrap_inspector_text();
+	}
 	this->pulse_time_ += dt;
 	if (this->toast_timer_ > 0.0f)
 	{
@@ -2128,8 +2212,64 @@ void ShopState::update(float dt)
 				return;
 			}
 		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->inspector_scroll_ -= 24.0f;
+			this->clamp_inspector_scroll();
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->inspector_scroll_ += 24.0f;
+			this->clamp_inspector_scroll();
+			return;
+		}
+		if (std::fabs(ptr.wheel_delta) > 0.001f)
+		{
+			this->inspector_scroll_ -= ptr.wheel_delta * 20.0f;
+			this->clamp_inspector_scroll();
+			return;
+		}
+		if (!this->session_->save.tap_only_mode)
+		{
+			if (ptr.dragging)
+			{
+				if (std::fabs(ptr.drag_step.y) > 0.001f)
+				{
+					this->inspector_scroll_ -= ptr.drag_step.y;
+					this->clamp_inspector_scroll();
+				}
+				this->inspector_dragging_ = true;
+				return;
+			}
+			if (ptr.drag_released && this->inspector_dragging_)
+			{
+				this->inspector_dragging_ = false;
+				return;
+			}
+		}
+		if (!ptr.held && !ptr.dragging)
+		{
+			this->inspector_dragging_ = false;
+		}
 		if (tap_rel)
 		{
+			if (card_idx < this->session_->pack.cards.size())
+			{
+				const rules::CardDef& insp_card = this->session_->pack.cards[card_idx];
+				bool next_back = false;
+				if (insp_card.back_face.has_value() &&
+					hit_test_card_face_tab(tap_pos, this->view_height_, next_back))
+				{
+					if (this->inspected_showing_back_ != next_back)
+					{
+						this->inspected_showing_back_ = next_back;
+						this->inspector_scroll_ = 0.0f;
+						this->session_->audio.play_sfx(SfxId::card_flip, 0.7f);
+					}
+					return;
+				}
+			}
 			if (contains(bar.buy_btn, tap_pos))
 			{
 				this->buy_single(card_idx);
@@ -2612,6 +2752,7 @@ void ShopState::on_window_size_changed(int width, int height)
 {
 	this->session_->on_window_size_changed(width, height);
 	this->refresh_view();
+	this->rewrap_inspector_text();
 }
 
 void ShopState::draw_packs_tab(labrador::DrawList& list, const labrador::RenderResources& resources,
@@ -3503,8 +3644,9 @@ void ShopState::draw(labrador::Renderer& renderer) const
 		draw_card_inspector_overlay(
 			list, resources, title_font, mono_font, small_font, card, nullptr,
 			this->inspected_wrapped_rules_, this->inspected_wrapped_flavor_, palette, true, footer,
-			&this->session_->assets, {}, nullptr, nullptr, {}, this->view_height_, 0.0f, true,
-			foiled, this->pulse_time_, save.reduce_motion);
+			&this->session_->assets, {}, nullptr, nullptr, {}, this->view_height_,
+			this->inspector_scroll_, true, foiled, this->pulse_time_, save.reduce_motion,
+			labrador::Vector2F::zero, this->inspected_showing_back_);
 
 		const InspectorBarLayout bar = shop_inspector_bar_layout(this->view_height_);
 		const std::string buy_lbl =

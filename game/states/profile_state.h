@@ -99,6 +99,7 @@ private:
 	std::string wrapped_flavor_;
 	float inspector_scroll_ = 0.0f;
 	bool inspector_show_reminders_ = true;
+	bool inspector_showing_back_ = false;
 	std::size_t focus_index_ = 0;
 	std::uint64_t last_reload_gen_ = 0;
 	bool last_large_text_mode_ = false;

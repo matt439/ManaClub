@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -26,6 +28,38 @@ namespace manaclub::game
 {
 namespace
 {
+	template <std::size_t Cap>
+	struct FixedBuf
+	{
+		char data[Cap]{};
+		std::size_t len = 0;
+
+		void push(std::string_view s) noexcept
+		{
+			const std::size_t n = std::min(s.size(), Cap - this->len);
+			if (n > 0u)
+			{
+				std::memcpy(this->data + this->len, s.data(), n);
+				this->len += n;
+			}
+		}
+
+		template <typename Int>
+		void push_int(Int v) noexcept
+		{
+			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
+			if (res.ec == std::errc{})
+			{
+				this->len = static_cast<std::size_t>(res.ptr - this->data);
+			}
+		}
+
+		std::string_view view() const noexcept
+		{
+			return std::string_view(this->data, this->len);
+		}
+	};
+
 	constexpr float toast_duration_sec = 2.4f;
 	constexpr std::size_t decks_per_page = 4;
 	constexpr std::size_t trim_cards_per_page = 6;
@@ -79,7 +113,7 @@ namespace
 		{
 			return labrador::RectangleF(14.0f, 54.0f, 260.0f, 30.0f);
 		}
-		const float top_y = 92.0f;
+		const float top_y = 106.0f;
 		const float bottom_y = 408.0f + std::floor(eh * 0.75f);
 		const int non_boss = std::max(1, tf - 1);
 		const float row_span = bottom_y - top_y;
@@ -267,9 +301,9 @@ namespace
 
 SpireState::SpireState(std::shared_ptr<GameSession> session) : session_(std::move(session))
 {
-	if (this->session_ == nullptr || this->session_->app == nullptr)
+	if (this->session_ == nullptr)
 	{
-		throw std::invalid_argument("SpireState requires an initialized GameSession.");
+		throw std::invalid_argument("SpireState requires a non-null GameSession.");
 	}
 }
 
@@ -353,6 +387,7 @@ void SpireState::init()
 	this->session_->stop_rumble();
 	this->load_or_reset_state();
 	this->refresh_view();
+	this->session_->set_mood_override("astral_spire");
 	this->session_->audio.request_bgm(BgmTrack::spire);
 	this->announce_status();
 }
@@ -365,14 +400,55 @@ void SpireState::on_resume()
 	this->session_->stop_rumble();
 	if (const auto battle_res = DuelState::consume_pending_spire_result())
 	{
-		bool run_finished = false;
-		bool run_cleared = false;
-		SpireState::handle_pending_battle_result(*this->session_, battle_res->won,
-												 battle_res->ending_player_hp, &run_finished,
-												 &run_cleared);
+		if (battle_res->is_draw)
+		{
+			this->show_toast("Draw! Retry the battle.", false);
+		}
+		else
+		{
+			bool should_apply = true;
+			std::optional<world::SpireRunState> loaded = load_spire_run(this->session_->pack);
+			if (!loaded.has_value() || loaded->finished || loaded->awaiting_reward ||
+				loaded->active_node_index < 0 ||
+				static_cast<std::size_t>(loaded->active_node_index) >= loaded->nodes.size())
+			{
+				// Already persisted by DuelState (or no active run left).
+				should_apply = false;
+			}
+			else
+			{
+				const world::SpireNodeDef& active =
+					loaded->nodes[static_cast<std::size_t>(loaded->active_node_index)];
+				if (!is_battle_node_kind(active.kind) || active.cleared)
+				{
+					should_apply = false;
+				}
+				else if (!battle_res->spire_encounter_id.empty())
+				{
+					world::SpireEncounterDef fallback;
+					const world::SpireEncounterDef* enc = world::resolve_spire_node_encounter(
+						*loaded, loaded->active_node_index, this->session_->pack,
+						this->active_encounter_pool(), fallback);
+					if (enc != nullptr && !enc->id.empty() &&
+						enc->id != battle_res->spire_encounter_id)
+					{
+						should_apply = false;
+					}
+				}
+			}
+			if (should_apply)
+			{
+				bool run_finished = false;
+				bool run_cleared = false;
+				SpireState::handle_pending_battle_result(*this->session_, battle_res->won,
+														 battle_res->ending_player_hp, &run_finished,
+														 &run_cleared);
+			}
+		}
 	}
 	this->load_or_reset_state();
 	this->refresh_view();
+	this->session_->set_mood_override("astral_spire");
 	this->session_->audio.request_bgm(BgmTrack::spire);
 	this->announce_status();
 }
@@ -381,7 +457,6 @@ void SpireState::on_activated()
 {
 	if (this->session_ != nullptr)
 	{
-		this->session_->set_mood_override("astral_spire");
 		this->session_->set_focus_muted(false);
 	}
 }
@@ -390,7 +465,6 @@ void SpireState::on_deactivated()
 {
 	if (this->session_ != nullptr)
 	{
-		this->session_->clear_mood_override();
 		this->session_->set_focus_muted(true);
 	}
 }
@@ -804,6 +878,7 @@ void SpireState::handle_deck_picker_input(const PointerSnapshot& ptr, bool tap_r
 {
 	if (ui.is_pressed(UiNavAction::cancel))
 	{
+		this->session_->clear_mood_override();
 		this->session_->audio.play_sfx(SfxId::ui_back);
 		this->context()->pop();
 		return;
@@ -834,6 +909,7 @@ void SpireState::handle_deck_picker_input(const PointerSnapshot& ptr, bool tap_r
 	}
 	if (contains(offset_rect_y(full_back_btn, eh), ptr.pos))
 	{
+		this->session_->clear_mood_override();
 		this->session_->audio.play_sfx(SfxId::ui_back);
 		this->context()->pop();
 		return;
@@ -880,6 +956,7 @@ void SpireState::handle_map_input(const PointerSnapshot& ptr, bool tap_released,
 	if (ui.is_pressed(UiNavAction::cancel))
 	{
 		this->persist_run();
+		this->session_->clear_mood_override();
 		this->session_->audio.play_sfx(SfxId::ui_back);
 		this->context()->pop();
 		return;
@@ -916,6 +993,7 @@ void SpireState::handle_map_input(const PointerSnapshot& ptr, bool tap_released,
 	if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 	{
 		this->persist_run();
+		this->session_->clear_mood_override();
 		this->session_->audio.play_sfx(SfxId::ui_back);
 		this->context()->pop();
 		return;
@@ -993,6 +1071,20 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 		const labrador::RectangleF hub_btn(26.0f, 392.0f + my, 236.0f, 40.0f);
 		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(hub_btn, ptr.pos)))
 		{
+			this->session_->clear_mood_override();
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->context()->pop();
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + 1u) % 2u;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if ((ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ == 1u))
+		{
+			this->session_->clear_mood_override();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
@@ -1019,7 +1111,20 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 	{
 		const labrador::RectangleF heal_btn(26.0f, 176.0f + my, 236.0f, 64.0f);
 		const labrador::RectangleF trim_btn(26.0f, 258.0f + my, 236.0f, 64.0f);
-		if (ui.is_pressed(UiNavAction::confirm) || (tap_released && contains(heal_btn, ptr.pos)))
+		const bool can_trim = this->run_.deck_cards.size() > 1u;
+		const std::size_t focus_count = can_trim ? 2u : 1u;
+		if (this->overlay_focus_ >= focus_count)
+		{
+			this->overlay_focus_ = 0u;
+		}
+		if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if ((ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ == 0u) ||
+			(tap_released && contains(heal_btn, ptr.pos)))
 		{
 			if (world::apply_spire_camp_heal(this->run_))
 			{
@@ -1030,9 +1135,12 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 			}
 			return;
 		}
-		if (tap_released && contains(trim_btn, ptr.pos) && this->run_.deck_cards.size() > 1)
+		if (((ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ == 1u) ||
+			 (tap_released && contains(trim_btn, ptr.pos))) &&
+			can_trim)
 		{
 			this->trim_page_ = 0;
+			this->overlay_focus_ = 0;
 			this->overlay_ = OverlayMode::rest_trim;
 			this->session_->audio.play_sfx(SfxId::ui_tap);
 			return;
@@ -1040,6 +1148,7 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 		if (ui.is_pressed(UiNavAction::cancel))
 		{
 			this->persist_run();
+			this->session_->clear_mood_override();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 		}
@@ -1050,35 +1159,89 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 	{
 		const labrador::RectangleF prev_btn(26.0f, 356.0f + my, 52.0f, 28.0f);
 		const labrador::RectangleF next_btn(210.0f, 356.0f + my, 52.0f, 28.0f);
+		const std::size_t pages = this->total_trim_pages();
+		const std::size_t start = this->trim_page_ * trim_cards_per_page;
+		const std::size_t vis = (this->run_.deck_cards.size() > start)
+									? std::min(trim_cards_per_page,
+											   this->run_.deck_cards.size() - start)
+									: 0u;
+		const std::size_t focus_count = vis + 1u; // rows + BACK
+		if (this->overlay_focus_ >= focus_count)
+		{
+			this->overlay_focus_ = 0u;
+		}
 		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)))
 		{
 			this->overlay_ = OverlayMode::rest_camp;
+			this->overlay_focus_ = 0;
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			return;
 		}
-		if (tap_released && this->total_trim_pages() > 1)
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + focus_count - 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (pages > 1u && ui.is_pressed(UiNavAction::left))
+		{
+			this->trim_page_ = (this->trim_page_ + pages - 1u) % pages;
+			this->overlay_focus_ = 0;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (pages > 1u && ui.is_pressed(UiNavAction::right))
+		{
+			this->trim_page_ = (this->trim_page_ + 1u) % pages;
+			this->overlay_focus_ = 0;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (this->overlay_focus_ < vis)
+			{
+				if (world::apply_spire_camp_trim(this->run_, start + this->overlay_focus_))
+				{
+					this->persist_run();
+					this->sync_overlay_from_run();
+					this->session_->audio.play_sfx(SfxId::exile_whoosh);
+					this->show_toast("Card trimmed from deck", true);
+				}
+			}
+			else
+			{
+				this->overlay_ = OverlayMode::rest_camp;
+				this->overlay_focus_ = 0;
+				this->session_->audio.play_sfx(SfxId::ui_back);
+			}
+			return;
+		}
+		if (tap_released && pages > 1u)
 		{
 			if (contains(prev_btn, ptr.pos))
 			{
-				const std::size_t pages = this->total_trim_pages();
-				this->trim_page_ = (this->trim_page_ + pages - 1) % pages;
+				this->trim_page_ = (this->trim_page_ + pages - 1u) % pages;
+				this->overlay_focus_ = 0;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				return;
 			}
 			if (contains(next_btn, ptr.pos))
 			{
-				this->trim_page_ = (this->trim_page_ + 1) % this->total_trim_pages();
+				this->trim_page_ = (this->trim_page_ + 1u) % pages;
+				this->overlay_focus_ = 0;
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				return;
 			}
 		}
 		if (tap_released)
 		{
-			const std::size_t start = this->trim_page_ * trim_cards_per_page;
-			const std::size_t vis = (this->run_.deck_cards.size() > start)
-										? std::min(trim_cards_per_page,
-												   this->run_.deck_cards.size() - start)
-										: 0;
 			for (std::size_t i = 0; i < vis; ++i)
 			{
 				const labrador::RectangleF row(24.0f, 114.0f + my + static_cast<float>(i) * 39.0f,
@@ -1102,7 +1265,25 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 	if (this->overlay_ == OverlayMode::card_reward)
 	{
 		const std::size_t n = std::min<std::size_t>(this->run_.reward_card_choices.size(), 3u);
-		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)))
+		const std::size_t focus_count = n + 1u; // choices + SKIP
+		if (this->overlay_focus_ >= focus_count)
+		{
+			this->overlay_focus_ = 0u;
+		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + focus_count - 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)) ||
+			(ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ >= n))
 		{
 			world::skip_spire_reward(this->run_);
 			this->persist_run();
@@ -1131,14 +1312,17 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 				}
 			}
 		}
-		if (ui.is_pressed(UiNavAction::confirm) && n > 0)
+		if (ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ < n)
 		{
-			const std::size_t pick = std::min(this->overlay_focus_, n - 1);
+			const std::size_t pick = this->overlay_focus_;
+			const std::string cid = this->run_.reward_card_choices[pick];
 			if (world::pick_spire_card_reward(this->run_, pick))
 			{
+				const rules::CardDef* def = world::find_card(this->session_->pack, cid);
 				this->persist_run();
 				this->sync_overlay_from_run();
 				this->session_->audio.play_sfx(SfxId::badge_jingle);
+				this->show_toast("Added " + (def != nullptr ? def->name : cid), true);
 			}
 		}
 		return;
@@ -1147,7 +1331,25 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 	if (this->overlay_ == OverlayMode::relic_reward)
 	{
 		const std::size_t n = std::min<std::size_t>(this->run_.reward_relic_choices.size(), 3u);
-		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)))
+		const std::size_t focus_count = n + 1u; // choices + SKIP
+		if (this->overlay_focus_ >= focus_count)
+		{
+			this->overlay_focus_ = 0u;
+		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + focus_count - 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)) ||
+			(ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ >= n))
 		{
 			// If a battle also awarded card choices, keep them when skipping only the relic.
 			if (!this->run_.reward_card_choices.empty())
@@ -1185,14 +1387,18 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 				}
 			}
 		}
-		if (ui.is_pressed(UiNavAction::confirm) && n > 0)
+		if (ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ < n)
 		{
-			const std::size_t pick = std::min(this->overlay_focus_, n - 1);
+			const std::size_t pick = this->overlay_focus_;
+			const std::string rid = this->run_.reward_relic_choices[pick];
 			if (world::pick_spire_relic_reward(this->run_, pick, this->active_relic_pool()))
 			{
+				const world::SpireRelicDef* rel =
+					world::find_spire_relic(this->active_relic_pool(), rid);
 				this->persist_run();
 				this->sync_overlay_from_run();
 				this->session_->audio.play_sfx(SfxId::rare_reveal);
+				this->show_toast("Relic: " + (rel != nullptr ? rel->name : rid), true);
 			}
 		}
 		return;
@@ -1200,7 +1406,27 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 
 	if (this->overlay_ == OverlayMode::merchant)
 	{
-		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)))
+		const std::size_t rel_n = std::min<std::size_t>(this->run_.merchant_relic_ids.size(), 2u);
+		const std::size_t card_n = std::min<std::size_t>(this->run_.merchant_card_ids.size(), 3u);
+		const std::size_t focus_count = rel_n + card_n + 1u; // relics + cards + LEAVE
+		if (this->overlay_focus_ >= focus_count)
+		{
+			this->overlay_focus_ = 0u;
+		}
+		if (ui.is_pressed(UiNavAction::up))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + focus_count - 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::down))
+		{
+			this->overlay_focus_ = (this->overlay_focus_ + 1u) % focus_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::cancel) || (tap_released && contains(bottom_btn, ptr.pos)) ||
+			(ui.is_pressed(UiNavAction::confirm) && this->overlay_focus_ >= rel_n + card_n))
 		{
 			world::leave_spire_merchant(this->run_);
 			this->persist_run();
@@ -1208,11 +1434,28 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			return;
 		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			const bool is_relic = (this->overlay_focus_ < rel_n);
+			const std::size_t idx =
+				is_relic ? this->overlay_focus_ : (this->overlay_focus_ - rel_n);
+			if (world::buy_spire_merchant_item(this->run_, this->session_->pack, is_relic, idx,
+											   this->active_relic_pool()))
+			{
+				this->persist_run();
+				this->session_->audio.play_sfx(is_relic ? SfxId::rare_reveal : SfxId::card_draw);
+				this->show_toast(is_relic ? "Bought relic!" : "Bought card!", true);
+			}
+			else
+			{
+				this->show_toast("Not enough gold", false);
+			}
+			return;
+		}
 		if (!tap_released)
 		{
 			return;
 		}
-		const std::size_t rel_n = std::min<std::size_t>(this->run_.merchant_relic_ids.size(), 2u);
 		for (std::size_t i = 0; i < rel_n; ++i)
 		{
 			const labrador::RectangleF row(24.0f, 128.0f + my + static_cast<float>(i) * 44.0f,
@@ -1233,7 +1476,6 @@ void SpireState::handle_overlay_input(const PointerSnapshot& ptr, bool tap_relea
 				return;
 			}
 		}
-		const std::size_t card_n = std::min<std::size_t>(this->run_.merchant_card_ids.size(), 3u);
 		const float cards_y = 240.0f + my;
 		for (std::size_t i = 0; i < card_n; ++i)
 		{
@@ -1336,20 +1578,29 @@ void SpireState::draw_top_hud(labrador::DrawList& list, const labrador::RenderRe
 			labrador::RectangleF(hp_bg.x + 1.0f, hp_bg.y + 1.0f, hp_w, hp_bg.height - 2.0f),
 			hp_col);
 	}
-	const std::string hp_text = "HP " + std::to_string(cur_hp) + "/" + std::to_string(max_hp);
-	draw_centered_text(list, resources, small_font, hp_bg, hp_text, pal.text);
+	FixedBuf<32> hp_buf;
+	hp_buf.push("HP ");
+	hp_buf.push_int(cur_hp);
+	hp_buf.push("/");
+	hp_buf.push_int(max_hp);
+	draw_centered_text(list, resources, small_font, hp_bg, hp_buf.view(), pal.text);
 
 	// Floor badge.
-	const std::string fl_text = "FL " + std::to_string(this->run_.current_floor + 1) + "/" +
-								std::to_string(this->run_.total_floors);
+	FixedBuf<24> fl_buf;
+	fl_buf.push("FL ");
+	fl_buf.push_int(this->run_.current_floor + 1);
+	fl_buf.push("/");
+	fl_buf.push_int(this->run_.total_floors);
 	draw_centered_text(list, resources, small_font, labrador::RectangleF(132.0f, 9.0f, 72.0f, 16.0f),
-					   fl_text, pal.accent);
+					   fl_buf.view(), pal.accent);
 
 	// Gold readout.
 	const labrador::RectangleF gold_box(208.0f, 9.0f, 66.0f, 16.0f);
 	draw_panel(list, gold_box, pal.accent, pal.bg, 1.0f);
-	draw_centered_text(list, resources, small_font, gold_box,
-					   std::to_string(this->run_.spire_gold) + "G", pal.accent);
+	FixedBuf<16> gold_buf;
+	gold_buf.push_int(this->run_.spire_gold);
+	gold_buf.push("G");
+	draw_centered_text(list, resources, small_font, gold_box, gold_buf.view(), pal.accent);
 
 	// Equipped Relic strip (tappable).
 	if (this->run_.relic_ids.empty())
@@ -1391,10 +1642,14 @@ void SpireState::draw_deck_picker(labrador::DrawList& list,
 	draw_centered_text(list, resources, small_font,
 					   labrador::RectangleF(14.0f, 38.0f, 260.0f, 15.0f),
 					   "9-floor gauntlet with relics & drafts", pal.text);
-	const std::string stats = "BEST FL: " + std::to_string(save.spire_highest_floor) +
-							  "   CLEARS: " + std::to_string(save.spire_clears);
+	FixedBuf<48> stats_buf;
+	stats_buf.push("BEST FL: ");
+	stats_buf.push_int(save.spire_highest_floor);
+	stats_buf.push("   CLEARS: ");
+	stats_buf.push_int(save.spire_clears);
 	draw_centered_text(list, resources, small_font,
-					   labrador::RectangleF(14.0f, 54.0f, 260.0f, 14.0f), stats, pal.text_muted);
+					   labrador::RectangleF(14.0f, 54.0f, 260.0f, 14.0f), stats_buf.view(),
+					   pal.text_muted);
 
 	const std::size_t pages = this->total_deck_pages();
 	if (pages > 1)
@@ -1402,10 +1657,14 @@ void SpireState::draw_deck_picker(labrador::DrawList& list,
 		draw_button(list, resources, mono_font, picker_prev_btn, "<", pal);
 		draw_button(list, resources, mono_font, picker_next_btn, ">", pal);
 	}
-	const std::string page_lbl =
-		"CHOOSE DECK  P" + std::to_string(this->deck_page_ + 1) + "/" + std::to_string(pages);
+	FixedBuf<32> page_buf;
+	page_buf.push("CHOOSE DECK  P");
+	page_buf.push_int(this->deck_page_ + 1);
+	page_buf.push("/");
+	page_buf.push_int(pages);
 	draw_centered_text(list, resources, small_font,
-					   labrador::RectangleF(52.0f, 84.0f, 184.0f, 20.0f), page_lbl, pal.accent);
+					   labrador::RectangleF(52.0f, 84.0f, 184.0f, 20.0f), page_buf.view(),
+					   pal.accent);
 
 	const std::size_t start = this->deck_page_ * decks_per_page;
 	const std::size_t vis = (this->deck_choices_.size() > start)
@@ -1545,13 +1804,24 @@ void SpireState::draw_rest_camp_overlay(labrador::DrawList& list,
 					   "Recover HP or trim one card from your deck", pal.text_muted);
 
 	const int heal_amt = std::max(6, (this->run_.max_hp * 35) / 100);
-	const std::string heal_lbl = "HEAL (+" + std::to_string(heal_amt) + " HP)";
-	const std::string trim_lbl =
-		"TRIM CARD (" + std::to_string(this->run_.deck_cards.size()) + " cards)";
-	draw_button(list, resources, mono_font, labrador::RectangleF(26.0f, 176.0f + my, 236.0f, 64.0f),
-				heal_lbl, pal, true, false, true);
-	draw_button(list, resources, mono_font, labrador::RectangleF(26.0f, 258.0f + my, 236.0f, 64.0f),
-				trim_lbl, pal, this->run_.deck_cards.size() > 1, false, false);
+	FixedBuf<48> heal_buf;
+	heal_buf.push("HEAL (+");
+	heal_buf.push_int(heal_amt);
+	heal_buf.push(" HP)");
+	FixedBuf<48> trim_buf;
+	trim_buf.push("TRIM CARD (");
+	trim_buf.push_int(this->run_.deck_cards.size());
+	trim_buf.push(" cards)");
+	const labrador::RectangleF heal_rect(26.0f, 176.0f + my, 236.0f, 64.0f);
+	const labrador::RectangleF trim_rect(26.0f, 258.0f + my, 236.0f, 64.0f);
+	draw_button(list, resources, mono_font, heal_rect, heal_buf.view(), pal, true, false, true);
+	draw_button(list, resources, mono_font, trim_rect, trim_buf.view(), pal,
+				this->run_.deck_cards.size() > 1, false, false);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		draw_focus_ring(list, (this->overlay_focus_ == 1u) ? trim_rect : heal_rect, pal, pulse);
+	}
 }
 
 void SpireState::draw_rest_trim_overlay(labrador::DrawList& list,
@@ -1601,11 +1871,27 @@ void SpireState::draw_rest_trim_overlay(labrador::DrawList& list,
 		draw_button(list, resources, mono_font,
 					labrador::RectangleF(210.0f, 356.0f + my, 52.0f, 28.0f), ">", pal);
 	}
+	FixedBuf<24> page_buf;
+	page_buf.push("P");
+	page_buf.push_int(this->trim_page_ + 1);
+	page_buf.push("/");
+	page_buf.push_int(pages);
 	draw_centered_text(list, resources, small_font,
-					   labrador::RectangleF(84.0f, 356.0f + my, 120.0f, 28.0f),
-					   "P" + std::to_string(this->trim_page_ + 1) + "/" + std::to_string(pages),
+					   labrador::RectangleF(84.0f, 356.0f + my, 120.0f, 28.0f), page_buf.view(),
 					   pal.text_muted);
-	draw_button(list, resources, mono_font, offset_rect_y(modal_bottom_btn, my), "BACK", pal);
+	const labrador::RectangleF back_rect = offset_rect_y(modal_bottom_btn, my);
+	draw_button(list, resources, mono_font, back_rect, "BACK", pal);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		const labrador::RectangleF target =
+			(this->overlay_focus_ < vis)
+				? labrador::RectangleF(24.0f, 114.0f + my +
+												  static_cast<float>(this->overlay_focus_) * 39.0f,
+									   240.0f, 34.0f)
+				: back_rect;
+		draw_focus_ring(list, target, pal, pulse);
+	}
 }
 
 void SpireState::draw_card_reward_overlay(labrador::DrawList& list,
@@ -1658,12 +1944,36 @@ void SpireState::draw_card_reward_overlay(labrador::DrawList& list,
 						 labrador::Vector2F(tx, box.y + 27.0f), rcol);
 			const std::string rules =
 				wrap_utf8_text(resources, small_font, def->rules_text, tw, cam_scale);
-			draw_ui_text(list, small_font, truncate_text(resources, small_font, rules, tw, cam_scale),
-						 labrador::Vector2F(tx, box.y + 46.0f), pal.text_muted);
+			const labrador::RectangleF clip_box(tx - 1.0f, box.y + 44.0f, tw + 2.0f,
+												std::max(0.0f, box.y + box.height - (box.y + 48.0f)));
+			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+			list.set_clip_rect(world_rect_to_clip(clip_box, list.camera(), list.viewport()));
+			draw_ui_text(list, small_font, rules, labrador::Vector2F(tx, box.y + 46.0f),
+						 pal.text_muted);
+			if (prev_clip.has_value())
+			{
+				list.set_clip_rect(*prev_clip);
+			}
+			else
+			{
+				list.clear_clip_rect();
+			}
 		}
 	}
 
-	draw_button(list, resources, mono_font, offset_rect_y(modal_bottom_btn, my), "SKIP", pal);
+	const labrador::RectangleF skip_rect = offset_rect_y(modal_bottom_btn, my);
+	draw_button(list, resources, mono_font, skip_rect, "SKIP", pal);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		const labrador::RectangleF target =
+			(this->overlay_focus_ < n)
+				? labrador::RectangleF(24.0f, 116.0f + my +
+												  static_cast<float>(this->overlay_focus_) * 88.0f,
+									   240.0f, 80.0f)
+				: skip_rect;
+		draw_focus_ring(list, target, pal, pulse);
+	}
 }
 
 void SpireState::draw_relic_reward_overlay(labrador::DrawList& list,
@@ -1704,12 +2014,36 @@ void SpireState::draw_relic_reward_overlay(labrador::DrawList& list,
 						 labrador::Vector2F(box.x + 178.0f, box.y + 10.0f), rcol);
 			const std::string wrapped =
 				wrap_utf8_text(resources, small_font, rel->description, 220.0f, cam_scale);
+			const labrador::RectangleF clip_box(box.x + 8.0f, box.y + 26.0f, 224.0f,
+												std::max(0.0f, box.y + box.height - (box.y + 30.0f)));
+			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+			list.set_clip_rect(world_rect_to_clip(clip_box, list.camera(), list.viewport()));
 			draw_ui_text(list, small_font, wrapped,
 						 labrador::Vector2F(box.x + 10.0f, box.y + 28.0f), pal.text_muted);
+			if (prev_clip.has_value())
+			{
+				list.set_clip_rect(*prev_clip);
+			}
+			else
+			{
+				list.clear_clip_rect();
+			}
 		}
 	}
 
-	draw_button(list, resources, mono_font, offset_rect_y(modal_bottom_btn, my), "SKIP", pal);
+	const labrador::RectangleF skip_rect = offset_rect_y(modal_bottom_btn, my);
+	draw_button(list, resources, mono_font, skip_rect, "SKIP", pal);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		const labrador::RectangleF target =
+			(this->overlay_focus_ < n)
+				? labrador::RectangleF(24.0f, 116.0f + my +
+												  static_cast<float>(this->overlay_focus_) * 88.0f,
+									   240.0f, 80.0f)
+				: skip_rect;
+		draw_focus_ring(list, target, pal, pulse);
+	}
 }
 
 void SpireState::draw_merchant_overlay(labrador::DrawList& list,
@@ -1730,9 +2064,13 @@ void SpireState::draw_merchant_overlay(labrador::DrawList& list,
 	draw_centered_text(list, resources, title_font,
 					   labrador::RectangleF(panel.x, panel.y + 12.0f, panel.width, 20.0f),
 					   "SPIRE MERCHANT", pal.accent);
+	FixedBuf<32> gold_buf;
+	gold_buf.push("GOLD: ");
+	gold_buf.push_int(this->run_.spire_gold);
+	gold_buf.push("G");
 	draw_centered_text(list, resources, small_font,
 					   labrador::RectangleF(panel.x, panel.y + 34.0f, panel.width, 16.0f),
-					   "GOLD: " + std::to_string(this->run_.spire_gold) + "G", pal.text);
+					   gold_buf.view(), pal.text);
 
 	draw_ui_text(list, small_font, "RELICS", labrador::Vector2F(24.0f, 112.0f + my), pal.accent);
 	const std::size_t rel_n = std::min<std::size_t>(this->run_.merchant_relic_ids.size(), 2u);
@@ -1750,7 +2088,10 @@ void SpireState::draw_merchant_overlay(labrador::DrawList& list,
 								   cam_scale),
 					 labrador::Vector2F(row.x + 8.0f, row.y + 11.0f),
 					 afford ? pal.text : pal.text_muted);
-		draw_ui_text(list, small_font, std::to_string(price) + "G",
+		FixedBuf<16> price_buf;
+		price_buf.push_int(price);
+		price_buf.push("G");
+		draw_ui_text(list, small_font, price_buf.view(),
 					 labrador::Vector2F(row.x + 190.0f, row.y + 11.0f),
 					 afford ? pal.accent : pal.danger);
 	}
@@ -1773,12 +2114,34 @@ void SpireState::draw_merchant_overlay(labrador::DrawList& list,
 								   cam_scale),
 					 labrador::Vector2F(row.x + 8.0f, row.y + 10.0f),
 					 afford ? pal.text : pal.text_muted);
-		draw_ui_text(list, small_font, std::to_string(price) + "G",
+		FixedBuf<16> price_buf;
+		price_buf.push_int(price);
+		price_buf.push("G");
+		draw_ui_text(list, small_font, price_buf.view(),
 					 labrador::Vector2F(row.x + 190.0f, row.y + 10.0f),
 					 afford ? pal.accent : pal.danger);
 	}
 
-	draw_button(list, resources, mono_font, offset_rect_y(modal_bottom_btn, my), "LEAVE", pal);
+	const labrador::RectangleF leave_rect = offset_rect_y(modal_bottom_btn, my);
+	draw_button(list, resources, mono_font, leave_rect, "LEAVE", pal);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		labrador::RectangleF target = leave_rect;
+		if (this->overlay_focus_ < rel_n)
+		{
+			target = labrador::RectangleF(
+				24.0f, 128.0f + my + static_cast<float>(this->overlay_focus_) * 44.0f, 240.0f,
+				38.0f);
+		}
+		else if (this->overlay_focus_ < rel_n + card_n)
+		{
+			target = labrador::RectangleF(
+				24.0f, cards_y + static_cast<float>(this->overlay_focus_ - rel_n) * 42.0f, 240.0f,
+				36.0f);
+		}
+		draw_focus_ring(list, target, pal, pulse);
+	}
 }
 
 void SpireState::draw_relic_inspect_overlay(labrador::DrawList& list,
@@ -1808,31 +2171,54 @@ void SpireState::draw_relic_inspect_overlay(labrador::DrawList& list,
 						   rarity_label(rel->rarity), pal.text_muted);
 		const std::string wrapped = wrap_utf8_text(resources, mono_font, rel->description,
 												   panel.width - 36.0f, list.camera().scale);
+		const labrador::RectangleF desc_clip(panel.x + 16.0f, panel.y + 82.0f, panel.width - 32.0f,
+											 170.0f);
+		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+		list.set_clip_rect(world_rect_to_clip(desc_clip, list.camera(), list.viewport()));
 		draw_ui_text(list, mono_font, wrapped,
 					 labrador::Vector2F(panel.x + 18.0f, panel.y + 84.0f), pal.text);
-		std::string bonuses;
+		if (prev_clip.has_value())
+		{
+			list.set_clip_rect(*prev_clip);
+		}
+		else
+		{
+			list.clear_clip_rect();
+		}
+		FixedBuf<64> bonus_buf;
 		if (rel->life_bonus != 0)
 		{
-			bonuses += "Max HP " + (rel->life_bonus > 0 ? std::string("+") : std::string()) +
-					   std::to_string(rel->life_bonus);
+			bonus_buf.push("Max HP ");
+			if (rel->life_bonus > 0)
+			{
+				bonus_buf.push("+");
+			}
+			bonus_buf.push_int(rel->life_bonus);
 		}
 		if (rel->starting_hand_bonus != 0)
 		{
-			if (!bonuses.empty())
+			if (bonus_buf.len > 0u)
 			{
-				bonuses += "  |  ";
+				bonus_buf.push("  |  ");
 			}
-			bonuses += "Start hand +" + std::to_string(rel->starting_hand_bonus);
+			bonus_buf.push("Start hand +");
+			bonus_buf.push_int(rel->starting_hand_bonus);
 		}
-		if (!bonuses.empty())
+		if (bonus_buf.len > 0u)
 		{
 			draw_centered_text(
 				list, resources, small_font,
 				labrador::RectangleF(panel.x + 12.0f, panel.y + 260.0f, panel.width - 24.0f, 20.0f),
-				bonuses, pal.success);
+				bonus_buf.view(), pal.success);
 		}
 	}
-	draw_button(list, resources, mono_font, offset_rect_y(modal_bottom_btn, my), "CLOSE", pal);
+	const labrador::RectangleF close_rect = offset_rect_y(modal_bottom_btn, my);
+	draw_button(list, resources, mono_font, close_rect, "CLOSE", pal);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		draw_focus_ring(list, close_rect, pal, pulse);
+	}
 }
 
 void SpireState::draw_run_finished_overlay(labrador::DrawList& list,
@@ -1881,10 +2267,15 @@ void SpireState::draw_run_finished_overlay(labrador::DrawList& list,
 						   ach, pal.accent);
 	}
 
-	draw_button(list, resources, mono_font, labrador::RectangleF(26.0f, 344.0f + my, 236.0f, 40.0f),
-				"NEW RUN", pal, true, false, true);
-	draw_button(list, resources, mono_font, labrador::RectangleF(26.0f, 392.0f + my, 236.0f, 40.0f),
-				"HUB", pal);
+	const labrador::RectangleF new_btn(26.0f, 344.0f + my, 236.0f, 40.0f);
+	const labrador::RectangleF hub_btn(26.0f, 392.0f + my, 236.0f, 40.0f);
+	draw_button(list, resources, mono_font, new_btn, "NEW RUN", pal, true, false, true);
+	draw_button(list, resources, mono_font, hub_btn, "HUB", pal);
+	if (this->session_->last_ui_input().show_focus_ring())
+	{
+		const float pulse = this->session_->save.reduce_motion ? 0.0f : this->anim_time_;
+		draw_focus_ring(list, (this->overlay_focus_ == 1u) ? hub_btn : new_btn, pal, pulse);
+	}
 }
 
 void SpireState::draw(labrador::Renderer& renderer) const

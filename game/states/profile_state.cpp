@@ -715,6 +715,7 @@ void ProfileState::open_foil_inspector(const std::string& card_id)
 	}
 	this->inspected_card_id_ = card_id;
 	this->inspector_scroll_ = 0.0f;
+	this->inspector_showing_back_ = false;
 	this->inspector_show_reminders_ = true;
 	this->rewrap_inspector_text();
 	this->session_->announce_accessibility("Inspecting foil " + card->name, false);
@@ -988,10 +989,28 @@ void ProfileState::update(float dt)
 				this->inspector_show_reminders_ ? "Reminder tips on" : "Reminder tips off", false);
 			return;
 		}
+		if (tap_rel)
+		{
+			const rules::CardDef* insp_card =
+				world::find_card(this->session_->pack, *this->inspected_card_id_);
+			bool next_back = false;
+			if (insp_card != nullptr && insp_card->back_face.has_value() &&
+				hit_test_card_face_tab(tap_pos, this->view_height_, next_back))
+			{
+				if (this->inspector_showing_back_ != next_back)
+				{
+					this->inspector_showing_back_ = next_back;
+					this->inspector_scroll_ = 0.0f;
+					this->session_->audio.play_sfx(SfxId::card_flip, 0.7f);
+				}
+				return;
+			}
+		}
 		if (ui.is_pressed(UiNavAction::confirm) || tap_rel)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->inspected_card_id_.reset();
+			this->inspector_showing_back_ = false;
 			this->announce_focus();
 		}
 		return;
@@ -2166,7 +2185,9 @@ void ProfileState::draw(labrador::Renderer& renderer) const
 										true, "Drag/Up-Down scroll | R/Y tips | Tap close",
 										&this->session_->assets, {}, nullptr, nullptr, {},
 										this->view_height_, this->inspector_scroll_,
-										this->inspector_show_reminders_);
+										this->inspector_show_reminders_, false, 0.0f,
+										save.reduce_motion, labrador::Vector2F::zero,
+										this->inspector_showing_back_);
 			const float frame_y = 76.0f + std::floor(eh * 0.5f);
 			draw_foil_shimmer(list, labrador::RectangleF(16.0f, frame_y, 256.0f, 326.0f),
 							  this->anim_time_, save.reduce_motion);

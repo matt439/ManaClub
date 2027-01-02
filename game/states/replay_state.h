@@ -89,7 +89,7 @@ private:
 	void refresh_view();
 	void reload_browser_list();
 	bool open_replay_by_id(const std::string& replay_id);
-	void load_envelope(ReplayEnvelope envelope);
+	bool load_envelope(ReplayEnvelope envelope);
 	void build_checkpoints();
 	void seek_to(std::size_t target_cmd);
 	void step_command(int delta);

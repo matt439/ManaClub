@@ -58,7 +58,7 @@ namespace
 	constexpr float action_left_x = 10.0f;
 	constexpr float action_right_x = 148.0f;
 
-	constexpr std::array<std::string_view, 23> k_pack_manifest_keys = {
+	constexpr std::array<std::string_view, 24> k_pack_manifest_keys = {
 		"schema_version",
 		"id",
 		"display_name",
@@ -82,10 +82,12 @@ namespace
 		"limited_entry_fees",
 		"cosmetics",
 		"limited_cubes",
+		"locales",
 	};
 
-	constexpr std::array<std::string_view, 7> k_palette_keys = {
-		"name", "max_colors", "bg_hex", "panel_hex", "border_hex", "accent_hex", "text_hex",
+	constexpr std::array<std::string_view, 8> k_palette_keys = {
+		"name",	   "max_colors", "bg_hex",	 "panel_hex",
+		"border_hex", "accent_hex", "text_hex", "moods",
 	};
 
 	const labrador::RectangleF header_panel(10.0f, header_y, 268.0f, header_h);

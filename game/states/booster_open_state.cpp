@@ -34,6 +34,7 @@ namespace
 		float stage_guard_timer = 0.0f;
 		float inspector_scroll = 0.0f;
 		bool inspector_dragging = false;
+		bool inspector_showing_back = false;
 	};
 
 	std::vector<std::pair<const BoosterOpenState*, BoosterRuntimeState>>& booster_runtime_states()
@@ -792,6 +793,7 @@ void BoosterOpenState::open_inspector(std::size_t index)
 		BoosterRuntimeState& rt = runtime_state(this);
 		rt.inspector_scroll = 0.0f;
 		rt.inspector_dragging = false;
+		rt.inspector_showing_back = false;
 	}
 	this->rewrap_cached_text();
 	this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -810,6 +812,7 @@ void BoosterOpenState::close_inspector()
 		BoosterRuntimeState& rt = runtime_state(this);
 		rt.inspector_scroll = 0.0f;
 		rt.inspector_dragging = false;
+		rt.inspector_showing_back = false;
 	}
 	this->session_->audio.play_sfx(SfxId::ui_back);
 	this->session_->announce_accessibility(
@@ -1016,6 +1019,20 @@ void BoosterOpenState::update(float dt)
 		if (!ptr.held && !ptr.dragging)
 		{
 			rt.inspector_dragging = false;
+		}
+		if (tap_rel && inspected_def->back_face.has_value())
+		{
+			bool next_back = false;
+			if (hit_test_card_face_tab(tap_pos, this->view_height_, next_back))
+			{
+				if (rt.inspector_showing_back != next_back)
+				{
+					rt.inspector_showing_back = next_back;
+					rt.inspector_scroll = 0.0f;
+					this->session_->audio.play_sfx(SfxId::card_flip, 0.7f);
+				}
+				return;
+			}
 		}
 		if (confirm_pressed || tap_rel)
 		{
@@ -1693,6 +1710,14 @@ void BoosterOpenState::draw_spotlight_card(labrador::DrawList& list,
 						   std::to_string(def->power) + "/" + std::to_string(def->toughness),
 						   palette.accent);
 	}
+	else if (def->type == rules::CardType::ally)
+	{
+		const labrador::RectangleF lyl_box(spotlight_rect.x + spotlight_rect.width - 62.0f,
+										   spotlight_rect.y + 202.0f, 52.0f, 18.0f);
+		draw_panel(list, lyl_box, accent, palette.bg, 1.5f);
+		draw_centered_text(list, resources, small_font, lyl_box,
+						   "LYL " + std::to_string(def->starting_loyalty), palette.accent);
+	}
 
 	// Brief white pop flash settling over the card + foil shimmer on reveals.
 	if (is_foiled)
@@ -2144,12 +2169,13 @@ void BoosterOpenState::draw(labrador::Renderer& renderer) const
 			const bool is_foiled = world::is_card_foiled(this->session_->save, def->id);
 			const BoosterRuntimeState* rt = find_runtime_state(this);
 			const float inspector_scroll = (rt != nullptr) ? rt->inspector_scroll : 0.0f;
+			const bool showing_back = (rt != nullptr) ? rt->inspector_showing_back : false;
 			draw_card_inspector_overlay(
 				list, resources, title_font, mono_font, small_font, *def, nullptr,
 				this->inspected_rules_, this->inspected_flavor_, palette, true,
 				"Tap anywhere / Esc to close", &this->session_->assets, {}, nullptr, nullptr, {},
 				this->view_height_, inspector_scroll, true, is_foiled, this->elapsed_time_,
-				this->session_->save.reduce_motion, this->foil_tilt_);
+				this->session_->save.reduce_motion, this->foil_tilt_, showing_back);
 		}
 	}
 

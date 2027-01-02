@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <string_view>
 
@@ -20,6 +22,49 @@ namespace manaclub::game
 {
 namespace
 {
+	template <std::size_t Cap>
+	struct FixedBuf
+	{
+		char data[Cap]{};
+		std::size_t len = 0;
+
+		void push(std::string_view s) noexcept
+		{
+			const std::size_t n = std::min(s.size(), Cap - this->len);
+			if (n > 0u)
+			{
+				std::memcpy(this->data + this->len, s.data(), n);
+				this->len += n;
+			}
+		}
+
+		template <typename Int>
+		void push_int(Int v) noexcept
+		{
+			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
+			if (res.ec == std::errc{})
+			{
+				this->len = static_cast<std::size_t>(res.ptr - this->data);
+			}
+		}
+
+		std::string_view view() const noexcept
+		{
+			return std::string_view(this->data, this->len);
+		}
+	};
+
+	bool is_goldfish_mdfc_land(const rules::CardDef& def) noexcept
+	{
+		return def.multi_face_kind == rules::MultiFaceKind::modal_dfc && def.back_face.has_value() &&
+			   def.back_face->type == rules::CardType::land;
+	}
+
+	bool is_goldfish_land_source(const rules::CardDef& def) noexcept
+	{
+		return def.type == rules::CardType::land || is_goldfish_mdfc_land(def);
+	}
+
 	constexpr std::size_t rows_per_page = 6;
 	constexpr std::size_t max_deck_name_chars = 16;
 	constexpr int max_basic_land_copies = 99;
@@ -50,60 +95,9 @@ namespace
 		labrador::RectangleF close_btn;
 	};
 
-	struct InspectorFlipPill
-	{
-		labrador::RectangleF full;
-		labrador::RectangleF front_btn;
-		labrador::RectangleF back_btn;
-	};
-
 	bool is_multi_face_card(const rules::CardDef& card) noexcept
 	{
 		return card.multi_face_kind != rules::MultiFaceKind::none && card.back_face.has_value();
-	}
-
-	InspectorFlipPill inspector_flip_pill(float view_height) noexcept
-	{
-		const float frame_y =
-			76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
-		const float x = 174.0f;
-		const float y = frame_y + 42.0f;
-		return InspectorFlipPill{
-			labrador::RectangleF(x, y, 82.0f, 18.0f),
-			labrador::RectangleF(x, y, 41.0f, 18.0f),
-			labrador::RectangleF(x + 41.0f, y, 41.0f, 18.0f),
-		};
-	}
-
-	void draw_inspector_flip_pill(labrador::DrawList& list,
-								  const labrador::RenderResources& resources,
-								  labrador::FontHandle font, const InspectorFlipPill& pill,
-								  bool showing_back, const PaletteColours& pal)
-	{
-		draw_panel(list, pill.full, pal.border, pal.bg, 1.5f);
-		const labrador::Colour active_fill = pal.accent;
-		const labrador::Colour active_ink = contrasting_ink(active_fill);
-		if (!showing_back)
-		{
-			list.draw_rect(labrador::RectangleF(pill.front_btn.x + 1.0f, pill.front_btn.y + 1.0f,
-												pill.front_btn.width - 1.0f,
-												pill.front_btn.height - 2.0f),
-						   active_fill);
-		}
-		else
-		{
-			list.draw_rect(labrador::RectangleF(pill.back_btn.x, pill.back_btn.y + 1.0f,
-												pill.back_btn.width - 1.0f,
-												pill.back_btn.height - 2.0f),
-						   active_fill);
-		}
-		list.draw_rect(
-			labrador::RectangleF(pill.back_btn.x, pill.full.y + 1.0f, 1.0f, pill.full.height - 2.0f),
-			pal.border);
-		draw_centered_text(list, resources, font, pill.front_btn, "FRONT",
-						   showing_back ? pal.text_muted : active_ink);
-		draw_centered_text(list, resources, font, pill.back_btn, "BACK",
-						   showing_back ? active_ink : pal.text_muted);
 	}
 
 	InspectorActionBar deck_inspector_action_bar(float view_height) noexcept
@@ -1001,7 +995,7 @@ void DeckBuilderState::rebuild_goldfish_odds()
 		for (std::size_t i = 0; i < 7u; ++i)
 		{
 			const rules::CardDef* def = world::find_card(this->session_->pack, sim[i]);
-			if (def != nullptr && def->type == rules::CardType::land)
+			if (def != nullptr && is_goldfish_land_source(*def))
 			{
 				++opening_lands;
 			}
@@ -1020,7 +1014,7 @@ void DeckBuilderState::rebuild_goldfish_odds()
 		for (std::size_t i = 0; i < seen; ++i)
 		{
 			const rules::CardDef* def = world::find_card(this->session_->pack, sim[i]);
-			if (def != nullptr && def->type == rules::CardType::land)
+			if (def != nullptr && is_goldfish_land_source(*def))
 			{
 				++lands_seen;
 			}
@@ -1174,7 +1168,7 @@ void DeckBuilderState::goldfish_keep_hand()
 				continue;
 			const rules::CardDef* def =
 				world::find_card(this->session_->pack, this->goldfish_hand_[i]);
-			if (def != nullptr && def->type == rules::CardType::land)
+			if (def != nullptr && is_goldfish_land_source(*def))
 				++land_kept;
 		}
 		std::size_t pick = this->goldfish_hand_.size();
@@ -1192,7 +1186,13 @@ void DeckBuilderState::goldfish_keep_hand()
 			}
 			else if (def != nullptr)
 			{
-				score = def->cost.total() * 10 + (def->type == rules::CardType::creature ? 0 : 2);
+				const bool threat = def->type == rules::CardType::creature ||
+									def->type == rules::CardType::ally;
+				score = def->cost.total() * 10 + (threat ? 0 : 2);
+				if (is_goldfish_mdfc_land(*def) && land_kept <= 2)
+				{
+					score -= 35;
+				}
 			}
 			if (score > worst_score)
 			{
@@ -1257,19 +1257,36 @@ void DeckBuilderState::goldfish_step_turn()
 		this->goldfish_hand_.push_back(std::move(drawn));
 	}
 
-	// Play 1 land if available (prefer basic lands or any land).
+	// Play 1 land if available (prefer dedicated lands before MDFC spell/lands).
 	std::string played_land_name;
+	std::size_t land_idx = this->goldfish_hand_.size();
+	bool land_is_dedicated = false;
 	for (std::size_t i = 0; i < this->goldfish_hand_.size(); ++i)
 	{
 		const rules::CardDef* def = world::find_card(this->session_->pack, this->goldfish_hand_[i]);
-		if (def != nullptr && def->type == rules::CardType::land)
+		if (def == nullptr)
 		{
+			continue;
+		}
+		if (def->type == rules::CardType::land)
+		{
+			land_idx = i;
+			land_is_dedicated = true;
 			played_land_name = def->name;
-			this->goldfish_hand_.erase(this->goldfish_hand_.begin() +
-									   static_cast<std::ptrdiff_t>(i));
-			this->goldfish_lands_in_play_ += 1;
 			break;
 		}
+		if (!land_is_dedicated && land_idx == this->goldfish_hand_.size() &&
+			is_goldfish_mdfc_land(*def))
+		{
+			land_idx = i;
+			played_land_name = def->name + " (L)";
+		}
+	}
+	if (land_idx < this->goldfish_hand_.size())
+	{
+		this->goldfish_hand_.erase(this->goldfish_hand_.begin() +
+								   static_cast<std::ptrdiff_t>(land_idx));
+		this->goldfish_lands_in_play_ += 1;
 	}
 
 	// Greedily cast curve-fitting non-land spells within total mana available.
@@ -1293,7 +1310,9 @@ void DeckBuilderState::goldfish_step_turn()
 			{
 				continue;
 			}
-			const int score = mv * 10 + (def->type == rules::CardType::creature ? 5 : 1);
+			const bool is_threat =
+				def->type == rules::CardType::creature || def->type == rules::CardType::ally;
+			const int score = mv * 10 + (is_threat ? 5 : 1);
 			if (score > best_score)
 			{
 				best_score = score;
@@ -1309,7 +1328,7 @@ void DeckBuilderState::goldfish_step_turn()
 			world::find_card(this->session_->pack, this->goldfish_hand_[best_idx]);
 		if (chosen != nullptr)
 		{
-			if (chosen->type == rules::CardType::creature)
+			if (chosen->type == rules::CardType::creature || chosen->type == rules::CardType::ally)
 				this->goldfish_creatures_played_ += 1;
 			else
 				this->goldfish_spells_played_ += 1;
@@ -1322,32 +1341,42 @@ void DeckBuilderState::goldfish_step_turn()
 
 	this->goldfish_bottom_marks_.assign(this->goldfish_hand_.size(), false);
 
-	std::string line = "T" + std::to_string(t) + ": ";
+	FixedBuf<96> line_buf;
+	line_buf.push("T");
+	line_buf.push_int(t);
+	line_buf.push(": ");
 	if (!played_land_name.empty())
 	{
-		line += "L" + std::to_string(this->goldfish_lands_in_play_);
+		line_buf.push("L");
+		line_buf.push_int(this->goldfish_lands_in_play_);
 	}
 	else
 	{
-		line += "Miss(L" + std::to_string(this->goldfish_lands_in_play_) + ")";
+		line_buf.push("Miss(L");
+		line_buf.push_int(this->goldfish_lands_in_play_);
+		line_buf.push(")");
 	}
 	if (!casts.empty())
 	{
-		line += " | " + casts.front();
+		line_buf.push(" | ");
+		line_buf.push(casts.front());
 		if (casts.size() > 1u)
 		{
-			line += " +" + std::to_string(casts.size() - 1u);
+			line_buf.push(" +");
+			line_buf.push_int(casts.size() - 1u);
 		}
 	}
 	else
 	{
-		line += " | Pass";
+		line_buf.push(" | Pass");
 	}
 	if (!drawn_name.empty() && casts.empty() && played_land_name.empty())
 	{
-		line += " (drw " + drawn_name + ")";
+		line_buf.push(" (drw ");
+		line_buf.push(drawn_name);
+		line_buf.push(")");
 	}
-	this->goldfish_turn_logs_[static_cast<std::size_t>(t - 1)] = std::move(line);
+	this->goldfish_turn_logs_[static_cast<std::size_t>(t - 1)].assign(line_buf.data, line_buf.len);
 	this->session_->audio.play_sfx(SfxId::card_flip);
 }
 
@@ -2697,15 +2726,10 @@ void DeckBuilderState::handle_tap(const labrador::Vector2F& pos)
 			world::find_card(this->session_->pack, *this->inspected_card_id_);
 		if (card != nullptr && is_multi_face_card(*card))
 		{
-			const InspectorFlipPill pill = inspector_flip_pill(this->view_height_);
-			if (contains(pill.front_btn, pos))
+			bool next_back = false;
+			if (hit_test_card_face_tab(pos, this->view_height_, next_back))
 			{
-				this->set_inspector_showing_back(false);
-				return;
-			}
-			if (contains(pill.back_btn, pos))
-			{
-				this->set_inspector_showing_back(true);
+				this->set_inspector_showing_back(next_back);
 				return;
 			}
 		}
@@ -5267,20 +5291,12 @@ void DeckBuilderState::draw(labrador::Renderer& renderer) const
 			}
 			const bool multi_face = is_multi_face_card(*card);
 			const bool showing_back = multi_face && this->inspected_showing_back_;
-			const rules::CardDef display_card =
-				showing_back ? rules::make_face_card_def(*card, *card->back_face) : *card;
 			draw_card_inspector_overlay(
 				list, resources, this->session_->title_font, this->session_->mono_font,
-				this->session_->small_font, display_card, nullptr, this->inspected_wrapped_rules_,
+				this->session_->small_font, *card, nullptr, this->inspected_wrapped_rules_,
 				this->inspected_wrapped_flavor_, pal, true, footer, &this->session_->assets, {},
 				nullptr, nullptr, {}, this->view_height_, 0.0f, true, foiled, this->focus_pulse_,
-				this->session_->save.reduce_motion);
-			if (multi_face)
-			{
-				draw_inspector_flip_pill(list, resources, this->session_->small_font,
-										 inspector_flip_pill(this->view_height_), showing_back,
-										 pal);
-			}
+				this->session_->save.reduce_motion, labrador::Vector2F::zero, showing_back);
 
 			if (!is_special)
 			{

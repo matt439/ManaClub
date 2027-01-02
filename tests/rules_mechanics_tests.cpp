@@ -5539,6 +5539,66 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 		CHECK(find_permanent(m, myr_id)->tapped);
 		pass_both(m, catalog);
 		CHECK(occupied_creature_slots(m, catalog, 0) == 3);
+
+		// Regression: {W}{U} spell (generic=0) with {W,U} creature listed BEFORE {W} creature
+		// must use exact bipartite matching (A -> U, B -> W) and leave unrelated floating mana
+		// untouched.
+		CardDef wu_convoke = make_creature("wu_convoke", "Sky Warden", "WU", 2, 3);
+		wu_convoke.has_convoke = true;
+		catalog.add(wu_convoke);
+		CardDef wu_ally = make_creature("wu_ally", "Azure Squire", "WU", 1, 1);
+		catalog.add(wu_ally);
+		CardDef w_ally = make_creature("w_ally", "Plain Squire", "W", 1, 1);
+		catalog.add(w_ally);
+
+		MatchState mw;
+		mw.phase = Phase::main_1;
+		mw.active_player = 0;
+		mw.priority_player = 0;
+		const int a_id = add_perm(mw, 0, "wu_ally");
+		const int b_id = add_perm(mw, 0, "w_ally");
+		mw.players[0].mana_pool.add(ManaColor::red, 1);
+		mw.players[0].hand = {"wu_convoke"};
+		CastOptions wu_opts;
+		wu_opts.convoke_perm_ids = {a_id, b_id};
+		REQUIRE(cast_spell(mw, catalog, 0, 0, wu_opts));
+		CHECK(find_permanent(mw, a_id)->tapped);
+		CHECK(find_permanent(mw, b_id)->tapped);
+		// Exact bipartite payment consumes zero floating mana when both pips are convoked.
+		CHECK(mw.players[0].mana_pool.colored[color_index(ManaColor::red)] == 1);
+		pass_both(mw, catalog);
+		CHECK(occupied_creature_slots(mw, catalog, 0) == 3);
+		std::string err;
+		CHECK(check_match_invariants(mw, catalog, &err));
+
+		// Also verify {W}{U} with 0 floating succeeds strictly from bipartite matching.
+		MatchState mw_zero;
+		mw_zero.phase = Phase::main_1;
+		mw_zero.active_player = 0;
+		mw_zero.priority_player = 0;
+		const int az = add_perm(mw_zero, 0, "wu_ally");
+		const int bz = add_perm(mw_zero, 0, "w_ally");
+		mw_zero.players[0].hand = {"wu_convoke"};
+		REQUIRE(cast_spell(mw_zero, catalog, 0, 0, CastOptions{{}, {}, 0, -1, 0, {}, false, false, {}, {}, {az, bz}}));
+		CHECK(mw_zero.players[0].mana_pool.total() == 0);
+
+		// Also verify {1}{W}{U} with floating {U} spends exact floating {U} when A+B convoke
+		// {W} and {1}.
+		CardDef wu1_convoke = make_creature("wu1_convoke", "Cloud Lancer", "1WU", 3, 3);
+		wu1_convoke.has_convoke = true;
+		catalog.add(wu1_convoke);
+		MatchState mw2;
+		mw2.phase = Phase::main_1;
+		mw2.active_player = 0;
+		mw2.priority_player = 0;
+		const int a2 = add_perm(mw2, 0, "wu_ally");
+		const int b2 = add_perm(mw2, 0, "w_ally");
+		mw2.players[0].mana_pool.add(ManaColor::blue, 1);
+		mw2.players[0].hand = {"wu1_convoke"};
+		CastOptions wu1_opts;
+		wu1_opts.convoke_perm_ids = {a2, b2};
+		REQUIRE(cast_spell(mw2, catalog, 0, 0, wu1_opts));
+		CHECK(mw2.players[0].mana_pool.total() == 0);
 	}
 
 	SUBCASE("kicker adds effects on spells and +1/+1 counters on permanents")

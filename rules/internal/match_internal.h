@@ -367,6 +367,8 @@ struct ConvokePlan
 {
 	std::vector<PlannedLandTap> lands{};
 	std::vector<int> convoked_perm_ids{};
+	std::array<int, mana_color_count> convoke_colored_paid{};
+	int convoke_generic_paid = 0;
 };
 std::optional<ConvokePlan>
 plan_auto_tap_with_convoke(const MatchState& state, const CardCatalog& catalog, int player,

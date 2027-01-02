@@ -861,6 +861,7 @@ namespace internal
 				if (need_from_pool[ci] > 0)
 				{
 					--need_from_pool[ci];
+					++plan.convoke_colored_paid[ci];
 				}
 			}
 			else
@@ -877,7 +878,9 @@ namespace internal
 		}
 
 		const int unused_convoke = static_cast<int>(convoke_count) - convoke_used_for_colored;
-		int generic_deficit = cost.generic - spare_in_pool - unused_convoke;
+		const int generic_after_pool = std::max(0, cost.generic - spare_in_pool);
+		plan.convoke_generic_paid = std::min(unused_convoke, generic_after_pool);
+		int generic_deficit = cost.generic - spare_in_pool - plan.convoke_generic_paid;
 		if (generic_deficit <= 0)
 		{
 			return plan;

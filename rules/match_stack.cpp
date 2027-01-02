@@ -1936,6 +1936,37 @@ namespace
 		const std::array<int, mana_color_count> preserve_demand =
 			preserve_demand_for_payment(state, catalog, player, total_cost);
 
+		// Compute exact mana remaining to pay from pool + tapped lands after convoke's
+		// bipartite matching coverage, and verify affordability BEFORE mutating state.
+		ManaCost remaining_to_pay = total_cost;
+		for (std::size_t c = 0; c < mana_color_count; ++c)
+		{
+			remaining_to_pay.colored[c] =
+				std::max(0, remaining_to_pay.colored[c] - convoke_plan->convoke_colored_paid[c]);
+		}
+		remaining_to_pay.generic =
+			std::max(0, remaining_to_pay.generic - convoke_plan->convoke_generic_paid);
+		{
+			ManaPool sim_pool = current.mana_pool;
+			for (const PlannedLandTap& tap : convoke_plan->lands)
+			{
+				const Permanent* land = find_permanent(state, tap.instance_id);
+				if (land != nullptr && !land->tapped)
+				{
+					std::optional<CardDef> land_def_buf;
+					const CardDef* land_def = resolve_permanent_def(*land, catalog, land_def_buf);
+					if (land_def != nullptr && card_produces_color(*land_def, tap.color))
+					{
+						sim_pool.add(tap.color, 1);
+					}
+				}
+			}
+			if (!sim_pool.can_pay(remaining_to_pay))
+			{
+				return false;
+			}
+		}
+
 		// Commit convoke creature taps and land taps, then pay remaining cost from mana pool.
 		for (const int cpid : convoke_plan->convoked_perm_ids)
 		{
@@ -1958,46 +1989,9 @@ namespace
 				}
 			}
 		}
-		if (!convoke_plan->convoked_perm_ids.empty())
+		if (!current.mana_pool.pay(remaining_to_pay, preserve_demand))
 		{
-			// Pool only needs to pay total_cost minus what convoke creatures paid directly.
-			ManaCost remaining_to_pay = total_cost;
-			// Recompute remaining colored pips covered by convoke creatures vs lands/pool.
-			for (const int cpid : convoke_plan->convoked_perm_ids)
-			{
-				const Permanent* cperm = find_permanent(state, cpid);
-				if (cperm == nullptr)
-				{
-					continue;
-				}
-				std::optional<CardDef> cdef_buf;
-				const CardDef* cdef = resolve_permanent_def(*cperm, catalog, cdef_buf);
-				if (cdef == nullptr)
-				{
-					continue;
-				}
-				const ManaColorFlags cf = card_color_flags(*cdef);
-				bool paid_colored = false;
-				for (std::size_t c = 0; c < mana_color_count; ++c)
-				{
-					if (remaining_to_pay.colored[c] > current.mana_pool.colored[c] &&
-						cf.has(static_cast<ManaColor>(c)))
-					{
-						--remaining_to_pay.colored[c];
-						paid_colored = true;
-						break;
-					}
-				}
-				if (!paid_colored && remaining_to_pay.generic > 0)
-				{
-					--remaining_to_pay.generic;
-				}
-			}
-			(void)current.mana_pool.pay(remaining_to_pay, preserve_demand);
-		}
-		else
-		{
-			(void)current.mana_pool.pay(total_cost, preserve_demand);
+			return false;
 		}
 		clear_all_undo_state(state);
 

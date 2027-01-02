@@ -245,7 +245,7 @@ namespace manaclub::world
 			ctx.last_flashbacks = report.flashbacks;
 			ctx.last_saga_chapters = report.saga_chapters;
 			ctx.last_modifier = report.modifier;
-			ctx.last_modifiers = rules::ModifierFlags::from_modifier(report.modifier);
+			ctx.last_modifiers = report.effective_modifiers();
 			ctx.last_deck_colors = report.deck_colors;
 			ctx.last_deck_subtypes = report.deck_subtypes;
 			ctx.last_club_id = report.club_id;
@@ -308,7 +308,7 @@ namespace manaclub::world
 			case BountyKind::deal_damage:
 				return std::max(0, report.damage_dealt);
 			case BountyKind::win_with_modifier:
-				return (report.won && report.modifier != rules::DuelModifier::none) ? 1 : 0;
+				return (report.won && !report.effective_modifiers().empty()) ? 1 : 0;
 			case BountyKind::solve_puzzle:
 				return (report.won && report.is_puzzle) ? 1 : 0;
 			case BountyKind::play_skirmish:

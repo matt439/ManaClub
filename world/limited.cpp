@@ -264,6 +264,132 @@ namespace manaclub::world
 			return false;
 		}
 
+		bool has_positive_keyword(rules::KeywordFlags flags) noexcept
+		{
+			flags.bits &= ~(rules::KeywordFlags::mask(rules::Keyword::cant_attack) |
+				rules::KeywordFlags::mask(rules::Keyword::cant_block) |
+				rules::KeywordFlags::mask(rules::Keyword::defender));
+			return !flags.empty();
+		}
+
+		bool has_negative_keyword(rules::KeywordFlags flags) noexcept
+		{
+			return flags.has(rules::Keyword::cant_attack) ||
+				flags.has(rules::Keyword::cant_block) ||
+				flags.has(rules::Keyword::defender);
+		}
+
+		bool is_debuff_aura(const rules::CardDef& card) noexcept
+		{
+			if (!card.is_aura || card.effect.target == rules::EffectTarget::friendly_creature)
+			{
+				return false;
+			}
+			const bool has_positive_buff =
+				card.grants_power > 0 ||
+				card.grants_toughness > 0 ||
+				has_positive_keyword(card.grants_keywords) ||
+				card.grants_ward_cost > 0 ||
+				!card.grants_protection_colors.empty();
+			const bool has_debuff =
+				card.grants_power < 0 ||
+				card.grants_toughness < 0 ||
+				has_negative_keyword(card.grants_keywords);
+			return !has_positive_buff && has_debuff;
+		}
+
+		double resolved_effects_bonus(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi) noexcept
+		{
+			double total = 0.0;
+			const rules::ResolvedEffectList resolved = rules::resolved_effects(single, multi);
+			for (std::size_t i = 0; i < resolved.size(); ++i)
+			{
+				total += effect_bonus(resolved[i]) * (i == 0 ? 1.0 : 0.85);
+			}
+			return total;
+		}
+
+		double saga_chapter_weight(int chapter) noexcept
+		{
+			const int clamped = std::max(1, chapter);
+			switch (clamped)
+			{
+			case 1: return 0.85;
+			case 2: return 0.65;
+			case 3: return 0.50;
+			default: return 0.40;
+			}
+		}
+
+		double cost_modifier_bonus(const rules::CostModifierDef& cm) noexcept
+		{
+			if (cm.generic_delta == 0)
+			{
+				return 0.0;
+			}
+			const double delta = static_cast<double>(cm.generic_delta);
+			double benefit = 0.0;
+			switch (cm.scope)
+			{
+			case rules::CostModifierScope::controller_spells:
+				benefit = -delta;
+				break;
+			case rules::CostModifierScope::controller_abilities:
+				benefit = -delta * 0.7;
+				break;
+			case rules::CostModifierScope::opponent_spells:
+				benefit = delta;
+				break;
+			case rules::CostModifierScope::all_spells:
+				benefit = (delta < 0.0 ? -delta : delta) * 0.35;
+				break;
+			}
+			if (cm.scale_per_matching_permanent)
+			{
+				benefit *= 1.35;
+			}
+			if (cm.card_type.has_value() || !cm.subtype.empty() || cm.noncreature_only)
+			{
+				benefit *= 0.8;
+			}
+			return std::clamp(benefit, -1.2, 1.8);
+		}
+
+		double static_rule_bonus(const rules::StaticRuleDef& sr) noexcept
+		{
+			double bonus = 0.0;
+			switch (sr.enters_tapped_scope)
+			{
+			case rules::PermanentScope::none:
+				break;
+			case rules::PermanentScope::opponent_permanents:
+				bonus += 0.90;
+				break;
+			case rules::PermanentScope::opponent_creatures:
+			case rules::PermanentScope::opponent_lands:
+				bonus += 0.65;
+				break;
+			case rules::PermanentScope::opponent_artifacts:
+				bonus += 0.40;
+				break;
+			case rules::PermanentScope::all_permanents:
+			case rules::PermanentScope::all_creatures:
+			case rules::PermanentScope::all_lands:
+				bonus += 0.25;
+				break;
+			case rules::PermanentScope::all_artifacts:
+				bonus += 0.15;
+				break;
+			}
+			if (sr.prevent_opponent_lifegain)
+			{
+				bonus += 0.35;
+			}
+			return bonus;
+		}
+
 		double card_power_score(const rules::CardDef& card) noexcept
 		{
 			double score = 2.0;
@@ -289,6 +415,27 @@ namespace manaclub::world
 				score += std::clamp(efficiency, -1.5, 2.5);
 				score += keyword_bonus(card.keywords);
 			}
+			else if (is_debuff_aura(card))
+			{
+				const double neg_power = std::max(0.0, -static_cast<double>(card.grants_power));
+				const double neg_toughness = std::max(0.0, -static_cast<double>(card.grants_toughness));
+				const double stat_debuff = std::min(1.8, (neg_power + neg_toughness) * 0.3);
+				const double kw_debuff = std::max(0.0, -keyword_bonus(card.grants_keywords)) * 0.85;
+				const bool stops_attack =
+					card.grants_keywords.has(rules::Keyword::cant_attack) ||
+					card.grants_keywords.has(rules::Keyword::defender);
+				const bool stops_block = card.grants_keywords.has(rules::Keyword::cant_block);
+				double removal_bonus = 0.0;
+				if (stops_attack && stops_block)
+				{
+					removal_bonus = 0.40;
+				}
+				else if (stops_attack)
+				{
+					removal_bonus = 0.25;
+				}
+				score += 0.3 + stat_debuff + kw_debuff + removal_bonus;
+			}
 			else if (card.is_aura || card.is_equipment)
 			{
 				score += 0.3;
@@ -300,6 +447,27 @@ namespace manaclub::world
 			for (const rules::SpellEffect& eff : card.effects)
 			{
 				score += effect_bonus(eff) * 0.85;
+			}
+			if (!card.modal_options.empty())
+			{
+				double best_mode_score = resolved_effects_bonus(
+					card.modal_options[0].effect,
+					card.modal_options[0].effects);
+				for (std::size_t i = 1; i < card.modal_options.size(); ++i)
+				{
+					best_mode_score = std::max(
+						best_mode_score,
+						resolved_effects_bonus(
+							card.modal_options[i].effect,
+							card.modal_options[i].effects));
+				}
+				score += best_mode_score +
+					static_cast<double>(card.modal_options.size() - 1) * 0.25;
+			}
+			for (const rules::SagaChapterDef& chap : card.saga_chapters)
+			{
+				score += resolved_effects_bonus(chap.effect, chap.effects) *
+					saga_chapter_weight(chap.chapter);
 			}
 			for (const rules::TriggerDef& trig : card.triggers)
 			{
@@ -318,10 +486,35 @@ namespace manaclub::world
 				}
 			}
 			score += static_cast<double>(card.static_buffs.size()) * 0.55;
+			for (const rules::CostModifierDef& cm : card.cost_modifiers)
+			{
+				score += cost_modifier_bonus(cm);
+			}
+			for (const rules::StaticRuleDef& sr : card.static_rules)
+			{
+				score += static_rule_bonus(sr);
+			}
 			score += static_cast<double>(card.protection_colors.count()) * 0.45;
 			score += static_cast<double>(card.grants_protection_colors.count()) * 0.40;
 			score += static_cast<double>(card.replacements.size()) * 0.35;
 			score += std::min(1.4, static_cast<double>(std::max(0, card.ward_cost)) * 0.35);
+			score += std::min(1.2, static_cast<double>(std::max(0, card.grants_ward_cost)) * 0.30);
+			if (card.flashback_cost.has_value())
+			{
+				const int fb_mv = std::max(0, card.flashback_cost->total());
+				score += std::clamp(
+					0.65 - 0.08 * static_cast<double>(std::max(0, fb_mv - 2)),
+					0.30,
+					0.65);
+			}
+			if (card.cycling_cost.has_value())
+			{
+				const int cyc_mv = std::max(0, card.cycling_cost->total());
+				score += std::clamp(
+					0.35 - 0.08 * static_cast<double>(std::max(0, cyc_mv - 1)),
+					0.15,
+					0.35);
+			}
 
 			if (mv >= 2 && mv <= 4)
 			{

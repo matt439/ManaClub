@@ -1784,11 +1784,18 @@ TEST_CASE("modifiers metadata and pauper/singleton deck legality validation")
 
 	const std::vector<world::DeckEntry> pauper_ok = {
 		{ "plains", 10 },
-		{ "dual_wr", 2 }, // rare land is allowed in pauper
 		{ "w_c", 4 },
 	};
 	CHECK(world::validate_deck_for_modifier(pauper_ok, pack, rules::DuelModifier::pauper).legal);
 	CHECK(world::validate_deck_for_modifier(pauper_ok, pack, rules::DuelModifier::turbo_mana).legal);
+
+	const std::vector<world::DeckEntry> pauper_rare_land = {
+		{ "plains", 10 },
+		{ "dual_wr", 2 }, // non-basic rare land is forbidden in pauper
+		{ "w_c", 4 },
+	};
+	CHECK_FALSE(world::validate_deck_for_modifier(pauper_rare_land, pack, rules::DuelModifier::pauper).legal);
+	CHECK(world::validate_deck_for_modifier(pauper_rare_land, pack, rules::DuelModifier::turbo_mana).legal);
 
 	const std::vector<world::DeckEntry> pauper_bad = {
 		{ "plains", 10 },
@@ -2330,7 +2337,9 @@ TEST_CASE("negative validate_pack checks for slugs, slots, fight targeting, saga
 		rules::CardDef fight_ab;
 		fight_ab.id = "multi_fight_ab";
 		fight_ab.name = "Arena";
-		fight_ab.type = rules::CardType::artifact;
+		fight_ab.type = rules::CardType::creature;
+		fight_ab.power = 2;
+		fight_ab.toughness = 2;
 		rules::ActivatedAbilityDef ab;
 		ab.label = "Clash & Zap";
 		ab.effects = {
@@ -4484,16 +4493,13 @@ TEST_CASE("Wave 2 rivals, dialogue precedence, quests, pack achievements/bountie
 	world::CustomDeck full_deck;
 	full_deck.entries = { { "plains", 2 }, { "w_weak", 1 }, { "wr_r", 1 } };
 	const auto full_suggestions = world::suggest_deck_upgrades(full_deck, upg_save, upg_pack, 5);
-	REQUIRE(full_suggestions.size() == 3);
-	CHECK(full_suggestions[0].add_card_id == "dual_wr");
-	CHECK(full_suggestions[0].remove_card_id == "plains");
-	CHECK(full_suggestions[0].score_delta == 30);
-	CHECK(full_suggestions[1].add_card_id == "w_strong");
-	CHECK(full_suggestions[1].remove_card_id == "wr_r");
-	CHECK(full_suggestions[1].score_delta == 16);
-	CHECK(full_suggestions[2].add_card_id == "w_c");
-	CHECK(full_suggestions[2].remove_card_id == "w_weak");
-	CHECK(full_suggestions[2].score_delta == 15);
+	REQUIRE(full_suggestions.size() == 2);
+	CHECK(full_suggestions[0].add_card_id == "w_strong");
+	CHECK(full_suggestions[0].remove_card_id == "w_weak");
+	CHECK(full_suggestions[0].score_delta == 61);
+	CHECK(full_suggestions[1].add_card_id == "dual_wr");
+	CHECK(full_suggestions[1].remove_card_id == "plains");
+	CHECK(full_suggestions[1].score_delta == 30);
 }
 
 TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosmetics, Limited payouts, cube dedup, and casual_assist")
@@ -4527,6 +4533,7 @@ TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosme
 		pack.shop_deals.deal_count = 3;
 		pack.shop_deals.refresh_interval_duels = 2;
 		pack.shop_deals.reroll_cost = 30;
+		pack.crafting_shards = { 5, 15, 40, 20, 60, 160 };
 		// Default ember_pack price (100) is below its full-playset Coin + shard
 		// liquidation EV (70 + ceil(50 * 10 / 15) = 104), so current_shop_deals()
 		// excludes it as arbitrageable. Raise price above EV (and above EV after the
@@ -6152,7 +6159,7 @@ TEST_CASE("Wave 2C negative validate_pack checks for v4.0 cards, clubs, props, N
 		p.clubs[0].props[0].solid = true;
 		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
 		p.clubs[0].props[0].solid = false;
-		CHECK_NOTHROW(world::validate_pack(p));
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
 
 		p = make_v4_test_pack();
 		p.clubs[0].props[0].sprite_key = "../escape";

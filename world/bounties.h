@@ -77,6 +77,7 @@ namespace manaclub::world
 		int flashbacks = 0;
 		int saga_chapters = 0;
 		rules::DuelModifier modifier = rules::DuelModifier::none;
+		rules::ModifierFlags modifiers{};
 		bool is_cup = false;
 		bool is_limited = false;
 		bool is_rematch = false;
@@ -88,6 +89,13 @@ namespace manaclub::world
 		std::vector<std::string> defeated_npc_ids{};
 		std::vector<std::string> earned_badge_club_ids{};
 		std::vector<std::string> solved_puzzle_ids{};
+
+		rules::ModifierFlags effective_modifiers() const noexcept
+		{
+			rules::ModifierFlags out = this->modifiers;
+			out.add(this->modifier);
+			return out;
+		}
 	};
 
 	struct BountyUpdateResult

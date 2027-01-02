@@ -69,11 +69,11 @@ namespace manaclub::world
 
 	struct CraftingShardsConfig
 	{
-		int refund_common = 5;
-		int refund_uncommon = 15;
-		int refund_rare = 40;
-		int cost_common = 20;
-		int cost_uncommon = 60;
+		int refund_common = 1;
+		int refund_uncommon = 3;
+		int refund_rare = 8;
+		int cost_common = 24;
+		int cost_uncommon = 64;
 		int cost_rare = 160;
 	};
 
@@ -178,9 +178,9 @@ namespace manaclub::world
 
 	struct DuplicateRefundConfig
 	{
-		int common = 8;
-		int uncommon = 20;
-		int rare = 40;
+		int common = 2;
+		int uncommon = 4;
+		int rare = 8;
 	};
 
 	struct SinglesPricing

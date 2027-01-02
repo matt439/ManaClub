@@ -118,6 +118,7 @@ namespace manaclub::world
 		int flashbacks = 0;
 		int saga_chapters = 0;
 		rules::DuelModifier modifier = rules::DuelModifier::none;
+		rules::ModifierFlags modifiers{};
 		std::array<bool, rules::mana_color_count> deck_colors{};
 		std::vector<std::string> deck_subtypes{};
 		std::string club_id{};
@@ -127,6 +128,13 @@ namespace manaclub::world
 		bool is_skirmish = false;
 		bool is_cup = false;
 		bool is_limited = false;
+
+		rules::ModifierFlags effective_modifiers() const noexcept
+		{
+			rules::ModifierFlags out = this->modifiers;
+			out.add(this->modifier);
+			return out;
+		}
 	};
 
 	struct DeckStats

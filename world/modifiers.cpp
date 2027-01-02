@@ -11,6 +11,8 @@ namespace manaclub::world
 {
 	namespace
 	{
+		inline constexpr int tribal_min_creatures = 2;
+
 		std::string ascii_lower(std::string_view text)
 		{
 			std::string out;
@@ -66,7 +68,7 @@ namespace manaclub::world
 				std::string(rules::to_string(rules::DuelModifier::pauper)),
 				"Pauper",
 				"PAUP",
-				"Only common non-land cards are legal.",
+				"Only basic lands and common cards are legal.",
 				rules::ModifierFlag::pauper,
 				rules::ModifierFlags::mask(rules::ModifierFlag::peasant),
 			},
@@ -140,7 +142,7 @@ namespace manaclub::world
 				std::string(rules::to_string(rules::ModifierFlag::pauper)),
 				"Pauper",
 				"PAUP",
-				"Only common non-land cards are legal.",
+				"Only basic lands and common cards are legal.",
 				rules::ModifierFlag::pauper,
 				rules::ModifierFlags::mask(rules::ModifierFlag::peasant),
 			},
@@ -149,7 +151,7 @@ namespace manaclub::world
 				std::string(rules::to_string(rules::ModifierFlag::peasant)),
 				"Peasant",
 				"PEAS",
-				"No rares, and at most 5 non-land uncommon cards.",
+				"No non-basic rares; at most 5 non-basic uncommons.",
 				rules::ModifierFlag::peasant,
 				rules::ModifierFlags::mask(rules::ModifierFlag::pauper),
 			},
@@ -167,7 +169,7 @@ namespace manaclub::world
 				std::string(rules::to_string(rules::ModifierFlag::tribal)),
 				"Tribal",
 				"TRIB",
-				"At least 12 non-lands or 50% of creatures share 1 subtype.",
+				"At least 12 non-lands or 50% (2+) creatures share 1 subtype.",
 				rules::ModifierFlag::tribal,
 				0,
 			},
@@ -371,7 +373,7 @@ namespace manaclub::world
 			}
 			const std::string label = card->name.empty() ? card_id : card->name;
 
-			if (check_pauper && card->type != rules::CardType::land &&
+			if (check_pauper && !is_basic_land(*card) &&
 				card->rarity != rules::CardRarity::common)
 			{
 				if (pauper_offending == 0)
@@ -382,7 +384,7 @@ namespace manaclub::world
 				++pauper_offending;
 			}
 
-			if (check_peasant)
+			if (check_peasant && !is_basic_land(*card))
 			{
 				if (card->rarity == rules::CardRarity::rare)
 				{
@@ -392,8 +394,7 @@ namespace manaclub::world
 					}
 					++peasant_rares;
 				}
-				else if (card->type != rules::CardType::land &&
-					card->rarity == rules::CardRarity::uncommon)
+				else if (card->rarity == rules::CardRarity::uncommon)
 				{
 					peasant_uncommons += count;
 				}
@@ -443,7 +444,7 @@ namespace manaclub::world
 				: std::string{};
 			append_error(
 				result,
-				"Pauper allows only common non-land cards: '" +
+				"Pauper allows only basic lands and common cards: '" +
 					pauper_first_label + "' is " +
 					std::string(rules::to_string(pauper_first_rarity)) + extra + ".",
 				pauper_offending);
@@ -456,7 +457,7 @@ namespace manaclub::world
 				: std::string{};
 			append_error(
 				result,
-				"Peasant forbids rare cards: '" + peasant_first_rare +
+				"Peasant forbids non-basic rare cards: '" + peasant_first_rare +
 					"' is rare" + extra + ".",
 				peasant_rares);
 		}
@@ -465,7 +466,7 @@ namespace manaclub::world
 			append_error(
 				result,
 				"Peasant allows at most " + std::to_string(peasant_max_uncommons) +
-					" non-land uncommon cards (found " +
+					" non-basic uncommon cards (found " +
 					std::to_string(peasant_uncommons) + ").",
 				peasant_uncommons - peasant_max_uncommons);
 		}
@@ -496,7 +497,9 @@ namespace manaclub::world
 				const int creature_count = (cit != subtype_creatures.end()) ? cit->second : 0;
 				const bool meets_nonland = nonland_count >= tribal_min_nonlands;
 				const bool meets_creatures =
-					(total_creatures > 0) && (creature_count * 2 >= total_creatures);
+					(total_creatures > 0) &&
+					(creature_count >= tribal_min_creatures) &&
+					(creature_count * 2 >= total_creatures);
 				if (meets_nonland || meets_creatures)
 				{
 					tribal_ok = true;
@@ -518,7 +521,9 @@ namespace manaclub::world
 					append_error(
 						result,
 						"Tribal requires >= " + std::to_string(tribal_min_nonlands) +
-							" non-land cards or >= 50% of creatures sharing 1 subtype (no subtypes found).",
+							" non-land cards or >= 50% of creatures (min " +
+							std::to_string(tribal_min_creatures) +
+							") sharing 1 subtype (no subtypes found).",
 						1);
 				}
 				else
@@ -526,7 +531,9 @@ namespace manaclub::world
 					append_error(
 						result,
 						"Tribal requires >= " + std::to_string(tribal_min_nonlands) +
-							" non-land cards or >= 50% of creatures sharing 1 subtype (best: '" +
+							" non-land cards or >= 50% of creatures (min " +
+							std::to_string(tribal_min_creatures) +
+							") sharing 1 subtype (best: '" +
 							best_subtype + "' with " + std::to_string(best_nonlands) +
 							" non-lands, " + std::to_string(best_creatures) + "/" +
 							std::to_string(total_creatures) + " creatures).",

@@ -535,9 +535,9 @@ TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core boos
 	CHECK(pack.audio.club_bgm.empty());
 	CHECK(pack.audio.duel_bgm.empty());
 	CHECK(pack.art_sheets.card_art.empty());
-	CHECK(pack.duplicate_refund.common == 8);
-	CHECK(pack.duplicate_refund.uncommon == 20);
-	CHECK(pack.duplicate_refund.rare == 40);
+	CHECK(pack.duplicate_refund.common == 2);
+	CHECK(pack.duplicate_refund.uncommon == 4);
+	CHECK(pack.duplicate_refund.rare == 8);
 	REQUIRE(pack.boosters.size() == 1);
 	CHECK(pack.boosters[0].id == "core_booster");
 	CHECK(pack.clubs[0].required_badges == 0);

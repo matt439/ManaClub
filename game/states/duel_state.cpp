@@ -2608,8 +2608,26 @@ namespace manaclub::game
 				if (pc_cur.result == 1) return "Result: New Seed";
 				return "Result: Skirmish";
 			}
-			if (this->is_result_rematch_disabled() || pc_cur.result != 0)
+			const bool no_rematch = this->is_result_rematch_disabled();
+			if (this->has_next_puzzle_result_action())
 			{
+				const bool is_lesson = this->academy_preset_.has_value();
+				if (pc_cur.result == 0)
+				{
+					return is_lesson ? "Result: Next Lesson" : "Result: Next Puzzle";
+				}
+				if (!no_rematch && pc_cur.result == 1)
+				{
+					return "Result: Retry";
+				}
+				return is_lesson ? "Result: Academy" : "Result: Puzzles";
+			}
+			if (no_rematch || pc_cur.result != 0)
+			{
+				if (this->puzzle_mode_)
+				{
+					return this->academy_preset_.has_value() ? "Result: Academy" : "Result: Puzzles";
+				}
 				return "Result: Exit";
 			}
 			return this->puzzle_mode_ ? "Result: Retry" : "Result: Rematch";
@@ -3754,6 +3772,108 @@ namespace manaclub::game
 			this->is_bracket_or_limited_mode() ||
 			this->is_title_defense_ ||
 			this->is_rival_arc_duel();
+	}
+
+	std::optional<std::size_t> DuelState::next_pack_puzzle_index() const noexcept
+	{
+		if (!this->puzzle_mode_ || this->puzzle_.is_lesson ||
+			this->academy_preset_.has_value() || !this->session_)
+		{
+			return std::nullopt;
+		}
+		const auto& puzzles = this->session_->pack.puzzles;
+		for (std::size_t i = 0; i < puzzles.size(); ++i)
+		{
+			if (puzzles[i].id == this->puzzle_.id)
+			{
+				return (i + 1u < puzzles.size()) ? std::optional<std::size_t>(i + 1u) : std::nullopt;
+			}
+		}
+		return std::nullopt;
+	}
+
+	std::optional<AcademyLessonId> DuelState::next_academy_lesson_id() const noexcept
+	{
+		if (!this->puzzle_mode_ || !this->academy_preset_.has_value())
+		{
+			return std::nullopt;
+		}
+		const auto& ids = all_academy_lesson_ids();
+		for (std::size_t i = 0; i < ids.size(); ++i)
+		{
+			if (ids[i] == this->academy_preset_->id)
+			{
+				return (i + 1u < ids.size()) ? std::optional<AcademyLessonId>(ids[i + 1u]) : std::nullopt;
+			}
+		}
+		return std::nullopt;
+	}
+
+	bool DuelState::has_next_puzzle_result_action() const noexcept
+	{
+		if (!this->puzzle_mode_ || this->is_spectator_mode() ||
+			!this->match_.winner.has_value() || *this->match_.winner != this->human_seat())
+		{
+			return false;
+		}
+		return this->next_pack_puzzle_index().has_value() ||
+			this->next_academy_lesson_id().has_value();
+	}
+
+	void DuelState::advance_to_next_puzzle_or_lesson()
+	{
+		if (!this->puzzle_mode_ || !this->session_)
+		{
+			return;
+		}
+		if (const auto next_lesson = this->next_academy_lesson_id())
+		{
+			AcademyLessonPreset preset = build_academy_lesson(this->session_->pack, *next_lesson);
+			this->puzzle_ = preset.puzzle_def;
+			this->seed_ = preset.seed;
+			this->academy_preset_ = std::move(preset);
+		}
+		else if (const auto next_idx = this->next_pack_puzzle_index())
+		{
+			this->puzzle_ = this->session_->pack.puzzles[*next_idx];
+			this->academy_preset_.reset();
+			this->seed_ = 1u;
+		}
+		else
+		{
+			return;
+		}
+
+		// Drop the initial puzzle/lesson callback so its captured ID and par
+		// count cannot be applied to chained puzzles/lessons; check_match_finished()
+		// records subsequent completions directly against the active ID.
+		this->on_puzzle_complete_ = {};
+
+		this->npc_.id = this->puzzle_.id;
+		this->npc_.name = this->puzzle_.title;
+		this->npc_.title = std::string(world::to_string(this->puzzle_.difficulty));
+		this->npc_.greeting = this->puzzle_.description;
+		this->npc_.reward_currency = this->puzzle_.reward_currency;
+		this->npc_.ai_tier = this->puzzle_.opponent_ai_tier;
+		this->ai_tier_ = this->puzzle_.opponent_ai_tier;
+		this->seat_ai_tiers_ = { this->ai_tier_, this->ai_tier_ };
+		this->boss_bgm_ = (this->puzzle_.difficulty == world::PuzzleDifficulty::hard);
+
+		this->puzzle_hints_ = world::resolved_puzzle_hints(this->puzzle_);
+		this->puzzle_wrapped_hints_.clear();
+		this->puzzle_wrapped_hint_.clear();
+		this->puzzle_hint_level_ = 0;
+		this->puzzle_hints_camera_scale_ = -1.0f;
+		if (this->session_->app != nullptr)
+		{
+			if (const labrador::RenderResources* resources = this->session_->app->render_resources())
+			{
+				this->sync_puzzle_hint_cache(*resources);
+			}
+		}
+
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->start_match(this->seed_);
 	}
 
 	bool DuelState::is_support_targeting_active() const noexcept
@@ -5718,13 +5838,35 @@ namespace manaclub::game
 			{
 				this->last_reward_ = this->on_complete_(outcome);
 			}
-			else if (outcome > 0)
+			else if (outcome > 0 && this->session_)
 			{
-				const int earned = world::mark_puzzle_solved(
-					this->session_->save, this->session_->pack,
-					this->puzzle_.id, this->puzzle_action_count_);
-				this->last_reward_.currency_earned = earned;
-				this->session_->persist_save();
+				if (this->puzzle_.is_lesson || this->academy_preset_.has_value())
+				{
+					const std::string& lesson_id = this->academy_preset_.has_value()
+						? this->academy_preset_->lesson_id
+						: this->puzzle_.id;
+					const bool already_done =
+						world::is_lesson_completed(this->session_->save, lesson_id);
+					const int earned =
+						world::mark_lesson_completed(this->session_->save, lesson_id);
+					if (this->session_->has_existing_save)
+					{
+						this->session_->persist_save();
+					}
+					this->last_reward_.currency_earned = earned;
+					this->last_reward_.first_npc_win = !already_done;
+				}
+				else
+				{
+					const bool already_solved =
+						world::is_puzzle_solved(this->session_->save, this->puzzle_.id);
+					const int earned = world::mark_puzzle_solved(
+						this->session_->save, this->session_->pack,
+						this->puzzle_.id, this->puzzle_action_count_);
+					this->session_->persist_save();
+					this->last_reward_.currency_earned = earned;
+					this->last_reward_.first_npc_win = !already_solved;
+				}
 			}
 		}
 		else if (!this->tutorial_mode_ && !suppress_skirmish_progression)
@@ -10348,6 +10490,11 @@ namespace manaclub::game
 			}
 			return;
 		}
+		if (this->has_next_puzzle_result_action() && contains(rl.next_puzzle_btn, pos))
+		{
+			this->advance_to_next_puzzle_or_lesson();
+			return;
+		}
 		if (!this->is_result_rematch_disabled() && contains(rl.rematch_btn, pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -14192,13 +14339,21 @@ namespace manaclub::game
 			}
 			else
 			{
+				const bool has_next_puzzle = this->has_next_puzzle_result_action();
+				if (has_next_puzzle)
+				{
+					draw_button(
+						list, resources, mono_font, rl.next_puzzle_btn,
+						this->academy_preset_.has_value() ? "NEXT LESSON" : "NEXT PUZZLE",
+						pal, true, false, true);
+				}
 				if (!this->is_result_rematch_disabled())
 				{
 					draw_button(list, resources, mono_font, rl.rematch_btn,
-						this->puzzle_mode_ ? "RETRY" : "REMATCH", pal, true, false, true);
+						this->puzzle_mode_ ? "RETRY" : "REMATCH", pal, true, false, !has_next_puzzle);
 				}
 				const char* exit_lbl = this->puzzle_mode_
-					? "PUZZLES"
+					? (this->academy_preset_.has_value() ? "ACADEMY" : "PUZZLES")
 					: (this->tutorial_mode_
 						? "TITLE"
 						: (is_cup
@@ -14909,6 +15064,31 @@ namespace manaclub::game
 				return true;
 			}
 			const bool no_rematch = this->is_result_rematch_disabled();
+			if (this->has_next_puzzle_result_action())
+			{
+				const int count = no_rematch ? 2 : 3;
+				pc_cur.result = std::clamp(pc_cur.result, 0, count - 1);
+				if (cancel)
+				{
+					this->leave_to_club_hall();
+				}
+				else if (left || right || up || down)
+				{
+					const int delta = (left || up) ? -1 : 1;
+					pc_cur.result = wrap_i(pc_cur.result, delta, count);
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+				}
+				else if (confirm || start)
+				{
+					const labrador::RectangleF target = (pc_cur.result == 0)
+						? rl.next_puzzle_btn
+						: ((!no_rematch && pc_cur.result == 1)
+							? rl.rematch_btn
+							: this->result_exit_btn_rect());
+					this->handle_result_tap(rect_center(target));
+				}
+				return true;
+			}
 			if (no_rematch) pc_cur.result = 1;
 			if (cancel)
 			{
@@ -15873,8 +16053,18 @@ namespace manaclub::game
 					pal, pulse);
 				return;
 			}
+			const bool no_rematch = this->is_result_rematch_disabled();
+			if (this->has_next_puzzle_result_action())
+			{
+				const int rc = std::clamp(pc_cur.result, 0, no_rematch ? 1 : 2);
+				const labrador::RectangleF target = (rc == 0)
+					? rl.next_puzzle_btn
+					: ((!no_rematch && rc == 1) ? rl.rematch_btn : this->result_exit_btn_rect());
+				draw_focus_ring(list, target, pal, pulse);
+				return;
+			}
 			const labrador::RectangleF target =
-				(this->is_result_rematch_disabled() || pc_cur.result != 0)
+				(no_rematch || pc_cur.result != 0)
 					? this->result_exit_btn_rect()
 					: rl.rematch_btn;
 			draw_focus_ring(list, target, pal, pulse);

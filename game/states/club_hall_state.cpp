@@ -4,6 +4,7 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "game/post_duel_routing.h"
 #include "game/states/booster_open_state.h"
 #include "game/states/card_gallery_state.h"
 #include "game/states/deck_builder_state.h"
@@ -1266,40 +1267,30 @@ namespace manaclub::game
 				int outcome,
 				const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 			{
-				const world::DuelRewardSummary reward = is_rival
-					? world::apply_rival_duel_result(
-						this->session_->save,
-						this->session_->pack,
-						opp_id,
-						outcome,
-						tel)
-					: world::apply_duel_result(
-						this->session_->save,
-						this->session_->pack,
-						club_id,
-						opp_id,
-						outcome,
-						rematch_mode,
-						tel);
-				const std::vector<std::string> newly_unlocked =
-					world::refresh_unlocked_secret_npcs(this->session_->save, this->session_->pack);
+				CampaignPostDuelInput input;
+				input.club_id = club_id;
+				input.npc_id = opp_id;
+				input.is_rival = is_rival;
+				input.is_secret = is_secret;
+				input.rival_arc_id = is_rival ? std::string_view(opp_id) : std::string_view{};
+				input.rematch_mode = rematch_mode;
+				input.victory_shown_this_session = this->session_->victory_shown_this_session;
+				input.outcome = outcome;
+				input.telemetry = tel;
+				const CampaignPostDuelOutcome post = apply_campaign_post_duel(
+					this->session_->save,
+					this->session_->pack,
+					input);
 				this->session_->persist_save();
-				if (reward.champion_defeated_now &&
-					!this->session_->victory_shown_this_session)
+				if (post.show_victory_screen)
 				{
 					this->pending_victory_screen_ = true;
 				}
-				else if (!newly_unlocked.empty())
+				else if (!post.primary_toast.text.empty())
 				{
-					this->pending_toast_text_ = (newly_unlocked.size() == 1)
-						? "Secret challenger appeared!"
-						: (std::to_string(newly_unlocked.size()) + " secret challengers appeared!");
+					this->pending_toast_text_ = post.primary_toast.text;
 				}
-				else if (is_secret && reward.first_npc_win)
-				{
-					this->pending_toast_text_ = "Secret challenger defeated!";
-				}
-				return reward;
+				return post.reward;
 			});
 		duel->set_modifiers(effective_mods);
 		duel->set_rule_overrides(npc.rule_overrides);

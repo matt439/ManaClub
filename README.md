@@ -25,11 +25,11 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
   Interactive Academy**, and **Lethal + Survival Duel Puzzles** with progressive
   hints & 24-step undo.
 - **Data-driven content packs (additive v1 schema, v4.0 mechanics):** this repository ships only the
-  original `demo` pack (**192 cards [188 collectible, 4 tokens], 37 decks, 6
+  original `demo` pack (**192 cards [188 collectible, 4 tokens], 46 decks, 6
   clubs / 18 NPCs [16 regular + 2 secret challengers, 13 `ClubProp` lore props,
   1 Champion `EmblemDef`], 9 boosters, 32 verified Duel Puzzles [29 lethal, 3
   survive], 5 quests, 5 bounties, 5 pack achievements, 1 rival arc [3 stages],
-  optional `tutorial.json` [14 declarative hints], 11 cosmetics, and 1
+  optional `tutorial.json` [12 declarative hints], 13 cosmetics, and 1
   singleton cube [120 cards]**). External packs attach via gitignored
   `CMakeUserPresets.json`, `--packs-dir`, `MANACLUB_PACKS_DIR`, user/executable
   `packs/` folders, or runtime `.zip` import (Web drag-and-drop/file picker

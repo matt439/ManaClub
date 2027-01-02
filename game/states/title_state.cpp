@@ -4,6 +4,7 @@
 #include "engine/input/keyboard.h"
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
+#include "game/post_duel_routing.h"
 #include "game/states/club_overworld_state.h"
 #include "game/states/duel_state.h"
 #include "game/states/limited_state.h"
@@ -164,17 +165,6 @@ namespace manaclub::game
 			items.push_back(TitleFocusItem::settings);
 			items.push_back(TitleFocusItem::quit);
 			return items;
-		}
-
-		rules::ModifierFlags merge_cup_modifiers(
-			rules::ModifierFlags flags,
-			rules::DuelModifier legacy_mod,
-			rules::ModifierFlags locked = {}) noexcept
-		{
-			rules::ModifierFlags merged = flags;
-			merged.add(legacy_mod);
-			merged.bits |= locked.bits;
-			return merged;
 		}
 
 		void draw_crest_diamond(
@@ -348,7 +338,7 @@ namespace manaclub::game
 			this->pending_tournament_return_.reset();
 			const rules::ModifierFlags effective_mods = merge_cup_modifiers(
 				ret.cup_modifiers, ret.cup_modifier, ret.bracket.locked_modifiers);
-			if (this->session_->enable_saves && !ret.bracket.finished)
+			if (!ret.resume_checkpointed && this->session_->enable_saves && !ret.bracket.finished)
 			{
 				try
 				{
@@ -529,6 +519,9 @@ namespace manaclub::game
 			const std::string club_id = snap.duel_context->club_id;
 			const std::string npc_id = snap.duel_context->npc.id;
 			const int npc_reward = snap.duel_context->npc.reward_currency;
+			const bool is_secret = snap.duel_context->npc.unlock_condition.has_value() &&
+				(snap.duel_context->npc.unlock_condition->has_requirements() ||
+				 snap.duel_context->npc.unlock_condition->hidden_until_unlocked);
 			const bool rematch_mode = snap.duel_context->rematch_mode;
 			const bool is_title_defense = snap.duel_context->is_title_defense;
 			const std::optional<world::LimitedRunState> limited_run = snap.limited_run;
@@ -541,109 +534,71 @@ namespace manaclub::game
 				std::move(snap),
 				DuelState::MatchCompleteCallback{});
 			duel->set_match_complete_with_telemetry_callback(
-				[this, kind, club_id, npc_id, npc_reward, rematch_mode, is_title_defense,
-					limited_run, tournament, cup_modifier, cup_modifiers](
+				[this, kind, club_id, npc_id, npc_reward, is_secret, rematch_mode,
+					is_title_defense, limited_run, tournament, cup_modifier, cup_modifiers](
 						int outcome,
 						const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 				{
-					if (kind == DuelResumeKind::campaign && is_title_defense)
+					if (kind == DuelResumeKind::campaign)
 					{
-						const world::DuelRewardSummary reward =
-							world::apply_title_defense_result(
-								this->session_->save,
-								this->session_->pack,
-								outcome,
-								tel);
-						const std::vector<std::string> newly_unlocked =
-							world::refresh_unlocked_secret_npcs(
-								this->session_->save, this->session_->pack);
+						CampaignPostDuelInput input;
+						input.club_id = club_id;
+						input.npc_id = npc_id;
+						input.is_secret = is_secret;
+						input.rematch_mode = rematch_mode;
+						input.is_title_defense = is_title_defense;
+						input.victory_shown_this_session =
+							this->session_->victory_shown_this_session;
+						input.fallback_reward_currency = npc_reward;
+						input.outcome = outcome;
+						input.telemetry = tel;
+
+						const CampaignPostDuelOutcome post = apply_campaign_post_duel(
+							this->session_->save,
+							this->session_->pack,
+							input);
 						this->session_->persist_save();
-						if (outcome > 0)
-						{
-							const std::string msg = !newly_unlocked.empty()
-								? "Crown defended! Secret challenger appeared!"
-								: (reward.bonus_booster_id.has_value()
-									? "Crown defended! Bonus pack awarded!"
-									: "Crown defended!");
-							this->show_toast(msg, 3.0f);
-						}
-						return reward;
-					}
-					const bool is_rival =
-						kind == DuelResumeKind::campaign &&
-						world::find_rival_arc(this->session_->pack, npc_id) != nullptr;
-					if (kind == DuelResumeKind::campaign && (!club_id.empty() || is_rival))
-					{
-						const world::DuelRewardSummary reward = is_rival
-							? world::apply_rival_duel_result(
-								this->session_->save,
-								this->session_->pack,
-								npc_id,
-								outcome,
-								tel)
-							: world::apply_duel_result(
-								this->session_->save,
-								this->session_->pack,
-								club_id,
-								npc_id,
-								outcome,
-								rematch_mode,
-								tel);
-						const std::vector<std::string> newly_unlocked =
-							world::refresh_unlocked_secret_npcs(
-								this->session_->save, this->session_->pack);
-						this->session_->persist_save();
-						if (reward.champion_defeated_now &&
-							!this->session_->victory_shown_this_session)
+						if (post.show_victory_screen)
 						{
 							this->pending_victory_screen_ = true;
 						}
-						else if (!newly_unlocked.empty())
+						else if (!post.primary_toast.text.empty())
 						{
 							this->show_toast(
-								newly_unlocked.size() == 1
-									? "Secret challenger appeared!"
-									: (std::to_string(newly_unlocked.size()) + " secret challengers appeared!"),
-								3.0f);
+								post.primary_toast.text,
+								post.primary_toast.duration);
 						}
-						return reward;
+						return post.reward;
 					}
 					if (kind == DuelResumeKind::tournament && tournament.has_value())
 					{
 						world::TournamentBracket bracket = *tournament;
-						const bool is_legacy =
-							bracket.format == world::TournamentFormat::legacy_4;
-						const rules::ModifierFlags effective_mods = merge_cup_modifiers(
-							cup_modifiers, cup_modifier, bracket.locked_modifiers);
-						const world::TournamentRoundSummary res =
-							world::apply_tournament_round_result(
-								this->session_->save,
-								this->session_->pack,
-								bracket,
-								outcome,
-								tel);
-						// Non-legacy formats already increment modifier_cups_won inside
-						// world::apply_tournament_round_result() when !bracket.locked_modifiers.empty().
-						if (is_legacy && res.tournament_won_now && !effective_mods.empty())
-						{
-							this->session_->save.modifier_cups_won += 1;
-						}
+						const TournamentPostDuelOutcome post = apply_tournament_post_duel(
+							this->session_->save,
+							this->session_->pack,
+							bracket,
+							cup_modifiers,
+							cup_modifier,
+							outcome,
+							tel);
 						this->session_->persist_save();
+						bool resume_checkpointed = false;
 						if (this->session_->enable_saves)
 						{
 							try
 							{
-								if (!bracket.finished)
+								if (post.return_to_bracket)
 								{
 									ResumeSnapshot next_snap;
 									next_snap.schema_version = current_resume_schema_version;
 									next_snap.pack_id = this->session_->pack.id;
 									next_snap.tournament = bracket;
 									next_snap.cup_modifier = cup_modifier;
-									next_snap.cup_modifiers = effective_mods;
+									next_snap.cup_modifiers = post.effective_modifiers;
 									this->session_->model.save_resume(next_snap);
+									resume_checkpointed = true;
 								}
-								else
+								else if (post.clear_resume)
 								{
 									this->session_->model.clear_resume();
 								}
@@ -652,28 +607,26 @@ namespace manaclub::game
 							{
 							}
 						}
-						if (res.tournament_won_now)
+						if (post.play_trophy_fanfare)
 						{
 							this->session_->audio.play_sfx(SfxId::trophy_fanfare);
+						}
+						if (!post.primary_toast.text.empty())
+						{
 							this->show_toast(
-								(!effective_mods.empty()
-									? "MOD CUP CHAMP! +"
-									: "CUP CHAMPION! +") + std::to_string(res.currency_earned),
-								3.0f);
+								post.primary_toast.text,
+								post.primary_toast.duration);
 						}
-						else if (!bracket.finished)
+						if (post.return_to_bracket)
 						{
-							this->pending_tournament_return_ =
-								PendingTournamentReturn{ bracket, cup_modifier, effective_mods };
+							this->pending_tournament_return_ = PendingTournamentReturn{
+								bracket,
+								cup_modifier,
+								post.effective_modifiers,
+								resume_checkpointed,
+							};
 						}
-						else if (outcome < 0)
-						{
-							this->show_toast("Eliminated! Start a new cup.", 2.2f);
-						}
-						world::DuelRewardSummary reward;
-						reward.currency_earned = res.currency_earned;
-						reward.bonus_booster_id = res.bonus_booster_id;
-						return reward;
+						return post.reward;
 					}
 					if (kind == DuelResumeKind::limited && limited_run.has_value())
 					{
@@ -735,6 +688,18 @@ namespace manaclub::game
 					this->session_->save.total_damage_dealt += std::max(0, tel.damage_dealt);
 					this->session_->save.total_spells_cast += std::max(0, tel.spells_cast);
 					this->session_->save.total_creatures_summoned += std::max(0, tel.creatures_summoned);
+					const bool substantive =
+						tel.damage_dealt > 0 ||
+						tel.spells_cast > 0 ||
+						tel.creatures_summoned > 0 ||
+						tel.cyclings > 0 ||
+						tel.flashbacks > 0 ||
+						tel.saga_chapters > 0;
+					if (outcome > 0 || (outcome < 0 && substantive))
+					{
+						world::advance_shop_rotation_after_duel(
+							this->session_->save, this->session_->pack);
+					}
 					if (outcome > 0)
 					{
 						this->session_->save.wins += 1;

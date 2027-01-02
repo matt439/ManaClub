@@ -1140,6 +1140,10 @@ namespace manaclub::world
 				bracket.finished = true;
 				bracket.won = true;
 				inc_saturated(save.tournaments_won);
+				if (!bracket.locked_modifiers.empty())
+				{
+					inc_saturated(save.modifier_cups_won);
+				}
 				summary.tournament_won_now = true;
 				award_reward_booster(save, pack, summary);
 			}

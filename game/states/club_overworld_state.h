@@ -20,7 +20,9 @@ namespace manaclub::game
 	class ClubOverworldState final : public labrador::State
 	{
 	public:
-		explicit ClubOverworldState(std::shared_ptr<GameSession> session);
+		explicit ClubOverworldState(
+			std::shared_ptr<GameSession> session,
+			bool auto_launch_first_duel = false);
 
 		void init() override;
 		void on_resume() override;
@@ -94,6 +96,10 @@ namespace manaclub::game
 		void open_fast_travel_map();
 		void close_fast_travel_map();
 		void change_map_page(int delta);
+		void open_modes_drawer();
+		void close_modes_drawer();
+		void activate_modes_item(std::size_t index);
+		void try_auto_launch_first_duel();
 		void try_start_step(FacingDir dir);
 		bool finish_step();
 		void handle_door_arrival(GridPos door_pos);
@@ -117,6 +123,7 @@ namespace manaclub::game
 		void open_club_hall_list();
 		void show_toast(const std::string& text, float duration = 1.9f);
 		void announce_map_focus() const;
+		void announce_modes_focus() const;
 		void announce_dialogue_focus() const;
 		void announce_visitor_focus() const;
 		void announce_master_focus() const;
@@ -154,6 +161,9 @@ namespace manaclub::game
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_fast_travel_map(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_modes_drawer(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 
@@ -203,6 +213,9 @@ namespace manaclub::game
 		bool map_open_ = false;
 		std::size_t map_page_ = 0;
 		std::size_t map_focus_ = 0; // 0 = Hub, 1..vis_clubs = clubs on current page
+		bool modes_drawer_open_ = false;
+		std::size_t modes_focus_ = 0; // 0..5 = modes, 6 = CLOSE
+		bool auto_launch_first_duel_ = false;
 		std::optional<std::size_t> pending_sync_club_index_;
 
 		std::string toast_text_;

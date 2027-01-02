@@ -1604,7 +1604,7 @@ namespace manaclub::game
 
 		std::vector<world::CosmeticDef> load_cosmetics(const labrador::JsonValue& arr)
 		{
-			constexpr std::array<std::string_view, 12> allowed = {
+			constexpr std::array<std::string_view, 13> allowed = {
 				"id",
 				"name",
 				"description",
@@ -1617,6 +1617,7 @@ namespace manaclub::game
 				"accent_hex",
 				"default_unlocked",
 				"target_card_id",
+				"quest_only",
 			};
 			codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "cosmetics");
 			std::vector<world::CosmeticDef> items;
@@ -1639,6 +1640,7 @@ namespace manaclub::game
 				c.accent_hex = node.string_or("accent_hex", "");
 				c.default_unlocked = node.boolean_or("default_unlocked", false);
 				c.target_card_id = node.string_or("target_card_id", "");
+				c.quest_only = node.boolean_or("quest_only", false);
 				items.push_back(std::move(c));
 			}
 			return items;

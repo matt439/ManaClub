@@ -41,9 +41,10 @@ namespace manaclub::game
 		const labrador::RectangleF assist_btn_with_back(16.0f, 381.0f, 256.0f, 26.0f);
 		const labrador::RectangleF assist_btn_solo(16.0f, 402.0f, 256.0f, 26.0f);
 
-		// Preserve exact coordinates for automated E2E tap checks.
+		// Preserve exact coordinates for automated E2E tap checks (center: 144, 433).
 		const labrador::RectangleF start_btn_with_back(16.0f, 412.0f, 256.0f, 42.0f);
-		const labrador::RectangleF back_btn(16.0f, 462.0f, 256.0f, 38.0f);
+		const labrador::RectangleF back_btn(16.0f, 462.0f, 92.0f, 38.0f);
+		const labrador::RectangleF quick_duel_btn_with_back(114.0f, 462.0f, 158.0f, 38.0f);
 		const labrador::RectangleF start_btn_solo(16.0f, 434.0f, 256.0f, 44.0f);
 
 		const labrador::RectangleF modal_panel_base(12.0f, 24.0f, 264.0f, 464.0f);
@@ -359,7 +360,7 @@ namespace manaclub::game
 	std::size_t StarterPickerState::main_focus_item_count() const noexcept
 	{
 		const std::size_t start_idx = 2 + this->key_card_ids_.size() + 1;
-		return this->allow_back_ ? (start_idx + 2) : (start_idx + 1);
+		return this->allow_back_ ? (start_idx + 3) : (start_idx + 1);
 	}
 
 	std::size_t StarterPickerState::full_deck_visible_count() const noexcept
@@ -494,7 +495,11 @@ namespace manaclub::game
 		{
 			return "Start adventure";
 		}
-		return "Back to title screen";
+		if (this->focus_index_ == start_idx + 1)
+		{
+			return "Back to title screen";
+		}
+		return "Play first duel";
 	}
 
 	std::string StarterPickerState::describe_full_deck_focus() const
@@ -949,6 +954,19 @@ namespace manaclub::game
 		this->context()->transition_to(std::make_unique<ClubOverworldState>(this->session_));
 	}
 
+	void StarterPickerState::play_first_duel()
+	{
+		if (this->current_deck_id_.empty())
+		{
+			return;
+		}
+		this->session_->save.casual_assist = this->pending_casual_assist_;
+		this->session_->stop_rumble();
+		this->session_->start_new_game_with_starter(this->current_deck_id_);
+		this->context()->transition_to(
+			std::make_unique<ClubOverworldState>(this->session_, true));
+	}
+
 	void StarterPickerState::update(float dt)
 	{
 		this->session_->poll_audio(dt);
@@ -1213,7 +1231,8 @@ namespace manaclub::game
 		const std::size_t assist_idx = key_start_idx + key_count;
 		const std::size_t start_idx = assist_idx + 1;
 		const std::size_t back_idx = start_idx + 1;
-		const std::size_t item_count = this->allow_back_ ? (back_idx + 1) : (start_idx + 1);
+		const std::size_t quick_duel_idx = back_idx + 1;
+		const std::size_t item_count = this->allow_back_ ? (quick_duel_idx + 1) : (start_idx + 1);
 		if (this->focus_index_ >= item_count)
 		{
 			this->focus_index_ = 0;
@@ -1250,6 +1269,14 @@ namespace manaclub::game
 		if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
 		{
 			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
+			if (this->allow_back_ &&
+				(this->focus_index_ == back_idx || this->focus_index_ == quick_duel_idx))
+			{
+				this->focus_index_ = (this->focus_index_ == back_idx) ? quick_duel_idx : back_idx;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->session_->announce_accessibility(this->describe_main_focus(), false);
+				return;
+			}
 			if (this->focus_index_ >= key_start_idx && this->focus_index_ < assist_idx && key_count > 0)
 			{
 				const std::size_t cur = this->focus_index_ - key_start_idx;
@@ -1303,11 +1330,19 @@ namespace manaclub::game
 					this->start_adventure();
 				}
 			}
-			else if (this->allow_back_)
+			else if (this->allow_back_ && this->focus_index_ == back_idx)
 			{
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->transition_to(std::make_unique<TitleState>(this->session_));
+			}
+			else if (this->allow_back_ && this->focus_index_ == quick_duel_idx)
+			{
+				if (!this->current_deck_id_.empty())
+				{
+					this->session_->audio.play_sfx(SfxId::ui_tap);
+					this->play_first_duel();
+				}
 			}
 			return;
 		}
@@ -1368,9 +1403,18 @@ namespace manaclub::game
 
 		if (this->allow_back_ && contains(offset_rect_y(back_btn, eh), tap_pos))
 		{
+			this->focus_index_ = back_idx;
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->transition_to(std::make_unique<TitleState>(this->session_));
+			return;
+		}
+		if (this->allow_back_ && !this->current_deck_id_.empty() &&
+			contains(offset_rect_y(quick_duel_btn_with_back, eh), tap_pos))
+		{
+			this->focus_index_ = quick_duel_idx;
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->play_first_duel();
 		}
 	}
 
@@ -1760,6 +1804,10 @@ namespace manaclub::game
 		if (this->allow_back_)
 		{
 			draw_button(list, resources, session.mono_font, offset_rect_y(back_btn, eh), "BACK", palette);
+			draw_button(
+				list, resources, session.mono_font, offset_rect_y(quick_duel_btn_with_back, eh),
+				"PLAY FIRST DUEL", palette,
+				!this->current_deck_id_.empty(), !this->current_deck_id_.empty(), false);
 		}
 
 		if (session.last_ui_input().show_focus_ring() &&
@@ -1769,6 +1817,7 @@ namespace manaclub::game
 			const std::size_t key_count = this->key_card_ids_.size();
 			const std::size_t assist_idx = 2 + key_count;
 			const std::size_t start_idx = assist_idx + 1;
+			const std::size_t back_idx = start_idx + 1;
 			labrador::RectangleF target = selector_panel;
 			if (this->focus_index_ == 0)
 			{
@@ -1790,9 +1839,13 @@ namespace manaclub::game
 			{
 				target = start_rect;
 			}
-			else
+			else if (this->focus_index_ == back_idx)
 			{
 				target = offset_rect_y(back_btn, eh);
+			}
+			else
+			{
+				target = offset_rect_y(quick_duel_btn_with_back, eh);
 			}
 			draw_focus_ring(list, target, palette, this->focus_pulse_);
 		}

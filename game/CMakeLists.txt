@@ -51,6 +51,7 @@ add_library(ManaClubCore STATIC
     duel_hud.cpp
     duel_modals.cpp
     duel_target_flow.cpp
+    post_duel_routing.cpp
     screen_transition.cpp
 )
 target_include_directories(ManaClubCore PUBLIC

@@ -4239,6 +4239,7 @@ namespace manaclub::world
 			for (const CosmeticDef& cosmetic : pack.cosmetics)
 			{
 				if (!cosmetic.default_unlocked &&
+					!cosmetic.quest_only &&
 					cosmetic.required_badges > max_reachable_regular_badges)
 				{
 					const bool quest_granted = quest_granted_cosmetics.contains(cosmetic.id);

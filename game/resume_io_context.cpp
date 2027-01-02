@@ -544,6 +544,10 @@ namespace manaclub::game::codec
 		{
 			switch (format)
 			{
+			// Retain legacy_4 (4-round linear cup, 0 entrants) so v2/v3 resume
+			// snapshots deserialize cleanly without rewriting bracket structure.
+			// world::apply_tournament_round_result() now handles modifier_cups_won
+			// for legacy_4 directly when locked_modifiers is non-empty.
 			case world::TournamentFormat::legacy_4:
 			case world::TournamentFormat::knockout_8:
 			case world::TournamentFormat::swiss_4:
@@ -1011,6 +1015,14 @@ namespace manaclub::game::codec
 			node, version);
 		world::TournamentBracket bracket;
 		read_fields<TournamentBracketSchema>(node, bracket, version);
+		// v2/v3 resume snapshots omit 'format' and 'total_rounds', defaulting to
+		// legacy_4 / 4. Align total_rounds to the serialized round count so older
+		// linear brackets with != 4 rounds stay valid without altering entrants.
+		if (version < 4 && bracket.format == world::TournamentFormat::legacy_4 &&
+			!bracket.rounds.empty())
+		{
+			bracket.total_rounds = static_cast<int>(bracket.rounds.size());
+		}
 		return bracket;
 	}
 

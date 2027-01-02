@@ -102,6 +102,8 @@ namespace manaclub::world
 		std::vector<std::string> unlocked_cosmetic_ids;
 		std::vector<std::string> granted_booster_ids;
 		int total_reward_currency = 0;
+		int refunded_cosmetic_currency = 0;
+		int refunded_cosmetic_shards = 0;
 	};
 
 	struct AchievementEvalContext

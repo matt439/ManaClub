@@ -20,11 +20,11 @@ This repository is intended to be **public-safe**.
 - Never add third-party franchise names, characters, lore, art, audio, or
   trademarked pack IDs to any tracked file in `ManaClub`.
 - The only built-in content pack in this repo is the original `content/packs/demo/`
-  (192 cards [188 collectible, 4 tokens], 37 decks, 6 clubs / 18 NPCs [16
+  (192 cards [188 collectible, 4 tokens], 46 decks, 6 clubs / 18 NPCs [16
   regular + 2 secret challengers, 13 `ClubProp` lore props, 1 Champion
   `EmblemDef`], 9 boosters, 32 verified puzzles [29 lethal, 3 survive], 5
   quests, 5 bounties, 5 achievements, 1 rival arc / 3 stages, optional
-  `tutorial.json` [14 hints], 11 cosmetics, 1 singleton cube).
+  `tutorial.json` [12 hints], 13 cosmetics, 1 singleton cube).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,

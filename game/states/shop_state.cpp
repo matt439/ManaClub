@@ -1278,6 +1278,10 @@ namespace manaclub::game
 		// 1. Pack-defined CosmeticDef catalog items (playmats, card backs, avatars, foil upgrades).
 		for (std::size_t i = 0; i < pack.cosmetics.size(); ++i)
 		{
+			if (pack.cosmetics[i].quest_only)
+			{
+				continue;
+			}
 			if (wants_kind(pack.cosmetics[i].kind))
 			{
 				this->cosmetic_items_.push_back(CosmeticShopItem{

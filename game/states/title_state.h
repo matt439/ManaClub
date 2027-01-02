@@ -38,6 +38,7 @@ namespace manaclub::game
 			world::TournamentBracket bracket;
 			rules::DuelModifier cup_modifier = rules::DuelModifier::none;
 			rules::ModifierFlags cup_modifiers{};
+			bool resume_checkpointed = false;
 		};
 
 		void refresh_view();

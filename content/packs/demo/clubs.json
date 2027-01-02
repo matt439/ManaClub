@@ -54,7 +54,29 @@
           "victory_line": "Clean lines! Keep watching the skies and you'll go far.",
           "defeat_line": "Good hustle. Remember to spend your mana before ending the turn!",
           "reward_currency": 50,
-          "reward_booster_id": "ember_pack"
+          "reward_booster_id": "ember_pack",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Grab a seat! A clean warmup duel is the best way to learn the hall."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Nice match! Stop by the chalkboard anytime you want to review combat math."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Don't sweat it -- curve out smoothly and you'll have me beat next time."
+            },
+            {
+              "trigger": "active_quest",
+              "line": "Looking to finish Founders Warmup? My table is ready whenever you are!"
+            },
+            {
+              "trigger": "rematch",
+              "line": "My dusk-and-dawn rematch brew is sharp today. Ready to test it?"
+            }
+          ]
         },
         {
           "id": "club_scout_bren",
@@ -70,7 +92,25 @@
           "post_defeat_greeting": "My rematch list runs hotter than ever.",
           "victory_line": "Whoa, you weathered the whole rush! Respect.",
           "defeat_line": "Too fast! Try holding back a sturdy blocker next round.",
-          "reward_currency": 60
+          "reward_currency": 60,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Hope you brought early blockers -- my sparks don't wait for turn four!"
+            },
+            {
+              "trigger": "after_win",
+              "line": "You held the line against my rush. Respect!"
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Burn moves quick! Trade early so my haste squad runs out of steam."
+            },
+            {
+              "trigger": "rematch",
+              "line": "Pure crimson heat this time -- watch out for my cycling sparks!"
+            }
+          ]
         },
         {
           "id": "club_leader_mira",
@@ -108,9 +148,48 @@
             }
           ],
           "reward_currency": 110,
-          "reward_booster_id": "ember_pack"
+          "reward_booster_id": "ember_pack",
+          "duel_bgm": "boss_bgm",
+          "master_deck_id": "founders_master_deck",
+          "master_ai_tier": "master"
         }
-      ]
+      ],
+      "room_bgm": "club_bgm",
+      "duel_bgm": "duel_bgm",
+      "room": {
+        "grid": [
+          "#########",
+          "#...P...#",
+          "#..CCC..#",
+          "#...C...#",
+          "DCCCCCCCD",
+          "#.T.C.T.#",
+          "#...C...#",
+          "####D####"
+        ],
+        "npc_slots": [
+          {
+            "x": 4,
+            "y": 2,
+            "facing": "down"
+          },
+          {
+            "x": 2,
+            "y": 3,
+            "facing": "right"
+          },
+          {
+            "x": 6,
+            "y": 3,
+            "facing": "left"
+          },
+          {
+            "x": 2,
+            "y": 6,
+            "facing": "right"
+          }
+        ]
+      }
     },
     {
       "id": "verdant_court",
@@ -153,7 +232,25 @@
           "rematch_greeting": "Fresh mist hangs over the briars -- mind your swings.",
           "victory_line": "Your resolve cut straight through the briars.",
           "defeat_line": "Tread lightly -- every scratch counts in duskwood.",
-          "reward_currency": 80
+          "reward_currency": 80,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "These briars hide patient traps. Step carefully around my blockers."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Well played -- you trimmed the thorns before they closed in."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Slow down and watch my open mana before swinging into the grove."
+            },
+            {
+              "trigger": "rematch",
+              "line": "Pure emerald might waits beneath the canopy now. Care to try again?"
+            }
+          ]
         },
         {
           "id": "club_ranger_kestrel",
@@ -168,7 +265,25 @@
           "rematch_greeting": "Something huge woke beneath the roots. Ready to meet it?",
           "victory_line": "Sharp timing! You trimmed my growth right at the roots.",
           "defeat_line": "Once the canopy towers, it's hard to turn back.",
-          "reward_currency": 85
+          "reward_currency": 85,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Everything grows faster in the courtyard. Let's see how tall your board gets!"
+            },
+            {
+              "trigger": "after_win",
+              "line": "Quick instincts! You stopped my growth right on cue."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Once the canopy towers overhead, every turn slips further away."
+            },
+            {
+              "trigger": "rematch",
+              "line": "I mixed spire winds into the roots. Watch out for mist and tempo!"
+            }
+          ]
         },
         {
           "id": "club_leader_orrin",
@@ -206,9 +321,43 @@
             }
           ],
           "reward_currency": 140,
-          "reward_booster_id": "dusk_pack"
+          "reward_booster_id": "dusk_pack",
+          "duel_bgm": "boss_bgm",
+          "master_deck_id": "verdant_master_deck",
+          "master_ai_tier": "master"
         }
-      ]
+      ],
+      "room_bgm": "club_bgm",
+      "duel_bgm": "duel_bgm",
+      "room": {
+        "grid": [
+          "#########",
+          "#...P...#",
+          "#..CCC..#",
+          "#T.CCC.T#",
+          "DCCCCCCCD",
+          "#...C...#",
+          "##.CCC.##",
+          "####D####"
+        ],
+        "npc_slots": [
+          {
+            "x": 4,
+            "y": 2,
+            "facing": "down"
+          },
+          {
+            "x": 2,
+            "y": 3,
+            "facing": "right"
+          },
+          {
+            "x": 6,
+            "y": 3,
+            "facing": "left"
+          }
+        ]
+      }
     },
     {
       "id": "aether_spire",
@@ -251,7 +400,25 @@
           "rematch_greeting": "I etched new sky sigils across my margins -- keep up!",
           "victory_line": "Remarkable! I never saw that line through the clouds.",
           "defeat_line": "Control the sky and the board follows.",
-          "reward_currency": 100
+          "reward_currency": 100,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Keep an eye on the skies -- flying tempo wins quiet battles."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Clear thinking! You read my gusts before I cast them."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Holding open blue mana keeps every opponent guessing."
+            },
+            {
+              "trigger": "rematch",
+              "line": "I brought my lectern and prowess adepts out for this match!"
+            }
+          ]
         },
         {
           "id": "club_smith_toren",
@@ -266,7 +433,25 @@
           "rematch_greeting": "My new bellows bring an ember storm before the first swing.",
           "victory_line": "Ha! Tempered steel beats reckless flame today.",
           "defeat_line": "Cinders leave no room for slow starts!",
-          "reward_currency": 105
+          "reward_currency": 105,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Careful by the brazier -- one spark sets the whole stack ablaze!"
+            },
+            {
+              "trigger": "after_win",
+              "line": "Ha! Cool water beats a hot anvil today."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Never leave your life total low near a pyre artisan."
+            },
+            {
+              "trigger": "rematch",
+              "line": "Bellows are wide open. Let's see if your deck can handle the heat!"
+            }
+          ]
         },
         {
           "id": "club_leader_vesper",
@@ -304,7 +489,10 @@
             }
           ],
           "reward_currency": 170,
-          "reward_booster_id": "spire_pack"
+          "reward_booster_id": "spire_pack",
+          "duel_bgm": "boss_bgm",
+          "master_deck_id": "spire_master_deck",
+          "master_ai_tier": "master"
         },
         {
           "id": "club_secret_celeste",
@@ -336,9 +524,64 @@
             "facing": "left"
           },
           "reward_currency": 180,
-          "reward_booster_id": "spire_pack"
+          "reward_booster_id": "spire_pack",
+          "duel_bgm": "cup_bgm",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "So a cup winner finally climbs above the cloud line. Show me your stars!"
+            },
+            {
+              "trigger": "after_win",
+              "line": "Remarkable flight path. Few ever out-tempo the high observatory."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "The stars reward patience. Chart another line and ascend again."
+            },
+            {
+              "trigger": "after_champion",
+              "line": "A reigning Champion visits the observatory! Let's read a grander chart."
+            }
+          ]
         }
-      ]
+      ],
+      "room_bgm": "puzzle_bgm",
+      "duel_bgm": "duel_bgm",
+      "room": {
+        "grid": [
+          "#########",
+          "#..CPC..#",
+          "#..#C#..#",
+          "#...C...#",
+          "DCCCCCCCD",
+          "#.T.C.T.#",
+          "##.CCC.##",
+          "####D####"
+        ],
+        "npc_slots": [
+          {
+            "x": 4,
+            "y": 2,
+            "facing": "down"
+          },
+          {
+            "x": 2,
+            "y": 3,
+            "facing": "right"
+          },
+          {
+            "x": 6,
+            "y": 3,
+            "facing": "left"
+          },
+          {
+            "x": 2,
+            "y": 6,
+            "facing": "right"
+          }
+        ]
+      }
     },
     {
       "id": "obsidian_vault",
@@ -381,7 +624,25 @@
           "rematch_greeting": "I wired a prism coil beside the shelves. Care to listen?",
           "victory_line": "You kept your focus right to the final card!",
           "defeat_line": "Once the archive empties, defeat writes itself.",
-          "reward_currency": 120
+          "reward_currency": 120,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Quiet in the stacks, please -- every lost page tips the balance."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Impressive pacing. You raced the clock before your library thinned."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Knowledge erodes slowly, then all at once."
+            },
+            {
+              "trigger": "rematch",
+              "line": "I inked fresh wards along the margins. Ready for another reading?"
+            }
+          ]
         },
         {
           "id": "club_broker_nyx",
@@ -396,7 +657,25 @@
           "rematch_greeting": "Fresh wards and older curses -- ready for round two?",
           "victory_line": "Clean counterplay! You shut my crypt right down.",
           "defeat_line": "Every fall only fuels the next rise.",
-          "reward_currency": 125
+          "reward_currency": 125,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Every discarded card is just an investment waiting to return."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Sharp timing! You closed the vault before my crypt could profit."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "You traded life for tempo, and the ledger collected its due."
+            },
+            {
+              "trigger": "rematch",
+              "line": "Pure shadow tonight -- no borrowed green, just relentless dark deals."
+            }
+          ]
         },
         {
           "id": "club_leader_malrik",
@@ -430,9 +709,43 @@
             }
           ],
           "reward_currency": 200,
-          "reward_booster_id": "vault_pack"
+          "reward_booster_id": "vault_pack",
+          "duel_bgm": "boss_bgm",
+          "master_deck_id": "vault_master_deck",
+          "master_ai_tier": "master"
         }
-      ]
+      ],
+      "room_bgm": "puzzle_bgm",
+      "duel_bgm": "cup_bgm",
+      "room": {
+        "grid": [
+          "#########",
+          "#...P...#",
+          "#..CCC..#",
+          "##.CCC.##",
+          "DCCCCCCCD",
+          "#T.CCC.T#",
+          "#..CCC..#",
+          "####D####"
+        ],
+        "npc_slots": [
+          {
+            "x": 4,
+            "y": 2,
+            "facing": "down"
+          },
+          {
+            "x": 2,
+            "y": 2,
+            "facing": "right"
+          },
+          {
+            "x": 6,
+            "y": 2,
+            "facing": "left"
+          }
+        ]
+      }
     },
     {
       "id": "sunforge_bastion",
@@ -475,7 +788,25 @@
           "rematch_greeting": "Fresh shield counters across the entire front rank!",
           "victory_line": "You shattered a wall few duelists can scratch!",
           "defeat_line": "Together we are unyielding. Rally and try again.",
-          "reward_currency": 140
+          "reward_currency": 140,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Form up! Let's see if your lines can break a disciplined shield wall."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Clean breach! You found the seam in our formation."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Wide ranks hold longer than lone heroes. Rally and return."
+            },
+            {
+              "trigger": "rematch",
+              "line": "Pure white phalanx today -- arbiters and shields at full muster!"
+            }
+          ]
         },
         {
           "id": "club_tinker_bram",
@@ -490,7 +821,25 @@
           "rematch_greeting": "Let's test my newly tuned prism coil against your best!",
           "victory_line": "Whoa, knocked the mainspring clean loose!",
           "defeat_line": "Steel beats haste every afternoon.",
-          "reward_currency": 145
+          "reward_currency": 145,
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Mind the gears! Everything on this table runs on brass and fire."
+            },
+            {
+              "trigger": "after_win",
+              "line": "Whoa, clean hit right through the flywheel! Well played."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Tight tuning wins long games. Rework your gears and swing back!"
+            },
+            {
+              "trigger": "rematch",
+              "line": "I bolted forge steel onto wild timber -- watch this RG engine roar!"
+            }
+          ]
         },
         {
           "id": "club_leader_solara",
@@ -528,9 +877,48 @@
             }
           ],
           "reward_currency": 230,
-          "reward_booster_id": "bastion_pack"
+          "reward_booster_id": "bastion_pack",
+          "duel_bgm": "boss_bgm",
+          "master_deck_id": "bastion_master_deck",
+          "master_ai_tier": "master"
         }
-      ]
+      ],
+      "room_bgm": "club_bgm",
+      "duel_bgm": "cup_bgm",
+      "room": {
+        "grid": [
+          "#########",
+          "#...P...#",
+          "#..CCC..#",
+          "#T..C..T#",
+          "DCCCCCCCD",
+          "#.#.C.#.#",
+          "#..CCC..#",
+          "####D####"
+        ],
+        "npc_slots": [
+          {
+            "x": 4,
+            "y": 2,
+            "facing": "down"
+          },
+          {
+            "x": 2,
+            "y": 2,
+            "facing": "right"
+          },
+          {
+            "x": 6,
+            "y": 2,
+            "facing": "left"
+          },
+          {
+            "x": 3,
+            "y": 5,
+            "facing": "right"
+          }
+        ]
+      }
     },
     {
       "id": "grand_citadel",
@@ -624,7 +1012,10 @@
             }
           ],
           "reward_currency": 350,
-          "reward_booster_id": "citadel_pack"
+          "reward_booster_id": "citadel_pack",
+          "duel_bgm": "boss_bgm",
+          "master_deck_id": "champion_master_deck",
+          "master_ai_tier": "master"
         },
         {
           "id": "club_secret_vorn",
@@ -656,9 +1047,49 @@
             "facing": "right"
           },
           "reward_currency": 260,
-          "reward_booster_id": "citadel_pack"
+          "reward_booster_id": "citadel_pack",
+          "duel_bgm": "boss_bgm",
+          "dialogue_variants": [
+            {
+              "trigger": "first_meet",
+              "line": "Three straight wins and a crown on your shoulders. Let us test the Chronicle."
+            },
+            {
+              "trigger": "after_win",
+              "line": "A worthy entry! Your name shines brightly in the iron ledger."
+            },
+            {
+              "trigger": "after_loss",
+              "line": "Steel endures the impatient. Tune your answers and challenge me again."
+            },
+            {
+              "trigger": "after_champion",
+              "line": "Still reigning high above the clouds? My Sunseal guard stands ready."
+            }
+          ]
         }
-      ]
+      ],
+      "room_bgm": "cup_bgm",
+      "duel_bgm": "boss_bgm",
+      "room": {
+        "grid": [
+          "#########",
+          "#..CPC..#",
+          "#..CCC..#",
+          "#.#CCC#.#",
+          "DCCCCCCCD",
+          "#.T.C.T.#",
+          "#..CCC..#",
+          "####D####"
+        ],
+        "npc_slots": [
+          {
+            "x": 4,
+            "y": 2,
+            "facing": "down"
+          }
+        ]
+      }
     }
   ]
 }

@@ -29,6 +29,7 @@
 #include "game/overworld_map.h"
 #include "game/pack_assets.h"
 #include "game/pack_loader.h"
+#include "game/post_duel_routing.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
 #include "game/screen_transition.h"
@@ -9772,3 +9773,28 @@ TEST_CASE("PackAssets resolves club, NPC, rival-stage, and tutorial BGM override
 	CHECK(assets.stem_for_music(assets.music_for_stem("tutor_duel_alt")) == "tutor_duel_alt");
 }
 #endif
+
+TEST_CASE("post_duel_routing formats cosmetic refund toast and tracks legacy_4 modifier cups")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::CampaignSave save = world::make_default_save(pack);
+
+	world::PostDuelProgressionResult prog;
+	prog.quests.newly_completed_ids.push_back("q_verdant_bloom");
+	prog.quests.refunded_cosmetic_currency = 100;
+	prog.quests.refunded_cosmetic_shards = 25;
+	const game::PostDuelToast toast = game::format_post_duel_progression_toast(pack, prog);
+	CHECK(toast.text.find("+100c/+25s") != std::string::npos);
+
+	world::TournamentBracket legacy = world::generate_tournament_bracket(pack, 999ULL);
+	REQUIRE(legacy.format == world::TournamentFormat::legacy_4);
+	rules::ModifierFlags cup_mods;
+	cup_mods.add(rules::ModifierFlag::fast_start);
+	legacy.current_round = static_cast<int>(legacy.rounds.size()) - 1;
+	const world::DuelTelemetry tel;
+	const auto out = game::apply_tournament_post_duel(
+		save, pack, legacy, cup_mods, rules::DuelModifier::none, 1, tel);
+	CHECK(out.round_summary.tournament_won_now);
+	CHECK(save.modifier_cups_won == 1);
+	CHECK(out.primary_toast.text.find("MOD CUP CHAMP!") != std::string::npos);
+}

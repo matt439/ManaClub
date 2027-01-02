@@ -408,6 +408,7 @@ namespace manaclub::game
 		labrador::RectangleF title_rect;
 		labrador::RectangleF subtitle_rect;
 		labrador::RectangleF quote_box;
+		labrador::RectangleF next_puzzle_btn;
 		labrador::RectangleF retry_seed_btn;
 		labrador::RectangleF new_seed_btn;
 		labrador::RectangleF rematch_btn;

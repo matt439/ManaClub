@@ -1505,6 +1505,7 @@ namespace manaclub::game
 		out.title_rect = labrador::RectangleF(out.frame.x, out.frame.y + 12.0f, out.frame.width, 32.0f);
 		out.subtitle_rect = labrador::RectangleF(out.frame.x, out.frame.y + 44.0f, out.frame.width, 16.0f);
 		out.quote_box = labrador::RectangleF(out.frame.x + 12.0f, out.frame.y + 68.0f, 232.0f, 48.0f);
+		out.next_puzzle_btn = labrador::RectangleF(out.frame.x + 14.0f, out.frame.y + 182.0f, 228.0f, 32.0f);
 		out.retry_seed_btn = labrador::RectangleF(out.frame.x + 14.0f, out.frame.y + 182.0f, 108.0f, 32.0f);
 		out.new_seed_btn = labrador::RectangleF(out.frame.x + 134.0f, out.frame.y + 182.0f, 108.0f, 32.0f);
 		out.rematch_btn = labrador::RectangleF(out.frame.x + 14.0f, out.frame.y + 220.0f, 108.0f, 38.0f);

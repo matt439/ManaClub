@@ -51,6 +51,7 @@ namespace manaclub::game
 		void clamp_inspector_scroll();
 		void toggle_casual_assist();
 		void start_adventure();
+		void play_first_duel();
 		std::string describe_main_focus() const;
 		std::string describe_full_deck_focus() const;
 		void announce_deck_summary() const;
@@ -90,7 +91,8 @@ namespace manaclub::game
 		bool inspector_show_reminders_ = true;
 
 		// Main focus order: 0 = selector, 1 = FULL DECK, 2..1+key_count = key cards,
-		// 2+key_count = CASUAL ASSIST, 3+key_count = START, 4+key_count = BACK (optional).
+		// 2+key_count = CASUAL ASSIST, 3+key_count = START,
+		// 4+key_count = BACK (optional), 5+key_count = PLAY FIRST DUEL (optional).
 		std::size_t focus_index_ = 0;
 		float focus_pulse_ = 0.0f;
 		std::uint64_t seen_reload_generation_ = 0;

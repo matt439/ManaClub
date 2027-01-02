@@ -7475,3 +7475,99 @@ TEST_CASE("D4A validate_deck_for_modifiers enforces sideboard rules and keeps Tr
 			tribal).legal);
 	}
 }
+
+TEST_CASE("M12.2: quest_only cosmetics blocked in shop, duplicate quest-cosmetic refunds Coins + 25 shards, legacy_4 modifier_cups_won")
+{
+	world::PackData pack = make_v4_test_pack();
+
+	world::CosmeticDef q_only;
+	q_only.id = "mat_quest_only";
+	q_only.name = "Quest Only Mat";
+	q_only.kind = world::CosmeticKind::playmat;
+	q_only.price = 0;
+	q_only.required_badges = 0;
+	q_only.quest_only = true;
+	pack.cosmetics.push_back(q_only);
+
+	world::CosmeticDef q_priced;
+	q_priced.id = "back_quest_priced";
+	q_priced.name = "Priced Back";
+	q_priced.kind = world::CosmeticKind::card_back;
+	q_priced.price = 175;
+	q_priced.required_badges = 0;
+	q_priced.quest_only = false;
+	pack.cosmetics.push_back(q_priced);
+
+	world::QuestDef quest_zero;
+	quest_zero.id = "q_dup_zero";
+	quest_zero.title = "Dup Zero";
+	quest_zero.objective.metric = world::PredicateMetric::wins;
+	quest_zero.objective.min_value = 1;
+	quest_zero.reward_currency = 50;
+	quest_zero.reward_cosmetic_id = "mat_quest_only";
+	pack.quests.push_back(quest_zero);
+
+	world::QuestDef quest_priced;
+	quest_priced.id = "q_dup_priced";
+	quest_priced.title = "Dup Priced";
+	quest_priced.objective.metric = world::PredicateMetric::wins;
+	quest_priced.objective.min_value = 1;
+	quest_priced.reward_currency = 40;
+	quest_priced.reward_cosmetic_id = "back_quest_priced";
+	pack.quests.push_back(quest_priced);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 500;
+	save.crafting_shards = 10;
+
+	// quest_only cosmetics cannot be purchased in buy_cosmetic().
+	CHECK_FALSE(world::buy_cosmetic(save, pack, "mat_quest_only"));
+	CHECK(save.currency == 500);
+	CHECK_FALSE(world::is_cosmetic_unlocked(save, pack, "mat_quest_only"));
+
+	// Pre-unlock both cosmetics so quest completion triggers duplicate refund.
+	save.unlocked_cosmetic_ids.push_back("mat_quest_only");
+	save.unlocked_cosmetic_ids.push_back("back_quest_priced");
+	save.wins = 1;
+
+	world::BountyMatchReport report;
+	const world::PostDuelProgressionResult prog =
+		world::apply_post_duel_progression(save, pack, report, true);
+
+	CHECK(prog.quests.unlocked_cosmetic_ids.empty());
+	// mat_quest_only (price 0 -> 100c fallback + 25s) + back_quest_priced (175c + 25s).
+	CHECK(prog.quests.refunded_cosmetic_currency == 275);
+	CHECK(prog.quests.refunded_cosmetic_shards == 50);
+	CHECK(save.currency == 500 + 50 + 40 + 275 + prog.achievements.total_reward_currency);
+	CHECK(save.crafting_shards == 10 + 50);
+
+	// legacy_4 win with locked_modifiers increments modifier_cups_won.
+	world::TournamentBracket legacy = world::generate_tournament_bracket(pack, 1234ULL);
+	REQUIRE(legacy.format == world::TournamentFormat::legacy_4);
+	legacy.locked_modifiers.add(rules::ModifierFlag::fast_start);
+	const int prev_cups = save.modifier_cups_won;
+	const int rounds = static_cast<int>(legacy.rounds.size());
+	REQUIRE(rounds > 0);
+	for (int r = 0; r < rounds; ++r)
+	{
+		const auto sum = world::apply_tournament_round_result(save, pack, legacy, 1);
+		if (r + 1 < rounds)
+		{
+			CHECK_FALSE(sum.tournament_won_now);
+			CHECK(save.modifier_cups_won == prev_cups);
+		}
+		else
+		{
+			CHECK(sum.tournament_won_now);
+			CHECK(save.modifier_cups_won == prev_cups + 1);
+		}
+	}
+
+	// legacy_4 win without modifiers does not increment modifier_cups_won.
+	world::TournamentBracket plain = world::generate_tournament_bracket(pack, 1235ULL);
+	for (int r = 0; r < static_cast<int>(plain.rounds.size()); ++r)
+	{
+		(void)world::apply_tournament_round_result(save, pack, plain, 1);
+	}
+	CHECK(save.modifier_cups_won == prev_cups + 1);
+}

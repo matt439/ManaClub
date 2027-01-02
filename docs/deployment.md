@@ -37,12 +37,12 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
-The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 37
+The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 46
 decks, 6 clubs (18 NPCs: 16 regular + 2 secret challengers, 13 `ClubProp` lore
 props, 1 Champion `EmblemDef`), 9 boosters, 32 verified Duel Puzzles (10 easy,
 11 medium, 11 hard; 29 lethal, 3 survive), 5 quests, 5 bounties, 5 pack
-achievements, 1 recurring rival arc (3 stages), optional `tutorial.json` (14
-declarative hints, `tutorial_coach_rowan`, seed `1001`), 11 cosmetics, and 1
+achievements, 1 recurring rival arc (3 stages), optional `tutorial.json` (12
+declarative hints, `tutorial_coach_rowan`, seed `1001`), 13 cosmetics, and 1
 curated 120-card singleton cube (`dusk_showcase_cube`)**.
 
 Confirm `ManaClub.js` only preloads `/manifest.json`, `/active_pack.json`,

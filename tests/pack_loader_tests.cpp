@@ -8,6 +8,7 @@
 #include "game/save_io.h"
 #include "rules/ai.h"
 #include "rules/catalog.h"
+#include "rules/mana.h"
 #include "rules/match.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1518,10 +1520,10 @@ TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers st
 	}
 }
 
-TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
+TEST_CASE("All 46 demo decks complete headless veteran AI-vs-AI soak cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-	REQUIRE(pack.decks.size() == 37);
+	REQUIRE(pack.decks.size() == 46);
 	const rules::CardCatalog catalog(pack.cards);
 
 	auto count_non_token_cards = [&catalog](const rules::MatchState& m) -> int
@@ -2735,7 +2737,7 @@ TEST_CASE("demo pack v4.0 showcase cards, clubs, props, secret challengers, and 
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.cards.size() == 192);
-	CHECK(pack.decks.size() == 37);
+	CHECK(pack.decks.size() == 46);
 
 	bool has_enters_plus = false;
 	bool has_prevent_next = false;
@@ -2840,7 +2842,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.author == "ManaClub");
-	CHECK(pack.version == "1.10.0");
+	CHECK(pack.version == "2.0.0");
 	CHECK_FALSE(pack.description.empty());
 	CHECK(pack.icon == "badge_citadel");
 	CHECK(pack.crafting_shards.cost_common > pack.crafting_shards.refund_common);
@@ -2909,7 +2911,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 	CHECK(has_gu_booster);
 	CHECK(has_br_booster);
 
-	REQUIRE(pack.cosmetics.size() == 11);
+	REQUIRE(pack.cosmetics.size() == 13);
 	int playmats = 0;
 	int card_backs = 0;
 	int avatars = 0;
@@ -2924,8 +2926,8 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 		case world::CosmeticKind::foil_upgrade: ++foils; break;
 		}
 	}
-	CHECK(playmats == 3);
-	CHECK(card_backs == 3);
+	CHECK(playmats == 4);
+	CHECK(card_backs == 4);
 	CHECK(avatars == 3);
 	CHECK(foils == 2);
 
@@ -2949,6 +2951,193 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 			}
 		}
 	}
+}
+
+TEST_CASE("Demo Pack 2.0 invariants: cosmetics, card usage, archetypes, NPCs, rooms, rival, rebalances")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+
+	// 1. 0 Shop / Quest cosmetic overlap and quest_only flags match quest rewards.
+	std::set<std::string> quest_cosmetics;
+	for (const world::QuestDef& q : pack.quests)
+	{
+		if (!q.reward_cosmetic_id.empty())
+		{
+			quest_cosmetics.insert(q.reward_cosmetic_id);
+		}
+	}
+	CHECK(quest_cosmetics.size() == 2);
+	std::set<std::string> shop_cosmetics;
+	for (const world::CosmeticDef& c : pack.cosmetics)
+	{
+		if (c.quest_only)
+		{
+			CHECK(quest_cosmetics.contains(c.id));
+		}
+		if (!c.default_unlocked && !c.quest_only && c.price > 0)
+		{
+			shop_cosmetics.insert(c.id);
+		}
+	}
+	for (const std::string& qid : quest_cosmetics)
+	{
+		CHECK_FALSE(shop_cosmetics.contains(qid));
+		const world::CosmeticDef* cdef = world::find_cosmetic(pack, qid);
+		REQUIRE(cdef != nullptr);
+		CHECK(cdef->quest_only);
+	}
+
+	// 2. 0 unused collectible cards across decks, cubes, puzzles, and tutorial.
+	std::set<std::string> used_card_ids;
+	for (const world::DeckDef& deck : pack.decks)
+	{
+		for (const world::DeckEntry& e : deck.entries)
+		{
+			used_card_ids.insert(e.card_id);
+		}
+	}
+	for (const world::LimitedCubeDef& cube : pack.limited_cubes)
+	{
+		for (const std::string& cid : cube.card_ids)
+		{
+			used_card_ids.insert(cid);
+		}
+	}
+	auto mark_puzzle_side = [&](const world::PuzzleSideSetup& side)
+	{
+		for (const std::string& cid : side.hand) used_card_ids.insert(cid);
+		for (const std::string& cid : side.library) used_card_ids.insert(cid);
+		for (const std::string& cid : side.graveyard) used_card_ids.insert(cid);
+		for (const auto& perm : side.battlefield) used_card_ids.insert(perm.card_id);
+	};
+	for (const world::PuzzleDef& p : pack.puzzles)
+	{
+		mark_puzzle_side(p.player);
+		mark_puzzle_side(p.opponent);
+	}
+	if (pack.has_tutorial)
+	{
+		mark_puzzle_side(pack.tutorial.player);
+		mark_puzzle_side(pack.tutorial.opponent);
+	}
+	std::vector<std::string> unused_collectible;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (!card.is_token && !used_card_ids.contains(card.id))
+		{
+			unused_collectible.push_back(card.id);
+		}
+	}
+	INFO("Unused collectible cards: " << (unused_collectible.empty() ? std::string("none") : unused_collectible.front()));
+	CHECK(unused_collectible.empty());
+
+	// 3. All 5 mono + all 10 dual-color archetypes covered across pack.decks.
+	std::set<std::string> deck_color_identities;
+	for (const world::DeckDef& deck : pack.decks)
+	{
+		std::array<bool, rules::mana_color_count> present{};
+		for (const world::DeckEntry& e : deck.entries)
+		{
+			const rules::CardDef* def = catalog.find(e.card_id);
+			if (def == nullptr || def->type == rules::CardType::land)
+			{
+				continue;
+			}
+			for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+			{
+				if (def->cost.colored[i] > 0)
+				{
+					present[i] = true;
+				}
+			}
+		}
+		std::string key;
+		constexpr std::array<char, 5> symbols = { 'W', 'U', 'B', 'R', 'G' };
+		for (std::size_t i = 0; i < 5; ++i)
+		{
+			if (present[i])
+			{
+				key.push_back(symbols[i]);
+			}
+		}
+		if (!key.empty())
+		{
+			deck_color_identities.insert(std::move(key));
+		}
+	}
+	const std::array<std::string_view, 15> required_archetypes = {
+		"W", "U", "B", "R", "G",
+		"WU", "WB", "WR", "WG", "UB", "UR", "UG", "BR", "BG", "RG",
+	};
+	for (const std::string_view arch : required_archetypes)
+	{
+		INFO("Missing archetype: " << arch);
+		CHECK(deck_color_identities.contains(std::string(arch)));
+	}
+
+	// 4. 18/18 NPCs have dialogue_variants.
+	int total_npcs = 0;
+	int npcs_with_variants = 0;
+	for (const world::ClubDef& club : pack.clubs)
+	{
+		for (const world::NpcDef& npc : club.npcs)
+		{
+			++total_npcs;
+			if (!npc.dialogue_variants.empty())
+			{
+				++npcs_with_variants;
+			}
+		}
+	}
+	CHECK(total_npcs == 18);
+	CHECK(npcs_with_variants == 18);
+
+	// 5. All 6 clubs have bespoke (distinct) 9x8 room grids.
+	REQUIRE(pack.clubs.size() == 6);
+	std::set<std::vector<std::string>> unique_grids;
+	for (const world::ClubDef& club : pack.clubs)
+	{
+		REQUIRE(club.room.has_value());
+		REQUIRE(static_cast<int>(club.room->grid.size()) == world::room_grid_height);
+		for (const std::string& row : club.room->grid)
+		{
+			CHECK(static_cast<int>(row.size()) == world::room_grid_width);
+		}
+		unique_grids.insert(club.room->grid);
+	}
+	CHECK(unique_grids.size() == 6);
+
+	// 6. Rival Talia has 3 unique decks.
+	const world::RivalArcDef* talia = world::find_rival_arc(pack, "rival_talia");
+	REQUIRE(talia != nullptr);
+	REQUIRE(talia->stages.size() == 3);
+	std::set<std::string> talia_decks;
+	for (const world::RivalStageDef& stage : talia->stages)
+	{
+		CHECK_FALSE(stage.deck_id.empty());
+		talia_decks.insert(stage.deck_id);
+	}
+	CHECK(talia_decks.size() == 3);
+
+	// 7. Rebalanced card costs and types.
+	const rules::CardDef* dawn_striker = catalog.find("demo_dawn_striker");
+	REQUIRE(dawn_striker != nullptr);
+	CHECK(rules::format_mana_cost(dawn_striker->cost) == "2W");
+
+	const rules::CardDef* dusk_reclaim = catalog.find("demo_dusk_reclaim");
+	REQUIRE(dusk_reclaim != nullptr);
+	CHECK(rules::format_mana_cost(dusk_reclaim->cost) == "1B");
+	CHECK(dusk_reclaim->type == rules::CardType::sorcery);
+
+	const rules::CardDef* bloom_regrowth = catalog.find("demo_bloom_regrowth");
+	REQUIRE(bloom_regrowth != nullptr);
+	CHECK(rules::format_mana_cost(bloom_regrowth->cost) == "1G");
+	CHECK(bloom_regrowth->type == rules::CardType::instant);
+
+	// 8. Tutorial hint count.
+	REQUIRE(pack.has_tutorial);
+	CHECK(pack.tutorial.hints.size() == 12);
 }
 
 TEST_CASE("resume_io round-trips mid-combat, pending prompts, secondary_target, and LimitedRunState losslessly")

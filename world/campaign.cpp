@@ -1416,14 +1416,24 @@ namespace manaclub::world
 				{
 					if (const CosmeticDef* cos_def = find_cosmetic(pack, quest.reward_cosmetic_id))
 					{
-						if (!contains_string(save.unlocked_cosmetic_ids, quest.reward_cosmetic_id))
+						if (is_cosmetic_unlocked(save, pack, cos_def->id))
+						{
+							const int coin_refund = (cos_def->price > 0) ? cos_def->price : 100;
+							constexpr int shard_refund = 25;
+							add_saturated(save.currency, coin_refund);
+							add_saturated(save.crafting_shards, shard_refund);
+							add_saturated(result.quests.refunded_cosmetic_currency, coin_refund);
+							add_saturated(result.quests.refunded_cosmetic_shards, shard_refund);
+							add_saturated(result.quests.total_reward_currency, coin_refund);
+						}
+						else
 						{
 							save.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
 							result.quests.unlocked_cosmetic_ids.push_back(quest.reward_cosmetic_id);
-						}
-						if (cos_def->kind == CosmeticKind::foil_upgrade)
-						{
-							(void)apply_foil_cosmetic_unlock(save, pack, *cos_def);
+							if (cos_def->kind == CosmeticKind::foil_upgrade)
+							{
+								(void)apply_foil_cosmetic_unlock(save, pack, *cos_def);
+							}
 						}
 					}
 				}
@@ -2197,7 +2207,7 @@ namespace manaclub::world
 		std::string_view cosmetic_id)
 	{
 		const CosmeticDef* def = find_cosmetic(pack, cosmetic_id);
-		if (def == nullptr || is_cosmetic_unlocked(save, pack, cosmetic_id))
+		if (def == nullptr || def->quest_only || is_cosmetic_unlocked(save, pack, cosmetic_id))
 		{
 			return false;
 		}

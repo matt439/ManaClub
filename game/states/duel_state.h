@@ -595,6 +595,10 @@ namespace manaclub::game
 		bool is_bracket_or_limited_mode() const noexcept;
 		bool is_rival_arc_duel() const noexcept;
 		bool is_result_rematch_disabled() const noexcept;
+		std::optional<std::size_t> next_pack_puzzle_index() const noexcept;
+		std::optional<AcademyLessonId> next_academy_lesson_id() const noexcept;
+		bool has_next_puzzle_result_action() const noexcept;
+		void advance_to_next_puzzle_or_lesson();
 		bool is_support_targeting_active() const noexcept;
 		labrador::RectangleF result_exit_btn_rect() const noexcept;
 		std::optional<std::size_t> first_activatable_ability(int perm_id) const noexcept;

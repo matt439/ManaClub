@@ -1106,7 +1106,7 @@
     {
       "id": "demo_dawn_striker",
       "name": "Dawn Striker",
-      "cost": "2R",
+      "cost": "2W",
       "type": "creature",
       "rarity": "rare",
       "subtypes": [
@@ -1614,8 +1614,8 @@
     {
       "id": "demo_dusk_reclaim",
       "name": "Dusk Reclaim",
-      "cost": "B",
-      "type": "instant",
+      "cost": "1B",
+      "type": "sorcery",
       "rarity": "common",
       "subtypes": [
         "Spell"
@@ -1910,7 +1910,7 @@
       "id": "demo_bloom_regrowth",
       "name": "Bloom Regrowth",
       "cost": "1G",
-      "type": "sorcery",
+      "type": "instant",
       "rarity": "uncommon",
       "subtypes": [
         "Spell"

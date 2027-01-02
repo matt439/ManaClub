@@ -58,6 +58,7 @@ namespace manaclub::world
 		std::string accent_hex;
 		bool default_unlocked = false;
 		std::string target_card_id; // Optional target card ID when kind == foil_upgrade.
+		bool quest_only = false; // Earned only via quest/mission rewards; cannot be purchased.
 	};
 
 	struct FoilPricingConfig

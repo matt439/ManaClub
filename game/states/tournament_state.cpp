@@ -4,6 +4,7 @@
 #include "engine/input/keyboard.h"
 #include "engine/render/render_resources.h"
 #include "game/card_renderer.h"
+#include "game/post_duel_routing.h"
 #include "game/resume_io.h"
 #include "game/states/booster_open_state.h"
 #include "game/states/duel_state.h"
@@ -1777,83 +1778,48 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 
-		auto finished_challenge_win = std::make_shared<bool>(false);
 		auto duel = DuelState::create_resumed(
 			this->session_,
 			std::move(snap),
 			DuelState::MatchCompleteCallback{},
 			/*show_resumed_toast=*/false);
 		duel->set_match_complete_with_telemetry_callback(
-			[this, active_mods, finished_challenge_win](
+			[this, active_mods, compat_mod](
 				int outcome,
 				const world::DuelTelemetry& tel) -> world::DuelRewardSummary
 			{
-				const bool is_legacy =
-					this->bracket_.format == world::TournamentFormat::legacy_4;
-				const world::TournamentRoundSummary res = world::apply_tournament_round_result(
+				const TournamentPostDuelOutcome post = apply_tournament_post_duel(
 					this->session_->save,
 					this->session_->pack,
 					this->bracket_,
+					active_mods,
+					compat_mod,
 					outcome,
 					tel);
-				// Non-legacy formats already increment modifier_cups_won inside
-				// world::apply_tournament_round_result().
-				if (is_legacy && res.tournament_won_now && !active_mods.empty())
-				{
-					this->session_->save.modifier_cups_won += 1;
-				}
-				*finished_challenge_win =
-					this->bracket_.finished && this->bracket_.won && this->is_challenge_cup();
-				if (*finished_challenge_win)
-				{
-					*finished_challenge_win = false;
-					this->bracket_.challenge_score = world::compute_challenge_cup_score(
-						this->bracket_, std::max(0, tel.final_player_life));
-					if (this->bracket_.format == world::TournamentFormat::daily_cup)
-					{
-						this->session_->save.daily_cup_best_score = std::max(
-							this->session_->save.daily_cup_best_score,
-							this->bracket_.challenge_score);
-					}
-				}
 				this->session_->persist_save();
-				this->pending_resume_sync_ = true;
-				if (this->bracket_.finished)
+				this->pending_resume_sync_ = false;
+				if (post.clear_resume)
 				{
 					this->clear_tournament_resume();
 				}
-				else
+				else if (post.return_to_bracket)
 				{
 					this->save_tournament_resume();
 				}
-				if (res.tournament_won_now)
+				if (post.play_trophy_fanfare)
 				{
 					this->session_->audio.play_sfx(SfxId::trophy_fanfare);
-					this->toast_text_ = (!active_mods.empty()
-						? "MOD CUP CHAMP! +"
-						: "CUP CHAMPION! +") + std::to_string(res.currency_earned);
-					this->toast_timer_ = 3.0f;
-					this->announce(this->toast_text_, true);
 				}
-				else if (outcome > 0)
+				if (!post.primary_toast.text.empty())
 				{
-					this->toast_text_ = "Won! +" + std::to_string(res.currency_earned);
-					this->toast_timer_ = 2.0f;
-					this->announce(this->toast_text_, false);
+					this->show_toast(
+						post.primary_toast.text,
+						post.primary_toast.duration);
+					this->announce(
+						post.primary_toast.text,
+						post.primary_toast.urgent);
 				}
-				else if (outcome < 0)
-				{
-					this->toast_text_ =
-						this->bracket_.format == world::TournamentFormat::swiss_4
-							? "Round lost. Next pairing ready!"
-							: "Eliminated! Check bracket results.";
-					this->toast_timer_ = 2.4f;
-					this->announce(this->toast_text_, true);
-				}
-				world::DuelRewardSummary reward;
-				reward.currency_earned = res.currency_earned;
-				reward.bonus_booster_id = res.bonus_booster_id;
-				return reward;
+				return post.reward;
 			});
 		duel->set_resume_context(DuelResumeKind::tournament, this->bracket_.current_round);
 		duel->set_modifiers(active_mods);

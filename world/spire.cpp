@@ -831,6 +831,11 @@ bool complete_spire_battle(SpireRunState& run, const PackData& pack, bool won, i
 	}
 
 	run.player_hp = std::clamp(ending_player_hp, 0, run.max_hp);
+	if (won)
+	{
+		// A winning battle can never leave the player dead.
+		run.player_hp = std::max(1, run.player_hp);
+	}
 	const SpireNodeKind kind = node.kind;
 	const int node_idx = run.active_node_index;
 	const std::uint64_t reward_seed =
@@ -977,17 +982,19 @@ bool buy_spire_merchant_item(SpireRunState& run, const PackData& pack, bool is_r
 		const std::string relic_id = run.merchant_relic_ids[index];
 		const std::span<const SpireRelicDef> relic_pool = effective_relics(relics);
 		const SpireRelicDef* relic = find_spire_relic(relic_pool, relic_id);
-		const int price = (relic != nullptr) ? std::max(0, relic->shop_price) : 75;
+		// Validate the item before charging any gold.
+		if (relic == nullptr || has_relic(run, relic_id))
+		{
+			return false;
+		}
+		const int price = std::max(0, relic->shop_price);
 		if (run.spire_gold < price)
 		{
 			return false;
 		}
 		run.spire_gold -= price;
-		if (!has_relic(run, relic_id))
-		{
-			run.relic_ids.push_back(relic_id);
-			grant_relic_bonuses(run, relic_id, relic_pool);
-		}
+		run.relic_ids.push_back(relic_id);
+		grant_relic_bonuses(run, relic_id, relic_pool);
 		run.merchant_relic_ids.erase(run.merchant_relic_ids.begin() +
 									 static_cast<std::ptrdiff_t>(index));
 		return true;
@@ -998,6 +1005,10 @@ bool buy_spire_merchant_item(SpireRunState& run, const PackData& pack, bool is_r
 		return false;
 	}
 	const std::string card_id = run.merchant_card_ids[index];
+	if (find_card(pack, card_id) == nullptr)
+	{
+		return false;
+	}
 	const int price = spire_card_shop_price(pack, card_id);
 	if (run.spire_gold < price)
 	{

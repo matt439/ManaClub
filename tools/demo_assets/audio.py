@@ -1,7 +1,8 @@
 """Seamless-looping procedural retro chiptune BGM synthesis (22050 Hz mono Ogg Vorbis).
 
-All 6 tracks are 100% original compositions with zero third-party franchise IP:
-  club_bgm.ogg, duel_bgm.ogg, boss_bgm.ogg, cup_bgm.ogg, puzzle_bgm.ogg, victory_bgm.ogg
+All tracks are 100% original compositions with zero third-party franchise IP:
+  club_bgm.ogg, duel_bgm.ogg, boss_bgm.ogg, cup_bgm.ogg, puzzle_bgm.ogg,
+  victory_bgm.ogg, spire_bgm.ogg, duel_tension_stem.ogg, duel_low_life_stem.ogg
 """
 
 from __future__ import annotations
@@ -242,33 +243,38 @@ def synthesize_club_bgm(sample_rate: int = SAMPLE_RATE) -> list[float]:
     return smooth_lowpass(buf, 0.28)
 
 
+_DUEL_BPM = 160.0
+_DUEL_BARS = 16
+_DUEL_PROG: tuple[tuple[int, list[int]], ...] = (
+    (50, [62, 65, 69]),  # Dm
+    (46, [58, 62, 65]),  # Bb
+    (48, [60, 64, 67]),  # C
+    (45, [57, 61, 64]),  # A
+    (50, [62, 65, 69]),  # Dm
+    (46, [58, 62, 65]),  # Bb
+    (48, [60, 64, 67]),  # C
+    (45, [57, 61, 64]),  # A
+    (43, [55, 58, 62]),  # Gm
+    (50, [62, 65, 69]),  # Dm
+    (46, [58, 62, 65]),  # Bb
+    (45, [57, 61, 64]),  # A
+    (43, [55, 58, 62]),  # Gm
+    (41, [53, 57, 60]),  # F
+    (39, [51, 55, 58]),  # Eb
+    (45, [57, 61, 64]),  # A7 tension
+)
+
+
 def synthesize_duel_bgm(sample_rate: int = SAMPLE_RATE) -> list[float]:
     """Upbeat tactical battle pulse: 160 BPM, 16 bars of 4/4 = exactly 24.0 s."""
-    bpm = 160.0
+    bpm = _DUEL_BPM
     beat = 60.0 / bpm
     bar = beat * 4.0
-    total_s = bar * 16.0
+    total_s = bar * _DUEL_BARS
     buf = [0.0] * int(round(total_s * sample_rate))
     rng = random.Random(2026)
 
-    prog = [
-        (50, [62, 65, 69]),  # Dm
-        (46, [58, 62, 65]),  # Bb
-        (48, [60, 64, 67]),  # C
-        (45, [57, 61, 64]),  # A
-        (50, [62, 65, 69]),  # Dm
-        (46, [58, 62, 65]),  # Bb
-        (48, [60, 64, 67]),  # C
-        (45, [57, 61, 64]),  # A
-        (43, [55, 58, 62]),  # Gm
-        (50, [62, 65, 69]),  # Dm
-        (46, [58, 62, 65]),  # Bb
-        (45, [57, 61, 64]),  # A
-        (43, [55, 58, 62]),  # Gm
-        (41, [53, 57, 60]),  # F
-        (39, [51, 55, 58]),  # Eb
-        (45, [57, 61, 64]),  # A7 tension
-    ]
+    prog = _DUEL_PROG
 
     for b, (bass_root, triad) in enumerate(prog):
         t0 = b * bar
@@ -708,6 +714,208 @@ def synthesize_victory_bgm(
     return lowpass_fn(buf, 0.34)
 
 
+def synthesize_spire_bgm(
+    tone_fn: Callable = add_tone_wrapped,
+    drum_fn: Callable = add_drum_wrapped,
+    freq_fn: Callable[[int], float] = midi_freq,
+    lowpass_fn: Callable[[list[float], float], list[float]] = smooth_lowpass,
+    sample_rate: int = SAMPLE_RATE,
+) -> list[float]:
+    """Mystical ascending arpeggio Relic Spire theme: 120 BPM, 12 bars = exact 24.0 s."""
+    tone_fn = _bind_sample_rate(tone_fn, sample_rate)
+    drum_fn = _bind_sample_rate(drum_fn, sample_rate)
+    bpm = 120.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    bars = 12
+    total = int(round(bar * bars * sample_rate))
+    buf = [0.0] * total
+    rng = random.Random(5130)
+
+    # Floating D-minor / Dorian crystal ascent progression
+    prog = [
+        (50, [62, 65, 69, 74]),  # Dm(add9/oct)
+        (46, [58, 62, 65, 70]),  # Bbmaj
+        (48, [60, 64, 67, 72]),  # C
+        (45, [57, 60, 64, 69]),  # Am
+        (43, [55, 58, 62, 67]),  # Gm
+        (41, [53, 57, 60, 65]),  # F
+        (48, [60, 64, 67, 74]),  # C(add9)
+        (45, [57, 61, 64, 69]),  # A (lift)
+        (50, [62, 65, 69, 76]),  # Dm9 shimmer
+        (46, [58, 62, 65, 74]),  # Bbmaj9
+        (43, [55, 59, 62, 69]),  # G Dorian lift
+        (45, [57, 61, 64, 73]),  # A7 return
+    ]
+
+    for b, (root, chord) in enumerate(prog):
+        t0 = b * bar
+        # Deep resonant pedal bass tone
+        tone_fn(buf, t0, bar * 0.94, freq_fn(root - 12), 0.16, "triangle", 0.05, 0.22)
+        tone_fn(buf, t0 + 2.0 * beat, beat * 1.8, freq_fn(root), 0.12, "triangle", 0.04, 0.18)
+        # Mystical ascending 8-step crystal arpeggio climbing an octave
+        for s_idx in range(8):
+            note = chord[s_idx % 4] + (12 if s_idx >= 4 else 0)
+            t = t0 + s_idx * (beat * 0.5)
+            tone_fn(buf, t, beat * 0.46, freq_fn(note), 0.095, "sine", 0.005, 0.14)
+            tone_fn(
+                buf,
+                t,
+                beat * 0.26,
+                freq_fn(note + 12),
+                0.036,
+                "square",
+                0.003,
+                0.05,
+                duty=0.125,
+            )
+        # Subtle shimmering pad fifth
+        tone_fn(buf, t0, bar * 0.92, freq_fn(root + 7), 0.055, "sine", 0.12, 0.25)
+        # Ethereal light pulse percussion
+        drum_fn(buf, t0 + 0.0 * beat, "kick", 0.15, rng)
+        if b % 2 == 1:
+            drum_fn(buf, t0 + 2.5 * beat, "kick", 0.10, rng)
+        for h in range(4):
+            drum_fn(buf, t0 + (h + 0.5) * beat, "hihat", 0.042, rng)
+
+    lead_bars: list[list[tuple[float, float, int]]] = [
+        [(0.0, 1.5, 74), (1.5, 0.5, 77), (2.0, 2.0, 81)],
+        [(0.0, 1.0, 79), (1.0, 1.0, 77), (2.0, 2.0, 74)],
+        [(0.0, 1.5, 76), (1.5, 0.5, 79), (2.0, 2.0, 84)],
+        [(0.0, 2.0, 81), (2.0, 2.0, 76)],
+        [(0.0, 1.0, 79), (1.0, 0.5, 82), (1.5, 0.5, 84), (2.0, 2.0, 86)],
+        [(0.0, 1.5, 84), (1.5, 0.5, 81), (2.0, 2.0, 77)],
+        [(0.0, 1.0, 79), (1.0, 1.0, 84), (2.0, 2.0, 86)],
+        [(0.0, 2.0, 85), (2.0, 1.0, 81), (3.0, 1.0, 76)],
+        [(0.0, 1.5, 81), (1.5, 0.5, 84), (2.0, 2.0, 88)],
+        [(0.0, 1.0, 86), (1.0, 1.0, 82), (2.0, 2.0, 81)],
+        [(0.0, 1.5, 79), (1.5, 0.5, 83), (2.0, 2.0, 86)],
+        [(0.0, 1.0, 85), (1.0, 1.0, 81), (2.0, 2.0, 79)],
+    ]
+    for b, notes in enumerate(lead_bars):
+        t0 = b * bar
+        for start_b, len_b, mn in notes:
+            tone_fn(
+                buf,
+                t0 + start_b * beat,
+                len_b * beat * 0.90,
+                freq_fn(mn),
+                0.095,
+                "triangle",
+                0.015,
+                0.14,
+            )
+
+    return lowpass_fn(buf, 0.36)
+
+
+def synthesize_duel_tension_stem(sample_rate: int = SAMPLE_RATE) -> list[float]:
+    """Phase-locked driving percussion + counter-melody layer for duel_bgm.ogg."""
+    bpm = _DUEL_BPM
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    total_s = bar * _DUEL_BARS
+    buf = [0.0] * int(round(total_s * sample_rate))
+    rng = random.Random(2027)
+
+    counter_seq = [2, 1, 2, 0, 1, 2, 0, 2]
+    for b, (bass_root, triad) in enumerate(_DUEL_PROG):
+        t0 = b * bar
+        # Syncopated sawtooth stab reinforcing chord changes on off-beats
+        for off_b in (0.5, 1.5, 3.5):
+            add_tone_wrapped(
+                buf,
+                t0 + off_b * beat,
+                beat * 0.24,
+                midi_freq(bass_root + 12),
+                0.11,
+                "saw",
+                0.002,
+                0.02,
+                sample_rate=sample_rate,
+            )
+        # Counter-melody weaving complementary rhythm around duel_bgm lead
+        for e, ti in enumerate(counter_seq):
+            mn = triad[ti] + (12 if (b % 2 == 1 and e >= 4) else 0)
+            amp = 0.095 if e % 2 == 1 else 0.055
+            add_tone_wrapped(
+                buf,
+                t0 + e * (beat * 0.5) + beat * 0.25,
+                beat * 0.22,
+                midi_freq(mn),
+                amp,
+                "square",
+                0.003,
+                0.02,
+                duty=0.25,
+                sample_rate=sample_rate,
+            )
+        # Driving 16th hi-hats + double kick + snare ghost fills
+        for s in range(16):
+            amp = 0.085 if s % 4 == 2 else (0.048 if s % 2 == 0 else 0.030)
+            add_drum_wrapped(buf, t0 + s * (beat * 0.25), "hihat", amp, rng, sample_rate=sample_rate)
+        for kb in (0.0, 0.75, 1.5, 2.0, 2.75):
+            add_drum_wrapped(buf, t0 + kb * beat, "kick", 0.22, rng, sample_rate=sample_rate)
+        add_drum_wrapped(buf, t0 + 1.0 * beat, "snare", 0.19, rng, sample_rate=sample_rate)
+        add_drum_wrapped(buf, t0 + 3.0 * beat, "snare", 0.21, rng, sample_rate=sample_rate)
+        if b % 4 == 3:
+            add_drum_wrapped(buf, t0 + 3.25 * beat, "snare", 0.15, rng, sample_rate=sample_rate)
+            add_drum_wrapped(buf, t0 + 3.5 * beat, "snare", 0.18, rng, sample_rate=sample_rate)
+            add_drum_wrapped(buf, t0 + 3.75 * beat, "snare", 0.22, rng, sample_rate=sample_rate)
+
+    return smooth_lowpass(buf, 0.48)
+
+
+def synthesize_duel_low_life_stem(sample_rate: int = SAMPLE_RATE) -> list[float]:
+    """Phase-locked urgent high pulse ostinato + heartbeat layer for duel_bgm.ogg."""
+    bpm = _DUEL_BPM
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    total_s = bar * _DUEL_BARS
+    buf = [0.0] * int(round(total_s * sample_rate))
+    rng = random.Random(2028)
+
+    for b, (bass_root, triad) in enumerate(_DUEL_PROG):
+        t0 = b * bar
+        # Urgent high 16th-note narrow-pulse ostinato alternating triad + octave
+        high_top = triad[2] + 12
+        high_fifth = triad[1] + 12
+        for s in range(16):
+            mn = high_top if s % 4 == 0 else (high_fifth if s % 2 == 0 else triad[0] + 12)
+            if b == 15 and s >= 8:
+                mn = triad[2] + 12 + (s - 8) % 2
+            amp = 0.088 if s % 4 == 0 else 0.056
+            add_tone_wrapped(
+                buf,
+                t0 + s * (beat * 0.25),
+                beat * 0.16,
+                midi_freq(mn),
+                amp,
+                "square",
+                0.002,
+                0.015,
+                duty=0.125,
+                sample_rate=sample_rate,
+            )
+        # Tight heartbeat double-kick sub pulse on beats 0/0.5 and 2/2.5
+        for kb, amp in ((0.0, 0.30), (0.5, 0.19), (2.0, 0.28), (2.5, 0.18)):
+            add_drum_wrapped(buf, t0 + kb * beat, "kick", amp, rng, sample_rate=sample_rate)
+        # Low pedal warning pulse synced to downbeat
+        add_tone_wrapped(
+            buf,
+            t0,
+            beat * 0.45,
+            midi_freq(bass_root - 12),
+            0.16,
+            "triangle",
+            0.004,
+            0.03,
+            sample_rate=sample_rate,
+        )
+
+    return smooth_lowpass(buf, 0.50)
+
+
 TRACK_BUILDERS: tuple[tuple[str, Callable[[], list[float]]], ...] = (
     ("club_bgm.ogg", synthesize_club_bgm),
     ("duel_bgm.ogg", synthesize_duel_bgm),
@@ -715,14 +923,32 @@ TRACK_BUILDERS: tuple[tuple[str, Callable[[], list[float]]], ...] = (
     ("cup_bgm.ogg", synthesize_cup_bgm),
     ("puzzle_bgm.ogg", synthesize_puzzle_bgm),
     ("victory_bgm.ogg", synthesize_victory_bgm),
+    ("spire_bgm.ogg", synthesize_spire_bgm),
+    ("duel_tension_stem.ogg", synthesize_duel_tension_stem),
+    ("duel_low_life_stem.ogg", synthesize_duel_low_life_stem),
 )
 
 
-def generate_audio(audio_dir: Path = AUDIO_DIR) -> list[tuple[str, int]]:
-    """Synthesize and transcode all 6 demo pack chiptune Ogg Vorbis tracks."""
+def generate_audio(
+    audio_dir: Path = AUDIO_DIR,
+    selected: Sequence[str] | None = None,
+) -> list[tuple[str, int]]:
+    """Synthesize and transcode all (or selected) demo pack chiptune Ogg Vorbis tracks."""
     audio_dir.mkdir(parents=True, exist_ok=True)
+    builders = dict(TRACK_BUILDERS)
+    if selected is None:
+        names = [name for name, _ in TRACK_BUILDERS]
+    else:
+        names = []
+        for raw in selected:
+            key = raw if raw.endswith(".ogg") else f"{raw}.ogg"
+            if key not in builders:
+                known = ", ".join(builders)
+                raise ValueError(f"Unknown track {raw!r}; expected one of: {known}")
+            if key not in names:
+                names.append(key)
     results: list[tuple[str, int]] = []
-    for filename, builder in TRACK_BUILDERS:
-        size = normalize_and_transcode_ogg(builder(), audio_dir / filename)
+    for filename in names:
+        size = normalize_and_transcode_ogg(builders[filename](), audio_dir / filename)
         results.append((filename, size))
     return results

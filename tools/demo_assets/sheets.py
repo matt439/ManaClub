@@ -17,6 +17,7 @@ from .card_art_v25 import make_v25_card_art
 from .card_art_v3 import make_v3_card_art
 from .card_art_v4 import make_v4_card_art
 from .card_art_v45 import make_v45_card_art
+from .card_art_v5 import make_v5_card_art
 from .palette import ART_DIR, color
 
 SpriteBuilder = Callable[[], PixelCanvas]
@@ -532,6 +533,31 @@ def make_v3_hub_stations(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tu
     ]
 
 
+def make_v5_hub_stations(canvas_cls: type[PixelCanvas] = PixelCanvas) -> list[tuple[str, Callable]]:
+    def station_spire():
+        c = canvas_cls(16, 16, "none")
+        # Stone base pedestal (symmetric, x=2..13)
+        c.rect(2, 12, 13, 14, "st_dk", "ink")
+        c.rect(3, 12, 12, 13, "st_hi")
+        # Stepped crystalline obelisk tower rising into gold-ringed collar
+        c.rect(5, 8, 10, 12, "u_mid", "ink")
+        c.rect(6, 9, 7, 11, "u_hi")
+        c.rect(8, 9, 9, 11, "u_dk")
+        c.line(4, 8, 11, 8, "gold_hi")
+        c.dot(4, 7, "gold")
+        c.dot(11, 7, "gold")
+        # Floating luminous symmetric spire crystal crown (x=5..10, y=1..6)
+        c.poly([(7, 1), (8, 1), (10, 3), (10, 4), (8, 6), (7, 6), (5, 4), (5, 3)], "u_br", "u_void")
+        c.rect(7, 2, 8, 5, "u_hi")
+        c.dot(7, 2, "white")
+        c.dot(8, 3, "white")
+        c.dot(2, 5, "b_br")
+        c.dot(13, 4, "gold_hi")
+        return c
+
+    return [("station_spire", station_spire)]
+
+
 def _all_card_art() -> list[tuple[str, SpriteBuilder]]:
     return (
         make_v1_card_art()
@@ -540,6 +566,7 @@ def _all_card_art() -> list[tuple[str, SpriteBuilder]]:
         + make_v3_card_art(PixelCanvas)
         + make_v4_card_art(PixelCanvas)
         + make_v45_card_art(PixelCanvas)
+        + make_v5_card_art(PixelCanvas)
     )
 
 
@@ -556,6 +583,7 @@ def _all_overworld() -> list[tuple[str, SpriteBuilder]]:
         make_overworld_sprites(PixelCanvas)
         + make_v25_hub_stations(PixelCanvas)
         + make_v3_hub_stations(PixelCanvas)
+        + make_v5_hub_stations(PixelCanvas)
     )
 
 

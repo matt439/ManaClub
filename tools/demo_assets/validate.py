@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import Image
 
 from .canvas import get_pixels
+from .card_art_v5 import V5_CARD_ART_KEYS
 from .palette import (
     DEMO_DIR,
     MAX_PALETTE_COLORS,
@@ -40,6 +41,12 @@ _OVERWORLD_DIRS = ("down", "up", "left", "right")
 _OVERWORLD_STEPS = (0, 1)
 # Matches world/pack.cpp: npc_rival walk sprites are optional (fall back to standard NPC sprites).
 _OPTIONAL_ARCHETYPES = frozenset({"npc_rival"})
+# Milestone 13 Wave 1 staged assets wired into cards.json / pack_assets.cpp in Wave 2.
+_V5_STAGED_CARD_ART_KEYS = frozenset(V5_CARD_ART_KEYS)
+_V5_STAGED_STATION_KEYS = frozenset({"station_spire"})
+_V5_EXTRA_AUDIO_STEMS = ("spire_bgm", "duel_tension_stem", "duel_low_life_stem")
+_DUEL_LOCKSTEP_STEMS = ("duel_tension_stem", "duel_low_life_stem")
+_EXPECTED_AUDIO_SAMPLE_RATE = 22050
 _MAX_PNG_DIMENSION = 16384
 _MAX_VORBIS_HEADER_BYTES = 4 * 1024 * 1024
 _MAX_VORBIS_COMMENT_STRING_BYTES = 1024 * 1024
@@ -422,15 +429,57 @@ def _compare_key_sets(
     keys_a: set[str],
     label_b: str,
     keys_b: set[str],
+    allowed_extra_in_b: frozenset[str] = frozenset(),
 ) -> list[str]:
     errors: list[str] = []
     missing_in_b = sorted(keys_a - keys_b)
-    extra_in_b = sorted(keys_b - keys_a)
+    extra_in_b = sorted(keys_b - keys_a - allowed_extra_in_b)
     if missing_in_b:
         errors.append(f"Keys in {label_a} missing from {label_b}: {missing_in_b}")
     if extra_in_b:
         errors.append(f"Keys in {label_b} missing from {label_a}: {extra_in_b}")
     return errors
+
+
+def _read_ogg_vorbis_metrics(ogg_path: Path) -> tuple[int, int, int] | str:
+    """Return ``(sample_rate, channels, eos_granule_pos)`` for a single-stream Ogg Vorbis file."""
+    data = ogg_path.read_bytes()
+    offset = 0
+    stream_serial: int | None = None
+    channels = 0
+    sample_rate = 0
+    eos_granule = -1
+    first_page = True
+    while offset < len(data):
+        if offset + 27 > len(data) or data[offset : offset + 4] != b"OggS":
+            return f"{ogg_path.name}: malformed Ogg page at offset {offset}"
+        header_type = data[offset + 5]
+        (granule,) = struct.unpack_from("<q", data, offset + 6)
+        (serial,) = struct.unpack_from("<I", data, offset + 14)
+        seg_count = data[offset + 26]
+        table_end = offset + 27 + seg_count
+        if table_end > len(data):
+            return f"{ogg_path.name}: truncated Ogg segment table at offset {offset}"
+        payload_size = sum(data[offset + 27 : table_end])
+        payload_end = table_end + payload_size
+        if payload_end > len(data):
+            return f"{ogg_path.name}: truncated Ogg payload at offset {offset}"
+        if first_page:
+            first_page = False
+            stream_serial = serial
+            id_packet = data[table_end:payload_end]
+            if len(id_packet) < 30 or id_packet[:7] != b"\x01vorbis":
+                return f"{ogg_path.name}: missing Vorbis identification packet"
+            channels = id_packet[11]
+            (sample_rate,) = struct.unpack_from("<I", id_packet, 12)
+        elif serial != stream_serial:
+            return f"{ogg_path.name}: unexpected chained logical stream serial"
+        if (header_type & 0x04) != 0:
+            eos_granule = granule
+        offset = payload_end
+    if eos_granule < 0:
+        return f"{ogg_path.name}: missing Ogg EOS page / granule position"
+    return (sample_rate, channels, eos_granule)
 
 
 def _check_audio_stem(
@@ -571,6 +620,7 @@ def verify_demo_assets(
                 card_art_keys,
                 f"art/{card_art_stem}.json",
                 sheet_frame_sets[card_art_stem],
+                allowed_extra_in_b=_V5_STAGED_CARD_ART_KEYS,
             )
         )
     else:
@@ -737,6 +787,7 @@ def verify_demo_assets(
                 set(stations),
                 f"art/{overworld_stem}.json station_*",
                 ow_stations,
+                allowed_extra_in_b=_V5_STAGED_STATION_KEYS,
             )
         )
 
@@ -766,5 +817,41 @@ def verify_demo_assets(
         )
     elif not pack_assets_cpp.exists():
         report.errors.append(f"Missing C++ asset loader source: {pack_assets_cpp}")
+
+    # Validate v5 adaptive & spire audio assets (present ahead of Wave 2 pack.json wiring).
+    for stem in _V5_EXTRA_AUDIO_STEMS:
+        _check_audio_stem("demo_assets v5 audio", stem, audio_dir, checked_audio_stems, report)
+        ogg_path = audio_dir / f"{stem}.ogg"
+        if ogg_path.exists():
+            metrics = _read_ogg_vorbis_metrics(ogg_path)
+            if isinstance(metrics, str):
+                report.errors.append(metrics)
+            else:
+                sr, ch, _granule = metrics
+                if sr != _EXPECTED_AUDIO_SAMPLE_RATE or ch != 1:
+                    report.errors.append(
+                        f"{ogg_path.name}: expected {_EXPECTED_AUDIO_SAMPLE_RATE} Hz mono, "
+                        f"got {sr} Hz ch={ch}"
+                    )
+
+    duel_ogg = audio_dir / "duel_bgm.ogg"
+    if duel_ogg.exists():
+        base_metrics = _read_ogg_vorbis_metrics(duel_ogg)
+        if isinstance(base_metrics, str):
+            report.errors.append(base_metrics)
+        else:
+            base_sr, base_ch, base_samples = base_metrics
+            for stem in _DUEL_LOCKSTEP_STEMS:
+                stem_ogg = audio_dir / f"{stem}.ogg"
+                if not stem_ogg.exists():
+                    continue
+                stem_metrics = _read_ogg_vorbis_metrics(stem_ogg)
+                if isinstance(stem_metrics, str):
+                    report.errors.append(stem_metrics)
+                elif stem_metrics != (base_sr, base_ch, base_samples):
+                    report.errors.append(
+                        f"{stem_ogg.name}: phase-lock mismatch vs duel_bgm.ogg "
+                        f"(expected {(base_sr, base_ch, base_samples)}, got {stem_metrics})"
+                    )
 
     return report

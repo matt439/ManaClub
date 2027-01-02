@@ -450,6 +450,17 @@
         "w": 16,
         "h": 16
       }
+    },
+    {
+      "name": "station_spire",
+      "position": {
+        "x": 16,
+        "y": 80
+      },
+      "size": {
+        "w": 16,
+        "h": 16
+      }
     }
   ],
   "animation_strips": []

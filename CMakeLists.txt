@@ -14,14 +14,21 @@ option(MANACLUB_ENABLE_CLANG_TIDY
 
 set(MANACLUB_CLANG_TIDY_CMD "")
 if(MANACLUB_ENABLE_CLANG_TIDY)
-    find_program(MANACLUB_CLANG_TIDY_PROGRAM NAMES clang-tidy)
-    if(MANACLUB_CLANG_TIDY_PROGRAM)
-        set(MANACLUB_CLANG_TIDY_CMD "${MANACLUB_CLANG_TIDY_PROGRAM}")
-        message(STATUS
-            "ManaClub: clang-tidy enabled via ${MANACLUB_CLANG_TIDY_PROGRAM}")
-    else()
+    if(EMSCRIPTEN)
         message(WARNING
-            "ManaClub: MANACLUB_ENABLE_CLANG_TIDY is ON, but clang-tidy was not found on PATH.")
+            "ManaClub: skipping clang-tidy on Emscripten builds because "
+            "clang-tidy does not automatically inherit the wasm32 target/sysroot "
+            "required for -fwasm-exceptions. Run clang-tidy on a native preset instead.")
+    else()
+        find_program(MANACLUB_CLANG_TIDY_PROGRAM NAMES clang-tidy)
+        if(MANACLUB_CLANG_TIDY_PROGRAM)
+            set(MANACLUB_CLANG_TIDY_CMD "${MANACLUB_CLANG_TIDY_PROGRAM}")
+            message(STATUS
+                "ManaClub: clang-tidy enabled via ${MANACLUB_CLANG_TIDY_PROGRAM}")
+        else()
+            message(WARNING
+                "ManaClub: MANACLUB_ENABLE_CLANG_TIDY is ON, but clang-tidy was not found on PATH.")
+        endif()
     endif()
 endif()
 
@@ -76,7 +83,7 @@ if(MANACLUB_USE_CCACHE)
 endif()
 
 function(manaclub_enable_clang_tidy target_name)
-    if(MANACLUB_ENABLE_CLANG_TIDY AND MANACLUB_CLANG_TIDY_CMD AND TARGET "${target_name}")
+    if(MANACLUB_ENABLE_CLANG_TIDY AND MANACLUB_CLANG_TIDY_CMD AND NOT EMSCRIPTEN AND TARGET "${target_name}")
         set_target_properties("${target_name}" PROPERTIES
             CXX_CLANG_TIDY "${MANACLUB_CLANG_TIDY_CMD}"
         )

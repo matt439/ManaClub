@@ -57,12 +57,16 @@ add_executable(ManaClubAdversarialFuzzTests
     adversarial_fuzz_tests.cpp
 )
 target_link_libraries(ManaClubAdversarialFuzzTests PRIVATE
+    ManaClubCore
     ManaClubPackLoader
     ManaClubWorld
     ManaClubRules
     doctest::doctest
     labrador_settings
     labrador_strict_warnings
+)
+target_compile_definitions(ManaClubAdversarialFuzzTests PRIVATE
+    MANACLUB_FUZZ_ZIP_IMPORT=1
 )
 if(COMMAND manaclub_enable_clang_tidy)
     manaclub_enable_clang_tidy(ManaClubAdversarialFuzzTests)
@@ -149,7 +153,7 @@ else()
                 "MANACLUB_FUZZERS requires MANACLUB_SANITIZERS=ON so all fuzzed "
                 "libraries receive ASan/UBSan and libFuzzer coverage instrumentation.")
         endif()
-        foreach(fuzzed_lib IN ITEMS ManaClubRules ManaClubWorld ManaClubPackLoader LabradorEngine)
+        foreach(fuzzed_lib IN ITEMS ManaClubRules ManaClubWorld ManaClubPackLoader ManaClubCore LabradorEngine)
             if(TARGET "${fuzzed_lib}")
                 target_compile_options("${fuzzed_lib}" PRIVATE -fsanitize=fuzzer-no-link)
             endif()
@@ -159,9 +163,11 @@ else()
         )
         target_compile_definitions(ManaClubParserFuzzer PRIVATE
             MANACLUB_LIBFUZZER_HARNESS=1
+            MANACLUB_FUZZ_ZIP_IMPORT=1
             MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
         )
         target_link_libraries(ManaClubParserFuzzer PRIVATE
+            ManaClubCore
             ManaClubPackLoader
             ManaClubWorld
             ManaClubRules

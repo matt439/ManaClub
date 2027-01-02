@@ -45,6 +45,7 @@ namespace manaclub::game
 		{
 			return contains_icase(msg, "context is lost") ||
 				contains_icase(msg, "device lost") ||
+				contains_icase(msg, "device_lost") ||
 				contains_icase(msg, "device removed") ||
 				contains_icase(msg, "HRESULT 887A0005") ||
 				contains_icase(msg, "HRESULT 887A0007");
@@ -184,6 +185,37 @@ namespace manaclub::game
 			this->last_effective_scale_ = effective_scale;
 		};
 
+		auto handle_renderer_error = [&](const std::exception* err) noexcept -> bool
+		{
+			// Renderer state may have changed partially; force retry on next sync().
+			this->has_synced_ = false;
+			this->active_crt_.reset();
+			this->active_filter_ = world::DisplayFilter::off;
+			return err != nullptr && is_transient_context_error(err->what());
+		};
+
+		auto disable_post_effects = [&]() -> bool
+		{
+			try
+			{
+				renderer->set_post_effects({});
+				return true;
+			}
+			catch (const std::exception& err)
+			{
+				if (handle_renderer_error(&err))
+				{
+					return false;
+				}
+				throw;
+			}
+			catch (...)
+			{
+				(void)handle_renderer_error(nullptr);
+				throw;
+			}
+		};
+
 		if (filter == world::DisplayFilter::lcd)
 		{
 			if (this->ensure_lcd_material(*renderer))
@@ -201,18 +233,27 @@ namespace manaclub::game
 					renderer->set_post_material(this->lcd_material_);
 					renderer->set_post_values(this->lcd_material_, values);
 				}
+				catch (const std::exception& err)
+				{
+					if (handle_renderer_error(&err))
+					{
+						return;
+					}
+					throw;
+				}
 				catch (...)
 				{
-					// Renderer state may have changed partially; force retry on next sync().
-					this->has_synced_ = false;
-					this->active_crt_.reset();
+					(void)handle_renderer_error(nullptr);
 					throw;
 				}
 				commit_cache(world::DisplayFilter::lcd, std::nullopt);
 				return;
 			}
 			// Fallback cleanly if null backend or material unavailable.
-			renderer->set_post_effects({});
+			if (!disable_post_effects())
+			{
+				return;
+			}
 			commit_cache(world::DisplayFilter::off, std::nullopt);
 			return;
 		}
@@ -248,18 +289,41 @@ namespace manaclub::game
 				renderer->set_post_effects(chain);
 				renderer->set_post_values(labrador::PostEffect::crt, crt_params);
 			}
+			catch (const std::exception& err)
+			{
+				if (handle_renderer_error(&err))
+				{
+					return;
+				}
+				throw;
+			}
 			catch (...)
 			{
-				this->has_synced_ = false;
-				this->active_crt_.reset();
+				(void)handle_renderer_error(nullptr);
 				throw;
 			}
 			commit_cache(world::DisplayFilter::crt, crt);
 			return;
 		}
 
-		renderer->set_post_effects({});
+		if (!disable_post_effects())
+		{
+			return;
+		}
 		commit_cache(world::DisplayFilter::off, std::nullopt);
+	}
+
+	bool PostFxController::needs_retry(world::DisplayFilter requested) const noexcept
+	{
+		if (!this->has_synced_)
+		{
+			return true;
+		}
+		if (requested == world::DisplayFilter::lcd)
+		{
+			return !this->lcd_attempted_ && this->active_filter_ != world::DisplayFilter::lcd;
+		}
+		return this->active_filter_ != requested;
 	}
 
 	labrador::Vector2F PostFxController::unwarp_screen_point(

@@ -145,6 +145,15 @@ namespace manaclub::world
 						"' references nonexistent stack_item target id " +
 						std::to_string(target.id) + ".");
 				}
+				if (target.id > self_stack_id)
+				{
+					throw std::runtime_error(
+						"Puzzle '" + puzzle_id + "' field '" + field +
+						"' cannot target higher stack item id " +
+						std::to_string(target.id) + " from stack item id " +
+						std::to_string(self_stack_id) +
+						" (starting_stack is ordered bottom-to-top, LIFO).");
+				}
 				return;
 			case rules::TargetKind::graveyard_card:
 				if (!valid_graveyard_ids.contains(target.id))
@@ -404,6 +413,13 @@ namespace manaclub::world
 				{
 					const rules::TriggerDef& tr = emb.triggers[ti];
 					const std::string tf = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
+					if (!rules::is_supported_emblem_trigger_event(tr.event))
+					{
+						throw std::runtime_error(
+							"Puzzle '" + puzzle_id + "' field '" + tf +
+							".event' emblem trigger does not support event '" +
+							std::string(rules::to_string(tr.event)) + "'.");
+					}
 					if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())
 					{
 						throw std::runtime_error(
@@ -670,6 +686,13 @@ namespace manaclub::world
 						std::to_string(entry.attached_to_index) + ") for card '" +
 						entry.card_id + "'.");
 				}
+				if (is_aura_card(def) && entry.attached_to_index < 0)
+				{
+					throw std::runtime_error(
+						"Puzzle '" + puzzle_id + "' field '" + prefix +
+						".attached_to_index' must attach Aura card '" + entry.card_id +
+						"' to a creature on the battlefield.");
+				}
 				if (entry.attached_to_index >= 0)
 				{
 					const auto target_idx = static_cast<std::size_t>(entry.attached_to_index);
@@ -720,28 +743,66 @@ namespace manaclub::world
 		}
 
 		// Helpers for pack-agnostic Academy lesson synthesis (zero hardcoded card IDs).
+		rules::ManaColorFlags merge_color_flags(
+			rules::ManaColorFlags a,
+			rules::ManaColorFlags b) noexcept
+		{
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				const auto mc = static_cast<rules::ManaColor>(c);
+				if (b.has(mc))
+				{
+					a.add(mc);
+				}
+			}
+			return a;
+		}
+
 		const rules::CardDef* find_basic_land(
 			const std::vector<rules::CardDef>& cards,
 			std::optional<rules::ManaColor> preferred = std::nullopt) noexcept
 		{
-			const rules::CardDef* fallback = nullptr;
+			const rules::CardDef* best_preferred = nullptr;
+			const rules::CardDef* best_any = nullptr;
+
+			const auto better_land = [](const rules::CardDef* candidate, const rules::CardDef* current) noexcept -> bool
+			{
+				if (current == nullptr)
+				{
+					return true;
+				}
+				if (candidate->enters_tapped != current->enters_tapped)
+				{
+					return !candidate->enters_tapped;
+				}
+				const bool cand_basic = candidate->produces_colors.size() <= 1;
+				const bool curr_basic = current->produces_colors.size() <= 1;
+				if (cand_basic != curr_basic)
+				{
+					return cand_basic;
+				}
+				return candidate->name < current->name;
+			};
+
 			for (const rules::CardDef& card : cards)
 			{
-				if (card.type != rules::CardType::land || card.is_token ||
-					card.produces_colors.size() > 1)
+				if (card.type != rules::CardType::land || card.is_token)
 				{
 					continue;
 				}
 				if (preferred.has_value() && rules::card_produces_color(card, *preferred))
 				{
-					return &card;
+					if (better_land(&card, best_preferred))
+					{
+						best_preferred = &card;
+					}
 				}
-				if (fallback == nullptr)
+				if (better_land(&card, best_any))
 				{
-					fallback = &card;
+					best_any = &card;
 				}
 			}
-			return fallback;
+			return best_preferred != nullptr ? best_preferred : best_any;
 		}
 
 		bool is_eligible_attacker(const rules::CardDef& card) noexcept
@@ -793,14 +854,28 @@ namespace manaclub::world
 			int max_mv,
 			std::optional<rules::ManaColor> preferred_color = std::nullopt) noexcept
 		{
-			const rules::CardDef* fallback = nullptr;
+			const rules::CardDef* fallback_mv = nullptr;
+			const rules::CardDef* fallback_power = nullptr;
+			const rules::CardDef* fallback_any = nullptr;
 			for (const rules::CardDef& card : cards)
 			{
 				if (!is_eligible_attacker(card))
 				{
 					continue;
 				}
-				if (card.power < min_power || card.cost.total() > max_mv)
+				if (fallback_any == nullptr)
+				{
+					fallback_any = &card;
+				}
+				if (card.power < min_power)
+				{
+					continue;
+				}
+				if (fallback_power == nullptr)
+				{
+					fallback_power = &card;
+				}
+				if (card.cost.total() > max_mv)
 				{
 					continue;
 				}
@@ -809,23 +884,20 @@ namespace manaclub::world
 				{
 					return &card;
 				}
-				if (fallback == nullptr)
+				if (fallback_mv == nullptr)
 				{
-					fallback = &card;
+					fallback_mv = &card;
 				}
 			}
-			if (fallback != nullptr)
+			if (fallback_mv != nullptr)
 			{
-				return fallback;
+				return fallback_mv;
 			}
-			for (const rules::CardDef& card : cards)
+			if (fallback_power != nullptr)
 			{
-				if (is_eligible_attacker(card))
-				{
-					return &card;
-				}
+				return fallback_power;
 			}
-			return nullptr;
+			return fallback_any;
 		}
 
 		void add_lands_for_cost(
@@ -834,10 +906,14 @@ namespace manaclub::world
 			const rules::ManaCost& cost,
 			int extra_generic = 0)
 		{
-			const int total_generic = cost.generic + extra_generic;
+			std::optional<rules::ManaColor> fallback_color;
 			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 			{
 				const auto mc = static_cast<rules::ManaColor>(c);
+				if (cost.colored[c] > 0 && !fallback_color.has_value())
+				{
+					fallback_color = mc;
+				}
 				for (int i = 0; i < cost.colored[c]; ++i)
 				{
 					if (const rules::CardDef* land = find_basic_land(cards, mc))
@@ -846,11 +922,15 @@ namespace manaclub::world
 					}
 				}
 			}
-			if (const rules::CardDef* generic_land = find_basic_land(cards))
+			const int total_generic = std::max(0, cost.generic + extra_generic);
+			if (total_generic > 0)
 			{
-				for (int i = 0; i < total_generic; ++i)
+				if (const rules::CardDef* generic_land = find_basic_land(cards, fallback_color))
 				{
-					side.battlefield.push_back(rules::PuzzlePermanentSpec{ generic_land->id });
+					for (int i = 0; i < total_generic; ++i)
+					{
+						side.battlefield.push_back(rules::PuzzlePermanentSpec{ generic_land->id });
+					}
 				}
 			}
 		}
@@ -871,6 +951,17 @@ namespace manaclub::world
 			std::size_t count = 4)
 		{
 			const rules::CardDef* filler = find_basic_land(cards);
+			if (filler == nullptr)
+			{
+				for (const rules::CardDef& card : cards)
+				{
+					if (!card.is_token)
+					{
+						filler = &card;
+						break;
+					}
+				}
+			}
 			if (filler == nullptr)
 			{
 				return;
@@ -1262,6 +1353,7 @@ namespace manaclub::world
 		spec.active_player = 0;
 		spec.turn_number = 1;
 		spec.goal = lesson->goal;
+		spec.turn_limit = lesson->turn_limit;
 		spec.player.life = 10;
 		spec.opponent.life = 4;
 
@@ -1273,7 +1365,7 @@ namespace manaclub::world
 
 		if (lesson_id == "lesson_basics_combat")
 		{
-			spec.opponent.life = std::max(2, attacker->power);
+			spec.opponent.life = std::max(1, attacker->power);
 			spec.player.battlefield.push_back(rules::PuzzlePermanentSpec{ attacker->id });
 			if (const rules::CardDef* hand_land = find_basic_land(cards, primary_color(attacker)))
 			{
@@ -1385,15 +1477,47 @@ namespace manaclub::world
 			const rules::CardDef* aura = nullptr;
 			for (const rules::CardDef& card : cards)
 			{
-				if (card.is_token) continue;
-				if (equip == nullptr && card.is_equipment && card.grants_power > 0)
+				if (card.is_token || !is_equipment_card(card) || card.grants_power <= 0)
 				{
-					equip = &card;
+					continue;
 				}
-				if (aura == nullptr && card.is_aura && card.grants_power > 0)
+				if (attacker->toughness + card.grants_toughness < 1)
 				{
-					aura = &card;
+					continue;
 				}
+				const rules::ManaColorFlags prot_with_equip =
+					merge_color_flags(attacker->protection_colors, card.grants_protection_colors);
+				if (rules::source_matches_protection(prot_with_equip, &card))
+				{
+					continue;
+				}
+				equip = &card;
+				break;
+			}
+			const int equip_toughness = (equip != nullptr) ? equip->grants_toughness : 0;
+			const rules::ManaColorFlags prot_after_equip = (equip != nullptr)
+				? merge_color_flags(attacker->protection_colors, equip->grants_protection_colors)
+				: attacker->protection_colors;
+			for (const rules::CardDef& card : cards)
+			{
+				if (card.is_token || !is_aura_card(card) || card.grants_power <= 0 ||
+					card.has_x_cost || card.additional_cost.kind != rules::AdditionalCostKind::none)
+				{
+					continue;
+				}
+				if (attacker->toughness + equip_toughness + card.grants_toughness < 1)
+				{
+					continue;
+				}
+				const rules::ManaColorFlags combined_prot =
+					merge_color_flags(prot_after_equip, card.grants_protection_colors);
+				if (rules::source_matches_protection(combined_prot, &card) ||
+					(equip != nullptr && rules::source_matches_protection(combined_prot, equip)))
+				{
+					continue;
+				}
+				aura = &card;
+				break;
 			}
 			spec.player.battlefield.push_back(rules::PuzzlePermanentSpec{ attacker->id });
 			int target_life = std::max(1, attacker->power);
@@ -1409,7 +1533,7 @@ namespace manaclub::world
 				add_lands_for_cost(spec.player, cards, aura->cost);
 				target_life += aura->grants_power;
 			}
-			spec.opponent.life = target_life;
+			spec.opponent.life = std::max(1, target_life);
 			pad_libraries(spec, cards);
 			return spec;
 		}
@@ -1441,7 +1565,7 @@ namespace manaclub::world
 				spec.player.hand.push_back(cycler->id);
 				add_lands_for_cost(spec.player, cards, *cycler->cycling_cost);
 			}
-			spec.opponent.life = std::max(2, attacker->power);
+			spec.opponent.life = std::max(1, attacker->power);
 			pad_libraries(spec, cards);
 			return spec;
 		}

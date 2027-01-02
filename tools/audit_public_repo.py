@@ -12,7 +12,7 @@ Checks:
    symlinks), and staged asset directories contain no untracked files or
    symlinks.
 4. Tracked paths (and working-tree files under staged asset directories),
-   symlink targets, PNG text chunks, Ogg Vorbis comments, and decoded text are
+   symlink targets, PNG text chunks, Ogg Vorbis/Opus comments, and decoded text are
    scanned for leaked non-placeholder local user-home paths (and, when
    IP_BOUNDARY_REGEX is set and non-empty, for matches against that regex)
    without echoing matched text.
@@ -48,6 +48,7 @@ MAX_OGG_COMMENT_BYTES = 16 * 1024 * 1024
 ALLOWED_SUBMODULE = "external/labrador"
 ALLOWED_PACK = "demo"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+OGG_EXTENSIONS = frozenset({".ogg", ".oga", ".ogv", ".ogx", ".opus", ".spx"})
 PNG_AUDIT_PREFIXES = (
     "content/packs/demo/art/",
     "game/web/icons/",
@@ -512,6 +513,8 @@ def _parse_png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
         raise ValueError("PNG is missing an IHDR chunk")
     if not saw_iend:
         raise ValueError("PNG is missing an IEND chunk")
+    if offset != len(data):
+        raise ValueError(f"trailing data after PNG IEND chunk ({len(data) - offset} bytes)")
     return chunks
 
 
@@ -582,81 +585,240 @@ def _extract_png_text_chunks(data: bytes) -> list[tuple[str, str]]:
     return texts
 
 
-def _extract_ogg_vorbis_comments(data: bytes) -> list[str]:
-    """Extract vendor string and user comments from the first Vorbis stream in an Ogg file."""
-    offset = 0
-    target_serial: int | None = None
-    packet_buf = bytearray()
-    packets: list[bytes] = []
-    while offset + 27 <= len(data) and len(packets) < 2:
-        if data[offset:offset + 4] != b"OggS":
-            break
-        version = data[offset + 4]
-        if version != 0:
-            break
-        serial = struct.unpack_from("<I", data, offset + 14)[0]
-        seg_count = data[offset + 26]
-        table_end = offset + 27 + seg_count
-        if table_end > len(data):
-            break
-        seg_table = data[offset + 27:table_end]
-        payload_start = table_end
-        payload_size = sum(seg_table)
-        payload_end = payload_start + payload_size
-        if payload_end > len(data):
-            break
-        if target_serial is None:
-            target_serial = serial
-        if serial == target_serial:
-            pos = payload_start
-            for seg_len in seg_table:
-                if len(packet_buf) + seg_len > MAX_OGG_COMMENT_BYTES:
-                    return []
-                packet_buf.extend(data[pos:pos + seg_len])
-                pos += seg_len
-                if seg_len < 255:
-                    packets.append(bytes(packet_buf))
-                    packet_buf.clear()
-                    if len(packets) >= 2:
-                        break
-        offset = payload_end
+def _make_ogg_crc_table() -> tuple[int, ...]:
+    table: list[int] = []
+    for i in range(256):
+        r = i << 24
+        for _ in range(8):
+            if r & 0x80000000:
+                r = ((r << 1) ^ 0x04C11DB7) & 0xFFFFFFFF
+            else:
+                r = (r << 1) & 0xFFFFFFFF
+        table.append(r)
+    return tuple(table)
 
-    if len(packets) < 2 or not packets[1].startswith(b"\x03vorbis"):
-        return []
-    body = packets[1]
-    pos = 7
+
+_OGG_CRC32_TABLE = _make_ogg_crc_table()
+
+
+def _ogg_crc32_update(crc: int, data: bytes | memoryview, start: int, end: int) -> int:
+    table = _OGG_CRC32_TABLE
+    for byte_val in data[start:end]:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ table[((crc >> 24) ^ byte_val) & 0xFF]
+    return crc
+
+
+def _decode_ogg_text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def _parse_ogg_comment_packet(body: bytes, header_magic: bytes) -> list[str]:
+    """Parse Vorbis (\\x03vorbis) or Opus (OpusTags) comment header packet."""
+    is_vorbis = header_magic == b"\x03vorbis"
+    pos = len(header_magic)
     comments: list[str] = []
     if pos + 4 > len(body):
-        return comments
+        raise ValueError(f"truncated {header_magic!r} vendor string length")
     vendor_len = struct.unpack_from("<I", body, pos)[0]
     pos += 4
-    if pos + vendor_len > len(body):
-        return comments
-    vendor_raw = body[pos:pos + vendor_len]
+    if vendor_len > len(body) - pos:
+        raise ValueError(f"truncated {header_magic!r} vendor string ({vendor_len} bytes)")
+    vendor = _decode_ogg_text(body[pos:pos + vendor_len])
     pos += vendor_len
-    try:
-        vendor = vendor_raw.decode("utf-8")
-    except UnicodeDecodeError:
-        vendor = vendor_raw.decode("latin-1")
     if vendor:
         comments.append(vendor)
     if pos + 4 > len(body):
-        return comments
+        raise ValueError(f"truncated {header_magic!r} comment count")
     count = struct.unpack_from("<I", body, pos)[0]
     pos += 4
+    if count * 4 > len(body) - pos:
+        raise ValueError(f"malformed {header_magic!r} comment count {count}")
     for _ in range(count):
         if pos + 4 > len(body):
-            break
+            raise ValueError(f"truncated {header_magic!r} comment length")
         entry_len = struct.unpack_from("<I", body, pos)[0]
         pos += 4
-        if pos + entry_len > len(body):
-            break
-        entry_raw = body[pos:pos + entry_len]
+        if entry_len > len(body) - pos:
+            raise ValueError(f"truncated {header_magic!r} comment entry ({entry_len} bytes)")
+        comments.append(_decode_ogg_text(body[pos:pos + entry_len]))
         pos += entry_len
-        try:
-            comments.append(entry_raw.decode("utf-8"))
-        except UnicodeDecodeError:
-            comments.append(entry_raw.decode("latin-1"))
+    if is_vorbis:
+        if pos >= len(body) or (body[pos] & 0x01) == 0:
+            raise ValueError("missing Vorbis comment framing bit")
+        if any(body[pos + 1:]):
+            raise ValueError("unexpected trailing data in Vorbis comment header")
+    elif any(body[pos:]):
+        raise ValueError("unexpected trailing data in OpusTags comment header")
+    return comments
+
+
+class _OggStreamState:
+    __slots__ = ("next_seq", "packet_count", "in_packet", "packet_buf", "codec")
+
+    def __init__(self, next_seq: int) -> None:
+        self.next_seq = next_seq
+        self.packet_count = 0
+        self.in_packet = False
+        self.packet_buf = bytearray()
+        self.codec: str | None = None
+
+
+def _extract_ogg_comments(data: bytes) -> list[str]:
+    """Validate Ogg container pages and extract Vorbis/Opus comments across all streams."""
+    if not data:
+        raise ValueError("empty Ogg stream")
+    if data[:4] != b"OggS":
+        raise ValueError("not a valid Ogg file (bad signature)")
+    view = memoryview(data)
+    offset = 0
+    active_streams: dict[int, _OggStreamState] = {}
+    finished_serials: set[int] = set()
+    in_bos_phase = True
+    total_header_bytes = 0
+    comments: list[str] = []
+
+    while offset < len(data):
+        if offset + 27 > len(data):
+            raise ValueError("truncated Ogg page header")
+        if data[offset:offset + 4] != b"OggS":
+            raise ValueError(f"invalid Ogg page capture pattern at byte {offset}")
+        version = data[offset + 4]
+        if version != 0:
+            raise ValueError(f"unsupported Ogg stream version {version}")
+        header_type = data[offset + 5]
+        if header_type & ~0x07:
+            raise ValueError(f"invalid Ogg header_type flags 0x{header_type:02x}")
+        is_continuation = (header_type & 0x01) != 0
+        is_bos = (header_type & 0x02) != 0
+        is_eos = (header_type & 0x04) != 0
+        serial = struct.unpack_from("<I", data, offset + 14)[0]
+        seq = struct.unpack_from("<I", data, offset + 18)[0]
+        expected_crc = struct.unpack_from("<I", data, offset + 22)[0]
+        seg_count = data[offset + 26]
+        table_end = offset + 27 + seg_count
+        if table_end > len(data):
+            raise ValueError("truncated Ogg segment table")
+        seg_table = data[offset + 27:table_end]
+        payload_size = sum(seg_table)
+        payload_end = table_end + payload_size
+        if payload_end > len(data):
+            raise ValueError("truncated Ogg page payload")
+
+        crc = _ogg_crc32_update(0, view, offset, offset + 22)
+        crc = _ogg_crc32_update(crc, b"\x00\x00\x00\x00", 0, 4)
+        crc = _ogg_crc32_update(crc, view, offset + 26, payload_end)
+        if crc != expected_crc:
+            raise ValueError(
+                f"CRC mismatch in Ogg page at byte {offset} "
+                f"(expected 0x{expected_crc:08x}, got 0x{crc:08x})"
+            )
+
+        if is_bos:
+            if not in_bos_phase:
+                raise ValueError(
+                    f"unexpected Ogg BOS page for serial 0x{serial:08x} "
+                    "before active logical bitstreams ended"
+                )
+            if is_continuation:
+                raise ValueError(
+                    f"Ogg BOS page for serial 0x{serial:08x} must not set continuation flag"
+                )
+            if serial in active_streams or serial in finished_serials:
+                raise ValueError(
+                    f"duplicate Ogg BOS serial 0x{serial:08x} in chain link"
+                )
+            state = _OggStreamState((seq + 1) & 0xFFFFFFFF)
+            active_streams[serial] = state
+        else:
+            in_bos_phase = False
+            maybe_state = active_streams.get(serial)
+            if maybe_state is None:
+                raise ValueError(
+                    f"unexpected Ogg page for inactive serial 0x{serial:08x}"
+                )
+            state = maybe_state
+            if seq != state.next_seq:
+                raise ValueError(
+                    f"Ogg page sequence mismatch for serial 0x{serial:08x} "
+                    f"(expected {state.next_seq}, got {seq})"
+                )
+            state.next_seq = (seq + 1) & 0xFFFFFFFF
+            if seg_count > 0 and is_continuation != state.in_packet:
+                raise ValueError(
+                    f"Ogg continuation flag mismatch for serial 0x{serial:08x}"
+                )
+            if seg_count == 0 and is_continuation:
+                raise ValueError(
+                    f"empty Ogg page for serial 0x{serial:08x} must not set continuation flag"
+                )
+
+        pos = table_end
+        for seg_len in seg_table:
+            if state.packet_count < 2:
+                if len(state.packet_buf) + seg_len > MAX_OGG_COMMENT_BYTES:
+                    raise ValueError(
+                        f"Ogg header packet exceeds {MAX_OGG_COMMENT_BYTES} bytes"
+                    )
+                if total_header_bytes + seg_len > MAX_OGG_COMMENT_BYTES:
+                    raise ValueError(
+                        f"Ogg header metadata exceeds {MAX_OGG_COMMENT_BYTES} bytes"
+                    )
+                state.packet_buf.extend(view[pos:pos + seg_len])
+                total_header_bytes += seg_len
+            pos += seg_len
+            state.in_packet = seg_len == 255
+            if not state.in_packet:
+                if state.packet_count == 0:
+                    if state.packet_buf.startswith(b"\x01vorbis"):
+                        state.codec = "vorbis"
+                    elif state.packet_buf.startswith(b"OpusHead"):
+                        state.codec = "opus"
+                    state.packet_buf.clear()
+                elif state.packet_count == 1:
+                    body = bytes(state.packet_buf)
+                    state.packet_buf.clear()
+                    if state.codec == "vorbis":
+                        if not body.startswith(b"\x03vorbis"):
+                            raise ValueError(
+                                f"Vorbis stream 0x{serial:08x} missing \\x03vorbis comment header"
+                            )
+                        comments.extend(_parse_ogg_comment_packet(body, b"\x03vorbis"))
+                    elif state.codec == "opus":
+                        if not body.startswith(b"OpusTags"):
+                            raise ValueError(
+                                f"Opus stream 0x{serial:08x} missing OpusTags comment header"
+                            )
+                        comments.extend(_parse_ogg_comment_packet(body, b"OpusTags"))
+                    elif body.startswith(b"\x03vorbis"):
+                        comments.extend(_parse_ogg_comment_packet(body, b"\x03vorbis"))
+                    elif body.startswith(b"OpusTags"):
+                        comments.extend(_parse_ogg_comment_packet(body, b"OpusTags"))
+                state.packet_count += 1
+
+        if is_eos:
+            if state.in_packet:
+                raise ValueError(
+                    f"Ogg logical bitstream 0x{serial:08x} ended with an unterminated packet"
+                )
+            if state.codec in ("vorbis", "opus") and state.packet_count < 2:
+                raise ValueError(
+                    f"Ogg {state.codec} stream 0x{serial:08x} ended before comment header"
+                )
+            del active_streams[serial]
+            finished_serials.add(serial)
+            if not active_streams:
+                in_bos_phase = True
+                finished_serials.clear()
+
+        offset = payload_end
+
+    if active_streams:
+        raise ValueError(
+            f"truncated Ogg stream (missing EOS for {len(active_streams)} logical bitstream(s))"
+        )
     return comments
 
 
@@ -791,17 +953,30 @@ def _check_local_user_paths(
                     )
             continue
 
-        if data.startswith(b"OggS"):
-            for idx, comment in enumerate(_extract_ogg_vorbis_comments(data), start=1):
-                if _has_non_placeholder_user_path(comment):
-                    record(
-                        rel,
-                        f"ogg:{idx}",
-                        f"{rel}: Ogg Vorbis metadata tag #{idx} contains a local user-home path",
-                    )
-            continue
-
-        text = _decode_text_for_ip_scan(data, rel)
+        ext = Path(rel_norm).suffix.casefold()
+        text: str | None = None
+        if data.startswith(b"OggS") or ext in OGG_EXTENSIONS:
+            try:
+                ogg_comments = _extract_ogg_comments(data)
+            except ValueError as exc:
+                if ext in OGG_EXTENSIONS:
+                    record(rel, "ogg_meta_err", f"{rel}: failed to inspect Ogg metadata: {exc}")
+                    continue
+                text = _decode_text_for_ip_scan(data, rel)
+                if text is None:
+                    record(rel, "ogg_meta_err", f"{rel}: failed to inspect Ogg metadata: {exc}")
+                    continue
+            else:
+                for idx, comment in enumerate(ogg_comments, start=1):
+                    if _has_non_placeholder_user_path(comment):
+                        record(
+                            rel,
+                            f"ogg:{idx}",
+                            f"{rel}: Ogg metadata tag #{idx} contains a local user-home path",
+                        )
+                continue
+        else:
+            text = _decode_text_for_ip_scan(data, rel)
         if text is None:
             continue
         for lineno in _find_non_placeholder_user_path_lines(text):
@@ -891,17 +1066,30 @@ def _check_ip_boundary_regex(
                     )
             continue
 
-        if data.startswith(b"OggS"):
-            for idx, comment in enumerate(_extract_ogg_vorbis_comments(data), start=1):
-                if pattern.search(comment):
-                    record(
-                        rel,
-                        f"ogg:{idx}",
-                        f"{rel}: Ogg Vorbis metadata tag #{idx} matched IP_BOUNDARY_REGEX",
-                    )
-            continue
-
-        text = _decode_text_for_ip_scan(data, rel)
+        ext = Path(rel_norm).suffix.casefold()
+        text: str | None = None
+        if data.startswith(b"OggS") or ext in OGG_EXTENSIONS:
+            try:
+                ogg_comments = _extract_ogg_comments(data)
+            except ValueError as exc:
+                if ext in OGG_EXTENSIONS:
+                    record(rel, "ogg_meta_err", f"{rel}: failed to inspect Ogg metadata: {exc}")
+                    continue
+                text = _decode_text_for_ip_scan(data, rel)
+                if text is None:
+                    record(rel, "ogg_meta_err", f"{rel}: failed to inspect Ogg metadata: {exc}")
+                    continue
+            else:
+                for idx, comment in enumerate(ogg_comments, start=1):
+                    if pattern.search(comment):
+                        record(
+                            rel,
+                            f"ogg:{idx}",
+                            f"{rel}: Ogg metadata tag #{idx} matched IP_BOUNDARY_REGEX",
+                        )
+                continue
+        else:
+            text = _decode_text_for_ip_scan(data, rel)
         if text is None:
             continue
         for match in pattern.finditer(text):

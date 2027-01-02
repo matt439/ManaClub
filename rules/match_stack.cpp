@@ -97,9 +97,44 @@ namespace manaclub::rules
 
 			if (item.kind == StackItemKind::triggered_ability)
 			{
-				const std::string label = item.saga_chapter > 0
-					? (card_label(catalog, item.card_id) + " Ch." + std::to_string(item.saga_chapter))
-					: (trigger_source_label(state, catalog, item.controller, item.card_id) + " trigger");
+				std::string label;
+				if (item.saga_chapter > 0)
+				{
+					label = card_label(catalog, item.card_id) + " Ch." + std::to_string(item.saga_chapter);
+				}
+				else if (item.is_emblem_source)
+				{
+					if (!item.source_label.empty())
+					{
+						label = item.source_label;
+					}
+					else if (const EmblemDef* emblem = find_emblem(state, item.controller, item.card_id))
+					{
+						if (!emblem->label.empty())
+						{
+							label = emblem->label;
+						}
+						else if (!emblem->id.empty())
+						{
+							label = emblem->id;
+						}
+						else
+						{
+							label = "Emblem";
+						}
+					}
+					else
+					{
+						label = item.card_id.empty() ? std::string("Emblem") : item.card_id;
+					}
+					label += " trigger";
+				}
+				else
+				{
+					label = (!item.source_label.empty()
+						? item.source_label
+						: card_label(catalog, item.card_id)) + " trigger";
+				}
 				std::vector<SpellEffect> eff_list;
 				if (item.trigger_effect.kind != EffectKind::none)
 				{
@@ -120,16 +155,28 @@ namespace manaclub::rules
 				ctx.target_card_id = item.target_card_id;
 				ctx.is_spell = false;
 				ctx.log_resolve = true;
-				ctx.source_def = catalog.find(item.card_id);
+				ctx.source_def = item.is_emblem_source ? nullptr : catalog.find(item.card_id);
+				ctx.source_keywords = item.source_keywords;
+				ctx.is_emblem_source = item.is_emblem_source;
 				(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
 
 				// Do NOT move triggered abilities to any graveyard.
+				if (has_mid_resolution_choice(state))
+				{
+					enqueue_triggers(state, catalog, triggers);
+					return;
+				}
 				run_state_based_actions_collect_triggers(state, catalog, triggers);
 				enqueue_triggers(state, catalog, triggers);
-				flush_pending_triggers(state, catalog);
-				if (!match_over(state))
+				reconcile_pending_sacrifice_after_sba(state, catalog);
+				if (!has_mid_resolution_choice(state))
+				{
+					flush_pending_triggers(state, catalog);
+				}
+				if (!match_over(state) && !has_mid_resolution_choice(state))
 				{
 					check_state_based_actions(state, catalog);
+					reconcile_pending_sacrifice_after_sba(state, catalog);
 				}
 				return;
 			}
@@ -158,10 +205,20 @@ namespace manaclub::rules
 					ctx.target_card_id = item.target_card_id;
 					ctx.is_spell = false;
 					ctx.source_def = src_def;
+					ctx.source_keywords = item.source_keywords;
 					(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
+					if (has_mid_resolution_choice(state))
+					{
+						enqueue_triggers(state, catalog, triggers);
+						return;
+					}
 					run_state_based_actions_collect_triggers(state, catalog, triggers);
 					enqueue_triggers(state, catalog, triggers);
-					flush_pending_triggers(state, catalog);
+					reconcile_pending_sacrifice_after_sba(state, catalog);
+					if (!has_mid_resolution_choice(state))
+					{
+						flush_pending_triggers(state, catalog);
+					}
 					return;
 				}
 
@@ -325,6 +382,10 @@ namespace manaclub::rules
 						});
 				}
 				flush_pending_triggers(state, catalog);
+				if (!match_over(state) && !has_mid_resolution_choice(state))
+				{
+					check_state_based_actions(state, catalog);
+				}
 				return;
 			}
 
@@ -349,12 +410,51 @@ namespace manaclub::rules
 			const EffectSequenceResult seq_result =
 				resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
 
-			move_spell_to_post_stack_zone(state, catalog, item);
-			if (!seq_result.fizzled)
+			if (seq_result.fizzled)
 			{
+				move_spell_to_post_stack_zone(state, catalog, item);
+			}
+			else if (has_mid_resolution_choice(state))
+			{
+				auto attach_deferred_spell = [&item](auto& choice)
+				{
+					choice.defer_spell_move = true;
+					choice.deferred_spell_card_id = item.card_id;
+					choice.deferred_spell_controller = item.controller;
+					choice.deferred_spell_from_flashback = item.from_flashback;
+				};
+				if (PendingScry* scry = state.pending_scry())
+				{
+					attach_deferred_spell(*scry);
+				}
+				else if (PendingDiscard* discard = state.pending_discard())
+				{
+					attach_deferred_spell(*discard);
+				}
+				else if (PendingSacrifice* sacrifice = state.pending_sacrifice())
+				{
+					attach_deferred_spell(*sacrifice);
+				}
+				else if (PendingLandFetch* fetch = state.pending_land_fetch())
+				{
+					attach_deferred_spell(*fetch);
+				}
+				else
+				{
+					move_spell_to_post_stack_zone(state, catalog, item);
+				}
+				enqueue_triggers(state, catalog, triggers);
+			}
+			else
+			{
+				move_spell_to_post_stack_zone(state, catalog, item);
 				run_state_based_actions_collect_triggers(state, catalog, triggers);
 				enqueue_triggers(state, catalog, triggers);
-				flush_pending_triggers(state, catalog);
+				reconcile_pending_sacrifice_after_sba(state, catalog);
+				if (!has_mid_resolution_choice(state))
+				{
+					flush_pending_triggers(state, catalog);
+				}
 			}
 		}
 
@@ -536,6 +636,93 @@ namespace manaclub::rules
 			return false;
 		}
 
+		bool is_creature_token_card_local(
+			const CardCatalog& catalog,
+			std::string_view token_card_id) noexcept
+		{
+			const CardDef* tdef = catalog.find(token_card_id);
+			if (tdef == nullptr)
+			{
+				return true;
+			}
+			return tdef->type != CardType::land && !is_support_card(*tdef);
+		}
+
+		std::vector<int> collect_additional_cost_sac_ids(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const AdditionalCostDef& add_cost,
+			int chosen_perm_id)
+		{
+			const int req = std::max(1, add_cost.count);
+			std::vector<int> sac_ids;
+			sac_ids.push_back(chosen_perm_id);
+			for (const Permanent& perm : state.battlefield)
+			{
+				if (static_cast<int>(sac_ids.size()) >= req)
+				{
+					break;
+				}
+				if (perm.controller != player || perm.instance_id == chosen_perm_id)
+				{
+					continue;
+				}
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef != nullptr && pdef->type == CardType::creature)
+				{
+					sac_ids.push_back(perm.instance_id);
+				}
+			}
+			return sac_ids;
+		}
+
+		bool sac_ids_free_creature_slot(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const std::vector<int>& sac_ids) noexcept
+		{
+			int remaining_slots = 0;
+			const std::size_t bf_sz = state.battlefield.size();
+			for (std::size_t i = 0; i < bf_sz; ++i)
+			{
+				const Permanent& perm = state.battlefield[i];
+				if (perm.controller != player || contains_id(sac_ids, perm.instance_id))
+				{
+					continue;
+				}
+				const CardDef* pdef = catalog.find(perm.card_id);
+				if (pdef == nullptr || pdef->type != CardType::creature)
+				{
+					continue;
+				}
+				if (!perm.is_token)
+				{
+					++remaining_slots;
+					continue;
+				}
+				bool seen = false;
+				for (std::size_t j = 0; j < i; ++j)
+				{
+					const Permanent& prev = state.battlefield[j];
+					if (prev.controller == player &&
+						!contains_id(sac_ids, prev.instance_id) &&
+						prev.is_token &&
+						prev.card_id == perm.card_id)
+					{
+						seen = true;
+						break;
+					}
+				}
+				if (!seen)
+				{
+					++remaining_slots;
+				}
+			}
+			return remaining_slots < state.config.max_creature_slots;
+		}
+
 		bool validate_additional_cost_options(
 			const MatchState& state,
 			const CardCatalog& catalog,
@@ -543,7 +730,8 @@ namespace manaclub::rules
 			const CardDef& def,
 			std::size_t zone_index,
 			bool is_flashback,
-			const CastOptions& options) noexcept
+			const CastOptions& options,
+			bool require_free_creature_slot)
 		{
 			if (def.additional_cost.kind == AdditionalCostKind::none)
 			{
@@ -566,7 +754,20 @@ namespace manaclub::rules
 					return false;
 				}
 				const CardDef* pdef = catalog.find(perm->card_id);
-				return pdef != nullptr && pdef->type == CardType::creature;
+				if (pdef == nullptr || pdef->type != CardType::creature)
+				{
+					return false;
+				}
+				if (require_free_creature_slot)
+				{
+					const std::vector<int> sac_ids = collect_additional_cost_sac_ids(
+						state, catalog, player, def.additional_cost, options.additional_cost_perm_id);
+					if (!sac_ids_free_creature_slot(state, catalog, player, sac_ids))
+					{
+						return false;
+					}
+				}
+				return true;
 			}
 			if (def.additional_cost.kind == AdditionalCostKind::discard_card)
 			{
@@ -651,10 +852,11 @@ namespace manaclub::rules
 			const CardDef* card,
 			std::optional<std::size_t> excluded_gy_index = std::nullopt)
 		{
+			const AdditionalCostDef* add_cost = (card != nullptr) ? &card->additional_cost : nullptr;
 			for (const SpellEffect& eff : eff_list)
 			{
 				if (eff.kind == EffectKind::create_tokens &&
-					!has_slot_for_token(state, catalog, player, eff.token_card_id))
+					!has_slot_for_token_with_sac(state, catalog, player, eff.token_card_id, add_cost))
 				{
 					return CastBlockReason::no_token_slot;
 				}
@@ -773,7 +975,7 @@ namespace manaclub::rules
 					if (needs_trigger_target(state) ||
 						needs_scry_choice(state) ||
 						needs_forced_discard(state) ||
-						needs_forced_sacrifice(state) ||
+						needs_forced_sacrifice(state, catalog) ||
 						needs_land_fetch(state))
 					{
 						return CastBlockReason::pending_choice;
@@ -822,7 +1024,9 @@ namespace manaclub::rules
 					return CastBlockReason::insufficient_additional_cost;
 				}
 
-				if (def->type == CardType::creature && !has_slot_for_creature(state, catalog, player))
+				if (def->type == CardType::creature &&
+					!has_slot_for_creature(state, catalog, player) &&
+					!sacrifice_frees_creature_slot(state, catalog, player, def->additional_cost))
 				{
 					return CastBlockReason::no_creature_slot;
 				}
@@ -959,7 +1163,8 @@ namespace manaclub::rules
 				for (const SpellEffect& eff : eff_list)
 				{
 					if (eff.kind == EffectKind::create_tokens &&
-						!has_slot_for_token(state, catalog, player, eff.token_card_id))
+						!has_slot_for_token_with_sac(
+							state, catalog, player, eff.token_card_id, &def->additional_cost))
 					{
 						return false;
 					}
@@ -1031,8 +1236,33 @@ namespace manaclub::rules
 			}
 
 			// Validate additional cost BEFORE mutating anything.
+			bool require_free_creature_slot = false;
+			if (def->additional_cost.kind == AdditionalCostKind::sacrifice_creature)
+			{
+				if (def->type == CardType::creature && !has_slot_for_creature(state, catalog, player))
+				{
+					require_free_creature_slot = true;
+				}
+				else if (def->type == CardType::sorcery || def->type == CardType::instant)
+				{
+					const std::vector<SpellEffect> chosen_eff_list = !def->modal_options.empty()
+						? mode_effects(*def, options.chosen_mode)
+						: resolved_effects(def->effect, def->effects);
+					for (const SpellEffect& eff : chosen_eff_list)
+					{
+						if (eff.kind == EffectKind::create_tokens &&
+							is_creature_token_card_local(catalog, eff.token_card_id) &&
+							!has_slot_for_token(state, catalog, player, eff.token_card_id))
+						{
+							require_free_creature_slot = true;
+							break;
+						}
+					}
+				}
+			}
 			if (!validate_additional_cost_options(
-				state, catalog, player, *def, zone_index, is_flashback, options))
+				state, catalog, player, *def, zone_index, is_flashback, options,
+				require_free_creature_slot))
 			{
 				return false;
 			}
@@ -1160,25 +1390,8 @@ namespace manaclub::rules
 			std::vector<TriggerSource> cost_death_triggers;
 			if (add_cost.kind == AdditionalCostKind::sacrifice_creature)
 			{
-				const int req = std::max(1, add_cost.count);
-				std::vector<int> sac_ids;
-				sac_ids.push_back(options.additional_cost_perm_id);
-				for (const Permanent& perm : state.battlefield)
-				{
-					if (static_cast<int>(sac_ids.size()) >= req)
-					{
-						break;
-					}
-					if (perm.controller != player || perm.instance_id == options.additional_cost_perm_id)
-					{
-						continue;
-					}
-					const CardDef* pdef = catalog.find(perm.card_id);
-					if (pdef != nullptr && pdef->type == CardType::creature)
-					{
-						sac_ids.push_back(perm.instance_id);
-					}
-				}
+				const std::vector<int> sac_ids = collect_additional_cost_sac_ids(
+					state, catalog, player, add_cost, options.additional_cost_perm_id);
 				std::vector<TriggerSource> watchers;
 				collect_any_creature_dies_triggers(state, catalog, watchers);
 				const std::array<bool, 2> exile_snapshot =
@@ -1862,6 +2075,7 @@ namespace manaclub::rules
 
 		const std::string src_card_id = perm->card_id;
 		const std::string src_name = def->name;
+		const KeywordFlags src_keywords = effective_keywords(state, *perm, catalog);
 		if (ab.tap)
 		{
 			perm->tapped = true;
@@ -1980,6 +2194,7 @@ namespace manaclub::rules
 		item.source_permanent_id = perm_id;
 		item.ability_index = static_cast<int>(ability_index);
 		item.target_card_id = std::move(target_card_id);
+		item.source_keywords = src_keywords;
 		state.stack.push_back(std::move(item));
 		state.consecutive_passes = 0;
 		state.priority_player = player;

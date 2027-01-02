@@ -69,6 +69,9 @@ namespace manaclub::game
 		bool counter_target_mode = false;
 		bool graveyard_target_mode = false;
 		bool support_target_mode = false;
+		bool support_only_target_mode = false;
+		bool land_target_mode = false;
+		int preferred_support_tab = 1;
 		rules::Target primary_target{};
 		rules::Target secondary_target{};
 	};
@@ -107,6 +110,7 @@ namespace manaclub::game
 		bool close_stack_popup = false;
 		bool close_support_modal = false;
 		bool close_graveyard_modal = false;
+		int support_picker_tab = 1;
 		StackPickerMode stack_picker_mode = StackPickerMode::none;
 		std::string stack_picker_card_id;
 		std::vector<int> stack_picker_ids;
@@ -146,6 +150,9 @@ namespace manaclub::game
 		bool counter_target_mode() const noexcept { return this->state_.active && this->state_.counter_target_mode; }
 		bool graveyard_target_mode() const noexcept { return this->state_.active && this->state_.graveyard_target_mode; }
 		bool support_target_mode() const noexcept { return this->state_.active && this->state_.support_target_mode; }
+		bool support_only_target_mode() const noexcept { return this->state_.active && this->state_.support_only_target_mode; }
+		bool land_target_mode() const noexcept { return this->state_.active && this->state_.land_target_mode; }
+		int preferred_support_tab() const noexcept { return this->state_.preferred_support_tab; }
 		bool has_primary_target() const noexcept
 		{
 			return this->state_.active && this->state_.primary_target.kind != rules::TargetKind::none;
@@ -204,6 +211,16 @@ namespace manaclub::game
 			const std::vector<BoardSlotHit>& plr_slots,
 			const std::vector<rules::Target>& legal,
 			int player = 0);
+
+		static std::optional<rules::Target> hit_test_legal_target(
+			const labrador::Vector2F& pos,
+			const DuelLayoutRects& layout,
+			const std::vector<BoardSlotHit>& opp_slots,
+			const std::vector<BoardSlotHit>& plr_slots,
+			const std::vector<rules::Target>& legal,
+			int player,
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog);
 
 		TargetFlowResult begin_cast_from_hand(
 			rules::MatchState& match,

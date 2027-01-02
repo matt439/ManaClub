@@ -118,6 +118,7 @@ namespace manaclub::world
 		int flashbacks = 0;
 		int saga_chapters = 0;
 		rules::DuelModifier modifier = rules::DuelModifier::none;
+		rules::ModifierFlags modifiers{};
 		std::array<bool, rules::mana_color_count> deck_colors{};
 		std::vector<std::string> deck_subtypes{};
 		std::string club_id{};
@@ -127,6 +128,13 @@ namespace manaclub::world
 		bool is_skirmish = false;
 		bool is_cup = false;
 		bool is_limited = false;
+
+		rules::ModifierFlags effective_modifiers() const noexcept
+		{
+			rules::ModifierFlags out = this->modifiers;
+			out.add(this->modifier);
+			return out;
+		}
 	};
 
 	struct DeckStats
@@ -256,6 +264,11 @@ namespace manaclub::world
 		int swiss_leagues_won = 0;
 		std::vector<std::string> unlocked_secret_npc_ids;
 		std::uint64_t trader_last_swap_seed = 0;
+		// Optional additive Save v9 fields (per-seed Daily/Weekly Cup payout tracking):
+		std::uint64_t daily_paid_seed = 0;
+		std::uint32_t daily_paid_rounds_mask = 0;
+		std::uint64_t weekly_paid_seed = 0;
+		std::uint32_t weekly_paid_rounds_mask = 0;
 	};
 
 	struct TitleDefenseChallenger
@@ -316,6 +329,10 @@ namespace manaclub::world
 		const BountyMatchReport& report,
 		bool won_last_duel);
 
+	BountyRollContext make_bounty_roll_context(
+		const CampaignSave& save,
+		const PackData& pack);
+
 	BountyClaimResult claim_bounty(
 		CampaignSave& save,
 		std::size_t slot_index,
@@ -350,6 +367,10 @@ namespace manaclub::world
 		CampaignSave& save,
 		const PackData& pack,
 		std::string_view card_id);
+	bool can_salvage_card(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id) noexcept;
 	SalvageResult salvage_card_copies(
 		CampaignSave& save,
 		const PackData& pack,
@@ -514,6 +535,7 @@ namespace manaclub::world
 
 	// Master League / New Game+ progression helpers.
 	bool can_enter_master_league(const CampaignSave& save) noexcept;
+	bool can_advance_master_league(const CampaignSave& save, const PackData& pack) noexcept;
 	bool enter_master_league(CampaignSave& save, const PackData& pack);
 	bool has_ng_plus_badge(const CampaignSave& save, std::string_view club_id) noexcept;
 	TitleDefenseChallenger current_title_defense_challenger(
@@ -565,6 +587,11 @@ namespace manaclub::world
 		int count,
 		std::uint64_t seed,
 		bool spend_currency);
+
+	int effective_npc_reward(
+		int base_reward,
+		bool rematch_mode,
+		int master_league_tier) noexcept;
 
 	// Records duel outcome: 1 = player win, -1 = player loss, 0 = draw.
 	// On win, awards NPC reward currency, records first-time defeat and bonus

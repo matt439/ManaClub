@@ -26,6 +26,28 @@ namespace manaclub::rules
 				}
 			}
 		}
+
+		bool is_supported_puzzle_starting_phase(Phase phase) noexcept
+		{
+			switch (phase)
+			{
+			case Phase::upkeep:
+			case Phase::main_1:
+			case Phase::combat_attackers:
+			case Phase::main_2:
+			case Phase::end:
+				return true;
+			case Phase::mulligan:
+			case Phase::untap:
+			case Phase::draw:
+			case Phase::combat_blockers:
+			case Phase::combat_first_strike_damage:
+			case Phase::combat_damage:
+			case Phase::cleanup:
+				return false;
+			}
+			return false;
+		}
 	}
 
 	namespace internal
@@ -47,6 +69,21 @@ namespace manaclub::rules
 				}
 			}
 			return opening_hand_size;
+		}
+
+		bool draw_card_no_sba(MatchState& state, int player)
+		{
+			validate_player_index(player);
+			clear_all_undo_state(state);
+			PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			if (current.library.empty())
+			{
+				current.lost_by_empty_draw = true;
+				return false;
+			}
+			current.hand.push_back(std::move(current.library.back()));
+			current.library.pop_back();
+			return true;
 		}
 
 		void perform_draw_step(MatchState& state, int player)
@@ -244,9 +281,35 @@ namespace manaclub::rules
 
 		void push_undo_action(PlayerState& player, UndoAction action)
 		{
-			if (player.undo_stack.size() >= max_undo_stack_entries)
+			while (player.undo_stack.size() >= max_undo_stack_entries)
 			{
+				const UndoActionKind evicted_kind = player.undo_stack.front().kind;
+				const int evicted_permanent_id = player.undo_stack.front().permanent_id;
 				player.undo_stack.erase(player.undo_stack.begin());
+				if (evicted_kind == UndoActionKind::tap_land ||
+					evicted_kind == UndoActionKind::mana_ability)
+				{
+					const bool was_land_tap = (evicted_kind == UndoActionKind::tap_land);
+					if (!player.manual_mana_taps.empty() &&
+						player.manual_mana_taps.front().permanent_id == evicted_permanent_id &&
+						player.manual_mana_taps.front().was_land_tap == was_land_tap)
+					{
+						player.manual_mana_taps.erase(player.manual_mana_taps.begin());
+					}
+					if (was_land_tap &&
+						!player.manual_tapped_lands.empty() &&
+						player.manual_tapped_lands.front() == evicted_permanent_id)
+					{
+						const bool pop_color =
+							(player.manual_tapped_colors.size() ==
+								player.manual_tapped_lands.size());
+						player.manual_tapped_lands.erase(player.manual_tapped_lands.begin());
+						if (pop_color)
+						{
+							player.manual_tapped_colors.erase(player.manual_tapped_colors.begin());
+						}
+					}
+				}
 			}
 			player.undo_stack.push_back(std::move(action));
 		}
@@ -730,6 +793,17 @@ namespace manaclub::rules
 		{
 			throw std::invalid_argument("max_support_slots must be >= 1.");
 		}
+		if (!is_supported_puzzle_starting_phase(spec.starting_phase))
+		{
+			throw std::invalid_argument(
+				"Unsupported puzzle starting_phase '" +
+				std::string(to_string(spec.starting_phase)) + "'.");
+		}
+		if (spec.starting_phase == Phase::combat_attackers && !spec.starting_stack.empty())
+		{
+			throw std::invalid_argument(
+				"Puzzle starting_stack must be empty when starting_phase is combat_attackers.");
+		}
 		validate_rule_overrides(spec.overrides);
 
 		MatchState match;
@@ -848,12 +922,6 @@ namespace manaclub::rules
 		if (spec.starting_phase == Phase::combat_attackers)
 		{
 			match.combat.attackers_declared = false;
-		}
-		else if (spec.starting_phase == Phase::combat_blockers)
-		{
-			match.combat.attackers_declared = true;
-			match.combat.blockers_declared = false;
-			match.priority_player = 1 - active;
 		}
 		return match;
 	}
@@ -977,17 +1045,11 @@ namespace manaclub::rules
 
 	bool draw_card(MatchState& state, int player)
 	{
-		validate_player_index(player);
-		clear_all_undo_state(state);
-		PlayerState& current = state.players[static_cast<std::size_t>(player)];
-		if (current.library.empty())
+		if (!draw_card_no_sba(state, player))
 		{
-			current.lost_by_empty_draw = true;
 			check_state_based_actions(state);
 			return false;
 		}
-		current.hand.push_back(std::move(current.library.back()));
-		current.library.pop_back();
 		return true;
 	}
 

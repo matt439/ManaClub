@@ -378,7 +378,8 @@ namespace manaclub::game
 		world::ensure_active_bounties(
 			save.active_bounties,
 			save.bounty_rotation_seed,
-			this->session_->pack.pack_bounties);
+			this->session_->pack.pack_bounties,
+			world::make_bounty_roll_context(save, this->session_->pack));
 		if (before != save.active_bounties.size())
 		{
 			this->session_->persist_save();
@@ -586,7 +587,8 @@ namespace manaclub::game
 			slot_index,
 			save.bounty_rotation_seed,
 			save.bounty_reroll_available,
-			this->session_->pack.pack_bounties);
+			this->session_->pack.pack_bounties,
+			world::make_bounty_roll_context(save, this->session_->pack));
 		if (!rerolled)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_tap);

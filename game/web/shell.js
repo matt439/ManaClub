@@ -230,6 +230,13 @@ window.addEventListener("error", function (event) {
   var storageBanner = document.getElementById("mc-storage-banner");
   var storageDismiss = document.getElementById("mc-storage-dismiss");
 
+  if (transferToast && topNotices && transferToast.parentNode === topNotices &&
+      topNotices.parentNode) {
+    // Move #mc-transfer-toast out of #mc-top-notices's z-index:40 stacking context
+    // so it stays visible and clickable above #mc-modal-backdrop (z-index:50).
+    topNotices.parentNode.insertBefore(transferToast, topNotices.nextSibling);
+  }
+
   var activeModalSubmit = null;
   var activeModalReadOnly = false;
   var modalSessionId = 0;
@@ -242,6 +249,8 @@ window.addEventListener("error", function (event) {
   var crc32Table = null;
   var transferToastTimer = null;
   var storageBannerDismissed = false;
+  var storageSyncError = "";
+  var storageSyncErrorDismissed = false;
   var storagePersistAttempted = false;
   var storagePersisted = null;
   var storageLowQuota = false;
@@ -250,6 +259,7 @@ window.addEventListener("error", function (event) {
   var swReloadFallbackTimer = null;
   var visualViewportBound = false;
   var runtimeInitialized = false;
+  var pendingFocusMuted = null;
   var optionalAudioWarmed = false;
   var savedAriaHidden = (typeof WeakMap === "function") ? new WeakMap() : null;
   var rotateMediaQuery = (typeof window.matchMedia === "function")
@@ -461,17 +471,42 @@ window.addEventListener("error", function (event) {
     }
   }, { passive: false });
 
+  function getPhysicalOrientation() {
+    var so = window.screen && window.screen.orientation;
+    if (so && typeof so.type === "string") {
+      if (so.type.indexOf("portrait") === 0) {
+        return "portrait";
+      }
+      if (so.type.indexOf("landscape") === 0) {
+        return "landscape";
+      }
+    }
+    if (typeof window.orientation === "number") {
+      if (window.orientation === 0 || window.orientation === 180) {
+        return "portrait";
+      }
+      if (window.orientation === 90 || window.orientation === -90) {
+        return "landscape";
+      }
+    }
+    return "";
+  }
+
   function isRotateOverlayActive() {
     if (!rotateOverlay || rotateOverlay.hidden || rotateOverlay.classList.contains("dismissed")) {
       return false;
     }
-    if (rotateMediaQuery) {
-      return Boolean(rotateMediaQuery.matches);
+    if (!rotateMediaQuery || !rotateMediaQuery.matches) {
+      return false;
     }
-    if (typeof window.getComputedStyle === "function") {
-      return window.getComputedStyle(rotateOverlay).display !== "none";
+    var physical = getPhysicalOrientation();
+    if (physical === "portrait") {
+      return false;
     }
-    return false;
+    if (physical === "" && isModalOpen()) {
+      return false;
+    }
+    return true;
   }
 
   function setManagedAriaHidden(el, hide) {
@@ -512,6 +547,9 @@ window.addEventListener("error", function (event) {
     var rotateActive = isRotateOverlayActive();
     var modalActive = isModalOpen();
     var transferVisible = Boolean(transferToast && !transferToast.hidden);
+    var transferInsideTopNotices = Boolean(
+      topNotices && transferToast && topNotices.contains(transferToast)
+    );
     setManagedAriaHidden(mainEl, rotateActive || modalActive);
     setManagedAriaHidden(dropOverlay, rotateActive || modalActive);
     setManagedAriaHidden(modalBackdrop, rotateActive);
@@ -519,7 +557,11 @@ window.addEventListener("error", function (event) {
     setManagedAriaHidden(swToast, rotateActive || modalActive);
     setManagedAriaHidden(audioToast, rotateActive || modalActive);
     setManagedAriaHidden(storageBanner, rotateActive || modalActive);
-    setManagedAriaHidden(topNotices, rotateActive || (modalActive && !transferVisible));
+    setManagedAriaHidden(topNotices, rotateActive ||
+      (modalActive && !(transferInsideTopNotices && transferVisible)));
+    if (!transferInsideTopNotices) {
+      setManagedAriaHidden(transferToast, rotateActive);
+    }
   }
 
   function restoreFocusAfterRotateOverlay(forceRestore) {
@@ -549,6 +591,9 @@ window.addEventListener("error", function (event) {
 
   function syncRotateOverlayState() {
     var active = isRotateOverlayActive();
+    if (rotateOverlay) {
+      rotateOverlay.classList.toggle("mc-rotate-active", active);
+    }
     if (active && !rotateOverlayActive) {
       rotateOverlayActive = true;
       var prev = document.activeElement;
@@ -576,6 +621,7 @@ window.addEventListener("error", function (event) {
     if (!rotateOverlay) {
       return;
     }
+    rotateOverlay.classList.remove("mc-rotate-active");
     rotateOverlay.classList.add("dismissed");
     rotateOverlay.hidden = true;
     try {
@@ -612,6 +658,10 @@ window.addEventListener("error", function (event) {
     }
     window.addEventListener("resize", syncRotateOverlayState);
     window.addEventListener("orientationchange", syncRotateOverlayState);
+    if (window.screen && window.screen.orientation &&
+        typeof window.screen.orientation.addEventListener === "function") {
+      window.screen.orientation.addEventListener("change", syncRotateOverlayState);
+    }
     document.addEventListener("keydown", function (event) {
       if (!isRotateOverlayActive()) {
         return;
@@ -682,10 +732,26 @@ window.addEventListener("error", function (event) {
     modalBackdrop.style.top = offsetTop + "px";
     modalBackdrop.style.height = height + "px";
     modalBackdrop.style.bottom = "auto";
+    var isZoomed = (typeof vv.scale === "number" && vv.scale > 1.01) ||
+      Math.abs(vv.offsetLeft) > 0.5;
+    if (isZoomed) {
+      var width = Math.max(120, Math.round(vv.width));
+      var offsetLeft = Math.max(0, Math.round(vv.offsetLeft));
+      modalBackdrop.style.left = offsetLeft + "px";
+      modalBackdrop.style.right = "auto";
+      modalBackdrop.style.width = width + "px";
+    } else {
+      modalBackdrop.style.left = "";
+      modalBackdrop.style.right = "";
+      modalBackdrop.style.width = "";
+    }
     modal.style.maxHeight = Math.max(80, height - padY) + "px";
   }
 
   function resetModalViewport() {
+    modalBackdrop.style.left = "";
+    modalBackdrop.style.right = "";
+    modalBackdrop.style.width = "";
     modalBackdrop.style.top = "";
     modalBackdrop.style.height = "";
     modalBackdrop.style.bottom = "";
@@ -838,7 +904,94 @@ window.addEventListener("error", function (event) {
     storageBannerDismissed = false;
   }
 
+  function formatSaveSyncError(err) {
+    var name = (err && typeof err === "object" && err.name) ? String(err.name) : "";
+    var rawMsg = (err && typeof err === "object" && err.message !== undefined)
+      ? String(err.message)
+      : String(err || "unknown error");
+    var isQuota = name === "QuotaExceededError" ||
+      /quota/i.test(name) ||
+      /quota/i.test(rawMsg);
+    if (isQuota) {
+      return "Save sync failed: browser storage is full. Export a backup in Settings before reloading.";
+    }
+    var detail = sanitizeDisplayText(rawMsg || name || "storage error", 80) || "storage error";
+    return "Save sync failed (" + detail + "). Export a backup in Settings before reloading.";
+  }
+
+  function reportSaveSyncError(err) {
+    var msg = formatSaveSyncError(err);
+    var alreadyShown = (storageSyncError === msg && !storageSyncErrorDismissed);
+    storageSyncError = msg;
+    storageSyncErrorDismissed = false;
+    updateStorageBanner();
+    syncBackgroundAriaHidden();
+    if (!alreadyShown) {
+      announceAria(msg, true);
+    }
+  }
+
+  function clearSaveSyncError() {
+    if (!storageSyncError && !storageSyncErrorDismissed) {
+      return;
+    }
+    storageSyncError = "";
+    storageSyncErrorDismissed = false;
+    updateStorageBanner();
+    syncBackgroundAriaHidden();
+  }
+
+  function installIdbfsSyncFailureObserver() {
+    if (typeof FS === "undefined" || typeof FS.syncfs !== "function" || FS.__mcSyncfsWrapped) {
+      return;
+    }
+    var origSyncfs = FS.syncfs;
+    FS.__mcSyncfsWrapped = true;
+    FS.syncfs = function (populate, callback) {
+      var cbIdx = -1;
+      if (typeof populate === "function") {
+        cbIdx = 0;
+      } else if (!populate && typeof callback === "function") {
+        cbIdx = 1;
+      }
+      if (cbIdx < 0) {
+        return origSyncfs.apply(this, arguments);
+      }
+      var args = Array.prototype.slice.call(arguments);
+      var origCallback = args[cbIdx];
+      args[cbIdx] = function (err) {
+        if (err) {
+          reportSaveSyncError(err);
+        } else {
+          clearSaveSyncError();
+        }
+        return origCallback.apply(this, arguments);
+      };
+      try {
+        return origSyncfs.apply(this, args);
+      } catch (err) {
+        reportSaveSyncError(err);
+        throw err;
+      }
+    };
+  }
+
   function updateStorageBanner() {
+    var textEl = document.getElementById("mc-storage-banner-text");
+    if (storageSyncError) {
+      if (storageSyncErrorDismissed) {
+        storageBanner.hidden = true;
+        storageBanner.classList.remove("error");
+        return;
+      }
+      if (textEl) {
+        textEl.textContent = storageSyncError;
+      }
+      storageBanner.classList.add("error");
+      storageBanner.hidden = false;
+      return;
+    }
+    storageBanner.classList.remove("error");
     var nonStandaloneWebKit = isNonStandaloneWebKit();
     var shouldWarn = (nonStandaloneWebKit && storagePersisted !== true) ||
       storagePersisted === false ||
@@ -847,7 +1000,6 @@ window.addEventListener("error", function (event) {
       storageBanner.hidden = true;
       return;
     }
-    var textEl = document.getElementById("mc-storage-banner-text");
     if (textEl) {
       if (storageLowQuota) {
         textEl.textContent = "Low browser storage space. Export a save backup from Settings to avoid losing progress.";
@@ -875,6 +1027,12 @@ window.addEventListener("error", function (event) {
   }
 
   storageDismiss.addEventListener("click", function () {
+    if (storageSyncError) {
+      storageSyncErrorDismissed = true;
+      updateStorageBanner();
+      focusCanvas();
+      return;
+    }
     storageBannerDismissed = true;
     storageBanner.hidden = true;
     try {
@@ -928,6 +1086,7 @@ window.addEventListener("error", function (event) {
   requestStoragePersistence();
   onRuntimeInitializedHooks.push(function () {
     runtimeInitialized = true;
+    installIdbfsSyncFailureObserver();
     updateStorageBanner();
     if (!storagePersisted) {
       storagePersistAttempted = false;
@@ -1093,13 +1252,16 @@ window.addEventListener("error", function (event) {
   }
 
   function flushIdbfsDefensively() {
-    if (!hasIdbfsSaveMount()) {
+    if (!runtimeInitialized || !hasIdbfsSaveMount()) {
       return Promise.resolve();
     }
     var syncState = ensureSharedIdbfsSyncState();
     if (syncState.inFlight) {
       syncState.pending = true;
       return awaitPendingIdbfsSync(IDBFS_SYNC_TIMEOUT_MS);
+    }
+    if (typeof FS.syncFSRequests === "number" && FS.syncFSRequests > 0) {
+      return Promise.resolve();
     }
     if (shellIdbfsFlush) {
       return shellIdbfsFlush;
@@ -1132,8 +1294,12 @@ window.addEventListener("error", function (event) {
             var msg = err ? String(err.message !== undefined ? err.message : err) : "";
             if (err) {
               console.error("Defensive IDBFS flush failed:", err);
+              reportSaveSyncError(err);
+            } else {
+              clearSaveSyncError();
             }
-            if (syncState.pending) {
+            if (syncState.pending &&
+                !(typeof FS.syncFSRequests === "number" && FS.syncFSRequests > 0)) {
               runSync();
               return;
             }
@@ -1141,6 +1307,7 @@ window.addEventListener("error", function (event) {
           });
         } catch (err) {
           console.error("Defensive IDBFS flush threw:", err);
+          reportSaveSyncError(err);
           finish(false, err ? String(err.message !== undefined ? err.message : err) : "IDBFS flush threw.");
         }
       }
@@ -1163,6 +1330,10 @@ window.addEventListener("error", function (event) {
       return;
     }
     reloadStarted = true;
+    if (!runtimeInitialized) {
+      window.location.reload();
+      return;
+    }
     awaitPendingIdbfsSync(IDBFS_SYNC_TIMEOUT_MS).then(function () {
       var syncState = globalThis.__labradorIdbfsSync;
       if (syncState && typeof syncState === "object" && syncState.inFlight) {
@@ -1175,7 +1346,6 @@ window.addEventListener("error", function (event) {
   }
 
   var trackedAudioContexts = (typeof WeakSet === "function") ? new WeakSet() : null;
-  var shellPausedContexts = (typeof WeakSet === "function") ? new WeakSet() : null;
   var observedResumePromises = (typeof WeakSet === "function") ? new WeakSet() : null;
   var audioRetryTimer = null;
 
@@ -1188,35 +1358,45 @@ window.addEventListener("error", function (event) {
     for (var i = 0; i < audioApi.devices.length; i += 1) {
       var dev = audioApi.devices[i];
       if (dev && !dev.closing && dev.context && dev.context.state !== "closed") {
-        list.push(dev);
+        list.push({ id: i, device: dev });
       }
     }
     return list;
   }
 
   function setFocusMuted(muted) {
+    var desired = Boolean(muted);
+    pendingFocusMuted = desired;
+    if (!runtimeInitialized) {
+      return;
+    }
     if (Module && typeof Module._manaclub_set_focus_muted === "function") {
       try {
-        Module._manaclub_set_focus_muted(muted ? 1 : 0);
+        Module._manaclub_set_focus_muted(desired ? 1 : 0);
       } catch (_err) {
         // Ignore bridge call errors during teardown.
       }
     }
   }
 
+  function syncInitialFocusMuted() {
+    var docHidden = document.visibilityState === "hidden";
+    var hasFocusFn = typeof document.hasFocus === "function";
+    var docBlurred = hasFocusFn && !document.hasFocus();
+    var desired = docHidden || docBlurred || (!hasFocusFn && pendingFocusMuted === true);
+    setFocusMuted(desired);
+  }
+
   function pauseAudioForLifecycle() {
     setFocusMuted(true);
-    var devices = getLiveAudioDevices();
-    for (var i = 0; i < devices.length; i += 1) {
-      var dev = devices[i];
+    var entries = getLiveAudioDevices();
+    for (var i = 0; i < entries.length; i += 1) {
+      var dev = entries[i].device;
       if (dev.suspended || dev.suspend_pending) {
         continue;
       }
       var ctx = dev.context;
       if (ctx && ctx.state === "running" && typeof ctx.suspend === "function") {
-        if (shellPausedContexts) {
-          shellPausedContexts.add(ctx);
-        }
         try {
           var res = ctx.suspend();
           if (res && typeof res.catch === "function") {
@@ -1236,10 +1416,10 @@ window.addEventListener("error", function (event) {
       audioToast.hidden = true;
       return;
     }
-    var devices = getLiveAudioDevices();
+    var entries = getLiveAudioDevices();
     var needsResume = false;
-    for (var i = 0; i < devices.length; i += 1) {
-      var dev = devices[i];
+    for (var i = 0; i < entries.length; i += 1) {
+      var dev = entries[i].device;
       var state = dev.context.state;
       if (state === "interrupted" || state === "suspended") {
         // Show the resume toast even while dev.suspended or dev.resume_pending
@@ -1281,9 +1461,9 @@ window.addEventListener("error", function (event) {
 
   function syncAudioMonitors() {
     hookAudioUnlockApi();
-    var devices = getLiveAudioDevices();
-    for (var i = 0; i < devices.length; i += 1) {
-      var ctx = devices[i].context;
+    var entries = getLiveAudioDevices();
+    for (var i = 0; i < entries.length; i += 1) {
+      var ctx = entries[i].device.context;
       if (ctx && typeof ctx.addEventListener === "function") {
         if (trackedAudioContexts) {
           if (!trackedAudioContexts.has(ctx)) {
@@ -1306,50 +1486,64 @@ window.addEventListener("error", function (event) {
     setFocusMuted(false);
     hookAudioUnlockApi();
     var audioApi = Module && Module.labradorAudio;
-    var devices = getLiveAudioDevices();
-    for (var i = 0; i < devices.length; i += 1) {
-      var dev = devices[i];
+    var entries = getLiveAudioDevices();
+    for (var i = 0; i < entries.length; i += 1) {
+      var devId = entries[i].id;
+      var dev = entries[i].device;
       var ctx = dev.context;
       var state = ctx.state;
-      if (state === "interrupted" || state === "suspended") {
-        if (shellPausedContexts) {
-          shellPausedContexts.delete(ctx);
-        }
-        // Invoke ctx.resume() directly inside the user gesture when dev.suspended
-        // or dev.resume_pending would otherwise cause Labrador's unlock() to short-circuit.
-        var useDirectResume = Boolean(
-          dev.suspended ||
-          dev.resume_pending ||
-          !audioApi ||
-          typeof audioApi.unlock !== "function"
-        );
-        if (useDirectResume) {
-          if (typeof ctx.resume === "function") {
+      if (dev.suspended || state === "interrupted" || state === "suspended") {
+        var hadResumePending = Boolean(dev.resume_pending);
+        var clearedSuspended = false;
+        if (dev.suspended) {
+          if (audioApi && typeof audioApi.resume_device === "function") {
             try {
-              var res = ctx.resume();
-              if (res && typeof res.then === "function") {
-                res.then(updateAudioToast, function (err) {
-                  console.warn("Audio resume failed:", err);
-                  updateAudioToast();
-                });
-              }
+              audioApi.resume_device(devId);
+              clearedSuspended = true;
             } catch (err) {
-              console.warn("Audio resume failed:", err);
+              console.warn("Audio resume_device failed:", err);
+              dev.suspended = false;
             }
+          } else {
+            dev.suspended = false;
           }
-        } else {
-          try {
-            audioApi.unlock(dev);
-          } catch (err) {
-            console.warn("Audio resume failed:", err);
+        }
+        if (state === "interrupted" || state === "suspended") {
+          // Invoke ctx.resume() directly inside the user gesture when a stalled
+          // resume_pending would cause Labrador's resume_context()/unlock() to
+          // short-circuit, or when resume_device/unlock are unavailable.
+          var useDirectResume = Boolean(
+            hadResumePending ||
+            (!clearedSuspended && (!audioApi || typeof audioApi.unlock !== "function"))
+          );
+          if (useDirectResume) {
             if (typeof ctx.resume === "function") {
               try {
-                var fallbackRes = ctx.resume();
-                if (fallbackRes && typeof fallbackRes.then === "function") {
-                  fallbackRes.then(updateAudioToast, updateAudioToast);
+                var res = ctx.resume();
+                if (res && typeof res.then === "function") {
+                  res.then(updateAudioToast, function (err) {
+                    console.warn("Audio resume failed:", err);
+                    updateAudioToast();
+                  });
                 }
-              } catch (_fallbackErr) {
-                // Ignore fallback resume failures.
+              } catch (err) {
+                console.warn("Audio resume failed:", err);
+              }
+            }
+          } else if (!clearedSuspended) {
+            try {
+              audioApi.unlock(dev);
+            } catch (err) {
+              console.warn("Audio resume failed:", err);
+              if (typeof ctx.resume === "function") {
+                try {
+                  var fallbackRes = ctx.resume();
+                  if (fallbackRes && typeof fallbackRes.then === "function") {
+                    fallbackRes.then(updateAudioToast, updateAudioToast);
+                  }
+                } catch (_fallbackErr) {
+                  // Ignore fallback resume failures.
+                }
               }
             }
           }
@@ -1417,7 +1611,10 @@ window.addEventListener("error", function (event) {
     }
     syncAudioMonitors();
   });
-  onRuntimeInitializedHooks.push(syncAudioMonitors);
+  onRuntimeInitializedHooks.push(function () {
+    syncInitialFocusMuted();
+    syncAudioMonitors();
+  });
 
   function closeTextModal() {
     modalSessionId += 1;
@@ -1430,7 +1627,7 @@ window.addEventListener("error", function (event) {
     modalHint.textContent = "";
     modalTextarea.removeAttribute("aria-describedby");
     modalTextarea.readOnly = false;
-    syncBackgroundAriaHidden();
+    syncRotateOverlayState();
     if (isRotateOverlayActive()) {
       if (rotateDismiss && typeof rotateDismiss.focus === "function") {
         rotateDismiss.focus();
@@ -1470,7 +1667,7 @@ window.addEventListener("error", function (event) {
     modalSubmit.textContent = opts.submitLabel ? String(opts.submitLabel) : (readOnly ? "Select All" : "Import");
     modalSubmit.hidden = !readOnly && !activeModalSubmit;
     modalBackdrop.hidden = false;
-    syncBackgroundAriaHidden();
+    syncRotateOverlayState();
     bindVisualViewport();
     syncModalViewport();
 

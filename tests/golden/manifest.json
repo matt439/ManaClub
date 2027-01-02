@@ -20,40 +20,48 @@
             "file": "duel_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "e7a0a15f72e98a8bd393d6f14efa466984d7a08a715d9b25f27fbab16698643f",
-            "unique_colors": 2310
+            "sha256": "9cda0770918564da5c9d31de425323ea46b7a024d6a9705fe83a7c95108ce35b",
+            "unique_colors": 2315
         },
         {
             "name": "duel_288x640",
             "file": "duel_288x640.png",
             "width": 288,
             "height": 640,
-            "sha256": "261c12a6923b5aedc1f952a813027cf95b14cc7538619ab02a0292ef7d67c765",
-            "unique_colors": 2306
+            "sha256": "27771bf674ffa9c75294d297001364b613c6ad8ba4067ee78f7b14b0d4b46774",
+            "unique_colors": 2311
         },
         {
             "name": "duel_colorblind_288x512",
             "file": "duel_colorblind_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "0cf3d0f05d86be63d3c565468f50da100b5a1452d5acc620abb97a063a69a12e",
-            "unique_colors": 2353
+            "sha256": "205cb9360845a77abb16068ef2c6044bfc22b5bb2bc2ba0243176cc1aae2d55a",
+            "unique_colors": 2276
         },
         {
             "name": "duel_lcd_288x512",
             "file": "duel_lcd_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "a5418acb0a350d808912e0bbe9d43e93af8b5a1f5cc81db3aa4346159d65fb69",
-            "unique_colors": 4801
+            "sha256": "e290ebb5635551194c9ee40216e1038dee132822c2f111b77b23c9c56e1eba85",
+            "unique_colors": 4789
+        },
+        {
+            "name": "duel_lcd_576x1024",
+            "file": "duel_lcd_576x1024.png",
+            "width": 576,
+            "height": 1024,
+            "sha256": "daaefcebe603d8d4c25db26aef68a26ee5fa46124546e74419b5edec94b3405e",
+            "unique_colors": 10602
         },
         {
             "name": "duel_crt_288x512",
             "file": "duel_crt_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "4966001b424bf42a1d1fe152b662a80597000abf6b24952ed214035355258ed0",
-            "unique_colors": 38703
+            "sha256": "e3155e375d591f07efc88ff06dec219a0d9ca155613ae5dfd44ad1a3622acd86",
+            "unique_colors": 38493
         }
     ]
 }

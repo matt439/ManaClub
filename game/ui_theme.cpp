@@ -18,6 +18,13 @@ namespace manaclub::game
 		constexpr float drag_move_threshold = 12.0f;
 		constexpr float long_press_threshold = 0.35f;
 
+		// Reuse the otherwise-unused touch_id_ slot while !from_touch_ so mouse
+		// sub-frame click delivery does not require changing PointerTracker's layout.
+		constexpr std::uint32_t mouse_gesture_none = 0u;
+		constexpr std::uint32_t mouse_gesture_pending_release = 1u;
+		constexpr std::uint32_t mouse_gesture_pending_press = 2u;
+		constexpr std::uint32_t mouse_gesture_pending_press_and_release = 3u;
+
 		labrador::Colour parse_required_hex(
 			const std::string& hex,
 			const char* field_name)
@@ -1521,7 +1528,7 @@ namespace manaclub::game
 		snap.right_pressed = mouse.pressed(labrador::MouseButton::right);
 		snap.wheel_delta = mouse.wheel();
 
-		auto finish_release = [&]() noexcept
+		auto finish_release = [&](const labrador::Vector2F& prev_pos) noexcept
 		{
 			const float dx = this->last_pos_.x - this->press_pos_.x;
 			const float dy = this->last_pos_.y - this->press_pos_.y;
@@ -1530,6 +1537,9 @@ namespace manaclub::game
 			snap.released = true;
 			snap.pos = this->last_pos_;
 			snap.press_pos = this->press_pos_;
+			snap.drag_step = labrador::Vector2F(
+				this->last_pos_.x - prev_pos.x,
+				this->last_pos_.y - prev_pos.y);
 			if (this->dragging_)
 			{
 				snap.drag_released = true;
@@ -1544,11 +1554,11 @@ namespace manaclub::game
 			}
 			this->active_ = false;
 			this->from_touch_ = false;
-			this->touch_id_ = 0;
+			this->touch_id_ = mouse_gesture_none;
 			this->dragging_ = false;
 		};
 
-		auto advance_hold = [&]() noexcept
+		auto advance_hold = [&](const labrador::Vector2F& prev_pos) noexcept
 		{
 			this->held_time_ += dt;
 			const float dx = this->last_pos_.x - this->press_pos_.x;
@@ -1559,6 +1569,9 @@ namespace manaclub::game
 			snap.held = true;
 			snap.pos = this->last_pos_;
 			snap.press_pos = this->press_pos_;
+			snap.drag_step = labrador::Vector2F(
+				this->last_pos_.x - prev_pos.x,
+				this->last_pos_.y - prev_pos.y);
 			if (!this->dragging_ && !this->long_press_fired_ && exceeded_drag)
 			{
 				this->dragging_ = true;
@@ -1576,16 +1589,29 @@ namespace manaclub::game
 			}
 		};
 
+		auto arm_mouse_press = [&](const labrador::Vector2F& world, std::uint32_t gesture_state) noexcept
+		{
+			this->active_ = true;
+			this->from_touch_ = false;
+			this->touch_id_ = gesture_state;
+			this->held_time_ = 0.0f;
+			this->long_press_fired_ = false;
+			this->dragging_ = false;
+			this->press_pos_ = world;
+			this->last_pos_ = world;
+		};
+
 		if (this->active_ && this->from_touch_)
 		{
 			if (touch.released(this->touch_id_))
 			{
+				const labrador::Vector2F prev_pos = this->last_pos_;
 				const auto* prev = touch.previous_state().find(this->touch_id_);
 				if (prev != nullptr)
 				{
 					this->last_pos_ = screen_to_world(prev->position, camera, viewport);
 				}
-				finish_release();
+				finish_release(prev_pos);
 				return snap;
 			}
 			const auto* pt = touch.state().find(this->touch_id_);
@@ -1594,32 +1620,104 @@ namespace manaclub::game
 				// Cancelled touch.
 				this->active_ = false;
 				this->from_touch_ = false;
-				this->touch_id_ = 0;
+				this->touch_id_ = mouse_gesture_none;
 				this->dragging_ = false;
 				return snap;
 			}
+			const labrador::Vector2F prev_pos = this->last_pos_;
 			this->last_pos_ = screen_to_world(pt->position, camera, viewport);
-			advance_hold();
+			advance_hold(prev_pos);
 			return snap;
 		}
 
 		if (this->active_ && !this->from_touch_)
 		{
-			if (mouse.released(labrador::MouseButton::left))
+			if (this->touch_id_ == mouse_gesture_pending_press_and_release)
 			{
-				this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
-				finish_release();
+				this->touch_id_ = mouse_gesture_pending_release;
+				snap.pressed = true;
+				snap.held = true;
+				snap.pos = this->press_pos_;
+				snap.press_pos = this->press_pos_;
 				return snap;
 			}
-			if (!mouse.held(labrador::MouseButton::left))
+			else if (this->touch_id_ == mouse_gesture_pending_press)
+			{
+				if (mouse.released(labrador::MouseButton::left))
+				{
+					this->touch_id_ = mouse_gesture_pending_release;
+				}
+				else if (!mouse.held(labrador::MouseButton::left))
+				{
+					this->active_ = false;
+					this->touch_id_ = mouse_gesture_none;
+					this->dragging_ = false;
+				}
+				else
+				{
+					this->touch_id_ = mouse_gesture_none;
+				}
+
+				if (this->active_)
+				{
+					snap.pressed = true;
+					snap.held = true;
+					snap.pos = this->press_pos_;
+					snap.press_pos = this->press_pos_;
+					return snap;
+				}
+			}
+			else if (this->touch_id_ == mouse_gesture_pending_release)
+			{
+				// Complete the sub-frame down+up click at its press-frame position
+				// so post-release cursor motion cannot move or cancel the tap.
+				const labrador::Vector2F prev_pos = this->last_pos_;
+				finish_release(prev_pos);
+				if (mouse.pressed(labrador::MouseButton::left))
+				{
+					arm_mouse_press(
+						screen_to_world(mouse.position(), camera, viewport),
+						mouse.held(labrador::MouseButton::left)
+							? mouse_gesture_pending_press
+							: mouse_gesture_pending_press_and_release);
+				}
+				return snap;
+			}
+			else if (mouse.released(labrador::MouseButton::left))
+			{
+				const labrador::Vector2F prev_pos = this->last_pos_;
+				const labrador::Vector2F world = screen_to_world(mouse.position(), camera, viewport);
+				if (mouse.pressed(labrador::MouseButton::left))
+				{
+					// Same-frame up+down (or up+down+up): finish the outgoing release at
+					// its last held position and defer the new press edge by one frame so
+					// callers never observe released and pressed together.
+					finish_release(prev_pos);
+					arm_mouse_press(
+						world,
+						mouse.held(labrador::MouseButton::left)
+							? mouse_gesture_pending_press
+							: mouse_gesture_pending_press_and_release);
+					return snap;
+				}
+				this->last_pos_ = world;
+				finish_release(prev_pos);
+				return snap;
+			}
+			else if (!mouse.held(labrador::MouseButton::left))
 			{
 				this->active_ = false;
+				this->touch_id_ = mouse_gesture_none;
 				this->dragging_ = false;
 				return snap;
 			}
-			this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
-			advance_hold();
-			return snap;
+			else
+			{
+				const labrador::Vector2F prev_pos = this->last_pos_;
+				this->last_pos_ = screen_to_world(mouse.position(), camera, viewport);
+				advance_hold(prev_pos);
+				return snap;
+			}
 		}
 
 		// Not active: check for new touch press first, then mouse press.
@@ -1647,14 +1745,12 @@ namespace manaclub::game
 		if (mouse.pressed(labrador::MouseButton::left))
 		{
 			const labrador::Vector2F world = screen_to_world(mouse.position(), camera, viewport);
-			this->active_ = true;
-			this->from_touch_ = false;
-			this->touch_id_ = 0;
-			this->held_time_ = 0.0f;
-			this->long_press_fired_ = false;
-			this->dragging_ = false;
-			this->press_pos_ = world;
-			this->last_pos_ = world;
+			const bool sub_frame_click =
+				mouse.released(labrador::MouseButton::left) &&
+				!mouse.held(labrador::MouseButton::left);
+			arm_mouse_press(
+				world,
+				sub_frame_click ? mouse_gesture_pending_release : mouse_gesture_none);
 			snap.pressed = true;
 			snap.held = true;
 			snap.pos = world;

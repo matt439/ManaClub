@@ -24,6 +24,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -53,6 +54,16 @@ EM_JS(void, manaclub_fetch_lazy_bgm, (const char* url_c, const char* memfs_path_
 			if (!resp || !resp.ok) {
 				throw new Error("HTTP " + (resp ? resp.status : 0));
 			}
+			const contentType = (resp.headers && typeof resp.headers.get === "function")
+				? String(resp.headers.get("content-type") || "").toLowerCase()
+				: "";
+			if (contentType.indexOf("text/") !== -1 ||
+				contentType.indexOf("application/xhtml") !== -1 ||
+				contentType.indexOf("application/xml") !== -1 ||
+				contentType.indexOf("application/json") !== -1 ||
+				contentType.indexOf("image/") !== -1) {
+				throw new Error("Unexpected non-audio content-type: " + contentType);
+			}
 			return resp.arrayBuffer();
 		})
 		.then((buf) => {
@@ -60,6 +71,11 @@ EM_JS(void, manaclub_fetch_lazy_bgm, (const char* url_c, const char* memfs_path_
 				return;
 			}
 			const bytes = new Uint8Array(buf);
+			if (bytes.length < 4 ||
+				bytes[0] !== 0x4f || bytes[1] !== 0x67 ||
+				bytes[2] !== 0x67 || bytes[3] !== 0x53) {
+				throw new Error("Invalid Ogg capture header");
+			}
 			const slash = memfsPath.lastIndexOf("/");
 			if (slash > 0) {
 				const dir = memfsPath.slice(0, slash);
@@ -405,11 +421,23 @@ namespace manaclub::game
 			constexpr std::array<std::string_view, 5> frame_keys = {
 				"name", "position", "size", "origin", "rotated"
 			};
+			constexpr std::array<std::string_view, 2> size_keys = { "w", "h" };
 			for (std::size_t i = 0; i < frames.size(); ++i)
 			{
 				const labrador::JsonValue frame = frames.at(i);
 				frame.reject_unknown_keys(frame_keys);
 				const std::string name = frame.identifier("name");
+				const labrador::JsonValue size = frame.object("size");
+				size.reject_unknown_keys(size_keys);
+				const std::int64_t width = size.integer("w");
+				const std::int64_t height = size.integer("h");
+				if (width <= 0 || height <= 0)
+				{
+					throw std::runtime_error(
+						"Invalid sprite frame '" + name + "' in '" + json_path +
+						"': field 'size' must have positive dimensions (got " +
+						std::to_string(width) + "x" + std::to_string(height) + ").");
+				}
 				if (!name.empty())
 				{
 					names.push_back(name);
@@ -745,7 +773,8 @@ namespace manaclub::game
 
 	bool PackAssets::poll_lazy_audio(
 		labrador::Application& app,
-		BgmTrack desired_track)
+		BgmTrack desired_track,
+		std::string_view desired_override_stem)
 	{
 #if defined(__EMSCRIPTEN__)
 		const auto stem_for_track = [this](BgmTrack track) -> const std::string&
@@ -771,24 +800,39 @@ namespace manaclub::game
 				!this->failed_lazy_stems_.contains(stem);
 		};
 
-		if (this->allow_lazy_http_fetch_ && desired_track != BgmTrack::none)
+		if (this->allow_lazy_http_fetch_ &&
+			(desired_track != BgmTrack::none || !desired_override_stem.empty()))
 		{
-			const std::string& primary = stem_for_track(desired_track);
-			const bool is_duel_fallback_track =
-				desired_track == BgmTrack::boss ||
-				desired_track == BgmTrack::cup ||
-				desired_track == BgmTrack::puzzle;
 			std::string_view wanted;
-			if (can_fetch_stem(primary))
+			const std::string override_str(desired_override_stem);
+			const bool has_override = !override_str.empty();
+			const bool override_inflight =
+				has_override && this->inflight_lazy_stems_.contains(override_str);
+			const bool override_loaded =
+				has_override && this->music_by_stem_.find(override_str).valid();
+			if (can_fetch_stem(override_str))
 			{
-				wanted = primary;
+				wanted = override_str;
 			}
-			else if (is_duel_fallback_track &&
-				!this->inflight_lazy_stems_.contains(primary) &&
-				!this->music_by_stem_.find(primary).valid() &&
-				can_fetch_stem(this->duel_bgm_stem_))
+			else if (!override_inflight && !override_loaded &&
+				desired_track != BgmTrack::none)
 			{
-				wanted = this->duel_bgm_stem_;
+				const std::string& primary = stem_for_track(desired_track);
+				const bool is_duel_fallback_track =
+					desired_track == BgmTrack::boss ||
+					desired_track == BgmTrack::cup ||
+					desired_track == BgmTrack::puzzle;
+				if (can_fetch_stem(primary))
+				{
+					wanted = primary;
+				}
+				else if (is_duel_fallback_track &&
+					!this->inflight_lazy_stems_.contains(primary) &&
+					!this->music_by_stem_.find(primary).valid() &&
+					can_fetch_stem(this->duel_bgm_stem_))
+				{
+					wanted = this->duel_bgm_stem_;
+				}
 			}
 			if (!wanted.empty())
 			{
@@ -830,9 +874,20 @@ namespace manaclub::game
 				this->failed_lazy_stems_.insert(stem);
 				continue;
 			}
+			const std::string ogg_path = join_path(this->audio_dir_, stem + ".ogg");
+			const auto remove_corrupt_ogg = [&ogg_path]() noexcept
+			{
+				try
+				{
+					std::error_code rm_ec;
+					std::filesystem::remove(labrador::path_from_utf8(ogg_path), rm_ec);
+				}
+				catch (...)
+				{
+				}
+			};
 			try
 			{
-				const std::string ogg_path = join_path(this->audio_dir_, stem + ".ogg");
 				const std::string reg_name =
 					make_slot_name(this->instance_id_, this->active_slot_parity_, stem);
 				const labrador::AudioResources::MusicHandle handle = load_music_direct(
@@ -844,11 +899,13 @@ namespace manaclub::game
 				}
 				else
 				{
+					remove_corrupt_ogg();
 					this->failed_lazy_stems_.insert(stem);
 				}
 			}
 			catch (...)
 			{
+				remove_corrupt_ogg();
 				this->failed_lazy_stems_.insert(stem);
 			}
 		}
@@ -856,6 +913,7 @@ namespace manaclub::game
 #else
 		static_cast<void>(app);
 		static_cast<void>(desired_track);
+		static_cast<void>(desired_override_stem);
 		return false;
 #endif
 	}
@@ -1016,7 +1074,20 @@ namespace manaclub::game
 			queued_music.insert(stem);
 		};
 
-		maybe_add_music(pack.audio.club_bgm, false);
+		const auto is_stripped_lazy_bgm_stem = [](std::string_view stem) noexcept -> bool
+		{
+			return stem == "duel_bgm" ||
+				stem == "boss_bgm" ||
+				stem == "cup_bgm" ||
+				stem == "puzzle_bgm" ||
+				stem == "victory_bgm";
+		};
+		const auto allow_lazy_for_override = [&](const std::string& stem) noexcept -> bool
+		{
+			return next_allow_lazy_http_fetch && is_stripped_lazy_bgm_stem(stem);
+		};
+
+		maybe_add_music(pack.audio.club_bgm, allow_lazy_for_override(pack.audio.club_bgm));
 		maybe_add_music(pack.audio.duel_bgm, next_allow_lazy_http_fetch);
 		maybe_add_music(pack.audio.boss_bgm, next_allow_lazy_http_fetch);
 		maybe_add_music(pack.audio.cup_bgm, next_allow_lazy_http_fetch);
@@ -1025,23 +1096,25 @@ namespace manaclub::game
 
 		for (const world::ClubDef& club : pack.clubs)
 		{
-			maybe_add_music(club.room_bgm, false);
-			maybe_add_music(club.duel_bgm, false);
+			maybe_add_music(club.room_bgm, allow_lazy_for_override(club.room_bgm));
+			maybe_add_music(club.duel_bgm, allow_lazy_for_override(club.duel_bgm));
 			for (const world::NpcDef& npc : club.npcs)
 			{
-				maybe_add_music(npc.duel_bgm, false);
+				maybe_add_music(npc.duel_bgm, allow_lazy_for_override(npc.duel_bgm));
 			}
 		}
 		for (const world::RivalArcDef& arc : pack.rival_arcs)
 		{
 			for (const world::RivalStageDef& stage : arc.stages)
 			{
-				maybe_add_music(stage.duel_bgm, false);
+				maybe_add_music(stage.duel_bgm, allow_lazy_for_override(stage.duel_bgm));
 			}
 		}
 		if (pack.has_tutorial)
 		{
-			maybe_add_music(pack.tutorial.tutor_npc.duel_bgm, false);
+			maybe_add_music(
+				pack.tutorial.tutor_npc.duel_bgm,
+				allow_lazy_for_override(pack.tutorial.tutor_npc.duel_bgm));
 		}
 
 		labrador::Renderer* renderer = app.renderer();
@@ -1615,6 +1688,78 @@ namespace manaclub::game
 		const world::RivalStageDef& stage) const noexcept
 	{
 		return this->music_by_stem_.find(stage.duel_bgm);
+	}
+
+	bool PackAssets::is_lazy_music_pending(std::string_view stem) const noexcept
+	{
+		if (!this->allow_lazy_http_fetch_ || stem.empty())
+		{
+			return false;
+		}
+		for (const std::string& pending : this->pending_lazy_stems_)
+		{
+			if (pending == stem)
+			{
+				return true;
+			}
+		}
+		for (const std::string& inflight : this->inflight_lazy_stems_)
+		{
+			if (inflight == stem)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	std::string_view PackAssets::club_room_bgm_stem(
+		const world::ClubDef& club) const noexcept
+	{
+		if (!club.room_bgm.empty() &&
+			(this->music_by_stem_.find(club.room_bgm).valid() ||
+				this->is_lazy_music_pending(club.room_bgm)))
+		{
+			return club.room_bgm;
+		}
+		return {};
+	}
+
+	std::string_view PackAssets::club_duel_bgm_stem(
+		const world::ClubDef& club) const noexcept
+	{
+		if (!club.duel_bgm.empty() &&
+			(this->music_by_stem_.find(club.duel_bgm).valid() ||
+				this->is_lazy_music_pending(club.duel_bgm)))
+		{
+			return club.duel_bgm;
+		}
+		return {};
+	}
+
+	std::string_view PackAssets::npc_duel_bgm_stem(
+		const world::ClubDef& club,
+		const world::NpcDef& npc) const noexcept
+	{
+		if (!npc.duel_bgm.empty() &&
+			(this->music_by_stem_.find(npc.duel_bgm).valid() ||
+				this->is_lazy_music_pending(npc.duel_bgm)))
+		{
+			return npc.duel_bgm;
+		}
+		return this->club_duel_bgm_stem(club);
+	}
+
+	std::string_view PackAssets::rival_stage_duel_bgm_stem(
+		const world::RivalStageDef& stage) const noexcept
+	{
+		if (!stage.duel_bgm.empty() &&
+			(this->music_by_stem_.find(stage.duel_bgm).valid() ||
+				this->is_lazy_music_pending(stage.duel_bgm)))
+		{
+			return stage.duel_bgm;
+		}
+		return {};
 	}
 
 	bool PackAssets::has_card_art(std::string_view art_key) const noexcept

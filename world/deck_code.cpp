@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 namespace manaclub::world
@@ -789,6 +790,7 @@ namespace manaclub::world
 		summary.sideboard.reserve(decoded.sideboard.size());
 
 		std::map<std::string, int> used_non_basic;
+		std::set<std::string_view> missing_card_ids;
 
 		const auto clamp_section = [&](
 			const std::vector<DeckEntry>& source,
@@ -837,7 +839,10 @@ namespace manaclub::world
 				}
 				if (allowed == 0)
 				{
-					++summary.missing_cards;
+					if (owned == 0 && missing_card_ids.insert(entry.card_id).second)
+					{
+						++summary.missing_cards;
+					}
 					continue;
 				}
 

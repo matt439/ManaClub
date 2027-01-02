@@ -2,9 +2,11 @@
 #include "game/resume_io.h"
 #include "world/modifiers.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -95,6 +97,30 @@ namespace manaclub::game::codec
 		void read_resume_kind(const labrador::JsonValue& n, const char* k, DuelResumeKind& out, int)
 		{
 			out = parse_enum_field(n, k, parse_duel_resume_kind);
+		}
+
+		bool is_valid_limited_format(world::LimitedFormat fmt) noexcept
+		{
+			switch (fmt)
+			{
+			case world::LimitedFormat::sealed:
+			case world::LimitedFormat::draft:
+				return true;
+			}
+			return false;
+		}
+
+		bool is_valid_limited_stage(world::LimitedStage st) noexcept
+		{
+			switch (st)
+			{
+			case world::LimitedStage::drafting:
+			case world::LimitedStage::deck_building:
+			case world::LimitedStage::gauntlet:
+			case world::LimitedStage::finished:
+				return true;
+			}
+			return false;
 		}
 
 		void write_limited_format(labrador::JsonWriter& w, std::string_view k, const world::LimitedFormat& fmt)
@@ -375,7 +401,9 @@ namespace manaclub::game::codec
 				Field<DuelResumeContext, &DuelResumeContext::round_index, 2>{ "round_index" },
 				Field<DuelResumeContext, &DuelResumeContext::player_deck_name, 2>{ "player_deck_name" },
 				Field<DuelResumeContext, &DuelResumeContext::player_deck_cards, 2>{ "player_deck_cards" },
-				Field<DuelResumeContext, &DuelResumeContext::opp_deck_cards, 2>{ "opp_deck_cards" });
+				Field<DuelResumeContext, &DuelResumeContext::opp_deck_cards, 2>{ "opp_deck_cards" },
+				Field<DuelResumeContext, &DuelResumeContext::is_title_defense, 4>{
+					"is_title_defense", FieldPresence::optional_omit_default });
 		};
 
 		struct LimitedMatchupSchema
@@ -713,6 +741,11 @@ namespace manaclub::game::codec
 			throw std::runtime_error(
 				"Resume snapshot field 'duel_context.ai_tier' has invalid value.");
 		}
+		if (ctx.is_title_defense && ctx.kind != DuelResumeKind::campaign)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'duel_context.is_title_defense' can only be true when 'kind' is 'campaign'.");
+		}
 		if (ctx.npc.master_ai_tier.has_value() &&
 			!is_valid_ai_difficulty(*ctx.npc.master_ai_tier))
 		{
@@ -790,6 +823,29 @@ namespace manaclub::game::codec
 		const world::LimitedRunState& run,
 		const world::PackData& pack)
 	{
+		if (!is_valid_limited_format(run.format))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'limited_run.format' has invalid value.");
+		}
+		if (!is_valid_limited_stage(run.stage))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'limited_run.stage' has invalid value.");
+		}
+		if (run.format == world::LimitedFormat::sealed &&
+			run.stage == world::LimitedStage::drafting)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'limited_run' cannot have stage 'drafting' for sealed format.");
+		}
+		if (run.finished != (run.stage == world::LimitedStage::finished))
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'limited_run.finished' does not match stage '" +
+				std::string(world::to_string(run.stage)) + "'.");
+		}
+
 		const world::LimitedCubeDef* active_cube = nullptr;
 		if (!run.cube_id.empty())
 		{
@@ -828,8 +884,32 @@ namespace manaclub::game::codec
 		}
 		for (std::size_t r = 0; r < run.rounds.size(); ++r)
 		{
-			validate_card_list(
-				pack, run.rounds[r].deck, "limited_run.rounds[" + std::to_string(r) + "].deck");
+			const world::LimitedMatchup& round = run.rounds[r];
+			const std::string prefix = "limited_run.rounds[" + std::to_string(r) + "]";
+			if (round.round_index != static_cast<int>(r))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".round_index' is " +
+					std::to_string(round.round_index) + " (expected " +
+					std::to_string(r) + ").");
+			}
+			if (round.reward_currency < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".reward_currency' must be >= 0 (got " +
+					std::to_string(round.reward_currency) + ").");
+			}
+			if (!is_valid_ai_difficulty(round.ai_tier))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".ai_tier' has invalid value.");
+			}
+			if (run.stage == world::LimitedStage::gauntlet && round.deck.empty())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".deck' must not be empty during gauntlet.");
+			}
+			validate_card_list(pack, round.deck, prefix + ".deck");
 		}
 		if (run.wins < 0 || run.losses < 0 ||
 			static_cast<std::size_t>(run.wins) > run.rounds.size() ||
@@ -1070,6 +1150,11 @@ namespace manaclub::game::codec
 				throw std::runtime_error(
 					"Resume snapshot field 'tournament.entrants[0].is_player' must be true for swiss_4 format.");
 			}
+			if (bracket.bracket_matches.empty())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.bracket_matches' must not be empty for swiss_4 format.");
+			}
 		}
 		for (std::size_t r = 0; r < bracket.rounds.size(); ++r)
 		{
@@ -1117,6 +1202,13 @@ namespace manaclub::game::codec
 					"Resume snapshot field '" + prefix + ".seat' is " +
 					std::to_string(ent.seat) + " (expected " + std::to_string(i) + ").");
 			}
+			if ((is_knockout_format || bracket.format == world::TournamentFormat::swiss_4) &&
+				i > 0 && ent.is_player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".is_player' must be false for non-player seats.");
+			}
 			if (!is_valid_ai_difficulty(ent.ai_tier))
 			{
 				throw std::runtime_error(
@@ -1127,6 +1219,32 @@ namespace manaclub::game::codec
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + "' has negative match record counter.");
+			}
+			const std::int64_t played =
+				static_cast<std::int64_t>(ent.match_wins) +
+				static_cast<std::int64_t>(ent.match_draws) +
+				static_cast<std::int64_t>(ent.match_losses);
+			if (played > static_cast<std::int64_t>(k_max_rounds))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + "' has total matches played " +
+					std::to_string(played) + " exceeding limit of " +
+					std::to_string(k_max_rounds) + ".");
+			}
+			if (static_cast<std::int64_t>(ent.match_points) > played * std::int64_t{ 3 })
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".match_points' (" +
+					std::to_string(ent.match_points) + ") exceeds maximum possible (" +
+					std::to_string(played * std::int64_t{ 3 }) + ") for " +
+					std::to_string(played) + " matches played.");
+			}
+			if (ent.opponent_seats.size() > k_max_rounds)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".opponent_seats' count " +
+					std::to_string(ent.opponent_seats.size()) + " exceeds limit of " +
+					std::to_string(k_max_rounds) + ".");
 			}
 			if (!std::isfinite(ent.omw_pct) || ent.omw_pct < 0.0 || ent.omw_pct > 1.0 + 1e-6)
 			{
@@ -1212,6 +1330,69 @@ namespace manaclub::game::codec
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + ".winner_seat' is out of range.");
+			}
+			const bool involves_player = (node.seat_a == 0 || node.seat_b == 0);
+			if (node.is_player_match != involves_player)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".is_player_match' does not match whether seat 0 is in the match.");
+			}
+		}
+		if (bracket.format == world::TournamentFormat::swiss_4)
+		{
+			const int last_required_round = std::min(bracket.current_round, bracket.total_rounds - 1);
+			for (int r = 0; r <= last_required_round; ++r)
+			{
+				bool has_round_pairing = false;
+				bool has_player_match = false;
+				for (const world::BracketMatchNode& node : bracket.bracket_matches)
+				{
+					if (node.round_index == r)
+					{
+						has_round_pairing = true;
+						if (node.is_player_match)
+						{
+							has_player_match = true;
+						}
+					}
+				}
+				if (!has_round_pairing)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'tournament.bracket_matches' is missing pairings for swiss_4 round " +
+						std::to_string(r) + ".");
+				}
+				if (!bracket.finished && r == bracket.current_round && !has_player_match)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field 'tournament.bracket_matches' is missing a player match for active swiss_4 round " +
+						std::to_string(r) + ".");
+				}
+			}
+		}
+		if (is_knockout_format && !bracket.finished)
+		{
+			bool found_active_player_match = false;
+			for (const world::BracketMatchNode& node : bracket.bracket_matches)
+			{
+				if (node.round_index == bracket.current_round && node.is_player_match)
+				{
+					found_active_player_match = true;
+					if (node.seat_a < 0 || node.seat_b < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field 'tournament.bracket_matches[" +
+							std::to_string(node.match_index) +
+							"]' must have non-negative seat_a and seat_b for active knockout round.");
+					}
+				}
+			}
+			if (!found_active_player_match)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'tournament.bracket_matches' is missing a player match for active knockout round " +
+					std::to_string(bracket.current_round) + ".");
 			}
 		}
 		if (duel_context.has_value() &&

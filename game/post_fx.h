@@ -32,6 +32,11 @@ namespace manaclub::game
 
 		world::DisplayFilter active_filter() const noexcept { return this->active_filter_; }
 
+		// Returns true when post-FX has not synced yet or when a retryable
+		// mismatch exists between requested and active_filter_ (e.g., after
+		// transient WebGL2 context or GPU device loss).
+		bool needs_retry(world::DisplayFilter requested) const noexcept;
+
 	private:
 		bool ensure_lcd_material(labrador::Renderer& renderer);
 

@@ -6,6 +6,7 @@
 #include "engine/core/state_context.h"
 #include "engine/core/utf8.h"
 #include "engine/render/render_resources.h"
+#include "game/diagnostics_log.h"
 #include "game/json_codec.h"
 #include "game/pack_loader.h"
 #include "game/platform_transfer.h"
@@ -162,11 +163,63 @@ namespace manaclub::game
 			return labrador::path_from_utf8(save_dir) / "packs";
 		}
 
+		bool is_safe_user_pack_folder_name(std::string_view name) noexcept
+		{
+			if (name.empty() || name == "." || name == ".." || name.front() == '.')
+			{
+				return false;
+			}
+			return name.find('/') == std::string_view::npos &&
+				name.find('\\') == std::string_view::npos &&
+				name.find('\0') == std::string_view::npos;
+		}
+
+		bool paths_refer_to_same_dir(
+			const std::string& a,
+			const std::string& b) noexcept
+		{
+			if (a.empty() || b.empty())
+			{
+				return false;
+			}
+			try
+			{
+				const std::filesystem::path pa = resolve_canonical_like(
+					codec::normalize_path_for_symlink_check(
+						labrador::path_from_utf8(codec::trim_trailing_separators(a))));
+				const std::filesystem::path pb = resolve_canonical_like(
+					codec::normalize_path_for_symlink_check(
+						labrador::path_from_utf8(codec::trim_trailing_separators(b))));
+				return pa == pb;
+			}
+			catch (...)
+			{
+				return a == b;
+			}
+		}
+
+		bool is_protected_active_pack(
+			const std::string& entry_id,
+			const std::string& entry_dir,
+			const std::string& active_id,
+			const std::string& active_dir) noexcept
+		{
+			if (!active_id.empty() && entry_id == active_id)
+			{
+				return true;
+			}
+			if (!active_dir.empty() && paths_refer_to_same_dir(entry_dir, active_dir))
+			{
+				return true;
+			}
+			return false;
+		}
+
 		bool is_safe_user_pack_directory(
 			const std::string& dir,
 			const std::string& pack_id) noexcept
 		{
-			if (dir.empty() || !world::is_valid_slug(pack_id))
+			if (dir.empty() || !is_safe_user_pack_folder_name(pack_id))
 			{
 				return false;
 			}
@@ -184,7 +237,7 @@ namespace manaclub::game
 				{
 					return false;
 				}
-				if (target.filename().string() != pack_id)
+				if (labrador::path_to_utf8(target.filename()) != pack_id)
 				{
 					return false;
 				}
@@ -194,6 +247,72 @@ namespace manaclub::game
 			{
 				return false;
 			}
+		}
+
+		struct SyncFeedback
+		{
+			bool completed_sync = false;
+			bool succeeded = false;
+			std::string error;
+		};
+
+		SyncFeedback sync_pack_change_with_feedback(
+			const std::weak_ptr<GameSession>& weak_session,
+			std::string diag_prefix,
+			std::string done_msg,
+			std::string warning_banner_msg)
+		{
+			auto in_call = std::make_shared<bool>(true);
+			auto sync_done = std::make_shared<bool>(false);
+			auto sync_ok = std::make_shared<bool>(false);
+			auto sync_err = std::make_shared<std::string>();
+			labrador::sync_user_save_directory(
+				[in_call, sync_done, sync_ok, sync_err, weak_session,
+					diag_prefix = std::move(diag_prefix),
+					done_msg = std::move(done_msg),
+					warning_banner_msg = std::move(warning_banner_msg)](
+					bool succeeded, std::string_view error)
+				{
+					*sync_done = true;
+					*sync_ok = succeeded;
+					if (!succeeded)
+					{
+						const std::string err_msg = error.empty()
+							? (diag_prefix + "storage sync failed (quota exceeded?).")
+							: (diag_prefix + std::string(error));
+						*sync_err = err_msg;
+						record_diagnostics_line(err_msg);
+						if (!*in_call)
+						{
+							if (const std::shared_ptr<GameSession> session = weak_session.lock())
+							{
+								session->audio.play_sfx(SfxId::ui_back);
+								session->show_status_banner(err_msg, 6.0f, true);
+								session->announce_accessibility(err_msg, true);
+							}
+						}
+						return;
+					}
+					if (!*in_call)
+					{
+						if (const std::shared_ptr<GameSession> session = weak_session.lock())
+						{
+							if (!warning_banner_msg.empty())
+							{
+								session->show_status_banner(warning_banner_msg, 5.5f, false);
+								session->announce_accessibility(
+									done_msg + ". " + warning_banner_msg, false);
+							}
+							else
+							{
+								session->show_status_banner(done_msg, 3.0f, false);
+								session->announce_accessibility(done_msg, false);
+							}
+						}
+					}
+				});
+			*in_call = false;
+			return SyncFeedback{ *sync_done, *sync_ok, *sync_err };
 		}
 
 		labrador::JsonDocument read_pack_json_safe(
@@ -233,14 +352,16 @@ namespace manaclub::game
 			return "PACK";
 		}
 
-		std::array<labrador::Colour, 5> extract_swatches(const PaletteColours& pal) noexcept
+		std::array<labrador::Colour, 5> extract_raw_palette_swatches(
+			const world::PaletteInfo& info)
 		{
+			const PaletteColours defaults;
 			return {
-				pal.bg,
-				pal.panel,
-				pal.border,
-				pal.accent,
-				pal.text,
+				colour_from_hex_or(info.bg_hex, defaults.bg),
+				colour_from_hex_or(info.panel_hex, defaults.panel),
+				colour_from_hex_or(info.border_hex, defaults.border),
+				colour_from_hex_or(info.accent_hex, defaults.accent),
+				colour_from_hex_or(info.text_hex, defaults.text),
 			};
 		}
 
@@ -255,6 +376,7 @@ namespace manaclub::game
 			bool has_total_puzzles,
 			int solved_puzzles,
 			int total_puzzles,
+			bool has_champion,
 			bool champion_defeated) noexcept
 		{
 			if (!has_save)
@@ -284,8 +406,11 @@ namespace manaclub::game
 					0.0f, 1.0f);
 				++parts;
 			}
-			sum += champion_defeated ? 1.0f : 0.0f;
-			++parts;
+			if (has_champion)
+			{
+				sum += champion_defeated ? 1.0f : 0.0f;
+				++parts;
+			}
 			if (parts <= 0)
 			{
 				return 0;
@@ -381,9 +506,29 @@ namespace manaclub::game
 			{
 				return;
 			}
-			entry.has_resume = resume_snapshot_exists(pack_id);
+			try
+			{
+				entry.has_resume = resume_snapshot_exists(pack_id);
+			}
+			catch (const std::exception& err)
+			{
+				entry.has_resume = false;
+				record_diagnostics_line(
+					"PackSelectState: resume probe failed for '" + pack_id + "': " + err.what());
+			}
 
-			const std::string save_path = campaign_save_path(pack_id);
+			std::string save_path;
+			try
+			{
+				save_path = campaign_save_path(pack_id);
+			}
+			catch (const std::exception& err)
+			{
+				entry.save_unreadable = true;
+				record_diagnostics_line(
+					"PackSelectState: save path lookup failed for '" + pack_id + "': " + err.what());
+				return;
+			}
 			const std::string bak_path = codec::backup_path_for(save_path);
 
 			enum class SaveProbeOutcome
@@ -652,11 +797,20 @@ namespace manaclub::game
 			entry.is_active =
 				info.valid &&
 				info.id == this->session_->active_pack_id &&
-				(this->session_->pack_dir.empty() || info.dir == this->session_->pack_dir);
+				(this->session_->pack_dir.empty() ||
+					paths_refer_to_same_dir(info.dir, this->session_->pack_dir));
+			entry.shadows_active_id =
+				info.valid &&
+				!entry.is_active &&
+				!this->session_->active_pack_id.empty() &&
+				info.id == this->session_->active_pack_id;
+			const bool active_protected = is_protected_active_pack(
+				entry.id, entry.dir,
+				this->session_->active_pack_id, this->session_->pack_dir);
 			entry.is_user_installed =
 				entry.source == "user" &&
 				is_safe_user_pack_directory(entry.dir, entry.id);
-			entry.can_delete = entry.is_user_installed && !entry.is_active;
+			entry.can_delete = entry.is_user_installed && !active_protected;
 
 			if (entry.is_active)
 			{
@@ -667,12 +821,26 @@ namespace manaclub::game
 				entry.description = active.description;
 				entry.icon = active.icon;
 				entry.currency_name = active.currency_name;
-				entry.palette = this->session_->palette;
-				entry.swatches = extract_swatches(entry.palette);
+				entry.swatches = extract_raw_palette_swatches(active.palette);
 				entry.has_palette = true;
 
 				entry.has_total_clubs = true;
 				entry.total_clubs = static_cast<int>(active.clubs.size());
+				for (const world::ClubDef& club : active.clubs)
+				{
+					for (const world::NpcDef& npc : club.npcs)
+					{
+						if (npc.role == world::NpcRole::champion)
+						{
+							entry.has_champion = true;
+							break;
+						}
+					}
+					if (entry.has_champion)
+					{
+						break;
+					}
+				}
 				entry.has_total_cards = true;
 				entry.total_cards = world::collection_total_unique(active);
 				entry.has_total_puzzles = true;
@@ -680,8 +848,7 @@ namespace manaclub::game
 
 				entry.has_save = this->session_->has_existing_save;
 				entry.has_resume =
-					this->session_->enable_saves &&
-					(this->session_->has_resume_snapshot || resume_snapshot_exists(entry.id));
+					this->session_->enable_saves && this->session_->has_resume_snapshot;
 				if (entry.has_save)
 				{
 					const world::CampaignSave& save = this->session_->save;
@@ -736,8 +903,7 @@ namespace manaclub::game
 							pinfo.border_hex = root.string("border_hex");
 							pinfo.accent_hex = root.string("accent_hex");
 							pinfo.text_hex = root.string("text_hex");
-							entry.palette = build_palette(pinfo);
-							entry.swatches = extract_swatches(entry.palette);
+							entry.swatches = extract_raw_palette_swatches(pinfo);
 							entry.has_palette = true;
 						}
 					}
@@ -760,8 +926,32 @@ namespace manaclub::game
 							const labrador::JsonValue root = doc.root();
 							constexpr std::array<std::string_view, 1> allowed = { "clubs" };
 							root.reject_unknown_keys(allowed);
-							entry.total_clubs = static_cast<int>(root.array("clubs").size());
+							const labrador::JsonValue clubs_node = root.array("clubs");
+							entry.total_clubs = static_cast<int>(clubs_node.size());
 							entry.has_total_clubs = true;
+							codec::require_element_limit(
+								clubs_node, clubs_node.size(), codec::k_max_array_items, "clubs");
+							for (std::size_t ci = 0; ci < clubs_node.size() && !entry.has_champion; ++ci)
+							{
+								const labrador::JsonValue club_node = clubs_node.at(ci);
+								if (!club_node.has("npcs"))
+								{
+									continue;
+								}
+								const labrador::JsonValue npcs_node = club_node.array("npcs");
+								codec::require_element_limit(
+									npcs_node, npcs_node.size(), codec::k_max_array_items, "npcs");
+								for (std::size_t ni = 0; ni < npcs_node.size(); ++ni)
+								{
+									const labrador::JsonValue npc_node = npcs_node.at(ni);
+									if (npc_node.has("role") &&
+										npc_node.string("role") == "champion")
+									{
+										entry.has_champion = true;
+										break;
+									}
+								}
+							}
 						}
 					}
 					catch (const std::exception&)
@@ -842,11 +1032,14 @@ namespace manaclub::game
 					}
 				}
 
-				read_save_header_into_entry(
-					entry.id,
-					this->session_->enable_saves,
-					has_collectible_card_ids ? &collectible_card_ids : nullptr,
-					entry);
+				if (info.valid)
+				{
+					read_save_header_into_entry(
+						entry.id,
+						this->session_->enable_saves,
+						has_collectible_card_ids ? &collectible_card_ids : nullptr,
+						entry);
+				}
 			}
 
 			entry.completion_percent = compute_completion_percent(
@@ -860,6 +1053,7 @@ namespace manaclub::game
 				entry.has_total_puzzles,
 				entry.solved_puzzles,
 				entry.total_puzzles,
+				entry.has_champion,
 				entry.champion_defeated);
 			this->entries_.push_back(std::move(entry));
 		}
@@ -912,7 +1106,7 @@ namespace manaclub::game
 			return false;
 		}
 		const PackSummaryEntry& entry = this->entries_[this->selected_index_];
-		return entry.valid && !entry.is_active;
+		return entry.valid && !entry.is_active && !entry.shadows_active_id;
 	}
 
 	bool PackSelectState::can_delete_selected() const noexcept
@@ -926,7 +1120,26 @@ namespace manaclub::game
 
 	void PackSelectState::show_toast(const std::string& text, bool is_error, float duration)
 	{
-		this->toast_text_ = text;
+		// Keep toast text single-line to fit the 24px toast banner without overflowing;
+		// full multi-line diagnostics remain in GameSession::show_status_banner().
+		std::string sanitized;
+		sanitized.reserve(text.size());
+		bool prev_space = false;
+		for (const char ch : text)
+		{
+			if (ch == '\r' || ch == '\n' || ch == '\t')
+			{
+				if (!sanitized.empty() && !prev_space)
+				{
+					sanitized.push_back(' ');
+					prev_space = true;
+				}
+				continue;
+			}
+			sanitized.push_back(ch);
+			prev_space = (ch == ' ');
+		}
+		this->toast_text_ = trim_utf8(sanitized);
 		this->toast_is_error_ = is_error;
 		this->toast_timer_ = duration;
 	}
@@ -964,8 +1177,12 @@ namespace manaclub::game
 		{
 			text += ", active";
 		}
+		else if (entry.shadows_active_id)
+		{
+			text += ", same ID as active pack";
+		}
 		text += ", " + source_badge_label(entry.source);
-		if (entry.has_save)
+		if (entry.valid && entry.has_save)
 		{
 			text += ", " + std::to_string(entry.completion_percent) + "% complete";
 		}
@@ -987,6 +1204,11 @@ namespace manaclub::game
 				!this->entries_[this->selected_index_].valid)
 			{
 				text = "Invalid, disabled";
+			}
+			else if (this->selected_index_ < this->entries_.size() &&
+				this->entries_[this->selected_index_].shadows_active_id)
+			{
+				text = "Same ID active, disabled";
 			}
 			else
 			{
@@ -1032,6 +1254,18 @@ namespace manaclub::game
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.55f);
 			this->show_toast(msg, false, 1.8f);
 			this->session_->announce_accessibility(msg, false);
+			return;
+		}
+		if (entry.shadows_active_id ||
+			(!this->session_->active_pack_id.empty() &&
+				entry.id == this->session_->active_pack_id))
+		{
+			const std::string msg =
+				"Same pack ID '" + entry.id + "' is already active from another folder";
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(msg, true, 3.6f);
+			this->session_->show_status_banner(msg, 4.0f, true);
+			this->session_->announce_accessibility(msg, true);
 			return;
 		}
 		this->session_->stop_rumble();
@@ -1158,7 +1392,6 @@ namespace manaclub::game
 		}
 
 		std::vector<std::string> builtin_ids;
-		bool active_is_user_only = false;
 		bool active_is_non_user = false;
 		const std::string& active_id = this->session_->active_pack_id;
 		for (const StagedPackInfo& info : this->session_->available_packs)
@@ -1175,20 +1408,12 @@ namespace manaclub::game
 					active_is_non_user = true;
 				}
 			}
-			else if (info.id == active_id)
-			{
-				active_is_user_only = true;
-			}
 		}
 		// Prevent overwriting the currently active pack on disk (matching open_delete_modal()).
 		if (world::is_valid_slug(active_id) &&
 			std::find(builtin_ids.begin(), builtin_ids.end(), active_id) == builtin_ids.end())
 		{
 			builtin_ids.push_back(active_id);
-		}
-		if (active_is_non_user)
-		{
-			active_is_user_only = false;
 		}
 
 		const ZipImportResult result = event->is_staged_dir
@@ -1200,7 +1425,7 @@ namespace manaclub::game
 			std::string err = result.error.empty()
 				? std::string("Pack ZIP validation failed.")
 				: result.error;
-			if (active_is_user_only &&
+			if (!active_is_non_user && active_id != "demo" &&
 				err == ("Pack ID '" + active_id +
 					"' collides with a reserved or built-in pack and cannot be imported."))
 			{
@@ -1213,7 +1438,6 @@ namespace manaclub::game
 			return;
 		}
 
-		labrador::sync_user_save_directory();
 		this->session_->refresh_available_packs();
 		this->rebuild_entries(false);
 		for (std::size_t i = 0; i < this->entries_.size(); ++i)
@@ -1233,14 +1457,62 @@ namespace manaclub::game
 		std::string msg = "Installed pack: " + result.pack_id +
 			" (" + std::to_string(result.file_count) +
 			(result.file_count == 1u ? " file)" : " files)");
+		std::string warning_banner_msg;
 		if (!result.warnings.empty())
 		{
 			msg += " [" + std::to_string(result.warnings.size()) + " warn]";
+			for (const std::string& warning : result.warnings)
+			{
+				record_diagnostics_line(
+					"Pack import warning (" + result.pack_id + "): " + warning);
+			}
+			warning_banner_msg = "Import warning: " + result.warnings.front();
+			if (result.warnings.size() > 1u)
+			{
+				warning_banner_msg +=
+					" (+" + std::to_string(result.warnings.size() - 1u) + " more)";
+			}
 		}
-		this->session_->clear_status_banner();
-		this->session_->audio.play_sfx(SfxId::ui_tap);
-		this->show_toast(msg, false, 3.8f);
-		this->session_->announce_accessibility(msg, false);
+
+		const SyncFeedback sync = sync_pack_change_with_feedback(
+			this->session_,
+			"Pack install sync failed for '" + result.pack_id + "': ",
+			msg,
+			warning_banner_msg);
+		if (sync.completed_sync)
+		{
+			if (!sync.succeeded)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_back);
+				this->show_toast(sync.error, true, 5.0f);
+				this->session_->show_status_banner(sync.error, 6.0f, true);
+				this->session_->announce_accessibility(sync.error, true);
+			}
+			else
+			{
+				if (!warning_banner_msg.empty())
+				{
+					this->session_->show_status_banner(warning_banner_msg, 5.5f, false);
+				}
+				else
+				{
+					this->session_->clear_status_banner();
+				}
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->show_toast(msg, false, 3.8f);
+				this->session_->announce_accessibility(
+					warning_banner_msg.empty() ? msg : (msg + ". " + warning_banner_msg),
+					false);
+			}
+		}
+		else
+		{
+			const std::string pending_msg = "Saving pack: " + result.pack_id + "...";
+			this->session_->audio.play_sfx(SfxId::ui_tap);
+			this->show_toast(pending_msg, false, 3.0f);
+			this->session_->show_status_banner(pending_msg, 4.0f, false);
+			this->session_->announce_accessibility(pending_msg, false);
+		}
 	}
 
 	void PackSelectState::rescan_packs()
@@ -1290,7 +1562,10 @@ namespace manaclub::game
 			this->session_->announce_accessibility(msg, true);
 			return;
 		}
-		if (entry.is_active)
+		if (entry.is_active ||
+			is_protected_active_pack(
+				entry.id, entry.dir,
+				this->session_->active_pack_id, this->session_->pack_dir))
 		{
 			const std::string msg = "Switch to another pack before deleting";
 			this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1319,7 +1594,12 @@ namespace manaclub::game
 			return;
 		}
 		const PackSummaryEntry entry = this->entries_[this->selected_index_];
-		if (!entry.can_delete || !is_safe_user_pack_directory(entry.dir, entry.id))
+		if (!entry.can_delete ||
+			entry.is_active ||
+			is_protected_active_pack(
+				entry.id, entry.dir,
+				this->session_->active_pack_id, this->session_->pack_dir) ||
+			!is_safe_user_pack_directory(entry.dir, entry.id))
 		{
 			const std::string msg = "Refused to delete non-user or active pack";
 			this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1339,13 +1619,36 @@ namespace manaclub::game
 			this->session_->announce_accessibility(msg, true);
 			return;
 		}
-		labrador::sync_user_save_directory();
 		this->session_->refresh_available_packs();
 		this->rebuild_entries(false);
 		const std::string msg = "Deleted pack: " + entry.display_name;
+		const SyncFeedback sync = sync_pack_change_with_feedback(
+			this->session_,
+			"Pack delete sync failed for '" + entry.id + "': ",
+			msg,
+			{});
 		this->session_->audio.play_sfx(SfxId::ui_back);
-		this->show_toast(msg, false, 2.6f);
-		this->session_->announce_accessibility(msg, false);
+		if (sync.completed_sync)
+		{
+			if (!sync.succeeded)
+			{
+				this->show_toast(sync.error, true, 5.0f);
+				this->session_->show_status_banner(sync.error, 6.0f, true);
+				this->session_->announce_accessibility(sync.error, true);
+			}
+			else
+			{
+				this->show_toast(msg, false, 2.6f);
+				this->session_->announce_accessibility(msg, false);
+			}
+		}
+		else
+		{
+			const std::string pending_msg = "Deleting pack: " + entry.display_name + "...";
+			this->show_toast(pending_msg, false, 3.0f);
+			this->session_->show_status_banner(pending_msg, 4.0f, false);
+			this->session_->announce_accessibility(pending_msg, false);
+		}
 	}
 
 	void PackSelectState::close_state()
@@ -1392,6 +1695,9 @@ namespace manaclub::game
 			this->camera_,
 			this->viewport_);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const bool tap_only_mode = this->session_->save.tap_only_mode;
+		const bool tap_rel = effective_tap_released(ptr, tap_only_mode);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only_mode);
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
@@ -1445,15 +1751,15 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (!ptr.tap_released)
+			if (!tap_rel)
 			{
 				return;
 			}
-			if (contains(confirm_rect, ptr.pos))
+			if (contains(confirm_rect, tap_pos))
 			{
 				this->confirm_delete_selected();
 			}
-			else if (contains(cancel_rect, ptr.pos) || !contains(modal_rect, ptr.pos))
+			else if (contains(cancel_rect, tap_pos) || !contains(modal_rect, tap_pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->confirm_delete_ = false;
@@ -1665,19 +1971,19 @@ namespace manaclub::game
 			}
 		}
 
-		if (!ptr.tap_released)
+		if (!tap_rel)
 		{
 			return;
 		}
 
 		if (pages > 1u)
 		{
-			if (contains(prev_page_rect(eh), ptr.pos))
+			if (contains(prev_page_rect(eh), tap_pos))
 			{
 				flip_page(-1);
 				return;
 			}
-			if (contains(next_page_rect(eh), ptr.pos))
+			if (contains(next_page_rect(eh), tap_pos))
 			{
 				flip_page(1);
 				return;
@@ -1689,7 +1995,7 @@ namespace manaclub::game
 		for (std::size_t i = page_start; i < page_end; ++i)
 		{
 			const std::size_t slot = i - page_start;
-			if (contains(card_rect_for_slot(slot), ptr.pos))
+			if (contains(card_rect_for_slot(slot), tap_pos))
 			{
 				this->selected_index_ = i;
 				this->focus_zone_ = FocusZone::list;
@@ -1699,27 +2005,27 @@ namespace manaclub::game
 			}
 		}
 
-		if (contains(action_rect(0, eh), ptr.pos))
+		if (contains(action_rect(0, eh), tap_pos))
 		{
 			this->activate_selected();
 			return;
 		}
-		if (contains(action_rect(1, eh), ptr.pos))
+		if (contains(action_rect(1, eh), tap_pos))
 		{
 			this->import_pack_zip();
 			return;
 		}
-		if (contains(action_rect(2, eh), ptr.pos))
+		if (contains(action_rect(2, eh), tap_pos))
 		{
 			this->rescan_packs();
 			return;
 		}
-		if (contains(action_rect(3, eh), ptr.pos))
+		if (contains(action_rect(3, eh), tap_pos))
 		{
 			this->open_delete_modal();
 			return;
 		}
-		if (contains(action_rect(4, eh), ptr.pos))
+		if (contains(action_rect(4, eh), tap_pos))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->close_state();
@@ -1857,7 +2163,9 @@ namespace manaclub::game
 					const labrador::Colour panel_sw = entry.has_palette ? entry.swatches[1] : icon_bg;
 					const labrador::Colour ink_sw = !entry.valid
 						? palette.danger
-						: (entry.has_palette ? entry.swatches[4] : icon_accent);
+						: (high_contrast_mode()
+							? contrasting_ink(panel_sw)
+							: (entry.has_palette ? entry.swatches[4] : icon_accent));
 					const labrador::RectangleF inner_emblem(
 						icon_box.x + 4.0f, icon_box.y + 4.0f,
 						icon_box.width - 8.0f, icon_box.height - 8.0f);
@@ -1880,7 +2188,9 @@ namespace manaclub::game
 				const labrador::RectangleF swatch_frame(rect.x + 6.0f, rect.y + 40.0f, 30.0f, 12.0f);
 				list.draw_rect(
 					swatch_frame,
-					entry.has_palette ? entry.swatches[2] : palette.border);
+					high_contrast_mode()
+						? palette.border
+						: (entry.has_palette ? entry.swatches[2] : palette.border));
 				for (std::size_t s = 0; s < entry.swatches.size(); ++s)
 				{
 					const labrador::Colour sw = entry.has_palette
@@ -1930,7 +2240,7 @@ namespace manaclub::game
 
 				// Row 2: Author/Version + Active/Resume pills
 				float row2_left_bound = content_right;
-				if (entry.has_resume)
+				if (entry.valid && entry.has_resume)
 				{
 					draw_pill(
 						list, resources, session.small_font,
@@ -2087,7 +2397,7 @@ namespace manaclub::game
 			if (sel.has_palette)
 			{
 				const labrador::RectangleF d_swatch(d_rect.x + d_rect.width - 37.0f, d_rect.y + 5.0f, 30.0f, 10.0f);
-				list.draw_rect(d_swatch, sel.swatches[2]);
+				list.draw_rect(d_swatch, high_contrast_mode() ? palette.border : sel.swatches[2]);
 				for (std::size_t s = 0; s < sel.swatches.size(); ++s)
 				{
 					list.draw_rect(
@@ -2182,9 +2492,20 @@ namespace manaclub::game
 			std::string foot;
 			if (!sel.valid)
 			{
-				foot = sel.is_user_installed
-					? "User pack: press DELETE to remove files."
-					: ("Source: " + source_badge_label(sel.source) + " (read-only)");
+				if (sel.is_user_installed)
+				{
+					foot = sel.can_delete
+						? "User pack: press DELETE to remove files."
+						: "Active pack: switch pack before deleting.";
+				}
+				else
+				{
+					foot = "Source: " + source_badge_label(sel.source) + " (read-only)";
+				}
+			}
+			else if (sel.shadows_active_id)
+			{
+				foot = "Same ID active in another folder";
 			}
 			else if (sel.has_save)
 			{
@@ -2209,13 +2530,16 @@ namespace manaclub::game
 			}
 			else
 			{
-				foot = sel.is_active ? "Switch pack before deleting" : "User pack (removable)";
+				foot = !sel.can_delete ? "Switch pack before deleting" : "User pack (removable)";
 			}
+			const labrador::Colour foot_colour = sel.shadows_active_id
+				? palette.danger
+				: ((sel.valid && sel.has_resume) ? palette.success : palette.text_muted);
 			draw_ui_text(
 				list, session.small_font,
 				truncate_text(resources, session.small_font, foot, d_rect.width - 14.0f, cam_scale),
 				labrador::Vector2F(d_rect.x + 7.0f, d_rect.y + d_rect.height - 15.0f),
-				sel.has_resume ? palette.success : palette.text_muted);
+				foot_colour);
 		}
 		else
 		{
@@ -2232,7 +2556,11 @@ namespace manaclub::game
 			this->entries_[this->selected_index_].is_active;
 		const bool sel_invalid = this->selected_index_ < this->entries_.size() &&
 			!this->entries_[this->selected_index_].valid;
-		const char* act_label = sel_active ? "ACTIVE" : (sel_invalid ? "INVALID" : "ACTIVATE");
+		const bool sel_same_id = this->selected_index_ < this->entries_.size() &&
+			this->entries_[this->selected_index_].shadows_active_id;
+		const char* act_label = sel_active
+			? "ACTIVE"
+			: (sel_invalid ? "INVALID" : (sel_same_id ? "SAME ID" : "ACTIVATE"));
 
 		draw_button(
 			list, resources, session.mono_font, action_rect(0, eh),

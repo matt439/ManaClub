@@ -24,6 +24,9 @@ Checks: >-
   readability-redundant-member-init,
   readability-simplify-boolean-expr
 WarningsAsErrors: ''
+ExtraArgs:
+  - '-Wno-unused-command-line-argument'
+  - '-Wno-unknown-warning-option'
 HeaderFilterRegex: '[/\\](rules|world|game|tools|tests)[/\\].*\.h$'
 ExcludeHeaderFilterRegex: '[/\\]external[/\\]'
 FormatStyle: file

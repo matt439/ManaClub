@@ -166,6 +166,32 @@ namespace manaclub::rules
 		when_leaves_battlefield,
 	};
 
+	constexpr bool is_supported_emblem_trigger_event(TriggerEvent ev) noexcept
+	{
+		switch (ev)
+		{
+		case TriggerEvent::at_upkeep:
+		case TriggerEvent::at_end_step:
+		case TriggerEvent::when_cast_noncreature:
+		case TriggerEvent::when_cast_creature:
+		case TriggerEvent::when_gains_life:
+		case TriggerEvent::when_any_creature_dies:
+		case TriggerEvent::when_land_enters:
+		case TriggerEvent::when_other_creature_enters:
+			return true;
+		case TriggerEvent::when_enters:
+		case TriggerEvent::when_dies:
+		case TriggerEvent::when_attacks:
+		case TriggerEvent::when_deals_combat_damage:
+		case TriggerEvent::when_blocks:
+		case TriggerEvent::when_becomes_blocked:
+		case TriggerEvent::when_cast_self:
+		case TriggerEvent::when_leaves_battlefield:
+			return false;
+		}
+		return false;
+	}
+
 	enum class EffectTarget : std::uint8_t
 	{
 		default_target,

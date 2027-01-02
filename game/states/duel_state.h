@@ -186,6 +186,7 @@ namespace manaclub::game
 		std::vector<bool> player_gy_can_flashback;
 		std::vector<std::string> stack_target_lines;
 		std::vector<std::string> wrapped_log_lines;
+		std::vector<std::string> wrapped_log_source;
 		float wrapped_log_camera_scale = 0.0f;
 		bool wrapped_log_large_text = false;
 
@@ -273,6 +274,9 @@ namespace manaclub::game
 		void set_telemetry_callback(TelemetryCallback cb) { this->on_telemetry_ = std::move(cb); }
 		void set_modifier(rules::DuelModifier modifier) noexcept;
 		void set_modifiers(rules::ModifierFlags modifiers) noexcept;
+		void set_title_defense(bool enabled) noexcept { this->is_title_defense_ = enabled; }
+		bool is_title_defense() const noexcept { return this->is_title_defense_; }
+		void set_allow_rematch(bool allow) noexcept { this->allow_rematch_ = allow; }
 		void set_rule_overrides(rules::MatchRuleOverrides overrides) noexcept;
 		void set_skirmish_mode(bool skirmish) noexcept { this->skirmish_mode_ = skirmish; }
 		void set_skirmish_custom_sandbox(bool custom_sandbox) noexcept { this->skirmish_custom_sandbox_ = custom_sandbox; }
@@ -457,6 +461,7 @@ namespace manaclub::game
 			std::size_t pending_triggers = 0;
 			std::size_t battlefield_size = 0;
 			std::size_t action_log_size = 0;
+			std::uint64_t action_log_hash = 0;
 			std::size_t attackers_size = 0;
 			std::size_t blocks_size = 0;
 			int human_saga_chapters = 0;
@@ -466,7 +471,37 @@ namespace manaclub::game
 			bool operator==(const MatchFeedbackStamp& other) const noexcept = default;
 		};
 
+		struct CoachHintCacheKey
+		{
+			bool valid = false;
+			std::uint64_t reload_generation = 0;
+			int human_seat = 0;
+			int turn_number = 0;
+			rules::Phase phase = rules::Phase::mulligan;
+			std::uint64_t next_command_seq = 0;
+			int active_player = 0;
+			int priority_player = 0;
+			bool match_over = false;
+			std::size_t stack_size = 0;
+			std::size_t pending_triggers = 0;
+			bool needs_attackers = false;
+			bool needs_blockers = false;
+			bool needs_blocker_order = false;
+			bool needs_cleanup_discard = false;
+			bool needs_scry = false;
+			bool needs_forced_discard = false;
+			bool needs_forced_sacrifice = false;
+			bool needs_land_fetch = false;
+			bool needs_trigger_target = false;
+
+			bool operator==(const CoachHintCacheKey& other) const noexcept = default;
+		};
+
 		void refresh_view();
+		void sync_pack_reload();
+		bool sync_forced_prompt_cursor() noexcept;
+		std::vector<rules::BlockAssignment> filter_illegal_menace_single_blocks(
+			const std::vector<rules::BlockAssignment>& blocks) const;
 		void mark_view_cache_dirty() noexcept { this->view_cache_dirty_ = true; }
 		std::uint64_t compute_view_cache_hash() const noexcept;
 		void sync_wrapped_log_cache(const labrador::RenderResources& resources);
@@ -558,8 +593,17 @@ namespace manaclub::game
 		void close_top_modal();
 		ChoiceOverlayKind active_choice_overlay() const noexcept;
 		bool is_bracket_or_limited_mode() const noexcept;
+		bool is_rival_arc_duel() const noexcept;
+		bool is_result_rematch_disabled() const noexcept;
+		bool is_support_targeting_active() const noexcept;
 		labrador::RectangleF result_exit_btn_rect() const noexcept;
 		std::optional<std::size_t> first_activatable_ability(int perm_id) const noexcept;
+		std::vector<std::size_t> activatable_abilities(int perm_id) const;
+		bool open_ability_picker(int perm_id, std::vector<std::size_t> indices);
+		void close_ability_picker() noexcept;
+		bool activate_or_pick_ability(int perm_id);
+		void handle_ability_picker_tap(const labrador::Vector2F& pos);
+		void apply_ability_picker_action(const PagedListAction& action);
 		bool primary_action_has_playable_land() const noexcept;
 		int incoming_unblocked_damage() const noexcept;
 		bool has_instant_priority_play() const noexcept;
@@ -587,7 +631,7 @@ namespace manaclub::game
 		bool handle_digit_hotkey(int digit);
 		void handle_right_click(const labrador::Vector2F& pos);
 		void handle_long_press(const labrador::Vector2F& pos);
-		void handle_ui_nav(const UiInputSnapshot& ui);
+		bool handle_ui_nav(const UiInputSnapshot& ui);
 		void handle_modal_wheel(float wheel_delta);
 		bool handle_choice_peek_tap(const labrador::Vector2F& pos, ChoiceOverlayKind kind);
 		void draw_nav_focus_ring(labrador::DrawList& list) const;
@@ -600,6 +644,9 @@ namespace manaclub::game
 		void handle_drag_released(const PointerSnapshot& ptr);
 		bool hand_card_needs_drag_target(std::size_t hand_index) const noexcept;
 		std::optional<rules::Target> hit_test_legal_target(
+			const labrador::Vector2F& pos,
+			const std::vector<rules::Target>& legal) const;
+		std::optional<rules::Target> hit_test_legal_target_cached(
 			const labrador::Vector2F& pos,
 			const std::vector<rules::Target>& legal) const;
 		int hit_test_blockable_attacker(
@@ -691,6 +738,9 @@ namespace manaclub::game
 		bool show_resumed_toast_ = true;
 		std::optional<rules::MatchState> resumed_match_state_;
 		DuelResumeKind resume_kind_ = DuelResumeKind::campaign;
+		bool is_title_defense_ = false;
+		bool allow_rematch_ = true;
+		bool exit_or_push_queued_ = false;
 		int resume_round_index_ = 0;
 		std::optional<world::LimitedRunState> resumed_limited_run_;
 		std::optional<world::TournamentBracket> resumed_tournament_;
@@ -735,8 +785,17 @@ namespace manaclub::game
 		labrador::Vector2F drag_pos_{};
 		std::optional<rules::Target> drag_hover_target_;
 		int drag_hover_attacker_id_ = -1;
+		std::vector<rules::Target> drag_legal_targets_;
+
+		std::uint64_t seen_reload_generation_ = 0;
+		bool pack_reloaded_since_match_start_ = false;
+		CoachHintCacheKey coach_hint_cache_key_{};
+		std::string cached_coach_hint_;
 
 		DuelModalHost modals_;
+		int ability_picker_perm_id_ = -1;
+		std::vector<std::size_t> ability_picker_indices_;
+		PagedListModalState ability_picker_list_{};
 		bool primary_confirm_armed_ = false;
 		float primary_confirm_timer_ = 0.0f;
 		float primary_confirm_debounce_timer_ = 0.0f;
@@ -812,6 +871,7 @@ namespace manaclub::game
 		std::vector<int> last_attackers_;
 		std::vector<rules::BlockAssignment> last_blocks_;
 		std::size_t last_action_log_size_ = 0;
+		std::vector<std::string> last_action_log_entries_;
 
 		bool result_recorded_ = false;
 		bool match_conceded_ = false;

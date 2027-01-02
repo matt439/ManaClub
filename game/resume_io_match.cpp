@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -61,6 +62,64 @@ namespace manaclub::game::codec
 			if (text == "mana_ability") return rules::UndoActionKind::mana_ability;
 			if (text == "play_land") return rules::UndoActionKind::play_land;
 			throw std::invalid_argument("Unknown undo action kind '" + std::string(text) + "'.");
+		}
+
+		// Bound newly serialized command logs well under max_resume_json_bytes (1 MiB)
+		// even under pretty-printed output, while retaining the recent suffix for replay.
+		constexpr std::size_t k_max_resume_command_log_entries = 512u;
+		constexpr std::size_t k_max_resume_command_log_budget_bytes = 256u * 1024u;
+
+		bool is_valid_phase(rules::Phase phase) noexcept
+		{
+			switch (phase)
+			{
+			case rules::Phase::mulligan:
+			case rules::Phase::untap:
+			case rules::Phase::upkeep:
+			case rules::Phase::draw:
+			case rules::Phase::main_1:
+			case rules::Phase::combat_attackers:
+			case rules::Phase::combat_blockers:
+			case rules::Phase::combat_first_strike_damage:
+			case rules::Phase::combat_damage:
+			case rules::Phase::main_2:
+			case rules::Phase::end:
+			case rules::Phase::cleanup:
+				return true;
+			}
+			return false;
+		}
+
+		bool is_valid_undo_action_kind(rules::UndoActionKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case rules::UndoActionKind::tap_land:
+			case rules::UndoActionKind::mana_ability:
+			case rules::UndoActionKind::play_land:
+				return true;
+			}
+			return false;
+		}
+
+		bool is_valid_mana_color(rules::ManaColor color) noexcept
+		{
+			return rules::color_index(color) < rules::mana_color_count;
+		}
+
+		bool is_aura_card(const rules::CardDef& card) noexcept
+		{
+			return card.type == rules::CardType::enchantment && card.is_aura;
+		}
+
+		bool is_equipment_card(const rules::CardDef& card) noexcept
+		{
+			return card.type == rules::CardType::artifact && card.is_equipment;
+		}
+
+		bool is_support_card(const rules::CardDef& card) noexcept
+		{
+			return card.type == rules::CardType::artifact || card.type == rules::CardType::enchantment;
 		}
 
 		// Enum adapters
@@ -346,7 +405,13 @@ namespace manaclub::game::codec
 				Field<rules::StackItem, &rules::StackItem::chosen_x, 2>{ "chosen_x" },
 				Field<rules::StackItem, &rules::StackItem::chosen_mode, 2>{ "chosen_mode" },
 				Field<rules::StackItem, &rules::StackItem::from_flashback, 2>{ "from_flashback" },
-				Field<rules::StackItem, &rules::StackItem::saga_chapter, 2>{ "saga_chapter" });
+				Field<rules::StackItem, &rules::StackItem::saga_chapter, 2>{ "saga_chapter" },
+				Field<rules::StackItem, &rules::StackItem::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::StackItem, &rules::StackItem::is_emblem_source, 4>{
+					"is_emblem_source", FieldPresence::optional_omit_default },
+				Field<rules::StackItem, &rules::StackItem::source_label, 4>{
+					"source_label", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingTriggerSchema
@@ -361,7 +426,13 @@ namespace manaclub::game::codec
 					"effect", FieldPresence::required, write_spell_effect, read_spell_effect },
 				Field<rules::PendingTrigger, &rules::PendingTrigger::saga_chapter, 2>{ "saga_chapter" },
 				Field<rules::PendingTrigger, &rules::PendingTrigger::extra_effects, 2>{
-					"extra_effects", FieldPresence::required, write_effect_array, read_effect_array });
+					"extra_effects", FieldPresence::required, write_effect_array, read_effect_array },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::is_emblem_source, 4>{
+					"is_emblem_source", FieldPresence::optional_omit_default },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::source_label, 4>{
+					"source_label", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingScrySchema
@@ -381,7 +452,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingScry, &rules::PendingScry::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingScry, &rules::PendingScry::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingScry, &rules::PendingScry::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingDiscardSchema
@@ -404,7 +485,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingDiscard, &rules::PendingDiscard::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingDiscard, &rules::PendingDiscard::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingSacrificeSchema
@@ -427,7 +518,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingSacrifice, &rules::PendingSacrifice::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingSacrifice, &rules::PendingSacrifice::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingLandFetchSchema
@@ -450,7 +551,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingLandFetch, &rules::PendingLandFetch::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingLandFetch, &rules::PendingLandFetch::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct BlockAssignmentSchema
@@ -713,16 +824,88 @@ namespace manaclub::game::codec
 			}
 		}
 
+		void write_optional_target(labrador::JsonWriter& w, std::string_view k, const rules::Target& target)
+		{
+			if (target != rules::Target{})
+			{
+				write_target(w, k, target);
+			}
+		}
+
+		void write_optional_chosen_mode(labrador::JsonWriter& w, std::string_view k, const int& v)
+		{
+			if (v != -1)
+			{
+				w.key(k);
+				w.integer(static_cast<std::int64_t>(v));
+			}
+		}
+
+		void write_optional_turn_number(labrador::JsonWriter& w, std::string_view k, const int& v)
+		{
+			if (v != 1)
+			{
+				w.key(k);
+				w.integer(static_cast<std::int64_t>(v));
+			}
+		}
+
+		void write_optional_phase(labrador::JsonWriter& w, std::string_view k, const rules::Phase& v)
+		{
+			if (v != rules::Phase::main_1)
+			{
+				write_phase_field(w, k, v);
+			}
+		}
+
+		void write_optional_command_kind(labrador::JsonWriter& w, std::string_view k, const rules::CommandKind& v)
+		{
+			if (v != rules::CommandKind::pass_priority)
+			{
+				write_command_kind(w, k, v);
+			}
+		}
+
+		void write_optional_own_turn(labrador::JsonWriter& w, std::string_view k, const bool& v)
+		{
+			if (!v)
+			{
+				w.key(k);
+				w.boolean(v);
+			}
+		}
+
+		void write_optional_auto_pass_mode(labrador::JsonWriter& w, std::string_view k, const rules::AutoPassMode& v)
+		{
+			if (v != rules::AutoPassMode::smart_auto)
+			{
+				write_auto_pass_mode(w, k, v);
+			}
+		}
+
+		bool is_default_cast_options(const rules::CastOptions& opts) noexcept
+		{
+			return opts.target == rules::Target{} &&
+				opts.secondary_target == rules::Target{} &&
+				opts.chosen_x == 0 &&
+				opts.chosen_mode == -1 &&
+				opts.additional_cost_perm_id == 0 &&
+				!opts.additional_cost_hand_index.has_value();
+		}
+
 		struct CastOptionsSchema
 		{
 			static constexpr auto fields = std::make_tuple(
 				Field<rules::CastOptions, &rules::CastOptions::target, 3>{
-					"target", FieldPresence::required, write_target, read_target },
+					"target", FieldPresence::optional, write_optional_target, read_target },
 				Field<rules::CastOptions, &rules::CastOptions::secondary_target, 3>{
-					"secondary_target", FieldPresence::required, write_target, read_target },
-				Field<rules::CastOptions, &rules::CastOptions::chosen_x, 3>{ "chosen_x" },
-				Field<rules::CastOptions, &rules::CastOptions::chosen_mode, 3>{ "chosen_mode" },
-				Field<rules::CastOptions, &rules::CastOptions::additional_cost_perm_id, 3>{ "additional_cost_perm_id" },
+					"secondary_target", FieldPresence::optional, write_optional_target, read_target },
+				Field<rules::CastOptions, &rules::CastOptions::chosen_x, 3>{
+					"chosen_x", FieldPresence::optional_omit_default },
+				Field<rules::CastOptions, &rules::CastOptions::chosen_mode, 3>{
+					"chosen_mode", FieldPresence::optional, write_optional_chosen_mode, nullptr },
+				Field<rules::CastOptions, &rules::CastOptions::additional_cost_perm_id, 3>{
+					"additional_cost_perm_id", FieldPresence::optional_omit_default },
 				Field<rules::CastOptions, &rules::CastOptions::additional_cost_hand_index, 3>{
 					"additional_cost_hand_index", FieldPresence::optional_omit_default });
 		};
@@ -732,6 +915,10 @@ namespace manaclub::game::codec
 			std::string_view k,
 			const rules::CastOptions& opts)
 		{
+			if (is_default_cast_options(opts))
+			{
+				return;
+			}
 			w.key(k);
 			w.begin_object();
 			write_fields<CastOptionsSchema>(w, opts, current_resume_schema_version);
@@ -752,21 +939,28 @@ namespace manaclub::game::codec
 		struct MatchCommandSchema
 		{
 			static constexpr auto fields = std::make_tuple(
-				Field<rules::MatchCommand, &rules::MatchCommand::command_seq, 3>{ "command_seq" },
-				Field<rules::MatchCommand, &rules::MatchCommand::turn_number, 3>{ "turn_number" },
+				Field<rules::MatchCommand, &rules::MatchCommand::command_seq, 3>{
+					"command_seq", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::turn_number, 3>{
+					"turn_number", FieldPresence::optional, write_optional_turn_number, nullptr },
 				Field<rules::MatchCommand, &rules::MatchCommand::phase, 3>{
-					"phase", FieldPresence::required, write_phase_field, read_phase_field },
+					"phase", FieldPresence::optional, write_optional_phase, read_phase_field },
 				Field<rules::MatchCommand, &rules::MatchCommand::kind, 3>{
-					"kind", FieldPresence::required, write_command_kind, read_command_kind },
-				Field<rules::MatchCommand, &rules::MatchCommand::player, 3>{ "player" },
-				Field<rules::MatchCommand, &rules::MatchCommand::zone_index, 3>{ "zone_index" },
-				Field<rules::MatchCommand, &rules::MatchCommand::permanent_id, 3>{ "permanent_id" },
-				Field<rules::MatchCommand, &rules::MatchCommand::secondary_permanent_id, 3>{ "secondary_permanent_id" },
-				Field<rules::MatchCommand, &rules::MatchCommand::ability_index, 3>{ "ability_index" },
+					"kind", FieldPresence::optional, write_optional_command_kind, read_command_kind },
+				Field<rules::MatchCommand, &rules::MatchCommand::player, 3>{
+					"player", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::zone_index, 3>{
+					"zone_index", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::permanent_id, 3>{
+					"permanent_id", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::secondary_permanent_id, 3>{
+					"secondary_permanent_id", FieldPresence::optional_omit_default },
+				Field<rules::MatchCommand, &rules::MatchCommand::ability_index, 3>{
+					"ability_index", FieldPresence::optional_omit_default },
 				Field<rules::MatchCommand, &rules::MatchCommand::cast_options, 3>{
-					"cast_options", FieldPresence::required, write_cast_options, read_cast_options },
+					"cast_options", FieldPresence::optional, write_cast_options, read_cast_options },
 				Field<rules::MatchCommand, &rules::MatchCommand::target, 3>{
-					"target", FieldPresence::required, write_target, read_target },
+					"target", FieldPresence::optional, write_optional_target, read_target },
 				Field<rules::MatchCommand, &rules::MatchCommand::attacker_ids, 3>{
 					"attacker_ids", FieldPresence::optional_omit_default },
 				Field<rules::MatchCommand, &rules::MatchCommand::blocks, 3>{
@@ -776,25 +970,100 @@ namespace manaclub::game::codec
 				Field<rules::MatchCommand, &rules::MatchCommand::mana_color, 3>{
 					"mana_color", FieldPresence::optional_omit_default,
 					write_opt_mana_color, read_opt_mana_color },
-				Field<rules::MatchCommand, &rules::MatchCommand::flag, 3>{ "flag" },
+				Field<rules::MatchCommand, &rules::MatchCommand::flag, 3>{
+					"flag", FieldPresence::optional_omit_default },
 				Field<rules::MatchCommand, &rules::MatchCommand::target_phase, 3>{
-					"target_phase", FieldPresence::required, write_phase_field, read_phase_field },
-				Field<rules::MatchCommand, &rules::MatchCommand::own_turn, 3>{ "own_turn" },
+					"target_phase", FieldPresence::optional, write_optional_phase, read_phase_field },
+				Field<rules::MatchCommand, &rules::MatchCommand::own_turn, 3>{
+					"own_turn", FieldPresence::optional, write_optional_own_turn, nullptr },
 				Field<rules::MatchCommand, &rules::MatchCommand::auto_pass_mode, 3>{
-					"auto_pass_mode", FieldPresence::required, write_auto_pass_mode, read_auto_pass_mode });
+					"auto_pass_mode", FieldPresence::optional, write_optional_auto_pass_mode, read_auto_pass_mode });
 		};
+
+		// Conservative upper bound for pretty-printed (4-space indent) JSON bytes.
+		std::size_t estimate_command_json_bytes(const rules::MatchCommand& cmd) noexcept
+		{
+			std::size_t total = 32u;
+			auto add_saturated = [&](std::size_t add) noexcept
+			{
+				if (total > k_max_resume_command_log_budget_bytes ||
+					add > k_max_resume_command_log_budget_bytes - total)
+				{
+					total = k_max_resume_command_log_budget_bytes + 1u;
+					return;
+				}
+				total += add;
+			};
+			auto add_array_cost = [&](std::size_t count, std::size_t per_item) noexcept
+			{
+				if (count == 0)
+				{
+					return;
+				}
+				if (count > k_max_resume_command_log_budget_bytes / per_item)
+				{
+					total = k_max_resume_command_log_budget_bytes + 1u;
+					return;
+				}
+				add_saturated(48u + count * per_item);
+			};
+
+			if (cmd.command_seq != 0) add_saturated(52u);
+			if (cmd.turn_number != 1) add_saturated(44u);
+			if (cmd.phase != rules::Phase::main_1) add_saturated(64u);
+			if (cmd.kind != rules::CommandKind::pass_priority) add_saturated(64u);
+			if (cmd.player != 0) add_saturated(40u);
+			if (cmd.zone_index != 0) add_saturated(48u);
+			if (cmd.permanent_id != 0) add_saturated(48u);
+			if (cmd.secondary_permanent_id != 0) add_saturated(56u);
+			if (cmd.ability_index != 0) add_saturated(48u);
+			if (!is_default_cast_options(cmd.cast_options))
+			{
+				add_saturated(56u);
+				if (cmd.cast_options.target != rules::Target{}) add_saturated(128u);
+				if (cmd.cast_options.secondary_target != rules::Target{}) add_saturated(136u);
+				if (cmd.cast_options.chosen_x != 0) add_saturated(44u);
+				if (cmd.cast_options.chosen_mode != -1) add_saturated(48u);
+				if (cmd.cast_options.additional_cost_perm_id != 0) add_saturated(56u);
+				if (cmd.cast_options.additional_cost_hand_index.has_value()) add_saturated(60u);
+			}
+			if (cmd.target != rules::Target{}) add_saturated(120u);
+			add_array_cost(cmd.attacker_ids.size(), 32u);
+			add_array_cost(cmd.blocks.size(), 128u);
+			add_array_cost(cmd.ordered_blocker_ids.size(), 32u);
+			if (cmd.mana_color.has_value()) add_saturated(40u);
+			if (cmd.flag) add_saturated(36u);
+			if (cmd.target_phase != rules::Phase::main_1) add_saturated(68u);
+			if (!cmd.own_turn) add_saturated(36u);
+			if (cmd.auto_pass_mode != rules::AutoPassMode::smart_auto) add_saturated(60u);
+			return total;
+		}
 
 		void write_command_log(
 			labrador::JsonWriter& w,
 			std::string_view k,
 			const std::vector<rules::MatchCommand>& log)
 		{
+			std::size_t start_index = log.size();
+			std::size_t kept = 0;
+			std::size_t bytes_used = 0;
+			while (start_index > 0 && kept < k_max_resume_command_log_entries)
+			{
+				const std::size_t est = estimate_command_json_bytes(log[start_index - 1]);
+				if (est > k_max_resume_command_log_budget_bytes - bytes_used)
+				{
+					break;
+				}
+				bytes_used += est;
+				--start_index;
+				++kept;
+			}
 			w.key(k);
 			w.begin_array();
-			for (const rules::MatchCommand& cmd : log)
+			for (std::size_t i = start_index; i < log.size(); ++i)
 			{
 				w.begin_object();
-				write_fields<MatchCommandSchema>(w, cmd, current_resume_schema_version);
+				write_fields<MatchCommandSchema>(w, log[i], current_resume_schema_version);
 				w.end_object();
 			}
 			w.end_array();
@@ -1590,9 +1859,26 @@ namespace manaclub::game::codec
 		require_player_index(state.active_player, "match_state.active_player");
 		require_player_index(state.priority_player, "match_state.priority_player");
 		require_player_index(state.starting_player, "match_state.starting_player");
+		if (state.winner.has_value() && state.is_draw)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state' cannot have both winner and is_draw set.");
+		}
 		if (state.winner.has_value())
 		{
 			require_player_index(*state.winner, "match_state.winner");
+		}
+		if (state.consecutive_passes < 0 || state.consecutive_passes > 2)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.consecutive_passes' must be in [0, 2] (got " +
+				std::to_string(state.consecutive_passes) + ").");
+		}
+		if (state.triggers_queued_this_turn < 0)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.triggers_queued_this_turn' must be >= 0 (got " +
+				std::to_string(state.triggers_queued_this_turn) + ").");
 		}
 		if (state.turn_number < 1)
 		{
@@ -1618,12 +1904,12 @@ namespace manaclub::game::codec
 				"Resume snapshot field 'match_state.survive_turn_limit' must be >= 0 (got " +
 				std::to_string(state.config.survive_turn_limit) + ").");
 		}
-		if (static_cast<int>(state.battlefield.size()) > rules::max_battlefield_permanents)
+		if (static_cast<int>(state.battlefield.size()) > rules::max_total_battlefield_permanents)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.battlefield' size " +
 				std::to_string(state.battlefield.size()) + " exceeds limit of " +
-				std::to_string(rules::max_battlefield_permanents) + ".");
+				std::to_string(rules::max_total_battlefield_permanents) + ".");
 		}
 		if (!is_valid_duel_modifier(state.config.modifier))
 		{
@@ -1644,6 +1930,11 @@ namespace manaclub::game::codec
 			}
 		}
 		validate_rule_overrides(state.config.overrides, pack, "match_state.overrides");
+		if (state.next_instance_id < 1)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.next_instance_id' must be >= 1.");
+		}
 		if (state.next_command_seq < 1)
 		{
 			throw std::runtime_error(
@@ -1686,6 +1977,7 @@ namespace manaclub::game::codec
 			}
 		};
 
+		std::set<int> used_instance_ids;
 		for (std::size_t p = 0; p < state.players.size(); ++p)
 		{
 			const std::string prefix = "match_state.players[" + std::to_string(p) + "]";
@@ -1729,7 +2021,6 @@ namespace manaclub::game::codec
 						"Resume snapshot field '" + prefix +
 						".graveyard_ids' length does not match graveyard length.");
 				}
-				std::set<int> gy_id_set;
 				for (std::size_t gi = 0; gi < player.graveyard_ids.size(); ++gi)
 				{
 					const int gid = player.graveyard_ids[gi];
@@ -1739,7 +2030,7 @@ namespace manaclub::game::codec
 							"Resume snapshot field '" + prefix + ".graveyard_ids[" +
 							std::to_string(gi) + "]' must be > 0.");
 					}
-					if (!gy_id_set.insert(gid).second)
+					if (!used_instance_ids.insert(gid).second)
 					{
 						throw std::runtime_error(
 							"Resume snapshot field '" + prefix + ".graveyard_ids[" +
@@ -1757,8 +2048,98 @@ namespace manaclub::game::codec
 			{
 				const rules::UndoAction& act = player.undo_stack[ui];
 				const std::string uprefix = prefix + ".undo_stack[" + std::to_string(ui) + "]";
+				if (!is_valid_undo_action_kind(act.kind))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + uprefix + ".kind' has invalid undo action kind.");
+				}
+				if (act.permanent_id <= 0 || act.permanent_id >= state.next_instance_id)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + uprefix +
+						".permanent_id' out of [1, next_instance_id) bounds (got " +
+						std::to_string(act.permanent_id) + ").");
+				}
+				if (act.turn_number < 1)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + uprefix + ".turn_number' must be >= 1 (got " +
+						std::to_string(act.turn_number) + ").");
+				}
+				if (!is_valid_phase(act.phase))
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + uprefix + ".phase' has invalid phase value.");
+				}
 				require_player_index(act.priority_player, uprefix + ".priority_player");
+				if (act.prev_consecutive_passes < 0 || act.prev_consecutive_passes > 2)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + uprefix +
+						".prev_consecutive_passes' must be in [0, 2] (got " +
+						std::to_string(act.prev_consecutive_passes) + ").");
+				}
+				if (act.colorless_added < 0 || act.prev_mana_pool.colorless < 0)
+				{
+					throw std::runtime_error(
+						"Resume snapshot field '" + uprefix + "' has negative colorless mana value.");
+				}
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if (act.prev_mana_pool.colored[c] < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + uprefix + ".prev_mana_pool.colored[" +
+							std::to_string(c) + "]' must be >= 0.");
+					}
+				}
 				require_optional_card(pack, act.card_id, uprefix + ".card_id");
+				for (std::size_t ci = 0; ci < act.colors_added.size(); ++ci)
+				{
+					if (!is_valid_mana_color(act.colors_added[ci]))
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + uprefix + ".colors_added[" +
+							std::to_string(ci) + "]' has invalid ManaColor value.");
+					}
+				}
+				if (act.kind == rules::UndoActionKind::tap_land)
+				{
+					if (act.colors_added.size() != 1 || act.colorless_added != 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + uprefix +
+							"' tap_land must record exactly 1 added color and 0 colorless.");
+					}
+				}
+				else if (act.kind == rules::UndoActionKind::mana_ability)
+				{
+					if (act.card_id.empty() || act.ability_index < 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + uprefix +
+							"' mana_ability requires non-empty card_id and ability_index >= 0.");
+					}
+					for (std::size_t ti = 0; ti < act.auto_tapped_perm_ids.size(); ++ti)
+					{
+						const int tid = act.auto_tapped_perm_ids[ti];
+						if (tid <= 0 || tid >= state.next_instance_id)
+						{
+							throw std::runtime_error(
+								"Resume snapshot field '" + uprefix + ".auto_tapped_perm_ids[" +
+								std::to_string(ti) + "]' out of [1, next_instance_id) bounds.");
+						}
+					}
+				}
+				else if (act.kind == rules::UndoActionKind::play_land)
+				{
+					if (act.card_id.empty() || act.ability_index != -1 ||
+						!act.colors_added.empty() || act.colorless_added != 0)
+					{
+						throw std::runtime_error(
+							"Resume snapshot field '" + uprefix + "' play_land has invalid fields.");
+					}
+				}
 			}
 			for (std::size_t ti = 0; ti < player.manual_mana_taps.size(); ++ti)
 			{
@@ -1800,12 +2181,13 @@ namespace manaclub::game::codec
 						std::to_string(ri) + "].amount' must be >= 0.");
 				}
 			}
-			if (!perm_ids.insert(perm.instance_id).second)
+			if (!used_instance_ids.insert(perm.instance_id).second)
 			{
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + ".instance_id' duplicates instance_id " +
 					std::to_string(perm.instance_id) + ".");
 			}
+			perm_ids.insert(perm.instance_id);
 			max_instance_id_used = std::max(max_instance_id_used, perm.instance_id);
 		}
 		if (state.next_instance_id <= max_instance_id_used)
@@ -1816,20 +2198,53 @@ namespace manaclub::game::codec
 				std::to_string(max_instance_id_used) + ").");
 		}
 
+		const rules::CardCatalog catalog(pack.cards);
 		for (std::size_t i = 0; i < state.battlefield.size(); ++i)
 		{
 			const rules::Permanent& perm = state.battlefield[i];
-			if (perm.attached_to != 0 &&
-				(perm.attached_to == perm.instance_id || !perm_ids.contains(perm.attached_to)))
+			if (perm.attached_to == 0)
+			{
+				continue;
+			}
+			const std::string prefix = "match_state.battlefield[" + std::to_string(i) + "]";
+			if (perm.attached_to == perm.instance_id || !perm_ids.contains(perm.attached_to))
 			{
 				throw std::runtime_error(
-					"Resume snapshot field 'match_state.battlefield[" + std::to_string(i) +
-					"].attached_to' references invalid permanent id " +
+					"Resume snapshot field '" + prefix +
+					".attached_to' references invalid permanent id " +
 					std::to_string(perm.attached_to) + ".");
+			}
+			const rules::CardDef* att_def = catalog.find(perm.card_id);
+			if (att_def == nullptr || (!is_equipment_card(*att_def) && !is_aura_card(*att_def)))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".attached_to' cannot be set on non-equipment/non-aura permanent '" +
+					perm.card_id + "'.");
+			}
+			const rules::Permanent* host = rules::find_permanent(state, perm.attached_to);
+			if (host == nullptr)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".attached_to' references missing host permanent id " +
+					std::to_string(perm.attached_to) + ".");
+			}
+			if (is_equipment_card(*att_def) && host->controller != perm.controller)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".attached_to' equipment must be attached to a creature controlled by the same player.");
+			}
+			const rules::CardDef* host_def = catalog.find(host->card_id);
+			if (host_def == nullptr || host_def->type != rules::CardType::creature)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".attached_to' host permanent must be a creature.");
 			}
 		}
 
-		const rules::CardCatalog catalog(pack.cards);
 		for (int p = 0; p < 2; ++p)
 		{
 			const int creature_slots = rules::occupied_creature_slots(state, catalog, p);
@@ -1840,12 +2255,41 @@ namespace manaclub::game::codec
 					std::to_string(creature_slots) + " creature slots (limit " +
 					std::to_string(state.config.max_creature_slots) + ").");
 			}
-			const int support_slots = rules::occupied_support_slots(state, catalog, p);
-			if (support_slots > state.config.max_support_slots)
+			// Detached Equipment may legally overflow max_support_slots when a host
+			// dies or gains protection after equipping freed a slot; enforce the cap
+			// on non-equipment unattached supports (matching check_match_invariants).
+			int non_equip_support_slots = 0;
+			std::vector<std::string_view> seen_support_tokens;
+			for (const rules::Permanent& perm : state.battlefield)
+			{
+				if (perm.controller != p || perm.attached_to != 0)
+				{
+					continue;
+				}
+				const rules::CardDef* def = catalog.find(perm.card_id);
+				if (def == nullptr || !is_support_card(*def) || is_equipment_card(*def))
+				{
+					continue;
+				}
+				if (!perm.is_token)
+				{
+					++non_equip_support_slots;
+					continue;
+				}
+				if (std::find(
+					seen_support_tokens.begin(),
+					seen_support_tokens.end(),
+					perm.card_id) == seen_support_tokens.end())
+				{
+					seen_support_tokens.push_back(perm.card_id);
+					++non_equip_support_slots;
+				}
+			}
+			if (non_equip_support_slots > state.config.max_support_slots)
 			{
 				throw std::runtime_error(
 					"Resume snapshot player " + std::to_string(p) + " occupies " +
-					std::to_string(support_slots) + " support slots (limit " +
+					std::to_string(non_equip_support_slots) + " support slots (limit " +
 					std::to_string(state.config.max_support_slots) + ").");
 			}
 		}
@@ -1921,7 +2365,13 @@ namespace manaclub::game::codec
 					std::to_string(id) + ".");
 			}
 		}
+		if (state.combat.blocker_order_declared != state.combat.unordered_attackers.empty())
+		{
+			throw std::runtime_error(
+				"Resume snapshot field 'match_state.combat.blocker_order_declared' disagrees with unordered_attackers.empty().");
+		}
 		std::set<int> blocker_ids;
+		std::map<int, int> blocker_counts;
 		for (std::size_t i = 0; i < state.combat.blocks.size(); ++i)
 		{
 			const rules::BlockAssignment& block = state.combat.blocks[i];
@@ -1959,11 +2409,22 @@ namespace manaclub::game::codec
 					"Resume snapshot field '" + prefix + "' references the same permanent " +
 					std::to_string(block.blocker_id) + " as blocker and attacker.");
 			}
+			++blocker_counts[block.attacker_id];
+		}
+		for (const int id : state.combat.unordered_attackers)
+		{
+			const auto it = blocker_counts.find(id);
+			if (it == blocker_counts.end() || it->second < 2)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.combat.unordered_attackers' references attacker permanent id " +
+					std::to_string(id) + " with fewer than 2 blockers in combat.blocks.");
+			}
 		}
 
 		auto has_emblem_id = [&state](int controller, std::string_view emblem_id) noexcept
 		{
-			if (controller < 0 || controller > 1)
+			if (emblem_id.empty() || controller < 0 || controller > 1)
 			{
 				return false;
 			}
@@ -1991,10 +2452,16 @@ namespace manaclub::game::codec
 					"Resume snapshot field '" + prefix + ".stack_id' must be > 0 (got " +
 					std::to_string(item.stack_id) + ").");
 			}
-			if (item.source_permanent_id < 0)
+			if (item.source_permanent_id < 0 || item.source_permanent_id >= state.next_instance_id)
 			{
 				throw std::runtime_error(
-					"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+					"Resume snapshot field '" + prefix +
+					".source_permanent_id' out of [0, next_instance_id) bounds.");
+			}
+			if (item.saga_chapter < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".saga_chapter' must be >= 0.");
 			}
 			if (!stack_ids.insert(item.stack_id).second)
 			{
@@ -2005,13 +2472,23 @@ namespace manaclub::game::codec
 			max_stack_id_used = std::max(max_stack_id_used, item.stack_id);
 			validate_target(item.target, prefix + ".target");
 			validate_target(item.secondary_target, prefix + ".secondary_target");
+			if (item.is_emblem_source &&
+				(item.kind != rules::StackItemKind::triggered_ability ||
+					item.source_permanent_id != 0 ||
+					!has_emblem_id(item.controller, item.card_id)))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".is_emblem_source' requires triggered_ability with source_permanent_id == 0 and a matching emblem id '" +
+					item.card_id + "'.");
+			}
 			const bool is_emblem_stack_trigger =
 				item.kind == rules::StackItemKind::triggered_ability &&
 				item.source_permanent_id == 0 &&
 				has_emblem_id(item.controller, item.card_id);
 			if (!is_emblem_stack_trigger)
 			{
-				require_optional_card(pack, item.card_id, prefix + ".card_id");
+				require_card(pack, item.card_id, prefix + ".card_id");
 			}
 			require_optional_card(pack, item.target_card_id, prefix + ".target_card_id");
 			require_optional_card(
@@ -2037,17 +2514,32 @@ namespace manaclub::game::codec
 			const std::string prefix = "match_state.pending_triggers[" + std::to_string(i) + "]";
 			const rules::PendingTrigger& trig = state.pending_triggers[i];
 			require_player_index(trig.controller, prefix + ".controller");
-			if (trig.source_permanent_id < 0)
+			if (trig.source_permanent_id < 0 || trig.source_permanent_id >= state.next_instance_id)
 			{
 				throw std::runtime_error(
-					"Resume snapshot field '" + prefix + ".source_permanent_id' must be >= 0.");
+					"Resume snapshot field '" + prefix +
+					".source_permanent_id' out of [0, next_instance_id) bounds.");
+			}
+			if (trig.saga_chapter < 0)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix + ".saga_chapter' must be >= 0.");
+			}
+			if (trig.is_emblem_source &&
+				(trig.source_permanent_id != 0 ||
+					!has_emblem_id(trig.controller, trig.source_card_id)))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".is_emblem_source' requires source_permanent_id == 0 and a matching emblem id '" +
+					trig.source_card_id + "'.");
 			}
 			const bool is_emblem_pending_trigger =
 				trig.source_permanent_id == 0 &&
 				has_emblem_id(trig.controller, trig.source_card_id);
 			if (!is_emblem_pending_trigger)
 			{
-				require_optional_card(pack, trig.source_card_id, prefix + ".source_card_id");
+				require_card(pack, trig.source_card_id, prefix + ".source_card_id");
 			}
 			require_optional_card(pack, trig.effect.token_card_id, prefix + ".effect.token_card_id");
 			for (std::size_t j = 0; j < trig.extra_effects.size(); ++j)
@@ -2079,10 +2571,35 @@ namespace manaclub::game::codec
 			}
 		};
 
+		auto validate_deferred_spell =
+			[&](bool defer_spell_move,
+				const std::string& deferred_spell_card_id,
+				int deferred_spell_controller,
+				const std::string& field_prefix)
+		{
+			require_player_index(
+				deferred_spell_controller, field_prefix + ".deferred_spell_controller");
+			if (defer_spell_move)
+			{
+				require_card(
+					pack, deferred_spell_card_id, field_prefix + ".deferred_spell_card_id");
+			}
+			else
+			{
+				require_optional_card(
+					pack, deferred_spell_card_id, field_prefix + ".deferred_spell_card_id");
+			}
+		};
+
 		if (const rules::PendingScry* scry_ptr = state.pending_scry())
 		{
 			const rules::PendingScry& scry = *scry_ptr;
 			require_player_index(scry.player, "match_state.pending_scry.player");
+			if (scry.cards.empty())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_scry.cards' must not be empty.");
+			}
 			if (scry.after_source_permanent_id < 0)
 			{
 				throw std::runtime_error(
@@ -2092,6 +2609,11 @@ namespace manaclub::game::codec
 				scry.source_card_id,
 				scry.after_source_permanent_id,
 				scry.is_spell,
+				"match_state.pending_scry");
+			validate_deferred_spell(
+				scry.defer_spell_move,
+				scry.deferred_spell_card_id,
+				scry.deferred_spell_controller,
 				"match_state.pending_scry");
 			validate_target(scry.after_target, "match_state.pending_scry.after_target");
 			validate_target(scry.after_secondary_target, "match_state.pending_scry.after_secondary_target");
@@ -2117,6 +2639,13 @@ namespace manaclub::game::codec
 					"Resume snapshot field 'match_state.pending_discard.remaining' must be > 0 (got " +
 					std::to_string(discard.remaining) + ").");
 			}
+			if (!rules::match_over(state) &&
+				state.players[static_cast<std::size_t>(discard.player)].hand.empty())
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_discard' requires a non-empty hand for player " +
+					std::to_string(discard.player) + ".");
+			}
 			if (discard.after_source_permanent_id < 0)
 			{
 				throw std::runtime_error(
@@ -2126,6 +2655,11 @@ namespace manaclub::game::codec
 				discard.source_card_id,
 				discard.after_source_permanent_id,
 				discard.is_spell,
+				"match_state.pending_discard");
+			validate_deferred_spell(
+				discard.defer_spell_move,
+				discard.deferred_spell_card_id,
+				discard.deferred_spell_controller,
 				"match_state.pending_discard");
 			validate_target(discard.after_target, "match_state.pending_discard.after_target");
 			validate_target(discard.after_secondary_target, "match_state.pending_discard.after_secondary_target");
@@ -2150,6 +2684,12 @@ namespace manaclub::game::codec
 					"Resume snapshot field 'match_state.pending_sacrifice.remaining' must be > 0 (got " +
 					std::to_string(sacrifice.remaining) + ").");
 			}
+			if (!rules::match_over(state) && !rules::needs_forced_sacrifice(state, catalog))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field 'match_state.pending_sacrifice' is unsatisfiable: player " +
+					std::to_string(sacrifice.player) + " controls no creature to sacrifice.");
+			}
 			if (sacrifice.after_source_permanent_id < 0)
 			{
 				throw std::runtime_error(
@@ -2159,6 +2699,11 @@ namespace manaclub::game::codec
 				sacrifice.source_card_id,
 				sacrifice.after_source_permanent_id,
 				sacrifice.is_spell,
+				"match_state.pending_sacrifice");
+			validate_deferred_spell(
+				sacrifice.defer_spell_move,
+				sacrifice.deferred_spell_card_id,
+				sacrifice.deferred_spell_controller,
 				"match_state.pending_sacrifice");
 			validate_target(sacrifice.after_target, "match_state.pending_sacrifice.after_target");
 			validate_target(sacrifice.after_secondary_target, "match_state.pending_sacrifice.after_secondary_target");
@@ -2186,6 +2731,11 @@ namespace manaclub::game::codec
 				fetch.source_card_id,
 				fetch.after_source_permanent_id,
 				fetch.is_spell,
+				"match_state.pending_land_fetch");
+			validate_deferred_spell(
+				fetch.defer_spell_move,
+				fetch.deferred_spell_card_id,
+				fetch.deferred_spell_controller,
 				"match_state.pending_land_fetch");
 			validate_target(fetch.after_target, "match_state.pending_land_fetch.after_target");
 			validate_target(fetch.after_secondary_target, "match_state.pending_land_fetch.after_secondary_target");

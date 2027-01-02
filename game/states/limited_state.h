@@ -78,7 +78,7 @@ namespace manaclub::game
 		int active_run_pack_size() const noexcept;
 		void set_keeper_mode(bool keeper);
 		void cycle_selected_cube(int delta);
-		void start_new_run(world::LimitedFormat format);
+		void start_new_run(world::LimitedFormat format, bool confirmed_overwrite = false);
 		void abandon_run();
 		void save_limited_resume() const;
 		void clear_limited_resume() const;
@@ -144,6 +144,7 @@ namespace manaclub::game
 		void handle_deck_tap(const labrador::Vector2F& pos);
 		void handle_gauntlet_tap(const labrador::Vector2F& pos);
 		void handle_abandon_tap(const labrador::Vector2F& pos);
+		void handle_overwrite_tap(const labrador::Vector2F& pos);
 		void handle_export_tap(const labrador::Vector2F& pos);
 		void handle_keyboard(const UiInputSnapshot& ui);
 		std::string draft_card_id_at(const labrador::Vector2F& pos) const;
@@ -184,6 +185,9 @@ namespace manaclub::game
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_abandon_modal(
+			labrador::DrawList& list,
+			const labrador::RenderResources& resources) const;
+		void draw_overwrite_modal(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources) const;
 		void draw_export_modal(
@@ -233,6 +237,13 @@ namespace manaclub::game
 		// Overlays / modals
 		bool stats_modal_open_ = false;
 		bool abandon_modal_open_ = false;
+		bool overwrite_modal_open_ = false;
+		world::LimitedFormat pending_start_format_ = world::LimitedFormat::sealed;
+		bool overwrite_is_keeper_ = false;
+		int overwrite_existing_fee_ = 0;
+		std::string overwrite_existing_summary_;
+		bool launcher_has_saved_resume_ = false;
+		std::string launcher_saved_resume_note_;
 		bool export_modal_open_ = false;
 		std::size_t export_slot_index_ = 0;
 		std::optional<std::string> inspected_card_id_;
@@ -253,6 +264,7 @@ namespace manaclub::game
 		int gauntlet_focus_ = 0; // !finished: 0=action,1=export,2=edit,3=drop,4=back; finished: 0=new,1=export,(2=prize),last=back
 		int stats_modal_focus_ = 0; // 0=auto-build, 1=close, 2..8=MV bars 0..6+
 		int abandon_modal_focus_ = 0; // 0=keep, 1=drop
+		int overwrite_modal_focus_ = 0; // 0=keep, 1=replace
 		int export_modal_focus_ = 0; // 0=slot picker, 1=save slot, 2=copy mc2, 3=close
 		std::uint64_t seen_reload_generation_ = 0;
 		bool last_large_text_mode_ = false;

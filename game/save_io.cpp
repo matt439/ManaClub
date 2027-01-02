@@ -358,7 +358,7 @@ namespace manaclub::game
 				codec::Field<world::CampaignSave, &world::CampaignSave::left_handed_hud, 8>{ "left_handed_hud" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::casual_assist, 8>{ "casual_assist" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::auto_resume_on_launch, 8>{ "auto_resume_on_launch" },
-				// v9 (+10 = 75 fields)
+				// v9 (+14 = 79 fields; paid-round tracking fields are optional/additive)
 				codec::Field<world::CampaignSave, &world::CampaignSave::master_league_tier, 9>{ "master_league_tier" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::title_defenses, 9>{ "title_defenses" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::ng_plus_badge_club_ids, 9>{ "ng_plus_badge_club_ids" },
@@ -368,7 +368,15 @@ namespace manaclub::game
 				codec::Field<world::CampaignSave, &world::CampaignSave::daily_cup_best_score, 9>{ "daily_cup_best_score" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::swiss_leagues_won, 9>{ "swiss_leagues_won" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::unlocked_secret_npc_ids, 9>{ "unlocked_secret_npc_ids" },
-				codec::Field<world::CampaignSave, &world::CampaignSave::trader_last_swap_seed, 9>{ "trader_last_swap_seed" });
+				codec::Field<world::CampaignSave, &world::CampaignSave::trader_last_swap_seed, 9>{ "trader_last_swap_seed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::daily_paid_seed, 9>{
+					"daily_paid_seed", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::CampaignSave, &world::CampaignSave::daily_paid_rounds_mask, 9>{
+					"daily_paid_rounds_mask", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::CampaignSave, &world::CampaignSave::weekly_paid_seed, 9>{
+					"weekly_paid_seed", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::CampaignSave, &world::CampaignSave::weekly_paid_rounds_mask, 9>{
+					"weekly_paid_rounds_mask", codec::FieldPresence::optional_omit_default });
 		};
 
 		world::CampaignSave parse_save_root(const labrador::JsonValue& root)
@@ -495,7 +503,8 @@ namespace manaclub::game
 		QuarantineResult quarantine_corrupt_file(const std::string& path)
 		{
 			QuarantineResult result;
-			const std::filesystem::path native = labrador::path_from_utf8(path);
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
 			std::error_code st_ec;
 			const std::filesystem::file_status st =
 				std::filesystem::symlink_status(native, st_ec);
@@ -508,18 +517,21 @@ namespace manaclub::game
 				}
 				return result;
 			}
-			if (st.type() == std::filesystem::file_type::not_found)
+			if (st.type() == std::filesystem::file_type::not_found &&
+				!codec::is_symlink_entry(native))
 			{
 				return result;
 			}
-			if (st.type() != std::filesystem::file_type::regular)
+			if (codec::is_symlink_entry(native) ||
+				st.type() != std::filesystem::file_type::regular)
 			{
 				result.error = "'" + path + "' is not a regular file";
 				return result;
 			}
 
 			const std::string dst_path = corrupt_path_for(path);
-			const std::filesystem::path dst_native = labrador::path_from_utf8(dst_path);
+			const std::filesystem::path dst_native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(dst_path)));
 			std::error_code dst_ec;
 			const std::filesystem::file_status dst_st =
 				std::filesystem::symlink_status(dst_native, dst_ec);
@@ -529,9 +541,10 @@ namespace manaclub::game
 					"failed to inspect quarantine path '" + dst_path + "': " + dst_ec.message();
 				return result;
 			}
-			if (!dst_ec &&
-				dst_st.type() != std::filesystem::file_type::not_found &&
-				dst_st.type() != std::filesystem::file_type::regular)
+			if (codec::is_symlink_entry(dst_native) ||
+				(!dst_ec &&
+					dst_st.type() != std::filesystem::file_type::not_found &&
+					dst_st.type() != std::filesystem::file_type::regular))
 			{
 				result.error =
 					"quarantine path '" + dst_path + "' is not a regular file";

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,6 +21,25 @@ namespace manaclub::world
 			return std::find(list.begin(), list.end(), value) != list.end();
 		}
 
+		int saturating_add_int(int a, int b) noexcept
+		{
+			if (b > 0)
+			{
+				if (a > std::numeric_limits<int>::max() - b)
+				{
+					return std::numeric_limits<int>::max();
+				}
+			}
+			else if (b < 0)
+			{
+				if (a < std::numeric_limits<int>::min() - b)
+				{
+					return std::numeric_limits<int>::min();
+				}
+			}
+			return a + b;
+		}
+
 		bool matches_modifier(
 			const ProgressionPredicate& pred,
 			rules::DuelModifier actual,
@@ -27,7 +47,7 @@ namespace manaclub::world
 		{
 			rules::ModifierFlags combined = actual_flags;
 			combined.add(actual);
-			if (pred.modifier.has_value())
+			if (pred.modifier.has_value() && *pred.modifier != rules::DuelModifier::none)
 			{
 				return combined.has(*pred.modifier);
 			}
@@ -497,7 +517,8 @@ namespace manaclub::world
 			{
 				unlocked_ids.push_back(def.id);
 				summary.newly_unlocked_ids.push_back(def.id);
-				summary.total_reward_currency += def.reward_currency;
+				summary.total_reward_currency = saturating_add_int(
+					summary.total_reward_currency, std::max(0, def.reward_currency));
 			}
 		}
 
@@ -513,7 +534,8 @@ namespace manaclub::world
 			{
 				unlocked_ids.push_back(def.id);
 				summary.newly_unlocked_ids.push_back(def.id);
-				summary.total_reward_currency += std::max(0, def.reward_currency);
+				summary.total_reward_currency = saturating_add_int(
+					summary.total_reward_currency, std::max(0, def.reward_currency));
 			}
 		}
 		return summary;

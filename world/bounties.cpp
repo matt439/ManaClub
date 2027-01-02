@@ -121,18 +121,65 @@ namespace manaclub::world
 			std::optional<ProgressionPredicate> predicate{};
 		};
 
+		bool is_bounty_eligible(
+			BountyKind kind,
+			const std::optional<ProgressionPredicate>& predicate,
+			const BountyRollContext& roll_ctx) noexcept
+		{
+			const bool has_available_puzzles =
+				roll_ctx.has_puzzles && roll_ctx.has_unsolved_puzzles;
+			if (kind == BountyKind::solve_puzzle && !has_available_puzzles)
+			{
+				return false;
+			}
+			if (kind == BountyKind::use_cycling_or_flashback &&
+				!roll_ctx.has_cycling_or_flashback)
+			{
+				return false;
+			}
+			if (predicate.has_value())
+			{
+				if (predicate->metric == PredicateMetric::solve_puzzle)
+				{
+					if (predicate->puzzle_id.empty())
+					{
+						if (!has_available_puzzles)
+						{
+							return false;
+						}
+					}
+					else if (!roll_ctx.has_puzzles ||
+						std::find(
+							roll_ctx.solved_puzzle_ids.begin(),
+							roll_ctx.solved_puzzle_ids.end(),
+							predicate->puzzle_id) != roll_ctx.solved_puzzle_ids.end())
+					{
+						return false;
+					}
+				}
+				else if (predicate->metric == PredicateMetric::use_cycling_or_flashback &&
+					!roll_ctx.has_cycling_or_flashback)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
 		ActiveBounty roll_bounty(
 			const std::vector<BountyKind>& excluded_kinds,
 			const std::vector<std::string>& excluded_template_ids,
 			std::uint64_t& rotation_seed,
-			const std::vector<BountyTemplateDef>& extra_templates)
+			const std::vector<BountyTemplateDef>& extra_templates,
+			const BountyRollContext& roll_ctx)
 		{
 			std::vector<ResolvedBountyChoice> pool;
 			pool.reserve(k_bounty_templates.size() + extra_templates.size());
 
 			for (const BountyTemplate& tpl : k_bounty_templates)
 			{
-				if (contains_kind(excluded_kinds, tpl.kind))
+				if (contains_kind(excluded_kinds, tpl.kind) ||
+					!is_bounty_eligible(tpl.kind, std::nullopt, roll_ctx))
 				{
 					continue;
 				}
@@ -146,7 +193,8 @@ namespace manaclub::world
 			for (const BountyTemplateDef& tpl : extra_templates)
 			{
 				if (!is_valid_bounty_kind(tpl.kind) ||
-					contains_template_id(excluded_template_ids, tpl.id))
+					contains_template_id(excluded_template_ids, tpl.id) ||
+					!is_bounty_eligible(tpl.kind, tpl.predicate, roll_ctx))
 				{
 					continue;
 				}
@@ -245,7 +293,7 @@ namespace manaclub::world
 			ctx.last_flashbacks = report.flashbacks;
 			ctx.last_saga_chapters = report.saga_chapters;
 			ctx.last_modifier = report.modifier;
-			ctx.last_modifiers = rules::ModifierFlags::from_modifier(report.modifier);
+			ctx.last_modifiers = report.effective_modifiers();
 			ctx.last_deck_colors = report.deck_colors;
 			ctx.last_deck_subtypes = report.deck_subtypes;
 			ctx.last_club_id = report.club_id;
@@ -308,7 +356,7 @@ namespace manaclub::world
 			case BountyKind::deal_damage:
 				return std::max(0, report.damage_dealt);
 			case BountyKind::win_with_modifier:
-				return (report.won && report.modifier != rules::DuelModifier::none) ? 1 : 0;
+				return (report.won && !report.effective_modifiers().empty()) ? 1 : 0;
 			case BountyKind::solve_puzzle:
 				return (report.won && report.is_puzzle) ? 1 : 0;
 			case BountyKind::play_skirmish:
@@ -516,7 +564,8 @@ namespace manaclub::world
 	void ensure_active_bounties(
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
-		const std::vector<BountyTemplateDef>& extra_templates)
+		const std::vector<BountyTemplateDef>& extra_templates,
+		const BountyRollContext& roll_ctx)
 	{
 		std::vector<ActiveBounty> cleaned;
 		cleaned.reserve(active_bounty_count);
@@ -580,7 +629,7 @@ namespace manaclub::world
 		while (cleaned.size() < active_bounty_count)
 		{
 			ActiveBounty next = roll_bounty(
-				used_kinds, used_template_ids, rotation_seed, extra_templates);
+				used_kinds, used_template_ids, rotation_seed, extra_templates, roll_ctx);
 			if (!next.predicate.has_value())
 			{
 				used_kinds.push_back(next.kind);
@@ -600,9 +649,10 @@ namespace manaclub::world
 		std::uint64_t& rotation_seed,
 		bool& reroll_available,
 		const BountyMatchReport& report,
-		const std::vector<BountyTemplateDef>& extra_templates)
+		const std::vector<BountyTemplateDef>& extra_templates,
+		const BountyRollContext& roll_ctx)
 	{
-		ensure_active_bounties(active, rotation_seed, extra_templates);
+		ensure_active_bounties(active, rotation_seed, extra_templates, roll_ctx);
 
 		BountyUpdateResult result;
 
@@ -656,10 +706,11 @@ namespace manaclub::world
 		std::size_t slot_index,
 		std::uint64_t& rotation_seed,
 		int& bounty_streak,
-		const std::vector<BountyTemplateDef>& extra_templates)
+		const std::vector<BountyTemplateDef>& extra_templates,
+		const BountyRollContext& roll_ctx)
 	{
 		BountyClaimResult result;
-		ensure_active_bounties(active, rotation_seed, extra_templates);
+		ensure_active_bounties(active, rotation_seed, extra_templates, roll_ctx);
 		if (slot_index >= active.size())
 		{
 			return result;
@@ -694,7 +745,7 @@ namespace manaclub::world
 		const std::vector<BountyKind> excluded_kinds = collect_kinds(active);
 		const std::vector<std::string> excluded_templates = collect_template_ids(active);
 		active[slot_index] = roll_bounty(
-			excluded_kinds, excluded_templates, rotation_seed, extra_templates);
+			excluded_kinds, excluded_templates, rotation_seed, extra_templates, roll_ctx);
 		return result;
 	}
 
@@ -702,10 +753,11 @@ namespace manaclub::world
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
 		int& bounty_streak,
-		const std::vector<BountyTemplateDef>& extra_templates)
+		const std::vector<BountyTemplateDef>& extra_templates,
+		const BountyRollContext& roll_ctx)
 	{
 		BountyClaimResult combined;
-		ensure_active_bounties(active, rotation_seed, extra_templates);
+		ensure_active_bounties(active, rotation_seed, extra_templates, roll_ctx);
 
 		for (std::size_t i = 0; i < active.size(); ++i)
 		{
@@ -715,7 +767,7 @@ namespace manaclub::world
 				continue;
 			}
 			const BountyClaimResult single = claim_bounty(
-				active, i, rotation_seed, bounty_streak, extra_templates);
+				active, i, rotation_seed, bounty_streak, extra_templates, roll_ctx);
 			if (!single.claimed)
 			{
 				continue;
@@ -743,13 +795,14 @@ namespace manaclub::world
 		std::size_t slot_index,
 		std::uint64_t& rotation_seed,
 		bool& reroll_available,
-		const std::vector<BountyTemplateDef>& extra_templates)
+		const std::vector<BountyTemplateDef>& extra_templates,
+		const BountyRollContext& roll_ctx)
 	{
 		if (!reroll_available)
 		{
 			return false;
 		}
-		ensure_active_bounties(active, rotation_seed, extra_templates);
+		ensure_active_bounties(active, rotation_seed, extra_templates, roll_ctx);
 		if (slot_index >= active.size())
 		{
 			return false;
@@ -764,7 +817,7 @@ namespace manaclub::world
 		const std::vector<BountyKind> excluded_kinds = collect_kinds(active);
 		const std::vector<std::string> excluded_templates = collect_template_ids(active);
 		active[slot_index] = roll_bounty(
-			excluded_kinds, excluded_templates, rotation_seed, extra_templates);
+			excluded_kinds, excluded_templates, rotation_seed, extra_templates, roll_ctx);
 		reroll_available = false;
 		return true;
 	}

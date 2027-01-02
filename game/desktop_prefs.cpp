@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <vector>
 
@@ -79,27 +80,74 @@ namespace manaclub::game
 			return parse_desktop_prefs_root(doc->root());
 		}
 
-		void rotate_verified_desktop_prefs_backup(const std::string& path)
+		bool is_not_found_error(const std::error_code& ec) noexcept
 		{
+			return ec == std::errc::no_such_file_or_directory;
+		}
+
+		bool validate_regular_or_missing_path(
+			const std::string& candidate_path,
+			std::string_view label)
+		{
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(candidate_path)));
+			std::error_code ec;
+			const std::filesystem::file_status st =
+				std::filesystem::symlink_status(native, ec);
+			if (ec && !is_not_found_error(ec))
+			{
+				throw std::runtime_error(
+					"Failed to inspect " + std::string(label) + " '" + candidate_path +
+					"': " + ec.message());
+			}
+			if (codec::is_symlink_entry(native))
+			{
+				throw std::runtime_error(
+					std::string(label) + " path '" + candidate_path +
+					"' is a symlink or inaccessible.");
+			}
+			if (ec || st.type() == std::filesystem::file_type::not_found)
+			{
+				return false;
+			}
+			if (st.type() != std::filesystem::file_type::regular)
+			{
+				throw std::runtime_error(
+					std::string(label) + " path '" + candidate_path +
+					"' is not a regular file.");
+			}
+			return true;
+		}
+
+		void rotate_verified_desktop_prefs_backup(
+			const std::string& path,
+			const std::string& bak_path)
+		{
+			std::string existing_text;
+			bool existing_valid = false;
 			try
 			{
-				std::string existing_text;
 				const std::optional<labrador::JsonDocument> existing_doc =
 					codec::read_optional_json_file_bounded(
 						path, max_desktop_prefs_json_bytes, max_desktop_prefs_json_depth, true,
 						&existing_text);
-				if (!existing_doc.has_value())
+				if (existing_doc.has_value())
 				{
-					return;
+					(void)parse_desktop_prefs_root(existing_doc->root());
+					existing_valid = true;
 				}
-				(void)parse_desktop_prefs_root(existing_doc->root());
-				const std::string bak_path = codec::backup_path_for(path);
-				labrador::write_json_file(bak_path.c_str(), existing_text);
 			}
 			catch (const std::exception&)
 			{
 				// Never overwrite a valid .bak with an unreadable or corrupt primary.
+				existing_valid = false;
 			}
+
+			if (!existing_valid)
+			{
+				return;
+			}
+			labrador::write_json_file(bak_path.c_str(), existing_text);
 		}
 
 		bool is_cmd_whitespace(wchar_t ch) noexcept
@@ -525,7 +573,14 @@ namespace manaclub::game
 			bool sync_user_dir)
 		{
 			const std::string json = serialize_desktop_prefs(prefs);
-			rotate_verified_desktop_prefs_backup(path);
+			const std::string bak_path = codec::backup_path_for(path);
+			const bool primary_exists =
+				validate_regular_or_missing_path(path, "Desktop prefs");
+			(void)validate_regular_or_missing_path(bak_path, "Desktop prefs backup");
+			if (primary_exists)
+			{
+				rotate_verified_desktop_prefs_backup(path, bak_path);
+			}
 			labrador::write_json_file(path.c_str(), json);
 			if (sync_user_dir)
 			{
@@ -567,7 +622,20 @@ namespace manaclub::game
 
 	DesktopPrefs load_desktop_prefs(std::string* out_warning)
 	{
-		return load_desktop_prefs_at(desktop_prefs_path(), out_warning);
+		try
+		{
+			return load_desktop_prefs_at(desktop_prefs_path(), out_warning);
+		}
+		catch (const std::exception& err)
+		{
+			if (out_warning != nullptr)
+			{
+				*out_warning =
+					std::string("Desktop prefs directory was unavailable; using defaults. (") +
+					err.what() + ")";
+			}
+			return DesktopPrefs{};
+		}
 	}
 
 	DesktopPrefs load_desktop_prefs(

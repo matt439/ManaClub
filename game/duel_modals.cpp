@@ -982,15 +982,59 @@ namespace manaclub::game
 		return out;
 	}
 
-	labrador::RectangleF MulliganOverlayLayout::card_rect(std::size_t index) const noexcept
+	labrador::RectangleF MulliganOverlayLayout::card_rect(std::size_t index, std::size_t count) const noexcept
 	{
-		const int row = static_cast<int>(index) / 4;
-		const int col = static_cast<int>(index) % 4;
+		if (count <= 8u)
+		{
+			const int row = static_cast<int>(index) / 4;
+			const int col = static_cast<int>(index) % 4;
+			return labrador::RectangleF(
+				this->frame.x + 12.0f + static_cast<float>(col) * 58.0f,
+				this->frame.y + 70.0f + static_cast<float>(row) * 102.0f,
+				52.0f,
+				94.0f);
+		}
+
+		// Adaptive grid strictly inside the band between subheader_rect and keep_btn/redraw_btn:
+		// 9..12 -> 4x3 (56x77), 13..15 -> 5x3 (44x77), 16..20 -> 5x4 (44x57).
+		constexpr float pad_x = 10.0f;
+		constexpr float pad_y = 6.0f;
+		constexpr float gap_x = 4.0f;
+		constexpr float gap_y = 4.0f;
+
+		const std::size_t cols = (count <= 12u)
+			? std::size_t{ 4 }
+			: ((count <= 20u)
+				? std::size_t{ 5 }
+				: static_cast<std::size_t>(std::ceil(std::sqrt(static_cast<double>(count)))));
+		const std::size_t rows = (count + cols - 1u) / cols;
+
+		const float avail_w = std::max(0.0f, this->frame.width - pad_x * 2.0f);
+		const float band_top = this->subheader_rect.y + this->subheader_rect.height + pad_y;
+		const float band_bottom = std::min(this->keep_btn.y, this->redraw_btn.y) - pad_y;
+		const float avail_h = std::max(0.0f, band_bottom - band_top);
+
+		const float card_w = std::max(
+			1.0f,
+			std::floor((avail_w - static_cast<float>(cols - 1u) * gap_x) / static_cast<float>(cols)));
+		const float card_h = std::max(
+			1.0f,
+			std::floor((avail_h - static_cast<float>(rows - 1u) * gap_y) / static_cast<float>(rows)));
+
+		const float total_w =
+			static_cast<float>(cols) * card_w + static_cast<float>(cols - 1u) * gap_x;
+		const float total_h =
+			static_cast<float>(rows) * card_h + static_cast<float>(rows - 1u) * gap_y;
+		const float start_x = this->frame.x + std::floor((this->frame.width - total_w) * 0.5f);
+		const float start_y = band_top + std::floor((avail_h - total_h) * 0.5f);
+
+		const std::size_t col = index % cols;
+		const std::size_t row = index / cols;
 		return labrador::RectangleF(
-			this->frame.x + 12.0f + static_cast<float>(col) * 58.0f,
-			this->frame.y + 70.0f + static_cast<float>(row) * 102.0f,
-			52.0f,
-			94.0f);
+			start_x + static_cast<float>(col) * (card_w + gap_x),
+			start_y + static_cast<float>(row) * (card_h + gap_y),
+			card_w,
+			card_h);
 	}
 
 	MulliganOverlayLayout compute_mulligan_overlay_layout(
@@ -1358,14 +1402,47 @@ namespace manaclub::game
 				list.draw_rect(badge, badge_col);
 			}
 			draw_centered_text(list, resources, small_font, badge, rows[i].tag, contrasting_ink(badge_col));
-			draw_modal_clipped_text(
-				list, small_font,
-				truncate_text(resources, small_font, rows[i].text, row_box.width - 54.0f, camera_scale),
-				labrador::RectangleF(row_box.x + 46.0f, row_box.y + 1.0f, row_box.width - 50.0f, row_box.height - 2.0f),
-				labrador::Vector2F(
-					std::floor(row_box.x + 48.0f),
-					std::floor(row_box.y + std::floor((row_box.height - 10.0f) * 0.5f))),
-				pal.text);
+			const labrador::RectangleF text_clip(
+				row_box.x + 46.0f, row_box.y + 1.0f, row_box.width - 50.0f, row_box.height - 2.0f);
+			const float text_x = std::floor(row_box.x + 48.0f);
+			const float max_text_w = row_box.width - 54.0f;
+			if (row_box.height >= 22.0f)
+			{
+				std::string wrapped = wrap_utf8_text(
+					resources, small_font, rows[i].text, max_text_w, camera_scale);
+				const std::size_t first_nl = wrapped.find('\n');
+				if (first_nl != std::string::npos)
+				{
+					std::string line2 = wrapped.substr(first_nl + 1u);
+					for (char& ch : line2)
+					{
+						if (ch == '\n')
+						{
+							ch = ' ';
+						}
+					}
+					wrapped = wrapped.substr(0, first_nl + 1u) +
+						truncate_text(resources, small_font, line2, max_text_w, camera_scale);
+				}
+				const labrador::Vector2F text_sz =
+					measure_ui_text(resources, small_font, wrapped, camera_scale);
+				const float text_y = std::floor(
+					row_box.y + std::max(1.0f, (row_box.height - text_sz.y) * 0.5f));
+				draw_modal_clipped_text(
+					list, small_font, wrapped, text_clip,
+					labrador::Vector2F(text_x, text_y), pal.text);
+			}
+			else
+			{
+				draw_modal_clipped_text(
+					list, small_font,
+					truncate_text(resources, small_font, rows[i].text, max_text_w, camera_scale),
+					text_clip,
+					labrador::Vector2F(
+						text_x,
+						std::floor(row_box.y + std::floor((row_box.height - 10.0f) * 0.5f))),
+					pal.text);
+			}
 		}
 
 		draw_button(list, resources, small_font, hl.prev_btn, "PREV", pal, cur_page > 0);

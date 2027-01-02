@@ -48,6 +48,59 @@ namespace manaclub::rules
 			}
 			return prevented;
 		}
+		int static_replacement_value(const std::vector<ReplacementDef>& replacements) noexcept
+		{
+			int score = 0;
+			for (const ReplacementDef& rep : replacements)
+			{
+				if (rep.kind == ReplacementKind::double_tokens)
+				{
+					score += 10;
+				}
+				else if (rep.kind == ReplacementKind::exile_instead_of_graveyard)
+				{
+					score += (!rep.self_only && !rep.controller_only) ? 4 : -1;
+				}
+				else if (rep.kind == ReplacementKind::enters_with_plus_counters &&
+					!rep.self_only && rep.amount > 0)
+				{
+					const int capped = std::min(rep.amount, 4);
+					score += rep.controller_only ? (capped * 5) : capped;
+				}
+			}
+			return score;
+		}
+
+		bool is_ongoing_trigger_event(
+			TriggerEvent event,
+			bool can_attack,
+			bool can_block) noexcept
+		{
+			switch (event)
+			{
+			case TriggerEvent::when_attacks:
+			case TriggerEvent::when_deals_combat_damage:
+			case TriggerEvent::when_becomes_blocked:
+				return can_attack;
+			case TriggerEvent::when_blocks:
+				return can_block;
+			case TriggerEvent::at_upkeep:
+			case TriggerEvent::at_end_step:
+			case TriggerEvent::when_cast_noncreature:
+			case TriggerEvent::when_cast_creature:
+			case TriggerEvent::when_gains_life:
+			case TriggerEvent::when_any_creature_dies:
+			case TriggerEvent::when_land_enters:
+			case TriggerEvent::when_other_creature_enters:
+				return true;
+			case TriggerEvent::when_enters:
+			case TriggerEvent::when_dies:
+			case TriggerEvent::when_cast_self:
+			case TriggerEvent::when_leaves_battlefield:
+				return false;
+			}
+			return false;
+		}
 	}
 
 	namespace internal
@@ -72,7 +125,9 @@ namespace manaclub::rules
 			{
 				bonus += 10 + std::max(0, power) * 3;
 			}
-			else if (granted.has(Keyword::first_strike) && !existing.has(Keyword::first_strike))
+			else if (granted.has(Keyword::first_strike) &&
+				!existing.has(Keyword::first_strike) &&
+				!existing.has(Keyword::double_strike))
 			{
 				bonus += in_combat ? 7 : 4;
 			}
@@ -92,7 +147,10 @@ namespace manaclub::rules
 			{
 				bonus += 3;
 			}
-			if (granted.has(Keyword::reach) && !existing.has(Keyword::reach))
+			if (granted.has(Keyword::reach) &&
+				!existing.has(Keyword::reach) &&
+				!existing.has(Keyword::flying) &&
+				!granted.has(Keyword::flying))
 			{
 				bonus += in_combat ? 4 : 2;
 			}
@@ -108,9 +166,29 @@ namespace manaclub::rules
 			{
 				bonus += in_combat ? 14 : 9;
 			}
-			if (granted.has(Keyword::haste) && !existing.has(Keyword::haste) && summoning_sick_own_main1)
+			if (granted.has(Keyword::prowess) && !existing.has(Keyword::prowess))
+			{
+				bonus += 3;
+			}
+			const bool cannot_attack =
+				existing.has(Keyword::defender) || existing.has(Keyword::cant_attack) ||
+				granted.has(Keyword::defender) || granted.has(Keyword::cant_attack);
+			if (granted.has(Keyword::haste) && !existing.has(Keyword::haste) &&
+				summoning_sick_own_main1 && !cannot_attack)
 			{
 				bonus += 6 + std::max(0, power) * 2;
+			}
+			if (granted.has(Keyword::defender) && !existing.has(Keyword::defender))
+			{
+				bonus -= 2 + std::max(0, power);
+			}
+			if (granted.has(Keyword::cant_attack) && !existing.has(Keyword::cant_attack))
+			{
+				bonus -= 3 + std::max(0, power);
+			}
+			if (granted.has(Keyword::cant_block) && !existing.has(Keyword::cant_block))
+			{
+				bonus -= 2;
 			}
 			return bonus;
 		}
@@ -124,24 +202,31 @@ namespace manaclub::rules
 			}
 			const KeywordFlags kw = entry.keywords;
 			const int eff_p = entry.power;
-			int score = eff_p * 3 + entry.toughness * 2;
-			if (kw.has(Keyword::flying)) score += 4;
-			if (kw.has(Keyword::deathtouch)) score += 5;
-			if (kw.has(Keyword::first_strike)) score += 3;
-			if (kw.has(Keyword::double_strike)) score += 7 + eff_p * 2;
-			if (kw.has(Keyword::vigilance)) score += 2;
-			if (kw.has(Keyword::trample)) score += 3;
-			if (kw.has(Keyword::lifelink)) score += 4;
-			if (kw.has(Keyword::reach)) score += 2;
-			if (kw.has(Keyword::haste)) score += 1;
-			if (kw.has(Keyword::menace)) score += 4;
+			const bool pacified =
+				(kw.has(Keyword::cant_attack) || kw.has(Keyword::defender)) &&
+				kw.has(Keyword::cant_block);
+			int score = 1;
+			if (!pacified)
+			{
+				score = eff_p * 3 + entry.toughness * 2;
+				if (kw.has(Keyword::flying)) score += 4;
+				if (kw.has(Keyword::deathtouch)) score += 5;
+				if (kw.has(Keyword::first_strike)) score += 3;
+				if (kw.has(Keyword::double_strike)) score += 7 + eff_p * 2;
+				if (kw.has(Keyword::vigilance)) score += 2;
+				if (kw.has(Keyword::trample)) score += 3;
+				if (kw.has(Keyword::lifelink)) score += 4;
+				if (kw.has(Keyword::reach)) score += 2;
+				if (kw.has(Keyword::haste)) score += 1;
+				if (kw.has(Keyword::menace)) score += 4;
+				if (kw.has(Keyword::flash)) score += 2;
+				if (kw.has(Keyword::prowess)) score += 3;
+				if (kw.has(Keyword::defender)) score -= 2;
+				if (kw.has(Keyword::cant_attack)) score -= 3;
+				if (kw.has(Keyword::cant_block)) score -= 2;
+			}
 			if (kw.has(Keyword::hexproof)) score += 5;
 			if (kw.has(Keyword::indestructible)) score += 8;
-			if (kw.has(Keyword::defender)) score -= 2;
-			if (kw.has(Keyword::flash)) score += 2;
-			if (kw.has(Keyword::prowess)) score += 3;
-			if (kw.has(Keyword::cant_attack)) score -= 3;
-			if (kw.has(Keyword::cant_block)) score -= 2;
 			if (entry.ward_cost > 0) score += std::min(entry.ward_cost, 4) * 2;
 			if (entry.perm != nullptr)
 			{
@@ -165,11 +250,7 @@ namespace manaclub::rules
 				}
 			}
 			score += entry.protection_colors.count() * 5;
-			for (const ReplacementDef& rep : def->replacements)
-			{
-				if (rep.kind == ReplacementKind::double_tokens) score += 10;
-				else if (rep.kind == ReplacementKind::exile_instead_of_graveyard) score += 4;
-			}
+			score += static_replacement_value(def->replacements);
 			score += static_cast<int>(def->static_buffs.size()) * 6;
 			score += static_cast<int>(def->static_rules.size()) * 4;
 			score += static_cast<int>(def->cost_modifiers.size()) * 4;
@@ -609,28 +690,44 @@ namespace manaclub::rules
 			const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 			int my_board_val = 0;
 			int opp_board_val = 0;
+			int opp_lands = 0;
 			bool has_ready_attacker = false;
 			bool has_opp_blocker = false;
 
 			for (const SnapshotEntry& entry : snap.entries())
 			{
-				if (entry.is_land && entry.perm->controller == opp && !entry.perm->tapped)
+				if (entry.is_land && entry.perm->controller == opp)
 				{
-					++p.opp_untapped_lands;
-					continue;
+					if (!entry.perm->tapped)
+					{
+						++p.opp_untapped_lands;
+					}
+					if (!entry.perm->tapped || entry.perm->stun_counters <= 0)
+					{
+						++opp_lands;
+					}
+					if (!entry.is_creature)
+					{
+						continue;
+					}
 				}
 				if (!entry.is_creature)
 				{
 					continue;
 				}
+				const bool can_attack =
+					!entry.keywords.has(Keyword::defender) &&
+					!entry.keywords.has(Keyword::cant_attack);
+				const bool pacified = !can_attack && entry.keywords.has(Keyword::cant_block);
 				const int hits = entry.keywords.has(Keyword::double_strike) ? 2 : 1;
-				const int effective_atk = entry.keywords.has(Keyword::defender) || entry.keywords.has(Keyword::cant_attack)
-					? 0
-					: std::max(0, entry.power * hits);
+				const int effective_atk = can_attack ? std::max(0, entry.power * hits) : 0;
 				const int val = creature_value(entry);
 				if (entry.perm->controller == ai_player)
 				{
-					++p.my_creatures;
+					if (!pacified)
+					{
+						++p.my_creatures;
+					}
 					p.my_power += effective_atk;
 					my_board_val += val;
 					if (snap.can_attack(state, entry) &&
@@ -641,7 +738,10 @@ namespace manaclub::rules
 				}
 				else if (entry.perm->controller == opp)
 				{
-					++p.opp_creatures;
+					if (!pacified)
+					{
+						++p.opp_creatures;
+					}
 					p.opp_power += effective_atk;
 					opp_board_val += val;
 					if (!entry.perm->tapped && !entry.keywords.has(Keyword::cant_block))
@@ -662,7 +762,7 @@ namespace manaclub::rules
 			p.ahead = (p.my_creatures >= 3 && p.my_creatures >= p.opp_creatures + 2) ||
 				(my_board_val > opp_board_val + 25 && p.my_clock <= p.opp_clock);
 			p.behind = (p.opp_creatures > p.my_creatures) || (p.opp_clock < p.my_clock && p.opp_clock <= 4);
-			p.sweeper_risk = (p.my_creatures >= 3 && p.opp_untapped_lands >= 3 &&
+			p.sweeper_risk = (p.my_creatures >= 3 && opp_lands >= 3 &&
 				state.players[static_cast<std::size_t>(opp)].hand.size() >= 2);
 			p.combat_non_trivial = has_ready_attacker && (has_opp_blocker || p.opp_untapped_lands > 0);
 			return p;
@@ -697,27 +797,56 @@ namespace manaclub::rules
 			{
 				return true;
 			}
+			const bool can_attack =
+				!entry.keywords.has(Keyword::defender) &&
+				!entry.keywords.has(Keyword::cant_attack);
+			const bool can_block = !entry.keywords.has(Keyword::cant_block);
+			const bool pacified = !can_attack && !can_block;
 			const int ai_life = state.players[static_cast<std::size_t>(ai_player)].life;
 			const int hits = entry.keywords.has(Keyword::double_strike) ? 2 : 1;
-			if (entry.power * hits >= ai_life)
+			if (can_attack && entry.power * hits >= ai_life)
 			{
 				return true;
 			}
-			if (creature_value(entry) >= 22)
+			if (!pacified && creature_value(entry) >= 22)
 			{
 				return true;
 			}
-			if (!entry.def->static_buffs.empty() || !entry.def->triggers.empty() ||
+			if (!entry.def->static_buffs.empty() ||
+				!entry.def->static_rules.empty() ||
+				!entry.def->cost_modifiers.empty() ||
 				!entry.def->activated_abilities.empty())
 			{
 				return true;
 			}
-			if (entry.power >= 4 || entry.keywords.has(Keyword::deathtouch))
+			for (const ReplacementDef& rep : entry.def->replacements)
+			{
+				if (rep.kind == ReplacementKind::double_tokens ||
+					(rep.kind == ReplacementKind::exile_instead_of_graveyard &&
+						!rep.self_only && !rep.controller_only))
+				{
+					return true;
+				}
+			}
+			for (const TriggerDef& trig : entry.def->triggers)
+			{
+				if (is_ongoing_trigger_event(trig.event, can_attack, can_block))
+				{
+					return true;
+				}
+			}
+			if (can_attack && entry.power >= 4)
 			{
 				return true;
 			}
-			if ((entry.keywords.has(Keyword::flying) || entry.keywords.has(Keyword::menace) ||
-				entry.keywords.has(Keyword::trample)) && entry.power >= 3)
+			if (!pacified && entry.keywords.has(Keyword::deathtouch))
+			{
+				return true;
+			}
+			if (can_attack &&
+				(entry.keywords.has(Keyword::flying) || entry.keywords.has(Keyword::menace) ||
+					entry.keywords.has(Keyword::trample)) &&
+				entry.power >= 3)
 			{
 				return true;
 			}
@@ -731,16 +860,34 @@ namespace manaclub::rules
 			AiDifficulty difficulty) noexcept
 		{
 			const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
-			const int lands = count_lands_in_hand(current, catalog);
+			const std::size_t opening_size = effective_opening_hand_size(state, ai_player);
+			if (current.hand.empty() ||
+				current.mulligans_taken < 0 ||
+				static_cast<std::size_t>(current.mulligans_taken) >= opening_size)
+			{
+				return true;
+			}
 			if (current.mulligans_taken >= 3)
 			{
 				return true;
 			}
-			if (current.mulligans_taken >= 2)
+			const int hand_lands = count_lands_in_hand(current, catalog);
+			const int board_lands = count_lands_on_battlefield(state, catalog, ai_player);
+			const int total_lands = hand_lands + board_lands;
+			const int hand_size = static_cast<int>(std::min(opening_size, current.hand.size()));
+			const int base_min_lands = std::max(1, (hand_size * 2 + 4) / 7);
+			const int base_max_lands =
+				std::max(base_min_lands, hand_size - std::max(1, (hand_size * 2 + 3) / 7));
+			const bool last_chance =
+				current.mulligans_taken >= 2 ||
+				static_cast<std::size_t>(current.mulligans_taken + 1) >= opening_size;
+			if (last_chance)
 			{
-				return lands >= 1 && lands <= 6;
+				const int min_lands = std::max(1, base_min_lands - 1);
+				const int max_lands = std::min(hand_size, base_max_lands + 1);
+				return total_lands >= min_lands && hand_lands <= max_lands;
 			}
-			if (lands < 2 || lands > 5)
+			if (total_lands < base_min_lands || hand_lands > base_max_lands)
 			{
 				return false;
 			}
@@ -766,7 +913,7 @@ namespace manaclub::rules
 				if (card_colors_supported(*def, owned_colors))
 				{
 					++color_castable;
-					if (def->cost.total() <= lands + 1)
+					if (def->cost.total() <= total_lands + 1)
 					{
 						++early_castable;
 					}
@@ -776,7 +923,7 @@ namespace manaclub::rules
 			{
 				return false;
 			}
-			if (current.mulligans_taken == 0 && lands == 2 && early_castable == 0 && nonland_count >= 3)
+			if (current.mulligans_taken == 0 && total_lands == 2 && early_castable == 0 && nonland_count >= 3)
 			{
 				return false;
 			}
@@ -849,6 +996,9 @@ namespace manaclub::rules
 				}
 			}
 
+			const bool flashback_to_graveyard =
+				(state.phase != Phase::mulligan) &&
+				!should_exile_instead_of_graveyard(state, catalog, player);
 			std::size_t best = 0;
 			int best_drop_score = -1000000;
 			for (std::size_t i = 0; i < current.hand.size(); ++i)
@@ -870,7 +1020,7 @@ namespace manaclub::rules
 					{
 						drop_score += 20;
 					}
-					if (def->flashback_cost.has_value())
+					if (flashback_to_graveyard && def->flashback_cost.has_value())
 					{
 						drop_score += 14;
 					}
@@ -1243,9 +1393,24 @@ namespace manaclub::rules
 		if (me.life <= 5) score -= (6 - me.life) * 12;
 		if (op.life <= 5) score += (6 - op.life) * 10;
 		score += static_cast<int>(me.hand.size() - op.hand.size()) * 7;
-		const std::size_t low_lib = state.config.has_modifier(ModifierFlag::emblem_draw) ? 5 : 3;
-		if (me.library.size() <= low_lib) score -= 25;
-		if (op.library.size() <= low_lib) score += 20;
+		const std::size_t draws_per_turn =
+			state.config.has_modifier(ModifierFlag::emblem_draw) ? 2 : 1;
+		const std::size_t low_lib =
+			state.config.has_modifier(ModifierFlag::emblem_draw) ? 5 : 3;
+		auto library_danger = [draws_per_turn, low_lib](std::size_t lib_size) noexcept -> int
+		{
+			if (lib_size < draws_per_turn)
+			{
+				return 500 - static_cast<int>(lib_size) * 50;
+			}
+			if (lib_size <= low_lib)
+			{
+				return static_cast<int>(low_lib + 1 - lib_size) * 18;
+			}
+			return 0;
+		};
+		score -= library_danger(me.library.size());
+		score += (library_danger(op.library.size()) * 9) / 10;
 
 		for (const std::string& cid : me.graveyard)
 		{
@@ -1298,11 +1463,7 @@ namespace manaclub::rules
 						val += std::min(rep.amount, 10) * 2;
 					}
 				}
-				for (const ReplacementDef& rep : def->replacements)
-				{
-					if (rep.kind == ReplacementKind::double_tokens) val += 10;
-					else if (rep.kind == ReplacementKind::exile_instead_of_graveyard) val += 4;
-				}
+				val += static_replacement_value(def->replacements);
 			}
 			score += (perm.controller == player) ? val : -val;
 		}
@@ -1315,6 +1476,10 @@ namespace manaclub::rules
 				int ev = 0;
 				for (const TriggerDef& trig : emblem.triggers)
 				{
+					if (!is_supported_emblem_trigger_event(trig.event))
+					{
+						continue;
+					}
 					const auto effs = resolved_effects(trig.effect, trig.effects);
 					for (const SpellEffect& te : effs)
 					{

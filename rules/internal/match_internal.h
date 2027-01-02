@@ -28,6 +28,9 @@ namespace manaclub::rules::internal
 		std::optional<SpellEffect> synthetic_effect{};
 		std::vector<SpellEffect> synthetic_extra_effects{};
 		std::string synthetic_label{};
+		KeywordFlags source_keywords{};
+		bool is_emblem_source = false;
+		std::string source_label{};
 	};
 
 	enum class LeaveReason : std::uint8_t
@@ -86,6 +89,8 @@ namespace manaclub::rules::internal
 		bool log_resolve = false;
 		bool skip_initial_target_check = false;
 		const CardDef* source_def = nullptr;
+		KeywordFlags source_keywords{};
+		bool is_emblem_source = false;
 	};
 
 	struct EffectSequenceResult
@@ -249,6 +254,7 @@ namespace manaclub::rules::internal
 	// match_setup.cpp
 	int max_lands_per_turn(const MatchState& state) noexcept;
 	std::size_t effective_opening_hand_size(const MatchState& state, int player) noexcept;
+	bool draw_card_no_sba(MatchState& state, int player);
 	void perform_draw_step(MatchState& state, int player);
 	void populate_replacement_state(Permanent& perm, const CardDef* def);
 	std::uint64_t next_random(std::uint64_t& state) noexcept;
@@ -320,6 +326,17 @@ namespace manaclub::rules::internal
 	bool effects_contain_fight(const std::vector<SpellEffect>& eff_list) noexcept;
 	const SpellEffect* primary_targeted_effect_in_list(
 		const std::vector<SpellEffect>& eff_list) noexcept;
+	bool has_slot_for_token_with_sac(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id,
+		const AdditionalCostDef* add_cost) noexcept;
+	bool sacrifice_frees_creature_slot(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const AdditionalCostDef& add_cost) noexcept;
 	int count_friendly_creatures(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -510,6 +527,10 @@ namespace manaclub::rules::internal
 		MatchState& state,
 		const CardCatalog& catalog,
 		bool pushed_any = false);
+	bool has_mid_resolution_choice(const MatchState& state) noexcept;
+	void reconcile_pending_sacrifice_after_sba(
+		MatchState& state,
+		const CardCatalog& catalog);
 	void execute_effect(
 		MatchState& state,
 		const CardCatalog& catalog,
@@ -617,6 +638,10 @@ namespace manaclub::rules::internal
 	};
 
 	// match_combat_sba.cpp
+	void run_state_based_actions_collect_triggers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		std::vector<TriggerSource>& out_triggers);
 	void preview_combat_outcomes_with_snapshot(
 		const MatchState& state,
 		const BattlefieldSnapshot& initial_snap,

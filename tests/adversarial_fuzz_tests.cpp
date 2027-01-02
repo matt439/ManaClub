@@ -1,6 +1,9 @@
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
+#if defined(MANACLUB_FUZZ_ZIP_IMPORT)
+#include "game/zip_import.h"
+#endif
 #include "rules/ai.h"
 #include "rules/match.h"
 #include "world/campaign.h"
@@ -92,6 +95,25 @@ namespace
 		std::filesystem::path path_;
 	};
 
+#if !defined(MANACLUB_LIBFUZZER_HARNESS) || defined(MANACLUB_FUZZ_ZIP_IMPORT)
+	constexpr std::array<std::uint32_t, 256> make_crc32_table() noexcept
+	{
+		std::array<std::uint32_t, 256> table{};
+		for (std::uint32_t i = 0u; i < 256u; ++i)
+		{
+			std::uint32_t val = i;
+			for (int bit = 0; bit < 8; ++bit)
+			{
+				val = ((val & 1u) != 0u) ? ((val >> 1u) ^ 0xEDB88320u) : (val >> 1u);
+			}
+			table[i] = val;
+		}
+		return table;
+	}
+
+	inline constexpr std::array<std::uint32_t, 256> k_crc32_table = make_crc32_table();
+#endif
+
 #if !defined(MANACLUB_LIBFUZZER_HARNESS)
 	struct DeterministicRng
 	{
@@ -116,23 +138,6 @@ namespace
 			return static_cast<std::size_t>(next() % bound);
 		}
 	};
-
-	constexpr std::array<std::uint32_t, 256> make_crc32_table() noexcept
-	{
-		std::array<std::uint32_t, 256> table{};
-		for (std::uint32_t i = 0u; i < 256u; ++i)
-		{
-			std::uint32_t val = i;
-			for (int bit = 0; bit < 8; ++bit)
-			{
-				val = ((val & 1u) != 0u) ? ((val >> 1u) ^ 0xEDB88320u) : (val >> 1u);
-			}
-			table[i] = val;
-		}
-		return table;
-	}
-
-	inline constexpr std::array<std::uint32_t, 256> k_crc32_table = make_crc32_table();
 
 	std::uint32_t crc32_of(std::string_view data) noexcept
 	{
@@ -478,8 +483,15 @@ namespace
 			seed = (seed << 8u) | static_cast<std::uint64_t>(static_cast<unsigned char>(payload[i]));
 		}
 
-		const rules::MatchState initial = rules::create_match(
+		rules::MatchState initial = rules::create_match(
 			d0, d1, seed, pack.max_creature_slots, pack.max_support_slots);
+		if (!payload.empty() && (static_cast<unsigned char>(payload[0]) & 0x01u) != 0u)
+		{
+			// Seed post-mulligan state on half of inputs so random command
+			// streams reach main-phase, stack, and combat execution readily.
+			(void)rules::keep_hand(initial, 0);
+			(void)rules::keep_hand(initial, 1);
+		}
 
 		constexpr std::size_t k_stride = 10u;
 		constexpr std::size_t k_max_cmds = 64u;
@@ -539,10 +551,622 @@ namespace
 			rules::MatchState replayed;
 			const rules::ReplayResult res =
 				rules::replay_commands(initial, catalog, commands, replayed, true);
+			std::string inv_err;
+			if (res.error.find("Invariant violation") != std::string::npos ||
+				res.error.find("invariant violation") != std::string::npos ||
+				!rules::check_match_invariants(replayed, catalog, &inv_err))
+			{
+				std::abort();
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			std::abort();
+		}
+		catch (const std::exception&)
+		{
+			// Non-OOM rejections must not abort; invariant violations above always abort.
+		}
+	}
+
+#if defined(MANACLUB_FUZZ_ZIP_IMPORT)
+	std::uint32_t crc32_bytes(const std::vector<std::uint8_t>& bytes) noexcept
+	{
+		std::uint32_t crc = 0xFFFFFFFFu;
+		for (const std::uint8_t byte : bytes)
+		{
+			crc = (crc >> 8u) ^ k_crc32_table[(crc ^ byte) & 0xFFu];
+		}
+		return crc ^ 0xFFFFFFFFu;
+	}
+
+	std::uint32_t adler32_bytes(const std::vector<std::uint8_t>& bytes) noexcept
+	{
+		std::uint32_t s1 = 1u;
+		std::uint32_t s2 = 0u;
+		for (const std::uint8_t byte : bytes)
+		{
+			s1 = (s1 + byte) % 65521u;
+			s2 = (s2 + s1) % 65521u;
+		}
+		return (s2 << 16u) | s1;
+	}
+
+	void append_u16_le(std::vector<std::uint8_t>& out, std::uint16_t val)
+	{
+		out.push_back(static_cast<std::uint8_t>(val & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((val >> 8u) & 0xFFu));
+	}
+
+	void append_u32_le(std::vector<std::uint8_t>& out, std::uint32_t val)
+	{
+		out.push_back(static_cast<std::uint8_t>(val & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((val >> 8u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((val >> 16u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((val >> 24u) & 0xFFu));
+	}
+
+	void append_u32_be(std::vector<std::uint8_t>& out, std::uint32_t val)
+	{
+		out.push_back(static_cast<std::uint8_t>((val >> 24u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((val >> 16u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>((val >> 8u) & 0xFFu));
+		out.push_back(static_cast<std::uint8_t>(val & 0xFFu));
+	}
+
+	std::vector<std::uint8_t> to_zip_bytes(std::string_view text)
+	{
+		if (text.empty())
+		{
+			return {};
+		}
+		return std::vector<std::uint8_t>(
+			reinterpret_cast<const std::uint8_t*>(text.data()),
+			reinterpret_cast<const std::uint8_t*>(text.data()) + text.size());
+	}
+
+	std::vector<std::uint8_t> deflate_store_raw(const std::vector<std::uint8_t>& input)
+	{
+		std::vector<std::uint8_t> out;
+		std::size_t offset = 0u;
+		do
+		{
+			const std::size_t chunk = std::min<std::size_t>(65535u, input.size() - offset);
+			const bool is_final = (offset + chunk) >= input.size();
+			out.push_back(is_final ? 0x01u : 0x00u);
+			const auto block_len = static_cast<std::uint16_t>(chunk);
+			const auto block_nlen = static_cast<std::uint16_t>(~block_len);
+			append_u16_le(out, block_len);
+			append_u16_le(out, block_nlen);
+			out.insert(
+				out.end(),
+				input.begin() + static_cast<std::ptrdiff_t>(offset),
+				input.begin() + static_cast<std::ptrdiff_t>(offset + chunk));
+			offset += chunk;
+		} while (offset < input.size());
+		return out;
+	}
+
+	std::vector<std::uint8_t> deflate_fixed_huffman(const std::vector<std::uint8_t>& input)
+	{
+		std::vector<std::uint8_t> out;
+		std::uint32_t bit_buf = 0u;
+		int bit_count = 0;
+
+		const auto write_bits_lsb = [&](std::uint32_t bits, int count)
+		{
+			bit_buf |= (bits << static_cast<unsigned>(bit_count));
+			bit_count += count;
+			while (bit_count >= 8)
+			{
+				out.push_back(static_cast<std::uint8_t>(bit_buf & 0xFFu));
+				bit_buf >>= 8u;
+				bit_count -= 8;
+			}
+		};
+
+		const auto write_huff_msb = [&](std::uint32_t code, int length)
+		{
+			for (int bit = length - 1; bit >= 0; --bit)
+			{
+				write_bits_lsb((code >> static_cast<unsigned>(bit)) & 1u, 1);
+			}
+		};
+
+		// BFINAL=1 (1 bit), BTYPE=01 fixed Huffman (2 bits, LSB-first).
+		write_bits_lsb(1u, 1);
+		write_bits_lsb(1u, 2);
+
+		for (const std::uint8_t byte : input)
+		{
+			if (byte <= 143u)
+			{
+				write_huff_msb(0x30u + byte, 8);
+			}
+			else
+			{
+				write_huff_msb(0x190u + static_cast<std::uint32_t>(byte - 144u), 9);
+			}
+		}
+		write_huff_msb(0u, 7);
+
+		if (bit_count > 0)
+		{
+			out.push_back(static_cast<std::uint8_t>(bit_buf & 0xFFu));
+		}
+		return out;
+	}
+
+	void append_png_chunk(
+		std::vector<std::uint8_t>& out,
+		const char type[4],
+		const std::vector<std::uint8_t>& chunk_data)
+	{
+		append_u32_be(out, static_cast<std::uint32_t>(chunk_data.size()));
+		std::vector<std::uint8_t> crc_input;
+		crc_input.reserve(4u + chunk_data.size());
+		crc_input.insert(crc_input.end(), type, type + 4);
+		crc_input.insert(crc_input.end(), chunk_data.begin(), chunk_data.end());
+		out.insert(out.end(), crc_input.begin(), crc_input.end());
+		append_u32_be(out, crc32_bytes(crc_input));
+	}
+
+	std::vector<std::uint8_t> make_zlib_stored(const std::vector<std::uint8_t>& raw)
+	{
+		std::vector<std::uint8_t> zstream;
+		zstream.push_back(0x78u);
+		zstream.push_back(0x01u);
+		const std::vector<std::uint8_t> blocks = deflate_store_raw(raw);
+		zstream.insert(zstream.end(), blocks.begin(), blocks.end());
+		append_u32_be(zstream, adler32_bytes(raw));
+		return zstream;
+	}
+
+	std::vector<std::uint8_t> make_fuzz_png(std::string_view body)
+	{
+		if (body.empty())
+		{
+			std::vector<std::uint8_t> png = { 137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u };
+			const std::vector<std::uint8_t> ihdr = {
+				0u, 0u, 0u, 1u, 0u, 0u, 0u, 1u, 8u, 3u, 0u, 0u, 0u
+			};
+			append_png_chunk(png, "IHDR", ihdr);
+			append_png_chunk(png, "PLTE", { 16u, 24u, 32u });
+			append_png_chunk(png, "IDAT", make_zlib_stored({ 0u, 0u }));
+			append_png_chunk(png, "IEND", {});
+			return png;
+		}
+
+		const auto byte_at = [&](std::size_t idx) noexcept -> std::uint8_t
+		{
+			return static_cast<std::uint8_t>(static_cast<unsigned char>(body[idx % body.size()]));
+		};
+		const std::uint8_t flags = byte_at(0u);
+		const std::uint8_t png_mode = flags & 0x03u;
+		if (png_mode == 0u)
+		{
+			return to_zip_bytes(body);
+		}
+
+		std::vector<std::uint8_t> png = { 137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u };
+		if (png_mode == 1u)
+		{
+			static constexpr std::array<std::uint8_t, 5> k_bit_depths = { 1u, 2u, 4u, 8u, 16u };
+			static constexpr std::array<std::uint8_t, 5> k_color_types = { 0u, 2u, 3u, 4u, 6u };
+			const std::uint32_t width = ((flags & 0x10u) != 0u)
+				? 4097u
+				: (static_cast<std::uint32_t>(byte_at(1u) % 16u) + 1u);
+			const std::uint32_t height = static_cast<std::uint32_t>(byte_at(2u) % 16u) + 1u;
+			const std::uint8_t bit_depth = ((flags & 0x04u) != 0u)
+				? byte_at(3u)
+				: k_bit_depths[byte_at(3u) % k_bit_depths.size()];
+			const std::uint8_t color_type = ((flags & 0x08u) != 0u)
+				? byte_at(4u)
+				: k_color_types[byte_at(4u) % k_color_types.size()];
+			const std::uint8_t interlace = byte_at(5u) % 3u;
+
+			std::vector<std::uint8_t> ihdr;
+			append_u32_be(ihdr, width);
+			append_u32_be(ihdr, height);
+			ihdr.push_back(bit_depth);
+			ihdr.push_back(color_type);
+			ihdr.push_back(0u);
+			ihdr.push_back(0u);
+			ihdr.push_back(interlace);
+			append_png_chunk(png, "IHDR", ihdr);
+
+			if (color_type == 3u || (flags & 0x20u) != 0u)
+			{
+				const std::size_t pal_entries = static_cast<std::size_t>(byte_at(5u) % 16u) + 1u;
+				std::vector<std::uint8_t> plte;
+				plte.reserve(pal_entries * 3u);
+				for (std::size_t k = 0u; k < pal_entries * 3u; ++k)
+				{
+					plte.push_back(byte_at(6u + k));
+				}
+				append_png_chunk(png, "PLTE", plte);
+			}
+
+			const std::string_view rest = (body.size() > 6u) ? body.substr(6u) : std::string_view{};
+			const std::vector<std::uint8_t> idat_raw = to_zip_bytes(rest);
+			const std::vector<std::uint8_t> idat = ((flags & 0x40u) != 0u)
+				? idat_raw
+				: make_zlib_stored(idat_raw);
+			append_png_chunk(png, "IDAT", idat);
+			append_png_chunk(png, "IEND", {});
+			return png;
+		}
+
+		if (png_mode == 2u)
+		{
+			const std::uint32_t width = static_cast<std::uint32_t>(byte_at(1u) % 8u) + 1u;
+			const std::uint32_t height = static_cast<std::uint32_t>(byte_at(2u) % 8u) + 1u;
+			const std::size_t pal_entries = static_cast<std::size_t>(byte_at(3u)) + 1u;
+
+			std::vector<std::uint8_t> ihdr;
+			append_u32_be(ihdr, width);
+			append_u32_be(ihdr, height);
+			ihdr.push_back(8u);
+			ihdr.push_back(3u);
+			ihdr.push_back(0u);
+			ihdr.push_back(0u);
+			ihdr.push_back(0u);
+			append_png_chunk(png, "IHDR", ihdr);
+
+			std::vector<std::uint8_t> plte;
+			plte.reserve(pal_entries * 3u);
+			for (std::size_t k = 0u; k < pal_entries * 3u; ++k)
+			{
+				plte.push_back(byte_at(4u + k));
+			}
+			append_png_chunk(png, "PLTE", plte);
+
+			if ((flags & 0x20u) != 0u)
+			{
+				const std::size_t trns_len = (static_cast<std::size_t>(byte_at(4u)) % pal_entries) + 1u;
+				std::vector<std::uint8_t> trns;
+				trns.reserve(trns_len);
+				for (std::size_t k = 0u; k < trns_len; ++k)
+				{
+					trns.push_back(byte_at(5u + k));
+				}
+				append_png_chunk(png, "tRNS", trns);
+			}
+
+			std::vector<std::uint8_t> scanlines;
+			scanlines.reserve(static_cast<std::size_t>(height) * (static_cast<std::size_t>(width) + 1u));
+			std::size_t cursor = 6u;
+			for (std::uint32_t y = 0u; y < height; ++y)
+			{
+				scanlines.push_back(0u);
+				for (std::uint32_t x = 0u; x < width; ++x)
+				{
+					scanlines.push_back(static_cast<std::uint8_t>(byte_at(cursor++) % pal_entries));
+				}
+			}
+			append_png_chunk(png, "IDAT", make_zlib_stored(scanlines));
+			append_png_chunk(png, "IEND", {});
+			return png;
+		}
+
+		// png_mode == 3: valid RGBA PNG up to 18x18 (324 pixels) to exercise <=256-color cap.
+		const std::uint32_t width = static_cast<std::uint32_t>(byte_at(1u) % 18u) + 1u;
+		const std::uint32_t height = static_cast<std::uint32_t>(byte_at(2u) % 18u) + 1u;
+		std::vector<std::uint8_t> ihdr;
+		append_u32_be(ihdr, width);
+		append_u32_be(ihdr, height);
+		ihdr.push_back(8u);
+		ihdr.push_back(6u);
+		ihdr.push_back(0u);
+		ihdr.push_back(0u);
+		ihdr.push_back(0u);
+		append_png_chunk(png, "IHDR", ihdr);
+
+		std::vector<std::uint8_t> scanlines;
+		scanlines.reserve(static_cast<std::size_t>(height) * (static_cast<std::size_t>(width) * 4u + 1u));
+		std::size_t cursor = 3u;
+		for (std::uint32_t y = 0u; y < height; ++y)
+		{
+			scanlines.push_back(0u);
+			for (std::uint32_t x = 0u; x < width; ++x)
+			{
+				scanlines.push_back(static_cast<std::uint8_t>(byte_at(cursor++) ^ static_cast<std::uint8_t>(x * 13u)));
+				scanlines.push_back(static_cast<std::uint8_t>(byte_at(cursor++) ^ static_cast<std::uint8_t>(y * 17u)));
+				scanlines.push_back(byte_at(cursor++));
+				scanlines.push_back((flags & 0x20u) != 0u ? byte_at(cursor++) : 255u);
+			}
+		}
+		append_png_chunk(png, "IDAT", make_zlib_stored(scanlines));
+		append_png_chunk(png, "IEND", {});
+		return png;
+	}
+
+	struct ZipFuzzEntry
+	{
+		std::string name;
+		std::vector<std::uint8_t> bytes;
+		std::uint16_t method = 0u;
+		bool use_raw_payload = false;
+		std::vector<std::uint8_t> raw_payload{};
+		bool override_uncomp_size = false;
+		std::uint32_t uncomp_size_override = 0u;
+	};
+
+	std::vector<std::uint8_t> build_fuzz_zip_archive(const std::vector<ZipFuzzEntry>& entries)
+	{
+		struct EntryMeta
+		{
+			std::uint32_t local_offset = 0u;
+			std::uint32_t crc = 0u;
+			std::uint32_t comp_size = 0u;
+			std::uint32_t uncomp_size = 0u;
+		};
+
+		std::vector<std::uint8_t> zip;
+		std::vector<EntryMeta> metas;
+		metas.reserve(entries.size());
+
+		for (const ZipFuzzEntry& entry : entries)
+		{
+			const std::vector<std::uint8_t> encoded = entry.use_raw_payload
+				? entry.raw_payload
+				: ((entry.method == 8u) ? deflate_fixed_huffman(entry.bytes) : entry.bytes);
+			EntryMeta meta;
+			meta.local_offset = static_cast<std::uint32_t>(zip.size());
+			meta.crc = entry.bytes.empty() ? 0u : crc32_bytes(entry.bytes);
+			meta.comp_size = static_cast<std::uint32_t>(encoded.size());
+			meta.uncomp_size = entry.override_uncomp_size
+				? entry.uncomp_size_override
+				: static_cast<std::uint32_t>(entry.bytes.size());
+			metas.push_back(meta);
+
+			append_u32_le(zip, 0x04034b50u);
+			append_u16_le(zip, 20u);
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, entry.method);
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, 0u);
+			append_u32_le(zip, meta.crc);
+			append_u32_le(zip, meta.comp_size);
+			append_u32_le(zip, meta.uncomp_size);
+			append_u16_le(zip, static_cast<std::uint16_t>(entry.name.size()));
+			append_u16_le(zip, 0u);
+			zip.insert(zip.end(), entry.name.begin(), entry.name.end());
+			zip.insert(zip.end(), encoded.begin(), encoded.end());
+		}
+
+		const std::uint32_t cd_offset = static_cast<std::uint32_t>(zip.size());
+		for (std::size_t idx = 0u; idx < entries.size(); ++idx)
+		{
+			const ZipFuzzEntry& entry = entries[idx];
+			const EntryMeta& meta = metas[idx];
+			append_u32_le(zip, 0x02014b50u);
+			append_u16_le(zip, 0x0314u);
+			append_u16_le(zip, 20u);
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, entry.method);
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, 0u);
+			append_u32_le(zip, meta.crc);
+			append_u32_le(zip, meta.comp_size);
+			append_u32_le(zip, meta.uncomp_size);
+			append_u16_le(zip, static_cast<std::uint16_t>(entry.name.size()));
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, 0u);
+			append_u16_le(zip, 0u);
+			append_u32_le(zip, 0x8000u << 16u);
+			append_u32_le(zip, meta.local_offset);
+			zip.insert(zip.end(), entry.name.begin(), entry.name.end());
+		}
+
+		const std::uint32_t cd_size = static_cast<std::uint32_t>(zip.size()) - cd_offset;
+		const auto entry_count = static_cast<std::uint16_t>(entries.size());
+		append_u32_le(zip, 0x06054b50u);
+		append_u16_le(zip, 0u);
+		append_u16_le(zip, 0u);
+		append_u16_le(zip, entry_count);
+		append_u16_le(zip, entry_count);
+		append_u32_le(zip, cd_size);
+		append_u32_le(zip, cd_offset);
+		append_u16_le(zip, 0u);
+		return zip;
+	}
+
+	std::vector<ZipFuzzEntry> make_minimal_zip_pack_entries(
+		std::string_view pack_id,
+		std::string_view display_name,
+		std::string_view prefix,
+		bool deflate_some)
+	{
+		const std::string pack_json =
+			"{\n"
+			"  \"schema_version\": 1,\n"
+			"  \"id\": \"" + std::string(pack_id) + "\",\n"
+			"  \"display_name\": \"" + std::string(display_name) + "\",\n"
+			"  \"currency_name\": \"Coins\",\n"
+			"  \"min_deck_size\": 12,\n"
+			"  \"max_copies_per_card\": 4,\n"
+			"  \"starter_decks\": [\"starter_adv\"]\n"
+			"}";
+		constexpr std::string_view k_palette_json = R"({
+  "name": "Adv Slate 256",
+  "max_colors": 256,
+  "bg_hex": "141824",
+  "panel_hex": "22293b",
+  "border_hex": "687a9c",
+  "accent_hex": "f2c14e",
+  "text_hex": "f4f1ea"
+})";
+		constexpr std::string_view k_cards_json = R"({
+  "cards": [
+    {
+      "id": "adv_land",
+      "name": "Adv Ridge",
+      "cost": "",
+      "type": "land",
+      "rarity": "common",
+      "subtypes": ["Basic", "Mountain"],
+      "produces": "R",
+      "rules_text": "Tap: Add R."
+    },
+    {
+      "id": "adv_scout",
+      "name": "Adv Runner",
+      "cost": "1R",
+      "type": "creature",
+      "rarity": "common",
+      "subtypes": ["Scout"],
+      "power": 2,
+      "toughness": 1,
+      "keywords": ["haste"],
+      "rules_text": "Haste."
+    },
+    {
+      "id": "adv_spark",
+      "name": "Adv Bolt",
+      "cost": "R",
+      "type": "instant",
+      "rarity": "uncommon",
+      "effect": { "kind": "deal_damage", "amount": 2, "target": "any" },
+      "rules_text": "Deal 2 damage to any target."
+    },
+    {
+      "id": "adv_drake",
+      "name": "Adv Drake",
+      "cost": "3R",
+      "type": "creature",
+      "rarity": "rare",
+      "subtypes": ["Drake"],
+      "power": 4,
+      "toughness": 3,
+      "keywords": ["flying"],
+      "rules_text": "Flying."
+    }
+  ]
+})";
+		constexpr std::string_view k_decks_json = R"({
+  "decks": [
+    {
+      "id": "starter_adv",
+      "name": "Adv Starter",
+      "archetype_tag": "Aggro",
+      "difficulty_tag": "Easy",
+      "summary": "Fast attackers backed by direct burn.",
+      "cards": [
+        { "card_id": "adv_land", "count": 5 },
+        { "card_id": "adv_scout", "count": 4 },
+        { "card_id": "adv_spark", "count": 2 },
+        { "card_id": "adv_drake", "count": 1 }
+      ]
+    }
+  ]
+})";
+		constexpr std::string_view k_clubs_json = R"({
+  "clubs": [
+    {
+      "id": "adv_club",
+      "name": "Adv Hall",
+      "badge_name": "Adv Badge",
+      "required_badges": 0,
+      "is_champion": true,
+      "npcs": [
+        {
+          "id": "adv_lead",
+          "name": "Rowan",
+          "title": "Club Captain",
+          "role": "champion",
+          "deck_id": "starter_adv",
+          "greeting": "Ready for a quick match?",
+          "victory_line": "Sharp play!",
+          "defeat_line": "Rematch anytime.",
+          "reward_currency": 50
+        }
+      ]
+    }
+  ]
+})";
+
+		const std::uint16_t alt_method = deflate_some ? 8u : 0u;
+		const std::string pfx(prefix);
+		return {
+			ZipFuzzEntry{ pfx + "pack.json", to_zip_bytes(pack_json), alt_method },
+			ZipFuzzEntry{ pfx + "palette.json", to_zip_bytes(k_palette_json), 0u },
+			ZipFuzzEntry{ pfx + "cards.json", to_zip_bytes(k_cards_json), alt_method },
+			ZipFuzzEntry{ pfx + "decks.json", to_zip_bytes(k_decks_json), 0u },
+			ZipFuzzEntry{ pfx + "clubs.json", to_zip_bytes(k_clubs_json), alt_method },
+		};
+	}
+
+	bool is_safe_cleanup_pack_id(std::string_view pack_id) noexcept
+	{
+		if (pack_id.empty() || pack_id == "." || pack_id == "..")
+		{
+			return false;
+		}
+		for (const char ch : pack_id)
+		{
+			const bool lower = (ch >= 'a' && ch <= 'z');
+			const bool digit = (ch >= '0' && ch <= '9');
+			if (!lower && !digit && ch != '_' && ch != '-')
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	void try_import_pack_zip(
+		const std::vector<std::uint8_t>& zip_bytes,
+		const std::filesystem::path& packs_root)
+	{
+		try
+		{
+			static const std::vector<std::string> k_builtin_ids = { "demo" };
+			const game::ZipImportResult res =
+				game::import_pack_zip_bytes(zip_bytes, packs_root.string(), k_builtin_ids);
 			if (res.ok)
 			{
-				std::string inv_err;
-				if (!rules::check_match_invariants(replayed, catalog, &inv_err))
+				if (res.pack_id == "demo" || res.pack_id == "sentinel_pack" ||
+					!is_safe_cleanup_pack_id(res.pack_id))
+				{
+					std::abort();
+				}
+				std::error_code ec;
+				std::filesystem::remove_all(packs_root / res.pack_id, ec);
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			std::abort();
+		}
+		catch (const std::exception&)
+		{
+			std::abort();
+		}
+	}
+
+	void check_zip_relative_path(std::string_view raw_path)
+	{
+		try
+		{
+			std::string normalized;
+			const bool safe = game::is_safe_pack_relative_path(raw_path, &normalized);
+			(void)game::is_allowed_pack_extension(safe ? std::string_view(normalized) : raw_path);
+			if (safe)
+			{
+				if (normalized.empty() ||
+					normalized.find('\0') != std::string::npos ||
+					normalized.find('\\') != std::string::npos ||
+					normalized.find(':') != std::string::npos ||
+					normalized.front() == '/' ||
+					normalized.back() == '/')
+				{
+					std::abort();
+				}
+				std::string normalized_again;
+				if (!game::is_safe_pack_relative_path(normalized, &normalized_again) ||
+					normalized_again != normalized)
 				{
 					std::abort();
 				}
@@ -554,9 +1178,79 @@ namespace
 		}
 		catch (const std::exception&)
 		{
-			// Rejections must not abort or leave invariants violated on accepted replays.
+			std::abort();
 		}
 	}
+
+	void fuzz_zip_import(std::string_view payload, const std::filesystem::path& packs_root)
+	{
+		if (payload.empty() || payload.size() > 65536u)
+		{
+			return;
+		}
+		const auto ctrl = static_cast<std::uint8_t>(static_cast<unsigned char>(payload[0]));
+		const std::uint8_t mode = ctrl & 0x03u;
+		const std::string_view body = payload.substr(1u);
+
+		if (mode == 0u)
+		{
+			try_import_pack_zip(to_zip_bytes(body), packs_root);
+			return;
+		}
+		if (mode == 1u)
+		{
+			check_zip_relative_path(body);
+			std::vector<ZipFuzzEntry> entries =
+				make_minimal_zip_pack_entries("adv_zip_pack", "Adv Zip", "", (ctrl & 0x04u) != 0u);
+			const std::size_t name_len = std::min<std::size_t>(body.size(), 260u);
+			entries.push_back(ZipFuzzEntry{
+				(name_len > 0u) ? std::string(body.data(), name_len) : std::string{},
+				to_zip_bytes("fuzz"),
+				static_cast<std::uint16_t>((ctrl & 0x08u) != 0u ? 8u : 0u) });
+			try_import_pack_zip(build_fuzz_zip_archive(entries), packs_root);
+			return;
+		}
+		if (mode == 2u)
+		{
+			const std::string_view prefix = ((ctrl & 0x04u) != 0u) ? "wrap/" : "";
+			std::vector<ZipFuzzEntry> entries =
+				make_minimal_zip_pack_entries("adv_zip_pack", "Adv Zip", prefix, true);
+			const std::vector<std::uint8_t> body_bytes = to_zip_bytes(body);
+			if ((ctrl & 0x08u) != 0u)
+			{
+				ZipFuzzEntry raw_deflate;
+				raw_deflate.name = std::string(prefix) + "art/fuzz.png";
+				raw_deflate.bytes = { 137u, 80u, 78u, 71u };
+				raw_deflate.method = 8u;
+				raw_deflate.use_raw_payload = true;
+				raw_deflate.raw_payload = body_bytes;
+				raw_deflate.override_uncomp_size = (ctrl & 0x10u) != 0u;
+				raw_deflate.uncomp_size_override =
+					static_cast<std::uint32_t>(std::min<std::size_t>(body_bytes.size() * 4u, 65536u));
+				entries.push_back(std::move(raw_deflate));
+			}
+			else if ((ctrl & 0x10u) != 0u)
+			{
+				entries[2].bytes = body_bytes;
+			}
+			else
+			{
+				entries.push_back(ZipFuzzEntry{
+					std::string(prefix) + "art/fuzz.png",
+					body_bytes,
+					8u });
+			}
+			try_import_pack_zip(build_fuzz_zip_archive(entries), packs_root);
+			return;
+		}
+
+		// mode == 3: structure-aware PNG embedded inside a DEFLATE ZIP archive.
+		std::vector<ZipFuzzEntry> entries =
+			make_minimal_zip_pack_entries("adv_zip_pack", "Adv Zip", "", true);
+		entries.push_back(ZipFuzzEntry{ "art/fuzz.png", make_fuzz_png(body), 8u });
+		try_import_pack_zip(build_fuzz_zip_archive(entries), packs_root);
+	}
+#endif
 }
 
 #if defined(MANACLUB_LIBFUZZER_HARNESS)
@@ -587,7 +1281,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		"tutorial.json",
 	};
 
+#if defined(MANACLUB_FUZZ_ZIP_IMPORT)
+	static const TempPackDir fuzz_zip_dir("libfuzzer_zip");
+	const std::uint8_t selector = data[0] % 6u;
+#else
 	const std::uint8_t selector = data[0] % 5u;
+#endif
 	const char* payload_ptr = reinterpret_cast<const char*>(data + 1u);
 	const std::size_t payload_size = size - 1u;
 	const std::string_view payload(payload_ptr, payload_size);
@@ -621,9 +1320,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		break;
 	}
 	case 4u:
+#if !defined(MANACLUB_FUZZ_ZIP_IMPORT)
 	default:
+#endif
 		fuzz_match_command_replay(payload, pack, catalog);
 		break;
+#if defined(MANACLUB_FUZZ_ZIP_IMPORT)
+	case 5u:
+	default:
+		fuzz_zip_import(payload, fuzz_zip_dir.path() / "packs");
+		break;
+#endif
 	}
 
 	return 0;
@@ -1456,6 +2163,7 @@ TEST_CASE("Adversarial MatchCommand replay preserves structural invariants acros
 		const rules::ReplayResult mut_res = rules::replay_commands(
 			initial, catalog, mutated_log, mutated_replayed, true);
 		CHECK(mut_res.error.find("Invariant violation") == std::string::npos);
+		CHECK(mut_res.error.find("invariant violation") == std::string::npos);
 		CHECK(rules::check_match_invariants(mutated_replayed, catalog, &inv_err));
 	}
 
@@ -1490,5 +2198,72 @@ TEST_CASE("Adversarial MatchCommand replay preserves structural invariants acros
 	CHECK(json_res.ok);
 	CHECK(rules::check_match_invariants(json_replayed, catalog, &inv_err));
 }
+
+#if defined(MANACLUB_FUZZ_ZIP_IMPORT)
+TEST_CASE("Adversarial ZIP/DEFLATE/PNG fuzz corpus preserves safety, cleanup, and pack invariants")
+{
+	TempPackDir zip_tmp("zip_fuzz_corpus");
+	const std::filesystem::path packs_root = zip_tmp.path() / "packs";
+
+	const std::vector<ZipFuzzEntry> sentinel_entries =
+		make_minimal_zip_pack_entries("sentinel_pack", "Sentinel Pack", "", true);
+	const game::ZipImportResult sentinel_res =
+		game::import_pack_zip_bytes(
+			build_fuzz_zip_archive(sentinel_entries),
+			packs_root.string(),
+			{ "demo" });
+	INFO(sentinel_res.error);
+	REQUIRE(sentinel_res.ok);
+
+	DeterministicRng rng;
+	for (int iter = 0; iter < 128; ++iter)
+	{
+		const std::size_t body_len = static_cast<std::size_t>(rng.index(512u));
+		std::string payload;
+		payload.reserve(1u + body_len);
+		const std::uint8_t mode = static_cast<std::uint8_t>(iter & 0x03);
+		const std::uint8_t flags = static_cast<std::uint8_t>((rng.next() & 0xFCu) | mode);
+		payload.push_back(static_cast<char>(flags));
+		for (std::size_t k = 0u; k < body_len; ++k)
+		{
+			payload.push_back(static_cast<char>(rng.next() & 0xFFu));
+		}
+		fuzz_zip_import(payload, packs_root);
+	}
+
+	const std::array<std::string_view, 12> bad_paths = {{
+		"",
+		"/",
+		"../pack.json",
+		"art/../../secret.png",
+		"C:/pack.json",
+		"CON.json",
+		"pack.JSON",
+		"art/img.bmp",
+		"dir\\..\\pack.json",
+		"\xC0\xAF.json",
+		"\xED\xA0\x80.json",
+		"a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q.json",
+	}};
+	for (const std::string_view bad_rel : bad_paths)
+	{
+		check_zip_relative_path(bad_rel);
+	}
+	check_zip_relative_path(std::string_view("pack\0.json", 10u));
+
+	CHECK_FALSE(std::filesystem::exists(packs_root / "demo"));
+	std::error_code ec;
+	for (const auto& entry : std::filesystem::directory_iterator(packs_root, ec))
+	{
+		const std::string name = entry.path().filename().string();
+		CHECK_FALSE(name.rfind(".staging_", 0u) == 0u);
+		CHECK_FALSE(name.rfind(".old_", 0u) == 0u);
+		CHECK_FALSE(name.rfind(".incoming_", 0u) == 0u);
+	}
+	const world::PackData reloaded =
+		game::load_pack_from_directory((packs_root / "sentinel_pack").string());
+	CHECK(reloaded.id == "sentinel_pack");
+}
+#endif
 
 #endif

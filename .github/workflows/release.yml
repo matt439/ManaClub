@@ -92,6 +92,66 @@ jobs:
         run: |
           command -v ninja >/dev/null 2>&1 || brew install ninja
 
+      - name: Install macOS shader tools (Vulkan SDK dxc + spirv-cross)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          vulkan_version="$(curl -fsSL --retry 3 https://vulkan.lunarg.com/sdk/latest/mac.txt)"
+          if [[ ! "${vulkan_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected macOS Vulkan SDK version string: '${vulkan_version}'." >&2
+            exit 1
+          fi
+          sdk_dir="${RUNNER_TEMP}/VulkanSDK/${vulkan_version}"
+          sdk_zip="${RUNNER_TEMP}/vulkan_sdk.zip"
+          sdk_extract="${RUNNER_TEMP}/vulkan_sdk_extract"
+          rm -rf "${sdk_extract}" "${sdk_zip}"
+          mkdir -p "${sdk_dir}" "${sdk_extract}"
+          curl -fSL --retry 3 -o "${sdk_zip}" \
+            "https://sdk.lunarg.com/sdk/download/${vulkan_version}/mac/vulkan_sdk.zip"
+          unzip -q "${sdk_zip}" -d "${sdk_extract}"
+          installer_app="$(find "${sdk_extract}" -maxdepth 3 -type d \( -name "InstallVulkan.app" -o -name "vulkansdk-macOS-*.app" \) -print -quit)"
+          if [ -z "${installer_app}" ]; then
+            echo "Failed to locate Vulkan SDK installer app inside vulkan_sdk.zip." >&2
+            exit 1
+          fi
+          installer_bin="${installer_app}/Contents/MacOS/InstallVulkan"
+          if [ ! -x "${installer_bin}" ]; then
+            installer_bin="${installer_app}/Contents/MacOS/$(basename "${installer_app}" .app)"
+          fi
+          if [ ! -x "${installer_bin}" ]; then
+            echo "Failed to locate installer executable inside ${installer_app}." >&2
+            exit 1
+          fi
+          "${installer_bin}" \
+            --root "${sdk_dir}" \
+            --accept-licenses \
+            --default-answer \
+            --confirm-command install \
+            com.lunarg.vulkan.core
+          rm -rf "${sdk_extract}" "${sdk_zip}"
+          dxc_bin="$(find "${sdk_dir}" -type f -name dxc -perm -u+x -print -quit)"
+          if [ -z "${dxc_bin}" ]; then
+            echo "Vulkan SDK installation did not provide dxc under ${sdk_dir}." >&2
+            exit 1
+          fi
+          dxc_help="$("${dxc_bin}" -help 2>&1)"
+          if [[ "${dxc_help}" != *"-spirv"* ]]; then
+            echo "dxc at ${dxc_bin} does not advertise -spirv support." >&2
+            exit 1
+          fi
+          spirv_cross_bin="$(find "${sdk_dir}" -type f -name spirv-cross -perm -u+x -print -quit)"
+          if [ -z "${spirv_cross_bin}" ]; then
+            command -v spirv-cross >/dev/null 2>&1 || brew install spirv-cross
+            spirv_cross_bin="$(command -v spirv-cross)"
+          fi
+          sdk_root="$(dirname "$(dirname "${dxc_bin}")")"
+          echo "VULKAN_SDK=${sdk_root}" >> "$GITHUB_ENV"
+          echo "MACOS_DXC_BIN=${dxc_bin}" >> "$GITHUB_ENV"
+          echo "MACOS_SPIRV_CROSS_BIN=${spirv_cross_bin}" >> "$GITHUB_ENV"
+          echo "$(dirname "${dxc_bin}")" >> "$GITHUB_PATH"
+          echo "Using macOS shader tools: dxc=${dxc_bin}, spirv-cross=${spirv_cross_bin}"
+
       - name: Set up MSVC Developer Prompt
         if: runner.os == 'Windows'
         uses: ./.github/actions/msvc-dev-env
@@ -117,7 +177,16 @@ jobs:
             vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ matrix.preset }}-
 
       - name: Configure ${{ matrix.preset }}
-        run: cmake --preset ${{ matrix.preset }}
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            cmake --preset ${{ matrix.preset }} \
+              -DVCPKG_MANIFEST_FEATURES= \
+              -DLABRADOR_MATERIAL_DXC="${MACOS_DXC_BIN}" \
+              -DLABRADOR_SPIRV_CROSS="${MACOS_SPIRV_CROSS_BIN}"
+          else
+            cmake --preset ${{ matrix.preset }}
+          fi
 
       - name: Build ${{ matrix.preset }}
         run: cmake --build --preset ${{ matrix.preset }}
@@ -129,7 +198,7 @@ jobs:
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
-          elif [ "${{ runner.os }}" = "Windows" ]; then
+          elif [ "${{ runner.os }}" = "Windows" ] || [ "${{ runner.os }}" = "macOS" ]; then
             ctest --preset ${{ matrix.preset }} -E "^(ManaClubSmokeTests|ManaClubGoldenTests)$" --output-on-failure
           else
             ctest --preset ${{ matrix.preset }} --output-on-failure
@@ -319,6 +388,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |

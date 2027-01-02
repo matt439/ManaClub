@@ -7,6 +7,7 @@
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
 #include "engine/render/renderer.h"
+#include "engine/render/resolution_manager.h"
 #include "game/game_session.h"
 #include "game/json_codec.h"
 #include "game/resume_io.h"
@@ -77,12 +78,13 @@ namespace manaclub::game
 			bool compare_against_duel_base;
 		};
 
-		constexpr std::array<GoldenFrameSpec, 6> golden_frames = {{
+		constexpr std::array<GoldenFrameSpec, 7> golden_frames = {{
 			{ "title_288x512", "title_288x512.png", GoldenSceneKind::title, 288, 512, false, world::DisplayFilter::off, false },
 			{ "duel_288x512", "duel_288x512.png", GoldenSceneKind::duel, 288, 512, false, world::DisplayFilter::off, false },
 			{ "duel_288x640", "duel_288x640.png", GoldenSceneKind::duel, 288, 640, false, world::DisplayFilter::off, false },
 			{ "duel_colorblind_288x512", "duel_colorblind_288x512.png", GoldenSceneKind::duel, 288, 512, true, world::DisplayFilter::off, true },
 			{ "duel_lcd_288x512", "duel_lcd_288x512.png", GoldenSceneKind::duel, 288, 512, false, world::DisplayFilter::lcd, true },
+			{ "duel_lcd_576x1024", "duel_lcd_576x1024.png", GoldenSceneKind::duel, 576, 1024, false, world::DisplayFilter::lcd, false },
 			{ "duel_crt_288x512", "duel_crt_288x512.png", GoldenSceneKind::duel, 288, 512, false, world::DisplayFilter::crt, true },
 		}};
 
@@ -1288,8 +1290,8 @@ namespace manaclub::game
 					}
 
 					const labrador::Vector2F bb = renderer->back_buffer_size();
-					const int bb_w = static_cast<int>(std::lround(bb.x));
-					const int bb_h = static_cast<int>(std::lround(bb.y));
+					int bb_w = static_cast<int>(std::lround(bb.x));
+					int bb_h = static_cast<int>(std::lround(bb.y));
 					if (bb_w != spec.width || bb_h != spec.height)
 					{
 						if (++this->resize_wait_ticks_ > max_resize_wait_ticks)
@@ -1300,8 +1302,26 @@ namespace manaclub::game
 								" for frame '" + std::string(spec.name) +
 								"' (actual " + std::to_string(bb_w) + "x" + std::to_string(bb_h) + ").");
 						}
-						this->app_->set_resolution(labrador::Vector2I(spec.width, spec.height));
-						return;
+						if (this->resize_wait_ticks_ < 4)
+						{
+							this->app_->set_resolution(labrador::Vector2I(spec.width, spec.height));
+							return;
+						}
+						// When the OS display clamps a windowed client rect (e.g. 1024x768 CI runner),
+						// resize the swap-chain back buffer directly without invoking SetWindowPos.
+						renderer->window_size_changed(spec.width, spec.height);
+						if (this->app_->resolution_manager() != nullptr)
+						{
+							this->app_->resolution_manager()->set_resolution_exactly(
+								labrador::Vector2I(spec.width, spec.height));
+						}
+						const labrador::Vector2F resized_bb = renderer->back_buffer_size();
+						bb_w = static_cast<int>(std::lround(resized_bb.x));
+						bb_h = static_cast<int>(std::lround(resized_bb.y));
+						if (bb_w != spec.width || bb_h != spec.height)
+						{
+							return;
+						}
 					}
 
 					this->force_deterministic_session(spec.colorblind, spec.filter);

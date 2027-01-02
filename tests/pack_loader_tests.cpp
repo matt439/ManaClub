@@ -11,9 +11,11 @@
 #include "rules/match.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -535,9 +537,9 @@ TEST_CASE("synthetic v1 pack without boosters.json synthesizes default core boos
 	CHECK(pack.audio.club_bgm.empty());
 	CHECK(pack.audio.duel_bgm.empty());
 	CHECK(pack.art_sheets.card_art.empty());
-	CHECK(pack.duplicate_refund.common == 8);
-	CHECK(pack.duplicate_refund.uncommon == 20);
-	CHECK(pack.duplicate_refund.rare == 40);
+	CHECK(pack.duplicate_refund.common == 2);
+	CHECK(pack.duplicate_refund.uncommon == 4);
+	CHECK(pack.duplicate_refund.rare == 8);
 	REQUIRE(pack.boosters.size() == 1);
 	CHECK(pack.boosters[0].id == "core_booster");
 	CHECK(pack.clubs[0].required_badges == 0);
@@ -1562,6 +1564,14 @@ TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 				if (def != nullptr && !def->is_token) ++total;
 			}
 		}
+		auto count_deferred = [&catalog, &total](const auto* choice)
+		{
+			if (choice != nullptr && choice->defer_spell_move && !choice->deferred_spell_card_id.empty())
+			{
+				const auto* def = catalog.find(choice->deferred_spell_card_id);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+		};
 		if (const rules::PendingScry* scry = m.pending_scry(); scry != nullptr)
 		{
 			for (const auto& cid : scry->cards)
@@ -1569,6 +1579,19 @@ TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 				const auto* def = catalog.find(cid);
 				if (def != nullptr && !def->is_token) ++total;
 			}
+			count_deferred(scry);
+		}
+		else if (const rules::PendingDiscard* disc = m.pending_discard(); disc != nullptr)
+		{
+			count_deferred(disc);
+		}
+		else if (const rules::PendingSacrifice* sac = m.pending_sacrifice(); sac != nullptr)
+		{
+			count_deferred(sac);
+		}
+		else if (const rules::PendingLandFetch* fetch = m.pending_land_fetch(); fetch != nullptr)
+		{
+			count_deferred(fetch);
 		}
 		return total;
 	};
@@ -4352,7 +4375,7 @@ TEST_CASE("validate_resume_snapshot exhaustively rejects invalid invariants and 
 	});
 	expect_reject("battlefield_over_max", [&](game::ResumeSnapshot& s) {
 		s.match_state->battlefield.clear();
-		for (int i = 1; i <= rules::max_battlefield_permanents + 1; ++i)
+		for (int i = 1; i <= rules::max_total_battlefield_permanents + 1; ++i)
 		{
 			rules::Permanent p; p.instance_id = i; p.card_id = c_plains; p.controller = i % 2;
 			s.match_state->battlefield.push_back(p);
@@ -6611,7 +6634,25 @@ TEST_CASE("F022 resume_io v4 round-trips and validates source_card_id and is_spe
 
 	SUBCASE("PendingSacrifice round-trips emblem source_card_id with is_spell=false")
 	{
+		std::string creature_id;
+		for (const auto& c : pack.cards)
+		{
+			if (c.type == rules::CardType::creature)
+			{
+				creature_id = c.id;
+				break;
+			}
+		}
+		REQUIRE_FALSE(creature_id.empty());
+
 		game::ResumeSnapshot snap = make_base_snap();
+		rules::Permanent opp_creature;
+		opp_creature.instance_id = 1;
+		opp_creature.card_id = creature_id;
+		opp_creature.controller = 1;
+		snap.match_state->battlefield.push_back(std::move(opp_creature));
+		snap.match_state->next_instance_id = 2;
+
 		rules::PendingSacrifice sac;
 		sac.player = 1;
 		sac.remaining = 1;
@@ -6650,5 +6691,1373 @@ TEST_CASE("F022 resume_io v4 round-trips and validates source_card_id and is_spe
 		const std::string bad_json = game::serialize_resume_snapshot(snap);
 		const game::ResumeSnapshot bad_rt = game::parse_resume_snapshot(bad_json, "f022_bad.json");
 		CHECK_THROWS_AS(game::validate_resume_snapshot(bad_rt, pack), std::runtime_error);
+	}
+}
+
+TEST_CASE("F0249 pack_loader rejects oversized arrays before reserve without bad_alloc")
+{
+	auto make_zero_array_json = [](std::size_t count) -> std::string
+	{
+		std::string json;
+		json.reserve(count * 2u + 2u);
+		json.push_back('[');
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			if (i > 0)
+			{
+				json.push_back(',');
+			}
+			json.push_back('0');
+		}
+		json.push_back(']');
+		return json;
+	};
+
+	auto expect_limit_error = [](const TempPackDir& dir, std::string_view expected_label)
+	{
+		try
+		{
+			(void)game::load_pack_from_directory(dir.path().string());
+			FAIL("Expected std::runtime_error for oversized array: " << expected_label);
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CAPTURE(msg);
+			CHECK(msg.find("exceeds limit") != std::string::npos);
+			CHECK(msg.find(expected_label) != std::string::npos);
+		}
+	};
+
+	SUBCASE("large cards array fails cleanly before CardDef reserve")
+	{
+		TempPackDir dir("f0249_cards_oom");
+		write_base_v1_pack(dir);
+		// ~400 KiB JSON (well under max_pack_json_bytes) that would reserve >150 MB without cap.
+		dir.write_file("cards.json", "{\"cards\":" + make_zero_array_json(200000u) + "}");
+		expect_limit_error(dir, "cards");
+	}
+
+	SUBCASE("card sub-arrays reject count above k_max_array_items")
+	{
+		const std::string oversized_arr =
+			make_zero_array_json(game::codec::k_max_array_items + 1u);
+		const std::array<std::string_view, 7> card_sub_arrays = {
+			"modal_options",
+			"saga_chapters",
+			"activated_abilities",
+			"static_buffs",
+			"cost_modifiers",
+			"static_rules",
+			"triggers",
+		};
+		for (const std::string_view field_name : card_sub_arrays)
+		{
+			CAPTURE(field_name);
+			TempPackDir dir("f0249_card_sub");
+			write_base_v1_pack(dir);
+			dir.write_file(
+				"cards.json",
+				R"({"cards":[{"id":"land_w","name":"P","cost":"0","type":"land","produces":"W"},)"
+				R"({"id":"unit_w","name":"G","cost":"1W","type":"creature","power":1,"toughness":1,")" +
+					std::string(field_name) + "\":" + oversized_arr + "}]}" );
+			expect_limit_error(dir, field_name);
+		}
+	}
+
+	SUBCASE("top-level and nested pack JSON arrays reject count above k_max_array_items")
+	{
+		const std::string oversized_arr =
+			make_zero_array_json(game::codec::k_max_array_items + 1u);
+
+		{
+			TempPackDir dir("f0249_decks");
+			write_base_v1_pack(dir);
+			dir.write_file("decks.json", "{\"decks\":" + oversized_arr + "}");
+			expect_limit_error(dir, "decks");
+		}
+		{
+			TempPackDir dir("f0249_boosters");
+			write_base_v1_pack(dir);
+			dir.write_file("boosters.json", "{\"boosters\":" + oversized_arr + "}");
+			expect_limit_error(dir, "boosters");
+		}
+		{
+			TempPackDir dir("f0249_clubs");
+			write_base_v1_pack(dir);
+			dir.write_file("clubs.json", "{\"clubs\":" + oversized_arr + "}");
+			expect_limit_error(dir, "clubs");
+		}
+		{
+			TempPackDir dir("f0249_npcs");
+			write_base_v1_pack(dir);
+			dir.write_file(
+				"clubs.json",
+				R"({"clubs":[{"id":"hall_one","name":"H","badge_name":"B","npcs":)" +
+					oversized_arr + "}]}");
+			expect_limit_error(dir, "npcs");
+		}
+		{
+			TempPackDir dir("f0249_puzzles");
+			write_base_v1_pack(dir);
+			dir.write_file("puzzles.json", "{\"puzzles\":" + oversized_arr + "}");
+			expect_limit_error(dir, "puzzles");
+		}
+		{
+			TempPackDir dir("f0249_rival_stages");
+			write_base_v1_pack(dir);
+			dir.write_file(
+				"rivals.json",
+				R"({"rivals":[{"id":"r1","name":"R","title":"T","stages":)" +
+					oversized_arr + "}]}");
+			expect_limit_error(dir, "stages");
+		}
+		{
+			TempPackDir dir("f0249_starters");
+			write_base_v1_pack(dir);
+			dir.write_file(
+				"pack.json",
+				R"({"schema_version":1,"id":"synth_v1","display_name":"S","currency_name":"T",)"
+				R"("min_deck_size":4,"max_copies_per_card":4,"starter_decks":)" +
+					oversized_arr + "}");
+			expect_limit_error(dir, "starter_decks");
+		}
+	}
+}
+
+TEST_CASE("F0924 pack_loader and lint_pack enforce booster, cube, and puzzle zone upper bounds")
+{
+	auto expect_load_error_contains = [](const TempPackDir& dir, std::string_view expected_substr)
+	{
+		try
+		{
+			(void)game::load_pack_from_directory(dir.path().string());
+			FAIL("Expected std::runtime_error containing: " << expected_substr);
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CAPTURE(msg);
+			CHECK(msg.find(expected_substr) != std::string::npos);
+		}
+	};
+
+	auto has_error_diag = [](const std::vector<world::PackDiagnostic>& diags,
+		std::string_view file,
+		std::string_view substr) -> bool
+	{
+		for (const world::PackDiagnostic& diag : diags)
+		{
+			if (diag.severity == world::PackDiagnosticSeverity::error &&
+				diag.file == file &&
+				diag.message.find(substr) != std::string::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	SUBCASE("booster slot count, total cards, and slot array caps")
+	{
+		TempPackDir over_slot("f0924_b_count65");
+		write_base_v1_pack(over_slot);
+		over_slot.write_file("boosters.json", R"({
+  "boosters": [
+    { "id": "b1", "name": "B1", "price": 100, "slots": [ { "rarity": "common", "count": 65 } ] }
+  ]
+})");
+		expect_load_error_contains(over_slot, "exceeds max");
+
+		TempPackDir int_max_slot("f0924_b_intmax");
+		write_base_v1_pack(int_max_slot);
+		int_max_slot.write_file("boosters.json", R"({
+  "boosters": [
+    { "id": "b1", "name": "B1", "price": 100, "slots": [ { "rarity": "common", "count": 2147483647 } ] }
+  ]
+})");
+		expect_load_error_contains(int_max_slot, "exceeds max");
+
+		TempPackDir over_total("f0924_b_total");
+		write_base_v1_pack(over_total);
+		over_total.write_file("boosters.json", R"({
+  "boosters": [
+    {
+      "id": "b1",
+      "name": "B1",
+      "price": 100,
+      "slots": [
+        { "rarity": "common", "count": 33 },
+        { "rarity": "uncommon", "count": 33 }
+      ]
+    }
+  ]
+})");
+		expect_load_error_contains(over_total, "exceeds max");
+
+		TempPackDir over_slots_arr("f0924_b_slots");
+		write_base_v1_pack(over_slots_arr);
+		std::string slots_json = "[";
+		for (int i = 0; i < 33; ++i)
+		{
+			if (i > 0) slots_json.push_back(',');
+			slots_json += R"({"rarity":"common","count":1})";
+		}
+		slots_json.push_back(']');
+		over_slots_arr.write_file(
+			"boosters.json",
+			R"({"boosters":[{"id":"b1","name":"B1","price":100,"slots":)" + slots_json + "}]}");
+		expect_load_error_contains(over_slots_arr, "exceeds limit");
+
+		// Verify world::lint_pack independently rejects oversized boosters constructed in memory.
+		TempPackDir base_dir("f0924_b_lint");
+		write_base_v1_pack(base_dir);
+		const world::PackData base_pack = game::load_pack_from_directory(base_dir.path().string());
+
+		world::PackData p_slot = base_pack;
+		p_slot.boosters[0].slots = { world::BoosterSlot{ rules::CardRarity::common, 65, {}, false, false } };
+		CHECK(has_error_diag(world::lint_pack(p_slot), "boosters.json", "exceeds max"));
+
+		world::PackData p_total = base_pack;
+		p_total.boosters[0].slots = {
+			world::BoosterSlot{ rules::CardRarity::common, 33, {}, false, false },
+			world::BoosterSlot{ rules::CardRarity::common, 33, {}, false, false },
+		};
+		CHECK(has_error_diag(world::lint_pack(p_total), "boosters.json", "exceeds max"));
+
+		world::PackData p_slots = base_pack;
+		p_slots.boosters[0].slots.assign(
+			33u, world::BoosterSlot{ rules::CardRarity::common, 1, {}, false, false });
+		CHECK(has_error_diag(world::lint_pack(p_slots), "boosters.json", "(max 32)"));
+	}
+
+	SUBCASE("limited_cubes pack_count, pack_size, total draft cards, and sealed_pool_size caps")
+	{
+		auto write_cube_pack = [](const TempPackDir& dir,
+			int pack_count,
+			int pack_size,
+			int sealed_pool_size)
+		{
+			write_base_v1_pack(dir);
+			dir.write_file(
+				"pack.json",
+				R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "limited_cubes": [
+    {
+      "id": "cube_one",
+      "name": "Cube One",
+      "pack_count": )" + std::to_string(pack_count) + R"(,
+      "pack_size": )" + std::to_string(pack_size) + R"(,
+      "sealed_pool_size": )" + std::to_string(sealed_pool_size) + R"(,
+      "card_ids": ["land_w", "unit_w"]
+    }
+  ]
+})");
+		};
+
+		TempPackDir c_count("f0924_c_count");
+		write_cube_pack(c_count, 25, 4, 10);
+		expect_load_error_contains(c_count, "pack_count");
+
+		TempPackDir c_size("f0924_c_size");
+		write_cube_pack(c_size, 3, 65, 10);
+		expect_load_error_contains(c_size, "pack_size");
+
+		TempPackDir c_draft_total("f0924_c_total");
+		write_cube_pack(c_draft_total, 16, 33, 10);
+		expect_load_error_contains(c_draft_total, "total draft cards");
+
+		TempPackDir c_sealed("f0924_c_sealed");
+		write_cube_pack(c_sealed, 3, 4, 513);
+		expect_load_error_contains(c_sealed, "sealed_pool_size");
+
+		// Verify world::lint_pack independently enforces the same cube bounds.
+		TempPackDir base_dir("f0924_c_lint");
+		write_base_v1_pack(base_dir);
+		const world::PackData base_pack = game::load_pack_from_directory(base_dir.path().string());
+
+		auto make_cube = [](int pack_count, int pack_size, int sealed_pool_size) -> world::LimitedCubeDef
+		{
+			world::LimitedCubeDef cube;
+			cube.id = "cube_one";
+			cube.name = "Cube One";
+			cube.pack_count = pack_count;
+			cube.pack_size = pack_size;
+			cube.sealed_pool_size = sealed_pool_size;
+			cube.card_ids = { "land_w", "unit_w" };
+			return cube;
+		};
+
+		world::PackData p_count = base_pack;
+		p_count.limited_cubes = { make_cube(25, 4, 10) };
+		CHECK(has_error_diag(world::lint_pack(p_count), "pack.json", "pack_count"));
+
+		world::PackData p_size = base_pack;
+		p_size.limited_cubes = { make_cube(3, 65, 10) };
+		CHECK(has_error_diag(world::lint_pack(p_size), "pack.json", "pack_size"));
+
+		world::PackData p_total = base_pack;
+		p_total.limited_cubes = { make_cube(16, 33, 10) };
+		CHECK(has_error_diag(world::lint_pack(p_total), "pack.json", "total draft cards"));
+
+		world::PackData p_sealed = base_pack;
+		p_sealed.limited_cubes = { make_cube(3, 4, 513) };
+		CHECK(has_error_diag(world::lint_pack(p_sealed), "pack.json", "sealed_pool_size"));
+	}
+
+	SUBCASE("puzzle zone arrays reject more than 256 cards")
+	{
+		std::string cards_257 = "[";
+		for (int i = 0; i < 257; ++i)
+		{
+			if (i > 0) cards_257.push_back(',');
+			cards_257 += R"("land_w")";
+		}
+		cards_257.push_back(']');
+
+		const std::array<std::string_view, 4> zone_keys = {
+			"hand",
+			"graveyard",
+			"library",
+			"exile",
+		};
+		for (const std::string_view zone : zone_keys)
+		{
+			CAPTURE(zone);
+			TempPackDir dir("f0924_pz_zone");
+			write_base_v1_pack(dir);
+			dir.write_file(
+				"puzzles.json",
+				R"({"puzzles":[{"id":"p1","title":"P","difficulty":"easy","player":{"life":10,")" +
+					std::string(zone) + "\":" + cards_257 + R"(},"opponent":{"life":10}}]})");
+			expect_load_error_contains(dir, zone);
+			expect_load_error_contains(dir, "exceeds limit");
+		}
+	}
+}
+
+TEST_CASE("F0929 resume_io v4 round-trips is_title_defense and validates campaign-only invariant")
+{
+	TempPackDir dir("f0929_title_defense");
+	write_base_v2_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	auto make_td_snap = [&](std::string_view pack_id, bool title_defense, game::DuelResumeKind kind)
+		-> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = std::string(pack_id);
+		game::DuelResumeContext ctx;
+		ctx.kind = kind;
+		ctx.club_id = pack.clubs[1].id;
+		ctx.npc = pack.clubs[1].npcs[0];
+		ctx.rematch_mode = true;
+		ctx.is_title_defense = title_defense;
+		ctx.player_deck_cards = { "land_w", "unit_common" };
+		ctx.opp_deck_cards = { "land_w", "unit_common" };
+		snap.duel_context = std::move(ctx);
+		return snap;
+	};
+
+	SUBCASE("round-trips is_title_defense true and omits false by default")
+	{
+		const game::ResumeSnapshot td_snap =
+			make_td_snap(pack.id, true, game::DuelResumeKind::campaign);
+		const std::string td_json = game::serialize_resume_snapshot(td_snap);
+		CHECK(td_json.find("\"is_title_defense\":true") != std::string::npos);
+
+		const game::ResumeSnapshot td_rt = game::parse_resume_snapshot(td_json, "td_v4.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(td_rt, pack));
+		REQUIRE(td_rt.duel_context.has_value());
+		CHECK(td_rt.duel_context->is_title_defense);
+
+		// False is omitted in v4 output and omitted input defaults to false.
+		const game::ResumeSnapshot normal_snap =
+			make_td_snap(pack.id, false, game::DuelResumeKind::campaign);
+		const std::string normal_json = game::serialize_resume_snapshot(normal_snap);
+		CHECK(normal_json.find("is_title_defense") == std::string::npos);
+		const game::ResumeSnapshot normal_rt = game::parse_resume_snapshot(normal_json, "norm_v4.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(normal_rt, pack));
+		REQUIRE(normal_rt.duel_context.has_value());
+		CHECK_FALSE(normal_rt.duel_context->is_title_defense);
+
+		// v3 rejects is_title_defense because it was added in schema_version 4.
+		std::string v3_json = td_json;
+		const std::size_t ver_pos = v3_json.find("\"schema_version\":4");
+		REQUIRE(ver_pos != std::string::npos);
+		v3_json.replace(ver_pos, std::string("\"schema_version\":4").size(), "\"schema_version\":3");
+		try
+		{
+			(void)game::parse_resume_snapshot(v3_json, "td_v3.json");
+			FAIL("Expected std::runtime_error for is_title_defense in schema_version 3");
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CAPTURE(msg);
+			CHECK(msg.find("is_title_defense") != std::string::npos);
+		}
+	}
+
+	SUBCASE("rejects is_title_defense true for non-campaign resume kinds")
+	{
+		for (const game::DuelResumeKind bad_kind :
+			{ game::DuelResumeKind::tournament, game::DuelResumeKind::limited })
+		{
+			CAPTURE(game::to_string(bad_kind));
+			const game::ResumeSnapshot bad_snap = make_td_snap(pack.id, true, bad_kind);
+			try
+			{
+				game::validate_resume_snapshot(bad_snap, pack);
+				FAIL("Expected std::runtime_error for non-campaign is_title_defense");
+			}
+			catch (const std::runtime_error& err)
+			{
+				const std::string msg = err.what();
+				CHECK(msg.find("is_title_defense") != std::string::npos);
+			}
+		}
+	}
+
+	SUBCASE("save_resume_snapshot and load_resume_snapshot preserve is_title_defense")
+	{
+		const std::string temp_id = make_unique_test_pack_id("f0929");
+		ScopedResumeSnapshotCleanup res_cleanup(temp_id);
+		world::PackData temp_pack = pack;
+		temp_pack.id = temp_id;
+
+		const game::ResumeSnapshot td_snap =
+			make_td_snap(temp_id, true, game::DuelResumeKind::campaign);
+		game::save_resume_snapshot(td_snap);
+
+		std::string err;
+		const std::optional<game::ResumeSnapshot> loaded =
+			game::load_resume_snapshot(temp_pack, &err);
+		CHECK(err.empty());
+		REQUIRE(loaded.has_value());
+		REQUIRE(loaded->duel_context.has_value());
+		CHECK(loaded->duel_context->is_title_defense);
+	}
+}
+
+TEST_CASE("F0261 resume_io caps command_log size and count and stays under max_resume_json_bytes")
+{
+	TempPackDir dir("f0261_cmd_log");
+	write_base_v2_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	auto make_base_snap = [&](std::string_view pack_id) -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = std::string(pack_id);
+		rules::MatchState m;
+		m.turn_number = 1;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = { "land_w" };
+		m.players[1].library = { "land_w" };
+		snap.match_state = std::move(m);
+		return snap;
+	};
+
+	SUBCASE("compact output keeps trailing 512 command_log entries")
+	{
+		game::ResumeSnapshot snap = make_base_snap(pack.id);
+		for (std::uint64_t seq = 1; seq <= 600u; ++seq)
+		{
+			rules::MatchCommand cmd;
+			cmd.command_seq = seq;
+			snap.match_state->command_log.push_back(std::move(cmd));
+		}
+		snap.match_state->next_command_seq = 601u;
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		CHECK(json.find('\n') == std::string::npos);
+		CHECK(json.size() < game::max_resume_json_bytes);
+
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "cmd_512.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		REQUIRE(rt.match_state.has_value());
+		REQUIRE(rt.match_state->command_log.size() == 512u);
+		CHECK(rt.match_state->command_log.front().command_seq == 89u);
+		CHECK(rt.match_state->command_log.back().command_seq == 600u);
+	}
+
+	SUBCASE("byte-budget cap trims verbose command_log below 256 KiB and 1 MiB")
+	{
+		game::ResumeSnapshot snap = make_base_snap(pack.id);
+		for (std::uint64_t seq = 1; seq <= 150u; ++seq)
+		{
+			rules::MatchCommand cmd;
+			cmd.command_seq = seq;
+			cmd.attacker_ids.assign(64u, 1);
+			cmd.ordered_blocker_ids.assign(32u, 2);
+			snap.match_state->command_log.push_back(std::move(cmd));
+		}
+		snap.match_state->next_command_seq = 151u;
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		CHECK(json.size() < game::max_resume_json_bytes);
+
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "cmd_budget.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		REQUIRE(rt.match_state.has_value());
+		CHECK_FALSE(rt.match_state->command_log.empty());
+		CHECK(rt.match_state->command_log.size() < 150u);
+		CHECK(rt.match_state->command_log.back().command_seq == 150u);
+	}
+
+	SUBCASE("parse_resume_snapshot rejects command_log above k_max_command_log_items")
+	{
+		game::ResumeSnapshot snap = make_base_snap(pack.id);
+		rules::MatchCommand seed_cmd;
+		seed_cmd.command_seq = 1u;
+		snap.match_state->command_log.push_back(seed_cmd);
+		std::string json = game::serialize_resume_snapshot(snap);
+
+		const std::string needle = R"("command_log":[{"command_seq":1}])";
+		const std::size_t pos = json.find(needle);
+		REQUIRE(pos != std::string::npos);
+
+		const std::size_t count = game::codec::k_max_command_log_items + 1u;
+		std::string oversized_log = "\"command_log\":[";
+		oversized_log.reserve(count * 3u + 16u);
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			if (i > 0) oversized_log.push_back(',');
+			oversized_log += "{}";
+		}
+		oversized_log.push_back(']');
+		json.replace(pos, needle.size(), oversized_log);
+		REQUIRE(json.size() < game::max_resume_json_bytes);
+
+		try
+		{
+			(void)game::parse_resume_snapshot(json, "cmd_over_4096.json");
+			FAIL("Expected std::runtime_error for command_log > k_max_command_log_items");
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CHECK(msg.find("command_log") != std::string::npos);
+			CHECK(msg.find("exceeds limit") != std::string::npos);
+		}
+	}
+
+	SUBCASE("save_resume_snapshot clears command_log above 4096 entries and reloads cleanly")
+	{
+		const std::string temp_id = make_unique_test_pack_id("f0261");
+		ScopedResumeSnapshotCleanup res_cleanup(temp_id);
+		world::PackData temp_pack = pack;
+		temp_pack.id = temp_id;
+
+		game::ResumeSnapshot snap = make_base_snap(temp_id);
+		const std::size_t over_count = game::codec::k_max_command_log_items + 32u;
+		snap.match_state->command_log.reserve(over_count);
+		for (std::size_t i = 0; i < over_count; ++i)
+		{
+			rules::MatchCommand cmd;
+			cmd.command_seq = static_cast<std::uint64_t>(i + 1u);
+			snap.match_state->command_log.push_back(std::move(cmd));
+		}
+		snap.match_state->next_command_seq = static_cast<std::uint64_t>(over_count + 1u);
+
+		CHECK_NOTHROW(game::save_resume_snapshot(snap));
+		std::string err;
+		const std::optional<game::ResumeSnapshot> loaded =
+			game::load_resume_snapshot(temp_pack, &err);
+		CHECK(err.empty());
+		REQUIRE(loaded.has_value());
+		REQUIRE(loaded->match_state.has_value());
+		CHECK(loaded->match_state->command_log.empty());
+	}
+}
+
+TEST_CASE("F0262 validate_match_state allows detached Equipment overflow above max_support_slots")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_support = "demo_radiant_anthem";
+	const std::string c_equip = "demo_iron_blade";
+	const std::string c_creature = "demo_ward_guard";
+	const rules::CardDef* support_def = world::find_card(pack, c_support);
+	const rules::CardDef* equip_def = world::find_card(pack, c_equip);
+	REQUIRE(support_def != nullptr);
+	REQUIRE(equip_def != nullptr);
+	REQUIRE(support_def->type == rules::CardType::enchantment);
+	REQUIRE_FALSE(support_def->is_aura);
+	REQUIRE(equip_def->type == rules::CardType::artifact);
+	REQUIRE(equip_def->is_equipment);
+	REQUIRE(world::find_card(pack, c_plains) != nullptr);
+	REQUIRE(world::find_card(pack, c_creature) != nullptr);
+
+	auto make_snap = [&]() -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		rules::MatchState m;
+		m.turn_number = 3;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.config.max_creature_slots = 4;
+		m.config.max_support_slots = 4;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = { c_plains };
+		m.players[1].library = { c_plains };
+		snap.match_state = std::move(m);
+		return snap;
+	};
+
+	auto add_perm = [](rules::MatchState& m,
+		int id,
+		const std::string& card_id,
+		int controller,
+		bool is_token = false,
+		int attached_to = 0)
+	{
+		rules::Permanent p;
+		p.instance_id = id;
+		p.card_id = card_id;
+		p.controller = controller;
+		p.is_token = is_token;
+		p.attached_to = attached_to;
+		m.battlefield.push_back(std::move(p));
+		if (m.next_instance_id <= id)
+		{
+			m.next_instance_id = id + 1;
+		}
+	};
+
+	SUBCASE("four non-equipment supports plus detached Equipment round-trips cleanly")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		for (int id = 1; id <= 4; ++id)
+		{
+			add_perm(*snap.match_state, id, c_support, 0);
+		}
+		add_perm(*snap.match_state, 5, c_equip, 0, false, 0);
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "f0262_detached.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+	}
+
+	SUBCASE("duplicate unattached support tokens deduplicate to one slot alongside detached Equipment")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		for (int id = 1; id <= 3; ++id)
+		{
+			add_perm(*snap.match_state, id, c_support, 0);
+		}
+		add_perm(*snap.match_state, 4, c_support, 0, true);
+		add_perm(*snap.match_state, 5, c_support, 0, true);
+		add_perm(*snap.match_state, 6, c_equip, 0, false, 0);
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "f0262_tokens.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+	}
+
+	SUBCASE("five non-equipment unattached supports are still rejected")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		for (int id = 1; id <= 5; ++id)
+		{
+			add_perm(*snap.match_state, id, c_support, 0);
+		}
+		try
+		{
+			game::validate_resume_snapshot(snap, pack);
+			FAIL("Expected std::runtime_error for non-equipment support overflow");
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CHECK(msg.find("support slots") != std::string::npos);
+		}
+
+		// Attaching an Equipment does not excuse exceeding max_support_slots with non-equipment supports.
+		add_perm(*snap.match_state, 6, c_creature, 0);
+		add_perm(*snap.match_state, 7, c_equip, 0, false, 6);
+		CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+	}
+}
+
+TEST_CASE("F0253 save_resume_snapshot enforces size limit and protects .bak on failure, corrupt primary, and pack_id mismatch")
+{
+	TempPackDir dir("f0253_resume_bak");
+	write_base_v2_pack(dir);
+	const world::PackData base_pack = game::load_pack_from_directory(dir.path().string());
+
+	const std::string temp_id = make_unique_test_pack_id("f0253");
+	ScopedResumeSnapshotCleanup res_cleanup(temp_id);
+	world::PackData temp_pack = base_pack;
+	temp_pack.id = temp_id;
+
+	const std::filesystem::path primary_path = labrador::path_from_utf8(res_cleanup.primary_path());
+	const std::filesystem::path bak_path = labrador::path_from_utf8(res_cleanup.primary_path() + ".bak");
+	const std::filesystem::path corrupt_path = labrador::path_from_utf8(res_cleanup.primary_path() + ".corrupt");
+
+	auto read_file_bytes = [](const std::filesystem::path& path) -> std::string
+	{
+		std::ifstream in(path, std::ios::binary);
+		REQUIRE(in.is_open());
+		return std::string(
+			std::istreambuf_iterator<char>(in),
+			std::istreambuf_iterator<char>());
+	};
+
+	auto write_file_bytes = [](const std::filesystem::path& path, std::string_view content)
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << content;
+		REQUIRE(out.good());
+	};
+
+	auto make_snap = [&](std::string_view pack_id, int turn) -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = std::string(pack_id);
+		game::DuelResumeContext ctx;
+		ctx.kind = game::DuelResumeKind::campaign;
+		ctx.club_id = base_pack.clubs[0].id;
+		ctx.npc = base_pack.clubs[0].npcs[0];
+		ctx.player_deck_cards = { "land_w", "unit_common" };
+		ctx.opp_deck_cards = { "land_w", "unit_common" };
+		snap.duel_context = std::move(ctx);
+		rules::MatchState m;
+		m.turn_number = turn;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = { "land_w" };
+		m.players[1].library = { "land_w" };
+		snap.match_state = std::move(m);
+		return snap;
+	};
+
+	game::save_resume_snapshot(make_snap(temp_id, 1));
+	game::save_resume_snapshot(make_snap(temp_id, 2));
+	const std::string primary_v2_bytes = read_file_bytes(primary_path);
+	const std::string bak_v1_bytes = read_file_bytes(bak_path);
+	REQUIRE(game::parse_resume_snapshot(primary_v2_bytes).match_state->turn_number == 2);
+	REQUIRE(game::parse_resume_snapshot(bak_v1_bytes).match_state->turn_number == 1);
+
+	SUBCASE("oversized snapshot throws before rotating backup or overwriting primary")
+	{
+		game::ResumeSnapshot oversized = make_snap(temp_id, 99);
+		oversized.duel_context->player_deck_name.assign(game::max_resume_json_bytes + 64u, 'x');
+		try
+		{
+			game::save_resume_snapshot(oversized);
+			FAIL("Expected std::runtime_error for oversized resume snapshot");
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CHECK(msg.find("exceeds limit") != std::string::npos);
+		}
+		CHECK(read_file_bytes(primary_path) == primary_v2_bytes);
+		CHECK(read_file_bytes(bak_path) == bak_v1_bytes);
+		CHECK_FALSE(std::filesystem::exists(corrupt_path));
+	}
+
+	SUBCASE("command_log is trimmed when combined serialized snapshot exceeds max_resume_json_bytes")
+	{
+		game::ResumeSnapshot near_limit = make_snap(temp_id, 5);
+		near_limit.duel_context->player_deck_name.assign(game::max_resume_json_bytes - 8000u, 'p');
+		REQUIRE(game::serialize_resume_snapshot(near_limit).size() < game::max_resume_json_bytes);
+
+		for (std::uint64_t seq = 1; seq <= 120u; ++seq)
+		{
+			rules::MatchCommand cmd;
+			cmd.command_seq = seq;
+			cmd.attacker_ids.assign(64u, 100000);
+			near_limit.match_state->command_log.push_back(std::move(cmd));
+		}
+		near_limit.match_state->next_command_seq = 121u;
+		REQUIRE(game::serialize_resume_snapshot(near_limit).size() > game::max_resume_json_bytes);
+
+		CHECK_NOTHROW(game::save_resume_snapshot(near_limit));
+		std::string err;
+		const std::optional<game::ResumeSnapshot> loaded =
+			game::load_resume_snapshot(temp_pack, &err);
+		CHECK(err.empty());
+		REQUIRE(loaded.has_value());
+		REQUIRE(loaded->match_state.has_value());
+		CHECK(loaded->match_state->turn_number == 5);
+		CHECK(loaded->match_state->command_log.empty());
+	}
+
+	SUBCASE("corrupt primary and pack_id-mismatched primary are quarantined without clobbering .bak")
+	{
+		const std::string corrupt_bytes = "{ broken resume json";
+		write_file_bytes(primary_path, corrupt_bytes);
+		game::save_resume_snapshot(make_snap(temp_id, 3));
+
+		CHECK(std::filesystem::exists(corrupt_path));
+		CHECK(read_file_bytes(corrupt_path) == corrupt_bytes);
+		CHECK(read_file_bytes(bak_path) == bak_v1_bytes);
+		CHECK(game::parse_resume_snapshot(read_file_bytes(primary_path)).match_state->turn_number == 3);
+
+		std::error_code ec;
+		std::filesystem::remove(corrupt_path, ec);
+
+		const std::string wrong_pack_bytes =
+			game::serialize_resume_snapshot(make_snap("other_pack_id", 7));
+		write_file_bytes(primary_path, wrong_pack_bytes);
+		game::save_resume_snapshot(make_snap(temp_id, 4));
+
+		CHECK(std::filesystem::exists(corrupt_path));
+		CHECK(read_file_bytes(corrupt_path) == wrong_pack_bytes);
+		CHECK(read_file_bytes(bak_path) == bak_v1_bytes);
+		CHECK(game::parse_resume_snapshot(read_file_bytes(primary_path)).match_state->turn_number == 4);
+	}
+
+	SUBCASE("parse_resume_snapshot rejects nesting depth above max_resume_json_nesting_depth")
+	{
+		const std::size_t depth = game::max_resume_json_nesting_depth + 1u;
+		const std::string deep_json = std::string(depth, '[') + std::string(depth, ']');
+		try
+		{
+			(void)game::parse_resume_snapshot(deep_json, "deep.json");
+			FAIL("Expected std::runtime_error for excessive JSON nesting depth");
+		}
+		catch (const std::runtime_error& err)
+		{
+			const std::string msg = err.what();
+			CHECK(msg.find("nesting depth") != std::string::npos);
+		}
+	}
+}
+
+TEST_CASE("F0235 save_io v9 optional daily_paid and weekly_paid round-trip and backward compatibility")
+{
+	TempPackDir dir("f0235_paid_rounds");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	SUBCASE("older v9 omitting optional paid fields defaults to zero and serializer omits defaults")
+	{
+		world::CampaignSave base;
+		base.schema_version = world::current_save_schema_version;
+		base.pack_id = pack.id;
+		base.selected_deck_id = "starter_one";
+
+		const std::string json = game::serialize_campaign_save(base);
+		CHECK(json.find("\"daily_paid_seed\"") == std::string::npos);
+		CHECK(json.find("\"daily_paid_rounds_mask\"") == std::string::npos);
+		CHECK(json.find("\"weekly_paid_seed\"") == std::string::npos);
+		CHECK(json.find("\"weekly_paid_rounds_mask\"") == std::string::npos);
+
+		world::CampaignSave rt = game::parse_campaign_save(json, "f0235_v9_omitted.json");
+		CHECK(rt.schema_version == world::current_save_schema_version);
+		CHECK(rt.daily_paid_seed == 0);
+		CHECK(rt.daily_paid_rounds_mask == 0);
+		CHECK(rt.weekly_paid_seed == 0);
+		CHECK(rt.weekly_paid_rounds_mask == 0);
+		world::sanitize_save(rt, pack);
+		CHECK(rt.daily_paid_seed == 0);
+		CHECK(rt.daily_paid_rounds_mask == 0);
+		CHECK(rt.weekly_paid_seed == 0);
+		CHECK(rt.weekly_paid_rounds_mask == 0);
+	}
+
+	SUBCASE("v8 migrates to v9 with zeroed paid fields and rejects v9 paid keys")
+	{
+		const std::string v8_json = R"({
+  "schema_version": 8,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 100,
+  "wins": 1,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "lcd",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 0,
+  "bounty_reroll_available": true,
+  "bounties_completed": 0,
+  "skirmishes_played": 0,
+  "modifier_cups_won": 0,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 0,
+  "pity_uncommon": 0,
+  "pity_rare": 0,
+  "crafting_shards": 0,
+  "shop_rotation_seed": 0,
+  "duels_since_shop_refresh": 0,
+  "purchased_shop_deals": [],
+  "completed_quest_ids": [],
+  "quest_progress": {},
+  "unlocked_cosmetic_ids": [],
+  "foil_card_ids": [],
+  "equipped_playmat_id": "",
+  "equipped_card_back_id": "",
+  "equipped_avatar_id": "",
+  "rival_stage_progress": {},
+  "puzzle_best_actions": {},
+  "sfx_muted": false,
+  "music_muted": false,
+  "high_contrast": false,
+  "large_text": false,
+  "tap_only_mode": false,
+  "left_handed_hud": false,
+  "casual_assist": false,
+  "auto_resume_on_launch": false
+})";
+		world::CampaignSave v8 = game::parse_campaign_save(v8_json, "f0235_v8.json");
+		world::sanitize_save(v8, pack);
+		CHECK(v8.schema_version == world::current_save_schema_version);
+		CHECK(v8.daily_paid_seed == 0);
+		CHECK(v8.daily_paid_rounds_mask == 0);
+		CHECK(v8.weekly_paid_seed == 0);
+		CHECK(v8.weekly_paid_rounds_mask == 0);
+
+		const std::array<const char*, 4> v9_paid_keys = {
+			"\"daily_paid_seed\": 1",
+			"\"daily_paid_rounds_mask\": 1",
+			"\"weekly_paid_seed\": 1",
+			"\"weekly_paid_rounds_mask\": 1"
+		};
+		for (const char* injected_kv : v9_paid_keys)
+		{
+			std::string bad_v8 = v8_json;
+			const std::size_t end_pos = bad_v8.rfind('}');
+			REQUIRE(end_pos != std::string::npos);
+			bad_v8.insert(end_pos, std::string(", ") + injected_kv);
+			CHECK_THROWS_AS(game::parse_campaign_save(bad_v8, "f0235_bad_v8.json"), std::runtime_error);
+		}
+	}
+
+	SUBCASE("full round-trip with uint64 seeds above INT64_MAX and sanitize_save mask clamping")
+	{
+		world::CampaignSave save;
+		save.schema_version = world::current_save_schema_version;
+		save.pack_id = pack.id;
+		save.selected_deck_id = "starter_one";
+		save.daily_paid_seed = 0xD100000000000001ULL;
+		save.daily_paid_rounds_mask = 0x5u;
+		save.weekly_paid_seed = 0xE200000000000002ULL;
+		save.weekly_paid_rounds_mask = 0x7u;
+
+		const std::string json = game::serialize_campaign_save(save);
+		CHECK(json.find("\"daily_paid_seed\"") != std::string::npos);
+		CHECK(json.find("\"daily_paid_rounds_mask\"") != std::string::npos);
+		CHECK(json.find("\"weekly_paid_seed\"") != std::string::npos);
+		CHECK(json.find("\"weekly_paid_rounds_mask\"") != std::string::npos);
+
+		world::CampaignSave rt = game::parse_campaign_save(json, "f0235_v9_full.json");
+		CHECK(rt.daily_paid_seed == 0xD100000000000001ULL);
+		CHECK(rt.daily_paid_rounds_mask == 0x5u);
+		CHECK(rt.weekly_paid_seed == 0xE200000000000002ULL);
+		CHECK(rt.weekly_paid_rounds_mask == 0x7u);
+		world::sanitize_save(rt, pack);
+		CHECK(rt.daily_paid_seed == 0xD100000000000001ULL);
+		CHECK(rt.daily_paid_rounds_mask == 0x5u);
+		CHECK(rt.weekly_paid_seed == 0xE200000000000002ULL);
+		CHECK(rt.weekly_paid_rounds_mask == 0x7u);
+
+		// sanitize_save masks bits above 0x7 and clears orphan masks when seed is 0.
+		world::CampaignSave clamped = rt;
+		clamped.daily_paid_rounds_mask = 0xFFu;
+		clamped.weekly_paid_seed = 0;
+		clamped.weekly_paid_rounds_mask = 0x5u;
+		world::sanitize_save(clamped, pack);
+		CHECK(clamped.daily_paid_rounds_mask == 0x7u);
+		CHECK(clamped.weekly_paid_seed == 0);
+		CHECK(clamped.weekly_paid_rounds_mask == 0);
+	}
+}
+
+TEST_CASE("F0044 F0046 F0125 F0126 resume_io v4 optional deferred spell, source_keywords, and emblem metadata")
+{
+	TempPackDir dir("f0044_f0046_f0125_f0126_resume");
+	write_base_v2_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	auto make_base_snap = [&]() -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		game::DuelResumeContext ctx;
+		ctx.kind = game::DuelResumeKind::campaign;
+		ctx.club_id = pack.clubs.front().id;
+		ctx.npc = pack.clubs.front().npcs.front();
+		ctx.player_deck_cards = { "land_w", "unit_common" };
+		ctx.opp_deck_cards = { "land_w", "unit_uncommon" };
+		snap.duel_context = std::move(ctx);
+
+		rules::MatchState m;
+		m.turn_number = 2;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = { "land_w" };
+		m.players[1].library = { "land_w" };
+		m.players[0].hand = { "land_w", "spell_rare" };
+		m.players[1].hand = { "land_w" };
+		rules::EmblemDef emb;
+		emb.id = "emblem_test_source";
+		emb.label = "Test Emblem";
+		m.config.overrides.sides[0].emblems.push_back(emb);
+
+		rules::Permanent opp_creature;
+		opp_creature.instance_id = 1;
+		opp_creature.card_id = "unit_uncommon";
+		opp_creature.controller = 1;
+		m.battlefield.push_back(std::move(opp_creature));
+		m.next_instance_id = 2;
+		m.next_stack_id = 1;
+		snap.match_state = std::move(m);
+		return snap;
+	};
+
+	auto replace_first = [](std::string& text, std::string_view from, std::string_view to)
+	{
+		const std::size_t pos = text.find(from);
+		REQUIRE(pos != std::string::npos);
+		text.replace(pos, from.size(), to);
+	};
+
+	SUBCASE("older v4 and v3 omit optional fields, default cleanly, and v3 rejects v4-only keys")
+	{
+		game::ResumeSnapshot snap = make_base_snap();
+
+		rules::StackItem item;
+		item.stack_id = 1;
+		item.card_id = "unit_uncommon";
+		item.controller = 1;
+		item.kind = rules::StackItemKind::triggered_ability;
+		item.source_permanent_id = 1;
+		snap.match_state->stack.push_back(item);
+		snap.match_state->next_stack_id = 2;
+
+		rules::PendingTrigger trig;
+		trig.controller = 1;
+		trig.source_card_id = "unit_uncommon";
+		trig.source_permanent_id = 1;
+		trig.event = rules::TriggerEvent::when_dies;
+		trig.effect.kind = rules::EffectKind::deal_damage;
+		trig.effect.amount = 1;
+		snap.match_state->pending_triggers.push_back(trig);
+
+		rules::PendingScry scry;
+		scry.player = 0;
+		scry.cards = { "land_w" };
+		scry.source_card_id = "spell_rare";
+		scry.is_spell = true;
+		snap.match_state->set_pending_choice(scry);
+
+		const std::string json_v4 = game::serialize_resume_snapshot(snap);
+		CHECK(json_v4.find("\"source_keywords\"") == std::string::npos);
+		CHECK(json_v4.find("\"is_emblem_source\"") == std::string::npos);
+		CHECK(json_v4.find("\"source_label\"") == std::string::npos);
+		CHECK(json_v4.find("\"defer_spell_move\"") == std::string::npos);
+		CHECK(json_v4.find("\"deferred_spell_card_id\"") == std::string::npos);
+		CHECK(json_v4.find("\"deferred_spell_controller\"") == std::string::npos);
+		CHECK(json_v4.find("\"deferred_spell_from_flashback\"") == std::string::npos);
+
+		const game::ResumeSnapshot rt_v4 = game::parse_resume_snapshot(json_v4, "v4_defaults.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt_v4, pack));
+		REQUIRE(rt_v4.match_state.has_value());
+		REQUIRE(rt_v4.match_state->stack.size() == 1);
+		CHECK(rt_v4.match_state->stack[0].source_keywords.bits == 0);
+		CHECK_FALSE(rt_v4.match_state->stack[0].is_emblem_source);
+		CHECK(rt_v4.match_state->stack[0].source_label.empty());
+		REQUIRE(rt_v4.match_state->pending_triggers.size() == 1);
+		CHECK(rt_v4.match_state->pending_triggers[0].source_keywords.bits == 0);
+		CHECK_FALSE(rt_v4.match_state->pending_triggers[0].is_emblem_source);
+		CHECK(rt_v4.match_state->pending_triggers[0].source_label.empty());
+		REQUIRE(rt_v4.match_state->pending_scry() != nullptr);
+		CHECK(rt_v4.match_state->pending_scry()->source_keywords.bits == 0);
+		CHECK_FALSE(rt_v4.match_state->pending_scry()->defer_spell_move);
+		CHECK(rt_v4.match_state->pending_scry()->deferred_spell_card_id.empty());
+		CHECK(rt_v4.match_state->pending_scry()->deferred_spell_controller == 0);
+		CHECK_FALSE(rt_v4.match_state->pending_scry()->deferred_spell_from_flashback);
+
+		game::ResumeSnapshot v3_snap = snap;
+		v3_snap.match_state->config.overrides = {};
+		std::string json_v3 = game::serialize_resume_snapshot(v3_snap);
+		replace_first(json_v3, "\"schema_version\":4", "\"schema_version\":3");
+		replace_first(json_v3, ",\"record_log\":true", "");
+		const game::ResumeSnapshot rt_v3 = game::parse_resume_snapshot(json_v3, "v3_defaults.json");
+		CHECK(rt_v3.schema_version == game::current_resume_schema_version);
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt_v3, pack));
+		REQUIRE(rt_v3.match_state->stack.size() == 1);
+		CHECK(rt_v3.match_state->stack[0].source_keywords.bits == 0);
+		CHECK_FALSE(rt_v3.match_state->stack[0].is_emblem_source);
+		CHECK(rt_v3.match_state->stack[0].source_label.empty());
+		REQUIRE(rt_v3.match_state->pending_scry() != nullptr);
+		CHECK_FALSE(rt_v3.match_state->pending_scry()->defer_spell_move);
+
+		// v3 rejects v4-only keys on StackItem, PendingTrigger, and PendingScry.
+		std::string bad_stack = json_v3;
+		replace_first(bad_stack, "\"stack_id\":1", "\"stack_id\":1,\"is_emblem_source\":false");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_stack, "v3_stack_emblem.json"), std::runtime_error);
+
+		std::string bad_trig = json_v3;
+		replace_first(bad_trig, "\"source_card_id\":\"unit_uncommon\"", "\"source_card_id\":\"unit_uncommon\",\"source_label\":\"X\"");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_trig, "v3_trig_label.json"), std::runtime_error);
+
+		std::string bad_scry_kw = json_v3;
+		replace_first(bad_scry_kw, "\"player\":0,\"cards\"", "\"player\":0,\"source_keywords\":[\"lifelink\"],\"cards\"");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_scry_kw, "v3_scry_kw.json"), std::runtime_error);
+
+		std::string bad_scry_defer = json_v3;
+		replace_first(bad_scry_defer, "\"player\":0,\"cards\"", "\"player\":0,\"defer_spell_move\":true,\"cards\"");
+		CHECK_THROWS_AS(game::parse_resume_snapshot(bad_scry_defer, "v3_scry_defer.json"), std::runtime_error);
+	}
+
+	SUBCASE("StackItem and PendingTrigger round-trip source_keywords, is_emblem_source, source_label, and validate emblem invariants")
+	{
+		rules::KeywordFlags kw_both;
+		kw_both.add(rules::Keyword::lifelink);
+		kw_both.add(rules::Keyword::deathtouch);
+
+		rules::KeywordFlags kw_life;
+		kw_life.add(rules::Keyword::lifelink);
+
+		rules::KeywordFlags kw_death;
+		kw_death.add(rules::Keyword::deathtouch);
+
+		game::ResumeSnapshot snap = make_base_snap();
+
+		rules::StackItem perm_item;
+		perm_item.stack_id = 1;
+		perm_item.card_id = "unit_uncommon";
+		perm_item.controller = 1;
+		perm_item.kind = rules::StackItemKind::triggered_ability;
+		perm_item.source_permanent_id = 1;
+		perm_item.source_keywords = kw_both;
+		perm_item.source_label = "Scout Echo";
+		snap.match_state->stack.push_back(perm_item);
+
+		rules::StackItem emb_item;
+		emb_item.stack_id = 2;
+		emb_item.card_id = "emblem_test_source";
+		emb_item.controller = 0;
+		emb_item.kind = rules::StackItemKind::triggered_ability;
+		emb_item.source_permanent_id = 0;
+		emb_item.is_emblem_source = true;
+		emb_item.source_label = "Test Emblem";
+		emb_item.source_keywords = kw_life;
+		snap.match_state->stack.push_back(emb_item);
+		snap.match_state->next_stack_id = 3;
+
+		rules::PendingTrigger perm_trig;
+		perm_trig.controller = 1;
+		perm_trig.source_card_id = "unit_uncommon";
+		perm_trig.source_permanent_id = 1;
+		perm_trig.event = rules::TriggerEvent::when_dies;
+		perm_trig.effect.kind = rules::EffectKind::deal_damage;
+		perm_trig.effect.amount = 1;
+		perm_trig.source_keywords = kw_death;
+		perm_trig.source_label = "Scout LKI";
+		snap.match_state->pending_triggers.push_back(perm_trig);
+
+		rules::PendingTrigger emb_trig;
+		emb_trig.controller = 0;
+		emb_trig.source_card_id = "emblem_test_source";
+		emb_trig.source_permanent_id = 0;
+		emb_trig.event = rules::TriggerEvent::at_upkeep;
+		emb_trig.effect.kind = rules::EffectKind::gain_life;
+		emb_trig.effect.amount = 1;
+		emb_trig.is_emblem_source = true;
+		emb_trig.source_label = "Test Emblem";
+		emb_trig.source_keywords = kw_both;
+		snap.match_state->pending_triggers.push_back(emb_trig);
+
+		const std::string json = game::serialize_resume_snapshot(snap);
+		const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "v4_stack_trigger_meta.json");
+		CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+		REQUIRE(rt.match_state.has_value());
+		REQUIRE(rt.match_state->stack.size() == 2);
+		CHECK(rt.match_state->stack[0].source_keywords.bits == kw_both.bits);
+		CHECK_FALSE(rt.match_state->stack[0].is_emblem_source);
+		CHECK(rt.match_state->stack[0].source_label == "Scout Echo");
+		CHECK(rt.match_state->stack[1].source_keywords.bits == kw_life.bits);
+		CHECK(rt.match_state->stack[1].is_emblem_source);
+		CHECK(rt.match_state->stack[1].source_label == "Test Emblem");
+
+		REQUIRE(rt.match_state->pending_triggers.size() == 2);
+		CHECK(rt.match_state->pending_triggers[0].source_keywords.bits == kw_death.bits);
+		CHECK_FALSE(rt.match_state->pending_triggers[0].is_emblem_source);
+		CHECK(rt.match_state->pending_triggers[0].source_label == "Scout LKI");
+		CHECK(rt.match_state->pending_triggers[1].source_keywords.bits == kw_both.bits);
+		CHECK(rt.match_state->pending_triggers[1].is_emblem_source);
+		CHECK(rt.match_state->pending_triggers[1].source_label == "Test Emblem");
+
+		auto expect_invalid = [&](auto mutator)
+		{
+			game::ResumeSnapshot copy = rt;
+			mutator(copy);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(copy, pack), std::runtime_error);
+		};
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->stack[1].kind = rules::StackItemKind::spell;
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->stack[1].source_permanent_id = 1;
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->stack[1].card_id = "missing_emblem";
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->pending_triggers[1].source_permanent_id = 1;
+		});
+		expect_invalid([](game::ResumeSnapshot& s) {
+			s.match_state->pending_triggers[1].source_card_id = "missing_emblem";
+		});
+	}
+
+	SUBCASE("all 4 pending choices round-trip source_keywords and deferred spell move and validate invariants")
+	{
+		rules::KeywordFlags kw_both;
+		kw_both.add(rules::Keyword::lifelink);
+		kw_both.add(rules::Keyword::deathtouch);
+
+		auto check_deferred_round_trip = [&](auto make_choice, auto get_choice)
+		{
+			game::ResumeSnapshot snap = make_base_snap();
+			auto choice = make_choice();
+			choice.source_keywords = kw_both;
+			choice.defer_spell_move = true;
+			choice.deferred_spell_card_id = "spell_rare";
+			choice.deferred_spell_controller = 1;
+			choice.deferred_spell_from_flashback = true;
+			snap.match_state->set_pending_choice(choice);
+
+			const std::string json = game::serialize_resume_snapshot(snap);
+			const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "v4_deferred.json");
+			CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+			const auto* loaded = get_choice(*rt.match_state);
+			REQUIRE(loaded != nullptr);
+			CHECK(loaded->source_keywords.bits == kw_both.bits);
+			CHECK(loaded->defer_spell_move);
+			CHECK(loaded->deferred_spell_card_id == "spell_rare");
+			CHECK(loaded->deferred_spell_controller == 1);
+			CHECK(loaded->deferred_spell_from_flashback);
+
+			// defer_spell_move=true requires a valid card ID.
+			auto bad_empty = choice;
+			bad_empty.deferred_spell_card_id.clear();
+			snap.match_state->set_pending_choice(bad_empty);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+
+			auto bad_unknown = choice;
+			bad_unknown.deferred_spell_card_id = "ghost_spell";
+			snap.match_state->set_pending_choice(bad_unknown);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+
+			// defer_spell_move=false still rejects an unknown card ID.
+			auto bad_inactive_unknown = choice;
+			bad_inactive_unknown.defer_spell_move = false;
+			bad_inactive_unknown.deferred_spell_card_id = "ghost_spell";
+			snap.match_state->set_pending_choice(bad_inactive_unknown);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+
+			// deferred_spell_controller must be 0 or 1.
+			auto bad_controller = choice;
+			bad_controller.deferred_spell_controller = 2;
+			snap.match_state->set_pending_choice(bad_controller);
+			CHECK_THROWS_AS(game::validate_resume_snapshot(snap, pack), std::runtime_error);
+		};
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingScry scry;
+				scry.player = 0;
+				scry.cards = { "land_w" };
+				scry.source_card_id = "spell_rare";
+				scry.is_spell = true;
+				return scry;
+			},
+			[](const rules::MatchState& m) { return m.pending_scry(); });
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingDiscard disc;
+				disc.player = 1;
+				disc.remaining = 1;
+				disc.source_card_id = "spell_rare";
+				disc.is_spell = true;
+				return disc;
+			},
+			[](const rules::MatchState& m) { return m.pending_discard(); });
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingSacrifice sac;
+				sac.player = 1;
+				sac.remaining = 1;
+				sac.source_card_id = "spell_rare";
+				sac.is_spell = true;
+				return sac;
+			},
+			[](const rules::MatchState& m) { return m.pending_sacrifice(); });
+
+		check_deferred_round_trip(
+			[]()
+			{
+				rules::PendingLandFetch fetch;
+				fetch.player = 0;
+				fetch.available_colors = { rules::ManaColor::white };
+				fetch.source_card_id = "spell_rare";
+				fetch.is_spell = true;
+				return fetch;
+			},
+			[](const rules::MatchState& m) { return m.pending_land_fetch(); });
 	}
 }

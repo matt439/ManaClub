@@ -402,9 +402,10 @@ namespace manaclub::game
 
 		std::string toast_text_;
 		float toast_timer_ = 0.0f;
-		int focus_zone_ = 2; // 0 = curve bars (0..6) + actions (7..9), 1 = bar (0=UPG, 1=FILTER), 2 = list/BACK, 3 = header (0..3)
+		int focus_zone_ = 2; // 0 = curve bars (0..6) + actions (7..9), 1 = bar (0=UPG, 1=FILTER), 2 = list/BACK, 3 = header (0..3), 4 = land strip
 		std::size_t curve_focus_ = 0;
 		std::size_t header_focus_ = 0; // 0=RENAME, 1=USE DECK, 2=EXPORT CODE, 3=IMPORT CODE
+		std::size_t land_focus_ = 0;   // 0..land_tiles_.size()-1
 		std::size_t bar_focus_ = 1;    // 0=UPG, 1=FILTER
 		std::size_t list_focus_ = 0;   // 0..vis_rows-1 = card rows, vis_rows = BACK
 		int stats_modal_focus_ = 3;    // 0=AUTO-LANDS, 1=AUTO-BUILD, 2=RESET STARTER, 3=CLOSE, 4..10=MV 0..6+

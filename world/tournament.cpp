@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <ctime>
+#include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 
@@ -131,6 +133,92 @@ namespace manaclub::world
 			return src[static_cast<std::size_t>(next_rng(rng) % src.size())];
 		}
 
+		int saturating_add_int(int a, int b) noexcept
+		{
+			if (b > 0)
+			{
+				if (a > std::numeric_limits<int>::max() - b)
+				{
+					return std::numeric_limits<int>::max();
+				}
+			}
+			else if (b < 0)
+			{
+				if (a < std::numeric_limits<int>::min() - b)
+				{
+					return std::numeric_limits<int>::min();
+				}
+			}
+			return a + b;
+		}
+
+		void add_saturated(int& target, int delta) noexcept
+		{
+			if (delta > 0)
+			{
+				target = saturating_add_int(std::max(0, target), delta);
+			}
+		}
+
+		void inc_saturated(int& target) noexcept
+		{
+			target = saturating_add_int(std::max(0, target), 1);
+		}
+
+		bool has_substantive_duel_activity(const DuelTelemetry& telemetry) noexcept
+		{
+			return telemetry.damage_dealt > 0 ||
+				telemetry.spells_cast > 0 ||
+				telemetry.creatures_summoned > 0 ||
+				telemetry.cyclings > 0 ||
+				telemetry.flashbacks > 0 ||
+				telemetry.saga_chapters > 0;
+		}
+
+		bool add_rational_exact(
+			std::int64_t& num,
+			std::int64_t& den,
+			std::int64_t add_num,
+			std::int64_t add_den) noexcept
+		{
+			if (den <= 0 || add_den <= 0 || add_num < 0 || num < 0)
+			{
+				return false;
+			}
+			const std::int64_t g_add = std::gcd(add_num, add_den);
+			add_num /= g_add;
+			add_den /= g_add;
+
+			const std::int64_t g_den = std::gcd(den, add_den);
+			const std::int64_t rhs_scale = add_den / g_den;
+			const std::int64_t lhs_scale = den / g_den;
+			constexpr std::int64_t max_i64 = std::numeric_limits<std::int64_t>::max();
+			if (den > max_i64 / rhs_scale)
+			{
+				return false;
+			}
+			const std::int64_t new_den = den * rhs_scale;
+			if (add_num > 0 && lhs_scale > max_i64 / add_num)
+			{
+				return false;
+			}
+			if (num > 0 && rhs_scale > max_i64 / num)
+			{
+				return false;
+			}
+			const std::int64_t lhs_term = num * rhs_scale;
+			const std::int64_t rhs_term = add_num * lhs_scale;
+			if (lhs_term > max_i64 - rhs_term)
+			{
+				return false;
+			}
+			const std::int64_t next_num = lhs_term + rhs_term;
+			const std::int64_t g_out = std::gcd(next_num, new_den);
+			num = next_num / g_out;
+			den = new_den / g_out;
+			return true;
+		}
+
 		bool is_valid_seat(const TournamentBracket& bracket, int seat) noexcept
 		{
 			return seat >= 0 && static_cast<std::size_t>(seat) < bracket.entrants.size();
@@ -143,7 +231,14 @@ namespace manaclub::world
 			const BoosterDef* reward_booster = nullptr;
 			for (const BoosterDef& booster : pack.boosters)
 			{
-				if (is_booster_unlocked(save, pack, booster))
+				if (!is_booster_unlocked(save, pack, booster))
+				{
+					continue;
+				}
+				if (reward_booster == nullptr ||
+					booster.required_badges > reward_booster->required_badges ||
+					(booster.required_badges == reward_booster->required_badges &&
+						booster.price >= reward_booster->price))
 				{
 					reward_booster = &booster;
 				}
@@ -409,26 +504,60 @@ namespace manaclub::world
 		{
 			for (TournamentEntrant& e : bracket.entrants)
 			{
-				if (e.opponent_seats.empty())
-				{
-					e.omw_pct = 0.0;
-					continue;
-				}
-				double sum = 0.0;
+				std::int64_t num = 0;
+				std::int64_t den = 1;
+				std::int64_t valid_opps = 0;
+				bool exact_ok = true;
+				double fallback_sum = 0.0;
 				for (const int opp_seat : e.opponent_seats)
 				{
 					if (opp_seat < 0 || static_cast<std::size_t>(opp_seat) >= bracket.entrants.size())
 					{
 						continue;
 					}
+					++valid_opps;
 					const TournamentEntrant& opp = bracket.entrants[static_cast<std::size_t>(opp_seat)];
-					const int played = opp.match_wins + opp.match_draws + opp.match_losses;
-					const double pct = (played > 0)
-						? static_cast<double>(opp.match_points) / static_cast<double>(3 * played)
-						: 0.0;
-					sum += std::max(0.33, pct);
+					const std::int64_t played =
+						static_cast<std::int64_t>(std::max(0, opp.match_wins)) +
+						static_cast<std::int64_t>(std::max(0, opp.match_draws)) +
+						static_cast<std::int64_t>(std::max(0, opp.match_losses));
+					const std::int64_t points = static_cast<std::int64_t>(std::max(0, opp.match_points));
+					const bool above_floor = played > 0 && points * 100LL > 99LL * played;
+					const std::int64_t add_num = above_floor ? points : 33LL;
+					const std::int64_t add_den = above_floor ? (3LL * played) : 100LL;
+					fallback_sum += above_floor
+						? (static_cast<double>(points) / static_cast<double>(3LL * played))
+						: 0.33;
+					if (exact_ok && !add_rational_exact(num, den, add_num, add_den))
+					{
+						exact_ok = false;
+					}
 				}
-				e.omw_pct = sum / static_cast<double>(e.opponent_seats.size());
+				if (valid_opps == 0)
+				{
+					e.omw_pct = 0.0;
+					continue;
+				}
+				if (exact_ok)
+				{
+					const std::int64_t g_count = std::gcd(num, valid_opps);
+					const std::int64_t final_num = num / g_count;
+					const std::int64_t count_scaled = valid_opps / g_count;
+					if (den <= std::numeric_limits<std::int64_t>::max() / count_scaled)
+					{
+						e.omw_pct = static_cast<double>(final_num) /
+							static_cast<double>(den * count_scaled);
+					}
+					else
+					{
+						e.omw_pct = (static_cast<double>(final_num) / static_cast<double>(den)) /
+							static_cast<double>(count_scaled);
+					}
+				}
+				else
+				{
+					e.omw_pct = fallback_sum / static_cast<double>(valid_opps);
+				}
 			}
 		}
 
@@ -968,15 +1097,20 @@ namespace manaclub::world
 			}
 		}
 
-		save.total_damage_dealt += std::max(0, telemetry.damage_dealt);
-		save.total_spells_cast += std::max(0, telemetry.spells_cast);
-		save.total_creatures_summoned += std::max(0, telemetry.creatures_summoned);
+		add_saturated(save.total_damage_dealt, std::max(0, telemetry.damage_dealt));
+		add_saturated(save.total_spells_cast, std::max(0, telemetry.spells_cast));
+		add_saturated(save.total_creatures_summoned, std::max(0, telemetry.creatures_summoned));
+
+		if (outcome > 0 || (outcome < 0 && has_substantive_duel_activity(telemetry)))
+		{
+			advance_shop_rotation_after_duel(save, pack);
+		}
 
 		if (bracket.format == TournamentFormat::legacy_4)
 		{
 			if (outcome < 0)
 			{
-				++save.losses;
+				inc_saturated(save.losses);
 				save.current_win_streak = 0;
 				bracket.finished = true;
 				bracket.won = false;
@@ -984,18 +1118,18 @@ namespace manaclub::world
 			}
 			if (outcome == 0)
 			{
-				++save.draws;
+				inc_saturated(save.draws);
 				return summary;
 			}
 
-			++save.wins;
-			++save.current_win_streak;
+			inc_saturated(save.wins);
+			inc_saturated(save.current_win_streak);
 			save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
 
 			const TournamentMatchup& matchup =
 				bracket.rounds[static_cast<std::size_t>(bracket.current_round)];
 			summary.currency_earned = std::max(0, matchup.reward_currency);
-			save.currency += summary.currency_earned;
+			add_saturated(save.currency, summary.currency_earned);
 
 			save.best_tournament_round = std::max(
 				save.best_tournament_round, bracket.current_round + 1);
@@ -1005,7 +1139,7 @@ namespace manaclub::world
 			{
 				bracket.finished = true;
 				bracket.won = true;
-				++save.tournaments_won;
+				inc_saturated(save.tournaments_won);
 				summary.tournament_won_now = true;
 				award_reward_booster(save, pack, summary);
 			}
@@ -1019,21 +1153,21 @@ namespace manaclub::world
 		{
 			if (outcome > 0)
 			{
-				++save.wins;
-				++save.current_win_streak;
+				inc_saturated(save.wins);
+				inc_saturated(save.current_win_streak);
 				save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
 				save.best_tournament_round = std::max(save.best_tournament_round, round_idx + 1);
 				summary.currency_earned = swiss_round_reward(round_idx);
-				save.currency += summary.currency_earned;
+				add_saturated(save.currency, summary.currency_earned);
 			}
 			else if (outcome < 0)
 			{
-				++save.losses;
+				inc_saturated(save.losses);
 				save.current_win_streak = 0;
 			}
 			else
 			{
-				++save.draws;
+				inc_saturated(save.draws);
 			}
 
 			for (BracketMatchNode& node : bracket.bracket_matches)
@@ -1085,15 +1219,15 @@ namespace manaclub::world
 				bracket.won = player_first;
 				if (player_first)
 				{
-					++save.swiss_leagues_won;
-					++save.tournaments_won;
+					inc_saturated(save.swiss_leagues_won);
+					inc_saturated(save.tournaments_won);
 					if (!bracket.locked_modifiers.empty())
 					{
-						++save.modifier_cups_won;
+						inc_saturated(save.modifier_cups_won);
 					}
 					summary.tournament_won_now = true;
-					summary.currency_earned += 150;
-					save.currency += 150;
+					add_saturated(summary.currency_earned, 150);
+					add_saturated(save.currency, 150);
 					award_reward_booster(save, pack, summary);
 				}
 			}
@@ -1107,7 +1241,7 @@ namespace manaclub::world
 		// Knockout 8 / Daily Cup / Weekly Cup (QF -> SF -> F).
 		if (outcome == 0)
 		{
-			++save.draws;
+			inc_saturated(save.draws);
 			// Knockout draws replay the match cleanly without eliminating.
 			return summary;
 		}
@@ -1165,7 +1299,7 @@ namespace manaclub::world
 
 		if (player_outcome < 0)
 		{
-			++save.losses;
+			inc_saturated(save.losses);
 			save.current_win_streak = 0;
 
 			// Finish simulating remaining bracket rounds so the tree displays a champion.
@@ -1219,15 +1353,45 @@ namespace manaclub::world
 		}
 
 		// Player won this knockout round!
-		++save.wins;
-		++save.current_win_streak;
+		inc_saturated(save.wins);
+		inc_saturated(save.current_win_streak);
 		save.best_win_streak = std::max(save.best_win_streak, save.current_win_streak);
 
 		if (!challenge_seed_already_cleared)
 		{
-			const int reward = knockout_round_reward(bracket.format, round_idx);
-			summary.currency_earned = reward;
-			save.currency += reward;
+			std::uint64_t* paid_seed = nullptr;
+			std::uint32_t* paid_mask = nullptr;
+			if (bracket.challenge_seed != 0 && round_idx >= 0 && round_idx < 32)
+			{
+				if (bracket.format == TournamentFormat::daily_cup)
+				{
+					paid_seed = &save.daily_paid_seed;
+					paid_mask = &save.daily_paid_rounds_mask;
+				}
+				else if (bracket.format == TournamentFormat::weekly_cup)
+				{
+					paid_seed = &save.weekly_paid_seed;
+					paid_mask = &save.weekly_paid_rounds_mask;
+				}
+			}
+			bool round_already_paid = false;
+			if (paid_seed != nullptr && paid_mask != nullptr)
+			{
+				if (*paid_seed != bracket.challenge_seed)
+				{
+					*paid_seed = bracket.challenge_seed;
+					*paid_mask = 0u;
+				}
+				const std::uint32_t round_bit = 1u << static_cast<unsigned>(round_idx);
+				round_already_paid = (*paid_mask & round_bit) != 0u;
+				*paid_mask |= round_bit;
+			}
+			if (!round_already_paid)
+			{
+				const int reward = knockout_round_reward(bracket.format, round_idx);
+				summary.currency_earned = reward;
+				add_saturated(save.currency, reward);
+			}
 		}
 		save.best_tournament_round = std::max(save.best_tournament_round, round_idx + 1);
 
@@ -1242,10 +1406,10 @@ namespace manaclub::world
 				bracket, std::max(0, telemetry.final_player_life));
 			if (!challenge_seed_already_cleared)
 			{
-				++save.tournaments_won;
+				inc_saturated(save.tournaments_won);
 				if (!bracket.locked_modifiers.empty())
 				{
-					++save.modifier_cups_won;
+					inc_saturated(save.modifier_cups_won);
 				}
 				summary.tournament_won_now = true;
 				award_reward_booster(save, pack, summary);
@@ -1393,22 +1557,24 @@ namespace manaclub::world
 		const TournamentBracket& bracket,
 		int remaining_life_bonus) noexcept
 	{
-		int wins = 0;
+		std::int64_t wins = 0;
 		if (!bracket.entrants.empty() && bracket.entrants.front().is_player)
 		{
-			wins = bracket.entrants.front().match_wins;
+			wins = static_cast<std::int64_t>(std::max(0, bracket.entrants.front().match_wins));
 		}
 		else
 		{
-			wins = bracket.current_round;
+			wins = static_cast<std::int64_t>(std::max(0, bracket.current_round));
 		}
-		int score = wins * 250;
+		std::int64_t score = wins * 250LL;
 		if (bracket.won)
 		{
-			score += 500;
+			score += 500LL;
 		}
-		score += bracket.locked_modifiers.count() * 100;
-		score += std::max(0, remaining_life_bonus) * 5;
-		return score;
+		score += static_cast<std::int64_t>(std::max(0, bracket.locked_modifiers.count())) * 100LL;
+		score += static_cast<std::int64_t>(std::max(0, remaining_life_bonus)) * 5LL;
+		constexpr std::int64_t max_score =
+			static_cast<std::int64_t>(std::numeric_limits<int>::max());
+		return static_cast<int>(std::clamp<std::int64_t>(score, 0LL, max_score));
 	}
 }

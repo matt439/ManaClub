@@ -23,6 +23,17 @@
       ]
     },
     {
+      "id": "dusk_pack",
+      "name": "Dusk & Grove Pack",
+      "price": 140,
+      "required_badges": 1,
+      "slots": [
+        { "rarity": "common", "count": 3, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true }
+      ]
+    },
+    {
       "id": "spire_pack",
       "name": "Aether Tempest Pack",
       "price": 130,
@@ -34,14 +45,25 @@
       ]
     },
     {
-      "id": "dusk_pack",
-      "name": "Dusk & Grove Pack",
-      "price": 140,
-      "required_badges": 1,
+      "id": "tidebloom_pack",
+      "name": "Tide & Canopy Pack",
+      "price": 135,
+      "required_badges": 2,
       "slots": [
-        { "rarity": "common", "count": 3, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
-        { "rarity": "uncommon", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true },
-        { "rarity": "rare", "count": 1, "colors": ["B", "G"], "allow_colorless": true, "allow_dual_lands": true }
+        { "rarity": "common", "count": 3, "colors": ["G", "U"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["G", "U"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["G", "U"], "allow_colorless": true, "allow_dual_lands": true }
+      ]
+    },
+    {
+      "id": "cinder_vault_pack",
+      "name": "Cinder & Shadow Pack",
+      "price": 150,
+      "required_badges": 3,
+      "slots": [
+        { "rarity": "common", "count": 3, "colors": ["B", "R"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "uncommon", "count": 1, "colors": ["B", "R"], "allow_colorless": true, "allow_dual_lands": true },
+        { "rarity": "rare", "count": 1, "colors": ["B", "R"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     },
     {
@@ -75,28 +97,6 @@
         { "rarity": "common", "count": 3, "colors": ["W", "U", "B"], "allow_colorless": true, "allow_dual_lands": true },
         { "rarity": "uncommon", "count": 1, "colors": ["W", "U", "B"], "allow_colorless": true, "allow_dual_lands": true },
         { "rarity": "rare", "count": 1, "colors": ["W", "U", "B"], "allow_colorless": true, "allow_dual_lands": true }
-      ]
-    },
-    {
-      "id": "tidebloom_pack",
-      "name": "Tide & Canopy Pack",
-      "price": 135,
-      "required_badges": 2,
-      "slots": [
-        { "rarity": "common", "count": 3, "colors": ["G", "U"], "allow_colorless": true, "allow_dual_lands": true },
-        { "rarity": "uncommon", "count": 1, "colors": ["G", "U"], "allow_colorless": true, "allow_dual_lands": true },
-        { "rarity": "rare", "count": 1, "colors": ["G", "U"], "allow_colorless": true, "allow_dual_lands": true }
-      ]
-    },
-    {
-      "id": "cinder_vault_pack",
-      "name": "Cinder & Shadow Pack",
-      "price": 150,
-      "required_badges": 3,
-      "slots": [
-        { "rarity": "common", "count": 3, "colors": ["B", "R"], "allow_colorless": true, "allow_dual_lands": true },
-        { "rarity": "uncommon", "count": 1, "colors": ["B", "R"], "allow_colorless": true, "allow_dual_lands": true },
-        { "rarity": "rare", "count": 1, "colors": ["B", "R"], "allow_colorless": true, "allow_dual_lands": true }
       ]
     }
   ]

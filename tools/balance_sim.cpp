@@ -625,7 +625,12 @@ namespace
 		{
 			return 1;
 		}
+#if defined(_WIN32) && defined(_DEBUG)
+		// Cap auto-detected workers in Windows Debug builds to avoid MSVC Debug CRT heap-lock thrashing.
+		return static_cast<int>(std::min<unsigned int>(hw, 4u));
+#else
 		return static_cast<int>(std::min<unsigned int>(hw, static_cast<unsigned int>(k_max_threads)));
+#endif
 	}
 
 	CliOptions parse_args(int argc, char** argv)
@@ -4809,12 +4814,16 @@ namespace
 			StateHash finish() const noexcept { return StateHash{ a, b }; }
 		};
 
-		std::string permanent_sig(
-			const manaclub::rules::MatchState& state,
-			const manaclub::rules::Permanent& p,
-			bool include_host = true)
+		bool contains_perm_id(const std::vector<int>& ids, int perm_id) noexcept
 		{
-			std::ostringstream oss;
+			return std::find(ids.begin(), ids.end(), perm_id) != ids.end();
+		}
+
+		void append_permanent_base_sig(
+			std::ostringstream& oss,
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::Permanent& p)
+		{
 			oss << p.controller << ":" << p.card_id
 				<< ":t" << (p.tapped ? 1 : 0)
 				<< ":s" << (p.summoning_sick ? 1 : 0)
@@ -4848,20 +4857,145 @@ namespace
 				}
 				oss << "]";
 			}
-			if (include_host && p.attached_to > 0)
+			if (contains_perm_id(state.combat.attackers, p.instance_id)) oss << ":ca1";
+			if (contains_perm_id(state.combat.blocked_attackers, p.instance_id)) oss << ":cb1";
+			if (contains_perm_id(state.combat.dealt_first_strike, p.instance_id)) oss << ":cfs1";
+			if (contains_perm_id(state.combat.unordered_attackers, p.instance_id)) oss << ":cu1";
+		}
+
+		void append_hosted_attachment_sigs(
+			std::ostringstream& oss,
+			const manaclub::rules::MatchState& state,
+			int host_perm_id,
+			const char* label)
+		{
+			std::vector<std::string> hosted;
+			for (const manaclub::rules::Permanent& att : state.battlefield)
 			{
-				if (p.attached_to == p.instance_id)
+				if (att.attached_to == host_perm_id && att.instance_id != host_perm_id)
 				{
-					oss << ":att[self]";
+					std::ostringstream aoss;
+					append_permanent_base_sig(aoss, state, att);
+					hosted.push_back(aoss.str());
 				}
-				else if (const manaclub::rules::Permanent* host =
-						manaclub::rules::find_permanent(state, p.attached_to))
+			}
+			if (!hosted.empty())
+			{
+				std::sort(hosted.begin(), hosted.end());
+				oss << ":" << label << "[";
+				for (std::size_t i = 0; i < hosted.size(); ++i)
 				{
-					oss << ":att[" << permanent_sig(state, *host, false) << "]";
+					if (i > 0) oss << ",";
+					oss << hosted[i];
 				}
-				else
+				oss << "]";
+			}
+		}
+
+		std::string permanent_symmetry_sig(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::Permanent& p)
+		{
+			std::ostringstream oss;
+			append_permanent_base_sig(oss, state, p);
+			append_hosted_attachment_sigs(oss, state, p.instance_id, "hosted");
+			return oss.str();
+		}
+
+		std::string permanent_sig(
+			const manaclub::rules::MatchState& state,
+			const manaclub::rules::Permanent& p,
+			bool include_host = true)
+		{
+			std::ostringstream oss;
+			append_permanent_base_sig(oss, state, p);
+			if (include_host)
+			{
+				if (p.attached_to > 0)
 				{
-					oss << ":att[missing]";
+					if (p.attached_to == p.instance_id)
+					{
+						oss << ":att[self]";
+					}
+					else if (const manaclub::rules::Permanent* host =
+							manaclub::rules::find_permanent(state, p.attached_to))
+					{
+						oss << ":att[" << permanent_sig(state, *host, false);
+						append_hosted_attachment_sigs(oss, state, host->instance_id, "hatt");
+						oss << "]";
+					}
+					else
+					{
+						oss << ":att[missing]";
+					}
+				}
+				append_hosted_attachment_sigs(oss, state, p.instance_id, "hosted");
+
+				// Preserve exact damage-assignment order for blockers blocking `p`.
+				std::vector<std::string> blocked_by;
+				for (const manaclub::rules::BlockAssignment& ba : state.combat.blocks)
+				{
+					if (ba.attacker_id != p.instance_id) continue;
+					if (const manaclub::rules::Permanent* bp =
+							manaclub::rules::find_permanent(state, ba.blocker_id))
+					{
+						blocked_by.push_back(permanent_symmetry_sig(state, *bp));
+					}
+					else
+					{
+						blocked_by.push_back("missing");
+					}
+				}
+				if (!blocked_by.empty())
+				{
+					oss << ":blkdby[";
+					for (std::size_t i = 0; i < blocked_by.size(); ++i)
+					{
+						if (i > 0) oss << ",";
+						oss << blocked_by[i];
+					}
+					oss << "]";
+				}
+
+				// Record attackers blocked by `p` along with `p`'s damage-assignment slot.
+				std::vector<std::string> blocking;
+				for (std::size_t bi = 0; bi < state.combat.blocks.size(); ++bi)
+				{
+					const manaclub::rules::BlockAssignment& ba = state.combat.blocks[bi];
+					if (ba.blocker_id != p.instance_id) continue;
+					std::size_t slot_pos = 0;
+					std::size_t slot_total = 0;
+					for (std::size_t j = 0; j < state.combat.blocks.size(); ++j)
+					{
+						if (state.combat.blocks[j].attacker_id == ba.attacker_id)
+						{
+							if (j < bi) ++slot_pos;
+							++slot_total;
+						}
+					}
+					std::ostringstream aoss;
+					aoss << slot_pos << "/" << slot_total << "@";
+					if (const manaclub::rules::Permanent* ap =
+							manaclub::rules::find_permanent(state, ba.attacker_id))
+					{
+						aoss << permanent_symmetry_sig(state, *ap);
+					}
+					else
+					{
+						aoss << "missing";
+					}
+					blocking.push_back(aoss.str());
+				}
+				if (!blocking.empty())
+				{
+					std::sort(blocking.begin(), blocking.end());
+					oss << ":blkg[";
+					for (std::size_t i = 0; i < blocking.size(); ++i)
+					{
+						if (i > 0) oss << ",";
+						oss << blocking[i];
+					}
+					oss << "]";
 				}
 			}
 			return oss.str();
@@ -4913,8 +5047,10 @@ namespace
 		std::string target_sig(
 			const manaclub::rules::MatchState& state,
 			const manaclub::rules::Target& t,
-			int controller_hint = -1)
+			int controller_hint = -1,
+			int depth = 0)
 		{
+			constexpr int k_max_target_sig_depth = 8;
 			if (t.kind == manaclub::rules::TargetKind::none) return "none";
 			if (t.kind == manaclub::rules::TargetKind::player) return "p" + std::to_string(t.id);
 			if (t.kind == manaclub::rules::TargetKind::permanent)
@@ -4928,13 +5064,26 @@ namespace
 			}
 			if (t.kind == manaclub::rules::TargetKind::stack_item)
 			{
-				for (const manaclub::rules::StackItem& si : state.stack)
+				if (depth >= k_max_target_sig_depth)
 				{
+					return "stk:depth_cap";
+				}
+				for (std::size_t idx = 0; idx < state.stack.size(); ++idx)
+				{
+					const manaclub::rules::StackItem& si = state.stack[idx];
 					if (si.stack_id == t.id)
 					{
-						return "stk:" + std::to_string(si.controller) + ":" +
+						return "stk:" + std::to_string(idx) + ":" +
+							std::to_string(si.controller) + ":" +
 							std::to_string(static_cast<unsigned>(si.kind)) + ":" +
-							std::to_string(si.ability_index) + ":" + si.card_id;
+							std::to_string(si.ability_index) + ":" + si.card_id +
+							":m" + std::to_string(si.chosen_mode) +
+							":x" + std::to_string(si.chosen_x) +
+							":fb" + (si.from_flashback ? "1" : "0") +
+							":sc" + std::to_string(si.saga_chapter) +
+							":tc[" + si.target_card_id + "]" +
+							":t1[" + target_sig(state, si.target, si.controller, depth + 1) + "]" +
+							":t2[" + target_sig(state, si.secondary_target, si.controller, depth + 1) + "]";
 					}
 				}
 				return "stk:missing";
@@ -5130,18 +5279,39 @@ namespace
 			mix_sorted_perm_ids(state.combat.dealt_first_strike);
 			mix_sorted_perm_ids(state.combat.unordered_attackers);
 
-			std::vector<std::string> blk_sigs;
+			std::vector<int> blk_atk_ids;
+			std::vector<std::vector<int>> blk_groups;
 			for (const auto& ba : state.combat.blocks)
 			{
-				const auto* bp = manaclub::rules::find_permanent(state, ba.blocker_id);
-				const auto* ap = manaclub::rules::find_permanent(state, ba.attacker_id);
-				blk_sigs.push_back(
-					(bp ? permanent_sig(state, *bp, true) : "missing") + "->" +
-					(ap ? permanent_sig(state, *ap, true) : "missing"));
+				const auto it = std::find(blk_atk_ids.begin(), blk_atk_ids.end(), ba.attacker_id);
+				if (it == blk_atk_ids.end())
+				{
+					blk_atk_ids.push_back(ba.attacker_id);
+					blk_groups.push_back({ ba.blocker_id });
+				}
+				else
+				{
+					blk_groups[static_cast<std::size_t>(it - blk_atk_ids.begin())].push_back(ba.blocker_id);
+				}
 			}
-			std::sort(blk_sigs.begin(), blk_sigs.end());
-			hb.mix_u64(static_cast<std::uint64_t>(blk_sigs.size()));
-			for (const std::string& s : blk_sigs) hb.mix_str(s);
+			std::vector<std::string> blk_group_sigs;
+			blk_group_sigs.reserve(blk_groups.size());
+			for (std::size_t gi = 0; gi < blk_groups.size(); ++gi)
+			{
+				const auto* ap = manaclub::rules::find_permanent(state, blk_atk_ids[gi]);
+				std::string gsig = (ap ? permanent_sig(state, *ap, true) : "missing") + "<-[";
+				for (std::size_t bi = 0; bi < blk_groups[gi].size(); ++bi)
+				{
+					if (bi > 0) gsig += ",";
+					const auto* bp = manaclub::rules::find_permanent(state, blk_groups[gi][bi]);
+					gsig += bp ? permanent_sig(state, *bp, true) : "missing";
+				}
+				gsig += "]";
+				blk_group_sigs.push_back(std::move(gsig));
+			}
+			std::sort(blk_group_sigs.begin(), blk_group_sigs.end());
+			hb.mix_u64(static_cast<std::uint64_t>(blk_group_sigs.size()));
+			for (const std::string& s : blk_group_sigs) hb.mix_str(s);
 
 			return hb.finish();
 		}
@@ -5485,7 +5655,7 @@ namespace
 				}
 				return actions;
 			}
-			if (manaclub::rules::needs_forced_sacrifice(state))
+			if (manaclub::rules::needs_forced_sacrifice(state, catalog))
 			{
 				std::set<std::string> seen;
 				for (const auto& perm : state.battlefield)
@@ -5561,8 +5731,159 @@ namespace
 			}
 			if (manaclub::rules::needs_blocker_order(state))
 			{
-				actions.push_back(manaclub::rules::choose_ai_action(
-					state, catalog, 0, manaclub::rules::AiDifficulty::master));
+				constexpr std::size_t k_max_blocker_order_actions = 48;
+				const bool can_dedup_sym =
+					state.stack.empty() && state.pending_triggers.empty();
+
+				struct BlockGroup
+				{
+					int attacker_id = 0;
+					bool unordered = false;
+					std::vector<int> blocker_ids;
+				};
+				std::vector<BlockGroup> groups;
+				for (const auto& ba : state.combat.blocks)
+				{
+					auto git = std::find_if(
+						groups.begin(),
+						groups.end(),
+						[&](const BlockGroup& g) { return g.attacker_id == ba.attacker_id; });
+					if (git == groups.end())
+					{
+						BlockGroup g;
+						g.attacker_id = ba.attacker_id;
+						g.unordered = contains_perm_id(state.combat.unordered_attackers, ba.attacker_id);
+						g.blocker_ids.push_back(ba.blocker_id);
+						groups.push_back(std::move(g));
+					}
+					else
+					{
+						git->blocker_ids.push_back(ba.blocker_id);
+					}
+				}
+
+				auto build_order_key = [&](const std::vector<manaclub::rules::BlockAssignment>& blocks)
+				{
+					std::vector<int> g_atks;
+					std::vector<std::string> gkeys;
+					for (const auto& ba : blocks)
+					{
+						const auto it = std::find(g_atks.begin(), g_atks.end(), ba.attacker_id);
+						const auto* bp = manaclub::rules::find_permanent(state, ba.blocker_id);
+						const std::string bsig = can_dedup_sym
+							? (bp ? permanent_symmetry_sig(state, *bp) : "missing")
+							: std::to_string(ba.blocker_id);
+						if (it == g_atks.end())
+						{
+							g_atks.push_back(ba.attacker_id);
+							const auto* ap = manaclub::rules::find_permanent(state, ba.attacker_id);
+							const std::string asig = can_dedup_sym
+								? (ap ? permanent_symmetry_sig(state, *ap) : "missing")
+								: std::to_string(ba.attacker_id);
+							gkeys.push_back(asig + "<-[" + bsig);
+						}
+						else
+						{
+							gkeys[static_cast<std::size_t>(it - g_atks.begin())] += "," + bsig;
+						}
+					}
+					for (std::string& gk : gkeys) gk += "]";
+					std::sort(gkeys.begin(), gkeys.end());
+					return gkeys;
+				};
+
+				std::set<std::vector<std::string>> seen_orders;
+				auto add_order = [&](std::vector<manaclub::rules::BlockAssignment> ordered)
+				{
+					if (actions.size() >= k_max_blocker_order_actions) return;
+					std::vector<std::string> key = build_order_key(ordered);
+					if (!seen_orders.insert(std::move(key)).second) return;
+					manaclub::rules::AiDecision dec;
+					dec.kind = manaclub::rules::AiActionKind::order_blockers;
+					dec.blocks = std::move(ordered);
+					push_if_legal(std::move(dec));
+				};
+
+				// Try the master AI order first, then enumerate distinct permutations.
+				const auto master_ord = manaclub::rules::choose_ai_action(
+					state, catalog, 0, manaclub::rules::AiDifficulty::master);
+				if (master_ord.kind == manaclub::rules::AiActionKind::order_blockers)
+				{
+					add_order(master_ord.blocks);
+				}
+
+				std::vector<std::vector<std::vector<int>>> group_perms(groups.size());
+				for (std::size_t gi = 0; gi < groups.size(); ++gi)
+				{
+					const BlockGroup& g = groups[gi];
+					if (!g.unordered || g.blocker_ids.size() < 2)
+					{
+						group_perms[gi].push_back(g.blocker_ids);
+						continue;
+					}
+					std::vector<std::pair<std::string, int>> items;
+					items.reserve(g.blocker_ids.size());
+					for (const int bid : g.blocker_ids)
+					{
+						const auto* bp = manaclub::rules::find_permanent(state, bid);
+						std::string sig = can_dedup_sym
+							? (bp ? permanent_symmetry_sig(state, *bp) : "missing")
+							: std::to_string(bid);
+						items.emplace_back(std::move(sig), bid);
+					}
+					std::sort(items.begin(), items.end());
+					std::vector<bool> used(items.size(), false);
+					std::vector<int> cur;
+					cur.reserve(items.size());
+					std::function<void()> permute = [&]()
+					{
+						if (group_perms[gi].size() >= k_max_blocker_order_actions) return;
+						if (cur.size() == items.size())
+						{
+							group_perms[gi].push_back(cur);
+							return;
+						}
+						for (std::size_t idx = 0; idx < items.size(); ++idx)
+						{
+							if (used[idx]) continue;
+							if (idx > 0 && !used[idx - 1] && items[idx].first == items[idx - 1].first)
+							{
+								continue;
+							}
+							used[idx] = true;
+							cur.push_back(items[idx].second);
+							permute();
+							cur.pop_back();
+							used[idx] = false;
+							if (group_perms[gi].size() >= k_max_blocker_order_actions) return;
+						}
+					};
+					permute();
+				}
+
+				std::vector<manaclub::rules::BlockAssignment> assembled;
+				assembled.reserve(state.combat.blocks.size());
+				std::function<void(std::size_t)> combine = [&](std::size_t gi)
+				{
+					if (actions.size() >= k_max_blocker_order_actions) return;
+					if (gi == groups.size())
+					{
+						add_order(assembled);
+						return;
+					}
+					const std::size_t saved_size = assembled.size();
+					for (const std::vector<int>& perm : group_perms[gi])
+					{
+						for (const int bid : perm)
+						{
+							assembled.push_back(manaclub::rules::BlockAssignment{ bid, groups[gi].attacker_id });
+						}
+						combine(gi + 1);
+						assembled.resize(saved_size);
+						if (actions.size() >= k_max_blocker_order_actions) return;
+					}
+				};
+				combine(0);
 				return actions;
 			}
 
@@ -5674,21 +5995,147 @@ namespace
 				return actions;
 			}
 
-			// 3. Declare blockers (empty, master AI, single chump/kill blocks, menace pairs).
+			// 3. Declare blockers (empty, master AI, singles/pairs, and bounded multi-blocker DFS).
 			if (manaclub::rules::needs_blocker_declaration(state))
 			{
-				std::set<std::vector<std::pair<int, int>>> seen_blocks;
+				constexpr std::size_t k_max_blocker_assignments = 128;
+				constexpr std::size_t k_max_small_board_attackers = 4;
+				constexpr std::size_t k_max_small_board_blockers = 4;
+				constexpr std::size_t k_max_large_board_pairs_per_atk = 16;
+
+				const bool can_dedup_sym =
+					state.stack.empty() && state.pending_triggers.empty();
+
+				struct AtkInfo
+				{
+					int id = 0;
+					bool menace = false;
+				};
+				struct BlkInfo
+				{
+					int id = 0;
+					std::uint64_t can_block_mask = 0;
+					std::string sym_sig;
+					bool same_as_prev = false;
+				};
+
+				std::vector<AtkInfo> atks;
+				atks.reserve(state.combat.attackers.size());
+				for (const int atk_id : state.combat.attackers)
+				{
+					const auto* atk = manaclub::rules::find_permanent(state, atk_id);
+					if (atk == nullptr) continue;
+					const auto atk_es = manaclub::rules::effective_stats(state, *atk, catalog);
+					atks.push_back(AtkInfo{
+						atk_id,
+						atk_es.keywords.has(manaclub::rules::Keyword::menace)
+					});
+				}
+
+				std::vector<BlkInfo> blks;
+				for (const auto& perm : state.battlefield)
+				{
+					if (perm.controller != 0 || perm.tapped) continue;
+					std::uint64_t mask = 0;
+					bool blocks_any = false;
+					for (std::size_t ai = 0; ai < atks.size(); ++ai)
+					{
+						const auto* atk = manaclub::rules::find_permanent(state, atks[ai].id);
+						if (atk != nullptr && manaclub::rules::can_block(state, perm, *atk, catalog))
+						{
+							blocks_any = true;
+							if (ai < 64)
+							{
+								mask |= (std::uint64_t{ 1 } << ai);
+							}
+						}
+					}
+					if (!blocks_any) continue;
+					BlkInfo binfo;
+					binfo.id = perm.instance_id;
+					binfo.can_block_mask = mask;
+					binfo.sym_sig = can_dedup_sym
+						? permanent_symmetry_sig(state, perm)
+						: std::to_string(perm.instance_id);
+					blks.push_back(std::move(binfo));
+				}
+
+				std::sort(
+					blks.begin(),
+					blks.end(),
+					[](const BlkInfo& lhs, const BlkInfo& rhs)
+					{
+						if (lhs.sym_sig != rhs.sym_sig) return lhs.sym_sig < rhs.sym_sig;
+						if (lhs.can_block_mask != rhs.can_block_mask) return lhs.can_block_mask < rhs.can_block_mask;
+						return lhs.id < rhs.id;
+					});
+				for (std::size_t bi = 1; bi < blks.size(); ++bi)
+				{
+					blks[bi].same_as_prev =
+						can_dedup_sym &&
+						blks[bi].sym_sig == blks[bi - 1].sym_sig &&
+						blks[bi].can_block_mask == blks[bi - 1].can_block_mask;
+				}
+
+				auto build_block_key = [&](const std::vector<manaclub::rules::BlockAssignment>& blocks)
+				{
+					if (!can_dedup_sym)
+					{
+						std::vector<std::string> key;
+						key.reserve(blocks.size());
+						for (const auto& ba : blocks)
+						{
+							key.push_back(std::to_string(ba.blocker_id) + "->" + std::to_string(ba.attacker_id));
+						}
+						std::sort(key.begin(), key.end());
+						return key;
+					}
+					std::vector<int> grp_atks;
+					std::vector<std::vector<std::string>> grp_blks;
+					for (const auto& ba : blocks)
+					{
+						const auto it = std::find(grp_atks.begin(), grp_atks.end(), ba.attacker_id);
+						const auto* bp = manaclub::rules::find_permanent(state, ba.blocker_id);
+						std::string bsig = bp ? permanent_symmetry_sig(state, *bp) : "missing";
+						if (it == grp_atks.end())
+						{
+							grp_atks.push_back(ba.attacker_id);
+							grp_blks.push_back({ std::move(bsig) });
+						}
+						else
+						{
+							grp_blks[static_cast<std::size_t>(it - grp_atks.begin())].push_back(std::move(bsig));
+						}
+					}
+					std::vector<std::string> key;
+					key.reserve(grp_atks.size());
+					for (std::size_t gi = 0; gi < grp_atks.size(); ++gi)
+					{
+						const auto* ap = manaclub::rules::find_permanent(state, grp_atks[gi]);
+						std::string entry = (ap ? permanent_symmetry_sig(state, *ap) : "missing") + "<-[";
+						std::sort(grp_blks[gi].begin(), grp_blks[gi].end());
+						for (std::size_t bi = 0; bi < grp_blks[gi].size(); ++bi)
+						{
+							if (bi > 0) entry += ",";
+							entry += grp_blks[gi][bi];
+						}
+						entry += "]";
+						key.push_back(std::move(entry));
+					}
+					std::sort(key.begin(), key.end());
+					return key;
+				};
+
+				std::set<std::vector<std::string>> seen_blocks;
 				auto add_blocks = [&](std::vector<manaclub::rules::BlockAssignment> blocks)
 				{
-					std::vector<std::pair<int, int>> key;
-					key.reserve(blocks.size());
-					for (const auto& ba : blocks) key.emplace_back(ba.blocker_id, ba.attacker_id);
-					std::sort(key.begin(), key.end());
-					if (!seen_blocks.insert(key).second) return;
-					manaclub::rules::AiDecision d;
-					d.kind = manaclub::rules::AiActionKind::declare_blockers;
-					d.blocks = std::move(blocks);
-					push_if_legal(std::move(d));
+					if (actions.size() >= k_max_blocker_assignments) return;
+					std::vector<std::string> key = build_block_key(blocks);
+					if (!seen_blocks.insert(std::move(key)).second) return;
+					manaclub::rules::AiDecision dec;
+					dec.kind = manaclub::rules::AiActionKind::declare_blockers;
+					dec.blocks = std::move(blocks);
+					push_if_legal(std::move(dec));
 				};
 
 				add_blocks({});
@@ -5699,46 +6146,127 @@ namespace
 					add_blocks(master_blk.blocks);
 				}
 
-				std::vector<const manaclub::rules::Permanent*> my_blockers;
-				for (const auto& perm : state.battlefield)
+				const bool small_board =
+					atks.size() <= k_max_small_board_attackers &&
+					blks.size() <= k_max_small_board_blockers;
+
+				// Emit single blocks (non-menace) and distinct 2-blocker pairs (menace and
+				// non-menace) before general multi-attacker backtracking.
+				for (std::size_t ai = 0; ai < atks.size() && actions.size() < k_max_blocker_assignments; ++ai)
 				{
-					if (perm.controller == 0 && !perm.tapped) my_blockers.push_back(&perm);
-				}
-				for (const int atk_id : state.combat.attackers)
-				{
-					const auto* atk = manaclub::rules::find_permanent(state, atk_id);
+					const AtkInfo& atk_info = atks[ai];
+					const auto* atk = manaclub::rules::find_permanent(state, atk_info.id);
 					if (atk == nullptr) continue;
-					const auto atk_es = manaclub::rules::effective_stats(state, *atk, catalog);
-					std::vector<int> legal_blks;
-					for (const auto* blk : my_blockers)
+					std::vector<std::size_t> legal_blk_indices;
+					for (std::size_t bi = 0; bi < blks.size(); ++bi)
 					{
-						if (manaclub::rules::can_block(state, *blk, *atk, catalog))
+						if (ai < 64)
 						{
-							legal_blks.push_back(blk->instance_id);
-						}
-					}
-					if (atk_es.keywords.has(manaclub::rules::Keyword::menace))
-					{
-						if (legal_blks.size() >= 2)
-						{
-							add_blocks({ { legal_blks[0], atk_id }, { legal_blks[1], atk_id } });
-						}
-					}
-					else
-					{
-						std::set<std::string> seen_blk_sig;
-						for (const int blk_id : legal_blks)
-						{
-							if (const auto* bp = manaclub::rules::find_permanent(state, blk_id))
+							if ((blks[bi].can_block_mask & (std::uint64_t{ 1 } << ai)) != 0)
 							{
-								if (seen_blk_sig.insert(permanent_sig(state, *bp, true)).second)
-								{
-									add_blocks({ { blk_id, atk_id } });
-								}
+								legal_blk_indices.push_back(bi);
+							}
+						}
+						else if (const auto* bp = manaclub::rules::find_permanent(state, blks[bi].id))
+						{
+							if (manaclub::rules::can_block(state, *bp, *atk, catalog))
+							{
+								legal_blk_indices.push_back(bi);
+							}
+						}
+					}
+
+					if (!atk_info.menace)
+					{
+						std::set<std::string> seen_single_sig;
+						for (const std::size_t bi : legal_blk_indices)
+						{
+							if (seen_single_sig.insert(blks[bi].sym_sig).second)
+							{
+								add_blocks({ { blks[bi].id, atk_info.id } });
+							}
+						}
+					}
+
+					std::set<std::pair<std::string, std::string>> seen_pair_sig;
+					std::size_t emitted_pairs = 0;
+					for (std::size_t i = 0;
+						i < legal_blk_indices.size() &&
+						actions.size() < k_max_blocker_assignments &&
+						(small_board || emitted_pairs < k_max_large_board_pairs_per_atk);
+						++i)
+					{
+						for (std::size_t j = i + 1;
+							j < legal_blk_indices.size() &&
+							actions.size() < k_max_blocker_assignments &&
+							(small_board || emitted_pairs < k_max_large_board_pairs_per_atk);
+							++j)
+						{
+							const BlkInfo& b0 = blks[legal_blk_indices[i]];
+							const BlkInfo& b1 = blks[legal_blk_indices[j]];
+							std::pair<std::string, std::string> pkey =
+								(b0.sym_sig <= b1.sym_sig)
+									? std::make_pair(b0.sym_sig, b1.sym_sig)
+									: std::make_pair(b1.sym_sig, b0.sym_sig);
+							if (seen_pair_sig.insert(std::move(pkey)).second)
+							{
+								add_blocks({ { b0.id, atk_info.id }, { b1.id, atk_info.id } });
+								++emitted_pairs;
 							}
 						}
 					}
 				}
+
+				if (small_board && !atks.empty() && !blks.empty() && actions.size() < k_max_blocker_assignments)
+				{
+					std::vector<int> chosen_atk(blks.size(), -1);
+					std::vector<int> atk_blk_counts(atks.size(), 0);
+					std::function<void(std::size_t)> dfs = [&](std::size_t bi)
+					{
+						if (actions.size() >= k_max_blocker_assignments) return;
+						if (bi == blks.size())
+						{
+							for (std::size_t ai = 0; ai < atks.size(); ++ai)
+							{
+								if (atks[ai].menace && atk_blk_counts[ai] == 1)
+								{
+									return;
+								}
+							}
+							std::vector<manaclub::rules::BlockAssignment> assigned;
+							assigned.reserve(blks.size());
+							for (std::size_t idx = 0; idx < blks.size(); ++idx)
+							{
+								if (chosen_atk[idx] >= 0)
+								{
+									assigned.push_back(manaclub::rules::BlockAssignment{
+										blks[idx].id,
+										atks[static_cast<std::size_t>(chosen_atk[idx])].id
+									});
+								}
+							}
+							add_blocks(std::move(assigned));
+							return;
+						}
+
+						const int start_choice = blks[bi].same_as_prev ? chosen_atk[bi - 1] : -1;
+						for (int choice = start_choice; choice < static_cast<int>(atks.size()); ++choice)
+						{
+							if (choice >= 0 &&
+								(blks[bi].can_block_mask & (std::uint64_t{ 1 } << static_cast<std::size_t>(choice))) == 0)
+							{
+								continue;
+							}
+							chosen_atk[bi] = choice;
+							if (choice >= 0) ++atk_blk_counts[static_cast<std::size_t>(choice)];
+							dfs(bi + 1);
+							if (choice >= 0) --atk_blk_counts[static_cast<std::size_t>(choice)];
+							if (actions.size() >= k_max_blocker_assignments) return;
+						}
+					};
+					dfs(0);
+				}
+
 				return actions;
 			}
 
@@ -6167,9 +6695,11 @@ namespace
 		}
 
 		PuzzleSolveResult solve_single_puzzle(
+			const manaclub::world::PackData& pack,
 			const manaclub::world::PuzzleDef& puzzle,
 			const manaclub::rules::CardCatalog& catalog,
-			std::size_t max_nodes)
+			std::size_t max_nodes,
+			std::uint64_t seed)
 		{
 			PuzzleSolveResult res;
 			res.id = puzzle.id;
@@ -6180,8 +6710,12 @@ namespace
 			res.opponent_ai_tier = std::string(manaclub::rules::to_string(puzzle.opponent_ai_tier));
 			res.par_actions = puzzle.par_actions;
 
+			manaclub::rules::PuzzleSpec spec = manaclub::world::to_rules_puzzle_spec(puzzle);
+			spec.seed = seed;
+			spec.max_creature_slots = std::max(1, pack.max_creature_slots);
+			spec.max_support_slots = std::max(1, pack.max_support_slots);
 			manaclub::rules::MatchState root =
-				manaclub::rules::create_puzzle_match(manaclub::world::to_rules_puzzle_spec(puzzle), catalog);
+				manaclub::rules::create_puzzle_match(spec, catalog);
 			root.record_log = false;
 			root.record_commands = false;
 
@@ -6205,7 +6739,8 @@ namespace
 
 			const int start_opp_life = root.players[1].life;
 			const std::size_t start_opp_lib = root.players[1].library.size();
-			const int max_depth = std::max(16, puzzle.turn_limit * 10 + 4);
+			const int clamped_turns = std::max(0, std::min(puzzle.turn_limit, 1024));
+			const int max_depth = std::max(48, clamped_turns * 32);
 
 			struct SearchNode
 			{
@@ -6273,6 +6808,7 @@ namespace
 				out_explored = 0;
 				out_win_branch = -1;
 				out_exhausted = false;
+				bool hit_depth_limit = false;
 
 				while (!pq.empty() && out_explored < budget)
 				{
@@ -6284,6 +6820,7 @@ namespace
 					const int cur_depth = nodes[cur_idx].depth;
 					if (cur_depth >= max_depth)
 					{
+						hit_depth_limit = true;
 						continue;
 					}
 
@@ -6356,7 +6893,7 @@ namespace
 						pq.push(QueueEntry{ next_score, next_depth, new_idx });
 					}
 				}
-				out_exhausted = pq.empty();
+				out_exhausted = pq.empty() && !hit_depth_limit;
 				return false;
 			};
 
@@ -6689,7 +7226,8 @@ int main(int argc, char** argv)
 			bool all_solved = true;
 			for (const manaclub::world::PuzzleDef& pz : pack.puzzles)
 			{
-				PuzzleSolveResult r = solve_single_puzzle(pz, catalog, opts.puzzle_max_nodes);
+				PuzzleSolveResult r = solve_single_puzzle(
+					pack, pz, catalog, opts.puzzle_max_nodes, opts.seed);
 				if (r.status != PuzzleSolveStatus::solved)
 				{
 					all_solved = false;

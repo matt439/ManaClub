@@ -316,8 +316,9 @@ namespace manaclub::rules
 				if (target_def != nullptr && target_def->type == CardType::creature &&
 					perm->shield_counters > 0)
 				{
-					const int eff_tough = effective_toughness(state, *perm, catalog);
-					if (grp.any_dt || perm->damage + grp.total_amount >= eff_tough)
+					const EffectiveStats target_stats = effective_stats(state, *perm, catalog);
+					if (!target_stats.keywords.has(Keyword::indestructible) &&
+						(grp.any_dt || perm->damage + grp.total_amount >= target_stats.toughness))
 					{
 						--perm->shield_counters;
 						append_log(state, target_def->name + " shield absorbs combat damage");
@@ -541,6 +542,7 @@ namespace manaclub::rules
 			{
 				int holder_id = 0;
 				int controller = 0;
+				int attached_host_id = 0;
 				int amount = 0;
 				bool self_only = false;
 				bool controller_only = false;
@@ -548,6 +550,19 @@ namespace manaclub::rules
 			std::vector<PreviewPreventionPool> prevention_pools;
 			for (const Permanent& perm : state.battlefield)
 			{
+				if (perm.replacements.empty())
+				{
+					continue;
+				}
+				int host_id = 0;
+				if (perm.attached_to != 0)
+				{
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && is_aura_card(*pdef))
+					{
+						host_id = perm.attached_to;
+					}
+				}
 				for (const ReplacementDef& rep : perm.replacements)
 				{
 					if (rep.kind == ReplacementKind::prevent_next_damage && rep.amount > 0)
@@ -555,12 +570,19 @@ namespace manaclub::rules
 						prevention_pools.push_back(PreviewPreventionPool{
 							perm.instance_id,
 							perm.controller,
+							host_id,
 							rep.amount,
 							rep.self_only,
 							rep.controller_only });
 					}
 				}
 			}
+
+			auto is_pool_live = [&](const PreviewPreventionPool& pool) noexcept
+			{
+				return !is_dead_id(pool.holder_id) &&
+					(pool.attached_host_id == 0 || !is_dead_id(pool.attached_host_id));
+			};
 
 			auto consume_preview_prevention = [&](int target_perm_id, int target_controller, int amount) noexcept
 			{
@@ -572,19 +594,22 @@ namespace manaclub::rules
 				// Match apply_non_shield_damage_prevention(..., allow_self_only = true)
 				// by consuming the target permanent's own pools first (self_only and shared),
 				// then shared !self_only pools on other live battlefield permanents.
-				for (PreviewPreventionPool& pool : prevention_pools)
+				if (target_perm_id > 0)
 				{
-					if (remaining_dmg <= 0)
+					for (PreviewPreventionPool& pool : prevention_pools)
 					{
-						break;
+						if (remaining_dmg <= 0)
+						{
+							break;
+						}
+						if (pool.holder_id != target_perm_id || pool.amount <= 0)
+						{
+							continue;
+						}
+						const int absorbed = std::min(remaining_dmg, pool.amount);
+						remaining_dmg -= absorbed;
+						pool.amount -= absorbed;
 					}
-					if (pool.holder_id != target_perm_id || pool.amount <= 0)
-					{
-						continue;
-					}
-					const int absorbed = std::min(remaining_dmg, pool.amount);
-					remaining_dmg -= absorbed;
-					pool.amount -= absorbed;
 				}
 				if (remaining_dmg > 0)
 				{
@@ -598,7 +623,7 @@ namespace manaclub::rules
 						{
 							continue;
 						}
-						if (is_dead_id(pool.holder_id))
+						if (!is_pool_live(pool))
 						{
 							continue;
 						}
@@ -718,7 +743,8 @@ namespace manaclub::rules
 					}
 				}
 				group.was_blocked = !group.blocker_ids().empty() ||
-					(fs_already_resolved && contains_id(state.combat.blocked_attackers, attacker_id));
+					((state.combat.blockers_declared || fs_already_resolved) &&
+						contains_id(state.combat.blocked_attackers, attacker_id));
 				groups.push_back(std::move(group));
 			}
 
@@ -746,7 +772,7 @@ namespace manaclub::rules
 					if (c.pending_damage > 0)
 					{
 						const bool would_be_lethal = c.pending_dt || (c.damage + c.pending_damage >= c.toughness);
-						if (c.shield_counters > 0 && would_be_lethal)
+						if (c.shield_counters > 0 && !c.keywords.has(Keyword::indestructible) && would_be_lethal)
 						{
 							--c.shield_counters;
 							shield_absorbed_ids.push_back(c.instance_id);
@@ -896,6 +922,16 @@ namespace manaclub::rules
 					return c.keywords.has(Keyword::double_strike) || !c.dealt_fs;
 				};
 
+				struct PreviewPlayerHit
+				{
+					std::size_t result_index = 0;
+					int amount = 0;
+					bool trample = false;
+					bool lifelink = false;
+				};
+				std::vector<PreviewPlayerHit> player_hits;
+				const int defender = 1 - state.active_player;
+
 				// Attackers assign damage simultaneously across all combat groups.
 				for (const AttackerGroup& group : groups)
 				{
@@ -923,11 +959,11 @@ namespace manaclub::rules
 
 					if (!group.was_blocked)
 					{
-						preview.unblocked_damage_to_player += sim_atk->power;
-						if (has_ll)
-						{
-							preview.attacker_lifelink_gain += sim_atk->power;
-						}
+						player_hits.push_back(PreviewPlayerHit{
+							group.result_index,
+							sim_atk->power,
+							false,
+							has_ll });
 						continue;
 					}
 
@@ -944,11 +980,11 @@ namespace manaclub::rules
 					{
 						if (has_trample)
 						{
-							preview.trample_damage_to_player += sim_atk->power;
-							if (has_ll)
-							{
-								preview.attacker_lifelink_gain += sim_atk->power;
-							}
+							player_hits.push_back(PreviewPlayerHit{
+								group.result_index,
+								sim_atk->power,
+								true,
+								has_ll });
 						}
 						continue;
 					}
@@ -1000,70 +1036,110 @@ namespace manaclub::rules
 					}
 					if (has_trample && remaining > 0)
 					{
-						preview.trample_damage_to_player += remaining;
-						if (has_ll)
-						{
-							preview.attacker_lifelink_gain += remaining;
-						}
+						player_hits.push_back(PreviewPlayerHit{
+							group.result_index,
+							remaining,
+							true,
+							has_ll });
 					}
 				}
 
-				// Blockers assign damage simultaneously.
-				for (const AttackerGroup& group : groups)
+				// Blockers assign damage simultaneously in blocks declaration order,
+				// matching resolve_combat_damage_step() for shared prevention pools.
+				for (const BlockAssignment& block : blocks)
 				{
-					SimCreature* sim_atk = find_sim(group.attacker_id);
+					const AttackerGroup* group = nullptr;
+					for (const AttackerGroup& candidate : groups)
+					{
+						if (candidate.attacker_id == block.attacker_id)
+						{
+							group = &candidate;
+							break;
+						}
+					}
+					if (group == nullptr)
+					{
+						continue;
+					}
+					const std::span<const int> blk_ids = group->blocker_ids();
+					if (std::find(blk_ids.begin(), blk_ids.end(), block.blocker_id) == blk_ids.end())
+					{
+						continue;
+					}
+					SimCreature* sim_atk = find_sim(block.attacker_id);
 					if (sim_atk == nullptr || sim_atk->dead)
 					{
 						continue;
 					}
-					for (const int blk_id : group.blocker_ids())
+					SimCreature* sim_blk = find_sim(block.blocker_id);
+					if (sim_blk == nullptr || !participates(*sim_blk))
 					{
-						SimCreature* sim_blk = find_sim(blk_id);
-						if (sim_blk == nullptr || !participates(*sim_blk))
+						continue;
+					}
+					if (fs_step)
+					{
+						sim_blk->dealt_fs = true;
+					}
+					if (sim_blk->power > 0)
+					{
+						const SnapshotEntry* blk_meta = active_snap->find(block.blocker_id);
+						const SnapshotEntry* atk_meta = active_snap->find(block.attacker_id);
+						const bool prot = (blk_meta != nullptr && atk_meta != nullptr &&
+							source_matches_protection(atk_meta->protection_colors, blk_meta->def));
+						int dealt = prot ? 0 : sim_blk->power;
+						if (dealt > 0)
 						{
-							continue;
+							const int atk_ctrl = (atk_meta != nullptr)
+								? atk_meta->perm->controller
+								: state.active_player;
+							dealt = consume_preview_prevention(block.attacker_id, atk_ctrl, dealt);
 						}
-						if (fs_step)
+						if (dealt > 0)
 						{
-							sim_blk->dealt_fs = true;
-						}
-						if (sim_blk->power > 0)
-						{
-							const SnapshotEntry* blk_meta = active_snap->find(blk_id);
-							const SnapshotEntry* atk_meta = active_snap->find(group.attacker_id);
-							const bool prot = (blk_meta != nullptr && atk_meta != nullptr &&
-								source_matches_protection(atk_meta->protection_colors, blk_meta->def));
-							int dealt = prot ? 0 : sim_blk->power;
-							if (dealt > 0)
+							sim_atk->pending_damage += dealt;
+							if (sim_blk->keywords.has(Keyword::deathtouch))
 							{
-								const int atk_ctrl = (atk_meta != nullptr)
-									? atk_meta->perm->controller
-									: state.active_player;
-								dealt = consume_preview_prevention(group.attacker_id, atk_ctrl, dealt);
+								sim_atk->pending_dt = true;
 							}
-							if (dealt > 0)
+							if (sim_blk->keywords.has(Keyword::lifelink))
 							{
-								sim_atk->pending_damage += dealt;
-								if (sim_blk->keywords.has(Keyword::deathtouch))
+								const int blk_ctrl = (blk_meta != nullptr)
+									? blk_meta->perm->controller
+									: (1 - state.active_player);
+								if (!lg_prevented[static_cast<std::size_t>(blk_ctrl)])
 								{
-									sim_atk->pending_dt = true;
-								}
-								if (sim_blk->keywords.has(Keyword::lifelink))
-								{
-									const int blk_ctrl = (blk_meta != nullptr)
-										? blk_meta->perm->controller
-										: (1 - state.active_player);
-									if (!lg_prevented[static_cast<std::size_t>(blk_ctrl)])
-									{
-										pending_lifelink.push_back(PendingLifelink{
-											group.attacker_id,
-											group.result_index,
-											false,
-											dealt });
-									}
+									pending_lifelink.push_back(PendingLifelink{
+										block.attacker_id,
+										group->result_index,
+										false,
+										dealt });
 								}
 							}
 						}
+					}
+				}
+
+				// Resolve attacker-to-player hits after creature-to-creature prevention,
+				// matching resolve_combat_damage_step() and apply_damage_to_player().
+				for (const PreviewPlayerHit& hit : player_hits)
+				{
+					const int dealt = consume_preview_prevention(0, defender, hit.amount);
+					if (dealt <= 0)
+					{
+						continue;
+					}
+					CombatOutcomePreview& preview = out_results[hit.result_index];
+					if (hit.trample)
+					{
+						preview.trample_damage_to_player += dealt;
+					}
+					else
+					{
+						preview.unblocked_damage_to_player += dealt;
+					}
+					if (hit.lifelink)
+					{
+						preview.attacker_lifelink_gain += dealt;
 					}
 				}
 
@@ -1520,10 +1596,17 @@ namespace manaclub::rules
 				const std::array<bool, 2> exile_snapshot =
 					snapshot_non_self_exile_instead(state, catalog);
 
+				// Evaluate all SBAs for this pass simultaneously against a single
+				// pre-removal snapshot and exile_snapshot (CR 704.3). Newly-orphaned
+				// Auras/Equipment are handled on the next loop pass with fresh snapshots.
 				{
 					const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 					std::vector<int> dead_ids;
 					std::vector<int> shield_save_ids;
+					std::vector<int> sacrifice_saga_ids;
+					std::vector<int> detach_equip_ids;
+					std::vector<int> drop_aura_ids;
+
 					for (std::size_t i = state.battlefield.size(); i > 0; --i)
 					{
 						const Permanent& perm = state.battlefield[i - 1];
@@ -1550,6 +1633,55 @@ namespace manaclub::rules
 							}
 						}
 					}
+
+					for (std::size_t i = state.battlefield.size(); i > 0; --i)
+					{
+						const Permanent& perm = state.battlefield[i - 1];
+						const SnapshotEntry* entry = snap.find(perm.instance_id);
+						const CardDef* def = (entry != nullptr) ? entry->def : nullptr;
+						if (def == nullptr || !is_saga(*def))
+						{
+							continue;
+						}
+						const int max_ch = saga_max_chapter(*def);
+						if (max_ch > 0 &&
+							perm.saga_lore_counters >= max_ch &&
+							perm.saga_final_chapter_queued &&
+							!has_pending_saga_chapter(state, perm.instance_id))
+						{
+							sacrifice_saga_ids.push_back(perm.instance_id);
+						}
+					}
+
+					for (const Permanent& perm : state.battlefield)
+					{
+						if (perm.attached_to == 0)
+						{
+							continue;
+						}
+						const SnapshotEntry* att_entry = snap.find(perm.instance_id);
+						if (att_entry == nullptr || att_entry->def == nullptr ||
+							(!att_entry->is_equipment && !att_entry->is_aura))
+						{
+							continue;
+						}
+						const SnapshotEntry* host_entry = snap.find(perm.attached_to);
+						const bool host_is_creature = (host_entry != nullptr && host_entry->is_creature);
+						const bool protected_from_att = host_is_creature &&
+							source_matches_protection(host_entry->protection_colors, att_entry->def);
+						if (!host_is_creature || protected_from_att)
+						{
+							if (att_entry->is_equipment)
+							{
+								detach_equip_ids.push_back(perm.instance_id);
+							}
+							else if (att_entry->is_aura)
+							{
+								drop_aura_ids.push_back(perm.instance_id);
+							}
+						}
+					}
+
 					for (const int sid : shield_save_ids)
 					{
 						if (Permanent* perm = find_permanent(state, sid))
@@ -1575,85 +1707,38 @@ namespace manaclub::rules
 							any_changed = true;
 						}
 					}
-				}
-
-				for (std::size_t i = state.battlefield.size(); i > 0; --i)
-				{
-					const Permanent& perm = state.battlefield[i - 1];
-					const CardDef* def = catalog.find(perm.card_id);
-					if (def == nullptr || !is_saga(*def))
-					{
-						continue;
-					}
-					const int max_ch = saga_max_chapter(*def);
-					if (max_ch > 0 &&
-						perm.saga_lore_counters >= max_ch &&
-						perm.saga_final_chapter_queued &&
-						!has_pending_saga_chapter(state, perm.instance_id))
+					for (const int saga_id : sacrifice_saga_ids)
 					{
 						if (remove_permanent_from_battlefield(
-							state, catalog, perm.instance_id, LeaveReason::sba_saga, out_triggers,
+							state, catalog, saga_id, LeaveReason::sba_saga, out_triggers,
 							"sacrificed (final chapter)", nullptr, &exile_snapshot))
 						{
 							changed = true;
 							any_changed = true;
 						}
 					}
-				}
-
-				std::vector<int> detach_equip_ids;
-				std::vector<int> drop_aura_ids;
-				{
-					const BattlefieldSnapshot att_snap = BattlefieldSnapshot::build(state, catalog);
-					for (const Permanent& perm : state.battlefield)
+					for (const int eid : detach_equip_ids)
 					{
-						if (perm.attached_to == 0)
+						if (Permanent* perm = find_permanent(state, eid))
 						{
-							continue;
-						}
-						const CardDef* def = catalog.find(perm.card_id);
-						if (def == nullptr || (!is_equipment_card(*def) && !is_aura_card(*def)))
-						{
-							continue;
-						}
-						const SnapshotEntry* host_entry = att_snap.find(perm.attached_to);
-						const bool host_is_creature = (host_entry != nullptr && host_entry->is_creature);
-						const bool protected_from_att = host_is_creature &&
-							source_matches_protection(host_entry->protection_colors, def);
-						if (!host_is_creature || protected_from_att)
-						{
-							if (is_equipment_card(*def))
+							perm->attached_to = 0;
+							if (state.record_log)
 							{
-								detach_equip_ids.push_back(perm.instance_id);
+								append_log(state, card_label(catalog, perm->card_id) + " detaches");
 							}
-							else if (is_aura_card(*def))
-							{
-								drop_aura_ids.push_back(perm.instance_id);
-							}
+							changed = true;
+							any_changed = true;
 						}
 					}
-				}
-				for (const int eid : detach_equip_ids)
-				{
-					if (Permanent* perm = find_permanent(state, eid))
+					for (const int aid : drop_aura_ids)
 					{
-						perm->attached_to = 0;
-						if (state.record_log)
+						if (remove_permanent_from_battlefield(
+							state, catalog, aid, LeaveReason::sba_aura, out_triggers, "goes to graveyard",
+							nullptr, &exile_snapshot))
 						{
-							append_log(state, card_label(catalog, perm->card_id) + " detaches");
+							changed = true;
+							any_changed = true;
 						}
-						changed = true;
-						any_changed = true;
-					}
-				}
-				for (const int aid : drop_aura_ids)
-				{
-					if (remove_permanent_from_battlefield(
-						state, catalog, aid, LeaveReason::sba_aura, out_triggers, "goes to graveyard",
-						nullptr, &exile_snapshot))
-					{
-						changed = true;
-						any_changed = true;
 					}
 				}
 				// CR 704.5h: deathtouch damage is lethal only once per SBA check;
@@ -1678,11 +1763,19 @@ namespace manaclub::rules
 		{
 			return;
 		}
+		const bool had_pending_sac = (state.pending_sacrifice() != nullptr);
 		std::vector<TriggerSource> died;
 		run_state_based_actions_collect_triggers(state, catalog, died);
 		if (!match_over(state) && !died.empty())
 		{
 			enqueue_triggers(state, catalog, died);
+		}
+		reconcile_pending_sacrifice_after_sba(state, catalog);
+		if (!match_over(state) &&
+			!has_mid_resolution_choice(state) &&
+			(!died.empty() || had_pending_sac) &&
+			!state.pending_triggers.empty())
+		{
 			flush_pending_triggers(state, catalog);
 		}
 	}

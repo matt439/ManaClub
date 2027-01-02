@@ -27,6 +27,7 @@
 #include "game/duel_target_flow.h"
 #include "game/duel_vfx.h"
 #include "game/overworld_map.h"
+#include "game/pack_assets.h"
 #include "game/pack_loader.h"
 #include "game/resume_io.h"
 #include "game/save_io.h"
@@ -8127,3 +8128,1647 @@ TEST_CASE("apply_puzzle_turn_limit enforces lethal timeout and survive victory i
 		CHECK(m.winner == 0);
 	}
 }
+
+TEST_CASE("PointerTracker delivers sub-frame mouse clicks and same-frame up+down transitions")
+{
+	const labrador::Viewport viewport(0.0f, 0.0f, 288.0f, 512.0f);
+	const labrador::Camera camera(0.0f, 0.0f, 1.0f);
+	game::set_pointer_unwarp(nullptr, nullptr);
+
+	SUBCASE("down and up between polls emits press then tap_released pinned to press_pos")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(80, 120));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_press = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_press.pressed);
+		CHECK(frame_press.held);
+		CHECK_FALSE(frame_press.released);
+		CHECK_FALSE(frame_press.tap_released);
+		CHECK(frame_press.pos.x == doctest::Approx(80.0f));
+		CHECK(frame_press.pos.y == doctest::Approx(120.0f));
+		CHECK(frame_press.press_pos.x == doctest::Approx(80.0f));
+		CHECK(frame_press.press_pos.y == doctest::Approx(120.0f));
+
+		// Post-release cursor motion must not shift or cancel the sub-frame tap.
+		mouse.on_move(labrador::Vector2I(250, 480));
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(frame_rel.pressed);
+		CHECK_FALSE(frame_rel.held);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+		CHECK_FALSE(frame_rel.drag_released);
+		CHECK(frame_rel.pos.x == doctest::Approx(80.0f));
+		CHECK(frame_rel.pos.y == doctest::Approx(120.0f));
+		CHECK(frame_rel.drag_step.x == doctest::Approx(0.0f));
+		CHECK(frame_rel.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.poll();
+		const auto frame_idle = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(frame_idle.pressed);
+		CHECK_FALSE(frame_idle.held);
+		CHECK_FALSE(frame_idle.released);
+		CHECK_FALSE(frame_idle.tap_released);
+		CHECK(frame_idle.pos.x == doctest::Approx(250.0f));
+		CHECK(frame_idle.pos.y == doctest::Approx(480.0f));
+	}
+
+	SUBCASE("same-frame up+down while active finishes release then delivers deferred press")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(50, 60));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto first_down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(first_down.pressed);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.on_move(labrador::Vector2I(140, 200));
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+		CHECK_FALSE(frame_rel.pressed);
+		CHECK(frame_rel.pos.x == doctest::Approx(50.0f));
+		CHECK(frame_rel.pos.y == doctest::Approx(60.0f));
+
+		mouse.poll();
+		const auto frame_next_down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_next_down.pressed);
+		CHECK(frame_next_down.held);
+		CHECK_FALSE(frame_next_down.released);
+		CHECK(frame_next_down.pos.x == doctest::Approx(140.0f));
+		CHECK(frame_next_down.pos.y == doctest::Approx(200.0f));
+		CHECK(frame_next_down.press_pos.x == doctest::Approx(140.0f));
+		CHECK(frame_next_down.press_pos.y == doctest::Approx(200.0f));
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_next_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_next_rel.released);
+		CHECK(frame_next_rel.tap_released);
+		CHECK(frame_next_rel.pos.x == doctest::Approx(140.0f));
+		CHECK(frame_next_rel.pos.y == doctest::Approx(200.0f));
+	}
+
+	SUBCASE("same-frame up+down+up while active delivers release, deferred press, and deferred release")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(30, 40));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.on_move(labrador::Vector2I(160, 240));
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+		CHECK_FALSE(frame_rel.pressed);
+		CHECK(frame_rel.pos.x == doctest::Approx(30.0f));
+		CHECK(frame_rel.pos.y == doctest::Approx(40.0f));
+
+		mouse.poll();
+		const auto frame_sub_press = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_sub_press.pressed);
+		CHECK(frame_sub_press.held);
+		CHECK_FALSE(frame_sub_press.released);
+		CHECK(frame_sub_press.pos.x == doctest::Approx(160.0f));
+		CHECK(frame_sub_press.pos.y == doctest::Approx(240.0f));
+
+		mouse.poll();
+		const auto frame_sub_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_sub_rel.released);
+		CHECK(frame_sub_rel.tap_released);
+		CHECK(frame_sub_rel.pos.x == doctest::Approx(160.0f));
+		CHECK(frame_sub_rel.pos.y == doctest::Approx(240.0f));
+
+		mouse.poll();
+		const auto frame_idle = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(frame_idle.pressed);
+		CHECK_FALSE(frame_idle.held);
+		CHECK_FALSE(frame_idle.released);
+	}
+
+	SUBCASE("deferred press followed immediately by release still completes tap")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(50, 60));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.on_move(labrador::Vector2I(120, 180));
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_rel.released);
+		CHECK(frame_rel.tap_released);
+
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto frame_press = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_press.pressed);
+		CHECK(frame_press.held);
+		CHECK_FALSE(frame_press.released);
+		CHECK(frame_press.pos.x == doctest::Approx(120.0f));
+		CHECK(frame_press.pos.y == doctest::Approx(180.0f));
+
+		mouse.poll();
+		const auto frame_tap = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(frame_tap.released);
+		CHECK(frame_tap.tap_released);
+		CHECK(frame_tap.pos.x == doctest::Approx(120.0f));
+		CHECK(frame_tap.pos.y == doctest::Approx(180.0f));
+	}
+}
+
+TEST_CASE("PointerSnapshot::drag_step tracks per-frame delta separately from cumulative drag_delta")
+{
+	const labrador::Viewport viewport(0.0f, 0.0f, 288.0f, 512.0f);
+	const labrador::Camera camera(0.0f, 0.0f, 1.0f);
+	game::set_pointer_unwarp(nullptr, nullptr);
+
+	SUBCASE("mouse drag keeps drag_step zero while held stationary past threshold")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		mouse.set_focused(true);
+		mouse.on_move(labrador::Vector2I(100, 200));
+		mouse.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		mouse.on_button_down(labrador::MouseButton::left);
+		mouse.poll();
+		const auto down = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(down.drag_step.x == doctest::Approx(0.0f));
+		CHECK(down.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.on_move(labrador::Vector2I(112, 200));
+		mouse.poll();
+		const auto d0 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(d0.drag_started);
+		CHECK(d0.dragging);
+		CHECK(d0.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(d0.drag_delta.y == doctest::Approx(0.0f));
+		CHECK(d0.drag_step.x == doctest::Approx(12.0f));
+		CHECK(d0.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.on_move(labrador::Vector2I(112, 175));
+		mouse.poll();
+		const auto d1 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK_FALSE(d1.drag_started);
+		CHECK(d1.dragging);
+		CHECK(d1.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(d1.drag_delta.y == doctest::Approx(-25.0f));
+		CHECK(d1.drag_step.x == doctest::Approx(0.0f));
+		CHECK(d1.drag_step.y == doctest::Approx(-25.0f));
+
+		mouse.poll();
+		const auto still = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(still.dragging);
+		CHECK(still.drag_delta.x == doctest::Approx(12.0f));
+		CHECK(still.drag_delta.y == doctest::Approx(-25.0f));
+		CHECK(still.drag_step.x == doctest::Approx(0.0f));
+		CHECK(still.drag_step.y == doctest::Approx(0.0f));
+
+		mouse.on_move(labrador::Vector2I(118, 170));
+		mouse.on_button_up(labrador::MouseButton::left);
+		mouse.poll();
+		const auto rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(rel.drag_released);
+		CHECK(rel.drag_delta.x == doctest::Approx(18.0f));
+		CHECK(rel.drag_delta.y == doctest::Approx(-30.0f));
+		CHECK(rel.drag_step.x == doctest::Approx(6.0f));
+		CHECK(rel.drag_step.y == doctest::Approx(-5.0f));
+	}
+
+	SUBCASE("touch drag reports per-frame drag_step and cumulative drag_delta")
+	{
+		labrador::Mouse mouse;
+		labrador::Touch touch;
+		game::PointerTracker tracker;
+
+		touch.set_focused(true);
+		touch.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		touch.on_down(7u, labrador::Vector2I(60, 400));
+		touch.poll();
+		(void)tracker.update(0.016f, mouse, touch, camera, viewport);
+
+		touch.on_move(7u, labrador::Vector2I(60, 388));
+		touch.poll();
+		const auto t0 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t0.drag_started);
+		CHECK(t0.drag_delta.y == doctest::Approx(-12.0f));
+		CHECK(t0.drag_step.y == doctest::Approx(-12.0f));
+
+		touch.poll();
+		const auto t_still = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t_still.dragging);
+		CHECK(t_still.drag_delta.y == doctest::Approx(-12.0f));
+		CHECK(t_still.drag_step.x == doctest::Approx(0.0f));
+		CHECK(t_still.drag_step.y == doctest::Approx(0.0f));
+
+		touch.on_move(7u, labrador::Vector2I(70, 370));
+		touch.poll();
+		const auto t1 = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t1.dragging);
+		CHECK(t1.drag_delta.x == doctest::Approx(10.0f));
+		CHECK(t1.drag_delta.y == doctest::Approx(-30.0f));
+		CHECK(t1.drag_step.x == doctest::Approx(10.0f));
+		CHECK(t1.drag_step.y == doctest::Approx(-18.0f));
+
+		touch.on_up(7u, labrador::Vector2I(70, 370));
+		touch.poll();
+		const auto t_rel = tracker.update(0.016f, mouse, touch, camera, viewport);
+		CHECK(t_rel.drag_released);
+		CHECK(t_rel.drag_delta.x == doctest::Approx(10.0f));
+		CHECK(t_rel.drag_delta.y == doctest::Approx(-30.0f));
+		CHECK(t_rel.drag_step.x == doctest::Approx(0.0f));
+		CHECK(t_rel.drag_step.y == doctest::Approx(0.0f));
+	}
+}
+
+TEST_CASE("effective_tap_released and effective_tap_pos honor tap_only_mode")
+{
+	game::PointerSnapshot idle;
+	idle.pos = labrador::Vector2F(40.0f, 50.0f);
+	idle.press_pos = labrador::Vector2F(10.0f, 20.0f);
+	CHECK_FALSE(game::effective_tap_released(idle, false));
+	CHECK_FALSE(game::effective_tap_released(idle, true));
+	CHECK(game::effective_tap_pos(idle, false).x == doctest::Approx(40.0f));
+	CHECK(game::effective_tap_pos(idle, true).x == doctest::Approx(40.0f));
+
+	game::PointerSnapshot clean_tap;
+	clean_tap.released = true;
+	clean_tap.tap_released = true;
+	clean_tap.pos = labrador::Vector2F(22.0f, 33.0f);
+	clean_tap.press_pos = labrador::Vector2F(19.0f, 30.0f);
+	CHECK(game::effective_tap_released(clean_tap, false));
+	CHECK(game::effective_tap_released(clean_tap, true));
+	CHECK(game::effective_tap_pos(clean_tap, false).x == doctest::Approx(22.0f));
+	CHECK(game::effective_tap_pos(clean_tap, false).y == doctest::Approx(33.0f));
+	CHECK(game::effective_tap_pos(clean_tap, true).x == doctest::Approx(22.0f));
+	CHECK(game::effective_tap_pos(clean_tap, true).y == doctest::Approx(33.0f));
+
+	game::PointerSnapshot drifted_drag;
+	drifted_drag.released = true;
+	drifted_drag.drag_released = true;
+	drifted_drag.tap_released = false;
+	drifted_drag.pos = labrador::Vector2F(90.0f, 140.0f);
+	drifted_drag.press_pos = labrador::Vector2F(20.0f, 30.0f);
+	CHECK_FALSE(game::effective_tap_released(drifted_drag, false));
+	CHECK(game::effective_tap_released(drifted_drag, true));
+	CHECK(game::effective_tap_pos(drifted_drag, false).x == doctest::Approx(90.0f));
+	CHECK(game::effective_tap_pos(drifted_drag, false).y == doctest::Approx(140.0f));
+	CHECK(game::effective_tap_pos(drifted_drag, true).x == doctest::Approx(20.0f));
+	CHECK(game::effective_tap_pos(drifted_drag, true).y == doctest::Approx(30.0f));
+}
+
+TEST_CASE("demo_prism_coil exposes both Charge and Discharge and targets non-creature permanents")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+	const rules::CardDef* coil_def = catalog.find("demo_prism_coil");
+	REQUIRE(coil_def != nullptr);
+	REQUIRE(coil_def->activated_abilities.size() == 2u);
+
+	rules::MatchState match = make_tf_match();
+	match.players[0].library = { "demo_plains", "demo_plains", "demo_plains" };
+	match.players[1].library = { "demo_plains", "demo_plains", "demo_plains" };
+	const int plains_id = add_tf_perm(match, 0, "demo_plains");
+	(void)add_tf_perm(match, 0, "demo_ward_guard");
+	const int coil_id = add_tf_perm(match, 0, "demo_prism_coil");
+	rules::Permanent* coil = rules::find_permanent(match, coil_id);
+	REQUIRE(coil != nullptr);
+	coil->charge_counters = 2;
+
+	// Both Charge [0] and Discharge [1] are simultaneously legal at >= 2 charge counters.
+	CHECK(rules::can_activate_ability(match, catalog, 0, coil_id, 0u));
+	CHECK(rules::can_activate_ability(match, catalog, 0, coil_id, 1u));
+
+	auto contains_perm_target = [](const std::vector<rules::Target>& list, int id) noexcept
+	{
+		return std::find(
+			list.begin(), list.end(), rules::Target{ rules::TargetKind::permanent, id }) != list.end();
+	};
+
+	auto resolve_stack = [&](rules::MatchState& state)
+	{
+		int guard = 0;
+		while (!state.stack.empty() && guard < 8)
+		{
+			REQUIRE(rules::pass_priority(state, catalog, state.priority_player));
+			++guard;
+		}
+		REQUIRE(state.stack.empty());
+	};
+
+	// Charge [0] opens support picker with non-creature targeting enabled and targets self or land.
+	game::DuelTargetFlow flow;
+	const game::TargetFlowResult charge_begin = flow.begin_ability(match, catalog, 0, coil_id, 0u);
+	CHECK(charge_begin.status == game::TargetFlowStatus::open_support_picker);
+	CHECK(charge_begin.clear_hand_selection);
+	CHECK(charge_begin.close_support_modal);
+	CHECK(flow.support_target_mode());
+	CHECK_FALSE(flow.support_only_target_mode());
+	CHECK(flow.land_target_mode());
+	CHECK(flow.preferred_support_tab() == 0);
+
+	const std::vector<rules::Target> charge_targets = flow.legal_targets(match, catalog, 0);
+	CHECK(contains_perm_target(charge_targets, coil_id));
+	CHECK(contains_perm_target(charge_targets, plains_id));
+
+	SUBCASE("Charge targets self and Discharge subsequently deals 3 damage")
+	{
+		const game::TargetFlowResult charge_commit =
+			flow.resolve_target_choice(match, catalog, 0, rules::Target{ rules::TargetKind::permanent, coil_id });
+		CHECK(charge_commit.status == game::TargetFlowStatus::committed_ability);
+		resolve_stack(match);
+		coil = rules::find_permanent(match, coil_id);
+		REQUIRE(coil != nullptr);
+		CHECK(coil->charge_counters == 3);
+
+		coil->tapped = false;
+		const game::TargetFlowResult discharge_begin = flow.begin_ability(match, catalog, 0, coil_id, 1u);
+		CHECK(discharge_begin.status == game::TargetFlowStatus::advanced);
+		CHECK(discharge_begin.clear_hand_selection);
+		CHECK_FALSE(flow.support_target_mode());
+		const game::TargetFlowResult discharge_commit =
+			flow.resolve_target_choice(match, catalog, 0, rules::Target{ rules::TargetKind::player, 1 });
+		CHECK(discharge_commit.status == game::TargetFlowStatus::committed_ability);
+		resolve_stack(match);
+		coil = rules::find_permanent(match, coil_id);
+		REQUIRE(coil != nullptr);
+		CHECK(coil->charge_counters == 1);
+		CHECK(match.players[1].life == 17);
+	}
+
+	SUBCASE("Charge targets non-creature land permanent cleanly")
+	{
+		const game::TargetFlowResult charge_commit =
+			flow.resolve_target_choice(match, catalog, 0, rules::Target{ rules::TargetKind::permanent, plains_id });
+		CHECK(charge_commit.status == game::TargetFlowStatus::committed_ability);
+		resolve_stack(match);
+		const rules::Permanent* plains = rules::find_permanent(match, plains_id);
+		REQUIRE(plains != nullptr);
+		CHECK(plains->charge_counters == 1);
+	}
+}
+
+TEST_CASE("demo_prism_relic and equal-yield exclusive producers map per-color and colorless ability indices")
+{
+	SUBCASE("demo_prism_relic exposes distinct indices for W/U/B/R/G and floats the requested color")
+	{
+		const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+		const rules::CardCatalog catalog(pack.cards);
+		const rules::CardDef* relic_def = catalog.find("demo_prism_relic");
+		REQUIRE(relic_def != nullptr);
+		REQUIRE(relic_def->activated_abilities.size() == 5u);
+
+		rules::MatchState match = make_tf_match();
+		const int relic_id = add_tf_perm(match, 0, "demo_prism_relic");
+
+		const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, 0);
+		REQUIRE(open.producers.size() == 1u);
+		const rules::OpenManaProducer& prod = open.producers[0];
+		CHECK(open.non_land_mana == 1);
+		CHECK(prod.is_ability);
+		CHECK(prod.amount == 1);
+		CHECK(prod.colors.size() == rules::mana_color_count);
+
+		constexpr std::array<rules::ManaColor, 5> ordered_colors = {{
+			rules::ManaColor::white,
+			rules::ManaColor::blue,
+			rules::ManaColor::black,
+			rules::ManaColor::red,
+			rules::ManaColor::green,
+		}};
+		for (std::size_t idx = 0u; idx < ordered_colors.size(); ++idx)
+		{
+			const rules::ManaColor mc = ordered_colors[idx];
+			const std::optional<std::size_t> ab_idx = prod.color_ability_indices[rules::color_index(mc)];
+			REQUIRE(ab_idx.has_value());
+			CHECK(*ab_idx == idx);
+
+			rules::MatchState probe = match;
+			REQUIRE(rules::activate_ability(probe, catalog, 0, relic_id, *ab_idx));
+			for (std::size_t c = 0u; c < rules::mana_color_count; ++c)
+			{
+				CHECK(probe.players[0].mana_pool.colored[c] == (c == idx ? 1 : 0));
+			}
+			CHECK(probe.players[0].mana_pool.colorless == 0);
+		}
+	}
+
+	SUBCASE("equal-yield exclusive colorless and colored abilities track colorless_ability_index")
+	{
+		rules::CardDef rock;
+		rock.id = "test_wc_rock";
+		rock.name = "Test WC Rock";
+		rock.cost = rules::parse_mana_cost("2");
+		rock.type = rules::CardType::artifact;
+
+		rules::ActivatedAbilityDef white_ab;
+		white_ab.label = "+W";
+		white_ab.tap = true;
+		white_ab.effect.kind = rules::EffectKind::add_mana;
+		white_ab.effect.amount = 1;
+		white_ab.effect.mana_color = rules::ManaColor::white;
+		rock.activated_abilities.push_back(white_ab);
+
+		rules::ActivatedAbilityDef colorless_ab;
+		colorless_ab.label = "+C";
+		colorless_ab.tap = true;
+		colorless_ab.effect.kind = rules::EffectKind::add_mana;
+		colorless_ab.effect.amount = 1;
+		rock.activated_abilities.push_back(colorless_ab);
+
+		rules::CardCatalog catalog;
+		catalog.add(rock);
+
+		rules::MatchState match = make_tf_match();
+		const int rock_id = add_tf_perm(match, 0, "test_wc_rock");
+
+		const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, 0);
+		REQUIRE(open.producers.size() == 1u);
+		const rules::OpenManaProducer& prod = open.producers[0];
+		CHECK(open.non_land_mana == 1);
+		CHECK(open.colorless_sources == 1);
+		CHECK(prod.colorless_amount == 1);
+		REQUIRE(prod.color_ability_indices[rules::color_index(rules::ManaColor::white)].has_value());
+		CHECK(*prod.color_ability_indices[rules::color_index(rules::ManaColor::white)] == 0u);
+		REQUIRE(prod.colorless_ability_index.has_value());
+		CHECK(*prod.colorless_ability_index == 1u);
+
+		REQUIRE(rules::activate_ability(match, catalog, 0, rock_id, *prod.colorless_ability_index));
+		CHECK(match.players[0].mana_pool.colorless == 1);
+		CHECK(match.players[0].mana_pool.colored[rules::color_index(rules::ManaColor::white)] == 0);
+	}
+}
+
+TEST_CASE("demo starter decks and basic-land decks satisfy win_with_color bounties and quests")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+
+	auto compute_deck_colors = [&catalog](const std::vector<std::string>& card_ids)
+	{
+		std::array<bool, rules::mana_color_count> colors{};
+		for (const std::string& cid : card_ids)
+		{
+			const rules::CardDef* cdef = catalog.find(cid);
+			if (cdef == nullptr)
+			{
+				continue;
+			}
+			const rules::ManaColorFlags cflags = rules::card_color_flags(*cdef);
+			for (std::size_t ci = 0u; ci < rules::mana_color_count; ++ci)
+			{
+				if (cflags.has(static_cast<rules::ManaColor>(ci)))
+				{
+					colors[ci] = true;
+				}
+			}
+			if (cdef->color.has_value())
+			{
+				colors[rules::color_index(*cdef->color)] = true;
+			}
+			for (const rules::ManaColor mc : rules::card_mana_colors(*cdef))
+			{
+				colors[rules::color_index(mc)] = true;
+			}
+		}
+		return colors;
+	};
+
+	const world::DeckDef* ember = world::find_deck(pack, "ember_vanguard");
+	const world::DeckDef* tide = world::find_deck(pack, "tide_scholars");
+	const world::DeckDef* dusk = world::find_deck(pack, "dusk_grove");
+	REQUIRE(ember != nullptr);
+	REQUIRE(tide != nullptr);
+	REQUIRE(dusk != nullptr);
+
+	const auto ember_colors = compute_deck_colors(world::expand_deck(*ember));
+	CHECK(ember_colors[rules::color_index(rules::ManaColor::white)]);
+	CHECK(ember_colors[rules::color_index(rules::ManaColor::red)]);
+
+	const auto tide_colors = compute_deck_colors(world::expand_deck(*tide));
+	CHECK(tide_colors[rules::color_index(rules::ManaColor::blue)]);
+	CHECK(tide_colors[rules::color_index(rules::ManaColor::white)]);
+
+	const auto dusk_colors = compute_deck_colors(world::expand_deck(*dusk));
+	CHECK(dusk_colors[rules::color_index(rules::ManaColor::black)]);
+	CHECK(dusk_colors[rules::color_index(rules::ManaColor::green)]);
+
+	// Basic lands set "produces" (not "produces_colors") and must still contribute color.
+	const auto forest_colors = compute_deck_colors({ "demo_forest" });
+	CHECK(forest_colors[rules::color_index(rules::ManaColor::green)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::white)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::blue)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::black)]);
+	CHECK_FALSE(forest_colors[rules::color_index(rules::ManaColor::red)]);
+
+	// Activate demo_bty_white_win and demo_bty_red_win from pack.pack_bounties.
+	world::CampaignSave save = world::make_new_game_save(pack, "ember_vanguard");
+	save.active_bounties.clear();
+	for (const world::BountyTemplateDef& tpl : pack.pack_bounties)
+	{
+		if (tpl.id == "demo_bty_white_win" || tpl.id == "demo_bty_red_win")
+		{
+			world::ActiveBounty active;
+			active.id = tpl.id;
+			active.kind = tpl.kind;
+			active.label = tpl.label;
+			active.target_value = tpl.target_value;
+			active.reward_currency = tpl.reward_currency;
+			active.template_id = tpl.id;
+			active.predicate = tpl.predicate;
+			save.active_bounties.push_back(std::move(active));
+		}
+	}
+	REQUIRE(save.active_bounties.size() == 2u);
+	save.earned_badge_club_ids = { "founders_hall" };
+
+	world::BountyMatchReport wr_report;
+	wr_report.won = true;
+	wr_report.deck_colors = ember_colors;
+	(void)world::apply_post_duel_progression(save, pack, wr_report, true);
+	(void)world::apply_post_duel_progression(save, pack, wr_report, true);
+	int checked_color_bounties = 0;
+	for (const world::ActiveBounty& ab : save.active_bounties)
+	{
+		if (ab.template_id != "demo_bty_white_win" && ab.template_id != "demo_bty_red_win")
+		{
+			continue;
+		}
+		INFO(ab.id);
+		CHECK(ab.progress == 2);
+		CHECK(ab.completed);
+		++checked_color_bounties;
+	}
+	CHECK(checked_color_bounties == 2);
+
+	world::BountyMatchReport bg_report;
+	bg_report.won = true;
+	bg_report.deck_colors = dusk_colors;
+	(void)world::apply_post_duel_progression(save, pack, bg_report, true);
+	CHECK(save.quest_progress["q_verdant_bloom"] == 1);
+
+	world::BountyMatchReport basic_green_report;
+	basic_green_report.won = true;
+	basic_green_report.deck_colors = forest_colors;
+	const auto quest_res = world::apply_post_duel_progression(save, pack, basic_green_report, true);
+	CHECK(std::find(
+		quest_res.quests.newly_completed_ids.begin(),
+		quest_res.quests.newly_completed_ids.end(),
+		"q_verdant_bloom") != quest_res.quests.newly_completed_ids.end());
+}
+
+TEST_CASE("desktop_prefs handles uncreatable directory paths safely and rejects invalid dir args")
+{
+	TempDirGuard tmp("manaclub_prefs_uncreatable_test");
+	const std::filesystem::path blocker = tmp.dir / "not_a_dir";
+	write_text_file(blocker, "regular file");
+	const std::string blocker_utf8 = labrador::path_to_utf8(blocker);
+
+	// On POSIX lstat() returns ENOTDIR (warning set); on Windows GetFileAttributesW()
+	// reports ERROR_PATH_NOT_FOUND (treated as absent). Either way loading must not
+	// throw and must return valid defaults; saving must throw without touching blocker.
+	std::string warning;
+	game::DesktopPrefs loaded;
+	REQUIRE_NOTHROW(loaded = game::load_desktop_prefs(blocker_utf8, &warning));
+	CHECK(loaded.client_width == game::default_desktop_client_width);
+	CHECK(loaded.client_height == game::default_desktop_client_height);
+	CHECK(loaded.scaling_mode == game::ScalingMode::integer_pixel);
+
+	game::DesktopPrefs to_save;
+	to_save.client_width = 864;
+	CHECK_THROWS_AS(game::save_desktop_prefs(to_save, blocker_utf8), std::runtime_error);
+	CHECK(read_text_file(blocker) == "regular file");
+
+	// Non-regular prefs.json path (directory) fails loudly on save and warns on load
+	// across both Windows and POSIX.
+	const std::filesystem::path dir_as_file_root = tmp.dir / "dir_as_file";
+	std::error_code ec;
+	std::filesystem::create_directories(dir_as_file_root / "prefs.json", ec);
+	const std::string dir_as_file_utf8 = labrador::path_to_utf8(dir_as_file_root);
+	std::string dir_warning;
+	game::DesktopPrefs dir_loaded;
+	REQUIRE_NOTHROW(dir_loaded = game::load_desktop_prefs(dir_as_file_utf8, &dir_warning));
+	CHECK_FALSE(dir_warning.empty());
+	CHECK(dir_loaded.client_width == game::default_desktop_client_width);
+	CHECK_THROWS_AS(game::save_desktop_prefs(to_save, dir_as_file_utf8), std::runtime_error);
+
+	CHECK_THROWS_AS((void)game::desktop_prefs_path(""), std::invalid_argument);
+	CHECK_THROWS_AS((void)game::desktop_prefs_path(std::string("bad\0dir", 7u)), std::invalid_argument);
+
+	std::string default_warn;
+	CHECK_NOTHROW((void)game::load_desktop_prefs(&default_warn));
+}
+
+TEST_CASE("MulliganOverlayLayout::card_rect adapts cleanly for 9..20 cards without colliding with buttons")
+{
+	auto rects_overlap = [](const labrador::RectangleF& a, const labrador::RectangleF& b) noexcept
+	{
+		return a.x < b.x + b.width &&
+			a.x + a.width > b.x &&
+			a.y < b.y + b.height &&
+			a.y + a.height > b.y;
+	};
+
+	struct ViewportCase
+	{
+		float view_height;
+		float safe_top;
+		float safe_bottom;
+	};
+	constexpr std::array<ViewportCase, 5> viewports = {{
+		{ 512.0f, 0.0f, 0.0f },
+		{ 560.0f, 0.0f, 0.0f },
+		{ 640.0f, 0.0f, 0.0f },
+		{ 512.0f, 20.0f, 24.0f },
+		{ 640.0f, 24.0f, 28.0f },
+	}};
+
+	// Classic 4x2 grid stays unchanged for opening hands of 1..8 cards.
+	{
+		const game::MulliganOverlayLayout mull = game::compute_mulligan_overlay_layout(512.0f, 0.0f, 0.0f);
+		for (std::size_t idx = 0; idx < 7u; ++idx)
+		{
+			const labrador::RectangleF expected(
+				mull.frame.x + 12.0f + static_cast<float>(idx % 4u) * 58.0f,
+				mull.frame.y + 70.0f + static_cast<float>(idx / 4u) * 102.0f,
+				52.0f,
+				94.0f);
+			const labrador::RectangleF actual = mull.card_rect(idx);
+			CHECK(actual.x == doctest::Approx(expected.x));
+			CHECK(actual.y == doctest::Approx(expected.y));
+			CHECK(actual.width == doctest::Approx(expected.width));
+			CHECK(actual.height == doctest::Approx(expected.height));
+		}
+		for (std::size_t count = 1u; count <= 8u; ++count)
+		{
+			for (std::size_t idx = 0; idx < count; ++idx)
+			{
+				const labrador::RectangleF r = mull.card_rect(idx, count);
+				CHECK(r.width == doctest::Approx(52.0f));
+				CHECK(r.height == doctest::Approx(94.0f));
+				CHECK_FALSE(rects_overlap(r, mull.keep_btn));
+				CHECK_FALSE(rects_overlap(r, mull.redraw_btn));
+			}
+		}
+	}
+
+	constexpr std::array<std::size_t, 13> adaptive_counts = {{
+		9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u, 25u
+	}};
+	for (const ViewportCase& vp : viewports)
+	{
+		const game::MulliganOverlayLayout mull =
+			game::compute_mulligan_overlay_layout(vp.view_height, vp.safe_top, vp.safe_bottom);
+		const float band_top = mull.subheader_rect.y + mull.subheader_rect.height;
+		const float band_bottom = std::min(mull.keep_btn.y, mull.redraw_btn.y);
+
+		for (const std::size_t count : adaptive_counts)
+		{
+			std::vector<labrador::RectangleF> cards;
+			cards.reserve(count);
+			for (std::size_t idx = 0; idx < count; ++idx)
+			{
+				const labrador::RectangleF r = mull.card_rect(idx, count);
+				CHECK(r.width > 0.0f);
+				CHECK(r.height > 0.0f);
+				CHECK(r.x >= mull.frame.x - 0.001f);
+				CHECK(r.x + r.width <= mull.frame.x + mull.frame.width + 0.001f);
+				CHECK(r.y >= band_top - 0.001f);
+				CHECK(r.y + r.height <= band_bottom + 0.001f);
+				CHECK(r.x >= 0.0f);
+				CHECK(r.x + r.width <= game::logical_width + 0.001f);
+				CHECK(r.y >= vp.safe_top - 0.001f);
+				CHECK(r.y + r.height <= vp.view_height - vp.safe_bottom + 0.001f);
+				CHECK_FALSE(rects_overlap(r, mull.header_rect));
+				CHECK_FALSE(rects_overlap(r, mull.subheader_rect));
+				CHECK_FALSE(rects_overlap(r, mull.keep_btn));
+				CHECK_FALSE(rects_overlap(r, mull.redraw_btn));
+				for (const labrador::RectangleF& prev : cards)
+				{
+					CHECK_FALSE(rects_overlap(r, prev));
+				}
+				cards.push_back(r);
+			}
+
+			// Verify expected adaptive column counts for schema-valid hands 9..20.
+			if (count <= 12u)
+			{
+				CHECK(cards[0].y == doctest::Approx(cards[3].y));
+				CHECK(cards[4].y > cards[0].y + cards[0].height);
+			}
+			else if (count <= 20u)
+			{
+				CHECK(cards[0].y == doctest::Approx(cards[4].y));
+				CHECK(cards[5].y > cards[0].y + cards[0].height);
+			}
+		}
+	}
+}
+
+TEST_CASE("AudioManager tracks custom BGM override stems across lazy load, rebind, and reset")
+{
+	const std::filesystem::path audio_dir =
+		std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	// Declare AudioDevice before AudioResources so streams are destroyed before device.
+	labrador::AudioDevice device;
+	labrador::AudioResources resources;
+	auto load_stream = [&](const char* stem)
+	{
+		const auto stream_h = device.open_music_stream(
+			labrador::path_to_utf8(audio_dir / (std::string(stem) + ".ogg")));
+		resources.add_music(stem, std::make_unique<labrador::MusicStream>(&device, stream_h));
+		return resources.resolve_music(stem);
+	};
+
+	const auto club = load_stream("club_bgm");
+	const auto duel = load_stream("duel_bgm");
+	const auto boss = load_stream("boss_bgm");
+	const auto cup = load_stream("cup_bgm");
+	labrador::MusicStream* boss_ptr = resources.music(boss);
+	labrador::MusicStream* cup_ptr = resources.music(cup);
+	REQUIRE(boss_ptr != nullptr);
+	REQUIRE(cup_ptr != nullptr);
+
+	game::AudioManager audio;
+	audio.init(&device, &resources);
+	audio.apply_settings(0.8f, 0.7f, false, false);
+	audio.bind_music(club, duel);
+	CHECK(audio.desired_override_stem().empty());
+	CHECK_FALSE(audio.desired_override_handle().valid());
+
+	// Pre-gesture override request retains both handle and stem until unlocked.
+	audio.request_music(cup, game::BgmTrack::duel, "cup_bgm");
+	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	CHECK(audio.desired_override_handle() == cup);
+	CHECK(audio.desired_override_stem() == "cup_bgm");
+	CHECK(cup_ptr->state() == labrador::SoundState::stopped);
+
+	audio.notify_user_gesture();
+	CHECK(cup_ptr->state() == labrador::SoundState::playing);
+
+	// Unloaded stripped override stem must remain tracked so WebGL2 lazy polling fetches it.
+	audio.request_music({}, game::BgmTrack::duel, "boss_bgm");
+	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	CHECK_FALSE(audio.desired_override_handle().valid());
+	CHECK(audio.desired_override_stem() == "boss_bgm");
+
+	// Rebinding once loaded starts the override stream while keeping the tracked stem.
+	audio.request_music(boss, game::BgmTrack::duel, "boss_bgm");
+	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	CHECK(audio.desired_override_handle() == boss);
+	CHECK(audio.desired_override_stem() == "boss_bgm");
+	CHECK(boss_ptr->state() == labrador::SoundState::playing);
+
+	// Empty stem clears the override stem while allowing a valid handle.
+	audio.request_music(club, game::BgmTrack::club, "");
+	CHECK(audio.desired_override_stem().empty());
+	CHECK(audio.desired_override_handle() == club);
+
+	// request_bgm clears both override handle and override stem.
+	audio.request_music(boss, game::BgmTrack::duel, "boss_bgm");
+	audio.request_bgm(game::BgmTrack::duel);
+	CHECK(audio.desired_track() == game::BgmTrack::duel);
+	CHECK_FALSE(audio.desired_override_handle().valid());
+	CHECK(audio.desired_override_stem().empty());
+
+	// reset_bgm_state clears track, override handle, and override stem.
+	audio.request_music(boss, game::BgmTrack::duel, "boss_bgm");
+	audio.reset_bgm_state();
+	CHECK(audio.desired_track() == game::BgmTrack::none);
+	CHECK_FALSE(audio.desired_override_handle().valid());
+	CHECK(audio.desired_override_stem().empty());
+	CHECK(boss_ptr->state() == labrador::SoundState::stopped);
+}
+
+#if !defined(__EMSCRIPTEN__)
+namespace
+{
+	std::unique_ptr<labrador::Application> make_headless_pack_assets_app()
+	{
+		static std::uint64_t class_counter = 0;
+		++class_counter;
+		labrador::ApplicationOptions opts;
+		opts.window_class_name =
+			L"ManaClubGameTestsPackAssets" + std::to_wstring(class_counter);
+		opts.window_title = L"ManaClubGameTests";
+		opts.client_size = labrador::Vector2I(320, 200);
+		opts.visible = false;
+		auto app = std::make_unique<labrador::Application>(opts);
+		app->initialize();
+		return app;
+	}
+
+	void copy_pack_asset_file(
+		const std::filesystem::path& src,
+		const std::filesystem::path& dst)
+	{
+		write_text_file(dst, read_text_file(src));
+	}
+
+	world::PackData make_minimal_badges_pack(const std::string& id)
+	{
+		world::PackData pack;
+		pack.id = id;
+		pack.art_sheets.badges = "badges";
+		world::ClubDef club;
+		club.id = "c_founders";
+		club.badge_art = "badge_founders";
+		pack.clubs.push_back(std::move(club));
+		return pack;
+	}
+
+	std::string make_single_frame_sheet_json(const std::string& frame_name, int w, int h)
+	{
+		return "{\n"
+			"  \"sprite_frames\": [\n"
+			"    {\n"
+			"      \"name\": \"" + frame_name + "\",\n"
+			"      \"position\": { \"x\": 0, \"y\": 0 },\n"
+			"      \"size\": { \"w\": " + std::to_string(w) + ", \"h\": " + std::to_string(h) + " }\n"
+			"    }\n"
+			"  ],\n"
+			"  \"animation_strips\": []\n"
+			"}\n";
+	}
+}
+
+TEST_CASE("PackAssets loads demo assets, resolves fallbacks, and guards invalid draw calls")
+{
+	auto app = make_headless_pack_assets_app();
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	game::PackAssets assets;
+	assets.load(*app, MANACLUB_DEMO_PACK_DIR, pack);
+
+	REQUIRE_FALSE(pack.cards.empty());
+	REQUIRE_FALSE(pack.clubs.empty());
+	REQUIRE_FALSE(pack.clubs.front().npcs.empty());
+
+	const std::string first_card_key = !pack.cards.front().art.empty()
+		? pack.cards.front().art
+		: pack.cards.front().id;
+	const std::string first_npc_key = !pack.clubs.front().npcs.front().portrait.empty()
+		? pack.clubs.front().npcs.front().portrait
+		: pack.clubs.front().npcs.front().id;
+	const std::string first_badge_key = !pack.clubs.front().badge_art.empty()
+		? pack.clubs.front().badge_art
+		: pack.clubs.front().id;
+
+	CHECK(assets.has_card_art(first_card_key));
+	REQUIRE(assets.find_card_art(first_card_key) != nullptr);
+	CHECK(assets.find_card_art(first_card_key)->valid());
+	CHECK(assets.has_portrait(first_npc_key));
+	REQUIRE(assets.find_portrait(first_npc_key) != nullptr);
+	CHECK(assets.has_badge(first_badge_key));
+	REQUIRE(assets.find_badge(first_badge_key) != nullptr);
+	CHECK(assets.has_overworld_sprite("player_down_0"));
+	REQUIRE(assets.find_overworld_sprite("player_down_0") != nullptr);
+	CHECK_FALSE(assets.has_card_art("does_not_exist"));
+	CHECK(assets.find_card_art("does_not_exist") == nullptr);
+	CHECK_FALSE(assets.has_card_back("default"));
+	CHECK_FALSE(assets.has_card_frame("missing_frame"));
+
+	// All 6 demo BGM stems resolve and round-trip through stem lookup.
+	CHECK(assets.club_bgm().valid());
+	CHECK(assets.duel_bgm().valid());
+	CHECK(assets.boss_bgm().valid());
+	CHECK(assets.cup_bgm().valid());
+	CHECK(assets.puzzle_bgm().valid());
+	CHECK(assets.victory_bgm().valid());
+	CHECK(assets.music_for_stem(pack.audio.club_bgm) == assets.club_bgm());
+	CHECK(assets.music_for_stem(pack.audio.duel_bgm) == assets.duel_bgm());
+	CHECK(assets.music_for_stem(pack.audio.boss_bgm) == assets.boss_bgm());
+	CHECK(assets.music_for_stem(pack.audio.cup_bgm) == assets.cup_bgm());
+	CHECK(assets.music_for_stem(pack.audio.puzzle_bgm) == assets.puzzle_bgm());
+	CHECK(assets.music_for_stem(pack.audio.victory_bgm) == assets.victory_bgm());
+	CHECK(assets.stem_for_music(assets.club_bgm()) == pack.audio.club_bgm);
+	CHECK(assets.stem_for_music(assets.victory_bgm()) == pack.audio.victory_bgm);
+	CHECK_FALSE(assets.music_for_stem("missing_stem").valid());
+	CHECK(assets.stem_for_music({}).empty());
+
+	// Desktop builds do not queue or poll lazy WebGL2 HTTP BGM fetches.
+	CHECK_FALSE(assets.is_lazy_music_pending("duel_bgm"));
+	CHECK_FALSE(assets.poll_lazy_audio(*app, game::BgmTrack::duel, "boss_bgm"));
+
+	labrador::DrawList empty_list;
+	game::PackAssets::CachedFrame invalid_frame;
+	CHECK_FALSE(game::PackAssets::draw_cached_frame(
+		empty_list, invalid_frame, labrador::RectangleF(0.0f, 0.0f, 16.0f, 16.0f)));
+
+	if (app->renderer()->device_info().kind == labrador::RenderDeviceKind::null_device)
+	{
+		labrador::Renderer* renderer = app->renderer();
+		const labrador::RenderResources& resources = *app->render_resources();
+		const labrador::RectangleF dst(0.0f, 0.0f, 24.0f, 24.0f);
+		renderer->begin_frame();
+		renderer->set_view_count(1);
+		labrador::DrawList list = renderer->view(0);
+		CHECK(assets.draw_card_art(list, resources, first_card_key, dst));
+		CHECK(assets.draw_portrait(list, resources, first_npc_key, dst));
+		CHECK(assets.draw_badge(list, resources, first_badge_key, dst));
+		CHECK(assets.draw_overworld_sprite(list, resources, "player_down_0", dst));
+		CHECK_FALSE(assets.draw_card_art(list, resources, "missing_card", dst));
+		CHECK_FALSE(assets.draw_card_back(list, resources, "", dst));
+		CHECK_FALSE(assets.draw_card_frame(list, resources, "missing_frame", dst));
+		renderer->submit();
+		CHECK(renderer->frame_stats().sprite_quads == 4u);
+		renderer->end_frame();
+	}
+	else
+	{
+		MESSAGE("[SKIP-NON-NULL] Skipping null-renderer PackAssets draw call count check");
+	}
+}
+
+TEST_CASE("PackAssets supports custom card_back/card_frames, shared sheets, and missing-asset fallbacks")
+{
+	TempDirGuard tmp("manaclub_pack_assets_custom");
+	const std::filesystem::path demo_art = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "art";
+	const std::filesystem::path art_dir = tmp.dir / "art";
+	copy_pack_asset_file(demo_art / "badges.png", art_dir / "shared_ui.png");
+	write_text_file(art_dir / "shared_ui.json", make_single_frame_sheet_json("default", 24, 24));
+	copy_pack_asset_file(demo_art / "badges.png", art_dir / "badges.png");
+	copy_pack_asset_file(demo_art / "badges.json", art_dir / "badges.json");
+
+	world::PackData pack;
+	pack.id = "custom_assets";
+	pack.icon = "badge_citadel";
+	pack.art_sheets.card_art = "badges";
+	pack.art_sheets.portraits = "badges";
+	pack.art_sheets.badges = "badges";
+	pack.art_sheets.overworld = "badges";
+	pack.art_sheets.card_back = "shared_ui";
+	pack.art_sheets.card_frames = "shared_ui";
+	pack.audio.club_bgm = "missing_club";
+	pack.audio.duel_bgm = "missing_duel";
+
+	rules::CardDef card;
+	card.id = "badge_founders"; // art empty -> falls back to card.id
+	pack.cards.push_back(card);
+
+	world::ClubDef club;
+	club.id = "badge_verdant"; // badge_art empty -> falls back to club.id
+	world::RoomLayoutDef room;
+	room.floor_tile_key = "badge_spire";
+	room.table_tile_key = "badge_vault";
+	club.room = room;
+	world::ClubProp prop;
+	prop.id = "p_banner";
+	prop.sprite_key = "badge_bastion";
+	club.props.push_back(prop);
+	world::NpcDef npc;
+	npc.id = "badge_spire"; // portrait empty -> falls back to npc.id
+	club.npcs.push_back(npc);
+	pack.clubs.push_back(club);
+
+	world::CosmeticDef avatar;
+	avatar.id = "av_1";
+	avatar.kind = world::CosmeticKind::avatar;
+	avatar.art_key = "badge_citadel";
+	pack.cosmetics.push_back(avatar);
+
+	world::CosmeticDef playmat;
+	playmat.id = "mat_1";
+	playmat.kind = world::CosmeticKind::playmat;
+	playmat.art_key = "badge_founders";
+	pack.cosmetics.push_back(playmat);
+
+	auto app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+	REQUIRE_NOTHROW(assets.load(*app, labrador::path_to_utf8(tmp.dir), pack));
+
+	CHECK(assets.has_card_art("badge_founders"));
+	CHECK(assets.has_portrait("badge_spire"));
+	CHECK(assets.has_portrait("badge_citadel"));
+	CHECK(assets.has_badge("badge_verdant"));
+	CHECK(assets.has_badge("badge_citadel"));
+	CHECK(assets.has_overworld_sprite("badge_spire"));
+	CHECK(assets.has_overworld_sprite("badge_vault"));
+	CHECK(assets.has_overworld_sprite("badge_bastion"));
+	CHECK(assets.has_overworld_sprite("badge_founders"));
+	CHECK(assets.has_card_back("default"));
+	CHECK(assets.has_card_frame("default"));
+	CHECK_FALSE(assets.club_bgm().valid());
+	CHECK_FALSE(assets.duel_bgm().valid());
+	CHECK_FALSE(assets.club_room_bgm(pack.clubs.front()).valid());
+
+	if (app->renderer()->device_info().kind == labrador::RenderDeviceKind::null_device)
+	{
+		labrador::Renderer* renderer = app->renderer();
+		const labrador::RenderResources& resources = *app->render_resources();
+		renderer->begin_frame();
+		renderer->set_view_count(1);
+		labrador::DrawList list = renderer->view(0);
+		CHECK(assets.draw_card_back(list, resources, "", labrador::RectangleF(0.0f, 0.0f, 24.0f, 24.0f)));
+		CHECK(assets.draw_card_frame(list, resources, "default", labrador::RectangleF(0.0f, 0.0f, 24.0f, 24.0f)));
+		renderer->submit();
+		CHECK(renderer->frame_stats().sprite_quads == 2u);
+		renderer->end_frame();
+	}
+
+	// Missing sprite sheet stems degrade gracefully without throwing.
+	pack.art_sheets.card_back = "missing_back_sheet";
+	pack.art_sheets.card_frames = "missing_frame_sheet";
+	REQUIRE_NOTHROW(assets.load(*app, labrador::path_to_utf8(tmp.dir), pack));
+	CHECK_FALSE(assets.has_card_back("default"));
+	CHECK_FALSE(assets.has_card_frame("default"));
+}
+
+TEST_CASE("PackAssets ping-pong reload releases obsolete handles and survives repeated swaps")
+{
+	TempDirGuard tmp("manaclub_pack_assets_pingpong");
+	const std::filesystem::path demo_art = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "art";
+	const std::filesystem::path demo_audio = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	copy_pack_asset_file(demo_art / "badges.png", tmp.dir / "art" / "badges.png");
+	copy_pack_asset_file(demo_art / "badges.json", tmp.dir / "art" / "badges.json");
+	copy_pack_asset_file(demo_audio / "club_bgm.ogg", tmp.dir / "audio" / "club_bgm.ogg");
+	copy_pack_asset_file(demo_audio / "duel_bgm.ogg", tmp.dir / "audio" / "duel_bgm.ogg");
+
+	auto app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+	const std::string pack_dir = labrador::path_to_utf8(tmp.dir);
+
+	world::PackData pack_a = make_minimal_badges_pack("pp_test");
+	pack_a.audio.club_bgm = "club_bgm";
+	pack_a.audio.duel_bgm = "duel_bgm";
+	assets.load(*app, pack_dir, pack_a);
+
+	const game::PackAssets::CachedFrame* frame_a = assets.find_badge("badge_founders");
+	REQUIRE(frame_a != nullptr);
+	const labrador::TextureHandle tex_a = frame_a->texture;
+	const labrador::RenderResources::SpriteSheetHandle sheet_a = frame_a->sheet;
+	const labrador::AudioResources::MusicHandle club_a = assets.club_bgm();
+	const labrador::AudioResources::MusicHandle duel_a = assets.duel_bgm();
+	REQUIRE(club_a.valid());
+	REQUIRE(duel_a.valid());
+
+	// Reload into inactive slot B (dropping duel_bgm).
+	world::PackData pack_b = make_minimal_badges_pack("pp_test");
+	pack_b.audio.club_bgm = "club_bgm";
+	assets.load(*app, pack_dir, pack_b);
+
+	const game::PackAssets::CachedFrame* frame_b = assets.find_badge("badge_founders");
+	REQUIRE(frame_b != nullptr);
+	const labrador::TextureHandle tex_b = frame_b->texture;
+	const labrador::RenderResources::SpriteSheetHandle sheet_b = frame_b->sheet;
+	const labrador::AudioResources::MusicHandle club_b = assets.club_bgm();
+	CHECK(tex_b != tex_a);
+	CHECK(sheet_b != sheet_a);
+	CHECK(club_b != club_a);
+	CHECK_FALSE(assets.duel_bgm().valid());
+
+	CHECK_THROWS_AS((void)app->render_resources()->texture_size(tex_a), std::out_of_range);
+	CHECK_THROWS_AS((void)app->render_resources()->sprite_sheet(sheet_a), std::out_of_range);
+	CHECK_THROWS_AS((void)app->audio_resources()->music(club_a), std::out_of_range);
+	CHECK_THROWS_AS((void)app->audio_resources()->music(duel_a), std::out_of_range);
+	CHECK_NOTHROW((void)app->render_resources()->texture_size(tex_b));
+	CHECK_NOTHROW((void)app->render_resources()->sprite_sheet(sheet_b));
+	CHECK_NOTHROW((void)app->audio_resources()->music(club_b));
+
+	// Third load returns to slot A and releases slot B handles.
+	assets.load(*app, pack_dir, pack_a);
+	const game::PackAssets::CachedFrame* frame_a2 = assets.find_badge("badge_founders");
+	REQUIRE(frame_a2 != nullptr);
+	CHECK(frame_a2->texture == tex_a);
+	CHECK(frame_a2->sheet == sheet_a);
+	CHECK(assets.club_bgm() == club_a);
+	CHECK(assets.duel_bgm() == duel_a);
+	CHECK_NOTHROW((void)app->render_resources()->texture_size(tex_a));
+	CHECK_NOTHROW((void)app->audio_resources()->music(duel_a));
+	CHECK_THROWS_AS((void)app->render_resources()->texture_size(tex_b), std::out_of_range);
+	CHECK_THROWS_AS((void)app->render_resources()->sprite_sheet(sheet_b), std::out_of_range);
+	CHECK_THROWS_AS((void)app->audio_resources()->music(club_b), std::out_of_range);
+}
+
+TEST_CASE("PackAssets rolls back staged resources on mid-load errors and preserves live assets")
+{
+	TempDirGuard tmp("manaclub_pack_assets_rollback");
+	const std::filesystem::path demo_art = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "art";
+	const std::filesystem::path demo_audio = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	const std::filesystem::path good_dir = tmp.dir / "good";
+	copy_pack_asset_file(demo_art / "badges.png", good_dir / "art" / "badges.png");
+	copy_pack_asset_file(demo_art / "badges.json", good_dir / "art" / "badges.json");
+	copy_pack_asset_file(demo_audio / "club_bgm.ogg", good_dir / "audio" / "club_bgm.ogg");
+
+	auto app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+	world::PackData live_pack = make_minimal_badges_pack("rb_live");
+	live_pack.audio.club_bgm = "club_bgm";
+	assets.load(*app, labrador::path_to_utf8(good_dir), live_pack);
+
+	const game::PackAssets::CachedFrame* live_frame = assets.find_badge("badge_founders");
+	REQUIRE(live_frame != nullptr);
+	const labrador::TextureHandle live_tex = live_frame->texture;
+	const labrador::RenderResources::SpriteSheetHandle live_sheet = live_frame->sheet;
+	const labrador::AudioResources::MusicHandle live_club = assets.club_bgm();
+	const labrador::Vector2I live_size = app->render_resources()->texture_size(live_tex);
+
+	auto check_live_intact = [&]()
+	{
+		CHECK(assets.has_badge("badge_founders"));
+		CHECK_FALSE(assets.has_card_art("ok_frame"));
+		CHECK(assets.club_bgm() == live_club);
+		CHECK_FALSE(assets.music_for_stem("aaa_ok").valid());
+		CHECK(app->render_resources()->texture_size(live_tex) == live_size);
+		CHECK_NOTHROW((void)app->render_resources()->sprite_sheet(live_sheet));
+		CHECK_NOTHROW((void)app->audio_resources()->music(live_club));
+	};
+
+	SUBCASE("pre-validation rejects invalid frame dimensions and unknown keys")
+	{
+		const std::filesystem::path bad_json_dir = tmp.dir / "bad_json";
+		copy_pack_asset_file(demo_art / "badges.png", bad_json_dir / "art" / "alpha_ok.png");
+		write_text_file(
+			bad_json_dir / "art" / "alpha_ok.json",
+			make_single_frame_sheet_json("ok_frame", 0, 16));
+		world::PackData bad_pack = make_minimal_badges_pack("rb_bad_json");
+		bad_pack.art_sheets.card_art = "alpha_ok";
+		bad_pack.art_sheets.badges.clear();
+		CHECK_THROWS_AS(
+			assets.load(*app, labrador::path_to_utf8(bad_json_dir), bad_pack),
+			std::runtime_error);
+		check_live_intact();
+
+		write_text_file(
+			bad_json_dir / "art" / "alpha_ok.json",
+			"{ \"sprite_frames\": [], \"animation_strips\": [], \"unexpected\": 1 }");
+		CHECK_THROWS_AS(
+			assets.load(*app, labrador::path_to_utf8(bad_json_dir), bad_pack),
+			std::runtime_error);
+		check_live_intact();
+	}
+
+	SUBCASE("corrupt PNG after staging valid sheet rolls back and allows later valid reload")
+	{
+		const std::filesystem::path bad_png_dir = tmp.dir / "bad_png";
+		copy_pack_asset_file(demo_art / "badges.png", bad_png_dir / "art" / "alpha_ok.png");
+		write_text_file(
+			bad_png_dir / "art" / "alpha_ok.json",
+			make_single_frame_sheet_json("ok_frame", 24, 24));
+		write_text_file(bad_png_dir / "art" / "zeta_bad.png", "not a png");
+		write_text_file(
+			bad_png_dir / "art" / "zeta_bad.json",
+			make_single_frame_sheet_json("bad_frame", 16, 16));
+
+		world::PackData bad_pack;
+		bad_pack.id = "rb_bad_png";
+		bad_pack.art_sheets.card_art = "alpha_ok";
+		bad_pack.art_sheets.badges = "zeta_bad";
+		CHECK_THROWS_AS(
+			assets.load(*app, labrador::path_to_utf8(bad_png_dir), bad_pack),
+			std::runtime_error);
+		check_live_intact();
+
+		// Valid reload into the same inactive parity succeeds cleanly afterward.
+		world::PackData recovery_pack;
+		recovery_pack.id = "rb_recover_png";
+		recovery_pack.art_sheets.card_art = "alpha_ok";
+		rules::CardDef card;
+		card.id = "ok_frame";
+		recovery_pack.cards.push_back(card);
+		REQUIRE_NOTHROW(assets.load(*app, labrador::path_to_utf8(bad_png_dir), recovery_pack));
+		CHECK(assets.has_card_art("ok_frame"));
+		CHECK_FALSE(assets.has_badge("badge_founders"));
+		CHECK_THROWS_AS((void)app->render_resources()->texture_size(live_tex), std::out_of_range);
+	}
+
+	SUBCASE("corrupt OGG after staging valid sheet and music rolls back cleanly")
+	{
+		const std::filesystem::path bad_ogg_dir = tmp.dir / "bad_ogg";
+		copy_pack_asset_file(demo_art / "badges.png", bad_ogg_dir / "art" / "alpha_ok.png");
+		write_text_file(
+			bad_ogg_dir / "art" / "alpha_ok.json",
+			make_single_frame_sheet_json("ok_frame", 24, 24));
+		copy_pack_asset_file(demo_audio / "club_bgm.ogg", bad_ogg_dir / "audio" / "aaa_ok.ogg");
+		write_text_file(bad_ogg_dir / "audio" / "zzz_bad.ogg", "not an ogg stream");
+
+		world::PackData bad_pack;
+		bad_pack.id = "rb_bad_ogg";
+		bad_pack.art_sheets.card_art = "alpha_ok";
+		bad_pack.audio.club_bgm = "aaa_ok";
+		bad_pack.audio.duel_bgm = "zzz_bad";
+		CHECK_THROWS_AS(
+			assets.load(*app, labrador::path_to_utf8(bad_ogg_dir), bad_pack),
+			std::runtime_error);
+		check_live_intact();
+
+		world::PackData recovery_pack;
+		recovery_pack.id = "rb_recover_ogg";
+		recovery_pack.art_sheets.card_art = "alpha_ok";
+		recovery_pack.audio.club_bgm = "aaa_ok";
+		rules::CardDef card;
+		card.id = "ok_frame";
+		recovery_pack.cards.push_back(card);
+		REQUIRE_NOTHROW(assets.load(*app, labrador::path_to_utf8(bad_ogg_dir), recovery_pack));
+		CHECK(assets.has_card_art("ok_frame"));
+		CHECK(assets.music_for_stem("aaa_ok").valid());
+		CHECK_THROWS_AS((void)app->audio_resources()->music(live_club), std::out_of_range);
+	}
+}
+
+TEST_CASE("PackAssets release_all and destructor release all handles idempotently")
+{
+	TempDirGuard tmp("manaclub_pack_assets_release");
+	const std::filesystem::path demo_art = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "art";
+	const std::filesystem::path demo_audio = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	copy_pack_asset_file(demo_art / "badges.png", tmp.dir / "art" / "badges.png");
+	copy_pack_asset_file(demo_art / "badges.json", tmp.dir / "art" / "badges.json");
+	copy_pack_asset_file(demo_audio / "club_bgm.ogg", tmp.dir / "audio" / "club_bgm.ogg");
+	copy_pack_asset_file(demo_audio / "duel_bgm.ogg", tmp.dir / "audio" / "duel_bgm.ogg");
+
+	auto app = make_headless_pack_assets_app();
+	world::PackData pack = make_minimal_badges_pack("rel_test");
+	pack.audio.club_bgm = "club_bgm";
+	pack.audio.duel_bgm = "duel_bgm";
+	const std::string pack_dir = labrador::path_to_utf8(tmp.dir);
+
+	{
+		game::PackAssets assets;
+		assets.load(*app, pack_dir, pack);
+		const game::PackAssets::CachedFrame* frame = assets.find_badge("badge_founders");
+		REQUIRE(frame != nullptr);
+		const labrador::TextureHandle tex = frame->texture;
+		const labrador::RenderResources::SpriteSheetHandle sheet = frame->sheet;
+		const labrador::AudioResources::MusicHandle club = assets.club_bgm();
+		const labrador::AudioResources::MusicHandle duel = assets.duel_bgm();
+
+		assets.release_all();
+		CHECK_FALSE(assets.has_badge("badge_founders"));
+		CHECK(assets.find_badge("badge_founders") == nullptr);
+		CHECK_FALSE(assets.club_bgm().valid());
+		CHECK_FALSE(assets.duel_bgm().valid());
+		CHECK_FALSE(assets.music_for_stem("club_bgm").valid());
+		CHECK_FALSE(assets.is_lazy_music_pending("duel_bgm"));
+		CHECK(assets.club_room_bgm_stem(pack.clubs.front()).empty());
+		CHECK_THROWS_AS((void)app->render_resources()->texture_size(tex), std::out_of_range);
+		CHECK_THROWS_AS((void)app->render_resources()->sprite_sheet(sheet), std::out_of_range);
+		CHECK_THROWS_AS((void)app->audio_resources()->music(club), std::out_of_range);
+		CHECK_THROWS_AS((void)app->audio_resources()->music(duel), std::out_of_range);
+
+		// Calling release_all() repeatedly must remain a safe no-op.
+		CHECK_NOTHROW(assets.release_all());
+	}
+
+	labrador::TextureHandle scoped_tex;
+	labrador::RenderResources::SpriteSheetHandle scoped_sheet;
+	labrador::AudioResources::MusicHandle scoped_club;
+	{
+		game::PackAssets scoped_assets;
+		scoped_assets.load(*app, pack_dir, pack);
+		const game::PackAssets::CachedFrame* frame = scoped_assets.find_badge("badge_founders");
+		REQUIRE(frame != nullptr);
+		scoped_tex = frame->texture;
+		scoped_sheet = frame->sheet;
+		scoped_club = scoped_assets.club_bgm();
+	}
+	CHECK_THROWS_AS((void)app->render_resources()->texture_size(scoped_tex), std::out_of_range);
+	CHECK_THROWS_AS((void)app->render_resources()->sprite_sheet(scoped_sheet), std::out_of_range);
+	CHECK_THROWS_AS((void)app->audio_resources()->music(scoped_club), std::out_of_range);
+}
+
+TEST_CASE("PackAssets device-loss restore replays active textures and ignores released instances")
+{
+	TempDirGuard tmp("manaclub_pack_assets_restore");
+	const std::filesystem::path demo_art = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "art";
+	copy_pack_asset_file(demo_art / "badges.png", tmp.dir / "art" / "badges.png");
+	copy_pack_asset_file(demo_art / "badges.json", tmp.dir / "art" / "badges.json");
+	copy_pack_asset_file(demo_art / "overworld.png", tmp.dir / "art" / "sheet_v2.png");
+	write_text_file(
+		tmp.dir / "art" / "sheet_v2.json",
+		make_single_frame_sheet_json("badge_founders", 16, 16));
+
+	auto app = make_headless_pack_assets_app();
+	const std::string pack_dir = labrador::path_to_utf8(tmp.dir);
+	labrador::TextureHandle tex_v1;
+	labrador::TextureHandle tex_v2;
+	{
+		game::PackAssets assets;
+		world::PackData pack_v1 = make_minimal_badges_pack("restore_v1");
+		assets.load(*app, pack_dir, pack_v1);
+		const game::PackAssets::CachedFrame* frame_v1 = assets.find_badge("badge_founders");
+		REQUIRE(frame_v1 != nullptr);
+		tex_v1 = frame_v1->texture;
+		const labrador::Vector2I size_v1 = app->render_resources()->texture_size(tex_v1);
+
+		app->render_resources()->release_device_resources();
+		CHECK_THROWS_AS((void)app->render_resources()->texture_size(tex_v1), std::out_of_range);
+		REQUIRE_NOTHROW(app->resource_loader()->reload_device_resources());
+		CHECK(app->render_resources()->texture_size(tex_v1) == size_v1);
+
+		world::PackData pack_v2 = make_minimal_badges_pack("restore_v2");
+		pack_v2.art_sheets.badges = "sheet_v2";
+		assets.load(*app, pack_dir, pack_v2);
+		const game::PackAssets::CachedFrame* frame_v2 = assets.find_badge("badge_founders");
+		REQUIRE(frame_v2 != nullptr);
+		tex_v2 = frame_v2->texture;
+		const labrador::Vector2I size_v2 = app->render_resources()->texture_size(tex_v2);
+		CHECK(tex_v2 != tex_v1);
+
+		app->render_resources()->release_device_resources();
+		REQUIRE_NOTHROW(app->resource_loader()->reload_device_resources());
+		CHECK(app->render_resources()->texture_size(tex_v2) == size_v2);
+		CHECK_THROWS_AS((void)app->render_resources()->texture_size(tex_v1), std::out_of_range);
+
+		assets.release_all();
+		app->render_resources()->release_device_resources();
+		REQUIRE_NOTHROW(app->resource_loader()->reload_device_resources());
+		CHECK_THROWS_AS((void)app->render_resources()->texture_size(tex_v2), std::out_of_range);
+	}
+
+	// Reload after PackAssets destruction must remain a safe no-op.
+	REQUIRE_NOTHROW(app->resource_loader()->reload_device_resources());
+}
+
+TEST_CASE("PackAssets rejects invalid slugs and symlinked art/audio paths")
+{
+	TempDirGuard tmp("manaclub_pack_assets_security");
+	const std::filesystem::path pack_root = tmp.dir / "pack";
+	std::error_code ec;
+	std::filesystem::create_directories(pack_root, ec);
+	const std::string pack_dir = labrador::path_to_utf8(pack_root);
+
+	auto app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+
+	// Invalid asset slugs fail loudly before touching disk resources.
+	{
+		world::PackData bad = make_minimal_badges_pack("slug_test");
+		bad.art_sheets.badges = "../escape";
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		bad.audio.club_bgm = "BadSlug";
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		bad.clubs.front().room_bgm = "a/b";
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		bad.clubs.front().duel_bgm = "club..bad";
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		world::RoomLayoutDef room;
+		room.floor_tile_key = "../tile";
+		bad.clubs.front().room = room;
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		world::RoomLayoutDef room_table;
+		room_table.table_tile_key = "UPPER_BAD";
+		bad.clubs.front().room = room_table;
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		world::NpcDef npc;
+		npc.id = "npc_1";
+		npc.duel_bgm = "../npc";
+		bad.clubs.front().npcs.push_back(npc);
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		world::RivalArcDef arc;
+		arc.id = "arc_1";
+		world::RivalStageDef stage;
+		stage.id = "stage_1";
+		stage.duel_bgm = "bad/stage";
+		arc.stages.push_back(stage);
+		bad.rival_arcs.push_back(arc);
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+
+		bad = make_minimal_badges_pack("slug_test");
+		bad.has_tutorial = true;
+		bad.tutorial.tutor_npc.duel_bgm = "bad tutor";
+		CHECK_THROWS_AS(assets.load(*app, pack_dir, bad), std::runtime_error);
+	}
+
+	const std::filesystem::path outside_art = tmp.dir / "outside_art";
+	const std::filesystem::path outside_audio = tmp.dir / "outside_audio";
+	const std::filesystem::path demo_art = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "art";
+	const std::filesystem::path demo_audio = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	copy_pack_asset_file(demo_art / "badges.png", outside_art / "badges.png");
+	copy_pack_asset_file(demo_art / "badges.json", outside_art / "badges.json");
+	copy_pack_asset_file(demo_audio / "club_bgm.ogg", outside_audio / "club_bgm.ogg");
+
+	std::error_code dir_sym_ec;
+	const std::filesystem::path sym_art_root = tmp.dir / "pack_sym_art";
+	std::filesystem::create_directories(sym_art_root, ec);
+	std::filesystem::create_directory_symlink(outside_art, sym_art_root / "art", dir_sym_ec);
+	if (dir_sym_ec)
+	{
+		MESSAGE("[SKIP-ENV] Directory symlink creation unavailable on this host: ", dir_sym_ec.message());
+	}
+	else
+	{
+		const world::PackData pack = make_minimal_badges_pack("sym_art_dir");
+		CHECK_THROWS_AS(
+			assets.load(*app, labrador::path_to_utf8(sym_art_root), pack),
+			std::runtime_error);
+
+		const std::filesystem::path sym_audio_root = tmp.dir / "pack_sym_audio";
+		std::filesystem::create_directories(sym_audio_root, ec);
+		std::error_code audio_dir_sym_ec;
+		std::filesystem::create_directory_symlink(
+			outside_audio, sym_audio_root / "audio", audio_dir_sym_ec);
+		REQUIRE_FALSE(audio_dir_sym_ec);
+		world::PackData audio_pack;
+		audio_pack.id = "sym_audio_dir";
+		audio_pack.audio.club_bgm = "club_bgm";
+		CHECK_THROWS_AS(
+			assets.load(*app, labrador::path_to_utf8(sym_audio_root), audio_pack),
+			std::runtime_error);
+	}
+
+	const std::filesystem::path sym_file_root = tmp.dir / "pack_sym_files";
+	std::filesystem::create_directories(sym_file_root / "art", ec);
+	std::filesystem::create_directories(sym_file_root / "audio", ec);
+	copy_pack_asset_file(demo_art / "badges.json", sym_file_root / "art" / "badges.json");
+	std::error_code file_sym_ec;
+	std::filesystem::create_symlink(
+		outside_art / "badges.png", sym_file_root / "art" / "badges.png", file_sym_ec);
+	if (file_sym_ec)
+	{
+		MESSAGE("[SKIP-ENV] File symlink creation unavailable on this host: ", file_sym_ec.message());
+	}
+	else
+	{
+		std::error_code ogg_sym_ec;
+		std::filesystem::create_symlink(
+			outside_audio / "club_bgm.ogg", sym_file_root / "audio" / "club_bgm.ogg", ogg_sym_ec);
+		REQUIRE_FALSE(ogg_sym_ec);
+
+		world::PackData pack = make_minimal_badges_pack("sym_files");
+		pack.audio.club_bgm = "club_bgm";
+		REQUIRE_NOTHROW(assets.load(*app, labrador::path_to_utf8(sym_file_root), pack));
+		CHECK_FALSE(assets.has_badge("badge_founders"));
+		CHECK_FALSE(assets.club_bgm().valid());
+	}
+}
+
+TEST_CASE("PackAssets resolves club, NPC, rival-stage, and tutorial BGM overrides and stripped stems")
+{
+	TempDirGuard tmp("manaclub_pack_assets_bgm");
+	const std::filesystem::path demo_audio = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	const std::filesystem::path audio_dir = tmp.dir / "audio";
+	for (const char* name : {
+		"club_bgm", "duel_bgm", "boss_bgm", "cup_bgm", "puzzle_bgm", "victory_bgm"
+	})
+	{
+		copy_pack_asset_file(demo_audio / (std::string(name) + ".ogg"), audio_dir / (std::string(name) + ".ogg"));
+	}
+	copy_pack_asset_file(demo_audio / "club_bgm.ogg", audio_dir / "club_room_alt.ogg");
+	copy_pack_asset_file(demo_audio / "duel_bgm.ogg", audio_dir / "club_duel_alt.ogg");
+	copy_pack_asset_file(demo_audio / "boss_bgm.ogg", audio_dir / "npc_duel_alt.ogg");
+	copy_pack_asset_file(demo_audio / "cup_bgm.ogg", audio_dir / "rival_duel_alt.ogg");
+	copy_pack_asset_file(demo_audio / "puzzle_bgm.ogg", audio_dir / "tutor_duel_alt.ogg");
+
+	world::PackData pack;
+	pack.id = "bgm_overrides";
+	pack.audio.club_bgm = "club_bgm";
+	pack.audio.duel_bgm = "duel_bgm";
+	pack.audio.boss_bgm = "boss_bgm";
+	pack.audio.cup_bgm = "cup_bgm";
+	pack.audio.puzzle_bgm = "puzzle_bgm";
+	pack.audio.victory_bgm = "victory_bgm";
+
+	world::ClubDef club_default;
+	club_default.id = "c_default";
+	world::NpcDef npc_plain;
+	npc_plain.id = "n_plain";
+	club_default.npcs.push_back(npc_plain);
+	pack.clubs.push_back(club_default);
+
+	world::ClubDef club_custom;
+	club_custom.id = "c_custom";
+	club_custom.room_bgm = "club_room_alt";
+	club_custom.duel_bgm = "club_duel_alt";
+	world::NpcDef npc_custom;
+	npc_custom.id = "n_custom";
+	npc_custom.duel_bgm = "npc_duel_alt";
+	world::NpcDef npc_missing;
+	npc_missing.id = "n_missing";
+	npc_missing.duel_bgm = "missing_npc_bgm";
+	club_custom.npcs.push_back(npc_custom);
+	club_custom.npcs.push_back(npc_missing);
+	pack.clubs.push_back(club_custom);
+
+	world::ClubDef club_missing;
+	club_missing.id = "c_missing";
+	club_missing.room_bgm = "missing_room_bgm";
+	club_missing.duel_bgm = "boss_bgm"; // stripped BGM stem reused as club duel override
+	world::NpcDef npc_stripped;
+	npc_stripped.id = "n_stripped";
+	npc_stripped.duel_bgm = "cup_bgm"; // stripped BGM stem reused as NPC duel override
+	club_missing.npcs.push_back(npc_stripped);
+	pack.clubs.push_back(club_missing);
+
+	world::RivalArcDef arc;
+	arc.id = "arc_1";
+	world::RivalStageDef stage_custom;
+	stage_custom.id = "s_custom";
+	stage_custom.duel_bgm = "rival_duel_alt";
+	world::RivalStageDef stage_stripped;
+	stage_stripped.id = "s_stripped";
+	stage_stripped.duel_bgm = "puzzle_bgm"; // stripped BGM stem reused as rival override
+	world::RivalStageDef stage_missing;
+	stage_missing.id = "s_missing";
+	stage_missing.duel_bgm = "missing_rival_bgm";
+	arc.stages.push_back(stage_custom);
+	arc.stages.push_back(stage_stripped);
+	arc.stages.push_back(stage_missing);
+	pack.rival_arcs.push_back(arc);
+
+	pack.has_tutorial = true;
+	pack.tutorial.tutor_npc.duel_bgm = "tutor_duel_alt";
+
+	auto app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+	assets.load(*app, labrador::path_to_utf8(tmp.dir), pack);
+
+	const world::ClubDef& c_default = pack.clubs[0];
+	const world::ClubDef& c_custom = pack.clubs[1];
+	const world::ClubDef& c_missing = pack.clubs[2];
+
+	CHECK(assets.club_room_bgm(c_default) == assets.club_bgm());
+	CHECK(assets.club_room_bgm_stem(c_default).empty());
+	CHECK_FALSE(assets.club_duel_bgm(c_default).valid());
+	CHECK(assets.club_duel_bgm_stem(c_default).empty());
+	CHECK_FALSE(assets.npc_duel_bgm(c_default, c_default.npcs[0]).valid());
+	CHECK(assets.npc_duel_bgm_stem(c_default, c_default.npcs[0]).empty());
+
+	CHECK(assets.club_room_bgm(c_custom) == assets.music_for_stem("club_room_alt"));
+	CHECK(assets.club_room_bgm_stem(c_custom) == "club_room_alt");
+	CHECK(assets.club_duel_bgm(c_custom) == assets.music_for_stem("club_duel_alt"));
+	CHECK(assets.club_duel_bgm_stem(c_custom) == "club_duel_alt");
+	CHECK(assets.npc_duel_bgm(c_custom, c_custom.npcs[0]) == assets.music_for_stem("npc_duel_alt"));
+	CHECK(assets.npc_duel_bgm_stem(c_custom, c_custom.npcs[0]) == "npc_duel_alt");
+	CHECK(assets.npc_duel_bgm(c_custom, c_custom.npcs[1]) == assets.music_for_stem("club_duel_alt"));
+	CHECK(assets.npc_duel_bgm_stem(c_custom, c_custom.npcs[1]) == "club_duel_alt");
+
+	// Missing club room override falls back to pack club_bgm; stripped stems resolve cleanly.
+	CHECK(assets.club_room_bgm(c_missing) == assets.club_bgm());
+	CHECK(assets.club_room_bgm_stem(c_missing).empty());
+	CHECK(assets.club_duel_bgm(c_missing) == assets.boss_bgm());
+	CHECK(assets.club_duel_bgm_stem(c_missing) == "boss_bgm");
+	CHECK(assets.npc_duel_bgm(c_missing, c_missing.npcs[0]) == assets.cup_bgm());
+	CHECK(assets.npc_duel_bgm_stem(c_missing, c_missing.npcs[0]) == "cup_bgm");
+
+	CHECK(assets.rival_stage_duel_bgm(pack.rival_arcs[0].stages[0]) == assets.music_for_stem("rival_duel_alt"));
+	CHECK(assets.rival_stage_duel_bgm_stem(pack.rival_arcs[0].stages[0]) == "rival_duel_alt");
+	CHECK(assets.rival_stage_duel_bgm(pack.rival_arcs[0].stages[1]) == assets.puzzle_bgm());
+	CHECK(assets.rival_stage_duel_bgm_stem(pack.rival_arcs[0].stages[1]) == "puzzle_bgm");
+	CHECK_FALSE(assets.rival_stage_duel_bgm(pack.rival_arcs[0].stages[2]).valid());
+	CHECK(assets.rival_stage_duel_bgm_stem(pack.rival_arcs[0].stages[2]).empty());
+
+	CHECK(assets.music_for_stem("tutor_duel_alt").valid());
+	CHECK(assets.stem_for_music(assets.music_for_stem("tutor_duel_alt")) == "tutor_duel_alt");
+}
+#endif

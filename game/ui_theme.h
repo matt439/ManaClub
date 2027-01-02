@@ -245,8 +245,30 @@ namespace manaclub::game
 		float wheel_delta = 0.0f;
 		labrador::Vector2F pos = labrador::Vector2F::zero;
 		labrador::Vector2F press_pos = labrador::Vector2F::zero;
+		// Cumulative displacement from press_pos while dragging (or on drag release).
 		labrador::Vector2F drag_delta = labrador::Vector2F::zero;
+		// Per-frame displacement from the previous pointer position while held or released.
+		labrador::Vector2F drag_step = labrador::Vector2F::zero;
 	};
+
+	// Treats drag releases as taps when motor-accessibility tap_only_mode is enabled.
+	inline bool effective_tap_released(
+		const PointerSnapshot& ptr,
+		bool tap_only_mode) noexcept
+	{
+		return ptr.tap_released || (tap_only_mode && ptr.drag_released);
+	}
+
+	// Returns press_pos when tap_only_mode promotes a drifted drag release into a tap,
+	// and pos otherwise.
+	inline labrador::Vector2F effective_tap_pos(
+		const PointerSnapshot& ptr,
+		bool tap_only_mode) noexcept
+	{
+		return (!ptr.tap_released && tap_only_mode && ptr.drag_released)
+			? ptr.press_pos
+			: ptr.pos;
+	}
 
 	class PointerTracker
 	{

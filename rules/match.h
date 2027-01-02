@@ -293,6 +293,9 @@ namespace manaclub::rules
 		int chosen_mode = -1;
 		bool from_flashback = false;
 		int saga_chapter = 0;
+		KeywordFlags source_keywords{};
+		bool is_emblem_source = false;
+		std::string source_label{};
 	};
 
 	struct PendingScry
@@ -307,6 +310,11 @@ namespace manaclub::rules
 		std::string after_target_card_id;
 		std::string source_card_id{};
 		bool is_spell = false;
+		KeywordFlags source_keywords{};
+		bool defer_spell_move = false;
+		std::string deferred_spell_card_id{};
+		int deferred_spell_controller = 0;
+		bool deferred_spell_from_flashback = false;
 	};
 
 	struct PendingDiscard
@@ -321,6 +329,11 @@ namespace manaclub::rules
 		std::string after_target_card_id{};
 		std::string source_card_id{};
 		bool is_spell = false;
+		KeywordFlags source_keywords{};
+		bool defer_spell_move = false;
+		std::string deferred_spell_card_id{};
+		int deferred_spell_controller = 0;
+		bool deferred_spell_from_flashback = false;
 	};
 
 	struct PendingSacrifice
@@ -335,6 +348,11 @@ namespace manaclub::rules
 		std::string after_target_card_id{};
 		std::string source_card_id{};
 		bool is_spell = false;
+		KeywordFlags source_keywords{};
+		bool defer_spell_move = false;
+		std::string deferred_spell_card_id{};
+		int deferred_spell_controller = 0;
+		bool deferred_spell_from_flashback = false;
 	};
 
 	struct PendingLandFetch
@@ -349,6 +367,11 @@ namespace manaclub::rules
 		std::string after_target_card_id{};
 		std::string source_card_id{};
 		bool is_spell = false;
+		KeywordFlags source_keywords{};
+		bool defer_spell_move = false;
+		std::string deferred_spell_card_id{};
+		int deferred_spell_controller = 0;
+		bool deferred_spell_from_flashback = false;
 	};
 
 	struct PendingTrigger
@@ -360,11 +383,18 @@ namespace manaclub::rules
 		SpellEffect effect;
 		int saga_chapter = 0;
 		std::vector<SpellEffect> extra_effects;
+		KeywordFlags source_keywords{};
+		bool is_emblem_source = false;
+		std::string source_label{};
 	};
 
 	inline constexpr int max_triggers_per_turn = 64;
 	inline constexpr int max_tokens_per_effect = 20;
+	// Soft cap enforced when spawning tokens (non-token permanents may still
+	// enter open slots). Resume/invariant validation should use
+	// max_total_battlefield_permanents (matching k_max_battlefield_parse_items).
 	inline constexpr int max_battlefield_permanents = 128;
+	inline constexpr int max_total_battlefield_permanents = 1024;
 	inline constexpr int default_max_creature_slots = 4;
 	inline constexpr int default_max_support_slots = 4;
 
@@ -542,6 +572,13 @@ namespace manaclub::rules
 		AutoPassMode auto_pass_mode = AutoPassMode::smart_auto;
 	};
 
+	// Active PendingChoice invariants:
+	// - PendingScry: !cards.empty()
+	// - PendingDiscard: remaining > 0 and player's hand is non-empty
+	// - PendingSacrifice: remaining > 0 and player controls at least one creature
+	// - PendingLandFetch: !available_colors.empty()
+	// - PendingTriggerTarget: trigger_index == 0, !pending_triggers.empty(),
+	//   pending_triggers[0].controller == player, and pending_triggers[0] requires a target.
 	struct PendingTriggerTarget
 	{
 		int player = 0;
@@ -1008,6 +1045,8 @@ namespace manaclub::rules
 	bool needs_trigger_target(const MatchState& state) noexcept;
 	bool needs_scry_choice(const MatchState& state) noexcept;
 	bool needs_forced_discard(const MatchState& state) noexcept;
+	// Catalog-less fallback checks whether the player controls any permanent;
+	// callers with a CardCatalog must prefer the 2-arg creature-only overload.
 	bool needs_forced_sacrifice(const MatchState& state) noexcept;
 	bool needs_forced_sacrifice(
 		const MatchState& state,
@@ -1128,6 +1167,7 @@ namespace manaclub::rules
 		Target target);
 
 	// London Mulligan
+	bool can_mulligan(const MatchState& state, int player) noexcept;
 	bool mulligan_hand(MatchState& state, int player);
 	bool keep_hand(MatchState& state, int player);
 	bool put_hand_card_on_bottom(MatchState& state, int player, std::size_t hand_index);
@@ -1162,6 +1202,7 @@ namespace manaclub::rules
 	struct OpenManaProducer
 	{
 		int permanent_id = 0;
+		// Representative ability index retained for backwards compatibility.
 		std::size_t ability_index = 0;
 		bool is_land = false;
 		bool is_ability = false;
@@ -1169,6 +1210,10 @@ namespace manaclub::rules
 		int amount = 0;
 		int colorless_amount = 0;
 		ManaColorList colors{};
+		// Per-color and colorless ability indices when mutually-exclusive mana
+		// abilities on a single permanent are merged into one producer entry.
+		std::array<std::optional<std::size_t>, mana_color_count> color_ability_indices{};
+		std::optional<std::size_t> colorless_ability_index{};
 	};
 
 	struct OpenManaSummary
@@ -1197,6 +1242,12 @@ namespace manaclub::rules
 		const CardCatalog& catalog,
 		int player,
 		const ManaCost& cost) noexcept;
+	ManaShortfall compute_cast_mana_shortfall(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t zone_index,
+		bool is_flashback = false) noexcept;
 	std::optional<std::vector<int>> plan_auto_tap(
 		const MatchState& state,
 		const CardCatalog& catalog,

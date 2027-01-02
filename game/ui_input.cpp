@@ -264,12 +264,11 @@ namespace manaclub::game
 
 	void UiInput::reset() noexcept
 	{
-		this->prev_held_.fill(false);
-		this->dir_repeat_timer_.fill(0.0f);
-		this->stick_dominant_axis_.fill(stick_axis_none);
-		this->enter_used_as_start_ = false;
-		this->visual_mode_ = InputVisualMode::pointer;
-		this->last_active_gamepad_slot_ = -1;
+		// Preserve held-edge tracking, stick hysteresis, Enter/Ctrl latch,
+		// visual mode, and last active gamepad slot across mid-session resets
+		// (e.g. SessionModel::switch_pack()) so held buttons cannot emit phantom
+		// rising edges or drop the focus ring; delay held directional repeats.
+		this->dir_repeat_timer_.fill(ui_input_repeat_initial_delay);
 	}
 
 	UiInputSnapshot UiInput::update(

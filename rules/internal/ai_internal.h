@@ -164,7 +164,9 @@ namespace manaclub::rules::internal
 		int& out_score,
 		const CardDef* source_card = nullptr,
 		AiDifficulty difficulty = AiDifficulty::veteran,
-		const ActivatedAbilityDef* source_ability = nullptr);
+		const ActivatedAbilityDef* source_ability = nullptr,
+		int source_permanent_id = 0,
+		std::optional<std::size_t> excluded_graveyard_index = std::nullopt);
 	Target choose_best_trigger_target(
 		const MatchState& state,
 		const CardCatalog& catalog,

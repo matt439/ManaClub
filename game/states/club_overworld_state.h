@@ -83,6 +83,7 @@ namespace manaclub::game
 		void refresh_deck_validation_cache();
 		bool is_overlay_open() const noexcept;
 		void clear_pending_movement_and_settle() noexcept;
+		void suppress_active_pointer() noexcept;
 		void request_current_room_bgm();
 		void sync_secret_unlocks(bool notify);
 		void cycle_club(int delta, std::optional<GridPos> spawn_override = std::nullopt,
@@ -94,7 +95,7 @@ namespace manaclub::game
 		void close_fast_travel_map();
 		void change_map_page(int delta);
 		void try_start_step(FacingDir dir);
-		void finish_step();
+		bool finish_step();
 		void handle_door_arrival(GridPos door_pos);
 		void handle_room_tap(const labrador::Vector2F& pos);
 		void activate_station(RoomStationKind kind);
@@ -161,6 +162,8 @@ namespace manaclub::game
 		labrador::Camera camera_ = labrador::Camera::default_camera;
 		float view_height_ = logical_height;
 		PointerTracker pointer_;
+		bool pointer_contact_active_ = false;
+		bool suppress_pointer_until_release_ = false;
 
 		std::size_t club_index_ = 0;
 		bool hub_mode_ = true;

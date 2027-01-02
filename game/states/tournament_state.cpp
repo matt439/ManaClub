@@ -436,33 +436,7 @@ namespace manaclub::game
 		this->owns_resume_checkpoint_ = this->has_active_cup_;
 		this->last_reload_generation_ = this->session_->reload_generation();
 
-		const bool challenge =
-			this->bracket_.format == world::TournamentFormat::daily_cup ||
-			this->bracket_.format == world::TournamentFormat::weekly_cup;
-		if (!challenge)
-		{
-			rules::ModifierFlags merged = this->bracket_.locked_modifiers;
-			if (!cup_modifiers.empty())
-			{
-				rules::ModifierFlags candidate = merged;
-				candidate.bits |= cup_modifiers.bits;
-				if (!world::modifiers_conflict(candidate))
-				{
-					merged = candidate;
-				}
-			}
-			if (cup_modifier != rules::DuelModifier::none)
-			{
-				rules::ModifierFlags candidate = merged;
-				candidate.add(cup_modifier);
-				if (!world::modifiers_conflict(candidate))
-				{
-					merged = candidate;
-				}
-			}
-			this->bracket_.locked_modifiers = merged;
-			this->custom_modifiers_ = merged;
-		}
+		this->apply_resumed_modifiers(cup_modifier, cup_modifiers);
 		this->swiss_round_view_ = std::clamp(
 			this->bracket_.current_round,
 			0,
@@ -480,9 +454,10 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->refresh_view();
 		this->session_->audio.request_bgm(BgmTrack::cup);
-		if (this->resumed_init_ && this->has_active_cup_)
+		const bool was_resumed_ctor = this->resumed_init_;
+		this->resumed_init_ = false;
+		if (was_resumed_ctor && this->has_active_cup_)
 		{
-			this->resumed_init_ = false;
 			if (this->bracket_.finished)
 			{
 				this->clear_tournament_resume();
@@ -492,9 +467,12 @@ namespace manaclub::game
 				this->show_toast("Cup resumed", 1.8f);
 			}
 		}
+		else if (!was_resumed_ctor && this->try_restore_tournament_resume())
+		{
+			this->show_toast("Cup resumed", 1.8f);
+		}
 		else
 		{
-			this->resumed_init_ = false;
 			this->start_cup_for_format(this->selected_format_);
 		}
 		this->announce(
@@ -547,6 +525,82 @@ namespace manaclub::game
 				std::max(0, this->bracket_.total_rounds - 1));
 		}
 		this->clamp_focus();
+	}
+
+	void TournamentState::apply_resumed_modifiers(
+		rules::DuelModifier cup_modifier,
+		rules::ModifierFlags cup_modifiers)
+	{
+		if (this->is_challenge_cup())
+		{
+			return;
+		}
+		rules::ModifierFlags merged = this->bracket_.locked_modifiers;
+		if (!cup_modifiers.empty())
+		{
+			rules::ModifierFlags candidate = merged;
+			candidate.bits |= cup_modifiers.bits;
+			if (!world::modifiers_conflict(candidate))
+			{
+				merged = candidate;
+			}
+		}
+		if (cup_modifier != rules::DuelModifier::none)
+		{
+			rules::ModifierFlags candidate = merged;
+			candidate.add(cup_modifier);
+			if (!world::modifiers_conflict(candidate))
+			{
+				merged = candidate;
+			}
+		}
+		this->bracket_.locked_modifiers = merged;
+		this->custom_modifiers_ = merged;
+	}
+
+	bool TournamentState::try_restore_tournament_resume()
+	{
+		if (this->session_ == nullptr || !this->session_->enable_saves)
+		{
+			return false;
+		}
+		try
+		{
+			if (!resume_snapshot_exists(this->session_->pack.id))
+			{
+				return false;
+			}
+			std::optional<ResumeSnapshot> snap = this->session_->model.load_resume();
+			if (!snap.has_value() ||
+				!snap->tournament.has_value() ||
+				snap->tournament->finished ||
+				snap->duel_context.has_value() ||
+				snap->limited_run.has_value())
+			{
+				return false;
+			}
+			if (snap->tournament->rounds.empty() &&
+				snap->tournament->bracket_matches.empty())
+			{
+				return false;
+			}
+			this->bracket_ = std::move(*snap->tournament);
+			this->selected_format_ = this->bracket_.format;
+			this->use_loaner_deck_ = !this->bracket_.loaner_deck_id.empty();
+			this->has_active_cup_ = true;
+			this->owns_resume_checkpoint_ = true;
+			this->apply_resumed_modifiers(snap->cup_modifier, snap->cup_modifiers);
+			this->swiss_round_view_ = std::clamp(
+				this->bracket_.current_round,
+				0,
+				std::max(0, this->bracket_.total_rounds - 1));
+			this->clamp_focus();
+			return true;
+		}
+		catch (const std::exception&)
+		{
+			return false;
+		}
 	}
 
 	void TournamentState::save_tournament_resume()
@@ -920,11 +974,13 @@ namespace manaclub::game
 			return check;
 		}
 		const auto& save = this->session_->save;
+		const world::CustomDeck* active_custom = nullptr;
 		if (save.active_deck_slot >= 0 &&
 			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
 		{
+			active_custom = &save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)];
 			const auto custom_check = world::validate_custom_deck(
-				save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)],
+				*active_custom,
 				save,
 				this->session_->pack);
 			if (!custom_check.valid)
@@ -938,10 +994,17 @@ namespace manaclub::game
 		const rules::ModifierFlags mods = this->active_cup_modifiers();
 		if (!mods.empty())
 		{
-			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
-				this->active_player_deck_entries(),
-				this->session_->pack,
-				mods);
+			const world::ModifierLegalityResult mod_check = active_custom != nullptr
+				? world::validate_deck_for_modifiers(
+					active_custom->entries,
+					active_custom->sideboard,
+					this->session_->pack,
+					mods)
+				: world::validate_deck_for_modifiers(
+					this->active_player_deck_entries(),
+					{},
+					this->session_->pack,
+					mods);
 			if (!mod_check.legal)
 			{
 				check.legal = false;
@@ -1665,6 +1728,7 @@ namespace manaclub::game
 			this->session_->pack.max_creature_slots,
 			this->session_->pack.max_support_slots,
 			active_mods);
+		match.config.modifier = compat_mod;
 
 		ResumeSnapshot snap;
 		snap.schema_version = current_resume_schema_version;
@@ -1839,6 +1903,9 @@ namespace manaclub::game
 			this->camera_,
 			this->viewport_);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
+		const bool tap_only_mode = this->session_->save.tap_only_mode;
+		const bool tap_rel = effective_tap_released(ptr, tap_only_mode);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only_mode);
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 		const float eh = std::max(0.0f, this->view_height_ - logical_height);
 		const float mid_eh = std::floor(eh * 0.5f);
@@ -1879,9 +1946,9 @@ namespace manaclub::game
 				}
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
-				if (contains(offset_rect_y(confirm_switch_btn_base, mid_eh), ptr.pos))
+				if (contains(offset_rect_y(confirm_switch_btn_base, mid_eh), tap_pos))
 				{
 					const world::TournamentFormat target = this->pending_format_;
 					this->clear_tournament_resume();
@@ -1889,8 +1956,8 @@ namespace manaclub::game
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->announce(std::string(format_tab_label(target)) + " selected.", false);
 				}
-				else if (contains(offset_rect_y(confirm_cancel_btn_base, mid_eh), ptr.pos) ||
-					!contains(offset_rect_y(confirm_modal_base, mid_eh), ptr.pos))
+				else if (contains(offset_rect_y(confirm_cancel_btn_base, mid_eh), tap_pos) ||
+					!contains(offset_rect_y(confirm_modal_base, mid_eh), tap_pos))
 				{
 					this->confirm_switch_open_ = false;
 					this->session_->audio.play_sfx(SfxId::ui_back);
@@ -1945,18 +2012,18 @@ namespace manaclub::game
 				else this->close_scout_modal();
 				return;
 			}
-			if (ptr.tap_released)
+			if (tap_rel)
 			{
-				if (contains(offset_rect_y(scout_prev_btn_base, mid_eh), ptr.pos))
+				if (contains(offset_rect_y(scout_prev_btn_base, mid_eh), tap_pos))
 				{
 					this->cycle_scout_entrant(-1);
 				}
-				else if (contains(offset_rect_y(scout_next_btn_base, mid_eh), ptr.pos))
+				else if (contains(offset_rect_y(scout_next_btn_base, mid_eh), tap_pos))
 				{
 					this->cycle_scout_entrant(1);
 				}
-				else if (contains(offset_rect_y(scout_close_btn_base, mid_eh), ptr.pos) ||
-					!contains(offset_rect_y(scout_modal_base, mid_eh), ptr.pos))
+				else if (contains(offset_rect_y(scout_close_btn_base, mid_eh), tap_pos) ||
+					!contains(offset_rect_y(scout_modal_base, mid_eh), tap_pos))
 				{
 					this->close_scout_modal();
 				}
@@ -2061,7 +2128,7 @@ namespace manaclub::game
 			return;
 		}
 
-		if (!ptr.tap_released)
+		if (!tap_rel)
 		{
 			return;
 		}
@@ -2069,7 +2136,7 @@ namespace manaclub::game
 		// Format selector tabs.
 		for (std::size_t i = 0; i < format_tab_order.size(); ++i)
 		{
-			if (contains(format_tab_rect(i), ptr.pos))
+			if (contains(format_tab_rect(i), tap_pos))
 			{
 				this->focus_zone_ = FocusZone::format_tabs;
 				this->focus_index_ = i;
@@ -2081,13 +2148,13 @@ namespace manaclub::game
 		// Modifier chips OR Challenge Cup info/loaner strip.
 		if (this->is_challenge_cup())
 		{
-			if (contains(challenge_loaner_btn, ptr.pos) ||
-				contains(challenge_deck_label_rect, ptr.pos))
+			if (contains(challenge_loaner_btn, tap_pos) ||
+				contains(challenge_deck_label_rect, tap_pos))
 			{
 				this->toggle_loaner_deck();
 				return;
 			}
-			if (contains(challenge_locked_rect, ptr.pos))
+			if (contains(challenge_locked_rect, tap_pos))
 			{
 				this->show_toast(
 					world::format_modifiers_label(this->active_cup_modifiers()), 2.4f);
@@ -2100,7 +2167,7 @@ namespace manaclub::game
 			const auto& flags = world::all_modifier_flags();
 			for (std::size_t i = 0; i < flags.size(); ++i)
 			{
-				if (contains(modifier_chip_rect(i), ptr.pos))
+				if (contains(modifier_chip_rect(i), tap_pos))
 				{
 					this->focus_zone_ = FocusZone::modifiers;
 					this->focus_index_ = i;
@@ -2113,7 +2180,7 @@ namespace manaclub::game
 		// Swiss sub-tabs and round selector.
 		if (this->bracket_.format == world::TournamentFormat::swiss_4)
 		{
-			if (contains(swiss_tab_standings, ptr.pos))
+			if (contains(swiss_tab_standings, tap_pos))
 			{
 				this->swiss_sub_tab_ = SwissSubTab::standings;
 				this->focus_zone_ = FocusZone::content_sub;
@@ -2121,7 +2188,7 @@ namespace manaclub::game
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				return;
 			}
-			if (contains(swiss_tab_pairings, ptr.pos))
+			if (contains(swiss_tab_pairings, tap_pos))
 			{
 				this->swiss_sub_tab_ = SwissSubTab::pairings;
 				this->focus_zone_ = FocusZone::content_sub;
@@ -2132,14 +2199,14 @@ namespace manaclub::game
 			if (this->swiss_sub_tab_ == SwissSubTab::pairings)
 			{
 				const int total = std::max(1, this->bracket_.total_rounds);
-				if (contains(swiss_round_prev_btn, ptr.pos))
+				if (contains(swiss_round_prev_btn, tap_pos))
 				{
 					this->swiss_round_view_ = (this->swiss_round_view_ - 1 + total) % total;
 					this->clamp_focus();
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					return;
 				}
-				if (contains(swiss_round_next_btn, ptr.pos))
+				if (contains(swiss_round_next_btn, tap_pos))
 				{
 					this->swiss_round_view_ = (this->swiss_round_view_ + 1) % total;
 					this->clamp_focus();
@@ -2153,7 +2220,7 @@ namespace manaclub::game
 		const std::vector<EntrantSlotHit> hits = this->collect_entrant_hits(eh);
 		for (std::size_t i = 0; i < hits.size(); ++i)
 		{
-			if (contains(hits[i].rect, ptr.pos))
+			if (contains(hits[i].rect, tap_pos))
 			{
 				this->focus_zone_ = FocusZone::entrants;
 				this->focus_index_ = i;
@@ -2171,7 +2238,7 @@ namespace manaclub::game
 
 		// Legality banner tap reveals full error text.
 		if (!this->bracket_.finished &&
-			contains(offset_rect_y(legality_banner_base, eh), ptr.pos))
+			contains(offset_rect_y(legality_banner_base, eh), tap_pos))
 		{
 			const DeckLegalityCheck check = this->check_player_deck_legality();
 			if (!check.legal)
@@ -2184,7 +2251,7 @@ namespace manaclub::game
 
 		// Finished banner (Prize pack / New Cup).
 		if (this->bracket_.finished &&
-			contains(offset_rect_y(new_cup_btn_base, eh), ptr.pos))
+			contains(offset_rect_y(new_cup_btn_base, eh), tap_pos))
 		{
 			if (!this->session_->save.pending_bonus_boosters.empty())
 			{
@@ -2199,19 +2266,19 @@ namespace manaclub::game
 		}
 
 		// Bottom action bar.
-		if (contains(offset_rect_y(back_btn_base, eh), ptr.pos))
+		if (contains(offset_rect_y(back_btn_base, eh), tap_pos))
 		{
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
 		}
-		if (contains(offset_rect_y(scout_btn_base, eh), ptr.pos))
+		if (contains(offset_rect_y(scout_btn_base, eh), tap_pos))
 		{
 			this->open_scout_for_next_opponent();
 			return;
 		}
-		if (contains(offset_rect_y(action_btn_base, eh), ptr.pos))
+		if (contains(offset_rect_y(action_btn_base, eh), tap_pos))
 		{
 			if (this->bracket_.finished)
 			{

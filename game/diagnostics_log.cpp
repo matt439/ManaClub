@@ -4,6 +4,7 @@
 #include "engine/core/diagnostic.h"
 #include "engine/core/file_path.h"
 #include "game/json_codec.h"
+#include "game/platform_transfer.h"
 
 #include <algorithm>
 #include <array>
@@ -416,13 +417,18 @@ namespace manaclub::game
 			const std::size_t copy_len = utf8_safe_prefix_len(redacted, max_bytes);
 
 			std::string out;
-			out.reserve(copy_len + (truncated ? 3u : 0u));
+			out.reserve(std::min<std::size_t>(copy_len + (truncated ? 3u : 0u), max_bytes));
+			const std::size_t ellipsis_budget = (max_bytes >= 3u) ? (max_bytes - 3u) : 0u;
+			std::size_t truncated_cut_len = 0u;
+			std::string chunk;
+			chunk.reserve(6u);
 			for (std::size_t i = 0u; i < copy_len; ++i)
 			{
+				chunk.clear();
 				const unsigned char byte = static_cast<unsigned char>(redacted[i]);
 				if (byte == 0x00u)
 				{
-					out.push_back(' ');
+					chunk.push_back(' ');
 				}
 				else if (byte == '\r')
 				{
@@ -430,19 +436,19 @@ namespace manaclub::game
 					{
 						continue;
 					}
-					out.append("\\r");
+					chunk.append("\\r");
 				}
 				else if (byte == '\n')
 				{
-					out.append("\\n");
+					chunk.append("\\n");
 				}
 				else if (byte == '\t')
 				{
-					out.append("\\t");
+					chunk.append("\\t");
 				}
 				else if (byte < 0x20u || byte == 0x7Fu)
 				{
-					append_hex_escape(out, "\\x", byte);
+					append_hex_escape(chunk, "\\x", byte);
 				}
 				else if (byte == 0xC2u && (i + 1u) < copy_len)
 				{
@@ -450,19 +456,40 @@ namespace manaclub::game
 						static_cast<unsigned char>(redacted[i + 1u]);
 					if (next >= 0x80u && next <= 0x9Fu)
 					{
-						append_hex_escape(out, "\\u00", next);
+						append_hex_escape(chunk, "\\u00", next);
 						++i;
-						continue;
 					}
-					out.push_back(static_cast<char>(byte));
+					else
+					{
+						chunk.push_back(static_cast<char>(byte));
+					}
 				}
 				else
 				{
-					out.push_back(static_cast<char>(byte));
+					chunk.push_back(static_cast<char>(byte));
+				}
+
+				if (chunk.size() > max_bytes || out.size() > (max_bytes - chunk.size()))
+				{
+					truncated = true;
+					break;
+				}
+				out.append(chunk);
+				if (out.size() <= ellipsis_budget)
+				{
+					truncated_cut_len = out.size();
 				}
 			}
 			if (truncated)
 			{
+				if (max_bytes < 3u)
+				{
+					return std::string(max_bytes, '.');
+				}
+				if (out.size() > ellipsis_budget)
+				{
+					out.resize(utf8_safe_prefix_len(out, truncated_cut_len));
+				}
 				out.append("...");
 			}
 			return out;
@@ -799,6 +826,19 @@ namespace manaclub::game
 				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 		}
 #else
+		void clear_nonblock_fd(int fd) noexcept
+		{
+#ifdef O_NONBLOCK
+			const int flags = ::fcntl(fd, F_GETFL);
+			if (flags >= 0 && (flags & O_NONBLOCK) != 0)
+			{
+				static_cast<void>(::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK));
+			}
+#else
+			static_cast<void>(fd);
+#endif
+		}
+
 		bool verify_regular_fd_posix(int fd, std::uint64_t& out_size) noexcept
 		{
 			if (fd < 0)
@@ -1355,10 +1395,14 @@ namespace manaclub::game
 							::close(opened_dir_fd);
 							return;
 						}
+						int existing_open_flags = O_WRONLY | O_NOFOLLOW | O_CLOEXEC;
+#ifdef O_NONBLOCK
+						existing_open_flags |= O_NONBLOCK;
+#endif
 						const int existing_fd = ::openat(
 							opened_dir_fd,
 							log_filename_cstr,
-							O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+							existing_open_flags);
 						std::uint64_t cur_size = 0u;
 						if (!verify_regular_fd_posix(existing_fd, cur_size))
 						{
@@ -1371,6 +1415,7 @@ namespace manaclub::game
 						}
 						if (cur_size == 0u)
 						{
+							clear_nonblock_fd(existing_fd);
 							fd = existing_fd;
 						}
 						else
@@ -1421,9 +1466,13 @@ namespace manaclub::game
 						{
 							return;
 						}
+						int existing_open_flags = O_WRONLY | O_NOFOLLOW | O_CLOEXEC;
+#ifdef O_NONBLOCK
+						existing_open_flags |= O_NONBLOCK;
+#endif
 						const int existing_fd = ::open(
 							current_path.c_str(),
-							O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+							existing_open_flags);
 						std::uint64_t cur_size = 0u;
 						if (!verify_regular_fd_posix(existing_fd, cur_size))
 						{
@@ -1435,6 +1484,7 @@ namespace manaclub::game
 						}
 						if (cur_size == 0u)
 						{
+							clear_nonblock_fd(existing_fd);
 							fd = existing_fd;
 						}
 						else
@@ -1690,18 +1740,74 @@ namespace manaclub::game
 			<< " update=" << snapshot.update_time_ms
 			<< " draw=" << snapshot.draw_time_ms << '\n';
 		out << "Recent Log Lines (" << snapshot.lines.size() << "):\n";
+		const std::string header = out.str();
+		if (header.size() >= max_transfer_diagnostics_bytes)
+		{
+			return header.substr(
+				0u, utf8_safe_prefix_len(header, max_transfer_diagnostics_bytes));
+		}
+		const std::size_t remaining = max_transfer_diagnostics_bytes - header.size();
 		if (snapshot.lines.empty())
 		{
-			out << "(none)\n";
-		}
-		else
-		{
-			for (const std::string& line : snapshot.lines)
+			constexpr std::string_view none_line = "(none)\n";
+			std::string report = header;
+			if (none_line.size() <= remaining)
 			{
-				out << sanitize_line_text(line, rules, max_diagnostic_report_line_bytes)
-					<< '\n';
+				report.append(none_line);
+			}
+			return report;
+		}
+
+		std::vector<std::string> kept_reversed;
+		std::size_t kept_bytes = 0u;
+		std::size_t idx = snapshot.lines.size();
+		while (idx > 0u)
+		{
+			--idx;
+			std::string sanitized = sanitize_line_text(
+				snapshot.lines[idx], rules, max_diagnostic_report_line_bytes);
+			sanitized.push_back('\n');
+			if (sanitized.size() > (remaining - kept_bytes))
+			{
+				break;
+			}
+			kept_bytes += sanitized.size();
+			kept_reversed.push_back(std::move(sanitized));
+		}
+
+		const auto make_truncation_notice = [](std::size_t dropped_count) -> std::string
+		{
+			return "[...truncated " + std::to_string(dropped_count) +
+				" older log line(s) to fit 2 MB export limit...]\n";
+		};
+
+		std::size_t dropped = snapshot.lines.size() - kept_reversed.size();
+		std::string notice;
+		if (dropped > 0u)
+		{
+			notice = make_truncation_notice(dropped);
+			while (!kept_reversed.empty() &&
+				(notice.size() > remaining || kept_bytes > (remaining - notice.size())))
+			{
+				kept_bytes -= kept_reversed.back().size();
+				kept_reversed.pop_back();
+				++dropped;
+				notice = make_truncation_notice(dropped);
+			}
+			if (notice.size() > remaining)
+			{
+				notice.clear();
 			}
 		}
-		return out.str();
+
+		std::string report;
+		report.reserve(header.size() + notice.size() + kept_bytes);
+		report.append(header);
+		report.append(notice);
+		for (auto it = kept_reversed.rbegin(); it != kept_reversed.rend(); ++it)
+		{
+			report.append(*it);
+		}
+		return report;
 	}
 }

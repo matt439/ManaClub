@@ -84,16 +84,96 @@ namespace manaclub::game
 				id) != save.unlocked_achievement_ids.end();
 		}
 
-		bool effective_tap_released(const PointerSnapshot& ptr, bool tap_only_mode) noexcept
-		{
-			return ptr.tap_released || (tap_only_mode && ptr.drag_released);
-		}
-
 		labrador::Colour parse_optional_hex(
 			std::string_view hex,
 			const labrador::Colour& fallback) noexcept
 		{
 			return colour_from_hex_or(hex, fallback);
+		}
+
+		labrador::RectangleI intersect_clip(
+			const std::optional<labrador::RectangleI>& prev,
+			const labrador::RectangleI& next) noexcept
+		{
+			if (!prev.has_value())
+			{
+				return next;
+			}
+			const int x0 = std::max(prev->x, next.x);
+			const int y0 = std::max(prev->y, next.y);
+			const int x1 = std::min(prev->x + prev->width, next.x + next.width);
+			const int y1 = std::min(prev->y + prev->height, next.y + next.height);
+			return labrador::RectangleI(x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
+		}
+
+		std::string clamp_wrapped_lines(
+			const labrador::RenderResources& resources,
+			labrador::FontHandle font,
+			std::string_view wrapped,
+			float max_width,
+			float max_height,
+			float camera_scale)
+		{
+			if (wrapped.empty() || max_width <= 0.0f || max_height <= 0.0f)
+			{
+				return {};
+			}
+			std::vector<std::string_view> lines;
+			std::size_t start = 0;
+			while (start <= wrapped.size())
+			{
+				const std::size_t nl = wrapped.find('\n', start);
+				const std::size_t end = (nl == std::string_view::npos) ? wrapped.size() : nl;
+				lines.push_back(wrapped.substr(start, end - start));
+				if (nl == std::string_view::npos)
+				{
+					break;
+				}
+				start = nl + 1u;
+			}
+			std::string candidate;
+			std::size_t fit_count = 0;
+			for (std::size_t i = 0; i < lines.size(); ++i)
+			{
+				std::string trial = candidate;
+				if (i > 0u)
+				{
+					trial.push_back('\n');
+				}
+				trial.append(lines[i]);
+				if (measure_ui_text(resources, font, trial, camera_scale).y <= max_height)
+				{
+					candidate = std::move(trial);
+					fit_count = i + 1u;
+				}
+				else
+				{
+					break;
+				}
+			}
+			if (fit_count == 0u)
+			{
+				return truncate_text(resources, font, lines.front(), max_width, camera_scale);
+			}
+			if (fit_count < lines.size())
+			{
+				const std::string last = trim_utf8(lines[fit_count - 1u]);
+				const std::string with_dots = last + "..";
+				const std::string ellipsized =
+					(measure_ui_text(resources, font, with_dots, camera_scale).x <= max_width)
+						? with_dots
+						: truncate_text(resources, font, with_dots, max_width, camera_scale);
+				const std::size_t last_nl = candidate.rfind('\n');
+				if (last_nl == std::string::npos)
+				{
+					candidate = ellipsized;
+				}
+				else
+				{
+					candidate.replace(last_nl + 1u, std::string::npos, ellipsized);
+				}
+			}
+			return candidate;
 		}
 
 		void draw_checkmark(
@@ -468,13 +548,23 @@ namespace manaclub::game
 
 	void ProfileState::step_style_category(int delta)
 	{
-		int next = (static_cast<int>(this->style_category_) + delta) % 4;
+		const int base = (this->focus_index_ >= 3 && this->focus_index_ <= 6)
+			? static_cast<int>(this->focus_index_ - 3)
+			: static_cast<int>(this->style_category_);
+		int next = (base + delta) % 4;
 		if (next < 0)
 		{
 			next += 4;
 		}
-		this->set_style_category(static_cast<StyleCategory>(next));
+		const auto target = static_cast<StyleCategory>(next);
+		const bool changed = (this->style_category_ != target);
 		this->focus_index_ = 3u + static_cast<std::size_t>(next);
+		this->set_style_category(target);
+		if (!changed)
+		{
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			this->announce_focus();
+		}
 	}
 
 	void ProfileState::step_badge_page(int delta)
@@ -862,9 +952,28 @@ namespace manaclub::game
 			this->camera_,
 			this->viewport_);
 		const bool tap_rel = effective_tap_released(ptr, this->session_->save.tap_only_mode);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, this->session_->save.tap_only_mode);
 		const bool pointer_active = ptr.pressed || ptr.held || ptr.released;
 		const UiInputSnapshot ui = this->session_->poll_ui_input(dt, pointer_active);
 		const labrador::Keyboard& kb = *this->session_->app->keyboard();
+
+		auto step_focused_tab = [&](int delta)
+		{
+			int next = (static_cast<int>(this->focus_index_) + delta) % 3;
+			if (next < 0)
+			{
+				next += 3;
+			}
+			const auto target = static_cast<Tab>(next);
+			const bool changed = (this->active_tab_ != target);
+			this->focus_index_ = static_cast<std::size_t>(next);
+			this->set_tab(target);
+			if (!changed)
+			{
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_focus();
+			}
+		};
 
 		if (this->inspected_card_id_.has_value())
 		{
@@ -910,13 +1019,13 @@ namespace manaclub::game
 				return;
 			}
 			if (!this->session_->save.tap_only_mode &&
-				ptr.dragging && std::abs(ptr.drag_delta.y) > 0.001f)
+				ptr.dragging && std::abs(ptr.drag_step.y) > 0.001f)
 			{
-				this->inspector_scroll_ -= ptr.drag_delta.y;
+				this->inspector_scroll_ -= ptr.drag_step.y;
 				this->clamp_inspector_scroll();
 				return;
 			}
-			if (tap_rel && contains(inspector_rem_btn, ptr.pos))
+			if (tap_rel && contains(inspector_rem_btn, tap_pos))
 			{
 				this->inspector_show_reminders_ = !this->inspector_show_reminders_;
 				this->clamp_inspector_scroll();
@@ -1077,7 +1186,7 @@ namespace manaclub::game
 				const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
 				if (this->focus_index_ <= 2)
 				{
-					this->step_tab(lr);
+					step_focused_tab(lr);
 					return;
 				}
 				if (this->focus_index_ >= 3 && this->focus_index_ <= 6)
@@ -1160,26 +1269,26 @@ namespace manaclub::game
 			{
 				return;
 			}
-			if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+			if (contains(offset_rect_y(back_btn, eh), tap_pos))
 			{
 				this->session_->stop_rumble();
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
 				return;
 			}
-			if (contains(tab_stats_btn, ptr.pos))
+			if (contains(tab_stats_btn, tap_pos))
 			{
 				this->set_tab(Tab::stats);
 				this->focus_index_ = 0;
 				return;
 			}
-			if (contains(tab_ach_btn, ptr.pos))
+			if (contains(tab_ach_btn, tap_pos))
 			{
 				this->set_tab(Tab::achievements);
 				this->focus_index_ = 1;
 				return;
 			}
-			if (contains(tab_style_btn, ptr.pos))
+			if (contains(tab_style_btn, tap_pos))
 			{
 				this->set_tab(Tab::style);
 				this->focus_index_ = 2;
@@ -1187,28 +1296,28 @@ namespace manaclub::game
 			}
 			for (std::size_t i = 0; i < 4; ++i)
 			{
-				if (contains(style_subtab_rect(i), ptr.pos))
+				if (contains(style_subtab_rect(i), tap_pos))
 				{
 					this->focus_index_ = 3 + i;
 					this->set_style_category(static_cast<StyleCategory>(i));
 					return;
 				}
 			}
-			if (action_enabled && contains(style_action_btn, ptr.pos))
+			if (action_enabled && contains(style_action_btn, tap_pos))
 			{
 				this->activate_style_preview_action();
 				return;
 			}
 			if (this->style_category_ == StyleCategory::foils &&
 				!items.empty() &&
-				contains(style_preview_art_rect, ptr.pos))
+				contains(style_preview_art_rect, tap_pos))
 			{
 				this->activate_style_preview_action();
 				return;
 			}
 			for (std::size_t slot = 0; slot < visible; ++slot)
 			{
-				if (contains(style_row_rect(slot), ptr.pos))
+				if (contains(style_row_rect(slot), tap_pos))
 				{
 					const StyleItem& item = items[start + slot];
 					this->focus_index_ = row_start_idx + slot;
@@ -1227,13 +1336,13 @@ namespace manaclub::game
 			}
 			if (has_pages)
 			{
-				if (contains(offset_rect_y(ach_prev_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(ach_prev_btn, eh), tap_pos))
 				{
 					this->focus_index_ = prev_idx;
 					this->step_style_page(-1);
 					return;
 				}
-				if (contains(offset_rect_y(ach_next_btn, eh), ptr.pos))
+				if (contains(offset_rect_y(ach_next_btn, eh), tap_pos))
 				{
 					this->focus_index_ = next_idx;
 					this->step_style_page(1);
@@ -1277,7 +1386,7 @@ namespace manaclub::game
 			const int lr = ui.is_pressed(UiNavAction::right) ? 1 : -1;
 			if (this->focus_index_ <= 2)
 			{
-				this->step_tab(lr);
+				step_focused_tab(lr);
 				return;
 			}
 			if (has_badge_pages &&
@@ -1336,26 +1445,26 @@ namespace manaclub::game
 		{
 			return;
 		}
-		if (contains(offset_rect_y(back_btn, eh), ptr.pos))
+		if (contains(offset_rect_y(back_btn, eh), tap_pos))
 		{
 			this->session_->stop_rumble();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->context()->pop();
 			return;
 		}
-		if (contains(tab_stats_btn, ptr.pos))
+		if (contains(tab_stats_btn, tap_pos))
 		{
 			this->set_tab(Tab::stats);
 			this->focus_index_ = 0;
 			return;
 		}
-		if (contains(tab_ach_btn, ptr.pos))
+		if (contains(tab_ach_btn, tap_pos))
 		{
 			this->set_tab(Tab::achievements);
 			this->focus_index_ = 1;
 			return;
 		}
-		if (contains(tab_style_btn, ptr.pos))
+		if (contains(tab_style_btn, tap_pos))
 		{
 			this->set_tab(Tab::style);
 			this->focus_index_ = 2;
@@ -1363,13 +1472,13 @@ namespace manaclub::game
 		}
 		if (has_badge_pages)
 		{
-			if (contains(badge_prev_btn, ptr.pos))
+			if (contains(badge_prev_btn, tap_pos))
 			{
 				this->focus_index_ = prev_idx;
 				this->step_badge_page(-1);
 				return;
 			}
-			if (contains(badge_next_btn, ptr.pos))
+			if (contains(badge_next_btn, tap_pos))
 			{
 				this->focus_index_ = next_idx;
 				this->step_badge_page(1);
@@ -1378,13 +1487,13 @@ namespace manaclub::game
 		}
 		if (has_ach_pages)
 		{
-			if (contains(offset_rect_y(ach_prev_btn, eh), ptr.pos))
+			if (contains(offset_rect_y(ach_prev_btn, eh), tap_pos))
 			{
 				this->focus_index_ = prev_idx;
 				this->step_ach_page(-1);
 				return;
 			}
-			if (contains(offset_rect_y(ach_next_btn, eh), ptr.pos))
+			if (contains(offset_rect_y(ach_next_btn, eh), tap_pos))
 			{
 				this->focus_index_ = next_idx;
 				this->step_ach_page(1);
@@ -1551,12 +1660,30 @@ namespace manaclub::game
 				list, eff_small, status_text,
 				labrador::Vector2F(114.0f, 128.0f), status_col);
 
+			const labrador::RectangleF desc_rect(114.0f, 141.0f, 154.0f, 30.0f);
 			const std::string wrapped_desc = wrap_utf8_text(
 				resources, eff_small, preview->description, 152.0f, this->camera_.scale);
-			draw_ui_text(
-				list, eff_small, wrapped_desc,
-				labrador::Vector2F(114.0f, 141.0f),
-				pal.text);
+			const std::string clamped_desc = clamp_wrapped_lines(
+				resources, eff_small, wrapped_desc, 152.0f, desc_rect.height, this->camera_.scale);
+			const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+			const labrador::RectangleI desc_clip = intersect_clip(
+				prev_clip, world_rect_to_clip(desc_rect, list.camera(), list.viewport()));
+			if (desc_clip.width > 0 && desc_clip.height > 0)
+			{
+				list.set_clip_rect(desc_clip);
+				draw_ui_text(
+					list, eff_small, clamped_desc,
+					labrador::Vector2F(desc_rect.x, desc_rect.y),
+					pal.text);
+			}
+			if (prev_clip.has_value())
+			{
+				list.set_clip_rect(*prev_clip);
+			}
+			else
+			{
+				list.clear_clip_rect();
+			}
 
 			const char* action_label = "EQUIP";
 			bool action_enabled = true;
@@ -1659,7 +1786,7 @@ namespace manaclub::game
 					item.is_equipped ? pal.success : (selected ? pal.accent : pal.text));
 
 				const char* sub_label = item.is_foil
-					? "Tap to inspect foil"
+					? (selected ? "Tap again to inspect" : "Tap to preview")
 					: (selected ? "Tap again to equip" : "Tap to preview");
 				if (item.is_equipped)
 				{

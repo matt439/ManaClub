@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <string>
 
 namespace manaclub::game
@@ -113,6 +114,17 @@ namespace manaclub::game
 			const rules::OpenManaSummary open = rules::compute_open_mana(match, catalog, controller);
 			out.untapped_sources = open.land_mana + open.non_land_mana;
 			out.non_land_untapped = open.non_land_mana;
+			const bool sorcery_window =
+				!rules::match_over(match) &&
+				!rules::needs_trigger_target(match) &&
+				!rules::needs_scry_choice(match) &&
+				!rules::needs_forced_discard(match) &&
+				!rules::needs_forced_sacrifice(match, catalog) &&
+				!rules::needs_land_fetch(match) &&
+				match.active_player == controller &&
+				match.priority_player == controller &&
+				match.stack.empty() &&
+				(match.phase == rules::Phase::main_1 || match.phase == rules::Phase::main_2);
 
 			for (const rules::Permanent& perm : match.battlefield)
 			{
@@ -161,28 +173,12 @@ namespace manaclub::game
 					}
 				}
 
-				const rules::OpenManaProducer* open_excl = nullptr;
-				for (const rules::OpenManaProducer& p : open.producers)
-				{
-					if (p.permanent_id != perm.instance_id || !p.is_ability)
-					{
-						continue;
-					}
-					if (p.ability_index < def->activated_abilities.size())
-					{
-						const rules::ActivatedAbilityDef& pab = def->activated_abilities[p.ability_index];
-						if (pab.tap || pab.sacrifice_self)
-						{
-							open_excl = &p;
-							break;
-						}
-					}
-				}
-
 				bool has_excl = false;
 				int excl_best_amount = 0;
 				int excl_colorless_cap = 0;
+				int excl_open_colorless_cap = 0;
 				std::array<int, rules::mana_color_count> excl_colored_cap{};
+				std::array<int, rules::mana_color_count> excl_open_colored_cap{};
 
 				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32u; ++ab_idx)
 				{
@@ -209,6 +205,32 @@ namespace manaclub::game
 						for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 						{
 							excl_colored_cap[c] = std::max(excl_colored_cap[c], yield.colored[c]);
+						}
+						const bool ab_cost_free =
+							rules::effective_ability_cost(match, catalog, controller, ab, {}, def).empty();
+						const bool ab_not_spent =
+							!ab.once_per_turn ||
+							(perm.activated_mask_this_turn & (std::uint32_t{ 1 } << ab_idx)) == 0u;
+						const bool ab_charges_ok =
+							ab.charge_cost <= 0 || perm.charge_counters >= ab.charge_cost;
+						const bool ab_timing_ok = !ab.sorcery_speed || sorcery_window;
+						bool ab_tap_ok = true;
+						if (ab.tap)
+						{
+							ab_tap_ok = !perm.tapped && !land_has_tap_mana;
+							if (ab_tap_ok && def->type == rules::CardType::creature && perm.summoning_sick)
+							{
+								ab_tap_ok = rules::effective_keywords(match, perm, catalog)
+									.has(rules::Keyword::haste);
+							}
+						}
+						if (ab_cost_free && ab_not_spent && ab_charges_ok && ab_timing_ok && ab_tap_ok)
+						{
+							excl_open_colorless_cap = std::max(excl_open_colorless_cap, yield.colorless);
+							for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+							{
+								excl_open_colored_cap[c] = std::max(excl_open_colored_cap[c], yield.colored[c]);
+							}
 						}
 					}
 					else
@@ -298,17 +320,10 @@ namespace manaclub::game
 							out.has_non_land[c] = true;
 						}
 					}
-					if (open_excl != nullptr)
+					out.untapped_colorless += excl_open_colorless_cap;
+					for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 					{
-						if (open_excl->colorless_amount > 0)
-						{
-							out.untapped_colorless += std::min(excl_colorless_cap, open_excl->colorless_amount);
-						}
-						for (const rules::ManaColor mc : open_excl->colors)
-						{
-							const std::size_t idx = rules::color_index(mc);
-							out.untapped_colored[idx] += std::min(excl_colored_cap[idx], open_excl->amount);
-						}
+						out.untapped_colored[c] += excl_open_colored_cap[c];
 					}
 				}
 			}
@@ -1022,8 +1037,9 @@ namespace manaclub::game
 		}
 
 		// True non-double-counted total open-mana chip when dual lands are present.
+		const bool show_undo = model.has_undo && !model.spectator_mode;
 		const labrador::RectangleF dyn_bounds = duel_floating_mana_bounds(
-			model.player_lands, model.has_any_dual, model.has_undo);
+			model.player_lands, model.has_any_dual, show_undo);
 		if (model.has_any_dual && !model.player_lands.empty())
 		{
 			const float badge_w = (model.player_lands.size() >= 5u) ? 24.0f : 32.0f;
@@ -1168,7 +1184,7 @@ namespace manaclub::game
 			}
 		}
 
-		if (model.has_undo)
+		if (show_undo)
 		{
 			std::string undo_label = "UNDO";
 			if (model.undo_kind.has_value() && *model.undo_kind == rules::UndoActionKind::play_land)

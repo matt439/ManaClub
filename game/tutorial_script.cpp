@@ -12,34 +12,33 @@ namespace manaclub::game
 	{
 		constexpr std::size_t tutorial_hand_size = 7;
 
-		bool card_uses_color(const rules::CardDef& card, rules::ManaColor color) noexcept
+		bool color_allowed(
+			rules::ManaColor color,
+			const std::optional<rules::ManaColor>& primary,
+			const std::optional<rules::ManaColor>& secondary) noexcept
 		{
-			if (card.type == rules::CardType::land)
-			{
-				return rules::card_produces_color(card, color);
-			}
-			const std::size_t idx = rules::color_index(color);
-			if (card.cost.colored[idx] > 0)
-			{
-				return true;
-			}
-			return card.color.has_value() && *card.color == color;
+			return (primary.has_value() && *primary == color) ||
+				(secondary.has_value() && *secondary == color);
 		}
 
-		bool card_is_colorless_nonland(const rules::CardDef& card) noexcept
+		bool land_matches_allowed_colors(
+			const rules::CardDef& card,
+			const std::optional<rules::ManaColor>& primary,
+			const std::optional<rules::ManaColor>& secondary) noexcept
 		{
-			if (card.type == rules::CardType::land)
+			const auto colors = rules::card_mana_colors(card);
+			if (colors.empty())
 			{
 				return false;
 			}
-			for (const int amount : card.cost.colored)
+			for (const rules::ManaColor mc : colors)
 			{
-				if (amount > 0)
+				if (!color_allowed(mc, primary, secondary))
 				{
 					return false;
 				}
 			}
-			return !card.color.has_value();
+			return true;
 		}
 
 		bool card_creates_tokens(const rules::CardDef& card) noexcept
@@ -89,15 +88,24 @@ namespace manaclub::game
 			const std::optional<rules::ManaColor>& primary,
 			const std::optional<rules::ManaColor>& secondary) noexcept
 		{
-			if (primary.has_value() && card_uses_color(card, *primary))
+			if (card.type == rules::CardType::land)
+			{
+				return land_matches_allowed_colors(card, primary, secondary);
+			}
+			const rules::ManaColorFlags flags = rules::card_color_flags(card);
+			if (flags.empty())
 			{
 				return true;
 			}
-			if (secondary.has_value() && card_uses_color(card, *secondary))
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 			{
-				return true;
+				if (flags.has(static_cast<rules::ManaColor>(c)) &&
+					!color_allowed(static_cast<rules::ManaColor>(c), primary, secondary))
+				{
+					return false;
+				}
 			}
-			return card_is_colorless_nonland(card);
+			return true;
 		}
 
 		std::vector<rules::ManaColor> detect_starter_colors(const world::PackData& pack)
@@ -211,9 +219,7 @@ namespace manaclub::game
 				}
 				if (card.type == rules::CardType::land)
 				{
-					if (!restrict_colors ||
-						(primary.has_value() && card_uses_color(card, *primary)) ||
-						(secondary.has_value() && card_uses_color(card, *secondary)))
+					if (!restrict_colors || land_matches_allowed_colors(card, primary, secondary))
 					{
 						pool.lands.push_back(&card);
 					}
@@ -263,6 +269,27 @@ namespace manaclub::game
 				}
 			}
 
+			auto by_preferred_land = [](const rules::CardDef* a, const rules::CardDef* b) noexcept
+			{
+				if (a->enters_tapped != b->enters_tapped)
+				{
+					return !a->enters_tapped;
+				}
+				const bool a_basic = world::is_basic_land(*a);
+				const bool b_basic = world::is_basic_land(*b);
+				if (a_basic != b_basic)
+				{
+					return a_basic;
+				}
+				const std::size_t a_cnt = rules::card_mana_colors(*a).size();
+				const std::size_t b_cnt = rules::card_mana_colors(*b).size();
+				if (a_cnt != b_cnt)
+				{
+					return a_cnt < b_cnt;
+				}
+				return a->name < b->name;
+			};
+
 			auto by_low_cost = [](const rules::CardDef* a, const rules::CardDef* b)
 			{
 				const int ca = a->cost.total();
@@ -272,6 +299,7 @@ namespace manaclub::game
 				return a->name < b->name;
 			};
 
+			std::sort(pool.lands.begin(), pool.lands.end(), by_preferred_land);
 			std::sort(pool.creatures.begin(), pool.creatures.end(), by_low_cost);
 			std::sort(pool.keyword_creatures.begin(), pool.keyword_creatures.end(), by_low_cost);
 			std::sort(pool.evasion_or_reach.begin(), pool.evasion_or_reach.end(), by_low_cost);
@@ -576,6 +604,8 @@ namespace manaclub::game
 		std::vector<std::string> build_ordered_deck(
 			const CardPool& preferred,
 			const CardPool& fallback,
+			const std::optional<rules::ManaColor>& primary,
+			const std::optional<rules::ManaColor>& secondary,
 			std::size_t target_size,
 			int max_copies)
 		{
@@ -592,6 +622,9 @@ namespace manaclub::game
 			opening.reserve(tutorial_hand_size);
 			std::map<std::string, int> used;
 			const int copy_cap = std::max(1, max_copies);
+
+			const std::vector<const rules::CardDef*> opening_lands =
+				select_opening_lands(lands, primary, secondary, lands.empty() ? 0 : 3);
 
 			auto try_add_to = [&](std::vector<std::string>& dst, const rules::CardDef* card) -> bool
 			{
@@ -611,41 +644,40 @@ namespace manaclub::game
 			auto pick_first = [&](const std::vector<const rules::CardDef*>& list,
 				const std::string& avoid_id = {}) -> const rules::CardDef*
 			{
-				for (const rules::CardDef* card : list)
+				auto scan = [&](bool require_opening_lands, bool honor_avoid) -> const rules::CardDef*
 				{
-					if (!avoid_id.empty() && card->id == avoid_id)
+					for (const rules::CardDef* card : list)
 					{
-						continue;
+						if (honor_avoid && !avoid_id.empty() && card->id == avoid_id)
+						{
+							continue;
+						}
+						const bool castable = require_opening_lands
+							? card_castable_with_opening_lands(*card, opening_lands)
+							: card_castable_with_lands(*card, lands);
+						if (!castable)
+						{
+							continue;
+						}
+						if (card->type == rules::CardType::land || used[card->id] < copy_cap)
+						{
+							return card;
+						}
 					}
-					if (!card_castable_with_lands(*card, lands))
-					{
-						continue;
-					}
-					if (card->type == rules::CardType::land || used[card->id] < copy_cap)
-					{
-						return card;
-					}
-				}
-				for (const rules::CardDef* card : list)
-				{
-					if (!card_castable_with_lands(*card, lands))
-					{
-						continue;
-					}
-					if (card->type == rules::CardType::land || used[card->id] < copy_cap)
-					{
-						return card;
-					}
-				}
-				return nullptr;
+					return nullptr;
+				};
+
+				if (const rules::CardDef* c = scan(true, true)) return c;
+				if (const rules::CardDef* c = scan(true, false)) return c;
+				if (const rules::CardDef* c = scan(false, true)) return c;
+				return scan(false, false);
 			};
 
 			// Opening 7 target composition (drawn from library.back()):
 			// 3 lands, 2 low-cost creatures, 1 token creator (if any), 1 spell (if any).
-			const std::size_t desired_lands = lands.empty() ? 0 : 3;
-			for (std::size_t i = 0; i < desired_lands; ++i)
+			for (const rules::CardDef* land : opening_lands)
 			{
-				try_add_to(opening, lands[i % lands.size()]);
+				try_add_to(opening, land);
 			}
 
 			std::string first_creature_id;
@@ -1138,7 +1170,9 @@ namespace manaclub::game
 				{
 					continue;
 				}
-				if (instants_only && def->type != rules::CardType::instant)
+				if (instants_only &&
+					def->type != rules::CardType::instant &&
+					!def->keywords.has(rules::Keyword::flash))
 				{
 					continue;
 				}
@@ -1202,13 +1236,94 @@ namespace manaclub::game
 		// Pack-agnostic helpers for the 6-Lesson Interactive Academy
 		// =====================================================================
 
+		bool has_positive_tax_modifier(const rules::CardDef& card) noexcept
+		{
+			for (const rules::CostModifierDef& mod : card.cost_modifiers)
+			{
+				if (mod.generic_delta > 0 &&
+					(mod.scope == rules::CostModifierScope::controller_spells ||
+					 mod.scope == rules::CostModifierScope::all_spells ||
+					 mod.scope == rules::CostModifierScope::controller_abilities))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool has_bad_creature_static_buff(
+			const rules::CardDef& source,
+			const rules::CardDef& target) noexcept
+		{
+			for (const rules::StaticBuffDef& buff : source.static_buffs)
+			{
+				if (buff.scope != rules::StaticBuffScope::friendly_creatures &&
+					buff.scope != rules::StaticBuffScope::all_creatures)
+				{
+					continue;
+				}
+				if (!rules::card_has_subtype(target, buff.subtype))
+				{
+					continue;
+				}
+				if (buff.power_delta < 0 ||
+					buff.toughness_delta < 0 ||
+					buff.keywords.has(rules::Keyword::defender) ||
+					buff.keywords.has(rules::Keyword::cant_attack) ||
+					!buff.protection_colors.empty())
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool has_bad_self_static_buff(const rules::CardDef& card) noexcept
+		{
+			return has_bad_creature_static_buff(card, card);
+		}
+
+		rules::ManaColorFlags effective_self_protection_colors(const rules::CardDef& card) noexcept
+		{
+			rules::ManaColorFlags prot = card.protection_colors;
+			for (const rules::StaticBuffDef& buff : card.static_buffs)
+			{
+				if ((buff.scope == rules::StaticBuffScope::friendly_creatures ||
+					 buff.scope == rules::StaticBuffScope::all_creatures) &&
+					rules::card_has_subtype(card, buff.subtype))
+				{
+					prot.bits = static_cast<std::uint8_t>(prot.bits | buff.protection_colors.bits);
+				}
+			}
+			return prot;
+		}
+
+		int effective_self_toughness(const rules::CardDef& card) noexcept
+		{
+			int toughness = card.toughness;
+			for (const rules::StaticBuffDef& buff : card.static_buffs)
+			{
+				if ((buff.scope == rules::StaticBuffScope::friendly_creatures ||
+					 buff.scope == rules::StaticBuffScope::all_creatures) &&
+					rules::card_has_subtype(card, buff.subtype))
+				{
+					toughness += buff.toughness_delta;
+				}
+			}
+			return toughness;
+		}
+
 		bool is_clean_attacker(const rules::CardDef& card) noexcept
 		{
 			return card.type == rules::CardType::creature &&
 				!card.is_token &&
 				card.power >= 1 &&
+				card.toughness >= 1 &&
 				!card.keywords.has(rules::Keyword::defender) &&
-				!card.keywords.has(rules::Keyword::cant_attack);
+				!card.keywords.has(rules::Keyword::cant_attack) &&
+				card.protection_colors.empty() &&
+				!has_positive_tax_modifier(card) &&
+				!has_bad_self_static_buff(card);
 		}
 
 		bool has_simple_cast_profile(const rules::CardDef& card) noexcept
@@ -1220,7 +1335,8 @@ namespace manaclub::game
 
 		const rules::CardDef* find_academy_land(
 			const std::vector<rules::CardDef>& cards,
-			std::optional<rules::ManaColor> preferred = std::nullopt) noexcept
+			std::optional<rules::ManaColor> preferred = std::nullopt,
+			bool require_preferred = false) noexcept
 		{
 			const rules::CardDef* best_preferred = nullptr;
 			const rules::CardDef* best_any = nullptr;
@@ -1262,7 +1378,30 @@ namespace manaclub::game
 					best_any = &card;
 				}
 			}
-			return best_preferred != nullptr ? best_preferred : best_any;
+			if (best_preferred != nullptr)
+			{
+				return best_preferred;
+			}
+			if (preferred.has_value() && require_preferred)
+			{
+				return nullptr;
+			}
+			return best_any;
+		}
+
+		bool cost_payable_by_pack_lands(
+			const rules::ManaCost& cost,
+			const std::vector<rules::CardDef>& cards) noexcept
+		{
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (cost.colored[c] > 0 &&
+					find_academy_land(cards, static_cast<rules::ManaColor>(c), true) == nullptr)
+				{
+					return false;
+				}
+			}
+			return true;
 		}
 
 		std::optional<rules::ManaColor> first_card_color(const rules::CardDef* card) noexcept
@@ -1271,8 +1410,21 @@ namespace manaclub::game
 			{
 				return std::nullopt;
 			}
-			const auto colors = rules::card_mana_colors(*card);
-			return colors.empty() ? std::nullopt : std::optional<rules::ManaColor>(colors.front());
+			if (card->type == rules::CardType::land)
+			{
+				const auto colors = rules::card_mana_colors(*card);
+				return colors.empty() ? std::nullopt : std::optional<rules::ManaColor>(colors.front());
+			}
+			const rules::ManaColorFlags flags = rules::card_color_flags(*card);
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				const auto mc = static_cast<rules::ManaColor>(c);
+				if (flags.has(mc))
+				{
+					return mc;
+				}
+			}
+			return std::nullopt;
 		}
 
 		void add_lands_for_mana_cost(
@@ -1292,7 +1444,7 @@ namespace manaclub::game
 				}
 				for (int i = 0; i < cost.colored[c]; ++i)
 				{
-					if (const rules::CardDef* land = find_academy_land(cards, mc))
+					if (const rules::CardDef* land = find_academy_land(cards, mc, true))
 					{
 						side.battlefield.push_back(world::PuzzlePermanentSetup{ land->id });
 					}
@@ -1301,7 +1453,7 @@ namespace manaclub::game
 			const int total_generic = std::max(0, cost.generic + extra_generic);
 			if (total_generic > 0)
 			{
-				if (const rules::CardDef* land = find_academy_land(cards, fallback_color))
+				if (const rules::CardDef* land = find_academy_land(cards, fallback_color, false))
 				{
 					for (int i = 0; i < total_generic; ++i)
 					{
@@ -1361,9 +1513,11 @@ namespace manaclub::game
 			int min_power,
 			int max_mv,
 			bool avoid_double_strike = false,
-			std::string_view avoid_id = {}) noexcept
+			std::string_view avoid_id = {},
+			bool require_payable_cost = false) noexcept
 		{
 			const rules::CardDef* best_clean = nullptr;
+			const rules::CardDef* best_relaxed = nullptr;
 			const rules::CardDef* best_any = nullptr;
 
 			auto better_creature = [](const rules::CardDef* cand, const rules::CardDef* curr) noexcept -> bool
@@ -1395,14 +1549,28 @@ namespace manaclub::game
 				{
 					continue;
 				}
+				const bool payable = cost_payable_by_pack_lands(card.cost, cards);
+				if (require_payable_cost && !payable)
+				{
+					continue;
+				}
 				if (!card.keywords.has(rules::Keyword::defender) &&
 					!card.keywords.has(rules::Keyword::cant_attack) &&
 					card.power >= 1 &&
+					card.toughness >= 1 &&
 					better_creature(&card, best_any))
 				{
 					best_any = &card;
 				}
-				if (!is_clean_attacker(card) || card.power < min_power || card.cost.total() > max_mv)
+				if (!is_clean_attacker(card) || !payable)
+				{
+					continue;
+				}
+				if (better_creature(&card, best_relaxed))
+				{
+					best_relaxed = &card;
+				}
+				if (card.power < min_power || card.cost.total() > max_mv)
 				{
 					continue;
 				}
@@ -1420,6 +1588,10 @@ namespace manaclub::game
 			{
 				return best_clean;
 			}
+			if (best_relaxed != nullptr)
+			{
+				return best_relaxed;
+			}
 			if (best_any != nullptr)
 			{
 				return best_any;
@@ -1427,12 +1599,187 @@ namespace manaclub::game
 			for (const rules::CardDef& card : cards)
 			{
 				if (card.type == rules::CardType::creature && !card.is_token &&
-					(avoid_id.empty() || card.id != avoid_id))
+					(avoid_id.empty() || card.id != avoid_id) &&
+					(!require_payable_cost || cost_payable_by_pack_lands(card.cost, cards)))
 				{
 					return &card;
 				}
 			}
 			return nullptr;
+		}
+
+		struct LessonBoardContext
+		{
+			bool has_friendly_creature = true;
+			bool has_opponent_creature = false;
+			bool has_support = false;
+			bool has_spell_on_stack = false;
+			bool has_graveyard_creature = false;
+			bool has_graveyard_card = false;
+			bool in_combat_attackers = false;
+			bool in_combat_blockers = false;
+			rules::ManaColorFlags friendly_creature_protection{};
+		};
+
+		bool effect_list_has_legal_targets(
+			const rules::CardDef& source,
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi,
+			const LessonBoardContext& ctx) noexcept
+		{
+			const bool can_target_friendly =
+				ctx.has_friendly_creature &&
+				!rules::source_matches_protection(ctx.friendly_creature_protection, &source);
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (!rules::effect_requires_target(eff))
+				{
+					continue;
+				}
+				switch (eff.kind)
+				{
+				case rules::EffectKind::counter_spell:
+					if (!ctx.has_spell_on_stack)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::reanimate_creature:
+					if (!ctx.has_graveyard_creature)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::return_from_graveyard:
+					if (!ctx.has_graveyard_card)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::destroy_support:
+					if (!ctx.has_support)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::fight:
+					if (!can_target_friendly || !ctx.has_opponent_creature)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::deal_damage:
+					if (eff.target == rules::EffectTarget::attacking_creature)
+					{
+						if (!ctx.in_combat_attackers) return false;
+					}
+					else if (eff.target == rules::EffectTarget::blocking_creature)
+					{
+						if (!ctx.in_combat_blockers) return false;
+					}
+					else if (eff.target != rules::EffectTarget::default_target &&
+						eff.target != rules::EffectTarget::any)
+					{
+						if (!can_target_friendly) return false;
+					}
+					break;
+				case rules::EffectKind::add_charge_counters:
+					if (eff.target == rules::EffectTarget::attacking_creature)
+					{
+						if (!ctx.in_combat_attackers) return false;
+					}
+					else if (eff.target == rules::EffectTarget::blocking_creature)
+					{
+						if (!ctx.in_combat_blockers) return false;
+					}
+					else if (eff.target == rules::EffectTarget::default_target)
+					{
+						if (!can_target_friendly && !ctx.has_support) return false;
+					}
+					else if (!can_target_friendly)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::create_token_copy:
+				case rules::EffectKind::destroy_creature:
+				case rules::EffectKind::tap_creature:
+				case rules::EffectKind::buff_until_eot:
+				case rules::EffectKind::add_plus_counters:
+				case rules::EffectKind::add_shield_counters:
+				case rules::EffectKind::add_minus_counters:
+				case rules::EffectKind::add_keyword_counter:
+				case rules::EffectKind::add_stun_counters:
+				case rules::EffectKind::exile_creature:
+				case rules::EffectKind::bounce_creature:
+					if (eff.target == rules::EffectTarget::attacking_creature)
+					{
+						if (!ctx.in_combat_attackers) return false;
+					}
+					else if (eff.target == rules::EffectTarget::blocking_creature)
+					{
+						if (!ctx.in_combat_blockers) return false;
+					}
+					else if (!can_target_friendly)
+					{
+						return false;
+					}
+					break;
+				case rules::EffectKind::none:
+				case rules::EffectKind::draw_cards:
+				case rules::EffectKind::gain_life:
+				case rules::EffectKind::create_tokens:
+				case rules::EffectKind::deal_damage_all:
+				case rules::EffectKind::destroy_all_creatures:
+				case rules::EffectKind::scry:
+				case rules::EffectKind::mill:
+				case rules::EffectKind::discard_opponent:
+				case rules::EffectKind::add_mana:
+				case rules::EffectKind::opponent_sacrifices:
+				case rules::EffectKind::drain_life:
+				case rules::EffectKind::fetch_basic_land:
+				case rules::EffectKind::prevent_combat_damage:
+					break;
+				}
+			}
+			return true;
+		}
+
+		bool effect_list_targets_player_damage(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi) noexcept
+		{
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (!eff.use_x &&
+					eff.kind == rules::EffectKind::deal_damage &&
+					(eff.target == rules::EffectTarget::default_target ||
+					 eff.target == rules::EffectTarget::any))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool effect_list_clean_stack_burn(
+			const rules::SpellEffect& single,
+			const std::vector<rules::SpellEffect>& multi) noexcept
+		{
+			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
+			{
+				if (!rules::effect_requires_target(eff))
+				{
+					continue;
+				}
+				if (eff.kind != rules::EffectKind::deal_damage ||
+					(eff.target != rules::EffectTarget::default_target &&
+					 eff.target != rules::EffectTarget::any))
+				{
+					return false;
+				}
+			}
+			return true;
 		}
 
 		int effect_list_direct_player_damage(
@@ -1482,29 +1829,50 @@ namespace manaclub::game
 
 		int effect_list_power_boost(
 			const rules::SpellEffect& single,
-			const std::vector<rules::SpellEffect>& multi) noexcept
+			const std::vector<rules::SpellEffect>& multi,
+			int target_toughness = 1) noexcept
 		{
+			if (target_toughness <= 0)
+			{
+				return 0;
+			}
 			int boost = 0;
+			int toughness_delta = 0;
 			for (const rules::SpellEffect& eff : rules::resolved_effects(single, multi))
 			{
-				if (eff.use_x)
+				const bool targets_friendly_creature =
+					eff.target == rules::EffectTarget::friendly_creature ||
+					eff.target == rules::EffectTarget::creature ||
+					eff.target == rules::EffectTarget::default_target;
+				if (eff.kind == rules::EffectKind::buff_until_eot && targets_friendly_creature)
 				{
-					continue;
-				}
-				if (eff.kind == rules::EffectKind::buff_until_eot &&
-					(eff.target == rules::EffectTarget::friendly_creature ||
-					 eff.target == rules::EffectTarget::creature ||
-					 eff.target == rules::EffectTarget::default_target))
-				{
-					boost += std::max(0, eff.power_delta);
+					if (eff.grants_keywords.has(rules::Keyword::defender) ||
+						eff.grants_keywords.has(rules::Keyword::cant_attack))
+					{
+						return 0;
+					}
+					if (!eff.use_x)
+					{
+						boost += eff.power_delta;
+						toughness_delta += eff.toughness_delta;
+					}
 				}
 				else if (eff.kind == rules::EffectKind::add_plus_counters &&
-					(eff.target == rules::EffectTarget::friendly_creature ||
-					 eff.target == rules::EffectTarget::creature ||
-					 eff.target == rules::EffectTarget::default_target))
+					targets_friendly_creature && !eff.use_x)
 				{
 					boost += std::max(0, eff.amount);
+					toughness_delta += std::max(0, eff.amount);
 				}
+				else if (eff.kind == rules::EffectKind::add_minus_counters &&
+					targets_friendly_creature && !eff.use_x)
+				{
+					boost -= std::max(0, eff.amount);
+					toughness_delta -= std::max(0, eff.amount);
+				}
+			}
+			if (target_toughness + toughness_delta <= 0 || boost <= 0)
+			{
+				return 0;
 			}
 			return boost;
 		}
@@ -1526,7 +1894,9 @@ namespace manaclub::game
 
 		const rules::CardDef* find_pump_spell(
 			const std::vector<rules::CardDef>& cards,
-			int& out_power_boost) noexcept
+			int& out_power_boost,
+			const LessonBoardContext& board_ctx,
+			int target_toughness) noexcept
 		{
 			out_power_boost = 0;
 			const rules::CardDef* best = nullptr;
@@ -1535,11 +1905,13 @@ namespace manaclub::game
 			{
 				if (!has_simple_cast_profile(card) ||
 					(card.type != rules::CardType::instant && card.type != rules::CardType::sorcery) ||
-					!card.modal_options.empty())
+					!card.modal_options.empty() ||
+					!cost_payable_by_pack_lands(card.cost, cards) ||
+					!effect_list_has_legal_targets(card, card.effect, card.effects, board_ctx))
 				{
 					continue;
 				}
-				const int boost = effect_list_power_boost(card.effect, card.effects);
+				const int boost = effect_list_power_boost(card.effect, card.effects, target_toughness);
 				if (boost <= 0)
 				{
 					continue;
@@ -1559,16 +1931,35 @@ namespace manaclub::game
 		const rules::CardDef* find_direct_burn_spell(
 			const std::vector<rules::CardDef>& cards,
 			int min_damage,
-			int& out_damage) noexcept
+			int& out_damage,
+			const LessonBoardContext& board_ctx,
+			bool stack_threat_only = false,
+			bool* out_targets_player = nullptr) noexcept
 		{
 			out_damage = 0;
+			if (out_targets_player != nullptr)
+			{
+				*out_targets_player = false;
+			}
 			const rules::CardDef* best = nullptr;
 			int best_dmg = 0;
 			for (const rules::CardDef& card : cards)
 			{
 				if (!has_simple_cast_profile(card) ||
 					(card.type != rules::CardType::instant && card.type != rules::CardType::sorcery) ||
-					!card.modal_options.empty())
+					!card.modal_options.empty() ||
+					!cost_payable_by_pack_lands(card.cost, cards))
+				{
+					continue;
+				}
+				if (stack_threat_only)
+				{
+					if (!effect_list_clean_stack_burn(card.effect, card.effects))
+					{
+						continue;
+					}
+				}
+				else if (!effect_list_has_legal_targets(card, card.effect, card.effects, board_ctx))
 				{
 					continue;
 				}
@@ -1586,6 +1977,10 @@ namespace manaclub::game
 				}
 			}
 			out_damage = best_dmg;
+			if (out_targets_player != nullptr && best != nullptr)
+			{
+				*out_targets_player = effect_list_targets_player_damage(best->effect, best->effects);
+			}
 			return best;
 		}
 
@@ -1755,13 +2150,15 @@ namespace manaclub::game
 			sync_preset_spec(pack, preset);
 			return preset;
 		}
+		const rules::ManaColorFlags attacker_prot = effective_self_protection_colors(*attacker);
+		const int attacker_toughness = effective_self_toughness(*attacker);
 
 		switch (id)
 		{
 		case AcademyLessonId::basics_combat:
 		{
 			const rules::CardDef* hand_creature =
-				find_academy_attacker(cards, 1, 3, false, attacker->id);
+				find_academy_attacker(cards, 1, 3, false, attacker->id, true);
 			preset.puzzle_def.player.battlefield.push_back(
 				world::PuzzlePermanentSetup{ attacker->id });
 			push_featured_unique(preset.featured_card_ids, attacker);
@@ -1779,7 +2176,7 @@ namespace manaclub::game
 					preset.puzzle_def.player, cards, hand_creature->cost, 0,
 					first_card_color(hand_creature));
 			}
-			else
+			else if (cost_payable_by_pack_lands(attacker->cost, cards))
 			{
 				preset.puzzle_def.player.hand.push_back(attacker->id);
 				add_lands_for_mana_cost(
@@ -1795,6 +2192,21 @@ namespace manaclub::game
 			preset.goal = rules::PuzzleGoal::survive;
 			preset.puzzle_def.opponent.life = 10;
 
+			LessonBoardContext stack_ctx;
+			stack_ctx.has_friendly_creature = true;
+			stack_ctx.friendly_creature_protection = attacker_prot;
+
+			int burn_dmg = 0;
+			bool opp_burn_targets_player = false;
+			const rules::CardDef* opp_burn = find_direct_burn_spell(
+				cards, 2, burn_dmg, stack_ctx, true, &opp_burn_targets_player);
+			if (opp_burn == nullptr)
+			{
+				opp_burn = find_direct_burn_spell(
+					cards, 1, burn_dmg, stack_ctx, true, &opp_burn_targets_player);
+			}
+			stack_ctx.has_spell_on_stack = (opp_burn != nullptr);
+
 			// Prefer gain_life instant, then counter_spell, then drain_life, then any instant.
 			const rules::CardDef* gain_instant = nullptr;
 			int gain_amount = 0;
@@ -1806,7 +2218,9 @@ namespace manaclub::game
 			{
 				if (!has_simple_cast_profile(card) ||
 					card.type != rules::CardType::instant ||
-					!card.modal_options.empty())
+					!card.modal_options.empty() ||
+					!cost_payable_by_pack_lands(card.cost, cards) ||
+					!effect_list_has_legal_targets(card, card.effect, card.effects, stack_ctx))
 				{
 					continue;
 				}
@@ -1845,13 +2259,6 @@ namespace manaclub::game
 				}
 			}
 
-			int burn_dmg = 0;
-			const rules::CardDef* opp_burn = find_direct_burn_spell(cards, 2, burn_dmg);
-			if (opp_burn == nullptr)
-			{
-				opp_burn = find_direct_burn_spell(cards, 1, burn_dmg);
-			}
-
 			const rules::CardDef* defense = gain_instant != nullptr
 				? gain_instant
 				: (counter_instant != nullptr
@@ -1875,7 +2282,10 @@ namespace manaclub::game
 				world::PuzzleStackItemSetup stack_item;
 				stack_item.card_id = opp_burn->id;
 				stack_item.controller = 1;
-				stack_item.target = { rules::TargetKind::player, 0 };
+				if (opp_burn_targets_player)
+				{
+					stack_item.target = { rules::TargetKind::player, 0 };
+				}
 				preset.puzzle_def.starting_stack.push_back(std::move(stack_item));
 
 				push_featured_unique(preset.featured_card_ids, defense);
@@ -1908,8 +2318,19 @@ namespace manaclub::game
 
 		case AcademyLessonId::equipment_auras:
 		{
-			const rules::CardDef* equip = nullptr;
-			const rules::CardDef* aura = nullptr;
+			auto attachment_ok = [&](const rules::CardDef& card) noexcept -> bool
+			{
+				return !card.grants_keywords.has(rules::Keyword::defender) &&
+					!card.grants_keywords.has(rules::Keyword::cant_attack) &&
+					!has_positive_tax_modifier(card) &&
+					!has_bad_creature_static_buff(card, *attacker) &&
+					attacker_toughness + card.grants_toughness >= 1 &&
+					!rules::source_matches_protection(attacker_prot, &card) &&
+					!rules::source_matches_protection(card.grants_protection_colors, &card);
+			};
+
+			std::vector<const rules::CardDef*> equips;
+			std::vector<const rules::CardDef*> auras;
 
 			for (const rules::CardDef& card : cards)
 			{
@@ -1918,26 +2339,84 @@ namespace manaclub::game
 					continue;
 				}
 				if (card.type == rules::CardType::artifact &&
-					card.is_equipment && card.grants_power > 0)
+					card.is_equipment && card.grants_power > 0 &&
+					cost_payable_by_pack_lands(card.equip_cost, cards) &&
+					attachment_ok(card))
 				{
-					if (equip == nullptr ||
-						card.equip_cost.total() < equip->equip_cost.total() ||
-						(card.equip_cost.total() == equip->equip_cost.total() &&
-						 card.grants_power > equip->grants_power))
-					{
-						equip = &card;
-					}
+					equips.push_back(&card);
 				}
 				if (card.type == rules::CardType::enchantment &&
-					card.is_aura && card.grants_power > 0)
+					card.is_aura && card.grants_power > 0 &&
+					cost_payable_by_pack_lands(card.cost, cards) &&
+					attachment_ok(card))
 				{
-					if (aura == nullptr ||
-						card.cost.total() < aura->cost.total() ||
-						(card.cost.total() == aura->cost.total() &&
-						 card.grants_power > aura->grants_power))
+					auras.push_back(&card);
+				}
+			}
+
+			std::sort(equips.begin(), equips.end(),
+				[](const rules::CardDef* a, const rules::CardDef* b) noexcept
+				{
+					if (a->equip_cost.total() != b->equip_cost.total())
 					{
-						aura = &card;
+						return a->equip_cost.total() < b->equip_cost.total();
 					}
+					if (a->grants_power != b->grants_power)
+					{
+						return a->grants_power > b->grants_power;
+					}
+					return a->name < b->name;
+				});
+			std::sort(auras.begin(), auras.end(),
+				[](const rules::CardDef* a, const rules::CardDef* b) noexcept
+				{
+					if (a->cost.total() != b->cost.total())
+					{
+						return a->cost.total() < b->cost.total();
+					}
+					if (a->grants_power != b->grants_power)
+					{
+						return a->grants_power > b->grants_power;
+					}
+					return a->name < b->name;
+				});
+
+			const rules::CardDef* equip = nullptr;
+			const rules::CardDef* aura = nullptr;
+			int best_pair_cost = 0;
+			int best_pair_power = 0;
+			for (const rules::CardDef* e : equips)
+			{
+				for (const rules::CardDef* a : auras)
+				{
+					if (rules::source_matches_protection(e->grants_protection_colors, a) ||
+						rules::source_matches_protection(a->grants_protection_colors, e) ||
+						attacker_toughness + e->grants_toughness + a->grants_toughness < 1)
+					{
+						continue;
+					}
+					const int pair_cost = e->equip_cost.total() + a->cost.total();
+					const int pair_power = e->grants_power + a->grants_power;
+					if (equip == nullptr ||
+						pair_cost < best_pair_cost ||
+						(pair_cost == best_pair_cost && pair_power > best_pair_power))
+					{
+						equip = e;
+						aura = a;
+						best_pair_cost = pair_cost;
+						best_pair_power = pair_power;
+					}
+				}
+			}
+			if (equip == nullptr && aura == nullptr)
+			{
+				if (!equips.empty())
+				{
+					equip = equips.front();
+				}
+				else if (!auras.empty())
+				{
+					aura = auras.front();
 				}
 			}
 
@@ -1971,8 +2450,11 @@ namespace manaclub::game
 			else
 			{
 				preset.used_fallback = true;
+				LessonBoardContext equip_ctx;
+				equip_ctx.has_friendly_creature = true;
+				equip_ctx.friendly_creature_protection = attacker_prot;
 				int pump_boost = 0;
-				if (const rules::CardDef* pump = find_pump_spell(cards, pump_boost);
+				if (const rules::CardDef* pump = find_pump_spell(cards, pump_boost, equip_ctx, attacker_toughness);
 					pump != nullptr)
 				{
 					preset.fallback_note =
@@ -2000,13 +2482,18 @@ namespace manaclub::game
 
 		case AcademyLessonId::modal_cycling:
 		{
+			LessonBoardContext modal_ctx;
+			modal_ctx.has_friendly_creature = true;
+			modal_ctx.friendly_creature_protection = attacker_prot;
+
 			const rules::CardDef* modal = nullptr;
 			int modal_bonus = 0;
 			const rules::CardDef* cycler = nullptr;
 
 			for (const rules::CardDef& card : cards)
 			{
-				if (!has_simple_cast_profile(card))
+				if (!has_simple_cast_profile(card) ||
+					!cost_payable_by_pack_lands(card.cost, cards))
 				{
 					continue;
 				}
@@ -2014,15 +2501,25 @@ namespace manaclub::game
 					(card.type == rules::CardType::instant ||
 					 card.type == rules::CardType::sorcery))
 				{
+					bool any_legal_mode = false;
 					int best_opt = 0;
 					for (const rules::ModalOption& opt : card.modal_options)
 					{
+						if (!effect_list_has_legal_targets(card, opt.effect, opt.effects, modal_ctx))
+						{
+							continue;
+						}
+						any_legal_mode = true;
 						best_opt = std::max(
 							best_opt,
 							effect_list_direct_player_damage(opt.effect, opt.effects));
 						best_opt = std::max(
 							best_opt,
-							effect_list_power_boost(opt.effect, opt.effects));
+							effect_list_power_boost(opt.effect, opt.effects, attacker_toughness));
+					}
+					if (!any_legal_mode)
+					{
+						continue;
 					}
 					const bool better =
 						modal == nullptr ||
@@ -2039,7 +2536,8 @@ namespace manaclub::game
 
 			for (const rules::CardDef& card : cards)
 			{
-				if (card.is_token || !card.cycling_cost.has_value())
+				if (card.is_token || !card.cycling_cost.has_value() ||
+					!cost_payable_by_pack_lands(*card.cycling_cost, cards))
 				{
 					continue;
 				}
@@ -2057,7 +2555,8 @@ namespace manaclub::game
 			{
 				for (const rules::CardDef& card : cards)
 				{
-					if (!card.is_token && card.cycling_cost.has_value())
+					if (!card.is_token && card.cycling_cost.has_value() &&
+						cost_payable_by_pack_lands(*card.cycling_cost, cards))
 					{
 						cycler = &card;
 						break;
@@ -2091,23 +2590,28 @@ namespace manaclub::game
 
 					// Stack a rewarding top card (library.back()) for the cycling draw.
 					int finisher_bonus = 0;
-					const rules::CardDef* draw_reward = find_direct_burn_spell(cards, 1, finisher_bonus);
+					const rules::CardDef* draw_reward =
+						find_direct_burn_spell(cards, 1, finisher_bonus, modal_ctx);
 					if (draw_reward == nullptr)
 					{
-						draw_reward = find_pump_spell(cards, finisher_bonus);
+						draw_reward =
+							find_pump_spell(cards, finisher_bonus, modal_ctx, attacker_toughness);
 					}
-					if (draw_reward == nullptr)
+					if (draw_reward == nullptr && cost_payable_by_pack_lands(attacker->cost, cards))
 					{
 						draw_reward = attacker;
 					}
-					add_lands_for_mana_cost(
-						preset.puzzle_def.player, cards, draw_reward->cost, 0,
-						first_card_color(draw_reward));
-					if (modal == nullptr)
+					if (draw_reward != nullptr)
 					{
-						target_life = std::max(target_life, attacker->power + finisher_bonus);
+						add_lands_for_mana_cost(
+							preset.puzzle_def.player, cards, draw_reward->cost, 0,
+							first_card_color(draw_reward));
+						if (modal == nullptr)
+						{
+							target_life = std::max(target_life, attacker->power + finisher_bonus);
+						}
+						preset.puzzle_def.player.library.push_back(draw_reward->id);
 					}
-					preset.puzzle_def.player.library.push_back(draw_reward->id);
 				}
 			}
 			else
@@ -2119,6 +2623,9 @@ namespace manaclub::game
 					if (has_simple_cast_profile(card) &&
 						(card.type == rules::CardType::instant ||
 						 card.type == rules::CardType::sorcery) &&
+						card.modal_options.empty() &&
+						cost_payable_by_pack_lands(card.cost, cards) &&
+						effect_list_has_legal_targets(card, card.effect, card.effects, modal_ctx) &&
 						effect_list_has_kind(card.effect, card.effects, rules::EffectKind::draw_cards))
 					{
 						if (draw_spell == nullptr || card.cost.total() < draw_spell->cost.total())
@@ -2156,33 +2663,98 @@ namespace manaclub::game
 			const rules::CardDef* fb = nullptr;
 			int fb_rank = -1;
 			int fb_bonus = 0;
+			bool fb_seed_gy_creature = false;
 
-			for (const rules::CardDef& card : cards)
+			auto evaluate_fb_effects = [&](
+				const rules::CardDef& card,
+				const rules::SpellEffect& eff,
+				const std::vector<rules::SpellEffect>& effs,
+				int& out_rank,
+				int& out_bonus,
+				bool& out_seed_gy) noexcept -> bool
 			{
-				if (!has_simple_cast_profile(card) || !card.flashback_cost.has_value())
-				{
-					continue;
-				}
-				const int dmg = effect_list_direct_player_damage(card.effect, card.effects);
-				const int boost = effect_list_power_boost(card.effect, card.effects);
 				const bool reanim = effect_list_has_kind(
-					card.effect, card.effects, rules::EffectKind::reanimate_creature);
-
-				int rank = 0;
-				int bonus = 0;
+					eff, effs, rules::EffectKind::reanimate_creature);
+				const bool ret_gy = effect_list_has_kind(
+					eff, effs, rules::EffectKind::return_from_graveyard);
+				const bool needs_gy = reanim || ret_gy;
+				LessonBoardContext fb_ctx;
+				fb_ctx.has_friendly_creature = true;
+				fb_ctx.friendly_creature_protection = attacker_prot;
+				fb_ctx.has_graveyard_creature = needs_gy;
+				fb_ctx.has_graveyard_card = needs_gy;
+				if (!effect_list_has_legal_targets(card, eff, effs, fb_ctx))
+				{
+					return false;
+				}
+				const int dmg = effect_list_direct_player_damage(eff, effs);
+				const int boost = effect_list_power_boost(eff, effs, attacker_toughness);
+				out_seed_gy = needs_gy;
 				if (dmg > 0)
 				{
-					rank = 3;
-					bonus = dmg;
+					out_rank = 3;
+					out_bonus = dmg;
 				}
 				else if (boost > 0)
 				{
-					rank = 2;
-					bonus = boost;
+					out_rank = 2;
+					out_bonus = boost;
 				}
-				else if (reanim)
+				else if (needs_gy)
 				{
-					rank = 1;
+					out_rank = 1;
+					out_bonus = 0;
+				}
+				else
+				{
+					out_rank = 0;
+					out_bonus = 0;
+				}
+				return true;
+			};
+
+			for (const rules::CardDef& card : cards)
+			{
+				if (!has_simple_cast_profile(card) ||
+					!card.flashback_cost.has_value() ||
+					!cost_payable_by_pack_lands(*card.flashback_cost, cards))
+				{
+					continue;
+				}
+
+				bool any_legal = false;
+				int rank = -1;
+				int bonus = 0;
+				bool seed_gy = false;
+				if (card.modal_options.empty())
+				{
+					any_legal = evaluate_fb_effects(
+						card, card.effect, card.effects, rank, bonus, seed_gy);
+				}
+				else
+				{
+					for (const rules::ModalOption& opt : card.modal_options)
+					{
+						int opt_rank = -1;
+						int opt_bonus = 0;
+						bool opt_seed_gy = false;
+						if (evaluate_fb_effects(
+								card, opt.effect, opt.effects, opt_rank, opt_bonus, opt_seed_gy))
+						{
+							if (!any_legal || opt_rank > rank ||
+								(opt_rank == rank && opt_bonus > bonus))
+							{
+								any_legal = true;
+								rank = opt_rank;
+								bonus = opt_bonus;
+								seed_gy = opt_seed_gy;
+							}
+						}
+					}
+				}
+				if (!any_legal)
+				{
+					continue;
 				}
 
 				if (fb == nullptr ||
@@ -2192,6 +2764,7 @@ namespace manaclub::game
 					fb = &card;
 					fb_rank = rank;
 					fb_bonus = bonus;
+					fb_seed_gy_creature = seed_gy;
 				}
 			}
 
@@ -2203,7 +2776,7 @@ namespace manaclub::game
 			if (fb != nullptr)
 			{
 				preset.puzzle_def.player.graveyard.push_back(fb->id);
-				if (effect_list_has_kind(fb->effect, fb->effects, rules::EffectKind::reanimate_creature))
+				if (fb_seed_gy_creature)
 				{
 					preset.puzzle_def.player.graveyard.push_back(attacker->id);
 				}
@@ -2216,12 +2789,21 @@ namespace manaclub::game
 			else
 			{
 				preset.used_fallback = true;
+				LessonBoardContext rec_ctx;
+				rec_ctx.has_friendly_creature = true;
+				rec_ctx.friendly_creature_protection = attacker_prot;
+				rec_ctx.has_graveyard_creature = true;
+				rec_ctx.has_graveyard_card = true;
+
 				const rules::CardDef* recursion = nullptr;
 				for (const rules::CardDef& card : cards)
 				{
 					if (has_simple_cast_profile(card) &&
 						(card.type == rules::CardType::instant ||
 						 card.type == rules::CardType::sorcery) &&
+						card.modal_options.empty() &&
+						cost_payable_by_pack_lands(card.cost, cards) &&
+						effect_list_has_legal_targets(card, card.effect, card.effects, rec_ctx) &&
 						(effect_list_has_kind(card.effect, card.effects, rules::EffectKind::reanimate_creature) ||
 						 effect_list_has_kind(card.effect, card.effects, rules::EffectKind::return_from_graveyard)))
 					{
@@ -2261,7 +2843,8 @@ namespace manaclub::game
 			const rules::CardDef* saga = nullptr;
 			for (const rules::CardDef& card : cards)
 			{
-				if (!has_simple_cast_profile(card) || !rules::is_saga(card))
+				if (!has_simple_cast_profile(card) || !rules::is_saga(card) ||
+					!cost_payable_by_pack_lands(card.cost, cards))
 				{
 					continue;
 				}
@@ -2278,7 +2861,8 @@ namespace manaclub::game
 			const rules::CardDef* trig_creature = nullptr;
 			for (const rules::CardDef& card : cards)
 			{
-				if (!is_clean_attacker(card) || card.triggers.empty())
+				if (!is_clean_attacker(card) || card.triggers.empty() ||
+					!cost_payable_by_pack_lands(card.cost, cards))
 				{
 					continue;
 				}
@@ -2667,9 +3251,9 @@ namespace manaclub::game
 			: player_pool;
 
 		setup.player_deck = build_ordered_deck(
-			player_pool, fallback_pool, target_size, pack.max_copies_per_card);
+			player_pool, fallback_pool, primary, secondary, target_size, pack.max_copies_per_card);
 		setup.opp_deck = build_ordered_deck(
-			opp_pool, fallback_pool, target_size, pack.max_copies_per_card);
+			opp_pool, fallback_pool, opp_primary, std::nullopt, target_size, pack.max_copies_per_card);
 		return setup;
 	}
 
@@ -2743,6 +3327,8 @@ namespace manaclub::game
 		if (pack.has_tutorial && !rules::match_over(match))
 		{
 			const bool has_pending_or_special_prompt =
+				match.phase == rules::Phase::mulligan ||
+				match.players[0].bottom_cards_needed > 0 ||
 				match.has_pending_choice() ||
 				rules::needs_trigger_target(match) ||
 				rules::needs_scry_choice(match) ||
@@ -2764,31 +3350,37 @@ namespace manaclub::game
 				(match.phase == rules::Phase::combat_blockers &&
 					(match.active_player != 1 || !rules::needs_blocker_declaration(match)));
 
+			const bool wrong_main_turn =
+				(match.phase == rules::Phase::main_1 || match.phase == rules::Phase::main_2) &&
+				match.active_player != 0;
+
 			const bool opponent_acting =
 				(rules::needs_attacker_declaration(match) && match.active_player != 0) ||
 				(rules::needs_blocker_declaration(match) && match.active_player != 1) ||
 				(!rules::needs_attacker_declaration(match) &&
 					!rules::needs_blocker_declaration(match) &&
 					!targeting &&
-					match.phase != rules::Phase::mulligan &&
 					match.priority_player != 0);
 
-			if (!has_pending_or_special_prompt &&
-				!post_declaration_combat &&
-				!wrong_combat_role &&
-				!opponent_acting)
+			if (!has_pending_or_special_prompt && !opponent_acting)
 			{
+				const bool allow_phase_rules =
+					!post_declaration_combat && !wrong_combat_role && !wrong_main_turn;
 				const bool stack_nonempty = !match.stack.empty();
 				const bool has_playable_land = player_has_playable_land(match, catalog, 0);
 				const bool instants_only =
 					stack_nonempty ||
+					match.active_player != 0 ||
 					(match.phase != rules::Phase::main_1 && match.phase != rules::Phase::main_2);
 				const bool has_castable_spell =
 					player_has_castable_spell(match, catalog, 0, instants_only);
 				const bool has_attackers =
 					player_has_ready_attacker(match, catalog, 0, false);
 
-				if (const std::optional<std::string_view> matched = world::match_tutorial_hint(
+				std::optional<std::string_view> matched;
+				if (allow_phase_rules)
+				{
+					matched = world::match_tutorial_hint(
 						pack.tutorial,
 						match.phase,
 						match.turn_number,
@@ -2798,7 +3390,25 @@ namespace manaclub::game
 						has_playable_land,
 						has_castable_spell,
 						has_attackers);
-					matched.has_value())
+				}
+				else
+				{
+					for (const world::TutorialHintRule& rule : pack.tutorial.hints)
+					{
+						if (rule.text.empty() || rule.phase.has_value()) continue;
+						if (rule.min_turn.has_value() && match.turn_number < *rule.min_turn) continue;
+						if (rule.max_turn.has_value() && match.turn_number > *rule.max_turn) continue;
+						if (rule.targeting.has_value() && *rule.targeting != targeting) continue;
+						if (rule.has_selected_hand.has_value() && *rule.has_selected_hand != has_selected_hand) continue;
+						if (rule.stack_nonempty.has_value() && *rule.stack_nonempty != stack_nonempty) continue;
+						if (rule.has_playable_land.has_value() && *rule.has_playable_land != has_playable_land) continue;
+						if (rule.has_castable_spell.has_value() && *rule.has_castable_spell != has_castable_spell) continue;
+						if (rule.has_attackers.has_value() && *rule.has_attackers != has_attackers) continue;
+						matched = rule.text;
+						break;
+					}
+				}
+				if (matched.has_value())
 				{
 					return std::string(*matched);
 				}

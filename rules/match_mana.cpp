@@ -295,7 +295,11 @@ namespace manaclub::rules
 						produces_target = true;
 						continue;
 					}
-					const int d = future_demand[c];
+					const int base_d = future_demand[c] > 0 ? future_demand[c] : 0;
+					const int rem_def = deficits[c] > 0 ? deficits[c] : 0;
+					const int d = (base_d <= std::numeric_limits<int>::max() - rem_def)
+						? (base_d + rem_def)
+						: std::numeric_limits<int>::max();
 					if (d > 0)
 					{
 						if (avail_counts[c] <= d)
@@ -443,8 +447,16 @@ namespace manaclub::rules
 				return std::nullopt;
 			}
 
-			const std::array<int, mana_color_count> future_demand =
+			std::array<int, mana_color_count> post_demand =
 				compute_future_demand(state, catalog, player);
+			for (std::size_t c = 0; c < mana_color_count; ++c)
+			{
+				const int pips = cost.colored[c];
+				if (pips > 0)
+				{
+					post_demand[c] = (post_demand[c] > pips) ? (post_demand[c] - pips) : 0;
+				}
+			}
 
 			std::array<int, mana_color_count> deficits{};
 			for (std::size_t c = 0; c < mana_color_count; ++c)
@@ -456,7 +468,7 @@ namespace manaclub::rules
 			std::vector<PlannedLandTap> chosen;
 			int nodes_remaining = 512;
 			if (!assign_colored_deficits(
-				lands, deficits, future_demand, has_utility_ability, chosen, nodes_remaining))
+				lands, deficits, post_demand, has_utility_ability, chosen, nodes_remaining))
 			{
 				if (nodes_remaining > 0)
 				{
@@ -548,7 +560,7 @@ namespace manaclub::rules
 					for (const ManaColor mc : lands[i].colors)
 					{
 						const std::size_t c = color_index(mc);
-						const int d = future_demand[c];
+						const int d = post_demand[c];
 						if (d > 0)
 						{
 							if (available_color_counts[c] <= d)
@@ -625,7 +637,7 @@ namespace manaclub::rules
 					for (const ManaColor mc : pick.colors)
 					{
 						const std::size_t c = color_index(mc);
-						const int d = future_demand[c];
+						const int d = post_demand[c];
 						const int av = available_color_counts[c];
 						if (d < best_c_demand || (d == best_c_demand && av > best_c_avail))
 						{
@@ -1470,6 +1482,518 @@ namespace manaclub::rules
 		(void)undo_all_manual_land_taps_impl(state, catalog, player);
 	}
 
+	namespace
+	{
+		int saturating_add_nonneg(int a, int b) noexcept
+		{
+			const int lhs = a > 0 ? a : 0;
+			const int rhs = b > 0 ? b : 0;
+			return (lhs <= std::numeric_limits<int>::max() - rhs)
+				? (lhs + rhs)
+				: std::numeric_limits<int>::max();
+		}
+
+		int saturating_mul_nonneg(int a, int b) noexcept
+		{
+			if (a <= 0 || b <= 0)
+			{
+				return 0;
+			}
+			if (a > std::numeric_limits<int>::max() / b)
+			{
+				return std::numeric_limits<int>::max();
+			}
+			return a * b;
+		}
+
+		struct OpenAbilityOption
+		{
+			std::size_t ability_index = 0;
+			bool tap = false;
+			bool sacrifice_self = false;
+			bool once_per_turn = false;
+			int charge_cost = 0;
+			int amount = 0;
+			int colorless = 0;
+			ManaColorList colors{};
+		};
+
+		struct ExclusiveManaBucket
+		{
+			bool has = false;
+			int charge_cost = 0;
+			std::size_t ability_index = 0;
+			bool requires_sacrifice = false;
+			int amount = 0;
+			int colorless = 0;
+			ManaColorList colors{};
+			std::array<std::optional<std::size_t>, mana_color_count> color_ability_indices{};
+			std::optional<std::size_t> colorless_ability_index{};
+		};
+
+		void merge_option_into_bucket(
+			ExclusiveManaBucket& bucket,
+			const OpenAbilityOption& opt) noexcept
+		{
+			if (!bucket.has || opt.amount > bucket.amount)
+			{
+				bucket.has = true;
+				bucket.charge_cost = opt.charge_cost;
+				bucket.ability_index = opt.ability_index;
+				bucket.requires_sacrifice = opt.sacrifice_self;
+				bucket.amount = opt.amount;
+				bucket.colorless = opt.colorless;
+				bucket.colors = opt.colors;
+				bucket.color_ability_indices.fill(std::nullopt);
+				for (const ManaColor mc : opt.colors)
+				{
+					bucket.color_ability_indices[color_index(mc)] = opt.ability_index;
+				}
+				bucket.colorless_ability_index = (opt.colorless > 0)
+					? std::optional<std::size_t>(opt.ability_index)
+					: std::nullopt;
+				return;
+			}
+			if (opt.amount == bucket.amount)
+			{
+				for (const ManaColor mc : opt.colors)
+				{
+					const std::size_t c = color_index(mc);
+					if (!bucket.colors.contains(mc))
+					{
+						bucket.colors.push_back(mc);
+					}
+					if (!bucket.color_ability_indices[c].has_value())
+					{
+						bucket.color_ability_indices[c] = opt.ability_index;
+					}
+				}
+				if (opt.colorless > 0 &&
+					(!bucket.colorless_ability_index.has_value() ||
+						opt.colorless > bucket.colorless))
+				{
+					bucket.colorless = opt.colorless;
+					bucket.colorless_ability_index = opt.ability_index;
+				}
+			}
+		}
+
+		void add_bucket_by_charge(
+			std::vector<ExclusiveManaBucket>& buckets,
+			const OpenAbilityOption& opt)
+		{
+			for (ExclusiveManaBucket& bucket : buckets)
+			{
+				if (bucket.charge_cost == opt.charge_cost)
+				{
+					merge_option_into_bucket(bucket, opt);
+					return;
+				}
+			}
+			ExclusiveManaBucket bucket;
+			merge_option_into_bucket(bucket, opt);
+			buckets.push_back(std::move(bucket));
+		}
+
+		struct ChargeDpCell
+		{
+			int mana = 0;
+			int colorless = 0;
+		};
+
+		bool better_charge_dp_cell(
+			const ChargeDpCell& cand,
+			const ChargeDpCell& cur) noexcept
+		{
+			if (cand.mana != cur.mana)
+			{
+				return cand.mana > cur.mana;
+			}
+			return cand.colorless > cur.colorless;
+		}
+
+		std::vector<ChargeDpCell> run_charge_dp(
+			const std::vector<OpenAbilityOption>& opts,
+			int budget,
+			std::size_t skip_index)
+		{
+			std::vector<ChargeDpCell> dp(static_cast<std::size_t>(budget) + 1);
+			for (std::size_t i = 0; i < opts.size(); ++i)
+			{
+				if (i == skip_index)
+				{
+					continue;
+				}
+				const OpenAbilityOption& opt = opts[i];
+				if (opt.charge_cost <= 0 || opt.charge_cost > budget)
+				{
+					continue;
+				}
+				const int max_copies = opt.once_per_turn ? 1 : (budget / opt.charge_cost);
+				int remaining = max_copies;
+				int chunk = 1;
+				while (remaining > 0)
+				{
+					const int take = std::min(chunk, remaining);
+					remaining -= take;
+					chunk = (chunk <= remaining / 2) ? (chunk * 2) : remaining;
+					const std::int64_t weight64 =
+						static_cast<std::int64_t>(take) * static_cast<std::int64_t>(opt.charge_cost);
+					if (weight64 > static_cast<std::int64_t>(budget))
+					{
+						break;
+					}
+					const int weight = static_cast<int>(weight64);
+					const int val_mana = saturating_mul_nonneg(take, opt.amount);
+					const int val_colorless = saturating_mul_nonneg(take, opt.colorless);
+					for (int c = budget; c >= weight; --c)
+					{
+						const ChargeDpCell prev = dp[static_cast<std::size_t>(c - weight)];
+						const ChargeDpCell cand{
+							saturating_add_nonneg(prev.mana, val_mana),
+							saturating_add_nonneg(prev.colorless, val_colorless) };
+						ChargeDpCell& dst = dp[static_cast<std::size_t>(c)];
+						if (better_charge_dp_cell(cand, dst))
+						{
+							dst = cand;
+						}
+					}
+				}
+			}
+			return dp;
+		}
+
+		ExclusiveManaBucket solve_charge_only_bucket(
+			const std::vector<OpenAbilityOption>& charge_only_opts,
+			int budget)
+		{
+			ExclusiveManaBucket out_bucket;
+			if (budget <= 0 || charge_only_opts.empty())
+			{
+				return out_bucket;
+			}
+			std::vector<OpenAbilityOption> eligible;
+			eligible.reserve(charge_only_opts.size());
+			for (const OpenAbilityOption& opt : charge_only_opts)
+			{
+				if (opt.charge_cost > 0 && opt.charge_cost <= budget)
+				{
+					eligible.push_back(opt);
+				}
+			}
+			if (eligible.empty())
+			{
+				return out_bucket;
+			}
+
+			bool uniform = true;
+			const int unit_cost = eligible[0].charge_cost;
+			const int unit_amount = eligible[0].amount;
+			for (std::size_t i = 1; i < eligible.size(); ++i)
+			{
+				if (eligible[i].charge_cost != unit_cost || eligible[i].amount != unit_amount)
+				{
+					uniform = false;
+					break;
+				}
+			}
+
+			if (uniform)
+			{
+				const int cap_by_counters = budget / unit_cost;
+				int sum_max_acts = 0;
+				struct ColorlessEntry
+				{
+					int colorless = 0;
+					int max_acts = 0;
+					std::size_t ability_index = 0;
+				};
+				std::vector<ColorlessEntry> cl_entries;
+				for (const OpenAbilityOption& opt : eligible)
+				{
+					const int opt_acts = opt.once_per_turn ? 1 : cap_by_counters;
+					sum_max_acts = saturating_add_nonneg(sum_max_acts, opt_acts);
+					if (opt.colorless > 0)
+					{
+						cl_entries.push_back(ColorlessEntry{
+							opt.colorless,
+							opt_acts,
+							opt.ability_index });
+					}
+				}
+				const int total_acts = std::min(cap_by_counters, sum_max_acts);
+				if (total_acts <= 0 || unit_amount <= 0)
+				{
+					return out_bucket;
+				}
+				out_bucket.has = true;
+				out_bucket.ability_index = eligible[0].ability_index;
+				out_bucket.amount = saturating_mul_nonneg(total_acts, unit_amount);
+				for (const OpenAbilityOption& opt : eligible)
+				{
+					for (const ManaColor mc : opt.colors)
+					{
+						const std::size_t c = color_index(mc);
+						if (!out_bucket.colors.contains(mc))
+						{
+							out_bucket.colors.push_back(mc);
+						}
+						if (!out_bucket.color_ability_indices[c].has_value())
+						{
+							out_bucket.color_ability_indices[c] = opt.ability_index;
+						}
+					}
+				}
+				std::sort(cl_entries.begin(), cl_entries.end(),
+					[](const ColorlessEntry& a, const ColorlessEntry& b) noexcept
+					{
+						if (a.colorless != b.colorless)
+						{
+							return a.colorless > b.colorless;
+						}
+						return a.ability_index < b.ability_index;
+					});
+				int acts_left = total_acts;
+				for (const ColorlessEntry& entry : cl_entries)
+				{
+					if (acts_left <= 0)
+					{
+						break;
+					}
+					const int take = std::min(acts_left, entry.max_acts);
+					if (take <= 0)
+					{
+						continue;
+					}
+					out_bucket.colorless = saturating_add_nonneg(
+						out_bucket.colorless,
+						saturating_mul_nonneg(take, entry.colorless));
+					if (!out_bucket.colorless_ability_index.has_value())
+					{
+						out_bucket.colorless_ability_index = entry.ability_index;
+					}
+					acts_left -= take;
+				}
+				return out_bucket;
+			}
+
+			constexpr int max_charge_dp_budget = 256;
+			if (budget <= max_charge_dp_budget)
+			{
+				const std::vector<ChargeDpCell> dp =
+					run_charge_dp(eligible, budget, eligible.size());
+				const ChargeDpCell best = dp[static_cast<std::size_t>(budget)];
+				if (best.mana <= 0)
+				{
+					return out_bucket;
+				}
+				out_bucket.has = true;
+				out_bucket.amount = best.mana;
+				out_bucket.colorless = best.colorless;
+				bool set_rep = false;
+				for (std::size_t i = 0; i < eligible.size(); ++i)
+				{
+					const OpenAbilityOption& opt = eligible[i];
+					const int rem_budget = budget - opt.charge_cost;
+					const ChargeDpCell rem = opt.once_per_turn
+						? run_charge_dp(eligible, budget, i)[static_cast<std::size_t>(rem_budget)]
+						: dp[static_cast<std::size_t>(rem_budget)];
+					const int with_mana = saturating_add_nonneg(rem.mana, opt.amount);
+					if (with_mana != best.mana)
+					{
+						continue;
+					}
+					if (!set_rep)
+					{
+						out_bucket.ability_index = opt.ability_index;
+						set_rep = true;
+					}
+					for (const ManaColor mc : opt.colors)
+					{
+						const std::size_t c = color_index(mc);
+						if (!out_bucket.colors.contains(mc))
+						{
+							out_bucket.colors.push_back(mc);
+						}
+						if (!out_bucket.color_ability_indices[c].has_value())
+						{
+							out_bucket.color_ability_indices[c] = opt.ability_index;
+						}
+					}
+					if (opt.colorless > 0 &&
+						!out_bucket.colorless_ability_index.has_value() &&
+						saturating_add_nonneg(rem.colorless, opt.colorless) == best.colorless)
+					{
+						out_bucket.colorless_ability_index = opt.ability_index;
+					}
+				}
+				return out_bucket;
+			}
+
+			// Bounded fallback for very large heterogeneous charge budgets.
+			std::vector<std::size_t> order(eligible.size());
+			std::iota(order.begin(), order.end(), std::size_t{ 0 });
+			std::sort(order.begin(), order.end(),
+				[&eligible](std::size_t a, std::size_t b) noexcept
+				{
+					const double ratio_a = static_cast<double>(eligible[a].amount) /
+						static_cast<double>(eligible[a].charge_cost);
+					const double ratio_b = static_cast<double>(eligible[b].amount) /
+						static_cast<double>(eligible[b].charge_cost);
+					if (ratio_a != ratio_b)
+					{
+						return ratio_a > ratio_b;
+					}
+					return eligible[a].ability_index < eligible[b].ability_index;
+				});
+			int greedy_mana = 0;
+			int greedy_cl = 0;
+			int rem_budget = budget;
+			ExclusiveManaBucket greedy_bucket;
+			for (const std::size_t idx : order)
+			{
+				const OpenAbilityOption& opt = eligible[idx];
+				const int max_acts = opt.once_per_turn ? 1 : (rem_budget / opt.charge_cost);
+				const int take = std::min(max_acts, rem_budget / opt.charge_cost);
+				if (take <= 0)
+				{
+					continue;
+				}
+				rem_budget -= take * opt.charge_cost;
+				greedy_mana = saturating_add_nonneg(
+					greedy_mana, saturating_mul_nonneg(take, opt.amount));
+				greedy_cl = saturating_add_nonneg(
+					greedy_cl, saturating_mul_nonneg(take, opt.colorless));
+				if (!greedy_bucket.has)
+				{
+					greedy_bucket.has = true;
+					greedy_bucket.ability_index = opt.ability_index;
+				}
+				for (const ManaColor mc : opt.colors)
+				{
+					const std::size_t c = color_index(mc);
+					if (!greedy_bucket.colors.contains(mc))
+					{
+						greedy_bucket.colors.push_back(mc);
+					}
+					if (!greedy_bucket.color_ability_indices[c].has_value())
+					{
+						greedy_bucket.color_ability_indices[c] = opt.ability_index;
+					}
+				}
+				if (opt.colorless > 0 && !greedy_bucket.colorless_ability_index.has_value())
+				{
+					greedy_bucket.colorless_ability_index = opt.ability_index;
+				}
+			}
+			greedy_bucket.amount = greedy_mana;
+			greedy_bucket.colorless = greedy_cl;
+
+			ExclusiveManaBucket single_bucket;
+			for (const OpenAbilityOption& opt : eligible)
+			{
+				const int cap = budget / opt.charge_cost;
+				const int acts = opt.once_per_turn ? 1 : cap;
+				const int mana = saturating_mul_nonneg(acts, opt.amount);
+				if (mana > single_bucket.amount)
+				{
+					single_bucket = ExclusiveManaBucket{};
+					single_bucket.has = true;
+					single_bucket.ability_index = opt.ability_index;
+					single_bucket.amount = mana;
+					single_bucket.colorless = saturating_mul_nonneg(acts, opt.colorless);
+					single_bucket.colors = opt.colors;
+					for (const ManaColor mc : opt.colors)
+					{
+						single_bucket.color_ability_indices[color_index(mc)] = opt.ability_index;
+					}
+					if (opt.colorless > 0)
+					{
+						single_bucket.colorless_ability_index = opt.ability_index;
+					}
+				}
+			}
+			return (single_bucket.amount > greedy_bucket.amount) ? single_bucket : greedy_bucket;
+		}
+
+		struct PermManaPlan
+		{
+			bool valid = false;
+			int total_mana = 0;
+			int remaining_charges = 0;
+			int total_colorless = 0;
+			bool uses_tap_sac = false;
+			bool uses_sac = false;
+			ExclusiveManaBucket tap_only{};
+			ExclusiveManaBucket sac_only{};
+			ExclusiveManaBucket tap_sac{};
+			ExclusiveManaBucket charge_only{};
+		};
+
+		bool is_better_perm_plan(
+			const PermManaPlan& cand,
+			const PermManaPlan& best) noexcept
+		{
+			if (!best.valid)
+			{
+				return true;
+			}
+			if (cand.total_mana != best.total_mana)
+			{
+				return cand.total_mana > best.total_mana;
+			}
+			if (cand.uses_tap_sac != best.uses_tap_sac)
+			{
+				return !cand.uses_tap_sac;
+			}
+			if (cand.uses_sac != best.uses_sac)
+			{
+				return !cand.uses_sac;
+			}
+			if (cand.remaining_charges != best.remaining_charges)
+			{
+				return cand.remaining_charges > best.remaining_charges;
+			}
+			return cand.total_colorless > best.total_colorless;
+		}
+
+		void emit_open_mana_bucket(
+			OpenManaSummary& out,
+			int permanent_id,
+			bool is_land,
+			const ExclusiveManaBucket& bucket)
+		{
+			if (!bucket.has || bucket.amount <= 0)
+			{
+				return;
+			}
+			if (is_land)
+			{
+				out.land_mana = saturating_add_nonneg(out.land_mana, bucket.amount);
+			}
+			else
+			{
+				out.non_land_mana = saturating_add_nonneg(out.non_land_mana, bucket.amount);
+			}
+			out.colorless_sources = saturating_add_nonneg(out.colorless_sources, bucket.colorless);
+			for (const ManaColor mc : bucket.colors)
+			{
+				++out.colored_sources[color_index(mc)];
+			}
+			out.producers.push_back(OpenManaProducer{
+				permanent_id,
+				bucket.ability_index,
+				is_land,
+				true,
+				bucket.requires_sacrifice,
+				bucket.amount,
+				bucket.colorless,
+				bucket.colors,
+				bucket.color_ability_indices,
+				bucket.colorless_ability_index });
+		}
+	}
+
 	OpenManaSummary compute_open_mana(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -1513,7 +2037,7 @@ namespace manaclub::rules
 					if (!colors.empty())
 					{
 						land_has_tap_mana = true;
-						++out.land_mana;
+						out.land_mana = saturating_add_nonneg(out.land_mana, 1);
 						for (const ManaColor mc : colors)
 						{
 							++out.colored_sources[color_index(mc)];
@@ -1530,16 +2054,17 @@ namespace manaclub::rules
 					}
 				}
 
-				bool has_excl = false;
-				std::size_t excl_ability_index = 0;
-				bool excl_selected_requires_sac = true;
-				int excl_best_amount = 0;
-				int excl_selected_colorless = 0;
-				ManaColorList excl_colors{};
+				const int initial_charges = perm.charge_counters > 0 ? perm.charge_counters : 0;
+				std::vector<ExclusiveManaBucket> tap_only_buckets;
+				std::vector<ExclusiveManaBucket> sac_only_buckets;
+				std::vector<ExclusiveManaBucket> tap_sac_buckets;
+				std::vector<OpenAbilityOption> charge_only_opts;
+
 				for (std::size_t ab_idx = 0; ab_idx < def->activated_abilities.size() && ab_idx < 32; ++ab_idx)
 				{
 					const ActivatedAbilityDef& ab = def->activated_abilities[ab_idx];
-					if (!is_pure_mana_ability(ab) || !ab.mana_cost.empty())
+					if (!is_pure_mana_ability(ab) ||
+						!effective_ability_cost(state, catalog, player, ab, {}, def).empty())
 					{
 						continue;
 					}
@@ -1548,7 +2073,7 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					if (ab.charge_cost > 0 && perm.charge_counters < ab.charge_cost)
+					if (ab.charge_cost > 0 && initial_charges < ab.charge_cost)
 					{
 						continue;
 					}
@@ -1586,7 +2111,7 @@ namespace manaclub::rules
 						{
 							continue;
 						}
-						ab_amount += eff.amount;
+						ab_amount = saturating_add_nonneg(ab_amount, eff.amount);
 						if (eff.mana_color.has_value())
 						{
 							if (!ab_colors.contains(*eff.mana_color))
@@ -1596,7 +2121,7 @@ namespace manaclub::rules
 						}
 						else
 						{
-							ab_colorless += eff.amount;
+							ab_colorless = saturating_add_nonneg(ab_colorless, eff.amount);
 						}
 					}
 					if (ab_amount <= 0)
@@ -1604,87 +2129,136 @@ namespace manaclub::rules
 						continue;
 					}
 
-					if (ab.tap || ab.sacrifice_self)
+					OpenAbilityOption opt;
+					opt.ability_index = ab_idx;
+					opt.tap = ab.tap;
+					opt.sacrifice_self = ab.sacrifice_self;
+					opt.once_per_turn = ab.once_per_turn;
+					opt.charge_cost = ab.charge_cost > 0 ? ab.charge_cost : 0;
+					opt.amount = ab_amount;
+					opt.colorless = ab_colorless;
+					opt.colors = ab_colors;
+
+					if (opt.tap && opt.sacrifice_self)
 					{
-						const bool strictly_better =
-							!has_excl ||
-							ab_amount > excl_best_amount ||
-							(ab_amount == excl_best_amount && excl_selected_requires_sac && !ab.sacrifice_self);
-						if (strictly_better)
-						{
-							has_excl = true;
-							excl_ability_index = ab_idx;
-							excl_selected_requires_sac = ab.sacrifice_self;
-							excl_best_amount = ab_amount;
-							excl_selected_colorless = ab_colorless;
-							excl_colors = ab_colors;
-						}
-						else if (ab_amount == excl_best_amount && ab.sacrifice_self == excl_selected_requires_sac)
-						{
-							for (const ManaColor mc : ab_colors)
-							{
-								if (!excl_colors.contains(mc))
-								{
-									excl_colors.push_back(mc);
-								}
-							}
-						}
+						add_bucket_by_charge(tap_sac_buckets, opt);
+					}
+					else if (opt.tap)
+					{
+						add_bucket_by_charge(tap_only_buckets, opt);
+					}
+					else if (opt.sacrifice_self)
+					{
+						add_bucket_by_charge(sac_only_buckets, opt);
+					}
+					else if (opt.charge_cost > 0)
+					{
+						charge_only_opts.push_back(std::move(opt));
 					}
 					else
 					{
-						if (is_land)
-						{
-							out.land_mana += ab_amount;
-						}
-						else
-						{
-							out.non_land_mana += ab_amount;
-						}
-						out.colorless_sources += ab_colorless;
-						for (const ManaColor mc : ab_colors)
-						{
-							++out.colored_sources[color_index(mc)];
-						}
-						out.producers.push_back(OpenManaProducer{
-							perm.instance_id,
-							ab_idx,
-							is_land,
-							true,
-							false,
-							ab_amount,
-							ab_colorless,
-							ab_colors });
+						ExclusiveManaBucket free_bucket;
+						merge_option_into_bucket(free_bucket, opt);
+						emit_open_mana_bucket(out, perm.instance_id, is_land, free_bucket);
 					}
 				}
 
-				if (has_excl)
+				if (tap_only_buckets.empty() &&
+					sac_only_buckets.empty() &&
+					tap_sac_buckets.empty() &&
+					charge_only_opts.empty())
 				{
-					if (is_land)
+					continue;
+				}
+
+				PermManaPlan best_plan;
+
+				// Mode A: combined tap+sacrifice ability plus remaining charge counters.
+				for (const ExclusiveManaBucket& ts : tap_sac_buckets)
+				{
+					if (ts.charge_cost > initial_charges)
 					{
-						out.land_mana += excl_best_amount;
+						continue;
 					}
-					else
+					const int rem = initial_charges - ts.charge_cost;
+					ExclusiveManaBucket charge_b = solve_charge_only_bucket(charge_only_opts, rem);
+					PermManaPlan cand;
+					cand.valid = true;
+					cand.tap_sac = ts;
+					cand.charge_only = std::move(charge_b);
+					cand.uses_tap_sac = true;
+					cand.uses_sac = true;
+					cand.remaining_charges = rem;
+					cand.total_mana = saturating_add_nonneg(cand.tap_sac.amount, cand.charge_only.amount);
+					cand.total_colorless = saturating_add_nonneg(cand.tap_sac.colorless, cand.charge_only.colorless);
+					if (is_better_perm_plan(cand, best_plan))
 					{
-						out.non_land_mana += excl_best_amount;
+						best_plan = std::move(cand);
 					}
-					out.colorless_sources += excl_selected_colorless;
-					for (const ManaColor mc : excl_colors)
+				}
+
+				// Mode B: combinable tap-only and tapless-sacrifice abilities plus remaining charge counters.
+				for (std::size_t ti = 0; ti <= tap_only_buckets.size(); ++ti)
+				{
+					const bool has_t = ti < tap_only_buckets.size();
+					const int t_cost = has_t ? tap_only_buckets[ti].charge_cost : 0;
+					if (t_cost > initial_charges)
 					{
-						++out.colored_sources[color_index(mc)];
+						continue;
 					}
-					out.producers.push_back(OpenManaProducer{
-						perm.instance_id,
-						excl_ability_index,
-						is_land,
-						true,
-						excl_selected_requires_sac,
-						excl_best_amount,
-						excl_selected_colorless,
-						excl_colors });
+					for (std::size_t si = 0; si <= sac_only_buckets.size(); ++si)
+					{
+						const bool has_s = si < sac_only_buckets.size();
+						const int s_cost = has_s ? sac_only_buckets[si].charge_cost : 0;
+						if (s_cost > initial_charges - t_cost)
+						{
+							continue;
+						}
+						const int rem = initial_charges - t_cost - s_cost;
+						ExclusiveManaBucket charge_b = solve_charge_only_bucket(charge_only_opts, rem);
+						if (!has_t && !has_s && !charge_b.has)
+						{
+							continue;
+						}
+						PermManaPlan cand;
+						cand.valid = true;
+						if (has_t)
+						{
+							cand.tap_only = tap_only_buckets[ti];
+						}
+						if (has_s)
+						{
+							cand.sac_only = sac_only_buckets[si];
+						}
+						cand.charge_only = std::move(charge_b);
+						cand.uses_tap_sac = false;
+						cand.uses_sac = has_s;
+						cand.remaining_charges = rem;
+						cand.total_mana = saturating_add_nonneg(
+							saturating_add_nonneg(cand.tap_only.amount, cand.sac_only.amount),
+							cand.charge_only.amount);
+						cand.total_colorless = saturating_add_nonneg(
+							saturating_add_nonneg(cand.tap_only.colorless, cand.sac_only.colorless),
+							cand.charge_only.colorless);
+						if (is_better_perm_plan(cand, best_plan))
+						{
+							best_plan = std::move(cand);
+						}
+					}
+				}
+
+				if (best_plan.valid)
+				{
+					emit_open_mana_bucket(out, perm.instance_id, is_land, best_plan.tap_only);
+					emit_open_mana_bucket(out, perm.instance_id, is_land, best_plan.sac_only);
+					emit_open_mana_bucket(out, perm.instance_id, is_land, best_plan.tap_sac);
+					emit_open_mana_bucket(out, perm.instance_id, is_land, best_plan.charge_only);
 				}
 			}
 
-			out.total_mana = out.pool_mana + out.land_mana + out.non_land_mana;
+			out.total_mana = saturating_add_nonneg(
+				saturating_add_nonneg(out.pool_mana, out.land_mana),
+				out.non_land_mana);
 			return out;
 		}
 		catch (...)
@@ -1806,6 +2380,222 @@ namespace manaclub::rules
 				colored_short_total + static_cast<std::int64_t>(result.generic_short));
 			result.affordable = (result.total_short == 0);
 			return result;
+		}
+		catch (...)
+		{
+			result.affordable = false;
+			return result;
+		}
+	}
+
+	namespace
+	{
+		void update_min_generic_cost(
+			std::optional<ManaCost>& best,
+			const ManaCost& candidate) noexcept
+		{
+			if (!best.has_value() || candidate.generic < best->generic)
+			{
+				best = candidate;
+			}
+		}
+
+		std::optional<ManaCost> min_cast_cost_for_effect_list(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& base_cost,
+			const std::vector<SpellEffect>& eff_list,
+			const CardDef* card,
+			std::optional<std::size_t> excluded_gy_index)
+		{
+			const AdditionalCostDef* add_cost = (card != nullptr) ? &card->additional_cost : nullptr;
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (eff.kind == EffectKind::create_tokens &&
+					!has_slot_for_token_with_sac(state, catalog, player, eff.token_card_id, add_cost))
+				{
+					return std::nullopt;
+				}
+			}
+
+			if (effects_contain_fight(eff_list))
+			{
+				std::optional<ManaCost> best_cost;
+				std::vector<Target> primaries;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != player ||
+						!is_targetable_permanent_by(state, catalog, player, perm, card))
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && pdef->type == CardType::creature)
+					{
+						primaries.push_back(Target{ TargetKind::permanent, perm.instance_id });
+					}
+				}
+				for (const Target& t1 : primaries)
+				{
+					for (const Permanent& perm : state.battlefield)
+					{
+						if (perm.controller == player || perm.instance_id == t1.id)
+						{
+							continue;
+						}
+						if (!is_targetable_permanent_by(state, catalog, player, perm, card))
+						{
+							continue;
+						}
+						const CardDef* pdef = catalog.find(perm.card_id);
+						if (pdef == nullptr || pdef->type != CardType::creature)
+						{
+							continue;
+						}
+						const Target t2{ TargetKind::permanent, perm.instance_id };
+						update_min_generic_cost(
+							best_cost,
+							effective_cast_cost_with_base(state, catalog, player, base_cost, t1, t2, 0, card));
+					}
+				}
+				return best_cost;
+			}
+
+			const SpellEffect* primary = primary_targeted_effect_in_list(eff_list);
+			if (primary != nullptr && effect_requires_target(*primary))
+			{
+				if (!has_legal_effect_target(state, catalog, player, *primary, card))
+				{
+					return std::nullopt;
+				}
+				std::vector<Target> targets =
+					legal_targets_for_effect(state, catalog, player, *primary, card);
+				if (excluded_gy_index.has_value())
+				{
+					const PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+					const std::size_t gy_idx = *excluded_gy_index;
+					targets.erase(
+						std::remove_if(targets.begin(), targets.end(),
+							[&ps, gy_idx](const Target& t) noexcept
+							{
+								if (t.kind != TargetKind::graveyard_card)
+								{
+									return false;
+								}
+								const std::optional<std::size_t> found =
+									find_graveyard_index_by_target(ps, t.id);
+								return found.has_value() && *found == gy_idx;
+							}),
+						targets.end());
+				}
+				if (targets.empty())
+				{
+					return std::nullopt;
+				}
+				std::optional<ManaCost> best_cost;
+				for (const Target& t : targets)
+				{
+					update_min_generic_cost(
+						best_cost,
+						effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0, card));
+				}
+				return best_cost;
+			}
+
+			return effective_cast_cost_with_base(state, catalog, player, base_cost, {}, {}, 0, card);
+		}
+	}
+
+	ManaShortfall compute_cast_mana_shortfall(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t zone_index,
+		bool is_flashback) noexcept
+	{
+		ManaShortfall result;
+		try
+		{
+			if (player < 0 || player > 1)
+			{
+				result.affordable = false;
+				return result;
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			const auto& zone = is_flashback ? current.graveyard : current.hand;
+			if (zone_index >= zone.size())
+			{
+				result.affordable = false;
+				return result;
+			}
+			const CardDef* def = catalog.find(zone[zone_index]);
+			if (def == nullptr || def->type == CardType::land)
+			{
+				result.affordable = false;
+				return result;
+			}
+			if (is_flashback && !def->flashback_cost.has_value())
+			{
+				result.affordable = false;
+				return result;
+			}
+			const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
+
+			std::optional<ManaCost> best_cost;
+			if (is_aura_card(*def))
+			{
+				const SpellEffect aura_eff = aura_target_effect(*def);
+				if (has_legal_effect_target(state, catalog, player, aura_eff, def))
+				{
+					const std::vector<Target> targets =
+						legal_targets_for_effect(state, catalog, player, aura_eff, def);
+					for (const Target& t : targets)
+					{
+						update_min_generic_cost(
+							best_cost,
+							effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0, def));
+					}
+				}
+			}
+			else if (def->type == CardType::sorcery || def->type == CardType::instant)
+			{
+				const std::optional<std::size_t> excluded_gy_index = is_flashback
+					? std::optional<std::size_t>(zone_index)
+					: std::nullopt;
+				if (!def->modal_options.empty())
+				{
+					for (std::size_t m = 0; m < def->modal_options.size(); ++m)
+					{
+						const std::vector<SpellEffect> eff_list =
+							mode_effects(*def, static_cast<int>(m));
+						if (const std::optional<ManaCost> mode_cost = min_cast_cost_for_effect_list(
+							state, catalog, player, base_cost, eff_list, def, excluded_gy_index))
+						{
+							update_min_generic_cost(best_cost, *mode_cost);
+						}
+					}
+				}
+				else
+				{
+					const std::vector<SpellEffect> eff_list =
+						resolved_effects(def->effect, def->effects);
+					best_cost = min_cast_cost_for_effect_list(
+						state, catalog, player, base_cost, eff_list, def, excluded_gy_index);
+				}
+			}
+			else
+			{
+				best_cost = effective_cast_cost_with_base(
+					state, catalog, player, base_cost, {}, {}, 0, def);
+			}
+
+			if (!best_cost.has_value())
+			{
+				best_cost = effective_cast_cost_with_base(
+					state, catalog, player, base_cost, {}, {}, 0, def);
+			}
+			return compute_mana_shortfall(state, catalog, player, *best_cost);
 		}
 		catch (...)
 		{
@@ -1960,7 +2750,7 @@ namespace manaclub::rules
 			state.triggers_queued_this_turn != prev_triggers_queued ||
 			needs_scry_choice(state) ||
 			needs_forced_discard(state) ||
-			needs_forced_sacrifice(state) ||
+			needs_forced_sacrifice(state, catalog) ||
 			needs_land_fetch(state) ||
 			match_over(state))
 		{

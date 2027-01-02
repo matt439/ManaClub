@@ -2694,8 +2694,8 @@ TEST_CASE("table-driven adversarial MC1 deck code fuzz tests and clamped land ca
 		sign_mc1_bytes(pack.id, { static_cast<std::uint8_t>(unit_idx), 0x80 }),
 		"Truncated or invalid varint" });
 	{
-		std::vector<std::uint8_t> over64(10, 0x80);
-		over64.push_back(0x02);
+		std::vector<std::uint8_t> over64(11u, 0x80u);
+		over64.back() = 0x02u;
 		bad_cases.push_back({ "varint_over_64_bits", sign_mc1_bytes(pack.id, over64),
 			"Truncated or invalid varint" });
 	}

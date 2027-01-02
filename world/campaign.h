@@ -143,9 +143,9 @@ namespace manaclub::world
 
 	struct CustomDeck
 	{
-		std::string name;
-		std::vector<DeckEntry> entries;
-		std::vector<DeckEntry> sideboard;
+		std::string name{};
+		std::vector<DeckEntry> entries{};
+		std::vector<DeckEntry> sideboard{};
 	};
 
 	struct BoosterPull

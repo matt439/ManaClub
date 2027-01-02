@@ -168,7 +168,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" OR EMSCRIPTEN)
     if(MANACLUB_HAS_FILE_PREFIX_MAP)
         add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
     endif()
-    add_compile_options(-Wshadow)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(-Wshadow=local)
+    else()
+        add_compile_options(-Wshadow)
+    endif()
     if(EMSCRIPTEN)
         # Compile all ManaClub targets with -Oz in Release builds to stay within
         # the 1 MiB Brotli WASM bundle budget (leaving external/labrador untouched).

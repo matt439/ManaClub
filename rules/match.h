@@ -265,7 +265,7 @@ namespace manaclub::rules
 		int chosen_x = 0;
 		int chosen_mode = -1;
 		int additional_cost_perm_id = 0;
-		std::optional<std::size_t> additional_cost_hand_index;
+		std::optional<std::size_t> additional_cost_hand_index{};
 	};
 
 	enum class StackItemKind : std::uint8_t

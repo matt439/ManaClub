@@ -12,8 +12,19 @@ runs:
         if (-not (Test-Path -LiteralPath $vswhere)) {
           throw "vswhere.exe not found at $vswhere"
         }
-        $installPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($installPath)) {
+        $installPaths = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($LASTEXITCODE -ne 0) {
+          throw "vswhere.exe failed with exit code $LASTEXITCODE"
+        }
+        $installPath = ($installPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        if ([string]::IsNullOrWhiteSpace($installPath)) {
+          $installPaths = & $vswhere -latest -prerelease -products * -property installationPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "vswhere.exe fallback failed with exit code $LASTEXITCODE"
+          }
+          $installPath = ($installPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        }
+        if ([string]::IsNullOrWhiteSpace($installPath)) {
           throw "vswhere.exe failed to locate a Visual Studio installation with VC x86/x64 tools."
         }
         $vcvars = Join-Path $installPath.Trim() "VC\Auxiliary\Build\vcvars64.bat"

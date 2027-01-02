@@ -51,15 +51,15 @@ namespace manaclub::world
 
 	struct ActiveBounty
 	{
-		std::string id;
+		std::string id{};
 		BountyKind kind = BountyKind::win_duels;
-		std::string label;
+		std::string label{};
 		// Authoritative completion target (progress >= target_value).
 		int target_value = 1;
 		int progress = 0;
 		int reward_currency = 40;
 		bool completed = false;
-		std::string template_id;
+		std::string template_id{};
 		std::optional<ProgressionPredicate> predicate{};
 	};
 

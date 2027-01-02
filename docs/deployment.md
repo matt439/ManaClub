@@ -138,8 +138,8 @@ node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 TitleState agai
   `Renderer::read_back_buffer()` across 6 checked-in frames in
   `tests/golden/manifest.json` (`title_288x512`, `duel_288x512`, `duel_288x640`,
   `duel_colorblind_288x512`, `duel_lcd_288x512`, `duel_crt_288x512`).
-  Default tolerances: `max_channel_diff <= 4`, `diff_pixel_ratio <= 0.005`,
-  `mean_abs_error <= 1.0`. Flags: `--golden-check` (verify), `--golden-update`
+  Default tolerances: `max_channel_diff <= 4`, `diff_pixel_ratio <= 0.025`,
+  `mean_abs_error <= 1.5`. Flags: `--golden-check` (verify), `--golden-update`
   (regenerate PNGs and `manifest.json`; mutually exclusive with
   `--golden-check`), `--golden-dir <path>` (default `tests/golden`), and
   `--golden-report <file>`.

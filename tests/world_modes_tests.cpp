@@ -7,9 +7,12 @@
 #include "world/campaign.h"
 #include "world/deck_code.h"
 #include "world/limited.h"
+#include "world/localization.h"
 #include "world/modifiers.h"
+#include "world/narrative.h"
 #include "world/pack.h"
 #include "world/puzzle.h"
+#include "world/spire.h"
 #include "world/tournament.h"
 
 #include <algorithm>
@@ -2375,4 +2378,390 @@ TEST_CASE("M12.3a tournament build_8_entrants preserves NPC ai_tier via effectiv
 	}
 	CHECK(saw_override_member);
 	CHECK(saw_rookie_leader);
+}
+
+TEST_CASE("M13 world/spire DAG, encounters, relics, camp, merchant, and match overrides")
+{
+	SUBCASE("SpireNodeKind string round-trips")
+	{
+		constexpr std::array<world::SpireNodeKind, 7> all_kinds = {
+			world::SpireNodeKind::battle,		world::SpireNodeKind::elite,
+			world::SpireNodeKind::rest_camp,	world::SpireNodeKind::relic_shrine,
+			world::SpireNodeKind::card_draft,	world::SpireNodeKind::merchant,
+			world::SpireNodeKind::boss,
+		};
+		for (const world::SpireNodeKind kind : all_kinds)
+		{
+			CHECK(world::parse_spire_node_kind(world::to_string(kind)) == kind);
+		}
+		CHECK_THROWS_AS(world::parse_spire_node_kind("unknown_kind"), std::invalid_argument);
+	}
+
+	const world::PackData pack = make_wave2_pack();
+	const std::vector<std::string> starter = {"plains", "w_0", "w_1", "w_2"};
+
+	SUBCASE("deterministic connected 9-floor DAG")
+	{
+		const world::SpireRunState r1 = world::start_spire_run(pack, starter, 1337ULL);
+		const world::SpireRunState r2 = world::start_spire_run(pack, starter, 1337ULL);
+		REQUIRE(r1.nodes.size() == r2.nodes.size());
+		CHECK(r1.total_floors == 9);
+		CHECK(r1.player_hp == 20);
+		CHECK(r1.max_hp == 20);
+		CHECK(r1.spire_gold == 60);
+		for (std::size_t i = 0; i < r1.nodes.size(); ++i)
+		{
+			CHECK(r1.nodes[i].floor == r2.nodes[i].floor);
+			CHECK(r1.nodes[i].lane == r2.nodes[i].lane);
+			CHECK(r1.nodes[i].kind == r2.nodes[i].kind);
+			CHECK(r1.nodes[i].encounter_id == r2.nodes[i].encounter_id);
+			CHECK(r1.nodes[i].next_lanes == r2.nodes[i].next_lanes);
+		}
+
+		// Every non-boss node connects to a real node on floor + 1.
+		int boss_count = 0;
+		for (const world::SpireNodeDef& node : r1.nodes)
+		{
+			if (node.floor == r1.total_floors - 1)
+			{
+				CHECK(node.kind == world::SpireNodeKind::boss);
+				CHECK(node.next_lanes.empty());
+				++boss_count;
+				continue;
+			}
+			REQUIRE(!node.next_lanes.empty());
+			for (const int next_lane : node.next_lanes)
+			{
+				bool found = false;
+				for (const world::SpireNodeDef& other : r1.nodes)
+				{
+					if (other.floor == node.floor + 1 && other.lane == next_lane)
+					{
+						found = true;
+						break;
+					}
+				}
+				CHECK(found);
+			}
+		}
+		CHECK(boss_count == 1);
+	}
+
+	SUBCASE("full battle, reward, relic override, camp, merchant, and boss victory")
+	{
+		world::SpireRelicDef custom_relic;
+		custom_relic.id = "test_banner";
+		custom_relic.name = "Test Banner";
+		custom_relic.life_bonus = 4;
+		custom_relic.starting_hand_bonus = 1;
+		custom_relic.shop_price = 50;
+		custom_relic.emblem.id = "em_test_banner";
+		custom_relic.emblem.label = "Test Banner";
+		rules::StaticBuffDef buff;
+		buff.scope = rules::StaticBuffScope::friendly_creatures;
+		buff.power_delta = 1;
+		custom_relic.emblem.static_buffs.push_back(buff);
+		const std::vector<world::SpireRelicDef> relics = {custom_relic};
+
+		world::SpireEncounterDef boss_enc;
+		boss_enc.id = "custom_boss";
+		boss_enc.floor_min = 0;
+		boss_enc.floor_max = 8;
+		boss_enc.tier = "boss";
+		boss_enc.name = "Apex";
+		boss_enc.deck_id = pack.decks[0].id;
+		boss_enc.reward_currency = 120;
+		rules::EmblemDef enemy_em;
+		enemy_em.id = "em_enemy";
+		enemy_em.label = "Apex Aura";
+		enemy_em.static_buffs.push_back(buff);
+		boss_enc.enemy_emblems.push_back(enemy_em);
+		const std::vector<world::SpireEncounterDef> encounters = {boss_enc};
+
+		// Minimal 5-node linear/branching run for deterministic exercise of every node type.
+		world::SpireRunState run = world::start_spire_run(pack, starter, 42ULL, encounters, 2);
+		run.nodes = {
+			{0, 0, world::SpireNodeKind::battle, "custom_boss", "Battle", {0}, false},
+			{1, 0, world::SpireNodeKind::relic_shrine, {}, "Shrine", {0}, false},
+			{2, 0, world::SpireNodeKind::card_draft, {}, "Draft", {0}, false},
+			{3, 0, world::SpireNodeKind::rest_camp, {}, "Camp", {0}, false},
+			{4, 0, world::SpireNodeKind::merchant, {}, "Shop", {0}, false},
+			{5, 0, world::SpireNodeKind::boss, "custom_boss", "Boss", {}, false},
+		};
+		run.total_floors = 6;
+
+		// Floor 0: battle.
+		const auto avail0 = world::available_next_nodes(run);
+		REQUIRE(avail0 == std::vector<int>{0});
+		CHECK_FALSE(world::enter_spire_node(run, pack, 1, relics));
+		REQUIRE(world::enter_spire_node(run, pack, 0, relics));
+		CHECK(world::available_next_nodes(run).empty());
+		REQUIRE(world::complete_spire_battle(run, pack, true, 12, relics, encounters));
+		CHECK(run.player_hp == 12);
+		CHECK(run.awaiting_reward);
+		REQUIRE(!run.reward_card_choices.empty());
+		REQUIRE(world::pick_spire_card_reward(run, 0));
+		CHECK(run.deck_cards.size() == 5);
+		CHECK_FALSE(run.awaiting_reward);
+
+		// Floor 1: relic shrine.
+		REQUIRE(world::available_next_nodes(run) == std::vector<int>{1});
+		REQUIRE(world::enter_spire_node(run, pack, 1, relics));
+		REQUIRE(run.reward_relic_choices == std::vector<std::string>{"test_banner"});
+		REQUIRE(world::pick_spire_relic_reward(run, 0, relics));
+		CHECK(run.max_hp == 24);
+		CHECK(run.player_hp == 16);
+		CHECK(run.relic_ids == std::vector<std::string>{"test_banner"});
+
+		// Match overrides compose relic emblem, starting hand bonus, player HP, and enemy emblem.
+		const rules::MatchRuleOverrides ov =
+			world::build_spire_match_overrides(run, &boss_enc, relics);
+		CHECK(ov.sides[0].starting_life == 16);
+		CHECK(ov.sides[0].starting_hand_size == 8);
+		REQUIRE(ov.sides[0].emblems.size() == 1);
+		CHECK(ov.sides[0].emblems[0].id == "em_test_banner");
+		REQUIRE(ov.sides[1].emblems.size() == 1);
+		CHECK(ov.sides[1].emblems[0].id == "em_enemy");
+
+		// Floor 2: card draft (skip path).
+		REQUIRE(world::enter_spire_node(run, pack, 2, relics));
+		REQUIRE(!run.reward_card_choices.empty());
+		REQUIRE(world::skip_spire_reward(run));
+		CHECK(run.deck_cards.size() == 5);
+
+		// Floor 3: rest camp heal.
+		REQUIRE(world::enter_spire_node(run, pack, 3, relics));
+		REQUIRE(world::apply_spire_camp_heal(run));
+		CHECK(run.player_hp == 24);
+
+		// Floor 4: merchant card purchase and leave.
+		REQUIRE(world::enter_spire_node(run, pack, 4, relics));
+		REQUIRE(!run.merchant_card_ids.empty());
+		const int gold_before = run.spire_gold;
+		const int card_price = world::spire_card_shop_price(pack, run.merchant_card_ids[0]);
+		REQUIRE(world::buy_spire_merchant_item(run, pack, false, 0, relics));
+		CHECK(run.spire_gold == gold_before - card_price);
+		CHECK(run.deck_cards.size() == 6);
+		REQUIRE(world::leave_spire_merchant(run));
+
+		// Floor 5: boss victory finishes run.
+		REQUIRE(world::enter_spire_node(run, pack, 5, relics));
+		REQUIRE(world::complete_spire_battle(run, pack, true, 19, relics, encounters));
+		CHECK(run.finished);
+		CHECK(run.won);
+		CHECK(world::available_next_nodes(run).empty());
+	}
+
+	SUBCASE("camp trim and battle defeat")
+	{
+		world::SpireRunState run = world::start_spire_run(pack, starter, 99ULL, {}, 2);
+		run.nodes = {
+			{0, 0, world::SpireNodeKind::rest_camp, {}, "Camp", {0}, false},
+			{1, 0, world::SpireNodeKind::battle, {}, "Battle", {}, false},
+		};
+		REQUIRE(world::enter_spire_node(run, pack, 0));
+		REQUIRE(world::apply_spire_camp_trim(run, 0));
+		CHECK(run.deck_cards.size() == 3);
+		REQUIRE(world::enter_spire_node(run, pack, 1));
+		REQUIRE(world::complete_spire_battle(run, pack, false, 0));
+		CHECK(run.finished);
+		CHECK_FALSE(run.won);
+	}
+}
+
+TEST_CASE("M13 world/narrative beat conditions, selection, and choice lookup")
+{
+	world::BeatSheetDef intro;
+	intro.id = "beat_intro";
+	intro.club_id = "club_a";
+	intro.priority = 5;
+	intro.repeatable = false;
+	intro.condition.min_badges = 0;
+	intro.condition.max_badges = 2;
+	intro.steps.push_back({"Kai", "p_kai", "npc_kai", "Welcome!",
+						   {{"c_yes", "Accept", "Great!", "met_kai", 25, "q_first"}}, "warm"});
+
+	world::BeatSheetDef spire_post;
+	spire_post.id = "beat_spire";
+	spire_post.club_id = "club_a";
+	spire_post.priority = 10;
+	spire_post.repeatable = true;
+	spire_post.condition.require_champion = true;
+	spire_post.condition.min_spire_clears = 1;
+	spire_post.condition.requires_story_flag = "met_kai";
+	spire_post.condition.forbids_story_flag = "retired";
+	spire_post.condition.requires_completed_quest_id = "q_first";
+	spire_post.steps.push_back({"Kai", "p_kai", "npc_kai", "Spire master!", {}, "heroic"});
+
+	world::BeatSheetDef other_club;
+	other_club.id = "beat_other";
+	other_club.club_id = "club_b";
+	other_club.priority = 99;
+
+	const std::vector<world::BeatSheetDef> beats = {intro, spire_post, other_club};
+
+	world::BeatContext ctx;
+	ctx.badges_earned = 1;
+	const world::BeatSheetDef* picked1 = world::select_next_beat(beats, "club_a", {}, ctx);
+	REQUIRE(picked1 != nullptr);
+	CHECK(picked1->id == "beat_intro");
+	REQUIRE(world::find_beat_choice(*picked1, 0, "c_yes") != nullptr);
+	CHECK(world::find_beat_choice(*picked1, 0, "missing") == nullptr);
+
+	// Non-repeatable seen beat is skipped.
+	const std::vector<std::string> seen = {"beat_intro"};
+	CHECK(world::select_next_beat(beats, "club_a", seen, ctx) == nullptr);
+
+	// Meeting all spire_post requirements unlocks repeatable beat even when seen.
+	ctx.champion_defeated = true;
+	ctx.spire_clears = 1;
+	ctx.story_flags = {"met_kai"};
+	ctx.completed_quest_ids = {"q_first"};
+	const std::vector<std::string> seen_both = {"beat_intro", "beat_spire"};
+	const world::BeatSheetDef* picked2 = world::select_next_beat(beats, "club_a", seen_both, ctx);
+	REQUIRE(picked2 != nullptr);
+	CHECK(picked2->id == "beat_spire");
+
+	// Forbids story flag blocks beat.
+	ctx.story_flags.push_back("retired");
+	CHECK(world::select_next_beat(beats, "club_a", seen_both, ctx) == nullptr);
+}
+
+TEST_CASE("M13 world/localization lookup precedence and string collection")
+{
+	CHECK(world::default_ui_string("ui.hub.spire") == "SPIRE");
+	CHECK(world::default_ui_string("ui.nonexistent.key").empty());
+
+	// Null table falls back cleanly.
+	CHECK(world::localize_ui(nullptr, "ui.hub.spire") == "SPIRE");
+	CHECK(world::localize_ui(nullptr, "ui.hub.spire", "CUSTOM") == "CUSTOM");
+	CHECK(world::localize_ui(nullptr, "ui.custom.unknown") == "ui.custom.unknown");
+	CHECK(world::localize_card_name(nullptr, "c1", "Fallback Card") == "Fallback Card");
+
+	world::LocaleTable table;
+	table.code = "es";
+	table.display_name = "Espanol";
+	table.ui_strings["ui.hub.spire"] = "AGUJA";
+	table.card_names["c1"] = "Carta Uno";
+	table.card_rules["c1"] = "Roba una carta.";
+	table.card_flavors["c1"] = "Brilla.";
+	table.club_names["club_1"] = "Club Solar";
+	table.npc_names["npc_1"] = "Elena";
+	table.npc_greetings["npc_1"] = "Hola!";
+	table.quest_titles["q1"] = "Mision Uno";
+	table.quest_descriptions["q1"] = "Gana un duelo.";
+	table.beat_lines["b1.0"] = "Nos vemos.";
+
+	CHECK(world::localize_ui(&table, "ui.hub.spire", "CUSTOM") == "AGUJA");
+	CHECK(world::localize_card_name(&table, "c1", "Fallback") == "Carta Uno");
+	CHECK(world::localize_card_rules(&table, "c1", "Fallback") == "Roba una carta.");
+	CHECK(world::localize_card_flavor(&table, "c1", "Fallback") == "Brilla.");
+	CHECK(world::localize_club_name(&table, "club_1", "Fallback") == "Club Solar");
+	CHECK(world::localize_npc_name(&table, "npc_1", "Fallback") == "Elena");
+	CHECK(world::localize_npc_greeting(&table, "npc_1", "Fallback") == "Hola!");
+	CHECK(world::localize_quest_title(&table, "q1", "Fallback") == "Mision Uno");
+	CHECK(world::localize_quest_description(&table, "q1", "Fallback") == "Gana un duelo.");
+	CHECK(world::localize_beat_line(&table, "b1.0", "Fallback") == "Nos vemos.");
+	CHECK(world::localize_card_name(&table, "missing", "Fallback") == "Fallback");
+
+	std::vector<std::string_view> collected;
+	world::collect_locale_strings(table, collected);
+	CHECK(collected.size() == 10);
+}
+
+TEST_CASE("M13 world/limited signal-reading and lane-cutting draft bots")
+{
+	world::PackData pack = make_valid_pack();
+	rules::CardDef red_bear;
+	red_bear.id = "r_bear";
+	red_bear.name = "Red Bear";
+	red_bear.cost = rules::parse_mana_cost("1R");
+	red_bear.type = rules::CardType::creature;
+	red_bear.rarity = rules::CardRarity::common;
+	red_bear.power = 2;
+	red_bear.toughness = 2;
+
+	rules::CardDef white_bear;
+	white_bear.id = "w_bear";
+	white_bear.name = "White Bear";
+	white_bear.cost = rules::parse_mana_cost("1W");
+	white_bear.type = rules::CardType::creature;
+	white_bear.rarity = rules::CardRarity::common;
+	white_bear.power = 2;
+	white_bear.toughness = 2;
+
+	rules::CardDef blue_removal;
+	blue_removal.id = "u_rem";
+	blue_removal.name = "Blue Removal";
+	blue_removal.cost = rules::parse_mana_cost("2U");
+	blue_removal.type = rules::CardType::instant;
+	blue_removal.rarity = rules::CardRarity::common;
+	blue_removal.effects = {{rules::EffectKind::destroy_creature, 0}};
+
+	rules::CardDef red_strong;
+	red_strong.id = "r_bomb";
+	red_strong.name = "Red Bomb";
+	red_strong.cost = rules::parse_mana_cost("2R");
+	red_strong.type = rules::CardType::creature;
+	red_strong.rarity = rules::CardRarity::uncommon;
+	red_strong.power = 3;
+	red_strong.toughness = 3;
+
+	pack.cards.push_back(red_bear);
+	pack.cards.push_back(white_bear);
+	pack.cards.push_back(blue_removal);
+	pack.cards.push_back(red_strong);
+
+	// Picks 1-3 stay open: favors strong removal over matching weak color.
+	{
+		world::DraftSeatMemory mem;
+		mem.picks_made = 1;
+		mem.picked_weights[rules::color_index(rules::ManaColor::white)] = 1.5f;
+		const std::vector<std::string> p = {"w_bear", "u_rem"};
+		const std::vector<std::string> pool = {"w_bear"};
+		CHECK(world::choose_ai_draft_pick(pack, p, pool, 1ULL, &mem) == 1);
+	}
+
+	// Picks 4-7 pivot into strong upstream open signal.
+	{
+		world::DraftSeatMemory mem;
+		mem.picks_made = 4;
+		mem.picked_weights[rules::color_index(rules::ManaColor::white)] = 2.0f;
+		mem.signal_weights[rules::color_index(rules::ManaColor::red)] = 20.0f;
+		const std::vector<std::string> p = {"w_bear", "r_bear"};
+		const std::vector<std::string> pool = {"w_bear", "w_bear"};
+		CHECK(world::choose_ai_draft_pick(pack, p, pool, 2ULL, &mem) == 1);
+	}
+
+	// Packs 2-3 (picks_made >= 7) cut committed lane over slightly stronger off-color card.
+	{
+		world::DraftSeatMemory mem;
+		mem.picks_made = 10;
+		mem.primary_color = static_cast<int>(rules::color_index(rules::ManaColor::white));
+		mem.secondary_color = static_cast<int>(rules::color_index(rules::ManaColor::blue));
+		mem.picked_weights[rules::color_index(rules::ManaColor::white)] = 6.0f;
+		const std::vector<std::string> p = {"r_bomb", "w_bear"};
+		const std::vector<std::string> pool = {"w_bear", "w_bear", "w_bear", "w_bear"};
+		CHECK(world::choose_ai_draft_pick(pack, p, pool, 3ULL, &mem) == 1);
+	}
+
+	// Full draft updates seat_memories on every seat.
+	const world::PackData w2 = make_wave2_pack();
+	world::LimitedRunState run = world::start_draft_run(w2, 555ULL);
+	while (run.stage == world::LimitedStage::drafting)
+	{
+		REQUIRE(world::make_draft_pick(run, w2, 0));
+	}
+	for (std::size_t s = 0; s < world::limited_seat_count; ++s)
+	{
+		CHECK(run.seat_memories[s].picks_made ==
+			  world::draft_pack_count * world::draft_pack_size);
+		float total_sig = 0.0f;
+		for (const float w : run.seat_memories[s].signal_weights)
+		{
+			total_sig += w;
+		}
+		CHECK(total_sig > 0.0f);
+		CHECK(run.seat_memories[s].primary_color >= 0);
+	}
 }

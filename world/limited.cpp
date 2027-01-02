@@ -861,6 +861,117 @@ namespace
 		return out;
 	}
 
+	bool is_removal_card(const rules::CardDef& card) noexcept
+	{
+		if (is_debuff_aura(card))
+		{
+			return true;
+		}
+		const auto check_effect = [](const rules::SpellEffect& eff) noexcept
+		{
+			switch (eff.kind)
+			{
+			case rules::EffectKind::destroy_creature:
+			case rules::EffectKind::exile_creature:
+			case rules::EffectKind::destroy_all_creatures:
+			case rules::EffectKind::opponent_sacrifices:
+			case rules::EffectKind::fight:
+			case rules::EffectKind::drain_life:
+			case rules::EffectKind::add_minus_counters:
+				return true;
+			case rules::EffectKind::deal_damage:
+			case rules::EffectKind::deal_damage_all:
+				return eff.amount >= 2;
+			default:
+				return false;
+			}
+		};
+		for (const rules::SpellEffect& eff : card.effects)
+		{
+			if (check_effect(eff))
+				return true;
+		}
+		for (const rules::ModalOption& opt : card.modal_options)
+		{
+			for (const rules::SpellEffect& eff : opt.effects)
+			{
+				if (check_effect(eff))
+					return true;
+			}
+		}
+		return false;
+	}
+
+	void record_pack_signals(DraftSeatMemory& mem, const PackData& pack,
+							 const std::vector<std::string>& current_pack, int pick_in_pack) noexcept
+	{
+		if (pick_in_pack <= 0 || current_pack.empty())
+		{
+			return;
+		}
+		const float pick_factor = 0.20f + 0.12f * static_cast<float>(std::min(pick_in_pack, 7));
+		for (const std::string& id : current_pack)
+		{
+			const rules::CardDef* card = find_card(pack, id);
+			if (card == nullptr || card->type == rules::CardType::land)
+			{
+				continue;
+			}
+			const std::uint8_t mask = card_color_mask(*card);
+			if (mask == 0)
+			{
+				continue;
+			}
+			const float power = static_cast<float>(std::max(0.5, card_power_score(*card)));
+			const float removal_boost = is_removal_card(*card) ? 1.25f : 1.0f;
+			const float signal = power * pick_factor * removal_boost;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if ((mask & (1U << c)) != 0)
+				{
+					mem.signal_weights[c] += signal;
+				}
+			}
+		}
+	}
+
+	void record_seat_pick(DraftSeatMemory& mem, const PackData& pack,
+						  const std::string& card_id) noexcept
+	{
+		++mem.picks_made;
+		const rules::CardDef* card = find_card(pack, card_id);
+		if (card != nullptr && card->type != rules::CardType::land)
+		{
+			const float weight = 1.0f + static_cast<float>(rarity_index(card->rarity)) * 0.45f +
+								 (is_removal_card(*card) ? 0.40f : 0.0f);
+			const std::uint8_t mask = card_color_mask(*card);
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if ((mask & (1U << c)) != 0)
+				{
+					mem.picked_weights[c] += weight;
+				}
+			}
+		}
+
+		if (mem.picks_made < 3)
+		{
+			return;
+		}
+		std::array<float, rules::mana_color_count> combined{};
+		const float sig_blend = (mem.picks_made < 8) ? 0.20f : 0.0f;
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			combined[c] = mem.picked_weights[c] + mem.signal_weights[c] * sig_blend;
+		}
+		std::array<std::size_t, rules::mana_color_count> ranked = {0, 1, 2, 3, 4};
+		rules::compact_stable_sort(ranked.begin(), ranked.end(),
+								   [&combined](std::size_t a, std::size_t b)
+								   { return combined[a] > combined[b]; });
+		mem.primary_color = (combined[ranked[0]] > 0.0f) ? static_cast<int>(ranked[0]) : -1;
+		mem.secondary_color = (combined[ranked[1]] > 0.0f) ? static_cast<int>(ranked[1]) : -1;
+	}
+
 	std::string limited_opponent_name(LimitedFormat format, int round_index)
 	{
 		if (format == LimitedFormat::draft)
@@ -1080,7 +1191,8 @@ std::vector<std::string> generate_limited_pack(const PackData& pack, std::uint64
 }
 
 std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::string>& current_pack,
-								 const std::vector<std::string>& seat_pool, std::uint64_t seed)
+								 const std::vector<std::string>& seat_pool, std::uint64_t seed,
+								 const DraftSeatMemory* memory)
 {
 	if (current_pack.size() <= 1)
 	{
@@ -1135,7 +1247,14 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		}
 	}
 
-	// Read open color signals from the pack passed to this seat.
+	const int picks_made =
+		(memory != nullptr && memory->picks_made > 0) ? memory->picks_made
+													  : static_cast<int>(seat_pool.size());
+	const bool stay_open_phase = picks_made < 3;
+	const bool pivot_phase = picks_made >= 3 && picks_made < 7;
+	const bool lane_cut_phase = picks_made >= 7;
+
+	// Read open color signals from the pack passed to this seat plus upstream memory.
 	std::array<double, rules::mana_color_count> pack_signals{};
 	for (const std::string& id : current_pack)
 	{
@@ -1155,23 +1274,78 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		}
 	}
 
-	// Identify seat's top 2 committed colors.
-	std::array<std::size_t, rules::mana_color_count> ranked_colors = {0, 1, 2, 3, 4};
-	rules::compact_stable_sort(ranked_colors.begin(), ranked_colors.end(),
-							   [&color_commitment](std::size_t a, std::size_t b)
-							   { return color_commitment[a] > color_commitment[b]; });
+	std::array<double, rules::mana_color_count> mem_signals{};
+	double max_mem_signal = 0.0;
+	if (memory != nullptr)
+	{
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			mem_signals[c] = static_cast<double>(memory->signal_weights[c]);
+			max_mem_signal = std::max(max_mem_signal, mem_signals[c]);
+			if (memory->picked_weights[c] > 0.0f)
+			{
+				color_commitment[c] =
+					std::max(color_commitment[c], static_cast<double>(memory->picked_weights[c]));
+			}
+		}
+	}
 
-	const bool has_top1 = color_commitment[ranked_colors[0]] > 0.0;
-	const bool has_top2 = color_commitment[ranked_colors[1]] > 0.0;
-	const std::uint8_t top_pair_mask = static_cast<std::uint8_t>(
+	// Identify seat's top 2 committed colors (respecting memory lane in Packs 2-3).
+	std::array<std::size_t, rules::mana_color_count> ranked_colors = {0, 1, 2, 3, 4};
+	if (memory != nullptr && pivot_phase && max_mem_signal > 0.0)
+	{
+		std::array<double, rules::mana_color_count> blend{};
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			blend[c] = color_commitment[c] + mem_signals[c] * 0.35;
+		}
+		rules::compact_stable_sort(ranked_colors.begin(), ranked_colors.end(),
+								   [&blend](std::size_t a, std::size_t b)
+								   { return blend[a] > blend[b]; });
+	}
+	else
+	{
+		rules::compact_stable_sort(ranked_colors.begin(), ranked_colors.end(),
+								   [&color_commitment](std::size_t a, std::size_t b)
+								   { return color_commitment[a] > color_commitment[b]; });
+	}
+
+	bool has_top1 = color_commitment[ranked_colors[0]] > 0.0;
+	bool has_top2 = color_commitment[ranked_colors[1]] > 0.0;
+	std::uint8_t top_pair_mask = static_cast<std::uint8_t>(
 		(has_top1 ? (1U << ranked_colors[0]) : 0U) | (has_top2 ? (1U << ranked_colors[1]) : 0U));
+
+	if (lane_cut_phase && memory != nullptr &&
+		(memory->primary_color >= 0 || memory->secondary_color >= 0))
+	{
+		top_pair_mask = 0;
+		if (memory->primary_color >= 0 &&
+			memory->primary_color < static_cast<int>(rules::mana_color_count))
+		{
+			top_pair_mask =
+				static_cast<std::uint8_t>(top_pair_mask | (1U << memory->primary_color));
+			has_top1 = true;
+		}
+		if (memory->secondary_color >= 0 &&
+			memory->secondary_color < static_cast<int>(rules::mana_color_count) &&
+			memory->secondary_color != memory->primary_color)
+		{
+			top_pair_mask =
+				static_cast<std::uint8_t>(top_pair_mask | (1U << memory->secondary_color));
+			has_top2 = true;
+		}
+	}
 
 	double total_commitment = 0.0;
 	for (const double w : color_commitment)
 	{
 		total_commitment += w;
 	}
-	const double commitment_ramp = std::min(1.0, static_cast<double>(seat_pool.size()) / 8.0);
+	const double commitment_ramp =
+		stay_open_phase ? 0.15
+						: (lane_cut_phase ? 1.0
+										  : std::clamp(static_cast<double>(picks_made - 2) / 5.0,
+													   0.25, 0.85));
 	constexpr std::array<int, 6> ideal_curve = {0, 2, 5, 4, 3, 2};
 
 	std::size_t best_index = 0;
@@ -1189,12 +1363,17 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		const std::uint8_t mask = card_color_mask(*card);
 		const int color_count = popcount_u8(mask);
 
+		if (is_removal_card(*card))
+		{
+			score += stay_open_phase ? 0.45 : (lane_cut_phase ? 0.35 : 0.40);
+		}
+
 		// Color commitment and fixing.
 		if (card->type == rules::CardType::land)
 		{
 			const int matching = popcount_u8(static_cast<std::uint8_t>(mask & top_pair_mask));
 			if (matching >= 2)
-				score += 0.8;
+				score += lane_cut_phase ? 1.05 : 0.8;
 			else if (matching == 1)
 				score += 0.35;
 		}
@@ -1202,7 +1381,7 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		{
 			score += 0.6;
 		}
-		else if (has_top1 && seat_pool.size() >= 2)
+		else if (has_top1 && !stay_open_phase)
 		{
 			const int matching = popcount_u8(static_cast<std::uint8_t>(mask & top_pair_mask));
 			double share = 0.0;
@@ -1218,7 +1397,8 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 			}
 			if (matching == color_count)
 			{
-				score += 1.6 * commitment_ramp + std::min(1.5, share * 2.0);
+				score += (lane_cut_phase ? 2.2 : 1.5) * commitment_ramp +
+						 std::min(1.5, share * 2.0);
 			}
 			else if (matching > 0)
 			{
@@ -1226,12 +1406,12 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 			}
 			else
 			{
-				score -= 1.2 * commitment_ramp;
+				score -= (lane_cut_phase ? 1.8 : 0.9) * commitment_ramp;
 			}
 		}
 
-		// Read open color signals early in the draft.
-		if (seat_pool.size() <= 10 && color_count > 0)
+		// Read open color signals early and pivot mid-Pack 1.
+		if (!lane_cut_phase && color_count > 0)
 		{
 			double max_sig = 0.0;
 			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
@@ -1241,7 +1421,20 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 					max_sig = std::max(max_sig, pack_signals[c]);
 				}
 			}
-			score += max_sig * 0.18 * (1.0 - commitment_ramp * 0.5);
+			score += max_sig * 0.18 * (1.0 - commitment_ramp * 0.4);
+
+			if (pivot_phase && max_mem_signal > 0.0)
+			{
+				double max_mem_norm = 0.0;
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if ((mask & (1U << c)) != 0)
+					{
+						max_mem_norm = std::max(max_mem_norm, mem_signals[c] / max_mem_signal);
+					}
+				}
+				score += max_mem_norm * 2.4;
+			}
 		}
 
 		// Curve and creature density balance.
@@ -1252,7 +1445,7 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 			{
 				score += 0.25 + 0.15 * commitment_ramp;
 			}
-			else if (seat_pool.size() >= 10 && curve_counts[mv] > ideal_curve[mv] + 1)
+			else if (picks_made >= 10 && curve_counts[mv] > ideal_curve[mv] + 1)
 			{
 				score -= 0.25;
 			}
@@ -1713,26 +1906,32 @@ bool make_draft_pick(LimitedRunState& run, const PackData& pack, std::size_t car
 	const int active_pack_size = cube ? std::max(1, cube->pack_size) : draft_pack_size;
 
 	// Seat 0 (human player) picks.
+	record_pack_signals(run.seat_memories[0], pack, run.current_packs[0], run.pick_index);
 	std::string player_pick = std::move(run.current_packs[0][card_index]);
 	run.current_packs[0].erase(run.current_packs[0].begin() +
 							   static_cast<std::ptrdiff_t>(card_index));
+	record_seat_pick(run.seat_memories[0], pack, player_pick);
 	run.seat_pools[0].push_back(player_pick);
 	run.player_pool.push_back(std::move(player_pick));
 
-	// AI seats 1..3 pick.
+	// AI seats 1..3 read upstream signals and pick.
 	for (std::size_t s = 1; s < limited_seat_count; ++s)
 	{
 		if (run.current_packs[s].empty())
 		{
 			continue;
 		}
+		record_pack_signals(run.seat_memories[s], pack, run.current_packs[s], run.pick_index);
 		const std::uint64_t pick_seed = mix_seed(
 			run.seed, static_cast<std::uint64_t>(run.pack_index * 1000 + run.pick_index * 16) + s);
-		const std::size_t ai_idx =
-			choose_ai_draft_pick(pack, run.current_packs[s], run.seat_pools[s], pick_seed);
-		run.seat_pools[s].push_back(std::move(run.current_packs[s][ai_idx]));
+		const std::size_t ai_idx = choose_ai_draft_pick(pack, run.current_packs[s],
+														run.seat_pools[s], pick_seed,
+														&run.seat_memories[s]);
+		std::string ai_pick = std::move(run.current_packs[s][ai_idx]);
 		run.current_packs[s].erase(run.current_packs[s].begin() +
 								   static_cast<std::ptrdiff_t>(ai_idx));
+		record_seat_pick(run.seat_memories[s], pack, ai_pick);
+		run.seat_pools[s].push_back(std::move(ai_pick));
 	}
 
 	++run.pick_index;

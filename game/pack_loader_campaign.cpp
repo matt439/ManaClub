@@ -7,8 +7,11 @@
 #include "world/achievements.h"
 #include "world/bounties.h"
 #include "world/club.h"
+#include "world/localization.h"
+#include "world/narrative.h"
 #include "world/pack.h"
 #include "world/puzzle.h"
+#include "world/spire.h"
 
 #include <array>
 #include <cstddef>
@@ -298,6 +301,200 @@ namespace
 		}
 		return tells;
 	}
+
+	world::QuestChoiceDef load_quest_choice(const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 8> allowed = {
+			"id",
+			"label",
+			"summary",
+			"sets_story_flag",
+			"next_quest_id",
+			"reward_currency",
+			"reward_booster_id",
+			"reward_cosmetic_id",
+		};
+		node.reject_unknown_keys(allowed);
+
+		world::QuestChoiceDef ch;
+		ch.id = node.identifier("id");
+		ch.label = node.string("label");
+		ch.summary = node.string_or("summary", "");
+		ch.sets_story_flag = node.string_or("sets_story_flag", "");
+		ch.next_quest_id = node.string_or("next_quest_id", "");
+		ch.reward_currency = node.integer_or("reward_currency", 0);
+		ch.reward_booster_id = node.string_or("reward_booster_id", "");
+		ch.reward_cosmetic_id = node.string_or("reward_cosmetic_id", "");
+		return ch;
+	}
+
+	world::BeatConditionDef load_beat_condition(const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 7> allowed = {
+			"min_badges",
+			"max_badges",
+			"require_champion",
+			"min_spire_clears",
+			"requires_story_flag",
+			"forbids_story_flag",
+			"requires_completed_quest_id",
+		};
+		node.reject_unknown_keys(allowed);
+
+		world::BeatConditionDef cond;
+		cond.min_badges = node.integer_or("min_badges", cond.min_badges);
+		cond.max_badges = node.integer_or("max_badges", cond.max_badges);
+		cond.require_champion = node.boolean_or("require_champion", cond.require_champion);
+		cond.min_spire_clears = node.integer_or("min_spire_clears", cond.min_spire_clears);
+		cond.requires_story_flag = node.string_or("requires_story_flag", "");
+		cond.forbids_story_flag = node.string_or("forbids_story_flag", "");
+		cond.requires_completed_quest_id = node.string_or("requires_completed_quest_id", "");
+		return cond;
+	}
+
+	world::BeatChoiceDef load_beat_choice(const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 6> allowed = {
+			"id",
+			"label",
+			"response_line",
+			"sets_story_flag",
+			"reward_currency",
+			"unlocks_quest_id",
+		};
+		node.reject_unknown_keys(allowed);
+
+		world::BeatChoiceDef ch;
+		ch.id = node.identifier("id");
+		ch.label = node.string("label");
+		ch.response_line = node.string_or("response_line", "");
+		ch.sets_story_flag = node.string_or("sets_story_flag", "");
+		ch.reward_currency = node.integer_or("reward_currency", 0);
+		ch.unlocks_quest_id = node.string_or("unlocks_quest_id", "");
+		return ch;
+	}
+
+	world::BeatStepDef load_beat_step(const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 6> allowed = {
+			"speaker_name",
+			"speaker_portrait",
+			"speaker_npc_id",
+			"line",
+			"choices",
+			"mood_id",
+		};
+		node.reject_unknown_keys(allowed);
+
+		world::BeatStepDef step;
+		step.speaker_name = node.string_or("speaker_name", "");
+		step.speaker_portrait = node.string_or("speaker_portrait", "");
+		step.speaker_npc_id = node.string_or("speaker_npc_id", "");
+		step.line = node.string("line");
+		step.mood_id = node.string_or("mood_id", "");
+		if (node.has("choices"))
+		{
+			const labrador::JsonValue choices = node.array("choices");
+			codec::require_element_limit(choices, choices.size(), 16u, "choices");
+			step.choices.reserve(choices.size());
+			for (std::size_t i = 0; i < choices.size(); ++i)
+			{
+				step.choices.push_back(load_beat_choice(choices.at(i)));
+			}
+		}
+		return step;
+	}
+
+	world::SpireRelicDef load_spire_relic(const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 9> allowed = {
+			"id",
+			"name",
+			"description",
+			"rarity",
+			"icon_key",
+			"emblem",
+			"life_bonus",
+			"starting_hand_bonus",
+			"shop_price",
+		};
+		node.reject_unknown_keys(allowed);
+
+		world::SpireRelicDef relic;
+		relic.id = node.identifier("id");
+		relic.name = node.string("name");
+		relic.description = node.string_or("description", "");
+		if (node.has("rarity"))
+		{
+			relic.rarity = codec::parse_enum_field(node, "rarity", rules::parse_card_rarity);
+		}
+		relic.icon_key = node.string_or("icon_key", "");
+		if (node.has("emblem"))
+		{
+			relic.emblem = codec::read_emblem_def(node.object("emblem"));
+		}
+		relic.life_bonus = node.integer_or("life_bonus", relic.life_bonus);
+		relic.starting_hand_bonus =
+			node.integer_or("starting_hand_bonus", relic.starting_hand_bonus);
+		relic.shop_price = node.integer_or("shop_price", relic.shop_price);
+		return relic;
+	}
+
+	world::SpireEncounterDef load_spire_encounter(const labrador::JsonValue& node)
+	{
+		constexpr std::array<std::string_view, 14> allowed = {
+			"id",
+			"floor_min",
+			"floor_max",
+			"tier",
+			"name",
+			"title",
+			"portrait",
+			"deck_id",
+			"ai_tier",
+			"ai_profile",
+			"modifiers",
+			"enemy_emblems",
+			"reward_currency",
+			"mood_id",
+		};
+		node.reject_unknown_keys(allowed);
+
+		world::SpireEncounterDef enc;
+		enc.id = node.identifier("id");
+		enc.floor_min = node.integer_or("floor_min", enc.floor_min);
+		enc.floor_max = node.integer_or("floor_max", enc.floor_max);
+		enc.tier = node.string_or("tier", "standard");
+		enc.name = node.string("name");
+		enc.title = node.string_or("title", "");
+		enc.portrait = node.string_or("portrait", "");
+		enc.deck_id = node.string_or("deck_id", "");
+		if (node.has("ai_tier"))
+		{
+			enc.ai_tier = codec::parse_enum_field(node, "ai_tier", rules::parse_ai_difficulty);
+		}
+		if (node.has("ai_profile"))
+		{
+			enc.ai_profile = load_ai_profile(node.object("ai_profile"));
+		}
+		if (node.has("modifiers"))
+		{
+			enc.modifiers = codec::read_modifier_flags(node.array("modifiers"), "modifiers");
+		}
+		if (node.has("enemy_emblems"))
+		{
+			const labrador::JsonValue emblems = node.array("enemy_emblems");
+			codec::require_element_limit(emblems, emblems.size(), 64u, "enemy_emblems");
+			enc.enemy_emblems.reserve(emblems.size());
+			for (std::size_t i = 0; i < emblems.size(); ++i)
+			{
+				enc.enemy_emblems.push_back(codec::read_emblem_def(emblems.at(i)));
+			}
+		}
+		enc.reward_currency = node.integer_or("reward_currency", enc.reward_currency);
+		enc.mood_id = node.string_or("mood_id", "");
+		return enc;
+	}
 } // namespace
 
 std::vector<world::PuzzleDef> load_puzzles(const labrador::JsonDocument& doc,
@@ -502,7 +699,7 @@ std::vector<world::QuestDef> load_quests(const labrador::JsonDocument& doc,
 
 	const labrador::JsonValue arr = root.array("quests");
 	codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "quests");
-	constexpr std::array<std::string_view, 10> allowed = {
+	constexpr std::array<std::string_view, 14> allowed = {
 		"id",
 		"title",
 		"description",
@@ -513,6 +710,10 @@ std::vector<world::QuestDef> load_quests(const labrador::JsonDocument& doc,
 		"reward_booster_id",
 		"reward_cosmetic_id",
 		"unlocks_npc_id",
+		"prerequisite_quest_id",
+		"exclusive_group_id",
+		"requires_story_flag",
+		"choices",
 	};
 
 	std::vector<world::QuestDef> items;
@@ -537,6 +738,19 @@ std::vector<world::QuestDef> load_quests(const labrador::JsonDocument& doc,
 			quest.reward_booster_id = node.string_or("reward_booster_id", "");
 			quest.reward_cosmetic_id = node.string_or("reward_cosmetic_id", "");
 			quest.unlocks_npc_id = node.string_or("unlocks_npc_id", "");
+			quest.prerequisite_quest_id = node.string_or("prerequisite_quest_id", "");
+			quest.exclusive_group_id = node.string_or("exclusive_group_id", "");
+			quest.requires_story_flag = node.string_or("requires_story_flag", "");
+			if (node.has("choices"))
+			{
+				const labrador::JsonValue choices_node = node.array("choices");
+				codec::require_element_limit(choices_node, choices_node.size(), 16u, "choices");
+				quest.choices.reserve(choices_node.size());
+				for (std::size_t j = 0; j < choices_node.size(); ++j)
+				{
+					quest.choices.push_back(load_quest_choice(choices_node.at(j)));
+				}
+			}
 			items.push_back(std::move(quest));
 		}
 		catch (const std::exception& err)
@@ -686,5 +900,182 @@ world::TutorialDef load_tutorial(const labrador::JsonDocument& doc,
 		}
 	}
 	return tutorial;
+}
+
+std::vector<world::BeatSheetDef> load_beats(const labrador::JsonDocument& doc,
+											std::vector<world::PackDiagnostic>& diags)
+{
+	const labrador::JsonValue root = doc.root();
+	constexpr std::array<std::string_view, 1> root_allowed = {"beats"};
+	root.reject_unknown_keys(root_allowed);
+
+	const labrador::JsonValue arr = root.array("beats");
+	codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "beats");
+	constexpr std::array<std::string_view, 6> beat_allowed = {
+		"id",
+		"club_id",
+		"priority",
+		"repeatable",
+		"condition",
+		"steps",
+	};
+
+	std::vector<world::BeatSheetDef> beats;
+	beats.reserve(arr.size());
+	for (std::size_t i = 0; i < arr.size(); ++i)
+	{
+		std::string entity_id = "#" + std::to_string(i);
+		try
+		{
+			const labrador::JsonValue node = arr.at(i);
+			entity_id = extract_entity_id(node, i);
+			node.reject_unknown_keys(beat_allowed);
+
+			world::BeatSheetDef beat;
+			beat.id = node.identifier("id");
+			beat.club_id = node.string_or("club_id", "");
+			beat.priority = node.integer_or("priority", 0);
+			beat.repeatable = node.boolean_or("repeatable", false);
+			if (node.has("condition"))
+			{
+				beat.condition = load_beat_condition(node.object("condition"));
+			}
+			if (node.has("steps"))
+			{
+				const labrador::JsonValue steps_node = node.array("steps");
+				codec::require_element_limit(steps_node, steps_node.size(), 128u, "steps");
+				beat.steps.reserve(steps_node.size());
+				for (std::size_t j = 0; j < steps_node.size(); ++j)
+				{
+					beat.steps.push_back(load_beat_step(steps_node.at(j)));
+				}
+			}
+			beats.push_back(std::move(beat));
+		}
+		catch (const std::exception& err)
+		{
+			add_error_diag(diags, "beats.json", std::move(entity_id), "", err.what());
+		}
+	}
+	return beats;
+}
+
+void load_spire(const labrador::JsonDocument& doc, std::vector<world::SpireRelicDef>& out_relics,
+				std::vector<world::SpireEncounterDef>& out_encounters,
+				std::vector<world::PackDiagnostic>& diags)
+{
+	const labrador::JsonValue root = doc.root();
+	constexpr std::array<std::string_view, 2> root_allowed = {"relics", "encounters"};
+	root.reject_unknown_keys(root_allowed);
+
+	if (root.has("relics"))
+	{
+		const labrador::JsonValue arr = root.array("relics");
+		codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "relics");
+		out_relics.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			std::string entity_id = "#" + std::to_string(i);
+			try
+			{
+				const labrador::JsonValue node = arr.at(i);
+				entity_id = extract_entity_id(node, i);
+				out_relics.push_back(load_spire_relic(node));
+			}
+			catch (const std::exception& err)
+			{
+				add_error_diag(diags, "spire.json", std::move(entity_id), "", err.what());
+			}
+		}
+	}
+
+	if (root.has("encounters"))
+	{
+		const labrador::JsonValue arr = root.array("encounters");
+		codec::require_element_limit(arr, arr.size(), codec::k_max_array_items, "encounters");
+		out_encounters.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			std::string entity_id = "#" + std::to_string(i);
+			try
+			{
+				const labrador::JsonValue node = arr.at(i);
+				entity_id = extract_entity_id(node, i);
+				out_encounters.push_back(load_spire_encounter(node));
+			}
+			catch (const std::exception& err)
+			{
+				add_error_diag(diags, "spire.json", std::move(entity_id), "", err.what());
+			}
+		}
+	}
+}
+
+world::LocaleTable load_locale_table(const labrador::JsonDocument& doc,
+									 const world::LocaleManifestEntry& entry)
+{
+	const labrador::JsonValue root = doc.root();
+	constexpr std::array<std::string_view, 13> allowed = {
+		"code",
+		"display_name",
+		"font_file",
+		"ui_strings",
+		"card_names",
+		"card_rules",
+		"card_flavors",
+		"club_names",
+		"npc_names",
+		"npc_greetings",
+		"quest_titles",
+		"quest_descriptions",
+		"beat_lines",
+	};
+	root.reject_unknown_keys(allowed);
+
+	world::LocaleTable table;
+	table.code = root.string_or("code", entry.code);
+	table.display_name = root.string_or("display_name", entry.display_name);
+	table.font_file = root.string_or("font_file", entry.font_file);
+	if (root.has("ui_strings"))
+	{
+		table.ui_strings = codec::read_string_string_map(root, "ui_strings");
+	}
+	if (root.has("card_names"))
+	{
+		table.card_names = codec::read_string_string_map(root, "card_names");
+	}
+	if (root.has("card_rules"))
+	{
+		table.card_rules = codec::read_string_string_map(root, "card_rules");
+	}
+	if (root.has("card_flavors"))
+	{
+		table.card_flavors = codec::read_string_string_map(root, "card_flavors");
+	}
+	if (root.has("club_names"))
+	{
+		table.club_names = codec::read_string_string_map(root, "club_names");
+	}
+	if (root.has("npc_names"))
+	{
+		table.npc_names = codec::read_string_string_map(root, "npc_names");
+	}
+	if (root.has("npc_greetings"))
+	{
+		table.npc_greetings = codec::read_string_string_map(root, "npc_greetings");
+	}
+	if (root.has("quest_titles"))
+	{
+		table.quest_titles = codec::read_string_string_map(root, "quest_titles");
+	}
+	if (root.has("quest_descriptions"))
+	{
+		table.quest_descriptions = codec::read_string_string_map(root, "quest_descriptions");
+	}
+	if (root.has("beat_lines"))
+	{
+		table.beat_lines = codec::read_string_string_map(root, "beat_lines");
+	}
+	return table;
 }
 } // namespace manaclub::game::pack_loader_detail

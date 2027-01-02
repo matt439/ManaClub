@@ -63,7 +63,7 @@ namespace manaclub::game
 {
 namespace
 {
-	constexpr std::array<std::string_view, 23> k_pack_manifest_allowed = {
+	constexpr std::array<std::string_view, 24> k_pack_manifest_allowed = {
 		"schema_version",
 		"id",
 		"display_name",
@@ -87,6 +87,7 @@ namespace
 		"limited_entry_fees",
 		"cosmetics",
 		"limited_cubes",
+		"locales",
 	};
 
 	// Mirrors world/pack.cpp limits to reject oversized untrusted packs before allocation.
@@ -170,8 +171,9 @@ namespace
 
 	world::PackAudioConfig load_audio_config(const labrador::JsonValue& node)
 	{
-		constexpr std::array<std::string_view, 6> allowed = {
-			"club_bgm", "duel_bgm", "boss_bgm", "cup_bgm", "puzzle_bgm", "victory_bgm",
+		constexpr std::array<std::string_view, 8> allowed = {
+			"club_bgm",	  "duel_bgm",	 "boss_bgm",  "cup_bgm",
+			"puzzle_bgm", "victory_bgm", "spire_bgm", "adaptive_layers",
 		};
 		node.reject_unknown_keys(allowed);
 
@@ -182,7 +184,132 @@ namespace
 		audio.cup_bgm = node.string_or("cup_bgm", "");
 		audio.puzzle_bgm = node.string_or("puzzle_bgm", "");
 		audio.victory_bgm = node.string_or("victory_bgm", "");
+		audio.spire_bgm = node.string_or("spire_bgm", "");
+		if (node.has("adaptive_layers"))
+		{
+			constexpr std::array<std::string_view, 2> layer_allowed = {
+				"tension_stem",
+				"low_life_stem",
+			};
+			const labrador::JsonValue layers_obj = node.object("adaptive_layers");
+			const std::vector<std::string> keys = layers_obj.keys();
+			codec::require_element_limit(layers_obj, keys.size(), 64u, "adaptive_layers");
+			for (const std::string& k : keys)
+			{
+				if (k.empty() || k.find('\0') != std::string::npos)
+				{
+					throw std::runtime_error(layers_obj.where() +
+											 ": adaptive_layers key must be non-empty without NUL bytes.");
+				}
+				const labrador::JsonValue lnode = layers_obj.object(k.c_str());
+				lnode.reject_unknown_keys(layer_allowed);
+				world::AdaptiveBgmLayerDef layer;
+				layer.tension_stem = lnode.string_or("tension_stem", "");
+				layer.low_life_stem = lnode.string_or("low_life_stem", "");
+				audio.adaptive_layers.try_emplace(k, std::move(layer));
+			}
+		}
 		return audio;
+	}
+
+	std::vector<world::LocaleManifestEntry>
+	load_locales_manifest(const labrador::JsonValue& arr,
+						  std::vector<world::PackDiagnostic>& diags)
+	{
+		constexpr std::array<std::string_view, 4> allowed = {
+			"code",
+			"display_name",
+			"file",
+			"font_file",
+		};
+		codec::require_element_limit(arr, arr.size(), 64u, "locales");
+		std::vector<world::LocaleManifestEntry> entries;
+		entries.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			std::string entity_id = "#" + std::to_string(i);
+			try
+			{
+				const labrador::JsonValue node = arr.at(i);
+				if (node.is_object() && node.has("code"))
+				{
+					const std::string code = node.string("code");
+					if (!code.empty())
+					{
+						entity_id = code;
+					}
+				}
+				node.reject_unknown_keys(allowed);
+
+				world::LocaleManifestEntry entry;
+				entry.code = node.identifier("code");
+				entry.display_name = node.string("display_name");
+				entry.file = node.string("file");
+				entry.font_file = node.string_or("font_file", "");
+				entries.push_back(std::move(entry));
+			}
+			catch (const std::exception& err)
+			{
+				pack_loader_detail::add_error_diag(diags, "pack.json", std::move(entity_id),
+												   "locales", err.what());
+			}
+		}
+		return entries;
+	}
+
+	std::optional<labrador::JsonDocument>
+	read_pack_relative_json(const std::filesystem::path& pack_root, std::string_view rel_path,
+							const std::string& display_path)
+	{
+		if (rel_path.empty() || rel_path.find('\0') != std::string_view::npos ||
+			rel_path.find('\\') != std::string_view::npos ||
+			rel_path.find(':') != std::string_view::npos || rel_path.front() == '/')
+		{
+			throw std::runtime_error(display_path +
+									 ": locale file path must be a clean relative path inside pack directory.");
+		}
+		std::vector<std::string_view> parts;
+		std::size_t start = 0;
+		while (start < rel_path.size())
+		{
+			const std::size_t slash = rel_path.find('/', start);
+			const std::size_t end = slash == std::string_view::npos ? rel_path.size() : slash;
+			const std::string_view part = rel_path.substr(start, end - start);
+			if (part.empty() || part == "." || part == "..")
+			{
+				throw std::runtime_error(display_path +
+										 ": path traversal or invalid segment in relative pack file path.");
+			}
+			parts.push_back(part);
+			if (slash == std::string_view::npos)
+			{
+				break;
+			}
+			start = slash + 1u;
+		}
+		if (parts.empty() || parts.size() > 5u)
+		{
+			throw std::runtime_error(display_path +
+									 ": relative pack file path nesting depth is invalid.");
+		}
+
+		std::filesystem::path current_dir = pack_root;
+		for (std::size_t i = 0; i + 1u < parts.size(); ++i)
+		{
+			current_dir /= labrador::path_from_utf8(parts[i]);
+			if (!fs_hardening::is_path_contained(pack_root, current_dir))
+			{
+				throw std::runtime_error(display_path + ": directory path escapes pack directory.");
+			}
+			fs_hardening::require_real_directory(current_dir, display_path, "locale directory");
+		}
+		const fs_hardening::PinnedDirectory pinned_parent(current_dir, display_path,
+														  "locale directory");
+		const std::string_view leaf = parts.back();
+		const std::filesystem::path full_path = current_dir / labrador::path_from_utf8(leaf);
+		fs_hardening::require_contained_regular_file(pack_root, full_path, display_path);
+		return fs_hardening::read_json_file_bounded_from_dir(
+			pinned_parent, leaf, display_path, max_pack_json_bytes, max_json_nesting_depth, true);
 	}
 
 	world::PackArtSheets load_art_sheets(const labrador::JsonValue& node)
@@ -436,11 +563,13 @@ namespace
 		return cubes;
 	}
 
-	world::PaletteInfo load_palette(const labrador::JsonDocument& doc)
+	world::PaletteInfo load_palette(const labrador::JsonDocument& doc,
+									std::vector<world::PackDiagnostic>& diags)
 	{
 		const labrador::JsonValue root = doc.root();
-		constexpr std::array<std::string_view, 7> allowed = {
-			"name", "max_colors", "bg_hex", "panel_hex", "border_hex", "accent_hex", "text_hex",
+		constexpr std::array<std::string_view, 8> allowed = {
+			"name",	   "max_colors", "bg_hex",	 "panel_hex",
+			"border_hex", "accent_hex", "text_hex", "moods",
 		};
 		root.reject_unknown_keys(allowed);
 
@@ -452,6 +581,59 @@ namespace
 		palette.border_hex = root.string("border_hex");
 		palette.accent_hex = root.string("accent_hex");
 		palette.text_hex = root.string("text_hex");
+		if (root.has("moods"))
+		{
+			constexpr std::array<std::string_view, 12> mood_allowed = {
+				"id",
+				"name",
+				"strength",
+				"quantize_levels",
+				"dither_strength",
+				"contrast",
+				"saturation",
+				"shadow_hex",
+				"mid_dark_hex",
+				"mid_light_hex",
+				"highlight_hex",
+				"accent_preserve",
+			};
+			const labrador::JsonValue moods_node = root.array("moods");
+			codec::require_element_limit(moods_node, moods_node.size(), 64u, "moods");
+			palette.moods.reserve(moods_node.size());
+			for (std::size_t i = 0; i < moods_node.size(); ++i)
+			{
+				std::string entity_id = "#" + std::to_string(i);
+				try
+				{
+					const labrador::JsonValue mnode = moods_node.at(i);
+					entity_id = pack_loader_detail::extract_entity_id(mnode, i);
+					mnode.reject_unknown_keys(mood_allowed);
+
+					world::MoodThemeDef mood;
+					mood.id = mnode.identifier("id");
+					mood.name = mnode.string("name");
+					mood.strength = mnode.number_or("strength", mood.strength);
+					mood.quantize_levels =
+						mnode.integer_or("quantize_levels", mood.quantize_levels);
+					mood.dither_strength =
+						mnode.number_or("dither_strength", mood.dither_strength);
+					mood.contrast = mnode.number_or("contrast", mood.contrast);
+					mood.saturation = mnode.number_or("saturation", mood.saturation);
+					mood.shadow_hex = mnode.string_or("shadow_hex", "");
+					mood.mid_dark_hex = mnode.string_or("mid_dark_hex", "");
+					mood.mid_light_hex = mnode.string_or("mid_light_hex", "");
+					mood.highlight_hex = mnode.string_or("highlight_hex", "");
+					mood.accent_preserve =
+						mnode.number_or("accent_preserve", mood.accent_preserve);
+					palette.moods.push_back(std::move(mood));
+				}
+				catch (const std::exception& err)
+				{
+					pack_loader_detail::add_error_diag(diags, "palette.json", std::move(entity_id),
+													   "moods", err.what());
+				}
+			}
+		}
 		return palette;
 	}
 
@@ -599,6 +781,16 @@ namespace
 												 "audio.puzzle_bgm");
 					validate_optional_asset_slug(audio.victory_bgm, root.where(),
 												 "audio.victory_bgm");
+					validate_optional_asset_slug(audio.spire_bgm, root.where(), "audio.spire_bgm");
+					for (const auto& [track_stem, layer] : audio.adaptive_layers)
+					{
+						validate_optional_asset_slug(track_stem, root.where(),
+													 "audio.adaptive_layers");
+						validate_optional_asset_slug(layer.tension_stem, root.where(),
+													 "audio.adaptive_layers.tension_stem");
+						validate_optional_asset_slug(layer.low_life_stem, root.where(),
+													 "audio.adaptive_layers.low_life_stem");
+					}
 				}
 				if (root.has("art_sheets"))
 				{
@@ -898,6 +1090,11 @@ PackLoadResult load_pack_from_directory_diagnosed(const std::string& pack_dir)
 			pack.limited_cubes =
 				load_limited_cubes(root.array("limited_cubes"), result.diagnostics);
 		}
+		if (root.has("locales"))
+		{
+			pack.locale_entries =
+				load_locales_manifest(root.array("locales"), result.diagnostics);
+		}
 	}
 	catch (const std::exception& err)
 	{
@@ -919,9 +1116,12 @@ PackLoadResult load_pack_from_directory_diagnosed(const std::string& pack_dir)
 		}
 	};
 
-	try_load_section(
-		"palette.json",
-		[&]() { result.pack.palette = load_palette(*read_pack_json("palette.json", true)); });
+	try_load_section("palette.json",
+					 [&]()
+					 {
+						 result.pack.palette =
+							 load_palette(*read_pack_json("palette.json", true), result.diagnostics);
+					 });
 	try_load_section("cards.json",
 					 [&]()
 					 {
@@ -1029,6 +1229,60 @@ PackLoadResult load_pack_from_directory_diagnosed(const std::string& pack_dir)
 							 result.pack.has_tutorial = true;
 						 }
 					 });
+
+	try_load_section("beats.json",
+					 [&]()
+					 {
+						 const std::optional<labrador::JsonDocument> beats_doc =
+							 read_pack_json("beats.json", false);
+						 if (beats_doc.has_value())
+						 {
+							 result.pack.beat_sheets =
+								 pack_loader_detail::load_beats(*beats_doc, result.diagnostics);
+						 }
+					 });
+
+	try_load_section("spire.json",
+					 [&]()
+					 {
+						 const std::optional<labrador::JsonDocument> spire_doc =
+							 read_pack_json("spire.json", false);
+						 if (spire_doc.has_value())
+						 {
+							 pack_loader_detail::load_spire(*spire_doc, result.pack.spire_relics,
+															result.pack.spire_encounters,
+															result.diagnostics);
+						 }
+					 });
+
+	for (const world::LocaleManifestEntry& entry : result.pack.locale_entries)
+	{
+		try
+		{
+			const std::string display_path = join_path(pack_dir, entry.file);
+			const std::optional<labrador::JsonDocument> loc_doc =
+				read_pack_relative_json(pack_root, entry.file, display_path);
+			if (loc_doc.has_value())
+			{
+				world::LocaleTable table = pack_loader_detail::load_locale_table(*loc_doc, entry);
+				if (result.pack.locales.contains(entry.code))
+				{
+					pack_loader_detail::add_error_diag(
+						result.diagnostics, entry.file, entry.code, "locales",
+						"duplicate locale code '" + entry.code + "'.");
+				}
+				else
+				{
+					result.pack.locales.emplace(entry.code, std::move(table));
+				}
+			}
+		}
+		catch (const std::exception& err)
+		{
+			pack_loader_detail::add_error_diag(result.diagnostics, entry.file, entry.code,
+											   "locales", err.what());
+		}
+	}
 
 	return result;
 }

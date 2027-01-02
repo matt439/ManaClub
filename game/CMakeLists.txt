@@ -8,6 +8,8 @@ add_library(ManaClubPackLoader STATIC
     resume_io.cpp
     resume_io_match.cpp
     resume_io_context.cpp
+    replay_io.cpp
+    spire_io.cpp
 )
 target_include_directories(ManaClubPackLoader PUBLIC
     "${CMAKE_SOURCE_DIR}"

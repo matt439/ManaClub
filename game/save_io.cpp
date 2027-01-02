@@ -85,6 +85,43 @@ namespace
 		out = codec::read_string_int_map(node, key, codec::k_max_collection_entries);
 	}
 
+	void write_string_string_map(labrador::JsonWriter& writer, std::string_view key,
+								 const std::map<std::string, std::string>& items)
+	{
+		writer.key(key);
+		writer.begin_object();
+		for (const auto& [k, v] : items)
+		{
+			writer.key(k);
+			writer.string(v);
+		}
+		writer.end_object();
+	}
+
+	void read_string_string_map(const labrador::JsonValue& node, const char* key,
+								std::map<std::string, std::string>& out, int /*version*/)
+	{
+		const labrador::JsonValue obj = node.object(key);
+		const std::vector<std::string> keys = obj.keys();
+		codec::require_element_limit(obj, keys.size(), codec::k_max_map_entries, key);
+		out.clear();
+		for (const std::string& k : keys)
+		{
+			if (k.empty() || k.find('\0') != std::string::npos)
+			{
+				throw std::runtime_error(obj.where() + ": " + std::string(key) +
+										 " key must be non-empty without NUL bytes.");
+			}
+			const auto inserted = out.try_emplace(k);
+			if (!inserted.second)
+			{
+				throw std::runtime_error(obj.where() + ": " + std::string(key) +
+										 " contains duplicate key '" + k + "'.");
+			}
+			inserted.first->second = obj.string(k.c_str());
+		}
+	}
+
 	struct CustomDeckSchema
 	{
 		static constexpr auto fields = std::make_tuple(
@@ -403,7 +440,27 @@ namespace
 			codec::Field<world::CampaignSave, &world::CampaignSave::weekly_paid_seed, 9>{
 				"weekly_paid_seed", codec::FieldPresence::optional_omit_default},
 			codec::Field<world::CampaignSave, &world::CampaignSave::weekly_paid_rounds_mask, 9>{
-				"weekly_paid_rounds_mask", codec::FieldPresence::optional_omit_default});
+				"weekly_paid_rounds_mask", codec::FieldPresence::optional_omit_default},
+			// v10 (+9 = 88 fields; optional for safe migration / partial v10 payloads)
+			codec::Field<world::CampaignSave, &world::CampaignSave::story_flags, 10>{
+				"story_flags", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::seen_beat_ids, 10>{
+				"seen_beat_ids", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::quest_branch_choices, 10>{
+				"quest_branch_choices", codec::FieldPresence::optional, write_string_string_map,
+				read_string_string_map},
+			codec::Field<world::CampaignSave, &world::CampaignSave::spire_runs_completed, 10>{
+				"spire_runs_completed", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::spire_highest_floor, 10>{
+				"spire_highest_floor", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::spire_clears, 10>{
+				"spire_clears", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::active_locale, 10>{
+				"active_locale", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::active_mood_id, 10>{
+				"active_mood_id", codec::FieldPresence::optional},
+			codec::Field<world::CampaignSave, &world::CampaignSave::adaptive_bgm_enabled, 10>{
+				"adaptive_bgm_enabled", codec::FieldPresence::optional});
 	};
 
 	world::CampaignSave parse_save_root(const labrador::JsonValue& root)
@@ -615,6 +672,12 @@ namespace
 							"completed_lesson_ids");
 		require_write_limit(source, save.unlocked_secret_npc_ids.size(), codec::k_max_array_items,
 							"unlocked_secret_npc_ids");
+		require_write_limit(source, save.story_flags.size(), codec::k_max_array_items,
+							"story_flags");
+		require_write_limit(source, save.seen_beat_ids.size(), codec::k_max_array_items,
+							"seen_beat_ids");
+		require_valid_map_keys(source, save.quest_branch_choices, codec::k_max_map_entries,
+							   "quest_branch_choices");
 	}
 
 	void rotate_verified_save_backup(const std::string& path, std::string_view expected_pack_id)

@@ -55,6 +55,15 @@ enum class BgmTrack : std::uint8_t
 	cup,
 	puzzle,
 	victory,
+	spire,
+};
+
+struct AdaptiveStemPair
+{
+	labrador::AudioResources::MusicHandle tension;
+	labrador::AudioResources::MusicHandle low_life;
+
+	bool operator==(const AdaptiveStemPair& other) const noexcept = default;
 };
 
 // Manages procedural retro chiptune SFX (synthesized into an in-memory
@@ -69,7 +78,16 @@ public:
 					labrador::AudioResources::MusicHandle boss_bgm = {},
 					labrador::AudioResources::MusicHandle cup_bgm = {},
 					labrador::AudioResources::MusicHandle puzzle_bgm = {},
-					labrador::AudioResources::MusicHandle victory_bgm = {});
+					labrador::AudioResources::MusicHandle victory_bgm = {},
+					labrador::AudioResources::MusicHandle spire_bgm = {});
+	void bind_adaptive_stems(BgmTrack track, labrador::AudioResources::MusicHandle tension,
+							 labrador::AudioResources::MusicHandle low_life);
+	void clear_adaptive_stems() noexcept;
+	void set_adaptive_enabled(bool enabled) noexcept;
+	bool adaptive_enabled() const noexcept;
+	void set_adaptive_intensity(float tension, float low_life) noexcept;
+	float tension_gain() const noexcept;
+	float low_life_gain() const noexcept;
 	labrador::AudioResources::MusicHandle resolve_music_handle(BgmTrack track) const noexcept;
 	void apply_settings(float sfx_volume, float music_volume, bool muted);
 	void apply_settings(float sfx_volume, float music_volume, bool sfx_muted, bool music_muted);
@@ -117,14 +135,26 @@ private:
 
 	static constexpr std::size_t sfx_count = 30;
 	static_assert(static_cast<std::size_t>(SfxId::achievement_fanfare) + 1 == sfx_count);
+	static constexpr std::size_t bgm_track_count = 8;
+	static_assert(static_cast<std::size_t>(BgmTrack::spire) + 1 == bgm_track_count);
 	static constexpr float crossfade_duration_sec = 0.35f;
 	static constexpr float sfx_combo_decay_sec = 1.2f;
+	static constexpr float adaptive_rise_rate = 0.65f;
+	static constexpr float adaptive_fall_rate = 0.35f;
 
 	labrador::AudioResources::SoundGroupHandle ensure_group(const char* name);
 	labrador::AudioResources::MusicHandle
 	resolve_selection_handle(const TrackSelection& selection) const noexcept;
 	labrador::MusicStream* music_stream(BgmTrack track) const noexcept;
+	labrador::MusicStream* stream_from_handle(labrador::AudioResources::MusicHandle handle) const noexcept;
 	labrador::MusicStream* selection_stream(const TrackSelection& selection) const noexcept;
+	const AdaptiveStemPair* stems_for_selection(const TrackSelection& selection) const noexcept;
+	void start_selection_stems(const TrackSelection& selection) noexcept;
+	void stop_selection_stems(const TrackSelection& selection,
+							  const TrackSelection* keep_selection = nullptr) noexcept;
+	void set_selection_stem_volumes(const TrackSelection& selection, float tension_vol,
+									float low_life_vol, const TrackSelection* skip_selection = nullptr,
+									bool force = false) noexcept;
 	void assign_music_group(labrador::AudioResources::MusicHandle handle) noexcept;
 	void trigger_duck(float target_gain, float hold_sec, float release_sec) noexcept;
 	void reset_duck_state() noexcept;
@@ -146,6 +176,8 @@ private:
 	labrador::AudioResources::MusicHandle cup_bgm_;
 	labrador::AudioResources::MusicHandle puzzle_bgm_;
 	labrador::AudioResources::MusicHandle victory_bgm_;
+	labrador::AudioResources::MusicHandle spire_bgm_;
+	std::array<AdaptiveStemPair, bgm_track_count> adaptive_stems_{};
 
 	float sfx_volume_ = 1.0f;
 	float music_volume_ = 1.0f;
@@ -153,6 +185,16 @@ private:
 	bool music_muted_ = false;
 	bool focus_muted_ = false;
 	bool unlocked_ = false;
+	bool adaptive_enabled_ = true;
+
+	float target_tension_ = 0.0f;
+	float target_low_life_ = 0.0f;
+	float smooth_tension_ = 0.0f;
+	float smooth_low_life_ = 0.0f;
+	float fade_out_tension_ = 0.0f;
+	float fade_out_low_life_ = 0.0f;
+	float last_tension_vol_ = -1.0f;
+	float last_low_life_vol_ = -1.0f;
 
 	float duck_gain_ = 1.0f;
 	float duck_target_ = 1.0f;

@@ -1015,6 +1015,16 @@ void AudioManager::init(labrador::AudioDevice* device, labrador::AudioResources*
 	this->cup_bgm_ = {};
 	this->puzzle_bgm_ = {};
 	this->victory_bgm_ = {};
+	this->spire_bgm_ = {};
+	this->adaptive_stems_.fill({});
+	this->target_tension_ = 0.0f;
+	this->target_low_life_ = 0.0f;
+	this->smooth_tension_ = 0.0f;
+	this->smooth_low_life_ = 0.0f;
+	this->fade_out_tension_ = 0.0f;
+	this->fade_out_low_life_ = 0.0f;
+	this->last_tension_vol_ = -1.0f;
+	this->last_low_life_vol_ = -1.0f;
 	this->active_ = {};
 	this->fading_out_ = {};
 	this->active_progress_ = 0.0f;
@@ -1075,7 +1085,8 @@ void AudioManager::bind_music(labrador::AudioResources::MusicHandle club_bgm,
 							  labrador::AudioResources::MusicHandle boss_bgm,
 							  labrador::AudioResources::MusicHandle cup_bgm,
 							  labrador::AudioResources::MusicHandle puzzle_bgm,
-							  labrador::AudioResources::MusicHandle victory_bgm)
+							  labrador::AudioResources::MusicHandle victory_bgm,
+							  labrador::AudioResources::MusicHandle spire_bgm)
 {
 	const auto replacing_or_clearing_slot = [](labrador::AudioResources::MusicHandle prev,
 											   labrador::AudioResources::MusicHandle next) noexcept
@@ -1088,13 +1099,15 @@ void AudioManager::bind_music(labrador::AudioResources::MusicHandle club_bgm,
 								   replacing_or_clearing_slot(this->boss_bgm_, boss_bgm) ||
 								   replacing_or_clearing_slot(this->cup_bgm_, cup_bgm) ||
 								   replacing_or_clearing_slot(this->puzzle_bgm_, puzzle_bgm) ||
-								   replacing_or_clearing_slot(this->victory_bgm_, victory_bgm);
+								   replacing_or_clearing_slot(this->victory_bgm_, victory_bgm) ||
+								   replacing_or_clearing_slot(this->spire_bgm_, spire_bgm);
 
 	labrador::AudioResources::MusicHandle prev_active_handle;
 	labrador::AudioResources::MusicHandle prev_fade_handle;
 	if (replacing_handles)
 	{
 		this->stop_bgm_tracks();
+		this->adaptive_stems_.fill({});
 		// Avoid holding a stale per-club/NPC handle from a prior pack.
 		this->desired_.override_handle = {};
 		this->desired_override_stem_.clear();
@@ -1111,6 +1124,7 @@ void AudioManager::bind_music(labrador::AudioResources::MusicHandle club_bgm,
 	this->cup_bgm_ = cup_bgm;
 	this->puzzle_bgm_ = puzzle_bgm;
 	this->victory_bgm_ = victory_bgm;
+	this->spire_bgm_ = spire_bgm;
 
 	this->assign_music_group(this->club_bgm_);
 	this->assign_music_group(this->duel_bgm_);
@@ -1118,6 +1132,7 @@ void AudioManager::bind_music(labrador::AudioResources::MusicHandle club_bgm,
 	this->assign_music_group(this->cup_bgm_);
 	this->assign_music_group(this->puzzle_bgm_);
 	this->assign_music_group(this->victory_bgm_);
+	this->assign_music_group(this->spire_bgm_);
 
 	if (!replacing_handles)
 	{
@@ -1162,6 +1177,175 @@ void AudioManager::bind_music(labrador::AudioResources::MusicHandle club_bgm,
 	}
 }
 
+void AudioManager::bind_adaptive_stems(BgmTrack track,
+									   labrador::AudioResources::MusicHandle tension,
+									   labrador::AudioResources::MusicHandle low_life)
+{
+	const std::size_t idx = static_cast<std::size_t>(track);
+	if (track == BgmTrack::none || idx >= bgm_track_count)
+	{
+		return;
+	}
+	this->assign_music_group(tension);
+	this->assign_music_group(low_life);
+
+	const AdaptiveStemPair prev = this->adaptive_stems_[idx];
+	this->adaptive_stems_[idx] = AdaptiveStemPair{tension, low_life};
+
+	const auto handle_in_use = [this](labrador::AudioResources::MusicHandle handle) noexcept -> bool
+	{
+		if (!handle.valid())
+		{
+			return false;
+		}
+		if (handle == this->resolve_selection_handle(this->active_) ||
+			handle == this->resolve_selection_handle(this->fading_out_))
+		{
+			return true;
+		}
+		for (const AdaptiveStemPair& pair : this->adaptive_stems_)
+		{
+			if (pair.tension == handle || pair.low_life == handle)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	const auto stop_if_unused = [this, &handle_in_use](labrador::AudioResources::MusicHandle handle) noexcept
+	{
+		if (!handle.valid() || handle_in_use(handle))
+		{
+			return;
+		}
+		labrador::MusicStream* stream = this->stream_from_handle(handle);
+		if (stream != nullptr && stream->audible())
+		{
+			try
+			{
+				stream->stop();
+			}
+			catch (...)
+			{
+			}
+		}
+	};
+	stop_if_unused(prev.tension);
+	stop_if_unused(prev.low_life);
+
+	if (this->active_.track == track)
+	{
+		this->last_tension_vol_ = -1.0f;
+		this->last_low_life_vol_ = -1.0f;
+		if (this->unlocked_ && this->adaptive_enabled_ &&
+			is_stream_playing(this->selection_stream(this->active_)) &&
+			this->stems_for_selection(this->active_) != nullptr)
+		{
+			const auto start_if_new = [this](labrador::AudioResources::MusicHandle old_h,
+											 labrador::AudioResources::MusicHandle new_h,
+											 float vol) noexcept
+			{
+				if (!new_h.valid() || new_h == old_h ||
+					new_h == this->resolve_selection_handle(this->active_))
+				{
+					return;
+				}
+				labrador::MusicStream* stream = this->stream_from_handle(new_h);
+				if (stream != nullptr && stream->audible())
+				{
+					try
+					{
+						stream->play(true, std::clamp(vol, 0.0f, 1.0f));
+					}
+					catch (...)
+					{
+					}
+				}
+			};
+			start_if_new(prev.tension, tension, this->active_gain_ * this->smooth_tension_);
+			if (low_life != tension)
+			{
+				start_if_new(prev.low_life, low_life,
+							 this->active_gain_ * this->smooth_low_life_);
+			}
+		}
+	}
+}
+
+void AudioManager::clear_adaptive_stems() noexcept
+{
+	if (!this->active_.is_empty())
+	{
+		this->stop_selection_stems(this->active_);
+	}
+	if (!this->fading_out_.is_empty() && this->fading_out_ != this->active_)
+	{
+		this->stop_selection_stems(this->fading_out_);
+	}
+	this->adaptive_stems_.fill({});
+	this->fade_out_tension_ = 0.0f;
+	this->fade_out_low_life_ = 0.0f;
+	this->last_tension_vol_ = -1.0f;
+	this->last_low_life_vol_ = -1.0f;
+}
+
+void AudioManager::set_adaptive_enabled(bool enabled) noexcept
+{
+	if (this->adaptive_enabled_ == enabled)
+	{
+		return;
+	}
+	if (!enabled)
+	{
+		if (!this->active_.is_empty())
+		{
+			this->stop_selection_stems(this->active_);
+		}
+		if (!this->fading_out_.is_empty() && this->fading_out_ != this->active_)
+		{
+			this->stop_selection_stems(this->fading_out_);
+		}
+		this->adaptive_enabled_ = false;
+		this->smooth_tension_ = 0.0f;
+		this->smooth_low_life_ = 0.0f;
+		this->fade_out_tension_ = 0.0f;
+		this->fade_out_low_life_ = 0.0f;
+		this->last_tension_vol_ = -1.0f;
+		this->last_low_life_vol_ = -1.0f;
+		return;
+	}
+
+	this->adaptive_enabled_ = true;
+	this->last_tension_vol_ = -1.0f;
+	this->last_low_life_vol_ = -1.0f;
+	if (this->unlocked_ && this->resources_ != nullptr && !this->active_.is_empty() &&
+		is_stream_playing(this->selection_stream(this->active_)))
+	{
+		this->start_selection_stems(this->active_);
+	}
+}
+
+bool AudioManager::adaptive_enabled() const noexcept
+{
+	return this->adaptive_enabled_;
+}
+
+void AudioManager::set_adaptive_intensity(float tension, float low_life) noexcept
+{
+	this->target_tension_ = sanitize_level(tension, 0.0f, 1.0f, this->target_tension_);
+	this->target_low_life_ = sanitize_level(low_life, 0.0f, 1.0f, this->target_low_life_);
+}
+
+float AudioManager::tension_gain() const noexcept
+{
+	return this->smooth_tension_;
+}
+
+float AudioManager::low_life_gain() const noexcept
+{
+	return this->smooth_low_life_;
+}
+
 labrador::AudioResources::MusicHandle
 AudioManager::resolve_music_handle(BgmTrack track) const noexcept
 {
@@ -1185,6 +1369,10 @@ AudioManager::resolve_music_handle(BgmTrack track) const noexcept
 				   : (this->duel_bgm_.valid() ? this->duel_bgm_ : this->club_bgm_);
 	case BgmTrack::victory:
 		return this->victory_bgm_.valid() ? this->victory_bgm_ : this->club_bgm_;
+	case BgmTrack::spire:
+		return this->spire_bgm_.valid()
+				   ? this->spire_bgm_
+				   : (this->duel_bgm_.valid() ? this->duel_bgm_ : this->club_bgm_);
 	case BgmTrack::none:
 	default:
 		return {};
@@ -1402,6 +1590,24 @@ void AudioManager::update(float dt)
 		this->push_group_volumes();
 	}
 
+	if (this->adaptive_enabled_)
+	{
+		const auto slew_toward = [dt](float current, float target) noexcept -> float
+		{
+			if (target > current)
+			{
+				return std::min(target, current + adaptive_rise_rate * dt);
+			}
+			if (target < current)
+			{
+				return std::max(target, current - adaptive_fall_rate * dt);
+			}
+			return current;
+		};
+		this->smooth_tension_ = slew_toward(this->smooth_tension_, this->target_tension_);
+		this->smooth_low_life_ = slew_toward(this->smooth_low_life_, this->target_low_life_);
+	}
+
 	if (!this->unlocked_ || this->resources_ == nullptr)
 	{
 		return;
@@ -1428,8 +1634,17 @@ void AudioManager::update(float dt)
 		}
 		if (this->fade_out_progress_ <= 0.0f)
 		{
+			this->stop_selection_stems(this->fading_out_, &this->active_);
 			this->fading_out_ = {};
 			this->fade_out_gain_ = 0.0f;
+			this->fade_out_tension_ = 0.0f;
+			this->fade_out_low_life_ = 0.0f;
+		}
+		else if (this->adaptive_enabled_)
+		{
+			this->set_selection_stem_volumes(
+				this->fading_out_, this->fade_out_gain_ * this->fade_out_tension_,
+				this->fade_out_gain_ * this->fade_out_low_life_, &this->active_, true);
 		}
 	}
 
@@ -1463,9 +1678,15 @@ void AudioManager::update(float dt)
 									in_stream);
 				this->active_progress_ = 0.0f;
 				this->active_gain_ = 0.0f;
+				this->last_tension_vol_ = -1.0f;
+				this->last_low_life_vol_ = -1.0f;
 				try
 				{
 					in_stream->play(true, 0.0f);
+					if (this->adaptive_enabled_)
+					{
+						this->start_selection_stems(this->active_);
+					}
 				}
 				catch (...)
 				{
@@ -1480,6 +1701,12 @@ void AudioManager::update(float dt)
 			this->active_progress_ = std::min(1.0f, this->active_progress_ + step);
 			this->active_gain_ = equal_power_gain(this->active_progress_);
 			in_stream->set_volume(this->active_gain_);
+		}
+		if (!restart_failed && this->adaptive_enabled_)
+		{
+			this->set_selection_stem_volumes(
+				this->active_, this->active_gain_ * this->smooth_tension_,
+				this->active_gain_ * this->smooth_low_life_, nullptr, false);
 		}
 	}
 	else
@@ -1516,19 +1743,12 @@ labrador::MusicStream* AudioManager::music_stream(BgmTrack track) const noexcept
 }
 
 labrador::MusicStream*
-AudioManager::selection_stream(const TrackSelection& selection) const noexcept
+AudioManager::stream_from_handle(labrador::AudioResources::MusicHandle handle) const noexcept
 {
-	if (this->resources_ == nullptr)
+	if (this->resources_ == nullptr || !handle.valid())
 	{
 		return nullptr;
 	}
-
-	const labrador::AudioResources::MusicHandle handle = this->resolve_selection_handle(selection);
-	if (!handle.valid())
-	{
-		return nullptr;
-	}
-
 	try
 	{
 		return this->resources_->music(handle);
@@ -1536,6 +1756,180 @@ AudioManager::selection_stream(const TrackSelection& selection) const noexcept
 	catch (const std::out_of_range&)
 	{
 		return nullptr;
+	}
+}
+
+labrador::MusicStream*
+AudioManager::selection_stream(const TrackSelection& selection) const noexcept
+{
+	return this->stream_from_handle(this->resolve_selection_handle(selection));
+}
+
+const AdaptiveStemPair*
+AudioManager::stems_for_selection(const TrackSelection& selection) const noexcept
+{
+	if (!this->adaptive_enabled_ || selection.track == BgmTrack::none)
+	{
+		return nullptr;
+	}
+	const std::size_t idx = static_cast<std::size_t>(selection.track);
+	if (idx >= bgm_track_count)
+	{
+		return nullptr;
+	}
+	// Do not layer a base track's stems onto an unrelated custom override track.
+	if (selection.override_handle.valid() &&
+		selection.override_handle != this->resolve_music_handle(selection.track))
+	{
+		return nullptr;
+	}
+	const AdaptiveStemPair& pair = this->adaptive_stems_[idx];
+	if (!pair.tension.valid() && !pair.low_life.valid())
+	{
+		return nullptr;
+	}
+	return &pair;
+}
+
+void AudioManager::start_selection_stems(const TrackSelection& selection) noexcept
+{
+	const AdaptiveStemPair* pair = this->stems_for_selection(selection);
+	if (pair == nullptr)
+	{
+		return;
+	}
+	const labrador::AudioResources::MusicHandle base_handle =
+		this->resolve_selection_handle(selection);
+	const auto start_stem = [this, base_handle](labrador::AudioResources::MusicHandle handle,
+												labrador::AudioResources::MusicHandle skip) noexcept
+	{
+		if (!handle.valid() || handle == base_handle || handle == skip)
+		{
+			return;
+		}
+		this->assign_music_group(handle);
+		labrador::MusicStream* stream = this->stream_from_handle(handle);
+		if (stream != nullptr && stream->audible())
+		{
+			try
+			{
+				stream->play(true, 0.0f);
+			}
+			catch (...)
+			{
+			}
+		}
+	};
+	start_stem(pair->tension, {});
+	start_stem(pair->low_life, pair->tension);
+	this->last_tension_vol_ = 0.0f;
+	this->last_low_life_vol_ = 0.0f;
+}
+
+void AudioManager::stop_selection_stems(const TrackSelection& selection,
+										const TrackSelection* keep_selection) noexcept
+{
+	const std::size_t idx = static_cast<std::size_t>(selection.track);
+	if (selection.track == BgmTrack::none || idx >= bgm_track_count)
+	{
+		return;
+	}
+	const AdaptiveStemPair& pair = this->adaptive_stems_[idx];
+	const labrador::AudioResources::MusicHandle base_handle =
+		this->resolve_selection_handle(selection);
+	const labrador::AudioResources::MusicHandle keep_base =
+		(keep_selection != nullptr) ? this->resolve_selection_handle(*keep_selection)
+									: labrador::AudioResources::MusicHandle{};
+	const AdaptiveStemPair* keep_pair =
+		(keep_selection != nullptr) ? this->stems_for_selection(*keep_selection) : nullptr;
+	const auto stop_stem = [this, base_handle, keep_base, keep_pair](
+							   labrador::AudioResources::MusicHandle handle,
+							   labrador::AudioResources::MusicHandle skip) noexcept
+	{
+		if (!handle.valid() || handle == base_handle || handle == skip || handle == keep_base)
+		{
+			return;
+		}
+		if (keep_pair != nullptr && (handle == keep_pair->tension || handle == keep_pair->low_life))
+		{
+			return;
+		}
+		labrador::MusicStream* stream = this->stream_from_handle(handle);
+		if (stream != nullptr && stream->audible())
+		{
+			try
+			{
+				stream->stop();
+			}
+			catch (...)
+			{
+			}
+		}
+	};
+	stop_stem(pair.tension, {});
+	stop_stem(pair.low_life, pair.tension);
+}
+
+void AudioManager::set_selection_stem_volumes(const TrackSelection& selection, float tension_vol,
+											  float low_life_vol,
+											  const TrackSelection* skip_selection,
+											  bool force) noexcept
+{
+	const AdaptiveStemPair* pair = this->stems_for_selection(selection);
+	if (pair == nullptr)
+	{
+		return;
+	}
+	const labrador::AudioResources::MusicHandle base_handle =
+		this->resolve_selection_handle(selection);
+	const labrador::AudioResources::MusicHandle skip_base =
+		(skip_selection != nullptr) ? this->resolve_selection_handle(*skip_selection)
+									: labrador::AudioResources::MusicHandle{};
+	const AdaptiveStemPair* skip_pair =
+		(skip_selection != nullptr) ? this->stems_for_selection(*skip_selection) : nullptr;
+
+	const auto apply_vol = [this, base_handle, skip_base, skip_pair](
+							   labrador::AudioResources::MusicHandle handle, float raw_vol,
+							   float* last_vol, bool force_write) noexcept
+	{
+		if (!handle.valid() || handle == base_handle || handle == skip_base)
+		{
+			return;
+		}
+		if (skip_pair != nullptr && (handle == skip_pair->tension || handle == skip_pair->low_life))
+		{
+			return;
+		}
+		const float clamped = sanitize_level(raw_vol, 0.0f, 1.0f, 0.0f);
+		if (!force_write && last_vol != nullptr && *last_vol >= 0.0f &&
+			std::fabs(clamped - *last_vol) <= 1e-4f)
+		{
+			return;
+		}
+		labrador::MusicStream* stream = this->stream_from_handle(handle);
+		if (stream != nullptr && stream->audible())
+		{
+			try
+			{
+				stream->set_volume(clamped);
+				if (last_vol != nullptr)
+				{
+					*last_vol = clamped;
+				}
+			}
+			catch (...)
+			{
+			}
+		}
+	};
+
+	const bool is_active_slot = (skip_selection == nullptr);
+	apply_vol(pair->tension, tension_vol, is_active_slot ? &this->last_tension_vol_ : nullptr,
+			  force);
+	if (pair->low_life != pair->tension)
+	{
+		apply_vol(pair->low_life, low_life_vol,
+				  is_active_slot ? &this->last_low_life_vol_ : nullptr, force);
 	}
 }
 
@@ -1650,10 +2044,12 @@ void AudioManager::stop_bgm_tracks() noexcept
 	if (!this->active_.is_empty())
 	{
 		stop_selection(this->active_);
+		this->stop_selection_stems(this->active_);
 	}
 	if (!this->fading_out_.is_empty() && this->fading_out_ != this->active_)
 	{
 		stop_selection(this->fading_out_);
+		this->stop_selection_stems(this->fading_out_);
 	}
 	clear_recovery_retry(this);
 	this->active_ = {};
@@ -1662,6 +2058,10 @@ void AudioManager::stop_bgm_tracks() noexcept
 	this->fade_out_progress_ = 0.0f;
 	this->active_gain_ = 0.0f;
 	this->fade_out_gain_ = 0.0f;
+	this->fade_out_tension_ = 0.0f;
+	this->fade_out_low_life_ = 0.0f;
+	this->last_tension_vol_ = -1.0f;
+	this->last_low_life_vol_ = -1.0f;
 }
 
 void AudioManager::apply_desired_bgm() noexcept
@@ -1703,16 +2103,24 @@ void AudioManager::apply_desired_bgm() noexcept
 			this->active_ = this->desired_;
 			std::swap(this->active_progress_, this->fade_out_progress_);
 			std::swap(this->active_gain_, this->fade_out_gain_);
+			std::swap(this->smooth_tension_, this->fade_out_tension_);
+			std::swap(this->smooth_low_life_, this->fade_out_low_life_);
 		}
 		else
 		{
 			this->active_ = this->desired_;
 			this->active_progress_ = this->fade_out_progress_;
 			this->active_gain_ = this->fade_out_gain_;
+			this->smooth_tension_ = this->fade_out_tension_;
+			this->smooth_low_life_ = this->fade_out_low_life_;
 			this->fading_out_ = {};
 			this->fade_out_progress_ = 0.0f;
 			this->fade_out_gain_ = 0.0f;
+			this->fade_out_tension_ = 0.0f;
+			this->fade_out_low_life_ = 0.0f;
 		}
+		this->last_tension_vol_ = -1.0f;
+		this->last_low_life_vol_ = -1.0f;
 		return;
 	}
 
@@ -1749,26 +2157,36 @@ void AudioManager::apply_desired_bgm() noexcept
 				{
 				}
 			}
+			this->stop_selection_stems(this->fading_out_, &this->active_);
 			this->fading_out_ = {};
 			this->fade_out_progress_ = 0.0f;
 			this->fade_out_gain_ = 0.0f;
+			this->fade_out_tension_ = 0.0f;
+			this->fade_out_low_life_ = 0.0f;
 		}
 
 		this->fading_out_ = this->active_;
 		this->fade_out_progress_ = this->active_progress_;
 		this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
+		this->fade_out_tension_ = this->smooth_tension_;
+		this->fade_out_low_life_ = this->smooth_low_life_;
 	}
 	else if (!this->fading_out_.is_empty() && (!fade_stream_playing || fade_stream == next_stream))
 	{
+		this->stop_selection_stems(this->fading_out_, &this->desired_);
 		this->fading_out_ = {};
 		this->fade_out_progress_ = 0.0f;
 		this->fade_out_gain_ = 0.0f;
+		this->fade_out_tension_ = 0.0f;
+		this->fade_out_low_life_ = 0.0f;
 	}
 
 	clear_recovery_retry(this);
 	this->active_ = this->desired_;
 	this->active_progress_ = 0.0f;
 	this->active_gain_ = 0.0f;
+	this->last_tension_vol_ = -1.0f;
+	this->last_low_life_vol_ = -1.0f;
 	if (this->active_.is_empty())
 	{
 		return;
@@ -1779,10 +2197,15 @@ void AudioManager::apply_desired_bgm() noexcept
 		if (next_stream != nullptr && next_stream->audible())
 		{
 			next_stream->play(true, 0.0f);
+			if (this->adaptive_enabled_)
+			{
+				this->start_selection_stems(this->active_);
+			}
 		}
 	}
 	catch (...)
 	{
+		this->stop_selection_stems(this->active_, &this->fading_out_);
 		this->active_ = {};
 		this->active_progress_ = 0.0f;
 		this->active_gain_ = 0.0f;

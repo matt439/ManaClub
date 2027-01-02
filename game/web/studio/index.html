@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta name="theme-color" content="#141824">
+<link rel="stylesheet" href="./studio.css">
+<title>ManaClub Pack Studio</title>
+</head>
+<body>
+<header class="studio-header">
+  <div class="studio-brand">
+    <svg class="studio-logo" viewBox="0 0 36 44" width="24" height="30" aria-hidden="true" focusable="false">
+      <rect x="3" y="2" width="30" height="40" rx="4" fill="#1b2133" stroke="#f2c14e" stroke-width="2.5"></rect>
+      <polygon points="18,9 26,20 18,31 10,20" fill="#2a3556" stroke="#f2c14e" stroke-width="2"></polygon>
+      <polygon points="18,14 22,20 18,26 14,20" fill="#f2c14e"></polygon>
+    </svg>
+    <div class="studio-title-group">
+      <h1 class="studio-title">ManaClub Studio</h1>
+      <span id="studio-pack-badge" class="studio-pack-badge">No pack loaded</span>
+    </div>
+    <span id="studio-worker-pill" class="studio-pill loading" role="status" aria-live="polite">Loading WASM...</span>
+  </div>
+  <nav class="studio-toolbar" aria-label="Pack actions">
+    <button id="btn-scaffold" class="studio-btn" type="button">New Starter</button>
+    <button id="btn-import-zip" class="studio-btn" type="button">Import .zip</button>
+    <button id="btn-validate" class="studio-btn primary" type="button">Validate</button>
+    <button id="btn-solve-puzzles" class="studio-btn" type="button">Solve Puzzles</button>
+    <button id="btn-quick-balance" class="studio-btn" type="button">Quick Balance</button>
+    <button id="btn-export-zip" class="studio-btn accent" type="button">Export .zip</button>
+    <a class="studio-btn link" href="../">Playtest -&gt;</a>
+  </nav>
+</header>
+
+<div id="studio-banner" class="studio-banner" role="status" aria-live="polite" hidden>
+  <span id="studio-banner-text"></span>
+  <button id="btn-banner-dismiss" class="studio-btn small" type="button" aria-label="Dismiss message">Dismiss</button>
+</div>
+
+<main class="studio-workspace">
+  <section class="studio-editor-pane" aria-label="Pack JSON editor">
+    <div class="studio-file-tabs-wrap">
+      <div id="studio-file-tabs" class="studio-file-tabs" role="tablist" aria-label="Pack files"></div>
+      <button id="btn-add-file" class="studio-btn small tab-add" type="button" title="Add optional JSON or locale file">+ Add File</button>
+    </div>
+
+    <div class="studio-editor-bar">
+      <div class="studio-editor-meta">
+        <span id="studio-active-file" class="studio-active-file">pack.json</span>
+        <span id="studio-dirty-flag" class="studio-dirty-flag" hidden>Modified</span>
+        <span id="studio-json-state" class="studio-json-state ok">Valid JSON</span>
+      </div>
+      <div class="studio-editor-actions">
+        <button id="btn-format-json" class="studio-btn small" type="button">Format</button>
+        <button id="btn-delete-file" class="studio-btn small danger" type="button" hidden>Delete</button>
+      </div>
+    </div>
+
+    <textarea id="studio-editor" class="studio-editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Active pack JSON editor"></textarea>
+
+    <div class="studio-editor-footer">
+      <span id="studio-cursor-pos">Ln 1, Col 1</span>
+      <span id="studio-byte-info">0 B</span>
+      <span id="studio-asset-info" class="studio-asset-info">0 binary assets</span>
+      <label class="studio-auto-validate">
+        <input id="chk-auto-validate" type="checkbox" checked>
+        <span>Auto-validate</span>
+      </label>
+    </div>
+  </section>
+
+  <aside class="studio-inspector-pane" aria-label="Validation and tools">
+    <div class="studio-panel-tabs" role="tablist" aria-label="Inspector panels">
+      <button id="tab-diagnostics" class="studio-panel-tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-diagnostics">Diagnostics</button>
+      <button id="tab-puzzles" class="studio-panel-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-puzzles">Puzzles</button>
+      <button id="tab-balance" class="studio-panel-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-balance">Balance</button>
+      <button id="tab-playtest" class="studio-panel-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-playtest">Playtest</button>
+    </div>
+
+    <section id="panel-diagnostics" class="studio-panel" role="tabpanel" aria-labelledby="tab-diagnostics">
+      <div class="studio-stats-grid" aria-label="Pack counts">
+        <div class="studio-stat"><span class="label">Cards</span><strong id="stat-cards">0</strong></div>
+        <div class="studio-stat"><span class="label">Decks</span><strong id="stat-decks">0</strong></div>
+        <div class="studio-stat"><span class="label">Clubs</span><strong id="stat-clubs">0</strong></div>
+        <div class="studio-stat"><span class="label">Puzzles</span><strong id="stat-puzzles">0</strong></div>
+        <div class="studio-stat"><span class="label">Boosters</span><strong id="stat-boosters">0</strong></div>
+      </div>
+      <div id="diag-summary" class="studio-summary">Ready to validate pack JSON using C++ WASM core.</div>
+      <div id="diag-list" class="studio-list" role="list"></div>
+    </section>
+
+    <section id="panel-puzzles" class="studio-panel" role="tabpanel" aria-labelledby="tab-puzzles" hidden>
+      <div class="studio-control-row">
+        <label class="studio-field inline">
+          <span>Max Nodes</span>
+          <input id="input-puzzle-nodes" type="number" min="1" max="200000" step="1000" value="10000">
+        </label>
+        <button id="btn-run-puzzles" class="studio-btn primary small" type="button">Run Solver</button>
+      </div>
+      <div id="puzzle-summary" class="studio-summary">Run the bounded C++ solver to verify every puzzle in puzzles.json.</div>
+      <div id="puzzle-list" class="studio-list" role="list"></div>
+    </section>
+
+    <section id="panel-balance" class="studio-panel" role="tabpanel" aria-labelledby="tab-balance" hidden>
+      <div class="studio-control-row">
+        <label class="studio-field inline">
+          <span>Games / Pair</span>
+          <input id="input-balance-games" type="number" min="1" max="4" step="1" value="1">
+        </label>
+        <label class="studio-field inline">
+          <span>Max Decks</span>
+          <input id="input-balance-decks" type="number" min="2" max="8" step="1" value="4">
+        </label>
+        <button id="btn-run-balance" class="studio-btn primary small" type="button">Run Balance</button>
+      </div>
+      <div id="balance-summary" class="studio-summary">Simulate deterministic AI-vs-AI round-robin matches between legal decks.</div>
+      <div id="balance-list" class="studio-list" role="list"></div>
+    </section>
+
+    <section id="panel-playtest" class="studio-panel" role="tabpanel" aria-labelledby="tab-playtest" hidden>
+      <div class="studio-card">
+        <h2 class="studio-card-title">Playtest in ManaClub Player</h2>
+        <p class="studio-card-text">
+          Everything runs locally in your browser with zero backend uploads. Export your pack as a deterministic STORE <code>.zip</code>, then open the player and drag-and-drop the archive onto the window (or use Pack Select).
+        </p>
+        <dl class="studio-kv">
+          <dt>Pack ID</dt>
+          <dd id="playtest-pack-id">-</dd>
+          <dt>Display Name</dt>
+          <dd id="playtest-display-name">-</dd>
+          <dt>JSON Files</dt>
+          <dd id="playtest-json-count">0</dd>
+          <dt>Binary Assets</dt>
+          <dd id="playtest-asset-count">0</dd>
+        </dl>
+        <div class="studio-card-actions">
+          <button id="btn-playtest-export" class="studio-btn accent" type="button">Download Pack .zip</button>
+          <a class="studio-btn primary link" href="../">Open Player (../)</a>
+        </div>
+      </div>
+      <div class="studio-card">
+        <h2 class="studio-card-title">Import Tips</h2>
+        <ul class="studio-tips">
+          <li>Drag and drop any pack <code>.zip</code> directly onto this Studio page to edit and validate it.</li>
+          <li>Optional <code>art/*.png</code> and <code>audio/*.ogg</code> files from imported archives are preserved when re-exporting.</li>
+          <li>Shortcut: <code>Ctrl+Enter</code> (or <code>Cmd+Enter</code>) validates immediately.</li>
+        </ul>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<input id="studio-zip-input" type="file" accept=".zip,application/zip" hidden>
+
+<div id="studio-drop-overlay" class="studio-drop-overlay" role="region" aria-label="Drop pack zip to import" hidden>
+  <div class="studio-drop-card">
+    <h2 class="studio-drop-title">Drop Pack ZIP</h2>
+    <p class="studio-drop-text">Release a .zip archive to unpack and validate it in Browser Pack Studio.</p>
+  </div>
+</div>
+
+<div id="modal-scaffold" class="studio-modal-backdrop" hidden>
+  <form id="form-scaffold" class="studio-modal" role="dialog" aria-modal="true" aria-labelledby="modal-scaffold-title" novalidate>
+    <h2 id="modal-scaffold-title" class="studio-modal-title">New Starter Pack</h2>
+    <p class="studio-modal-hint">Generate a valid minimal pack with 2 legal 40-card starter decks and 1 solvable lethal puzzle.</p>
+    <label class="studio-field">
+      <span>Pack ID (ASCII slug: lowercase letters, digits, <code>_</code>, <code>-</code>)</span>
+      <input id="scaffold-pack-id" type="text" maxlength="64" value="demo_starter" spellcheck="false" autocomplete="off" required>
+    </label>
+    <label class="studio-field">
+      <span>Display Name</span>
+      <input id="scaffold-display-name" type="text" maxlength="128" value="My Starter Pack" autocomplete="off" required>
+    </label>
+    <p id="scaffold-error" class="studio-modal-error" hidden></p>
+    <div class="studio-modal-actions">
+      <button id="btn-scaffold-cancel" class="studio-btn" type="button">Cancel</button>
+      <button id="btn-scaffold-submit" class="studio-btn primary" type="submit">Create Starter</button>
+    </div>
+  </form>
+</div>
+
+<div id="modal-add-file" class="studio-modal-backdrop" hidden>
+  <form id="form-add-file" class="studio-modal" role="dialog" aria-modal="true" aria-labelledby="modal-add-file-title" novalidate>
+    <h2 id="modal-add-file-title" class="studio-modal-title">Add Pack File</h2>
+    <p class="studio-modal-hint">Choose an optional pack JSON file or enter a locale code for <code>locales/&lt;slug&gt;.json</code>.</p>
+    <label class="studio-field">
+      <span>File Path</span>
+      <select id="add-file-select">
+        <option value="beats.json">beats.json</option>
+        <option value="spire.json">spire.json</option>
+        <option value="quests.json">quests.json</option>
+        <option value="achievements.json">achievements.json</option>
+        <option value="bounties.json">bounties.json</option>
+        <option value="rivals.json">rivals.json</option>
+        <option value="tutorial.json">tutorial.json</option>
+        <option value="palette.json">palette.json</option>
+        <option value="boosters.json">boosters.json</option>
+        <option value="puzzles.json">puzzles.json</option>
+        <option value="__locale__">locales/&lt;slug&gt;.json...</option>
+      </select>
+    </label>
+    <label id="add-file-locale-wrap" class="studio-field" hidden>
+      <span>Locale Slug (e.g. <code>es</code>, <code>ja</code>, <code>fr</code>)</span>
+      <input id="add-file-locale" type="text" maxlength="16" placeholder="es" spellcheck="false" autocomplete="off">
+    </label>
+    <p id="add-file-error" class="studio-modal-error" hidden></p>
+    <div class="studio-modal-actions">
+      <button id="btn-add-file-cancel" class="studio-btn" type="button">Cancel</button>
+      <button id="btn-add-file-submit" class="studio-btn primary" type="submit">Add File</button>
+    </div>
+  </form>
+</div>
+
+<div id="studio-aria-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="studio-aria-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
+<script type="module" src="./studio.js"></script>
+</body>
+</html>

@@ -98,6 +98,9 @@ set(MANACLUB_LAZY_BGM_FILES
     "cup_bgm.ogg"
     "puzzle_bgm.ogg"
     "victory_bgm.ogg"
+    "spire_bgm.ogg"
+    "duel_tension_stem.ogg"
+    "duel_low_life_stem.ogg"
 )
 
 if(EMSCRIPTEN)
@@ -496,6 +499,7 @@ endif()
 
 labrador_bundle_web(ManaClub
     OUTPUT_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub"
+    BUNDLE_TARGET ManaClub_web_bundle
     HAS_PRELOAD_DATA
     EXTRA_FILES
         ${MANACLUB_WEB_EXTRA_FILES}
@@ -504,6 +508,49 @@ labrador_bundle_web(ManaClub
         "KaTeX_Typewriter-Regular=${CMAKE_SOURCE_DIR}/content/fonts/OFL-katex.txt"
 )
 
-if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_dist)
-    add_dependencies(ManaClub_web_dist ManaClub_stamp_sw)
+if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_bundle)
+    add_dependencies(ManaClub_web_bundle ManaClub_stamp_sw)
+endif()
+
+if(EMSCRIPTEN)
+    set(MANACLUB_STUDIO_WEB_FILES
+        "index.html"
+        "studio.css"
+        "studio.js"
+        "studio_worker.js"
+        "studio_zip.js"
+    )
+    set(MANACLUB_STUDIO_DIST_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub/studio")
+    set(manaclub_studio_copy_cmds "")
+    foreach(studio_file IN LISTS MANACLUB_STUDIO_WEB_FILES)
+        list(APPEND manaclub_studio_copy_cmds
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/web/studio/${studio_file}"
+                "${MANACLUB_STUDIO_DIST_DIR}/${studio_file}"
+        )
+    endforeach()
+    # Run AFTER ManaClub_web_bundle because bundle.mjs wipes OUTPUT_DIR before
+    # populating root player PWA files and BUILD.json.
+    add_custom_target(ManaClub_stage_studio
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${MANACLUB_STUDIO_DIST_DIR}"
+        ${manaclub_studio_copy_cmds}
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:ManaClubStudioCore>/ManaClubStudioCore.js"
+            "${MANACLUB_STUDIO_DIST_DIR}/ManaClubStudioCore.js"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:ManaClubStudioCore>/ManaClubStudioCore.wasm"
+            "${MANACLUB_STUDIO_DIST_DIR}/ManaClubStudioCore.wasm"
+        COMMENT "Staging Browser Pack Studio into ${MANACLUB_STUDIO_DIST_DIR}"
+        VERBATIM
+    )
+    if(TARGET ManaClub_web_bundle)
+        add_dependencies(ManaClub_stage_studio ManaClub_web_bundle)
+    endif()
+    # ManaClubStudioCore is declared in root CMakeLists.txt after add_subdirectory(game),
+    # so defer wiring this target dependency until the end of root configure.
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL
+        add_dependencies ManaClub_stage_studio ManaClubStudioCore)
+    add_custom_target(ManaClub_web_dist
+        DEPENDS ManaClub_stage_studio
+    )
 endif()

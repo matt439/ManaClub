@@ -322,6 +322,7 @@ TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchr
 	CHECK(session->active_locale_table() == nullptr);
 	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "SETTINGS");
 	CHECK(session->theme_ctx().tr("title.packs", "PACKS") == "PACKS");
+	const std::size_t baseline_glyphs = session->glyph_atlas().glyph_count();
 
 	// Switching to Spanish resolves pack locale table & records code points.
 	REQUIRE(session->pack.locales.contains("es"));
@@ -331,8 +332,10 @@ TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchr
 	CHECK(session->theme_ctx().tr("title.settings", "SETTINGS") == "Ajustes");
 	CHECK(session->theme_ctx().tr("title.packs", "PACKS") == "Paquetes");
 	CHECK(session->theme_ctx().tr("missing.key", "FALLBACK") == "FALLBACK");
+	CHECK(session->glyph_atlas().glyph_count() > baseline_glyphs);
 
-	// Synthetic Japanese locale expands dynamic glyph atlas with non-ASCII code points.
+	// Synthetic Japanese locale expands dynamic glyph atlas above baseline with
+	// non-ASCII code points while resetting prior Spanish-only glyphs cleanly.
 	// (Demo pack ships en + es only; CJK fallback remains supported via pack locales.)
 	world::LocaleTable synth_ja;
 	synth_ja.code = "ja";
@@ -343,7 +346,8 @@ TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchr
 	session->set_active_locale("ja");
 	REQUIRE(session->active_locale_table() != nullptr);
 	CHECK(session->active_locale_table()->code == "ja");
-	CHECK(session->glyph_atlas().glyph_count() > pre_ja_glyphs);
+	CHECK(session->glyph_atlas().glyph_count() > baseline_glyphs);
+	CHECK(session->glyph_atlas().glyph_count() < pre_ja_glyphs);
 
 	// Unknown locale clears table cleanly without throwing.
 	session->set_active_locale("zz_nonexistent");

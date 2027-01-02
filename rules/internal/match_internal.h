@@ -320,6 +320,17 @@ namespace manaclub::rules::internal
 	bool effects_contain_fight(const std::vector<SpellEffect>& eff_list) noexcept;
 	const SpellEffect* primary_targeted_effect_in_list(
 		const std::vector<SpellEffect>& eff_list) noexcept;
+	bool has_slot_for_token_with_sac(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::string_view token_card_id,
+		const AdditionalCostDef* add_cost) noexcept;
+	bool sacrifice_frees_creature_slot(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		const AdditionalCostDef& add_cost) noexcept;
 	int count_friendly_creatures(
 		const MatchState& state,
 		const CardCatalog& catalog,
@@ -510,6 +521,10 @@ namespace manaclub::rules::internal
 		MatchState& state,
 		const CardCatalog& catalog,
 		bool pushed_any = false);
+	bool has_mid_resolution_choice(const MatchState& state) noexcept;
+	void reconcile_pending_sacrifice_after_sba(
+		MatchState& state,
+		const CardCatalog& catalog);
 	void execute_effect(
 		MatchState& state,
 		const CardCatalog& catalog,
@@ -617,6 +632,10 @@ namespace manaclub::rules::internal
 	};
 
 	// match_combat_sba.cpp
+	void run_state_based_actions_collect_triggers(
+		MatchState& state,
+		const CardCatalog& catalog,
+		std::vector<TriggerSource>& out_triggers);
 	void preview_combat_outcomes_with_snapshot(
 		const MatchState& state,
 		const BattlefieldSnapshot& initial_snap,

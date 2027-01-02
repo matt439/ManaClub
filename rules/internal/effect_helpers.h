@@ -3,6 +3,8 @@
 #include "rules/card.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 namespace manaclub::rules::internal
 {
@@ -23,8 +25,19 @@ namespace manaclub::rules::internal
 			}
 			else
 			{
-				eff.power_delta *= x;
-				eff.toughness_delta *= x;
+				const std::int64_t x64 = static_cast<std::int64_t>(x);
+				constexpr std::int64_t min_int =
+					static_cast<std::int64_t>(std::numeric_limits<int>::min());
+				constexpr std::int64_t max_int =
+					static_cast<std::int64_t>(std::numeric_limits<int>::max());
+				eff.power_delta = static_cast<int>(std::clamp(
+					static_cast<std::int64_t>(eff.power_delta) * x64,
+					min_int,
+					max_int));
+				eff.toughness_delta = static_cast<int>(std::clamp(
+					static_cast<std::int64_t>(eff.toughness_delta) * x64,
+					min_int,
+					max_int));
 			}
 		}
 		return eff;

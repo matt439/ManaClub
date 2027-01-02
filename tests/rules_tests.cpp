@@ -1904,8 +1904,8 @@ TEST_CASE("deterministic 30-seed v1.4 AI-vs-AI soak test conserves cards (includ
 			CHECK(total_cards_in_match(match) == expected_total);
 			CHECK(occupied_creature_slots(match, catalog, 0) <= match.config.max_creature_slots);
 			CHECK(occupied_creature_slots(match, catalog, 1) <= match.config.max_creature_slots);
-			CHECK(occupied_support_slots(match, catalog, 0) <= match.config.max_support_slots);
-			CHECK(occupied_support_slots(match, catalog, 1) <= match.config.max_support_slots);
+			std::string inv_err;
+			CHECK_MESSAGE(check_match_invariants(match, catalog, &inv_err), inv_err);
 			++steps;
 		}
 		CHECK(match_over(match));
@@ -5348,6 +5348,7 @@ TEST_CASE("wave1c mid-combat preview parity after first-strike damage and 3+ blo
 TEST_CASE("wave1c AI combat identical-blocker deduplication and single-attacker path")
 {
 	CardCatalog catalog = make_test_catalog();
+	catalog.add(make_creature("menace_22", "Dread Imp", "1B", 2, 2, { Keyword::menace }));
 	catalog.add(make_creature("menace_33", "Dread Stalker", "2R", 3, 3, { Keyword::menace }));
 	catalog.add(make_creature("brute_33", "Iron Brute", "2G", 3, 3));
 
@@ -5382,7 +5383,7 @@ TEST_CASE("wave1c AI combat identical-blocker deduplication and single-attacker 
 		m.active_player = 0;
 		m.priority_player = 0;
 		m.players[1].life = 3;
-		const int atk = add_perm(m, 0, "menace_33");
+		const int atk = add_perm(m, 0, "menace_22");
 		for (int i = 0; i < 3; ++i)
 		{
 			const int tok = add_perm(m, 1, "tok_soldier");
@@ -5550,7 +5551,7 @@ TEST_CASE("wave1c AI targeting parity for indestructible, fetch_basic_land, sacr
 		m.phase = Phase::main_1;
 		m.active_player = 0;
 		m.priority_player = 0;
-		m.players[0].library = { "dual_wu", "dual_rg" };
+		m.players[0].library = { "dual_wu", "dual_rg", "dual_wu", "dual_rg" };
 		m.players[1].library = { "plains" };
 		add_perm(m, 0, "forest");
 		add_perm(m, 0, "forest");
@@ -5574,7 +5575,7 @@ TEST_CASE("wave1c AI targeting parity for indestructible, fetch_basic_land, sacr
 		m_sac.phase = Phase::main_1;
 		m_sac.active_player = 0;
 		m_sac.priority_player = 0;
-		m_sac.players[0].library = { "plains", "plains", "plains" };
+		m_sac.players[0].library = { "plains", "plains", "plains", "plains", "plains", "plains" };
 		m_sac.players[1].library = { "plains" };
 		add_perm(m_sac, 0, "bear");
 		const int tok_id = add_perm(m_sac, 0, "tok_soldier");

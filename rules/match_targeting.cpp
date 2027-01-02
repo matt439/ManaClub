@@ -656,18 +656,12 @@ namespace manaclub::rules
 		}
 		if (spell_requires_secondary_target(card))
 		{
-			if (target.kind != TargetKind::permanent)
+			if (!has_targetable_opposing_creature(state, catalog, controller, &card))
 			{
 				return false;
 			}
-			const Permanent* perm = find_permanent(state, target.id);
-			if (perm == nullptr || perm->controller != controller ||
-				!is_targetable_permanent_by(state, catalog, controller, *perm, &card))
-			{
-				return false;
-			}
-			const CardDef* perm_def = catalog.find(perm->card_id);
-			return perm_def != nullptr && perm_def->type == CardType::creature;
+			return is_targetable_creature_for_side(
+				state, catalog, controller, true, target, &card);
 		}
 		const SpellEffect* primary = primary_targeted_effect(card.effect, card.effects);
 		if (primary == nullptr)
@@ -698,6 +692,10 @@ namespace manaclub::rules
 		}
 		if (spell_requires_secondary_target(card))
 		{
+			if (!has_targetable_opposing_creature(state, catalog, controller, &card))
+			{
+				return {};
+			}
 			std::vector<Target> targets;
 			for (const Permanent& perm : state.battlefield)
 			{

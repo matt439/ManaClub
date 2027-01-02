@@ -101,19 +101,19 @@ namespace manaclub::rules
 	ManaColorFlags card_color_flags(const CardDef& def) noexcept
 	{
 		ManaColorFlags mask;
+		if (def.type == CardType::land)
+		{
+			return mask;
+		}
 		if (def.color.has_value())
 		{
 			mask.add(*def.color);
-			return mask;
 		}
-		if (def.type != CardType::land)
+		for (std::size_t c = 0; c < mana_color_count; ++c)
 		{
-			for (std::size_t c = 0; c < mana_color_count; ++c)
+			if (def.cost.colored[c] > 0)
 			{
-				if (def.cost.colored[c] > 0)
-				{
-					mask.add(static_cast<ManaColor>(c));
-				}
+				mask.add(static_cast<ManaColor>(c));
 			}
 		}
 		return mask;

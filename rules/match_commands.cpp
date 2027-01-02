@@ -2,6 +2,7 @@
 #include "rules/match.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -14,6 +15,10 @@ namespace manaclub::rules
 
 	namespace
 	{
+		// Matches game::codec::k_max_command_log_items so recorded command logs
+		// stay bounded and never exceed resume deserialization limits.
+		constexpr std::size_t max_command_log_entries = 4096u;
+
 		void set_invariant_error(std::string* out_error, std::string message) noexcept
 		{
 			if (out_error == nullptr)
@@ -52,6 +57,11 @@ namespace manaclub::rules
 				return true;
 			}
 			return false;
+		}
+
+		bool is_valid_mana_color(ManaColor color) noexcept
+		{
+			return color_index(color) < mana_color_count;
 		}
 
 		bool check_match_invariants_impl(
@@ -173,6 +183,48 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "manual_tapped_colors size must match manual_tapped_lands size.");
 					return false;
 				}
+				for (const int land_id : ps.manual_tapped_lands)
+				{
+					if (land_id <= 0 || land_id >= state.next_instance_id)
+					{
+						set_invariant_error(out_error, "manual_tapped_lands permanent_id out of [1, next_instance_id) bounds.");
+						return false;
+					}
+				}
+				for (const ManaColor color : ps.manual_tapped_colors)
+				{
+					if (!is_valid_mana_color(color))
+					{
+						set_invariant_error(out_error, "manual_tapped_colors contains invalid ManaColor value.");
+						return false;
+					}
+				}
+				for (const ManualManaTap& tap : ps.manual_mana_taps)
+				{
+					if (tap.permanent_id <= 0 || tap.permanent_id >= state.next_instance_id)
+					{
+						set_invariant_error(out_error, "manual_mana_taps permanent_id out of [1, next_instance_id) bounds.");
+						return false;
+					}
+					if (tap.colorless_added < 0)
+					{
+						set_invariant_error(out_error, "manual_mana_taps colorless_added must be >= 0.");
+						return false;
+					}
+					if (tap.ability_index < -1)
+					{
+						set_invariant_error(out_error, "manual_mana_taps ability_index must be >= -1.");
+						return false;
+					}
+					for (const ManaColor color : tap.colors_added)
+					{
+						if (!is_valid_mana_color(color))
+						{
+							set_invariant_error(out_error, "manual_mana_taps colors_added contains invalid ManaColor value.");
+							return false;
+						}
+					}
+				}
 				if (ps.undo_stack.size() > max_undo_stack_entries)
 				{
 					set_invariant_error(out_error, "undo_stack exceeds max_undo_stack_entries.");
@@ -255,6 +307,14 @@ namespace manaclub::rules
 					{
 						set_invariant_error(out_error, "UndoAction contains unknown catalog card_id '" + undo.card_id + "'.");
 						return false;
+					}
+					for (const ManaColor color : undo.colors_added)
+					{
+						if (!is_valid_mana_color(color))
+						{
+							set_invariant_error(out_error, "UndoAction colors_added contains invalid ManaColor value.");
+							return false;
+						}
 					}
 					if (undo.kind == UndoActionKind::tap_land)
 					{
@@ -502,6 +562,60 @@ namespace manaclub::rules
 			}
 			if (state.pending_choice.has_value())
 			{
+				auto validate_continuation_choice =
+					[&](const auto& cont, const char* label) -> bool
+				{
+					if (!is_valid_player_id(cont.player))
+					{
+						set_invariant_error(out_error, std::string(label) + " player must be 0 or 1.");
+						return false;
+					}
+					if (cont.after_source_permanent_id < 0 ||
+						cont.after_source_permanent_id >= state.next_instance_id)
+					{
+						set_invariant_error(
+							out_error,
+							std::string(label) + " after_source_permanent_id out of [0, next_instance_id) bounds.");
+						return false;
+					}
+					if (!cont.source_card_id.empty())
+					{
+						const bool is_emblem_source =
+							cont.after_source_permanent_id == 0 &&
+							!cont.is_spell &&
+							(find_emblem(state, 0, cont.source_card_id) != nullptr ||
+								find_emblem(state, 1, cont.source_card_id) != nullptr);
+						if (!is_emblem_source && catalog.find(cont.source_card_id) == nullptr)
+						{
+							set_invariant_error(
+								out_error,
+								std::string(label) + " contains unknown source_card_id '" +
+									cont.source_card_id + "'.");
+							return false;
+						}
+					}
+					if (!cont.after_target_card_id.empty() &&
+						catalog.find(cont.after_target_card_id) == nullptr)
+					{
+						set_invariant_error(
+							out_error,
+							std::string(label) + " contains unknown after_target_card_id.");
+						return false;
+					}
+					for (const SpellEffect& eff : cont.after_effects)
+					{
+						if (!eff.token_card_id.empty() && catalog.find(eff.token_card_id) == nullptr)
+						{
+							set_invariant_error(
+								out_error,
+								std::string(label) + " after_effects contains unknown token_card_id '" +
+									eff.token_card_id + "'.");
+							return false;
+						}
+					}
+					return true;
+				};
+
 				bool choice_ok = true;
 				std::visit(
 					[&](const auto& choice)
@@ -509,9 +623,14 @@ namespace manaclub::rules
 						using T = std::decay_t<decltype(choice)>;
 						if constexpr (std::is_same_v<T, PendingScry>)
 						{
-							if (!is_valid_player_id(choice.player))
+							if (!validate_continuation_choice(choice, "PendingScry"))
 							{
-								set_invariant_error(out_error, "PendingScry player must be 0 or 1.");
+								choice_ok = false;
+								return;
+							}
+							if (choice.cards.empty())
+							{
+								set_invariant_error(out_error, "PendingScry cards must not be empty.");
 								choice_ok = false;
 								return;
 							}
@@ -524,49 +643,92 @@ namespace manaclub::rules
 									return;
 								}
 							}
-							if (!choice.after_target_card_id.empty() &&
-								catalog.find(choice.after_target_card_id) == nullptr)
-							{
-								set_invariant_error(out_error, "PendingScry contains unknown after_target_card_id.");
-								choice_ok = false;
-							}
 						}
 						else if constexpr (std::is_same_v<T, PendingDiscard>)
 						{
-							if (!is_valid_player_id(choice.player) || choice.remaining < 0)
+							if (!validate_continuation_choice(choice, "PendingDiscard"))
 							{
-								set_invariant_error(out_error, "PendingDiscard player/remaining invalid.");
 								choice_ok = false;
 								return;
 							}
-							if (!choice.after_target_card_id.empty() &&
-								catalog.find(choice.after_target_card_id) == nullptr)
+							if (choice.remaining <= 0)
 							{
-								set_invariant_error(out_error, "PendingDiscard contains unknown after_target_card_id.");
+								set_invariant_error(out_error, "PendingDiscard remaining must be > 0.");
+								choice_ok = false;
+								return;
+							}
+							if (!match_over(state) &&
+								state.players[static_cast<std::size_t>(choice.player)].hand.empty())
+							{
+								set_invariant_error(out_error, "PendingDiscard requires non-empty hand.");
 								choice_ok = false;
 							}
 						}
 						else if constexpr (std::is_same_v<T, PendingSacrifice>)
 						{
-							if (!is_valid_player_id(choice.player) || choice.remaining < 0)
+							if (!validate_continuation_choice(choice, "PendingSacrifice"))
 							{
-								set_invariant_error(out_error, "PendingSacrifice player/remaining invalid.");
 								choice_ok = false;
 								return;
 							}
-							if (!choice.after_target_card_id.empty() &&
-								catalog.find(choice.after_target_card_id) == nullptr)
+							if (choice.remaining <= 0)
 							{
-								set_invariant_error(out_error, "PendingSacrifice contains unknown after_target_card_id.");
+								set_invariant_error(out_error, "PendingSacrifice remaining must be > 0.");
+								choice_ok = false;
+								return;
+							}
+							if (!match_over(state) && !needs_forced_sacrifice(state, catalog))
+							{
+								set_invariant_error(out_error, "PendingSacrifice is unsatisfiable (no creature to sacrifice).");
 								choice_ok = false;
 							}
 						}
 						else if constexpr (std::is_same_v<T, PendingLandFetch>)
 						{
-							if (!is_valid_player_id(choice.player))
+							if (!validate_continuation_choice(choice, "PendingLandFetch"))
 							{
-								set_invariant_error(out_error, "PendingLandFetch player must be 0 or 1.");
 								choice_ok = false;
+								return;
+							}
+							if (choice.available_colors.empty())
+							{
+								set_invariant_error(out_error, "PendingLandFetch available_colors must not be empty.");
+								choice_ok = false;
+								return;
+							}
+							const std::vector<std::string>& lib =
+								state.players[static_cast<std::size_t>(choice.player)].library;
+							for (const ManaColor color : choice.available_colors)
+							{
+								if (!is_valid_mana_color(color))
+								{
+									set_invariant_error(out_error, "PendingLandFetch available_colors contains invalid ManaColor value.");
+									choice_ok = false;
+									return;
+								}
+								if (!match_over(state))
+								{
+									bool has_match = false;
+									for (const std::string& cid : lib)
+									{
+										const CardDef* ldef = catalog.find(cid);
+										if (ldef != nullptr &&
+											is_basic_land_card(*ldef) &&
+											card_produces_color(*ldef, color))
+										{
+											has_match = true;
+											break;
+										}
+									}
+									if (!has_match)
+									{
+										set_invariant_error(
+											out_error,
+											"PendingLandFetch available_colors lists color with no matching basic land in player library.");
+										choice_ok = false;
+										return;
+									}
+								}
 							}
 						}
 						else if constexpr (std::is_same_v<T, PendingTriggerTarget>)
@@ -577,15 +739,35 @@ namespace manaclub::rules
 								choice_ok = false;
 								return;
 							}
-							if (choice.trigger_index >= state.pending_triggers.size())
+							if (choice.trigger_index != 0)
 							{
-								set_invariant_error(out_error, "PendingTriggerTarget trigger_index out of bounds.");
+								set_invariant_error(out_error, "PendingTriggerTarget trigger_index must be 0.");
 								choice_ok = false;
 								return;
 							}
-							if (state.pending_triggers[choice.trigger_index].controller != choice.player)
+							if (state.pending_triggers.empty())
+							{
+								set_invariant_error(out_error, "PendingTriggerTarget requires non-empty pending_triggers.");
+								choice_ok = false;
+								return;
+							}
+							const PendingTrigger& front_trigger = state.pending_triggers[0];
+							if (front_trigger.controller != choice.player)
 							{
 								set_invariant_error(out_error, "PendingTriggerTarget player does not match trigger controller.");
+								choice_ok = false;
+								return;
+							}
+							if (pending_trigger_target_effect(front_trigger) == nullptr)
+							{
+								set_invariant_error(out_error, "PendingTriggerTarget trigger must require a target.");
+								choice_ok = false;
+								return;
+							}
+							if (!match_over(state) &&
+								legal_targets_for_pending_trigger(state, catalog, front_trigger).empty())
+							{
+								set_invariant_error(out_error, "PendingTriggerTarget trigger has no legal targets.");
 								choice_ok = false;
 							}
 						}
@@ -713,7 +895,12 @@ namespace manaclub::rules
 				}
 			}
 
-			// Command log monotonicity.
+			// Command log bounds and monotonicity.
+			if (state.command_log.size() > max_command_log_entries)
+			{
+				set_invariant_error(out_error, "command_log exceeds max_command_log_entries.");
+				return false;
+			}
 			std::uint64_t prev_seq = 0;
 			for (const MatchCommand& cmd : state.command_log)
 			{
@@ -732,6 +919,11 @@ namespace manaclub::rules
 					set_invariant_error(out_error, "MatchCommand player must be 0 or 1.");
 					return false;
 				}
+				if (cmd.mana_color.has_value() && !is_valid_mana_color(*cmd.mana_color))
+				{
+					set_invariant_error(out_error, "MatchCommand mana_color contains invalid ManaColor value.");
+					return false;
+				}
 				prev_seq = cmd.command_seq;
 			}
 
@@ -746,6 +938,14 @@ namespace manaclub::rules
 			if (!state.record_commands)
 			{
 				return;
+			}
+			if (state.command_log.size() >= max_command_log_entries)
+			{
+				const std::size_t drop_count =
+					(state.command_log.size() - max_command_log_entries) + 1u;
+				state.command_log.erase(
+					state.command_log.begin(),
+					state.command_log.begin() + static_cast<std::ptrdiff_t>(drop_count));
 			}
 			cmd.command_seq = state.next_command_seq++;
 			state.command_log.push_back(std::move(cmd));
@@ -821,6 +1021,10 @@ namespace manaclub::rules
 		const MatchCommand& cmd)
 	{
 		if (!is_valid_player_id(cmd.player))
+		{
+			return false;
+		}
+		if (cmd.mana_color.has_value() && !is_valid_mana_color(*cmd.mana_color))
 		{
 			return false;
 		}

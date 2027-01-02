@@ -223,7 +223,8 @@ namespace manaclub::rules
 			std::vector<TriggerSource>& out_triggers,
 			const char* log_suffix,
 			const std::vector<TriggerSource>* precomputed_watchers,
-			const std::array<bool, 2>* precomputed_exile_instead)
+			const std::array<bool, 2>* precomputed_exile_instead,
+			bool skip_destroy_guards = false)
 		{
 			auto it = std::find_if(
 				state.battlefield.begin(),
@@ -236,7 +237,7 @@ namespace manaclub::rules
 			const CardDef* pdef = catalog.find(it->card_id);
 			const std::string name = (pdef != nullptr) ? pdef->name : it->card_id;
 			const bool is_creature = (pdef != nullptr && pdef->type == CardType::creature);
-			if (reason == LeaveReason::destroy)
+			if (reason == LeaveReason::destroy && !skip_destroy_guards)
 			{
 				if (effective_keywords(state, *it, catalog).has(Keyword::indestructible))
 				{
@@ -339,9 +340,16 @@ namespace manaclub::rules
 			std::size_t next_index,
 			const EffectResolutionContext& ctx)
 		{
-			choice.after_effects.assign(
-				eff_list.begin() + static_cast<std::ptrdiff_t>(next_index),
-				eff_list.end());
+			if (next_index < eff_list.size())
+			{
+				choice.after_effects.assign(
+					eff_list.begin() + static_cast<std::ptrdiff_t>(next_index),
+					eff_list.end());
+			}
+			else
+			{
+				choice.after_effects.clear();
+			}
 			choice.after_target = ctx.target;
 			choice.after_secondary_target = ctx.secondary_target;
 			choice.after_source_permanent_id = ctx.source_permanent_id;
@@ -395,6 +403,80 @@ namespace manaclub::rules
 				}
 			}
 			return (source_def != nullptr) ? source_def->keywords : KeywordFlags{};
+		}
+
+		void sort_pending_triggers_apnap(MatchState& state)
+		{
+			if (state.pending_trigger_target() != nullptr || state.pending_triggers.size() <= 1)
+			{
+				return;
+			}
+			// Re-sort all accumulated triggers in APNAP order so pre-choice,
+			// intra-choice, and post-choice triggers enter the stack together
+			// per CR 603.3b without disturbing an active PendingTriggerTarget.
+			// For the same source permanent, order Saga chapter triggers after
+			// non-Saga triggers so Chapter I sits on top of the LIFO stack,
+			// matching resolve_top_stack_item() in rules/match_stack.cpp.
+			const int active = state.active_player;
+			std::stable_sort(
+				state.pending_triggers.begin(),
+				state.pending_triggers.end(),
+				[active](const PendingTrigger& a, const PendingTrigger& b) noexcept
+				{
+					const int group_a = (a.controller == active) ? 0 : 1;
+					const int group_b = (b.controller == active) ? 0 : 1;
+					if (group_a != group_b)
+					{
+						return group_a < group_b;
+					}
+					if (a.source_permanent_id != b.source_permanent_id)
+					{
+						return a.source_permanent_id < b.source_permanent_id;
+					}
+					const int saga_a = (a.saga_chapter > 0) ? 1 : 0;
+					const int saga_b = (b.saga_chapter > 0) ? 1 : 0;
+					return saga_a < saga_b;
+				});
+		}
+
+		void queue_entering_saga_chapter_1(
+			MatchState& state,
+			const CardDef& def,
+			int controller,
+			const Permanent& perm_copy,
+			int entered_max_ch)
+		{
+			if (match_over(state))
+			{
+				return;
+			}
+			const SagaChapterDef* ch1 = find_saga_chapter(def, 1);
+			if (ch1 == nullptr)
+			{
+				return;
+			}
+			if (state.triggers_queued_this_turn < max_triggers_per_turn)
+			{
+				clear_all_undo_state(state);
+				++state.triggers_queued_this_turn;
+				append_log(state,
+					player_label(controller) + " saga chapter 1: " + def.name);
+				state.pending_triggers.push_back(make_saga_pending_trigger(perm_copy, *ch1));
+				if (1 >= entered_max_ch)
+				{
+					if (Permanent* live = find_permanent(state, perm_copy.instance_id))
+					{
+						live->saga_final_chapter_queued = true;
+					}
+				}
+				sort_pending_triggers_apnap(state);
+			}
+			else if (Permanent* live = find_permanent(state, perm_copy.instance_id))
+			{
+				append_log(state, "Trigger cap reached for turn");
+				live->saga_lore_counters = 0;
+				live->saga_final_chapter_queued = false;
+			}
 		}
 	}
 
@@ -636,8 +718,9 @@ namespace manaclub::rules
 			if (target_def != nullptr && target_def->type == CardType::creature &&
 				perm->shield_counters > 0)
 			{
-				const int eff_tough = effective_toughness(state, *perm, catalog);
-				if (is_deathtouch || perm->damage + after_prev >= eff_tough)
+				const EffectiveStats stats = effective_stats(state, *perm, catalog);
+				if (!stats.keywords.has(Keyword::indestructible) &&
+					(is_deathtouch || perm->damage + after_prev >= stats.toughness))
 				{
 					--perm->shield_counters;
 					append_log(state, target_def->name + " shield absorbs damage");
@@ -1003,6 +1086,73 @@ namespace manaclub::rules
 					trigger_source_label(state, catalog, pending.controller, pending.source_card_id));
 				state.pending_triggers.push_back(std::move(pending));
 			}
+
+			sort_pending_triggers_apnap(state);
+		}
+
+		bool has_mid_resolution_choice(const MatchState& state) noexcept
+		{
+			return state.has_pending_choice() && state.pending_trigger_target() == nullptr;
+		}
+
+		void reconcile_pending_sacrifice_after_sba(
+			MatchState& state,
+			const CardCatalog& catalog)
+		{
+			while (PendingSacrifice* post_sac = state.pending_sacrifice())
+			{
+				if (!match_over(state) &&
+					post_sac->remaining > 0 &&
+					needs_forced_sacrifice(state, catalog))
+				{
+					break;
+				}
+				PendingSacrifice completed = std::move(*post_sac);
+				state.clear_pending_choice();
+				if (match_over(state) ||
+					completed.after_effects.empty() ||
+					(completed.player != 0 && completed.player != 1))
+				{
+					continue;
+				}
+				// PendingSacrifice is created by opponent_sacrifices, so the
+				// effect controller is 1 - completed.player.
+				const EffectResolutionContext ctx =
+					make_resumed_context(state, catalog, 1 - completed.player, completed);
+				std::vector<TriggerSource> after_triggers;
+				(void)resolve_effect_sequence(
+					state, catalog, completed.after_effects, ctx, after_triggers);
+				if (has_mid_resolution_choice(state))
+				{
+					enqueue_triggers(state, catalog, after_triggers);
+				}
+				else
+				{
+					run_state_based_actions_collect_triggers(state, catalog, after_triggers);
+					enqueue_triggers(state, catalog, after_triggers);
+				}
+			}
+		}
+
+		void finalize_after_effect_sequence(
+			MatchState& state,
+			const CardCatalog& catalog,
+			std::vector<TriggerSource>& triggers)
+		{
+			if (has_mid_resolution_choice(state))
+			{
+				enqueue_triggers(state, catalog, triggers);
+				return;
+			}
+			run_state_based_actions_collect_triggers(state, catalog, triggers);
+			enqueue_triggers(state, catalog, triggers);
+			reconcile_pending_sacrifice_after_sba(state, catalog);
+			if (!match_over(state) &&
+				!has_mid_resolution_choice(state) &&
+				!state.pending_triggers.empty())
+			{
+				flush_pending_triggers(state, catalog);
+			}
 		}
 
 		void flush_pending_triggers(
@@ -1010,6 +1160,10 @@ namespace manaclub::rules
 			const CardCatalog& catalog,
 			bool pushed_any)
 		{
+			if (has_mid_resolution_choice(state))
+			{
+				return;
+			}
 			while (!match_over(state) && !state.pending_triggers.empty())
 			{
 				const PendingTrigger& front = state.pending_triggers.front();
@@ -1191,13 +1345,36 @@ namespace manaclub::rules
 				collect_any_creature_dies_triggers(state, catalog, watchers);
 				const std::array<bool, 2> exile_snapshot =
 					snapshot_non_self_exile_instead(state, catalog);
+				const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 				std::vector<int> victim_ids;
-				for (const Permanent& perm : state.battlefield)
+				std::vector<int> shield_save_ids;
+				for (const SnapshotEntry& entry : snap.entries())
 				{
-					const CardDef* pdef = catalog.find(perm.card_id);
-					if (pdef != nullptr && pdef->type == CardType::creature)
+					if (!entry.is_creature)
 					{
-						victim_ids.push_back(perm.instance_id);
+						continue;
+					}
+					if (entry.keywords.has(Keyword::indestructible))
+					{
+						const std::string name = (entry.def != nullptr)
+							? entry.def->name
+							: entry.perm->card_id;
+						append_log(state, name + " is indestructible");
+						continue;
+					}
+					if (entry.perm->shield_counters > 0)
+					{
+						shield_save_ids.push_back(entry.perm->instance_id);
+						continue;
+					}
+					victim_ids.push_back(entry.perm->instance_id);
+				}
+				for (const int sid : shield_save_ids)
+				{
+					if (Permanent* perm = find_permanent(state, sid))
+					{
+						--perm->shield_counters;
+						append_log(state, card_label(catalog, perm->card_id) + " shield absorbs destruction");
 					}
 				}
 				int destroyed = 0;
@@ -1205,7 +1382,7 @@ namespace manaclub::rules
 				{
 					if (remove_permanent_from_battlefield_impl(
 						state, catalog, victim_ids[vi - 1], LeaveReason::destroy,
-						out_triggers, nullptr, &watchers, &exile_snapshot))
+						out_triggers, nullptr, &watchers, &exile_snapshot, true))
 					{
 						++destroyed;
 					}
@@ -1748,12 +1925,15 @@ namespace manaclub::rules
 					break;
 				}
 				const bool is_creature = (token_def->type == CardType::creature);
+				const bool entering_is_saga = is_saga(*token_def);
+				const int entered_max_ch = entering_is_saga ? saga_max_chapter(*token_def) : 0;
 				EnterBattlefieldOptions enter_opts;
 				enter_opts.tapped = effect.enters_tapped;
 				enter_opts.summoning_sick = is_creature && !effect.haste;
 				enter_opts.is_token = true;
 				enter_opts.sacrifice_at_end_step = effect.sacrifice_at_end_step;
 				enter_opts.grant_haste = effect.haste;
+				enter_opts.is_saga_entry = entering_is_saga;
 				enter_opts.count_summon = is_creature;
 				enter_opts.emit_triggers = false;
 				const bool batch_enters_tapped =
@@ -1762,6 +1942,11 @@ namespace manaclub::rules
 					compute_non_self_enters_with_plus_counters(state, catalog, controller, *token_def);
 				std::vector<int> entered_ids;
 				entered_ids.reserve(static_cast<std::size_t>(spawn_count));
+				std::vector<Permanent> entered_sagas;
+				if (entering_is_saga)
+				{
+					entered_sagas.reserve(static_cast<std::size_t>(spawn_count));
+				}
 				for (int i = 0; i < spawn_count; ++i)
 				{
 					const Permanent* spawned = enter_battlefield_impl(
@@ -1770,6 +1955,10 @@ namespace manaclub::rules
 					if (spawned != nullptr)
 					{
 						entered_ids.push_back(spawned->instance_id);
+						if (entering_is_saga)
+						{
+							entered_sagas.push_back(*spawned);
+						}
 					}
 				}
 				for (const int entered_id : entered_ids)
@@ -1788,10 +1977,19 @@ namespace manaclub::rules
 				append_log(state,
 					source_label + " creates " + std::to_string(spawn_count) + " " +
 					token_def->name + (spawn_count == 1 ? " token" : " tokens"));
+				for (const Permanent& saga_perm : entered_sagas)
+				{
+					queue_entering_saga_chapter_1(
+						state, *token_def, controller, saga_perm, entered_max_ch);
+				}
 				break;
 			}
 			case EffectKind::create_token_copy:
 			{
+				if (effect.use_x && effect.amount <= 0)
+				{
+					break;
+				}
 				const Permanent* orig_perm = nullptr;
 				if (effect.target == EffectTarget::self)
 				{
@@ -1829,12 +2027,15 @@ namespace manaclub::rules
 				}
 				const bool is_creature = (orig_def->type == CardType::creature);
 				const bool is_land = (orig_def->type == CardType::land);
+				const bool entering_is_saga = is_saga(*orig_def);
+				const int entered_max_ch = entering_is_saga ? saga_max_chapter(*orig_def) : 0;
 				EnterBattlefieldOptions enter_opts;
 				enter_opts.tapped = effect.enters_tapped;
 				enter_opts.summoning_sick = is_creature && !effect.haste;
 				enter_opts.is_token = true;
 				enter_opts.sacrifice_at_end_step = effect.sacrifice_at_end_step;
 				enter_opts.grant_haste = effect.haste;
+				enter_opts.is_saga_entry = entering_is_saga;
 				enter_opts.count_summon = is_creature;
 				enter_opts.emit_triggers = false;
 				const bool batch_enters_tapped =
@@ -1843,6 +2044,11 @@ namespace manaclub::rules
 					compute_non_self_enters_with_plus_counters(state, catalog, controller, *orig_def);
 				std::vector<int> entered_ids;
 				entered_ids.reserve(static_cast<std::size_t>(spawn_count));
+				std::vector<Permanent> entered_sagas;
+				if (entering_is_saga)
+				{
+					entered_sagas.reserve(static_cast<std::size_t>(spawn_count));
+				}
 				for (int i = 0; i < spawn_count; ++i)
 				{
 					const Permanent* spawned = enter_battlefield_impl(
@@ -1851,6 +2057,10 @@ namespace manaclub::rules
 					if (spawned != nullptr)
 					{
 						entered_ids.push_back(spawned->instance_id);
+						if (entering_is_saga)
+						{
+							entered_sagas.push_back(*spawned);
+						}
 					}
 				}
 				for (const int entered_id : entered_ids)
@@ -1875,6 +2085,11 @@ namespace manaclub::rules
 				append_log(state,
 					source_label + " creates " + std::to_string(spawn_count) + " token " +
 					(spawn_count == 1 ? "copy of " : "copies of ") + orig_def->name);
+				for (const Permanent& saga_perm : entered_sagas)
+				{
+					queue_entering_saga_chapter_1(
+						state, *orig_def, controller, saga_perm, entered_max_ch);
+				}
 				break;
 			}
 			}
@@ -2025,28 +2240,25 @@ namespace manaclub::rules
 					ctx.secondary_target,
 					ctx.source_def);
 
-				if (eidx + 1 < eff_list.size())
+				if (needs_scry_choice(state))
 				{
-					if (needs_scry_choice(state))
-					{
-						attach_choice_continuation(*state.pending_scry(), eff_list, eidx + 1, ctx);
-						break;
-					}
-					if (needs_land_fetch(state))
-					{
-						attach_choice_continuation(*state.pending_land_fetch(), eff_list, eidx + 1, ctx);
-						break;
-					}
-					if (needs_forced_discard(state))
-					{
-						attach_choice_continuation(*state.pending_discard(), eff_list, eidx + 1, ctx);
-						break;
-					}
-					if (needs_forced_sacrifice(state, catalog))
-					{
-						attach_choice_continuation(*state.pending_sacrifice(), eff_list, eidx + 1, ctx);
-						break;
-					}
+					attach_choice_continuation(*state.pending_scry(), eff_list, eidx + 1, ctx);
+					break;
+				}
+				if (needs_land_fetch(state))
+				{
+					attach_choice_continuation(*state.pending_land_fetch(), eff_list, eidx + 1, ctx);
+					break;
+				}
+				if (needs_forced_discard(state))
+				{
+					attach_choice_continuation(*state.pending_discard(), eff_list, eidx + 1, ctx);
+					break;
+				}
+				if (needs_forced_sacrifice(state, catalog))
+				{
+					attach_choice_continuation(*state.pending_sacrifice(), eff_list, eidx + 1, ctx);
+					break;
 				}
 			}
 
@@ -2090,19 +2302,14 @@ namespace manaclub::rules
 		{
 			PendingScry completed = std::move(*scry);
 			state.clear_pending_choice();
+			std::vector<TriggerSource> triggers;
 			if (!match_over(state) && !completed.after_effects.empty())
 			{
 				const EffectResolutionContext ctx =
 					make_resumed_context(state, catalog, player, completed);
-				std::vector<TriggerSource> triggers;
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
-				enqueue_triggers(state, catalog, triggers);
-				check_state_based_actions(state, catalog);
 			}
-			if (!match_over(state) && !state.pending_triggers.empty())
-			{
-				flush_pending_triggers(state, catalog);
-			}
+			finalize_after_effect_sequence(state, catalog, triggers);
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -2142,20 +2349,15 @@ namespace manaclub::rules
 		{
 			PendingDiscard completed = std::move(*discard);
 			state.clear_pending_choice();
+			std::vector<TriggerSource> triggers;
 			if (!match_over(state) && !completed.after_effects.empty())
 			{
 				// PendingDiscard is created by discard_opponent, so the effect controller is 1 - player.
 				const EffectResolutionContext ctx =
 					make_resumed_context(state, catalog, 1 - player, completed);
-				std::vector<TriggerSource> triggers;
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
-				enqueue_triggers(state, catalog, triggers);
-				check_state_based_actions(state, catalog);
 			}
-			if (!match_over(state) && !state.pending_triggers.empty())
-			{
-				flush_pending_triggers(state, catalog);
-			}
+			finalize_after_effect_sequence(state, catalog, triggers);
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -2205,32 +2407,34 @@ namespace manaclub::rules
 			state, catalog, permanent_id, LeaveReason::sacrifice, triggers);
 
 		--sacrifice->remaining;
-		// Keep PendingSacrifice active while enqueuing triggers and running SBAs so
-		// targeted triggers cannot clobber it, then clear if remaining hit 0 or if
-		// SBAs (e.g., losing a toughness lord) killed all remaining creatures.
-		enqueue_triggers(state, catalog, triggers);
-		check_state_based_actions(state, catalog);
-		PendingSacrifice* post_sac = state.pending_sacrifice();
-		if (post_sac != nullptr &&
-			(match_over(state) || post_sac->remaining <= 0 || !needs_forced_sacrifice(state, catalog)))
+		if (sacrifice->remaining <= 0)
 		{
-			PendingSacrifice completed = std::move(*post_sac);
+			PendingSacrifice completed = std::move(*sacrifice);
 			state.clear_pending_choice();
 			if (!match_over(state) && !completed.after_effects.empty())
 			{
 				// PendingSacrifice is created by opponent_sacrifices, so the effect controller is 1 - player.
 				const EffectResolutionContext ctx =
 					make_resumed_context(state, catalog, 1 - player, completed);
-				std::vector<TriggerSource> after_triggers;
 				(void)resolve_effect_sequence(
-					state, catalog, completed.after_effects, ctx, after_triggers);
-				enqueue_triggers(state, catalog, after_triggers);
-				check_state_based_actions(state, catalog);
+					state, catalog, completed.after_effects, ctx, triggers);
 			}
+			finalize_after_effect_sequence(state, catalog, triggers);
 		}
-		if (!match_over(state) && !state.pending_triggers.empty())
+		else
 		{
-			flush_pending_triggers(state, catalog);
+			// Keep PendingSacrifice active while running SBAs and enqueuing triggers
+			// so targeted triggers cannot clobber it, then clear if SBAs (e.g., losing
+			// a toughness lord) killed all remaining creatures.
+			run_state_based_actions_collect_triggers(state, catalog, triggers);
+			enqueue_triggers(state, catalog, triggers);
+			reconcile_pending_sacrifice_after_sba(state, catalog);
+			if (!match_over(state) &&
+				!has_mid_resolution_choice(state) &&
+				!state.pending_triggers.empty())
+			{
+				flush_pending_triggers(state, catalog);
+			}
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -2286,15 +2490,7 @@ namespace manaclub::rules
 						make_resumed_context(state, catalog, player, completed);
 					(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 				}
-				if (!triggers.empty() || !completed.after_effects.empty())
-				{
-					enqueue_triggers(state, catalog, triggers);
-					check_state_based_actions(state, catalog);
-				}
-				if (!match_over(state) && !state.pending_triggers.empty())
-				{
-					flush_pending_triggers(state, catalog);
-				}
+				finalize_after_effect_sequence(state, catalog, triggers);
 				MatchCommand cmd;
 				cmd.turn_number = pre_turn;
 				cmd.phase = pre_phase;

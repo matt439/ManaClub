@@ -2538,12 +2538,32 @@ TEST_CASE("Demo Beat Sheets select in priority order and branching quests enforc
 												 "side_archivists", "flag_spire_archivists", 45,
 												 "spire_pack", ""));
 
-	// Satisfying prerequisite unlocks the choice and locks out the exclusive sibling.
+	// Satisfying prerequisite alone is still blocked until required_badges (2) are earned.
 	save.completed_quest_ids.push_back("q_founders_warmup");
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath",
+												 "side_archivists", "flag_spire_archivists", 45,
+												 "spire_pack", ""));
+
+	// Earning 2 regular badges unlocks the choice, grants base (90) + choice (45) = 135 coins,
+	// and locks out the exclusive sibling.
+	int badges_added = 0;
+	for (const world::ClubDef& club : pack.clubs)
+	{
+		if (club.is_champion)
+		{
+			continue;
+		}
+		save.earned_badge_club_ids.push_back(club.id);
+		if (++badges_added == 2)
+		{
+			break;
+		}
+	}
+	REQUIRE(world::earned_regular_badge_count(save, pack) == 2);
 	const int coins_before = save.currency;
 	CHECK(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath", "side_archivists",
 										   "flag_spire_archivists", 45, "spire_pack", ""));
-	CHECK(save.currency == coins_before + 45);
+	CHECK(save.currency == coins_before + 90 + 45);
 	CHECK(world::has_story_flag(save, "flag_spire_archivists"));
 	CHECK(save.quest_branch_choices["q_branch_spire_oath"] == "side_archivists");
 	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_vault_pact", "seal_archive",

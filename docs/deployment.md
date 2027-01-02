@@ -56,7 +56,8 @@ recurring rival arc (3 stages, all with `ai_profile`/`ai_tells`), optional
 `tutorial.json` (12 declarative hints, `tutorial_coach_rowan`, seed `1001`), 5
 clubhouse beat sheets (`beats.json`), 12 `EmblemDef`-powered Relic Spire relics
 + 9 encounters (`spire.json`), 4 palette moods (`dusk_warm`, `crimson_tension`,
-`astral_spire`, `pocket_green`), 3 locales (`en`, `es`, `ja`), 9 audio tracks
+`astral_spire`, `pocket_green`), 2 locales (`en`, `es`; optional CJK `font_file`
+fallback supported), 9 audio tracks
 (incl. `spire_bgm.ogg`, `duel_tension_stem.ogg`, `duel_low_life_stem.ogg`), 13
 cosmetics (2 `quest_only`), and 1 curated 120-card singleton cube
 (`dusk_showcase_cube`)**.

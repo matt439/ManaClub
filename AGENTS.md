@@ -32,7 +32,8 @@ This repository is intended to be **public-safe**.
   `ai_tells`], optional `tutorial.json` [12 hints], 5 clubhouse beat sheets
   [`beats.json`], 12 `EmblemDef`-powered Relic Spire relics + 9 encounters
   [`spire.json`], 4 palette moods [`dusk_warm`, `crimson_tension`,
-  `astral_spire`, `pocket_green`], 3 locales [`en`, `es`, `ja`], 9 audio tracks
+  `astral_spire`, `pocket_green`], 2 locales [`en`, `es`; optional CJK
+  `font_file` fallback supported], 9 audio tracks
   [incl. `spire_bgm.ogg`, phase-locked `duel_tension_stem.ogg`,
   `duel_low_life_stem.ogg`], 13 cosmetics [2 `quest_only`], 1 singleton cube
   [120 cards]).

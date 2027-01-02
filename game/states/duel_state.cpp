@@ -4078,10 +4078,10 @@ void DuelState::apply_target_flow_result(const TargetFlowResult& res)
 			this->modals_.close_kind(DuelModalKind::stack_popup);
 		}
 		if (this->match_.command_log.size() >= codec::k_max_command_log_items)
-	{
-		this->command_log_overflowed_ = true;
-	}
-	(void)this->sync_forced_prompt_cursor();
+		{
+			this->command_log_overflowed_ = true;
+		}
+		(void)this->sync_forced_prompt_cursor();
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		return;
 	case TargetFlowStatus::open_stack_popup:
@@ -5771,7 +5771,7 @@ void DuelState::check_match_finished()
 	{
 		const int ending_hp = std::max(0, this->match_.players[this->human_seat_idx()].life);
 		bool persisted = false;
-		if (this->session_ && this->session_->enable_saves)
+		if (!this->match_.is_draw && this->session_ && this->session_->enable_saves)
 		{
 			try
 			{

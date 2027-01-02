@@ -68,6 +68,73 @@
       },
       "reward_currency": 140,
       "reward_cosmetic_id": "mat_aether_chart"
+    },
+    {
+      "id": "q_branch_spire_oath",
+      "title": "Oath of the Spire",
+      "description": "Win a duel with Blue spells to pledge yourself to the high Spire archives.",
+      "club_id": "aether_spire",
+      "required_badges": 1,
+      "prerequisite_quest_id": "q_founders_warmup",
+      "exclusive_group_id": "branch_spire_allegiance",
+      "objective": {
+        "metric": "win_with_color",
+        "min_value": 1,
+        "color": "U"
+      },
+      "reward_currency": 90,
+      "reward_booster_id": "spire_pack",
+      "choices": [
+        {
+          "id": "side_archivists",
+          "label": "Back the Archivists",
+          "summary": "Record the sky charts and earn a Spire Pack bonus.",
+          "sets_story_flag": "flag_spire_archivists",
+          "reward_currency": 45,
+          "reward_booster_id": "spire_pack"
+        },
+        {
+          "id": "side_ember_smiths",
+          "label": "Back the Forge Smiths",
+          "summary": "Temper lantern glass and claim a warm Ember reward.",
+          "sets_story_flag": "flag_spire_smiths",
+          "reward_currency": 65,
+          "reward_booster_id": "ember_pack"
+        }
+      ]
+    },
+    {
+      "id": "q_branch_vault_pact",
+      "title": "Pact of the Vault",
+      "description": "Win a duel with Black spells to answer the Vault's sealed summons.",
+      "club_id": "obsidian_vault",
+      "required_badges": 1,
+      "prerequisite_quest_id": "q_founders_warmup",
+      "exclusive_group_id": "branch_spire_allegiance",
+      "objective": {
+        "metric": "win_with_color",
+        "min_value": 1,
+        "color": "B"
+      },
+      "reward_currency": 90,
+      "reward_booster_id": "vault_pack",
+      "choices": [
+        {
+          "id": "seal_archive",
+          "label": "Seal the Deep Ledger",
+          "summary": "Lock away forbidden drafts for a Dusk Pack.",
+          "sets_story_flag": "flag_vault_sealed",
+          "reward_currency": 45,
+          "reward_booster_id": "dusk_pack"
+        },
+        {
+          "id": "open_archive",
+          "label": "Unseal the Ledger",
+          "summary": "Share buried tactics with the hall for extra Coins.",
+          "sets_story_flag": "flag_vault_opened",
+          "reward_currency": 80
+        }
+      ]
     }
   ]
 }

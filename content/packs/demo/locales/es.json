@@ -1,0 +1,97 @@
+{
+  "code": "es",
+  "display_name": "Espanol",
+  "ui_strings": {
+    "title.play": "Jugar",
+    "title.settings": "Ajustes",
+    "title.packs": "Paquetes",
+    "hub.spire": "Torre Reliquia",
+    "hub.puzzles": "Acertijos",
+    "hub.shop": "Tienda",
+    "hub.deck": "Mazos",
+    "hub.quests": "Misiones",
+    "duel.pass": "Pasar",
+    "duel.attack": "Atacar",
+    "duel.end_turn": "Fin Turno",
+    "duel.concede": "Rendirse",
+    "duel.coach": "Guia",
+    "duel.replay": "Repeticion",
+    "common.back": "Atras",
+    "common.confirm": "Confirmar",
+    "common.cancel": "Cancelar"
+  },
+  "card_names": {
+    "demo_plains": "Campo Solar",
+    "demo_island": "Lago Celeste",
+    "demo_swamp": "Cenaga Gris",
+    "demo_mountain": "Cima Ignea",
+    "demo_forest": "Arboleda Musgo",
+    "demo_cinder_bolt": "Rayo de Brasa",
+    "demo_sun_duelist": "Duelista Solar",
+    "demo_ward_guard": "Guardia del Velo",
+    "v5_delve_archive": "Ecos del Archivo",
+    "v5_delve_titan": "Leviatan Abisal",
+    "v5_escape_hound": "Sabueso de Ceniza",
+    "v5_escape_phoenix": "Fenix de Brasa",
+    "v5_convoke_march": "Procesion de Faroles",
+    "v5_convoke_golem": "Centinela de Forja",
+    "v5_kicker_bolt": "Descarga Ignea",
+    "v5_kicker_warden": "Guardian de Zarza",
+    "v5_ally_soren": "Soren, Guardian de Luz",
+    "v5_ally_lyra": "Lyra, Tejedora Astral",
+    "v5_adv_scout": "Exploradora de Senda",
+    "v5_adv_blade": "Espadachin Solar",
+    "v5_dfc_lantern": "Farol del Crepusculo",
+    "v5_dfc_monk": "Discipulo Sereno",
+    "v5_mdfc_grove": "Paso de Zarza",
+    "v5_mdfc_spark": "Destello de Brasa"
+  },
+  "card_rules": {
+    "v5_delve_archive": "Excavar. Roba 2 cartas, luego adivina 2.",
+    "v5_kicker_bolt": "Estimulo 2R. Haz 2 puntos de dano. Con estimulo, 3 mas.",
+    "v5_convoke_march": "Convocar. Crea dos fichas Milicia Solar 1/1.",
+    "v5_escape_hound": "Prisa. Escapar 2R, exilia 2 cartas del cementerio."
+  },
+  "card_flavors": {
+    "v5_delve_archive": "Paginas viejas arden para alumbrar el siguiente verso.",
+    "v5_kicker_bolt": "Una chispa advierte; la descarga decide el duelo."
+  },
+  "club_names": {
+    "founders_hall": "Salon Fundador",
+    "verdant_court": "Patio Verdante",
+    "aether_spire": "Aguja de Eter",
+    "obsidian_vault": "Boveda Obsidiana",
+    "sunforge_bastion": "Bastion Forjasol",
+    "grand_citadel": "Gran Ciudadela"
+  },
+  "npc_names": {
+    "club_host_rowan": "Rowan",
+    "club_leader_mira": "Mira",
+    "club_leader_orrin": "Orrin",
+    "club_scholar_lyra": "Lyra",
+    "club_leader_vesper": "Vesper",
+    "club_leader_malrik": "Malrik",
+    "club_champion_aurelius": "Aurelius"
+  },
+  "npc_greetings": {
+    "club_host_rowan": "Bienvenido a ManaClub! Listo para un duelo de practica?",
+    "club_leader_mira": "Superaste a los locales. Muestra tu temple!",
+    "club_leader_orrin": "Las raices viejas resisten. Prueba tu fuerza.",
+    "club_leader_vesper": "Solo mentes agudas suben tan alto.",
+    "club_leader_malrik": "Entra en la boveda profunda.",
+    "club_champion_aurelius": "Que nuestro duelo resuene por la Ciudadela!"
+  },
+  "quest_titles": {
+    "q_founders_warmup": "Practica Inicial",
+    "q_branch_spire_oath": "Juramento de la Aguja",
+    "q_branch_vault_pact": "Pacto de la Boveda"
+  },
+  "quest_descriptions": {
+    "q_branch_spire_oath": "Gana un duelo con cartas Azules para unirte a los archivos altos.",
+    "q_branch_vault_pact": "Gana un duelo con cartas Negras para abrir el llamado sellado."
+  },
+  "beat_lines": {
+    "beat_hub_welcome.0": "Se encendieron faroles nuevos y la Torre Reliquia abrio esta noche!",
+    "beat_founders_banner.0": "Cada retador firma el estandarte. Eliges valor o astucia?"
+  }
+}

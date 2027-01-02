@@ -5,5 +5,63 @@
   "panel_hex": "22293b",
   "border_hex": "687a9c",
   "accent_hex": "f2c14e",
-  "text_hex": "f4f1ea"
+  "text_hex": "f4f1ea",
+  "moods": [
+    {
+      "id": "dusk_warm",
+      "name": "Dusk Warm",
+      "strength": 0.35,
+      "quantize_levels": 0,
+      "dither_strength": 0.0,
+      "contrast": 1.05,
+      "saturation": 1.06,
+      "shadow_hex": "1c0f24",
+      "mid_dark_hex": "633842",
+      "mid_light_hex": "d18f61",
+      "highlight_hex": "ffebc2",
+      "accent_preserve": 0.72
+    },
+    {
+      "id": "crimson_tension",
+      "name": "Crimson Tension",
+      "strength": 0.38,
+      "quantize_levels": 0,
+      "dither_strength": 0.0,
+      "contrast": 1.12,
+      "saturation": 0.92,
+      "shadow_hex": "17050d",
+      "mid_dark_hex": "611724",
+      "mid_light_hex": "bd4c52",
+      "highlight_hex": "fcd6d1",
+      "accent_preserve": 0.75
+    },
+    {
+      "id": "astral_spire",
+      "name": "Astral Spire",
+      "strength": 0.4,
+      "quantize_levels": 0,
+      "dither_strength": 0.0,
+      "contrast": 1.08,
+      "saturation": 1.02,
+      "shadow_hex": "0d0f29",
+      "mid_dark_hex": "2b3870",
+      "mid_light_hex": "6b9ed1",
+      "highlight_hex": "e0f2ff",
+      "accent_preserve": 0.7
+    },
+    {
+      "id": "pocket_green",
+      "name": "Pocket Green",
+      "strength": 0.85,
+      "quantize_levels": 4,
+      "dither_strength": 0.35,
+      "contrast": 1.14,
+      "saturation": 0.15,
+      "shadow_hex": "0f2e0f",
+      "mid_dark_hex": "306130",
+      "mid_light_hex": "8cab0f",
+      "highlight_hex": "9cbd0f",
+      "accent_preserve": 0.25
+    }
+  ]
 }

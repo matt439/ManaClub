@@ -1,0 +1,186 @@
+{
+  "beats": [
+    {
+      "id": "beat_hub_welcome",
+      "club_id": "",
+      "priority": 100,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 0,
+        "max_badges": 99
+      },
+      "steps": [
+        {
+          "speaker_name": "Rowan",
+          "speaker_portrait": "npc_rowan",
+          "speaker_npc_id": "club_host_rowan",
+          "mood_id": "dusk_warm",
+          "line": "New lanterns are lit across the hub -- and the Relic Spire opened tonight!"
+        },
+        {
+          "speaker_name": "Rowan",
+          "speaker_portrait": "npc_rowan",
+          "speaker_npc_id": "club_host_rowan",
+          "mood_id": "dusk_warm",
+          "line": "Before you pick a table, what kind of duelist do you aim to be?",
+          "choices": [
+            {
+              "id": "choose_bold",
+              "label": "Fast & bold",
+              "response_line": "That spark suits Founders Hall! Here's a few Coins for sleeves.",
+              "sets_story_flag": "flag_style_bold",
+              "reward_currency": 15
+            },
+            {
+              "id": "choose_patient",
+              "label": "Calm & clever",
+              "response_line": "A sharp mind climbs far in the Spire. Take these Coins to start!",
+              "sets_story_flag": "flag_style_patient",
+              "reward_currency": 15
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "beat_founders_banner",
+      "club_id": "founders_hall",
+      "priority": 90,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 0,
+        "max_badges": 99
+      },
+      "steps": [
+        {
+          "speaker_name": "Mira",
+          "speaker_portrait": "npc_mira",
+          "speaker_npc_id": "club_leader_mira",
+          "mood_id": "dusk_warm",
+          "line": "Every challenger signs the hall banner. Will you lead with valor or wit?",
+          "choices": [
+            {
+              "id": "sign_valor",
+              "label": "Pledge valor",
+              "response_line": "Then raise your squad high and challenge Rowan for a warmup.",
+              "sets_story_flag": "flag_founders_vow_valor",
+              "unlocks_quest_id": "q_founders_warmup"
+            },
+            {
+              "id": "sign_wisdom",
+              "label": "Pledge wisdom",
+              "response_line": "Smart lines outlast brute strength. Start at Rowan's table!",
+              "sets_story_flag": "flag_founders_vow_wisdom",
+              "unlocks_quest_id": "q_founders_warmup"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "beat_verdant_roots",
+      "club_id": "verdant_court",
+      "priority": 85,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 1,
+        "max_badges": 99
+      },
+      "steps": [
+        {
+          "speaker_name": "Orrin",
+          "speaker_portrait": "npc_orrin",
+          "speaker_npc_id": "club_leader_orrin",
+          "mood_id": "pocket_green",
+          "line": "Two paths cut through the moss: one favors slow growth, one wild strikes.",
+          "choices": [
+            {
+              "id": "path_patient",
+              "label": "Deep roots",
+              "response_line": "Patient mana pays off when Kicker spells grow twice as tall.",
+              "sets_story_flag": "flag_grove_patient",
+              "reward_currency": 20
+            },
+            {
+              "id": "path_fierce",
+              "label": "Swift thorns",
+              "response_line": "Convoke the yard early and strike before the canopy wakes.",
+              "sets_story_flag": "flag_grove_fierce",
+              "reward_currency": 20
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "beat_spire_ascension",
+      "club_id": "aether_spire",
+      "priority": 85,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 2,
+        "max_badges": 99
+      },
+      "steps": [
+        {
+          "speaker_name": "Lyra",
+          "speaker_portrait": "npc_lyra",
+          "speaker_npc_id": "club_scholar_lyra",
+          "mood_id": "astral_spire",
+          "line": "The star charts shifted around the Spire. Are you reading calm skies or storms?",
+          "choices": [
+            {
+              "id": "read_stars",
+              "label": "Chart the stars",
+              "response_line": "Then take the Spire Oath -- Vesper will be watching your timing.",
+              "sets_story_flag": "flag_spire_chart_stars",
+              "unlocks_quest_id": "q_branch_spire_oath"
+            },
+            {
+              "id": "chase_storm",
+              "label": "Chase the storm",
+              "response_line": "Bold choice! Watch how the winds fuel our Spire Oath.",
+              "sets_story_flag": "flag_spire_chase_storm",
+              "unlocks_quest_id": "q_branch_spire_oath"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "beat_vault_echoes",
+      "club_id": "obsidian_vault",
+      "priority": 85,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 3,
+        "max_badges": 99
+      },
+      "steps": [
+        {
+          "speaker_name": "Malrik",
+          "speaker_portrait": "npc_malrik",
+          "speaker_npc_id": "club_leader_malrik",
+          "mood_id": "crimson_tension",
+          "line": "Delving into old ink carries a price. Do you seal the ledger or read on?",
+          "choices": [
+            {
+              "id": "respect_vault",
+              "label": "Seal it safely",
+              "response_line": "Discipline keeps shadows on a short leash.",
+              "sets_story_flag": "flag_vault_respect",
+              "unlocks_quest_id": "q_branch_vault_pact"
+            },
+            {
+              "id": "defy_vault",
+              "label": "Read every page",
+              "response_line": "Then brace yourself -- the Vault Pact remembers bold readers.",
+              "sets_story_flag": "flag_vault_defiance",
+              "unlocks_quest_id": "q_branch_vault_pact"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

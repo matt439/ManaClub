@@ -86,6 +86,7 @@ enum class RoomStationKind : std::uint8_t
 	puzzles,
 	bounties,
 	skirmish,
+	spire,
 };
 
 struct RoomStation
@@ -185,10 +186,10 @@ std::vector<GridPos> find_path(const ClubRoom& room, GridPos start, GridPos goal
 // Returns `from` if already orthogonally adjacent to `target`.
 std::optional<GridPos> find_adjacent_walkable(const ClubRoom& room, GridPos target, GridPos from);
 
-// Builds the central interactive Club Hub lobby with 9 symmetrically placed
+// Builds the central interactive Club Hub lobby with 10 symmetrically placed
 // reachable stations (Trophies, Shop, Deck PC, Limited, Puzzles, Cup Desk,
-// Club Directory, Bounties, Skirmish) plus deterministic Hub visitors
-// (Club Scout & Rotating Card Trader).
+// Club Directory, Bounties, Skirmish, Relic Spire) plus deterministic Hub
+// visitors (Club Scout & Rotating Card Trader).
 ClubRoom build_hub_room(const world::PackData& pack, const world::CampaignSave& save);
 
 // Builds a deterministic, pack-agnostic 9x8 tile club room with every NPC placed

@@ -4,7 +4,7 @@ using namespace manaclub;
 using namespace manaclub::game_test;
 
 TEST_CASE(
-	"Hub room contains all 9 interactive stations orthogonally adjacent and reachable via BFS")
+	"Hub room contains all 10 interactive stations orthogonally adjacent and reachable via BFS")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
@@ -13,7 +13,7 @@ TEST_CASE(
 	CHECK(hub.is_hub);
 	CHECK(hub.spawn == game::GridPos{4, 6});
 	CHECK(game::is_walkable(hub, hub.spawn));
-	CHECK(hub.stations.size() == 9);
+	CHECK(hub.stations.size() == 10);
 
 	std::set<game::RoomStationKind> kinds;
 	std::map<game::RoomStationKind, game::GridPos> positions;
@@ -53,6 +53,7 @@ TEST_CASE(
 	CHECK(kinds.count(game::RoomStationKind::club_directory) == 1);
 	CHECK(kinds.count(game::RoomStationKind::bounties) == 1);
 	CHECK(kinds.count(game::RoomStationKind::skirmish) == 1);
+	CHECK(kinds.count(game::RoomStationKind::spire) == 1);
 
 	CHECK(positions[game::RoomStationKind::trophy_plinth] == game::GridPos{4, 1});
 	CHECK(positions[game::RoomStationKind::shop] == game::GridPos{2, 1});
@@ -63,6 +64,7 @@ TEST_CASE(
 	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{6, 5});
 	CHECK(positions[game::RoomStationKind::bounties] == game::GridPos{1, 6});
 	CHECK(positions[game::RoomStationKind::skirmish] == game::GridPos{7, 6});
+	CHECK(positions[game::RoomStationKind::spire] == game::GridPos{3, 2});
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")
@@ -819,7 +821,7 @@ TEST_CASE("Hub visitors, secret challengers, ambient lines, and authored ClubPro
 		world::CampaignSave save = world::make_new_game_save(demo, demo.starter_deck_ids.front());
 		const game::ClubRoom hub = game::build_hub_room(demo, save);
 
-		CHECK(hub.stations.size() == 9u);
+		CHECK(hub.stations.size() == 10u);
 		REQUIRE(hub.visitors.size() == 2u);
 
 		std::set<world::HubVisitorKind> kinds;
@@ -2457,3 +2459,50 @@ TEST_CASE(
 	CHECK(assets.stem_for_music(assets.music_for_stem("tutor_duel_alt")) == "tutor_duel_alt");
 }
 #endif
+
+TEST_CASE("Demo Beat Sheets select in priority order and branching quests enforce exclusivity")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE_FALSE(pack.beat_sheets.empty());
+	REQUIRE(pack.quests.size() >= 7u);
+
+	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+
+	world::BeatContext ctx;
+	ctx.badges_earned = world::earned_regular_badge_count(save, pack);
+	ctx.champion_defeated = save.champion_defeated;
+	ctx.spire_clears = save.spire_clears;
+	ctx.story_flags = save.story_flags;
+	ctx.completed_quest_ids = save.completed_quest_ids;
+
+	// Hub entry picks the highest-priority unseen hub beat first.
+	const world::BeatSheetDef* hub_beat =
+		world::select_next_beat(pack.beat_sheets, "", save.seen_beat_ids, ctx);
+	REQUIRE(hub_beat != nullptr);
+	CHECK(hub_beat->id == "beat_hub_welcome");
+	REQUIRE(hub_beat->steps.size() >= 2u);
+	REQUIRE(hub_beat->steps[1].choices.size() == 2u);
+
+	// Marking the beat seen removes it from future Hub selections.
+	save.seen_beat_ids.push_back(hub_beat->id);
+	world::set_story_flag(save, hub_beat->steps[1].choices[0].sets_story_flag, true);
+	CHECK(world::has_story_flag(save, "flag_style_bold"));
+	CHECK(world::select_next_beat(pack.beat_sheets, "", save.seen_beat_ids, ctx) == nullptr);
+
+	// Branching quest pair enforces prerequisite before allowing either branch.
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath",
+												 "side_archivists", "flag_spire_archivists", 45,
+												 "spire_pack", ""));
+
+	// Satisfying prerequisite unlocks the choice and locks out the exclusive sibling.
+	save.completed_quest_ids.push_back("q_founders_warmup");
+	const int coins_before = save.currency;
+	CHECK(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath", "side_archivists",
+										   "flag_spire_archivists", 45, "spire_pack", ""));
+	CHECK(save.currency == coins_before + 45);
+	CHECK(world::has_story_flag(save, "flag_spire_archivists"));
+	CHECK(save.quest_branch_choices["q_branch_spire_oath"] == "side_archivists");
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_vault_pact", "seal_archive",
+												 "flag_vault_sealed", 45, "dusk_pack", ""));
+	CHECK_FALSE(world::has_story_flag(save, "flag_vault_sealed"));
+}

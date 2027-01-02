@@ -1,6 +1,7 @@
 #include "rules/internal/ai_internal.h"
 #include "rules/compact_sort.h"
 #include "rules/ai.h"
+#include "rules/ai_ismcts.h"
 #include "rules/view.h"
 #include <algorithm>
 #include <array>
@@ -3033,25 +3034,28 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 							state, catalog, ai_player, *def, hi, false, static_cast<int>(m),
 							eff_list, difficulty, job.base_board_score, posture, reserved,
 							job.instant_sims_executed < instant_sim_cap, job.sim_scratch, sims_used,
-							is_instant_sim, m_opts, m_score, &active_profile) &&
-						m_score > job.best_score)
+							is_instant_sim, m_opts, m_score, &active_profile))
 					{
-						job.best_score = m_score;
-						job.has_best_decision = true;
-						job.best_decision = {};
-						job.best_decision.kind = AiActionKind::cast_spell;
-						job.best_decision.hand_index = hi;
-						job.best_decision.target = m_opts.target;
-						job.best_decision.secondary_target = m_opts.secondary_target;
-						job.best_decision.chosen_x = m_opts.chosen_x;
-						job.best_decision.chosen_mode = m_opts.chosen_mode;
-						job.best_decision.additional_cost_perm_id = m_opts.additional_cost_perm_id;
-						job.best_decision.additional_cost_hand_index =
-							m_opts.additional_cost_hand_index;
-						job.best_decision.tell_kind = (def->cost.total() + m_opts.chosen_x >= 5)
-														  ? AiTellKind::big_spell
-														  : AiTellKind::none;
-						job.best_decision.summary = "AI casts " + def->name;
+						AiDecision cand_dec;
+						cand_dec.kind = AiActionKind::cast_spell;
+						cand_dec.hand_index = hi;
+						cand_dec.target = m_opts.target;
+						cand_dec.secondary_target = m_opts.secondary_target;
+						cand_dec.chosen_x = m_opts.chosen_x;
+						cand_dec.chosen_mode = m_opts.chosen_mode;
+						cand_dec.additional_cost_perm_id = m_opts.additional_cost_perm_id;
+						cand_dec.additional_cost_hand_index = m_opts.additional_cost_hand_index;
+						cand_dec.tell_kind = (def->cost.total() + m_opts.chosen_x >= 5)
+												 ? AiTellKind::big_spell
+												 : AiTellKind::none;
+						cand_dec.summary = "AI casts " + def->name;
+						record_beam_candidate(job, cand_dec, m_score);
+						if (m_score > job.best_score)
+						{
+							job.best_score = m_score;
+							job.has_best_decision = true;
+							job.best_decision = std::move(cand_dec);
+						}
 					}
 					if (sims_used > 0)
 					{
@@ -3087,25 +3091,28 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 									   difficulty, job.base_board_score, posture, reserved,
 									   job.instant_sims_executed < instant_sim_cap, job.sim_scratch,
 									   sims_used, is_instant_sim, c_opts, c_score,
-									   &active_profile) &&
-					c_score > job.best_score)
+									   &active_profile))
 				{
-					job.best_score = c_score;
-					job.has_best_decision = true;
-					job.best_decision = {};
-					job.best_decision.kind = AiActionKind::cast_spell;
-					job.best_decision.hand_index = hi;
-					job.best_decision.target = c_opts.target;
-					job.best_decision.secondary_target = c_opts.secondary_target;
-					job.best_decision.chosen_x = c_opts.chosen_x;
-					job.best_decision.chosen_mode = c_opts.chosen_mode;
-					job.best_decision.additional_cost_perm_id = c_opts.additional_cost_perm_id;
-					job.best_decision.additional_cost_hand_index =
-						c_opts.additional_cost_hand_index;
-					job.best_decision.tell_kind = (def->cost.total() + c_opts.chosen_x >= 5)
-													  ? AiTellKind::big_spell
-													  : AiTellKind::none;
-					job.best_decision.summary = "AI casts " + def->name;
+					AiDecision cand_dec;
+					cand_dec.kind = AiActionKind::cast_spell;
+					cand_dec.hand_index = hi;
+					cand_dec.target = c_opts.target;
+					cand_dec.secondary_target = c_opts.secondary_target;
+					cand_dec.chosen_x = c_opts.chosen_x;
+					cand_dec.chosen_mode = c_opts.chosen_mode;
+					cand_dec.additional_cost_perm_id = c_opts.additional_cost_perm_id;
+					cand_dec.additional_cost_hand_index = c_opts.additional_cost_hand_index;
+					cand_dec.tell_kind = (def->cost.total() + c_opts.chosen_x >= 5)
+											 ? AiTellKind::big_spell
+											 : AiTellKind::none;
+					cand_dec.summary = "AI casts " + def->name;
+					record_beam_candidate(job, cand_dec, c_score);
+					if (c_score > job.best_score)
+					{
+						job.best_score = c_score;
+						job.has_best_decision = true;
+						job.best_decision = std::move(cand_dec);
+					}
 				}
 				++job.cursor;
 				job.sub_cursor = 0;
@@ -3172,27 +3179,29 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 							state, catalog, ai_player, *def, gi, true, static_cast<int>(m),
 							eff_list, difficulty, job.base_board_score, posture, reserved,
 							job.instant_sims_executed < instant_sim_cap, job.sim_scratch, sims_used,
-							is_instant_sim, m_opts, m_score, &active_profile) &&
-						m_score > job.best_score)
+							is_instant_sim, m_opts, m_score, &active_profile))
 					{
-						job.best_score = m_score;
-						job.has_best_decision = true;
-						job.best_decision = {};
-						job.best_decision.kind = AiActionKind::cast_flashback;
-						job.best_decision.graveyard_index = gi;
-						job.best_decision.target = m_opts.target;
-						job.best_decision.secondary_target = m_opts.secondary_target;
-						job.best_decision.chosen_x = m_opts.chosen_x;
-						job.best_decision.chosen_mode = m_opts.chosen_mode;
-						job.best_decision.additional_cost_perm_id = m_opts.additional_cost_perm_id;
-						job.best_decision.additional_cost_hand_index =
-							m_opts.additional_cost_hand_index;
+						AiDecision cand_dec;
+						cand_dec.kind = AiActionKind::cast_flashback;
+						cand_dec.graveyard_index = gi;
+						cand_dec.target = m_opts.target;
+						cand_dec.secondary_target = m_opts.secondary_target;
+						cand_dec.chosen_x = m_opts.chosen_x;
+						cand_dec.chosen_mode = m_opts.chosen_mode;
+						cand_dec.additional_cost_perm_id = m_opts.additional_cost_perm_id;
+						cand_dec.additional_cost_hand_index = m_opts.additional_cost_hand_index;
 						const int mv = (def->flashback_cost ? def->flashback_cost->total()
 															: def->cost.total()) +
 									   m_opts.chosen_x;
-						job.best_decision.tell_kind =
-							(mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
-						job.best_decision.summary = "AI flashbacks " + def->name;
+						cand_dec.tell_kind = (mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
+						cand_dec.summary = "AI flashbacks " + def->name;
+						record_beam_candidate(job, cand_dec, m_score);
+						if (m_score > job.best_score)
+						{
+							job.best_score = m_score;
+							job.has_best_decision = true;
+							job.best_decision = std::move(cand_dec);
+						}
 					}
 					if (sims_used > 0)
 					{
@@ -3228,27 +3237,29 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 									   difficulty, job.base_board_score, posture, reserved,
 									   job.instant_sims_executed < instant_sim_cap, job.sim_scratch,
 									   sims_used, is_instant_sim, c_opts, c_score,
-									   &active_profile) &&
-					c_score > job.best_score)
+									   &active_profile))
 				{
-					job.best_score = c_score;
-					job.has_best_decision = true;
-					job.best_decision = {};
-					job.best_decision.kind = AiActionKind::cast_flashback;
-					job.best_decision.graveyard_index = gi;
-					job.best_decision.target = c_opts.target;
-					job.best_decision.secondary_target = c_opts.secondary_target;
-					job.best_decision.chosen_x = c_opts.chosen_x;
-					job.best_decision.chosen_mode = c_opts.chosen_mode;
-					job.best_decision.additional_cost_perm_id = c_opts.additional_cost_perm_id;
-					job.best_decision.additional_cost_hand_index =
-						c_opts.additional_cost_hand_index;
+					AiDecision cand_dec;
+					cand_dec.kind = AiActionKind::cast_flashback;
+					cand_dec.graveyard_index = gi;
+					cand_dec.target = c_opts.target;
+					cand_dec.secondary_target = c_opts.secondary_target;
+					cand_dec.chosen_x = c_opts.chosen_x;
+					cand_dec.chosen_mode = c_opts.chosen_mode;
+					cand_dec.additional_cost_perm_id = c_opts.additional_cost_perm_id;
+					cand_dec.additional_cost_hand_index = c_opts.additional_cost_hand_index;
 					const int mv =
 						(def->flashback_cost ? def->flashback_cost->total() : def->cost.total()) +
 						c_opts.chosen_x;
-					job.best_decision.tell_kind =
-						(mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
-					job.best_decision.summary = "AI flashbacks " + def->name;
+					cand_dec.tell_kind = (mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
+					cand_dec.summary = "AI flashbacks " + def->name;
+					record_beam_candidate(job, cand_dec, c_score);
+					if (c_score > job.best_score)
+					{
+						job.best_score = c_score;
+						job.has_best_decision = true;
+						job.best_decision = std::move(cand_dec);
+					}
 				}
 				++job.cursor;
 				job.sub_cursor = 0;
@@ -3285,12 +3296,15 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				AiDecision eq_dec;
 				int eq_score = -1;
 				if (evaluate_equip_candidate(state, catalog, snap, ai_player, bi, difficulty,
-											 posture, reserved, eq_dec, eq_score) &&
-					eq_score > job.best_score)
+											 posture, reserved, eq_dec, eq_score))
 				{
-					job.best_score = eq_score;
-					job.has_best_decision = true;
-					job.best_decision = std::move(eq_dec);
+					record_beam_candidate(job, eq_dec, eq_score);
+					if (eq_score > job.best_score)
+					{
+						job.best_score = eq_score;
+						job.has_best_decision = true;
+						job.best_decision = std::move(eq_dec);
+					}
 				}
 			}
 		}
@@ -3433,16 +3447,21 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						sim_rejected = true;
 					}
 				}
-				if (!sim_rejected && final_score >= min_ab_score && final_score > job.best_score)
+				if (!sim_rejected && final_score >= min_ab_score)
 				{
-					job.best_score = final_score;
-					job.has_best_decision = true;
-					job.best_decision = {};
-					job.best_decision.kind = AiActionKind::activate_ability;
-					job.best_decision.perm_id = perm.instance_id;
-					job.best_decision.ability_index = ab_idx;
-					job.best_decision.target = cand_target;
-					job.best_decision.summary = "AI activates " + def->name;
+					AiDecision ab_dec;
+					ab_dec.kind = AiActionKind::activate_ability;
+					ab_dec.perm_id = perm.instance_id;
+					ab_dec.ability_index = ab_idx;
+					ab_dec.target = cand_target;
+					ab_dec.summary = "AI activates " + def->name;
+					record_beam_candidate(job, ab_dec, final_score);
+					if (final_score > job.best_score)
+					{
+						job.best_score = final_score;
+						job.has_best_decision = true;
+						job.best_decision = std::move(ab_dec);
+					}
 				}
 				if (did_sim)
 				{
@@ -3461,6 +3480,31 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 			}
 			++job.cursor;
 			job.sub_cursor = 0;
+		}
+		if (active_profile.use_lookahead && active_profile.search_beam_width >= 2 &&
+			active_profile.ismcts_determinizations >= 1 && job.top_candidates.size() >= 2 &&
+			!match_over(state))
+		{
+			job.stage = AiThinkStage::ismcts_beam;
+			job.beam_cursor = 0;
+			job.beam_det_cursor = 0;
+			job.beam_score_sums.assign(job.top_candidates.size(), 0);
+			job.beam_eval_counts.assign(job.top_candidates.size(), 0);
+			job.beam_win_counts.assign(job.top_candidates.size(), 0);
+		}
+		else
+		{
+			job.stage = AiThinkStage::cycling;
+		}
+		job.cursor = 0;
+		job.sub_cursor = 0;
+	}
+
+	if (job.stage == AiThinkStage::ismcts_beam)
+	{
+		if (!step_ismcts_beam(job, state, catalog, active_profile, budget, sims_this_tick))
+		{
+			return false;
 		}
 		job.stage = AiThinkStage::cycling;
 		job.cursor = 0;

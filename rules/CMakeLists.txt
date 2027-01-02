@@ -15,6 +15,8 @@ add_library(ManaClubRules STATIC
     ai_combat.cpp
     ai_targeting.cpp
     ai_decision.cpp
+    ai_ismcts.cpp
+    coach.cpp
 )
 target_include_directories(ManaClubRules PUBLIC
     "${CMAKE_SOURCE_DIR}"

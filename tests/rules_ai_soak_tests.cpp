@@ -3,8 +3,10 @@
 #include <doctest/doctest.h>
 
 #include "rules/ai.h"
+#include "rules/ai_ismcts.h"
 #include "rules/card.h"
 #include "rules/catalog.h"
+#include "rules/coach.h"
 #include "rules/mana.h"
 #include "rules/match.h"
 
@@ -3129,5 +3131,279 @@ TEST_CASE("AiProfile personality, mulligan bounds, honest tells, and lookahead t
 		{
 			CHECK(job.best_decision.tell_kind != AiTellKind::all_in_attack);
 		}
+	}
+}
+
+TEST_CASE("M13 fair determinized ISMCTS zero-leak invariance, budget compliance, and invariants")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("AiProfile beam defaults and clamping")
+	{
+		const AiProfile rookie = AiProfile::from_difficulty(AiDifficulty::rookie);
+		const AiProfile veteran = AiProfile::from_difficulty(AiDifficulty::veteran);
+		const AiProfile master = AiProfile::from_difficulty(AiDifficulty::master);
+		CHECK(rookie.search_beam_width == 0);
+		CHECK(rookie.ismcts_determinizations == 0);
+		CHECK(veteran.search_beam_width == 3);
+		CHECK(veteran.ismcts_determinizations == 1);
+		CHECK(master.search_beam_width == 5);
+		CHECK(master.ismcts_determinizations == 3);
+
+		AiProfile wild;
+		wild.search_beam_width = 999;
+		wild.ismcts_determinizations = -4;
+		wild.clamp_to_valid_ranges();
+		CHECK(wild.search_beam_width == 12);
+		CHECK(wild.ismcts_determinizations == 0);
+	}
+
+	SUBCASE("sample_determinization obeys invariants and never leaks opponent hidden cards")
+	{
+		MatchState a;
+		a.phase = Phase::main_1;
+		a.active_player = 0;
+		a.priority_player = 0;
+		a.players[0].life = 20;
+		a.players[1].life = 20;
+		a.players[0].mulligan_kept = true;
+		a.players[1].mulligan_kept = true;
+		a.players[0].hand = {"bolt", "bear"};
+		a.players[0].library = {"mountain", "forest", "runner", "knight"};
+		a.players[1].hand = {"giant", "destroy"};
+		a.players[1].library = {"swamp", "swamp", "viper", "bear"};
+		add_perm(a, 0, "mountain");
+		add_perm(a, 0, "forest");
+		add_perm(a, 0, "forest");
+		add_perm(a, 1, "swamp");
+		add_perm(a, 1, "forest");
+		a.players[1].graveyard = {"viper"};
+
+		MatchState b = a;
+		// Completely replace/permute opponent's hidden hand & library.
+		b.players[1].hand = {"heal", "plains"};
+		b.players[1].library = {"island", "owl", "draw2", "guard"};
+
+		const std::vector<std::string> prior = {"swamp", "swamp", "forest", "forest",
+												"viper", "viper", "bear",	"giant",
+												"destroy"};
+
+		const PlayerMatchView view_a = make_player_view(a, 0, &catalog);
+		const PlayerMatchView view_b = make_player_view(b, 0, &catalog);
+
+		MatchState det_a;
+		MatchState det_b;
+		sample_determinization(view_a, catalog, prior, 424242ULL, det_a);
+		sample_determinization(view_b, catalog, prior, 424242ULL, det_b);
+
+		std::string err_a;
+		std::string err_b;
+		CHECK_MESSAGE(check_match_invariants(det_a, catalog, &err_a), err_a);
+		CHECK_MESSAGE(check_match_invariants(det_b, catalog, &err_b), err_b);
+		CHECK(det_a.players[1].hand == det_b.players[1].hand);
+		CHECK(det_a.players[1].library == det_b.players[1].library);
+		CHECK(det_a.players[0].hand == a.players[0].hand);
+		CHECK(det_a.players[0].library.size() == a.players[0].library.size());
+		CHECK(det_a.players[1].hand.size() == a.players[1].hand.size());
+		CHECK(det_a.players[1].library.size() == a.players[1].library.size());
+
+		// Also verify drawing without replacement respected the revealed graveyard viper.
+		int viper_count_hidden = 0;
+		for (const std::string& cid : det_a.players[1].hand)
+		{
+			if (cid == "viper")
+				++viper_count_hidden;
+		}
+		for (const std::string& cid : det_a.players[1].library)
+		{
+			if (cid == "viper")
+				++viper_count_hidden;
+		}
+		CHECK(viper_count_hidden <= 1);
+
+		// Empty prior pool fallback (revealed opponent colors only).
+		MatchState det_fallback;
+		sample_determinization(view_a, catalog, {}, 99999ULL, det_fallback);
+		std::string err_fb;
+		CHECK_MESSAGE(check_match_invariants(det_fallback, catalog, &err_fb), err_fb);
+		CHECK(det_fallback.players[1].hand.size() == a.players[1].hand.size());
+		CHECK(det_fallback.players[1].library.size() == a.players[1].library.size());
+	}
+
+	SUBCASE("choose_ai_action and ISMCTS beam are invariant under hidden hand/library permutation")
+	{
+		MatchState a;
+		a.phase = Phase::main_1;
+		a.active_player = 0;
+		a.priority_player = 0;
+		a.players[0].life = 18;
+		a.players[1].life = 12;
+		a.players[0].mulligan_kept = true;
+		a.players[1].mulligan_kept = true;
+		a.players[0].hand = {"bolt", "bear", "runner"};
+		a.players[0].library = {"mountain", "forest", "knight", "guard"};
+		a.players[1].hand = {"destroy", "giant", "swamp"};
+		a.players[1].library = {"viper", "forest", "bear", "swamp"};
+		add_perm(a, 0, "mountain");
+		add_perm(a, 0, "forest");
+		add_perm(a, 0, "forest");
+		add_perm(a, 1, "swamp");
+		add_perm(a, 1, "forest");
+		add_perm(a, 1, "bear");
+
+		MatchState b = a;
+		b.players[1].hand = {"heal", "negate", "island"};
+		b.players[1].library = {"owl", "plains", "draw2", "paladin"};
+
+		AiProfile master = AiProfile::from_difficulty(AiDifficulty::master);
+		master.search_beam_width = 4;
+		master.ismcts_determinizations = 3;
+
+		const AiDecision dec_a = choose_ai_action(a, catalog, 0, AiDifficulty::master, &master);
+		const AiDecision dec_b = choose_ai_action(b, catalog, 0, AiDifficulty::master, &master);
+		CHECK(dec_a.kind == dec_b.kind);
+		CHECK(dec_a.hand_index == dec_b.hand_index);
+		CHECK(dec_a.target == dec_b.target);
+		CHECK(dec_a.chosen_mode == dec_b.chosen_mode);
+		CHECK(dec_a.chosen_x == dec_b.chosen_x);
+		CHECK(dec_a.perm_id == dec_b.perm_id);
+		CHECK(dec_a.ability_index == dec_b.ability_index);
+	}
+
+	SUBCASE("step_ai_think strictly honors max_sims_per_tick during ismcts_beam")
+	{
+		MatchState m;
+		m.phase = Phase::main_2;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 14;
+		m.players[0].mulligan_kept = true;
+		m.players[1].mulligan_kept = true;
+		m.players[0].hand = {"bolt", "bear", "runner", "knight"};
+		m.players[0].library = {"mountain", "forest", "plains", "guard"};
+		m.players[1].hand = {"viper", "destroy"};
+		m.players[1].library = {"swamp", "forest", "bear"};
+		add_perm(m, 0, "mountain");
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "forest");
+		add_perm(m, 1, "swamp");
+		add_perm(m, 1, "forest");
+		add_perm(m, 1, "viper");
+
+		AiProfile master = AiProfile::from_difficulty(AiDifficulty::master);
+		master.search_beam_width = 4;
+		master.ismcts_determinizations = 2;
+
+		AiThinkJob job;
+		begin_ai_think(job, m, 0, AiDifficulty::master, &master);
+		bool saw_beam_stage = false;
+		int ticks = 0;
+		constexpr int per_tick_budget = 1;
+		while (!job.ready && ticks < 200)
+		{
+			const int before_sims = job.sims_executed;
+			const bool done = step_ai_think(job, m, catalog, per_tick_budget, &master);
+			const int delta = job.sims_executed - before_sims;
+			CHECK(delta <= per_tick_budget);
+			if (job.stage == AiThinkStage::ismcts_beam)
+			{
+				saw_beam_stage = true;
+			}
+			++ticks;
+			if (done)
+			{
+				break;
+			}
+		}
+		CHECK(job.ready);
+		CHECK(saw_beam_stage);
+		CHECK(job.top_candidates.size() >= 2u);
+		CHECK(job.top_candidates.size() <= static_cast<std::size_t>(master.search_beam_width));
+		CHECK(job.sims_executed > 0);
+	}
+}
+
+TEST_CASE("M13 Zero-LLM Blunder Coach detects seeded missed-lethal blunders")
+{
+	const CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("missed lethal via passing with lethal burn in hand")
+	{
+		MatchState init;
+		init.phase = Phase::main_1;
+		init.active_player = 0;
+		init.priority_player = 0;
+		init.players[0].life = 15;
+		init.players[1].life = 2; // bolt deals 2 damage in make_test_catalog()
+		init.players[0].mulligan_kept = true;
+		init.players[1].mulligan_kept = true;
+		init.players[0].hand = {"bolt"};
+		init.players[0].library = {"mountain", "mountain"};
+		init.players[1].hand = {"plains"};
+		init.players[1].library = {"plains", "plains"};
+		add_perm(init, 0, "mountain");
+		add_perm(init, 1, "plains");
+
+		MatchCommand pass_cmd;
+		pass_cmd.turn_number = 1;
+		pass_cmd.phase = Phase::main_1;
+		pass_cmd.kind = CommandKind::pass_priority;
+		pass_cmd.player = 0;
+
+		const std::vector<MatchCommand> cmds = {pass_cmd};
+		const std::vector<BlunderMoment> blunders =
+			analyze_match_blunders(init, cmds, catalog, 0, 5, 120);
+		REQUIRE(blunders.size() == 1u);
+		CHECK(blunders[0].command_index == 0u);
+		CHECK(blunders[0].turn_number == 1);
+		CHECK(blunders[0].phase == Phase::main_1);
+		CHECK(blunders[0].category == "MISSED LETHAL");
+		CHECK(blunders[0].best_alt_eval >= 9000);
+		CHECK(blunders[0].eval_after < 9000);
+		CHECK(blunders[0].swing >= 120);
+		CHECK_FALSE(blunders[0].played_summary.empty());
+		CHECK_FALSE(blunders[0].recommended_summary.empty());
+
+		// Playing the lethal burn itself should report zero blunders.
+		MatchCommand bolt_cmd;
+		bolt_cmd.turn_number = 1;
+		bolt_cmd.phase = Phase::main_1;
+		bolt_cmd.kind = CommandKind::cast_spell;
+		bolt_cmd.player = 0;
+		bolt_cmd.zone_index = 0;
+		bolt_cmd.cast_options.target = Target{TargetKind::player, 1};
+		const std::vector<MatchCommand> good_cmds = {bolt_cmd};
+		const std::vector<BlunderMoment> no_blunders =
+			analyze_match_blunders(init, good_cmds, catalog, 0, 5, 120);
+		CHECK(no_blunders.empty());
+	}
+
+	SUBCASE("missed lethal via declaring no attackers with unblocked lethal on board")
+	{
+		MatchState init;
+		init.phase = Phase::combat_attackers;
+		init.active_player = 0;
+		init.priority_player = 0;
+		init.players[0].life = 10;
+		init.players[1].life = 3;
+		init.players[0].mulligan_kept = true;
+		init.players[1].mulligan_kept = true;
+		init.players[0].library = {"forest", "forest"};
+		init.players[1].library = {"plains", "plains"};
+		add_perm(init, 0, "giant");
+
+		MatchCommand skip_atk;
+		skip_atk.turn_number = 1;
+		skip_atk.phase = Phase::combat_attackers;
+		skip_atk.kind = CommandKind::declare_attackers;
+		skip_atk.player = 0;
+
+		const std::vector<MatchCommand> cmds = {skip_atk};
+		const std::vector<BlunderMoment> blunders =
+			analyze_match_blunders(init, cmds, catalog, 0, 5, 120);
+		REQUIRE(blunders.size() == 1u);
+		CHECK(blunders[0].category == "MISSED LETHAL");
+		CHECK(blunders[0].swing >= 9000);
 	}
 }

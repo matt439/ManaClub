@@ -1385,6 +1385,18 @@ AiProfile AiProfile::from_difficulty(AiDifficulty tier) noexcept
 		p.use_lookahead = false;
 		p.hold_creatures_main2 = false;
 		p.max_instant_lookahead_sims = 0;
+		p.search_beam_width = 0;
+		p.ismcts_determinizations = 0;
+	}
+	else if (tier == AiDifficulty::veteran)
+	{
+		p.search_beam_width = 3;
+		p.ismcts_determinizations = 1;
+	}
+	else
+	{
+		p.search_beam_width = 5;
+		p.ismcts_determinizations = 3;
 	}
 	return p;
 }
@@ -1403,6 +1415,8 @@ void AiProfile::clamp_to_valid_ranges() noexcept
 	this->mulligan_curve_cap = std::clamp(this->mulligan_curve_cap, 0, 12);
 	this->max_mulligans = std::clamp(this->max_mulligans, 0, 4);
 	this->max_instant_lookahead_sims = std::clamp(this->max_instant_lookahead_sims, 0, 16);
+	this->search_beam_width = std::clamp(this->search_beam_width, 0, 12);
+	this->ismcts_determinizations = std::clamp(this->ismcts_determinizations, 0, 8);
 }
 
 int evaluate_board(const MatchState& state, const CardCatalog& catalog, int player,

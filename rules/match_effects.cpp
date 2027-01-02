@@ -152,6 +152,11 @@ namespace
 		perm.is_token = opts.is_token;
 		perm.attached_to = opts.attached_to;
 		perm.sacrifice_at_end_step = opts.sacrifice_at_end_step;
+		perm.transformed = opts.transformed;
+		if (def.type == CardType::ally)
+		{
+			perm.loyalty_counters = std::max(0, def.starting_loyalty);
+		}
 		if (opts.grant_haste)
 		{
 			perm.temp_keywords.add(Keyword::haste);
@@ -176,6 +181,10 @@ namespace
 			(precomputed_other_plus_counters != nullptr)
 				? *precomputed_other_plus_counters
 				: compute_non_self_enters_with_plus_counters(state, catalog, controller, def);
+		if (opts.bonus_plus_counters > 0)
+		{
+			perm.plus_one_counters += opts.bonus_plus_counters;
+		}
 
 		const int entered_id = perm.instance_id;
 		const std::string entered_card_id = perm.card_id;
@@ -247,7 +256,8 @@ namespace
 		{
 			return false;
 		}
-		const CardDef* pdef = catalog.find(it->card_id);
+		std::optional<CardDef> pdef_buf;
+		const CardDef* pdef = resolve_permanent_def(*it, catalog, pdef_buf);
 		const std::string name = (pdef != nullptr) ? pdef->name : it->card_id;
 		const bool is_creature = (pdef != nullptr && pdef->type == CardType::creature);
 		const KeywordFlags departing_keywords = effective_keywords(state, *it, catalog);
@@ -282,7 +292,8 @@ namespace
 		const bool goes_to_gy = reason == LeaveReason::destroy ||
 								reason == LeaveReason::sacrifice ||
 								reason == LeaveReason::sba_toughness ||
-								reason == LeaveReason::sba_saga || reason == LeaveReason::sba_aura;
+								reason == LeaveReason::sba_saga || reason == LeaveReason::sba_aura ||
+								reason == LeaveReason::sba_loyalty;
 		const bool is_death_reason = reason == LeaveReason::destroy ||
 									 reason == LeaveReason::sacrifice ||
 									 reason == LeaveReason::sba_toughness;
@@ -373,6 +384,7 @@ namespace
 			case LeaveReason::sba_toughness:
 			case LeaveReason::sba_saga:
 			case LeaveReason::sba_aura:
+			case LeaveReason::sba_loyalty:
 				zev.zone_reason = ZoneChangeReason::sba;
 				break;
 			}
@@ -459,6 +471,7 @@ namespace
 		std::string card_id{};
 		int controller = 0;
 		bool from_flashback = false;
+		bool cast_back_face = false;
 	};
 
 	template <typename Choice>
@@ -471,6 +484,7 @@ namespace
 			deferred.card_id = std::move(choice.deferred_spell_card_id);
 			deferred.controller = choice.deferred_spell_controller;
 			deferred.from_flashback = choice.deferred_spell_from_flashback;
+			deferred.cast_back_face = choice.deferred_spell_cast_back_face;
 			choice.defer_spell_move = false;
 		}
 		return deferred;
@@ -483,6 +497,7 @@ namespace
 		choice.deferred_spell_card_id = std::move(deferred.card_id);
 		choice.deferred_spell_controller = deferred.controller;
 		choice.deferred_spell_from_flashback = deferred.from_flashback;
+		choice.deferred_spell_cast_back_face = deferred.cast_back_face;
 		deferred.active = false;
 	}
 
@@ -527,7 +542,8 @@ namespace
 		item.card_id = std::move(deferred.card_id);
 		item.controller = deferred.controller;
 		item.from_flashback = deferred.from_flashback;
-		move_spell_to_post_stack_zone_move(state, catalog, item);
+		item.cast_back_face = deferred.cast_back_face;
+		move_spell_to_post_stack_zone_move(state, catalog, item, true);
 	}
 
 	void finalize_after_effect_sequence_with_deferred(MatchState& state, const CardCatalog& catalog,
@@ -986,7 +1002,44 @@ namespace internal
 		{
 			return {};
 		}
-		const CardDef* target_def = catalog.find(perm->card_id);
+		std::optional<CardDef> target_def_buf;
+		const CardDef* target_def = resolve_permanent_def(*perm, catalog, target_def_buf);
+		if (target_def != nullptr && target_def->type == CardType::ally)
+		{
+			const int actual_loss = std::min(perm->loyalty_counters, after_prev);
+			perm->loyalty_counters -= actual_loss;
+			if (dealer_player == 0 || dealer_player == 1)
+			{
+				state.stats.total_damage_dealt[static_cast<std::size_t>(dealer_player)] +=
+					after_prev;
+			}
+			if (state.record_events)
+			{
+				MatchEvent ev;
+				ev.kind = MatchEventKind::damage_dealt;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.target_kind = TargetKind::permanent;
+				ev.target_id = target_perm_id;
+				ev.amount = after_prev;
+				ev.source_card_id = (source_def != nullptr) ? source_def->id : std::string{};
+				ev.is_combat = is_combat_damage;
+				ev.is_lethal = (perm->loyalty_counters <= 0);
+				emit_event(state, std::move(ev));
+
+				if (actual_loss > 0)
+				{
+					MatchEvent cev;
+					cev.kind = MatchEventKind::counter_changed;
+					cev.turn_number = state.turn_number;
+					cev.phase = state.phase;
+					cev.perm_id = target_perm_id;
+					cev.delta = -actual_loss;
+					emit_event(state, std::move(cev));
+				}
+			}
+			return DamageResult{after_prev, false, false};
+		}
 		if (target_def != nullptr && target_def->type == CardType::creature &&
 			perm->shield_counters > 0)
 		{
@@ -1106,7 +1159,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -1129,7 +1183,8 @@ namespace internal
 	{
 		for (const Permanent& perm : state.battlefield)
 		{
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -1162,7 +1217,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -1306,7 +1362,19 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(src.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = nullptr;
+			if (src.instance_id > 0)
+			{
+				if (const Permanent* sp = find_permanent(state, src.instance_id))
+				{
+					def = resolve_permanent_def(*sp, catalog, def_buf);
+				}
+			}
+			if (def == nullptr)
+			{
+				def = catalog.find(src.card_id);
+			}
 			if (def == nullptr)
 			{
 				continue;
@@ -1544,6 +1612,49 @@ namespace internal
 			state.combat.prevent_combat_damage = true;
 			append_log(state, source_label + " prevents all combat damage this turn");
 			break;
+		case EffectKind::transform_permanent:
+		{
+			const int target_perm_id = (effect.target == EffectTarget::self ||
+										target.kind != TargetKind::permanent)
+										   ? source_permanent_id
+										   : target.id;
+			if (target_perm_id <= 0)
+			{
+				break;
+			}
+			Permanent* perm = find_permanent(state, target_perm_id);
+			if (perm == nullptr)
+			{
+				break;
+			}
+			const CardDef* base_def = catalog.find(perm->card_id);
+			if (base_def == nullptr || base_def->multi_face_kind != MultiFaceKind::transform_dfc ||
+				!base_def->back_face.has_value())
+			{
+				break;
+			}
+			perm->transformed = !perm->transformed;
+			const std::string new_name =
+				perm->transformed ? base_def->back_face->name : base_def->name;
+			if (perm->transformed && base_def->back_face->type == CardType::ally &&
+				perm->loyalty_counters == 0 && base_def->back_face->starting_loyalty > 0)
+			{
+				perm->loyalty_counters = base_def->back_face->starting_loyalty;
+			}
+			if (state.record_events)
+			{
+				MatchEvent ev;
+				ev.kind = MatchEventKind::permanent_transformed;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.player = perm->controller;
+				ev.perm_id = perm->instance_id;
+				ev.card_id = perm->card_id;
+				emit_event(state, std::move(ev));
+			}
+			append_log(state, source_label + " transforms into " + new_name);
+			break;
+		}
 		case EffectKind::deal_damage:
 		{
 			const KeywordFlags src_kw = resolve_source_keywords(state, catalog, source_permanent_id,
@@ -1595,7 +1706,8 @@ namespace internal
 				std::vector<int> creature_ids;
 				for (const Permanent& perm : state.battlefield)
 				{
-					const CardDef* pdef = catalog.find(perm.card_id);
+					std::optional<CardDef> pdef_buf;
+					const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 					if (pdef != nullptr && pdef->type == CardType::creature)
 					{
 						creature_ids.push_back(perm.instance_id);
@@ -1704,7 +1816,8 @@ namespace internal
 			{
 				if (const Permanent* perm = find_permanent(state, target.id))
 				{
-					const CardDef* sdef = catalog.find(perm->card_id);
+					std::optional<CardDef> sdef_buf;
+					const CardDef* sdef = resolve_permanent_def(*perm, catalog, sdef_buf);
 					if (sdef != nullptr && is_support_card(*sdef))
 					{
 						const std::string sname = sdef->name;
@@ -1844,8 +1957,10 @@ namespace internal
 			}
 			Permanent* a = find_permanent(state, id_a);
 			Permanent* b = find_permanent(state, id_b);
-			const CardDef* def_a = (a != nullptr) ? catalog.find(a->card_id) : nullptr;
-			const CardDef* def_b = (b != nullptr) ? catalog.find(b->card_id) : nullptr;
+			std::optional<CardDef> def_a_buf;
+			std::optional<CardDef> def_b_buf;
+			const CardDef* def_a = (a != nullptr) ? resolve_permanent_def(*a, catalog, def_a_buf) : nullptr;
+			const CardDef* def_b = (b != nullptr) ? resolve_permanent_def(*b, catalog, def_b_buf) : nullptr;
 			if (a == nullptr || b == nullptr || def_a == nullptr || def_b == nullptr ||
 				def_a->type != CardType::creature || def_b->type != CardType::creature)
 			{
@@ -1898,7 +2013,8 @@ namespace internal
 				{
 					continue;
 				}
-				const CardDef* pdef = catalog.find(perm.card_id);
+				std::optional<CardDef> pdef_buf;
+				const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 				if (pdef != nullptr && pdef->type == CardType::creature)
 				{
 					opp_creatures.push_back(perm.instance_id);
@@ -2543,7 +2659,9 @@ namespace internal
 						const Permanent* p1 = (ctx.target.kind == TargetKind::permanent)
 												  ? find_permanent(state, ctx.target.id)
 												  : nullptr;
-						const CardDef* d1 = (p1 != nullptr) ? catalog.find(p1->card_id) : nullptr;
+						std::optional<CardDef> d1_buf;
+						const CardDef* d1 =
+							(p1 != nullptr) ? resolve_permanent_def(*p1, catalog, d1_buf) : nullptr;
 						if (p1 != nullptr && p1->controller == ctx.controller &&
 							is_targetable_permanent_by(state, catalog, ctx.controller, *p1,
 													   effective_source_def) &&
@@ -2572,7 +2690,9 @@ namespace internal
 						const Permanent* p2 = (ctx.secondary_target.kind == TargetKind::permanent)
 												  ? find_permanent(state, ctx.secondary_target.id)
 												  : nullptr;
-						const CardDef* d2 = (p2 != nullptr) ? catalog.find(p2->card_id) : nullptr;
+						std::optional<CardDef> d2_buf;
+						const CardDef* d2 =
+							(p2 != nullptr) ? resolve_permanent_def(*p2, catalog, d2_buf) : nullptr;
 						if (p2 != nullptr && ctx.secondary_target.id != ctx.target.id &&
 							p2->controller != ctx.controller &&
 							is_targetable_permanent_by(state, catalog, ctx.controller, *p2,
@@ -2608,8 +2728,12 @@ namespace internal
 				const Permanent* p2 = (ctx.secondary_target.kind == TargetKind::permanent)
 										  ? find_permanent(state, ctx.secondary_target.id)
 										  : nullptr;
-				const CardDef* d1 = (p1 != nullptr) ? catalog.find(p1->card_id) : nullptr;
-				const CardDef* d2 = (p2 != nullptr) ? catalog.find(p2->card_id) : nullptr;
+				std::optional<CardDef> d1_buf;
+				std::optional<CardDef> d2_buf;
+				const CardDef* d1 =
+					(p1 != nullptr) ? resolve_permanent_def(*p1, catalog, d1_buf) : nullptr;
+				const CardDef* d2 =
+					(p2 != nullptr) ? resolve_permanent_def(*p2, catalog, d2_buf) : nullptr;
 				const bool fight_ok = ctx.target.id != ctx.secondary_target.id && p1 != nullptr &&
 									  p2 != nullptr && p1->controller == ctx.controller &&
 									  p2->controller != ctx.controller &&
@@ -2800,7 +2924,8 @@ bool resolve_forced_sacrifice(MatchState& state, const CardCatalog& catalog, int
 	{
 		return false;
 	}
-	const CardDef* pdef = catalog.find(it->card_id);
+	std::optional<CardDef> pdef_buf;
+	const CardDef* pdef = resolve_permanent_def(*it, catalog, pdef_buf);
 	if (pdef == nullptr || pdef->type != CardType::creature)
 	{
 		return false;

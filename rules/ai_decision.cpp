@@ -450,6 +450,7 @@ namespace
 			case EffectKind::fetch_basic_land:
 			case EffectKind::prevent_combat_damage:
 			case EffectKind::add_charge_counters:
+			case EffectKind::transform_permanent:
 				break;
 			}
 		}

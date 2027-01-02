@@ -387,6 +387,7 @@ namespace internal
 	void clear_combat(MatchState& state) noexcept
 	{
 		state.combat.attackers.clear();
+		state.combat.attacker_ally_targets.clear();
 		state.combat.blocks.clear();
 		state.combat.blocked_attackers.clear();
 		state.combat.dealt_first_strike.clear();
@@ -981,7 +982,13 @@ MatchState create_puzzle_match(const PuzzleSpec& spec, const CardCatalog& catalo
 	MatchState match = create_puzzle_match(spec);
 	for (Permanent& perm : match.battlefield)
 	{
-		populate_replacement_state(perm, catalog.find(perm.card_id));
+		const CardDef* pdef = catalog.find(perm.card_id);
+		populate_replacement_state(perm, pdef);
+		if (pdef != nullptr && pdef->type == CardType::ally && perm.loyalty_counters == 0 &&
+			pdef->starting_loyalty > 0)
+		{
+			perm.loyalty_counters = pdef->starting_loyalty;
+		}
 	}
 	return match;
 }
@@ -1108,6 +1115,7 @@ void untap_step(MatchState& state, int player)
 	for (Permanent& permanent : state.battlefield)
 	{
 		permanent.activated_mask_this_turn = 0;
+		permanent.loyalty_activated_this_turn = false;
 		if (permanent.controller == player)
 		{
 			if (permanent.tapped && permanent.stun_counters > 0)

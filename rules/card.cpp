@@ -10,13 +10,14 @@ namespace manaclub::rules
 {
 namespace
 {
-	constexpr std::array<std::pair<CardType, std::string_view>, 6> k_card_types = {{
+	constexpr std::array<std::pair<CardType, std::string_view>, 7> k_card_types = {{
 		{CardType::land, "land"},
 		{CardType::creature, "creature"},
 		{CardType::sorcery, "sorcery"},
 		{CardType::instant, "instant"},
 		{CardType::artifact, "artifact"},
 		{CardType::enchantment, "enchantment"},
+		{CardType::ally, "ally"},
 	}};
 
 	constexpr std::array<std::pair<CardRarity, std::string_view>, 3> k_card_rarities = {{
@@ -45,7 +46,7 @@ namespace
 		{Keyword::cant_block, "cant_block"},
 	}};
 
-	constexpr std::array<std::pair<EffectKind, std::string_view>, 32> k_effect_kinds = {{
+	constexpr std::array<std::pair<EffectKind, std::string_view>, 33> k_effect_kinds = {{
 		{EffectKind::none, "none"},
 		{EffectKind::deal_damage, "deal_damage"},
 		{EffectKind::destroy_creature, "destroy_creature"},
@@ -78,6 +79,7 @@ namespace
 		{EffectKind::add_keyword_counter, "add_keyword_counter"},
 		{EffectKind::add_stun_counters, "add_stun_counters"},
 		{EffectKind::add_charge_counters, "add_charge_counters"},
+		{EffectKind::transform_permanent, "transform_permanent"},
 	}};
 
 	constexpr std::array<std::pair<TriggerEvent, std::string_view>, 16> k_trigger_events = {{
@@ -150,7 +152,48 @@ namespace
 		{ReplacementKind::prevent_next_damage, "prevent_next_damage"},
 		{ReplacementKind::double_tokens, "double_tokens"},
 	}};
+
+	constexpr std::array<std::pair<MultiFaceKind, std::string_view>, 4> k_multi_face_kinds = {{
+		{MultiFaceKind::none, "none"},
+		{MultiFaceKind::adventure, "adventure"},
+		{MultiFaceKind::transform_dfc, "transform_dfc"},
+		{MultiFaceKind::modal_dfc, "modal_dfc"},
+	}};
 } // namespace
+
+CardDef make_face_card_def(const CardDef& base, const CardFaceDef& face)
+{
+	CardDef out;
+	out.id = base.id;
+	out.rarity = base.rarity;
+	out.is_token = base.is_token;
+	out.single_price = base.single_price;
+	out.purchasable_single = base.purchasable_single;
+	out.multi_face_kind = base.multi_face_kind;
+	out.name = face.name;
+	out.cost = face.cost;
+	out.type = face.type;
+	out.subtypes = face.subtypes;
+	out.produces_colors = face.produces_colors;
+	out.enters_tapped = face.enters_tapped;
+	out.color = face.color;
+	out.power = face.power;
+	out.toughness = face.toughness;
+	out.starting_loyalty = face.starting_loyalty;
+	out.ward_cost = face.ward_cost;
+	out.keywords = face.keywords;
+	out.effects = face.effects;
+	out.activated_abilities = face.activated_abilities;
+	out.static_buffs = face.static_buffs;
+	out.triggers = face.triggers;
+	out.loyalty_abilities = face.loyalty_abilities;
+	out.rules_text = face.rules_text;
+	out.flavor_text = face.flavor_text;
+	out.art = face.art;
+	out.protection_colors = face.protection_colors;
+	out.replacements = face.replacements;
+	return out;
+}
 
 bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept
 {
@@ -293,6 +336,11 @@ std::string_view to_string(ReplacementKind kind) noexcept
 	return internal::enum_to_string(k_replacement_kinds, kind);
 }
 
+std::string_view to_string(MultiFaceKind kind) noexcept
+{
+	return internal::enum_to_string(k_multi_face_kinds, kind);
+}
+
 CardType parse_card_type(std::string_view text)
 {
 	return internal::parse_enum(k_card_types, text, "card type");
@@ -346,5 +394,14 @@ AdditionalCostKind parse_additional_cost_kind(std::string_view text)
 ReplacementKind parse_replacement_kind(std::string_view text)
 {
 	return internal::parse_enum(k_replacement_kinds, text, "replacement kind");
+}
+
+MultiFaceKind parse_multi_face_kind(std::string_view text)
+{
+	if (text.empty())
+	{
+		return MultiFaceKind::none;
+	}
+	return internal::parse_enum(k_multi_face_kinds, text, "multi face kind");
 }
 } // namespace manaclub::rules

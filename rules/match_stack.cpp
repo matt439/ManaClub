@@ -30,12 +30,37 @@ namespace internal
 										   const std::array<bool, 2>* precomputed_exile_instead);
 
 	void move_spell_to_post_stack_zone(MatchState& state, const CardCatalog& catalog,
-									   const StackItem& item)
+									   const StackItem& item, bool resolved_adventure)
 	{
 		if (item.from_flashback)
 		{
 			PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
 			ps.exile.push_back(item.card_id);
+		}
+		else if (resolved_adventure && item.cast_back_face)
+		{
+			const CardDef* base_def = catalog.find(item.card_id);
+			if (base_def != nullptr && base_def->multi_face_kind == MultiFaceKind::adventure)
+			{
+				PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
+				ps.exile.push_back(item.card_id);
+				ps.adventure_exile.push_back(item.card_id);
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::zone_changed;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.from_zone = MatchZone::stack;
+					ev.to_zone = MatchZone::exile;
+					ev.zone_reason = ZoneChangeReason::exile;
+					emit_event(state, std::move(ev));
+				}
+				return;
+			}
+			(void)move_card_to_graveyard(state, catalog, item.controller, item.card_id);
 		}
 		else
 		{
@@ -44,12 +69,37 @@ namespace internal
 	}
 
 	void move_spell_to_post_stack_zone_move(MatchState& state, const CardCatalog& catalog,
-											StackItem& item)
+											StackItem& item, bool resolved_adventure)
 	{
 		if (item.from_flashback)
 		{
 			PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
 			ps.exile.push_back(std::move(item.card_id));
+		}
+		else if (resolved_adventure && item.cast_back_face)
+		{
+			const CardDef* base_def = catalog.find(item.card_id);
+			if (base_def != nullptr && base_def->multi_face_kind == MultiFaceKind::adventure)
+			{
+				PlayerState& ps = state.players[static_cast<std::size_t>(item.controller)];
+				ps.exile.push_back(item.card_id);
+				ps.adventure_exile.push_back(std::move(item.card_id));
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::zone_changed;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.player = item.controller;
+					ev.card_id = ps.adventure_exile.back();
+					ev.from_zone = MatchZone::stack;
+					ev.to_zone = MatchZone::exile;
+					ev.zone_reason = ZoneChangeReason::exile;
+					emit_event(state, std::move(ev));
+				}
+				return;
+			}
+			(void)move_card_to_graveyard(state, catalog, item.controller, std::move(item.card_id));
 		}
 		else
 		{
@@ -188,9 +238,85 @@ namespace internal
 
 		if (item.kind == StackItemKind::activated_ability)
 		{
+			if (item.is_loyalty_ability && item.ability_index >= 0)
+			{
+				const CardDef* base_def = catalog.find(item.card_id);
+				std::optional<CardDef> face_buf;
+				const CardDef* src_def = base_def;
+				if (base_def != nullptr && item.source_transformed && base_def->back_face.has_value())
+				{
+					face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
+					src_def = &*face_buf;
+				}
+				if (src_def == nullptr ||
+					static_cast<std::size_t>(item.ability_index) >= src_def->loyalty_abilities.size())
+				{
+					return;
+				}
+				const LoyaltyAbilityDef& lab =
+					src_def->loyalty_abilities[static_cast<std::size_t>(item.ability_index)];
+				const std::string label = src_def->name + " (" + lab.label + ")";
+				std::vector<TriggerSource> triggers;
+				EffectResolutionContext ctx;
+				ctx.controller = item.controller;
+				ctx.target = item.target;
+				ctx.secondary_target = item.secondary_target;
+				ctx.source_permanent_id = item.source_permanent_id;
+				ctx.source_label = label;
+				ctx.target_card_id = item.target_card_id;
+				ctx.is_spell = false;
+				ctx.source_def = src_def;
+				ctx.source_keywords = item.source_keywords;
+				ctx.resolving_stack_id = item.stack_id;
+				const EffectSequenceResult seq_result =
+					resolve_effect_sequence(state, catalog, lab.effects, ctx, triggers);
+				if (!seq_result.fizzled && lab.creates_emblem.has_value() &&
+					(item.controller == 0 || item.controller == 1))
+				{
+					state.config.overrides.sides[static_cast<std::size_t>(item.controller)]
+						.emblems.push_back(*lab.creates_emblem);
+					append_log(state, player_label(item.controller) + " gets emblem: " +
+										  (lab.creates_emblem->label.empty()
+											   ? lab.creates_emblem->id
+											   : lab.creates_emblem->label));
+				}
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = seq_result.fizzled;
+					emit_event(state, std::move(ev));
+				}
+				if (has_mid_resolution_choice(state))
+				{
+					enqueue_triggers(state, catalog, triggers);
+					return;
+				}
+				run_state_based_actions_collect_triggers(state, catalog, triggers);
+				enqueue_triggers(state, catalog, triggers);
+				reconcile_pending_sacrifice_after_sba(state, catalog);
+				if (!has_mid_resolution_choice(state))
+				{
+					flush_pending_triggers(state, catalog);
+				}
+				return;
+			}
 			if (item.ability_index >= 0)
 			{
-				const CardDef* src_def = catalog.find(item.card_id);
+				const CardDef* base_def = catalog.find(item.card_id);
+				std::optional<CardDef> face_buf;
+				const CardDef* src_def = base_def;
+				if (base_def != nullptr && item.source_transformed && base_def->back_face.has_value())
+				{
+					face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
+					src_def = &*face_buf;
+				}
 				if (src_def == nullptr || static_cast<std::size_t>(item.ability_index) >=
 											  src_def->activated_abilities.size())
 				{
@@ -295,10 +421,64 @@ namespace internal
 			return;
 		}
 
-		const CardDef* def = catalog.find(item.card_id);
-		if (def == nullptr)
+		const CardDef* base_def = catalog.find(item.card_id);
+		if (base_def == nullptr)
 		{
 			move_spell_to_post_stack_zone(state, catalog, item);
+			return;
+		}
+		std::optional<CardDef> face_buf;
+		const CardDef* def = base_def;
+		if (item.cast_back_face && base_def->back_face.has_value())
+		{
+			face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
+			def = &*face_buf;
+		}
+		const int kicked_counters =
+			item.was_kicked ? std::max(0, base_def->kicked_plus_counters) : 0;
+
+		if (def->type == CardType::ally)
+		{
+			if (!has_slot_for_ally(state, catalog, item.controller))
+			{
+				append_log(state, def->name + " fizzles (ally slots full)");
+				if (state.record_events)
+				{
+					MatchEvent ev;
+					ev.kind = MatchEventKind::stack_resolved;
+					ev.turn_number = state.turn_number;
+					ev.phase = state.phase;
+					ev.stack_id = item.stack_id;
+					ev.stack_kind = item.kind;
+					ev.player = item.controller;
+					ev.card_id = item.card_id;
+					ev.fizzled = true;
+					emit_event(state, std::move(ev));
+				}
+				move_spell_to_post_stack_zone(state, catalog, item);
+				return;
+			}
+			std::vector<TriggerSource> entered;
+			EnterBattlefieldOptions enter_opts;
+			enter_opts.bonus_plus_counters = kicked_counters;
+			enter_opts.transformed = item.cast_back_face;
+			(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
+			if (state.record_events)
+			{
+				MatchEvent ev;
+				ev.kind = MatchEventKind::stack_resolved;
+				ev.turn_number = state.turn_number;
+				ev.phase = state.phase;
+				ev.stack_id = item.stack_id;
+				ev.stack_kind = item.kind;
+				ev.player = item.controller;
+				ev.card_id = item.card_id;
+				ev.fizzled = false;
+				emit_event(state, std::move(ev));
+			}
+			run_state_based_actions_collect_triggers(state, catalog, entered);
+			enqueue_triggers(state, catalog, entered);
+			flush_pending_triggers(state, catalog);
 			return;
 		}
 
@@ -327,6 +507,8 @@ namespace internal
 			EnterBattlefieldOptions enter_opts;
 			enter_opts.summoning_sick = true;
 			enter_opts.count_summon = true;
+			enter_opts.bonus_plus_counters = kicked_counters;
+			enter_opts.transformed = item.cast_back_face;
 			(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
 			if (state.record_events)
 			{
@@ -370,6 +552,8 @@ namespace internal
 			}
 			std::vector<TriggerSource> entered;
 			EnterBattlefieldOptions enter_opts;
+			enter_opts.bonus_plus_counters = kicked_counters;
+			enter_opts.transformed = item.cast_back_face;
 			(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
 			if (state.record_events)
 			{
@@ -462,6 +646,8 @@ namespace internal
 			std::vector<TriggerSource> entered;
 			EnterBattlefieldOptions enter_opts;
 			enter_opts.is_saga_entry = entering_is_saga;
+			enter_opts.bonus_plus_counters = kicked_counters;
+			enter_opts.transformed = item.cast_back_face;
 			const Permanent* entered_perm =
 				enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
 			if (state.record_events)
@@ -548,10 +734,18 @@ namespace internal
 		// Sorcery / Instant resolution
 		const std::vector<SpellEffect> raw_eff_list = mode_effects(*def, item.chosen_mode);
 		std::vector<SpellEffect> eff_list;
-		eff_list.reserve(raw_eff_list.size());
+		eff_list.reserve(raw_eff_list.size() +
+						 (item.was_kicked ? base_def->kicked_effects.size() : 0));
 		for (const SpellEffect& raw_eff : raw_eff_list)
 		{
 			eff_list.push_back(apply_x_to_effect(raw_eff, item.chosen_x));
+		}
+		if (item.was_kicked)
+		{
+			for (const SpellEffect& ke : base_def->kicked_effects)
+			{
+				eff_list.push_back(apply_x_to_effect(ke, item.chosen_x));
+			}
 		}
 		std::vector<TriggerSource> triggers;
 		EffectResolutionContext ctx;
@@ -582,7 +776,7 @@ namespace internal
 
 		if (seq_result.fizzled)
 		{
-			move_spell_to_post_stack_zone(state, catalog, item);
+			move_spell_to_post_stack_zone(state, catalog, item, false);
 		}
 		else if (has_mid_resolution_choice(state))
 		{
@@ -592,6 +786,7 @@ namespace internal
 				choice.deferred_spell_card_id = item.card_id;
 				choice.deferred_spell_controller = item.controller;
 				choice.deferred_spell_from_flashback = item.from_flashback;
+				choice.deferred_spell_cast_back_face = item.cast_back_face;
 			};
 			if (PendingScry* scry = state.pending_scry())
 			{
@@ -611,13 +806,13 @@ namespace internal
 			}
 			else
 			{
-				move_spell_to_post_stack_zone(state, catalog, item);
+				move_spell_to_post_stack_zone(state, catalog, item, true);
 			}
 			enqueue_triggers(state, catalog, triggers);
 		}
 		else
 		{
-			move_spell_to_post_stack_zone(state, catalog, item);
+			move_spell_to_post_stack_zone(state, catalog, item, true);
 			run_state_based_actions_collect_triggers(state, catalog, triggers);
 			enqueue_triggers(state, catalog, triggers);
 			reconcile_pending_sacrifice_after_sba(state, catalog);
@@ -996,6 +1191,118 @@ namespace
 		return plan_auto_tap_detailed(temp_state, catalog, player, cost);
 	}
 
+	enum class CastSourceZone : std::uint8_t
+	{
+		hand,
+		graveyard_flashback,
+		graveyard_escape,
+		adventure_exile,
+	};
+
+	std::vector<int> collect_potential_convoke_ids(const MatchState& state,
+												   const CardCatalog& catalog, int player,
+												   const AdditionalCostDef& add_cost)
+	{
+		std::vector<int> ids;
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player || perm.tapped)
+			{
+				continue;
+			}
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
+			if (pdef != nullptr && pdef->type == CardType::creature)
+			{
+				ids.push_back(perm.instance_id);
+			}
+		}
+		if (add_cost.kind == AdditionalCostKind::sacrifice_creature)
+		{
+			const std::size_t reserve = static_cast<std::size_t>(std::max(1, add_cost.count));
+			if (ids.size() <= reserve)
+			{
+				ids.clear();
+			}
+			else
+			{
+				ids.resize(ids.size() - reserve);
+			}
+		}
+		return ids;
+	}
+
+	int max_delve_reduction_for_zone(const MatchState& state, int player,
+									 std::optional<std::size_t> excluded_gy_index,
+									 const Target& target) noexcept
+	{
+		const PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+		int count = 0;
+		for (std::size_t i = 0; i < ps.graveyard.size(); ++i)
+		{
+			if (excluded_gy_index.has_value() && i == *excluded_gy_index)
+			{
+				continue;
+			}
+			if (target.kind == TargetKind::graveyard_card &&
+				find_graveyard_index_by_target(ps, target.id) == i)
+			{
+				continue;
+			}
+			++count;
+		}
+		return count;
+	}
+
+	bool can_plan_cast_cost(const MatchState& state, const CardCatalog& catalog, int player,
+							const CardDef& base_def, const ManaCost& total_cost,
+							std::optional<std::size_t> excluded_gy_index, const Target& target)
+	{
+		ManaCost adjusted = total_cost;
+		if (base_def.has_delve)
+		{
+			const int max_delve =
+				max_delve_reduction_for_zone(state, player, excluded_gy_index, target);
+			adjusted.generic = std::max(0, adjusted.generic - max_delve);
+		}
+		if (base_def.has_convoke)
+		{
+			const std::vector<int> convoke_ids =
+				collect_potential_convoke_ids(state, catalog, player, base_def.additional_cost);
+			if (plan_auto_tap_with_convoke(state, catalog, player, adjusted, convoke_ids)
+					.has_value())
+			{
+				return true;
+			}
+		}
+		return plan_auto_tap_detailed(state, catalog, player, adjusted).has_value();
+	}
+
+	bool indices_all_distinct_and_valid(std::span<const std::size_t> indices,
+										std::size_t zone_size,
+										std::optional<std::size_t> forbidden = std::nullopt) noexcept
+	{
+		for (std::size_t i = 0; i < indices.size(); ++i)
+		{
+			if (indices[i] >= zone_size)
+			{
+				return false;
+			}
+			if (forbidden.has_value() && indices[i] == *forbidden)
+			{
+				return false;
+			}
+			for (std::size_t j = 0; j < i; ++j)
+			{
+				if (indices[i] == indices[j])
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	CastBlockReason
 	diagnose_effect_list_with_base(const MatchState& state, const CardCatalog& catalog, int player,
 								   const ManaCost& base_cost,
@@ -1023,7 +1330,8 @@ namespace
 				{
 					continue;
 				}
-				const CardDef* pdef = catalog.find(perm.card_id);
+				std::optional<CardDef> pdef_buf;
+				const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 				if (pdef != nullptr && pdef->type == CardType::creature)
 				{
 					primaries.push_back(Target{TargetKind::permanent, perm.instance_id});
@@ -1041,7 +1349,8 @@ namespace
 					{
 						continue;
 					}
-					const CardDef* pdef = catalog.find(perm.card_id);
+					std::optional<CardDef> pdef_buf;
+					const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 					if (pdef == nullptr || pdef->type != CardType::creature)
 					{
 						continue;
@@ -1050,7 +1359,10 @@ namespace
 					const Target t2{TargetKind::permanent, perm.instance_id};
 					const ManaCost total = effective_cast_cost_with_base(
 						state, catalog, player, base_cost, t1, t2, 0, card);
-					if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+					if (card != nullptr
+							? can_plan_cast_cost(state, catalog, player, *card, total,
+												 excluded_gy_index, t1)
+							: plan_auto_tap_detailed(state, catalog, player, total).has_value())
 					{
 						return CastBlockReason::none;
 					}
@@ -1086,7 +1398,10 @@ namespace
 			{
 				const ManaCost total = effective_cast_cost_with_base(state, catalog, player,
 																	 base_cost, t, {}, 0, card);
-				if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+				if (card != nullptr
+						? can_plan_cast_cost(state, catalog, player, *card, total,
+											 excluded_gy_index, t)
+						: plan_auto_tap_detailed(state, catalog, player, total).has_value())
 				{
 					return CastBlockReason::none;
 				}
@@ -1095,14 +1410,18 @@ namespace
 		}
 		const ManaCost total =
 			effective_cast_cost_with_base(state, catalog, player, base_cost, {}, {}, 0, card);
-		return plan_auto_tap_detailed(state, catalog, player, total).has_value()
-				   ? CastBlockReason::none
-				   : CastBlockReason::insufficient_mana;
+		const bool ok =
+			card != nullptr
+				? can_plan_cast_cost(state, catalog, player, *card, total, excluded_gy_index, {})
+				: plan_auto_tap_detailed(state, catalog, player, total).has_value();
+		return ok ? CastBlockReason::none : CastBlockReason::insufficient_mana;
 	}
 
-	CastBlockReason diagnose_cast_card_from_zone(const MatchState& state,
-												 const CardCatalog& catalog, int player,
-												 std::size_t zone_index, bool is_flashback) noexcept
+	CastBlockReason diagnose_cast_card_from_source(const MatchState& state,
+												   const CardCatalog& catalog, int player,
+												   std::size_t zone_index,
+												   CastSourceZone source_zone,
+												   bool cast_back_face) noexcept
 	{
 		try
 		{
@@ -1129,25 +1448,62 @@ namespace
 				return CastBlockReason::not_your_priority;
 			}
 			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
-			const auto& zone = is_flashback ? current.graveyard : current.hand;
+			const auto& zone = (source_zone == CastSourceZone::graveyard_flashback ||
+								source_zone == CastSourceZone::graveyard_escape)
+								   ? current.graveyard
+								   : (source_zone == CastSourceZone::adventure_exile
+										  ? current.adventure_exile
+										  : current.hand);
 			if (zone_index >= zone.size())
 			{
 				return CastBlockReason::invalid_zone_index;
 			}
-			const CardDef* def = catalog.find(zone[zone_index]);
-			if (def == nullptr)
+			const CardDef* base_def = catalog.find(zone[zone_index]);
+			if (base_def == nullptr)
 			{
 				return CastBlockReason::unknown_card;
+			}
+			std::optional<CardDef> face_buf;
+			const CardDef* def = base_def;
+			if (cast_back_face)
+			{
+				if (source_zone == CastSourceZone::adventure_exile ||
+					!base_def->back_face.has_value() ||
+					(base_def->multi_face_kind != MultiFaceKind::adventure &&
+					 base_def->multi_face_kind != MultiFaceKind::modal_dfc))
+				{
+					return CastBlockReason::unknown_card;
+				}
+				face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
+				def = &*face_buf;
 			}
 			if (def->type == CardType::land)
 			{
 				return CastBlockReason::is_land;
 			}
-			if (is_flashback && !def->flashback_cost.has_value())
+			if (source_zone == CastSourceZone::graveyard_flashback &&
+				!base_def->flashback_cost.has_value())
 			{
 				return CastBlockReason::no_flashback;
 			}
-			const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
+			if (source_zone == CastSourceZone::graveyard_escape)
+			{
+				if (!base_def->escape_cost.has_value())
+				{
+					return CastBlockReason::no_flashback;
+				}
+				const std::size_t need =
+					1u + static_cast<std::size_t>(std::max(0, base_def->escape_exile_count));
+				if (current.graveyard.size() < need)
+				{
+					return CastBlockReason::insufficient_additional_cost;
+				}
+			}
+			const ManaCost& base_cost =
+				(source_zone == CastSourceZone::graveyard_flashback)
+					? *base_def->flashback_cost
+					: ((source_zone == CastSourceZone::graveyard_escape) ? *base_def->escape_cost
+																		 : def->cost);
 
 			const bool is_instant_speed =
 				def->type == CardType::instant || def->keywords.has(Keyword::flash);
@@ -1160,7 +1516,10 @@ namespace
 				}
 			}
 
-			if (!can_pay_additional_cost(state, catalog, player, *def, is_flashback))
+			const bool from_gy = (source_zone == CastSourceZone::graveyard_flashback ||
+								  source_zone == CastSourceZone::graveyard_escape);
+			if (!can_pay_additional_cost(state, catalog, player, *def,
+										 from_gy || source_zone == CastSourceZone::adventure_exile))
 			{
 				return CastBlockReason::insufficient_additional_cost;
 			}
@@ -1169,6 +1528,10 @@ namespace
 				!sacrifice_frees_creature_slot(state, catalog, player, def->additional_cost))
 			{
 				return CastBlockReason::no_creature_slot;
+			}
+			if (def->type == CardType::ally && !has_slot_for_ally(state, catalog, player))
+			{
+				return CastBlockReason::no_support_slot;
 			}
 			if ((def->type == CardType::artifact ||
 				 (def->type == CardType::enchantment && !def->is_aura)) &&
@@ -1186,11 +1549,14 @@ namespace
 				}
 				const std::vector<Target> targets =
 					legal_targets_for_effect(state, catalog, player, aura_eff, def);
+				const std::optional<std::size_t> excluded_gy =
+					from_gy ? std::optional<std::size_t>(zone_index) : std::nullopt;
 				for (const Target& t : targets)
 				{
 					const ManaCost total = effective_cast_cost_with_base(state, catalog, player,
 																		 base_cost, t, {}, 0, def);
-					if (plan_auto_tap_detailed(state, catalog, player, total).has_value())
+					if (can_plan_cast_cost(state, catalog, player, *base_def, total, excluded_gy,
+										   t))
 					{
 						return CastBlockReason::none;
 					}
@@ -1201,7 +1567,7 @@ namespace
 			if (def->type == CardType::sorcery || def->type == CardType::instant)
 			{
 				const std::optional<std::size_t> excluded_gy_index =
-					is_flashback ? std::optional<std::size_t>(zone_index) : std::nullopt;
+					from_gy ? std::optional<std::size_t>(zone_index) : std::nullopt;
 				if (!def->modal_options.empty())
 				{
 					bool any_token_ok = false;
@@ -1236,9 +1602,11 @@ namespace
 													  def->effects, def, excluded_gy_index);
 			}
 
+			const std::optional<std::size_t> excluded_gy =
+				from_gy ? std::optional<std::size_t>(zone_index) : std::nullopt;
 			const ManaCost total =
 				effective_cast_cost_with_base(state, catalog, player, base_cost, {}, {}, 0, def);
-			return plan_auto_tap_detailed(state, catalog, player, total).has_value()
+			return can_plan_cast_cost(state, catalog, player, *base_def, total, excluded_gy, {})
 					   ? CastBlockReason::none
 					   : CastBlockReason::insufficient_mana;
 		}
@@ -1248,6 +1616,16 @@ namespace
 		}
 	}
 
+	CastBlockReason diagnose_cast_card_from_zone(const MatchState& state,
+												 const CardCatalog& catalog, int player,
+												 std::size_t zone_index, bool is_flashback) noexcept
+	{
+		return diagnose_cast_card_from_source(state, catalog, player, zone_index,
+											  is_flashback ? CastSourceZone::graveyard_flashback
+														   : CastSourceZone::hand,
+											  false);
+	}
+
 	bool can_cast_card_from_zone(const MatchState& state, const CardCatalog& catalog, int player,
 								 std::size_t zone_index, bool is_flashback) noexcept
 	{
@@ -1255,25 +1633,105 @@ namespace
 			   CastBlockReason::none;
 	}
 
-	bool cast_spell_from_zone(MatchState& state, const CardCatalog& catalog, int player,
-							  std::size_t zone_index, bool is_flashback, const CastOptions& options)
+	bool cast_spell_from_source(MatchState& state, const CardCatalog& catalog, int player,
+								std::size_t zone_index, CastSourceZone source_zone,
+								const CastOptions& options)
 	{
 		validate_player_index(player);
-		if (!can_cast_card_from_zone(state, catalog, player, zone_index, is_flashback))
+		const bool is_flashback = (source_zone == CastSourceZone::graveyard_flashback);
+		const bool is_escape = (source_zone == CastSourceZone::graveyard_escape);
+		const bool from_gy = is_flashback || is_escape;
+		const bool from_adventure_exile = (source_zone == CastSourceZone::adventure_exile);
+
+		if (diagnose_cast_card_from_source(state, catalog, player, zone_index, source_zone,
+										   options.cast_back_face) != CastBlockReason::none)
 		{
 			return false;
 		}
 
 		PlayerState& current = state.players[static_cast<std::size_t>(player)];
-		const auto& zone = is_flashback ? current.graveyard : current.hand;
-		const CardDef* def = catalog.find(zone[zone_index]);
-		if (def == nullptr)
+		const auto& zone =
+			from_gy ? current.graveyard : (from_adventure_exile ? current.adventure_exile
+																: current.hand);
+		const CardDef* base_def = catalog.find(zone[zone_index]);
+		if (base_def == nullptr)
 		{
 			return false;
+		}
+		std::optional<CardDef> face_buf;
+		const CardDef* def = base_def;
+		if (options.cast_back_face)
+		{
+			face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
+			def = &*face_buf;
 		}
 
 		// Validate X cost choice.
 		if (options.chosen_x < 0 || (options.chosen_x > 0 && !def->has_x_cost))
+		{
+			return false;
+		}
+
+		// Validate Kicker choice.
+		if (options.kicked && !base_def->kicker_cost.has_value())
+		{
+			return false;
+		}
+
+		// Validate Escape exile indices.
+		if (is_escape)
+		{
+			const std::size_t req_exile =
+				static_cast<std::size_t>(std::max(0, base_def->escape_exile_count));
+			if (options.escape_exile_indices.size() != req_exile)
+			{
+				return false;
+			}
+			if (!indices_all_distinct_and_valid(options.escape_exile_indices,
+												current.graveyard.size(), zone_index))
+			{
+				return false;
+			}
+		}
+		else if (!options.escape_exile_indices.empty())
+		{
+			return false;
+		}
+
+		// Validate Delve exile indices.
+		if (!options.delve_exile_indices.empty())
+		{
+			if (!base_def->has_delve)
+			{
+				return false;
+			}
+			const std::optional<std::size_t> forbidden =
+				from_gy ? std::optional<std::size_t>(zone_index) : std::nullopt;
+			if (!indices_all_distinct_and_valid(options.delve_exile_indices,
+												current.graveyard.size(), forbidden))
+			{
+				return false;
+			}
+			for (const std::size_t di : options.delve_exile_indices)
+			{
+				for (const std::size_t ei : options.escape_exile_indices)
+				{
+					if (di == ei)
+					{
+						return false;
+					}
+				}
+			}
+		}
+
+		// Validate Convoke flag.
+		if (!options.convoke_perm_ids.empty() && !base_def->has_convoke)
+		{
+			return false;
+		}
+		if (def->additional_cost.kind == AdditionalCostKind::sacrifice_creature &&
+			options.additional_cost_perm_id > 0 &&
+			contains_id(options.convoke_perm_ids, options.additional_cost_perm_id))
 		{
 			return false;
 		}
@@ -1306,8 +1764,12 @@ namespace
 				}
 				const Permanent* p1 = find_permanent(state, options.target.id);
 				const Permanent* p2 = find_permanent(state, options.secondary_target.id);
-				const CardDef* d1 = (p1 != nullptr) ? catalog.find(p1->card_id) : nullptr;
-				const CardDef* d2 = (p2 != nullptr) ? catalog.find(p2->card_id) : nullptr;
+				std::optional<CardDef> d1_buf;
+				std::optional<CardDef> d2_buf;
+				const CardDef* d1 =
+					(p1 != nullptr) ? resolve_permanent_def(*p1, catalog, d1_buf) : nullptr;
+				const CardDef* d2 =
+					(p2 != nullptr) ? resolve_permanent_def(*p2, catalog, d2_buf) : nullptr;
 				if (p1 == nullptr || p2 == nullptr || p1->controller != player ||
 					p2->controller == player ||
 					!is_targetable_permanent_by(state, catalog, player, *p1, def) ||
@@ -1325,7 +1787,7 @@ namespace
 				{
 					if (!is_valid_effect_target(state, catalog, player, *primary, options.target,
 												def) ||
-						(is_flashback &&
+						(from_gy &&
 						 is_self_graveyard_target(current, zone_index, options.target)) ||
 						options.secondary_target.kind != TargetKind::none)
 					{
@@ -1356,11 +1818,34 @@ namespace
 			else
 			{
 				if (!is_valid_target(state, catalog, player, *def, options.target) ||
-					(is_flashback &&
-					 is_self_graveyard_target(current, zone_index, options.target)) ||
+					(from_gy && is_self_graveyard_target(current, zone_index, options.target)) ||
 					options.secondary_target.kind != TargetKind::none)
 				{
 					return false;
+				}
+			}
+		}
+
+		// Ensure delve/escape exile does not eat the targeted graveyard card.
+		if (options.target.kind == TargetKind::graveyard_card)
+		{
+			const std::optional<std::size_t> t_idx =
+				find_graveyard_index_by_target(current, options.target.id);
+			if (t_idx.has_value())
+			{
+				for (const std::size_t di : options.delve_exile_indices)
+				{
+					if (di == *t_idx)
+					{
+						return false;
+					}
+				}
+				for (const std::size_t ei : options.escape_exile_indices)
+				{
+					if (ei == *t_idx)
+					{
+						return false;
+					}
 				}
 			}
 		}
@@ -1391,36 +1876,35 @@ namespace
 			}
 		}
 		if (!validate_additional_cost_options(state, catalog, player, *def, zone_index,
-											  is_flashback, options, require_free_creature_slot))
+											  from_gy || from_adventure_exile, options,
+											  require_free_creature_slot))
 		{
 			return false;
 		}
 
-		// Compute total mana cost and verify auto-tap + pool payment BEFORE mutating anything.
-		const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
-		const ManaCost total_cost =
-			effective_cast_cost_with_base(state, catalog, player, base_cost, options.target,
-										  options.secondary_target, options.chosen_x, def);
-		const auto tap_plan = plan_auto_tap_detailed(state, catalog, player, total_cost);
-		if (!tap_plan.has_value())
+		// Compute total mana cost (base + kicker + modifiers + ward - delve) and plan convoke+lands.
+		ManaCost base_cost = is_flashback ? *base_def->flashback_cost
+										  : (is_escape ? *base_def->escape_cost : def->cost);
+		if (options.kicked && base_def->kicker_cost.has_value())
 		{
-			return false;
-		}
-
-		ManaPool sim_pool = current.mana_pool;
-		for (const PlannedLandTap& tap : *tap_plan)
-		{
-			const Permanent* land = find_permanent(state, tap.instance_id);
-			if (land != nullptr && !land->tapped)
+			base_cost.generic += base_def->kicker_cost->generic;
+			for (std::size_t c = 0; c < mana_color_count; ++c)
 			{
-				const CardDef* land_def = catalog.find(land->card_id);
-				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
-				{
-					sim_pool.add(tap.color, 1);
-				}
+				base_cost.colored[c] += base_def->kicker_cost->colored[c];
 			}
 		}
-		if (!sim_pool.can_pay(total_cost))
+		ManaCost total_cost =
+			effective_cast_cost_with_base(state, catalog, player, base_cost, options.target,
+										  options.secondary_target, options.chosen_x, def);
+		if (!options.delve_exile_indices.empty())
+		{
+			const int delve_reduction = std::min(
+				static_cast<int>(options.delve_exile_indices.size()), total_cost.generic);
+			total_cost.generic -= delve_reduction;
+		}
+		const auto convoke_plan = plan_auto_tap_with_convoke(state, catalog, player, total_cost,
+															 options.convoke_perm_ids);
+		if (!convoke_plan.has_value())
 		{
 			return false;
 		}
@@ -1433,7 +1917,7 @@ namespace
 		{
 			const std::optional<std::size_t> gy_idx =
 				find_graveyard_index_by_target(current, resolved_target.id);
-			if (!gy_idx.has_value() || (is_flashback && *gy_idx == zone_index))
+			if (!gy_idx.has_value() || (from_gy && *gy_idx == zone_index))
 			{
 				return false;
 			}
@@ -1444,7 +1928,7 @@ namespace
 
 		const int pre_turn = state.turn_number;
 		const Phase pre_phase = state.phase;
-		// Capture spell card id before mutating hand/graveyard.
+		// Capture spell card id before mutating hand/graveyard/adventure_exile.
 		std::string spell_card_id = zone[zone_index];
 		const std::string spell_name = def->name;
 		const CardType spell_type = def->type;
@@ -1452,13 +1936,21 @@ namespace
 		const std::array<int, mana_color_count> preserve_demand =
 			preserve_demand_for_payment(state, catalog, player, total_cost);
 
-		// Now commit mana taps and payment.
-		for (const PlannedLandTap& tap : *tap_plan)
+		// Commit convoke creature taps and land taps, then pay remaining cost from mana pool.
+		for (const int cpid : convoke_plan->convoked_perm_ids)
+		{
+			if (Permanent* cperm = find_permanent(state, cpid))
+			{
+				cperm->tapped = true;
+			}
+		}
+		for (const PlannedLandTap& tap : convoke_plan->lands)
 		{
 			Permanent* land = find_permanent(state, tap.instance_id);
 			if (land != nullptr && !land->tapped)
 			{
-				const CardDef* land_def = catalog.find(land->card_id);
+				std::optional<CardDef> land_def_buf;
+				const CardDef* land_def = resolve_permanent_def(*land, catalog, land_def_buf);
 				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
 				{
 					land->tapped = true;
@@ -1466,15 +1958,108 @@ namespace
 				}
 			}
 		}
-		(void)current.mana_pool.pay(total_cost, preserve_demand);
+		if (!convoke_plan->convoked_perm_ids.empty())
+		{
+			// Pool only needs to pay total_cost minus what convoke creatures paid directly.
+			ManaCost remaining_to_pay = total_cost;
+			// Recompute remaining colored pips covered by convoke creatures vs lands/pool.
+			for (const int cpid : convoke_plan->convoked_perm_ids)
+			{
+				const Permanent* cperm = find_permanent(state, cpid);
+				if (cperm == nullptr)
+				{
+					continue;
+				}
+				std::optional<CardDef> cdef_buf;
+				const CardDef* cdef = resolve_permanent_def(*cperm, catalog, cdef_buf);
+				if (cdef == nullptr)
+				{
+					continue;
+				}
+				const ManaColorFlags cf = card_color_flags(*cdef);
+				bool paid_colored = false;
+				for (std::size_t c = 0; c < mana_color_count; ++c)
+				{
+					if (remaining_to_pay.colored[c] > current.mana_pool.colored[c] &&
+						cf.has(static_cast<ManaColor>(c)))
+					{
+						--remaining_to_pay.colored[c];
+						paid_colored = true;
+						break;
+					}
+				}
+				if (!paid_colored && remaining_to_pay.generic > 0)
+				{
+					--remaining_to_pay.generic;
+				}
+			}
+			(void)current.mana_pool.pay(remaining_to_pay, preserve_demand);
+		}
+		else
+		{
+			(void)current.mana_pool.pay(total_cost, preserve_demand);
+		}
 		clear_all_undo_state(state);
 
-		// Remove spell from its source zone and pay additional discard cost if required.
-		if (is_flashback)
+		// Exile graveyard cards for escape and delve (and erase self if from GY) in one
+		// descending index pass so indices never shift.
 		{
-			(void)erase_graveyard_card(state, player, zone_index);
+			struct GyErase
+			{
+				std::size_t index = 0;
+				bool exile_it = false;
+			};
+			std::vector<GyErase> gy_ops;
+			if (from_gy)
+			{
+				gy_ops.push_back(GyErase{zone_index, false});
+			}
+			for (const std::size_t ei : options.escape_exile_indices)
+			{
+				gy_ops.push_back(GyErase{ei, true});
+			}
+			for (const std::size_t di : options.delve_exile_indices)
+			{
+				gy_ops.push_back(GyErase{di, true});
+			}
+			compact_sort(gy_ops.begin(), gy_ops.end(),
+						 [](const GyErase& a, const GyErase& b) noexcept
+						 { return a.index > b.index; });
+			for (const GyErase& op : gy_ops)
+			{
+				std::string removed = erase_graveyard_card(state, player, op.index);
+				if (op.exile_it)
+				{
+					current.exile.push_back(removed);
+					if (state.record_events)
+					{
+						MatchEvent zev;
+						zev.kind = MatchEventKind::zone_changed;
+						zev.turn_number = state.turn_number;
+						zev.phase = state.phase;
+						zev.player = player;
+						zev.card_id = std::move(removed);
+						zev.from_zone = MatchZone::graveyard;
+						zev.to_zone = MatchZone::exile;
+						zev.zone_reason = ZoneChangeReason::exile;
+						emit_event(state, std::move(zev));
+					}
+				}
+			}
 		}
-		if (add_cost.kind == AdditionalCostKind::discard_card)
+
+		if (from_adventure_exile)
+		{
+			const std::string adv_cid = current.adventure_exile[zone_index];
+			current.adventure_exile.erase(current.adventure_exile.begin() +
+										  static_cast<std::ptrdiff_t>(zone_index));
+			auto eit = std::find(current.exile.begin(), current.exile.end(), adv_cid);
+			if (eit != current.exile.end())
+			{
+				current.exile.erase(eit);
+			}
+		}
+		else if (add_cost.kind == AdditionalCostKind::discard_card)
 		{
 			const int req = std::max(1, add_cost.count);
 			std::vector<std::size_t> discard_indices;
@@ -1482,14 +2067,14 @@ namespace
 			for (std::size_t i = 0;
 				 i < current.hand.size() && static_cast<int>(discard_indices.size()) < req; ++i)
 			{
-				if ((!is_flashback && i == zone_index) || i == *options.additional_cost_hand_index)
+				if ((!from_gy && i == zone_index) || i == *options.additional_cost_hand_index)
 				{
 					continue;
 				}
 				discard_indices.push_back(i);
 			}
 			std::vector<std::size_t> to_erase = discard_indices;
-			if (!is_flashback)
+			if (!from_gy)
 			{
 				to_erase.push_back(zone_index);
 			}
@@ -1508,7 +2093,7 @@ namespace
 				current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(idx));
 			}
 		}
-		else if (!is_flashback)
+		else if (!from_gy)
 		{
 			current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(zone_index));
 		}
@@ -1549,6 +2134,9 @@ namespace
 		item.chosen_x = options.chosen_x;
 		item.chosen_mode = options.chosen_mode;
 		item.from_flashback = is_flashback;
+		item.from_escape = is_escape;
+		item.was_kicked = options.kicked;
+		item.cast_back_face = options.cast_back_face;
 		const std::string cast_card_id_copy = item.card_id;
 		const int pushed_stack_id = item.stack_id;
 
@@ -1560,8 +2148,12 @@ namespace
 		}
 		state.consecutive_passes = 0;
 		state.priority_player = player;
-		append_log(state,
-				   player_label(player) + (is_flashback ? " flashbacks " : " casts ") + spell_name);
+		const char* verb = is_flashback ? " flashbacks "
+										: (is_escape ? " escapes "
+													 : (from_adventure_exile
+															? " casts (adventure) "
+															: " casts "));
+		append_log(state, player_label(player) + verb + spell_name);
 		if (state.record_events)
 		{
 			MatchEvent zev;
@@ -1570,7 +2162,8 @@ namespace
 			zev.phase = state.phase;
 			zev.player = player;
 			zev.card_id = cast_card_id_copy;
-			zev.from_zone = is_flashback ? MatchZone::graveyard : MatchZone::hand;
+			zev.from_zone = from_gy ? MatchZone::graveyard
+									: (from_adventure_exile ? MatchZone::exile : MatchZone::hand);
 			zev.to_zone = MatchZone::stack;
 			zev.zone_reason = is_flashback ? ZoneChangeReason::flashback : ZoneChangeReason::cast;
 			emit_event(state, std::move(zev));
@@ -1588,16 +2181,13 @@ namespace
 		}
 
 		std::vector<TriggerSource> cast_triggers;
-		if (def != nullptr)
+		for (const TriggerDef& trig : def->triggers)
 		{
-			for (const TriggerDef& trig : def->triggers)
+			if (trig.event == TriggerEvent::when_cast_self)
 			{
-				if (trig.event == TriggerEvent::when_cast_self)
-				{
-					cast_triggers.push_back(
-						TriggerSource{player, cast_card_id_copy, 0, TriggerEvent::when_cast_self});
-					break;
-				}
+				cast_triggers.push_back(
+					TriggerSource{player, cast_card_id_copy, 0, TriggerEvent::when_cast_self});
+				break;
 			}
 		}
 		if (spell_type == CardType::creature)
@@ -1655,12 +2245,25 @@ namespace
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
 		cmd.phase = pre_phase;
-		cmd.kind = is_flashback ? CommandKind::cast_flashback : CommandKind::cast_spell;
+		cmd.kind = is_flashback ? CommandKind::cast_flashback
+								: (is_escape ? CommandKind::cast_escape
+											 : (from_adventure_exile
+													? CommandKind::cast_adventure_exile
+													: CommandKind::cast_spell));
 		cmd.player = player;
 		cmd.zone_index = zone_index;
 		cmd.cast_options = options;
 		record_command(state, std::move(cmd));
 		return true;
+	}
+
+	bool cast_spell_from_zone(MatchState& state, const CardCatalog& catalog, int player,
+							  std::size_t zone_index, bool is_flashback, const CastOptions& options)
+	{
+		return cast_spell_from_source(state, catalog, player, zone_index,
+									  is_flashback ? CastSourceZone::graveyard_flashback
+												   : CastSourceZone::hand,
+									  options);
 	}
 } // namespace
 
@@ -1815,6 +2418,36 @@ bool cast_flashback(MatchState& state, const CardCatalog& catalog, int player,
 					std::size_t graveyard_index, const CastOptions& options)
 {
 	return cast_spell_from_zone(state, catalog, player, graveyard_index, true, options);
+}
+
+bool can_cast_escape(const MatchState& state, const CardCatalog& catalog, int player,
+					 std::size_t graveyard_index) noexcept
+{
+	return diagnose_cast_card_from_source(state, catalog, player, graveyard_index,
+										  CastSourceZone::graveyard_escape,
+										  false) == CastBlockReason::none;
+}
+
+bool cast_escape(MatchState& state, const CardCatalog& catalog, int player,
+				 std::size_t graveyard_index, const CastOptions& options)
+{
+	return cast_spell_from_source(state, catalog, player, graveyard_index,
+								  CastSourceZone::graveyard_escape, options);
+}
+
+bool can_cast_adventure_exile(const MatchState& state, const CardCatalog& catalog, int player,
+							  std::size_t exile_index) noexcept
+{
+	return diagnose_cast_card_from_source(state, catalog, player, exile_index,
+										  CastSourceZone::adventure_exile,
+										  false) == CastBlockReason::none;
+}
+
+bool cast_adventure_exile(MatchState& state, const CardCatalog& catalog, int player,
+						  std::size_t exile_index, const CastOptions& options)
+{
+	return cast_spell_from_source(state, catalog, player, exile_index,
+								  CastSourceZone::adventure_exile, options);
 }
 
 bool can_activate_equip(const MatchState& state, const CardCatalog& catalog, int player,
@@ -1977,7 +2610,8 @@ bool can_activate_ability(const MatchState& state, const CardCatalog& catalog, i
 	{
 		return false;
 	}
-	const CardDef* def = catalog.find(perm->card_id);
+	std::optional<CardDef> def_buf;
+	const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 	if (def == nullptr || ability_index >= def->activated_abilities.size())
 	{
 		return false;
@@ -2061,7 +2695,8 @@ std::vector<Target> legal_targets_for_ability(const MatchState& state, const Car
 	{
 		return {};
 	}
-	const CardDef* def = catalog.find(perm->card_id);
+	std::optional<CardDef> def_buf;
+	const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 	if (def == nullptr || ability_index >= def->activated_abilities.size())
 	{
 		return {};
@@ -2092,7 +2727,8 @@ bool activate_ability(MatchState& state, const CardCatalog& catalog, int player,
 		return false;
 	}
 	Permanent* perm = find_permanent(state, perm_id);
-	const CardDef* def = (perm != nullptr) ? catalog.find(perm->card_id) : nullptr;
+	std::optional<CardDef> def_buf;
+	const CardDef* def = (perm != nullptr) ? resolve_permanent_def(*perm, catalog, def_buf) : nullptr;
 	if (perm == nullptr || def == nullptr)
 	{
 		return false;
@@ -2306,6 +2942,7 @@ bool activate_ability(MatchState& state, const CardCatalog& catalog, int player,
 	item.ability_index = static_cast<int>(ability_index);
 	item.target_card_id = std::move(target_card_id);
 	item.source_keywords = src_keywords;
+	item.source_transformed = perm->transformed;
 	state.stack.push_back(std::move(item));
 	state.consecutive_passes = 0;
 	state.priority_player = player;
@@ -2339,6 +2976,196 @@ bool activate_ability(MatchState& state, const CardCatalog& catalog, int player,
 	cmd.turn_number = pre_turn;
 	cmd.phase = pre_phase;
 	cmd.kind = CommandKind::activate_ability;
+	cmd.player = player;
+	cmd.permanent_id = perm_id;
+	cmd.ability_index = ability_index;
+	cmd.target = original_target;
+	record_command(state, std::move(cmd));
+	return true;
+}
+
+bool can_activate_loyalty_ability(const MatchState& state, const CardCatalog& catalog, int player,
+								  int perm_id, std::size_t ability_index) noexcept
+{
+	if (player < 0 || player > 1)
+	{
+		return false;
+	}
+	if (!is_in_priority_window(state) || state.active_player != player ||
+		state.priority_player != player || !state.stack.empty())
+	{
+		return false;
+	}
+	if (state.phase != Phase::main_1 && state.phase != Phase::main_2)
+	{
+		return false;
+	}
+	const Permanent* perm = find_permanent(state, perm_id);
+	if (perm == nullptr || perm->controller != player || perm->loyalty_activated_this_turn)
+	{
+		return false;
+	}
+	try
+	{
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
+		if (def == nullptr || def->type != CardType::ally ||
+			ability_index >= def->loyalty_abilities.size())
+		{
+			return false;
+		}
+		const LoyaltyAbilityDef& lab = def->loyalty_abilities[ability_index];
+		if (perm->loyalty_counters + lab.loyalty_delta < 0)
+		{
+			return false;
+		}
+		const SpellEffect* primary = primary_targeted_effect(lab.effects);
+		if (primary != nullptr && effect_requires_target(*primary))
+		{
+			return has_legal_effect_target(state, catalog, player, *primary, def);
+		}
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+std::vector<Target> legal_targets_for_loyalty_ability(const MatchState& state,
+													  const CardCatalog& catalog, int player,
+													  int perm_id, std::size_t ability_index)
+{
+	if (player < 0 || player > 1)
+	{
+		return {};
+	}
+	const Permanent* perm = find_permanent(state, perm_id);
+	if (perm == nullptr || perm->controller != player)
+	{
+		return {};
+	}
+	std::optional<CardDef> def_buf;
+	const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
+	if (def == nullptr || def->type != CardType::ally ||
+		ability_index >= def->loyalty_abilities.size())
+	{
+		return {};
+	}
+	const LoyaltyAbilityDef& lab = def->loyalty_abilities[ability_index];
+	const SpellEffect* primary = primary_targeted_effect(lab.effects);
+	if (primary == nullptr)
+	{
+		return {};
+	}
+	return legal_targets_for_effect(state, catalog, player, *primary, def);
+}
+
+bool activate_loyalty_ability(MatchState& state, const CardCatalog& catalog, int player,
+							  int perm_id, std::size_t ability_index, Target target)
+{
+	validate_player_index(player);
+	if (!can_activate_loyalty_ability(state, catalog, player, perm_id, ability_index))
+	{
+		return false;
+	}
+	Permanent* perm = find_permanent(state, perm_id);
+	std::optional<CardDef> def_buf;
+	const CardDef* def =
+		(perm != nullptr) ? resolve_permanent_def(*perm, catalog, def_buf) : nullptr;
+	if (perm == nullptr || def == nullptr)
+	{
+		return false;
+	}
+	const LoyaltyAbilityDef& lab = def->loyalty_abilities[ability_index];
+	const SpellEffect* primary = primary_targeted_effect(lab.effects);
+	if (primary != nullptr && effect_requires_target(*primary))
+	{
+		if (!is_valid_effect_target(state, catalog, player, *primary, target, def))
+		{
+			return false;
+		}
+	}
+	else if (target.kind != TargetKind::none)
+	{
+		return false;
+	}
+
+	const int pre_turn = state.turn_number;
+	const Phase pre_phase = state.phase;
+	const Target original_target = target;
+	clear_all_undo_state(state);
+
+	const std::string src_card_id = perm->card_id;
+	const std::string src_name = def->name;
+	const bool src_transformed = perm->transformed;
+	const KeywordFlags src_keywords = effective_keywords(state, *perm, catalog);
+
+	std::string target_card_id;
+	if (target.kind == TargetKind::graveyard_card)
+	{
+		PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		const std::optional<std::size_t> gy_idx =
+			find_graveyard_index_by_target(current, target.id);
+		if (gy_idx.has_value())
+		{
+			ensure_graveyard_ids(state, player);
+			target_card_id = current.graveyard[*gy_idx];
+			target.id = current.graveyard_ids[*gy_idx];
+		}
+	}
+
+	// Pay loyalty cost immediately.
+	perm->loyalty_counters += lab.loyalty_delta;
+	perm->loyalty_activated_this_turn = true;
+	if (state.record_events && lab.loyalty_delta != 0)
+	{
+		MatchEvent cev;
+		cev.kind = MatchEventKind::counter_changed;
+		cev.turn_number = state.turn_number;
+		cev.phase = state.phase;
+		cev.perm_id = perm_id;
+		cev.delta = lab.loyalty_delta;
+		emit_event(state, std::move(cev));
+	}
+
+	StackItem item;
+	item.stack_id = state.next_stack_id++;
+	item.card_id = src_card_id;
+	item.controller = player;
+	item.target = target;
+	item.kind = StackItemKind::activated_ability;
+	item.source_permanent_id = perm_id;
+	item.ability_index = static_cast<int>(ability_index);
+	item.target_card_id = std::move(target_card_id);
+	item.source_keywords = src_keywords;
+	item.is_loyalty_ability = true;
+	item.source_transformed = src_transformed;
+	state.stack.push_back(std::move(item));
+	state.consecutive_passes = 0;
+	state.priority_player = player;
+	append_log(state, player_label(player) + " activates " + src_name + " (" + lab.label + ")");
+	if (state.record_events)
+	{
+		MatchEvent sev;
+		sev.kind = MatchEventKind::stack_pushed;
+		sev.turn_number = state.turn_number;
+		sev.phase = state.phase;
+		sev.stack_id = state.stack.back().stack_id;
+		sev.stack_kind = StackItemKind::activated_ability;
+		sev.player = player;
+		sev.card_id = state.stack.back().card_id;
+		sev.source_permanent_id = perm_id;
+		emit_event(state, std::move(sev));
+	}
+
+	// Run SBAs so an ally whose loyalty dropped to 0 goes to GY while its ability stays on stack.
+	check_state_based_actions(state, catalog);
+
+	MatchCommand cmd;
+	cmd.turn_number = pre_turn;
+	cmd.phase = pre_phase;
+	cmd.kind = CommandKind::activate_loyalty_ability;
 	cmd.player = player;
 	cmd.permanent_id = perm_id;
 	cmd.ability_index = ability_index;
